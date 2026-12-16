@@ -81,9 +81,9 @@ func TestErrInvalidMAC(t *testing.T) {
 
 func TestErrInvalidIP(t *testing.T) {
 	t.Run("with IP", func(t *testing.T) {
-		ip := netip.MustParseAddr("192.168.1.1")
+		ip := netip.MustParseAddr("192.0.2.1")
 		err := ErrInvalidIP{IP: ip, Reason: "unspecified"}
-		assert.Contains(t, err.Error(), "192.168.1.1")
+		assert.Contains(t, err.Error(), "192.0.2.1")
 	})
 
 	t.Run("invalid IP", func(t *testing.T) {
@@ -94,9 +94,9 @@ func TestErrInvalidIP(t *testing.T) {
 
 func TestErrPrefixInvalid(t *testing.T) {
 	t.Run("with prefix", func(t *testing.T) {
-		prefix := netip.MustParsePrefix("192.168.1.0/24")
+		prefix := netip.MustParsePrefix("192.0.2.0/24")
 		err := ErrPrefixInvalid{Prefix: prefix, Reason: "overlaps"}
-		assert.Contains(t, err.Error(), "192.168.1.0/24")
+		assert.Contains(t, err.Error(), "192.0.2.0/24")
 	})
 
 	t.Run("invalid prefix", func(t *testing.T) {
@@ -114,11 +114,11 @@ func TestErrMACNotFound(t *testing.T) {
 
 func TestErrMACIPNotFound(t *testing.T) {
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
-	ip := netip.MustParseAddr("192.168.1.100")
+	ip := netip.MustParseAddr("192.0.2.100")
 	err := ErrMACIPNotFound{VNI: 100, MAC: mac, IP: ip}
 	assert.Contains(t, err.Error(), "100")
 	assert.Contains(t, err.Error(), "00:11:22:33:44:55")
-	assert.Contains(t, err.Error(), "192.168.1.100")
+	assert.Contains(t, err.Error(), "192.0.2.100")
 }
 
 func TestErrIMETNotFound(t *testing.T) {
@@ -127,10 +127,10 @@ func TestErrIMETNotFound(t *testing.T) {
 }
 
 func TestErrPrefixNotFound(t *testing.T) {
-	prefix := netip.MustParsePrefix("192.168.1.0/24")
+	prefix := netip.MustParsePrefix("192.0.2.0/24")
 	err := ErrPrefixNotFound{VNI: 100, Prefix: prefix}
 	assert.Contains(t, err.Error(), "100")
-	assert.Contains(t, err.Error(), "192.168.1.0/24")
+	assert.Contains(t, err.Error(), "192.0.2.0/24")
 }
 
 func TestErrRouteEncodingFailed(t *testing.T) {
@@ -196,15 +196,15 @@ func TestErrMACMobilityConflict(t *testing.T) {
 	err := ErrMACMobilityConflict{
 		VNI:         100,
 		MAC:         mac,
-		OldVTEP:     netip.MustParseAddr("10.0.0.1"),
-		NewVTEP:     netip.MustParseAddr("10.0.0.2"),
+		OldVTEP:     netip.MustParseAddr("198.51.100.1"),
+		NewVTEP:     netip.MustParseAddr("198.51.100.2"),
 		OldSequence: 1,
 		NewSequence: 0,
 	}
 	assert.Contains(t, err.Error(), "100")
 	assert.Contains(t, err.Error(), "00:11:22:33:44:55")
-	assert.Contains(t, err.Error(), "10.0.0.1")
-	assert.Contains(t, err.Error(), "10.0.0.2")
+	assert.Contains(t, err.Error(), "198.51.100.1")
+	assert.Contains(t, err.Error(), "198.51.100.2")
 }
 
 func TestErrUnsupportedRouteType(t *testing.T) {
@@ -320,11 +320,11 @@ func TestErrPeerOperationFailed(t *testing.T) {
 	cause := errors.New("connection refused")
 	err := &ErrPeerOperationFailed{
 		Operation:   "add",
-		PeerAddress: netip.MustParseAddr("10.0.0.1"),
+		PeerAddress: netip.MustParseAddr("198.51.100.1"),
 		Cause:       cause,
 	}
 
-	assert.Contains(t, err.Error(), "10.0.0.1")
+	assert.Contains(t, err.Error(), "198.51.100.1")
 	assert.Contains(t, err.Error(), "add")
 	assert.Contains(t, err.Error(), "connection refused")
 	assert.Equal(t, cause, err.Unwrap())
@@ -335,11 +335,11 @@ func TestErrPathOperationFailed(t *testing.T) {
 	cause := errors.New("invalid path")
 	err := &ErrPathOperationFailed{
 		Operation: "announce",
-		Prefix:    netip.MustParsePrefix("192.168.1.0/24"),
+		Prefix:    netip.MustParsePrefix("192.0.2.0/24"),
 		Cause:     cause,
 	}
 
-	assert.Contains(t, err.Error(), "192.168.1.0/24")
+	assert.Contains(t, err.Error(), "192.0.2.0/24")
 	assert.Contains(t, err.Error(), "announce")
 	assert.Contains(t, err.Error(), "invalid path")
 	assert.Equal(t, cause, err.Unwrap())
@@ -376,12 +376,12 @@ func TestErrRIBQueryFailed(t *testing.T) {
 // Test ErrRPKIValidation error type
 func TestErrRPKIValidation(t *testing.T) {
 	err := ErrRPKIValidation{
-		Prefix: netip.MustParsePrefix("192.168.1.0/24"),
+		Prefix: netip.MustParsePrefix("192.0.2.0/24"),
 		ASN:    65000,
 		State:  RPKIStateInvalid,
 	}
 
-	assert.Contains(t, err.Error(), "192.168.1.0/24")
+	assert.Contains(t, err.Error(), "192.0.2.0/24")
 	assert.Contains(t, err.Error(), "65000")
 	// State.String() returns "Invalid" (PascalCase)
 	assert.Contains(t, err.Error(), "Invalid")
@@ -390,12 +390,12 @@ func TestErrRPKIValidation(t *testing.T) {
 // Test ErrRouteDampened error type
 func TestErrRouteDampened(t *testing.T) {
 	err := ErrRouteDampened{
-		Prefix:    netip.MustParsePrefix("192.168.1.0/24"),
+		Prefix:    netip.MustParsePrefix("192.0.2.0/24"),
 		Penalty:   2500,
 		ReuseTime: "5m30s",
 	}
 
-	assert.Contains(t, err.Error(), "192.168.1.0/24")
+	assert.Contains(t, err.Error(), "192.0.2.0/24")
 	assert.Contains(t, err.Error(), "2500")
 	assert.Contains(t, err.Error(), "5m30s")
 }
@@ -454,12 +454,12 @@ func TestErrSessionEstablishmentFailed(t *testing.T) {
 	t.Run("with cause", func(t *testing.T) {
 		cause := errors.New("connection reset")
 		err := ErrSessionEstablishmentFailed{
-			PeerAddress: netip.MustParseAddr("10.0.0.1"),
+			PeerAddress: netip.MustParseAddr("198.51.100.1"),
 			State:       PeerStateActive,
 			Cause:       cause,
 		}
 
-		assert.Contains(t, err.Error(), "10.0.0.1")
+		assert.Contains(t, err.Error(), "198.51.100.1")
 		// State.String() returns "Active" (PascalCase)
 		assert.Contains(t, err.Error(), "Active")
 		assert.Contains(t, err.Error(), "connection reset")
@@ -468,11 +468,11 @@ func TestErrSessionEstablishmentFailed(t *testing.T) {
 
 	t.Run("without cause", func(t *testing.T) {
 		err := ErrSessionEstablishmentFailed{
-			PeerAddress: netip.MustParseAddr("10.0.0.1"),
+			PeerAddress: netip.MustParseAddr("198.51.100.1"),
 			State:       PeerStateIdle,
 		}
 
-		assert.Contains(t, err.Error(), "10.0.0.1")
+		assert.Contains(t, err.Error(), "198.51.100.1")
 		// State.String() returns "Idle" (PascalCase)
 		assert.Contains(t, err.Error(), "Idle")
 		assert.Nil(t, err.Unwrap())
@@ -482,10 +482,10 @@ func TestErrSessionEstablishmentFailed(t *testing.T) {
 // Test ErrPrefixAlreadyAnnounced error type
 func TestErrPrefixAlreadyAnnounced(t *testing.T) {
 	err := &ErrPrefixAlreadyAnnounced{
-		Prefix: netip.MustParsePrefix("192.168.1.0/24"),
+		Prefix: netip.MustParsePrefix("192.0.2.0/24"),
 	}
 
-	assert.Contains(t, err.Error(), "192.168.1.0/24")
+	assert.Contains(t, err.Error(), "192.0.2.0/24")
 	assert.Contains(t, err.Error(), "already announced")
 }
 
@@ -493,11 +493,11 @@ func TestErrPrefixAlreadyAnnounced(t *testing.T) {
 func TestErrAnnouncementFailed(t *testing.T) {
 	cause := errors.New("speaker error")
 	err := &ErrAnnouncementFailed{
-		Prefix: netip.MustParsePrefix("192.168.1.0/24"),
+		Prefix: netip.MustParsePrefix("192.0.2.0/24"),
 		Cause:  cause,
 	}
 
-	assert.Contains(t, err.Error(), "192.168.1.0/24")
+	assert.Contains(t, err.Error(), "192.0.2.0/24")
 	assert.Contains(t, err.Error(), "speaker error")
 	assert.Equal(t, cause, err.Unwrap())
 }
@@ -506,11 +506,11 @@ func TestErrAnnouncementFailed(t *testing.T) {
 func TestErrWithdrawalFailed(t *testing.T) {
 	cause := errors.New("path not found")
 	err := &ErrWithdrawalFailed{
-		Prefix: netip.MustParsePrefix("192.168.1.0/24"),
+		Prefix: netip.MustParsePrefix("192.0.2.0/24"),
 		Cause:  cause,
 	}
 
-	assert.Contains(t, err.Error(), "192.168.1.0/24")
+	assert.Contains(t, err.Error(), "192.0.2.0/24")
 	assert.Contains(t, err.Error(), "path not found")
 	assert.Equal(t, cause, err.Unwrap())
 }
@@ -518,10 +518,10 @@ func TestErrWithdrawalFailed(t *testing.T) {
 // Test ErrPeerExists error type
 func TestErrPeerExists(t *testing.T) {
 	err := &ErrPeerExists{
-		Address: netip.MustParseAddr("10.0.0.1"),
+		Address: netip.MustParseAddr("198.51.100.1"),
 	}
 
-	assert.Contains(t, err.Error(), "10.0.0.1")
+	assert.Contains(t, err.Error(), "198.51.100.1")
 	assert.Contains(t, err.Error(), "already exists")
 }
 
@@ -530,10 +530,10 @@ func TestErrPeerExists(t *testing.T) {
 // (ErrTCPAOSessionBindingUnsupported), so "use tcp-ao" would send the operator
 // from one refusal to another.
 func TestErrAuthTypeUnavailableInFIPS_NamesWhatWorks(t *testing.T) {
-	err := ErrAuthTypeUnavailableInFIPS{Peer: "10.0.0.2", AuthType: AuthTypeMD5}
+	err := ErrAuthTypeUnavailableInFIPS{Peer: "198.51.100.2", AuthType: AuthTypeMD5}
 
 	msg := err.Error()
-	assert.Contains(t, msg, "10.0.0.2")
+	assert.Contains(t, msg, "198.51.100.2")
 	assert.Contains(t, msg, "auth-type md5 is not available in a FIPS build")
 	assert.Contains(t, msg, "use auth-type none")
 	assert.NotContains(t, msg, "use tcp-ao")
@@ -543,12 +543,12 @@ func TestErrAuthTypeUnavailableInFIPS_NamesWhatWorks(t *testing.T) {
 func TestErrDampeningOperationFailed(t *testing.T) {
 	cause := errors.New("internal error")
 	err := &ErrDampeningOperationFailed{
-		Prefix:    netip.MustParsePrefix("192.168.1.0/24"),
+		Prefix:    netip.MustParsePrefix("192.0.2.0/24"),
 		Operation: "record_flap",
 		Cause:     cause,
 	}
 
-	assert.Contains(t, err.Error(), "192.168.1.0/24")
+	assert.Contains(t, err.Error(), "192.0.2.0/24")
 	assert.Contains(t, err.Error(), "record_flap")
 	assert.Contains(t, err.Error(), "internal error")
 	assert.Equal(t, cause, err.Unwrap())

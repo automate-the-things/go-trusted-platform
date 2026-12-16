@@ -224,8 +224,8 @@ func (m *mockIPAMAllocator) Close() error {
 
 // TestNewInMemoryAllocator tests InMemoryAllocator creation.
 func TestNewInMemoryAllocator(t *testing.T) {
-	rangeStart := net.ParseIP("192.168.1.100")
-	rangeEnd := net.ParseIP("192.168.1.200")
+	rangeStart := net.ParseIP("192.0.2.100")
+	rangeEnd := net.ParseIP("192.0.2.200")
 	leaseTime := time.Hour
 
 	allocator := NewInMemoryAllocator(rangeStart, rangeEnd, leaseTime)
@@ -242,8 +242,8 @@ func TestNewInMemoryAllocator(t *testing.T) {
 func TestInMemoryAllocator_Allocate(t *testing.T) {
 	t.Run("allocates new IP for new MAC", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -252,13 +252,13 @@ func TestInMemoryAllocator_Allocate(t *testing.T) {
 		ip, err := allocator.Allocate(ctx, mac, "host1")
 
 		require.NoError(t, err)
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")))
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")))
 	})
 
 	t.Run("reuses existing valid lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -275,8 +275,8 @@ func TestInMemoryAllocator_Allocate(t *testing.T) {
 
 	t.Run("assigns different IPs to different MACs", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac1, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -294,8 +294,8 @@ func TestInMemoryAllocator_Allocate(t *testing.T) {
 
 	t.Run("returns error when no IPs available", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.100"), // Only 1 IP
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.100"), // Only 1 IP
 			time.Hour,
 		)
 		mac1, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -312,8 +312,8 @@ func TestInMemoryAllocator_Allocate(t *testing.T) {
 
 	t.Run("reuses expired lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.100"), // Only 1 IP
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.100"), // Only 1 IP
 			time.Millisecond,
 		)
 		clk := newManualClock()
@@ -340,8 +340,8 @@ func TestInMemoryAllocator_Allocate(t *testing.T) {
 func TestInMemoryAllocator_Release(t *testing.T) {
 	t.Run("releases existing lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -360,8 +360,8 @@ func TestInMemoryAllocator_Release(t *testing.T) {
 
 	t.Run("no error when releasing non-existent lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -376,8 +376,8 @@ func TestInMemoryAllocator_Release(t *testing.T) {
 func TestInMemoryAllocator_GetLease(t *testing.T) {
 	t.Run("returns existing valid lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -394,8 +394,8 @@ func TestInMemoryAllocator_GetLease(t *testing.T) {
 
 	t.Run("returns error for non-existent lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -407,8 +407,8 @@ func TestInMemoryAllocator_GetLease(t *testing.T) {
 
 	t.Run("returns error for expired lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Millisecond,
 		)
 		clk := newManualClock()
@@ -430,8 +430,8 @@ func TestInMemoryAllocator_GetLease(t *testing.T) {
 
 	t.Run("returns copy of lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -443,7 +443,7 @@ func TestInMemoryAllocator_GetLease(t *testing.T) {
 		l1, err := allocator.GetLease(ctx, mac)
 		require.NoError(t, err)
 
-		// Store original last byte value (which is 100 for 192.168.1.100)
+		// Store original last byte value (which is 100 for 192.0.2.100)
 		originalLastByte := l1.IP[len(l1.IP)-1]
 
 		// Modify returned lease's last byte
@@ -460,8 +460,8 @@ func TestInMemoryAllocator_GetLease(t *testing.T) {
 func TestInMemoryAllocator_Renew(t *testing.T) {
 	t.Run("renews existing lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -476,8 +476,8 @@ func TestInMemoryAllocator_Renew(t *testing.T) {
 
 	t.Run("returns error for non-existent lease", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(
-			net.ParseIP("192.168.1.100"),
-			net.ParseIP("192.168.1.200"),
+			net.ParseIP("192.0.2.100"),
+			net.ParseIP("192.0.2.200"),
 			time.Hour,
 		)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
@@ -491,8 +491,8 @@ func TestInMemoryAllocator_Renew(t *testing.T) {
 // TestInMemoryAllocator_ThreadSafety tests concurrent access.
 func TestInMemoryAllocator_ThreadSafety(t *testing.T) {
 	allocator := NewInMemoryAllocator(
-		net.ParseIP("192.168.1.1"),
-		net.ParseIP("192.168.1.254"),
+		net.ParseIP("192.0.2.1"),
+		net.ParseIP("192.0.2.254"),
 		time.Hour,
 	)
 
@@ -520,7 +520,7 @@ func TestInMemoryAllocator_ThreadSafety(t *testing.T) {
 // TestNewIPAMAllocator tests IPAMAllocator creation.
 func TestNewIPAMAllocator(t *testing.T) {
 	t.Run("creates allocator with valid params", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 
@@ -538,7 +538,7 @@ func TestNewIPAMAllocator(t *testing.T) {
 	})
 
 	t.Run("returns error with empty pool ID", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 
 		allocator, err := NewIPAMAllocator(mockAlloc, "", time.Hour)
 
@@ -551,7 +551,7 @@ func TestNewIPAMAllocator(t *testing.T) {
 // TestIPAMAllocator_Allocate tests IPAM-backed allocation.
 func TestIPAMAllocator_Allocate(t *testing.T) {
 	t.Run("allocates from IPAM", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -561,12 +561,12 @@ func TestIPAMAllocator_Allocate(t *testing.T) {
 		ip, err := allocator.Allocate(ctx, mac, "host1")
 
 		require.NoError(t, err)
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")))
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")))
 		assert.Equal(t, 1, allocator.LeaseCount())
 	})
 
 	t.Run("returns cached IP for same MAC", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -585,7 +585,7 @@ func TestIPAMAllocator_Allocate(t *testing.T) {
 	})
 
 	t.Run("returns error when IPAM exhausted", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		mockAlloc.exhausted = true
 
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
@@ -601,7 +601,7 @@ func TestIPAMAllocator_Allocate(t *testing.T) {
 	})
 
 	t.Run("returns typed error on IPAM failure", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		mockAlloc.allocateErr = errors.New("IPAM backend error")
 
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
@@ -621,7 +621,7 @@ func TestIPAMAllocator_Allocate(t *testing.T) {
 // TestIPAMAllocator_Release tests IPAM-backed release.
 func TestIPAMAllocator_Release(t *testing.T) {
 	t.Run("releases allocation in IPAM", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -638,7 +638,7 @@ func TestIPAMAllocator_Release(t *testing.T) {
 	})
 
 	t.Run("no error when releasing non-existent lease", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -650,7 +650,7 @@ func TestIPAMAllocator_Release(t *testing.T) {
 	})
 
 	t.Run("returns error on IPAM failure", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -672,7 +672,7 @@ func TestIPAMAllocator_Release(t *testing.T) {
 // TestIPAMAllocator_GetLease tests lease retrieval.
 func TestIPAMAllocator_GetLease(t *testing.T) {
 	t.Run("returns existing lease", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -688,7 +688,7 @@ func TestIPAMAllocator_GetLease(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent lease", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -700,7 +700,7 @@ func TestIPAMAllocator_GetLease(t *testing.T) {
 	})
 
 	t.Run("returns error for expired lease", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Millisecond)
 		require.NoError(t, err)
 		clk := newManualClock()
@@ -722,7 +722,7 @@ func TestIPAMAllocator_GetLease(t *testing.T) {
 	})
 
 	t.Run("returns copy of lease", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -735,7 +735,7 @@ func TestIPAMAllocator_GetLease(t *testing.T) {
 		l1, err := allocator.GetLease(ctx, mac)
 		require.NoError(t, err)
 
-		// Store original last byte value (which is 100 for 192.168.1.100)
+		// Store original last byte value (which is 100 for 192.0.2.100)
 		originalLastByte := l1.IP[len(l1.IP)-1]
 
 		// Modify returned lease's last byte
@@ -751,7 +751,7 @@ func TestIPAMAllocator_GetLease(t *testing.T) {
 // TestIPAMAllocator_Renew tests lease renewal.
 func TestIPAMAllocator_Renew(t *testing.T) {
 	t.Run("renews existing lease", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -767,7 +767,7 @@ func TestIPAMAllocator_Renew(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent lease", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -779,7 +779,7 @@ func TestIPAMAllocator_Renew(t *testing.T) {
 	})
 
 	t.Run("returns error on IPAM expiration", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -796,7 +796,7 @@ func TestIPAMAllocator_Renew(t *testing.T) {
 	})
 
 	t.Run("returns error on IPAM failure", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -818,7 +818,7 @@ func TestIPAMAllocator_Renew(t *testing.T) {
 // TestIPAMAllocator_LeaseCount tests lease counting.
 func TestIPAMAllocator_LeaseCount(t *testing.T) {
 	t.Run("counts active leases only", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Millisecond*10)
 		require.NoError(t, err)
 		clk := newManualClock()
@@ -847,20 +847,20 @@ func TestIPAMAllocator_LeaseCount(t *testing.T) {
 // TestIPAMAllocator_SyncFromIPAM tests synchronization from IPAM.
 func TestIPAMAllocator_SyncFromIPAM(t *testing.T) {
 	t.Run("syncs allocations from IPAM", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 
 		// Pre-populate IPAM with allocations
-		mockAlloc.allocations["192.168.1.100"] = &ipam.Allocation{
+		mockAlloc.allocations["192.0.2.100"] = &ipam.Allocation{
 			ID:       "alloc1",
 			PoolID:   "pool1",
-			IP:       netip.MustParseAddr("192.168.1.100"),
+			IP:       netip.MustParseAddr("192.0.2.100"),
 			DeviceID: "00:11:22:33:44:55",
 			Status:   ipam.AllocationStatusActive,
 		}
-		mockAlloc.allocations["192.168.1.101"] = &ipam.Allocation{
+		mockAlloc.allocations["192.0.2.101"] = &ipam.Allocation{
 			ID:       "alloc2",
 			PoolID:   "pool1",
-			IP:       netip.MustParseAddr("192.168.1.101"),
+			IP:       netip.MustParseAddr("192.0.2.101"),
 			DeviceID: "00:11:22:33:44:66",
 			Status:   ipam.AllocationStatusActive,
 		}
@@ -876,19 +876,19 @@ func TestIPAMAllocator_SyncFromIPAM(t *testing.T) {
 	})
 
 	t.Run("ignores non-active allocations", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 
-		mockAlloc.allocations["192.168.1.100"] = &ipam.Allocation{
+		mockAlloc.allocations["192.0.2.100"] = &ipam.Allocation{
 			ID:       "alloc1",
 			PoolID:   "pool1",
-			IP:       netip.MustParseAddr("192.168.1.100"),
+			IP:       netip.MustParseAddr("192.0.2.100"),
 			DeviceID: "00:11:22:33:44:55",
 			Status:   ipam.AllocationStatusActive,
 		}
-		mockAlloc.allocations["192.168.1.101"] = &ipam.Allocation{
+		mockAlloc.allocations["192.0.2.101"] = &ipam.Allocation{
 			ID:       "alloc2",
 			PoolID:   "pool1",
-			IP:       netip.MustParseAddr("192.168.1.101"),
+			IP:       netip.MustParseAddr("192.0.2.101"),
 			DeviceID: "00:11:22:33:44:66",
 			Status:   ipam.AllocationStatusReleased, // Should be ignored
 		}
@@ -906,7 +906,7 @@ func TestIPAMAllocator_SyncFromIPAM(t *testing.T) {
 
 // TestIPAMAllocator_ThreadSafety tests concurrent access.
 func TestIPAMAllocator_ThreadSafety(t *testing.T) {
-	mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.1"))
+	mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.1"))
 	allocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 	require.NoError(t, err)
 
@@ -934,14 +934,14 @@ func TestIPAMAllocator_ThreadSafety(t *testing.T) {
 // TestDHCPServer_WithIPAllocator tests DHCP server with custom allocator.
 func TestDHCPServer_WithIPAllocator(t *testing.T) {
 	t.Run("creates server with allocator option", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		ipamAllocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.200"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.200"),
 		}
 
 		server, err := NewDHCPServer(config, nil, WithIPAllocator(ipamAllocator))
@@ -952,14 +952,14 @@ func TestDHCPServer_WithIPAllocator(t *testing.T) {
 	})
 
 	t.Run("uses allocator for IP assignment", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("10.0.0.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("198.51.100.100"))
 		ipamAllocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.200"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.200"),
 		}
 
 		server, err := NewDHCPServer(config, nil, WithIPAllocator(ipamAllocator))
@@ -970,21 +970,21 @@ func TestDHCPServer_WithIPAllocator(t *testing.T) {
 
 		require.NoError(t, err)
 		// Should get IP from IPAM (10.0.0.x) not from config range
-		assert.True(t, ip.Equal(net.ParseIP("10.0.0.100")))
+		assert.True(t, ip.Equal(net.ParseIP("198.51.100.100")))
 	})
 
 	t.Run("SetAllocator updates allocator", func(t *testing.T) {
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.200"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.200"),
 		}
 
 		server, err := NewDHCPServer(config, nil)
 		require.NoError(t, err)
 		assert.Nil(t, server.GetAllocator())
 
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.168.1.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("192.0.2.100"))
 		ipamAllocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
@@ -994,14 +994,14 @@ func TestDHCPServer_WithIPAllocator(t *testing.T) {
 	})
 
 	t.Run("confirmLease uses allocator", func(t *testing.T) {
-		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("10.0.0.100"))
+		mockAlloc := newMockIPAMAllocator("pool1", netip.MustParseAddr("198.51.100.100"))
 		ipamAllocator, err := NewIPAMAllocator(mockAlloc, "pool1", time.Hour)
 		require.NoError(t, err)
 
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.200"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.200"),
 		}
 
 		server, err := NewDHCPServer(config, nil, WithIPAllocator(ipamAllocator))
@@ -1022,9 +1022,9 @@ func TestDHCPServer_WithIPAllocator(t *testing.T) {
 
 	t.Run("fallback to built-in allocation when no allocator", func(t *testing.T) {
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.200"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.200"),
 		}
 
 		server, err := NewDHCPServer(config, nil)
@@ -1035,7 +1035,7 @@ func TestDHCPServer_WithIPAllocator(t *testing.T) {
 
 		require.NoError(t, err)
 		// Should get IP from config range
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")))
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")))
 	})
 }
 
@@ -1079,12 +1079,12 @@ func TestErrorTypes(t *testing.T) {
 	t.Run("ErrIPAMReleaseFailed with cause", func(t *testing.T) {
 		cause := errors.New("release error")
 		err := &ErrIPAMReleaseFailed{
-			IP:    "192.168.1.100",
+			IP:    "192.0.2.100",
 			MAC:   "00:11:22:33:44:55",
 			Cause: cause,
 		}
 
-		assert.Contains(t, err.Error(), "192.168.1.100")
+		assert.Contains(t, err.Error(), "192.0.2.100")
 		assert.Contains(t, err.Error(), "00:11:22:33:44:55")
 		assert.Contains(t, err.Error(), "release error")
 		assert.Equal(t, cause, err.Unwrap())
@@ -1092,23 +1092,23 @@ func TestErrorTypes(t *testing.T) {
 
 	t.Run("ErrIPAMReleaseFailed without cause", func(t *testing.T) {
 		err := &ErrIPAMReleaseFailed{
-			IP:  "192.168.1.100",
+			IP:  "192.0.2.100",
 			MAC: "00:11:22:33:44:55",
 		}
 
-		assert.Contains(t, err.Error(), "192.168.1.100")
+		assert.Contains(t, err.Error(), "192.0.2.100")
 		assert.Nil(t, err.Unwrap())
 	})
 
 	t.Run("ErrIPAMRenewFailed with cause", func(t *testing.T) {
 		cause := errors.New("renew error")
 		err := &ErrIPAMRenewFailed{
-			IP:    "192.168.1.100",
+			IP:    "192.0.2.100",
 			MAC:   "00:11:22:33:44:55",
 			Cause: cause,
 		}
 
-		assert.Contains(t, err.Error(), "192.168.1.100")
+		assert.Contains(t, err.Error(), "192.0.2.100")
 		assert.Contains(t, err.Error(), "00:11:22:33:44:55")
 		assert.Contains(t, err.Error(), "renew error")
 		assert.Equal(t, cause, err.Unwrap())
@@ -1116,11 +1116,11 @@ func TestErrorTypes(t *testing.T) {
 
 	t.Run("ErrIPAMRenewFailed without cause", func(t *testing.T) {
 		err := &ErrIPAMRenewFailed{
-			IP:  "192.168.1.100",
+			IP:  "192.0.2.100",
 			MAC: "00:11:22:33:44:55",
 		}
 
-		assert.Contains(t, err.Error(), "192.168.1.100")
+		assert.Contains(t, err.Error(), "192.0.2.100")
 		assert.Nil(t, err.Unwrap())
 	})
 }
@@ -1132,9 +1132,9 @@ func TestWithPacketConnFactory(t *testing.T) {
 	}
 
 	config := &DHCPConfig{
-		ServerIP:   net.ParseIP("192.168.1.1"),
-		RangeStart: net.ParseIP("192.168.1.100"),
-		RangeEnd:   net.ParseIP("192.168.1.200"),
+		ServerIP:   net.ParseIP("192.0.2.1"),
+		RangeStart: net.ParseIP("192.0.2.100"),
+		RangeEnd:   net.ParseIP("192.0.2.200"),
 	}
 
 	server, err := NewDHCPServer(config, nil, WithPacketConnFactory(mockFactory))

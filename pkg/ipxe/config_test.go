@@ -110,8 +110,8 @@ func TestServerConfig_Validate(t *testing.T) {
 				TFTPPort:       69,
 				EnableDHCP:     true,
 				DHCPInterface:  "lo",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				DHCPSubnetMask: "255.255.255.0",
 				DHCPLeaseTime:  1 * time.Hour,
 				BootEntries: []BootEntry{
@@ -198,8 +198,8 @@ func TestServerConfig_Validate(t *testing.T) {
 				HTTPPort:       8080,
 				TFTPPort:       69,
 				EnableDHCP:     true,
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				BootEntries: []BootEntry{
 					{Name: "test", Description: "Test", Kernel: "vmlinuz"},
 				},
@@ -250,10 +250,10 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			cfg: &ServerConfig{
 				EnableDHCP:     true,
 				DHCPInterface:  "lo",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				DHCPSubnetMask: "255.255.255.0",
-				DHCPGateway:    "192.168.1.1",
+				DHCPGateway:    "192.0.2.1",
 				DHCPDNS:        []string{"8.8.8.8"},
 				DHCPLeaseTime:  1 * time.Hour,
 			},
@@ -263,8 +263,8 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			name: "missing interface",
 			cfg: &ServerConfig{
 				EnableDHCP:     true,
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 			},
 			wantErr: ErrInvalidConfig,
 		},
@@ -273,8 +273,8 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			cfg: &ServerConfig{
 				EnableDHCP:     true,
 				DHCPInterface:  "nonexistent999",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 			},
 			wantErr: ErrInvalidInterface,
 		},
@@ -283,7 +283,7 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			cfg: &ServerConfig{
 				EnableDHCP:    true,
 				DHCPInterface: "lo",
-				DHCPRangeEnd:  "192.168.1.200",
+				DHCPRangeEnd:  "192.0.2.200",
 			},
 			wantErr: ErrInvalidConfig,
 		},
@@ -293,7 +293,7 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 				EnableDHCP:     true,
 				DHCPInterface:  "lo",
 				DHCPRangeStart: "invalid",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeEnd:   "192.0.2.200",
 			},
 			wantErr: ErrInvalidIPRange,
 		},
@@ -302,8 +302,8 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			cfg: &ServerConfig{
 				EnableDHCP:     true,
 				DHCPInterface:  "lo",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				DHCPSubnetMask: "invalid",
 			},
 			wantErr: ErrInvalidConfig,
@@ -313,8 +313,8 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			cfg: &ServerConfig{
 				EnableDHCP:     true,
 				DHCPInterface:  "lo",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				DHCPGateway:    "invalid",
 			},
 			wantErr: ErrInvalidConfig,
@@ -324,8 +324,8 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			cfg: &ServerConfig{
 				EnableDHCP:     true,
 				DHCPInterface:  "lo",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				DHCPDNS:        []string{"invalid"},
 			},
 			wantErr: ErrInvalidConfig,
@@ -336,8 +336,8 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			cfg: &ServerConfig{
 				EnableDHCP:     true,
 				DHCPInterface:  "lo",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				DHCPGateway:    "fd00::1",
 			},
 			wantErr: ErrInvalidConfig,
@@ -347,8 +347,8 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			cfg: &ServerConfig{
 				EnableDHCP:     true,
 				DHCPInterface:  "lo",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				DHCPDNS:        []string{"8.8.8.8", "fd00::53"},
 			},
 			wantErr: ErrInvalidConfig,
@@ -358,8 +358,8 @@ func TestServerConfig_ValidateDHCP(t *testing.T) {
 			cfg: &ServerConfig{
 				EnableDHCP:     true,
 				DHCPInterface:  "lo",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				DHCPLeaseTime:  0,
 			},
 			wantErr: ErrInvalidConfig,
@@ -475,14 +475,14 @@ func TestServerConfig_GetServerIP(t *testing.T) {
 		{
 			name: "with explicit external URL IP",
 			cfg: ServerConfig{
-				ExternalURL: "http://192.168.1.100:8080",
+				ExternalURL: "http://192.0.2.100:8080",
 			},
 			wantErr: false,
 		},
 		{
 			name: "with DHCP server IP",
 			cfg: ServerConfig{
-				DHCPServerIP: "192.168.1.1",
+				DHCPServerIP: "192.0.2.1",
 			},
 			wantErr: false,
 		},
@@ -588,28 +588,28 @@ func TestExtractIPFromURL(t *testing.T) {
 	}{
 		{
 			name:   "HTTP URL with IP and port",
-			urlStr: "http://192.168.1.100:8080",
-			want:   "192.168.1.100",
+			urlStr: "http://192.0.2.100:8080",
+			want:   "192.0.2.100",
 		},
 		{
 			name:   "HTTPS URL with IP and port",
-			urlStr: "https://10.0.0.1:443",
-			want:   "10.0.0.1",
+			urlStr: "https://198.51.100.1:443",
+			want:   "198.51.100.1",
 		},
 		{
 			name:   "IP without scheme",
-			urlStr: "172.16.0.1:8080",
-			want:   "172.16.0.1",
+			urlStr: "203.0.113.1:8080",
+			want:   "203.0.113.1",
 		},
 		{
 			name:   "IP without port",
-			urlStr: "192.168.1.1",
-			want:   "192.168.1.1",
+			urlStr: "192.0.2.1",
+			want:   "192.0.2.1",
 		},
 		{
 			name:   "URL with path",
-			urlStr: "http://192.168.1.100:8080/path/to/resource",
-			want:   "192.168.1.100",
+			urlStr: "http://192.0.2.100:8080/path/to/resource",
+			want:   "192.0.2.100",
 		},
 		{
 			name:   "hostname instead of IP",
@@ -647,21 +647,21 @@ func TestCalculateBroadcastIP(t *testing.T) {
 	}{
 		{
 			name:          "typical class C network",
-			ip:            "192.168.1.10",
+			ip:            "192.0.2.10",
 			mask:          "255.255.255.0",
-			wantBroadcast: "192.168.1.255",
+			wantBroadcast: "192.0.2.255",
 		},
 		{
-			name:          "class B network",
-			ip:            "172.16.10.20",
-			mask:          "255.255.0.0",
-			wantBroadcast: "172.16.255.255",
+			name:          "/15 network",
+			ip:            "198.18.10.20",
+			mask:          "255.254.0.0",
+			wantBroadcast: "198.19.255.255",
 		},
 		{
 			name:          "custom subnet",
-			ip:            "192.168.1.100",
+			ip:            "192.0.2.100",
 			mask:          "255.255.255.128",
-			wantBroadcast: "192.168.1.127",
+			wantBroadcast: "192.0.2.127",
 		},
 	}
 
@@ -702,7 +702,7 @@ func TestCalculateBroadcastIP_NilInputs(t *testing.T) {
 		},
 		{
 			name: "nil mask",
-			ip:   []byte{192, 168, 1, 10},
+			ip:   []byte{192, 0, 2, 10},
 			mask: nil,
 		},
 		{
@@ -769,18 +769,18 @@ func TestExtractIPFromURL_EdgeCases(t *testing.T) {
 	}{
 		{
 			name:   "URL with path after IP",
-			urlStr: "http://192.168.1.100/boot.ipxe",
-			wantIP: "192.168.1.100",
+			urlStr: "http://192.0.2.100/boot.ipxe",
+			wantIP: "192.0.2.100",
 		},
 		{
 			name:   "URL with port and path",
-			urlStr: "http://10.0.0.1:8080/menu.ipxe",
-			wantIP: "10.0.0.1",
+			urlStr: "http://198.51.100.1:8080/menu.ipxe",
+			wantIP: "198.51.100.1",
 		},
 		{
 			name:   "HTTPS URL",
-			urlStr: "https://172.16.0.1:443/files/",
-			wantIP: "172.16.0.1",
+			urlStr: "https://203.0.113.1:443/files/",
+			wantIP: "203.0.113.1",
 		},
 		{
 			name:   "hostname instead of IP",
@@ -799,13 +799,13 @@ func TestExtractIPFromURL_EdgeCases(t *testing.T) {
 		},
 		{
 			name:   "just IP no scheme",
-			urlStr: "192.168.1.1",
-			wantIP: "192.168.1.1",
+			urlStr: "192.0.2.1",
+			wantIP: "192.0.2.1",
 		},
 		{
 			name:   "IP with trailing slash",
-			urlStr: "http://192.168.1.1/",
-			wantIP: "192.168.1.1",
+			urlStr: "http://192.0.2.1/",
+			wantIP: "192.0.2.1",
 		},
 	}
 

@@ -75,7 +75,7 @@ func DefaultAdmittedProfile(serial string) *ProfileResponse {
 		AdmittedNetwork: NetworkConfig{
 			VLAN:    200,
 			UseDHCP: true,
-			DNS:     []string{"10.99.99.2"},
+			DNS:     []string{"192.0.2.53"},
 		},
 		ACLs: []ACLConfig{
 			{

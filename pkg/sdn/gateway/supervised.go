@@ -15,6 +15,7 @@ package gateway
 
 import (
 	"context"
+	"time"
 
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 )
@@ -115,6 +116,76 @@ type ServiceReport struct {
 	Name   string
 	Active bool
 	Health error
+	// Process is the supervisor's view of the process hosting the
+	// service; nil for a service that runs in this process, or when the
+	// supervisor has no view of it.
+	Process *ProcessView
+}
+
+// ProcessState is where the supervisor has a service's process.
+type ProcessState string
+
+const (
+	// ProcessStopped: nothing wants the process; it is not running.
+	ProcessStopped ProcessState = "stopped"
+	// ProcessStarting: a launch is claimed or the child has not yet been
+	// given its desired configuration back.
+	ProcessStarting ProcessState = "starting"
+	// ProcessRunning: the child is up and serving.
+	ProcessRunning ProcessState = "running"
+	// ProcessBackoff: the child exited and the supervisor waits out the
+	// backoff before the next launch.
+	ProcessBackoff ProcessState = "backoff"
+	// ProcessExhausted: the restart budget is spent; the supervisor has
+	// given up until an operator starts the service again.
+	ProcessExhausted ProcessState = "exhausted"
+)
+
+// ProcessView is the supervisor's view of one supervised process: the
+// facts only the parent holds (pid, restart history, backoff, the last
+// exit and the last sd_notify STATUS=) and the cgroup leaf's memory
+// accounting. It lives here, not in pkg/sdn/gateway/process, because that
+// package imports this one.
+type ProcessView struct {
+	// Process is the process name (the class table's Definition.Name).
+	Process string
+	State   ProcessState
+	// PID is the running child's pid; 0 when none runs.
+	PID int
+	// RestartsInWindow counts the unrequested exits inside the current
+	// restart window.
+	RestartsInWindow int
+	// Backoff is the delay before the next relaunch; 0 before any crash.
+	Backoff time.Duration
+	// LastExit is the last unrequested exit, nil when there has been none.
+	LastExit error
+	// LastStatus is the last STATUS= text the current child sent.
+	LastStatus string
+	// Memory is the cgroup leaf's accounting; nil when cgroups are off.
+	Memory *ProcessMemory
+	// MemoryError is why the leaf's accounting could not be read.
+	MemoryError error
+}
+
+// ProcessMemory is a cgroup leaf's memory accounting (memory.current,
+// memory.peak, memory.events). The counters belong to the leaf, so Peak
+// and the event counts carry over a relaunch.
+type ProcessMemory struct {
+	Current int64
+	Peak    int64
+	// HasPeak is false on a kernel without memory.peak (before 5.19).
+	HasPeak bool
+	Max     int64
+	OOM     int64
+	OOMKill int64
+}
+
+// ProcessViewer is implemented by a ServiceSupervisor that can report the
+// process hosting a service. It is separate from ServiceSupervisor so a
+// supervisor without a view still satisfies that interface.
+type ProcessViewer interface {
+	// ServiceProcessView is the view of the process that places service.
+	ServiceProcessView(service string) (ProcessView, error)
 }
 
 // ServiceReports returns one report per registered service handler in
@@ -132,7 +203,15 @@ func (g *Gateway) ServiceReports() []ServiceReport {
 	reports := make([]ServiceReport, 0, len(handlers))
 	for _, name := range order {
 		h := handlers[name]
-		reports = append(reports, ServiceReport{Name: name, Active: h.IsActive(), Health: h.Health()})
+		report := ServiceReport{Name: name, Active: h.IsActive(), Health: h.Health()}
+		if supervised, ok := h.(*supervisedServiceHandler); ok {
+			if viewer, ok := supervised.supervisor.(ProcessViewer); ok {
+				if view, err := viewer.ServiceProcessView(name); err == nil {
+					report.Process = &view
+				}
+			}
+		}
+		reports = append(reports, report)
 	}
 	return reports
 }

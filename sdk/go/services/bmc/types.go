@@ -220,6 +220,10 @@ type EnrollOptions struct {
 	DNSRegister *bool
 	// DANEPublish overrides the profile's dane_publish flag.
 	DANEPublish *bool
+	// DeviceID names the device the enrollment is stamped on (the profile
+	// ID names the BMC profile). Zero, the device already enrolled at the
+	// profile's BMC host is re-enrolled; with none the enroll is refused.
+	DeviceID uint64
 }
 
 // EnrollStep records the outcome of a single step in the enrollment ceremony.

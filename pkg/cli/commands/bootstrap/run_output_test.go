@@ -198,11 +198,17 @@ func TestPrintDiscoveredNodes(t *testing.T) {
 		printDiscoveredNodes([]bootstrap.DiscoveredNode{
 			{Hostname: "cp-01", Role: "control-plane", BMCManaged: true, DiscoveredMACs: []string{"b8:ca:3a:00:00:01"},
 				SystemInfo: &bmc.SystemInfo{Manufacturer: "Dell", Product: "R650"}},
+			{Hostname: "cp-02", Role: "control-plane", BMCManaged: true, DiscoveredMACs: []string{"b8:ca:3a:00:00:02"},
+				SystemInfo:   &bmc.SystemInfo{Manufacturer: "Dell", Product: "R650"},
+				DiscoveredEK: &bootstrap.DiscoveredEK{Serial: "3001", Source: bootstrap.EKSourceConfig}},
 		})
 	})
 
-	assert.Contains(t, out, "Discovered Nodes (1)")
-	assert.Regexp(t, `cp-01\s+control-plane\s+b8:ca:3a:00:00:01\s+bmc\s+Dell R650`, out)
+	assert.Contains(t, out, "Discovered Nodes (2)")
+	assert.Regexp(t, `cp-01\s+control-plane\s+b8:ca:3a:00:00:01\s+bmc\s+Dell R650\s+none\n`, out,
+		"a node without an EK says so")
+	assert.Regexp(t, `cp-02\s+control-plane\s+b8:ca:3a:00:00:02\s+bmc\s+Dell R650\s+3001 \(config\)\n`, out,
+		"a node's EK shows its serial and where it came from")
 }
 
 func TestRunBootstrap_InvalidConfig(t *testing.T) {

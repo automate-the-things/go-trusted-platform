@@ -41,6 +41,8 @@ func (p *Peer) SetEntityID(id uint64) { p.ID = id }
 // key is the peer's natural key.
 func (p *Peer) key() string { return p.TenantID + "/" + p.DeviceID }
 
+func (p *Peer) tenantID() string { return p.TenantID }
+
 // PosturePolicy is a tenant's posture policy (Rego, package vpn.posture). A
 // gateway evaluates the tenant policy whose name equals its configured
 // posture-policy.
@@ -60,6 +62,8 @@ func (p *PosturePolicy) SetEntityID(id uint64) { p.ID = id }
 
 // key is the policy's natural key.
 func (p *PosturePolicy) key() string { return p.TenantID + "/" + p.Name }
+
+func (p *PosturePolicy) tenantID() string { return p.TenantID }
 
 // FNV-1a 64-bit parameters.
 const (

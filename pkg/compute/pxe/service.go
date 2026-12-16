@@ -16,6 +16,7 @@ package pxe
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -47,7 +48,18 @@ type Service interface {
 
 	// State Transitions
 	UpdateDeviceState(ctx context.Context, deviceID string, state ProvisioningState, reason string) error
+
+	// UpdateDeviceStateForIDevID is UpdateDeviceState for a change the
+	// device reported: it compares fingerprint with the recorded IDevID
+	// fingerprint under the same device lock as the transition.
+	UpdateDeviceStateForIDevID(ctx context.Context, deviceID, fingerprint string, state ProvisioningState, reason string) error
 	SetDeviceEnrolled(ctx context.Context, deviceID, certSerial string) error
+	// RecordIDevIDFingerprint stores the device's IDevID fingerprint at
+	// enrolment, before install completion (ruling 673). A re-enrolment
+	// before install completion replaces the recorded fingerprint; once the
+	// install-complete webhook has presented it, the fingerprint is binding
+	// and a later enrolment does not change it (owner ruling 1234).
+	RecordIDevIDFingerprint(ctx context.Context, deviceID, fingerprint string) error
 	AuthorizeDevice(ctx context.Context, deviceID string, targetVLAN uint16) error
 	QuarantineDevice(ctx context.Context, deviceID string, reason string) error
 	RetryDevice(ctx context.Context, deviceID string) error
@@ -73,7 +85,15 @@ type service struct {
 
 	stateManager *StateManager
 	vlanManager  VLANIntegration
-	logger       *logging.Logger
+
+	// deviceStore, when set by WithDeviceStore, holds the device records
+	// the state manager reloads at construction and writes through to.
+	// storeErr is the error of that reload; Initialize refuses to start
+	// with it, so a backend never starts empty over records it could not
+	// read.
+	deviceStore DeviceStore
+	storeErr    error
+	logger      *logging.Logger
 
 	running     atomic.Bool
 	initialized atomic.Bool
@@ -83,6 +103,11 @@ type service struct {
 	// calls cannot both run a server.
 	lifecycle sync.Mutex
 	mu        sync.RWMutex
+
+	// ops is held for reading by every device operation for its whole
+	// call, and for writing by Close, so Close waits for the calls in
+	// flight before it clears config.
+	ops sync.RWMutex
 
 	// deviceOps holds one lock per device ID. Every operation that changes
 	// a device, registration included, holds it from its state check
@@ -148,6 +173,18 @@ func portLockKey(portID string) string {
 	return "port:" + portID
 }
 
+// beginOp enters a device operation. It reports false when the service
+// is not initialized; otherwise the caller must call s.ops.RUnlock when
+// the operation returns.
+func (s *service) beginOp() bool {
+	s.ops.RLock()
+	if !s.initialized.Load() {
+		s.ops.RUnlock()
+		return false
+	}
+	return true
+}
+
 // ipxeRun is one run of an iPXE server, from Start until it exits.
 type ipxeRun struct {
 	server *ipxe.Server
@@ -182,6 +219,17 @@ func WithVLANIntegration(vi VLANIntegration) ServiceOption {
 	}
 }
 
+// WithDeviceStore keeps the service's device records in store (the
+// deployment datastore in the daemon, see DatastoreDeviceStore): NewService
+// reloads every device from it and the state manager writes each change
+// through to it, so a restart finds every device in its state. If the
+// records cannot be read, Initialize fails. WithStateManager wins over it.
+func WithDeviceStore(store DeviceStore) ServiceOption {
+	return func(s *service) {
+		s.deviceStore = store
+	}
+}
+
 // WithIPXEServer sets a pre-configured iPXE server for the service.
 func WithIPXEServer(server *ipxe.Server) ServiceOption {
 	return func(s *service) {
@@ -201,11 +249,37 @@ func NewService(opts ...ServiceOption) Service {
 		svc.logger = logging.DefaultLogger()
 	}
 
+	if svc.stateManager == nil && svc.deviceStore != nil {
+		sm, err := NewStateManagerWithStore(svc.deviceStore)
+		if err != nil {
+			svc.storeErr = err
+		} else {
+			svc.stateManager = sm
+		}
+	}
+
 	if svc.stateManager == nil {
 		svc.stateManager = NewStateManager()
 	}
 
 	return svc
+}
+
+// NewServiceWithStore creates a PXE service whose device state lives on the
+// durable device store kv (row #2424): devices, their states and versions
+// survive a restart and are shared by every service on the same store. The
+// devices already on kv are loaded before it returns. A WithStateManager
+// option is overridden by the store-backed manager; NewService keeps the
+// in-memory manager for tests.
+func NewServiceWithStore(ctx context.Context, kv DeviceKV, opts ...ServiceOption) (Service, error) {
+	sm, err := NewKVStateManager(ctx, kv)
+	if err != nil {
+		return nil, err
+	}
+	all := make([]ServiceOption, 0, len(opts)+1)
+	all = append(all, opts...)
+	all = append(all, WithStateManager(sm))
+	return NewService(all...), nil
 }
 
 // Initialize validates and applies the configuration, creating the iPXE server if needed.
@@ -224,6 +298,13 @@ func (s *service) Initialize(ctx context.Context, config *ServiceConfig) error {
 	if err := config.Validate(); err != nil {
 		return ErrInvalidConfiguration{
 			Reason: err.Error(),
+		}
+	}
+
+	if s.storeErr != nil {
+		return ErrProvisioningFailed{
+			Reason: "failed to load PXE device records",
+			Cause:  s.storeErr,
 		}
 	}
 
@@ -265,6 +346,11 @@ func (s *service) Start(ctx context.Context) error {
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
 
+	// A Close that ran while this Start waited for lifecycle has cleared
+	// the config: check again under the lock (#1896 Codex).
+	if !s.initialized.Load() {
+		return ErrServiceNotInitialized{}
+	}
 	if s.running.Load() {
 		return ErrServiceAlreadyRunning{}
 	}
@@ -365,7 +451,11 @@ func (s *service) watchIPXERun(run *ipxeRun) {
 func (s *service) Stop(ctx context.Context) error {
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
+	return s.stopLocked(ctx)
+}
 
+// stopLocked stops the running iPXE server. Callers hold s.lifecycle.
+func (s *service) stopLocked(ctx context.Context) error {
 	if !s.running.Load() {
 		return ErrServiceNotRunning{}
 	}
@@ -400,14 +490,22 @@ func (s *service) IsRunning() bool {
 
 // Close releases all resources held by the service.
 func (s *service) Close() error {
+	// Wait for the device operations in flight: they read s.config.
+	s.ops.Lock()
+	defer s.ops.Unlock()
+
+	// The running check, the stop and the teardown are one step under
+	// lifecycle, which Start holds until its server is running: a Start
+	// in flight finishes first and its run is stopped here, never cleared
+	// while it listens on (#1896 Codex).
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
 	if s.running.Load() {
-		if err := s.Stop(context.Background()); err != nil {
+		if err := s.stopLocked(context.Background()); err != nil {
 			return err
 		}
 	}
 
-	s.lifecycle.Lock()
-	defer s.lifecycle.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -423,9 +521,10 @@ func (s *service) Close() error {
 
 // RegisterDevice registers a new device for provisioning.
 func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string) (*DeviceInfo, error) {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return nil, ErrServiceNotInitialized{}
 	}
+	defer s.ops.RUnlock()
 
 	mac, err := net.ParseMAC(macAddress)
 	if err != nil {
@@ -454,6 +553,10 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	}
 
 	existing, err := s.stateManager.GetByMAC(mac)
+	var notFound ErrDeviceNotFound
+	if err != nil && !errors.As(err, &notFound) {
+		return nil, err
+	}
 	if err == nil && existing != nil {
 		return nil, ErrDeviceAlreadyExists{
 			DeviceID:   existing.ID,
@@ -461,7 +564,11 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 		}
 	}
 
-	if holder, held := s.stateManager.DeviceIDByPort(portID); held {
+	holder, held, err := s.stateManager.lookupPort(portID)
+	if err != nil {
+		return nil, err
+	}
+	if held {
 		return nil, ErrPortInUse{PortID: portID, DeviceID: holder}
 	}
 
@@ -503,6 +610,7 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	// published with no VLAN assignment (CurrentVLAN 0). A configured
 	// integration that has failed (closed) refuses the registration: it
 	// would otherwise publish an unquarantined device as registered.
+	flowsApplied := false
 	if enfErr := s.enforcementError(); enfErr != nil {
 		if !enforcementAbsent(enfErr) {
 			return nil, ErrNetworkEnforcementRequired{
@@ -521,14 +629,22 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 				Cause:    vlanErr,
 			}
 		}
+		flowsApplied = true
 	}
 
 	if err := s.stateManager.Register(device); err != nil {
-		return nil, ErrProvisioningFailed{
+		regErr := ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to register device",
 			Cause:    err,
 		}
+		// The registration's error is returned as is (transports map it
+		// by type); a failed cleanup is logged with its cause.
+		if cleanupErr := s.removeUnpublishedFlows(ctx, portID, flowsApplied); cleanupErr != nil {
+			s.logger.Error(cleanupErr, "Quarantine flows of an unregistered device left on its port",
+				"device_id", deviceID, "port_id", portID)
+		}
+		return nil, regErr
 	}
 
 	s.logger.Info("Device registered",
@@ -541,11 +657,40 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	return device, nil
 }
 
+// portFlowRemover is implemented by VLAN integrations that can remove every
+// flow of a port (the package's wrapper does, through BlockPort).
+type portFlowRemover interface {
+	BlockPort(ctx context.Context, portID string) error
+}
+
+// removeUnpublishedFlows removes the quarantine flows RegisterDevice applied
+// for a device it then failed to publish, so no flow stays on the port for a
+// MAC no record names. applied is false when no flow was applied. A port a
+// record holds is left alone: its flows are that device's. The caller holds
+// the device's and the port's locks.
+func (s *service) removeUnpublishedFlows(ctx context.Context, portID string, applied bool) error {
+	if !applied || portID == "" {
+		return nil
+	}
+	if _, held := s.stateManager.DeviceIDByPort(portID); held {
+		return nil
+	}
+	remover, ok := s.vlanManager.(portFlowRemover)
+	if !ok {
+		return nil
+	}
+	if err := remover.BlockPort(ctx, portID); err != nil {
+		return fmt.Errorf("remove quarantine flows of unregistered device on port %s: %w", portID, err)
+	}
+	return nil
+}
+
 // GetDevice retrieves a device by its ID.
 func (s *service) GetDevice(ctx context.Context, deviceID string) (*DeviceInfo, error) {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return nil, ErrServiceNotInitialized{}
 	}
+	defer s.ops.RUnlock()
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
@@ -557,9 +702,10 @@ func (s *service) GetDevice(ctx context.Context, deviceID string) (*DeviceInfo, 
 
 // GetDeviceByMAC retrieves a device by its MAC address.
 func (s *service) GetDeviceByMAC(ctx context.Context, mac string) (*DeviceInfo, error) {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return nil, ErrServiceNotInitialized{}
 	}
+	defer s.ops.RUnlock()
 
 	parsedMAC, err := net.ParseMAC(mac)
 	if err != nil {
@@ -579,19 +725,20 @@ func (s *service) GetDeviceByMAC(ctx context.Context, mac string) (*DeviceInfo, 
 
 // ListDevices returns all devices matching the provided filter.
 func (s *service) ListDevices(ctx context.Context, filter *DeviceFilter) ([]*DeviceInfo, error) {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return nil, ErrServiceNotInitialized{}
 	}
+	defer s.ops.RUnlock()
 
-	return s.stateManager.List(filter), nil
+	return s.stateManager.ListDevices(filter)
 }
 
 // RemoveDevice removes a device from the service.
 func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return ErrServiceNotInitialized{}
 	}
-
+	defer s.ops.RUnlock()
 	unlock := s.lockDevice(deviceID)
 	defer unlock()
 
@@ -605,6 +752,21 @@ func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
 	if device.PortID != "" {
 		unlockPort := s.lockDevice(portLockKey(device.PortID))
 		defer unlockPort()
+	}
+
+	// Quarantine the port before the record goes: a removed device must keep
+	// no provisioning or authorized access on it. A failed move keeps the
+	// device registered, so the removal can be retried (#1694).
+	if s.vlanManager != nil && device.PortID != "" {
+		if vlanErr := s.vlanManager.ApplyQuarantineFlows(ctx, device.PortID, device.MACAddress); vlanErr != nil {
+			return ErrVLANTransitionFailed{
+				DeviceID: deviceID,
+				FromVLAN: device.CurrentVLAN,
+				ToVLAN:   s.config.QuarantineVLAN,
+				Reason:   "failed to quarantine the port before removal",
+				Cause:    vlanErr,
+			}
+		}
 	}
 
 	if err := s.stateManager.Unregister(deviceID); err != nil {
@@ -626,10 +788,51 @@ func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
 // UpdateDeviceState transitions a device to a new state.
 // It refuses StateAuthorized: only AuthorizeDevice applies the target VLAN.
 func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state ProvisioningState, reason string) error {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return ErrServiceNotInitialized{}
 	}
+	defer s.ops.RUnlock()
+	defer s.lockDevice(deviceID)()
+	return s.updateDeviceStateLocked(ctx, deviceID, state, reason)
+}
 
+// UpdateDeviceStateForIDevID applies a device-reported state change only
+// when fingerprint is the IDevID fingerprint recorded for the device. The
+// comparison and the transition run under one device lock, so an
+// enrolment recording a new IDevID cannot land between them (#1896 Codex
+// r2). A missing or different fingerprint is ErrIDevIDMismatch.
+func (s *service) UpdateDeviceStateForIDevID(ctx context.Context, deviceID, fingerprint string, state ProvisioningState, reason string) error {
+	if !s.beginOp() {
+		return ErrServiceNotInitialized{}
+	}
+	defer s.ops.RUnlock()
+	defer s.lockDevice(deviceID)()
+
+	device, err := s.stateManager.Get(deviceID)
+	if err != nil {
+		return ErrDeviceNotFound{DeviceID: deviceID}
+	}
+	if device.IDevIDFingerprint == "" || fingerprint == "" ||
+		subtle.ConstantTimeCompare([]byte(device.IDevIDFingerprint), []byte(fingerprint)) != 1 {
+		return ErrIDevIDMismatch{DeviceID: deviceID}
+	}
+	return s.updateDeviceStateLocked(ctx, deviceID, state, reason)
+}
+
+// ErrIDevIDMismatch is returned when a device-reported change is
+// authenticated with an IDevID other than the one recorded for the device.
+type ErrIDevIDMismatch struct {
+	DeviceID string
+}
+
+// Error implements error.
+func (e ErrIDevIDMismatch) Error() string {
+	return "pxe: the authenticated IDevID is not the one recorded for device " + e.DeviceID
+}
+
+// updateDeviceStateLocked is UpdateDeviceState's body; the caller holds
+// the operation read lock and the device lock.
+func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, state ProvisioningState, reason string) error {
 	if !state.IsValid() {
 		return ErrInvalidState{
 			DeviceID: deviceID,
@@ -637,9 +840,6 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 			Reason:   "invalid state",
 		}
 	}
-
-	unlock := s.lockDevice(deviceID)
-	defer unlock()
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
@@ -669,6 +869,11 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 	}
 
 	if err := s.requireEnforcement(deviceID, state); err != nil {
+		// The refusal is returned as is (transports map it by type); a
+		// failure to record it is logged with its cause.
+		if recErr := s.recordRefusedTransition(device, state, reason, err); recErr != nil {
+			s.logger.Error(recErr, "Refused state change not recorded", "device_id", deviceID, "state", state)
+		}
 		return err
 	}
 
@@ -710,12 +915,46 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 	return nil
 }
 
+// recordRefusedTransition keeps, in the device's event history, a state
+// change the service refused because no VLAN integration can isolate the
+// device (a failed-install webhook on a daemon without enforcement, say).
+// The state is unchanged (the event's from and to are the current state),
+// but the reason the caller gave and the refusal are in GetEvents, so the
+// failure is not only in the caller's error. Handlers are not notified: no
+// transition happened. The caller holds the device's lock.
+func (s *service) recordRefusedTransition(device *DeviceInfo, state ProvisioningState, reason string, refusal error) error {
+	event := &ProvisioningEvent{
+		ID:        uuid.New().String(),
+		DeviceID:  device.ID,
+		Timestamp: time.Now(),
+		EventType: stateToEventType(state),
+		FromState: device.State,
+		ToState:   device.State,
+		Details: map[string]string{
+			"requested_state": string(state),
+			"refused":         refusal.Error(),
+		},
+		Error: reason,
+	}
+	if reason != "" {
+		event.Details["reason"] = reason
+	}
+	err := s.stateManager.UpdateDevice(device.ID, func(d *DeviceInfo) error {
+		d.Events = append(d.Events, event)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("record refused %s transition of device %s: %w", state, device.ID, err)
+	}
+	return nil
+}
+
 // SetDeviceEnrolled marks a device as enrolled with the provided certificate serial.
 func (s *service) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial string) error {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return ErrServiceNotInitialized{}
 	}
-
+	defer s.ops.RUnlock()
 	unlock := s.lockDevice(deviceID)
 	defer unlock()
 
@@ -761,12 +1000,88 @@ func (s *service) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial st
 	return nil
 }
 
-// AuthorizeDevice authorizes a device for production network access.
-func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVLAN uint16) error {
-	if !s.initialized.Load() {
+// RecordIDevIDFingerprint stores the IDevID fingerprint (lower-case hex
+// SHA-256 of the IDevID certificate's DER) the device presented at
+// enrolment. Per ruling 70 and ruling 673, enrolment comes before install
+// completion: the fingerprint is accepted while the device is discovered,
+// booting or installing, and refused once the install is complete. It
+// makes no state transition. Re-recording the same fingerprint is a no-op.
+// A different fingerprint is a re-enrolment (for example a certificate
+// delivery that failed after the finalize hook): it replaces the recorded
+// one in every pre-completion state (discovered, booting, installing), and
+// is refused once the install is complete; RetryDevice starts a new
+// attempt and clears it.
+func (s *service) RecordIDevIDFingerprint(ctx context.Context, deviceID, fingerprint string) error {
+	if !s.beginOp() {
 		return ErrServiceNotInitialized{}
 	}
+	defer s.ops.RUnlock()
+	defer s.lockDevice(deviceID)()
+	if !isIDevIDFingerprint(fingerprint) {
+		return ErrInvalidConfiguration{
+			Field:  "idevid_fingerprint",
+			Reason: "must be 64 lower-case hex characters (SHA-256)",
+		}
+	}
 
+	device, err := s.stateManager.Get(deviceID)
+	if err != nil {
+		return ErrDeviceNotFound{DeviceID: deviceID}
+	}
+
+	updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
+		switch d.State {
+		case StateDiscovered, StateBooting, StateInstalling:
+		default:
+			return ErrInvalidStateTransition{
+				DeviceID:  deviceID,
+				FromState: string(d.State),
+				ToState:   string(d.State),
+				Reason:    "the IDevID fingerprint is recorded at enrolment, before install completion",
+			}
+		}
+		// The finalize hook records before the CA commits the certificate,
+		// so a storage or delivery failure there is followed by a
+		// re-enrolment that issues a different IDevID. Before install
+		// completion (discovered, booting or installing) the device has
+		// reported no certificate in use, so the later fingerprint
+		// replaces the earlier one in every one of those states; the
+		// install-complete webhook then accepts only the IDevID the device
+		// actually received, and past it the state check above refuses.
+		d.IDevIDFingerprint = fingerprint
+		return nil
+	})
+	if updateErr != nil {
+		return updateErr
+	}
+
+	s.logger.Info("Device IDevID fingerprint recorded",
+		"device_id", deviceID,
+		"mac_address", device.MACAddress.String(),
+		"idevid_fingerprint", fingerprint,
+	)
+	return nil
+}
+
+// isIDevIDFingerprint reports whether fp is a lower-case hex SHA-256 digest.
+func isIDevIDFingerprint(fp string) bool {
+	if len(fp) != 64 {
+		return false
+	}
+	for _, c := range fp {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// AuthorizeDevice authorizes a device for production network access.
+func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVLAN uint16) error {
+	if !s.beginOp() {
+		return ErrServiceNotInitialized{}
+	}
+	defer s.ops.RUnlock()
 	if targetVLAN < MinVLANID || targetVLAN > MaxVLANID {
 		return ErrVLANTransitionFailed{
 			DeviceID: deviceID,
@@ -783,6 +1098,15 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
+	// Enforcement is checked before the state: a daemon that cannot
+	// isolate the device refuses every authorization, so a client that
+	// answers a state refusal by moving the device to authorizing (the
+	// platformctl authorize command does) never moves it only to be
+	// refused again.
+	if err := s.requireEnforcement(deviceID, StateAuthorized); err != nil {
+		return err
+	}
+
 	if !device.State.CanTransitionTo(StateAuthorized) {
 		return ErrInvalidStateTransition{
 			DeviceID:  deviceID,
@@ -790,10 +1114,6 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 			ToState:   string(StateAuthorized),
 			Reason:    "device must be in authorizing state",
 		}
-	}
-
-	if err := s.requireEnforcement(deviceID, StateAuthorized); err != nil {
-		return err
 	}
 
 	oldVLAN := device.CurrentVLAN
@@ -841,10 +1161,10 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 
 // QuarantineDevice moves a device to quarantine state.
 func (s *service) QuarantineDevice(ctx context.Context, deviceID string, reason string) error {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return ErrServiceNotInitialized{}
 	}
-
+	defer s.ops.RUnlock()
 	unlock := s.lockDevice(deviceID)
 	defer unlock()
 
@@ -898,12 +1218,14 @@ func (s *service) QuarantineDevice(ctx context.Context, deviceID string, reason 
 	return nil
 }
 
-// RetryDevice resets a device to discovered state for retry.
+// RetryDevice resets a device to discovered state for retry. A retry is a new
+// provisioning attempt, so it clears the IDevID fingerprint the previous
+// attempt recorded: the retried install enrols a new IDevID.
 func (s *service) RetryDevice(ctx context.Context, deviceID string) error {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return ErrServiceNotInitialized{}
 	}
-
+	defer s.ops.RUnlock()
 	unlock := s.lockDevice(deviceID)
 	defer unlock()
 
@@ -931,6 +1253,7 @@ func (s *service) RetryDevice(ctx context.Context, deviceID string) error {
 
 	updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
 		d.RetryCount++
+		d.IDevIDFingerprint = ""
 		return nil
 	})
 	if updateErr != nil {
@@ -959,9 +1282,10 @@ func (s *service) RetryDevice(ctx context.Context, deviceID string) error {
 
 // GetEvents retrieves all events for a device.
 func (s *service) GetEvents(ctx context.Context, deviceID string) ([]*ProvisioningEvent, error) {
-	if !s.initialized.Load() {
+	if !s.beginOp() {
 		return nil, ErrServiceNotInitialized{}
 	}
+	defer s.ops.RUnlock()
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {

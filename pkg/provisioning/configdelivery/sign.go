@@ -95,7 +95,7 @@ func (s *Service) SignDigest(ctx context.Context, req *SignRequest) (*SignRespon
 	// Cryptographically bind the signing request to the device's hardware EK,
 	// exactly as ResolveConfig binds delivered config. A missing or mismatched
 	// EK certificate rejects the request before any signing occurs.
-	if err := s.verifyEKBinding(profile, req.EKCert); err != nil {
+	if err := s.verifyEKBinding(ctx, profile, req.EKCert); err != nil {
 		s.logger.Warn("configdelivery: sign ek binding verification failed",
 			slog.Uint64("profile_id", profile.ID),
 			slog.String("ek_serial", req.EKSerial),

@@ -20,8 +20,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // CredentialPrefix is the canonical path prefix for BMC credentials
@@ -36,7 +34,7 @@ const CredentialPrefix = "bmc/"
 // Callers must call Destroy when finished to release the password.
 type Credentials struct {
 	Username string
-	Password *memguard.MemoryEnclave
+	Password Secret
 }
 
 // CredentialVersion represents a point-in-time snapshot of credentials.
@@ -54,7 +52,7 @@ type CredentialVersion struct {
 func NewCredentials(username string, password []byte) *Credentials {
 	return &Credentials{
 		Username: username,
-		Password: memguard.NewMemoryEnclave(password),
+		Password: NewSecret(password),
 	}
 }
 
@@ -64,7 +62,7 @@ func NewCredentials(username string, password []byte) *Credentials {
 func NewCredentialsFromStrings(username, password string) *Credentials {
 	return &Credentials{
 		Username: username,
-		Password: memguard.NewMemoryEnclaveFromString(password),
+		Password: NewSecretFromString(password),
 	}
 }
 
@@ -96,7 +94,7 @@ func (c *Credentials) Clone() *Credentials {
 	pwBytes := append([]byte(nil), c.Password.Bytes()...)
 	return &Credentials{
 		Username: c.Username,
-		Password: memguard.NewMemoryEnclave(pwBytes),
+		Password: NewSecret(pwBytes),
 	}
 }
 
@@ -197,7 +195,7 @@ func UnmarshalCredentials(b []byte) (*Credentials, error) {
 	pwBytes := []byte(rec.Password)
 	creds := &Credentials{
 		Username: rec.Username,
-		Password: memguard.NewMemoryEnclave(pwBytes),
+		Password: NewSecret(pwBytes),
 	}
 	// Scrub the intermediate string backing via the []byte view.
 	// Go strings are immutable so we can only zero the copy we owned

@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy/metering"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
@@ -356,6 +357,17 @@ func BuildGateway(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) (*
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if !assembled {
+			closeHostRuntime(host, logger)
+		}
+	}()
+	if err := wireProvisioningRuntime(ctx, cfg, anchor, host); err != nil {
+		return nil, err
+	}
+	if err := wireAnycastRuntime(ctx, cfg, anchor, host); err != nil {
+		return nil, err
+	}
 	gwCfg.Host = host
 
 	gw, err := gateway.NewGateway(gwCfg)
@@ -452,10 +464,12 @@ func BuildProxyHandler(pcfg *proxysvc.Config, resolver trust.Resolver, anchor *t
 		return nil, &proxysvc.ErrClientCARequired{}
 	}
 
+	meter := metering.New()
 	deps := proxy.Deps{
 		ServerTLS: serverTLS,
 		Logger:    logger,
 		Audit:     buildAuditSink(pcfg.Audit, logger),
+		Meter:     meter,
 	}
 
 	var matrixProvider *proxysvc.ZoneMatrixProvider
@@ -511,6 +525,7 @@ func BuildProxyHandler(pcfg *proxysvc.Config, resolver trust.Resolver, anchor *t
 		Engine: engine,
 		Syncer: syncer,
 		Logger: logger,
+		Meter:  meter,
 	})
 }
 
@@ -920,6 +935,13 @@ func buildHostRuntime(cfg *ServeConfig, anchor *trust.Anchor, logger *slog.Logge
 	if hub := vpnHubListeners(cfg, resolver != nil); len(hub) > 0 {
 		inventory, _ := host.Listeners.(hostfw.StaticInventory)
 		host.Listeners = append(inventory, hub...)
+	}
+	// So are the dhcp section's server port, the pxe section's boot ports and
+	// the edge section's onboarding port.
+	served := append(dhcpListeners(cfg), pxeListeners(cfg)...)
+	if served = append(served, edgeListeners(cfg)...); len(served) > 0 {
+		inventory, _ := host.Listeners.(hostfw.StaticInventory)
+		host.Listeners = append(inventory, served...)
 	}
 	return host, nil
 }

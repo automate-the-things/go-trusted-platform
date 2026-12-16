@@ -37,7 +37,7 @@ func TestServerConfig_Clone(t *testing.T) {
 				{
 					Name:    "eth0",
 					Network: NetworkPublic,
-					Address: netip.MustParseAddr("192.168.1.1"),
+					Address: netip.MustParseAddr("192.0.2.1"),
 					PoolID:  "pool-1",
 					Options: DHCPOptions{
 						LeaseTime:  12 * time.Hour,
@@ -105,7 +105,7 @@ func TestServerConfig_Validate(t *testing.T) {
 			Interfaces: []InterfaceConfig{
 				{
 					Name:    "eth0",
-					Address: netip.MustParseAddr("192.168.1.1"),
+					Address: netip.MustParseAddr("192.0.2.1"),
 					PoolID:  "pool-1",
 				},
 			},
@@ -120,7 +120,7 @@ func TestServerConfig_Validate(t *testing.T) {
 			Interfaces: []InterfaceConfig{
 				{
 					Name:    "eth0",
-					Address: netip.MustParseAddr("192.168.1.1"),
+					Address: netip.MustParseAddr("192.0.2.1"),
 					PoolID:  "pool-1",
 				},
 			},
@@ -135,7 +135,7 @@ func TestServerConfig_Validate(t *testing.T) {
 			Interfaces: []InterfaceConfig{
 				{
 					Name:    "eth0",
-					Address: netip.MustParseAddr("192.168.1.1"),
+					Address: netip.MustParseAddr("192.0.2.1"),
 					PoolID:  "pool-1",
 				},
 			},
@@ -150,7 +150,7 @@ func TestServerConfig_Validate(t *testing.T) {
 			Interfaces: []InterfaceConfig{
 				{
 					Name:    "eth0",
-					Address: netip.MustParseAddr("192.168.1.1"),
+					Address: netip.MustParseAddr("192.0.2.1"),
 					PoolID:  "pool-1",
 				},
 			},
@@ -165,7 +165,7 @@ func TestServerConfig_Validate(t *testing.T) {
 			Interfaces: []InterfaceConfig{
 				{
 					Name:    "eth0",
-					Address: netip.MustParseAddr("192.168.1.1"),
+					Address: netip.MustParseAddr("192.0.2.1"),
 					PoolID:  "pool-1",
 				},
 			},
@@ -185,7 +185,7 @@ func TestInterfaceConfig_Clone(t *testing.T) {
 		cfg := &InterfaceConfig{
 			Name:    "eth0",
 			Network: NetworkPublic,
-			Address: netip.MustParseAddr("192.168.1.1"),
+			Address: netip.MustParseAddr("192.0.2.1"),
 			PoolID:  "pool-1",
 			Options: DHCPOptions{
 				LeaseTime:  12 * time.Hour,
@@ -213,7 +213,7 @@ func TestInterfaceConfig_Validate(t *testing.T) {
 
 	t.Run("empty name returns error", func(t *testing.T) {
 		cfg := &InterfaceConfig{
-			Address: netip.MustParseAddr("192.168.1.1"),
+			Address: netip.MustParseAddr("192.0.2.1"),
 			PoolID:  "pool-1",
 		}
 		err := cfg.Validate()
@@ -232,7 +232,7 @@ func TestInterfaceConfig_Validate(t *testing.T) {
 	t.Run("empty pool ID returns error", func(t *testing.T) {
 		cfg := &InterfaceConfig{
 			Name:    "eth0",
-			Address: netip.MustParseAddr("192.168.1.1"),
+			Address: netip.MustParseAddr("192.0.2.1"),
 		}
 		err := cfg.Validate()
 		assert.ErrorIs(t, err, ErrPoolIDRequired)
@@ -242,7 +242,7 @@ func TestInterfaceConfig_Validate(t *testing.T) {
 		cfg := &InterfaceConfig{
 			Name:    "eth0",
 			Network: "invalid",
-			Address: netip.MustParseAddr("192.168.1.1"),
+			Address: netip.MustParseAddr("192.0.2.1"),
 			PoolID:  "pool-1",
 		}
 		err := cfg.Validate()
@@ -253,7 +253,7 @@ func TestInterfaceConfig_Validate(t *testing.T) {
 		cfg := &InterfaceConfig{
 			Name:    "eth0",
 			Network: NetworkPublic,
-			Address: netip.MustParseAddr("192.168.1.1"),
+			Address: netip.MustParseAddr("192.0.2.1"),
 			PoolID:  "pool-1",
 		}
 		err := cfg.Validate()
@@ -264,7 +264,7 @@ func TestInterfaceConfig_Validate(t *testing.T) {
 		cfg := &InterfaceConfig{
 			Name:    "eth0",
 			Network: NetworkPrivate,
-			Address: netip.MustParseAddr("10.0.0.1"),
+			Address: netip.MustParseAddr("198.51.100.1"),
 			PoolID:  "pool-1",
 		}
 		err := cfg.Validate()
@@ -274,7 +274,7 @@ func TestInterfaceConfig_Validate(t *testing.T) {
 	t.Run("valid config without network type", func(t *testing.T) {
 		cfg := &InterfaceConfig{
 			Name:    "eth0",
-			Address: netip.MustParseAddr("192.168.1.1"),
+			Address: netip.MustParseAddr("192.0.2.1"),
 			PoolID:  "pool-1",
 		}
 		err := cfg.Validate()
@@ -291,7 +291,7 @@ func TestDHCPOptions_Clone(t *testing.T) {
 	t.Run("clones all fields", func(t *testing.T) {
 		opts := &DHCPOptions{
 			SubnetMask:   net.CIDRMask(24, 32),
-			Router:       netip.MustParseAddr("192.168.1.1"),
+			Router:       netip.MustParseAddr("192.0.2.1"),
 			DNS:          []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("8.8.4.4")},
 			DomainName:   "example.com",
 			LeaseTime:    24 * time.Hour,
@@ -300,7 +300,7 @@ func TestDHCPOptions_Clone(t *testing.T) {
 			NTPServers:   []netip.Addr{netip.MustParseAddr("129.6.15.28")}, // NIST NTP server IP
 			MTU:          1500,
 			Hostname:     "host1",
-			NextServer:   net.ParseIP("192.168.1.10"),
+			NextServer:   net.ParseIP("192.0.2.10"),
 			BootFileName: "/pxelinux.0",
 		}
 
@@ -367,7 +367,7 @@ func TestLease_Clone(t *testing.T) {
 		now := time.Now()
 
 		l := &Lease{
-			IP:          netip.MustParseAddr("192.168.1.100"),
+			IP:          netip.MustParseAddr("192.0.2.100"),
 			MAC:         mac,
 			Hostname:    "host1",
 			PoolID:      "pool-1",
@@ -537,7 +537,7 @@ func TestPXEOptions_Clone(t *testing.T) {
 
 	t.Run("clones all fields", func(t *testing.T) {
 		opts := &PXEOptions{
-			NextServer:   net.ParseIP("192.168.1.10"),
+			NextServer:   net.ParseIP("192.0.2.10"),
 			BootFileName: "/pxelinux.0",
 			TFTPRoot:     "/tftp",
 			ArchitectureFilters: map[uint16]string{
@@ -575,14 +575,14 @@ func TestPXEOptions_Validate(t *testing.T) {
 	})
 
 	t.Run("empty boot file returns error", func(t *testing.T) {
-		opts := &PXEOptions{NextServer: net.ParseIP("192.168.1.10")}
+		opts := &PXEOptions{NextServer: net.ParseIP("192.0.2.10")}
 		err := opts.Validate()
 		assert.ErrorIs(t, err, ErrInvalidBootFile)
 	})
 
 	t.Run("valid options", func(t *testing.T) {
 		opts := &PXEOptions{
-			NextServer:   net.ParseIP("192.168.1.10"),
+			NextServer:   net.ParseIP("192.0.2.10"),
 			BootFileName: "/pxelinux.0",
 		}
 		err := opts.Validate()
@@ -592,7 +592,7 @@ func TestPXEOptions_Validate(t *testing.T) {
 
 func TestPXEOptions_GetBootFileForArch(t *testing.T) {
 	opts := &PXEOptions{
-		NextServer:   net.ParseIP("192.168.1.10"),
+		NextServer:   net.ParseIP("192.0.2.10"),
 		BootFileName: "/default.0",
 		ArchitectureFilters: map[uint16]string{
 			7: "/efi/bootx64.efi",
@@ -611,7 +611,7 @@ func TestPXEOptions_GetBootFileForArch(t *testing.T) {
 
 	t.Run("returns default when no filters", func(t *testing.T) {
 		opts2 := &PXEOptions{
-			NextServer:   net.ParseIP("192.168.1.10"),
+			NextServer:   net.ParseIP("192.0.2.10"),
 			BootFileName: "/default.0",
 		}
 		assert.Equal(t, "/default.0", opts2.GetBootFileForArch(7))
@@ -631,7 +631,7 @@ func TestLeaseRequest_Clone(t *testing.T) {
 			PoolID:        "pool-1",
 			Interface:     "eth0",
 			Hostname:      "host1",
-			RequestedIP:   netip.MustParseAddr("192.168.1.100"),
+			RequestedIP:   netip.MustParseAddr("192.0.2.100"),
 			LeaseDuration: 24 * time.Hour,
 			ClientID:      []byte{0x01, 0x02, 0x03},
 			VendorClass:   "PXEClient",

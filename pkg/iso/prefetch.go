@@ -111,7 +111,8 @@ type PreFetchConfig struct {
 	// prefetched with them. See PlatformPackages.
 	PlatformAPKDir string
 
-	// GatewayRole adds the gateway's packages (tpconfig.GatewaydPackages):
+	// GatewayRole adds the gateway's packages (tpconfig.GatewaydPackagesFor
+	// the kernel package):
 	// the bundled platform config enables the gateway role.
 	GatewayRole bool
 }
@@ -379,11 +380,12 @@ func (c *PreFetchConfig) installedPackages() []string {
 	if c.PlatformAPKDir != "" {
 		packages = append(packages, PlatformPackages()...)
 	}
-	// A gateway's Jool translator (#603). jool-modules-lts depends on one
-	// exact linux-lts build, so it is carried only alongside that kernel;
-	// with any other kernel it would drag linux-lts onto the node.
-	if c.GatewayRole && !c.FIPS && !c.SkipKernel && c.kernelPackage() == defaultKernelPackage {
-		packages = append(packages, tpconfig.GatewaydPackages...)
+	// A gateway's Jool translator (#603). Each module package depends on
+	// one exact kernel build, so the module follows the kernel package
+	// (jool-modules-lts with linux-lts, jool-modules-rpi with linux-rpi);
+	// a kernel with no module package gets none rather than a second kernel.
+	if c.GatewayRole && !c.FIPS && !c.SkipKernel {
+		packages = append(packages, tpconfig.GatewaydPackagesFor(c.kernelPackage())...)
 	}
 	return append(packages, c.ExtraPackages...)
 }
@@ -405,6 +407,23 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 			Operation: "load_index",
 			Reason:    "failed to load package index",
 			Err:       err,
+		}
+	}
+
+	// A package the build names in extra_packages is installed offline from
+	// this repository, so one the mirror does not carry fails the build
+	// (#353): warning past it marked an incomplete repository as the node's
+	// only package source. Missing transitive dependencies are still only
+	// warned on, as they may be virtual names no index entry provides. A
+	// name is a package's own or one an index entry provides (cmd:<x>,
+	// so:<x>, pc:<x>), as apk add accepts; the providing package is carried.
+	for _, name := range b.config.ExtraPackages {
+		if b.findPackage(name) == nil {
+			return &ErrPreFetchFailed{
+				Operation: "resolve_packages",
+				Reason:    "extra_packages names a package the mirror does not carry (no index entry has that name or provides it)",
+				Err:       &ErrPackageNotFound{Package: name},
+			}
 		}
 	}
 

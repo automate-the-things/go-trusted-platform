@@ -1,88 +1,83 @@
-# P2P control plane — Modes
+# P2P network — Modes
 
-> **Status: PROPOSED (not normative)** · Scope: rows `p2p-mode` and `hybrid-mode` (*proposed*, `future`) · Last verified: 2026-12-01
-> Proposed design under architect review; not a specification. Nothing on this page is approved, and no code may be written for it until the owner approves the design and SPEC rows carry it.
-> Design only: nothing on this page is built. See [README.md](README.md) for ownership and seams.
-> The feature folder is: [README.md](README.md) · [modes.md](modes.md) · [claims.md](claims.md) · [ingress.md](ingress.md) · [launch-stages.md](launch-stages.md).
+> **Status: NORMATIVE** · Scope: rows `p2p-mode` and `hybrid-mode` (`future`) · Last verified: 2026-12-09
+> Conflicts with this document are defects. Fix them here first.
+> Design only. See [ownership.md](ownership.md) for the seams.
 
 ---
 
 ## 1. The three modes
 
-| Mode | Control plane runs | Joined to the network |
-|---|---|---|
-| Local | On the tenant's own cluster | No |
-| Hybrid | On the tenant's own cluster | Yes: it publishes records, uses the network CA and log, and may co-sign |
-| P2P | In a cell hosted by network nodes | Yes |
+| Mode | Control plane runs | Joined to the network | Scope |
+|---|---|---|---|
+| Local | On the deployment's own cluster | No | A deployment |
+| Hybrid | On the deployment's own cluster | Yes: it publishes records, uses the network CA and log, and may co-sign | A deployment |
+| P2P | In a cell hosted by network nodes | Yes | A tenant |
 
-Local is what the platform is today: one deployment, one cluster engine and
-one datastore, go-qrdb's, reached through go-quicbaas.
-
-`hosted-control-plane` (future) is a fourth, separate mode: a managed control
-plane run by one provider. It is not P2P mode, and these pages do not change
-its row.
+`hosted-control-plane` (future) is a separate mode: a managed control plane run
+by one provider. These pages do not change its row.
 
 ## 2. Local
 
-No change. Nothing in the P2P design is required for a Local deployment, and a
-Local deployment publishes nothing.
+Today's product, unchanged. A Local deployment needs nothing from the network
+and publishes nothing.
 
-## 3. Hybrid (`hybrid-mode`, *proposed*)
+## 3. Hybrid (`hybrid-mode`)
 
-The tenant keeps its own cluster and its own data. It joins the network to:
+A deployment keeps its own cluster and data and joins the network to:
 
-- publish node and service records to the directory, so its services appear
-  in network search;
-- take certificates from the network's threshold CA and log its effects
-  (admissions, claims, certificates) on the trust log;
-- serve as a co-signer of trust-log checkpoints.
+- publish node, service and resource records, so its services appear in
+  network search;
+- take network-facing certificates from the network's threshold CA and log its
+  effects (admissions, claims, certificates) on the trust log;
+- serve as a co-signer of log checkpoints, if its co-signer key meets the
+  custody rule ([architecture.md](architecture.md) §6.1).
 
-Every one of these reaches the platform through the go-quicbaas SDK: records
-through the service registry, the CA and log through the go-xkms re-exports.
-A Hybrid deployment never hosts another tenant's cell.
+Each reaches the platform through the go-quicbaas SDK. A Hybrid deployment never
+hosts another tenant's cell.
 
-## 4. P2P (`p2p-mode`, *proposed*)
+The deployment keeps its own go-xkms CA for its tenants and devices. What the
+network CA issues to a Hybrid deployment is network-facing identities only
+(its admission certificate, its published records' signing keys), with no
+cross-signing, so a device
+enrolled in Local mode keeps trusting what it trusted.
 
-The tenant runs no server. Its control-plane state is a **cell**: its
-databases under go-qrdb's `raft` isolation rung, a dedicated Raft group per
-database, with three to five replicas on attested nodes that other operators
-run.
+Co-signers on ordinary hardware with a TPM qualify only if their key use is
+bound to a governed measurement. The co-signer set is governed, so Hybrid
+co-signers joining or leaving change `n` only by vote.
 
-What the platform relies on from below, each a provider row:
+## 4. P2P (`p2p-mode`)
 
-- **Placement** by operator, site, hardware vendor and jurisdiction, chosen
-  unpredictably and verifiably (go-qrdb).
-- **Per-tenant encryption of the Raft log**, required before another operator
-  hosts a cell; today the rung's log sits in the shared host log store
-  (go-qrdb).
-- **Ephemeral replicas**: a replica joins with a fresh attestation and takes
-  state from the group, never from its own disk (go-qrdb).
-- **Logged, attestation-gated reconfiguration**, one member at a time.
-- **Strict tenant isolation** (go-qrdb, in progress).
+The tenant runs no server. Its control-plane state is a cell
+([architecture.md](architecture.md) §7) with three to five replicas on attested
+nodes that operators run. The tenant's account creates the cell
+([admission.md](admission.md) §1).
 
-What the platform adds:
+What the platform adds: the mode switch, the account flow, publishing the
+cell's location as a directory record, and the device flow, which is the same in
+every mode ([claims.md](claims.md)).
 
-- the mode switch and the tenant-facing flow: an account at any gateway, a
-  cell created for it, the cell's location published as a directory record;
-- the device flow in [claims.md](claims.md), which is the same in every mode;
-- moving a cell between hosted and self-run nodes, which is replica
-  replacement; for a self-managed tenant each new replica needs the tenant's
-  recovery share quorum.
+Key custody for a tenant with no server: the cell's data keys live only inside
+the replicas' custody boundaries and are released to a replica that joins with a
+fresh attestation. The tenant holds the recovery shares; a tenant that loses
+every administrator and its recovery shares loses its cell, because no operator
+can open it.
 
-## 5. Fault model, as the platform sees it
+## 5. Moves between modes
 
-- A cell stays available while a majority of its replicas are live and
-  honest.
-- Its confidentiality holds while the custody boundary of every replica
-  holds.
-- Its integrity holds if the tenant's administrators' keys and the co-signer
-  threshold hold. A replica can forge neither a command (signed by the
-  administrator) nor configuration (signed for the device), and co-signed
-  checkpoints expose a rollback or a fork.
-- Operators are assumed hostile to availability.
+| From | To | How | Condition |
+|---|---|---|---|
+| Local | Hybrid | The deployment joins: its nodes are admitted ([admission.md](admission.md) §3) and it starts publishing | The deployment's measurement is on the governed list |
+| Hybrid | Local | The deployment withdraws its records; its admission is revoked by a logged entry | None |
+| Local or Hybrid tenant | P2P | Replica replacement: network nodes join the tenant's Raft groups one at a time, then the self-run replicas leave | The tenant is on the `raft` rung in its own store, with its Raft log under its own key |
+| Local or Hybrid tenant on another rung | P2P | Export from the deployment and import into a new cell | go-qrdb tenant export and import, designed before stage 1 |
+| P2P | Local or Hybrid | Replica replacement in the other direction; each self-run replica needs the tenant's share quorum | The receiving deployment is the tenant's |
 
-## 6. Open questions
+A tenant's isolation rung is fixed once it holds data, so a deployment that may
+move tenants to P2P creates them on the `raft` rung.
 
-See [README.md](README.md#6-open-questions): the network model (1) decides how
-a cell is hosted; directory privacy (2) decides what a cell location record
-reveals.
+## 6. Fault model
+
+As [architecture.md](architecture.md) §5. Operators are assumed hostile to
+availability; confidentiality rests on every replica's custody boundary;
+integrity rests on administrator keys and the co-signer threshold.

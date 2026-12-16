@@ -95,7 +95,7 @@ func TestNTPRouterServesEveryOperation(t *testing.T) {
 			Mode:    "both",
 		},
 		sources: []*platformv1.NTPSource{
-			{Address: "10.4.200.1", State: "selected", Reachable: true},
+			{Address: "198.18.200.1", State: "selected", Reachable: true},
 		},
 	}
 	router := mountRouter(server)

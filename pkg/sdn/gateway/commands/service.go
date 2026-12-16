@@ -108,6 +108,12 @@ type serviceDeps struct {
 	// resolveVPNHubKey resolves the WireGuard hub's key before
 	// EnterHardened, for vpnDataPlanes. Nil, or a nil key, builds no hub.
 	resolveVPNHubKey func(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) *vpnHubKey
+	// parentIdentity opens the supervisor's pidfd, the identity the child's
+	// control socket admits as its supervisor (docs/gateway/supervisor.md
+	// (f), "Caller identity"). It runs before EnterHardened; a failure ends
+	// the child (fail closed). Nil serves in uid mode, for a test that dials
+	// the socket from its own process.
+	parentIdentity func() (*ipc.Identity, error)
 }
 
 // vpnHubKey is the WireGuard hub's private key, resolved before
@@ -173,6 +179,7 @@ func runService(cmd *cobra.Command, args []string) error {
 		vpnDataPlanes:     vpnDataPlanes,
 		removeStaleVPNHub: removeStaleVPNHub,
 		resolveVPNHubKey:  resolveVPNHubKey,
+		parentIdentity:    ipc.OpenParentIdentity,
 	}
 	return serveProcess(ctx, args[0], opts, deps, buildServeLogger())
 }
@@ -212,6 +219,15 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 			hubKey = deps.resolveVPNHubKey(ctx, cfg, logger)
 			defer hubKey.erase()
 		}
+	}
+	var identity *ipc.Identity
+	if deps.parentIdentity != nil {
+		id, err := deps.parentIdentity()
+		if err != nil {
+			return err
+		}
+		identity = id
+		defer func() { _ = identity.Close() }()
 	}
 	if err := deps.enterHardened(def, opts.uid, opts.gid); err != nil {
 		return err
@@ -265,7 +281,7 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 	if planesErr != nil && !errors.As(planesErr, &unenforced) {
 		return planesErr
 	}
-	server := ipc.NewServer(gw, servicePolicy(def, opts, cfg.Process))
+	server := ipc.NewServer(gw, withIdentity(servicePolicy(def, opts, cfg.Process), def, identity))
 	server.SetServices(services)
 	// The planes start with the child and before the socket is bound, so
 	// the first peer RPC finds them up; one that fails to start is reported
@@ -437,6 +453,24 @@ func servicePolicy(def process.Definition, opts serviceOptions, settings *proces
 	return policy
 }
 
+// withIdentity puts policy in identity mode when identity is non-nil: the
+// supervisor is the parent's pidfd, never a uid, and the processes that
+// follow def are the peers admitted beside it (the vpn process on the
+// wireguard socket). A nil identity leaves policy in uid mode.
+func withIdentity(policy ipc.Policy, def process.Definition, identity *ipc.Identity) ipc.Policy {
+	if identity == nil {
+		return policy
+	}
+	policy.Identity = identity
+	policy.VPNPeers = nil
+	for _, other := range process.Definitions() {
+		if other.Follows == def.Name {
+			policy.VPNPeers = append(policy.VPNPeers, other.Name)
+		}
+	}
+	return policy
+}
+
 // datapathServices is what the datapath child serves platformd live on
 // GatewayServicesService (#660): the gateway's load balancer and NAT64, and
 // a perf service on the runtime's OVS client. Every other process serves
@@ -499,13 +533,22 @@ func stopVPNPlanes(host *vpn.PlaneHost) error {
 	return host.Stop(ctx)
 }
 
-// closeGatewayRuntime releases the OVS runtime a gateway holds, if any.
+// closeGatewayRuntime releases the host runtime's platformd connections and
+// the OVS runtime a gateway holds, if any.
 func closeGatewayRuntime(gw *gateway.Gateway, logger *slog.Logger) {
+	closeHostRuntime(gw.GetConfig().Host, logger)
 	rt := gw.GetConfig().Runtime
 	if rt == nil {
 		return
 	}
 	if err := rt.Close(); err != nil {
 		logger.Warn("OVS runtime close failed", slog.Any("error", err))
+	}
+}
+
+// closeHostRuntime releases the platformd connections of a host runtime.
+func closeHostRuntime(host *gateway.HostRuntime, logger *slog.Logger) {
+	if err := host.Close(); err != nil {
+		logger.Warn("gatewayd: closing the host runtime's platformd connection failed", slog.Any("error", err))
 	}
 }

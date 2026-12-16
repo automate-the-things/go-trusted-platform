@@ -35,7 +35,7 @@ func TestWithVTEPLogger_ReplacesTheConstructorLogger(t *testing.T) {
 	require.NoError(t, m.Start(context.Background()))
 
 	assert.Contains(t, optionOut.String(), "VTEP manager started")
-	assert.Contains(t, optionOut.String(), "local_vtep=10.0.0.1")
+	assert.Contains(t, optionOut.String(), "local_vtep=192.0.2.1")
 	assert.Empty(t, constructorOut.String(), "the option logger supersedes the constructor's")
 }
 

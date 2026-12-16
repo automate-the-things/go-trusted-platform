@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/jeremyhahn/go-trusted-platform/internal/fipsmode"
 )
 
 const (
@@ -30,7 +32,8 @@ const (
 	DefaultAgentPort = 7443
 
 	// TransportSSH reaches the deploy target over SSH (*SSHClient). It is
-	// the transport when DeployConfig.Transport is empty.
+	// the transport when DeployConfig.Transport is empty outside a FIPS
+	// process (DefaultTransportForMode).
 	TransportSSH = "ssh"
 
 	// TransportQUIC reaches the deploy target's QUIC deploy agent
@@ -68,10 +71,12 @@ var volatileDirs = []string{"/tmp", "/run", "/dev/shm"}
 
 // DeployConfig holds deployment configuration.
 type DeployConfig struct {
-	// Host is the SSH hostname or IP address.
+	// Host is the deploy target's hostname or IP address, for either
+	// transport.
 	Host string
 
-	// Port is the SSH port (default: 22).
+	// Port is the SSH port (default: 22); the QUIC transport uses
+	// AgentPort instead.
 	Port int
 
 	// User is the SSH username.
@@ -87,7 +92,9 @@ type DeployConfig struct {
 	KnownHostsPath string
 
 	// Transport selects how the deployer reaches the target: TransportSSH
-	// (empty means SSH) or TransportQUIC, the QUIC deploy agent. With QUIC
+	// or TransportQUIC, the QUIC deploy agent. ApplyDefaults fills an empty
+	// one with DefaultTransportForMode: QUIC in a FIPS process, else SSH.
+	// With QUIC
 	// the SSH fields are unused and the Agent* fields are required.
 	Transport string
 
@@ -119,7 +126,8 @@ type DeployConfig struct {
 	// ConfigDir is the local config directory to copy.
 	ConfigDir string
 
-	// DataDir is the host-side directory the deployer SSHes into and
+	// DataDir is the host-side directory the deployer stages into (over
+	// either transport) and
 	// bind-mounts into the bootstrap container as /data. Empty means
 	// DefaultRemoteDataDir. The deployer stages the manifest and the
 	// netboot media build here before starting the container; the image
@@ -305,12 +313,12 @@ func RegisterTransport(name string, factory RemoteHostFactory) {
 }
 
 // NewRemoteHost builds the RemoteHost for config.Transport (empty means
-// SSH). The host is not connected. A transport that is not registered is
+// DefaultTransportForMode for this process: QUIC under FIPS, else SSH). The host is not connected. A transport that is not registered is
 // an ErrInvalidDeployConfig: there is no fallback to SSH.
 func NewRemoteHost(config *DeployConfig) (RemoteHost, error) {
 	name := config.Transport
 	if name == "" {
-		name = TransportSSH
+		name = DefaultTransportForMode(fipsmode.Enabled())
 	}
 	transportsMu.RLock()
 	factory, ok := transports[name]
@@ -328,11 +336,27 @@ func newSSHRemoteHost(config *DeployConfig) (RemoteHost, error) {
 
 // ApplyDefaults fills in zero-valued fields with sensible defaults.
 func (c *DeployConfig) ApplyDefaults() {
+	c.applyDefaultsForMode(fipsmode.Enabled())
+}
+
+// DefaultTransportForMode is the transport an empty Transport means: in a
+// FIPS process (fips true) the QUIC deploy agent, since SSH is not a FIPS
+// transport; otherwise SSH, as before.
+func DefaultTransportForMode(fips bool) string {
+	if fips {
+		return TransportQUIC
+	}
+	return TransportSSH
+}
+
+// applyDefaultsForMode is ApplyDefaults with the FIPS mode as a parameter,
+// so both modes are tested in one process.
+func (c *DeployConfig) applyDefaultsForMode(fips bool) {
 	if c.Port == 0 {
 		c.Port = DefaultSSHPort
 	}
 	if c.Transport == "" {
-		c.Transport = TransportSSH
+		c.Transport = DefaultTransportForMode(fips)
 	}
 	if c.AgentPort == 0 {
 		c.AgentPort = DefaultAgentPort

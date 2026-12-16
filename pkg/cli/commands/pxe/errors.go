@@ -15,8 +15,6 @@ package pxe
 
 import "fmt"
 
-// ErrDeviceIDRequired is returned when a verb that names one device is given
-// an empty device ID.
 // minTargetVLAN and maxTargetVLAN bound --target-vlan: 802.1Q VLAN IDs
 // 0 and 4095 are reserved.
 const (
@@ -59,6 +57,8 @@ func (e *ErrInvalidPageBound) Error() string {
 	return fmt.Sprintf("%s %d must not be negative", e.Flag, e.Value)
 }
 
+// ErrDeviceIDRequired is returned when a verb that names one device is given
+// an empty device ID.
 type ErrDeviceIDRequired struct {
 	Verb string
 }
@@ -109,8 +109,6 @@ func (e *ErrCertificateSerialRequired) Error() string {
 	return "pxe set-enrolled: --certificate-serial is required"
 }
 
-// ErrInvalidMAC is a missing or unparseable MAC address (--mac or a
-// get-by-mac argument), refused before any call.
 // ErrPortRequired is returned when register is run without --port: the
 // server refuses a device with no OVS port ID, so it is refused before any call.
 type ErrPortRequired struct{}
@@ -119,6 +117,8 @@ func (e *ErrPortRequired) Error() string {
 	return "pxe register: --port is required"
 }
 
+// ErrInvalidMAC is a missing or unparseable MAC address (--mac or a
+// get-by-mac argument), refused before any call.
 type ErrInvalidMAC struct {
 	Value string
 }

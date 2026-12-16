@@ -109,10 +109,10 @@ func luksRemoveKeyCall(device string) luksParityCall {
 	return luksParityCall{
 		name: "remove_key",
 		mcp: func(ctx context.Context, p *MCPServiceProvider) (interface{}, error) {
-			return p.LUKSRemoveKey(ctx, map[string]interface{}{"device": device, "slot": float64(1)})
+			return p.LUKSRemoveKey(ctx, map[string]interface{}{"device": device, "slot": float64(1), "confirm": true})
 		},
 		grpc: func(ctx context.Context, g *LUKSGRPCService) (interface{}, error) {
-			return g.RemoveKey(ctx, &platformv1.LUKSRemoveKeyRequest{Device: device, Slot: 1})
+			return g.RemoveKey(ctx, &platformv1.LUKSRemoveKeyRequest{Device: device, Slot: 1, Confirm: true})
 		},
 	}
 }
@@ -296,11 +296,11 @@ func TestMCPLUKS_WriteAnswersMatchGRPC(t *testing.T) {
 		t.Errorf("change_passphrase: MCP %v, gRPC %v", got, grpcChanged.GetChanged())
 	}
 
-	removed, err := provider.LUKSRemoveKey(ctx, map[string]interface{}{"device": "/dev/x", "slot": float64(1)})
+	removed, err := provider.LUKSRemoveKey(ctx, map[string]interface{}{"device": "/dev/x", "slot": float64(1), "confirm": true})
 	if err != nil {
 		t.Fatalf("MCP remove_key: %v", err)
 	}
-	grpcRemoved, err := grpcSvc.RemoveKey(ctx, &platformv1.LUKSRemoveKeyRequest{Device: "/dev/x", Slot: 1})
+	grpcRemoved, err := grpcSvc.RemoveKey(ctx, &platformv1.LUKSRemoveKeyRequest{Device: "/dev/x", Slot: 1, Confirm: true})
 	if err != nil {
 		t.Fatalf("gRPC remove_key: %v", err)
 	}

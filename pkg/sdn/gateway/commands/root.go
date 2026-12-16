@@ -17,6 +17,7 @@ package commands
 
 import (
 	"log"
+	"os"
 	"os/signal"
 	"runtime"
 	"syscall"
@@ -105,8 +106,5 @@ func initConfig() {
 
 // Execute runs the root command.
 func Execute() error {
-	if err := rootCmd.Execute(); err != nil {
-		return err
-	}
-	return nil
+	return executeArgs(os.Args)
 }

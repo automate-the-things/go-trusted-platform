@@ -52,6 +52,8 @@ func init() {
 		wireDecoder(platformv1.KeyManagementService_Encrypt_FullMethodName, decodeKMSEncrypt)
 	restResponseDecoders[platformv1.KeyManagementService_Sign_FullMethodName] =
 		wireDecoder(platformv1.KeyManagementService_Sign_FullMethodName, decodeKMSSign)
+	restResponseDecoders[platformv1.KeyManagementService_BackendStatus_FullMethodName] =
+		wireDecoder(platformv1.KeyManagementService_BackendStatus_FullMethodName, decodeKMSBackendStatus)
 }
 
 // encodeKMSDecrypt sends the key version under the route's "version" name.
@@ -134,6 +136,38 @@ func decodeKMSSign(raw []byte) (*platformv1.SignResponse, error) {
 		KeyId:      reply.KeyID,
 		KeyVersion: reply.Version,
 		Signature:  reply.Signature,
+	}, nil
+}
+
+// kmsBackendStatusReply is the webservice backend status route's reply.
+type kmsBackendStatusReply struct {
+	BackendType  string          `json:"backend_type"`
+	Status       string          `json:"status"`
+	Device       string          `json:"device"`
+	Region       string          `json:"region"`
+	KeyID        string          `json:"key_id"`
+	PCRBanks     []string        `json:"pcr_banks"`
+	PCRRegisters []int32         `json:"pcr_registers"`
+	Capabilities map[string]bool `json:"capabilities"`
+}
+
+// decodeKMSBackendStatus reads the backend status route's reply; the
+// route's status string is the backend's, so it fills BackendStatus.
+func decodeKMSBackendStatus(raw []byte) (*platformv1.BackendStatusResponse, error) {
+	var reply kmsBackendStatusReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, ErrUnmarshalFailed{Err: err}
+	}
+	return &platformv1.BackendStatusResponse{
+		Status:        &platformv1.Status{Success: true},
+		BackendType:   reply.BackendType,
+		BackendStatus: reply.Status,
+		Device:        reply.Device,
+		Region:        reply.Region,
+		KeyId:         reply.KeyID,
+		PcrBanks:      reply.PCRBanks,
+		PcrRegisters:  reply.PCRRegisters,
+		Capabilities:  reply.Capabilities,
 	}, nil
 }
 

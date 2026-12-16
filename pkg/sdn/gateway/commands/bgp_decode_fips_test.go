@@ -34,7 +34,7 @@ func assertMD5NeighborValidateContract(t *testing.T, b *bgp.BGPConfig) {
 	err := b.Validate()
 	var unavailable bgp.ErrAuthTypeUnavailableInFIPS
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
-	assert.Equal(t, "10.255.0.2", unavailable.Peer)
+	assert.Equal(t, "192.0.2.2", unavailable.Peer)
 	assert.Equal(t, bgp.AuthTypeMD5, unavailable.AuthType)
 }
 
@@ -47,6 +47,6 @@ func assertShippedTemplateValidateContract(t *testing.T, b *bgp.BGPConfig) {
 	err := b.Validate()
 	var unavailable bgp.ErrAuthTypeUnavailableInFIPS
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
-	assert.Equal(t, "10.4.128.3", unavailable.Peer, "the first peer in the shipped file")
+	assert.Equal(t, "198.18.128.3", unavailable.Peer, "the first peer in the shipped file")
 	assert.Equal(t, bgp.AuthTypeMD5, unavailable.AuthType)
 }

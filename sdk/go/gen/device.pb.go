@@ -937,7 +937,13 @@ type DeviceProfile struct {
 	// golden_fw_hash is the hex SHA-256 (32 bytes) of the firmware the device
 	// is expected to run (#1699). Writable on create and update; an update
 	// that omits it keeps the stored value.
-	GoldenFwHash  string `protobuf:"bytes,29,opt,name=golden_fw_hash,json=goldenFwHash,proto3" json:"golden_fw_hash,omitempty"`
+	GoldenFwHash string `protobuf:"bytes,29,opt,name=golden_fw_hash,json=goldenFwHash,proto3" json:"golden_fw_hash,omitempty"`
+	// device_class is the MCU board family the device enrolls as (#1095): one
+	// of avr, rp2350, esp32-c6, nrf54l15, stm32h5; empty means the profile is
+	// not an MCU device. Any other value is refused with INVALID_ARGUMENT.
+	// Writable on create and update; an update that omits it keeps the stored
+	// value.
+	DeviceClass   string `protobuf:"bytes,30,opt,name=device_class,json=deviceClass,proto3" json:"device_class,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1150,6 +1156,13 @@ func (x *DeviceProfile) GetDiceDeviceId() string {
 func (x *DeviceProfile) GetGoldenFwHash() string {
 	if x != nil {
 		return x.GoldenFwHash
+	}
+	return ""
+}
+
+func (x *DeviceProfile) GetDeviceClass() string {
+	if x != nil {
+		return x.DeviceClass
 	}
 	return ""
 }
@@ -5172,7 +5185,8 @@ const file_device_proto_rawDesc = "" +
 	"\x04port\x18\x02 \x01(\x05R\x04port\x12\x1a\n" +
 	"\busername\x18\x03 \x01(\tR\busername\x12\x1a\n" +
 	"\bpassword\x18\x04 \x01(\tR\bpassword\x12\x1a\n" +
-	"\bprotocol\x18\x05 \x01(\tR\bprotocol\"\xee\t\n" +
+	"\bprotocol\x18\x05 \x01(\tR\bprotocol\"\x91\n" +
+	"\n" +
 	"\rDeviceProfile\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
@@ -5205,7 +5219,8 @@ const file_device_proto_rawDesc = "" +
 	"\x0ftls_server_name\x18\x1a \x01(\tR\rtlsServerName\x12;\n" +
 	"\fpcr_baseline\x18\x1b \x01(\v2\x18.platform.v1.PCRBaselineR\vpcrBaseline\x12$\n" +
 	"\x0edice_device_id\x18\x1c \x01(\tR\fdiceDeviceId\x12$\n" +
-	"\x0egolden_fw_hash\x18\x1d \x01(\tR\fgoldenFwHash\x1a\\\n" +
+	"\x0egolden_fw_hash\x18\x1d \x01(\tR\fgoldenFwHash\x12!\n" +
+	"\fdevice_class\x18\x1e \x01(\tR\vdeviceClass\x1a\\\n" +
 	"\rNetworksEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
 	"\x05value\x18\x02 \x01(\v2\x1f.platform.v1.NetworkPhaseConfigR\x05value:\x028\x01J\x04\b\x06\x10\aJ\x04\b\a\x10\bJ\x04\b\b\x10\tR\x14provisioning_networkR\x12production_networkR\x12quarantine_network\"\x92\x02\n" +

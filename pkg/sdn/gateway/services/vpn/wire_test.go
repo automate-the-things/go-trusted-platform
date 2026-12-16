@@ -98,7 +98,7 @@ func TestLeaseToWire_RenewAtOpensTheWindowBeforeExpiry(t *testing.T) {
 	issued := time.Unix(1760300000, 0)
 	lease := &Lease{
 		ID: "l-1", DeviceID: "laptop-1", TenantID: "acme",
-		Address: netip.MustParsePrefix("10.8.0.2/32"), Zones: []string{"management"},
+		Address: netip.MustParsePrefix("192.0.2.2/32"), Zones: []string{"management"},
 		DataPlane: DataPlaneMASQUE, IssuedAt: issued, ExpiresAt: issued.Add(8 * time.Hour),
 		Renewals: 2, Verdict: VerdictSummary{Passed: true, Cryptographic: true, ProfileID: 9},
 	}
@@ -106,7 +106,7 @@ func TestLeaseToWire_RenewAtOpensTheWindowBeforeExpiry(t *testing.T) {
 
 	w := LeaseToWire(lease, time.Hour, ep)
 
-	assert.Equal(t, "10.8.0.2/32", w.Address)
+	assert.Equal(t, "192.0.2.2/32", w.Address)
 	assert.Equal(t, issued.Unix(), w.IssuedAtUnix)
 	assert.Equal(t, issued.Add(8*time.Hour).Unix(), w.ExpiresAtUnix)
 	assert.Equal(t, issued.Add(7*time.Hour).Unix(), w.RenewAtUnix)

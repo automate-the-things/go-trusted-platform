@@ -10,9 +10,11 @@ authorization model are defined once in [`docs/daemon/api.md`](../daemon/api.md)
 this page lists only what is specific to LUKS. **Unix is gRPC over a Unix
 domain socket**, so gRPC and Unix share a column.
 
-Every server transport is registered, but the service behind it has no backend
-or root checker injected, so each capability answers *backend not configured*
-or *root required* today ([engineering.md](engineering.md) §6).
+Every server transport is registered on one service, and platformd's startup
+injects the go-luks2 backend and the root checker into it
+([engineering.md](engineering.md) §6). A mutating capability answers *root
+required* when platformd does not run as root; *backend not configured* is
+left for a host that skips that wiring.
 
 ---
 
@@ -87,7 +89,7 @@ Field names per transport:
 | EnrollFIDO2 | `device`, `existing_passphrase`, `credential_id`, `require_pin`, `require_uv` | first three | `slot`, `token_id` |
 | EnrollTPM | `device`, `existing_passphrase`, `pcrs` (int list), `handle` | first two | `slot`, `token_id` |
 | EnrollRecovery | `device`, `existing_passphrase` | both | `slot`, `recovery_key` |
-| RemoveKey | `device`, `slot` | both | `removed` |
+| RemoveKey | `device`, `slot`, `confirm` (bool, must be `true`) | all | `removed` |
 | TestUnlock | `device`, `slot` | both | `unlocked` |
 | ChangePassphrase | `device`, `slot`, `old_passphrase`, `new_passphrase` | all | `changed` |
 

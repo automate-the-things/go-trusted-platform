@@ -19,6 +19,29 @@ import (
 	"testing"
 )
 
+// TestNewGUIBindingsExposesIDevID pins that the desktop window binds the
+// IDevID service for its Identity view (row #2055), on the shared connection.
+func TestNewGUIBindingsExposesIDevID(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	conn, bindings := newGUIBindings(logger)
+
+	var found *IDevIDBinding
+	for _, b := range bindings {
+		if idb, ok := b.(*IDevIDBinding); ok {
+			if found != nil {
+				t.Fatal("IDevIDBinding is bound twice")
+			}
+			found = idb
+		}
+	}
+	if found == nil {
+		t.Fatal("newGUIBindings does not bind IDevIDBinding")
+	}
+	if found.conn != conn {
+		t.Error("IDevIDBinding does not share the window's connection binding")
+	}
+}
+
 // The desktop window exposes the Registry binding to its frontend, sharing
 // the window's connection. Without it window.go.main.RegistryBinding is
 // undefined in the real app and the Registry view throws on mount.

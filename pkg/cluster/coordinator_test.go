@@ -467,7 +467,7 @@ func TestCoordinator_Join(t *testing.T) {
 		_ = coord.Start(ctx)
 		defer func() { _ = coord.Stop(ctx) }()
 
-		err := coord.Join(ctx, []string{"192.168.1.1:7000"})
+		err := coord.Join(ctx, []string{"192.0.2.1:7000"})
 		if err != nil {
 			t.Fatalf("Join() error = %v", err)
 		}
@@ -481,7 +481,7 @@ func TestCoordinator_Join(t *testing.T) {
 		coord, _ := createTestCoordinator(t)
 		ctx := context.Background()
 
-		err := coord.Join(ctx, []string{"192.168.1.1:7000"})
+		err := coord.Join(ctx, []string{"192.0.2.1:7000"})
 		if err == nil {
 			t.Error("Join() should return error when not running")
 		}
@@ -514,7 +514,7 @@ func TestCoordinator_Join(t *testing.T) {
 
 		membership.joinError = errors.New("join failed")
 
-		err := coord.Join(ctx, []string{"192.168.1.1:7000"})
+		err := coord.Join(ctx, []string{"192.0.2.1:7000"})
 		if err == nil {
 			t.Error("Join() should return error on membership failure")
 		}

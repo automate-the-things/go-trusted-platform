@@ -49,12 +49,12 @@ const (
 	hubNSPeerAddr  = "10.99.0.7"
 	hubNSStrayAddr = "10.99.0.9"
 
-	hubNSMgmtGW    = "10.4.10.1"
-	hubNSMgmtAddr  = "10.4.10.2"
-	hubNSCPGW      = "10.4.20.1"
-	hubNSCPAddr    = "10.4.20.2"
-	hubNSStoreGW   = "10.4.30.1"
-	hubNSStoreAddr = "10.4.30.2"
+	hubNSMgmtGW    = "198.18.10.1"
+	hubNSMgmtAddr  = "198.18.10.2"
+	hubNSCPGW      = "198.18.20.1"
+	hubNSCPAddr    = "198.18.20.2"
+	hubNSStoreGW   = "198.18.30.1"
+	hubNSStoreAddr = "198.18.30.2"
 
 	hubNSMgmtPort    = 18080
 	hubNSCPAcmePort  = 8443

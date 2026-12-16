@@ -112,7 +112,7 @@ func compatTestProfile() *platformv1.DeviceProfile {
 			CustomAttributes: map[string]string{"rack": "r1"},
 		},
 		Bmc: &platformv1.BMCConfig{
-			Address:  "10.4.6.103",
+			Address:  "198.18.6.103",
 			Port:     623,
 			Username: "admin",
 			Protocol: "ipmi",

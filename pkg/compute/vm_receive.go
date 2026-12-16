@@ -880,6 +880,48 @@ func receiverDisk(o *QEMUOrchestrator, spec MigrationSpec, workDir string) (stri
 	return disk, false, nil
 }
 
+// receiverQEMUConfig builds the receiving QEMU's machine config for spec in
+// workDir, and reports whether its disk must be created. The receiver is
+// adopted as a managed instance, so it carries the same serial transcript and
+// console socket as one Create launches: StreamVMLogs and AttachConsole find
+// them under the instance's WorkDir (serialLogPath, consoleSocketPath).
+func receiverQEMUConfig(o *QEMUOrchestrator, spec MigrationSpec, workDir string) (*qemu.Config, bool, error) {
+	diskSize := spec.Config.DiskSize
+	if diskSize == "" {
+		diskSize = o.config.DefaultDiskSize
+	}
+	memory := spec.Config.Memory
+	if memory <= 0 {
+		memory = o.config.DefaultMemory
+	}
+	cpus := spec.Config.CPUs
+	if cpus <= 0 {
+		cpus = o.config.DefaultCPUs
+	}
+	networkMode := spec.Config.NetworkMode
+	if networkMode == "" {
+		networkMode = "bridge"
+	}
+
+	qcfg := o.config.qemuBase()
+	diskPath, createDisk, err := receiverDisk(o, spec, workDir)
+	if err != nil {
+		return nil, false, err
+	}
+	qcfg.DiskPath = diskPath
+	qcfg.DiskSize = diskSize
+	qcfg.Memory = memory
+	qcfg.CPUs = cpus
+	qcfg.WorkDir = workDir
+	qcfg.SecureBoot = spec.Config.SecureBoot
+	qcfg.EnableKVM = spec.Config.EnableKVM
+	qcfg.NetworkMode = networkMode
+	qcfg.MACAddress = spec.Config.MACAddress
+	qcfg.SerialLogFile = filepath.Join(workDir, "serial.log")
+	qcfg.ConsoleSocketPath = filepath.Join(workDir, "console.sock")
+	return qcfg, createDisk, nil
+}
+
 func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) (incomingReceiver, error) {
 	o := p.orchestrator
 
@@ -897,37 +939,10 @@ func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) 
 		}
 	}()
 
-	diskSize := p.spec.Config.DiskSize
-	if diskSize == "" {
-		diskSize = o.config.DefaultDiskSize
-	}
-	memory := p.spec.Config.Memory
-	if memory <= 0 {
-		memory = o.config.DefaultMemory
-	}
-	cpus := p.spec.Config.CPUs
-	if cpus <= 0 {
-		cpus = o.config.DefaultCPUs
-	}
-	networkMode := p.spec.Config.NetworkMode
-	if networkMode == "" {
-		networkMode = "bridge"
-	}
-
-	qcfg := o.config.qemuBase()
-	diskPath, createDisk, err := receiverDisk(o, p.spec, workDir)
+	qcfg, createDisk, err := receiverQEMUConfig(o, p.spec, workDir)
 	if err != nil {
 		return nil, err
 	}
-	qcfg.DiskPath = diskPath
-	qcfg.DiskSize = diskSize
-	qcfg.Memory = memory
-	qcfg.CPUs = cpus
-	qcfg.WorkDir = workDir
-	qcfg.SecureBoot = p.spec.Config.SecureBoot
-	qcfg.EnableKVM = p.spec.Config.EnableKVM
-	qcfg.NetworkMode = networkMode
-	qcfg.MACAddress = p.spec.Config.MACAddress
 
 	vm, err := qemu.NewVM(qcfg, o.logger)
 	if err != nil {

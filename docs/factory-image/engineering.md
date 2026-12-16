@@ -268,7 +268,8 @@ when it exists — `rpi4` ships one — else
 `configs/platform/templates/single-node/default.yaml`), or, with `--role
 <role>`, `configs/platform/templates/dedicated/raspberrypi/<model>/<role>.yaml`
 (`rpi4/compute.yaml`, the experimental `rpi5/compute.yaml`, and
-`cm4/control-plane.yaml` and `rpi4/control-plane.yaml` ship; a model
+`cm4/control-plane.yaml`, `rpi4/control-plane.yaml` and the experimental
+`rpi5/control-plane.yaml` ship; a model
 the builder does not know or a missing file is `ErrRoleTemplate`, never a
 fallback to single-node). It is deep-merged with `--overrides`. The target's `InstallerOverrides` are then applied on top:
 

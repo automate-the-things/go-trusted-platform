@@ -188,6 +188,7 @@ type deviceProfileToolRequest struct {
 	EKCert                string                                  `json:"ek_cert"`
 	MACAddress            string                                  `json:"mac_address"`
 	DICEDeviceID          string                                  `json:"dice_device_id"`
+	DeviceClass           string                                  `json:"device_class"`
 	GoldenFWHash          string                                  `json:"golden_fw_hash"`
 	Config                any                                     `json:"config"`
 	Assigned              *bool                                   `json:"assigned"`
@@ -361,6 +362,7 @@ func (req *deviceProfileToolRequest) toEntity() (*entities.DeviceProfile, error)
 		EKCert:                req.EKCert,
 		MACAddress:            req.MACAddress,
 		DICEDeviceID:          req.DICEDeviceID,
+		DeviceClass:           entities.DeviceClass(req.DeviceClass),
 		GoldenFWHash:          req.GoldenFWHash,
 		Config:                req.Config,
 	}
@@ -578,6 +580,9 @@ func (r *ToolRegistry) executeDeviceProfileUpdate(ctx context.Context, args map[
 	}
 	if req.DICEDeviceID != "" {
 		profile.DICEDeviceID = req.DICEDeviceID
+	}
+	if req.DeviceClass != "" {
+		profile.DeviceClass = entities.DeviceClass(req.DeviceClass)
 	}
 	if req.GoldenFWHash != "" {
 		profile.GoldenFWHash = req.GoldenFWHash

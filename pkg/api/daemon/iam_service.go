@@ -48,7 +48,10 @@ type IAMService struct {
 	app       *app.App
 	logger    *slog.Logger
 	iamClient quicbaassdk.IAMClient
-	running   atomic.Bool
+	// embedded is true when the QuicBaaS backend runs in process (the
+	// pinned embedded transport), false for a remote IAM service.
+	embedded bool
+	running  atomic.Bool
 }
 
 // NewIAMService creates a new IAM service that wraps QuicBaaS's IAM functionality.
@@ -84,6 +87,7 @@ func NewIAMService(application *app.App, logger *slog.Logger) (*IAMService, erro
 		app:       application,
 		logger:    logger,
 		iamClient: iamClient,
+		embedded:  factory.IsEmbedded(),
 	}, nil
 }
 
@@ -145,6 +149,12 @@ func (s *IAMService) Client() quicbaassdk.IAMClient {
 		return nil
 	}
 	return s.iamClient
+}
+
+// EmbeddedBackend reports whether the IAM backend is the in-process
+// embedded QuicBaaS service (false for a remote IAM service).
+func (s *IAMService) EmbeddedBackend() bool {
+	return s != nil && s.embedded
 }
 
 // Tenant returns the tenant management client.

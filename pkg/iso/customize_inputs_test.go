@@ -188,7 +188,7 @@ func TestUseBinariesDir_ReachesTheCustomizer(t *testing.T) {
 // netboot set stages from that directory (#1152).
 func TestStageInstallMedia_NativeBuildLayout(t *testing.T) {
 	bins := t.TempDir()
-	for _, name := range []string{"platformd", "platformctl", "gatewayd", "deployer-pin"} {
+	for _, name := range []string{"platformd", "platform-initrd", "platformctl", "gatewayd", "deployer-pin"} {
 		diskimagetest.WriteELF(t, filepath.Join(bins, name), elf.EM_X86_64)
 	}
 	build := stageBuild(t, elf.EM_X86_64)
@@ -246,7 +246,7 @@ func TestStageInstallMedia_RestageDropsStaleStatic(t *testing.T) {
 // static platformctl-static: the media's static installer is the static one.
 func TestStageInstallMedia_BinariesDirPrefersStatic(t *testing.T) {
 	bins := t.TempDir()
-	for _, name := range []string{"platformd", "platformctl-static", "gatewayd"} {
+	for _, name := range []string{"platformd", "platform-initrd", "platformctl-static", "gatewayd"} {
 		diskimagetest.WriteELF(t, filepath.Join(bins, name), elf.EM_X86_64)
 	}
 	diskimagetest.WriteDynamicELF(t, filepath.Join(bins, "platformctl"), elf.EM_X86_64)

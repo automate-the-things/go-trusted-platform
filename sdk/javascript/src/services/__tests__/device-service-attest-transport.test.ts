@@ -39,8 +39,11 @@ function lostThen409() {
   return { fetchImpl, client, service: new DeviceService(client) };
 }
 
-function requestOf(call: unknown[]): { url: string; method: string } {
-  const [input, init] = call as [RequestInfo | URL, RequestInit | undefined];
+function requestOf(call: Parameters<typeof fetch> | undefined): { url: string; method: string } {
+  if (call === undefined) {
+    throw new Error('fetch was not called');
+  }
+  const [input, init] = call;
   if (input instanceof Request) {
     return { url: input.url, method: input.method };
   }

@@ -21,12 +21,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
@@ -1547,7 +1549,14 @@ func (s *Service) copyFile(src, dst string) error {
 	}
 	defer sourceFile.Close()
 
-	destFile, err := os.Create(dst)
+	// An existing file keeps its mode on open: narrow it first, and create
+	// a new one 0600 so it is never readable by others, even briefly.
+	if _, err := os.Lstat(dst); err == nil {
+		if err := chmodOwned(dst, 0o600); err != nil {
+			return err
+		}
+	}
+	destFile, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -1559,17 +1568,21 @@ func (s *Service) copyFile(src, dst string) error {
 	}
 
 	// Set restrictive permissions (0600) for security
-	return os.Chmod(dst, 0600)
+	return chmodOwned(dst, 0o600)
 }
 
 // copyDir copies a directory recursively.
 func (s *Service) copyDir(src, dst string) error {
-	sourceInfo, err := os.Stat(src)
-	if err != nil {
+	if _, err := os.Stat(src); err != nil {
 		return err
 	}
 
-	if err := os.MkdirAll(dst, sourceInfo.Mode()); err != nil {
+	// Bundle directories hold TPM state and Secure Boot keys: owner only,
+	// whatever mode the source has.
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
+	}
+	if err := chmodOwned(dst, 0o700); err != nil {
 		return err
 	}
 
@@ -1594,6 +1607,30 @@ func (s *Service) copyDir(src, dst string) error {
 	}
 
 	return nil
+}
+
+// errNotOwned reports a path whose mode would be narrowed but which this
+// process does not own (or which is a symbolic link): it is refused, never
+// chmod-ed.
+var errNotOwned = errors.New("path not owned by this process")
+
+// chmodOwned sets mode on path, refusing a symbolic link or a path this
+// process does not own.
+func chmodOwned(path string, mode os.FileMode) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return &WrappedError{Msg: fmt.Sprintf("refusing to change the mode of symbolic link %s", path), Err: errNotOwned}
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
+		return &WrappedError{Msg: fmt.Sprintf("refusing to change the mode of %s, owned by uid %d", path, st.Uid), Err: errNotOwned}
+	}
+	if info.Mode().Perm() == mode {
+		return nil
+	}
+	return os.Chmod(path, mode)
 }
 
 // fileChecksum calculates the SHA-256 checksum of a file with sha256: prefix.

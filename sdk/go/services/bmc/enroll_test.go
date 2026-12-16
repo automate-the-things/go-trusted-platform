@@ -247,6 +247,16 @@ func TestEnrollOptionsToProto_AllSet(t *testing.T) {
 	}
 }
 
+func TestEnrollOptionsToProto_DeviceID(t *testing.T) {
+	req := enrollOptionsToProto(7, &EnrollOptions{DeviceID: 20})
+	if req.GetDeviceId() != 20 {
+		t.Errorf("DeviceId: got %d, want 20", req.GetDeviceId())
+	}
+	if req.ReplaceCertificate != nil || req.RotatePassword != nil || req.DnsRegister != nil || req.DanePublish != nil {
+		t.Error("a device ID alone must not set an override")
+	}
+}
+
 func TestErrEnrollFailed_Error(t *testing.T) {
 	cause := errors.New("grpc error")
 	err := &ErrEnrollFailed{ProfileID: 5, Cause: cause}

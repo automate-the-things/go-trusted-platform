@@ -188,7 +188,7 @@ func TestPlaceVNIC_ZoneFlowManager(t *testing.T) {
 // TestPlaceVNIC_PolicyEngine applies a port policy carrying the zone VLAN
 // when no flow manager is configured.
 func TestPlaceVNIC_PolicyEngine(t *testing.T) {
-	engine, err := policy.NewEngine(policy.Config{BridgeName: "br-int", FlowController: &fakeOVSPort{}})
+	engine, err := policy.NewEngine(policy.Config{Decider: embeddedPortDecider(t), BridgeName: "br-int", FlowController: &fakeOVSPort{}})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}

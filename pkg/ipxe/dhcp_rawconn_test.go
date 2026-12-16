@@ -47,29 +47,29 @@ func TestIp4ToUint32(t *testing.T) {
 			expected: 0x00000000,
 		},
 		{
-			name:     "common private address",
-			ip:       net.ParseIP("192.168.1.1"),
-			expected: 0xC0A80101,
+			name:     "TEST-NET-1 address",
+			ip:       net.ParseIP("192.0.2.1"),
+			expected: 0xC0000201,
 		},
 		{
-			name:     "class A private address",
-			ip:       net.ParseIP("10.0.0.1"),
-			expected: 0x0A000001,
+			name:     "TEST-NET-2 address",
+			ip:       net.ParseIP("198.51.100.1"),
+			expected: 0xC6336401,
 		},
 		{
-			name:     "class B private address",
-			ip:       net.ParseIP("172.16.0.1"),
-			expected: 0xAC100001,
+			name:     "TEST-NET-3 address",
+			ip:       net.ParseIP("203.0.113.1"),
+			expected: 0xCB007101,
 		},
 		{
 			name:     "specific test address",
-			ip:       net.ParseIP("192.168.100.200"),
-			expected: 0xC0A864C8,
+			ip:       net.ParseIP("198.18.100.200"),
+			expected: 0xC61264C8,
 		},
 		{
 			name:     "IPv4-mapped IPv6 address",
-			ip:       net.ParseIP("::ffff:192.168.1.1"),
-			expected: 0xC0A80101,
+			ip:       net.ParseIP("::ffff:192.0.2.1"),
+			expected: 0xC0000201,
 		},
 	}
 
@@ -90,21 +90,21 @@ func TestCalculateIPChecksum(t *testing.T) {
 		expected uint16
 	}{
 		{
-			name: "RFC 1071 example header",
+			name: "TCP header",
 			// IP header with checksum field zeroed
 			// Version/IHL: 0x45, TOS: 0x00, Length: 0x003C
 			// ID: 0x1C46, Flags/Offset: 0x4000
 			// TTL: 0x40, Protocol: 0x06, Checksum: 0x0000 (zeroed)
-			// Source: 0xAC100A63 (172.16.10.99)
-			// Dest: 0xAC100A0C (172.16.10.12)
+			// Source: 0xC6130A63 (198.19.10.99)
+			// Dest: 0xC6130A0C (198.19.10.12)
 			header: []byte{
 				0x45, 0x00, 0x00, 0x3C,
 				0x1C, 0x46, 0x40, 0x00,
 				0x40, 0x06, 0x00, 0x00,
-				0xAC, 0x10, 0x0A, 0x63,
-				0xAC, 0x10, 0x0A, 0x0C,
+				0xC6, 0x13, 0x0A, 0x63,
+				0xC6, 0x13, 0x0A, 0x0C,
 			},
-			expected: 0xB1E6,
+			expected: 0x7DE0,
 		},
 		{
 			name: "simple UDP header loopback",
@@ -127,16 +127,16 @@ func TestCalculateIPChecksum(t *testing.T) {
 			// Version/IHL: 0x45, TOS: 0x00, Length: 0x0148 (328 bytes)
 			// ID: 0x0000, Flags/Offset: 0x0000
 			// TTL: 0x40, Protocol: 0x11 (UDP), Checksum: 0x0000
-			// Source: 192.168.1.1 (0xC0A80101)
+			// Source: 192.0.2.1 (0xC0000201)
 			// Dest: 255.255.255.255 (0xFFFFFFFF)
 			header: []byte{
 				0x45, 0x00, 0x01, 0x48,
 				0x00, 0x00, 0x00, 0x00,
 				0x40, 0x11, 0x00, 0x00,
-				0xC0, 0xA8, 0x01, 0x01,
+				0xC0, 0x00, 0x02, 0x01,
 				0xFF, 0xFF, 0xFF, 0xFF,
 			},
-			expected: 0xB7FC, // Verified by round-trip test
+			expected: 0xB7A4, // Verified by round-trip test
 		},
 		{
 			name: "all zeros header",
@@ -180,13 +180,13 @@ func TestCalculateIPChecksum_Verification(t *testing.T) {
 		headerWithZero []byte
 	}{
 		{
-			name: "verify RFC 1071 example",
+			name: "verify TCP header",
 			headerWithZero: []byte{
 				0x45, 0x00, 0x00, 0x3C,
 				0x1C, 0x46, 0x40, 0x00,
 				0x40, 0x06, 0x00, 0x00,
-				0xAC, 0x10, 0x0A, 0x63,
-				0xAC, 0x10, 0x0A, 0x0C,
+				0xC6, 0x13, 0x0A, 0x63,
+				0xC6, 0x13, 0x0A, 0x0C,
 			},
 		},
 		{
@@ -205,7 +205,7 @@ func TestCalculateIPChecksum_Verification(t *testing.T) {
 				0x45, 0x00, 0x01, 0x48,
 				0x00, 0x00, 0x00, 0x00,
 				0x40, 0x11, 0x00, 0x00,
-				0xC0, 0xA8, 0x01, 0x01,
+				0xC0, 0x00, 0x02, 0x01,
 				0xFF, 0xFF, 0xFF, 0xFF,
 			},
 		},
@@ -248,8 +248,8 @@ func TestCalculateUDPChecksum(t *testing.T) {
 	}{
 		{
 			name:  "DHCP packet with payload",
-			srcIP: net.ParseIP("192.168.1.1"),
-			dstIP: net.ParseIP("192.168.1.2"),
+			srcIP: net.ParseIP("192.0.2.1"),
+			dstIP: net.ParseIP("192.0.2.2"),
 			udpHeader: []byte{
 				0x00, 0x43, // Source port: 67
 				0x00, 0x44, // Dest port: 68
@@ -257,11 +257,11 @@ func TestCalculateUDPChecksum(t *testing.T) {
 				0x00, 0x00, // Checksum: 0
 			},
 			payload:  []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08},
-			expected: 0x6BDF, // Verified by round-trip test
+			expected: 0x6B2F, // Verified by round-trip test
 		},
 		{
 			name:  "DHCP broadcast empty payload",
-			srcIP: net.ParseIP("192.168.1.1"),
+			srcIP: net.ParseIP("192.0.2.1"),
 			dstIP: net.ParseIP("255.255.255.255"),
 			udpHeader: []byte{
 				0x00, 0x43, // Source port: 67
@@ -270,12 +270,12 @@ func TestCalculateUDPChecksum(t *testing.T) {
 				0x00, 0x00, // Checksum: 0
 			},
 			payload:  []byte{},
-			expected: 0x3DAE, // Verified by round-trip test
+			expected: 0x3D56, // Verified by round-trip test
 		},
 		{
 			name:  "odd length payload Hello",
-			srcIP: net.ParseIP("10.0.0.1"),
-			dstIP: net.ParseIP("10.0.0.2"),
+			srcIP: net.ParseIP("198.51.100.1"),
+			dstIP: net.ParseIP("198.51.100.2"),
 			udpHeader: []byte{
 				0x13, 0x88, // Source port: 5000
 				0x13, 0x89, // Dest port: 5001
@@ -283,7 +283,7 @@ func TestCalculateUDPChecksum(t *testing.T) {
 				0x00, 0x00, // Checksum: 0
 			},
 			payload:  []byte{0x48, 0x65, 0x6C, 0x6C, 0x6F}, // "Hello"
-			expected: 0xA0EE,                               // Verified by round-trip test
+			expected: 0x6086,                               // Verified by round-trip test
 		},
 		{
 			name:  "loopback with data",
@@ -321,8 +321,8 @@ func TestCalculateUDPChecksum_Verification(t *testing.T) {
 	}{
 		{
 			name:  "verify DHCP packet checksum",
-			srcIP: net.ParseIP("192.168.1.1"),
-			dstIP: net.ParseIP("192.168.1.2"),
+			srcIP: net.ParseIP("192.0.2.1"),
+			dstIP: net.ParseIP("192.0.2.2"),
 			udpHeader: []byte{
 				0x00, 0x43, 0x00, 0x44,
 				0x00, 0x10, 0x00, 0x00,
@@ -331,8 +331,8 @@ func TestCalculateUDPChecksum_Verification(t *testing.T) {
 		},
 		{
 			name:  "verify odd length payload",
-			srcIP: net.ParseIP("10.0.0.1"),
-			dstIP: net.ParseIP("10.0.0.2"),
+			srcIP: net.ParseIP("198.51.100.1"),
+			dstIP: net.ParseIP("198.51.100.2"),
 			udpHeader: []byte{
 				0x13, 0x88, 0x13, 0x89,
 				0x00, 0x0D, 0x00, 0x00,
@@ -424,7 +424,7 @@ func TestBuildUDP4Packet(t *testing.T) {
 	}{
 		{
 			name:       "DHCP response packet",
-			srcIP:      net.ParseIP("192.168.1.1"),
+			srcIP:      net.ParseIP("192.0.2.1"),
 			dstIP:      net.ParseIP("255.255.255.255"),
 			srcPort:    67,
 			dstPort:    68,
@@ -433,8 +433,8 @@ func TestBuildUDP4Packet(t *testing.T) {
 		},
 		{
 			name:       "empty payload",
-			srcIP:      net.ParseIP("10.0.0.1"),
-			dstIP:      net.ParseIP("10.0.0.2"),
+			srcIP:      net.ParseIP("198.51.100.1"),
+			dstIP:      net.ParseIP("198.51.100.2"),
 			srcPort:    5000,
 			dstPort:    5001,
 			payload:    []byte{},
@@ -442,8 +442,8 @@ func TestBuildUDP4Packet(t *testing.T) {
 		},
 		{
 			name:       "small payload",
-			srcIP:      net.ParseIP("172.16.0.1"),
-			dstIP:      net.ParseIP("172.16.0.2"),
+			srcIP:      net.ParseIP("203.0.113.1"),
+			dstIP:      net.ParseIP("203.0.113.2"),
 			srcPort:    1234,
 			dstPort:    5678,
 			payload:    []byte{0x01, 0x02, 0x03, 0x04},
@@ -451,8 +451,8 @@ func TestBuildUDP4Packet(t *testing.T) {
 		},
 		{
 			name:       "maximum MTU payload",
-			srcIP:      net.ParseIP("192.168.0.1"),
-			dstIP:      net.ParseIP("192.168.0.2"),
+			srcIP:      net.ParseIP("198.18.0.1"),
+			dstIP:      net.ParseIP("198.18.0.2"),
 			srcPort:    12345,
 			dstPort:    54321,
 			payload:    make([]byte, 1472), // Max payload for 1500 MTU
@@ -489,8 +489,8 @@ func TestBuildUDP4Packet(t *testing.T) {
 }
 
 func TestBuildUDP4Packet_IPHeaderDetails(t *testing.T) {
-	srcIP := net.ParseIP("192.168.1.100")
-	dstIP := net.ParseIP("192.168.1.200")
+	srcIP := net.ParseIP("192.0.2.100")
+	dstIP := net.ParseIP("192.0.2.200")
 	payload := []byte("test payload")
 
 	packet := buildUDP4Packet(srcIP, dstIP, 8080, 9090, payload)
@@ -584,8 +584,8 @@ func TestBuildUDP4Packet_IPHeaderDetails(t *testing.T) {
 }
 
 func TestBuildUDP4Packet_UDPHeaderDetails(t *testing.T) {
-	srcIP := net.ParseIP("10.0.0.1")
-	dstIP := net.ParseIP("10.0.0.2")
+	srcIP := net.ParseIP("198.51.100.1")
+	dstIP := net.ParseIP("198.51.100.2")
 	srcPort := uint16(12345)
 	dstPort := uint16(54321)
 	payload := []byte("UDP test data")
@@ -649,8 +649,8 @@ func TestBuildUDP4Packet_RoundTrip(t *testing.T) {
 				payload[i] = byte(i % 256)
 			}
 
-			srcIP := net.ParseIP("192.168.10.1")
-			dstIP := net.ParseIP("192.168.10.2")
+			srcIP := net.ParseIP("198.18.10.1")
+			dstIP := net.ParseIP("198.18.10.2")
 
 			packet := buildUDP4Packet(srcIP, dstIP, 67, 68, payload)
 
@@ -673,8 +673,8 @@ func TestBuildUDP4Packet_RoundTrip(t *testing.T) {
 func TestBuildUDP4Packet_EdgeCases(t *testing.T) {
 	t.Run("single byte payload", func(t *testing.T) {
 		packet := buildUDP4Packet(
-			net.ParseIP("192.168.1.1"),
-			net.ParseIP("192.168.1.2"),
+			net.ParseIP("192.0.2.1"),
+			net.ParseIP("192.0.2.2"),
 			1000, 2000,
 			[]byte{0xAB},
 		)
@@ -691,7 +691,7 @@ func TestBuildUDP4Packet_EdgeCases(t *testing.T) {
 
 	t.Run("broadcast destination", func(t *testing.T) {
 		packet := buildUDP4Packet(
-			net.ParseIP("192.168.1.1"),
+			net.ParseIP("192.0.2.1"),
 			net.ParseIP("255.255.255.255"),
 			67, 68,
 			[]byte{0x01, 0x02, 0x03, 0x04},
@@ -725,8 +725,8 @@ func TestBuildUDP4Packet_EdgeCases(t *testing.T) {
 
 	t.Run("high port numbers", func(t *testing.T) {
 		packet := buildUDP4Packet(
-			net.ParseIP("10.0.0.1"),
-			net.ParseIP("10.0.0.2"),
+			net.ParseIP("198.51.100.1"),
+			net.ParseIP("198.51.100.2"),
 			65535, 65534,
 			[]byte{},
 		)
@@ -829,7 +829,7 @@ func TestNewServerRawConn_Validation(t *testing.T) {
 		{
 			name:        "empty interface",
 			iface:       "",
-			serverIP:    net.ParseIP("192.168.1.1"),
+			serverIP:    net.ParseIP("192.0.2.1"),
 			port:        67,
 			expectError: ErrInvalidInterface,
 		},
@@ -843,28 +843,28 @@ func TestNewServerRawConn_Validation(t *testing.T) {
 		{
 			name:        "invalid port zero",
 			iface:       "lo",
-			serverIP:    net.ParseIP("192.168.1.1"),
+			serverIP:    net.ParseIP("192.0.2.1"),
 			port:        0,
 			expectError: ErrInvalidPort,
 		},
 		{
 			name:        "invalid port negative",
 			iface:       "lo",
-			serverIP:    net.ParseIP("192.168.1.1"),
+			serverIP:    net.ParseIP("192.0.2.1"),
 			port:        -1,
 			expectError: ErrInvalidPort,
 		},
 		{
 			name:        "invalid port too high",
 			iface:       "lo",
-			serverIP:    net.ParseIP("192.168.1.1"),
+			serverIP:    net.ParseIP("192.0.2.1"),
 			port:        65536,
 			expectError: ErrInvalidPort,
 		},
 		{
 			name:        "non-existent interface",
 			iface:       "nonexistent_iface_12345",
-			serverIP:    net.ParseIP("192.168.1.1"),
+			serverIP:    net.ParseIP("192.0.2.1"),
 			port:        67,
 			expectError: ErrInvalidInterface,
 		},
@@ -898,7 +898,7 @@ func TestNewServerRawConn_Validation(t *testing.T) {
 func TestServerRawConn_LocalAddr(t *testing.T) {
 	// Test that LocalAddr returns the expected UDP address format
 	t.Run("local address format", func(t *testing.T) {
-		serverIP := net.ParseIP("192.168.1.1")
+		serverIP := net.ParseIP("192.0.2.1")
 		port := 67
 
 		// The LocalAddr should return a UDPAddr with our server IP and port
@@ -908,8 +908,8 @@ func TestServerRawConn_LocalAddr(t *testing.T) {
 		}
 
 		// Verify the address format
-		if expectedAddr.IP.String() != "192.168.1.1" {
-			t.Errorf("expected IP 192.168.1.1, got %s", expectedAddr.IP.String())
+		if expectedAddr.IP.String() != "192.0.2.1" {
+			t.Errorf("expected IP 192.0.2.1, got %s", expectedAddr.IP.String())
 		}
 		if expectedAddr.Port != 67 {
 			t.Errorf("expected port 67, got %d", expectedAddr.Port)
@@ -922,7 +922,7 @@ func TestWriteTo_AddressValidation(t *testing.T) {
 	t.Run("non-UDP address returns error", func(t *testing.T) {
 		// This tests the logic that would be in WriteTo
 		// Use net.Addr interface so we can do proper type assertion
-		var addr net.Addr = &net.IPAddr{IP: net.ParseIP("192.168.1.1")}
+		var addr net.Addr = &net.IPAddr{IP: net.ParseIP("192.0.2.1")}
 		_, ok := addr.(*net.UDPAddr)
 		if ok {
 			t.Error("expected non-UDPAddr to not cast successfully")
@@ -930,7 +930,7 @@ func TestWriteTo_AddressValidation(t *testing.T) {
 	})
 
 	t.Run("UDP address casts successfully", func(t *testing.T) {
-		var addr net.Addr = &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 68}
+		var addr net.Addr = &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 68}
 		udpAddr, ok := addr.(*net.UDPAddr)
 		if !ok {
 			t.Error("expected UDPAddr to cast successfully")
@@ -950,7 +950,7 @@ func TestWriteTo_AddressValidation(t *testing.T) {
 	})
 
 	t.Run("IPv4 destination accepted", func(t *testing.T) {
-		ip := net.ParseIP("192.168.1.100")
+		ip := net.ParseIP("192.0.2.100")
 		ipv4 := ip.To4()
 		if ipv4 == nil {
 			t.Error("expected IPv4 address to return non-nil for To4()")
@@ -958,13 +958,13 @@ func TestWriteTo_AddressValidation(t *testing.T) {
 	})
 
 	t.Run("IPv4-mapped IPv6 address accepted", func(t *testing.T) {
-		ip := net.ParseIP("::ffff:192.168.1.100")
+		ip := net.ParseIP("::ffff:192.0.2.100")
 		ipv4 := ip.To4()
 		if ipv4 == nil {
 			t.Error("expected IPv4-mapped IPv6 address to return non-nil for To4()")
 		}
-		if !ipv4.Equal(net.ParseIP("192.168.1.100").To4()) {
-			t.Errorf("expected 192.168.1.100, got %s", ipv4)
+		if !ipv4.Equal(net.ParseIP("192.0.2.100").To4()) {
+			t.Errorf("expected 192.0.2.100, got %s", ipv4)
 		}
 	})
 }

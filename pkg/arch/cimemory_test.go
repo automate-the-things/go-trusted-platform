@@ -544,3 +544,111 @@ func TestToolchainScriptRejectsABadLimit(t *testing.T) {
 		})
 	}
 }
+
+// ciVulnScanStep is the ci.yml lint-job step that runs govulncheck on a pull
+// request that changes a go.mod or go.sum (ci-template v1.81).
+const ciVulnScanStep = "govulncheck (go.mod or go.sum changed, v1.81)"
+
+// ciVulnScanRun is that step's command inside the toolchain image: `make vuln`
+// with the whole derived tag set, which the vuln recipe takes only through
+// GO_BUILD_TAGS (unset, it scans untagged code alone).
+const ciVulnScanRun = `make vuln GO_BUILD_TAGS=\"\$(make -s print-build-tags)\"`
+
+// ciVulnScanFindings reports each ci.yml step that runs govulncheck other than
+// through `make vuln`, and a lint job with no ciVulnScanStep (#3140).
+//
+// A bare `govulncheck ./...` is a symbol scan of the whole import closure: on
+// #3060 and #3100 it was killed at the step's 20g limit (exit 137), and
+// measured 11.6 GiB in its largest process alone on #3060's head. `make vuln`
+// scans the imported packages first (0.05 GiB measured on the same head) and
+// runs the symbol scan only for an imported ID outside GOVULN_ALLOW (#940).
+func ciVulnScanFindings(wf ciMemoryWorkflow) []string {
+	var findings []string
+	ids := make([]string, 0, len(wf.Jobs))
+	for id := range wf.Jobs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	lintStep := false
+	for _, id := range ids {
+		for _, step := range wf.Jobs[id].Steps {
+			if id == "lint" && step.Name == ciVulnScanStep {
+				lintStep = true
+			}
+			run := strings.TrimSpace(step.Run)
+			// A toolchain step's command, not a script that names the tool.
+			runsScan := strings.Contains(run, toolchainScript) && strings.Contains(run, "govulncheck")
+			if runsScan || (id == "lint" && step.Name == ciVulnScanStep) {
+				if !strings.Contains(run, ciVulnScanRun) || strings.Contains(run, "govulncheck") {
+					findings = append(findings, "job "+id+" step "+strconv.Quote(step.Name)+" runs govulncheck other than through `make vuln` (#3140): "+run)
+				}
+			}
+		}
+	}
+	if _, ok := wf.Jobs["lint"]; ok && !lintStep {
+		findings = append(findings, "job lint has no step "+strconv.Quote(ciVulnScanStep))
+	}
+	return findings
+}
+
+// TestCIVulnScanIsBounded pins #3140: the lint job's govulncheck step runs
+// `make vuln`, whose recipe scans imported packages before any symbol scan.
+func TestCIVulnScanIsBounded(t *testing.T) {
+	for _, finding := range ciVulnScanFindings(readCIMemoryWorkflow(t)) {
+		t.Error(finding)
+	}
+
+	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), makefilePath))
+	require.NoError(t, err)
+	text := string(makefile)
+	start := strings.Index(text, "\nvuln:\n")
+	require.GreaterOrEqual(t, start, 0, "the Makefile has no vuln target")
+	recipe := text[start:]
+	if end := strings.Index(recipe[1:], "\n\n"); end >= 0 {
+		recipe = recipe[:end+1]
+	}
+	pkg := strings.Index(recipe, "scan $$mod package;")
+	sym := strings.Index(recipe, "scan $$mod symbol;")
+	require.GreaterOrEqual(t, pkg, 0, "make vuln must scan the imported packages")
+	require.Greater(t, sym, pkg, "make vuln must run the symbol scan only after the package scan")
+	require.Contains(t, recipe[pkg:sym], `if [ -n "$$FOUND" ]`,
+		"make vuln must run the symbol scan only for an imported ID outside GOVULN_ALLOW")
+}
+
+func TestCIVulnScanFindingsRejectEachGap(t *testing.T) {
+	const run = toolchainScript + ` "$TOOLCHAIN_IMAGE" `
+	cases := map[string]struct {
+		jobs   map[string]ciMemoryJob
+		reason string
+	}{
+		"lint step runs a bare symbol scan": {
+			jobs:   map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{{Name: ciVulnScanStep, Run: run + `"govulncheck -tags \"$(make -s print-build-tags)\" ./..."`}}}},
+			reason: "other than through `make vuln`",
+		},
+		"another job runs govulncheck": {
+			jobs: map[string]ciMemoryJob{
+				"lint":  {Steps: []ciMemoryStep{{Name: ciVulnScanStep, Run: run + `"` + ciVulnScanRun + `"`}}},
+				"image": {Steps: []ciMemoryStep{{Name: "scan", Run: run + "govulncheck ./..."}}},
+			},
+			reason: "job image step",
+		},
+		"lint step runs something else": {
+			jobs:   map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{{Name: ciVulnScanStep, Run: run + "make lint"}}}},
+			reason: "other than through `make vuln`",
+		},
+		"lint job lost the step": {
+			jobs:   map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{{Name: "make lint", Run: run + "make lint"}}}},
+			reason: "has no step",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			findings := ciVulnScanFindings(ciMemoryWorkflow{Jobs: tc.jobs})
+			require.Len(t, findings, 1)
+			require.Contains(t, findings[0], tc.reason)
+		})
+	}
+	require.Empty(t, ciVulnScanFindings(ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{
+		"lint": {Steps: []ciMemoryStep{{Name: ciVulnScanStep, Run: run + `"` + ciVulnScanRun + `"`}}},
+	}}))
+}

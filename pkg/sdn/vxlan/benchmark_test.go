@@ -195,7 +195,7 @@ func BenchmarkTunnelStatus_String(b *testing.B) {
 
 func BenchmarkVTEPConfig_Validate(b *testing.B) {
 	config := &VTEPConfig{
-		LocalIP:       netip.MustParseAddr("10.0.0.1"),
+		LocalIP:       netip.MustParseAddr("192.0.2.1"),
 		UnderlayIface: "eth0",
 		UnderlayMTU:   9216,
 		VXLANPort:     4789,

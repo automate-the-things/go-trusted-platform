@@ -111,7 +111,7 @@ func testZoneProto(name string) *platformv1.NetworkZone {
 			},
 			PrivilegedAccess: &platformv1.NetworkZonePrivilegedAccess{Reason: "lab dns", ApprovedBy: "owner"},
 		},
-		Numbering: &platformv1.NetworkZoneNumbering{Vlan: 409, Subnet4: "10.4.9.0/24", Gateway: "10.4.9.1"},
+		Numbering: &platformv1.NetworkZoneNumbering{Vlan: 409, Subnet4: "198.18.9.0/24", Gateway: "198.18.9.1"},
 		CreatedAt: timestamppb.Now(),
 		UpdatedAt: timestamppb.Now(),
 	}
@@ -155,7 +155,7 @@ func TestZoneRoutes_ListZones(t *testing.T) {
 	if z.PrivilegedAccess == nil || z.PrivilegedAccess.ApprovedBy != "owner" {
 		t.Fatalf("privileged_access wrong: %+v", z.PrivilegedAccess)
 	}
-	if z.Numbering == nil || z.Numbering.VLAN != 409 || z.Numbering.Subnet4 != "10.4.9.0/24" {
+	if z.Numbering == nil || z.Numbering.VLAN != 409 || z.Numbering.Subnet4 != "198.18.9.0/24" {
 		t.Fatalf("numbering wrong: %+v", z.Numbering)
 	}
 }

@@ -225,8 +225,9 @@ argon2:
 # before platformd; run-integration-tests.sh creates the br-platform-int bridge.
 #
 # Overlay: controller is wired into the gRPC/REST/QUIC/MCP/Unix overlay service
-# by daemon.go when sdn.overlay.enabled=true. VTEP IP is derived at runtime from
-# App.PublicIPv4 (or loopback when not available). Underlay interface defaults to
+# by daemon.go when sdn.overlay.enabled=true. VTEP IP is sdn.overlay.vtep-address,
+# else the public-ipv4 key; with neither, platformd refuses to start (nothing
+# falls back to loopback). Underlay interface defaults to
 # "lo" so no kernel VXLAN device is required in the container.
 #
 # IPAM: memory backend is explicit here so the zone/IPAM test suites that were

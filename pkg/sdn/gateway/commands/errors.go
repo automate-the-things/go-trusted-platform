@@ -386,3 +386,23 @@ func (e *ErrServiceIPCFailed) Error() string {
 
 // Unwrap returns the underlying error.
 func (e *ErrServiceIPCFailed) Unwrap() error { return e.Cause }
+
+// ErrUnknownMulticallName is returned when gatewayd runs as
+// gatewayd-<name> (MulticallPrefix) and <name> is not a process of the
+// class table. It is returned before any configuration is read.
+type ErrUnknownMulticallName struct {
+	// Argv0 is the name the binary was run as.
+	Argv0 string
+	// Name is the process name taken from Argv0.
+	Name string
+	// Cause is the class table's refusal.
+	Cause error
+}
+
+// Error implements error.
+func (e *ErrUnknownMulticallName) Error() string {
+	return "gatewayd run as " + strconv.Quote(e.Argv0) + ": no supervised process is named " + strconv.Quote(e.Name)
+}
+
+// Unwrap returns the underlying error.
+func (e *ErrUnknownMulticallName) Unwrap() error { return e.Cause }

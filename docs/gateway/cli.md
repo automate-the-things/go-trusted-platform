@@ -47,6 +47,15 @@ supervisor's and trust every `tofu` peer afresh. It drops to the process's privi
 configuration, so it exits with an error if that file is unreadable by the
 service account, or if the process hosts no enabled service.
 
+`gatewayd` is also a multi-call binary
+([`supervisor.md`](supervisor.md) §"(a) The multi-call binary"): run through
+a link named `gatewayd-<process>`, it is `gatewayd service run <process>`
+followed by the arguments it was given, so `ps` shows the process's own name.
+`<process>` must be a process of the class table (`datapath`, `wireguard`,
+`routing`, `proxy`, `provisioning`, `vpn`); any other `gatewayd-<name>` exits
+with an error before it reads any configuration. A binary of any other name
+parses its arguments as `gatewayd`.
+
 ### Global flags
 
 `platformctl` persistent flags (`pkg/cli/commands/root.go:135-156`), precedence

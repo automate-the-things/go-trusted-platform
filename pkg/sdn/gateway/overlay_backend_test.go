@@ -235,7 +235,7 @@ func TestOverlayBackend_IRBConfigTurnsOnRouting(t *testing.T) {
 
 func TestOverlayBackend_OriginatesRoutedSubnetsWithAnL3VNI(t *testing.T) {
 	ctx := context.Background()
-	routed := []string{"10.40.1.0/24 50000", "10.40.2.0/24 50000"}
+	routed := []string{"198.51.100.0/25 50000", "198.51.100.128/25 50000"}
 
 	t.Run("every routed subnet is advertised in the IP-VRF and withdrawn at stop", func(t *testing.T) {
 		cfg := validOverlayServiceConfig()
@@ -362,7 +362,7 @@ func TestOverlayBackend_HealthyNeedsEveryConfiguredVNI(t *testing.T) {
 // from the VTEP address the route reflectors know it by.
 func TestOverlayBackend_SpeakerDialsTheRouteReflectorsWithoutListening(t *testing.T) {
 	cfg := validOverlayServiceConfig()
-	rr := netip.MustParseAddr("10.4.100.10")
+	rr := netip.MustParseAddr("192.0.2.10")
 	cfg.RRPeers = []bgp.NeighborConfig{{
 		Name: "cp-01-rr", Address: rr, ASN: cfg.OverlayASN, EnabledFamilies: []bgp.AddressFamily{bgp.AFamilyEVPN},
 	}}
@@ -393,8 +393,8 @@ func TestOverlayBackend_SpeakerDialsTheRouteReflectorsWithoutListening(t *testin
 func TestOverlayBackend_RRPeersDefaultToTheOverlayRouteTargets(t *testing.T) {
 	cfg := validOverlayServiceConfig()
 	cfg.RRPeers = []bgp.NeighborConfig{
-		{Name: "rr-default", Address: netip.MustParseAddr("10.4.100.10"), ASN: cfg.OverlayASN},
-		{Name: "rr-explicit", Address: netip.MustParseAddr("10.4.100.11"), ASN: cfg.OverlayASN,
+		{Name: "rr-default", Address: netip.MustParseAddr("192.0.2.10"), ASN: cfg.OverlayASN},
+		{Name: "rr-explicit", Address: netip.MustParseAddr("192.0.2.11"), ASN: cfg.OverlayASN,
 			Policy: bgp.PeerPolicyConfig{ImportRouteTargets: []string{"65000:7"}}},
 	}
 	var want []string
@@ -438,7 +438,7 @@ func TestOverlayBackend_RRPeersDefaultToTheOverlayRouteTargets(t *testing.T) {
 	t.Run("with an L3VNI both default allowlists add the IP-VRF route target", func(t *testing.T) {
 		irb := validOverlayServiceConfig()
 		withOverlayIRB(irb)
-		irb.RRPeers = append(irb.RRPeers, bgp.NeighborConfig{Name: "rr-explicit", Address: netip.MustParseAddr("10.4.100.11"),
+		irb.RRPeers = append(irb.RRPeers, bgp.NeighborConfig{Name: "rr-explicit", Address: netip.MustParseAddr("192.0.2.11"),
 			ASN: irb.OverlayASN, Policy: bgp.PeerPolicyConfig{ExportRouteTargets: []string{"65000:7"}}})
 		l3, err := bgp.AutoRouteTarget(uint16(irb.OverlayASN), 0, irb.L3VNI)
 		require.NoError(t, err)

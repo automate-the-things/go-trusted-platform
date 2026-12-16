@@ -153,6 +153,8 @@ var daemonDivergentClaims = map[string]string{
 	"/platform.v1.KeyManagementService/VerifyHMAC":             "#452: the daemon has no HMAC verify route; the claim is the webservice's /hmac/{name}/verify",
 	"/platform.v1.KeyManagementService/GenerateDataKey":        "#452: the daemon's KMS routes have no data-keys",
 	"/platform.v1.KeyManagementService/GenerateWrappedDataKey": "#452: the daemon's KMS routes have no data-keys/wrapped",
+	"/platform.v1.KeyManagementService/UpdateKeyStatus":        "#452: the daemon's KMS routes have no key status route; the claim is the webservice's PUT /keys/{name}/status",
+	"/platform.v1.KeyManagementService/BackendStatus":          "#452: the daemon serves backend status at GET /api/v1/kms/status; the claim is the webservice's /backend/status",
 
 	"/platform.v1.ProvisioningGateway/GetBootConfig":         "#452: no server serves it; platformd holds no per-MAC boot configuration (route_coverage_test.go unroutedClaims)",
 	"/platform.v1.ProvisioningGateway/NotifyInstallComplete": pxeGatewayOnWebservice,

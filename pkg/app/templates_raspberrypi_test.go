@@ -39,6 +39,7 @@ var raspberryPiTemplates = map[raspberryPiTemplate]string{
 	{"rpi5", "compute"}:       "Raspberry Pi 5",
 	{"cm4", "control-plane"}:  "Raspberry Pi Compute Module 4",
 	{"rpi4", "control-plane"}: "Raspberry Pi 4 Model B",
+	{"rpi5", "control-plane"}: "Raspberry Pi 5",
 }
 
 func TestRaspberryPiTemplates_LoadAndValidate(t *testing.T) {

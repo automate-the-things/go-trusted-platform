@@ -212,6 +212,24 @@ func TestBMCEnroll_RouteAndReply(t *testing.T) {
 	checkBMCSteps(t, resp.GetSteps())
 }
 
+// TestBMCEnroll_SendsDeviceIDAsString verifies EnrollBMC sends device_id as
+// the decimal string the daemon's EnrollRequest reads (json ",string").
+func TestBMCEnroll_SendsDeviceIDAsString(t *testing.T) {
+	reply := `{"success":true,"payload":{"device_id":"20"}}`
+	var c certCapture
+	a, _ := adapterAgainst(t, c.handler(t, http.StatusOK, reply))
+
+	req := &platformv1.BMCEnrollRequest{ProfileId: 42, DeviceId: 20}
+	resp := &platformv1.BMCEnrollResponse{}
+	if err := a.Connection().Invoke(context.Background(),
+		platformv1.BMCService_EnrollBMC_FullMethodName, req, resp); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if c.body["device_id"] != "20" {
+		t.Errorf("body = %v, want device_id \"20\"", c.body)
+	}
+}
+
 func TestBMCRestoreFactoryCert_RouteAndReply(t *testing.T) {
 	reply := `{"success":true,"payload":{"device_id":"7","endpoint":"bmc:443","hostname":"bmc",` +
 		`"new_cert_meta":` + bmcTestMetaJSON + `,"new_cert_pem":` + jsonString(bmcTestCertPEM) + `,` +

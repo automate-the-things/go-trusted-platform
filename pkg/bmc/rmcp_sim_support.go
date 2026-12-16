@@ -16,7 +16,7 @@ package bmc
 import "log/slog"
 
 // Exported re-exports of the unexported RMCP+ wire constants so the
-// simulator package (test/integration/bmc/rmcpsim) can speak the same
+// simulator package (pkg/bmc/rmcpsim) can speak the same
 // wire protocol without duplicating magic numbers. These mirror the
 // values defined in rmcp.go verbatim.
 const (
@@ -73,7 +73,7 @@ const (
 // ExtractUnauthPayload is the exported wrapper around the unexported
 // extractUnauthPayload helper. It validates the RMCP+ header for an
 // unauthenticated (session-setup) packet and returns the payload
-// portion. Intended for use by test/integration/bmc/rmcpsim.
+// portion. Intended for use by pkg/bmc/rmcpsim.
 func ExtractUnauthPayload(resp []byte, expectedPayloadType byte) ([]byte, error) {
 	return extractUnauthPayload(resp, expectedPayloadType)
 }
@@ -108,7 +108,7 @@ func DecryptSessionPayload(cryptoAlgo uint8, k2, data []byte) ([]byte, error) {
 // of the remote console's session).
 //
 // This is the simulator-side counterpart of the client's wrapPayload
-// and is exported so test/integration/bmc/rmcpsim can produce
+// and is exported so pkg/bmc/rmcpsim can produce
 // wire-identical frames without duplicating crypto code.
 func WrapSessionPayload(cryptoAlgo, integrityAlgo uint8, clientSessionID uint32, k1, k2, ipmiMsg []byte, logger *slog.Logger) ([]byte, error) {
 	if logger == nil {

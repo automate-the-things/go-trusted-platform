@@ -73,7 +73,9 @@ func runPayload(t *testing.T, base string) (cdrom string, output string, err err
 	cdrom = filepath.Join(t.TempDir(), "cdrom")
 	script := "set -e\nlog() { echo \"LOG: $1\"; }\nerror() { echo \"ERROR: $1\" >&2; exit 1; }\n" +
 		PXEPayloadFunction + "\nfetch_install_payload \"$1\" \"$2\"\n"
-	out, err := exec.Command("sh", "-c", script, "sh", base, cdrom).CombinedOutput()
+	cmd := exec.Command("sh", "-c", script, "sh", base, cdrom)
+	cmd.Env = append(os.Environ(), "PATH="+wgetPath(t))
+	out, err := cmd.CombinedOutput()
 	return cdrom, string(out), err
 }
 
@@ -142,7 +144,9 @@ func runNodeConfig(t *testing.T, config, cdrom, ca string) (string, error) {
 	t.Helper()
 	script := "set -e\nlog() { echo \"LOG: $1\"; }\nerror() { echo \"ERROR: $1\" >&2; exit 1; }\n" +
 		NodeConfigFunction + "\nstage_node_config \"$1\" \"$2\" \"$3\"\n"
-	out, err := exec.Command("sh", "-c", script, "sh", config, cdrom, ca).CombinedOutput()
+	cmd := exec.Command("sh", "-c", script, "sh", config, cdrom, ca)
+	cmd.Env = append(os.Environ(), "PATH="+wgetPath(t))
+	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 

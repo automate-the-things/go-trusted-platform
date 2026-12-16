@@ -804,7 +804,7 @@ func TestConvertFromPodmanContainerConfig(t *testing.T) {
 		assert.Equal(t, uint16(8080), result.Ports[0].HostPort)
 
 		// The declared limits reach the backend, so the embedded launch applies
-		// the same constraints a generated systemd unit or rc script does.
+		// the declared constraints.
 		require.NotNil(t, result.Resources)
 		assert.Equal(t, int64(512*1024*1024), result.Resources.MemoryLimit)
 		assert.Equal(t, int64(256*1024*1024), result.Resources.MemoryReservation)

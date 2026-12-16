@@ -193,34 +193,34 @@ func TestErrJoinFailed_Error(t *testing.T) {
 		{
 			name:    "full error",
 			nodeID:  2,
-			address: "192.168.1.10:7000",
+			address: "192.0.2.10:7000",
 			reason:  "rejected",
 			cause:   errors.New("timeout"),
-			want:    "failed to join cluster: node=2, address=192.168.1.10:7000, reason=rejected: timeout",
+			want:    "failed to join cluster: node=2, address=192.0.2.10:7000, reason=rejected: timeout",
 		},
 		{
 			name:    "without reason",
 			nodeID:  2,
-			address: "192.168.1.10:7000",
+			address: "192.0.2.10:7000",
 			reason:  "",
 			cause:   errors.New("timeout"),
-			want:    "failed to join cluster: node=2, address=192.168.1.10:7000: timeout",
+			want:    "failed to join cluster: node=2, address=192.0.2.10:7000: timeout",
 		},
 		{
 			name:    "without cause",
 			nodeID:  2,
-			address: "192.168.1.10:7000",
+			address: "192.0.2.10:7000",
 			reason:  "rejected",
 			cause:   nil,
-			want:    "failed to join cluster: node=2, address=192.168.1.10:7000, reason=rejected",
+			want:    "failed to join cluster: node=2, address=192.0.2.10:7000, reason=rejected",
 		},
 		{
 			name:    "minimal",
 			nodeID:  2,
-			address: "192.168.1.10:7000",
+			address: "192.0.2.10:7000",
 			reason:  "",
 			cause:   nil,
-			want:    "failed to join cluster: node=2, address=192.168.1.10:7000",
+			want:    "failed to join cluster: node=2, address=192.0.2.10:7000",
 		},
 	}
 
@@ -310,16 +310,16 @@ func TestErrConnectionFailed_Error(t *testing.T) {
 		{
 			name:    "with node ID",
 			nodeID:  5,
-			address: "192.168.1.10:7000",
+			address: "192.0.2.10:7000",
 			cause:   errors.New("connection refused"),
-			want:    "connection failed to node 5 at 192.168.1.10:7000: connection refused",
+			want:    "connection failed to node 5 at 192.0.2.10:7000: connection refused",
 		},
 		{
 			name:    "without node ID",
 			nodeID:  0,
-			address: "192.168.1.10:7000",
+			address: "192.0.2.10:7000",
 			cause:   errors.New("connection refused"),
-			want:    "connection failed to 192.168.1.10:7000: connection refused",
+			want:    "connection failed to 192.0.2.10:7000: connection refused",
 		},
 	}
 
@@ -400,16 +400,16 @@ func TestErrAddNodeFailed_Error(t *testing.T) {
 		{
 			name:    "with cause",
 			nodeID:  5,
-			address: "192.168.1.5:7000",
+			address: "192.0.2.5:7000",
 			cause:   errors.New("rejected"),
-			want:    "failed to add node 5 at 192.168.1.5:7000: rejected",
+			want:    "failed to add node 5 at 192.0.2.5:7000: rejected",
 		},
 		{
 			name:    "without cause",
 			nodeID:  5,
-			address: "192.168.1.5:7000",
+			address: "192.0.2.5:7000",
 			cause:   nil,
-			want:    "failed to add node 5 at 192.168.1.5:7000",
+			want:    "failed to add node 5 at 192.0.2.5:7000",
 		},
 	}
 

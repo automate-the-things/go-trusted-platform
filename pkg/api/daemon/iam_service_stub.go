@@ -58,6 +58,11 @@ func (s *IAMService) Client() quicbaassdk.IAMClient {
 	return nil
 }
 
+// EmbeddedBackend reports false: there is no IAM backend.
+func (s *IAMService) EmbeddedBackend() bool {
+	return false
+}
+
 // Tenant returns nil when IAM support is not enabled.
 func (s *IAMService) Tenant() quicbaassdk.IAMTenantClient {
 	return nil

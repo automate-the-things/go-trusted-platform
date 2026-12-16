@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uki"
 )
@@ -112,7 +111,7 @@ func TestDracutDriversByBootModel(t *testing.T) {
 		}{
 			{"", archDrivers},
 			{disklessroot.BootModel, archDrivers},
-			{nbd.BootModel, archDrivers + " nbd"},
+			{disklessroot.BootModelNBD, archDrivers + " nbd"},
 			{"diskless-nbd-extra", archDrivers},
 		}
 		for _, tc := range tests {

@@ -15,8 +15,6 @@ package bmc
 
 import (
 	"fmt"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 )
 
 // Config holds baseboard management controller connection configuration.
@@ -42,7 +40,7 @@ type Config struct {
 	SOLPayloadInstance byte `yaml:"sol-payload-instance,omitempty" json:"sol_payload_instance,omitempty"`
 
 	// Certificate is the BMC web-server TLS identity when ACME-based
-	// issuance is configured for this BMC. Uses the common.Identity
+	// issuance is configured for this BMC. Uses the Identity
 	// type so operators get the identical YAML surface across every
 	// ACME-managed identity (webservice TLS, BMC TLS, etc.).
 	//
@@ -51,11 +49,11 @@ type Config struct {
 	// MUST equal "dns-01" — BMCs sit on isolated management VLANs
 	// unreachable from ACME servers, so http-01 validation cannot
 	// succeed.
-	Certificate *common.Identity `yaml:"certificate,omitempty" json:"certificate,omitempty" mapstructure:"certificate"`
+	Certificate *Identity `yaml:"certificate,omitempty" json:"certificate,omitempty" mapstructure:"certificate"`
 
 	// Key describes the key algorithm and storage for the BMC TLS
-	// cert. Same shape as webservice's Key (common.KeyConfig).
-	Key *common.KeyConfig `yaml:"key,omitempty" json:"key,omitempty" mapstructure:"key"`
+	// cert. Same shape as webservice's Key (KeyConfig).
+	Key *KeyConfig `yaml:"key,omitempty" json:"key,omitempty" mapstructure:"key"`
 
 	// Backend pins the CertificateManager backend for this BMC's TLS
 	// cert deployment. Empty or "auto" lets AutoCertManager probe the

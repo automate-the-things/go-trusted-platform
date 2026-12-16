@@ -69,7 +69,7 @@ func TestApp_ValidateWebServices_Errors(t *testing.T) {
 	assert.True(t, errors.As(err, &zoneErr), "got %v", err)
 	assert.Contains(t, err.Error(), "configuration is invalid")
 
-	noPlan := &App{WebServices: []*v1.Config{{Name: "provisioning", TLSPort: 8081, Surface: v1.SurfaceProvisioning, BindHost: "10.4.0.1"}}}
+	noPlan := &App{WebServices: []*v1.Config{{Name: "provisioning", TLSPort: 8081, Surface: v1.SurfaceProvisioning, BindHost: "198.18.0.1"}}}
 	err = noPlan.validateWebServices()
 	var planErr *webservice.ErrProvisioningNetworkPlanRequired
 	require.True(t, errors.As(err, &planErr), "got %v", err)

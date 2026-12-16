@@ -185,22 +185,40 @@ func (s *CoreDHCPServer) startInterfaceServer(ctx context.Context, iface *Interf
 		return &WrappedError{Msg: "failed to create IPAM plugin", Err: err}
 	}
 
-	// Create handler function for server4
-	handlerFunc := s.createHandlerFunc(plugin)
-
-	// Create server with listening address
-	listenAddr := fmt.Sprintf("%s:67", iface.Address.String())
-	if !iface.Address.IsValid() {
-		// Listen on interface address if not specified
-		listenAddr = ":67"
+	var boot *PXEPlugin
+	if iface.PXE != nil {
+		if err := iface.PXE.Validate(); err != nil {
+			plugin.Close()
+			return &WrappedError{Msg: fmt.Sprintf("PXE options for %s", iface.Name), Err: err}
+		}
+		opts := []PXEPluginOption{
+			WithPXELogger(s.logger),
+			WithTFTPRoot(iface.PXE.TFTPRoot),
+			WithIPXEScript(iface.PXE.IPXEScript),
+		}
+		if iface.PXE.ArchitectureFilters != nil {
+			opts = append(opts, WithArchitectureFilters(iface.PXE.Clone().ArchitectureFilters))
+		}
+		boot, err = NewPXEPlugin(iface.PXE.NextServer, iface.PXE.BootFileName, opts...)
+		if err != nil {
+			plugin.Close()
+			return &WrappedError{Msg: "failed to create PXE plugin", Err: err}
+		}
 	}
+
+	// Create handler function for server4
+	handlerFunc := s.createHandlerFunc(plugin, boot, iface.Address)
+
+	// The socket keeps the unspecified address and is scoped to its segment
+	// by SO_BINDTODEVICE on iface.Name: a UDP socket bound to a unicast
+	// address never receives a datagram sent to 255.255.255.255, and a
+	// client with no address can only broadcast its DISCOVER. Address is
+	// the server identifier the replies carry.
+	listenAddr := "0.0.0.0:67"
 
 	srv, err := server4.NewServer(
 		iface.Name,
-		&net.UDPAddr{
-			IP:   iface.Address.AsSlice(),
-			Port: 67,
-		},
+		&net.UDPAddr{IP: net.IPv4zero, Port: 67},
 		handlerFunc,
 	)
 	if err != nil {
@@ -240,7 +258,12 @@ func (s *CoreDHCPServer) startInterfaceServer(ctx context.Context, iface *Interf
 }
 
 // createHandlerFunc creates the DHCP handler function with statistics.
-func (s *CoreDHCPServer) createHandlerFunc(plugin *IPAMPlugin) server4.Handler {
+// createHandlerFunc answers through the IPAM plugin; boot, when not nil,
+// adds the network-boot options to the OFFER or ACK it produces.
+// serverIdentifier, when valid, is the address on the interface the replies
+// name as their server identifier (option 54), which a client copies into
+// its REQUEST; invalid leaves the identifier the plugin set.
+func (s *CoreDHCPServer) createHandlerFunc(plugin *IPAMPlugin, boot *PXEPlugin, serverIdentifier netip.Addr) server4.Handler {
 	// Wrap the plugin handler with statistics collection
 	return func(conn net.PacketConn, peer net.Addr, req *dhcpv4.DHCPv4) {
 		s.stats.IncPacketsReceived()
@@ -261,13 +284,22 @@ func (s *CoreDHCPServer) createHandlerFunc(plugin *IPAMPlugin) server4.Handler {
 		// flag only ends the chain: a non-nil result is the reply to send, and
 		// a nil result means the message gets none.
 		result, _ := plugin.Handler4()(req, resp)
+		if result != nil && boot != nil {
+			switch result.MessageType() {
+			case dhcpv4.MessageTypeOffer, dhcpv4.MessageTypeAck:
+				result, _ = boot.Handler4()(req, result)
+			}
+		}
 
 		if result != nil {
 			s.stats.IncPacketsSent()
 			s.recordResponseStats(result.MessageType())
+			if serverIdentifier.Is4() {
+				result.UpdateOption(dhcpv4.OptServerIdentifier(serverIdentifier.AsSlice()))
+			}
 
 			// Send response
-			if _, err := conn.WriteTo(result.ToBytes(), peer); err != nil {
+			if _, err := conn.WriteTo(result.ToBytes(), replyDestination(peer, req)); err != nil {
 				s.logger.Error("failed to send DHCP response",
 					slog.String("error", err.Error()))
 				s.stats.IncError()
@@ -277,6 +309,25 @@ func (s *CoreDHCPServer) createHandlerFunc(plugin *IPAMPlugin) server4.Handler {
 		// Update active leases count
 		s.stats.SetActiveLeases(s.leases.CountActive())
 	}
+}
+
+// replyDestination is where a reply to req goes (RFC 2131 §4.1). A request
+// from a client with no address arrives from 0.0.0.0:68, and a reply sent
+// there never leaves the host, so it is broadcast on the segment (the
+// socket is bound to the interface); a relayed or addressed request is
+// answered at the address it came from.
+func replyDestination(peer net.Addr, req *dhcpv4.DHCPv4) net.Addr {
+	udp, ok := peer.(*net.UDPAddr)
+	if !ok || !udp.IP.IsUnspecified() {
+		return peer
+	}
+	if req.GatewayIPAddr != nil && !req.GatewayIPAddr.IsUnspecified() {
+		return &net.UDPAddr{IP: req.GatewayIPAddr, Port: dhcpv4.ServerPort}
+	}
+	if req.ClientIPAddr != nil && !req.ClientIPAddr.IsUnspecified() {
+		return &net.UDPAddr{IP: req.ClientIPAddr, Port: dhcpv4.ClientPort}
+	}
+	return &net.UDPAddr{IP: net.IPv4bcast, Port: dhcpv4.ClientPort}
 }
 
 // recordMessageTypeStats records statistics for incoming message types.

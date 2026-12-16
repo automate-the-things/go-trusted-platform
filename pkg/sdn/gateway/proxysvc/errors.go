@@ -15,6 +15,7 @@ package proxysvc
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
 )
@@ -27,6 +28,30 @@ type ErrNilEngine struct{}
 func (e *ErrNilEngine) Error() string {
 	return "proxysvc: nil proxy engine"
 }
+
+// ErrMeterUnavailable is returned when traffic counters are read from a
+// Handler built without a traffic meter.
+type ErrMeterUnavailable struct{}
+
+// Error implements the error interface.
+func (e *ErrMeterUnavailable) Error() string {
+	return "proxysvc: no traffic meter is configured"
+}
+
+// ErrTrafficCountersFailed wraps a refused traffic counter read with the
+// tenant it named.
+type ErrTrafficCountersFailed struct {
+	TenantID string
+	Cause    error
+}
+
+// Error implements the error interface.
+func (e *ErrTrafficCountersFailed) Error() string {
+	return "proxysvc: read traffic counters of tenant " + strconv.Quote(e.TenantID) + ": " + e.Cause.Error()
+}
+
+// Unwrap returns the cause.
+func (e *ErrTrafficCountersFailed) Unwrap() error { return e.Cause }
 
 // ErrNilClient is returned when a ConfigSyncer is constructed without a
 // control-plane client.

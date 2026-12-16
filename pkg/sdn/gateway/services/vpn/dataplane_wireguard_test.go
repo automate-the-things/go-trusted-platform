@@ -111,10 +111,10 @@ func TestWireGuardPlane_InstallAndRemove(t *testing.T) {
 	plane, hub := newWireGuardPlaneForTest(t)
 	assert.Equal(t, DataPlaneWireGuard, plane.Kind())
 	key := wgClientKey(1)
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "10.9.0.23/32", key)))
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "192.0.2.23/32", key)))
 	allowed, ok := hub.peers[string(key)]
 	require.True(t, ok, "peer not programmed")
-	require.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.9.0.23/32")}, allowed,
+	require.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.23/32")}, allowed,
 		"a client may source packets only from its lease address")
 
 	require.NoError(t, plane.RemovePeer(context.Background(), "l1"))
@@ -136,7 +136,7 @@ func TestWireGuardPlane_AnInstallAfterItsRemovalIsRefused(t *testing.T) {
 	require.NoError(t, plane.RemovePeer(ctx, "l1"))
 
 	var notFound *ErrLeaseNotFound
-	require.ErrorAs(t, plane.InstallPeer(ctx, wgLease("l1", "10.9.0.23/32", wgClientKey(1))), &notFound)
+	require.ErrorAs(t, plane.InstallPeer(ctx, wgLease("l1", "192.0.2.23/32", wgClientKey(1))), &notFound)
 	assert.Equal(t, LeaseID("l1"), notFound.LeaseID)
 
 	hub.mu.Lock()
@@ -150,7 +150,7 @@ func TestWireGuardPlane_ACancelledInstallProgramsNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := plane.InstallPeer(ctx, wgLease("l1", "10.9.0.23/32", wgClientKey(1)))
+	err := plane.InstallPeer(ctx, wgLease("l1", "192.0.2.23/32", wgClientKey(1)))
 	require.ErrorIs(t, err, context.Canceled)
 
 	hub.mu.Lock()
@@ -188,7 +188,7 @@ func TestDatapathPlane_AnInstallHeldPastItsCleanupProgramsNothing(t *testing.T) 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	lease := wgLease("l1", "10.9.0.23/32", wgClientKey(1))
+	lease := wgLease("l1", "192.0.2.23/32", wgClientKey(1))
 	require.Error(t, remote.InstallPeer(ctx, lease), "the cancelled install fails")
 	require.NoError(t, remote.RemovePeer(context.Background(), lease.ID), "the cleanup removal succeeds")
 
@@ -206,8 +206,8 @@ func TestDatapathPlane_AnInstallHeldPastItsCleanupProgramsNothing(t *testing.T) 
 func TestWireGuardPlane_ReconcileRemovesPeersOutsideKeep(t *testing.T) {
 	plane, hub := newWireGuardPlaneForTest(t)
 	kept, revoked := wgClientKey(1), wgClientKey(2)
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "10.9.0.23/32", kept)))
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l2", "10.9.0.24/32", revoked)))
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "192.0.2.23/32", kept)))
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l2", "192.0.2.24/32", revoked)))
 
 	var r PeerReconciler = plane
 	require.NoError(t, r.ReconcilePeers(context.Background(), []LeaseID{"l1"}))
@@ -223,8 +223,8 @@ func TestWireGuardPlane_ACancelledReconcileRemovesNothing(t *testing.T) {
 	// replacement installs after it.
 	plane, hub := newWireGuardPlaneForTest(t)
 	first, second := wgClientKey(1), wgClientKey(2)
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "10.9.0.23/32", first)))
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l2", "10.9.0.24/32", second)))
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "192.0.2.23/32", first)))
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l2", "192.0.2.24/32", second)))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -243,8 +243,8 @@ func TestWireGuardPlane_RefusesBadLeases(t *testing.T) {
 	var reqErr *ErrInvalidRequest
 
 	assert.True(t, errors.As(plane.InstallPeer(ctx, nil), &reqErr))
-	assert.True(t, errors.As(plane.InstallPeer(ctx, wgLease("l1", "10.9.0.23/32", []byte("short"))), &keyErr))
-	assert.True(t, errors.As(plane.InstallPeer(ctx, wgLease("l1", "10.9.0.0/24", wgClientKey(1))), &keyErr),
+	assert.True(t, errors.As(plane.InstallPeer(ctx, wgLease("l1", "192.0.2.23/32", []byte("short"))), &keyErr))
+	assert.True(t, errors.As(plane.InstallPeer(ctx, wgLease("l1", "192.0.2.0/24", wgClientKey(1))), &keyErr),
 		"a lease covering more than one address must be refused")
 	assert.True(t, errors.As(plane.InstallPeer(ctx, &Lease{ID: "l1", Keys: PeerKeys{WireGuardPublicKey: wgClientKey(1)}}), &keyErr))
 	assert.Empty(t, hub.peers)
@@ -254,11 +254,11 @@ func TestWireGuardPlane_KernelRefusalIsReported(t *testing.T) {
 	plane, hub := newWireGuardPlaneForTest(t)
 	boom := errors.New("kernel says no")
 	hub.setErr = boom
-	err := plane.InstallPeer(context.Background(), wgLease("l1", "10.9.0.23/32", wgClientKey(1)))
+	err := plane.InstallPeer(context.Background(), wgLease("l1", "192.0.2.23/32", wgClientKey(1)))
 	require.ErrorIs(t, err, boom)
 
 	hub.setErr = nil
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "10.9.0.23/32", wgClientKey(1))))
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "192.0.2.23/32", wgClientKey(1))))
 	hub.removeErr = boom
 	require.ErrorIs(t, plane.RemovePeer(context.Background(), "l1"), boom)
 	assert.Contains(t, plane.peers, LeaseID("l1"), "the lease must stay mapped when the kernel refused the removal")
@@ -270,25 +270,25 @@ func TestWireGuardPlane_KernelRefusalIsReported(t *testing.T) {
 func TestWireGuardPlane_RefusesAKeyAnotherLeaseHolds(t *testing.T) {
 	plane, hub := newWireGuardPlaneForTest(t)
 	key := wgClientKey(1)
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "10.9.0.23/32", key)))
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "192.0.2.23/32", key)))
 	hub.removeErr = errors.New("kernel says no")
 	require.Error(t, plane.RemovePeer(context.Background(), "l1"))
 
-	err := plane.InstallPeer(context.Background(), wgLease("l2", "10.9.0.24/32", key))
+	err := plane.InstallPeer(context.Background(), wgLease("l2", "192.0.2.24/32", key))
 	var conflict *ErrPeerConflict
 	require.True(t, errors.As(err, &conflict), "got %v", err)
 	assert.Equal(t, LeaseID("l2"), conflict.LeaseID)
 	assert.Equal(t, LeaseID("l1"), conflict.Existing)
-	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.9.0.23/32")}, hub.peers[string(key)],
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.23/32")}, hub.peers[string(key)],
 		"the refused lease does not reprogram l1's peer")
 	assert.NotContains(t, plane.peers, LeaseID("l2"))
 
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "10.9.0.23/32", key)),
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "192.0.2.23/32", key)),
 		"re-installing a lease with its own key still succeeds")
 
 	hub.removeErr = nil
 	require.NoError(t, plane.ReconcilePeers(context.Background(), []LeaseID{}))
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l2", "10.9.0.24/32", key)),
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l2", "192.0.2.24/32", key)),
 		"the key is free once l1's peer is gone")
 	require.NoError(t, plane.ReconcilePeers(context.Background(), []LeaseID{"l2"}))
 	assert.Contains(t, hub.peers, string(key), "reconciling keeps l2's peer")
@@ -299,7 +299,7 @@ func TestWireGuardPlane_RefusesAKeyAnotherLeaseHolds(t *testing.T) {
 func TestWireGuardPlane_RemovalKeepsAKeyAnotherLeaseHolds(t *testing.T) {
 	plane, hub := newWireGuardPlaneForTest(t)
 	key := wgClientKey(1)
-	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "10.9.0.23/32", key)))
+	require.NoError(t, plane.InstallPeer(context.Background(), wgLease("l1", "192.0.2.23/32", key)))
 	plane.peers["l0"] = key
 
 	require.NoError(t, plane.RemovePeer(context.Background(), "l0"))
@@ -319,12 +319,12 @@ func TestWireGuardPlane_Lifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	var notStarted *ErrDataPlaneNotStarted
-	assert.True(t, errors.As(plane.InstallPeer(ctx, wgLease("l1", "10.9.0.23/32", wgClientKey(1))), &notStarted))
+	assert.True(t, errors.As(plane.InstallPeer(ctx, wgLease("l1", "192.0.2.23/32", wgClientKey(1))), &notStarted))
 
 	require.NoError(t, plane.Start(ctx))
 	require.NoError(t, plane.Start(ctx), "Start is idempotent")
 	assert.Equal(t, 1, hub.up)
-	require.NoError(t, plane.InstallPeer(ctx, wgLease("l1", "10.9.0.23/32", wgClientKey(1))))
+	require.NoError(t, plane.InstallPeer(ctx, wgLease("l1", "192.0.2.23/32", wgClientKey(1))))
 
 	require.NoError(t, plane.Stop(ctx))
 	require.NoError(t, plane.Stop(ctx), "Stop is idempotent")

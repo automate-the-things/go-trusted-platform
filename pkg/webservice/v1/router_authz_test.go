@@ -311,10 +311,14 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	}
 	registry.idevidService = &stubIDevIDServer{}
 	registry.vtpmService = &stubVTPMService{}
-	registry.kmsKeyMgmt = &stubKMSClient{}
-	registry.kmsCrypto = &stubCryptoClient{}
-	registry.kmsDEK = &stubDEKClient{}
-	registry.kmsSecrets = &stubSecretsClient{}
+	// A fixture that sets a KMS client itself configures the KMS clients
+	// it means to (a partially configured server); otherwise all four.
+	if registry.kmsKeyMgmt == nil && registry.kmsCrypto == nil && registry.kmsDEK == nil && registry.kmsSecrets == nil {
+		registry.kmsKeyMgmt = &stubKMSClient{}
+		registry.kmsCrypto = &stubCryptoClient{}
+		registry.kmsDEK = &stubDEKClient{}
+		registry.kmsSecrets = &stubSecretsClient{}
+	}
 	registry.platformRouter = restplatform.NewPlatformRouter(logger, respWriter)
 	registry.computeService = &stubComputeServer{}
 	registry.registryService = &stubRegistryService{}
@@ -341,8 +345,10 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.configDelivery = &stubConfigDelivery{}
 	registry.pxeService = &stubPXEServer{}
 	// The audit covers every route the platform can serve, so it mounts
-	// the install-completion webhook too; operators turn it on (#238).
+	// the install-completion webhook too; operators turn it on. With a
+	// secret set it still refuses a report that carries no HMAC (#240).
 	registry.pxeWebhookEnabled = true
+	registry.pxeWebhookSecret = "audit-webhook-secret"
 	registry.attestationService = &stubAttestationServer{}
 	registry.deviceGRPCService = &stubDeviceGRPCServer{}
 	registry.deviceTemplateService = &stubDeviceTemplateService{}
@@ -571,16 +577,6 @@ var pendingRoutes = map[string]string{
 	// only on the provisioning surface, never on the full one (#177).
 	"POST /api/v1/devices/templates":                            "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS.",
 	"POST /api/v1/devices/templates/{id:[0-9]+}/create-profile": "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS. Hidden from the audit until #420 made the probe pattern-aware.",
-
-	// NOT justified — an open defect, listed here rather than in
-	// publicRoutes precisely because it is not defensible. Its caller is a
-	// booting node, but unlike every other machine-facing route this
-	// campaign left open it presents NO credential and the server checks
-	// none: the device is identified by a MAC address taken from the request
-	// body. Choosing what a booting node should present is an architecture
-	// decision, so #165 could not close it. See #238. Until then it is
-	// mounted only when the operator sets pxe.ServiceConfig.WebhookEnabled.
-	"POST /api/v1/pxe/webhook/complete": "#238 — authenticates nobody; identifies the device by an attacker-supplied MAC.",
 
 	// /provisioning was split by principal in slice 3: the session views and
 	// fulfilment took the admin gate, and these stay open because a machine at
@@ -1806,6 +1802,58 @@ func TestTenantRoutes_AdmitTheSystemTenant(t *testing.T) {
 			assert.NotEqual(t, http.StatusForbidden, code,
 				"the system tenant was denied its own control-plane surface")
 			assert.NotEqual(t, http.StatusUnauthorized, code)
+		})
+	}
+}
+
+// kmsProbes are KMS routes that use or change a key through the daemon's
+// KMS clients, which are bound to the platform's own key namespace (#2849
+// Codex P0): the data-key form names its KEK, the crypto routes a key.
+var kmsProbes = []struct {
+	name   string
+	method string
+	path   string
+}{
+	{"kms generate data key", http.MethodPost, "/api/v1/kms/data-keys"},
+	{"kms generate wrapped data key", http.MethodPost, "/api/v1/kms/data-keys/wrapped"},
+	{"kms key status", http.MethodPut, "/api/v1/kms/keys/k1/status"},
+	{"kms key read", http.MethodGet, "/api/v1/kms/keys/k1"},
+	{"kms encrypt", http.MethodPost, "/api/v1/kms/encrypt/k1"},
+	{"kms hash", http.MethodPost, "/api/v1/kms/hash"},
+	{"kms secret read", http.MethodGet, "/api/v1/kms/secrets/s1"},
+}
+
+// TestKMSRoutes_DenyAnAdminOfAnotherTenant: a tenant administrator holds
+// the admin role inside their own tenant, and must not use or change the
+// keys the daemon's KMS client holds for the platform (docs/SPEC.md tenant
+// row: no client is shared across tenants).
+func TestKMSRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+				"an admin of tenant-a reached the platform's KMS keys")
+		})
+	}
+}
+
+// TestKMSRoutes_AdmitTheSystemTenant: the system tenant's administrator
+// still reaches the platform's keys.
+func TestKMSRoutes_AdmitTheSystemTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			code := probe(router, tc.method, tc.path)
+			assert.NotEqual(t, http.StatusForbidden, code,
+				"the system tenant was denied the platform's KMS keys")
+			assert.NotEqual(t, http.StatusUnauthorized, code)
+			assert.NotEqual(t, http.StatusNotFound, code, "the KMS route is not registered")
 		})
 	}
 }

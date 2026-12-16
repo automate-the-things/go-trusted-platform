@@ -202,6 +202,16 @@ Safe to run repeatedly — it opens BMC sessions and reads. It is the fastest wa
 to prove credentials and reachability before a real run, and the discovered MAC
 set is the union of the ones declared in YAML and the ones the BMC reports.
 
+The table's columns are `HOSTNAME`, `ROLE`, `MAC`, `BMC` (`bmc` or
+`manual`), `SYSTEM INFO` and `EK`. `EK` is the node's EK certificate serial
+and where it came from, `<serial> (config)` for the node's `ek_cert` or
+`ek_cert_file` in `bootstrap.yaml` and `<serial> (bmc)` for one its BMC
+returned, or `none`. No supported BMC returns the host TPM's EK yet, so a
+node shows `none` unless `bootstrap.yaml` names one; read it on the node with
+`platformctl tpm ek` and point `ek_cert_file` at the PEM. The seed prestages
+the EK on the node's profile, or marks a node with `none` for first use
+([architecture](architecture.md#phase-4--seed)).
+
 ---
 
 ## 4. `platformctl bootstrap deploy`
@@ -325,13 +335,13 @@ five TFTP retries five seconds apart).
 | `--mac` | string | `""` | The Pi's Ethernet address (**required**) |
 | `--revision` | string | `0` | Board revision code, hex; goes into option 97 |
 | `--model` | string | `rpi4` | `rpi4`, `rpi400`, `cm4`, `rpi3b+`, `rpi5` — decides the FourCC, the first-stage files and the device tree | <!-- lab-string-ok: Raspberry Pi model name, not a lab host -->
-| `--prefix` | string | `serial` | The bootloader's `TFTP_PREFIX`: `serial` (`9ffefdef/`), `mac` (`dc-a6-32-01-36-c2/`) or `string` |
+| `--prefix` | string | `serial` | The bootloader's `TFTP_PREFIX`: `serial` (`a1b2c3d4/`), `mac` (`dc-a6-32-00-53-01/`) or `string` |
 | `--prefix-str` | string | `""` | `TFTP_PREFIX_STR`, with `--prefix string` |
 | `--option43` | string | `Raspberry Pi Boot` | The bootloader's `PXE_OPTION43` match string |
 | `--timeout` | duration | `0` | Overall deadline; the bootloader's own timeouts otherwise |
 
 ```bash
-sudo platformctl bootstrap probe rpi --interface eth1 --serial 9ffefdef --mac dc:a6:32:01:36:c2
+sudo platformctl bootstrap probe rpi --interface eth1 --serial a1b2c3d4 --mac dc:a6:32:00:53:01
 sudo platformctl bootstrap probe rpi --interface eth1 --serial 1a2b3c4d --mac 2c:cf:67:00:11:22 --model rpi5 --prefix mac -o json
 ```
 

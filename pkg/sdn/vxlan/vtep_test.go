@@ -110,7 +110,7 @@ func testLogger() *slog.Logger {
 
 func validVTEPConfig() VTEPConfig {
 	return VTEPConfig{
-		LocalIP:       netip.MustParseAddr("10.0.0.1"),
+		LocalIP:       netip.MustParseAddr("192.0.2.1"),
 		UnderlayIface: "eth0",
 		UnderlayMTU:   9216,
 		VXLANPort:     DefaultVXLANPort,
@@ -129,7 +129,7 @@ func TestNewVTEPManager(t *testing.T) {
 		m := newTestManager(t, newFakeOVS())
 		assert.Equal(t, DefaultPortName, m.PortName())
 		assert.Equal(t, "br-int", m.GetBridgeName())
-		assert.Equal(t, netip.MustParseAddr("10.0.0.1"), m.GetLocalVTEP())
+		assert.Equal(t, netip.MustParseAddr("192.0.2.1"), m.GetLocalVTEP())
 		assert.Equal(t, validVTEPConfig(), m.GetConfig())
 		assert.False(t, m.IsStarted())
 	})
@@ -174,7 +174,7 @@ func TestVTEPManager_StartCreatesOneFlowBasedPort(t *testing.T) {
 	assert.True(t, cfg.RemoteFlow, "remote_ip=flow: each flow picks the remote VTEP")
 	assert.False(t, cfg.RemoteIP.IsValid())
 	assert.Zero(t, cfg.Key, "key=flow: each flow picks the VNI")
-	assert.Equal(t, netip.MustParseAddr("10.0.0.1"), cfg.LocalIP)
+	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), cfg.LocalIP)
 	assert.Equal(t, DefaultVXLANPort, cfg.DstPort)
 
 	ofPort, err := m.OFPort()
@@ -200,7 +200,7 @@ func TestVTEPManager_StartAdoptsMatchingPort(t *testing.T) {
 
 func TestVTEPManager_StartRefusesForeignPort(t *testing.T) {
 	tests := map[string]*ovs.VXLANPort{
-		"fixed remote":   {IsFlowRemote: false, IsFlowKey: true, RemoteIP: netip.MustParseAddr("10.0.0.9")},
+		"fixed remote":   {IsFlowRemote: false, IsFlowKey: true, RemoteIP: netip.MustParseAddr("192.0.2.9")},
 		"fixed key":      {IsFlowRemote: true, IsFlowKey: false, Key: 100},
 		"other UDP port": {IsFlowRemote: true, IsFlowKey: true, DstPort: 8472},
 	}

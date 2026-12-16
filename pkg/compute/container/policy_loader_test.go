@@ -143,7 +143,9 @@ func TestNewPolicyLoader(t *testing.T) {
 	}
 }
 
-func TestPolicyLoader_LoadBuiltinPolicies(t *testing.T) {
+// TestPolicyLoader_BuiltinPoliciesNotLoaded: the builtin container policies
+// are in the shared OPA engine's embedded set, so the loader reads none.
+func TestPolicyLoader_BuiltinPoliciesNotLoaded(t *testing.T) {
 	config := PolicyConfig{
 		EnableBuiltinPolicies: true,
 	}
@@ -155,32 +157,8 @@ func TestPolicyLoader_LoadBuiltinPolicies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to load policies: %v", err)
 	}
-
-	// Should have loaded builtin policies
-	if bundle.PolicyCount() == 0 {
-		t.Error("expected builtin policies to be loaded")
-	}
-
-	// Check for expected builtin policies
-	expectedPolicies := []string{
-		"builtin/image_signature",
-		"builtin/privileged",
-		"builtin/resource_limits",
-	}
-
-	for _, name := range expectedPolicies {
-		_, ok := bundle.GetPolicy(name)
-		if !ok {
-			t.Errorf("expected builtin policy %q not found", name)
-		}
-	}
-
-	// Check sources
-	if len(bundle.Sources) != 1 {
-		t.Errorf("expected 1 source, got %d", len(bundle.Sources))
-	}
-	if bundle.Sources[0].Type != PolicySourceBuiltin {
-		t.Error("expected source type to be builtin")
+	if bundle.PolicyCount() != 0 || len(bundle.Sources) != 0 {
+		t.Errorf("got %d policies from %d sources, want none", bundle.PolicyCount(), len(bundle.Sources))
 	}
 }
 
@@ -427,15 +405,13 @@ func TestPolicyLoader_LoadAllSources(t *testing.T) {
 		t.Fatalf("failed to load policies: %v", err)
 	}
 
-	// Should have policies from all sources
-	// At least 3 builtin + 1 custom + 1 remote
-	if bundle.PolicyCount() < 5 {
-		t.Errorf("expected at least 5 policies, got %d", bundle.PolicyCount())
+	// 1 custom + 1 remote; the builtin policies are the engine's
+	if bundle.PolicyCount() != 2 {
+		t.Errorf("expected 2 policies, got %d", bundle.PolicyCount())
 	}
 
-	// Should have 3 sources
-	if len(bundle.Sources) != 3 {
-		t.Errorf("expected 3 sources, got %d", len(bundle.Sources))
+	if len(bundle.Sources) != 2 {
+		t.Errorf("expected 2 sources, got %d", len(bundle.Sources))
 	}
 
 	// Verify each source type is present
@@ -444,8 +420,8 @@ func TestPolicyLoader_LoadAllSources(t *testing.T) {
 		sourceTypes[source.Type] = true
 	}
 
-	if !sourceTypes[PolicySourceBuiltin] {
-		t.Error("builtin source not found")
+	if sourceTypes[PolicySourceBuiltin] {
+		t.Error("builtin source loaded")
 	}
 	if !sourceTypes[PolicySourceDirectory] {
 		t.Error("directory source not found")

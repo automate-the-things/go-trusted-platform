@@ -149,8 +149,8 @@ func relaunchGatewayConfig() *gateway.GatewayConfig {
 			HealthCheckTimeout:  time.Second,
 			MaxBackends:         8,
 			VIPs: []gateway.VIPConfig{{
-				Address: "10.100.0.10", Port: 443, Protocol: "tcp",
-				Backends: []gateway.BackendConfig{{Address: "10.0.1.5", Port: 8443}},
+				Address: "198.51.100.10", Port: 443, Protocol: "tcp",
+				Backends: []gateway.BackendConfig{{Address: "198.51.100.105", Port: 8443}},
 			}},
 		},
 		NAT: &gateway.NATConfig{
@@ -159,7 +159,7 @@ func relaunchGatewayConfig() *gateway.GatewayConfig {
 			PortRangeStart: 1024,
 			PortRangeEnd:   65535,
 			MaxSessions:    1000,
-			InternalCIDR:   "10.0.100.0/24",
+			InternalCIDR:   "192.0.2.0/24",
 		},
 		Runtime: gateway.NewTestRuntime(),
 	}
@@ -235,12 +235,12 @@ func startRelaunchSupervisor(t *testing.T, ctx context.Context, launcher *gatewa
 		GatewayID: "relaunch-gw",
 		Version:   "rev-1",
 		LoadBalancer: &gwstate.DesiredLoadBalancer{VIPs: []gwstate.DesiredVIP{
-			{Address: "10.100.0.20", Port: 80, Protocol: "tcp",
-				Backends: []gwstate.DesiredBackend{{Address: "10.0.1.7", Port: 8080}}},
+			{Address: "198.51.100.20", Port: 80, Protocol: "tcp",
+				Backends: []gwstate.DesiredBackend{{Address: "198.51.100.107", Port: 8080}}},
 		}},
 		NAT: &gwstate.DesiredNAT{
-			SNATInternalCIDR: "10.0.100.0/24",
-			DNAT:             []gwstate.DesiredDNAT{{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "10.0.100.5:22"}},
+			SNATInternalCIDR: "192.0.2.0/24",
+			DNAT:             []gwstate.DesiredDNAT{{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "192.0.2.5:22"}},
 		},
 	}
 	_, err := supervisor.Apply(ctx, desired)
@@ -319,15 +319,15 @@ func TestSupervisedRelaunch_TheNewChildHoldsTheDesiredVIPsAndDNATRules(t *testin
 	defer cancel()
 	launcher := &gatewayLauncher{t: t}
 	supervisor, first := startRelaunchSupervisor(t, ctx, launcher)
-	assert.ElementsMatch(t, []string{"10.100.0.20:80"}, heldVIPs(first.gw))
-	assert.Equal(t, []string{"10.0.100.5:22"}, heldDNAT(first.gw))
+	assert.ElementsMatch(t, []string{"198.51.100.20:80"}, heldVIPs(first.gw))
+	assert.Equal(t, []string{"192.0.2.5:22"}, heldDNAT(first.gw))
 
 	first.exit(errors.New("signal: killed"))
 
 	second := awaitRelaunch(t, supervisor, launcher, gateway.ServiceLoadBalancer, gateway.ServiceNAT)
-	assert.ElementsMatch(t, []string{"10.100.0.20:80"}, heldVIPs(second.gw),
+	assert.ElementsMatch(t, []string{"198.51.100.20:80"}, heldVIPs(second.gw),
 		"the desired VIP is back on the relaunched child")
-	assert.Equal(t, []string{"10.0.100.5:22"}, heldDNAT(second.gw),
+	assert.Equal(t, []string{"192.0.2.5:22"}, heldDNAT(second.gw),
 		"the desired DNAT rule is back on the relaunched child")
 	assert.Equal(t, "rev-1", second.gw.DesiredConfigState().Version)
 }

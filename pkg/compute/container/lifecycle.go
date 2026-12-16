@@ -130,8 +130,7 @@ type PodmanContainerConfig struct {
 	DNSSearch   []string
 
 	// Resources are the declared CPU, memory and process limits. They are
-	// applied by every launch path — the podman backend and the generated
-	// systemd unit or rc script alike — and are deliberately not measured,
+	// applied by the podman backend and are deliberately not measured,
 	// because a limit bounds what a workload may consume rather than what it
 	// runs or what it can reach. See AttestationSpec.
 	Resources ResourceConfig
@@ -187,12 +186,6 @@ type LifecycleNetworkManager interface {
 type OrchestratorConfig struct {
 	// Logger is the logger to use.
 	Logger *slog.Logger
-
-	// SystemdDir is the directory for systemd service files.
-	SystemdDir string
-
-	// RCDir is the directory for OpenRC service files.
-	RCDir string
 
 	// EnableAttestation enables TPM attestation for containers.
 	EnableAttestation bool
@@ -277,13 +270,6 @@ func WithLifecycleNetworkManager(network LifecycleNetworkManager) OrchestratorOp
 	}
 }
 
-// WithServiceManager sets the service manager.
-func WithServiceManager(service *ServiceManager) OrchestratorOption {
-	return func(o *Orchestrator) {
-		o.service = service
-	}
-}
-
 // WithImageManager sets the image manager.
 func WithImageManager(imageManager *ImageManager) OrchestratorOption {
 	return func(o *Orchestrator) {
@@ -302,7 +288,6 @@ type Orchestrator struct {
 	digests      ImageDigestResolver
 	policy       LifecyclePolicyEvaluator
 	network      LifecycleNetworkManager
-	service      *ServiceManager
 	imageManager *ImageManager
 
 	// launchRefusal, when set, is returned by every Create and Start: see
@@ -355,7 +340,6 @@ func NewOrchestrator(config OrchestratorConfig, opts ...OrchestratorOption) (*Or
 // 3. Pull image if not available locally
 // 4. Create container via Podman
 // 5. Record measurement in TPM (if attestation enabled)
-// 6. Setup standalone service (if configured)
 func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSpec) (*Container, error) {
 	if o.closed.Load() {
 		return nil, ErrOrchestratorClosed
@@ -429,28 +413,6 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 		Spec:      spec,
 		CreatedAt: time.Now(),
 		Labels:    spec.Labels,
-	}
-
-	// Step 7: Setup standalone service (if configured)
-	if spec.Service.GetMode() == ServiceModeStandalone && o.service != nil {
-		containerConfig := &ContainerConfig{
-			Name:         spec.Name,
-			Image:        spec.Image,
-			Command:      spec.Command,
-			Args:         spec.Args,
-			Env:          spec.Env,
-			Mounts:       spec.Mounts,
-			Resources:    spec.Resources,
-			Network:      spec.Network,
-			Service:      spec.Service,
-			Labels:       spec.Labels,
-			Privileged:   spec.Privileged,
-			Capabilities: spec.Capabilities,
-			Ports:        spec.Ports,
-		}
-		if err := o.service.EnsureService(ctx, containerConfig); err != nil {
-			o.logger.Error("failed to create service", "container", spec.Name, "error", err)
-		}
 	}
 
 	// Store container in maps
@@ -731,13 +693,6 @@ func (o *Orchestrator) Remove(ctx context.Context, id string, force bool) error 
 	if o.measurementRequired() {
 		if err := o.attestor.RecordContainerRemove(ctx, id, container.Name); err != nil {
 			o.logger.Error("failed to record container removal", "id", id, "error", err)
-		}
-	}
-
-	// Remove standalone service (if configured)
-	if container.Spec != nil && container.Spec.Service.GetMode() == ServiceModeStandalone && o.service != nil {
-		if err := o.service.RemoveService(ctx, container.Name); err != nil {
-			o.logger.Error("failed to remove service", "error", err)
 		}
 	}
 

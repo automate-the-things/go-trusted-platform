@@ -169,7 +169,53 @@ func (e ErrInvalidPolicySpec) Error() string {
 	return fmt.Sprintf("invalid policy spec: %s", e.Reason)
 }
 
+// errRuleNotMapping is ruleFieldResolver's answer for a rule (or a merged
+// value) that is not a mapping.
+type errRuleNotMapping struct{}
+
+func (errRuleNotMapping) Error() string { return "is not a mapping" }
+
+// errRuleMergeTooDeep is ruleFieldResolver's answer for merge keys nested
+// beyond maxRuleMergeDepth.
+type errRuleMergeTooDeep struct{}
+
+func (errRuleMergeTooDeep) Error() string { return "nests merge keys too deeply" }
+
+// errRuleKeyNotScalar is ruleFieldResolver's answer for a rule key that is
+// not a plain scalar (an alias or a collection used as a key).
+type errRuleKeyNotScalar struct{}
+
+func (errRuleKeyNotScalar) Error() string { return "has a key that is not a plain scalar" }
+
+// errRuleMergeTooLarge is ruleFieldResolver's answer for a document whose
+// merge keys cost more than maxRuleMergeWork visits and field copies.
+type errRuleMergeTooLarge struct{}
+
+func (errRuleMergeTooLarge) Error() string {
+	return "expands aliases or merge keys beyond the work limit"
+}
+
+// ErrPolicyTestNoDecision is returned when a policy test yields no
+// allow/deny decision for the submitted case: the upstream evaluation
+// failed, so the handler answers 500 with a fixed message and logs the
+// reason, which can carry upstream text.
+type ErrPolicyTestNoDecision struct {
+	Reason string
+}
+
+func (e ErrPolicyTestNoDecision) Error() string {
+	return fmt.Sprintf("policy test returned no decision: %s", e.Reason)
+}
+
 // ErrMissingRole is returned when role name is required but not provided
+// ErrPolicyTestFailed is the fixed message a client gets when a policy
+// test yields no decision; the detail is logged, never returned.
+type ErrPolicyTestFailed struct{}
+
+func (e ErrPolicyTestFailed) Error() string {
+	return "policy test failed: the IAM service returned no decision"
+}
+
 type ErrMissingRole struct{}
 
 func (e ErrMissingRole) Error() string {

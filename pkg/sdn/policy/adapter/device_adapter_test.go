@@ -122,6 +122,11 @@ func newTestZoneFlowManager(ovsCtrl *mockOVSPortController) *policy.ZoneFlowMana
 	if err != nil {
 		panic(err)
 	}
+	decider, err := policy.NewEmbeddedPortDecider(context.Background())
+	if err != nil {
+		panic(err)
+	}
+	mgr.SetPortDecider(decider)
 	return mgr
 }
 

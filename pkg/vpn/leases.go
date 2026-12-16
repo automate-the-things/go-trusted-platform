@@ -3,6 +3,7 @@ package vpn
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -59,6 +60,8 @@ func (l *Lease) SetEntityID(id uint64) { l.ID = id }
 
 // key is the lease's place in the tenant's namespace.
 func (l *Lease) key() string { return "tenant/" + l.TenantID + "/vpn/lease/" + l.LeaseID }
+
+func (l *Lease) tenantID() string { return l.TenantID }
 
 // Expired reports whether the lease has run out at now, by the same rule the
 // gateway's sweep applies.
@@ -162,10 +165,15 @@ func (s *LeaseStore) Delete(ctx context.Context, gatewayID, tenantID, leaseID st
 // required: an empty tenant is refused with ErrInvalidArgument, never read as
 // every tenant.
 func (s *LeaseStore) List(ctx context.Context, tenantID string) ([]*Lease, error) {
-	if err := validateID("tenant_id", tenantID); err != nil {
+	leases, err := listTenant(ctx, s.leases, tenantID)
+	if err != nil {
+		var unavailable *ErrStoreUnavailable
+		if errors.As(err, &unavailable) {
+			return nil, &vpncore.ErrLeaseStoreUnavailable{Cause: err}
+		}
 		return nil, err
 	}
-	return s.list(ctx, func(l *Lease) bool { return l.TenantID == tenantID })
+	return sortLeases(leases), nil
 }
 
 // ListByGateway returns the leases gatewayID issued, ordered by issue time:
@@ -239,13 +247,18 @@ func (s *LeaseStore) list(ctx context.Context, keep func(*Lease) bool) ([]*Lease
 	if err != nil {
 		return nil, &vpncore.ErrLeaseStoreUnavailable{Cause: err}
 	}
+	return sortLeases(leases), nil
+}
+
+// sortLeases orders leases by issue time, then lease ID.
+func sortLeases(leases []*Lease) []*Lease {
 	slices.SortFunc(leases, func(a, b *Lease) int {
 		if c := a.IssuedAt.Compare(b.IssuedAt); c != 0 {
 			return c
 		}
 		return strings.Compare(a.LeaseID, b.LeaseID)
 	})
-	return leases, nil
+	return leases
 }
 
 // validateLease refuses a lease the control plane would store incomplete.

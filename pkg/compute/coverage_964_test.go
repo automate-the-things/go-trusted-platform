@@ -1255,7 +1255,7 @@ func TestCov964_VTPMSessionFailures(t *testing.T) {
 }
 
 func TestCov964_PlaceVNICPolicyDefaultTenant(t *testing.T) {
-	engine, err := policy.NewEngine(policy.Config{BridgeName: "br-int", FlowController: &fakeOVSPort{}})
+	engine, err := policy.NewEngine(policy.Config{Decider: embeddedPortDecider(t), BridgeName: "br-int", FlowController: &fakeOVSPort{}})
 	require.NoError(t, err)
 
 	placement, err := PlaceVNIC(context.Background(), &PlaceVNICConfig{

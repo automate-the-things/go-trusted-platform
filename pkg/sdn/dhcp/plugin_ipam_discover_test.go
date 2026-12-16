@@ -38,7 +38,7 @@ func TestIPAMPlugin_HandleDiscover_RenewalFallback(t *testing.T) {
 		poolID := "test-pool"
 		opts := DHCPOptions{
 			SubnetMask: net.CIDRMask(24, 32),
-			Router:     netip.MustParseAddr("192.168.1.1"),
+			Router:     netip.MustParseAddr("192.0.2.1"),
 			LeaseTime:  time.Hour,
 		}
 
@@ -56,7 +56,7 @@ func TestIPAMPlugin_HandleDiscover_RenewalFallback(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp1, _ := dhcpv4.NewReplyFromRequest(discoverReq1)
-		discoverResp1.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp1.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result1, _ := handler(discoverReq1, discoverResp1)
 		require.NotNil(t, result1)
@@ -68,7 +68,7 @@ func TestIPAMPlugin_HandleDiscover_RenewalFallback(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp2, _ := dhcpv4.NewReplyFromRequest(discoverReq2)
-		discoverResp2.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp2.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result2, stop := handler(discoverReq2, discoverResp2)
 		require.NotNil(t, result2)
@@ -90,7 +90,7 @@ func TestIPAMPlugin_HandleDiscover_ExistingLeaseRenewalSuccess(t *testing.T) {
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -109,7 +109,7 @@ func TestIPAMPlugin_HandleDiscover_ExistingLeaseRenewalSuccess(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp1, _ := dhcpv4.NewReplyFromRequest(discoverReq1)
-		discoverResp1.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp1.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result1, _ := handler(discoverReq1, discoverResp1)
 		require.NotNil(t, result1)
@@ -121,7 +121,7 @@ func TestIPAMPlugin_HandleDiscover_ExistingLeaseRenewalSuccess(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp2, _ := dhcpv4.NewReplyFromRequest(discoverReq2)
-		discoverResp2.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp2.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result2, stop := handler(discoverReq2, discoverResp2)
 		require.NotNil(t, result2)

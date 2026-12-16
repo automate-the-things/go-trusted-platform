@@ -351,8 +351,8 @@ func BenchmarkTransitGatewayState_Create(b *testing.B) {
 func BenchmarkUplinkPort_Create(b *testing.B) {
 	mac, _ := net.ParseMAC("52:54:00:aa:bb:cc")
 	ipAddrs := []netip.Addr{
-		netip.MustParseAddr("10.0.0.1"),
-		netip.MustParseAddr("192.168.1.1"),
+		netip.MustParseAddr("192.0.2.1"),
+		netip.MustParseAddr("198.51.100.1"),
 	}
 
 	b.ReportAllocs()

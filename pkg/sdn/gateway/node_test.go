@@ -19,7 +19,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -63,7 +62,9 @@ func TestGatewayStartSweepsOnlyInThePrivilegedProcess(t *testing.T) {
 		return err
 	}
 
-	for _, hosted := range []string{ServiceTransit, ServiceProxy, ServiceManagementVPN, ServiceDHCP} {
+	// The hostfw child keeps CAP_NET_ADMIN but not the fhrp state
+	// directory (#2610 slice 12): it never sweeps either.
+	for _, hosted := range []string{ServiceTransit, ServiceProxy, ServiceManagementVPN, ServiceDHCP, ServiceHostFW} {
 		for _, fhrpOn := range []bool{false, true} {
 			name := hosted + "/fhrp-off"
 			if fhrpOn {
@@ -358,7 +359,7 @@ func TestGateway_MultipleServicesConfig(t *testing.T) {
 	cfg.ID = "multi-gw"
 	cfg.Firewall = &FirewallConfig{Enabled: true, DefaultPolicy: "deny"}
 	cfg.Uplinks = []UplinkConfig{{Name: "eth0", MTU: 1500}}
-	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "10.0.100.0/24"}
+	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "192.0.2.0/24"}
 	gw := startGateway(t, cfg)
 	defer gw.Stop(context.Background())
 
@@ -514,7 +515,7 @@ func TestGateway_GetConfig(t *testing.T) {
 func TestGateway_ActiveServices(t *testing.T) {
 	cfg := firewallGatewayConfig()
 	cfg.ID = "active-svc-gw"
-	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"}}
+	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"}}
 	cfg.Host = &HostRuntime{TunnelManager: &fakeTunnelManager{}}
 	gw := startGateway(t, cfg)
 	defer gw.Stop(context.Background())
@@ -583,7 +584,7 @@ func TestGateway_Uptime(t *testing.T) {
 func TestGateway_StopCleansUpServices(t *testing.T) {
 	cfg := firewallGatewayConfig()
 	cfg.ID = "cleanup-gw"
-	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"}}
+	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"}}
 	cfg.Host = &HostRuntime{TunnelManager: &fakeTunnelManager{}}
 	gw := startGateway(t, cfg)
 
@@ -720,15 +721,14 @@ func TestGateway_MeetsRequirementsWithCustomThresholds(t *testing.T) {
 // cannot run, and their handlers say so with a typed error instead of
 // flipping a bool.
 func TestServiceHandler_RefusedSections(t *testing.T) {
+	refuseSectionForTest(t, ServiceEdge)
 	cfg := baseGatewayConfig("refused-handlers")
-	cfg.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50}
-	cfg.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"}
-	cfg.PXE = &PXEServiceConfig{Enabled: true, HTTPPort: 8069}
+	cfg.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
 	gw, err := NewGateway(cfg)
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-	for _, name := range []string{ServiceEdge, ServiceDHCP, ServicePXE} {
+	for _, name := range []string{ServiceEdge} {
 		handler, ok := gw.serviceHandlers[name]
 		if !ok {
 			t.Fatalf("%s handler not registered", name)
@@ -757,7 +757,7 @@ func TestGateway_TunnelConfig(t *testing.T) {
 	mgr := &fakeTunnelManager{}
 	cfg := baseGatewayConfig("tunnel-gw")
 	cfg.Tunnels = []TunnelConfig{
-		{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"},
+		{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"},
 	}
 	cfg.Host = &HostRuntime{TunnelManager: mgr}
 	gw := startGateway(t, cfg)
@@ -798,26 +798,6 @@ func TestGateway_FirewallConfig(t *testing.T) {
 
 	if !gw.HasService(ServiceFirewall) {
 		t.Error("firewall service should be active")
-	}
-}
-
-func TestGateway_DHCPConfig(t *testing.T) {
-	// DHCP is an enabled section the gateway cannot run yet: no IPAM
-	// allocator exists in gatewayd. Starting must say so, not pretend.
-	cfg := baseGatewayConfig("dhcp-gw")
-	cfg.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"}
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("failed to create gateway: %v", err)
-	}
-	gw.SetNodeMetrics(validNodeMetrics())
-	err = gw.Start(context.Background())
-	var unavailable *ErrServiceUnavailable
-	if !errors.As(err, &unavailable) || unavailable.Service != ServiceDHCP {
-		t.Fatalf("Start = %v, want ErrServiceUnavailable for dhcp", err)
-	}
-	if !strings.Contains(unavailable.Reason, "IPAM") {
-		t.Errorf("reason should name the missing allocator: %q", unavailable.Reason)
 	}
 }
 

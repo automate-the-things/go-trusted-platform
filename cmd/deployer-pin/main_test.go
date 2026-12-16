@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -70,8 +71,8 @@ type harness struct {
 	openErr  error
 }
 
-// privateTempDir returns a fresh 0700 directory directly under the system temp
-// root (os.TempDir, sticky on any sane host), removed when the test ends.
+// privateTempDir returns a fresh 0700 directory under a temp root whose whole
+// ancestor chain the command itself accepts, removed when the test ends.
 //
 // A real pin store lives on a path no other principal can write — that is
 // precisely what checkStoreDir enforces, walking every ancestor up to / — so a
@@ -81,19 +82,44 @@ type harness struct {
 // and it is created beneath GOTMPDIR when that is set — in the
 // toolchain container the build-cache volume /gocache, which is writable by
 // every uid and not sticky (#933). os.MkdirTemp creates the directory 0700
-// whatever the umask, and the temp root above it is the only other link.
+// whatever the umask, but a 0700 leaf does not make the root safe.
+//
+// TMPDIR alone is not trusted either: CI runners put it under a work dir that
+// is mode 0777 and not sticky (/home/runner/_work, #3088), which the command
+// correctly refuses. So the candidate roots — os.TempDir(), then /tmp, then
+// /var/tmp — are probed in order with the production checkStoreAncestors, and
+// the first root it accepts is used: the root can never be one the command
+// would refuse, and a host with no acceptable root fails the test loudly.
 func privateTempDir(t *testing.T) string {
 	t.Helper()
-	base, err := os.MkdirTemp("", "deployer-pin-test-")
-	if err != nil {
-		t.Fatalf("create private temp dir: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(base); err != nil {
-			t.Errorf("remove private temp dir %s: %v", base, err)
+	var refusals []string
+	seen := map[string]bool{}
+	for _, root := range []string{os.TempDir(), "/tmp", "/var/tmp"} {
+		if seen[root] {
+			continue
 		}
-	})
-	return base
+		seen[root] = true
+		base, err := os.MkdirTemp(root, "deployer-pin-test-")
+		if err != nil {
+			refusals = append(refusals, fmt.Sprintf("%s: %v", root, err))
+			continue
+		}
+		if err := checkStoreAncestors(base, os.Getuid()); err != nil {
+			refusals = append(refusals, fmt.Sprintf("%s: %v", root, err))
+			if rerr := os.RemoveAll(base); rerr != nil {
+				t.Errorf("remove refused temp dir %s: %v", base, rerr)
+			}
+			continue
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(base); err != nil {
+				t.Errorf("remove private temp dir %s: %v", base, err)
+			}
+		})
+		return base
+	}
+	t.Fatalf("no temp root has an ancestor chain deployer-pin accepts:\n%s", strings.Join(refusals, "\n"))
+	return ""
 }
 
 // newHarness builds a harness whose store is the real file-backed store rooted

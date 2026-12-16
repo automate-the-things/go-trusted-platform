@@ -69,7 +69,7 @@ func findInterface(t *testing.T, network *installer.NetworkConfig, name string) 
 // TestRPi4FlatDHCPOverridesRenderAnAccessPort builds a Pi 4 compute node for a
 // flat DHCP network (an office access VLAN) from the rack template and overrides
 // alone: platformd accepts the merged network section, eth0 takes its address
-// by DHCP, and nothing of the rack's trunk, zone VLANs, platform VRF or 10.4.x
+// by DHCP, and nothing of the rack's trunk, zone VLANs, platform VRF or 198.18.x
 // DNS upstreams is rendered.
 func TestRPi4FlatDHCPOverridesRenderAnAccessPort(t *testing.T) {
 	cfg := loadMerged(t, rpi4ComputeTemplate, filepath.Join("testdata", "rpi4-flat-dhcp.yaml"))
@@ -137,8 +137,8 @@ func TestRPi4FlatDHCPOverridesRenderAnAccessPort(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(string(content), "10.4.") {
-			t.Errorf("%s still names a 10.4.x address:\n%s", strings.TrimPrefix(path, root), content)
+		if strings.Contains(string(content), "198.18.") {
+			t.Errorf("%s still names a 198.18.x address:\n%s", strings.TrimPrefix(path, root), content)
 		}
 		return nil
 	})
@@ -163,10 +163,10 @@ func TestRPi4ComputeTemplateKeepsTheRackTrunk(t *testing.T) {
 	if len(network.VLANs) != 3 {
 		t.Errorf("template has %d zone VLANs, want 3: %+v", len(network.VLANs), network.VLANs)
 	}
-	if network.PlatformVRF == nil || network.PlatformVRF.Address != "10.4.144.20/32" {
-		t.Errorf("platform-vrf = %+v, want address 10.4.144.20/32", network.PlatformVRF)
+	if network.PlatformVRF == nil || network.PlatformVRF.Address != "198.18.144.20/32" {
+		t.Errorf("platform-vrf = %+v, want address 198.18.144.20/32", network.PlatformVRF)
 	}
-	if network.DNSMasq == nil || !strings.Contains(strings.Join(network.DNSMasq.UpstreamServers, " "), "10.4.6.10") {
-		t.Errorf("dnsmasq = %+v, want an upstream at 10.4.6.10", network.DNSMasq)
+	if network.DNSMasq == nil || !strings.Contains(strings.Join(network.DNSMasq.UpstreamServers, " "), "198.18.6.10") {
+		t.Errorf("dnsmasq = %+v, want an upstream at 198.18.6.10", network.DNSMasq)
 	}
 }

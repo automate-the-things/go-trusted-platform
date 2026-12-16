@@ -241,3 +241,16 @@ func (e ErrQueryFailed) Error() string {
 	}
 	return "query failed"
 }
+
+// ErrModuleSourceFailed is returned by Initialize and Refresh when the
+// engine's ModuleSource cannot list its modules.
+type ErrModuleSourceFailed struct {
+	Reason string
+}
+
+func (e ErrModuleSourceFailed) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("policy module source failed: %s", e.Reason)
+	}
+	return "policy module source failed"
+}

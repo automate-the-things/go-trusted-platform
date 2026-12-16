@@ -318,7 +318,7 @@ func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard
 func speakerConfig(prio uint8, source string) Config {
 	return Config{Enabled: true, Groups: []GroupConfig{{
 		VRID: 20, Interface: "br-int", Priority: prio, AdvertIntervalCentiseconds: 100,
-		Addresses: []string{"10.4.200.1/24"}, Source: source,
+		Addresses: []string{"192.0.2.1/24"}, Source: source,
 	}}}
 }
 
@@ -329,10 +329,10 @@ func TestNew_Rejects(t *testing.T) {
 	_, err := New(Config{Groups: []GroupConfig{{}}}, Deps{Transport: &fakeTransport{seg: seg}, Programmer: newFakeProgrammer()})
 	var invalid *ErrInvalidGroupConfig
 	require.True(t, errors.As(err, &invalid))
-	_, err = New(speakerConfig(100, "10.4.200.2"), Deps{Programmer: newFakeProgrammer()})
+	_, err = New(speakerConfig(100, "192.0.2.2"), Deps{Programmer: newFakeProgrammer()})
 	var req *ErrTransportRequired
 	require.True(t, errors.As(err, &req))
-	_, err = New(speakerConfig(100, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}})
+	_, err = New(speakerConfig(100, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}})
 	require.True(t, errors.As(err, &req))
 }
 
@@ -342,9 +342,9 @@ func TestSpeaker_TwoNodesElectAndFailOver(t *testing.T) {
 	sink := newEventSink()
 	progA, progB := newFakeProgrammer(), newFakeProgrammer()
 
-	a, err := New(speakerConfig(200, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progA, Clock: clock, Logger: quietLogger(), Observer: sink})
+	a, err := New(speakerConfig(200, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progA, Clock: clock, Logger: quietLogger(), Observer: sink})
 	require.NoError(t, err)
-	b, err := New(speakerConfig(100, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progB, Clock: clock, Logger: quietLogger(), Observer: sink})
+	b, err := New(speakerConfig(100, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progB, Clock: clock, Logger: quietLogger(), Observer: sink})
 	require.NoError(t, err)
 
 	ctx := context.Background()
@@ -366,16 +366,16 @@ func TestSpeaker_TwoNodesElectAndFailOver(t *testing.T) {
 	sink.await(t, func(ev Event) bool {
 		return ev.Kind == EventTransition && ev.Status.State == StateMaster && ev.Status.Priority == 200
 	})
-	assert.Equal(t, "br-int/10.4.200.1", <-progA.claimed)
-	assert.True(t, progA.holds("br-int", "10.4.200.1/24"))
+	assert.Equal(t, "br-int/192.0.2.1", <-progA.claimed)
+	assert.True(t, progA.holds("br-int", "192.0.2.1/24"))
 	// B hears A's advertisement and stays Backup with a fresh timer.
 	ev := sink.await(t, func(ev Event) bool { return ev.Kind == EventAdvertisement && ev.Status.Priority == 100 })
 	assert.Equal(t, uint8(200), ev.Priority)
-	assert.Equal(t, netip.MustParseAddr("10.4.200.2"), ev.Sender)
+	assert.Equal(t, netip.MustParseAddr("192.0.2.2"), ev.Sender)
 	stB, err := b.GroupState("br-int", 20)
 	require.NoError(t, err)
 	assert.Equal(t, StateBackup, stB)
-	assert.False(t, progB.holds("br-int", "10.4.200.1/24"))
+	assert.False(t, progB.holds("br-int", "192.0.2.1/24"))
 
 	// Both sockets are opened on the group's interface, and every
 	// advertisement goes to the VRRP group address (RFC 5798 §5.1.1.2).
@@ -399,14 +399,14 @@ func TestSpeaker_TwoNodesElectAndFailOver(t *testing.T) {
 	// skew time (60 cs) rather than the full master-down interval.
 	require.NoError(t, a.Stop(ctx))
 	assert.False(t, a.Active())
-	assert.False(t, progA.holds("br-int", "10.4.200.1/24"))
+	assert.False(t, progA.holds("br-int", "192.0.2.1/24"))
 	sink.await(t, func(ev Event) bool { return ev.Kind == EventAdvertisement && ev.Priority == PriorityRelease })
 	clock.Advance(600 * time.Millisecond)
 	sink.await(t, func(ev Event) bool {
 		return ev.Kind == EventTransition && ev.Status.State == StateMaster && ev.Status.Priority == 100
 	})
 	<-progB.claimed
-	assert.True(t, progB.holds("br-int", "10.4.200.1/24"))
+	assert.True(t, progB.holds("br-int", "192.0.2.1/24"))
 
 	h := b.Health()
 	require.Len(t, h.Groups, 1)
@@ -416,7 +416,7 @@ func TestSpeaker_TwoNodesElectAndFailOver(t *testing.T) {
 
 	require.NoError(t, b.Stop(ctx))
 	require.ErrorIs(t, b.Stop(ctx), ErrSpeakerNotRunning{})
-	assert.False(t, progB.holds("br-int", "10.4.200.1/24"))
+	assert.False(t, progB.holds("br-int", "192.0.2.1/24"))
 	_, err = b.GroupState("br-int", 20)
 	var nf *ErrGroupNotFound
 	assert.True(t, errors.As(err, &nf))
@@ -427,7 +427,7 @@ func TestSpeaker_MasterYieldsToHigherPriorityPeer(t *testing.T) {
 	clock := newFakeClock(t0)
 	sink := newEventSink()
 	progLow := newFakeProgrammer()
-	low, err := New(speakerConfig(100, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progLow, Clock: clock, Logger: quietLogger(), Observer: sink})
+	low, err := New(speakerConfig(100, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progLow, Clock: clock, Logger: quietLogger(), Observer: sink})
 	require.NoError(t, err)
 	require.NoError(t, low.Start(context.Background()))
 	clock.Advance(3600 * time.Millisecond)
@@ -436,7 +436,7 @@ func TestSpeaker_MasterYieldsToHigherPriorityPeer(t *testing.T) {
 
 	// A higher-priority owner joins the segment and advertises at startup.
 	progHigh := newFakeProgrammer()
-	ownerCfg := speakerConfig(PriorityOwner, "10.4.200.2")
+	ownerCfg := speakerConfig(PriorityOwner, "192.0.2.2")
 	high, err := New(ownerCfg, Deps{Transport: &fakeTransport{seg: seg}, Programmer: progHigh, Clock: clock, Logger: quietLogger(), Observer: sink})
 	require.NoError(t, err)
 	require.NoError(t, high.Start(context.Background()))
@@ -444,8 +444,8 @@ func TestSpeaker_MasterYieldsToHigherPriorityPeer(t *testing.T) {
 	sink.await(t, func(ev Event) bool {
 		return ev.Kind == EventTransition && ev.Status.State == StateBackup && ev.Status.Priority == 100 && ev.Status.Transitions == 3
 	})
-	assert.False(t, progLow.holds("br-int", "10.4.200.1/24"), "the yielding master released the addresses")
-	assert.True(t, progHigh.holds("br-int", "10.4.200.1/24"))
+	assert.False(t, progLow.holds("br-int", "192.0.2.1/24"), "the yielding master released the addresses")
+	assert.True(t, progHigh.holds("br-int", "192.0.2.1/24"))
 	require.NoError(t, high.Stop(context.Background()))
 	require.NoError(t, low.Stop(context.Background()))
 }
@@ -455,28 +455,28 @@ func TestSpeaker_ReceiveChecksDropForeignTraffic(t *testing.T) {
 	clock := newFakeClock(t0)
 	sink := newEventSink()
 	prog := newFakeProgrammer()
-	s, err := New(speakerConfig(100, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: clock, Logger: quietLogger(), Observer: sink})
+	s, err := New(speakerConfig(100, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: clock, Logger: quietLogger(), Observer: sink})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()))
 	defer func() { _ = s.Stop(context.Background()) }()
 	sink.await(t, func(ev Event) bool { return ev.Kind == EventTransition })
 
 	// A raw peer on the segment sends things the §7.1 checks must drop.
-	peer, err := (&fakeTransport{seg: seg}).Open("br-int", FamilyIPv4, netip.MustParseAddr("10.4.200.99"))
+	peer, err := (&fakeTransport{seg: seg}).Open("br-int", FamilyIPv4, netip.MustParseAddr("192.0.2.99"))
 	require.NoError(t, err)
 	dst := FamilyIPv4.MulticastAddr()
 	good := func(vrid uint8, list ...string) []byte {
-		p, err := (&Advertisement{VRID: vrid, Priority: 250, MaxAdvertInterval: 100, Addresses: addrs(list...)}).Marshal(netip.MustParseAddr("10.4.200.99"), dst)
+		p, err := (&Advertisement{VRID: vrid, Priority: 250, MaxAdvertInterval: 100, Addresses: addrs(list...)}).Marshal(netip.MustParseAddr("192.0.2.99"), dst)
 		require.NoError(t, err)
 		return p
 	}
-	require.NoError(t, peer.Send(good(21, "10.4.200.1"), dst))                           // wrong VRID
-	require.NoError(t, peer.Send(good(20, "10.4.200.1", "10.0.0.1"), dst))               // address list differs
+	require.NoError(t, peer.Send(good(21, "192.0.2.1"), dst))                            // wrong VRID
+	require.NoError(t, peer.Send(good(20, "192.0.2.1", "198.51.100.1"), dst))            // address list differs
 	require.NoError(t, peer.Send([]byte{0x21, 20, 1, 1, 0, 100, 0, 0, 1, 2, 3, 4}, dst)) // version 2
 	seg.ttl = 64
-	require.NoError(t, peer.Send(good(20, "10.4.200.1"), dst)) // bad TTL
+	require.NoError(t, peer.Send(good(20, "192.0.2.1"), dst)) // bad TTL
 	seg.ttl = RequiredTTL
-	require.NoError(t, peer.Send(good(20, "10.4.200.1"), dst)) // accepted
+	require.NoError(t, peer.Send(good(20, "192.0.2.1"), dst)) // accepted
 
 	ev := sink.await(t, func(ev Event) bool { return ev.Kind == EventAdvertisement })
 	assert.Equal(t, uint8(250), ev.Priority)
@@ -486,7 +486,7 @@ func TestSpeaker_ReceiveChecksDropForeignTraffic(t *testing.T) {
 func TestSpeaker_OpenFailureStopsStartedGroups(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
-	cfg := speakerConfig(PriorityOwner, "10.4.200.2")
+	cfg := speakerConfig(PriorityOwner, "192.0.2.2")
 	cfg.Groups = append(cfg.Groups, GroupConfig{VRID: 21, Interface: "public0", Priority: 100, Addresses: []string{"203.0.113.1/24"}, Source: "203.0.113.4"})
 	tr := &failOnSecondOpen{seg: seg}
 	s, err := New(cfg, Deps{Transport: tr, Programmer: prog, Logger: quietLogger()})
@@ -496,7 +496,7 @@ func TestSpeaker_OpenFailureStopsStartedGroups(t *testing.T) {
 	require.True(t, errors.As(err, &tf), "got %v", err)
 	assert.Equal(t, "open", tf.Operation)
 	assert.False(t, s.Active())
-	assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "the owner group that had claimed was rolled back")
+	assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "the owner group that had claimed was rolled back")
 }
 
 // TestSpeaker_InvalidGroupOpensNoSocket pins that a group is validated before
@@ -505,7 +505,7 @@ func TestSpeaker_OpenFailureStopsStartedGroups(t *testing.T) {
 // the group is corrupted afterwards to reach startGroup with it.
 func TestSpeaker_InvalidGroupOpensNoSocket(t *testing.T) {
 	seg := newSegment()
-	s, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: newFakeProgrammer(), Logger: quietLogger()})
+	s, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: newFakeProgrammer(), Logger: quietLogger()})
 	require.NoError(t, err)
 	s.cfg.Groups[0].Source = "not-an-address"
 
@@ -540,7 +540,7 @@ func TestSpeaker_OpenFailureReportsAFailedRollback(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
 	prog.delErr = errors.New("EBUSY")
-	cfg := speakerConfig(PriorityOwner, "10.4.200.2")
+	cfg := speakerConfig(PriorityOwner, "192.0.2.2")
 	cfg.Groups = append(cfg.Groups, GroupConfig{VRID: 21, Interface: "public0", Priority: 100, Addresses: []string{"203.0.113.1/24"}, Source: "203.0.113.4"})
 	s, err := New(cfg, Deps{Transport: &failOnSecondOpen{seg: seg}, Programmer: prog, Logger: quietLogger()})
 	require.NoError(t, err)
@@ -563,7 +563,7 @@ func TestSpeaker_FailedRollbackKeepsTheVIPPendingThroughRestartAndStop(t *testin
 	seg := newSegment()
 	prog := newFakeProgrammer()
 	prog.delErr = errors.New("EBUSY")
-	cfg := speakerConfig(PriorityOwner, "10.4.200.2")
+	cfg := speakerConfig(PriorityOwner, "192.0.2.2")
 	cfg.Groups = append(cfg.Groups, GroupConfig{VRID: 21, Interface: "public0", Priority: 100, Addresses: []string{"203.0.113.1/24"}, Source: "203.0.113.4"})
 	s, err := New(cfg, Deps{Transport: &failOnSecondOpen{seg: seg}, Programmer: prog, Logger: quietLogger()})
 	require.NoError(t, err)
@@ -571,7 +571,7 @@ func TestSpeaker_FailedRollbackKeepsTheVIPPendingThroughRestartAndStop(t *testin
 	err = s.Start(context.Background())
 	var rb *ErrRollbackIncomplete
 	require.True(t, errors.As(err, &rb), "got %v", err)
-	assert.True(t, prog.holds("br-int", "10.4.200.1/24"), "the failed rollback left the VIP installed")
+	assert.True(t, prog.holds("br-int", "192.0.2.1/24"), "the failed rollback left the VIP installed")
 	assert.True(t, s.ReleasePending(), "the failed rollback is kept for cleanup")
 
 	err = s.Start(context.Background())
@@ -583,14 +583,14 @@ func TestSpeaker_FailedRollbackKeepsTheVIPPendingThroughRestartAndStop(t *testin
 	require.NoError(t, s.Start(context.Background()))
 	assert.False(t, s.ReleasePending())
 	require.NoError(t, s.Stop(context.Background()))
-	assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "the restarted speaker's Stop releases the VIP")
+	assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "the restarted speaker's Stop releases the VIP")
 }
 
 func TestSpeaker_ClaimFailureIsReportedInHealth(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
 	prog.addErr = errors.New("netlink EPERM")
-	s, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
+	s, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()), "a failed claim is reported, not a failed start: the state must still advance")
 	h := s.Health()
@@ -606,42 +606,42 @@ func TestSpeaker_ClaimFailureIsReportedInHealth(t *testing.T) {
 func TestSpeaker_StopKeepsThePreexistingOwnerAddress(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
-	prog.addrs["br-int/10.4.200.1/24"] = nil
-	s, err := New(speakerConfig(PriorityOwner, "10.4.200.1"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
+	prog.addrs["br-int/192.0.2.1/24"] = nil
+	s, err := New(speakerConfig(PriorityOwner, "192.0.2.1"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()))
 	require.Equal(t, StateMaster, s.Health().Groups[0].State)
 	require.NoError(t, s.Stop(context.Background()))
-	assert.True(t, prog.holds("br-int", "10.4.200.1/24"), "the owner's preexisting address survives Stop")
+	assert.True(t, prog.holds("br-int", "192.0.2.1/24"), "the owner's preexisting address survives Stop")
 }
 
 func TestSpeaker_StopDeletesTheAddressItAdded(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
-	s, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
+	s, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()))
-	require.True(t, prog.holds("br-int", "10.4.200.1/24"))
+	require.True(t, prog.holds("br-int", "192.0.2.1/24"))
 	require.NoError(t, s.Stop(context.Background()))
-	assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "an address the speaker added is deleted on Stop")
+	assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "an address the speaker added is deleted on Stop")
 }
 
 func TestSpeaker_StopRetriesAFailedRelease(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
 	prog.delErr = errors.New("EBUSY")
-	s, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
+	s, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()))
-	require.True(t, prog.holds("br-int", "10.4.200.1/24"))
+	require.True(t, prog.holds("br-int", "192.0.2.1/24"))
 
 	require.Error(t, s.Stop(context.Background()), "a VIP that cannot be deleted fails Stop")
-	assert.True(t, prog.holds("br-int", "10.4.200.1/24"), "the VIP is still held after the failed delete")
+	assert.True(t, prog.holds("br-int", "192.0.2.1/24"), "the VIP is still held after the failed delete")
 	assert.False(t, s.Active(), "a failed Stop still stops the speaker")
 
 	prog.delErr = nil
 	require.NoError(t, s.Stop(context.Background()), "a second Stop retries the outstanding release")
-	assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "the retried release deletes the VIP")
+	assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "the retried release deletes the VIP")
 
 	assert.ErrorIs(t, s.Stop(context.Background()), ErrSpeakerNotRunning{}, "nothing outstanding: Stop reports not running")
 }
@@ -649,10 +649,10 @@ func TestSpeaker_StopRetriesAFailedRelease(t *testing.T) {
 func TestSpeaker_StartRefusedWhileReleasePending_ThenVIPRemoved(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
-	s, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
+	s, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Logger: quietLogger()})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()))
-	require.True(t, prog.holds("br-int", "10.4.200.1/24"))
+	require.True(t, prog.holds("br-int", "192.0.2.1/24"))
 
 	prog.delErr = errors.New("EBUSY")
 	require.Error(t, s.Stop(context.Background()), "a VIP that cannot be deleted fails Stop")
@@ -664,21 +664,21 @@ func TestSpeaker_StartRefusedWhileReleasePending_ThenVIPRemoved(t *testing.T) {
 	prog.delErr = nil
 	require.NoError(t, s.Start(context.Background()), "Start drains the outstanding release first")
 	require.NoError(t, s.Stop(context.Background()))
-	assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "the VIP is gone after the last Stop")
+	assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "the VIP is gone after the last Stop")
 }
 
 func TestSpeaker_RollbackKeepsThePreexistingOwnerAddress(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
-	prog.addrs["br-int/10.4.200.1/24"] = nil
-	cfg := speakerConfig(PriorityOwner, "10.4.200.1")
+	prog.addrs["br-int/192.0.2.1/24"] = nil
+	cfg := speakerConfig(PriorityOwner, "192.0.2.1")
 	cfg.Groups = append(cfg.Groups, GroupConfig{VRID: 21, Interface: "public0", Priority: 100, Addresses: []string{"203.0.113.1/24"}, Source: "203.0.113.4"})
 	s, err := New(cfg, Deps{Transport: &failOnSecondOpen{seg: seg}, Programmer: prog, Logger: quietLogger()})
 	require.NoError(t, err)
 	var tf *ErrTransportFailed
 	require.True(t, errors.As(s.Start(context.Background()), &tf))
 	assert.False(t, s.Active())
-	assert.True(t, prog.holds("br-int", "10.4.200.1/24"), "the rollback leaves the owner's preexisting address in place")
+	assert.True(t, prog.holds("br-int", "192.0.2.1/24"), "the rollback leaves the owner's preexisting address in place")
 }
 
 // A master that crashed leaves its VIP on the interface. Only a
@@ -691,8 +691,8 @@ func TestSpeaker_AdoptsAStaleVIPAfterRestart(t *testing.T) {
 		clock := newFakeClock(t0)
 		sink := newEventSink()
 		prog := newFakeProgrammer()
-		prog.addrs["br-int/10.4.200.1/24"] = nil
-		s, err := New(speakerConfig(200, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: clock, Logger: quietLogger(), Observer: sink})
+		prog.addrs["br-int/192.0.2.1/24"] = nil
+		s, err := New(speakerConfig(200, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: clock, Logger: quietLogger(), Observer: sink})
 		require.NoError(t, err)
 		require.NoError(t, s.Start(context.Background()))
 		defer func() { _ = s.Stop(context.Background()) }()
@@ -704,29 +704,29 @@ func TestSpeaker_AdoptsAStaleVIPAfterRestart(t *testing.T) {
 		<-prog.claimed
 
 		progHigh := newFakeProgrammer()
-		high, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progHigh, Clock: clock, Logger: quietLogger()})
+		high, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progHigh, Clock: clock, Logger: quietLogger()})
 		require.NoError(t, err)
 		require.NoError(t, high.Start(context.Background()))
 		defer func() { _ = high.Stop(context.Background()) }()
 		sink.await(t, func(ev Event) bool {
 			return ev.Kind == EventTransition && ev.Status.State == StateBackup && ev.Status.Priority == 200
 		})
-		assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "the demoted master deleted the stale VIP it adopted")
+		assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "the demoted master deleted the stale VIP it adopted")
 	})
 	t.Run("stop", func(t *testing.T) {
 		seg := newSegment()
 		clock := newFakeClock(t0)
 		sink := newEventSink()
 		prog := newFakeProgrammer()
-		prog.addrs["br-int/10.4.200.1/24"] = nil
-		s, err := New(speakerConfig(200, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: clock, Logger: quietLogger(), Observer: sink})
+		prog.addrs["br-int/192.0.2.1/24"] = nil
+		s, err := New(speakerConfig(200, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: clock, Logger: quietLogger(), Observer: sink})
 		require.NoError(t, err)
 		require.NoError(t, s.Start(context.Background()))
 		clock.Advance(3600 * time.Millisecond)
 		sink.await(t, func(ev Event) bool { return ev.Kind == EventTransition && ev.Status.State == StateMaster })
 		<-prog.claimed
 		require.NoError(t, s.Stop(context.Background()))
-		assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "Stop deleted the stale VIP the master adopted")
+		assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "Stop deleted the stale VIP the master adopted")
 	})
 }
 
@@ -737,7 +737,7 @@ func TestSpeaker_AdoptsAStaleVIPAfterRestart(t *testing.T) {
 // and Stop removes it after the priority-zero handoff. An address the
 // inventory does not record stays the owner's own.
 func TestSpeakerRestoresInventoryOwnedVIPAfterCrash(t *testing.T) {
-	vip := netip.MustParsePrefix("10.4.200.1/24")
+	vip := netip.MustParsePrefix("192.0.2.1/24")
 	run := func(t *testing.T, recorded bool) (*fakeProgrammer, *Inventory) {
 		t.Helper()
 		inv := NewInventory(filepath.Join(t.TempDir(), VIPInventoryFile))
@@ -747,8 +747,8 @@ func TestSpeakerRestoresInventoryOwnedVIPAfterCrash(t *testing.T) {
 		clock := newFakeClock(t0)
 		sink := newEventSink()
 		prog := newFakeProgrammer()
-		prog.addrs["br-int/10.4.200.1/24"] = nil
-		s, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{
+		prog.addrs["br-int/192.0.2.1/24"] = nil
+		s, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{
 			Transport: &fakeTransport{seg: newSegment()}, Programmer: prog, Clock: clock,
 			Logger: quietLogger(), Observer: sink, Inventory: inv,
 		})
@@ -761,14 +761,14 @@ func TestSpeakerRestoresInventoryOwnedVIPAfterCrash(t *testing.T) {
 
 	t.Run("an address this node installed is released at Stop", func(t *testing.T) {
 		prog, inv := run(t, true)
-		assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "Stop deleted the VIP the crashed owner had installed")
+		assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "Stop deleted the VIP the crashed owner had installed")
 		entries, err := inv.Entries()
 		require.NoError(t, err)
 		assert.Empty(t, entries, "the released VIP is forgotten")
 	})
 	t.Run("an address the inventory does not record stays the owner's", func(t *testing.T) {
 		prog, inv := run(t, false)
-		assert.True(t, prog.holds("br-int", "10.4.200.1/24"))
+		assert.True(t, prog.holds("br-int", "192.0.2.1/24"))
 		entries, err := inv.Entries()
 		require.NoError(t, err)
 		assert.Empty(t, entries)
@@ -782,23 +782,23 @@ func TestSpeaker_RestartedBackupRemovesAStaleVIP(t *testing.T) {
 	seg := newSegment()
 	clock := newFakeClock(t0)
 	progHigh := newFakeProgrammer()
-	high, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progHigh, Clock: clock, Logger: quietLogger()})
+	high, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: progHigh, Clock: clock, Logger: quietLogger()})
 	require.NoError(t, err)
 	require.NoError(t, high.Start(context.Background()))
 	defer func() { _ = high.Stop(context.Background()) }()
 	<-progHigh.claimed
 
 	prog := newFakeProgrammer()
-	prog.addrs["br-int/10.4.200.1/24"] = nil
-	s, err := New(speakerConfig(200, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: clock, Logger: quietLogger()})
+	prog.addrs["br-int/192.0.2.1/24"] = nil
+	s, err := New(speakerConfig(200, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: clock, Logger: quietLogger()})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()))
 	defer func() { _ = s.Stop(context.Background()) }()
 	state, err := s.GroupState("br-int", 20)
 	require.NoError(t, err)
 	assert.Equal(t, StateBackup, state)
-	assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "the restarted backup removed the stale VIP before entering Backup")
-	assert.True(t, progHigh.holds("br-int", "10.4.200.1/24"), "the peer master keeps its VIP")
+	assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "the restarted backup removed the stale VIP before entering Backup")
+	assert.True(t, progHigh.holds("br-int", "192.0.2.1/24"), "the peer master keeps its VIP")
 }
 
 // A crashed master left the VIP with the prefix length of an older config:
@@ -806,31 +806,31 @@ func TestSpeaker_RestartedBackupRemovesAStaleVIP(t *testing.T) {
 func TestSpeaker_RestartedBackupRemovesAStaleVIPWithAnotherPrefixLength(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
-	prog.addrs["br-int/10.4.200.1/16"] = nil
-	prog.addrs["br-int/10.4.200.10/24"] = nil
-	s, err := New(speakerConfig(200, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
+	prog.addrs["br-int/192.0.2.1/16"] = nil
+	prog.addrs["br-int/192.0.2.10/24"] = nil
+	s, err := New(speakerConfig(200, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()))
 	defer func() { _ = s.Stop(context.Background()) }()
 	state, err := s.GroupState("br-int", 20)
 	require.NoError(t, err)
 	assert.Equal(t, StateBackup, state)
-	assert.False(t, prog.holds("br-int", "10.4.200.1/16"), "the stale VIP is removed at its installed length")
-	assert.True(t, prog.holds("br-int", "10.4.200.10/24"), "the node's own address stays")
+	assert.False(t, prog.holds("br-int", "192.0.2.1/16"), "the stale VIP is removed at its installed length")
+	assert.True(t, prog.holds("br-int", "192.0.2.10/24"), "the node's own address stays")
 }
 
 func TestSpeaker_StartFailsWhenTheStaleVIPOfAnotherLengthCannotBeRemoved(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
-	prog.addrs["br-int/10.4.200.1/16"] = nil
+	prog.addrs["br-int/192.0.2.1/16"] = nil
 	prog.delErr = errors.New("netlink: permission denied")
-	s, err := New(speakerConfig(200, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
+	s, err := New(speakerConfig(200, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
 	require.NoError(t, err)
 	err = s.Start(context.Background())
 	var aof *ErrAddressOperationFailed
 	require.True(t, errors.As(err, &aof), "got %v", err)
 	assert.Equal(t, "delete", aof.Operation)
-	assert.Equal(t, netip.MustParsePrefix("10.4.200.1/16"), aof.Address)
+	assert.Equal(t, netip.MustParsePrefix("192.0.2.1/16"), aof.Address)
 	assert.False(t, s.Active())
 
 	// The prefix that could not be removed stays pending, and Stop removes
@@ -838,7 +838,7 @@ func TestSpeaker_StartFailsWhenTheStaleVIPOfAnotherLengthCannotBeRemoved(t *test
 	assert.True(t, s.ReleasePending(), "the failed stale removal stays pending")
 	prog.delErr = nil
 	require.NoError(t, s.Stop(context.Background()))
-	assert.False(t, prog.holds("br-int", "10.4.200.1/16"))
+	assert.False(t, prog.holds("br-int", "192.0.2.1/16"))
 	assert.False(t, s.ReleasePending())
 }
 
@@ -850,7 +850,7 @@ func TestSpeaker_StartFailsWhenTheStaleVIPCheckFails(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
 	prog.hasErr = errors.New("netlink: dump failed")
-	s, err := New(speakerConfig(200, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
+	s, err := New(speakerConfig(200, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
 	require.NoError(t, err)
 
 	err = s.Start(context.Background())
@@ -874,9 +874,9 @@ func TestSpeaker_StartFailsWhenTheStaleVIPCheckFails(t *testing.T) {
 func TestSpeaker_StartFailsWhenTheStaleVIPRemovalFails(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
-	prog.addrs["br-int/10.4.200.1/24"] = nil
+	prog.addrs["br-int/192.0.2.1/24"] = nil
 	prog.delErr = errors.New("netlink: permission denied")
-	s, err := New(speakerConfig(200, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
+	s, err := New(speakerConfig(200, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
 	require.NoError(t, err)
 
 	err = s.Start(context.Background())
@@ -890,7 +890,7 @@ func TestSpeaker_StartFailsWhenTheStaleVIPRemovalFails(t *testing.T) {
 	assert.True(t, s.ReleasePending(), "the failed stale removal stays pending")
 	prog.delErr = nil
 	require.NoError(t, s.Stop(context.Background()))
-	assert.False(t, prog.holds("br-int", "10.4.200.1/24"))
+	assert.False(t, prog.holds("br-int", "192.0.2.1/24"))
 	assert.False(t, s.ReleasePending())
 }
 
@@ -899,21 +899,21 @@ func TestSpeaker_StartFailsWhenTheStaleVIPRemovalFails(t *testing.T) {
 func TestSpeaker_NextStartRemovesAStaleVIPAnEarlierStartCouldNot(t *testing.T) {
 	seg := newSegment()
 	prog := newFakeProgrammer()
-	prog.addrs["br-int/10.4.200.1/24"] = nil
+	prog.addrs["br-int/192.0.2.1/24"] = nil
 	prog.delErr = errors.New("netlink: permission denied")
-	s, err := New(speakerConfig(200, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
+	s, err := New(speakerConfig(200, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
 	require.NoError(t, err)
 
 	var aof *ErrAddressOperationFailed
 	require.True(t, errors.As(s.Start(context.Background()), &aof))
 	require.True(t, s.ReleasePending())
-	require.True(t, prog.holds("br-int", "10.4.200.1/24"), "the stale VIP is still installed")
+	require.True(t, prog.holds("br-int", "192.0.2.1/24"), "the stale VIP is still installed")
 
 	prog.delErr = nil
 	require.NoError(t, s.Start(context.Background()))
 	assert.True(t, s.Active())
 	assert.False(t, s.ReleasePending())
-	assert.False(t, prog.holds("br-int", "10.4.200.1/24"))
+	assert.False(t, prog.holds("br-int", "192.0.2.1/24"))
 	require.NoError(t, s.Stop(context.Background()))
 }
 
@@ -937,8 +937,8 @@ func (p *inventoryBreakingProgrammer) AddressPrefixes(iface string, addr netip.A
 func TestSpeaker_StaleVIPCleanupSurvivesAnInventoryRecordFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), VIPInventoryFile)
 	prog := &inventoryBreakingProgrammer{fakeProgrammer: newFakeProgrammer(), path: path}
-	prog.addrs["br-int/10.4.200.1/24"] = nil
-	s, err := New(speakerConfig(200, "10.4.200.10"), Deps{
+	prog.addrs["br-int/192.0.2.1/24"] = nil
+	s, err := New(speakerConfig(200, "192.0.2.10"), Deps{
 		Transport: &fakeTransport{seg: newSegment()}, Programmer: prog, Clock: newFakeClock(t0),
 		Logger: quietLogger(), Inventory: NewInventory(path),
 	})
@@ -953,7 +953,7 @@ func TestSpeaker_StaleVIPCleanupSurvivesAnInventoryRecordFailure(t *testing.T) {
 	// removes it although the inventory could not record it.
 	assert.True(t, s.ReleasePending(), "the stale VIP whose record failed stays pending")
 	require.NoError(t, s.Stop(context.Background()))
-	assert.False(t, prog.holds("br-int", "10.4.200.1/24"), "Stop removed the stale VIP")
+	assert.False(t, prog.holds("br-int", "192.0.2.1/24"), "Stop removed the stale VIP")
 	assert.False(t, s.ReleasePending())
 }
 
@@ -961,14 +961,14 @@ func TestSpeaker_ReleaseTreatsAMissingInterfaceAsReleased(t *testing.T) {
 	t.Run("a claimed VIP", func(t *testing.T) {
 		prog := newFakeProgrammer()
 		sink := newEventSink()
-		s, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{
+		s, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{
 			Transport: &fakeTransport{seg: newSegment()}, Programmer: prog, Clock: newFakeClock(t0),
 			Logger: quietLogger(), Observer: sink,
 		})
 		require.NoError(t, err)
 		require.NoError(t, s.Start(context.Background()))
 		sink.await(t, func(ev Event) bool { return ev.Kind == EventTransition && ev.Status.State == StateMaster })
-		require.True(t, prog.holds("br-int", "10.4.200.1/24"))
+		require.True(t, prog.holds("br-int", "192.0.2.1/24"))
 
 		// The interface goes, and its addresses with it.
 		prog.delErr = vnl.LinkNotFoundError{}
@@ -979,9 +979,9 @@ func TestSpeaker_ReleaseTreatsAMissingInterfaceAsReleased(t *testing.T) {
 	})
 	t.Run("a stale VIP of another length", func(t *testing.T) {
 		prog := newFakeProgrammer()
-		prog.addrs["br-int/10.4.200.1/16"] = nil
+		prog.addrs["br-int/192.0.2.1/16"] = nil
 		prog.delErr = errors.New("netlink: permission denied")
-		s, err := New(speakerConfig(200, "10.4.200.10"), Deps{Transport: &fakeTransport{seg: newSegment()}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
+		s, err := New(speakerConfig(200, "192.0.2.10"), Deps{Transport: &fakeTransport{seg: newSegment()}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
 		require.NoError(t, err)
 		require.Error(t, s.Start(context.Background()))
 		require.True(t, s.ReleasePending())

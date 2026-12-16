@@ -566,7 +566,8 @@ type OverlayConfig struct {
 	UnderlayInterface string `yaml:"underlay-interface,omitempty" json:"underlay_interface,omitempty" mapstructure:"underlay-interface"`
 
 	// VTEPAddress is the address this node registers as its VTEP and sources
-	// VXLAN from when IPsec is off. Empty uses the node's detected public IPv4;
+	// VXLAN from when IPsec is off. Empty uses the platform public-ipv4 key
+	// (docs/daemon/configuration.md#public-addresses);
 	// with neither, an enabled overlay refuses to start. A single-node or test
 	// overlay sets 127.0.0.1 explicitly. With IPsec the VTEP is always
 	// ipsec.local-address and this field is ignored.

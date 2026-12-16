@@ -68,6 +68,7 @@ type Deps struct {
     Audit     AuditSink
     ServerTLS *tls.Config
     Logger    *slog.Logger
+    Meter     *metering.Meter // required when a listener names a tenant
 }
 
 type AuthChain interface {
@@ -252,6 +253,8 @@ sink. The proxy always serves regardless of the audit plane's health.
 | `ErrNoListeners` | zero listeners — returned bare, not wrapped |
 | `ErrListenerIDRequired` / `ErrListenerAddressRequired` / `ErrDuplicateListenerID` | listener shape |
 | `ErrUnknownProtocol` | protocol other than `h1` / `h2` |
+| `ErrListenerTenantInvalid` | listener `tenant` blank or with leading or trailing spaces |
+| `ErrMeterRequired` | a listener names a `tenant` and `Deps.Meter` is nil (raised by `New`, and by `Start` if the meter is gone) |
 | `ErrRouteIDRequired` / `ErrDuplicateRouteID` | route shape |
 | `ErrInvalidPathPrefix` | prefix does not start with `/` |
 | `ErrTCPPassthroughUnsupported` | `PassthroughTCP` set |
@@ -392,6 +395,7 @@ keys, parsed by viper (`LoadServeConfig`).
 | `proxy.tls.cert-file` / `key-file` | path | — | Must be set together (`ErrConfigInvalid`); required when any route is non-public (`ErrServerTLSRequired`) |
 | `proxy.tls.client-ca-file` | path | — | Wins over the platform anchor; absent, the platform anchor's CA pool (`platform-ca-file:`) is used — there is no `internal` trust class. Neither available with authenticated routes → `ErrClientCARequired` |
 | `proxy.listeners[].id` / `.address` / `.protocols` | string / string / list | protocols empty ⇒ h1+h2 | **Never synced from platformd** |
+| `proxy.listeners[].tenant` | string | empty ⇒ unmetered | Names the one tenant whose traffic the listener carries: every accepted connection is metered (bytes in and out on the wire, TLS records included; connections opened and active) in that tenant's counters at point `gateway`/`<listener id>` (SPEC row `tenant-traffic-metering`). Leading or trailing spaces → `ErrListenerTenantInvalid`. Read with `proxysvc.Handler.TrafficCounters(tenant)` as sdk/go `metering.TrafficCounters`; the counters equal a recorded session within `metering.ByteTolerancePerConnection` per connection and direction (the closing TLS alert) |
 | `proxy.routes[]` | list | — | Static base layer; see the route keys below |
 | `proxy.pools[]` | list | — | Static base layer |
 | `proxy.defaults.attestation-max-age` | duration | — | Applied when a route sets `require-attestation` with no max age |
@@ -466,7 +470,9 @@ and is validated by `Config.Validate`.
    VerifyClientCertIfGiven` when a pool exists.
 5. Build the audit sink (never fatal), the zone-matrix provider (only when sync
    is enabled), and the enabled collaborators.
-6. `proxy.New(staticCfg, deps)` — the fail-closed gate.
+6. `proxy.New(staticCfg, deps)` — the fail-closed gate. `deps.Meter` is a
+   `pkg/proxy/metering` meter shared with the handler, so a listener that names a
+   `tenant` is metered.
 7. `proxysvc.NewLazyControlPlaneClient` + `NewConfigSyncer` when sync is
    enabled.
 8. `proxysvc.NewHandler` and `Gateway.RegisterServiceHandler` under service

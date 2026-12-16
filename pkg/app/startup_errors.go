@@ -21,6 +21,23 @@ type HostnameError struct {
 	Cause error
 }
 
+// PublicIPLookupError reports why the opt-in public address lookup
+// (public-ip-lookup) left one address family unset (#2572). Family is
+// "ipv4" or "ipv6".
+type PublicIPLookupError struct {
+	Family string
+	Err    error
+}
+
+func (e *PublicIPLookupError) Error() string {
+	if e.Err == nil {
+		return "public " + e.Family + " address lookup failed"
+	}
+	return "public " + e.Family + " address lookup: " + e.Err.Error()
+}
+
+func (e *PublicIPLookupError) Unwrap() error { return e.Err }
+
 // Error returns the error message.
 func (e HostnameError) Error() string {
 	return fmt.Sprintf("app: failed to read the local hostname: %v", e.Cause)

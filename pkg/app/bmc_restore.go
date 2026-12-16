@@ -67,6 +67,12 @@ type restoreCore struct {
 	// connection and update the pin via TOFU).
 	pinDeleter func(ctx context.Context, host string, port int) error
 
+	// pinUpdater stores the restored certificate's SPKI pin. When set it
+	// replaces the pin delete: the restored certificate was read over the
+	// connection pinned to the old one, so pinning it leaves no
+	// trust-on-first-use window.
+	pinUpdater func(ctx context.Context, host string, port int, spkiPin, certFP string) error
+
 	// daneUnpublish removes TLSA records for the BMC endpoint.
 	// May be nil when DANE is not configured; set to nil when
 	// bootstrap.DANEPublisher.RemoveForHostname is unavailable.
@@ -77,6 +83,42 @@ type restoreCore struct {
 
 	// deviceSaver persists a Device entity.
 	deviceSaver func(ctx context.Context, d *entities.Device) error
+}
+
+// ErrBMCRestoreNoEnrolledDevice is returned when no device record is
+// enrolled at the BMC address a factory restore targets, so there is no
+// enrollment for the restore to clear.
+type ErrBMCRestoreNoEnrolledDevice struct {
+	Host string
+}
+
+func (e ErrBMCRestoreNoEnrolledDevice) Error() string {
+	return fmt.Sprintf("bmc restore: no device is enrolled at BMC host %q", e.Host)
+}
+
+// BMCCallerPrecondition marks the error as the caller's precondition (no
+// device is enrolled at the BMC host), not a server fault.
+func (e ErrBMCRestoreNoEnrolledDevice) BMCCallerPrecondition() bool { return true }
+
+// restoreDeviceForHost returns a restoreCore.deviceLoader that ignores the
+// ID it is given (a BMC profile ID, not a device ID) and returns the device
+// whose BMC enrollment names host.
+func restoreDeviceForHost(
+	list func(ctx context.Context) ([]*entities.Device, error),
+	host string,
+) func(ctx context.Context, id uint64) (*entities.Device, error) {
+	return func(ctx context.Context, _ uint64) (*entities.Device, error) {
+		devs, err := list(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, dev := range devs {
+			if dev != nil && dev.BMCEnrollment != nil && host != "" && dev.BMCEnrollment.Host == host {
+				return dev, nil
+			}
+		}
+		return nil, ErrBMCRestoreNoEnrolledDevice{Host: host}
+	}
 }
 
 // RestoreBMC performs the BMC factory-certificate restore ceremony for the
@@ -152,9 +194,12 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 	// (SSL_DEFAULT) as the gated vendor fallback for X10-class hardware.
 	core := &restoreCore{
 		pinDeleter:    pinDeleter,
+		pinUpdater:    app.bmcPinUpdater(),
 		daneUnpublish: daneUnpublish,
-		deviceLoader:  app.loadDeviceForEnroll,
-		deviceSaver:   app.saveDeviceForEnroll,
+		// deviceID is the BMC profile ID the REST and gRPC routes carry;
+		// the device is the one enrolled at the profile's BMC address.
+		deviceLoader: restoreDeviceForHost(app.listDevicesForBMCTrust, host),
+		deviceSaver:  app.saveDeviceForEnroll,
 	}
 	mgr, err := bmc.NewAutoCertManager(bmcCfg, bmc.CertBackendAuto, app.Logger.Slog())
 	if err == nil {
@@ -194,6 +239,9 @@ func runRestoreCore(
 		})
 		return result, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: loadErr}
 	}
+	// deviceID may be the BMC profile ID; from here on the result, the
+	// errors and the audit detail name the device the loader resolved.
+	result.DeviceID = dev.ID
 	enrolledDNSName := ""
 	if dev.BMCEnrollment != nil {
 		enrolledDNSName = dev.BMCEnrollment.DNSName
@@ -208,7 +256,7 @@ func runRestoreCore(
 			OK:     false,
 			Detail: "no cert restorer available (BMC certificate config required)",
 		})
-		return result, ErrBMCRestoreNoCertRestorer{DeviceID: deviceID}
+		return result, ErrBMCRestoreNoCertRestorer{DeviceID: dev.ID}
 	}
 
 	newCert, restoreErr := core.restorer.RestoreFactoryCertificate(ctx)
@@ -219,7 +267,7 @@ func runRestoreCore(
 			OK:     false,
 			Detail: restoreErr.Error(),
 		})
-		return result, ErrBMCRestoreCert{DeviceID: deviceID, Cause: restoreErr}
+		return result, ErrBMCRestoreCert{DeviceID: dev.ID, Cause: restoreErr}
 	}
 
 	newCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: newCert.Raw})
@@ -243,13 +291,31 @@ func runRestoreCore(
 	// ----------------------------------------------------------------
 	// Step 2: pin-delete — remove the stored SPKI pin.
 	// ----------------------------------------------------------------
-	if core.pinDeleter == nil {
+	newPin := ""
+	switch {
+	case core.pinUpdater != nil:
+		spki := certSPKISHA256(newCert)
+		if pinErr := core.pinUpdater(ctx, host, 443, spki, certDERSHA256(newCert)); pinErr != nil {
+			result.Steps = append(result.Steps, BMCEnrollStep{
+				Name:   "pin-update",
+				OK:     false,
+				Detail: fmt.Sprintf("TOFU pin update to the restored certificate failed: %v", pinErr),
+			})
+		} else {
+			newPin = spki
+			result.Steps = append(result.Steps, BMCEnrollStep{
+				Name:   "pin-update",
+				OK:     true,
+				Detail: fmt.Sprintf("TOFU SPKI pin for %s:443 moved to the restored certificate", host),
+			})
+		}
+	case core.pinDeleter == nil:
 		result.Steps = append(result.Steps, BMCEnrollStep{
 			Name:   "pin-delete",
 			OK:     true,
 			Detail: "skipped (no TOFU pin store available)",
 		})
-	} else {
+	default:
 		if pinErr := core.pinDeleter(ctx, host, 443); pinErr != nil {
 			// Non-fatal: the resolver will detect the new self-signed cert on
 			// next connection and update the TOFU pin automatically.
@@ -286,7 +352,8 @@ func runRestoreCore(
 	}
 	dev.BMCEnrollment = &entities.BMCEnrollment{
 		EnrolledAt:        time.Time{}, // zero: no active enrollment
-		PinSPKISHA256:     "",          // pin removed
+		Host:              host,        // join key to the BMC profile, kept for re-enrollment
+		PinSPKISHA256:     newPin,      // restored cert's pin, or empty when removed
 		DNSName:           "",          // DNS record left in place (not our responsibility to remove A record)
 		TLSAPublished:     false,
 		FactoryCertSHA256: prevFactorySHA, // preserve for audit
@@ -300,13 +367,13 @@ func runRestoreCore(
 			OK:     false,
 			Detail: saveErr.Error(),
 		})
-		return result, ErrBMCEnrollDeviceSave{DeviceID: deviceID, Cause: saveErr}
+		return result, ErrBMCEnrollDeviceSave{DeviceID: dev.ID, Cause: saveErr}
 	}
 
 	result.Steps = append(result.Steps, BMCEnrollStep{
 		Name:   "device-state",
 		OK:     true,
-		Detail: fmt.Sprintf("Device %d BMCEnrollment cleared (factory restore complete)", deviceID),
+		Detail: fmt.Sprintf("Device %d BMCEnrollment cleared (factory restore complete)", dev.ID),
 	})
 
 	return result, nil

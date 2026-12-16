@@ -489,8 +489,9 @@ func (p *MCPServiceProvider) LUKSRemoveKey(ctx context.Context, args map[string]
 		return nil, err
 	}
 	req := &LUKSRemoveKeyRequest{
-		Device: mapGetString(args, "device"),
-		Slot:   mapGetInt32(args, "slot"),
+		Device:  mapGetString(args, "device"),
+		Slot:    mapGetInt32(args, "slot"),
+		Confirm: mapGetBool(args, "confirm"),
 	}
 	if err := svc.RemoveKey(ctx, req); err != nil {
 		return nil, ErrLUKSOperation{Cause: err}

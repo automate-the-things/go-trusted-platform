@@ -187,7 +187,8 @@ They are the only part of bootstrap that crosses a network boundary as an API.
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
 | Upload a device template (seeder shape) | `POST /api/v1/devices/templates` | `MISSING — docs/13 G7` ⁷ | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ via the template service |
-| Create a profile from a template (seeder shape) | `POST /api/v1/devices/templates/{id}/create-profile` → `201` envelope, `payload.id` string (below) | `DeviceService.CreateProfileFromTemplate` | sub-op `0x28` under `0xCF` ⁸ | `profile_create_from_template` ⁸ | ✅ |
+| Create a profile from a template (the seeder's call) | `POST /api/v1/device/templates/{id}/create-profile` (`device:write`), body `{"overrides": …}` → `201` envelope, `payload.id` string (below) | `DeviceService.CreateProfileFromTemplate` | sub-op `0x28` under `0xCF` ⁸ | `profile_create_from_template` ⁸ | ✅ |
+| Create a profile from a template (ungated seeder shape, no longer called by the seeder) | `POST /api/v1/devices/templates/{id}/create-profile` → `201` envelope; refuses `ek_cert`, takes no `ek_first_use` | — | — | — | — |
 | Fetch a device's config at boot (`?mac=` / `?serial=`) | `GET /api/v1/devices/config`, **provisioning listener only** (#177) | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ |
 | Enroll a node's BMC | `POST /api/v1/bmc/{profileID}/enroll` | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) |
 
@@ -227,7 +228,22 @@ is a `400`; it is never stored as `unknown`. The seeder router is the only
 owner of this method and path — the device CRUD handler creates templates on
 singular `POST /api/v1/device/templates` (§4.1 there).
 
-Profile creation takes `{"mac", "hostname", "role", "config", "ek_cert"}` where
+The seeder creates each profile on the admin-gated
+`POST /api/v1/device/templates/{id}/create-profile`
+(`TemplateHandler.CreateProfileFromTemplate`, scope `device:write`), presenting
+the firstboot admin client certificate (`SeederParams.ClientCertificate`). The
+body is `{"overrides": {...}}` with `id` (`util.NewID(hostname)`), `name`,
+`role`, the merged `config`, `match_rules.mac_prefix` (the node's primary MAC),
+and either `ek_cert` (the node's EK, from `bootstrap.yaml` or its BMC) or, when
+the node has none, `ek_first_use: true`: the control plane then pins the first
+EK the node presents ([`docs/provisioning/config-delivery.md`](../provisioning/config-delivery.md)).
+`TemplateService.ToProfileWithConfigOverrides` keeps `config` and
+`ek_first_use` from the overrides, so the stored profile is what the ungated
+route below stored, and the response is the same envelope with a string `id`.
+
+The ungated `POST /api/v1/devices/templates/{id}/create-profile` stays
+registered; the seeder no longer calls it. It takes
+`{"mac", "hostname", "role", "config", "ek_cert"}` where
 `config` is the fully merged device configuration. The control plane stores
 `config` on the profile **verbatim** (it is authoritative — the handler does
 not merge it onto the template again, so keys the seeder replaced stay
@@ -243,9 +259,8 @@ credential today (see *Authorization — pending an upstream capability*
 below), so accepting a
 certificate here would let anyone reaching the port prestage hardware identity
 for a hostname-derived profile id. EK binding stays on the authenticated
-`POST /api/v1/device/profiles/{id}/assign`; a node whose bootstrap config sets
-`ek_cert` fails seeding loudly rather than having the certificate dropped. The
-call answers `201` with the created profile inside the standard envelope:
+`POST /api/v1/device/profiles/{id}/assign` and on the admin route above, and
+this route takes no `ek_first_use`. Either route answers `201` with the created profile inside the standard envelope:
 
 ```json
 {"code": 201, "success": true, "payload": {
@@ -260,15 +275,19 @@ exceeds the precision of a double. The payload fields are the subset of the
 [`docs/device/api.md`](../device/api.md) §4. The seeder reads `payload.id` and
 also accepts a bare `{"id": "<string>"}` body.
 `TestSeederContract_*` in `pkg/bootstrap` drives the real seeder client through
-the real handler so the two shapes cannot drift apart again.
+the real admin handler so the two shapes cannot drift apart again;
+`TestSeeder_SetsEKFirstUse` and `TestSeeder_NodeWithEK_NoFirstUse` hold the EK
+choice, and `TestSeederContract_CreateProfile_EKCertRefused` holds the ungated
+route's `400` on `ek_cert`.
 
 ### Authorization — pending an upstream capability
 
 The main device router is constructed with the mTLS middleware. The **seeder**
 router registered alongside it is constructed without any middleware, no
 router-wide authentication middleware is applied to `/api/v1` (only CORS, and
-the per-source rate limiter on the root router, #571), and the seeder's own HTTP client presents no
-bearer token and no client certificate — it verifies the *server*, not itself.
+the per-source rate limiter on the root router, #571). The seeder still
+uploads templates there, and creates profiles on the admin-gated device router
+instead, presenting the firstboot admin client certificate.
 
 **The two POST routes are reachable without a credential on every running
 platformd.** The chain is:
@@ -298,9 +317,11 @@ boot**.
 The routes stay registered for the daemon's entire life, not only during
 seeding, so they are a defect, not a day-zero affordance.
 
-**The seeder is to authenticate as `admin@system` over mTLS, using the
-firstboot admin bundle** — not implemented: today its client presents no
-credential (`SeederParams` carries only the CA pool that verifies the server).
+**The seeder authenticates with the firstboot admin bundle
+(`SeederParams.ClientCertificate`) and creates profiles on the admin-gated
+`POST /api/v1/device/templates/{id}/create-profile`** (`device:write`); the
+template upload still goes to the ungated seeder route, and the ungated
+create-profile route stays registered with no seeder call.
 The parent record is issue #121; the two POST routes are #176
 and `GET /api/v1/devices/config` is #177, which cannot take the same treatment:
 its caller is a machine that is still booting and holds no credential, so

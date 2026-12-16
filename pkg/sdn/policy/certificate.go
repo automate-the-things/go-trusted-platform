@@ -14,6 +14,7 @@
 package policy
 
 import (
+	"context"
 	"crypto/x509"
 	"fmt"
 	"log/slog"
@@ -33,6 +34,10 @@ type X509PolicyExtractor struct {
 	// from certificates. When non-nil, a zone name not present in the set
 	// triggers fail-closed quarantine logic.
 	zones []zone.ZoneConfig
+
+	// decider makes the admission decision (#2612); without one every
+	// ExtractPolicy is refused with ErrPortDeciderRequired.
+	decider PortDecider
 
 	// logger is used for audit events (quarantine, zone mismatch).
 	logger *slog.Logger
@@ -58,6 +63,14 @@ type X509PolicyExtractorOption func(*X509PolicyExtractor)
 func WithPolicyExtractorZones(zones []zone.ZoneConfig) X509PolicyExtractorOption {
 	return func(e *X509PolicyExtractor) {
 		e.zones = zones
+	}
+}
+
+// WithPolicyExtractorDecider sets the PortDecider that makes the admission
+// decision of ExtractPolicy (#2612).
+func WithPolicyExtractorDecider(d PortDecider) X509PolicyExtractorOption {
+	return func(e *X509PolicyExtractor) {
+		e.decider = d
 	}
 }
 
@@ -101,22 +114,35 @@ func (e *X509PolicyExtractor) ExtractPolicy(cert *x509.Certificate) (*PortPolicy
 	}
 	policy.Zone = zone.Zone(z)
 
-	// Fail-closed enforcement: zone present but not declared in the resolved set.
-	if policy.Zone != "" && len(e.zones) > 0 {
-		if !e.isZoneDeclared(policy.Zone) {
-			// Resolve quarantine zone for fail-closed placement.
-			quarantine, qErr := zone.ZoneForRole(e.zones, zone.LifecycleRoleQuarantine)
-			if qErr != nil {
-				quarantine = zone.ZoneQuarantine
-			}
-			e.logger.Warn("certificate carries undeclared zone, applying quarantine",
-				slog.String("cert_zone", string(policy.Zone)),
-				slog.String("quarantine_zone", string(quarantine)),
-				slog.String("subject", cert.Subject.CommonName),
-			)
-			policy.Zone = quarantine
-			return policy, ErrZoneNotDeclared{Zone: policy.Zone, Subject: cert.Subject.CommonName}
+	// The admission decision is the evidence engine's (#2612): a zone
+	// outside the resolved set places the port in the quarantine zone.
+	if e.decider == nil {
+		return nil, ErrPortDeciderRequired
+	}
+	decision, err := e.decider.DecidePort(context.Background(), PortEvidence{
+		Tenant: tenantID,
+		Zone:   policy.Zone,
+		Zones:  e.zones,
+	})
+	if err != nil {
+		return nil, &WrappedError{Msg: "port decision failed", Err: err}
+	}
+	if v, ok := decision.Violation(PortRuleZoneNotDeclared); ok {
+		e.logger.Warn("certificate carries undeclared zone, applying quarantine",
+			slog.String("cert_zone", string(policy.Zone)),
+			slog.String("quarantine_zone", string(decision.Zone)),
+			slog.String("subject", cert.Subject.CommonName),
+			slog.String("reason", v.Message),
+		)
+		policy.Zone = decision.Zone
+		return policy, ErrZoneNotDeclared{Zone: policy.Zone, Subject: cert.Subject.CommonName}
+	}
+	if !decision.Allowed {
+		reason := "no reason given"
+		if len(decision.Violations) > 0 {
+			reason = decision.Violations[0].Message
 		}
+		return nil, &WrappedError{Msg: reason, Err: ErrPortRefused}
 	}
 
 	// Extract ACLs (optional; failure is non-fatal).
@@ -180,14 +206,12 @@ func (e *X509PolicyExtractor) getDefaultACLs() []ACLRule {
 	}
 }
 
-// isZoneDeclared reports whether z is present in the configured resolved zone set.
-func (e *X509PolicyExtractor) isZoneDeclared(z zone.Zone) bool {
-	for _, zc := range e.zones {
-		if zc.Name == z {
-			return true
-		}
+// setDecider hands the extractor the engine's port decider when it has none
+// of its own.
+func (e *X509PolicyExtractor) setDecider(d PortDecider) {
+	if e.decider == nil {
+		e.decider = d
 	}
-	return false
 }
 
 // DefaultCertificateValidator provides basic certificate validation.

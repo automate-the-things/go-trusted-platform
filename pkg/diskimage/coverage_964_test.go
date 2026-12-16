@@ -181,7 +181,7 @@ func TestCoverage964AssembleDefaultsAndDetachAfterFailedInstall(t *testing.T) {
 		cfg.Disk = nil
 		var seen *installer.Config
 		_, err := Assemble(context.Background(), AssembleOptions{
-			Config: cfg, Output: filepath.Join(t.TempDir(), "img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc,
+			Config: cfg, Output: filepath.Join(t.TempDir(), "img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush,
 			install: func(_ context.Context, _ *logging.Logger, c *installer.Config) error { seen = c; return nil },
 		})
 		if err != nil {
@@ -195,7 +195,7 @@ func TestCoverage964AssembleDefaultsAndDetachAfterFailedInstall(t *testing.T) {
 		rec := &fakeRunner{loop: "/dev/loop5", failOn: "--detach"}
 		installErr := errors.New("install boom")
 		_, err := Assemble(context.Background(), AssembleOptions{
-			Config: assembleConfig(), Output: filepath.Join(t.TempDir(), "img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc,
+			Config: assembleConfig(), Output: filepath.Join(t.TempDir(), "img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush,
 			install: func(context.Context, *logging.Logger, *installer.Config) error { return installErr },
 		})
 		// The install failure is the one reported; the detach failure is only logged.

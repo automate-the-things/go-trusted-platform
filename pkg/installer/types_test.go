@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOperatingSystem(t *testing.T) {
@@ -756,5 +757,61 @@ func TestNetworkConfig_Validate_BondInterfaces(t *testing.T) {
 		err := nc.Validate(nil)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "at least two member interfaces are required")
+	})
+}
+
+// TestNetworkConfig_OneMemberOVSBondIsATrunk: a bond of one member is a trunk
+// port only with type ovs set explicitly and a bridge naming a declared OVS
+// bridge (row #2614 slice 2); every other one-member bond, and a bond with no
+// member, keeps the two-member refusal and its message.
+func TestNetworkConfig_OneMemberOVSBondIsATrunk(t *testing.T) {
+	bridges := []BridgeConfig{
+		{Name: "br-fabric", Type: BridgeTypeOVS},
+		{Name: "br-lan", Type: BridgeTypeLinux},
+	}
+	trunk := func(edit func(*BondConfig)) *NetworkConfig {
+		bond := BondConfig{
+			Name:       "bond0",
+			Type:       BondTypeOVS,
+			Bridge:     "br-fabric",
+			Mode:       "active-backup",
+			Interfaces: []string{"eth0"},
+		}
+		if edit != nil {
+			edit(&bond)
+		}
+		return &NetworkConfig{Bridges: bridges, Bonds: []BondConfig{bond}}
+	}
+
+	t.Run("accepted with type ovs and an ovs bridge", func(t *testing.T) {
+		assert.NoError(t, trunk(nil).Validate(nil))
+	})
+
+	refused := []struct {
+		name string
+		edit func(*BondConfig)
+	}{
+		{"no type", func(b *BondConfig) { b.Type = "" }},
+		{"linux bond type", func(b *BondConfig) { b.Type = BondTypeLinux }},
+		{"no bridge", func(b *BondConfig) { b.Bridge = "" }},
+		{"bridge not declared", func(b *BondConfig) { b.Bridge = "br-missing" }},
+		{"bridge not ovs", func(b *BondConfig) { b.Bridge = "br-lan" }},
+		{"empty member name", func(b *BondConfig) { b.Interfaces = []string{""} }},
+		{"no member", func(b *BondConfig) { b.Interfaces = nil }},
+	}
+	for _, tc := range refused {
+		t.Run("refused: "+tc.name, func(t *testing.T) {
+			err := trunk(tc.edit).Validate(nil)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "bond bond0: at least two member interfaces are required")
+		})
+	}
+
+	t.Run("two members still validate without type or bridge", func(t *testing.T) {
+		nc := trunk(func(b *BondConfig) {
+			b.Type, b.Bridge = "", ""
+			b.Interfaces = []string{"eth0", "eth1"}
+		})
+		assert.NoError(t, nc.Validate(nil))
 	})
 }

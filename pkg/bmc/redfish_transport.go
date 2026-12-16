@@ -26,8 +26,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // redfishTransport is the HTTP/JSON plumbing shared by Redfish-backed
@@ -40,7 +38,7 @@ type redfishTransport struct {
 	httpClient *http.Client
 	baseURL    string
 	username   string
-	password   *memguard.MemoryEnclave
+	password   Secret
 	logger     *slog.Logger
 }
 
@@ -121,7 +119,7 @@ func newRedfishTransport(ctx context.Context, cfg *Config, logger *slog.Logger, 
 		},
 		baseURL:  fmt.Sprintf("https://%s:%d", cfg.Address, cfg.Port),
 		username: cfg.Username,
-		password: memguard.NewMemoryEnclaveFromString(cfg.Password),
+		password: NewSecretFromString(cfg.Password),
 		logger:   logger,
 	}, nil
 }

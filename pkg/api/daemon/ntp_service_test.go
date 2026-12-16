@@ -32,7 +32,7 @@ func TestNTPStatusToPbCarriesServeNameFindings(t *testing.T) {
 			Kind:           ntp.ServeNameUnreachable,
 			Name:           "cp.example.internal",
 			Address:        "198.51.100.140",
-			ListenNetworks: []string{"10.4.200.0/24", "192.0.2.0/24"},
+			ListenNetworks: []string{"198.18.200.0/24", "192.0.2.0/24"},
 		}},
 	})
 

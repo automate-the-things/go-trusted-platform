@@ -11,7 +11,7 @@ For full documentation, see [docs/device-templates.md](../../../docs/device-temp
 |---------|--------|--------|
 | [dedicated/](./dedicated/) | 3 dedicated nodes: 1 control-plane, 1 gateway, 1 compute | **Active** |
 | [single-node/](./single-node/) | Control-plane + gateway + compute colocated on a single node | Default ISO template; Raspberry Pi factory image under [single-node/raspberrypi/](./single-node/raspberrypi/) |
-| [high-availability/](./high-availability/) | 3 control-plane, 2 gateway, 2 compute (HA Raft cluster) | Control plane only |
+| [high-availability/](./high-availability/) | 3 control-plane, 2 gateway, 2 compute (HA Raft cluster) | Supermicro X10 control plane (`cp1`..`cp3`) and compute pair shipped; gateway pair not provided yet (#710) |
 
 The `dedicated/` profile is the current reference architecture being
 developed. The other profiles will be added once `dedicated/` is proven
@@ -21,7 +21,8 @@ end-to-end.
 
 Every template follows the reference network
 ([docs/architecture/reference-network.md](../../../docs/architecture/reference-network.md))
-on environment 4, the reference example: `sdn.environment` numbers every
+on environment 18 over the `198.0.0.0/8` base, an example plan in the
+RFC 2544 range: `sdn.environment` numbers every
 zone, `network.role` decides which zones a host holds addresses on, the
 physical trunk rides `br-fabric` and workloads attach to `br-int`. The
 templates carry no site values; a site sets its own environment and ULA,
@@ -51,12 +52,14 @@ configs/platform/templates/
     raspberrypi/        # Factory SD-card image (platformctl diskimage create --target rpi)
       rpi4/
         default.yaml
-  high-availability/    # HA cluster: the three-node control plane
+  high-availability/    # HA cluster: three-node control plane and compute pair
     supermicro/
       x10/
         cp1/control-plane.yaml   # Raft member 1
         cp2/control-plane.yaml   # Raft member 2
         cp3/control-plane.yaml   # Raft member 3
+        compute1/compute.yaml    # compute node 1
+        compute2/compute.yaml    # compute node 2
 ```
 
 ## Quick Start
@@ -83,6 +86,7 @@ Override files use the same YAML structure but only include fields to change.
 | Vendor | Model Family | Profile | Status |
 |--------|--------------|---------|--------|
 | Supermicro | X10 (X10SDV-TP8F, etc.) | dedicated | Production |
+| Supermicro | X10 (X10SDV-TP8F, etc.) | high-availability, control-plane (`cp1`..`cp3`) and compute (`compute1`, `compute2`) roles | Templates build and validate as one three-member Raft cluster; no gateway pair yet (#710) |
 | Dell | PowerEdge R640 | dedicated | Phase 2 (UNTESTED) |
 | Raspberry Pi | 4 Model B (`rpi4`; SLB9670 TPM HAT on SPI0 CE1) | single-node, factory SD-card image | Boots on the QEMU virt stand-in; hardware validation per [docs/factory-image/user.md](../../../docs/factory-image/user.md) |
 | Raspberry Pi | 4 Model B (`rpi4`) | dedicated, compute role only ([dedicated/raspberrypi/](./dedicated/raspberrypi/README.md)) | Template builds and validates; no hardware run yet |

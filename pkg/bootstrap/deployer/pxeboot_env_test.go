@@ -55,7 +55,7 @@ func TestPxebootEnv_Gateway(t *testing.T) {
 		want string
 	}{
 		{name: "default gateway", want: "--dhcp-gateway 192.0.2.1"},
-		{name: "configured gateway", env: []string{"BOOTSTRAP_GATEWAY=10.9.9.1"}, want: "--dhcp-gateway 10.9.9.1"},
+		{name: "configured gateway", env: []string{"BOOTSTRAP_GATEWAY=203.0.113.1"}, want: "--dhcp-gateway 203.0.113.1"},
 		{name: "no-router off", env: []string{"BOOTSTRAP_NO_ROUTER=false"}, want: "--dhcp-gateway 192.0.2.1"},
 	}
 	for _, tt := range tests {

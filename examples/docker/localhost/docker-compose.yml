@@ -9,13 +9,13 @@ services:
     domainname: platform.local
     networks:
       trusted-platform:
-        ipv4_address: 172.20.0.10
+        ipv4_address: 198.18.20.10
         aliases:
           - server.internal
           - server.platform.local
     extra_hosts:
-      - "edge-001.platform.local:172.20.0.20"
-      - "edge-001:172.20.0.20"
+      - "edge-001.platform.local:198.18.20.20"
+      - "edge-001:198.18.20.20"
     ports:
       - "8443:8443"  # HTTPS/TLS
       - "8080:8080"  # HTTP
@@ -43,15 +43,15 @@ services:
     domainname: platform.local
     networks:
       trusted-platform:
-        ipv4_address: 172.20.0.20
+        ipv4_address: 198.18.20.20
         aliases:
           - edge-001.internal
           - edge-001.platform.local
     extra_hosts:
-      - "server.platform.local:172.20.0.10"
-      - "platform.local:172.20.0.10"
+      - "server.platform.local:198.18.20.10"
+      - "platform.local:198.18.20.10"
     dns:
-      - 172.20.0.10  # Use server's DNS
+      - 198.18.20.10  # Use server's DNS
       - 8.8.8.8
     dns_search:
       - local
@@ -80,7 +80,7 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.20.0.0/16
+        - subnet: 198.18.20.0/24
 
 volumes:
   server-data:

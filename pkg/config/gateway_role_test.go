@@ -118,6 +118,25 @@ func TestGatewaydPackages_AreTheJoolTranslator(t *testing.T) {
 	assert.Equal(t, []string{"jool-modules-lts", "jool-tools", "jool-tools-openrc"}, GatewaydPackages)
 }
 
+// TestGatewaydPackagesFor_KernelFlavour pins the translator module to the
+// kernel package it is built against (Alpine 3.22 aarch64 carries
+// jool-modules-rpi, which depends on one exact linux-rpi build); a flavour
+// with no module package gets nothing, so a gateway image never drags a
+// second kernel in.
+func TestGatewaydPackagesFor_KernelFlavour(t *testing.T) {
+	assert.Equal(t, GatewaydPackages, GatewaydPackagesFor("linux-lts"))
+	assert.Equal(t, []string{"jool-modules-rpi", "jool-tools", "jool-tools-openrc"}, GatewaydPackagesFor("linux-rpi"))
+	for _, kernel := range []string{"", "linux-virt", "linux-edge"} {
+		assert.Nil(t, GatewaydPackagesFor(kernel), kernel)
+	}
+
+	// The result is the caller's: appending to it never reaches the
+	// shared list.
+	lts := GatewaydPackagesFor("linux-lts")
+	lts[0] = "changed"
+	assert.Equal(t, "jool-modules-lts", GatewaydPackages[0])
+}
+
 // TestShippedTemplates_GatewaydPackagesOnGatewaysOnly pins where the Jool
 // packages land: every shipped gateway template installs them, and no other
 // role does — the kernel translator has no business on a worker (#603).

@@ -529,6 +529,12 @@ func (c *ipmiClient) HardwareIdentity(ctx context.Context) (quirks.Identity, err
 	return c.hardwareIdentityLocked(ctx)
 }
 
+// EKCertificate returns ErrEKNotExposed: IPMI has no command that reads
+// the host TPM's Endorsement Key certificate.
+func (c *ipmiClient) EKCertificate(_ context.Context) ([]byte, error) {
+	return nil, ErrEKNotExposed{Protocol: "ipmi"}
+}
+
 // hardwareIdentityLocked is the body of HardwareIdentity. Callers must
 // already hold the lifecycle pin (acquire, or an active console).
 func (c *ipmiClient) hardwareIdentityLocked(ctx context.Context) (quirks.Identity, error) {

@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 )
 
 // baseInitOpts builds a working bmcCertInitOptions using
@@ -214,7 +213,7 @@ func TestDeriveBMCDeviceID_FallsBackToAddress(t *testing.T) {
 	cfg := &bmc.Config{
 		Address:     "192.168.1.100",
 		Port:        623,
-		Certificate: &common.Identity{}, // no CN
+		Certificate: &bmc.Identity{}, // no CN
 	}
 	got := deriveBMCDeviceID(cfg, "node-A")
 	if got != "192-168-1-100-623" {

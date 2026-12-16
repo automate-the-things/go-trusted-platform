@@ -67,7 +67,7 @@ type harness struct {
 }
 
 // newDetachedHarness builds a controller for validConfig (static peers
-// 10.20.0.1 and 10.20.0.2) with the test PKI's identity, not yet attached.
+// 198.51.100.1 and 198.51.100.2) with the test PKI's identity, not yet attached.
 func newDetachedHarness(t *testing.T) *harness {
 	t.Helper()
 	pki := newTestPKI(t)
@@ -138,13 +138,13 @@ func TestNewControllerRejects(t *testing.T) {
 
 func TestAttachLoadsStaticPeersAndPrunesStale(t *testing.T) {
 	h := newDetachedHarness(t)
-	// charon outlived a platformd that knew 10.20.0.9; someone else's
+	// charon outlived a platformd that knew 198.51.100.9; someone else's
 	// connection sits beside it.
-	charon := newFakeSession("vtep-10.20.0.9", "vtep-10.20.0.1", "operator-test")
+	charon := newFakeSession("vtep-198.51.100.9", "vtep-198.51.100.1", "operator-test")
 	if err := h.ctl.Attach(context.Background(), charon); err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
-	want := []string{"operator-test", "vtep-10.20.0.1", "vtep-10.20.0.2"}
+	want := []string{"operator-test", "vtep-198.51.100.1", "vtep-198.51.100.2"}
 	if got := charon.loaded(); !slices.Equal(got, want) {
 		t.Fatalf("charon holds %v, want %v", got, want)
 	}
@@ -608,11 +608,11 @@ func TestStatus(t *testing.T) {
 	if err := h.ctl.Attach(context.Background(), h.charon); err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
-	if err := h.ctl.Evict(context.Background(), addr("10.20.0.2")); err != nil {
+	if err := h.ctl.Evict(context.Background(), addr("198.51.100.2")); err != nil {
 		t.Fatalf("Evict: %v", err)
 	}
 	s := h.ctl.Status()
-	if !s.Attached || !slices.Equal(s.Peers, []netip.Addr{addr("10.20.0.1")}) || !slices.Equal(s.Evicted, []netip.Addr{addr("10.20.0.2")}) {
+	if !s.Attached || !slices.Equal(s.Peers, []netip.Addr{addr("198.51.100.1")}) || !slices.Equal(s.Evicted, []netip.Addr{addr("198.51.100.2")}) {
 		t.Fatalf("status = %+v", s)
 	}
 	cert := s.Certificate
@@ -652,17 +652,17 @@ func TestCertificateStatusThresholds(t *testing.T) {
 func TestRoutesFollowTheVTEP(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	const peer = "vtep-10.20.0.30"
+	const peer = "vtep-198.51.100.30"
 
 	steps := []struct {
 		route  *bgp.EVPNRouteData
 		loaded bool
 	}{
-		{imet(100, "10.20.0.30", false), true},
-		{imet(200, "10.20.0.30", false), true},
-		{imet(100, "10.20.0.30", true), true}, // VNI 200 still names it
-		{imet(200, "10.20.0.30", true), false},
-		{imet(200, "10.20.0.30", true), false}, // a repeat withdrawal is a no-op
+		{imet(100, "198.51.100.30", false), true},
+		{imet(200, "198.51.100.30", false), true},
+		{imet(100, "198.51.100.30", true), true}, // VNI 200 still names it
+		{imet(200, "198.51.100.30", true), false},
+		{imet(200, "198.51.100.30", true), false}, // a repeat withdrawal is a no-op
 	}
 	for i, step := range steps {
 		if err := h.ctl.HandleEVPNRoute(ctx, step.route); err != nil {
@@ -678,25 +678,25 @@ func TestRouteWithdrawalKeepsStaticPeer(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	for _, withdraw := range []bool{false, true} {
-		if err := h.ctl.HandleEVPNRoute(ctx, imet(100, "10.20.0.1", withdraw)); err != nil {
+		if err := h.ctl.HandleEVPNRoute(ctx, imet(100, "198.51.100.1", withdraw)); err != nil {
 			t.Fatalf("route (withdraw=%v): %v", withdraw, err)
 		}
 	}
-	if _, ok := h.charon.conns["vtep-10.20.0.1"]; !ok {
+	if _, ok := h.charon.conns["vtep-198.51.100.1"]; !ok {
 		t.Fatal("a route withdrawal unloaded a static peer")
 	}
 }
 
 func TestRefusedVTEPIsNotAPeer(t *testing.T) {
 	h := newHarness(t)
-	h.admitter.refuse[addr("10.20.0.30")] = errInjected
+	h.admitter.refuse[addr("198.51.100.30")] = errInjected
 
-	err := h.ctl.HandleEVPNRoute(context.Background(), imet(100, "10.20.0.30", false))
+	err := h.ctl.HandleEVPNRoute(context.Background(), imet(100, "198.51.100.30", false))
 	var peerErr *PeerError
 	if !errors.As(err, &peerErr) || peerErr.Op != "admit" || !errors.Is(err, errInjected) {
 		t.Fatalf("err = %v, want the admitter's refusal", err)
 	}
-	if _, loaded := h.charon.conns["vtep-10.20.0.30"]; loaded {
+	if _, loaded := h.charon.conns["vtep-198.51.100.30"]; loaded {
 		t.Fatal("a refused VTEP got a connection")
 	}
 }
@@ -707,9 +707,9 @@ func TestRoutesThatNameNoPeerAreIgnored(t *testing.T) {
 	routes := []*bgp.EVPNRouteData{
 		nil,
 		{Type: bgp.EVPNTypeInclusiveMulticast},
-		{Type: bgp.EVPNTypeMACIPAdvertisement, MACIP: &bgp.MACIPEntry{VTEPIP: addr("10.20.0.30")}},
-		imet(100, "10.20.0.11", false), // the local VTEP
-		imet(100, "fd00::30", false),   // the other family
+		{Type: bgp.EVPNTypeMACIPAdvertisement, MACIP: &bgp.MACIPEntry{VTEPIP: addr("198.51.100.30")}},
+		imet(100, "198.51.100.11", false), // the local VTEP
+		imet(100, "fd00::30", false),      // the other family
 		imet(100, "169.254.0.1", false),
 		imet(100, "0.0.0.0", false),
 	}
@@ -727,7 +727,7 @@ func TestDetachedRoutesArePushedOnAttach(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	h.ctl.Detach()
-	if err := h.ctl.HandleEVPNRoute(ctx, imet(100, "10.20.0.30", false)); err != nil {
+	if err := h.ctl.HandleEVPNRoute(ctx, imet(100, "198.51.100.30", false)); err != nil {
 		t.Fatalf("route while detached: %v", err)
 	}
 
@@ -735,7 +735,7 @@ func TestDetachedRoutesArePushedOnAttach(t *testing.T) {
 	if err := h.ctl.Attach(ctx, restarted); err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
-	want := []string{"vtep-10.20.0.1", "vtep-10.20.0.2", "vtep-10.20.0.30"}
+	want := []string{"vtep-198.51.100.1", "vtep-198.51.100.2", "vtep-198.51.100.30"}
 	if got := restarted.loaded(); !slices.Equal(got, want) {
 		t.Fatalf("restarted charon holds %v, want %v", got, want)
 	}
@@ -748,14 +748,14 @@ func TestLoadFailureIsRetriedByTheNextRoute(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	h.charon.fail["load-conn"] = errInjected
-	if err := h.ctl.HandleEVPNRoute(ctx, imet(100, "10.20.0.30", false)); !errors.Is(err, errInjected) {
+	if err := h.ctl.HandleEVPNRoute(ctx, imet(100, "198.51.100.30", false)); !errors.Is(err, errInjected) {
 		t.Fatalf("err = %v, want the load failure", err)
 	}
 	delete(h.charon.fail, "load-conn")
-	if err := h.ctl.HandleEVPNRoute(ctx, imet(200, "10.20.0.30", false)); err != nil {
+	if err := h.ctl.HandleEVPNRoute(ctx, imet(200, "198.51.100.30", false)); err != nil {
 		t.Fatalf("second route: %v", err)
 	}
-	if _, loaded := h.charon.conns["vtep-10.20.0.30"]; !loaded {
+	if _, loaded := h.charon.conns["vtep-198.51.100.30"]; !loaded {
 		t.Fatal("the connection was never loaded")
 	}
 }
@@ -763,8 +763,8 @@ func TestLoadFailureIsRetriedByTheNextRoute(t *testing.T) {
 func TestEvictCutsThePeerOff(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	peer := addr("10.20.0.2")
-	h.charon.sas["vtep-10.20.0.2"] = []IKESA{{UniqueID: "7"}, {UniqueID: "9"}}
+	peer := addr("198.51.100.2")
+	h.charon.sas["vtep-198.51.100.2"] = []IKESA{{UniqueID: "7"}, {UniqueID: "9"}}
 
 	if err := h.ctl.Evict(ctx, peer); err != nil {
 		t.Fatalf("Evict: %v", err)
@@ -772,7 +772,7 @@ func TestEvictCutsThePeerOff(t *testing.T) {
 	if _, dropped := h.dropper.dropped[peer]; !dropped {
 		t.Fatal("no kernel drop")
 	}
-	if _, loaded := h.charon.conns["vtep-10.20.0.2"]; loaded {
+	if _, loaded := h.charon.conns["vtep-198.51.100.2"]; loaded {
 		t.Fatal("the connection, and with it the trap, is still loaded")
 	}
 	if !slices.Equal(h.charon.killed, []string{"7", "9"}) {
@@ -780,10 +780,10 @@ func TestEvictCutsThePeerOff(t *testing.T) {
 	}
 
 	// A route naming the evicted peer does not bring it back.
-	if err := h.ctl.HandleEVPNRoute(ctx, imet(100, "10.20.0.2", false)); err != nil {
+	if err := h.ctl.HandleEVPNRoute(ctx, imet(100, "198.51.100.2", false)); err != nil {
 		t.Fatalf("route: %v", err)
 	}
-	if _, loaded := h.charon.conns["vtep-10.20.0.2"]; loaded {
+	if _, loaded := h.charon.conns["vtep-198.51.100.2"]; loaded {
 		t.Fatal("a route reloaded an evicted peer")
 	}
 	if slices.Contains(h.ctl.Peers(), peer) {
@@ -796,7 +796,7 @@ func TestEvictCutsThePeerOff(t *testing.T) {
 	if _, dropped := h.dropper.dropped[peer]; dropped {
 		t.Fatal("the kernel drop outlived the readmission")
 	}
-	if _, loaded := h.charon.conns["vtep-10.20.0.2"]; !loaded {
+	if _, loaded := h.charon.conns["vtep-198.51.100.2"]; !loaded {
 		t.Fatal("a readmitted static peer was not reloaded")
 	}
 }
@@ -805,14 +805,14 @@ func TestEvictHoldsWithoutCharon(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	h.ctl.Detach()
-	if err := h.ctl.Evict(ctx, addr("10.20.0.1")); err != nil {
+	if err := h.ctl.Evict(ctx, addr("198.51.100.1")); err != nil {
 		t.Fatalf("Evict while detached: %v", err)
 	}
 	restarted := newFakeSession()
 	if err := h.ctl.Attach(ctx, restarted); err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
-	if got := restarted.loaded(); !slices.Equal(got, []string{"vtep-10.20.0.2"}) {
+	if got := restarted.loaded(); !slices.Equal(got, []string{"vtep-198.51.100.2"}) {
 		t.Fatalf("restarted charon holds %v, want only the peer still admitted", got)
 	}
 }
@@ -822,36 +822,36 @@ func TestEvictAndReadmitFailures(t *testing.T) {
 	ctx := context.Background()
 	var peerErr *PeerError
 
-	if err := h.ctl.Evict(ctx, addr("10.20.0.11")); !errors.Is(err, config.ErrInvalidAddress) {
+	if err := h.ctl.Evict(ctx, addr("198.51.100.11")); !errors.Is(err, config.ErrInvalidAddress) {
 		t.Fatalf("evicting the local VTEP: err = %v", err)
 	}
-	if err := h.ctl.Readmit(ctx, addr("10.20.0.1")); !errors.Is(err, ErrNotEvicted) {
+	if err := h.ctl.Readmit(ctx, addr("198.51.100.1")); !errors.Is(err, ErrNotEvicted) {
 		t.Fatalf("readmitting a live peer: err = %v", err)
 	}
 
-	if err := h.ctl.Evict(ctx, addr("10.20.0.1")); err != nil {
+	if err := h.ctl.Evict(ctx, addr("198.51.100.1")); err != nil {
 		t.Fatalf("Evict: %v", err)
 	}
 	h.dropper.fail = errInjected
-	if err := h.ctl.Readmit(ctx, addr("10.20.0.1")); !errors.As(err, &peerErr) || peerErr.Op != "undrop" {
+	if err := h.ctl.Readmit(ctx, addr("198.51.100.1")); !errors.As(err, &peerErr) || peerErr.Op != "undrop" {
 		t.Fatalf("undrop failure: err = %v", err)
 	}
 	// The eviction stands while the drop cannot be lifted.
-	if slices.Contains(h.ctl.Peers(), addr("10.20.0.1")) {
+	if slices.Contains(h.ctl.Peers(), addr("198.51.100.1")) {
 		t.Fatal("a failed readmission admitted the peer")
 	}
 	h.dropper.fail = nil
 
 	h.charon.fail["list-sas"] = errInjected
-	if err := h.ctl.Evict(ctx, addr("10.20.0.2")); !errors.As(err, &peerErr) || peerErr.Op != "list-sas" {
+	if err := h.ctl.Evict(ctx, addr("198.51.100.2")); !errors.As(err, &peerErr) || peerErr.Op != "list-sas" {
 		t.Fatalf("list-sas failure: err = %v", err)
 	}
 	delete(h.charon.fail, "list-sas")
 	h.charon.fail["unload-conn"] = errInjected
-	if err := h.ctl.Readmit(ctx, addr("10.20.0.2")); err != nil {
+	if err := h.ctl.Readmit(ctx, addr("198.51.100.2")); err != nil {
 		t.Fatalf("Readmit: %v", err)
 	}
-	if err := h.ctl.Evict(ctx, addr("10.20.0.2")); !errors.As(err, &peerErr) || peerErr.Op != "unload-conn" {
+	if err := h.ctl.Evict(ctx, addr("198.51.100.2")); !errors.As(err, &peerErr) || peerErr.Op != "unload-conn" {
 		t.Fatalf("unload failure: err = %v", err)
 	}
 }
@@ -859,15 +859,15 @@ func TestEvictAndReadmitFailures(t *testing.T) {
 func TestEvictRunsEveryStepWhenTheDropFails(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	peer := addr("10.20.0.2")
-	h.charon.sas["vtep-10.20.0.2"] = []IKESA{{UniqueID: "7"}}
+	peer := addr("198.51.100.2")
+	h.charon.sas["vtep-198.51.100.2"] = []IKESA{{UniqueID: "7"}}
 	h.dropper.fail = errInjected
 
 	var peerErr *PeerError
 	if err := h.ctl.Evict(ctx, peer); !errors.As(err, &peerErr) || peerErr.Op != "drop" {
 		t.Fatalf("Evict: err = %v, want the drop failure", err)
 	}
-	if _, loaded := h.charon.conns["vtep-10.20.0.2"]; loaded {
+	if _, loaded := h.charon.conns["vtep-198.51.100.2"]; loaded {
 		t.Fatal("a failed drop left the connection loaded")
 	}
 	if !slices.Equal(h.charon.killed, []string{"7"}) {
@@ -902,8 +902,8 @@ func TestEvictRunsEveryStepWhenTheDropFails(t *testing.T) {
 func TestEvictUnloadFailureStillTerminates(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	peer := addr("10.20.0.2")
-	h.charon.sas["vtep-10.20.0.2"] = []IKESA{{UniqueID: "7"}}
+	peer := addr("198.51.100.2")
+	h.charon.sas["vtep-198.51.100.2"] = []IKESA{{UniqueID: "7"}}
 	h.charon.fail["unload-conn"] = errInjected
 
 	var peerErr *PeerError
@@ -922,11 +922,11 @@ func TestEvictUnloadFailureStillTerminates(t *testing.T) {
 
 	// An SA that came up meanwhile is ended by the retry, with the unload.
 	delete(h.charon.fail, "unload-conn")
-	h.charon.sas["vtep-10.20.0.2"] = []IKESA{{UniqueID: "8"}}
+	h.charon.sas["vtep-198.51.100.2"] = []IKESA{{UniqueID: "8"}}
 	if err := h.ctl.Converge(ctx); err != nil {
 		t.Fatalf("Converge: %v", err)
 	}
-	if _, loaded := h.charon.conns["vtep-10.20.0.2"]; loaded {
+	if _, loaded := h.charon.conns["vtep-198.51.100.2"]; loaded {
 		t.Fatal("Converge did not unload the connection")
 	}
 	if !slices.Equal(h.charon.killed, []string{"7", "8"}) {
@@ -940,7 +940,7 @@ func TestEvictUnloadFailureStillTerminates(t *testing.T) {
 func TestReadmitWithThePendingDrop(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	peer := addr("10.20.0.2")
+	peer := addr("198.51.100.2")
 	h.dropper.fail = errInjected
 	if err := h.ctl.Evict(ctx, peer); !errors.Is(err, errInjected) {
 		t.Fatalf("Evict: err = %v", err)
@@ -953,7 +953,7 @@ func TestReadmitWithThePendingDrop(t *testing.T) {
 	if s := h.ctl.Status(); len(s.DropPending) != 0 || len(s.Evicted) != 0 {
 		t.Fatalf("status = %+v, want nothing pending", s)
 	}
-	if _, loaded := h.charon.conns["vtep-10.20.0.2"]; !loaded {
+	if _, loaded := h.charon.conns["vtep-198.51.100.2"]; !loaded {
 		t.Fatal("the readmitted peer was not reloaded")
 	}
 }
@@ -961,7 +961,7 @@ func TestReadmitWithThePendingDrop(t *testing.T) {
 func TestConvergeWhileDetachedRetriesOnlyDrops(t *testing.T) {
 	h := newDetachedHarness(t)
 	ctx := context.Background()
-	peer := addr("10.20.0.2")
+	peer := addr("198.51.100.2")
 	h.dropper.fail = errInjected
 	if err := h.ctl.Evict(ctx, peer); !errors.Is(err, errInjected) {
 		t.Fatalf("Evict: err = %v", err)
@@ -982,19 +982,19 @@ func TestAttachEndsSAsOfPeersEvictedWhileDetached(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	h.ctl.Detach()
-	if err := h.ctl.Evict(ctx, addr("10.20.0.2")); err != nil {
+	if err := h.ctl.Evict(ctx, addr("198.51.100.2")); err != nil {
 		t.Fatalf("Evict: %v", err)
 	}
 	// charon kept running: it still holds the connection and its SA.
-	same := newFakeSession("vtep-10.20.0.1", "vtep-10.20.0.2")
-	same.sas["vtep-10.20.0.2"] = []IKESA{{UniqueID: "7", RemoteHost: "10.20.0.2", RemoteID: "10.20.0.2"}}
+	same := newFakeSession("vtep-198.51.100.1", "vtep-198.51.100.2")
+	same.sas["vtep-198.51.100.2"] = []IKESA{{UniqueID: "7", RemoteHost: "198.51.100.2", RemoteID: "198.51.100.2"}}
 	if err := h.ctl.Attach(ctx, same); err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
 	if !slices.Equal(same.killed, []string{"7"}) {
 		t.Fatalf("terminated %v, want the evicted peer's SA", same.killed)
 	}
-	if got := same.loaded(); !slices.Equal(got, []string{"vtep-10.20.0.1"}) {
+	if got := same.loaded(); !slices.Equal(got, []string{"vtep-198.51.100.1"}) {
 		t.Fatalf("charon holds %v, want the evicted peer's connection gone", got)
 	}
 }
@@ -1011,19 +1011,19 @@ func TestIdentityCheck(t *testing.T) {
 		mismatch bool
 		killed   []string
 	}{
-		{"matching identity", updown(true, "vtep-10.20.0.1",
-			IKESA{UniqueID: "4", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.1"}), false, nil},
-		{"identity of another node", updown(true, "vtep-10.20.0.1",
-			IKESA{UniqueID: "4", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.2"}), true, []string{"4"}},
-		{"distinguished-name identity", updown(true, "vtep-10.20.0.1",
-			IKESA{UniqueID: "4", RemoteHost: "10.20.0.1", RemoteID: "CN=10.20.0.1"}), true, []string{"4"}},
-		{"SA from another address", updown(true, "vtep-10.20.0.1",
-			IKESA{UniqueID: "4", RemoteHost: "10.20.0.66", RemoteID: "10.20.0.1"}), true, []string{"4"}},
-		{"unreadable SA", updown(true, "vtep-10.20.0.1", IKESA{}), true, nil},
-		{"SA going down", updown(false, "vtep-10.20.0.1",
-			IKESA{UniqueID: "4", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.2"}), false, nil},
+		{"matching identity", updown(true, "vtep-198.51.100.1",
+			IKESA{UniqueID: "4", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.1"}), false, nil},
+		{"identity of another node", updown(true, "vtep-198.51.100.1",
+			IKESA{UniqueID: "4", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.2"}), true, []string{"4"}},
+		{"distinguished-name identity", updown(true, "vtep-198.51.100.1",
+			IKESA{UniqueID: "4", RemoteHost: "198.51.100.1", RemoteID: "CN=198.51.100.1"}), true, []string{"4"}},
+		{"SA from another address", updown(true, "vtep-198.51.100.1",
+			IKESA{UniqueID: "4", RemoteHost: "198.51.100.66", RemoteID: "198.51.100.1"}), true, []string{"4"}},
+		{"unreadable SA", updown(true, "vtep-198.51.100.1", IKESA{}), true, nil},
+		{"SA going down", updown(false, "vtep-198.51.100.1",
+			IKESA{UniqueID: "4", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.2"}), false, nil},
 		{"connection not ours", updown(true, "operator-test",
-			IKESA{UniqueID: "4", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.2"}), false, nil},
+			IKESA{UniqueID: "4", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.2"}), false, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1043,7 +1043,7 @@ func TestIdentityCheck(t *testing.T) {
 func TestIdentityMismatchWhileDetached(t *testing.T) {
 	h := newHarness(t)
 	h.ctl.Detach()
-	ev := updown(true, "vtep-10.20.0.1", IKESA{UniqueID: "4", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.2"})
+	ev := updown(true, "vtep-198.51.100.1", IKESA{UniqueID: "4", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.2"})
 	var mismatch *IdentityMismatchError
 	if err := h.ctl.HandleEvent(context.Background(), ev); !errors.As(err, &mismatch) {
 		t.Fatalf("err = %v, want the mismatch", err)
@@ -1056,7 +1056,7 @@ func TestIdentityMismatchWhileDetached(t *testing.T) {
 func TestIdentityMismatchStillReportedWhenTerminateFails(t *testing.T) {
 	h := newHarness(t)
 	h.charon.fail["terminate"] = errInjected
-	ev := updown(true, "vtep-10.20.0.1", IKESA{UniqueID: "4", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.2"})
+	ev := updown(true, "vtep-198.51.100.1", IKESA{UniqueID: "4", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.2"})
 	err := h.ctl.HandleEvent(context.Background(), ev)
 	var mismatch *IdentityMismatchError
 	if !errors.As(err, &mismatch) || !errors.Is(err, errInjected) {
@@ -1065,7 +1065,7 @@ func TestIdentityMismatchStillReportedWhenTerminateFails(t *testing.T) {
 	if !h.ctl.Status().AuditPending {
 		t.Fatal("an SA left up did not leave an audit pending")
 	}
-	if mismatch.RemoteID != "10.20.0.2" || mismatch.Error() != "ipsec: vtep-10.20.0.1: peer at 10.20.0.1 authenticated as 10.20.0.2" {
+	if mismatch.RemoteID != "198.51.100.2" || mismatch.Error() != "ipsec: vtep-198.51.100.1: peer at 198.51.100.1 authenticated as 198.51.100.2" {
 		t.Fatalf("mismatch = %q", mismatch.Error())
 	}
 }
@@ -1073,11 +1073,11 @@ func TestIdentityMismatchStillReportedWhenTerminateFails(t *testing.T) {
 func TestHandleEventEndsSAsOfEvictedPeers(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	if err := h.ctl.Evict(ctx, addr("10.20.0.2")); err != nil {
+	if err := h.ctl.Evict(ctx, addr("198.51.100.2")); err != nil {
 		t.Fatalf("Evict: %v", err)
 	}
 	// The peer authenticated correctly, but it is evicted.
-	ev := updown(true, "vtep-10.20.0.2", IKESA{UniqueID: "5", RemoteHost: "10.20.0.2", RemoteID: "10.20.0.2"})
+	ev := updown(true, "vtep-198.51.100.2", IKESA{UniqueID: "5", RemoteHost: "198.51.100.2", RemoteID: "198.51.100.2"})
 	if err := h.ctl.HandleEvent(ctx, ev); err != nil {
 		t.Fatalf("HandleEvent: %v", err)
 	}
@@ -1089,9 +1089,9 @@ func TestHandleEventEndsSAsOfEvictedPeers(t *testing.T) {
 // heldSAs gives charon one good SA, one of another identity, and one of a
 // connection the controller does not own.
 func heldSAs(f *fakeSession) {
-	f.sas["vtep-10.20.0.1"] = []IKESA{{UniqueID: "1", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.1"}}
-	f.sas["vtep-10.20.0.2"] = []IKESA{{UniqueID: "2", RemoteHost: "10.20.0.2", RemoteID: "10.20.0.66"}}
-	f.sas["operator-test"] = []IKESA{{UniqueID: "3", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.2"}}
+	f.sas["vtep-198.51.100.1"] = []IKESA{{UniqueID: "1", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.1"}}
+	f.sas["vtep-198.51.100.2"] = []IKESA{{UniqueID: "2", RemoteHost: "198.51.100.2", RemoteID: "198.51.100.66"}}
+	f.sas["operator-test"] = []IKESA{{UniqueID: "3", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.2"}}
 }
 
 func TestAuditChecksEverySA(t *testing.T) {
@@ -1099,8 +1099,8 @@ func TestAuditChecksEverySA(t *testing.T) {
 	heldSAs(h.charon)
 	err := h.ctl.Audit(context.Background())
 	var mismatch *IdentityMismatchError
-	if !errors.As(err, &mismatch) || mismatch.Conn != "vtep-10.20.0.2" {
-		t.Fatalf("err = %v, want the mismatch on vtep-10.20.0.2", err)
+	if !errors.As(err, &mismatch) || mismatch.Conn != "vtep-198.51.100.2" {
+		t.Fatalf("err = %v, want the mismatch on vtep-198.51.100.2", err)
 	}
 	if !slices.Equal(h.charon.killed, []string{"2"}) {
 		t.Fatalf("terminated %v, want only the mismatched SA", h.charon.killed)
@@ -1161,7 +1161,7 @@ func TestLostEventAuditsEverySA(t *testing.T) {
 	h := newHarness(t)
 	heldSAs(h.charon)
 	// The event itself carries nothing wrong; the SA that is wrong was missed.
-	ev := updown(true, "vtep-10.20.0.1", IKESA{UniqueID: "1", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.1"})
+	ev := updown(true, "vtep-198.51.100.1", IKESA{UniqueID: "1", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.1"})
 	ev.Lost = true
 	var mismatch *IdentityMismatchError
 	if err := h.ctl.HandleEvent(context.Background(), ev); !errors.As(err, &mismatch) {
@@ -1171,7 +1171,7 @@ func TestLostEventAuditsEverySA(t *testing.T) {
 		t.Fatalf("terminated %v, want the missed mismatched SA", h.charon.killed)
 	}
 	// A Lost event with no SAs audits as well.
-	h.charon.sas["vtep-10.20.0.1"] = []IKESA{{UniqueID: "6", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.9"}}
+	h.charon.sas["vtep-198.51.100.1"] = []IKESA{{UniqueID: "6", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.9"}}
 	if err := h.ctl.HandleEvent(context.Background(), IKEUpdown{Lost: true}); !errors.As(err, &mismatch) {
 		t.Fatalf("HandleEvent(Lost): err = %v", err)
 	}

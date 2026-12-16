@@ -19,6 +19,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
@@ -52,30 +53,65 @@ type Policy struct {
 	// to ControlUIDs. Empty admits no one beyond ControlUIDs: a platformd
 	// running as root is already a control uid.
 	PlatformUIDs []uint32
+
+	// Identity, when set, admits by registered identity rather than uid
+	// (docs/gateway/supervisor.md (f), "Caller identity"): every
+	// connection is bound at accept to the supervisor (this process's
+	// parent), to a service the supervisor registered with SetPeers, or to
+	// none, by the pidfs inode of the connecting process's pidfd, and a
+	// kernel without pidfs refuses every connection. ControlUIDs and
+	// DatapathUIDs are then not consulted: the supervisor-only methods
+	// admit the supervisor alone, whatever a caller's uid, and the VPN
+	// plane admits the supervisor and the services VPNPeers names.
+	// GatewayServicesService keeps its uid admission beside the supervisor
+	// until platformd is the supervisor. Nil keeps uid admission.
+	Identity *Identity
+	// VPNPeers names the registered services admitted to VPNPlaneService
+	// beside the supervisor under Identity: the processes that follow this
+	// one (the vpn process on the wireguard socket).
+	VPNPeers []string
 }
 
-// admission decides whether a kernel-verified uid may call one method.
-type admission func(p Policy, uid uint32) bool
-
-// supervisorOnly admits the control uids alone.
-func supervisorOnly(p Policy, uid uint32) bool {
-	return admits(p.ControlUIDs, uid)
+// caller is what one call is admitted on: the kernel-verified uid and, under
+// registered identity, the connection's binding.
+type caller struct {
+	uid   uint32
+	bound Caller
 }
 
-// supervisorOrParser admits the control uids and the parser class's uid.
-func supervisorOrParser(p Policy, uid uint32) bool {
-	return admits(p.ControlUIDs, uid) || admits(p.DatapathUIDs, uid)
+// admission decides whether a caller may call one method.
+type admission func(p Policy, c caller) bool
+
+// supervisorOnly admits the supervisor alone: under registered identity
+// the parent, otherwise the control uids.
+func supervisorOnly(p Policy, c caller) bool {
+	if p.Identity != nil {
+		return c.bound.Supervisor
+	}
+	return admits(p.ControlUIDs, c.uid)
+}
+
+// supervisorOrParser admits the supervisor and the VPN plane's clients:
+// under registered identity the services VPNPeers names, otherwise the
+// parser class's uid.
+func supervisorOrParser(p Policy, c caller) bool {
+	if p.Identity != nil {
+		return c.bound.Supervisor || (c.bound.Peer != "" && slices.Contains(p.VPNPeers, c.bound.Peer))
+	}
+	return admits(p.ControlUIDs, c.uid) || admits(p.DatapathUIDs, c.uid)
 }
 
 // vpnPlaneSupervisorOrParser admits supervisorOrParser to VPNPlaneService,
 // and only on the `wireguard` process's socket (Policy.VPNPlane).
-func vpnPlaneSupervisorOrParser(p Policy, uid uint32) bool {
-	return p.VPNPlane && supervisorOrParser(p, uid)
+func vpnPlaneSupervisorOrParser(p Policy, c caller) bool {
+	return p.VPNPlane && supervisorOrParser(p, c)
 }
 
-// supervisorOrPlatform admits the control uids and platformd's uids.
-func supervisorOrPlatform(p Policy, uid uint32) bool {
-	return admits(p.ControlUIDs, uid) || slices.Contains(p.PlatformUIDs, uid)
+// supervisorOrPlatform admits the supervisor, the control uids and
+// platformd's uids. The uids stay under registered identity until platformd
+// is the supervisor and is admitted as one.
+func supervisorOrPlatform(p Policy, c caller) bool {
+	return c.bound.Supervisor || admits(p.ControlUIDs, c.uid) || slices.Contains(p.PlatformUIDs, c.uid)
 }
 
 // methodAdmissions is the authorization table, keyed by the full gRPC
@@ -84,6 +120,7 @@ func supervisorOrPlatform(p Policy, uid uint32) bool {
 var methodAdmissions = map[string]admission{
 	ipcv1.ProcessControlService_Status_FullMethodName:   supervisorOnly,
 	ipcv1.ProcessControlService_Snapshot_FullMethodName: supervisorOnly,
+	ipcv1.ProcessControlService_SetPeers_FullMethodName: supervisorOnly,
 	ipcv1.DatapathService_ApplyDesired_FullMethodName:   supervisorOnly,
 
 	ipcv1.VPNPlaneService_InstallVPNPeer_FullMethodName:    vpnPlaneSupervisorOrParser,
@@ -120,14 +157,24 @@ func admits(uids []uint32, uid uint32) bool {
 // admit applies the authorization table to one full gRPC method
 // ("/pkg.Service/Method").
 func (p Policy) admit(method string, creds peercred.UnixCredentials) error {
+	return p.admitCaller(method, creds, Caller{})
+}
+
+// admitCaller applies the authorization table to one call on a connection
+// bound to bound (the zero Caller when unbound or under uid admission).
+func (p Policy) admitCaller(method string, creds peercred.UnixCredentials, bound Caller) error {
 	allowed, ok := methodAdmissions[method]
 	if !ok {
 		return &ErrUnknownService{Method: method}
 	}
-	if allowed(p, creds.UID) {
+	if allowed(p, caller{uid: creds.UID, bound: bound}) {
 		return nil
 	}
-	return &ErrPeerDenied{Method: method, UID: creds.UID, PID: creds.PID}
+	denied := &ErrPeerDenied{Method: method, UID: creds.UID, PID: creds.PID}
+	if p.Identity != nil {
+		denied.Bound = bound.String()
+	}
+	return denied
 }
 
 // unaryInterceptor enforces the policy on every unary RPC. It runs after
@@ -139,7 +186,13 @@ func (p Policy) unaryInterceptor() grpc.UnaryServerInterceptor {
 		if !ok {
 			return nil, status.Error(codes.Unauthenticated, peercred.ErrCredentialsNotInContext{}.Error())
 		}
-		if err := p.admit(info.FullMethod, creds); err != nil {
+		var bound Caller
+		if p.Identity != nil {
+			if pr, ok := peer.FromContext(ctx); ok {
+				bound, _ = callerOf(pr.AuthInfo)
+			}
+		}
+		if err := p.admitCaller(info.FullMethod, creds, bound); err != nil {
 			return nil, status.Error(codes.PermissionDenied, err.Error())
 		}
 		return handler(ctx, req)

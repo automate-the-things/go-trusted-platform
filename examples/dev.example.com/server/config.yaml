@@ -281,9 +281,9 @@ dns:
   internal:
     port: 9053
     forwarders:
-    - 192.168.1.1
-    - 192.168.2.1
-    - 192.168.3.1
+    - 192.0.2.1
+    - 198.51.100.1
+    - 203.0.113.1
     zone:
       id: 18411453967522201964
       name: dev.example.internal.
@@ -298,10 +298,10 @@ dns:
           value: ${PRIVATE_IPv4}
         - name: ns2
           ttl: 3600
-          value: 192.168.2.1
+          value: 198.51.100.1
         - name: ns3
           ttl: 3600
-          value: 192.168.3.1
+          value: 203.0.113.1
         - name: ${HOSTNAME}
           ttl: 3600
           value: ${PRIVATE_IPv4}

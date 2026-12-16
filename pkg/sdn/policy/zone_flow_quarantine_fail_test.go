@@ -132,6 +132,7 @@ func newEncoderEngine(t *testing.T) (*encoderController, *Engine) {
 	})
 	require.NoError(t, err)
 	e, err := NewEngine(Config{
+		Decider:         testPortDecider(),
 		BridgeName:      "br0",
 		FlowController:  ctrl,
 		PortController:  ctrl,

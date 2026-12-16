@@ -35,11 +35,11 @@ func TestNewProvisioningFlowGenerator(t *testing.T) {
 		{
 			name: "full config",
 			config: &ProvisioningFlowConfig{
-				ACMEServerIPs:    []net.IP{net.ParseIP("10.0.0.1")},
-				DNSServerIPs:     []net.IP{net.ParseIP("10.0.0.2")},
+				ACMEServerIPs:    []net.IP{net.ParseIP("198.51.100.1")},
+				DNSServerIPs:     []net.IP{net.ParseIP("198.51.100.2")},
 				ProvisioningVLAN: 100,
-				PackageRepoIPs:   []net.IP{net.ParseIP("10.0.0.3")},
-				Gateway:          net.ParseIP("10.0.0.254"),
+				PackageRepoIPs:   []net.IP{net.ParseIP("198.51.100.3")},
+				Gateway:          net.ParseIP("198.51.100.254"),
 				AllowICMP:        true,
 			},
 		},
@@ -104,9 +104,9 @@ func TestGenerateFlows(t *testing.T) {
 		{
 			name: "with specific servers",
 			config: &ProvisioningFlowConfig{
-				ACMEServerIPs:  []net.IP{net.ParseIP("10.0.0.1")},
-				DNSServerIPs:   []net.IP{net.ParseIP("10.0.0.2")},
-				PackageRepoIPs: []net.IP{net.ParseIP("10.0.0.3")},
+				ACMEServerIPs:  []net.IP{net.ParseIP("198.51.100.1")},
+				DNSServerIPs:   []net.IP{net.ParseIP("198.51.100.2")},
+				PackageRepoIPs: []net.IP{net.ParseIP("198.51.100.3")},
 			},
 			portID:     "1",
 			portMAC:    "00:11:22:33:44:55",
@@ -296,7 +296,7 @@ func TestGenerateDNSRules(t *testing.T) {
 		{
 			name: "specific DNS server",
 			config: &ProvisioningFlowConfig{
-				DNSServerIPs: []net.IP{net.ParseIP("10.0.0.2")},
+				DNSServerIPs: []net.IP{net.ParseIP("198.51.100.2")},
 			},
 			portID:    "1",
 			wantCount: 6, // 3 ports * 2 protocols
@@ -305,8 +305,8 @@ func TestGenerateDNSRules(t *testing.T) {
 			name: "multiple DNS servers",
 			config: &ProvisioningFlowConfig{
 				DNSServerIPs: []net.IP{
-					net.ParseIP("10.0.0.2"),
-					net.ParseIP("10.0.0.3"),
+					net.ParseIP("198.51.100.2"),
+					net.ParseIP("198.51.100.3"),
 				},
 			},
 			portID:    "1",
@@ -391,7 +391,7 @@ func TestGenerateACMERules(t *testing.T) {
 		{
 			name: "specific ACME server",
 			config: &ProvisioningFlowConfig{
-				ACMEServerIPs: []net.IP{net.ParseIP("10.0.0.1")},
+				ACMEServerIPs: []net.IP{net.ParseIP("198.51.100.1")},
 			},
 			portID:    "1",
 			wantCount: 3, // 1 server * 3 ports
@@ -400,8 +400,8 @@ func TestGenerateACMERules(t *testing.T) {
 			name: "multiple ACME servers",
 			config: &ProvisioningFlowConfig{
 				ACMEServerIPs: []net.IP{
-					net.ParseIP("10.0.0.1"),
-					net.ParseIP("10.0.0.2"),
+					net.ParseIP("198.51.100.1"),
+					net.ParseIP("198.51.100.2"),
 				},
 			},
 			portID:    "1",
@@ -475,7 +475,7 @@ func TestGeneratePackageRepoRules(t *testing.T) {
 		{
 			name: "specific package repo",
 			config: &ProvisioningFlowConfig{
-				PackageRepoIPs: []net.IP{net.ParseIP("10.0.0.3")},
+				PackageRepoIPs: []net.IP{net.ParseIP("198.51.100.3")},
 			},
 			portID:    "1",
 			wantCount: 2, // 1 server * 2 ports
@@ -484,8 +484,8 @@ func TestGeneratePackageRepoRules(t *testing.T) {
 			name: "multiple package repos",
 			config: &ProvisioningFlowConfig{
 				PackageRepoIPs: []net.IP{
-					net.ParseIP("10.0.0.3"),
-					net.ParseIP("10.0.0.4"),
+					net.ParseIP("198.51.100.3"),
+					net.ParseIP("198.51.100.4"),
 				},
 			},
 			portID:    "1",
@@ -678,11 +678,11 @@ func TestValidateConfig(t *testing.T) {
 		{
 			name: "valid full config",
 			config: &ProvisioningFlowConfig{
-				ACMEServerIPs:    []net.IP{net.ParseIP("10.0.0.1")},
-				DNSServerIPs:     []net.IP{net.ParseIP("10.0.0.2")},
+				ACMEServerIPs:    []net.IP{net.ParseIP("198.51.100.1")},
+				DNSServerIPs:     []net.IP{net.ParseIP("198.51.100.2")},
 				ProvisioningVLAN: 100,
-				PackageRepoIPs:   []net.IP{net.ParseIP("10.0.0.3")},
-				Gateway:          net.ParseIP("10.0.0.254"),
+				PackageRepoIPs:   []net.IP{net.ParseIP("198.51.100.3")},
+				Gateway:          net.ParseIP("198.51.100.254"),
 				AllowICMP:        true,
 			},
 			wantErr: false,
@@ -741,11 +741,11 @@ func TestConfigString(t *testing.T) {
 		{
 			name: "full config",
 			config: &ProvisioningFlowConfig{
-				ACMEServerIPs:    []net.IP{net.ParseIP("10.0.0.1")},
-				DNSServerIPs:     []net.IP{net.ParseIP("10.0.0.2")},
+				ACMEServerIPs:    []net.IP{net.ParseIP("198.51.100.1")},
+				DNSServerIPs:     []net.IP{net.ParseIP("198.51.100.2")},
 				ProvisioningVLAN: 100,
-				PackageRepoIPs:   []net.IP{net.ParseIP("10.0.0.3")},
-				Gateway:          net.ParseIP("10.0.0.254"),
+				PackageRepoIPs:   []net.IP{net.ParseIP("198.51.100.3")},
+				Gateway:          net.ParseIP("198.51.100.254"),
 				AllowICMP:        true,
 			},
 			wantContains: []string{
@@ -754,7 +754,7 @@ func TestConfigString(t *testing.T) {
 				"DNSServerIPs",
 				"ProvisioningVLAN: 100",
 				"PackageRepoIPs",
-				"Gateway: 10.0.0.254",
+				"Gateway: 198.51.100.254",
 				"AllowICMP: true",
 			},
 		},
@@ -775,9 +775,9 @@ func TestConfigString(t *testing.T) {
 func TestFlowPriorities(t *testing.T) {
 	// Verify that flow priorities are correctly ordered
 	config := &ProvisioningFlowConfig{
-		ACMEServerIPs:  []net.IP{net.ParseIP("10.0.0.1")},
-		DNSServerIPs:   []net.IP{net.ParseIP("10.0.0.2")},
-		PackageRepoIPs: []net.IP{net.ParseIP("10.0.0.3")},
+		ACMEServerIPs:  []net.IP{net.ParseIP("198.51.100.1")},
+		DNSServerIPs:   []net.IP{net.ParseIP("198.51.100.2")},
+		PackageRepoIPs: []net.IP{net.ParseIP("198.51.100.3")},
 		AllowICMP:      true,
 	}
 
@@ -868,19 +868,19 @@ func TestMultipleServerConfigurations(t *testing.T) {
 	// Test with multiple servers of each type
 	config := &ProvisioningFlowConfig{
 		ACMEServerIPs: []net.IP{
-			net.ParseIP("10.0.0.1"),
-			net.ParseIP("10.0.0.2"),
-			net.ParseIP("10.0.0.3"),
+			net.ParseIP("198.51.100.1"),
+			net.ParseIP("198.51.100.2"),
+			net.ParseIP("198.51.100.3"),
 		},
 		DNSServerIPs: []net.IP{
-			net.ParseIP("10.0.0.10"),
-			net.ParseIP("10.0.0.11"),
+			net.ParseIP("198.51.100.10"),
+			net.ParseIP("198.51.100.11"),
 		},
 		PackageRepoIPs: []net.IP{
-			net.ParseIP("10.0.0.20"),
-			net.ParseIP("10.0.0.21"),
-			net.ParseIP("10.0.0.22"),
-			net.ParseIP("10.0.0.23"),
+			net.ParseIP("198.51.100.20"),
+			net.ParseIP("198.51.100.21"),
+			net.ParseIP("198.51.100.22"),
+			net.ParseIP("198.51.100.23"),
 		},
 		AllowICMP: true,
 	}

@@ -52,6 +52,10 @@ var (
 	// ErrInvalidServiceMode is returned when an unsupported service mode is specified.
 	ErrInvalidServiceMode = errors.New("invalid service mode")
 
+	// ErrStandaloneModeUnsupported is returned when a spec asks for the
+	// standalone service mode or carries a standalone block.
+	ErrStandaloneModeUnsupported = errors.New("standalone service mode is not supported: platformd generates no init-system unit and node-agent launch is not wired")
+
 	// ErrInvalidResourceConfig is returned when resource configuration is invalid.
 	ErrInvalidResourceConfig = errors.New("invalid resource configuration")
 
@@ -130,24 +134,6 @@ var (
 	ErrOpenFlowRuleFailed = errors.New("OpenFlow rule installation failed")
 )
 
-// Service errors
-var (
-	// ErrServiceError is returned when service management fails.
-	ErrServiceError = errors.New("service error")
-
-	// ErrUnsupportedInitSystem is returned when the init system is not supported.
-	ErrUnsupportedInitSystem = errors.New("unsupported init system")
-
-	// ErrServiceFileGeneration is returned when service file generation fails.
-	ErrServiceFileGeneration = errors.New("service file generation failed")
-
-	// ErrServiceStart is returned when starting a service fails.
-	ErrServiceStart = errors.New("service start failed")
-
-	// ErrServiceStop is returned when stopping a service fails.
-	ErrServiceStop = errors.New("service stop failed")
-)
-
 // Image errors
 var (
 	// ErrImageNotFound is returned when a container image cannot be found.
@@ -184,9 +170,13 @@ var (
 	// ErrOrchestratorClosed is returned when operations are attempted on a closed orchestrator.
 	ErrOrchestratorClosed = errors.New("orchestrator closed")
 
-	// ErrOPANotBuilt is returned by the OPA engine of a build without the
-	// opa build tag.
+	// ErrOPANotBuilt is what the evaluator returns when the OPA engine
+	// reports opa.ErrOPANotBuilt: the binary is built without the opa tag.
 	ErrOPANotBuilt = errors.New("OPA policy engine not built: rebuild with the opa build tag")
+
+	// ErrPolicyEngineNotInitialized is returned by NewContainerPolicyEvaluator
+	// given no OPA engine or one that is not initialized.
+	ErrPolicyEngineNotInitialized = errors.New("policy engine not initialized")
 
 	// ErrPodmanNotAvailable is returned when podman is not available on the system.
 	ErrPodmanNotAvailable = errors.New("podman not available")

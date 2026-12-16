@@ -29,8 +29,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // fakeBMC is an httptest-backed Redfish AccountService stub.
@@ -365,7 +363,7 @@ func TestRedfishUM_CreateUser(t *testing.T) {
 	defer bmc.close()
 	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
 	defer um.Close()
-	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	pwd := NewSecret([]byte("welcome1"))
 	defer pwd.Destroy()
 
 	err := um.CreateUser(context.Background(), User{
@@ -397,7 +395,7 @@ func TestRedfishUM_CreateUser_Validation(t *testing.T) {
 	}
 
 	// Long username.
-	pwd := memguard.NewMemoryEnclave([]byte("p"))
+	pwd := NewSecret([]byte("p"))
 	defer pwd.Destroy()
 	err = um.CreateUser(context.Background(), User{Username: strings.Repeat("a", 17), Privilege: PrivilegeUser}, pwd)
 	if err == nil {
@@ -416,7 +414,7 @@ func TestRedfishUM_SetUserPassword(t *testing.T) {
 	defer bmc.close()
 	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
 	defer um.Close()
-	pwd := memguard.NewMemoryEnclave([]byte("rotated"))
+	pwd := NewSecret([]byte("rotated"))
 	defer pwd.Destroy()
 
 	if err := um.SetUserPassword(context.Background(), 1, pwd); err != nil {
@@ -448,7 +446,7 @@ func TestRedfishUM_SetUserPassword_PatchError(t *testing.T) {
 	bmc.patchFails = true
 	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
 	defer um.Close()
-	pwd := memguard.NewMemoryEnclave([]byte("x"))
+	pwd := NewSecret([]byte("x"))
 	defer pwd.Destroy()
 	if err := um.SetUserPassword(context.Background(), 1, pwd); err == nil {
 		t.Error("expected error")
@@ -761,7 +759,7 @@ func TestRedfishUM_AccountWrites_Accepted202(t *testing.T) {
 	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
 	defer um.Close()
 	ctx := context.Background()
-	pwd := memguard.NewMemoryEnclave([]byte("n3w-pass"))
+	pwd := NewSecret([]byte("n3w-pass"))
 	defer pwd.Destroy()
 	// Password and privilege writes keep their behaviour: a 202 is accepted.
 	if err := um.SetUserPassword(ctx, 2, pwd); err != nil {
@@ -1038,7 +1036,7 @@ func TestRedfishUM_AccountWrites_RedirectNotFollowed(t *testing.T) {
 	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
 	defer um.Close()
 	ctx := context.Background()
-	pwd := memguard.NewMemoryEnclave([]byte("n3w-pass"))
+	pwd := NewSecret([]byte("n3w-pass"))
 	defer pwd.Destroy()
 
 	var rerr ErrRedfishRequest

@@ -284,7 +284,7 @@ func (m *MCPAdapter) RemoveKey(ctx context.Context, req *lukssdk.RemoveKeyReques
 	if req == nil {
 		req = &lukssdk.RemoveKeyRequest{}
 	}
-	args := map[string]interface{}{"device": req.Device, "slot": int(req.Slot)}
+	args := map[string]interface{}{"device": req.Device, "slot": int(req.Slot), "confirm": req.Confirm}
 	resp := &lukssdk.RemoveKeyResponse{}
 	if err := m.callTool(ctx, mcpToolRemoveKey, args, resp); err != nil {
 		return nil, ErrCallFailed{Protocol: "MCP", Method: mcpToolRemoveKey, Err: err}

@@ -267,6 +267,41 @@ func TestEnrollBMC_OptionalFlagsForwarded(t *testing.T) {
 	}
 }
 
+// The path carries the BMC profile ID; the device the enrollment is
+// stamped on travels as device_id in the body (a decimal string, as the
+// response's device_id is) and reaches the enroller unchanged.
+func TestEnrollBMC_DeviceIDForwarded(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want uint64
+	}{
+		{"named device", `{"device_id":"20"}`, 20},
+		{"no device", `{}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enroller := &fakeRESTEnroller{result: goodRESTEnrollResult()}
+			h, rw, err := newEnrollTestHandler(
+				enroller,
+				&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "10.0.0.1"}},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/bmc/5/enroll", bytes.NewReader([]byte(tc.body)))
+			rec := httptest.NewRecorder()
+			newTestRouter("POST", "/bmc/{profileID}/enroll", h.EnrollBMC).ServeHTTP(rec, req)
+
+			if rw.lastStatus != http.StatusOK {
+				t.Fatalf("expected 200, got %d", rw.lastStatus)
+			}
+			if enroller.lastOpts == nil || enroller.lastOpts.DeviceID != tc.want {
+				t.Fatalf("lastOpts = %+v, want DeviceID %d", enroller.lastOpts, tc.want)
+			}
+		})
+	}
+}
+
 // =============================================================================
 // enrollResultToJSON tests
 // =============================================================================

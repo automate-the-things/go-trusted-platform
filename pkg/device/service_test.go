@@ -781,8 +781,8 @@ func TestService_RecordHeartbeat_BySerial(t *testing.T) {
 }
 
 func TestHeartbeatPeerAddr(t *testing.T) {
-	assert.Equal(t, "10.0.0.1:5", heartbeatPeerAddr("10.0.0.1:5"))
-	assert.Equal(t, "10.0.0.1", heartbeatPeerAddr(" 10.0.0.1 "))
+	assert.Equal(t, "198.51.100.1:5", heartbeatPeerAddr("198.51.100.1:5"))
+	assert.Equal(t, "198.51.100.1", heartbeatPeerAddr(" 198.51.100.1 "))
 	assert.Equal(t, "[2001:db8::1]:5", heartbeatPeerAddr("[2001:db8::1]:5"))
 	assert.Equal(t, "", heartbeatPeerAddr("host.example:5"))
 	assert.Equal(t, "", heartbeatPeerAddr(""))

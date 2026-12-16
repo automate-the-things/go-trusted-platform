@@ -59,7 +59,7 @@ other: {anything: goes}
 net:
   tag: t
   plain: 3
-  prefix: 10.4.1.0/24
+  prefix: 192.0.2.0/24
   custom: {whatever: 1}
   bridges:
     - name: br-fabric
@@ -122,9 +122,9 @@ func viperOf(t *testing.T, doc string) *viper.Viper {
 // TestCheckViperSection decodes a clean section and fills the target.
 func TestCheckViperSection(t *testing.T) {
 	var s strictSection
-	require.NoError(t, CheckViperSection(viperOf(t, "net:\n  tag: t\n  prefix: 10.4.1.0/24\n  bridges: [{name: b, interfaces: [x]}]\n"), "net", &s))
+	require.NoError(t, CheckViperSection(viperOf(t, "net:\n  tag: t\n  prefix: 192.0.2.0/24\n  bridges: [{name: b, interfaces: [x]}]\n"), "net", &s))
 	assert.Equal(t, "t", s.Tag)
-	assert.Equal(t, "10.4.1.0/24", s.Prefix.String())
+	assert.Equal(t, "192.0.2.0/24", s.Prefix.String())
 	require.Len(t, s.Bridges, 1)
 
 	require.NoError(t, CheckViperSection(viperOf(t, "other: 1\n"), "net", &strictSection{}))

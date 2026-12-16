@@ -547,11 +547,11 @@ func TestIPValidator(t *testing.T) {
 		value       string
 		expectError bool
 	}{
-		{"IPv4 allowed", true, false, "192.168.1.1", false},
-		{"IPv4 not allowed", false, true, "192.168.1.1", true},
+		{"IPv4 allowed", true, false, "198.51.100.1", false},
+		{"IPv4 not allowed", false, true, "198.51.100.1", true},
 		{"IPv6 allowed", false, true, "::1", false},
 		{"IPv6 not allowed", true, false, "::1", true},
-		{"both allowed IPv4", true, true, "192.168.1.1", false},
+		{"both allowed IPv4", true, true, "198.51.100.1", false},
 		{"both allowed IPv6", true, true, "2001:db8::1", false},
 		{"invalid IP", true, true, "not-an-ip", true},
 		{"empty", true, true, "", true},
@@ -587,11 +587,11 @@ func TestCIDRValidator(t *testing.T) {
 		value       string
 		expectError bool
 	}{
-		{"192.168.1.0/24", false},
+		{"198.51.100.0/24", false},
 		{"10.0.0.0/8", false},
 		{"2001:db8::/32", false},
-		{"192.168.1.1", true},    // not CIDR
-		{"192.168.1.0/33", true}, // invalid prefix
+		{"198.51.100.1", true},    // not CIDR
+		{"198.51.100.0/33", true}, // invalid prefix
 		{"", true},
 	}
 

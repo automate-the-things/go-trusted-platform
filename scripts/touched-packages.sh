@@ -9,7 +9,7 @@
 # directory with its own go.mod are skipped. A changed non-Go file selects the
 # package that embeds it (go list EmbedFiles), else the nearest package
 # directory above it (testdata, fixtures); one with no owning package (the
-# Makefile, scripts, workflows, web/) prints `./...`. A go.mod or go.sum
+# Makefile, scripts, workflows) prints `./...`. A go.mod or go.sum
 # change, or a failure to read the diff or list the packages (fail closed),
 # prints `./...`. A docs-only range (*.md, docs/) prints nothing. A rename
 # counts as a deletion of its source plus an addition of its destination.

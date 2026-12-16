@@ -22,6 +22,15 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/podman"
 )
 
+// defaultStopTimeoutSeconds is the stop timeout the backend applies when the
+// launch configuration does not name one.
+const defaultStopTimeoutSeconds = 10
+
+// cpuQuotaPeriodMicroseconds is the CFS scheduling period a fractional CPU
+// limit is expressed against, which is both the kernel default and the period
+// podman's --cpus uses.
+const cpuQuotaPeriodMicroseconds = 100000
+
 // EmbeddedPodmanAdapter adapts the embedded podman.PodmanManager to
 // the PodmanBackend interface used by the Container Orchestrator.
 // This provides a bridge between the embedded OCI runtime and the
@@ -210,10 +219,8 @@ func backendNetworkMode(mode string) string {
 // convertFromPodmanContainerConfig converts a container's effective launch
 // configuration into the embedded podman backend's container configuration.
 //
-// This is the backend projection of the single derivation, and the counterpart
-// of podmanRunArgs: whatever it hands the backend, a generated systemd unit or
-// rc script must apply too, or the two supervisors would run different
-// containers from one measurement.
+// This is the backend projection of the single derivation: the backend runs
+// exactly the configuration AttestationSpec measured.
 //
 // TPMAccess is derived from the launch configuration's mount list rather than
 // carried alongside it, so the host TPM cannot be requested from the backend
@@ -287,7 +294,7 @@ func convertFromPodmanContainerConfig(config *PodmanContainerConfig) (*podman.Co
 // The launch configuration carries the limits as the operator declared them —
 // "512M", "1.5" — because that is what a podman command line takes; the OCI
 // runtime needs bytes and a CFS quota. Converting here, at the backend
-// boundary, keeps one declaration behind both launch paths, exactly as
+// boundary, keeps one declaration behind the launch, exactly as
 // backendNetworkMode does for the network mode.
 //
 // A zero ResourceConfig yields no limits at all rather than an empty limit set,

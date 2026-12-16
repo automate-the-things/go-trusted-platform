@@ -749,6 +749,7 @@ func (s *DeviceGRPCService) pbToProfile(pb *platformv1.DeviceProfile) (*entities
 		MACAddress:            pb.GetMacAddress(),
 		TLSServerName:         pb.GetTlsServerName(),
 		DICEDeviceID:          pb.GetDiceDeviceId(),
+		DeviceClass:           entities.DeviceClass(pb.GetDeviceClass()),
 		GoldenFWHash:          pb.GetGoldenFwHash(),
 		Assigned:              pb.GetAssigned(),
 		// PCRBaseline is deliberately NOT mapped: the baseline is read-only
@@ -858,6 +859,7 @@ func (s *DeviceGRPCService) profileToPb(p *entities.DeviceProfile) *platformv1.D
 		MacAddress:            p.MACAddress,
 		TlsServerName:         p.TLSServerName,
 		DiceDeviceId:          p.DICEDeviceID,
+		DeviceClass:           string(p.DeviceClass),
 		GoldenFwHash:          p.GoldenFWHash,
 		Assigned:              p.Assigned,
 		PcrBaseline:           grpcapi.EntityPCRBaselineToProto(p.PCRBaseline),
@@ -1108,12 +1110,13 @@ func deviceStatusError(err error) error {
 		badEvidence      ErrInvalidAttestationEvidence
 		diceDeviceID     entities.ErrInvalidDICEDeviceID
 		goldenFWHash     entities.ErrInvalidGoldenFWHash
+		deviceClass      entities.ErrInvalidDeviceClass
 	)
 	if errors.As(err, &vlans) || errors.As(err, &tlsClear) ||
 		errors.As(err, &identityRequired) || errors.As(err, &templateID) ||
 		errors.As(err, &templateName) || errors.As(err, &templateAbsent) ||
 		errors.As(err, &badEvidence) || errors.As(err, &diceDeviceID) ||
-		errors.As(err, &goldenFWHash) {
+		errors.As(err, &goldenFWHash) || errors.As(err, &deviceClass) {
 		return status.Error(codes.InvalidArgument, errStr)
 	}
 	var noConfig device.ErrNoMatchingConfig

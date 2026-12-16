@@ -3,13 +3,13 @@
 > **Status: REFERENCE** · Last verified: 2026-10-13
 > The `pkg/attestation/workload` measurement chain and lifecycle API; [architecture.md](architecture.md) is normative.
 
-Workload attestation tracks containers and virtual machines through WorkloadPCR extensions, creating a tamper-evident chain of all workloads running on a host.
+Workload attestation tracks workloads through WorkloadPCR extensions, creating a tamper-evident chain of the workloads started on a host. No daemon path imports `pkg/attestation/workload`: containers are measured by `pkg/compute/container`'s `ContainerAttestor`, and VM boots are not measured into this chain. Container launches are specified to be measured only through go-quicbaas `measured-launch`, into its one launch register (row `attestation`); the register and log described here are the platform's own container attestor, which is removed when that seam lands.
 
 > **Note:** WorkloadPCR refers to the configurable PCR index used for workload measurements. The default is PCR 14, but this can be configured via `attestation.workload.pcr` in the platform configuration or overridden per-device in the Device Profile.
 
 ## Overview
 
-The workload attestation system extends the platform's hardware root of trust to encompass dynamic workloads. Each time a container starts or a VM boots, the platform extends WorkloadPCR with a measurement of the workload's identity. This creates an ordered, tamper-evident log that can be verified by remote attestation.
+The workload attestation system extends the platform's hardware root of trust to encompass dynamic workloads. Each time a container starts, the platform extends WorkloadPCR with a measurement of the workload's identity. This creates an ordered, tamper-evident log that can be verified by remote attestation.
 
 Package: `pkg/attestation/workload/`
 

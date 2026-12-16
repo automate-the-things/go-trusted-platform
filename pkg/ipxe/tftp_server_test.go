@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,14 +67,14 @@ func TestNewTFTPServer(t *testing.T) {
 		{
 			name:     "create with default config",
 			config:   DefaultServerConfig(),
-			serverIP: net.ParseIP("192.168.1.1"),
+			serverIP: net.ParseIP("192.0.2.1"),
 		},
 		{
 			name: "create with custom config",
 			config: &ServerConfig{
 				TFTPPort: 6969,
 			},
-			serverIP: net.ParseIP("10.0.0.1"),
+			serverIP: net.ParseIP("198.51.100.1"),
 		},
 	}
 
@@ -95,7 +96,7 @@ func TestNewTFTPServer(t *testing.T) {
 func TestTFTPServer_getCacheDir(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	cacheDir := server.getCacheDir()
 
@@ -117,7 +118,7 @@ func TestTFTPServer_getCacheDir(t *testing.T) {
 func TestTFTPServer_downloadFile(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	tests := []struct {
 		name          string
@@ -157,7 +158,7 @@ func TestTFTPServer_downloadFile(t *testing.T) {
 			}))
 			defer mockServer.Close()
 
-			data, err := server.downloadFile(mockServer.URL)
+			data, err := server.downloadFile(context.Background(), mockServer.URL)
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -175,14 +176,14 @@ func TestTFTPServer_downloadFile(t *testing.T) {
 func TestTFTPServer_downloadFile_InvalidURL(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// A closed local port refuses instantly; a bogus hostname would wait
 	// on the resolver instead.
 	closed := httptest.NewServer(http.NotFoundHandler())
 	url := closed.URL
 	closed.Close()
-	_, err := server.downloadFile(url + "/file")
+	_, err := server.downloadFile(context.Background(), url+"/file")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "HTTP GET failed")
 }
@@ -190,7 +191,7 @@ func TestTFTPServer_downloadFile_InvalidURL(t *testing.T) {
 func TestTFTPServer_loadFirmwareFile(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// Create temporary cache directory
 	tmpDir := t.TempDir()
@@ -248,7 +249,7 @@ func TestTFTPServer_loadFirmwareFile(t *testing.T) {
 				mockURL = mockServer.URL
 			}
 
-			err := server.loadFirmwareFile(tt.filename, mockURL, tmpDir)
+			err := server.loadFirmwareFile(context.Background(), tt.filename, mockURL, tmpDir)
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -277,7 +278,7 @@ func TestTFTPServer_loadFirmwareFile(t *testing.T) {
 func TestTFTPServer_readHandler(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	tests := []struct {
 		name          string
@@ -315,7 +316,7 @@ func TestTFTPServer_readHandler(t *testing.T) {
 			// Create mock reader that properly implements the interface
 			mockReader := &mockReaderFrom{
 				remoteAddr: net.UDPAddr{
-					IP:   net.ParseIP("192.168.1.100"),
+					IP:   net.ParseIP("192.0.2.100"),
 					Port: 12345,
 				},
 			}
@@ -348,7 +349,7 @@ func TestTFTPServer_readHandler(t *testing.T) {
 func TestTFTPServer_loadFirmware_WithCache(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// Create temporary cache directory and populate with firmware
 	tmpDir := t.TempDir()
@@ -362,10 +363,10 @@ func TestTFTPServer_loadFirmware_WithCache(t *testing.T) {
 	require.NoError(t, err)
 
 	// Manually call loadFirmwareFile with our temp directory
-	err = server.loadFirmwareFile("ipxe.efi", server.firmwareURL(ipxeEFI64Path), tmpDir)
+	err = server.loadFirmwareFile(context.Background(), "ipxe.efi", server.firmwareURL(ipxeEFI64Path), tmpDir)
 	assert.NoError(t, err)
 
-	err = server.loadFirmwareFile("ipxe32.efi", server.firmwareURL(ipxeEFI32Path), tmpDir)
+	err = server.loadFirmwareFile(context.Background(), "ipxe32.efi", server.firmwareURL(ipxeEFI32Path), tmpDir)
 	assert.NoError(t, err)
 
 	// Verify firmware was loaded
@@ -382,14 +383,17 @@ func TestTFTPServer_loadFirmware_WithCache(t *testing.T) {
 }
 
 func TestTFTPServer_Start(t *testing.T) {
-	// This test requires a real TFTP server, so we'll use a higher port
-	// to avoid permission issues
+	// A real TFTP server, on a loopback socket the test holds.
 	config := &ServerConfig{
-		TFTPPort: 16969, // Use high port to avoid requiring root
+		// Optional firmware from fixtures, never the network (#3121).
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
 	}
 
+	held := holdLoopback(t, config)
+
 	logger := logging.DefaultLogger()
-	server := NewTFTPServer(config, net.ParseIP("127.0.0.1"), logger)
+	server := held.intoTFTP(NewTFTPServer(config, net.ParseIP("127.0.0.1"), logger))
 
 	// Pre-load firmware to avoid download delays
 	server.firmwareMu.Lock()
@@ -408,7 +412,7 @@ func TestTFTPServer_Start(t *testing.T) {
 	awaitBound(t, bound, "TFTP listener")
 
 	// Test TFTP client connection
-	client, err := tftp.NewClient("127.0.0.1:16969")
+	client, err := tftp.NewClient(held.tftpAddr())
 	if err == nil {
 		// Try to read a file
 		wt, err := client.Receive("ipxe.efi", "octet")
@@ -435,12 +439,13 @@ func TestTFTPServer_Start(t *testing.T) {
 // the first DATA packet comes from the listening port, not an ephemeral
 // one, so the provisioning zone needs no UDP allowance beyond port 69.
 func TestTFTPServer_TransferRepliesFromListeningPort(t *testing.T) {
-	const port = 16971
 	// Offline with an empty firmware directory: Start never downloads the
 	// optional images, so a slow upstream cannot fail this local test
 	// (#2541 Codex P2); only the preloaded ipxe.efi is served.
-	config := &ServerConfig{TFTPPort: port, FirmwareDir: t.TempDir(), FirmwareOffline: true}
-	server := NewTFTPServer(config, net.ParseIP("127.0.0.1"), logging.DefaultLogger())
+	config := &ServerConfig{FirmwareDir: t.TempDir(), FirmwareOffline: true}
+	held := holdLoopback(t, config)
+	port := config.TFTPPort
+	server := held.intoTFTP(NewTFTPServer(config, net.ParseIP("127.0.0.1"), logging.DefaultLogger()))
 	server.firmwareMu.Lock()
 	server.firmware["ipxe.efi"] = []byte("test firmware")
 	server.firmwareMu.Unlock()
@@ -494,12 +499,12 @@ func TestTFTPServer_Start_LoadFirmwareError(t *testing.T) {
 	// on the required firmware before it binds anything, without touching
 	// the network or the host's cache (#590).
 	config := &ServerConfig{
-		TFTPPort:        16970,
 		FirmwareDir:     t.TempDir(),
 		FirmwareOffline: true,
 	}
+	held := holdLoopback(t, config)
 	logger := logging.DefaultLogger()
-	server := NewTFTPServer(config, net.ParseIP("127.0.0.1"), logger)
+	server := held.intoTFTP(NewTFTPServer(config, net.ParseIP("127.0.0.1"), logger))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -515,7 +520,7 @@ func TestTFTPServer_Start_LoadFirmwareError(t *testing.T) {
 func TestTFTPServer_ThreadSafety(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	const numGoroutines = 10
 	const numOperations = 100
@@ -556,7 +561,7 @@ func TestTFTPServer_ThreadSafety(t *testing.T) {
 func TestTFTPServer_readHandler_LargeFile(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// Create a large firmware file (1MB)
 	largeFirmware := make([]byte, 1024*1024)
@@ -570,7 +575,7 @@ func TestTFTPServer_readHandler_LargeFile(t *testing.T) {
 
 	mockReader := &mockReaderFrom{
 		remoteAddr: net.UDPAddr{
-			IP:   net.ParseIP("192.168.1.100"),
+			IP:   net.ParseIP("192.0.2.100"),
 			Port: 12345,
 		},
 	}
@@ -585,7 +590,7 @@ func TestTFTPServer_readHandler_LargeFile(t *testing.T) {
 func TestTFTPServer_readHandler_RemoteAddr(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	testData := []byte("test data")
 	server.firmwareMu.Lock()
@@ -594,7 +599,7 @@ func TestTFTPServer_readHandler_RemoteAddr(t *testing.T) {
 
 	mockReader := &mockReaderFrom{
 		remoteAddr: net.UDPAddr{
-			IP:   net.ParseIP("10.0.0.5"),
+			IP:   net.ParseIP("198.51.100.5"),
 			Port: 54321,
 		},
 	}
@@ -608,7 +613,7 @@ func TestTFTPServer_readHandler_RemoteAddr(t *testing.T) {
 func TestTFTPServer_getCacheDir_FallbackPath(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	cacheDir := server.getCacheDir()
 	assert.NotEmpty(t, cacheDir)
@@ -620,7 +625,7 @@ func TestTFTPServer_getCacheDir_FallbackPath(t *testing.T) {
 func TestTFTPServer_downloadFile_Timeout(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 	// A short client timeout: the test proves the timeout path, it does not
 	// need to sit through the production 60 s.
 	server.downloadTimeout = 50 * time.Millisecond
@@ -642,7 +647,7 @@ func TestTFTPServer_downloadFile_Timeout(t *testing.T) {
 	defer slowServer.Close()
 
 	// Call with a very short timeout to fail quickly
-	_, err := server.downloadFile(slowServer.URL)
+	_, err := server.downloadFile(context.Background(), slowServer.URL)
 	assert.Error(t, err)
 }
 
@@ -654,12 +659,12 @@ func TestTFTPServer_FirmwareDirAndOffline(t *testing.T) {
 	cfg := DefaultServerConfig()
 	cfg.FirmwareDir = dir
 	cfg.FirmwareOffline = true
-	server := NewTFTPServer(cfg, net.ParseIP("192.168.1.1"), logging.DefaultLogger())
+	server := NewTFTPServer(cfg, net.ParseIP("192.0.2.1"), logging.DefaultLogger())
 
 	assert.Equal(t, dir, server.getCacheDir())
 
 	// Required firmware absent offline: typed error, no network.
-	err := server.loadFirmware()
+	err := server.loadFirmware(context.Background())
 	var unavailable *ErrFirmwareUnavailable
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
 	assert.Equal(t, "ipxe.efi", unavailable.Filename)
@@ -668,18 +673,105 @@ func TestTFTPServer_FirmwareDirAndOffline(t *testing.T) {
 	for _, name := range []string{"ipxe.efi", "ipxe32.efi", "undionly.kpxe"} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644))
 	}
-	require.NoError(t, server.loadFirmware())
+	require.NoError(t, server.loadFirmware(context.Background()))
 	server.firmwareMu.RLock()
 	defer server.firmwareMu.RUnlock()
 	assert.Len(t, server.firmware, 3)
 	assert.Equal(t, []byte("undionly.kpxe"), server.firmware["undionly.kpxe"])
 }
 
+// startupFirmware names every binary the TFTP server loads at start: the
+// required 64-bit EFI build and the optional ones (loadFirmware).
+var startupFirmware = []string{"ipxe.efi", "ipxe32.efi", "undionly.kpxe", FirmwareSNPOnlyAArch64}
+
+// writeStartupFirmware writes content(name) for every startupFirmware
+// binary into a fresh directory and returns the directory. A nil content
+// writes a small PE-looking fixture unique to the name.
+func writeStartupFirmware(t *testing.T, content func(name string) []byte) string {
+	t.Helper()
+	if content == nil {
+		content = func(name string) []byte { return []byte("MZ fixture " + name) }
+	}
+	dir := t.TempDir()
+	for _, name := range startupFirmware {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), content(name), 0o644))
+	}
+	return dir
+}
+
+// TestHermeticFirmware_ServerStartsWithoutDownloads pins #3121: a server
+// started from the shared test config loads its firmware from fixtures
+// and never asks the upstream for a binary.
+func TestHermeticFirmware_ServerStartsWithoutDownloads(t *testing.T) {
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+
+	config := createMinimalConfig(t)
+	config.FirmwareUpstream = upstream.URL + "/"
+
+	held := holdLoopback(t, config)
+
+	server, err := NewServer(config, logging.DefaultLogger())
+	require.NoError(t, err)
+	held.into(server)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := startServer(ctx, server)
+	t.Cleanup(func() {
+		cancel()
+		<-returned
+	})
+
+	awaitReady(t, server, returned)
+	assert.Zero(t, requests.Load(), "a test server downloaded firmware")
+	for _, name := range startupFirmware {
+		assert.True(t, server.tftpServer.hasFirmware(name), "%s not loaded from the fixture directory", name)
+	}
+}
+
 func TestTFTPServer_FirmwareURL(t *testing.T) {
 	cfg := DefaultServerConfig()
-	server := NewTFTPServer(cfg, net.ParseIP("192.168.1.1"), logging.DefaultLogger())
+	server := NewTFTPServer(cfg, net.ParseIP("192.0.2.1"), logging.DefaultLogger())
 	assert.Equal(t, "https://boot.ipxe.org/x86_64-efi/ipxe.efi", server.firmwareURL(ipxeEFI64Path))
 
 	cfg.FirmwareUpstream = "https://mirror.example.internal/ipxe/"
 	assert.Equal(t, "https://mirror.example.internal/ipxe/undionly.kpxe", server.firmwareURL(ipxeBIOSPath))
+}
+
+func TestTFTPServer_StartReturnsWhenContextIsDone(t *testing.T) {
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A firmware mirror that never answers until the test ends.
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	defer close(release)
+
+	cfg := DefaultServerConfig()
+	cfg.FirmwareDir = t.TempDir()
+	cfg.FirmwareUpstream = upstream.URL + "/"
+	cfg.TFTPPort = 0
+	server := NewTFTPServer(cfg, net.ParseIP("127.0.0.1"), logging.DefaultLogger())
+	server.downloadTimeout = 30 * time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Start(ctx, nil) }()
+	select {
+	case err := <-errCh:
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, context.Canceled), "Start must return the start context's error, got %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start must not wait out a firmware download once its context is done")
+	}
 }

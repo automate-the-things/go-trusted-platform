@@ -31,7 +31,7 @@ func redfishPathsTransport(t *testing.T, handler http.HandlerFunc) (*redfishTran
 // failingTLSConfig is a valid Redfish config whose TLS provider fails.
 func failingTLSConfig() *Config {
 	return &Config{
-		Address:  "10.0.0.9",
+		Address:  "198.51.100.9",
 		Port:     443,
 		Username: "admin",
 		Password: "secret",
@@ -115,7 +115,7 @@ func TestRedfishPaths_TLSProviderFailure(t *testing.T) {
 			if !errors.As(err, &providerErr) || !errors.Is(err, errRedfishPathsProvider) {
 				t.Fatalf("error = %v, want ErrTLSProvider wrapping the provider failure", err)
 			}
-			if !strings.Contains(providerErr.Endpoint, "10.0.0.9") {
+			if !strings.Contains(providerErr.Endpoint, "198.51.100.9") {
 				t.Errorf("endpoint = %q, want the BMC address", providerErr.Endpoint)
 			}
 		})
@@ -173,10 +173,10 @@ func TestRedfishPaths_InferProtocol(t *testing.T) {
 		badReason string
 	}{
 		{"explicit protocol kept", MediaSpec{Protocol: MediaProtocolCIFS}, MediaProtocolCIFS, ""},
-		{"scheme is case-insensitive", MediaSpec{URL: "HTTPS://10.0.0.5/boot.iso"}, MediaProtocolHTTPS, ""},
+		{"scheme is case-insensitive", MediaSpec{URL: "HTTPS://198.51.100.5/boot.iso"}, MediaProtocolHTTPS, ""},
 		{"empty URL", MediaSpec{}, "", "must not be empty"},
 		{"malformed URL", MediaSpec{URL: "http://[::1/boot.iso"}, "", "malformed"},
-		{"unknown scheme", MediaSpec{URL: "ftp://10.0.0.5/boot.iso"}, "", "unrecognized scheme: ftp"},
+		{"unknown scheme", MediaSpec{URL: "ftp://198.51.100.5/boot.iso"}, "", "unrecognized scheme: ftp"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -210,7 +210,7 @@ func TestRedfishPaths_ServiceKeepsTheFirstCachedClient(t *testing.T) {
 	}}
 	svc, err := NewService(ServiceParams{
 		Factory:  factory,
-		Profiles: &mockProfileStore{configs: map[uint64]*Config{profileID: {Address: "10.0.0.7"}}},
+		Profiles: &mockProfileStore{configs: map[uint64]*Config{profileID: {Address: "198.51.100.7"}}},
 		Logger:   slog.Default(),
 	})
 	if err != nil {

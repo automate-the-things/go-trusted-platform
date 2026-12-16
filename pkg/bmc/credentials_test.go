@@ -85,7 +85,7 @@ func TestCredentialPath(t *testing.T) {
 	}{
 		{"bmc01", "bmc/bmc01"},
 		{"", "bmc/"},
-		{"192.168.1.10", "bmc/192.168.1.10"},
+		{"192.0.2.10", "bmc/192.0.2.10"},
 	}
 	for _, tc := range cases {
 		if got := CredentialPath(tc.name); got != tc.want {
@@ -99,7 +99,7 @@ func TestNameFromCredentialPath(t *testing.T) {
 		path, want string
 	}{
 		{"bmc/bmc01", "bmc01"},
-		{"bmc/192.168.1.10", "192.168.1.10"},
+		{"bmc/192.0.2.10", "192.0.2.10"},
 		{"other/path", ""},
 		{"bmc", ""},
 		{"", ""},
@@ -356,7 +356,7 @@ func TestValidateName(t *testing.T) {
 		ok   bool
 	}{
 		{"bmc01", true},
-		{"192.168.1.10", true},
+		{"192.0.2.10", true},
 		{"", false},
 		{"has space", false},
 		{"has\ttab", false},

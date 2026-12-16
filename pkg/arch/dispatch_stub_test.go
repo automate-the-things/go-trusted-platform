@@ -29,8 +29,11 @@
 package arch_test
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
@@ -136,16 +139,53 @@ func checkStubExceptions(findings []dispatchFinding, exceptions []stubException)
 // check reads the files of the build the daemon serves.
 func servedBuildTags(t *testing.T) []string {
 	t.Helper()
-	info, ok := debug.ReadBuildInfo()
-	if ok {
-		for _, s := range info.Settings {
-			if s.Key == "-tags" && s.Value != "" {
-				return strings.Split(s.Value, ",")
-			}
+	var settings []debug.BuildSetting
+	if info, ok := debug.ReadBuildInfo(); ok {
+		settings = info.Settings
+	}
+	root := moduleRoot(t)
+	tags, err := resolveServedTags(settings, func() (string, error) { return makefileBuildTags(root) })
+	if err != nil {
+		t.Fatalf("%v; run it as: make test-pkg PKG=./pkg/arch/", err)
+	}
+	return tags
+}
+
+// resolveServedTags returns the served build's tag set: the -tags this test
+// binary was built with, or, for a binary built with none (a plain
+// `go test ./pkg/arch/`, as lane-verify's touched-package gate runs it,
+// #2671), the set the Makefile composes for every `go build`/`go test`. An
+// untagged walk would parse a build no transport serves, so an empty or
+// unreadable Makefile set is an error, never an empty tag list.
+func resolveServedTags(settings []debug.BuildSetting, makefileTags func() (string, error)) ([]string, error) {
+	for _, s := range settings {
+		if s.Key == "-tags" && s.Value != "" {
+			return strings.Split(s.Value, ","), nil
 		}
 	}
-	t.Fatalf("test binary carries no -tags; run it as: make test-pkg PKG=./pkg/arch/")
-	return nil
+	out, err := makefileTags()
+	if err != nil {
+		return nil, fmt.Errorf("test binary carries no -tags and the Makefile's build tags are unreadable: %w", err)
+	}
+	tags := strings.Fields(out)
+	if len(tags) == 0 {
+		return nil, errors.New("test binary carries no -tags and the Makefile composes no build tags")
+	}
+	return tags, nil
+}
+
+// makefileBuildTags runs `make print-build-tags` in the module root: the one
+// place the served tag set is composed (BUILD_TAGS, GO_BUILD_TAGS included).
+func makefileBuildTags(root string) (string, error) {
+	cmd := exec.Command("make", "-s", "--no-print-directory", "print-build-tags")
+	cmd.Dir = root
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("make print-build-tags in %s: %w: %s", root, err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
 }
 
 // modulePath reads the module path from go.mod.
@@ -344,5 +384,49 @@ func TestStubExceptions_WellFormed(t *testing.T) {
 			t.Errorf("duplicate stub exception %s at %s", e.Operation, e.At)
 		}
 		seen[e.Operation+"@"+e.At] = true
+	}
+}
+
+// A binary built with -tags walks exactly that set; the Makefile is not read.
+func TestResolveServedTags_BinaryTags(t *testing.T) {
+	tags, err := resolveServedTags(
+		[]debug.BuildSetting{{Key: "-tags", Value: "quic,rest"}},
+		func() (string, error) { t.Fatal("the Makefile was read for a tagged binary"); return "", nil },
+	)
+	if err != nil || strings.Join(tags, " ") != "quic rest" {
+		t.Fatalf("tags = %q, err = %v; want [quic rest]", tags, err)
+	}
+}
+
+// An untagged binary (#2671) walks the Makefile's set.
+func TestResolveServedTags_UntaggedUsesMakefile(t *testing.T) {
+	tags, err := resolveServedTags(
+		[]debug.BuildSetting{{Key: "-tags", Value: ""}},
+		func() (string, error) { return "iam rest quic\n", nil },
+	)
+	if err != nil || strings.Join(tags, " ") != "iam rest quic" {
+		t.Fatalf("tags = %q, err = %v; want [iam rest quic]", tags, err)
+	}
+}
+
+// With no tags from either source the check refuses to walk an unserved build.
+func TestResolveServedTags_RefusesWithoutTags(t *testing.T) {
+	makeErr := errors.New("make: not found")
+	if _, err := resolveServedTags(nil, func() (string, error) { return "", makeErr }); !errors.Is(err, makeErr) {
+		t.Errorf("unreadable Makefile: err = %v; want it wrapping %v", err, makeErr)
+	}
+	if _, err := resolveServedTags(nil, func() (string, error) { return " \n", nil }); err == nil {
+		t.Error("empty Makefile set: err = nil; want a refusal")
+	}
+}
+
+// The Makefile composes the served set from this module root.
+func TestMakefileBuildTags_ReadsServedSet(t *testing.T) {
+	out, err := makefileBuildTags(moduleRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(" "+out+" ", " quic ") {
+		t.Errorf("make print-build-tags = %q; want it to carry quic", out)
 	}
 }

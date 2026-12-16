@@ -83,15 +83,33 @@ def script_cases():
               f"the script masks {l}: a public host or a keyword")
     # v1.53 (Tenant Agent on go-quicbaas #2667): every *_REGISTRY variable,
     # a secret's copy in the mask step's env included.
-    regs = dict(PATH=env["PATH"], LAN_REGISTRY="registry.lan:5005", IT_REGISTRY="10.4.4.4:5000",
+    regs = dict(PATH=env["PATH"], LAN_REGISTRY="registry.lan:5005", IT_REGISTRY="10.99.4.4:5000",
                 CI_IMAGE_REGISTRY="build-node-3:5000", CI_REGISTRY_OWNER="someowner", CI_IMAGE_NAMESPACE="ghcr.io/someowner")
     got = subprocess.run(["bash", SCRIPT], env=regs, capture_output=True, text=True).stdout.split()
-    for want in ["::add-mask::registry.lan:5005", "::add-mask::registry.lan", "::add-mask::10.4.4.4:5000",
-                 "::add-mask::10.4.4.4", "::add-mask::build-node-3:5000", "::add-mask::build-node-3"]:
+    for want in ["::add-mask::registry.lan:5005", "::add-mask::registry.lan", "::add-mask::10.99.4.4:5000",
+                 "::add-mask::10.99.4.4", "::add-mask::build-node-3:5000", "::add-mask::build-node-3"]:
         check(want in got, f"the script does not mask a _REGISTRY variable: {want}")
     check(not any("someowner" in l for l in got), f"the script masks a non-host variable: {got}")
     empty = subprocess.run(["bash", SCRIPT], env={"PATH": env["PATH"]}, capture_output=True, text=True)
     check(empty.returncode == 0 and empty.stdout == "", "on a hosted runner (no pool variables) the script prints nothing")
+    # ci-mask-lan.sh v3 (go-qrdb #1680 cases S7 to S7e; Codex on go-xkms
+    # #2340): a host name is classified case-insensitively and with its
+    # terminal dot removed; the masks keep the entry's spelling.
+    for name, var, val, want in [
+        ("S7 upper-case LAN suffix", "DEVCACHE_GO", "http://cache.INTERNAL:3000/go",
+         {"http://cache.INTERNAL:3000/go", "cache.INTERNAL:3000", "cache.INTERNAL"}),
+        ("S7b fully qualified LAN name", "CI_IMAGE_REGISTRY", "registry.lan.:5000",
+         {"registry.lan.:5000", "registry.lan."}),
+        ("S7c fully qualified, mixed case, no port", "RELEASE_REGISTRY", "Pkgs.Home.Arpa.",
+         {"Pkgs.Home.Arpa."}),
+        ("S7d fully qualified single label", "GOPROXY", "http://buildcache.:3000",
+         {"http://buildcache.:3000", "buildcache.:3000", "buildcache."}),
+        ("S7e fully qualified public host and upper-case keyword", "GOPROXY",
+         "https://Proxy.Golang.Org.,DIRECT", set()),
+    ]:
+        out = subprocess.run(["bash", SCRIPT], env={"PATH": env["PATH"], var: val}, capture_output=True, text=True)
+        got = {l[len("::add-mask::"):] for l in out.stdout.split() if l.startswith("::add-mask::")}
+        check(out.returncode == 0 and got == want, f"{name}: masks {sorted(got)}, want exactly {sorted(want)}")
     public = subprocess.run(["bash", SCRIPT], env={"PATH": env["PATH"], "GITHUB_SERVER_URL": "https://github.com"}, capture_output=True, text=True)
     check(public.returncode == 0 and public.stdout == "", f"on github.com the script masks {public.stdout!r}: want nothing")
 

@@ -18,12 +18,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 )
-
-// The platform's existing local volume store already fits the seam.
-var _ Provider = (*nbd.LocalVolumes)(nil)
 
 type fakeProvider struct{ provider string }
 

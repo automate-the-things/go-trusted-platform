@@ -204,7 +204,7 @@ listener. The route's contract is in
 | `/api/v1/...` — every platform service | `pkg/webservice/v1/router.go` and `rest/<service>/` | that service's feature folder |
 | `/v2/...` — OCI distribution | mounted on the **root** router by `Router.RegisterRootRoutes`, only when `OCIDistBackend()` is non-nil, behind the caller gate and admin chain (#549) | [`docs/registry/`](../registry/) |
 | `/health`, `/health/live`, `/health/ready` | mounted on the **root** router by `Router.RegisterRootRoutes` (`pkg/api/healthprobe`), on the `full` surface | [`docs/health/`](../health/) |
-| `/swagger/...` | static files, present only when built by `make build-public-html` | [engineering.md](engineering.md) §8 |
+| `/swagger/...` | static files, present only when the served assets (built in trusted-platform-console) include them | [engineering.md](engineering.md) §8 |
 
 `/v2` is at the host root because the distribution specification requires it —
 under `/api/v1` a `docker pull` against the platform registry fails.

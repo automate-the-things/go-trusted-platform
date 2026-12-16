@@ -16,10 +16,10 @@ func TestIsNetworkAddress(t *testing.T) {
 		ip   string
 		want bool
 	}{
-		{"IPv4 network address", "192.168.1.0/24", "192.168.1.0", true},
-		{"IPv4 not network address", "192.168.1.0/24", "192.168.1.1", false},
-		{"IPv4 /31 first", "192.168.1.0/31", "192.168.1.0", false},
-		{"IPv4 /32", "192.168.1.1/32", "192.168.1.1", false},
+		{"IPv4 network address", "192.0.2.0/24", "192.0.2.0", true},
+		{"IPv4 not network address", "192.0.2.0/24", "192.0.2.1", false},
+		{"IPv4 /31 first", "192.0.2.0/31", "192.0.2.0", false},
+		{"IPv4 /32", "192.0.2.1/32", "192.0.2.1", false},
 		{"IPv6 address", "2001:db8::/64", "2001:db8::", false},
 	}
 
@@ -42,11 +42,11 @@ func TestIsBroadcastAddress(t *testing.T) {
 		ip   string
 		want bool
 	}{
-		{"IPv4 broadcast address", "192.168.1.0/24", "192.168.1.255", true},
-		{"IPv4 not broadcast", "192.168.1.0/24", "192.168.1.254", false},
-		{"IPv4 /30 broadcast", "192.168.1.0/30", "192.168.1.3", true},
-		{"IPv4 /31 second", "192.168.1.0/31", "192.168.1.1", false},
-		{"IPv4 /32", "192.168.1.1/32", "192.168.1.1", false},
+		{"IPv4 broadcast address", "192.0.2.0/24", "192.0.2.255", true},
+		{"IPv4 not broadcast", "192.0.2.0/24", "192.0.2.254", false},
+		{"IPv4 /30 broadcast", "192.0.2.0/30", "192.0.2.3", true},
+		{"IPv4 /31 second", "192.0.2.0/31", "192.0.2.1", false},
+		{"IPv4 /32", "192.0.2.1/32", "192.0.2.1", false},
 		{"IPv6 address", "2001:db8::/64", "2001:db8::ffff", false},
 	}
 
@@ -69,14 +69,14 @@ func TestCIDROverlaps(t *testing.T) {
 		b    string
 		want bool
 	}{
-		{"same CIDR", "192.168.1.0/24", "192.168.1.0/24", true},
+		{"same CIDR", "192.0.2.0/24", "192.0.2.0/24", true},
 		{"contained", "192.168.0.0/16", "192.168.1.0/24", true},
 		{"contains", "192.168.1.0/24", "192.168.0.0/16", true},
 		{"adjacent", "192.168.1.0/24", "192.168.2.0/24", false},
-		{"disjoint", "192.168.1.0/24", "10.0.0.0/8", false},
+		{"disjoint", "192.0.2.0/24", "198.51.100.0/24", false},
 		{"IPv6 overlapping", "2001:db8::/32", "2001:db8:1::/48", true},
 		{"IPv6 disjoint", "2001:db8::/32", "2001:db9::/32", false},
-		{"mixed families", "192.168.1.0/24", "2001:db8::/32", false},
+		{"mixed families", "192.0.2.0/24", "2001:db8::/32", false},
 	}
 
 	for _, tt := range tests {
@@ -99,20 +99,20 @@ func TestIsUsableOffset(t *testing.T) {
 		want   bool
 	}{
 		// IPv4 /24 - offsets 0 (network) and 255 (broadcast) are not usable
-		{"IPv4 /24 network", "192.168.1.0/24", 0, false},
-		{"IPv4 /24 first usable", "192.168.1.0/24", 1, true},
-		{"IPv4 /24 last usable", "192.168.1.0/24", 254, true},
-		{"IPv4 /24 broadcast", "192.168.1.0/24", 255, false},
-		{"IPv4 /24 out of range", "192.168.1.0/24", 256, false},
+		{"IPv4 /24 network", "192.0.2.0/24", 0, false},
+		{"IPv4 /24 first usable", "192.0.2.0/24", 1, true},
+		{"IPv4 /24 last usable", "192.0.2.0/24", 254, true},
+		{"IPv4 /24 broadcast", "192.0.2.0/24", 255, false},
+		{"IPv4 /24 out of range", "192.0.2.0/24", 256, false},
 
 		// IPv4 /31 - both addresses are usable
-		{"IPv4 /31 first", "192.168.1.0/31", 0, true},
-		{"IPv4 /31 second", "192.168.1.0/31", 1, true},
-		{"IPv4 /31 out of range", "192.168.1.0/31", 2, false},
+		{"IPv4 /31 first", "192.0.2.0/31", 0, true},
+		{"IPv4 /31 second", "192.0.2.0/31", 1, true},
+		{"IPv4 /31 out of range", "192.0.2.0/31", 2, false},
 
 		// IPv4 /32 - single address
-		{"IPv4 /32", "192.168.1.1/32", 0, true},
-		{"IPv4 /32 out of range", "192.168.1.1/32", 1, false},
+		{"IPv4 /32", "192.0.2.1/32", 0, true},
+		{"IPv4 /32 out of range", "192.0.2.1/32", 1, false},
 
 		// IPv6 - all addresses usable
 		{"IPv6 /120 first", "2001:db8::/120", 0, true},
@@ -139,16 +139,16 @@ func TestAdjustOffsetForUsable(t *testing.T) {
 		want        uint64
 	}{
 		// IPv4 /24 - add 1 to skip network address
-		{"IPv4 /24 index 0", "192.168.1.0/24", 0, 1},
-		{"IPv4 /24 index 1", "192.168.1.0/24", 1, 2},
-		{"IPv4 /24 index 253", "192.168.1.0/24", 253, 254},
+		{"IPv4 /24 index 0", "192.0.2.0/24", 0, 1},
+		{"IPv4 /24 index 1", "192.0.2.0/24", 1, 2},
+		{"IPv4 /24 index 253", "192.0.2.0/24", 253, 254},
 
 		// IPv4 /31 - no adjustment needed
-		{"IPv4 /31 index 0", "192.168.1.0/31", 0, 0},
-		{"IPv4 /31 index 1", "192.168.1.0/31", 1, 1},
+		{"IPv4 /31 index 0", "192.0.2.0/31", 0, 0},
+		{"IPv4 /31 index 1", "192.0.2.0/31", 1, 1},
 
 		// IPv4 /32 - no adjustment needed
-		{"IPv4 /32 index 0", "192.168.1.1/32", 0, 0},
+		{"IPv4 /32 index 0", "192.0.2.1/32", 0, 0},
 
 		// IPv6 - no adjustment needed
 		{"IPv6 /120 index 0", "2001:db8::/120", 0, 0},

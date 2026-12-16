@@ -72,7 +72,7 @@ Examples:
   platformctl bootstrap resolve --config bootstrap.yaml --dump /tmp/resolved
 
   # Boot from the network the way a Raspberry Pi's bootloader does
-  sudo platformctl bootstrap probe rpi --interface eth1 --serial 9ffefdef --mac dc:a6:32:01:36:c2`,
+  sudo platformctl bootstrap probe rpi --interface eth1 --serial a1b2c3d4 --mac dc:a6:32:00:53:01`,
 	}
 
 	// Add subcommands

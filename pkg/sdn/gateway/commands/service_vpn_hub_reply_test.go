@@ -81,7 +81,7 @@ func TestVPNHubForward_NoReplyAcceptOutsideALease(t *testing.T) {
 		require.True(t, r.Source.IsValid(), "every accept names a lease's address: %s", r.text())
 		assert.Equal(t, netip.MustParsePrefix("10.99.0.7/32"), r.Source, r.text())
 	}
-	assert.Contains(t, texts, `iifname "vpn-hub0" ct direction reply ct state established,related ip saddr 10.99.0.7/32 ip daddr 10.4.10.0/24 accept comment "vpn lease replies from management"`)
+	assert.Contains(t, texts, `iifname "vpn-hub0" ct direction reply ct state established,related ip saddr 10.99.0.7/32 ip daddr 198.18.10.0/24 accept comment "vpn lease replies from management"`)
 }
 
 func TestVPNHubForward_ServiceScopedRepliesCarryNoPort(t *testing.T) {
@@ -105,7 +105,7 @@ func TestVPNHubForward_ServiceScopedRepliesCarryNoPort(t *testing.T) {
 		}
 	}
 	require.Len(t, replies, 1, "one reply accept for the one opened subnet")
-	assert.Contains(t, replies[0], "ip daddr 10.4.20.0/24")
+	assert.Contains(t, replies[0], "ip daddr 198.18.20.0/24")
 	assert.NotContains(t, replies[0], "dport")
 	assert.NotContains(t, replies[0], "sport")
 	assert.Len(t, ports, 6, "the six dns port accepts stay")
@@ -141,7 +141,7 @@ func TestVPNHubNFT_ReplyRuleMatchesReplyDirectionAndTheLease(t *testing.T) {
 	assert.Equal(t, expr.CmpOpNeq, stateCmp.Op)
 	assertMetaCmp(t, x[7:], expr.MetaKeyNFPROTO, []byte{unix.NFPROTO_IPV4})
 	assertAddrMatch(t, x[9:], 12, 4, ones(4), "10.99.0.7")
-	assertAddrMatch(t, x[12:], 16, 4, []byte{0xff, 0xff, 0xff, 0}, "10.4.10.0")
+	assertAddrMatch(t, x[12:], 16, 4, []byte{0xff, 0xff, 0xff, 0}, "198.18.10.0")
 	assertVerdict(t, x[15], expr.VerdictAccept)
 }
 
@@ -158,7 +158,7 @@ func TestVPNHubForwardFilter_AReusedAddressGetsOnlyTheNewLeasesZones(t *testing.
 	conn := &recordingHubConn{}
 	f := newVPNHubForwardFilter(e, conn)
 	ctx := context.Background()
-	storage := netip.MustParseAddr("10.4.30.0")
+	storage := netip.MustParseAddr("198.18.30.0")
 
 	require.NoError(t, f.admit(ctx, &vpn.Lease{
 		ID:      "a",
@@ -188,6 +188,6 @@ func TestVPNHubForwardFilter_AReusedAddressGetsOnlyTheNewLeasesZones(t *testing.
 	require.NotEmpty(t, ct)
 	for _, r := range ct {
 		assert.True(t, hubRuleComparesAddr(r, 12, netip.MustParseAddr("10.99.0.7")), "a conntrack accept is bound to the lease's address")
-		assert.True(t, hubRuleComparesAddr(r, 16, netip.MustParseAddr("10.4.10.0")), "a conntrack accept is bound to the lease's opened zone")
+		assert.True(t, hubRuleComparesAddr(r, 16, netip.MustParseAddr("198.18.10.0")), "a conntrack accept is bound to the lease's opened zone")
 	}
 }

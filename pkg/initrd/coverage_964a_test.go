@@ -19,6 +19,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -134,6 +135,7 @@ type cov964aFIDO2 struct {
 
 	enrollConfig  *fido2.EnrollmentConfig
 	unlockConfigs []*fido2.AuthenticationConfig
+	issued        [][]byte // every key UnlockWithKey returned
 	closeCalls    int
 }
 
@@ -150,7 +152,11 @@ func (f *cov964aFIDO2) UnlockWithKey(config *fido2.AuthenticationConfig) ([]byte
 	if f.unlockErr != nil {
 		return nil, f.unlockErr
 	}
-	return f.key, nil
+	// Hand out a fresh copy, as a real authenticator does, and keep it so a
+	// test can check the caller zeroised it.
+	key := bytes.Clone(f.key)
+	f.issued = append(f.issued, key)
+	return key, nil
 }
 
 func (f *cov964aFIDO2) Close() error {
@@ -180,6 +186,22 @@ func cov964aPlatform(t *testing.T, tpm *cov964aTPM, fido *cov964aFIDO2) (*Platfo
 	}
 	p.Backend = &cov964aBackend{}
 	return p, p.LUKS.(*MockLUKSHandler)
+}
+
+// cov964aFIDO2Tokens gives p a LUKS token area holding a fido2 token for each
+// slot, as Install writes it, so Unlock reaches the authenticator.
+func cov964aFIDO2Tokens(p *Platform, luksMock *MockLUKSHandler, slots ...int) {
+	store := newFIDO2TokenLUKS(luksMock)
+	for i, slot := range slots {
+		store.tokens[i] = &luks.Token{
+			Type:            luks.TokenTypeFIDO2,
+			Keyslots:        []string{strconv.Itoa(slot)},
+			FIDO2Credential: "Y3JlZA==",
+			FIDO2Salt:       "c2FsdA==",
+			FIDO2RP:         "luks-root",
+		}
+	}
+	p.LUKS = store
 }
 
 func cov964aManager(p *Platform) *initrdManager {
@@ -714,7 +736,8 @@ func TestCov964aFIDO2Unlock(t *testing.T) {
 
 	t.Run("every slot fails authentication", func(t *testing.T) {
 		fido := &cov964aFIDO2{unlockErr: &cov964aError{op: "assertion"}}
-		p, _ := cov964aPlatform(t, nil, fido)
+		p, luksMock := cov964aPlatform(t, nil, fido)
+		cov964aFIDO2Tokens(p, luksMock, cov964aFIDO2Slot.Index, 4)
 		volume := cov964aVolume(p, cov964aFIDO2Slot, luks.KeySlot{Index: 4, Type: luks.UnlockFIDO2})
 		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Unlock(context.Background(), volume)
 		cov964aWantErr(t, err, "all FIDO2 slots failed", nil)
@@ -726,6 +749,7 @@ func TestCov964aFIDO2Unlock(t *testing.T) {
 	t.Run("Open fails", func(t *testing.T) {
 		fido := &cov964aFIDO2{key: key}
 		p, luksMock := cov964aPlatform(t, nil, fido)
+		cov964aFIDO2Tokens(p, luksMock, cov964aFIDO2Slot.Index)
 		luksMock.On("Open", mock.Anything, p.Config.RootDevice, "cov964a-root", key, mock.Anything).
 			Return(&cov964aError{op: "open"})
 		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Unlock(context.Background(), cov964aVolume(p, cov964aFIDO2Slot))
@@ -736,6 +760,7 @@ func TestCov964aFIDO2Unlock(t *testing.T) {
 	t.Run("success opens the FIDO2 slot", func(t *testing.T) {
 		fido := &cov964aFIDO2{key: key}
 		p, luksMock := cov964aPlatform(t, nil, fido)
+		cov964aFIDO2Tokens(p, luksMock, cov964aFIDO2Slot.Index)
 		var openOpts *luks.OpenOptions
 		luksMock.On("Open", mock.Anything, p.Config.RootDevice, "cov964a-root", key, mock.Anything).
 			Run(func(args mock.Arguments) { openOpts = args.Get(4).(*luks.OpenOptions) }).Return(nil)
@@ -780,7 +805,8 @@ func TestCov964aFIDO2Install(t *testing.T) {
 
 	t.Run("EnrollKey error", func(t *testing.T) {
 		enrollErr := &cov964aError{op: "enroll"}
-		p, _ := cov964aPlatform(t, nil, &cov964aFIDO2{enrollErr: enrollErr})
+		p, luksMock := cov964aPlatform(t, nil, &cov964aFIDO2{enrollErr: enrollErr})
+		cov964aFIDO2Tokens(p, luksMock)
 		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Install(ctx, cov964aVolume(p, cov964aFIDO2Slot), password)
 		cov964aWantErr(t, err, "failed to enroll FIDO2 key", enrollErr)
 	})
@@ -788,6 +814,7 @@ func TestCov964aFIDO2Install(t *testing.T) {
 	t.Run("AddKey error", func(t *testing.T) {
 		addErr := &cov964aError{op: "add key"}
 		p, luksMock := cov964aPlatform(t, nil, &cov964aFIDO2{credentialID: credentialID})
+		cov964aFIDO2Tokens(p, luksMock)
 		luksMock.On("AddKey", mock.Anything, p.Config.RootDevice, password, mock.Anything, mock.Anything).Return(addErr)
 		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Install(ctx, cov964aVolume(p, cov964aFIDO2Slot), password)
 		cov964aWantErr(t, err, "failed to add key to LUKS slot 2", addErr)

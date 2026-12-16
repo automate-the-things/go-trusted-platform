@@ -1,6 +1,7 @@
 package arch
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -8,6 +9,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -214,9 +216,84 @@ func unpinnedVethArgs(exprs []ast.Expr) bool {
 }
 
 func TestTestVethsHaveOneQueuePerEnd(t *testing.T) {
-	root := repoRoot(t)
-	scanned := 0
+	findings, scanned, err := scanVethTree(repoRoot(t))
+	require.NoError(t, err)
+	for _, finding := range findings {
+		t.Error(finding)
+	}
+	require.NotZero(t, scanned, "the guard scanned no test files")
+}
 
+// vethCandidate reports whether src can hold a veth creation at all: every
+// shape the guard reports spells "veth" (the ip(8) and string forms) or goes
+// through the netlink import (the Veth literal and NewVeth). The byte check
+// keeps the guard from parsing the thousands of test files that do neither.
+func vethCandidate(src []byte) bool {
+	return bytes.Contains(src, []byte("veth")) || bytes.Contains(src, []byte(netlinkImport))
+}
+
+// scanVethTree checks every veth test path under root and returns the
+// unpinned creations and unparsable candidates it found, and how many
+// candidate files it checked.
+func scanVethTree(root string) ([]error, int, error) {
+	files, err := vethTreeFiles(root)
+	if err != nil {
+		return nil, 0, err
+	}
+	var findings []error
+	scanned := 0
+	for _, rel := range files {
+		if !isVethTestPath(rel) {
+			continue
+		}
+		src, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if errors.Is(readErr, fs.ErrNotExist) {
+			// Tracked but deleted in the working tree.
+			continue
+		}
+		if readErr != nil {
+			return nil, 0, readErr
+		}
+		if !vethCandidate(src) {
+			continue
+		}
+		scanned++
+		if strings.HasSuffix(rel, ".sh") {
+			for _, f := range shellVethViolations(rel, string(src)) {
+				findings = append(findings, f)
+			}
+			continue
+		}
+		goFindings, parseErr := goVethViolations(rel, src)
+		if parseErr != nil {
+			findings = append(findings, fmt.Errorf("parse %s: %w", rel, parseErr))
+		}
+		for _, f := range goFindings {
+			findings = append(findings, f)
+		}
+	}
+	return findings, scanned, nil
+}
+
+// vethTreeFiles lists root's files as slash-separated relative paths: from
+// git (tracked plus untracked, not ignored) when root is a checkout, so the
+// guard never walks build output, else by walking the tree.
+func vethTreeFiles(root string) ([]string, error) {
+	if _, statErr := os.Stat(filepath.Join(root, ".git")); statErr == nil {
+		cmd := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+		if out, gitErr := cmd.Output(); gitErr == nil {
+			var files []string
+			for _, rel := range strings.Split(string(out), "\x00") {
+				if rel == "" || hasSkippedVethDir(rel) {
+					continue
+				}
+				files = append(files, rel)
+			}
+			return files, nil
+		}
+	}
+
+	var files []string
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// A root-owned directory a devcontainer suite left behind holds
@@ -236,34 +313,57 @@ func TestTestVethsHaveOneQueuePerEnd(t *testing.T) {
 		if relErr != nil {
 			return relErr
 		}
-		rel = filepath.ToSlash(rel)
-		if !isVethTestPath(rel) {
-			return nil
-		}
-
-		src, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-		scanned++
-
-		var findings []*UnpinnedVethError
-		if strings.HasSuffix(rel, ".sh") {
-			findings = shellVethViolations(rel, string(src))
-		} else {
-			var parseErr error
-			findings, parseErr = goVethViolations(rel, src)
-			if parseErr != nil {
-				t.Errorf("parse %s: %v", rel, parseErr)
-			}
-		}
-		for _, finding := range findings {
-			t.Error(finding)
-		}
+		files = append(files, filepath.ToSlash(rel))
 		return nil
 	})
-	require.NoError(t, walkErr)
-	require.NotZero(t, scanned, "the guard scanned no test files")
+	return files, walkErr
+}
+
+// hasSkippedVethDir reports whether rel lies under a vendor or node_modules
+// directory, which the guard never checks.
+func hasSkippedVethDir(rel string) bool {
+	for _, part := range strings.Split(rel, "/") {
+		if part == "vendor" || part == "node_modules" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestScanVethTreeReportsSeededViolations(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, content string) {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	write("pkg/x/x_test.go", fixtureVethGo)
+	write("pkg/x/pinned_test.go", fixtureVethGoPinned)
+	write("pkg/x/plain_test.go", "package x\nfunc {")
+	write("pkg/x/x.go", fixtureVethGo)
+	write("scripts/net.sh", "ip link add a type veth peer name b\n")
+	write("vendor/v/v_test.go", fixtureVethGo)
+
+	findings, scanned, err := scanVethTree(root)
+	require.NoError(t, err)
+	require.Equal(t, 3, scanned, "x_test.go, pinned_test.go and net.sh are candidates")
+
+	var got []string
+	for _, f := range findings {
+		var unpinned *UnpinnedVethError
+		require.ErrorAs(t, f, &unpinned)
+		got = append(got, fmt.Sprintf("%s:%d", unpinned.File, unpinned.Line))
+	}
+	require.Equal(t, []string{
+		"pkg/x/x_test.go:10", "pkg/x/x_test.go:11", "pkg/x/x_test.go:12",
+		"pkg/x/x_test.go:13", "pkg/x/x_test.go:14", "scripts/net.sh:1",
+	}, got)
+}
+
+func TestVethCandidate(t *testing.T) {
+	require.True(t, vethCandidate([]byte(`"ip link add a type veth peer name b"`)))
+	require.True(t, vethCandidate([]byte(`import nl "github.com/vishvananda/netlink"`)))
+	require.False(t, vethCandidate([]byte("package x\nfunc f() {}\n")))
 }
 
 func TestIsVethTestPath(t *testing.T) {

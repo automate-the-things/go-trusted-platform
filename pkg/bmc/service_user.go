@@ -17,8 +17,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // userManagerFor builds a ManagedUserManager for the given profile by
@@ -142,7 +140,7 @@ func (s *Service) ListUsers(ctx context.Context, profileID uint64) ([]User, erro
 }
 
 // CreateUser creates a new BMC user in the slot specified by user.Slot.
-// The plaintext password is wrapped in a *memguard.MemoryEnclave for the
+// The plaintext password is wrapped in a Secret for the
 // duration of the call. An Enabled user needs a password; a name-only entry
 // (empty password) must have Enabled false. An Enabled user with an empty
 // password is refused before any session is opened or lock taken.
@@ -194,7 +192,7 @@ func (s *Service) CreateUser(ctx context.Context, profileID uint64, user User, p
 		return err
 	}
 
-	pwSecret := memguard.NewMemoryEnclaveFromString(password)
+	pwSecret := NewSecretFromString(password)
 	defer pwSecret.Destroy()
 
 	return mgr.CreateUser(ctx, user, pwSecret)
@@ -232,7 +230,7 @@ func (s *Service) SetUserPassword(ctx context.Context, profileID uint64, slot ui
 		return err
 	}
 
-	pwSecret := memguard.NewMemoryEnclaveFromString(password)
+	pwSecret := NewSecretFromString(password)
 	defer pwSecret.Destroy()
 
 	return mgr.SetUserPassword(ctx, slot, pwSecret)

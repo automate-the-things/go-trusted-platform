@@ -109,25 +109,43 @@ func TestGuard_NoForbiddenOIDArcs(t *testing.T) {
 // prevent accidental re-introduction.
 func TestGuard_NoStaleNetworkIdentifiers(t *testing.T) {
 	root := repoRoot(t)
-	pkgDir := filepath.Join(root, "pkg")
-
-	forbidden := []string{
-		"VLANFlowManager",
-		"FirewallZone",
-		"NetworkPhaseProduction",
-		// The trusted zone and the fixed VLAN/VNI constants were retired
-		// by the reference network (#708); numbering comes from netplan.
-		"ZoneTrusted",
-		"ZoneTenant",
-		"ZonePublic",
-		"DefaultTrustedVLAN",
-		"TenantBase",
-		"VNIBase",
+	violations, err := staleIdentifierViolations(root, staleNetworkIdentifiers)
+	assert.NoError(t, err)
+	for _, id := range staleNetworkIdentifiers {
+		assert.Empty(t, violations[id],
+			"stale identifier %q found in production pkg/ files: %v", id, violations[id])
 	}
+}
+
+// staleNetworkIdentifiers are the renamed or removed identifiers the guard
+// forbids in production pkg/ code.
+var staleNetworkIdentifiers = []string{
+	"VLANFlowManager",
+	"FirewallZone",
+	"NetworkPhaseProduction",
+	// The trusted zone and the fixed VLAN/VNI constants were retired
+	// by the reference network (#708); numbering comes from netplan.
+	"ZoneTrusted",
+	"ZoneTenant",
+	"ZonePublic",
+	"DefaultTrustedVLAN",
+	"TenantBase",
+	"VNIBase",
+}
+
+// staleIdentifierViolations walks root's pkg/ tree and maps each identifier
+// in ids found as a whole word in a production Go file to the files holding
+// it. One alternation regexp is compiled before the walk, and its submatch
+// names the identifier; it runs only on files a substring check flags.
+func staleIdentifierViolations(root string, ids []string) (map[string][]string, error) {
+	quoted := make([]string, len(ids))
+	for i, id := range ids {
+		quoted[i] = regexp.QuoteMeta(id)
+	}
+	re := regexp.MustCompile(`\b(` + strings.Join(quoted, "|") + `)\b`)
 
 	violations := make(map[string][]string) // identifier → []file paths
-
-	err := filepath.WalkDir(pkgDir, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(root, "pkg"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -141,20 +159,57 @@ func TestGuard_NoStaleNetworkIdentifiers(t *testing.T) {
 		if readErr != nil {
 			return readErr
 		}
-		for _, id := range forbidden {
-			if regexp.MustCompile(`\b` + id + `\b`).Match(data) {
-				rel, _ := filepath.Rel(root, path)
-				violations[id] = append(violations[id], rel)
+		if !containsAny(data, ids) {
+			// Go's regexp runs \b on its slow matcher; a plain substring
+			// check clears nearly every file before the regexp sees it.
+			return nil
+		}
+		seen := make(map[string]bool)
+		for _, m := range re.FindAllSubmatch(data, -1) {
+			id := string(m[1])
+			if seen[id] {
+				continue
 			}
+			seen[id] = true
+			rel, _ := filepath.Rel(root, path)
+			violations[id] = append(violations[id], rel)
 		}
 		return nil
 	})
+	return violations, err
+}
 
-	assert.NoError(t, err)
-	for _, id := range forbidden {
-		assert.Empty(t, violations[id],
-			"stale identifier %q found in production pkg/ files: %v", id, violations[id])
+// containsAny reports whether data holds any of ids as a substring.
+func containsAny(data []byte, ids []string) bool {
+	for _, id := range ids {
+		if bytes.Contains(data, []byte(id)) {
+			return true
+		}
 	}
+	return false
+}
+
+// TestStaleIdentifierViolationsReportsSeededFiles proves the single regexp
+// still attributes each whole-word hit to its identifier and file, and skips
+// test files and longer identifiers.
+func TestStaleIdentifierViolationsReportsSeededFiles(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, content string) {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	write("pkg/a/a.go", "package a\nvar x = ZoneTrusted + VNIBase + ZoneTrusted\n")
+	write("pkg/b/b.go", "package b\ntype VLANFlowManager struct{}\nvar y = MyVNIBaseline\n")
+	write("pkg/b/b_test.go", "package b\nvar z = ZonePublic\n")
+
+	violations, err := staleIdentifierViolations(root, staleNetworkIdentifiers)
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{
+		"ZoneTrusted":     {filepath.Join("pkg", "a", "a.go")},
+		"VNIBase":         {filepath.Join("pkg", "a", "a.go")},
+		"VLANFlowManager": {filepath.Join("pkg", "b", "b.go")},
+	}, violations)
 }
 
 // TestGuard_NoProductionNetworkNameInTemplates asserts that deployed template

@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 )
 
@@ -107,10 +106,9 @@ func TestCheckBootModel_Installable(t *testing.T) {
 		cmdline string
 		model   string
 	}{
-		"no command line":     {"", ""},
-		"a disk node":         {"console=ttyS0 alpine_start=autoinstall", ""},
-		"a diskless node":     {"alpine_start=autoinstall platform_boot_model=diskless", disklessroot.BootModel},
-		"a diskless-nbd node": {"alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=10.0.0.1:10809", nbd.BootModel},
+		"no command line": {"", ""},
+		"a disk node":     {"console=ttyS0 alpine_start=autoinstall", ""},
+		"a diskless node": {"alpine_start=autoinstall platform_boot_model=diskless", disklessroot.BootModel},
 	} {
 		t.Run(name, func(t *testing.T) {
 			model, err := checkBootModel(tc.cmdline)

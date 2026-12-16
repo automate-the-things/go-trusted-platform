@@ -18,7 +18,7 @@ func redfishDelegateClient(mock *MockClient) *ipmiClient {
 func TestIPMIClient_MountVirtualMedia_DelegatesToRedfish(t *testing.T) {
 	mock := NewMockClient()
 	c := redfishDelegateClient(mock)
-	spec := &MediaSpec{URL: "https://10.0.0.5/boot.iso", Protocol: MediaProtocolHTTPS}
+	spec := &MediaSpec{URL: "https://198.51.100.5/boot.iso", Protocol: MediaProtocolHTTPS}
 
 	if err := c.MountVirtualMedia(context.Background(), spec); err != nil {
 		t.Fatalf("MountVirtualMedia: %v", err)
@@ -42,7 +42,7 @@ func TestIPMIClient_VirtualMediaDelegates_PropagateRedfishErrors(t *testing.T) {
 	mock.MountISOErr = mountErr
 	mock.UnmountISOErr = unmountErr
 	c := redfishDelegateClient(mock)
-	spec := &MediaSpec{URL: "http://10.0.0.5/boot.iso", Protocol: MediaProtocolHTTP}
+	spec := &MediaSpec{URL: "http://198.51.100.5/boot.iso", Protocol: MediaProtocolHTTP}
 
 	if err := c.MountVirtualMedia(context.Background(), spec); !errors.Is(err, mountErr) {
 		t.Errorf("MountVirtualMedia error = %v, want %v", err, mountErr)
@@ -54,7 +54,7 @@ func TestIPMIClient_VirtualMediaDelegates_PropagateRedfishErrors(t *testing.T) {
 
 func TestIPMIClient_RedfishDelegates_ClosedClient(t *testing.T) {
 	ctx := context.Background()
-	spec := &MediaSpec{URL: "http://10.0.0.5/boot.iso", Protocol: MediaProtocolHTTP}
+	spec := &MediaSpec{URL: "http://198.51.100.5/boot.iso", Protocol: MediaProtocolHTTP}
 	tests := []struct {
 		name string
 		call func(*ipmiClient) error
@@ -79,7 +79,7 @@ func TestIPMIClient_RedfishDelegates_ClosedClient(t *testing.T) {
 
 func TestIPMIClient_RedfishDelegates_FallbackInitFails(t *testing.T) {
 	ctx := context.Background()
-	spec := &MediaSpec{URL: "http://10.0.0.5/boot.iso", Protocol: MediaProtocolHTTP}
+	spec := &MediaSpec{URL: "http://198.51.100.5/boot.iso", Protocol: MediaProtocolHTTP}
 	tests := []struct {
 		name string
 		call func(*ipmiClient) error
@@ -410,9 +410,9 @@ func TestHTTPSEndpoint_Exported(t *testing.T) {
 		cfg  *Config
 		want string
 	}{
-		{"IPMI port maps to 443", &Config{Address: "10.0.0.5", Port: ipmiBMCPort}, "10.0.0.5:443"},
-		{"unset port maps to 443", &Config{Address: "10.0.0.5"}, "10.0.0.5:443"},
-		{"explicit port kept", &Config{Address: "10.0.0.5", Port: 8443}, "10.0.0.5:8443"},
+		{"IPMI port maps to 443", &Config{Address: "198.51.100.5", Port: ipmiBMCPort}, "198.51.100.5:443"},
+		{"unset port maps to 443", &Config{Address: "198.51.100.5"}, "198.51.100.5:443"},
+		{"explicit port kept", &Config{Address: "198.51.100.5", Port: 8443}, "198.51.100.5:8443"},
 		{"IPv6 literal bracketed", &Config{Address: "fd00::5", Port: ipmiBMCPort}, "[fd00::5]:443"},
 	}
 	for _, tt := range tests {
