@@ -16,6 +16,7 @@ package registry
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -253,6 +254,43 @@ func TestAuthenticate_Success(t *testing.T) {
 	}
 	if !session.IsValid() {
 		t.Error("expected session to be valid")
+	}
+}
+
+
+// The handler's allowlist keeps its enrollment form (the hex of the AIK's
+// first 16 bytes): the canonical-fingerprint enrollment is VerifyClient's
+// alone, so a handler configured before it still accepts its clients
+// (#3248).
+func TestAuthenticate_AllowedAIKsKeepHandlerEnrollment(t *testing.T) {
+	aik := []byte("test-aik-public-key-bytes") // createTestEvidence's AIK
+	prefix := hex.EncodeToString(aik[:16])
+
+	handler, err := NewRegistryAuthHandler(&mockAttestor{}, &mockPolicyEngine{}, newMockQuicBaaSClient(),
+		WithAllowedAIKs([]string{prefix}))
+	if err != nil {
+		t.Fatalf("failed to create handler: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v2/test/manifests/latest", nil)
+	req.Header.Set(HeaderAttestationEvidence, createTestEvidence(t, "enrolled-client"))
+	if _, err := handler.Authenticate(context.Background(), req); err != nil {
+		t.Fatalf("client enrolled by its AIK prefix refused: %v", err)
+	}
+
+	other, err := NewRegistryAuthHandler(&mockAttestor{}, &mockPolicyEngine{}, newMockQuicBaaSClient(),
+		WithAllowedAIKs([]string{hex.EncodeToString([]byte("some-other-aik-k"))}))
+	if err != nil {
+		t.Fatalf("failed to create handler: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v2/test/manifests/latest", nil)
+	req.Header.Set(HeaderAttestationEvidence, createTestEvidence(t, "unenrolled-client"))
+	_, err = other.Authenticate(context.Background(), req)
+	var notAllowed ErrAIKNotAllowed
+	if !errors.As(err, &notAllowed) {
+		t.Fatalf("unenrolled AIK: want ErrAIKNotAllowed, got %v", err)
+	}
+	if notAllowed.AIK != prefix {
+		t.Errorf("ErrAIKNotAllowed.AIK = %q, want %q", notAllowed.AIK, prefix)
 	}
 }
 
