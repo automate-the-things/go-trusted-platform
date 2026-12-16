@@ -657,20 +657,48 @@ func (a *QuicBaaSIAMAdapter) GetPolicy(ctx context.Context, tenantID, policyName
 	return decodePolicy(tenantID, p), nil
 }
 
+// ListPolicies answers one window of the tenant's policies, ordered by name,
+// with the real total. The pinned SDK's policy list pages by cursor (no
+// offset) and its order is not stable, so the adapter reads every page and
+// cuts the window locally: consecutive offsets never repeat or skip a policy.
+// A limit <= 0 returns every policy from the offset.
+
 func (a *QuicBaaSIAMAdapter) ListPolicies(ctx context.Context, tenantID string, limit, offset int32) (*ListPoliciesResponse, error) {
+	var all []iamsdk.Policy
+	seen := map[string]bool{}
 	sdkReq := &iamsdk.ListPoliciesRequest{}
-	if limit > 0 {
-		sdkReq.Limit = int(limit)
+	for {
+		resp, err := a.client.Policy().List(ctx, tenantID, sdkReq)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, resp.Policies...)
+		if !resp.HasMore {
+			break
+		}
+		// A page that claims more without a fresh cursor would loop forever
+		// or cut the list short: refuse it rather than answer a partial page.
+		if resp.NextCursor == "" || seen[resp.NextCursor] {
+			return nil, fmt.Errorf("list policies of tenant %q: upstream reported more policies without a new cursor", tenantID)
+		}
+		seen[resp.NextCursor] = true
+		sdkReq = &iamsdk.ListPoliciesRequest{Cursor: resp.NextCursor}
 	}
-	resp, err := a.client.Policy().List(ctx, tenantID, sdkReq)
-	if err != nil {
-		return nil, err
+	slices.SortStableFunc(all, func(x, y iamsdk.Policy) int {
+		return strings.Compare(x.Name, y.Name)
+	})
+	start := min(max(int(offset), 0), len(all))
+	end := len(all)
+	if limit > 0 && start+int(limit) < end {
+		end = start + int(limit)
 	}
+	page := all[start:end]
 	out := &ListPoliciesResponse{
-		Policies: make([]PolicyResponse, 0, len(resp.Policies)),
+		PaginatedResponse: PaginatedResponse{Total: int64(len(all)), Limit: limit, Offset: offset},
+		Policies:          make([]PolicyResponse, 0, len(page)),
 	}
-	for i := range resp.Policies {
-		out.Policies = append(out.Policies, *decodePolicy(tenantID, &resp.Policies[i]))
+	for i := range page {
+		out.Policies = append(out.Policies, *decodePolicy(tenantID, &page[i]))
 	}
 	return out, nil
 }

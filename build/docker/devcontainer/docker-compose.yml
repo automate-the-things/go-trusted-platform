@@ -298,5 +298,5 @@ networks:
     ipam:
       driver: default
       config:
-        - subnet: 172.28.0.0/16
-          gateway: 172.28.0.1
+        - subnet: 198.18.28.0/24
+          gateway: 198.18.28.1
