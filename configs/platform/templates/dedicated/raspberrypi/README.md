@@ -3,8 +3,9 @@
 A Raspberry Pi 4 — or, experimentally, a Pi 5 — as a **compute** node of the
 dedicated profile, joining the x86 control plane and gateway of [`supermicro/x10/`](../supermicro/x10/),
 and a Compute Module 4, a Pi 4 or, experimentally, a Pi 5 as a standalone
-**control plane** ([below](#control-plane)). It ships as a factory SD-card image, not an
-installer ISO:
+**control plane** ([below](#control-plane)), and a Pi 4 with a second
+Ethernet adapter on USB 3 as the **gateway** ([below](#gateway)). It ships as a
+factory SD-card image, not an installer ISO:
 
 ```sh
 platformctl diskimage create --target rpi --model rpi4 --role compute \
@@ -15,7 +16,9 @@ platformctl diskimage create --target rpi --model rpi4 --role compute \
 [`rpi5/compute.yaml`](./rpi5/compute.yaml) with `--model rpi5`;
 `--role control-plane` builds [`cm4/control-plane.yaml`](./cm4/control-plane.yaml)
 with `--model cm4`, [`rpi4/control-plane.yaml`](./rpi4/control-plane.yaml), or
-[`rpi5/control-plane.yaml`](./rpi5/control-plane.yaml) with `--model rpi5`.
+[`rpi5/control-plane.yaml`](./rpi5/control-plane.yaml) with `--model rpi5`;
+`--role gateway` builds [`rpi4/gateway.yaml`](./rpi4/gateway.yaml) with
+`--model rpi4` (no other model has a gateway template).
 A model the builder does not know, a role that is not `gateway`,
 `control-plane` or `compute`, or a role or model with no file here, is refused
 (`ErrRoleTemplate`); the build never falls back to the single-node image. The image pipeline is
@@ -30,7 +33,7 @@ prerequisites (SLB9670 TPM HAT, serial console) are those of
 | control-plane | `cm4/control-plane.yaml` | Builds; loads and validates against the reference network; standalone, no hardware run yet ([below](#control-plane)) |
 | control-plane | `rpi4/control-plane.yaml` | As `cm4`, for a Pi 4 Model B |
 | control-plane | `rpi5/control-plane.yaml` | **Experimental**: as `rpi4`, for a Pi 5; builds, loads and validates; TPM, console and Ethernet unvalidated on a Pi 5 ([below](#raspberry-pi-5-experimental)) |
-| gateway | none | Not supported on a one-port Pi (below) |
+| gateway | `rpi4/gateway.yaml` (+ `rpi4/gatewayd.yaml`) | Builds; loads and validates against the reference network; one WAN uplink; NAT64 ships commented out as on the x10; no hardware run yet ([below](#gateway)) |
 
 ## What `rpi4/compute.yaml` changes against `supermicro/x10/compute.yaml`
 
@@ -221,20 +224,46 @@ and its node-side status in
 [docs/installer/engineering.md](../../../../../docs/installer/engineering.md)
 (`diskless-nbd` node side).
 
-## Why there is no gateway template
+## Gateway
 
-The gateway's firewall, zone-matrix and NAT64 pipelines classify on the VLAN
-tag of traffic entering `br-fabric` (`pkg/sdn/gateway/zoneflows/generators.go`,
-`CompileMatrixRules` and `CompileStatefulMatrixRules`;
-`pkg/sdn/gateway/nat64/service.go`). The zone ports that carry those tags are
-created only from a bond's VLANs (`pkg/app/sdn.go`), and a bond needs two
-members (`pkg/installer/types.go`). A Pi 4 or Pi 5 has one port, so its zone addresses
-can only be Linux 802.1Q interfaces, and routed traffic between them would
-bypass the pipelines — a gateway that forwards without enforcing. The x10
-`gatewayd.yaml` also takes two WAN NICs. The NAT64 translator is not the
-blocker: Alpine builds `jool-modules-rpi` for `linux-rpi`, and a gateway-role
-image on `linux-rpi` prefetches it (`GatewaydPackagesFor`,
-`pkg/config/gateway_role.go`).
+`rpi4/gateway.yaml` is the gateway role of
+[`supermicro/x10/gateway.yaml`](../supermicro/x10/gateway.yaml) with the Pi
+rows of the compute table above applied: the SD card and MBR, `aarch64` and
+`linux-rpi`, the `-rpi` UKI paths, `install-target: image`, `boot.firmware:
+uboot`, the Pi hardware names, `seal-pcrs: [0, 4, 7, 9]`, and the IDevID model
+`Raspberry Pi 4 Model B` with serial `rpi4-gateway-01`. No Pi 5 or CM4 gateway
+template ships.
+
+Hardware: a Pi 4 Model B with the SLB9670 TPM HAT and a second Ethernet
+adapter on USB 3. The template loads the drivers of the adapters it supports,
+Realtek RTL8153 (`r8152`) and ASIX AX88179 (`ax88179_178a`), in place of the
+x10's PCIe NIC drivers.
+
+What differs from the x10 gateway:
+
+| Key | x10 | rpi4 | Why |
+|---|---|---|---|
+| `network.bonds` | `bond0`: `eth6`, `eth7`, `balance-tcp`, LACP | `bond0`: `eth0` only, `type: ovs`, `bridge: br-fabric`, `active-backup` | The built-in port is the trunk. A one-member `ovs` bond on an `ovs` bridge validates as a trunk port (`pkg/installer/types.go`), and platformd adds it to `br-fabric` as a plain port (`createOVSBond`, `pkg/app/sdn.go`; OVS refuses a bond of one). The zone ports are still created from the bond's `vlans` (the x10 gateway's six zones, port class `gateway`), each tagged with its zone's VLAN. So the firewall, zone-matrix and NAT64 pipelines see tagged traffic on `br-fabric`, as on the x10. |
+| WAN uplinks | `eth0`, `eth1` (one per ISP) | `eth1` (the USB adapter) | One uplink. `gatewayd.yaml` is the x10 file reduced to it: one routing table (`isp-a`), one tunnel (`gre-relay-ispa`), one authenticated relay session, one host-filter GRE allowance, and host-filter `extra` entries that admit platformd's public webservice (`:80`, `:443`) on `eth1`. |
+| `gateway:` / `control-plane:` in `gateway.yaml` | the x10's own block (`gateway-standalone`) | `gatewayd.yaml`'s, value for value (`edge-01-gateway`) | Firstboot renders `/etc/gatewayd/config.yaml` from `gateway.yaml`, so this block is what gatewayd runs: it carries the host filter and BGP authentication by reference. `TestRaspberryPiGatewayTemplate_ProjectsTheGatewaydTemplate` holds the two files equal. |
+| `bmc`, `trust.bmc` | an IPMI BMC, `tofu` among the strategies | absent | The Pi has no BMC; a `tofu` first contact would pin whatever answered. |
+| `dns.resolver.fallback` | `1.1.1.1`, `8.8.8.8` | absent | Internal names never go to a public resolver when the control plane's is down. |
+| public webservice SANs | `gw.example.com`, `*.example.com` | `gw.example.com` | The certificate is issued over `http-01`, which ACME refuses for a wildcard. |
+| key-level `debug` | `true` | `false` | The node faces the WAN. |
+| `os.packages` NAT64 | `jool-modules-lts` | `jool-modules-rpi` | `GatewaydPackagesFor("linux-rpi")` (`pkg/config/gateway_role.go`): Alpine 3.22 builds `jool-modules-rpi` for one exact `linux-rpi`. |
+| `os.kernel-modules` | `igb`, `ixgbe`, `e1000e`, `i40e`, `ice` | `r8152`, `ax88179_178a` | The USB 3 adapter's drivers. `openvswitch` and `vxlan` stay. |
+
+NAT64 state: the translator packages are installed and `gatewayd.yaml` carries
+the x10 file's `nat64:` example commented out. Enabling it is the operator step
+described in [docs/gateway/user.md](../../../../../docs/gateway/user.md).
+Everything else (`network.role: gateway`, the zone addresses `.2`, the
+`platform-vrf` address, the SDN, ACME and control-plane reporter sections) is
+the x10 gateway unchanged. There has been no hardware run yet.
+
+Reflashing: the image sets `factory-reset-on-firstboot: true`, and on an SD
+card image the trigger is the image, not the board. Flashing it onto a Pi that
+was already provisioned clears that Pi's TPM on its next first boot, so
+re-flash only a Pi that is meant to be wiped.
 
 ## Control plane
 
