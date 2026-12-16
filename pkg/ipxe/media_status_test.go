@@ -223,7 +223,7 @@ func TestReadClientFromTitle(t *testing.T) {
 	}{
 		{"a", "smbd: client [192.0.2.103]\x00", "192.0.2.103", false},
 		{"b", "smbd: client [fe80::1]\x00", "fe80::1", false},
-		{"e", "  SMBD: Client [10.0.0.5:52311]\x00", "10.0.0.5:52311", false},
+		{"e", "  SMBD: Client [198.51.100.5:52311]\x00", "198.51.100.5:52311", false},
 		{"f", "smbd[192.0.2.103]\x00", "192.0.2.103", false},
 		{"g", "smbd[198.51.100", "198.51.100", true},
 		{"c", "/usr/sbin/smbd\x00--foreground\x00", "", false},
@@ -252,7 +252,7 @@ func TestParseSMBDWorkerTitle(t *testing.T) {
 		{"smbd[192.0.2.103]", "192.0.2.103", false},
 		{"smbd[198.51.100", "198.51.100", true},
 		// A worker whose short address fits comm keeps its bracket.
-		{"smbd[10.0.0.5]", "10.0.0.5", false},
+		{"smbd[198.51.100.5]", "198.51.100.5", false},
 		// Titles that name no client.
 		{"smbd[", "", false},
 		{"smbd", "", false},
@@ -274,7 +274,7 @@ func TestScanMediaOpens_AlpineWorkerTitles(t *testing.T) {
 	// truncated title with no closing bracket, and cmdline is plain argv.
 	proc.openTitled("smbd[198.51.100", "/usr/sbin/smbd\x00--foreground\x00", 401, 27, iso, 4096)
 	// A worker whose full title fits comm carries the whole address.
-	proc.openTitled("smbd[10.0.0.5]", "/usr/sbin/smbd\x00--foreground\x00", 402, 5, iso, 100)
+	proc.openTitled("smbd[198.51.100.5]", "/usr/sbin/smbd\x00--foreground\x00", 402, 5, iso, 100)
 
 	scan, err := scanMediaOpens(proc.root, data, 999)
 	require.NoError(t, err)
@@ -284,7 +284,7 @@ func TestScanMediaOpens_AlpineWorkerTitles(t *testing.T) {
 	trunc := file.byName[openerKey{name: "smbd[198.51.100", client: "198.51.100", truncated: true}]
 	require.NotNil(t, trunc, "the truncated comm must be attributed to its IP prefix")
 	assert.Equal(t, int64(4096), trunc.posSum)
-	full := file.byName[openerKey{name: "smbd[10.0.0.5]", client: "10.0.0.5", truncated: false}]
+	full := file.byName[openerKey{name: "smbd[198.51.100.5]", client: "198.51.100.5", truncated: false}]
 	require.NotNil(t, full, "an untruncated comm title carries the whole address")
 	assert.Equal(t, int64(100), full.posSum)
 }
