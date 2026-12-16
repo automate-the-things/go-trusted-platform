@@ -841,6 +841,15 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 			continue
 		}
 
+		if err := app.ensureOVSBondBridge(ctx, bridge); err != nil {
+			app.Logger.Warn("SDN: failed to create the OVS bridge of a bond",
+				slog.String("bond", bond.Name),
+				slog.String("bridge", bridge),
+				slog.String("error", err.Error()))
+			errs = errors.Join(errs, fmt.Errorf("bond %s: %w", bond.Name, err))
+			continue
+		}
+
 		if err := app.createOVSBond(ctx, bridge, &bond); err != nil {
 			app.Logger.Warn("SDN: failed to create OVS bond",
 				slog.String("bond", bond.Name),
@@ -860,14 +869,47 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 	return errs
 }
 
+// ensureOVSBondBridge creates the OVS bridge a bond names when it is not
+// sdn.ovs.bridge (initOVSBridge creates that one). The installer writes only
+// a comment for a bridge declared in network.bridges with type ovs, so on a
+// fresh install platformd is the one that creates it, with the datapath and
+// protocols of sdn.ovs. Idempotent: an existing bridge is kept as it is.
+func (app *App) ensureOVSBondBridge(ctx context.Context, bridge string) error {
+	opts := &ovs.BridgeOptions{}
+	if app.SDNConfig != nil && app.SDNConfig.OVS != nil {
+		if bridge == app.SDNConfig.OVS.Bridge {
+			return nil
+		}
+		opts.DatapathType = app.SDNConfig.OVS.Datapath
+		opts.Protocols = app.SDNConfig.OVS.Protocols
+	}
+	if existing, err := app.ovsClient.GetBridge(ctx, bridge); err == nil && existing != nil {
+		return nil
+	}
+	if _, err := app.ovsClient.CreateBridgeWithOptions(ctx, bridge, opts); err != nil && !errors.Is(err, ovs.ErrBridgeExists) {
+		return &WrappedError{Msg: fmt.Sprintf("ovs CreateBridge %s", bridge), Err: err}
+	}
+	app.Logger.Info("SDN: created the OVS bridge of a bond", slog.String("bridge", bridge))
+	return nil
+}
+
 // createOVSBond issues an OVSDB Transact to create the bond port
 // with N member interfaces on the named bridge. Uses the pure-Go
 // native OVSDB wire-protocol client (pkg/sdn/ovs) — no ovs-vsctl
 // exec, no kernel bonding module.
 //
+// A one-member bond is a trunk port, not a bond (OVS refuses a bond of
+// one, and the installer accepts it only as an `ovs` bond on an `ovs`
+// bridge): the member is added to the bridge as a plain port under its
+// own name, and the bond's zone VLANs ride it as zone ports
+// (initZoneAddresses).
+//
 // Idempotent: returns nil if the port already exists under the same
 // name on the bridge.
 func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installer.BondConfig) error {
+	if len(bond.Interfaces) == 1 && bond.Interfaces[0] != "" {
+		return app.addOVSTrunkPort(ctx, bridge, bond.Interfaces[0])
+	}
 	if len(bond.Interfaces) < 2 {
 		return &MessageError{Msg: fmt.Sprintf("OVS bond %q needs at least 2 member interfaces (got %d)", bond.Name, len(bond.Interfaces))}
 	}
@@ -891,6 +933,57 @@ func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installe
 		return &WrappedError{Msg: "ovs.AddBond", Err: err}
 	}
 	return nil
+}
+
+// addOVSTrunkPort adds member to bridge as a plain OVS port: the uplink of a
+// one-member trunk bond. Idempotent: an existing port of that name is kept
+// when it is on bridge. OVS port names are global, so a port of that name on
+// another bridge (found by GetPort, or reported by AddPort as ErrPortExists)
+// is refused with ErrSDNTrunkPortElsewhere: the zone ports on bridge would
+// have no physical uplink.
+func (app *App) addOVSTrunkPort(ctx context.Context, bridge, member string) error {
+	existing, err := app.ovsClient.GetPort(ctx, member)
+	if err != nil || existing == nil {
+		_, addErr := app.ovsClient.AddPort(ctx, bridge, member)
+		if addErr == nil {
+			return nil
+		}
+		if !errors.Is(addErr, ovs.ErrPortExists) {
+			return &WrappedError{Msg: fmt.Sprintf("ovs AddPort %s on %s", member, bridge), Err: addErr}
+		}
+		existing, err = app.ovsClient.GetPort(ctx, member)
+		if err != nil {
+			return &WrappedError{Msg: fmt.Sprintf("ovs GetPort %s after it already exists", member), Err: err}
+		}
+		if existing == nil {
+			return &MessageError{Msg: fmt.Sprintf("ovs port %s exists but cannot be read", member)}
+		}
+	}
+	br, err := app.ovsClient.GetBridge(ctx, bridge)
+	if err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("ovs GetBridge %s", bridge), Err: err}
+	}
+	if br == nil || existing.UUID == "" || !slices.Contains(br.Ports, existing.UUID) {
+		return ErrSDNTrunkPortElsewhere{Port: member, Bridge: bridge}
+	}
+	app.Logger.Debug("SDN: OVS trunk port already on its bridge, skipping add",
+		slog.String("port", member),
+		slog.String("bridge", bridge))
+	return nil
+}
+
+// ErrSDNTrunkPortElsewhere is returned when the member of a one-member trunk
+// bond is already an OVS port, but not on the bond's bridge.
+type ErrSDNTrunkPortElsewhere struct {
+	// Port is the trunk member.
+	Port string
+	// Bridge is the bridge the bond names.
+	Bridge string
+}
+
+// Error implements the error interface.
+func (e ErrSDNTrunkPortElsewhere) Error() string {
+	return fmt.Sprintf("app: trunk member %q is an OVS port on another bridge, not on %q; remove it there or set bonds[].bridge to that bridge", e.Port, e.Bridge)
 }
 
 // ErrSDNUnknownZoneAddress is returned when an OVS bond VLAN entry names a

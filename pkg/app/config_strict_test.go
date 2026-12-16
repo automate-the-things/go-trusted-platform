@@ -30,7 +30,7 @@ hostname: cp-01
 network:
   role: compute
   ip-forward: false
-  platform-vrf: {address: 10.4.144.20/32}
+  platform-vrf: {address: 198.18.144.20/32}
   bridges:
     - name: br-fabric
       type: ovs
@@ -41,14 +41,14 @@ network:
       mode: balance-tcp
       interfaces: [eth6, eth7]
       vlans:
-        - {zone: fabric, ipv4-address: 10.4.1.20/24, auto-start: true}
+        - {zone: fabric, ipv4-address: 198.18.1.20/24, auto-start: true}
 sdn:
   enabled: true
   environment: {id: 4, ula: fd12:3456:789a::/48}
   ovs: {socket: /var/run/openvswitch/db.sock, bridge: br-fabric}
 proxy:
   pools:
-    - {id: web, backends: [{url: "https://10.4.1.30:8443"}]}
+    - {id: web, backends: [{url: "https://198.18.1.30:8443"}]}
   routes:
     - id: web
       path-prefix: /

@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/registry"
+	platformquicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	restregistry "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/registry"
 )
 
@@ -61,7 +62,7 @@ func initRegistryServiceOnConfig(logger *logging.Logger, app *app.App, cfg *daem
 		logger.Warnf("registry: file storage unavailable, surface will be dark: %v", err)
 		return
 	}
-	storage, err := registry.NewQuicBaaSStorage(client)
+	storage, err := registryStorage(logger, client, registryMetadataStorage(app))
 	if err != nil {
 		logger.Warnf("registry: storage layer unavailable: %v", err)
 		return
@@ -118,6 +119,27 @@ func initRegistryServiceOnConfig(logger *logging.Logger, app *app.App, cfg *daem
 	cfg.RegistryService = registry.NewGRPCAdapter(r)
 	registryBackends[cfg] = r
 	logger.Info("registry service wired", "root", root, "kms_root", kmsRoot)
+}
+
+// registryMetadataStorage returns the node's QuicBaaS entity storage for
+// the registry's manifest and tag metadata, or nil when the datastore is
+// not QuicBaaS.
+func registryMetadataStorage(a *app.App) platformquicbaas.Storage {
+	factory, ok := a.DAOFactory().(*platformquicbaas.Factory)
+	if !ok || factory == nil {
+		return nil
+	}
+	return factory.Storage()
+}
+
+// registryStorage builds the registry storage over the KV client. With
+// entity storage (meta non-nil) manifest and tag metadata are stored as
+// entities (#2422).
+func registryStorage(logger *logging.Logger, client registry.QuicBaaSStorageClient, meta platformquicbaas.Storage) (*registry.QuicBaaSStorage, error) {
+	if meta == nil {
+		return registry.NewQuicBaaSStorage(client)
+	}
+	return registry.NewQuicBaaSStorage(client, registry.WithMetadataDAO(meta, logger))
 }
 
 // registryManifestSigner builds the registry's manifest signer on the SDK

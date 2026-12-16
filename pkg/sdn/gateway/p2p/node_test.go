@@ -545,7 +545,7 @@ func TestNode_RegisterNode(t *testing.T) {
 		require.NoError(t, err)
 
 		ctx := context.Background()
-		_, _, err = node.RegisterNode(ctx, "device-1", net.ParseIP("192.168.1.1"), 1)
+		_, _, err = node.RegisterNode(ctx, "device-1", net.ParseIP("192.0.2.1"), 1)
 		assert.ErrorIs(t, err, ErrNotRunning)
 	})
 
@@ -563,7 +563,7 @@ func TestNode_RegisterNode(t *testing.T) {
 		require.NoError(t, err)
 		defer node.Stop(ctx)
 
-		_, _, err = node.RegisterNode(ctx, "", net.ParseIP("192.168.1.1"), 1)
+		_, _, err = node.RegisterNode(ctx, "", net.ParseIP("192.0.2.1"), 1)
 		assert.ErrorIs(t, err, ErrDeviceIDRequired)
 	})
 
@@ -581,7 +581,7 @@ func TestNode_RegisterNode(t *testing.T) {
 		require.NoError(t, err)
 		defer node.Stop(ctx)
 
-		nodeID, bootstrapPeers, err := node.RegisterNode(ctx, "device-1", net.ParseIP("192.168.1.1"), 1)
+		nodeID, bootstrapPeers, err := node.RegisterNode(ctx, "device-1", net.ParseIP("192.0.2.1"), 1)
 		assert.NoError(t, err)
 		assert.NotEmpty(t, nodeID)
 		// bootstrapPeers may be nil or empty when no peers are connected

@@ -62,7 +62,7 @@ func luksSDKCalls(device string) []sdkCall {
 			&platformv1.LUKSEnrollRecoveryRequest{Device: device, ExistingPassphrase: luksTestExisting},
 			&platformv1.LUKSEnrollRecoveryResponse{}},
 		{platformv1.LUKSService_RemoveKey_FullMethodName,
-			&platformv1.LUKSRemoveKeyRequest{Device: device, Slot: 5}, &platformv1.LUKSRemoveKeyResponse{}},
+			&platformv1.LUKSRemoveKeyRequest{Device: device, Slot: 5, Confirm: true}, &platformv1.LUKSRemoveKeyResponse{}},
 		{platformv1.LUKSService_TestUnlock_FullMethodName,
 			&platformv1.LUKSTestUnlockRequest{Device: device, Slot: 6}, &platformv1.LUKSTestUnlockResponse{}},
 		{platformv1.LUKSService_ChangePassphrase_FullMethodName,
