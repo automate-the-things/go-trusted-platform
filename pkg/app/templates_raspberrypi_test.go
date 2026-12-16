@@ -109,7 +109,6 @@ func TestRaspberryPiComputeTemplates_OneMemberBondRefused(t *testing.T) {
 	assert.Contains(t, cfgErr.Message, "at least two member interfaces")
 }
 
-
 // raspberryPi3BPlusMemoryMB is the whole RAM of a Raspberry Pi 3 Model B+
 // (docs/firmware/rpi.md), before the kernel, platformd and QEMU take any.
 const raspberryPi3BPlusMemoryMB = 1024
