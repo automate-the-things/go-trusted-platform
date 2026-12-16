@@ -308,6 +308,9 @@ type acRelay struct {
 	withdrawals   atomic.Int32
 	cut           atomic.Bool
 	done          chan struct{}
+	// peer is the address the peer dialed from: which neighbor's session
+	// the relay carries.
+	peer string
 }
 
 // BGP message and path attribute types (RFC 4271, RFC 4760).
@@ -351,7 +354,7 @@ func (p *acWireProxy) relay(peer net.Conn) {
 		_ = peer.Close()
 		return
 	}
-	r := &acRelay{done: make(chan struct{})}
+	r := &acRelay{peer: from.String(), done: make(chan struct{})}
 	if !p.track(r, peer, gateway) {
 		_ = peer.Close()
 		_ = gateway.Close()
@@ -782,54 +785,152 @@ type acSession struct {
 	flops  uint32
 }
 
-func (l *acLab) upstreamSession(t *testing.T, g *acGateway) acSession {
+// acPeerSession is the session srv holds with the peer at address; a
+// peer srv does not list reads as UNSPECIFIED. A read error fails.
+func acPeerSession(t *testing.T, srv bgp.BGPServerInterface, address string) acSession {
 	t.Helper()
-	var got *acSession
-	require.NoError(t, l.upstream.ListPeer(context.Background(), &api.ListPeerRequest{Address: g.spec.address}, func(p *api.Peer) {
-		got = &acSession{
+	got := acSession{state: api.PeerState_SESSION_STATE_UNSPECIFIED}
+	require.NoError(t, srv.ListPeer(context.Background(), &api.ListPeerRequest{Address: address}, func(p *api.Peer) {
+		got = acSession{
 			state:  p.GetState().GetSessionState(),
 			uptime: p.GetTimers().GetState().GetUptime().AsTime(),
 			flops:  p.GetState().GetFlops(),
 		}
 	}))
-	require.NotNil(t, got, "the upstream has no peer %s", g.spec.address)
-	return *got
+	return got
+}
+
+func (l *acLab) upstreamSession(t *testing.T, g *acGateway) acSession {
+	t.Helper()
+	got := acPeerSession(t, l.upstream, g.spec.address)
+	require.NotEqual(t, api.PeerState_SESSION_STATE_UNSPECIFIED, got.state, "the upstream has no peer %s", g.spec.address)
+	return got
+}
+
+// acEstablished is a gateway's two BGP sessions as awaitSessionsEstablished
+// found them ESTABLISHED: the upstream's with it and the other gateway's
+// over the mesh, each as its peer sees it, and, behind the wire proxy, the
+// relay carrying each one.
+type acEstablished struct {
+	upstream, mesh           acSession
+	upstreamRelay, meshRelay *acRelay
+}
+
+// relays lists the relays carrying the two sessions, none without a proxy.
+func (e acEstablished) relays() []*acRelay {
+	if e.upstreamRelay == nil {
+		return nil
+	}
+	return []*acRelay{e.upstreamRelay, e.meshRelay}
 }
 
 // awaitSessionsEstablished waits up to bound until both of the gateway's
-// BGP sessions are ESTABLISHED: the upstream's with it and the other
-// gateway's over the mesh, each as its peer sees it. A gateway behind the
-// wire proxy is ready only once the proxy relays exactly those two
-// sessions: a reader still finishing from an earlier connection attempt
-// is waited out, not counted. A read error fails.
-func (l *acLab) awaitSessionsEstablished(t *testing.T, bound time.Duration, g *acGateway) {
+// BGP sessions are ESTABLISHED and returns them. A gateway behind the wire
+// proxy is ready only once the proxy relays exactly those two sessions,
+// one from each peer's address, and each relay is tied to the session it
+// carries: both sessions read the same, still ESTABLISHED with no flop,
+// before and after the relays are listed, and the relays are still live.
+// A session that drops in between, and a retry that takes its relay's
+// place, are waited out, not counted. A read error fails.
+func (l *acLab) awaitSessionsEstablished(t *testing.T, bound time.Duration, g *acGateway) acEstablished {
 	t.Helper()
-	state := func(srv bgp.BGPServerInterface) api.PeerState_SessionState {
-		got := api.PeerState_SESSION_STATE_UNSPECIFIED
-		require.NoError(t, srv.ListPeer(context.Background(), &api.ListPeerRequest{Address: g.spec.address}, func(p *api.Peer) {
-			got = p.GetState().GetSessionState()
-		}))
-		return got
-	}
-	relayed := func() int32 {
-		if g.proxy == nil {
-			return 2
-		}
-		return g.proxy.open.Load()
-	}
 	deadline := time.Now().Add(bound)
 	for {
-		upstream, mesh := state(l.upstream), state(g.mesh.server)
-		open := relayed()
-		if upstream == api.PeerState_SESSION_STATE_ESTABLISHED && mesh == api.PeerState_SESSION_STATE_ESTABLISHED && open == 2 {
-			return
+		got, ok, why := l.sampleSessions(t, g)
+		if ok {
+			return got
 		}
 		if time.Now().After(deadline) {
-			require.FailNow(t, "the gateway's sessions did not establish",
-				"gateway %s after %s: upstream session %s, mesh session %s, %d sessions relayed", g.spec.name, bound, upstream, mesh, open)
+			require.FailNow(t, "the gateway's sessions did not establish", "gateway %s after %s: %s", g.spec.name, bound, why)
 		}
 		time.Sleep(acPoll)
 	}
+}
+
+// sampleSessions reads the gateway's two sessions, the relays carrying
+// them and the sessions again; ok only if both reads agree, both sessions
+// are ESTABLISHED, and the proxy relays exactly one live session from each
+// peer's address, the same before and after the second read.
+func (l *acLab) sampleSessions(t *testing.T, g *acGateway) (acEstablished, bool, string) {
+	t.Helper()
+	read := func() (acSession, acSession) {
+		return acPeerSession(t, l.upstream, g.spec.address), acPeerSession(t, g.mesh.server, g.spec.address)
+	}
+	upstream, mesh := read()
+	got := acEstablished{upstream: upstream, mesh: mesh}
+	var live []*acRelay
+	if g.proxy != nil {
+		live = g.proxy.live()
+		for _, r := range live {
+			switch r.peer {
+			case acUpstreamAddress:
+				if got.upstreamRelay != nil {
+					return got, false, fmt.Sprintf("two sessions relayed from the upstream, %d in all", len(live))
+				}
+				got.upstreamRelay = r
+			case g.mesh.spec.address:
+				if got.meshRelay != nil {
+					return got, false, fmt.Sprintf("two sessions relayed from %s, %d in all", g.mesh.spec.name, len(live))
+				}
+				got.meshRelay = r
+			default:
+				return got, false, fmt.Sprintf("a session relayed from %s", r.peer)
+			}
+		}
+		if got.upstreamRelay == nil || got.meshRelay == nil {
+			return got, false, fmt.Sprintf("%d sessions relayed, not one from each peer", len(live))
+		}
+	}
+	if upstream.state != api.PeerState_SESSION_STATE_ESTABLISHED || mesh.state != api.PeerState_SESSION_STATE_ESTABLISHED {
+		return got, false, fmt.Sprintf("upstream session %s, mesh session %s", upstream.state, mesh.state)
+	}
+	if again, meshAgain := read(); again != upstream || meshAgain != mesh {
+		return got, false, "a session changed while its relay was read"
+	}
+	if g.proxy != nil {
+		if !acSameRelays(g.proxy.live(), live) {
+			return got, false, "the relayed sessions changed while the sessions were read"
+		}
+	}
+	return got, true, ""
+}
+
+// requireSessionsUnchanged fails if either of the gateway's sessions is no
+// longer the one awaitSessionsEstablished returned, ESTABLISHED with no
+// flop since, or if its relay is no longer the one carrying it: a dropped
+// session's NOTIFICATION or withdrawal would then go unread.
+func (l *acLab) requireSessionsUnchanged(t *testing.T, g *acGateway, est acEstablished) {
+	t.Helper()
+	require.Equal(t, est.upstream, acPeerSession(t, l.upstream, g.spec.address), "the upstream's session with gateway %s changed", g.spec.name)
+	require.Equal(t, est.mesh, acPeerSession(t, g.mesh.server, g.spec.address), "the mesh session with gateway %s changed", g.spec.name)
+	if g.proxy == nil {
+		return
+	}
+	require.True(t, acSameRelays(g.proxy.live(), est.relays()), "the wire proxy no longer relays exactly gateway %s's established sessions", g.spec.name)
+	for _, r := range est.relays() {
+		select {
+		case <-r.done:
+			require.FailNow(t, "a relay of an established session ended", "gateway %s, session from %s", g.spec.name, r.peer)
+		default:
+		}
+	}
+}
+
+// acSameRelays reports whether a and b list the same relays.
+func acSameRelays(a, b []*acRelay) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := map[*acRelay]bool{}
+	for _, r := range a {
+		set[r] = true
+	}
+	for _, r := range b {
+		if !set[r] {
+			return false
+		}
+	}
+	return true
 }
 
 // awaitAnnouncers waits up to bound until the upstream holds the prefix
@@ -1127,6 +1228,17 @@ func TestAnycastOrigination_WireProxyCountsPerRelay(t *testing.T) {
 	require.Equal(t, int32(1), proxy.notifications.Load(), "the proxy-wide counter lost the first attempt's NOTIFICATION")
 	require.Zero(t, session.notifications.Load(), "the live session counts the first attempt's NOTIFICATION")
 	require.Equal(t, int32(1), proxy.open.Load())
+
+	// A withdrawal UPDATE on the second session counts on its relay alone:
+	// Withdrawn Routes of length 4 carrying 192.0.2.0/24, no attributes.
+	withdrawal := append(bytes.Repeat([]byte{0xff}, 16), 0, 27, acBGPUpdate, 0, 4, 24, 192, 0, 2, 0, 0)
+	_, err = second.Write(withdrawal)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return session.messages.Load() == 2 }, 5*time.Second, acPoll)
+	require.Equal(t, int32(1), session.withdrawals.Load(), "the relay that carried the withdrawal UPDATE did not count it")
+	require.Zero(t, attempt.withdrawals.Load(), "the other relay counts a withdrawal it never carried")
+	require.Equal(t, int32(1), proxy.withdrawals.Load(), "the proxy-wide counter lost the withdrawal UPDATE")
+	require.Zero(t, session.notifications.Load(), "a withdrawal UPDATE counts as a NOTIFICATION")
 }
 
 // holdAnnouncers asserts the upstream keeps holding the prefix from g for
@@ -1266,19 +1378,23 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 
 	t.Run("a crashed routing child withdraws nothing by itself", func(t *testing.T) {
 		lab := newAnycastLab(t, acLabOptions{childA: true})
-		proxy := lab.a.proxy
 		// The upstream's announcements can arrive before b's mesh session
 		// with a is up: wait for both of a's BGP sessions, each relayed by
-		// the proxy, to be ESTABLISHED before the kill, and for the proxy to
-		// relay only those two (an earlier attempt's reader has ended).
-		// The checks below read those two relays' own counters: an earlier
-		// attempt that sent a NOTIFICATION before closing is not the crash.
-		lab.awaitSessionsEstablished(t, acSessionBound, lab.a)
-		killed := proxy.live()
+		// the proxy, to be ESTABLISHED before the kill, each tied to the
+		// relay carrying it (an earlier attempt's reader has ended). The
+		// checks below read those two relays' own counters: an earlier
+		// attempt that sent a NOTIFICATION before closing is not the crash,
+		// and a retry standing in for a session that dropped is not one of
+		// the sessions the crash ends.
+		established := lab.awaitSessionsEstablished(t, acSessionBound, lab.a)
+		killed := established.relays()
 		require.Len(t, killed, 2, "gateway a's upstream and mesh sessions do not both run through the wire proxy")
 		for _, r := range killed {
 			require.NotZero(t, r.messages.Load(), "the wire proxy relayed nothing on one of gateway a's sessions")
 		}
+		// Neither session may have dropped since: its withdrawal or
+		// NOTIFICATION would be on a relay the checks below do not read.
+		lab.requireSessionsUnchanged(t, lab.a, established)
 
 		// SIGKILL a's routing child: the kernel closes its TCP connections.
 		// The proxy reads both sessions to the transport's end, so any
@@ -1310,8 +1426,7 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		require.Zero(t, lab.b.router.withdraws.Load(), "the other gateway withdrew")
 		// The restarted gateway's sessions, not its connection attempts on
 		// the way up, are the ones that must carry no withdrawal.
-		lab.awaitSessionsEstablished(t, acSessionBound, lab.a)
-		for _, r := range proxy.live() {
+		for _, r := range lab.awaitSessionsEstablished(t, acSessionBound, lab.a).relays() {
 			require.Zero(t, r.withdrawals.Load(), "gateway a sent a withdrawal UPDATE")
 			require.Zero(t, r.notifications.Load(), "gateway a sent a NOTIFICATION")
 		}
