@@ -56,7 +56,7 @@ func TestIAMGRPCService_GetGroup_MembersUnavailable(t *testing.T) {
 			assert.Equal(t, "ops", resp.GetGroup().GetId())
 			assert.Empty(t, resp.GetGroup().GetMembers())
 
-			_, wantReason := restiam.GroupMemberIDs(ctx, func(context.Context, string, string) (*sdkiam.ListMembersResponse, error) {
+			_, wantReason, _ := restiam.GroupMemberIDs(ctx, func(context.Context, string, string) (*sdkiam.ListMembersResponse, error) {
 				return nil, membersErr
 			}, "acme", "ops")
 			require.NotEmpty(t, wantReason)
