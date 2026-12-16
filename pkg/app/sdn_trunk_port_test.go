@@ -282,6 +282,26 @@ func TestInitOVSBonds_CreatesADeclaredBridge(t *testing.T) {
 	assert.Equal(t, []string{"br-fabric eth1"}, failing.ports)
 }
 
+// TestInitOVSBonds_CreatesADeclaredBridgeWithNoType: a bridge declared in
+// network.bridges with no type is an ovs bridge (the installer's default and
+// leaves its creation to platformd), so startup creates it and attaches the
+// bond to it.
+func TestInitOVSBonds_CreatesADeclaredBridgeWithNoType(t *testing.T) {
+	a := zoneAddressApp(t)
+	client := newFakeTrunkOVS("br-fabric")
+	a.ovsClient = client
+	a.NetworkConfig = &installer.NetworkConfig{
+		Bridges: []installer.BridgeConfig{{Name: "br-lan"}},
+		Bonds: []installer.BondConfig{
+			{Name: "bond0", Type: installer.BondTypeOVS, Bridge: "br-lan", Interfaces: []string{"eth0", "eth1"}},
+		},
+	}
+	require.NoError(t, a.initOVSBonds(context.Background()))
+	assert.Equal(t, []string{"br-lan"}, client.created)
+	assert.Equal(t, []string{"bond0"}, client.bonds)
+	assert.Equal(t, "br-lan", client.portBridge["bond0"], "the bond sits on the created bridge")
+}
+
 // TestEnsureOVSBondBridge_LookupFailureKept: only a confirmed miss
 // (ovs.ErrBridgeNotFound) goes on to the declaration check. A failed OVSDB
 // read is returned as such: an undeclared bridge is not reported as
