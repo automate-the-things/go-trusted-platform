@@ -1016,7 +1016,6 @@ type BondConfig struct {
 	AutoStart bool `yaml:"auto-start" json:"auto_start" mapstructure:"auto-start"`
 }
 
-
 // isOneMemberTrunk reports whether bond is a one-port OVS trunk: exactly one
 // member, Type explicitly "ovs" (not the empty default) and Bridge naming a
 // bridge of type "ovs" in network.bridges. OVS refuses a bond of one, so such
