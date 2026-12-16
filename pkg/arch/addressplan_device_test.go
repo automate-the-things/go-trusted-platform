@@ -112,6 +112,33 @@ func TestDeviceExampleGuardRefusesRoutableAddresses(t *testing.T) {
 // /7, which firstbootStaticAddress accepts) is not a finding, a
 // non-contiguous one is, and outside a netmask field a mask-shaped literal
 // is a host and a finding (#3245).
+// TestDeviceExampleGuardAcceptsRawStringAndShortDeclaredNetmasks pins the
+// netmask exception through the file scan for the two Go forms the installer
+// fixtures also use: a backtick raw string as the netmask field's value and
+// a short declaration of a mask variable are not findings, and a
+// mask-shaped gateway next to either on the same line still is (#3269).
+func TestDeviceExampleGuardAcceptsRawStringAndShortDeclaredNetmasks(t *testing.T) {
+	gateway := netip.AddrFrom4([4]byte{254, 0, 0, 0})
+	data := strings.Join([]string{
+		"package fixture",
+		"",
+		"var nic = Config{IPv4Netmask: `255.255.255.0`, IPv4Gateway: `" + gateway.String() + "`}",
+		"func f() { mask := \"255.255.255.0\"; gw := \"" + gateway.String() + "\"; _, _ = mask, gw }",
+		"func g() { netmask := `255.255.0.0`; _ = netmask }",
+	}, "\n")
+	root := t.TempDir()
+	name := "pkg/fixture/fixture.go"
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "pkg", "fixture"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), []byte(data), 0o600))
+
+	findings, err := scanDeviceExampleFiles(root, []string{name})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		name + ":3: " + gateway.String() + " is outside the documentation ranges",
+		name + ":4: " + gateway.String() + " is outside the documentation ranges",
+	}, findings)
+}
+
 func TestDeviceExampleGuardAcceptsShortContiguousNetmasks(t *testing.T) {
 	short := netip.AddrFrom4([4]byte{254, 0, 0, 0})
 	broken := netip.AddrFrom4([4]byte{255, 0, 255, 0})
@@ -128,12 +155,12 @@ func TestDeviceExampleGuardAcceptsShortContiguousNetmasks(t *testing.T) {
 
 // netmaskFieldValue matches the text before an IPv4 literal when that
 // literal is the value of a netmask field: the field name ("netmask",
-// "Netmask:", "IPv4Netmask", "mask"), an optional quote, ":", "=" or a
-// comment's "(e.g.,", and an optional opening quote end right where the
-// literal starts. Only there is a
-// dotted mask a mask and not a host; another address on the same line keeps
-// the host rule (#3260).
-var netmaskFieldValue = regexp.MustCompile(`(?i)mask["']?\s*(?:[:=]|\(e\.g\.,?)?\s*["']?$`)
+// "Netmask:", "IPv4Netmask", "mask"), an optional quote, ":", "=", Go's
+// ":=" or a comment's "(e.g.,", and an optional opening quote (double,
+// single or a raw string's backtick) end right where the literal starts.
+// Only there is a dotted mask a mask and not a host; another address on the
+// same line keeps the host rule (#3260, #3269).
+var netmaskFieldValue = regexp.MustCompile(`(?i)mask["'` + "`" + `]?\s*(?::=|[:=]|\(e\.g\.,?)?\s*["'` + "`" + `]?$`)
 
 // deviceExampleFindings is the device and installer example rule: the IPAM
 // rule of addressPlanFindings, plus a dotted netmask as the value of a
