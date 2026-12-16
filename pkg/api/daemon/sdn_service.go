@@ -157,7 +157,6 @@ func WithSDNSystemTenant(tenantID string) SDNServiceOption {
 	}
 }
 
-
 // WithSDNPolicyStore persists the policy records to the file at path and
 // restores them when the service is created. OVS keeps a policy's flows
 // when the daemon restarts; the restored record is what lets the restarted
@@ -2337,7 +2336,6 @@ func (s *SDNService) storePolicy(policyID, policyType string, config *platformv1
 	}
 	return s.policyResourceToPb(policyID, s.policies[policyID]), nil
 }
-
 
 // policyStoreVersion is the format of the policy store file.
 const policyStoreVersion = 1
