@@ -305,6 +305,39 @@ func TestVerifyClientFailedCheckKeepsTheChallenge(t *testing.T) {
 	}
 }
 
+
+// TestVerifyClientRefusesShiftedPCRBoundaries: two PCRs whose reported
+// values concatenate to the quoted bytes but split them at another boundary
+// hash to the signed digest; the fixed SHA-256 width refuses them (#3233).
+func TestVerifyClientRefusesShiftedPCRBoundaries(t *testing.T) {
+	pcr0 := sha256.Sum256([]byte("firmware"))
+	quoted := map[int][]byte{0: pcr0[:], 7: testPCR7[:]}
+	concat := append(append([]byte{}, pcr0[:]...), testPCR7[:]...)
+	tests := []struct {
+		name     string
+		reported map[int][]byte
+	}{
+		{name: "first PCR long", reported: map[int][]byte{0: concat[:33], 7: concat[33:]}},
+		{name: "first PCR short", reported: map[int][]byte{0: concat[:31], 7: concat[31:]}},
+		{name: "first PCR empty", reported: map[int][]byte{0: {}, 7: concat}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := attestingRegistry(t, map[int][]byte{7: concat[33:]})
+			q := newTestQuoter(t)
+			ev := q.evidence(t, reg, "client-1", quoted)
+			ev.PCRs = tt.reported
+			var target ErrInvalidQuote
+			if err := reg.VerifyClient(context.Background(), ev); !errors.As(err, &target) {
+				t.Fatalf("VerifyClient = %v, want ErrInvalidQuote", err)
+			}
+			if _, ok := reg.GetSession("client-1"); ok {
+				t.Fatal("refused client got a session")
+			}
+		})
+	}
+}
+
 func TestIssueNonceIsRandomAndRefusedAfterClose(t *testing.T) {
 	reg := attestingRegistry(t, nil)
 	a, err := reg.IssueNonce(context.Background())
