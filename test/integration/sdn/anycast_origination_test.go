@@ -763,7 +763,10 @@ func (l *acLab) upstreamSession(t *testing.T, g *acGateway) acSession {
 
 // awaitSessionsEstablished waits up to bound until both of the gateway's
 // BGP sessions are ESTABLISHED: the upstream's with it and the other
-// gateway's over the mesh, each as its peer sees it. A read error fails.
+// gateway's over the mesh, each as its peer sees it. A gateway behind the
+// wire proxy is ready only once the proxy relays exactly those two
+// sessions: a reader still finishing from an earlier connection attempt
+// is waited out, not counted. A read error fails.
 func (l *acLab) awaitSessionsEstablished(t *testing.T, bound time.Duration, g *acGateway) {
 	t.Helper()
 	state := func(srv bgp.BGPServerInterface) api.PeerState_SessionState {
@@ -773,15 +776,22 @@ func (l *acLab) awaitSessionsEstablished(t *testing.T, bound time.Duration, g *a
 		}))
 		return got
 	}
+	relayed := func() int32 {
+		if g.proxy == nil {
+			return 2
+		}
+		return g.proxy.open.Load()
+	}
 	deadline := time.Now().Add(bound)
 	for {
 		upstream, mesh := state(l.upstream), state(g.mesh.server)
-		if upstream == api.PeerState_SESSION_STATE_ESTABLISHED && mesh == api.PeerState_SESSION_STATE_ESTABLISHED {
+		open := relayed()
+		if upstream == api.PeerState_SESSION_STATE_ESTABLISHED && mesh == api.PeerState_SESSION_STATE_ESTABLISHED && open == 2 {
 			return
 		}
 		if time.Now().After(deadline) {
 			require.FailNow(t, "the gateway's sessions did not establish",
-				"gateway %s after %s: upstream session %s, mesh session %s", g.spec.name, bound, upstream, mesh)
+				"gateway %s after %s: upstream session %s, mesh session %s, %d sessions relayed", g.spec.name, bound, upstream, mesh, open)
 		}
 		time.Sleep(acPoll)
 	}
@@ -869,6 +879,25 @@ func (g *acGateway) awaitNoOtherAnnouncer(t *testing.T, bound time.Duration) {
 		if time.Now().After(deadline) {
 			require.FailNow(t, "the gateway still sees another announcer",
 				"gateway %s sees %+v for %s after %s", g.spec.name, got, acPrefix, bound)
+		}
+		time.Sleep(acPoll)
+	}
+}
+
+// awaitOtherAnnouncer waits up to bound until the gateway's owner, reading
+// its own RIB, sees another announcer of the prefix. A read error fails.
+func (g *acGateway) awaitOtherAnnouncer(t *testing.T, bound time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		got, err := g.announcers.Announcers(context.Background(), acPrefix)
+		require.NoError(t, err, "gateway %s could not list the announcers of %s", g.spec.name, acPrefix)
+		if len(got) > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			require.FailNow(t, "the gateway sees no other announcer",
+				"gateway %s sees no other announcer of %s after %s", g.spec.name, acPrefix, bound)
 		}
 		time.Sleep(acPoll)
 	}
@@ -1086,7 +1115,11 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		// a is the last announcer, so only the stale verdict can withdraw it.
 		// The upstream can lose b's path before b's withdrawal reaches a over
 		// the mesh, and a applies the last-announcer floor from its own RIB:
-		// a must see no other announcer before its rounds are driven.
+		// a must see no other announcer before its rounds are driven. b's
+		// announcement can still be in flight to a when the upstream holds
+		// both paths: a sees b's route first, so the empty RIB below is b's
+		// withdrawal and not an announcement yet to arrive.
+		lab.a.awaitOtherAnnouncer(t, acSessionBound)
 		lab.b.verdicts.set(false)
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.a)
 		lab.a.awaitNoOtherAnnouncer(t, acWithdrawBound)
@@ -1130,7 +1163,8 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		proxy := lab.a.proxy
 		// The upstream's announcements can arrive before b's mesh session
 		// with a is up: wait for both of a's BGP sessions, each relayed by
-		// the proxy, to be ESTABLISHED before the kill.
+		// the proxy, to be ESTABLISHED before the kill, and for the proxy to
+		// relay only those two (an earlier attempt's reader has ended).
 		lab.awaitSessionsEstablished(t, acSessionBound, lab.a)
 		require.Equal(t, int32(2), proxy.open.Load(), "gateway a's upstream and mesh sessions do not both run through the wire proxy")
 		require.NotZero(t, proxy.messages.Load(), "the wire proxy relayed nothing from gateway a")
