@@ -2590,6 +2590,11 @@ func TestGetGroup_MembersError(t *testing.T) {
 			wantReason: MembersNotListedReason,
 		},
 		{
+			name:       "sdk unavailable over an embedded unknown method",
+			membersErr: sdkerrors.Wrap(embedded.NewUnknownMethodError("IAM.Group", "ListMembers"), sdkerrors.CodeUnavailable, "iam.ListMembers", "backend down"),
+			wantReason: membersBackendUnavailableReason,
+		},
+		{
 			name:       "sdk timeout",
 			membersErr: sdkerrors.NewTimeout("iam.ListMembers", "qrdb-7.internal:7443 member scan timed out"),
 			wantReason: membersLookupTimedOutReason,

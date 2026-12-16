@@ -768,18 +768,19 @@ const (
 // code, its gRPC code, or a context deadline or cancellation), never err's
 // own text.
 func membersUnavailableReason(err error) string {
+	// An SDK error carries its category in its own code, which decides over
+	// anything it wraps: a canceled SDK call that wraps a deadline is a
+	// cancellation, an explicit CodeUnknown that wraps a NotFound status is
+	// not proof the group has no member list, and a CodeUnavailable that
+	// wraps an embedded unknown-method error is an unavailable backend.
+	var sdkErr *sdkerrors.QBError
+	if errors.As(err, &sdkErr) {
+		return membersSDKReason(sdkErr.Code)
+	}
 	// The pinned embedded transport does not route IAM.Group/ListMembers:
 	// its UnknownMethodError carries no gRPC status.
 	if isUnknownMethod(err) {
 		return MembersNotListedReason
-	}
-	// An SDK error carries its category in its own code, which decides over
-	// any context error or gRPC status it wraps: a canceled SDK call that
-	// wraps a deadline is a cancellation, and an explicit CodeUnknown that
-	// wraps a NotFound status is not proof the group has no member list.
-	var sdkErr *sdkerrors.QBError
-	if errors.As(err, &sdkErr) {
-		return membersSDKReason(sdkErr.Code)
 	}
 	switch {
 	// Only a deadline's expiry is a timeout: a cancellation, which can come
