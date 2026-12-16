@@ -274,6 +274,35 @@ func TestIntegrationRunner_PXERunsInALegOnItsOwnDaemon(t *testing.T) {
 	}
 }
 
+// The p2p-legacy-removal suite has its own runner target; it must also be in
+// ALL_TARGETS and one leg, or the integration CI legs pass without running
+// it (#3232). It needs no daemon, so it is a TARGET_NO_DAEMON suite.
+func TestIntegrationRunner_P2PLegacyRemovalRunsInALeg(t *testing.T) {
+	const target = "p2p-legacy-removal"
+	listing, err := runIntegrationRunner(t, "legs")
+	require.NoError(t, err, listing)
+	lines := strings.Split(strings.TrimSpace(listing), "\n")
+	require.NotEmpty(t, lines)
+	all := strings.Fields(lines[0])
+	require.NotEmpty(t, all)
+	require.Equal(t, "all", all[0])
+	require.Contains(t, all[1:], target, "%s is in ALL_TARGETS", target)
+
+	var legs []string
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && slices.Contains(fields[1:], target) {
+			legs = append(legs, fields[0])
+		}
+	}
+	require.Len(t, legs, 1, "%s is in exactly one leg", target)
+
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), integrationRunnerPath))
+	require.NoError(t, err)
+	require.Equal(t, "1", runnerMapEntry(string(data), "TARGET_NO_DAEMON", target),
+		"%s runs in-process, without the shared platformd", target)
+}
+
 func TestIntegrationLegFindingsAcceptAPartition(t *testing.T) {
 	listing := "all a b c compute\nleg-1 a c\nleg-2 b compute\n"
 	require.Empty(t, integrationLegFindings(listing, []int{1, 2}))
