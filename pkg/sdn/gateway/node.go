@@ -223,6 +223,14 @@ func (g *Gateway) Start(ctx context.Context) error {
 		return &ErrInvalidState{Expected: GatewayStateStopped, Actual: currentState}
 	}
 
+	// A disabled gateway skipped validation of every section, so it does
+	// nothing: no sweep, no pipeline, no handler. BuildGateway refuses it
+	// too; this guards direct callers of NewGateway.
+	if !g.config.Enabled {
+		g.state.Store(uint32(GatewayStateStopped))
+		return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "enabled-check", Cause: ErrGatewayNotEnabled}
+	}
+
 	// VIPs a crashed predecessor left for FHRP groups since removed go
 	// before any service starts, so neither ARP/ND nor the host firewall
 	// ever sees an address no runner owns. Only the process that owns the
