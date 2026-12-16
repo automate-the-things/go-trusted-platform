@@ -85,8 +85,9 @@ type RegistryAttestationConfig struct {
 	RequiredPCRs map[int][]byte `yaml:"required_pcrs" json:"required_pcrs"`
 
 	// AllowedAIKs enrolls the Attestation Identity Keys the registry trusts,
-	// each as its AIKFingerprint (hex SHA-256 of the canonical PKIX public
-	// key). VerifyClient accepts a quote only under an enrolled AIK: if
+	// each as the hex SHA-256 of its canonical PKIX (DER) public key, as
+	// `openssl pkey -pubin -in aik.pem -outform DER | sha256sum` prints it
+	// from the trusted public key. VerifyClient accepts a quote only under an enrolled AIK: if
 	// empty, no client verifies.
 	AllowedAIKs []string `yaml:"allowed_aiks" json:"allowed_aiks"`
 
