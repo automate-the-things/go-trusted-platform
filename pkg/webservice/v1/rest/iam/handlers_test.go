@@ -2600,6 +2600,16 @@ func TestGetGroup_MembersError(t *testing.T) {
 			wantReason: membersLookupFailedReason,
 		},
 		{
+			name:       "sdk canceled over a deadline",
+			membersErr: sdkerrors.Wrap(fmt.Errorf("qrdb-7.internal:7443: %w", context.DeadlineExceeded), sdkerrors.CodeCanceled, "iam.ListMembers", "member scan canceled"),
+			wantReason: membersLookupFailedReason,
+		},
+		{
+			name:       "sdk unknown over a not found status",
+			membersErr: sdkerrors.Wrap(status.Error(codes.NotFound, "qrdb-7.internal row missing"), sdkerrors.CodeUnknown, "iam.ListMembers", "scan failed"),
+			wantReason: membersLookupFailedReason,
+		},
+		{
 			name:       "sdk not found over an internal status",
 			membersErr: sdkerrors.Wrap(status.Error(codes.Internal, "qrdb-7.internal row missing"), sdkerrors.CodeNotFound, "iam.ListMembers", "no member list"),
 			wantReason: membersLookupNotFoundReason,

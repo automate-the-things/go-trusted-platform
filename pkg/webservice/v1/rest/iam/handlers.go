@@ -768,26 +768,25 @@ const (
 // code, its gRPC code, or a context deadline or cancellation), never err's
 // own text.
 func membersUnavailableReason(err error) string {
-	switch {
 	// The pinned embedded transport does not route IAM.Group/ListMembers:
 	// its UnknownMethodError carries no gRPC status.
-	case isUnknownMethod(err):
+	if isUnknownMethod(err) {
 		return MembersNotListedReason
+	}
+	// An SDK error carries its category in its own code, which decides over
+	// any context error or gRPC status it wraps: a canceled SDK call that
+	// wraps a deadline is a cancellation, and an explicit CodeUnknown that
+	// wraps a NotFound status is not proof the group has no member list.
+	var sdkErr *sdkerrors.QBError
+	if errors.As(err, &sdkErr) {
+		return membersSDKReason(sdkErr.Code)
+	}
+	switch {
 	// Only a deadline's expiry is a timeout: a cancellation, which can come
 	// while the deadline is still ahead, is the generic failure.
-	case errors.Is(err, context.DeadlineExceeded), sdkerrors.IsTimeout(err):
+	case errors.Is(err, context.DeadlineExceeded):
 		return membersLookupTimedOutReason
-	case errors.Is(err, context.Canceled), sdkerrors.IsCanceled(err):
-		return membersLookupFailedReason
-	// An SDK-native error carries its category in its own code, which can
-	// differ from any gRPC status it wraps.
-	case sdkerrors.IsNotFound(err):
-		return membersLookupNotFoundReason
-	case sdkerrors.IsForbidden(err), sdkerrors.IsUnauthorized(err):
-		return membersLookupRefusedReason
-	case sdkerrors.IsUnavailable(err):
-		return membersBackendUnavailableReason
-	case sdkerrors.Code(err) != sdkerrors.CodeUnknown:
+	case errors.Is(err, context.Canceled):
 		return membersLookupFailedReason
 	}
 	switch status.Code(err) {
@@ -800,6 +799,26 @@ func membersUnavailableReason(err error) string {
 	case codes.PermissionDenied, codes.Unauthenticated:
 		return membersLookupRefusedReason
 	case codes.Unavailable:
+		return membersBackendUnavailableReason
+	default:
+		return membersLookupFailedReason
+	}
+}
+
+// membersSDKReason is the members_unavailable reason for an SDK error
+// code. A cancellation, an explicit CodeUnknown and every code without a
+// class of its own are the generic failure.
+func membersSDKReason(code sdkerrors.ErrorCode) string {
+	switch code {
+	case sdkerrors.CodeUnimplemented:
+		return MembersNotListedReason
+	case sdkerrors.CodeTimeout:
+		return membersLookupTimedOutReason
+	case sdkerrors.CodeNotFound:
+		return membersLookupNotFoundReason
+	case sdkerrors.CodeForbidden, sdkerrors.CodeUnauthorized:
+		return membersLookupRefusedReason
+	case sdkerrors.CodeUnavailable:
 		return membersBackendUnavailableReason
 	default:
 		return membersLookupFailedReason
