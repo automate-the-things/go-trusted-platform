@@ -31,7 +31,7 @@ import (
 func validOverlayServiceConfig() *OverlayServiceConfig {
 	return &OverlayServiceConfig{
 		Enabled:           true,
-		LocalVTEP:         netip.MustParseAddr("10.4.100.20"),
+		LocalVTEP:         netip.MustParseAddr("192.0.2.20"),
 		UnderlayInterface: "vtep0",
 		UnderlayMTU:       9216,
 		AccessPort:        "patch-workloads",
@@ -47,11 +47,11 @@ func validOverlayServiceConfig() *OverlayServiceConfig {
 // withOverlayIRB turns symmetric IRB on in an overlay config: both VNIs
 // routed, the anycast gateway MAC, an L3VNI and the route reflector it needs.
 func withOverlayIRB(c *OverlayServiceConfig) {
-	c.VNIs[0].Subnet = netip.MustParsePrefix("10.40.1.0/24")
-	c.VNIs[1].Subnet = netip.MustParsePrefix("10.40.2.0/24")
+	c.VNIs[0].Subnet = netip.MustParsePrefix("198.51.100.0/25")
+	c.VNIs[1].Subnet = netip.MustParsePrefix("198.51.100.128/25")
 	c.AnycastGatewayMAC = "02:aa:aa:aa:aa:aa"
 	c.L3VNI = 50000
-	c.RRPeers = []bgp.NeighborConfig{{Address: netip.MustParseAddr("10.4.100.10"), ASN: 65000}}
+	c.RRPeers = []bgp.NeighborConfig{{Address: netip.MustParseAddr("192.0.2.10"), ASN: 65000}}
 }
 
 func TestPortState_String(t *testing.T) {
@@ -481,7 +481,7 @@ func TestEdgeConfig_Validate(t *testing.T) {
 	}{
 		{
 			name:        "valid enabled config",
-			config:      EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50},
+			config:      EdgeConfig{Enabled: true, Listen: "203.0.113.1:9443", MaxDevices: 100, MaxServices: 50},
 			expectError: false,
 		},
 		{
@@ -571,7 +571,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre1", Type: "gre",
 				Local: "198.51.100.4", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.1/30",
+				TunnelIP: "203.0.113.1/30",
 			},
 			expectError: false,
 		},
@@ -580,7 +580,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre2", Type: "gre",
 				Local: "198.51.100.5", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.5/30", TunnelIPv6: "2001:db8::1/64",
+				TunnelIP: "203.0.113.5/30", TunnelIPv6: "2001:db8::1/64",
 			},
 			expectError: false,
 		},
@@ -589,7 +589,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "", Type: "gre",
 				Local: "198.51.100.4", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.1",
+				TunnelIP: "203.0.113.1",
 			},
 			expectError: true,
 		},
@@ -598,7 +598,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre1", Type: "",
 				Local: "198.51.100.4", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.1",
+				TunnelIP: "203.0.113.1",
 			},
 			expectError: true,
 		},
@@ -607,7 +607,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre1", Type: "gre",
 				Local: "", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.1",
+				TunnelIP: "203.0.113.1",
 			},
 			expectError: true,
 		},
@@ -616,7 +616,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre1", Type: "gre",
 				Local: "198.51.100.4", Remote: "",
-				TunnelIP: "10.255.0.1",
+				TunnelIP: "203.0.113.1",
 			},
 			expectError: true,
 		},
@@ -654,7 +654,7 @@ func TestNATConfig_Validate(t *testing.T) {
 			name: "valid enabled config",
 			config: NATConfig{
 				Enabled:        true,
-				ExternalIP:     "192.168.1.1",
+				ExternalIP:     "192.0.2.1",
 				PortRangeStart: 1024,
 				PortRangeEnd:   65535,
 				MaxSessions:    10000,
@@ -671,15 +671,15 @@ func TestNATConfig_Validate(t *testing.T) {
 			config: NATConfig{
 				Enabled: true, PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10000,
 				Uplinks: []NATUplinkConfig{{Name: "isp-a", Addresses: []string{"198.51.100.4"}, Default: true}, {Name: "isp-b", Addresses: []string{"192.0.2.4-192.0.2.5"}}},
-				Static:  []NATStaticConfig{{Internal: "10.4.200.10", External: "203.0.113.4"}, {Internal: "10.4.200.11", External: "192.0.2.6", Uplink: "isp-b"}},
+				Static:  []NATStaticConfig{{Internal: "198.51.100.10", External: "203.0.113.4"}, {Internal: "198.51.100.11", External: "192.0.2.6", Uplink: "isp-b"}},
 			},
 			expectError: false,
 		},
 		{
 			name: "static without uplinks",
 			config: NATConfig{
-				Enabled: true, ExternalIP: "192.168.1.1", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10000,
-				Static: []NATStaticConfig{{Internal: "10.4.200.10", External: "203.0.113.4"}},
+				Enabled: true, ExternalIP: "192.0.2.1", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10000,
+				Static: []NATStaticConfig{{Internal: "198.51.100.10", External: "203.0.113.4"}},
 			},
 			expectError: true,
 		},
@@ -712,7 +712,7 @@ func TestNATConfig_Validate(t *testing.T) {
 			config: NATConfig{
 				Enabled: true, PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10000,
 				Uplinks: []NATUplinkConfig{{Name: "isp-a", Addresses: []string{"198.51.100.4"}}},
-				Static:  []NATStaticConfig{{Internal: "10.4.200.10", External: "203.0.113.4", Uplink: "starlink"}},
+				Static:  []NATStaticConfig{{Internal: "198.51.100.10", External: "203.0.113.4", Uplink: "starlink"}},
 			},
 			expectError: true,
 		},
@@ -740,7 +740,7 @@ func TestNATConfig_Validate(t *testing.T) {
 			name: "invalid port range",
 			config: NATConfig{
 				Enabled:        true,
-				ExternalIP:     "192.168.1.1",
+				ExternalIP:     "192.0.2.1",
 				PortRangeStart: 65535,
 				PortRangeEnd:   1024,
 				MaxSessions:    10000,
@@ -751,7 +751,7 @@ func TestNATConfig_Validate(t *testing.T) {
 			name: "zero max sessions",
 			config: NATConfig{
 				Enabled:        true,
-				ExternalIP:     "192.168.1.1",
+				ExternalIP:     "192.0.2.1",
 				PortRangeStart: 1024,
 				PortRangeEnd:   65535,
 				MaxSessions:    0,
@@ -1109,8 +1109,13 @@ func TestDHCPServiceConfig_Validate(t *testing.T) {
 	}{
 		{
 			name:        "valid config",
-			config:      DHCPServiceConfig{Enabled: true, Interface: "eth0"},
+			config:      DHCPServiceConfig{Enabled: true, Interface: "eth0", Zone: "provisioning"},
 			expectError: false,
+		},
+		{
+			name:        "no pool source",
+			config:      DHCPServiceConfig{Enabled: true, Interface: "eth0"},
+			expectError: true,
 		},
 		{
 			name:        "disabled skips validation",
@@ -1156,7 +1161,7 @@ func TestOverlayServiceConfig_Validate(t *testing.T) {
 		{name: "accepts top private overlay ASN", edit: func(c *OverlayServiceConfig) { c.OverlayASN = 65534 }},
 		{name: "requires VXLAN port", edit: func(c *OverlayServiceConfig) { c.VXLANPort = 0 }, field: "vxlan-port"},
 		{name: "rejects a passive route reflector peer", edit: func(c *OverlayServiceConfig) {
-			c.RRPeers = []bgp.NeighborConfig{{Address: netip.MustParseAddr("10.4.100.10"), ASN: 65000, PassiveMode: true}}
+			c.RRPeers = []bgp.NeighborConfig{{Address: netip.MustParseAddr("192.0.2.10"), ASN: 65000, PassiveMode: true}}
 		}, field: "rr-peers"},
 		{name: "rejects negative max VNIs", edit: func(c *OverlayServiceConfig) { c.MaxVNIs = -1 }, field: "max-vnis"},
 		{name: "requires a VNI to join", edit: func(c *OverlayServiceConfig) { c.VNIs = nil; c.DefaultVNI = 0 }, field: "vnis"},
@@ -1184,19 +1189,19 @@ func TestOverlayServiceConfig_Validate(t *testing.T) {
 		}, field: "vnis"},
 		{name: "rejects a VNI subnet with host bits set", edit: func(c *OverlayServiceConfig) {
 			withOverlayIRB(c)
-			c.VNIs[1].Subnet = netip.MustParsePrefix("10.40.2.5/24")
+			c.VNIs[1].Subnet = netip.MustParsePrefix("198.51.100.133/25")
 		}, field: "vnis"},
 		{name: "rejects a VNI subnet with no gateway address", edit: func(c *OverlayServiceConfig) {
 			withOverlayIRB(c)
-			c.VNIs[1].Subnet = netip.MustParsePrefix("10.40.2.0/32")
+			c.VNIs[1].Subnet = netip.MustParsePrefix("198.51.100.128/32")
 		}, field: "vnis"},
 		{name: "rejects overlapping VNI subnets", edit: func(c *OverlayServiceConfig) {
 			withOverlayIRB(c)
-			c.VNIs[1].Subnet = netip.MustParsePrefix("10.40.1.128/25")
+			c.VNIs[1].Subnet = netip.MustParsePrefix("198.51.100.64/26")
 		}, field: "vnis"},
 		{name: "rejects a VNI subnet containing an earlier listed one", edit: func(c *OverlayServiceConfig) {
 			withOverlayIRB(c)
-			c.VNIs[1].Subnet = netip.MustParsePrefix("10.40.0.0/16")
+			c.VNIs[1].Subnet = netip.MustParsePrefix("198.51.100.0/24")
 		}, field: "vnis"},
 		{name: "requires the anycast MAC with a VNI subnet", edit: func(c *OverlayServiceConfig) { withOverlayIRB(c); c.AnycastGatewayMAC = "" }, field: "anycast-gateway-mac"},
 		{name: "rejects the anycast MAC without a VNI subnet", edit: func(c *OverlayServiceConfig) { c.AnycastGatewayMAC = "02:aa:aa:aa:aa:aa" }, field: "anycast-gateway-mac"},
@@ -1217,7 +1222,7 @@ func TestOverlayServiceConfig_Validate(t *testing.T) {
 		{name: "ignores a disabled IPsec section", edit: func(c *OverlayServiceConfig) { c.IPsec = &ipsecconfig.Config{LocalAddress: "nonsense"} }},
 		{name: "rejects IPsec on another local address", edit: func(c *OverlayServiceConfig) {
 			withOverlayIPsec(c)
-			c.IPsec.LocalAddress = "10.4.100.21"
+			c.IPsec.LocalAddress = "192.0.2.21"
 		}, field: "ipsec.local-address"},
 		{name: "rejects IPsec guarding another interface", edit: func(c *OverlayServiceConfig) {
 			withOverlayIPsec(c)
@@ -1254,7 +1259,7 @@ func withOverlayIPsec(c *OverlayServiceConfig) {
 		Enabled:         true,
 		FabricInterface: c.UnderlayInterface,
 		LocalAddress:    c.LocalVTEP.String(),
-		StaticPeers:     []string{"10.4.100.10"},
+		StaticPeers:     []string{"192.0.2.10"},
 		Token:           ipsecconfig.TokenConfig{Handle: "6970736563"},
 	}
 }
@@ -1293,8 +1298,8 @@ func TestOverlayServiceConfig_AnycastGateways(t *testing.T) {
 			t.Fatalf("anycastGateways() = %v", err)
 		}
 		want := map[uint32]netip.Addr{
-			40100: netip.MustParseAddr("10.40.1.1"),
-			40200: netip.MustParseAddr("10.40.2.1"),
+			40100: netip.MustParseAddr("198.51.100.1"),
+			40200: netip.MustParseAddr("198.51.100.129"),
 		}
 		if !maps.Equal(gateways, want) {
 			t.Errorf("gateways = %v, want %v (VNI 40300 has no subnet and stays bridged)", gateways, want)
@@ -1312,7 +1317,7 @@ func TestOverlayServiceConfig_AnycastGateways(t *testing.T) {
 	t.Run("a subnet without a gateway address is a typed error", func(t *testing.T) {
 		cfg := validOverlayServiceConfig()
 		withOverlayIRB(cfg)
-		cfg.VNIs[0].Subnet = netip.MustParsePrefix("10.40.1.7/32")
+		cfg.VNIs[0].Subnet = netip.MustParsePrefix("198.51.100.7/32")
 		var invalid *ErrOverlayConfigInvalid
 		if _, _, err := cfg.anycastGateways(); !errors.As(err, &invalid) || invalid.Field != "vnis" {
 			t.Errorf("anycastGateways() = %v, want *ErrOverlayConfigInvalid naming vnis", err)
@@ -1323,8 +1328,8 @@ func TestOverlayServiceConfig_AnycastGateways(t *testing.T) {
 func TestOverlayServiceConfig_RouterMAC(t *testing.T) {
 	cfg := validOverlayServiceConfig()
 	withOverlayIRB(cfg)
-	if got, want := cfg.routerMAC(), (net.HardwareAddr{0x02, 0x00, 10, 4, 100, 20}); !bytes.Equal(got, want) {
-		t.Errorf("routerMAC() = %s, want %s from local-vtep 10.4.100.20", got, want)
+	if got, want := cfg.routerMAC(), (net.HardwareAddr{0x02, 0x00, 192, 0, 2, 20}); !bytes.Equal(got, want) {
+		t.Errorf("routerMAC() = %s, want %s from local-vtep 192.0.2.20", got, want)
 	}
 	cfg.L3VNI = 0
 	if got := cfg.routerMAC(); got != nil {

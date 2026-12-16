@@ -407,8 +407,12 @@ export interface CheckIAMPermissionResponse {
   reason?: string;
   /** Evaluation time in nanoseconds */
   evaluationTimeNs?: number;
-  /** Response timestamp */
-  timestamp: string;
+  /**
+   * Response timestamp (RFC 3339), set only when the server answers one.
+   * The REST permission check carries none, so it is absent there, never
+   * an empty string.
+   */
+  timestamp?: string;
 }
 
 /**
@@ -577,7 +581,13 @@ export interface IAMPolicy {
   description?: string;
   /** Priority */
   priority: number;
-  /** Policy spec YAML (base64) */
+  /**
+   * Policy spec. getPolicy, createPolicy and updatePolicy return it as plain
+   * YAML text. listPolicies returns it as the list route sends it: the spec
+   * bytes base64-encoded (YAML text from a transport that sends text);
+   * decodeIAMPolicySpec turns either into the YAML text. createPolicy,
+   * updatePolicy and validatePolicy accept either form and send the YAML.
+   */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;
@@ -599,7 +609,7 @@ export interface CreateIAMPolicyRequest {
   description?: string;
   /** Priority */
   priority?: number;
-  /** Policy spec YAML (base64) */
+  /** Policy spec as YAML text, or base64 of it as listPolicies returns it; the server gets the YAML */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;
@@ -639,7 +649,7 @@ export interface UpdateIAMPolicyRequest {
   description?: string;
   /** Updated priority */
   priority?: number;
-  /** Updated policy spec YAML (base64) */
+  /** Updated policy spec as YAML text, or base64 of it as listPolicies returns it; the server gets the YAML */
   specYaml?: string;
   /** Updated labels */
   labels?: Record<string, string>;
@@ -661,7 +671,7 @@ export interface DeleteIAMPolicyRequest {
 export interface ValidateIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
-  /** Policy spec YAML (base64) */
+  /** Policy spec as YAML text, or base64 of it as listPolicies returns it; the server gets the YAML */
   specYaml: string;
 }
 
@@ -683,6 +693,11 @@ export interface ValidateIAMPolicyResponse {
 export interface TestIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
+  /**
+   * Name of the policy to evaluate the case against. Optional: without it
+   * the request is the tenant-wide policy test it always was.
+   */
+  policyName?: string;
   /** Subject ID */
   subjectId: string;
   /** Roles */
