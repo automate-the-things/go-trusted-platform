@@ -138,7 +138,6 @@ func TestCeremonyGRPC_Success(t *testing.T) {
 	}
 }
 
-
 // TestCeremony_InitValidationErrorIsInvalidArgument pins that a backend
 // error matching ErrCeremonyInvalidInit (a bad threshold or officer count)
 // reaches a gRPC client as InvalidArgument and a REST client as 400, not as
