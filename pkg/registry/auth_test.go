@@ -257,7 +257,6 @@ func TestAuthenticate_Success(t *testing.T) {
 	}
 }
 
-
 // The handler's allowlist keeps its enrollment form (the hex of the AIK's
 // first 16 bytes): the canonical-fingerprint enrollment is VerifyClient's
 // alone, so a handler configured before it still accepts its clients
