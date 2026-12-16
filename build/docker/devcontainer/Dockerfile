@@ -1,7 +1,7 @@
 # go-trusted-platform devcontainer: one Dockerfile, the shipped stages built
 # FROM base-os (handbook devcontainer.md §1).
 #
-#   tools-fetch  build-only: govulncheck and trivy, built or downloaded into /out
+#   tools-fetch  build-only: govulncheck and trivy, built from source into /out
 #                (the only stage that reaches github.com)
 #   tools-bin    scratch + /out: the tools image, content-addressed by
 #                scripts/tool-pins.sh (`make -s tools-image`); CI publishes it
@@ -68,7 +68,6 @@ ARG GO_IMAGE
 # gosec are not here: the Makefile builds each from its build/tools-src module,
 # whose cache the modules stage downloads.
 FROM ${GO_IMAGE} AS tools-fetch
-ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 RUN --mount=type=secret,id=goproxy \
@@ -77,18 +76,17 @@ RUN --mount=type=secret,id=goproxy \
     GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) arch=64bit; sum="${TRIVY_SHA256_LINUX_AMD64}" ;; \
-      arm64) arch=ARM64; sum="${TRIVY_SHA256_LINUX_ARM64}" ;; \
-      *) echo "no trivy pin for ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    v="${TRIVY_VERSION#v}"; \
-    f="trivy_${v}_Linux-${arch}.tar.gz"; \
-    curl -fsSL --retry 12 --retry-delay 20 --retry-max-time 300 -o "/tmp/${f}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${f}"; \
-    echo "${sum}  /tmp/${f}" > /tmp/trivy.sha256; \
-    sha256sum -c /tmp/trivy.sha256; \
-    tar -xzf "/tmp/${f}" -C /out trivy; \
-    rm -f "/tmp/${f}"
+    mkdir /tmp/trivy; \
+    cd /tmp/trivy; \
+    go mod init trivy-build; \
+    for attempt in 1 2 3; do \
+      go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}" "golang.org/x/net@${XNET_VERSION}" && break; \
+      [ "$attempt" -lt 3 ] || exit 1; \
+      echo "trivy: go get attempt ${attempt} failed; retrying" >&2; sleep 10; \
+    done; \
+    go install -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" github.com/aquasecurity/trivy/cmd/trivy; \
+    cd /; \
+    rm -rf /tmp/trivy
 
 # The tools image: the binaries alone, so `make docker-build-toolchain` unpacks
 # /out from it into the `tools` build context.
