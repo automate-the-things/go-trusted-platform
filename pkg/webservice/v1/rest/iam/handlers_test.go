@@ -2657,12 +2657,18 @@ func TestGetGroup_MembersError(t *testing.T) {
 				},
 			}
 
-			handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+			var logs bytes.Buffer
+			writer := &mockHttpWriter{}
+			handlers := NewIAMHandlers(logging.NewLogger(slog.LevelDebug, &logs), iamClient, &mockPEPClient{}, writer)
 
 			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/groups/engineering", nil, map[string]string{"tenant": "tenant-1", "id": "engineering"})
 			rec := httptest.NewRecorder()
 
 			handlers.GetGroup(rec, req)
+
+			// The lookup's cause is logged server-side, its detail with it.
+			assert.Contains(t, logs.String(), "group members unavailable")
+			assert.Contains(t, logs.String(), tc.membersErr.Error())
 
 			require.Equal(t, http.StatusOK, writer.lastStatus)
 			body, err := json.Marshal(writer.lastPayload)
