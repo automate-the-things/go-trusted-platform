@@ -461,8 +461,8 @@ func TestVerifyClientRequiresAnEnrolledAIK(t *testing.T) {
 // TestNewRegistryRefusesLegacyAllowedAIKs: an allowed_aiks entry VerifyClient
 // can never match (the old 32-character prefix, a non-hex string) fails
 // construction with an error naming allowed_aiks and the re-enrollment,
-// rather than a registry that refuses every client; a fingerprint loads
-// (#3248).
+// rather than a registry that refuses every client; a fingerprint loads,
+// upper-cased and padded, and verifies its client (#3248).
 func TestNewRegistryRefusesLegacyAllowedAIKs(t *testing.T) {
 	q := newTestQuoter(t)
 	for name, entry := range map[string]string{
@@ -492,7 +492,12 @@ func TestNewRegistryRefusesLegacyAllowedAIKs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRegistry with an enrolled fingerprint: %v", err)
 	}
-	_ = reg.Close()
+	defer func() { _ = reg.Close() }()
+	// The upper-cased, padded entry that loaded also matches: VerifyClient
+	// accepts the enrolled AIK's quote.
+	if err := reg.VerifyClient(context.Background(), q.evidence(t, reg, "client-1", map[int][]byte{7: testPCR7[:]})); err != nil {
+		t.Fatalf("VerifyClient under the upper-cased, padded enrollment: %v", err)
+	}
 }
 
 // TestAIKFingerprintIsCanonical: DER and PEM encodings of one key share a
