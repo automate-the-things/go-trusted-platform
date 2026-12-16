@@ -22,7 +22,7 @@ import (
 	"time"
 
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 )
 
 // Boot-time behaviour of initBMCCertManagement.
@@ -49,7 +49,7 @@ func (d *bmcCertDeployer) GetWebCertificate(context.Context) (*x509.Certificate,
 }
 
 func (d *bmcCertDeployer) ReplaceWebCertificate(
-	_ context.Context, _ []byte, _ *memguard.MemoryEnclave) error {
+	_ context.Context, _ []byte, _ bmc.Secret) error {
 	d.replaced++
 	return nil
 }

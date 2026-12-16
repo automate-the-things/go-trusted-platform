@@ -26,6 +26,18 @@ against a golden policy, and only then serves bytes. On top of that, layers are
 encrypted individually under per-layer DEKs wrapped by a managed key, so the
 storage backend never holds plaintext.
 
+Status of this shape (row `registry`, in progress): the daemon starts the
+registry behind its own mTLS and token checks, with the registry's TLS
+listener and the attestation gate still off
+(`pkg/daemon/commands/registry_init.go`). The daemon holds no registry key on
+disk: it wires no encryptor, so a push or pull that asks the registry to
+encrypt or decrypt is refused with `ErrEncryptionNotConfigured` and stores
+nothing. The per-layer envelope of this page is superseded and not carried
+over: go-quicbaas `oci-registry` is the stack's one registry, images are
+encrypted in the ocicrypt encrypted-layer format before push or by a measured
+builder, layer keys exist only in go-xkms and the node agent, and no registry
+decrypts.
+
 ### Alternatives rejected
 
 | Alternative | Why it was rejected |
@@ -54,7 +66,9 @@ The capability row this feature implements is *"Attestation-gated OCI
 registry"*, Tier 1, reached through `services/registry` in the platform SDK.
 Everything below the platform — keys, blobs, identity — is reached through
 `go-quicbaas/sdk/go` and is never reimplemented here.
-`LocalKMSClient` and `FileStorageClient` exist for development and tests only;
+`FileStorageClient` exists for development and tests only. The daemon wires
+no `LocalKMSClient` and no encryptor (`pkg/daemon/commands/registry_init.go`),
+so it keeps no registry key on disk, as the row `registry` requires;
 the storage config's own doc comment names the stack's object-storage service as
 the sole supported production backend.
 

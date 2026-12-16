@@ -25,17 +25,17 @@ import (
 
 func newTestScriptGenerator(t *testing.T) *ScriptGenerator {
 	t.Helper()
-	return NewScriptGenerator("172.16.7.1:8080", slog.Default())
+	return NewScriptGenerator("198.19.7.1:8080", slog.Default())
 }
 
 func TestNewScriptGenerator(t *testing.T) {
-	gen := NewScriptGenerator("172.16.7.1:8080", slog.Default())
+	gen := NewScriptGenerator("198.19.7.1:8080", slog.Default())
 	require.NotNil(t, gen)
-	assert.Equal(t, "172.16.7.1:8080", gen.serverAddr)
+	assert.Equal(t, "198.19.7.1:8080", gen.serverAddr)
 }
 
 func TestNewScriptGenerator_NilLogger(t *testing.T) {
-	gen := NewScriptGenerator("172.16.7.1:8080", nil)
+	gen := NewScriptGenerator("198.19.7.1:8080", nil)
 	require.NotNil(t, gen)
 	assert.NotNil(t, gen.logger)
 }
@@ -47,8 +47,8 @@ func TestGenerateScript_Gateway(t *testing.T) {
 		MAC:               "52:54:00:aa:bb:cc",
 		Role:              "gateway",
 		Hostname:          "node-01",
-		KernelURL:         "http://172.16.7.1:8080/files/vmlinuz",
-		InitrdURL:         "http://172.16.7.1:8080/files/initramfs",
+		KernelURL:         "http://198.19.7.1:8080/files/vmlinuz",
+		InitrdURL:         "http://198.19.7.1:8080/files/initramfs",
 		ConfigServerURL:   "https://platformd:8443",
 		BootstrapStrategy: "dane",
 	}
@@ -56,12 +56,12 @@ func TestGenerateScript_Gateway(t *testing.T) {
 	script := gen.GenerateScript(info)
 
 	assert.True(t, strings.HasPrefix(script, "#!ipxe\n"))
-	assert.Contains(t, script, "kernel http://172.16.7.1:8080/files/vmlinuz")
+	assert.Contains(t, script, "kernel http://198.19.7.1:8080/files/vmlinuz")
 	assert.Contains(t, script, "platform_config=https://platformd:8443")
 	assert.Contains(t, script, "platform_role=gateway")
 	assert.Contains(t, script, "platform_hostname=node-01")
 	assert.Contains(t, script, "bootstrap_strategy=dane")
-	assert.Contains(t, script, "initrd http://172.16.7.1:8080/files/initramfs")
+	assert.Contains(t, script, "initrd http://198.19.7.1:8080/files/initramfs")
 	assert.Contains(t, script, "boot")
 }
 
@@ -72,8 +72,8 @@ func TestGenerateScript_ControlPlane(t *testing.T) {
 		MAC:               "52:54:00:11:22:33",
 		Role:              "control-plane",
 		Hostname:          "cp-01",
-		KernelURL:         "http://172.16.7.1:8080/files/vmlinuz",
-		InitrdURL:         "http://172.16.7.1:8080/files/initramfs",
+		KernelURL:         "http://198.19.7.1:8080/files/vmlinuz",
+		InitrdURL:         "http://198.19.7.1:8080/files/initramfs",
 		ConfigServerURL:   "https://platformd:8443",
 		BootstrapStrategy: "spki",
 	}
@@ -93,8 +93,8 @@ func TestGenerateScript_Worker(t *testing.T) {
 		MAC:               "52:54:00:dd:ee:ff",
 		Role:              "worker",
 		Hostname:          "worker-01",
-		KernelURL:         "http://172.16.7.1:8080/files/vmlinuz",
-		InitrdURL:         "http://172.16.7.1:8080/files/initramfs",
+		KernelURL:         "http://198.19.7.1:8080/files/vmlinuz",
+		InitrdURL:         "http://198.19.7.1:8080/files/initramfs",
 		ConfigServerURL:   "https://platformd:8443",
 		BootstrapStrategy: "auto",
 	}
@@ -114,8 +114,8 @@ func TestGenerateScript_ExtraArgs(t *testing.T) {
 		MAC:             "52:54:00:aa:bb:cc",
 		Role:            "gateway",
 		Hostname:        "node-02",
-		KernelURL:       "http://172.16.7.1:8080/files/vmlinuz",
-		InitrdURL:       "http://172.16.7.1:8080/files/initramfs",
+		KernelURL:       "http://198.19.7.1:8080/files/vmlinuz",
+		InitrdURL:       "http://198.19.7.1:8080/files/initramfs",
 		ConfigServerURL: "https://platformd:8443",
 		ExtraKernelArgs: []string{
 			"console=ttyS0,115200",
@@ -150,14 +150,14 @@ func TestGenerateScript_MinimalInfo(t *testing.T) {
 
 	info := &DeviceBootInfo{
 		MAC:       "52:54:00:00:00:01",
-		KernelURL: "http://172.16.7.1:8080/files/vmlinuz",
-		InitrdURL: "http://172.16.7.1:8080/files/initramfs",
+		KernelURL: "http://198.19.7.1:8080/files/vmlinuz",
+		InitrdURL: "http://198.19.7.1:8080/files/initramfs",
 	}
 
 	script := gen.GenerateScript(info)
 
 	assert.True(t, strings.HasPrefix(script, "#!ipxe\n"))
-	assert.Contains(t, script, "kernel http://172.16.7.1:8080/files/vmlinuz || goto boot_failed\n", "no arguments after the URL")
+	assert.Contains(t, script, "kernel http://198.19.7.1:8080/files/vmlinuz || goto boot_failed\n", "no arguments after the URL")
 	assert.NotContains(t, script, "platform_config=")
 	assert.NotContains(t, script, "platform_role=")
 	assert.NotContains(t, script, "platform_hostname=")
@@ -171,15 +171,15 @@ func TestGenerateDefaultMenu(t *testing.T) {
 		{
 			Name:        "alpine",
 			Description: "Alpine Linux 3.20",
-			Kernel:      "http://172.16.7.1:8080/files/vmlinuz",
-			Initrd:      "http://172.16.7.1:8080/files/initramfs",
+			Kernel:      "http://198.19.7.1:8080/files/vmlinuz",
+			Initrd:      "http://198.19.7.1:8080/files/initramfs",
 			Args:        "alpine_start=autoinstall",
 		},
 		{
 			Name:        "rescue",
 			Description: "Rescue Shell",
-			Kernel:      "http://172.16.7.1:8080/files/rescue-vmlinuz",
-			Initrd:      "http://172.16.7.1:8080/files/rescue-initramfs",
+			Kernel:      "http://198.19.7.1:8080/files/rescue-vmlinuz",
+			Initrd:      "http://198.19.7.1:8080/files/rescue-initramfs",
 		},
 	}
 
@@ -194,7 +194,7 @@ func TestGenerateDefaultMenu(t *testing.T) {
 	assert.Contains(t, menu, "--default alpine")
 	assert.Contains(t, menu, ":alpine")
 	assert.Contains(t, menu, ":rescue")
-	assert.Contains(t, menu, "kernel http://172.16.7.1:8080/files/vmlinuz alpine_start=autoinstall")
+	assert.Contains(t, menu, "kernel http://198.19.7.1:8080/files/vmlinuz alpine_start=autoinstall")
 	assert.Contains(t, menu, ":shell")
 	assert.Contains(t, menu, ":reboot")
 }
@@ -215,7 +215,7 @@ func TestGenerateDefaultMenu_Empty(t *testing.T) {
 func TestGenerateScript_RetriesAndGuardsItsArchitecture(t *testing.T) {
 	gen := NewScriptGenerator("http://198.51.100.1:8080", logging.DefaultLogger().Slog())
 	script := gen.GenerateScript(&DeviceBootInfo{
-		MAC: "dc:a6:32:01:36:c2", Hostname: "pi-01", Architecture: ArchitectureARM64,
+		MAC: "dc:a6:32:00:53:01", Hostname: "pi-01", Architecture: ArchitectureARM64,
 		KernelURL: "http://198.51.100.1:8080/data/media/aarch64-rpi/vmlinuz", InitrdURL: "http://198.51.100.1:8080/data/media/aarch64-rpi/initramfs",
 	})
 	assert.Contains(t, script, "iseq ${buildarch} arm64 || chain /menu.ipxe?arch=${buildarch}\n", "an x86 client never fetches the arm64 kernel")
@@ -231,13 +231,13 @@ func TestGenerateScript_RetriesAndGuardsItsArchitecture(t *testing.T) {
 func TestGenerateScript_BootsAnInstalledUKI(t *testing.T) {
 	gen := NewScriptGenerator("http://198.51.100.1:8080", logging.DefaultLogger().Slog())
 	script := gen.GenerateScript(&DeviceBootInfo{
-		MAC: "dc:a6:32:01:36:c2", Hostname: "pi-01", Role: "worker", Architecture: ArchitectureARM64,
+		MAC: "dc:a6:32:00:53:01", Hostname: "pi-01", Role: "worker", Architecture: ArchitectureARM64,
 		KernelURL:       "http://198.51.100.1:8080/data/media/aarch64-rpi/vmlinuz",
 		InitrdURL:       "http://198.51.100.1:8080/data/media/aarch64-rpi/initramfs",
 		ExtraKernelArgs: []string{"alpine_start=autoinstall platform_boot_model=diskless-nbd"},
-		BootImageURL:    "http://198.51.100.1:8080/boot/uki/dc:a6:32:01:36:c2.efi",
+		BootImageURL:    "http://198.51.100.1:8080/boot/uki/dc:a6:32:00:53:01.efi",
 	})
-	assert.Contains(t, script, "kernel http://198.51.100.1:8080/boot/uki/dc:a6:32:01:36:c2.efi || goto boot_failed\nboot || goto boot_failed\n")
+	assert.Contains(t, script, "kernel http://198.51.100.1:8080/boot/uki/dc:a6:32:00:53:01.efi || goto boot_failed\nboot || goto boot_failed\n")
 	assert.NotContains(t, script, "initrd ")
 	assert.NotContains(t, script, "vmlinuz")
 	assert.NotContains(t, script, "platform_", "no argument reaches the UKI")
@@ -250,7 +250,7 @@ func TestGenerateScript_BootsAnInstalledUKI(t *testing.T) {
 func TestGenerateScript_WithoutABootImageFetchesTheInitrd(t *testing.T) {
 	gen := NewScriptGenerator("http://198.51.100.1:8080", logging.DefaultLogger().Slog())
 	script := gen.GenerateScript(&DeviceBootInfo{
-		MAC: "dc:a6:32:01:36:c2", Hostname: "pi-01",
+		MAC: "dc:a6:32:00:53:01", Hostname: "pi-01",
 		KernelURL: "http://198.51.100.1:8080/vmlinuz", InitrdURL: "http://198.51.100.1:8080/initramfs",
 	})
 	assert.Contains(t, script, "kernel http://198.51.100.1:8080/vmlinuz platform_hostname=pi-01 || goto boot_failed\n"+

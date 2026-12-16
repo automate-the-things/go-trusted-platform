@@ -420,6 +420,29 @@ func (e ErrVirtualMediaRequiresBMC) Error() string {
 		e.Hostname)
 }
 
+// ErrEKCertConflict indicates a node that names its EK certificate both
+// inline (ek_cert) and by file (ek_cert_file).
+type ErrEKCertConflict struct {
+	Hostname string
+}
+
+func (e ErrEKCertConflict) Error() string {
+	return fmt.Sprintf("bootstrap: node %s: set ek_cert or ek_cert_file, not both", e.Hostname)
+}
+
+// ErrInvalidEKCert indicates a node's EK certificate that could not be read
+// or is not a PEM certificate.
+type ErrInvalidEKCert struct {
+	Hostname string
+	Cause    error
+}
+
+func (e ErrInvalidEKCert) Error() string {
+	return fmt.Sprintf("bootstrap: node %s: invalid EK certificate: %v", e.Hostname, e.Cause)
+}
+
+func (e ErrInvalidEKCert) Unwrap() error { return e.Cause }
+
 // ErrVirtualMediaBootFailed wraps any failure during the virtual-media boot
 // flow (ISO staging, BMC mount, boot device set, power reset, health wait).
 // The Cause preserves the underlying typed error for errors.As inspection.

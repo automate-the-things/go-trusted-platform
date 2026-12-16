@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -775,22 +776,26 @@ func TestCollectRequiredPackages_EmptyExtraPackages(t *testing.T) {
 // linux-lts build, so it is left out whenever the media carries another
 // kernel — prefetching it would drag linux-lts onto that node.
 func TestCollectRequiredPackages_GatewayRoleAddsJool(t *testing.T) {
+	rpi := tpconfig.GatewaydPackagesFor("linux-rpi")
 	cases := map[string]struct {
 		config *PreFetchConfig
-		want   bool
+		want   []string
 	}{
-		"gateway on linux-lts":      {&PreFetchConfig{GatewayRole: true}, true},
-		"gateway names linux-lts":   {&PreFetchConfig{GatewayRole: true, KernelPackage: "linux-lts"}, true},
-		"not a gateway":             {&PreFetchConfig{}, false},
-		"gateway on a FIPS kernel":  {&PreFetchConfig{GatewayRole: true, FIPS: true}, false},
-		"gateway on a built kernel": {&PreFetchConfig{GatewayRole: true, SkipKernel: true}, false},
-		"gateway on another kernel": {&PreFetchConfig{GatewayRole: true, KernelPackage: "linux-rpi"}, false},
+		"gateway on linux-lts":      {&PreFetchConfig{GatewayRole: true}, tpconfig.GatewaydPackages},
+		"gateway names linux-lts":   {&PreFetchConfig{GatewayRole: true, KernelPackage: "linux-lts"}, tpconfig.GatewaydPackages},
+		"gateway on linux-rpi":      {&PreFetchConfig{GatewayRole: true, KernelPackage: "linux-rpi"}, rpi},
+		"not a gateway":             {&PreFetchConfig{}, nil},
+		"not a gateway, linux-rpi":  {&PreFetchConfig{KernelPackage: "linux-rpi"}, nil},
+		"gateway on a FIPS kernel":  {&PreFetchConfig{GatewayRole: true, FIPS: true}, nil},
+		"gateway on a built kernel": {&PreFetchConfig{GatewayRole: true, SkipKernel: true}, nil},
+		"gateway on another kernel": {&PreFetchConfig{GatewayRole: true, KernelPackage: "linux-virt"}, nil},
 	}
+	all := append(append([]string{}, tpconfig.GatewaydPackages...), rpi...)
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			packages := CollectRequiredPackages(tc.config)
-			for _, pkg := range tpconfig.GatewaydPackages {
-				if tc.want {
+			for _, pkg := range all {
+				if slices.Contains(tc.want, pkg) {
 					assert.Contains(t, packages, pkg)
 				} else {
 					assert.NotContains(t, packages, pkg)

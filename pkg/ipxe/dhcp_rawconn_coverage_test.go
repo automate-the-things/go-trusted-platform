@@ -26,8 +26,8 @@ import (
 // TestCalculateUDPChecksum_OddPayload tests checksum calculation with odd
 // length payload to ensure the padding logic is covered.
 func TestCalculateUDPChecksum_OddPayload(t *testing.T) {
-	srcIP := net.ParseIP("192.168.1.1")
-	dstIP := net.ParseIP("192.168.1.2")
+	srcIP := net.ParseIP("192.0.2.1")
+	dstIP := net.ParseIP("192.0.2.2")
 	udpHeader := []byte{
 		0x00, 0x43, // Source port: 67
 		0x00, 0x44, // Dest port: 68
@@ -49,8 +49,8 @@ func TestCalculateUDPChecksum_OddPayload(t *testing.T) {
 // TestCalculateUDPChecksum_EvenPayload tests checksum calculation with even
 // length payload to ensure no padding is applied.
 func TestCalculateUDPChecksum_EvenPayload(t *testing.T) {
-	srcIP := net.ParseIP("192.168.1.1")
-	dstIP := net.ParseIP("192.168.1.2")
+	srcIP := net.ParseIP("192.0.2.1")
+	dstIP := net.ParseIP("192.0.2.2")
 	udpHeader := []byte{
 		0x00, 0x43, // Source port: 67
 		0x00, 0x44, // Dest port: 68
@@ -93,8 +93,8 @@ func TestCalculateUDPChecksum_CarryBits(t *testing.T) {
 // TestBuildUDP4Packet_VerifyChecksums verifies that both IP and UDP checksums
 // are correctly calculated in the built packet.
 func TestBuildUDP4Packet_VerifyChecksums(t *testing.T) {
-	srcIP := net.ParseIP("192.168.1.1")
-	dstIP := net.ParseIP("192.168.1.2")
+	srcIP := net.ParseIP("192.0.2.1")
+	dstIP := net.ParseIP("192.0.2.2")
 	payload := []byte("test payload data for checksum verification")
 
 	packet := buildUDP4Packet(srcIP, dstIP, 67, 68, payload)
@@ -161,8 +161,8 @@ func TestBuildUDP4Packet_VerifyChecksums(t *testing.T) {
 
 // TestBuildUDP4Packet_OddPayload tests packet building with odd length payload.
 func TestBuildUDP4Packet_OddPayload(t *testing.T) {
-	srcIP := net.ParseIP("10.0.0.1")
-	dstIP := net.ParseIP("10.0.0.2")
+	srcIP := net.ParseIP("198.51.100.1")
+	dstIP := net.ParseIP("198.51.100.2")
 	// Odd length payload to test the padding branch in checksum
 	payload := []byte{0x01, 0x02, 0x03, 0x04, 0x05} // 5 bytes
 
@@ -185,12 +185,12 @@ func TestBuildUDP4Packet_OddPayload(t *testing.T) {
 // TestIp4ToUint32_IPv4Mapped tests conversion of IPv4-mapped IPv6 addresses.
 func TestIp4ToUint32_IPv4Mapped(t *testing.T) {
 	// IPv4-mapped IPv6 addresses should convert correctly
-	ip := net.ParseIP("::ffff:192.168.1.1")
+	ip := net.ParseIP("::ffff:192.0.2.1")
 	result := ip4ToUint32(ip)
 
-	expected := uint32(0xC0A80101) // 192.168.1.1
+	expected := uint32(0xC0000201) // 192.0.2.1
 	if result != expected {
-		t.Errorf("ip4ToUint32(::ffff:192.168.1.1) = 0x%08X, want 0x%08X", result, expected)
+		t.Errorf("ip4ToUint32(::ffff:192.0.2.1) = 0x%08X, want 0x%08X", result, expected)
 	}
 }
 
@@ -226,8 +226,8 @@ func TestNewServerRawConn_ValidPort(t *testing.T) {
 
 // TestCalculateUDPChecksum_EmptyPayload tests checksum with empty payload.
 func TestCalculateUDPChecksum_EmptyPayload(t *testing.T) {
-	srcIP := net.ParseIP("192.168.1.1")
-	dstIP := net.ParseIP("192.168.1.2")
+	srcIP := net.ParseIP("192.0.2.1")
+	dstIP := net.ParseIP("192.0.2.2")
 	udpHeader := []byte{
 		0x00, 0x43, // Source port: 67
 		0x00, 0x44, // Dest port: 68
@@ -276,7 +276,7 @@ func TestCalculateUDPChecksum_EmptyPayload(t *testing.T) {
 
 // TestBuildUDP4Packet_EmptyPayload tests packet building with empty payload.
 func TestBuildUDP4Packet_EmptyPayload(t *testing.T) {
-	srcIP := net.ParseIP("192.168.1.1")
+	srcIP := net.ParseIP("192.0.2.1")
 	dstIP := net.ParseIP("255.255.255.255")
 
 	packet := buildUDP4Packet(srcIP, dstIP, 67, 68, []byte{})

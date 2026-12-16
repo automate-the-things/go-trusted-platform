@@ -28,10 +28,11 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/deployer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 )
 
 // bootNodeExample is the shipped VLAN 405 boot-node example.
-const bootNodeExample = "../../configs/bootstrap/edge-01-vlan405.example.yaml"
+const bootNodeExample = "../../configs/bootstrap/pi-netboot.example.yaml"
 
 // bootNodeAddress is edge-01's address on VLAN 405: the boot server and, until
 // the CM4 is proven, the control plane.
@@ -75,7 +76,7 @@ func writeBootNodeVariant(t *testing.T, old, repl string) string {
 
 	exampleDir, err := filepath.Abs(filepath.Dir(bootNodeExample))
 	require.NoError(t, err)
-	for _, rel := range []string{"../platform/templates/", "edge-01-vlan405-pi.overrides.yaml"} {
+	for _, rel := range []string{"../platform/templates/", "pi-netboot.overrides.yaml"} {
 		require.Contains(t, variant, rel)
 		abs := filepath.Join(exampleDir, rel)
 		if strings.HasSuffix(rel, "/") {
@@ -139,9 +140,9 @@ func TestBootNodeVLAN405Example(t *testing.T) {
 	assert.Equal(t, []string{bootNodeAddress}, cp.StaticIPv4s())
 	assert.Equal(t, d.BootstrapServerIP, cp.StaticIPv4s()[0], "the control plane shares the boot server's address")
 	assert.Equal(t, map[string][]string{
-		"node-01": {"dc:a6:32:50:76:60"},
-		"node-02": {"dc:a6:32:50:76:18"},
-		"node-03": {"dc:a6:32:50:75:43"},
+		"node-01": {"00:00:5e:00:53:01"},
+		"node-02": {"00:00:5e:00:53:02"},
+		"node-03": {"00:00:5e:00:53:03"},
 	}, workers)
 
 	// Both templates the example names ship beside it.
@@ -211,7 +212,22 @@ func TestBootNodeVLAN405Example_NodeConfigsResolve(t *testing.T) {
 		assert.Equal(t, bootNodeAddress, merged.DNS.Resolver.Servers[0].Address, r.Hostname)
 		assert.Equal(t, 8053, merged.DNS.Resolver.Servers[0].Port, r.Hostname)
 		assert.Equal(t, bootNodeAddress+":8053", merged.Trust.BMC.DANE.DNSServer, r.Hostname)
-		assert.NotContains(t, r.Config, "10.4.6.10", "%s still names the reference network's control plane", r.Hostname)
+		assert.NotContains(t, r.Config, "198.18.6.10", "%s still names the template's control plane", r.Hostname)
+
+		// platformd validates the host network against the plan its own sdn
+		// section derives: every zone address must lie in its zone's subnet
+		// and the platform VRF address in the plan's platform-hosts range.
+		var node struct {
+			SDN     sdn.Config              `yaml:"sdn"`
+			Network installer.NetworkConfig `yaml:"network"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(r.Config), &node), r.Hostname)
+		require.NoError(t, node.SDN.Validate(), "%s: the sdn section derives a plan", r.Hostname)
+		plan := node.SDN.Plan()
+		require.NotNil(t, plan, r.Hostname)
+		assert.Equal(t, uint16(4), plan.Environment().ID, "%s: the rack's environment", r.Hostname)
+		assert.Equal(t, "10.0.0.0/8", plan.Environment().Base.String(), "%s: block 4's base", r.Hostname)
+		require.NoError(t, node.Network.Validate(plan), "%s: the resolved network fits its plan", r.Hostname)
 	}
 
 	// Each Pi has its own address in the platform VRF and in each zone
