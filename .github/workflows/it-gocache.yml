@@ -94,25 +94,8 @@ jobs:
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
 
-      # #3321: the builder boots under the job's private Docker config
-      # (scripts/ci-it-base-cache.sh config), which holds a ghcr.io credential
-      # alone, so the moby/buildkit boot pull from docker.io carries none.
-      # Booted under the runner's own Docker config, buildx sends the pull
-      # whatever docker.io credential that config holds, and Docker Hub
-      # refused the one it got ("authentication required - incorrect username
-      # or password", main run 49894735171). Any such credential is the
-      # runner's, not this repository's; a public image needs none. The private config links the runner's
-      # buildx/ directory, made first, so the builder is recorded where the
-      # later docker buildx calls of this job find it.
       - name: Prepare the BuildKit builder
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p "${DOCKER_CONFIG:-$HOME/.docker}/buildx"
-          base_cfg="$RUNNER_TEMP/it-base-docker"
-          rm -rf "$base_cfg"
-          scripts/ci-it-base-cache.sh config "$base_cfg"
-          export DOCKER_CONFIG=$base_cfg
           docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt default-load=true --driver-opt network=host >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
 
@@ -202,6 +185,7 @@ jobs:
             if [ -n "$bp" ]; then echo "modules: seeded from $modproxy"; else echo "::warning title=integration module seed::the loopback module proxy did not answer; the modules stage fetches from proxy.golang.org"; fi
           fi
           base_cfg="$RUNNER_TEMP/it-base-docker"
+          scripts/ci-it-base-cache.sh config "$base_cfg"
           base_ref=$(scripts/ci-it-base-cache.sh ref)
           cache_to=''
           if DOCKER_CONFIG=$base_cfg scripts/ci-it-base-cache.sh present; then
