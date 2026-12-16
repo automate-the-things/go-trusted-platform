@@ -3416,11 +3416,33 @@ check-insecure-tls:
 	@echo "$(GREEN)✓ insecure.NewCredentials allowlist check passed$(RESET)"
 
 
+# Scoped lint and vet (#3295) for lane-verify's touched gates: with
+# LINT_BASE / VET_BASE set, the target checks only the packages the commits
+# <base>..<tip> touch and their direct importers (scripts/touched-packages.sh,
+# listed under the tag set the full target uses). The scope is every package
+# (./...) on a go.mod, go.sum, go.work, .golangci*, Makefile or other file
+# no package owns, or when the packages cannot be listed; it is nothing on a
+# docs-only range. With no base both targets check ./..., as CI does. The
+# tip defaults to HEAD; run from a checkout of it.
+LINT_BASE               ?=
+LINT_TIP                ?= HEAD
+VET_BASE                ?=
+VET_TIP                 ?= HEAD
+GO_LINT_PKGS            ?= ./...
+GO_VET_PKGS             ?= ./...
+VET_TAGS                 = $(strip $(BUILD_TAGS) pkcs11 objstore integration)
+
 .PHONY: vet
-## vet: Run go vet on all packages
+## vet: Run go vet on all packages (VET_BASE=<sha> [VET_TIP=<sha>]: only the touched ones)
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@$(GOVET) -tags "$(BUILD_TAGS) pkcs11 objstore integration" ./...
+	@pkgs='$(GO_VET_PKGS)'; \
+	if [ -n '$(VET_BASE)' ]; then \
+		pkgs=$$(TOUCHED_TAGS='$(VET_TAGS)' scripts/touched-packages.sh '$(VET_BASE)' '$(VET_TIP)') || exit 1; \
+		if [ -z "$$pkgs" ]; then echo "$(GREEN)✓ go vet: no Go package touched since $(VET_BASE)$(RESET)"; exit 0; fi; \
+		echo "go vet scope: $$(echo $$pkgs)"; \
+	fi; \
+	$(GOVET) -tags "$(VET_TAGS)" $$pkgs
 	@echo "$(GREEN)✓ go vet complete$(RESET)"
 
 .PHONY: lint-cli
@@ -3438,13 +3460,19 @@ lint-cli:
 	@echo "CLI lint passed — no direct protocol imports found."
 
 .PHONY: lint
-## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment)
+## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
 	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
-	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) ./...; then \
+	@pkgs='$(GO_LINT_PKGS)'; \
+	if [ -n '$(LINT_BASE)' ]; then \
+		pkgs=$$(TOUCHED_TAGS='$(strip $(GO_BUILD_TAGS))' scripts/touched-packages.sh '$(LINT_BASE)' '$(LINT_TIP)') || exit 1; \
+		if [ -z "$$pkgs" ]; then echo "$(GREEN)✓ Linting: no Go package touched since $(LINT_BASE)$(RESET)"; exit 0; fi; \
+		echo "lint scope: $$(echo $$pkgs)"; \
+	fi; \
+	if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $$pkgs; then \
 		echo "$(GREEN)✓ Linting complete$(RESET)"; \
 	else \
 		echo "$(RED)$(BOLD)✗ Linting failed with errors$(RESET)"; \
