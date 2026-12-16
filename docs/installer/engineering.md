@@ -631,14 +631,16 @@ carry, laid down by the installer and firstboot (#66):
 |---|---|---|
 | `/usr/bin/gatewayd`, `/usr/sbin/gatewayd` → symlink | installer (`installGatewaydBinary`, from the ISO's `platformd-bin/`) | the edge daemon |
 | `/etc/init.d/gatewayd` | firstboot (`installGatewaydService`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
-| apk `jool-modules-lts`, `jool-tools`, `jool-tools-openrc` | installer (`InstallPackages`, from `os.packages`: the gateway templates list them, and a gateway-role medium on the stock kernel adds them to its baked `configs/installer.yaml`) | the NAT64 translator gatewayd's `nat64:` section drives |
+| apk `jool-modules-lts` (`jool-modules-rpi` on `linux-rpi`), `jool-tools`, `jool-tools-openrc` | installer (`InstallPackages`, from `os.packages`: the gateway templates list them, and a gateway-role medium on `linux-lts` or `linux-rpi` adds them to its baked `configs/installer.yaml`) | the NAT64 translator gatewayd's `nat64:` section drives |
 | `/etc/gatewayd/config.yaml` (0600) | firstboot (`renderGatewaydConfig`) | the `gateway:`, `proxy:`, `trust:`, `sdn:`, `control-plane:` sections of the platform config |
 | `/etc/gatewayd/{client.pem,client-key.pem,cp-ca.pem}` | **operator** (not produced by the repo yet — #149, #431) | control-plane reporter mTLS identity; absent ⇒ reporter rendered disabled |
 
 The Jool package list is `tpconfig.GatewaydPackages` (`pkg/config/gateway_role.go`,
-#603); the shipped gateway templates carry it and a gateway-role ISO
-prefetches it beside the stock `linux-lts` kernel (not in a FIPS, kernel-less
-or non-lts ISO, where `jool-modules-lts` would pull in a second kernel).
+#603); the shipped gateway templates carry it. A gateway-role ISO prefetches
+`tpconfig.GatewaydPackagesFor` its kernel package: the module built for that
+kernel (`jool-modules-lts` for `linux-lts`, `jool-modules-rpi` for
+`linux-rpi`) plus the tools, and nothing in a FIPS or kernel-less ISO or
+beside any other kernel, where a module would pull in a second kernel.
 The prefetch and the install take the list from one function,
 `PreFetchConfig.installedPackages` (`pkg/iso/prefetch.go`), under that one
 kernel condition: whenever the medium prefetches the Jool packages, the
@@ -646,8 +648,8 @@ kernel condition: whenever the medium prefetches the Jool packages, the
 (`applyInstallerOverrides`, `pkg/iso/customize.go`), once, after the
 template's own entries. A gateway template on any other kernel still lists
 them itself; the medium adds nothing then.
-`jool-modules-lts` is built for one exact `linux-lts` release: upgrade the two
-together. A kernel that outruns the module leaves `jool` unloadable, the init
+`jool-modules-lts` is built for one exact `linux-lts` release (and
+`jool-modules-rpi` for one `linux-rpi` release): upgrade the two together. A kernel that outruns the module leaves `jool` unloadable, the init
 script warns, and gatewayd refuses its `nat64:` section
 (`ErrNAT64ModuleUnavailable`).
 
