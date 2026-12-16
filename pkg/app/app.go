@@ -2532,10 +2532,11 @@ func (app *App) InitACMEClient(ctx context.Context, initialize bool) error {
 	}
 
 	// Get account signer from CA
-	if app.CA == nil {
+	platformCA := app.CurrentCA()
+	if platformCA == nil {
 		return errors.New("CA not configured")
 	}
-	signer, err := app.CA.Signer(ctx)
+	signer, err := platformCA.Signer(ctx)
 	if err != nil {
 		return &WrappedError{Msg: "failed to get account signer", Err: err}
 	}
@@ -2793,6 +2794,9 @@ func (app *App) CompletePlatformIdentity(
 			return nil, err
 		}
 	}
+	// One CA snapshot for the whole IDevID flow below, so the CSR is verified,
+	// signed and imported by the same CA even if a runtime InitCA swaps it.
+	platformCA := app.CurrentCA()
 
 	// Initialize the ACME client if configured
 	if app.ACMEClient == nil && app.ACMEConfig != nil && app.ACMEConfig.Client != nil {
@@ -2896,7 +2900,7 @@ func (app *App) CompletePlatformIdentity(
 			}
 
 			// Verify the TCG_CSR_IDEVID and receive the encrypted challenge
-			credentialBlob, encryptedSecret, secret, err := app.CA.VerifyTCG_CSR_IDevIDBytes(
+			credentialBlob, encryptedSecret, secret, err := platformCA.VerifyTCG_CSR_IDevIDBytes(
 				packedCSR, iakAttrs.SignatureAlgorithm)
 			if err != nil {
 				return nil, err
@@ -2929,7 +2933,7 @@ func (app *App) CompletePlatformIdentity(
 			}
 
 			// Sign TCG_CSR_IDEVID, create IDevID x509 device certificate
-			iakDER, idevidDER, err := app.CA.SignTCGCSRIDevID(ctx, tcgCSRIDevID, &quicbaasca.CACertificateRequest{
+			iakDER, idevidDER, err := platformCA.SignTCGCSRIDevID(ctx, tcgCSRIDevID, &quicbaasca.CACertificateRequest{
 				// KeyAttributes: ekAttrs,
 				KeyAttributes: idevidAttrs,
 				// Used only when the EK certificate records no
@@ -2959,7 +2963,7 @@ func (app *App) CompletePlatformIdentity(
 			if err != nil {
 				return nil, err
 			}
-			if err := app.CA.ImportCertificate(ctx, iakCert); err != nil {
+			if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
 				return nil, err
 			}
 			// Persist to the TPM certificate store: the daemon's IDevID
@@ -2974,7 +2978,7 @@ func (app *App) CompletePlatformIdentity(
 			if err != nil {
 				return nil, err
 			}
-			if err := app.CA.ImportCertificate(ctx, idevidCert); err != nil {
+			if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
 				return nil, err
 			}
 			if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
@@ -3186,7 +3190,7 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 			} else {
 				// Generate new Endorsement Key x509 Certificate using the local CA and save
 				// the certificate to blob storage.
-				ekCert, err = app.CA.IssueEKCertificate(ctx, &certReq, publicKey)
+				ekCert, err = app.CurrentCA().IssueEKCertificate(ctx, &certReq, publicKey)
 				if err != nil {
 					return nil, err
 				}
@@ -3211,7 +3215,7 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 			return nil, err
 		}
 	}
-	err = app.CA.ImportEndorsementKeyCertificate(ekCert)
+	err = app.CurrentCA().ImportEndorsementKeyCertificate(ekCert)
 	if err != nil {
 		return nil, err
 	}
@@ -3277,7 +3281,9 @@ func (app *App) buildCA(ctx context.Context, initParams *AppInitParams) (quicbaa
 var appCAMu sync.RWMutex
 
 // CurrentCA returns the published CA, or nil before LoadCA or InitCA set it.
-// Paths that may run while the CA initializer runs read App.CA through it.
+// Every read of App.CA in this file goes through it (or through one
+// snapshot of it per operation), so a runtime InitCA that publishes a new CA
+// while the daemon serves never races a reader.
 func (app *App) CurrentCA() quicbaasca.CACertificateAuthority {
 	appCAMu.RLock()
 	defer appCAMu.RUnlock()
@@ -3481,13 +3487,14 @@ func (app *App) VerifyLocalQuote(
 	quote xkmssdk.Quote,
 	nonce []byte) error {
 
-	if err := app.CA.VerifyQuote(akAttrs, &quote, nonce); err != nil {
+	platformCA := app.CurrentCA()
+	if err := platformCA.VerifyQuote(akAttrs, &quote, nonce); err != nil {
 		// DEFERRED: Re-seal the CA, run intrusion detection handlers,
 		// wipe the file system, etc. Blocked by: intrusion detection subsystem not yet designed.
 		return &SentinelCauseError{Sentinel: ErrInvalidLocalAttestationSignature, Cause: err}
 	}
 
-	if err := app.CA.ImportLocalAttestation(ctx, akAttrs, &quote); err != nil {
+	if err := platformCA.ImportLocalAttestation(ctx, akAttrs, &quote); err != nil {
 		return &WrappedError{Msg: "failed to import local attestation", Err: err}
 	}
 
@@ -3768,7 +3775,7 @@ func (app *App) initWebServiceKeyAttributes(ctx context.Context, wsConfig *v1.Co
 			"webservice", wsName,
 			"cn", keyAttrs.CN)
 
-		_, err := app.CA.PEM(ctx, keyAttrs)
+		_, err := app.CurrentCA().PEM(ctx, keyAttrs)
 		if err == nil {
 			// Cert exists and loaded successfully, keep PlatformPassword
 			app.Logger.Debug("PlatformPassword configured for webservice (existing cert)",
@@ -3825,7 +3832,7 @@ func (app *App) initWebServiceKeyAttributes(ctx context.Context, wsConfig *v1.Co
 			"webservice", wsName,
 			"cn", keyAttrs.CN)
 
-		_, err := app.CA.PEM(ctx, keyAttrs)
+		_, err := app.CurrentCA().PEM(ctx, keyAttrs)
 		if err == nil {
 			goto certLoaded
 		}
@@ -3991,7 +3998,7 @@ func (app *App) issueWebServiceCertificate(
 			}
 		}
 
-		csrDER, err := app.CA.CreateCSR(ctx, &quicbaasca.CACertificateRequest{
+		csrDER, err := app.CurrentCA().CreateCSR(ctx, &quicbaasca.CACertificateRequest{
 			KeyAttributes: keyAttrs,
 			Valid:         365,
 			Subject: quicbaasca.CASubject{
@@ -4046,7 +4053,7 @@ func (app *App) issueWebServiceCertificate(
 			KeyAttributes: keyAttrs,
 		}
 
-		localCert, err := app.CA.IssueCertificate(ctx, certReq)
+		localCert, err := app.CurrentCA().IssueCertificate(ctx, certReq)
 		if err != nil {
 			app.Logger.Error(err, "Failed to issue TLS certificate from local CA", "webservice", wsName, "cn", keyAttrs.CN)
 			return &WrappedError{Msg: fmt.Sprintf("failed to issue certificate for webservice %s", wsName), Err: err}
@@ -4073,7 +4080,7 @@ func (app *App) issueWebServiceCertificate(
 				"webservice", wsName, "cn", keyAttrs.CN,
 				"cross_signer", wsConfig.Certificate.ACME.CrossSign.DirectoryURL)
 
-			csrDER, err := app.CA.CreateCSR(ctx, certReq)
+			csrDER, err := app.CurrentCA().CreateCSR(ctx, certReq)
 			if err != nil {
 				app.Logger.Warn("cross-sign skipped — CSR creation failed (non-fatal)",
 					"webservice", wsName, "cn", keyAttrs.CN, "err", err.Error())
@@ -4242,11 +4249,12 @@ func buildWebServiceCertTarget(ctx context.Context, wsName string, wsConfig *v1.
 	// Build a trusted root pool from the platform CA so the live
 	// handshake validates the served certificate without
 	// InsecureSkipVerify.
-	rootCert, err := app.CA.TrustedRoot()
+	platformCA := app.CurrentCA()
+	rootCert, err := platformCA.TrustedRoot()
 	if err != nil {
 		return nil, ErrWebserviceCertRead{Cause: &WrappedError{Msg: "trusted root", Err: err}}
 	}
-	caPool, err := app.CA.TrustedRootCertPool(rootCert)
+	caPool, err := platformCA.TrustedRootCertPool(rootCert)
 	if err != nil {
 		return nil, ErrWebserviceCertRead{Cause: &WrappedError{Msg: "cert pool", Err: err}}
 	}
@@ -4349,9 +4357,10 @@ func (app *App) publishDANETLSA(wsName string, certDER []byte, keyAttrs *xkmssdk
 	// Get the CA certificate for DANE-TA record.
 	// Prefer intermediate CA; fall back to root CA.
 	var caCert *x509.Certificate
-	caCert, err = app.CA.TrustedIntermediate()
+	platformCA := app.CurrentCA()
+	caCert, err = platformCA.TrustedIntermediate()
 	if err != nil || caCert == nil {
-		caCert, err = app.CA.TrustedRoot()
+		caCert, err = platformCA.TrustedRoot()
 		if err != nil {
 			return &ErrDANEPublish{
 				Hostname: leafCert.Subject.CommonName,
