@@ -712,11 +712,14 @@ so the Jool packages arrive the way every other package does:
   templates list them in `os.packages` and the installer's `InstallPackages`
   installs them; a test pins the gateway templates to the list and keeps it
   off control-plane and compute templates.
-- A gateway-role ISO (`isoTargetsGatewayRole`) prefetches the same list into
-  its offline repository (`CollectRequiredPackages`, `PreFetchConfig.GatewayRole`),
-  but only beside the stock `linux-lts` kernel: `jool-modules-lts` depends on
-  one exact `linux-lts` build, so a FIPS, kernel-less or non-lts ISO would
-  otherwise drag `linux-lts` in beside the kernel it actually boots.
+- A gateway-role ISO (`isoTargetsGatewayRole`) prefetches the Jool packages
+  into its offline repository (`CollectRequiredPackages`,
+  `PreFetchConfig.GatewayRole`) with the module built for the kernel package
+  it carries: `tpconfig.GatewaydPackagesFor` gives `jool-modules-lts` beside
+  `linux-lts` and `jool-modules-rpi` beside `linux-rpi` (each depends on one
+  exact build of its kernel), and nothing beside any other kernel, or on a
+  FIPS or kernel-less ISO, where a module would drag a second kernel in beside
+  the one the medium actually boots.
 - The prefetch and the install take the list from one function,
   `PreFetchConfig.installedPackages` (`pkg/iso/prefetch.go`), under that one
   kernel condition. Whenever the medium prefetches the Jool packages, the
