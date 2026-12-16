@@ -53,7 +53,7 @@ func TestLoadServeConfig_ShippedGatewaydTemplateDecodes(t *testing.T) {
 	g := cfg.Gateway
 	assert.True(t, g.Enabled)
 	assert.Equal(t, "edge-01-gateway", g.ID)
-	assert.Equal(t, "10.4.6.1", g.AnycastIP,
+	assert.Equal(t, "198.18.6.1", g.AnycastIP,
 		"the gateway answers for the control-plane zone's gateway address .1")
 
 	// Both WAN uplinks (the 1G ports), as the NAT egress selection reads them;
@@ -68,9 +68,9 @@ func TestLoadServeConfig_ShippedGatewaydTemplateDecodes(t *testing.T) {
 	assert.Equal(t, "gre-relay-ispa", g.Tunnels[0].Name)
 	assert.Equal(t, "gre", g.Tunnels[0].Type)
 	assert.Equal(t, "203.0.113.100", g.Tunnels[0].Remote, "the relay")
-	assert.Equal(t, "10.4.128.2/31", g.Tunnels[0].TunnelIP)
-	tunnelRange := netip.MustParsePrefix("10.4.128.0/22")
-	haSync := netip.MustParsePrefix("10.4.128.0/31")
+	assert.Equal(t, "198.18.128.2/31", g.Tunnels[0].TunnelIP)
+	tunnelRange := netip.MustParsePrefix("198.18.128.0/22")
+	haSync := netip.MustParsePrefix("198.18.128.0/31")
 	for _, tun := range g.Tunnels {
 		p := netip.MustParsePrefix(tun.TunnelIP)
 		assert.True(t, tunnelRange.Contains(p.Addr()), "%s: tunnel /31 from the tunnel point-to-point range", tun.Name)
@@ -156,7 +156,7 @@ func TestLoadServeConfig_ShippedGatewaydTemplateDecodes(t *testing.T) {
 	assert.Equal(t, "br-fabric", cfg.SDN.OVS.Bridge, "the gateway datapath rides the trunk bridge")
 	require.NoError(t, cfg.SDN.Validate(), "the sdn section validates and derives the plan")
 	require.NotNil(t, cfg.SDN.Plan())
-	assert.Equal(t, uint16(4), cfg.SDN.Plan().Environment().ID)
+	assert.Equal(t, uint16(18), cfg.SDN.Plan().Environment().ID, "the template's example environment")
 
 	require.NotNil(t, cfg.ControlPlane, "control-plane section")
 	assert.True(t, cfg.ControlPlane.Enabled)
@@ -190,7 +190,7 @@ func TestShippedGatewaydTemplate_OverlayExampleValidates(t *testing.T) {
 	require.NotEmpty(t, overlay.RRPeers, "the overlay runs its own EVPN speaker")
 	// The symmetric IRB example decodes: a routed VNI's subnet, the anycast
 	// gateway MAC and the L3VNI.
-	require.Equal(t, netip.MustParsePrefix("10.4.192.0/24"), overlay.VNIs[0].Subnet)
+	require.Equal(t, netip.MustParsePrefix("198.18.192.0/24"), overlay.VNIs[0].Subnet)
 	require.NotEmpty(t, overlay.AnycastGatewayMAC)
 	require.NotZero(t, overlay.L3VNI)
 
