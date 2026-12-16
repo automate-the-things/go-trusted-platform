@@ -20,8 +20,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,9 +91,23 @@ func (q *testQuoter) sign(t *testing.T, quote []byte) []byte {
 	return sig
 }
 
-// evidence answers a nonce reg issued with a signed quote over pcrs.
+// enroll lists q's AIK in reg's allowed_aiks, as an operator enrolls a TPM.
+func (q *testQuoter) enroll(t *testing.T, reg *Registry) {
+	t.Helper()
+	fingerprint, err := AIKFingerprint(q.aik)
+	if err != nil {
+		t.Fatalf("AIKFingerprint: %v", err)
+	}
+	reg.config.Attestation.AllowedAIKs = append(reg.config.Attestation.AllowedAIKs, fingerprint)
+}
+
+// evidence answers a nonce reg issued with a signed quote over pcrs, from a
+// quoter whose AIK reg has enrolled.
 func (q *testQuoter) evidence(t *testing.T, reg *Registry, clientID string, pcrs map[int][]byte) *AttestationEvidence {
 	t.Helper()
+	if !reg.aikEnrolled(mustAIKFingerprint(t, q.aik)) {
+		q.enroll(t, reg)
+	}
 	nonce, err := reg.IssueNonce(context.Background())
 	if err != nil {
 		t.Fatalf("IssueNonce: %v", err)
@@ -184,8 +201,13 @@ func TestVerifyClientRefusals(t *testing.T) {
 		{name: "no signature algorithm", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
 			ev.SignatureAlgorithm = ""
 		}},
-		{name: "signed by another AIK", spoil: func(t *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
-			ev.AIK = newTestQuoter(t).aik
+		{name: "signed by another AIK", spoil: func(t *testing.T, reg *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			other := newTestQuoter(t)
+			other.enroll(t, reg)
+			ev.AIK = other.aik
+		}},
+		{name: "AIK not a public key", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.AIK = []byte("not a key")
 		}},
 		{name: "nonce not issued", spoil: func(t *testing.T, _ *Registry, q *testQuoter, ev *AttestationEvidence) {
 			ev.Nonce = []byte("not-issued-by-this-registry-0000")
@@ -257,7 +279,6 @@ func TestVerifyClientRefusesAReplayedQuote(t *testing.T) {
 	}
 }
 
-
 // TestVerifyClientRejectedQuoteKeepsTheChallenge: evidence naming a nonce its
 // quote does not sign is refused without consuming that nonce, so the
 // legitimate answer to the challenge still verifies (#3233).
@@ -302,7 +323,6 @@ func TestVerifyClientFailedCheckKeepsTheChallenge(t *testing.T) {
 	}
 }
 
-
 // TestVerifyClientRefusesShiftedPCRBoundaries: two PCRs whose reported
 // values concatenate to the quoted bytes but split them at another boundary
 // hash to the signed digest; the fixed SHA-256 width refuses them (#3233).
@@ -335,7 +355,6 @@ func TestVerifyClientRefusesShiftedPCRBoundaries(t *testing.T) {
 	}
 }
 
-
 // TestVerifyClientQuoteMaxAgeCapsTheChallenge: with nonce_validity_duration
 // above quote_max_age, a quote answered past quote_max_age is refused even
 // though the nonce alone would still be valid and the unsigned evidence
@@ -362,6 +381,93 @@ func TestVerifyClientQuoteMaxAgeCapsTheChallenge(t *testing.T) {
 	current = current.Add(time.Minute)
 	if err := reg.VerifyClient(context.Background(), ev); err != nil {
 		t.Fatalf("VerifyClient at exactly quote_max_age: %v", err)
+	}
+}
+
+func mustAIKFingerprint(t *testing.T, aik []byte) string {
+	t.Helper()
+	fingerprint, err := AIKFingerprint(aik)
+	if err != nil {
+		t.Fatalf("AIKFingerprint: %v", err)
+	}
+	return fingerprint
+}
+
+// TestVerifyClientRequiresAnEnrolledAIK: a quote correctly signed by a key
+// the evidence carries is refused unless that key is enrolled, including
+// with an empty allowlist and with an enrolled key of the same encoding
+// prefix (#3233).
+func TestVerifyClientRequiresAnEnrolledAIK(t *testing.T) {
+	pcrs := map[int][]byte{7: testPCR7[:]}
+	tests := []struct {
+		name   string
+		enroll func(t *testing.T, reg *Registry, q *testQuoter)
+	}{
+		{name: "empty allowlist", enroll: func(_ *testing.T, reg *Registry, _ *testQuoter) {
+			reg.config.Attestation.AllowedAIKs = nil
+		}},
+		{name: "another key enrolled", enroll: func(t *testing.T, reg *Registry, _ *testQuoter) {
+			reg.config.Attestation.AllowedAIKs = []string{mustAIKFingerprint(t, newTestQuoter(t).aik)}
+		}},
+		{name: "old 16-byte prefix fingerprint enrolled", enroll: func(_ *testing.T, reg *Registry, q *testQuoter) {
+			// Every P-256 PKIX key shares its first 16 bytes; the old
+			// prefix fingerprint named them all.
+			reg.config.Attestation.AllowedAIKs = []string{hex.EncodeToString(q.aik[:16])}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := attestingRegistry(t, nil)
+			q := newTestQuoter(t)
+			ev := q.evidence(t, reg, "client-1", pcrs)
+			tt.enroll(t, reg, q)
+			var target ErrAIKNotAllowed
+			if err := reg.VerifyClient(context.Background(), ev); !errors.As(err, &target) {
+				t.Fatalf("VerifyClient = %v, want ErrAIKNotAllowed", err)
+			}
+			if _, ok := reg.GetSession("client-1"); ok {
+				t.Fatal("refused client got a session")
+			}
+		})
+	}
+}
+
+// TestAIKFingerprintIsCanonical: DER and PEM encodings of one key share a
+// fingerprint, the full SHA-256 of the PKIX encoding; keys with a common
+// encoding prefix do not; garbage is refused.
+func TestAIKFingerprintIsCanonical(t *testing.T) {
+	a, b := newTestQuoter(t), newTestQuoter(t)
+	der := mustAIKFingerprint(t, a.aik)
+	pemFP := mustAIKFingerprint(t, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: a.aik}))
+	sum := sha256.Sum256(a.aik)
+	if der != pemFP || der != hex.EncodeToString(sum[:]) {
+		t.Fatalf("fingerprints differ: der %s pem %s", der, pemFP)
+	}
+	if string(a.aik[:16]) != string(b.aik[:16]) {
+		t.Fatal("test keys do not share an encoding prefix")
+	}
+	if der == mustAIKFingerprint(t, b.aik) {
+		t.Fatal("distinct keys share a fingerprint")
+	}
+	if _, err := AIKFingerprint([]byte("not a key")); err == nil {
+		t.Fatal("AIKFingerprint accepted garbage")
+	}
+	if _, err := AIKFingerprint(nil); err == nil {
+		t.Fatal("AIKFingerprint accepted an empty AIK")
+	}
+}
+
+// TestVerifyClientAcceptsAnEnrolledAIKInAnyCase: enrollment entries match
+// case-insensitively.
+func TestVerifyClientAcceptsAnEnrolledAIKInAnyCase(t *testing.T) {
+	reg := attestingRegistry(t, nil)
+	q := newTestQuoter(t)
+	reg.config.Attestation.AllowedAIKs = []string{strings.ToUpper(mustAIKFingerprint(t, q.aik))}
+	if err := reg.VerifyClient(context.Background(), q.evidence(t, reg, "client-1", map[int][]byte{7: testPCR7[:]})); err != nil {
+		t.Fatalf("VerifyClient: %v", err)
+	}
+	if len(reg.config.Attestation.AllowedAIKs) != 1 {
+		t.Fatal("evidence re-enrolled an already enrolled AIK")
 	}
 }
 

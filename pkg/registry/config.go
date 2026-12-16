@@ -84,8 +84,10 @@ type RegistryAttestationConfig struct {
 	// Clients must have matching PCR values to access the registry
 	RequiredPCRs map[int][]byte `yaml:"required_pcrs" json:"required_pcrs"`
 
-	// AllowedAIKs is a list of allowed Attestation Identity Key fingerprints
-	// If empty, any valid AIK is accepted
+	// AllowedAIKs enrolls the Attestation Identity Keys the registry trusts,
+	// each as its AIKFingerprint (hex SHA-256 of the canonical PKIX public
+	// key). VerifyClient accepts a quote only under an enrolled AIK: if
+	// empty, no client verifies.
 	AllowedAIKs []string `yaml:"allowed_aiks" json:"allowed_aiks"`
 
 	// AttestationPolicy is the OPA policy path for attestation evaluation
