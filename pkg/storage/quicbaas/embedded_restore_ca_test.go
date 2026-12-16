@@ -83,7 +83,6 @@ func TestFactory_ActiveCA_ClosedIsNilAndRestoreNoOp(t *testing.T) {
 	assert.Nil(t, factory.EmbeddedServer().ActiveCA())
 }
 
-
 // SetCA and RestoreActiveCA wait for each other on one mutex: while a SetCA
 // holds it (between its UpdateCA and its store), another SetCA or a
 // RestoreActiveCA cannot run, so the server and the ceremony end on the same
