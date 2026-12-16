@@ -32,16 +32,16 @@ import (
 // TestDHCPServer_WithIPXEScript tests DHCP server with iPXE script configured.
 func TestDHCPServer_WithIPXEScript(t *testing.T) {
 	config := &DHCPConfig{
-		ServerIP:       net.ParseIP("192.168.1.1"),
-		BroadcastIP:    net.ParseIP("192.168.1.255"),
+		ServerIP:       net.ParseIP("192.0.2.1"),
+		BroadcastIP:    net.ParseIP("192.0.2.255"),
 		SubnetMask:     net.ParseIP("255.255.255.0"),
-		RangeStart:     net.ParseIP("192.168.1.100"),
-		RangeEnd:       net.ParseIP("192.168.1.200"),
+		RangeStart:     net.ParseIP("192.0.2.100"),
+		RangeEnd:       net.ParseIP("192.0.2.200"),
 		LeaseTime:      time.Hour,
 		TFTPServerName: "pxeserver",
-		TFTPServerIP:   net.ParseIP("192.168.1.1"),
+		TFTPServerIP:   net.ParseIP("192.0.2.1"),
 		BootFilename:   "ipxe.efi",
-		IPXEScript:     "http://192.168.1.1:8080/boot.ipxe",
+		IPXEScript:     "http://192.0.2.1:8080/boot.ipxe",
 	}
 
 	server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -52,16 +52,16 @@ func TestDHCPServer_WithIPXEScript(t *testing.T) {
 // TestDHCPServer_WithRouterAndDNS tests DHCP server with router and DNS configured.
 func TestDHCPServer_WithRouterAndDNS(t *testing.T) {
 	config := &DHCPConfig{
-		ServerIP:       net.ParseIP("192.168.1.1"),
-		BroadcastIP:    net.ParseIP("192.168.1.255"),
+		ServerIP:       net.ParseIP("192.0.2.1"),
+		BroadcastIP:    net.ParseIP("192.0.2.255"),
 		SubnetMask:     net.ParseIP("255.255.255.0"),
-		RangeStart:     net.ParseIP("192.168.1.100"),
-		RangeEnd:       net.ParseIP("192.168.1.200"),
+		RangeStart:     net.ParseIP("192.0.2.100"),
+		RangeEnd:       net.ParseIP("192.0.2.200"),
 		LeaseTime:      time.Hour,
-		Router:         net.ParseIP("192.168.1.254"),
+		Router:         net.ParseIP("192.0.2.254"),
 		DNSServers:     []net.IP{net.ParseIP("8.8.8.8"), net.ParseIP("8.8.4.4")},
 		TFTPServerName: "pxeserver",
-		TFTPServerIP:   net.ParseIP("192.168.1.1"),
+		TFTPServerIP:   net.ParseIP("192.0.2.1"),
 		BootFilename:   "ipxe.efi",
 	}
 
@@ -73,11 +73,11 @@ func TestDHCPServer_WithRouterAndDNS(t *testing.T) {
 // TestDHCPServer_isIPXEClient_WithIPXEUserClass tests iPXE client detection.
 func TestDHCPServer_isIPXEClient_WithIPXEUserClass(t *testing.T) {
 	config := &DHCPConfig{
-		ServerIP:     net.ParseIP("192.168.1.1"),
-		BroadcastIP:  net.ParseIP("192.168.1.255"),
+		ServerIP:     net.ParseIP("192.0.2.1"),
+		BroadcastIP:  net.ParseIP("192.0.2.255"),
 		SubnetMask:   net.ParseIP("255.255.255.0"),
-		RangeStart:   net.ParseIP("192.168.1.100"),
-		RangeEnd:     net.ParseIP("192.168.1.200"),
+		RangeStart:   net.ParseIP("192.0.2.100"),
+		RangeEnd:     net.ParseIP("192.0.2.200"),
 		LeaseTime:    time.Hour,
 		BootFilename: "ipxe.efi",
 	}
@@ -104,7 +104,7 @@ func TestTFTPServer_loadFirmware_EmptyConfig(t *testing.T) {
 			{Name: "test", Description: "Test", Kernel: "http://example.com/kernel"},
 		},
 	}
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// Verify server was created
 	assert.NotNil(t, server)
@@ -133,7 +133,7 @@ func TestHTTPServer_handleLocalFiles_NotExist(t *testing.T) {
 // generation with HTTPS kernel URL.
 func TestHTTPServer_generateNetbootScript_HTTPSKernel(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
 
 	entry := &BootEntry{
@@ -228,11 +228,11 @@ func TestFindBootFiles_NoKernel(t *testing.T) {
 // TestDHCPServer_CleanupExpiredLeases tests that expired leases are cleaned up.
 func TestDHCPServer_CleanupExpiredLeases(t *testing.T) {
 	config := &DHCPConfig{
-		ServerIP:     net.ParseIP("192.168.1.1"),
-		BroadcastIP:  net.ParseIP("192.168.1.255"),
+		ServerIP:     net.ParseIP("192.0.2.1"),
+		BroadcastIP:  net.ParseIP("192.0.2.255"),
 		SubnetMask:   net.ParseIP("255.255.255.0"),
-		RangeStart:   net.ParseIP("192.168.1.100"),
-		RangeEnd:     net.ParseIP("192.168.1.110"),
+		RangeStart:   net.ParseIP("192.0.2.100"),
+		RangeEnd:     net.ParseIP("192.0.2.110"),
 		LeaseTime:    100 * time.Millisecond, // Very short lease
 		BootFilename: "ipxe.efi",
 	}
@@ -263,13 +263,13 @@ func TestDHCPServer_CleanupExpiredLeases(t *testing.T) {
 // TestHTTPServer_handleBootScript_ValidContent tests the boot script handler.
 func TestHTTPServer_handleBootScript_ValidContent(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "ubuntu",
 			Description: "Ubuntu Server",
-			Kernel:      "http://192.168.1.10:8080/vmlinuz",
-			Initrd:      "http://192.168.1.10:8080/initrd",
+			Kernel:      "http://192.0.2.10:8080/vmlinuz",
+			Initrd:      "http://192.0.2.10:8080/initrd",
 		},
 	}
 
@@ -290,7 +290,7 @@ func TestHTTPServer_handleBootScript_ValidContent(t *testing.T) {
 // TestHTTPServer_handleMenuScript_WithMultipleEntries tests menu with multiple entries.
 func TestHTTPServer_handleMenuScript_WithMultipleEntries(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{Name: "ubuntu", Description: "Ubuntu Server", Kernel: "http://example.com/ubuntu/vmlinuz"},
 		{Name: "debian", Description: "Debian Server", Kernel: "http://example.com/debian/vmlinuz"},
@@ -314,7 +314,7 @@ func TestHTTPServer_handleMenuScript_WithMultipleEntries(t *testing.T) {
 func TestTFTPServer_readHandler_FileNotFound(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// Don't add any firmware
 
@@ -329,7 +329,7 @@ func TestTFTPServer_readHandler_FileNotFound(t *testing.T) {
 // TestHTTPServer_proxyArgsURLs_MultipleHTTPS tests proxying multiple HTTPS URLs.
 func TestHTTPServer_proxyArgsURLs_MultipleHTTPS(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
 
 	args := "url1=https://example.com/file1 url2=https://test.com/file2 normal_arg=value"

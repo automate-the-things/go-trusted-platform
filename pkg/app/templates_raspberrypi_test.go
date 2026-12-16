@@ -15,12 +15,15 @@ package app
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // raspberryPiTemplate names a template `diskimage create --model <model>
@@ -39,6 +42,8 @@ var raspberryPiTemplates = map[raspberryPiTemplate]string{
 	{"rpi5", "compute"}:       "Raspberry Pi 5",
 	{"cm4", "control-plane"}:  "Raspberry Pi Compute Module 4",
 	{"rpi4", "control-plane"}: "Raspberry Pi 4 Model B",
+	{"rpi5", "control-plane"}: "Raspberry Pi 5",
+	{"rpi4", "gateway"}:       "Raspberry Pi 4 Model B",
 }
 
 func TestRaspberryPiTemplates_LoadAndValidate(t *testing.T) {
@@ -53,7 +58,13 @@ func TestRaspberryPiTemplates_LoadAndValidate(t *testing.T) {
 			require.NoError(t, a.validateHostNetwork())
 
 			assert.Equal(t, installer.HostRole(template.role), a.NetworkConfig.Role)
-			assert.Empty(t, a.NetworkConfig.Bonds, "a one-port Pi has no bond")
+			if template.role == string(installer.HostRoleGateway) {
+				// The built-in port is the trunk: a one-member OVS bond.
+				require.Len(t, a.NetworkConfig.Bonds, 1)
+				assert.Equal(t, []string{"eth0"}, a.NetworkConfig.Bonds[0].Interfaces)
+			} else {
+				assert.Empty(t, a.NetworkConfig.Bonds, "a one-port Pi has no bond")
+			}
 			require.NotNil(t, a.OSConfig)
 			assert.Equal(t, "aarch64", a.OSConfig.Architecture)
 			assert.Equal(t, "Raspberry Pi", a.HardwareManufacturer)
@@ -95,4 +106,116 @@ func TestRaspberryPiComputeTemplates_OneMemberBondRefused(t *testing.T) {
 	require.True(t, errors.As(err, &cfgErr), "got %v", err)
 	assert.Equal(t, installer.ErrorTypeInvalidConfig, cfgErr.Type)
 	assert.Contains(t, cfgErr.Message, "at least two member interfaces")
+}
+
+// The Pi 4 gateway's trunk is its one built-in port, a one-member OVS bond on
+// br-fabric; its zone addresses resolve to zone ports on that bridge, each
+// tagged with the zone's VLAN from the plan: the x10 gateway's zones (port
+// class gateway, transit included), one port per zone.
+func TestRaspberryPiGatewayTemplate_ZonePortsOnTheTrunk(t *testing.T) {
+	a := loadTemplate(t, raspberryPiTemplate{"rpi4", "gateway"}.path())
+	require.NoError(t, a.SDNConfig.Validate())
+
+	require.Len(t, a.NetworkConfig.Bonds, 1)
+	trunk := a.NetworkConfig.Bonds[0]
+	assert.Equal(t, installer.BondTypeOVS, trunk.Type)
+	assert.Equal(t, "br-fabric", trunk.Bridge)
+	assert.Equal(t, []string{"eth0"}, trunk.Interfaces)
+	assert.Equal(t, "br-fabric", a.SDNConfig.OVS.Bridge, "the gateway datapath rides the trunk bridge")
+
+	addrs, err := a.zoneAddresses()
+	require.NoError(t, err)
+	want := map[uint16]string{
+		1800: "198.18.0.2/24", // transit
+		1801: "198.18.1.2/24", // fabric
+		1804: "198.18.4.2/24", // quarantine
+		1805: "192.0.2.2/24",  // provisioning
+		1806: "198.18.6.2/24", // control-plane
+		1808: "198.18.8.2/24", // backup
+	}
+	got := map[uint16]string{}
+	for _, za := range addrs {
+		assert.Equal(t, "br-fabric", za.bridge, "zone port %s", za.port)
+		assert.Equal(t, zonePortName(za.vlan), za.port)
+		got[za.vlan] = za.addr
+	}
+	assert.Equal(t, want, got)
+}
+
+// TestRaspberryPiGatewayTemplate_WANFacingDefaults pins what the Pi gateway,
+// a node with a public WAN port, does not carry: a BMC section or a BMC trust
+// policy (the board has no BMC, and tofu would pin whatever answered), a
+// public DNS fallback that would carry internal names off the node, a
+// wildcard SAN on a certificate issued over http-01 (ACME refuses it), and a
+// key config with debug on.
+func TestRaspberryPiGatewayTemplate_WANFacingDefaults(t *testing.T) {
+	a := loadTemplate(t, raspberryPiTemplate{"rpi4", "gateway"}.path())
+	assert.Nil(t, a.BMCConfig, "a Raspberry Pi 4 has no BMC")
+
+	raw, err := os.ReadFile(raspberryPiTemplate{"rpi4", "gateway"}.path())
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, yaml.Unmarshal(raw, &doc))
+
+	assert.NotContains(t, doc, "bmc", "no bmc: section")
+	if trustSection, ok := doc["trust"].(map[string]any); ok {
+		assert.NotContains(t, trustSection, "bmc", "no BMC verification policy (tofu would pin the first answer)")
+	}
+
+	dns, ok := doc["dns"].(map[string]any)
+	require.True(t, ok, "the gateway names the control plane's resolver")
+	resolver, ok := dns["resolver"].(map[string]any)
+	require.True(t, ok)
+	assert.NotEmpty(t, resolver["servers"])
+	assert.Empty(t, resolver["fallback"], "internal names never go to a public resolver")
+
+	webservices, ok := doc["webservices"].([]any)
+	require.True(t, ok)
+	http01 := 0
+	for _, w := range webservices {
+		ws := w.(map[string]any)
+		cert, _ := ws["certificate"].(map[string]any)
+		acme, _ := cert["acme"].(map[string]any)
+		if !usesHTTP01(acme) {
+			continue
+		}
+		http01++
+		sans, _ := cert["sans"].(map[string]any)
+		dnsNames, _ := sans["dns"].([]any)
+		for _, n := range dnsNames {
+			assert.False(t, strings.HasPrefix(n.(string), "*."),
+				"%s: ACME issues no wildcard over http-01: %s", ws["name"], n)
+		}
+	}
+	assert.Equal(t, 1, http01, "the public webservice is the http-01 certificate")
+
+	var debugOn []string
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch n := v.(type) {
+		case map[string]any:
+			for k, child := range n {
+				if k == "debug" && child == true {
+					debugOn = append(debugOn, path)
+				}
+				walk(path+"."+k, child)
+			}
+		case []any:
+			for _, child := range n {
+				walk(path+"[]", child)
+			}
+		}
+	}
+	walk("", doc)
+	assert.Empty(t, debugOn, "debug is off on every key config")
+}
+
+// usesHTTP01 reports whether a certificate's acme: section, or its
+// cross-sign, answers http-01.
+func usesHTTP01(acme map[string]any) bool {
+	if acme["challenge"] == "http-01" {
+		return true
+	}
+	cross, _ := acme["cross-sign"].(map[string]any)
+	return cross["challenge"] == "http-01"
 }
