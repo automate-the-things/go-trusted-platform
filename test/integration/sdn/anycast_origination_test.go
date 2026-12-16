@@ -884,20 +884,26 @@ func (g *acGateway) awaitNoOtherAnnouncer(t *testing.T, bound time.Duration) {
 	}
 }
 
-// awaitOtherAnnouncer waits up to bound until the gateway's owner, reading
-// its own RIB, sees another announcer of the prefix. A read error fails.
-func (g *acGateway) awaitOtherAnnouncer(t *testing.T, bound time.Duration) {
+// awaitAnnouncerFrom waits up to bound until the gateway's owner, reading its
+// own RIB, holds the prefix learned directly from gateway from: a path whose
+// source is from's mesh neighbor address and whose origin is from's ASN. The
+// same route relayed by the upstream does not count. A read error fails.
+func (g *acGateway) awaitAnnouncerFrom(t *testing.T, bound time.Duration, from *acGateway) {
 	t.Helper()
+	source := netip.MustParseAddr(from.spec.address)
 	deadline := time.Now().Add(bound)
 	for {
 		got, err := g.announcers.Announcers(context.Background(), acPrefix)
 		require.NoError(t, err, "gateway %s could not list the announcers of %s", g.spec.name, acPrefix)
-		if len(got) > 0 {
-			return
+		for _, a := range got {
+			if a.Source == source && a.OriginASN == from.spec.asn {
+				return
+			}
 		}
 		if time.Now().After(deadline) {
-			require.FailNow(t, "the gateway sees no other announcer",
-				"gateway %s sees no other announcer of %s after %s", g.spec.name, acPrefix, bound)
+			require.FailNow(t, "the gateway has no path from the other gateway",
+				"gateway %s sees %+v for %s after %s, none learned from gateway %s at %s",
+				g.spec.name, got, acPrefix, bound, from.spec.name, source)
 		}
 		time.Sleep(acPoll)
 	}
@@ -1117,9 +1123,11 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		// the mesh, and a applies the last-announcer floor from its own RIB:
 		// a must see no other announcer before its rounds are driven. b's
 		// announcement can still be in flight to a when the upstream holds
-		// both paths: a sees b's route first, so the empty RIB below is b's
-		// withdrawal and not an announcement yet to arrive.
-		lab.a.awaitOtherAnnouncer(t, acSessionBound)
+		// both paths, and a can first hold b's route relayed by the upstream:
+		// a holds b's route from b's mesh address first, so the empty RIB
+		// below is b's withdrawal over the mesh and not a direct announcement
+		// yet to arrive.
+		lab.a.awaitAnnouncerFrom(t, acSessionBound, lab.b)
 		lab.b.verdicts.set(false)
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.a)
 		lab.a.awaitNoOtherAnnouncer(t, acWithdrawBound)
