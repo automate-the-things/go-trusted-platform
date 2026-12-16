@@ -132,7 +132,7 @@ func TestProfileFromDeviceProfile_FullProfile(t *testing.T) {
 				DHCP:     true,
 				StaticIP: "198.51.100.50",
 				Gateway:  "198.51.100.1",
-				DNS:      []string{"198.51.100.2", "8.8.8.8"},
+				DNS:      []string{"198.51.100.2", "192.0.2.53"},
 				ACLs: []entities.ACLConfig{
 					{
 						Priority: 100,
@@ -163,7 +163,7 @@ func TestProfileFromDeviceProfile_FullProfile(t *testing.T) {
 	assert.True(t, result.AdmittedNetwork.UseDHCP)
 	assert.Equal(t, "198.51.100.50", result.AdmittedNetwork.StaticIP)
 	assert.Equal(t, "198.51.100.1", result.AdmittedNetwork.Gateway)
-	assert.Equal(t, []string{"198.51.100.2", "8.8.8.8"}, result.AdmittedNetwork.DNS)
+	assert.Equal(t, []string{"198.51.100.2", "192.0.2.53"}, result.AdmittedNetwork.DNS)
 
 	// Verify ACLs
 	require.Len(t, result.ACLs, 2)
@@ -302,7 +302,7 @@ func TestProfileFromDeviceProfile_ACLWithOnlyDestIP(t *testing.T) {
 					{
 						Priority: 65,
 						Protocol: "tcp",
-						DstIP:    "8.8.8.8",
+						DstIP:    "192.0.2.53",
 						Action:   "deny",
 					},
 				},
@@ -315,7 +315,7 @@ func TestProfileFromDeviceProfile_ACLWithOnlyDestIP(t *testing.T) {
 	require.Len(t, result.ACLs, 1)
 
 	assert.Equal(t, "tcp", result.ACLs[0].Match["protocol"])
-	assert.Equal(t, "8.8.8.8", result.ACLs[0].Match["dst_ip"])
+	assert.Equal(t, "192.0.2.53", result.ACLs[0].Match["dst_ip"])
 	_, hasSrcIP := result.ACLs[0].Match["src_ip"]
 	assert.False(t, hasSrcIP)
 }

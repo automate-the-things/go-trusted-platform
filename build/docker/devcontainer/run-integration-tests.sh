@@ -293,10 +293,14 @@ INTEGRATION_LEGS=(
 # The targets no leg runs, each with the reason (#3098: tests that run in no
 # CI job). `outside-legs` prints them and exits; it fails when a
 # TARGET_PACKAGES key outside `all`'s set is not here, or a key here is in a
-# leg or is no target, so a suite cannot drop out of CI unrecorded. lb,
-# testenv-enrollment and ipxe-dhcp are not here: they are -run slices of
-# packages a leg runs whole (sdn, root, ipxe).
+# leg or is no target, so a suite cannot drop out of CI unrecorded. lb and
+# ipxe-dhcp are not here: they are -run slices of packages a leg runs whole
+# (sdn, ipxe), with the same environment (TARGET_SLICES). testenv-enrollment
+# is: leg 7 runs its root package, but without the two prebuilt ISOs
+# (TARGET_CALLER_INPUTS) TestEnrollmentIntegration returns before its full
+# run, and no leg passes them into the container.
 declare -A OUTSIDE_LEGS=(
+    [testenv-enrollment]="its full run needs prebuilt ISOs in INTEGRATION_TEST_SERVER_ISO and INTEGRATION_TEST_CLIENT_ISO, which no leg passes; leg 7's root run returns before it"
     [bmc]="needs platformd started against the vBMC config"
     [secureboot]="needs a prebuilt FIPS kernel, modules and signing key"
     [cold-start]="needs the shared platformd not running"
@@ -309,8 +313,23 @@ declare -A OUTSIDE_LEGS=(
     [sdn-topology]="runs through its own make target"
 )
 
-# TARGET_SLICES are the -run slices of a package a leg runs whole.
-TARGET_SLICES=(lb testenv-enrollment ipxe-dhcp)
+# TARGET_SLICES maps each -run slice of a package to the target that runs the
+# whole package. `outside-legs` counts a slice as run by its parent's leg only
+# when that run exercises what the slice does: the parent is in a leg, runs
+# the slice's packages, sets the slice's TARGET_ENV, and the slice needs no
+# TARGET_CALLER_INPUTS. Any other slice is outside every leg, and OUTSIDE_LEGS
+# records why.
+declare -A TARGET_SLICES=(
+    [lb]=sdn
+    [testenv-enrollment]=root
+    [ipxe-dhcp]=ipxe
+)
+
+# The inputs a target's full run needs that only the caller supplies: its make
+# target passes them into the container, and no leg does.
+declare -A TARGET_CALLER_INPUTS=(
+    [testenv-enrollment]="INTEGRATION_TEST_SERVER_ISO INTEGRATION_TEST_CLIENT_ISO"
+)
 
 RUN_TARGET="all"
 ARG1="${1:-}"
@@ -357,10 +376,27 @@ fi
 # or is no TARGET_PACKAGES key.
 if [ "$ARG1" = "outside-legs" ]; then
     declare -A IN_A_LEG=([all]=1)
-    for leg in "${INTEGRATION_LEGS[@]}" "${TARGET_SLICES[*]}"; do
+    for leg in "${INTEGRATION_LEGS[@]}"; do
         for target in $leg; do
             IN_A_LEG[$target]=1
         done
+    done
+    # A slice is in its parent's leg only when the parent's run covers it.
+    for target in "${!TARGET_SLICES[@]}"; do
+        parent="${TARGET_SLICES[$target]}"
+        [ -n "${IN_A_LEG[$parent]:-}" ] || continue
+        [ "${TARGET_ENV[$target]:-}" = "${TARGET_ENV[$parent]:-}" ] || continue
+        [ -z "${TARGET_CALLER_INPUTS[$target]:-}" ] || continue
+        covered=1
+        for pkg in ${TARGET_PACKAGES[$target]}; do
+            case " ${TARGET_PACKAGES[$parent]} " in
+                *" ${pkg} "*) ;;
+                *) covered=0 ;;
+            esac
+        done
+        if [ "$covered" -eq 1 ]; then
+            IN_A_LEG[$target]=1
+        fi
     done
     outside_rc=0
     for target in "${!TARGET_PACKAGES[@]}"; do

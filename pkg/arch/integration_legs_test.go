@@ -385,15 +385,83 @@ func TestIntegrationRunnerListsTheTargetsOutsideEveryLeg(t *testing.T) {
 
 	out, err := runIntegrationRunner(t, "outside-legs")
 	require.NoError(t, err, out)
-	var targets []string
+	require.Empty(t, outsideLegsProblems(out, inLeg), out)
+}
+
+// outsideLegsTargets are the TARGET_PACKAGES keys no CI leg runs (#3098).
+var outsideLegsTargets = []string{
+	"barrier-gate", "bmc", "cold-start", "diskimage", "diskimage-userspace",
+	"ipsec", "nat64", "netboot", "sdn-topology", "secureboot", "testenv-enrollment",
+}
+
+// outsideLegsProblems returns what is wrong with an outside-legs listing: it
+// must hold exactly one line per outsideLegsTargets key, each with a nonblank
+// reason, and no line naming a target a leg runs or no expected key.
+func outsideLegsProblems(out string, inLeg map[string]bool) []string {
+	want := map[string]bool{}
+	for _, target := range outsideLegsTargets {
+		want[target] = true
+	}
+	var problems []string
+	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		target, reason, _ := strings.Cut(line, " ")
-		require.NotEmpty(t, reason, "%s carries no reason", target)
-		require.False(t, inLeg[target], "%s is listed outside every leg but a leg runs it", target)
-		targets = append(targets, target)
+		switch {
+		case strings.TrimSpace(reason) == "":
+			problems = append(problems, target+" carries no reason")
+		case inLeg[target]:
+			problems = append(problems, target+" is listed outside every leg but a leg runs it")
+		case !want[target]:
+			problems = append(problems, target+" is no expected outside-legs target")
+		}
+		if seen[target] {
+			problems = append(problems, target+" is listed twice")
+		}
+		seen[target] = true
 	}
-	for _, want := range []string{"bmc", "secureboot", "netboot", "ipsec", "cold-start", "barrier-gate", "nat64"} {
-		require.Contains(t, targets, want)
+	for _, target := range outsideLegsTargets {
+		if !seen[target] {
+			problems = append(problems, target+" is missing")
+		}
+	}
+	return problems
+}
+
+// TestOutsideLegsProblemsRejectAnIncompleteOrMalformedListing proves the
+// success test fails on a listing that omits a target, repeats one, adds an
+// unexpected one, or gives one no reason.
+func TestOutsideLegsProblemsRejectAnIncompleteOrMalformedListing(t *testing.T) {
+	var full []string
+	for _, target := range outsideLegsTargets {
+		full = append(full, target+" a reason")
+	}
+	without := func(drop string) []string {
+		var kept []string
+		for _, line := range full {
+			if line != drop {
+				kept = append(kept, line)
+			}
+		}
+		return kept
+	}
+	require.Empty(t, outsideLegsProblems(strings.Join(full, "\n"), nil), "the complete listing passes")
+	for _, c := range []struct {
+		name  string
+		lines []string
+		inLeg map[string]bool
+		want  string
+	}{
+		{"omits diskimage", without("diskimage a reason"), nil, "diskimage is missing"},
+		{"omits diskimage-userspace", without("diskimage-userspace a reason"), nil, "diskimage-userspace is missing"},
+		{"omits sdn-topology", without("sdn-topology a reason"), nil, "sdn-topology is missing"},
+		{"repeats bmc", append(without(""), "bmc again"), nil, "bmc is listed twice"},
+		{"blank reason", append(without("bmc a reason"), "bmc   "), nil, "bmc carries no reason"},
+		{"unexpected target", append(without(""), "acme a reason"), nil, "acme is no expected outside-legs target"},
+		{"target a leg runs", without(""), map[string]bool{"bmc": true}, "bmc is listed outside every leg but a leg runs it"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			require.Contains(t, outsideLegsProblems(strings.Join(c.lines, "\n"), c.inLeg), c.want)
+		})
 	}
 }
 
@@ -412,6 +480,20 @@ func TestIntegrationRunnerOutsideLegsRefusesAnUnrecordedOrStaleTarget(t *testing
 		{"recorded key that is no target", func(s string) string {
 			return strings.Replace(s, "declare -A OUTSIDE_LEGS=(\n", "declare -A OUTSIDE_LEGS=(\n    [nosuch]=\"x\"\n", 1)
 		}, "OUTSIDE_LEGS names nosuch, which is no TARGET_PACKAGES key"},
+		{"slice whose full run needs caller inputs, unrecorded", func(s string) string {
+			_, entry, _ := strings.Cut(s, "\n    [testenv-enrollment]=\"its full run")
+			entry, _, _ = strings.Cut(entry, "\n")
+			return strings.Replace(s, "\n    [testenv-enrollment]=\"its full run"+entry, "", 1)
+		}, "testenv-enrollment is in no leg and not in OUTSIDE_LEGS"},
+		{"slice whose parent runs without its environment", func(s string) string {
+			return strings.Replace(s, "    [ipxe]='IPXE_DHCP_ENABLED=1'\n", "", 1)
+		}, "ipxe-dhcp is in no leg and not in OUTSIDE_LEGS"},
+		{"slice whose parent is in no leg", func(s string) string {
+			return strings.Replace(s, "    [lb]=sdn\n", "    [lb]=bmc\n", 1)
+		}, "lb is in no leg and not in OUTSIDE_LEGS"},
+		{"slice outside its parent's packages", func(s string) string {
+			return strings.Replace(s, "    [ipxe-dhcp]=ipxe\n", "    [ipxe-dhcp]=root\n", 1)
+		}, "ipxe-dhcp is in no leg and not in OUTSIDE_LEGS"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out, rc := runOutsideLegs(t, c.edit)

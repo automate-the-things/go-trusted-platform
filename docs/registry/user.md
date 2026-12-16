@@ -15,8 +15,10 @@ credential.** A node can pull an image only if its TPM can prove what the node
 is running. There is no password to leak and no token to copy onto an untrusted
 laptop: if the host's measurements do not match the policy, the pull fails.
 
-On top of that, images can be stored encrypted, layer by layer, so an attacker
-who reaches the storage backend gets ciphertext.
+Images are encrypted before they are pushed, in the ocicrypt encrypted-layer
+format, with their layer keys only in go-xkms, so an attacker who reaches the
+storage backend gets ciphertext. The registry holds no layer key and never
+decrypts.
 
 ---
 
@@ -66,17 +68,18 @@ Plain push:
 platformctl registry push registry.example.com/apps/api:1.4.2 --input ./api-1.4.2.tar
 ```
 
-Push encrypted and signed — the form to use for anything that matters:
+Push signed — the form to use for anything that matters, with the image
+already encrypted in the ocicrypt encrypted-layer format:
 
 ```bash
 platformctl registry push registry.example.com/apps/api:1.4.2 \
     --input ./api-1.4.2.tar \
-    --encrypt --key-id apps-api-dek \
     --sign
 ```
 
-`--key-id` is required whenever `--encrypt` is given; there is no default key,
-deliberately, so that nothing is ever encrypted under a key you did not choose.
+The daemon holds no registry key on disk and wires no per-layer envelope, so
+a push with `--encrypt` (asking the registry to encrypt) is refused and stores
+nothing.
 
 Pushing over an existing tag fails unless you pass `--overwrite`. Treat a
 failure here as the system doing its job: overwriting a published tag makes
