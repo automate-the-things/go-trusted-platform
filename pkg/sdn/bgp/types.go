@@ -1284,7 +1284,7 @@ type Path struct {
 	// SourceID is the address of the peer the path was learned from;
 	// invalid for a locally originated path.
 	SourceID netip.Addr
-	Age                 time.Time
+	Age      time.Time
 
 	// EVPN is the decoded route of an l2vpn-evpn path; nil for every other
 	// family.

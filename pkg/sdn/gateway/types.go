@@ -1629,7 +1629,10 @@ func (c *GatewayConfig) Validate() error {
 		if c.BGP == nil {
 			return &ErrAnycastConfigInvalid{Reason: "the anycast section needs a bgp: section"}
 		}
-		if err := c.Anycast.Validate(); err != nil {
+		if _, err := c.Anycast.originatorConfig(c.BGP.ASN); err != nil {
+			return err
+		}
+		if err := c.Anycast.checkStaticAnnounce(c.BGP.Announce); err != nil {
 			return err
 		}
 	}

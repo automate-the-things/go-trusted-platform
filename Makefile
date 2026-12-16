@@ -246,6 +246,17 @@ ifeq ($(strip $(WITH_L2_REDIS)),1)
     BUILD_TAGS += l2_redis
 endif
 
+# kubernetes: the shared Kubernetes build tag (docs/kubernetes/architecture.md
+# §10, SPEC row kubernetes-commands). On by default (the server build); a
+# device or appliance build passes WITH_KUBERNETES=0 on the make command line
+# (no make target sets it for them yet), and gatewayd leaves it out.
+# Without it `platformctl kube` is a stub returning kube.ErrNotBuilt. Neither
+# state links a k8s.io module (pkg/cli/commands/kube linkage_test.go).
+WITH_KUBERNETES ?= 1
+ifeq ($(strip $(WITH_KUBERNETES)),1)
+    BUILD_TAGS += kubernetes
+endif
+
 # go-xkms tags
 ifeq ($(strip $(WITH_PKCS8)),1)
     BUILD_TAGS += pkcs8
@@ -995,7 +1006,7 @@ platform-initrd-arm64-static: platform-initrd-arm64
 # Build with P2P:    make build-gatewayd WITH_P2P=1
 
 # Gateway daemon build tags - core SDN functionality
-GATEWAYD_BUILD_TAGS     := $(BUILD_TAGS)
+GATEWAYD_BUILD_TAGS     := $(filter-out kubernetes,$(BUILD_TAGS))
 
 .PHONY: build-gatewayd
 build-gatewayd:
@@ -1236,7 +1247,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
@@ -1277,6 +1288,34 @@ test-fips:
 	fi; \
 	exit $$status
 
+.PHONY: test-fips-touched
+## test-fips-touched: The FIPS unit tier on the packages a commit range touches (BASE, TIP): a lane's gate before it pushes
+#
+# The same build tags, environment and baseline verdict as test-fips, on the
+# packages scripts/touched-packages.sh names for BASE..TIP (the changed
+# packages and their direct importers). A range that touches no Go package
+# runs nothing; one that touches the whole module (go.mod, the Makefile) is
+# left to CI's four FIPS shards and says so.
+test-fips-touched: SHELL := /bin/bash
+test-fips-touched:
+	@set -o pipefail; \
+	[ -n "$(BASE)" ] && [ -n "$(TIP)" ] || { echo "$@: BASE and TIP are required" >&2; exit 2; }; \
+	dirs="$$(scripts/touched-packages.sh "$(BASE)" "$(TIP)")" || { echo "$@: scripts/touched-packages.sh failed" >&2; exit 1; }; \
+	if [ -z "$$dirs" ]; then echo "$@: the range touches no Go package; nothing to run"; exit 0; fi; \
+	if printf '%s\n' "$$dirs" | grep -qxF './...'; then echo "$@: the range touches the whole module; the full FIPS suite is CI's (make test-fips)"; exit 0; fi; \
+	tags="$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)"; \
+	pkgs="$$(go list -e -tags "$$tags" -f '{{if or .GoFiles .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $$dirs | grep -v -E "$(TEST_EXCLUDE)" || true)"; \
+	if [ -z "$$pkgs" ]; then echo "$@: no unit-test package among the touched directories under the fips tags"; exit 0; fi; \
+	status=0; \
+	GOFIPS140=latest GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	if [ $$status -ne 0 ]; then \
+		echo "FIPS unit tests of the touched packages failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
+		status=0; \
+		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
+	fi; \
+	exit $$status
+
 .PHONY: test-noopa
 ## test-noopa: Unit tests of the !opa build: the OPA engine packages and their consumers with opa dropped from BUILD_TAGS (#1691)
 #
@@ -1295,6 +1334,32 @@ NOOPA_PKGS := ./pkg/policy/opa/ ./pkg/compute/container/ \
 	./pkg/vpn/... ./pkg/api/daemon/... ./pkg/sdn/gateway/commands/...
 test-noopa:
 	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
+
+.PHONY: test-nokubernetes
+## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` stub (SPEC row kubernetes-commands)
+#
+# BUILD_TAGS carries kubernetes (WITH_KUBERNETES=1), so `make test` never
+# compiles kube_stub.go. This runs the group and the root command with the tag
+# dropped: the stub's ErrNotBuilt and the linkage test (no k8s.io module in
+# platformctl or platformd in either tag state). `make test` runs it once
+# (shard 0), like test-noopa.
+NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
+NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/
+test-nokubernetes:
+	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
+
+.PHONY: test-kube-reader build-kube-reader
+## test-kube-reader: Unit tests of the nested kubernetes module (the platformctl-kube-reader plugin)
+#
+# kubernetes/ is a nested module so client-go is never in the root module's
+# graph; `go test ./...` at the root does not enter it. `make test` runs it
+# once (shard 0).
+test-kube-reader:
+	cd kubernetes && $(GOBIN)/go test -count=1 ./...
+
+## build-kube-reader: Build the live-cluster reader plugin next to platformctl
+build-kube-reader:
+	cd kubernetes && CGO_ENABLED=0 $(GOBIN)/go build -v -o $(abspath $(dir $(PLATFORMCTL)))/platformctl-kube-reader -ldflags="-w -s" ./cmd/platformctl-kube-reader
 
 .PHONY: test-nonbd
 ## test-nonbd: Unit tests of the !nbd build: the packages that split on the nbd tag, with nbd dropped from BUILD_TAGS (#2608)
@@ -1564,11 +1629,6 @@ integration-test-luks: build-devcontainer
 .PHONY: integration-test-fido2
 integration-test-fido2: build-devcontainer
 	$(call run-integration-suite,fido2)
-
-## integration-test-avrenroll: Run the AVR enrollment bench harness tests (no platformd) in devcontainer
-.PHONY: integration-test-avrenroll
-integration-test-avrenroll: build-devcontainer
-	$(call run-integration-suite,avrenroll)
 
 ## integration-test-proxy: Run reverse-proxy multi-protocol + gatewayd traffic integration tests in devcontainer
 .PHONY: integration-test-proxy
@@ -2992,7 +3052,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/installer added 2026-12-07 (#2858): its own tests need no root or disk;
 # while excluded, TestNetworkConfig_Validate_RoleErrors sat red on main unseen.
 # pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3483,6 +3543,10 @@ vuln:
 		exit 1; \
 	fi; \
 	scan() { \
+		if [ ! -f "$$1/go.mod" ]; then \
+			echo "$(RED)✗ GOVULN_MODULES entry $$1 is not a module dir (no $$1/go.mod): nothing of it would be scanned$(RESET)"; \
+			exit 1; \
+		fi; \
 		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>&1); STATUS=$$?; \
 		echo "$$OUT"; \
 		if [ $$STATUS -ne 0 ] && [ $$STATUS -ne 3 ]; then \
@@ -4311,6 +4375,12 @@ DISKIMAGE_HOST_ARCH   ?= $(ARCH)
 DISKIMAGE_FLAGS       ?=
 RPI_SDCARD            ?=
 RPI_SDCARD_CONFIRM    ?=
+# The kms:// key that signs each image's measurement manifest
+# (<image>.corim). Signing is opt-in: empty builds a measured image with no
+# manifest and needs no platform; set, the build reaches the platform KMS
+# before it assembles anything (e.g. DISKIMAGE_MANIFEST_KEY=kms://release-signer).
+DISKIMAGE_MANIFEST_KEY ?=
+DISKIMAGE_MANIFEST_FLAGS = $(if $(strip $(DISKIMAGE_MANIFEST_KEY)),--manifest-key $(DISKIMAGE_MANIFEST_KEY))
 
 .PHONY: docker-diskimage-builder-load
 ## docker-diskimage-builder-load: Build the host-platform assemble container image (tag :<hostarch>) for platformctl diskimage
@@ -4322,7 +4392,7 @@ docker-diskimage-builder-load:
 image-rpi: build rpi-binaries
 	$(PLATFORMCTL) diskimage create --target rpi --model $(DISKIMAGE_MODEL) --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: image-rpi-qemu
 ## image-rpi-qemu: Build the QEMU virt stand-in image the diskimage integration suite boots
@@ -4330,7 +4400,7 @@ image-rpi-qemu: build rpi-binaries
 	$(PLATFORMCTL) diskimage create --target qemu-virt --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
 		--virt-kernel-output-dir $(VIRT_KERNEL_OUTPUT_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: netboot-media
 ## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
@@ -4408,6 +4478,28 @@ integration-test-diskimage: build-devcontainer image-rpi image-rpi-qemu
 ## integration-test-diskimage-only: The diskimage suite against images already in bin/ (no rebuild)
 integration-test-diskimage-only: build-devcontainer
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_SUITE_ENV))
+
+# The live event log checks' inputs: each -e passes the caller's variable
+# through to the devcontainer; paths are as the devcontainer sees them
+# (under /workspace).
+DISKIMAGE_EVENTLOG_ENV := $(DISKIMAGE_SUITE_ENV) -e DISKIMAGE_MANIFEST_ROOTS \
+	-e DISKIMAGE_CONSOLE_LOGIN -e DISKIMAGE_CONSOLE_PASSWORD \
+	-e DISKIMAGE_X86_ISO -e DISKIMAGE_X86_MANIFEST -e DISKIMAGE_X86_OVMF_CODE \
+	-e DISKIMAGE_X86_OVMF_VARS -e DISKIMAGE_X86_READY
+
+# The live check reads the signed manifest beside the qemu-virt image, and
+# signing is opt-in: refuse before anything is built when no key is named.
+ifneq ($(filter integration-test-diskimage-eventlog,$(MAKECMDGOALS)),)
+ifeq ($(strip $(DISKIMAGE_MANIFEST_KEY)),)
+$(error integration-test-diskimage-eventlog needs DISKIMAGE_MANIFEST_KEY=kms://<key>: the live check reads the image's signed measurement manifest)
+endif
+endif
+
+.PHONY: integration-test-diskimage-eventlog
+## integration-test-diskimage-eventlog: The diskimage suite plus the eventlog_live checks of both architectures (aarch64 image, x86 ISO); needs DISKIMAGE_MANIFEST_KEY; missing inputs fail
+integration-test-diskimage-eventlog: TEST_BUILD_TAGS += eventlog_live
+integration-test-diskimage-eventlog: build-devcontainer image-rpi image-rpi-qemu
+	$(call run-integration-suite,diskimage,$(DISKIMAGE_EVENTLOG_ENV))
 
 # The aarch64 network-boot suite: QEMU virt booted from the qemu_arm64
 # U-Boot on the PXE test bridge — the Raspberry Pi stand-in from U-Boot

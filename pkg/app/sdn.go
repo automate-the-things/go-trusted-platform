@@ -865,9 +865,18 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 // native OVSDB wire-protocol client (pkg/sdn/ovs) — no ovs-vsctl
 // exec, no kernel bonding module.
 //
+// A one-member bond is a trunk port, not a bond (OVS refuses a bond of
+// one, and the installer accepts it only as an `ovs` bond on an `ovs`
+// bridge): the member is added to the bridge as a plain port under its
+// own name, and the bond's zone VLANs ride it as zone ports
+// (initZoneAddresses).
+//
 // Idempotent: returns nil if the port already exists under the same
 // name on the bridge.
 func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installer.BondConfig) error {
+	if len(bond.Interfaces) == 1 && bond.Interfaces[0] != "" {
+		return app.addOVSTrunkPort(ctx, bridge, bond.Interfaces[0])
+	}
 	if len(bond.Interfaces) < 2 {
 		return &MessageError{Msg: fmt.Sprintf("OVS bond %q needs at least 2 member interfaces (got %d)", bond.Name, len(bond.Interfaces))}
 	}
@@ -896,6 +905,21 @@ func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installe
 // ErrSDNUnknownZoneAddress is returned when an OVS bond VLAN entry names a
 // zone the network plan does not hold, or a bond has no bridge to put the
 // zone port on.
+// addOVSTrunkPort adds member to bridge as a plain OVS port: the uplink of a
+// one-member trunk bond. Idempotent: an existing port of that name is kept.
+func (app *App) addOVSTrunkPort(ctx context.Context, bridge, member string) error {
+	if existing, err := app.ovsClient.GetPort(ctx, member); err == nil && existing != nil {
+		app.Logger.Debug("SDN: OVS trunk port already exists, skipping add",
+			slog.String("port", member),
+			slog.String("bridge", bridge))
+		return nil
+	}
+	if _, err := app.ovsClient.AddPort(ctx, bridge, member); err != nil && !errors.Is(err, ovs.ErrPortExists) {
+		return &WrappedError{Msg: fmt.Sprintf("ovs AddPort %s on %s", member, bridge), Err: err}
+	}
+	return nil
+}
+
 type ErrSDNUnknownZoneAddress struct {
 	// Bond is the bond declaring the address.
 	Bond string
