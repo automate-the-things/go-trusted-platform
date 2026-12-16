@@ -15,15 +15,22 @@ package registry
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 )
+
+// nonceLength is the size in bytes of an attestation challenge.
+const nonceLength = 32
 
 // TrustedRegistry is a container registry requiring host attestation.
 // It provides TPM-based attestation verification, encrypted image storage,
@@ -183,6 +190,11 @@ type Registry struct {
 
 	// closed tracks whether the registry has been closed
 	closed atomic.Bool
+
+	// nonceMu guards nonces, the challenges IssueNonce handed out (nonce ->
+	// expiry); VerifyClient removes each one it accepts.
+	nonceMu sync.Mutex
+	nonces  map[string]time.Time
 
 	// sessions stores authenticated client sessions (clientID -> *RegistrySessionView)
 	sessions sync.Map
@@ -761,7 +773,10 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 	return out, nil
 }
 
-// VerifyClient verifies a client's attestation evidence
+// VerifyClient verifies a client's attestation evidence: the quote's
+// signature under the AIK, its freshness (a nonce from IssueNonce, used once,
+// and QuoteMaxAge) and its PCRs (the digest the quote signs, then
+// RequiredPCRs). Any failure refuses; only a verified client gets a session.
 func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvidence) error {
 	if err := r.checkState(); err != nil {
 		return err
@@ -773,6 +788,9 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 
 	if attestation == nil {
 		return ErrAttestationRequired{}
+	}
+	if attestation.ClientID == "" {
+		return ErrInvalidQuote{Reason: "evidence names no client"}
 	}
 
 	r.logger.Debug("verifying client attestation",
@@ -794,14 +812,32 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 		}
 	}
 
-	// Check quote age
+	// Signature: the quote verifies under the AIK with the scheme the
+	// evidence declares. An empty or unknown scheme fails closed.
+	if err := vm.VerifyQuoteSignatureWithAlgorithm(attestation.AIK, attestation.Quote,
+		attestation.Signature, attestation.SignatureAlgorithm); err != nil {
+		return ErrInvalidQuote{Reason: "quote signature", Cause: fmt.Errorf("client %s: quote signature: %w", attestation.ClientID, err)}
+	}
+
+	// Freshness: the quote carries a nonce this registry issued, still
+	// unexpired and never used before, and is younger than QuoteMaxAge.
+	if err := r.consumeNonce(attestation.Nonce); err != nil {
+		return err
+	}
+	if err := vm.VerifyQuoteNonce(attestation.Quote, attestation.Nonce); err != nil {
+		return ErrInvalidQuote{Reason: "quote nonce", Cause: fmt.Errorf("client %s: quote nonce: %w", attestation.ClientID, err)}
+	}
 	if r.config.Attestation.QuoteMaxAge > 0 {
 		if r.now().Sub(attestation.Timestamp) > r.config.Attestation.QuoteMaxAge {
 			return ErrInvalidQuote{Reason: "quote has expired"}
 		}
 	}
 
-	// Verify required PCR values
+	// PCRs: the reported values are the ones the signed quote digests,
+	// then each required PCR matches its golden value.
+	if err := vm.VerifyQuotePCRDigest(attestation.Quote, attestation.PCRs); err != nil {
+		return ErrInvalidQuote{Reason: "quote PCR digest", Cause: fmt.Errorf("client %s: quote PCR digest: %w", attestation.ClientID, err)}
+	}
 	for pcrIndex, expectedValue := range r.config.Attestation.RequiredPCRs {
 		actualValue, ok := attestation.PCRs[pcrIndex]
 		if !ok {
@@ -820,13 +856,6 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 		}
 	}
 
-	// Implementation would also:
-	// 1. Verify quote signature with AIK
-	// 2. Verify nonce freshness
-	// 3. Replay measurement log if provided
-	// 4. Evaluate OPA policy if configured
-	// 5. Create and cache session
-
 	// Cache the session
 	session := &RegistrySessionView{
 		ClientID:   attestation.ClientID,
@@ -841,6 +870,51 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 		"valid_until", session.ValidUntil,
 	)
 
+	return nil
+}
+
+// IssueNonce returns a fresh random challenge for a client's TPM quote. The
+// nonce is valid for the configured NonceValidityDuration and is accepted by
+// VerifyClient once.
+func (r *Registry) IssueNonce(ctx context.Context) ([]byte, error) {
+	if err := r.checkState(); err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, nonceLength)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("registry: generate attestation nonce: %w", err)
+	}
+	now := r.now()
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	if r.nonces == nil {
+		r.nonces = make(map[string]time.Time)
+	}
+	for k, exp := range r.nonces {
+		if now.After(exp) {
+			delete(r.nonces, k)
+		}
+	}
+	r.nonces[string(nonce)] = now.Add(r.config.Attestation.NonceValidityDuration)
+	return nonce, nil
+}
+
+// consumeNonce accepts a nonce IssueNonce handed out that has not expired and
+// removes it, so a replayed quote is refused. Any other nonce is refused.
+func (r *Registry) consumeNonce(nonce []byte) error {
+	if len(nonce) == 0 {
+		return ErrInvalidQuote{Reason: "evidence carries no nonce"}
+	}
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	exp, ok := r.nonces[string(nonce)]
+	if !ok {
+		return ErrInvalidQuote{Reason: "nonce was not issued by this registry or was already used"}
+	}
+	delete(r.nonces, string(nonce))
+	if r.now().After(exp) {
+		return ErrInvalidQuote{Reason: "nonce has expired"}
+	}
 	return nil
 }
 
