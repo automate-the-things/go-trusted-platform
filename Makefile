@@ -3450,19 +3450,20 @@ lint-cli:
 ## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
 # GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0); CI's
 # affected-package selection (scripts/ci-affected.py) narrows it on a scoped
-# pull request, every other run lints ./...
+# pull request, every other run lints ./... . LINT_BASE overrides it with the
+# touched packages ($${pkgs:-...}: empty pkgs = GO_LINT_PKGS).
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
 	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
-	@pkgs='$(GO_LINT_PKGS)'; \
+	@pkgs=; \
 	if [ -n '$(LINT_BASE)' ]; then \
 		pkgs=$$(TOUCHED_TAGS='$(strip $(GO_BUILD_TAGS))' scripts/touched-packages.sh '$(LINT_BASE)' '$(LINT_TIP)') || exit 1; \
 		if [ -z "$$pkgs" ]; then echo "$(GREEN)✓ Linting: no Go package touched since $(LINT_BASE)$(RESET)"; exit 0; fi; \
 		echo "lint scope: $$(echo $$pkgs)"; \
 	fi; \
-	if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $$pkgs; then \
+	if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $${pkgs:-$(GO_LINT_PKGS)}; then \
 		echo "$(GREEN)✓ Linting complete$(RESET)"; \
 	else \
 		echo "$(RED)$(BOLD)✗ Linting failed with errors$(RESET)"; \
