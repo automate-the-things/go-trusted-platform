@@ -529,6 +529,7 @@ platform config's `sdn.environment` and handed to the installer as
 | `network.platform-vrf.address` | IPv4 `/32` | The host's platform-VRF address; must lie in the environment's platform-hosts range (`<base>.E.144.0/20`). |
 | `network.platform-vrf.name` / `.table` | string / int | VRF device and routing table; default `vrf-platform` / `1000`. |
 | `network.vlans[].zone` | zone name | A VLAN interface on a zone: the ID comes from the plan (`id` must be 0; both set is `ErrVLANZone`), the address must be inside the zone's subnet, and the role rules apply. A literal `id` without `zone` is allowed only on a host with no role (`ErrLiteralVLANWithRole`). Generation writes `vlan-raw-device` and `vlan-id`. |
+| `network.bonds[].interfaces` | list of interface names | The bond's members: at least two. Exactly one is a trunk port, accepted only with `type: ovs` set explicitly and `bridge` naming an `ovs` bridge in `network.bridges`; any other one-member bond is refused ("at least two member interfaces are required"). |
 | `network.bonds[].vlans[].zone` | zone name | The zone a bond address lives on. The VLAN ID comes from the plan; the address must be inside the zone's subnet (`ErrBondZoneVLAN`). Replaces the deleted `network.subnets` / `vlans[].subnet` indirection. |
 
 The role → zones table (`roleZones`, `pkg/installer/network_role.go`):
