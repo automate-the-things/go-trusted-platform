@@ -763,7 +763,10 @@ func (l *acLab) upstreamSession(t *testing.T, g *acGateway) acSession {
 
 // awaitSessionsEstablished waits up to bound until both of the gateway's
 // BGP sessions are ESTABLISHED: the upstream's with it and the other
-// gateway's over the mesh, each as its peer sees it. A read error fails.
+// gateway's over the mesh, each as its peer sees it. A gateway behind the
+// wire proxy is ready only once the proxy relays exactly those two
+// sessions: a reader still finishing from an earlier connection attempt
+// is waited out, not counted. A read error fails.
 func (l *acLab) awaitSessionsEstablished(t *testing.T, bound time.Duration, g *acGateway) {
 	t.Helper()
 	state := func(srv bgp.BGPServerInterface) api.PeerState_SessionState {
@@ -773,15 +776,22 @@ func (l *acLab) awaitSessionsEstablished(t *testing.T, bound time.Duration, g *a
 		}))
 		return got
 	}
+	relayed := func() int32 {
+		if g.proxy == nil {
+			return 2
+		}
+		return g.proxy.open.Load()
+	}
 	deadline := time.Now().Add(bound)
 	for {
 		upstream, mesh := state(l.upstream), state(g.mesh.server)
-		if upstream == api.PeerState_SESSION_STATE_ESTABLISHED && mesh == api.PeerState_SESSION_STATE_ESTABLISHED {
+		open := relayed()
+		if upstream == api.PeerState_SESSION_STATE_ESTABLISHED && mesh == api.PeerState_SESSION_STATE_ESTABLISHED && open == 2 {
 			return
 		}
 		if time.Now().After(deadline) {
 			require.FailNow(t, "the gateway's sessions did not establish",
-				"gateway %s after %s: upstream session %s, mesh session %s", g.spec.name, bound, upstream, mesh)
+				"gateway %s after %s: upstream session %s, mesh session %s, %d sessions relayed", g.spec.name, bound, upstream, mesh, open)
 		}
 		time.Sleep(acPoll)
 	}
@@ -1153,7 +1163,8 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		proxy := lab.a.proxy
 		// The upstream's announcements can arrive before b's mesh session
 		// with a is up: wait for both of a's BGP sessions, each relayed by
-		// the proxy, to be ESTABLISHED before the kill.
+		// the proxy, to be ESTABLISHED before the kill, and for the proxy to
+		// relay only those two (an earlier attempt's reader has ended).
 		lab.awaitSessionsEstablished(t, acSessionBound, lab.a)
 		require.Equal(t, int32(2), proxy.open.Load(), "gateway a's upstream and mesh sessions do not both run through the wire proxy")
 		require.NotZero(t, proxy.messages.Load(), "the wire proxy relayed nothing from gateway a")
