@@ -838,6 +838,32 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: connAccount.Error(), Success: false})
 		return
 	}
+	// An enrollment naming a device enrolled at another BMC host.
+	var hostMismatch bmcpkg.ErrEnrollDeviceHostMismatch
+	if errors.As(err, &hostMismatch) {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: hostMismatch.Error(), Success: false})
+		return
+	}
+	// An enroll or restore for a BMC host no device is enrolled at is the
+	// caller's precondition, and an ID that names no device is not found:
+	// neither is a server fault. The app errors are matched by their
+	// marker methods: this package cannot import pkg/app (cycle).
+	var precondition interface {
+		error
+		BMCCallerPrecondition() bool
+	}
+	if errors.As(err, &precondition) && precondition.BMCCallerPrecondition() {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: precondition.Error(), Success: false})
+		return
+	}
+	var notFound interface {
+		error
+		BMCDeviceNotFound() bool
+	}
+	if errors.As(err, &notFound) && notFound.BMCDeviceNotFound() {
+		h.responseWriter.Error404(w, r, notFound)
+		return
+	}
 	// A Redfish toggle accepted as a task that had not ended by the
 	// request's deadline: the outcome is unknown, as gRPC's
 	// DeadlineExceeded says.
@@ -851,6 +877,27 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 	var invalidConfig bmcpkg.ErrInvalidConfig
 	if errors.As(err, &invalidConfig) {
 		h.responseWriter.Error400(w, r, invalidConfig)
+		return
+	}
+	// Web certificate replace: a leaf that does not parse is the caller's
+	// input; a profile with no trust transition wired is refused until the
+	// operator configures one (retrying cannot help); a failed pin, TLSA or
+	// enrollment stage is an upstream failure whose message names the
+	// stage, so the caller learns whether the BMC already serves the leaf.
+	var invalidPEM bmcpkg.ErrInvalidCertificatePEM
+	if errors.As(err, &invalidPEM) {
+		h.responseWriter.Error400(w, r, invalidPEM)
+		return
+	}
+	var noTransition bmcpkg.ErrCertTrustTransitionUnavailable
+	if errors.As(err, &noTransition) {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: noTransition.Error(), Success: false})
+		return
+	}
+	var transition bmcpkg.ErrCertTrustTransition
+	if errors.As(err, &transition) {
+		h.logger.Errorf("bmc: %s failed for profile_id=%d: %v", operation, profileID, err)
+		h.responseWriter.Write(w, r, http.StatusBadGateway, restwire.WebServiceResponse{Code: http.StatusBadGateway, Error: transition.Error(), Success: false})
 		return
 	}
 

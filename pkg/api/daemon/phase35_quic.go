@@ -91,6 +91,7 @@ var phase35QUICRefusals = []phase35QUICRefusal{
 	{ErrPIVPayloadRequired, quicwire.StatusInvalidArgument},
 	{ErrPIVPrivateKeyRequired, quicwire.StatusInvalidArgument},
 	{ErrLUKSDeviceRequired, quicwire.StatusInvalidArgument},
+	{ErrLUKSConfirmRequired, quicwire.StatusInvalidArgument},
 	{ErrLUKSPassphraseRequired, quicwire.StatusInvalidArgument},
 	{ErrLUKSNewPassphraseRequired, quicwire.StatusInvalidArgument},
 	{ErrLUKSCredentialIDRequired, quicwire.StatusInvalidArgument},
@@ -558,7 +559,7 @@ func (h *luksQUICHandlers) removeKey(ctx context.Context, payload []byte) *quicw
 	if err := quicwire.DecodePayload(payload, &in); err != nil {
 		return &quicwire.Response{Status: quicwire.StatusInvalidRequest}
 	}
-	if err := h.service.RemoveKey(ctx, &LUKSRemoveKeyRequest{Device: in.Device, Slot: in.Slot}); err != nil {
+	if err := h.service.RemoveKey(ctx, &LUKSRemoveKeyRequest{Device: in.Device, Slot: in.Slot, Confirm: in.Confirm}); err != nil {
 		return errResponseFrom(err)
 	}
 	return okResponse(&quicwire.LUKSRemoveKeyResp{Removed: true})

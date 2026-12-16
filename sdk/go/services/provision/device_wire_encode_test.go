@@ -97,12 +97,16 @@ func TestEncodeProfileOverridesJSON_CarriesDICEFields(t *testing.T) {
 		Name:         "avr-01",
 		DiceDeviceId: diceID,
 		GoldenFwHash: fwHash,
+		DeviceClass:  "avr",
 	})
 	if err != nil {
 		t.Fatalf("EncodeProfileOverridesJSON: %v", err)
 	}
 	if out["dice_device_id"] != diceID {
 		t.Errorf("dice_device_id = %v, want %q", out["dice_device_id"], diceID)
+	}
+	if out["device_class"] != "avr" {
+		t.Errorf("device_class = %v, want avr", out["device_class"])
 	}
 	if out["golden_fw_hash"] != fwHash {
 		t.Errorf("golden_fw_hash = %v, want %q", out["golden_fw_hash"], fwHash)
@@ -112,7 +116,7 @@ func TestEncodeProfileOverridesJSON_CarriesDICEFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeProfileOverridesJSON: %v", err)
 	}
-	for _, key := range []string{"dice_device_id", "golden_fw_hash"} {
+	for _, key := range []string{"dice_device_id", "golden_fw_hash", "device_class"} {
 		if _, ok := empty[key]; ok {
 			t.Errorf("%s present for an unset value", key)
 		}

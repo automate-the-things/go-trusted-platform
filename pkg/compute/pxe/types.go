@@ -133,6 +133,11 @@ type DeviceInfo struct {
 	// CertificateSerial is the serial number of the certificate after enrollment
 	CertificateSerial string `json:"certificate_serial,omitempty" yaml:"certificate_serial,omitempty"`
 
+	// IDevIDFingerprint is the lower-case hex SHA-256 of the device's IDevID
+	// certificate (DER), stored at enrolment. The install-completion webhook
+	// verifies its caller's mTLS leaf against it (ruling 70, ruling 673).
+	IDevIDFingerprint string `json:"idevid_fingerprint,omitempty" yaml:"idevid_fingerprint,omitempty"`
+
 	// CurrentVLAN is the VLAN the device is currently assigned to
 	CurrentVLAN uint16 `json:"current_vlan" yaml:"current_vlan"`
 
@@ -165,6 +170,10 @@ type DeviceFilter struct {
 
 	// VLAN filters by current VLAN assignment
 	VLAN uint16 `json:"vlan,omitempty" yaml:"vlan,omitempty"`
+
+	// TenantID scopes the list to one tenant's devices; a device carries
+	// the system tenant until enrolment assigns it one.
+	TenantID string `json:"tenant_id,omitempty" yaml:"tenant_id,omitempty"`
 
 	// Limit is the maximum number of results to return
 	Limit int `json:"limit,omitempty" yaml:"limit,omitempty"`

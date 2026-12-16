@@ -99,7 +99,7 @@ func TestResolvePoolForZone_ZoneDerived_SingleMatch(t *testing.T) {
 		ipam.Pool{
 			ID:   "trusted-pool",
 			Name: "trusted-pool",
-			CIDR: netip.MustParsePrefix("10.4.6.0/24"),
+			CIDR: netip.MustParsePrefix("203.0.113.0/24"),
 			Zone: "control-plane",
 		},
 	)

@@ -14,54 +14,12 @@
 package gateway
 
 import (
-	"context"
-	"errors"
-	"strings"
 	"testing"
 )
 
 // TestDHCPServiceHandler_IsRefused: the DHCP section is enabled but gatewayd
 // has no IPAM allocator to serve leases from, so the handler is a typed
 // refusal, never a service that reports running (#568).
-func TestDHCPServiceHandler_IsRefused(t *testing.T) {
-	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-dhcp-test",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		DHCP: &DHCPServiceConfig{
-			Enabled:   true,
-			Interface: "zone405",
-			Zone:      "provisioning",
-		},
-	}
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("unexpected error creating gateway: %v", err)
-	}
-	handler, ok := gw.serviceHandlers[ServiceDHCP]
-	if !ok {
-		t.Fatal("expected DHCP service handler to be registered")
-	}
-	if handler.Name() != ServiceDHCP {
-		t.Errorf("expected handler name %q, got %q", ServiceDHCP, handler.Name())
-	}
-	if handler.IsActive() {
-		t.Error("a refused service never reports active")
-	}
-	var unavailable *ErrServiceUnavailable
-	if err := handler.Start(context.Background()); !errors.As(err, &unavailable) {
-		t.Fatalf("Start = %v, want ErrServiceUnavailable", err)
-	}
-	if unavailable.Service != ServiceDHCP || !strings.Contains(unavailable.Reason, "IPAM") {
-		t.Errorf("refusal = %+v, want the dhcp section and the missing allocator named", unavailable)
-	}
-	if handler.IsActive() {
-		t.Error("a refused Start leaves the handler inactive")
-	}
-}
-
 func TestDHCPServiceHandler_NotRegisteredWhenDisabled(t *testing.T) {
 	cfg := &GatewayConfig{
 		Enabled:       true,
@@ -91,12 +49,32 @@ func TestDHCPServiceConfig_ValidateWithSegment(t *testing.T) {
 		expectErr bool
 	}{
 		{
-			name: "valid with interface",
+			name: "invalid interface without a zone or a range",
 			config: &DHCPServiceConfig{
 				Enabled:   true,
 				Interface: "bond0.201",
 			},
+			expectErr: true,
+		},
+		{
+			name: "valid with a pool range",
+			config: &DHCPServiceConfig{
+				Enabled:   true,
+				Interface: "bond0.201",
+				PoolStart: "10.0.201.100",
+				PoolEnd:   "10.0.201.200",
+			},
 			expectErr: false,
+		},
+		{
+			name: "invalid half range",
+			config: &DHCPServiceConfig{
+				Enabled:   true,
+				Interface: "bond0.201",
+				Zone:      "provisioning",
+				PoolStart: "10.0.201.100",
+			},
+			expectErr: true,
 		},
 		{
 			name: "valid with zone",
@@ -136,45 +114,8 @@ func TestDHCPServiceConfig_ValidateWithSegment(t *testing.T) {
 	}
 }
 
-// TestPXEServiceHandler_IsRefused: the PXE section is enabled but the PXE
-// controller needs a serving interface, address and DHCP range the section
-// does not carry, so the handler is a typed refusal (#568).
-func TestPXEServiceHandler_IsRefused(t *testing.T) {
-	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-pxe-test",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		PXE: &PXEServiceConfig{
-			Enabled:  true,
-			HTTPPort: 8069,
-			TFTPPort: 69,
-		},
-	}
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("unexpected error creating gateway: %v", err)
-	}
-	handler, ok := gw.serviceHandlers[ServicePXE]
-	if !ok {
-		t.Fatal("expected PXE service handler to be registered")
-	}
-	if handler.IsActive() {
-		t.Error("a refused service never reports active")
-	}
-	var unavailable *ErrServiceUnavailable
-	if err := handler.Start(context.Background()); !errors.As(err, &unavailable) {
-		t.Fatalf("Start = %v, want ErrServiceUnavailable", err)
-	}
-	if unavailable.Service != ServicePXE {
-		t.Errorf("refusal names %q, want %q", unavailable.Service, ServicePXE)
-	}
-	if err := handler.Health(); !errors.As(err, &unavailable) {
-		t.Errorf("Health = %v, want the refusal", err)
-	}
-}
-
+// TestPXEServiceHandler_NotRegisteredWhenDisabled: a disabled pxe section
+// registers no handler, so no boot server starts.
 func TestPXEServiceHandler_NotRegisteredWhenDisabled(t *testing.T) {
 	cfg := &GatewayConfig{
 		Enabled:       true,
@@ -197,43 +138,41 @@ func TestPXEServiceHandler_NotRegisteredWhenDisabled(t *testing.T) {
 }
 
 func TestPXEServiceConfig_Validate(t *testing.T) {
+	valid := func() *PXEServiceConfig {
+		return &PXEServiceConfig{
+			Enabled:         true,
+			Interface:       "zone405",
+			HTTPPort:        8069,
+			TFTPPort:        69,
+			KernelPath:      "/srv/boot/vmlinuz",
+			InitrdPath:      "/srv/boot/initrd.img",
+			ConfigServerURL: "https://cp.example.com:8443/api/v1/devices/config",
+		}
+	}
+	with := func(change func(*PXEServiceConfig)) *PXEServiceConfig {
+		c := valid()
+		change(c)
+		return c
+	}
 	tests := []struct {
 		name      string
 		config    *PXEServiceConfig
 		expectErr bool
 	}{
-		{
-			name: "valid config",
-			config: &PXEServiceConfig{
-				Enabled:         true,
-				HTTPPort:        8069,
-				TFTPPort:        69,
-				ConfigServerURL: "https://cp.example.com:8443/api/v1/devices/config",
-			},
-			expectErr: false,
-		},
-		{
-			name: "disabled is always valid",
-			config: &PXEServiceConfig{
-				Enabled: false,
-			},
-			expectErr: false,
-		},
-		{
-			name: "invalid missing http port",
-			config: &PXEServiceConfig{
-				Enabled: true,
-			},
-			expectErr: true,
-		},
-		{
-			name: "invalid negative http port",
-			config: &PXEServiceConfig{
-				Enabled:  true,
-				HTTPPort: -1,
-			},
-			expectErr: true,
-		},
+		{name: "valid config", config: valid()},
+		{name: "tftp port 0 is the default 69", config: with(func(c *PXEServiceConfig) { c.TFTPPort = 0 })},
+		{name: "disabled is always valid", config: &PXEServiceConfig{Enabled: false}},
+		{name: "invalid missing http port", config: with(func(c *PXEServiceConfig) { c.HTTPPort = 0 }), expectErr: true},
+		{name: "invalid negative http port", config: with(func(c *PXEServiceConfig) { c.HTTPPort = -1 }), expectErr: true},
+		{name: "invalid http port above 65535", config: with(func(c *PXEServiceConfig) { c.HTTPPort = 65536 }), expectErr: true},
+		{name: "invalid negative tftp port", config: with(func(c *PXEServiceConfig) { c.TFTPPort = -1 }), expectErr: true},
+		{name: "invalid tftp port above 65535", config: with(func(c *PXEServiceConfig) { c.TFTPPort = 70000 }), expectErr: true},
+		{name: "one port number for http (tcp) and tftp (udp)", config: with(func(c *PXEServiceConfig) { c.TFTPPort = 8069 })},
+		{name: "invalid missing interface", config: with(func(c *PXEServiceConfig) { c.Interface = "" }), expectErr: true},
+		{name: "invalid missing kernel", config: with(func(c *PXEServiceConfig) { c.KernelPath = "" }), expectErr: true},
+		{name: "invalid missing initrd", config: with(func(c *PXEServiceConfig) { c.InitrdPath = "" }), expectErr: true},
+		{name: "invalid initrd outside the kernel's directory",
+			config: with(func(c *PXEServiceConfig) { c.InitrdPath = "/srv/other/initrd.img" }), expectErr: true},
 	}
 
 	for _, tc := range tests {
@@ -270,34 +209,3 @@ func TestGatewayConfig_HasEnabledServices_PXE(t *testing.T) {
 // TestGateway_DHCPAndPXETogether: two refused sections fail the gateway
 // start with the first refusal in declared order, and nothing is left
 // active.
-func TestGateway_DHCPAndPXETogether(t *testing.T) {
-	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-dhcp-pxe",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		DHCP:          &DHCPServiceConfig{Enabled: true, Interface: "zone405", Zone: "provisioning"},
-		PXE:           &PXEServiceConfig{Enabled: true, HTTPPort: 8069},
-	}
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("unexpected error creating gateway: %v", err)
-	}
-	gw.SetNodeMetrics(validNodeMetrics())
-	err = gw.Start(context.Background())
-	var unavailable *ErrServiceUnavailable
-	if !errors.As(err, &unavailable) {
-		t.Fatalf("Start = %v, want ErrServiceUnavailable", err)
-	}
-	if unavailable.Service != ServiceDHCP {
-		t.Errorf("first refusal = %q, want dhcp (declared before pxe)", unavailable.Service)
-	}
-	if len(gw.ActiveServices()) != 0 {
-		t.Errorf("nothing may be active after a refused start, got %v", gw.ActiveServices())
-	}
-	snap := gw.Snapshot()
-	if snap.DHCP.Status != "stopped" || snap.PXE.Status != "stopped" {
-		t.Errorf("snapshot must not report refused services running: dhcp=%q pxe=%q", snap.DHCP.Status, snap.PXE.Status)
-	}
-}

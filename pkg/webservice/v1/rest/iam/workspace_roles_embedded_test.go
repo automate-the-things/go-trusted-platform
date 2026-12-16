@@ -160,8 +160,11 @@ func TestEmbeddedGetGroupAnswersTheGroupWhenMembersAreUnavailable(t *testing.T) 
 		}
 		return
 	}
-	if !strings.Contains(body, `"members_unavailable":"`) {
-		t.Fatalf("expected members_unavailable in the answer, got %s", body)
+	// The pinned embedded transport does not route IAM.Group/ListMembers
+	// (docs/SPEC.md): its UnknownMethodError carries no gRPC status, and the
+	// answer still names that the backend does not list members.
+	if want := `"members_unavailable":"` + iam.MembersNotListedReason + `"`; !strings.Contains(body, want) {
+		t.Fatalf("expected %s in the answer, got %s", want, body)
 	}
 }
 

@@ -452,6 +452,9 @@ func registerDeviceHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.DeviceService_AttestDevice_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.AttestDevice(ctx, req.(*platformv1.AttestDeviceRequest))
 	}
+	m[platformv1.DeviceService_IssueAttestationChallenge_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.IssueAttestationChallenge(ctx, req.(*platformv1.IssueAttestationChallengeRequest))
+	}
 	m[platformv1.DeviceService_RecordAttestationCertificate_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.RecordAttestationCertificate(ctx, req.(*platformv1.RecordAttestationCertificateRequest))
 	}
