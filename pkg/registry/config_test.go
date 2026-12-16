@@ -16,6 +16,7 @@ package registry
 import (
 	"crypto/tls"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -353,6 +354,35 @@ func TestAttestationConfigValidate(t *testing.T) {
 				NonceValidityDuration: 5 * time.Minute,
 				QuoteMaxAge:           0,
 				CacheSessionDuration:  1 * time.Hour,
+			},
+			expectError: true,
+		},
+		{
+			name: "allowed AIK fingerprint",
+			cfg: RegistryAttestationConfig{
+				RequireAttestation:    true,
+				NonceValidityDuration: 5 * time.Minute,
+				QuoteMaxAge:           10 * time.Minute,
+				CacheSessionDuration:  1 * time.Hour,
+				AllowedAIKs:           []string{strings.Repeat("ab", 32)},
+			},
+			expectError: false,
+		},
+		{
+			name: "legacy 32-character allowed AIK entry",
+			cfg: RegistryAttestationConfig{
+				RequireAttestation:    true,
+				NonceValidityDuration: 5 * time.Minute,
+				QuoteMaxAge:           10 * time.Minute,
+				CacheSessionDuration:  1 * time.Hour,
+				AllowedAIKs:           []string{strings.Repeat("ab", 16)},
+			},
+			expectError: true,
+		},
+		{
+			name: "legacy allowed AIK entry with attestation disabled",
+			cfg: RegistryAttestationConfig{
+				AllowedAIKs: []string{strings.Repeat("ab", 16)},
 			},
 			expectError: true,
 		},

@@ -432,6 +432,43 @@ func TestVerifyClientRequiresAnEnrolledAIK(t *testing.T) {
 	}
 }
 
+// TestNewRegistryRefusesLegacyAllowedAIKs: an allowed_aiks entry VerifyClient
+// can never match (the old 32-character prefix, a non-hex string) fails
+// construction with an error naming allowed_aiks and the re-enrollment,
+// rather than a registry that refuses every client; a fingerprint loads
+// (#3248).
+func TestNewRegistryRefusesLegacyAllowedAIKs(t *testing.T) {
+	q := newTestQuoter(t)
+	for name, entry := range map[string]string{
+		"old 16-byte prefix": hex.EncodeToString(q.aik[:16]),
+		"not hex":            strings.Repeat("z", 64),
+		"empty":              "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := validTestConfig()
+			cfg.Attestation.RequireAttestation = true
+			cfg.Attestation.AllowedAIKs = []string{mustAIKFingerprint(t, q.aik), entry}
+			_, err := NewRegistry(cfg, testLogger())
+			var invalid ErrInvalidConfig
+			if !errors.As(err, &invalid) {
+				t.Fatalf("NewRegistry = %v, want ErrInvalidConfig", err)
+			}
+			if invalid.Field != "attestation.allowed_aiks" || !strings.Contains(invalid.Reason, "re-enroll") {
+				t.Fatalf("error %v does not name allowed_aiks and the re-enrollment", err)
+			}
+		})
+	}
+
+	cfg := validTestConfig()
+	cfg.Attestation.RequireAttestation = true
+	cfg.Attestation.AllowedAIKs = []string{" " + strings.ToUpper(mustAIKFingerprint(t, q.aik)) + " "}
+	reg, err := NewRegistry(cfg, testLogger())
+	if err != nil {
+		t.Fatalf("NewRegistry with an enrolled fingerprint: %v", err)
+	}
+	_ = reg.Close()
+}
+
 // TestAIKFingerprintIsCanonical: DER and PEM encodings of one key share a
 // fingerprint, the full SHA-256 of the PKIX encoding; keys with a common
 // encoding prefix do not; garbage is refused.

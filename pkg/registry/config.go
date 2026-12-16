@@ -14,7 +14,11 @@
 package registry
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -291,6 +295,10 @@ func (c *TLSConfig) Validate() error {
 
 // Validate checks if the attestation configuration is valid
 func (c *RegistryAttestationConfig) Validate() error {
+	if err := validateAllowedAIKs(c.AllowedAIKs); err != nil {
+		return err
+	}
+
 	if !c.RequireAttestation {
 		return nil
 	}
@@ -307,6 +315,26 @@ func (c *RegistryAttestationConfig) Validate() error {
 		return ErrInvalidConfig{Field: "attestation.cache_session_duration", Reason: "must be positive"}
 	}
 
+	return nil
+}
+
+// validateAllowedAIKs refuses an allowed_aiks entry that is not an AIK
+// fingerprint VerifyClient can match: 64 hex characters, the SHA-256 of the
+// AIK's canonical public key. An entry of an earlier enrollment form (such
+// as the 32-character prefix) would load and then refuse every client, so
+// it fails construction and names the field and the re-enrollment.
+func validateAllowedAIKs(aiks []string) error {
+	for i, aik := range aiks {
+		entry := strings.TrimSpace(aik)
+		if _, err := hex.DecodeString(entry); err != nil || len(entry) != 2*sha256.Size {
+			return ErrInvalidConfig{
+				Field: "attestation.allowed_aiks",
+				Reason: fmt.Sprintf("entry %d (%q) is not a SHA-256 AIK fingerprint (64 hex characters): "+
+					"re-enroll it from the trusted AIK public key "+
+					"(openssl pkey -pubin -in aik.pem -outform DER | sha256sum)", i, aik),
+			}
+		}
+	}
 	return nil
 }
 
