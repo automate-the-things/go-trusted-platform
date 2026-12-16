@@ -30,6 +30,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -755,33 +756,53 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 // failure. The client sees only these; the backend's own error text, which
 // can name internal services, hosts or records, is logged server-side.
 const (
-	MembersLookupTimedOutReason     = "the member lookup timed out"
-	MembersLookupRefusedReason      = "the IAM backend refused the member lookup"
-	MembersLookupNotFoundReason     = "the IAM backend has no member list for the group"
-	MembersBackendUnavailableReason = "the IAM backend is unavailable"
-	MembersLookupFailedReason       = "the member lookup failed"
+	membersLookupTimedOutReason     = "the member lookup timed out"
+	membersLookupRefusedReason      = "the IAM backend refused the member lookup"
+	membersLookupNotFoundReason     = "the IAM backend has no member list for the group"
+	membersBackendUnavailableReason = "the IAM backend is unavailable"
+	membersLookupFailedReason       = "the member lookup failed"
 )
 
 // membersUnavailableReason answers why a group's members could not be
-// listed: a fixed reason per class of err (its gRPC code, or a context
-// deadline or cancellation), never err's own text.
+// listed: a fixed reason per class of err (an unknown method, its SDK
+// code, its gRPC code, or a context deadline or cancellation), never err's
+// own text.
 func membersUnavailableReason(err error) string {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return MembersLookupTimedOutReason
+	switch {
+	// The pinned embedded transport does not route IAM.Group/ListMembers:
+	// its UnknownMethodError carries no gRPC status.
+	case isUnknownMethod(err):
+		return MembersNotListedReason
+	// Only a deadline's expiry is a timeout: a cancellation, which can come
+	// while the deadline is still ahead, is the generic failure.
+	case errors.Is(err, context.DeadlineExceeded), sdkerrors.IsTimeout(err):
+		return membersLookupTimedOutReason
+	case errors.Is(err, context.Canceled), sdkerrors.IsCanceled(err):
+		return membersLookupFailedReason
+	// An SDK-native error carries its category in its own code, which can
+	// differ from any gRPC status it wraps.
+	case sdkerrors.IsNotFound(err):
+		return membersLookupNotFoundReason
+	case sdkerrors.IsForbidden(err), sdkerrors.IsUnauthorized(err):
+		return membersLookupRefusedReason
+	case sdkerrors.IsUnavailable(err):
+		return membersBackendUnavailableReason
+	case sdkerrors.Code(err) != sdkerrors.CodeUnknown:
+		return membersLookupFailedReason
 	}
 	switch status.Code(err) {
-	case codes.DeadlineExceeded, codes.Canceled:
-		return MembersLookupTimedOutReason
+	case codes.DeadlineExceeded:
+		return membersLookupTimedOutReason
 	case codes.Unimplemented:
 		return MembersNotListedReason
 	case codes.NotFound:
-		return MembersLookupNotFoundReason
+		return membersLookupNotFoundReason
 	case codes.PermissionDenied, codes.Unauthenticated:
-		return MembersLookupRefusedReason
+		return membersLookupRefusedReason
 	case codes.Unavailable:
-		return MembersBackendUnavailableReason
+		return membersBackendUnavailableReason
 	default:
-		return MembersLookupFailedReason
+		return membersLookupFailedReason
 	}
 }
 
@@ -818,7 +839,9 @@ func (h *IAMHandlers) groupMembers(ctx context.Context, tenantID, groupID string
 
 // GroupMemberIDs answers the user IDs of a group's members, or, when they
 // cannot be listed, why: a fixed reason for the client, and the lookup's
-// error as cause for the caller to log (it never goes to the client). \1
+// error as cause for the caller to log (it never goes to the client).
+// REST and gRPC GetGroup both answer membership through it, so the two
+// transports agree on the same group.
 func GroupMemberIDs(ctx context.Context, list GroupMemberLister, tenantID, groupID string) (ids []string, unavailable string, cause error) {
 	members, err := list(ctx, tenantID, groupID)
 	if err != nil {
