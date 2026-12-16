@@ -498,7 +498,6 @@ func (p *acWireProxy) drop(r *acRelay, conns ...net.Conn) {
 	p.open.Add(-1)
 }
 
-
 // live lists the sessions whose gateway side is still being read.
 func (p *acWireProxy) live() []*acRelay {
 	p.mu.Lock()
@@ -1066,7 +1065,6 @@ func TestAnycastOrigination_WireProxyPeerLeavesFirst(t *testing.T) {
 		"the wire proxy did not see the gateway's transport end")
 	require.Zero(t, proxy.cut.Load(), "the wire proxy closed the gateway's side before its transport ended")
 }
-
 
 // TestAnycastOrigination_WireProxyCountsPerRelay: an earlier connection
 // attempt that sent a NOTIFICATION before closing shows in the proxy-wide
