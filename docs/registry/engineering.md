@@ -93,16 +93,22 @@ a live backend. They are the fault-injection points:
    clock jump forwards ends it — the platform requires synchronised time
    (see [`docs/ntp/`](../ntp/)).
 3. **A quote older than `quote_max_age` is rejected** even if its signature and
-   PCRs are valid. Replay resistance comes from the nonce
-   (`nonce_validity_duration`) and freshness comes from this bound; both must
-   hold. `VerifyClient` checks, in order, and refuses on the first failure
+   PCRs are valid. The quote signs the registry's nonce, and the registry
+   records when it issued it: a nonce is accepted for
+   `nonce_validity_duration` capped at `quote_max_age`, so an accepted quote
+   is never older than `quote_max_age`. The evidence's own timestamp is
+   unsigned and plays no part.
+
+   `VerifyClient` checks, in order, and refuses on the first failure
    (`ErrInvalidQuote` or `ErrPCRMismatch`, no session created): the quote's
    signature under the evidence's AIK with the scheme its
    `signature_algorithm` names (an empty or unknown scheme is refused); the
-   nonce, which must be one `IssueNonce` handed out, unexpired, and is
-   accepted once, so a replayed quote is refused; the quote's `extraData`
-   equals that nonce; the quote's age; the reported PCRs hash to the digest
-   the quote signs; and each of `required_pcrs` matches.
+   quote's `extraData` equals the evidence nonce; every reported PCR is 32
+   bytes, the SHA-256 bank's width, and the reported PCRs hash to the digest
+   the quote signs; each of `required_pcrs` matches; and only then the nonce
+   is consumed, atomically: it must be one `IssueNonce` handed out, unexpired,
+   and is accepted once, so a replayed quote is refused and a refused quote
+   leaves its challenge outstanding.
 4. **Digests are verified on the way in and on the way out.** A blob whose
    computed digest does not match its descriptor produces `ErrDigestMismatch`
    and is never written to storage nor returned to a client.
@@ -206,8 +212,8 @@ they are the contract, not the Go field names.
 | `attestation.required_pcrs` | map[int][]byte | Golden PCR policy a client must match |
 | `attestation.allowed_aiks` | []string | AIK fingerprint allowlist; empty accepts any valid AIK |
 | `attestation.attestation_policy` | path | OPA policy evaluated for the attestation decision |
-| `attestation.nonce_validity_duration` | duration | Replay window for the challenge nonce |
-| `attestation.quote_max_age` | duration | Freshness bound on the TPM quote |
+| `attestation.nonce_validity_duration` | duration | Replay window for the challenge nonce; capped at `quote_max_age` |
+| `attestation.quote_max_age` | duration | Freshness bound on the TPM quote: no nonce is accepted longer than this after it was issued |
 | `attestation.cache_session_duration` | duration | How long a verified client skips re-attestation |
 | `storage.addr` | string | Backend address |
 | `storage.namespace` | string | Namespace for registry blobs |
