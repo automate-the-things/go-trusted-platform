@@ -2,9 +2,11 @@ package arch
 
 import (
 	"io/fs"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -76,20 +78,44 @@ func TestDeviceExampleGuardRefusesRoutableAddresses(t *testing.T) {
 	}, deviceExampleFindings("fixture.go", data))
 }
 
+
+// TestDeviceExampleGuardAcceptsShortContiguousNetmasks pins the netmask
+// check: in a netmask field a contiguous mask shorter than /8 (254.0.0.0,
+// /7, which firstbootStaticAddress accepts) is not a finding, a
+// non-contiguous one is, and outside a netmask field a mask-shaped literal
+// is a host and a finding (#3245).
+func TestDeviceExampleGuardAcceptsShortContiguousNetmasks(t *testing.T) {
+	short := netip.AddrFrom4([4]byte{254, 0, 0, 0})
+	broken := netip.AddrFrom4([4]byte{255, 0, 255, 0})
+	data := strings.Join([]string{
+		"Netmask: \"" + short.String() + "\"",
+		"netmask " + broken.String(),
+		"gateway " + short.String(),
+	}, "\n")
+	require.Equal(t, []string{
+		"fixture.go:2: " + broken.String() + " is outside the documentation ranges",
+		"fixture.go:3: " + short.String() + " is outside the documentation ranges",
+	}, deviceExampleFindings("fixture.go", data))
+}
+
+// netmaskField matches a line that names a netmask field ("netmask",
+// "Netmask:", "mask"): only there is a dotted mask a mask and not a host.
+var netmaskField = regexp.MustCompile(`(?i)mask`)
+
 // deviceExampleFindings is the device and installer example rule: the IPAM
-// rule of addressPlanFindings, plus dotted netmasks, which name no host
-// (#3245).
+// rule of addressPlanFindings, plus a dotted netmask in a netmask field,
+// which names no host (#3245).
 func deviceExampleFindings(name, data string) []string {
-	return literalFindings(name, data, func(_ string, addr netip.Addr) bool {
-		return allowedExampleAddress(addr) || isNetmask(addr)
+	return literalFindings(name, data, func(line string, addr netip.Addr) bool {
+		return allowedExampleAddress(addr) || netmaskField.MatchString(line) && isNetmask(addr)
 	})
 }
 
-// isNetmask reports whether addr is a contiguous IPv4 netmask of at least
-// eight bits (255.0.0.0 through 255.255.255.255): a mask names no host, so an
-// example may write one in dotted form.
+// isNetmask reports whether addr is a contiguous IPv4 netmask of any length,
+// 254.0.0.0 (/7) included: the installer's check (firstbootStaticAddress),
+// net.IPMask.Size, which reports zero bits for a non-contiguous mask.
 func isNetmask(addr netip.Addr) bool {
 	b := addr.As4()
-	mask := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
-	return b[0] == 0xff && mask|(mask-1) == ^uint32(0) || mask == ^uint32(0)
+	_, bits := net.IPMask(b[:]).Size()
+	return bits != 0
 }
