@@ -53,7 +53,7 @@ func TestDeviceProfileAndInstallerExamplesCarryNoPrivateAddresses(t *testing.T) 
 	for _, name := range files {
 		data, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		require.NoError(t, readErr)
-		findings = append(findings, addressPlanFindings(name, string(data))...)
+		findings = append(findings, deviceExampleFindings(name, string(data))...)
 	}
 	require.Empty(t, findings, "device profile and installer example addresses must use RFC 5737 or RFC 2544 addresses")
 }
@@ -73,5 +73,23 @@ func TestDeviceExampleGuardRefusesRoutableAddresses(t *testing.T) {
 	require.Equal(t, []string{
 		"fixture.go:1: " + routable.String() + " is outside the documentation ranges",
 		"fixture.go:2: " + broken.String() + " is outside the documentation ranges",
-	}, addressPlanFindings("fixture.go", data))
+	}, deviceExampleFindings("fixture.go", data))
+}
+
+// deviceExampleFindings is the device and installer example rule: the IPAM
+// rule of addressPlanFindings, plus dotted netmasks, which name no host
+// (#3245).
+func deviceExampleFindings(name, data string) []string {
+	return literalFindings(name, data, func(_ string, addr netip.Addr) bool {
+		return allowedExampleAddress(addr) || isNetmask(addr)
+	})
+}
+
+// isNetmask reports whether addr is a contiguous IPv4 netmask of at least
+// eight bits (255.0.0.0 through 255.255.255.255): a mask names no host, so an
+// example may write one in dotted form.
+func isNetmask(addr netip.Addr) bool {
+	b := addr.As4()
+	mask := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	return b[0] == 0xff && mask|(mask-1) == ^uint32(0) || mask == ^uint32(0)
 }
