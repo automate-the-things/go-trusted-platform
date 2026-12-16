@@ -40,6 +40,7 @@ var raspberryPiTemplates = map[raspberryPiTemplate]string{
 	{"cm4", "control-plane"}:  "Raspberry Pi Compute Module 4",
 	{"rpi4", "control-plane"}: "Raspberry Pi 4 Model B",
 	{"rpi5", "control-plane"}: "Raspberry Pi 5",
+	{"rpi4", "gateway"}:       "Raspberry Pi 4 Model B",
 }
 
 func TestRaspberryPiTemplates_LoadAndValidate(t *testing.T) {
@@ -54,7 +55,13 @@ func TestRaspberryPiTemplates_LoadAndValidate(t *testing.T) {
 			require.NoError(t, a.validateHostNetwork())
 
 			assert.Equal(t, installer.HostRole(template.role), a.NetworkConfig.Role)
-			assert.Empty(t, a.NetworkConfig.Bonds, "a one-port Pi has no bond")
+			if template.role == string(installer.HostRoleGateway) {
+				// The built-in port is the trunk: a one-member OVS bond.
+				require.Len(t, a.NetworkConfig.Bonds, 1)
+				assert.Equal(t, []string{"eth0"}, a.NetworkConfig.Bonds[0].Interfaces)
+			} else {
+				assert.Empty(t, a.NetworkConfig.Bonds, "a one-port Pi has no bond")
+			}
 			require.NotNil(t, a.OSConfig)
 			assert.Equal(t, "aarch64", a.OSConfig.Architecture)
 			assert.Equal(t, "Raspberry Pi", a.HardwareManufacturer)
@@ -96,4 +103,38 @@ func TestRaspberryPiComputeTemplates_OneMemberBondRefused(t *testing.T) {
 	require.True(t, errors.As(err, &cfgErr), "got %v", err)
 	assert.Equal(t, installer.ErrorTypeInvalidConfig, cfgErr.Type)
 	assert.Contains(t, cfgErr.Message, "at least two member interfaces")
+}
+
+// The Pi 4 gateway's trunk is its one built-in port, a one-member OVS bond on
+// br-fabric; its zone addresses resolve to zone ports on that bridge, each
+// tagged with the zone's VLAN from the plan: the x10 gateway's zones (port
+// class gateway, transit included), one port per zone.
+func TestRaspberryPiGatewayTemplate_ZonePortsOnTheTrunk(t *testing.T) {
+	a := loadTemplate(t, raspberryPiTemplate{"rpi4", "gateway"}.path())
+	require.NoError(t, a.SDNConfig.Validate())
+
+	require.Len(t, a.NetworkConfig.Bonds, 1)
+	trunk := a.NetworkConfig.Bonds[0]
+	assert.Equal(t, installer.BondTypeOVS, trunk.Type)
+	assert.Equal(t, "br-fabric", trunk.Bridge)
+	assert.Equal(t, []string{"eth0"}, trunk.Interfaces)
+	assert.Equal(t, "br-fabric", a.SDNConfig.OVS.Bridge, "the gateway datapath rides the trunk bridge")
+
+	addrs, err := a.zoneAddresses()
+	require.NoError(t, err)
+	want := map[uint16]string{
+		1800: "198.18.0.2/24", // transit
+		1801: "198.18.1.2/24", // fabric
+		1804: "198.18.4.2/24", // quarantine
+		1805: "192.0.2.2/24",  // provisioning
+		1806: "198.18.6.2/24", // control-plane
+		1808: "198.18.8.2/24", // backup
+	}
+	got := map[uint16]string{}
+	for _, za := range addrs {
+		assert.Equal(t, "br-fabric", za.bridge, "zone port %s", za.port)
+		assert.Equal(t, zonePortName(za.vlan), za.port)
+		got[za.vlan] = za.addr
+	}
+	assert.Equal(t, want, got)
 }

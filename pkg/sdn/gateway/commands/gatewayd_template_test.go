@@ -266,6 +266,77 @@ func TestShippedGatewaydTemplate_NAT64ExampleValidates(t *testing.T) {
 	require.NoError(t, svc.Validate(), "nat64.Config accepts it")
 }
 
+// TestLoadServeConfig_RaspberryPiGatewaydTemplate: the Pi 4 gateway's
+// gatewayd configuration is the x10 one reduced to its one WAN uplink, the
+// USB 3 adapter (eth1); the built-in port (eth0) is the trunk on br-fabric and
+// never a WAN link. It decodes, validates and starts something, carries
+// references only, and its NAT64 example validates once uncommented.
+func TestLoadServeConfig_RaspberryPiGatewaydTemplate(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "configs", "platform", "templates",
+		"dedicated", "raspberrypi", "rpi4", "gatewayd.yaml")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err, "template must exist at %s", path)
+
+	load := func(t *testing.T, data []byte) *ServeConfig {
+		t.Helper()
+		v := viper.New()
+		v.SetConfigType("yaml")
+		require.NoError(t, v.ReadConfig(bytes.NewReader(data)))
+		cfg, err := LoadServeConfig(v)
+		require.NoError(t, err)
+		return cfg
+	}
+	cfg := load(t, raw)
+
+	require.NotNil(t, cfg.Gateway)
+	g := cfg.Gateway
+	assert.True(t, g.Enabled)
+	assert.Equal(t, "198.18.6.1", g.AnycastIP)
+
+	require.Len(t, g.Uplinks, 1, "the Pi 4 has one WAN port")
+	assert.Equal(t, "eth1", g.Uplinks[0].Name, "the USB 3 adapter; eth0 is the trunk")
+	require.Len(t, g.RoutingUplinks, 1)
+	assert.Equal(t, "eth1", g.RoutingUplinks[0].Interface)
+	require.NoError(t, g.RoutingUplinks[0].Validate())
+	require.Len(t, g.Tunnels, 1, "one tunnel per uplink")
+	assert.Equal(t, g.RoutingUplinks[0].Name, g.Tunnels[0].Uplink)
+
+	require.NotNil(t, g.BGP)
+	require.Len(t, g.BGP.Neighbors, 1, "one session per tunnel")
+	assertShippedTemplateValidateContract(t, g.BGP)
+	assert.True(t, g.HasEnabledServices())
+
+	require.NotNil(t, g.HostFW)
+	require.Len(t, g.HostFW.Peers, 1, "one allowance per WAN link")
+	assert.Equal(t, "eth1", g.HostFW.Peers[0].Interface)
+	assert.Equal(t, []string{g.Tunnels[0].Name}, g.HostFW.Tunnels)
+
+	assert.NotContains(t, string(raw), "auth-key: ", "no literal key may appear anywhere in the file")
+	for _, n := range g.BGP.Neighbors {
+		assert.Regexp(t, `^(kms|secret)://`, n.AuthKeyRef, "%s: references only", n.Name)
+	}
+
+	require.NotNil(t, cfg.SDN)
+	require.NotNil(t, cfg.SDN.OVS)
+	assert.Equal(t, "br-fabric", cfg.SDN.OVS.Bridge, "the gateway datapath rides the trunk bridge")
+	require.NoError(t, cfg.SDN.Validate())
+	cp, ok := cfg.SDN.Plan().Zone(zone.ZoneControlPlane)
+	require.True(t, ok)
+	assert.Equal(t, g.AnycastIP, cp.Gateway.String())
+
+	require.NotNil(t, cfg.ControlPlane)
+	assert.Equal(t, g.ID, cfg.ControlPlane.GatewayID)
+
+	assert.Nil(t, g.NAT64, "nat64 ships commented out")
+	enabled, uncommented := uncommentNAT64Example(raw)
+	require.Greater(t, uncommented, 1, "the template carries a commented nat64: example under gateway:")
+	nat := load(t, enabled).Gateway.NAT64
+	require.NotNil(t, nat)
+	require.NoError(t, nat.Validate())
+	svc := nat.ServiceConfig(cfg.SDN.OVS.Bridge)
+	require.NoError(t, svc.Validate())
+}
+
 // uncommentNAT64Example strips one comment level ("  # ") from the
 // template's `  # nat64:` line and from every line indented under it, and
 // reports how many lines it uncommented.
