@@ -20,6 +20,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -467,6 +468,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		var sdnErr error
 		var sdnOpts []SDNServiceOption
 		sdnOpts = append(sdnOpts, WithSDNSystemTenant(config.PlatformTenantID))
+		// Persist policy records under the platform directory, so a
+		// restarted daemon still owns the flows OVS kept (#2461).
+		if config.App != nil && config.App.PlatformDir != "" {
+			sdnOpts = append(sdnOpts, WithSDNPolicyStore(filepath.Join(config.App.PlatformDir, "sdn", "policies.json")))
+		}
 		sdnService, sdnErr = NewSDNService(config.OVSSocketPath, sdnOpts...)
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
