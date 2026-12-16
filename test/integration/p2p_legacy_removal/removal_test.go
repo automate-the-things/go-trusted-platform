@@ -95,13 +95,13 @@ func TestGatewayStatusCarriesNoReputationOnAnyTransport(t *testing.T) {
 	assert.True(t, desc.ReservedRanges().Has(5), "field number 5 is reserved so it is never reused")
 
 	for name, typ := range map[string]reflect.Type{
-		"gRPC gen.GatewayStatus":               reflect.TypeOf(gen.GatewayStatus{}),
-		"REST rest.GatewayStatusResponse":      reflect.TypeOf(rest.GatewayStatusResponse{}),
-		"QUIC quicwire.GatewayStatusInfo":      reflect.TypeOf(quicwire.GatewayStatusInfo{}),
-		"QUIC quicwire.GatewayStatusResponse":  reflect.TypeOf(quicwire.GatewayStatusResponse{}),
-		"gateway.GatewayStatus":                reflect.TypeOf(gateway.GatewayStatus{}),
-		"gateway.GatewayNode":                  reflect.TypeOf(gateway.GatewayNode{}),
-		"gateway.GatewayConfig":                reflect.TypeOf(gateway.GatewayConfig{}),
+		"gRPC gen.GatewayStatus":              reflect.TypeOf(gen.GatewayStatus{}),
+		"REST rest.GatewayStatusResponse":     reflect.TypeOf(rest.GatewayStatusResponse{}),
+		"QUIC quicwire.GatewayStatusInfo":     reflect.TypeOf(quicwire.GatewayStatusInfo{}),
+		"QUIC quicwire.GatewayStatusResponse": reflect.TypeOf(quicwire.GatewayStatusResponse{}),
+		"gateway.GatewayStatus":               reflect.TypeOf(gateway.GatewayStatus{}),
+		"gateway.GatewayNode":                 reflect.TypeOf(gateway.GatewayNode{}),
+		"gateway.GatewayConfig":               reflect.TypeOf(gateway.GatewayConfig{}),
 	} {
 		assert.Empty(t, gateFieldsIn(typ, map[reflect.Type]bool{}), "%s still carries the removed gate", name)
 	}
