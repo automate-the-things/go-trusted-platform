@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/anycast"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/modes"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/secrets"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/firewall"
@@ -1394,9 +1395,14 @@ type transitBackend struct {
 	resolver bgp.SecretResolver
 	server   bgp.BGPServerInterface
 	logger   *slog.Logger
+	// anycast, when set, is the prefix the speaker originates through the
+	// anycast owner, gated on verdicts.
+	anycast  *AnycastConfig
+	verdicts anycast.VerdictReader
 
 	mu      sync.Mutex
 	speaker *bgp.Speaker
+	advert  *anycastRun
 }
 
 // cloneBGPConfig copies the configuration deeply enough that ResolveSecrets
@@ -1457,6 +1463,19 @@ func (b *transitBackend) Start(ctx context.Context) error {
 			return err
 		}
 	}
+	if b.anycast != nil {
+		// The anycast owner is the only originator of its prefix: it starts
+		// on the running speaker, and a speaker it cannot run on is stopped
+		// again rather than left peering without its owner.
+		advert, err := startAnycast(ctx, b.anycast, speaker, b.verdicts, b.logger)
+		if err != nil {
+			if stopErr := speaker.Stop(ctx); stopErr != nil {
+				b.logger.Warn("transit: stopping the speaker after an anycast refusal failed", slog.Any("error", stopErr))
+			}
+			return err
+		}
+		b.advert = advert
+	}
 	b.speaker = speaker
 	return nil
 }
@@ -1476,6 +1495,8 @@ func (b *transitBackend) Stop(ctx context.Context) error {
 	if b.speaker == nil {
 		return nil
 	}
+	b.advert.stop(b.logger)
+	b.advert = nil
 	err := b.speaker.Stop(ctx)
 	b.speaker = nil
 	return err
@@ -1505,7 +1526,13 @@ func buildTransit(g *Gateway) (backedService, error) {
 		return nil, &ErrServiceUnavailable{Service: ServiceTransit, Reason: "the transit service needs a bgp: section"}
 	}
 	host := g.config.hostRuntime()
-	return &transitBackend{config: g.config.BGP, resolver: host.SecretResolver, server: host.BGPServer, logger: host.Logger}, nil
+	if g.config.Anycast != nil && host.AnycastVerdicts == nil {
+		return nil, &ErrRuntimeMissing{Service: ServiceTransit}
+	}
+	return &transitBackend{
+		config: g.config.BGP, resolver: host.SecretResolver, server: host.BGPServer, logger: host.Logger,
+		anycast: g.config.Anycast, verdicts: host.AnycastVerdicts,
+	}, nil
 }
 
 // ProxyListenerInventory derives the host filter's listener inventory from
