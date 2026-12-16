@@ -55,6 +55,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/crypto/argon2"
@@ -78,6 +79,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/prompt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
 	localcertstore "github.com/jeremyhahn/go-trusted-platform/pkg/store/certstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -356,19 +358,23 @@ type App struct {
 	// Hostmaster (a zone contact, not an account) and not derivable from
 	// AdminUsername; unset leaves the admin-claim routes unregistered
 	// rather than binding the credential to a guessed identity.
-	AdminEmail       string                      `yaml:"admin-email" json:"admin_email" mapstructure:"admin-email"`
-	LogDir           string                      `yaml:"log-dir" json:"log_dir" mapstructure:"log-dir"`
-	LogFormat        string                      `yaml:"log-format" json:"log_format" mapstructure:"log-format"`
-	Logger           *logging.Logger             `yaml:"-" json:"-" mapstructure:"-"`
-	PlatformDir      string                      `yaml:"platform-dir" json:"platform_dir" mapstructure:"platform-dir"`
-	PlatformKS       xkmssdk.PlatformKeyStorer   `yaml:"-" json:"-" mapstructure:"-"`
-	ManagedCertStore xkmssdk.CertStore           `yaml:"-" json:"-" mapstructure:"-"`
-	PlatformConfig   *PlatformInitConfig         `yaml:"platform,omitempty" json:"platform,omitempty" mapstructure:"platform"`
-	SecretsConfig    *SecretsConfig              `yaml:"secrets,omitempty" json:"secrets,omitempty" mapstructure:"secrets"`
-	BMCConfig        *bmc.Config                 `yaml:"bmc,omitempty" json:"bmc,omitempty" mapstructure:"bmc"`
-	SDNConfig        *sdn.Config                 `yaml:"sdn,omitempty" json:"sdn,omitempty" mapstructure:"sdn"`
-	ComputeConfig    *compute.OrchestratorConfig `yaml:"compute,omitempty" json:"compute,omitempty" mapstructure:"compute"`
-	SwitchConfigs    []switchmgmt.Config         `yaml:"switches,omitempty" json:"switches,omitempty" mapstructure:"switches"`
+	AdminEmail       string                    `yaml:"admin-email" json:"admin_email" mapstructure:"admin-email"`
+	LogDir           string                    `yaml:"log-dir" json:"log_dir" mapstructure:"log-dir"`
+	LogFormat        string                    `yaml:"log-format" json:"log_format" mapstructure:"log-format"`
+	Logger           *logging.Logger           `yaml:"-" json:"-" mapstructure:"-"`
+	PlatformDir      string                    `yaml:"platform-dir" json:"platform_dir" mapstructure:"platform-dir"`
+	PlatformKS       xkmssdk.PlatformKeyStorer `yaml:"-" json:"-" mapstructure:"-"`
+	ManagedCertStore xkmssdk.CertStore         `yaml:"-" json:"-" mapstructure:"-"`
+	PlatformConfig   *PlatformInitConfig       `yaml:"platform,omitempty" json:"platform,omitempty" mapstructure:"platform"`
+	SecretsConfig    *SecretsConfig            `yaml:"secrets,omitempty" json:"secrets,omitempty" mapstructure:"secrets"`
+	BMCConfig        *bmc.Config               `yaml:"bmc,omitempty" json:"bmc,omitempty" mapstructure:"bmc"`
+	SDNConfig        *sdn.Config               `yaml:"sdn,omitempty" json:"sdn,omitempty" mapstructure:"sdn"`
+	// PXEConfig is the optional `pxe:` section (#1694), off by default;
+	// serve hands it to the daemon, which builds the PXE backend only when
+	// it is enabled.
+	PXEConfig     *pxe.DaemonConfig           `yaml:"pxe,omitempty" json:"pxe,omitempty" mapstructure:"pxe"`
+	ComputeConfig *compute.OrchestratorConfig `yaml:"compute,omitempty" json:"compute,omitempty" mapstructure:"compute"`
+	SwitchConfigs []switchmgmt.Config         `yaml:"switches,omitempty" json:"switches,omitempty" mapstructure:"switches"`
 	// ConfiguredPublicIPv4 is the node's public IPv4 address from the
 	// public-ipv4 key; it wins over the opt-in lookup (#2572).
 	ConfiguredPublicIPv4 string `yaml:"public-ipv4,omitempty" json:"public_ipv4,omitempty" mapstructure:"public-ipv4"`
@@ -413,6 +419,10 @@ type App struct {
 	// ruling R4). Listeners are gatewayd-local and are not here.
 	Proxy                   *proxy.ControlPlaneConfig         `yaml:"proxy,omitempty" json:"proxy,omitempty" mapstructure:"proxy"`
 	WebServiceKeyAttributes map[string]*xkmssdk.KeyAttributes `yaml:"-" json:"-" mapstructure:"-"`
+	// Provisioning is the `provisioning:` section: the admin settings of
+	// pre-enrolment config delivery, such as `require-ek` (#2608). Nil keeps
+	// every default.
+	Provisioning *configdelivery.Settings `yaml:"provisioning,omitempty" json:"provisioning,omitempty" mapstructure:"provisioning"`
 
 	// CertTargets tracks platform-wide managed certificates
 	// (webservice TLS, BMC TLS, etc.) so the cert-renewal
@@ -481,6 +491,10 @@ type App struct {
 
 	// Enable FIDO2 enrollment for LUKS
 	EnableFIDO2Enrollment bool `yaml:"enable-fido2-enrollment" json:"enable_fido2_enrollment" mapstructure:"enable-fido2-enrollment"`
+
+	// LUKSConfig is the `luks` section: the release signer certificate a
+	// staged kernel/UKI upgrade is verified against (SPEC luks row).
+	LUKSConfig *config.LUKS `yaml:"luks" json:"luks" mapstructure:"luks"`
 
 	// FIDO2 configuration for LUKS enrollment
 	FIDO2Config *installer.FIDO2Config `yaml:"fido2,omitempty" json:"fido2,omitempty" mapstructure:"fido2"`
@@ -833,17 +847,19 @@ func (app *App) parsePrivateAndPublicIPs() error {
 			slog.Bool("public-ip-lookup", false))
 	default:
 		publicIPv4, publicIPv6, err := parsePublicIPs(wantV4, wantV6)
-		if err != nil {
-			// Public IP lookup failure is non-fatal - platform can work without it
-			// This commonly happens in air-gapped, NAT, or firewalled environments
-			app.Logger.Warn("Failed to detect public IP addresses (non-fatal)", "error", err)
-			// Leave public IPs as nil - zone generation will omit records that require public IP
-		} else {
-			if wantV4 {
-				app.PublicIPv4 = publicIPv4
-			}
-			if wantV6 {
-				app.PublicIPv6 = publicIPv6
+		// A failed family is non-fatal (air-gapped, NAT, firewalled or
+		// single-stack nodes): it stays unset, zone generation omits the
+		// records that need it, and one warning per family says why.
+		if wantV4 && publicIPv4 != nil {
+			app.PublicIPv4 = publicIPv4
+		}
+		if wantV6 && publicIPv6 != nil {
+			app.PublicIPv6 = publicIPv6
+		}
+		for _, family := range []string{"ipv4", "ipv6"} {
+			if cause := publicIPLookupCause(err, family); cause != nil {
+				app.Logger.Warn("public address lookup failed; address left unset (non-fatal)",
+					slog.String("family", family), slog.String("error", cause.Error()))
 			}
 		}
 	}
@@ -2516,10 +2532,11 @@ func (app *App) InitACMEClient(ctx context.Context, initialize bool) error {
 	}
 
 	// Get account signer from CA
-	if app.CA == nil {
+	platformCA := app.CurrentCA()
+	if platformCA == nil {
 		return errors.New("CA not configured")
 	}
-	signer, err := app.CA.Signer(ctx)
+	signer, err := platformCA.Signer(ctx)
 	if err != nil {
 		return &WrappedError{Msg: "failed to get account signer", Err: err}
 	}
@@ -2777,6 +2794,9 @@ func (app *App) CompletePlatformIdentity(
 			return nil, err
 		}
 	}
+	// One CA snapshot for the whole IDevID flow below, so the CSR is verified,
+	// signed and imported by the same CA even if a runtime InitCA swaps it.
+	platformCA := app.CurrentCA()
 
 	// Initialize the ACME client if configured
 	if app.ACMEClient == nil && app.ACMEConfig != nil && app.ACMEConfig.Client != nil {
@@ -2880,7 +2900,7 @@ func (app *App) CompletePlatformIdentity(
 			}
 
 			// Verify the TCG_CSR_IDEVID and receive the encrypted challenge
-			credentialBlob, encryptedSecret, secret, err := app.CA.VerifyTCG_CSR_IDevIDBytes(
+			credentialBlob, encryptedSecret, secret, err := platformCA.VerifyTCG_CSR_IDevIDBytes(
 				packedCSR, iakAttrs.SignatureAlgorithm)
 			if err != nil {
 				return nil, err
@@ -2913,7 +2933,7 @@ func (app *App) CompletePlatformIdentity(
 			}
 
 			// Sign TCG_CSR_IDEVID, create IDevID x509 device certificate
-			iakDER, idevidDER, err := app.CA.SignTCGCSRIDevID(ctx, tcgCSRIDevID, &quicbaasca.CACertificateRequest{
+			iakDER, idevidDER, err := platformCA.SignTCGCSRIDevID(ctx, tcgCSRIDevID, &quicbaasca.CACertificateRequest{
 				// KeyAttributes: ekAttrs,
 				KeyAttributes: idevidAttrs,
 				// Used only when the EK certificate records no
@@ -2943,7 +2963,7 @@ func (app *App) CompletePlatformIdentity(
 			if err != nil {
 				return nil, err
 			}
-			if err := app.CA.ImportCertificate(ctx, iakCert); err != nil {
+			if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
 				return nil, err
 			}
 			// Persist to the TPM certificate store: the daemon's IDevID
@@ -2958,7 +2978,7 @@ func (app *App) CompletePlatformIdentity(
 			if err != nil {
 				return nil, err
 			}
-			if err := app.CA.ImportCertificate(ctx, idevidCert); err != nil {
+			if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
 				return nil, err
 			}
 			if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
@@ -3170,7 +3190,7 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 			} else {
 				// Generate new Endorsement Key x509 Certificate using the local CA and save
 				// the certificate to blob storage.
-				ekCert, err = app.CA.IssueEKCertificate(ctx, &certReq, publicKey)
+				ekCert, err = app.CurrentCA().IssueEKCertificate(ctx, &certReq, publicKey)
 				if err != nil {
 					return nil, err
 				}
@@ -3195,7 +3215,7 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 			return nil, err
 		}
 	}
-	err = app.CA.ImportEndorsementKeyCertificate(ekCert)
+	err = app.CurrentCA().ImportEndorsementKeyCertificate(ekCert)
 	if err != nil {
 		return nil, err
 	}
@@ -3261,7 +3281,9 @@ func (app *App) buildCA(ctx context.Context, initParams *AppInitParams) (quicbaa
 var appCAMu sync.RWMutex
 
 // CurrentCA returns the published CA, or nil before LoadCA or InitCA set it.
-// Paths that may run while the CA initializer runs read App.CA through it.
+// Every read of App.CA in this file goes through it (or through one
+// snapshot of it per operation), so a runtime InitCA that publishes a new CA
+// while the daemon serves never races a reader.
 func (app *App) CurrentCA() quicbaasca.CACertificateAuthority {
 	appCAMu.RLock()
 	defer appCAMu.RUnlock()
@@ -3465,13 +3487,14 @@ func (app *App) VerifyLocalQuote(
 	quote xkmssdk.Quote,
 	nonce []byte) error {
 
-	if err := app.CA.VerifyQuote(akAttrs, &quote, nonce); err != nil {
+	platformCA := app.CurrentCA()
+	if err := platformCA.VerifyQuote(akAttrs, &quote, nonce); err != nil {
 		// DEFERRED: Re-seal the CA, run intrusion detection handlers,
 		// wipe the file system, etc. Blocked by: intrusion detection subsystem not yet designed.
 		return &SentinelCauseError{Sentinel: ErrInvalidLocalAttestationSignature, Cause: err}
 	}
 
-	if err := app.CA.ImportLocalAttestation(ctx, akAttrs, &quote); err != nil {
+	if err := platformCA.ImportLocalAttestation(ctx, akAttrs, &quote); err != nil {
 		return &WrappedError{Msg: "failed to import local attestation", Err: err}
 	}
 
@@ -3752,7 +3775,7 @@ func (app *App) initWebServiceKeyAttributes(ctx context.Context, wsConfig *v1.Co
 			"webservice", wsName,
 			"cn", keyAttrs.CN)
 
-		_, err := app.CA.PEM(ctx, keyAttrs)
+		_, err := app.CurrentCA().PEM(ctx, keyAttrs)
 		if err == nil {
 			// Cert exists and loaded successfully, keep PlatformPassword
 			app.Logger.Debug("PlatformPassword configured for webservice (existing cert)",
@@ -3809,7 +3832,7 @@ func (app *App) initWebServiceKeyAttributes(ctx context.Context, wsConfig *v1.Co
 			"webservice", wsName,
 			"cn", keyAttrs.CN)
 
-		_, err := app.CA.PEM(ctx, keyAttrs)
+		_, err := app.CurrentCA().PEM(ctx, keyAttrs)
 		if err == nil {
 			goto certLoaded
 		}
@@ -3975,7 +3998,7 @@ func (app *App) issueWebServiceCertificate(
 			}
 		}
 
-		csrDER, err := app.CA.CreateCSR(ctx, &quicbaasca.CACertificateRequest{
+		csrDER, err := app.CurrentCA().CreateCSR(ctx, &quicbaasca.CACertificateRequest{
 			KeyAttributes: keyAttrs,
 			Valid:         365,
 			Subject: quicbaasca.CASubject{
@@ -4030,7 +4053,7 @@ func (app *App) issueWebServiceCertificate(
 			KeyAttributes: keyAttrs,
 		}
 
-		localCert, err := app.CA.IssueCertificate(ctx, certReq)
+		localCert, err := app.CurrentCA().IssueCertificate(ctx, certReq)
 		if err != nil {
 			app.Logger.Error(err, "Failed to issue TLS certificate from local CA", "webservice", wsName, "cn", keyAttrs.CN)
 			return &WrappedError{Msg: fmt.Sprintf("failed to issue certificate for webservice %s", wsName), Err: err}
@@ -4057,7 +4080,7 @@ func (app *App) issueWebServiceCertificate(
 				"webservice", wsName, "cn", keyAttrs.CN,
 				"cross_signer", wsConfig.Certificate.ACME.CrossSign.DirectoryURL)
 
-			csrDER, err := app.CA.CreateCSR(ctx, certReq)
+			csrDER, err := app.CurrentCA().CreateCSR(ctx, certReq)
 			if err != nil {
 				app.Logger.Warn("cross-sign skipped — CSR creation failed (non-fatal)",
 					"webservice", wsName, "cn", keyAttrs.CN, "err", err.Error())
@@ -4226,11 +4249,12 @@ func buildWebServiceCertTarget(ctx context.Context, wsName string, wsConfig *v1.
 	// Build a trusted root pool from the platform CA so the live
 	// handshake validates the served certificate without
 	// InsecureSkipVerify.
-	rootCert, err := app.CA.TrustedRoot()
+	platformCA := app.CurrentCA()
+	rootCert, err := platformCA.TrustedRoot()
 	if err != nil {
 		return nil, ErrWebserviceCertRead{Cause: &WrappedError{Msg: "trusted root", Err: err}}
 	}
-	caPool, err := app.CA.TrustedRootCertPool(rootCert)
+	caPool, err := platformCA.TrustedRootCertPool(rootCert)
 	if err != nil {
 		return nil, ErrWebserviceCertRead{Cause: &WrappedError{Msg: "cert pool", Err: err}}
 	}
@@ -4333,9 +4357,10 @@ func (app *App) publishDANETLSA(wsName string, certDER []byte, keyAttrs *xkmssdk
 	// Get the CA certificate for DANE-TA record.
 	// Prefer intermediate CA; fall back to root CA.
 	var caCert *x509.Certificate
-	caCert, err = app.CA.TrustedIntermediate()
+	platformCA := app.CurrentCA()
+	caCert, err = platformCA.TrustedIntermediate()
 	if err != nil || caCert == nil {
-		caCert, err = app.CA.TrustedRoot()
+		caCert, err = platformCA.TrustedRoot()
 		if err != nil {
 			return &ErrDANEPublish{
 				Hostname: leafCert.Subject.CommonName,
@@ -4630,21 +4655,36 @@ func parsePublicIPs(wantV4, wantV6 bool) (net.IP, net.IP, error) {
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 
+	// Each family is asked and checked on its own: one family's failure
+	// does not discard the other (#2572).
 	var ipv4, ipv6 net.IP
-	var err error
+	var err4, err6 error
 	if wantV4 {
-		ipv4, err = lookupPublicIP(ctx, client, publicIPv4URL)
-		if err != nil {
-			return nil, nil, err
-		}
+		ipv4, err4 = lookupPublicIP(ctx, client, publicIPv4URL, "ipv4")
 	}
 	if wantV6 {
-		ipv6, err = lookupPublicIP(ctx, client, publicIPv6URL)
-		if err != nil {
-			return nil, nil, err
+		ipv6, err6 = lookupPublicIP(ctx, client, publicIPv6URL, "ipv6")
+	}
+	return ipv4, ipv6, errors.Join(err4, err6)
+}
+
+// publicIPLookupCause returns the *PublicIPLookupError for family within
+// err, the errors.Join result of parsePublicIPs, or nil.
+func publicIPLookupCause(err error, family string) error {
+	if err == nil {
+		return nil
+	}
+	errs := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	}
+	for _, e := range errs {
+		var lookupErr *PublicIPLookupError
+		if errors.As(e, &lookupErr) && lookupErr.Family == family {
+			return lookupErr
 		}
 	}
-	return ipv4, ipv6, nil
+	return nil
 }
 
 // publicIPv4URL and publicIPv6URL are the public IP lookup endpoints;
@@ -4658,25 +4698,53 @@ var (
 var publicIPLookupTimeout = 5 * time.Second
 
 // lookupPublicIP fetches one {"ip": "..."} answer from url under ctx.
-func lookupPublicIP(ctx context.Context, client *http.Client, url string) (net.IP, error) {
+func lookupPublicIP(ctx context.Context, client *http.Client, url, family string) (net.IP, error) {
+	fail := func(err error) (net.IP, error) {
+		return nil, &PublicIPLookupError{Family: family, Err: err}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fail(fmt.Errorf("status %d", resp.StatusCode))
+	}
 
+	// The answer is a small JSON object; anything past 4 KiB is refused.
 	var data struct {
 		IP string `json:"ip"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return nil, err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, publicIPLookupMaxBody)).Decode(&data); err != nil {
+		return fail(fmt.Errorf("answer is not a JSON {\"ip\": ...} object within %d bytes: %w", publicIPLookupMaxBody, err))
 	}
-	return net.ParseIP(data.IP), nil
+	ip := net.ParseIP(data.IP)
+	if ip == nil {
+		return fail(fmt.Errorf("answer %q is not an IP address", data.IP))
+	}
+	// The same family rule as the public-ipv4 / public-ipv6 keys.
+	isV4 := ip.To4() != nil
+	if family == "ipv4" && !isV4 {
+		return fail(fmt.Errorf("answer %s is not an IPv4 address", ip))
+	}
+	if family == "ipv6" && isV4 {
+		return fail(fmt.Errorf("answer %s is not an IPv6 address", ip))
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
+		return fail(fmt.Errorf("answer %s is not a usable public address", ip))
+	}
+	if isV4 {
+		ip = ip.To4()
+	}
+	return ip, nil
 }
+
+// publicIPLookupMaxBody bounds how much of a lookup answer is read.
+const publicIPLookupMaxBody = 4 << 10
 
 // DNSResolverForService returns a net.Resolver using the service-level override
 // if set, falling back to the platform-wide dns.resolver config, then to the

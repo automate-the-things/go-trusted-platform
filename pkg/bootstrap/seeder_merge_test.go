@@ -43,7 +43,7 @@ tpm:
   idevid:
     serial: default-serial
 network:
-  cidr: "10.0.0.0/24"
+  cidr: "192.0.2.0/24"
 `
 	if err := os.WriteFile(templatePath, []byte(templateContent), 0644); err != nil {
 		t.Fatalf("failed to write template: %v", err)
@@ -64,15 +64,15 @@ network:
 
 		case r.Method == http.MethodPost:
 			profileCreated = true
-			var req profileRequest
+			var req createProfileRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("failed to decode profile request: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			// Parse the merged config from the profile request.
-			if req.Config != nil {
-				if err := json.Unmarshal(req.Config, &receivedProfileConfig); err != nil {
+			if req.Overrides.Config != nil {
+				if err := json.Unmarshal(req.Overrides.Config, &receivedProfileConfig); err != nil {
 					t.Errorf("config should be valid JSON: %v", err)
 				}
 			}
@@ -175,8 +175,8 @@ network:
 	if !ok {
 		t.Fatal("network should be preserved from base template")
 	}
-	if networkMap["cidr"] != "10.0.0.0/24" {
-		t.Errorf("network.cidr = %v, want 10.0.0.0/24", networkMap["cidr"])
+	if networkMap["cidr"] != "192.0.2.0/24" {
+		t.Errorf("network.cidr = %v, want 192.0.2.0/24", networkMap["cidr"])
 	}
 }
 
@@ -205,14 +205,14 @@ os:
 			json.NewEncoder(w).Encode(resp)
 
 		case r.Method == http.MethodPost:
-			var req profileRequest
+			var req createProfileRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("failed to decode profile request: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if req.Config != nil {
-				json.Unmarshal(req.Config, &receivedConfig)
+			if req.Overrides.Config != nil {
+				json.Unmarshal(req.Overrides.Config, &receivedConfig)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -288,9 +288,9 @@ func TestSeeder_MergedConfig_MissingTemplate(t *testing.T) {
 			json.NewEncoder(w).Encode(resp)
 
 		case r.Method == http.MethodPost:
-			var req profileRequest
+			var req createProfileRequest
 			json.NewDecoder(r.Body).Decode(&req)
-			profileConfigs = append(profileConfigs, req.Config)
+			profileConfigs = append(profileConfigs, req.Overrides.Config)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(map[string]interface{}{"code": 201, "success": true, "payload": map[string]interface{}{"id": "1"}})
@@ -366,7 +366,7 @@ bmc:
 		NodeConfig: NodeConfig{
 			Hostname:    "cp-01",
 			Role:        RoleControlPlane,
-			BMCAddress:  "10.200.0.10",
+			BMCAddress:  "203.0.113.10",
 			BMCUser:     "admin",
 			BMCPassword: "secret",
 			BMCProtocol: "redfish",
@@ -407,8 +407,8 @@ bmc:
 	if !ok {
 		t.Fatal("bmc should be a map")
 	}
-	if bmcMap["address"] != "10.200.0.10" {
-		t.Errorf("bmc.address = %v, want 10.200.0.10", bmcMap["address"])
+	if bmcMap["address"] != "203.0.113.10" {
+		t.Errorf("bmc.address = %v, want 203.0.113.10", bmcMap["address"])
 	}
 	if bmcMap["username"] != "admin" {
 		t.Errorf("bmc.username = %v, want admin", bmcMap["username"])

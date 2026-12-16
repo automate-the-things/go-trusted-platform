@@ -73,9 +73,18 @@ type EmbeddedServer struct {
 	containerAttestor *ContainerAttestorAdapter
 
 	// adjustServerConfig, when set, edits the QuicBaaS native config Start
-	// builds before the server is created. Tests use it to start a real
-	// server with TLS disabled, where UpdateCA refuses every CA.
+	// builds before the server is created. It is a test-only hook: nothing
+	// outside this package's tests sets it, and production servers leave it
+	// nil. Tests use it to start a real server with TLS disabled, where
+	// UpdateCA refuses every CA.
 	adjustServerConfig func(*quicbaassdk.ServerFullConfig)
+
+	// caMu serialises SetCA and RestoreActiveCA, so the CA the server's
+	// CertificateService holds (UpdateCA) and the ceremony CA (activeCA)
+	// change together: two concurrent SetCA calls cannot finish as
+	// UpdateCA(A), UpdateCA(B), store(B), store(A) and leave the server and
+	// the ceremony on different CAs. It is taken before mu.
+	caMu sync.Mutex
 
 	started atomic.Bool
 	closed  atomic.Bool
@@ -360,11 +369,15 @@ func (s *EmbeddedServer) ContainerAttestor() *ContainerAttestorAdapter {
 // subsequent ceremony operations use the swapped-in CA without further
 // configuration. Returns ErrServerNotStarted when the server has not been
 // started, or the error returned by the underlying server's UpdateCA
-// (e.g. when TLS is disabled). Passing nil is a no-op.
+// (e.g. when TLS is disabled). Passing nil is a no-op. SetCA and
+// RestoreActiveCA are serialised on one mutex, so concurrent calls leave the
+// server and the ceremony on the same CA.
 func (s *EmbeddedServer) SetCA(ca xkmssdk.TrustedCA) error {
 	if ca == nil {
 		return nil
 	}
+	s.caMu.Lock()
+	defer s.caMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -396,6 +409,8 @@ func (s *EmbeddedServer) RestoreActiveCA(prev xkmssdk.TrustedCA) {
 	if s == nil {
 		return
 	}
+	s.caMu.Lock()
+	defer s.caMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	s.storeActiveCA(prev)
