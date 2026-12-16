@@ -126,7 +126,8 @@ func TestDeviceExampleGuardAcceptsRawStringAndShortDeclaredNetmasks(t *testing.T
 		"func f() { mask := \"255.255.255.0\"; gw := \"" + gateway.String() + "\"; _, _ = mask, gw }",
 		"func g() { netmask := `255.255.0.0`; _ = netmask }",
 		"func h() { lastHostForMask := \"" + gateway.String() + "\"; _ = lastHostForMask }",
-		"var wan = Config{IPv4Netmask: \"" + gateway.String() + "\"}",
+		"var wan = Config{IPv4Netmask: `" + gateway.String() + "/32`}",
+		"var dmz = Config{IPv4Netmask: \"" + gateway.String() + "\"}",
 	}, "\n")
 	root := t.TempDir()
 	name := "pkg/fixture/fixture.go"
@@ -139,6 +140,7 @@ func TestDeviceExampleGuardAcceptsRawStringAndShortDeclaredNetmasks(t *testing.T
 		name + ":3: " + gateway.String() + " is outside the documentation ranges",
 		name + ":4: " + gateway.String() + " is outside the documentation ranges",
 		name + ":6: " + gateway.String() + " is outside the documentation ranges",
+		name + ":7: " + gateway.String() + " is outside the documentation ranges",
 	}, findings)
 }
 
@@ -162,7 +164,8 @@ func TestDeviceExampleGuardAcceptsShortContiguousNetmasks(t *testing.T) {
 // opening quote (double, single or a raw string's backtick) end right where
 // the literal starts. Group 1 is the whole identifier, which must be one of
 // netmaskFieldNames, so a host variable whose name only ends in "mask"
-// (lastHostForMask) keeps the host rule (#3275). Only there is a dotted mask
+// (lastHostForMask) keeps the host rule; group 2 is the opening quote, which
+// must close right after the dotted quad (#3275). Only there is a dotted mask
 // a mask and not a host; another address on the same line keeps the host
 // rule (#3260, #3269).
 var netmaskFieldValue = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])([A-Za-z0-9_]*(?i:mask))["'` + "`" + `]?\s*(?::=|[:=]|\(e\.g\.,?)?\s*(["'` + "`" + `]?)$`)
@@ -181,13 +184,14 @@ var netmaskFieldNames = map[string]bool{
 
 // netmaskValueAt reports whether the IPv4 literal at line[start:end] is the
 // whole value of a netmask field: the identifier before it is a netmask
-// name, so lastHostForMask stays a host (#3275).
-func netmaskValueAt(line string, start, _ int) bool {
+// name, and a quoted value closes with its own quote right after the dotted
+// quad, so "254.0.0.0/32" stays a host (#3275).
+func netmaskValueAt(line string, start, end int) bool {
 	m := netmaskFieldValue.FindStringSubmatch(line[:start])
 	if m == nil || !netmaskFieldNames[strings.ToLower(m[1])] {
 		return false
 	}
-	return true
+	return m[2] == "" || strings.HasPrefix(line[end:], m[2])
 }
 
 // deviceExampleFindings is the device and installer example rule: the IPAM
