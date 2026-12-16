@@ -9,6 +9,7 @@ Unified compute orchestration interface for managing VMs and containers with int
 - **State Machine**: Validated state transitions with lifecycle manager
 - **OVS Integration**: Seamless network attachment via Open vSwitch
 - **Resource Management**: CPU, memory, disk allocation
+- **GPU Assignment**: `VMSpec.GPUs` passes vfio-bound host GPUs through to a trusted VM (one with a vTPM), one VM per GPU; `Instance.GPUs` is the unit's GPU manifest (PCI identifiers, class, revision, driver, IOMMU group, option ROM SHA-256) and carries each GPU's attestation report when its `GPUAttestor` collects one. The default, `PCIGPUAttestor`, records `unsupported` only for a GPU without a PCIe DOE (SPDM) mailbox and refuses a GPU with one (`ErrGPUReportUnavailable`); `SetGPUAttestor` sets another. The canonical GPU inventory is measured into the unit's launch register (`LaunchRegister`, `SetLaunchRegister`; `LaunchRecord` returns it); `AttestVM` returns the vTPM quote only.
 - **Typed Errors**: Reliable error handling with sentinel errors
 - **Thread-Safe**: Concurrent operation support
 - **Context Support**: Cancellation and timeout propagation

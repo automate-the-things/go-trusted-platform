@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/routereport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restattestation "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/attestation"
@@ -1046,12 +1047,14 @@ func (v1Router *Router) pxeRoutes() {
 		server,
 		v1Router.responseWriter,
 		v1Router.restHandlerRegistry.PXEWebhookEnabled())
+	r.SetWebhookSecret(v1Router.restHandlerRegistry.PXEWebhookSecret())
 	// Split by principal. Service controls and the device lifecycle —
 	// authorize, quarantine, retry, state — are operator work and take the
 	// admin gate, then per route the pxe:* scope its RPC takes on gRPC. The
 	// install-completion webhook stays off both because its caller is a
-	// booting node; it presents and checks no credential at all (#238), so
-	// it is mounted only when the operator enabled it.
+	// booting node; it is mounted only when the operator enabled it, and
+	// then admits only a report HMAC-signed with pxe.ServiceConfig's
+	// WebhookSecret (#240).
 	//
 	// The provisioning gateway's device reports (register, state, install
 	// complete) under /provisioning/devices/{mac}: the admin gate, then
@@ -1065,6 +1068,17 @@ func (v1Router *Router) pxeRoutes() {
 		r.SetScopeAuthorizer(scoped)
 	}
 	r.RegisterMachineFacingRoutes(v1Router.router)
+	_, guard, err := v1Router.authorization()
+	if err != nil {
+		v1Router.logger.Error(err,
+			"PXE operator and gateway routes not registered: the RBAC guard could not be built")
+		return
+	}
+	// The PXE device store is platform-wide with no tenant filter, so the
+	// operator and gateway routes admit only the system tenant (#1896 Codex
+	// r10), as the proxy routes do. A REST session binds no tenant the
+	// servicer's guard could read.
+	r.SetSystemTenantGuard(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID()))
 	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	r.RegisterGatewayRoutes(v1Router.gated(common.ROLE_ADMIN))
 }
@@ -1200,9 +1214,31 @@ func (v1Router *Router) kmsRoutes() {
 		dek,
 		secrets,
 		v1Router.responseWriter)
+	// The KMS clients are the daemon's, bound to the platform's own key
+	// namespace: behind the admin gate, only the system tenant reaches them
+	// (#2849 Codex P0; docs/SPEC.md tenant row). A tenant administrator holds
+	// the admin role inside their own tenant and must not operate the
+	// platform's keys. The guard sits on the subrouter the KMS routes are
+	// mounted on; when it cannot be built, that subrouter refuses every
+	// request (fail closed).
+	mount := v1Router.gated(common.ROLE_ADMIN).NewRoute().Subrouter()
+	if _, guard, err := v1Router.authorization(); err != nil {
+		// Logger.Error drops its trailing arguments: the diagnostic
+		// docs/kms/api.md names goes in the message itself.
+		v1Router.logger.Errorf(
+			"KMS routes refuse every request: the RBAC guard could not be built: %v", err)
+		mount.Use(v1Router.denyAll(err))
+	} else {
+		mount.Use(mux.MiddlewareFunc(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())))
+	}
 	// Keys, DEKs, secrets, and the crypto operations that use them —
 	// encrypt, decrypt, sign. The whole surface is credential-bearing.
-	kmsRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	// A route whose backing SDK client is not configured answers 503: the
+	// capability listing reports it disabled under that client's name, so a
+	// partially configured server offers only what it serves.
+	routereport.Mount(mount, func(service string, route *mux.Route) {
+		v1Router.serviceRegistry.recordUnavailable("kms-"+service, route)
+	}, kmsRouter.RegisterRoutes)
 }
 
 func (v1Router *Router) sdnRoutes() {
