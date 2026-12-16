@@ -94,9 +94,9 @@ func (q *testQuoter) sign(t *testing.T, quote []byte) []byte {
 // enroll lists q's AIK in reg's allowed_aiks, as an operator enrolls a TPM.
 func (q *testQuoter) enroll(t *testing.T, reg *Registry) {
 	t.Helper()
-	fingerprint, err := AIKFingerprint(q.aik)
+	fingerprint, err := aikFingerprint(q.aik)
 	if err != nil {
-		t.Fatalf("AIKFingerprint: %v", err)
+		t.Fatalf("aikFingerprint: %v", err)
 	}
 	reg.config.Attestation.AllowedAIKs = append(reg.config.Attestation.AllowedAIKs, fingerprint)
 }
@@ -386,9 +386,9 @@ func TestVerifyClientQuoteMaxAgeCapsTheChallenge(t *testing.T) {
 
 func mustAIKFingerprint(t *testing.T, aik []byte) string {
 	t.Helper()
-	fingerprint, err := AIKFingerprint(aik)
+	fingerprint, err := aikFingerprint(aik)
 	if err != nil {
-		t.Fatalf("AIKFingerprint: %v", err)
+		t.Fatalf("aikFingerprint: %v", err)
 	}
 	return fingerprint
 }
@@ -449,11 +449,11 @@ func TestAIKFingerprintIsCanonical(t *testing.T) {
 	if der == mustAIKFingerprint(t, b.aik) {
 		t.Fatal("distinct keys share a fingerprint")
 	}
-	if _, err := AIKFingerprint([]byte("not a key")); err == nil {
-		t.Fatal("AIKFingerprint accepted garbage")
+	if _, err := aikFingerprint([]byte("not a key")); err == nil {
+		t.Fatal("aikFingerprint accepted garbage")
 	}
-	if _, err := AIKFingerprint(nil); err == nil {
-		t.Fatal("AIKFingerprint accepted an empty AIK")
+	if _, err := aikFingerprint(nil); err == nil {
+		t.Fatal("aikFingerprint accepted an empty AIK")
 	}
 }
 
