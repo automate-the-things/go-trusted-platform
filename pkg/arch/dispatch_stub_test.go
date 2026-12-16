@@ -616,12 +616,27 @@ func makefileBaseTags(root string) ([]string, error) {
 		return nil, err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		name, value, ok := strings.Cut(line, ":=")
+		name, value, ok := strings.Cut(makeStripComment(line), ":=")
 		if ok && strings.TrimRight(name, " \t") == "BUILD_TAGS" {
 			return strings.Fields(value), nil
 		}
 	}
 	return nil, errors.New("the Makefile has no top-level BUILD_TAGS := assignment")
+}
+
+// makeStripComment drops a makefile line's comment the way make does: from
+// the first # not escaped as \#, so a tag named only in a comment is not
+// part of the value (#3249).
+func makeStripComment(line string) string {
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '#':
+			return line[:i]
+		}
+	}
+	return line
 }
 
 // TestMakefileBuildTags_WithoutMake: with PATH holding no make, the served-set
@@ -645,6 +660,20 @@ func TestMakefileBuildTags_WithoutMake(t *testing.T) {
 	}
 	if err := servedSetCarries(fixture, "quic"); err == nil {
 		t.Error("fixture Makefile without quic: err = nil; want a failure")
+	}
+	// quic named only in the assignment's comment is not in the set make
+	// composes (#3249); an escaped \# is part of the value.
+	if err := os.WriteFile(filepath.Join(fixture, "Makefile"), []byte("BUILD_TAGS := rest mcp # quic\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := servedSetCarries(fixture, "quic"); err == nil {
+		t.Error("fixture Makefile with quic only in a comment: err = nil; want a failure")
+	}
+	if err := servedSetCarries(fixture, "mcp"); err != nil {
+		t.Errorf("fixture Makefile with a comment: %v", err)
+	}
+	if got := strings.Join(strings.Fields(makeStripComment(`TAGS := a\#b c # d`)), " "); got != `TAGS := a\#b c` {
+		t.Errorf("makeStripComment = %q; want the value up to the unescaped #", got)
 	}
 	if _, err := resolveServedTags(nil, func() (string, error) { return makefileBuildTags(root) }); err == nil {
 		t.Error("untagged gate without make: err = nil; want a refusal")
