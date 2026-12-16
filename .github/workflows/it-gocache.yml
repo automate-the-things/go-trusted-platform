@@ -16,6 +16,10 @@
 # entries of the same prefix on main are deleted, so one entry holds the
 # repository's cache space.
 #
+# The build's modules stage reads its modules from main's module cache image
+# on ghcr.io, served on loopback (#3321), so a run fetches a module over the
+# WAN only when its go.sum is newer than that image.
+#
 # Not a required check and not in CI Gate's needs: a failed or cancelled run
 # leaves the previous entry, and a run that restores nothing builds cold, as
 # before. GitHub-hosted only (ruling 862: a pool host fetches and stores no
@@ -103,6 +107,40 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
+      # #3321: the modules stage downloads every module go.sum names. Nothing
+      # on a hosted runner set GO_BUILD_PROXY, so on every run whose base
+      # layer cache missed (a new tool pin, Dockerfile or package key) the
+      # stage fetched the whole module graph from proxy.golang.org over the
+      # WAN, and one HTTP/2 stream reset failed main (run 49884607759). Main's
+      # module cache image for this go.sum (`make -s modcache-image`, which
+      # toolchain-image.yml publishes to ghcr.io) holds those modules: its
+      # cache/download tree, which has a module proxy's layout, is copied out
+      # here and served on loopback by the build step. A miss (a go.sum this
+      # push changed, before toolchain-image.yml publishes it) or a failed
+      # copy leaves no seed, and the stage fetches from the public proxy.
+      - name: Seed the module downloads from main's module cache image
+        id: mods
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dir="$RUNNER_TEMP/it-gomod"
+          rm -rf "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          if ! scripts/ci-image-cache.sh pull modcache; then
+            echo "::notice title=integration module seed::ghcr.io holds no module cache image for this go.sum; the modules stage fetches from proxy.golang.org"
+            exit 0
+          fi
+          tag=$(make -s modcache-image)
+          if cid=$(docker create --pull never "$tag" true) &&
+            docker cp "$cid:/gomodcache/cache/download" "$dir"; then
+            echo "module seed: $(du -sh "$dir" | cut -f1) from $tag"
+          else
+            rm -rf "$dir"
+            echo "::warning title=integration module seed::the module cache could not be copied out of $tag; the modules stage fetches from proxy.golang.org"
+          fi
+          [ -z "${cid:-}" ] || docker rm "$cid" >/dev/null
+          docker rmi "$tag" >/dev/null
+
       # The build, then the image's /gocache out of it. The seed and the
       # builder go first: the runner's disk holds the image and the export,
       # not three copies of the cache.
@@ -116,14 +154,36 @@ jobs:
       # from ghcr.io. Only this push to main writes
       # the key; pull request and merge_group runs read it. mode=max keeps the
       # build-only stages (tools, modules) too.
+      # #3321: the module seed reaches the modules stage as the goproxy
+      # secret (GO_BUILD_PROXY, the Makefile's), a loopback proxy first and
+      # `|` so any error falls through to the public proxy, as ci.yml's pool
+      # jobs reach their LAN proxy. The builder shares the runner's network
+      # (network=host). No layer cache key includes a secret, so the layers
+      # this build exports to ghcr.io are the ones ci.yml's build asks for.
       - name: Build the integration-legs stage and export its Go build cache
         env:
           dir: ${{ steps.key.outputs.dir }}
+          mods: ${{ steps.mods.outputs.dir }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail
           seeded=$(du -sh "$dir" | cut -f1)
           echo "seed: $seeded"
+          bp=''
+          if [ -n "$(ls -A "$mods" 2>/dev/null)" ]; then
+            modproxy=http://127.0.0.1:38321
+            python3 -m http.server --bind 127.0.0.1 --directory "$mods" 38321 >/dev/null 2>&1 &
+            modproxy_pid=$!
+            trap 'kill "$modproxy_pid" 2>/dev/null || true' EXIT
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fs -o /dev/null --max-time 2 "$modproxy/"; then
+                bp="GO_BUILD_PROXY=$modproxy|https://proxy.golang.org"
+                break
+              fi
+              sleep 1
+            done
+            if [ -n "$bp" ]; then echo "modules: seeded from $modproxy"; else echo "::warning title=integration module seed::the loopback module proxy did not answer; the modules stage fetches from proxy.golang.org"; fi
+          fi
           base_cfg="$RUNNER_TEMP/it-base-docker"
           scripts/ci-it-base-cache.sh config "$base_cfg"
           base_ref=$(scripts/ci-it-base-cache.sh ref)
@@ -137,11 +197,13 @@ jobs:
             cache_to="type=registry,ref=$base_ref,mode=max,ignore-error=true"
           fi
           start=$(date +%s)
-          DOCKER_CONFIG=$base_cfg make docker-build-it MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$dir" IT_CACHE_FROM="type=registry,ref=$base_ref" IT_CACHE_TO="$cache_to"
+          DOCKER_CONFIG=$base_cfg make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$dir" IT_CACHE_FROM="type=registry,ref=$base_ref" IT_CACHE_TO="$cache_to"
           if [ -n "$cache_to" ] && ! DOCKER_CONFIG=$base_cfg scripts/ci-it-base-cache.sh present; then
             echo "::warning title=integration base layer cache::the export of $base_ref did not reach ghcr.io; ci.yml builds those layers until a push to main exports them"
           fi
           rm -rf "$base_cfg"
+          if [ -n "${modproxy_pid:-}" ]; then kill "$modproxy_pid" 2>/dev/null || true; fi
+          rm -rf "$mods"
           echo "::notice title=integration Go build cache::build $(( ($(date +%s) - start) / 60 )) min from a $seeded seed"
           rm -rf "$dir" && mkdir -p "$dir"
           docker buildx rm "$BUILDX_BUILDER" >/dev/null
@@ -173,5 +235,5 @@ jobs:
       - name: Tear down
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-gocache" "$RUNNER_TEMP/it-base-docker"
+          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-gocache" "$RUNNER_TEMP/it-base-docker" "$RUNNER_TEMP/it-gomod"
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
