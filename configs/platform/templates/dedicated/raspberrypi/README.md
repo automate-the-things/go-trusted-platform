@@ -2,8 +2,8 @@
 
 A Raspberry Pi 4 — or, experimentally, a Pi 5 — as a **compute** node of the
 dedicated profile, joining the x86 control plane and gateway of [`supermicro/x10/`](../supermicro/x10/),
-and a Compute Module 4 or a Pi 4 as a standalone **control plane**
-([below](#control-plane)). It ships as a factory SD-card image, not an
+and a Compute Module 4, a Pi 4 or, experimentally, a Pi 5 as a standalone
+**control plane** ([below](#control-plane)). It ships as a factory SD-card image, not an
 installer ISO:
 
 ```sh
