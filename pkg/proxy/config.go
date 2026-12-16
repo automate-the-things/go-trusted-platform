@@ -91,6 +91,11 @@ type ListenerConfig struct {
 	ID        string   `yaml:"id" json:"id" mapstructure:"id"`
 	Address   string   `yaml:"address" json:"address" mapstructure:"address"`
 	Protocols []string `yaml:"protocols,omitempty" json:"protocols,omitempty" mapstructure:"protocols"` // "h1", "h2" (empty enables both); "h3" arrives in a later phase
+	// Tenant, when set, names the one tenant whose traffic this listener
+	// carries: every connection it accepts is metered (bytes by direction,
+	// connections) in that tenant's counters (SPEC row
+	// tenant-traffic-metering). Empty leaves the listener unmetered.
+	Tenant string `yaml:"tenant,omitempty" json:"tenant,omitempty" mapstructure:"tenant"`
 }
 
 // RouteConfig maps inbound host/path pairs to a backend pool with per-route
@@ -201,6 +206,9 @@ func validateListeners(listeners []ListenerConfig) error {
 		seen[l.ID] = struct{}{}
 		if l.Address == "" {
 			return &ConfigError{Kind: "listener", ID: l.ID, Err: ErrListenerAddressRequired}
+		}
+		if l.Tenant != strings.TrimSpace(l.Tenant) {
+			return &ConfigError{Kind: "listener", ID: l.ID, Err: ErrListenerTenantInvalid}
 		}
 		for _, p := range l.Protocols {
 			if _, ok := validProtocols[p]; !ok {

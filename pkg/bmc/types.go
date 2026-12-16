@@ -210,6 +210,13 @@ type Client interface {
 	// Retry first; if the identity is still partial, prefer it to nothing.
 	HardwareIdentity(ctx context.Context) (quirks.Identity, error)
 
+	// EKCertificate returns the PEM-encoded Endorsement Key certificate of
+	// the host's TPM where the BMC exposes one. A BMC that offers no way
+	// to read it returns ErrEKNotExposed; bootstrap discovery then takes
+	// the EK from bootstrap.yaml, or leaves the node to first use. No
+	// vendor this package supports exposes it today.
+	EKCertificate(ctx context.Context) ([]byte, error)
+
 	// Console opens an interactive SOL (Serial Over LAN) console session.
 	// The returned SOLSession implements io.ReadWriteCloser for bidirectional
 	// character streaming with the BMC serial console.

@@ -28,7 +28,7 @@ func newEnvController(t *testing.T, env uint16) *Controller {
 	t.Helper()
 	cfg := &Config{
 		NodeID:            "test-node-env",
-		VTEPIP:            netip.MustParseAddr("10.4.1.20"),
+		VTEPIP:            netip.MustParseAddr("198.18.1.20"),
 		UnderlayInterface: "eth0",
 		UnderlayMTU:       9216,
 		VXLANPort:         4789,
