@@ -231,9 +231,10 @@ created only from a bond's VLANs (`pkg/app/sdn.go`), and a bond needs two
 members (`pkg/installer/types.go`). A Pi 4 or Pi 5 has one port, so its zone addresses
 can only be Linux 802.1Q interfaces, and routed traffic between them would
 bypass the pipelines — a gateway that forwards without enforcing. The x10
-`gatewayd.yaml` also takes two WAN NICs, and `jool-modules-lts` (the NAT64
-translator, `pkg/config/gateway_role.go`) is built for `linux-lts`, not
-`linux-rpi`.
+`gatewayd.yaml` also takes two WAN NICs. The NAT64 translator is not the
+blocker: Alpine builds `jool-modules-rpi` for `linux-rpi`, and a gateway-role
+image on `linux-rpi` prefetches it (`GatewaydPackagesFor`,
+`pkg/config/gateway_role.go`).
 
 ## Control plane
 
