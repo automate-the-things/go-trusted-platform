@@ -16,6 +16,7 @@ package registry
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -558,14 +559,16 @@ func generateSessionID() string {
 	return hex.EncodeToString(b)
 }
 
-// computeAIKFingerprint computes a fingerprint for an AIK.
+// computeAIKFingerprint computes a fingerprint for an AIK: AIKFingerprint,
+// the SHA-256 of its canonical public key.
 func computeAIKFingerprint(aik []byte) string {
-	// Use first 16 bytes of SHA-256 hash as fingerprint
-	// In production, use crypto/sha256
-	if len(aik) >= 16 {
-		return hex.EncodeToString(aik[:16])
+	if fingerprint, err := AIKFingerprint(aik); err == nil {
+		return fingerprint
 	}
-	return hex.EncodeToString(aik)
+	// Not a parsable public key: hash the whole encoding, never a prefix,
+	// so distinct inputs never share a fingerprint.
+	sum := sha256.Sum256(aik)
+	return hex.EncodeToString(sum[:])
 }
 
 // bytesEqual performs constant-time comparison of byte slices.
