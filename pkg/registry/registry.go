@@ -17,11 +17,15 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -798,19 +802,16 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 		"client_id", attestation.ClientID,
 	)
 
-	// Check if AIK is allowed
-	if len(r.config.Attestation.AllowedAIKs) > 0 {
-		allowed := false
-		aikStr := aikToString(attestation.AIK)
-		for _, aik := range r.config.Attestation.AllowedAIKs {
-			if aik == aikStr {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return ErrAIKNotAllowed{AIK: aikStr}
-		}
+	// Enrollment: the quote is trusted only under an AIK the operator
+	// enrolled in AllowedAIKs, matched by the SHA-256 fingerprint of its
+	// canonical public key. A key the evidence merely carries proves
+	// nothing about the TPM, so no enrolled AIK refuses every client.
+	aikFingerprint, err := AIKFingerprint(attestation.AIK)
+	if err != nil {
+		return ErrInvalidQuote{Reason: "AIK", Cause: fmt.Errorf("client %s: %w", attestation.ClientID, err)}
+	}
+	if !r.aikEnrolled(aikFingerprint) {
+		return ErrAIKNotAllowed{AIK: aikFingerprint}
 	}
 
 	// Signature: the quote verifies under the AIK with the scheme the
@@ -909,7 +910,6 @@ func (r *Registry) IssueNonce(ctx context.Context) ([]byte, error) {
 	r.nonces[string(nonce)] = now.Add(r.challengeLifetime())
 	return nonce, nil
 }
-
 
 // challengeLifetime is how long a nonce IssueNonce hands out stays
 // acceptable: NonceValidityDuration, capped at QuoteMaxAge. The quote signs
@@ -1105,8 +1105,52 @@ func validateImageRef(ref string) error {
 
 // aikToString converts an AIK byte slice to a string representation
 func aikToString(aik []byte) string {
-	if len(aik) == 0 {
+	fingerprint, err := AIKFingerprint(aik)
+	if err != nil {
 		return ""
 	}
-	return computeAIKFingerprint(aik)
+	return fingerprint
+}
+
+// AIKFingerprint is the enrollment identity of an attestation key: the
+// lowercase hex SHA-256 of its canonical PKIX (SubjectPublicKeyInfo) DER
+// encoding. The key may be given as PKIX DER, PEM or PKCS#1 RSA DER, the
+// forms the quote-signature check accepts; every encoding of one key has
+// the same fingerprint and distinct keys have distinct ones. An operator
+// enrolls an AIK by listing this value in attestation.allowed_aiks.
+func AIKFingerprint(aik []byte) (string, error) {
+	if len(aik) == 0 {
+		return "", errors.New("registry: AIK is empty")
+	}
+	pub, err := x509.ParsePKIXPublicKey(aik)
+	if err != nil {
+		if block, _ := pem.Decode(aik); block != nil {
+			pub, err = x509.ParsePKIXPublicKey(block.Bytes)
+		}
+	}
+	if err != nil {
+		if rsaPub, rsaErr := x509.ParsePKCS1PublicKey(aik); rsaErr == nil {
+			pub, err = rsaPub, nil
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("registry: parse AIK public key: %w", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return "", fmt.Errorf("registry: encode AIK public key: %w", err)
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// aikEnrolled reports whether fingerprint is one of the configured
+// AllowedAIKs (case-insensitive hex, surrounding space ignored).
+func (r *Registry) aikEnrolled(fingerprint string) bool {
+	for _, enrolled := range r.config.Attestation.AllowedAIKs {
+		if strings.EqualFold(strings.TrimSpace(enrolled), fingerprint) {
+			return true
+		}
+	}
+	return false
 }
