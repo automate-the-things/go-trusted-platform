@@ -119,7 +119,7 @@ func newActivationServer(t *testing.T, platformCA, serverIssuer *testIssuer) *ac
 	t.Helper()
 	logger := logging.DefaultLogger()
 
-	engine, err := policy.NewEngine(policy.Config{BridgeName: "br0", FlowController: fakeOVS{}})
+	engine, err := policy.NewEngine(policy.Config{Decider: embeddedPortDecider(t), BridgeName: "br0", FlowController: fakeOVS{}})
 	require.NoError(t, err)
 	profile := &entities.DeviceProfile{
 		ID:         1,

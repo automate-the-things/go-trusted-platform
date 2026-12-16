@@ -10,7 +10,6 @@ This development container provides a complete environment for integration testi
 - **Open vSwitch**: Complete SDN/networking stack for integration tests
 - **Secure Boot**: UEFI, OVMF, and secure boot tooling
 - **ISO Building**: Tools for creating custom bootable ISO images
-- **Node.js**: For web dashboard builds
 
 ## Quick Start
 
@@ -421,7 +420,6 @@ For issues specific to:
 
 - Base Image: Debian Bookworm
 - Go: 1.25.5
-- Node.js: the `NODE_VERSION` in `scripts/tool-pins.sh` (official release archive, digest-checked; npm bundled, no yarn)
 - QEMU: Debian Bookworm package
 - OVS: Latest from Debian Bookworm repository
 - swtpm: Latest from Debian Bookworm repository
