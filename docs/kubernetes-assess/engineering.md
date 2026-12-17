@@ -5,6 +5,16 @@
 
 Feature: [README](README.md). Design: [architecture](../kubernetes/architecture.md#7-kubernetes-to-native-mapping). Plan: [#2966](../plans/2966.md).
 
+## The report
+
+`platformctl kube assess` (`pkg/cli/commands/kube/assess.go`, `report.go`) classifies every object it read with the rule table below and prints one report in the root's `--output` format. It reads and reports; it changes nothing.
+
+- **Every object has a class, a field and a reason.** Its class is the worst class of its findings; JSON and YAML carry every finding (`path`, `class`, `rule`, `reason`, `note`). The table shows, per object, the findings that decide its class (for a native object, its kind) and every note, then a summary line.
+- **A List is flattened**: each item is an object of its own, with the List's source and document number.
+- **An object another object made is not counted twice.** An object whose chain of controller owners (`metadata.ownerReferences` with `controller: true`) ends at an object of the same input is listed under that owner's `owned`, with its own class and findings, and is not counted in the summary or by `--fail-on`: import creates only the owner. The owner is matched by uid, kind and namespace; an owner that is absent, a uid two objects share, a reference without a uid, or a chain that loops leaves the object listed and counted itself.
+- **`--fail-on <class>`** (`native`, `api-front`, `full-kubernetes`, `unsupported`) prints the report, then exits non-zero with a `FailOnError` when a listed object is of that class or worse. Without it the exit code is zero when the report is complete. An unknown class is refused before any input is read.
+- **The JSON and YAML report has a version** (`version: kube-assess/v1`); row `public-surface-stability` guards it.
+
 ## The rule table
 
 `pkg/kubemap` is the one table of how a Kubernetes kind or field maps to the platform. `platformctl kube assess` classifies with it; `platformctl kube import` (`kubernetes-import`) accepts only what it calls native, so the two cannot disagree. It reads generic documents and links no Kubernetes module; it is pure standard library and carries no build tag, so its tests run under the default tag set.

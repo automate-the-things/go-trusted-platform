@@ -205,8 +205,8 @@ func TestVerbsReadThenEngine(t *testing.T) {
 		t.Fatal("import of a missing file: no error")
 	}
 	var ns *NotShippedError
-	if err := run("assess", writeFile(t, t.TempDir(), "d.yaml", deployYAML)); !errors.As(err, &ns) || ns.Row != "kubernetes-assess" {
-		t.Fatalf("assess: got %v, want NotShippedError for kubernetes-assess", err)
+	if err := run("assess", writeFile(t, t.TempDir(), "d.yaml", deployYAML)); err != nil {
+		t.Fatalf("assess: %v", err)
 	}
 	if err := run("cluster", "create"); err == nil {
 		t.Fatal("cluster create without a name: no error")
