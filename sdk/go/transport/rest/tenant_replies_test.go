@@ -109,6 +109,45 @@ func TestDecodeTenant_CreatedIsPending(t *testing.T) {
 	}
 }
 
+// TestDecodeCreateAndGetTenant_BareOrWrapped: the daemon answers a create
+// and a read by id with a bare tenant whose state is the domain word; the
+// registered decoders take it, or the wrapped reply, to the tenant with its
+// id and the PENDING state, not an empty tenant or a failed reply (#3359).
+func TestDecodeCreateAndGetTenant_BareOrWrapped(t *testing.T) {
+	bare := `{"id":"t-1","name":"a","state":"created"}`
+	wrapped := `{"tenant":` + bare + `}`
+	type tenantReply interface{ GetTenant() *platformv1.Tenant }
+	for method, newReply := range map[string]func() tenantReply{
+		platformv1.TenantService_CreateTenant_FullMethodName: func() tenantReply { return &platformv1.CreateTenantResponse{} },
+		platformv1.TenantService_GetTenant_FullMethodName:    func() tenantReply { return &platformv1.GetTenantResponse{} },
+	} {
+		decode, ok := restResponseDecoders[method]
+		if !ok {
+			t.Fatalf("%s: no REST reply decoder registered", method)
+		}
+		for _, raw := range []string{bare, wrapped} {
+			reply := newReply()
+			if err := decode([]byte(raw), reply); err != nil {
+				t.Fatalf("%s %s: %v", method, raw, err)
+			}
+			if reply.GetTenant().GetId() != "t-1" || reply.GetTenant().GetName() != "a" {
+				t.Fatalf("%s %s: tenant = %+v, want id t-1 name a", method, raw, reply.GetTenant())
+			}
+			if reply.GetTenant().GetState() != platformv1.TenantState_TENANT_STATE_PENDING {
+				t.Fatalf("%s %s: state = %v, want PENDING", method, raw, reply.GetTenant().GetState())
+			}
+		}
+		var wrongType ErrUnexpectedReplyType
+		if err := decode([]byte(bare), &platformv1.ListTenantsResponse{}); !errors.As(err, &wrongType) {
+			t.Fatalf("%s wrong reply: err = %v, want ErrUnexpectedReplyType", method, err)
+		}
+		var unmarshal ErrUnmarshalFailed
+		if err := decode([]byte(`not json`), newReply()); !errors.As(err, &unmarshal) {
+			t.Fatalf("%s bad JSON: err = %v, want ErrUnmarshalFailed", method, err)
+		}
+	}
+}
+
 func TestDecodeTenantList_Errors(t *testing.T) {
 	var unmarshal ErrUnmarshalFailed
 	if err := decodeTenantList([]byte(`[`), &platformv1.ListTenantsResponse{}); !errors.As(err, &unmarshal) {

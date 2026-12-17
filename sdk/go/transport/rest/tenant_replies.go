@@ -19,25 +19,61 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// The daemon answers the tenant reads with its domain JSON: the by-name
-// lookup is a bare tenant, the list is {"tenants":[...],"total":n}, and a
+// The daemon answers the tenant reads and the create with its domain JSON:
+// a create, a read by id and the by-name lookup are a bare tenant, the list is {"tenants":[...],"total":n}, and a
 // tenant's state is the domain word ("active"), not the enum name. Decoded
 // straight into the pb reply, the bare tenant lands as an empty one and the
 // state word fails the whole reply.
 func init() {
+	restResponseDecoders[platformv1.TenantService_CreateTenant_FullMethodName] = decodeCreateTenant
+	restResponseDecoders[platformv1.TenantService_GetTenant_FullMethodName] = decodeGetTenant
 	restResponseDecoders[platformv1.TenantService_GetTenantByName_FullMethodName] = decodeTenantByName
 	restResponseDecoders[platformv1.TenantService_ListTenants_FullMethodName] = decodeTenantList
 }
 
-// decodeTenantByName accepts the reply wrapped ({"tenant":{...}}) or bare.
-func decodeTenantByName(raw []byte, reply interface{}) error {
+// decodeWrappedTenant decodes a tenant reply wrapped ({"tenant":{...}}) or
+// bare.
+func decodeWrappedTenant(raw []byte) (*platformv1.Tenant, error) {
 	var wrapped struct {
 		Tenant json.RawMessage `json:"tenant"`
 	}
 	if err := json.Unmarshal(raw, &wrapped); err == nil && len(wrapped.Tenant) > 0 && string(wrapped.Tenant) != "null" {
 		raw = wrapped.Tenant
 	}
-	tenant, err := decodeTenant(raw)
+	return decodeTenant(raw)
+}
+
+// decodeCreateTenant accepts the create reply wrapped or bare.
+func decodeCreateTenant(raw []byte, reply interface{}) error {
+	tenant, err := decodeWrappedTenant(raw)
+	if err != nil {
+		return err
+	}
+	resp, ok := reply.(*platformv1.CreateTenantResponse)
+	if !ok {
+		return ErrUnexpectedReplyType{Method: platformv1.TenantService_CreateTenant_FullMethodName}
+	}
+	resp.Tenant = tenant
+	return nil
+}
+
+// decodeGetTenant accepts the read-by-id reply wrapped or bare.
+func decodeGetTenant(raw []byte, reply interface{}) error {
+	tenant, err := decodeWrappedTenant(raw)
+	if err != nil {
+		return err
+	}
+	resp, ok := reply.(*platformv1.GetTenantResponse)
+	if !ok {
+		return ErrUnexpectedReplyType{Method: platformv1.TenantService_GetTenant_FullMethodName}
+	}
+	resp.Tenant = tenant
+	return nil
+}
+
+// decodeTenantByName accepts the reply wrapped ({"tenant":{...}}) or bare.
+func decodeTenantByName(raw []byte, reply interface{}) error {
+	tenant, err := decodeWrappedTenant(raw)
 	if err != nil {
 		return err
 	}
