@@ -112,6 +112,9 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 		stream, err := conn.OpenStreamSync(callCtx)
 		require.NoError(t, err)
 		defer stream.Close()
+		if dl, ok := callCtx.Deadline(); ok {
+			require.NoError(t, stream.SetDeadline(dl))
+		}
 		payload, err := quicwire.EncodePayload(map[string]string{"name": serviceType})
 		require.NoError(t, err)
 		require.NoError(t, quicwire.WriteRequest(stream, &quicwire.Request{Opcode: removed.quicOpcode, Payload: payload}))
