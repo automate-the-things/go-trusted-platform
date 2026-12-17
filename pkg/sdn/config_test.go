@@ -149,26 +149,6 @@ func TestValidate_IPAM_BackendBeforeOVS(t *testing.T) {
 	require.ErrorIs(t, c.Validate(), sdn.ErrIPAMBackendUnknown{Backend: "dht"})
 }
 
-// TestConfig_ValidateIPAMBackend checks the backend name on its own: it
-// ignores the rest of the section and a disabled or nil one.
-func TestConfig_ValidateIPAMBackend(t *testing.T) {
-	var nilCfg *sdn.Config
-	require.NoError(t, nilCfg.ValidateIPAMBackend())
-
-	c := &sdn.Config{IPAM: &sdn.IPAMConfig{Backend: "dht"}}
-	require.NoError(t, c.ValidateIPAMBackend(), "disabled section")
-
-	c.Enabled = true // no environment, no zones: only the backend is checked
-	require.ErrorIs(t, c.ValidateIPAMBackend(), sdn.ErrIPAMBackendUnknown{Backend: "dht"})
-
-	c.IPAM = nil
-	require.NoError(t, c.ValidateIPAMBackend())
-	for _, name := range []string{"", "memory", "quicbaas"} {
-		c.IPAM = &sdn.IPAMConfig{Backend: name}
-		require.NoError(t, c.ValidateIPAMBackend(), "backend %q", name)
-	}
-}
-
 // TestValidate_IPAM_ExplicitPools accepts a public block and an overlay
 // subnet carved from the tenant default range.
 func TestValidate_IPAM_ExplicitPools(t *testing.T) {

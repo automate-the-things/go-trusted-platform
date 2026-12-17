@@ -265,8 +265,10 @@ func (c *Config) Validate() error {
 	}
 	// The backend name comes first: an OVS error is runtime-deferrable to
 	// a caller, and it must not hide a removed backend (#3352).
-	if err := c.ValidateIPAMBackend(); err != nil {
-		return err
+	if c.IPAM != nil {
+		if err := validateIPAMBackend(c.IPAM.Backend); err != nil {
+			return err
+		}
 	}
 	if c.OVS != nil {
 		if err := c.OVS.Validate(); err != nil {
@@ -321,18 +323,6 @@ func (c *Config) Validate() error {
 	c.resolvedZones = resolved
 	c.plan = plan
 	return nil
-}
-
-// ValidateIPAMBackend checks only the IPAM backend name of an enabled SDN
-// section, independently of the rest of the section. Startup calls it before
-// it opens any datastore, so a removed backend fails the node before it
-// takes resources, whatever else the section gets wrong. It is safe on a nil
-// *Config.
-func (c *Config) ValidateIPAMBackend() error {
-	if c == nil || !c.Enabled || c.IPAM == nil {
-		return nil
-	}
-	return validateIPAMBackend(c.IPAM.Backend)
 }
 
 // LogPrivilegedPaths writes one audit record for every zone path into

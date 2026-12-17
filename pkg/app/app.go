@@ -649,7 +649,9 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// An IPAM backend platformd does not build is a configuration error:
 	// refuse it before the datastores start, so a rejected startup leaves
 	// no QuicBaaS factory or open data directory to block a retry (#3352).
-	if err := app.validateSDNBackend(); err != nil {
+	// A secret reference passes here; its resolved value is checked after
+	// ProcessSecrets below.
+	if err := app.preflightSDNBackend(); err != nil {
 		return nil, err
 	}
 
@@ -708,6 +710,17 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 			return nil, &MessageError{Msg: fmt.Sprintf("bootstrap secret resolution: %d field(s) failed to resolve; "+
 				"refusing to start with unresolved secret URIs in config", len(result.Errors))}
 		}
+	}
+
+	// The IPAM backend given as a secret reference is known only now, and
+	// the reference may need the datastores (kms://), so the check cannot
+	// move ahead of them: a refused value stops what initNetworkAndStores
+	// started before Init returns, so nothing blocks a retry (#3352).
+	if err := app.validateSDNBackend(); err != nil {
+		if stopErr := app.stopDAOFactory(ctx); stopErr != nil {
+			return nil, errors.Join(err, stopErr)
+		}
+		return nil, err
 	}
 
 	// Initialize the barrier manager if configured
@@ -1189,16 +1202,8 @@ func (app *App) Close(ctx context.Context) error {
 	// it reports through.
 	app.StopDeviceHeartbeat()
 
-	// Stop the DAO factory if it supports lifecycle management
-	if app.daoFactory != nil {
-		if lifecycleFactory, ok := app.daoFactory.(datastore.LifecycleFactory); ok {
-			if lifecycleFactory.IsStarted() {
-				app.Logger.Info("Stopping lifecycle factory (QuicBaaS)")
-				if err := lifecycleFactory.Stop(ctx); err != nil {
-					errs = append(errs, &WrappedError{Msg: "failed to stop DAO factory", Err: err})
-				}
-			}
-		}
+	if err := app.stopDAOFactory(ctx); err != nil {
+		errs = append(errs, err)
 	}
 
 	// KMS cleanup is handled by QuicBaaS lifecycle - no separate close needed
@@ -1213,6 +1218,24 @@ func (app *App) Close(ctx context.Context) error {
 
 	if len(errs) > 0 {
 		return errors.Join(errs...)
+	}
+	return nil
+}
+
+// stopDAOFactory stops the DAO factory if it supports lifecycle management
+// and is started: Close's teardown of the datastores, and Init's cleanup
+// when it refuses a configuration after the datastores opened.
+func (app *App) stopDAOFactory(ctx context.Context) error {
+	if app.daoFactory == nil {
+		return nil
+	}
+	lifecycleFactory, ok := app.daoFactory.(datastore.LifecycleFactory)
+	if !ok || !lifecycleFactory.IsStarted() {
+		return nil
+	}
+	app.Logger.Info("Stopping lifecycle factory (QuicBaaS)")
+	if err := lifecycleFactory.Stop(ctx); err != nil {
+		return &WrappedError{Msg: "failed to stop DAO factory", Err: err}
 	}
 	return nil
 }
