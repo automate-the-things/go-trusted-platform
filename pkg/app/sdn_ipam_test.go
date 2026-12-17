@@ -152,7 +152,6 @@ func TestStartSDN_DHTBackendIsFatal(t *testing.T) {
 	}
 }
 
-
 // TestStartSDN_DHTBackendFatalWithOVSError keeps the removed backend fatal
 // when the OVS section is invalid too. A standalone node can reach startSDN
 // with no earlier SDN validation; the OVS error alone is deferred, and it

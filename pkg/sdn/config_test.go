@@ -137,7 +137,6 @@ func TestValidate_IPAM_Backend(t *testing.T) {
 	}
 }
 
-
 // TestValidate_IPAM_BackendBeforeOVS reports a removed backend name even
 // when the OVS section is also invalid: the backend error is not hidden
 // behind an OVS error a caller defers as runtime unavailability (#3352).
@@ -149,7 +148,6 @@ func TestValidate_IPAM_BackendBeforeOVS(t *testing.T) {
 	c.IPAM = &sdn.IPAMConfig{Backend: "dht"}
 	require.ErrorIs(t, c.Validate(), sdn.ErrIPAMBackendUnknown{Backend: "dht"})
 }
-
 
 // TestConfig_ValidateIPAMBackend checks the backend name on its own: it
 // ignores the rest of the section and a disabled or nil one.
