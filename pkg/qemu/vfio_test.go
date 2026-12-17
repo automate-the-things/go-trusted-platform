@@ -69,9 +69,13 @@ func TestBuildQEMUCommand_NoVFIODeviceUnlessAssigned(t *testing.T) {
 func TestValidate_RefusesBadOrDuplicateVFIODevices(t *testing.T) {
 	f := newArchFixture(t)
 	for name, devs := range map[string][]VFIODevice{
-		"malformed":    {{Address: "not-a-device"}},
-		"twice":        {{Address: "01:00.0"}, {Address: "0000:01:00.0"}},
-		"duplicate id": {{Address: "01:00.0", ID: "g"}, {Address: "02:00.0", ID: "g"}},
+		"malformed":        {{Address: "not-a-device"}},
+		"twice":            {{Address: "01:00.0"}, {Address: "0000:01:00.0"}},
+		"duplicate id":     {{Address: "01:00.0", ID: "g"}, {Address: "02:00.0", ID: "g"}},
+		"id with comma":    {{Address: "01:00.0", ID: "g,x-no-mmap=on"}},
+		"id with equals":   {{Address: "01:00.0", ID: "g=1"}},
+		"id with space":    {{Address: "01:00.0", ID: "g 1"}},
+		"id leading digit": {{Address: "01:00.0", ID: "1g"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := f.x86Config()
