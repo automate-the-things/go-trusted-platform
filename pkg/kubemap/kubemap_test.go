@@ -670,6 +670,35 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 			}
 		}
 	}
+	// A number kept as its token (json.Number) is checked by its exact
+	// value, not by the float64 it rounds to: -9223372036854775809 rounds
+	// to the int64 minimum but is below it (#3386).
+	for _, c := range []struct {
+		js        string
+		path      string
+		malformed bool
+	}{
+		{`{"securityContext":{"runAsUser":-9223372036854775809}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":9223372036854775808}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":-9223372036854775808}}`, "spec.securityContext.runAsUser", false},
+		{`{"securityContext":{"runAsUser":9223372036854775807}}`, "spec.securityContext.runAsUser", false},
+		{`{"securityContext":{"runAsUser":1000.5}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":1e3}}`, "spec.securityContext.runAsUser", false},
+		{`{"priority":2147483648}`, "spec.priority", true},
+		{`{"priority":-2147483648}`, "spec.priority", false},
+	} {
+		js := `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p"},"spec":{"containers":[{"name":"c","image":"i"}],` + c.js[1:] + `}`
+		dec := json.NewDecoder(strings.NewReader(js))
+		dec.UseNumber()
+		var m map[string]any
+		if err := dec.Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		f, ok := findingAt(Walk(m), c.path)
+		if got := ok && f.Row == rMalformed.Name(); got != c.malformed {
+			t.Errorf("%s: malformed %v, want %v: %+v", c.js, got, c.malformed, f)
+		}
+	}
 }
 
 func TestClass_StringAndParse(t *testing.T) {
