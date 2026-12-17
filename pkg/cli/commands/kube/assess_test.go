@@ -97,6 +97,39 @@ func TestAssess_TableWriteErrorFails(t *testing.T) {
 	}
 }
 
+// Control characters from a manifest are escaped in the table, so they
+// cannot move the cursor, recolor or reorder the findings; JSON keeps the
+// original strings.
+func TestAssess_TableEscapesControlCharacters(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "ctl.yaml", "apiVersion: v1\nkind: ConfigMap\n"+
+		"metadata: {name: \"a\\e[2Jb\\tc\\u202ed\"}\n\"fro\\nb\": 1\n")
+	out, err := runAssess(t, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"\x1b", "\u202e", "fro\nb"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("table carries %q verbatim:\n%s", bad, out)
+		}
+	}
+	for _, want := range []string{`a\x1b[2Jb\x09c\u202ed`, `fro\x0ab`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table lacks the escaped %s:\n%s", want, out)
+		}
+	}
+	js, err := runAssess(t, "-o", "json", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep Report
+	if err := json.Unmarshal([]byte(js), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Objects) != 1 || rep.Objects[0].Name != "a\x1b[2Jb\tc\u202ed" {
+		t.Errorf("JSON name %+v; want the original string", rep.Objects)
+	}
+}
+
 // assessReport runs assess with JSON output and decodes the report.
 func assessReport(t *testing.T, args ...string) Report {
 	t.Helper()
