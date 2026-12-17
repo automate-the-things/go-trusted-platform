@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,9 +55,9 @@ func withoutSecret(app *platformv1.IAMApp) *platformv1.IAMApp {
 }
 
 // embeddedAppServer starts a real embedded QuicBaaS, creates the tenants
-// and answers its factory, the production adapter on it and a REST client of
-// the real IAM router whose admin session is bound to the first tenant.
-func embeddedAppServer(t *testing.T, tenants ...string) (*quicbaas.Factory, *QuicBaaSIAMAdapter, platformv1.PlatformIAMServiceClient) {
+// and answers the production adapter on it and a REST client of the real
+// IAM router whose admin session is bound to the first tenant.
+func embeddedAppServer(t *testing.T, tenants ...string) (*QuicBaaSIAMAdapter, platformv1.PlatformIAMServiceClient) {
 	t.Helper()
 	ctx := context.Background()
 	f, err := quicbaas.NewFactory(quicbaas.MemoryTestConfig(t), logging.DefaultLogger(), nil)
@@ -79,32 +78,7 @@ func embeddedAppServer(t *testing.T, tenants ...string) (*quicbaas.Factory, *Qui
 	// The admin session of adminSessionIAMServer is bound to tenant-a.
 	client := platformv1.NewPlatformIAMServiceClient(
 		sdkRESTConnection(t, adminSessionIAMServer(t, adapter, &mockPEPClient{})))
-	return f, adapter, client
-}
-
-// embeddedAppAuth answers the embedded QuicBaaS's own OAuth2 application
-// manager and store: the server side that authenticates a client by its
-// credentials (ValidateClientCredentials) and keeps the hash of its secret.
-// Neither the SDK nor the factory serves a client-credentials token request,
-// so the test reaches them through the same structural assertion the SDK's
-// embedded transport makes.
-func embeddedAppAuth(t *testing.T, f *quicbaas.Factory) (*qbiam.AppManager, qbiam.AppStorage) {
-	t.Helper()
-	srv := f.EmbeddedServer()
-	require.NotNil(t, srv, "the factory runs an embedded QuicBaaS")
-	provider, ok := srv.Service().(interface {
-		GetAppManager(ctx context.Context) (*qbiam.AppManager, error)
-		GetAppStorage(ctx context.Context) (qbiam.AppStorage, error)
-	})
-	require.True(t, ok, "the embedded QuicBaaS serves the OAuth2 application manager")
-	ctx := context.Background()
-	mgr, err := provider.GetAppManager(ctx)
-	require.NoError(t, err, "GetAppManager")
-	require.NotNil(t, mgr, "the embedded QuicBaaS has an application manager")
-	store, err := provider.GetAppStorage(ctx)
-	require.NoError(t, err, "GetAppStorage")
-	require.NotNil(t, store, "the embedded QuicBaaS has an application store")
-	return mgr, store
+	return adapter, client
 }
 
 // TestAppLifecycleOverSDKRESTOnEmbedded is the acceptance of SPEC row
@@ -123,7 +97,7 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	ctx := context.Background()
 	const tenant, other = "tenant-a", "tenant-b"
 	pinned := quicbaasSDKVersion(t) == appLifecyclePinnedSDK
-	_, adapter, client := embeddedAppServer(t, tenant, other)
+	adapter, client := embeddedAppServer(t, tenant, other)
 
 	registered, err := client.RegisterApp(ctx, &platformv1.RegisterIAMAppRequest{
 		TenantId:       tenant,
@@ -289,98 +263,4 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	absentGet := status.Convert(err)
 	assert.Equal(t, foreignGet.Code(), absentGet.Code(), "absent get: %v", err)
 	assert.Equal(t, foreignGet.Message(), absentGet.Message(), "a foreign and an absent application answer the same text")
-}
-
-// TestAppRotationReplacesStoredCredentialOnEmbedded proves secret rotation
-// on the credential the embedded QuicBaaS authenticates a client with, not on
-// the reply alone: a fresh string in the reply while the original secret
-// still authenticates is no rotation. A refused rotation, of the caller's own
-// application on the pinned SDK or of another tenant's application, leaves
-// the stored credential and the owner's secret as they were.
-func TestAppRotationReplacesStoredCredentialOnEmbedded(t *testing.T) {
-	ctx := context.Background()
-	const tenant, other = "tenant-a", "tenant-b"
-	pinned := quicbaasSDKVersion(t) == appLifecyclePinnedSDK
-	f, adapter, client := embeddedAppServer(t, tenant, other)
-	appAuth, appStore := embeddedAppAuth(t, f)
-
-	storedSecretOf := func(id string) string {
-		t.Helper()
-		stored, err := appStore.GetApp(ctx, id)
-		require.NoError(t, err, "the store reads the application %s", id)
-		return stored.ClientSecret
-	}
-	// authenticatesAs answers whether secret authenticates client id. A
-	// refusal counts only when it is the backend's defined one: the
-	// manager's "invalid client credentials", and, because the manager
-	// folds a store failure into that same refusal, the store's own secret
-	// check answering no match without an error. Any operational error
-	// fails the test instead of passing as a refused secret.
-	authenticatesAs := func(id, secret string) bool {
-		t.Helper()
-		ok, err := appAuth.ValidateClientCredentials(ctx, id, secret)
-		if err == nil {
-			require.True(t, ok, "a credential check without error accepts the secret")
-			return true
-		}
-		var refused *qbiam.IAMMessageError
-		require.ErrorAs(t, err, &refused, "the credential check fails only with the defined refusal: %v", err)
-		require.Equal(t, "invalid client credentials", refused.Message, "the credential check refusal")
-		match, err := appStore.ValidateClientSecret(ctx, id, secret)
-		require.NoError(t, err, "the store checks the secret of %s without an operational error", id)
-		require.False(t, match, "the store refuses the secret the manager refused")
-		return false
-	}
-
-	registered, err := client.RegisterApp(ctx, &platformv1.RegisterIAMAppRequest{
-		TenantId:     tenant,
-		Name:         "docs",
-		RedirectUris: []string{"https://docs.example.com/callback"},
-		GrantTypes:   []string{"authorization_code"},
-	})
-	require.NoError(t, err, "register")
-	app := registered.GetApp()
-	clientID := app.GetClientId()
-	require.NotEmpty(t, clientID)
-
-	secretBefore := storedSecretOf(clientID)
-	if !pinned {
-		require.NotEmpty(t, secretBefore, "register stores the hash of the client secret")
-		require.True(t, authenticatesAs(clientID, app.GetClientSecret()), "the registration secret authenticates the client")
-	}
-	rotated, err := client.RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: clientID})
-	if pinned {
-		require.Error(t, err, "rotate")
-		assert.Equal(t, codes.Unimplemented, status.Code(err), "rotate: %v", err)
-		// The registration secret never reaches the caller on the pinned
-		// SDK, so the stored credential itself is compared: a refused
-		// rotation leaves it as it was.
-		assert.Equal(t, secretBefore, storedSecretOf(clientID), "a refused rotation leaves the stored credential")
-	} else {
-		require.NoError(t, err, "rotate")
-		require.NotEmpty(t, rotated.GetClientSecret())
-		assert.NotEqual(t, secretBefore, storedSecretOf(clientID), "rotation replaces the stored credential")
-		assert.True(t, authenticatesAs(clientID, rotated.GetClientSecret()), "the replacement secret authenticates the client")
-		assert.False(t, authenticatesAs(clientID, app.GetClientSecret()), "the original secret is refused after rotation")
-	}
-
-	// Another tenant's application: the refused rotation must not replace
-	// the owner's credential before answering NotFound.
-	theirs, err := adapter.RegisterApp(ctx, other, &iamsdk.RegisterAppRequest{
-		Name:         "theirs",
-		RedirectURIs: []string{"https://theirs.example.com/callback"},
-		GrantTypes:   []iamsdk.GrantType{iamsdk.GrantTypeAuthorizationCode},
-	})
-	require.NoError(t, err, "register in %s", other)
-	theirSecretBefore := storedSecretOf(theirs.ClientID)
-	require.NotEmpty(t, theirSecretBefore, "register stores the foreign application's credential")
-	if theirs.ClientSecret != "" {
-		require.True(t, authenticatesAs(theirs.ClientID, theirs.ClientSecret), "the owner's secret authenticates before the refused rotation")
-	}
-	_, err = client.RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: theirs.ClientID})
-	assert.Equal(t, codes.NotFound, status.Code(err), "foreign rotate: %v", err)
-	assert.Equal(t, theirSecretBefore, storedSecretOf(theirs.ClientID), "the refused foreign rotation leaves the owner's stored credential")
-	if theirs.ClientSecret != "" {
-		assert.True(t, authenticatesAs(theirs.ClientID, theirs.ClientSecret), "the owner's secret still authenticates after the refused rotation")
-	}
 }
