@@ -97,6 +97,18 @@ func (m *MockInvitationDAO) SaveIf(ctx context.Context, invitation *entities.Inv
 	return m.Save(ctx, invitation)
 }
 
+// DeleteIf is the conditional delete; without a DeleteIf expectation it is
+// the plain Delete the existing tests expect.
+func (m *MockInvitationDAO) DeleteIf(ctx context.Context, invitation *entities.Invitation, cond func(*entities.Invitation) bool) error {
+	for _, call := range m.ExpectedCalls {
+		if call.Method == "DeleteIf" {
+			args := m.Called(ctx, invitation, cond)
+			return args.Error(0)
+		}
+	}
+	return m.Delete(ctx, invitation)
+}
+
 func (m *MockInvitationDAO) Count(ctx context.Context) (int, error) {
 	args := m.Called(ctx)
 	return args.Int(0), args.Error(1)

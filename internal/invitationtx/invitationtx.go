@@ -47,6 +47,13 @@ type Conditional interface {
 	SaveIf(ctx context.Context, inv *entities.Invitation, cond Condition) error
 }
 
+// ConditionalDeleter is a DAO that deletes an invitation only when cond holds
+// for the stored record, as one step among every caller sharing the store.
+// It returns ErrConditionFailed, having deleted nothing, when cond refuses.
+type ConditionalDeleter interface {
+	DeleteIf(ctx context.Context, inv *entities.Invitation, cond Condition) error
+}
+
 // Resolver returns the conditional write of dao, or false when it does not
 // recognise dao.
 type Resolver func(dao any) (Conditional, bool)
@@ -76,6 +83,27 @@ func SaveIf(ctx context.Context, dao any, inv *entities.Invitation, cond Conditi
 	for _, r := range rs {
 		if c, ok := r(dao); ok {
 			return c.SaveIf(ctx, inv, cond)
+		}
+	}
+	return fmt.Errorf("%w: %T", ErrUnsupported, dao)
+}
+
+
+// DeleteIf deletes inv through dao's conditional delete. A dao with no
+// conditional delete, directly or through a registered resolver, is refused
+// with ErrUnsupported, so a delete is never applied unconditionally.
+func DeleteIf(ctx context.Context, dao any, inv *entities.Invitation, cond Condition) error {
+	if c, ok := dao.(ConditionalDeleter); ok {
+		return c.DeleteIf(ctx, inv, cond)
+	}
+	mu.RLock()
+	rs := resolvers
+	mu.RUnlock()
+	for _, r := range rs {
+		if c, ok := r(dao); ok {
+			if d, ok := c.(ConditionalDeleter); ok {
+				return d.DeleteIf(ctx, inv, cond)
+			}
 		}
 	}
 	return fmt.Errorf("%w: %T", ErrUnsupported, dao)

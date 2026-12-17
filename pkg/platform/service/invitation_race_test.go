@@ -49,6 +49,10 @@ func (r *racingInvitationDAO) SaveIf(ctx context.Context, inv *entities.Invitati
 	return invitationtx.SaveIf(ctx, r.InvitationDAO, inv, cond)
 }
 
+func (r *racingInvitationDAO) DeleteIf(ctx context.Context, inv *entities.Invitation, cond invitationtx.Condition) error {
+	return invitationtx.DeleteIf(ctx, r.InvitationDAO, inv, cond)
+}
+
 func (r *racingInvitationDAO) GetPendingByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error) {
 	out, err := r.InvitationDAO.GetPendingByTenant(ctx, tenantID)
 	once(&r.afterPending)
@@ -117,4 +121,50 @@ func TestCreateInitialAdmin_LegacyOwnerAcceptedMidRetireStaysAccepted(t *testing
 	require.Error(t, err, "the tenant has an owner once the legacy record is accepted")
 	assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, legacy.ID),
 		"the redemption that won keeps its accepted record")
+}
+
+// pendingStored saves a pending ordinary invitation and returns it.
+func (f *racingInvitations) pendingStored(t *testing.T, email string) *entities.Invitation {
+	t.Helper()
+	inv, err := entities.NewInvitation("tenant-r", email, "viewer", 1, time.Hour, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, f.dao.InvitationDAO.Save(context.Background(), inv))
+	return inv
+}
+
+// A record accepted between the read and the write of Revoke, Delete or
+// CleanupExpired stays accepted and present (#3359).
+func TestInvitationService_AcceptBetweenReadAndWriteWins(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("revoke", func(t *testing.T) {
+		f := newRacingInvitations(t)
+		inv := f.pendingStored(t, "member@example.com")
+		f.dao.afterGet = func() { f.acceptStored(t, inv.ID) }
+		err := f.service.Revoke(ctx, inv.ID, 1)
+		var already ErrInvitationAlreadyAccepted
+		require.ErrorAs(t, err, &already)
+		assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, inv.ID))
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		f := newRacingInvitations(t)
+		inv := f.pendingStored(t, "member@example.com")
+		f.dao.afterGet = func() { f.acceptStored(t, inv.ID) }
+		err := f.service.Delete(ctx, inv.ID)
+		var already ErrInvitationAlreadyAccepted
+		require.ErrorAs(t, err, &already)
+		assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, inv.ID), "the accepted record is still there")
+	})
+
+	t.Run("cleanup expired", func(t *testing.T) {
+		f := newRacingInvitations(t)
+		inv := f.pendingStored(t, "member@example.com")
+		f.service.clk = fixedInvitationClock{now: time.Now().Add(2 * time.Hour)}
+		f.dao.beforePage = func() { f.acceptStored(t, inv.ID) }
+		n, err := f.service.CleanupExpired(ctx)
+		require.NoError(t, err)
+		assert.Zero(t, n)
+		assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, inv.ID))
+	})
 }

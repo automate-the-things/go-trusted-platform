@@ -117,6 +117,36 @@ func TestInvitationDAO_FactoryEmbedded_StaleSwapWritesNothing(t *testing.T) {
 	assert.Equal(t, "tok-1", got.Token)
 }
 
+
+// DeleteIf removes the record only while its condition holds, on the
+// embedded service and on the mock store alike (#3359).
+func TestInvitationDAO_DeleteIf_DeletesOnlyUnderItsCondition(t *testing.T) {
+	mock := NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	daos := map[string]*InvitationDAO{
+		"embedded": embeddedInvitationDAO(t).(*InvitationDAO),
+		"mock":     NewInvitationDAO(mock, logging.DefaultLogger()),
+	}
+	for name, dao := range daos {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			inv := createTestInvitation(t, 5104, "tenant-a", "owner@example.com", "tok-1", entities.InvitationStatusAccepted)
+			require.NoError(t, dao.Save(ctx, inv))
+
+			err := invitationtx.DeleteIf(ctx, dao, inv, pendingWithToken("tok-1"))
+			require.ErrorIs(t, err, invitationtx.ErrConditionFailed)
+			_, err = dao.Get(ctx, inv.ID)
+			require.NoError(t, err, "a refused delete leaves the record")
+
+			inv.Status = entities.InvitationStatusPending
+			require.NoError(t, dao.Save(ctx, inv))
+			require.NoError(t, invitationtx.DeleteIf(ctx, dao, inv, pendingWithToken("tok-1")))
+			_, err = dao.Get(ctx, inv.ID)
+			require.Error(t, err, "the delete applied")
+		})
+	}
+}
+
 // Concurrent accepts of one pending record on the embedded backend: exactly
 // one applies, the rest are refused.
 func TestInvitationDAO_FactoryEmbedded_OneTransitionFromOneState(t *testing.T) {

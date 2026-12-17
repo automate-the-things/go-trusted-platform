@@ -46,6 +46,10 @@ func (c conditionalInvitationDAO) SaveIf(ctx context.Context, inv *entities.Invi
 	return c.d.saveIf(ctx, inv, cond)
 }
 
+func (c conditionalInvitationDAO) DeleteIf(ctx context.Context, inv *entities.Invitation, cond invitationtx.Condition) error {
+	return c.d.deleteIf(ctx, inv, cond)
+}
+
 // InvitationDAO provides a QuicBaaS-backed implementation of datastore.InvitationDAO.
 type InvitationDAO struct {
 	*GenericDAO[*entities.Invitation]
@@ -78,25 +82,43 @@ func (d *InvitationDAO) saveIf(ctx context.Context, inv *entities.Invitation, co
 	if inv == nil || inv.ID == 0 {
 		return ErrInvalidEntityID{EntityType: d.entityType, Reason: "conditional save needs an invitation ID"}
 	}
+	data, err := json.Marshal(inv)
+	if err != nil {
+		return ErrSerializationFailed{EntityType: d.entityType, Cause: err}
+	}
+	return d.swapIf(ctx, "SaveIf", inv.ID, cond, data)
+}
+
+// deleteIf deletes inv only when cond holds for the record stored under its
+// ID, as one compare-and-delete on the record's stored bytes. A record
+// already gone reaches cond as nil.
+func (d *InvitationDAO) deleteIf(ctx context.Context, inv *entities.Invitation, cond func(current *entities.Invitation) bool) error {
+	if inv == nil || inv.ID == 0 {
+		return ErrInvalidEntityID{EntityType: d.entityType, Reason: "conditional delete needs an invitation ID"}
+	}
+	return d.swapIf(ctx, "DeleteIf", inv.ID, cond, nil)
+}
+
+// swapIf replaces the record stored under id with data, or deletes it when
+// data is nil, only while cond holds for it: a compare-and-swap on the
+// record's stored bytes (its absence when none is stored), retried when
+// another writer changed the record between the read and the swap.
+func (d *InvitationDAO) swapIf(ctx context.Context, op string, id uint64, cond func(current *entities.Invitation) bool, data []byte) error {
 	if cond == nil {
-		return ErrInvalidEntityID{EntityType: d.entityType, Reason: "conditional save needs a condition"}
+		return ErrInvalidEntityID{EntityType: d.entityType, Reason: "conditional " + op + " needs a condition"}
 	}
 	swapper, ok := d.storage.(recordSwapper)
 	if !ok {
 		return fmt.Errorf("%w: %T", invitationtx.ErrUnsupported, d.storage)
 	}
-	if err := d.checkContext(ctx, "SaveIf"); err != nil {
+	if err := d.checkContext(ctx, op); err != nil {
 		return err
-	}
-	data, err := json.Marshal(inv)
-	if err != nil {
-		return ErrSerializationFailed{EntityType: d.entityType, Cause: err}
 	}
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
 	defer cancel()
 
 	for attempt := 0; attempt < invitationSwapAttempts; attempt++ {
-		stored, found, err := d.storage.Get(ctx, d.entityType, inv.ID, d.shardID)
+		stored, found, err := d.storage.Get(ctx, d.entityType, id, d.shardID)
 		if err != nil {
 			return err
 		}
@@ -112,7 +134,11 @@ func (d *InvitationDAO) saveIf(ctx context.Context, inv *entities.Invitation, co
 		if !cond(current) {
 			return invitationtx.ErrConditionFailed
 		}
-		swapped, err := swapper.swapRecord(ctx, d.entityType, inv.ID, d.shardID, expected, data)
+		if data == nil && expected == nil {
+			// Nothing is stored and cond allows that: already deleted.
+			return nil
+		}
+		swapped, err := swapper.swapRecord(ctx, d.entityType, id, d.shardID, expected, data)
 		if errors.Is(err, errRecordSwapUnsupported) {
 			return fmt.Errorf("%w: %v", invitationtx.ErrUnsupported, err)
 		}
@@ -123,7 +149,7 @@ func (d *InvitationDAO) saveIf(ctx context.Context, inv *entities.Invitation, co
 			return nil
 		}
 	}
-	return fmt.Errorf("invitation %d kept changing under a conditional save after %d attempts", inv.ID, invitationSwapAttempts)
+	return fmt.Errorf("invitation %d kept changing under a conditional write after %d attempts", id, invitationSwapAttempts)
 }
 
 // GetByToken retrieves an invitation by its secure token using a secondary index query.
