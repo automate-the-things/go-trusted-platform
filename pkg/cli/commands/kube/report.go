@@ -17,6 +17,9 @@ package kube
 
 import (
 	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/kubemap"
@@ -126,14 +129,50 @@ func addRows(t *cli.TableData, o ObjectResult, prefix string) {
 		}
 		name, class := "", ""
 		if first {
-			name, class = prefix+objectName(o), o.Class
+			name, class = prefix+tableCell(objectName(o)), o.Class
 			first = false
 		}
-		t.AddRow(name, class, f.Path, f.Reason, f.Note)
+		t.AddRow(name, class, tableCell(f.Path), tableCell(f.Reason), tableCell(f.Note))
 	}
 	if first {
-		t.AddRow(prefix+objectName(o), o.Class, "", "", "")
+		t.AddRow(prefix+tableCell(objectName(o)), o.Class, "", "", "")
 	}
+}
+
+// tableCell escapes what a terminal or the table's layout would interpret
+// in a cell: control characters (tab, newline, escape sequences, C1),
+// Unicode format characters (bidirectional overrides) and invalid UTF-8,
+// each written as a \x or \u escape. A manifest's names and keys are
+// untrusted; JSON and YAML output keep the original strings.
+func tableCell(s string) string {
+	clean := true
+	for _, r := range s {
+		if escapeRune(r) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r == utf8.RuneError && !strings.HasPrefix(s[i:], "\uFFFD"):
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case escapeRune(r) && r < 0x100:
+			fmt.Fprintf(&b, "\\x%02x", r)
+		case escapeRune(r):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func escapeRune(r rune) bool {
+	return r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 // objectName is "Kind namespace/name", or the source and document of an
