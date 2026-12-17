@@ -646,6 +646,13 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 		return nil, err
 	}
 
+	// An IPAM backend platformd does not build is a configuration error:
+	// refuse it before the datastores start, so a rejected startup leaves
+	// no QuicBaaS factory or open data directory to block a retry (#3352).
+	if err := app.validateSDNBackend(); err != nil {
+		return nil, err
+	}
+
 	// A clustered datastore's Raft transport binds an address that the SDN
 	// link bring-up assigns, so the links come up first (#1702).
 	// Initialize the platform datastores. The QuicBaaS SecretsService comes

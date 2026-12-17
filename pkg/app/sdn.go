@@ -124,6 +124,12 @@ func (app *App) IPAMAllocator() ipam.Allocator {
 // "dht", removed by the p2p-legacy-removal row) is a configuration error
 // and is returned, so the daemon never serves in-memory IPAM in its place.
 func (app *App) startSDN(ctx context.Context) error {
+	// The backend name is checked on its own first: initSDN validates the
+	// whole section, and an OVS error there is deferred, which would hide
+	// a removed backend behind it (#3352).
+	if err := app.validateSDNBackend(); err != nil {
+		return err
+	}
 	err := app.initSDN(ctx)
 	if err == nil {
 		return nil
@@ -171,6 +177,14 @@ func (app *App) initSDN(ctx context.Context) error {
 	app.logSDNStatus()
 
 	return nil
+}
+
+// validateSDNBackend refuses an enabled SDN section whose IPAM backend
+// platformd does not build (for example "dht"). It looks at the backend name
+// only, so no other error in the section can hide it, and it needs no
+// datastore: App.Init runs it before initNetworkAndStores.
+func (app *App) validateSDNBackend() error {
+	return app.SDNConfig.ValidateIPAMBackend()
 }
 
 // initSDNLinks is the part of SDN bring-up that needs no datastore: the OVS
