@@ -1552,7 +1552,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				// The decision reads the caller's grants from IAM, not
 				// from the transport (#3359).
 				if grants != nil {
-					tenantServer.setGrantsResolver(grants)
+					tenantServer.SetGrantsResolver(grants)
 				}
 			}
 		}

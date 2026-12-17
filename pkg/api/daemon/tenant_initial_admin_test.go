@@ -141,7 +141,7 @@ func newInitialAdminServer(inviter initialAdminInviter) *TenantGRPCServer {
 		s.SetInitialAdminInviter(inviter)
 	}
 	s.SetPermissionDecider(&fakePermissions{allow: true})
-	s.setGrantsResolver(grantsFor("1", "7", "42"))
+	s.SetGrantsResolver(grantsFor("1", "7", "42"))
 	return s
 }
 
@@ -293,7 +293,7 @@ func TestCreateInitialAdminInvitation_RoleBackedGrant(t *testing.T) {
 			fake := &fakeInitialAdminInviter{}
 			s := newInitialAdminServer(fake)
 			s.SetPermissionDecider(pep)
-			s.setGrantsResolver(&fakeGrants{users: map[string]*iamsdk.User{"42": activeIAMUser("42", tc.iamRoles...)}})
+			s.SetGrantsResolver(&fakeGrants{users: map[string]*iamsdk.User{"42": activeIAMUser("42", tc.iamRoles...)}})
 			_, err := s.CreateInitialAdminInvitation(ctx,
 				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
 			if tc.allowed {
@@ -554,7 +554,6 @@ func TestCreateInitialAdminInvitation_UnknownEmailIsRefused(t *testing.T) {
 		t.Fatalf("the resolver was not consulted")
 	}
 }
-
 
 // A certificate names its IAM user by its SAN email alone: a subject CN that
 // reads like a known user's email never resolves the caller, so a SAN email

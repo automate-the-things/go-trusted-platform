@@ -64,9 +64,11 @@ type grantsResolver interface {
 	GetUser(ctx context.Context, tenantID, userID string) (*sdkiam.User, error)
 }
 
-// setGrantsResolver wires the IAM directory the owner-invitation decision
-// resolves the caller's grants from.
-func (s *TenantGRPCServer) setGrantsResolver(g grantsResolver) {
+// SetGrantsResolver wires the IAM directory the owner-invitation decision
+// resolves the caller's grants from. Without it every owner invitation is
+// refused, so a caller outside this package that builds a tenant server
+// sets it next to SetPermissionDecider.
+func (s *TenantGRPCServer) SetGrantsResolver(g grantsResolver) {
 	s.grants = g
 }
 
