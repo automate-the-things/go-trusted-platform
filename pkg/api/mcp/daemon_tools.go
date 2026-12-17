@@ -75,42 +75,6 @@ func (r *ToolRegistry) registerDaemonTools() {
 	})
 
 	r.addTool(mcpwire.ToolDefinition{
-		Name:        "platform_daemon_start_service",
-		Description: "Start a managed service",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"name": map[string]interface{}{"type": "string", "description": "Service name"},
-			},
-			"required": []string{"name"},
-		},
-	})
-
-	r.addTool(mcpwire.ToolDefinition{
-		Name:        "platform_daemon_stop_service",
-		Description: "Stop a managed service",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"name": map[string]interface{}{"type": "string", "description": "Service name"},
-			},
-			"required": []string{"name"},
-		},
-	})
-
-	r.addTool(mcpwire.ToolDefinition{
-		Name:        "platform_daemon_restart_service",
-		Description: "Restart a managed service",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"name": map[string]interface{}{"type": "string", "description": "Service name"},
-			},
-			"required": []string{"name"},
-		},
-	})
-
-	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_daemon_list_protocols",
 		Description: "List all supported protocol endpoints",
 		InputSchema: map[string]interface{}{
@@ -176,45 +140,6 @@ func (r *ToolRegistry) executeDaemonGetService(ctx context.Context, args map[str
 	result, err := r.service.DaemonGetService(ctx, name)
 	if err != nil {
 		return nil, &mcpwire.WrappedError{Msg: "daemon get service", Err: err}
-	}
-	return marshalResult(result)
-}
-
-// executeDaemonStartService starts a managed service.
-func (r *ToolRegistry) executeDaemonStartService(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	name := getString(args, "name")
-	if name == "" {
-		return nil, ErrDaemonServiceNameRequired{}
-	}
-	result, err := r.service.DaemonStartService(ctx, name)
-	if err != nil {
-		return nil, &mcpwire.WrappedError{Msg: "daemon start service", Err: err}
-	}
-	return marshalResult(result)
-}
-
-// executeDaemonStopService stops a managed service.
-func (r *ToolRegistry) executeDaemonStopService(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	name := getString(args, "name")
-	if name == "" {
-		return nil, ErrDaemonServiceNameRequired{}
-	}
-	result, err := r.service.DaemonStopService(ctx, name)
-	if err != nil {
-		return nil, &mcpwire.WrappedError{Msg: "daemon stop service", Err: err}
-	}
-	return marshalResult(result)
-}
-
-// executeDaemonRestartService restarts a managed service.
-func (r *ToolRegistry) executeDaemonRestartService(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	name := getString(args, "name")
-	if name == "" {
-		return nil, ErrDaemonServiceNameRequired{}
-	}
-	result, err := r.service.DaemonRestartService(ctx, name)
-	if err != nil {
-		return nil, &mcpwire.WrappedError{Msg: "daemon restart service", Err: err}
 	}
 	return marshalResult(result)
 }

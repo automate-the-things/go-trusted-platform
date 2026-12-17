@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"strconv"
@@ -410,12 +411,7 @@ func (s *Service) Shutdown(ctx context.Context, req *platformv1.ShutdownRequest)
 
 	var errors []string
 	for _, name := range serviceNames {
-		svcType := serviceTypeFromName(name)
-		if _, err := s.StopService(shutdownCtx, &platformv1.StopServiceRequest{
-			Service:        svcType,
-			Force:          !graceful,
-			TimeoutSeconds: uint32(timeout.Seconds()),
-		}); err != nil {
+		if err := s.stopService(shutdownCtx, name, !graceful, uint32(timeout.Seconds())); err != nil {
 			errors = append(errors, name+": "+err.Error())
 		}
 	}
@@ -561,142 +557,43 @@ func (s *Service) ReloadConfig(ctx context.Context, req *platformv1.ReloadConfig
 	}, nil
 }
 
-// StartService starts a managed service
-func (s *Service) StartService(ctx context.Context, req *platformv1.StartServiceRequest) (*platformv1.StartServiceResponse, error) {
-	serviceName := serviceNameFromType(req.GetService())
-
+// stopService stops a registered service that is not process-owned, for
+// Shutdown. It is no API verb: the service verbs are removed (row daemon,
+// #3329), and a process-owned subsystem is left to the process.
+func (s *Service) stopService(ctx context.Context, serviceName string, force bool, timeoutSeconds uint32) error {
 	s.mu.RLock()
 	state, exists := s.services[serviceName]
 	s.mu.RUnlock()
 
 	if !exists {
-		return nil, status.Error(codes.NotFound, ErrServiceNotFound{ServiceName: serviceName}.Error())
-	}
-
-	if refusal, owned := processOwned(state.service); owned {
-		return nil, refusal
+		return ErrServiceNotFound{ServiceName: serviceName}
 	}
 
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
-	currentStatus := state.observedStatus()
-	if currentStatus == platformv1.ServiceStatus_SERVICE_STATUS_RUNNING {
-		return nil, status.Error(codes.AlreadyExists, ErrServiceAlreadyRunning{ServiceName: serviceName}.Error())
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STARTING))
-	state.lastError = ""
-
-	if err := state.service.Start(ctx); err != nil {
-		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
-		state.lastError = err.Error()
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_RUNNING))
-	state.startedAt = s.currentTime()
-	state.startCount.Add(1)
-
-	// Build service info for response
-	metadata := make(map[string]string)
-	metadata["start_count"] = formatUint64(state.startCount.Load())
-	metadata["stop_count"] = formatUint64(state.stopCount.Load())
-
-	serviceInfo := &platformv1.ServiceInfo{
-		Type:          req.GetService(),
-		Name:          serviceName,
-		Status:        platformv1.ServiceStatus_SERVICE_STATUS_RUNNING,
-		StartedAt:     timestamppb.New(state.startedAt),
-		UptimeSeconds: 0,
-		Health:        platformv1.HealthStatus_HEALTH_STATUS_HEALTHY,
-		Metadata:      metadata,
-	}
-
-	return &platformv1.StartServiceResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "service started successfully",
-		},
-		Service: serviceInfo,
-	}, nil
-}
-
-// StopService stops a managed service
-func (s *Service) StopService(ctx context.Context, req *platformv1.StopServiceRequest) (*platformv1.StopServiceResponse, error) {
-	serviceName := serviceNameFromType(req.GetService())
-
-	s.mu.RLock()
-	state, exists := s.services[serviceName]
-	s.mu.RUnlock()
-
-	if !exists {
-		return nil, status.Error(codes.NotFound, ErrServiceNotFound{ServiceName: serviceName}.Error())
-	}
-
-	if refusal, owned := processOwned(state.service); owned {
-		return nil, refusal
-	}
-
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	currentStatus := state.observedStatus()
-	if currentStatus == platformv1.ServiceStatus_SERVICE_STATUS_STOPPED {
-		return nil, status.Error(codes.FailedPrecondition, ErrServiceNotRunning{ServiceName: serviceName}.Error())
+	if state.observedStatus() == platformv1.ServiceStatus_SERVICE_STATUS_STOPPED {
+		return ErrServiceNotRunning{ServiceName: serviceName}
 	}
 
 	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STOPPING))
 
-	// Use timeout if specified
 	stopCtx := ctx
-	if req.GetTimeoutSeconds() > 0 {
+	if timeoutSeconds > 0 {
 		var cancel context.CancelFunc
-		stopCtx, cancel = context.WithTimeout(ctx, time.Duration(req.GetTimeoutSeconds())*time.Second)
+		stopCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
 		defer cancel()
 	}
 
-	if err := state.service.Stop(stopCtx); err != nil && !req.GetForce() {
+	if err := state.service.Stop(stopCtx); err != nil && !force {
 		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
 		state.lastError = err.Error()
-		return nil, status.Error(codes.Internal, err.Error())
+		return fmt.Errorf("stop service %s: %w", serviceName, err)
 	}
 
 	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STOPPED))
 	state.stopCount.Add(1)
-
-	return &platformv1.StopServiceResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "service stopped successfully",
-		},
-	}, nil
-}
-
-// RestartService restarts a managed service
-func (s *Service) RestartService(ctx context.Context, req *platformv1.RestartServiceRequest) (*platformv1.RestartServiceResponse, error) {
-	// Stop the service
-	if _, err := s.StopService(ctx, &platformv1.StopServiceRequest{
-		Service:        req.GetService(),
-		Force:          false,
-		TimeoutSeconds: req.GetTimeoutSeconds(),
-	}); err != nil {
-		return nil, err
-	}
-
-	// Start the service
-	if _, err := s.StartService(ctx, &platformv1.StartServiceRequest{
-		Service: req.GetService(),
-	}); err != nil {
-		return nil, err
-	}
-
-	return &platformv1.RestartServiceResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "service restarted successfully",
-		},
-	}, nil
+	return nil
 }
 
 // GetServiceStatus returns the status of a specific service
