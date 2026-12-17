@@ -28,6 +28,7 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -360,6 +361,76 @@ func TestInit_RejectedBackendRetryStartsNewFactory(t *testing.T) {
 	}
 	if a.SDNConfig.IPAM.Backend != "memory" {
 		t.Fatalf("retry resolved the backend to %q, want memory", a.SDNConfig.IPAM.Backend)
+	}
+}
+
+
+// closeCountingTPM counts Close calls; the SO PIN handoff stand-in below
+// attaches it as the TPM a refused Init attempt opened.
+type closeCountingTPM struct {
+	xkmssdk.TrustedPlatformModule
+	closes int
+}
+
+func (t *closeCountingTPM) Close() error {
+	t.closes++
+	return nil
+}
+
+// A refused Init attempt that opened the TPM (the SO PIN handoff does, when
+// the staged PIN differs from the stored one) closes it and detaches it, its
+// certificate store and the random source: their stores sit on the storage
+// the attempt abandons, so a retry must open its own (#3385).
+func TestInit_RejectedBackendClosesTPMTheAttemptOpened(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+
+	tpm := &closeCountingTPM{}
+	original := initStoresFn
+	initStoresFn = func(a *App) error {
+		if a.daoFactory == nil {
+			factory := &lifecycleFactoryStub{}
+			a.daoFactory = factory
+			if err := factory.Start(context.Background()); err != nil {
+				return err
+			}
+		}
+		if a.Storage == nil {
+			a.Storage = &objectStorageStub{}
+		}
+		// Stand-ins: the handoff opens the TPM on this attempt's storage,
+		// and the backend value Init validates is refused.
+		a.TPM = tpm
+		a.TPMCertStore = struct{ xkmssdk.TPMCertificateStorer }{}
+		a.Random = tpm
+		a.SDNConfig.IPAM.Backend = "dht"
+		return nil
+	}
+	t.Cleanup(func() { initStoresFn = original })
+
+	_, err := a.Init(context.Background(), nil)
+	var target sdn.ErrIPAMBackendUnknown
+	if !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if tpm.closes != 1 {
+		t.Fatalf("refused attempt closed its TPM %d times, want 1", tpm.closes)
+	}
+	if a.TPM != nil || a.TPMCertStore != nil || a.Random != nil {
+		t.Fatal("the refused attempt left its TPM, certificate store or random source attached")
+	}
+}
+
+// A TPM attached before the attempt is not the attempt's to close.
+func TestAbandonStores_KeepsTPMTheAttemptDidNotOpen(t *testing.T) {
+	t.Parallel()
+
+	tpm := &closeCountingTPM{}
+	a := &App{TPM: tpm, Random: tpm}
+	if err := a.abandonStores(context.Background(), false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if tpm.closes != 0 || a.TPM == nil || a.Random == nil {
+		t.Fatal("abandonStores closed or detached a TPM the attempt did not open")
 	}
 }
 
