@@ -206,13 +206,9 @@ func checkIPAMBackend(name string) error {
 
 // preflightSDNBackend is App.Init's check before the datastores open. It
 // looks at the backend name only, so no other error in the section can hide
-// it. A secret reference (file://, kms://, ...) passes unresolved: its value
-// is known only after ProcessSecrets, and validateSDNBackend checks it there.
-// preflightSDNBackend is App.Init's check before the datastores open. It
-// looks at the backend name only, so no other error in the section can hide
 // it. A file:// reference is resolved here with the same resolver
-// ProcessSecrets registers, since it needs no datastore, and its value is
-// checked (#3385). A reference that secret resolution will never resolve
+// ProcessSecrets registers, since it needs no datastore, its value is
+// checked, and the checked name replaces the reference (#3385). A reference that secret resolution will never resolve
 // (secrets disabled, or file:// with the file resolver off) is refused as it
 // stands, as validateSDNBackend would refuse it after the stores opened. Any
 // other reference (kms://, ...) may need the datastores: it passes here and
@@ -244,7 +240,13 @@ func (app *App) preflightSDNBackend(ctx context.Context) error {
 	}
 	defer value.Clear()
 	return value.WithBytes(func(resolved []byte) error {
-		return checkIPAMBackend(string(resolved))
+		if err := checkIPAMBackend(string(resolved)); err != nil {
+			return err
+		}
+		// The backend name is not secret: keep the checked value, so
+		// startup neither reads the file again nor sees a later change.
+		app.SDNConfig.IPAM.Backend = string(resolved)
+		return nil
 	})
 }
 

@@ -28,8 +28,8 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
-	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
@@ -320,7 +320,7 @@ func TestInit_RejectedBackendRetryStartsNewFactory(t *testing.T) {
 		if len(factories) == 1 {
 			// The value changes after the preflight: it stands in for a
 			// reference resolvable only once the datastores are up.
-			return os.WriteFile(path, []byte("dht"), 0o600)
+			a.SDNConfig.IPAM.Backend = "dht"
 		}
 		return nil
 	}
@@ -363,7 +363,6 @@ func TestInit_RejectedBackendRetryStartsNewFactory(t *testing.T) {
 		t.Fatalf("retry resolved the backend to %q, want memory", a.SDNConfig.IPAM.Backend)
 	}
 }
-
 
 // closeCountingTPM counts Close calls; the SO PIN handoff stand-in below
 // attaches it as the TPM a refused Init attempt opened.
@@ -518,16 +517,45 @@ func TestSecretsFileValidBackend(t *testing.T) {
 	}
 }
 
+// Preflight keeps the file-backed backend it checked: the name replaces the
+// reference, so startup reads the file once and a later change to the file
+// cannot reach the backend Init uses (#3385).
+func TestPreflightSDNBackend_StoresResolvedFileBackend(t *testing.T) {
+	t.Parallel()
+
+	a := secretsFileBackendApp(t, "memory")
+	a.Logger = logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)
+	path := strings.TrimPrefix(a.SDNConfig.IPAM.Backend, "file://")
+	if err := a.preflightSDNBackend(context.Background()); err != nil {
+		t.Fatalf("preflight: %v", err)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != "memory" {
+		t.Fatalf("backend after preflight = %q, want memory", got)
+	}
+
+	if err := os.WriteFile(path, []byte("bogus"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ProcessSecrets(context.Background(), a.SecretsConfig); err != nil {
+		t.Fatalf("ProcessSecrets: %v", err)
+	}
+	if got, _ := a.sdnIPAMBackend(); got != "memory" {
+		t.Fatalf("backend Init uses = %q, want memory", got)
+	}
+	if err := a.validateSDNBackend(); err != nil {
+		t.Fatalf("validateSDNBackend: %v", err)
+	}
+}
+
 // TestValidateSDNBackend_UnresolvedReferenceRefused keeps a reference that
 // was never resolved (secrets resolution off) from passing the check
 // after ProcessSecrets.
 func TestValidateSDNBackend_UnresolvedReferenceRefused(t *testing.T) {
 	t.Parallel()
 
+	// Preflight replaces a file:// reference it resolves, so the reference
+	// reaches validateSDNBackend as it stands only when nothing resolved it.
 	a := secretsFileBackendApp(t, "memory")
-	if err := a.preflightSDNBackend(context.Background()); err != nil {
-		t.Fatalf("preflight: %v", err)
-	}
 	var target sdn.ErrIPAMBackendUnknown
 	if err := a.validateSDNBackend(); !errors.As(err, &target) {
 		t.Fatalf("want ErrIPAMBackendUnknown for an unresolved reference, got %v", err)
