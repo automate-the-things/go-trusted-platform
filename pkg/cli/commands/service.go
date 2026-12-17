@@ -37,6 +37,10 @@ func NewServiceCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Use:   "service",
 		Short: "Manage platform services",
 		Long:  "Start, stop, restart, and query platform services",
+		// No Run on purpose: cobra answers a group without one with its
+		// help before the root's persistent pre-run hook loads the config,
+		// so bare `platformctl service` prints help and exits 0 even with a
+		// broken config (docs/daemon/cli.md §1).
 	}
 
 	cmd.AddCommand(newServiceListCommand(getFlags))

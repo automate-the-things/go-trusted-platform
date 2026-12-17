@@ -14,6 +14,10 @@
 package commands
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -407,5 +411,57 @@ func TestErrInvalidServiceTypeMessage(t *testing.T) {
 
 	if err.Error() != expected {
 		t.Errorf("expected error message '%s', got '%s'", expected, err.Error())
+	}
+}
+
+// executeRoot runs the production root command, its persistent pre-run hook
+// included, with args and returns what it printed. The flag globals and the
+// command's streams are restored afterwards.
+func executeRoot(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&out)
+	rootCmd.SetArgs(args)
+	t.Cleanup(func() {
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+		configPath = ""
+		outputFormat = "table"
+		config = nil
+	})
+	err := rootCmd.Execute()
+	return out.String(), err
+}
+
+// TestBareServicePrintsHelpWithBrokenConfig proves `platformctl service`
+// with no verb prints its help and exits 0 even when the configuration
+// cannot be loaded (docs/daemon/cli.md §1, §4.4): the group has no Run, so
+// the root's config-loading pre-run hook is not reached. A verb under the
+// same broken configuration is refused by that hook, so the configuration
+// here is one the hook does refuse.
+func TestBareServicePrintsHelpWithBrokenConfig(t *testing.T) {
+	broken := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(broken, []byte("current_context: [oops\n  : : bad\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	out, err := executeRoot(t, "--config", broken, "service")
+	if err != nil {
+		t.Fatalf("platformctl service: err = %v, want help and exit 0", err)
+	}
+	for _, verb := range []string{"list", "status", "start", "stop", "restart"} {
+		if !strings.Contains(out, verb) {
+			t.Errorf("help does not list %q:\n%s", verb, out)
+		}
+	}
+	if !strings.Contains(out, "platformctl service [command]") {
+		t.Errorf("output is not the service help:\n%s", out)
+	}
+
+	_, err = executeRoot(t, "--config", broken, "service", "status", "dns")
+	if err == nil || !strings.Contains(err.Error(), "failed to load config") {
+		t.Fatalf("service status under the broken config: err = %v, want the pre-run hook's config refusal", err)
 	}
 }
