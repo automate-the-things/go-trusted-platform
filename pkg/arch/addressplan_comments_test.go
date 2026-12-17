@@ -53,10 +53,14 @@ func scanProductionExampleFiles(root string, rels []string) ([]string, error) {
 
 // TestProductionExampleGuardRefusesPublicAddresses pins the guard itself: a
 // globally routable address and an RFC 1918 address are findings, while
-// documentation addresses and a dotted mask in a mask field are not (#3325).
+// documentation addresses and a dotted mask in a mask field are not (#3325);
+// an unquoted CIDR after a mask field is not a mask (#3332).
 func TestProductionExampleGuardRefusesPublicAddresses(t *testing.T) {
 	routable := netip.AddrFrom4([4]byte{8, 8, 4, 4})
 	private := netip.AddrFrom4([4]byte{10, 1, 2, 3})
+	// 128.0.0.0 alone is a contiguous /1 mask; followed by /24 it is a CIDR
+	// outside the documentation ranges, not a mask (#3332).
+	cidr := netip.AddrFrom4([4]byte{128, 0, 0, 0})
 	data := strings.Join([]string{
 		"package fixture",
 		"// The NBD server, for example " + routable.String() + ":10809.",
@@ -64,6 +68,8 @@ func TestProductionExampleGuardRefusesPublicAddresses(t *testing.T) {
 		"// Example: server 192.0.2.10, peer 198.51.100.7, bench 198.18.0.1, netmask 255.255.255.0.",
 		"\tDefaultSubnetMask = \"255.255.255.0\"",
 		"\tDefaultGateway = \"255.255.255.0\"",
+		"// The tenant subnet, netmask " + cidr.String() + "/24.",
+		"// The uplink, netmask 255.255.0.0, gateway 192.0.2.1.",
 	}, "\n")
 	root := t.TempDir()
 	name := "pkg/fixture/doc.go"
@@ -76,6 +82,7 @@ func TestProductionExampleGuardRefusesPublicAddresses(t *testing.T) {
 		name + ":2: " + routable.String() + " is outside the documentation ranges",
 		name + ":3: " + private.String() + " is outside the documentation ranges",
 		name + ":6: 255.255.255.0 is outside the documentation ranges",
+		name + ":7: " + cidr.String() + " is outside the documentation ranges",
 	}, findings)
 
 	_, err = scanProductionExampleFiles(root, []string{"pkg/fixture/missing.go"})
