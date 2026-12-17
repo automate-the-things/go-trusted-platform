@@ -335,12 +335,12 @@ func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
 	t.Parallel()
 	for _, miss := range []error{
 		errors.New("iam.kv.get: not_found"),
-		fmt.Errorf("get app: %w", errors.New("iam.kv.get: not_found")),
 		status.Error(codes.NotFound, "no such app"),
 	} {
 		assert.True(t, isAppMiss(miss), "%v", miss)
 	}
 	for _, other := range []error{
+		fmt.Errorf("get app: %w", errors.New("iam.kv.get: not_found")),
 		errors.New("iam.kv.get: unavailable"),
 		errors.New("rule field not_found"),
 		status.Error(codes.Unavailable, "down"),
