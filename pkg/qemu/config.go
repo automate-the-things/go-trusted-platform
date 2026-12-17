@@ -218,6 +218,11 @@ type Config struct {
 	// This field is not used in QEMU command generation, but can be used by
 	// higher-level orchestration to track which PXE server the VM boots from
 	PXEServerIP string `yaml:"pxe_server_ip" json:"pxe_server_ip" mapstructure:"pxe_server_ip"`
+
+	// VFIODevices are host PCI devices (a GPU, for example) passed through
+	// to the guest with vfio-pci. Only the listed devices are visible to
+	// the guest.
+	VFIODevices []VFIODevice `yaml:"vfio_devices,omitempty" json:"vfio_devices,omitempty" mapstructure:"vfio_devices"`
 }
 
 // PortForward defines a port forwarding rule for user-mode networking
@@ -502,6 +507,10 @@ func (c *Config) Validate() error {
 
 	if c.WorkDir == "" {
 		return &MessageError{Msg: "work directory is required"}
+	}
+
+	if err := validateVFIODevices(c.VFIODevices); err != nil {
+		return err
 	}
 
 	p, err := c.profile()

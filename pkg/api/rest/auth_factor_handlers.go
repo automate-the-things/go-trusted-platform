@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 )
 
@@ -226,6 +227,36 @@ type mfaPolicy struct {
 // The handler holds a reference to the platform CA for certificate issuance
 // and an in-memory MFA policy store. The AAGUID cache is package-level to
 // survive handler recreation across tests.
+// go-qrdb has no auth-factor permission constant, so the platform names the
+// resource and action of auth-factor enrolment here: the IAM PEP decides
+// the permission authfactor:enroll.
+const (
+	// AuthFactorResource is the IAM resource of auth-factor enrolment.
+	AuthFactorResource = "authfactor"
+	// AuthFactorEnrollAction is the IAM action a principal needs to have a
+	// client-auth certificate issued for a user.
+	AuthFactorEnrollAction = "enroll"
+
+	authFactorPEPTimeout = 5 * time.Second
+)
+
+// AuthFactorPEP is the IAM decision point the auth-factor handlers ask
+// before issuing a certificate; quicbaassdk.IAMPEPClient satisfies it.
+type AuthFactorPEP interface {
+	Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error)
+}
+
+// AuthFactorPrincipal is the authenticated caller of an auth-factor request.
+type AuthFactorPrincipal struct {
+	Subject  string
+	TenantID string
+	Roles    []string
+}
+
+// AuthFactorPrincipalResolver returns the authenticated principal of r, or
+// false when the request carries none.
+type AuthFactorPrincipalResolver func(r *http.Request) (AuthFactorPrincipal, bool)
+
 type AuthFactorHandlers struct {
 	ca     authCA
 	logger *slog.Logger
@@ -240,6 +271,12 @@ type AuthFactorHandlers struct {
 	// MFA policy store — keyed by tenant ID
 	policyMu sync.RWMutex
 	policies map[string]mfaPolicy
+
+	// authorization of certificate issuance: the IAM PEP and the
+	// resolver of the request's authenticated principal (SetAuthorization).
+	authMu    sync.RWMutex
+	pep       AuthFactorPEP
+	principal AuthFactorPrincipalResolver
 }
 
 // NewAuthFactorHandlers creates an AuthFactorHandlers. ca may be nil when the
@@ -279,13 +316,38 @@ func (h *AuthFactorHandlers) currentCA() authCA {
 
 // RegisterRoutes attaches all auth factor routes to the provided mux router.
 func (h *AuthFactorHandlers) RegisterRoutes(router *mux.Router) {
+	h.RegisterRoutesWithIssuer(router, router)
+}
+
+// RegisterRoutesWithIssuer attaches the auth factor routes to router and
+// the certificate issuance route to issuer, so a caller can mount issuance
+// behind the middleware that authenticates the principal callerAuthorized
+// resolves.
+func (h *AuthFactorHandlers) RegisterRoutesWithIssuer(router, issuer *mux.Router) {
 	router.HandleFunc("/api/v1/auth/factors/aaguid-lookup", h.handleAAGUIDLookup).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/auth/mtls/probe", h.handleMTLSProbe).Methods(http.MethodHead)
-	router.HandleFunc("/api/v1/users/{id}/factors/mtls/issue-cert", h.handleIssueCert).Methods(http.MethodPost)
+	issuer.HandleFunc("/api/v1/users/{id}/factors/mtls/issue-cert", h.handleIssueCert).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/tenants/{id}/security/mfa-policy", h.handleGetMFAPolicy).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/tenants/{id}/security/mfa-policy", h.handlePutMFAPolicy).Methods(http.MethodPut)
 
 	h.logger.Info("Auth factor REST routes registered")
+}
+
+// SetAuthorization wires the IAM PEP and the principal resolver that decide
+// certificate issuance. Either may be nil: issuance is then refused. Safe to
+// call while requests are served.
+func (h *AuthFactorHandlers) SetAuthorization(pep AuthFactorPEP, principal AuthFactorPrincipalResolver) {
+	h.authMu.Lock()
+	defer h.authMu.Unlock()
+	h.pep = pep
+	h.principal = principal
+}
+
+// SetPEP replaces the IAM PEP and keeps the principal resolver.
+func (h *AuthFactorHandlers) SetPEP(pep AuthFactorPEP) {
+	h.authMu.Lock()
+	defer h.authMu.Unlock()
+	h.pep = pep
 }
 
 // =============================================================================
@@ -387,10 +449,10 @@ func (h *AuthFactorHandlers) handleMTLSProbe(w http.ResponseWriter, r *http.Requ
 // handleIssueCert handles POST /api/v1/users/{id}/factors/mtls/issue-cert.
 //
 // The handler signs the supplied CSR with the platform CA using a clientAuth
-// EKU profile. Authentication is caller-context: the request is accepted when
-// the caller's mTLS cert subject CN matches the user ID, or when the caller
-// presents an admin certificate. When mTLS is not configured the endpoint
-// accepts any authenticated request (IAM layer upstream is responsible).
+// EKU profile. Authorization is the IAM PEP's decision (callerAuthorized):
+// the request's authenticated principal needs authfactor:enroll, and the
+// request is refused with 403 otherwise, whatever client certificate it
+// presents.
 func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Request) {
 	// Read the CA once: a swap mid-request must not split signing and
 	// the bundle across two CAs.
@@ -406,7 +468,7 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Authorization check: caller must be the user or admin.
+	// Authorization: the IAM PEP decides for the authenticated principal.
 	if !h.callerAuthorized(r, userID) {
 		h.writeError(w, http.StatusForbidden, ErrForbiddenUserID{})
 		return
@@ -459,31 +521,39 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// callerAuthorized returns true when the caller is allowed to act on the
-// given userID. The caller is allowed when:
-//   - mTLS is not in use (IAM layer is authoritative), OR
-//   - the client cert CN matches userID, OR
-//   - the client cert has the "admin" OID in its SubjectAltName or CN prefix.
+// callerAuthorized returns true when the IAM PEP grants the request's
+// authenticated principal action AuthFactorEnrollAction on resource
+// AuthFactorResource for the enrolment of userID's certificate. A request
+// with no principal, no PEP wired, a PEP error or a denial is refused;
+// client-certificate names grant nothing.
 func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bool {
-	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
-		// No mTLS — IAM/JWT layer is authoritative; permit.
-		return true
+	h.authMu.RLock()
+	pep, resolve := h.pep, h.principal
+	h.authMu.RUnlock()
+	if pep == nil || resolve == nil {
+		return false
 	}
-	leaf := r.TLS.PeerCertificates[0]
-	cn := leaf.Subject.CommonName
-
-	// Admin prefix or org unit.
-	if strings.HasPrefix(cn, "admin") || strings.EqualFold(cn, "admin") {
-		return true
+	principal, ok := resolve(r)
+	if !ok || principal.Subject == "" {
+		return false
 	}
-	for _, ou := range leaf.Subject.OrganizationalUnit {
-		if strings.EqualFold(ou, "admin") {
-			return true
-		}
+	ctx, cancel := context.WithTimeout(r.Context(), authFactorPEPTimeout)
+	defer cancel()
+	resp, err := pep.Check(ctx, &sdkiam.CheckRequest{
+		Subject: sdkiam.CheckSubject{
+			ID:       principal.Subject,
+			TenantID: principal.TenantID,
+			Roles:    principal.Roles,
+		},
+		Action:   AuthFactorEnrollAction,
+		Resource: AuthFactorResource,
+		TenantID: principal.TenantID,
+	})
+	if err != nil {
+		h.logger.Warn("auth-factor IAM check failed", "user_id", userID, "subject", principal.Subject, "error", err)
+		return false
 	}
-
-	// Caller is the user themselves.
-	return cn == userID
+	return resp != nil && resp.Allowed
 }
 
 // =============================================================================
