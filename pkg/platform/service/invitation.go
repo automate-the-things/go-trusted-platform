@@ -424,7 +424,16 @@ func unacceptedAs(inv *entities.Invitation) func(current *entities.Invitation) b
 // read by token found the stored record changed under it.
 func (s *InvitationService) transitionRefused(ctx context.Context, id uint64, token string) error {
 	current, err := s.invitationDAO.Get(ctx, id)
-	if err != nil || !holdsToken(current, token) {
+	if err != nil {
+		if errors.Is(err, datastore.ErrRecordNotFound) {
+			return ErrInvitationNotFound{Token: token}
+		}
+		// A failed read explains nothing about the refusal: it is a
+		// storage failure, not a missing invitation (#3359).
+		s.logger.Error(err, "failed to re-read an invitation after a refused write", "invitation_id", id)
+		return ErrInvitationSaveFailed{Cause: err}
+	}
+	if !holdsToken(current, token) {
 		return ErrInvitationNotFound{Token: token}
 	}
 	switch current.Status {
