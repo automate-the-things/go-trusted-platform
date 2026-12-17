@@ -319,6 +319,13 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 	// A backend the embedded transport has not configured (e.g. the PEP
 	// on the default embedded deployment) answers the structured
 	// SERVICE_NOT_CONFIGURED 503, never 500.
+	// A list's missing index record is a server fault: 500 before any text
+	// is read, so no word in it chooses another status (#3406).
+	var listRecordMissing errAppListRecordMissing
+	if errors.As(err, &listRecordMissing) {
+		h.respWriter.Error500(w, r, err)
+		return
+	}
 	var notConfigured *embedded.ServiceNotConfiguredError
 	if errors.As(err, &notConfigured) {
 		protorest.WriteError(w, r, h.respWriter, &protorest.ErrServiceUnavailable{Service: notConfigured.Service})
