@@ -254,9 +254,6 @@ func TestMCPServiceProvider_DaemonOps_NilService(t *testing.T) {
 		{"DaemonVersion", func() error { _, err := p.DaemonVersion(ctx); return err }},
 		{"DaemonListServices", func() error { _, err := p.DaemonListServices(ctx); return err }},
 		{"DaemonGetService", func() error { _, err := p.DaemonGetService(ctx, "ca"); return err }},
-		{"DaemonStartService", func() error { _, err := p.DaemonStartService(ctx, "ca"); return err }},
-		{"DaemonStopService", func() error { _, err := p.DaemonStopService(ctx, "ca"); return err }},
-		{"DaemonRestartService", func() error { _, err := p.DaemonRestartService(ctx, "ca"); return err }},
 		{"DaemonListProtocols", func() error { _, err := p.DaemonListProtocols(ctx); return err }},
 	}
 

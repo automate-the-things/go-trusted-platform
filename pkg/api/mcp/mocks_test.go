@@ -124,16 +124,13 @@ type mockServiceProvider struct {
 	readinessFunc func(ctx context.Context) (interface{}, error)
 
 	// Daemon management
-	daemonStatusFunc         func(ctx context.Context) (interface{}, error)
-	daemonVersionFunc        func(ctx context.Context) (interface{}, error)
-	daemonListServicesFunc   func(ctx context.Context) (interface{}, error)
-	daemonGetServiceFunc     func(ctx context.Context, name string) (interface{}, error)
-	daemonStartServiceFunc   func(ctx context.Context, name string) (interface{}, error)
-	daemonStopServiceFunc    func(ctx context.Context, name string) (interface{}, error)
-	daemonRestartServiceFunc func(ctx context.Context, name string) (interface{}, error)
-	daemonListProtocolsFunc  func(ctx context.Context) (interface{}, error)
-	daemonGetConfigFunc      func(ctx context.Context, section string) (interface{}, error)
-	daemonReloadConfigFunc   func(ctx context.Context) (interface{}, error)
+	daemonStatusFunc        func(ctx context.Context) (interface{}, error)
+	daemonVersionFunc       func(ctx context.Context) (interface{}, error)
+	daemonListServicesFunc  func(ctx context.Context) (interface{}, error)
+	daemonGetServiceFunc    func(ctx context.Context, name string) (interface{}, error)
+	daemonListProtocolsFunc func(ctx context.Context) (interface{}, error)
+	daemonGetConfigFunc     func(ctx context.Context, section string) (interface{}, error)
+	daemonReloadConfigFunc  func(ctx context.Context) (interface{}, error)
 
 	// CA
 	caInfoFunc    func(ctx context.Context) (interface{}, error)
@@ -512,15 +509,6 @@ func newMockServiceProvider() *mockServiceProvider {
 		},
 		daemonGetServiceFunc: func(ctx context.Context, name string) (interface{}, error) {
 			return map[string]interface{}{"name": name, "status": "running"}, nil
-		},
-		daemonStartServiceFunc: func(ctx context.Context, name string) (interface{}, error) {
-			return map[string]interface{}{"service": name, "action": "start", "success": true}, nil
-		},
-		daemonStopServiceFunc: func(ctx context.Context, name string) (interface{}, error) {
-			return map[string]interface{}{"service": name, "action": "stop", "success": true}, nil
-		},
-		daemonRestartServiceFunc: func(ctx context.Context, name string) (interface{}, error) {
-			return map[string]interface{}{"service": name, "action": "restart", "success": true}, nil
 		},
 		daemonListProtocolsFunc: func(ctx context.Context) (interface{}, error) {
 			return map[string]interface{}{"protocols": []interface{}{}}, nil
@@ -1378,27 +1366,6 @@ func (m *mockServiceProvider) DaemonListServices(ctx context.Context) (interface
 func (m *mockServiceProvider) DaemonGetService(ctx context.Context, name string) (interface{}, error) {
 	if m.daemonGetServiceFunc != nil {
 		return m.daemonGetServiceFunc(ctx, name)
-	}
-	return nil, nil
-}
-
-func (m *mockServiceProvider) DaemonStartService(ctx context.Context, name string) (interface{}, error) {
-	if m.daemonStartServiceFunc != nil {
-		return m.daemonStartServiceFunc(ctx, name)
-	}
-	return nil, nil
-}
-
-func (m *mockServiceProvider) DaemonStopService(ctx context.Context, name string) (interface{}, error) {
-	if m.daemonStopServiceFunc != nil {
-		return m.daemonStopServiceFunc(ctx, name)
-	}
-	return nil, nil
-}
-
-func (m *mockServiceProvider) DaemonRestartService(ctx context.Context, name string) (interface{}, error) {
-	if m.daemonRestartServiceFunc != nil {
-		return m.daemonRestartServiceFunc(ctx, name)
 	}
 	return nil, nil
 }

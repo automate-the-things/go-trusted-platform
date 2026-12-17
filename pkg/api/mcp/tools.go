@@ -1593,12 +1593,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeDaemonListServices(ctx, args)
 	case "platform_daemon_get_service":
 		return r.executeDaemonGetService(ctx, args)
-	case "platform_daemon_start_service":
-		return r.executeDaemonStartService(ctx, args)
-	case "platform_daemon_stop_service":
-		return r.executeDaemonStopService(ctx, args)
-	case "platform_daemon_restart_service":
-		return r.executeDaemonRestartService(ctx, args)
 	case "platform_daemon_list_protocols":
 		return r.executeDaemonListProtocols(ctx, args)
 	case "platform_daemon_get_config":
