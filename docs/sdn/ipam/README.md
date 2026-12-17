@@ -12,7 +12,7 @@ The IPAM package implements a complete IP address management solution for go-tru
 - Pool-based IP allocation for IPv4 and IPv6 networks
 - Automatic and specific IP address allocation
 - Lease management with expiration and renewal
-- Multiple storage backends (Memory, QuicBaaS, DHT)
+- Storage backends: Memory and QuicBaaS
 - Bitmap allocation tracking with atomic words (memory backend)
 - Allocation for the gateway's VPN clients and the VTEP records the gateway admits
 
@@ -25,8 +25,7 @@ The IPAM package implements a complete IP address management solution for go-tru
 | Bitmap Allocation | Complete | Atomic-word bitmap; the next free bit is found by scanning words |
 | Lease Management | Complete | Expiration, renewal, inactivity timeout |
 | Memory Backend | Complete | In-memory storage for development/testing |
-| QuicBaaS Backend | Defect | Persistent in the QuicBaaS KV, but allocation has no compare-and-swap or retry (see below); not built with `platform_p2p` |
-| DHT Backend | Complete, not wired | P2P allocation (`platform_p2p` build only); nothing calls `app.RegisterDHTIPAMBackend`, so `backend: dht` fails at start |
+| QuicBaaS Backend | Defect | Persistent in the QuicBaaS KV, but allocation has no compare-and-swap or retry (see below) |
 | Batch Operations | Memory backend only | `ipam.BatchAllocator` (`AllocateBatch`, `ReleaseBatch`) |
 | Reservations | Memory backend only | `ipam.ReservationAllocator` (`Reserve`, `Unreserve`, `ListReservations`) |
 
@@ -44,8 +43,6 @@ pkg/sdn/ipam/
 +-- backends/
     +-- memory.go         # In-memory backend (testing/development)
     +-- quicbaas.go       # QuicBaaS backend (production)
-    +-- dht.go            # DHT backend (P2P environments)
-    +-- errors.go         # Backend-specific errors
 ```
 
 ## Key Concepts
@@ -241,7 +238,6 @@ backend, err := backends.NewQuicBaaSBackend(client, &backends.QuicBaaSBackendCon
 **Characteristics:**
 - Persistent; replicated by the QuicBaaS store's Raft
 - Name and CIDR lookups go through index entries stored beside the pools
-- Built only without `platform_p2p` (`//go:build !platform_p2p`)
 - Allocation is not atomic: `Allocate` reads the pool, picks a free address
   and writes it with a plain `Put`, so concurrent allocators can pick the
   same address and the last writer wins
@@ -251,28 +247,8 @@ backend, err := backends.NewQuicBaaSBackend(client, &backends.QuicBaaSBackendCon
   go-quicbaas SDK, which it does not offer yet (see
   [architecture.md](architecture.md#quicbaas-concurrency))
 
-### DHT Backend (P2P)
-
-Distributed backend for P2P environments (requires `platform_p2p` build tag):
-
-```go
-node, err := p2p.NewNode(nodeConfig) // pkg/sdn/gateway/p2p
-backend, err := backends.NewDHTBackend(node, ipam.WithLogger(logger))
-```
-
-`NewDHTBackend` refuses a nil node, a node without a DHT, or one without a peer
-ID (`ErrDHTBackendInit`).
-
-**Characteristics:**
-- Decentralized allocation via Kademlia DHT (keys under `/ipam/pool/`,
-  `/ipam/alloc/`, `/ipam/device/`)
-- Claim-based eventual consistency (`ErrClaimConflict`, `ErrVerificationFailed`)
-- Random IP selection to reduce conflicts
-- Local caching for pool metadata
-
-platformd selects it with `sdn.ipam.backend: dht` only after
-`app.RegisterDHTIPAMBackend(node)`; nothing calls that today, so the
-placeholder factory refuses at start (`pkg/app/sdn_ipam_backends_p2p.go:38`).
+The DHT backend and its `dht` name were removed by the `p2p-legacy-removal`
+row; `sdn.ipam.backend: dht` is refused as an unknown backend.
 
 ## IPv4 vs IPv6 Handling
 
@@ -324,14 +300,6 @@ On restart it re-claims recorded leases with `AllocateSpecific`
 (`services/vpn/restore.go`). VTEP admission (`pkg/sdn/gateway/vtep_admission.go`)
 only reads: it looks up platformd's fabric-zone allocations
 (`GetAllocation`, `GetAllocationsByDevice`) to admit a VTEP.
-
-### DHT Network Integration
-
-IPAM coordinates with DHT for distributed allocation:
-
-- Pool metadata published to DHT
-- Allocation claims verified through DHT consensus
-- Device-to-IP mappings stored in DHT namespace
 
 ### Overlay Network Integration
 

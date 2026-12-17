@@ -17,7 +17,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -36,8 +38,8 @@ const (
 	// for the unit's launch and the manifest carries it.
 	GPUReportCollected = "collected"
 
-	// GPUReportUnsupported means no attestor handles the device's class:
-	// the manifest carries the inventory only, and no report.
+	// GPUReportUnsupported means the device has no report support: the
+	// manifest carries the inventory only, and no report.
 	GPUReportUnsupported = "unsupported"
 )
 
@@ -64,9 +66,14 @@ var (
 	// unit: a GPU is visible to one unit only.
 	ErrGPUAssigned = errors.New("GPU already assigned to another unit")
 
-	// ErrGPUReportUnsupported is returned by a GPUAttestor that cannot
-	// produce a report for a device.
+	// ErrGPUReportUnsupported is returned by a GPUAttestor for a device
+	// that has no report support.
 	ErrGPUReportUnsupported = errors.New("GPU attestation report not supported")
+
+	// ErrGPUReportUnavailable is returned by PCIGPUAttestor for a device
+	// that supports a report the host cannot collect: the device does not
+	// join a trusted unit without it.
+	ErrGPUReportUnavailable = errors.New("GPU attestation report not collectable on this host")
 )
 
 // GPUInventory is the firmware inventory of a GPU, read from the host's
@@ -138,9 +145,10 @@ type GPUAttestor interface {
 	Report(ctx context.Context, inventory GPUInventory, nonce []byte) (*GPUAttestationReport, error)
 }
 
-// SetGPUAttestor sets the attestor that collects assigned GPUs' reports.
-// With none set, every GPU's report is recorded as unsupported. Set it
-// once before the orchestrator handles requests.
+// SetGPUAttestor sets the attestor that collects assigned GPUs' reports,
+// in place of the default PCIGPUAttestor (an attestor for a device class
+// whose reports the host can collect). Set it once before the
+// orchestrator handles requests.
 func (o *QEMUOrchestrator) SetGPUAttestor(attestor GPUAttestor) {
 	o.gpuAttestor = attestor
 }
@@ -199,14 +207,15 @@ func (o *QEMUOrchestrator) assignGPUs(ctx context.Context, addresses []string) (
 
 func (o *QEMUOrchestrator) collectGPUReport(ctx context.Context, inv GPUInventory) (AssignedGPU, error) {
 	entry := AssignedGPU{Inventory: inv, ReportStatus: GPUReportUnsupported}
-	if o.gpuAttestor == nil {
-		return entry, nil
+	attestor := o.gpuAttestor
+	if attestor == nil {
+		attestor = &PCIGPUAttestor{SysfsRoot: o.sysfsRoot(), openConfig: o.openGPUConfig}
 	}
 	nonce := make([]byte, gpuNonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		return AssignedGPU{}, &WrappedError{Msg: "failed to generate GPU report nonce", Err: err}
 	}
-	report, err := o.gpuAttestor.Report(ctx, inv, nonce)
+	report, err := attestor.Report(ctx, inv, nonce)
 	switch {
 	case errors.Is(err, ErrGPUReportUnsupported):
 		return entry, nil
@@ -218,6 +227,141 @@ func (o *QEMUOrchestrator) collectGPUReport(ctx context.Context, inv GPUInventor
 	entry.ReportStatus = GPUReportCollected
 	entry.Report = report
 	return entry, nil
+}
+
+// PCI configuration space layout used to find a device's report support.
+const (
+	// pciExtCapOffset is where the PCIe extended capability list starts.
+	pciExtCapOffset = 0x100
+
+	// pciConfigSpaceSize is the size of a PCIe device's configuration
+	// space.
+	pciConfigSpaceSize = 0x1000
+
+	// pciExtCapIDDOE is the Data Object Exchange extended capability: the
+	// mailbox a device answers SPDM over (PCIe 6.0 sec. 6.30) when its DOE
+	// discovery lists the CMA/SPDM protocol.
+	pciExtCapIDDOE = 0x002e
+
+	// pciExtCapMax bounds the capability walk (a list is at most this long
+	// in a 4 KiB space).
+	pciExtCapMax = (pciConfigSpaceSize - pciExtCapOffset) / 4
+)
+
+// PCIGPUAttestor is the production GPUAttestor of the local QEMU
+// orchestrator. It discovers a GPU's report support through the device's
+// own protocols and collects the report where there is one:
+//
+//   - a device without a Data Object Exchange mailbox, or whose mailboxes
+//     offer no CMA/SPDM protocol (DOE discovery), or whose SPDM responder
+//     has no signed measurements (CAPABILITIES), has no report support:
+//     ErrGPUReportUnsupported;
+//   - otherwise it collects the device's signed SPDM measurement report
+//     (GET_MEASUREMENTS over the DOE mailbox) bound to the nonce, in
+//     format GPUReportFormatSPDM;
+//   - a device with signed measurements whose report the host cannot
+//     collect (no common SPDM version, no certificate) is refused with
+//     ErrGPUReportUnavailable, as is any mailbox or protocol failure:
+//     a device that has a report is never recorded as one without.
+type PCIGPUAttestor struct {
+	// SysfsRoot is where the PCI device tree is read from; empty means
+	// /sys.
+	SysfsRoot string
+
+	// openConfig opens a device's configuration space for its DOE
+	// mailbox; nil means through sysfs. Overridable seam for tests.
+	openConfig func(path string) (pciConfigSpace, error)
+}
+
+// Report implements GPUAttestor.
+func (a *PCIGPUAttestor) Report(ctx context.Context, inventory GPUInventory, nonce []byte) (*GPUAttestationReport, error) {
+	root := a.SysfsRoot
+	if root == "" {
+		root = defaultSysfsRoot
+	}
+	path := filepath.Join(root, "bus", "pci", "devices", inventory.Address, "config")
+	config, err := os.ReadFile(path)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to read the PCI configuration space of GPU " + inventory.Address, Err: err}
+	}
+	mailboxes, err := extendedCapabilities(config, pciExtCapIDDOE)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to read the capabilities of GPU " + inventory.Address, Err: err}
+	}
+	if len(mailboxes) == 0 {
+		return nil, ErrGPUReportUnsupported
+	}
+	open := a.openConfig
+	if open == nil {
+		open = openSysfsConfig
+	}
+	space, err := open(path)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrGPUReportUnavailable, Cause: &WrappedError{Msg: "failed to open the DOE mailbox of GPU " + inventory.Address, Err: err}}
+	}
+	defer space.Close()
+	for _, offset := range mailboxes {
+		mailbox := &doeMailbox{config: space, offset: int64(offset)}
+		spdm, err := mailbox.supportsSPDM(ctx)
+		if err != nil {
+			return nil, &WrappedError{Msg: "failed to discover the DOE protocols of GPU " + inventory.Address, Err: err}
+		}
+		if !spdm {
+			continue
+		}
+		requester := &spdmRequester{send: func(ctx context.Context, req []byte) ([]byte, error) {
+			return mailbox.exchange(ctx, doeVendorPCISIG, doeTypeCMASPDM, req)
+		}}
+		evidence, err := requester.collect(ctx, nonce)
+		if errors.Is(err, errSPDMNoReport) {
+			return nil, ErrGPUReportUnsupported
+		}
+		if err != nil {
+			return nil, &WrappedError{Msg: "failed to collect the SPDM measurements of GPU " + inventory.Address, Err: err}
+		}
+		encoded, err := json.Marshal(evidence)
+		if err != nil {
+			return nil, &WrappedError{Msg: "failed to encode the SPDM measurements of GPU " + inventory.Address, Err: err}
+		}
+		return &GPUAttestationReport{
+			Format:      GPUReportFormatSPDM,
+			Nonce:       slices.Clone(nonce),
+			Evidence:    encoded,
+			CollectedAt: time.Now().UTC(),
+		}, nil
+	}
+	return nil, ErrGPUReportUnsupported
+}
+
+// extendedCapabilities walks the PCIe extended capability list of a
+// configuration space and returns the offsets of every capability id. A
+// configuration space shorter than the extended space (read without the
+// privilege to see it) is an error: the absence of a capability cannot be
+// told from it.
+func extendedCapabilities(config []byte, id uint16) ([]int, error) {
+	if len(config) < pciConfigSpaceSize {
+		return nil, &MessageError{Msg: "the PCI extended configuration space is not readable (" + strconv.Itoa(len(config)) + " bytes)"}
+	}
+	var found []int
+	offset := pciExtCapOffset
+	for range pciExtCapMax {
+		header := binary.LittleEndian.Uint32(config[offset : offset+4])
+		if header == 0 || header == 0xffffffff {
+			return found, nil
+		}
+		if header&0xffff == uint32(id) {
+			found = append(found, offset)
+		}
+		next := int(header >> 20)
+		if next == 0 {
+			return found, nil
+		}
+		if next < pciExtCapOffset || next > pciConfigSpaceSize-4 || next&3 != 0 {
+			return nil, &MessageError{Msg: "malformed PCI extended capability list (next " + strconv.Itoa(next) + ")"}
+		}
+		offset = next
+	}
+	return nil, &MessageError{Msg: "PCI extended capability list does not end"}
 }
 
 // readGPUInventory reads a GPU's inventory from the PCI device tree under
@@ -262,12 +406,16 @@ func readGPUInventory(sysfsRoot string, readROM func(string) ([]byte, error), ad
 	if inv.Driver != pciDriverVFIO {
 		return GPUInventory{}, invalidVMSpec("GPU " + address + " is not bound to " + pciDriverVFIO + " (driver " + inv.Driver + ")")
 	}
-	inv.ROMSHA256 = romDigest(readROM, filepath.Join(dir, "rom"))
+	rom, err := romDigest(readROM, filepath.Join(dir, "rom"))
+	if err != nil {
+		return GPUInventory{}, &WrappedError{Msg: "failed to read the option ROM of GPU " + address, Err: err}
+	}
+	inv.ROMSHA256 = rom
 	return inv, nil
 }
 
 // readSysfsROM reads a PCI device's option ROM through sysfs, which takes
-// enabling the ROM first ("1" written to the file) and disabling it after.
+// enabling the ROM first and disabling it after (readROMAttr).
 // It returns nil when the host exposes no ROM for the device.
 func readSysfsROM(path string) ([]byte, error) {
 	if _, err := os.Stat(path); err != nil {
@@ -276,22 +424,57 @@ func readSysfsROM(path string) ([]byte, error) {
 		}
 		return nil, err
 	}
-	if err := os.WriteFile(path, []byte("1"), 0); err != nil {
+	return readROMAttr(path, writeSysfsAttr, os.ReadFile)
+}
+
+// romEnable and romDisable are the values the kernel's PCI ROM sysfs
+// attribute takes: it disables the ROM only on the two-byte write "0\n",
+// and enables it on any other write.
+var (
+	romEnable  = []byte("1\n")
+	romDisable = []byte("0\n")
+)
+
+// writeSysfsAttr writes a sysfs attribute in one write.
+func writeSysfsAttr(path string, value []byte) error {
+	return os.WriteFile(path, value, 0)
+}
+
+// errROMLeftEnabled marks a failure to disable a PCI device's option ROM
+// after reading it: the ROM attribute is left enabled, which refuses the
+// assignment instead of passing for a device without a ROM.
+var errROMLeftEnabled = errors.New("option ROM left enabled")
+
+// readROMAttr enables a PCI device's ROM attribute, reads it and disables
+// it again, whether or not the read succeeded. A failed disable is
+// returned, marked errROMLeftEnabled: the ROM is left readable otherwise
+// unnoticed.
+func readROMAttr(path string, write func(string, []byte) error, read func(string) ([]byte, error)) (rom []byte, err error) {
+	if err := write(path, romEnable); err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.WriteFile(path, []byte("0"), 0) }()
-	return os.ReadFile(path)
+	defer func() {
+		if derr := write(path, romDisable); derr != nil {
+			rom = nil
+			err = errors.Join(err, &SentinelCauseError{Sentinel: errROMLeftEnabled, Cause: &WrappedError{Msg: "failed to disable the option ROM " + path, Err: derr}})
+		}
+	}()
+	return read(path)
 }
 
 // romDigest returns the hex SHA-256 of a device's option ROM, or "" when
-// the host exposes none or it cannot be read.
-func romDigest(read func(string) ([]byte, error), path string) string {
+// the host exposes none or it cannot be read. A ROM whose attribute could
+// not be disabled after the read is an error, not an absent ROM.
+func romDigest(read func(string) ([]byte, error), path string) (string, error) {
 	b, err := read(path)
+	if errors.Is(err, errROMLeftEnabled) {
+		return "", err
+	}
 	if err != nil || len(b) == 0 {
-		return ""
+		return "", nil
 	}
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // vfioDevices returns the qemu passthrough devices of a unit's GPUs.

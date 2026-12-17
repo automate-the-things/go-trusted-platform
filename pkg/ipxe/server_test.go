@@ -118,7 +118,7 @@ func TestNewServer(t *testing.T) {
 			config: &ServerConfig{
 				HTTPPort:      8080,
 				TFTPPort:      69,
-				ExternalURL:   "http://192.168.1.1:8080",
+				ExternalURL:   "http://192.0.2.1:8080",
 				IPXEScript:    "", // Should be auto-detected
 				LocalFilesDir: "/tmp",
 				EnableDHCP:    false,
@@ -827,7 +827,7 @@ func TestServer_BuildDHCPConfig_InvalidRangeEnd(t *testing.T) {
 		EnableDHCP:     true,
 		DHCPServerIP:   "127.0.0.1",
 		DHCPInterface:  "lo",
-		DHCPRangeStart: "192.168.1.100",
+		DHCPRangeStart: "192.0.2.100",
 		DHCPRangeEnd:   "invalid",
 		DHCPSubnetMask: "255.255.255.0",
 		DHCPLeaseTime:  1 * time.Hour,
@@ -853,8 +853,8 @@ func TestServer_BuildDHCPConfig_InvalidSubnetMask(t *testing.T) {
 		EnableDHCP:     true,
 		DHCPServerIP:   "127.0.0.1",
 		DHCPInterface:  "lo",
-		DHCPRangeStart: "192.168.1.100",
-		DHCPRangeEnd:   "192.168.1.200",
+		DHCPRangeStart: "192.0.2.100",
+		DHCPRangeEnd:   "192.0.2.200",
 		DHCPSubnetMask: "invalid",
 		DHCPLeaseTime:  1 * time.Hour,
 		BootEntries: []BootEntry{
@@ -879,11 +879,11 @@ func TestServer_BuildDHCPConfig_WithOptionalFields(t *testing.T) {
 		EnableDHCP:     true,
 		DHCPServerIP:   "127.0.0.1",
 		DHCPInterface:  "lo",
-		DHCPRangeStart: "192.168.1.100",
-		DHCPRangeEnd:   "192.168.1.200",
+		DHCPRangeStart: "192.0.2.100",
+		DHCPRangeEnd:   "192.0.2.200",
 		DHCPSubnetMask: "255.255.255.0",
 		DHCPLeaseTime:  1 * time.Hour,
-		DHCPGateway:    "192.168.1.1",
+		DHCPGateway:    "192.0.2.1",
 		DHCPDNS:        []string{"8.8.8.8"},
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test", Kernel: "http://example.com/kernel"},
