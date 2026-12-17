@@ -30,7 +30,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -469,9 +471,10 @@ func testServiceCommands(t *testing.T, ctx context.Context, cmd CLICommands) {
 		require.Error(t, err, "Service status should fail for invalid service type")
 	})
 
-	// start, stop and restart are refused for every service (#317,
-	// docs/daemon/cli.md §4.4): the command fails with the daemon's refusal
-	// and the service status does not change. --force does not override it.
+	// start, stop and restart are gone from platformctl (row daemon #3329,
+	// docs/daemon/cli.md §4.4): each fails as an unknown command with a
+	// nonzero exit, never help and exit zero (#3355), and the service status
+	// does not change. --force does not bring one back.
 	t.Run("ServiceStartStopRestartRefused", func(t *testing.T) {
 		serviceType := "webservice"
 
@@ -502,9 +505,15 @@ func testServiceCommands(t *testing.T, ctx context.Context, cmd CLICommands) {
 
 		for verb, run := range verbs {
 			err := run()
-			require.Error(t, err, "service %s %s must be refused", verb, serviceType)
-			assert.Contains(t, err.Error(), "cannot be started or stopped at runtime",
-				"service %s %s must fail with the daemon's refusal", verb, serviceType)
+			require.Error(t, err, "service %s %s must fail", verb, serviceType)
+			var exitErr *exec.ExitError
+			require.True(t, errors.As(err, &exitErr),
+				"service %s %s must fail with a CLI exit status: %v", verb, serviceType, err)
+			assert.NotZero(t, exitErr.ExitCode(), "service %s %s must exit nonzero", verb, serviceType)
+			// A verb sent with its old flags (--force, --timeout) is refused
+			// on the first flag the parent does not have.
+			assert.Regexp(t, `unknown (command|flag)`, err.Error(),
+				"service %s %s must fail as an unknown command", verb, serviceType)
 
 			statusAfter, err := cmd.ServiceStatus(testCtx, serviceType)
 			require.NoError(t, err, "Service status after a refused %s should succeed", verb)
