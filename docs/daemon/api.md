@@ -883,7 +883,7 @@ listings is raised for the owner on #412 and is not decided here.
 
 **The gRPC catalog defaults to deny (#768).** Before #768, about 345 RPCs had no
 entry and were served to any caller with a valid token whatever its scopes. That
-included `PlatformDaemon/Shutdown`, `UpdateConfig` and `StopService`, and every
+included `PlatformDaemon/Shutdown`, `UpdateConfig` and the service stop verb (since removed), and every
 BMC power and media method. The MCP half of that gap was closed by #300.
 
 **A token without scope claims is authorized by the IAM PEP (#768).** The
