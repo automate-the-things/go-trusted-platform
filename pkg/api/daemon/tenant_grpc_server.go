@@ -21,8 +21,12 @@ import (
 	"time"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
+	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -74,9 +78,9 @@ type permissionDecider interface {
 	Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error)
 }
 
-// SetPermissionDecider wires the IAM decision point that grants tenant:write
+// setPermissionDecider wires the IAM decision point that grants tenant:write
 // to the owner-invitation caller.
-func (s *TenantGRPCServer) SetPermissionDecider(p permissionDecider) {
+func (s *TenantGRPCServer) setPermissionDecider(p permissionDecider) {
 	s.permissions = p
 }
 
@@ -401,8 +405,26 @@ func (s *TenantGRPCServer) authorizeOwnerInvitation(ctx context.Context, inviter
 	if s.permissions == nil {
 		return status.Error(codes.PermissionDenied, "no IAM decision point is wired to grant tenant:write")
 	}
+	// The decision is made for the authenticated principal: its verified
+	// tenant, roles, groups and attributes go to the PEP the way
+	// checkPrincipalPermission sends them, so a grant held through a role
+	// is honoured, and the authenticated tenant is the request's TenantID
+	// (docs/SPEC.md). authorizeSystemTenant has admitted only a
+	// system-tenant caller, so an unbound tenant falls back to it.
+	principal := ownerInvitationPrincipal(ctx)
+	principal.Subject = strconv.FormatUint(inviterID, 10)
+	if principal.TenantID == "" {
+		principal.TenantID = s.systemTenantID
+	}
 	resp, err := s.permissions.Check(ctx, &sdkiam.CheckRequest{
-		Subject:  sdkiam.CheckSubject{ID: strconv.FormatUint(inviterID, 10), TenantID: s.systemTenantID},
+		Subject: sdkiam.CheckSubject{
+			ID:         principal.Subject,
+			TenantID:   principal.TenantID,
+			Roles:      principal.Roles,
+			Groups:     principal.Groups,
+			Attributes: principal.Attributes,
+		},
+		TenantID: principal.TenantID,
 		Action:   ownerInvitationAction,
 		Resource: ownerInvitationResource,
 	})
@@ -414,6 +436,45 @@ func (s *TenantGRPCServer) authorizeOwnerInvitation(ctx context.Context, inviter
 		return status.Error(codes.PermissionDenied, "the caller lacks tenant:write")
 	}
 	return nil
+}
+
+// ownerInvitationPrincipal is the verified principal the request carries:
+// the tenant, roles and groups its token, IAM session or client
+// certificate bound, with the session user's metadata or the
+// certificate's attributes as the ABAC attributes. The subject is left to
+// the caller, which records the resolved inviter.
+func ownerInvitationPrincipal(ctx context.Context) *tokenPrincipal {
+	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return &tokenPrincipal{TenantID: authCtx.TenantID, Roles: authCtx.Roles}
+	}
+	if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return &tokenPrincipal{TenantID: authCtx.TenantID, Roles: authCtx.Roles}
+	}
+	if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return &tokenPrincipal{TenantID: authCtx.TenantID, Roles: authCtx.Roles}
+	}
+	if identity := IdentityFromContext(ctx); identity != nil {
+		var attrs map[string]interface{}
+		if len(identity.Attributes) > 0 {
+			attrs = make(map[string]interface{}, len(identity.Attributes))
+			for k, v := range identity.Attributes {
+				attrs[k] = v
+			}
+		}
+		return &tokenPrincipal{TenantID: identity.TenantID, Attributes: attrs}
+	}
+	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return &tokenPrincipal{TenantID: authCtx.TenantID, Roles: authCtx.Roles}
+	}
+	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+		return &tokenPrincipal{
+			TenantID:   session.TenantID(),
+			Roles:      session.Roles(),
+			Groups:     session.Groups(),
+			Attributes: certificateUserAttributes(session.User()),
+		}
+	}
+	return &tokenPrincipal{}
 }
 
 // resolveInviterID returns the canonical IAM user id of the verified

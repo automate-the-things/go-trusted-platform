@@ -160,7 +160,7 @@ func (s *InvitationService) Create(
 	ctx context.Context,
 	req *CreateInvitationRequest,
 ) (*entities.Invitation, error) {
-	return s.create(ctx, req, entities.NewInvitation, s.checkRoleListed)
+	return s.create(ctx, req, entities.NewInvitation, s.checkRoleListed, nil)
 }
 
 // SetRoleLister wires the tenant IAM role list Create checks a role
@@ -235,6 +235,7 @@ func (s *InvitationService) create(
 	req *CreateInvitationRequest,
 	newInvitation invitationFactory,
 	checkRole func(ctx context.Context, tenantID, role string) error,
+	prepare func(ctx context.Context, invitation *entities.Invitation) error,
 ) (*entities.Invitation, error) {
 	if req == nil {
 		return nil, ErrInvalidInvitation{Reason: "request cannot be nil"}
@@ -291,6 +292,12 @@ func (s *InvitationService) create(
 		return nil, ErrInvitationSaveFailed{Cause: err}
 	}
 
+	if prepare != nil {
+		if err := prepare(ctx, invitation); err != nil {
+			return nil, err
+		}
+	}
+
 	// One save, so an invitation is never persisted in a state its caller did
 	// not ask for. Marking a saved invitation afterwards would leave an
 	// ordinary, redeemable invitation behind whenever the second write failed.
@@ -331,7 +338,7 @@ func (s *InvitationService) CreateInitialAdmin(
 	req *CreateInvitationRequest,
 ) (*entities.Invitation, error) {
 
-	invitation, err := s.create(ctx, req, entities.NewInitialAdminInvitation, nil)
+	invitation, err := s.create(ctx, req, entities.NewInitialAdminInvitation, nil, s.retireLegacyOwnerInvitations)
 	if err != nil {
 		return nil, err
 	}
@@ -343,6 +350,34 @@ func (s *InvitationService) CreateInitialAdmin(
 		"invited_by", req.InvitedByID,
 	)
 	return invitation, nil
+}
+
+// retireLegacyOwnerInvitations revokes the tenant's pending owner
+// invitations stored under any id but current's. Before owner invitations
+// were keyed by their tenant, each was stored under an id derived from its
+// token, so the first re-issue after an upgrade writes a new record and
+// would leave the old one, and its token, redeemable. They are revoked
+// before the new invitation is saved: a failure leaves no new token and
+// fails the issue, never two live owner tokens.
+func (s *InvitationService) retireLegacyOwnerInvitations(ctx context.Context, current *entities.Invitation) error {
+	pending, err := s.invitationDAO.GetPendingByTenant(ctx, current.TenantID)
+	if err != nil {
+		s.logger.Error(err, "failed to read the tenant's pending invitations")
+		return ErrInvitationSaveFailed{Cause: err}
+	}
+	now := s.clk.Now()
+	for _, old := range pending {
+		if old == nil || !old.InitialAdmin || old.ID == current.ID || old.TenantID != current.TenantID {
+			continue
+		}
+		old.Revoke(now)
+		if err := s.invitationDAO.Save(ctx, old); err != nil {
+			s.logger.Error(err, "failed to revoke a legacy owner invitation", "invitation_id", old.ID)
+			return ErrInvitationSaveFailed{Cause: err}
+		}
+		s.logger.Info("legacy owner invitation revoked", "invitation_id", old.ID, "tenant_id", old.TenantID)
+	}
+	return nil
 }
 
 // GetByToken retrieves an invitation by its secure token.
@@ -632,7 +667,7 @@ func (s *InvitationService) emailExistsInTenant(ctx context.Context, email, tena
 
 // holdsToken reports whether the record a token lookup returned still holds
 // that token. A tenant's owner invitation is one record (its id is the
-// tenant's, entities.OwnerInvitationID), so a re-issue overwrites the record
+// tenant's, see entities.NewInitialAdminInvitation), so a re-issue overwrites the record
 // with a new token; an index entry left for the old token must not redeem it.
 func holdsToken(inv *entities.Invitation, token string) bool {
 	return inv != nil && inv.Token == token

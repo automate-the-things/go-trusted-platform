@@ -278,6 +278,23 @@ func TestRunTenantInviteOwner_LookupNotFound(t *testing.T) {
 	assert.Len(t, srv.requests(), 1)
 }
 
+
+// TestRunTenantInviteOwner_ResolvesTenantByID: slice 1 takes an id or a
+// name. After a by-name miss the list fallback matches the id too, so an
+// existing tenant's id (distinct from its name) resolves to it (#3359).
+func TestRunTenantInviteOwner_ResolvesTenantByID(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+	srv.lookupFail = status.Error(codes.NotFound, "tenant not found")
+
+	require.NoError(t, runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant: "t-acme",
+		Email:  "owner@example.com",
+	}))
+	reqs := srv.requests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "t-acme", reqs[0].GetTenantId(), "the tenant id resolves to itself")
+}
+
 // TestRunTenantInviteOwner_EmptyLookupFails: a by-name lookup that succeeds
 // with no tenant fails the command; it neither panics nor mints with an
 // empty id.

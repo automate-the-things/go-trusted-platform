@@ -111,7 +111,7 @@ func newInitialAdminServer(inviter initialAdminInviter) *TenantGRPCServer {
 	if inviter != nil {
 		s.SetInitialAdminInviter(inviter)
 	}
-	s.SetPermissionDecider(&fakePermissions{allow: true})
+	s.setPermissionDecider(&fakePermissions{allow: true})
 	return s
 }
 
@@ -193,7 +193,7 @@ func TestCreateInitialAdminInvitation_NeedsTenantWrite(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeInitialAdminInviter{}
 			s := newInitialAdminServer(fake)
-			s.SetPermissionDecider(pep)
+			s.setPermissionDecider(pep)
 			_, err := s.CreateInitialAdminInvitation(ctx,
 				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
 			if status.Code(err) != codes.PermissionDenied {
@@ -207,7 +207,7 @@ func TestCreateInitialAdminInvitation_NeedsTenantWrite(t *testing.T) {
 
 	pep := &fakePermissions{allow: true}
 	s := newInitialAdminServer(&fakeInitialAdminInviter{})
-	s.SetPermissionDecider(pep)
+	s.setPermissionDecider(pep)
 	if _, err := s.CreateInitialAdminInvitation(ctx,
 		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"}); err != nil {
 		t.Fatalf("granted: %v", err)
@@ -215,6 +215,55 @@ func TestCreateInitialAdminInvitation_NeedsTenantWrite(t *testing.T) {
 	if pep.got == nil || pep.got.Subject.ID != "42" || pep.got.Subject.TenantID != initialAdminSystemTenant ||
 		pep.got.Resource != "tenant" || pep.got.Action != "write" {
 		t.Fatalf("check asked %+v, want subject 42 of %q on tenant/write", pep.got, initialAdminSystemTenant)
+	}
+}
+
+// rolePermissions grants tenant:write only through a role, the way the
+// pinned RBAC path decides from the roles the request supplies.
+type rolePermissions struct {
+	role string
+	got  *iamsdk.CheckRequest
+}
+
+func (p *rolePermissions) Check(_ context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error) {
+	p.got = req
+	for _, r := range req.Subject.Roles {
+		if r == p.role && req.TenantID == req.Subject.TenantID && req.TenantID != "" {
+			return &iamsdk.CheckResponse{Allowed: true}, nil
+		}
+	}
+	return &iamsdk.CheckResponse{Allowed: false}, nil
+}
+
+// TestCreateInitialAdminInvitation_RoleBackedGrant: a system admin who holds
+// tenant:write through a role is granted, because the PEP is given the
+// authenticated principal's roles and the authenticated tenant as the
+// request's TenantID (#3359).
+func TestCreateInitialAdminInvitation_RoleBackedGrant(t *testing.T) {
+	ctx := grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{
+		TenantID: initialAdminSystemTenant,
+		Subject:  "42",
+		Roles:    []string{"system-admin"},
+	})
+	pep := &rolePermissions{role: "system-admin"}
+	s := newInitialAdminServer(&fakeInitialAdminInviter{})
+	s.setPermissionDecider(pep)
+	if _, err := s.CreateInitialAdminInvitation(ctx,
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"}); err != nil {
+		t.Fatalf("role-backed grant refused: %v", err)
+	}
+	if pep.got == nil || pep.got.TenantID != initialAdminSystemTenant || pep.got.Subject.ID != "42" {
+		t.Fatalf("check asked %+v, want subject 42 and request tenant %q", pep.got, initialAdminSystemTenant)
+	}
+
+	// Without the role the same caller is refused.
+	bare := systemAdminCallerContext("42")
+	s = newInitialAdminServer(&fakeInitialAdminInviter{})
+	s.setPermissionDecider(&rolePermissions{role: "system-admin"})
+	_, err := s.CreateInitialAdminInvitation(bare,
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("code = %v (%v), want PermissionDenied without the role", status.Code(err), err)
 	}
 }
 

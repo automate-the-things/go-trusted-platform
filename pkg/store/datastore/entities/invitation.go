@@ -155,13 +155,13 @@ func NewInitialAdminInvitation(
 	// holds one record for it and a new one replaces the last, token and
 	// all, in a single keyed write. Two daemons sharing the store that issue
 	// one at once leave one redeemable token, never two.
-	inv.ID = OwnerInvitationID(tenantID)
+	inv.ID = ownerInvitationID(tenantID)
 	return inv, nil
 }
 
-// OwnerInvitationID is the store id of a tenant's owner invitation: one per
+// ownerInvitationID is the store id of a tenant's owner invitation: one per
 // tenant, derived from the tenant id alone.
-func OwnerInvitationID(tenantID string) uint64 {
+func ownerInvitationID(tenantID string) uint64 {
 	return util.NewID([]byte("tenant-owner-invitation:" + tenantID))
 }
 

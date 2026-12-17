@@ -217,7 +217,7 @@ func TestOwnerInvitation_TwoServersOneStoreLeaveOneToken(t *testing.T) {
 	b.SetSystemTenant(initialAdminSystemTenant)
 	b.SetManager(a.manager)
 	b.SetInitialAdminInviter(st.service())
-	b.SetPermissionDecider(&fakePermissions{allow: true})
+	b.setPermissionDecider(&fakePermissions{allow: true})
 
 	var wg sync.WaitGroup
 	tokens := make([]string, 2)

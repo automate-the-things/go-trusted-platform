@@ -84,6 +84,32 @@ func TestDecodeTenantList(t *testing.T) {
 	}
 }
 
+
+// TestDecodeTenant_CreatedIsPending: the daemon serializes a new tenant's
+// state as "created" (tenant.StateCreated); both REST reply shapes decode it
+// to PENDING, as the gRPC server maps it, not UNSPECIFIED (#3359).
+func TestDecodeTenant_CreatedIsPending(t *testing.T) {
+	for _, raw := range []string{
+		`{"id":"t-1","name":"acme","state":"created"}`,
+		`{"tenant":{"id":"t-1","name":"acme","state":"created"}}`,
+	} {
+		resp := &platformv1.GetTenantByNameResponse{}
+		if err := decodeTenantByName([]byte(raw), resp); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		if resp.GetTenant().GetState() != platformv1.TenantState_TENANT_STATE_PENDING {
+			t.Fatalf("%s: state = %v, want PENDING", raw, resp.GetTenant().GetState())
+		}
+	}
+	list := &platformv1.ListTenantsResponse{}
+	if err := decodeTenantList([]byte(`{"tenants":[{"id":"a","state":"created"}],"total":1}`), list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(list.GetTenants()) != 1 || list.GetTenants()[0].GetState() != platformv1.TenantState_TENANT_STATE_PENDING {
+		t.Fatalf("list = %+v, want one PENDING tenant", list.GetTenants())
+	}
+}
+
 func TestDecodeTenantList_Errors(t *testing.T) {
 	var unmarshal ErrUnmarshalFailed
 	if err := decodeTenantList([]byte(`[`), &platformv1.ListTenantsResponse{}); !errors.As(err, &unmarshal) {

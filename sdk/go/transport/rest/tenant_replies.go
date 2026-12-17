@@ -84,6 +84,11 @@ func decodeTenant(raw []byte) (*platformv1.Tenant, error) {
 		var word string
 		if json.Unmarshal(state, &word) == nil {
 			name := strings.ToUpper(word)
+			// The daemon's "created" state is the wire's PENDING, the
+			// mapping the gRPC server applies (tenantStateToPb).
+			if name == "CREATED" || name == "TENANT_STATE_CREATED" {
+				name = "TENANT_STATE_PENDING"
+			}
 			if !strings.HasPrefix(name, "TENANT_STATE_") {
 				name = "TENANT_STATE_" + name
 			}
