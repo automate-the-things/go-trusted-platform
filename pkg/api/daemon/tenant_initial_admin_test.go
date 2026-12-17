@@ -555,6 +555,29 @@ func TestCreateInitialAdminInvitation_UnknownEmailIsRefused(t *testing.T) {
 	}
 }
 
+
+// A certificate names its IAM user by its SAN email alone: a subject CN that
+// reads like a known user's email never resolves the caller, so a SAN email
+// that resolves to nobody is refused (#3359).
+func TestCreateInitialAdminInvitation_CertificateCNIsNotAnIdentity(t *testing.T) {
+	fake := &fakeInitialAdminInviter{}
+	s, _ := newResolvingInitialAdminServer(fake)
+	ctx := context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{
+		ID:       "nobody@x",
+		TenantID: initialAdminSystemTenant,
+		Email:    "nobody@x",
+		Name:     initialAdminInviterEmail,
+	})
+	_, err := s.CreateInitialAdminInvitation(ctx,
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+	if err == nil {
+		t.Fatalf("a certificate whose CN names a known user was accepted as that user")
+	}
+	if fake.calls != 0 {
+		t.Fatalf("the CN-named caller reached the inviter %d times", fake.calls)
+	}
+}
+
 // A system-tenant caller with no identity (the Unix-socket operator) has no
 // name to resolve: it is refused and the resolver is never called.
 func TestCreateInitialAdminInvitation_IdentitylessCallerIsRefused(t *testing.T) {
