@@ -336,6 +336,9 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		{"manifest-lb-nodeport.yaml", FullKubernetes},
 		{"live-lb.json", Native},
 		{"live-lb-nodeport.json", FullKubernetes},
+		// Field ownership reset, then a label update: no manager owns the
+		// port element, so its node port may be the workload's.
+		{"live-lb-reset.json", FullKubernetes},
 	}
 	for _, c := range cases {
 		b, err := os.ReadFile("testdata/services/" + c.file)
@@ -371,7 +374,7 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 	// API server's too; an owned one is the workload's.
 	live := func(owner string) map[string]any {
 		var m map[string]any
-		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[{"manager":"m","fieldsV1":{"f:spec":{` + owner + `"f:type":{}}}}]},
+		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[{"manager":"m","fieldsV1":{"f:spec":{` + owner + `"f:type":{},"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}}]},
 			"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
 		if err := json.Unmarshal([]byte(js), &m); err != nil {
 			t.Fatal(err)
@@ -386,6 +389,19 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 	}
 	if _, ok := findingAt(Walk(live("")), "spec.ports[0].nodePort"); ok {
 		t.Error("an allocated node port is reported")
+	}
+	// Ownership reset: a later update owns only a label, so neither port's
+	// provenance is known and both stay findings.
+	var reset map[string]any
+	js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[{"manager":"m","fieldsV1":{"f:metadata":{"f:labels":{"f:tier":{}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+	if err := json.Unmarshal([]byte(js), &reset); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
+		if f, ok := findingAt(Walk(reset), p); !ok || f.Class != FullKubernetes {
+			t.Errorf("reset ownership: %s %+v (found %v)", p, f, ok)
+		}
 	}
 }
 
