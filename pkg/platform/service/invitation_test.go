@@ -16,11 +16,13 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
@@ -1708,4 +1710,40 @@ func TestInvitationService_CleanupExpired_SaveError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, count)
 	mockInvDAO.AssertExpectations(t)
+}
+
+// TestInvitationService_Accept_RefusedSwapWithAFailedReadIsNotNotFound: a
+// conditional write that was refused is explained by re-reading the
+// record; a read that fails for another reason than a miss is a storage
+// failure, never "invitation not found" (#3359).
+func TestInvitationService_Accept_RefusedSwapWithAFailedReadIsNotNotFound(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
+	mockInvDAO := new(MockInvitationDAO)
+	mockUserDAO := new(MockUserDAO)
+
+	token := "valid-token-123"
+	pendingInvitation := &entities.Invitation{
+		ID:        1,
+		Token:     token,
+		TenantID:  "tenant-123",
+		Email:     "user@example.com",
+		Role:      "member",
+		Status:    entities.InvitationStatusPending,
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+	}
+	mockInvDAO.On("GetByToken", ctx, token).Return(pendingInvitation, nil)
+	mockInvDAO.On("SaveIf", ctx, mock.AnythingOfType("*entities.Invitation"), mock.Anything).
+		Return(invitationtx.ErrConditionFailed)
+	mockInvDAO.On("Get", ctx, uint64(1)).Return(nil, io.ErrUnexpectedEOF)
+
+	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	err := service.Accept(ctx, token, 42)
+
+	require.Error(t, err)
+	var notFound ErrInvitationNotFound
+	assert.False(t, errors.As(err, &notFound), "a failed read is not a miss: %v", err)
+	var saveFailed ErrInvitationSaveFailed
+	require.ErrorAs(t, err, &saveFailed)
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
