@@ -1524,8 +1524,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			// (a workspace administrator may exist only there); the
 			// tenant server's initial-admin path stays on the system tenant.
 			var inviters, callerInviters inviterResolver
+			var grants grantsResolver
 			if iamService != nil {
 				iamClient := NewIAMRESTAdapter(iamService)
+				grants = iamClient
 				inviters = newIAMInviterResolver(iamClient, config.PlatformTenantID)
 				callerInviters = newCallerTenantInviterResolver(iamClient, config.PlatformTenantID)
 			}
@@ -1546,6 +1548,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				}
 				if inviters != nil {
 					tenantServer.SetInviterResolver(inviters)
+				}
+				// The decision reads the caller's grants from IAM, not
+				// from the transport (#3359).
+				if grants != nil {
+					tenantServer.setGrantsResolver(grants)
 				}
 			}
 		}
