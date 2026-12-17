@@ -1860,7 +1860,7 @@ func (h *IAMHandlers) GetApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respWriter.Success200(w, r, appToResponse(app))
+	h.respWriter.Success200(w, r, appToSecretlessResponse(app))
 }
 
 // UpdateApp handles PUT /api/v1/iam/tenants/{tenant}/apps/{id}
@@ -1899,7 +1899,7 @@ func (h *IAMHandlers) UpdateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respWriter.Success200(w, r, appToResponse(app))
+	h.respWriter.Success200(w, r, appToSecretlessResponse(app))
 }
 
 // DeleteApp handles DELETE /api/v1/iam/tenants/{tenant}/apps/{id}
@@ -1955,6 +1955,15 @@ func (h *IAMHandlers) RotateAppSecret(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.respWriter.Success200(w, r, resp)
+}
+
+// appToSecretlessResponse converts an application for every reply but the
+// registration: the client secret is answered once, at register, so a read
+// or an update never carries it, whatever the backend returns (#3404).
+func appToSecretlessResponse(a *iamsdk.Application) AppResponse {
+	resp := appToResponse(a)
+	resp.ClientSecret = ""
+	return resp
 }
 
 func appToResponse(a *iamsdk.Application) AppResponse {
