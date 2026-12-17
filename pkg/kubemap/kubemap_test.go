@@ -77,7 +77,7 @@ func architectureRows(t *testing.T) []string {
 }
 
 func ruleOfRow(row string) *Rule {
-	for _, r := range Rules {
+	for _, r := range ruleTable {
 		for _, x := range r.Rows {
 			if x == row {
 				return r
@@ -95,7 +95,7 @@ func TestRules_EveryArchitectureRowHasARule(t *testing.T) {
 		}
 		seen[row] = true
 	}
-	for _, r := range Rules {
+	for _, r := range ruleTable {
 		if r.Concept == "" || len(r.Rows) == 0 {
 			t.Errorf("rule %q has no concept or reason", r.Name())
 		}
@@ -248,13 +248,23 @@ func TestWalk_UnknownKindIsNotNative(t *testing.T) {
 		"apiVersion: extensions/v1beta1\nkind: Deployment\n":             Unsupported,
 		"apiVersion: apps/v1beta2\nkind: Deployment\n":                   Unsupported,
 		"apiVersion: autoscaling/v2beta2\nkind: HorizontalPodAutoscaler": Unsupported,
-		"kind: Deployment\n":                                             Unsupported,
-		"apiVersion: v1\n":                                               Unsupported,
+		// Removed versions of kinds the table does not list are unsupported
+		// too, not the unlisted built-in kind full Kubernetes serves.
+		"apiVersion: policy/v1beta1\nkind: PodSecurityPolicy\n":      Unsupported,
+		"apiVersion: events.k8s.io/v1beta1\nkind: Event\n":           Unsupported,
+		"apiVersion: v1beta1\nkind: Frobnicator\n":                   Unsupported,
+		"apiVersion: extensions/v1beta1\nkind: PodSecurityPolicy\n":  Unsupported,
+		"apiVersion: networking.k8s.io/v1beta1\nkind: ServiceCIDR\n": FullKubernetes,
+		"kind: Deployment\n": Unsupported,
+		"apiVersion: v1\n":   Unsupported,
 	}
 	for y, want := range cases {
 		class, findings := Classify(doc(t, y))
 		if class != want || len(findings) != 1 {
 			t.Errorf("%q: %s %+v; want %s", y, class, findings, want)
+		}
+		if want == Unsupported && findings[0].Path != "kind" && findings[0].Row != rUnservedVersion.Name() {
+			t.Errorf("%q: %+v; want the unserved apiVersion", y, findings[0])
 		}
 	}
 }
@@ -314,6 +324,148 @@ spec:
 
 // What Kubernetes fills in itself in a live cluster changes nothing, and
 // "off" values of host fields are not host access.
+// A LoadBalancer Service is native until the workload itself asks for a node
+// port. A live object's node ports the API server allocated (no manager owns
+// them) are no such request; a manifest's, or an owned one, is.
+func TestWalk_LoadBalancerNodePorts(t *testing.T) {
+	cases := []struct {
+		file string
+		want Class
+	}{
+		{"manifest-lb.yaml", Native},
+		{"manifest-lb-nodeport.yaml", FullKubernetes},
+		{"live-lb.json", Native},
+		{"live-lb-nodeport.json", FullKubernetes},
+	}
+	for _, c := range cases {
+		b, err := os.ReadFile("testdata/services/" + c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if strings.HasSuffix(c.file, ".json") {
+			err = json.Unmarshal(b, &m) // as the live reader's stream decodes
+		} else {
+			err = yaml.Unmarshal(b, &m)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", c.file, err)
+		}
+		class, findings := Classify(m)
+		if class != c.want {
+			t.Errorf("%s: class %s; want %s: %+v", c.file, class, c.want, findings)
+		}
+		f, ok := findingAt(findings, "spec.ports[http].nodePort")
+		if c.want == FullKubernetes && (!ok || f.Row != rNodePort.Name()) {
+			t.Errorf("%s: nodePort finding %+v (found %v)", c.file, f, ok)
+		}
+		if c.want == Native && ok {
+			t.Errorf("%s: allocated node port reported: %+v", c.file, f)
+		}
+		if f, ok := findingAt(findings, "spec.allocateLoadBalancerNodePorts"); ok {
+			t.Errorf("%s: the default allocateLoadBalancerNodePorts reported: %+v", c.file, f)
+		}
+	}
+
+	// The health-check node port externalTrafficPolicy Local allocates is the
+	// API server's too; an owned one is the workload's.
+	live := func(owner string) map[string]any {
+		var m map[string]any
+		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[{"manager":"m","fieldsV1":{"f:spec":{` + owner + `"f:type":{}}}}]},
+			"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if _, ok := findingAt(Walk(live("")), "spec.healthCheckNodePort"); ok {
+		t.Error("an allocated health-check node port is reported")
+	}
+	if f, ok := findingAt(Walk(live(`"f:healthCheckNodePort":{},`)), "spec.healthCheckNodePort"); !ok || f.Class != FullKubernetes {
+		t.Errorf("an owned health-check node port: %+v (found %v)", f, ok)
+	}
+	if _, ok := findingAt(Walk(live("")), "spec.ports[0].nodePort"); ok {
+		t.Error("an allocated node port is reported")
+	}
+}
+
+// A claim's data source is classified explicitly, whether the claim is
+// standalone or a StatefulSet's claim template: a snapshot restore is out of
+// scope, never an empty native volume.
+func TestWalk_ClaimDataSource(t *testing.T) {
+	const pvc = "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: c}\nspec:\n  accessModes: [ReadWriteOnce]\n  storageClassName: fast\n  resources: {requests: {storage: 1Gi}}\n"
+	const sts = `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers: [{name: c, image: i}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 1Gi}}
+`
+	snapshot := "{apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: s}"
+	cases := []struct {
+		name, doc, path string
+		want            Class
+		row             *Rule
+	}{
+		{"claim", pvc, "", Native, nil},
+		{"claim from snapshot", pvc + "  dataSource: " + snapshot + "\n", "spec.dataSource", Unsupported, rSnapshotSource},
+		{"claim from snapshot ref", pvc + "  dataSourceRef: " + snapshot + "\n", "spec.dataSourceRef", Unsupported, rSnapshotSource},
+		{"claim clone", pvc + "  dataSource: {kind: PersistentVolumeClaim, name: other}\n", "spec.dataSource", FullKubernetes, rVolumeSource},
+		{"claim populator", pvc + "  dataSourceRef: {apiGroup: example.com, kind: Populator, name: p}\n", "spec.dataSourceRef", FullKubernetes, rVolumeSource},
+		{"claim unknown field", pvc + "  frob: 1\n", "spec.frob", FullKubernetes, rUnknownField},
+		{"template", sts, "", Native, nil},
+		{"template from snapshot", sts + "        dataSource: " + snapshot + "\n", "spec.volumeClaimTemplates[0].spec.dataSource", Unsupported, rSnapshotSource},
+		{"ephemeral from snapshot", podWith("  volumes: [{name: e, ephemeral: {volumeClaimTemplate: {spec: {dataSource: " + snapshot + "}}}}]\n"), "spec.volumes[e].ephemeral.volumeClaimTemplate.spec.dataSource", Unsupported, rSnapshotSource},
+	}
+	for _, c := range cases {
+		class, findings := Classify(doc(t, c.doc))
+		if class != c.want {
+			t.Errorf("%s: class %s; want %s: %+v", c.name, class, c.want, findings)
+		}
+		if c.row == nil {
+			continue
+		}
+		if f, ok := findingAt(findings, c.path); !ok || f.Row != c.row.Name() || f.Class != c.want {
+			t.Errorf("%s: %s: %+v (found %v); want %q", c.name, c.path, f, ok, c.row.Name())
+		}
+	}
+}
+
+// A PersistentVolume is full Kubernetes by its kind, and its host access is
+// still named at its field with the launch-policy reason.
+func TestWalk_PersistentVolumeHostPath(t *testing.T) {
+	class, findings := Classify(doc(t, `apiVersion: v1
+kind: PersistentVolume
+metadata: {name: pv}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: manual
+  hostPath: {path: /data}
+`))
+	if class != FullKubernetes {
+		t.Errorf("class %s; want full-kubernetes", class)
+	}
+	f, ok := findingAt(findings, "spec.hostPath")
+	if !ok || f.Row != rHost.Name() || f.Reason != launchPolicy || f.Class != FullKubernetes {
+		t.Errorf("spec.hostPath: %+v (found %v); want the host-access finding", f, ok)
+	}
+	// An unlisted field of a PersistentVolume is named too.
+	if _, ok := findingAt(Walk(doc(t, "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: pv}\nspec: {frob: 1}\n")), "spec.frob"); !ok {
+		t.Error("unknown PersistentVolume field not named")
+	}
+}
+
 func TestWalk_DefaultsAreNative(t *testing.T) {
 	d := doc(t, `apiVersion: apps/v1
 kind: Deployment
@@ -361,6 +513,32 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 	if f, ok := findingAt(findings, "spec.containers"); class != Unsupported || !ok {
 		t.Errorf("class %s, %+v", class, f)
 	}
+
+	// A known field of no rule of its own still has a type: a value of the
+	// wrong type is named at its path, never native.
+	for _, c := range []struct{ doc, path string }{
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: {repo: x}}]\n", "spec.containers[c].image"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, command: [1]}]\n", "spec.containers[c].command[0]"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, ports: [{containerPort: http}]}]\n", "spec.containers[c].ports[0].containerPort"},
+		{podWith("  hostNetwork: \"false\"\n"), "spec.hostNetwork"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: [p]}\nspec:\n  containers: [{name: c, image: i}]\n", "metadata.name"},
+		{svc("  type: [LoadBalancer]\n"), "spec.type"},
+		{"apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: \"80\"}]\n", "spec.ports[0].port"},
+	} {
+		class, findings := Classify(doc(t, c.doc))
+		f, ok := findingAt(findings, c.path)
+		if class != Unsupported || !ok || f.Row != rMalformed.Name() {
+			t.Errorf("%s: class %s, %+v (found %v); want the malformed finding: %+v", c.path, class, f, ok, findings)
+		}
+	}
+	// JSON numbers (a live cluster's stream) are numbers.
+	var m map[string]any
+	if err := json.Unmarshal([]byte(`{"apiVersion":"v1","kind":"Service","metadata":{"name":"s"},"spec":{"ports":[{"port":80,"protocol":"TCP"}]}}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if class, findings := Classify(m); class != Native {
+		t.Errorf("JSON Service: %s %+v", class, findings)
+	}
 }
 
 func TestClass_StringAndParse(t *testing.T) {
@@ -379,7 +557,7 @@ func TestClass_StringAndParse(t *testing.T) {
 }
 
 func TestLookup(t *testing.T) {
-	if kr, served, ok := Lookup("apps/v1", "Deployment"); !ok || !served || kr.Rule != rReplicas {
+	if kr, served, ok := Lookup("apps/v1", "Deployment"); !ok || !served || kr.Rule.Name() != rReplicas.Name() || kr.Rule == rReplicas {
 		t.Errorf("apps/v1 Deployment: %v %v %v", kr, served, ok)
 	}
 	if _, served, ok := Lookup("apps/v1beta1", "Deployment"); !ok || served {
@@ -390,11 +568,29 @@ func TestLookup(t *testing.T) {
 	}
 }
 
+// A caller that changes what Lookup returns changes no classification.
+func TestLookup_ResultIsDetached(t *testing.T) {
+	before, _ := Classify(doc(t, deploy))
+	kr, _, _ := Lookup("apps/v1", "Deployment")
+	kr.Rule.Class = Unsupported
+	kr.Rule.Concept = "changed"
+	kr.Rule.Rows[0] = "changed"
+	kr.Versions[0] = "v9"
+	after, findings := Classify(doc(t, deploy))
+	if after != before || findings[0].Row != rReplicas.Name() || findings[0].Reason == "changed" {
+		t.Errorf("classification changed: %s -> %s, %+v", before, after, findings[0])
+	}
+	again, served, _ := Lookup("apps/v1", "Deployment")
+	if !served || again.Rule.Class != Native || again.Rule.Rows[0] == "changed" || again.Versions[0] != "v1" {
+		t.Errorf("table entry changed: %+v %+v", again, again.Rule)
+	}
+}
+
 // docsTables renders the generated part of the engineering document.
 func docsTables() string {
 	var b strings.Builder
 	b.WriteString("| Kubernetes kind or field | Class | Native concept or reason | Note |\n|---|---|---|---|\n")
-	for _, r := range Rules {
+	for _, r := range ruleTable {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", r.Name(), r.Class, r.Concept, r.Note)
 	}
 	b.WriteString("\n| apiVersion | Kind | Rule |\n|---|---|---|\n")

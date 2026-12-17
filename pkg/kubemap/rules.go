@@ -18,7 +18,7 @@ import "strings"
 // The rules. Each native rule names the row of docs/kubernetes/architecture.md
 // §7 it implements; each rule for a feature of the §6.3 table names that row
 // too. A rule with a name of its own covers a kind or field neither table
-// lists. Rules lists them in the order of the docs table
+// lists. ruleTable lists them in the order of the docs table
 // (docs/kubernetes-assess/engineering.md).
 
 const launchPolicy = "operator-only privilege class: refused to tenant units and on the API front; full Kubernetes only, where the tenant's signed launch policy must admit it"
@@ -84,11 +84,15 @@ var (
 	rWindows         = rule(Unsupported, "Windows nodes and options: no path runs Windows containers", "Windows")
 	rPullSecret      = noted("image pull through the tenant registry", "images are copied to the tenant's registry (§13); the pull secret is not carried", "`imagePullSecrets`")
 	rServiceLinks    = noted("DNS names", "service environment variables are not injected; use the DNS name", "`enableServiceLinks`")
+	rSnapshotSource  = rule(Unsupported, "a volume restored from a Kubernetes VolumeSnapshot: snapshots through the Kubernetes API are out of scope (architecture §5.2); import would provision an empty volume", "PersistentVolumeClaim `dataSource` VolumeSnapshot")
+	rVolumeSource    = rule(FullKubernetes, "a volume filled at provisioning by a clone of another claim or a volume populator: a CSI driver or populator controller does it, which needs full Kubernetes; import would provision an empty volume", "PersistentVolumeClaim `dataSource` clone or populator")
 	rProvisioner     = noted("a pool as class", "the provisioner is replaced by the platform's volume pool", "StorageClass `provisioner`")
 )
 
-// Rules is every rule, in the order of the docs table.
-var Rules = []*Rule{
+// ruleTable is every rule, in the order of the docs table. It is private:
+// the walker and the docs generator read it, and no caller may change a
+// classification for everyone else.
+var ruleTable = []*Rule{
 	rNamespace, rPod, rContainers, rInit, rProbes, rRestartPolicy, rReplicas, rRolling, rRecreate,
 	rRevisions, rStatefulSet, rDaemonSet, rJob, rHPA, rConfigMap, rSecret, rResources,
 	rNodeSelector, rPodAffinity, rSpread, rTolerations, rPriority, rClusterIP, rHeadless,
@@ -96,7 +100,7 @@ var Rules = []*Rule{
 	rServiceAccount, rProjectedToken, rRBAC, rPDB, rLaunchPolicy, rCRD, rRuntimeClass,
 	rDevicePlugins, rNodeLevel, rCustomResource,
 	rUnknownKind, rUnservedVersion, rUnknownField, rMalformed, rFrontKind, rFrontField,
-	rOldVolume, rWindows, rPullSecret, rServiceLinks, rProvisioner,
+	rOldVolume, rWindows, rPullSecret, rServiceLinks, rProvisioner, rSnapshotSource, rVolumeSource,
 }
 
 func rule(c Class, concept string, rows ...string) *Rule {
@@ -118,7 +122,8 @@ var (
 	// metadataNode is an object's metadata: every field is part of the
 	// object, whatever it maps to.
 	metadataNode = obj(map[string]field{
-		"name": {}, "generateName": {}, "namespace": {}, "labels": {}, "annotations": {},
+		"name": str, "generateName": str, "namespace": str,
+		"labels": part(dict(nil, strNode)), "annotations": part(dict(nil, strNode)),
 		"uid": {}, "resourceVersion": {}, "generation": {}, "creationTimestamp": {},
 		"deletionTimestamp": {}, "deletionGracePeriodSeconds": {}, "ownerReferences": {},
 		"finalizers": {}, "managedFields": {}, "selfLink": {},
@@ -164,7 +169,7 @@ var podSecurity = obj(with(securityCommon, map[string]field{
 }))
 
 var containerSecurity = obj(with(securityCommon, map[string]field{
-	"privileged":               when(truthy(rHost), nil),
+	"privileged":               when(truthy(rHost), boolNode),
 	"allowPrivilegeEscalation": is(rLaunchPolicy, nil),
 	"readOnlyRootFilesystem":   is(rLaunchPolicy, nil),
 	"procMount":                when(unless(rHost, "Default"), nil),
@@ -202,19 +207,19 @@ var probe = anyNode
 
 func container(role *Rule) *node {
 	return obj(map[string]field{
-		"name": {}, "image": {}, "command": {}, "args": {}, "workingDir": {},
-		"imagePullPolicy": {},
+		"name": str, "image": str, "command": strs, "args": strs, "workingDir": str,
+		"imagePullPolicy": str,
 		"ports": part(list(obj(map[string]field{
-			"name": {}, "containerPort": {}, "protocol": {},
-			"hostPort": when(truthy(rHost), nil),
-			"hostIP":   when(truthy(rHost), nil),
+			"name": str, "containerPort": num, "protocol": str,
+			"hostPort": when(truthy(rHost), numNode),
+			"hostIP":   when(truthy(rHost), strNode),
 		}))),
 		"env": part(list(obj(map[string]field{
-			"name": {}, "value": {},
+			"name": str, "value": str,
 			"valueFrom": part(obj(keyRef)),
 		}))),
 		"envFrom": part(list(obj(map[string]field{
-			"prefix":       {},
+			"prefix":       str,
 			"configMapRef": is(rConfigMap, nil),
 			"secretRef":    is(rSecret, nil),
 		}))),
@@ -224,7 +229,7 @@ func container(role *Rule) *node {
 		"restartPolicy":      is(role, nil),
 		"restartPolicyRules": is(rFrontField, nil),
 		"volumeMounts": part(list(obj(map[string]field{
-			"name": {}, "mountPath": {}, "subPath": {}, "subPathExpr": {}, "readOnly": {},
+			"name": str, "mountPath": str, "subPath": str, "subPathExpr": str, "readOnly": boolean,
 			"recursiveReadOnly": {},
 			"mountPropagation":  when(unless(rHost, "None"), nil),
 		}))),
@@ -236,9 +241,9 @@ func container(role *Rule) *node {
 		"terminationMessagePath":   when(unless(rFrontField, "/dev/termination-log"), nil),
 		"terminationMessagePolicy": when(unless(rFrontField, "File"), nil),
 		"securityContext":          part(containerSecurity),
-		"stdin":                    when(truthy(rFrontField), nil),
-		"stdinOnce":                when(truthy(rFrontField), nil),
-		"tty":                      when(truthy(rFrontField), nil),
+		"stdin":                    when(truthy(rFrontField), boolNode),
+		"stdinOnce":                when(truthy(rFrontField), boolNode),
+		"tty":                      when(truthy(rFrontField), boolNode),
 		"targetContainerName":      is(rFrontField, nil),
 	})
 }
@@ -252,8 +257,27 @@ var projection = obj(map[string]field{
 	"podCertificate":      is(rFrontField, nil),
 })
 
-var volume = obj(map[string]field{
-	"name":                  {},
+// volumeSources is the volume sources a Pod volume and a PersistentVolume
+// share: each is reported at its field, whatever the object's own class.
+var volumeSources = map[string]field{
+	"hostPath":   is(rHost, nil),
+	"csi":        is(rDevicePlugins, nil),
+	"flexVolume": is(rDevicePlugins, nil),
+	"nfs":        is(rNodeLevel, nil),
+	"iscsi":      is(rNodeLevel, nil),
+	"fc":         is(rNodeLevel, nil),
+	"local":      is(rNodeLevel, nil),
+	"gitRepo":    is(rOldVolume, nil), "glusterfs": is(rOldVolume, nil), "cephfs": is(rOldVolume, nil),
+	"rbd": is(rOldVolume, nil), "flocker": is(rOldVolume, nil), "quobyte": is(rOldVolume, nil),
+	"scaleIO": is(rOldVolume, nil), "storageos": is(rOldVolume, nil),
+	"awsElasticBlockStore": is(rOldVolume, nil), "gcePersistentDisk": is(rOldVolume, nil),
+	"azureDisk": is(rOldVolume, nil), "azureFile": is(rOldVolume, nil), "cinder": is(rOldVolume, nil),
+	"vsphereVolume": is(rOldVolume, nil), "portworxVolume": is(rOldVolume, nil),
+	"photonPersistentDisk": is(rOldVolume, nil),
+}
+
+var volume = obj(with(volumeSources, map[string]field{
+	"name":                  str,
 	"emptyDir":              is(rEmptyDir, nil),
 	"configMap":             is(rConfigMap, nil),
 	"secret":                is(rSecret, nil),
@@ -262,32 +286,29 @@ var volume = obj(map[string]field{
 		"defaultMode": {},
 		"sources":     part(list(projection)),
 	})),
-	"hostPath":    is(rHost, nil),
-	"csi":         is(rDevicePlugins, nil),
-	"flexVolume":  is(rDevicePlugins, nil),
 	"downwardAPI": is(rFrontField, nil),
-	"ephemeral":   is(rFrontField, nil),
-	"image":       is(rFrontField, nil),
-	"nfs":         is(rNodeLevel, nil),
-	"iscsi":       is(rNodeLevel, nil),
-	"fc":          is(rNodeLevel, nil),
-	"local":       is(rNodeLevel, nil),
-	"gitRepo":     is(rOldVolume, nil), "glusterfs": is(rOldVolume, nil), "cephfs": is(rOldVolume, nil),
-	"rbd": is(rOldVolume, nil), "flocker": is(rOldVolume, nil), "quobyte": is(rOldVolume, nil),
-	"scaleIO": is(rOldVolume, nil), "storageos": is(rOldVolume, nil),
-	"awsElasticBlockStore": is(rOldVolume, nil), "gcePersistentDisk": is(rOldVolume, nil),
-	"azureDisk": is(rOldVolume, nil), "azureFile": is(rOldVolume, nil), "cinder": is(rOldVolume, nil),
-	"vsphereVolume": is(rOldVolume, nil), "portworxVolume": is(rOldVolume, nil),
-	"photonPersistentDisk": is(rOldVolume, nil),
-})
+	"ephemeral": is(rFrontField, obj(map[string]field{
+		"volumeClaimTemplate": part(pvcTemplate),
+	})),
+	"image": is(rFrontField, nil),
+}))
+
+// pvSpec is a PersistentVolume's spec: its volume source is walked, so host
+// access is named at its field even though the kind is already full
+// Kubernetes.
+var pvSpec = obj(with(volumeSources, map[string]field{
+	"capacity": {}, "accessModes": {}, "persistentVolumeReclaimPolicy": {},
+	"storageClassName": {}, "mountOptions": {}, "volumeMode": {}, "nodeAffinity": {},
+	"claimRef": {}, "volumeAttributesClassName": {},
+}))
 
 var podSpec = obj(map[string]field{
 	"containers":          is(rContainers, list(container(rContainers))),
 	"initContainers":      is(rInit, list(container(rContainers))),
 	"ephemeralContainers": is(rFrontField, list(container(rFrontField))),
 	"volumes":             part(list(volume)),
-	"restartPolicy":       is(rRestartPolicy, nil),
-	"nodeSelector":        is(rNodeSelector, nil),
+	"restartPolicy":       is(rRestartPolicy, strNode),
+	"nodeSelector":        is(rNodeSelector, dict(nil, strNode)),
 	"affinity": part(obj(map[string]field{
 		"nodeAffinity":    is(rNodeSelector, nil),
 		"podAffinity":     is(rPodAffinity, nil),
@@ -295,24 +316,24 @@ var podSpec = obj(map[string]field{
 	})),
 	"topologySpreadConstraints":     is(rSpread, nil),
 	"tolerations":                   is(rTolerations, nil),
-	"priorityClassName":             is(rPriority, nil),
+	"priorityClassName":             is(rPriority, strNode),
 	"priority":                      is(rPriority, nil),
 	"preemptionPolicy":              is(rPriority, nil),
-	"serviceAccountName":            is(rServiceAccount, nil),
-	"serviceAccount":                is(rServiceAccount, nil),
-	"automountServiceAccountToken":  is(rProjectedToken, nil),
-	"runtimeClassName":              is(rRuntimeClass, nil),
+	"serviceAccountName":            is(rServiceAccount, strNode),
+	"serviceAccount":                is(rServiceAccount, strNode),
+	"automountServiceAccountToken":  is(rProjectedToken, boolNode),
+	"runtimeClassName":              is(rRuntimeClass, strNode),
 	"overhead":                      is(rRuntimeClass, nil),
 	"securityContext":               part(podSecurity),
-	"hostNetwork":                   when(truthy(rHost), nil),
-	"hostPID":                       when(truthy(rHost), nil),
-	"hostIPC":                       when(truthy(rHost), nil),
+	"hostNetwork":                   when(truthy(rHost), boolNode),
+	"hostPID":                       when(truthy(rHost), boolNode),
+	"hostIPC":                       when(truthy(rHost), boolNode),
 	"hostUsers":                     is(rLaunchPolicy, nil),
 	"imagePullSecrets":              when(truthy(rPullSecret), nil),
 	"enableServiceLinks":            when(unless(rServiceLinks, false), nil),
 	"terminationGracePeriodSeconds": when(unless(rFrontField, 30), nil),
 	"activeDeadlineSeconds":         is(rFrontField, nil),
-	"dnsPolicy":                     when(unless(rFrontField, "ClusterFirst", "ClusterFirstWithHostNet"), nil),
+	"dnsPolicy":                     when(unless(rFrontField, "ClusterFirst", "ClusterFirstWithHostNet"), strNode),
 	"dnsConfig":                     is(rFrontField, nil),
 	"hostAliases":                   is(rFrontField, nil),
 	"hostname":                      is(rFrontField, nil),
@@ -321,11 +342,11 @@ var podSpec = obj(map[string]field{
 	"setHostnameAsFQDN":             when(truthy(rFrontField), nil),
 	"shareProcessNamespace":         when(truthy(rFrontField), nil),
 	"readinessGates":                is(rFrontField, nil),
-	"schedulerName":                 when(unless(rFrontField, "default-scheduler"), nil),
+	"schedulerName":                 when(unless(rFrontField, "default-scheduler"), strNode),
 	"schedulingGates":               is(rFrontField, nil),
 	"nodeName":                      is(rFrontField, nil),
 	"os": part(obj(map[string]field{
-		"name": when(byValue(map[string]*Rule{"linux": nil}, rWindows), nil),
+		"name": when(byValue(map[string]*Rule{"linux": nil}, rWindows), strNode),
 	})),
 	"resourceClaims": is(rDevicePlugins, nil),
 	"resources":      is(rResources, resources),
@@ -347,14 +368,50 @@ var deploymentSpec = obj(map[string]field{
 	"paused":                  when(truthy(rFrontField), nil),
 })
 
-var pvcSpec = obj(map[string]field{"metadata": part(metadataNode), "spec": part(anyNode), "status": {}, "apiVersion": {}, "kind": {}})
+// dataSource picks the rule of a claim's dataSource or dataSourceRef: a
+// snapshot restore is out of scope, a clone or a populator needs full
+// Kubernetes. No data source is an empty volume, which is native.
+func dataSource(v any) *Rule {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	group, _ := m["apiGroup"].(string)
+	kind, _ := m["kind"].(string)
+	if group == "snapshot.storage.k8s.io" && kind == "VolumeSnapshot" {
+		return rSnapshotSource
+	}
+	return rVolumeSource
+}
+
+var dataSourceNode = obj(map[string]field{"apiGroup": {}, "kind": {}, "name": {}, "namespace": {}})
+
+// pvcSpec is the spec of a PersistentVolumeClaim, whether standalone, a
+// StatefulSet's claim template or an ephemeral volume's.
+var pvcSpec = obj(map[string]field{
+	"accessModes": {},
+	"resources": part(obj(map[string]field{
+		"requests": {}, "limits": {},
+	})),
+	"storageClassName":          {},
+	"volumeMode":                {},
+	"volumeName":                {},
+	"volumeAttributesClassName": {},
+	"selector":                  part(labelSelector),
+	"dataSource":                when(dataSource, dataSourceNode),
+	"dataSourceRef":             when(dataSource, dataSourceNode),
+})
+
+// pvcTemplate is a claim inside another object: a StatefulSet's claim
+// template or an ephemeral volume's.
+var pvcTemplate = obj(map[string]field{"metadata": part(metadataNode), "spec": part(pvcSpec), "status": {}, "apiVersion": {}, "kind": {}})
 
 var statefulSetSpec = obj(map[string]field{
 	"replicas":             is(rReplicas, nil),
 	"selector":             part(labelSelector),
 	"template":             part(podTemplate),
 	"serviceName":          is(rHeadless, nil),
-	"volumeClaimTemplates": is(rVolumeClaim, list(pvcSpec)),
+	"volumeClaimTemplates": is(rVolumeClaim, list(pvcTemplate)),
 	"podManagementPolicy":  when(unless(rFrontField, "OrderedReady"), nil),
 	"updateStrategy": part(obj(map[string]field{
 		"type":          when(byValue(map[string]*Rule{"RollingUpdate": rRolling}, rFrontField), nil),
@@ -410,20 +467,23 @@ var cronJobSpec = obj(map[string]field{
 var serviceSpec = obj(map[string]field{
 	"type": when(byValue(map[string]*Rule{
 		"ClusterIP": rClusterIP, "LoadBalancer": rLoadBalancer, "NodePort": rNodePort,
-	}, rFrontField), nil),
-	"clusterIP": when(byValue(map[string]*Rule{"None": rHeadless}, nil), nil),
+	}, rFrontField), strNode),
+	"clusterIP": when(byValue(map[string]*Rule{"None": rHeadless}, nil), strNode),
 	"ports": part(list(obj(map[string]field{
-		"name": {}, "port": {}, "targetPort": {}, "protocol": {}, "appProtocol": {},
-		"nodePort": when(truthy(rNodePort), nil),
+		"name": str, "port": num, "targetPort": {}, "protocol": str, "appProtocol": str,
+		"nodePort": {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:ports", "", "f:nodePort"}, 2), node: numNode},
 	}))),
-	"selector":                      {},
-	"clusterIPs":                    {},
-	"ipFamilies":                    {},
-	"ipFamilyPolicy":                {},
-	"internalTrafficPolicy":         when(unless(rFrontField, "Cluster"), nil),
-	"externalTrafficPolicy":         when(unless(rFrontField, "Cluster"), nil),
-	"allocateLoadBalancerNodePorts": when(truthy(rNodePort), nil),
-	"healthCheckNodePort":           when(truthy(rNodePort), nil),
+	"selector":              part(dict(nil, strNode)),
+	"clusterIPs":            {},
+	"ipFamilies":            {},
+	"ipFamilyPolicy":        {},
+	"internalTrafficPolicy": when(unless(rFrontField, "Cluster"), nil),
+	"externalTrafficPolicy": when(unless(rFrontField, "Cluster"), nil),
+	// allocateLoadBalancerNodePorts is no requirement either way: true is
+	// Kubernetes' default for every LoadBalancer, and the ports it allocates
+	// are not ones the workload asked for.
+	"allocateLoadBalancerNodePorts": boolean,
+	"healthCheckNodePort":           {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:healthCheckNodePort"}, -1), node: numNode},
 	"sessionAffinity":               when(unless(rFrontField, "None"), nil),
 	"sessionAffinityConfig":         is(rFrontField, nil),
 	"loadBalancerIP":                is(rFrontField, nil),
@@ -484,7 +544,7 @@ func init() {
 	kind("networking.k8s.io", "Ingress", v1, rIngress, map[string]field{"spec": part(anyNode)})
 	kind("gateway.networking.k8s.io", "HTTPRoute", gwRoutes, rIngress, map[string]field{"spec": part(anyNode)})
 	kind("networking.k8s.io", "NetworkPolicy", v1, rNetworkPolicy, map[string]field{"spec": part(anyNode)})
-	kind("", "PersistentVolumeClaim", v1, rVolumeClaim, map[string]field{"spec": part(anyNode)})
+	kind("", "PersistentVolumeClaim", v1, rVolumeClaim, map[string]field{"spec": part(pvcSpec)})
 	kind("storage.k8s.io", "StorageClass", v1, rVolumeClaim, map[string]field{
 		"provisioner": is(rProvisioner, nil), "parameters": {}, "reclaimPolicy": {},
 		"volumeBindingMode": {}, "allowVolumeExpansion": {}, "mountOptions": {}, "allowedTopologies": {},
@@ -527,7 +587,7 @@ func init() {
 	}
 
 	kind("", "Node", v1, rNodeLevel, nil)
-	kind("", "PersistentVolume", v1, rNodeLevel, nil)
+	kind("", "PersistentVolume", v1, rNodeLevel, map[string]field{"spec": part(pvSpec)})
 	for _, k := range []string{"CSIDriver", "CSINode", "VolumeAttachment", "CSIStorageCapacity"} {
 		kind("storage.k8s.io", k, v1, rDevicePlugins, nil)
 	}

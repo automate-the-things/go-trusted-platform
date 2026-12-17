@@ -14,6 +14,7 @@
 package kubemap
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -103,8 +104,17 @@ type KindRule struct {
 
 // Lookup is the rule of a kind as an apiVersion names it. ok is false when
 // the kind is not in the table; served is false when it is, but not at that
-// version.
+// version. The result is a copy: changing it changes no classification.
 func Lookup(apiVersion, kind string) (kr *KindRule, served, ok bool) {
+	in, served, ok := lookup(apiVersion, kind)
+	if !ok {
+		return nil, false, false
+	}
+	return in.detached(), served, true
+}
+
+// lookup is Lookup on the table's own entries, for the walker.
+func lookup(apiVersion, kind string) (kr *KindRule, served, ok bool) {
 	group, version := splitAPIVersion(apiVersion)
 	kr, ok = kinds[group+"/"+kind]
 	if !ok {
@@ -116,6 +126,18 @@ func Lookup(apiVersion, kind string) (kr *KindRule, served, ok bool) {
 		}
 	}
 	return kr, false, true
+}
+
+// detached is a deep copy of the entry's exported parts: its versions, its
+// rule and the rule's rows. The field schema stays unexported and shared;
+// nothing outside the package can reach it.
+func (kr *KindRule) detached() *KindRule {
+	out := *kr
+	out.Versions = append([]string(nil), kr.Versions...)
+	r := *kr.Rule
+	r.Rows = append([]string(nil), kr.Rule.Rows...)
+	out.Rule = &r
+	return &out
 }
 
 func splitAPIVersion(apiVersion string) (group, version string) {
@@ -143,10 +165,11 @@ func Walk(doc map[string]any) []Finding {
 	if apiVersion == "" || kind == "" {
 		return []Finding{rMalformed.at("kind")}
 	}
-	kr, served, ok := Lookup(apiVersion, kind)
+	kr, served, ok := lookup(apiVersion, kind)
 	switch {
-	case !ok && groupOf(apiVersion) == "extensions":
-		// Removed in Kubernetes 1.22; every kind of it is served elsewhere.
+	case !ok && builtinGroup(groupOf(apiVersion)) && removedVersion(apiVersion):
+		// Checked before the unlisted-kind fallback: full Kubernetes serves
+		// every upstream kind, but not at a version it no longer serves.
 		return []Finding{rUnservedVersion.at("apiVersion")}
 	case !ok && builtinGroup(groupOf(apiVersion)):
 		return []Finding{rUnknownKind.at("kind")}
@@ -159,9 +182,45 @@ func Walk(doc map[string]any) []Finding {
 	if kr.spec == nil {
 		return out
 	}
-	w := walker{out: out}
+	w := walker{out: out, root: doc}
 	w.object(doc, topLevel(kr.spec), "")
 	return w.out
+}
+
+// removedVersions is every built-in group version no supported Kubernetes
+// minor (1.36 and later) serves any kind at: each was removed upstream and
+// none was brought back for a newer kind. A group version a newer kind
+// reuses (admissionregistration.k8s.io/v1beta1, certificates.k8s.io/v1beta1,
+// networking.k8s.io/v1beta1, ...) is not here; its listed kinds are checked
+// against their own versions.
+var removedVersions = map[string]bool{
+	"apps/v1beta1": true, "apps/v1beta2": true,
+	"batch/v1beta1": true, "batch/v2alpha1": true,
+	"autoscaling/v2beta1": true, "autoscaling/v2beta2": true,
+	"policy/v1beta1":                     true,
+	"rbac.authorization.k8s.io/v1alpha1": true, "rbac.authorization.k8s.io/v1beta1": true,
+	"events.k8s.io/v1beta1":         true,
+	"authentication.k8s.io/v1beta1": true, "authorization.k8s.io/v1beta1": true,
+	"discovery.k8s.io/v1beta1": true,
+	"node.k8s.io/v1alpha1":     true, "node.k8s.io/v1beta1": true,
+	"apiextensions.k8s.io/v1beta1": true, "apiregistration.k8s.io/v1beta1": true,
+	"scheduling.k8s.io/v1beta1":             true,
+	"flowcontrol.apiserver.k8s.io/v1alpha1": true, "flowcontrol.apiserver.k8s.io/v1beta1": true,
+	"flowcontrol.apiserver.k8s.io/v1beta2": true, "flowcontrol.apiserver.k8s.io/v1beta3": true,
+}
+
+// removedVersion is true for an apiVersion of a built-in group that no
+// supported minor serves: a removed group version, any version of the
+// removed extensions group (1.22), or a core version other than v1.
+func removedVersion(apiVersion string) bool {
+	group, version := splitAPIVersion(apiVersion)
+	switch group {
+	case "":
+		return version != "v1"
+	case "extensions":
+		return true
+	}
+	return removedVersions[apiVersion]
 }
 
 func groupOf(apiVersion string) string {
@@ -188,9 +247,12 @@ func Classify(doc map[string]any) (Class, []Finding) {
 
 // field is a known field: the rule its value picks (nil: no finding of its
 // own, it is part of what its parent maps to) and the shape of its value.
+// pickIn, when set, picks from the value, the object that holds it and the
+// document (its managedFields) instead of pick.
 type field struct {
-	pick func(v any) *Rule
-	node *node
+	pick   func(v any) *Rule
+	pickIn func(w *walker, parent map[string]any, v any) *Rule
+	node   *node
 }
 
 type shape int
@@ -200,10 +262,13 @@ const (
 	shapeObject
 	shapeList
 	shapeMap
+	shapeString
+	shapeNumber
+	shapeBool
 )
 
 // node is the shape of a value: an object with known fields, a list or a map
-// of one element shape, or any value.
+// of one element shape, a string, a number, a boolean, or any value.
 type node struct {
 	shape  shape
 	fields map[string]field
@@ -212,7 +277,10 @@ type node struct {
 	key func(k string) *Rule
 }
 
-type walker struct{ out []Finding }
+type walker struct {
+	out  []Finding
+	root map[string]any
+}
 
 func (w *walker) add(r *Rule, path string) {
 	if r != nil {
@@ -273,7 +341,37 @@ func (w *walker) value(v any, n *node, path string) {
 			}
 			w.value(m[k], n.elem, p)
 		}
+	case shapeString, shapeNumber, shapeBool:
+		if n.wrongScalar(v) {
+			w.add(rMalformed, path)
+		}
 	}
+}
+
+// wrongScalar is true when n is a scalar shape and v is set but not of it.
+func (n *node) wrongScalar(v any) bool {
+	if n == nil || v == nil {
+		return false
+	}
+	switch n.shape {
+	case shapeString, shapeNumber, shapeBool:
+		return scalarShape(v) != n.shape
+	}
+	return false
+}
+
+// scalarShape is the shape of a decoded scalar: YAML decodes integers as
+// int, JSON every number as float64.
+func scalarShape(v any) shape {
+	switch v.(type) {
+	case string:
+		return shapeString
+	case bool:
+		return shapeBool
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return shapeNumber
+	}
+	return shapeAny
 }
 
 func elemName(e any, i int) string {
@@ -293,8 +391,15 @@ func (w *walker) object(m map[string]any, fields map[string]field, path string) 
 			w.add(rUnknownField, p)
 			continue
 		}
-		if f.pick != nil {
-			w.add(f.pick(m[k]), p)
+		// A scalar of the wrong type is only malformed: the field's rule
+		// reads a value it does not have.
+		if !f.node.wrongScalar(m[k]) {
+			switch {
+			case f.pickIn != nil:
+				w.add(f.pickIn(w, m, m[k]), p)
+			case f.pick != nil:
+				w.add(f.pick(m[k]), p)
+			}
 		}
 		w.value(m[k], f.node, p)
 	}
@@ -312,6 +417,86 @@ func topLevel(spec map[string]field) map[string]field {
 		out[k] = f
 	}
 	return out
+}
+
+// managedFields is the document's field ownership (metadata.managedFields):
+// what a live object carries, one fieldsV1 tree per manager. nil when the
+// document has none, as a manifest does not.
+func (w *walker) managedFields() []map[string]any {
+	md, _ := w.root["metadata"].(map[string]any)
+	l, _ := md["managedFields"].([]any)
+	var out []map[string]any
+	for _, e := range l {
+		if m, ok := e.(map[string]any); ok {
+			if fv, ok := m["fieldsV1"].(map[string]any); ok {
+				out = append(out, fv)
+			}
+		}
+	}
+	return out
+}
+
+// owned is true when a manager of the document owns the field at path in
+// fieldsV1 form ("f:spec", "f:ports", ...). An element of a list is named by
+// a "k:{...}" key and matched against elem: every merge key of the key
+// equals elem's value. at is the index in path of that list element, or -1.
+func owned(trees []map[string]any, path []string, at int, elem map[string]any) bool {
+	for _, t := range trees {
+		if ownedIn(t, path, at, elem) {
+			return true
+		}
+	}
+	return false
+}
+
+func ownedIn(t map[string]any, path []string, at int, elem map[string]any) bool {
+	if len(path) == 0 {
+		return true
+	}
+	if at == 0 {
+		for k, sub := range t {
+			m, ok := sub.(map[string]any)
+			if ok && strings.HasPrefix(k, "k:") && keyMatches(k[2:], elem) && ownedIn(m, path[1:], at-1, elem) {
+				return true
+			}
+		}
+		return false
+	}
+	sub, ok := t[path[0]].(map[string]any)
+	return ok && ownedIn(sub, path[1:], at-1, elem)
+}
+
+func keyMatches(key string, elem map[string]any) bool {
+	var want map[string]any
+	if json.Unmarshal([]byte(key), &want) != nil || len(want) == 0 {
+		return false
+	}
+	for k, v := range want {
+		if fmt.Sprint(elem[k]) != fmt.Sprint(v) {
+			return false
+		}
+	}
+	return true
+}
+
+// explicitPort picks r for a node port a manifest requests. In a document
+// with field ownership (a live object), a port no manager owns was allocated
+// by the API server (a LoadBalancer Service's default
+// allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
+// requirement of the workload: no finding. fieldPath is the field in fieldsV1
+// form; listAt is the index in it of the list element that holds the port,
+// or -1.
+func explicitPort(r *Rule, fieldPath []string, listAt int) func(*walker, map[string]any, any) *Rule {
+	return func(w *walker, parent map[string]any, v any) *Rule {
+		if !isSet(v) {
+			return nil
+		}
+		trees := w.managedFields()
+		if trees == nil || owned(trees, fieldPath, listAt, parent) {
+			return r
+		}
+		return nil
+	}
 }
 
 // Pickers of the rule a field's value selects.
@@ -380,7 +565,19 @@ func byValue(rules map[string]*Rule, other *Rule) func(any) *Rule {
 // Shapes.
 
 func obj(fields map[string]field) *node { return &node{shape: shapeObject, fields: fields} }
-func list(elem *node) *node             { return &node{shape: shapeList, elem: elem} }
+
+// Scalar shapes, and known fields of no rule of their own that must have one.
+var (
+	strNode  = &node{shape: shapeString}
+	numNode  = &node{shape: shapeNumber}
+	boolNode = &node{shape: shapeBool}
+	str      = field{node: strNode}
+	num      = field{node: numNode}
+	boolean  = field{node: boolNode}
+	strs     = field{node: list(strNode)}
+)
+
+func list(elem *node) *node { return &node{shape: shapeList, elem: elem} }
 func dict(key func(string) *Rule, elem *node) *node {
 	return &node{shape: shapeMap, key: key, elem: elem}
 }
