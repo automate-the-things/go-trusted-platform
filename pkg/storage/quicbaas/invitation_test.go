@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
@@ -222,4 +224,19 @@ func TestInvitationDAO_SaveIf_RefusesRemoteSDKStorage(t *testing.T) {
 	swapped, err := sdkStorage.swapRecord(context.Background(), dao.entityType, 1, 0, nil, []byte("{}"))
 	assert.False(t, swapped)
 	require.ErrorIs(t, err, errRecordSwapUnsupported)
+}
+
+// TestNotFound_OnlyTheInvitationMissIsARecordNotFound: a quicbaas miss is
+// not datastore.ErrRecordNotFound by its type; the invitation DAO joins it
+// into its own miss, which the invitation service tests for (#3359).
+func TestNotFound_OnlyTheInvitationMissIsARecordNotFound(t *testing.T) {
+	assert.False(t, errors.Is(ErrNotFound{EntityType: "Device"}, datastore.ErrRecordNotFound))
+
+	storage := NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	dao := NewInvitationDAO(storage, logging.DefaultLogger())
+	_, err := dao.Get(context.Background(), 12345)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, datastore.ErrRecordNotFound), "invitation miss: %v", err)
+	assert.True(t, errors.As(err, new(ErrNotFound)), "invitation miss keeps its type: %v", err)
 }

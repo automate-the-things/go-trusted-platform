@@ -55,6 +55,18 @@ type InvitationDAO struct {
 	*GenericDAO[*entities.Invitation]
 }
 
+// Get returns the invitation with the given ID. A miss is ErrNotFound
+// joined with datastore.ErrRecordNotFound, the store-neutral not-found the
+// invitation service tests for, as the qrdb DAO reports it
+// (qrdbNotFoundError); other quicbaas misses keep their own type only.
+func (d *InvitationDAO) Get(ctx context.Context, id uint64) (*entities.Invitation, error) {
+	inv, err := d.GenericDAO.Get(ctx, id)
+	if err != nil && (errors.As(err, new(ErrNotFound)) || IsNotFound(err)) {
+		return nil, errors.Join(err, datastore.ErrRecordNotFound)
+	}
+	return inv, err
+}
+
 // NewInvitationDAO creates a new InvitationDAO.
 func NewInvitationDAO(storage Storage, logger *logging.Logger, opts ...DAOOption) *InvitationDAO {
 	return &InvitationDAO{
