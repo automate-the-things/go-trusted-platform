@@ -133,13 +133,26 @@ func ReadStream(source string, r io.Reader) ([]Object, error) {
 	}
 }
 
+// maxListDepth bounds how deeply Lists may nest in one document.
+const maxListDepth = 32
+
+// objectsOf is the objects of one document: the document itself, or every
+// item of a List, flattened recursively so a List inside a List yields its
+// members too, each with the outer document's source and number.
 func objectsOf(source string, doc int, fields map[string]any) ([]Object, error) {
+	return objectsAt(source, doc, fields, 0)
+}
+
+func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Object, error) {
 	obj, err := objectOf(source, doc, fields)
 	if err != nil {
 		return nil, err
 	}
 	if !strings.HasSuffix(obj.Kind, "List") || fields["items"] == nil {
 		return []Object{obj}, nil
+	}
+	if depth >= maxListDepth {
+		return nil, &ManifestError{Source: source, Doc: doc, Err: fmt.Errorf("Lists nest deeper than %d", maxListDepth)}
 	}
 	items, ok := fields["items"].([]any)
 	if !ok {
@@ -151,11 +164,11 @@ func objectsOf(source string, doc int, fields map[string]any) ([]Object, error) 
 		if !ok {
 			return nil, &ManifestError{Source: source, Doc: doc, Err: fmt.Errorf("%s item %d is not an object", obj.Kind, i)}
 		}
-		o, err := objectOf(source, doc, m)
+		got, err := objectsAt(source, doc, m, depth+1)
 		if err != nil {
 			return nil, err
 		}
-		objs = append(objs, o)
+		objs = append(objs, got...)
 	}
 	return objs, nil
 }
