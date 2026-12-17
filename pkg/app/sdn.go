@@ -27,6 +27,7 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config/secrets"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
@@ -207,12 +208,44 @@ func checkIPAMBackend(name string) error {
 // looks at the backend name only, so no other error in the section can hide
 // it. A secret reference (file://, kms://, ...) passes unresolved: its value
 // is known only after ProcessSecrets, and validateSDNBackend checks it there.
-func (app *App) preflightSDNBackend() error {
+// preflightSDNBackend is App.Init's check before the datastores open. It
+// looks at the backend name only, so no other error in the section can hide
+// it. A file:// reference is resolved here with the same resolver
+// ProcessSecrets registers, since it needs no datastore, and its value is
+// checked (#3385). A reference that secret resolution will never resolve
+// (secrets disabled, or file:// with the file resolver off) is refused as it
+// stands, as validateSDNBackend would refuse it after the stores opened. Any
+// other reference (kms://, ...) may need the datastores: it passes here and
+// validateSDNBackend checks its resolved value.
+func (app *App) preflightSDNBackend(ctx context.Context) error {
 	name, ok := app.sdnIPAMBackend()
-	if !ok || bootstrap.IsSecretURI(name) {
+	if !ok {
 		return nil
 	}
-	return checkIPAMBackend(name)
+	if !bootstrap.IsSecretURI(name) {
+		return checkIPAMBackend(name)
+	}
+	if app.SecretsConfig == nil || !app.SecretsConfig.Enabled {
+		return checkIPAMBackend(name)
+	}
+	if !strings.HasPrefix(name, bootstrap.SchemeFile) {
+		return nil
+	}
+	if !app.SecretsConfig.File {
+		return checkIPAMBackend(name)
+	}
+	var logger *slog.Logger
+	if app.Logger != nil {
+		logger = app.Logger.Slog()
+	}
+	value, err := secrets.NewFileResolver(logger).Resolve(ctx, name)
+	if err != nil {
+		return &WrappedError{Msg: "sdn ipam backend", Err: err}
+	}
+	defer value.Clear()
+	return value.WithBytes(func(resolved []byte) error {
+		return checkIPAMBackend(string(resolved))
+	})
 }
 
 // validateSDNBackend checks the backend name as it stands, after secret

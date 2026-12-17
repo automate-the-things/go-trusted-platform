@@ -257,17 +257,17 @@ func secretsFileBackendApp(t *testing.T, backend string) *App {
 	return a
 }
 
-// TestInit_SecretsFileDHTBackendStopsStores gives the removed backend
-// through a secrets.file reference. The preflight lets the reference
-// through, the resolved value is refused after ProcessSecrets, and the
-// datastores already started are stopped before Init returns (#3352). Not
-// parallel: it replaces initStoresFn.
-func TestInit_SecretsFileDHTBackendStopsStores(t *testing.T) {
-	factory := &lifecycleFactoryStub{}
+// TestInit_SecretsFileDHTBackendOpensNoDatastore gives the removed backend
+// through a secrets.file reference: the preflight resolves the file and
+// refuses its value before the datastores start, so a standalone startup
+// opens no QuicBaaS factory for it (#3385). Not parallel: it replaces
+// initStoresFn.
+func TestInit_SecretsFileDHTBackendOpensNoDatastore(t *testing.T) {
+	starts := 0
 	original := initStoresFn
-	initStoresFn = func(a *App) error {
-		a.daoFactory = factory
-		return factory.Start(context.Background())
+	initStoresFn = func(*App) error {
+		starts++
+		return nil
 	}
 	t.Cleanup(func() { initStoresFn = original })
 
@@ -277,9 +277,59 @@ func TestInit_SecretsFileDHTBackendStopsStores(t *testing.T) {
 	if !errors.As(err, &target) || target.Backend != "dht" {
 		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
 	}
-	if factory.stops != 1 || factory.IsStarted() {
-		t.Fatalf("datastores left running after a rejected backend (stops %d, started %v)",
-			factory.stops, factory.IsStarted())
+	if starts != 0 || a.daoFactory != nil {
+		t.Fatalf("datastores started %d time(s) for a rejected file-backed backend", starts)
+	}
+}
+
+// TestPreflightSDNBackend_UnresolvableReferenceRefused refuses, before the
+// datastores open, a reference that secret resolution will never resolve:
+// secrets disabled, or a file:// reference with the file resolver off
+// (#3385). A reference that needs the datastores still passes.
+func TestPreflightSDNBackend_UnresolvableReferenceRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		secrets *SecretsConfig
+		backend string
+		refused bool
+	}{
+		{name: "no secrets section", secrets: nil, refused: true},
+		{name: "secrets disabled", secrets: &SecretsConfig{File: true}, refused: true},
+		{name: "file resolver off", secrets: &SecretsConfig{Enabled: true}, refused: true},
+		{name: "file resolved", secrets: &SecretsConfig{Enabled: true, File: true}},
+		{name: "kms reference", secrets: &SecretsConfig{Enabled: true}, backend: "kms://sdn/ipam-backend"},
+		{name: "kms reference secrets off", secrets: nil, backend: "kms://sdn/ipam-backend", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := secretsFileBackendApp(t, "memory")
+			a.SecretsConfig = tc.secrets
+			if tc.backend != "" {
+				a.SDNConfig.IPAM.Backend = tc.backend
+			}
+			err := a.preflightSDNBackend(context.Background())
+			var target sdn.ErrIPAMBackendUnknown
+			if tc.refused != errors.As(err, &target) {
+				t.Fatalf("refused = %v, want %v (err %v)", err != nil, tc.refused, err)
+			}
+			if !tc.refused && err != nil {
+				t.Fatalf("preflight: %v", err)
+			}
+		})
+	}
+}
+
+// TestPreflightSDNBackend_UnreadableFileRefused fails the preflight when the
+// file:// reference cannot be read, before the datastores open.
+func TestPreflightSDNBackend_UnreadableFileRefused(t *testing.T) {
+	t.Parallel()
+
+	a := secretsFileBackendApp(t, "memory")
+	a.SDNConfig.IPAM.Backend = "file://" + filepath.Join(t.TempDir(), "missing")
+	if err := a.preflightSDNBackend(context.Background()); err == nil {
+		t.Fatal("want an error for an unreadable backend file")
 	}
 }
 
@@ -291,7 +341,7 @@ func TestSecretsFileValidBackend(t *testing.T) {
 
 	a := secretsFileBackendApp(t, "memory")
 	a.Logger = logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)
-	if err := a.preflightSDNBackend(); err != nil {
+	if err := a.preflightSDNBackend(context.Background()); err != nil {
 		t.Fatalf("preflight must let a secret reference through, got %v", err)
 	}
 	if _, err := a.ProcessSecrets(context.Background(), a.SecretsConfig); err != nil {
@@ -323,7 +373,7 @@ func TestValidateSDNBackend_UnresolvedReferenceRefused(t *testing.T) {
 	t.Parallel()
 
 	a := secretsFileBackendApp(t, "memory")
-	if err := a.preflightSDNBackend(); err != nil {
+	if err := a.preflightSDNBackend(context.Background()); err != nil {
 		t.Fatalf("preflight: %v", err)
 	}
 	var target sdn.ErrIPAMBackendUnknown
