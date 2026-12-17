@@ -78,17 +78,12 @@ platformctl service --help
 
 curl -s        https://platform.example.com/api/v1/platform/services
 curl -s        https://platform.example.com/api/v1/platform/services/dns
-curl -s -X POST https://platform.example.com/api/v1/platform/services/dns/start
-curl -s -X POST https://platform.example.com/api/v1/platform/services/dns/stop
-curl -s -X POST https://platform.example.com/api/v1/platform/services/dns/restart
 ```
 
-**Start, stop and restart are refused for every service today.** `tpm`, `sdn`,
-`compute`, `dns`, `acme`, `webservice` and `attestation` are built once by
-`platformd serve` and live as long as the process, so each verb answers
-`service <name> cannot be started or stopped at runtime: <reason>` and changes
-nothing (409 on REST, `FailedPrecondition` on gRPC and the Unix socket,
-`StatusInvalidRequest` on QUIC, `-32007` on MCP). Restart the daemon instead:
+**Services are listed, not started or stopped.** `tpm`, `sdn`, `compute`,
+`dns`, `acme`, `webservice` and `attestation` are built once by
+`platformd serve` and live as long as the process, so the daemon offers no
+start, stop or restart. Restart the daemon instead:
 `systemctl restart platformd`. `list` and `get` report what is actually
 running, read from the subsystem itself. The reasons per service are in
 [api.md](api.md) §2.
