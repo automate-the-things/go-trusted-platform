@@ -14,15 +14,11 @@
 package platform
 
 import (
-	"context"
 	"net/http"
 	"time"
 
 	"github.com/gorilla/mux"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -107,113 +103,6 @@ func (h *PlatformHandlers) GetService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.respWriter.Success200(w, r, svcInfo)
-}
-
-// StartService handles POST /api/v1/platform/services/{service}/start
-func (h *PlatformHandlers) StartService(w http.ResponseWriter, r *http.Request) {
-	if h.servicesManager == nil {
-		h.respWriter.Error500(w, r, ErrServiceRegistryNotConfigured{})
-		return
-	}
-
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	ctx := r.Context()
-	svcType := serviceTypeFromName(serviceName)
-
-	_, err := h.servicesManager.StartService(ctx, &platformv1.StartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		// Check for specific error types
-		h.writeServiceError(w, r, err, ErrServiceStartFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	h.respWriter.Success200(w, r, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "start",
-		Success: true,
-		Message: "service started successfully",
-	})
-}
-
-// StopService handles POST /api/v1/platform/services/{service}/stop
-func (h *PlatformHandlers) StopService(w http.ResponseWriter, r *http.Request) {
-	if h.servicesManager == nil {
-		h.respWriter.Error500(w, r, ErrServiceRegistryNotConfigured{})
-		return
-	}
-
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	ctx := r.Context()
-	svcType := serviceTypeFromName(serviceName)
-
-	_, err := h.servicesManager.StopService(ctx, &platformv1.StopServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		h.writeServiceError(w, r, err, ErrServiceStopFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	h.respWriter.Success200(w, r, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "stop",
-		Success: true,
-		Message: "service stopped successfully",
-	})
-}
-
-// RestartService handles POST /api/v1/platform/services/{service}/restart
-func (h *PlatformHandlers) RestartService(w http.ResponseWriter, r *http.Request) {
-	if h.servicesManager == nil {
-		h.respWriter.Error500(w, r, ErrServiceRegistryNotConfigured{})
-		return
-	}
-
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	ctx := r.Context()
-	svcType := serviceTypeFromName(serviceName)
-
-	// Use a reasonable timeout for restart operations
-	restartCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	_, err := h.servicesManager.RestartService(restartCtx, &platformv1.RestartServiceRequest{
-		Service:        svcType,
-		TimeoutSeconds: 30,
-	})
-	if err != nil {
-		h.writeServiceError(w, r, err, ErrServiceStartFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	h.respWriter.Success200(w, r, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "restart",
-		Success: true,
-		Message: "service restarted successfully",
-	})
-}
-
-// writeServiceError answers a failed start, stop or restart. A classified
-// gRPC status (a refused process-owned service, an unknown service, one
-// already running or not running) goes through the shared protorest mapper,
-// so REST answers it with the same class as every other transport. Anything
-// unclassified is a failure of the verb itself and stays a 500.
-func (h *PlatformHandlers) writeServiceError(w http.ResponseWriter, r *http.Request, err error, failure error) {
-	switch status.Code(err) {
-	case codes.Unknown, codes.Internal:
-		h.respWriter.Error500(w, r, failure)
-	default:
-		protorest.WriteError(w, r, h.respWriter, err)
-	}
 }
 
 // serviceStatusToString converts a protobuf ServiceStatus to string

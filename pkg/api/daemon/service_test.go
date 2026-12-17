@@ -15,7 +15,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -579,14 +578,8 @@ func TestService_GetServiceStatus(t *testing.T) {
 		mock := newMockService("tpm")
 		_ = svc.RegisterService(mock)
 
-		// Start the service
 		ctx := context.Background()
-		_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-		if err != nil {
-			t.Fatalf("StartService() error: %v", err)
-		}
+		startForTest(t, svc, "tpm")
 
 		current = current.Add(90 * time.Second)
 
@@ -633,397 +626,25 @@ func TestService_CurrentTime(t *testing.T) {
 	})
 }
 
-func TestService_StartService(t *testing.T) {
-	t.Run("successful start", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		mock := newMockService("tpm")
-		_ = svc.RegisterService(mock)
-
-		ctx := context.Background()
-		resp, err := svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-
-		if err != nil {
-			t.Errorf("StartService() error: %v", err)
-		}
-
-		if resp == nil {
-			t.Fatal("StartService() returned nil response")
-		}
-
-		if !resp.Status.Success {
-			t.Error("status should indicate success")
-		}
-
-		if resp.Service.Status != platformv1.ServiceStatus_SERVICE_STATUS_RUNNING {
-			t.Errorf("service status = %v, want RUNNING", resp.Service.Status)
-		}
-
-		// Verify mock was actually started
-		if !mock.IsRunning() {
-			t.Error("mock service should be running")
-		}
-
-		if mock.startCount.Load() != 1 {
-			t.Errorf("start count = %d, want 1", mock.startCount.Load())
-		}
-	})
-
-	t.Run("service not found", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		ctx := context.Background()
-		_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-
-		if err == nil {
-			t.Error("StartService() should return error for non-existent service")
-		}
-
-		st, ok := status.FromError(err)
-		if !ok {
-			t.Fatalf("expected gRPC status error, got %T", err)
-		}
-
-		if st.Code() != codes.NotFound {
-			t.Errorf("error code = %v, want NotFound", st.Code())
-		}
-	})
-
-	t.Run("start already running service", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		mock := newMockService("tpm")
-		_ = svc.RegisterService(mock)
-
-		ctx := context.Background()
-
-		// Start once
-		_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-		if err != nil {
-			t.Fatalf("first StartService() error: %v", err)
-		}
-
-		// Try to start again
-		_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-
-		if err == nil {
-			t.Error("StartService() should return error for already running service")
-		}
-
-		st, ok := status.FromError(err)
-		if !ok {
-			t.Fatalf("expected gRPC status error, got %T", err)
-		}
-
-		if st.Code() != codes.AlreadyExists {
-			t.Errorf("error code = %v, want AlreadyExists", st.Code())
-		}
-	})
-
-	t.Run("service start returns error", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		mock := newMockService("tpm")
-		mock.startErr = errors.New("start failed")
-		_ = svc.RegisterService(mock)
-
-		ctx := context.Background()
-		_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-
-		if err == nil {
-			t.Error("StartService() should return error when service start fails")
-		}
-
-		st, ok := status.FromError(err)
-		if !ok {
-			t.Fatalf("expected gRPC status error, got %T", err)
-		}
-
-		if st.Code() != codes.Internal {
-			t.Errorf("error code = %v, want Internal", st.Code())
-		}
-
-		// Verify service is in error state
-		state := svc.services["tpm"]
-		svcStatus := platformv1.ServiceStatus(state.status.Load())
-		if svcStatus != platformv1.ServiceStatus_SERVICE_STATUS_ERROR {
-			t.Errorf("service status = %v, want ERROR", svcStatus)
-		}
-	})
-}
-
-func TestService_StopService(t *testing.T) {
-	t.Run("successful stop", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		mock := newMockService("tpm")
-		_ = svc.RegisterService(mock)
-
-		ctx := context.Background()
-
-		// Start the service first
-		_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-		if err != nil {
-			t.Fatalf("StartService() error: %v", err)
-		}
-
-		// Stop the service
-		resp, err := svc.StopService(ctx, &platformv1.StopServiceRequest{
-			Service:        platformv1.ServiceType_SERVICE_TYPE_TPM,
-			Force:          false,
-			TimeoutSeconds: 5,
-		})
-
-		if err != nil {
-			t.Errorf("StopService() error: %v", err)
-		}
-
-		if resp == nil {
-			t.Fatal("StopService() returned nil response")
-		}
-
-		if !resp.Status.Success {
-			t.Error("status should indicate success")
-		}
-
-		// Verify mock was actually stopped
-		if mock.IsRunning() {
-			t.Error("mock service should not be running")
-		}
-
-		if mock.stopCount.Load() != 1 {
-			t.Errorf("stop count = %d, want 1", mock.stopCount.Load())
-		}
-	})
-
-	t.Run("service not found", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		ctx := context.Background()
-		_, err = svc.StopService(ctx, &platformv1.StopServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-
-		if err == nil {
-			t.Error("StopService() should return error for non-existent service")
-		}
-
-		st, ok := status.FromError(err)
-		if !ok {
-			t.Fatalf("expected gRPC status error, got %T", err)
-		}
-
-		if st.Code() != codes.NotFound {
-			t.Errorf("error code = %v, want NotFound", st.Code())
-		}
-	})
-
-	t.Run("stop already stopped service", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		mock := newMockService("tpm")
-		_ = svc.RegisterService(mock)
-
-		ctx := context.Background()
-
-		// Try to stop without starting
-		_, err = svc.StopService(ctx, &platformv1.StopServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-
-		if err == nil {
-			t.Error("StopService() should return error for already stopped service")
-		}
-
-		st, ok := status.FromError(err)
-		if !ok {
-			t.Fatalf("expected gRPC status error, got %T", err)
-		}
-
-		if st.Code() != codes.FailedPrecondition {
-			t.Errorf("error code = %v, want FailedPrecondition", st.Code())
-		}
-	})
-
-	t.Run("force stop on error", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		mock := newMockService("tpm")
-		mock.stopErr = errors.New("stop failed")
-		_ = svc.RegisterService(mock)
-
-		ctx := context.Background()
-
-		// Start the service
-		_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-		if err != nil {
-			t.Fatalf("StartService() error: %v", err)
-		}
-
-		// Force stop should succeed even with error
-		resp, err := svc.StopService(ctx, &platformv1.StopServiceRequest{
-			Service:        platformv1.ServiceType_SERVICE_TYPE_TPM,
-			Force:          true,
-			TimeoutSeconds: 5,
-		})
-
-		// Force stop ignores errors
-		if err != nil {
-			t.Errorf("force StopService() should not return error: %v", err)
-		}
-
-		if resp == nil {
-			t.Fatal("StopService() returned nil response")
-		}
-
-		if !resp.Status.Success {
-			t.Error("force stop should succeed")
-		}
-	})
-
-	t.Run("graceful stop with error", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		mock := newMockService("tpm")
-		mock.stopErr = errors.New("stop failed")
-		_ = svc.RegisterService(mock)
-
-		ctx := context.Background()
-
-		// Start the service
-		_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-		if err != nil {
-			t.Fatalf("StartService() error: %v", err)
-		}
-
-		// Graceful stop should return error
-		_, err = svc.StopService(ctx, &platformv1.StopServiceRequest{
-			Service:        platformv1.ServiceType_SERVICE_TYPE_TPM,
-			Force:          false,
-			TimeoutSeconds: 5,
-		})
-
-		if err == nil {
-			t.Error("graceful StopService() should return error when service stop fails")
-		}
-	})
-}
-
-func TestService_RestartService(t *testing.T) {
-	t.Run("successful restart", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		mock := newMockService("tpm")
-		_ = svc.RegisterService(mock)
-
-		ctx := context.Background()
-
-		// Start the service first
-		_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-		if err != nil {
-			t.Fatalf("StartService() error: %v", err)
-		}
-
-		// Restart the service
-		resp, err := svc.RestartService(ctx, &platformv1.RestartServiceRequest{
-			Service:        platformv1.ServiceType_SERVICE_TYPE_TPM,
-			TimeoutSeconds: 5,
-		})
-
-		if err != nil {
-			t.Errorf("RestartService() error: %v", err)
-		}
-
-		if resp == nil {
-			t.Fatal("RestartService() returned nil response")
-		}
-
-		if !resp.Status.Success {
-			t.Error("status should indicate success")
-		}
-
-		// Verify service was stopped and started
-		if mock.stopCount.Load() != 1 {
-			t.Errorf("stop count = %d, want 1", mock.stopCount.Load())
-		}
-
-		if mock.startCount.Load() != 2 {
-			t.Errorf("start count = %d, want 2", mock.startCount.Load())
-		}
-
-		if !mock.IsRunning() {
-			t.Error("service should be running after restart")
-		}
-	})
-
-	t.Run("restart not running service", func(t *testing.T) {
-		svc, err := NewService(DefaultConfig())
-		if err != nil {
-			t.Fatalf("NewService() error: %v", err)
-		}
-
-		mock := newMockService("tpm")
-		_ = svc.RegisterService(mock)
-
-		ctx := context.Background()
-
-		// Try to restart without starting
-		_, err = svc.RestartService(ctx, &platformv1.RestartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
-
-		if err == nil {
-			t.Error("RestartService() should return error for stopped service")
-		}
-	})
+// startForTest starts a registered service the way autoStartServices does.
+// No API verb starts a service any more (row daemon, #3329), so tests that
+// need a running service, for uptime or for Shutdown to stop, start it here.
+func startForTest(t *testing.T, svc *Service, name string) {
+	t.Helper()
+	svc.mu.RLock()
+	state, ok := svc.services[name]
+	svc.mu.RUnlock()
+	if !ok {
+		t.Fatalf("service %q is not registered", name)
+	}
+	if err := state.service.Start(context.Background()); err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
+	state.mu.Lock()
+	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_RUNNING))
+	state.startedAt = svc.currentTime()
+	state.startCount.Add(1)
+	state.mu.Unlock()
 }
 
 func TestService_Shutdown(t *testing.T) {
@@ -1082,12 +703,7 @@ func TestService_Shutdown(t *testing.T) {
 			mock := newMockService(st.name)
 			mocks = append(mocks, mock)
 			_ = svc.RegisterService(mock)
-			_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-				Service: st.svcType,
-			})
-			if err != nil {
-				t.Fatalf("StartService(%s) error: %v", st.name, err)
-			}
+			startForTest(t, svc, st.name)
 		}
 
 		// Shutdown
@@ -1121,15 +737,10 @@ func TestService_Shutdown(t *testing.T) {
 			_ = svc.RegisterService(mock)
 
 			ctx := context.Background()
-			_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{
-				Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-			})
-			if err != nil {
-				t.Fatalf("StartService() error: %v", err)
-			}
+			startForTest(t, svc, "tpm")
 
 			start := time.Now()
-			_, err = svc.Shutdown(ctx, &platformv1.ShutdownRequest{
+			resp, err := svc.Shutdown(ctx, &platformv1.ShutdownRequest{
 				Graceful:       false,
 				TimeoutSeconds: 1,
 			})
@@ -1143,6 +754,12 @@ func TestService_Shutdown(t *testing.T) {
 			// service's stop delay.
 			if elapsed != time.Second {
 				t.Errorf("force shutdown took %v, want the 1s timeout", elapsed)
+			}
+			if resp == nil {
+				t.Fatal("Shutdown() returned a nil response")
+			}
+			if !resp.GetStatus().GetSuccess() {
+				t.Errorf("force shutdown should report success, got status %v", resp.GetStatus())
 			}
 		})
 	})
