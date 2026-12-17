@@ -225,6 +225,18 @@ func TestAssess_OwnedPodFoldedIntoDeployment(t *testing.T) {
 	}
 }
 
+// An owner of a kind kubemap knows is cluster-scoped has no namespace and
+// still folds a namespaced object it controls.
+func TestAssess_ClusterScopedOwnerFolds(t *testing.T) {
+	in := "apiVersion: v1\nkind: Node\nmetadata: {name: n1, uid: n-1}\n---\n" +
+		"apiVersion: v1\nkind: Pod\nmetadata: {name: mirror, namespace: kube-system, uid: p-1, " +
+		"ownerReferences: [{kind: Node, name: n1, uid: n-1, controller: true}]}\nspec: {containers: [{name: c, image: c:1}]}\n"
+	rep := assessReport(t, writeFile(t, t.TempDir(), "node.yaml", in))
+	if len(rep.Objects) != 1 || rep.Objects[0].Kind != "Node" || len(rep.Objects[0].Owned) != 1 {
+		t.Fatalf("objects %+v; want the Node owning its Pod", rep.Objects)
+	}
+}
+
 // An object is folded only under an owner that is surely the one that made
 // it; otherwise it is listed and counted itself.
 func TestAssess_OwnerNotSurelyFoundIsListed(t *testing.T) {
@@ -241,10 +253,17 @@ func TestAssess_OwnerNotSurelyFoundIsListed(t *testing.T) {
 		pod("no-uid", "shop", "[{kind: ReplicaSet, name: rs, controller: true}]") +
 		pod("loop-a", "shop", "[{kind: Pod, name: loop-b, uid: u-loop-b, controller: true}]") +
 		pod("loop-b", "shop", "[{kind: Pod, name: loop-a, uid: u-loop-a, controller: true}]") +
-		pod("self", "shop", "[{kind: Pod, name: self, uid: u-self, controller: true}]")
+		pod("self", "shop", "[{kind: Pod, name: self, uid: u-self, controller: true}]") +
+		// Under a self-reference: the loop keeps it listed too.
+		pod("under-self", "shop", "[{kind: Pod, name: self, uid: u-self, controller: true}]") +
+		// An owner with its namespace omitted is not proven cluster-scoped:
+		// a namespaced ReplicaSet may be in any namespace.
+		"apiVersion: apps/v1\nkind: ReplicaSet\nmetadata: {name: rs-nons, uid: r-2}\n" +
+		"spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {containers: [{name: c, image: c:1}]}}}\n---\n" +
+		pod("unscoped-owner", "dev", "[{kind: ReplicaSet, name: rs-nons, uid: r-2, controller: true}]")
 	rep := assessReport(t, writeFile(t, t.TempDir(), "pods.yaml", in))
-	if len(rep.Objects) != 9 {
-		t.Fatalf("listed %d objects, want all 9", len(rep.Objects))
+	if len(rep.Objects) != 12 {
+		t.Fatalf("listed %d objects, want all 12", len(rep.Objects))
 	}
 	for _, o := range rep.Objects {
 		if len(o.Owned) != 0 {
