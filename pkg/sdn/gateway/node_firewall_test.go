@@ -133,13 +133,10 @@ func newTestRuntime() *GatewayRuntime {
 // enabled and the test runtime injected.
 func firewallGatewayConfig() *GatewayConfig {
 	return &GatewayConfig{
-		Enabled:       true,
-		ID:            "fw-handler-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		Firewall:      &FirewallConfig{Enabled: true, DefaultPolicy: "deny"},
-		Runtime:       newTestRuntime(),
+		Enabled:  true,
+		ID:       "fw-handler-gw",
+		Firewall: &FirewallConfig{Enabled: true, DefaultPolicy: "deny"},
+		Runtime:  newTestRuntime(),
 	}
 }
 
@@ -147,12 +144,9 @@ func firewallGatewayConfig() *GatewayConfig {
 // and the test runtime injected.
 func natGatewayConfig() *GatewayConfig {
 	return &GatewayConfig{
-		Enabled:       true,
-		ID:            "nat-handler-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		Uplinks:       []UplinkConfig{{Name: "eth0", MTU: 1500}},
+		Enabled: true,
+		ID:      "nat-handler-gw",
+		Uplinks: []UplinkConfig{{Name: "eth0", MTU: 1500}},
 		NAT: &NATConfig{
 			Enabled:        true,
 			ExternalIP:     "203.0.113.10",
@@ -173,8 +167,6 @@ func startGateway(t *testing.T, cfg *GatewayConfig) *Gateway {
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	if err := gw.Start(context.Background()); err != nil {
 		t.Fatalf("failed to start gateway: %v", err)
@@ -222,8 +214,6 @@ func TestFirewallServiceHandler_MissingRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	err = gw.Start(context.Background())
 	if err == nil {
@@ -300,8 +290,6 @@ func TestNATServiceHandler_MissingRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	err = gw.Start(context.Background())
 	if err == nil {
@@ -321,8 +309,6 @@ func TestNATServiceHandler_InvalidConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	err = gw.Start(context.Background())
 	if err == nil {
@@ -335,11 +321,8 @@ func TestNATServiceHandler_InvalidConfig(t *testing.T) {
 
 func TestGateway_HealthAccessors_NotRegistered(t *testing.T) {
 	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "plain-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      "plain-gw",
 	}
 	gw, err := NewGateway(cfg)
 	if err != nil {
