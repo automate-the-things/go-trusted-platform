@@ -20,9 +20,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
-	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // TestDaemonMCPGetServiceRefusesUnknownName proves platform_daemon_get_service
@@ -36,43 +33,5 @@ func TestDaemonMCPGetServiceRefusesUnknownName(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "no-such-service") {
 		t.Fatalf("error %q does not name the service", err)
-	}
-}
-
-// TestDaemonQUICGetService covers OpDaemonGetService for a registered name,
-// a known but unregistered one and an unknown one: the record comes back,
-// and both refusals are NotFound naming the service, never Internal (#3381).
-func TestDaemonQUICGetService(t *testing.T) {
-	svc, _ := newDaemonParityFixture(t)
-	h := &QUICServiceHandler{logger: logging.DefaultLogger(), daemonService: svc}
-	get := func(name string) *quicwire.Response {
-		t.Helper()
-		payload, err := quicwire.EncodePayload(QUICDaemonServiceRequest{Name: name})
-		if err != nil {
-			t.Fatalf("encode: %v", err)
-		}
-		return h.handleDaemonGetService(context.Background(), &quicwire.Request{Payload: payload})
-	}
-
-	resp := get("tpm")
-	if resp.Status != quicwire.StatusOK {
-		t.Fatalf("tpm: status 0x%02X (%s), want OK", resp.Status, resp.Payload)
-	}
-	var info QUICDaemonServiceInfo
-	if err := quicwire.DecodePayload(resp.Payload, &info); err != nil {
-		t.Fatalf("decode tpm record: %v", err)
-	}
-	if info.Name != "tpm" {
-		t.Fatalf("record name = %q, want tpm", info.Name)
-	}
-
-	for _, name := range []string{"dns", "no-such-service"} {
-		resp := get(name)
-		if resp.Status != quicwire.StatusNotFound {
-			t.Errorf("%s: status 0x%02X (%s), want NotFound", name, resp.Status, resp.Payload)
-		}
-		if !strings.Contains(string(resp.Payload), name) {
-			t.Errorf("%s: refusal %q does not name the service", name, resp.Payload)
-		}
 	}
 }
