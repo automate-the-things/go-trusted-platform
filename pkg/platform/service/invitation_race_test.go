@@ -97,7 +97,7 @@ func (f *racingInvitations) acceptStored(t *testing.T, id uint64) {
 	inv, err := f.dao.InvitationDAO.Get(ctx, id)
 	require.NoError(t, err)
 	inv.Accept(time.Now())
-	require.NoError(t, f.dao.InvitationDAO.Save(ctx, inv))
+	require.NoError(t, f.dao.Save(ctx, inv))
 }
 
 func (f *racingInvitations) status(t *testing.T, id uint64) entities.InvitationStatus {
@@ -113,7 +113,7 @@ func TestCreateInitialAdmin_LegacyOwnerAcceptedMidRetireStaysAccepted(t *testing
 	legacy, err := entities.NewInvitation("tenant-r", "old-owner@example.com", "admin", 1, time.Hour, time.Now())
 	require.NoError(t, err)
 	legacy.InitialAdmin = true
-	require.NoError(t, f.dao.InvitationDAO.Save(ctx, legacy))
+	require.NoError(t, f.dao.Save(ctx, legacy))
 
 	f.dao.afterPending = func() { f.acceptStored(t, legacy.ID) }
 	_, err = f.service.CreateInitialAdmin(ctx, &CreateInvitationRequest{
@@ -129,7 +129,7 @@ func (f *racingInvitations) pendingStored(t *testing.T, email string) *entities.
 	t.Helper()
 	inv, err := entities.NewInvitation("tenant-r", email, "viewer", 1, time.Hour, time.Now())
 	require.NoError(t, err)
-	require.NoError(t, f.dao.InvitationDAO.Save(context.Background(), inv))
+	require.NoError(t, f.dao.Save(context.Background(), inv))
 	return inv
 }
 
