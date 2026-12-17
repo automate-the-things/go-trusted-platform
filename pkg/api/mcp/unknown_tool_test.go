@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func TestToolsCall_UnknownToolIsMethodNotFound(t *testing.T) {
 	server := NewServer(newMockServiceProvider(), nil, newTestLogger())
 	for _, name := range []string{"platform_not_a_real_tool", "start_service", "stop_service", "restart_service"} {
 		t.Run(name, func(t *testing.T) {
-			if server.tools.HasTool(name) {
+			if server.tools.hasTool(name) {
 				t.Fatalf("%s is registered; the test needs an unknown name", name)
 			}
 			resp := callTool(t, server, name)
@@ -42,7 +43,49 @@ func TestToolsCall_UnknownToolIsMethodNotFound(t *testing.T) {
 			if !strings.Contains(resp.Error.Message, name) {
 				t.Errorf("message %q does not name the tool %s", resp.Error.Message, name)
 			}
+			assertErrorDataOnWire(t, resp, name)
 		})
+	}
+}
+
+// TestToolsCall_EmptyToolNameKeepsErrorData: an empty name is an unknown
+// tool too, and error.data still carries it on the wire as "" (#3393).
+func TestToolsCall_EmptyToolNameKeepsErrorData(t *testing.T) {
+	server := NewServer(newMockServiceProvider(), nil, newTestLogger())
+	resp := callTool(t, server, "")
+	if resp.Error == nil {
+		t.Fatal("tools/call with an empty name succeeded, want MethodNotFound")
+	}
+	if resp.Error.Code != mcpwire.MethodNotFound {
+		t.Errorf("code = %d, want %d (MethodNotFound)", resp.Error.Code, mcpwire.MethodNotFound)
+	}
+	assertErrorDataOnWire(t, resp, "")
+}
+
+// assertErrorDataOnWire encodes resp as a client receives it and checks that
+// error.data is present and equals want.
+func assertErrorDataOnWire(t *testing.T, resp *mcpwire.JSONRPCResponse, want string) {
+	t.Helper()
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal response: %v", err)
+	}
+	var wire struct {
+		Error map[string]json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	data, ok := wire.Error["data"]
+	if !ok {
+		t.Fatalf("error.data missing from %s", raw)
+	}
+	var got string
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("error.data %s is not a string: %v", data, err)
+	}
+	if got != want {
+		t.Errorf("error.data = %q, want %q", got, want)
 	}
 }
 
