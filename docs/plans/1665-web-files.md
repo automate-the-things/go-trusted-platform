@@ -45,6 +45,18 @@ deleted and no code changes with this inventory.
 
 | Branch path (`web/…`) | Status | Console path | Verdict | Note |
 |---|---|---|---|---|
+| `src/utils/cookie.test.ts` | A +159/-0 | none (absent) | lacks, needed (test) | unit test of `src/utils/cookie.ts`, which the console has byte-identical; console tests of it: none |
+| `src/utils/dns-record-type.test.ts` | A +60/-0 | none (absent) | lacks, needed (test) | unit test of `src/utils/dns-record-type.ts`, which the console has byte-identical; console tests of it: none |
+| `src/utils/dynamic-route.test.ts` | A +97/-0 | none (absent) | lacks, needed (test) | unit test of `src/utils/dynamic-route.ts`, which the console has byte-identical; console tests of it: none |
+| `src/utils/eab-expiry.test.ts` | A +24/-0 | none (absent) | obsolete | test of `src/utils/eab-expiry.ts`, goes with it |
+| `src/utils/eab-expiry.ts` | A +19/-0 | none (absent) | obsolete | used only by the branch's EAB detail page; the console's EAB page (`ca/eab/page.tsx`, #2050) shows the credential and its expiry in the list |
+| `src/utils/eab-status.test.ts` | A +24/-0 | none (absent) | obsolete | test of `src/utils/eab-status.ts`, goes with it |
+| `src/utils/eab-status.ts` | A +11/-0 | none (absent) | obsolete | used only by the branch's EAB detail page, superseded like `eab-expiry.ts` |
+| `src/utils/errors.test.ts` | A +40/-0 | none (absent) | lacks, needed (test) | unit test of `src/utils/errors.ts`, which the console has byte-identical; console tests of it: none |
+| `src/utils/getBaseUrl.test.ts` | A +67/-0 | none (absent) | lacks, needed (test) | unit test of `src/utils/getBaseUrl.ts`, which the console has byte-identical; console tests of it: none |
+| `src/utils/jwt.test.ts` | A +155/-0 | none (absent) | lacks, needed (test) | unit test of `src/utils/jwt.ts`, which the console has byte-identical; console tests of it: none |
+| `src/utils/pem-base64.test.ts` | A +29/-0 | none (absent) | lacks, needed | test of `src/utils/pem-base64.ts`, goes with it |
+| `src/utils/pem-base64.ts` | A +34/-0 | none (absent) | lacks, needed | PEM to base64 DER for the CA sign page (`ca/sign`, CAService.SignCSR); the console has no CSR signing page |
 
 ## Total
 
