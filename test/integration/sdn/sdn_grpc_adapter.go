@@ -262,7 +262,6 @@ func (g *SDNGRPCAdapter) GetGatewayStatus(ctx context.Context) (*GatewayStatusRe
 		Modes:   modes,
 		Tier:    status.Tier,
 		Healthy: status.Healthy,
-		Age:     time.Duration(status.UptimeSeconds) * time.Second,
 	}, nil
 }
 
