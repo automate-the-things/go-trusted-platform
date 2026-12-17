@@ -168,7 +168,11 @@ deleted and no code changes with this inventory.
 | `src/app/admin/tenants/tenant-state.ts` | A +9/-0 | none (absent) | lacks, needed | tenant state labels for the admin tenants pages |
 | `src/app/invite/page.test.tsx` | A +63/-0 | none (absent) | equivalent | test of `src/app/invite/page.tsx`, goes with it |
 | `src/app/invite/page.tsx` | A +107/-0 | none (absent) | equivalent | invite landing with the token in the query; same flow as `(auth)/invite/[token]`, covered by the console's `app/auth/webauthn/page.tsx` |
-
-## Total
-
-To be written when every directory is done.
+| `src/app/(dashboard)/attestation/[id]/page.test.tsx` | A +62/-0 | none (absent) | lacks, needed (test) | unit test of `src/app/(dashboard)/attestation/[id]/page.tsx`, which the console has byte-identical; console tests of it: none |
+| `src/app/(dashboard)/attestation/collect/page.test.tsx` | A +62/-0 | `web/src/app/(dashboard)/attestation/collect/page.test.tsx` (console newer) | obsolete | written against the merge-base `src/app/(dashboard)/attestation/collect/page.tsx`; the console's copy is newer (row PRs); console tests: `page.test.tsx` |
+| `src/app/(dashboard)/attestation/collect/page.tsx` | A +207/-0 | `web/src/app/(dashboard)/attestation/collect/page.tsx` (console newer) | equivalent | the console's copy was rewritten by the row PRs; the branch diff does not apply |
+| `src/app/(dashboard)/attestation/collect/plan.test.ts` | A +44/-0 | none (absent) | obsolete | tests the collect plan helper of the branch's collect page; the console's `attestation/collect/page.tsx` (#2038 rows) is newer, with its own `page.test.tsx` |
+| `src/app/(dashboard)/attestation/eventlogs/page.test.tsx` | A +348/-0 | `web/src/app/(dashboard)/attestation/eventlogs/page.test.tsx` (console newer) | obsolete | written against the merge-base `src/app/(dashboard)/attestation/eventlogs/page.tsx`; the console's copy is newer (row PRs); console tests: `page.test.tsx` |
+| `src/app/(dashboard)/attestation/manifests/page.test.tsx` | A +199/-0 | `web/src/app/(dashboard)/attestation/manifests/page.test.tsx` (console newer) | obsolete | written against the merge-base `src/app/(dashboard)/attestation/manifests/page.tsx`; the console's copy is newer (row PRs); console tests: `page.test.tsx` |
+| `src/app/(dashboard)/attestation/quotes/page.test.tsx` | A +217/-0 | `web/src/app/(dashboard)/attestation/quotes/page.test.tsx` (console newer) | obsolete | written against the merge-base `src/app/(dashboard)/attestation/quotes/page.tsx`; the console's copy is newer (row PRs); console tests: `page.test.tsx` |
+| `src/app/(dashboard)/attestation/verify/page.test.tsx` | A +192/-0 | `web/src/app/(dashboard)/attestation/verify/page.test.tsx` (console newer) | lacks, needed | test of `verify/page.tsx` (no verdict without a stored one), goes with it; the console's own `verify/page.test.tsx` tests its older behaviour |
