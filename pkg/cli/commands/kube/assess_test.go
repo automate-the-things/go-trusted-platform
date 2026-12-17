@@ -343,6 +343,41 @@ func TestAssess_ClusterScopedOwnerFolds(t *testing.T) {
 	}
 }
 
+// Two omitted namespaces do not prove a shared scope: an owner whose kind is
+// not known to be cluster-scoped (a ReplicaSet, a custom resource) folds no
+// dependent whose namespace is also omitted, and the dependent is counted
+// and fails --fail-on on its own; a known cluster-scoped owner still folds a
+// dependent with no namespace.
+func TestAssess_OmittedNamespacesDoNotFold(t *testing.T) {
+	in := "apiVersion: apps/v1\nkind: ReplicaSet\nmetadata: {name: rs, uid: r-1}\n" +
+		"spec: {selector: {matchLabels: {app: a}}, template: {metadata: {labels: {app: a}}, spec: {containers: [{name: c, image: c:1}]}}}\n---\n" +
+		"apiVersion: v1\nkind: Pod\nmetadata: {name: p, uid: p-1, " +
+		"ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: rs, uid: r-1, controller: true}]}\n" +
+		"spec: {hostNetwork: true, containers: [{name: c, image: c:1}]}\n---\n" +
+		"apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: w, uid: w-1}\n---\n" +
+		"apiVersion: v1\nkind: Pod\nmetadata: {name: q, uid: q-1, " +
+		"ownerReferences: [{apiVersion: example.com/v1, kind: Widget, name: w, uid: w-1, controller: true}]}\n" +
+		"spec: {hostNetwork: true, containers: [{name: c, image: c:1}]}\n---\n" +
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: cr, uid: c-1}\n---\n" +
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata: {name: crb, uid: b-1, " +
+		"ownerReferences: [{apiVersion: rbac.authorization.k8s.io/v1, kind: ClusterRole, name: cr, uid: c-1, controller: true}]}\n" +
+		"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cr}\n"
+	file := writeFile(t, t.TempDir(), "omitted.yaml", in)
+	rep := assessReport(t, file)
+	for _, name := range []string{"p", "q"} {
+		if byName(t, rep, "Pod", name).Class != "full-kubernetes" {
+			t.Errorf("Pod %s: not listed as full-kubernetes: %+v", name, rep.Objects)
+		}
+	}
+	if cr := byName(t, rep, "ClusterRole", "cr"); len(cr.Owned) != 1 {
+		t.Errorf("ClusterRole owns %+v, want its ClusterRoleBinding", cr.Owned)
+	}
+	var fe *FailOnError
+	if _, err := runAssess(t, "--fail-on", "full-kubernetes", file); !errors.As(err, &fe) || fe.Objects != 2 {
+		t.Errorf("--fail-on full-kubernetes: %v, want the two Pods counted", err)
+	}
+}
+
 // An object is folded only under an owner that is surely the one that made
 // it; otherwise it is listed and counted itself.
 func TestAssess_OwnerNotSurelyFoundIsListed(t *testing.T) {
