@@ -474,6 +474,33 @@ func (w *walker) managedFields() []map[string]any {
 	return out
 }
 
+// createdFields is the fieldsV1 of each managed fields entry recorded when the
+// object was created and not changed since: its time is the object's
+// creationTimestamp. A reset of managed fields drops every such entry, and an
+// entry a later write records or changes carries that write's time.
+func (w *walker) createdFields() []map[string]any {
+	md, _ := w.root["metadata"].(map[string]any)
+	created, _ := md["creationTimestamp"].(string)
+	if created == "" {
+		return nil
+	}
+	l, _ := md["managedFields"].([]any)
+	var out []map[string]any
+	for _, e := range l {
+		m, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t, _ := m["time"].(string); t != created {
+			continue
+		}
+		if fv, ok := m["fieldsV1"].(map[string]any); ok {
+			out = append(out, fv)
+		}
+	}
+	return out
+}
+
 // owned is true when a manager of the document owns the field at path in
 // fieldsV1 form ("f:spec", "f:ports", ...). An element of a list is named by
 // a "k:{...}" key and matched against elem: every merge key of the key
@@ -521,12 +548,15 @@ func keyMatches(key string, elem map[string]any) bool {
 // with field ownership (a live object), a port no manager owns was allocated
 // by the API server (a LoadBalancer Service's default
 // allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
-// requirement of the workload: no finding. That holds only while the
-// ownership record is complete for the port's context: anchor is a field (in
-// the same fieldsV1 form) a manager owns whenever the request that set the
-// port's context was recorded. When no manager owns the anchor either, as
-// after managed fields were reset and a later update touched other fields,
-// the port's provenance is unknown and it stays a finding. fieldPath is the
+// requirement of the workload: no finding. That holds only when the record
+// proves the port was allocated: anchor, a field (in the same fieldsV1 form)
+// of the port's context, is owned by an entry recorded at the object's
+// creation and unchanged since, so the request that created the port's
+// context did not ask for the port, and no manager has claimed it since.
+// Owning the anchor later proves nothing: after managed fields are reset, a
+// server-side apply can claim an existing port's anchor and leave its node
+// port, which the workload may have requested, unowned. When allocation is
+// not established, the port stays a finding. fieldPath is the
 // field in fieldsV1 form; listAt is the index in both paths of the list
 // element that holds the port, or -1.
 func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker, map[string]any, any) *Rule {
@@ -535,7 +565,7 @@ func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker,
 			return nil
 		}
 		trees := w.managedFields()
-		if trees == nil || owned(trees, fieldPath, listAt, parent) || !owned(trees, anchor, listAt, parent) {
+		if trees == nil || owned(trees, fieldPath, listAt, parent) || !owned(w.createdFields(), anchor, listAt, parent) {
 			return r
 		}
 		return nil

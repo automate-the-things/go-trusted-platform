@@ -347,6 +347,10 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		// Field ownership reset, then a label update: no manager owns the
 		// port element, so its node port may be the workload's.
 		{"live-lb-reset.json", FullKubernetes},
+		// Field ownership reset, then a partial server-side apply claims
+		// the port (port and protocol) but not its node port: owning the
+		// port since that apply does not prove the node port allocated.
+		{"live-lb-reset-apply.json", FullKubernetes},
 	}
 	for _, c := range cases {
 		b, err := os.ReadFile("testdata/services/" + c.file)
@@ -381,13 +385,7 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 	// The health-check node port externalTrafficPolicy Local allocates is the
 	// API server's too; an owned one is the workload's.
 	live := func(owner string) map[string]any {
-		var m map[string]any
-		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[{"manager":"m","fieldsV1":{"f:spec":{` + owner + `"f:type":{},"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}}]},
-			"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
-		if err := json.Unmarshal([]byte(js), &m); err != nil {
-			t.Fatal(err)
-		}
-		return m
+		return liveAt(t, owner, "2026-12-01T00:00:00Z")
 	}
 	if _, ok := findingAt(Walk(live("")), "spec.healthCheckNodePort"); ok {
 		t.Error("an allocated health-check node port is reported")
@@ -397,6 +395,15 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 	}
 	if _, ok := findingAt(Walk(live("")), "spec.ports[0].nodePort"); ok {
 		t.Error("an allocated node port is reported")
+	}
+	// Managed fields reset, then a partial server-side apply claims the
+	// port and externalTrafficPolicy but not the node ports: the anchors
+	// are owned only since that later write, so allocation is not
+	// established and both ports stay findings.
+	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
+		if f, ok := findingAt(Walk(liveAt(t, "", "2026-12-03T00:00:00Z")), p); !ok || f.Class != FullKubernetes {
+			t.Errorf("anchor owned after creation: %s %+v (found %v)", p, f, ok)
+		}
 	}
 	// Ownership reset: a later update owns only a label, so neither port's
 	// provenance is known and both stay findings.
@@ -411,6 +418,20 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 			t.Errorf("reset ownership: %s %+v (found %v)", p, f, ok)
 		}
 	}
+}
+
+// liveAt is a live LoadBalancer Service with externalTrafficPolicy Local,
+// created at 2026-12-01T00:00:00Z, whose one managed fields entry, recorded
+// at at, owns its type, externalTrafficPolicy, its port's port, and owner.
+func liveAt(t *testing.T, owner, at string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","creationTimestamp":"2026-12-01T00:00:00Z","managedFields":[{"manager":"m","operation":"Apply","time":"` + at + `","fieldsV1":{"f:spec":{` + owner + `"f:type":{},"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+	if err := json.Unmarshal([]byte(js), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 // A claim's data source is classified explicitly, whether the claim is
