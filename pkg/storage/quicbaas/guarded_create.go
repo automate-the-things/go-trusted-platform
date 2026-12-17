@@ -182,8 +182,21 @@ func embeddedGuardedRelease(ctx context.Context, svc service.QuicBaaS, key strin
 	return nil
 }
 
-// swapStripes order the embedded swaps of one record within the process.
+// swapStripes order the swaps of one record within the process.
 var swapStripes [64]sync.Mutex
+
+// lockSwapStripe locks the stripe of one record and returns its unlock. The
+// standalone embedded backend does not order one transaction's compare and
+// put against another's, so concurrent swaps of a record could each see the
+// bytes they expected. The embedded store is served by this process alone,
+// whether a swap reaches it directly or through an SDK client's embedded
+// transport, so a fixed set of stripes orders them all; no lock outlives the
+// call and the set never grows.
+func lockSwapStripe(entityType string, id uint64) func() {
+	stripe := &swapStripes[guardedEntityID(fmt.Sprintf("%s/%d", entityType, id))%uint64(len(swapStripes))]
+	stripe.Lock()
+	return stripe.Unlock
+}
 
 // errRecordSwapUnsupported is the compare-and-swap refused on a storage that
 // cannot apply it atomically (no SDK client, or a transport that serves no
@@ -205,14 +218,7 @@ type recordSwapper interface {
 // transaction compares the record (its absence, or its stored value) and
 // puts data when it matches.
 func embeddedSwapRecord(ctx context.Context, svc service.QuicBaaS, entityType string, id, shardID uint64, expected, data []byte) (bool, error) {
-	// The standalone embedded backend does not order one transaction's
-	// compare and put against another's, so concurrent swaps of a record
-	// could each see the bytes they expected. The embedded store is served
-	// by this process alone, so a fixed set of stripes orders them; no lock
-	// outlives the call and the set never grows.
-	stripe := &swapStripes[guardedEntityID(fmt.Sprintf("%s/%d", entityType, id))%uint64(len(swapStripes))]
-	stripe.Lock()
-	defer stripe.Unlock()
+	defer lockSwapStripe(entityType, id)()
 	resp, err := svc.Transaction(ctx, swapRequest(entityType, id, shardID, expected, data))
 	if err != nil {
 		return false, fmt.Errorf("compare-and-swap %s %d: %w", entityType, id, err)
@@ -267,6 +273,9 @@ type transactionRequester interface {
 // nothing ran, so Transaction is tried then; a transport that serves
 // neither refuses the swap with errRecordSwapUnsupported.
 func remoteSwapRecord(ctx context.Context, t transactionRequester, entityType string, id, shardID uint64, expected, data []byte) (bool, error) {
+	// An SDK client of an embedded server reaches the same unordered
+	// backend, so the swap takes the record's stripe too (#3359).
+	defer lockSwapStripe(entityType, id)()
 	req := swapRequest(entityType, id, shardID, expected, data)
 	raw, err := t.Request(ctx, transactionService, "Execute", req)
 	if err != nil && quicbaasErrors.IsUnimplemented(err) {
@@ -285,14 +294,24 @@ func remoteSwapRecord(ctx context.Context, t transactionRequester, entityType st
 	return resp.Succeeded, nil
 }
 
-// swapRecord uses the embedded service's KV transaction; a client without
-// one refuses the swap.
+// swapRecord uses the embedded service's KV transaction; on the remote
+// transport it sends the same KV transaction through the SDK's transport,
+// as SDKStorage.swapRecord does. A client with neither refuses the swap.
 func (c *Client) swapRecord(ctx context.Context, entityType string, id, shardID uint64, expected, data []byte) (bool, error) {
-	svc := c.Service()
-	if svc == nil {
+	c.mu.RLock()
+	svc, sdk := c.service, c.sdk
+	c.mu.RUnlock()
+	if svc != nil {
+		return embeddedSwapRecord(ctx, svc, entityType, id, shardID, expected, data)
+	}
+	if sdk == nil {
 		return false, errRecordSwapUnsupported
 	}
-	return embeddedSwapRecord(ctx, svc, entityType, id, shardID, expected, data)
+	t := sdk.Transport()
+	if t == nil {
+		return false, errRecordSwapUnsupported
+	}
+	return remoteSwapRecord(ctx, t, entityType, id, shardID, expected, data)
 }
 
 // swapRecord uses the embedded service the factory handed the storage; on
