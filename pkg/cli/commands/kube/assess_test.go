@@ -74,13 +74,14 @@ func TestAssess_TableWriteErrorFails(t *testing.T) {
 	}
 	rep := buildReport(objs)
 	var full bytes.Buffer
-	if err := printReport(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &full), cli.OutputFormatTable, rep); err != nil {
+	if err := printReport(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &full), &full, cli.OutputFormatTable, rep); err != nil {
 		t.Fatal(err)
 	}
 	summary := full.Len() - strings.LastIndex(strings.TrimSuffix(full.String(), "\n"), "\n") - 1
 	for _, limit := range []int{0, 10, full.Len() - summary, full.Len() - 1} {
-		p := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &limitWriter{n: limit})
-		if err := printReport(p, cli.OutputFormatTable, rep); err == nil {
+		w := &limitWriter{n: limit}
+		p := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, w)
+		if err := printReport(p, w, cli.OutputFormatTable, rep); err == nil {
 			t.Errorf("writer full after %d of %d bytes: no error", limit, full.Len())
 		}
 	}
