@@ -137,6 +137,19 @@ func TestValidate_IPAM_Backend(t *testing.T) {
 	}
 }
 
+
+// TestValidate_IPAM_BackendBeforeOVS reports a removed backend name even
+// when the OVS section is also invalid: the backend error is not hidden
+// behind an OVS error a caller defers as runtime unavailability (#3352).
+func TestValidate_IPAM_BackendBeforeOVS(t *testing.T) {
+	c := minValidConfig()
+	c.OVS = &sdn.OVSConfig{} // no socket: ErrInvalidOVSSocket on its own
+	require.ErrorIs(t, c.Validate(), sdn.ErrInvalidOVSSocket{})
+
+	c.IPAM = &sdn.IPAMConfig{Backend: "dht"}
+	require.ErrorIs(t, c.Validate(), sdn.ErrIPAMBackendUnknown{Backend: "dht"})
+}
+
 // TestValidate_IPAM_ExplicitPools accepts a public block and an overlay
 // subnet carved from the tenant default range.
 func TestValidate_IPAM_ExplicitPools(t *testing.T) {

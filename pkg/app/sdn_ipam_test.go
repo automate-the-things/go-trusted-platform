@@ -20,6 +20,8 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -147,6 +149,72 @@ func TestStartSDN_DHTBackendIsFatal(t *testing.T) {
 	}
 	if app.ipamAllocator != nil {
 		t.Fatal("no IPAM allocator may be registered after a rejected backend")
+	}
+}
+
+
+// TestStartSDN_DHTBackendFatalWithOVSError keeps the removed backend fatal
+// when the OVS section is invalid too. A standalone node can reach startSDN
+// with no earlier SDN validation; the OVS error alone is deferred, and it
+// must not hide the backend error and let platformd serve in-memory IPAM
+// in place of "dht" (#3352).
+func TestStartSDN_DHTBackendFatalWithOVSError(t *testing.T) {
+	t.Parallel()
+
+	app := newSDNTestApp(t, &sdn.IPAMConfig{})
+	app.SDNConfig.OVS = &sdn.OVSConfig{} // no socket: an OVS validation error
+	app.SDNConfig.IPAM.Backend = "dht"
+	var target sdn.ErrIPAMBackendUnknown
+	if err := app.startSDN(context.Background()); !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if app.ipamAllocator != nil {
+		t.Fatal("no IPAM allocator may be registered after a rejected backend")
+	}
+}
+
+// TestInit_DHTBackendOpensNoDatastore fails App.Init on a removed backend
+// before the datastores start: a rejected startup leaves no QuicBaaS
+// factory and no data directory behind to block a retry (#3352). Not
+// parallel: it replaces initStoresFn.
+func TestInit_DHTBackendOpensNoDatastore(t *testing.T) {
+	starts := 0
+	original := initStoresFn
+	initStoresFn = func(*App) error {
+		starts++
+		return nil
+	}
+	t.Cleanup(func() { initStoresFn = original })
+
+	root := t.TempDir()
+	platformDir := filepath.Join(root, "platform")
+	a := NewApp()
+	a.TPMConfig.Device = "/dev/null" // skip the config-file load
+	a.LogDir = filepath.Join(root, "log")
+	a.PlatformDir = platformDir
+	a.Hostname = "node-1"
+	a.SDNConfig = &sdn.Config{
+		Enabled: true,
+		Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{
+			{Zone: sdnzone.ZoneManagement, Subnet: netip.MustParsePrefix("198.51.100.0/24")},
+			{Zone: sdnzone.ZoneProvisioning, Subnet: netip.MustParsePrefix("192.0.2.0/24")},
+		}},
+		IPAM: &sdn.IPAMConfig{Backend: "dht"},
+	}
+
+	_, err := a.Init(context.Background(), nil)
+	var target sdn.ErrIPAMBackendUnknown
+	if !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if starts != 0 {
+		t.Fatalf("datastores started %d time(s) for a rejected backend", starts)
+	}
+	if a.daoFactory != nil {
+		t.Fatal("a QuicBaaS factory was created for a rejected backend")
+	}
+	if _, statErr := os.Stat(platformDir); !os.IsNotExist(statErr) {
+		t.Fatalf("data directory %s was opened for a rejected backend (stat: %v)", platformDir, statErr)
 	}
 }
 
