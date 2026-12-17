@@ -255,6 +255,14 @@ func TestWalk_UnknownKindIsNotNative(t *testing.T) {
 		"apiVersion: v1beta1\nkind: Frobnicator\n":                   Unsupported,
 		"apiVersion: extensions/v1beta1\nkind: PodSecurityPolicy\n":  Unsupported,
 		"apiVersion: networking.k8s.io/v1beta1\nkind: ServiceCIDR\n": FullKubernetes,
+		// Removed groups and removed kinds of live groups, at any version:
+		// no supported minor accepts them.
+		"apiVersion: settings.k8s.io/v1alpha1\nkind: PodPreset\n":          Unsupported,
+		"apiVersion: settings.k8s.io/v1\nkind: PodPreset\n":                Unsupported,
+		"apiVersion: auditregistration.k8s.io/v1alpha1\nkind: AuditSink\n": Unsupported,
+		"apiVersion: policy/v1\nkind: PodSecurityPolicy\n":                 Unsupported,
+		"apiVersion: networking.k8s.io/v1alpha1\nkind: ClusterCIDR\n":      Unsupported,
+		"apiVersion: resource.k8s.io/v1alpha2\nkind: ResourceClass\n":      Unsupported,
 		"kind: Deployment\n": Unsupported,
 		"apiVersion: v1\n":   Unsupported,
 	}
