@@ -392,10 +392,9 @@ func testServiceOperations(t *testing.T, ctx context.Context, adapter DaemonComm
 	}
 
 	// Every service platformd serve registers is a subsystem it owns for the
-	// life of the process (registerConfiguredServices), so start, stop and
-	// restart are each refused with ErrServiceNotControllable and change
-	// nothing (docs/daemon/api.md, "Service start, stop and restart are
-	// refused"). Each service is checked, not the first one listed, because
+	// life of the process, so the daemon offers no start, stop or restart
+	// (row daemon, #3329): each listed service reports whether it is wired.
+	// Each service is checked, not the first one listed, because
 	// ListServices ranges over a map and its order changes between calls.
 	for _, listed := range listResult.Services {
 		name := listed.Name
@@ -412,31 +411,6 @@ func testServiceOperations(t *testing.T, ctx context.Context, adapter DaemonComm
 					name, before.Status, ServiceStatusRunning, ServiceStatusStopped)
 			}
 
-			verbs := map[string]func(context.Context, string) (*ServiceActionResult, error){
-				"start":   adapter.StartService,
-				"stop":    adapter.StopService,
-				"restart": adapter.RestartService,
-			}
-			for verb, call := range verbs {
-				t.Run(verb, func(t *testing.T) {
-					result, err := call(ctx, name)
-					if err == nil {
-						t.Fatalf("%s %s succeeded (%+v), want the not-controllable refusal", verb, name, result)
-					}
-					want := "service " + name + " cannot be started or stopped at runtime"
-					if !strings.Contains(err.Error(), want) {
-						t.Fatalf("%s %s error = %v, want it to contain %q", verb, name, err, want)
-					}
-
-					after, err := adapter.GetService(ctx, name)
-					if err != nil {
-						t.Fatalf("GetService(%s) after refused %s failed: %v", name, verb, err)
-					}
-					if after.Status != before.Status {
-						t.Errorf("refused %s changed %s status from %q to %q", verb, name, before.Status, after.Status)
-					}
-				})
-			}
 		})
 	}
 }
