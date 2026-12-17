@@ -84,6 +84,19 @@ func (m *MockInvitationDAO) GetPendingByTenant(ctx context.Context, tenantID str
 	return args.Get(0).([]*entities.Invitation), args.Error(1)
 }
 
+// SaveIf records the call when a test set an expectation for it; otherwise it
+// is the plain Save of a test that does not race the record, whose condition
+// holds because nothing changed it since the service read it.
+func (m *MockInvitationDAO) SaveIf(ctx context.Context, invitation *entities.Invitation, cond func(*entities.Invitation) bool) error {
+	for _, call := range m.ExpectedCalls {
+		if call.Method == "SaveIf" {
+			args := m.Called(ctx, invitation, cond)
+			return args.Error(0)
+		}
+	}
+	return m.Save(ctx, invitation)
+}
+
 func (m *MockInvitationDAO) Count(ctx context.Context) (int, error) {
 	args := m.Called(ctx)
 	return args.Int(0), args.Error(1)

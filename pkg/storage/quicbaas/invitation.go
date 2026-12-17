@@ -15,6 +15,10 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -38,6 +42,88 @@ func NewInvitationDAO(storage Storage, logger *logging.Logger, opts ...DAOOption
 			logger,
 			opts...,
 		),
+	}
+}
+
+// invitationTransitionLocks serialises SaveIf of one invitation within this
+// process: every InvitationDAO the process builds shares it.
+var invitationTransitionLocks sync.Map // uint64 -> *sync.Mutex
+
+// invitationTransitionRetry is how long SaveIf waits between attempts to
+// claim a record's cluster guard that another process holds.
+const invitationTransitionRetry = 20 * time.Millisecond
+
+// invitationTransitionWait bounds how long SaveIf waits for another
+// process's transition of the same record when ctx has no earlier deadline.
+const invitationTransitionWait = 5 * time.Second
+
+// invitationTransitionKey is the guarded key that holds a record's
+// transition among the processes sharing the store.
+func invitationTransitionKey(id uint64) string {
+	return fmt.Sprintf("gtp/invitation-transition/%d", id)
+}
+
+// SaveIf saves inv only when cond holds for the record stored under its ID.
+// Within the process a per-record mutex orders the callers; across the
+// processes sharing the store, the record's guarded key does (the storage's
+// PutIfAbsent), so the read, the check and the write are one step.
+func (d *InvitationDAO) SaveIf(ctx context.Context, inv *entities.Invitation, cond func(current *entities.Invitation) bool) error {
+	if inv == nil || inv.ID == 0 {
+		return ErrInvalidEntityID{EntityType: d.entityType, Reason: "conditional save needs an invitation ID"}
+	}
+	if cond == nil {
+		return ErrInvalidEntityID{EntityType: d.entityType, Reason: "conditional save needs a condition"}
+	}
+	lock, _ := invitationTransitionLocks.LoadOrStore(inv.ID, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if guard, ok := d.storage.(GuardedCreator); ok {
+		release, err := d.claimTransition(ctx, guard, inv.ID)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+
+	current, err := d.Get(ctx, inv.ID)
+	if err != nil {
+		var notFound ErrNotFound
+		if !errors.As(err, &notFound) {
+			return err
+		}
+		current = nil
+	}
+	if !cond(current) {
+		return datastore.ErrConditionFailed
+	}
+	return d.Save(ctx, inv)
+}
+
+// claimTransition takes the record's guarded key, waiting while another
+// process holds it, and returns the function that gives it back.
+func (d *InvitationDAO) claimTransition(ctx context.Context, guard GuardedCreator, id uint64) (func(), error) {
+	key := invitationTransitionKey(id)
+	waitCtx, cancel := context.WithTimeout(ctx, invitationTransitionWait)
+	defer cancel()
+	for {
+		claimed, err := guard.PutIfAbsent(waitCtx, key, []byte(time.Now().UTC().Format(time.RFC3339Nano)))
+		if err != nil {
+			return nil, err
+		}
+		if claimed {
+			return func() {
+				if err := guard.ReleaseGuarded(context.WithoutCancel(ctx), key); err != nil {
+					d.logger.Error(err, "failed to release an invitation transition", "invitation_id", id)
+				}
+			}, nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return nil, fmt.Errorf("invitation %d is being changed by another process: %w", id, waitCtx.Err())
+		case <-time.After(invitationTransitionRetry):
+		}
 	}
 }
 

@@ -364,7 +364,10 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 	// has at most one live owner invitation, whose record is keyed by the
 	// tenant: issuing again replaces it, so the old token stops working.
 	// That is how a system admin recovers an invitation whose token never
-	// reached them.
+	// reached them. The check below reads before the write, so the write
+	// itself is conditional too: the record is replaced only while it is
+	// absent or unaccepted, and an owner who redeemed the last token in
+	// between keeps the accepted record (AlreadyExists here) (#3359).
 	if err := s.refuseSecondOwner(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}

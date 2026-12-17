@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"sort"
@@ -96,8 +97,35 @@ func (m *memDAO[E]) ForEachPage(ctx context.Context, q datastore.PageQuery, fn d
 }
 
 // memInvitationDAO finds by token the way the store's scan does: the record
-// that holds the token now.
-type memInvitationDAO struct{ *memDAO[*entities.Invitation] }
+// that holds the token now. beforeSaveIf, when set, runs once ahead of the
+// next conditional save, outside the store's lock: it is where a test puts
+// the other daemon's write that lands between a read and its transition.
+type memInvitationDAO struct {
+	*memDAO[*entities.Invitation]
+	beforeSaveIf *func()
+}
+
+// SaveIf checks cond against a copy of the stored record and writes inv
+// under one hold of the store's lock, as the store's guarded transition does.
+func (m memInvitationDAO) SaveIf(_ context.Context, inv *entities.Invitation, cond func(*entities.Invitation) bool) error {
+	if m.beforeSaveIf != nil && *m.beforeSaveIf != nil {
+		hook := *m.beforeSaveIf
+		*m.beforeSaveIf = nil
+		hook()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var current *entities.Invitation
+	if stored, ok := m.rows[inv.ID]; ok {
+		copied := *stored
+		current = &copied
+	}
+	if !cond(current) {
+		return datastore.ErrConditionFailed
+	}
+	m.rows[inv.ID] = inv
+	return nil
+}
 
 func (m memInvitationDAO) GetByToken(_ context.Context, token string) (*entities.Invitation, error) {
 	for _, inv := range m.all() {
@@ -150,7 +178,7 @@ type sharedOwnerStore struct {
 
 func newSharedOwnerStore() *sharedOwnerStore {
 	return &sharedOwnerStore{
-		invitations: memInvitationDAO{newMemDAO[*entities.Invitation]()},
+		invitations: memInvitationDAO{memDAO: newMemDAO[*entities.Invitation](), beforeSaveIf: new(func())},
 		users:       memUserDAO{newMemDAO[*entities.User]()},
 	}
 }
@@ -248,8 +276,9 @@ func TestOwnerInvitation_TwoServersOneStoreLeaveOneToken(t *testing.T) {
 }
 
 // TestOwnerInvitation_OwnershipIsTheTenantsUsers: a tenant whose owner
-// registered without an invitation is refused; a tenant whose owner
-// invitation was marked accepted but holds no owner user is not.
+// registered without an invitation is refused; so is a tenant whose owner
+// invitation is accepted, even with no owner user: the accepted record is
+// never replaced (#3359).
 func TestOwnerInvitation_OwnershipIsTheTenantsUsers(t *testing.T) {
 	t.Run("registered owner, no invitation", func(t *testing.T) {
 		st := newSharedOwnerStore()
@@ -295,8 +324,139 @@ func TestOwnerInvitation_OwnershipIsTheTenantsUsers(t *testing.T) {
 		// A member who is not the owner does not count either.
 		_ = st.users.Save(context.Background(), &entities.User{ID: 8, TenantID: tenantID, Email: "m@example.com"})
 
-		if _, err := createOwnerInvitation(t, s, tenantID, "owner@example.com"); err != nil {
-			t.Fatalf("owner invitation for a tenant without an owner: %v", err)
+		_, err = createOwnerInvitation(t, s, tenantID, "owner@example.com")
+		if status.Code(err) != codes.AlreadyExists {
+			t.Fatalf("code = %v (%v), want AlreadyExists over an accepted owner invitation", status.Code(err), err)
+		}
+		got, err := st.invitations.Get(context.Background(), accepted.ID)
+		if err != nil || got.Status != entities.InvitationStatusAccepted || got.Token != accepted.Token {
+			t.Fatalf("the accepted owner invitation was replaced: %+v (%v)", got, err)
 		}
 	})
+}
+
+// ownerInvitationRecord reads the tenant's owner invitation by its token.
+func ownerInvitationRecord(t *testing.T, svc *platformservice.InvitationService, token string) *entities.Invitation {
+	t.Helper()
+	inv, err := svc.GetByToken(context.Background(), token)
+	if err != nil {
+		t.Fatalf("GetByToken: %v", err)
+	}
+	return inv
+}
+
+// TestOwnerInvitation_ReissueNeverOverwritesARedemptionInBetween (#3359): the
+// owner redeems the last token after the reissue read the tenant as
+// ownerless and before it wrote; the reissue is refused and the accepted
+// record, with its token, stays.
+func TestOwnerInvitation_ReissueNeverOverwritesARedemptionInBetween(t *testing.T) {
+	st := newSharedOwnerStore()
+	svc := st.service()
+	s := newInitialAdminServer(svc)
+	tenantID := initialAdminTenantID(s)
+
+	first, err := createOwnerInvitation(t, s, tenantID, "owner@example.com")
+	if err != nil {
+		t.Fatalf("first issue: %v", err)
+	}
+	*st.invitations.beforeSaveIf = func() {
+		if err := svc.Accept(context.Background(), first.GetToken(), 7); err != nil {
+			t.Errorf("the owner's accept: %v", err)
+		}
+	}
+	_, err = createOwnerInvitation(t, s, tenantID, "owner@example.com")
+	if status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("code = %v (%v), want AlreadyExists", status.Code(err), err)
+	}
+	if got := ownerInvitationRecord(t, svc, first.GetToken()); got.Status != entities.InvitationStatusAccepted {
+		t.Fatalf("owner invitation status = %s, want accepted", got.Status)
+	}
+}
+
+// TestOwnerInvitation_AcceptRefusedAfterAReissueReplacedTheToken (#3359): a
+// reissue lands between an accept's read and its write; the accept of the
+// old token is refused and the reissued token still redeems.
+func TestOwnerInvitation_AcceptRefusedAfterAReissueReplacedTheToken(t *testing.T) {
+	st := newSharedOwnerStore()
+	svc := st.service()
+	s := newInitialAdminServer(svc)
+	tenantID := initialAdminTenantID(s)
+
+	old, err := createOwnerInvitation(t, s, tenantID, "owner@example.com")
+	if err != nil {
+		t.Fatalf("first issue: %v", err)
+	}
+	var reissued string
+	*st.invitations.beforeSaveIf = func() {
+		inv, err := createOwnerInvitation(t, s, tenantID, "owner@example.com")
+		if err != nil {
+			t.Errorf("reissue: %v", err)
+			return
+		}
+		reissued = inv.GetToken()
+	}
+	err = svc.Accept(context.Background(), old.GetToken(), 7)
+	var notFound platformservice.ErrInvitationNotFound
+	if !errors.As(err, &notFound) {
+		t.Fatalf("accept of the replaced token: %v, want ErrInvitationNotFound", err)
+	}
+	if reissued == "" || !redeemable(t, svc, reissued) {
+		t.Fatalf("the reissued token %q does not redeem", reissued)
+	}
+}
+
+// TestOwnerInvitation_AcceptOnlyFromPending (#3359): two accepts of one
+// token race; the second is refused and the first's acceptance stands.
+func TestOwnerInvitation_AcceptOnlyFromPending(t *testing.T) {
+	st := newSharedOwnerStore()
+	svc := st.service()
+	s := newInitialAdminServer(svc)
+	tenantID := initialAdminTenantID(s)
+
+	inv, err := createOwnerInvitation(t, s, tenantID, "owner@example.com")
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	*st.invitations.beforeSaveIf = func() {
+		if err := svc.Accept(context.Background(), inv.GetToken(), 8); err != nil {
+			t.Errorf("first accept: %v", err)
+		}
+	}
+	err = svc.Accept(context.Background(), inv.GetToken(), 7)
+	var accepted platformservice.ErrInvitationAlreadyAccepted
+	if !errors.As(err, &accepted) {
+		t.Fatalf("second accept: %v, want ErrInvitationAlreadyAccepted", err)
+	}
+}
+
+// TestOwnerInvitation_StaleOwnerRegistrationDoesNotBlockAReissue (#3359): an
+// owner-flagged user whose invitation was never accepted is not the
+// tenant's owner, so the invitation can be reissued; once the reissued
+// invitation is accepted, the tenant has an owner.
+func TestOwnerInvitation_StaleOwnerRegistrationDoesNotBlockAReissue(t *testing.T) {
+	st := newSharedOwnerStore()
+	svc := st.service()
+	s := newInitialAdminServer(svc)
+	tenantID := initialAdminTenantID(s)
+
+	first, err := createOwnerInvitation(t, s, tenantID, "owner@example.com")
+	if err != nil {
+		t.Fatalf("first issue: %v", err)
+	}
+	record := ownerInvitationRecord(t, svc, first.GetToken())
+	_ = st.users.Save(context.Background(), &entities.User{
+		ID: 7, TenantID: tenantID, Email: "stale@example.com", IsTenantOwner: true, InvitationID: record.ID,
+	})
+
+	again, err := createOwnerInvitation(t, s, tenantID, "owner@example.com")
+	if err != nil {
+		t.Fatalf("reissue past a stale owner registration: %v", err)
+	}
+	if err := svc.Accept(context.Background(), again.GetToken(), 7); err != nil {
+		t.Fatalf("accept of the reissued token: %v", err)
+	}
+	_, err = createOwnerInvitation(t, s, tenantID, "owner@example.com")
+	if status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("code = %v (%v), want AlreadyExists once the owner accepted", status.Code(err), err)
+	}
 }
