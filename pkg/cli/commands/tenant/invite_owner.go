@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
 )
@@ -96,6 +97,12 @@ func runTenantInviteOwner(flags *cli.CommonFlags, opts *inviteOwnerOptions) erro
 	}
 	if opts.Email == "" {
 		return errors.New("--email is required")
+	}
+	// The address is checked with the validator registration uses, so an
+	// address registration would reject is refused here, before a
+	// connection opens; the server applies the same check.
+	if err := platformservice.ValidateEmail(opts.Email); err != nil {
+		return err
 	}
 	if opts.ExpiresIn < 0 {
 		return fmt.Errorf("--expires-in must not be negative, got %s", opts.ExpiresIn)

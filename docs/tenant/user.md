@@ -71,6 +71,9 @@ platformctl tenant invite-owner tenant-a --email owner@example.com --expires-in 
 
 The output carries the invitation's token once: hand it to the invited user,
 who becomes the tenant's owner on accepting it, and do not keep the output.
+The address must be one registration accepts: the verb refuses any other
+before it connects, with the validator registration uses, and the server
+applies the same check.
 It is `TenantService.CreateInitialAdminInvitation`: REST
 `POST /api/v1/tenants/{id}/initial-admin-invitation`, QUIC opcode `0x9E`
 sub-opcode `0x05` (tenant barrier category), MCP tool

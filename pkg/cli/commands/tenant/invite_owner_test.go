@@ -36,6 +36,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/socktest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -167,6 +168,40 @@ func TestInviteOwnerCommand_RequiresTenantAndEmail(t *testing.T) {
 	sub, _, err := parent.Find([]string{"invite-owner"})
 	require.NoError(t, err)
 	assert.Equal(t, "invite-owner", sub.Name())
+}
+
+// TestRunTenantInviteOwner_RefusesEmailRegistrationRejects asserts the verb
+// refuses an address that registration would reject, with the validator
+// registration uses (platformservice.ValidateEmail), before a connection
+// opens; an address registration accepts reaches the server (Codex finding g).
+func TestRunTenantInviteOwner_RefusesEmailRegistrationRejects(t *testing.T) {
+	dialled := false
+	noDial := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatTable,
+		GetContext: func() (*cli.Context, error) {
+			dialled = true
+			return nil, errors.New("no context")
+		},
+	}
+	for _, email := range []string{"not-an-email", "owner@localhost", "owner@example.c", "own er@example.com", "owner@@example.com"} {
+		t.Run(email, func(t *testing.T) {
+			require.Error(t, platformservice.ValidateEmail(email), "registration rejects %q", email)
+			dialled = false
+			err := runTenantInviteOwner(noDial, &inviteOwnerOptions{Tenant: "acme", Email: email})
+			var invalid platformservice.ErrInvalidEmail
+			require.True(t, errors.As(err, &invalid), "got %v", err)
+			assert.Equal(t, email, invalid.Email)
+			assert.False(t, dialled, "an address registration rejects must fail before a connection opens")
+		})
+	}
+
+	srv, flags := startInviteOwnerServer(t)
+	const accepted = "Owner.Name+tag@sub.example.co"
+	require.NoError(t, platformservice.ValidateEmail(accepted))
+	require.NoError(t, runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{Tenant: "acme", Email: accepted}))
+	reqs := srv.requests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, accepted, reqs[0].GetEmail())
 }
 
 func TestRunTenantInviteOwner_SendsRequest(t *testing.T) {
