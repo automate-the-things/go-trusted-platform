@@ -1079,7 +1079,6 @@ func TestInvitationService_CreateInitialAdmin_PersistsTheMarker(t *testing.T) {
 	mockUserDAO := new(MockUserDAO)
 	noExistingUser(ctx, mockUserDAO)
 
-	mockInvDAO.On("GetPendingByTenant", ctx, "tenant-123").Return([]*entities.Invitation{}, nil)
 	var saved []*entities.Invitation
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).
 		Run(func(args mock.Arguments) {
@@ -1105,63 +1104,6 @@ func TestInvitationService_CreateInitialAdmin_PersistsTheMarker(t *testing.T) {
 
 	mockInvDAO.AssertExpectations(t)
 	mockUserDAO.AssertExpectations(t)
-}
-
-// TestInvitationService_CreateInitialAdmin_RetiresLegacyOwnerInvitation: an
-// owner invitation stored in the old format (its id derived from its
-// token) is revoked when the tenant's current owner invitation is issued, so
-// its token stops working; ordinary invitations are left alone (#3359).
-func TestInvitationService_CreateInitialAdmin_RetiresLegacyOwnerInvitation(t *testing.T) {
-	ctx := context.Background()
-	logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
-	mockInvDAO := new(MockInvitationDAO)
-	mockUserDAO := new(MockUserDAO)
-	noExistingUser(ctx, mockUserDAO)
-
-	// The old format: NewInvitation's token-derived id with the marker set.
-	legacy, err := entities.NewInvitation("tenant-123", "old-owner@example.com", "admin", 1, time.Hour, time.Now())
-	require.NoError(t, err)
-	legacy.InitialAdmin = true
-	ordinary, err := entities.NewInvitation("tenant-123", "member@example.com", "viewer", 1, time.Hour, time.Now())
-	require.NoError(t, err)
-	mockInvDAO.On("GetPendingByTenant", ctx, "tenant-123").
-		Return([]*entities.Invitation{legacy, ordinary}, nil)
-
-	var saved []*entities.Invitation
-	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).
-		Run(func(args mock.Arguments) {
-			inv := *args.Get(1).(*entities.Invitation)
-			saved = append(saved, &inv)
-		}).Return(nil)
-
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
-	current, err := service.CreateInitialAdmin(ctx, &CreateInvitationRequest{
-		TenantID:    "tenant-123",
-		Email:       "first-admin@example.com",
-		Role:        "admin",
-		InvitedByID: 1,
-	})
-	require.NoError(t, err)
-
-	require.Len(t, saved, 2, "the legacy record is revoked, then the current one saved")
-	assert.Equal(t, legacy.ID, saved[0].ID)
-	assert.Equal(t, entities.InvitationStatusRevoked, saved[0].Status, "the legacy owner token must stop working")
-	assert.Equal(t, current.ID, saved[1].ID)
-	assert.NotEqual(t, legacy.ID, current.ID, "the current invitation is keyed by the tenant")
-	assert.Equal(t, entities.InvitationStatusPending, ordinary.Status, "an ordinary invitation is not retired")
-
-	// A failed revocation fails the issue: no new token while the old lives.
-	failing := new(MockInvitationDAO)
-	legacy2, err := entities.NewInvitation("tenant-123", "old-owner@example.com", "admin", 1, time.Hour, time.Now())
-	require.NoError(t, err)
-	legacy2.InitialAdmin = true
-	failing.On("GetPendingByTenant", ctx, "tenant-123").Return([]*entities.Invitation{legacy2}, nil)
-	failing.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(errors.New("store down")).Once()
-	_, err = NewInvitationService(logger, failing, mockUserDAO).CreateInitialAdmin(ctx, &CreateInvitationRequest{
-		TenantID: "tenant-123", Email: "first-admin@example.com", Role: "admin", InvitedByID: 1,
-	})
-	require.Error(t, err)
-	failing.AssertNumberOfCalls(t, "Save", 1)
 }
 
 // TestInvitationService_Create_DoesNotSetTheMarker is the control: the ordinary
@@ -1209,7 +1151,6 @@ func TestInvitationService_CreateInitialAdmin_SaveFails(t *testing.T) {
 	noExistingUser(ctx, mockUserDAO)
 
 	cause := errors.New("database connection failed")
-	mockInvDAO.On("GetPendingByTenant", ctx, "tenant-123").Return([]*entities.Invitation{}, nil)
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(cause)
 
 	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)

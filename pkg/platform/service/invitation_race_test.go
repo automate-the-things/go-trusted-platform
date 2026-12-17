@@ -34,9 +34,8 @@ import (
 // that changes the record between a service's read and its write (#3359).
 type racingInvitationDAO struct {
 	*quicbaas.InvitationDAO
-	afterPending func()
-	afterGet     func()
-	beforePage   func()
+	afterGet   func()
+	beforePage func()
 }
 
 func once(hook *func()) {
@@ -52,12 +51,6 @@ func (r *racingInvitationDAO) SaveIf(ctx context.Context, inv *entities.Invitati
 
 func (r *racingInvitationDAO) DeleteIf(ctx context.Context, inv *entities.Invitation, cond invitationtx.Condition) error {
 	return invitationtx.DeleteIf(ctx, r.InvitationDAO, inv, cond)
-}
-
-func (r *racingInvitationDAO) GetPendingByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error) {
-	out, err := r.InvitationDAO.GetPendingByTenant(ctx, tenantID)
-	once(&r.afterPending)
-	return out, err
 }
 
 func (r *racingInvitationDAO) Get(ctx context.Context, id uint64) (*entities.Invitation, error) {
@@ -105,23 +98,6 @@ func (f *racingInvitations) status(t *testing.T, id uint64) entities.InvitationS
 	inv, err := f.dao.InvitationDAO.Get(context.Background(), id)
 	require.NoError(t, err)
 	return inv.Status
-}
-
-func TestCreateInitialAdmin_LegacyOwnerAcceptedMidRetireStaysAccepted(t *testing.T) {
-	ctx := context.Background()
-	f := newRacingInvitations(t)
-	legacy, err := entities.NewInvitation("tenant-r", "old-owner@example.com", "admin", 1, time.Hour, time.Now())
-	require.NoError(t, err)
-	legacy.InitialAdmin = true
-	require.NoError(t, f.dao.Save(ctx, legacy))
-
-	f.dao.afterPending = func() { f.acceptStored(t, legacy.ID) }
-	_, err = f.service.CreateInitialAdmin(ctx, &CreateInvitationRequest{
-		TenantID: "tenant-r", Email: "new-owner@example.com", Role: "admin", InvitedByID: 1,
-	})
-	require.Error(t, err, "the tenant has an owner once the legacy record is accepted")
-	assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, legacy.ID),
-		"the redemption that won keeps its accepted record")
 }
 
 // pendingStored saves a pending ordinary invitation and returns it.
@@ -213,35 +189,13 @@ func TestWorkspace_StaleUserOfAReissueAcceptedByAnotherIsUnfinished(t *testing.T
 	require.ErrorAs(t, err, &unfinished)
 }
 
-func TestTenantHasOwner_LegacyAcceptedRecordCompletesForItsExactEmailUser(t *testing.T) {
-	ctx := context.Background()
-	f := newRacingInvitations(t)
-	inv := f.issueOwner(t, "a@x")
-	f.saveUser(t, 7, "a@x", inv)
-	f.acceptStored(t, inv.ID) // accepted before AcceptedByID existed
-
-	owned, err := f.service.TenantHasOwner(ctx, inv.TenantID)
-	require.NoError(t, err)
-	assert.True(t, owned)
-}
-
-func TestTenantHasOwner_LegacyAcceptedRecordDoesNotCompleteForACaseVariantUser(t *testing.T) {
-	ctx := context.Background()
-	f := newRacingInvitations(t)
-	inv := f.issueOwner(t, "a@x")
-	f.saveUser(t, 7, "A@x", inv)
-	f.acceptStored(t, inv.ID) // accepted before AcceptedByID existed
-
-	owned, err := f.service.TenantHasOwner(ctx, inv.TenantID)
-	require.NoError(t, err)
-	assert.False(t, owned)
-}
-
 func TestCreateInitialAdmin_AcceptedOwnerRecordNoUserCompletesFreesTheSlot(t *testing.T) {
 	ctx := context.Background()
 	f := newRacingInvitations(t)
 	inv := f.issueOwner(t, "a@x")
-	require.NoError(t, f.service.Accept(ctx, inv.Token, 999))
+	gone := f.saveUser(t, 999, "a@x", inv)
+	require.NoError(t, f.service.Accept(ctx, inv.Token, gone.ID))
+	require.NoError(t, f.users.Delete(ctx, gone))
 
 	reissued, err := f.service.CreateInitialAdmin(ctx, &CreateInvitationRequest{
 		TenantID: "tenant-r", Email: "a@x", Role: "admin", InvitedByID: 1,
@@ -250,22 +204,24 @@ func TestCreateInitialAdmin_AcceptedOwnerRecordNoUserCompletesFreesTheSlot(t *te
 	assert.Equal(t, entities.InvitationStatusPending, f.status(t, reissued.ID))
 }
 
-func TestInvitationService_AcceptRegistered_NeedsTheUserOfTheInvitation(t *testing.T) {
+func TestInvitationService_Accept_NeedsTheUserOfTheInvitation(t *testing.T) {
 	ctx := context.Background()
 	f := newRacingInvitations(t)
 	inv := f.issueOwner(t, "a@x")
 
 	var invalid ErrInvalidInvitation
-	require.ErrorAs(t, f.service.AcceptRegistered(ctx, inv.Token, 999), &invalid, "no such user")
+	require.ErrorAs(t, f.service.Accept(ctx, inv.Token, 999), &invalid, "no such user")
 	other := &entities.Invitation{ID: inv.ID + 1, TenantID: inv.TenantID}
 	f.saveUser(t, 5, "a@x", other)
-	require.ErrorAs(t, f.service.AcceptRegistered(ctx, inv.Token, 5), &invalid, "user of another invitation")
+	require.ErrorAs(t, f.service.Accept(ctx, inv.Token, 5), &invalid, "user of another invitation")
 	f.saveUser(t, 6, "c@x", inv)
-	require.ErrorAs(t, f.service.AcceptRegistered(ctx, inv.Token, 6), &invalid, "another email")
+	require.ErrorAs(t, f.service.Accept(ctx, inv.Token, 6), &invalid, "another email")
+	f.saveUser(t, 8, "A@x", inv)
+	require.ErrorAs(t, f.service.Accept(ctx, inv.Token, 8), &invalid, "the email in another spelling")
 	assert.Equal(t, entities.InvitationStatusPending, f.status(t, inv.ID))
 
 	f.saveUser(t, 7, "a@x", inv)
-	require.NoError(t, f.service.AcceptRegistered(ctx, inv.Token, 7))
+	require.NoError(t, f.service.Accept(ctx, inv.Token, 7))
 	assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, inv.ID))
 }
 

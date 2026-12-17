@@ -278,9 +278,8 @@ func TestOwnerInvitation_TwoServersOneStoreLeaveOneToken(t *testing.T) {
 }
 
 // TestOwnerInvitation_OwnershipIsTheTenantsUsers: a tenant whose owner
-// registered without an invitation is refused; so is a tenant whose owner
-// invitation is accepted, even with no owner user: the accepted record is
-// never replaced (#3359).
+// registered without an invitation is refused, and so is a tenant its
+// self-registered owner holds (#3359).
 func TestOwnerInvitation_OwnershipIsTheTenantsUsers(t *testing.T) {
 	t.Run("registered owner, no invitation", func(t *testing.T) {
 		st := newSharedOwnerStore()
@@ -313,28 +312,18 @@ func TestOwnerInvitation_OwnershipIsTheTenantsUsers(t *testing.T) {
 			t.Fatalf("code = %v (%v), want AlreadyExists for a tenant its registrant owns", status.Code(err), err)
 		}
 	})
-	t.Run("accepted invitation, no owner user", func(t *testing.T) {
-		st := newSharedOwnerStore()
-		s := newInitialAdminServer(st.service())
-		tenantID := initialAdminTenantID(s)
-		accepted, err := entities.NewInitialAdminInvitation(tenantID, "first@example.com", "owner", 42, time.Hour, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		accepted.Accept(time.Now())
-		_ = st.invitations.Save(context.Background(), accepted)
-		// A member who is not the owner does not count either.
-		_ = st.users.Save(context.Background(), &entities.User{ID: 8, TenantID: tenantID, Email: "m@example.com"})
+}
 
-		_, err = createOwnerInvitation(t, s, tenantID, "owner@example.com")
-		if status.Code(err) != codes.AlreadyExists {
-			t.Fatalf("code = %v (%v), want AlreadyExists over an accepted owner invitation", status.Code(err), err)
-		}
-		got, err := st.invitations.Get(context.Background(), accepted.ID)
-		if err != nil || got.Status != entities.InvitationStatusAccepted || got.Token != accepted.Token {
-			t.Fatalf("the accepted owner invitation was replaced: %+v (%v)", got, err)
-		}
-	})
+// registerAgainst saves user id as registered against the invitation of
+// token, the only user Accept takes.
+func registerAgainst(t *testing.T, st *sharedOwnerStore, svc *platformservice.InvitationService, token string, id uint64) {
+	t.Helper()
+	inv := ownerInvitationRecord(t, svc, token)
+	if err := st.users.Save(context.Background(), &entities.User{
+		ID: id, TenantID: inv.TenantID, Email: inv.Email, IsTenantOwner: true, InvitationID: inv.ID,
+	}); err != nil {
+		t.Fatalf("save user %d: %v", id, err)
+	}
 }
 
 // ownerInvitationRecord reads the tenant's owner invitation by its token.
@@ -393,6 +382,7 @@ func TestOwnerInvitation_AcceptRefusedAfterAReissueReplacedTheToken(t *testing.T
 	if err != nil {
 		t.Fatalf("first issue: %v", err)
 	}
+	registerAgainst(t, st, svc, old.GetToken(), 7)
 	var reissued string
 	*st.invitations.beforeSaveIf = func() {
 		inv, err := createOwnerInvitation(t, s, tenantID, "owner@example.com")
@@ -424,6 +414,8 @@ func TestOwnerInvitation_AcceptOnlyFromPending(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
+	registerAgainst(t, st, svc, inv.GetToken(), 7)
+	registerAgainst(t, st, svc, inv.GetToken(), 8)
 	*st.invitations.beforeSaveIf = func() {
 		if err := svc.Accept(context.Background(), inv.GetToken(), 8); err != nil {
 			t.Errorf("first accept: %v", err)

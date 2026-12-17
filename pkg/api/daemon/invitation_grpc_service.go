@@ -63,7 +63,7 @@ func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error
 	if s.logger != nil {
 		logger = s.logger.Slog()
 	}
-	return resolveCallerUserID(ctx, s.inviters, logger)
+	return callerIAMUser(ctx, s.inviters, logger)
 }
 
 // verifiedActor is the user recorded as the inviter or revoker: always the
@@ -72,13 +72,11 @@ func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error
 // IAM user, the local Unix-socket operator (no tenant binding, admitted by
 // peer credentials), may name the actor itself, as the CLI does.
 func (s *InvitationGRPCService) verifiedActor(ctx context.Context, requested uint64, field string) (uint64, error) {
-	if _, bound := callerTenant(ctx); !bound && requested != 0 {
-		if _, ok := callerUserID(ctx); !ok {
-			if err := admitUnboundCaller(ctx); err != nil {
-				return 0, err
-			}
-			return requested, nil
+	if _, signedIn := authenticatedCallerFromContext(ctx); !signedIn && requested != 0 {
+		if err := admitUnboundCaller(ctx); err != nil {
+			return 0, err
 		}
+		return requested, nil
 	}
 	id, err := s.callerUserID(ctx)
 	if err != nil {
@@ -393,13 +391,8 @@ func (s *InvitationGRPCService) RevokeInvitation(
 	}, nil
 }
 
-// AcceptInvitation marks an invitation as accepted.
-// registeredAccepter accepts an invitation only for the user registered
-// against it; platformservice.InvitationService satisfies it.
-type registeredAccepter interface {
-	AcceptRegistered(ctx context.Context, token string, userID uint64) error
-}
-
+// AcceptInvitation marks an invitation as accepted. The service accepts it
+// only for the user registered against it (#3359).
 func (s *InvitationGRPCService) AcceptInvitation(
 	ctx context.Context,
 	req *platformv1.AcceptInvitationRequest,
@@ -410,14 +403,7 @@ func (s *InvitationGRPCService) AcceptInvitation(
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "invitation: request is required")
 	}
-	// Only a user already registered against the invitation may accept it,
-	// so an accepted record always names the user that completes it (#3359).
-	accepter, ok := s.svc.(registeredAccepter)
-	if !ok {
-		return nil, status.Error(codes.FailedPrecondition,
-			"invitation: accepting needs the registered user's store")
-	}
-	if err := accepter.AcceptRegistered(ctx, req.Token, req.UserId); err != nil {
+	if err := s.svc.Accept(ctx, req.Token, req.UserId); err != nil {
 		return nil, s.toGRPCError("AcceptInvitation", err)
 	}
 	inv, err := s.svc.GetByToken(ctx, req.Token)

@@ -106,33 +106,33 @@ func (g *ScopeGuard) RequireToken(scope string, next http.HandlerFunc) http.Hand
 // caller without a bearer token.
 func (g *ScopeGuard) require(scope string, tokenOnly bool, next CallerHandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, statusCode, err := g.authorize(r, scope, tokenOnly)
+		caller, credential, statusCode, err := g.authorize(r, scope, tokenOnly)
 		if err != nil {
 			writeGuardError(w, g.loggerOrDefault(), statusCode, err)
 			return
 		}
-		next(w, r, caller)
+		next(w, r.WithContext(contextWithGuardedCredential(r.Context(), credential)), caller)
 	}
 }
 
 // authorize authenticates r and checks scope, returning the caller, or the
 // HTTP status to answer with when it fails. tokenOnly accepts only a bearer
 // platform token.
-func (g *ScopeGuard) authorize(r *http.Request, scope string, tokenOnly bool) (*platformtoken.AuthorizedContext, int, error) {
+func (g *ScopeGuard) authorize(r *http.Request, scope string, tokenOnly bool) (*platformtoken.AuthorizedContext, GuardedCredential, int, error) {
 	if g == nil {
-		return nil, http.StatusForbidden, ErrRouteForbidden{Scope: scope, Reason: "no authorization is configured for this route"}
+		return nil, GuardedCredential{}, http.StatusForbidden, ErrRouteForbidden{Scope: scope, Reason: "no authorization is configured for this route"}
 	}
 	if tokenOnly && !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-		return nil, http.StatusUnauthorized, ErrRouteUnauthenticated{Reason: "this route requires a platform bearer token granting " + scope}
+		return nil, GuardedCredential{}, http.StatusUnauthorized, ErrRouteUnauthenticated{Reason: "this route requires a platform bearer token granting " + scope}
 	}
-	authCtx, err := g.identify(r)
+	authCtx, credential, err := g.identify(r)
 	if err != nil {
-		return nil, http.StatusUnauthorized, err
+		return nil, GuardedCredential{}, http.StatusUnauthorized, err
 	}
 	if err := authCtx.RequireScope(scope); err != nil {
-		return nil, http.StatusForbidden, ErrRouteForbidden{Scope: scope, Reason: err.Error()}
+		return nil, GuardedCredential{}, http.StatusForbidden, ErrRouteForbidden{Scope: scope, Reason: err.Error()}
 	}
-	return authCtx, http.StatusOK, nil
+	return authCtx, credential, http.StatusOK, nil
 }
 
 // Authenticate serves next to any authenticated caller, without a scope
@@ -146,51 +146,51 @@ func (g *ScopeGuard) Authenticate(next CallerHandlerFunc) http.HandlerFunc {
 			writeGuardError(w, g.loggerOrDefault(), http.StatusForbidden, ErrRouteForbidden{Reason: "no authorization is configured for this route"})
 			return
 		}
-		caller, err := g.identify(r)
+		caller, credential, err := g.identify(r)
 		if err != nil {
 			writeGuardError(w, g.loggerOrDefault(), http.StatusUnauthorized, err)
 			return
 		}
-		next(w, r, caller)
+		next(w, r.WithContext(contextWithGuardedCredential(r.Context(), credential)), caller)
 	}
 }
 
 // identify authenticates r and returns the caller its credential names.
-func (g *ScopeGuard) identify(r *http.Request) (*platformtoken.AuthorizedContext, error) {
-	authCtx, err := g.authenticate(r)
+func (g *ScopeGuard) identify(r *http.Request) (*platformtoken.AuthorizedContext, GuardedCredential, error) {
+	authCtx, credential, err := g.authenticate(r)
 	if err != nil {
-		return nil, err
+		return nil, GuardedCredential{}, err
 	}
 	if authCtx == nil {
-		return nil, ErrRouteUnauthenticated{Reason: "the credential authorized no caller"}
+		return nil, GuardedCredential{}, ErrRouteUnauthenticated{Reason: "the credential authorized no caller"}
 	}
-	return authCtx, nil
+	return authCtx, credential, nil
 }
 
 // authenticate resolves the caller from its bearer token, or else from its
 // verified client certificate.
-func (g *ScopeGuard) authenticate(r *http.Request) (*platformtoken.AuthorizedContext, error) {
+func (g *ScopeGuard) authenticate(r *http.Request) (*platformtoken.AuthorizedContext, GuardedCredential, error) {
 	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 		if g.tokens == nil {
-			return nil, ErrRouteUnauthenticated{Reason: "bearer tokens are not accepted on this listener"}
+			return nil, GuardedCredential{}, ErrRouteUnauthenticated{Reason: "bearer tokens are not accepted on this listener"}
 		}
 		authCtx, err := g.tokens.AuthorizeToken(r.Context(), strings.TrimSpace(token), "", r.Header.Get("DPoP"), r.Method, requestURL(r))
 		if err != nil {
-			return nil, ErrRouteUnauthenticated{Reason: err.Error()}
+			return nil, GuardedCredential{}, ErrRouteUnauthenticated{Reason: err.Error()}
 		}
-		return authCtx, nil
+		return authCtx, GuardedCredential{}, nil
 	}
 	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
-		return nil, ErrRouteUnauthenticated{Reason: "no bearer token or verified client certificate"}
+		return nil, GuardedCredential{}, ErrRouteUnauthenticated{Reason: "no bearer token or verified client certificate"}
 	}
 	if g.peers == nil {
-		return nil, ErrRouteUnauthenticated{Reason: "client certificates are not accepted on this listener"}
+		return nil, GuardedCredential{}, ErrRouteUnauthenticated{Reason: "client certificates are not accepted on this listener"}
 	}
 	authCtx, err := g.peers.AuthenticatePeer(r.Context(), r.TLS.VerifiedChains[0])
 	if err != nil {
-		return nil, ErrRouteUnauthenticated{Reason: err.Error()}
+		return nil, GuardedCredential{}, ErrRouteUnauthenticated{Reason: err.Error()}
 	}
-	return authCtx, nil
+	return authCtx, GuardedCredential{Certificate: r.TLS.VerifiedChains[0][0]}, nil
 }
 
 func (g *ScopeGuard) loggerOrDefault() *slog.Logger {
@@ -213,4 +213,31 @@ func writeGuardError(w http.ResponseWriter, logger *slog.Logger, statusCode int,
 	if encodeErr := json.NewEncoder(w).Encode(body); encodeErr != nil {
 		logger.Error("Failed to write REST error response", "error", encodeErr)
 	}
+}
+
+// GuardedCredential is the credential a ScopeGuard admitted a request's
+// caller by.
+type GuardedCredential struct {
+	// Certificate is the verified leaf certificate the caller was admitted
+	// by; nil when the caller presented a bearer token.
+	Certificate *x509.Certificate
+}
+
+// guardedCredentialKey is the context key contextWithGuardedCredential
+// stores under.
+type guardedCredentialKey struct{}
+
+// contextWithGuardedCredential records on ctx the credential the guard
+// admitted the caller by, so a handler that maps the caller to an IAM user
+// knows the caller came over REST and whether it holds a certificate.
+func contextWithGuardedCredential(ctx context.Context, credential GuardedCredential) context.Context {
+	return context.WithValue(ctx, guardedCredentialKey{}, credential)
+}
+
+// GuardedCredentialFromContext returns the credential a ScopeGuard admitted
+// the request's caller by. The boolean is false for a context no guard
+// admitted.
+func GuardedCredentialFromContext(ctx context.Context) (GuardedCredential, bool) {
+	credential, ok := ctx.Value(guardedCredentialKey{}).(GuardedCredential)
+	return credential, ok
 }
