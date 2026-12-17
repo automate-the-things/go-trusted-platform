@@ -394,6 +394,12 @@ func (s *InvitationGRPCService) RevokeInvitation(
 }
 
 // AcceptInvitation marks an invitation as accepted.
+// registeredAccepter accepts an invitation only for the user registered
+// against it; platformservice.InvitationService satisfies it.
+type registeredAccepter interface {
+	AcceptRegistered(ctx context.Context, token string, userID uint64) error
+}
+
 func (s *InvitationGRPCService) AcceptInvitation(
 	ctx context.Context,
 	req *platformv1.AcceptInvitationRequest,
@@ -404,7 +410,14 @@ func (s *InvitationGRPCService) AcceptInvitation(
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "invitation: request is required")
 	}
-	if err := s.svc.Accept(ctx, req.Token, req.UserId); err != nil {
+	// Only a user already registered against the invitation may accept it,
+	// so an accepted record always names the user that completes it (#3359).
+	accepter, ok := s.svc.(registeredAccepter)
+	if !ok {
+		return nil, status.Error(codes.FailedPrecondition,
+			"invitation: accepting needs the registered user's store")
+	}
+	if err := accepter.AcceptRegistered(ctx, req.Token, req.UserId); err != nil {
 		return nil, s.toGRPCError("AcceptInvitation", err)
 	}
 	inv, err := s.svc.GetByToken(ctx, req.Token)

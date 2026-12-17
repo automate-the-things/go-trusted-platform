@@ -195,3 +195,9 @@ func newTestInvitation() *entities.Invitation {
 		UpdatedAt:   now,
 	}
 }
+
+// AcceptRegistered stands in for the service's registered-user check: the
+// fake has no user store, so it accepts as Accept does.
+func (f *fakeInvitationServicer) AcceptRegistered(ctx context.Context, token string, userID uint64) error {
+	return f.Accept(ctx, token, userID)
+}

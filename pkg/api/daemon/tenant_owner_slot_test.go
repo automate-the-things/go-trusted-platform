@@ -361,7 +361,12 @@ func TestOwnerInvitation_ReissueNeverOverwritesARedemptionInBetween(t *testing.T
 	if err != nil {
 		t.Fatalf("first issue: %v", err)
 	}
+	record := ownerInvitationRecord(t, svc, first.GetToken())
 	*st.invitations.beforeSaveIf = func() {
+		// The owner registers against the invitation and redeems it.
+		_ = st.users.Save(context.Background(), &entities.User{
+			ID: 7, TenantID: tenantID, Email: "owner@example.com", IsTenantOwner: true, InvitationID: record.ID,
+		})
 		if err := svc.Accept(context.Background(), first.GetToken(), 7); err != nil {
 			t.Errorf("the owner's accept: %v", err)
 		}
@@ -454,7 +459,11 @@ func TestOwnerInvitation_StaleOwnerRegistrationDoesNotBlockAReissue(t *testing.T
 	if err != nil {
 		t.Fatalf("reissue past a stale owner registration: %v", err)
 	}
-	if err := svc.Accept(context.Background(), again.GetToken(), 7); err != nil {
+	// The owner registers against the reissued invitation and redeems it.
+	_ = st.users.Save(context.Background(), &entities.User{
+		ID: 8, TenantID: tenantID, Email: "owner@example.com", IsTenantOwner: true, InvitationID: record.ID,
+	})
+	if err := svc.Accept(context.Background(), again.GetToken(), 8); err != nil {
 		t.Fatalf("accept of the reissued token: %v", err)
 	}
 	_, err = createOwnerInvitation(t, s, tenantID, "owner@example.com")
