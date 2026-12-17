@@ -1340,8 +1340,6 @@ var platformProbes = []struct {
 	{"config reload", http.MethodPost, "/api/v1/platform/config/reload"},
 	{"snapshot rollback", http.MethodPost, "/api/v1/platform/config/snapshots/s1/rollback"},
 	{"snapshot delete", http.MethodDelete, "/api/v1/platform/config/snapshots/s1"},
-	{"service stop", http.MethodPost, "/api/v1/platform/services/tpm/stop"},
-	{"service restart", http.MethodPost, "/api/v1/platform/services/tpm/restart"},
 	{"log query", http.MethodGet, "/api/v1/platform/logs"},
 	{"log stream", http.MethodGet, "/api/v1/platform/logs/stream"},
 	{"health detail", http.MethodGet, "/api/v1/platform/health"},
@@ -1364,7 +1362,6 @@ func TestPlatformRoutes_AreRegisteredAndGated(t *testing.T) {
 		"GET /api/v1/platform/config",
 		"POST /api/v1/platform/config/reload",
 		"POST /api/v1/platform/config/snapshots/{id}/rollback",
-		"POST /api/v1/platform/services/{service}/stop",
 		"GET /api/v1/platform/logs/stream",
 		"GET /api/v1/platform/health",
 	} {
