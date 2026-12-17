@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 )
 
 // racingInvitationDAO is the quicbaas invitation DAO on a mock store with a
@@ -266,4 +267,33 @@ func TestInvitationService_AcceptRegistered_NeedsTheUserOfTheInvitation(t *testi
 	f.saveUser(t, 7, "a@x", inv)
 	require.NoError(t, f.service.AcceptRegistered(ctx, inv.Token, 7))
 	assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, inv.ID))
+}
+
+func TestCreateInitialAdmin_ReissueTakesOverAStaleRegistration(t *testing.T) {
+	ctx := context.Background()
+	f := newRacingInvitations(t)
+	first := f.issueOwner(t, "a@x")
+	stale := f.saveUser(t, 7, "a@x", first) // registered, never accepted
+
+	reissued := f.issueOwner(t, "a@x")
+
+	tenants := new(MockTenantManager)
+	tenants.On("GetTenant", ctx, "tenant-r").Return(&tenant.TenantEntity{ID: "tenant-r", Name: "tenant-r"}, nil)
+	tenantUsers := NewTenantUserService(&TenantUserServiceConfig{
+		Logger:            newTestLogger(),
+		UserService:       NewUserService(logging.DefaultLogger(), f.users, nil),
+		InvitationService: f.service,
+		TenantManager:     tenants,
+	})
+	reg, err := tenantUsers.RegisterInvitedUser(ctx, &entities.User{ID: 70, Email: "a@x"}, reissued.Token)
+	require.NoError(t, err, "redeeming the reissued token takes over the stale registration")
+	assert.Equal(t, stale.ID, reg.User.ID)
+
+	stored, err := f.dao.InvitationDAO.Get(ctx, reissued.ID)
+	require.NoError(t, err)
+	assert.Equal(t, entities.InvitationStatusAccepted, stored.Status)
+	assert.Equal(t, stale.ID, stored.AcceptedByID)
+	owned, err := f.service.TenantHasOwner(ctx, "tenant-r")
+	require.NoError(t, err)
+	assert.True(t, owned)
 }

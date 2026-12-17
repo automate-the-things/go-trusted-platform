@@ -273,16 +273,6 @@ func (s *InvitationService) create(
 		"invited_by", req.InvitedByID,
 	)
 
-	// Check if email is already registered in the tenant
-	exists, err := s.emailExistsInTenant(ctx, req.Email, req.TenantID)
-	if err != nil {
-		s.logger.Error(err, "failed to check if email exists in tenant")
-		return nil, err
-	}
-	if exists {
-		return nil, ErrEmailAlreadyRegistered{Email: req.Email, TenantID: req.TenantID}
-	}
-
 	// Determine expiry duration
 	expiry := req.ExpiresIn
 	if expiry <= 0 {
@@ -293,6 +283,18 @@ func (s *InvitationService) create(
 	if err != nil {
 		s.logger.Error(err, "failed to create invitation entity")
 		return nil, ErrInvitationSaveFailed{Cause: err}
+	}
+
+	// Check if email is already registered in the tenant. A user registered
+	// against this very record that never completed it is a stale
+	// redemption the new token takes over, not a registered user (#3359).
+	exists, err := s.emailExistsInTenant(ctx, req.Email, req.TenantID, invitation.ID)
+	if err != nil {
+		s.logger.Error(err, "failed to check if email exists in tenant")
+		return nil, err
+	}
+	if exists {
+		return nil, ErrEmailAlreadyRegistered{Email: req.Email, TenantID: req.TenantID}
 	}
 
 	if prepare != nil {
@@ -850,17 +852,16 @@ func (s *InvitationService) Delete(ctx context.Context, id uint64) error {
 }
 
 // emailExistsInTenant checks if an email is already registered in the tenant.
-func (s *InvitationService) emailExistsInTenant(ctx context.Context, email, tenantID string) (bool, error) {
+func (s *InvitationService) emailExistsInTenant(ctx context.Context, email, tenantID string, invitationID uint64) (bool, error) {
 	pageQuery := datastore.NewPageQuery()
 	pageQuery.PageSize = 100
 
-	var found bool
+	var matches []*entities.User
 
 	err := s.userDAO.ForEachPage(ctx, pageQuery, func(result datastore.PageResult[*entities.User]) error {
 		for _, user := range result.Entities {
 			if user.Email == email && user.TenantID == tenantID {
-				found = true
-				return datastore.ErrStopIteration
+				matches = append(matches, user)
 			}
 		}
 		return nil
@@ -870,7 +871,24 @@ func (s *InvitationService) emailExistsInTenant(ctx context.Context, email, tena
 		return false, err
 	}
 
-	return found, nil
+	for _, user := range matches {
+		if user.InvitationID == 0 || user.InvitationID != invitationID {
+			return true, nil
+		}
+		// Registered against the record this invitation replaces: it
+		// counts only once it completed that record's acceptance.
+		current, err := s.invitationDAO.Get(ctx, invitationID)
+		if err != nil {
+			if errors.Is(err, datastore.ErrRecordNotFound) {
+				continue
+			}
+			return false, err
+		}
+		if completedBy(current, user) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // holdsToken reports whether the record a token lookup returned still holds
