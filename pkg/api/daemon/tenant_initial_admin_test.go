@@ -483,8 +483,8 @@ func TestCreateInitialAdminInvitation_NoIAMIdentityIsToldToSignIn(t *testing.T) 
 		ctx  context.Context
 		name string
 	}{
-		"identity-less":    {tokenCallerContext(initialAdminSystemTenant), ""},
-		"unknown name":     {systemAdminCallerContext("stranger"), "stranger"},
+		"identity-less": {tokenCallerContext(initialAdminSystemTenant), ""},
+		"unknown name":  {systemAdminCallerContext("stranger"), "stranger"},
 	}
 	for label, tc := range cases {
 		t.Run(label, func(t *testing.T) {
