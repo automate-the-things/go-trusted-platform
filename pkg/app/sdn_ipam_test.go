@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
@@ -36,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	sdnzone "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 )
 
 // newSDNTestApp builds the minimal App needed for initIPAMPools tests: an
@@ -279,6 +281,85 @@ func TestInit_SecretsFileDHTBackendOpensNoDatastore(t *testing.T) {
 	}
 	if starts != 0 || a.daoFactory != nil {
 		t.Fatalf("datastores started %d time(s) for a rejected file-backed backend", starts)
+	}
+}
+
+// objectStorageStub stands in for the QuicBaaS object storage client: only
+// its identity matters.
+type objectStorageStub struct {
+	objectstorage.Client
+}
+
+// TestInit_RejectedBackendRetryStartsNewFactory refuses a backend whose
+// resolved value is known only after the datastores opened (here the file
+// changes after the preflight read it), then retries Init on the same App
+// with corrected configuration. The refusal stops the factory and detaches
+// the factory and storage handles, so the retry starts a new factory
+// instead of reusing the closed one (#3385). Not parallel: it replaces
+// initStoresFn.
+func TestInit_RejectedBackendRetryStartsNewFactory(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	reference := a.SDNConfig.IPAM.Backend
+	path := strings.TrimPrefix(reference, "file://")
+
+	var factories []*lifecycleFactoryStub
+	original := initStoresFn
+	initStoresFn = func(a *App) error {
+		if a.daoFactory == nil {
+			factory := &lifecycleFactoryStub{}
+			factories = append(factories, factory)
+			a.daoFactory = factory
+			if err := factory.Start(context.Background()); err != nil {
+				return err
+			}
+		}
+		if a.Storage == nil {
+			a.Storage = &objectStorageStub{}
+		}
+		if len(factories) == 1 {
+			// The value changes after the preflight: it stands in for a
+			// reference resolvable only once the datastores are up.
+			return os.WriteFile(path, []byte("dht"), 0o600)
+		}
+		return nil
+	}
+	t.Cleanup(func() { initStoresFn = original })
+
+	_, err := a.Init(context.Background(), nil)
+	var target sdn.ErrIPAMBackendUnknown
+	if !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if len(factories) != 1 || factories[0].stops != 1 || factories[0].IsStarted() {
+		t.Fatalf("first factory not stopped after a rejected backend (%d factories)", len(factories))
+	}
+	if a.daoFactory != nil || a.Storage != nil {
+		t.Fatal("the rejected attempt left its factory or storage handle attached")
+	}
+
+	// The operator corrects the configuration and retries on the same App.
+	if err := os.WriteFile(path, []byte("memory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.SDNConfig.IPAM.Backend = reference
+	// A provisioning listener outside its zone stops the retry at the
+	// next configuration check after the backend's, before the steps a
+	// unit test cannot run.
+	a.WebServices = []*v1.Config{{Name: "provisioning", TLSPort: 8081,
+		Surface: v1.SurfaceProvisioning, BindHost: "203.0.113.10"}}
+	_, err = a.Init(context.Background(), nil)
+	var wsErr ErrWebServiceValidation
+	if !errors.As(err, &wsErr) {
+		t.Fatalf("want the retry past the backend check, stopped at ErrWebServiceValidation, got %v", err)
+	}
+	if len(factories) != 2 {
+		t.Fatalf("retry started %d new factories, want 1", len(factories)-1)
+	}
+	if a.daoFactory != factories[1] || !factories[1].IsStarted() {
+		t.Fatal("retry did not attach a new started factory")
+	}
+	if a.SDNConfig.IPAM.Backend != "memory" {
+		t.Fatalf("retry resolved the backend to %q, want memory", a.SDNConfig.IPAM.Backend)
 	}
 }
 
