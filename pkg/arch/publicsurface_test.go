@@ -1176,7 +1176,7 @@ func TestPublicSurface_FormatRefusals(t *testing.T) {
 		if len(problems) != 4 {
 			t.Fatalf("want 4 unresolved formats, got %q", problems)
 		}
-		consts, err := constLiterals(filepath.Join(planted, "pkg/seed"))
+		consts, err := constLiterals(filepath.Join(planted, "pkg", "seed"))
 		if err != nil {
 			t.Fatal(err)
 		}
