@@ -113,9 +113,7 @@ var (
 		},
 		InternalServer: &InternalServer{
 			Port:       DefaultInternalPort,
-			// No default upstream: the internal server answers its own zones and
-			// forwards nothing until the deployment names its resolvers.
-			Forwarders: []string{},
+			Forwarders: []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"},
 			Zone: entities.Zone{
 				ID:          2,
 				Name:        "example.internal.",
@@ -141,8 +139,8 @@ var (
 					},
 					ARecords: []*entities.ARecord{
 						{Name: "ns1", Value: "${PRIVATE_IPv4}", TTL: 3600},
-						{Name: "ns2", Value: "${PRIVATE_IPv4}", TTL: 3600},
-						{Name: "ns3", Value: "${PRIVATE_IPv4}", TTL: 3600},
+						{Name: "ns2", Value: "192.0.2.2", TTL: 3600},
+						{Name: "ns3", Value: "192.0.2.3", TTL: 3600},
 						{Name: "${HOSTNAME}", Value: "${PRIVATE_IPv4}", TTL: 3600},
 					},
 					CNAMERecords: []*entities.CNAMERecord{

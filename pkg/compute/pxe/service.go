@@ -610,6 +610,7 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	// published with no VLAN assignment (CurrentVLAN 0). A configured
 	// integration that has failed (closed) refuses the registration: it
 	// would otherwise publish an unquarantined device as registered.
+	flowsApplied := false
 	if enfErr := s.enforcementError(); enfErr != nil {
 		if !enforcementAbsent(enfErr) {
 			return nil, ErrNetworkEnforcementRequired{
@@ -628,14 +629,22 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 				Cause:    vlanErr,
 			}
 		}
+		flowsApplied = true
 	}
 
 	if err := s.stateManager.Register(device); err != nil {
-		return nil, ErrProvisioningFailed{
+		regErr := ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to register device",
 			Cause:    err,
 		}
+		// The registration's error is returned as is (transports map it
+		// by type); a failed cleanup is logged with its cause.
+		if cleanupErr := s.removeUnpublishedFlows(ctx, portID, flowsApplied); cleanupErr != nil {
+			s.logger.Error(cleanupErr, "Quarantine flows of an unregistered device left on its port",
+				"device_id", deviceID, "port_id", portID)
+		}
+		return nil, regErr
 	}
 
 	s.logger.Info("Device registered",
@@ -646,6 +655,34 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	)
 
 	return device, nil
+}
+
+// portFlowRemover is implemented by VLAN integrations that can remove every
+// flow of a port (the package's wrapper does, through BlockPort).
+type portFlowRemover interface {
+	BlockPort(ctx context.Context, portID string) error
+}
+
+// removeUnpublishedFlows removes the quarantine flows RegisterDevice applied
+// for a device it then failed to publish, so no flow stays on the port for a
+// MAC no record names. applied is false when no flow was applied. A port a
+// record holds is left alone: its flows are that device's. The caller holds
+// the device's and the port's locks.
+func (s *service) removeUnpublishedFlows(ctx context.Context, portID string, applied bool) error {
+	if !applied || portID == "" {
+		return nil
+	}
+	if _, held := s.stateManager.DeviceIDByPort(portID); held {
+		return nil
+	}
+	remover, ok := s.vlanManager.(portFlowRemover)
+	if !ok {
+		return nil
+	}
+	if err := remover.BlockPort(ctx, portID); err != nil {
+		return fmt.Errorf("remove quarantine flows of unregistered device on port %s: %w", portID, err)
+	}
+	return nil
 }
 
 // GetDevice retrieves a device by its ID.
@@ -832,6 +869,11 @@ func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, 
 	}
 
 	if err := s.requireEnforcement(deviceID, state); err != nil {
+		// The refusal is returned as is (transports map it by type); a
+		// failure to record it is logged with its cause.
+		if recErr := s.recordRefusedTransition(device, state, reason, err); recErr != nil {
+			s.logger.Error(recErr, "Refused state change not recorded", "device_id", deviceID, "state", state)
+		}
 		return err
 	}
 
@@ -870,6 +912,40 @@ func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, 
 		"reason", reason,
 	)
 
+	return nil
+}
+
+// recordRefusedTransition keeps, in the device's event history, a state
+// change the service refused because no VLAN integration can isolate the
+// device (a failed-install webhook on a daemon without enforcement, say).
+// The state is unchanged (the event's from and to are the current state),
+// but the reason the caller gave and the refusal are in GetEvents, so the
+// failure is not only in the caller's error. Handlers are not notified: no
+// transition happened. The caller holds the device's lock.
+func (s *service) recordRefusedTransition(device *DeviceInfo, state ProvisioningState, reason string, refusal error) error {
+	event := &ProvisioningEvent{
+		ID:        uuid.New().String(),
+		DeviceID:  device.ID,
+		Timestamp: time.Now(),
+		EventType: stateToEventType(state),
+		FromState: device.State,
+		ToState:   device.State,
+		Details: map[string]string{
+			"requested_state": string(state),
+			"refused":         refusal.Error(),
+		},
+		Error: reason,
+	}
+	if reason != "" {
+		event.Details["reason"] = reason
+	}
+	err := s.stateManager.UpdateDevice(device.ID, func(d *DeviceInfo) error {
+		d.Events = append(d.Events, event)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("record refused %s transition of device %s: %w", state, device.ID, err)
+	}
 	return nil
 }
 
@@ -1022,6 +1098,15 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
+	// Enforcement is checked before the state: a daemon that cannot
+	// isolate the device refuses every authorization, so a client that
+	// answers a state refusal by moving the device to authorizing (the
+	// platformctl authorize command does) never moves it only to be
+	// refused again.
+	if err := s.requireEnforcement(deviceID, StateAuthorized); err != nil {
+		return err
+	}
+
 	if !device.State.CanTransitionTo(StateAuthorized) {
 		return ErrInvalidStateTransition{
 			DeviceID:  deviceID,
@@ -1029,10 +1114,6 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 			ToState:   string(StateAuthorized),
 			Reason:    "device must be in authorizing state",
 		}
-	}
-
-	if err := s.requireEnforcement(deviceID, StateAuthorized); err != nil {
-		return err
 	}
 
 	oldVLAN := device.CurrentVLAN

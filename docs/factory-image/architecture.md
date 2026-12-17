@@ -315,9 +315,9 @@ What persists: the image, the staged media directory, the U-Boot output
   single-node template (the default) and, through `--role compute`, the
   dedicated-profile compute node; `rpi5` ships the same compute node as an
   experimental template (next item); `--role control-plane` builds the
-  standalone control plane on `cm4` and `rpi4`. A Pi gateway has no
-  template ([`dedicated/raspberrypi/README.md`](../../configs/platform/templates/dedicated/raspberrypi/README.md)
-  says why), and other models fall back to the x86 single-node template with
+  standalone control plane on `cm4` and `rpi4`, and experimentally on `rpi5`;
+  `--role gateway` builds the gateway on `rpi4` only, with a second Ethernet
+  adapter on USB 3 ([`dedicated/raspberrypi/README.md`](../../configs/platform/templates/dedicated/raspberrypi/README.md)), and other models fall back to the x86 single-node template with
   the target's overrides; `--overrides` adjusts anything else, including
   `seal-pcrs`.
 - **It does not validate the Pi 5.** `--model rpi5` builds an image with no

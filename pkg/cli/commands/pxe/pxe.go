@@ -263,18 +263,21 @@ func (r *runner) authorizeCommand() *cobra.Command {
 			return r.call(cmd, "Authorize", func(ctx context.Context, c platformv1.PXEServiceClient) (any, *cli.TableData, error) {
 				// The service authorizes only a device in authorizing.
 				// Authorize is tried first, so a device already there is
-				// authorized in one call. When the service answers
-				// FailedPrecondition (wrong state), the command asks it to
-				// move the device to authorizing through UpdateState and
-				// retries once. The service's transition table allows only
-				// enrolled -> authorizing, so the state check stays on the
-				// server and no pxe:read lookup is needed: pxe:write covers
-				// both calls. If UpdateState refuses the transition, the
-				// first Authorize error is returned.
+				// authorized in one call. When the service refuses it
+				// because the device is enrolled (FailedPrecondition whose
+				// message is the daemon's "invalid state transition from
+				// enrolled" refusal), the command moves the device to
+				// authorizing through UpdateState and retries once. Every
+				// other FailedPrecondition (no VLAN enforcement, the
+				// service not running, another state) is returned as is,
+				// so the device is never moved when the retry would fail
+				// again. pxe:write covers both calls; no pxe:read lookup is
+				// needed. If UpdateState refuses the transition, the first
+				// Authorize error is returned.
 				req := &platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: targetVLAN}
 				resp, err := c.Authorize(ctx, req)
 				if err != nil {
-					if status.Code(err) != codes.FailedPrecondition {
+					if !refusedAsEnrolled(err) {
 						return nil, nil, err
 					}
 					if _, upErr := c.UpdateState(ctx, &platformv1.UpdatePXEStateRequest{
@@ -298,6 +301,19 @@ func (r *runner) authorizeCommand() *cobra.Command {
 	}
 	cmd.Flags().Uint32Var(&targetVLAN, "target-vlan", 0, "VLAN to move the device to (required, 1-4094)")
 	return cmd
+}
+
+// enrolledRefusalPrefix starts the daemon's FailedPrecondition message when
+// Authorize refuses a device because it is enrolled, not yet authorizing
+// (pkg/api/daemon mapPXEError for pxe.ErrInvalidStateTransition). Every
+// transport carries the message unchanged.
+const enrolledRefusalPrefix = "invalid state transition from enrolled to "
+
+// refusedAsEnrolled reports whether err is Authorize's refusal of an enrolled
+// device, the one refusal that moving the device to authorizing resolves.
+func refusedAsEnrolled(err error) bool {
+	st, ok := status.FromError(err)
+	return ok && st.Code() == codes.FailedPrecondition && strings.HasPrefix(st.Message(), enrolledRefusalPrefix)
 }
 
 func (r *runner) quarantineCommand() *cobra.Command {

@@ -818,9 +818,9 @@ func (s *IAMGRPCService) groupWithMembers(ctx context.Context, g *sdkiam.Group, 
 	if group == nil {
 		return nil
 	}
-	members, unavailable := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
-	if unavailable != "" {
-		s.logger.Warn("group members unavailable", "reason", unavailable, "tenant_id", tenantID, "group_id", groupID)
+	members, unavailable, cause := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
+	if cause != nil {
+		s.logger.Warn("group members unavailable", "reason", unavailable, "error", cause.Error(), "tenant_id", tenantID, "group_id", groupID)
 	}
 	group.Members = members
 	group.MembersUnavailable = unavailable
