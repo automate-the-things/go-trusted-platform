@@ -51,6 +51,85 @@ func runAssess(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
+// limitWriter accepts n bytes, then fails every write, as a full filesystem
+// does.
+type limitWriter struct{ n int }
+
+func (w *limitWriter) Write(b []byte) (int, error) {
+	if len(b) > w.n {
+		k := w.n
+		w.n = 0
+		return k, errors.New("no space left on device")
+	}
+	w.n -= len(b)
+	return len(b), nil
+}
+
+// A table that cannot be written, or a summary line that cannot, fails
+// assess: a truncated report never exits zero.
+func TestAssess_TableWriteErrorFails(t *testing.T) {
+	objs, err := ReadPaths([]string{goldenInput}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := buildReport(objs)
+	var full bytes.Buffer
+	if err := printReport(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &full), cli.OutputFormatTable, rep); err != nil {
+		t.Fatal(err)
+	}
+	summary := full.Len() - strings.LastIndex(strings.TrimSuffix(full.String(), "\n"), "\n") - 1
+	for _, limit := range []int{0, 10, full.Len() - summary, full.Len() - 1} {
+		p := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &limitWriter{n: limit})
+		if err := printReport(p, cli.OutputFormatTable, rep); err == nil {
+			t.Errorf("writer full after %d of %d bytes: no error", limit, full.Len())
+		}
+	}
+
+	root := &cobra.Command{Use: "platformctl", SilenceErrors: true, SilenceUsage: true}
+	root.PersistentFlags().StringP("output", "o", "table", "output format")
+	root.PersistentFlags().Bool("no-color", false, "no color")
+	root.AddCommand(NewCommand())
+	root.SetOut(&limitWriter{n: 0})
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs([]string{"kube", "assess", "--no-color", goldenInput})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "print the report") {
+		t.Errorf("assess to a full writer: %v", err)
+	}
+}
+
+// Control characters from a manifest are escaped in the table, so they
+// cannot move the cursor, recolor or reorder the findings; JSON keeps the
+// original strings.
+func TestAssess_TableEscapesControlCharacters(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "ctl.yaml", "apiVersion: v1\nkind: ConfigMap\n"+
+		"metadata: {name: \"a\\e[2Jb\\tc\\u202ed\"}\n\"fro\\nb\": 1\n")
+	out, err := runAssess(t, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"\x1b", "\u202e", "fro\nb"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("table carries %q verbatim:\n%s", bad, out)
+		}
+	}
+	for _, want := range []string{`a\x1b[2Jb\x09c\u202ed`, `fro\x0ab`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table lacks the escaped %s:\n%s", want, out)
+		}
+	}
+	js, err := runAssess(t, "-o", "json", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep Report
+	if err := json.Unmarshal([]byte(js), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Objects) != 1 || rep.Objects[0].Name != "a\x1b[2Jb\tc\u202ed" {
+		t.Errorf("JSON name %+v; want the original string", rep.Objects)
+	}
+}
+
 // assessReport runs assess with JSON output and decodes the report.
 func assessReport(t *testing.T, args ...string) Report {
 	t.Helper()
@@ -173,6 +252,32 @@ func TestAssess_ListFlattened(t *testing.T) {
 	}
 }
 
+// A List inside a List is flattened too: its members are classified with
+// the outer document's source and number, so an unsupported member fails
+// --fail-on unsupported.
+func TestAssess_NestedListFlattened(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "nested.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n---\n"+
+		"apiVersion: v1\nkind: List\nitems:\n"+
+		"  - apiVersion: v1\n    kind: List\n    items:\n"+
+		"      - {apiVersion: policy/v1beta1, kind: PodSecurityPolicy, metadata: {name: psp}}\n"+
+		"      - {apiVersion: v1, kind: ConfigMap, metadata: {name: inner}}\n")
+	rep := assessReport(t, in)
+	psp := byName(t, rep, "PodSecurityPolicy", "psp")
+	if psp.Class != "unsupported" || psp.Doc != 2 || psp.Source != in {
+		t.Errorf("nested List member: %+v", psp)
+	}
+	byName(t, rep, "ConfigMap", "inner")
+	for _, o := range rep.Objects {
+		if o.Kind == "List" {
+			t.Error("a List itself is listed")
+		}
+	}
+	var fe *FailOnError
+	if _, err := runAssess(t, "--fail-on", "unsupported", in); !errors.As(err, &fe) || fe.Objects != 1 {
+		t.Errorf("--fail-on unsupported over a nested List: %v", err)
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
@@ -225,6 +330,18 @@ func TestAssess_OwnedPodFoldedIntoDeployment(t *testing.T) {
 	}
 }
 
+// An owner of a kind kubemap knows is cluster-scoped has no namespace and
+// still folds a namespaced object it controls.
+func TestAssess_ClusterScopedOwnerFolds(t *testing.T) {
+	in := "apiVersion: v1\nkind: Node\nmetadata: {name: n1, uid: n-1}\n---\n" +
+		"apiVersion: v1\nkind: Pod\nmetadata: {name: mirror, namespace: kube-system, uid: p-1, " +
+		"ownerReferences: [{kind: Node, name: n1, uid: n-1, controller: true}]}\nspec: {containers: [{name: c, image: c:1}]}\n"
+	rep := assessReport(t, writeFile(t, t.TempDir(), "node.yaml", in))
+	if len(rep.Objects) != 1 || rep.Objects[0].Kind != "Node" || len(rep.Objects[0].Owned) != 1 {
+		t.Fatalf("objects %+v; want the Node owning its Pod", rep.Objects)
+	}
+}
+
 // An object is folded only under an owner that is surely the one that made
 // it; otherwise it is listed and counted itself.
 func TestAssess_OwnerNotSurelyFoundIsListed(t *testing.T) {
@@ -241,10 +358,17 @@ func TestAssess_OwnerNotSurelyFoundIsListed(t *testing.T) {
 		pod("no-uid", "shop", "[{kind: ReplicaSet, name: rs, controller: true}]") +
 		pod("loop-a", "shop", "[{kind: Pod, name: loop-b, uid: u-loop-b, controller: true}]") +
 		pod("loop-b", "shop", "[{kind: Pod, name: loop-a, uid: u-loop-a, controller: true}]") +
-		pod("self", "shop", "[{kind: Pod, name: self, uid: u-self, controller: true}]")
+		pod("self", "shop", "[{kind: Pod, name: self, uid: u-self, controller: true}]") +
+		// Under a self-reference: the loop keeps it listed too.
+		pod("under-self", "shop", "[{kind: Pod, name: self, uid: u-self, controller: true}]") +
+		// An owner with its namespace omitted is not proven cluster-scoped:
+		// a namespaced ReplicaSet may be in any namespace.
+		"apiVersion: apps/v1\nkind: ReplicaSet\nmetadata: {name: rs-nons, uid: r-2}\n" +
+		"spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {containers: [{name: c, image: c:1}]}}}\n---\n" +
+		pod("unscoped-owner", "dev", "[{kind: ReplicaSet, name: rs-nons, uid: r-2, controller: true}]")
 	rep := assessReport(t, writeFile(t, t.TempDir(), "pods.yaml", in))
-	if len(rep.Objects) != 9 {
-		t.Fatalf("listed %d objects, want all 9", len(rep.Objects))
+	if len(rep.Objects) != 12 {
+		t.Fatalf("listed %d objects, want all 12", len(rep.Objects))
 	}
 	for _, o := range rep.Objects {
 		if len(o.Owned) != 0 {
@@ -306,6 +430,14 @@ func TestAssess_FailOn(t *testing.T) {
 	_, err := runAssess(t, "--fail-on", "bogus", "/no/such/file.yaml")
 	if err == nil || !strings.Contains(err.Error(), "--fail-on") || !strings.Contains(err.Error(), "bogus") {
 		t.Errorf("--fail-on bogus: got %v", err)
+	}
+	// An empty threshold, as an unset pipeline variable gives, is refused
+	// too: it never disables the gate.
+	for _, args := range [][]string{{"--fail-on="}, {"--fail-on", ""}} {
+		_, err = runAssess(t, append(args, "/no/such/file.yaml")...)
+		if err == nil || !strings.Contains(err.Error(), "--fail-on") || !strings.Contains(err.Error(), "unknown class") {
+			t.Errorf("%q: got %v", args, err)
+		}
 	}
 }
 
