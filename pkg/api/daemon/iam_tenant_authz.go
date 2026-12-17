@@ -152,7 +152,11 @@ func callerPrincipal(ctx context.Context) (string, []string) {
 	} else if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 		return authCtx.Subject, nil
 	} else if identity := IdentityFromContext(ctx); identity != nil {
-		return identity.UserID, []string{identity.Email, identity.Name}
+		// Only the certificate's SAN email names an IAM user: the subject
+		// CN is free text the issuer did not bind to an account, so a CN
+		// that reads like another user's email never stands in for one, and
+		// a SAN email that resolves to nobody is refused (#3359).
+		return identity.UserID, []string{identity.Email}
 	} else if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 		// The webservice REST path stores the verified platform token here.
 		return authCtx.Subject, nil
