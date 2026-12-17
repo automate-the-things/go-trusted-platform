@@ -88,7 +88,6 @@ func SaveIf(ctx context.Context, dao any, inv *entities.Invitation, cond Conditi
 	return fmt.Errorf("%w: %T", ErrUnsupported, dao)
 }
 
-
 // DeleteIf deletes inv through dao's conditional delete. A dao with no
 // conditional delete, directly or through a registered resolver, is refused
 // with ErrUnsupported, so a delete is never applied unconditionally.
