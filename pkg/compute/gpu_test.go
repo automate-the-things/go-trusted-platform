@@ -230,6 +230,13 @@ func TestCreateWithSpec_DefaultAttestorChecksReportSupport(t *testing.T) {
 	plain.config = pciConfig(0x0001, 0x000b)
 	orch := newGPUOrchestrator(t, doe, plain)
 	orch.gpuAttestor = nil
+	// The DOE device's SPDM responder signs its measurements and speaks no
+	// SPDM version this host does: it has a report the host cannot collect.
+	responder := newFakeSPDMResponder()
+	responder.versions = []uint16{0x1000}
+	device := spdmDevice(responder)
+	device.offset = pciExtCapOffset + 0x80
+	orch.openGPUConfig = func(string) (pciConfigSpace, error) { return device, nil }
 	profile := &entities.DeviceProfile{Name: "vm"}
 
 	inst, err := orch.CreateWithSpec(context.Background(), profile, VMSpec{GPUs: []string{"02:00.0"}})
@@ -278,11 +285,13 @@ func TestPCIGPUAttestor_Report(t *testing.T) {
 func TestNewQEMUOrchestrator_DefaultGPUAttestorIsPCI(t *testing.T) {
 	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
 	assert.Nil(t, orch.gpuAttestor, "the default attestor is resolved at collection time")
-	doe := gpuDevice("0000:01:00.0")
-	doe.config = pciConfig(pciExtCapIDDOE)
+	device := &fakeDOEDevice{errStatus: true}
+	doe, open := doeGPU("0000:01:00.0", device)
 	orch.gpuSysfsRoot, orch.readGPUROM = fakeSysfs(t, doe)
+	orch.openGPUConfig = open
 	_, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
-	assert.ErrorIs(t, err, ErrGPUReportUnavailable, "production init checks the device, it does not record unsupported")
+	require.Error(t, err, "production init asks the device, it does not record unsupported")
+	assert.NotErrorIs(t, err, ErrGPUReportUnsupported)
 }
 
 func TestCreateWithSpec_GPURefusals(t *testing.T) {
@@ -367,7 +376,40 @@ func TestReadSysfsROM_AbsentROM(t *testing.T) {
 	b, err := readSysfsROM(filepath.Join(t.TempDir(), "rom"))
 	require.NoError(t, err)
 	assert.Nil(t, b)
-	assert.Equal(t, "", romDigest(readSysfsROM, filepath.Join(t.TempDir(), "rom")))
+	digest, err := romDigest(readSysfsROM, filepath.Join(t.TempDir(), "rom"))
+	require.NoError(t, err)
+	assert.Equal(t, "", digest, "an absent ROM is no ROM digest and no error")
+}
+
+// TestCreateWithSpec_ROMDisableFailureRefusesUnit proves a GPU whose option
+// ROM attribute cannot be disabled after its read refuses the unit, with
+// the cleanup error, instead of passing as a GPU without a ROM.
+func TestCreateWithSpec_ROMDisableFailureRefusesUnit(t *testing.T) {
+	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
+	disableFails := errors.New("disable failed")
+	attr := &romAttr{writeErr: map[string]error{"0\n": disableFails}}
+	orch.readGPUROM = func(path string) ([]byte, error) {
+		return readROMAttr(path, attr.write, func(string) ([]byte, error) { return []byte("rom"), nil })
+	}
+
+	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"0000:01:00.0"}})
+
+	assert.Nil(t, inst)
+	assert.ErrorIs(t, err, disableFails)
+	assert.ErrorIs(t, err, errROMLeftEnabled)
+	assert.Empty(t, orch.instances)
+	assert.Empty(t, orch.lifecycle.ListInstances())
+
+	// A ROM that cannot be read, its attribute disabled again, is a GPU
+	// without a ROM digest, as an absent ROM is.
+	attr.writeErr = nil
+	orch.readGPUROM = func(path string) ([]byte, error) {
+		return readROMAttr(path, attr.write, func(string) ([]byte, error) { return nil, errors.New("no valid ROM image") })
+	}
+	inst, err = orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"0000:01:00.0"}})
+	require.NoError(t, err)
+	assert.Equal(t, "", inst.GPUs[0].Inventory.ROMSHA256)
+	assert.False(t, attr.enabled, "the ROM attribute is left disabled")
 }
 
 // romAttr records the writes to a fake PCI ROM sysfs attribute and keeps
@@ -401,7 +443,7 @@ func TestReadROMAttr_EnableReadDisable(t *testing.T) {
 		"read":          {wantROM: []byte("rom"), writes: []string{"1\n", "0\n"}},
 		"read fails":    {readErr: readFails, wantErr: []error{readFails}, writes: []string{"1\n", "0\n"}},
 		"enable fails":  {writeErr: map[string]error{"1\n": enableFails}, wantErr: []error{enableFails}, writes: []string{"1\n"}},
-		"disable fails": {writeErr: map[string]error{"0\n": disableFails}, wantErr: []error{disableFails}, writes: []string{"1\n", "0\n"}},
+		"disable fails": {writeErr: map[string]error{"0\n": disableFails}, wantErr: []error{disableFails, errROMLeftEnabled}, writes: []string{"1\n", "0\n"}},
 		"both fail":     {readErr: readFails, writeErr: map[string]error{"0\n": disableFails}, wantErr: []error{readFails, disableFails}, writes: []string{"1\n", "0\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {

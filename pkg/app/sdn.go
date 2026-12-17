@@ -118,6 +118,23 @@ func (app *App) IPAMAllocator() ipam.Allocator {
 	return app.ipamAllocator
 }
 
+// startSDN runs initSDN for App.Init. SDN may not be available during
+// early boot or on non-controller nodes, so a runtime failure is logged and
+// deferred; an IPAM backend name platformd does not build (for example
+// "dht", removed by the p2p-legacy-removal row) is a configuration error
+// and is returned, so the daemon never serves in-memory IPAM in its place.
+func (app *App) startSDN(ctx context.Context) error {
+	err := app.initSDN(ctx)
+	if err == nil {
+		return nil
+	}
+	if errors.As(err, new(sdn.ErrIPAMBackendUnknown)) {
+		return err
+	}
+	app.Logger.Warnf("SDN initialization deferred: %v", err)
+	return nil
+}
+
 // initSDN initializes the SDN controller including the OVS client, IPAM
 // allocator, and DHCP server based on the platform configuration. It is
 // safe to call when SDN is not configured or disabled.
