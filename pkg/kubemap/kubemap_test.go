@@ -448,6 +448,32 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 	if f, ok := findingAt(findings, "spec.containers"); class != Unsupported || !ok {
 		t.Errorf("class %s, %+v", class, f)
 	}
+
+	// A known field of no rule of its own still has a type: a value of the
+	// wrong type is named at its path, never native.
+	for _, c := range []struct{ doc, path string }{
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: {repo: x}}]\n", "spec.containers[c].image"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, command: [1]}]\n", "spec.containers[c].command[0]"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, ports: [{containerPort: http}]}]\n", "spec.containers[c].ports[0].containerPort"},
+		{podWith("  hostNetwork: \"false\"\n"), "spec.hostNetwork"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: [p]}\nspec:\n  containers: [{name: c, image: i}]\n", "metadata.name"},
+		{svc("  type: [LoadBalancer]\n"), "spec.type"},
+		{"apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: \"80\"}]\n", "spec.ports[0].port"},
+	} {
+		class, findings := Classify(doc(t, c.doc))
+		f, ok := findingAt(findings, c.path)
+		if class != Unsupported || !ok || f.Row != rMalformed.Name() {
+			t.Errorf("%s: class %s, %+v (found %v); want the malformed finding: %+v", c.path, class, f, ok, findings)
+		}
+	}
+	// JSON numbers (a live cluster's stream) are numbers.
+	var m map[string]any
+	if err := json.Unmarshal([]byte(`{"apiVersion":"v1","kind":"Service","metadata":{"name":"s"},"spec":{"ports":[{"port":80,"protocol":"TCP"}]}}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if class, findings := Classify(m); class != Native {
+		t.Errorf("JSON Service: %s %+v", class, findings)
+	}
 }
 
 func TestClass_StringAndParse(t *testing.T) {
