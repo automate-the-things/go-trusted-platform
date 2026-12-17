@@ -15,12 +15,31 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// newDaemonParityFixture returns the PlatformDaemon gRPC service with a tpm
+// service registered, and an MCP provider reading the same service.
+func newDaemonParityFixture(t *testing.T) (*Service, *MCPServiceProvider) {
+	t.Helper()
+	svc, err := NewService(DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if err := svc.RegisterService(newMockService("tpm")); err != nil {
+		t.Fatalf("RegisterService: %v", err)
+	}
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
+		HealthService: svc,
+		Logger:        slog.Default(),
+	})
+	return svc, provider
+}
 
 // TestDaemonMCPGetServiceRefusesUnknownName proves platform_daemon_get_service
 // refuses a name the daemon does not know with NotFound naming it, as REST
