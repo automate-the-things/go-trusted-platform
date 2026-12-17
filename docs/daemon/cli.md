@@ -278,15 +278,13 @@ platformctl -o json version --client      # {"client_version": "..."}
 
 ### 4.4 `service`
 
-Start, stop and inspect the daemon's services.
+List and inspect the daemon's services. There is no start, stop or restart
+(row daemon, #3329): the process owns every service it lists.
 
 | Verb | Args | Flags |
 |---|---|---|
 | `service list` | none | none |
 | `service status <service-type>` | exactly 1 | none |
-| `service start <service-type>` | exactly 1 | none |
-| `service stop <service-type>` | exactly 1 | `-f, --force` (bool, `false`): force the stop; `-t, --timeout` (uint32, `30`): seconds to wait |
-| `service restart <service-type>` | exactly 1 | `-t, --timeout` (uint32, `30`): seconds to wait for the stop |
 
 `<service-type>` is one of `tpm`, `sdn`, `compute`, `dns`, `acme`,
 `webservice` (alias `web`), `attestation`.
