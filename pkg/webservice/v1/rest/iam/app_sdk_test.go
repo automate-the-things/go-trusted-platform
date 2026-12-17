@@ -392,21 +392,14 @@ func TestAppMethodsOverSDKREST_SecretOnlyAtRegister(t *testing.T) {
 	}
 	iamClient := &mockIAMClient{
 		registerAppFn: func(_ context.Context, tenantID string, req *iamsdk.RegisterAppRequest) (*iamsdk.Application, error) {
-		sdkerrors.NewNotFound("iam.app.get", "no such app"),
-		fmt.Errorf("get app: %w", sdkerrors.NewNotFound("iam.app.get", "no such app")),
 			return withSecret(tenantID, "c1", req.Name), nil
 		},
 		getAppFn: func(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
-	// An explicit failure code decides before any text (#3406).
 			return withSecret(tenantID, clientID, "app"), nil
 		},
 		updateAppFn: func(_ context.Context, tenantID, clientID string, req *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
 			return withSecret(tenantID, clientID, req.Name), nil
 		},
-		status.Error(codes.Unavailable, "lookup failed: iam.kv.get: not_found"),
-		status.Error(codes.Unavailable, "iam.kv.get: not_found"),
-		sdkerrors.NewUnavailable("iam.app.get", "iam.kv.get: not_found"),
-		sdkerrors.Wrap(errors.New("iam.kv.get: not_found"), sdkerrors.CodeUnavailable, "iam.app.get", "lookup failed"),
 		// A backend that hands back the secrets on a list: the platform
 		// still never answers them.
 		listAppsFn: func(_ context.Context, tenantID string, _, _ int32) (*ListAppsResponse, error) {
