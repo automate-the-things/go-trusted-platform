@@ -354,26 +354,6 @@ func (a *QuicBaaSIAMAdapter) GetUser(ctx context.Context, tenantID, userID strin
 	return a.client.User().Get(ctx, tenantID, userID)
 }
 
-// FindUserByUsername looks a user up by its tenant-scoped username
-// (FindUserByUsername).
-func (a *QuicBaaSIAMAdapter) FindUserByUsername(ctx context.Context, tenantID, username string) (*iamsdk.User, error) {
-	return FindUserByUsername(ctx, a.client.User(), tenantID, username)
-}
-
-// FindUserByUsername is the routed SDK lookup iamsdk.UserClient.FindByUsername
-// and nothing else: every answer, not-found and unknown-method included, is
-// returned as the SDK gave it. The embedded transport of the pinned
-// go-quicbaas v0.12.0-alpha routes no IAM.User/FindByUsername; that SDK gap
-// closes with the v0.16.0-alpha adoption (#906/#937), never with a local
-// listing scan (docs/plans/301.md: no fallback).
-func FindUserByUsername(ctx context.Context, users iamsdk.UserClient, tenantID, username string) (*iamsdk.User, error) {
-	return users.FindByUsername(ctx, tenantID, username)
-}
-
-// IsUnknownMethod reports whether err says the SDK transport routes no such
-// method (the go-quicbaas SDK gap), as against a failed call.
-func IsUnknownMethod(err error) bool { return isUnknownMethod(err) }
-
 // scanUsers reads the tenant's users page by page and returns the first one
 // match accepts. It answers an SDK not-found error only when the listing is
 // provably complete: the last page holds fewer than emailLookupPageSize users.

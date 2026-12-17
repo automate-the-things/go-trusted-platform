@@ -35,7 +35,6 @@ import (
 
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
-	iamclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
@@ -660,15 +659,8 @@ func applyDaemonTLSIdentity(ctx context.Context, logger *logging.Logger, a *app.
 	// devcontainer harness has no /init step, so it takes its admin
 	// credential from here. A production binary mints no admin key.
 	if harnessAdminBundle != nil {
-		sdk := a.QuicBaaSSDKClient()
-		issuer := appbackends.PlatformCertIssuer(a.CA, sdk)
-		var users iamclient.UserClient
-		if sdk != nil {
-			if iam := sdk.Identity().IAM(); iam != nil {
-				users = iam.User()
-			}
-		}
-		if harnessErr := harnessAdminBundle(ctx, logger, issuer, users, tlsDir); harnessErr != nil {
+		issuer := appbackends.PlatformCertIssuer(a.CA, a.QuicBaaSSDKClient())
+		if harnessErr := harnessAdminBundle(ctx, logger, issuer, tlsDir); harnessErr != nil {
 			return harnessErr
 		}
 	}
@@ -1995,9 +1987,8 @@ func daemonTLSDir(platformDir string) string {
 	return filepath.Join(platformDir, daemonTLSDirName)
 }
 
-// harnessAdminBundleFunc creates the system tenant's admin IAM user through
-// users and mints an admin client bundle into dir.
-type harnessAdminBundleFunc func(ctx context.Context, logger *logging.Logger, issuer appbackends.CertIssuer, users iamclient.UserClient, dir string) error
+// harnessAdminBundleFunc mints an admin client bundle into dir.
+type harnessAdminBundleFunc func(ctx context.Context, logger *logging.Logger, issuer appbackends.CertIssuer, dir string) error
 
 // harnessAdminBundle is nil in every production build. Only the
 // integration build tag sets it (harness_admin_bundle_integration.go).

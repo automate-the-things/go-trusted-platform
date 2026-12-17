@@ -92,11 +92,7 @@ type CLIAdapter struct {
 	cliPath    string
 	configDir  string
 	configPath string
-	// overGRPC makes Setup write a remote context that dials platformd's
-	// gRPC listener with the harness admin mTLS credential instead of the
-	// local context's Unix socket (NewCLIAdapterOverGRPC).
-	overGRPC bool
-	names    sync.Map
+	names      sync.Map
 }
 
 // Teardown removes the CLI config directory Setup wrote.
@@ -105,20 +101,6 @@ func (a *CLIAdapter) Teardown(ctx context.Context) error {
 		return nil
 	}
 	return os.RemoveAll(a.configDir)
-}
-
-// cliConfigWriter writes a CLI config and returns its directory and path.
-type cliConfigWriter func() (dir, path string, err error)
-
-// pickConfigWriter returns the writer Setup runs: remote, which writes a
-// context that dials platformd's gRPC listener with the harness admin
-// credential, for an adapter built over gRPC; otherwise local, which writes
-// the local context on the Unix socket.
-func (a *CLIAdapter) pickConfigWriter(remote, local cliConfigWriter) cliConfigWriter {
-	if a.overGRPC {
-		return remote
-	}
-	return local
 }
 
 // runCommand executes a CLI command and returns its stdout. Stderr is kept

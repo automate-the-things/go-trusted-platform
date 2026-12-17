@@ -9,7 +9,6 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -355,48 +354,25 @@ func TestCreateInitialAdminInvitation_RESTIdentityRecordsInviter(t *testing.T) {
 // fakeInviterResolver maps a login email to a stored IAM user, as the
 // platform user service does.
 type fakeInviterResolver struct {
-	users     map[string]*entities.User
-	usernames map[string]*entities.User
-	calls     int
-	// emailCalls and usernameCalls count the lookups by kind.
-	emailCalls    int
-	usernameCalls int
+	users map[string]*entities.User
+	calls int
 }
 
 func (f *fakeInviterResolver) GetByEmail(_ context.Context, email string) (*entities.User, error) {
 	f.calls++
-	f.emailCalls++
 	if u, ok := f.users[email]; ok {
 		return u, nil
 	}
 	return nil, platformservice.ErrUserNotFound{Email: email}
 }
 
-func (f *fakeInviterResolver) GetByUsername(_ context.Context, username string) (*entities.User, error) {
-	f.calls++
-	f.usernameCalls++
-	if u, ok := f.usernames[username]; ok {
-		return u, nil
-	}
-	return nil, platformservice.ErrUserNotFound{}
-}
-
 const initialAdminInviterEmail = "admin@example.com"
-
-// initialAdminInviterUsername is the system admin's certificate subject: a
-// bare username, which resolves through the SDK's FindByUsername.
-const initialAdminInviterUsername = "admin"
 
 func newResolvingInitialAdminServer(inviter initialAdminInviter) (*TenantGRPCServer, *fakeInviterResolver) {
 	s := newInitialAdminServer(inviter)
-	r := &fakeInviterResolver{
-		users: map[string]*entities.User{
-			initialAdminInviterEmail: {ID: 7, Email: initialAdminInviterEmail},
-		},
-		usernames: map[string]*entities.User{
-			initialAdminInviterUsername: {ID: 9},
-		},
-	}
+	r := &fakeInviterResolver{users: map[string]*entities.User{
+		initialAdminInviterEmail: {ID: 7, Email: initialAdminInviterEmail},
+	}}
 	s.SetInviterResolver(r)
 	return s, r
 }
@@ -452,52 +428,6 @@ func TestCreateInitialAdminInvitation_UnknownEmailIsRefused(t *testing.T) {
 	}
 }
 
-// The system admin's mTLS subject is the bare username: it resolves to the
-// system tenant's IAM user by username, never by email.
-func TestCreateInitialAdminInvitation_UsernameSubjectResolvesInviter(t *testing.T) {
-	fake := &fakeInitialAdminInviter{}
-	s, r := newResolvingInitialAdminServer(fake)
-	if _, err := s.CreateInitialAdminInvitation(systemAdminCallerContext(initialAdminInviterUsername),
-		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"}); err != nil {
-		t.Fatalf("username caller: %v", err)
-	}
-	if fake.got == nil || fake.got.InvitedByID != 9 {
-		t.Fatalf("invited_by = %+v, want 9", fake.got)
-	}
-	if r.usernameCalls != 1 || r.emailCalls != 0 {
-		t.Fatalf("lookups: username %d email %d; want 1, 0", r.usernameCalls, r.emailCalls)
-	}
-}
-
-// An email subject still resolves by email, never by username.
-func TestCreateInitialAdminInvitation_EmailSubjectUsesGetByEmail(t *testing.T) {
-	fake := &fakeInitialAdminInviter{}
-	s, r := newResolvingInitialAdminServer(fake)
-	if _, err := s.CreateInitialAdminInvitation(systemAdminCallerContext(initialAdminInviterEmail),
-		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"}); err != nil {
-		t.Fatalf("email caller: %v", err)
-	}
-	if r.emailCalls != 1 || r.usernameCalls != 0 {
-		t.Fatalf("lookups: email %d username %d; want 1, 0", r.emailCalls, r.usernameCalls)
-	}
-}
-
-func TestCreateInitialAdminInvitation_UnknownUsernameIsRefused(t *testing.T) {
-	fake := &fakeInitialAdminInviter{}
-	s, r := newResolvingInitialAdminServer(fake)
-	_, err := s.CreateInitialAdminInvitation(systemAdminCallerContext("stranger"),
-		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("got %v, want FailedPrecondition", err)
-	}
-	if fake.calls != 0 {
-		t.Fatalf("unknown caller reached the inviter %d times", fake.calls)
-	}
-	if r.usernameCalls != 1 {
-		t.Fatalf("username lookups = %d, want 1", r.usernameCalls)
-	}
-}
-
 // A system-tenant caller with no identity (the Unix-socket operator) has no
 // name to resolve: it is refused and the resolver is never called.
 func TestCreateInitialAdminInvitation_IdentitylessCallerIsRefused(t *testing.T) {
@@ -520,11 +450,6 @@ type failingInviterResolver struct {
 }
 
 func (f *failingInviterResolver) GetByEmail(_ context.Context, _ string) (*entities.User, error) {
-	f.calls++
-	return nil, f.err
-}
-
-func (f *failingInviterResolver) GetByUsername(_ context.Context, _ string) (*entities.User, error) {
 	f.calls++
 	return nil, f.err
 }
@@ -559,7 +484,7 @@ func TestCreateInitialAdminInvitation_NoIAMIdentityIsToldToSignIn(t *testing.T) 
 		name string
 	}{
 		"identity-less":    {tokenCallerContext(initialAdminSystemTenant), ""},
-		"unknown username": {systemAdminCallerContext("stranger"), "stranger"},
+		"unknown name":     {systemAdminCallerContext("stranger"), "stranger"},
 	}
 	for label, tc := range cases {
 		t.Run(label, func(t *testing.T) {
@@ -584,28 +509,6 @@ func TestCreateInitialAdminInvitation_NoIAMIdentityIsToldToSignIn(t *testing.T) 
 				t.Fatalf("a caller with no IAM identity reached the inviter %d times", fake.calls)
 			}
 		})
-	}
-}
-
-// An IAM transport that routes no username lookup (the pinned SDK's embedded
-// transport) is refused with the typed ErrInviterLookupUnsupported as
-// Unimplemented, not hidden behind an Internal error.
-func TestCreateInitialAdminInvitation_UnroutedUsernameLookupIsUnimplemented(t *testing.T) {
-	fake := &fakeInitialAdminInviter{}
-	s := newInitialAdminServer(fake)
-	cause := embedded.NewUnknownMethodError("quicbaas.IAM.User", "FindByUsername")
-	s.SetInviterResolver(&failingInviterResolver{err: ErrInviterLookupUnsupported{Name: "admin", Cause: cause}})
-	_, err := s.CreateInitialAdminInvitation(systemAdminCallerContext("admin"),
-		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
-	var unsupported ErrInviterLookupUnsupported
-	if !errors.As(err, &unsupported) || unsupported.Name != "admin" {
-		t.Fatalf("got %T %v, want ErrInviterLookupUnsupported for admin", err, err)
-	}
-	if status.Code(err) != codes.Unimplemented {
-		t.Fatalf("code = %v, want Unimplemented", status.Code(err))
-	}
-	if fake.calls != 0 {
-		t.Fatalf("an unresolved inviter reached the inviter %d times", fake.calls)
 	}
 }
 

@@ -18,7 +18,6 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -49,7 +48,7 @@ type TenantGRPCServer struct {
 	// initialAdmin mints a tenant's owner invitation; nil until the
 	// daemon wires the invitation service (SetInitialAdminInviter).
 	initialAdmin initialAdminInviter
-	inviters     ownerInviterResolver
+	inviters     inviterResolver
 
 	// permissions decides tenant:write for the owner-invitation caller; nil
 	// refuses every owner invitation (no decision point, no permission).
@@ -63,17 +62,9 @@ type inviterResolver interface {
 	GetByEmail(ctx context.Context, email string) (*entities.User, error)
 }
 
-// ownerInviterResolver is the owner-invitation path's resolver: it also
-// resolves a bare login name (the system admin's certificate subject) by
-// username in the system tenant.
-type ownerInviterResolver interface {
-	inviterResolver
-	GetByUsername(ctx context.Context, username string) (*entities.User, error)
-}
-
 // SetInviterResolver wires the user lookup that turns a non-numeric caller
 // subject into the IAM user id recorded as the inviter.
-func (s *TenantGRPCServer) SetInviterResolver(r ownerInviterResolver) {
+func (s *TenantGRPCServer) SetInviterResolver(r inviterResolver) {
 	s.inviters = r
 }
 
@@ -431,24 +422,16 @@ func (s *TenantGRPCServer) authorizeOwnerInvitation(ctx context.Context, inviter
 // The caller is refused FailedPrecondition when no resolver is wired, no
 // IAM user matches, or the IAM user's id is not a positive decimal.
 func (s *TenantGRPCServer) resolveInviterID(ctx context.Context) (uint64, error) {
-	// A nil s.inviters converts to nil interfaces: no resolver either way.
-	return resolveCallerUserID(ctx, s.inviters, s.inviters, s.logger)
-}
-
-// usernameResolver resolves a bare login name to its IAM user.
-type usernameResolver interface {
-	GetByUsername(ctx context.Context, username string) (*entities.User, error)
+	return resolveCallerUserID(ctx, s.inviters, s.logger)
 }
 
 // resolveCallerUserID returns the caller's numeric IAM user id: a numeric
 // subject as is, otherwise the stored IAM user found by one of the caller's
 // verified emails (a login session carries an email as its subject). The
 // initial-admin flow and the invitation server record inviters and revokers
-// through it. usernames admits a bare login name (the system admin's
-// certificate subject) as a tenant-scoped username: only the owner-invitation
-// path passes usernames, so an ordinary invitation's actor is never resolved
-// by username.
-func resolveCallerUserID(ctx context.Context, resolver inviterResolver, usernames usernameResolver, logger *slog.Logger) (uint64, error) {
+// through it. A caller with no IAM identity, or whose names match no stored
+// IAM user, is refused with ErrCallerNotSignedIn (owner question 5).
+func resolveCallerUserID(ctx context.Context, resolver inviterResolver, logger *slog.Logger) (uint64, error) {
 	if id, ok := callerUserID(ctx); ok {
 		return id, nil
 	}
@@ -461,20 +444,7 @@ func resolveCallerUserID(ctx context.Context, resolver inviterResolver, username
 		return 0, ErrCallerNotSignedIn{}
 	}
 	for _, name := range names {
-		var (
-			user *entities.User
-			err  error
-		)
-		// A name with "@" is an email; any other name is a tenant-scoped
-		// username, such as the system admin's certificate subject.
-		switch {
-		case strings.Contains(name, "@"):
-			user, err = resolver.GetByEmail(ctx, name)
-		case usernames != nil:
-			user, err = usernames.GetByUsername(ctx, name)
-		default:
-			continue
-		}
+		user, err := resolver.GetByEmail(ctx, name)
 		if err != nil {
 			var notFound platformservice.ErrUserNotFound
 			if errors.As(err, &notFound) {
@@ -483,10 +453,6 @@ func resolveCallerUserID(ctx context.Context, resolver inviterResolver, username
 			var unusable ErrInviterIDNotUsable
 			if errors.As(err, &unusable) {
 				return 0, status.Error(codes.FailedPrecondition, unusable.Error())
-			}
-			var unsupported ErrInviterLookupUnsupported
-			if errors.As(err, &unsupported) {
-				return 0, unsupported
 			}
 			if logger != nil {
 				logger.Error("failed to resolve the inviter", "error", err)

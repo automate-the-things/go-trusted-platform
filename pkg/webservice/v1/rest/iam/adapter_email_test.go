@@ -185,55 +185,18 @@ func TestGetUserByEmail_FallbackFullPageWithoutTokenIsNotNotFound(t *testing.T) 
 	assert.Equal(t, []string{""}, users.listTokens)
 }
 
-// usernameLookupUserClient answers FindByUsername with findErr and serves
-// List as emailLookupUserClient does.
-type usernameLookupUserClient struct {
-	*emailLookupUserClient
-	findErr error
-}
-
-func (c *usernameLookupUserClient) FindByUsername(context.Context, string, string) (*iamsdk.User, error) {
-	return nil, c.findErr
-}
-
-// TestFindUserByUsername_SDKAnswerOnly: the lookup is the routed SDK call
-// alone. An unknown-method answer is returned as the gap it is, with no
-// listing scan standing in for it; a hit and the SDK's not-found pass as is.
-func TestFindUserByUsername_SDKAnswerOnly(t *testing.T) {
-	t.Parallel()
-	unknown := embedded.NewUnknownMethodError("quicbaas.IAM.User", "FindByUsername")
-	gap := &usernameLookupUserClient{
-		emailLookupUserClient: &emailLookupUserClient{pages: twoUserPages(iamsdk.User{ID: "u9", Username: "admin"})},
-		findErr:               unknown,
-	}
-	user, err := FindUserByUsername(context.Background(), gap, "system", "admin")
-	require.Error(t, err)
-	assert.Nil(t, user, "a listed user never answers for the unrouted lookup")
-	assert.True(t, IsUnknownMethod(err), "got %v", err)
-	assert.Empty(t, gap.listTokens, "no listing scan")
-
-	sdkNotFound := &usernameLookupUserClient{
-		emailLookupUserClient: &emailLookupUserClient{},
-		findErr:               sdkerrors.NewNotFound("iam.User.FindByUsername", "no user"),
-	}
-	_, err = FindUserByUsername(context.Background(), sdkNotFound, "system", "admin")
-	assert.True(t, sdkerrors.IsNotFound(err), "the SDK's own not-found passes as is: %v", err)
-	assert.False(t, IsUnknownMethod(err))
-	assert.Empty(t, sdkNotFound.listTokens, "no listing when the SDK answers")
-}
-
 // TestScanUsers_RepeatedPageTokenFailsClosed: a listing that ignores
 // PageToken and hands back the same token ends the scan unavailable instead
 // of re-reading the page for ever.
 func TestScanUsers_RepeatedPageTokenFailsClosed(t *testing.T) {
 	t.Parallel()
 	page := iamsdk.ListUsersResponse{
-		Users:      []iamsdk.User{{ID: "u1", Username: "a"}},
+		Users:      []iamsdk.User{{ID: "u1", Email: "a@example.com"}},
 		Pagination: iamsdk.PaginationInfo{NextPageToken: "p2", HasMore: true},
 	}
 	loop := &emailLookupUserClient{pages: map[string]iamsdk.ListUsersResponse{"": page, "p2": page}}
-	_, err := scanUsers(context.Background(), loop, "system", "op", "the username admin",
-		func(u *iamsdk.User) bool { return u.Username == "admin" })
+	_, err := scanUsers(context.Background(), loop, "system", "op", "the email admin@example.com",
+		func(u *iamsdk.User) bool { return u.Email == "admin@example.com" })
 	assert.True(t, sdkerrors.IsUnavailable(err), "got %v", err)
 	assert.Equal(t, []string{"", "p2"}, loop.listTokens)
 }

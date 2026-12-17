@@ -175,7 +175,7 @@ display name.
 | Unit | `pkg/api/daemon/tenant_*_test.go` | TenantService over gRPC (direct calls) and QUIC (a loopback server through the SDK), including status codes |
 | Unit | `test/integration/tenant/cli_exec_test.go` | The CLI adapter's flag rendering and JSON parsing, untagged, in `make test` |
 | Integration | `test/integration/tenant/` | Lifecycle, quotas, DEK and barrier operations against a running daemon, on all six transports |
-| Integration | `test/integration/tenant/initial_admin_test.go`, `foreign_tenant_test.go` | The owner invitation: `platformctl tenant invite-owner` and its refusals, the same call on all six transports (`TestTenantInviteOwner_MultiProtocol`), and a caller of another tenant refused on gRPC, REST, MCP and QUIC (`TestForeignTenant_InviteOwnerRefused`) |
+| Integration | `test/integration/tenant/initial_admin_test.go`, `foreign_tenant_test.go` | The owner invitation's refusals: `platformctl tenant invite-owner` for an unknown tenant or with no `--email`, a request with no email on gRPC, REST, QUIC, MCP and Unix (`TestTenantInviteOwner_MissingEmail_MultiProtocol`), the Unix-socket operator told to sign in (`TestTenantInviteOwner_UnixCallerNotSignedIn`), and a caller of another tenant refused on gRPC, REST, MCP and QUIC (`TestForeignTenant_InviteOwnerRefused`) |
 
 The transition table and `HasCapacity` are pure functions and are the cheapest
 things in the feature to test exhaustively; do so before touching either.
@@ -192,15 +192,14 @@ unit suite (`TestTenantGRPCServer_*`, `TestSDKQUIC_Tenant*` in
 `pkg/api/daemon`); the integration suite checks the same operations end to end
 through every transport in `TestTenantMultiProtocol`.
 
-The owner-invitation tests run as the suite's credentials. The system admin is
-the system tenant's IAM user `admin`, which QuicBaaS seeds (the integration
-harness creates it only when a lookup finds none) and the server resolves by
-the certificate's username. The pinned embedded transport routes no
-`IAM.User/FindByUsername`, so on that unknown-method error alone
-`restiam.FindUserByUsername` reads the tenant's user listing, as
-`GetUserByEmail` does; an identity-less caller — the
-Unix-socket operator — is refused with `FailedPrecondition`, and its leg
-asserts that refusal (`docs/plans/301.md` question 5).
+The owner-invitation tests that succeed wait for the system admin to resolve
+as an IAM user: its certificate subject `admin` is a username, and the pinned
+embedded QuicBaaS transport routes no `IAM.User/FindByUsername`. Until the
+first go-quicbaas release after go-quicbaas #3027 they, and the username
+lookup they need, are a blocked slice of `docs/plans/301.md`. Today the server
+resolves a caller only by id or by email, and a caller with no IAM identity —
+the Unix-socket operator — is refused with `ErrCallerNotSignedIn`
+(`FailedPrecondition`, `docs/plans/301.md` question 5).
 
 **Known repo-wide gap:** no `CommandDefinition` type exists in this repository
 (grepped 2026-08-18), so the CLI parity requirement in

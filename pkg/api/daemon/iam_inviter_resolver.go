@@ -25,7 +25,6 @@ import (
 
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
-	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
 // ErrInviterIDNotUsable reports an IAM user whose canonical id is not a
@@ -36,30 +35,6 @@ type ErrInviterIDNotUsable struct {
 
 func (e ErrInviterIDNotUsable) Error() string {
 	return fmt.Sprintf("the inviter's IAM user id %q is not a positive decimal and cannot be recorded as the inviter", e.ID)
-}
-
-// ErrInviterLookupUnsupported reports an IAM transport that routes no lookup
-// for the caller's name: the pinned go-quicbaas SDK's embedded transport has
-// no IAM.User/FindByUsername (#906/#937). The caller cannot be resolved, and
-// is refused; the lookup never falls back to listing the tenant's users.
-type ErrInviterLookupUnsupported struct {
-	// Name is the caller name the lookup was for.
-	Name string
-	// Cause is the SDK's unknown-method or unimplemented error.
-	Cause error
-}
-
-func (e ErrInviterLookupUnsupported) Error() string {
-	return fmt.Sprintf("the IAM transport cannot look up the caller %q to record as the inviter: %v", e.Name, e.Cause)
-}
-
-// Unwrap returns the SDK error.
-func (e ErrInviterLookupUnsupported) Unwrap() error { return e.Cause }
-
-// GRPCStatus answers Unimplemented: the server cannot do the lookup, which is
-// neither the caller's fault nor an internal failure.
-func (e ErrInviterLookupUnsupported) GRPCStatus() *status.Status {
-	return status.New(codes.Unimplemented, e.Error())
 }
 
 // ErrCallerNotSignedIn reports a caller with no IAM identity to record as an
@@ -86,12 +61,11 @@ func (e ErrCallerNotSignedIn) GRPCStatus() *status.Status {
 }
 
 // inviterIAMLookup is the IAM surface the inviter resolver reads: a login
-// email or a tenant-scoped username to its IAM user. It is declared here, at
+// email to its IAM user. It is declared here, at
 // its one consumer, so the REST handlers' IAMClient contract stays as it is;
 // restiam.QuicBaaSIAMAdapter satisfies it.
 type inviterIAMLookup interface {
 	GetUserByEmail(ctx context.Context, tenantID, email string) (*iamsdk.User, error)
-	FindUserByUsername(ctx context.Context, tenantID, username string) (*iamsdk.User, error)
 }
 
 // iamInviterResolver reads IAM, not the platform-local user store, so the unclaimed /init admin and IAM-only system administrators resolve (#2362).
@@ -121,40 +95,21 @@ func newCallerTenantInviterResolver(client inviterIAMLookup, fallbackTenantID st
 // next name; an id that is not a positive decimal answers
 // ErrInviterIDNotUsable.
 func (r *iamInviterResolver) GetByEmail(ctx context.Context, email string) (*entities.User, error) {
-	return r.resolve(ctx, email, platformservice.ErrUserNotFound{Email: email}, r.client.GetUserByEmail)
-}
-
-// GetByUsername resolves a tenant-scoped username (the system admin's
-// certificate subject is the bare username) to its IAM user through the
-// SDK's User.FindByUsername.
-func (r *iamInviterResolver) GetByUsername(ctx context.Context, username string) (*entities.User, error) {
-	return r.resolve(ctx, username, platformservice.ErrUserNotFound{}, r.client.FindUserByUsername)
-}
-
-func (r *iamInviterResolver) resolve(
-	ctx context.Context,
-	key string,
-	notFound platformservice.ErrUserNotFound,
-	lookup func(ctx context.Context, tenantID, key string) (*iamsdk.User, error),
-) (*entities.User, error) {
 	tenantID := r.tenantID
 	if r.callerTenant {
 		if bound, ok := callerTenant(ctx); ok && bound != "" {
 			tenantID = bound
 		}
 	}
-	user, err := lookup(ctx, tenantID, key)
+	user, err := r.client.GetUserByEmail(ctx, tenantID, email)
 	if err != nil {
 		if sdkerrors.IsNotFound(err) {
-			return nil, notFound
-		}
-		if restiam.IsUnknownMethod(err) {
-			return nil, ErrInviterLookupUnsupported{Name: key, Cause: err}
+			return nil, platformservice.ErrUserNotFound{Email: email}
 		}
 		return nil, fmt.Errorf("resolve the inviter in IAM: %w", err)
 	}
 	if user == nil {
-		return nil, notFound
+		return nil, platformservice.ErrUserNotFound{Email: email}
 	}
 	id, parseErr := strconv.ParseUint(user.ID, 10, 64)
 	if parseErr != nil || id == 0 {

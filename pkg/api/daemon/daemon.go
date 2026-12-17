@@ -1523,8 +1523,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			// The invitation service resolves in the caller's own tenant
 			// (a workspace administrator may exist only there); the
 			// tenant server's initial-admin path stays on the system tenant.
-			var inviters ownerInviterResolver
-			var callerInviters inviterResolver
+			var inviters, callerInviters inviterResolver
 			if iamService != nil {
 				iamClient := NewIAMRESTAdapter(iamService)
 				inviters = newIAMInviterResolver(iamClient, config.PlatformTenantID)

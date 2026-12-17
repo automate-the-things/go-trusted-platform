@@ -326,29 +326,6 @@ func TestInvitationGRPCService_ReadsOmitToken(t *testing.T) {
 	}
 }
 
-// TestInvitationGRPCService_UsernameCallerNotResolved asserts the bare
-// username lookup stays on the owner-invitation path: an ordinary invitation
-// whose caller's subject is a login name, not an id or an email, is refused
-// for lack of an actor, and the resolver is never asked for the username.
-func TestInvitationGRPCService_UsernameCallerNotResolved(t *testing.T) {
-	fake := &fakeInvitationServicer{createResult: newTestInvitation()}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
-	resolver := &fakeInviterResolver{usernames: map[string]*entities.User{initialAdminInviterUsername: {ID: 9}}}
-	svc.SetInviterResolver(resolver)
-
-	_, err := svc.CreateInvitation(systemAdminCallerContext(initialAdminInviterUsername), &platformv1.CreateInvitationRequest{
-		TenantId: initialAdminSystemTenant,
-		Email:    "member@example.com",
-		Role:     "member",
-	})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("username caller: want FailedPrecondition, got %v", err)
-	}
-	if resolver.usernameCalls != 0 {
-		t.Fatalf("an ordinary invitation looked up the caller by username %d times", resolver.usernameCalls)
-	}
-}
-
 func TestInvitationGRPCService_WithService_GetByToken(t *testing.T) {
 	fake := &fakeInvitationServicer{getByTokenResult: newTestInvitation()}
 	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)

@@ -3,12 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
-	"reflect"
 	"testing"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
@@ -20,74 +18,12 @@ type fakeInviterIAMClient struct {
 	err      error
 	tenantID string
 	email    string
-	username string
 }
 
 // The daemon wires the QuicBaaS adapter in as the resolver's lookup, while the
-// REST handlers' IAMClient contract carries no username lookup (the resolver
-// declares its own narrow interface).
+// REST handlers' IAMClient contract stays as it is (the resolver declares its
+// own narrow interface).
 var _ inviterIAMLookup = (*restiam.QuicBaaSIAMAdapter)(nil)
-
-func TestInviterIAMLookup_RESTContractUnchanged(t *testing.T) {
-	if _, ok := reflect.TypeOf((*restiam.IAMClient)(nil)).Elem().MethodByName("FindUserByUsername"); ok {
-		t.Fatal("restiam.IAMClient carries FindUserByUsername; the inviter lookup belongs to inviterIAMLookup")
-	}
-}
-
-func (f *fakeInviterIAMClient) FindUserByUsername(_ context.Context, tenantID, username string) (*iamsdk.User, error) {
-	f.tenantID = tenantID
-	f.username = username
-	return f.user, f.err
-}
-
-func TestIAMInviterResolver_ResolvesUsername(t *testing.T) {
-	client := &fakeInviterIAMClient{user: &iamsdk.User{ID: "9", Username: "admin"}}
-	user, err := newIAMInviterResolver(client, "system").GetByUsername(context.Background(), "admin")
-	if err != nil {
-		t.Fatalf("GetByUsername: %v", err)
-	}
-	if user == nil || user.ID != 9 {
-		t.Fatalf("got %+v, want id 9", user)
-	}
-	if client.tenantID != "system" || client.username != "admin" || client.email != "" {
-		t.Fatalf("lookup used tenant %q username %q email %q", client.tenantID, client.username, client.email)
-	}
-}
-
-func TestIAMInviterResolver_UnknownUsernameIsUserNotFound(t *testing.T) {
-	client := &fakeInviterIAMClient{err: sdkerrors.NewNotFound("iam.FindByUsername", "no user")}
-	_, err := newIAMInviterResolver(client, "system").GetByUsername(context.Background(), "nobody")
-	var notFound platformservice.ErrUserNotFound
-	if !errors.As(err, &notFound) {
-		t.Fatalf("got %v, want ErrUserNotFound", err)
-	}
-}
-
-// The pinned SDK's embedded transport routes no IAM.User/FindByUsername. That
-// answer is the typed ErrInviterLookupUnsupported naming the caller, never a
-// not-found (which would read as "no such user") and never a listing scan.
-func TestIAMInviterResolver_UnroutedUsernameLookupIsTyped(t *testing.T) {
-	for name, cause := range map[string]error{
-		"embedded unknown method": embedded.NewUnknownMethodError("quicbaas.IAM.User", "FindByUsername"),
-		"SDK unimplemented":       sdkerrors.NewUnimplemented("iam.FindByUsername", "not routed"),
-	} {
-		t.Run(name, func(t *testing.T) {
-			client := &fakeInviterIAMClient{err: cause}
-			_, err := newIAMInviterResolver(client, "system").GetByUsername(context.Background(), "admin")
-			var unsupported ErrInviterLookupUnsupported
-			if !errors.As(err, &unsupported) {
-				t.Fatalf("got %v, want ErrInviterLookupUnsupported", err)
-			}
-			if unsupported.Name != "admin" || !errors.Is(err, cause) {
-				t.Fatalf("got %+v, want the name admin and the SDK cause kept", unsupported)
-			}
-			var notFound platformservice.ErrUserNotFound
-			if errors.As(err, &notFound) {
-				t.Fatalf("an unrouted lookup read as not-found: %v", err)
-			}
-		})
-	}
-}
 
 func (f *fakeInviterIAMClient) GetUserByEmail(_ context.Context, tenantID, email string) (*iamsdk.User, error) {
 	f.tenantID = tenantID
