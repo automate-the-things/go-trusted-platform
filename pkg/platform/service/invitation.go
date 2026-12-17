@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
@@ -787,5 +788,19 @@ func (s *InvitationService) ownsByInvitation(ctx context.Context, user *entities
 		}
 		return false, err
 	}
-	return inv != nil && inv.Status == entities.InvitationStatusAccepted, nil
+	return completedBy(inv, user), nil
+}
+
+// completedBy reports whether inv is the accepted redemption of user: the
+// invitation the user registered with, accepted, and addressed to the
+// user's email in the user's tenant. A tenant's owner invitation keeps its
+// record ID when it is reissued, so the status alone would let a recipient
+// superseded by a replacement reach the tenant once the replacement is
+// accepted; the binding to the recipient refuses them (#3359).
+func completedBy(inv *entities.Invitation, user *entities.User) bool {
+	return inv != nil && user != nil &&
+		inv.ID == user.InvitationID &&
+		inv.Status == entities.InvitationStatusAccepted &&
+		strings.EqualFold(inv.Email, user.Email) &&
+		inv.TenantID == user.TenantID
 }
