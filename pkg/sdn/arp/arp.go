@@ -139,7 +139,7 @@ func (t *Table) LookupIP(macAddr string) (net.IP, error) {
 
 // parseLine parses a single line from /proc/net/arp
 // Format: IP address       HW type     Flags       HW address            Mask     Device
-// Example: 192.168.1.1      0x1         0x2         52:54:00:12:34:56     *        eth0
+// Example: 192.0.2.1        0x1         0x2         52:54:00:12:34:56     *        eth0
 func parseLine(line string) (Entry, error) {
 	fields := strings.Fields(line)
 	if len(fields) < 6 {
