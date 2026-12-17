@@ -16,6 +16,7 @@ package kubemap
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -354,10 +355,26 @@ func (n *node) wrongScalar(v any) bool {
 		return false
 	}
 	switch n.shape {
-	case shapeString, shapeNumber, shapeBool:
+	case shapeNumber:
+		return scalarShape(v) != n.shape || !integral(v)
+	case shapeString, shapeBool:
 		return scalarShape(v) != n.shape
 	}
 	return false
+}
+
+// integral is true when a decoded number is a whole number: every number
+// field of the Kubernetes objects the rules know is an integer, and JSON
+// decodes one as float64, so 2.0 is one and 2.5 is not.
+func integral(v any) bool {
+	switch x := v.(type) {
+	case float64:
+		return x == math.Trunc(x) && !math.IsInf(x, 0)
+	case float32:
+		f := float64(x)
+		return f == math.Trunc(f) && !math.IsInf(f, 0)
+	}
+	return true
 }
 
 // scalarShape is the shape of a decoded scalar: YAML decodes integers as
