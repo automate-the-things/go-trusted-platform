@@ -211,3 +211,27 @@ func TestWorkspace_StaleUserOfAReissueAcceptedByAnotherIsUnfinished(t *testing.T
 	var unfinished ErrRedemptionUnfinished
 	require.ErrorAs(t, err, &unfinished)
 }
+
+func TestTenantHasOwner_LegacyAcceptedRecordCompletesForItsExactEmailUser(t *testing.T) {
+	ctx := context.Background()
+	f := newRacingInvitations(t)
+	inv := f.issueOwner(t, "a@x")
+	f.saveUser(t, 7, "a@x", inv)
+	f.acceptStored(t, inv.ID) // accepted before AcceptedByID existed
+
+	owned, err := f.service.TenantHasOwner(ctx, inv.TenantID)
+	require.NoError(t, err)
+	assert.True(t, owned)
+}
+
+func TestTenantHasOwner_LegacyAcceptedRecordDoesNotCompleteForACaseVariantUser(t *testing.T) {
+	ctx := context.Background()
+	f := newRacingInvitations(t)
+	inv := f.issueOwner(t, "a@x")
+	f.saveUser(t, 7, "A@x", inv)
+	f.acceptStored(t, inv.ID) // accepted before AcceptedByID existed
+
+	owned, err := f.service.TenantHasOwner(ctx, inv.TenantID)
+	require.NoError(t, err)
+	assert.False(t, owned)
+}

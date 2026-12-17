@@ -856,10 +856,17 @@ func (s *InvitationService) ownsByInvitation(ctx context.Context, user *entities
 // superseded by a replacement reach the tenant once the replacement is
 // accepted; the binding to the recipient refuses them (#3359).
 func completedBy(inv *entities.Invitation, user *entities.User) bool {
-	return inv != nil && user != nil &&
-		inv.ID == user.InvitationID &&
-		inv.Status == entities.InvitationStatusAccepted &&
-		inv.AcceptedByID == user.ID &&
-		strings.EqualFold(inv.Email, user.Email) &&
-		inv.TenantID == user.TenantID
+	if inv == nil || user == nil ||
+		inv.ID != user.InvitationID ||
+		inv.Status != entities.InvitationStatusAccepted ||
+		inv.TenantID != user.TenantID {
+		return false
+	}
+	if inv.AcceptedByID == 0 {
+		// Accepted before the record named its user (#3359): only the user
+		// registered with exactly the invited email completes it. A case
+		// variant is a different user, so a reissue cannot hand it over.
+		return inv.Email == user.Email
+	}
+	return inv.AcceptedByID == user.ID && strings.EqualFold(inv.Email, user.Email)
 }
