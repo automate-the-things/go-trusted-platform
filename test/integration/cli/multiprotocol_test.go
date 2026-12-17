@@ -475,7 +475,8 @@ func testServiceCommands(t *testing.T, ctx context.Context, cmd CLICommands) {
 	// docs/daemon/cli.md §4.4): each fails as an unknown command with a
 	// nonzero exit, never help and exit zero (#3355), and the service status
 	// does not change. Straight against the daemon, every transport answers
-	// the verb as an unknown method.
+	// the verb, naming the service, as an unknown method, and the service
+	// status is read again after each transport's call.
 	t.Run("ServiceStartStopRestartRefused", func(t *testing.T) {
 		serviceType := "webservice"
 
@@ -515,13 +516,17 @@ func testServiceCommands(t *testing.T, ctx context.Context, cmd CLICommands) {
 					fmt.Sprintf(`unknown command %q for "platformctl service"`, v.verb),
 					"service %s %s must fail as an unknown command", v.verb, serviceType)
 
-				statusAfter, err := cmd.ServiceStatus(testCtx, serviceType)
-				require.NoError(t, err, "Service status after a refused %s should succeed", v.verb)
-				require.NotNil(t, statusAfter.Service, "Service status should name the service")
-				assert.Equal(t, statusBefore.Service.Status, statusAfter.Service.Status,
-					"a refused %s must not change the service status", v.verb)
+				assertStatusUnchanged := func(t *testing.T, after string) {
+					t.Helper()
+					statusAfter, err := cmd.ServiceStatus(testCtx, serviceType)
+					require.NoError(t, err, "Service status after %s should succeed", after)
+					require.NotNil(t, statusAfter.Service, "Service status should name the service")
+					assert.Equal(t, statusBefore.Service.Status, statusAfter.Service.Status,
+						"%s must not change the %s status", after, serviceType)
+				}
+				assertStatusUnchanged(t, "platformctl service "+v.verb)
 
-				assertRemovedServiceVerbUnknownOnTransports(t, testCtx, v.verb, serviceType)
+				assertRemovedServiceVerbUnknownOnTransports(t, testCtx, v.verb, serviceType, assertStatusUnchanged)
 			})
 		}
 	})

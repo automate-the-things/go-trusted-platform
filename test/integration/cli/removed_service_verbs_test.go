@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
@@ -59,10 +61,14 @@ const removedVerbProbeTimeout = 15 * time.Second
 // assertRemovedServiceVerbUnknownOnTransports calls verb on serviceType
 // straight against the daemon over gRPC, REST, QUIC and MCP and asserts that
 // each answers it as an unknown method, never with a refusal of its own.
-func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Context, verb, serviceType string) {
+// After each transport's call, assertStatusUnchanged reads the named
+// service's status and compares it with the status read before any call.
+func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Context, verb, serviceType string,
+	assertStatusUnchanged func(t *testing.T, after string)) {
 	t.Helper()
 	removed, ok := removedServiceVerbs[verb]
 	require.True(t, ok, "no removed-verb entry for %q", verb)
+	require.NotNil(t, assertStatusUnchanged, "a status check is required after each transport call")
 	endpoints := GetServiceEndpoints()
 
 	t.Run("gRPC", func(t *testing.T) {
@@ -72,10 +78,11 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 		require.NoError(t, err, "gRPC client for %s", endpoints.PlatformGRPC)
 		defer conn.Close()
 
-		err = conn.Invoke(callCtx, removed.grpcMethod, &emptypb.Empty{}, &emptypb.Empty{})
+		err = conn.Invoke(callCtx, removed.grpcMethod, removedVerbGRPCRequest(t, serviceType), &emptypb.Empty{})
 		require.Error(t, err, "%s must not answer OK", removed.grpcMethod)
 		assert.Equal(t, codes.Unimplemented, status.Code(err),
 			"%s must be an unknown method: %v", removed.grpcMethod, err)
+		assertStatusUnchanged(t, "gRPC "+removed.grpcMethod)
 	})
 
 	t.Run("REST", func(t *testing.T) {
@@ -91,6 +98,7 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		assert.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, resp.StatusCode,
 			"POST %s must be an unknown route, answered %d: %s", path, resp.StatusCode, body)
+		assertStatusUnchanged(t, "REST POST "+path)
 	})
 
 	t.Run("QUIC", func(t *testing.T) {
@@ -117,6 +125,7 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 		assert.Equal(t,
 			fmt.Sprintf("QUIC operation not classified for authorization: opcode 0x%02X", removed.quicOpcode),
 			string(resp.Payload))
+		assertStatusUnchanged(t, fmt.Sprintf("QUIC opcode 0x%02X", removed.quicOpcode))
 	})
 
 	t.Run("MCP", func(t *testing.T) {
@@ -137,7 +146,20 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 		// before the tool registry, which no longer holds it.
 		assert.Equal(t, -32603, rpcErr.Code)
 		assert.Equal(t, "tool '"+tool+"' has no permission mapping and cannot be authorized", rpcErr.Message)
+		assertStatusUnchanged(t, "MCP tools/call "+tool)
 	})
+}
+
+// removedVerbGRPCRequest builds a request naming serviceType that is
+// wire-compatible with the removed StartServiceRequest, StopServiceRequest
+// and RestartServiceRequest: each carried the ServiceType enum as field 1
+// ("service"), the same field GetServiceStatusRequest carries.
+func removedVerbGRPCRequest(t *testing.T, serviceType string) *platformv1.GetServiceStatusRequest {
+	t.Helper()
+	value, ok := platformv1.ServiceType_value["SERVICE_TYPE_"+strings.ToUpper(serviceType)]
+	require.True(t, ok, "no gRPC ServiceType for %q", serviceType)
+	require.NotZero(t, value, "gRPC ServiceType for %q must not be unspecified", serviceType)
+	return &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType(value)}
 }
 
 // mcpRPCError is a JSON-RPC error object.
