@@ -552,14 +552,10 @@ func (app *App) reconcileBridgeDatapath(ctx context.Context, client ovsBridgeDat
 
 // ipamBackendFactory maps backend name strings to their constructor functions.
 // The default empty-string case is handled by selecting "memory".
-// The map is populated by build-tagged registration files (sdn_ipam_backends.go
-// and sdn_ipam_backends_p2p.go) so that platform_p2p-gated constructors are
-// only referenced when that tag is set.
+// The map is populated by the init function of sdn_ipam_backends.go.
 //
-// It is written from those init functions, with exactly one later writer:
-// RegisterDHTIPAMBackend (sdn_ipam_backends_p2p.go, platform_p2p builds only)
-// replaces the "dht" entry during single-threaded daemon startup and must run
-// before App.initSDN. From that point the map is read-only. initIPAMPools
+// It is written only from that init function; from then on the map is
+// read-only. initIPAMPools
 // reads it from whatever goroutine the caller runs on, so any other write —
 // including from a test substituting a backend — is a data race against every
 // concurrent reader. Tests that need a specific allocator call seedIPAMPools
@@ -580,10 +576,6 @@ func (app *App) initIPAMPools(ctx context.Context) error {
 
 	factory, ok := ipamBackendFactory[backendName]
 	if !ok {
-		// "dht" is valid only when compiled with platform_p2p build tag.
-		if backendName == "dht" {
-			return sdn.ErrIPAMBackendP2PRequired{}
-		}
 		return sdn.ErrIPAMBackendUnknown{Backend: backendName}
 	}
 

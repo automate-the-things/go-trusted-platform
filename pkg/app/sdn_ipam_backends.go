@@ -1,5 +1,3 @@
-//go:build !platform_p2p
-
 // Copyright (c) 2025 Jeremy Hahn
 // Copyright (c) 2025 Automate The Things, LLC
 //

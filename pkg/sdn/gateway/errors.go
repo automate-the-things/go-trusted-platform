@@ -35,6 +35,11 @@ var (
 	// ErrConfigNil is returned when a nil configuration is provided.
 	ErrConfigNil = &errConfigNil{}
 
+	// ErrGatewayNotEnabled is returned when Start is called on a gateway
+	// whose configuration has Enabled false: Validate skips the sections of
+	// a disabled gateway, so it never starts.
+	ErrGatewayNotEnabled = &errGatewayNotEnabled{}
+
 	// ErrConfigurationInvalid is returned when configuration is invalid.
 	ErrConfigurationInvalid = &errConfigurationInvalid{}
 
@@ -75,6 +80,10 @@ func (e *errGatewayNotRunning) Error() string { return "gateway not running" }
 type errGatewayAlreadyRunning struct{}
 
 func (e *errGatewayAlreadyRunning) Error() string { return "gateway already running" }
+
+type errGatewayNotEnabled struct{}
+
+func (e *errGatewayNotEnabled) Error() string { return "gateway is not enabled" }
 
 type errConfigNil struct{}
 
@@ -270,27 +279,6 @@ func (e *ErrGatewayOperationFailed) Error() string {
 
 func (e *ErrGatewayOperationFailed) Unwrap() error {
 	return e.Cause
-}
-
-// ErrRequirementsNotMet is returned when gateway requirements are not met.
-type ErrRequirementsNotMet struct {
-	GatewayID string
-	Checks    []RequirementCheck
-}
-
-func (e *ErrRequirementsNotMet) Error() string {
-	if len(e.Checks) == 0 {
-		return fmt.Sprintf("gateway %s: requirements not met", e.GatewayID)
-	}
-	return fmt.Sprintf("gateway %s: %d requirement(s) not met", e.GatewayID, len(e.Checks))
-}
-
-// RequirementCheck represents a single requirement check result.
-type RequirementCheck struct {
-	Name     string
-	Required string
-	Actual   string
-	Passed   bool
 }
 
 // ErrStartupFailed is returned when gateway startup fails.
