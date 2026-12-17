@@ -248,13 +248,23 @@ func TestWalk_UnknownKindIsNotNative(t *testing.T) {
 		"apiVersion: extensions/v1beta1\nkind: Deployment\n":             Unsupported,
 		"apiVersion: apps/v1beta2\nkind: Deployment\n":                   Unsupported,
 		"apiVersion: autoscaling/v2beta2\nkind: HorizontalPodAutoscaler": Unsupported,
-		"kind: Deployment\n":                                             Unsupported,
-		"apiVersion: v1\n":                                               Unsupported,
+		// Removed versions of kinds the table does not list are unsupported
+		// too, not the unlisted built-in kind full Kubernetes serves.
+		"apiVersion: policy/v1beta1\nkind: PodSecurityPolicy\n":      Unsupported,
+		"apiVersion: events.k8s.io/v1beta1\nkind: Event\n":           Unsupported,
+		"apiVersion: v1beta1\nkind: Frobnicator\n":                   Unsupported,
+		"apiVersion: extensions/v1beta1\nkind: PodSecurityPolicy\n":  Unsupported,
+		"apiVersion: networking.k8s.io/v1beta1\nkind: ServiceCIDR\n": FullKubernetes,
+		"kind: Deployment\n": Unsupported,
+		"apiVersion: v1\n":   Unsupported,
 	}
 	for y, want := range cases {
 		class, findings := Classify(doc(t, y))
 		if class != want || len(findings) != 1 {
 			t.Errorf("%q: %s %+v; want %s", y, class, findings, want)
+		}
+		if want == Unsupported && findings[0].Path != "kind" && findings[0].Row != rUnservedVersion.Name() {
+			t.Errorf("%q: %+v; want the unserved apiVersion", y, findings[0])
 		}
 	}
 }
