@@ -151,7 +151,18 @@ func NewInitialAdminInvitation(
 		return nil, err
 	}
 	inv.InitialAdmin = true
+	// One owner invitation per tenant: its id is the tenant's, so the store
+	// holds one record for it and a new one replaces the last, token and
+	// all, in a single keyed write. Two daemons sharing the store that issue
+	// one at once leave one redeemable token, never two.
+	inv.ID = OwnerInvitationID(tenantID)
 	return inv, nil
+}
+
+// OwnerInvitationID is the store id of a tenant's owner invitation: one per
+// tenant, derived from the tenant id alone.
+func OwnerInvitationID(tenantID string) uint64 {
+	return util.NewID([]byte("tenant-owner-invitation:" + tenantID))
 }
 
 // EntityID returns the entity's unique identifier.
