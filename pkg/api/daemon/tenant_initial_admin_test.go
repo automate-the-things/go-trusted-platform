@@ -37,6 +37,35 @@ func (f *fakeInitialAdminInviter) TenantHasOwner(context.Context, string) (bool,
 	return f.owned, f.ownedErr
 }
 
+// fakeGrants is the IAM directory the owner-invitation path resolves the
+// caller's grants from: users by id, any other id is not found.
+type fakeGrants struct {
+	users map[string]*iamsdk.User
+	asked []string
+}
+
+func (g *fakeGrants) GetUser(_ context.Context, tenantID, userID string) (*iamsdk.User, error) {
+	g.asked = append(g.asked, tenantID+"/"+userID)
+	if u, ok := g.users[userID]; ok {
+		return u, nil
+	}
+	return nil, errors.New("user not found")
+}
+
+// activeIAMUser is a stored IAM user with the given roles.
+func activeIAMUser(id string, roles ...string) *iamsdk.User {
+	return &iamsdk.User{ID: id, Lifecycle: "active", Status: iamsdk.UserStatusActive, Roles: roles}
+}
+
+// grantsFor is an IAM directory holding one active user per id.
+func grantsFor(ids ...string) *fakeGrants {
+	g := &fakeGrants{users: map[string]*iamsdk.User{}}
+	for _, id := range ids {
+		g.users[id] = activeIAMUser(id)
+	}
+	return g
+}
+
 // fakePermissions answers the owner-invitation path's tenant:write check
 // and records what it was asked.
 type fakePermissions struct {
@@ -112,6 +141,7 @@ func newInitialAdminServer(inviter initialAdminInviter) *TenantGRPCServer {
 		s.SetInitialAdminInviter(inviter)
 	}
 	s.SetPermissionDecider(&fakePermissions{allow: true})
+	s.setGrantsResolver(grantsFor("1", "7", "42"))
 	return s
 }
 
@@ -235,35 +265,83 @@ func (p *rolePermissions) Check(_ context.Context, req *iamsdk.CheckRequest) (*i
 	return &iamsdk.CheckResponse{Allowed: false}, nil
 }
 
-// TestCreateInitialAdminInvitation_RoleBackedGrant: a system admin who holds
-// tenant:write through a role is granted, because the PEP is given the
-// authenticated principal's roles and the authenticated tenant as the
-// request's TenantID (#3359).
+// TestCreateInitialAdminInvitation_RoleBackedGrant: the PEP decides from the
+// roles IAM holds for the authenticated subject, never from roles the
+// transport supplies. A caller whose IAM user holds the granting role is
+// allowed even when the transport carries no roles (native gRPC); a caller
+// whose transport claims the admin role but whose IAM user lacks it is
+// refused (#3359).
 func TestCreateInitialAdminInvitation_RoleBackedGrant(t *testing.T) {
-	ctx := grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{
-		TenantID: initialAdminSystemTenant,
-		Subject:  "42",
-		Roles:    []string{"system-admin"},
-	})
-	pep := &rolePermissions{role: "system-admin"}
-	s := newInitialAdminServer(&fakeInitialAdminInviter{})
-	s.SetPermissionDecider(pep)
-	if _, err := s.CreateInitialAdminInvitation(ctx,
-		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"}); err != nil {
-		t.Fatalf("role-backed grant refused: %v", err)
+	cases := []struct {
+		name      string
+		transport []string
+		iamRoles  []string
+		allowed   bool
+	}{
+		{"IAM role, no transport roles", nil, []string{"system-admin"}, true},
+		{"transport admin role, none in IAM", []string{"system-admin"}, nil, false},
+		{"transport admin role, other role in IAM", []string{"system-admin"}, []string{"viewer"}, false},
 	}
-	if pep.got == nil || pep.got.TenantID != initialAdminSystemTenant || pep.got.Subject.ID != "42" {
-		t.Fatalf("check asked %+v, want subject 42 and request tenant %q", pep.got, initialAdminSystemTenant)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{
+				TenantID: initialAdminSystemTenant,
+				Subject:  "42",
+				Roles:    tc.transport,
+			})
+			pep := &rolePermissions{role: "system-admin"}
+			fake := &fakeInitialAdminInviter{}
+			s := newInitialAdminServer(fake)
+			s.SetPermissionDecider(pep)
+			s.setGrantsResolver(&fakeGrants{users: map[string]*iamsdk.User{"42": activeIAMUser("42", tc.iamRoles...)}})
+			_, err := s.CreateInitialAdminInvitation(ctx,
+				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+			if tc.allowed {
+				if err != nil {
+					t.Fatalf("role-backed grant refused: %v", err)
+				}
+				if pep.got == nil || pep.got.TenantID != initialAdminSystemTenant || pep.got.Subject.ID != "42" {
+					t.Fatalf("check asked %+v, want subject 42 and request tenant %q", pep.got, initialAdminSystemTenant)
+				}
+				return
+			}
+			if status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("code = %v (%v), want PermissionDenied", status.Code(err), err)
+			}
+			if fake.calls != 0 {
+				t.Fatalf("an invitation was created on a transport-supplied role")
+			}
+		})
 	}
+}
 
-	// Without the role the same caller is refused.
-	bare := systemAdminCallerContext("42")
-	s = newInitialAdminServer(&fakeInitialAdminInviter{})
-	s.SetPermissionDecider(&rolePermissions{role: "system-admin"})
-	_, err := s.CreateInitialAdminInvitation(bare,
-		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
-	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("code = %v (%v), want PermissionDenied without the role", status.Code(err), err)
+// TestCreateInitialAdminInvitation_UnresolvedOrInactiveCallerIsRefused: the
+// grants come from IAM, so no directory, an unknown subject or an inactive
+// user is refused before the PEP is asked.
+func TestCreateInitialAdminInvitation_UnresolvedOrInactiveCallerIsRefused(t *testing.T) {
+	inactive := activeIAMUser("42", "system-admin")
+	inactive.Lifecycle = "suspended"
+	cases := map[string]grantsResolver{
+		"no directory":  nil,
+		"unknown user":  &fakeGrants{},
+		"inactive user": &fakeGrants{users: map[string]*iamsdk.User{"42": inactive}},
+	}
+	for name, g := range cases {
+		t.Run(name, func(t *testing.T) {
+			pep := &fakePermissions{allow: true}
+			fake := &fakeInitialAdminInviter{}
+			s := newInitialAdminServer(fake)
+			s.SetPermissionDecider(pep)
+			s.grants = g
+			_, err := s.CreateInitialAdminInvitation(systemAdminCallerContext("42"),
+				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+			if status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("code = %v (%v), want PermissionDenied", status.Code(err), err)
+			}
+			if pep.got != nil || fake.calls != 0 {
+				t.Fatalf("an unresolved caller reached the PEP or the store")
+			}
+		})
 	}
 }
 
