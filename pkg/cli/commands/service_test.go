@@ -14,6 +14,8 @@
 package commands
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -226,5 +228,48 @@ func TestErrInvalidServiceTypeMessage(t *testing.T) {
 
 	if err.Error() != expected {
 		t.Errorf("expected error message '%s', got '%s'", expected, err.Error())
+	}
+}
+
+
+// TestServiceCommandRejectsRemovedVerbs pins #3355: start, stop and restart
+// are gone, and asking for one fails, as an unknown verb does, while bare
+// `service` still prints help and succeeds.
+func TestServiceCommandRejectsRemovedVerbs(t *testing.T) {
+	run := func(args ...string) (string, error) {
+		root := &cobra.Command{Use: "platformctl", SilenceUsage: true, SilenceErrors: true}
+		root.AddCommand(NewServiceCommand(func() *cli.CommonFlags {
+			return &cli.CommonFlags{OutputFormat: cli.OutputFormatTable}
+		}))
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs(args)
+		err := root.Execute()
+		return out.String(), err
+	}
+
+	for _, verb := range []string{"start", "stop", "restart", "reload"} {
+		_, err := run("service", verb, "webservice")
+		if err == nil {
+			t.Errorf("service %s webservice succeeded; want an error", verb)
+			continue
+		}
+		if !strings.Contains(err.Error(), `unknown command "`+verb+`" for "platformctl service"`) {
+			t.Errorf("service %s webservice: unexpected error %q", verb, err)
+		}
+	}
+
+	// The old flags of stop and restart do not bring them back either.
+	if _, err := run("service", "stop", "webservice", "--force", "--timeout", "10"); err == nil {
+		t.Error("service stop webservice --force succeeded; want an error")
+	}
+
+	out, err := run("service")
+	if err != nil {
+		t.Fatalf("bare service failed: %v", err)
+	}
+	if !strings.Contains(out, "Usage:") || !strings.Contains(out, "list") || !strings.Contains(out, "status") {
+		t.Errorf("bare service did not print help: %q", out)
 	}
 }

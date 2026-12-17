@@ -28,6 +28,14 @@ func NewServiceCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Use:   "service",
 		Short: "Query platform services",
 		Long:  "List platform services and query the status of one. Every service\nbelongs to the platformd process, so there is no start, stop or restart.",
+		// A runnable parent with no arguments: bare `service` prints help,
+		// and a removed verb (`service restart webservice`) fails with
+		// "unknown command" and a nonzero exit instead of printing help and
+		// exiting zero, so automation never takes it for a restart (#3355).
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
 	}
 
 	cmd.AddCommand(newServiceListCommand(getFlags))

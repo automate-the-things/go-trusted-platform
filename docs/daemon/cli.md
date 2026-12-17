@@ -289,10 +289,11 @@ List and inspect the daemon's services. There is no start, stop or restart
 `<service-type>` is one of `tpm`, `sdn`, `compute`, `dns`, `acme`,
 `webservice` (alias `web`), `attestation`.
 
-`start`, `stop` and `restart` are refused for every one of them (#317): the
-process owns each service, so the daemon answers `service <name> cannot be
-started or stopped at runtime: <reason>`, changes nothing, and the command
-exits 1. `--force` does not override the refusal. Restart `platformd` instead
+`start`, `stop` and `restart` are not verbs: `platformctl service restart
+webservice` fails with `unknown command "restart" for "platformctl service"`
+(or `unknown flag` when the old `--force` or `--timeout` is given), reaches no
+daemon, changes nothing, and exits 1, never help and 0 (#3355). Bare
+`platformctl service` prints help and exits 0. Restart `platformd` instead
 ([api.md](api.md) §2).
 
 With `-o json` (or `yaml`), `service list` prints a bare array, one object per
