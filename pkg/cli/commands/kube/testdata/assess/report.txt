@@ -1,0 +1,9 @@
+OBJECT                    CLASS             FIELD                                 REASON                                                                                                                                                     NOTE
+Deployment shop/web       native            kind                                  scale: a replica count
+                                            spec.template.spec.imagePullSecrets   image pull through the tenant registry                                                                                                                     images are copied to the tenant's registry (§13); the pull secret is not carried
+Role shop/reader          api-front         kind                                  Kubernetes RBAC inside a Kubernetes API only; not carried by import
+DaemonSet shop/agent      full-kubernetes   spec.template.spec.hostNetwork        operator-only privilege class: refused to tenant units and on the API front; full Kubernetes only, where the tenant's signed launch policy must admit it
+Ingress shop/legacy       unsupported       apiVersion                            an apiVersion no supported Kubernetes minor (1.36 and later) serves
+ConfigMap shop/settings   native            kind                                  parameter-store references, resolved at launch as environment or files
+Widget shop/w1            api-front         kind                                  a custom resource: served by the upstream API server with its definition on the API front; refused by import
+6 object(s): 2 native, 2 api-front, 1 full-kubernetes, 1 unsupported
