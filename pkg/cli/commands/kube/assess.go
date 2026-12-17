@@ -51,10 +51,12 @@ func registerAssessFlags(cmd *cobra.Command) {
 	}
 }
 
-// failOn reads --fail-on; set is false when it was not given.
+// failOn reads --fail-on; set is false when it was not given. A given
+// value, an empty one included, is parsed: an empty threshold is refused,
+// never taken for no threshold.
 func failOn(cmd *cobra.Command) (c kubemap.Class, set bool, err error) {
 	f := cmd.Flags().Lookup(failOnFlag)
-	if f == nil || f.Value.String() == "" {
+	if f == nil || !f.Changed {
 		return 0, false, nil
 	}
 	c, err = kubemap.ParseClass(f.Value.String())
