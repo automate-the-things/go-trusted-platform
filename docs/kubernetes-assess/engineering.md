@@ -74,6 +74,8 @@ The tables below are generated from the rules; `TestDocsTableMatchesRules` fails
 | `imagePullSecrets` | native | image pull through the tenant registry | images are copied to the tenant's registry (§13); the pull secret is not carried |
 | `enableServiceLinks` | native | DNS names | service environment variables are not injected; use the DNS name |
 | StorageClass `provisioner` | native | a pool as class | the provisioner is replaced by the platform's volume pool |
+| PersistentVolumeClaim `dataSource` VolumeSnapshot | unsupported | a volume restored from a Kubernetes VolumeSnapshot: snapshots through the Kubernetes API are out of scope (architecture §5.2); import would provision an empty volume |  |
+| PersistentVolumeClaim `dataSource` clone or populator | full-kubernetes | a volume filled at provisioning by a clone of another claim or a volume populator: a CSI driver or populator controller does it, which needs full Kubernetes; import would provision an empty volume |  |
 
 | apiVersion | Kind | Rule |
 |---|---|---|
