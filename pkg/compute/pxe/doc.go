@@ -150,8 +150,8 @@
 //	    Interface:     "eth0",
 //	    HTTPPort:      8080,
 //	    EnableDHCP:    true,
-//	    DHCPRangeStart: "192.168.100.100",
-//	    DHCPRangeEnd:   "192.168.100.200",
+//	    DHCPRangeStart: "192.0.2.100",
+//	    DHCPRangeEnd:   "192.0.2.200",
 //	}
 //
 //	// Create PXE service with VLAN integration

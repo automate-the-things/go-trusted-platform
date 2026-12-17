@@ -60,7 +60,7 @@ session state; do not widen it to return the session itself.
 | `NewImageEncryptor(kms KMSClient, opts ...EncryptorOption) (*ImageEncryptor, error)` | `encryption.go` | Per-layer DEK envelope encryption |
 | `NewQuicBaaSStorage(client QuicBaaSStorageClient, opts ...StorageOption) (*QuicBaaSStorage, error)` | `storage.go` | The production blob backend |
 | `NewFileStorageClient(root string) (*FileStorageClient, error)` | `file_storage.go` | Local filesystem backend for development and tests |
-| `NewLocalKMSClient(root string) (*LocalKMSClient, error)` | `local_kms.go` | Single-node KMS for layer encryption only. **Reached by the shipped daemon** — see the correction below |
+| `NewLocalKMSClient(root string) (*LocalKMSClient, error)` | `local_kms.go` | Single-node KMS for layer encryption only, in tests. **Not wired by the daemon**, which holds no registry key on disk (row `registry`) |
 | `NewSDKSigner(keys SDKKeyReader, crypto SDKSignClient) (*SDKSigner, error)` | `sdk_signer.go` | Manifest signer on the SDK KMS (`Security().KMS()`, `Security().Crypto()`); never creates a key |
 | `NewGRPCAdapter(r *Registry) *GRPCAdapter` | `grpc_adapter.go` | Bridges `*Registry` to the generated `RegistryService` server |
 
@@ -211,7 +211,7 @@ they are the contract, not the Go field names.
 | `tls.min_version`, `tls.cipher_suites` | uint16 / []uint16 | Constrained by FIPS mode when enabled |
 | `attestation.require_attestation` | bool | **The gate.** False disables the feature's whole premise; only ever set it false in a development sandbox |
 | `attestation.required_pcrs` | map[int][]byte | Golden PCR policy a client must match |
-| `attestation.allowed_aiks` | []string | Enrolled AIKs, each the hex SHA-256 of its canonical PKIX public key (`AIKFingerprint`); a quote verifies only under an enrolled AIK, so empty refuses every client |
+| `attestation.allowed_aiks` | []string | Enrolled AIKs, each the hex SHA-256 of its canonical PKIX public key, derived from the trusted public key with `openssl pkey -pubin -in aik.pem -outform DER \| sha256sum`; a quote verifies only under an enrolled AIK, so empty refuses every client. An entry that is not 64 hex characters (such as the earlier 32-character prefix) fails registry construction: re-enroll it from the trusted public key. The HTTP auth handler's `WithAllowedAIKs` takes the same form and refuses the same entries |
 | `attestation.attestation_policy` | path | OPA policy evaluated for the attestation decision |
 | `attestation.nonce_validity_duration` | duration | Replay window for the challenge nonce; capped at `quote_max_age` |
 | `attestation.quote_max_age` | duration | Freshness bound on the TPM quote: no nonce is accepted longer than this after it was issued |
@@ -284,16 +284,16 @@ trouble or corruption. It now names the version instead.
 `TestDecodeEncryptedLayer_RejectsRetiredVersion` pins that, and is a diagnosis
 path rather than a migration.
 
-**Correction (#209): "not supported" is not the same as "not
-reached", and this section previously implied it was.** `LocalKMSClient` is
-wired by `pkg/daemon/commands/registry_init.go` (`registryDistBackend`, called
-from `serve.go`), so the shipped daemon does construct it: it backs the
-image-encryption pipeline with keys under `<PlatformDir>/registry/keys`, which
-operators are told to back up. Until the XKMS-backed `KMSClient` lands it is
-what actually wraps per-layer DEKs on a running node.
+**The daemon no longer reaches it (row `registry`).** `LocalKMSClient` was
+wired by `pkg/daemon/commands/registry_init.go`, with keys under
+`<PlatformDir>/registry/keys`. The daemon now wires no `LocalKMSClient` and no
+encryptor, so it keeps no registry key on disk; a push or pull that asks the
+registry to encrypt or decrypt is refused with `ErrEncryptionNotConfigured`.
+Layer keys live only in go-xkms, and images arrive encrypted in the ocicrypt
+encrypted-layer format.
 
-The distinction matters for triage. A defect in `LocalKMSClient` is a defect an
-operator can hit, not a test-only concern — #209 found its AES-GCM broken under
+When the daemon still wired it, a defect in `LocalKMSClient` was one an
+operator could hit, not a test-only concern — #209 found its AES-GCM broken under
 `GODEBUG=fips140=only` with **no test covering it at all**, so the FIPS nightly
 showed five red packages while this one failed silently.
 
