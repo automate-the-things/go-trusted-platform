@@ -537,6 +537,13 @@ func (s *Server) handleToolsCall(ctx context.Context, req *mcpwire.JSONRPCReques
 
 	arguments, _ := params["arguments"].(map[string]interface{})
 
+	// A name the registry does not list is the caller's error: it answers
+	// MethodNotFound naming the tool, before authorization (#3376). A listed
+	// tool with no permission mapping still fails closed in AuthorizeTool.
+	if !s.tools.HasTool(name) {
+		return s.makeErrorResponse(req.ID, mcpwire.MethodNotFound, fmt.Sprintf("unknown tool: %s", name), name)
+	}
+
 	// Extract token from params or context
 	token := extractTokenFromParams(params)
 	if token == "" {
