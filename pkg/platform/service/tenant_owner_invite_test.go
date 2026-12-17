@@ -982,7 +982,7 @@ func supersededOwnerInvitation() (*entities.Invitation, *entities.User, *entitie
 	inv := &entities.Invitation{
 		ID: 42, TenantID: "tenant-t", Email: "b@example.com", Token: "tok-b",
 		Status: entities.InvitationStatusAccepted, InitialAdmin: true,
-		CreatedAt: issued, AcceptedAt: &accepted,
+		CreatedAt: issued, AcceptedAt: &accepted, AcceptedByID: 8,
 	}
 	earlier := &entities.User{
 		ID: 7, Email: "a@example.com", TenantID: "tenant-t", IsTenantOwner: true,

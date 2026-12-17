@@ -1591,7 +1591,7 @@ func TestTenantUserService_Workspace_RefusesAnUnfinishedRedemption(t *testing.T)
 	t.Run("invitation accepted", func(t *testing.T) {
 		service, invitations, tenants := build(42)
 		invitations.On("GetByID", ctx, uint64(42)).
-			Return(&entities.Invitation{ID: 42, Status: entities.InvitationStatusAccepted, Email: email, TenantID: "workspace-ann"}, nil)
+			Return(&entities.Invitation{ID: 42, Status: entities.InvitationStatusAccepted, AcceptedByID: 7, Email: email, TenantID: "workspace-ann"}, nil)
 
 		workspace, err := service.Workspace(ctx, email)
 

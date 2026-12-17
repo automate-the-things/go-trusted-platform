@@ -168,3 +168,46 @@ func TestInvitationService_AcceptBetweenReadAndWriteWins(t *testing.T) {
 		assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, inv.ID))
 	})
 }
+
+// saveUser stores a registered user of the tenant against an invitation.
+func (f *racingInvitations) saveUser(t *testing.T, id uint64, email string, inv *entities.Invitation) *entities.User {
+	t.Helper()
+	user := &entities.User{ID: id, Email: email, TenantID: inv.TenantID, InvitationID: inv.ID,
+		IsTenantOwner: inv.InitialAdmin, CreatedAt: time.Now().UTC()}
+	require.NoError(t, f.users.Save(context.Background(), user))
+	return user
+}
+
+func (f *racingInvitations) issueOwner(t *testing.T, email string) *entities.Invitation {
+	t.Helper()
+	inv, err := f.service.CreateInitialAdmin(context.Background(), &CreateInvitationRequest{
+		TenantID: "tenant-r", Email: email, Role: "admin", InvitedByID: 1,
+	})
+	require.NoError(t, err)
+	return inv
+}
+
+// The recipient of a superseded owner invitation does not complete the
+// reissue another user accepted, even under a case-folded email (#3359).
+func TestWorkspace_StaleUserOfAReissueAcceptedByAnotherIsUnfinished(t *testing.T) {
+	ctx := context.Background()
+	f := newRacingInvitations(t)
+	first := f.issueOwner(t, "a@x")
+	stale := f.saveUser(t, 7, "a@x", first)
+
+	reissued := f.issueOwner(t, "A@x")
+	winner := f.saveUser(t, 8, "A@x", reissued)
+	require.NoError(t, f.service.Accept(ctx, reissued.Token, winner.ID))
+
+	users := new(MockUserServicer)
+	users.On("GetByEmail", ctx, "a@x").Return(stale, nil)
+	tenantUsers := NewTenantUserService(&TenantUserServiceConfig{
+		Logger:            newTestLogger(),
+		UserService:       users,
+		InvitationService: f.service,
+		TenantManager:     new(MockTenantManager),
+	})
+	_, err := tenantUsers.Workspace(ctx, "a@x")
+	var unfinished ErrRedemptionUnfinished
+	require.ErrorAs(t, err, &unfinished)
+}
