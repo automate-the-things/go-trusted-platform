@@ -15,10 +15,9 @@ package quicbaas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
-	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -65,28 +64,16 @@ func NewInvitationDAO(storage Storage, logger *logging.Logger, opts ...DAOOption
 	}
 }
 
-// invitationTransitionLocks serialises SaveIf of one invitation within this
-// process: every InvitationDAO the process builds shares it.
-var invitationTransitionLocks sync.Map // uint64 -> *sync.Mutex
-
-// invitationTransitionRetry is how long SaveIf waits between attempts to
-// claim a record's cluster guard that another process holds.
-const invitationTransitionRetry = 20 * time.Millisecond
-
-// invitationTransitionWait bounds how long SaveIf waits for another
-// process's transition of the same record when ctx has no earlier deadline.
-const invitationTransitionWait = 5 * time.Second
-
-// invitationTransitionKey is the guarded key that holds a record's
-// transition among the processes sharing the store.
-func invitationTransitionKey(id uint64) string {
-	return fmt.Sprintf("gtp/invitation-transition/%d", id)
-}
+// invitationSwapAttempts bounds how often saveIf rereads a record that
+// another writer changed between its read and its swap.
+const invitationSwapAttempts = 8
 
 // saveIf saves inv only when cond holds for the record stored under its ID.
-// Within the process a per-record mutex orders the callers; across the
-// processes sharing the store, the record's guarded key does (the storage's
-// PutIfAbsent), so the read, the check and the write are one step.
+// The write is a compare-and-swap on the record's stored bytes (its absence
+// when none is stored), so among every caller sharing the store two
+// transitions of one record never both apply to the same state. A storage
+// without an atomic swap refuses with invitationtx.ErrUnsupported; nothing
+// is locked or guarded across calls.
 func (d *InvitationDAO) saveIf(ctx context.Context, inv *entities.Invitation, cond func(current *entities.Invitation) bool) error {
 	if inv == nil || inv.ID == 0 {
 		return ErrInvalidEntityID{EntityType: d.entityType, Reason: "conditional save needs an invitation ID"}
@@ -94,57 +81,49 @@ func (d *InvitationDAO) saveIf(ctx context.Context, inv *entities.Invitation, co
 	if cond == nil {
 		return ErrInvalidEntityID{EntityType: d.entityType, Reason: "conditional save needs a condition"}
 	}
-	lock, _ := invitationTransitionLocks.LoadOrStore(inv.ID, &sync.Mutex{})
-	mu := lock.(*sync.Mutex)
-	mu.Lock()
-	defer mu.Unlock()
-
-	if guard, ok := d.storage.(GuardedCreator); ok {
-		release, err := d.claimTransition(ctx, guard, inv.ID)
-		if err != nil {
-			return err
-		}
-		defer release()
+	swapper, ok := d.storage.(recordSwapper)
+	if !ok {
+		return fmt.Errorf("%w: %T", invitationtx.ErrUnsupported, d.storage)
 	}
-
-	current, err := d.Get(ctx, inv.ID)
+	if err := d.checkContext(ctx, "SaveIf"); err != nil {
+		return err
+	}
+	data, err := json.Marshal(inv)
 	if err != nil {
-		var notFound ErrNotFound
-		if !errors.As(err, &notFound) {
+		return ErrSerializationFailed{EntityType: d.entityType, Cause: err}
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
+	defer cancel()
+
+	for attempt := 0; attempt < invitationSwapAttempts; attempt++ {
+		stored, found, err := d.storage.Get(ctx, d.entityType, inv.ID, d.shardID)
+		if err != nil {
 			return err
 		}
-		current = nil
-	}
-	if !cond(current) {
-		return invitationtx.ErrConditionFailed
-	}
-	return d.Save(ctx, inv)
-}
-
-// claimTransition takes the record's guarded key, waiting while another
-// process holds it, and returns the function that gives it back.
-func (d *InvitationDAO) claimTransition(ctx context.Context, guard GuardedCreator, id uint64) (func(), error) {
-	key := invitationTransitionKey(id)
-	waitCtx, cancel := context.WithTimeout(ctx, invitationTransitionWait)
-	defer cancel()
-	for {
-		claimed, err := guard.PutIfAbsent(waitCtx, key, []byte(time.Now().UTC().Format(time.RFC3339Nano)))
+		var current *entities.Invitation
+		var expected []byte
+		if found {
+			current = &entities.Invitation{}
+			if err := datastore.DecodeEntity(stored, current); err != nil {
+				return ErrDeserializationFailed{EntityType: d.entityType, Cause: err}
+			}
+			expected = append([]byte{}, stored...)
+		}
+		if !cond(current) {
+			return invitationtx.ErrConditionFailed
+		}
+		swapped, err := swapper.swapRecord(ctx, d.entityType, inv.ID, d.shardID, expected, data)
+		if errors.Is(err, errRecordSwapUnsupported) {
+			return fmt.Errorf("%w: %v", invitationtx.ErrUnsupported, err)
+		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if claimed {
-			return func() {
-				if err := guard.ReleaseGuarded(context.WithoutCancel(ctx), key); err != nil {
-					d.logger.Error(err, "failed to release an invitation transition", "invitation_id", id)
-				}
-			}, nil
-		}
-		select {
-		case <-waitCtx.Done():
-			return nil, fmt.Errorf("invitation %d is being changed by another process: %w", id, waitCtx.Err())
-		case <-time.After(invitationTransitionRetry):
+		if swapped {
+			return nil
 		}
 	}
+	return fmt.Errorf("invitation %d kept changing under a conditional save after %d attempts", inv.ID, invitationSwapAttempts)
 }
 
 // GetByToken retrieves an invitation by its secure token using a secondary index query.
