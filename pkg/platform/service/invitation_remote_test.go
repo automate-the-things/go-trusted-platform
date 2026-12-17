@@ -14,18 +14,12 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
-	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
-	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -34,142 +28,89 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
-// remoteKV is the cluster's KV behind a fake remote SDK client: plain
-// Get/Put/List, and the KV transaction served the way the gRPC transport
-// serves it (method Transaction; Execute is unimplemented).
-type remoteKV struct {
-	mu   sync.Mutex
-	data map[string]map[uint64][]byte
-	txns int
-}
-
-func (r *remoteKV) put(entityType string, id uint64, data []byte) {
-	if r.data[entityType] == nil {
-		r.data[entityType] = map[uint64][]byte{}
-	}
-	r.data[entityType][id] = append([]byte(nil), data...)
-}
-
-type remoteKVClient struct {
-	quicbaassdk.KVClient
-	kv *remoteKV
-}
-
-func (c remoteKVClient) Get(_ context.Context, req *service.GetRequest) (*service.GetResponse, error) {
-	c.kv.mu.Lock()
-	defer c.kv.mu.Unlock()
-	data, ok := c.kv.data[req.EntityType][req.ID]
-	return &service.GetResponse{Found: ok, Data: append([]byte(nil), data...)}, nil
-}
-
-func (c remoteKVClient) Put(_ context.Context, req *service.PutRequest) (*service.PutResponse, error) {
-	c.kv.mu.Lock()
-	defer c.kv.mu.Unlock()
-	c.kv.put(req.EntityType, req.ID, req.Data)
-	return &service.PutResponse{}, nil
-}
-
-func (c remoteKVClient) List(_ context.Context, req *service.ListRequest) (*service.ListResponse, error) {
-	c.kv.mu.Lock()
-	defer c.kv.mu.Unlock()
-	resp := &service.ListResponse{}
-	for id, data := range c.kv.data[req.EntityType] {
-		resp.Entities = append(resp.Entities, &service.Entity{ID: id, EntityType: req.EntityType, Data: append([]byte(nil), data...)})
-	}
-	return resp, nil
-}
-
-// remoteQuery has no secondary index: lookups fall back to a scan.
-type remoteQuery struct{}
-
-func (remoteQuery) Execute(context.Context, *query.QueryRequest) (*query.QueryResponse, error) {
-	return nil, errors.New("no secondary index")
-}
-
-type remoteTransport struct {
-	quicbaassdk.Transport
-	kv *remoteKV
-}
-
-func (t remoteTransport) Request(_ context.Context, svc, method string, req interface{}) (interface{}, error) {
-	if svc != "quicbaas.Transaction" || method != "Transaction" {
-		return nil, baaserrors.NewUnimplemented("kvHandler.handleRequest", "unsupported method: "+method)
-	}
-	txn := req.(*service.TransactionRequest)
-	t.kv.mu.Lock()
-	defer t.kv.mu.Unlock()
-	t.kv.txns++
-	for _, c := range txn.Compare {
-		data, found := t.kv.data[c.EntityType][c.ID]
-		switch c.Target {
-		case service.CompareTargetExists:
-			if found {
-				return &service.TransactionResponse{}, nil
-			}
-		case service.CompareTargetValue:
-			if !found || !bytes.Equal(data, c.Value) {
-				return &service.TransactionResponse{}, nil
-			}
-		default:
-			return nil, errors.New("unexpected compare target")
-		}
-	}
-	for _, op := range txn.Success {
-		switch op.OpType {
-		case service.TransactionOpTypePut:
-			t.kv.put(op.EntityType, op.ID, op.Data)
-		case service.TransactionOpTypeDelete:
-			delete(t.kv.data[op.EntityType], op.ID)
-		}
-	}
-	return &service.TransactionResponse{Succeeded: true}, nil
-}
-
-type remoteSDK struct {
-	quicbaassdk.Client
-	kv *remoteKV
-}
-
-func (c remoteSDK) KV() quicbaassdk.KVClient       { return remoteKVClient{kv: c.kv} }
-func (c remoteSDK) Query() quicbaassdk.QueryClient { return remoteQuery{} }
-func (c remoteSDK) Transport() quicbaassdk.Transport {
-	return remoteTransport{kv: c.kv}
-}
-
-// On the remote transport (an SDK storage with no embedded service) an
-// ordinary invitation is accepted: the conditional write goes to the
-// cluster as one KV transaction (#3359).
-func TestInvitationService_Accept_RemoteSDKStorage(t *testing.T) {
-	ctx := context.Background()
-	kv := &remoteKV{data: map[string]map[uint64][]byte{}}
-	storage, err := quicbaas.NewSDKStorage(remoteSDK{kv: kv})
+// sdkInvitationService is an invitation service on its own SDK client of
+// server, as another daemon's is: the storage holds only the SDK client, so
+// every conditional write goes through the SDK transport.
+func sdkInvitationService(t *testing.T, cfg *quicbaas.Config, server *quicbaas.EmbeddedServer) (*InvitationService, *quicbaas.InvitationDAO, *quicbaas.UserDAO) {
+	t.Helper()
+	sdk, err := quicbaas.NewSDKClientWithEmbeddedServer(cfg, server)
 	require.NoError(t, err)
-	require.NoError(t, storage.Start(ctx))
+	t.Cleanup(func() { _ = sdk.Close() })
+	storage, err := quicbaas.NewSDKStorage(sdk.Client())
+	require.NoError(t, err)
+	require.NoError(t, storage.Start(context.Background()))
+	t.Cleanup(func() { _ = storage.Stop(context.Background()) })
 	logger := logging.DefaultLogger()
-	invDAO := quicbaas.NewInvitationDAO(storage, logger)
+	invitations := quicbaas.NewInvitationDAO(storage, logger)
 	users := quicbaas.NewUserDAO(storage, logger)
+	return NewInvitationService(logger, invitations, users), invitations, users
+}
 
-	now := time.Now()
-	inv := &entities.Invitation{
-		ID: 7301, Token: "tok-remote", TenantID: "tenant-a", Email: "member@example.com",
-		Role: "member", Status: entities.InvitationStatusPending,
-		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+// Two independent SDK clients of one embedded server accept the same
+// pending invitation at once, each for its own registered user: exactly one
+// accept applies, and the stored record names that one winner (#3359).
+func TestInvitationService_Accept_TwoSDKClientsOneWinner(t *testing.T) {
+	ctx := context.Background()
+	cfg := quicbaas.TestConfig(t)
+	server, err := quicbaas.NewEmbeddedServer(cfg, logging.DefaultLogger())
+	require.NoError(t, err)
+	require.NoError(t, server.Start(context.Background()))
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = server.Stop(stopCtx)
+	})
+
+	svcA, invA, usersA := sdkInvitationService(t, cfg, server)
+	svcB, invB, _ := sdkInvitationService(t, cfg, server)
+
+	const rounds = 8
+	for round := 0; round < rounds; round++ {
+		now := time.Now()
+		inv := &entities.Invitation{
+			ID: uint64(7301 + round), Token: fmt.Sprintf("tok-remote-%d", round),
+			TenantID: "tenant-a", Email: "member@example.com", Role: "member",
+			Status: entities.InvitationStatusPending, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		}
+		require.NoError(t, invA.Save(ctx, inv))
+		contenders := []struct {
+			svc  *InvitationService
+			user uint64
+		}{{svcA, uint64(4100 + 2*round)}, {svcB, uint64(4101 + 2*round)}}
+		for _, c := range contenders {
+			require.NoError(t, usersA.Save(ctx, &entities.User{
+				ID: c.user, TenantID: inv.TenantID, Email: inv.Email, InvitationID: inv.ID,
+			}))
+		}
+
+		start := make(chan struct{})
+		errs := make([]error, len(contenders))
+		var wg sync.WaitGroup
+		for i, c := range contenders {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[i] = c.svc.Accept(ctx, inv.Token, c.user)
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		var winners []uint64
+		for i, err := range errs {
+			if err == nil {
+				winners = append(winners, contenders[i].user)
+				continue
+			}
+			var already ErrInvitationAlreadyAccepted
+			require.ErrorAs(t, err, &already, "round %d: the loser is told the invitation is taken", round)
+		}
+		require.Len(t, winners, 1, "round %d: exactly one accept applies", round)
+
+		got, err := invB.Get(ctx, inv.ID)
+		require.NoError(t, err)
+		assert.Equal(t, entities.InvitationStatusAccepted, got.Status, "round %d", round)
+		assert.Equal(t, winners[0], got.AcceptedByID, "round %d: the record names the one winner", round)
 	}
-	seed, err := json.Marshal(inv)
-	require.NoError(t, err)
-	kv.mu.Lock()
-	kv.put("Invitation", inv.ID, seed)
-	kv.mu.Unlock()
-	stored, err := invDAO.Get(ctx, inv.ID)
-	require.NoError(t, err, "the seeded record is the DAO's invitation")
-	require.Equal(t, inv.Token, stored.Token)
-
-	svc := NewInvitationService(logger, invDAO, users)
-	require.NoError(t, svc.Accept(ctx, inv.Token, 42))
-
-	got, err := invDAO.Get(ctx, inv.ID)
-	require.NoError(t, err)
-	assert.Equal(t, entities.InvitationStatusAccepted, got.Status)
-	assert.Equal(t, uint64(42), got.AcceptedByID)
-	assert.Equal(t, 1, kv.txns, "the accept is one KV transaction")
 }
