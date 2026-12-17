@@ -347,6 +347,10 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		// Field ownership reset, then a label update: no manager owns the
 		// port element, so its node port may be the workload's.
 		{"live-lb-reset.json", FullKubernetes},
+		// A second manager added the https port without a nodePort to the
+		// LoadBalancer Service the first manager typed: both node ports are
+		// the API server's.
+		{"live-lb-second-manager.json", Native},
 	}
 	for _, c := range cases {
 		b, err := os.ReadFile("testdata/services/" + c.file)
@@ -372,6 +376,9 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		}
 		if c.want == Native && ok {
 			t.Errorf("%s: allocated node port reported: %+v", c.file, f)
+		}
+		if f, ok := findingAt(findings, "spec.ports[https].nodePort"); c.want == Native && ok {
+			t.Errorf("%s: allocated node port of the second manager's port reported: %+v", c.file, f)
 		}
 		if f, ok := findingAt(findings, "spec.allocateLoadBalancerNodePorts"); ok {
 			t.Errorf("%s: the default allocateLoadBalancerNodePorts reported: %+v", c.file, f)
@@ -429,6 +436,33 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		if f, ok := findingAt(Walk(claimed), p); !ok || f.Class != FullKubernetes {
 			t.Errorf("reset, then an apply of the anchors alone: %s %+v (found %v)", p, f, ok)
 		}
+	}
+	// Split ownership: one manager typed the Service, a second set
+	// externalTrafficPolicy and added a port. What the second did not
+	// request is allocated; what it did request (an owned nodePort) is a
+	// finding whichever manager owns spec.type.
+	split := func(second string) map[string]any {
+		var m map[string]any
+		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[` +
+			`{"manager":"a","operation":"Apply","fieldsV1":{"f:spec":{"f:type":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}},` +
+			`{"manager":"b","operation":"Update","fieldsV1":{"f:spec":{"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":443,\"protocol\":\"TCP\"}":{` + second + `"f:port":{}}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000},{"port":443,"protocol":"TCP","nodePort":31443}]}}`
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	for _, f := range Walk(split("")) {
+		if f.Row == rNodePort.Name() {
+			t.Errorf("split ownership, nothing requested: allocated port reported: %+v", f)
+		}
+	}
+	findings := Walk(split(`"f:nodePort":{},`))
+	if f, ok := findingAt(findings, "spec.ports[1].nodePort"); !ok || f.Class != FullKubernetes {
+		t.Errorf("split ownership, second manager's requested node port: %+v (found %v)", f, ok)
+	}
+	if _, ok := findingAt(findings, "spec.ports[0].nodePort"); ok {
+		t.Error("split ownership: the first manager's allocated node port is reported")
 	}
 }
 
