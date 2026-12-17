@@ -78,9 +78,9 @@ type permissionDecider interface {
 	Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error)
 }
 
-// setPermissionDecider wires the IAM decision point that grants tenant:write
+// SetPermissionDecider wires the IAM decision point that grants tenant:write
 // to the owner-invitation caller.
-func (s *TenantGRPCServer) setPermissionDecider(p permissionDecider) {
+func (s *TenantGRPCServer) SetPermissionDecider(p permissionDecider) {
 	s.permissions = p
 }
 

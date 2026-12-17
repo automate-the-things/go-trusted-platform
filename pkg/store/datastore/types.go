@@ -24,9 +24,6 @@ import (
 var (
 	ErrRecordNotFound = errors.New("datastore: record not found")
 	ErrStopIteration  = errors.New("datastore: stop iteration")
-	// ErrConditionFailed is a conditional write refused because the stored
-	// record did not meet its condition; nothing was written.
-	ErrConditionFailed = errors.New("datastore: write condition not met")
 )
 
 type StoreType string
@@ -171,13 +168,6 @@ type InvitationDAO interface {
 	GetByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error)
 	// GetPendingByTenant retrieves pending invitations for a tenant.
 	GetPendingByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error)
-	// SaveIf saves inv only when cond holds for the record stored under
-	// inv's ID, which cond receives as nil when none is stored. The read,
-	// the check and the write are one step among every caller sharing the
-	// store, so two transitions of one record never both apply to the same
-	// state. It returns ErrConditionFailed, having written nothing, when
-	// cond refuses.
-	SaveIf(ctx context.Context, inv *entities.Invitation, cond func(current *entities.Invitation) bool) error
 	GenericDAO[*entities.Invitation]
 }
 

@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -121,7 +122,7 @@ func (m memInvitationDAO) SaveIf(_ context.Context, inv *entities.Invitation, co
 		current = &copied
 	}
 	if !cond(current) {
-		return datastore.ErrConditionFailed
+		return invitationtx.ErrConditionFailed
 	}
 	m.rows[inv.ID] = inv
 	return nil
@@ -245,7 +246,7 @@ func TestOwnerInvitation_TwoServersOneStoreLeaveOneToken(t *testing.T) {
 	b.SetSystemTenant(initialAdminSystemTenant)
 	b.SetManager(a.manager)
 	b.SetInitialAdminInviter(st.service())
-	b.setPermissionDecider(&fakePermissions{allow: true})
+	b.SetPermissionDecider(&fakePermissions{allow: true})
 
 	var wg sync.WaitGroup
 	tokens := make([]string, 2)
