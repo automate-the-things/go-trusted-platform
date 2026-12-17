@@ -38,11 +38,12 @@ func NewServiceCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		},
 	}
 	// Bare `platformctl service` prints help and exits 0 even with a broken
-	// config (docs/daemon/cli.md §1): the group's own run skips the root's
-	// config-loading hook, and every verb under it still runs that hook.
+	// config (docs/daemon/cli.md §1): the group's own run checks the global
+	// -o and --transport values but skips the config load, and every verb
+	// under it still runs the root's whole hook.
 	cmd.PersistentPreRunE = func(c *cobra.Command, args []string) error {
 		if c == cmd {
-			return nil
+			return validateGlobalFlags()
 		}
 		if root := c.Root(); root != cmd && root.PersistentPreRunE != nil {
 			return root.PersistentPreRunE(c, args)

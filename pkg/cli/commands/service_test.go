@@ -248,6 +248,7 @@ func executeRoot(t *testing.T, args ...string) (string, error) {
 		rootCmd.SetArgs(nil)
 		configPath = ""
 		outputFormat = "table"
+		protocolOverride = ""
 		config = nil
 	})
 	err := rootCmd.Execute()
@@ -282,6 +283,24 @@ func TestBareServicePrintsHelpWithBrokenConfig(t *testing.T) {
 	_, err = executeRoot(t, "--config", broken, "service", "status", "dns")
 	if err == nil || !strings.Contains(err.Error(), "failed to load config") {
 		t.Fatalf("service status under the broken config: err = %v, want the pre-run hook's config refusal", err)
+	}
+
+	// The bare group skips only the config load: -o and --transport are
+	// still checked before any verb, so a bad value exits 1 (docs/daemon/cli.md).
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"output", []string{"--config", broken, "-o", "xml", "service"}, "xml"},
+		{"transport", []string{"--config", broken, "--transport", "foo", "service"}, "invalid --transport"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := executeRoot(t, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("platformctl %s: err = %v, want a refusal naming %q", strings.Join(tc.args, " "), err, tc.want)
+			}
+		})
 	}
 }
 
