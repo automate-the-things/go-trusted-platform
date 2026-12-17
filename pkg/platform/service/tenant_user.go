@@ -206,11 +206,14 @@ func (s *TenantUserService) unacceptedRedemption(ctx context.Context, existing *
 	if err != nil || inv == nil {
 		return false
 	}
+	// A user registered against an earlier token of this same record (an
+	// owner reissue keeps the record ID) is a stale redemption too: the
+	// reissued token takes it over, and the accept binds the record to it
+	// through AcceptedByID (#3359).
 	return inv.Status == entities.InvitationStatusPending &&
 		existing.InvitationID == inv.ID &&
 		inv.Email == existing.Email &&
-		inv.TenantID == existing.TenantID &&
-		!existing.CreatedAt.Before(inv.CreatedAt)
+		inv.TenantID == existing.TenantID
 }
 
 // ownsSavedUser reports whether the user this redemption saved is still
@@ -446,8 +449,13 @@ func (s *TenantUserService) RegisterInvitedUser(
 	// invitation saved before its Accept failed is the retry's own record;
 	// any other existing user is refused.
 	existingUser, err := s.userService.GetByEmail(ctx, user.Email)
-	if err == nil && existingUser != nil && !s.unacceptedRedemption(ctx, existingUser, invitationToken) {
-		return nil, ErrUserAlreadyExists{Email: user.Email}
+	if err == nil && existingUser != nil {
+		if !s.unacceptedRedemption(ctx, existingUser, invitationToken) {
+			return nil, ErrUserAlreadyExists{Email: user.Email}
+		}
+		// Complete the kept record rather than a second user of the same
+		// email, so the accept below names the user that completes it.
+		user.ID = existingUser.ID
 	}
 
 	// Get invitation by token
