@@ -182,13 +182,13 @@ func embeddedGuardedRelease(ctx context.Context, svc service.QuicBaaS, key strin
 	return nil
 }
 
-// errRecordSwapUnsupported is the compare-and-swap refused on a storage that
-// cannot apply it atomically: the remote transport serves no KV transaction
-// to this module yet, so a conditional write there fails rather than
-// degrading to a read followed by a plain write.
 // swapStripes order the embedded swaps of one record within the process.
 var swapStripes [64]sync.Mutex
 
+// errRecordSwapUnsupported is the compare-and-swap refused on a storage that
+// cannot apply it atomically (no SDK client, or a transport that serves no
+// KV transaction), so a conditional write there fails rather than degrading
+// to a read followed by a plain write.
 var errRecordSwapUnsupported = errors.New("storage has no atomic record compare-and-swap")
 
 // recordSwapper replaces one stored record only while it still holds the
@@ -213,6 +213,17 @@ func embeddedSwapRecord(ctx context.Context, svc service.QuicBaaS, entityType st
 	stripe := &swapStripes[guardedEntityID(fmt.Sprintf("%s/%d", entityType, id))%uint64(len(swapStripes))]
 	stripe.Lock()
 	defer stripe.Unlock()
+	resp, err := svc.Transaction(ctx, swapRequest(entityType, id, shardID, expected, data))
+	if err != nil {
+		return false, fmt.Errorf("compare-and-swap %s %d: %w", entityType, id, err)
+	}
+	return resp != nil && resp.Succeeded, nil
+}
+
+// swapRequest is the one KV transaction of a record swap: it compares the
+// record (its absence when expected is nil, else its stored value) and puts
+// data, or deletes the record when data is nil, when the compare holds.
+func swapRequest(entityType string, id, shardID uint64, expected, data []byte) *service.TransactionRequest {
 	cmp := &service.CompareCondition{
 		EntityType: entityType,
 		ID:         id,
@@ -233,15 +244,45 @@ func embeddedSwapRecord(ctx context.Context, svc service.QuicBaaS, entityType st
 	if data == nil {
 		op = &service.TransactionOp{OpType: service.TransactionOpTypeDelete, EntityType: entityType, ID: id}
 	}
-	resp, err := svc.Transaction(ctx, &service.TransactionRequest{
+	return &service.TransactionRequest{
 		Compare: []*service.CompareCondition{cmp},
 		Success: []*service.TransactionOp{op},
 		ShardID: shardID,
-	})
+	}
+}
+
+// transactionService is the SDK service name of the KV transaction.
+const transactionService = "quicbaas.Transaction"
+
+// transactionRequester sends one unary SDK request: the SDK transport.
+type transactionRequester interface {
+	Request(ctx context.Context, service, method string, req interface{}) (interface{}, error)
+}
+
+// remoteSwapRecord is recordSwapper over an SDK transport: the swap is the
+// same KV transaction the embedded service runs, applied by the cluster as
+// one step. The transports name it differently: the SDK's transaction
+// method is Execute, and the gRPC transport routes it by the KV method name
+// Transaction, answering Execute as unimplemented. Unimplemented means
+// nothing ran, so Transaction is tried then; a transport that serves
+// neither refuses the swap with errRecordSwapUnsupported.
+func remoteSwapRecord(ctx context.Context, t transactionRequester, entityType string, id, shardID uint64, expected, data []byte) (bool, error) {
+	req := swapRequest(entityType, id, shardID, expected, data)
+	raw, err := t.Request(ctx, transactionService, "Execute", req)
+	if err != nil && quicbaasErrors.IsUnimplemented(err) {
+		raw, err = t.Request(ctx, transactionService, "Transaction", req)
+	}
 	if err != nil {
+		if quicbaasErrors.IsUnimplemented(err) {
+			return false, fmt.Errorf("%w: %v", errRecordSwapUnsupported, err)
+		}
 		return false, fmt.Errorf("compare-and-swap %s %d: %w", entityType, id, err)
 	}
-	return resp != nil && resp.Succeeded, nil
+	resp, ok := raw.(*service.TransactionResponse)
+	if !ok || resp == nil {
+		return false, fmt.Errorf("compare-and-swap %s %d: %w", entityType, id, ErrUnexpectedResponse{Method: "Transaction", Got: raw})
+	}
+	return resp.Succeeded, nil
 }
 
 // swapRecord uses the embedded service's KV transaction; a client without
@@ -255,15 +296,23 @@ func (c *Client) swapRecord(ctx context.Context, entityType string, id, shardID 
 }
 
 // swapRecord uses the embedded service the factory handed the storage; on
-// the remote transport it refuses the swap.
+// the remote transport it sends the same KV transaction through the SDK's
+// transport. A storage with no SDK client refuses the swap.
 func (s *SDKStorage) swapRecord(ctx context.Context, entityType string, id, shardID uint64, expected, data []byte) (bool, error) {
 	if !s.IsStarted() {
 		return false, ErrStorageNotStarted{}
 	}
-	if s.embedded == nil {
+	if s.embedded != nil {
+		return embeddedSwapRecord(ctx, s.embedded, entityType, id, shardID, expected, data)
+	}
+	if s.sdk == nil {
 		return false, errRecordSwapUnsupported
 	}
-	return embeddedSwapRecord(ctx, s.embedded, entityType, id, shardID, expected, data)
+	t := s.sdk.Transport()
+	if t == nil {
+		return false, errRecordSwapUnsupported
+	}
+	return remoteSwapRecord(ctx, t, entityType, id, shardID, expected, data)
 }
 
 // swapRecord compares and swaps under the mock's lock.

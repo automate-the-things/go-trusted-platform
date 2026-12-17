@@ -215,8 +215,8 @@ func TestInvitationDAO_SaveIf_RefusesStorageWithoutSwap(t *testing.T) {
 	assert.False(t, found, "nothing is written")
 }
 
-// The SDK storage on the remote transport has no KV transaction to swap
-// with: it refuses.
+// An SDK storage with no SDK client has no transport to send the KV
+// transaction through: it refuses.
 func TestInvitationDAO_SaveIf_RefusesRemoteSDKStorage(t *testing.T) {
 	sdkStorage := &SDKStorage{}
 	sdkStorage.started.Store(true)
