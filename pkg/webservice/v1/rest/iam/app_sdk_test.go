@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -336,14 +337,21 @@ func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
 	for _, miss := range []error{
 		errors.New("iam.kv.get: not_found"),
 		status.Error(codes.NotFound, "no such app"),
+		sdkerrors.NewNotFound("iam.app.get", "no such app"),
+		fmt.Errorf("get app: %w", sdkerrors.NewNotFound("iam.app.get", "no such app")),
 	} {
 		assert.True(t, isAppMiss(miss), "%v", miss)
 	}
+	// An explicit failure code decides before any text (#3406).
 	for _, other := range []error{
 		fmt.Errorf("get app: %w", errors.New("iam.kv.get: not_found")),
 		errors.New("iam.kv.get: unavailable"),
 		errors.New("rule field not_found"),
 		status.Error(codes.Unavailable, "down"),
+		status.Error(codes.Unavailable, "lookup failed: iam.kv.get: not_found"),
+		status.Error(codes.Unavailable, "iam.kv.get: not_found"),
+		sdkerrors.NewUnavailable("iam.app.get", "iam.kv.get: not_found"),
+		sdkerrors.Wrap(errors.New("iam.kv.get: not_found"), sdkerrors.CodeUnavailable, "iam.app.get", "lookup failed"),
 	} {
 		assert.False(t, isAppMiss(other), "%v", other)
 	}
