@@ -16,6 +16,7 @@ package kubemap
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -167,7 +168,7 @@ func Walk(doc map[string]any) []Finding {
 	}
 	kr, served, ok := lookup(apiVersion, kind)
 	switch {
-	case !ok && builtinGroup(groupOf(apiVersion)) && removedVersion(apiVersion):
+	case !ok && builtinGroup(groupOf(apiVersion)) && removedVersion(apiVersion, kind):
 		// Checked before the unlisted-kind fallback: full Kubernetes serves
 		// every upstream kind, but not at a version it no longer serves.
 		return []Finding{rUnservedVersion.at("apiVersion")}
@@ -207,20 +208,72 @@ var removedVersions = map[string]bool{
 	"scheduling.k8s.io/v1beta1":             true,
 	"flowcontrol.apiserver.k8s.io/v1alpha1": true, "flowcontrol.apiserver.k8s.io/v1beta1": true,
 	"flowcontrol.apiserver.k8s.io/v1beta2": true, "flowcontrol.apiserver.k8s.io/v1beta3": true,
+	"resource.k8s.io/v1alpha1": true, "resource.k8s.io/v1alpha2": true,
 }
 
-// removedVersion is true for an apiVersion of a built-in group that no
-// supported minor serves: a removed group version, any version of the
-// removed extensions group (1.22), or a core version other than v1.
-func removedVersion(apiVersion string) bool {
+// removedGroups is every built-in group no supported minor serves at any
+// version: the group itself was removed upstream (extensions in 1.22,
+// settings.k8s.io with PodPreset in 1.20, auditregistration.k8s.io with
+// AuditSink in 1.19).
+var removedGroups = map[string]bool{
+	"extensions": true, "settings.k8s.io": true, "auditregistration.k8s.io": true,
+}
+
+// removedKinds is every built-in kind, by group, no supported minor serves at
+// any version, in a group that still serves other kinds: no version of it
+// is accepted, so it is never the unlisted kind full Kubernetes serves.
+var removedKinds = map[string]bool{
+	"policy/PodSecurityPolicy":                true,
+	"networking.k8s.io/ClusterCIDR":           true,
+	"resource.k8s.io/PodScheduling":           true,
+	"resource.k8s.io/PodSchedulingContext":    true,
+	"resource.k8s.io/ResourceClass":           true,
+	"resource.k8s.io/ResourceClaimParameters": true,
+	"resource.k8s.io/ResourceClassParameters": true,
+	"settings.k8s.io/PodPreset":               true,
+	"auditregistration.k8s.io/AuditSink":      true,
+}
+
+// removedVersion is true for an apiVersion and kind of a built-in group that
+// no supported minor serves: a removed group version, any version of a
+// removed group or of a removed kind, or a core version other than v1.
+func removedVersion(apiVersion, kind string) bool {
 	group, version := splitAPIVersion(apiVersion)
-	switch group {
-	case "":
+	if group == "" {
 		return version != "v1"
-	case "extensions":
-		return true
 	}
-	return removedVersions[apiVersion]
+	return removedGroups[group] || removedKinds[group+"/"+kind] || removedVersions[apiVersion]
+}
+
+// clusterScoped is every built-in kind, by group, that has no namespace.
+var clusterScoped = map[string]bool{
+	"/Namespace": true, "/Node": true, "/PersistentVolume": true, "/ComponentStatus": true,
+	"rbac.authorization.k8s.io/ClusterRole": true, "rbac.authorization.k8s.io/ClusterRoleBinding": true,
+	"apiextensions.k8s.io/CustomResourceDefinition":                 true,
+	"apiregistration.k8s.io/APIService":                             true,
+	"admissionregistration.k8s.io/MutatingWebhookConfiguration":     true,
+	"admissionregistration.k8s.io/ValidatingWebhookConfiguration":   true,
+	"admissionregistration.k8s.io/ValidatingAdmissionPolicy":        true,
+	"admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding": true,
+	"admissionregistration.k8s.io/MutatingAdmissionPolicy":          true,
+	"admissionregistration.k8s.io/MutatingAdmissionPolicyBinding":   true,
+	"storage.k8s.io/StorageClass":                                   true, "storage.k8s.io/CSIDriver": true, "storage.k8s.io/CSINode": true,
+	"storage.k8s.io/VolumeAttachment": true, "storage.k8s.io/VolumeAttributesClass": true,
+	"scheduling.k8s.io/PriorityClass": true, "node.k8s.io/RuntimeClass": true,
+	"networking.k8s.io/IngressClass": true, "networking.k8s.io/IPAddress": true, "networking.k8s.io/ServiceCIDR": true,
+	"certificates.k8s.io/CertificateSigningRequest": true, "certificates.k8s.io/ClusterTrustBundle": true,
+	"flowcontrol.apiserver.k8s.io/FlowSchema":                 true,
+	"flowcontrol.apiserver.k8s.io/PriorityLevelConfiguration": true,
+	"resource.k8s.io/DeviceClass":                             true, "resource.k8s.io/ResourceSlice": true, "resource.k8s.io/DeviceTaintRule": true,
+	"storagemigration.k8s.io/StorageVersionMigration": true,
+	"internal.apiserver.k8s.io/StorageVersion":        true,
+}
+
+// ClusterScoped is true for a built-in kind that has no namespace. A kind it
+// does not know, a custom resource's included, is taken to be namespaced:
+// its scope is not proven.
+func ClusterScoped(apiVersion, kind string) bool {
+	return clusterScoped[groupOf(apiVersion)+"/"+kind]
 }
 
 func groupOf(apiVersion string) string {
@@ -354,10 +407,26 @@ func (n *node) wrongScalar(v any) bool {
 		return false
 	}
 	switch n.shape {
-	case shapeString, shapeNumber, shapeBool:
+	case shapeNumber:
+		return scalarShape(v) != n.shape || !integral(v)
+	case shapeString, shapeBool:
 		return scalarShape(v) != n.shape
 	}
 	return false
+}
+
+// integral is true when a decoded number is a whole number: every number
+// field of the Kubernetes objects the rules know is an integer, and JSON
+// decodes one as float64, so 2.0 is one and 2.5 is not.
+func integral(v any) bool {
+	switch x := v.(type) {
+	case float64:
+		return x == math.Trunc(x) && !math.IsInf(x, 0)
+	case float32:
+		f := float64(x)
+		return f == math.Trunc(f) && !math.IsInf(f, 0)
+	}
+	return true
 }
 
 // scalarShape is the shape of a decoded scalar: YAML decodes integers as
@@ -483,16 +552,21 @@ func keyMatches(key string, elem map[string]any) bool {
 // with field ownership (a live object), a port no manager owns was allocated
 // by the API server (a LoadBalancer Service's default
 // allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
-// requirement of the workload: no finding. fieldPath is the field in fieldsV1
-// form; listAt is the index in it of the list element that holds the port,
-// or -1.
-func explicitPort(r *Rule, fieldPath []string, listAt int) func(*walker, map[string]any, any) *Rule {
+// requirement of the workload: no finding. That holds only while the
+// ownership record is complete for the port's context: anchor is a field (in
+// the same fieldsV1 form) a manager owns whenever the request that set the
+// port's context was recorded. When no manager owns the anchor either, as
+// after managed fields were reset and a later update touched other fields,
+// the port's provenance is unknown and it stays a finding. fieldPath is the
+// field in fieldsV1 form; listAt is the index in both paths of the list
+// element that holds the port, or -1.
+func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker, map[string]any, any) *Rule {
 	return func(w *walker, parent map[string]any, v any) *Rule {
 		if !isSet(v) {
 			return nil
 		}
 		trees := w.managedFields()
-		if trees == nil || owned(trees, fieldPath, listAt, parent) {
+		if trees == nil || owned(trees, fieldPath, listAt, parent) || !owned(trees, anchor, listAt, parent) {
 			return r
 		}
 		return nil
