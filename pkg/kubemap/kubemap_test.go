@@ -540,6 +540,11 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 		{"apiVersion: v1\nkind: Pod\nmetadata: {name: [p]}\nspec:\n  containers: [{name: c, image: i}]\n", "metadata.name"},
 		{svc("  type: [LoadBalancer]\n"), "spec.type"},
 		{"apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: \"80\"}]\n", "spec.ports[0].port"},
+		// Kubernetes number fields are integers: a quoted count or a
+		// fraction is malformed, not native.
+		{"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\nspec:\n  replicas: \"2\"\n  selector: {matchLabels: {app: d}}\n  template:\n    metadata: {labels: {app: d}}\n    spec: {containers: [{name: c, image: i}]}\n", "spec.replicas"},
+		{"apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: 80.5}]\n", "spec.ports[0].port"},
+		{`{"apiVersion":"v1","kind":"Service","metadata":{"name":"s"},"spec":{"ports":[{"port":80,"nodePort":30080.5}],"type":"NodePort"}}`, "spec.ports[0].nodePort"},
 	} {
 		class, findings := Classify(doc(t, c.doc))
 		f, ok := findingAt(findings, c.path)
