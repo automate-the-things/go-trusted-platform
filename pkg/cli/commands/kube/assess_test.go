@@ -173,6 +173,32 @@ func TestAssess_ListFlattened(t *testing.T) {
 	}
 }
 
+// A List inside a List is flattened too: its members are classified with
+// the outer document's source and number, so an unsupported member fails
+// --fail-on unsupported.
+func TestAssess_NestedListFlattened(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "nested.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n---\n"+
+		"apiVersion: v1\nkind: List\nitems:\n"+
+		"  - apiVersion: v1\n    kind: List\n    items:\n"+
+		"      - {apiVersion: policy/v1beta1, kind: PodSecurityPolicy, metadata: {name: psp}}\n"+
+		"      - {apiVersion: v1, kind: ConfigMap, metadata: {name: inner}}\n")
+	rep := assessReport(t, in)
+	psp := byName(t, rep, "PodSecurityPolicy", "psp")
+	if psp.Class != "unsupported" || psp.Doc != 2 || psp.Source != in {
+		t.Errorf("nested List member: %+v", psp)
+	}
+	byName(t, rep, "ConfigMap", "inner")
+	for _, o := range rep.Objects {
+		if o.Kind == "List" {
+			t.Error("a List itself is listed")
+		}
+	}
+	var fe *FailOnError
+	if _, err := runAssess(t, "--fail-on", "unsupported", in); !errors.As(err, &fe) || fe.Objects != 1 {
+		t.Errorf("--fail-on unsupported over a nested List: %v", err)
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
