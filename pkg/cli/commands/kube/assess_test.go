@@ -338,6 +338,31 @@ func TestAssess_ListByAPIIdentity(t *testing.T) {
 	}
 }
 
+// An empty typed list Kubernetes serves is an export of nothing, for kinds
+// outside the assessment's table too (networking.k8s.io/v1 ServiceCIDRList,
+// a removed extensions/v1beta1 IngressList): it yields no object and fails
+// no --fail-on. The catalog is by version: a DeploymentList of an apps
+// version Kubernetes never served is an object (#3386).
+func TestAssess_EmptyBuiltinListsYieldNothing(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "empty.yaml",
+		"apiVersion: networking.k8s.io/v1\nkind: ServiceCIDRList\nitems: []\n"+
+			"---\napiVersion: extensions/v1beta1\nkind: IngressList\nitems: []\n"+
+			"---\napiVersion: resource.k8s.io/v1beta1\nkind: DeviceClassList\nitems: []\n"+
+			"---\napiVersion: v1\nkind: ComponentStatusList\nitems: []\n")
+	rep := assessReport(t, in)
+	if len(rep.Objects) != 0 {
+		t.Errorf("empty built-in lists yielded objects: %+v", rep.Objects)
+	}
+	if _, err := runAssess(t, "--fail-on", "full-kubernetes", in); err != nil {
+		t.Errorf("--fail-on full-kubernetes over empty lists: %v", err)
+	}
+	odd := writeFile(t, t.TempDir(), "odd.yaml", "apiVersion: apps/v9\nkind: DeploymentList\nmetadata: {name: odd}\nitems: []\n")
+	byName(t, assessReport(t, odd), "DeploymentList", "odd")
+	if !builtinList("networking.k8s.io/v1", "ServiceCIDRList") || builtinList("networking.k8s.io/v1", "ServiceCIDR") || builtinList("apps/v9", "DeploymentList") {
+		t.Error("builtinList is not exact by apiVersion and kind")
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
