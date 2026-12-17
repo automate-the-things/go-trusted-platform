@@ -119,7 +119,6 @@ func TestInvitationDAO_FactoryEmbedded_StaleSwapWritesNothing(t *testing.T) {
 	assert.Equal(t, "tok-1", got.Token)
 }
 
-
 // DeleteIf removes the record only while its condition holds, on the
 // embedded service and on the mock store alike (#3359).
 func TestInvitationDAO_DeleteIf_DeletesOnlyUnderItsCondition(t *testing.T) {

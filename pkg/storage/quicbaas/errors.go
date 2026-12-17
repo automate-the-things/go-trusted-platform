@@ -20,7 +20,6 @@ import (
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
-
 )
 
 // IsNotFound reports whether err is the refusal a go-quicbaas KV read

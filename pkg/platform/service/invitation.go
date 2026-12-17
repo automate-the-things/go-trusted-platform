@@ -407,7 +407,6 @@ func stillPending(inv *entities.Invitation) func(current *entities.Invitation) b
 	}
 }
 
-
 // unacceptedAs is the condition of a delete: the stored record is the one
 // that was read (same token, same status) and is not accepted. A record
 // already gone allows it.
