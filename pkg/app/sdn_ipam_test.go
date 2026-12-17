@@ -517,9 +517,10 @@ func TestSecretsFileValidBackend(t *testing.T) {
 	}
 }
 
-// Preflight keeps the file-backed backend it checked: the name replaces the
-// reference, so startup reads the file once and a later change to the file
-// cannot reach the backend Init uses (#3385).
+// Preflight keeps the file-backed backend it checked: the App holds the
+// name, the reference stays in the config, and secret resolution puts the
+// held name there, so a later change to the file cannot reach the backend
+// Init uses (#3385).
 func TestPreflightSDNBackend_StoresResolvedFileBackend(t *testing.T) {
 	t.Parallel()
 
@@ -529,8 +530,11 @@ func TestPreflightSDNBackend_StoresResolvedFileBackend(t *testing.T) {
 	if err := a.preflightSDNBackend(context.Background()); err != nil {
 		t.Fatalf("preflight: %v", err)
 	}
-	if got := a.SDNConfig.IPAM.Backend; got != "memory" {
-		t.Fatalf("backend after preflight = %q, want memory", got)
+	if got := a.SDNConfig.IPAM.Backend; got != "file://"+path {
+		t.Fatalf("preflight replaced the reference in the config with %q", got)
+	}
+	if a.sdnIPAMBackendName != "memory" {
+		t.Fatalf("backend after preflight = %q, want memory", a.sdnIPAMBackendName)
 	}
 
 	if err := os.WriteFile(path, []byte("bogus"), 0o600); err != nil {
@@ -553,8 +557,9 @@ func TestPreflightSDNBackend_StoresResolvedFileBackend(t *testing.T) {
 func TestValidateSDNBackend_UnresolvedReferenceRefused(t *testing.T) {
 	t.Parallel()
 
-	// Preflight replaces a file:// reference it resolves, so the reference
-	// reaches validateSDNBackend as it stands only when nothing resolved it.
+	// Secret resolution replaces a file:// reference the preflight checked,
+	// so the reference reaches validateSDNBackend as it stands only when
+	// nothing resolved it.
 	a := secretsFileBackendApp(t, "memory")
 	var target sdn.ErrIPAMBackendUnknown
 	if err := a.validateSDNBackend(); !errors.As(err, &target) {

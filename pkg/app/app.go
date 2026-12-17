@@ -541,6 +541,14 @@ type App struct {
 	// and zone addresses (not serialized).
 	sdnLinksUp bool
 
+	// sdnIPAMBackendRef is the file:// IPAM backend reference the preflight
+	// of this Init attempt resolved, and sdnIPAMBackendName the backend name
+	// it checked (#3385). The preflight leaves the reference in the config;
+	// secret resolution puts the checked name there, and a retried Init puts
+	// the reference back, so the retry reads the file again.
+	sdnIPAMBackendRef  string
+	sdnIPAMBackendName string
+
 	// ipamAllocator is the runtime IPAM allocator (not serialized).
 	ipamAllocator ipam.Allocator
 
@@ -704,16 +712,26 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// strings never reach TPM hierarchy auth, CA init, or BMC creds — which would
 	// treat them as literal passwords and fail with cryptic errors (TPM_RC_SIZE, etc.).
 	if app.SecretsConfig != nil && app.SecretsConfig.Enabled {
+		// A refusal here stops what initNetworkAndStores started, as the
+		// backend check below does, so nothing blocks a retry (#3385).
 		result, err := app.ProcessSecrets(context.Background(), app.SecretsConfig)
 		if err != nil {
-			return nil, &WrappedError{Msg: "bootstrap secret resolution", Err: err}
+			err = &WrappedError{Msg: "bootstrap secret resolution", Err: err}
+			if stopErr := app.abandonStores(ctx, newFactory, newStorage, newTPM); stopErr != nil {
+				return nil, errors.Join(err, stopErr)
+			}
+			return nil, err
 		}
 		if len(result.Errors) > 0 {
 			for _, resolveErr := range result.Errors {
 				app.Logger.Error(resolveErr, "bootstrap secret resolution error")
 			}
-			return nil, &MessageError{Msg: fmt.Sprintf("bootstrap secret resolution: %d field(s) failed to resolve; "+
+			err := &MessageError{Msg: fmt.Sprintf("bootstrap secret resolution: %d field(s) failed to resolve; "+
 				"refusing to start with unresolved secret URIs in config", len(result.Errors))}
+			if stopErr := app.abandonStores(ctx, newFactory, newStorage, newTPM); stopErr != nil {
+				return nil, errors.Join(err, stopErr)
+			}
+			return nil, err
 		}
 	}
 
@@ -1253,7 +1271,9 @@ func (app *App) stopDAOFactory(ctx context.Context) error {
 // before the attempt is left attached; newFactory and newStorage say which
 // handles the attempt created. When newTPM says the attempt opened the TPM
 // (the SO PIN handoff does, on the attempt's storage), the TPM is closed
-// and it, its certificate store and the random source are detached.
+// and it, its certificate store and the random source are detached. The
+// object store and managed certificate store initStores built on the
+// attempt's storage are detached with the factory.
 func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTPM bool) error {
 	var err error
 	if newTPM && app.TPM != nil {
@@ -1269,6 +1289,8 @@ func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTP
 	}
 	err = errors.Join(err, app.stopDAOFactory(ctx))
 	app.daoFactory = nil
+	app.ObjectStore = nil
+	app.ManagedCertStore = nil
 	if newStorage {
 		app.Storage = nil
 	}

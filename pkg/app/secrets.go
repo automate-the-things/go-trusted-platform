@@ -235,6 +235,9 @@ func (app *App) ProcessSecrets(ctx context.Context, cfg *SecretsConfig) (*quicba
 	logger := app.Logger.Slog()
 	logger.Info("processing secrets in configuration")
 
+	// The file-backed IPAM backend keeps the name the preflight checked.
+	defer app.pinSDNIPAMBackend()()
+
 	registry, err := app.SetupSecretResolvers(ctx, cfg)
 	if err != nil {
 		return nil, ErrSetupSecretResolvers{Cause: err}
