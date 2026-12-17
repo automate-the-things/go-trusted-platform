@@ -2205,6 +2205,39 @@ func TestHandleError_StoreNotFoundIs404(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
 }
 
+// TestHandleError_InvalidPolicyNamingNotFoundIs400 checks that the store's
+// missing-record mapping does not reach policy validation: an invalid
+// policy whose reason names a not_found field stays a 400 (#3403).
+func TestHandleError_InvalidPolicyNamingNotFoundIs400(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{
+		ErrInvalidPolicySpec{Reason: "rule 1 unknown field not_found"},
+		fmt.Errorf("create policy: %w", ErrInvalidPolicySpec{Reason: "rule 1: field \"not_found\" not found in type rule"}),
+		errors.New("invalid policy spec: rule 1 unknown field not_found"),
+	} {
+		handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
+		req := httptest.NewRequest(http.MethodPost, "/test", nil)
+		rec := httptest.NewRecorder()
+
+		handlers.handleError(rec, req, err)
+
+		assert.Equal(t, http.StatusBadRequest, writer.lastStatus, "%v", err)
+	}
+}
+
+// TestHandleError_WrappedStoreNotFoundIs404 checks that the store's
+// missing-record error is a 404 when a caller wraps it (#3403).
+func TestHandleError_WrappedStoreNotFoundIs404(t *testing.T) {
+	t.Parallel()
+	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	rec := httptest.NewRecorder()
+
+	handlers.handleError(rec, req, fmt.Errorf("get app: %w", errors.New("iam.kv.get: not_found")))
+
+	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
+}
+
 func TestHandleGRPCError_InvalidArgument(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
