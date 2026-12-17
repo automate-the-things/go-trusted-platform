@@ -2190,7 +2190,6 @@ func TestHandleGRPCError_NotFound(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
 }
 
-
 // TestHandleError_StoreNotFoundIs404 checks that the embedded IAM store's
 // untyped "not_found" (the read of a deleted application) is a 404, never
 // a 500 (#3397).
