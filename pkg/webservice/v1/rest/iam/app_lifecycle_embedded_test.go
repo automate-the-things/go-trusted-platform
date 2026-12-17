@@ -233,6 +233,7 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	require.NotEmpty(t, theirSecretBefore, "register stores the foreign application's credential")
 	_, err = client.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: theirs.ClientID})
 	assert.Equal(t, codes.NotFound, status.Code(err), "foreign get: %v", err)
+	foreignGet := status.Convert(err)
 	_, err = client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{TenantId: tenant, ClientId: theirs.ClientID, Name: "mine"})
 	assert.Equal(t, codes.NotFound, status.Code(err), "foreign update: %v", err)
 	_, err = client.RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: theirs.ClientID})
@@ -279,4 +280,13 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	for _, a := range listed.Apps {
 		assert.NotEqual(t, clientID, a.ClientID, "the deleted application is still listed")
 	}
+
+	// A foreign application and an absent one answer the same public error:
+	// once its owner deletes it, the same client ID reads exactly as it did
+	// while it belonged to the other tenant (#3404).
+	require.NoError(t, adapter.DeleteApp(ctx, other, theirs.ClientID), "the owner deletes the foreign application")
+	_, err = client.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: theirs.ClientID})
+	absentGet := status.Convert(err)
+	assert.Equal(t, foreignGet.Code(), absentGet.Code(), "absent get: %v", err)
+	assert.Equal(t, foreignGet.Message(), absentGet.Message(), "a foreign and an absent application answer the same text")
 }
