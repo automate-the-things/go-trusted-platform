@@ -279,6 +279,28 @@ func TestAssess_NestedListFlattened(t *testing.T) {
 	}
 }
 
+// A custom resource whose kind ends in List, with its own items field, is an
+// object inside a List, not a list envelope: it is classified whether its
+// items are empty or scalars. A typed list with list metadata is expanded.
+func TestAssess_ListKindCustomResourceIsObject(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "allow.yaml", "apiVersion: v1\nkind: List\nitems:\n"+
+		"  - {apiVersion: example.com/v1, kind: AllowList, metadata: {name: empty, namespace: shop}, items: []}\n"+
+		"  - {apiVersion: example.com/v1, kind: AllowList, metadata: {name: scalars, namespace: shop}, items: [1, two]}\n"+
+		"  - {apiVersion: example.com/v1, kind: AllowList, metadata: {name: objects, namespace: shop}, items: [{host: a}]}\n"+
+		"  - apiVersion: v1\n    kind: ConfigMapList\n    metadata: {resourceVersion: \"7\"}\n"+
+		"    items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: typed}}]\n")
+	rep := assessReport(t, in)
+	for _, name := range []string{"empty", "scalars", "objects"} {
+		if o := byName(t, rep, "AllowList", name); o.Class == "" || len(o.Findings) == 0 {
+			t.Errorf("AllowList %s is not classified: %+v", name, o)
+		}
+	}
+	byName(t, rep, "ConfigMap", "typed")
+	if len(rep.Objects) != 4 {
+		t.Errorf("listed %d objects, want 3 AllowLists and the ConfigMap: %+v", len(rep.Objects), rep.Objects)
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
