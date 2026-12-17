@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -339,18 +340,26 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 	cases := []struct {
 		file string
 		want Class
+		// reported is the node ports that are findings; the others are
+		// the API server's.
+		reported []string
 	}{
-		{"manifest-lb.yaml", Native},
-		{"manifest-lb-nodeport.yaml", FullKubernetes},
-		{"live-lb.json", Native},
-		{"live-lb-nodeport.json", FullKubernetes},
+		{"manifest-lb.yaml", Native, nil},
+		{"manifest-lb-nodeport.yaml", FullKubernetes, []string{"http"}},
+		{"live-lb.json", Native, nil},
+		{"live-lb-nodeport.json", FullKubernetes, []string{"http"}},
 		// Field ownership reset, then a label update: no manager owns the
 		// port element, so its node port may be the workload's.
-		{"live-lb-reset.json", FullKubernetes},
+		{"live-lb-reset.json", FullKubernetes, []string{"http"}},
+		// Field ownership reset, then one manager reclaims spec.type and
+		// another the port entry, leaving the requested nodePort unowned:
+		// split claims do not establish an allocation (#3386).
+		{"live-lb-reset-split.json", FullKubernetes, []string{"http"}},
 		// A second manager added the https port without a nodePort to the
-		// LoadBalancer Service the first manager typed: both node ports are
-		// the API server's.
-		{"live-lb-second-manager.json", Native},
+		// LoadBalancer Service the first manager typed: the first manager's
+		// http port is the API server's; the https record is the same as a
+		// reset's split claims, so its port stays a finding.
+		{"live-lb-second-manager.json", FullKubernetes, []string{"https"}},
 	}
 	for _, c := range cases {
 		b, err := os.ReadFile("testdata/services/" + c.file)
@@ -370,15 +379,14 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		if class != c.want {
 			t.Errorf("%s: class %s; want %s: %+v", c.file, class, c.want, findings)
 		}
-		f, ok := findingAt(findings, "spec.ports[http].nodePort")
-		if c.want == FullKubernetes && (!ok || f.Row != rNodePort.Name()) {
-			t.Errorf("%s: nodePort finding %+v (found %v)", c.file, f, ok)
-		}
-		if c.want == Native && ok {
-			t.Errorf("%s: allocated node port reported: %+v", c.file, f)
-		}
-		if f, ok := findingAt(findings, "spec.ports[https].nodePort"); c.want == Native && ok {
-			t.Errorf("%s: allocated node port of the second manager's port reported: %+v", c.file, f)
+		for _, port := range []string{"http", "https"} {
+			f, ok := findingAt(findings, "spec.ports["+port+"].nodePort")
+			if slices.Contains(c.reported, port) && (!ok || f.Row != rNodePort.Name()) {
+				t.Errorf("%s: %s nodePort finding %+v (found %v)", c.file, port, f, ok)
+			}
+			if !slices.Contains(c.reported, port) && ok {
+				t.Errorf("%s: allocated %s node port reported: %+v", c.file, port, f)
+			}
 		}
 		if f, ok := findingAt(findings, "spec.allocateLoadBalancerNodePorts"); ok {
 			t.Errorf("%s: the default allocateLoadBalancerNodePorts reported: %+v", c.file, f)
@@ -438,9 +446,10 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		}
 	}
 	// Split ownership: one manager typed the Service, a second set
-	// externalTrafficPolicy and added a port. What the second did not
-	// request is allocated; what it did request (an owned nodePort) is a
-	// finding whichever manager owns spec.type.
+	// externalTrafficPolicy and added a port. The first manager's port is
+	// allocated; the second's is a finding whether or not it owns the
+	// nodePort: claims split between managers establish no allocation
+	// (#3386).
 	split := func(second string) map[string]any {
 		var m map[string]any
 		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[` +
@@ -452,17 +461,14 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		}
 		return m
 	}
-	for _, f := range Walk(split("")) {
-		if f.Row == rNodePort.Name() {
-			t.Errorf("split ownership, nothing requested: allocated port reported: %+v", f)
+	for _, second := range []string{"", `"f:nodePort":{},`} {
+		findings := Walk(split(second))
+		if f, ok := findingAt(findings, "spec.ports[1].nodePort"); !ok || f.Class != FullKubernetes {
+			t.Errorf("split ownership %q: second manager's node port: %+v (found %v)", second, f, ok)
 		}
-	}
-	findings := Walk(split(`"f:nodePort":{},`))
-	if f, ok := findingAt(findings, "spec.ports[1].nodePort"); !ok || f.Class != FullKubernetes {
-		t.Errorf("split ownership, second manager's requested node port: %+v (found %v)", f, ok)
-	}
-	if _, ok := findingAt(findings, "spec.ports[0].nodePort"); ok {
-		t.Error("split ownership: the first manager's allocated node port is reported")
+		if _, ok := findingAt(findings, "spec.ports[0].nodePort"); ok {
+			t.Errorf("split ownership %q: the first manager's allocated node port is reported", second)
+		}
 	}
 }
 
