@@ -354,14 +354,3 @@ type ErrServiceNotFound struct {
 func (e ErrServiceNotFound) Error() string {
 	return fmt.Sprintf("service not found: %s", e.ServiceName)
 }
-
-// ErrServiceActionFailed indicates a service action failed.
-type ErrServiceActionFailed struct {
-	ServiceName string
-	Action      string
-	Reason      string
-}
-
-func (e ErrServiceActionFailed) Error() string {
-	return fmt.Sprintf("service %s action %s failed: %s", e.ServiceName, e.Action, e.Reason)
-}

@@ -43,12 +43,6 @@ type mockPlatformDaemonClient struct {
 	shutdownResp     *platformv1.ShutdownResponse
 	shutdownErr      error
 
-	startServiceResp     *platformv1.StartServiceResponse
-	startServiceErr      error
-	stopServiceResp      *platformv1.StopServiceResponse
-	stopServiceErr       error
-	restartServiceResp   *platformv1.RestartServiceResponse
-	restartServiceErr    error
 	getServiceStatusResp *platformv1.GetServiceStatusResponse
 	getServiceStatusErr  error
 	listServicesResp     *platformv1.ListServicesResponse
@@ -93,18 +87,6 @@ func (m *mockPlatformDaemonClient) ReloadConfig(ctx context.Context, in *platfor
 
 func (m *mockPlatformDaemonClient) Shutdown(ctx context.Context, in *platformv1.ShutdownRequest, opts ...grpc.CallOption) (*platformv1.ShutdownResponse, error) {
 	return m.shutdownResp, m.shutdownErr
-}
-
-func (m *mockPlatformDaemonClient) StartService(ctx context.Context, in *platformv1.StartServiceRequest, opts ...grpc.CallOption) (*platformv1.StartServiceResponse, error) {
-	return m.startServiceResp, m.startServiceErr
-}
-
-func (m *mockPlatformDaemonClient) StopService(ctx context.Context, in *platformv1.StopServiceRequest, opts ...grpc.CallOption) (*platformv1.StopServiceResponse, error) {
-	return m.stopServiceResp, m.stopServiceErr
-}
-
-func (m *mockPlatformDaemonClient) RestartService(ctx context.Context, in *platformv1.RestartServiceRequest, opts ...grpc.CallOption) (*platformv1.RestartServiceResponse, error) {
-	return m.restartServiceResp, m.restartServiceErr
 }
 
 func (m *mockPlatformDaemonClient) GetServiceStatus(ctx context.Context, in *platformv1.GetServiceStatusRequest, opts ...grpc.CallOption) (*platformv1.GetServiceStatusResponse, error) {
@@ -619,158 +601,6 @@ func TestClient_Shutdown(t *testing.T) {
 		var shutdownErr *ErrShutdownFailed
 		if !errors.As(err, &shutdownErr) {
 			t.Errorf("error type = %T, want *ErrShutdownFailed", err)
-		}
-	})
-}
-
-func TestClient_Restart(t *testing.T) {
-	t.Run("restarts all running services", func(t *testing.T) {
-		mockGRPC := &mockPlatformDaemonClient{
-			listServicesResp: &platformv1.ListServicesResponse{
-				Services: []*platformv1.ServiceInfo{
-					{Type: platformv1.ServiceType_SERVICE_TYPE_TPM, Name: "tpm"},
-					{Type: platformv1.ServiceType_SERVICE_TYPE_SDN, Name: "sdn"},
-				},
-			},
-			restartServiceResp: &platformv1.RestartServiceResponse{
-				Service: &platformv1.ServiceInfo{Status: platformv1.ServiceStatus_SERVICE_STATUS_RUNNING},
-			},
-		}
-		client := NewClientFromGRPC(mockGRPC)
-
-		err := client.Restart(context.Background(), 30)
-		if err != nil {
-			t.Fatalf("Restart() error = %v", err)
-		}
-	})
-
-	t.Run("returns error when list services fails", func(t *testing.T) {
-		mockGRPC := &mockPlatformDaemonClient{
-			listServicesErr: errors.New("rpc error"),
-		}
-		client := NewClientFromGRPC(mockGRPC)
-
-		err := client.Restart(context.Background(), 30)
-		if err == nil {
-			t.Fatal("Restart() should return error")
-		}
-		var restartErr *ErrRestartFailed
-		if !errors.As(err, &restartErr) {
-			t.Errorf("error type = %T, want *ErrRestartFailed", err)
-		}
-	})
-
-	t.Run("returns error when restart service fails", func(t *testing.T) {
-		mockGRPC := &mockPlatformDaemonClient{
-			listServicesResp: &platformv1.ListServicesResponse{
-				Services: []*platformv1.ServiceInfo{
-					{Type: platformv1.ServiceType_SERVICE_TYPE_TPM, Name: "tpm"},
-				},
-			},
-			restartServiceErr: errors.New("restart failed"),
-		}
-		client := NewClientFromGRPC(mockGRPC)
-
-		err := client.Restart(context.Background(), 30)
-		if err == nil {
-			t.Fatal("Restart() should return error")
-		}
-	})
-}
-
-func TestClient_StartService(t *testing.T) {
-	t.Run("starts service successfully", func(t *testing.T) {
-		expectedService := &platformv1.ServiceInfo{
-			Type:   platformv1.ServiceType_SERVICE_TYPE_TPM,
-			Name:   "tpm",
-			Status: platformv1.ServiceStatus_SERVICE_STATUS_RUNNING,
-		}
-		mockGRPC := &mockPlatformDaemonClient{
-			startServiceResp: &platformv1.StartServiceResponse{Service: expectedService},
-		}
-		client := NewClientFromGRPC(mockGRPC)
-
-		service, err := client.StartService(context.Background(), platformv1.ServiceType_SERVICE_TYPE_TPM, nil)
-		if err != nil {
-			t.Fatalf("StartService() error = %v", err)
-		}
-		if service.Status != platformv1.ServiceStatus_SERVICE_STATUS_RUNNING {
-			t.Errorf("Status = %v, want RUNNING", service.Status)
-		}
-	})
-
-	t.Run("returns error on gRPC failure", func(t *testing.T) {
-		mockGRPC := &mockPlatformDaemonClient{startServiceErr: errors.New("rpc error")}
-		client := NewClientFromGRPC(mockGRPC)
-
-		_, err := client.StartService(context.Background(), platformv1.ServiceType_SERVICE_TYPE_TPM, nil)
-		if err == nil {
-			t.Fatal("StartService() should return error")
-		}
-		var startErr *ErrStartServiceFailed
-		if !errors.As(err, &startErr) {
-			t.Errorf("error type = %T, want *ErrStartServiceFailed", err)
-		}
-	})
-}
-
-func TestClient_StopService(t *testing.T) {
-	t.Run("stops service successfully", func(t *testing.T) {
-		mockGRPC := &mockPlatformDaemonClient{stopServiceResp: &platformv1.StopServiceResponse{}}
-		client := NewClientFromGRPC(mockGRPC)
-
-		err := client.StopService(context.Background(), platformv1.ServiceType_SERVICE_TYPE_TPM, false, 30)
-		if err != nil {
-			t.Fatalf("StopService() error = %v", err)
-		}
-	})
-
-	t.Run("returns error on gRPC failure", func(t *testing.T) {
-		mockGRPC := &mockPlatformDaemonClient{stopServiceErr: errors.New("rpc error")}
-		client := NewClientFromGRPC(mockGRPC)
-
-		err := client.StopService(context.Background(), platformv1.ServiceType_SERVICE_TYPE_TPM, false, 30)
-		if err == nil {
-			t.Fatal("StopService() should return error")
-		}
-		var stopErr *ErrStopServiceFailed
-		if !errors.As(err, &stopErr) {
-			t.Errorf("error type = %T, want *ErrStopServiceFailed", err)
-		}
-	})
-}
-
-func TestClient_RestartService(t *testing.T) {
-	t.Run("restarts service successfully", func(t *testing.T) {
-		expectedService := &platformv1.ServiceInfo{
-			Type:   platformv1.ServiceType_SERVICE_TYPE_TPM,
-			Status: platformv1.ServiceStatus_SERVICE_STATUS_RUNNING,
-		}
-		mockGRPC := &mockPlatformDaemonClient{
-			restartServiceResp: &platformv1.RestartServiceResponse{Service: expectedService},
-		}
-		client := NewClientFromGRPC(mockGRPC)
-
-		service, err := client.RestartService(context.Background(), platformv1.ServiceType_SERVICE_TYPE_TPM, 30)
-		if err != nil {
-			t.Fatalf("RestartService() error = %v", err)
-		}
-		if service.Status != platformv1.ServiceStatus_SERVICE_STATUS_RUNNING {
-			t.Errorf("Status = %v, want RUNNING", service.Status)
-		}
-	})
-
-	t.Run("returns error on gRPC failure", func(t *testing.T) {
-		mockGRPC := &mockPlatformDaemonClient{restartServiceErr: errors.New("rpc error")}
-		client := NewClientFromGRPC(mockGRPC)
-
-		_, err := client.RestartService(context.Background(), platformv1.ServiceType_SERVICE_TYPE_TPM, 30)
-		if err == nil {
-			t.Fatal("RestartService() should return error")
-		}
-		var restartErr *ErrRestartServiceFailed
-		if !errors.As(err, &restartErr) {
-			t.Errorf("error type = %T, want *ErrRestartServiceFailed", err)
 		}
 	})
 }
