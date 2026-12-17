@@ -231,7 +231,6 @@ func TestErrInvalidServiceTypeMessage(t *testing.T) {
 	}
 }
 
-
 // TestServiceCommandRejectsRemovedVerbs pins #3355: start, stop and restart
 // are gone, and asking for one fails, as an unknown verb does, while bare
 // `service` still prints help and succeeds.
