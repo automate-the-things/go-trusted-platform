@@ -219,17 +219,6 @@ func controllerOf(objs []Object, byUID map[string]int, i int, o Object) int {
 	return -1
 }
 
-// sameScope is true when owner can be o's owner by scope: both have the
-// same namespace, or owner is of a kind kubemap knows is cluster-scoped and
-// has no namespace. An omitted namespace is not proof of cluster scope: a
-// namespaced owner without one may be in any namespace.
-func sameScope(owner, o Object) bool {
-	if owner.Namespace == o.Namespace {
-		return true
-	}
-	return owner.Namespace == "" && kubemap.ClusterScoped(owner.APIVersion, owner.Kind)
-}
-
 func metaString(fields map[string]any, key string) string {
 	meta, _ := fields["metadata"].(map[string]any)
 	s, _ := meta[key].(string)
