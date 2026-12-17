@@ -349,6 +349,43 @@ func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
 	}
 }
 
+// TestAppMethodsOverSDKREST_SecretOnlyAtRegister proves the client secret
+// is answered once, at register: a backend that returns it again on read or
+// update never gets it to the caller (#3404).
+func TestAppMethodsOverSDKREST_SecretOnlyAtRegister(t *testing.T) {
+	t.Parallel()
+	const tenant = "tenant-a"
+	withSecret := func(tenantID, clientID, name string) *iamsdk.Application {
+		return &iamsdk.Application{ClientID: clientID, TenantID: tenantID, Name: name, ClientSecret: "s3cret"}
+	}
+	iamClient := &mockIAMClient{
+		registerAppFn: func(_ context.Context, tenantID string, req *iamsdk.RegisterAppRequest) (*iamsdk.Application, error) {
+			return withSecret(tenantID, "c1", req.Name), nil
+		},
+		getAppFn: func(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
+			return withSecret(tenantID, clientID, "app"), nil
+		},
+		updateAppFn: func(_ context.Context, tenantID, clientID string, req *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
+			return withSecret(tenantID, clientID, req.Name), nil
+		},
+	}
+	client := platformv1.NewPlatformIAMServiceClient(sdkRESTConnection(t, adminSessionIAMServer(t, iamClient, &mockPEPClient{})))
+	ctx := context.Background()
+
+	registered, err := client.RegisterApp(ctx, &platformv1.RegisterIAMAppRequest{TenantId: tenant, Name: "app"})
+	require.NoError(t, err)
+	assert.Equal(t, "s3cret", registered.GetApp().GetClientSecret(), "register answers the one-time secret")
+
+	got, err := client.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: "c1"})
+	require.NoError(t, err)
+	assert.Empty(t, got.GetApp().GetClientSecret(), "a read never answers the secret")
+
+	updated, err := client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{TenantId: tenant, ClientId: "c1", Name: "renamed"})
+	require.NoError(t, err)
+	assert.Equal(t, "renamed", updated.GetApp().GetName())
+	assert.Empty(t, updated.GetApp().GetClientSecret(), "an update never answers the secret")
+}
+
 // unimplementedApps is the pinned go-quicbaas embedded transport as seen
 // through the SDK: it dispatches App Register/Get/List/Delete but answers
 // an unknown-method error for Update and RotateSecret.

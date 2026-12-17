@@ -123,6 +123,9 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 		require.NoError(t, err, "update")
 		assert.Equal(t, "docs-v2", updated.GetApp().GetName())
 		assert.Equal(t, "docs-v2/", updated.GetApp().GetResourcePrefix())
+		// The secret is answered once, at register: an update never
+		// answers it again.
+		assert.Empty(t, updated.GetApp().GetClientSecret(), "an update never answers the client secret")
 	}
 	got, err = client.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: clientID})
 	require.NoError(t, err, "get after update")
