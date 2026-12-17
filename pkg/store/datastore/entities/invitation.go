@@ -71,6 +71,10 @@ type Invitation struct {
 	CreatedAt   time.Time        `yaml:"created-at" json:"created_at"`
 	UpdatedAt   time.Time        `yaml:"updated-at" json:"updated_at"`
 	AcceptedAt  *time.Time       `yaml:"accepted-at,omitempty" json:"accepted_at,omitempty"`
+	// AcceptedByID is the user whose redemption accepted the invitation,
+	// written in the same conditional write as the status: only that user
+	// completed it (#3359).
+	AcceptedByID uint64 `yaml:"accepted-by-id,omitempty" json:"accepted_by_id,omitempty"`
 
 	// InitialAdmin marks this invitation as the one that provisions a
 	// tenant's FIRST administrator, whose redemption makes the redeemer the

@@ -559,7 +559,10 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 
 	// Mark as accepted, only from the pending record that was read: a
 	// reissue or another accept in between refuses it (#3359).
+	// The accepting user is recorded in the same write, so the record names
+	// the one redemption that completed it (completedBy).
 	invitation.Accept(now)
+	invitation.AcceptedByID = userID
 
 	err = invitationtx.SaveIf(ctx, s.invitationDAO, invitation, stillPending(invitation))
 	if errors.Is(err, invitationtx.ErrConditionFailed) {
@@ -856,6 +859,7 @@ func completedBy(inv *entities.Invitation, user *entities.User) bool {
 	return inv != nil && user != nil &&
 		inv.ID == user.InvitationID &&
 		inv.Status == entities.InvitationStatusAccepted &&
+		inv.AcceptedByID == user.ID &&
 		strings.EqualFold(inv.Email, user.Email) &&
 		inv.TenantID == user.TenantID
 }
