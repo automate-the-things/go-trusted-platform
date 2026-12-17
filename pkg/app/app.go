@@ -660,6 +660,9 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// Initialize the platform datastores. The QuicBaaS SecretsService comes
 	// up here — everything downstream (kms:// resolution, PIN parsing, TPM
 	// provisioning, CA init) depends on it.
+	// Which datastore handles this attempt creates, so a refusal below
+	// detaches only those (#3385).
+	newFactory, newStorage := app.daoFactory == nil, app.Storage == nil
 	if err := app.initNetworkAndStores(ctx); err != nil {
 		return nil, err
 	}
@@ -717,7 +720,7 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// move ahead of them: a refused value stops what initNetworkAndStores
 	// started before Init returns, so nothing blocks a retry (#3352).
 	if err := app.validateSDNBackend(); err != nil {
-		if stopErr := app.stopDAOFactory(ctx); stopErr != nil {
+		if stopErr := app.abandonStores(ctx, newFactory, newStorage); stopErr != nil {
 			return nil, errors.Join(err, stopErr)
 		}
 		return nil, err
@@ -1238,6 +1241,25 @@ func (app *App) stopDAOFactory(ctx context.Context) error {
 		return &WrappedError{Msg: "failed to stop DAO factory", Err: err}
 	}
 	return nil
+}
+
+// abandonStores undoes the datastore start of an Init attempt that refuses
+// its configuration after the stores opened: it stops the DAO factory and
+// detaches the factory and object storage handles the attempt created, so a
+// retry on the same App with corrected configuration starts a new factory
+// instead of reusing the closed clients (#3385). A handle that was set
+// before the attempt is left attached; newFactory and newStorage say which
+// handles the attempt created.
+func (app *App) abandonStores(ctx context.Context, newFactory, newStorage bool) error {
+	if !newFactory {
+		return nil
+	}
+	err := app.stopDAOFactory(ctx)
+	app.daoFactory = nil
+	if newStorage {
+		app.Storage = nil
+	}
+	return err
 }
 
 // Creates a new DNS service
