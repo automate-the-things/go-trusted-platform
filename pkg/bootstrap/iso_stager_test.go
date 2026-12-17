@@ -721,7 +721,7 @@ templates:
 nodes:
   - hostname: cp-0
     role: control-plane
-    bmc_address: 10.200.0.10
+    bmc_address: 203.0.113.10
     bmc_user: admin
     bmc_password: secret
     bmc_protocol: redfish

@@ -154,7 +154,7 @@ func BenchmarkExtendedNodeRegistry_Add(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			node := &ExtendedNode{
 				ID:       uint64(i + 1),
-				Address:  fmt.Sprintf("192.168.1.%d:8080", (i%254)+1),
+				Address:  fmt.Sprintf("192.0.2.%d:8080", (i%254)+1),
 				State:    ExtNodeStateHealthy,
 				LastSeen: time.Now(),
 				JoinTime: time.Now(),
@@ -173,7 +173,7 @@ func BenchmarkExtendedNodeRegistry_Add(b *testing.B) {
 				counter++
 				node := &ExtendedNode{
 					ID:       uint64(counter),
-					Address:  fmt.Sprintf("192.168.1.%d:8080", (counter%254)+1),
+					Address:  fmt.Sprintf("192.0.2.%d:8080", (counter%254)+1),
 					State:    ExtNodeStateHealthy,
 					LastSeen: time.Now(),
 					JoinTime: time.Now(),
@@ -194,7 +194,7 @@ func BenchmarkExtendedNodeRegistry_Get(b *testing.B) {
 			for i := 1; i <= size; i++ {
 				node := &ExtendedNode{
 					ID:       uint64(i),
-					Address:  fmt.Sprintf("192.168.1.%d:8080", (i%254)+1),
+					Address:  fmt.Sprintf("192.0.2.%d:8080", (i%254)+1),
 					State:    ExtNodeStateHealthy,
 					LastSeen: time.Now(),
 					JoinTime: time.Now(),
@@ -219,7 +219,7 @@ func BenchmarkExtendedNodeRegistry_Get_Parallel(b *testing.B) {
 	for i := 1; i <= 100; i++ {
 		node := &ExtendedNode{
 			ID:       uint64(i),
-			Address:  fmt.Sprintf("192.168.1.%d:8080", (i%254)+1),
+			Address:  fmt.Sprintf("192.0.2.%d:8080", (i%254)+1),
 			State:    ExtNodeStateHealthy,
 			LastSeen: time.Now(),
 			JoinTime: time.Now(),
@@ -247,7 +247,7 @@ func BenchmarkExtendedNodeRegistry_List(b *testing.B) {
 			for i := 1; i <= size; i++ {
 				node := &ExtendedNode{
 					ID:       uint64(i),
-					Address:  fmt.Sprintf("192.168.1.%d:8080", (i%254)+1),
+					Address:  fmt.Sprintf("192.0.2.%d:8080", (i%254)+1),
 					State:    ExtNodeStateHealthy,
 					LastSeen: time.Now(),
 					JoinTime: time.Now(),
@@ -271,7 +271,7 @@ func BenchmarkExtendedNodeRegistry_UpdateState(b *testing.B) {
 	for i := 1; i <= 100; i++ {
 		node := &ExtendedNode{
 			ID:       uint64(i),
-			Address:  fmt.Sprintf("192.168.1.%d:8080", (i%254)+1),
+			Address:  fmt.Sprintf("192.0.2.%d:8080", (i%254)+1),
 			State:    ExtNodeStateHealthy,
 			LastSeen: time.Now(),
 			JoinTime: time.Now(),
@@ -407,8 +407,8 @@ func BenchmarkRaftClusterState_IsOperational(b *testing.B) {
 func BenchmarkExtendedNode_Clone(b *testing.B) {
 	node := &ExtendedNode{
 		ID:          1,
-		Address:     "192.168.1.1:8080",
-		RaftAddress: "192.168.1.1:9000",
+		Address:     "192.0.2.1:8080",
+		RaftAddress: "192.0.2.1:9000",
 		State:       ExtNodeStateHealthy,
 		IsLeader:    true,
 		LastSeen:    time.Now(),
@@ -452,8 +452,8 @@ func createExtendedNodeList(size int, leaderIdx int) ExtendedNodeList {
 
 		nodes[i] = ExtendedNode{
 			ID:          uint64(i + 1),
-			Address:     fmt.Sprintf("192.168.1.%d:8080", (i%254)+1),
-			RaftAddress: fmt.Sprintf("192.168.1.%d:9000", (i%254)+1),
+			Address:     fmt.Sprintf("192.0.2.%d:8080", (i%254)+1),
+			RaftAddress: fmt.Sprintf("192.0.2.%d:9000", (i%254)+1),
 			State:       state,
 			IsLeader:    i == leaderIdx,
 			LastSeen:    now,

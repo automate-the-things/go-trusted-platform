@@ -42,40 +42,6 @@ import (
 
 const platformTestArch = "x86_64"
 
-// gzipTar is a gzip-compressed tar holding the named files. With no files it
-// is a valid apk-shaped archive without a .PKGINFO, which the prefetch builder
-// identifies by file name.
-func gzipTar(t *testing.T, files map[string]string) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	for name, content := range files {
-		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}))
-		_, err := tw.Write([]byte(content))
-		require.NoError(t, err)
-	}
-	require.NoError(t, tw.Close())
-	require.NoError(t, gz.Close())
-	return buf.Bytes()
-}
-
-// apkSegment is one gzip stream of an apk: a tar of one file without the
-// end-of-archive blocks, the way abuild writes the signature and control
-// segments.
-func apkSegment(t *testing.T, name, content string) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}))
-	_, err := tw.Write([]byte(content))
-	require.NoError(t, err)
-	require.NoError(t, tw.Flush())
-	require.NoError(t, gz.Close())
-	return buf.Bytes()
-}
-
 // platformAPK is an apk laid out as abuild writes one, its signature, control
 // and data segments each a gzip stream, and its APKINDEX C: checksum.
 func platformAPK(t *testing.T, name, version string) (apk []byte, checksum string) {
