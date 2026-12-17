@@ -171,6 +171,8 @@ func tableCell(s string) string {
 	return b.String()
 }
 
+// escapeRune reports whether tableCell escapes r: an invalid byte, a control
+// character or an invisible format character.
 func escapeRune(r rune) bool {
 	return r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }

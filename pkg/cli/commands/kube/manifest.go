@@ -143,6 +143,8 @@ func objectsOf(source string, doc int, fields map[string]any) ([]Object, error) 
 	return objectsAt(source, doc, fields, 0)
 }
 
+// objectsAt is objectsOf at List nesting depth, refusing Lists nested deeper
+// than maxListDepth.
 func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Object, error) {
 	obj, err := objectOf(source, doc, fields)
 	if err != nil {
