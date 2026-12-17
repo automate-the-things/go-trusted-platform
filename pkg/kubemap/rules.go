@@ -254,7 +254,26 @@ var projection = obj(map[string]field{
 	"podCertificate":      is(rFrontField, nil),
 })
 
-var volume = obj(map[string]field{
+// volumeSources is the volume sources a Pod volume and a PersistentVolume
+// share: each is reported at its field, whatever the object's own class.
+var volumeSources = map[string]field{
+	"hostPath":   is(rHost, nil),
+	"csi":        is(rDevicePlugins, nil),
+	"flexVolume": is(rDevicePlugins, nil),
+	"nfs":        is(rNodeLevel, nil),
+	"iscsi":      is(rNodeLevel, nil),
+	"fc":         is(rNodeLevel, nil),
+	"local":      is(rNodeLevel, nil),
+	"gitRepo":    is(rOldVolume, nil), "glusterfs": is(rOldVolume, nil), "cephfs": is(rOldVolume, nil),
+	"rbd": is(rOldVolume, nil), "flocker": is(rOldVolume, nil), "quobyte": is(rOldVolume, nil),
+	"scaleIO": is(rOldVolume, nil), "storageos": is(rOldVolume, nil),
+	"awsElasticBlockStore": is(rOldVolume, nil), "gcePersistentDisk": is(rOldVolume, nil),
+	"azureDisk": is(rOldVolume, nil), "azureFile": is(rOldVolume, nil), "cinder": is(rOldVolume, nil),
+	"vsphereVolume": is(rOldVolume, nil), "portworxVolume": is(rOldVolume, nil),
+	"photonPersistentDisk": is(rOldVolume, nil),
+}
+
+var volume = obj(with(volumeSources, map[string]field{
 	"name":                  {},
 	"emptyDir":              is(rEmptyDir, nil),
 	"configMap":             is(rConfigMap, nil),
@@ -264,24 +283,19 @@ var volume = obj(map[string]field{
 		"defaultMode": {},
 		"sources":     part(list(projection)),
 	})),
-	"hostPath":    is(rHost, nil),
-	"csi":         is(rDevicePlugins, nil),
-	"flexVolume":  is(rDevicePlugins, nil),
 	"downwardAPI": is(rFrontField, nil),
 	"ephemeral":   is(rFrontField, nil),
 	"image":       is(rFrontField, nil),
-	"nfs":         is(rNodeLevel, nil),
-	"iscsi":       is(rNodeLevel, nil),
-	"fc":          is(rNodeLevel, nil),
-	"local":       is(rNodeLevel, nil),
-	"gitRepo":     is(rOldVolume, nil), "glusterfs": is(rOldVolume, nil), "cephfs": is(rOldVolume, nil),
-	"rbd": is(rOldVolume, nil), "flocker": is(rOldVolume, nil), "quobyte": is(rOldVolume, nil),
-	"scaleIO": is(rOldVolume, nil), "storageos": is(rOldVolume, nil),
-	"awsElasticBlockStore": is(rOldVolume, nil), "gcePersistentDisk": is(rOldVolume, nil),
-	"azureDisk": is(rOldVolume, nil), "azureFile": is(rOldVolume, nil), "cinder": is(rOldVolume, nil),
-	"vsphereVolume": is(rOldVolume, nil), "portworxVolume": is(rOldVolume, nil),
-	"photonPersistentDisk": is(rOldVolume, nil),
-})
+}))
+
+// pvSpec is a PersistentVolume's spec: its volume source is walked, so host
+// access is named at its field even though the kind is already full
+// Kubernetes.
+var pvSpec = obj(with(volumeSources, map[string]field{
+	"capacity": {}, "accessModes": {}, "persistentVolumeReclaimPolicy": {},
+	"storageClassName": {}, "mountOptions": {}, "volumeMode": {}, "nodeAffinity": {},
+	"claimRef": {}, "volumeAttributesClassName": {},
+}))
 
 var podSpec = obj(map[string]field{
 	"containers":          is(rContainers, list(container(rContainers))),
@@ -529,7 +543,7 @@ func init() {
 	}
 
 	kind("", "Node", v1, rNodeLevel, nil)
-	kind("", "PersistentVolume", v1, rNodeLevel, nil)
+	kind("", "PersistentVolume", v1, rNodeLevel, map[string]field{"spec": part(pvSpec)})
 	for _, k := range []string{"CSIDriver", "CSINode", "VolumeAttachment", "CSIStorageCapacity"} {
 		kind("storage.k8s.io", k, v1, rDevicePlugins, nil)
 	}
