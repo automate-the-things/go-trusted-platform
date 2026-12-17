@@ -235,7 +235,7 @@ A removed verb is absent, not refused:
 | gRPC, Unix | `Unimplemented`; the proto keeps a comment where the rpcs were |
 | REST (`/api/v1/services/{service}/…`, `/api/v1/platform/services/{service}/…`) | 404 or 405: no route |
 | QUIC | `StatusPermissionDenied` with `ErrOperationNotClassified`; `0x8D`–`0x8F` are reserved |
-| MCP | unknown tool |
+| MCP | `tools/call` answers `-32603` (`InternalError`), "tool '<name>' has no permission mapping and cannot be authorized": `AuthorizeTool` refuses the name as unclassified (`AuthErrorToolNotClassified`, §5) before the registry is consulted, so the registry's unknown tool never reaches a client |
 
 `TestServiceVerbs_AbsentOnEveryTransport` (`pkg/api/daemon`) and
 `TestNoServiceVerbThatOnlyRefuses` (`pkg/arch`) hold this.
