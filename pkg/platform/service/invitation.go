@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -301,9 +302,8 @@ func (s *InvitationService) create(
 	// One save, so an invitation is never persisted in a state its caller did
 	// not ask for. Marking a saved invitation afterwards would leave an
 	// ordinary, redeemable invitation behind whenever the second write failed.
-	if err := s.invitationDAO.Save(ctx, invitation); err != nil {
-		s.logger.Error(err, "failed to save invitation")
-		return nil, ErrInvitationSaveFailed{Cause: err}
+	if err := s.saveNew(ctx, invitation); err != nil {
+		return nil, err
 	}
 
 	s.logger.Info("invitation created",
@@ -314,6 +314,63 @@ func (s *InvitationService) create(
 	)
 
 	return invitation, nil
+}
+
+// saveNew persists a new invitation. An owner invitation replaces the
+// tenant's one record only while that record is not accepted: a reissue that
+// read the tenant as ownerless before its owner redeemed the last token
+// must not put a pending record over the accepted one (#3359).
+func (s *InvitationService) saveNew(ctx context.Context, invitation *entities.Invitation) error {
+	if !invitation.InitialAdmin {
+		if err := s.invitationDAO.Save(ctx, invitation); err != nil {
+			s.logger.Error(err, "failed to save invitation")
+			return ErrInvitationSaveFailed{Cause: err}
+		}
+		return nil
+	}
+	err := s.invitationDAO.SaveIf(ctx, invitation, ownerSlotOpen)
+	if errors.Is(err, datastore.ErrConditionFailed) {
+		return ErrTenantOwnerInvitationAccepted{TenantID: invitation.TenantID}
+	}
+	if err != nil {
+		s.logger.Error(err, "failed to save owner invitation")
+		return ErrInvitationSaveFailed{Cause: err}
+	}
+	return nil
+}
+
+// ownerSlotOpen admits an owner invitation over the tenant's record while
+// there is none or it was never accepted.
+func ownerSlotOpen(current *entities.Invitation) bool {
+	return current == nil || current.Status != entities.InvitationStatusAccepted
+}
+
+// stillPending admits a transition of inv only from the record it was read
+// as: stored, pending and holding the same token. A reissue that replaced
+// the token in the meantime, or a concurrent accept, refuses it.
+func stillPending(inv *entities.Invitation) func(current *entities.Invitation) bool {
+	return func(current *entities.Invitation) bool {
+		return current != nil && current.Status == entities.InvitationStatusPending && holdsToken(current, inv.Token)
+	}
+}
+
+// transitionRefused names why a conditional transition of the invitation
+// read by token found the stored record changed under it.
+func (s *InvitationService) transitionRefused(ctx context.Context, id uint64, token string) error {
+	current, err := s.invitationDAO.Get(ctx, id)
+	if err != nil || !holdsToken(current, token) {
+		return ErrInvitationNotFound{Token: token}
+	}
+	switch current.Status {
+	case entities.InvitationStatusAccepted:
+		return ErrInvitationAlreadyAccepted{Token: token}
+	case entities.InvitationStatusRevoked:
+		return ErrInvitationAlreadyRevoked{Token: token}
+	case entities.InvitationStatusExpired:
+		return ErrInvitationExpired{Token: token}
+	default:
+		return ErrInvalidInvitationStatus{Status: string(current.Status)}
+	}
 }
 
 // CreateInitialAdmin creates the invitation that provisions a tenant's FIRST
@@ -458,16 +515,23 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 	now := s.clk.Now()
 	if invitation.IsExpired(now) {
 		invitation.Expire(now)
-		if saveErr := s.invitationDAO.Save(ctx, invitation); saveErr != nil {
+		// Expire only the record that was read: a reissue that replaced
+		// it with a fresh token is not marked expired.
+		if saveErr := s.invitationDAO.SaveIf(ctx, invitation, stillPending(invitation)); saveErr != nil {
 			s.logger.Error(saveErr, "failed to update expired invitation")
 		}
 		return ErrInvitationExpired{Token: token}
 	}
 
-	// Mark as accepted
+	// Mark as accepted, only from the pending record that was read: a
+	// reissue or another accept in between refuses it (#3359).
 	invitation.Accept(now)
 
-	if err := s.invitationDAO.Save(ctx, invitation); err != nil {
+	err = s.invitationDAO.SaveIf(ctx, invitation, stillPending(invitation))
+	if errors.Is(err, datastore.ErrConditionFailed) {
+		return s.transitionRefused(ctx, invitation.ID, token)
+	}
+	if err != nil {
 		s.logger.Error(err, "failed to save accepted invitation")
 		return ErrInvitationSaveFailed{Cause: err}
 	}
@@ -674,19 +738,19 @@ func holdsToken(inv *entities.Invitation, token string) bool {
 }
 
 // TenantHasOwner reports whether the tenant has an owner: a stored user of the
-// tenant marked its owner. It is the tenant's ownership state, whichever way
-// the owner came to be (an accepted owner invitation, or registration), and
-// independent of the tenant's invitations.
+// tenant marked its owner whose ownership is finished. An owner made by
+// registration, with no invitation, is; one who registered through an
+// invitation is once that invitation is accepted, so a stale, unfinished
+// owner registration does not block reissuing the owner invitation.
 func (s *InvitationService) TenantHasOwner(ctx context.Context, tenantID string) (bool, error) {
 	pageQuery := datastore.NewPageQuery()
 	pageQuery.PageSize = 100
 
-	var found bool
+	var candidates []*entities.User
 	err := s.userDAO.ForEachPage(ctx, pageQuery, func(result datastore.PageResult[*entities.User]) error {
 		for _, user := range result.Entities {
 			if user != nil && user.TenantID == tenantID && user.IsTenantOwner {
-				found = true
-				return datastore.ErrStopIteration
+				candidates = append(candidates, user)
 			}
 		}
 		return nil
@@ -694,5 +758,33 @@ func (s *InvitationService) TenantHasOwner(ctx context.Context, tenantID string)
 	if err != nil && err != datastore.ErrStopIteration {
 		return false, err
 	}
-	return found, nil
+	for _, user := range candidates {
+		owner, err := s.ownsByInvitation(ctx, user)
+		if err != nil {
+			return false, err
+		}
+		if owner {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ownsByInvitation reports whether an owner-flagged user really owns the
+// tenant: a user made owner some other way (no invitation) does, and a user
+// who registered through an invitation does only once that invitation is
+// accepted. A registration whose accept never landed, or whose invitation
+// was since reissued, does not block a new owner invitation (#3359).
+func (s *InvitationService) ownsByInvitation(ctx context.Context, user *entities.User) (bool, error) {
+	if user.InvitationID == 0 {
+		return true, nil
+	}
+	inv, err := s.invitationDAO.Get(ctx, user.InvitationID)
+	if err != nil {
+		if errors.Is(err, datastore.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return inv != nil && inv.Status == entities.InvitationStatusAccepted, nil
 }

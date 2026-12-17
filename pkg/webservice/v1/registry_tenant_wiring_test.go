@@ -75,6 +75,9 @@ func (s stubInvitationDAO) GetByTenant(ctx context.Context, tenantID string) ([]
 func (s stubInvitationDAO) GetPendingByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error) {
 	return nil, nil
 }
+func (s stubInvitationDAO) SaveIf(ctx context.Context, inv *entities.Invitation, cond func(*entities.Invitation) bool) error {
+	return nil
+}
 
 type stubDAOFactory struct{}
 
