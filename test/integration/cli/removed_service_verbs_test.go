@@ -145,10 +145,11 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 			"arguments": map[string]any{"name": serviceType},
 		})
 		require.NotNil(t, rpcErr, "tools/call %s must answer an error", tool)
-		// The tool has no permission entry, so it is refused fail-closed
-		// before the tool registry, which no longer holds it.
-		assert.Equal(t, -32603, rpcErr.Code)
-		assert.Equal(t, "tool '"+tool+"' has no permission mapping and cannot be authorized", rpcErr.Message)
+		// The tool registry no longer holds it, so it is the caller's
+		// error: -32601 method not found naming the tool, before
+		// authorization (#3376).
+		assert.Equal(t, -32601, rpcErr.Code)
+		assert.Equal(t, "unknown tool: "+tool, rpcErr.Message)
 		assertStatusUnchanged(t, "MCP tools/call "+tool)
 	})
 }
