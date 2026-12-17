@@ -74,13 +74,14 @@ func TestAssess_TableWriteErrorFails(t *testing.T) {
 	}
 	rep := buildReport(objs)
 	var full bytes.Buffer
-	if err := printReport(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &full), cli.OutputFormatTable, rep); err != nil {
+	if err := printReport(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &full), &full, cli.OutputFormatTable, rep); err != nil {
 		t.Fatal(err)
 	}
 	summary := full.Len() - strings.LastIndex(strings.TrimSuffix(full.String(), "\n"), "\n") - 1
 	for _, limit := range []int{0, 10, full.Len() - summary, full.Len() - 1} {
-		p := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &limitWriter{n: limit})
-		if err := printReport(p, cli.OutputFormatTable, rep); err == nil {
+		w := &limitWriter{n: limit}
+		p := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, w)
+		if err := printReport(p, w, cli.OutputFormatTable, rep); err == nil {
 			t.Errorf("writer full after %d of %d bytes: no error", limit, full.Len())
 		}
 	}
@@ -278,6 +279,31 @@ func TestAssess_NestedListFlattened(t *testing.T) {
 	}
 }
 
+// A custom resource whose kind ends in List is an object, not a List
+// envelope: inside a List, or on its own, with an empty or absent items
+// array, it is listed, classified and counted by --fail-on.
+func TestAssess_CustomListKindIsAnObject(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "allow.yaml", "apiVersion: v1\nkind: List\nitems:\n"+
+		"  - {apiVersion: example.com/v1, kind: AllowList, metadata: {name: inner}, items: []}\n"+
+		"  - {apiVersion: apps/v1, kind: DeploymentList, items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: typed}}]}\n"+
+		"---\napiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: top}\nitems: [a, b]\n")
+	rep := assessReport(t, in)
+	for _, name := range []string{"inner", "top"} {
+		o := byName(t, rep, "AllowList", name)
+		if o.Class == "" || len(o.Findings) == 0 {
+			t.Errorf("AllowList %s is not classified: %+v", name, o)
+		}
+	}
+	byName(t, rep, "ConfigMap", "typed")
+	if len(rep.Objects) != 3 {
+		t.Errorf("listed %d objects, want both AllowLists and the typed list's ConfigMap: %+v", len(rep.Objects), rep.Objects)
+	}
+	var fe *FailOnError
+	if _, err := runAssess(t, "--fail-on", "native", in); !errors.As(err, &fe) || fe.Objects != 3 {
+		t.Errorf("--fail-on native over the AllowLists: %v", err)
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
@@ -339,6 +365,32 @@ func TestAssess_ClusterScopedOwnerFolds(t *testing.T) {
 	rep := assessReport(t, writeFile(t, t.TempDir(), "node.yaml", in))
 	if len(rep.Objects) != 1 || rep.Objects[0].Kind != "Node" || len(rep.Objects[0].Owned) != 1 {
 		t.Fatalf("objects %+v; want the Node owning its Pod", rep.Objects)
+	}
+}
+
+// Two omitted namespaces do not prove a shared one: a Namespace that names a
+// Deployment without a namespace as its controller is listed and counted, as
+// a cluster-scoped object cannot have a namespaced owner; so is a Pod under
+// such an owner, whose namespace is not proven either.
+func TestAssess_OmittedNamespacesDoNotFold(t *testing.T) {
+	in := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, uid: d-1}\n" +
+		"spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {containers: [{name: c, image: c:1}]}}}\n---\n" +
+		"apiVersion: v1\nkind: Namespace\nmetadata: {name: shop, uid: n-1, " +
+		"ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: d-1, controller: true}]}\n---\n" +
+		"apiVersion: v1\nkind: Pod\nmetadata: {name: p, uid: p-1, " +
+		"ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: d-1, controller: true}]}\n" +
+		"spec: {containers: [{name: c, image: c:1}]}\n"
+	rep := assessReport(t, writeFile(t, t.TempDir(), "omitted.yaml", in))
+	if len(rep.Objects) != 3 {
+		t.Fatalf("listed %d objects, want the Deployment, Namespace and Pod: %+v", len(rep.Objects), rep.Objects)
+	}
+	for _, o := range rep.Objects {
+		if len(o.Owned) != 0 {
+			t.Errorf("%s %s owns %d objects", o.Kind, o.Name, len(o.Owned))
+		}
+	}
+	if n := rep.Summary.Native + rep.Summary.APIFront + rep.Summary.FullKubernetes + rep.Summary.Unsupported; n != 3 {
+		t.Errorf("summary %+v counts %d objects, want 3", rep.Summary, n)
 	}
 }
 

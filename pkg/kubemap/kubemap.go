@@ -245,37 +245,6 @@ func removedVersion(apiVersion, kind string) bool {
 	return removedGroups[group] || removedKinds[group+"/"+kind] || removedVersions[apiVersion]
 }
 
-// clusterScoped is every built-in kind, by group, that has no namespace.
-var clusterScoped = map[string]bool{
-	"/Namespace": true, "/Node": true, "/PersistentVolume": true, "/ComponentStatus": true,
-	"rbac.authorization.k8s.io/ClusterRole": true, "rbac.authorization.k8s.io/ClusterRoleBinding": true,
-	"apiextensions.k8s.io/CustomResourceDefinition":                 true,
-	"apiregistration.k8s.io/APIService":                             true,
-	"admissionregistration.k8s.io/MutatingWebhookConfiguration":     true,
-	"admissionregistration.k8s.io/ValidatingWebhookConfiguration":   true,
-	"admissionregistration.k8s.io/ValidatingAdmissionPolicy":        true,
-	"admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding": true,
-	"admissionregistration.k8s.io/MutatingAdmissionPolicy":          true,
-	"admissionregistration.k8s.io/MutatingAdmissionPolicyBinding":   true,
-	"storage.k8s.io/StorageClass":                                   true, "storage.k8s.io/CSIDriver": true, "storage.k8s.io/CSINode": true,
-	"storage.k8s.io/VolumeAttachment": true, "storage.k8s.io/VolumeAttributesClass": true,
-	"scheduling.k8s.io/PriorityClass": true, "node.k8s.io/RuntimeClass": true,
-	"networking.k8s.io/IngressClass": true, "networking.k8s.io/IPAddress": true, "networking.k8s.io/ServiceCIDR": true,
-	"certificates.k8s.io/CertificateSigningRequest": true, "certificates.k8s.io/ClusterTrustBundle": true,
-	"flowcontrol.apiserver.k8s.io/FlowSchema":                 true,
-	"flowcontrol.apiserver.k8s.io/PriorityLevelConfiguration": true,
-	"resource.k8s.io/DeviceClass":                             true, "resource.k8s.io/ResourceSlice": true, "resource.k8s.io/DeviceTaintRule": true,
-	"storagemigration.k8s.io/StorageVersionMigration": true,
-	"internal.apiserver.k8s.io/StorageVersion":        true,
-}
-
-// ClusterScoped is true for a built-in kind that has no namespace. A kind it
-// does not know, a custom resource's included, is taken to be namespaced:
-// its scope is not proven.
-func ClusterScoped(apiVersion, kind string) bool {
-	return clusterScoped[groupOf(apiVersion)+"/"+kind]
-}
-
 func groupOf(apiVersion string) string {
 	g, _ := splitAPIVersion(apiVersion)
 	return g
@@ -552,25 +521,43 @@ func keyMatches(key string, elem map[string]any) bool {
 // with field ownership (a live object), a port no manager owns was allocated
 // by the API server (a LoadBalancer Service's default
 // allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
-// requirement of the workload: no finding. That holds only while the
-// ownership record is complete for the port's context: anchor is a field (in
-// the same fieldsV1 form) a manager owns whenever the request that set the
-// port's context was recorded. When no manager owns the anchor either, as
-// after managed fields were reset and a later update touched other fields,
-// the port's provenance is unknown and it stays a finding. fieldPath is the
-// field in fieldsV1 form; listAt is the index in both paths of the list
-// element that holds the port, or -1.
+// requirement of the workload: no finding. That holds only when the
+// ownership record shows the request that made the API server allocate it:
+// one manager owns both anchor, a field (in the same fieldsV1 form) the
+// request that set the port's context sets, and the Service's spec.type,
+// which a Service must request to have node ports at all. An anchor owned
+// alone is no proof: after managed fields were reset, a later apply may
+// claim the port's entry and leave a nodePort requested before the reset
+// untouched and unowned. When allocation is not so established, the port's
+// provenance is unknown and it stays a finding. fieldPath is the field in
+// fieldsV1 form; listAt is the index in both paths of the list element that
+// holds the port, or -1.
 func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker, map[string]any, any) *Rule {
 	return func(w *walker, parent map[string]any, v any) *Rule {
 		if !isSet(v) {
 			return nil
 		}
 		trees := w.managedFields()
-		if trees == nil || owned(trees, fieldPath, listAt, parent) || !owned(trees, anchor, listAt, parent) {
+		if trees == nil || owned(trees, fieldPath, listAt, parent) || !allocated(trees, anchor, listAt, parent) {
 			return r
 		}
 		return nil
 	}
+}
+
+// serviceTypePath is a Service's spec.type in fieldsV1 form.
+var serviceTypePath = []string{"f:spec", "f:type"}
+
+// allocated is true when one manager owns both anchor and the Service's
+// spec.type: the record of the request that asked for node ports and set
+// the port's context without the port.
+func allocated(trees []map[string]any, anchor []string, at int, elem map[string]any) bool {
+	for _, t := range trees {
+		if ownedIn(t, anchor, at, elem) && ownedIn(t, serviceTypePath, -1, nil) {
+			return true
+		}
+	}
+	return false
 }
 
 // Pickers of the rule a field's value selects.
