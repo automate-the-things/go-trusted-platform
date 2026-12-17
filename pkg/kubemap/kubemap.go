@@ -1,0 +1,397 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build kubernetes
+
+package kubemap
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Class is where an object or a field runs, from best to worst.
+type Class int
+
+const (
+	// Native: the kind and the field have a native concept; import carries it.
+	Native Class = iota
+	// APIFront: an unmodified API server and ordinary Pods serve it; import
+	// refuses it.
+	APIFront
+	// FullKubernetes: it needs a kubelet node or host access.
+	FullKubernetes
+	// Unsupported: no path serves it.
+	Unsupported
+)
+
+var classNames = [...]string{"native", "api-front", "full-kubernetes", "unsupported"}
+
+// String is the class's name in reports and in --fail-on.
+func (c Class) String() string {
+	if c < Native || c > Unsupported {
+		return "class(" + strconv.Itoa(int(c)) + ")"
+	}
+	return classNames[c]
+}
+
+// ParseClass reads a class name as String writes it.
+func ParseClass(s string) (Class, error) {
+	for i, n := range classNames {
+		if s == n {
+			return Class(i), nil
+		}
+	}
+	return 0, fmt.Errorf("kubemap: unknown class %q: want one of %s", s, strings.Join(classNames[:], ", "))
+}
+
+// Rule is one entry of the mapping table: a kind or field, its class, and its
+// native concept (Native) or the reason it is not native.
+type Rule struct {
+	// Rows are the first-column texts of the rows of
+	// docs/kubernetes/architecture.md §7 and §6.3 this rule implements, or
+	// one name of its own for a kind or field those tables do not list.
+	Rows []string
+	// Class is the class of an object or field the rule matches.
+	Class Class
+	// Concept is the native concept, or the reason the class is not native.
+	Concept string
+	// Note is an effect that is lost but harmless; it does not change the
+	// class.
+	Note string
+}
+
+// Name is the rule's rows joined, as the docs table writes it.
+func (r *Rule) Name() string { return strings.Join(r.Rows, "; ") }
+
+// Finding is one rule matched at one place of an object.
+type Finding struct {
+	// Path names the field from the document root, with each list element
+	// named by its `name` when it has one ("spec.containers[web].image"), by
+	// its index when not; "kind" is the object's kind itself.
+	Path   string
+	Class  Class
+	Row    string
+	Reason string
+	Note   string
+}
+
+func (r *Rule) at(path string) Finding {
+	return Finding{Path: path, Class: r.Class, Row: r.Name(), Reason: r.Concept, Note: r.Note}
+}
+
+// KindRule is the rule of one kind and the known fields of its documents.
+type KindRule struct {
+	Group    string
+	Kind     string
+	Versions []string
+	Rule     *Rule
+	// spec is the known fields beside apiVersion, kind, metadata and status;
+	// nil means the fields are not walked (the kind's rule covers them all).
+	spec map[string]field
+}
+
+// Lookup is the rule of a kind as an apiVersion names it. ok is false when
+// the kind is not in the table; served is false when it is, but not at that
+// version.
+func Lookup(apiVersion, kind string) (kr *KindRule, served, ok bool) {
+	group, version := splitAPIVersion(apiVersion)
+	kr, ok = kinds[group+"/"+kind]
+	if !ok {
+		return nil, false, false
+	}
+	for _, v := range kr.Versions {
+		if v == version {
+			return kr, true, true
+		}
+	}
+	return kr, false, true
+}
+
+func splitAPIVersion(apiVersion string) (group, version string) {
+	if i := strings.LastIndex(apiVersion, "/"); i >= 0 {
+		return apiVersion[:i], apiVersion[i+1:]
+	}
+	return "", apiVersion
+}
+
+// builtinGroup is true for the groups Kubernetes itself serves.
+func builtinGroup(group string) bool {
+	switch group {
+	case "", "apps", "batch", "autoscaling", "policy", "extensions":
+		return true
+	}
+	return strings.HasSuffix(group, ".k8s.io")
+}
+
+// Walk classifies one document: the first finding is the kind's, then one per
+// field that has a rule of its own, a note, or no rule at all, in document
+// order (keys sorted). It never returns an empty list.
+func Walk(doc map[string]any) []Finding {
+	apiVersion, _ := doc["apiVersion"].(string)
+	kind, _ := doc["kind"].(string)
+	if apiVersion == "" || kind == "" {
+		return []Finding{rMalformed.at("kind")}
+	}
+	kr, served, ok := Lookup(apiVersion, kind)
+	switch {
+	case !ok && groupOf(apiVersion) == "extensions":
+		// Removed in Kubernetes 1.22; every kind of it is served elsewhere.
+		return []Finding{rUnservedVersion.at("apiVersion")}
+	case !ok && builtinGroup(groupOf(apiVersion)):
+		return []Finding{rUnknownKind.at("kind")}
+	case !ok:
+		return []Finding{rCustomResource.at("kind")}
+	case !served:
+		return []Finding{rUnservedVersion.at("apiVersion")}
+	}
+	out := []Finding{kr.Rule.at("kind")}
+	if kr.spec == nil {
+		return out
+	}
+	w := walker{out: out}
+	w.object(doc, topLevel(kr.spec), "")
+	return w.out
+}
+
+func groupOf(apiVersion string) string {
+	g, _ := splitAPIVersion(apiVersion)
+	return g
+}
+
+// Worst is the class of an object: the worst class of its findings.
+func Worst(findings []Finding) Class {
+	worst := Native
+	for _, f := range findings {
+		if f.Class > worst {
+			worst = f.Class
+		}
+	}
+	return worst
+}
+
+// Classify is Walk and Worst together.
+func Classify(doc map[string]any) (Class, []Finding) {
+	f := Walk(doc)
+	return Worst(f), f
+}
+
+// field is a known field: the rule its value picks (nil: no finding of its
+// own, it is part of what its parent maps to) and the shape of its value.
+type field struct {
+	pick func(v any) *Rule
+	node *node
+}
+
+type shape int
+
+const (
+	shapeAny shape = iota
+	shapeObject
+	shapeList
+	shapeMap
+)
+
+// node is the shape of a value: an object with known fields, a list or a map
+// of one element shape, or any value.
+type node struct {
+	shape  shape
+	fields map[string]field
+	elem   *node
+	// key picks a rule for each key of a map (nil: no finding).
+	key func(k string) *Rule
+}
+
+type walker struct{ out []Finding }
+
+func (w *walker) add(r *Rule, path string) {
+	if r != nil {
+		w.out = append(w.out, r.at(path))
+	}
+}
+
+func join(path, key string) string {
+	if key == "" {
+		key = `""`
+	}
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func (w *walker) value(v any, n *node, path string) {
+	if n == nil || n.shape == shapeAny || v == nil {
+		return
+	}
+	switch n.shape {
+	case shapeObject:
+		m, ok := v.(map[string]any)
+		if !ok {
+			w.add(rMalformed, path)
+			return
+		}
+		w.object(m, n.fields, path)
+	case shapeList:
+		l, ok := v.([]any)
+		if !ok {
+			w.add(rMalformed, path)
+			return
+		}
+		for i, e := range l {
+			w.value(e, n.elem, path+"["+elemName(e, i)+"]")
+		}
+	case shapeMap:
+		m, ok := v.(map[string]any)
+		if !ok {
+			w.add(rMalformed, path)
+			return
+		}
+		for _, k := range sortedKeys(m) {
+			p := join(path, k)
+			if n.key != nil {
+				w.add(n.key(k), p)
+			}
+			w.value(m[k], n.elem, p)
+		}
+	}
+}
+
+func elemName(e any, i int) string {
+	if m, ok := e.(map[string]any); ok {
+		if name, ok := m["name"].(string); ok && name != "" && !strings.ContainsAny(name, ".[]") {
+			return name
+		}
+	}
+	return strconv.Itoa(i)
+}
+
+func (w *walker) object(m map[string]any, fields map[string]field, path string) {
+	for _, k := range sortedKeys(m) {
+		p := join(path, k)
+		f, ok := fields[k]
+		if !ok {
+			w.add(rUnknownField, p)
+			continue
+		}
+		if f.pick != nil {
+			w.add(f.pick(m[k]), p)
+		}
+		w.value(m[k], f.node, p)
+	}
+}
+
+// topLevel is a kind's known fields beside the ones every object has.
+func topLevel(spec map[string]field) map[string]field {
+	out := map[string]field{
+		"apiVersion": {},
+		"kind":       {},
+		"metadata":   {node: metadataNode},
+		"status":     {},
+	}
+	for k, f := range spec {
+		out[k] = f
+	}
+	return out
+}
+
+// Pickers of the rule a field's value selects.
+
+// always picks r for any value.
+func always(r *Rule) func(any) *Rule { return func(any) *Rule { return r } }
+
+// truthy picks r when the value is true, a non-zero number, or a non-empty
+// string, list or map.
+func truthy(r *Rule) func(any) *Rule {
+	return func(v any) *Rule {
+		if isSet(v) {
+			return r
+		}
+		return nil
+	}
+}
+
+func isSet(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case int:
+		return x != 0
+	case int64:
+		return x != 0
+	case float64:
+		return x != 0
+	case []any:
+		return len(x) > 0
+	case map[string]any:
+		return len(x) > 0
+	}
+	return true
+}
+
+// unless picks r unless the value is one of the defaults Kubernetes fills in
+// itself, which change nothing.
+func unless(r *Rule, defaults ...any) func(any) *Rule {
+	return func(v any) *Rule {
+		for _, d := range defaults {
+			if fmt.Sprint(v) == fmt.Sprint(d) {
+				return nil
+			}
+		}
+		return r
+	}
+}
+
+// byValue picks the rule of a string value, other for any other value.
+func byValue(rules map[string]*Rule, other *Rule) func(any) *Rule {
+	return func(v any) *Rule {
+		if s, ok := v.(string); ok {
+			if r, ok := rules[s]; ok {
+				return r
+			}
+		}
+		return other
+	}
+}
+
+// Shapes.
+
+func obj(fields map[string]field) *node { return &node{shape: shapeObject, fields: fields} }
+func list(elem *node) *node             { return &node{shape: shapeList, elem: elem} }
+func dict(key func(string) *Rule, elem *node) *node {
+	return &node{shape: shapeMap, key: key, elem: elem}
+}
+
+// is is a field whose every value maps to r.
+func is(r *Rule, n *node) field { return field{pick: always(r), node: n} }
+
+// part is a field with no rule of its own.
+func part(n *node) field { return field{node: n} }
+
+// when is a field whose value picks its rule.
+func when(pick func(any) *Rule, n *node) field { return field{pick: pick, node: n} }
