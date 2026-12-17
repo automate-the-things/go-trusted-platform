@@ -664,18 +664,42 @@ func (s *InvitationService) AcceptRegistered(ctx context.Context, token string, 
 	if err != nil || !holdsToken(invitation, token) {
 		return ErrInvitationNotFound{Token: token}
 	}
-	user, err := s.userDAO.Get(ctx, userID)
-	if err != nil && !errors.Is(err, datastore.ErrRecordNotFound) {
+	user, err := s.registeredUser(ctx, userID)
+	if err != nil {
 		s.logger.Error(err, "failed to read the accepting user")
 		return ErrInvitationSaveFailed{Cause: err}
 	}
-	if err != nil || user == nil ||
+	if user == nil ||
 		user.InvitationID != invitation.ID ||
 		user.TenantID != invitation.TenantID ||
 		!strings.EqualFold(user.Email, invitation.Email) {
 		return ErrInvalidInvitation{Reason: "the user is not registered against this invitation"}
 	}
 	return s.Accept(ctx, token, userID)
+}
+
+// registeredUser returns the stored user with the given ID, or nil when
+// there is none. It pages the users rather than reading by ID: a store's
+// by-ID miss is not uniformly datastore.ErrRecordNotFound, and a failed
+// read must not pass for a missing user.
+func (s *InvitationService) registeredUser(ctx context.Context, userID uint64) (*entities.User, error) {
+	pageQuery := datastore.NewPageQuery()
+	pageQuery.PageSize = 100
+
+	var found *entities.User
+	err := s.userDAO.ForEachPage(ctx, pageQuery, func(result datastore.PageResult[*entities.User]) error {
+		for _, user := range result.Entities {
+			if user != nil && user.ID == userID {
+				found = user
+				return datastore.ErrStopIteration
+			}
+		}
+		return nil
+	})
+	if err != nil && err != datastore.ErrStopIteration {
+		return nil, err
+	}
+	return found, nil
 }
 
 // Revoke marks an invitation as revoked.
