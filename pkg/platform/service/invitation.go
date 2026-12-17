@@ -429,8 +429,27 @@ func (s *InvitationService) retireLegacyOwnerInvitations(ctx context.Context, cu
 		if old == nil || !old.InitialAdmin || old.ID == current.ID || old.TenantID != current.TenantID {
 			continue
 		}
+		// Revoke only the pending record that was read: a redemption
+		// between the read and this write keeps its accepted record, and
+		// the tenant then has an owner (#3359).
+		read := stillPending(old)
 		old.Revoke(now)
-		if err := s.invitationDAO.Save(ctx, old); err != nil {
+		err := invitationtx.SaveIf(ctx, s.invitationDAO, old, read)
+		if errors.Is(err, invitationtx.ErrConditionFailed) {
+			latest, getErr := s.invitationDAO.Get(ctx, old.ID)
+			if getErr != nil {
+				if errors.Is(getErr, datastore.ErrRecordNotFound) {
+					continue
+				}
+				s.logger.Error(getErr, "failed to re-read a legacy owner invitation", "invitation_id", old.ID)
+				return ErrInvitationSaveFailed{Cause: getErr}
+			}
+			if latest != nil && latest.Status == entities.InvitationStatusAccepted {
+				return errTenantOwnerInvitationAccepted{TenantID: current.TenantID}
+			}
+			continue
+		}
+		if err != nil {
 			s.logger.Error(err, "failed to revoke a legacy owner invitation", "invitation_id", old.ID)
 			return ErrInvitationSaveFailed{Cause: err}
 		}
