@@ -126,15 +126,17 @@ func (e ErrUnexpectedArgsType) Error() string {
 	return fmt.Sprintf("unexpected request message type for gRPC method %s", e.Method)
 }
 
-// ErrUnknownDaemonService indicates a GetServiceStatus request names a
+// errUnknownDaemonService indicates a GetServiceStatus request names a
 // ServiceType the daemon has no service name for (UNSPECIFIED included),
-// so the request is refused before it is sent.
-type ErrUnknownDaemonService struct {
+// so the request is refused before it is sent. It is unexported: the
+// adapter hands it back as a codes.InvalidArgument status naming the type,
+// so a caller never receives this type.
+type errUnknownDaemonService struct {
 	Service string
 }
 
 // Error implements the error interface.
-func (e ErrUnknownDaemonService) Error() string {
+func (e errUnknownDaemonService) Error() string {
 	return fmt.Sprintf("unknown daemon service: %s", e.Service)
 }
 

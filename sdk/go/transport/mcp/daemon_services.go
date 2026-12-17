@@ -74,7 +74,7 @@ func buildDaemonGetServiceArgs(args interface{}) (map[string]interface{}, error)
 	}
 	name, known := daemonServiceNames[req.GetService()]
 	if !known {
-		return nil, ErrUnknownDaemonService{Service: req.GetService().String()}
+		return nil, errUnknownDaemonService{Service: req.GetService().String()}
 	}
 	return map[string]interface{}{"name": name}, nil
 }
