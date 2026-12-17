@@ -52,20 +52,15 @@ type LaunchRecord struct {
 	Value string `json:"value" yaml:"value"`
 }
 
-// LaunchRegister is the seam a unit's launch measurements are recorded
-// through. Extend records an event for a unit, Record returns the unit's
-// launch record, and Release drops it when the unit is deleted.
-type LaunchRegister interface {
+// launchRegisterBackend is the internal seam a unit's launch measurements
+// are recorded through. Extend records an event for a unit, Record returns
+// the unit's launch record, and Release drops it when the unit is deleted.
+// It is not part of the compute API: the orchestrator records into its own
+// in-memory register, and only package tests replace it.
+type launchRegisterBackend interface {
 	Extend(ctx context.Context, unitID string, event LaunchEvent) error
 	Record(ctx context.Context, unitID string) (*LaunchRecord, error)
 	Release(ctx context.Context, unitID string) error
-}
-
-// SetLaunchRegister sets the register units' launch measurements are
-// recorded in, in place of the orchestrator's own in-memory register. Set
-// it once before the orchestrator handles requests.
-func (o *QEMUOrchestrator) SetLaunchRegister(register LaunchRegister) {
-	o.launchRegister = register
 }
 
 // LaunchRecord returns a unit's launch record: the measurements recorded
@@ -74,10 +69,12 @@ func (o *QEMUOrchestrator) LaunchRecord(ctx context.Context, instanceID string) 
 	if instanceID == "" {
 		return nil, ErrInvalidInstanceID
 	}
+	// The read lock is held through the backend read: Delete releases the
+	// record under the write lock, so the caller gets either the unit's
+	// measured record or ErrInstanceNotFound, never a released one.
 	o.mu.RLock()
-	_, exists := o.instances[instanceID]
-	o.mu.RUnlock()
-	if !exists {
+	defer o.mu.RUnlock()
+	if _, exists := o.instances[instanceID]; !exists {
 		return nil, ErrInstanceNotFound
 	}
 	return o.launchRegister.Record(ctx, instanceID)
