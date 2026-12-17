@@ -17,6 +17,7 @@ package kube
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -99,7 +100,9 @@ type Finding struct {
 // printReport prints the report: JSON and YAML carry every finding; the
 // table shows, per object, the findings that decide its class (for a native
 // object, its kind) and every note, then the objects it owns, then a summary.
-func printReport(p *cli.Printer, format cli.OutputFormat, rep Report) error {
+// The summary line goes to w, the writer p was built on, and its write error
+// is returned.
+func printReport(p *cli.Printer, w io.Writer, format cli.OutputFormat, rep Report) error {
 	if format != cli.OutputFormatTable {
 		return p.Print(rep)
 	}
@@ -114,8 +117,9 @@ func printReport(p *cli.Printer, format cli.OutputFormat, rep Report) error {
 		return err
 	}
 	s := rep.Summary
-	return p.WriteLine(fmt.Sprintf("%d object(s): %d native, %d api-front, %d full-kubernetes, %d unsupported",
-		len(rep.Objects), s.Native, s.APIFront, s.FullKubernetes, s.Unsupported))
+	_, err := fmt.Fprintf(w, "%d object(s): %d native, %d api-front, %d full-kubernetes, %d unsupported\n",
+		len(rep.Objects), s.Native, s.APIFront, s.FullKubernetes, s.Unsupported)
+	return err
 }
 
 // addRows adds an object's deciding findings and its notes to the table; the

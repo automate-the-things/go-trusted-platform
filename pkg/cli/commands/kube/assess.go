@@ -79,7 +79,7 @@ func assess(cmd *cobra.Command, objs []Object) error {
 		return err
 	}
 	rep := buildReport(objs)
-	if err := printReport(printer, format, rep); err != nil {
+	if err := printReport(printer, cmd.OutOrStdout(), format, rep); err != nil {
 		return fmt.Errorf("platformctl kube assess: print the report: %w", err)
 	}
 	if !set {
