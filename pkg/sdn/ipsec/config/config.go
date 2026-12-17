@@ -71,8 +71,8 @@ const (
 //	  ipsec:
 //	    enabled: true
 //	    fabric-interface: bond0
-//	    local-address: 10.20.0.11
-//	    static-peers: [10.20.0.1, 10.20.0.2]
+//	    local-address: 198.51.100.11
+//	    static-peers: [198.51.100.1, 198.51.100.2]
 //	    token:
 //	      handle: 6970736563
 //	    certificate-file: /etc/platform/ipsec/tunnel.pem
