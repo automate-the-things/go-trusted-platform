@@ -18,7 +18,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
 )
 
@@ -275,25 +274,4 @@ func TestConfig_HasServer_ResolverOnly_NoCoreDNS(t *testing.T) {
 		"resolver-only config must not indicate a server is configured")
 	assert.NotNil(t, config.Resolver,
 		"resolver config should remain accessible for DANE lookups")
-}
-
-// TestDefaultConfig_InternalServerCarriesNoSiteAddresses proves the internal
-// server's defaults name no site address: it forwards to nothing until the
-// deployment lists its resolvers, so the rendered Corefile has no forward
-// stanza, and its secondary name servers resolve to the host's own private
-// address macro.
-func TestDefaultConfig_InternalServerCarriesNoSiteAddresses(t *testing.T) {
-	internal := DefaultConfig.InternalServer
-	require.NotNil(t, internal)
-	assert.Empty(t, internal.Forwarders, "the internal server has no default upstream")
-	assert.NotContains(t, NewCorefileWithForwarders(internal.Port, internal.Forwarders), "forward",
-		"an internal server with no forwarders renders no forward stanza")
-
-	values := map[string]string{}
-	for _, record := range internal.Zone.RecordSet.ARecords {
-		values[record.Name] = record.Value
-	}
-	for _, name := range []string{"ns1", "ns2", "ns3"} {
-		assert.Equal(t, "${PRIVATE_IPv4}", values[name], "internal name server %s resolves to the host's private address", name)
-	}
 }

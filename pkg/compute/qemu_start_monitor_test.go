@@ -156,7 +156,7 @@ func TestStart_QEMUDialsTheSocketSWTPMListensOn(t *testing.T) {
 	assert.Equal(t, StateError, state)
 	assert.NotEqual(t, created, running)
 	assert.Equal(t, running, qemuInst.vm.GetConfig().TPMSocket)
-	assert.Equal(t, running, instance.Metadata["tpm_socket"])
+	assert.Equal(t, running, qemuInst.instance.Metadata["tpm_socket"])
 }
 
 // A swtpm whose socket never appears fails Start before QEMU is told

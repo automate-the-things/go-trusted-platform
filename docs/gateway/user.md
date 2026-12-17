@@ -223,7 +223,8 @@ node needs and no other node does:
    gateway template's `os.packages`. The shipped gateway templates
    (`configs/platform/templates/dedicated/*/*/gateway.yaml`) already do; an
    ISO built for a gateway-role config also carries them in its offline
-   repository.
+   repository. On a Raspberry Pi kernel (`linux-rpi`) the module package is
+   `jool-modules-rpi` instead, and the ISO carries that one.
 2. Add the `nat64:` section below to the gateway's config. The x10 profile's
    `gatewayd.yaml` carries it commented out; uncommenting it gives a section
    the gateway accepts, ready for your own addresses and translator port.
@@ -254,7 +255,8 @@ nat64:
 Three things refuse the start rather than half-working:
 
 - **The kernel module has to be there.** `jool-modules-lts` is built for
-  exactly one `linux-lts` release, so its version follows the kernel's.
+  exactly one `linux-lts` release (`jool-modules-rpi` for one `linux-rpi`
+  release), so its version follows the kernel's.
   Upgrade the two together: a kernel upgrade that outruns the module package
   leaves `jool` unloadable, and that shows up as a refused section, never as
   traffic silently passing untranslated.
