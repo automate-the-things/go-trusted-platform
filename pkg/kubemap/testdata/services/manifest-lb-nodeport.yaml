@@ -1,0 +1,16 @@
+# A LoadBalancer Service that requests a node port of its own.
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+spec:
+  type: LoadBalancer
+  allocateLoadBalancerNodePorts: true
+  selector:
+    app: web
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      nodePort: 31380
