@@ -1,8 +1,13 @@
 # go-trusted-platform devcontainer: one Dockerfile, the shipped stages built
 # FROM base-os (handbook devcontainer.md §1).
 #
-#   tools        build-only: govulncheck and trivy, built or downloaded into /out;
-#                swag (integration only) into /out-integration
+#   tools-fetch  build-only: govulncheck and trivy, built from source into /out
+#                (the only stage that reaches github.com)
+#   tools-bin    scratch + /out: the tools image, content-addressed by
+#                scripts/tool-pins.sh (`make -s tools-image`); CI publishes it
+#                and the toolchain build takes it as the named build context
+#                `tools` (#3134)
+#   swag         build-only: swag (integration only) into /out-integration
 #   modules      build-only: the module caches of the root module, sdk/go and
 #                the build/tools-src tool modules, fetched with the forge
 #                credentials
@@ -11,6 +16,10 @@
 #                user, an empty /gocache and an empty /gomodcache mount point
 #   base         base-os + the verified module cache; GOPROXY=off (integration
 #                only)
+#   modcache     scratch + the modules stage's verified /gomodcache: the module
+#                cache image, keyed like the CI module cache volume
+#                (`make -s modcache-image`); scripts/in-toolchain-image.sh
+#                fills a cold volume from it, never from a module proxy (#3134)
 #   toolchain    base-os + every tool the Makefile calls, and no module cache:
 #                it is mounted read-only at /gomodcache at run time
 #                (scripts/in-toolchain-image.sh), so `trivy image` never scans
@@ -49,36 +58,53 @@ ARG GO_IMAGE
 # BuildKit records in the image history and config.
 
 # ---------------------------------------------------------------------------
-FROM ${GO_IMAGE} AS tools
-ARG TARGETARCH
+# The tools image's inputs (#3134). No other stage builds FROM or copies from
+# tools-fetch: the toolchain stage copies trivy and govulncheck from the named
+# build context `tools`, which `make docker-build-toolchain` always passes (a
+# directory unpacked from the tools image, `make -s tools-image`). CI pulls
+# that image by digest, so a CI toolchain build never curls github.com; only
+# `make docker-build-tools` (toolchain-image.yml on main, the hosted toolchain
+# job, a developer host) builds this stage. golangci-lint, actionlint and
+# gosec are not here: the Makefile builds each from its build/tools-src module,
+# whose cache the modules stage downloads.
+FROM ${GO_IMAGE} AS tools-fetch
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
-# swag builds from its build/tools-src module: `go install swag@version` would
-# link the stale dependencies swag's own go.mod requires, which the image's
-# trivy gate reports (#933). golangci-lint, actionlint and gosec are not here:
-# the Makefile builds each from its build/tools-src module, whose cache the
-# modules stage downloads.
-COPY build/tools-src/swag/ /tmp/tools-src/swag/
 RUN --mount=type=secret,id=goproxy \
     set -eu; \
     GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
     GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
+    mkdir /tmp/trivy; \
+    cd /tmp/trivy; \
+    go mod init trivy-build; \
+    for attempt in 1 2 3; do \
+      go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}" "golang.org/x/net@${XNET_VERSION}" && break; \
+      [ "$attempt" -lt 3 ] || exit 1; \
+      echo "trivy: go get attempt ${attempt} failed; retrying" >&2; sleep 10; \
+    done; \
+    go install -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" github.com/aquasecurity/trivy/cmd/trivy; \
+    cd /; \
+    rm -rf /tmp/trivy
+
+# The tools image: the binaries alone, so `make docker-build-toolchain` unpacks
+# /out from it into the `tools` build context.
+FROM scratch AS tools-bin
+COPY --from=tools-fetch /out/ /out/
+
+# swag builds from its build/tools-src module: `go install swag@version` would
+# link the stale dependencies swag's own go.mod requires, which the image's
+# trivy gate reports (#933). The integration image alone carries it.
+FROM ${GO_IMAGE} AS swag
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+COPY build/tools-src/swag/ /tmp/tools-src/swag/
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     go build -C /tmp/tools-src/swag -mod=readonly -trimpath \
-      -o /out-integration/swag github.com/swaggo/swag/cmd/swag; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) arch=64bit; sum="${TRIVY_SHA256_LINUX_AMD64}" ;; \
-      arm64) arch=ARM64; sum="${TRIVY_SHA256_LINUX_ARM64}" ;; \
-      *) echo "no trivy pin for ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    v="${TRIVY_VERSION#v}"; \
-    f="trivy_${v}_Linux-${arch}.tar.gz"; \
-    curl -fsSL --retry 12 --retry-delay 20 --retry-max-time 300 -o "/tmp/${f}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${f}"; \
-    echo "${sum}  /tmp/${f}" > /tmp/trivy.sha256; \
-    sha256sum -c /tmp/trivy.sha256; \
-    tar -xzf "/tmp/${f}" -C /out trivy; \
-    rm -f "/tmp/${f}"
+      -o /out-integration/swag github.com/swaggo/swag/cmd/swag
 
 # ---------------------------------------------------------------------------
 # github.com/jeremyhahn/* modules resolve from the forge through git, which the
@@ -120,6 +146,15 @@ RUN set -eu; \
     (cd sdk/go && go mod verify)
 
 # ---------------------------------------------------------------------------
+# The module cache image (#3134): the modules stage's verified cache alone,
+# tagged `make -s modcache-image` (the CI module cache volume's key, a sha256
+# over the go.sum files). CI publishes it; scripts/in-toolchain-image.sh copies
+# it into a cold go-trusted-platform-ci-mod-<key> volume and verifies it there
+# with GOPROXY=off and no network, so no job step fetches a module.
+FROM scratch AS modcache
+COPY --from=modules /gomodcache /gomodcache
+
+# ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS base-os
 ARG DEBIAN_FRONTEND=noninteractive
 # GOTOOLCHAIN=local: a go.mod asking for a newer Go fails instead of
@@ -142,7 +177,12 @@ ENV GOTOOLCHAIN=local \
 # default applies only to a build that passes nothing. A new key rebuilds this
 # layer and, through FROM base-os, every apt layer of toolchain and integration.
 ARG APT_REFRESH=2026-10-22
-RUN set -eu; \
+# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
+# through when it is set: each RUN writes it to an apt.conf.d file and removes
+# it again, so the image keeps no proxy (#2859).
+ARG APT_PROXY
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    set -eu; \
     echo "apt refresh: ${APT_REFRESH}"; \
     apt-get update; \
     apt-get upgrade -y; \
@@ -152,7 +192,8 @@ RUN set -eu; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 dev; \
     useradd -m -u 10001 -g dev -d /home/dev dev; \
-    install -d -m 0755 -o 10001 -g 10001 /src
+    install -d -m 0755 -o 10001 -g 10001 /src \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 # Open the (empty) build cache for writing to any uid. /gomodcache is only an
 # empty mount point here: base copies the verified module cache into it, and a
 # toolchain container gets it as a read-only volume (scripts/in-toolchain-image.sh
@@ -203,11 +244,19 @@ ENV HOME=/tmp \
     GOTMPDIR=/gocache \
     TMPDIR=/var/tmp \
     TRIVY_CACHE_DIR=/gocache/trivy
-RUN set -eu; \
+# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
+# through when it is set: each RUN writes it to an apt.conf.d file and removes
+# it again, so the image keeps no proxy (#2859).
+ARG APT_PROXY
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends bash curl jq shellcheck; \
     rm -rf /var/lib/apt/lists/*; \
-    git config --system --add safe.directory '*'
+    git config --system --add safe.directory '*' \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
+# `tools` is a named build context, not a stage (#3134): the tools image's
+# /out, unpacked by `make docker-build-toolchain`.
 COPY --from=tools /out/ /usr/local/bin/
 WORKDIR /src
 USER dev:dev
@@ -225,24 +274,33 @@ ARG TARGETARCH
 ARG APK_INDEX_SUM
 SHELL ["/bin/bash", "-c"]
 
+# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
+# through when it is set: each RUN writes it to an apt.conf.d file and removes
+# it again, so the image keeps no proxy (#2859).
+ARG APT_PROXY
 # Networking and process tools the suites and the entrypoint call. Every
 # package in this stage is one a suite, the runner or a Makefile target run
 # here calls: each one more is attack surface the trivy image gate scans (#933).
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     curl jq \
     iproute2 iputils-ping dnsutils netcat-openbsd \
     procps psmisc \
     sudo \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # chrony for the ntp suite: platformd renders chrony.conf from the
 # integration config's ntp: section and drives chronyc against the chronyd
 # the runner starts on it (run-integration-tests.sh start_chronyd).
-RUN apt-get update && apt-get install -y chrony \
-    && rm -rf /var/lib/apt/lists/*
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y chrony \
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # TPM 2.0 software stack and swtpm (software TPM).
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     tpm2-tools \
     libtss2-dev \
     libtss2-esys-3.0.2-0 \
@@ -259,10 +317,12 @@ RUN apt-get update && apt-get install -y \
     swtpm-tools \
     libtpms0 \
     libtpm2-pkcs11-1 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # PKCS#11, HSM and smart card tooling; FIDO2 tooling.
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     opensc \
     opensc-pkcs11 \
     libsofthsm2 \
@@ -272,22 +332,36 @@ RUN apt-get update && apt-get install -y \
     libu2f-udev \
     libfido2-dev \
     fido2-tools \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # QEMU and OVMF for the VM-based suites. busybox-static populates the minimal
 # initramfs the Secure Boot FIPS-kernel insmod-rejection test uses
 # (test/integration/secureboot).
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     qemu-system-x86 \
     qemu-utils \
     qemu-efi-aarch64 \
     qemu-system-arm \
     ovmf \
     busybox-static \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
+
+# iPXE firmware for the pxe target's platformd: its pxe: overlay
+# (test/integration/pxe/platformd-pxe.yaml) sets firmware-dir to /usr/lib/ipxe
+# and firmware-offline, so the daemon loads ipxe.efi and undionly.kpxe from
+# here and never downloads them from boot.ipxe.org while it starts (#3130).
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y --no-install-recommends ipxe \
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy \
+    && test -s /usr/lib/ipxe/ipxe.efi && test -s /usr/lib/ipxe/undionly.kpxe
 
 # Network virtualization and SDN tooling (Open vSwitch).
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     openvswitch-switch \
     openvswitch-common \
     iptables \
@@ -299,11 +373,13 @@ RUN apt-get update && apt-get install -y \
       /var/log/openvswitch \
       /etc/openvswitch \
       /usr/local/var/run/openvswitch \
-      /usr/local/var/log/openvswitch
+      /usr/local/var/log/openvswitch \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # ISO building, initramfs and archive tools; LUKS2 for the suites that create
 # loopback-backed LUKS2 containers.
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     xorriso \
     grub-efi-amd64-bin \
     grub-common \
@@ -314,7 +390,8 @@ RUN apt-get update && apt-get install -y \
     p7zip-full \
     cryptsetup \
     cryptsetup-bin \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 RUN mkdir -p \
       /var/run/swtpm \
@@ -332,14 +409,22 @@ RUN echo "=== Installation Verification ===" && \
     echo "cryptsetup: $(cryptsetup --version)"
 
 # swag generates the Swagger/OpenAPI docs.
-COPY --from=tools /out-integration/swag /go/bin/swag
+COPY --from=swag /out-integration/swag /go/bin/swag
 COPY build/docker/devcontainer/swtpm-provision.sh /usr/local/lib/devcontainer/swtpm-provision.sh
 COPY build/docker/devcontainer/wait-for.sh /usr/local/lib/devcontainer/wait-for.sh
+COPY build/docker/devcontainer/swtpm-instance.sh /usr/local/lib/devcontainer/swtpm-instance.sh
 COPY build/docker/devcontainer/entrypoint.sh /usr/local/bin/entrypoint.sh
+# compose.yaml's integration service runs it: it replaces /workspace with the
+# checkout `make integration-test` streams in, then runs that tree's suite
+# runner (#3154).
+COPY build/docker/devcontainer/it-source.sh /usr/local/lib/devcontainer/it-source.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 # The source, last, so a code change rebuilds only this layer.
-# build/docker/devcontainer/run-integration-tests.sh builds from /workspace.
+# build/docker/devcontainer/run-integration-tests.sh builds from /workspace:
+# the integration-legs stage warms its build cache from this copy, and a suite
+# run replaces it with the run's own checkout (it-source.sh), so the image's
+# tag (`make -s it-image`) hashes the image's inputs and not this tree.
 COPY . /workspace
 RUN git config --system --add safe.directory '*'
 WORKDIR /workspace

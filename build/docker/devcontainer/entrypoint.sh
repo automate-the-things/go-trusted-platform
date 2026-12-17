@@ -14,6 +14,8 @@ set -e
 source /usr/local/lib/devcontainer/swtpm-provision.sh
 # shellcheck source=build/docker/devcontainer/wait-for.sh
 source /usr/local/lib/devcontainer/wait-for.sh
+# shellcheck source=build/docker/devcontainer/swtpm-instance.sh
+source /usr/local/lib/devcontainer/swtpm-instance.sh
 
 # =============================================================================
 # Environment Setup
@@ -127,54 +129,7 @@ setup_devices() {
 # swtpm (Software TPM) Management
 # =============================================================================
 
-start_swtpm() {
-    echo "=== Starting Software TPM (swtpm) ==="
-
-    # Kill any existing swtpm
-    pkill -9 -f 'swtpm socket' 2>/dev/null || true
-    wait_for 5 "the old swtpm to exit" no_process_matching 'swtpm socket' || return 1
-
-    # Setup swtpm directories
-    rm -rf /tmp/swtpm
-    mkdir -p /tmp/swtpm
-
-    # Provision it like shipped hardware, with an EK and an EK certificate
-    echo "Initializing swtpm state..."
-    if ! provision_swtpm_state /tmp/swtpm; then
-        echo "ERROR: the swtpm has no EK and EK certificate"
-        return 1
-    fi
-
-    # Start swtpm daemon
-    echo "Starting swtpm daemon..."
-    swtpm socket --tpm2 \
-        --tpmstate dir=/tmp/swtpm \
-        --server type=unixio,path=/tmp/swtpm/swtpm.sock \
-        --ctrl type=unixio,path=/tmp/swtpm/swtpm.sock.ctrl \
-        --flags startup-clear,not-need-init \
-        --log level=1,file=/tmp/swtpm/swtpm.log \
-        </dev/null >>/tmp/swtpm/swtpm.log 2>&1 &
-
-    SWTPM_PID=$!
-    echo $SWTPM_PID > /run/swtpm.pid
-
-    # Verify swtpm is running
-    if wait_for 10 "swtpm socket /tmp/swtpm/swtpm.sock" test -S /tmp/swtpm/swtpm.sock; then
-        echo "swtpm started successfully (PID: $SWTPM_PID)"
-        echo "=== Software TPM Started ==="
-        return 0
-    else
-        echo "ERROR: swtpm socket not found"
-        return 1
-    fi
-}
-
-stop_swtpm() {
-    echo "=== Stopping Software TPM ==="
-    pkill -9 -f 'swtpm socket' 2>/dev/null || true
-    rm -f /run/swtpm.pid
-    echo "=== Software TPM Stopped ==="
-}
+# start_swtpm and stop_swtpm are in swtpm-instance.sh, sourced above.
 
 # =============================================================================
 # Platform Daemon Management

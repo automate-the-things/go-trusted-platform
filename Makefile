@@ -192,6 +192,14 @@ BUILD_TAGS := iam rest quic mcp cluster gms_pure_go opa nbd
 ifeq ($(strip $(WITH_RAFT)),1)
     BUILD_TAGS += raft
 endif
+
+# WITH_TPM_SIMULATOR=1 compiles go-xkms's in-process TPM simulator in (the
+# tpm_simulator tag; it needs CGO, so build-no-web). Development only: the
+# release's standalone server for the console's e2e tests
+# (scripts/release-assets.sh), never a released bare binary.
+ifeq ($(strip $(WITH_TPM_SIMULATOR)),1)
+    BUILD_TAGS += tpm_simulator
+endif
 ifeq ($(strip $(WITH_TIMESERIES)),1)
     BUILD_TAGS += timeseries qrdb_ts
 endif
@@ -236,6 +244,17 @@ ifeq ($(strip $(WITH_STOMP)),1)
 endif
 ifeq ($(strip $(WITH_L2_REDIS)),1)
     BUILD_TAGS += l2_redis
+endif
+
+# kubernetes: the shared Kubernetes build tag (docs/kubernetes/architecture.md
+# §10, SPEC row kubernetes-commands). On by default (the server build); a
+# device or appliance build passes WITH_KUBERNETES=0 on the make command line
+# (no make target sets it for them yet), and gatewayd leaves it out.
+# Without it `platformctl kube` is a stub returning kube.ErrNotBuilt. Neither
+# state links a k8s.io module (pkg/cli/commands/kube linkage_test.go).
+WITH_KUBERNETES ?= 1
+ifeq ($(strip $(WITH_KUBERNETES)),1)
+    BUILD_TAGS += kubernetes
 endif
 
 # go-xkms tags
@@ -577,8 +596,9 @@ GOLANGCI_LINT_VERSION       := $(call tools-module-version,$(GOLANGCI_LINT_SRC),
 # actionlint checks .github/workflows/ and is pinned and built the same way as
 # golangci-lint. `make lint` runs it so a broken workflow fails here, not in CI.
 # Its tools module is actionlint's released go.mod with golang.org/x/net raised
-# to the main module's v0.60.0 (CVE-2026-78669; the same move #775 made for gosec)
-# and golang.org/x/sys to the v0.48.0 that x/net version requires.
+# to the main module's v0.64.0 (CVE-2026-78669, then #3060; gosec's tools module
+# takes the same moves, #775) and golang.org/x/sys to the v0.50.0 that x/net
+# version requires.
 ACTIONLINT_SRC              := build/tools-src/actionlint
 ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),github.com/rhysd/actionlint)
 
@@ -986,7 +1006,7 @@ platform-initrd-arm64-static: platform-initrd-arm64
 # Build with P2P:    make build-gatewayd WITH_P2P=1
 
 # Gateway daemon build tags - core SDN functionality
-GATEWAYD_BUILD_TAGS     := $(BUILD_TAGS)
+GATEWAYD_BUILD_TAGS     := $(filter-out kubernetes,$(BUILD_TAGS))
 
 .PHONY: build-gatewayd
 build-gatewayd:
@@ -1227,7 +1247,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
@@ -1268,6 +1288,34 @@ test-fips:
 	fi; \
 	exit $$status
 
+.PHONY: test-fips-touched
+## test-fips-touched: The FIPS unit tier on the packages a commit range touches (BASE, TIP): a lane's gate before it pushes
+#
+# The same build tags, environment and baseline verdict as test-fips, on the
+# packages scripts/touched-packages.sh names for BASE..TIP (the changed
+# packages and their direct importers). A range that touches no Go package
+# runs nothing; one that touches the whole module (go.mod, the Makefile) is
+# left to CI's four FIPS shards and says so.
+test-fips-touched: SHELL := /bin/bash
+test-fips-touched:
+	@set -o pipefail; \
+	[ -n "$(BASE)" ] && [ -n "$(TIP)" ] || { echo "$@: BASE and TIP are required" >&2; exit 2; }; \
+	dirs="$$(scripts/touched-packages.sh "$(BASE)" "$(TIP)")" || { echo "$@: scripts/touched-packages.sh failed" >&2; exit 1; }; \
+	if [ -z "$$dirs" ]; then echo "$@: the range touches no Go package; nothing to run"; exit 0; fi; \
+	if printf '%s\n' "$$dirs" | grep -qxF './...'; then echo "$@: the range touches the whole module; the full FIPS suite is CI's (make test-fips)"; exit 0; fi; \
+	tags="$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)"; \
+	pkgs="$$(go list -e -tags "$$tags" -f '{{if or .GoFiles .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $$dirs | grep -v -E "$(TEST_EXCLUDE)" || true)"; \
+	if [ -z "$$pkgs" ]; then echo "$@: no unit-test package among the touched directories under the fips tags"; exit 0; fi; \
+	status=0; \
+	GOFIPS140=latest GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	if [ $$status -ne 0 ]; then \
+		echo "FIPS unit tests of the touched packages failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
+		status=0; \
+		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
+	fi; \
+	exit $$status
+
 .PHONY: test-noopa
 ## test-noopa: Unit tests of the !opa build: the OPA engine packages and their consumers with opa dropped from BUILD_TAGS (#1691)
 #
@@ -1286,6 +1334,32 @@ NOOPA_PKGS := ./pkg/policy/opa/ ./pkg/compute/container/ \
 	./pkg/vpn/... ./pkg/api/daemon/... ./pkg/sdn/gateway/commands/...
 test-noopa:
 	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
+
+.PHONY: test-nokubernetes
+## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` stub (SPEC row kubernetes-commands)
+#
+# BUILD_TAGS carries kubernetes (WITH_KUBERNETES=1), so `make test` never
+# compiles kube_stub.go. This runs the group and the root command with the tag
+# dropped: the stub's ErrNotBuilt and the linkage test (no k8s.io module in
+# platformctl or platformd in either tag state). `make test` runs it once
+# (shard 0), like test-noopa.
+NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
+NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/
+test-nokubernetes:
+	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
+
+.PHONY: test-kube-reader build-kube-reader
+## test-kube-reader: Unit tests of the nested kubernetes module (the platformctl-kube-reader plugin)
+#
+# kubernetes/ is a nested module so client-go is never in the root module's
+# graph; `go test ./...` at the root does not enter it. `make test` runs it
+# once (shard 0).
+test-kube-reader:
+	cd kubernetes && $(GOBIN)/go test -count=1 ./...
+
+## build-kube-reader: Build the live-cluster reader plugin next to platformctl
+build-kube-reader:
+	cd kubernetes && CGO_ENABLED=0 $(GOBIN)/go build -v -o $(abspath $(dir $(PLATFORMCTL)))/platformctl-kube-reader -ldflags="-w -s" ./cmd/platformctl-kube-reader
 
 .PHONY: test-nonbd
 ## test-nonbd: Unit tests of the !nbd build: the packages that split on the nbd tag, with nbd dropped from BUILD_TAGS (#2608)
@@ -1345,21 +1419,30 @@ test-sdk-go:
 sdk-consumer-check:
 	@scripts/sdk-consumer-check.sh
 
+# The JavaScript SDK targets run npm on the host: the devcontainer image
+# carries no Node.js or npm since the web console left this repository, so
+# inside `make devcontainer-shell` they stop here with the reason, not with
+# `npm: command not found` (#3108).
+SDK_JS_REQUIRE_NPM = @command -v npm > /dev/null 2>&1 || { echo "ERROR: $@ needs Node.js and npm, which the devcontainer image does not carry: run make $@ on the host" >&2; exit 2; }
+
 .PHONY: test-sdk-js
 ## test-sdk-js: Run JavaScript SDK unit tests (sdk/javascript vitest suite)
 test-sdk-js:
+	$(SDK_JS_REQUIRE_NPM)
 	@echo "Running JavaScript SDK unit tests..."
 	cd sdk/javascript && npm ci && npm test
 
 .PHONY: lint-sdk-js
 ## lint-sdk-js: Lint the JavaScript SDK (sdk/javascript eslint)
 lint-sdk-js:
+	$(SDK_JS_REQUIRE_NPM)
 	@echo "Linting JavaScript SDK..."
 	cd sdk/javascript && npm ci && npm run lint
 
 .PHONY: typecheck-sdk-js
 ## typecheck-sdk-js: Typecheck the JavaScript SDK (sdk/javascript tsc --noEmit)
 typecheck-sdk-js:
+	$(SDK_JS_REQUIRE_NPM)
 	@echo "Typechecking JavaScript SDK..."
 	cd sdk/javascript && npm ci && npm run typecheck
 
@@ -1546,11 +1629,6 @@ integration-test-luks: build-devcontainer
 .PHONY: integration-test-fido2
 integration-test-fido2: build-devcontainer
 	$(call run-integration-suite,fido2)
-
-## integration-test-avrenroll: Run the AVR enrollment bench harness tests (no platformd) in devcontainer
-.PHONY: integration-test-avrenroll
-integration-test-avrenroll: build-devcontainer
-	$(call run-integration-suite,avrenroll)
 
 ## integration-test-proxy: Run reverse-proxy multi-protocol + gatewayd traffic integration tests in devcontainer
 .PHONY: integration-test-proxy
@@ -1984,6 +2062,9 @@ endef
 ## IT_PREBUILT=1 runs the suites in an $(IT_IMAGE) already on the daemon and
 ## builds nothing: CI's integration legs use the one image the integration-image
 ## job built for the run (#1119).
+## The suites run the checkout, never the tree the image was built from: the
+## recipe streams IT_SOURCE_TAR into the service, whose it-source.sh replaces
+## /workspace with it (#3154).
 integration-test: SHELL := /bin/bash
 integration-test: $(if $(IT_PREBUILT),,docker-build-it)
 	@echo "Build tags: $(TEST_BUILD_TAGS)"
@@ -1995,9 +2076,9 @@ integration-test: $(if $(IT_PREBUILT),,docker-build-it)
 	}; \
 	trap teardown EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
 	docker volume create go-trusted-platform-iso-apk-cache >/dev/null; \
-	HOST_UID=$$(id -u) HOST_GID=$$(id -g) \
+	{ $(IT_SOURCE_TAR); } | HOST_UID=$$(id -u) HOST_GID=$$(id -g) \
 		docker compose -f $(DEVCONTAINER_COMPOSE) -p $(IT_PROJECT) \
-		run --rm integration $(IT_SELECT) "$(strip $(TEST_BUILD_TAGS))" $(if $(IT_FOREIGN_BASELINE),2>&1 | tee "$(IT_LOG)") || status=$$?; \
+		run -T --rm -e GO_TRUSTED_PLATFORM_IT_SOURCE=stdin integration $(IT_SELECT) "$(strip $(TEST_BUILD_TAGS))" $(if $(IT_FOREIGN_BASELINE),2>&1 | tee "$(IT_LOG)") || status=$$?; \
 	if [ $$status -ne 0 ] && [ -n "$(IT_FOREIGN_BASELINE)" ]; then \
 		echo "Integration suites failed (status $$status); checking the failures against $(FOREIGN_BASELINE) (ruling 125)"; \
 		status=0; \
@@ -2117,6 +2198,23 @@ TOOLCHAIN_INPUTS := $(DEVCONTAINER_DOCKERFILE) scripts/tool-pins.sh \
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 
+# The tools image (#3134): trivy and govulncheck alone (the Dockerfile's
+# tools-bin stage), content-addressed by everything that builds it: the pin
+# file, the text of the Dockerfile's tools-fetch and tools-bin stages (the
+# download URL, checksum check and arch mapping) and GO_IMAGE, which compiles
+# govulncheck. CI publishes it and pulls it by digest; `make
+# docker-build-toolchain` copies its /out into the build context `tools`, so a
+# toolchain build never downloads either tool.
+TOOLS_TAG = $(shell { cat scripts/tool-pins.sh; sed -n '/^FROM .* AS tools-fetch$$/,/^COPY --from=tools-fetch /p' $(DEVCONTAINER_DOCKERFILE); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+TOOLS_IMAGE = go-trusted-platform-tools:$(TOOLS_TAG)
+
+# The module cache image (#3134): the Dockerfile's modcache stage, tagged with
+# the key of the CI module cache volume (scripts/in-toolchain-image.sh
+# --modcache-key: a sha256 over the go.sum files), which that script fills a
+# cold volume from instead of a module proxy.
+MODCACHE_KEY = $(shell scripts/in-toolchain-image.sh --modcache-key)
+MODCACHE_IMAGE = go-trusted-platform-modcache:$(MODCACHE_KEY)
+
 # The integration image and the compose project `make integration-test` uses.
 # CI passes per-run values.
 IT_IMAGE ?= go-trusted-platform-it:local
@@ -2175,6 +2273,17 @@ APT_REFRESH ?= $(eval APT_REFRESH := $$(shell scripts/apt-refresh-key.sh))$(APT_
 # argument is passed so the integration stages take it as the template does.
 APK_INDEX_SUM ?=
 
+# The WAN cache an image build goes through (#2859). APT_PROXY is an apt
+# HTTP proxy (an apt-cacher-ng URL): every Dockerfile that runs apt-get writes
+# it as Acquire::http::Proxy into an apt.conf.d file for that RUN alone. CI
+# passes the runner's DEVCACHE_APT_PROXY when the cache answers. It is passed
+# only when set, so a build without it reaches Debian's mirrors. No image runs
+# npm since the web console left this repository, so there is no npm registry
+# argument.
+APT_PROXY ?=
+APT_PROXY_BUILD_ARG = $(if $(APT_PROXY),--build-arg "APT_PROXY=$(APT_PROXY)")
+IMAGE_CACHE_BUILD_ARGS = $(APT_PROXY_BUILD_ARG)
+
 # GO_BUILD_PROXY, when the caller sets it (CI: <DEVCACHE_GOPROXY>|https://
 # proxy.golang.org), reaches the build only as the BuildKit secret goproxy,
 # read from the exported variable, never as a build argument: BuildKit records
@@ -2189,6 +2298,7 @@ export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
 	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
+	$(APT_PROXY_BUILD_ARG) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
 
@@ -2205,7 +2315,7 @@ BUILDX_CLIENT_LOAD ?=
 DEVCONTAINER_CLIENT_LOAD = $(and $(BUILDX_BUILDER),$(BUILDX_CLIENT_LOAD))
 DEVCONTAINER_BUILD = $(if $(BUILDX_BUILDER),docker buildx build --builder $(BUILDX_BUILDER) $(if $(DEVCONTAINER_CLIENT_LOAD),--output type=docker$(comma)dest=-,--load),DOCKER_BUILDKIT=1 docker build)
 
-.PHONY: docker-build docker-build-integration docker-build-toolchain
+.PHONY: docker-build docker-build-integration docker-build-toolchain docker-build-tools docker-build-modcache
 ## docker-build: Build the integration image and the toolchain image
 docker-build: docker-build-integration docker-build-toolchain
 
@@ -2220,8 +2330,48 @@ docker-build-integration:
 		--target integration -t $(IT_IMAGE) .
 
 ## docker-build-toolchain: Build the toolchain image as $(TOOLCHAIN_IMAGE)
+## trivy and govulncheck come from $(TOOLS_IMAGE), unpacked into the build
+## context `tools` (#3134); it is built first only when the daemon lacks it,
+## and never on a pool runner (RUNNER_ENVIRONMENT set and not github-hosted).
+## With TOOLS_IMAGE_ID set (CI: the id scripts/ci-image-cache.sh pull
+## verified) the daemon's $(TOOLS_IMAGE) must carry that id.
+# bash for this recipe alone: pipefail and the EXIT trap.
+docker-build-toolchain: SHELL := /bin/bash
 docker-build-toolchain:
-	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target toolchain -t $(TOOLCHAIN_IMAGE) .
+	set -euo pipefail; ctx=$$(mktemp -d); trap 'rm -rf "$$ctx"' EXIT; \
+	if [ -n "$${TOOLS_IMAGE_ID:-}" ]; then \
+	  got=$$(docker image inspect -f '{{.Id}}' $(TOOLS_IMAGE) 2>/dev/null || :); \
+	  if [ "$$got" != "$$TOOLS_IMAGE_ID" ]; then \
+	    echo "docker-build-toolchain: $(TOOLS_IMAGE) is $${got:-absent}, not the verified $$TOOLS_IMAGE_ID; refusing it" >&2; exit 1; \
+	  fi; \
+	elif ! docker image inspect $(TOOLS_IMAGE) >/dev/null 2>&1; then \
+	  if [ -n "$${RUNNER_ENVIRONMENT:-}" ] && [ "$$RUNNER_ENVIRONMENT" != github-hosted ]; then \
+	    echo "docker-build-toolchain: no $(TOOLS_IMAGE) on this pool runner; it never downloads trivy or govulncheck (pull it: scripts/ci-image-cache.sh pull tools)" >&2; exit 1; \
+	  fi; \
+	  $(TOOLS_BUILD); \
+	fi; \
+	c=$$(docker create $(TOOLS_IMAGE) /none); \
+	if ! docker cp "$$c:/out" "$$ctx/"; then docker rm -f "$$c" >/dev/null 2>&1 || true; exit 1; fi; \
+	docker rm -f "$$c" >/dev/null; \
+	echo "docker-build-toolchain: trivy and govulncheck from $(TOOLS_IMAGE)"; \
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-context tools="$$ctx" --target toolchain -t $(TOOLCHAIN_IMAGE) .
+
+## docker-build-tools: Build the tools image (trivy, govulncheck) as $(TOOLS_IMAGE)
+## The one target that downloads trivy from github.com; CI pulls the image.
+docker-build-tools: APT_REFRESH := unused
+docker-build-tools:
+	$(TOOLS_BUILD)
+
+# The tools image's build command, for docker-build-tools and inline in
+# docker-build-toolchain (no recursive make there, so `make -n
+# docker-build-toolchain` prints the recipe and runs nothing). The tools stage
+# takes no apt refresh key: APT_REFRESH is passed as unused.
+TOOLS_BUILD = $(DEVCONTAINER_BUILD) $(patsubst APT_REFRESH=%,APT_REFRESH=unused,$(DEVCONTAINER_BUILD_ARGS)) --target tools-bin -t $(TOOLS_IMAGE) .
+
+## docker-build-modcache: Build the module cache image as $(MODCACHE_IMAGE)
+docker-build-modcache: APT_REFRESH := unused
+docker-build-modcache:
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target modcache -t $(MODCACHE_IMAGE) .
 
 # IT_WARM_CACHE=0 makes docker-build-it skip the warm build cache: it builds
 # the integration stage, so a suite run compiles from an empty /gocache.
@@ -2259,13 +2409,19 @@ docker-build-it:
 		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO))$(if $(IT_GOCACHE_CONTEXT), --build-context itgocache="$(IT_GOCACHE_CONTEXT)") \
 		-t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
 
-# The integration image's content tag (ci-standard.md §9): a hash of the build
-# arguments that change the image (the stage, the warm cache's build tags, the
-# base and its package refresh) and of the whole build context, which is the
-# commit's tree, the diff of a dirty checkout and every untracked file
-# .gitignore keeps. An unchanged tree names the image it already built, so a
-# CI job reuses it; any change names a new one. IT_WARM_CACHE=0 names the
-# integration stage, as docker-build-integration builds it.
+# The integration image's content tag (ci-standard.md §9): a hash of the
+# image's own inputs, never of the tree (#3154). They are the build arguments
+# that change the image (the stage, the warm cache's build tags, the base and
+# its package refresh) and the files `make -s it-base-tag` hashes
+# (IT_BASE_INPUTS: the Dockerfile, the tool pins, go.mod and go.sum, the
+# build/tools-src files and the devcontainer scripts the image copies). The
+# image still holds the tree it was built from at /workspace (the warm build
+# cache compiles it), but no suite runs that copy: integration-test streams
+# the run's own checkout over it (IT_SOURCE_TAR, it-source.sh). So a commit
+# that changes none of the inputs names the image main already published,
+# which a merge-queue run pulls from ghcr.io instead of building, and any
+# input change names a new one. IT_WARM_CACHE=0 names the integration stage,
+# as docker-build-integration builds it.
 IT_IMAGE_REPO := go-trusted-platform-ci-it
 
 .PHONY: it-image
@@ -2275,10 +2431,26 @@ it-image:
 	@set -euo pipefail; \
 	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)' \
 		'TARGET=$(IT_BUILD_TARGET)' 'IT_BUILD_TAGS=$(if $(filter integration-legs,$(IT_BUILD_TARGET)),$(strip $(TEST_BUILD_TAGS)))'; \
-	  git rev-parse 'HEAD^{tree}'; \
-	  git diff --binary HEAD; \
-	  git ls-files -z --others --exclude-standard | xargs -0r sha256sum --; \
+	  cat $(IT_BASE_INPUTS); \
 	} | sha256sum | cut -c1-16 | sed 's|^|$(IT_IMAGE_REPO):|'
+
+# IT_SOURCE_TAR writes the checkout the integration suites run, as a tar, to
+# stdout (#3154): every tracked file still on disk, with its working-tree
+# content, and every untracked file .gitignore keeps, which is what the
+# image's `COPY . /workspace` took from a CI checkout. The forge credential
+# file (.devcontainer/.env) never goes in. integration-test pipes it into the
+# integration service, whose it-source.sh replaces /workspace with it, so a
+# leg runs this tree whatever tree built the image it runs in. A copy, not a
+# bind mount: on a CI runner a bind mount resolves on the daemon's host.
+IT_SOURCE_TAR = git ls-files -z --cached --others --exclude-standard -- ':!:.devcontainer/.env' | \
+	while IFS= read -r -d '' f; do if [ -e "$$f" ] || [ -L "$$f" ]; then printf '%s\0' "$$f"; fi; done | \
+	tar --null --no-recursion -T - -cf -
+
+.PHONY: it-source-tar
+## it-source-tar: Write the checkout integration-test streams into the suite container, as a tar, to stdout
+it-source-tar: SHELL := /bin/bash
+it-source-tar:
+	@set -euo pipefail; $(IT_SOURCE_TAR)
 
 # The content key of the integration image's tree-independent layers: every
 # stage and layer before the integration stage's `COPY . /workspace` (tools,
@@ -2291,7 +2463,8 @@ it-image:
 # hit.
 IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
 	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
-	build/docker/devcontainer/entrypoint.sh
+	build/docker/devcontainer/swtpm-instance.sh build/docker/devcontainer/entrypoint.sh \
+	build/docker/devcontainer/it-source.sh
 
 .PHONY: it-base-tag
 ## it-base-tag: Print the content key of the integration image's layers before the source copy
@@ -2306,6 +2479,15 @@ it-base-tag:
 ## toolchain-image: Print the toolchain image tag (CI reads it with make -s)
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
+
+.PHONY: tools-image modcache-image
+## tools-image: Print the tools image tag (CI reads it with make -s)
+tools-image:
+	@echo $(TOOLS_IMAGE)
+
+## modcache-image: Print the module cache image tag (CI reads it with make -s)
+modcache-image:
+	@echo $(MODCACHE_IMAGE)
 
 .PHONY: docker-run
 ## docker-run: Run CMD in the toolchain image with the checkout mounted (CMD='make lint')
@@ -2888,7 +3070,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/installer added 2026-12-07 (#2858): its own tests need no root or disk;
 # while excluded, TestNetworkConfig_Validate_RoleErrors sat red on main unseen.
 # pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3239,11 +3421,33 @@ check-insecure-tls:
 	@echo "$(GREEN)✓ insecure.NewCredentials allowlist check passed$(RESET)"
 
 
+# Scoped lint and vet (#3295) for lane-verify's touched gates: with
+# LINT_BASE / VET_BASE set, the target checks only the packages the commits
+# <base>..<tip> touch and their direct importers (scripts/touched-packages.sh,
+# listed under the tag set the full target uses). The scope is every package
+# (./...) on a go.mod, go.sum, go.work, .golangci*, Makefile or other file
+# no package owns, or when the packages cannot be listed; it is nothing on a
+# docs-only range. With no base both targets check ./..., as CI does. The
+# tip defaults to HEAD; run from a checkout of it.
+LINT_BASE               ?=
+LINT_TIP                ?= HEAD
+VET_BASE                ?=
+VET_TIP                 ?= HEAD
+GO_LINT_PKGS            ?= ./...
+GO_VET_PKGS             ?= ./...
+VET_TAGS                 = $(strip $(BUILD_TAGS) pkcs11 objstore integration)
+
 .PHONY: vet
-## vet: Run go vet on all packages
+## vet: Run go vet on all packages (VET_BASE=<sha> [VET_TIP=<sha>]: only the touched ones)
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@$(GOVET) -tags "$(BUILD_TAGS) pkcs11 objstore integration" ./...
+	@pkgs='$(GO_VET_PKGS)'; \
+	if [ -n '$(VET_BASE)' ]; then \
+		pkgs=$$(TOUCHED_TAGS='$(VET_TAGS)' scripts/touched-packages.sh '$(VET_BASE)' '$(VET_TIP)') || exit 1; \
+		if [ -z "$$pkgs" ]; then echo "$(GREEN)✓ go vet: no Go package touched since $(VET_BASE)$(RESET)"; exit 0; fi; \
+		echo "go vet scope: $$(echo $$pkgs)"; \
+	fi; \
+	$(GOVET) -tags "$(VET_TAGS)" $$pkgs
 	@echo "$(GREEN)✓ go vet complete$(RESET)"
 
 .PHONY: lint-cli
@@ -3261,13 +3465,23 @@ lint-cli:
 	@echo "CLI lint passed — no direct protocol imports found."
 
 .PHONY: lint
-## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment)
+## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
+# GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0); CI's
+# affected-package selection (scripts/ci-affected.py) narrows it on a scoped
+# pull request, every other run lints ./... . LINT_BASE overrides it with the
+# touched packages ($${pkgs:-...}: empty pkgs = GO_LINT_PKGS).
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
 	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
-	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) ./...; then \
+	@pkgs=; \
+	if [ -n '$(LINT_BASE)' ]; then \
+		pkgs=$$(TOUCHED_TAGS='$(strip $(GO_BUILD_TAGS))' scripts/touched-packages.sh '$(LINT_BASE)' '$(LINT_TIP)') || exit 1; \
+		if [ -z "$$pkgs" ]; then echo "$(GREEN)✓ Linting: no Go package touched since $(LINT_BASE)$(RESET)"; exit 0; fi; \
+		echo "lint scope: $$(echo $$pkgs)"; \
+	fi; \
+	if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $${pkgs:-$(GO_LINT_PKGS)}; then \
 		echo "$(GREEN)✓ Linting complete$(RESET)"; \
 	else \
 		echo "$(RED)$(BOLD)✗ Linting failed with errors$(RESET)"; \
@@ -3375,6 +3589,10 @@ vuln:
 		exit 1; \
 	fi; \
 	scan() { \
+		if [ ! -f "$$1/go.mod" ]; then \
+			echo "$(RED)✗ GOVULN_MODULES entry $$1 is not a module dir (no $$1/go.mod): nothing of it would be scanned$(RESET)"; \
+			exit 1; \
+		fi; \
 		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>&1); STATUS=$$?; \
 		echo "$$OUT"; \
 		if [ $$STATUS -ne 0 ] && [ $$STATUS -ne 3 ]; then \
@@ -3851,7 +4069,8 @@ docker-builder-load-amd64:
 		--pull \
 		--progress=plain \
 	 	--platform=linux/amd64 \
-		-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
+		$(IMAGE_CACHE_BUILD_ARGS) \
+	-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
 		-f build/docker/$(APPNAME)-builder/$(DOCKER_BUILDER_DOCKERFILE) .
 
 # U-Boot for the Raspberry Pi factory image (build/docker/uboot-builder):
@@ -4043,7 +4262,7 @@ ipsec-pkcs11-module:
 ## ipsec-module-host: Export the glibc module-host root filesystems (p11-kit 0.26 server + the module) the p11-host apk packages, amd64 and arm64
 ipsec-module-host: ipsec-pkcs11-module
 	@for a in $(IPSEC_ARCHES); do \
-		docker build --platform linux/$$a --build-context module=$(abspath $(IPSEC_WORK_DIR))/$$a \
+		docker build --platform linux/$$a --build-context module=$(abspath $(IPSEC_WORK_DIR))/$$a $(APT_PROXY_BUILD_ARG) \
 			-t $(IPSEC_HOST_IMAGE):$$a build/docker/strongswan-builder/modulehost || exit 1; \
 		cid=$$(docker create --platform linux/$$a $(IPSEC_HOST_IMAGE):$$a /bin/true) || exit 1; \
 		docker export -o $(IPSEC_WORK_DIR)/modulehost-$$a.tar $$cid; rc=$$?; \
@@ -4081,7 +4300,8 @@ docker-builder-load-aarch64:
 		--pull \
 		--progress=plain \
 	    --platform=linux/arm64 \
-		-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):arm64 \
+		$(IMAGE_CACHE_BUILD_ARGS) \
+	-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):arm64 \
 		-f build/docker/$(APPNAME)-builder/$(DOCKER_BUILDER_DOCKERFILE) .
 
 
@@ -4093,6 +4313,7 @@ docker-builder-push:
 			--memory=16g \
 			--platform=linux/amd64,linux/arm64 \
 			--progress=plain \
+			$(IMAGE_CACHE_BUILD_ARGS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:$(APP_VERSION) \
 			-f build/docker/$(APPNAME)-builder/Dockerfile-alpine .; \
@@ -4100,6 +4321,7 @@ docker-builder-push:
 			--memory=16g \
 			--platform=linux/amd64,linux/arm64 \
 			--progress=plain \
+			$(IMAGE_CACHE_BUILD_ARGS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:$(APP_VERSION) \
 			-f build/docker/$(APPNAME)-builder/Dockerfile-debian .; \
@@ -4203,6 +4425,12 @@ DISKIMAGE_HOST_ARCH   ?= $(ARCH)
 DISKIMAGE_FLAGS       ?=
 RPI_SDCARD            ?=
 RPI_SDCARD_CONFIRM    ?=
+# The kms:// key that signs each image's measurement manifest
+# (<image>.corim). Signing is opt-in: empty builds a measured image with no
+# manifest and needs no platform; set, the build reaches the platform KMS
+# before it assembles anything (e.g. DISKIMAGE_MANIFEST_KEY=kms://release-signer).
+DISKIMAGE_MANIFEST_KEY ?=
+DISKIMAGE_MANIFEST_FLAGS = $(if $(strip $(DISKIMAGE_MANIFEST_KEY)),--manifest-key $(DISKIMAGE_MANIFEST_KEY))
 
 .PHONY: docker-diskimage-builder-load
 ## docker-diskimage-builder-load: Build the host-platform assemble container image (tag :<hostarch>) for platformctl diskimage
@@ -4214,7 +4442,7 @@ docker-diskimage-builder-load:
 image-rpi: build rpi-binaries
 	$(PLATFORMCTL) diskimage create --target rpi --model $(DISKIMAGE_MODEL) --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: image-rpi-qemu
 ## image-rpi-qemu: Build the QEMU virt stand-in image the diskimage integration suite boots
@@ -4222,7 +4450,7 @@ image-rpi-qemu: build rpi-binaries
 	$(PLATFORMCTL) diskimage create --target qemu-virt --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
 		--virt-kernel-output-dir $(VIRT_KERNEL_OUTPUT_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: netboot-media
 ## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
@@ -4300,6 +4528,28 @@ integration-test-diskimage: build-devcontainer image-rpi image-rpi-qemu
 ## integration-test-diskimage-only: The diskimage suite against images already in bin/ (no rebuild)
 integration-test-diskimage-only: build-devcontainer
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_SUITE_ENV))
+
+# The live event log checks' inputs: each -e passes the caller's variable
+# through to the devcontainer; paths are as the devcontainer sees them
+# (under /workspace).
+DISKIMAGE_EVENTLOG_ENV := $(DISKIMAGE_SUITE_ENV) -e DISKIMAGE_MANIFEST_ROOTS \
+	-e DISKIMAGE_CONSOLE_LOGIN -e DISKIMAGE_CONSOLE_PASSWORD \
+	-e DISKIMAGE_X86_ISO -e DISKIMAGE_X86_MANIFEST -e DISKIMAGE_X86_OVMF_CODE \
+	-e DISKIMAGE_X86_OVMF_VARS -e DISKIMAGE_X86_READY
+
+# The live check reads the signed manifest beside the qemu-virt image, and
+# signing is opt-in: refuse before anything is built when no key is named.
+ifneq ($(filter integration-test-diskimage-eventlog,$(MAKECMDGOALS)),)
+ifeq ($(strip $(DISKIMAGE_MANIFEST_KEY)),)
+$(error integration-test-diskimage-eventlog needs DISKIMAGE_MANIFEST_KEY=kms://<key>: the live check reads the image's signed measurement manifest)
+endif
+endif
+
+.PHONY: integration-test-diskimage-eventlog
+## integration-test-diskimage-eventlog: The diskimage suite plus the eventlog_live checks of both architectures (aarch64 image, x86 ISO); needs DISKIMAGE_MANIFEST_KEY; missing inputs fail
+integration-test-diskimage-eventlog: TEST_BUILD_TAGS += eventlog_live
+integration-test-diskimage-eventlog: build-devcontainer image-rpi image-rpi-qemu
+	$(call run-integration-suite,diskimage,$(DISKIMAGE_EVENTLOG_ENV))
 
 # The aarch64 network-boot suite: QEMU virt booted from the qemu_arm64
 # U-Boot on the PXE test bridge — the Raspberry Pi stand-in from U-Boot

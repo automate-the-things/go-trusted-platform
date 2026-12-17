@@ -227,7 +227,9 @@ a stale record is not evidence, and the probe treats 503 as "ask again".
   system pool. On the bootstrap listener there is no host allowlist; a
   `DeviceFacing` listener (platformd) fetches only the boot-entry asset URLs
   and `ProxyAllowedHosts` (pxe `proxy-allowed-hosts`), on every redirect hop,
-  and answers 403 otherwise. Logged proxy URLs carry no query or user info.
+  and answers 403 otherwise. The proxy follows at most 5 redirects, each to an
+  `https` URL and dialled through the destination guard; a sixth, or one to
+  another scheme, is a 502 before it is fetched. Logged proxy URLs carry no query or user info.
 
 **Keys in use today:** `hostname` and `installer.yaml`. The server stores plain
 bytes and interprets nothing — the consumer decides the format.

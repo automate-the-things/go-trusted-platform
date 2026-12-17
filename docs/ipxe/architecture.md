@@ -270,7 +270,10 @@ Six boundaries.
    sets `DeviceFacing`: its relay fetches only the boot-entry asset URLs and
    `ProxyAllowedHosts`, checked again on every redirect hop (403 otherwise),
    so the provisioning zone's egress policy is not bypassed through it.
-   Logged proxy URLs carry no query or user information.
+   On either listener the relay follows at most 5 redirects, each to an
+   `https` URL and each dialled afresh through the destination guard; a
+   sixth redirect, or one to another scheme, is refused before it is
+   fetched (502). Logged proxy URLs carry no query or user information.
 6. **`/config/mac/*` and `/installs/*` carry no authentication on the bootstrap
    container.** platformd's `DeviceFacing` listener serves neither
    `/config/mac/*` (read or write, 403) nor the `GET /installs/` index; only the

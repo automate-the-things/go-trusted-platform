@@ -11,8 +11,6 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build integration
-
 package avrenroll
 
 import (
@@ -143,6 +141,50 @@ func (ca testCA) issue(t *testing.T, cn string, isCA bool) testCA {
 	return testCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
 }
 
+// issueLeaf issues a non-CA leaf from ca with the given extended key usages
+// (none when ekus is empty).
+func (ca testCA) issueLeaf(t *testing.T, cn string, ekus ...x509.ExtKeyUsage) testCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(12 * time.Hour),
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           ekus,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		t.Fatalf("issue %s: %v", cn, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse %s: %v", cn, err)
+	}
+	return testCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+}
+
+// csrFor returns a parsed CSR over key, as the board builds it.
+func csrFor(t *testing.T, key *ecdsa.PrivateKey) *x509.CertificateRequest {
+	t.Helper()
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "avr-board-01"},
+	}, key)
+	if err != nil {
+		t.Fatalf("create CSR: %v", err)
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		t.Fatalf("parse CSR: %v", err)
+	}
+	return csr
+}
+
 func writeCA(t *testing.T, pemBytes []byte) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ca.pem")
@@ -158,7 +200,7 @@ func TestVerifyChainToCA_AcceptsLeafAndIntermediate(t *testing.T) {
 	leaf := inter.issue(t, "avr-board-01", false)
 	chain := append(append([]byte{}, leaf.pem...), inter.pem...)
 
-	got, err := VerifyChainToCA(chain, writeCA(t, root.pem))
+	got, err := VerifyChainToCA(chain, writeCA(t, root.pem), csrFor(t, leaf.key))
 	if err != nil {
 		t.Fatalf("VerifyChainToCA: %v", err)
 	}
@@ -172,7 +214,7 @@ func TestVerifyChainToCA_RefusesAnotherCA(t *testing.T) {
 	other := newTestCA(t, "other root")
 	leaf := root.issue(t, "avr-board-01", false)
 
-	_, err := VerifyChainToCA(leaf.pem, writeCA(t, other.pem))
+	_, err := VerifyChainToCA(leaf.pem, writeCA(t, other.pem), csrFor(t, leaf.key))
 	if !errors.Is(err, ErrChainUntrusted) {
 		t.Fatalf("err = %v, want ErrChainUntrusted", err)
 	}
@@ -187,7 +229,7 @@ func TestVerifyChainToCA_RefusesKeyMaterial(t *testing.T) {
 	}
 	chain := append(append([]byte{}, leaf.pem...), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})...)
 
-	_, err = VerifyChainToCA(chain, writeCA(t, root.pem))
+	_, err = VerifyChainToCA(chain, writeCA(t, root.pem), csrFor(t, leaf.key))
 	if !errors.Is(err, ErrChainNotCertificates) {
 		t.Fatalf("err = %v, want ErrChainNotCertificates", err)
 	}
@@ -197,10 +239,51 @@ func TestVerifyChainToCA_RefusesUnreadableCA(t *testing.T) {
 	root := newTestCA(t, "platform root")
 	leaf := root.issue(t, "avr-board-01", false)
 
-	if _, err := VerifyChainToCA(leaf.pem, filepath.Join(t.TempDir(), "absent.pem")); !errors.Is(err, ErrBenchNotConfigured) {
+	if _, err := VerifyChainToCA(leaf.pem, filepath.Join(t.TempDir(), "absent.pem"), nil); !errors.Is(err, ErrBenchNotConfigured) {
 		t.Fatalf("absent CA: err = %v, want ErrBenchNotConfigured", err)
 	}
-	if _, err := VerifyChainToCA(leaf.pem, writeCA(t, []byte("not pem"))); !errors.Is(err, ErrBenchNotConfigured) {
+	if _, err := VerifyChainToCA(leaf.pem, writeCA(t, []byte("not pem")), nil); !errors.Is(err, ErrBenchNotConfigured) {
 		t.Fatalf("garbage CA: err = %v, want ErrBenchNotConfigured", err)
+	}
+}
+
+func TestVerifyChainToCA_RefusesALeafThatIsNotADeviceIdentity(t *testing.T) {
+	root := newTestCA(t, "platform root")
+	inter := root.issue(t, "platform issuing", true)
+	serverOnly := root.issueLeaf(t, "avr-board-01", x509.ExtKeyUsageServerAuth)
+	noEKU := root.issueLeaf(t, "avr-board-01")
+
+	cases := map[string]struct {
+		chain []byte
+		key   *ecdsa.PrivateKey
+	}{
+		"server-auth only":         {serverOnly.pem, serverOnly.key},
+		"no extended key usage":    {noEKU.pem, noEKU.key},
+		"the platform CA itself":   {root.pem, root.key},
+		"an intermediate CA first": {append(append([]byte{}, inter.pem...), root.pem...), inter.key},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := VerifyChainToCA(tc.chain, writeCA(t, root.pem), csrFor(t, tc.key))
+			if !errors.Is(err, ErrLeafNotDeviceIdentity) {
+				t.Fatalf("err = %v, want ErrLeafNotDeviceIdentity", err)
+			}
+		})
+	}
+}
+
+func TestVerifyChainToCA_RefusesALeafNotOverTheCSRKey(t *testing.T) {
+	root := newTestCA(t, "platform root")
+	leaf := root.issue(t, "avr-board-01", false)
+	stranger, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	if _, err := VerifyChainToCA(leaf.pem, writeCA(t, root.pem), csrFor(t, stranger)); !errors.Is(err, ErrLeafKeyMismatch) {
+		t.Fatalf("another key's CSR: err = %v, want ErrLeafKeyMismatch", err)
+	}
+	if _, err := VerifyChainToCA(leaf.pem, writeCA(t, root.pem), nil); !errors.Is(err, ErrLeafKeyMismatch) {
+		t.Fatalf("no CSR: err = %v, want ErrLeafKeyMismatch", err)
 	}
 }

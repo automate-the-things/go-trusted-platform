@@ -54,7 +54,7 @@ func (m *mockPacketConn) Close() error {
 }
 
 func (m *mockPacketConn) LocalAddr() net.Addr {
-	return &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 67}
+	return &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 67}
 }
 
 func (m *mockPacketConn) SetDeadline(t time.Time) error {
@@ -111,9 +111,9 @@ func TestDHCPServer_Start(t *testing.T) {
 	t.Run("passes correct parameters to connection factory", func(t *testing.T) {
 		config := &DHCPConfig{
 			Interface:    "eth0",
-			ServerIP:     net.ParseIP("10.0.0.1"),
-			RangeStart:   net.ParseIP("10.0.0.100"),
-			RangeEnd:     net.ParseIP("10.0.0.200"),
+			ServerIP:     net.ParseIP("198.51.100.1"),
+			RangeStart:   net.ParseIP("198.51.100.100"),
+			RangeEnd:     net.ParseIP("198.51.100.200"),
 			UseRawSocket: true,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -129,7 +129,7 @@ func TestDHCPServer_Start(t *testing.T) {
 
 		assert.True(t, mockFactory.called)
 		assert.Equal(t, "eth0", mockFactory.iface)
-		assert.True(t, mockFactory.ip.Equal(net.ParseIP("10.0.0.1")))
+		assert.True(t, mockFactory.ip.Equal(net.ParseIP("198.51.100.1")))
 		assert.True(t, mockFactory.rawSock)
 	})
 
@@ -181,7 +181,11 @@ func TestDefaultPacketConnFactory(t *testing.T) {
 	// which needs root. Since #362 the port is configurable, so the
 	// binding path is exercised directly on an unprivileged port.
 	t.Run("binds the configured port", func(t *testing.T) {
-		factory := &DefaultPacketConnFactory{Port: freeUDPPortForTest(t)}
+		// The port is held for the whole test by a socket with the DHCP
+		// server's own options (SO_REUSEADDR), which CreateConn's socket
+		// shares and nothing without them can take (#3129).
+		reserver := holdDHCPPort(t)
+		factory := &DefaultPacketConnFactory{Port: reserver.LocalAddr().(*net.UDPAddr).Port}
 		conn, err := factory.CreateConn("", net.IPv4(127, 0, 0, 1), false)
 		if err != nil {
 			t.Fatalf("CreateConn: %v", err)
@@ -192,7 +196,7 @@ func TestDefaultPacketConnFactory(t *testing.T) {
 	})
 
 	t.Run("CreateConn surfaces a bind failure", func(t *testing.T) {
-		squatter, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: freeUDPPortForTest(t)})
+		squatter, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
 		if err != nil {
 			t.Fatalf("squat: %v", err)
 		}
@@ -258,16 +262,19 @@ func TestNewDHCPServer_ThreadsPortToFactory(t *testing.T) {
 	})
 }
 
-// freeUDPPortForTest returns a UDP port with nothing bound to it.
-func freeUDPPortForTest(t *testing.T) int {
+// holdDHCPPort binds 0.0.0.0:0 for UDP with the options a DHCP server
+// socket carries and holds it until the test ends, so a factory configured
+// with its port binds there without racing anyone for a picked-then-freed
+// port.
+func holdDHCPPort(t *testing.T) net.PacketConn {
 	t.Helper()
-	c, err := net.ListenPacket("udp", "127.0.0.1:0")
+	lc := net.ListenConfig{Control: dhcpServerSocketControl("")}
+	c, err := lc.ListenPacket(context.Background(), "udp4", "0.0.0.0:0")
 	if err != nil {
-		t.Fatalf("listen udp: %v", err)
+		t.Fatalf("hold a DHCP port: %v", err)
 	}
-	port := c.LocalAddr().(*net.UDPAddr).Port
-	_ = c.Close()
-	return port
+	t.Cleanup(func() { _ = c.Close() })
+	return c
 }
 
 // TestNewDHCPServer_Success tests successful creation of DHCP server.
@@ -279,35 +286,35 @@ func TestNewDHCPServer_Success(t *testing.T) {
 		{
 			name: "minimal valid config",
 			config: &DHCPConfig{
-				ServerIP:   net.ParseIP("192.168.1.1"),
-				RangeStart: net.ParseIP("192.168.1.100"),
-				RangeEnd:   net.ParseIP("192.168.1.200"),
+				ServerIP:   net.ParseIP("192.0.2.1"),
+				RangeStart: net.ParseIP("192.0.2.100"),
+				RangeEnd:   net.ParseIP("192.0.2.200"),
 			},
 		},
 		{
 			name: "full config",
 			config: &DHCPConfig{
 				Interface:      "eth0",
-				ServerIP:       net.ParseIP("10.0.0.1"),
-				BroadcastIP:    net.ParseIP("10.0.0.255"),
+				ServerIP:       net.ParseIP("198.51.100.1"),
+				BroadcastIP:    net.ParseIP("198.51.100.255"),
 				SubnetMask:     net.ParseIP("255.255.255.0"),
-				RangeStart:     net.ParseIP("10.0.0.50"),
-				RangeEnd:       net.ParseIP("10.0.0.100"),
+				RangeStart:     net.ParseIP("198.51.100.50"),
+				RangeEnd:       net.ParseIP("198.51.100.100"),
 				LeaseTime:      2 * time.Hour,
-				Router:         net.ParseIP("10.0.0.1"),
+				Router:         net.ParseIP("198.51.100.1"),
 				DNSServers:     []net.IP{net.ParseIP("8.8.8.8"), net.ParseIP("8.8.4.4")},
 				TFTPServerName: "pxeserver",
-				TFTPServerIP:   net.ParseIP("10.0.0.1"),
+				TFTPServerIP:   net.ParseIP("198.51.100.1"),
 				BootFilename:   "ipxe.efi",
-				IPXEScript:     "http://10.0.0.1:8080/boot.ipxe",
+				IPXEScript:     "http://198.51.100.1:8080/boot.ipxe",
 			},
 		},
 		{
 			name: "config with default lease time",
 			config: &DHCPConfig{
-				ServerIP:   net.ParseIP("172.16.0.1"),
-				RangeStart: net.ParseIP("172.16.0.10"),
-				RangeEnd:   net.ParseIP("172.16.0.50"),
+				ServerIP:   net.ParseIP("203.0.113.1"),
+				RangeStart: net.ParseIP("203.0.113.10"),
+				RangeEnd:   net.ParseIP("203.0.113.50"),
 				LeaseTime:  0, // Should default to DefaultLeaseTime
 			},
 		},
@@ -337,9 +344,9 @@ func TestNewDHCPServer_Success(t *testing.T) {
 // TestNewDHCPServer_NilLogger tests that nil logger defaults to default logger.
 func TestNewDHCPServer_NilLogger(t *testing.T) {
 	config := &DHCPConfig{
-		ServerIP:   net.ParseIP("192.168.1.1"),
-		RangeStart: net.ParseIP("192.168.1.100"),
-		RangeEnd:   net.ParseIP("192.168.1.200"),
+		ServerIP:   net.ParseIP("192.0.2.1"),
+		RangeStart: net.ParseIP("192.0.2.100"),
+		RangeEnd:   net.ParseIP("192.0.2.200"),
 	}
 
 	server, err := NewDHCPServer(config, nil)
@@ -352,17 +359,17 @@ func TestNewDHCPServer_NilLogger(t *testing.T) {
 // TestNewDHCPServer_BroadcastIPCalculation tests automatic broadcast IP calculation.
 func TestNewDHCPServer_BroadcastIPCalculation(t *testing.T) {
 	config := &DHCPConfig{
-		ServerIP:   net.ParseIP("192.168.1.1"),
+		ServerIP:   net.ParseIP("192.0.2.1"),
 		SubnetMask: net.ParseIP("255.255.255.0"),
-		RangeStart: net.ParseIP("192.168.1.100"),
-		RangeEnd:   net.ParseIP("192.168.1.200"),
+		RangeStart: net.ParseIP("192.0.2.100"),
+		RangeEnd:   net.ParseIP("192.0.2.200"),
 	}
 
 	server, err := NewDHCPServer(config, logging.DefaultLogger())
 
 	require.NoError(t, err)
 	require.NotNil(t, server)
-	assert.Equal(t, net.ParseIP("192.168.1.255").To4(), server.broadcastIP.To4())
+	assert.Equal(t, net.ParseIP("192.0.2.255").To4(), server.broadcastIP.To4())
 }
 
 // TestNewDHCPServer_Errors tests error cases for DHCP server creation.
@@ -381,25 +388,25 @@ func TestNewDHCPServer_Errors(t *testing.T) {
 			name: "missing server IP",
 			config: &DHCPConfig{
 				ServerIP:   nil,
-				RangeStart: net.ParseIP("192.168.1.100"),
-				RangeEnd:   net.ParseIP("192.168.1.200"),
+				RangeStart: net.ParseIP("192.0.2.100"),
+				RangeEnd:   net.ParseIP("192.0.2.200"),
 			},
 			expectedErr: ErrNoServerIP,
 		},
 		{
 			name: "missing range start",
 			config: &DHCPConfig{
-				ServerIP:   net.ParseIP("192.168.1.1"),
+				ServerIP:   net.ParseIP("192.0.2.1"),
 				RangeStart: nil,
-				RangeEnd:   net.ParseIP("192.168.1.200"),
+				RangeEnd:   net.ParseIP("192.0.2.200"),
 			},
 			expectedErr: ErrInvalidIPRange,
 		},
 		{
 			name: "missing range end",
 			config: &DHCPConfig{
-				ServerIP:   net.ParseIP("192.168.1.1"),
-				RangeStart: net.ParseIP("192.168.1.100"),
+				ServerIP:   net.ParseIP("192.0.2.1"),
+				RangeStart: net.ParseIP("192.0.2.100"),
 				RangeEnd:   nil,
 			},
 			expectedErr: ErrInvalidIPRange,
@@ -407,7 +414,7 @@ func TestNewDHCPServer_Errors(t *testing.T) {
 		{
 			name: "missing both range start and end",
 			config: &DHCPConfig{
-				ServerIP:   net.ParseIP("192.168.1.1"),
+				ServerIP:   net.ParseIP("192.0.2.1"),
 				RangeStart: nil,
 				RangeEnd:   nil,
 			},
@@ -643,7 +650,7 @@ func TestDHCPServer_GetOrAssignIP(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.NotNil(t, ip)
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")))
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")))
 	})
 
 	t.Run("reuses existing valid lease", func(t *testing.T) {
@@ -699,9 +706,9 @@ func TestDHCPServer_GetOrAssignIP(t *testing.T) {
 	t.Run("returns error when no IPs available", func(t *testing.T) {
 		// Create server with only 1 IP in range
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.100"), // Only 1 IP
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.100"), // Only 1 IP
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -771,7 +778,7 @@ func TestDHCPServer_ConfirmLease(t *testing.T) {
 	t.Run("creates new lease when none exists", func(t *testing.T) {
 		server := createTestDHCPServer(t)
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		requestedIP := net.ParseIP("192.168.1.150")
+		requestedIP := net.ParseIP("192.0.2.150")
 
 		ip, err := server.confirmLease(mac, requestedIP)
 		require.NoError(t, err)
@@ -780,9 +787,9 @@ func TestDHCPServer_ConfirmLease(t *testing.T) {
 
 	t.Run("returns error when no IPs available for new lease", func(t *testing.T) {
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.100"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.100"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -810,7 +817,7 @@ func TestDHCPServer_FindAvailableIP(t *testing.T) {
 		ip := server.findAvailableIP()
 
 		require.NotNil(t, ip)
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")))
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")))
 	})
 
 	t.Run("skips in-use IPs", func(t *testing.T) {
@@ -824,14 +831,14 @@ func TestDHCPServer_FindAvailableIP(t *testing.T) {
 		// Next available should be .101
 		ip := server.findAvailableIP()
 		require.NotNil(t, ip)
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.101")))
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.101")))
 	})
 
 	t.Run("wraps nextIP pointer after reaching range end", func(t *testing.T) {
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.102"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.102"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -854,15 +861,15 @@ func TestDHCPServer_FindAvailableIP(t *testing.T) {
 		nextIP := server.nextIP
 		server.mu.RUnlock()
 
-		assert.True(t, nextIP.Equal(net.ParseIP("192.168.1.100")),
+		assert.True(t, nextIP.Equal(net.ParseIP("192.0.2.100")),
 			"nextIP should wrap to range start, got %s", nextIP)
 	})
 
 	t.Run("wraps around to beginning of range when searching", func(t *testing.T) {
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.102"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.102"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -888,14 +895,14 @@ func TestDHCPServer_FindAvailableIP(t *testing.T) {
 		// Should find .100 via wrap-around
 		ip := server.findAvailableIP()
 		require.NotNil(t, ip)
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")))
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")))
 	})
 
 	t.Run("finds IP in second half via wrap-around loop", func(t *testing.T) {
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.103"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.103"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -912,7 +919,7 @@ func TestDHCPServer_FindAvailableIP(t *testing.T) {
 
 		// Now manually set nextIP to .103 (end of range)
 		server.mu.Lock()
-		server.nextIP = net.ParseIP("192.168.1.103").To4()
+		server.nextIP = net.ParseIP("192.0.2.103").To4()
 		server.mu.Unlock()
 
 		// Allocate .103
@@ -928,15 +935,15 @@ func TestDHCPServer_FindAvailableIP(t *testing.T) {
 		// findAvailableIP should wrap around and find .100
 		ip := server.findAvailableIP()
 		require.NotNil(t, ip)
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")),
-			"expected 192.168.1.100, got %s", ip)
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")),
+			"expected 192.0.2.100, got %s", ip)
 	})
 
 	t.Run("returns nil when all IPs are in use", func(t *testing.T) {
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.101"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.101"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -957,9 +964,9 @@ func TestDHCPServer_FindAvailableIP(t *testing.T) {
 
 	t.Run("skips expired leases in first loop", func(t *testing.T) {
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.102"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.102"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -973,13 +980,13 @@ func TestDHCPServer_FindAvailableIP(t *testing.T) {
 		server.mu.Lock()
 		server.leases[mac1.String()].ExpiresAt = time.Now().Add(-time.Hour)
 		// Reset nextIP to .100 to test first loop expired check
-		server.nextIP = net.ParseIP("192.168.1.100").To4()
+		server.nextIP = net.ParseIP("192.0.2.100").To4()
 		server.mu.Unlock()
 
 		// Should reuse .100 since lease is expired
 		ip := server.findAvailableIP()
 		require.NotNil(t, ip)
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")))
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")))
 	})
 }
 
@@ -992,9 +999,9 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		// Expected: First loop searches .102-.104 (all taken), then wrap-around
 		//           finds .100
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.104"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.104"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -1004,21 +1011,21 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		server.mu.Lock()
 		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
-			IP:        net.ParseIP("192.168.1.102").To4(),
+			IP:        net.ParseIP("192.0.2.102").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
-			IP:        net.ParseIP("192.168.1.103").To4(),
+			IP:        net.ParseIP("192.0.2.103").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		server.leases["mac3"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x03},
-			IP:        net.ParseIP("192.168.1.104").To4(),
+			IP:        net.ParseIP("192.0.2.104").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// Set nextIP to .102 so first loop starts there
-		server.nextIP = net.ParseIP("192.168.1.102").To4()
+		server.nextIP = net.ParseIP("192.0.2.102").To4()
 		server.mu.Unlock()
 
 		// findAvailableIP should:
@@ -1027,8 +1034,8 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		ip := server.findAvailableIP()
 
 		require.NotNil(t, ip, "should find available IP via wrap-around")
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")),
-			"expected 192.168.1.100, got %s", ip)
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")),
+			"expected 192.0.2.100, got %s", ip)
 	})
 
 	t.Run("wrap-around finds second available IP when first is taken", func(t *testing.T) {
@@ -1038,9 +1045,9 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		// Expected: First loop searches .103-.104 (all taken), then wrap-around
 		//           checks .100 (taken), then finds .101
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.104"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.104"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -1050,30 +1057,30 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		// .100 is taken
 		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
-			IP:        net.ParseIP("192.168.1.100").To4(),
+			IP:        net.ParseIP("192.0.2.100").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// .103 is taken
 		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
-			IP:        net.ParseIP("192.168.1.103").To4(),
+			IP:        net.ParseIP("192.0.2.103").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// .104 is taken
 		server.leases["mac3"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x03},
-			IP:        net.ParseIP("192.168.1.104").To4(),
+			IP:        net.ParseIP("192.0.2.104").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// Set nextIP to .103
-		server.nextIP = net.ParseIP("192.168.1.103").To4()
+		server.nextIP = net.ParseIP("192.0.2.103").To4()
 		server.mu.Unlock()
 
 		ip := server.findAvailableIP()
 
 		require.NotNil(t, ip, "should find available IP via wrap-around")
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.101")),
-			"expected 192.168.1.101, got %s", ip)
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.101")),
+			"expected 192.0.2.101, got %s", ip)
 	})
 
 	t.Run("wrap-around returns nil when all IPs exhausted", func(t *testing.T) {
@@ -1082,9 +1089,9 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		// Expected: First loop searches .101-.102 (all taken), then wrap-around
 		//           searches .100 (taken), then returns nil
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.102"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.102"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -1093,21 +1100,21 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		server.mu.Lock()
 		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
-			IP:        net.ParseIP("192.168.1.100").To4(),
+			IP:        net.ParseIP("192.0.2.100").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
-			IP:        net.ParseIP("192.168.1.101").To4(),
+			IP:        net.ParseIP("192.0.2.101").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		server.leases["mac3"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x03},
-			IP:        net.ParseIP("192.168.1.102").To4(),
+			IP:        net.ParseIP("192.0.2.102").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// Set nextIP to .101 (middle of range)
-		server.nextIP = net.ParseIP("192.168.1.101").To4()
+		server.nextIP = net.ParseIP("192.0.2.101").To4()
 		server.mu.Unlock()
 
 		ip := server.findAvailableIP()
@@ -1121,9 +1128,9 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		// Expected: First loop searches .102-.103 (all taken), then wrap-around
 		//           checks .100 (expired, so available) -> return .100
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.103"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.103"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -1133,36 +1140,36 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		// .100 is expired
 		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
-			IP:        net.ParseIP("192.168.1.100").To4(),
+			IP:        net.ParseIP("192.0.2.100").To4(),
 			ExpiresAt: time.Now().Add(-time.Hour), // Expired
 		}
 		// .101 is active
 		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
-			IP:        net.ParseIP("192.168.1.101").To4(),
+			IP:        net.ParseIP("192.0.2.101").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// .102 is active
 		server.leases["mac3"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x03},
-			IP:        net.ParseIP("192.168.1.102").To4(),
+			IP:        net.ParseIP("192.0.2.102").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// .103 is active
 		server.leases["mac4"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x04},
-			IP:        net.ParseIP("192.168.1.103").To4(),
+			IP:        net.ParseIP("192.0.2.103").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// Set nextIP to .102
-		server.nextIP = net.ParseIP("192.168.1.102").To4()
+		server.nextIP = net.ParseIP("192.0.2.102").To4()
 		server.mu.Unlock()
 
 		ip := server.findAvailableIP()
 
 		require.NotNil(t, ip, "should find expired IP via wrap-around")
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")),
-			"expected 192.168.1.100 (expired lease), got %s", ip)
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")),
+			"expected 192.0.2.100 (expired lease), got %s", ip)
 	})
 
 	t.Run("wrap-around updates nextIP correctly", func(t *testing.T) {
@@ -1171,9 +1178,9 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		// Available: .100, .101, .102
 		// Expected: After finding .100 via wrap-around, nextIP should be .101
 		config := &DHCPConfig{
-			ServerIP:   net.ParseIP("192.168.1.1"),
-			RangeStart: net.ParseIP("192.168.1.100"),
-			RangeEnd:   net.ParseIP("192.168.1.104"),
+			ServerIP:   net.ParseIP("192.0.2.1"),
+			RangeStart: net.ParseIP("192.0.2.100"),
+			RangeEnd:   net.ParseIP("192.0.2.104"),
 			LeaseTime:  time.Hour,
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -1182,30 +1189,30 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		server.mu.Lock()
 		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
-			IP:        net.ParseIP("192.168.1.103").To4(),
+			IP:        net.ParseIP("192.0.2.103").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
-			IP:        net.ParseIP("192.168.1.104").To4(),
+			IP:        net.ParseIP("192.0.2.104").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
-		server.nextIP = net.ParseIP("192.168.1.103").To4()
+		server.nextIP = net.ParseIP("192.0.2.103").To4()
 		server.mu.Unlock()
 
 		ip := server.findAvailableIP()
 
 		require.NotNil(t, ip)
-		assert.True(t, ip.Equal(net.ParseIP("192.168.1.100")),
-			"expected 192.168.1.100, got %s", ip)
+		assert.True(t, ip.Equal(net.ParseIP("192.0.2.100")),
+			"expected 192.0.2.100, got %s", ip)
 
 		// Verify nextIP was updated to .101
 		server.mu.RLock()
 		nextIP := server.nextIP
 		server.mu.RUnlock()
 
-		assert.True(t, nextIP.Equal(net.ParseIP("192.168.1.101")),
-			"nextIP should be 192.168.1.101 after wrap-around, got %s", nextIP)
+		assert.True(t, nextIP.Equal(net.ParseIP("192.0.2.101")),
+			"nextIP should be 192.0.2.101 after wrap-around, got %s", nextIP)
 	})
 }
 
@@ -1218,23 +1225,23 @@ func TestIncrementIP(t *testing.T) {
 	}{
 		{
 			name:     "simple increment",
-			input:    net.ParseIP("192.168.1.100"),
-			expected: net.ParseIP("192.168.1.101"),
+			input:    net.ParseIP("192.0.2.100"),
+			expected: net.ParseIP("192.0.2.101"),
 		},
 		{
 			name:     "increment with byte overflow",
-			input:    net.ParseIP("192.168.1.255"),
-			expected: net.ParseIP("192.168.2.0"),
+			input:    net.ParseIP("198.18.1.255"),
+			expected: net.ParseIP("198.18.2.0"),
 		},
 		{
 			name:     "increment with multiple byte overflow",
-			input:    net.ParseIP("192.168.255.255"),
-			expected: net.ParseIP("192.169.0.0"),
+			input:    net.ParseIP("198.18.255.255"),
+			expected: net.ParseIP("198.19.0.0"),
 		},
 		{
 			name:     "increment at network boundary",
-			input:    net.ParseIP("10.0.0.255"),
-			expected: net.ParseIP("10.0.1.0"),
+			input:    net.ParseIP("198.19.0.255"),
+			expected: net.ParseIP("198.19.1.0"),
 		},
 		{
 			name:     "increment at max IP rollover",
@@ -1260,7 +1267,7 @@ func TestIncrementIP(t *testing.T) {
 
 // TestIncrementIP_DoesNotModifyOriginal verifies incrementIP creates a copy.
 func TestIncrementIP_DoesNotModifyOriginal(t *testing.T) {
-	original := net.ParseIP("192.168.1.100").To4()
+	original := net.ParseIP("192.0.2.100").To4()
 	originalCopy := make(net.IP, len(original))
 	copy(originalCopy, original)
 
@@ -1280,32 +1287,32 @@ func TestCompareIPs(t *testing.T) {
 	}{
 		{
 			name:     "equal IPs",
-			a:        net.ParseIP("192.168.1.100"),
-			b:        net.ParseIP("192.168.1.100"),
+			a:        net.ParseIP("192.0.2.100"),
+			b:        net.ParseIP("192.0.2.100"),
 			expected: 0,
 		},
 		{
 			name:     "a less than b (last octet)",
-			a:        net.ParseIP("192.168.1.100"),
-			b:        net.ParseIP("192.168.1.200"),
+			a:        net.ParseIP("192.0.2.100"),
+			b:        net.ParseIP("192.0.2.200"),
 			expected: -1,
 		},
 		{
 			name:     "a greater than b (last octet)",
-			a:        net.ParseIP("192.168.1.200"),
-			b:        net.ParseIP("192.168.1.100"),
+			a:        net.ParseIP("192.0.2.200"),
+			b:        net.ParseIP("192.0.2.100"),
 			expected: 1,
 		},
 		{
 			name:     "a less than b (third octet)",
-			a:        net.ParseIP("192.168.1.100"),
-			b:        net.ParseIP("192.168.2.100"),
+			a:        net.ParseIP("198.18.1.100"),
+			b:        net.ParseIP("198.18.2.100"),
 			expected: -1,
 		},
 		{
 			name:     "a greater than b (first octet)",
-			a:        net.ParseIP("200.168.1.100"),
-			b:        net.ParseIP("192.168.1.100"),
+			a:        net.ParseIP("198.51.100.100"),
+			b:        net.ParseIP("192.0.2.100"),
 			expected: 1,
 		},
 		{
@@ -1349,9 +1356,9 @@ func TestDHCPServer_AddPXEOptions(t *testing.T) {
 			name:             "iPXE client with script",
 			isIPXE:           true,
 			clientArch:       archEFIx64,
-			ipxeScript:       "http://192.168.1.1:8080/boot.ipxe",
+			ipxeScript:       "http://192.0.2.1:8080/boot.ipxe",
 			bootFilename:     "ipxe.efi",
-			expectedBootFile: "http://192.168.1.1:8080/boot.ipxe",
+			expectedBootFile: "http://192.0.2.1:8080/boot.ipxe",
 		},
 		{
 			name:             "iPXE client without script",
@@ -1365,12 +1372,12 @@ func TestDHCPServer_AddPXEOptions(t *testing.T) {
 			name:             "non-iPXE client with boot filename",
 			isIPXE:           false,
 			clientArch:       archEFIx64,
-			ipxeScript:       "http://192.168.1.1:8080/boot.ipxe",
+			ipxeScript:       "http://192.0.2.1:8080/boot.ipxe",
 			bootFilename:     "ipxe.efi",
 			tftpServerName:   "pxeserver",
-			tftpServerIP:     net.ParseIP("192.168.1.1"),
+			tftpServerIP:     net.ParseIP("192.0.2.1"),
 			expectedBootFile: "ipxe.efi",
-			expectedServerIP: net.ParseIP("192.168.1.1"),
+			expectedServerIP: net.ParseIP("192.0.2.1"),
 			expectedHostname: "pxeserver",
 		},
 		{
@@ -1387,18 +1394,18 @@ func TestDHCPServer_AddPXEOptions(t *testing.T) {
 			clientArch:       archEFIx64,
 			bootFilename:     "undionly.kpxe",
 			tftpServerName:   "",
-			tftpServerIP:     net.ParseIP("10.0.0.5"),
+			tftpServerIP:     net.ParseIP("198.51.100.5"),
 			expectedBootFile: "undionly.kpxe",
-			expectedServerIP: net.ParseIP("10.0.0.5"),
+			expectedServerIP: net.ParseIP("198.51.100.5"),
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			config := &DHCPConfig{
-				ServerIP:       net.ParseIP("192.168.1.1"),
-				RangeStart:     net.ParseIP("192.168.1.100"),
-				RangeEnd:       net.ParseIP("192.168.1.200"),
+				ServerIP:       net.ParseIP("192.0.2.1"),
+				RangeStart:     net.ParseIP("192.0.2.100"),
+				RangeEnd:       net.ParseIP("192.0.2.200"),
 				IPXEScript:     tt.ipxeScript,
 				BootFilename:   tt.bootFilename,
 				TFTPServerName: tt.tftpServerName,
@@ -1433,9 +1440,9 @@ func TestDHCPServer_AddPXEOptions(t *testing.T) {
 // PXE ROMs — this test guards against regressing back to that.
 func TestDHCPServer_BootFilenameForArch(t *testing.T) {
 	cfg := &DHCPConfig{
-		ServerIP:           net.ParseIP("192.168.1.1"),
-		RangeStart:         net.ParseIP("192.168.1.100"),
-		RangeEnd:           net.ParseIP("192.168.1.200"),
+		ServerIP:           net.ParseIP("192.0.2.1"),
+		RangeStart:         net.ParseIP("192.0.2.100"),
+		RangeEnd:           net.ParseIP("192.0.2.200"),
 		BootFilename:       "ipxe.efi",
 		BootFilenameByArch: DefaultBootFilenameByArch(),
 	}
@@ -1468,9 +1475,9 @@ func TestDHCPServer_BootFilenameForArch(t *testing.T) {
 // the single BootFilename value.
 func TestDHCPServer_BootFilenameForArch_EmptyMap(t *testing.T) {
 	cfg := &DHCPConfig{
-		ServerIP:           net.ParseIP("192.168.1.1"),
-		RangeStart:         net.ParseIP("192.168.1.100"),
-		RangeEnd:           net.ParseIP("192.168.1.200"),
+		ServerIP:           net.ParseIP("192.0.2.1"),
+		RangeStart:         net.ParseIP("192.0.2.100"),
+		RangeEnd:           net.ParseIP("192.0.2.200"),
 		BootFilename:       "ipxe.efi",
 		BootFilenameByArch: map[uint16]string{},
 	}
@@ -1501,12 +1508,12 @@ func TestDefaultBootFilenameByArch(t *testing.T) {
 // would receive ipxe.efi (a UEFI binary) and silently fail.
 func TestDHCPServer_AddPXEOptions_ArchAware(t *testing.T) {
 	cfg := &DHCPConfig{
-		ServerIP:           net.ParseIP("192.168.1.1"),
-		RangeStart:         net.ParseIP("192.168.1.100"),
-		RangeEnd:           net.ParseIP("192.168.1.200"),
+		ServerIP:           net.ParseIP("192.0.2.1"),
+		RangeStart:         net.ParseIP("192.0.2.100"),
+		RangeEnd:           net.ParseIP("192.0.2.200"),
 		BootFilename:       "ipxe.efi",
 		BootFilenameByArch: DefaultBootFilenameByArch(),
-		TFTPServerIP:       net.ParseIP("192.168.1.1"),
+		TFTPServerIP:       net.ParseIP("192.0.2.1"),
 	}
 	server, err := NewDHCPServer(cfg, logging.DefaultLogger())
 	require.NoError(t, err)
@@ -1534,7 +1541,7 @@ func TestDHCPServer_SendDHCPReply(t *testing.T) {
 		mockConn := &mockPacketConn{}
 
 		req := createBaseDHCPRequest(t)
-		req.GatewayIPAddr = net.ParseIP("10.0.0.1")
+		req.GatewayIPAddr = net.ParseIP("198.51.100.1")
 
 		reply, err := dhcpv4.NewReplyFromRequest(req)
 		require.NoError(t, err)
@@ -1545,7 +1552,7 @@ func TestDHCPServer_SendDHCPReply(t *testing.T) {
 		assert.NotNil(t, mockConn.writtenData)
 		udpAddr, ok := mockConn.writtenAddr.(*net.UDPAddr)
 		require.True(t, ok)
-		assert.True(t, udpAddr.IP.Equal(net.ParseIP("10.0.0.1")))
+		assert.True(t, udpAddr.IP.Equal(net.ParseIP("198.51.100.1")))
 		assert.Equal(t, 67, udpAddr.Port)
 	})
 
@@ -1583,7 +1590,7 @@ func TestDHCPServer_SendDHCPReply(t *testing.T) {
 		mockConn := &mockPacketConn{}
 
 		req := createBaseDHCPRequest(t)
-		req.ClientIPAddr = net.ParseIP("192.168.1.50")
+		req.ClientIPAddr = net.ParseIP("192.0.2.50")
 		req.SetUnicast() // Mark as unicast
 
 		reply, err := dhcpv4.NewReplyFromRequest(req)
@@ -1595,7 +1602,7 @@ func TestDHCPServer_SendDHCPReply(t *testing.T) {
 		assert.NotNil(t, mockConn.writtenData)
 		udpAddr, ok := mockConn.writtenAddr.(*net.UDPAddr)
 		require.True(t, ok)
-		assert.True(t, udpAddr.IP.Equal(net.ParseIP("192.168.1.50")))
+		assert.True(t, udpAddr.IP.Equal(net.ParseIP("192.0.2.50")))
 		assert.Equal(t, 68, udpAddr.Port)
 	})
 
@@ -1622,7 +1629,7 @@ func TestDHCPServer_HandleDHCP(t *testing.T) {
 		mockConn := &mockPacketConn{}
 
 		req := createPXEDiscoverRequest(t)
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 
 		server.handleDHCP(mockConn, peer, req)
 
@@ -1636,11 +1643,11 @@ func TestDHCPServer_HandleDHCP(t *testing.T) {
 
 		// First get an IP via discover
 		discoverReq := createPXEDiscoverRequest(t)
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 		server.handleDHCP(mockConn, peer, discoverReq)
 
 		// Now send a request
-		requestReq := createPXERequestRequest(t, net.ParseIP("192.168.1.100"))
+		requestReq := createPXERequestRequest(t, net.ParseIP("192.0.2.100"))
 		server.handleDHCP(mockConn, peer, requestReq)
 
 		// Verify an ACK was sent
@@ -1653,7 +1660,7 @@ func TestDHCPServer_HandleDHCP(t *testing.T) {
 
 		req := createPXEDiscoverRequest(t)
 		req.ClientHWAddr = net.HardwareAddr{0, 0, 0, 0, 0, 0}
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 
 		server.handleDHCP(mockConn, peer, req)
 
@@ -1667,7 +1674,7 @@ func TestDHCPServer_HandleDHCP(t *testing.T) {
 
 		req := createPXEDiscoverRequest(t)
 		req.ClientHWAddr = nil
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 
 		server.handleDHCP(mockConn, peer, req)
 
@@ -1680,7 +1687,7 @@ func TestDHCPServer_HandleDHCP(t *testing.T) {
 		mockConn := &mockPacketConn{}
 
 		req := createBaseDHCPRequest(t) // Non-PXE request
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 
 		server.handleDHCP(mockConn, peer, req)
 
@@ -1699,7 +1706,7 @@ func TestDHCPServer_HandleDHCP(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 
 		// Should not panic
 		server.handleDHCP(mockConn, peer, req)
@@ -1716,7 +1723,7 @@ func TestDHCPServer_HandleDHCP(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 
 		server.handleDHCP(mockConn, peer, req)
 
@@ -1751,7 +1758,7 @@ func TestDHCPServer_HandleDiscover(t *testing.T) {
 		mockConn := &mockPacketConn{}
 
 		req := createPXEDiscoverRequest(t)
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 
 		server.handleDiscover(mockConn, peer, req)
 
@@ -1767,7 +1774,7 @@ func TestDHCPServer_HandleDiscover(t *testing.T) {
 		mockConn := &mockPacketConn{}
 
 		req := createBaseDHCPRequest(t)
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 
 		server.handleDiscover(mockConn, peer, req)
 
@@ -1776,31 +1783,31 @@ func TestDHCPServer_HandleDiscover(t *testing.T) {
 
 	t.Run("sets correct options in offer", func(t *testing.T) {
 		config := &DHCPConfig{
-			ServerIP:       net.ParseIP("192.168.1.1"),
+			ServerIP:       net.ParseIP("192.0.2.1"),
 			SubnetMask:     net.ParseIP("255.255.255.0"),
-			RangeStart:     net.ParseIP("192.168.1.100"),
-			RangeEnd:       net.ParseIP("192.168.1.200"),
+			RangeStart:     net.ParseIP("192.0.2.100"),
+			RangeEnd:       net.ParseIP("192.0.2.200"),
 			LeaseTime:      time.Hour,
-			Router:         net.ParseIP("192.168.1.1"),
+			Router:         net.ParseIP("192.0.2.1"),
 			DNSServers:     []net.IP{net.ParseIP("8.8.8.8")},
 			BootFilename:   "ipxe.efi",
 			TFTPServerName: "pxeserver",
-			TFTPServerIP:   net.ParseIP("192.168.1.1"),
+			TFTPServerIP:   net.ParseIP("192.0.2.1"),
 		}
 		server, err := NewDHCPServer(config, logging.DefaultLogger())
 		require.NoError(t, err)
 
 		mockConn := &mockPacketConn{}
 		req := createPXEDiscoverRequest(t)
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 
 		server.handleDiscover(mockConn, peer, req)
 
 		resp, err := dhcpv4.FromBytes(mockConn.writtenData)
 		require.NoError(t, err)
 
-		assert.True(t, resp.YourIPAddr.Equal(net.ParseIP("192.168.1.100")))
-		assert.True(t, resp.ServerIPAddr.Equal(net.ParseIP("192.168.1.1")))
+		assert.True(t, resp.YourIPAddr.Equal(net.ParseIP("192.0.2.100")))
+		assert.True(t, resp.ServerIPAddr.Equal(net.ParseIP("192.0.2.1")))
 	})
 }
 
@@ -1812,11 +1819,11 @@ func TestDHCPServer_HandleRequest(t *testing.T) {
 
 		// First do discover to create lease
 		discoverReq := createPXEDiscoverRequest(t)
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 		server.handleDiscover(mockConn, peer, discoverReq)
 
 		// Now do request
-		req := createPXERequestRequest(t, net.ParseIP("192.168.1.100"))
+		req := createPXERequestRequest(t, net.ParseIP("192.0.2.100"))
 		server.handleRequest(mockConn, peer, req)
 
 		assert.NotNil(t, mockConn.writtenData)
@@ -1836,7 +1843,7 @@ func TestDHCPServer_HandleRequest(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+		peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 		server.handleRequest(mockConn, peer, req)
 
 		assert.Nil(t, mockConn.writtenData)
@@ -1853,7 +1860,7 @@ func TestServer_GatewayDecidesRouterOption(t *testing.T) {
 		gateway string
 	}{
 		{name: "no gateway", gateway: ""},
-		{name: "gateway", gateway: "192.168.1.1"},
+		{name: "gateway", gateway: "192.0.2.1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server, err := NewServer(&ServerConfig{
@@ -1863,8 +1870,8 @@ func TestServer_GatewayDecidesRouterOption(t *testing.T) {
 				EnableDHCP:     true,
 				DHCPServerIP:   "127.0.0.1",
 				DHCPInterface:  "lo",
-				DHCPRangeStart: "192.168.1.100",
-				DHCPRangeEnd:   "192.168.1.200",
+				DHCPRangeStart: "192.0.2.100",
+				DHCPRangeEnd:   "192.0.2.200",
 				DHCPSubnetMask: "255.255.255.0",
 				DHCPLeaseTime:  time.Hour,
 				DHCPGateway:    tt.gateway,
@@ -1874,11 +1881,11 @@ func TestServer_GatewayDecidesRouterOption(t *testing.T) {
 			}, logging.DefaultLogger())
 			require.NoError(t, err)
 
-			peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+			peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 			offerConn := &mockPacketConn{}
 			server.dhcpServer.handleDiscover(offerConn, peer, createPXEDiscoverRequest(t))
 			ackConn := &mockPacketConn{}
-			server.dhcpServer.handleRequest(ackConn, peer, createPXERequestRequest(t, net.ParseIP("192.168.1.100")))
+			server.dhcpServer.handleRequest(ackConn, peer, createPXERequestRequest(t, net.ParseIP("192.0.2.100")))
 
 			for kind, conn := range map[string]*mockPacketConn{"offer": offerConn, "ack": ackConn} {
 				resp, err := dhcpv4.FromBytes(conn.writtenData)
@@ -1906,8 +1913,8 @@ func TestServer_DNSOptionCarriesEveryServer(t *testing.T) {
 		EnableDHCP:     true,
 		DHCPServerIP:   "127.0.0.1",
 		DHCPInterface:  "lo",
-		DHCPRangeStart: "192.168.1.100",
-		DHCPRangeEnd:   "192.168.1.200",
+		DHCPRangeStart: "192.0.2.100",
+		DHCPRangeEnd:   "192.0.2.200",
 		DHCPSubnetMask: "255.255.255.0",
 		DHCPLeaseTime:  time.Hour,
 		DHCPDNS:        servers,
@@ -1917,11 +1924,11 @@ func TestServer_DNSOptionCarriesEveryServer(t *testing.T) {
 	}, logging.DefaultLogger())
 	require.NoError(t, err)
 
-	peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+	peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 	offerConn := &mockPacketConn{}
 	server.dhcpServer.handleDiscover(offerConn, peer, createPXEDiscoverRequest(t))
 	ackConn := &mockPacketConn{}
-	server.dhcpServer.handleRequest(ackConn, peer, createPXERequestRequest(t, net.ParseIP("192.168.1.100")))
+	server.dhcpServer.handleRequest(ackConn, peer, createPXERequestRequest(t, net.ParseIP("192.0.2.100")))
 
 	for kind, conn := range map[string]*mockPacketConn{"offer": offerConn, "ack": ackConn} {
 		resp, err := dhcpv4.FromBytes(conn.writtenData)
@@ -1965,9 +1972,9 @@ func TestDHCPServer_ThreadSafety(t *testing.T) {
 // TestDHCPServer_LeaseExpiration tests that expired leases are properly handled.
 func TestDHCPServer_LeaseExpiration(t *testing.T) {
 	config := &DHCPConfig{
-		ServerIP:   net.ParseIP("192.168.1.1"),
-		RangeStart: net.ParseIP("192.168.1.100"),
-		RangeEnd:   net.ParseIP("192.168.1.100"), // Only 1 IP
+		ServerIP:   net.ParseIP("192.0.2.1"),
+		RangeStart: net.ParseIP("192.0.2.100"),
+		RangeEnd:   net.ParseIP("192.0.2.100"), // Only 1 IP
 		LeaseTime:  10 * time.Millisecond,
 	}
 	server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -2004,18 +2011,18 @@ func TestDHCPServer_LeaseExpiration(t *testing.T) {
 func createTestDHCPServer(t *testing.T) *DHCPServer {
 	t.Helper()
 	config := &DHCPConfig{
-		ServerIP:       net.ParseIP("192.168.1.1"),
-		BroadcastIP:    net.ParseIP("192.168.1.255"),
+		ServerIP:       net.ParseIP("192.0.2.1"),
+		BroadcastIP:    net.ParseIP("192.0.2.255"),
 		SubnetMask:     net.ParseIP("255.255.255.0"),
-		RangeStart:     net.ParseIP("192.168.1.100"),
-		RangeEnd:       net.ParseIP("192.168.1.200"),
+		RangeStart:     net.ParseIP("192.0.2.100"),
+		RangeEnd:       net.ParseIP("192.0.2.200"),
 		LeaseTime:      time.Hour,
-		Router:         net.ParseIP("192.168.1.1"),
+		Router:         net.ParseIP("192.0.2.1"),
 		DNSServers:     []net.IP{net.ParseIP("8.8.8.8")},
 		TFTPServerName: "pxeserver",
-		TFTPServerIP:   net.ParseIP("192.168.1.1"),
+		TFTPServerIP:   net.ParseIP("192.0.2.1"),
 		BootFilename:   "ipxe.efi",
-		IPXEScript:     "http://192.168.1.1:8080/boot.ipxe",
+		IPXEScript:     "http://192.0.2.1:8080/boot.ipxe",
 	}
 	server, err := NewDHCPServer(config, logging.DefaultLogger())
 	require.NoError(t, err)

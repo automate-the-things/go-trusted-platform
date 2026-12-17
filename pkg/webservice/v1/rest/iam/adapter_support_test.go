@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/iamtransport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
@@ -191,13 +192,13 @@ func TestSupportsOperation_EmbeddedTableMatchesTransport(t *testing.T) {
 	ctx := context.Background()
 	client, f := embeddedIAM(t)
 	adapter := NewQuicBaaSIAMAdapter(client)
-	for _, op := range []string{OpValidatePolicy, OpUpdatePolicy, OpUpdateApp, OpRotateAppSecret, OpTestPolicy} {
+	for _, op := range []string{opValidatePolicy, opUpdatePolicy, opUpdateApp, opRotateAppSecret, opTestPolicy} {
 		method, ok := backendMethods[op]
 		require.True(t, ok, op)
 		_, err := f.SDK().Transport().Request(ctx, method.service, method.method, nil)
-		assert.Equal(t, isUnknownMethod(err), !adapter.SupportsOperation(ctx, op), op)
+		assert.Equal(t, isUnknownMethod(err), !adapter.supportsOperation(ctx, op), op)
 	}
-	assert.True(t, adapter.SupportsOperation(ctx, "GetApp"), "an operation outside the table is served")
+	assert.True(t, adapter.supportsOperation(ctx, "GetApp"), "an operation outside the table is served")
 }
 
 // The embedded server's answer to a real TestPolicy call matches what
@@ -218,7 +219,7 @@ func TestTestPolicy_EmbeddedAnswerMatchesCapability(t *testing.T) {
 		Action:     "read",
 		Resource:   "kv://x",
 	})
-	assert.Equal(t, err == nil, adapter.SupportsOperation(ctx, OpTestPolicy), "TestPolicy err: %v", err)
+	assert.Equal(t, err == nil, adapter.supportsOperation(ctx, opTestPolicy), "TestPolicy err: %v", err)
 }
 
 // inventoryClaimingClient has a SupportsMethod lookup that claims every
@@ -245,20 +246,20 @@ func TestSupportsOperation_NoPlatformMethodInventory(t *testing.T) {
 	client, _ := embeddedIAM(t)
 	claiming := &inventoryClaimingClient{Client: client}
 	unplaced := NewQuicBaaSIAMAdapter(claiming)
-	remote := NewQuicBaaSIAMAdapter(claiming, WithEmbeddedTransport(false))
+	remote := NewQuicBaaSIAMAdapter(iamtransport.State(claiming, false))
 	for op := range backendMethods {
-		assert.False(t, unplaced.SupportsOperation(ctx, op), "%s is not advertised from a client's own lookup", op)
-		assert.True(t, remote.SupportsOperation(ctx, op), "a remote service is offered %s until it refuses it", op)
+		assert.False(t, unplaced.supportsOperation(ctx, op), "%s is not advertised from a client's own lookup", op)
+		assert.True(t, remote.supportsOperation(ctx, op), "a remote service is offered %s until it refuses it", op)
 	}
 	assert.Zero(t, claiming.calls, "no platform-defined inventory call is made")
 }
 
 // TestRouter_ClientWithoutDiscoveryIsUnsupported: a client exposing only
-// IAMClient (no OperationSupport) gives no affirmative answer, so every
+// IAMClient (no operationSupport) gives no affirmative answer, so every
 // backend-dependent route is reported unsupported, never enabled.
 func TestRouter_ClientWithoutDiscoveryIsUnsupported(t *testing.T) {
 	var client IAMClient = &mockIAMClient{}
-	_, discovers := client.(OperationSupport)
+	_, discovers := client.(operationSupport)
 	require.False(t, discovers, "the fixture has no capability discovery")
 	gates := capabilityGates(t, client)
 	require.Len(t, gates, 10, "every backend-dependent route carries a capability gate")
@@ -276,20 +277,20 @@ func TestSupportsOperation_UnrecognizedClientNeedsExplicitSupport(t *testing.T) 
 	wrapped := &createCapturingClient{Client: client}
 
 	unknown := NewQuicBaaSIAMAdapter(wrapped)
-	for _, op := range []string{OpValidatePolicy, OpUpdatePolicy, OpUpdateApp, OpRotateAppSecret, OpTestPolicy} {
-		assert.False(t, unknown.SupportsOperation(ctx, op), "unknown support disables %s", op)
+	for _, op := range []string{opValidatePolicy, opUpdatePolicy, opUpdateApp, opRotateAppSecret, opTestPolicy} {
+		assert.False(t, unknown.supportsOperation(ctx, op), "unknown support disables %s", op)
 	}
-	assert.True(t, unknown.SupportsOperation(ctx, "GetApp"), "an operation outside the table is served")
+	assert.True(t, unknown.supportsOperation(ctx, "GetApp"), "an operation outside the table is served")
 
-	embeddedAdapter := NewQuicBaaSIAMAdapter(wrapped, WithEmbeddedTransport(true))
-	remote := NewQuicBaaSIAMAdapter(wrapped, WithEmbeddedTransport(false))
+	embeddedAdapter := NewQuicBaaSIAMAdapter(iamtransport.State(wrapped, true))
+	remote := NewQuicBaaSIAMAdapter(iamtransport.State(wrapped, false))
 	for op, dispatched := range embeddedDispatches {
-		assert.Equal(t, dispatched, embeddedAdapter.SupportsOperation(ctx, op), "embedded %s", op)
-		assert.True(t, remote.SupportsOperation(ctx, op),
+		assert.Equal(t, dispatched, embeddedAdapter.supportsOperation(ctx, op), "embedded %s", op)
+		assert.True(t, remote.supportsOperation(ctx, op),
 			"a remote IAM service is offered %s until it refuses it", op)
 	}
 
-	assert.Equal(t, embeddedDispatches[OpRotateAppSecret], NewQuicBaaSIAMAdapter(client).SupportsOperation(ctx, OpRotateAppSecret),
+	assert.Equal(t, embeddedDispatches[opRotateAppSecret], NewQuicBaaSIAMAdapter(client).supportsOperation(ctx, opRotateAppSecret),
 		"the SDK client's own embedded transport is recognised at construction")
 }
 
@@ -302,34 +303,55 @@ func TestSupportsOperation_RemoteLearnsRefusal(t *testing.T) {
 	client, _ := embeddedIAM(t)
 	// The wrapped embedded transport answers every gated method as
 	// unknown, as a remote service that lacks them would.
-	remote := NewQuicBaaSIAMAdapter(&createCapturingClient{Client: client}, WithEmbeddedTransport(false))
+	remote := NewQuicBaaSIAMAdapter(iamtransport.State(&createCapturingClient{Client: client}, false))
 	app, err := client.App().Register(ctx, supportTenant, &iamsdk.RegisterAppRequest{Name: "remote-learns", Type: iamsdk.ApplicationTypeService, GrantTypes: []iamsdk.GrantType{iamsdk.ParseGrantType("client_credentials")}})
 	require.NoError(t, err)
 	calls := map[string]func() error{
-		OpValidatePolicy: func() error {
+		opValidatePolicy: func() error {
 			_, err := remote.ValidatePolicy(ctx, supportTenant, "spec:\n  rules:\n    - name: ok\n      actions: [read]\n")
 			return err
 		},
-		OpUpdateApp: func() error {
+		opUpdateApp: func() error {
 			_, err := remote.UpdateApp(ctx, supportTenant, app.ClientID, &iamsdk.UpdateAppRequest{})
 			return err
 		},
-		OpRotateAppSecret: func() error {
+		opRotateAppSecret: func() error {
 			_, err := remote.RotateAppSecret(ctx, supportTenant, app.ClientID)
 			return err
 		},
 	}
 	for op, call := range calls {
-		require.True(t, remote.SupportsOperation(ctx, op), "%s offered before any refusal", op)
+		require.True(t, remote.supportsOperation(ctx, op), "%s offered before any refusal", op)
 		require.Error(t, call(), op)
-		assert.False(t, remote.SupportsOperation(ctx, op), "%s reported unsupported once refused", op)
+		assert.False(t, remote.supportsOperation(ctx, op), "%s reported unsupported once refused", op)
 	}
 
-	other := NewQuicBaaSIAMAdapter(&createCapturingClient{Client: client}, WithEmbeddedTransport(false))
-	other.noteUnsupported(OpTestPolicy, errors.New("backend unavailable"))
-	assert.True(t, other.SupportsOperation(ctx, OpTestPolicy), "a failure other than an unknown method keeps the operation offered")
-	other.noteUnsupported(OpTestPolicy, status.Error(codes.Unimplemented, "no"))
-	assert.False(t, other.SupportsOperation(ctx, OpTestPolicy))
+	other := NewQuicBaaSIAMAdapter(iamtransport.State(&createCapturingClient{Client: client}, false))
+	other.noteUnsupported(opTestPolicy, errors.New("backend unavailable"))
+	assert.True(t, other.supportsOperation(ctx, opTestPolicy), "a failure other than an unknown method keeps the operation offered")
+	other.noteUnsupported(opTestPolicy, status.Error(codes.Unimplemented, "no"))
+	assert.False(t, other.supportsOperation(ctx, opTestPolicy))
+}
+
+// TestSupportsOperation_ConcurrentReadKeepsRefusal: capability reads racing
+// a confirmed refusal never bring the operation back: only refusals are
+// cached, so no read can store an affirmative answer over one.
+func TestSupportsOperation_ConcurrentReadKeepsRefusal(t *testing.T) {
+	ctx := context.Background()
+	for i := 0; i < 50; i++ {
+		remote := NewQuicBaaSIAMAdapter(iamtransport.State(&createCapturingClient{}, false))
+		var wg sync.WaitGroup
+		for j := 0; j < 8; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				remote.supportsOperation(ctx, opUpdatePolicy)
+			}()
+		}
+		remote.noteUnsupported(opUpdatePolicy, status.Error(codes.Unimplemented, "no"))
+		wg.Wait()
+		require.False(t, remote.supportsOperation(ctx, opUpdatePolicy), "a refusal stays after concurrent reads")
+	}
 }
 
 // Finding 4: the flat alias routes carry the same capability gate as the
@@ -354,14 +376,14 @@ func TestRouter_GatesFlatAndTenantRoutes(t *testing.T) {
 // The capabilities gate on a route follows the client's support.
 type fixedSupport map[string]bool
 
-func (f fixedSupport) SupportsOperation(_ context.Context, op string) bool { return f[op] }
+func (f fixedSupport) supportsOperation(_ context.Context, op string) bool { return f[op] }
 
 func TestBackendOp_CapabilityFollowsSupport(t *testing.T) {
 	t.Parallel()
 	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	h := &backendOperation{Handler: noop, op: OpUpdateApp, support: fixedSupport{OpUpdateApp: false}}
+	h := &backendOperation{Handler: noop, op: opUpdateApp, support: fixedSupport{opUpdateApp: false}}
 	assert.True(t, h.CapabilityUnimplemented(context.Background()))
-	h = &backendOperation{Handler: noop, op: OpUpdateApp, support: fixedSupport{OpUpdateApp: true}}
+	h = &backendOperation{Handler: noop, op: opUpdateApp, support: fixedSupport{opUpdateApp: true}}
 	assert.False(t, h.CapabilityUnimplemented(context.Background()))
 }
 
@@ -373,7 +395,7 @@ type hangingSupport struct {
 	sawDeadline chan bool
 }
 
-func (h hangingSupport) SupportsOperation(ctx context.Context, _ string) bool {
+func (h hangingSupport) supportsOperation(ctx context.Context, _ string) bool {
 	_, ok := ctx.Deadline()
 	h.sawDeadline <- ok
 	if h.ignoreCtx {
@@ -396,7 +418,7 @@ func TestBackendOp_CapabilityCheckTimesOut(t *testing.T) {
 	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	for _, ignoreCtx := range []bool{false, true} {
 		support := hangingSupport{release: make(chan struct{}), ignoreCtx: ignoreCtx, sawDeadline: make(chan bool, 1)}
-		h := &backendOperation{Handler: noop, op: OpUpdateApp, support: support, timeout: 20 * time.Millisecond}
+		h := &backendOperation{Handler: noop, op: opUpdateApp, support: support, timeout: 20 * time.Millisecond}
 		start := time.Now()
 		assert.True(t, h.CapabilityUnimplemented(context.Background()), "ignoreCtx=%v: a check that times out disables the route", ignoreCtx)
 		assert.Less(t, time.Since(start), 2*time.Second, "ignoreCtx=%v: the check is bounded by its timeout", ignoreCtx)
@@ -418,8 +440,8 @@ func TestSupportsOperation_DecoratedEmbeddedTransportIsUnknown(t *testing.T) {
 	client := iamsdk.NewClient(decoratorTransport{Transport: f.SDK().Transport()})
 	adapter := NewQuicBaaSIAMAdapter(client)
 	assert.Equal(t, transportUnknown, adapter.transport)
-	for _, op := range []string{OpValidatePolicy, OpUpdatePolicy, OpUpdateApp, OpRotateAppSecret, OpTestPolicy} {
-		assert.False(t, adapter.SupportsOperation(ctx, op), "a decorated embedded transport does not advertise %s", op)
+	for _, op := range []string{opValidatePolicy, opUpdatePolicy, opUpdateApp, opRotateAppSecret, opTestPolicy} {
+		assert.False(t, adapter.supportsOperation(ctx, op), "a decorated embedded transport does not advertise %s", op)
 	}
 }
 
@@ -432,7 +454,7 @@ type blockingSupportClient struct {
 	block   chan struct{}
 }
 
-func (c *blockingSupportClient) SupportsOperation(_ context.Context, op string) bool {
+func (c *blockingSupportClient) supportsOperation(_ context.Context, op string) bool {
 	c.mu.Lock()
 	c.started[op]++
 	c.mu.Unlock()
@@ -471,7 +493,7 @@ func TestRouter_CapabilityCheckSharedAcrossAliases(t *testing.T) {
 	}
 	support.mu.Lock()
 	defer support.mu.Unlock()
-	assert.Equal(t, map[string]int{OpValidatePolicy: 1, OpUpdatePolicy: 1, OpUpdateApp: 1, OpRotateAppSecret: 1, OpTestPolicy: 1}, support.started)
+	assert.Equal(t, map[string]int{opValidatePolicy: 1, opUpdatePolicy: 1, opUpdateApp: 1, opRotateAppSecret: 1, opTestPolicy: 1}, support.started)
 }
 
 // Finding 2: a rule effect is allow or deny in any case; anything else
