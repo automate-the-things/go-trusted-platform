@@ -180,6 +180,8 @@ var netmaskFieldNames = map[string]bool{
 	"ipv4_netmask": true,
 	"subnetmask":   true,
 	"subnet_mask":  true,
+	// pkg/ipxe DefaultSubnetMask, the PXE server's default mask (#3325).
+	"defaultsubnetmask": true,
 }
 
 // netmaskValueAt reports whether the IPv4 literal at line[start:end] is the
