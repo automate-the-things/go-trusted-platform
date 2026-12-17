@@ -2197,7 +2197,7 @@ func TestHandleGRPCError_NotFound(t *testing.T) {
 func TestHandleError_StoreNotFoundIs404(t *testing.T) {
 	t.Parallel()
 	apps := &orderedApps{}
-	adapter := NewQuicBaaSIAMAdapter(&storeMissAppsClient{cov964Client: cov964NewClient(), apps: storeMissApps{apps}})
+	adapter := NewQuicBaaSIAMAdapter(&storeMissAppsClient{cov964Client: cov964NewClient(), apps: storeMissApps{orderedApps: apps}})
 	writer := &mockHttpWriter{}
 	handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer)
 
