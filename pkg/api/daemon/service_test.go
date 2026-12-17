@@ -740,7 +740,7 @@ func TestService_Shutdown(t *testing.T) {
 			startForTest(t, svc, "tpm")
 
 			start := time.Now()
-			_, err = svc.Shutdown(ctx, &platformv1.ShutdownRequest{
+			resp, err := svc.Shutdown(ctx, &platformv1.ShutdownRequest{
 				Graceful:       false,
 				TimeoutSeconds: 1,
 			})
@@ -754,6 +754,12 @@ func TestService_Shutdown(t *testing.T) {
 			// service's stop delay.
 			if elapsed != time.Second {
 				t.Errorf("force shutdown took %v, want the 1s timeout", elapsed)
+			}
+			if resp == nil {
+				t.Fatal("Shutdown() returned a nil response")
+			}
+			if !resp.GetStatus().GetSuccess() {
+				t.Errorf("force shutdown should report success, got status %v", resp.GetStatus())
 			}
 		})
 	})
