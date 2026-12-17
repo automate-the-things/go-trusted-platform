@@ -59,7 +59,9 @@ describe('KMSService crypto wire shapes', () => {
     mockClient = createMockApiClient();
     answer(mockClient, 'get', {});
     answer(mockClient, 'post', {});
-    service = new KMSService(mockClient);
+    // A server whose HMAC tags verify: the known-broken backend's gate is
+    // covered by its own tests below.
+    service = new KMSService(mockClient, { hmacKnownBroken: false });
   });
 
   it('hash posts { data, hash } to /v1/kms/hash and maps digest', async () => {
@@ -217,11 +219,8 @@ describe('KMSService crypto wire shapes', () => {
     const { url, body } = posted(mockClient);
     expect(url.endsWith('/v1/kms/hmac/mac%20key')).toBe(true);
     expect(body).toEqual({ data: 'bXNn', hash: wire });
-    // Each tag is checked against the verify route before it is answered.
-    expect(mockClient.post).toHaveBeenCalledTimes(2);
-    const check = vi.mocked(mockClient.post).mock.calls[1];
-    expect(String(check?.[0]).endsWith('/v1/kms/hmac/mac%20key/verify')).toBe(true);
-    expect(check?.[1]).toEqual({ data: 'bXNn', hmac: tag, hash: wire });
+    // Computing a tag is one request: verifying it is verifyHMAC's own.
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(resp.success).toBe(true);
     expect(resp.data?.hmac).toBe(tag);
     expect(resp.data?.keyId).toBe('mac key');
@@ -270,10 +269,10 @@ describe('KMSService crypto wire shapes', () => {
 
   it('a fresh client verifies a tag another client generated', async () => {
     answerMac(mockClient, { key_id: 'k', hmac: TAG256 });
-    const mac = await new KMSService(mockClient).hmac({ keyId: 'k', message: 'bXNn' });
+    const mac = await new KMSService(mockClient, { hmacKnownBroken: false }).hmac({ keyId: 'k', message: 'bXNn' });
     expect(mac.success).toBe(true);
     vi.mocked(mockClient.post).mockClear();
-    const resp = await new KMSService(mockClient).verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: mac.data?.hmac ?? '' });
+    const resp = await new KMSService(mockClient, { hmacKnownBroken: false }).verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: mac.data?.hmac ?? '' });
     expect(resp.success).toBe(true);
     expect(resp.data?.valid).toBe(true);
     const { url, body } = posted(mockClient);
@@ -283,7 +282,6 @@ describe('KMSService crypto wire shapes', () => {
 
   it.each([
     ['answers valid=false', (c: ApiClient) => answerMac(c, { key_id: 'k', hmac: TAG256 }, false)],
-    ['answers no boolean verdict', (c: ApiClient) => answerMac(c, { key_id: 'k', hmac: TAG256 }, 'true')],
     [
       'fails the verify request',
       (c: ApiClient) => {
@@ -296,33 +294,41 @@ describe('KMSService crypto wire shapes', () => {
         );
       },
     ],
-  ])('hmac refuses a tag when the server %s for it', async (_name, setup) => {
-    // The pinned go-quicbaas keys each HMAC with a fresh data key: its tags
-    // never verify, so they are no usable HMAC.
+  ])('on a working backend hmac answers the tag even when the verify route %s', async (_name, setup) => {
+    // A key rotation or a transient verify error after the tag is computed
+    // is no failure of the computation: hmac() never asks the verify route.
     setup(mockClient);
     const resp = await service.hmac({ keyId: 'k', message: 'bXNn' });
-    expect(resp.success).toBe(false);
-    expect(resp.error?.code).toBe('HMAC_UNVERIFIABLE');
-    expect(resp.data).toBeUndefined();
+    expect(resp.success).toBe(true);
+    expect(resp.data?.hmac).toBe(TAG256);
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
   });
 
-  it('an invalid verdict leaves later HMAC operations on every key to the server', async () => {
-    // A rotation between compute and verify answers valid=false on a
-    // healthy backend: that verdict is the answer to that call only.
-    answerMac(mockClient, { key_id: 'k', hmac: TAG256 }, false);
-    expect((await service.hmac({ keyId: 'k', message: 'bXNn' })).success).toBe(false);
-    const stale = await service.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: TAG256 });
-    expect(stale.success).toBe(true);
-    expect(stale.data?.valid).toBe(false);
-    answerMac(mockClient, { key_id: 'other', hmac: TAG256 }, true);
-    const mac = await service.hmac({ keyId: 'other', message: 'bXNn' });
-    expect(mac.success).toBe(true);
-    expect(mac.data?.hmac).toBe(TAG256);
-    const ver = await service.verifyHMAC({ keyId: 'other', message: 'bXNn', hmac: TAG256 });
-    expect(ver.success).toBe(true);
-    expect(ver.data?.valid).toBe(true);
-    expect(mockClient.post).toHaveBeenCalledTimes(6);
+  it('on a working backend a failed verify request keeps its own HTTP error', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: false, error: { code: 'HTTP_503', message: 'unavailable' } } as never);
+    const resp = await service.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: TAG256 });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe('HTTP_503');
   });
+
+  it.each([undefined, { hmacKnownBroken: true }])(
+    'the known-broken backend (options %o) refuses hmac with HMAC_UNAVAILABLE and sends nothing',
+    async (options) => {
+      // The pinned go-quicbaas keys each HMAC with a fresh data key
+      // (go-quicbaas#1782): its tags never verify, so none is computed.
+      answerMac(mockClient, { key_id: 'k', hmac: TAG256 });
+      const gated = new KMSService(mockClient, options);
+      const resp = await gated.hmac({ keyId: 'k', message: 'bXNn' });
+      expect(resp.success).toBe(false);
+      expect(resp.error?.code).toBe('HMAC_UNAVAILABLE');
+      expect(resp.data).toBeUndefined();
+      expect(mockClient.post).not.toHaveBeenCalled();
+      // Verification stays the server's verdict on the gated backend too.
+      const ver = await gated.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: TAG256 });
+      expect(ver.success).toBe(true);
+      expect(ver.data?.valid).toBe(true);
+    },
+  );
 
   it('verifyHMAC accepts the tag, key, hash and key version hmac() answered', async () => {
     answerMac(mockClient, { key_id: 'k1', hmac: TAG384 });
@@ -510,6 +516,33 @@ describe('KMSService crypto wire shapes', () => {
   it('generateDataKey sends algorithm and key_size when given', async () => {
     await service.generateDataKey({ keyId: 'kek', algorithm: 'AES_256', keySize: 256 });
     expect(posted(mockClient).body).toEqual({ key_id: 'kek', algorithm: 'AES_256', key_size: 256 });
+  });
+
+  // NaN and Infinity serialize as null, which the server reads as 0, its
+  // default size: a bad size must fail, not mint a default key (#3107).
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+    ['a fraction', 128.5],
+    ['a negative size', -256],
+    ['a string', '256'],
+  ])('both data-key calls refuse %s as keySize and send nothing', async (_name, keySize) => {
+    const plain = await service.generateDataKey({ keyId: 'kek', keySize: keySize as never });
+    const wrapped = await service.generateWrappedDataKey({ wrappingKeyId: 'wk', keySize: keySize as never });
+    for (const resp of [plain, wrapped]) {
+      expect(resp.success).toBe(false);
+      expect(resp.error?.code).toBe('INVALID_KEY_SIZE');
+    }
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('both data-key calls send keySize 0 as the documented default', async () => {
+    await service.generateDataKey({ keyId: 'kek', keySize: 0 });
+    await service.generateWrappedDataKey({ wrappingKeyId: 'wk', keySize: 0 });
+    const calls = vi.mocked(mockClient.post).mock.calls;
+    expect(calls[0]?.[1]).toEqual({ key_id: 'kek', key_size: 0 });
+    expect(calls[1]?.[1]).toEqual({ wrapping_key_id: 'wk', key_size: 0 });
   });
 
   it('generateDataKey refuses a nonempty context and sends no request', async () => {
