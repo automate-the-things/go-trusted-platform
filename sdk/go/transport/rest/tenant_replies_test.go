@@ -84,7 +84,6 @@ func TestDecodeTenantList(t *testing.T) {
 	}
 }
 
-
 // TestDecodeTenant_CreatedIsPending: the daemon serializes a new tenant's
 // state as "created" (tenant.StateCreated); both REST reply shapes decode it
 // to PENDING, as the gRPC server maps it, not UNSPECIFIED (#3359).
