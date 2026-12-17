@@ -973,6 +973,93 @@ func noExistingUser(ctx context.Context, mockUserDAO *MockUserDAO) {
 		}).Return(nil)
 }
 
+// supersededOwnerInvitation is a tenant's owner invitation record after a
+// reissue to b@example.com was accepted: the record kept the ID the earlier
+// recipient a@example.com registered with (#3359).
+func supersededOwnerInvitation() (*entities.Invitation, *entities.User, *entities.User) {
+	issued := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	accepted := issued.Add(time.Hour)
+	inv := &entities.Invitation{
+		ID: 42, TenantID: "tenant-t", Email: "b@example.com", Token: "tok-b",
+		Status: entities.InvitationStatusAccepted, InitialAdmin: true,
+		CreatedAt: issued, AcceptedAt: &accepted,
+	}
+	earlier := &entities.User{
+		ID: 7, Email: "a@example.com", TenantID: "tenant-t", IsTenantOwner: true,
+		InvitationID: 42, CreatedAt: issued.Add(-time.Hour),
+	}
+	replacement := &entities.User{
+		ID: 8, Email: "b@example.com", TenantID: "tenant-t", IsTenantOwner: true,
+		InvitationID: 42, CreatedAt: issued.Add(time.Minute),
+	}
+	return inv, earlier, replacement
+}
+
+// TestWorkspace_SupersededOwnerRecipientFailsLoginAfterTheReplacementAccepts:
+// the recipient of a superseded owner invitation registered a passkey on its
+// token; once the reissue's recipient accepts, the record is accepted under
+// the same ID, and the earlier recipient's login must still be refused while
+// the replacement's succeeds (#3359).
+func TestWorkspace_SupersededOwnerRecipientFailsLoginAfterTheReplacementAccepts(t *testing.T) {
+	ctx := context.Background()
+	inv, earlier, replacement := supersededOwnerInvitation()
+
+	users := new(MockUserServicer)
+	invitations := new(MockInvitationServicer)
+	tenants := new(MockTenantManager)
+	service := NewTenantUserService(&TenantUserServiceConfig{
+		Logger:            newTestLogger(),
+		UserService:       users,
+		InvitationService: invitations,
+		TenantManager:     tenants,
+	})
+	users.On("GetByEmail", ctx, earlier.Email).Return(earlier, nil)
+	users.On("GetByEmail", ctx, replacement.Email).Return(replacement, nil)
+	invitations.On("GetByID", ctx, uint64(42)).Return(inv, nil)
+	tenants.On("GetTenant", ctx, "tenant-t").
+		Return(&tenant.TenantEntity{ID: "tenant-t", Name: "tenant-t"}, nil)
+
+	workspace, err := service.Workspace(ctx, earlier.Email)
+	var unfinished ErrRedemptionUnfinished
+	require.ErrorAs(t, err, &unfinished, "the superseded recipient reached the tenant")
+	assert.Empty(t, workspace)
+
+	workspace, err = service.Workspace(ctx, replacement.Email)
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-t", workspace)
+}
+
+// TestTenantHasOwner_SupersededRecipientIsNotTheOwner: an owner-flagged user
+// whose invitation record was reissued and accepted by someone else does
+// not own the tenant; the replacement does (#3359).
+func TestTenantHasOwner_SupersededRecipientIsNotTheOwner(t *testing.T) {
+	ctx := context.Background()
+	inv, earlier, replacement := supersededOwnerInvitation()
+
+	for name, tc := range map[string]struct {
+		users []*entities.User
+		want  bool
+	}{
+		"earlier recipient only": {users: []*entities.User{earlier}, want: false},
+		"replacement":            {users: []*entities.User{earlier, replacement}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockInvDAO := new(MockInvitationDAO)
+			mockUserDAO := new(MockUserDAO)
+			mockUserDAO.On("ForEachPage", ctx, mock.Anything, mock.Anything).
+				Run(func(args mock.Arguments) {
+					fn := args.Get(2).(datastore.PagerFunc[*entities.User])
+					_ = fn(datastore.PageResult[*entities.User]{Entities: tc.users, Page: 1, PageSize: 100})
+				}).Return(nil)
+			mockInvDAO.On("Get", ctx, uint64(42)).Return(inv, nil)
+
+			owned, err := NewInvitationService(logging.DefaultLogger(), mockInvDAO, mockUserDAO).TenantHasOwner(ctx, "tenant-t")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, owned)
+		})
+	}
+}
+
 // TestInvitationService_CreateInitialAdmin_PersistsTheMarker asserts the marker
 // reaches the DAO, not merely the returned struct.
 //

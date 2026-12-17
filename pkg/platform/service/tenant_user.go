@@ -663,7 +663,9 @@ func (s *TenantUserService) Workspace(ctx context.Context, email string) (string
 		if err != nil || inv == nil {
 			return "", ErrRedemptionUnfinished{Email: email, InvitationID: user.InvitationID}
 		}
-		if inv.Status != entities.InvitationStatusAccepted {
+		if !completedBy(inv, user) {
+			// Unaccepted, or accepted by the recipient of a reissue that
+			// superseded this user's invitation (#3359).
 			return "", ErrRedemptionUnfinished{Email: email, InvitationID: user.InvitationID, Status: inv.Status}
 		}
 	}
