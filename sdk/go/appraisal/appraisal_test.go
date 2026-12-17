@@ -19,6 +19,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -28,6 +29,7 @@ import (
 	"go/token"
 	"io/fs"
 	"math/big"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +204,64 @@ func TestChannelBindingMatchesXKMS(t *testing.T) {
 	require.Error(t, gotErr)
 	var cbe *appraisal.ChannelBindingError
 	require.True(t, errors.As(gotErr, &cbe), "want *appraisal.ChannelBindingError, got %T", gotErr)
+}
+
+// handshake completes a TLS 1.3 handshake over an in-memory pipe and returns
+// the client's and the server's connection state.
+func handshake(t *testing.T) (client, server tls.ConnectionState) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "appraisal-tls"},
+		DNSNames:     []string{"appraisal-tls"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+
+	cConn, sConn := net.Pipe()
+	t.Cleanup(func() { _ = cConn.Close(); _ = sConn.Close() })
+	srv := tls.Server(sConn, &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}},
+	})
+	cli := tls.Client(cConn, &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		ServerName: "appraisal-tls",
+		RootCAs:    roots,
+	})
+	errc := make(chan error, 1)
+	go func() { errc <- srv.HandshakeContext(context.Background()) }()
+	require.NoError(t, cli.HandshakeContext(context.Background()))
+	require.NoError(t, <-errc)
+	return cli.ConnectionState(), srv.ConnectionState()
+}
+
+// TestChannelBindingOfHandshakeMatchesXKMS proves ChannelBinding accepts the
+// state of a completed TLS handshake and returns the same nonempty binding as
+// go-xkms for it, and that both ends of the connection derive the same value.
+func TestChannelBindingOfHandshakeMatchesXKMS(t *testing.T) {
+	client, server := handshake(t)
+
+	got, err := appraisal.ChannelBinding(&client)
+	require.NoError(t, err)
+	require.NotEmpty(t, got)
+	want, err := xkms.PeerChannelBinding(&client)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	peer, err := appraisal.ChannelBinding(&server)
+	require.NoError(t, err)
+	require.Equal(t, got, peer, "client and server must derive the same binding")
 }
 
 // oidVerifiedTPMRestricted is tcg-cap-verifiedTPMRestricted, which go-xkms
