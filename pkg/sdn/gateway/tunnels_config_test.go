@@ -268,7 +268,6 @@ func TestTunnelsService_UplinkFailureStartsNothing(t *testing.T) {
 
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 
 	var failed *ErrServiceStartFailed
@@ -291,7 +290,6 @@ func TestTunnelsService_TunnelFailureRemovesTheUplinks(t *testing.T) {
 
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	require.Error(t, gw.Start(context.Background()))
 
 	assert.Equal(t, 1, uplinks.closed, "a failed start leaves no policy routing behind")
