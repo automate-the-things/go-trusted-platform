@@ -310,6 +310,43 @@ deleted and no code changes with this inventory.
 | `src/app/(dashboard)/tpm/pcrs/page.test.tsx` | A +166/-0 | none (absent) | obsolete | written against the merge-base `src/app/(dashboard)/tpm/pcrs/page.tsx`; the console's copy is newer (row PRs); console tests: `page.extend.test.tsx` |
 | `src/app/(dashboard)/tpm/seal/page.test.tsx` | A +219/-0 | none (absent) | obsolete | written against the merge-base `src/app/(dashboard)/tpm/seal/page.tsx`; the console's copy is newer (row PRs); console tests: `page.capability-gate.test.tsx` |
 | `src/app/(dashboard)/tpm/seal/page.tsx` | M +8/-0 | `web/src/app/(dashboard)/tpm/seal/page.tsx` (console newer) | lacks, needed | refuses text above U+00FF with a clear error; the console's copy lets btoa throw a DOMException that useMutation drops silently (#1824); the branch diff applies |
+| `e2e/api-routes-regression.spec.ts` | M +39/-18 | `web/e2e/api-routes-regression.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
+| `e2e/attestation-collect.spec.ts` | A +131/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/attestation-collect.spec.ts` |
+| `e2e/auth.spec.ts` | M +10/-20 | `web/e2e/auth.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
+| `e2e/bmc-power.spec.ts` | A +203/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/bmc.spec.ts` |
+| `e2e/bmc-users.spec.ts` | A +204/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/bmc.spec.ts` |
+| `e2e/ca-operations.spec.ts` | A +184/-0 | none (absent) | lacks, needed (test) | mocked spec of `/ca`, `/ca/sign` and `/ca/verify`, goes with the needed CA pages |
+| `e2e/ca.spec.ts` | M +1/-4 | `web/e2e/ca.spec.ts` (console newer) | obsolete | the console's copy is newer and follows its own pages; the branch hunks only follow branch page changes |
+| `e2e/compute-containers.spec.ts` | A +214/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/compute-containers.spec.ts` |
+| `e2e/compute-vms.spec.ts` | A +234/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/compute-vm-detail.spec.ts` |
+| `e2e/dashboard.spec.ts` | M +10/-61 | `web/e2e/dashboard.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
+| `e2e/device-lookup.spec.ts` | A +204/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/device-lookup.spec.ts` |
+| `e2e/device-templates.spec.ts` | A +220/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/device-templates.spec.ts` |
+| `e2e/devices.spec.ts` | M +17/-29 | `web/e2e/devices.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
+| `e2e/eab.spec.ts` | A +285/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/eab.spec.ts` |
+| `e2e/fixtures/api-mock.ts` | M +3113/-133 | `web/e2e/fixtures/api-mock.ts` (console newer) | lacks, needed (part) | the console's copy is newer; port only the mock routes the five needed specs above use (admin tenants, tenant lifecycle, CA sign/verify, group update, SDN ports), not the whole +3113 |
+| `e2e/gateway-bgp.spec.ts` | A +180/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/gateway.spec.ts` |
+| `e2e/iam-groups-tenants.spec.ts` | A +242/-0 | none (absent) | lacks, needed (test) | mocked spec of group edit and `/iam/tenants`, goes with the needed IAM pages; drop its `/iam/permissions` and new-group cases, the console covers them |
+| `e2e/iam-policies.spec.ts` | A +189/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/iam-policies-apps.spec.ts` |
+| `e2e/iam.spec.ts` | M +43/-70 | `web/e2e/iam.spec.ts` (console newer) | obsolete | the console's copy is newer and follows its own pages; the branch hunks only follow branch page changes |
+| `e2e/idevid.spec.ts` | A +139/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/idevid-iak.spec.ts` and `idevid-identity.spec.ts` |
+| `e2e/invitation-accept-flow.spec.ts` | A +88/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/invitation-accept.spec.ts` |
+| `e2e/invitation-accept.spec.ts` | A +110/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/invitation-accept.spec.ts` |
+| `e2e/kms-ops.spec.ts` | A +156/-0 | none (absent) | obsolete | mocked spec of `kms/operations`, superseded by main's #2849 Crypto tools page (port #2849 with its own tests) |
+| `e2e/kms.spec.ts` | M +2/-3 | `web/e2e/kms.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
+| `e2e/networking.spec.ts` | M +1/-4 | `web/e2e/networking.spec.ts` (console newer) | obsolete | the console's copy is newer and follows its own pages; the branch hunks only follow branch page changes |
+| `e2e/platform-services.spec.ts` | A +110/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/platform-daemon.spec.ts` |
+| `e2e/platform.spec.ts` | M +4/-75 | `web/e2e/platform.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
+| `e2e/sdn-ports.spec.ts` | A +159/-0 | none (absent) | lacks, needed (test) | mocked spec of the SDN bridge detail page (port list, port state), goes with it |
+| `e2e/switch-ports.spec.ts` | A +218/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/switch-harness.spec.ts` |
+| `e2e/tenant-admin.spec.ts` | A +233/-0 | none (absent) | lacks, needed (test) | mocked spec of `/admin/tenants`, goes with the needed tenant admin pages |
+| `e2e/tenant-isolation.spec.ts` | M +3/-7 | `web/e2e/tenant-isolation.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
+| `e2e/tenant-lifecycle.spec.ts` | A +167/-0 | none (absent) | lacks, needed (test) | mocked spec of `/tenant/lifecycle`, goes with it |
+| `e2e/tenant-management.spec.ts` | M +3/-3 | `web/e2e/tenant-management.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
+| `e2e/tpm-attestation.spec.ts` | M +10/-18 | `web/e2e/tpm-attestation.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
+| `e2e/tpm-keys.spec.ts` | A +251/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/tpm-admin.spec.ts` and `tpm-ops.spec.ts` |
+| `e2e/vtpm.spec.ts` | A +380/-0 | none (absent) | obsolete | mocked spec; the console covers the same pages against a real server in `web/e2e/real-server/vtpm-runtime.spec.ts`, `vtpm-templates.spec.ts` and `vtpm-bundle-*.spec.ts` |
+| `e2e/webauthn-flow.spec.ts` | M +8/-5 | `web/e2e/webauthn-flow.spec.ts` (console = merge base) | obsolete | fixed sleeps replaced by event waits (flake hardening); the console runs its copy, the merge-base version, unchanged; optional, not needed |
 
 ## Total
 
