@@ -553,7 +553,7 @@ func TestGateway_DisabledGatewayNeverStarts(t *testing.T) {
 	require.NoError(t, err)
 
 	err = gw.Start(context.Background())
-	require.ErrorIs(t, err, ErrGatewayNotEnabled)
+	require.ErrorIs(t, err, ErrConfigurationInvalid)
 	var startup *ErrStartupFailed
 	require.ErrorAs(t, err, &startup)
 	assert.Equal(t, "enabled-check", startup.Phase)
@@ -566,7 +566,7 @@ func TestGateway_DisabledGatewayNeverStarts(t *testing.T) {
 
 	// A second attempt is refused the same way: the gateway never left
 	// the stopped state.
-	require.ErrorIs(t, gw.Start(context.Background()), ErrGatewayNotEnabled)
+	require.ErrorIs(t, gw.Start(context.Background()), ErrConfigurationInvalid)
 }
 
 // Enabled set true on the config after a disabled construction does not
@@ -592,6 +592,7 @@ func TestGateway_EnabledAfterConstructionNeverStarts(t *testing.T) {
 
 	gw.GetConfig().Enabled = true
 	err = gw.Start(context.Background())
+	require.ErrorIs(t, err, ErrConfigurationInvalid)
 	var startup *ErrStartupFailed
 	require.ErrorAs(t, err, &startup)
 	assert.Equal(t, "enabled-check", startup.Phase)
