@@ -893,9 +893,33 @@ func isAppMiss(err error) bool {
 	return isStoreRecordNotFound(err.Error()) || status.Code(err) == codes.NotFound
 }
 
+// storeRecordNotFound is the error text the embedded IAM store answers for
+// an absent record (e.g. the read of a deleted application). It carries no
+// typed not-found error, so only this text, not any "not_found" in a
+// message, is read as a miss.
+const storeRecordNotFound = "iam.kv.get: not_found"
+
+// isStoreRecordNotFound reports whether errStr is the embedded IAM store's
+// missing-record error, alone or at the end of a wrapping message.
+func isStoreRecordNotFound(errStr string) bool {
+	return errStr == storeRecordNotFound || strings.HasSuffix(errStr, ": "+storeRecordNotFound)
+}
+
+// errAppListRecordMissing replaces the store's missing-record diagnostic on a
+// list: a record the tenant's index names is gone, which is a server fault,
+// never an absent resource, and its text is the store's own.
+type errAppListRecordMissing struct{ TenantID string }
+
+func (e errAppListRecordMissing) Error() string {
+	return fmt.Sprintf("list applications: tenant=%s: an application record is missing", e.TenantID)
+}
+
 func (a *QuicBaaSIAMAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int32) (*ListAppsResponse, error) {
 	resp, err := a.client.App().List(ctx, tenantID)
 	if err != nil {
+		if isAppMiss(err) {
+			return nil, errAppListRecordMissing{TenantID: tenantID}
+		}
 		return nil, err
 	}
 	// The upstream List takes no paging, so the page is cut here.
@@ -931,6 +955,10 @@ func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID s
 	}
 	app, err := a.client.App().Update(ctx, tenantID, clientID, req)
 	if err != nil {
+		// The app went between the check and the update.
+		if isAppMiss(err) {
+			return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		}
 		a.noteUnsupported(opUpdateApp, err)
 		return nil, appOperationUnsupported("app update", err)
 	}
@@ -941,7 +969,14 @@ func (a *QuicBaaSIAMAdapter) DeleteApp(ctx context.Context, tenantID, clientID s
 	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
 		return err
 	}
-	return a.client.App().Delete(ctx, tenantID, clientID)
+	if err := a.client.App().Delete(ctx, tenantID, clientID); err != nil {
+		// The app went between the check and the delete.
+		if isAppMiss(err) {
+			return ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		}
+		return err
+	}
+	return nil
 }
 
 func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error) {
@@ -953,6 +988,10 @@ func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clie
 	}
 	resp, err := a.client.App().RotateSecret(ctx, tenantID, clientID)
 	if err != nil {
+		// The app went between the check and the rotation.
+		if isAppMiss(err) {
+			return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		}
 		a.noteUnsupported(opRotateAppSecret, err)
 		return nil, appOperationUnsupported("app secret rotation", err)
 	}
