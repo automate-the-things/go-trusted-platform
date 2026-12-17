@@ -158,6 +158,8 @@ func TestDeviceExampleGuardAcceptsShortContiguousNetmasks(t *testing.T) {
 		"gateway " + short.String(),
 		"netmask " + rangeStart.String() + rangeDash + rangeEnd.String(),
 		"netmask " + short.String() + " " + rangeDash + " the /7 mask",
+		"netmask " + short.String() + rangeDash + "the default",
+		"netmask " + short.String() + rangeDash + "1 host",
 	}, "\n")
 	require.Equal(t, []string{
 		"fixture.go:2: " + broken.String() + " is outside the documentation ranges",
@@ -224,7 +226,7 @@ func unquotedValueEnds(rest string) bool {
 	if (rest[0] == '.' || rest[0] == ':' || rest[0] == '-') && len(rest) > 1 && continuesValue(rest[1]) {
 		return false
 	}
-	if after, ok := strings.CutPrefix(rest, rangeDash); ok && after != "" && continuesValue(after[0]) {
+	if after, ok := strings.CutPrefix(rest, rangeDash); ok && startsWithIPv4(after) {
 		return false
 	}
 	return true
@@ -232,9 +234,17 @@ func unquotedValueEnds(rest string) bool {
 
 // rangeDash is the en dash the documentation writes between the endpoints
 // of an address range (docs/sdn/configuration.md: 10.4.6.50–10.4.6.254):
-// followed by a value character it continues the value, so the first
-// endpoint of "netmask <a>–<b>" is not a standalone mask (#3339).
+// followed by an IPv4 endpoint it continues the value, so the first
+// endpoint of "netmask <a>–<b>" is not a standalone mask (#3339); followed
+// by prose ("netmask 255.255.255.0–the default") the mask stands (#3345).
 const rangeDash = "\u2013"
+
+// startsWithIPv4 reports whether s begins with a dotted-quad IPv4 literal,
+// the second endpoint of an en-dash range.
+func startsWithIPv4(s string) bool {
+	loc := ipv4Literal.FindStringIndex(s)
+	return len(loc) == 2 && loc[0] == 0
+}
 
 // continuesValue reports whether c continues an address value: a letter, a
 // digit, an underscore or a CIDR's "/".
