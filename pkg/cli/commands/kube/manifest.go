@@ -150,7 +150,7 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasSuffix(obj.Kind, "List") || fields["items"] == nil {
+	if !listEnvelope(obj, fields) {
 		return []Object{obj}, nil
 	}
 	if depth >= maxListDepth {
@@ -173,6 +173,35 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 		objs = append(objs, got...)
 	}
 	return objs, nil
+}
+
+// listEnvelope is true when fields is a Kubernetes list envelope whose items
+// are expanded, not an object to classify. The core v1 List always is. A
+// typed list (PodList, a custom resource's WidgetList) is one only when it
+// carries list metadata, which has no name or generateName, and its items
+// are all objects: a custom resource whose kind merely ends in List, such as
+// an example.com/v1 AllowList with its own items field, names itself in its
+// metadata and is classified as the object it is.
+func listEnvelope(obj Object, fields map[string]any) bool {
+	if obj.APIVersion == "v1" && obj.Kind == "List" {
+		return fields["items"] != nil
+	}
+	if len(obj.Kind) <= len("List") || !strings.HasSuffix(obj.Kind, "List") {
+		return false
+	}
+	if meta, ok := fields["metadata"].(map[string]any); ok && (meta["name"] != nil || meta["generateName"] != nil) {
+		return false
+	}
+	items, ok := fields["items"].([]any)
+	if !ok {
+		return false
+	}
+	for _, it := range items {
+		if _, ok := it.(map[string]any); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func objectOf(source string, doc int, fields map[string]any) (Object, error) {
