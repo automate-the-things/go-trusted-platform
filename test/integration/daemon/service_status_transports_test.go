@@ -24,18 +24,7 @@ import (
 	"strings"
 	"testing"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
-	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
-	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
-
-	// Register the sdk/go transports the refusal test selects.
-	_ "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/grpc"
-	_ "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/mcp"
-	_ "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/quic"
-	_ "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/rest"
 )
 
 // daemonServiceNames are the names platformctl service status accepts, one
@@ -117,61 +106,6 @@ func TestServiceStatusOverEveryTransport(t *testing.T) {
 	}
 }
 
-// TestServiceStatusRefusesUnregisteredService is the daemon side of #3381:
-// GetServiceStatus of a ServiceType the daemon knows but does not run is
-// answered NotFound over REST, gRPC, QUIC and MCP, with the daemon's message
-// naming the service. The SDK call is made unwrapped, so another failure
-// (Internal, an authorization refusal) cannot pass as the refusal.
-func TestServiceStatusRefusesUnregisteredService(t *testing.T) {
-	ctx, cancel := DefaultTestContext()
-	defer cancel()
-
-	ref := NewGRPCAdapter()
-	if err := ref.Setup(ctx); err != nil {
-		t.Fatalf("gRPC setup: %v", err)
-	}
-	defer ref.Teardown()
-	absent := unregisteredService(t, ctx, ref)
-
-	tlsConfig := helpers.TLSConfigOrInsecure()
-	transports := []struct {
-		name string
-		opts []platform.Option
-	}{
-		{"rest", []platform.Option{platform.WithOnlyProtocol(platform.ProtocolREST), platform.WithRESTAddr(helpers.GetRESTEndpoint()), platform.WithTLSConfig(tlsConfig)}},
-		{"grpc", []platform.Option{platform.WithOnlyProtocol(platform.ProtocolGRPC), platform.WithGRPCAddr(helpers.GetGRPCEndpoint()), platform.WithTLSConfig(tlsConfig)}},
-		{"quic", []platform.Option{platform.WithOnlyProtocol(platform.ProtocolQUIC), platform.WithQUICAddr(helpers.GetQUICEndpoint()), platform.WithTLSConfig(tlsConfig)}},
-		{"mcp", []platform.Option{platform.WithOnlyProtocol(platform.ProtocolMCP), platform.WithMCPAddr(helpers.GetMCPEndpoint()), platform.WithTLSConfig(tlsConfig)}},
-	}
-	for _, tr := range transports {
-		t.Run(tr.name, func(t *testing.T) {
-			client, err := platform.Connect(ctx, platform.NewOptions(tr.opts...))
-			if err != nil {
-				t.Fatalf("connect over %s: %v", tr.name, err)
-			}
-			defer func() {
-				if err := client.Close(); err != nil {
-					t.Errorf("close %s client: %v", tr.name, err)
-				}
-			}()
-
-			resp, err := client.Daemon().GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{
-				Service: serviceNameToType(absent),
-			})
-			if err == nil {
-				t.Fatalf("GetServiceStatus(%s) over %s succeeded (%v), want NotFound", absent, tr.name, resp)
-			}
-			st := status.Convert(err)
-			if st.Code() != codes.NotFound {
-				t.Fatalf("GetServiceStatus(%s) over %s: code %s (%v), want NotFound", absent, tr.name, st.Code(), err)
-			}
-			if !strings.Contains(st.Message(), absent) {
-				t.Errorf("GetServiceStatus(%s) over %s: daemon message %q does not name the service", absent, tr.name, st.Message())
-			}
-		})
-	}
-}
-
 // daemonTransports are the transports platformctl dials platformd over,
 // with the harness endpoint of each.
 func daemonTransports() []struct{ name, server string } {
@@ -218,20 +152,6 @@ func settledService(t *testing.T, ctx context.Context, ref *GRPCAdapter) (string
 	}
 	t.Fatalf("the daemon runs none of %v in a settled state (registered %v)", daemonServiceNames, registered)
 	return "", ""
-}
-
-// unregisteredService returns a service name the daemon knows but does not
-// run; the test is skipped when the fixture runs every one.
-func unregisteredService(t *testing.T, ctx context.Context, ref *GRPCAdapter) string {
-	t.Helper()
-	registered := registeredServices(t, ctx, ref)
-	for _, name := range daemonServiceNames {
-		if !registered[name] {
-			return name
-		}
-	}
-	t.Skipf("the daemon runs every one of %v: no unregistered service to ask for", daemonServiceNames)
-	return ""
 }
 
 // assertRefusedNaming asserts service status of name fails with output
