@@ -330,7 +330,12 @@ func (s *InvitationService) saveNew(ctx context.Context, invitation *entities.In
 		}
 		return nil
 	}
-	err := invitationtx.SaveIf(ctx, s.invitationDAO, invitation, ownerSlotOpen)
+	var readErr error
+	err := invitationtx.SaveIf(ctx, s.invitationDAO, invitation, s.ownerSlotOpen(ctx, &readErr))
+	if readErr != nil {
+		s.logger.Error(readErr, "failed to read whether a user completes the owner invitation")
+		return ErrInvitationSaveFailed{Cause: readErr}
+	}
 	if errors.Is(err, invitationtx.ErrConditionFailed) {
 		return errTenantOwnerInvitationAccepted{TenantID: invitation.TenantID}
 	}
@@ -342,9 +347,53 @@ func (s *InvitationService) saveNew(ctx context.Context, invitation *entities.In
 }
 
 // ownerSlotOpen admits an owner invitation over the tenant's record while
-// there is none or it was never accepted.
-func ownerSlotOpen(current *entities.Invitation) bool {
-	return current == nil || current.Status != entities.InvitationStatusAccepted
+// there is none or it does not hold the owner slot (holdsOwnerSlot). A
+// failed user read refuses the write and is reported through readErr.
+func (s *InvitationService) ownerSlotOpen(ctx context.Context, readErr *error) func(*entities.Invitation) bool {
+	return func(current *entities.Invitation) bool {
+		if current == nil {
+			return true
+		}
+		held, err := s.holdsOwnerSlot(ctx, current)
+		if err != nil {
+			*readErr = err
+			return false
+		}
+		return !held
+	}
+}
+
+// holdsOwnerSlot reports whether an owner record keeps its tenant's owner
+// slot: it is accepted and a stored user completes that acceptance
+// (completedBy). An acceptance naming a user no stored user completes,
+// such as an accept for a user that never registered, does not make the
+// tenant owned, so a reissue may replace it (#3359). A record accepted
+// before acceptances named their user (AcceptedByID 0) keeps the slot:
+// nothing tells whether its redemption completed.
+func (s *InvitationService) holdsOwnerSlot(ctx context.Context, inv *entities.Invitation) (bool, error) {
+	if inv.Status != entities.InvitationStatusAccepted {
+		return false, nil
+	}
+	if inv.AcceptedByID == 0 {
+		return true, nil
+	}
+	pageQuery := datastore.NewPageQuery()
+	pageQuery.PageSize = 100
+
+	var completed bool
+	err := s.userDAO.ForEachPage(ctx, pageQuery, func(result datastore.PageResult[*entities.User]) error {
+		for _, user := range result.Entities {
+			if completedBy(inv, user) {
+				completed = true
+				return datastore.ErrStopIteration
+			}
+		}
+		return nil
+	})
+	if err != nil && err != datastore.ErrStopIteration {
+		return false, err
+	}
+	return completed, nil
 }
 
 // stillPending admits a transition of inv only from the record it was read
@@ -458,7 +507,13 @@ func (s *InvitationService) retireLegacyOwnerInvitations(ctx context.Context, cu
 				return ErrInvitationSaveFailed{Cause: getErr}
 			}
 			if latest != nil && latest.Status == entities.InvitationStatusAccepted {
-				return errTenantOwnerInvitationAccepted{TenantID: current.TenantID}
+				held, err := s.holdsOwnerSlot(ctx, latest)
+				if err != nil {
+					return ErrInvitationSaveFailed{Cause: err}
+				}
+				if held {
+					return errTenantOwnerInvitationAccepted{TenantID: current.TenantID}
+				}
 			}
 			continue
 		}
@@ -581,6 +636,35 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 	)
 
 	return nil
+}
+
+// AcceptRegistered accepts the invitation for a user already registered
+// against it: the stored user must exist, name this invitation and carry
+// its email. The AcceptInvitation RPC accepts only through it, so an
+// acceptance always names a user that completes it (#3359).
+func (s *InvitationService) AcceptRegistered(ctx context.Context, token string, userID uint64) error {
+	if token == "" {
+		return ErrInvalidInvitation{Reason: "token is required"}
+	}
+	if userID == 0 {
+		return ErrInvalidInvitation{Reason: "user ID is required"}
+	}
+	invitation, err := s.invitationDAO.GetByToken(ctx, token)
+	if err != nil || !holdsToken(invitation, token) {
+		return ErrInvitationNotFound{Token: token}
+	}
+	user, err := s.userDAO.Get(ctx, userID)
+	if err != nil && !errors.Is(err, datastore.ErrRecordNotFound) {
+		s.logger.Error(err, "failed to read the accepting user")
+		return ErrInvitationSaveFailed{Cause: err}
+	}
+	if err != nil || user == nil ||
+		user.InvitationID != invitation.ID ||
+		user.TenantID != invitation.TenantID ||
+		!strings.EqualFold(user.Email, invitation.Email) {
+		return ErrInvalidInvitation{Reason: "the user is not registered against this invitation"}
+	}
+	return s.Accept(ctx, token, userID)
 }
 
 // Revoke marks an invitation as revoked.

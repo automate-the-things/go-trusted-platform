@@ -235,3 +235,35 @@ func TestTenantHasOwner_LegacyAcceptedRecordDoesNotCompleteForACaseVariantUser(t
 	require.NoError(t, err)
 	assert.False(t, owned)
 }
+
+func TestCreateInitialAdmin_AcceptedOwnerRecordNoUserCompletesFreesTheSlot(t *testing.T) {
+	ctx := context.Background()
+	f := newRacingInvitations(t)
+	inv := f.issueOwner(t, "a@x")
+	require.NoError(t, f.service.Accept(ctx, inv.Token, 999))
+
+	reissued, err := f.service.CreateInitialAdmin(ctx, &CreateInvitationRequest{
+		TenantID: "tenant-r", Email: "a@x", Role: "admin", InvitedByID: 1,
+	})
+	require.NoError(t, err, "an acceptance no user completes does not own the tenant")
+	assert.Equal(t, entities.InvitationStatusPending, f.status(t, reissued.ID))
+}
+
+func TestInvitationService_AcceptRegistered_NeedsTheUserOfTheInvitation(t *testing.T) {
+	ctx := context.Background()
+	f := newRacingInvitations(t)
+	inv := f.issueOwner(t, "a@x")
+
+	var invalid ErrInvalidInvitation
+	require.ErrorAs(t, f.service.AcceptRegistered(ctx, inv.Token, 999), &invalid, "no such user")
+	other := &entities.Invitation{ID: inv.ID + 1, TenantID: inv.TenantID}
+	f.saveUser(t, 5, "a@x", other)
+	require.ErrorAs(t, f.service.AcceptRegistered(ctx, inv.Token, 5), &invalid, "user of another invitation")
+	f.saveUser(t, 6, "c@x", inv)
+	require.ErrorAs(t, f.service.AcceptRegistered(ctx, inv.Token, 6), &invalid, "another email")
+	assert.Equal(t, entities.InvitationStatusPending, f.status(t, inv.ID))
+
+	f.saveUser(t, 7, "a@x", inv)
+	require.NoError(t, f.service.AcceptRegistered(ctx, inv.Token, 7))
+	assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, inv.ID))
+}
