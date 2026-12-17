@@ -400,12 +400,11 @@ func (g *OverlayGRPCAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusR
 	}
 
 	return &GatewayStatusResult{
-		NodeID:     resp.Status.NodeId,
-		Modes:      modes,
-		Tier:       resp.Status.Tier,
-		Healthy:    resp.Status.Healthy,
-		Reputation: resp.Status.Reputation,
-		Age:        time.Duration(resp.Status.UptimeSeconds) * time.Second,
+		NodeID:  resp.Status.NodeId,
+		Modes:   modes,
+		Tier:    resp.Status.Tier,
+		Healthy: resp.Status.Healthy,
+		Age:     time.Duration(resp.Status.UptimeSeconds) * time.Second,
 	}, nil
 }
 

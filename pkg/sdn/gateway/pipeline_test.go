@@ -381,12 +381,9 @@ func TestGatewayStart_InstallsThePipelineBeforeTheFirstGate(t *testing.T) {
 
 func TestGatewayStart_NoDatapathServiceInstallsNoPipeline(t *testing.T) {
 	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "telemetry-only",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		Runtime:       newTestRuntime(),
+		Enabled: true,
+		ID:      "telemetry-only",
+		Runtime: newTestRuntime(),
 	}
 	gw := startGateway(t, cfg)
 	assert.False(t, cfg.Runtime.PipelineInstalled())
@@ -445,19 +442,15 @@ func TestErrRollbackIncomplete_UnwrapsBothBranches(t *testing.T) {
 // only overlay installs nothing and fails Start with the typed refusal.
 func TestGatewayStart_OverlayAloneRollsBackOverlayTerminal(t *testing.T) {
 	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "overlay-only",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		Runtime:       newTestRuntime(),
-		Overlay:       validOverlayServiceConfig(),
+		Enabled: true,
+		ID:      "overlay-only",
+		Runtime: newTestRuntime(),
+		Overlay: validOverlayServiceConfig(),
 	}
 	assert.True(t, cfg.needsPipeline())
 	assert.Equal(t, TerminalOverlay, cfg.pipelineTerminal())
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var missing *ErrRuntimeMissing
 	require.True(t, errors.As(err, &missing), "got %v", err)
@@ -483,7 +476,6 @@ func TestGatewayStart_PipelineFailureIsAStartupFailure(t *testing.T) {
 	cfg.Runtime.OVS.(*fakeOVSClient).failModeErr = errors.New("refused")
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var startup *ErrStartupFailed
 	require.True(t, errors.As(err, &startup), "got %v", err)
