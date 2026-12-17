@@ -471,7 +471,7 @@ var serviceSpec = obj(map[string]field{
 	"clusterIP": when(byValue(map[string]*Rule{"None": rHeadless}, nil), strNode),
 	"ports": part(list(obj(map[string]field{
 		"name": str, "port": num, "targetPort": {}, "protocol": str, "appProtocol": str,
-		"nodePort": {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:ports", "", "f:nodePort"}, 2), node: numNode},
+		"nodePort": {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:ports", "", "f:nodePort"}, []string{"f:spec", "f:ports", "", "f:port"}, 2), node: numNode},
 	}))),
 	"selector":              part(dict(nil, strNode)),
 	"clusterIPs":            {},
@@ -483,7 +483,7 @@ var serviceSpec = obj(map[string]field{
 	// Kubernetes' default for every LoadBalancer, and the ports it allocates
 	// are not ones the workload asked for.
 	"allocateLoadBalancerNodePorts": boolean,
-	"healthCheckNodePort":           {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:healthCheckNodePort"}, -1), node: numNode},
+	"healthCheckNodePort":           {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:healthCheckNodePort"}, []string{"f:spec", "f:externalTrafficPolicy"}, -1), node: numNode},
 	"sessionAffinity":               when(unless(rFrontField, "None"), nil),
 	"sessionAffinityConfig":         is(rFrontField, nil),
 	"loadBalancerIP":                is(rFrontField, nil),

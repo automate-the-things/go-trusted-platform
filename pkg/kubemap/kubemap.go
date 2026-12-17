@@ -483,16 +483,21 @@ func keyMatches(key string, elem map[string]any) bool {
 // with field ownership (a live object), a port no manager owns was allocated
 // by the API server (a LoadBalancer Service's default
 // allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
-// requirement of the workload: no finding. fieldPath is the field in fieldsV1
-// form; listAt is the index in it of the list element that holds the port,
-// or -1.
-func explicitPort(r *Rule, fieldPath []string, listAt int) func(*walker, map[string]any, any) *Rule {
+// requirement of the workload: no finding. That holds only while the
+// ownership record is complete for the port's context: anchor is a field (in
+// the same fieldsV1 form) a manager owns whenever the request that set the
+// port's context was recorded. When no manager owns the anchor either, as
+// after managed fields were reset and a later update touched other fields,
+// the port's provenance is unknown and it stays a finding. fieldPath is the
+// field in fieldsV1 form; listAt is the index in both paths of the list
+// element that holds the port, or -1.
+func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker, map[string]any, any) *Rule {
 	return func(w *walker, parent map[string]any, v any) *Rule {
 		if !isSet(v) {
 			return nil
 		}
 		trees := w.managedFields()
-		if trees == nil || owned(trees, fieldPath, listAt, parent) {
+		if trees == nil || owned(trees, fieldPath, listAt, parent) || !owned(trees, anchor, listAt, parent) {
 			return r
 		}
 		return nil
