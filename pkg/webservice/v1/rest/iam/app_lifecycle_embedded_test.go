@@ -106,6 +106,12 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	require.NoError(t, err, "get")
 	assert.Equal(t, "docs", got.GetApp().GetName())
 	assert.Empty(t, got.GetApp().GetClientSecret(), "a read never answers the secret")
+	// The prefix the store holds, read back: the register reply alone does
+	// not prove it was stored.
+	registeredPrefix := got.GetApp().GetResourcePrefix()
+	if !pinned {
+		assert.Equal(t, "docs/", registeredPrefix, "register stores the requested prefix")
+	}
 
 	updated, err := client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{
 		TenantId: tenant, ClientId: clientID, Name: "docs-v2", ResourcePrefix: "docs-v2/",
@@ -122,8 +128,10 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	require.NoError(t, err, "get after update")
 	if pinned {
 		assert.Equal(t, "docs", got.GetApp().GetName(), "a refused update changes nothing")
+		assert.Equal(t, registeredPrefix, got.GetApp().GetResourcePrefix(), "a refused update leaves the stored prefix")
 	} else {
 		assert.Equal(t, "docs-v2", got.GetApp().GetName(), "the update is stored")
+		assert.Equal(t, "docs-v2/", got.GetApp().GetResourcePrefix(), "the updated prefix is stored")
 	}
 
 	rotated, err := client.RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: clientID})
@@ -160,6 +168,32 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	require.NoError(t, err, "the foreign application survives the refusals")
 	assert.Equal(t, "theirs", still.Name)
 
+	before, err := adapter.ListApps(ctx, tenant, 0, 0)
+	require.NoError(t, err, "list before delete")
+	listedIDs := make([]string, 0, len(before.Apps))
+	for _, a := range before.Apps {
+		listedIDs = append(listedIDs, a.ClientID)
+	}
+	require.Contains(t, listedIDs, clientID, "the application is listed before the delete")
+
 	_, err = client.DeleteApp(ctx, &platformv1.DeleteIAMAppRequest{TenantId: tenant, ClientId: clientID})
 	require.NoError(t, err, "delete")
+	// The delete removed the application: neither the REST transport nor the
+	// adapter reads it back, and the tenant's list no longer holds it.
+	// The pinned SDK answers a deleted application's read with an
+	// unclassified "iam.kv.get: not_found" that the REST layer maps to
+	// Internal, not NotFound: the read is only required to fail here.
+	gone, err := client.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: clientID})
+	require.Error(t, err, "get after delete")
+	assert.Nil(t, gone.GetApp(), "get after delete answers no application")
+	assert.NotEqual(t, codes.OK, status.Code(err), "get after delete: %v", err)
+	deleted, err := adapter.GetApp(ctx, tenant, clientID)
+	require.Error(t, err, "the adapter reads the deleted application")
+	assert.Nil(t, deleted)
+	assert.Regexp(t, `not[ _]found`, err.Error(), "the adapter answers the deleted application as absent: %v", err)
+	listed, err := adapter.ListApps(ctx, tenant, 0, 0)
+	require.NoError(t, err, "list after delete")
+	for _, a := range listed.Apps {
+		assert.NotEqual(t, clientID, a.ClientID, "the deleted application is still listed")
+	}
 }
