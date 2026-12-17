@@ -306,18 +306,24 @@ func TestAssess_CustomListKindIsAnObject(t *testing.T) {
 
 // List detection is by exact API identity, not by group suffix: a custom
 // AllowList of a .k8s.io group with empty items is an object, and a custom
-// resource's typed list whose items identify themselves (an export of
-// cert-manager.io/v1 IssuerList) is flattened into its members.
+// resource's typed list (cert-manager.io/v1 IssuerList) is flattened into
+// its members by the listKind its CustomResourceDefinition declares for that
+// version, in another file of the set too; at a version it does not declare
+// it is an object.
 func TestAssess_ListByAPIIdentity(t *testing.T) {
-	in := writeFile(t, t.TempDir(), "lists.yaml",
+	dir := t.TempDir()
+	writeFile(t, dir, "crd.yaml", "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: issuers.cert-manager.io}\n"+
+		"spec: {group: cert-manager.io, names: {kind: Issuer, listKind: IssuerList}, versions: [{name: v1}]}\n")
+	writeFile(t, dir, "lists.yaml",
 		"apiVersion: policy.example.k8s.io/v1\nkind: AllowList\nmetadata: {name: k8s-allow}\nitems: []\n"+
 			"---\napiVersion: cert-manager.io/v1\nkind: IssuerList\nitems:\n"+
 			"  - {apiVersion: cert-manager.io/v1, kind: Issuer, metadata: {name: one}, spec: {selfSigned: {}}}\n"+
 			"  - {apiVersion: cert-manager.io/v1, kind: Issuer, metadata: {name: two}, spec: {selfSigned: {}}}\n"+
-			// Items that are not its members: an ordinary custom resource.
-			"---\napiVersion: cert-manager.io/v1\nkind: IssuerList\nmetadata: {name: odd}\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: c}}]\n"+
+			// A version the CRD does not declare: an ordinary custom resource.
+			"---\napiVersion: cert-manager.io/v1alpha2\nkind: IssuerList\nmetadata: {name: odd}\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: c}}]\n"+
 			// A built-in typed list by its identity, items of any kind.
 			"---\napiVersion: v1\nkind: NodeList\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: listed}}]\n")
+	in := dir
 	rep := assessReport(t, in)
 	if o := byName(t, rep, "AllowList", "k8s-allow"); o.Class == "" || len(o.Findings) == 0 {
 		t.Errorf("AllowList of a .k8s.io group is not classified: %+v", o)
@@ -329,12 +335,90 @@ func TestAssess_ListByAPIIdentity(t *testing.T) {
 	}
 	byName(t, rep, "IssuerList", "odd")
 	byName(t, rep, "ConfigMap", "listed")
-	if len(rep.Objects) != 5 {
-		t.Errorf("listed %d objects, want 5: %+v", len(rep.Objects), rep.Objects)
+	byName(t, rep, "CustomResourceDefinition", "issuers.cert-manager.io")
+	if len(rep.Objects) != 6 {
+		t.Errorf("listed %d objects, want 6: %+v", len(rep.Objects), rep.Objects)
 	}
 	var fe *FailOnError
-	if _, err := runAssess(t, "--fail-on", "native", in); !errors.As(err, &fe) || fe.Objects != 5 {
+	if _, err := runAssess(t, "--fail-on", "native", in); !errors.As(err, &fe) || fe.Objects != 6 {
 		t.Errorf("--fail-on native over the lists: %v", err)
+	}
+}
+
+// A named custom resource whose items are objects of its own apiVersion and
+// a kind its own minus List (an AllowList of Allows) is the resource it is,
+// not a List: without a CustomResourceDefinition declaring that listKind it
+// is listed and classified, and its items are not (#3386).
+func TestAssess_CustomListOfItsMembersIsAnObject(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "allow.yaml",
+		"apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: allow, namespace: ns}\n"+
+			"items:\n  - {apiVersion: example.com/v1, kind: Allow, metadata: {name: a}}\n"+
+			"  - {apiVersion: example.com/v1, kind: Allow, metadata: {name: b}}\n")
+	rep := assessReport(t, in)
+	if o := byName(t, rep, "AllowList", "allow"); o.Class == "" || len(o.Findings) == 0 {
+		t.Errorf("AllowList is not classified: %+v", o)
+	}
+	if len(rep.Objects) != 1 {
+		t.Errorf("listed %d objects, want the AllowList alone: %+v", len(rep.Objects), rep.Objects)
+	}
+}
+
+// An integer token beyond int64 is read exactly, not as the float64 it rounds
+// to: runAsUser -9223372036854775809 (which rounds to the int64 minimum) and
+// 18446744073709551616 make the Pod unsupported, in YAML and in JSON, while
+// the minimum itself and a quoted token keep their meaning (#3386).
+func TestAssess_IntegerBeyondInt64IsExact(t *testing.T) {
+	pod := func(name, user string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata: {name: " + name + "}\nspec:\n  containers: [{name: c, image: i}]\n  securityContext: {runAsUser: " + user + "}\n"
+	}
+	in := writeFile(t, t.TempDir(), "pods.yaml", pod("below", "-9223372036854775809")+"---\n"+
+		pod("above", "18446744073709551616")+"---\n"+pod("underscored", "-9_223_372_036_854_775_809")+"---\n"+
+		`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"json"},"spec":{"containers":[{"name":"c","image":"i"}],"securityContext":{"runAsUser":-9223372036854775809}}}`+"\n---\n"+
+		pod("minimum", "-9223372036854775808"))
+	rep := assessReport(t, in)
+	for _, name := range []string{"below", "above", "underscored", "json"} {
+		if o := byName(t, rep, "Pod", name); o.Class != "unsupported" {
+			t.Errorf("Pod %s: class %s, want unsupported: %+v", name, o.Class, o)
+		}
+	}
+	if o := byName(t, rep, "Pod", "minimum"); o.Class == "unsupported" {
+		t.Errorf("Pod minimum: the int64 minimum is reported: %+v", o)
+	}
+	objs, err := ReadStream("q.yaml", strings.NewReader("apiVersion: v1\nkind: X\nmetadata: {name: q}\na: \"-9223372036854775809\"\nb: -9223372036854775809\nc: [99999999999999999999]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := objs[0].Fields
+	if f["a"] != "-9223372036854775809" || f["b"] != json.Number("-9223372036854775809") || f["c"].([]any)[0] != json.Number("99999999999999999999") {
+		t.Errorf("tokens: a %#v, b %#v, c %#v", f["a"], f["b"], f["c"])
+	}
+	if _, err := ReadStream("m.yaml", strings.NewReader("apiVersion: v1\nkind: X\na: \"\\0kube-int:1\"\n")); err == nil {
+		t.Error("a value carrying the reserved mark is accepted")
+	}
+}
+
+// An empty typed list Kubernetes serves is an export of nothing, for kinds
+// outside the assessment's table too (networking.k8s.io/v1 ServiceCIDRList,
+// a removed extensions/v1beta1 IngressList): it yields no object and fails
+// no --fail-on. The catalog is by version: a DeploymentList of an apps
+// version Kubernetes never served is an object (#3386).
+func TestAssess_EmptyBuiltinListsYieldNothing(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "empty.yaml",
+		"apiVersion: networking.k8s.io/v1\nkind: ServiceCIDRList\nitems: []\n"+
+			"---\napiVersion: extensions/v1beta1\nkind: IngressList\nitems: []\n"+
+			"---\napiVersion: resource.k8s.io/v1beta1\nkind: DeviceClassList\nitems: []\n"+
+			"---\napiVersion: v1\nkind: ComponentStatusList\nitems: []\n")
+	rep := assessReport(t, in)
+	if len(rep.Objects) != 0 {
+		t.Errorf("empty built-in lists yielded objects: %+v", rep.Objects)
+	}
+	if _, err := runAssess(t, "--fail-on", "full-kubernetes", in); err != nil {
+		t.Errorf("--fail-on full-kubernetes over empty lists: %v", err)
+	}
+	odd := writeFile(t, t.TempDir(), "odd.yaml", "apiVersion: apps/v9\nkind: DeploymentList\nmetadata: {name: odd}\nitems: []\n")
+	byName(t, assessReport(t, odd), "DeploymentList", "odd")
+	if !builtinList("networking.k8s.io/v1", "ServiceCIDRList") || builtinList("networking.k8s.io/v1", "ServiceCIDR") || builtinList("apps/v9", "DeploymentList") {
+		t.Error("builtinList is not exact by apiVersion and kind")
 	}
 }
 

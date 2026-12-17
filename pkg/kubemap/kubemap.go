@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -389,7 +390,8 @@ func (n *node) wrongScalar(v any) bool {
 
 // integral is true when a decoded number is a whole number: every number
 // field of the Kubernetes objects the rules know is an integer, and JSON
-// decodes one as float64, so 2.0 is one and 2.5 is not.
+// decodes one as float64, so 2.0 is one and 2.5 is not. A json.Number is
+// judged by its token (exactInt), not by the float64 it rounds to.
 func integral(v any) bool {
 	switch x := v.(type) {
 	case float64:
@@ -397,6 +399,12 @@ func integral(v any) bool {
 	case float32:
 		f := float64(x)
 		return f == math.Trunc(f) && !math.IsInf(f, 0)
+	case json.Number:
+		if _, ok := exactInt(x); ok {
+			return true
+		}
+		f, err := x.Float64()
+		return err == nil && integral(f)
 	}
 	return true
 }
@@ -426,8 +434,30 @@ func inRange(v any, wide bool) bool {
 		return float64(x) >= lo && float64(x) < end
 	case float64:
 		return x >= lo && x < end
+	case json.Number:
+		// An integer token is checked by its exact value, never by the
+		// float64 it rounds to: -9223372036854775809 is below int64.
+		if i, ok := exactInt(x); ok {
+			if !i.IsInt64() {
+				return false
+			}
+			return inRange(i.Int64(), wide)
+		}
+		f, err := x.Float64()
+		return err == nil && inRange(f, wide)
 	}
 	return true
+}
+
+// exactInt is the exact value of a number token that is a decimal integer
+// literal, of any magnitude: a decoder that keeps the token (json.Number)
+// keeps what float64 would round.
+func exactInt(n json.Number) (*big.Int, bool) {
+	s := strings.TrimPrefix(string(n), "+")
+	if s == "" || strings.ContainsAny(s, ".eE") {
+		return nil, false
+	}
+	return new(big.Int).SetString(s, 10)
 }
 
 // scalarShape is the shape of a decoded scalar: YAML decodes integers as
@@ -438,7 +468,7 @@ func scalarShape(v any) shape {
 		return shapeString
 	case bool:
 		return shapeBool
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
 		return shapeNumber
 	}
 	return shapeAny
@@ -583,15 +613,22 @@ func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker,
 // serviceTypePath is a Service's spec.type in fieldsV1 form.
 var serviceTypePath = []string{"f:spec", "f:type"}
 
-// allocated is true when the ownership record holds both requests a
-// server-allocated port follows from: a manager owns anchor (the port's
-// context, set without the port) and a manager owns the Service's
-// spec.type (node ports asked for). They need not be the same manager: a
-// second manager that adds a port entry without a nodePort to a
-// LoadBalancer Service another manager typed gets an allocated port, and
-// owns the entry but not the type.
+// allocated is true when the ownership record establishes that the API
+// server allocated the port: one manager owns both anchor (the port's
+// context, set without the port) and the Service's spec.type (node ports
+// asked for), so its own request typed the Service and left the port to the
+// server. Claims split between managers establish nothing: after a field
+// ownership reset one manager can reclaim the existing spec.type and another
+// the existing port entry, leaving a node port the workload requested
+// unowned, the same record a second manager adding a port would leave. The
+// port then stays a finding (docs/SPEC.md row kubernetes-assess).
 func allocated(trees []map[string]any, anchor []string, at int, elem map[string]any) bool {
-	return owned(trees, anchor, at, elem) && owned(trees, serviceTypePath, -1, nil)
+	for _, t := range trees {
+		if ownedIn(t, anchor, at, elem) && ownedIn(t, serviceTypePath, -1, nil) {
+			return true
+		}
+	}
+	return false
 }
 
 // Pickers of the rule a field's value selects.
