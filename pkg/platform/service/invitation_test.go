@@ -144,6 +144,14 @@ func (m *MockUserDAO) Get(ctx context.Context, id uint64) (*entities.User, error
 	return args.Get(0).(*entities.User), args.Error(1)
 }
 
+// registerUser makes userID the user registered against inv, the only user
+// Accept takes (#3359).
+func registerUser(m *MockUserDAO, ctx context.Context, userID uint64, inv *entities.Invitation) {
+	m.On("Get", ctx, userID).Return(&entities.User{
+		ID: userID, InvitationID: inv.ID, TenantID: inv.TenantID, Email: inv.Email,
+	}, nil)
+}
+
 func (m *MockUserDAO) Delete(ctx context.Context, user *entities.User) error {
 	args := m.Called(ctx, user)
 	return args.Error(0)
@@ -788,6 +796,7 @@ func TestInvitationService_Accept_Success(t *testing.T) {
 
 	mockInvDAO.On("GetByToken", ctx, token).Return(pendingInvitation, nil)
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
+	registerUser(mockUserDAO, ctx, userID, pendingInvitation)
 
 	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
 	err := service.Accept(ctx, token, userID)
@@ -982,6 +991,7 @@ func TestInvitationService_Accept_SaveFails(t *testing.T) {
 	expectedErr := errors.New("database error")
 	mockInvDAO.On("GetByToken", ctx, token).Return(pendingInvitation, nil)
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(expectedErr)
+	registerUser(mockUserDAO, ctx, userID, pendingInvitation)
 
 	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
 	err := service.Accept(ctx, token, userID)
@@ -1736,6 +1746,7 @@ func TestInvitationService_Accept_RefusedSwapWithAFailedReadIsNotNotFound(t *tes
 	mockInvDAO.On("SaveIf", ctx, mock.AnythingOfType("*entities.Invitation"), mock.Anything).
 		Return(invitationtx.ErrConditionFailed)
 	mockInvDAO.On("Get", ctx, uint64(1)).Return(nil, io.ErrUnexpectedEOF)
+	registerUser(mockUserDAO, ctx, 42, pendingInvitation)
 
 	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
 	err := service.Accept(ctx, token, 42)

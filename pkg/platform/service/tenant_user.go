@@ -210,10 +210,7 @@ func (s *TenantUserService) unacceptedRedemption(ctx context.Context, existing *
 	// owner reissue keeps the record ID) is a stale redemption too: the
 	// reissued token takes it over, and the accept binds the record to it
 	// through AcceptedByID (#3359).
-	return inv.Status == entities.InvitationStatusPending &&
-		existing.InvitationID == inv.ID &&
-		inv.Email == existing.Email &&
-		inv.TenantID == existing.TenantID
+	return inv.Status == entities.InvitationStatusPending && registeredAgainst(inv, existing)
 }
 
 // ownsSavedUser reports whether the user this redemption saved is still
@@ -518,6 +515,7 @@ func (s *TenantUserService) RegisterInvitedUser(
 	// from a caller-supplied field.
 	user.TenantID = invitation.TenantID
 	user.InvitationID = invitation.ID
+	user.InvitationIssuanceID = invitation.IssuanceID
 	user.IsTenantOwner = invitation.InitialAdmin
 	user.CreatedAt = now
 	user.UpdatedAt = now
@@ -689,8 +687,9 @@ func (s *TenantUserService) Workspace(ctx context.Context, email string) (string
 // that ceremony, so the invitee cannot register again; a login whose
 // assertion verified credentialID resumes the Accept instead, but only when
 // the saved user recorded that very credential (User.InvitationCredentialID)
-// and its originating invitation is still pending, unexpired and names the
-// user's email and workspace.
+// and its originating invitation is still pending, unexpired, names the
+// user's email and workspace, and is the very issuance the user registered
+// against (User.InvitationIssuanceID): a reissue of the record is not.
 //
 // Every other case resumes nothing and returns nil, so Workspace's
 // ErrRedemptionUnfinished refusal stays in force and the login fails closed.
@@ -726,10 +725,12 @@ func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credent
 	if err != nil || inv == nil {
 		return nil
 	}
-	if inv.Status != entities.InvitationStatusPending ||
+	// A reissue keeps the record ID but is a new issuance: a registration
+	// that redeemed an earlier one resumes neither its roles nor its accept.
+	if user.InvitationIssuanceID == "" || user.InvitationIssuanceID != inv.IssuanceID ||
+		inv.Status != entities.InvitationStatusPending ||
 		inv.IsExpired(time.Now().UTC()) ||
-		inv.Email != user.Email ||
-		inv.TenantID != user.TenantID {
+		!registeredAgainst(inv, user) {
 		return nil
 	}
 	// InvitationCredentialID is saved before registration mirrors the user

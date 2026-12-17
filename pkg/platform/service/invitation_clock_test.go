@@ -135,8 +135,10 @@ func TestInvitationService_Accept_StampsServiceClock(t *testing.T) {
 	invitation := pendingInvitationExpiringAt(clockNow)
 	mockInvDAO.On("GetByToken", ctx, invitation.Token).Return(invitation, nil)
 	mockInvDAO.On("Save", ctx, invitation).Return(nil)
+	users := new(MockUserDAO)
+	registerUser(users, ctx, 42, invitation)
 
-	err := newClockedInvitationService(mockInvDAO, new(MockUserDAO), clockNow).
+	err := newClockedInvitationService(mockInvDAO, users, clockNow).
 		Accept(ctx, invitation.Token, 42)
 
 	require.NoError(t, err)
