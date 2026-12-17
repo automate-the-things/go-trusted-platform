@@ -232,8 +232,6 @@ type GatewayStatusResult struct {
 	Modes          []string // "overlay", "edge", "transit"
 	Tier           string   // "backbone", "datacenter", "coordinator"
 	Healthy        bool
-	Age            time.Duration
-	UptimePct      float64
 	IPv6Pool       string
 	IPv4Pool       string
 	BGPEnabled     bool
