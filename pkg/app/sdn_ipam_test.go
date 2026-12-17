@@ -20,6 +20,8 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -33,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	sdnzone "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
 // newSDNTestApp builds the minimal App needed for initIPAMPools tests: an
@@ -147,6 +150,185 @@ func TestStartSDN_DHTBackendIsFatal(t *testing.T) {
 	}
 	if app.ipamAllocator != nil {
 		t.Fatal("no IPAM allocator may be registered after a rejected backend")
+	}
+}
+
+// TestStartSDN_DHTBackendFatalWithOVSError keeps the removed backend fatal
+// when the OVS section is invalid too. A standalone node can reach startSDN
+// with no earlier SDN validation; the OVS error alone is deferred, and it
+// must not hide the backend error and let platformd serve in-memory IPAM
+// in place of "dht" (#3352).
+func TestStartSDN_DHTBackendFatalWithOVSError(t *testing.T) {
+	t.Parallel()
+
+	app := newSDNTestApp(t, &sdn.IPAMConfig{})
+	app.SDNConfig.OVS = &sdn.OVSConfig{} // no socket: an OVS validation error
+	app.SDNConfig.IPAM.Backend = "dht"
+	var target sdn.ErrIPAMBackendUnknown
+	if err := app.startSDN(context.Background()); !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if app.ipamAllocator != nil {
+		t.Fatal("no IPAM allocator may be registered after a rejected backend")
+	}
+}
+
+// TestInit_DHTBackendOpensNoDatastore fails App.Init on a removed backend
+// before the datastores start: a rejected startup leaves no QuicBaaS
+// factory and no data directory behind to block a retry (#3352). Not
+// parallel: it replaces initStoresFn.
+func TestInit_DHTBackendOpensNoDatastore(t *testing.T) {
+	starts := 0
+	original := initStoresFn
+	initStoresFn = func(*App) error {
+		starts++
+		return nil
+	}
+	t.Cleanup(func() { initStoresFn = original })
+
+	root := t.TempDir()
+	platformDir := filepath.Join(root, "platform")
+	a := NewApp()
+	a.TPMConfig.Device = "/dev/null" // skip the config-file load
+	a.LogDir = filepath.Join(root, "log")
+	a.PlatformDir = platformDir
+	a.Hostname = "node-1"
+	a.SDNConfig = &sdn.Config{
+		Enabled: true,
+		Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{
+			{Zone: sdnzone.ZoneManagement, Subnet: netip.MustParsePrefix("198.51.100.0/24")},
+			{Zone: sdnzone.ZoneProvisioning, Subnet: netip.MustParsePrefix("192.0.2.0/24")},
+		}},
+		IPAM: &sdn.IPAMConfig{Backend: "dht"},
+	}
+
+	_, err := a.Init(context.Background(), nil)
+	var target sdn.ErrIPAMBackendUnknown
+	if !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if starts != 0 {
+		t.Fatalf("datastores started %d time(s) for a rejected backend", starts)
+	}
+	if a.daoFactory != nil {
+		t.Fatal("a QuicBaaS factory was created for a rejected backend")
+	}
+	if _, statErr := os.Stat(platformDir); !os.IsNotExist(statErr) {
+		t.Fatalf("data directory %s was opened for a rejected backend (stat: %v)", platformDir, statErr)
+	}
+}
+
+// lifecycleFactoryStub is a started datastore factory that records Stop:
+// only the lifecycle methods are implemented.
+type lifecycleFactoryStub struct {
+	datastore.Factory
+	started bool
+	stops   int
+}
+
+func (f *lifecycleFactoryStub) Start(context.Context) error { f.started = true; return nil }
+func (f *lifecycleFactoryStub) Stop(context.Context) error  { f.started = false; f.stops++; return nil }
+func (f *lifecycleFactoryStub) IsStarted() bool             { return f.started }
+
+// secretsFileBackendApp builds an App whose sdn.ipam.backend is a
+// secrets.file reference to a file holding backend, with the file://
+// resolver enabled.
+func secretsFileBackendApp(t *testing.T, backend string) *App {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, "ipam-backend")
+	if err := os.WriteFile(path, []byte(backend), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	a.TPMConfig.Device = "/dev/null" // skip the config-file load
+	a.LogDir = filepath.Join(root, "log")
+	a.PlatformDir = filepath.Join(root, "platform")
+	a.Hostname = "node-1"
+	a.SecretsConfig = &SecretsConfig{Enabled: true, File: true}
+	a.SDNConfig = &sdn.Config{
+		Enabled: true,
+		Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{
+			{Zone: sdnzone.ZoneManagement, Subnet: netip.MustParsePrefix("198.51.100.0/24")},
+			{Zone: sdnzone.ZoneProvisioning, Subnet: netip.MustParsePrefix("192.0.2.0/24")},
+		}},
+		IPAM: &sdn.IPAMConfig{Backend: "file://" + path},
+	}
+	return a
+}
+
+// TestInit_SecretsFileDHTBackendStopsStores gives the removed backend
+// through a secrets.file reference. The preflight lets the reference
+// through, the resolved value is refused after ProcessSecrets, and the
+// datastores already started are stopped before Init returns (#3352). Not
+// parallel: it replaces initStoresFn.
+func TestInit_SecretsFileDHTBackendStopsStores(t *testing.T) {
+	factory := &lifecycleFactoryStub{}
+	original := initStoresFn
+	initStoresFn = func(a *App) error {
+		a.daoFactory = factory
+		return factory.Start(context.Background())
+	}
+	t.Cleanup(func() { initStoresFn = original })
+
+	a := secretsFileBackendApp(t, "dht")
+	_, err := a.Init(context.Background(), nil)
+	var target sdn.ErrIPAMBackendUnknown
+	if !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if factory.stops != 1 || factory.IsStarted() {
+		t.Fatalf("datastores left running after a rejected backend (stops %d, started %v)",
+			factory.stops, factory.IsStarted())
+	}
+}
+
+// TestSecretsFileValidBackend gives a backend platformd builds through a
+// secrets.file reference: the preflight lets the reference through, the
+// resolved value passes the check, and the SDN step builds its allocator.
+func TestSecretsFileValidBackend(t *testing.T) {
+	t.Parallel()
+
+	a := secretsFileBackendApp(t, "memory")
+	a.Logger = logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)
+	if err := a.preflightSDNBackend(); err != nil {
+		t.Fatalf("preflight must let a secret reference through, got %v", err)
+	}
+	if _, err := a.ProcessSecrets(context.Background(), a.SecretsConfig); err != nil {
+		t.Fatalf("ProcessSecrets: %v", err)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != "memory" {
+		t.Fatalf("backend resolved to %q, want memory", got)
+	}
+	if err := a.validateSDNBackend(); err != nil {
+		t.Fatalf("resolved backend refused: %v", err)
+	}
+	// Past link bring-up (no OVS in a unit test), which derives the plan.
+	if err := a.SDNConfig.Validate(); err != nil {
+		t.Fatalf("Validate after resolution: %v", err)
+	}
+	a.sdnLinksUp = true
+	if err := a.startSDN(context.Background()); err != nil {
+		t.Fatalf("startSDN: %v", err)
+	}
+	if a.ipamAllocator == nil {
+		t.Fatal("no IPAM allocator after a valid backend")
+	}
+}
+
+// TestValidateSDNBackend_UnresolvedReferenceRefused keeps a reference that
+// was never resolved (secrets resolution off) from passing the check
+// after ProcessSecrets.
+func TestValidateSDNBackend_UnresolvedReferenceRefused(t *testing.T) {
+	t.Parallel()
+
+	a := secretsFileBackendApp(t, "memory")
+	if err := a.preflightSDNBackend(); err != nil {
+		t.Fatalf("preflight: %v", err)
+	}
+	var target sdn.ErrIPAMBackendUnknown
+	if err := a.validateSDNBackend(); !errors.As(err, &target) {
+		t.Fatalf("want ErrIPAMBackendUnknown for an unresolved reference, got %v", err)
 	}
 }
 

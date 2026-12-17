@@ -29,9 +29,9 @@ func TestBuildHandlerMap_DaemonOnly(t *testing.T) {
 		t.Fatal("expected handlers registered for Daemon service")
 	}
 
-	// Daemon should register exactly 15 unary methods.
-	if len(m) != 15 {
-		t.Errorf("expected 15 daemon handlers, got %d", len(m))
+	// Daemon should register exactly 12 unary methods.
+	if len(m) != 12 {
+		t.Errorf("expected 12 daemon handlers, got %d", len(m))
 	}
 
 	// Verify a few known methods are present.
@@ -73,8 +73,8 @@ func TestBuildHandlerMap_FullRegistry(t *testing.T) {
 		t.Errorf("expected at least 300 handlers for full registry, got %d", len(m))
 	}
 
-	if len(m) != 370 {
-		t.Errorf("expected exactly 370 handlers for full registry, got %d", len(m))
+	if len(m) != 367 {
+		t.Errorf("expected exactly 367 handlers for full registry, got %d", len(m))
 	}
 }
 

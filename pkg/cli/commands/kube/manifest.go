@@ -27,6 +27,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/kubemap"
 )
 
 // Object is one Kubernetes object read from a manifest, a rendered chart or a
@@ -148,7 +150,7 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 	if err != nil {
 		return nil, err
 	}
-	if !listEnvelope(obj.APIVersion, obj.Kind) || fields["items"] == nil {
+	if !listEnvelope(obj.APIVersion, obj.Kind, fields["items"]) || fields["items"] == nil {
 		return []Object{obj}, nil
 	}
 	if depth >= maxListDepth {
@@ -174,22 +176,97 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 }
 
 // listEnvelope is true when an apiVersion and kind name a Kubernetes list
-// envelope, by API identity: the generic v1 List, or a typed list (PodList,
-// DeploymentList) of a group Kubernetes itself serves. A kind of any other
-// group that ends in List, such as an example.com/v1 AllowList, is an
-// ordinary custom resource and is assessed as one object.
-func listEnvelope(apiVersion, kind string) bool {
-	if !strings.HasSuffix(kind, "List") {
+// envelope, by exact API identity: the generic v1 List; a typed list
+// (PodList, apps DeploymentList) of a built-in kind of its group; or a custom
+// resource's typed list whose items identify themselves as its members
+// (membersIdentify). The group alone proves nothing: a custom resource of a
+// .k8s.io group may end in List, and a custom AllowList, with empty items or
+// items of its own, is an ordinary object assessed as one.
+func listEnvelope(apiVersion, kind string, items any) bool {
+	if apiVersion == "v1" && kind == "List" {
+		return true
+	}
+	member, ok := strings.CutSuffix(kind, "List")
+	if !ok || member == "" {
 		return false
 	}
 	group := ""
 	if i := strings.LastIndex(apiVersion, "/"); i >= 0 {
 		group = apiVersion[:i]
 	}
-	if group == "" {
+	if builtinListMember(group, member) {
 		return true
 	}
-	return !strings.Contains(group, ".") || strings.HasSuffix(group, ".k8s.io")
+	return membersIdentify(apiVersion, member, items)
+}
+
+// builtinListMember is true when group and kind name a kind Kubernetes
+// itself serves, so that kind+"List" of the group is its typed list: a kind
+// the assessment's table knows, or another built-in kind of a built-in group.
+func builtinListMember(group, kind string) bool {
+	if _, _, ok := kubemap.Lookup(apiVersionOf(group), kind); ok {
+		return true
+	}
+	return builtinKinds[group+"/"+kind]
+}
+
+func apiVersionOf(group string) string {
+	if group == "" {
+		return "v1"
+	}
+	return group + "/v1"
+}
+
+// builtinKinds is the built-in kinds, by group and kind, the assessment's
+// table does not list, whose typed lists an export may hold.
+var builtinKinds = map[string]bool{
+	"/Node":                                   true,
+	"/Event":                                  true,
+	"/Endpoints":                              true,
+	"/PersistentVolume":                       true,
+	"/ReplicationController":                  true,
+	"/LimitRange":                             true,
+	"/ResourceQuota":                          true,
+	"/PodTemplate":                            true,
+	"/ComponentStatus":                        true,
+	"apps/ReplicaSet":                         true,
+	"apps/ControllerRevision":                 true,
+	"discovery.k8s.io/EndpointSlice":          true,
+	"events.k8s.io/Event":                     true,
+	"coordination.k8s.io/Lease":               true,
+	"networking.k8s.io/IngressClass":          true,
+	"apiregistration.k8s.io/APIService":       true,
+	"storage.k8s.io/CSIDriver":                true,
+	"storage.k8s.io/CSINode":                  true,
+	"storage.k8s.io/VolumeAttachment":         true,
+	"storage.k8s.io/CSIStorageCapacity":       true,
+	"flowcontrol.apiserver.k8s.io/FlowSchema": true,
+	"flowcontrol.apiserver.k8s.io/PriorityLevelConfiguration":       true,
+	"certificates.k8s.io/CertificateSigningRequest":                 true,
+	"admissionregistration.k8s.io/ValidatingWebhookConfiguration":   true,
+	"admissionregistration.k8s.io/MutatingWebhookConfiguration":     true,
+	"admissionregistration.k8s.io/ValidatingAdmissionPolicy":        true,
+	"admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding": true,
+}
+
+// membersIdentify is true when items is the explicit list-kind information
+// of a custom resource's typed list: a non-empty list whose every element is
+// an object of apiVersion and kind member, as a custom resource list's items
+// identify themselves (an export of cert-manager.io/v1 IssuerList holds
+// cert-manager.io/v1 Issuers). Anything else (no items, items of other
+// shapes or kinds) is an ordinary custom resource whose kind ends in List.
+func membersIdentify(apiVersion, member string, items any) bool {
+	l, ok := items.([]any)
+	if !ok || len(l) == 0 {
+		return false
+	}
+	for _, it := range l {
+		m, ok := it.(map[string]any)
+		if !ok || m["apiVersion"] != apiVersion || m["kind"] != member {
+			return false
+		}
+	}
+	return true
 }
 
 func objectOf(source string, doc int, fields map[string]any) (Object, error) {

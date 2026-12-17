@@ -154,11 +154,8 @@ var catalogRouteRPCs = map[string]string{
 	"POST /api/v1/proxy/reload":        "/platform.v1.ProxyService/ReloadProxyConfig",
 	"GET /api/v1/proxy/zone-matrix":    "/platform.v1.ProxyService/GetZoneMatrix",
 
-	"GET /api/v1/services":                    "/platform.v1.PlatformDaemon/ListServices",
-	"GET /api/v1/services/{service}":          "/platform.v1.PlatformDaemon/GetServiceStatus",
-	"POST /api/v1/services/{service}/start":   "/platform.v1.PlatformDaemon/StartService",
-	"POST /api/v1/services/{service}/stop":    "/platform.v1.PlatformDaemon/StopService",
-	"POST /api/v1/services/{service}/restart": "/platform.v1.PlatformDaemon/RestartService",
+	"GET /api/v1/services":           "/platform.v1.PlatformDaemon/ListServices",
+	"GET /api/v1/services/{service}": "/platform.v1.PlatformDaemon/GetServiceStatus",
 
 	"GET /api/v1/cluster/status":     "/platform.v1.ClusterService/GetStatus",
 	"GET /api/v1/cluster/nodes":      "/platform.v1.ClusterService/ListNodes",
