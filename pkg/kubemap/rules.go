@@ -471,16 +471,19 @@ var serviceSpec = obj(map[string]field{
 	"clusterIP": when(byValue(map[string]*Rule{"None": rHeadless}, nil), strNode),
 	"ports": part(list(obj(map[string]field{
 		"name": str, "port": num, "targetPort": {}, "protocol": str, "appProtocol": str,
-		"nodePort": when(truthy(rNodePort), numNode),
+		"nodePort": {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:ports", "", "f:nodePort"}, 2), node: numNode},
 	}))),
-	"selector":                      part(dict(nil, strNode)),
-	"clusterIPs":                    {},
-	"ipFamilies":                    {},
-	"ipFamilyPolicy":                {},
-	"internalTrafficPolicy":         when(unless(rFrontField, "Cluster"), nil),
-	"externalTrafficPolicy":         when(unless(rFrontField, "Cluster"), nil),
-	"allocateLoadBalancerNodePorts": when(truthy(rNodePort), nil),
-	"healthCheckNodePort":           when(truthy(rNodePort), nil),
+	"selector":              part(dict(nil, strNode)),
+	"clusterIPs":            {},
+	"ipFamilies":            {},
+	"ipFamilyPolicy":        {},
+	"internalTrafficPolicy": when(unless(rFrontField, "Cluster"), nil),
+	"externalTrafficPolicy": when(unless(rFrontField, "Cluster"), nil),
+	// allocateLoadBalancerNodePorts is no requirement either way: true is
+	// Kubernetes' default for every LoadBalancer, and the ports it allocates
+	// are not ones the workload asked for.
+	"allocateLoadBalancerNodePorts": boolean,
+	"healthCheckNodePort":           {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:healthCheckNodePort"}, -1), node: numNode},
 	"sessionAffinity":               when(unless(rFrontField, "None"), nil),
 	"sessionAffinityConfig":         is(rFrontField, nil),
 	"loadBalancerIP":                is(rFrontField, nil),
