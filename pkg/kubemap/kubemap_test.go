@@ -551,6 +551,11 @@ status: {replicas: 1}
 	}
 }
 
+// job is a Job with spec lines appended.
+func job(spec string) string {
+	return "apiVersion: batch/v1\nkind: Job\nmetadata: {name: j}\nspec:\n  template:\n    spec: {containers: [{name: c, image: i}], restartPolicy: Never}\n" + spec
+}
+
 func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 	class, findings := Classify(doc(t, "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec: {containers: oops}\n"))
 	if f, ok := findingAt(findings, "spec.containers"); class != Unsupported || !ok {
@@ -572,6 +577,22 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 		{"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\nspec:\n  replicas: \"2\"\n  selector: {matchLabels: {app: d}}\n  template:\n    metadata: {labels: {app: d}}\n    spec: {containers: [{name: c, image: i}]}\n", "spec.replicas"},
 		{"apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: 80.5}]\n", "spec.ports[0].port"},
 		{`{"apiVersion":"v1","kind":"Service","metadata":{"name":"s"},"spec":{"ports":[{"port":80,"nodePort":30080.5}],"type":"NodePort"}}`, "spec.ports[0].nodePort"},
+		// Every known integer field is checked, not only those with a rule
+		// of their own: Job counts, HPA replica bounds and the rest.
+		{job("  parallelism: 1.5\n"), "spec.parallelism"},
+		{job("  completions: \"3\"\n"), "spec.completions"},
+		{job("  ttlSecondsAfterFinished: 0.5\n"), "spec.ttlSecondsAfterFinished"},
+		{job("  backoffLimitPerIndex: \"1\"\n"), "spec.backoffLimitPerIndex"},
+		{job("  maxFailedIndexes: 1.5\n"), "spec.maxFailedIndexes"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: 1.5, maxReplicas: 3}\n", "spec.minReplicas"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: \"3\"}\n", "spec.maxReplicas"},
+		{"apiVersion: autoscaling/v1\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: 3, targetCPUUtilizationPercentage: 50.5}\n", "spec.targetCPUUtilizationPercentage"},
+		{podWith("  priority: \"10\"\n"), "spec.priority"},
+		{podWith("  securityContext: {runAsUser: 1000.5}\n"), "spec.securityContext.runAsUser"},
+		{podWith("  securityContext: {fsGroup: \"2000\"}\n"), "spec.securityContext.fsGroup"},
+		{podWith("  volumes: [{name: v, projected: {defaultMode: 420.5, sources: []}}]\n"), "spec.volumes[v].projected.defaultMode"},
+		{"apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: p}\nvalue: \"10\"\n", "value"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p, deletionGracePeriodSeconds: 1.5}\nspec:\n  containers: [{name: c, image: i}]\n", "metadata.deletionGracePeriodSeconds"},
 	} {
 		class, findings := Classify(doc(t, c.doc))
 		f, ok := findingAt(findings, c.path)
