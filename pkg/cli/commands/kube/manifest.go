@@ -108,7 +108,7 @@ func manifestFiles(p string) ([]string, error) {
 
 // ReadStream reads a YAML or JSON multi-document stream: a manifest set,
 // `helm template` output, or the reader plugin's output. Empty documents are
-// skipped; a List kind is flattened into its items. A document without
+// skipped; a List envelope (listEnvelope) is flattened into its items. A document without
 // apiVersion or kind is refused with a ManifestError naming it.
 func ReadStream(source string, r io.Reader) ([]Object, error) {
 	dec := yaml.NewDecoder(r)
@@ -148,7 +148,7 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasSuffix(obj.Kind, "List") || fields["items"] == nil {
+	if !listEnvelope(obj.APIVersion, obj.Kind) || fields["items"] == nil {
 		return []Object{obj}, nil
 	}
 	if depth >= maxListDepth {
@@ -171,6 +171,25 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 		objs = append(objs, got...)
 	}
 	return objs, nil
+}
+
+// listEnvelope is true when an apiVersion and kind name a Kubernetes list
+// envelope, by API identity: the generic v1 List, or a typed list (PodList,
+// DeploymentList) of a group Kubernetes itself serves. A kind of any other
+// group that ends in List, such as an example.com/v1 AllowList, is an
+// ordinary custom resource and is assessed as one object.
+func listEnvelope(apiVersion, kind string) bool {
+	if !strings.HasSuffix(kind, "List") {
+		return false
+	}
+	group := ""
+	if i := strings.LastIndex(apiVersion, "/"); i >= 0 {
+		group = apiVersion[:i]
+	}
+	if group == "" {
+		return true
+	}
+	return !strings.Contains(group, ".") || strings.HasSuffix(group, ".k8s.io")
 }
 
 func objectOf(source string, doc int, fields map[string]any) (Object, error) {
