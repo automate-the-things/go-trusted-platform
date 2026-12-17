@@ -151,6 +151,23 @@ deleted and no code changes with this inventory.
 | `src/components/theme-toggle.tsx` | M +3/-6 | `web/src/components/theme-toggle.tsx` (console = merge base) | obsolete | no behaviour change: moves state out of a synchronous setState in an effect (react-hooks lint refactor); the console's copy is the merge-base one and passes its own lint |
 | `src/components/ui/data-table.test.tsx` | A +263/-0 | none (absent) | obsolete | written against the merge-base `src/components/ui/data-table.tsx`; the console's copy is newer (row PRs); console tests: `data-table.select.test.tsx` |
 | `src/components/ui/sidebar.tsx` | M +28/-11 | `web/src/components/ui/sidebar.tsx` (console = merge base) | obsolete | no behaviour change: moves state out of a synchronous setState in an effect (react-hooks lint refactor); the console's copy is the merge-base one and passes its own lint; it also adds a `data-active` attribute only the branch's sidebar tests read |
+| `src/app/(auth)/invite/[token]/invite-accept-client.test.tsx` | A +88/-0 | none (absent) | equivalent | test of `src/app/(auth)/invite/[token]/invite-accept-client.tsx`, goes with it |
+| `src/app/(auth)/invite/[token]/invite-accept-client.tsx` | A +125/-0 | none (absent) | equivalent | invite link landing: shows the invitation and accepts it; the console accepts by token on `app/auth/webauthn/page.tsx` with `components/features/invitation/invitation-summary.tsx` (#2056, InvitationByToken + AcceptInvitation) |
+| `src/app/(auth)/invite/[token]/page.tsx` | A +9/-0 | none (absent) | equivalent | route wrapper of `invite-accept-client.tsx`, goes with it |
+| `src/app/admin/invitations/detail/page.tsx` | A +61/-0 | none (absent) | obsolete | read-only view of one invitation (InvitationService.Invitation); the console reads invitations in `app/admin/invitations/page.tsx` and `(dashboard)/tenant/invitations/page.tsx` (#2056) |
+| `src/app/admin/invitations/page.test.tsx` | A +49/-0 | `web/src/app/admin/invitations/page.test.tsx` (console newer) | obsolete | written against the merge-base `src/app/admin/invitations/page.tsx`; the console's copy is newer (row PRs); console tests: `page.test.tsx` |
+| `src/app/admin/invitations/page.tsx` | M +75/-43 | `web/src/app/admin/invitations/page.tsx` (console newer) | equivalent | the console's copy was rewritten by the row PRs; the branch diff does not apply |
+| `src/app/admin/tenant/page.test.tsx` | A +164/-0 | none (absent) | obsolete | test of `src/app/admin/tenant/page.tsx`, goes with it |
+| `src/app/admin/tenant/page.tsx` | M +57/-45 | `web/src/app/admin/tenant/page.tsx` (console = merge base) | obsolete | no behaviour change: moves the tenant read out of a synchronous setState in an effect (lint refactor); console copy is the merge-base one |
+| `src/app/admin/tenants/[id]/page.tsx` | A +9/-0 | none (absent) | lacks, needed | route wrapper of `tenant-detail-client.tsx` |
+| `src/app/admin/tenants/[id]/tenant-detail-client.test.tsx` | A +301/-0 | none (absent) | lacks, needed | test of `src/app/admin/tenants/[id]/tenant-detail-client.tsx`, goes with it |
+| `src/app/admin/tenants/[id]/tenant-detail-client.tsx` | A +342/-0 | none (absent) | lacks, needed | platform-admin tenant detail: suspend/resume, update, quotas and quota check, DEK status and rotate, barrier init/seal/unseal, sync; the console calls none of these but UpdateQuotas. Barrier calls need the branch's JS SDK tenant-service additions (main's SDK lacks initBarrier/sealBarrier/unsealBarrier) |
+| `src/app/admin/tenants/confirm-dialog.tsx` | A +59/-0 | none (absent) | lacks, needed | confirm step before suspend/delete on the admin tenants pages |
+| `src/app/admin/tenants/page.test.tsx` | A +175/-0 | none (absent) | lacks, needed | test of `src/app/admin/tenants/page.tsx`, goes with it |
+| `src/app/admin/tenants/page.tsx` | A +221/-0 | none (absent) | lacks, needed | platform-admin tenant list: list, create, delete and find by name (TenantService); the console has no admin tenants page and never calls GetTenantByName |
+| `src/app/admin/tenants/tenant-state.ts` | A +9/-0 | none (absent) | lacks, needed | tenant state labels for the admin tenants pages |
+| `src/app/invite/page.test.tsx` | A +63/-0 | none (absent) | equivalent | test of `src/app/invite/page.tsx`, goes with it |
+| `src/app/invite/page.tsx` | A +107/-0 | none (absent) | equivalent | invite landing with the token in the query; same flow as `(auth)/invite/[token]`, covered by the console's `app/auth/webauthn/page.tsx` |
 
 ## Total
 
