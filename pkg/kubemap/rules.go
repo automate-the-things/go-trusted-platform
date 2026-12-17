@@ -122,7 +122,8 @@ var (
 	// metadataNode is an object's metadata: every field is part of the
 	// object, whatever it maps to.
 	metadataNode = obj(map[string]field{
-		"name": {}, "generateName": {}, "namespace": {}, "labels": {}, "annotations": {},
+		"name": str, "generateName": str, "namespace": str,
+		"labels": part(dict(nil, strNode)), "annotations": part(dict(nil, strNode)),
 		"uid": {}, "resourceVersion": {}, "generation": {}, "creationTimestamp": {},
 		"deletionTimestamp": {}, "deletionGracePeriodSeconds": {}, "ownerReferences": {},
 		"finalizers": {}, "managedFields": {}, "selfLink": {},
@@ -168,7 +169,7 @@ var podSecurity = obj(with(securityCommon, map[string]field{
 }))
 
 var containerSecurity = obj(with(securityCommon, map[string]field{
-	"privileged":               when(truthy(rHost), nil),
+	"privileged":               when(truthy(rHost), boolNode),
 	"allowPrivilegeEscalation": is(rLaunchPolicy, nil),
 	"readOnlyRootFilesystem":   is(rLaunchPolicy, nil),
 	"procMount":                when(unless(rHost, "Default"), nil),
@@ -206,19 +207,19 @@ var probe = anyNode
 
 func container(role *Rule) *node {
 	return obj(map[string]field{
-		"name": {}, "image": {}, "command": {}, "args": {}, "workingDir": {},
-		"imagePullPolicy": {},
+		"name": str, "image": str, "command": strs, "args": strs, "workingDir": str,
+		"imagePullPolicy": str,
 		"ports": part(list(obj(map[string]field{
-			"name": {}, "containerPort": {}, "protocol": {},
-			"hostPort": when(truthy(rHost), nil),
-			"hostIP":   when(truthy(rHost), nil),
+			"name": str, "containerPort": num, "protocol": str,
+			"hostPort": when(truthy(rHost), numNode),
+			"hostIP":   when(truthy(rHost), strNode),
 		}))),
 		"env": part(list(obj(map[string]field{
-			"name": {}, "value": {},
+			"name": str, "value": str,
 			"valueFrom": part(obj(keyRef)),
 		}))),
 		"envFrom": part(list(obj(map[string]field{
-			"prefix":       {},
+			"prefix":       str,
 			"configMapRef": is(rConfigMap, nil),
 			"secretRef":    is(rSecret, nil),
 		}))),
@@ -228,7 +229,7 @@ func container(role *Rule) *node {
 		"restartPolicy":      is(role, nil),
 		"restartPolicyRules": is(rFrontField, nil),
 		"volumeMounts": part(list(obj(map[string]field{
-			"name": {}, "mountPath": {}, "subPath": {}, "subPathExpr": {}, "readOnly": {},
+			"name": str, "mountPath": str, "subPath": str, "subPathExpr": str, "readOnly": boolean,
 			"recursiveReadOnly": {},
 			"mountPropagation":  when(unless(rHost, "None"), nil),
 		}))),
@@ -240,9 +241,9 @@ func container(role *Rule) *node {
 		"terminationMessagePath":   when(unless(rFrontField, "/dev/termination-log"), nil),
 		"terminationMessagePolicy": when(unless(rFrontField, "File"), nil),
 		"securityContext":          part(containerSecurity),
-		"stdin":                    when(truthy(rFrontField), nil),
-		"stdinOnce":                when(truthy(rFrontField), nil),
-		"tty":                      when(truthy(rFrontField), nil),
+		"stdin":                    when(truthy(rFrontField), boolNode),
+		"stdinOnce":                when(truthy(rFrontField), boolNode),
+		"tty":                      when(truthy(rFrontField), boolNode),
 		"targetContainerName":      is(rFrontField, nil),
 	})
 }
@@ -276,7 +277,7 @@ var volumeSources = map[string]field{
 }
 
 var volume = obj(with(volumeSources, map[string]field{
-	"name":                  {},
+	"name":                  str,
 	"emptyDir":              is(rEmptyDir, nil),
 	"configMap":             is(rConfigMap, nil),
 	"secret":                is(rSecret, nil),
@@ -306,8 +307,8 @@ var podSpec = obj(map[string]field{
 	"initContainers":      is(rInit, list(container(rContainers))),
 	"ephemeralContainers": is(rFrontField, list(container(rFrontField))),
 	"volumes":             part(list(volume)),
-	"restartPolicy":       is(rRestartPolicy, nil),
-	"nodeSelector":        is(rNodeSelector, nil),
+	"restartPolicy":       is(rRestartPolicy, strNode),
+	"nodeSelector":        is(rNodeSelector, dict(nil, strNode)),
 	"affinity": part(obj(map[string]field{
 		"nodeAffinity":    is(rNodeSelector, nil),
 		"podAffinity":     is(rPodAffinity, nil),
@@ -315,24 +316,24 @@ var podSpec = obj(map[string]field{
 	})),
 	"topologySpreadConstraints":     is(rSpread, nil),
 	"tolerations":                   is(rTolerations, nil),
-	"priorityClassName":             is(rPriority, nil),
+	"priorityClassName":             is(rPriority, strNode),
 	"priority":                      is(rPriority, nil),
 	"preemptionPolicy":              is(rPriority, nil),
-	"serviceAccountName":            is(rServiceAccount, nil),
-	"serviceAccount":                is(rServiceAccount, nil),
-	"automountServiceAccountToken":  is(rProjectedToken, nil),
-	"runtimeClassName":              is(rRuntimeClass, nil),
+	"serviceAccountName":            is(rServiceAccount, strNode),
+	"serviceAccount":                is(rServiceAccount, strNode),
+	"automountServiceAccountToken":  is(rProjectedToken, boolNode),
+	"runtimeClassName":              is(rRuntimeClass, strNode),
 	"overhead":                      is(rRuntimeClass, nil),
 	"securityContext":               part(podSecurity),
-	"hostNetwork":                   when(truthy(rHost), nil),
-	"hostPID":                       when(truthy(rHost), nil),
-	"hostIPC":                       when(truthy(rHost), nil),
+	"hostNetwork":                   when(truthy(rHost), boolNode),
+	"hostPID":                       when(truthy(rHost), boolNode),
+	"hostIPC":                       when(truthy(rHost), boolNode),
 	"hostUsers":                     is(rLaunchPolicy, nil),
 	"imagePullSecrets":              when(truthy(rPullSecret), nil),
 	"enableServiceLinks":            when(unless(rServiceLinks, false), nil),
 	"terminationGracePeriodSeconds": when(unless(rFrontField, 30), nil),
 	"activeDeadlineSeconds":         is(rFrontField, nil),
-	"dnsPolicy":                     when(unless(rFrontField, "ClusterFirst", "ClusterFirstWithHostNet"), nil),
+	"dnsPolicy":                     when(unless(rFrontField, "ClusterFirst", "ClusterFirstWithHostNet"), strNode),
 	"dnsConfig":                     is(rFrontField, nil),
 	"hostAliases":                   is(rFrontField, nil),
 	"hostname":                      is(rFrontField, nil),
@@ -341,11 +342,11 @@ var podSpec = obj(map[string]field{
 	"setHostnameAsFQDN":             when(truthy(rFrontField), nil),
 	"shareProcessNamespace":         when(truthy(rFrontField), nil),
 	"readinessGates":                is(rFrontField, nil),
-	"schedulerName":                 when(unless(rFrontField, "default-scheduler"), nil),
+	"schedulerName":                 when(unless(rFrontField, "default-scheduler"), strNode),
 	"schedulingGates":               is(rFrontField, nil),
 	"nodeName":                      is(rFrontField, nil),
 	"os": part(obj(map[string]field{
-		"name": when(byValue(map[string]*Rule{"linux": nil}, rWindows), nil),
+		"name": when(byValue(map[string]*Rule{"linux": nil}, rWindows), strNode),
 	})),
 	"resourceClaims": is(rDevicePlugins, nil),
 	"resources":      is(rResources, resources),
@@ -466,13 +467,13 @@ var cronJobSpec = obj(map[string]field{
 var serviceSpec = obj(map[string]field{
 	"type": when(byValue(map[string]*Rule{
 		"ClusterIP": rClusterIP, "LoadBalancer": rLoadBalancer, "NodePort": rNodePort,
-	}, rFrontField), nil),
-	"clusterIP": when(byValue(map[string]*Rule{"None": rHeadless}, nil), nil),
+	}, rFrontField), strNode),
+	"clusterIP": when(byValue(map[string]*Rule{"None": rHeadless}, nil), strNode),
 	"ports": part(list(obj(map[string]field{
-		"name": {}, "port": {}, "targetPort": {}, "protocol": {}, "appProtocol": {},
-		"nodePort": when(truthy(rNodePort), nil),
+		"name": str, "port": num, "targetPort": {}, "protocol": str, "appProtocol": str,
+		"nodePort": when(truthy(rNodePort), numNode),
 	}))),
-	"selector":                      {},
+	"selector":                      part(dict(nil, strNode)),
 	"clusterIPs":                    {},
 	"ipFamilies":                    {},
 	"ipFamilyPolicy":                {},
