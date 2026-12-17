@@ -111,7 +111,10 @@ func TestDeviceExampleGuardRefusesRoutableAddresses(t *testing.T) {
 // check: in a netmask field a contiguous mask shorter than /8 (254.0.0.0,
 // /7, which firstbootStaticAddress accepts) is not a finding, a
 // non-contiguous one is, and outside a netmask field a mask-shaped literal
-// is a host and a finding (#3245).
+// is a host and a finding (#3245). An en dash between range endpoints
+// continues the value, so the first endpoint of a range after "netmask" is
+// a host and a finding (#3339).
+//
 // TestDeviceExampleGuardAcceptsRawStringAndShortDeclaredNetmasks pins the
 // netmask exception through the file scan for the two Go forms the installer
 // fixtures also use: a backtick raw string as the netmask field's value and
@@ -147,14 +150,19 @@ func TestDeviceExampleGuardAcceptsRawStringAndShortDeclaredNetmasks(t *testing.T
 func TestDeviceExampleGuardAcceptsShortContiguousNetmasks(t *testing.T) {
 	short := netip.AddrFrom4([4]byte{254, 0, 0, 0})
 	broken := netip.AddrFrom4([4]byte{255, 0, 255, 0})
+	rangeStart := netip.AddrFrom4([4]byte{192, 0, 0, 0})
+	rangeEnd := netip.AddrFrom4([4]byte{192, 0, 2, 1})
 	data := strings.Join([]string{
 		"Netmask: \"" + short.String() + "\"",
 		"netmask " + broken.String(),
 		"gateway " + short.String(),
+		"netmask " + rangeStart.String() + rangeDash + rangeEnd.String(),
+		"netmask " + short.String() + " " + rangeDash + " the /7 mask",
 	}, "\n")
 	require.Equal(t, []string{
 		"fixture.go:2: " + broken.String() + " is outside the documentation ranges",
 		"fixture.go:3: " + short.String() + " is outside the documentation ranges",
+		"fixture.go:4: " + rangeStart.String() + " is outside the documentation ranges",
 	}, deviceExampleFindings("fixture.go", data))
 }
 
@@ -216,8 +224,17 @@ func unquotedValueEnds(rest string) bool {
 	if (rest[0] == '.' || rest[0] == ':' || rest[0] == '-') && len(rest) > 1 && continuesValue(rest[1]) {
 		return false
 	}
+	if after, ok := strings.CutPrefix(rest, rangeDash); ok && after != "" && continuesValue(after[0]) {
+		return false
+	}
 	return true
 }
+
+// rangeDash is the en dash the documentation writes between the endpoints
+// of an address range (docs/sdn/configuration.md: 10.4.6.50–10.4.6.254):
+// followed by a value character it continues the value, so the first
+// endpoint of "netmask <a>–<b>" is not a standalone mask (#3339).
+const rangeDash = "\u2013"
 
 // continuesValue reports whether c continues an address value: a letter, a
 // digit, an underscore or a CIDR's "/".
