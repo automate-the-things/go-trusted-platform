@@ -65,6 +65,9 @@ const (
 	tqBarrierSubUnseal        byte = 0x02
 	tqBarrierSubSeal          byte = 0x03
 	tqBarrierSubStatus        byte = 0x04
+	// tqTenantSubInitialAdminInvitation is
+	// quicwire.TenantBarrierSubInitialAdminInvitation.
+	tqTenantSubInitialAdminInvitation byte = 0x05
 
 	tqDialTimeout = 30 * time.Second
 	tqIdleTimeout = 60 * time.Second
@@ -575,6 +578,30 @@ func (a *QUICAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarr
 		return nil, ErrQUICRequestFailed{Operation: "SealTenantBarrier", Message: "decode: " + err.Error()}
 	}
 	return &SealTenantBarrierResult{Success: resp.GetStatus().GetSuccess(), Message: resp.GetStatus().GetMessage()}, nil
+}
+
+// CreateInitialAdminInvitation sends TenantService.CreateInitialAdminInvitation
+// as the owner-invitation sub-opcode of the tenant category (system tenant
+// only; the daemon refuses everyone else). A zero opts.ExpiresIn keeps the
+// service's default lifetime.
+func (a *QUICAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	raw, err := a.sendCategory(ctx, "CreateInitialAdminInvitation", tqOpTenantBarrierCategory, tqTenantSubInitialAdminInvitation,
+		&platformv1.CreateInitialAdminInvitationRequest{
+			TenantId:         tenantID,
+			Email:            opts.Email,
+			ExpiresInSeconds: int64(opts.ExpiresIn / time.Second),
+		})
+	if err != nil {
+		return nil, err
+	}
+	var resp platformv1.CreateInitialAdminInvitationResponse
+	if err := tqDecode(raw, &resp); err != nil {
+		return nil, ErrQUICRequestFailed{Operation: "CreateInitialAdminInvitation", Message: "decode: " + err.Error()}
+	}
+	if resp.GetInvitation() == nil {
+		return nil, ErrQUICRequestFailed{Operation: "CreateInitialAdminInvitation", Message: errNoInvitation.Error()}
+	}
+	return pbToInvitationData(resp.GetInvitation()), nil
 }
 
 // TenantBarrierStatus reports the current barrier state for a tenant.

@@ -28,6 +28,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
@@ -565,6 +568,36 @@ func (a *MCPAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarri
 		Success: true,
 		Message: "tenant barrier sealed successfully",
 	}, nil
+}
+
+// CreateInitialAdminInvitation calls the tenant_create_initial_admin_invitation
+// tool for the tenant with the given ID (system tenant only). A zero
+// opts.ExpiresIn keeps the service's default lifetime.
+func (a *MCPAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	const tool = "tenant_create_initial_admin_invitation"
+	args := map[string]interface{}{
+		"tenant_id": tenantID,
+		"email":     opts.Email,
+	}
+	// A zero ExpiresIn is left out so the service keeps its default lifetime.
+	if secs := int64(opts.ExpiresIn / time.Second); secs != 0 {
+		args["expires_in_seconds"] = secs
+	}
+
+	raw, err := a.callTool(ctx, tool, args)
+	if err != nil {
+		return nil, err
+	}
+
+	// The tool result is the RPC response in the proto3 JSON mapping.
+	var resp platformv1.CreateInitialAdminInvitationResponse
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, &resp); err != nil {
+		return nil, ErrMCPRequestFailed{Operation: tool, Message: "failed to parse result: " + err.Error()}
+	}
+	if resp.GetInvitation() == nil {
+		return nil, ErrMCPRequestFailed{Operation: tool, Message: errNoInvitation.Error()}
+	}
+	return pbToInvitationData(resp.GetInvitation()), nil
 }
 
 // TenantBarrierStatus reports the current sealed/initialized state of a
