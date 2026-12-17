@@ -51,6 +51,52 @@ func runAssess(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
+// limitWriter accepts n bytes, then fails every write, as a full filesystem
+// does.
+type limitWriter struct{ n int }
+
+func (w *limitWriter) Write(b []byte) (int, error) {
+	if len(b) > w.n {
+		k := w.n
+		w.n = 0
+		return k, errors.New("no space left on device")
+	}
+	w.n -= len(b)
+	return len(b), nil
+}
+
+// A table that cannot be written, or a summary line that cannot, fails
+// assess: a truncated report never exits zero.
+func TestAssess_TableWriteErrorFails(t *testing.T) {
+	objs, err := ReadPaths([]string{goldenInput}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := buildReport(objs)
+	var full bytes.Buffer
+	if err := printReport(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &full), cli.OutputFormatTable, rep); err != nil {
+		t.Fatal(err)
+	}
+	summary := full.Len() - strings.LastIndex(strings.TrimSuffix(full.String(), "\n"), "\n") - 1
+	for _, limit := range []int{0, 10, full.Len() - summary, full.Len() - 1} {
+		p := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &limitWriter{n: limit})
+		if err := printReport(p, cli.OutputFormatTable, rep); err == nil {
+			t.Errorf("writer full after %d of %d bytes: no error", limit, full.Len())
+		}
+	}
+
+	root := &cobra.Command{Use: "platformctl", SilenceErrors: true, SilenceUsage: true}
+	root.PersistentFlags().StringP("output", "o", "table", "output format")
+	root.PersistentFlags().Bool("no-color", false, "no color")
+	root.AddCommand(NewCommand())
+	root.SetOut(&limitWriter{n: 0})
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs([]string{"kube", "assess", "--no-color", goldenInput})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "print the report") {
+		t.Errorf("assess to a full writer: %v", err)
+	}
+}
+
 // assessReport runs assess with JSON output and decodes the report.
 func assessReport(t *testing.T, args ...string) Report {
 	t.Helper()
