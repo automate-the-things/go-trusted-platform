@@ -127,7 +127,7 @@ const (
 
 const (
 	// DefaultServerIP is the default iPXE server IP for testing.
-	DefaultServerIP = "10.99.99.1"
+	DefaultServerIP = "198.51.100.1"
 
 	// DefaultHTTPPort is the default HTTP server port.
 	DefaultHTTPPort = 8080
@@ -136,10 +136,10 @@ const (
 	DefaultTFTPPort = 69
 
 	// DefaultDHCPRangeStart is the default DHCP range start.
-	DefaultDHCPRangeStart = "10.99.99.100"
+	DefaultDHCPRangeStart = "198.51.100.100"
 
 	// DefaultDHCPRangeEnd is the default DHCP range end.
-	DefaultDHCPRangeEnd = "10.99.99.200"
+	DefaultDHCPRangeEnd = "198.51.100.200"
 
 	// DefaultSubnetMask is the default subnet mask.
 	DefaultSubnetMask = "255.255.255.0"
