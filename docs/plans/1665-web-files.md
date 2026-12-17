@@ -57,6 +57,15 @@ deleted and no code changes with this inventory.
 | `src/utils/jwt.test.ts` | A +155/-0 | none (absent) | lacks, needed (test) | unit test of `src/utils/jwt.ts`, which the console has byte-identical; console tests of it: none |
 | `src/utils/pem-base64.test.ts` | A +29/-0 | none (absent) | lacks, needed | test of `src/utils/pem-base64.ts`, goes with it |
 | `src/utils/pem-base64.ts` | A +34/-0 | none (absent) | lacks, needed | PEM to base64 DER for the CA sign page (`ca/sign`, CAService.SignCSR); the console has no CSR signing page |
+| `src/lib/compute-state.test.ts` | M +6/-0 | `web/src/lib/compute-state.test.ts` (console = merge base) | lacks, needed | test of `src/lib/compute-state.ts`, goes with it |
+| `src/lib/compute-state.ts` | M +2/-0 | `web/src/lib/compute-state.ts` (console = merge base) | lacks, needed | maps the daemon's VM_STATE_PAUSED to `suspended` (#1727); the console's copy is the merge-base one and shows a paused VM with the wrong status |
+| `src/lib/device-profile-networks.test.ts` | A +132/-0 | none (absent) | lacks, needed (test) | unit test of `src/lib/device-profile-networks.ts`, which the console has byte-identical; console tests of it: none |
+| `src/lib/device-status.test.ts` | A +70/-0 | none (absent) | lacks, needed (test) | unit test of `src/lib/device-status.ts`, which the console has byte-identical; console tests of it: none |
+| `src/lib/pcr-baseline.test.ts` | A +85/-0 | none (absent) | lacks, needed | test of `src/lib/pcr-baseline.ts`, goes with it |
+| `src/lib/pcr-baseline.ts` | M +3/-1 | `web/src/lib/pcr-baseline.ts` (console = merge base) | lacks, needed | label lookup checks own keys only, so a source named like an Object prototype key (`constructor`) prints as itself; the console's copy is the merge-base one |
+| `src/lib/utils.test.ts` | A +41/-0 | none (absent) | lacks, needed (test) | unit test of `src/lib/utils.ts`, which the console has byte-identical; console tests of it: none |
+| `src/lib/vm-detail.test.ts` | A +120/-0 | none (absent) | obsolete | test of `src/lib/vm-detail.ts`, goes with it |
+| `src/lib/vm-detail.ts` | A +74/-0 | none (absent) | obsolete | helpers of the branch's VM detail page; the console's `compute/vms/[id]/vm-detail-client.tsx` (#2045, #2044 rows) is newer and holds its own |
 
 ## Total
 
