@@ -661,15 +661,15 @@ func obj(fields map[string]field) *node { return &node{shape: shapeObject, field
 
 // Scalar shapes, and known fields of no rule of their own that must have one.
 var (
-	strNode  = &node{shape: shapeString}
-	numNode  = &node{shape: shapeNumber}
-	boolNode = &node{shape: shapeBool}
-	str      = field{node: strNode}
-	num      = field{node: numNode}
+	strNode   = &node{shape: shapeString}
+	numNode   = &node{shape: shapeNumber}
+	boolNode  = &node{shape: shapeBool}
+	str       = field{node: strNode}
+	num       = field{node: numNode}
 	num64Node = &node{shape: shapeNumber, wide: true}
 	num64     = field{node: num64Node}
-	boolean  = field{node: boolNode}
-	strs     = field{node: list(strNode)}
+	boolean   = field{node: boolNode}
+	strs      = field{node: list(strNode)}
 )
 
 func list(elem *node) *node { return &node{shape: shapeList, elem: elem} }
