@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
+	sdkdevice "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/device"
 )
 
 const testEvidence = `{"quote":"AQID","signature":"BAUG","nonce":"BwgJ","pcrs":{"0":"AAAA"}}`
@@ -42,7 +44,7 @@ func TestRunAttest(t *testing.T) {
 	path := writeEvidenceFile(t, testEvidence)
 
 	for _, format := range []cli.OutputFormat{cli.OutputFormatTable, cli.OutputFormatJSON} {
-		require.NoError(t, runAttest(flags(format), "42", path, ""), "a negative verdict is not an error")
+		require.NoError(t, runAttest(flags(format), "42", path, "c-42"), "a negative verdict is not an error")
 	}
 
 	srv.mu.Lock()
@@ -81,7 +83,7 @@ func TestRunAttest_Errors(t *testing.T) {
 	})
 
 	t.Run("UnknownDevice", func(t *testing.T) {
-		err := runAttest(f, "4242", path, "")
+		err := runAttest(f, "4242", path, "c-4242")
 		assert.Equal(t, ErrDeviceNotFound{ID: 4242}, err)
 	})
 
@@ -89,7 +91,7 @@ func TestRunAttest_Errors(t *testing.T) {
 		srv.mu.Lock()
 		srv.fail = status.Error(codes.Unavailable, "verifier not configured")
 		srv.mu.Unlock()
-		err := runAttest(f, "42", path, "")
+		err := runAttest(f, "42", path, "c-42")
 		var attestErr ErrAttestFailed
 		require.True(t, errors.As(err, &attestErr), "err = %v", err)
 		assert.Equal(t, uint64(42), attestErr.ID)
@@ -103,4 +105,28 @@ func TestAttestCommand_Flags(t *testing.T) {
 	assert.Equal(t, "attest <id>", cmd.Use)
 	assert.NotNil(t, cmd.Flags().Lookup("evidence-file"))
 	assert.Error(t, cmd.Args(cmd, nil), "the device id is required")
+}
+
+// TestAttestCommand_RequiresAChallengeID checks device attest refuses to run
+// without --challenge-id, before it connects, and that its help shows no
+// example without one (docs/plans/2136.md, slice 8).
+func TestAttestCommand_RequiresAChallengeID(t *testing.T) {
+	srv, flags := startProfileServer(t)
+	path := writeEvidenceFile(t, testEvidence)
+
+	err := runAttest(flags(cli.OutputFormatJSON), "42", path, "")
+	var required *sdkdevice.ErrAttestChallengeIDRequired
+	require.True(t, errors.As(err, &required), "err = %v, want ErrAttestChallengeIDRequired", err)
+	assert.Equal(t, uint64(42), required.ID)
+	srv.mu.Lock()
+	assert.Nil(t, srv.lastAttest, "an attest with no challenge must not reach the server")
+	srv.mu.Unlock()
+
+	cmd := newAttestCommand(nil)
+	for _, line := range strings.Split(cmd.Long, "\n") {
+		if strings.Contains(line, "platformctl device attest ") {
+			assert.Contains(t, line, "--challenge-id", "help example %q attests with no challenge", line)
+		}
+	}
+	assert.Contains(t, cmd.Flags().Lookup("challenge-id").Usage, "required")
 }

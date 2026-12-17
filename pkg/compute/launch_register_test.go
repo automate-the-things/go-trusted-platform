@@ -19,9 +19,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"os"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -89,7 +94,7 @@ func TestCreateWithSpec_NoGPUNoLaunchEvent(t *testing.T) {
 func TestCreateWithSpec_LaunchRegisterRefusalRefusesUnit(t *testing.T) {
 	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
 	register := &failingLaunchRegister{memoryLaunchRegister: newMemoryLaunchRegister()}
-	orch.SetLaunchRegister(register)
+	orch.launchRegister = register
 
 	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
 
@@ -97,12 +102,112 @@ func TestCreateWithSpec_LaunchRegisterRefusalRefusesUnit(t *testing.T) {
 	assert.ErrorIs(t, err, errRegisterDown)
 	assert.Empty(t, orch.instances, "a unit whose GPUs are not measured is not created")
 	assert.Len(t, register.released, 1)
+	assert.Empty(t, orch.lifecycle.ListInstances(), "a refused measurement leaves no lifecycle entry")
+	entries, err := os.ReadDir(orch.config.WorkDir)
+	if !errors.Is(err, fs.ErrNotExist) {
+		require.NoError(t, err)
+	}
+	assert.Empty(t, entries, "a refused measurement provisions no work directory, vTPM state or disk")
+}
+
+// TestCreateWithSpec_ProvisioningFailureReleasesLaunchRecord proves a unit
+// whose provisioning fails after its GPU inventory was measured leaves no
+// launch record behind.
+func TestCreateWithSpec_ProvisioningFailureReleasesLaunchRecord(t *testing.T) {
+	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
+	register := newMemoryLaunchRegister()
+	orch.launchRegister = register
+	errDisk := errors.New("disk refused")
+	orch.createDisk = func(*qemu.VM) error { return errDisk }
+
+	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
+
+	assert.Nil(t, inst)
+	assert.ErrorIs(t, err, errDisk)
+	assert.Empty(t, orch.instances)
+	assert.Empty(t, register.records, "the launch record of a unit that was not created is released")
+}
+
+// TestLaunchRegister_NoPublicSetter proves the launch-register backend is
+// internal: the compute API has no method that replaces it.
+func TestLaunchRegister_NoPublicSetter(t *testing.T) {
+	_, ok := reflect.TypeOf(&QEMUOrchestrator{}).MethodByName("SetLaunchRegister")
+	assert.False(t, ok, "the launch-register backend is not replaceable through the compute API")
+}
+
+// blockingRecordRegister holds each Record until proceed is closed, so a
+// test can run Delete while a launch-record read is in its backend.
+type blockingRecordRegister struct {
+	*memoryLaunchRegister
+	entered chan struct{}
+	proceed chan struct{}
+}
+
+func (r *blockingRecordRegister) Record(ctx context.Context, unitID string) (*LaunchRecord, error) {
+	close(r.entered)
+	<-r.proceed
+	return r.memoryLaunchRegister.Record(ctx, unitID)
+}
+
+// TestLaunchRecord_DeleteDuringReadKeepsMeasurement proves a launch-record
+// read racing Delete returns the measured record: Delete cannot release the
+// record while the backend read is in progress.
+func TestLaunchRecord_DeleteDuringReadKeepsMeasurement(t *testing.T) {
+	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
+	register := &blockingRecordRegister{memoryLaunchRegister: newMemoryLaunchRegister(), entered: make(chan struct{}), proceed: make(chan struct{})}
+	orch.launchRegister = register
+	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
+	require.NoError(t, err)
+
+	type result struct {
+		rec *LaunchRecord
+		err error
+	}
+	read := make(chan result, 1)
+	go func() {
+		rec, err := orch.LaunchRecord(context.Background(), inst.ID)
+		read <- result{rec, err}
+	}()
+	<-register.entered
+
+	deleted := make(chan error, 1)
+	go func() { deleted <- orch.Delete(context.Background(), inst.ID) }()
+	select {
+	case err := <-deleted:
+		t.Fatalf("Delete finished while a launch-record read held the unit (err %v)", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(register.proceed)
+
+	got := <-read
+	require.NoError(t, got.err)
+	require.Len(t, got.rec.Events, 1, "the read returns the unit's measured record")
+	assert.Equal(t, LaunchEventGPUInventory, got.rec.Events[0].Type)
+	require.NoError(t, <-deleted)
+	assert.Empty(t, register.records, "Delete releases the record after the read")
+}
+
+// TestVMAttestationReport_CarriesNoGPUEvidence proves the quote response
+// carries no GPU evidence: the quote's signature and nonce cover the TPM
+// evidence only, so the GPU manifest stays on the unit (Instance.GPUs).
+func TestVMAttestationReport_CarriesNoGPUEvidence(t *testing.T) {
+	report := reflect.TypeOf(VMAttestationReport{})
+	gpuManifest := reflect.TypeOf([]AssignedGPU{})
+	for i := range report.NumField() {
+		assert.NotEqual(t, gpuManifest, report.Field(i).Type, "VMAttestationReport.%s carries GPU evidence outside the quote", report.Field(i).Name)
+	}
+	encoded, err := json.Marshal(VMAttestationReport{VMID: "vm"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), `"gpus"`)
+
+	_, ok := reflect.TypeOf(Instance{}).FieldByName("GPUs")
+	assert.True(t, ok, "the GPU manifest stays on the unit")
 }
 
 func TestLaunchRecord_ReleasedOnDelete(t *testing.T) {
 	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
 	register := newMemoryLaunchRegister()
-	orch.SetLaunchRegister(register)
+	orch.launchRegister = register
 	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
 	require.NoError(t, err)
 
