@@ -18,6 +18,7 @@ package kube
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -219,15 +220,52 @@ func controllerOf(objs []Object, byUID map[string]int, i int, o Object) int {
 	return -1
 }
 
-// sameScope is true when owner can be o's owner by scope: both have the
-// same namespace, or owner is of a kind kubemap knows is cluster-scoped and
-// has no namespace. An omitted namespace is not proof of cluster scope: a
-// namespaced owner without one may be in any namespace.
+// sameScope is true when owner can be o's owner by scope: owner names a
+// namespace and o names the same one, or owner names none and is of a kind
+// known to be cluster-scoped. An omitted namespace is not proof of either: a
+// namespaced owner without one may be in any namespace, and two omitted
+// namespaces do not show the two objects share one (a cluster-scoped
+// dependent cannot have a namespaced owner).
 func sameScope(owner, o Object) bool {
-	if owner.Namespace == o.Namespace {
-		return true
+	if owner.Namespace != "" {
+		return owner.Namespace == o.Namespace
 	}
-	return owner.Namespace == "" && kubemap.ClusterScoped(owner.APIVersion, owner.Kind)
+	return clusterScopedKind(owner.APIVersion, owner.Kind)
+}
+
+// clusterScopedKind is true for a built-in kind that has no namespace. A kind
+// it does not know, a custom resource's included, is taken to be namespaced:
+// its scope is not proven.
+func clusterScopedKind(apiVersion, kind string) bool {
+	group := ""
+	if i := strings.LastIndex(apiVersion, "/"); i >= 0 {
+		group = apiVersion[:i]
+	}
+	return clusterScopedKinds[group+"/"+kind]
+}
+
+// clusterScopedKinds is every built-in kind, by group, that has no namespace.
+var clusterScopedKinds = map[string]bool{
+	"/Namespace": true, "/Node": true, "/PersistentVolume": true, "/ComponentStatus": true,
+	"rbac.authorization.k8s.io/ClusterRole": true, "rbac.authorization.k8s.io/ClusterRoleBinding": true,
+	"apiextensions.k8s.io/CustomResourceDefinition":                 true,
+	"apiregistration.k8s.io/APIService":                             true,
+	"admissionregistration.k8s.io/MutatingWebhookConfiguration":     true,
+	"admissionregistration.k8s.io/ValidatingWebhookConfiguration":   true,
+	"admissionregistration.k8s.io/ValidatingAdmissionPolicy":        true,
+	"admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding": true,
+	"admissionregistration.k8s.io/MutatingAdmissionPolicy":          true,
+	"admissionregistration.k8s.io/MutatingAdmissionPolicyBinding":   true,
+	"storage.k8s.io/StorageClass":                                   true, "storage.k8s.io/CSIDriver": true, "storage.k8s.io/CSINode": true,
+	"storage.k8s.io/VolumeAttachment": true, "storage.k8s.io/VolumeAttributesClass": true,
+	"scheduling.k8s.io/PriorityClass": true, "node.k8s.io/RuntimeClass": true,
+	"networking.k8s.io/IngressClass": true, "networking.k8s.io/IPAddress": true, "networking.k8s.io/ServiceCIDR": true,
+	"certificates.k8s.io/CertificateSigningRequest": true, "certificates.k8s.io/ClusterTrustBundle": true,
+	"flowcontrol.apiserver.k8s.io/FlowSchema":                 true,
+	"flowcontrol.apiserver.k8s.io/PriorityLevelConfiguration": true,
+	"resource.k8s.io/DeviceClass":                             true, "resource.k8s.io/ResourceSlice": true, "resource.k8s.io/DeviceTaintRule": true,
+	"storagemigration.k8s.io/StorageVersionMigration": true,
+	"internal.apiserver.k8s.io/StorageVersion":        true,
 }
 
 func metaString(fields map[string]any, key string) string {
