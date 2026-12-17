@@ -8,6 +8,7 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
@@ -59,6 +60,32 @@ func TestIAMInviterResolver_UnknownUsernameIsUserNotFound(t *testing.T) {
 	var notFound platformservice.ErrUserNotFound
 	if !errors.As(err, &notFound) {
 		t.Fatalf("got %v, want ErrUserNotFound", err)
+	}
+}
+
+// The pinned SDK's embedded transport routes no IAM.User/FindByUsername. That
+// answer is the typed ErrInviterLookupUnsupported naming the caller, never a
+// not-found (which would read as "no such user") and never a listing scan.
+func TestIAMInviterResolver_UnroutedUsernameLookupIsTyped(t *testing.T) {
+	for name, cause := range map[string]error{
+		"embedded unknown method": embedded.NewUnknownMethodError("quicbaas.IAM.User", "FindByUsername"),
+		"SDK unimplemented":       sdkerrors.NewUnimplemented("iam.FindByUsername", "not routed"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &fakeInviterIAMClient{err: cause}
+			_, err := newIAMInviterResolver(client, "system").GetByUsername(context.Background(), "admin")
+			var unsupported ErrInviterLookupUnsupported
+			if !errors.As(err, &unsupported) {
+				t.Fatalf("got %v, want ErrInviterLookupUnsupported", err)
+			}
+			if unsupported.Name != "admin" || !errors.Is(err, cause) {
+				t.Fatalf("got %+v, want the name admin and the SDK cause kept", unsupported)
+			}
+			var notFound platformservice.ErrUserNotFound
+			if errors.As(err, &notFound) {
+				t.Fatalf("an unrouted lookup read as not-found: %v", err)
+			}
+		})
 	}
 }
 

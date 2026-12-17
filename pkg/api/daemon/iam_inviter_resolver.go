@@ -20,9 +20,12 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
+	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
 // ErrInviterIDNotUsable reports an IAM user whose canonical id is not a
@@ -33,6 +36,53 @@ type ErrInviterIDNotUsable struct {
 
 func (e ErrInviterIDNotUsable) Error() string {
 	return fmt.Sprintf("the inviter's IAM user id %q is not a positive decimal and cannot be recorded as the inviter", e.ID)
+}
+
+// ErrInviterLookupUnsupported reports an IAM transport that routes no lookup
+// for the caller's name: the pinned go-quicbaas SDK's embedded transport has
+// no IAM.User/FindByUsername (#906/#937). The caller cannot be resolved, and
+// is refused; the lookup never falls back to listing the tenant's users.
+type ErrInviterLookupUnsupported struct {
+	// Name is the caller name the lookup was for.
+	Name string
+	// Cause is the SDK's unknown-method or unimplemented error.
+	Cause error
+}
+
+func (e ErrInviterLookupUnsupported) Error() string {
+	return fmt.Sprintf("the IAM transport cannot look up the caller %q to record as the inviter: %v", e.Name, e.Cause)
+}
+
+// Unwrap returns the SDK error.
+func (e ErrInviterLookupUnsupported) Unwrap() error { return e.Cause }
+
+// GRPCStatus answers Unimplemented: the server cannot do the lookup, which is
+// neither the caller's fault nor an internal failure.
+func (e ErrInviterLookupUnsupported) GRPCStatus() *status.Status {
+	return status.New(codes.Unimplemented, e.Error())
+}
+
+// ErrCallerNotSignedIn reports a caller with no IAM identity to record as an
+// invitation's inviter (owner question 5, ruling 2040): no identity at all,
+// such as the Unix-socket operator, or a name that is no stored IAM user. The
+// refusal tells the caller to sign in.
+type ErrCallerNotSignedIn struct {
+	// Name is the caller name that resolved to no IAM user; empty for a
+	// caller with no identity.
+	Name string
+}
+
+func (e ErrCallerNotSignedIn) Error() string {
+	if e.Name == "" {
+		return "the caller has no IAM identity and no user id to record as the inviter: sign in as an IAM user and retry"
+	}
+	return fmt.Sprintf("the caller %q is not a stored IAM user to record as the inviter: sign in as an IAM user and retry", e.Name)
+}
+
+// GRPCStatus answers FailedPrecondition: the call can succeed once the caller
+// signs in.
+func (e ErrCallerNotSignedIn) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
 }
 
 // inviterIAMLookup is the IAM surface the inviter resolver reads: a login
@@ -97,6 +147,9 @@ func (r *iamInviterResolver) resolve(
 	if err != nil {
 		if sdkerrors.IsNotFound(err) {
 			return nil, notFound
+		}
+		if restiam.IsUnknownMethod(err) {
+			return nil, ErrInviterLookupUnsupported{Name: key, Cause: err}
 		}
 		return nil, fmt.Errorf("resolve the inviter in IAM: %w", err)
 	}

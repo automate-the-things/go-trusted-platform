@@ -455,7 +455,12 @@ func resolveCallerUserID(ctx context.Context, resolver inviterResolver, username
 	if resolver == nil {
 		return 0, status.Error(codes.FailedPrecondition, "the caller has no user id to record as the inviter")
 	}
-	for _, name := range callerEmails(ctx) {
+	names := callerEmails(ctx)
+	if len(names) == 0 {
+		// No identity at all (the Unix-socket operator): question 5.
+		return 0, ErrCallerNotSignedIn{}
+	}
+	for _, name := range names {
 		var (
 			user *entities.User
 			err  error
@@ -479,6 +484,10 @@ func resolveCallerUserID(ctx context.Context, resolver inviterResolver, username
 			if errors.As(err, &unusable) {
 				return 0, status.Error(codes.FailedPrecondition, unusable.Error())
 			}
+			var unsupported ErrInviterLookupUnsupported
+			if errors.As(err, &unsupported) {
+				return 0, unsupported
+			}
 			if logger != nil {
 				logger.Error("failed to resolve the inviter", "error", err)
 			}
@@ -488,7 +497,7 @@ func resolveCallerUserID(ctx context.Context, resolver inviterResolver, username
 			return user.ID, nil
 		}
 	}
-	return 0, status.Error(codes.FailedPrecondition, "the caller is not a stored IAM user to record as the inviter")
+	return 0, ErrCallerNotSignedIn{Name: names[0]}
 }
 
 // UpdateTenant updates tenant metadata.

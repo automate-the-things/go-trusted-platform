@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -544,6 +546,66 @@ func TestCreateInitialAdminInvitation_UnusableInviterIDIsFailedPrecondition(t *t
 	}
 	if r.calls == 0 {
 		t.Fatalf("the resolver was not consulted")
+	}
+}
+
+// Owner question 5 (ruling 2040): a caller with no IAM identity is refused
+// with the typed ErrCallerNotSignedIn, FailedPrecondition, which tells it to
+// sign in. That covers a caller with no identity at all (the Unix-socket
+// operator) and one whose name is no stored IAM user.
+func TestCreateInitialAdminInvitation_NoIAMIdentityIsToldToSignIn(t *testing.T) {
+	cases := map[string]struct {
+		ctx  context.Context
+		name string
+	}{
+		"identity-less":    {tokenCallerContext(initialAdminSystemTenant), ""},
+		"unknown username": {systemAdminCallerContext("stranger"), "stranger"},
+	}
+	for label, tc := range cases {
+		t.Run(label, func(t *testing.T) {
+			fake := &fakeInitialAdminInviter{}
+			s, _ := newResolvingInitialAdminServer(fake)
+			_, err := s.CreateInitialAdminInvitation(tc.ctx,
+				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+			var notSignedIn ErrCallerNotSignedIn
+			if !errors.As(err, &notSignedIn) {
+				t.Fatalf("got %T %v, want ErrCallerNotSignedIn", err, err)
+			}
+			if notSignedIn.Name != tc.name {
+				t.Fatalf("name = %q, want %q", notSignedIn.Name, tc.name)
+			}
+			if status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("code = %v, want FailedPrecondition", status.Code(err))
+			}
+			if !strings.Contains(status.Convert(err).Message(), "sign in") {
+				t.Fatalf("message %q does not tell the caller to sign in", status.Convert(err).Message())
+			}
+			if fake.calls != 0 {
+				t.Fatalf("a caller with no IAM identity reached the inviter %d times", fake.calls)
+			}
+		})
+	}
+}
+
+// An IAM transport that routes no username lookup (the pinned SDK's embedded
+// transport) is refused with the typed ErrInviterLookupUnsupported as
+// Unimplemented, not hidden behind an Internal error.
+func TestCreateInitialAdminInvitation_UnroutedUsernameLookupIsUnimplemented(t *testing.T) {
+	fake := &fakeInitialAdminInviter{}
+	s := newInitialAdminServer(fake)
+	cause := embedded.NewUnknownMethodError("quicbaas.IAM.User", "FindByUsername")
+	s.SetInviterResolver(&failingInviterResolver{err: ErrInviterLookupUnsupported{Name: "admin", Cause: cause}})
+	_, err := s.CreateInitialAdminInvitation(systemAdminCallerContext("admin"),
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+	var unsupported ErrInviterLookupUnsupported
+	if !errors.As(err, &unsupported) || unsupported.Name != "admin" {
+		t.Fatalf("got %T %v, want ErrInviterLookupUnsupported for admin", err, err)
+	}
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("code = %v, want Unimplemented", status.Code(err))
+	}
+	if fake.calls != 0 {
+		t.Fatalf("an unresolved inviter reached the inviter %d times", fake.calls)
 	}
 }
 
