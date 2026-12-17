@@ -14,8 +14,12 @@
 package quicbaas
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"hash/fnv"
+	"sync"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	sdkparamstore "github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
@@ -176,6 +180,106 @@ func embeddedGuardedRelease(ctx context.Context, svc service.QuicBaaS, key strin
 		return &ErrGuardedCreate{Key: key, Err: err}
 	}
 	return nil
+}
+
+// errRecordSwapUnsupported is the compare-and-swap refused on a storage that
+// cannot apply it atomically: the remote transport serves no KV transaction
+// to this module yet, so a conditional write there fails rather than
+// degrading to a read followed by a plain write.
+// swapStripes order the embedded swaps of one record within the process.
+var swapStripes [64]sync.Mutex
+
+var errRecordSwapUnsupported = errors.New("storage has no atomic record compare-and-swap")
+
+// recordSwapper replaces one stored record only while it still holds the
+// bytes its caller read: expected nil means the record must be absent. It
+// reports false, having written nothing, when another writer changed the
+// record first. The swap is one KV transaction, so it leaves no guard key
+// behind and needs no lock held across calls.
+type recordSwapper interface {
+	swapRecord(ctx context.Context, entityType string, id, shardID uint64, expected, data []byte) (bool, error)
+}
+
+// embeddedSwapRecord is recordSwapper on the embedded service: one
+// transaction compares the record (its absence, or its stored value) and
+// puts data when it matches.
+func embeddedSwapRecord(ctx context.Context, svc service.QuicBaaS, entityType string, id, shardID uint64, expected, data []byte) (bool, error) {
+	// The standalone embedded backend does not order one transaction's
+	// compare and put against another's, so concurrent swaps of a record
+	// could each see the bytes they expected. The embedded store is served
+	// by this process alone, so a fixed set of stripes orders them; no lock
+	// outlives the call and the set never grows.
+	stripe := &swapStripes[guardedEntityID(fmt.Sprintf("%s/%d", entityType, id))%uint64(len(swapStripes))]
+	stripe.Lock()
+	defer stripe.Unlock()
+	cmp := &service.CompareCondition{
+		EntityType: entityType,
+		ID:         id,
+		Target:     service.CompareTargetExists,
+		Operator:   service.CompareOperatorNotEqual,
+	}
+	if expected != nil {
+		cmp.Target = service.CompareTargetValue
+		cmp.Operator = service.CompareOperatorEqual
+		cmp.Value = expected
+	}
+	resp, err := svc.Transaction(ctx, &service.TransactionRequest{
+		Compare: []*service.CompareCondition{cmp},
+		Success: []*service.TransactionOp{{
+			OpType:     service.TransactionOpTypePut,
+			EntityType: entityType,
+			ID:         id,
+			Data:       data,
+		}},
+		ShardID: shardID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("compare-and-swap %s %d: %w", entityType, id, err)
+	}
+	return resp != nil && resp.Succeeded, nil
+}
+
+// swapRecord uses the embedded service's KV transaction; a client without
+// one refuses the swap.
+func (c *Client) swapRecord(ctx context.Context, entityType string, id, shardID uint64, expected, data []byte) (bool, error) {
+	svc := c.Service()
+	if svc == nil {
+		return false, errRecordSwapUnsupported
+	}
+	return embeddedSwapRecord(ctx, svc, entityType, id, shardID, expected, data)
+}
+
+// swapRecord uses the embedded service the factory handed the storage; on
+// the remote transport it refuses the swap.
+func (s *SDKStorage) swapRecord(ctx context.Context, entityType string, id, shardID uint64, expected, data []byte) (bool, error) {
+	if !s.IsStarted() {
+		return false, ErrStorageNotStarted{}
+	}
+	if s.embedded == nil {
+		return false, errRecordSwapUnsupported
+	}
+	return embeddedSwapRecord(ctx, s.embedded, entityType, id, shardID, expected, data)
+}
+
+// swapRecord compares and swaps under the mock's lock.
+func (m *MockStorage) swapRecord(_ context.Context, entityType string, id, _ uint64, expected, data []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.PutError != nil {
+		return false, m.PutError
+	}
+	if !m.started {
+		return false, ErrServerNotStarted{}
+	}
+	current, found := m.data[entityType][id]
+	if expected == nil && found || expected != nil && (!found || !bytes.Equal(current, expected)) {
+		return false, nil
+	}
+	if m.data[entityType] == nil {
+		m.data[entityType] = make(map[uint64][]byte)
+	}
+	m.data[entityType][id] = data
+	return true, nil
 }
 
 // PutIfAbsent creates key in the cluster's ParameterStore, once.
