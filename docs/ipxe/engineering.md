@@ -315,8 +315,8 @@ Firmware sources — `https://boot.ipxe.org/x86_64-efi/ipxe.efi`,
 `/var/cache/go-trusted-platform/firmware/`.
 
 `DefaultTestEnvConfig()` builds an isolated bridge: `pxe-br` /
-`tap-pxe-client`, subnet `10.99.99.0/24`, server and gateway `10.99.99.1`,
-DHCP range `10.99.99.100`–`10.99.99.200`, DNS `8.8.8.8`, ports 8080 and 69,
+`tap-pxe-client`, subnet `198.51.100.0/24`, server and gateway `198.51.100.1`,
+DHCP range `198.51.100.100`–`198.51.100.200`, DNS `8.8.8.8`, ports 8080 and 69,
 `LocalFilesDir` `/var/lib/ipxe`. `TestEnvConfig.Validate` rejects a server IP or
 either range endpoint outside the subnet, and an interface name over the
 kernel's 15 characters. The environment's DHCP server is the one `Server`
