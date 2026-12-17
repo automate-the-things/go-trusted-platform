@@ -220,7 +220,7 @@ func moduleMajor(gomod []byte) ([]string, error) {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && fields[0] == "module" {
 			path := fields[1]
-			if m := regexp.MustCompile(`/(v[0-9]+)$`).FindStringSubmatch(path); m != nil && m[1] != "v0" && m[1] != "v1" {
+			if m := regexp.MustCompile(`/(v[0-9]+)$`).FindStringSubmatch(path); len(m) > 1 && m[1] != "v0" && m[1] != "v1" {
 				return []string{m[1]}, nil
 			}
 			return []string{"v0", "v1"}, nil
