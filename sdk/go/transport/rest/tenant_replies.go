@@ -43,7 +43,8 @@ func decodeWrappedTenant(raw []byte) (*platformv1.Tenant, error) {
 	return decodeTenant(raw)
 }
 
-// decodeCreateTenant accepts the create reply wrapped or bare.
+// decodeCreateTenant accepts the create reply wrapped or bare. A wrapped
+// reply's outer status is kept on the reply.
 func decodeCreateTenant(raw []byte, reply interface{}) error {
 	tenant, err := decodeWrappedTenant(raw)
 	if err != nil {
@@ -53,8 +54,34 @@ func decodeCreateTenant(raw []byte, reply interface{}) error {
 	if !ok {
 		return ErrUnexpectedReplyType{Method: platformv1.TenantService_CreateTenant_FullMethodName}
 	}
+	status, err := decodeOuterStatus(raw)
+	if err != nil {
+		return err
+	}
+	resp.Status = status
 	resp.Tenant = tenant
 	return nil
+}
+
+// decodeOuterStatus returns the status of a wrapped reply
+// ({"status":{...},"tenant":{...}}), or nil when the reply carries none.
+func decodeOuterStatus(raw []byte) (*platformv1.Status, error) {
+	var outer struct {
+		Status json.RawMessage `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &outer); err != nil || len(outer.Status) == 0 || string(outer.Status) == "null" {
+		return nil, nil
+	}
+	// A bare tenant has no "status" field, so an object here is the
+	// reply's own status.
+	if outer.Status[0] != '{' {
+		return nil, nil
+	}
+	status := &platformv1.Status{}
+	if err := reportJSON.Unmarshal(outer.Status, status); err != nil {
+		return nil, ErrUnmarshalFailed{Err: err}
+	}
+	return status, nil
 }
 
 // decodeGetTenant accepts the read-by-id reply wrapped or bare.
