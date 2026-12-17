@@ -243,7 +243,7 @@ const rangeDash = "\u2013"
 // the second endpoint of an en-dash range.
 func startsWithIPv4(s string) bool {
 	loc := ipv4Literal.FindStringIndex(s)
-	return loc != nil && loc[0] == 0
+	return len(loc) == 2 && loc[0] == 0
 }
 
 // continuesValue reports whether c continues an address value: a letter, a
