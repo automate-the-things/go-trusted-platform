@@ -873,12 +873,24 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 	// app as absent, so its existence is not leaked.
 	app, err := a.client.App().Get(ctx, tenantID, clientID)
 	if err != nil {
+		// A confirmed miss answers the same error as another tenant's app:
+		// the store's own diagnostic would tell the two apart (#3404).
+		if isAppMiss(err) {
+			return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		}
 		return nil, err
 	}
 	if app == nil || app.TenantID != tenantID {
 		return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
 	}
 	return app, nil
+}
+
+// isAppMiss reports whether err is the backend's confirmed answer that no
+// application has the client ID: the embedded store's missing-record error
+// or a gRPC NotFound. Any other failure is passed through as it is.
+func isAppMiss(err error) bool {
+	return isStoreRecordNotFound(err.Error()) || status.Code(err) == codes.NotFound
 }
 
 func (a *QuicBaaSIAMAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int32) (*ListAppsResponse, error) {
