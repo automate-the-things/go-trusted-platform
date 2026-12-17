@@ -649,9 +649,9 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// An IPAM backend platformd does not build is a configuration error:
 	// refuse it before the datastores start, so a rejected startup leaves
 	// no QuicBaaS factory or open data directory to block a retry (#3352).
-	// A secret reference passes here; its resolved value is checked after
-	// ProcessSecrets below.
-	if err := app.preflightSDNBackend(); err != nil {
+	// A file:// reference is resolved and checked here; a reference that
+	// needs the datastores (kms://) is checked after ProcessSecrets below.
+	if err := app.preflightSDNBackend(ctx); err != nil {
 		return nil, err
 	}
 
