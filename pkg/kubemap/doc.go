@@ -17,5 +17,6 @@
 // what it calls native, so the two cannot disagree.
 //
 // It reads generic documents (map[string]any) and links no Kubernetes module.
-// Everything but this comment is built only under the `kubernetes` build tag.
+// It is pure standard library and carries no build tag: only the
+// `kubernetes`-tagged command imports it, so other builds do not link it.
 package kubemap
