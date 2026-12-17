@@ -107,26 +107,18 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **kubernetes-csi** — a CSI facade over platform volumes, opened as LUKS2 inside the guest — DC: [docs/kubernetes-csi/](docs/kubernetes-csi/README.md) — open
 - **kubernetes-upgrade** — control-plane upgrades as releases, nodes replaced, version skew refused — DC: [docs/kubernetes-upgrade/](docs/kubernetes-upgrade/README.md) — open
 - **kubernetes-conformance** — the upstream Kubernetes conformance suite run per supported minor in a scheduled job, results published as evidence — DC: [docs/kubernetes-conformance/](docs/kubernetes-conformance/README.md) — open
-- **attested-capability-records** — a provider node's TEE type, processor generation and TCB level as Verifier-written attributes, usable as placement labels — DC: [docs/attested-capability-records/](docs/attested-capability-records/README.md) — open
-- **workload-host-role** — the network role for hosting another party's units, granted by rule on confidential hardware and lapsing with it — DC: [docs/workload-host-role/](docs/workload-host-role/README.md) — open
-- **cross-provider-placement** — a service's instances and a tenant's Raft groups spread over independent providers — DC: [docs/cross-provider-placement/](docs/cross-provider-placement/README.md) — open
-- **signed-usage-records** — allocation records, with a plugin's declared usage dimensions, signed by provider and consumer in a provable log, evidence only with settlement outside the network — DC: [docs/signed-usage-records/](docs/signed-usage-records/README.md) — open
-- **network-search** — search over published services and resources, honouring delist entries — DC: [docs/p2p/](docs/p2p/README.md) — open
-- **provider-onboarding-module** — one module a hosting provider applies once, ending with its node's capability record published — DC: [docs/provider-onboarding-module/](docs/provider-onboarding-module/README.md) — open
 - **platform-extension-points** — the platform's extension points registered with the go-quicbaas extension host; no loader, registry or grant store of its own — DC: [docs/platform-extension-points/](docs/platform-extension-points/README.md) — open
 - **platform-kinds** — the platform's object kinds served through the kind registry — DC: [docs/platform-kinds/](docs/platform-kinds/README.md) — open
 - **network-function-units** — a plugin unit as a port in a policy-declared service chain, seeing only the traffic steered to it — DC: [docs/network-function-units/](docs/network-function-units/README.md) — open
 - **plugin-console** — a plugin's console panel in a sandboxed frame limited to its routes — DC: [docs/plugin-console/](docs/plugin-console/README.md) — open
 - **plugin-commands** — plugin command tables rendered in `platformctl` — DC: [docs/plugin-commands/](docs/plugin-commands/README.md) — open
-- **plugin-marketplace** — signed catalog records published and searched on the network, with no price, payment or token — DC: [docs/plugin-marketplace/](docs/plugin-marketplace/README.md) — open
-- **hosted-offerings** — a provider's offering consumed only after the consumer's Verifier affirms the node and the launch measurement — DC: [docs/hosted-offerings/](docs/hosted-offerings/README.md) — open
 - **vtpm** — each attestable VM's vTPM run by the go-xkms supervisor through the go-quicbaas SDK, encrypted state, a 0700 bundle root, no plaintext private key; gtp's own swtpm package removed — [#3073](../../issues/3073) — blocked: waits on the go-xkms `vtpm-instances` and `vtpm-state-package` tags re-exported by go-quicbaas `vtpm-reexport`
 - **vtpm-host-binding** — every VM quote returned with the host's binding quote; vTPM EK certificates only through go-xkms `vtpm-ek-issuance` — [#3074](../../issues/3074) — blocked: waits on the go-xkms `vtpm-ek-issuance` and `virtual-tpm-appraisal` tags
 - **vtpm-migration** — a vTPM guest migrates only to a destination go-xkms appraised at an equal or higher class; the source destroys its state and the EK certificate is reissued — [#3075](../../issues/3075) — blocked: waits on the go-xkms `vtpm-state-package` tag and on vtpm-host-binding
 - **in-guest-vtpm** — SEV-SNP guests from one measured IGVM image with the SVSM vTPM, ephemeral state; recorded evidence first, then an SNP host — [#3076](../../issues/3076) — blocked: waits on go-xkms `confidential-vm-appraisal`, KVM planes upstream, and SNP hardware for live acceptance
 
 ## Future
-- **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/ — [#2577](../../issues/2577) — open
+- **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — [#2577](../../issues/2577) — open
 - **p2p-mode** — a tenant's control plane in a cell hosted by network nodes; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **hybrid-mode** — a deployment on its own cluster that publishes records, takes network-facing certificates from the network CA and logs effects; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **network-admission** — accounts with a hardware-authenticator administrator, operator onboarding, node admission on a hardware root; design only — [docs/p2p/](docs/p2p/README.md) — open

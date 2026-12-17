@@ -57,7 +57,6 @@ func startCompatGateway(t *testing.T) (*Gateway, *compatModeHandler, *compatMode
 	edge := &compatModeHandler{name: ServiceEdge}
 	require.NoError(t, gw.RegisterServiceHandler(overlay))
 	require.NoError(t, gw.RegisterServiceHandler(edge))
-	gw.SetNodeMetrics(validNodeMetrics())
 	require.NoError(t, gw.Start(context.Background()))
 	t.Cleanup(func() {
 		overlay.stopErr, edge.stopErr = nil, nil

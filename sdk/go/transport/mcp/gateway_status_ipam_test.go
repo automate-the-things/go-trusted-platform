@@ -51,7 +51,6 @@ func gatewayStatusResult() map[string]interface{} {
 		"modes":          []interface{}{"overlay", "transit"},
 		"mode_bitmask":   float64(5),
 		"tier":           "datacenter",
-		"reputation":     0.75,
 		"uptime_seconds": float64(42),
 		"healthy":        true,
 		"started_at":     gatewayTestTime,
@@ -133,7 +132,7 @@ func TestGatewayMCP_StatusAndModeSet(t *testing.T) {
 	}
 	got := statusResp.GetStatus()
 	if got.GetId() != "gw-1" || got.GetNodeId() != "node-1" || got.GetModes() != 5 ||
-		got.GetTier() != "datacenter" || got.GetReputation() != 0.75 ||
+		got.GetTier() != "datacenter" ||
 		got.GetUptimeSeconds() != 42 || !got.GetHealthy() {
 		t.Errorf("status = %+v", got)
 	}
