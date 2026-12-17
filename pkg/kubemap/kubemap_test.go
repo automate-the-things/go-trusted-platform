@@ -553,6 +553,14 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 		{"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\nspec:\n  replicas: \"2\"\n  selector: {matchLabels: {app: d}}\n  template:\n    metadata: {labels: {app: d}}\n    spec: {containers: [{name: c, image: i}]}\n", "spec.replicas"},
 		{"apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: 80.5}]\n", "spec.ports[0].port"},
 		{`{"apiVersion":"v1","kind":"Service","metadata":{"name":"s"},"spec":{"ports":[{"port":80,"nodePort":30080.5}],"type":"NodePort"}}`, "spec.ports[0].nodePort"},
+		// The other mapped integer fields: Job, HPA and pod counts.
+		{"apiVersion: batch/v1\nkind: Job\nmetadata: {name: j}\nspec:\n  parallelism: \"2\"\n  template:\n    spec: {restartPolicy: Never, containers: [{name: c, image: i}]}\n", "spec.parallelism"},
+		{"apiVersion: batch/v1\nkind: Job\nmetadata: {name: j}\nspec:\n  completions: 1.5\n  template:\n    spec: {restartPolicy: Never, containers: [{name: c, image: i}]}\n", "spec.completions"},
+		{"apiVersion: batch/v1\nkind: Job\nmetadata: {name: j}\nspec:\n  ttlSecondsAfterFinished: \"60\"\n  template:\n    spec: {restartPolicy: Never, containers: [{name: c, image: i}]}\n", "spec.ttlSecondsAfterFinished"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec:\n  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: d}\n  maxReplicas: 3\n  minReplicas: \"1\"\n", "spec.minReplicas"},
+		{"apiVersion: autoscaling/v1\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec:\n  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: d}\n  maxReplicas: 2.5\n  minReplicas: 1\n  targetCPUUtilizationPercentage: 50\n", "spec.maxReplicas"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  priority: \"10\"\n  containers: [{name: c, image: i}]\n", "spec.priority"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  securityContext: {runAsUser: \"1000\"}\n  containers: [{name: c, image: i}]\n", "spec.securityContext.runAsUser"},
 	} {
 		class, findings := Classify(doc(t, c.doc))
 		f, ok := findingAt(findings, c.path)
