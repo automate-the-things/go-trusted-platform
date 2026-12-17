@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -323,11 +324,21 @@ var removedVerbTransports = map[string]removedVerbTransport{
 	},
 	"MCP": func(t *testing.T, svc *Service, verb string) {
 		provider := NewMCPServiceProvider(&MCPServiceProviderConfig{HealthService: svc, Logger: testLogger()})
+		tool := "platform_daemon_" + verb + "_service"
+		// The name is not registered, so no handler could run it.
 		registry := mcp.NewToolRegistry(provider, logging.DefaultLogger())
-		_, err := registry.ExecuteTool(context.Background(), "platform_daemon_"+verb+"_service",
-			map[string]interface{}{"name": "tpm"})
+		_, err := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{"name": "tpm"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unknown tool")
+		// A client sends tools/call, which AuthorizeTool answers before the
+		// registry: a name with no permission entry is refused fail-closed
+		// as unclassified, -32603, and the IAM PEP is never asked.
+		resp, checks := callMCPToolAs(t, provider, "daemon:write", mcpTestTenant, tool,
+			map[string]interface{}{"name": "tpm"})
+		assert.Zero(t, checks, "the IAM PEP decided the removed tool %s", tool)
+		require.NotNil(t, resp.Error, "tools/call %s answered %v, want an error", tool, resp.Result)
+		assert.Equal(t, mcpwire.InternalError, resp.Error.Code)
+		assert.Equal(t, "tool '"+tool+"' has no permission mapping and cannot be authorized", resp.Error.Message)
 	},
 }
 
