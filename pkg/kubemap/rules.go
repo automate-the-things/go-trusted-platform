@@ -125,7 +125,7 @@ var (
 		"name": str, "generateName": str, "namespace": str,
 		"labels": part(dict(nil, strNode)), "annotations": part(dict(nil, strNode)),
 		"uid": {}, "resourceVersion": {}, "generation": {}, "creationTimestamp": {},
-		"deletionTimestamp": {}, "deletionGracePeriodSeconds": num, "ownerReferences": {},
+		"deletionTimestamp": {}, "deletionGracePeriodSeconds": num64, "ownerReferences": {},
 		"finalizers": {}, "managedFields": {}, "selfLink": {},
 	})
 	labelSelector = anyNode
@@ -139,8 +139,8 @@ var seccompLike = obj(map[string]field{
 })
 
 var securityCommon = map[string]field{
-	"runAsUser":       is(rLaunchPolicy, numNode),
-	"runAsGroup":      is(rLaunchPolicy, numNode),
+	"runAsUser":       is(rLaunchPolicy, num64Node),
+	"runAsGroup":      is(rLaunchPolicy, num64Node),
 	"runAsNonRoot":    is(rLaunchPolicy, nil),
 	"seccompProfile":  part(seccompLike),
 	"appArmorProfile": part(seccompLike),
@@ -160,7 +160,7 @@ func with(base map[string]field, more map[string]field) map[string]field {
 }
 
 var podSecurity = obj(with(securityCommon, map[string]field{
-	"fsGroup":                  is(rLaunchPolicy, numNode),
+	"fsGroup":                  is(rLaunchPolicy, num64Node),
 	"fsGroupChangePolicy":      is(rLaunchPolicy, nil),
 	"supplementalGroups":       is(rLaunchPolicy, nil),
 	"supplementalGroupsPolicy": is(rLaunchPolicy, nil),
@@ -331,8 +331,8 @@ var podSpec = obj(map[string]field{
 	"hostUsers":                     is(rLaunchPolicy, nil),
 	"imagePullSecrets":              when(truthy(rPullSecret), nil),
 	"enableServiceLinks":            when(unless(rServiceLinks, false), nil),
-	"terminationGracePeriodSeconds": when(unless(rFrontField, 30), numNode),
-	"activeDeadlineSeconds":         is(rFrontField, numNode),
+	"terminationGracePeriodSeconds": when(unless(rFrontField, 30), num64Node),
+	"activeDeadlineSeconds":         is(rFrontField, num64Node),
 	"dnsPolicy":                     when(unless(rFrontField, "ClusterFirst", "ClusterFirstWithHostNet"), strNode),
 	"dnsConfig":                     is(rFrontField, nil),
 	"hostAliases":                   is(rFrontField, nil),
@@ -439,7 +439,7 @@ var jobSpec = obj(map[string]field{
 	"parallelism":             is(rJob, numNode),
 	"completions":             is(rJob, numNode),
 	"backoffLimit":            is(rJob, numNode),
-	"activeDeadlineSeconds":   is(rJob, numNode),
+	"activeDeadlineSeconds":   is(rJob, num64Node),
 	"ttlSecondsAfterFinished": is(rJob, numNode),
 	"selector":                part(labelSelector),
 	"manualSelector":          when(truthy(rFrontField), nil),
@@ -461,7 +461,7 @@ var cronJobSpec = obj(map[string]field{
 	"suspend":                    when(truthy(rFrontField), nil),
 	"successfulJobsHistoryLimit": is(rJob, numNode),
 	"failedJobsHistoryLimit":     is(rJob, numNode),
-	"startingDeadlineSeconds":    is(rFrontField, numNode),
+	"startingDeadlineSeconds":    is(rFrontField, num64Node),
 })
 
 var serviceSpec = obj(map[string]field{
