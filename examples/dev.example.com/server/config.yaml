@@ -280,10 +280,7 @@ dns:
   default-ttl: 3600
   internal:
     port: 9053
-    forwarders:
-    - 192.168.1.1
-    - 192.168.2.1
-    - 192.168.3.1
+    forwarders: []
     zone:
       id: 18411453967522201964
       name: dev.example.internal.
@@ -298,10 +295,10 @@ dns:
           value: ${PRIVATE_IPv4}
         - name: ns2
           ttl: 3600
-          value: 192.168.2.1
+          value: ${PRIVATE_IPv4}
         - name: ns3
           ttl: 3600
-          value: 192.168.3.1
+          value: ${PRIVATE_IPv4}
         - name: ${HOSTNAME}
           ttl: 3600
           value: ${PRIVATE_IPv4}
