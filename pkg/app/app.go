@@ -661,8 +661,10 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// up here — everything downstream (kms:// resolution, PIN parsing, TPM
 	// provisioning, CA init) depends on it.
 	// Which datastore handles this attempt creates, so a refusal below
-	// detaches only those (#3385).
+	// detaches only those (#3385). The SO PIN handoff below may open the TPM
+	// on this attempt's storage; a refusal closes a TPM the attempt opened.
 	newFactory, newStorage := app.daoFactory == nil, app.Storage == nil
+	newTPM := app.TPM == nil
 	if err := app.initNetworkAndStores(ctx); err != nil {
 		return nil, err
 	}
@@ -720,7 +722,7 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// move ahead of them: a refused value stops what initNetworkAndStores
 	// started before Init returns, so nothing blocks a retry (#3352).
 	if err := app.validateSDNBackend(); err != nil {
-		if stopErr := app.abandonStores(ctx, newFactory, newStorage); stopErr != nil {
+		if stopErr := app.abandonStores(ctx, newFactory, newStorage, newTPM); stopErr != nil {
 			return nil, errors.Join(err, stopErr)
 		}
 		return nil, err
@@ -1249,12 +1251,23 @@ func (app *App) stopDAOFactory(ctx context.Context) error {
 // retry on the same App with corrected configuration starts a new factory
 // instead of reusing the closed clients (#3385). A handle that was set
 // before the attempt is left attached; newFactory and newStorage say which
-// handles the attempt created.
-func (app *App) abandonStores(ctx context.Context, newFactory, newStorage bool) error {
-	if !newFactory {
-		return nil
+// handles the attempt created. When newTPM says the attempt opened the TPM
+// (the SO PIN handoff does, on the attempt's storage), the TPM is closed
+// and it, its certificate store and the random source are detached.
+func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTPM bool) error {
+	var err error
+	if newTPM && app.TPM != nil {
+		// The TPM's blob and certificate stores sit on this attempt's
+		// storage: a retry must open its own (#3385).
+		err = app.TPM.Close()
+		app.TPM = nil
+		app.TPMCertStore = nil
+		app.Random = nil
 	}
-	err := app.stopDAOFactory(ctx)
+	if !newFactory {
+		return err
+	}
+	err = errors.Join(err, app.stopDAOFactory(ctx))
 	app.daoFactory = nil
 	if newStorage {
 		app.Storage = nil
