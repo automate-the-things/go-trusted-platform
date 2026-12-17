@@ -245,8 +245,7 @@ var (
 	certsRead     = OpcodePermission{Resource: "certs", Action: actionRead}
 	certsList     = OpcodePermission{Resource: "certs", Action: actionList}
 
-	platformRead  = OpcodePermission{Resource: "platform", Action: actionRead}
-	platformWrite = OpcodePermission{Resource: "platform", Action: actionWrite}
+	platformRead = OpcodePermission{Resource: "platform", Action: actionRead}
 
 	iamRead   = OpcodePermission{Resource: "iam", Action: actionRead}
 	iamWrite  = OpcodePermission{Resource: "iam", Action: actionWrite}

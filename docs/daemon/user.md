@@ -216,15 +216,15 @@ Roll back to a snapshot. If you did not take one, that is the lesson.
 
 Both scope catalogs **refuse anything unlisted**. Every gRPC RPC carries a
 required scope: the `PlatformDaemon` observers need `platform:read`,
-`UpdateConfig`, `ReloadConfig` and the service start/stop/restart calls need
+`UpdateConfig` and `ReloadConfig` need
 `platform:write`, and `Shutdown` and `DumpEntityType` need `platform:admin`.
 Only the probes answer without a token: `grpc.health.v1.Health/Check` and
 `PlatformDaemon/Liveness` and `/Readiness`, which an orchestrator calls before
 it holds a credential.
 
 On MCP every tool is classified. `platform_daemon_status`, `_version`,
-`_list_services` and `_get_service` need `platform:read`, and the service
-start, stop and restart tools need `platform:write`, as on gRPC.
+`_list_services` and `_get_service` need `platform:read`, as on gRPC. There
+are no service start, stop or restart tools.
 `platform_daemon_list_protocols` needs `platform:read`, as on QUIC. The full
 picture is in [api.md](api.md) §5.
 
