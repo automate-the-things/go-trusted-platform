@@ -22,6 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
@@ -96,9 +99,9 @@ func TestDaemonGetServiceRefusesUnknownType(t *testing.T) {
 		platformv1.ServiceType(999),
 	} {
 		_, err := encodeDaemonGetServiceRequest(&platformv1.GetServiceStatusRequest{Service: svc})
-		var unknown ErrUnknownDaemonService
+		var unknown errUnknownDaemonService
 		if !errors.As(err, &unknown) {
-			t.Fatalf("%v: err = %v, want ErrUnknownDaemonService", svc, err)
+			t.Fatalf("%v: err = %v, want errUnknownDaemonService", svc, err)
 		}
 		if !strings.Contains(err.Error(), svc.String()) {
 			t.Errorf("%v: error %q does not name the service", svc, err)
@@ -106,6 +109,25 @@ func TestDaemonGetServiceRefusesUnknownType(t *testing.T) {
 	}
 	if _, err := encodeDaemonGetServiceRequest(&platformv1.ListServicesRequest{}); err == nil {
 		t.Error("wrong args type accepted")
+	}
+}
+
+// TestDaemonGetServiceInvokeRefusesUnspecified proves an SDK caller sees an
+// unknown ServiceType as a gRPC InvalidArgument status naming the type, the
+// only form the adapter hands back, and that nothing is sent.
+func TestDaemonGetServiceInvokeRefusesUnspecified(t *testing.T) {
+	sender := &recordingSender{}
+	conn := newConnWithSender(t, sender)
+	req := &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED}
+	err := conn.Invoke(context.Background(), getServiceStatusMethod, req, &platformv1.GetServiceStatusResponse{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Invoke code = %v (%v), want InvalidArgument", status.Code(err), err)
+	}
+	if msg := status.Convert(err).Message(); !strings.Contains(msg, "SERVICE_TYPE_UNSPECIFIED") {
+		t.Errorf("message %q does not name the service type", msg)
+	}
+	if sender.rawCalls != 0 || sender.encCalls != 0 {
+		t.Errorf("request sent: %d raw, %d encoded", sender.rawCalls, sender.encCalls)
 	}
 }
 

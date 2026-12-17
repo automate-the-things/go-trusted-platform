@@ -80,7 +80,7 @@ func encodeDaemonGetServiceRequest(args interface{}) (interface{}, error) {
 	}
 	name, known := daemonServiceNames[in.GetService()]
 	if !known {
-		return nil, ErrUnknownDaemonService{Service: in.GetService().String()}
+		return nil, errUnknownDaemonService{Service: in.GetService().String()}
 	}
 	return &daemonServiceRequestWire{Name: name}, nil
 }
