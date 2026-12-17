@@ -356,6 +356,19 @@ func stillPending(inv *entities.Invitation) func(current *entities.Invitation) b
 	}
 }
 
+
+// unacceptedAs is the condition of a delete: the stored record is the one
+// that was read (same token, same status) and is not accepted. A record
+// already gone allows it.
+func unacceptedAs(inv *entities.Invitation) func(current *entities.Invitation) bool {
+	token, status := inv.Token, inv.Status
+	return func(current *entities.Invitation) bool {
+		return current == nil ||
+			current.Status != entities.InvitationStatusAccepted &&
+				current.Status == status && holdsToken(current, token)
+	}
+}
+
 // transitionRefused names why a conditional transition of the invitation
 // read by token found the stored record changed under it.
 func (s *InvitationService) transitionRefused(ctx context.Context, id uint64, token string) error {
@@ -600,9 +613,16 @@ func (s *InvitationService) Revoke(ctx context.Context, id uint64, revokerID uin
 		return ErrInvalidInvitationStatus{Status: string(invitation.Status)}
 	}
 
+	// Revoke only the pending record that was read: an accept or reissue in
+	// between keeps its record (#3359).
+	read := stillPending(invitation)
 	invitation.Revoke(s.clk.Now())
 
-	if err := s.invitationDAO.Save(ctx, invitation); err != nil {
+	err = invitationtx.SaveIf(ctx, s.invitationDAO, invitation, read)
+	if errors.Is(err, invitationtx.ErrConditionFailed) {
+		return s.transitionRefused(ctx, invitation.ID, invitation.Token)
+	}
+	if err != nil {
 		s.logger.Error(err, "failed to save revoked invitation")
 		return ErrInvitationSaveFailed{Cause: err}
 	}
@@ -671,8 +691,18 @@ func (s *InvitationService) CleanupExpired(ctx context.Context) (int, error) {
 
 			// Check if expired
 			if invitation.IsExpired(now) {
+				// Expire only the pending record that was read: one accepted
+				// or reissued since keeps its record (#3359).
+				read := stillPending(invitation)
 				invitation.Expire(now)
-				if saveErr := s.invitationDAO.Save(ctx, invitation); saveErr != nil {
+				saveErr := invitationtx.SaveIf(ctx, s.invitationDAO, invitation, read)
+				if errors.Is(saveErr, invitationtx.ErrConditionFailed) {
+					s.logger.Debug("invitation changed before it could be expired",
+						"invitation_id", invitation.ID,
+						"reason", s.transitionRefused(ctx, invitation.ID, invitation.Token))
+					continue
+				}
+				if saveErr != nil {
 					s.logger.Error(saveErr, "failed to mark invitation as expired",
 						"invitation_id", invitation.ID)
 					continue
@@ -716,7 +746,13 @@ func (s *InvitationService) Delete(ctx context.Context, id uint64) error {
 		return ErrInvalidInvitation{Reason: "an accepted invitation is the record of a finished redemption and cannot be deleted"}
 	}
 
-	if err := s.invitationDAO.Delete(ctx, invitation); err != nil {
+	// Delete only the unaccepted record that was read: a redemption in
+	// between keeps its accepted record (#3359).
+	err = invitationtx.DeleteIf(ctx, s.invitationDAO, invitation, unacceptedAs(invitation))
+	if errors.Is(err, invitationtx.ErrConditionFailed) {
+		return s.transitionRefused(ctx, invitation.ID, invitation.Token)
+	}
+	if err != nil {
 		s.logger.Error(err, "failed to delete invitation")
 		return ErrInvitationSaveFailed{Cause: err}
 	}

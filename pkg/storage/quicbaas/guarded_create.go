@@ -192,7 +192,8 @@ var swapStripes [64]sync.Mutex
 var errRecordSwapUnsupported = errors.New("storage has no atomic record compare-and-swap")
 
 // recordSwapper replaces one stored record only while it still holds the
-// bytes its caller read: expected nil means the record must be absent. It
+// bytes its caller read: expected nil means the record must be absent, and
+// data nil deletes the record instead of writing it. It
 // reports false, having written nothing, when another writer changed the
 // record first. The swap is one KV transaction, so it leaves no guard key
 // behind and needs no lock held across calls.
@@ -223,14 +224,18 @@ func embeddedSwapRecord(ctx context.Context, svc service.QuicBaaS, entityType st
 		cmp.Operator = service.CompareOperatorEqual
 		cmp.Value = expected
 	}
+	op := &service.TransactionOp{
+		OpType:     service.TransactionOpTypePut,
+		EntityType: entityType,
+		ID:         id,
+		Data:       data,
+	}
+	if data == nil {
+		op = &service.TransactionOp{OpType: service.TransactionOpTypeDelete, EntityType: entityType, ID: id}
+	}
 	resp, err := svc.Transaction(ctx, &service.TransactionRequest{
 		Compare: []*service.CompareCondition{cmp},
-		Success: []*service.TransactionOp{{
-			OpType:     service.TransactionOpTypePut,
-			EntityType: entityType,
-			ID:         id,
-			Data:       data,
-		}},
+		Success: []*service.TransactionOp{op},
 		ShardID: shardID,
 	})
 	if err != nil {
@@ -274,6 +279,10 @@ func (m *MockStorage) swapRecord(_ context.Context, entityType string, id, _ uin
 	current, found := m.data[entityType][id]
 	if expected == nil && found || expected != nil && (!found || !bytes.Equal(current, expected)) {
 		return false, nil
+	}
+	if data == nil {
+		delete(m.data[entityType], id)
+		return true, nil
 	}
 	if m.data[entityType] == nil {
 		m.data[entityType] = make(map[uint64][]byte)
