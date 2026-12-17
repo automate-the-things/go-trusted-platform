@@ -146,15 +146,17 @@ func invitationErrorCode(err error) codes.Code {
 		revoked       platformservice.ErrInvitationRevoked
 		alreadyRevoke platformservice.ErrInvitationAlreadyRevoked
 		badStatus     platformservice.ErrInvalidInvitationStatus
-		ownerTaken    platformservice.ErrTenantOwnerInvitationAccepted
 	)
+	// A conflict with existing state (the tenant already has an owner) is
+	// typed by the service without an exported error.
+	var conflict interface{ Conflict() bool }
 	switch {
 	case errors.As(err, &notFound):
 		return codes.NotFound
 	case errors.As(err, &invalid):
 		return codes.InvalidArgument
 	case errors.As(err, &registered),
-		errors.As(err, &ownerTaken):
+		errors.As(err, &conflict) && conflict.Conflict():
 		return codes.AlreadyExists
 	case errors.As(err, &expired),
 		errors.As(err, &accepted),

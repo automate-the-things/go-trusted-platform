@@ -20,12 +20,32 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
 const entityTypeInvitation = "Invitation"
+
+// The service reaches the DAO's conditional write through invitationtx, so
+// it stays off the public datastore.InvitationDAO contract.
+func init() {
+	invitationtx.Register(func(dao any) (invitationtx.Conditional, bool) {
+		d, ok := dao.(*InvitationDAO)
+		if !ok {
+			return nil, false
+		}
+		return conditionalInvitationDAO{d}, true
+	})
+}
+
+// conditionalInvitationDAO adapts the DAO's unexported saveIf.
+type conditionalInvitationDAO struct{ d *InvitationDAO }
+
+func (c conditionalInvitationDAO) SaveIf(ctx context.Context, inv *entities.Invitation, cond invitationtx.Condition) error {
+	return c.d.saveIf(ctx, inv, cond)
+}
 
 // InvitationDAO provides a QuicBaaS-backed implementation of datastore.InvitationDAO.
 type InvitationDAO struct {
@@ -63,11 +83,11 @@ func invitationTransitionKey(id uint64) string {
 	return fmt.Sprintf("gtp/invitation-transition/%d", id)
 }
 
-// SaveIf saves inv only when cond holds for the record stored under its ID.
+// saveIf saves inv only when cond holds for the record stored under its ID.
 // Within the process a per-record mutex orders the callers; across the
 // processes sharing the store, the record's guarded key does (the storage's
 // PutIfAbsent), so the read, the check and the write are one step.
-func (d *InvitationDAO) SaveIf(ctx context.Context, inv *entities.Invitation, cond func(current *entities.Invitation) bool) error {
+func (d *InvitationDAO) saveIf(ctx context.Context, inv *entities.Invitation, cond func(current *entities.Invitation) bool) error {
 	if inv == nil || inv.ID == 0 {
 		return ErrInvalidEntityID{EntityType: d.entityType, Reason: "conditional save needs an invitation ID"}
 	}
@@ -96,7 +116,7 @@ func (d *InvitationDAO) SaveIf(ctx context.Context, inv *entities.Invitation, co
 		current = nil
 	}
 	if !cond(current) {
-		return datastore.ErrConditionFailed
+		return invitationtx.ErrConditionFailed
 	}
 	return d.Save(ctx, inv)
 }

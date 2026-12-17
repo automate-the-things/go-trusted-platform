@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
@@ -328,9 +329,9 @@ func (s *InvitationService) saveNew(ctx context.Context, invitation *entities.In
 		}
 		return nil
 	}
-	err := s.invitationDAO.SaveIf(ctx, invitation, ownerSlotOpen)
-	if errors.Is(err, datastore.ErrConditionFailed) {
-		return ErrTenantOwnerInvitationAccepted{TenantID: invitation.TenantID}
+	err := invitationtx.SaveIf(ctx, s.invitationDAO, invitation, ownerSlotOpen)
+	if errors.Is(err, invitationtx.ErrConditionFailed) {
+		return errTenantOwnerInvitationAccepted{TenantID: invitation.TenantID}
 	}
 	if err != nil {
 		s.logger.Error(err, "failed to save owner invitation")
@@ -517,7 +518,7 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 		invitation.Expire(now)
 		// Expire only the record that was read: a reissue that replaced
 		// it with a fresh token is not marked expired.
-		if saveErr := s.invitationDAO.SaveIf(ctx, invitation, stillPending(invitation)); saveErr != nil {
+		if saveErr := invitationtx.SaveIf(ctx, s.invitationDAO, invitation, stillPending(invitation)); saveErr != nil {
 			s.logger.Error(saveErr, "failed to update expired invitation")
 		}
 		return ErrInvitationExpired{Token: token}
@@ -527,8 +528,8 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 	// reissue or another accept in between refuses it (#3359).
 	invitation.Accept(now)
 
-	err = s.invitationDAO.SaveIf(ctx, invitation, stillPending(invitation))
-	if errors.Is(err, datastore.ErrConditionFailed) {
+	err = invitationtx.SaveIf(ctx, s.invitationDAO, invitation, stillPending(invitation))
+	if errors.Is(err, invitationtx.ErrConditionFailed) {
 		return s.transitionRefused(ctx, invitation.ID, token)
 	}
 	if err != nil {

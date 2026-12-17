@@ -111,7 +111,7 @@ func newInitialAdminServer(inviter initialAdminInviter) *TenantGRPCServer {
 	if inviter != nil {
 		s.SetInitialAdminInviter(inviter)
 	}
-	s.setPermissionDecider(&fakePermissions{allow: true})
+	s.SetPermissionDecider(&fakePermissions{allow: true})
 	return s
 }
 
@@ -193,7 +193,7 @@ func TestCreateInitialAdminInvitation_NeedsTenantWrite(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeInitialAdminInviter{}
 			s := newInitialAdminServer(fake)
-			s.setPermissionDecider(pep)
+			s.SetPermissionDecider(pep)
 			_, err := s.CreateInitialAdminInvitation(ctx,
 				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
 			if status.Code(err) != codes.PermissionDenied {
@@ -207,7 +207,7 @@ func TestCreateInitialAdminInvitation_NeedsTenantWrite(t *testing.T) {
 
 	pep := &fakePermissions{allow: true}
 	s := newInitialAdminServer(&fakeInitialAdminInviter{})
-	s.setPermissionDecider(pep)
+	s.SetPermissionDecider(pep)
 	if _, err := s.CreateInitialAdminInvitation(ctx,
 		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"}); err != nil {
 		t.Fatalf("granted: %v", err)
@@ -247,7 +247,7 @@ func TestCreateInitialAdminInvitation_RoleBackedGrant(t *testing.T) {
 	})
 	pep := &rolePermissions{role: "system-admin"}
 	s := newInitialAdminServer(&fakeInitialAdminInviter{})
-	s.setPermissionDecider(pep)
+	s.SetPermissionDecider(pep)
 	if _, err := s.CreateInitialAdminInvitation(ctx,
 		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"}); err != nil {
 		t.Fatalf("role-backed grant refused: %v", err)
@@ -259,7 +259,7 @@ func TestCreateInitialAdminInvitation_RoleBackedGrant(t *testing.T) {
 	// Without the role the same caller is refused.
 	bare := systemAdminCallerContext("42")
 	s = newInitialAdminServer(&fakeInitialAdminInviter{})
-	s.setPermissionDecider(&rolePermissions{role: "system-admin"})
+	s.SetPermissionDecider(&rolePermissions{role: "system-admin"})
 	_, err := s.CreateInitialAdminInvitation(bare,
 		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
 	if status.Code(err) != codes.PermissionDenied {

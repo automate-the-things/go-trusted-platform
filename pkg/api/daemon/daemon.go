@@ -1542,7 +1542,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				// An owner invitation needs tenant:write, decided by the
 				// IAM PEP; without one every owner invitation is refused.
 				if iamPEP != nil {
-					tenantServer.setPermissionDecider(iamPEP)
+					tenantServer.SetPermissionDecider(iamPEP)
 				}
 				if inviters != nil {
 					tenantServer.SetInviterResolver(inviters)

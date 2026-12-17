@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
@@ -42,7 +43,7 @@ func TestInvitationDAO_SaveIf_AbsentRecordReachesTheConditionAsNil(t *testing.T)
 	inv := createTestInvitation(t, 4101, "tenant-a", "owner@example.com", "tok-1", entities.InvitationStatusPending)
 	var seen *entities.Invitation
 	called := false
-	err := dao.SaveIf(context.Background(), inv, func(current *entities.Invitation) bool {
+	err := dao.saveIf(context.Background(), inv, func(current *entities.Invitation) bool {
 		called, seen = true, current
 		return current == nil
 	})
@@ -63,10 +64,10 @@ func TestInvitationDAO_SaveIf_RefusedConditionWritesNothing(t *testing.T) {
 	require.NoError(t, dao.Save(ctx, accepted))
 
 	reissue := createTestInvitation(t, 4102, "tenant-a", "owner@example.com", "tok-2", entities.InvitationStatusPending)
-	err := dao.SaveIf(ctx, reissue, func(current *entities.Invitation) bool {
+	err := dao.saveIf(ctx, reissue, func(current *entities.Invitation) bool {
 		return current == nil || current.Status != entities.InvitationStatusAccepted
 	})
-	require.ErrorIs(t, err, datastore.ErrConditionFailed)
+	require.ErrorIs(t, err, invitationtx.ErrConditionFailed)
 
 	got, err := dao.Get(ctx, accepted.ID)
 	require.NoError(t, err)
@@ -80,7 +81,7 @@ func TestInvitationDAO_SaveIf_ReleasesTheClusterGuard(t *testing.T) {
 	ctx := context.Background()
 
 	inv := createTestInvitation(t, 4103, "tenant-a", "owner@example.com", "tok-1", entities.InvitationStatusPending)
-	require.NoError(t, dao.SaveIf(ctx, inv, func(*entities.Invitation) bool { return true }))
+	require.NoError(t, dao.saveIf(ctx, inv, func(*entities.Invitation) bool { return true }))
 
 	claimed, err := mock.PutIfAbsent(ctx, invitationTransitionKey(inv.ID), []byte("x"))
 	require.NoError(t, err)
@@ -102,7 +103,7 @@ func TestInvitationDAO_SaveIf_WaitsForAnotherProcessTransition(t *testing.T) {
 	}()
 
 	inv := createTestInvitation(t, 4104, "tenant-a", "owner@example.com", "tok-1", entities.InvitationStatusPending)
-	require.NoError(t, dao.SaveIf(ctx, inv, func(*entities.Invitation) bool { return true }))
+	require.NoError(t, dao.saveIf(ctx, inv, func(*entities.Invitation) bool { return true }))
 	_, err = dao.Get(ctx, inv.ID)
 	require.NoError(t, err)
 }
@@ -118,7 +119,7 @@ func TestInvitationDAO_SaveIf_GivesUpWhenTheGuardIsNeverReleased(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	inv := createTestInvitation(t, 4105, "tenant-a", "owner@example.com", "tok-1", entities.InvitationStatusPending)
-	err = dao.SaveIf(ctx, inv, func(*entities.Invitation) bool { return true })
+	err = dao.saveIf(ctx, inv, func(*entities.Invitation) bool { return true })
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, context.DeadlineExceeded), "got %v", err)
 	_, err = dao.Get(context.Background(), inv.ID)
@@ -148,7 +149,7 @@ func TestInvitationDAO_SaveIf_OneTransitionFromOneState(t *testing.T) {
 				d = other
 			}
 			next := createTestInvitation(t, 4106, "tenant-a", "owner@example.com", fmt.Sprintf("tok-%d", i+1), entities.InvitationStatusPending)
-			results[i] = d.SaveIf(ctx, next, pendingWithToken("tok-0"))
+			results[i] = d.saveIf(ctx, next, pendingWithToken("tok-0"))
 		}(i)
 	}
 	wg.Wait()
@@ -159,7 +160,7 @@ func TestInvitationDAO_SaveIf_OneTransitionFromOneState(t *testing.T) {
 			applied++
 			continue
 		}
-		require.ErrorIs(t, err, datastore.ErrConditionFailed)
+		require.ErrorIs(t, err, invitationtx.ErrConditionFailed)
 	}
 	assert.Equal(t, 1, applied)
 }
@@ -167,5 +168,5 @@ func TestInvitationDAO_SaveIf_OneTransitionFromOneState(t *testing.T) {
 func TestErrNotFound_IsTheDatastoreNotFound(t *testing.T) {
 	var err error = ErrNotFound{EntityType: entityTypeInvitation, ID: 1}
 	assert.ErrorIs(t, err, datastore.ErrRecordNotFound)
-	assert.NotErrorIs(t, err, datastore.ErrConditionFailed)
+	assert.NotErrorIs(t, err, invitationtx.ErrConditionFailed)
 }
