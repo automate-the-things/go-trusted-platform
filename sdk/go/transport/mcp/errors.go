@@ -126,6 +126,18 @@ func (e ErrUnexpectedArgsType) Error() string {
 	return fmt.Sprintf("unexpected request message type for gRPC method %s", e.Method)
 }
 
+// ErrUnknownDaemonService indicates a GetServiceStatus request names a
+// ServiceType the daemon has no service name for (UNSPECIFIED included),
+// so the request is refused before it is sent.
+type ErrUnknownDaemonService struct {
+	Service string
+}
+
+// Error implements the error interface.
+func (e ErrUnknownDaemonService) Error() string {
+	return fmt.Sprintf("unknown daemon service: %s", e.Service)
+}
+
 // ErrUnexpectedReplyType indicates a custom MCP result decoder received a
 // reply message of an unexpected concrete type. This is a programming
 // error in the adapter's method routing, not a wire failure.
