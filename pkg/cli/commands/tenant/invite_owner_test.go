@@ -278,7 +278,6 @@ func TestRunTenantInviteOwner_LookupNotFound(t *testing.T) {
 	assert.Len(t, srv.requests(), 1)
 }
 
-
 // TestRunTenantInviteOwner_ResolvesTenantByID: slice 1 takes an id or a
 // name. After a by-name miss the list fallback matches the id too, so an
 // existing tenant's id (distinct from its name) resolves to it (#3359).
