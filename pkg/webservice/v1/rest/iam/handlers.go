@@ -1826,7 +1826,11 @@ func (h *IAMHandlers) ListApps(w http.ResponseWriter, r *http.Request) {
 
 	apps := make([]*platformv1.IAMApp, 0, len(resp.Apps))
 	for i := range resp.Apps {
-		apps = append(apps, appResponseToProto(&resp.Apps[i]))
+		// A list is a read: the client secret is answered only at register
+		// and rotate, never here, whatever the backend handed back.
+		app := resp.Apps[i]
+		app.ClientSecret = ""
+		apps = append(apps, appResponseToProto(&app))
 	}
 
 	protorest.WriteSuccess(w, r, h.respWriter, &platformv1.ListIAMAppsResponse{
