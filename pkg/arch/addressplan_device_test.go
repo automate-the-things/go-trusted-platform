@@ -160,6 +160,7 @@ func TestDeviceExampleGuardAcceptsShortContiguousNetmasks(t *testing.T) {
 		"netmask " + short.String() + " " + rangeDash + " the /7 mask",
 		"netmask " + short.String() + rangeDash + "the default",
 		"netmask " + short.String() + rangeDash + "1 host",
+		"netmask " + short.String() + rangeDash + "999.1.2.3 firmware",
 	}, "\n")
 	require.Equal(t, []string{
 		"fixture.go:2: " + broken.String() + " is outside the documentation ranges",
@@ -239,11 +240,17 @@ func unquotedValueEnds(rest string) bool {
 // by prose ("netmask 255.255.255.0–the default") the mask stands (#3345).
 const rangeDash = "\u2013"
 
-// startsWithIPv4 reports whether s begins with a dotted-quad IPv4 literal,
-// the second endpoint of an en-dash range.
+// startsWithIPv4 reports whether s begins with a dotted-quad IPv4 address,
+// the second endpoint of an en-dash range. The literal must parse: a dotted
+// quad netip rejects ("999.1.2.3") is no endpoint, so the mask before the
+// dash stands, as the scanner skips that literal too (#3379).
 func startsWithIPv4(s string) bool {
 	loc := ipv4Literal.FindStringIndex(s)
-	return len(loc) == 2 && loc[0] == 0
+	if len(loc) != 2 || loc[0] != 0 {
+		return false
+	}
+	addr, err := netip.ParseAddr(s[loc[0]:loc[1]])
+	return err == nil && addr.Is4()
 }
 
 // continuesValue reports whether c continues an address value: a letter, a
