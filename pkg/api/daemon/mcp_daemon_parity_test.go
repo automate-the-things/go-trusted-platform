@@ -43,24 +43,6 @@ import (
 	sdkmcp "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/mcp"
 )
 
-// newDaemonParityFixture returns the PlatformDaemon gRPC service with a tpm
-// service registered, and an MCP provider reading the same service.
-func newDaemonParityFixture(t *testing.T) (*Service, *MCPServiceProvider) {
-	t.Helper()
-	svc, err := NewService(DefaultConfig())
-	if err != nil {
-		t.Fatalf("NewService: %v", err)
-	}
-	if err := svc.RegisterService(newMockService("tpm")); err != nil {
-		t.Fatalf("RegisterService: %v", err)
-	}
-	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
-		HealthService: svc,
-		Logger:        slog.Default(),
-	})
-	return svc, provider
-}
-
 // TestDaemonMCPGetServiceMatchesGRPC asserts platform_daemon_get_service
 // returns what gRPC GetServiceStatus returns for a registered service, and
 // the same NotFound class for an unregistered one.
