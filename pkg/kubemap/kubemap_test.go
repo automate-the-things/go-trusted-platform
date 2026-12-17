@@ -347,6 +347,10 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		// Field ownership reset, then a label update: no manager owns the
 		// port element, so its node port may be the workload's.
 		{"live-lb-reset.json", FullKubernetes},
+		// A second manager added the https port without a nodePort to the
+		// LoadBalancer Service the first manager typed: both node ports are
+		// the API server's.
+		{"live-lb-second-manager.json", Native},
 	}
 	for _, c := range cases {
 		b, err := os.ReadFile("testdata/services/" + c.file)
@@ -372,6 +376,9 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		}
 		if c.want == Native && ok {
 			t.Errorf("%s: allocated node port reported: %+v", c.file, f)
+		}
+		if f, ok := findingAt(findings, "spec.ports[https].nodePort"); c.want == Native && ok {
+			t.Errorf("%s: allocated node port of the second manager's port reported: %+v", c.file, f)
 		}
 		if f, ok := findingAt(findings, "spec.allocateLoadBalancerNodePorts"); ok {
 			t.Errorf("%s: the default allocateLoadBalancerNodePorts reported: %+v", c.file, f)
@@ -429,6 +436,33 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		if f, ok := findingAt(Walk(claimed), p); !ok || f.Class != FullKubernetes {
 			t.Errorf("reset, then an apply of the anchors alone: %s %+v (found %v)", p, f, ok)
 		}
+	}
+	// Split ownership: one manager typed the Service, a second set
+	// externalTrafficPolicy and added a port. What the second did not
+	// request is allocated; what it did request (an owned nodePort) is a
+	// finding whichever manager owns spec.type.
+	split := func(second string) map[string]any {
+		var m map[string]any
+		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[` +
+			`{"manager":"a","operation":"Apply","fieldsV1":{"f:spec":{"f:type":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}},` +
+			`{"manager":"b","operation":"Update","fieldsV1":{"f:spec":{"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":443,\"protocol\":\"TCP\"}":{` + second + `"f:port":{}}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000},{"port":443,"protocol":"TCP","nodePort":31443}]}}`
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	for _, f := range Walk(split("")) {
+		if f.Row == rNodePort.Name() {
+			t.Errorf("split ownership, nothing requested: allocated port reported: %+v", f)
+		}
+	}
+	findings := Walk(split(`"f:nodePort":{},`))
+	if f, ok := findingAt(findings, "spec.ports[1].nodePort"); !ok || f.Class != FullKubernetes {
+		t.Errorf("split ownership, second manager's requested node port: %+v (found %v)", f, ok)
+	}
+	if _, ok := findingAt(findings, "spec.ports[0].nodePort"); ok {
+		t.Error("split ownership: the first manager's allocated node port is reported")
 	}
 }
 
@@ -593,6 +627,15 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 		{podWith("  volumes: [{name: v, projected: {defaultMode: 420.5, sources: []}}]\n"), "spec.volumes[v].projected.defaultMode"},
 		{"apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: p}\nvalue: \"10\"\n", "value"},
 		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p, deletionGracePeriodSeconds: 1.5}\nspec:\n  containers: [{name: c, image: i}]\n", "metadata.deletionGracePeriodSeconds"},
+		// A whole number outside the field's Kubernetes integer type does
+		// not decode into it: int32 fields above 2^31-1 or below -2^31,
+		// int64 fields beyond 2^63, in YAML and in JSON.
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: 2147483648}\n", "spec.maxReplicas"},
+		{`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"h"},"spec":{"maxReplicas":2147483648}}`, "spec.maxReplicas"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: -2147483649, maxReplicas: 3}\n", "spec.minReplicas"},
+		{job("  parallelism: 4294967296\n"), "spec.parallelism"},
+		{podWith("  securityContext: {runAsUser: 9223372036854775808}\n"), "spec.securityContext.runAsUser"},
+		{`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p"},"spec":{"containers":[{"name":"c","image":"i"}],"activeDeadlineSeconds":1e19}}`, "spec.activeDeadlineSeconds"},
 	} {
 		class, findings := Classify(doc(t, c.doc))
 		f, ok := findingAt(findings, c.path)
@@ -607,6 +650,19 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 	}
 	if class, findings := Classify(m); class != Native {
 		t.Errorf("JSON Service: %s %+v", class, findings)
+	}
+	// The bounds themselves fit: int32 and int64 extremes are not
+	// malformed, and an int64 field takes a value beyond int32.
+	for _, y := range []string{
+		"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: -2147483648, maxReplicas: 2147483647}\n",
+		podWith("  securityContext: {runAsUser: 9223372036854775807, fsGroup: 4294967296}\n  activeDeadlineSeconds: 4294967296\n"),
+		`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"h"},"spec":{"maxReplicas":2147483647}}`,
+	} {
+		for _, f := range Walk(doc(t, y)) {
+			if f.Row == rMalformed.Name() {
+				t.Errorf("%q: in-range value reported malformed: %+v", y, f)
+			}
+		}
 	}
 }
 

@@ -297,6 +297,9 @@ type node struct {
 	elem   *node
 	// key picks a rule for each key of a map (nil: no finding).
 	key func(k string) *Rule
+	// wide marks a number field of Kubernetes type int64; any other number
+	// field is an int32.
+	wide bool
 }
 
 type walker struct {
@@ -377,7 +380,7 @@ func (n *node) wrongScalar(v any) bool {
 	}
 	switch n.shape {
 	case shapeNumber:
-		return scalarShape(v) != n.shape || !integral(v)
+		return scalarShape(v) != n.shape || !integral(v) || !inRange(v, n.wide)
 	case shapeString, shapeBool:
 		return scalarShape(v) != n.shape
 	}
@@ -394,6 +397,35 @@ func integral(v any) bool {
 	case float32:
 		f := float64(x)
 		return f == math.Trunc(f) && !math.IsInf(f, 0)
+	}
+	return true
+}
+
+// inRange is true when a decoded whole number fits the field's Kubernetes
+// integer type, int64 when wide and int32 otherwise: the API server cannot
+// decode a value outside it into the field, so the object is malformed.
+func inRange(v any, wide bool) bool {
+	// Bounds as float64 are exact: -2^31, 2^31, -2^63 and 2^63; a whole
+	// number fits when lo <= x < end.
+	lo, end, umax := float64(math.MinInt32), float64(1<<31), uint64(math.MaxInt32)
+	if wide {
+		lo, end, umax = float64(math.MinInt64), float64(1<<63), uint64(math.MaxInt64)
+	}
+	switch x := v.(type) {
+	case int:
+		return wide || (x >= math.MinInt32 && x <= math.MaxInt32)
+	case int64:
+		return wide || (x >= math.MinInt32 && x <= math.MaxInt32)
+	case uint:
+		return uint64(x) <= umax
+	case uint32:
+		return uint64(x) <= umax
+	case uint64:
+		return x <= umax
+	case float32:
+		return float64(x) >= lo && float64(x) < end
+	case float64:
+		return x >= lo && x < end
 	}
 	return true
 }
@@ -522,13 +554,16 @@ func keyMatches(key string, elem map[string]any) bool {
 // by the API server (a LoadBalancer Service's default
 // allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
 // requirement of the workload: no finding. That holds only when the
-// ownership record shows the request that made the API server allocate it:
-// one manager owns both anchor, a field (in the same fieldsV1 form) the
-// request that set the port's context sets, and the Service's spec.type,
-// which a Service must request to have node ports at all. An anchor owned
-// alone is no proof: after managed fields were reset, a later apply may
-// claim the port's entry and leave a nodePort requested before the reset
-// untouched and unowned. When allocation is not so established, the port's
+// ownership record shows the requests that made the API server allocate
+// it: a manager owns anchor, a field (in the same fieldsV1 form) the request
+// that set the port's context sets, and a manager, the same or another
+// (a second manager may add a port to a Service the first typed), owns the
+// Service's spec.type, which a Service must request to have node ports at
+// all. Ownership is per field, so whichever manager added the port, the
+// nodePort it did not request stays unowned, and one it did request is
+// owned by it. An anchor owned with no owner of spec.type is no proof: after
+// managed fields were reset, a later apply may claim the port's entry and
+// leave a nodePort requested before the reset untouched and unowned. When allocation is not so established, the port's
 // provenance is unknown and it stays a finding. fieldPath is the field in
 // fieldsV1 form; listAt is the index in both paths of the list element that
 // holds the port, or -1.
@@ -548,16 +583,15 @@ func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker,
 // serviceTypePath is a Service's spec.type in fieldsV1 form.
 var serviceTypePath = []string{"f:spec", "f:type"}
 
-// allocated is true when one manager owns both anchor and the Service's
-// spec.type: the record of the request that asked for node ports and set
-// the port's context without the port.
+// allocated is true when the ownership record holds both requests a
+// server-allocated port follows from: a manager owns anchor (the port's
+// context, set without the port) and a manager owns the Service's
+// spec.type (node ports asked for). They need not be the same manager: a
+// second manager that adds a port entry without a nodePort to a
+// LoadBalancer Service another manager typed gets an allocated port, and
+// owns the entry but not the type.
 func allocated(trees []map[string]any, anchor []string, at int, elem map[string]any) bool {
-	for _, t := range trees {
-		if ownedIn(t, anchor, at, elem) && ownedIn(t, serviceTypePath, -1, nil) {
-			return true
-		}
-	}
-	return false
+	return owned(trees, anchor, at, elem) && owned(trees, serviceTypePath, -1, nil)
 }
 
 // Pickers of the rule a field's value selects.
@@ -629,13 +663,15 @@ func obj(fields map[string]field) *node { return &node{shape: shapeObject, field
 
 // Scalar shapes, and known fields of no rule of their own that must have one.
 var (
-	strNode  = &node{shape: shapeString}
-	numNode  = &node{shape: shapeNumber}
-	boolNode = &node{shape: shapeBool}
-	str      = field{node: strNode}
-	num      = field{node: numNode}
-	boolean  = field{node: boolNode}
-	strs     = field{node: list(strNode)}
+	strNode   = &node{shape: shapeString}
+	numNode   = &node{shape: shapeNumber}
+	boolNode  = &node{shape: shapeBool}
+	str       = field{node: strNode}
+	num       = field{node: numNode}
+	num64Node = &node{shape: shapeNumber, wide: true}
+	num64     = field{node: num64Node}
+	boolean   = field{node: boolNode}
+	strs      = field{node: list(strNode)}
 )
 
 func list(elem *node) *node { return &node{shape: shapeList, elem: elem} }
