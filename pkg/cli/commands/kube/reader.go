@@ -103,5 +103,12 @@ func ReadCluster(ctx context.Context, path string, src ClusterSource) ([]Object,
 	if err := cmd.Run(); err != nil {
 		return nil, &ReaderError{Path: path, Err: err, Stderr: strings.TrimSpace(stderr.String())}
 	}
-	return ReadStream("cluster", &stdout)
+	// The reader emits each resource on its own, never a custom resource's
+	// list: only the built-in list identities apply, so a custom resource
+	// whose kind ends in List is the object it is, whatever a CRD declares.
+	docs, err := decodeStream("cluster", &stdout)
+	if err != nil {
+		return nil, err
+	}
+	return expand(docs, nil)
 }

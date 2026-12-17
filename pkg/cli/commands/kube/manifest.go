@@ -52,14 +52,14 @@ var manifestExts = map[string]bool{".yaml": true, ".yml": true, ".json": true}
 // a directory is walked for .yaml, .yml and .json files in lexical order, and
 // "-" reads stdin.
 func ReadPaths(paths []string, stdin io.Reader) ([]Object, error) {
-	var objs []Object
+	var docs []document
 	for _, p := range paths {
 		if p == "-" {
-			got, err := ReadStream("-", stdin)
+			got, err := decodeStream("-", stdin)
 			if err != nil {
 				return nil, err
 			}
-			objs = append(objs, got...)
+			docs = append(docs, got...)
 			continue
 		}
 		files, err := manifestFiles(p)
@@ -71,14 +71,14 @@ func ReadPaths(paths []string, stdin io.Reader) ([]Object, error) {
 			if err != nil {
 				return nil, &ManifestError{Source: f, Err: err}
 			}
-			got, err := ReadStream(f, bytes.NewReader(data))
+			got, err := decodeStream(f, bytes.NewReader(data))
 			if err != nil {
 				return nil, err
 			}
-			objs = append(objs, got...)
+			docs = append(docs, got...)
 		}
 	}
-	return objs, nil
+	return expandDeclared(docs)
 }
 
 func manifestFiles(p string) ([]string, error) {
@@ -106,18 +106,36 @@ func manifestFiles(p string) ([]string, error) {
 	return files, nil
 }
 
-// ReadStream reads a YAML or JSON multi-document stream: a manifest set,
-// `helm template` output, or the reader plugin's output. Empty documents are
-// skipped; a List envelope (listEnvelope) is flattened into its items. A document without
-// apiVersion or kind is refused with a ManifestError naming it.
+// ReadStream reads a YAML or JSON multi-document stream: a manifest set or
+// `helm template` output. Empty documents are skipped; a List envelope
+// (listKinds.envelope) is flattened into its items, a custom resource's typed
+// list by the listKind its CustomResourceDefinition in the stream declares. A
+// document without apiVersion or kind is refused with a ManifestError naming
+// it.
 func ReadStream(source string, r io.Reader) ([]Object, error) {
+	docs, err := decodeStream(source, r)
+	if err != nil {
+		return nil, err
+	}
+	return expandDeclared(docs)
+}
+
+// document is one decoded, non-empty document of a stream.
+type document struct {
+	source string
+	doc    int
+	fields map[string]any
+}
+
+// decodeStream decodes every non-empty document of a stream.
+func decodeStream(source string, r io.Reader) ([]document, error) {
 	dec := yaml.NewDecoder(r)
-	var objs []Object
+	var docs []document
 	for doc := 1; ; doc++ {
 		var fields map[string]any
 		err := dec.Decode(&fields)
 		if errors.Is(err, io.EOF) {
-			return objs, nil
+			return docs, nil
 		}
 		if err != nil {
 			return nil, &ManifestError{Source: source, Doc: doc, Err: err}
@@ -125,30 +143,55 @@ func ReadStream(source string, r io.Reader) ([]Object, error) {
 		if len(fields) == 0 {
 			continue
 		}
-		got, err := objectsOf(source, doc, fields)
+		docs = append(docs, document{source: source, doc: doc, fields: fields})
+	}
+}
+
+// expandDeclared is the objects of docs with the typed lists the
+// CustomResourceDefinitions among them declare: the CRDs are found with the
+// built-in lists alone (a CustomResourceDefinitionList or a v1 List of them
+// is flattened), then every document is read again knowing their listKinds.
+func expandDeclared(docs []document) ([]Object, error) {
+	objs, err := expand(docs, nil)
+	if err != nil {
+		return nil, err
+	}
+	declared := listKinds{}
+	for _, o := range objs {
+		declared.addCRD(o)
+	}
+	if len(declared) == 0 {
+		return objs, nil
+	}
+	return expand(docs, declared)
+}
+
+// expand is the objects of docs, Lists flattened by the built-in identities
+// and by declared.
+func expand(docs []document, declared listKinds) ([]Object, error) {
+	var objs []Object
+	for _, d := range docs {
+		got, err := objectsAt(d.source, d.doc, d.fields, 0, declared)
 		if err != nil {
 			return nil, err
 		}
 		objs = append(objs, got...)
 	}
+	return objs, nil
 }
 
 // maxListDepth bounds how deeply Lists may nest in one document.
 const maxListDepth = 32
 
-// objectsOf is the objects of one document: the document itself, or every
+// objectsAt is the objects of one document: the document itself, or every
 // item of a List, flattened recursively so a List inside a List yields its
 // members too, each with the outer document's source and number.
-func objectsOf(source string, doc int, fields map[string]any) ([]Object, error) {
-	return objectsAt(source, doc, fields, 0)
-}
-
-func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Object, error) {
+func objectsAt(source string, doc int, fields map[string]any, depth int, declared listKinds) ([]Object, error) {
 	obj, err := objectOf(source, doc, fields)
 	if err != nil {
 		return nil, err
 	}
-	if !listEnvelope(obj.APIVersion, obj.Kind, fields["items"]) || fields["items"] == nil {
+	if !declared.envelope(obj.APIVersion, obj.Kind) || fields["items"] == nil {
 		return []Object{obj}, nil
 	}
 	if depth >= maxListDepth {
@@ -164,7 +207,7 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 		if !ok {
 			return nil, &ManifestError{Source: source, Doc: doc, Err: fmt.Errorf("%s item %d is not an object", obj.Kind, i)}
 		}
-		got, err := objectsAt(source, doc, m, depth+1)
+		got, err := objectsAt(source, doc, m, depth+1, declared)
 		if err != nil {
 			return nil, err
 		}
@@ -173,46 +216,61 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 	return objs, nil
 }
 
-// listEnvelope is true when an apiVersion and kind name a Kubernetes list
+// listKinds is the typed lists custom resources declare, as "apiVersion
+// kind" identities: the listKind of each version of a
+// CustomResourceDefinition.
+type listKinds map[string]bool
+
+// envelope is true when an apiVersion and kind name a Kubernetes list
 // envelope, by exact API identity: the generic v1 List; a typed list
 // Kubernetes itself serves at that version (builtinList: PodList, apps/v1
-// DeploymentList, networking.k8s.io/v1 ServiceCIDRList); or a custom
-// resource's typed list whose items identify themselves as its members
-// (membersIdentify). The group alone proves nothing: a custom resource of a
-// .k8s.io group may end in List, and a custom AllowList, with empty items or
-// items of its own, is an ordinary object assessed as one.
-func listEnvelope(apiVersion, kind string, items any) bool {
+// DeploymentList, networking.k8s.io/v1 ServiceCIDRList); or the listKind a
+// CustomResourceDefinition declares for that group and version. Nothing else
+// is a List, whatever its items hold: a custom AllowList whose items are
+// Allow objects of its own apiVersion is an ordinary object assessed as one.
+func (l listKinds) envelope(apiVersion, kind string) bool {
 	if apiVersion == "v1" && kind == "List" {
 		return true
 	}
-	if builtinList(apiVersion, kind) {
-		return true
-	}
-	member, ok := cutListSuffix(kind)
-	if !ok {
-		return false
-	}
-	return membersIdentify(apiVersion, member, items)
+	return builtinList(apiVersion, kind) || l[apiVersion+" "+kind]
 }
 
-// membersIdentify is true when items is the explicit list-kind information
-// of a custom resource's typed list: a non-empty list whose every element is
-// an object of apiVersion and kind member, as a custom resource list's items
-// identify themselves (an export of cert-manager.io/v1 IssuerList holds
-// cert-manager.io/v1 Issuers). Anything else (no items, items of other
-// shapes or kinds) is an ordinary custom resource whose kind ends in List.
-func membersIdentify(apiVersion, member string, items any) bool {
-	l, ok := items.([]any)
-	if !ok || len(l) == 0 {
-		return false
+// addCRD records the listKind of every version of o when o is a
+// CustomResourceDefinition: spec.names.listKind, or spec.names.kind+"List"
+// when it is not set, for spec.group at each spec.versions name (and the
+// v1beta1 spec.version).
+func (l listKinds) addCRD(o Object) {
+	if o.Kind != "CustomResourceDefinition" || (o.APIVersion != "apiextensions.k8s.io/v1" && o.APIVersion != "apiextensions.k8s.io/v1beta1") {
+		return
 	}
-	for _, it := range l {
-		m, ok := it.(map[string]any)
-		if !ok || m["apiVersion"] != apiVersion || m["kind"] != member {
-			return false
+	spec, _ := o.Fields["spec"].(map[string]any)
+	group, _ := spec["group"].(string)
+	names, _ := spec["names"].(map[string]any)
+	listKind, _ := names["listKind"].(string)
+	if listKind == "" {
+		kind, _ := names["kind"].(string)
+		if kind == "" {
+			return
+		}
+		listKind = kind + "List"
+	}
+	if group == "" {
+		return
+	}
+	var versions []string
+	if v, ok := spec["version"].(string); ok && v != "" {
+		versions = append(versions, v)
+	}
+	vs, _ := spec["versions"].([]any)
+	for _, v := range vs {
+		m, _ := v.(map[string]any)
+		if name, ok := m["name"].(string); ok && name != "" {
+			versions = append(versions, name)
 		}
 	}
-	return true
+	for _, v := range versions {
+		l[group+"/"+v+" "+listKind] = true
+	}
 }
 
 func objectOf(source string, doc int, fields map[string]any) (Object, error) {
