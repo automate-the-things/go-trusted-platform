@@ -40,10 +40,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -142,9 +145,6 @@ func isProductionGoFile(name string) bool {
 		!strings.HasPrefix(name, "zz_generated")
 }
 
-// constLiterals returns every package-level constant of the production Go
-// files directly in dir whose value is a literal, keyed by name, with the
-// literal's value (a string unquoted).
 // literalOf returns the literal of a constant's value: a literal, or a
 // conversion of one (uint8(1)); nil for anything else.
 func literalOf(expr ast.Expr) *ast.BasicLit {
@@ -161,12 +161,33 @@ func literalOf(expr ast.Expr) *ast.BasicLit {
 	return nil
 }
 
-func constLiterals(dir string) (map[string]string, error) {
+// packageConsts are the package-level constants of the production Go files
+// directly in one directory: the value of each one the scan resolves (a
+// string unquoted), and for each one it cannot, why.
+type packageConsts struct {
+	values     map[string]string
+	unresolved map[string]string
+}
+
+// has reports whether the package declares the constant, resolved or not.
+func (c packageConsts) has(name string) bool {
+	if _, ok := c.values[name]; ok {
+		return true
+	}
+	_, ok := c.unresolved[name]
+	return ok
+}
+
+// constExprs returns every package-level constant of the production Go
+// files directly in dir with the expression it is declared with; nil for a
+// constant with no expression of its own (an implicit repetition in a const
+// group, as with iota).
+func constExprs(dir string) (map[string]ast.Expr, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("read package %s: %w", dir, err)
 	}
-	out := map[string]string{}
+	out := map[string]ast.Expr{}
 	fset := token.NewFileSet()
 	for _, e := range entries {
 		if e.IsDir() || !isProductionGoFile(e.Name()) {
@@ -177,7 +198,7 @@ func constLiterals(dir string) (map[string]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", path, err)
 		}
-		if !bytes.Contains(src, []byte("const")) || !bytes.Contains(src, []byte("ersion")) {
+		if !bytes.Contains(src, []byte("const")) {
 			continue
 		}
 		file, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
@@ -192,20 +213,14 @@ func constLiterals(dir string) (map[string]string, error) {
 			for _, spec := range gen.Specs {
 				vs := spec.(*ast.ValueSpec)
 				for i, ident := range vs.Names {
-					if i >= len(vs.Values) {
+					if ident.Name == "_" {
 						continue
 					}
-					lit := literalOf(vs.Values[i])
-					if lit == nil {
-						continue
+					var expr ast.Expr
+					if i < len(vs.Values) {
+						expr = vs.Values[i]
 					}
-					value := lit.Value
-					if lit.Kind == token.STRING {
-						if unq, err := strconv.Unquote(lit.Value); err == nil {
-							value = unq
-						}
-					}
-					out[ident.Name] = value
+					out[ident.Name] = expr
 				}
 			}
 		}
@@ -213,20 +228,107 @@ func constLiterals(dir string) (map[string]string, error) {
 	return out, nil
 }
 
-// moduleMajor returns the major version a go.mod's module path allows:
-// "vN" for a /vN suffix (N >= 2), "v0" or "v1" otherwise.
-func moduleMajor(gomod []byte) ([]string, error) {
+// constLiterals resolves every package-level constant of the production Go
+// files directly in dir: a literal, a conversion of one (uint8(1)), or the
+// name of another constant of the package that resolves, or a conversion of
+// that name. Any other expression (iota, an implicit repetition, arithmetic,
+// a constant of another package) is reported unresolved with the reason.
+func constLiterals(dir string) (packageConsts, error) {
+	exprs, err := constExprs(dir)
+	if err != nil {
+		return packageConsts{}, err
+	}
+	out := packageConsts{values: map[string]string{}, unresolved: map[string]string{}}
+	var resolve func(name string, seen map[string]bool) (string, string)
+	resolve = func(name string, seen map[string]bool) (string, string) {
+		if seen[name] {
+			return "", "a cycle of constant names"
+		}
+		seen[name] = true
+		expr := exprs[name]
+		if expr == nil {
+			return "", "an implicit repetition of the previous expression in its const group"
+		}
+		if lit := literalOf(expr); lit != nil {
+			value := lit.Value
+			if lit.Kind == token.STRING {
+				if unq, err := strconv.Unquote(lit.Value); err == nil {
+					value = unq
+				}
+			}
+			return value, ""
+		}
+		if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 {
+			expr = call.Args[0]
+		}
+		if id, ok := expr.(*ast.Ident); ok {
+			if id.Name == "iota" {
+				return "", "iota"
+			}
+			if _, declared := exprs[id.Name]; declared {
+				return resolve(id.Name, seen)
+			}
+			return "", fmt.Sprintf("the name %s, which is no constant of the package", id.Name)
+		}
+		return "", fmt.Sprintf("an expression the scan does not evaluate (%T)", expr)
+	}
+	for name := range exprs {
+		if value, why := resolve(name, map[string]bool{}); why == "" {
+			out.values[name] = value
+		} else {
+			out.unresolved[name] = why
+		}
+	}
+	return out, nil
+}
+
+// moduleMajor returns a go.mod's module path and the major versions that
+// path allows: "vN" for a /vN suffix (N >= 2), "v0" or "v1" otherwise. The
+// path alone does not tell v0 from v1: the release version does
+// (requiredVersion).
+func moduleMajor(gomod []byte) (string, []string, error) {
 	for _, line := range strings.Split(string(gomod), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && fields[0] == "module" {
 			path := fields[1]
 			if m := regexp.MustCompile(`/(v[0-9]+)$`).FindStringSubmatch(path); len(m) > 1 && m[1] != "v0" && m[1] != "v1" {
-				return []string{m[1]}, nil
+				return path, []string{m[1]}, nil
 			}
-			return []string{"v0", "v1"}, nil
+			return path, []string{"v0", "v1"}, nil
 		}
 	}
-	return nil, fmt.Errorf("no module line")
+	return "", nil, fmt.Errorf("no module line")
+}
+
+// requiredVersion returns the version a go.mod requires modulePath at: the
+// release of that module the repository builds against.
+func requiredVersion(gomod []byte, modulePath string) (string, error) {
+	inBlock := false
+	for _, line := range strings.Split(string(gomod), "\n") {
+		if i := strings.Index(line, "//"); i >= 0 {
+			line = line[:i]
+		}
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 0:
+			continue
+		case len(fields) == 2 && fields[0] == "require" && fields[1] == "(":
+			inBlock = true
+		case inBlock && fields[0] == ")":
+			inBlock = false
+		case inBlock && len(fields) >= 2 && fields[0] == modulePath:
+			return fields[1], nil
+		case len(fields) >= 3 && fields[0] == "require" && fields[1] == modulePath:
+			return fields[2], nil
+		}
+	}
+	return "", fmt.Errorf("go.mod requires no %s", modulePath)
+}
+
+// semverMajor returns the major of a module version: "v0" for v0.1.0-alpha.
+func semverMajor(version string) string {
+	major, _, _ := strings.Cut(version, ".")
+	return major
 }
 
 // protoPackageVersion returns the version suffix every .proto in dir shares
@@ -285,9 +387,12 @@ func checkVersionSource(root string, s surfaceEntry) string {
 		if err != nil {
 			return fmt.Sprintf("surface %q: %v", s.Name, err)
 		}
-		got, found := consts[name]
+		if why, ok := consts.unresolved[name]; ok {
+			return fmt.Sprintf("surface %q: constant %s.%s is %s, whose value the scan cannot read: declare it as a literal", s.Name, dir, name, why)
+		}
+		got, found := consts.values[name]
 		if !found {
-			return fmt.Sprintf("surface %q: constant %s.%s not found as a literal constant", s.Name, dir, name)
+			return fmt.Sprintf("surface %q: constant %s.%s not found", s.Name, dir, name)
 		}
 		if got != s.Version {
 			return fmt.Sprintf("surface %q: the list says version %q, %s.%s is %q", s.Name, s.Version, dir, name, got)
@@ -297,9 +402,20 @@ func checkVersionSource(root string, s surfaceEntry) string {
 		if err != nil {
 			return fmt.Sprintf("surface %q: read %s/go.mod: %v", s.Name, arg, err)
 		}
-		majors, err := moduleMajor(gomod)
+		path, majors, err := moduleMajor(gomod)
 		if err != nil {
 			return fmt.Sprintf("surface %q: %s/go.mod: %v", s.Name, arg, err)
+		}
+		rootMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+		if err != nil {
+			return fmt.Sprintf("surface %q: read go.mod: %v", s.Name, err)
+		}
+		release, err := requiredVersion(rootMod, path)
+		if err != nil {
+			return fmt.Sprintf("surface %q: the release version of %s: %v", s.Name, path, err)
+		}
+		if got := semverMajor(release); got != s.Version {
+			return fmt.Sprintf("surface %q: the list says version %q, the release of %s is %s (major %s)", s.Name, s.Version, path, release, got)
 		}
 		for _, m := range majors {
 			if m == s.Version {
@@ -422,8 +538,8 @@ func validateSurfaceList(root string, list surfaceList) []string {
 			add("internal entry %s: %v", in.Symbol, err)
 			continue
 		}
-		if _, found := consts[name]; !found {
-			add("internal entry %s names no literal constant: remove it", in.Symbol)
+		if !consts.has(name) {
+			add("internal entry %s names no constant: remove it", in.Symbol)
 		}
 	}
 	return problems
@@ -441,6 +557,55 @@ func skipDir(name string) bool {
 // findGuardMarkers returns, per guard id, the tests ("dir.TestName") whose
 // doc comment names it, and a problem for each marker line that is not in a
 // test function's doc comment.
+// testingImportName returns the name a file imports package testing under,
+// "" when it does not import it.
+func testingImportName(file *ast.File) string {
+	for _, imp := range file.Imports {
+		if imp.Path.Value != `"testing"` {
+			continue
+		}
+		if imp.Name != nil {
+			return imp.Name.Name
+		}
+		return "testing"
+	}
+	return ""
+}
+
+// isGoTest reports whether go test runs fn as a test: a function (no
+// receiver, no type parameters) named Test or Test followed by a character
+// that is not a lower-case letter, taking one *testing.T and returning
+// nothing.
+func isGoTest(fn *ast.FuncDecl, testingName string) bool {
+	if fn.Recv != nil || fn.Type.TypeParams != nil || testingName == "" || testingName == "_" {
+		return false
+	}
+	rest, ok := strings.CutPrefix(fn.Name.Name, "Test")
+	if !ok {
+		return false
+	}
+	if r, _ := utf8.DecodeRuneInString(rest); rest != "" && unicode.IsLower(r) {
+		return false
+	}
+	if fn.Type.Results != nil && len(fn.Type.Results.List) > 0 {
+		return false
+	}
+	params := fn.Type.Params.List
+	if len(params) != 1 || len(params[0].Names) > 1 {
+		return false
+	}
+	star, ok := params[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "T" {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == testingName
+}
+
 func findGuardMarkers(root string) (map[string][]string, []string, error) {
 	markers := map[string][]string{}
 	var problems []string
@@ -474,10 +639,11 @@ func findGuardMarkers(root string) (map[string][]string, []string, error) {
 			return fmt.Errorf("relative path of %s: %w", path, err)
 		}
 		rel = filepath.ToSlash(rel)
+		testingName := testingImportName(file)
 		attached := map[*ast.CommentGroup]bool{}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Doc == nil || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+			if !ok || fn.Doc == nil || !isGoTest(fn, testingName) {
 				continue
 			}
 			for _, line := range strings.Split(fn.Doc.Text(), "\n") {
@@ -541,9 +707,11 @@ func checkGuardsListed(list surfaceList, markers map[string][]string) []string {
 }
 
 // findFormatVersionConsts returns "dir.Name" for each format version
-// constant in the production Go files under the scan roots.
-func findFormatVersionConsts(root string, scanRoots []string) ([]string, error) {
-	var found []string
+// constant in the production Go files under the scan roots, found by its
+// name whatever its value, and a problem for each whose value the scan cannot
+// resolve.
+func findFormatVersionConsts(root string, scanRoots []string) ([]string, []string, error) {
+	var found, problems []string
 	for _, scan := range scanRoots {
 		base := filepath.Join(root, scan)
 		err := filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
@@ -564,19 +732,27 @@ func findFormatVersionConsts(root string, scanRoots []string) ([]string, error) 
 			if err != nil {
 				return fmt.Errorf("relative path of %s: %w", path, err)
 			}
-			for name := range consts {
+			rel = filepath.ToSlash(rel)
+			for name := range consts.values {
 				if formatVersionName.MatchString(name) {
-					found = append(found, filepath.ToSlash(rel)+"."+name)
+					found = append(found, rel+"."+name)
+				}
+			}
+			for name, why := range consts.unresolved {
+				if formatVersionName.MatchString(name) {
+					found = append(found, rel+"."+name)
+					problems = append(problems, fmt.Sprintf("format version %s.%s is %s, whose value the scan cannot read: declare it as a literal", rel, name, why))
 				}
 			}
 			return nil
 		})
 		if err != nil {
-			return nil, fmt.Errorf("scan %s for format versions: %w", scan, err)
+			return nil, nil, fmt.Errorf("scan %s for format versions: %w", scan, err)
 		}
 	}
 	sort.Strings(found)
-	return found, nil
+	sort.Strings(problems)
+	return found, problems, nil
 }
 
 // checkFormatsListed reports each format version constant that is neither
@@ -632,14 +808,44 @@ func TestPublicSurface_EveryGuardIsListed(t *testing.T) {
 func TestPublicSurface_VersionedFormatsAreListed(t *testing.T) {
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
-	found, err := findFormatVersionConsts(root, formatScanRoots)
+	found, problems, err := findFormatVersionConsts(root, formatScanRoots)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(found) == 0 {
 		t.Fatal("no format version constant found under pkg/ and sdk/go/: the scan is broken")
 	}
-	reportProblems(t, checkFormatsListed(list, found))
+	reportProblems(t, append(problems, checkFormatsListed(list, found)...))
+}
+
+// TestPublicSurface_HostManifestIsListed: the host attestation manifest the
+// attestation service persists and returns is a listed surface, read from
+// manifest.HostManifestVersion; without its entry the format check fails.
+func TestPublicSurface_HostManifestIsListed(t *testing.T) {
+	const symbol = "pkg/attestation/manifest.HostManifestVersion"
+	root := moduleRoot(t)
+	list := readSurfaceList(t, root)
+	found, _, err := findFormatVersionConsts(root, []string{"pkg/attestation/manifest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(found, symbol) {
+		t.Fatalf("the scan does not find %s: found %v", symbol, found)
+	}
+	if p := checkFormatsListed(list, found); len(p) != 0 {
+		t.Fatalf("the list does not cover the host manifest: %q", p)
+	}
+	kept := list.Surfaces[:0:0]
+	for _, s := range list.Surfaces {
+		if s.VersionSource != "const:"+symbol {
+			kept = append(kept, s)
+		}
+	}
+	if len(kept) != len(list.Surfaces)-1 {
+		t.Fatalf("want exactly one surface read from %s, got %d", symbol, len(list.Surfaces)-len(kept))
+	}
+	list.Surfaces = kept
+	requireProblem(t, checkFormatsListed(list, found), "format version "+symbol+" is not in")
 }
 
 // writeFixture writes files (module-relative path -> content) under a new
@@ -668,6 +874,7 @@ func fixtureTree(t *testing.T) string {
 		"pkg/store/store_test.go": "package store\n\nimport \"testing\"\n\n// TestBlob_Golden guards the store.\n//\n// Public surface guard: blob-golden.\nfunc TestBlob_Golden(t *testing.T) {}\n",
 		"pkg/cache/cache.go":      "package cache\n\nconst cacheFileVersion = \"1.0\"\n",
 		"sdk/go/go.mod":           "module example.com/x/sdk/go\n\ngo 1.22\n",
+		"go.mod":                  "module example.com/x\n\ngo 1.22\n\nrequire (\n\texample.com/other v1.2.0\n\texample.com/x/sdk/go v0.1.0-alpha // indirect\n)\n",
 		"proto/a.proto":           "syntax = \"proto3\";\npackage x.v1;\n",
 		"proto/b.proto":           "syntax = \"proto3\";\npackage x.v1;\n",
 	})
@@ -714,9 +921,12 @@ func TestPublicSurface_FixtureListIsClean(t *testing.T) {
 	if p = append(p, checkGuardsListed(list, markers)...); len(p) != 0 {
 		t.Fatalf("clean fixture guards: %q", p)
 	}
-	found, err := findFormatVersionConsts(root, []string{"pkg", "sdk/go"})
+	found, unresolved, err := findFormatVersionConsts(root, []string{"pkg", "sdk/go"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(unresolved) != 0 {
+		t.Fatalf("clean fixture unresolved formats: %q", unresolved)
 	}
 	if want := []string{"pkg/cache.cacheFileVersion", "pkg/store.blobStoreVersion"}; strings.Join(found, ",") != strings.Join(want, ",") {
 		t.Fatalf("found %v, want %v", found, want)
@@ -747,7 +957,8 @@ func TestPublicSurface_EntryRefusals(t *testing.T) {
 		{"const missing", func(l *surfaceList) { l.Surfaces[0].VersionSource = "const:pkg/store.goneVersion" }, "not found"},
 		{"no source", func(l *surfaceList) { l.Surfaces[0].VersionSource = "" }, "no version_source"},
 		{"unknown source kind", func(l *surfaceList) { l.Surfaces[0].VersionSource = "env:X" }, "unknown version_source kind"},
-		{"module major differs", func(l *surfaceList) { l.Surfaces[1].Version = "v2" }, "allows [v0 v1]"},
+		{"module major differs", func(l *surfaceList) { l.Surfaces[1].Version = "v2" }, "(major v0)"},
+		{"sdk v1 for a v0 release", func(l *surfaceList) { l.Surfaces[1].Version = "v1" }, "the release of example.com/x/sdk/go is v0.1.0-alpha (major v0)"},
 		{"proto version differs", func(l *surfaceList) { l.Surfaces[2].Version = "v2" }, "are \"v1\""},
 		{"release with source", func(l *surfaceList) { l.Surfaces[3].VersionSource = "module:sdk/go" }, "versioned with the release"},
 		{"planned guard without plan", func(l *surfaceList) { l.Guards[1].Plan = "" }, "names no plan"},
@@ -757,7 +968,7 @@ func TestPublicSurface_EntryRefusals(t *testing.T) {
 			l.Guards = append(l.Guards, guardEntry{ID: "spare", Status: "planned", Plan: "p"})
 		}, "guards no listed surface"},
 		{"internal without reason", func(l *surfaceList) { l.Internal[0].Reason = "" }, "gives no reason"},
-		{"stale internal", func(l *surfaceList) { l.Internal[0].Symbol = "pkg/cache.goneVersion" }, "names no literal constant"},
+		{"stale internal", func(l *surfaceList) { l.Internal[0].Symbol = "pkg/cache.goneVersion" }, "names no constant"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -766,6 +977,58 @@ func TestPublicSurface_EntryRefusals(t *testing.T) {
 			requireProblem(t, validateSurfaceList(root, list), tc.want)
 		})
 	}
+}
+
+// TestPublicSurface_ModuleVersionRefusals: a module surface's version is the
+// major of the release the repository requires, and its module path must
+// allow that major.
+func TestPublicSurface_ModuleVersionRefusals(t *testing.T) {
+	sdk := surfaceEntry{Name: "sdk", Version: "v0", VersionSource: "module:sdk/go"}
+	t.Run("v1 listed for a v0 release", func(t *testing.T) {
+		root := fixtureTree(t)
+		s := sdk
+		s.Version = "v1"
+		if p := checkVersionSource(root, s); !strings.Contains(p, "is v0.1.0-alpha (major v0)") {
+			t.Fatalf("v1 for a v0 release: got %q", p)
+		}
+		if p := checkVersionSource(root, sdk); p != "" {
+			t.Fatalf("v0 for a v0 release: %q", p)
+		}
+	})
+	t.Run("v0 listed for a v1 release", func(t *testing.T) {
+		root := writeFixture(t, map[string]string{
+			"sdk/go/go.mod": "module example.com/x/sdk/go\n",
+			"go.mod":        "module example.com/x\n\nrequire example.com/x/sdk/go v1.0.0\n",
+		})
+		if p := checkVersionSource(root, sdk); !strings.Contains(p, "is v1.0.0 (major v1)") {
+			t.Fatalf("v0 for a v1 release: got %q", p)
+		}
+		s := sdk
+		s.Version = "v1"
+		if p := checkVersionSource(root, s); p != "" {
+			t.Fatalf("v1 for a v1 release: %q", p)
+		}
+	})
+	t.Run("v2 release on an unsuffixed path", func(t *testing.T) {
+		root := writeFixture(t, map[string]string{
+			"sdk/go/go.mod": "module example.com/x/sdk/go\n",
+			"go.mod":        "module example.com/x\n\nrequire example.com/x/sdk/go v2.0.0+incompatible\n",
+		})
+		s := sdk
+		s.Version = "v2"
+		if p := checkVersionSource(root, s); !strings.Contains(p, "allows [v0 v1]") {
+			t.Fatalf("v2 on an unsuffixed path: got %q", p)
+		}
+	})
+	t.Run("release not required", func(t *testing.T) {
+		root := writeFixture(t, map[string]string{
+			"sdk/go/go.mod": "module example.com/x/sdk/go\n",
+			"go.mod":        "module example.com/x\n",
+		})
+		if p := checkVersionSource(root, sdk); !strings.Contains(p, "go.mod requires no example.com/x/sdk/go") {
+			t.Fatalf("no release: got %q", p)
+		}
+	})
 }
 
 func TestPublicSurface_GuardRefusals(t *testing.T) {
@@ -824,11 +1087,48 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 		}
 		requireProblem(t, problems, "is not in a test function's doc comment")
 	})
+	t.Run("marker on a function go test does not run", func(t *testing.T) {
+		for name, fn := range map[string]string{
+			"lower-case after Test": "func Testhelpers(t *testing.T) {}",
+			"no parameter":          "func TestA() {}",
+			"benchmark parameter":   "func TestA(b *testing.B) {}",
+			"a result":              "func TestA(t *testing.T) error { return nil }",
+			"two parameters":        "func TestA(t *testing.T, n int) {}",
+			"a method":              "func (x) TestA(t *testing.T) {}",
+			"another package's T":   "func TestA(t *other.T) {}",
+		} {
+			t.Run(name, func(t *testing.T) {
+				root := writeFixture(t, map[string]string{
+					"a/a_test.go": "package a\n\nimport \"testing\"\n\ntype x struct{}\n\nvar _ testing.TB\n\n// Public surface guard: g.\n" + fn + "\n",
+				})
+				markers, problems, err := findGuardMarkers(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(markers) != 0 {
+					t.Fatalf("a marker on %q was taken as a guard: %v", fn, markers)
+				}
+				requireProblem(t, problems, "is not in a test function's doc comment")
+			})
+		}
+	})
+	t.Run("marker on a test under a renamed testing import", func(t *testing.T) {
+		root := writeFixture(t, map[string]string{
+			"a/a_test.go": "package a\n\nimport tt \"testing\"\n\n// Public surface guard: g.\nfunc Test(t *tt.T) {}\n\n// Public surface guard: h.\nfunc Test_h(t *tt.T) {}\n",
+		})
+		markers, problems, err := findGuardMarkers(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(problems) != 0 || strings.Join(markers["g"], ",") != "a.Test" || strings.Join(markers["h"], ",") != "a.Test_h" {
+			t.Fatalf("markers %v, problems %q", markers, problems)
+		}
+	})
 }
 
 func TestPublicSurface_FormatRefusals(t *testing.T) {
 	root := fixtureTree(t)
-	found, err := findFormatVersionConsts(root, []string{"pkg"})
+	found, _, err := findFormatVersionConsts(root, []string{"pkg"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -843,7 +1143,7 @@ func TestPublicSurface_FormatRefusals(t *testing.T) {
 			"pkg/seed/seed_test.go": "package seed\n\nconst testRecordVersion = 9\n",
 			"pkg/seed/x.pb.go":      "package seed\n\nconst wireVersion = 2\n",
 		})
-		got, err := findFormatVersionConsts(planted, []string{"pkg"})
+		got, _, err := findFormatVersionConsts(planted, []string{"pkg"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -851,6 +1151,42 @@ func TestPublicSurface_FormatRefusals(t *testing.T) {
 			t.Fatalf("found %v, want pkg/seed.SeedFormatVersion and pkg/seed.imageLayerVersion", got)
 		}
 		requireProblem(t, checkFormatsListed(fixtureList(), got), "pkg/seed.SeedFormatVersion is not in")
+	})
+	t.Run("format declared as a constant expression", func(t *testing.T) {
+		planted := writeFixture(t, map[string]string{
+			"pkg/seed/seed.go": "package seed\n\nimport \"example.com/other\"\n\nconst currentVersion = 3\n\n" +
+				"const SeedFormatVersion = currentVersion\n\nconst wrapFileVersion = uint8(currentVersion)\n\n" +
+				"const (\n\tjournalRecordVersion = iota\n\tbackupFormatVersion\n)\n\n" +
+				"const exportStateVersion = other.Version\n\nconst snapshotFileVersion = currentVersion + 1\n",
+		})
+		got, problems, err := findFormatVersionConsts(planted, []string{"pkg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "pkg/seed.SeedFormatVersion,pkg/seed.backupFormatVersion,pkg/seed.exportStateVersion," +
+			"pkg/seed.journalRecordVersion,pkg/seed.snapshotFileVersion,pkg/seed.wrapFileVersion"
+		if strings.Join(got, ",") != want {
+			t.Fatalf("found %v, want %s", got, want)
+		}
+		requireProblem(t, checkFormatsListed(fixtureList(), got), "pkg/seed.SeedFormatVersion is not in")
+		requireProblem(t, problems, "pkg/seed.journalRecordVersion is iota")
+		requireProblem(t, problems, "pkg/seed.backupFormatVersion is an implicit repetition")
+		requireProblem(t, problems, "pkg/seed.exportStateVersion is an expression the scan does not evaluate")
+		requireProblem(t, problems, "pkg/seed.snapshotFileVersion is an expression the scan does not evaluate")
+		if len(problems) != 4 {
+			t.Fatalf("want 4 unresolved formats, got %q", problems)
+		}
+		consts, err := constLiterals(filepath.Join(planted, "pkg/seed"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if consts.values["SeedFormatVersion"] != "3" || consts.values["wrapFileVersion"] != "3" {
+			t.Fatalf("a name of a constant did not resolve: %v", consts.values)
+		}
+		list := fixtureList()
+		list.Surfaces[0].VersionSource = "const:pkg/seed.journalRecordVersion"
+		list.Surfaces[0].Owner = "pkg/seed"
+		requireProblem(t, validateSurfaceList(planted, list), "whose value the scan cannot read")
 	})
 	t.Run("unknown list key", func(t *testing.T) {
 		if _, err := loadSurfaceList([]byte("frozen: false\nsurfaces: []\nguardz: []\n")); err == nil {
