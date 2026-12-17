@@ -109,6 +109,36 @@ func TestDecodeTenant_CreatedIsPending(t *testing.T) {
 	}
 }
 
+// TestDecodeCreateTenant_KeepsTheOuterStatus: a wrapped create reply's
+// status reaches CreateTenantResponse.Status beside its tenant; a bare
+// tenant leaves it nil, and a malformed status fails the reply (#3359).
+func TestDecodeCreateTenant_KeepsTheOuterStatus(t *testing.T) {
+	decode := restResponseDecoders[platformv1.TenantService_CreateTenant_FullMethodName]
+	resp := &platformv1.CreateTenantResponse{}
+	raw := `{"status":{"success":true,"message":"created"},"tenant":{"id":"t-1","state":"active"}}`
+	if err := decode([]byte(raw), resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !resp.GetStatus().GetSuccess() || resp.GetStatus().GetMessage() != "created" {
+		t.Fatalf("status = %+v, want success with message created", resp.GetStatus())
+	}
+	if resp.GetTenant().GetId() != "t-1" {
+		t.Fatalf("tenant = %+v, want id t-1", resp.GetTenant())
+	}
+	bare := &platformv1.CreateTenantResponse{}
+	if err := decode([]byte(`{"id":"t-2","state":"active"}`), bare); err != nil {
+		t.Fatalf("bare decode: %v", err)
+	}
+	if bare.GetStatus() != nil {
+		t.Fatalf("bare status = %+v, want nil", bare.GetStatus())
+	}
+	var unmarshal ErrUnmarshalFailed
+	bad := `{"status":{"success":"yes"},"tenant":{"id":"t-3"}}`
+	if err := decode([]byte(bad), &platformv1.CreateTenantResponse{}); !errors.As(err, &unmarshal) {
+		t.Fatalf("bad status: err = %v, want ErrUnmarshalFailed", err)
+	}
+}
+
 // TestDecodeCreateAndGetTenant_BareOrWrapped: the daemon answers a create
 // and a read by id with a bare tenant whose state is the domain word; the
 // registered decoders take it, or the wrapped reply, to the tenant with its
