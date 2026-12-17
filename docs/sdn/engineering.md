@@ -125,7 +125,7 @@ assignment to something the device can influence.
 | `ErrInvalidPoolName`, `ErrInvalidPoolCIDR`, `ErrDuplicatePoolName` | `sdn` | An explicit IPAM pool malformed |
 | `ErrPoolNameReserved`, `ErrPoolOverlap`, `ErrPoolZoneUndeclared` | `sdn` | An explicit pool collides with the plan |
 | `ErrManagementVPNUnknownZone` | `sdn` | The VPN names an undeclared zone |
-| `ErrIPAMBackendUnconfigured`, `ErrIPAMBackendUnknown`, `ErrIPAMBackendP2PRequired` | `sdn` | IPAM backend selection wrong |
+| `ErrIPAMBackendUnconfigured`, `ErrIPAMBackendUnknown` | `sdn` | IPAM backend selection wrong |
 | `ErrInvalidTCPolicy`, `ErrTCPolicyWithoutHWOffload`, `ErrDPDKRequiresNetdev` | `sdn` | Datapath combination impossible |
 | `ErrBuiltinIdentity`, `ErrOmitRequired`, `ErrOmitUnknown` | `zone` | A built-in zone renumbered, re-classed or omitted when required |
 | `ErrEmptyZoneName`, `ErrInvalidZoneName`, `ErrDuplicateZone` | `zone` | A zone name missing, malformed or repeated |

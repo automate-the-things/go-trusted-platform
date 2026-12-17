@@ -255,7 +255,6 @@ type GatewayStatusResponse struct {
 	NodeID        string    `json:"node_id"`
 	Modes         uint32    `json:"modes"`
 	Tier          string    `json:"tier"`
-	Reputation    float64   `json:"reputation"`
 	UptimeSeconds uint64    `json:"uptime_seconds"`
 	Healthy       bool      `json:"healthy"`
 	StartedAt     time.Time `json:"started_at"`

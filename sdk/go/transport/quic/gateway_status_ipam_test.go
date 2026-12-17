@@ -74,7 +74,7 @@ func TestInvoke_GatewayStatus_SendsNoBodyAndDecodesTheServedStatus(t *testing.T)
 		&platformv1.GetGatewayStatusRequest{}, reply,
 		&quicwire.GatewayStatusResponse{Status: &quicwire.GatewayStatusInfo{
 			ID: "gw-1", NodeID: "node-1", Modes: quicwire.GatewayModeEdge, Tier: "edge",
-			Reputation: 0.9, UptimeSeconds: 42, Healthy: true, StartedAt: started.Unix(),
+			UptimeSeconds: 42, Healthy: true, StartedAt: started.Unix(),
 		}})
 
 	if len(sender.rawPayload) != 1 || sender.rawPayload[0] != quicwire.OpGatewayStatus {
@@ -82,7 +82,7 @@ func TestInvoke_GatewayStatus_SendsNoBodyAndDecodesTheServedStatus(t *testing.T)
 	}
 	s := reply.GetStatus()
 	if s.GetId() != "gw-1" || s.GetNodeId() != "node-1" || s.GetModes() != quicwire.GatewayModeEdge ||
-		s.GetTier() != "edge" || s.GetReputation() != 0.9 || s.GetUptimeSeconds() != 42 || !s.GetHealthy() {
+		s.GetTier() != "edge" || s.GetUptimeSeconds() != 42 || !s.GetHealthy() {
 		t.Fatalf("status = %+v, want the served values", s)
 	}
 	if !s.GetStartedAt().AsTime().Equal(started) {

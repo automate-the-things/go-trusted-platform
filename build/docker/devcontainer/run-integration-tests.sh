@@ -59,6 +59,7 @@ declare -A TARGET_PACKAGES=(
     [ca]="./test/integration/ca/..."
     [ceremony]="./test/integration/ceremony/..."
     [piv]="./test/integration/piv/..."
+    [p2p-legacy-removal]="./test/integration/p2p_legacy_removal/..."
     [luks]="./test/integration/luks/..."
     [fido2]="./test/integration/fido2/..."
     [provision]="./test/integration/provision/..."
@@ -204,7 +205,8 @@ declare -A TARGET_TIMEOUTS=(
 # lb drives OVS directly; installer runs a real dnsmasq against a stub
 # upstream it starts; the ipxe suites start their own iPXE server on
 # 127.0.0.1; testenv-enrollment and e2e boot their own QEMU guests;
-# helpers tests the shared harness library in-process. The
+# helpers tests the shared harness library in-process; p2p-legacy-removal
+# checks types, the dht refusal and a fresh gateway start in-process. The
 # targets that do more than skip the daemon -- cold-start, barrier-gate, bmc
 # and the host-built-input suites -- have their own branch in Main.
 declare -A TARGET_NO_DAEMON=(
@@ -215,6 +217,7 @@ declare -A TARGET_NO_DAEMON=(
     [helpers]=1
     [ipxe]=1
     [ipxe-dhcp]=1
+    [p2p-legacy-removal]=1
 )
 
 # The suites `all` runs on the one shared platformd: the daemon-free suites
@@ -251,7 +254,7 @@ declare -A TARGET_NO_DAEMON=(
 # suites run all at once, and its generators would starve them the way they
 # starved sdn. In the daemon-backed list it runs alone, after sdn.
 ALL_TARGETS=(
-    helpers ipxe installer e2e
+    helpers ipxe installer e2e p2p-legacy-removal
     root acme attestation authenticode ca ceremony cli
     container compute-vm compute-vm-power daemon device dns fido2 iam iso
     iso-vm kms luks
@@ -284,7 +287,7 @@ INTEGRATION_LEGS=(
     "compute-vm-power daemon device dns pxe"
     "ceremony cli container sdn vtpm tpm"
     "iso piv provision proxy registry secrets tenant vpn"
-    "helpers ipxe installer e2e root attestation fido2 iam kms luks ntp objectstorage sdn-stress"
+    "helpers ipxe installer e2e p2p-legacy-removal root attestation fido2 iam kms luks ntp objectstorage sdn-stress"
 )
 
 # The targets no leg runs, each with the reason (#3098: tests that run in no
