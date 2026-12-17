@@ -79,12 +79,12 @@ func lbGatewayConfig() *GatewayConfig {
 			MaxBackends:         8,
 			VIPs: []VIPConfig{
 				{
-					Address:  "10.100.0.10",
+					Address:  "203.0.113.10",
 					Port:     443,
 					Protocol: "tcp",
 					Backends: []BackendConfig{
-						{Address: "10.0.1.5", Port: 8443, Weight: 2},
-						{Address: "10.0.1.6", Port: 8443},
+						{Address: "198.51.100.5", Port: 8443, Weight: 2},
+						{Address: "198.51.100.6", Port: 8443},
 					},
 				},
 			},
@@ -190,7 +190,7 @@ func TestGatewayVIPOperations(t *testing.T) {
 	defer gw.Stop(context.Background())
 
 	ctx := context.Background()
-	addr := netip.MustParseAddrPort("10.100.0.10:443")
+	addr := netip.MustParseAddrPort("203.0.113.10:443")
 
 	status, err := gw.GetVIP(ctx, "tcp", addr)
 	if err != nil {
@@ -206,24 +206,24 @@ func TestGatewayVIPOperations(t *testing.T) {
 	}
 
 	newVIP := loadbalancer.VIP{
-		Address:  netip.MustParseAddr("10.100.0.11"),
+		Address:  netip.MustParseAddr("203.0.113.11"),
 		Port:     80,
 		Protocol: "tcp",
 		Backends: []loadbalancer.Backend{
-			{Address: netip.MustParseAddr("10.0.1.7"), Port: 8080},
+			{Address: netip.MustParseAddr("198.51.100.7"), Port: 8080},
 		},
 	}
 	if err := gw.AddVIP(ctx, newVIP); err != nil {
 		t.Fatalf("AddVIP: %v", err)
 	}
 
-	if err := gw.SetVIPBackends(ctx, "tcp", netip.MustParseAddrPort("10.100.0.11:80"), []loadbalancer.Backend{
-		{Address: netip.MustParseAddr("10.0.1.8"), Port: 8080},
+	if err := gw.SetVIPBackends(ctx, "tcp", netip.MustParseAddrPort("203.0.113.11:80"), []loadbalancer.Backend{
+		{Address: netip.MustParseAddr("198.51.100.8"), Port: 8080},
 	}); err != nil {
 		t.Fatalf("SetVIPBackends: %v", err)
 	}
 
-	if err := gw.RemoveVIP(ctx, "tcp", netip.MustParseAddrPort("10.100.0.11:80")); err != nil {
+	if err := gw.RemoveVIP(ctx, "tcp", netip.MustParseAddrPort("203.0.113.11:80")); err != nil {
 		t.Fatalf("RemoveVIP: %v", err)
 	}
 
@@ -251,7 +251,7 @@ func TestGatewayVIPOperations_ServiceNotActive(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	addr := netip.MustParseAddrPort("10.100.0.10:443")
+	addr := netip.MustParseAddrPort("203.0.113.10:443")
 	var notActive *ErrServiceNotActive
 
 	if err := gw.AddVIP(ctx, loadbalancer.VIP{}); !errors.As(err, &notActive) {
@@ -279,17 +279,17 @@ func TestGatewayVIPOperations_ServiceNotActive(t *testing.T) {
 
 func TestVIPConfigServiceVIP(t *testing.T) {
 	cfg := VIPConfig{
-		Address:   "10.100.0.10",
+		Address:   "203.0.113.10",
 		Port:      443,
 		Protocol:  "tcp",
 		Algorithm: "round-robin",
-		Backends:  []BackendConfig{{Address: "10.0.1.5", Port: 8443, Weight: 4}},
+		Backends:  []BackendConfig{{Address: "198.51.100.5", Port: 8443, Weight: 4}},
 	}
 	vip, err := cfg.ServiceVIP()
 	if err != nil {
 		t.Fatalf("ServiceVIP: %v", err)
 	}
-	if vip.Address.String() != "10.100.0.10" || vip.Port != 443 || vip.Algorithm != "round-robin" {
+	if vip.Address.String() != "203.0.113.10" || vip.Port != 443 || vip.Algorithm != "round-robin" {
 		t.Errorf("vip = %+v", vip)
 	}
 	if len(vip.Backends) != 1 || vip.Backends[0].Weight != 4 {
@@ -300,7 +300,7 @@ func TestVIPConfigServiceVIP(t *testing.T) {
 	if _, err := cfg.ServiceVIP(); !errors.Is(err, loadbalancer.ErrInvalidVIPAddress) {
 		t.Errorf("ServiceVIP bad address = %v", err)
 	}
-	cfg.Address = "10.100.0.10"
+	cfg.Address = "203.0.113.10"
 	cfg.Backends[0].Address = "bogus"
 	if _, err := cfg.ServiceVIP(); !errors.Is(err, loadbalancer.ErrInvalidBackend) {
 		t.Errorf("ServiceVIP bad backend = %v", err)
@@ -316,10 +316,10 @@ func TestLoadBalancerConfigValidate(t *testing.T) {
 			HealthCheckTimeout:  time.Second,
 			MaxBackends:         4,
 			VIPs: []VIPConfig{{
-				Address:  "10.100.0.10",
+				Address:  "203.0.113.10",
 				Port:     443,
 				Protocol: "tcp",
-				Backends: []BackendConfig{{Address: "10.0.1.5", Port: 8443}},
+				Backends: []BackendConfig{{Address: "198.51.100.5", Port: 8443}},
 			}},
 		}
 	}
@@ -347,12 +347,12 @@ func TestLoadBalancerConfigValidate(t *testing.T) {
 		{"zero max backends", func(c *LoadBalancerConfig) { c.MaxBackends = 0 }},
 		{"bad vip address", func(c *LoadBalancerConfig) { c.VIPs[0].Address = "bogus" }},
 		{"least-conn vip", func(c *LoadBalancerConfig) { c.VIPs[0].Algorithm = "least-conn" }},
-		{"unparseable hairpin prefix", func(c *LoadBalancerConfig) { c.HairpinPrefixes = []string{"10.0.1.0/33"} }},
+		{"unparseable hairpin prefix", func(c *LoadBalancerConfig) { c.HairpinPrefixes = []string{"198.51.100.0/33"} }},
 		{"ipv6 hairpin prefix", func(c *LoadBalancerConfig) { c.HairpinPrefixes = []string{"2001:db8::/64"} }},
 		{"the same vip twice", func(c *LoadBalancerConfig) { c.VIPs = append(c.VIPs, c.VIPs[0]) }},
 		{"a backend shared by two vips", func(c *LoadBalancerConfig) {
 			second := c.VIPs[0]
-			second.Address = "10.100.0.11"
+			second.Address = "203.0.113.11"
 			c.VIPs = append(c.VIPs, second)
 		}},
 	}
@@ -368,16 +368,16 @@ func TestLoadBalancerConfigValidate(t *testing.T) {
 }
 
 func TestLoadBalancerConfig_ServiceHairpinPrefixes(t *testing.T) {
-	cfg := &LoadBalancerConfig{HairpinPrefixes: []string{"10.0.1.0/24", "192.168.0.0/16"}}
+	cfg := &LoadBalancerConfig{HairpinPrefixes: []string{"198.51.100.0/24", "192.0.2.0/24"}}
 	got, err := cfg.ServiceHairpinPrefixes()
 	if err != nil {
 		t.Fatalf("ServiceHairpinPrefixes = %v", err)
 	}
-	if len(got) != 2 || got[0] != netip.MustParsePrefix("10.0.1.0/24") || got[1] != netip.MustParsePrefix("192.168.0.0/16") {
+	if len(got) != 2 || got[0] != netip.MustParsePrefix("198.51.100.0/24") || got[1] != netip.MustParsePrefix("192.0.2.0/24") {
 		t.Errorf("ServiceHairpinPrefixes = %v", got)
 	}
 
-	for _, bad := range []string{"", "10.0.1.0", "bogus/24", "2001:db8::/64"} {
+	for _, bad := range []string{"", "198.51.100.0", "bogus/24", "2001:db8::/64"} {
 		cfg := &LoadBalancerConfig{HairpinPrefixes: []string{bad}}
 		if _, err := cfg.ServiceHairpinPrefixes(); !errors.Is(err, loadbalancer.ErrInvalidHairpinPrefix) {
 			t.Errorf("ServiceHairpinPrefixes(%q) = %v, want ErrInvalidHairpinPrefix", bad, err)
@@ -390,7 +390,7 @@ func TestLoadBalancerConfig_ServiceHairpinPrefixes(t *testing.T) {
 // the service from being built rather than starting it without hairpin.
 func TestLoadBalancerServiceHandler_HairpinPrefixesReachTheService(t *testing.T) {
 	cfg := lbGatewayConfig()
-	cfg.LoadBalancer.HairpinPrefixes = []string{"10.0.1.0/24"}
+	cfg.LoadBalancer.HairpinPrefixes = []string{"198.51.100.0/24"}
 	gw := startGateway(t, cfg)
 	defer gw.Stop(context.Background())
 	if !gw.HasService(ServiceLoadBalancer) {

@@ -335,6 +335,92 @@ func TestInvitationService_Create_RoleFromIAMRoleList(t *testing.T) {
 	})
 }
 
+// fakeInvitationRoleFinder is a role lister whose list stops at the first
+// page (as the embedded IAM role list does) but which looks a role up by
+// name across every role (#2427).
+type fakeInvitationRoleFinder struct {
+	fakeInvitationRoleLister
+	all []string
+}
+
+func (f *fakeInvitationRoleFinder) HasRole(_ context.Context, tenantID, name string) (bool, error) {
+	f.tenants = append(f.tenants, tenantID)
+	if f.err != nil {
+		return false, f.err
+	}
+	for _, role := range f.all {
+		if role == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// TestInvitationService_Create_RoleByName: a lister that can look a role up
+// by name answers the role check, so a role past the listed first page is
+// accepted (#2427).
+func TestInvitationService_Create_RoleByName(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
+	newService := func(finder *fakeInvitationRoleFinder) (*InvitationService, *MockInvitationDAO) {
+		mockInvDAO := new(MockInvitationDAO)
+		mockUserDAO := new(MockUserDAO)
+		mockUserDAO.On("ForEachPage", ctx, mock.Anything, mock.Anything).Return(nil)
+		mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
+		service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+		service.SetRoleLister(finder)
+		return service, mockInvDAO
+	}
+	request := &CreateInvitationRequest{
+		TenantID: "tenant-123", Email: "a@example.com", Role: "role-120", InvitedByID: 1,
+	}
+
+	t.Run("RolePastFirstPageAccepted", func(t *testing.T) {
+		finder := &fakeInvitationRoleFinder{
+			fakeInvitationRoleLister: fakeInvitationRoleLister{names: []string{"role-000"}},
+			all:                      []string{"role-000", "role-120"},
+		}
+		service, _ := newService(finder)
+
+		invitation, err := service.Create(ctx, request)
+
+		require.NoError(t, err)
+		require.NotNil(t, invitation)
+		assert.Equal(t, "role-120", invitation.Role)
+		assert.Equal(t, []string{"tenant-123"}, finder.tenants)
+	})
+
+	t.Run("UnknownRoleRefused", func(t *testing.T) {
+		finder := &fakeInvitationRoleFinder{
+			fakeInvitationRoleLister: fakeInvitationRoleLister{names: []string{"role-120"}},
+			all:                      []string{"role-000"},
+		}
+		service, mockInvDAO := newService(finder)
+
+		invitation, err := service.Create(ctx, request)
+
+		assert.Nil(t, invitation)
+		var invalid ErrInvalidInvitation
+		require.ErrorAs(t, err, &invalid)
+		assert.Contains(t, invalid.Reason, "role-120")
+		mockInvDAO.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+	})
+
+	t.Run("LookupErrorRefused", func(t *testing.T) {
+		cause := errors.New("iam unavailable")
+		finder := &fakeInvitationRoleFinder{fakeInvitationRoleLister: fakeInvitationRoleLister{err: cause}}
+		service, mockInvDAO := newService(finder)
+
+		invitation, err := service.Create(ctx, request)
+
+		assert.Nil(t, invitation)
+		var unavailable ErrInvitationRolesUnavailable
+		require.ErrorAs(t, err, &unavailable)
+		assert.ErrorIs(t, unavailable.Cause, cause)
+		mockInvDAO.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+	})
+}
+
 // TestInvitationService_Create_DAOError verifies error handling when DAO save fails.
 func TestInvitationService_Create_DAOError(t *testing.T) {
 	ctx := context.Background()

@@ -30,12 +30,12 @@ import (
 
 func TestTunnelIdentityValidate(t *testing.T) {
 	pki := newTestPKI(t)
-	local := addr("10.20.0.11")
+	local := addr("198.51.100.11")
 	if err := pki.identity(nil).validate(local); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
 	mapped := pki.identity(nil)
-	mapped.Chain[0] = &x509.Certificate{IPAddresses: []net.IP{net.ParseIP("10.20.0.11").To16()}}
+	mapped.Chain[0] = &x509.Certificate{IPAddresses: []net.IP{net.ParseIP("198.51.100.11").To16()}}
 	if err := mapped.validate(local); err != nil {
 		t.Fatalf("validate(16-byte SAN): %v", err)
 	}
