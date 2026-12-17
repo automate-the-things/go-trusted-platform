@@ -235,7 +235,7 @@ def github_output(masks, value):
 
 
 def handoff_cases():
-    reg = "10.4.4.4:5000"
+    reg = "10.99.4.4:5000"
     lease = "sha256:0123456789abcdef"
     tag = lease[len("sha256:"):]
     pushed = f"{reg}/go-trusted-platform/it-image:{tag}"
