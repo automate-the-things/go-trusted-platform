@@ -275,7 +275,7 @@ func (r *ToolRegistry) registerGatewayTools() {
 			"properties": map[string]interface{}{
 				"prefix": map[string]interface{}{
 					"type":        "string",
-					"description": "The network prefix to announce in CIDR notation (e.g., 10.0.0.0/24)",
+					"description": "The network prefix to announce in CIDR notation (e.g., 192.0.2.0/24)",
 				},
 				"next_hop": map[string]interface{}{
 					"type":        "string",
@@ -294,7 +294,7 @@ func (r *ToolRegistry) registerGatewayTools() {
 			"properties": map[string]interface{}{
 				"prefix": map[string]interface{}{
 					"type":        "string",
-					"description": "The network prefix to withdraw in CIDR notation (e.g., 10.0.0.0/24)",
+					"description": "The network prefix to withdraw in CIDR notation (e.g., 192.0.2.0/24)",
 				},
 			},
 			"required": []string{"prefix"},
@@ -352,7 +352,7 @@ func (r *ToolRegistry) registerGatewayTools() {
 				},
 				"cidr": map[string]interface{}{
 					"type":        "string",
-					"description": "CIDR range for the pool (e.g., 10.0.0.0/24)",
+					"description": "CIDR range for the pool (e.g., 192.0.2.0/24)",
 				},
 				"gateway": map[string]interface{}{
 					"type":        "string",
@@ -482,7 +482,7 @@ func (r *ToolRegistry) registerGatewayTools() {
 			"properties": map[string]interface{}{
 				"ip": map[string]interface{}{
 					"type":        "string",
-					"description": "The IP address to release (e.g., 10.0.0.5)",
+					"description": "The IP address to release (e.g., 192.0.2.5)",
 				},
 			},
 			"required": []string{"ip"},

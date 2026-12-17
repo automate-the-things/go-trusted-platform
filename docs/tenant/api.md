@@ -36,12 +36,18 @@ MCP: 20 tools in two naming families — see §5.
 | Suspend tenant | `POST /api/v1/tenants/{id}/suspend` | `SuspendTenant` | as above | `tenant_suspend` | ✅ |
 | Resume tenant | `POST /api/v1/tenants/{id}/resume` | `ResumeTenant` | as above | `tenant_resume` | ✅ |
 | Sync tenants | `POST /api/v1/tenants/sync` | `Sync` | as above | `tenant_sync` | ✅ |
-| Create initial admin invitation | `POST /api/v1/tenants/{id}/initial-admin-invitation` | `CreateInitialAdminInvitation` | not carried yet (opcode allocation pending) | `tenant_create_initial_admin_invitation` | ✅ |
+| Create initial admin invitation | `POST /api/v1/tenants/{id}/initial-admin-invitation` | `CreateInitialAdminInvitation` | `0x9E` sub `0x05` (tenant barrier category) | `tenant_create_initial_admin_invitation` | ✅ |
 
 `CreateInitialAdminInvitation` is system-tenant only: an admin of any other
 tenant, its own tenant included, gets 403. It is how a new tenant gets its
 first owner: the system tenant mints the owner invitation for `{id}`, and the
-invitee who redeems it becomes the tenant's initial admin.
+invitee who redeems it becomes the tenant's initial admin. The CLI verb is
+`platformctl tenant invite-owner <tenant-name> --email <address>`
+([cli.md](cli.md) §2).
+
+The server records the caller's IAM user as the inviter. A caller with no IAM
+user — the Unix-socket operator, admitted with no identity — passes the
+system-tenant rule and is then refused with `FailedPrecondition`, since there is no user to record.
 
 `by-name` is a separate route because tenant IDs and tenant names are different
 keys; `{id}` will not match a name.
@@ -177,7 +183,7 @@ Both catalogs are **default-deny**
 | Permission | RPCs |
 |---|---|
 | `tenant:read` | `GetTenant`, `GetTenantByName`, `ListTenants`, `GetQuotas`, `CheckQuota`, `GetUsage`, `GetTenantBarrierStatus`, `GetTenantDEKStatus` |
-| `tenant:write` | `CreateTenant`, `UpdateTenant`, `UpdateQuotas`, `SuspendTenant`, `ResumeTenant`, `Sync`, `InitTenantBarrier`, `SealTenantBarrier`, `UnsealTenantBarrier`, `RotateTenantDEK` |
+| `tenant:write` | `CreateTenant`, `UpdateTenant`, `UpdateQuotas`, `SuspendTenant`, `ResumeTenant`, `Sync`, `CreateInitialAdminInvitation`, `InitTenantBarrier`, `SealTenantBarrier`, `UnsealTenantBarrier`, `RotateTenantDEK` |
 | `tenant:delete` | `DeleteTenant` |
 
 The barrier and DEK calls are key-custody operations, so `tenant:write` is the
@@ -207,7 +213,7 @@ and MCP alike — the rule the REST guards apply:
 | Request | Admitted | Otherwise |
 |---|---|---|
 | names a tenant (get, update, delete, quotas, usage, suspend, resume, DEK, barrier) | the caller's own tenant, or the system tenant | `PermissionDenied`, `ErrTenantForbidden` |
-| acts across tenants (`ListTenants`, `CreateTenant`, `Sync`) | the system tenant | `PermissionDenied`, `ErrTenantSystemOnly` |
+| acts across tenants (`ListTenants`, `CreateTenant`, `Sync`), or mints a tenant's owner invitation (`CreateInitialAdminInvitation`) | the system tenant | `PermissionDenied`, `ErrTenantSystemOnly` |
 | looks a tenant up by name (`GetTenantByName`) | the caller's own tenant, or the system tenant for any name | `PermissionDenied`, `tenant.ErrNameLookupDenied` |
 
 **Lookup by name resolves first, then decides (#304).** The CLI is

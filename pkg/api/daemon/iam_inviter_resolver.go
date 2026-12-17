@@ -18,11 +18,13 @@ import (
 	"fmt"
 	"strconv"
 
+	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
-	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
 // ErrInviterIDNotUsable reports an IAM user whose canonical id is not a
@@ -35,16 +37,47 @@ func (e ErrInviterIDNotUsable) Error() string {
 	return fmt.Sprintf("the inviter's IAM user id %q is not a positive decimal and cannot be recorded as the inviter", e.ID)
 }
 
+// ErrCallerNotSignedIn reports a caller with no IAM identity to record as an
+// invitation's inviter (owner question 5, ruling 2040): no identity at all,
+// such as the Unix-socket operator, or a name that is no stored IAM user. The
+// refusal tells the caller to sign in.
+type ErrCallerNotSignedIn struct {
+	// Name is the caller name that resolved to no IAM user; empty for a
+	// caller with no identity.
+	Name string
+}
+
+func (e ErrCallerNotSignedIn) Error() string {
+	if e.Name == "" {
+		return "the caller has no IAM identity and no user id to record as the inviter: sign in as an IAM user and retry"
+	}
+	return fmt.Sprintf("the caller %q is not a stored IAM user to record as the inviter: sign in as an IAM user and retry", e.Name)
+}
+
+// GRPCStatus answers FailedPrecondition: the call can succeed once the caller
+// signs in.
+func (e ErrCallerNotSignedIn) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
+}
+
+// inviterIAMLookup is the IAM surface the inviter resolver reads: a login
+// email to its IAM user. It is declared here, at
+// its one consumer, so the REST handlers' IAMClient contract stays as it is;
+// restiam.QuicBaaSIAMAdapter satisfies it.
+type inviterIAMLookup interface {
+	GetUserByEmail(ctx context.Context, tenantID, email string) (*iamsdk.User, error)
+}
+
 // iamInviterResolver reads IAM, not the platform-local user store, so the unclaimed /init admin and IAM-only system administrators resolve (#2362).
 type iamInviterResolver struct {
-	client   restiam.IAMClient
+	client   inviterIAMLookup
 	tenantID string
 	// callerTenant looks the inviter up in the caller's bound tenant when
 	// there is one, with tenantID as the fallback.
 	callerTenant bool
 }
 
-func newIAMInviterResolver(client restiam.IAMClient, tenantID string) *iamInviterResolver {
+func newIAMInviterResolver(client inviterIAMLookup, tenantID string) *iamInviterResolver {
 	return &iamInviterResolver{client: client, tenantID: tenantID}
 }
 
@@ -52,7 +85,7 @@ func newIAMInviterResolver(client restiam.IAMClient, tenantID string) *iamInvite
 // tenant, so a workspace administrator who exists only in that tenant
 // resolves; an unbound caller (the Unix operator) is looked up in
 // fallbackTenantID.
-func newCallerTenantInviterResolver(client restiam.IAMClient, fallbackTenantID string) *iamInviterResolver {
+func newCallerTenantInviterResolver(client inviterIAMLookup, fallbackTenantID string) *iamInviterResolver {
 	return &iamInviterResolver{client: client, tenantID: fallbackTenantID, callerTenant: true}
 }
 

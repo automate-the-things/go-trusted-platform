@@ -1539,6 +1539,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			if inv, ok := svc.(initialAdminInviter); ok && daemon.TenantGRPCServer() != nil {
 				tenantServer := daemon.TenantGRPCServer()
 				tenantServer.SetInitialAdminInviter(inv)
+				// An owner invitation needs tenant:write, decided by the
+				// IAM PEP; without one every owner invitation is refused.
+				if iamPEP != nil {
+					tenantServer.SetPermissionDecider(iamPEP)
+				}
 				if inviters != nil {
 					tenantServer.SetInviterResolver(inviters)
 				}

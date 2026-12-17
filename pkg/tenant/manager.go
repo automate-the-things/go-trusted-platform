@@ -15,6 +15,7 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -453,10 +454,15 @@ func (m *Manager) GetTenantByName(ctx context.Context, name string) (*TenantEnti
 		return found.Clone(), nil
 	}
 
-	// Fetch from IAM
+	// Fetch from IAM. Only a walk that finds no such name is not-found; a
+	// failing IAM (an outage) is reported as the backend failure it is.
 	iamTenant, err := m.getFromIAMByName(ctx, name)
 	if err != nil {
-		return nil, ErrTenantNotFound{Name: name}
+		var notFound ErrTenantNotFound
+		if errors.As(err, &notFound) {
+			return nil, ErrTenantNotFound{Name: name}
+		}
+		return nil, ErrStorageFailed{Operation: "get tenant by name from IAM", Err: err}
 	}
 
 	entity := FromIAM(iamTenant)
