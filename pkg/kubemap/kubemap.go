@@ -258,10 +258,13 @@ const (
 	shapeObject
 	shapeList
 	shapeMap
+	shapeString
+	shapeNumber
+	shapeBool
 )
 
 // node is the shape of a value: an object with known fields, a list or a map
-// of one element shape, or any value.
+// of one element shape, a string, a number, a boolean, or any value.
 type node struct {
 	shape  shape
 	fields map[string]field
@@ -331,7 +334,37 @@ func (w *walker) value(v any, n *node, path string) {
 			}
 			w.value(m[k], n.elem, p)
 		}
+	case shapeString, shapeNumber, shapeBool:
+		if n.wrongScalar(v) {
+			w.add(rMalformed, path)
+		}
 	}
+}
+
+// wrongScalar is true when n is a scalar shape and v is set but not of it.
+func (n *node) wrongScalar(v any) bool {
+	if n == nil || v == nil {
+		return false
+	}
+	switch n.shape {
+	case shapeString, shapeNumber, shapeBool:
+		return scalarShape(v) != n.shape
+	}
+	return false
+}
+
+// scalarShape is the shape of a decoded scalar: YAML decodes integers as
+// int, JSON every number as float64.
+func scalarShape(v any) shape {
+	switch v.(type) {
+	case string:
+		return shapeString
+	case bool:
+		return shapeBool
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return shapeNumber
+	}
+	return shapeAny
 }
 
 func elemName(e any, i int) string {
@@ -351,7 +384,9 @@ func (w *walker) object(m map[string]any, fields map[string]field, path string) 
 			w.add(rUnknownField, p)
 			continue
 		}
-		if f.pick != nil {
+		// A scalar of the wrong type is only malformed: the field's rule
+		// reads a value it does not have.
+		if f.pick != nil && !f.node.wrongScalar(m[k]) {
 			w.add(f.pick(m[k]), p)
 		}
 		w.value(m[k], f.node, p)
@@ -438,7 +473,19 @@ func byValue(rules map[string]*Rule, other *Rule) func(any) *Rule {
 // Shapes.
 
 func obj(fields map[string]field) *node { return &node{shape: shapeObject, fields: fields} }
-func list(elem *node) *node             { return &node{shape: shapeList, elem: elem} }
+
+// Scalar shapes, and known fields of no rule of their own that must have one.
+var (
+	strNode  = &node{shape: shapeString}
+	numNode  = &node{shape: shapeNumber}
+	boolNode = &node{shape: shapeBool}
+	str      = field{node: strNode}
+	num      = field{node: numNode}
+	boolean  = field{node: boolNode}
+	strs     = field{node: list(strNode)}
+)
+
+func list(elem *node) *node { return &node{shape: shapeList, elem: elem} }
 func dict(key func(string) *Rule, elem *node) *node {
 	return &node{shape: shapeMap, key: key, elem: elem}
 }
