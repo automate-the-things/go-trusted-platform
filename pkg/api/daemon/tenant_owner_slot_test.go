@@ -262,6 +262,26 @@ func TestOwnerInvitation_OwnershipIsTheTenantsUsers(t *testing.T) {
 			t.Fatalf("code = %v (%v), want AlreadyExists", status.Code(err), err)
 		}
 	})
+	t.Run("self-registered owner (RegisterNewUser)", func(t *testing.T) {
+		st := newSharedOwnerStore()
+		s := newInitialAdminServer(st.service())
+		logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
+		users := platformservice.NewTenantUserService(&platformservice.TenantUserServiceConfig{
+			Logger:            logger,
+			UserService:       platformservice.NewUserService(logger, st.users, nil),
+			InvitationService: st.service(),
+			TenantManager:     s.manager,
+		})
+		reg, err := users.RegisterNewUser(context.Background(), &entities.User{ID: 9, Email: "self@example.com"})
+		if err != nil {
+			t.Fatalf("RegisterNewUser: %v", err)
+		}
+
+		_, err = createOwnerInvitation(t, s, reg.Tenant.ID, "second@example.com")
+		if status.Code(err) != codes.AlreadyExists {
+			t.Fatalf("code = %v (%v), want AlreadyExists for a tenant its registrant owns", status.Code(err), err)
+		}
+	})
 	t.Run("accepted invitation, no owner user", func(t *testing.T) {
 		st := newSharedOwnerStore()
 		s := newInitialAdminServer(st.service())
