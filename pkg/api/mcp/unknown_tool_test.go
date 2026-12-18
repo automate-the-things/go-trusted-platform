@@ -30,7 +30,7 @@ func TestToolsCall_UnknownToolIsMethodNotFound(t *testing.T) {
 	server := NewServer(newMockServiceProvider(), nil, newTestLogger())
 	for _, name := range []string{"platform_not_a_real_tool", "start_service", "stop_service", "restart_service"} {
 		t.Run(name, func(t *testing.T) {
-			if server.tools.HasTool(name) {
+			if server.tools.hasTool(name) {
 				t.Fatalf("%s is registered; the test needs an unknown name", name)
 			}
 			resp := callTool(t, server, name)
