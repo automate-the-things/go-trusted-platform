@@ -1,0 +1,123 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package daemon
+
+import (
+	"context"
+	"log/slog"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+)
+
+// newServiceReadsFixture is a daemon Service with tpm running for 1h2m5s
+// (on a fixed clock, whole seconds) and dns never started.
+func newServiceReadsFixture(t *testing.T) (*Service, *recordingManagedService) {
+	t.Helper()
+	svc, err := NewService(DefaultConfig())
+	require.NoError(t, err)
+	started := time.Unix(1_700_000_000, 0)
+	svc.now = func() time.Time { return started }
+	tpm := &recordingManagedService{name: "tpm"}
+	require.NoError(t, svc.RegisterService(tpm))
+	require.NoError(t, svc.RegisterService(&recordingManagedService{name: "dns"}))
+	startForTest(t, svc, "tpm")
+	svc.now = func() time.Time { return started.Add(time.Hour + 2*time.Minute + 5*time.Second) }
+	return svc, tpm
+}
+
+// requireServiceReadsMatchGRPC requires ListServices and GetServiceStatus
+// through client to answer what the daemon's gRPC handlers answer, and the
+// requests the daemon's name-keyed reads cannot express to be refused before
+// they are sent (#3384).
+func requireServiceReadsMatchGRPC(t *testing.T, svc *Service, backend *recordingManagedService, client platformv1.PlatformDaemonClient) {
+	t.Helper()
+	ctx := context.Background()
+	byName := func(s []*platformv1.ServiceInfo) []*platformv1.ServiceInfo {
+		sort.Slice(s, func(i, j int) bool { return s[i].GetName() < s[j].GetName() })
+		return s
+	}
+
+	want, err := svc.ListServices(ctx, &platformv1.ListServicesRequest{})
+	require.NoError(t, err)
+	got, err := client.ListServices(ctx, &platformv1.ListServicesRequest{})
+	require.NoError(t, err)
+	wantList, gotList := byName(want.GetServices()), byName(got.GetServices())
+	require.Len(t, gotList, len(wantList))
+	for i := range wantList {
+		require.True(t, proto.Equal(wantList[i], gotList[i]),
+			"ListServices[%d]:\nwant %v\n got %v", i, wantList[i], gotList[i])
+	}
+
+	for _, typ := range []platformv1.ServiceType{
+		platformv1.ServiceType_SERVICE_TYPE_TPM,
+		platformv1.ServiceType_SERVICE_TYPE_DNS,
+	} {
+		req := &platformv1.GetServiceStatusRequest{Service: typ}
+		want, err := svc.GetServiceStatus(ctx, req)
+		require.NoError(t, err)
+		got, err := client.GetServiceStatus(ctx, req)
+		require.NoError(t, err, "GetServiceStatus %s", typ)
+		require.True(t, proto.Equal(want.GetService(), got.GetService()),
+			"GetServiceStatus %s:\nwant %v\n got %v", typ, want.GetService(), got.GetService())
+	}
+	tpm, err := client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM})
+	require.NoError(t, err)
+	require.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, tpm.GetService().GetStatus())
+	require.Equal(t, platformv1.HealthStatus_HEALTH_STATUS_HEALTHY, tpm.GetService().GetHealth())
+	require.Equal(t, uint64(3725), tpm.GetService().GetUptimeSeconds())
+
+	_, err = client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_SDN})
+	require.Error(t, err, "an unregistered service is not answered")
+
+	_, err = client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "an unspecified service: %v", err)
+	_, err = client.ListServices(ctx, &platformv1.ListServicesRequest{
+		Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM},
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "a filtered list: %v", err)
+
+	starts, stops := backend.calls()
+	require.Equal(t, 1, starts, "only the fixture started tpm")
+	require.Zero(t, stops, "reads stop nothing")
+}
+
+// TestSDKMCP_DaemonServiceReadsMatchGRPC drives the service reads through
+// the SDK MCP adapter into the daemon's MCP tools (#3384).
+func TestSDKMCP_DaemonServiceReadsMatchGRPC(t *testing.T) {
+	svc, tpm := newServiceReadsFixture(t)
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{HealthService: svc, Logger: slog.Default()})
+	a := serveMCPProvider(t, provider)
+
+	requireServiceReadsMatchGRPC(t, svc, tpm, platformv1.NewPlatformDaemonClient(a.Connection()))
+}
+
+// TestSDKQUIC_DaemonServiceReadsMatchGRPC drives the service reads through
+// the SDK QUIC adapter into the daemon's QUIC handlers (#3384).
+func TestSDKQUIC_DaemonServiceReadsMatchGRPC(t *testing.T) {
+	svc, tpm := newServiceReadsFixture(t)
+	bundle := testutil.GenerateTestTLSBundle(t)
+	h := newTestQUICServiceHandler(logging.DefaultLogger(), mtlsQUICAuth(t, bundle), WithQUICDaemonService(svc))
+
+	requireServiceReadsMatchGRPC(t, svc, tpm, platformv1.NewPlatformDaemonClient(newPhase35QUICClient(t, h, bundle).Connection()))
+}
