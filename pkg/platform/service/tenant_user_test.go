@@ -1870,7 +1870,8 @@ func TestTenantUserService_ResumeRedemption_OwnershipTransferDuringResumeKeepsOn
 		tenantID   = "workspace-ann"
 	)
 	stored := map[uint64]entities.User{
-		7: {ID: 7, Email: email, TenantID: tenantID, IsTenantOwner: true, InvitationID: 42,
+		// A half-finished owner redemption holds no ownership yet (#3359).
+		7: {ID: 7, Email: email, TenantID: tenantID, InvitationID: 42,
 			InvitationCredentialID: credential, InvitationIssuanceID: "issuance-2490"},
 		8: {ID: 8, Email: "bob@example.com", TenantID: tenantID},
 	}
@@ -1893,18 +1894,19 @@ func TestTenantUserService_ResumeRedemption_OwnershipTransferDuringResumeKeepsOn
 	}).Return(nil)
 	invitations.On("GetByID", ctx, uint64(42)).Return(&entities.Invitation{
 		ID: 42, Token: token, Email: email, TenantID: tenantID, IssuanceID: "issuance-2490",
-		Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
+		Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour), InitialAdmin: true,
 	}, nil)
 	// TransferOwnership takes no redemption claim, so it can run inside the
-	// resume window.
+	// resume window; the redemption is not complete there, so the
+	// half-finished owner has nothing to hand over (#3359).
 	invitations.On("Accept", ctx, token, uint64(7)).Run(func(mock.Arguments) {
-		require.NoError(t, service.TransferOwnership(ctx, 7, 8))
+		require.ErrorAs(t, service.TransferOwnership(ctx, 7, 8), new(ErrNotTenantOwner))
 	}).Return(nil)
 
 	require.NoError(t, service.ResumeRedemption(ctx, email, credential))
 
-	assert.False(t, stored[7].IsTenantOwner)
-	assert.True(t, stored[8].IsTenantOwner)
+	assert.True(t, stored[7].IsTenantOwner, "the completed owner redemption grants the ownership")
+	assert.False(t, stored[8].IsTenantOwner)
 	owners := 0
 	for _, u := range stored {
 		if u.IsTenantOwner {
