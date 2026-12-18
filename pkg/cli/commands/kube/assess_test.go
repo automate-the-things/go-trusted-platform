@@ -469,6 +469,43 @@ func TestReadStream_TypedListMembersTakeTheListIdentity(t *testing.T) {
 	}
 }
 
+// The catalog carries the stable and historical list identities upstream
+// registers, among them admissionregistration.k8s.io/v1 MutatingAdmissionPolicy
+// lists (Kubernetes 1.36) and the removed auditregistration.k8s.io/v1alpha1
+// AuditSinkList: an empty export of each yields nothing (#3400).
+func TestAssess_CatalogCarriesStableAndHistoricalLists(t *testing.T) {
+	ids := [][2]string{
+		{"admissionregistration.k8s.io/v1", "MutatingAdmissionPolicyList"},
+		{"admissionregistration.k8s.io/v1", "MutatingAdmissionPolicyBindingList"},
+		{"auditregistration.k8s.io/v1alpha1", "AuditSinkList"},
+		{"apps/v1alpha1", "PetSetList"},
+		{"batch/v2alpha1", "ScheduledJobList"},
+		{"certificates.k8s.io/v1beta1", "PodCertificateRequestList"},
+		{"extensions/v1beta1", "ThirdPartyResourceList"},
+		{"policy/v1alpha1", "PodDisruptionBudgetList"},
+		{"scheduling.k8s.io/v1alpha1", "WorkloadList"},
+		{"storagemigration.k8s.io/v1beta1", "StorageVersionMigrationList"},
+	}
+	var docs []string
+	for _, id := range ids {
+		if !builtinList(id[0], id[1]) {
+			t.Errorf("%s %s is not in the catalog", id[0], id[1])
+		}
+		docs = append(docs, "apiVersion: "+id[0]+"\nkind: "+id[1]+"\nitems: []\n")
+	}
+	in := writeFile(t, t.TempDir(), "empty.yaml", strings.Join(docs, "---\n"))
+	if rep := assessReport(t, in); len(rep.Objects) != 0 {
+		t.Errorf("empty built-in lists yielded objects: %+v", rep.Objects)
+	}
+	if _, err := runAssess(t, "--fail-on", "full-kubernetes", in); err != nil {
+		t.Errorf("--fail-on full-kubernetes over empty lists: %v", err)
+	}
+	objs, err := ReadStream("m.yaml", strings.NewReader("apiVersion: admissionregistration.k8s.io/v1\nkind: MutatingAdmissionPolicyList\nitems:\n- metadata: {name: p}\n"))
+	if err != nil || len(objs) != 1 || objs[0].Kind != "MutatingAdmissionPolicy" {
+		t.Errorf("MutatingAdmissionPolicyList members: %+v, %v", objs, err)
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
