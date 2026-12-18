@@ -394,6 +394,21 @@ func requiredVersion(gomod []byte, modulePath string) (string, error) {
 	return "", fmt.Errorf("go.mod requires no %s", modulePath)
 }
 
+// lockstepRelease returns the release the repository and its lockstep
+// modules (sdk/go) are published at: the VERSION file at root, as a
+// v-prefixed semantic version.
+func lockstepRelease(root string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(root, "VERSION"))
+	if err != nil {
+		return "", fmt.Errorf("read VERSION: %w", err)
+	}
+	version := strings.TrimSpace(string(data))
+	if version == "" {
+		return "", fmt.Errorf("VERSION is empty")
+	}
+	return "v" + strings.TrimPrefix(version, "v"), nil
+}
+
 // semverMajor returns the major of a module version: "v0" for v0.1.0-alpha.
 func semverMajor(version string) string {
 	major, _, _ := strings.Cut(version, ".")
@@ -475,16 +490,27 @@ func checkVersionSource(root string, s surfaceEntry) string {
 		if err != nil {
 			return fmt.Sprintf("surface %q: %s/go.mod: %v", s.Name, arg, err)
 		}
-		rootMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-		if err != nil {
-			return fmt.Sprintf("surface %q: read go.mod: %v", s.Name, err)
-		}
-		release, err := requiredVersion(rootMod, path)
+		// The module is released in lockstep with the repository: its release
+		// is the VERSION file, the one the release tags and publishes. The
+		// root go.mod replaces the module with its directory, so its require
+		// line builds nothing; it must name the same release, or it drifts.
+		release, err := lockstepRelease(root)
 		if err != nil {
 			return fmt.Sprintf("surface %q: the release version of %s: %v", s.Name, path, err)
 		}
 		if got := semverMajor(release); got != s.Version {
 			return fmt.Sprintf("surface %q: the list says version %q, the release of %s is %s (major %s)", s.Name, s.Version, path, release, got)
+		}
+		rootMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+		if err != nil {
+			return fmt.Sprintf("surface %q: read go.mod: %v", s.Name, err)
+		}
+		pin, err := requiredVersion(rootMod, path)
+		if err != nil {
+			return fmt.Sprintf("surface %q: the pin of %s: %v", s.Name, path, err)
+		}
+		if pin != release {
+			return fmt.Sprintf("surface %q: go.mod pins %s %s, the lockstep release (VERSION) is %s", s.Name, path, pin, release)
 		}
 		for _, m := range majors {
 			if m == s.Version {
@@ -943,6 +969,7 @@ func fixtureTree(t *testing.T) string {
 		"pkg/store/store_test.go": "package store\n\nimport \"testing\"\n\n// TestBlob_Golden guards the store.\n//\n// Public surface guard: blob-golden.\nfunc TestBlob_Golden(t *testing.T) {}\n",
 		"pkg/cache/cache.go":      "package cache\n\nconst cacheFileVersion = \"1.0\"\n",
 		"sdk/go/go.mod":           "module example.com/x/sdk/go\n\ngo 1.22\n",
+		"VERSION":                 "0.1.0-alpha\n",
 		"go.mod":                  "module example.com/x\n\ngo 1.22\n\nrequire (\n\texample.com/other v1.2.0\n\texample.com/x/sdk/go v0.1.0-alpha // indirect\n)\n",
 		"proto/a.proto":           "syntax = \"proto3\";\npackage x.v1;\n",
 		"proto/b.proto":           "syntax = \"proto3\";\npackage x.v1;\n",
@@ -1068,6 +1095,7 @@ func TestPublicSurface_ModuleVersionRefusals(t *testing.T) {
 		root := writeFixture(t, map[string]string{
 			"sdk/go/go.mod": "module example.com/x/sdk/go\n",
 			"go.mod":        "module example.com/x\n\nrequire example.com/x/sdk/go v1.0.0\n",
+			"VERSION":       "1.0.0\n",
 		})
 		if p := checkVersionSource(root, sdk); !strings.Contains(p, "is v1.0.0 (major v1)") {
 			t.Fatalf("v0 for a v1 release: got %q", p)
@@ -1082,6 +1110,7 @@ func TestPublicSurface_ModuleVersionRefusals(t *testing.T) {
 		root := writeFixture(t, map[string]string{
 			"sdk/go/go.mod": "module example.com/x/sdk/go\n",
 			"go.mod":        "module example.com/x\n\nrequire example.com/x/sdk/go v2.0.0+incompatible\n",
+			"VERSION":       "2.0.0+incompatible\n",
 		})
 		s := sdk
 		s.Version = "v2"
@@ -1093,9 +1122,38 @@ func TestPublicSurface_ModuleVersionRefusals(t *testing.T) {
 		root := writeFixture(t, map[string]string{
 			"sdk/go/go.mod": "module example.com/x/sdk/go\n",
 			"go.mod":        "module example.com/x\n",
+			"VERSION":       "0.1.0-alpha\n",
 		})
 		if p := checkVersionSource(root, sdk); !strings.Contains(p, "go.mod requires no example.com/x/sdk/go") {
 			t.Fatalf("no release: got %q", p)
+		}
+	})
+	// The root go.mod replaces the SDK with ./sdk/go, so its require line
+	// builds nothing: a pin moved to v1.0.0 with the list moved to v1 must
+	// not pass while VERSION, the release that is tagged and published,
+	// stays at 0.1.0-alpha (#3419).
+	t.Run("pin disagrees with VERSION", func(t *testing.T) {
+		root := writeFixture(t, map[string]string{
+			"sdk/go/go.mod": "module example.com/x/sdk/go\n",
+			"go.mod":        "module example.com/x\n\nrequire example.com/x/sdk/go v1.0.0\n\nreplace example.com/x/sdk/go => ./sdk/go\n",
+			"VERSION":       "0.1.0-alpha\n",
+		})
+		s := sdk
+		s.Version = "v1"
+		if p := checkVersionSource(root, s); !strings.Contains(p, "the release of example.com/x/sdk/go is v0.1.0-alpha (major v0)") {
+			t.Fatalf("v1 listed with a v1 pin for a v0 VERSION: got %q", p)
+		}
+		if p := checkVersionSource(root, sdk); !strings.Contains(p, "go.mod pins example.com/x/sdk/go v1.0.0, the lockstep release (VERSION) is v0.1.0-alpha") {
+			t.Fatalf("v0 listed with a pin that drifted from VERSION: got %q", p)
+		}
+	})
+	t.Run("no VERSION", func(t *testing.T) {
+		root := writeFixture(t, map[string]string{
+			"sdk/go/go.mod": "module example.com/x/sdk/go\n",
+			"go.mod":        "module example.com/x\n\nrequire example.com/x/sdk/go v0.1.0-alpha\n",
+		})
+		if p := checkVersionSource(root, sdk); !strings.Contains(p, "read VERSION") {
+			t.Fatalf("no VERSION: got %q", p)
 		}
 	})
 }
