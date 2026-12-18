@@ -549,6 +549,12 @@ type App struct {
 	sdnIPAMBackendRef  string
 	sdnIPAMBackendName string
 
+	// reopenTPM records that a refused Init attempt closed a TPM it had
+	// opened (the SO PIN handoff opens it before secret resolution), so
+	// the retry opens its own before the idevid:// resolver needs it
+	// (#3385).
+	reopenTPM bool
+
 	// ipamAllocator is the runtime IPAM allocator (not serialized).
 	ipamAllocator ipam.Allocator
 
@@ -698,6 +704,18 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// returns that PIN instead of generating another.
 	if err := app.ConsumeSOPINHandoff(ctx); err != nil {
 		return nil, &WrappedError{Msg: "SO PIN handoff", Err: err}
+	}
+
+	// A refused attempt closed the TPM it opened, and its handoff is
+	// consumed, so nothing on this retry opens the TPM again before secret
+	// resolution: open it here, as the refused attempt had it, so the
+	// idevid:// resolver registers (#3385).
+	if err := app.reopenRefusedAttemptTPM(); err != nil {
+		err = &WrappedError{Msg: "reopen TPM", Err: err}
+		if stopErr := app.abandonStores(ctx, newFactory, newStorage, newTPM); stopErr != nil {
+			return nil, errors.Join(err, stopErr)
+		}
+		return nil, err
 	}
 
 	// Resolve kms:// URIs in config before platform services consume them.
@@ -1283,6 +1301,7 @@ func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTP
 		app.TPM = nil
 		app.TPMCertStore = nil
 		app.Random = nil
+		app.reopenTPM = true
 	}
 	if !newFactory {
 		return err
@@ -1295,6 +1314,23 @@ func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTP
 		app.Storage = nil
 	}
 	return err
+}
+
+// openTPMFn opens the TPM for reopenRefusedAttemptTPM; a test replaces it.
+var openTPMFn = (*App).OpenTPM
+
+// reopenRefusedAttemptTPM opens the TPM when a refused Init attempt closed
+// the one it had opened and none is open now. A TPM not yet initialised
+// is left closed, as the SO PIN handoff leaves it.
+func (app *App) reopenRefusedAttemptTPM() error {
+	if !app.reopenTPM || app.TPM != nil {
+		return nil
+	}
+	if err := openTPMFn(app, false); err != nil && !errors.Is(err, xkmssdk.ErrTPMNotInitialized) {
+		return err
+	}
+	app.reopenTPM = false
+	return nil
 }
 
 // Creates a new DNS service

@@ -239,11 +239,14 @@ func (app *App) preflightSDNBackend(ctx context.Context) error {
 	if app.SecretsConfig == nil || !app.SecretsConfig.Enabled {
 		return checkIPAMBackend(name)
 	}
+	if !sdnSecretResolverEnabled(app.SecretsConfig, name, fileRef) {
+		// Secret resolution leaves a reference whose resolver is off as
+		// it is, and validateSDNBackend would refuse it after the
+		// datastores opened: refuse it before them.
+		return checkIPAMBackend(name)
+	}
 	if !fileRef {
 		return nil
-	}
-	if !app.SecretsConfig.File {
-		return checkIPAMBackend(name)
 	}
 	value, err := resolver.Resolve(ctx, name)
 	if err != nil {
@@ -260,6 +263,25 @@ func (app *App) preflightSDNBackend(ctx context.Context) error {
 		app.sdnIPAMBackendName = string(resolved)
 		return nil
 	})
+}
+
+// sdnSecretResolverEnabled reports whether cfg turns on the resolver of the
+// secret reference ref: file:// (fileRef), idevid://, dynamic:// and xkms://
+// each have a flag in cfg. The schemes the QuicBaaS registry resolves
+// (kms://, credential://, ...) have none and are known only once the
+// datastores are open, so they pass here.
+func sdnSecretResolverEnabled(cfg *SecretsConfig, ref string, fileRef bool) bool {
+	switch {
+	case fileRef:
+		return cfg.File
+	case strings.HasPrefix(ref, bootstrap.SchemeIDevID):
+		return cfg.Encrypted
+	case strings.HasPrefix(ref, bootstrap.SchemeDynamic):
+		return cfg.DynamicSecrets
+	case strings.HasPrefix(ref, bootstrap.SchemeXKMS):
+		return cfg.XKMS
+	}
+	return true
 }
 
 // holdSDNIPAMBackend is armed before the secret walk and run after it. The

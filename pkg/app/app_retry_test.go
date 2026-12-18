@@ -282,3 +282,112 @@ func TestInit_SecretResolutionDoesNotRereadBackendFile(t *testing.T) {
 		t.Fatalf("config backend = %q, want the reference %q", got, reference)
 	}
 }
+
+// closableTPM is a mockTPM a refused Init attempt can close.
+type closableTPM struct {
+	*mockTPM
+	closes int
+}
+
+func (c *closableTPM) Close() error {
+	c.closes++
+	return nil
+}
+
+// idevidTPM returns a TPM whose IDevID decrypts every secret to *secret.
+func idevidTPM(secret *string) *closableTPM {
+	return &closableTPM{mockTPM: &mockTPM{
+		idevidAttrsFn: func() (*xkmssdk.KeyAttributes, error) {
+			return &xkmssdk.KeyAttributes{TPMAttributes: &xkmssdk.TPMAttributes{
+				Handle: gotpm2.TPMHandle(0x81000001),
+				Name:   gotpm2.TPM2BName{Buffer: []byte("idevid")},
+			}}, nil
+		},
+		rsaDecryptFn: func(gotpm2.TPMHandle, gotpm2.TPM2BName, []byte) ([]byte, error) {
+			return []byte(*secret), nil
+		},
+	}}
+}
+
+// A refused Init attempt that opened the TPM (as the SO PIN handoff does)
+// closes it, and the handoff is consumed: the retry opens the TPM again,
+// so the idevid:// resolver registers and resolves the backend (#3385).
+// Not parallel: it replaces initStoresFn and openTPMFn.
+func TestInit_RetryReopensTPMForIDevIDResolver(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	a.Logger = logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)
+	a.TPMConfig.IDevID = &xkmssdk.IDevIDConfig{}
+	a.SecretsConfig.Encrypted = true
+	a.SDNConfig.IPAM.Backend = "idevid://Y2lwaGVydGV4dA=="
+	stopAtWebServices(a)
+
+	secret := "dht"
+	first := idevidTPM(&secret)
+	attempts := 0
+	stubStoresFn(t, func(a *App) {
+		attempts++
+		if attempts == 1 {
+			// The first attempt opens the TPM after the datastores, as
+			// the SO PIN handoff does; the retry has no handoff left.
+			a.TPM = first
+		}
+	})
+	opens := 0
+	original := openTPMFn
+	openTPMFn = func(a *App, _ bool) error {
+		opens++
+		a.TPM = idevidTPM(&secret)
+		return nil
+	}
+	t.Cleanup(func() { openTPMFn = original })
+
+	_, err := a.Init(context.Background(), nil)
+	var target sdn.ErrIPAMBackendUnknown
+	if !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want the first attempt refused with ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if first.closes != 1 || a.TPM != nil {
+		t.Fatalf("the refused attempt did not close its TPM (closes %d)", first.closes)
+	}
+
+	secret = "memory"
+	_, err = a.Init(context.Background(), nil)
+	var wsErr ErrWebServiceValidation
+	if !errors.As(err, &wsErr) {
+		t.Fatalf("want the retry to resolve the idevid:// backend and stop at ErrWebServiceValidation, got %v", err)
+	}
+	if opens != 1 {
+		t.Fatalf("the retry opened the TPM %d times, want 1", opens)
+	}
+	if got, _ := a.sdnIPAMBackend(); got != "memory" {
+		t.Fatalf("backend after the retry = %q, want memory", got)
+	}
+}
+
+// A backend given as a secret reference whose resolver SecretsConfig turns
+// off is refused before the datastores open, as validateSDNBackend would
+// refuse it after them. Not parallel: it replaces initStoresFn.
+func TestInit_PreflightRefusesDisabledResolverScheme(t *testing.T) {
+	for _, ref := range []string{
+		"idevid://Y2lwaGVydGV4dA==",
+		"dynamic://database-readonly/1h",
+		"xkms://tpm2/ipam-backend",
+		"file:///etc/ipam-backend",
+	} {
+		t.Run(strings.SplitN(ref, ":", 2)[0], func(t *testing.T) {
+			a := secretsFileBackendApp(t, "memory")
+			a.SecretsConfig.File = false
+			a.SDNConfig.IPAM.Backend = ref
+			factories := stubStoresFn(t, nil)
+
+			_, err := a.Init(context.Background(), nil)
+			var target sdn.ErrIPAMBackendUnknown
+			if !errors.As(err, &target) || target.Backend != ref {
+				t.Fatalf("want ErrIPAMBackendUnknown{%s}, got %v", ref, err)
+			}
+			if len(*factories) != 0 || a.daoFactory != nil || a.Storage != nil {
+				t.Fatal("a datastore opened before the refused backend")
+			}
+		})
+	}
+}
