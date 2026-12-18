@@ -71,6 +71,15 @@ type Invitation struct {
 	CreatedAt   time.Time        `yaml:"created-at" json:"created_at"`
 	UpdatedAt   time.Time        `yaml:"updated-at" json:"updated_at"`
 	AcceptedAt  *time.Time       `yaml:"accepted-at,omitempty" json:"accepted_at,omitempty"`
+	// AcceptedByID is the user whose redemption accepted the invitation,
+	// written in the same conditional write as the status: only that user
+	// completed it (#3359).
+	AcceptedByID uint64 `yaml:"accepted-by-id,omitempty" json:"accepted_by_id,omitempty"`
+	// IssuanceID names this issuance of the invitation: every new
+	// invitation and every reissue of a tenant's owner invitation, which
+	// keeps the record ID, gets a fresh one. A registration records the
+	// issuance it redeemed, so only that issuance resumes it (#3359).
+	IssuanceID string `yaml:"issuance-id" json:"issuance_id"`
 
 	// InitialAdmin marks this invitation as the one that provisions a
 	// tenant's FIRST administrator, whose redemption makes the redeemer the
@@ -116,11 +125,16 @@ func NewInvitation(
 	if err != nil {
 		return nil, err
 	}
+	issuanceID, err := generateSecureToken()
+	if err != nil {
+		return nil, err
+	}
 
 	now = now.UTC()
 	return &Invitation{
 		ID:          util.NewID([]byte(token)),
 		Token:       token,
+		IssuanceID:  issuanceID,
 		TenantID:    tenantID,
 		Email:       email,
 		Role:        role,
@@ -155,13 +169,13 @@ func NewInitialAdminInvitation(
 	// holds one record for it and a new one replaces the last, token and
 	// all, in a single keyed write. Two daemons sharing the store that issue
 	// one at once leave one redeemable token, never two.
-	inv.ID = OwnerInvitationID(tenantID)
+	inv.ID = ownerInvitationID(tenantID)
 	return inv, nil
 }
 
-// OwnerInvitationID is the store id of a tenant's owner invitation: one per
+// ownerInvitationID is the store id of a tenant's owner invitation: one per
 // tenant, derived from the tenant id alone.
-func OwnerInvitationID(tenantID string) uint64 {
+func ownerInvitationID(tenantID string) uint64 {
 	return util.NewID([]byte("tenant-owner-invitation:" + tenantID))
 }
 
@@ -226,7 +240,12 @@ func (inv *Invitation) GenerateToken(now time.Time) error {
 	if err != nil {
 		return err
 	}
+	issuanceID, err := generateSecureToken()
+	if err != nil {
+		return err
+	}
 	inv.Token = token
+	inv.IssuanceID = issuanceID
 	inv.ID = util.NewID([]byte(token))
 	inv.UpdatedAt = now.UTC()
 	return nil

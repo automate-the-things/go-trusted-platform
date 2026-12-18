@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -132,10 +133,13 @@ func TestRegisterInvitedUser_MirrorsInvitedOwnerIntoIAM(t *testing.T) {
 	_, err = svc.RegisterInvitedUser(context.Background(), newTestUser(invitation.Email), invitation.Token)
 	require.NoError(t, err)
 
-	require.Len(t, mirror.calls, 1)
+	// The admin role exists only once Accept completed the redemption: the
+	// mirror before it carries no role, the one after it the owner's (#3359).
+	require.Len(t, mirror.calls, 2)
+	assert.Equal(t, mirroredUser{TenantID: "tenant-a", Email: invitation.Email}, mirror.calls[0])
 	assert.Equal(t, mirroredUser{
 		TenantID: "tenant-a", Email: invitation.Email, Roles: []string{DefaultTenantOwnerRole},
-	}, mirror.calls[0])
+	}, mirror.calls[1])
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 	invitationService.AssertCalled(t, "Accept", context.Background(), invitation.Token, mock.AnythingOfType("uint64"))
 }
@@ -145,13 +149,15 @@ func TestRegisterInvitedUser_MirrorsInvitedOwnerIntoIAM(t *testing.T) {
 // it grants (#2362).
 func TestRegisterInvitedUser_MirrorsOrdinaryInviteeWithInvitationRole(t *testing.T) {
 	cases := []struct {
-		name  string
-		role  string
-		roles []string
+		name    string
+		role    string
+		pending []string // roles mirrored before Accept completes the redemption
+		roles   []string
 	}{
-		{name: "admin", role: "admin", roles: []string{"admin"}},
-		{name: "viewer", role: "viewer", roles: []string{"viewer"}},
-		{name: "no role", role: "", roles: nil},
+		// The admin role exists only once the redemption is complete (#3359).
+		{name: "admin", role: "admin", pending: nil, roles: []string{"admin"}},
+		{name: "viewer", role: "viewer", pending: []string{"viewer"}, roles: []string{"viewer"}},
+		{name: "no role", role: "", pending: nil, roles: nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,10 +175,18 @@ func TestRegisterInvitedUser_MirrorsOrdinaryInviteeWithInvitationRole(t *testing
 			require.NotNil(t, result.User)
 			assert.False(t, result.User.IsTenantOwner)
 
-			require.Len(t, mirror.calls, 1)
+			require.NotEmpty(t, mirror.calls)
+			assert.Equal(t, mirroredUser{
+				TenantID: "tenant-a", Email: invitation.Email, Roles: tc.pending,
+			}, mirror.calls[0])
+			wantCalls := 1
+			if !slices.Equal(tc.pending, tc.roles) {
+				wantCalls = 2
+			}
+			require.Len(t, mirror.calls, wantCalls)
 			assert.Equal(t, mirroredUser{
 				TenantID: "tenant-a", Email: invitation.Email, Roles: tc.roles,
-			}, mirror.calls[0])
+			}, mirror.calls[len(mirror.calls)-1])
 			userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 		})
 	}
@@ -325,7 +339,9 @@ func TestRegisterInvitedUser_ConcurrentRedemptionNeverDeletesTheWinner(t *testin
 	require.ErrorAs(t, errB, new(ErrInvitationRedemptionInProgress))
 	assert.Nil(t, resultB)
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
-	userService.AssertNumberOfCalls(t, "Save", 1)
+	// A's registration save and its completion grant of the role (#3359);
+	// the refused B saves nothing.
+	userService.AssertNumberOfCalls(t, "Save", 2)
 	invitationService.AssertNumberOfCalls(t, "Accept", 1)
 	assert.Len(t, mirror.calls, 1)
 	assert.Empty(t, mirror.undone)
@@ -387,7 +403,7 @@ func TestRegisterInvitedUser_AcrossServicesAnAcceptLoserKeepsTheWinner(t *testin
 	// A Delete here is the Accept loser deleting the winner's user.
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 	assert.Empty(t, mirror.undone, "the Accept loser undid the IAM identity the winner uses")
-	userService.AssertNumberOfCalls(t, "Save", 2)
+	userService.AssertNumberOfCalls(t, "Save", 3) // + the completion grant of the role (#3359)
 	invitationService.AssertNumberOfCalls(t, "Accept", 2)
 	assert.Len(t, mirror.calls, 2)
 }
@@ -446,7 +462,7 @@ func TestRegisterInvitedUser_AcrossServicesANotFoundAcceptKeepsTheWinner(t *test
 	// A Delete here is the Accept loser deleting the winner's user.
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 	assert.Empty(t, mirror.undone, "the Accept loser undid the IAM identity the winner uses")
-	userService.AssertNumberOfCalls(t, "Save", 2)
+	userService.AssertNumberOfCalls(t, "Save", 3) // + the completion grant of the role (#3359)
 	invitationService.AssertNumberOfCalls(t, "Accept", 2)
 	assert.Len(t, mirror.calls, 2)
 }
@@ -502,7 +518,7 @@ func TestRegisterInvitedUser_ARetryAfterAFailedAcceptCompletes(t *testing.T) {
 	assert.NotNil(t, result)
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 	assert.Empty(t, mirror.undone)
-	userService.AssertNumberOfCalls(t, "Save", 2)
+	userService.AssertNumberOfCalls(t, "Save", 3) // + the completion grant of the role (#3359)
 	invitationService.AssertNumberOfCalls(t, "Accept", 2)
 	assert.Len(t, mirror.calls, 2)
 }
@@ -653,7 +669,7 @@ func TestRegisterInvitedUser_AnotherPendingInvitationCannotOverwriteARedeemedUse
 	result, err := f.svc.RegisterInvitedUser(ctx, newTestUser(invA.Email), invA.Token)
 	require.ErrorAs(t, err, new(ErrUserAlreadyExists), "invitation A did not save this user")
 	assert.Nil(t, result)
-	f.userService.AssertNumberOfCalls(t, "Save", 1)
+	f.userService.AssertNumberOfCalls(t, "Save", 2) // + the completion grant of the role (#3359)
 	assert.Zero(t, acceptCalls(f.invitationService, invA.Token), "A is never accepted")
 	assert.Equal(t, "tenant-a", f.saved.TenantID)
 	assert.False(t, f.saved.IsTenantOwner, "A's owner grant never reaches B's user")
@@ -693,7 +709,7 @@ func TestRegisterInvitedUser_AFailedRedemptionIsRetryableOnlyByItsOwnInvitation(
 	result, err = f.svc.RegisterInvitedUser(ctx, newTestUser(invA.Email), invA.Token)
 	require.NoError(t, err, "A's own retry completes")
 	assert.NotNil(t, result)
-	f.userService.AssertNumberOfCalls(t, "Save", 2)
+	f.userService.AssertNumberOfCalls(t, "Save", 3) // + the completion grant of the role (#3359)
 	assert.Equal(t, 2, acceptCalls(f.invitationService, invA.Token))
 	f.userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 }
@@ -973,6 +989,93 @@ func noExistingUser(ctx context.Context, mockUserDAO *MockUserDAO) {
 		}).Return(nil)
 }
 
+// supersededOwnerInvitation is a tenant's owner invitation record after a
+// reissue to b@example.com was accepted: the record kept the ID the earlier
+// recipient a@example.com registered with (#3359).
+func supersededOwnerInvitation() (*entities.Invitation, *entities.User, *entities.User) {
+	issued := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	accepted := issued.Add(time.Hour)
+	inv := &entities.Invitation{
+		ID: 42, TenantID: "tenant-t", Email: "b@example.com", Token: "tok-b", IssuanceID: "issuance-b",
+		Status: entities.InvitationStatusAccepted, InitialAdmin: true,
+		CreatedAt: issued, AcceptedAt: &accepted, AcceptedByID: 8,
+	}
+	earlier := &entities.User{
+		ID: 7, Email: "a@example.com", TenantID: "tenant-t", IsTenantOwner: true,
+		InvitationID: 42, InvitationIssuanceID: "issuance-a", CreatedAt: issued.Add(-time.Hour),
+	}
+	replacement := &entities.User{
+		ID: 8, Email: "b@example.com", TenantID: "tenant-t", IsTenantOwner: true,
+		InvitationID: 42, InvitationIssuanceID: "issuance-b", CreatedAt: issued.Add(time.Minute),
+	}
+	return inv, earlier, replacement
+}
+
+// TestWorkspace_SupersededOwnerRecipientFailsLoginAfterTheReplacementAccepts:
+// the recipient of a superseded owner invitation registered a passkey on its
+// token; once the reissue's recipient accepts, the record is accepted under
+// the same ID, and the earlier recipient's login must still be refused while
+// the replacement's succeeds (#3359).
+func TestWorkspace_SupersededOwnerRecipientFailsLoginAfterTheReplacementAccepts(t *testing.T) {
+	ctx := context.Background()
+	inv, earlier, replacement := supersededOwnerInvitation()
+
+	users := new(MockUserServicer)
+	invitations := new(MockInvitationServicer)
+	tenants := new(MockTenantManager)
+	service := NewTenantUserService(&TenantUserServiceConfig{
+		Logger:            newTestLogger(),
+		UserService:       users,
+		InvitationService: invitations,
+		TenantManager:     tenants,
+	})
+	users.On("GetByEmail", ctx, earlier.Email).Return(earlier, nil)
+	users.On("GetByEmail", ctx, replacement.Email).Return(replacement, nil)
+	invitations.On("GetByID", ctx, uint64(42)).Return(inv, nil)
+	tenants.On("GetTenant", ctx, "tenant-t").
+		Return(&tenant.TenantEntity{ID: "tenant-t", Name: "tenant-t"}, nil)
+
+	workspace, err := service.Workspace(ctx, earlier.Email)
+	var unfinished ErrRedemptionUnfinished
+	require.ErrorAs(t, err, &unfinished, "the superseded recipient reached the tenant")
+	assert.Empty(t, workspace)
+
+	workspace, err = service.Workspace(ctx, replacement.Email)
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-t", workspace)
+}
+
+// TestTenantHasOwner_SupersededRecipientIsNotTheOwner: an owner-flagged user
+// whose invitation record was reissued and accepted by someone else does
+// not own the tenant; the replacement does (#3359).
+func TestTenantHasOwner_SupersededRecipientIsNotTheOwner(t *testing.T) {
+	ctx := context.Background()
+	inv, earlier, replacement := supersededOwnerInvitation()
+
+	for name, tc := range map[string]struct {
+		users []*entities.User
+		want  bool
+	}{
+		"earlier recipient only": {users: []*entities.User{earlier}, want: false},
+		"replacement":            {users: []*entities.User{earlier, replacement}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockInvDAO := new(MockInvitationDAO)
+			mockUserDAO := new(MockUserDAO)
+			mockUserDAO.On("ForEachPage", ctx, mock.Anything, mock.Anything).
+				Run(func(args mock.Arguments) {
+					fn := args.Get(2).(datastore.PagerFunc[*entities.User])
+					_ = fn(datastore.PageResult[*entities.User]{Entities: tc.users, Page: 1, PageSize: 100})
+				}).Return(nil)
+			mockInvDAO.On("Get", ctx, uint64(42)).Return(inv, nil)
+
+			owned, err := mustInvitationService(t, logging.DefaultLogger(), mockInvDAO, mockUserDAO).TenantHasOwner(ctx, "tenant-t")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, owned)
+		})
+	}
+}
+
 // TestInvitationService_CreateInitialAdmin_PersistsTheMarker asserts the marker
 // reaches the DAO, not merely the returned struct.
 //
@@ -998,7 +1101,7 @@ func TestInvitationService_CreateInitialAdmin_PersistsTheMarker(t *testing.T) {
 			saved = append(saved, args.Get(1).(*entities.Invitation))
 		}).Return(nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.CreateInitialAdmin(ctx, &CreateInvitationRequest{
 		TenantID:    "tenant-123",
 		Email:       "first-admin@example.com",
@@ -1035,7 +1138,7 @@ func TestInvitationService_Create_DoesNotSetTheMarker(t *testing.T) {
 			saved = args.Get(1).(*entities.Invitation)
 		}).Return(nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	service.SetRoleLister(listedRoles("admin", "member", "viewer"))
 	invitation, err := service.Create(ctx, &CreateInvitationRequest{
 		TenantID:    "tenant-123",
@@ -1066,7 +1169,7 @@ func TestInvitationService_CreateInitialAdmin_SaveFails(t *testing.T) {
 	cause := errors.New("database connection failed")
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(cause)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.CreateInitialAdmin(ctx, &CreateInvitationRequest{
 		TenantID:    "tenant-123",
 		Email:       "first-admin@example.com",
@@ -1101,7 +1204,7 @@ func TestInvitationService_CreateInitialAdmin_RejectsInvalidRequests(t *testing.
 		t.Run(name, func(t *testing.T) {
 			mockInvDAO := new(MockInvitationDAO)
 			mockUserDAO := new(MockUserDAO)
-			service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+			service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 
 			invitation, err := service.CreateInitialAdmin(context.Background(), req)
 

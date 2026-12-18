@@ -378,11 +378,12 @@ func TestInvitationRoleLister_ListError(t *testing.T) {
 // daemon wiring tolerates a disabled IAM service: no lister is set, so the
 // invitation service still refuses Create instead of accepting any role.
 func TestWireInvitationRoleLister_NoIAMClientLeavesCreateRefused(t *testing.T) {
-	svc := platformservice.NewInvitationService(logging.NewLogger(slog.LevelWarn, os.Stderr), nil, nil)
+	svc, err := platformservice.NewInvitationService(logging.NewLogger(slog.LevelWarn, os.Stderr), newSharedOwnerStore().invitations, nil)
+	require.NoError(t, err)
 
 	wireInvitationRoleLister(nil, svc, nil, nil)
 
-	_, err := svc.Create(context.Background(), &platformservice.CreateInvitationRequest{
+	_, err = svc.Create(context.Background(), &platformservice.CreateInvitationRequest{
 		TenantID: "tenant-a", Email: "a@example.com", Role: "member", InvitedByID: 1,
 	})
 	var unavailable platformservice.ErrInvitationRolesUnavailable

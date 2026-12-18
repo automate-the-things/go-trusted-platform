@@ -205,6 +205,11 @@ func (f *Factory) Start(ctx context.Context) error {
 		return err
 	}
 
+	if f.config.IsEmbedded() && f.embeddedServer != nil {
+		// The conditional invitation write needs the KV transaction the
+		// embedded transport of the SDK does not serve (#3359).
+		sdkStorage.embedded = f.embeddedServer.Service()
+	}
 	f.storage = sdkStorage
 
 	// Adopt the qrdb data store: the user, registration and WebAuthn types

@@ -1545,7 +1545,7 @@ func TestTenantUserService_Workspace_RefusesAnUnfinishedRedemption(t *testing.T)
 			TenantManager:     tenants,
 		})
 		users.On("GetByEmail", ctx, email).Return(&entities.User{
-			ID: 7, Email: email, TenantID: "workspace-ann", InvitationID: invitationID,
+			ID: 7, Email: email, TenantID: "workspace-ann", InvitationID: invitationID, InvitationIssuanceID: "issuance-ann",
 		}, nil)
 		// Stubbed so a refusal that wrongly reaches GetTenant fails by
 		// assertion rather than by an unexpected mock call.
@@ -1591,7 +1591,7 @@ func TestTenantUserService_Workspace_RefusesAnUnfinishedRedemption(t *testing.T)
 	t.Run("invitation accepted", func(t *testing.T) {
 		service, invitations, tenants := build(42)
 		invitations.On("GetByID", ctx, uint64(42)).
-			Return(&entities.Invitation{ID: 42, Status: entities.InvitationStatusAccepted}, nil)
+			Return(&entities.Invitation{ID: 42, Status: entities.InvitationStatusAccepted, AcceptedByID: 7, Email: email, TenantID: "workspace-ann", IssuanceID: "issuance-ann"}, nil)
 
 		workspace, err := service.Workspace(ctx, email)
 
@@ -1623,17 +1623,18 @@ func TestTenantUserService_ResumeRedemption(t *testing.T) {
 		email      = "ann@example.com"
 		credential = "cred-2490"
 		token      = "invite-token-2490"
+		issuance   = "issuance-2490"
 	)
 	pending := func() *entities.Invitation {
 		return &entities.Invitation{
-			ID: 42, Token: token, Email: email, TenantID: "workspace-ann",
+			ID: 42, Token: token, Email: email, TenantID: "workspace-ann", IssuanceID: issuance,
 			Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
 		}
 	}
 	savedUser := func() *entities.User {
 		return &entities.User{
 			ID: 7, Email: email, TenantID: "workspace-ann",
-			InvitationID: 42, InvitationCredentialID: credential,
+			InvitationID: 42, InvitationCredentialID: credential, InvitationIssuanceID: issuance,
 		}
 	}
 
@@ -1663,6 +1664,21 @@ func TestTenantUserService_ResumeRedemption(t *testing.T) {
 			u.InvitationID = 0
 			return u
 		}, invitation: pending},
+		{name: "no recorded issuance", email: email, credential: credential, user: func() *entities.User {
+			u := savedUser()
+			u.InvitationIssuanceID = ""
+			return u
+		}, invitation: pending},
+		{name: "invitation reissued since the registration", email: email, credential: credential, user: savedUser, invitation: func() *entities.Invitation {
+			inv := pending()
+			inv.IssuanceID = "issuance-later"
+			return inv
+		}},
+		{name: "invitation email in another spelling", email: email, credential: credential, user: savedUser, invitation: func() *entities.Invitation {
+			inv := pending()
+			inv.Email = "Ann@example.com"
+			return inv
+		}},
 		{name: "user lookup fails", email: email, credential: credential, userErr: errors.New("datastore down"), invitation: pending},
 		{name: "invitation revoked", email: email, credential: credential, user: savedUser, invitation: func() *entities.Invitation {
 			inv := pending()
@@ -1773,17 +1789,18 @@ func TestTenantUserService_ResumeRedemption_MirrorsIAMFirst(t *testing.T) {
 		token      = "invite-token-2490"
 		tenantID   = "workspace-ann"
 		role       = "tenant-admin"
+		issuance   = "issuance-2490"
 	)
 	newInvitation := func() *entities.Invitation {
 		return &entities.Invitation{
-			ID: 42, Token: token, Email: email, TenantID: tenantID, Role: role,
+			ID: 42, Token: token, Email: email, TenantID: tenantID, Role: role, IssuanceID: issuance,
 			Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
 		}
 	}
 	newUser := func() *entities.User {
 		return &entities.User{
 			ID: 7, Email: email, TenantID: tenantID,
-			InvitationID: 42, InvitationCredentialID: credential,
+			InvitationID: 42, InvitationCredentialID: credential, InvitationIssuanceID: issuance,
 		}
 	}
 
@@ -1853,7 +1870,9 @@ func TestTenantUserService_ResumeRedemption_OwnershipTransferDuringResumeKeepsOn
 		tenantID   = "workspace-ann"
 	)
 	stored := map[uint64]entities.User{
-		7: {ID: 7, Email: email, TenantID: tenantID, IsTenantOwner: true, InvitationID: 42, InvitationCredentialID: credential},
+		// A half-finished owner redemption holds no ownership yet (#3359).
+		7: {ID: 7, Email: email, TenantID: tenantID, InvitationID: 42,
+			InvitationCredentialID: credential, InvitationIssuanceID: "issuance-2490"},
 		8: {ID: 8, Email: "bob@example.com", TenantID: tenantID},
 	}
 	read := func(id uint64) *entities.User { u := stored[id]; return &u }
@@ -1874,19 +1893,20 @@ func TestTenantUserService_ResumeRedemption_OwnershipTransferDuringResumeKeepsOn
 		stored[u.ID] = *u
 	}).Return(nil)
 	invitations.On("GetByID", ctx, uint64(42)).Return(&entities.Invitation{
-		ID: 42, Token: token, Email: email, TenantID: tenantID,
-		Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
+		ID: 42, Token: token, Email: email, TenantID: tenantID, IssuanceID: "issuance-2490",
+		Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour), InitialAdmin: true,
 	}, nil)
 	// TransferOwnership takes no redemption claim, so it can run inside the
-	// resume window.
+	// resume window; the redemption is not complete there, so the
+	// half-finished owner has nothing to hand over (#3359).
 	invitations.On("Accept", ctx, token, uint64(7)).Run(func(mock.Arguments) {
-		require.NoError(t, service.TransferOwnership(ctx, 7, 8))
+		require.ErrorAs(t, service.TransferOwnership(ctx, 7, 8), new(ErrNotTenantOwner))
 	}).Return(nil)
 
 	require.NoError(t, service.ResumeRedemption(ctx, email, credential))
 
-	assert.False(t, stored[7].IsTenantOwner)
-	assert.True(t, stored[8].IsTenantOwner)
+	assert.True(t, stored[7].IsTenantOwner, "the completed owner redemption grants the ownership")
+	assert.False(t, stored[8].IsTenantOwner)
 	owners := 0
 	for _, u := range stored {
 		if u.IsTenantOwner {

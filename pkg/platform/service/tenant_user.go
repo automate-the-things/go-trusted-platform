@@ -206,11 +206,11 @@ func (s *TenantUserService) unacceptedRedemption(ctx context.Context, existing *
 	if err != nil || inv == nil {
 		return false
 	}
-	return inv.Status == entities.InvitationStatusPending &&
-		existing.InvitationID == inv.ID &&
-		inv.Email == existing.Email &&
-		inv.TenantID == existing.TenantID &&
-		!existing.CreatedAt.Before(inv.CreatedAt)
+	// A user registered against an earlier token of this same record (an
+	// owner reissue keeps the record ID) is a stale redemption too: the
+	// reissued token takes it over, and the accept binds the record to it
+	// through AcceptedByID (#3359).
+	return inv.Status == entities.InvitationStatusPending && registeredAgainst(inv, existing)
 }
 
 // ownsSavedUser reports whether the user this redemption saved is still
@@ -397,6 +397,74 @@ func invitedMirrorRoles(user *entities.User, invitationRole string) []string {
 	return roles
 }
 
+// pendingMirrorRoles is the IAM role set of an invited user whose redemption
+// has not completed: the invitation's role, so an ordinary invitee is not a
+// roleless IAM user (#2362), but never the tenant owner's admin role, which
+// exists only once the redemption is complete (#3359).
+func pendingMirrorRoles(invitationRole string) []string {
+	if invitationRole == "" || invitationRole == DefaultTenantOwnerRole {
+		return nil
+	}
+	return []string{invitationRole}
+}
+
+// grantCompletedRedemption gives user, whose redemption of inv Accept has
+// just completed, what the invitation grants: the tenant ownership of an
+// owner invitation and the invitation's role. Neither is held before the
+// accept (#3359). The grant only adds, so it never undoes an ownership
+// change made since; once the user owns the tenant or holds the admin role,
+// the IAM mirror is repeated with the full role set.
+func (s *TenantUserService) grantCompletedRedemption(ctx context.Context, user *entities.User, inv *entities.Invitation) error {
+	changed := false
+	if inv.InitialAdmin && !user.IsTenantOwner {
+		user.IsTenantOwner = true
+		changed = true
+	}
+	if inv.Role != "" && !user.HasRole(inv.Role) {
+		user.AddRole(entities.NewRole(inv.Role))
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	user.UpdatedAt = time.Now().UTC()
+	if err := s.userService.Save(ctx, user); err != nil {
+		s.logger.Error(err, "failed to grant the completed invitation redemption",
+			"user_id", user.ID,
+			"tenant_id", inv.TenantID,
+		)
+		return ErrUserSaveFailed{Cause: err}
+	}
+	roles := invitedMirrorRoles(user, inv.Role)
+	if s.iamMirror == nil || slices.Equal(roles, pendingMirrorRoles(inv.Role)) {
+		return nil
+	}
+	if _, err := s.iamMirror.MirrorInvitedUser(ctx, inv.TenantID, user.Email, user.DisplayName, roles); err != nil {
+		s.logger.Error(err, "failed to mirror the completed invitation redemption into IAM",
+			"user_id", user.ID,
+			"tenant_id", inv.TenantID,
+		)
+		return ErrIAMMirrorFailed{Email: user.Email, TenantID: inv.TenantID, Cause: err}
+	}
+	return nil
+}
+
+// redemptionComplete reports whether user's originating invitation, if any,
+// was accepted by user's own registration of its current issuance
+// (completedBy). A user with no originating invitation is complete; a failed
+// lookup, or no invitation service to ask, answers false, so ownership read
+// through it fails closed (#3359).
+func (s *TenantUserService) redemptionComplete(ctx context.Context, user *entities.User) bool {
+	if user.InvitationID == 0 {
+		return true
+	}
+	if s.invitationService == nil {
+		return false
+	}
+	inv, err := s.invitationService.GetByID(ctx, user.InvitationID)
+	return err == nil && completedBy(inv, user)
+}
+
 // DefaultTenantOwnerRole is the role granted automatically to the
 // first user in a freshly-created tenant. "admin" matches the role
 // name the IAM authorization middleware checks for full-tenant
@@ -410,8 +478,8 @@ const DefaultTenantOwnerRole = "admin"
 //  2. Verify invitation is pending and not expired
 //  3. Get tenant via tenantManager
 //  4. Set user.TenantID = invitation.TenantID
-//  5. Set user.IsTenantOwner = false
-//  6. Add role from invitation to user
+//  5. Set user.IsTenantOwner = false: ownership and the invitation's role
+//  6. are granted only after step 8 completes the redemption
 //  7. Save the user, then mirror it into IAM; a mirror failure deletes the
 //     saved user only while this call still owns it (ownsSavedUser), else keeps it
 //  8. Accept the invitation; a refusal keeps the saved user and the IAM mirror for a retry
@@ -446,8 +514,13 @@ func (s *TenantUserService) RegisterInvitedUser(
 	// invitation saved before its Accept failed is the retry's own record;
 	// any other existing user is refused.
 	existingUser, err := s.userService.GetByEmail(ctx, user.Email)
-	if err == nil && existingUser != nil && !s.unacceptedRedemption(ctx, existingUser, invitationToken) {
-		return nil, ErrUserAlreadyExists{Email: user.Email}
+	if err == nil && existingUser != nil {
+		if !s.unacceptedRedemption(ctx, existingUser, invitationToken) {
+			return nil, ErrUserAlreadyExists{Email: user.Email}
+		}
+		// Complete the kept record rather than a second user of the same
+		// email, so the accept below names the user that completes it.
+		user.ID = existingUser.ID
 	}
 
 	// Get invitation by token
@@ -508,19 +581,16 @@ func (s *TenantUserService) RegisterInvitedUser(
 	// what keeps a redeemer from asking to be the owner — the same reasoning
 	// that made #171 read the tenant from the verified session rather than
 	// from a caller-supplied field.
+	//
+	// The ownership and the invitation's role are granted only once Accept
+	// has completed the redemption (grantCompletedRedemption): a
+	// registration that never completes holds neither (#3359).
 	user.TenantID = invitation.TenantID
 	user.InvitationID = invitation.ID
-	user.IsTenantOwner = invitation.InitialAdmin
+	user.InvitationIssuanceID = invitation.IssuanceID
+	user.IsTenantOwner = false
 	user.CreatedAt = now
 	user.UpdatedAt = now
-
-	// Add role from invitation to user
-	if invitation.Role != "" {
-		role := entities.NewRole(invitation.Role)
-		if !user.HasRole(invitation.Role) {
-			user.AddRole(role)
-		}
-	}
 
 	// Save the user
 	if err := s.userService.Save(ctx, user); err != nil {
@@ -544,7 +614,7 @@ func (s *TenantUserService) RegisterInvitedUser(
 	// same records.
 	if s.iamMirror != nil {
 		var err error
-		_, err = s.iamMirror.MirrorInvitedUser(ctx, invitation.TenantID, user.Email, user.DisplayName, invitedMirrorRoles(user, invitation.Role))
+		_, err = s.iamMirror.MirrorInvitedUser(ctx, invitation.TenantID, user.Email, user.DisplayName, pendingMirrorRoles(invitation.Role))
 		if err != nil {
 			s.logger.Error(err, "failed to mirror invited user into IAM tenant, rolling back registration",
 				"user_id", user.ID,
@@ -582,6 +652,9 @@ func (s *TenantUserService) RegisterInvitedUser(
 		// committed registration, so nothing is rolled back: the error is
 		// returned and a retry of the invitation completes the redemption
 		// over the kept user (unacceptedRedemption, #2362).
+		return nil, err
+	}
+	if err := s.grantCompletedRedemption(ctx, user, invitation); err != nil {
 		return nil, err
 	}
 
@@ -663,7 +736,9 @@ func (s *TenantUserService) Workspace(ctx context.Context, email string) (string
 		if err != nil || inv == nil {
 			return "", ErrRedemptionUnfinished{Email: email, InvitationID: user.InvitationID}
 		}
-		if inv.Status != entities.InvitationStatusAccepted {
+		if !completedBy(inv, user) {
+			// Unaccepted, or accepted by the recipient of a reissue that
+			// superseded this user's invitation (#3359).
 			return "", ErrRedemptionUnfinished{Email: email, InvitationID: user.InvitationID, Status: inv.Status}
 		}
 	}
@@ -679,8 +754,9 @@ func (s *TenantUserService) Workspace(ctx context.Context, email string) (string
 // that ceremony, so the invitee cannot register again; a login whose
 // assertion verified credentialID resumes the Accept instead, but only when
 // the saved user recorded that very credential (User.InvitationCredentialID)
-// and its originating invitation is still pending, unexpired and names the
-// user's email and workspace.
+// and its originating invitation is still pending, unexpired, names the
+// user's email and workspace, and is the very issuance the user registered
+// against (User.InvitationIssuanceID): a reissue of the record is not.
 //
 // Every other case resumes nothing and returns nil, so Workspace's
 // ErrRedemptionUnfinished refusal stays in force and the login fails closed.
@@ -690,11 +766,11 @@ func (s *TenantUserService) Workspace(ctx context.Context, email string) (string
 // IAM, so the idempotent IAM mirror (invitedMirrorRoles) is retried before
 // Accept; a mirror error returns ErrIAMMirrorFailed, accepts nothing and
 // keeps the user, so the login fails closed and a later one retries. Once
-// accepted, the user record is not written again: a whole-record save of the
-// snapshot read before Accept could overwrite a concurrent change such as an
-// ownership transfer. The recorded credential stays but resumes nothing,
-// because every resume requires the originating invitation to be pending and
-// an accepted invitation never returns to pending.
+// accepted, grantCompletedRedemption adds the ownership and role the
+// invitation grants (neither is held before the accept, #3359); it only adds,
+// so it cannot undo a later ownership change. The recorded credential stays
+// but resumes nothing, because every resume requires the originating
+// invitation to be pending and an accepted invitation never returns to pending.
 func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credentialID string) error {
 	if email == "" || credentialID == "" {
 		return nil
@@ -716,10 +792,12 @@ func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credent
 	if err != nil || inv == nil {
 		return nil
 	}
-	if inv.Status != entities.InvitationStatusPending ||
+	// A reissue keeps the record ID but is a new issuance: a registration
+	// that redeemed an earlier one resumes neither its roles nor its accept.
+	if !sameIssuance(inv, user) ||
+		inv.Status != entities.InvitationStatusPending ||
 		inv.IsExpired(time.Now().UTC()) ||
-		inv.Email != user.Email ||
-		inv.TenantID != user.TenantID {
+		!registeredAgainst(inv, user) {
 		return nil
 	}
 	// InvitationCredentialID is saved before registration mirrors the user
@@ -727,7 +805,7 @@ func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credent
 	// idempotent mirror before Accept; on failure the login fails closed and
 	// keeps the user so a later login retries.
 	if s.iamMirror != nil {
-		if _, err := s.iamMirror.MirrorInvitedUser(ctx, inv.TenantID, user.Email, user.DisplayName, invitedMirrorRoles(user, inv.Role)); err != nil {
+		if _, err := s.iamMirror.MirrorInvitedUser(ctx, inv.TenantID, user.Email, user.DisplayName, pendingMirrorRoles(inv.Role)); err != nil {
 			s.logger.Error(err, "failed to mirror invited user into IAM tenant before resuming accept",
 				"user_id", user.ID,
 				"tenant_id", inv.TenantID,
@@ -740,6 +818,9 @@ func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credent
 			"user_id", user.ID,
 			"tenant_id", user.TenantID,
 		)
+		return err
+	}
+	if err := s.grantCompletedRedemption(ctx, user, inv); err != nil {
 		return err
 	}
 	s.logger.Info("invitation redemption resumed on login",
@@ -764,7 +845,9 @@ func (s *TenantUserService) IsTenantOwner(ctx context.Context, userID uint64) (b
 		return false, ErrUserNotFound{ID: userID}
 	}
 
-	return user.IsTenantOwner, nil
+	// Ownership of an invited user exists only once its redemption is
+	// complete (#3359).
+	return user.IsTenantOwner && s.redemptionComplete(ctx, user), nil
 }
 
 // TransferOwnership transfers tenant ownership from the current owner to a new owner.
@@ -790,8 +873,9 @@ func (s *TenantUserService) TransferOwnership(ctx context.Context, currentOwnerI
 		return ErrUserNotFound{ID: currentOwnerID}
 	}
 
-	// Verify current owner actually owns the tenant
-	if !currentOwner.IsTenantOwner {
+	// Verify current owner actually owns the tenant: an invited owner's
+	// ownership exists only once its redemption is complete (#3359).
+	if !currentOwner.IsTenantOwner || !s.redemptionComplete(ctx, currentOwner) {
 		return ErrNotTenantOwner{UserID: currentOwnerID}
 	}
 
@@ -810,6 +894,11 @@ func (s *TenantUserService) TransferOwnership(ctx context.Context, currentOwnerI
 			UserID:   newOwnerID,
 			TenantID: currentOwner.TenantID,
 		}
+	}
+
+	// A half-finished invited registration cannot take the tenant over.
+	if !s.redemptionComplete(ctx, newOwner) {
+		return ErrRedemptionUnfinished{Email: newOwner.Email, InvitationID: newOwner.InvitationID}
 	}
 
 	// Update both users' IsTenantOwner flag
