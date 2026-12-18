@@ -555,6 +555,11 @@ type App struct {
 	// (#3385).
 	reopenTPM bool
 
+	// heldStores records the handles a refused Init attempt could not shut
+	// down: abandonStores keeps each one attached until its own shutdown
+	// succeeds, and the retry opens no replacement while one is held.
+	heldStores heldStores
+
 	// ipamAllocator is the runtime IPAM allocator (not serialized).
 	ipamAllocator ipam.Allocator
 
@@ -677,6 +682,9 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// Which datastore handles this attempt creates, so a refusal below
 	// detaches only those (#3385). The SO PIN handoff below may open the TPM
 	// on this attempt's storage; a refusal closes a TPM the attempt opened.
+	if err := app.releaseHeldStores(ctx); err != nil {
+		return nil, err
+	}
 	newFactory, newStorage := app.daoFactory == nil, app.Storage == nil
 	newTPM := app.TPM == nil
 	if err := app.initNetworkAndStores(ctx); err != nil {
@@ -1294,26 +1302,65 @@ func (app *App) stopDAOFactory(ctx context.Context) error {
 // attempt's storage are detached with the factory.
 func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTPM bool) error {
 	var err error
+	var held heldStores
 	if newTPM && app.TPM != nil {
 		// The TPM's blob and certificate stores sit on this attempt's
-		// storage: a retry must open its own (#3385).
-		err = app.TPM.Close()
-		app.TPM = nil
-		app.TPMCertStore = nil
-		app.Random = nil
-		app.reopenTPM = true
+		// storage: a retry must open its own (#3385). A TPM that did not
+		// close stays attached, so the retry does not open another.
+		if closeErr := app.TPM.Close(); closeErr != nil {
+			err = &WrappedError{Msg: "close TPM", Err: closeErr}
+			held.tpm = true
+		} else {
+			app.TPM = nil
+			app.TPMCertStore = nil
+			app.Random = nil
+			app.reopenTPM = true
+		}
 	}
-	if !newFactory {
-		return err
+	if newFactory {
+		if stopErr := app.stopDAOFactory(ctx); stopErr != nil {
+			// The factory, and the stores on it, stay attached until
+			// its shutdown succeeds.
+			err = errors.Join(err, stopErr)
+			held.factory, held.storage = true, newStorage
+		} else {
+			app.daoFactory = nil
+			app.ObjectStore = nil
+			app.ManagedCertStore = nil
+			if newStorage {
+				app.Storage = nil
+			}
+		}
 	}
-	err = errors.Join(err, app.stopDAOFactory(ctx))
-	app.daoFactory = nil
-	app.ObjectStore = nil
-	app.ManagedCertStore = nil
-	if newStorage {
-		app.Storage = nil
-	}
+	app.heldStores = held
 	return err
+}
+
+
+// heldStores names the handles a refused Init attempt opened and could not
+// shut down.
+type heldStores struct {
+	factory, storage, tpm bool
+}
+
+// anyHeld reports whether a handle is held.
+func (h heldStores) anyHeld() bool {
+	return h.factory || h.storage || h.tpm
+}
+
+// releaseHeldStores shuts down again the handles a refused Init attempt
+// could not, before the retry opens replacements: a handle whose shutdown
+// still fails stays attached, and the retry is refused.
+func (app *App) releaseHeldStores(ctx context.Context) error {
+	held := app.heldStores
+	if !held.anyHeld() {
+		return nil
+	}
+	if err := app.abandonStores(ctx, held.factory, held.storage, held.tpm); err != nil {
+		return &WrappedError{Msg: "a refused attempt's stores did not shut down; " +
+			"refusing to open replacements", Err: err}
+	}
+	return nil
 }
 
 // openTPMFn opens the TPM for reopenRefusedAttemptTPM; a test replaces it.

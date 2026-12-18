@@ -245,6 +245,12 @@ func (app *App) preflightSDNBackend(ctx context.Context) error {
 		// datastores opened: refuse it before them.
 		return checkIPAMBackend(name)
 	}
+	if err := sdnSecretResolverUnusable(app, name); err != nil {
+		// The resolver is on but cannot resolve this reference, and
+		// secret resolution would refuse it after the datastores
+		// opened: refuse it before them.
+		return &WrappedError{Msg: "sdn ipam backend", Err: err}
+	}
 	if !fileRef {
 		return nil
 	}
@@ -282,6 +288,24 @@ func sdnSecretResolverEnabled(cfg *SecretsConfig, ref string, fileRef bool) bool
 		return cfg.XKMS
 	}
 	return true
+}
+
+
+// sdnSecretResolverUnusable reports why an enabled resolver cannot resolve
+// the reference ref, judged from configuration alone (the TPM and the
+// datastores are not open yet), or nil when it may resolve it.
+func sdnSecretResolverUnusable(app *App, ref string) error {
+	switch {
+	case strings.HasPrefix(ref, bootstrap.SchemeIDevID) && app.TPMConfig.IDevID == nil:
+		// getIDevIDDecrypter refuses an unset IDevID, so no idevid://
+		// resolver registers.
+		return ErrIDevIDNotConfigured{}
+	case strings.HasPrefix(ref, bootstrap.SchemeXKMS):
+		// The registered xkms:// resolver's client adapter never seals
+		// and its GetKey always refuses, so no xkms:// reference resolves.
+		return ErrXKMSNotAvailable{}
+	}
+	return nil
 }
 
 // holdSDNIPAMBackend is armed before the secret walk and run after it. The
