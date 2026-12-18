@@ -189,7 +189,6 @@ func TestSDKQUIC_DaemonServiceReadsMatchGRPC(t *testing.T) {
 	requireServiceReadsMatchGRPC(t, svc, tpm, platformv1.NewPlatformDaemonClient(newPhase35QUICClient(t, h, bundle).Connection()))
 }
 
-
 // TestQUICDaemonListServices_FilterPayload sends the list filter as the
 // handler's unexported wire type: the filter is a QUIC payload shape, not a
 // Go API, so no SPEC row has to list it (#3429).
