@@ -121,8 +121,8 @@ func embeddedAppCredentials(t *testing.T, f *quicbaas.Factory) (storedSecretOf f
 	t.Helper()
 	ctx := context.Background()
 	// The manager and store are resolved on the first credential check, not
-	// here: the REST lifecycle runs before any credential proof, so a
-	// missing structural accessor fails that proof alone, never a verb.
+	// here: a missing structural accessor fails that proof alone, never a
+	// verb.
 	var (
 		appAuth  *qbiam.AppManager
 		appStore qbiam.AppStorage
@@ -175,8 +175,10 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	ctx := context.Background()
 	const tenant, other = "tenant-a", "tenant-b"
 	pinned := quicbaasSDKVersion(t) == appLifecyclePinnedSDK
-	f, adapter, client := embeddedAppServer(t, tenant, other)
-	storedSecretOf, authenticatesAs := embeddedAppCredentials(t, f)
+	// The REST lifecycle has no access to the server's store: every
+	// stored-credential and authentication assertion is
+	// TestAppStoredCredentialOnEmbedded's.
+	_, adapter, client := embeddedAppServer(t, tenant, other)
 
 	registered, err := client.RegisterApp(ctx, &platformv1.RegisterIAMAppRequest{
 		TenantId:       tenant,
@@ -213,12 +215,6 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	}
 	// The whole stored application before the update, read back.
 	beforeUpdate := got.GetApp()
-	// The stored credential before the update, and, where register answers
-	// it, the secret that authenticates the client.
-	secretBeforeUpdate := storedSecretOf(clientID)
-	if !pinned {
-		require.True(t, authenticatesAs(clientID, app.GetClientSecret()), "the registration secret authenticates the client before the update")
-	}
 
 	updated, err := client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{
 		TenantId: tenant, ClientId: clientID, Name: "docs-v2", ResourcePrefix: "docs-v2/",
@@ -245,13 +241,6 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	} else {
 		assert.Equal(t, "docs-v2", got.GetApp().GetName(), "the update is stored")
 		assert.Equal(t, "docs-v2/", got.GetApp().GetResourcePrefix(), "the updated prefix is stored")
-	}
-	// An update, granted or refused, never touches the credential: the
-	// stored secret is unchanged and the registration secret still
-	// authenticates the client through the embedded QuicBaaS.
-	assert.Equal(t, secretBeforeUpdate, storedSecretOf(clientID), "an update leaves the stored credential")
-	if !pinned {
-		assert.True(t, authenticatesAs(clientID, app.GetClientSecret()), "the registration secret still authenticates the client after the update")
 	}
 	beforeRotate := got.GetApp()
 
@@ -386,13 +375,15 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	assert.Equal(t, foreignGet.Message(), absentGet.Message(), "a foreign and an absent application answer the same text")
 }
 
-// TestAppRotationReplacesStoredCredentialOnEmbedded proves secret rotation
-// on the credential the embedded QuicBaaS authenticates a client with, not on
-// the reply alone: a fresh string in the reply while the original secret
+// TestAppStoredCredentialOnEmbedded holds every stored-credential and
+// authentication assertion of SPEC row iam-app-lifecycle, read from the
+// embedded QuicBaaS's own store: an update, granted or refused, leaves the
+// stored credential, and secret rotation acts on the credential the
+// embedded QuicBaaS authenticates a client with, not on the reply alone: a fresh string in the reply while the original secret
 // still authenticates is no rotation. A refused rotation, of the caller's own
 // application on the pinned SDK or of another tenant's application, leaves
 // the stored credential and the owner's secret as they were.
-func TestAppRotationReplacesStoredCredentialOnEmbedded(t *testing.T) {
+func TestAppStoredCredentialOnEmbedded(t *testing.T) {
 	ctx := context.Background()
 	const tenant, other = "tenant-a", "tenant-b"
 	pinned := quicbaasSDKVersion(t) == appLifecyclePinnedSDK
@@ -409,6 +400,29 @@ func TestAppRotationReplacesStoredCredentialOnEmbedded(t *testing.T) {
 	app := registered.GetApp()
 	clientID := app.GetClientId()
 	require.NotEmpty(t, clientID)
+
+	// An update, granted or refused, never touches the credential.
+	// The stored credential before the update, and, where register answers
+	// it, the secret that authenticates the client.
+	secretBeforeUpdate := storedSecretOf(clientID)
+	if !pinned {
+		require.True(t, authenticatesAs(clientID, app.GetClientSecret()), "the registration secret authenticates the client before the update")
+	}
+	_, err = client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{
+		TenantId: tenant, ClientId: clientID, Name: "docs-v2", ResourcePrefix: "docs-v2/",
+	})
+	if pinned {
+		assert.Equal(t, codes.Unimplemented, status.Code(err), "update: %v", err)
+	} else {
+		require.NoError(t, err, "update")
+	}
+	// An update, granted or refused, never touches the credential: the
+	// stored secret is unchanged and the registration secret still
+	// authenticates the client through the embedded QuicBaaS.
+	assert.Equal(t, secretBeforeUpdate, storedSecretOf(clientID), "an update leaves the stored credential")
+	if !pinned {
+		assert.True(t, authenticatesAs(clientID, app.GetClientSecret()), "the registration secret still authenticates the client after the update")
+	}
 
 	secretBefore := storedSecretOf(clientID)
 	if !pinned {
