@@ -26,6 +26,7 @@ import (
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
@@ -118,6 +119,29 @@ func (app *App) IPAMAllocator() ipam.Allocator {
 	return app.ipamAllocator
 }
 
+// startSDN runs initSDN for App.Init. SDN may not be available during
+// early boot or on non-controller nodes, so a runtime failure is logged and
+// deferred; an IPAM backend name platformd does not build (for example
+// "dht", removed by the p2p-legacy-removal row) is a configuration error
+// and is returned, so the daemon never serves in-memory IPAM in its place.
+func (app *App) startSDN(ctx context.Context) error {
+	// The backend name is checked on its own first: initSDN validates the
+	// whole section, and an OVS error there is deferred, which would hide
+	// a removed backend behind it (#3352).
+	if err := app.validateSDNBackend(); err != nil {
+		return err
+	}
+	err := app.initSDN(ctx)
+	if err == nil {
+		return nil
+	}
+	if errors.As(err, new(sdn.ErrIPAMBackendUnknown)) {
+		return err
+	}
+	app.Logger.Warnf("SDN initialization deferred: %v", err)
+	return nil
+}
+
 // initSDN initializes the SDN controller including the OVS client, IPAM
 // allocator, and DHCP server based on the platform configuration. It is
 // safe to call when SDN is not configured or disabled.
@@ -154,6 +178,51 @@ func (app *App) initSDN(ctx context.Context) error {
 	app.logSDNStatus()
 
 	return nil
+}
+
+// sdnIPAMBackend returns the IPAM backend name of an enabled SDN section
+// with an ipam section ("memory" when the name is empty), and false when
+// there is no backend to check.
+func (app *App) sdnIPAMBackend() (string, bool) {
+	if app.SDNConfig == nil || !app.SDNConfig.Enabled || app.SDNConfig.IPAM == nil {
+		return "", false
+	}
+	if app.SDNConfig.IPAM.Backend == "" {
+		return "memory", true
+	}
+	return app.SDNConfig.IPAM.Backend, true
+}
+
+// checkIPAMBackend refuses a backend name platformd does not build (for
+// example "dht", removed by the p2p-legacy-removal row): the same lookup
+// initIPAMPools makes, without building the allocator.
+func checkIPAMBackend(name string) error {
+	if _, ok := ipamBackendFactory[name]; !ok {
+		return sdn.ErrIPAMBackendUnknown{Backend: name}
+	}
+	return nil
+}
+
+// preflightSDNBackend is App.Init's check before the datastores open. It
+// looks at the backend name only, so no other error in the section can hide
+// it. A secret reference (file://, kms://, ...) passes unresolved: its value
+// is known only after ProcessSecrets, and validateSDNBackend checks it there.
+func (app *App) preflightSDNBackend() error {
+	name, ok := app.sdnIPAMBackend()
+	if !ok || bootstrap.IsSecretURI(name) {
+		return nil
+	}
+	return checkIPAMBackend(name)
+}
+
+// validateSDNBackend checks the backend name as it stands, after secret
+// resolution: a reference left unresolved is refused like any other name.
+func (app *App) validateSDNBackend() error {
+	name, ok := app.sdnIPAMBackend()
+	if !ok {
+		return nil
+	}
+	return checkIPAMBackend(name)
 }
 
 // initSDNLinks is the part of SDN bring-up that needs no datastore: the OVS

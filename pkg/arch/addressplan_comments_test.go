@@ -16,6 +16,7 @@ import (
 // repository is public, and a deployment's real address plan comes from its
 // platform configuration (PLATFORM_CONFIG_DIR) (#2350 row 2).
 var productionExampleAddressFiles = []string{
+	"pkg/api/mcp/gateway_tools.go",
 	"pkg/compute/pxe/doc.go",
 	"pkg/initrd/nbd_overlay_config.go",
 	"pkg/ipxe/config.go",
@@ -23,6 +24,8 @@ var productionExampleAddressFiles = []string{
 	"pkg/sdn/ipsec/config/config.go",
 	"pkg/sdn/ovs/flow.go",
 	"pkg/sdn/policy/quarantine.go",
+	"pkg/sdn/tunnel/doc.go",
+	"pkg/sdn/tunnel/tun.go",
 }
 
 // TestProductionExampleAddressesUseDocumentationRanges requires every file in

@@ -43,6 +43,13 @@ func TestMain(m *testing.M) {
 		fmt.Print(`{"apiVersion":"v1","kind":"PodList","items":[` +
 			`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"a","namespace":"ns"}},` +
 			`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"b","namespace":"ns"}}]}` + "\n")
+		// A custom AllowList holding Allow objects, next to a CRD that
+		// declares AllowList a listKind: the reader emits resources one
+		// by one, so it is an object of its own (#3386).
+		fmt.Print("---\n" + `{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"allows.example.com"},` +
+			`"spec":{"group":"example.com","names":{"kind":"Allow","listKind":"AllowList"},"versions":[{"name":"v1"}]}}` + "\n---\n" +
+			`{"apiVersion":"example.com/v1","kind":"AllowList","metadata":{"name":"allow","namespace":"ns"},` +
+			`"items":[{"apiVersion":"example.com/v1","kind":"Allow","metadata":{"name":"x"}}]}` + "\n")
 		os.Exit(0)
 	}
 }
@@ -178,7 +185,8 @@ func TestReadClusterRunsPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := ids(objs), "v1/ConfigMap/test/args@cluster#1 v1/Pod/ns/a@cluster#2 v1/Pod/ns/b@cluster#2"; got != want {
+	if got, want := ids(objs), "v1/ConfigMap/test/args@cluster#1 v1/Pod/ns/a@cluster#2 v1/Pod/ns/b@cluster#2 "+
+		"apiextensions.k8s.io/v1/CustomResourceDefinition//allows.example.com@cluster#3 example.com/v1/AllowList/ns/allow@cluster#4"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	args := objs[0].Fields["data"].(map[string]any)["args"]
@@ -205,8 +213,8 @@ func TestVerbsReadThenEngine(t *testing.T) {
 		t.Fatal("import of a missing file: no error")
 	}
 	var ns *NotShippedError
-	if err := run("assess", writeFile(t, t.TempDir(), "d.yaml", deployYAML)); !errors.As(err, &ns) || ns.Row != "kubernetes-assess" {
-		t.Fatalf("assess: got %v, want NotShippedError for kubernetes-assess", err)
+	if err := run("assess", writeFile(t, t.TempDir(), "d.yaml", deployYAML)); err != nil {
+		t.Fatalf("assess: %v", err)
 	}
 	if err := run("cluster", "create"); err == nil {
 		t.Fatal("cluster create without a name: no error")
@@ -224,7 +232,7 @@ func TestVerbsReadThenEngine(t *testing.T) {
 	if err := run("import", file, "--kubeconfig", "/k", "--reader", reader); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 5 || got[0].Kind != "Deployment" || got[2].Source != "cluster" {
+	if len(got) != 7 || got[0].Kind != "Deployment" || got[2].Source != "cluster" {
 		t.Fatalf("import engine got %s", ids(got))
 	}
 }

@@ -24,7 +24,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
@@ -556,6 +560,48 @@ func (a *RESTAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarr
 		Success: resp.Success,
 		Message: resp.Message,
 	}, nil
+}
+
+// CreateInitialAdminInvitation calls POST
+// /api/v1/tenants/{id}/initial-admin-invitation (system tenant only). The
+// route (pkg/api/rest TenantHandlers) answers the protojson
+// CreateInitialAdminInvitationResponse as the whole body, with no envelope,
+// so the body is decoded with protojson and mapped the way the gRPC leg maps
+// it. A zero opts.ExpiresIn keeps the service default. A 2xx body carries
+// the owner token, so its decode errors name the operation and the decode
+// failure and never the body.
+func (a *RESTAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	if tenantID == "" {
+		return nil, ErrRESTRequestFailed{Operation: "CreateInitialAdminInvitation", Message: "tenant_id is required"}
+	}
+
+	path := fmt.Sprintf("/api/v1/tenants/%s/initial-admin-invitation", tenantID)
+	reqBody := map[string]interface{}{
+		"email": opts.Email,
+	}
+	if opts.ExpiresIn > 0 {
+		reqBody["expires_in_seconds"] = int64(opts.ExpiresIn / time.Second)
+	}
+
+	body, err := a.doRequest(ctx, http.MethodPost, path, reqBody)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp platformv1.CreateInitialAdminInvitationResponse
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &resp); err != nil {
+		return nil, ErrRESTRequestFailed{
+			Operation: "CreateInitialAdminInvitation",
+			Message:   "failed to parse response: " + err.Error(),
+		}
+	}
+	if resp.GetInvitation() == nil {
+		return nil, ErrRESTRequestFailed{
+			Operation: "CreateInitialAdminInvitation",
+			Message:   "response carries no invitation",
+		}
+	}
+	return pbToInvitationData(resp.GetInvitation()), nil
 }
 
 // TenantBarrierStatus reports the current sealed/initialized state of a

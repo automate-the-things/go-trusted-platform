@@ -134,6 +134,16 @@ func TestAttestCommand_RequiresAChallengeID(t *testing.T) {
 	require.True(t, errors.As(err, &required), "err = %v, want ErrAttestChallengeIDRequired", err)
 	assert.Equal(t, uint64(42), required.ID)
 
+	// runAttest itself refuses with a live server, which sees no attest.
+	srv, serverFlags := startProfileServer(t)
+	err = runAttest(serverFlags(cli.OutputFormatJSON), "42", path, "")
+	var runRequired *sdkdevice.ErrAttestChallengeIDRequired
+	require.True(t, errors.As(err, &runRequired), "err = %v, want ErrAttestChallengeIDRequired", err)
+	assert.Equal(t, uint64(42), runRequired.ID)
+	srv.mu.Lock()
+	assert.Nil(t, srv.lastAttest, "an attest with no challenge must not reach the server")
+	srv.mu.Unlock()
+
 	help := newAttestCommand(nil)
 	for _, line := range strings.Split(help.Long, "\n") {
 		if strings.Contains(line, "platformctl device attest ") {

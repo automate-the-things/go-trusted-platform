@@ -14,6 +14,8 @@
 package commands
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -36,7 +38,7 @@ func TestNewServiceCommand(t *testing.T) {
 		t.Errorf("expected Use to be 'service', got %s", cmd.Use)
 	}
 
-	if cmd.Short != "Manage platform services" {
+	if cmd.Short != "Query platform services" {
 		t.Errorf("unexpected Short description: %s", cmd.Short)
 	}
 }
@@ -46,11 +48,10 @@ func TestServiceCommandSubcommands(t *testing.T) {
 		return &cli.CommonFlags{}
 	})
 
+	// Row daemon (#3329): every service belongs to the platformd process,
+	// so there is no start, stop or restart, only list and status.
 	expectedSubcommands := []string{
 		"list",
-		"start",
-		"stop",
-		"restart",
 		"status",
 	}
 
@@ -91,78 +92,6 @@ func TestNewServiceListCommand(t *testing.T) {
 	}
 }
 
-func TestNewServiceStartCommand(t *testing.T) {
-	cmd := newServiceStartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	if cmd == nil {
-		t.Fatal("newServiceStartCommand returned nil")
-	}
-
-	if cmd.Use != "start <service-type>" {
-		t.Errorf("expected Use to be 'start <service-type>', got %s", cmd.Use)
-	}
-
-	if cmd.RunE == nil {
-		t.Error("RunE should not be nil")
-	}
-}
-
-func TestNewServiceStopCommand(t *testing.T) {
-	cmd := newServiceStopCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	if cmd == nil {
-		t.Fatal("newServiceStopCommand returned nil")
-	}
-
-	if cmd.Use != "stop <service-type>" {
-		t.Errorf("expected Use to be 'stop <service-type>', got %s", cmd.Use)
-	}
-
-	// Verify flags
-	forceFlag := cmd.Flags().Lookup("force")
-	if forceFlag == nil {
-		t.Fatal("force flag not found")
-	}
-	if forceFlag.Shorthand != "f" {
-		t.Errorf("expected force flag shorthand to be 'f', got %s", forceFlag.Shorthand)
-	}
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag == nil {
-		t.Fatal("timeout flag not found")
-	}
-	if timeoutFlag.Shorthand != "t" {
-		t.Errorf("expected timeout flag shorthand to be 't', got %s", timeoutFlag.Shorthand)
-	}
-}
-
-func TestNewServiceRestartCommand(t *testing.T) {
-	cmd := newServiceRestartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	if cmd == nil {
-		t.Fatal("newServiceRestartCommand returned nil")
-	}
-
-	if cmd.Use != "restart <service-type>" {
-		t.Errorf("expected Use to be 'restart <service-type>', got %s", cmd.Use)
-	}
-
-	// Verify timeout flag
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag == nil {
-		t.Fatal("timeout flag not found")
-	}
-	if timeoutFlag.Shorthand != "t" {
-		t.Errorf("expected timeout flag shorthand to be 't', got %s", timeoutFlag.Shorthand)
-	}
-}
-
 func TestNewServiceStatusCommand(t *testing.T) {
 	cmd := newServiceStatusCommand(func() *cli.CommonFlags {
 		return &cli.CommonFlags{}
@@ -187,9 +116,6 @@ func TestServiceCommandStructures(t *testing.T) {
 		cmdFunc func(func() *cli.CommonFlags) *cobra.Command
 	}{
 		{"list", newServiceListCommand},
-		{"start", newServiceStartCommand},
-		{"stop", newServiceStopCommand},
-		{"restart", newServiceRestartCommand},
 		{"status", newServiceStatusCommand},
 	}
 
@@ -213,9 +139,6 @@ func TestServiceCommandArgs(t *testing.T) {
 		expectsArgs bool
 	}{
 		{"list", newServiceListCommand, false},
-		{"start", newServiceStartCommand, true},
-		{"stop", newServiceStopCommand, true},
-		{"restart", newServiceRestartCommand, true},
 		{"status", newServiceStatusCommand, true},
 	}
 
@@ -250,51 +173,6 @@ func TestServiceListRunEWithNoConnection(t *testing.T) {
 	}
 }
 
-func TestServiceStartRunEWithNoConnection(t *testing.T) {
-	cmd := newServiceStartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{
-			GetContext: func() (*cli.Context, error) {
-				return nil, cli.ErrContextNotFound{Context: "test"}
-			},
-		}
-	})
-
-	err := cmd.RunE(cmd, []string{"tpm"})
-	if err == nil {
-		t.Error("expected error when connection fails")
-	}
-}
-
-func TestServiceStopRunEWithNoConnection(t *testing.T) {
-	cmd := newServiceStopCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{
-			GetContext: func() (*cli.Context, error) {
-				return nil, cli.ErrContextNotFound{Context: "test"}
-			},
-		}
-	})
-
-	err := cmd.RunE(cmd, []string{"tpm"})
-	if err == nil {
-		t.Error("expected error when connection fails")
-	}
-}
-
-func TestServiceRestartRunEWithNoConnection(t *testing.T) {
-	cmd := newServiceRestartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{
-			GetContext: func() (*cli.Context, error) {
-				return nil, cli.ErrContextNotFound{Context: "test"}
-			},
-		}
-	})
-
-	err := cmd.RunE(cmd, []string{"tpm"})
-	if err == nil {
-		t.Error("expected error when connection fails")
-	}
-}
-
 func TestServiceStatusRunEWithNoConnection(t *testing.T) {
 	cmd := newServiceStatusCommand(func() *cli.CommonFlags {
 		return &cli.CommonFlags{
@@ -315,36 +193,9 @@ func TestServiceCommandLongDescription(t *testing.T) {
 		return &cli.CommonFlags{}
 	})
 
-	expectedLong := "Start, stop, restart, and query platform services"
+	expectedLong := "List platform services and query the status of one. Every service\nbelongs to the platformd process, so there is no start, stop or restart."
 	if cmd.Long != expectedLong {
 		t.Errorf("unexpected Long description: got %s, want %s", cmd.Long, expectedLong)
-	}
-}
-
-func TestServiceStopForceFlagDefaults(t *testing.T) {
-	cmd := newServiceStopCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	forceFlag := cmd.Flags().Lookup("force")
-	if forceFlag.DefValue != "false" {
-		t.Errorf("expected force flag default to be false, got %s", forceFlag.DefValue)
-	}
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag.DefValue != "30" {
-		t.Errorf("expected timeout flag default to be 30, got %s", timeoutFlag.DefValue)
-	}
-}
-
-func TestServiceRestartTimeoutFlagDefault(t *testing.T) {
-	cmd := newServiceRestartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag.DefValue != "30" {
-		t.Errorf("expected timeout flag default to be 30, got %s", timeoutFlag.DefValue)
 	}
 }
 
@@ -355,9 +206,6 @@ func TestServiceSubcommandShortDescriptions(t *testing.T) {
 		expectedShort string
 	}{
 		{"list", newServiceListCommand, "List all services"},
-		{"start", newServiceStartCommand, "Start a service"},
-		{"stop", newServiceStopCommand, "Stop a service"},
-		{"restart", newServiceRestartCommand, "Restart a service"},
 		{"status", newServiceStatusCommand, "Get service status"},
 	}
 
@@ -374,38 +222,53 @@ func TestServiceSubcommandShortDescriptions(t *testing.T) {
 	}
 }
 
-func TestServiceStopFlagUsages(t *testing.T) {
-	cmd := newServiceStopCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	forceFlag := cmd.Flags().Lookup("force")
-	if forceFlag.Usage != "force stop the service" {
-		t.Errorf("unexpected force flag usage: %s", forceFlag.Usage)
-	}
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag.Usage != "timeout in seconds" {
-		t.Errorf("unexpected timeout flag usage: %s", timeoutFlag.Usage)
-	}
-}
-
-func TestServiceRestartFlagUsage(t *testing.T) {
-	cmd := newServiceRestartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag.Usage != "timeout in seconds" {
-		t.Errorf("unexpected timeout flag usage: %s", timeoutFlag.Usage)
-	}
-}
-
 func TestErrInvalidServiceTypeMessage(t *testing.T) {
 	err := cli.ErrInvalidServiceType{Type: "custom"}
 	expected := "invalid service type: custom"
 
 	if err.Error() != expected {
 		t.Errorf("expected error message '%s', got '%s'", expected, err.Error())
+	}
+}
+
+// TestServiceCommandRejectsRemovedVerbs pins #3355: start, stop and restart
+// are gone, and asking for one fails, as an unknown verb does, while bare
+// `service` still prints help and succeeds.
+func TestServiceCommandRejectsRemovedVerbs(t *testing.T) {
+	run := func(args ...string) (string, error) {
+		root := &cobra.Command{Use: "platformctl", SilenceUsage: true, SilenceErrors: true}
+		root.AddCommand(NewServiceCommand(func() *cli.CommonFlags {
+			return &cli.CommonFlags{OutputFormat: cli.OutputFormatTable}
+		}))
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs(args)
+		err := root.Execute()
+		return out.String(), err
+	}
+
+	for _, verb := range []string{"start", "stop", "restart", "reload"} {
+		_, err := run("service", verb, "webservice")
+		if err == nil {
+			t.Errorf("service %s webservice succeeded; want an error", verb)
+			continue
+		}
+		if !strings.Contains(err.Error(), `unknown command "`+verb+`" for "platformctl service"`) {
+			t.Errorf("service %s webservice: unexpected error %q", verb, err)
+		}
+	}
+
+	// The old flags of stop and restart do not bring them back either.
+	if _, err := run("service", "stop", "webservice", "--force", "--timeout", "10"); err == nil {
+		t.Error("service stop webservice --force succeeded; want an error")
+	}
+
+	out, err := run("service")
+	if err != nil {
+		t.Fatalf("bare service failed: %v", err)
+	}
+	if !strings.Contains(out, "Usage:") || !strings.Contains(out, "list") || !strings.Contains(out, "status") {
+		t.Errorf("bare service did not print help: %q", out)
 	}
 }
