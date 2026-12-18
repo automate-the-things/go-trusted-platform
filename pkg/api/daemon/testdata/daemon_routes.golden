@@ -242,6 +242,7 @@ GET /api/v1/services
 GET /api/v1/services/{service}
 GET /api/v1/status
 GET /api/v1/tenants
+GET /api/v1/tenants/by-name/{name}
 GET /api/v1/tenants/name/{name}
 GET /api/v1/tenants/{id}
 GET /api/v1/tenants/{id}/barrier/status
@@ -451,9 +452,6 @@ POST /api/v1/sdn/policies
 POST /api/v1/sdn/policies/create
 POST /api/v1/sdn/vlans
 POST /api/v1/sdn/zones
-POST /api/v1/services/{service}/restart
-POST /api/v1/services/{service}/start
-POST /api/v1/services/{service}/stop
 POST /api/v1/tenants
 POST /api/v1/tenants/sync
 POST /api/v1/tenants/{id}/barrier/init
