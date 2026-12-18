@@ -145,25 +145,45 @@ func isProductionGoFile(name string) bool {
 		!strings.HasPrefix(name, "zz_generated")
 }
 
-// literalOf returns the literal of a constant's value: a literal, or a
-// conversion of one (uint8(1)); nil for anything else.
-func literalOf(expr ast.Expr) *ast.BasicLit {
-	switch v := expr.(type) {
-	case *ast.BasicLit:
-		return v
-	case *ast.CallExpr:
-		if len(v.Args) == 1 {
-			if lit, ok := v.Args[0].(*ast.BasicLit); ok {
-				return lit
-			}
-		}
-	}
-	return nil
-}
-
 // packageConsts are the package-level constants of the production Go files
 // directly in one directory: the value of each one the scan resolves (a
 // string unquoted), and for each one it cannot, why.
+// basicKinds maps each predeclared type a constant can be converted to onto
+// the literal kind whose value the conversion keeps unchanged.
+var basicKinds = map[string]token.Token{
+	"string": token.STRING,
+	"int":    token.INT, "int8": token.INT, "int16": token.INT, "int32": token.INT, "int64": token.INT,
+	"uint": token.INT, "uint8": token.INT, "uint16": token.INT, "uint32": token.INT, "uint64": token.INT,
+	"uintptr": token.INT, "byte": token.INT, "rune": token.INT,
+	"float32": token.FLOAT, "float64": token.FLOAT,
+}
+
+// conversionKind returns the literal kind a conversion of call keeps
+// unchanged: call must be T(x) with T a predeclared basic type or a type of
+// the package (types maps each to its underlying type's name) whose
+// underlying type is one. ok is false for any other call -- a builtin such
+// as len, a function, or a type whose kind the scan cannot read -- whose
+// result can differ from its argument.
+func conversionKind(call *ast.CallExpr, types map[string]string) (token.Token, bool) {
+	if len(call.Args) != 1 || call.Ellipsis.IsValid() {
+		return token.ILLEGAL, false
+	}
+	fn, ok := call.Fun.(*ast.Ident)
+	if !ok {
+		return token.ILLEGAL, false
+	}
+	name := fn.Name
+	for seen := 0; seen < 16; seen++ {
+		underlying, declared := types[name]
+		if !declared {
+			break
+		}
+		name = underlying
+	}
+	kind, ok := basicKinds[name]
+	return kind, ok
+}
+
 type packageConsts struct {
 	values     map[string]string
 	unresolved map[string]string
@@ -181,13 +201,15 @@ func (c packageConsts) has(name string) bool {
 // constExprs returns every package-level constant of the production Go
 // files directly in dir with the expression it is declared with; nil for a
 // constant with no expression of its own (an implicit repetition in a const
-// group, as with iota).
-func constExprs(dir string) (map[string]ast.Expr, error) {
+// group, as with iota), and every type the files declare with the name of
+// its underlying type ("" when that is not a bare name).
+func constExprs(dir string) (map[string]ast.Expr, map[string]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read package %s: %w", dir, err)
+		return nil, nil, fmt.Errorf("read package %s: %w", dir, err)
 	}
 	out := map[string]ast.Expr{}
+	types := map[string]string{}
 	fset := token.NewFileSet()
 	for _, e := range entries {
 		if e.IsDir() || !isProductionGoFile(e.Name()) {
@@ -196,90 +218,137 @@ func constExprs(dir string) (map[string]ast.Expr, error) {
 		path := filepath.Join(dir, e.Name())
 		src, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", path, err)
+			return nil, nil, fmt.Errorf("read %s: %w", path, err)
 		}
-		if !bytes.Contains(src, []byte("const")) {
+		if !bytes.Contains(src, []byte("const")) && !bytes.Contains(src, []byte("type")) {
 			continue
 		}
 		file, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
 		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", path, err)
+			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
 		}
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
+			if !ok {
 				continue
 			}
-			for _, spec := range gen.Specs {
-				vs := spec.(*ast.ValueSpec)
-				for i, ident := range vs.Names {
-					if ident.Name == "_" {
-						continue
+			switch gen.Tok {
+			case token.TYPE:
+				for _, spec := range gen.Specs {
+					ts := spec.(*ast.TypeSpec)
+					underlying := ""
+					if id, ok := ts.Type.(*ast.Ident); ok && ts.TypeParams == nil {
+						underlying = id.Name
 					}
-					var expr ast.Expr
-					if i < len(vs.Values) {
-						expr = vs.Values[i]
+					types[ts.Name.Name] = underlying
+				}
+			case token.CONST:
+				for _, spec := range gen.Specs {
+					vs := spec.(*ast.ValueSpec)
+					for i, ident := range vs.Names {
+						if ident.Name == "_" {
+							continue
+						}
+						var expr ast.Expr
+						if i < len(vs.Values) {
+							expr = vs.Values[i]
+						}
+						out[ident.Name] = expr
 					}
-					out[ident.Name] = expr
 				}
 			}
 		}
 	}
-	return out, nil
+	return out, types, nil
 }
 
 // constLiterals resolves every package-level constant of the production Go
-// files directly in dir: a literal, a conversion of one (uint8(1)), or the
-// name of another constant of the package that resolves, or a conversion of
-// that name. Any other expression (iota, an implicit repetition, arithmetic,
-// a constant of another package) is reported unresolved with the reason.
+// files directly in dir: a literal, the name of another constant of the
+// package that resolves, or a conversion of either to a type whose kind is
+// the value's (uint8(1), Version("1.0")), each of which Go evaluates to the
+// value unchanged. Any other expression (iota, an implicit repetition,
+// arithmetic, a call such as len(x), a conversion that changes the kind, a
+// constant of another package) is reported unresolved with the reason: the
+// scan never reads a value Go would evaluate differently.
 func constLiterals(dir string) (packageConsts, error) {
-	exprs, err := constExprs(dir)
+	exprs, types, err := constExprs(dir)
 	if err != nil {
 		return packageConsts{}, err
 	}
 	out := packageConsts{values: map[string]string{}, unresolved: map[string]string{}}
-	var resolve func(name string, seen map[string]bool) (string, string)
-	resolve = func(name string, seen map[string]bool) (string, string) {
+	// resolve returns the value of name with the literal kind it carries,
+	// or why the scan cannot read it.
+	var resolve func(name string, seen map[string]bool) (string, token.Token, string)
+	var eval func(expr ast.Expr, seen map[string]bool) (string, token.Token, string)
+	resolve = func(name string, seen map[string]bool) (string, token.Token, string) {
 		if seen[name] {
-			return "", "a cycle of constant names"
+			return "", token.ILLEGAL, "a cycle of constant names"
 		}
 		seen[name] = true
 		expr := exprs[name]
 		if expr == nil {
-			return "", "an implicit repetition of the previous expression in its const group"
+			return "", token.ILLEGAL, "an implicit repetition of the previous expression in its const group"
 		}
-		if lit := literalOf(expr); lit != nil {
-			value := lit.Value
-			if lit.Kind == token.STRING {
-				if unq, err := strconv.Unquote(lit.Value); err == nil {
+		return eval(expr, seen)
+	}
+	eval = func(expr ast.Expr, seen map[string]bool) (string, token.Token, string) {
+		switch v := expr.(type) {
+		case *ast.BasicLit:
+			value := v.Value
+			if v.Kind == token.STRING {
+				if unq, err := strconv.Unquote(v.Value); err == nil {
 					value = unq
 				}
 			}
-			return value, ""
-		}
-		if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 {
-			expr = call.Args[0]
-		}
-		if id, ok := expr.(*ast.Ident); ok {
-			if id.Name == "iota" {
-				return "", "iota"
+			return value, v.Kind, ""
+		case *ast.ParenExpr:
+			return eval(v.X, seen)
+		case *ast.CallExpr:
+			// Only a conversion keeps its argument's value; any other call
+			// (len, a function) computes a value of its own the scan does
+			// not evaluate, so it is never read as its argument.
+			want, ok := conversionKind(v, types)
+			if !ok {
+				return "", token.ILLEGAL, fmt.Sprintf("a call the scan does not evaluate (%s)", exprString(v.Fun))
 			}
-			if _, declared := exprs[id.Name]; declared {
-				return resolve(id.Name, seen)
+			value, kind, why := eval(v.Args[0], seen)
+			if why != "" {
+				return "", token.ILLEGAL, why
 			}
-			return "", fmt.Sprintf("the name %s, which is no constant of the package", id.Name)
+			if kind != want {
+				return "", token.ILLEGAL, fmt.Sprintf("a conversion to %s that changes the value's kind", exprString(v.Fun))
+			}
+			return value, kind, ""
+		case *ast.Ident:
+			if v.Name == "iota" {
+				return "", token.ILLEGAL, "iota"
+			}
+			if _, declared := exprs[v.Name]; declared {
+				return resolve(v.Name, seen)
+			}
+			return "", token.ILLEGAL, fmt.Sprintf("the name %s, which is no constant of the package", v.Name)
 		}
-		return "", fmt.Sprintf("an expression the scan does not evaluate (%T)", expr)
+		return "", token.ILLEGAL, fmt.Sprintf("an expression the scan does not evaluate (%T)", expr)
 	}
 	for name := range exprs {
-		if value, why := resolve(name, map[string]bool{}); why == "" {
+		if value, _, why := resolve(name, map[string]bool{}); why == "" {
 			out.values[name] = value
 		} else {
 			out.unresolved[name] = why
 		}
 	}
 	return out, nil
+}
+
+// exprString renders a short expression (a call's function) for a message.
+func exprString(expr ast.Expr) string {
+	switch v := expr.(type) {
+	case *ast.Ident:
+		return v.Name
+	case *ast.SelectorExpr:
+		return exprString(v.X) + "." + v.Sel.Name
+	}
+	return fmt.Sprintf("%T", expr)
 }
 
 // moduleMajor returns a go.mod's module path and the major versions that
@@ -1187,6 +1256,42 @@ func TestPublicSurface_FormatRefusals(t *testing.T) {
 		list.Surfaces[0].VersionSource = "const:pkg/seed.journalRecordVersion"
 		list.Surfaces[0].Owner = "pkg/seed"
 		requireProblem(t, validateSurfaceList(planted, list), "whose value the scan cannot read")
+	})
+	// A one-argument call is not a conversion by its shape: len(digits) is 2
+	// where digits is "12", so reading the argument would list "12" as the
+	// value (#3419).
+	t.Run("one-argument call whose result differs from its argument", func(t *testing.T) {
+		planted := writeFixture(t, map[string]string{
+			"pkg/seed/seed.go": "package seed\n\ntype Tag string\n\ntype Wide = Tag\n\n" +
+				"const digits = \"12\"\n\nconst lengthRecordVersion = len(digits)\n\n" +
+				"const kindFormatVersion = string(65)\n\n" +
+				"const tagFileVersion = Tag(\"1.0\")\n\nconst wideFileVersion = Wide(digits)\n\nconst byteFileVersion = uint8(1)\n",
+		})
+		consts, err := constLiterals(filepath.Join(planted, "pkg", "seed"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]string{"tagFileVersion": "1.0", "wideFileVersion": "12", "byteFileVersion": "1"} {
+			if got := consts.values[name]; got != want {
+				t.Fatalf("%s = %q, want %q (values %v, unresolved %v)", name, got, want, consts.values, consts.unresolved)
+			}
+		}
+		for name, want := range map[string]string{
+			"lengthRecordVersion": "a call the scan does not evaluate (len)",
+			"kindFormatVersion":   "a conversion to string that changes the value's kind",
+		} {
+			if v, ok := consts.values[name]; ok {
+				t.Fatalf("%s read as %q", name, v)
+			}
+			if got := consts.unresolved[name]; got != want {
+				t.Fatalf("%s unresolved as %q, want %q", name, got, want)
+			}
+		}
+		list := fixtureList()
+		list.Surfaces[0].VersionSource = "const:pkg/seed.lengthRecordVersion"
+		list.Surfaces[0].Owner = "pkg/seed"
+		list.Surfaces[0].Version = "12"
+		requireProblem(t, validateSurfaceList(planted, list), "constant pkg/seed.lengthRecordVersion is a call the scan does not evaluate (len), whose value the scan cannot read")
 	})
 	t.Run("unknown list key", func(t *testing.T) {
 		if _, err := loadSurfaceList([]byte("frozen: false\nsurfaces: []\nguardz: []\n")); err == nil {
