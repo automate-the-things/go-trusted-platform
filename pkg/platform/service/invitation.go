@@ -562,6 +562,9 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 	if !registeredAgainst(invitation, user) {
 		return ErrInvalidInvitation{Reason: "the user is not registered against this invitation"}
 	}
+	if !sameIssuance(invitation, user) {
+		return ErrInvalidInvitation{Reason: "the user registered against an earlier issuance of this invitation"}
+	}
 
 	// Mark as accepted, only from the pending record that was read: a
 	// reissue or another accept in between refuses it (#3359).
@@ -894,7 +897,7 @@ func (s *InvitationService) ownsByInvitation(ctx context.Context, user *entities
 // superseded by a replacement reach the tenant once the replacement is
 // accepted; the binding to the recipient refuses them (#3359).
 func completedBy(inv *entities.Invitation, user *entities.User) bool {
-	return registeredAgainst(inv, user) &&
+	return registeredAgainst(inv, user) && sameIssuance(inv, user) &&
 		inv.Status == entities.InvitationStatusAccepted &&
 		inv.AcceptedByID == user.ID
 }
@@ -907,4 +910,13 @@ func registeredAgainst(inv *entities.Invitation, user *entities.User) bool {
 		user.InvitationID == inv.ID &&
 		user.TenantID == inv.TenantID &&
 		user.Email == inv.Email
+}
+
+// sameIssuance reports whether user registered against the invitation's
+// current issuance. A reissue keeps the record ID but is a new issuance, so a
+// registration that redeemed an earlier one neither accepts nor completes it;
+// a user with no recorded issuance never matches (#3359).
+func sameIssuance(inv *entities.Invitation, user *entities.User) bool {
+	return inv != nil && user != nil &&
+		user.InvitationIssuanceID != "" && user.InvitationIssuanceID == inv.IssuanceID
 }

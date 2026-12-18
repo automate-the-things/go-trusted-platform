@@ -980,17 +980,17 @@ func supersededOwnerInvitation() (*entities.Invitation, *entities.User, *entitie
 	issued := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	accepted := issued.Add(time.Hour)
 	inv := &entities.Invitation{
-		ID: 42, TenantID: "tenant-t", Email: "b@example.com", Token: "tok-b",
+		ID: 42, TenantID: "tenant-t", Email: "b@example.com", Token: "tok-b", IssuanceID: "issuance-b",
 		Status: entities.InvitationStatusAccepted, InitialAdmin: true,
 		CreatedAt: issued, AcceptedAt: &accepted, AcceptedByID: 8,
 	}
 	earlier := &entities.User{
 		ID: 7, Email: "a@example.com", TenantID: "tenant-t", IsTenantOwner: true,
-		InvitationID: 42, CreatedAt: issued.Add(-time.Hour),
+		InvitationID: 42, InvitationIssuanceID: "issuance-a", CreatedAt: issued.Add(-time.Hour),
 	}
 	replacement := &entities.User{
 		ID: 8, Email: "b@example.com", TenantID: "tenant-t", IsTenantOwner: true,
-		InvitationID: 42, CreatedAt: issued.Add(time.Minute),
+		InvitationID: 42, InvitationIssuanceID: "issuance-b", CreatedAt: issued.Add(time.Minute),
 	}
 	return inv, earlier, replacement
 }

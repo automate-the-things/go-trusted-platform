@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -147,8 +148,11 @@ func (m *MockUserDAO) Get(ctx context.Context, id uint64) (*entities.User, error
 // registerUser makes userID the user registered against inv, the only user
 // Accept takes (#3359).
 func registerUser(m *MockUserDAO, ctx context.Context, userID uint64, inv *entities.Invitation) {
+	if inv.IssuanceID == "" {
+		inv.IssuanceID = fmt.Sprintf("issuance-%d", inv.ID)
+	}
 	m.On("Get", ctx, userID).Return(&entities.User{
-		ID: userID, InvitationID: inv.ID, TenantID: inv.TenantID, Email: inv.Email,
+		ID: userID, InvitationID: inv.ID, InvitationIssuanceID: inv.IssuanceID, TenantID: inv.TenantID, Email: inv.Email,
 	}, nil)
 }
 

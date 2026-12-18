@@ -68,7 +68,7 @@ func TestInvitationService_Accept_TwoSDKClientsOneWinner(t *testing.T) {
 	for round := 0; round < rounds; round++ {
 		now := time.Now()
 		inv := &entities.Invitation{
-			ID: uint64(7301 + round), Token: fmt.Sprintf("tok-remote-%d", round),
+			ID: uint64(7301 + round), Token: fmt.Sprintf("tok-remote-%d", round), IssuanceID: fmt.Sprintf("iss-remote-%d", round),
 			TenantID: "tenant-a", Email: "member@example.com", Role: "member",
 			Status: entities.InvitationStatusPending, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 		}
@@ -79,7 +79,7 @@ func TestInvitationService_Accept_TwoSDKClientsOneWinner(t *testing.T) {
 		}{{svcA, uint64(4100 + 2*round)}, {svcB, uint64(4101 + 2*round)}}
 		for _, c := range contenders {
 			require.NoError(t, usersA.Save(ctx, &entities.User{
-				ID: c.user, TenantID: inv.TenantID, Email: inv.Email, InvitationID: inv.ID,
+				ID: c.user, TenantID: inv.TenantID, Email: inv.Email, InvitationID: inv.ID, InvitationIssuanceID: inv.IssuanceID,
 			}))
 		}
 
