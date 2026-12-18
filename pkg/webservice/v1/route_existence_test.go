@@ -23,16 +23,24 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
-// routeGoldenPath holds every "METHOD /template" the general listener's
-// built table exposes.
+// routeGoldenPath holds every "METHOD /template" a handler serves on the
+// general listener (SurfaceFull): the root routes, the canonical
+// trust-bootstrap route, /v2 and the API. A served route with no method
+// matcher is listed as ANY (testutil.WalkServingRoutes).
 const routeGoldenPath = "testdata/routes.golden"
 
+// edgeRouteGoldenPath holds every "METHOD /template" the edge listener's
+// table (SurfaceEdge: the ACME group) serves.
+const edgeRouteGoldenPath = "testdata/edge_routes.golden"
+
 // provisioningRouteGoldenPath holds every "METHOD /template" the provisioning
-// listener's table (RegisterProvisioningRoutes) exposes.
+// listener's table (SurfaceProvisioning) serves.
 const provisioningRouteGoldenPath = "testdata/provisioning_routes.golden"
+
+// minimumEdgeRoutes is the edge table's vacuity floor: the ACME directory.
+const minimumEdgeRoutes = 1
 
 // minimumProvisioningRoutes is the provisioning table's vacuity floor: the
 // config fetch.
@@ -49,9 +57,10 @@ const minimumProvisioningRoutes = 1
 const minimumRoutes = 300
 
 // TestRegisterRoutes_EveryRouteStillExists asserts route EXISTENCE, for each
-// route table the webservice mounts on a listener of its own: the general
-// router (testdata/routes.golden) and the provisioning listener's
-// RegisterProvisioningRoutes table (testdata/provisioning_routes.golden). The
+// route table the webservice mounts on a listener of its own, each built
+// through MountSurface as buildRoutes builds it: the general listener
+// (testdata/routes.golden), the edge listener (testdata/edge_routes.golden)
+// and the provisioning listener (testdata/provisioning_routes.golden). The
 // daemon's REST server is a separate listener with its own guard
 // (pkg/api/daemon TestDaemonREST_EveryRouteStillExists).
 //
@@ -83,21 +92,35 @@ const minimumRoutes = 300
 //
 // Public surface guard: rest-route-golden.
 func TestRegisterRoutes_EveryRouteStillExists(t *testing.T) {
-	t.Run("general listener", func(t *testing.T) {
-		router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}})
-		requireRouteGolden(t, routeGoldenPath, testutil.WalkRoutes(t, router), minimumRoutes)
+	for _, listener := range []struct {
+		name, surface, golden string
+		floor                 int
+	}{
+		{"general listener", SurfaceFull, routeGoldenPath, minimumRoutes},
+		{"edge listener", SurfaceEdge, edgeRouteGoldenPath, minimumEdgeRoutes},
+		{"provisioning listener", SurfaceProvisioning, provisioningRouteGoldenPath, minimumProvisioningRoutes},
+	} {
+		t.Run(listener.name, func(t *testing.T) {
+			requireRouteGolden(t, listener.golden, mountSurfaceRoutes(t, listener.surface), listener.floor)
+		})
+	}
+}
+
+// mountSurfaceRoutes builds the route table a listener of surface carries
+// through MountSurface, the assembly webserver_v1.go buildRoutes uses, with
+// every route-producing service enabled (the /v2 distribution backend
+// included), and returns what its handlers serve.
+func mountSurfaceRoutes(t *testing.T, surface string) []string {
+	t.Helper()
+	v1Router := newGatedTestV1Router(t, &testHandlerRegistry{
+		tokenHandler:   &anonymousAuth{},
+		ociDistBackend: &stubOCIDistBackend{},
 	})
-	t.Run("provisioning listener", func(t *testing.T) {
-		// RegisterProvisioningRoutes mounts the provisioning listener's own
-		// table (webserver_v1.go), apart from the general router above.
-		logger := testLogger()
-		respWriter := response.NewResponseWriter(logger, nil)
-		registry := &testHandlerRegistry{responseWriter: respWriter, deviceProfileService: &stubDeviceProfileService{}}
-		root := mux.NewRouter()
-		require.True(t, NewRouter(logger, &stubCA{}, nil, nil, registry, respWriter).RegisterProvisioningRoutes(root, "/api/v1"),
-			"the provisioning listener mounted no route")
-		requireRouteGolden(t, provisioningRouteGoldenPath, testutil.WalkRoutes(t, root), minimumProvisioningRoutes)
-	})
+	root := mux.NewRouter()
+	mounted, err := v1Router.MountSurface(root, surface, "/api/v1")
+	require.NoError(t, err)
+	require.True(t, mounted, "the %s listener mounted no route", surface)
+	return testutil.WalkServingRoutes(t, root)
 }
 
 // requireRouteGolden compares one built route table with its golden file and
