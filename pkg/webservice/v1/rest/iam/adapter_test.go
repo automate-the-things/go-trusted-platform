@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/stretchr/testify/assert"
@@ -17,6 +18,38 @@ import (
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
+
+// storeMissText is the text of the embedded IAM store's missing-record
+// error. An untyped error with this text is no miss: only the typed error
+// decides (#3336).
+const storeMissText = "iam.kv.get: not_found"
+
+// storeRecordMiss is the pinned embedded IAM store's typed answer for an
+// absent record: the SDK's *DatabaseError with code ErrNotFound.
+func storeRecordMiss() error {
+	return &quicbaassdk.DatabaseError{Code: quicbaassdk.ErrNotFound, Op: "iam.kv.get"}
+}
+
+// TestStoreRecordMiss_TypeDecidesNotText proves a typed store miss, bare or
+// wrapped, is an application miss and a list's missing index record, while
+// an untyped error with the identical text is neither: it passes through as
+// it is, so no message tells an application's existence apart (#3336).
+func TestStoreRecordMiss_TypeDecidesNotText(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, storeMissText, storeRecordMiss().Error(), "the typed miss and the untyped text must read the same")
+	for _, miss := range []error{storeRecordMiss(), fmt.Errorf("get app: %w", storeRecordMiss())} {
+		assert.True(t, isAppMiss(miss), "%v", miss)
+		assert.Equal(t, errAppListRecordMissing{}, listAppsError("tenant-a", miss), "%v", miss)
+	}
+	for _, untyped := range []error{errors.New(storeMissText), fmt.Errorf("get app: %w", errors.New(storeMissText))} {
+		assert.False(t, isAppMiss(untyped), "%v", untyped)
+		assert.Same(t, untyped, listAppsError("tenant-a", untyped), "%v", untyped)
+	}
+	// Another typed store failure is no miss.
+	unavailable := &quicbaassdk.DatabaseError{Code: quicbaassdk.ErrUnavailable, Op: "iam.kv.get"}
+	assert.False(t, isAppMiss(unavailable))
+	assert.Same(t, error(unavailable), listAppsError("tenant-a", unavailable))
+}
 
 // failingGetApps answers every read with err.
 type failingGetApps struct {
@@ -39,9 +72,9 @@ func (c *failingGetAppsClient) App() iamsdk.AppClient { return c.apps }
 
 // TestQuicBaaSIAMAdapter_GetAppMissKinds proves GetApp answers the foreign
 // application's ErrAppNotFound for every confirmed miss: the SDK's own
-// not-found error, a gRPC NotFound and the embedded store's exact
-// missing-record text. A message that only ends in the store's text is
-// another failure and passes through as it is.
+// not-found error, a gRPC NotFound and the embedded store's typed
+// missing-record error, bare or wrapped. An untyped error with the store's
+// text, bare or wrapped, is another failure and passes through as it is.
 func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 	t.Parallel()
 	getApp := func(upstream error) error {
@@ -53,9 +86,10 @@ func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 		return err
 	}
 	for name, miss := range map[string]error{
-		"sdk not found":  sdkerrors.NewNotFound("iam.app.get", "no such application"),
-		"grpc not found": status.Error(codes.NotFound, "no such app"),
-		"store text":     errors.New(storeRecordNotFound),
+		"sdk not found":      sdkerrors.NewNotFound("iam.app.get", "no such application"),
+		"grpc not found":     status.Error(codes.NotFound, "no such app"),
+		"store miss":         storeRecordMiss(),
+		"wrapped store miss": fmt.Errorf("replica sync: %w", storeRecordMiss()),
 	} {
 		err := getApp(miss)
 		var appMiss ErrAppNotFound
@@ -63,12 +97,13 @@ func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 		assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, appMiss, name)
 	}
 	for name, other := range map[string]error{
-		"ends in store text": fmt.Errorf("replica sync: %w", errors.New(storeRecordNotFound)),
+		"store text":         errors.New(storeMissText),
+		"ends in store text": fmt.Errorf("replica sync: %w", errors.New(storeMissText)),
 		"store unavailable":  errors.New("iam.kv.get: unavailable"),
 		"grpc unavailable":   status.Error(codes.Unavailable, "down"),
 		// An explicit failure code decides before the store text (#3406).
-		"grpc unavailable ending in store text": status.Error(codes.Unavailable, "lookup failed: "+storeRecordNotFound),
-		"sdk unavailable of store text":         sdkerrors.NewUnavailable("iam.app.get", storeRecordNotFound),
+		"grpc unavailable ending in store text": status.Error(codes.Unavailable, "lookup failed: "+storeMissText),
+		"sdk unavailable of store text":         sdkerrors.NewUnavailable("iam.app.get", storeMissText),
 	} {
 		err := getApp(other)
 		var appMiss ErrAppNotFound
@@ -111,10 +146,10 @@ func TestAppsListOverSDKREST_FailureStatuses(t *testing.T) {
 	}{
 		"sdk not found":         {sdkerrors.NewNotFound("iam.app.list", "no such tenant"), codes.NotFound},
 		"grpc not found":        {status.Error(codes.NotFound, "no such tenant"), codes.NotFound},
-		"store record missing":  {errors.New(storeRecordNotFound), codes.Internal},
-		"wrapped store missing": {fmt.Errorf("list for tenant invalid: %w", errors.New(storeRecordNotFound)), codes.Internal},
+		"store record missing":  {storeRecordMiss(), codes.Internal},
+		"wrapped store missing": {fmt.Errorf("list for tenant invalid: %w", storeRecordMiss()), codes.Internal},
 		// Never an application or tenant miss: the handler's server fault.
-		"grpc unavailable": {status.Error(codes.Unavailable, "lookup failed: "+storeRecordNotFound), codes.Internal},
+		"grpc unavailable": {status.Error(codes.Unavailable, "lookup failed: "+storeMissText), codes.Internal},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -198,7 +233,7 @@ func TestQuicBaaSIAMAdapter_AppDeletedBeforeMutationIsAppNotFound(t *testing.T) 
 	for name, miss := range map[string]error{
 		"sdk not found":  sdkerrors.NewNotFound("iam.app", "no such application"),
 		"grpc not found": status.Error(codes.NotFound, "no such app"),
-		"store text":     errors.New(storeRecordNotFound),
+		"store miss":     storeRecordMiss(),
 	} {
 		adapter := NewQuicBaaSIAMAdapter(&vanishingAppsClient{
 			cov964Client: cov964NewClient(),
@@ -226,8 +261,8 @@ func TestQuicBaaSIAMAdapter_SDKUnknownIsNeverAMiss(t *testing.T) {
 	t.Parallel()
 	for name, unknown := range map[string]*sdkerrors.QBError{
 		"sdk unknown with the store text": sdkerrors.New(sdkerrors.CodeUnknown, "iam.kv.get", "not_found"),
-		"sdk unknown of the store error":  sdkerrors.Wrap(errors.New(storeRecordNotFound), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
-		"sdk unknown of a grpc not found": sdkerrors.Wrap(status.Error(codes.NotFound, storeRecordNotFound), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
+		"sdk unknown of the store error":  sdkerrors.Wrap(storeRecordMiss(), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
+		"sdk unknown of a grpc not found": sdkerrors.Wrap(status.Error(codes.NotFound, storeMissText), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
 		"sdk unknown of an sdk not found": sdkerrors.Wrap(sdkerrors.NewNotFound("iam.kv.get", "not_found"), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
 	} {
 		assert.False(t, isAppMiss(unknown), name)
