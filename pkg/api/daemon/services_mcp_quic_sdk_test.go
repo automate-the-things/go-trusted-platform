@@ -87,8 +87,12 @@ func requireServiceReadsMatchGRPC(t *testing.T, svc *Service, backend *recording
 	require.Equal(t, platformv1.HealthStatus_HEALTH_STATUS_HEALTHY, tpm.GetService().GetHealth())
 	require.Equal(t, uint64(3725), tpm.GetService().GetUptimeSeconds())
 
-	_, err = client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_SDN})
+	sdn := &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_SDN}
+	_, err = svc.GetServiceStatus(ctx, sdn)
+	require.Equal(t, codes.NotFound, status.Code(err), "gRPC, an unregistered service: %v", err)
+	_, err = client.GetServiceStatus(ctx, sdn)
 	require.Error(t, err, "an unregistered service is not answered")
+	require.Equal(t, codes.NotFound, status.Code(err), "an unregistered service: %v", err)
 
 	_, err = client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{})
 	require.Equal(t, codes.InvalidArgument, status.Code(err), "an unspecified service: %v", err)
@@ -96,6 +100,15 @@ func requireServiceReadsMatchGRPC(t *testing.T, svc *Service, backend *recording
 		Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM},
 	})
 	require.Equal(t, codes.InvalidArgument, status.Code(err), "a filtered list: %v", err)
+	for _, filtered := range []*platformv1.ListServicesRequest{
+		{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM}},
+		{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_RUNNING}},
+	} {
+		_, err = svc.ListServices(ctx, filtered)
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "gRPC, a filtered list %v: %v", filtered, err)
+		_, err = client.ListServices(ctx, filtered)
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "a filtered list %v: %v", filtered, err)
+	}
 
 	starts, stops := backend.calls()
 	require.Equal(t, 1, starts, "only the fixture started tpm")

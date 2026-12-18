@@ -36,6 +36,8 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // QUICServiceHandler implements quic.Handler interface and delegates to daemon services.
@@ -1235,7 +1237,7 @@ func (h *QUICServiceHandler) handleDaemonGetService(ctx context.Context, req *qu
 		Service: svcType,
 	})
 	if err != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "DaemonGetService", Cause: err})
+		return h.daemonServiceErrorToQUIC("DaemonGetService", err)
 	}
 
 	info := convertServiceInfoToQUIC(statusResp.Service)
@@ -1249,6 +1251,21 @@ func (h *QUICServiceHandler) handleDaemonGetService(ctx context.Context, req *qu
 		Status:  quicwire.StatusOK,
 		Payload: payload,
 	}
+}
+
+// daemonServiceErrorToQUIC converts a gRPC status error from the shared
+// daemon Service into a QUIC error response, so QUIC answers the status
+// gRPC answers: NotFound to StatusNotFound, InvalidArgument to
+// StatusInvalidRequest, anything else StatusInternalError.
+func (h *QUICServiceHandler) daemonServiceErrorToQUIC(op string, err error) *quicwire.Response {
+	quicStatus := quicwire.StatusInternalError
+	switch status.Code(err) {
+	case codes.NotFound:
+		quicStatus = quicwire.StatusNotFound
+	case codes.InvalidArgument:
+		quicStatus = quicwire.StatusInvalidRequest
+	}
+	return h.errorResponse(quicStatus, ErrQUICOperationFailed{Op: op, Cause: err})
 }
 
 // handleDaemonListProtocols lists all configured protocols
