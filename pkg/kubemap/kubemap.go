@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Class is where an object or a field runs, from best to worst.
@@ -536,16 +537,21 @@ func (w *walker) managedFields() []map[string]any {
 	return out
 }
 
-// createdFields is the fieldsV1 of each managed fields entry recorded when the
-// object was created and not changed since: its time is the object's
-// creationTimestamp. A reset of managed fields drops every such entry, and an
-// entry a later write records or changes carries that write's time.
+// createdFields is the fieldsV1 of each managed fields entry recorded in the
+// second the object was created: its time is the object's creationTimestamp,
+// compared as instants to the second (the precision both carry). A reset of
+// managed fields drops every such entry, and an entry a later write records
+// or changes carries that write's time. It cannot prove an entry came from
+// the create request: a reset and a re-apply in the creation second, or
+// managedFields a client wrote itself, carry the same time. nil when the
+// creationTimestamp or an entry's time is not a timestamp.
 func (w *walker) createdFields() []map[string]any {
 	md, _ := w.root["metadata"].(map[string]any)
-	created, _ := md["creationTimestamp"].(string)
-	if created == "" {
+	created, ok := stampOf(md["creationTimestamp"])
+	if !ok {
 		return nil
 	}
+	created = created.Truncate(time.Second)
 	l, _ := md["managedFields"].([]any)
 	var out []map[string]any
 	for _, e := range l {
@@ -553,7 +559,11 @@ func (w *walker) createdFields() []map[string]any {
 		if !ok {
 			continue
 		}
-		if t, _ := m["time"].(string); t != created {
+		at, ok := stampOf(m["time"])
+		if !ok {
+			return nil
+		}
+		if !at.Truncate(time.Second).Equal(created) {
 			continue
 		}
 		if fv, ok := m["fieldsV1"].(map[string]any); ok {
@@ -561,6 +571,20 @@ func (w *walker) createdFields() []map[string]any {
 		}
 	}
 	return out
+}
+
+// stampOf is the instant of a metadata timestamp as a decoder leaves it: an
+// RFC 3339 string (JSON, or quoted YAML) or a time.Time (yaml.v3 resolves an
+// unquoted YAML timestamp to one). ok is false for anything else.
+func stampOf(v any) (time.Time, bool) {
+	switch t := v.(type) {
+	case time.Time:
+		return t, true
+	case string:
+		p, err := time.Parse(time.RFC3339, t)
+		return p, err == nil
+	}
+	return time.Time{}, false
 }
 
 // owned is true when a manager of the document owns the field at path in
@@ -610,13 +634,15 @@ func keyMatches(key string, elem map[string]any) bool {
 // with field ownership (a live object), a port no manager owns was allocated
 // by the API server (a LoadBalancer Service's default
 // allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
-// requirement of the workload: no finding. That holds only when the record
-// proves the port was allocated: one entry recorded at the object's creation
-// and unchanged since owns both anchor, a field (in the same fieldsV1 form)
-// of the port's context, and the Service's spec.type, which a Service must
-// request to have node ports at all. So the request that created the port's
-// context typed the Service, did not ask for the port, and no manager has
-// claimed the port since. Ownership is per field, so a nodePort a manager
+// requirement of the workload: no finding. That is taken to hold only when
+// one entry recorded in the second the object was created owns both anchor,
+// a field (in the same fieldsV1 form) of the port's context, and the
+// Service's spec.type, which a Service must request to have node ports at
+// all: the write recorded then typed the Service and did not ask for the
+// port, and no manager has claimed the port since. The record cannot prove
+// that write was the create request: a reset of managed fields and a
+// re-apply in that same second, or managedFields a client wrote itself, look
+// the same. Ownership is per field, so a nodePort a manager
 // requested is owned by it. Owning the anchor later proves nothing: after
 // managed fields are reset, a server-side apply can claim an existing port's
 // anchor and leave its node port, which the workload may have requested,
