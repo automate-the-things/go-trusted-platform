@@ -40,6 +40,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -714,23 +715,43 @@ func isGoTest(fn *ast.FuncDecl, testingName string) bool {
 // `make test` builds every package with the same tags it builds this one
 // with, so a guard file this configuration excludes is one CI never compiles.
 func ciBuildContext() (build.Context, error) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		bctx := build.Default
+		bctx.GOOS = runtime.GOOS
+		bctx.GOARCH = runtime.GOARCH
+		bctx.BuildTags = nil
+		return bctx, errors.New("the test binary carries no build info, so the tags go test runs under are unknown")
+	}
+	return buildContextFrom(info), nil
+}
+
+// sanitizerTags are the build settings that turn on a build tag of the same
+// name: go test -race builds the files constrained to race, and so on.
+var sanitizerTags = []string{"race", "msan", "asan"}
+
+// buildContextFrom is the build context the binary info was built under:
+// its -tags, the tag each sanitizer it ran with sets, and its cgo setting.
+func buildContextFrom(info *debug.BuildInfo) build.Context {
 	bctx := build.Default
 	bctx.GOOS = runtime.GOOS
 	bctx.GOARCH = runtime.GOARCH
 	bctx.BuildTags = nil
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return bctx, errors.New("the test binary carries no build info, so the tags go test runs under are unknown")
-	}
+	var sanitizers []string
 	for _, setting := range info.Settings {
 		switch setting.Key {
 		case "-tags":
 			bctx.BuildTags = strings.Split(setting.Value, ",")
 		case "CGO_ENABLED":
 			bctx.CgoEnabled = setting.Value == "1"
+		default:
+			if tag, ok := strings.CutPrefix(setting.Key, "-"); ok && slices.Contains(sanitizerTags, tag) && setting.Value == "true" {
+				sanitizers = append(sanitizers, tag)
+			}
 		}
 	}
-	return bctx, nil
+	bctx.BuildTags = append(bctx.BuildTags, sanitizers...)
+	return bctx
 }
 
 // guardFileBuilt reports whether go test compiles the file name in dir under
@@ -778,7 +799,7 @@ func dirPackage(bctx build.Context, dir string) (string, error) {
 	return "", nil
 }
 
-func findGuardMarkers(root string) (map[string][]string, []string, error) {
+func findGuardMarkers(root string, ci ciTestFilter) (map[string][]string, []string, error) {
 	markers := map[string][]string{}
 	var problems []string
 	fset := token.NewFileSet()
@@ -842,8 +863,14 @@ func findGuardMarkers(root string) (map[string][]string, []string, error) {
 			}
 			for _, line := range strings.Split(fn.Doc.Text(), "\n") {
 				if m := guardMarkerLine.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
-					markers[m[1]] = append(markers[m[1]], rel+"."+fn.Name.Name)
 					attached[fn.Doc] = true
+					// A test CI skips runs no guard either: count none of
+					// its markers, and say why.
+					if why := ci.skipped(rel, fn.Name.Name); why != "" {
+						problems = append(problems, fmt.Sprintf("%s.%s carries %q lines, but CI never runs it (%s), so its guards never run", rel, fn.Name.Name, publicSurfaceGuardMarker, why))
+						continue
+					}
+					markers[m[1]] = append(markers[m[1]], rel+"."+fn.Name.Name)
 				}
 			}
 		}
@@ -863,6 +890,129 @@ func findGuardMarkers(root string) (map[string][]string, []string, error) {
 		return nil, nil, fmt.Errorf("walk %s for guard markers: %w", root, err)
 	}
 	return markers, problems, nil
+}
+
+// ciTestFilter is what `make test` leaves out of the CI unit run, read from
+// the root Makefile the way citiers_test.go reads ci.yml: go test -skip
+// "$(TEST_SKIP)" over `go list ./pkg/... ./cmd/...` with the TEST_EXCLUDE
+// packages dropped, plus the TEST_UNIT_PKGS packages. The zero filter
+// leaves nothing out.
+type ciTestFilter struct {
+	// module is the module path the excluded import paths start with.
+	module string
+	// skip is TEST_SKIP, nil when it is empty (go test -skip "" skips none).
+	skip *regexp.Regexp
+	// exclude is TEST_EXCLUDE, which grep -v -E matches against each
+	// import path.
+	exclude *regexp.Regexp
+	// unitPkgs holds the TEST_UNIT_PKGS directories, slash-separated and
+	// relative to the module root.
+	unitPkgs map[string]bool
+}
+
+// ErrMakefileTestFilter is a Makefile whose CI test filter the guard check
+// cannot read; the check refuses it rather than assume nothing is skipped.
+type ErrMakefileTestFilter struct {
+	Variable string
+	Reason   string
+}
+
+func (e *ErrMakefileTestFilter) Error() string {
+	return fmt.Sprintf("Makefile %s: %s", e.Variable, e.Reason)
+}
+
+// makefileAssign is one simple assignment line of a Makefile.
+var makefileAssign = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*(\+=|:=|::=|\?=|=)\s*(.*)$`)
+
+// loadCITestFilter reads TEST_SKIP, TEST_EXCLUDE and TEST_UNIT_PKGS from
+// root's Makefile and the module path from its go.mod.
+func loadCITestFilter(root string) (ciTestFilter, error) {
+	gomod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return ciTestFilter{}, fmt.Errorf("read go.mod: %w", err)
+	}
+	module, _, err := moduleMajor(gomod)
+	if err != nil {
+		return ciTestFilter{}, fmt.Errorf("go.mod: %w", err)
+	}
+	makefile, err := os.ReadFile(filepath.Join(root, "Makefile"))
+	if err != nil {
+		return ciTestFilter{}, fmt.Errorf("read Makefile: %w", err)
+	}
+	return parseCITestFilter(module, makefile)
+}
+
+// parseCITestFilter reads the filter from a Makefile's text. Each variable
+// must be assigned once, on one line, without a reference to another make
+// variable: the check does not expand make.
+func parseCITestFilter(module string, makefile []byte) (ciTestFilter, error) {
+	values := map[string]string{"TEST_SKIP": "", "TEST_EXCLUDE": "", "TEST_UNIT_PKGS": ""}
+	assigned := map[string]bool{}
+	for _, line := range strings.Split(string(makefile), "\n") {
+		m := makefileAssign.FindStringSubmatch(strings.TrimRight(line, " \t\r"))
+		if m == nil {
+			continue
+		}
+		name, op, value := m[1], m[2], m[3]
+		if _, wanted := values[name]; !wanted {
+			continue
+		}
+		switch {
+		case assigned[name]:
+			return ciTestFilter{}, &ErrMakefileTestFilter{Variable: name, Reason: "assigned more than once"}
+		case op == "+=":
+			return ciTestFilter{}, &ErrMakefileTestFilter{Variable: name, Reason: "appended to with +="}
+		case strings.HasSuffix(value, "\\"):
+			return ciTestFilter{}, &ErrMakefileTestFilter{Variable: name, Reason: "continued on the next line"}
+		}
+		value = strings.ReplaceAll(value, "$$", "\x00")
+		if strings.Contains(value, "$") {
+			return ciTestFilter{}, &ErrMakefileTestFilter{Variable: name, Reason: "refers to a make variable or function the check does not expand"}
+		}
+		values[name] = strings.ReplaceAll(value, "\x00", "$")
+		assigned[name] = true
+	}
+	for name := range values {
+		if !assigned[name] {
+			return ciTestFilter{}, &ErrMakefileTestFilter{Variable: name, Reason: "not assigned"}
+		}
+	}
+	filter := ciTestFilter{module: module, unitPkgs: map[string]bool{}}
+	if skip := values["TEST_SKIP"]; skip != "" {
+		// go test applies the part of a -skip pattern before its first
+		// slash to the top-level test name.
+		top, _, _ := strings.Cut(skip, "/")
+		re, err := regexp.Compile(top)
+		if err != nil {
+			return ciTestFilter{}, &ErrMakefileTestFilter{Variable: "TEST_SKIP", Reason: err.Error()}
+		}
+		filter.skip = re
+	}
+	re, err := regexp.Compile(values["TEST_EXCLUDE"])
+	if err != nil {
+		return ciTestFilter{}, &ErrMakefileTestFilter{Variable: "TEST_EXCLUDE", Reason: err.Error()}
+	}
+	filter.exclude = re
+	for _, pkg := range strings.Fields(values["TEST_UNIT_PKGS"]) {
+		filter.unitPkgs[strings.Trim(strings.TrimPrefix(path.Clean(pkg), "./"), "/")] = true
+	}
+	return filter, nil
+}
+
+// skipped says why `make test` never runs test in the package at rel (a
+// slash-separated directory under the module root), or "" when it runs it.
+func (f ciTestFilter) skipped(rel, test string) string {
+	if f.skip != nil && f.skip.MatchString(test) {
+		return fmt.Sprintf("make test runs go test -skip \"$(TEST_SKIP)\", which matches %s", test)
+	}
+	if f.exclude == nil || f.unitPkgs[rel] {
+		return ""
+	}
+	listed := rel == "pkg" || rel == "cmd" || strings.HasPrefix(rel, "pkg/") || strings.HasPrefix(rel, "cmd/")
+	if importPath := f.module + "/" + rel; listed && f.exclude.MatchString(importPath) {
+		return fmt.Sprintf("make test drops %s: TEST_EXCLUDE matches it and TEST_UNIT_PKGS does not list it", importPath)
+	}
+	return ""
 }
 
 // checkGuardsListed compares the guard markers found in the tests with the
@@ -989,7 +1139,11 @@ func TestPublicSurface_EveryEntryHasVersionLevelGuard(t *testing.T) {
 func TestPublicSurface_EveryGuardIsListed(t *testing.T) {
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
-	markers, problems, err := findGuardMarkers(root)
+	ci, err := loadCITestFilter(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markers, problems, err := findGuardMarkers(root, ci)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1109,7 +1263,7 @@ func TestPublicSurface_FixtureListIsClean(t *testing.T) {
 	if p := validateSurfaceList(root, list); len(p) != 0 {
 		t.Fatalf("clean fixture: %q", p)
 	}
-	markers, p, err := findGuardMarkers(root)
+	markers, p, err := findGuardMarkers(root, ciTestFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1262,7 +1416,7 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 		list := fixtureList()
 		list.Guards[0].ID = "renamed"
 		root := fixtureTree(t)
-		markers, _, err := findGuardMarkers(root)
+		markers, _, err := findGuardMarkers(root, ciTestFilter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1273,7 +1427,7 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 	t.Run("listed as planned but built", func(t *testing.T) {
 		list := fixtureList()
 		list.Guards[0] = guardEntry{ID: "blob-golden", Status: "planned", Plan: "p"}
-		markers, _, err := findGuardMarkers(fixtureTree(t))
+		markers, _, err := findGuardMarkers(fixtureTree(t), ciTestFilter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1282,7 +1436,7 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 	t.Run("wrong test named", func(t *testing.T) {
 		list := fixtureList()
 		list.Guards[0].Test = "pkg/store.TestOther"
-		markers, _, err := findGuardMarkers(fixtureTree(t))
+		markers, _, err := findGuardMarkers(fixtureTree(t), ciTestFilter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1293,7 +1447,7 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 			"a/a_test.go": "package a\n\nimport \"testing\"\n\n// Public surface guard: g.\nfunc TestA(t *testing.T) {}\n",
 			"b/b_test.go": "package b\n\nimport \"testing\"\n\n// Public surface guard: g.\nfunc TestB(t *testing.T) {}\n",
 		})
-		markers, _, err := findGuardMarkers(root)
+		markers, _, err := findGuardMarkers(root, ciTestFilter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1304,7 +1458,7 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 		root := writeFixture(t, map[string]string{
 			"a/a_test.go": "package a\n\nimport \"testing\"\n\n// Public surface guard: g.\nvar x = 1\n\nfunc TestA(t *testing.T) {}\n",
 		})
-		markers, problems, err := findGuardMarkers(root)
+		markers, problems, err := findGuardMarkers(root, ciTestFilter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1327,7 +1481,7 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 				root := writeFixture(t, map[string]string{
 					"a/a_test.go": "package a\n\nimport \"testing\"\n\ntype x struct{}\n\nvar _ testing.TB\n\n// Public surface guard: g.\n" + fn + "\n",
 				})
-				markers, problems, err := findGuardMarkers(root)
+				markers, problems, err := findGuardMarkers(root, ciTestFilter{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1342,7 +1496,7 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 		root := writeFixture(t, map[string]string{
 			"a/a_test.go": "package a\n\nimport tt \"testing\"\n\n// Public surface guard: g.\nfunc Test(t *tt.T) {}\n\n// Public surface guard: h.\nfunc Test_h(t *tt.T) {}\n",
 		})
-		markers, problems, err := findGuardMarkers(root)
+		markers, problems, err := findGuardMarkers(root, ciTestFilter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1378,7 +1532,7 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
-				markers, problems, err := findGuardMarkers(writeFixture(t, tc.files))
+				markers, problems, err := findGuardMarkers(writeFixture(t, tc.files), ciTestFilter{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1389,12 +1543,82 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 			})
 		}
 	})
+	t.Run("marker on a test CI skips", func(t *testing.T) {
+		const guarded = "package a\n\nimport \"testing\"\n\n// Public surface guard: g.\nfunc TestA_Golden(t *testing.T) {}\n"
+		const gomod = "module example.com/x\n\ngo 1.22\n"
+		for name, tc := range map[string]struct {
+			makefile string
+			want     string
+		}{
+			"TEST_SKIP names the test": {
+				makefile: "TEST_SKIP := TestOther|TestA_Golden\nTEST_EXCLUDE := test/integration\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				want:     "pkg/a.TestA_Golden carries \"Public surface guard:\" lines, but CI never runs it (make test runs go test -skip",
+			},
+			"TEST_EXCLUDE drops the package": {
+				makefile: "TEST_SKIP := TestOther\nTEST_EXCLUDE := test/integration|pkg/a$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				want:     "make test drops example.com/x/pkg/a: TEST_EXCLUDE matches it",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				root := writeFixture(t, map[string]string{"go.mod": gomod, "Makefile": tc.makefile, "pkg/a/a.go": "package a\n", "pkg/a/a_test.go": guarded})
+				ci, err := loadCITestFilter(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				markers, problems, err := findGuardMarkers(root, ci)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(markers) != 0 {
+					t.Fatalf("a marker CI never runs was taken as a guard: %v", markers)
+				}
+				requireProblem(t, problems, tc.want)
+			})
+		}
+		t.Run("TEST_UNIT_PKGS adds an excluded package back", func(t *testing.T) {
+			root := writeFixture(t, map[string]string{
+				"go.mod":          gomod,
+				"Makefile":        "TEST_SKIP := TestOther\nTEST_EXCLUDE := pkg/a$$\nTEST_UNIT_PKGS := ./pkg/b/ ./pkg/a/\n",
+				"pkg/a/a.go":      "package a\n",
+				"pkg/a/a_test.go": guarded,
+			})
+			ci, err := loadCITestFilter(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markers, problems, err := findGuardMarkers(root, ci)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(problems) != 0 || strings.Join(markers["g"], ",") != "pkg/a.TestA_Golden" {
+				t.Fatalf("markers %v, problems %q", markers, problems)
+			}
+		})
+		t.Run("a Makefile filter the check cannot read", func(t *testing.T) {
+			for name, makefile := range map[string]string{
+				"no TEST_SKIP":         "TEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"assigned twice":       "TEST_SKIP := A\nTEST_SKIP := B\nTEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"appended to":          "TEST_SKIP := A\nTEST_SKIP += B\nTEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"a make variable":      "TEST_SKIP := A\nTEST_EXCLUDE := $(OTHER)\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"a continued line":     "TEST_SKIP := A\nTEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/ \\\n\t./pkg/a/\n",
+				"an invalid TEST_SKIP": "TEST_SKIP := (\nTEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/\n",
+			} {
+				t.Run(name, func(t *testing.T) {
+					_, err := loadCITestFilter(writeFixture(t, map[string]string{"go.mod": gomod, "Makefile": makefile}))
+					var filterErr *ErrMakefileTestFilter
+					if !errors.As(err, &filterErr) {
+						t.Fatalf("want an *ErrMakefileTestFilter, got %v", err)
+					}
+				})
+			}
+		})
+	})
 	t.Run("marker under a constraint the run satisfies", func(t *testing.T) {
 		root := writeFixture(t, map[string]string{
 			"a/a.go":      "package a\n",
 			"a/a_test.go": "//go:build !nope && " + runtime.GOOS + "\n\npackage a_test\n\nimport \"testing\"\n\n// Public surface guard: g.\nfunc TestA(t *testing.T) {}\n",
 		})
-		markers, problems, err := findGuardMarkers(root)
+		markers, problems, err := findGuardMarkers(root, ciTestFilter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1507,4 +1731,42 @@ func TestPublicSurface_FormatRefusals(t *testing.T) {
 			t.Fatal("an unknown key in the list was accepted")
 		}
 	})
+}
+
+// TestCIBuildContext_RaceTag proves a guard file constrained to a sanitizer
+// counts as built when the run sets that sanitizer, whatever order the
+// settings come in, and only then.
+func TestCIBuildContext_RaceTag(t *testing.T) {
+	dir := writeFixture(t, map[string]string{
+		"race_test.go": "//go:build race && codec_msgpack\n\npackage a\n",
+		"msan_test.go": "//go:build msan\n\npackage a\n",
+		"asan_test.go": "//go:build asan\n\npackage a\n",
+	})
+	built := func(settings []debug.BuildSetting, name string) bool {
+		t.Helper()
+		ok, _, err := guardFileBuilt(buildContextFrom(&debug.BuildInfo{Settings: settings}), dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	tags := debug.BuildSetting{Key: "-tags", Value: "codec_msgpack"}
+	for _, tag := range []string{"race", "msan", "asan"} {
+		on := debug.BuildSetting{Key: "-" + tag, Value: "true"}
+		if tag == "race" {
+			if !built([]debug.BuildSetting{on, tags}, "race_test.go") || !built([]debug.BuildSetting{tags, on}, "race_test.go") {
+				t.Fatal("a race-constrained file was not counted as built under -race")
+			}
+			if built([]debug.BuildSetting{tags}, "race_test.go") {
+				t.Fatal("a race-constrained file was counted as built without -race")
+			}
+			continue
+		}
+		if !built([]debug.BuildSetting{on}, tag+"_test.go") {
+			t.Fatalf("a %s-constrained file was not counted as built under -%s", tag, tag)
+		}
+		if built([]debug.BuildSetting{{Key: "-" + tag, Value: "false"}}, tag+"_test.go") {
+			t.Fatalf("a %s-constrained file was counted as built without -%s", tag, tag)
+		}
+	}
 }
