@@ -55,3 +55,45 @@ func TestEmbeddedServer_StopReturnsShutdownError(t *testing.T) {
 	assert.False(t, srv.IsStarted())
 	assert.True(t, srv.IsClosed())
 }
+
+// TestFactory_StopRetriesFailedEmbeddedShutdown checks that a Factory whose
+// embedded server did not shut down stays open: a second Stop shuts the
+// server down again and returns its error while it still fails, instead of
+// reporting the factory stopped with the server still running.
+func TestFactory_StopRetriesFailedEmbeddedShutdown(t *testing.T) {
+	cfg := TestConfig(t)
+	require.True(t, cfg.IsEmbedded())
+	srv, err := NewEmbeddedServer(cfg, logging.DefaultLogger())
+	require.NoError(t, err)
+	srv.server = &quicbaassdk.Server{}
+	srv.started.Store(true)
+	f := &Factory{config: cfg, logger: logging.DefaultLogger(), embeddedServer: srv}
+
+	shutdownErr := errors.New("listener still bound")
+	calls := 0
+	original := shutdownEmbeddedServer
+	shutdownEmbeddedServer = func(context.Context, *quicbaassdk.Server) error {
+		calls++
+		if calls <= 2 {
+			return shutdownErr
+		}
+		return nil
+	}
+	t.Cleanup(func() { shutdownEmbeddedServer = original })
+
+	require.ErrorIs(t, f.Stop(context.Background()), shutdownErr)
+	assert.False(t, f.IsClosed(), "a failed shutdown marked the factory closed")
+	require.ErrorIs(t, f.Start(context.Background()), ErrFactoryClosed{}, "a half-stopped factory restarted")
+
+	require.ErrorIs(t, f.Stop(context.Background()), shutdownErr, "the second Stop hid a failing shutdown")
+	assert.Equal(t, 2, calls, "the second Stop did not shut the server down again")
+	assert.False(t, f.IsClosed())
+
+	require.NoError(t, f.Stop(context.Background()))
+	assert.Equal(t, 3, calls)
+	assert.True(t, f.IsClosed())
+	assert.False(t, srv.IsStarted())
+
+	require.NoError(t, f.Stop(context.Background()))
+	assert.Equal(t, 3, calls, "a Stop after a full shutdown shut the server down again")
+}
