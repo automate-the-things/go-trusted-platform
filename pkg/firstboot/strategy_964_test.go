@@ -15,6 +15,7 @@ import (
 	libtpm2 "github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/partition"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
@@ -1215,7 +1216,7 @@ func TestStrategyProvisionInsideInstaller_Provisions(t *testing.T) {
 	if tpm.installSOPIN != nil {
 		t.Error("Install was given an SO PIN; it would change the endorsement and lockout auth")
 	}
-	if tpm.setAuthCalls != 1 || tpm.cfg.SSRK.HierarchyAuth != "123456" {
+	if tpm.setAuthCalls != 1 || tpm.cfg.SSRK.HierarchyAuth == nil || !secretvalue.Equal(tpm.cfg.SSRK.HierarchyAuth, []byte("123456")) {
 		t.Errorf("ownership: %d auth changes, presented %q, want 1 and the SO PIN", tpm.setAuthCalls, tpm.cfg.SSRK.HierarchyAuth)
 	}
 }

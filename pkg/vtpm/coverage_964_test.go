@@ -215,7 +215,6 @@ func TestCoverage964_TPMOperationsSealUnseal(t *testing.T) {
 		pcrs      []int
 		authValue string
 	}{
-		{"no policy", nil, ""},
 		{"password", nil, "s3cret"},
 		{"pcr policy", []int{0, 7}, ""},
 		{"pcr policy and password", []int{0, 7}, "s3cret"},
@@ -233,6 +232,13 @@ func TestCoverage964_TPMOperationsSealUnseal(t *testing.T) {
 			require.Equal(t, []byte("secret-964"), plain)
 		})
 	}
+
+	t.Run("no policy and no password is refused", func(t *testing.T) {
+		ops, _ := newSocketTPMOperations(t)
+		_, err := ops.Seal(context.Background(), []byte("secret-964"), nil, "")
+		var unprotected ErrSealUnprotected
+		require.True(t, errors.As(err, &unprotected), "got %v", err)
+	})
 }
 
 func TestCoverage964_TPMOperationsUnsealRejectsWrongPassword(t *testing.T) {
@@ -378,7 +384,7 @@ func TestCoverage964_ServiceTPMOperationsAfterClose(t *testing.T) {
 	require.NoError(t, err)
 	ops, socketPath, hangUp := newHangUpTPMOperations(t)
 	service.instances["bundle-964"] = &runningInstance{swtpm: &swtpm.SWTPM{}, socketPath: socketPath, tpmOps: ops}
-	blob, err := service.Seal(ctx, "bundle-964", []byte("payload"), nil)
+	blob, err := service.Seal(ctx, "bundle-964", []byte("payload"), &SealOptions{AuthValue: "pw-964"})
 	require.NoError(t, err)
 	hangUp()
 
@@ -390,7 +396,7 @@ func TestCoverage964_ServiceTPMOperationsAfterClose(t *testing.T) {
 	var extendFailed ErrPCRExtendFailed
 	require.True(t, errors.As(err, &extendFailed), "got %v", err)
 
-	_, err = service.Seal(ctx, "bundle-964", []byte("payload"), nil)
+	_, err = service.Seal(ctx, "bundle-964", []byte("payload"), &SealOptions{AuthValue: "pw-964"})
 	var sealFailed ErrTPMSealFailed
 	require.True(t, errors.As(err, &sealFailed), "got %v", err)
 

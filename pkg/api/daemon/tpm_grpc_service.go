@@ -761,6 +761,9 @@ func (s *TPMGRPCService) Seal(
 		slog.String("pcr_bank", req.GetPcrBank().String()))
 
 	opts, err := buildSealOptions(tpm, req.GetCn(), req.GetPassword(), req.GetPcrIndices(), req.GetPcrBank())
+	if errors.Is(err, ErrTPMPCRSealNotSupported) {
+		return nil, status.Error(codes.Unimplemented, err.Error())
+	}
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, "build seal options: "+err.Error())
 	}
@@ -797,9 +800,8 @@ func (s *TPMGRPCService) Seal(
 // from the live PlatformPolicyDigest; using PSRK as the parent
 // for ad-hoc seals fails with TPM_RC_AUTH_FAIL whenever a measured
 // PCR (kernel/initrd at PCR 9, IMA at 10, etc.) has drifted since
-// provisioning. PCR-binding the *sealed object* (via TPMPolicy
-// below) still works and is what an operator wants when they tick
-// "seal to PCRs 7,9" in the UI.
+// provisioning. A seal that asks for PCR binding is refused with
+// ErrTPMPCRSealNotSupported: the SDK has no inline PCR seal policy.
 //
 // When everything is empty we still go through the SSRK path so
 // fresh-from-the-WebUI seal calls succeed without the operator
@@ -829,50 +831,20 @@ func buildSealOptions(tpm quicbaassdk.TrustedPlatformModule, cn, password string
 	}
 
 	if len(pcrIndices) > 0 {
-		hashAlg := pcrBankToTPMAlg(bank)
-		pcrUints := make([]uint, len(pcrIndices))
-		for i, p := range pcrIndices {
-			pcrUints[i] = uint(p)
-		}
-		opts.TPMPolicy = &quicbaassdk.TPMSealPolicy{
-			PCRSelection: tpmgo.TPMLPCRSelection{
-				PCRSelections: []tpmgo.TPMSPCRSelection{
-					{
-						Hash:      hashAlg,
-						PCRSelect: tpmgo.PCClientCompatible.PCRs(pcrUints...),
-					},
-				},
-			},
-			HashAlg: hashAlg,
-		}
-		if password != "" {
-			held, err := quicbaassdk.NewPassword([]byte(password))
-			if err != nil {
-				return nil, &WrappedError{Msg: "hold the sealing policy password", Err: err}
-			}
-			opts.Password = held
-		}
+		// go-xkms v0.49 (go-quicbaas v0.16.2) removed SealOptions.TPMPolicy
+		// and TPMSealPolicy: a sealed object now binds only to a named
+		// policy (KeyAttributes.TPMPolicy) created in pkg/tpmpolicy, which
+		// the SDK TrustedPlatformModule cannot create. Refuse rather than
+		// seal without the PCR binding the caller asked for.
+		return nil, fmt.Errorf("%w (PCRs %v, bank %s)", ErrTPMPCRSealNotSupported, pcrIndices, bank)
 	}
 
 	return opts, nil
 }
 
-// pcrBankToTPMAlg translates the proto PCRBank enum into the go-tpm
-// TPMIAlgHash that xkms expects. Defaults to SHA-256, which is the
-// canonical TPM 2.0 bank present on every device the platform
-// supports.
-func pcrBankToTPMAlg(bank platformv1.PCRBank) tpmgo.TPMAlgID {
-	switch bank {
-	case platformv1.PCRBank_PCR_BANK_SHA1:
-		return tpmgo.TPMAlgSHA1
-	case platformv1.PCRBank_PCR_BANK_SHA384:
-		return tpmgo.TPMAlgSHA384
-	case platformv1.PCRBank_PCR_BANK_SHA512:
-		return tpmgo.TPMAlgSHA512
-	default:
-		return tpmgo.TPMAlgSHA256
-	}
-}
+// ErrTPMPCRSealNotSupported answers a seal that asks for PCR binding: the
+// go-quicbaas v0.16.2 SDK has no inline PCR seal policy.
+var ErrTPMPCRSealNotSupported = errors.New("PCR-bound sealing is not supported by the go-quicbaas v0.16.2 SDK")
 
 // encodeSealedData serializes the TPM2B_PUBLIC + TPM2B_PRIVATE pair
 // into a length-prefixed byte stream that the SDK can round-trip

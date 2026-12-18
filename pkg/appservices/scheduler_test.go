@@ -29,6 +29,10 @@ import (
 // fakeSchedulerClient answers every call with err when it is set, and
 // records the job ID and options it was called with.
 type fakeSchedulerClient struct {
+	// Client satisfies the scheduler methods these tests never call
+	// (node cordon/drain and the like); calling one panics.
+	scheduler.Client
+
 	err        error
 	jobID      uint64
 	reason     string
