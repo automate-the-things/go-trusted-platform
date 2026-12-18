@@ -95,6 +95,17 @@ func (m *MockRestServicer) ChallengeHandler(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusOK)
 }
 
+// HealthHandler reports healthy; the go-xkms ACME RestServicer now carries it.
+func (m *MockRestServicer) HealthHandler(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+}
+
+// TenantAuthMiddleware passes every request through; these tests do not
+// exercise ACME tenant admission.
+func (m *MockRestServicer) TenantAuthMiddleware(next http.Handler) http.Handler {
+	return next
+}
+
 func (m *MockRestServicer) DirectoryHandler(w http.ResponseWriter, r *http.Request) {
 	m.Called(w, r)
 	w.WriteHeader(http.StatusOK)
