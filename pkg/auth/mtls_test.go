@@ -1095,6 +1095,28 @@ func (c lookupErrCA) IsRevoked(*big.Int) (bool, error) {
 // newRealTestCA builds a real pinned go-xkms root CA over in-memory stores.
 func newRealTestCA(t *testing.T) quicbaasca.CACertificateAuthority {
 	t.Helper()
+	backends := map[string]xkmsbackend.Backend{}
+	newBackend := func(cn string) (xkmsbackend.Backend, error) {
+		if b, ok := backends[cn]; ok {
+			return b, nil
+		}
+		pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
+			KeyStorage:         xkmssdk.NewStorageMemory(),
+			AllowPlaintextKeys: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		b, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
+			Backend:     pkcs8,
+			CertStorage: xkmssdk.NewStorageMemory(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		backends[cn] = b
+		return b, nil
+	}
 	root, _, err := quicbaasca.NewCA(context.Background(), &quicbaasca.Params{
 		Identity: []quicbaasca.CAIdentity{{
 			Subject: quicbaasca.CASubject{CommonName: "auth-test-root", Organization: "Test Org", Country: "US"},
@@ -1105,21 +1127,12 @@ func newRealTestCA(t *testing.T) quicbaasca.CACertificateAuthority {
 				SignatureAlgorithm: "SHA256-RSAPSS",
 				RSAConfig:          &xkmssdk.KeyRSAConfig{KeySize: 2048},
 			}},
-			KeystoreType: xkmssdk.StoreSoftware,
-			IsRoot:       true,
+			IsRoot: true,
 		}},
-		KeyStoreFactory: func(string) (xkmsbackend.Backend, error) {
-			pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
-				KeyStorage:         xkmssdk.NewStorageMemory(),
-				AllowPlaintextKeys: true,
-			})
-			if err != nil {
-				return nil, err
-			}
-			return xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
-				Backend:     pkcs8,
-				CertStorage: xkmssdk.NewStorageMemory(),
-			})
+		KeyStoreFactory: newBackend,
+		RevocationStore: xkmssdk.NewStorageMemory(),
+		BackendForStore: func(cn string, _ xkmssdk.StoreType) (xkmsbackend.Backend, error) {
+			return newBackend(cn)
 		},
 		CertStoreFactory: func(string) (xkmscertstore.CertStore, error) {
 			return xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{

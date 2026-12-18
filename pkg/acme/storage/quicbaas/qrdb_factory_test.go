@@ -584,7 +584,7 @@ func TestQRDBFactory_CertificateDAOIsPlainQRDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CertificateDAO: %v", err)
 	}
-	if err := dao.Save(context.Background(), &trustedca.ACMECertificateEntity{ID: 2}); err != nil {
+	if err := dao.Save(context.Background(), &trustedca.ACMECertificateEntity{NumericID: 2}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	if store.putIfAbsentCalls != 0 || store.putCount("acme_certificates/2") != 1 {
@@ -603,13 +603,13 @@ func TestQRDBFactory_CertificateCreateUsesSaveIfAbsent(t *testing.T) {
 	}
 	ctx := context.Background()
 	creator := creatorOf(t, dao)
-	if err := creator.Create(ctx, &trustedca.ACMECertificateEntity{ID: 4, PEM: "first"}); err != nil {
+	if err := creator.Create(ctx, &trustedca.ACMECertificateEntity{NumericID: 4, PEM: "first"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	if store.putIfAbsentCalls != 1 || store.putCount("acme_certificates/4") != 0 {
 		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_certificates/4"))
 	}
-	err = creator.Create(ctx, &trustedca.ACMECertificateEntity{ID: 4, PEM: "second"})
+	err = creator.Create(ctx, &trustedca.ACMECertificateEntity{NumericID: 4, PEM: "second"})
 	var conflict ACMECreateConflictError
 	if !errors.As(err, &conflict) || conflict.EntityType != "certificate" {
 		t.Fatalf("second Create = %v, want ACMECreateConflictError for certificate", err)
