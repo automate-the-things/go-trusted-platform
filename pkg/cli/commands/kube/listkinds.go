@@ -119,13 +119,13 @@ var builtinListed = map[string][]string{
 	"metrics.k8s.io/v1beta1": {"NodeMetrics", "PodMetrics"},
 }
 
-// builtinLists is builtinListed as a set of "apiVersion kind" list
-// identities: "apps/v1 DeploymentList".
-var builtinLists = func() map[string]bool {
-	set := map[string]bool{}
+// builtinLists is builtinListed by list identity: "apps/v1 DeploymentList"
+// to its member kind, Deployment.
+var builtinLists = func() map[string]string {
+	set := map[string]string{}
 	for apiVersion, kinds := range builtinListed {
 		for _, k := range kinds {
-			set[apiVersion+" "+k+"List"] = true
+			set[apiVersion+" "+k+"List"] = k
 		}
 	}
 	return set
@@ -135,15 +135,25 @@ var builtinLists = func() map[string]bool {
 // typed list Kubernetes serves: one of the catalog, or the list of a kind the
 // assessment's table serves at that version (a Gateway API route list).
 func builtinList(apiVersion, kind string) bool {
-	if builtinLists[apiVersion+" "+kind] {
-		return true
+	_, ok := builtinMember(apiVersion, kind)
+	return ok
+}
+
+// builtinMember is the member kind of the typed list Kubernetes serves as
+// apiVersion and kind (Deployment for apps/v1 DeploymentList), and whether
+// it serves one.
+func builtinMember(apiVersion, kind string) (string, bool) {
+	if member, ok := builtinLists[apiVersion+" "+kind]; ok {
+		return member, true
 	}
 	member, ok := cutListSuffix(kind)
 	if !ok {
-		return false
+		return "", false
 	}
-	_, served, ok := kubemap.Lookup(apiVersion, member)
-	return ok && served
+	if _, served, ok := kubemap.Lookup(apiVersion, member); !ok || !served {
+		return "", false
+	}
+	return member, true
 }
 
 // cutListSuffix is the member kind of a kind ending in List.

@@ -429,6 +429,46 @@ func TestAssess_EmptyBuiltinListsYieldNothing(t *testing.T) {
 	}
 }
 
+// A raw LIST response omits apiVersion and kind on its members: a member of
+// a typed list takes the list's apiVersion and the member kind the catalog
+// or the declaring CustomResourceDefinition names, while a member of the
+// generic v1 List still names its own (#3400).
+func TestReadStream_TypedListMembersTakeTheListIdentity(t *testing.T) {
+	objs, err := ReadStream("l.yaml", strings.NewReader(
+		"apiVersion: networking.k8s.io/v1\nkind: ServiceCIDRList\nitems:\n- metadata: {name: cidr}\n  spec: {cidrs: [10.0.0.0/16]}\n"+
+			"---\napiVersion: apps/v1\nkind: DeploymentList\nitems:\n- metadata: {name: web, namespace: shop}\n"+
+			"---\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: widgets.example.com}\n"+
+			"spec: {group: example.com, names: {kind: Widget, listKind: WidgetCollection}, versions: [{name: v1}]}\n"+
+			"---\napiVersion: example.com/v1\nkind: WidgetCollection\nitems:\n- metadata: {name: w}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, o := range objs {
+		got[o.Name] = o.APIVersion + " " + o.Kind
+		if o.Fields["kind"] != o.Kind || o.Fields["apiVersion"] != o.APIVersion {
+			t.Errorf("%s: fields carry %v %v", o.Name, o.Fields["apiVersion"], o.Fields["kind"])
+		}
+	}
+	want := map[string]string{
+		"cidr":                "networking.k8s.io/v1 ServiceCIDR",
+		"web":                 "apps/v1 Deployment",
+		"widgets.example.com": "apiextensions.k8s.io/v1 CustomResourceDefinition",
+		"w":                   "example.com/v1 Widget",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("objects %v, want %v", got, want)
+	}
+	for name, id := range want {
+		if got[name] != id {
+			t.Errorf("%s: %q, want %q", name, got[name], id)
+		}
+	}
+	if _, err := ReadStream("g.yaml", strings.NewReader("apiVersion: v1\nkind: List\nitems:\n- metadata: {name: x}\n")); err == nil {
+		t.Error("a generic v1 List member without apiVersion and kind is accepted")
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
