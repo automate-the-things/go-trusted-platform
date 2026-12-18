@@ -16,11 +16,15 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
 
+	gotpm2 "github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
@@ -69,12 +73,14 @@ func stopAtWebServices(a *App) {
 func TestInit_FailedSecretResolutionLeavesNoOpenFactory(t *testing.T) {
 	a := secretsFileBackendApp(t, "memory")
 	path := strings.TrimPrefix(a.SDNConfig.IPAM.Backend, "file://")
-	// The file goes away after the preflight read it: secret resolution
-	// cannot read it again.
-	factories := stubStoresFn(t, func(*App) {
+	// The file goes away after the preflight read it, and another field
+	// refers to it: secret resolution cannot read it. (The backend itself
+	// is not read again: the preflight's name stands for it.)
+	factories := stubStoresFn(t, func(a *App) {
 		if err := os.Remove(path); err != nil {
 			t.Error(err)
 		}
+		a.Hostname = "file://" + path
 	})
 
 	_, err := a.Init(context.Background(), nil)
@@ -138,5 +144,141 @@ func TestInit_RejectedAttemptDetachesObjectAndCertStores(t *testing.T) {
 	}
 	if a.ObjectStore != nil || a.ManagedCertStore != nil {
 		t.Fatal("the rejected attempt left its object store or managed certificate store attached")
+	}
+}
+
+// backendAttempt runs the steps of Init that decide the SDN IPAM backend, in
+// Init's order: the preflight, secret resolution, and the check of the
+// resolved name.
+func backendAttempt(a *App) error {
+	ctx := context.Background()
+	if err := a.preflightSDNBackend(ctx); err != nil {
+		return err
+	}
+	if _, err := a.ProcessSecrets(ctx, a.SecretsConfig); err != nil {
+		return err
+	}
+	return a.validateSDNBackend()
+}
+
+// A backend given as a secret reference that needs secret resolution (the
+// idevid:// resolver stands in for kms:// here) keeps its reference after a
+// refused attempt, so a retry resolves it again and sees the value the
+// secret holds now (#3385).
+func TestInit_RetryResolvesRefusedSecretBackendAgain(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	a.Logger = logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)
+	secret := "dht"
+	a.TPM = &mockTPM{
+		idevidAttrsFn: func() (*xkmssdk.KeyAttributes, error) {
+			return &xkmssdk.KeyAttributes{TPMAttributes: &xkmssdk.TPMAttributes{
+				Handle: gotpm2.TPMHandle(0x81000001),
+				Name:   gotpm2.TPM2BName{Buffer: []byte("idevid")},
+			}}, nil
+		},
+		rsaDecryptFn: func(gotpm2.TPMHandle, gotpm2.TPM2BName, []byte) ([]byte, error) {
+			return []byte(secret), nil
+		},
+	}
+	a.TPMConfig.IDevID = &xkmssdk.IDevIDConfig{}
+	a.SecretsConfig.Encrypted = true
+	reference := "idevid://Y2lwaGVydGV4dA=="
+	a.SDNConfig.IPAM.Backend = reference
+
+	var target sdn.ErrIPAMBackendUnknown
+	if err := backendAttempt(a); !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != reference {
+		t.Fatalf("config backend after the refused attempt = %q, want the reference %q", got, reference)
+	}
+
+	secret = "memory"
+	if err := backendAttempt(a); err != nil {
+		t.Fatalf("retry did not resolve the reference again: %v", err)
+	}
+	if got, _ := a.sdnIPAMBackend(); got != "memory" {
+		t.Fatalf("backend after the retry = %q, want memory", got)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != reference {
+		t.Fatalf("config backend after the retry = %q, want the reference %q", got, reference)
+	}
+}
+
+// A literal backend the operator configures after an attempt that resolved
+// a file reference to the same name stands: the retry does not put the old
+// reference back over it (#3385).
+func TestInit_RetryKeepsLiteralBackendConfiguredSince(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	path := strings.TrimPrefix(a.SDNConfig.IPAM.Backend, "file://")
+	stubStoresFn(t, nil)
+	stopAtWebServices(a)
+
+	_, err := a.Init(context.Background(), nil)
+	var wsErr ErrWebServiceValidation
+	if !errors.As(err, &wsErr) {
+		t.Fatalf("want the first attempt past the backend check, stopped at ErrWebServiceValidation, got %v", err)
+	}
+
+	// The operator now names the backend directly; the old file says dht.
+	a.SDNConfig.IPAM.Backend = "memory"
+	if err := os.WriteFile(path, []byte("dht"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.Init(context.Background(), nil)
+	if !errors.As(err, &wsErr) {
+		t.Fatalf("retry did not keep the configured literal backend: want ErrWebServiceValidation, got %v", err)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != "memory" {
+		t.Fatalf("config backend after the retry = %q, want memory", got)
+	}
+}
+
+// The preflight takes a file reference in every spelling the file resolver
+// accepts (its scheme is case-insensitive), not only "file://" (#3385).
+func TestInit_PreflightAcceptsEveryFileSchemeSpelling(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	reference := "FILE://" + strings.TrimPrefix(a.SDNConfig.IPAM.Backend, "file://")
+	a.SDNConfig.IPAM.Backend = reference
+	stubStoresFn(t, nil)
+	stopAtWebServices(a)
+
+	_, err := a.Init(context.Background(), nil)
+	var wsErr ErrWebServiceValidation
+	if !errors.As(err, &wsErr) {
+		t.Fatalf("want the attempt past the backend check, stopped at ErrWebServiceValidation, got %v", err)
+	}
+	if got, _ := a.sdnIPAMBackend(); got != "memory" {
+		t.Fatalf("backend = %q, want memory", got)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != reference {
+		t.Fatalf("config backend = %q, want the reference %q", got, reference)
+	}
+}
+
+// Secret resolution does not read the backend file again once the
+// preflight accepted it: the file gone after the preflight does not stop
+// Init (#3385).
+func TestInit_SecretResolutionDoesNotRereadBackendFile(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	reference := a.SDNConfig.IPAM.Backend
+	path := strings.TrimPrefix(reference, "file://")
+	stubStoresFn(t, func(*App) {
+		if err := os.Remove(path); err != nil {
+			t.Error(err)
+		}
+	})
+	stopAtWebServices(a)
+
+	_, err := a.Init(context.Background(), nil)
+	var wsErr ErrWebServiceValidation
+	if !errors.As(err, &wsErr) {
+		t.Fatalf("secret resolution read the backend file again: want ErrWebServiceValidation, got %v", err)
+	}
+	if got, _ := a.sdnIPAMBackend(); got != "memory" {
+		t.Fatalf("backend = %q, want memory", got)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != reference {
+		t.Fatalf("config backend = %q, want the reference %q", got, reference)
 	}
 }

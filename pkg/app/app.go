@@ -541,11 +541,11 @@ type App struct {
 	// and zone addresses (not serialized).
 	sdnLinksUp bool
 
-	// sdnIPAMBackendRef is the file:// IPAM backend reference the preflight
-	// of this Init attempt resolved, and sdnIPAMBackendName the backend name
-	// it checked (#3385). The preflight leaves the reference in the config;
-	// secret resolution puts the checked name there, and a retried Init puts
-	// the reference back, so the retry reads the file again.
+	// sdnIPAMBackendRef is the configured SDN IPAM backend value, a secret
+	// reference (file://, kms://, ...), this Init attempt resolved, and
+	// sdnIPAMBackendName the backend name it resolved to and checked (#3385).
+	// The configured value is never rewritten: startup reads the name, and
+	// a retried Init resolves the reference again.
 	sdnIPAMBackendRef  string
 	sdnIPAMBackendName string
 
@@ -1472,7 +1472,7 @@ func (app *App) NetworkPlan() (*netplan.Plan, error) {
 	if plan := app.SDNConfig.Plan(); plan != nil {
 		return plan, nil
 	}
-	if err := app.SDNConfig.Validate(); err != nil {
+	if err := app.validateSDNConfig(); err != nil {
 		return nil, ErrSDNConfigValidation{Cause: err}
 	}
 	return app.SDNConfig.Plan(), nil

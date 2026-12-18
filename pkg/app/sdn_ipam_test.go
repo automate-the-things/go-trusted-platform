@@ -359,8 +359,11 @@ func TestInit_RejectedBackendRetryStartsNewFactory(t *testing.T) {
 	if a.daoFactory != factories[1] || !factories[1].IsStarted() {
 		t.Fatal("retry did not attach a new started factory")
 	}
-	if a.SDNConfig.IPAM.Backend != "memory" {
-		t.Fatalf("retry resolved the backend to %q, want memory", a.SDNConfig.IPAM.Backend)
+	if got, _ := a.sdnIPAMBackend(); got != "memory" {
+		t.Fatalf("retry resolved the backend to %q, want memory", got)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != reference {
+		t.Fatalf("config backend after the retry = %q, want the reference %q", got, reference)
 	}
 }
 
@@ -492,20 +495,24 @@ func TestSecretsFileValidBackend(t *testing.T) {
 
 	a := secretsFileBackendApp(t, "memory")
 	a.Logger = logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)
+	reference := a.SDNConfig.IPAM.Backend
 	if err := a.preflightSDNBackend(context.Background()); err != nil {
 		t.Fatalf("preflight must let a secret reference through, got %v", err)
 	}
 	if _, err := a.ProcessSecrets(context.Background(), a.SecretsConfig); err != nil {
 		t.Fatalf("ProcessSecrets: %v", err)
 	}
-	if got := a.SDNConfig.IPAM.Backend; got != "memory" {
+	if got, _ := a.sdnIPAMBackend(); got != "memory" {
 		t.Fatalf("backend resolved to %q, want memory", got)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != reference {
+		t.Fatalf("config backend = %q, want the configured reference %q", got, reference)
 	}
 	if err := a.validateSDNBackend(); err != nil {
 		t.Fatalf("resolved backend refused: %v", err)
 	}
 	// Past link bring-up (no OVS in a unit test), which derives the plan.
-	if err := a.SDNConfig.Validate(); err != nil {
+	if err := a.validateSDNConfig(); err != nil {
 		t.Fatalf("Validate after resolution: %v", err)
 	}
 	a.sdnLinksUp = true
@@ -518,8 +525,8 @@ func TestSecretsFileValidBackend(t *testing.T) {
 }
 
 // Preflight keeps the file-backed backend it checked: the App holds the
-// name, the reference stays in the config, and secret resolution puts the
-// held name there, so a later change to the file cannot reach the backend
+// name, the reference stays in the config, and secret resolution does not
+// read the file again, so a later change to it cannot reach the backend
 // Init uses (#3385).
 func TestPreflightSDNBackend_StoresResolvedFileBackend(t *testing.T) {
 	t.Parallel()
