@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	qrdbapi "github.com/jeremyhahn/go-qrdb/pkg/api"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -109,6 +110,41 @@ func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 		var appMiss ErrAppNotFound
 		assert.False(t, errors.As(err, &appMiss), name)
 		assert.Same(t, other, err, name)
+	}
+}
+
+// TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss proves the pinned go-qrdb's
+// missing-shard answer, which carries the same ErrNotFound code as a missing
+// record, is no application miss: read by its cause's type, bare or
+// wrapped, it passes through GetApp as it is and the handler answers 500.
+func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
+	t.Parallel()
+	for name, shardMiss := range map[string]error{
+		"shard miss":                 qrdbapi.NewShardNotFoundError("iam.kv.get", 7),
+		"wrapped shard miss":         fmt.Errorf("replica sync: %w", qrdbapi.NewShardNotFoundError("iam.kv.get", 7)),
+		"shard miss in mode":         qrdbapi.NewShardNotFoundInModeError("iam.kv.get", 7, "standalone"),
+		"wrapped shard miss in mode": fmt.Errorf("replica sync: %w", qrdbapi.NewShardNotFoundInModeError("iam.kv.get", 7, "standalone")),
+	} {
+		var dbErr *quicbaassdk.DatabaseError
+		require.ErrorAs(t, shardMiss, &dbErr, name)
+		require.Equal(t, quicbaassdk.ErrNotFound, dbErr.Code, "%s: the shard miss must carry the record-miss code", name)
+		assert.False(t, isAppMiss(shardMiss), name)
+		assert.Same(t, shardMiss, listAppsError("tenant-a", shardMiss), name)
+
+		adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{
+			cov964Client: cov964NewClient(),
+			apps:         failingGetApps{err: shardMiss},
+		})
+		_, err := adapter.GetApp(context.Background(), "tenant-a", "c1")
+		var appMiss ErrAppNotFound
+		assert.False(t, errors.As(err, &appMiss), name)
+		assert.Same(t, shardMiss, err, name)
+
+		writer := &mockHttpWriter{}
+		handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer)
+		req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps/c1", nil, map[string]string{"tenant": "tenant-a", "id": "c1"})
+		handlers.GetApp(httptest.NewRecorder(), req)
+		assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, name)
 	}
 }
 

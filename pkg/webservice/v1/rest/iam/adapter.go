@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 
+	qrdbapi "github.com/jeremyhahn/go-qrdb/pkg/api"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -923,10 +924,19 @@ func explicitNotFound(err error) (notFound, ok bool) {
 // application): the pinned SDK's *DatabaseError with code ErrNotFound, as
 // pkg/storage/quicbaas reads an entity miss. The embedded backend answers it
 // as a bare store error, never inside an SDK error. Only the type and its
-// code decide, never any "not_found" in a message.
+// code decide, never any "not_found" in a message; a shard miss under the
+// same code is no record miss.
 func isStoreRecordMiss(err error) bool {
 	var dbErr *quicbaassdk.DatabaseError
-	return errors.As(err, &dbErr) && dbErr.Code == quicbaassdk.ErrNotFound
+	if !errors.As(err, &dbErr) || dbErr.Code != quicbaassdk.ErrNotFound {
+		return false
+	}
+	// The pinned go-qrdb answers a missing shard with the same ErrNotFound
+	// code: that is a store fault, never an absent record, read by the
+	// cause's type and never its text.
+	var shardMiss *qrdbapi.ShardNotFoundError
+	var shardModeMiss *qrdbapi.ShardNotFoundInModeError
+	return !errors.As(err, &shardMiss) && !errors.As(err, &shardModeMiss)
 }
 
 // errAppListRecordMissing replaces the embedded store's missing-record
