@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -77,7 +78,7 @@ func architectureRows(t *testing.T) []string {
 }
 
 func ruleOfRow(row string) *Rule {
-	for _, r := range Rules {
+	for _, r := range ruleTable {
 		for _, x := range r.Rows {
 			if x == row {
 				return r
@@ -95,7 +96,7 @@ func TestRules_EveryArchitectureRowHasARule(t *testing.T) {
 		}
 		seen[row] = true
 	}
-	for _, r := range Rules {
+	for _, r := range ruleTable {
 		if r.Concept == "" || len(r.Rows) == 0 {
 			t.Errorf("rule %q has no concept or reason", r.Name())
 		}
@@ -248,13 +249,31 @@ func TestWalk_UnknownKindIsNotNative(t *testing.T) {
 		"apiVersion: extensions/v1beta1\nkind: Deployment\n":             Unsupported,
 		"apiVersion: apps/v1beta2\nkind: Deployment\n":                   Unsupported,
 		"apiVersion: autoscaling/v2beta2\nkind: HorizontalPodAutoscaler": Unsupported,
-		"kind: Deployment\n":                                             Unsupported,
-		"apiVersion: v1\n":                                               Unsupported,
+		// Removed versions of kinds the table does not list are unsupported
+		// too, not the unlisted built-in kind full Kubernetes serves.
+		"apiVersion: policy/v1beta1\nkind: PodSecurityPolicy\n":      Unsupported,
+		"apiVersion: events.k8s.io/v1beta1\nkind: Event\n":           Unsupported,
+		"apiVersion: v1beta1\nkind: Frobnicator\n":                   Unsupported,
+		"apiVersion: extensions/v1beta1\nkind: PodSecurityPolicy\n":  Unsupported,
+		"apiVersion: networking.k8s.io/v1beta1\nkind: ServiceCIDR\n": FullKubernetes,
+		// Removed groups and removed kinds of live groups, at any version:
+		// no supported minor accepts them.
+		"apiVersion: settings.k8s.io/v1alpha1\nkind: PodPreset\n":          Unsupported,
+		"apiVersion: settings.k8s.io/v1\nkind: PodPreset\n":                Unsupported,
+		"apiVersion: auditregistration.k8s.io/v1alpha1\nkind: AuditSink\n": Unsupported,
+		"apiVersion: policy/v1\nkind: PodSecurityPolicy\n":                 Unsupported,
+		"apiVersion: networking.k8s.io/v1alpha1\nkind: ClusterCIDR\n":      Unsupported,
+		"apiVersion: resource.k8s.io/v1alpha2\nkind: ResourceClass\n":      Unsupported,
+		"kind: Deployment\n": Unsupported,
+		"apiVersion: v1\n":   Unsupported,
 	}
 	for y, want := range cases {
 		class, findings := Classify(doc(t, y))
 		if class != want || len(findings) != 1 {
 			t.Errorf("%q: %s %+v; want %s", y, class, findings, want)
+		}
+		if want == Unsupported && findings[0].Path != "kind" && findings[0].Row != rUnservedVersion.Name() {
+			t.Errorf("%q: %+v; want the unserved apiVersion", y, findings[0])
 		}
 	}
 }
@@ -314,6 +333,222 @@ spec:
 
 // What Kubernetes fills in itself in a live cluster changes nothing, and
 // "off" values of host fields are not host access.
+// A LoadBalancer Service is native until the workload itself asks for a node
+// port. A live object's node ports the API server allocated (no manager owns
+// them) are no such request; a manifest's, or an owned one, is.
+func TestWalk_LoadBalancerNodePorts(t *testing.T) {
+	cases := []struct {
+		file string
+		want Class
+		// reported is the node ports that are findings; the others are
+		// the API server's.
+		reported []string
+	}{
+		{"manifest-lb.yaml", Native, nil},
+		{"manifest-lb-nodeport.yaml", FullKubernetes, []string{"http"}},
+		{"live-lb.json", Native, nil},
+		{"live-lb-nodeport.json", FullKubernetes, []string{"http"}},
+		// Field ownership reset, then a label update: no manager owns the
+		// port element, so its node port may be the workload's.
+		{"live-lb-reset.json", FullKubernetes, []string{"http"}},
+		// Field ownership reset, then one manager reclaims spec.type and
+		// another the port entry, leaving the requested nodePort unowned:
+		// split claims do not establish an allocation (#3386).
+		{"live-lb-reset-split.json", FullKubernetes, []string{"http"}},
+		// A second manager added the https port without a nodePort to the
+		// LoadBalancer Service the first manager typed: the first manager's
+		// http port is the API server's; the https record is the same as a
+		// reset's split claims, so its port stays a finding.
+		{"live-lb-second-manager.json", FullKubernetes, []string{"https"}},
+	}
+	for _, c := range cases {
+		b, err := os.ReadFile("testdata/services/" + c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if strings.HasSuffix(c.file, ".json") {
+			err = json.Unmarshal(b, &m) // as the live reader's stream decodes
+		} else {
+			err = yaml.Unmarshal(b, &m)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", c.file, err)
+		}
+		class, findings := Classify(m)
+		if class != c.want {
+			t.Errorf("%s: class %s; want %s: %+v", c.file, class, c.want, findings)
+		}
+		for _, port := range []string{"http", "https"} {
+			f, ok := findingAt(findings, "spec.ports["+port+"].nodePort")
+			if slices.Contains(c.reported, port) && (!ok || f.Row != rNodePort.Name()) {
+				t.Errorf("%s: %s nodePort finding %+v (found %v)", c.file, port, f, ok)
+			}
+			if !slices.Contains(c.reported, port) && ok {
+				t.Errorf("%s: allocated %s node port reported: %+v", c.file, port, f)
+			}
+		}
+		if f, ok := findingAt(findings, "spec.allocateLoadBalancerNodePorts"); ok {
+			t.Errorf("%s: the default allocateLoadBalancerNodePorts reported: %+v", c.file, f)
+		}
+	}
+
+	// The health-check node port externalTrafficPolicy Local allocates is the
+	// API server's too; an owned one is the workload's.
+	live := func(owner string) map[string]any {
+		var m map[string]any
+		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[{"manager":"m","fieldsV1":{"f:spec":{` + owner + `"f:type":{},"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}}]},
+			"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if _, ok := findingAt(Walk(live("")), "spec.healthCheckNodePort"); ok {
+		t.Error("an allocated health-check node port is reported")
+	}
+	if f, ok := findingAt(Walk(live(`"f:healthCheckNodePort":{},`)), "spec.healthCheckNodePort"); !ok || f.Class != FullKubernetes {
+		t.Errorf("an owned health-check node port: %+v (found %v)", f, ok)
+	}
+	if _, ok := findingAt(Walk(live("")), "spec.ports[0].nodePort"); ok {
+		t.Error("an allocated node port is reported")
+	}
+	// Ownership reset: a later update owns only a label, so neither port's
+	// provenance is known and both stay findings.
+	var reset map[string]any
+	js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[{"manager":"m","fieldsV1":{"f:metadata":{"f:labels":{"f:tier":{}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+	if err := json.Unmarshal([]byte(js), &reset); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
+		if f, ok := findingAt(Walk(reset), p); !ok || f.Class != FullKubernetes {
+			t.Errorf("reset ownership: %s %+v (found %v)", p, f, ok)
+		}
+	}
+	// Ownership reset, then an apply that claims each port's anchor alone
+	// (the port entry, externalTrafficPolicy) and not spec.type: that is no
+	// record of the request that allocated the ports, so both stay findings.
+	var claimed map[string]any
+	js = `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[` +
+		`{"manager":"kubectl-label","operation":"Update","fieldsV1":{"f:metadata":{"f:labels":{"f:tier":{}}}}},` +
+		`{"manager":"kubectl","operation":"Apply","fieldsV1":{"f:spec":{"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+	if err := json.Unmarshal([]byte(js), &claimed); err != nil {
+		t.Fatal(err)
+	}
+	if class, findings := Classify(claimed); class != FullKubernetes {
+		t.Errorf("reset, then an apply of the anchors alone: class %s; want full-kubernetes: %+v", class, findings)
+	}
+	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
+		if f, ok := findingAt(Walk(claimed), p); !ok || f.Class != FullKubernetes {
+			t.Errorf("reset, then an apply of the anchors alone: %s %+v (found %v)", p, f, ok)
+		}
+	}
+	// Split ownership: one manager typed the Service, a second set
+	// externalTrafficPolicy and added a port. The first manager's port is
+	// allocated; the second's is a finding whether or not it owns the
+	// nodePort: claims split between managers establish no allocation
+	// (#3386).
+	split := func(second string) map[string]any {
+		var m map[string]any
+		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[` +
+			`{"manager":"a","operation":"Apply","fieldsV1":{"f:spec":{"f:type":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}},` +
+			`{"manager":"b","operation":"Update","fieldsV1":{"f:spec":{"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":443,\"protocol\":\"TCP\"}":{` + second + `"f:port":{}}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000},{"port":443,"protocol":"TCP","nodePort":31443}]}}`
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	for _, second := range []string{"", `"f:nodePort":{},`} {
+		findings := Walk(split(second))
+		if f, ok := findingAt(findings, "spec.ports[1].nodePort"); !ok || f.Class != FullKubernetes {
+			t.Errorf("split ownership %q: second manager's node port: %+v (found %v)", second, f, ok)
+		}
+		if _, ok := findingAt(findings, "spec.ports[0].nodePort"); ok {
+			t.Errorf("split ownership %q: the first manager's allocated node port is reported", second)
+		}
+	}
+}
+
+// A claim's data source is classified explicitly, whether the claim is
+// standalone or a StatefulSet's claim template: a snapshot restore is out of
+// scope, never an empty native volume.
+func TestWalk_ClaimDataSource(t *testing.T) {
+	const pvc = "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: c}\nspec:\n  accessModes: [ReadWriteOnce]\n  storageClassName: fast\n  resources: {requests: {storage: 1Gi}}\n"
+	const sts = `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers: [{name: c, image: i}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 1Gi}}
+`
+	snapshot := "{apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: s}"
+	cases := []struct {
+		name, doc, path string
+		want            Class
+		row             *Rule
+	}{
+		{"claim", pvc, "", Native, nil},
+		{"claim from snapshot", pvc + "  dataSource: " + snapshot + "\n", "spec.dataSource", Unsupported, rSnapshotSource},
+		{"claim from snapshot ref", pvc + "  dataSourceRef: " + snapshot + "\n", "spec.dataSourceRef", Unsupported, rSnapshotSource},
+		{"claim clone", pvc + "  dataSource: {kind: PersistentVolumeClaim, name: other}\n", "spec.dataSource", FullKubernetes, rVolumeSource},
+		{"claim populator", pvc + "  dataSourceRef: {apiGroup: example.com, kind: Populator, name: p}\n", "spec.dataSourceRef", FullKubernetes, rVolumeSource},
+		{"claim unknown field", pvc + "  frob: 1\n", "spec.frob", FullKubernetes, rUnknownField},
+		{"template", sts, "", Native, nil},
+		{"template from snapshot", sts + "        dataSource: " + snapshot + "\n", "spec.volumeClaimTemplates[0].spec.dataSource", Unsupported, rSnapshotSource},
+		{"ephemeral from snapshot", podWith("  volumes: [{name: e, ephemeral: {volumeClaimTemplate: {spec: {dataSource: " + snapshot + "}}}}]\n"), "spec.volumes[e].ephemeral.volumeClaimTemplate.spec.dataSource", Unsupported, rSnapshotSource},
+	}
+	for _, c := range cases {
+		class, findings := Classify(doc(t, c.doc))
+		if class != c.want {
+			t.Errorf("%s: class %s; want %s: %+v", c.name, class, c.want, findings)
+		}
+		if c.row == nil {
+			continue
+		}
+		if f, ok := findingAt(findings, c.path); !ok || f.Row != c.row.Name() || f.Class != c.want {
+			t.Errorf("%s: %s: %+v (found %v); want %q", c.name, c.path, f, ok, c.row.Name())
+		}
+	}
+}
+
+// A PersistentVolume is full Kubernetes by its kind, and its host access is
+// still named at its field with the launch-policy reason.
+func TestWalk_PersistentVolumeHostPath(t *testing.T) {
+	class, findings := Classify(doc(t, `apiVersion: v1
+kind: PersistentVolume
+metadata: {name: pv}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: manual
+  hostPath: {path: /data}
+`))
+	if class != FullKubernetes {
+		t.Errorf("class %s; want full-kubernetes", class)
+	}
+	f, ok := findingAt(findings, "spec.hostPath")
+	if !ok || f.Row != rHost.Name() || f.Reason != launchPolicy || f.Class != FullKubernetes {
+		t.Errorf("spec.hostPath: %+v (found %v); want the host-access finding", f, ok)
+	}
+	// An unlisted field of a PersistentVolume is named too.
+	if _, ok := findingAt(Walk(doc(t, "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: pv}\nspec: {frob: 1}\n")), "spec.frob"); !ok {
+		t.Error("unknown PersistentVolume field not named")
+	}
+}
+
 func TestWalk_DefaultsAreNative(t *testing.T) {
 	d := doc(t, `apiVersion: apps/v1
 kind: Deployment
@@ -356,10 +591,113 @@ status: {replicas: 1}
 	}
 }
 
+// job is a Job with spec lines appended.
+func job(spec string) string {
+	return "apiVersion: batch/v1\nkind: Job\nmetadata: {name: j}\nspec:\n  template:\n    spec: {containers: [{name: c, image: i}], restartPolicy: Never}\n" + spec
+}
+
 func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 	class, findings := Classify(doc(t, "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec: {containers: oops}\n"))
 	if f, ok := findingAt(findings, "spec.containers"); class != Unsupported || !ok {
 		t.Errorf("class %s, %+v", class, f)
+	}
+
+	// A known field of no rule of its own still has a type: a value of the
+	// wrong type is named at its path, never native.
+	for _, c := range []struct{ doc, path string }{
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: {repo: x}}]\n", "spec.containers[c].image"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, command: [1]}]\n", "spec.containers[c].command[0]"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, ports: [{containerPort: http}]}]\n", "spec.containers[c].ports[0].containerPort"},
+		{podWith("  hostNetwork: \"false\"\n"), "spec.hostNetwork"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: [p]}\nspec:\n  containers: [{name: c, image: i}]\n", "metadata.name"},
+		{svc("  type: [LoadBalancer]\n"), "spec.type"},
+		{"apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: \"80\"}]\n", "spec.ports[0].port"},
+		// Kubernetes number fields are integers: a quoted count or a
+		// fraction is malformed, not native.
+		{"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\nspec:\n  replicas: \"2\"\n  selector: {matchLabels: {app: d}}\n  template:\n    metadata: {labels: {app: d}}\n    spec: {containers: [{name: c, image: i}]}\n", "spec.replicas"},
+		{"apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: 80.5}]\n", "spec.ports[0].port"},
+		{`{"apiVersion":"v1","kind":"Service","metadata":{"name":"s"},"spec":{"ports":[{"port":80,"nodePort":30080.5}],"type":"NodePort"}}`, "spec.ports[0].nodePort"},
+		// Every known integer field is checked, not only those with a rule
+		// of their own: Job counts, HPA replica bounds and the rest.
+		{job("  parallelism: 1.5\n"), "spec.parallelism"},
+		{job("  completions: \"3\"\n"), "spec.completions"},
+		{job("  ttlSecondsAfterFinished: 0.5\n"), "spec.ttlSecondsAfterFinished"},
+		{job("  backoffLimitPerIndex: \"1\"\n"), "spec.backoffLimitPerIndex"},
+		{job("  maxFailedIndexes: 1.5\n"), "spec.maxFailedIndexes"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: 1.5, maxReplicas: 3}\n", "spec.minReplicas"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: \"3\"}\n", "spec.maxReplicas"},
+		{"apiVersion: autoscaling/v1\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: 3, targetCPUUtilizationPercentage: 50.5}\n", "spec.targetCPUUtilizationPercentage"},
+		{podWith("  priority: \"10\"\n"), "spec.priority"},
+		{podWith("  securityContext: {runAsUser: 1000.5}\n"), "spec.securityContext.runAsUser"},
+		{podWith("  securityContext: {fsGroup: \"2000\"}\n"), "spec.securityContext.fsGroup"},
+		{podWith("  volumes: [{name: v, projected: {defaultMode: 420.5, sources: []}}]\n"), "spec.volumes[v].projected.defaultMode"},
+		{"apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: p}\nvalue: \"10\"\n", "value"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p, deletionGracePeriodSeconds: 1.5}\nspec:\n  containers: [{name: c, image: i}]\n", "metadata.deletionGracePeriodSeconds"},
+		// A whole number outside the field's Kubernetes integer type does
+		// not decode into it: int32 fields above 2^31-1 or below -2^31,
+		// int64 fields beyond 2^63, in YAML and in JSON.
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: 2147483648}\n", "spec.maxReplicas"},
+		{`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"h"},"spec":{"maxReplicas":2147483648}}`, "spec.maxReplicas"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: -2147483649, maxReplicas: 3}\n", "spec.minReplicas"},
+		{job("  parallelism: 4294967296\n"), "spec.parallelism"},
+		{podWith("  securityContext: {runAsUser: 9223372036854775808}\n"), "spec.securityContext.runAsUser"},
+		{`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p"},"spec":{"containers":[{"name":"c","image":"i"}],"activeDeadlineSeconds":1e19}}`, "spec.activeDeadlineSeconds"},
+	} {
+		class, findings := Classify(doc(t, c.doc))
+		f, ok := findingAt(findings, c.path)
+		if class != Unsupported || !ok || f.Row != rMalformed.Name() {
+			t.Errorf("%s: class %s, %+v (found %v); want the malformed finding: %+v", c.path, class, f, ok, findings)
+		}
+	}
+	// JSON numbers (a live cluster's stream) are numbers.
+	var m map[string]any
+	if err := json.Unmarshal([]byte(`{"apiVersion":"v1","kind":"Service","metadata":{"name":"s"},"spec":{"ports":[{"port":80,"protocol":"TCP"}]}}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if class, findings := Classify(m); class != Native {
+		t.Errorf("JSON Service: %s %+v", class, findings)
+	}
+	// The bounds themselves fit: int32 and int64 extremes are not
+	// malformed, and an int64 field takes a value beyond int32.
+	for _, y := range []string{
+		"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: -2147483648, maxReplicas: 2147483647}\n",
+		podWith("  securityContext: {runAsUser: 9223372036854775807, fsGroup: 4294967296}\n  activeDeadlineSeconds: 4294967296\n"),
+		`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"h"},"spec":{"maxReplicas":2147483647}}`,
+	} {
+		for _, f := range Walk(doc(t, y)) {
+			if f.Row == rMalformed.Name() {
+				t.Errorf("%q: in-range value reported malformed: %+v", y, f)
+			}
+		}
+	}
+	// A number kept as its token (json.Number) is checked by its exact
+	// value, not by the float64 it rounds to: -9223372036854775809 rounds
+	// to the int64 minimum but is below it (#3386).
+	for _, c := range []struct {
+		js        string
+		path      string
+		malformed bool
+	}{
+		{`{"securityContext":{"runAsUser":-9223372036854775809}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":9223372036854775808}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":-9223372036854775808}}`, "spec.securityContext.runAsUser", false},
+		{`{"securityContext":{"runAsUser":9223372036854775807}}`, "spec.securityContext.runAsUser", false},
+		{`{"securityContext":{"runAsUser":1000.5}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":1e3}}`, "spec.securityContext.runAsUser", false},
+		{`{"priority":2147483648}`, "spec.priority", true},
+		{`{"priority":-2147483648}`, "spec.priority", false},
+	} {
+		js := `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p"},"spec":{"containers":[{"name":"c","image":"i"}],` + c.js[1:] + `}`
+		dec := json.NewDecoder(strings.NewReader(js))
+		dec.UseNumber()
+		var m map[string]any
+		if err := dec.Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		f, ok := findingAt(Walk(m), c.path)
+		if got := ok && f.Row == rMalformed.Name(); got != c.malformed {
+			t.Errorf("%s: malformed %v, want %v: %+v", c.js, got, c.malformed, f)
+		}
 	}
 }
 
@@ -379,7 +717,7 @@ func TestClass_StringAndParse(t *testing.T) {
 }
 
 func TestLookup(t *testing.T) {
-	if kr, served, ok := Lookup("apps/v1", "Deployment"); !ok || !served || kr.Rule != rReplicas {
+	if kr, served, ok := Lookup("apps/v1", "Deployment"); !ok || !served || kr.Rule.Name() != rReplicas.Name() || kr.Rule == rReplicas {
 		t.Errorf("apps/v1 Deployment: %v %v %v", kr, served, ok)
 	}
 	if _, served, ok := Lookup("apps/v1beta1", "Deployment"); !ok || served {
@@ -390,11 +728,29 @@ func TestLookup(t *testing.T) {
 	}
 }
 
+// A caller that changes what Lookup returns changes no classification.
+func TestLookup_ResultIsDetached(t *testing.T) {
+	before, _ := Classify(doc(t, deploy))
+	kr, _, _ := Lookup("apps/v1", "Deployment")
+	kr.Rule.Class = Unsupported
+	kr.Rule.Concept = "changed"
+	kr.Rule.Rows[0] = "changed"
+	kr.Versions[0] = "v9"
+	after, findings := Classify(doc(t, deploy))
+	if after != before || findings[0].Row != rReplicas.Name() || findings[0].Reason == "changed" {
+		t.Errorf("classification changed: %s -> %s, %+v", before, after, findings[0])
+	}
+	again, served, _ := Lookup("apps/v1", "Deployment")
+	if !served || again.Rule.Class != Native || again.Rule.Rows[0] == "changed" || again.Versions[0] != "v1" {
+		t.Errorf("table entry changed: %+v %+v", again, again.Rule)
+	}
+}
+
 // docsTables renders the generated part of the engineering document.
 func docsTables() string {
 	var b strings.Builder
 	b.WriteString("| Kubernetes kind or field | Class | Native concept or reason | Note |\n|---|---|---|---|\n")
-	for _, r := range Rules {
+	for _, r := range ruleTable {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", r.Name(), r.Class, r.Concept, r.Note)
 	}
 	b.WriteString("\n| apiVersion | Kind | Rule |\n|---|---|---|\n")

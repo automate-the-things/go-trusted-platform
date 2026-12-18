@@ -863,6 +863,34 @@ func TestHandleGetTenantByName_NotFound(t *testing.T) {
 	}
 }
 
+// The SDK's GetTenantByName routes to /by-name/{name}; it must answer as
+// /name/{name} does, not fall through to GET /{id} with id "by-name".
+func TestHandleGetTenantByName_ByNameRoute(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-123", "my-tenant"))
+
+	h := newTestTenantHandlersWithMock(mgr)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	rr := executeTenantRequest(router, http.MethodGet, "/api/v1/tenants/by-name/my-tenant", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("Expected status %d, got %d", http.StatusOK, rr.Code)
+	}
+	var resp TenantResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+	if resp.ID != "tenant-123" || resp.Name != "my-tenant" {
+		t.Errorf("Expected tenant-123/my-tenant, got %q/%q", resp.ID, resp.Name)
+	}
+
+	rr = executeTenantRequest(router, http.MethodGet, "/api/v1/tenants/by-name/nonexistent", nil)
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("Expected status %d for an unknown name, got %d", http.StatusNotFound, rr.Code)
+	}
+}
+
 // =============================================================================
 // Update Tenant Handler Tests
 // =============================================================================

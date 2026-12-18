@@ -63,7 +63,8 @@ import (
 //	  (0x78-0x7B tpm2 carve)    0xDB-0xEB tenant
 //	0x80-0x88 ca (certs)          (0xE7-0xE8 retired, reserved)
 //	                            0xEC-0xEF pxe
-//	0x89-0x8F daemon            0xF0-0xF5 reserved (DEK, unwired)
+//	0x89-0x8C daemon            0xF0-0xF5 reserved (DEK, unwired)
+//	  (0x8D-0x8F reserved)
 //	                            0xF6-0xFB iam extended
 //	                            0xFC-0xFF pxe extended
 //
@@ -230,7 +231,8 @@ var quicWireOwners = []struct {
 	{0x78, 0x7B, "tpm2"},
 	{0x7C, 0x7F, "attestation"},
 	{0x80, 0x88, "ca"},
-	{0x89, 0x8F, "daemon"},
+	{0x89, 0x8C, "daemon"},
+	{0x8D, 0x8F, "reserved"}, // the removed service verbs (row daemon, #3329)
 	{0x90, 0x90, "cluster"},
 	{0x91, 0x97, "reserved"},
 	{0x98, 0x98, "daemon"},
@@ -457,9 +459,6 @@ var quicDispatchOpcodeIntents = map[string]dispatchOpcodeIntent{
 	"OpDaemonVersion":             {value: quicwire.OpDaemonVersion, mode: wireDirect, family: "daemon"},
 	"OpDaemonListServices":        {value: quicwire.OpDaemonListServices, mode: wireDirect, family: "daemon"},
 	"OpDaemonGetService":          {value: quicwire.OpDaemonGetService, mode: wireDirect, family: "daemon"},
-	"OpDaemonStartService":        {value: quicwire.OpDaemonStartService, mode: wireDirect, family: "daemon"},
-	"OpDaemonStopService":         {value: quicwire.OpDaemonStopService, mode: wireDirect, family: "daemon"},
-	"OpDaemonRestartService":      {value: quicwire.OpDaemonRestartService, mode: wireDirect, family: "daemon"},
 	"OpClusterCategory":           {value: quicwire.OpClusterCategory, mode: wireDirect, family: "cluster"},
 	"OpJWTVerify":                 {value: quicwire.OpJWTVerify, mode: reservedByte, family: "reserved"},
 	"OpJWTRefresh":                {value: quicwire.OpJWTRefresh, mode: reservedByte, family: "reserved"},
