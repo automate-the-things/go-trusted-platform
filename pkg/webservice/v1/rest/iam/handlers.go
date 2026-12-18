@@ -333,29 +333,36 @@ const (
 )
 
 // appReply is the fixed reply of an application route's failure: code
-// chooses the status through protorest.WriteError, text is the whole error
-// body, and service, when set, keeps the SERVICE_NOT_CONFIGURED
-// discriminator of the backend that named it.
+// chooses the status through protorest.WriteError and text is the whole
+// error body. notConfigured records that the backend answered the
+// SERVICE_NOT_CONFIGURED discriminator, apart from the service it named
+// (service, which may be empty), so the reply keeps the discriminator even
+// when no service was named.
 type appReply struct {
-	code    codes.Code
-	text    string
-	service string
+	code          codes.Code
+	text          string
+	service       string
+	notConfigured bool
 }
 
 func (e appReply) Error() string { return e.text }
 
 // GRPCStatus answers the reply's code, with the SERVICE_NOT_CONFIGURED
-// ErrorInfo when the backend named the service.
+// ErrorInfo (its reason and domain, and the service when one was named)
+// whenever the backend answered that discriminator.
 func (e appReply) GRPCStatus() *status.Status {
 	st := status.New(e.code, e.text)
-	if e.service == "" {
+	if !e.notConfigured {
 		return st
 	}
-	detailed, err := st.WithDetails(&errdetails.ErrorInfo{
-		Reason:   response.ReasonServiceNotConfigured,
-		Domain:   response.ErrorInfoDomain,
-		Metadata: map[string]string{"service": e.service},
-	})
+	info := &errdetails.ErrorInfo{
+		Reason: response.ReasonServiceNotConfigured,
+		Domain: response.ErrorInfoDomain,
+	}
+	if e.service != "" {
+		info.Metadata = map[string]string{"service": e.service}
+	}
+	detailed, err := st.WithDetails(info)
 	if err != nil {
 		return st
 	}
@@ -496,7 +503,8 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 		case sdkerrors.CodeNotFound:
 			return appReply{}, true
 		case sdkerrors.CodeUnavailable, sdkerrors.CodeSealed, sdkerrors.CodeNotInitialized:
-			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: wrappedNotConfiguredService(qb.Err)}, false
+			service, notConfigured := wrappedNotConfiguredService(qb.Err)
+			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: service, notConfigured: notConfigured}, false
 		default:
 			return appReply{code: grpcCodeOf(qb.Code), text: failText}, false
 		}
@@ -506,14 +514,15 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 		case codes.NotFound:
 			return appReply{}, true
 		case codes.Unavailable:
-			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: notConfiguredServiceOf(st)}, false
+			service, notConfigured := notConfiguredServiceOf(st)
+			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: service, notConfigured: notConfigured}, false
 		default:
 			return appReply{code: st.Code(), text: failText}, false
 		}
 	}
 	var notConfigured *embedded.ServiceNotConfiguredError
 	if errors.As(err, &notConfigured) {
-		return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: notConfigured.Service}, false
+		return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: notConfigured.Service, notConfigured: true}, false
 	}
 	var unknownMethod *embedded.UnknownMethodError
 	if errors.As(err, &unknownMethod) {
@@ -522,35 +531,37 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 	return appReply{code: codes.Unknown, text: failText}, false
 }
 
-// notConfiguredServiceOf answers the service a SERVICE_NOT_CONFIGURED
-// ErrorInfo on st names, or "" when it carries none.
-func notConfiguredServiceOf(st *status.Status) string {
+// notConfiguredServiceOf reports whether st carries the
+// SERVICE_NOT_CONFIGURED ErrorInfo (found) and the service it names, which
+// is "" when its metadata names none.
+func notConfiguredServiceOf(st *status.Status) (service string, found bool) {
 	for _, detail := range st.Details() {
 		info, ok := detail.(*errdetails.ErrorInfo)
 		if ok && info.GetReason() == response.ReasonServiceNotConfigured && info.GetDomain() == response.ErrorInfoDomain {
-			return info.GetMetadata()["service"]
+			return info.GetMetadata()["service"], true
 		}
 	}
-	return ""
+	return "", false
 }
 
 // wrappedNotConfiguredService answers the service a cause an SDK error wraps
 // names as not configured: an embedded ServiceNotConfiguredError, or a gRPC
 // status carrying the SERVICE_NOT_CONFIGURED ErrorInfo, anywhere in cause's
-// chain; "" when cause names none (#3416). An SDK Unavailable wrapping
-// either keeps the SERVICE_NOT_CONFIGURED discriminator on its 503.
-func wrappedNotConfiguredService(cause error) string {
+// chain; found reports that cause carries either, even when it names no
+// service (#3416). An SDK Unavailable wrapping either keeps the
+// SERVICE_NOT_CONFIGURED discriminator on its 503.
+func wrappedNotConfiguredService(cause error) (service string, found bool) {
 	if cause == nil {
-		return ""
+		return "", false
 	}
 	var notConfigured *embedded.ServiceNotConfiguredError
 	if errors.As(cause, &notConfigured) && notConfigured != nil {
-		return notConfigured.Service
+		return notConfigured.Service, true
 	}
 	if st, ok := status.FromError(cause); ok {
 		return notConfiguredServiceOf(st)
 	}
-	return ""
+	return "", false
 }
 
 // grpcCodeOf reads an SDK error code as the gRPC code it stands for
