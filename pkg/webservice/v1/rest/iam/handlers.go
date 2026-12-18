@@ -314,8 +314,8 @@ func (h *IAMHandlers) consistentTenant(next http.HandlerFunc) http.HandlerFunc {
 
 // handleAppError writes an application verb's failure. An explicit code (a
 // gRPC status or an SDK error, see explicitNotFound) decides first: NotFound
-// is 404 and any other code is mapped as handleError maps it, whatever it
-// wraps. Without one, a miss is decided by its type alone: ErrAppNotFound
+// is 404 and any other code is written by its code alone
+// (writeExplicitCode), never by its text, whatever it wraps. Without one, a miss is decided by its type alone: ErrAppNotFound
 // and ErrTenantNotFound are 404, and any other failure whose text merely
 // says "not found" (a backend's own diagnostic) is a server fault, 500,
 // never a 404 read from its words (#3336). Every 404 carries a fixed body
@@ -328,7 +328,7 @@ func (h *IAMHandlers) handleAppError(w http.ResponseWriter, r *http.Request, err
 			h.respWriter.Error404(w, r, ErrAppNotFound{TenantID: h.getTenantID(r), AppID: h.getAppID(r)})
 			return
 		}
-		h.mapError(w, r, err, false)
+		h.writeExplicitCode(w, r, err)
 		return
 	}
 	if isTenantMiss(err) {
@@ -365,7 +365,8 @@ func isTenantMiss(err error) bool {
 }
 
 // handleListAppsError maps a list failure: an explicit code decides first
-// (NotFound is the unknown tenant, any other code is mapped as it is). A
+// (NotFound is the unknown tenant, any other code is written by its code
+// alone, see writeExplicitCode). A
 // list takes no application, so its only miss is the tenant
 // (ErrTenantNotFound by value or pointer); an ErrAppNotFound in either form
 // is a server fault, never a 404. A 404 carries a fixed body built from the
@@ -378,7 +379,7 @@ func (h *IAMHandlers) handleListAppsError(w http.ResponseWriter, r *http.Request
 			h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
 			return
 		}
-		h.mapError(w, r, err, false)
+		h.writeExplicitCode(w, r, err)
 		return
 	}
 	var appMiss ErrAppNotFound
@@ -392,6 +393,60 @@ func (h *IAMHandlers) handleListAppsError(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.mapError(w, r, err, false)
+}
+
+// writeExplicitCode writes a failure that carries an explicit code (an SDK
+// error or a gRPC status, see explicitNotFound) by that code alone: its
+// text never chooses the status, so a backend diagnostic that says
+// "invalid" or "permission denied" under Unavailable stays a 500 (#3406).
+// An SDK error's code is read as the gRPC code it stands for, and both are
+// written as handleGRPCError writes them; Unimplemented (an outer
+// ErrAppOperationUnsupported, too) is 501 and any unmapped code is 500.
+func (h *IAMHandlers) writeExplicitCode(w http.ResponseWriter, r *http.Request, err error) {
+	code := status.Code(err)
+	written := err
+	if code != codes.Unimplemented {
+		var qb *sdkerrors.QBError
+		if errors.As(err, &qb) {
+			code = grpcCodeOf(qb.Code)
+			written = status.Error(code, err.Error())
+		}
+	}
+	switch code {
+	case codes.Unimplemented, codes.FailedPrecondition:
+		protorest.WriteError(w, r, h.respWriter, written)
+	case codes.NotFound:
+		h.respWriter.Error404(w, r, err)
+	case codes.InvalidArgument, codes.AlreadyExists, codes.OutOfRange:
+		h.respWriter.Error400(w, r, err)
+	case codes.PermissionDenied, codes.Unauthenticated:
+		h.respWriter.Error401(w, r, err)
+	default:
+		h.respWriter.Error500(w, r, err)
+	}
+}
+
+// grpcCodeOf reads an SDK error code as the gRPC code it stands for; a code
+// with no counterpart here is Unknown, which writeExplicitCode writes as 500.
+func grpcCodeOf(code sdkerrors.ErrorCode) codes.Code {
+	switch code {
+	case sdkerrors.CodeNotFound:
+		return codes.NotFound
+	case sdkerrors.CodeInvalidInput:
+		return codes.InvalidArgument
+	case sdkerrors.CodeAlreadyExists:
+		return codes.AlreadyExists
+	case sdkerrors.CodeUnauthorized:
+		return codes.Unauthenticated
+	case sdkerrors.CodeForbidden:
+		return codes.PermissionDenied
+	case sdkerrors.CodePreconditionFailed:
+		return codes.FailedPrecondition
+	case sdkerrors.CodeUnimplemented:
+		return codes.Unimplemented
+	default:
+		return codes.Unknown
+	}
 }
 
 func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err error) {
@@ -409,8 +464,11 @@ func (h *IAMHandlers) mapError(w http.ResponseWriter, r *http.Request, err error
 	// SERVICE_NOT_CONFIGURED 503, never 500.
 	// A list's missing index record is a server fault: 500 before any text
 	// is read, so no word in it chooses another status (#3406).
+	// An application lookup the backend did not confirm is a 500 by its
+	// type, too, so it reads the same for a foreign and an absent ID.
 	var listRecordMissing errAppListRecordMissing
-	if errors.As(err, &listRecordMissing) {
+	var lookupUnconfirmed errAppLookupUnconfirmed
+	if errors.As(err, &listRecordMissing) || errors.As(err, &lookupUnconfirmed) {
 		h.respWriter.Error500(w, r, err)
 		return
 	}
