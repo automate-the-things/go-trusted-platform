@@ -26,6 +26,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 )
@@ -389,5 +390,144 @@ func TestInit_PreflightRefusesDisabledResolverScheme(t *testing.T) {
 				t.Fatal("a datastore opened before the refused backend")
 			}
 		})
+	}
+}
+
+
+// TestInit_PreflightRefusesUnusableResolver checks that an enabled resolver
+// that cannot resolve the IPAM backend reference is refused before any
+// datastore opens: idevid:// with no IDevID configured (getIDevIDDecrypter
+// refuses it, so no idevid:// resolver registers), and xkms://, whose
+// client adapter refuses every key.
+func TestInit_PreflightRefusesUnusableResolver(t *testing.T) {
+	for _, tc := range []struct {
+		ref    string
+		enable func(*SecretsConfig)
+		want   error
+	}{
+		{"idevid://Y2lwaGVydGV4dA==", func(c *SecretsConfig) { c.Encrypted = true }, ErrIDevIDNotConfigured{}},
+		{"xkms://tpm2/ipam-backend", func(c *SecretsConfig) { c.XKMS = true }, ErrXKMSNotAvailable{}},
+	} {
+		t.Run(strings.SplitN(tc.ref, ":", 2)[0], func(t *testing.T) {
+			a := secretsFileBackendApp(t, "memory")
+			tc.enable(a.SecretsConfig)
+			a.SDNConfig.IPAM.Backend = tc.ref
+			factories := stubStoresFn(t, nil)
+
+			_, err := a.Init(context.Background(), nil)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("want %T, got %v", tc.want, err)
+			}
+			if len(*factories) != 0 || a.daoFactory != nil || a.Storage != nil {
+				t.Fatal("a datastore opened before the unusable backend reference was refused")
+			}
+		})
+	}
+}
+
+// errStopFailed is the shutdown failure stopFailingFactory reports.
+var errStopFailed = errors.New("factory shutdown failed")
+
+// stopFailingFactory is a lifecycleFactoryStub whose first failStops Stop
+// calls fail and leave it started.
+type stopFailingFactory struct {
+	lifecycleFactoryStub
+	failStops int
+}
+
+func (f *stopFailingFactory) Stop(ctx context.Context) error {
+	if f.failStops > 0 {
+		f.failStops--
+		f.stops++
+		return errStopFailed
+	}
+	return f.lifecycleFactoryStub.Stop(ctx)
+}
+
+// TestInit_RetryKeepsFactoryWhoseShutdownFailed checks that a refused
+// attempt whose factory does not shut down keeps the factory attached and
+// returns the shutdown error, that a retry opens no replacement while the
+// factory still does not shut down, and that one opens once it has.
+func TestInit_RetryKeepsFactoryWhoseShutdownFailed(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	missing := "file://" + t.TempDir() + "/missing"
+	first := &stopFailingFactory{failStops: 2}
+	var opened []datastore.Factory
+	original := initStoresFn
+	initStoresFn = func(a *App) error {
+		if a.daoFactory == nil {
+			var factory datastore.Factory = &lifecycleFactoryStub{}
+			if len(opened) == 0 {
+				factory = first
+			}
+			opened = append(opened, factory)
+			a.daoFactory = factory
+			if err := factory.(datastore.LifecycleFactory).Start(context.Background()); err != nil {
+				return err
+			}
+		}
+		if a.Storage == nil {
+			a.Storage = &objectStorageStub{}
+		}
+		// Secret resolution cannot read this field: the attempt is refused
+		// after the datastores opened.
+		a.Hostname = missing
+		return nil
+	}
+	t.Cleanup(func() { initStoresFn = original })
+	initAgain := func() error {
+		a.Hostname = "node-1"
+		_, err := a.Init(context.Background(), nil)
+		return err
+	}
+
+	err := initAgain()
+	if !errors.Is(err, errStopFailed) || !strings.Contains(err.Error(), "bootstrap secret resolution") {
+		t.Fatalf("want the refusal joined with the shutdown error, got %v", err)
+	}
+	if a.daoFactory != first || a.Storage == nil {
+		t.Fatal("the refused attempt dropped a factory that did not shut down")
+	}
+
+	err = initAgain()
+	if !errors.Is(err, errStopFailed) || strings.Contains(err.Error(), "bootstrap secret resolution") {
+		t.Fatalf("want the retry refused on the held factory before secret resolution, got %v", err)
+	}
+	if len(opened) != 1 || a.daoFactory != first {
+		t.Fatalf("the retry opened a replacement while the factory was held (%d opened)", len(opened))
+	}
+
+	err = initAgain()
+	if errors.Is(err, errStopFailed) || err == nil {
+		t.Fatalf("want the retry past the released factory, got %v", err)
+	}
+	if first.IsStarted() || len(opened) != 2 {
+		t.Fatalf("the retry did not release the held factory and open its own (%d opened)", len(opened))
+	}
+}
+
+// failingCloseTPM is a closableTPM whose Close fails.
+type failingCloseTPM struct {
+	closableTPM
+}
+
+func (c *failingCloseTPM) Close() error {
+	c.closes++
+	return errStopFailed
+}
+
+// TestAbandonStores_KeepsTPMWhoseCloseFailed checks that a TPM the attempt
+// opened and could not close stays attached and is closed again on release.
+func TestAbandonStores_KeepsTPMWhoseCloseFailed(t *testing.T) {
+	tpm := &failingCloseTPM{closableTPM{mockTPM: &mockTPM{}}}
+	a := &App{TPM: tpm}
+	if err := a.abandonStores(context.Background(), false, false, true); !errors.Is(err, errStopFailed) {
+		t.Fatalf("want the close error, got %v", err)
+	}
+	if a.TPM != tpm || a.reopenTPM {
+		t.Fatal("a TPM that did not close was dropped")
+	}
+	if err := a.releaseHeldStores(context.Background()); !errors.Is(err, errStopFailed) || tpm.closes != 2 {
+		t.Fatalf("release did not close the held TPM again (closes %d): %v", tpm.closes, err)
 	}
 }

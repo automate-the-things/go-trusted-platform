@@ -269,7 +269,15 @@ func (s *EmbeddedServer) waitForReadyWith(ctx context.Context, srv startedReport
 	}
 }
 
-// Stop gracefully shuts down the embedded QuicBaaS server.
+// shutdownEmbeddedServer shuts the QuicBaaS server down. Tests replace it to
+// make a shutdown fail.
+var shutdownEmbeddedServer = func(ctx context.Context, server *quicbaassdk.Server) error {
+	return server.Shutdown(ctx)
+}
+
+// Stop gracefully shuts down the embedded QuicBaaS server. A failed
+// shutdown is returned, and the server stays started so Stop can be called
+// again.
 func (s *EmbeddedServer) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -283,8 +291,12 @@ func (s *EmbeddedServer) Stop(ctx context.Context) error {
 	}
 
 	if s.server != nil {
-		if err := s.server.Shutdown(ctx); err != nil {
+		if err := shutdownEmbeddedServer(ctx, s.server); err != nil {
+			// The server may still hold its listeners and data
+			// directory: it stays started, so the caller sees the
+			// failure and a later Stop tries again.
 			s.logger.Warn("QuicBaaS embedded server shutdown error", "error", err)
+			return ErrOperationFailed{Operation: "embedded server shutdown", Cause: err}
 		}
 	}
 
