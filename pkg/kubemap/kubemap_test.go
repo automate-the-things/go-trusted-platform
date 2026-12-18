@@ -411,12 +411,14 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 			var m map[string]any
 			y := strings.ReplaceAll(string(b), `"2026-12-01T00:00:00Z"`, `2026-12-01T00:00:00Z`)
 			y = strings.ReplaceAll(y, `"2026-12-01T00:00:05Z"`, `2026-12-01T00:00:05Z`)
-			return m, yaml.Unmarshal([]byte(y), &m)
+			err := yaml.Unmarshal([]byte(y), &m)
+			return m, err
 		},
 		"creationTimestamp +00:00": func() (map[string]any, error) {
 			var m map[string]any
 			js := strings.Replace(string(b), `"creationTimestamp":"2026-12-01T00:00:00Z"`, `"creationTimestamp":"2026-12-01T00:00:00+00:00"`, 1)
-			return m, json.Unmarshal([]byte(js), &m)
+			err := json.Unmarshal([]byte(js), &m)
+			return m, err
 		},
 	}
 	for name, decode := range spellings {
