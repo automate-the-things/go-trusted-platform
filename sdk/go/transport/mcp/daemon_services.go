@@ -42,6 +42,9 @@ type daemonServiceRecordJSON struct {
 	StartCount uint64 `json:"startCount"`
 	StopCount  uint64 `json:"stopCount"`
 	LastError  string `json:"lastError"`
+	// StartedAtNanos is the sub-second part of the start time; a daemon
+	// that does not send it leaves the millisecond startedAt (#3429).
+	StartedAtNanos *int64 `json:"startedAtNanos"`
 }
 
 func (r daemonServiceRecordJSON) record() daemonwire.Record {
@@ -55,6 +58,9 @@ func (r daemonServiceRecordJSON) record() daemonwire.Record {
 	}
 	if r.StartedAt > 0 {
 		rec.StartedAt = time.UnixMilli(r.StartedAt)
+		if r.StartedAtNanos != nil {
+			rec.StartedAt = time.Unix(r.StartedAt/1000, *r.StartedAtNanos)
+		}
 	}
 	return rec
 }

@@ -31,12 +31,14 @@ import (
 )
 
 // newServiceReadsFixture is a daemon Service with tpm running for 1h2m5s
-// (on a fixed clock, whole seconds) and dns never started.
+// (on a fixed clock, started at a time with nonzero nanoseconds, so a
+// transport that drops the fraction fails proto.Equal, #3429) and dns never
+// started.
 func newServiceReadsFixture(t *testing.T) (*Service, *recordingManagedService) {
 	t.Helper()
 	svc, err := NewService(DefaultConfig())
 	require.NoError(t, err)
-	started := time.Unix(1_700_000_000, 0)
+	started := time.Unix(1_700_000_000, 123_456_789)
 	svc.now = func() time.Time { return started }
 	tpm := &recordingManagedService{name: "tpm"}
 	require.NoError(t, svc.RegisterService(tpm))
@@ -86,6 +88,7 @@ func requireServiceReadsMatchGRPC(t *testing.T, svc *Service, backend *recording
 	require.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, tpm.GetService().GetStatus())
 	require.Equal(t, platformv1.HealthStatus_HEALTH_STATUS_HEALTHY, tpm.GetService().GetHealth())
 	require.Equal(t, uint64(3725), tpm.GetService().GetUptimeSeconds())
+	require.Equal(t, int32(123_456_789), tpm.GetService().GetStartedAt().GetNanos(), "the start time keeps its nanoseconds")
 
 	sdn := &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_SDN}
 	_, err = svc.GetServiceStatus(ctx, sdn)
