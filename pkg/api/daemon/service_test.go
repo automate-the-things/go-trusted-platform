@@ -15,6 +15,8 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -418,23 +420,47 @@ func TestService_GetVersion(t *testing.T) {
 }
 
 func TestService_ListServices(t *testing.T) {
-	t.Run("refuses a types or statuses filter", func(t *testing.T) {
+	t.Run("filters by types and statuses", func(t *testing.T) {
 		svc, err := NewService(DefaultConfig())
 		if err != nil {
 			t.Fatalf("NewService() error: %v", err)
 		}
 		_ = svc.RegisterService(newMockService("tpm"))
+		_ = svc.RegisterService(newMockService("dns"))
+
+		names := func(req *platformv1.ListServicesRequest) []string {
+			t.Helper()
+			resp, err := svc.ListServices(context.Background(), req)
+			if err != nil {
+				t.Fatalf("ListServices(%v) error = %v", req, err)
+			}
+			var out []string
+			for _, s := range resp.GetServices() {
+				out = append(out, s.GetName())
+			}
+			sort.Strings(out)
+			return out
+		}
+		tpm, sdn := platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType_SERVICE_TYPE_SDN
+		stopped, running := platformv1.ServiceStatus_SERVICE_STATUS_STOPPED, platformv1.ServiceStatus_SERVICE_STATUS_RUNNING
+		if got := names(&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpm, sdn}}); fmt.Sprint(got) != "[tpm]" {
+			t.Errorf("types tpm,sdn = %v; want [tpm]", got)
+		}
+		if got := names(&platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{stopped}}); fmt.Sprint(got) != "[dns tpm]" {
+			t.Errorf("status stopped = %v; want [dns tpm]", got)
+		}
+		if got := names(&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpm}, Statuses: []platformv1.ServiceStatus{running}}); len(got) != 0 {
+			t.Errorf("tpm running = %v; want none", got)
+		}
 
 		for _, req := range []*platformv1.ListServicesRequest{
-			{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM}},
-			{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_STOPPED}},
+			{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED}},
+			{Types: []platformv1.ServiceType{platformv1.ServiceType(99)}},
+			{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED}},
 		} {
 			resp, err := svc.ListServices(context.Background(), req)
-			if status.Code(err) != codes.InvalidArgument {
-				t.Errorf("ListServices(%v) error = %v; want InvalidArgument", req, err)
-			}
-			if resp != nil {
-				t.Errorf("ListServices(%v) = %v; want no response", req, resp)
+			if status.Code(err) != codes.InvalidArgument || resp != nil {
+				t.Errorf("ListServices(%v) = %v, %v; want InvalidArgument", req, resp, err)
 			}
 		}
 	})

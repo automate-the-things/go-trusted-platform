@@ -2121,6 +2121,9 @@ func getIntSlice(args map[string]interface{}, key string) []int {
 }
 
 func getStringSlice(args map[string]interface{}, key string) []string {
+	if v, ok := args[key].([]string); ok {
+		return v
+	}
 	if v, ok := args[key].([]interface{}); ok {
 		result := make([]string, 0, len(v))
 		for _, item := range v {

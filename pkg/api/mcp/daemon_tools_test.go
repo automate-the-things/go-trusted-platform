@@ -90,6 +90,25 @@ func TestDaemonToolExecution(t *testing.T) {
 		}
 	})
 
+	t.Run("executeDaemonListServices passes its filter", func(t *testing.T) {
+		svc := newMockServiceProvider()
+		registry := NewToolRegistry(svc, log)
+
+		_, err := registry.ExecuteTool(ctx, "platform_daemon_list_services", map[string]interface{}{
+			"types":    []interface{}{"tpm", "dns"},
+			"statuses": []interface{}{"running"},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := svc.daemonListServicesTypes; len(got) != 2 || got[0] != "tpm" || got[1] != "dns" {
+			t.Errorf("types = %v, want [tpm dns]", got)
+		}
+		if got := svc.daemonListServicesStatuses; len(got) != 1 || got[0] != "running" {
+			t.Errorf("statuses = %v, want [running]", got)
+		}
+	})
+
 	t.Run("executeDaemonListServices service error", func(t *testing.T) {
 		svc := newMockServiceProvider()
 		svc.daemonListServicesFunc = func(ctx context.Context) (interface{}, error) {

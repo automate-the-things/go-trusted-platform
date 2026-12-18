@@ -644,22 +644,63 @@ func (s *Service) GetServiceStatus(ctx context.Context, req *platformv1.GetServi
 	}, nil
 }
 
-// errListFilterUnsupported is a ListServicesRequest carrying a types or
-// statuses filter. The daemon's service list is not filtered, so the request
-// is refused rather than answered with the whole registry. It stays private:
-// callers receive a codes.InvalidArgument status, never this type (#3429).
-type errListFilterUnsupported struct{}
-
-// Error implements the error interface.
-func (errListFilterUnsupported) Error() string {
-	return "the daemon service list takes no types or statuses filter"
+// errListFilterValue is a ListServicesRequest filter value that names no
+// service type or no service status (UNSPECIFIED or a value this daemon does
+// not know). It stays private; callers receive codes.InvalidArgument.
+type errListFilterValue struct {
+	field string
+	value string
 }
 
-// ListServices returns a list of all managed services. A request with any
-// Types or Statuses is refused with codes.InvalidArgument.
+// Error implements the error interface.
+func (e errListFilterValue) Error() string {
+	return fmt.Sprintf("list services: %s filter value %s names no daemon service %s", e.field, e.value, e.field)
+}
+
+// serviceListFilter is the parsed Types and Statuses of a
+// ListServicesRequest; an empty set matches every service.
+type serviceListFilter struct {
+	types    map[platformv1.ServiceType]bool
+	statuses map[platformv1.ServiceStatus]bool
+}
+
+// newServiceListFilter parses the request's filter, refusing a type with no
+// daemon service name or a status that is not one a service reports.
+func newServiceListFilter(req *platformv1.ListServicesRequest) (serviceListFilter, error) {
+	f := serviceListFilter{
+		types:    make(map[platformv1.ServiceType]bool, len(req.GetTypes())),
+		statuses: make(map[platformv1.ServiceStatus]bool, len(req.GetStatuses())),
+	}
+	for _, t := range req.GetTypes() {
+		if _, err := knownServiceName(t); err != nil {
+			return f, errListFilterValue{field: "type", value: t.String()}
+		}
+		f.types[t] = true
+	}
+	for _, st := range req.GetStatuses() {
+		if _, ok := serviceStatusNames[st]; !ok {
+			return f, errListFilterValue{field: "status", value: st.String()}
+		}
+		f.statuses[st] = true
+	}
+	return f, nil
+}
+
+// matches reports whether a service of type t in status st passes the filter.
+func (f serviceListFilter) matches(t platformv1.ServiceType, st platformv1.ServiceStatus) bool {
+	return (len(f.types) == 0 || f.types[t]) && (len(f.statuses) == 0 || f.statuses[st])
+}
+
+// ListServices returns the managed services. Types and Statuses filter the
+// list: a service is listed when its type is one of Types (or Types is
+// empty) and its status one of Statuses (or Statuses is empty). A filter
+// value naming no service type or status is codes.InvalidArgument. The QUIC
+// and MCP handlers pass their filter through here, so every transport
+// answers the same list (#3429).
 func (s *Service) ListServices(ctx context.Context, req *platformv1.ListServicesRequest) (*platformv1.ListServicesResponse, error) {
-	if len(req.GetTypes()) > 0 || len(req.GetStatuses()) > 0 {
-		return nil, status.Error(codes.InvalidArgument, errListFilterUnsupported{}.Error())
+	filter, err := newServiceListFilter(req)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	s.mu.RLock()
@@ -684,9 +725,14 @@ func (s *Service) ListServices(ctx context.Context, req *platformv1.ListServices
 		}
 
 		svcStatus := state.observedStatus()
+		svcType := serviceTypeFromName(name)
+		if !filter.matches(svcType, svcStatus) {
+			state.mu.RUnlock()
+			continue
+		}
 		info := &platformv1.ServiceInfo{
 			Name:          name,
-			Type:          serviceTypeFromName(name),
+			Type:          svcType,
 			Status:        svcStatus,
 			StartedAt:     startedAt,
 			UptimeSeconds: uptimeSeconds,
@@ -1065,6 +1111,45 @@ func serviceTypeFromName(name string) platformv1.ServiceType {
 // errUnknownServiceType is a request naming a ServiceType with no daemon
 // service name: SERVICE_TYPE_UNSPECIFIED or a value this daemon does not
 // know. It stays private; callers receive codes.InvalidArgument (#3429).
+// serviceStatusNames are the lower-case status names the daemon's QUIC, MCP
+// and REST records carry, for the statuses a service reports.
+var serviceStatusNames = map[platformv1.ServiceStatus]string{
+	platformv1.ServiceStatus_SERVICE_STATUS_STOPPED:  "stopped",
+	platformv1.ServiceStatus_SERVICE_STATUS_STARTING: "starting",
+	platformv1.ServiceStatus_SERVICE_STATUS_RUNNING:  "running",
+	platformv1.ServiceStatus_SERVICE_STATUS_STOPPING: "stopping",
+	platformv1.ServiceStatus_SERVICE_STATUS_ERROR:    "error",
+}
+
+// serviceStatusFromName maps a lower-case status name to its ServiceStatus;
+// an unknown name is SERVICE_STATUS_UNSPECIFIED, which a list filter refuses.
+func serviceStatusFromName(name string) platformv1.ServiceStatus {
+	for st, n := range serviceStatusNames {
+		if n == name {
+			return st
+		}
+	}
+	return platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED
+}
+
+// serviceTypesFromNames and serviceStatusesFromNames carry a name-keyed
+// transport's list filter (QUIC, MCP) into the ListServicesRequest.
+func serviceTypesFromNames(names []string) []platformv1.ServiceType {
+	out := make([]platformv1.ServiceType, 0, len(names))
+	for _, n := range names {
+		out = append(out, serviceTypeFromName(n))
+	}
+	return out
+}
+
+func serviceStatusesFromNames(names []string) []platformv1.ServiceStatus {
+	out := make([]platformv1.ServiceStatus, 0, len(names))
+	for _, n := range names {
+		out = append(out, serviceStatusFromName(n))
+	}
+	return out
+}
+
 type errUnknownServiceType struct {
 	serviceType platformv1.ServiceType
 }

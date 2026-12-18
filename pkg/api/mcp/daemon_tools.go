@@ -55,10 +55,19 @@ func (r *ToolRegistry) registerDaemonTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_daemon_list_services",
-		Description: "List all managed services",
+		Description: "List the managed services, optionally only those of the given types and statuses",
 		InputSchema: map[string]interface{}{
-			"type":       "object",
-			"properties": map[string]interface{}{},
+			"type": "object",
+			"properties": map[string]interface{}{
+				"types": map[string]interface{}{
+					"type": "array", "items": map[string]interface{}{"type": "string"},
+					"description": "Service names to list (tpm, sdn, compute, dns, acme, webservice, attestation); empty lists every type",
+				},
+				"statuses": map[string]interface{}{
+					"type": "array", "items": map[string]interface{}{"type": "string"},
+					"description": "Statuses to list (stopped, starting, running, stopping, error); empty lists every status",
+				},
+			},
 		},
 	})
 
@@ -124,7 +133,7 @@ func (r *ToolRegistry) executeDaemonVersion(ctx context.Context, args map[string
 
 // executeDaemonListServices lists all managed services.
 func (r *ToolRegistry) executeDaemonListServices(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	result, err := r.service.DaemonListServices(ctx)
+	result, err := r.service.DaemonListServices(ctx, getStringSlice(args, "types"), getStringSlice(args, "statuses"))
 	if err != nil {
 		return nil, &mcpwire.WrappedError{Msg: "daemon list services", Err: err}
 	}

@@ -65,17 +65,23 @@ func (r daemonServiceRecordJSON) record() daemonwire.Record {
 	return rec
 }
 
-// buildDaemonListServicesArgs sends no arguments: the tool takes no filter,
-// so a request that asks for one is refused rather than silently widened.
+// buildDaemonListServicesArgs carries the request's filter as service and
+// status names; the daemon applies it in the shared ListServices, so the
+// list matches gRPC's (#3429).
 func buildDaemonListServicesArgs(args interface{}) (map[string]interface{}, error) {
 	req, ok := args.(*platformv1.ListServicesRequest)
 	if !ok {
 		return nil, ErrUnexpectedArgsType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
 	}
-	if err := daemonwire.CheckListRequest(req); err != nil {
-		return nil, err
+	out := map[string]interface{}{}
+	types, statuses := daemonwire.ListFilter(req)
+	if len(types) > 0 {
+		out["types"] = types
 	}
-	return map[string]interface{}{}, nil
+	if len(statuses) > 0 {
+		out["statuses"] = statuses
+	}
+	return out, nil
 }
 
 // buildDaemonGetServiceArgs names the requested service by its daemon name.

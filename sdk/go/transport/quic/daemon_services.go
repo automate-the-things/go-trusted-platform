@@ -73,18 +73,23 @@ func (w daemonServiceInfoWire) record() daemonwire.Record {
 	return rec
 }
 
-// encodeDaemonListServicesRequest sends an empty request: the handler takes
-// no filter, so a request that asks for one is refused rather than silently
-// widened.
+// daemonListServicesRequestWire mirrors the server's
+// QUICDaemonListServicesRequest.
+type daemonListServicesRequestWire struct {
+	Types    []string `codec:"types"`
+	Statuses []string `codec:"statuses"`
+}
+
+// encodeDaemonListServicesRequest carries the request's filter as service
+// and status names; the daemon applies it in the shared ListServices, so
+// the list matches gRPC's (#3429).
 func encodeDaemonListServicesRequest(args interface{}) (interface{}, error) {
 	req, ok := args.(*platformv1.ListServicesRequest)
 	if !ok {
 		return nil, ErrInvalidArgsType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
 	}
-	if err := daemonwire.CheckListRequest(req); err != nil {
-		return nil, err
-	}
-	return map[string]string{}, nil
+	types, statuses := daemonwire.ListFilter(req)
+	return &daemonListServicesRequestWire{Types: types, Statuses: statuses}, nil
 }
 
 // encodeDaemonGetServiceRequest names the requested service by its daemon
