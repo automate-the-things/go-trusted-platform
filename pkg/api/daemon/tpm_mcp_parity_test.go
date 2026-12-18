@@ -283,6 +283,8 @@ func TestTPMParity_Seal(t *testing.T) {
 	assert.Equal(t, codes.Unimplemented, status.Code(grpcPCRErr))
 	assert.Equal(t, codes.Unimplemented, status.Code(mcpPCRErr))
 	assert.Equal(t, seals, tpm.seals, "a PCR-bound seal reached the TPM without its policy")
+	_, optsErr := buildSealOptions(tpm, "app-key", "", []uint32{0, 7}, platformv1.PCRBank(0))
+	require.ErrorIs(t, optsErr, ErrTPMPCRSealNotSupported)
 
 	_, grpcErr := grpcSvc.Seal(ctx, &platformv1.SealRequest{})
 	_, mcpErr := mcp.TPMSeal(ctx, nil, nil, "", "")

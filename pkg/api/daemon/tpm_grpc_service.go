@@ -761,7 +761,7 @@ func (s *TPMGRPCService) Seal(
 		slog.String("pcr_bank", req.GetPcrBank().String()))
 
 	opts, err := buildSealOptions(tpm, req.GetCn(), req.GetPassword(), req.GetPcrIndices(), req.GetPcrBank())
-	if errors.Is(err, errPCRSealUnsupported) {
+	if errors.Is(err, ErrTPMPCRSealNotSupported) {
 		return nil, status.Error(codes.Unimplemented, err.Error())
 	}
 	if err != nil {
@@ -800,9 +800,8 @@ func (s *TPMGRPCService) Seal(
 // from the live PlatformPolicyDigest; using PSRK as the parent
 // for ad-hoc seals fails with TPM_RC_AUTH_FAIL whenever a measured
 // PCR (kernel/initrd at PCR 9, IMA at 10, etc.) has drifted since
-// provisioning. PCR-binding the *sealed object* (via TPMPolicy
-// below) still works and is what an operator wants when they tick
-// "seal to PCRs 7,9" in the UI.
+// provisioning. A seal that asks for PCR binding is refused with
+// ErrTPMPCRSealNotSupported: the SDK has no inline PCR seal policy.
 //
 // When everything is empty we still go through the SSRK path so
 // fresh-from-the-WebUI seal calls succeed without the operator
@@ -837,20 +836,16 @@ func buildSealOptions(tpm quicbaassdk.TrustedPlatformModule, cn, password string
 		// policy (KeyAttributes.TPMPolicy) created in pkg/tpmpolicy, which
 		// the SDK TrustedPlatformModule cannot create. Refuse rather than
 		// seal without the PCR binding the caller asked for.
-		return nil, fmt.Errorf("%w (PCRs %v, bank %s)", errPCRSealUnsupported, pcrIndices, bank)
+		return nil, fmt.Errorf("%w (PCRs %v, bank %s)", ErrTPMPCRSealNotSupported, pcrIndices, bank)
 	}
 
 	return opts, nil
 }
 
-// errPCRSealUnsupported answers a seal that asks for PCR binding: the
+// ErrTPMPCRSealNotSupported answers a seal that asks for PCR binding: the
 // go-quicbaas v0.16.2 SDK has no inline PCR seal policy.
-var errPCRSealUnsupported = errors.New("PCR-bound sealing is not supported by the go-quicbaas v0.16.2 SDK")
+var ErrTPMPCRSealNotSupported = errors.New("PCR-bound sealing is not supported by the go-quicbaas v0.16.2 SDK")
 
-// pcrBankToTPMAlg translates the proto PCRBank enum into the go-tpm
-// TPMIAlgHash that xkms expects. Defaults to SHA-256, which is the
-// canonical TPM 2.0 bank present on every device the platform
-// supports.
 // encodeSealedData serializes the TPM2B_PUBLIC + TPM2B_PRIVATE pair
 // into a length-prefixed byte stream that the SDK can round-trip
 // back to the server during Unseal. Layout:
