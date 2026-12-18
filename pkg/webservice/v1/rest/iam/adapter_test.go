@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	qrdbapi "github.com/jeremyhahn/go-qrdb/pkg/api"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -46,6 +45,10 @@ func TestStoreRecordMiss_TypeDecidesNotText(t *testing.T) {
 		assert.False(t, isAppMiss(untyped), "%v", untyped)
 		assert.Same(t, untyped, listAppsError("tenant-a", untyped), "%v", untyped)
 	}
+	// The store's not-found constructor carries a message-only cause: still a
+	// record miss.
+	plainMiss := quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "iam.kv.get", "application not found")
+	assert.True(t, isAppMiss(plainMiss))
 	// Another typed store failure is no miss.
 	unavailable := &quicbaassdk.DatabaseError{Code: quicbaassdk.ErrUnavailable, Op: "iam.kv.get"}
 	assert.False(t, isAppMiss(unavailable))
@@ -117,13 +120,35 @@ func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 // missing-shard answer, which carries the same ErrNotFound code as a missing
 // record, is no application miss: read by its cause's type, bare or
 // wrapped, it passes through GetApp as it is and the handler answers 500.
+// testShardNotFound has the shape of the pinned store's missing-shard cause.
+type testShardNotFound struct{ ShardID uint64 }
+
+func (e *testShardNotFound) Error() string { return fmt.Sprintf("shard %d not found", e.ShardID) }
+
+// testShardNotFoundInMode has the shape of the pinned store's cause for a
+// shard missing in the node's mode.
+type testShardNotFoundInMode struct {
+	ShardID uint64
+	Mode    string
+}
+
+func (e *testShardNotFoundInMode) Error() string {
+	return fmt.Sprintf("shard %d not found in %s mode", e.ShardID, e.Mode)
+}
+
+// storeShardMiss is the pinned store's missing-shard answer: the record-miss
+// code over a typed cause, as the store builds it.
+func storeShardMiss(cause error) error {
+	return &quicbaassdk.DatabaseError{Code: quicbaassdk.ErrNotFound, Op: "iam.kv.get", Err: cause}
+}
+
 func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
 	t.Parallel()
 	for name, shardMiss := range map[string]error{
-		"shard miss":                 qrdbapi.NewShardNotFoundError("iam.kv.get", 7),
-		"wrapped shard miss":         fmt.Errorf("replica sync: %w", qrdbapi.NewShardNotFoundError("iam.kv.get", 7)),
-		"shard miss in mode":         qrdbapi.NewShardNotFoundInModeError("iam.kv.get", 7, "standalone"),
-		"wrapped shard miss in mode": fmt.Errorf("replica sync: %w", qrdbapi.NewShardNotFoundInModeError("iam.kv.get", 7, "standalone")),
+		"shard miss":                 storeShardMiss(&testShardNotFound{ShardID: 7}),
+		"wrapped shard miss":         fmt.Errorf("replica sync: %w", storeShardMiss(&testShardNotFound{ShardID: 7})),
+		"shard miss in mode":         storeShardMiss(&testShardNotFoundInMode{ShardID: 7, Mode: "standalone"}),
+		"wrapped shard miss in mode": fmt.Errorf("replica sync: %w", storeShardMiss(&testShardNotFoundInMode{ShardID: 7, Mode: "standalone"})),
 	} {
 		var dbErr *quicbaassdk.DatabaseError
 		require.ErrorAs(t, shardMiss, &dbErr, name)
