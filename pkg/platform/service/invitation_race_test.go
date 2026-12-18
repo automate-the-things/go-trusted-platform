@@ -150,7 +150,7 @@ func TestInvitationService_AcceptBetweenReadAndWriteWins(t *testing.T) {
 func (f *racingInvitations) saveUser(t *testing.T, id uint64, email string, inv *entities.Invitation) *entities.User {
 	t.Helper()
 	user := &entities.User{ID: id, Email: email, TenantID: inv.TenantID, InvitationID: inv.ID,
-		IsTenantOwner: inv.InitialAdmin, CreatedAt: time.Now().UTC()}
+		InvitationIssuanceID: inv.IssuanceID, IsTenantOwner: inv.InitialAdmin, CreatedAt: time.Now().UTC()}
 	require.NoError(t, f.users.Save(context.Background(), user))
 	return user
 }
@@ -218,11 +218,32 @@ func TestInvitationService_Accept_NeedsTheUserOfTheInvitation(t *testing.T) {
 	require.ErrorAs(t, f.service.Accept(ctx, inv.Token, 6), &invalid, "another email")
 	f.saveUser(t, 8, "A@x", inv)
 	require.ErrorAs(t, f.service.Accept(ctx, inv.Token, 8), &invalid, "the email in another spelling")
+	earlier := &entities.Invitation{ID: inv.ID, TenantID: inv.TenantID, IssuanceID: "an-earlier-issuance"}
+	f.saveUser(t, 9, "a@x", earlier)
+	require.ErrorAs(t, f.service.Accept(ctx, inv.Token, 9), &invalid, "a user of an earlier issuance (#3359)")
+	f.saveUser(t, 10, "a@x", &entities.Invitation{ID: inv.ID, TenantID: inv.TenantID})
+	require.ErrorAs(t, f.service.Accept(ctx, inv.Token, 10), &invalid, "a user with no recorded issuance")
 	assert.Equal(t, entities.InvitationStatusPending, f.status(t, inv.ID))
 
 	f.saveUser(t, 7, "a@x", inv)
 	require.NoError(t, f.service.Accept(ctx, inv.Token, 7))
 	assert.Equal(t, entities.InvitationStatusAccepted, f.status(t, inv.ID))
+}
+
+// TestCompletedBy_NeedsTheCurrentIssuance: an accepted record completes only
+// the user registered against its current issuance; a user of an earlier
+// issuance of the same record, or with none recorded, does not (#3359).
+func TestCompletedBy_NeedsTheCurrentIssuance(t *testing.T) {
+	inv := &entities.Invitation{ID: 42, TenantID: "t", Email: "a@x", IssuanceID: "now",
+		Status: entities.InvitationStatusAccepted, AcceptedByID: 7}
+	user := &entities.User{ID: 7, TenantID: "t", Email: "a@x", InvitationID: 42, InvitationIssuanceID: "now"}
+	assert.True(t, completedBy(inv, user))
+
+	user.InvitationIssuanceID = "earlier"
+	assert.False(t, completedBy(inv, user), "a user of an earlier issuance")
+
+	user.InvitationIssuanceID, inv.IssuanceID = "", ""
+	assert.False(t, completedBy(inv, user), "no recorded issuance")
 }
 
 func TestCreateInitialAdmin_ReissueTakesOverAStaleRegistration(t *testing.T) {

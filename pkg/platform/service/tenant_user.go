@@ -727,7 +727,7 @@ func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credent
 	}
 	// A reissue keeps the record ID but is a new issuance: a registration
 	// that redeemed an earlier one resumes neither its roles nor its accept.
-	if user.InvitationIssuanceID == "" || user.InvitationIssuanceID != inv.IssuanceID ||
+	if !sameIssuance(inv, user) ||
 		inv.Status != entities.InvitationStatusPending ||
 		inv.IsExpired(time.Now().UTC()) ||
 		!registeredAgainst(inv, user) {

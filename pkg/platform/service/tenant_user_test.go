@@ -1545,7 +1545,7 @@ func TestTenantUserService_Workspace_RefusesAnUnfinishedRedemption(t *testing.T)
 			TenantManager:     tenants,
 		})
 		users.On("GetByEmail", ctx, email).Return(&entities.User{
-			ID: 7, Email: email, TenantID: "workspace-ann", InvitationID: invitationID,
+			ID: 7, Email: email, TenantID: "workspace-ann", InvitationID: invitationID, InvitationIssuanceID: "issuance-ann",
 		}, nil)
 		// Stubbed so a refusal that wrongly reaches GetTenant fails by
 		// assertion rather than by an unexpected mock call.
@@ -1591,7 +1591,7 @@ func TestTenantUserService_Workspace_RefusesAnUnfinishedRedemption(t *testing.T)
 	t.Run("invitation accepted", func(t *testing.T) {
 		service, invitations, tenants := build(42)
 		invitations.On("GetByID", ctx, uint64(42)).
-			Return(&entities.Invitation{ID: 42, Status: entities.InvitationStatusAccepted, AcceptedByID: 7, Email: email, TenantID: "workspace-ann"}, nil)
+			Return(&entities.Invitation{ID: 42, Status: entities.InvitationStatusAccepted, AcceptedByID: 7, Email: email, TenantID: "workspace-ann", IssuanceID: "issuance-ann"}, nil)
 
 		workspace, err := service.Workspace(ctx, email)
 
