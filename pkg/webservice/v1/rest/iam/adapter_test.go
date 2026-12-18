@@ -175,6 +175,7 @@ func storeShardMiss(cause error) error {
 
 func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
 	t.Parallel()
+	shardDown := status.Error(codes.Unavailable, "shard down")
 	// The pinned SDK exposes no type that tells a missing shard from an
 	// absent record: a shard miss with no cause or a plain cause reads
 	// exactly as the store's record miss, so only the tenant's list decides.
@@ -205,8 +206,8 @@ func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
 			// its Unavailable code (503, docs/iam/api.md section 9) under a
 			// fixed text.
 			"the list fails": {
-				failingGetApps{listErr: status.Error(codes.Unavailable, "shard down")},
-				errAppListFailed{code: codes.Unavailable}, http.StatusServiceUnavailable,
+				failingGetApps{listErr: shardDown},
+				errAppListFailed{err: shardDown}, http.StatusServiceUnavailable,
 			},
 		} {
 			list := tc.list

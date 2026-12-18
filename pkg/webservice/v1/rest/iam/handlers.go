@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -312,34 +313,104 @@ func (h *IAMHandlers) consistentTenant(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// handleAppError writes an application verb's failure. An explicit code (a
-// gRPC status or an SDK error, see explicitNotFound) decides first: NotFound
-// is 404 and any other code is written by its code alone
-// (writeExplicitCode), never by its text, whatever it wraps. Without one, a miss is decided by its type alone: ErrAppNotFound
-// and ErrTenantNotFound are 404, and any other failure whose text merely
-// says "not found" (a backend's own diagnostic) is a server fault, 500,
-// never a 404 read from its words (#3336). Every 404 carries a fixed body
-// built from the request, never the backend error's text.
-func (h *IAMHandlers) handleAppError(w http.ResponseWriter, r *http.Request, err error) {
-	// An explicit code decides first: NotFound is a miss, and any other
-	// code (Unavailable, Unknown) is mapped as it is, whatever it wraps.
-	if notFound, explicit := explicitNotFound(err); explicit {
-		if notFound {
+// Fixed reply texts of the application routes (docs/plans/3336.md, rule
+// 3). A reply never carries the backend's error text: the backend error is
+// only logged.
+const (
+	appBackendUnavailableText = "the IAM backend is unavailable"
+	appListFailedText         = "the tenant's application list failed"
+	appLookupUnconfirmedText  = "the backend could not confirm the application lookup"
+)
+
+// Operation names of the application routes, as their fixed failure bodies
+// name them ("<operation> failed", "<operation> is not supported by the IAM
+// backend").
+const (
+	appOpGet    = "application read"
+	appOpUpdate = "application update"
+	appOpDelete = "application deletion"
+	appOpRotate = "application secret rotation"
+)
+
+// appReply is the fixed reply of an application route's failure: code
+// chooses the status through protorest.WriteError, text is the whole error
+// body, and service, when set, keeps the SERVICE_NOT_CONFIGURED
+// discriminator of the backend that named it.
+type appReply struct {
+	code    codes.Code
+	text    string
+	service string
+}
+
+func (e appReply) Error() string { return e.text }
+
+// GRPCStatus answers the reply's code, with the SERVICE_NOT_CONFIGURED
+// ErrorInfo when the backend named the service.
+func (e appReply) GRPCStatus() *status.Status {
+	st := status.New(e.code, e.text)
+	if e.service == "" {
+		return st
+	}
+	detailed, err := st.WithDetails(&errdetails.ErrorInfo{
+		Reason:   response.ReasonServiceNotConfigured,
+		Domain:   response.ErrorInfoDomain,
+		Metadata: map[string]string{"service": e.service},
+	})
+	if err != nil {
+		return st
+	}
+	return detailed
+}
+
+// handleAppError writes the failure of the application route op (GET, PUT,
+// DELETE and rotate on one application) as docs/plans/3336.md's outcome
+// table sets it. The adapter's own outcomes decide first: the failed list
+// (rows 3 to 6, through writeAppListFailure, the function ListApps uses),
+// the lookup not read to its end (row 7, 503), the miss the second list did
+// not confirm (row 8, 500) and the refused verb (rows 9 and 10, 501). An
+// explicit code then decides by itself (appFailureReply); with none, only a
+// type does: ErrTenantNotFound and ErrAppNotFound are 404s whose bodies are
+// built from the request, so a foreign and an absent ID read byte-equal
+// (rows 1 and 2). Every other body is fixed and names neither tenant nor
+// ID.
+func (h *IAMHandlers) handleAppError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	var listFailed errAppListFailed
+	if errors.As(err, &listFailed) {
+		h.writeAppListFailure(w, r, listFailed.err)
+		return
+	}
+	var incomplete errAppLookupIncomplete
+	if errors.As(err, &incomplete) {
+		h.writeAppReply(w, r, appReply{code: codes.Unavailable, text: appLookupUnconfirmedText}, err)
+		return
+	}
+	var unconfirmed errAppLookupUnconfirmed
+	if errors.As(err, &unconfirmed) {
+		h.writeAppReply(w, r, appReply{code: codes.Internal, text: appLookupUnconfirmedText}, err)
+		return
+	}
+	var unsupported ErrAppOperationUnsupported
+	var unsupportedPtr *ErrAppOperationUnsupported
+	if errors.As(err, &unsupported) || (errors.As(err, &unsupportedPtr) && unsupportedPtr != nil) {
+		h.writeAppReply(w, r, appReply{code: codes.Unimplemented, text: op + " is not supported by the IAM backend"}, err)
+		return
+	}
+	if !hasExplicitCode(err) {
+		if isTenantMiss(err) {
+			h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
+			return
+		}
+		if isAppOrTenantMiss(err) {
 			h.respWriter.Error404(w, r, ErrAppNotFound{TenantID: h.getTenantID(r), AppID: h.getAppID(r)})
 			return
 		}
-		h.writeExplicitCode(w, r, err, ErrAppNotFound{TenantID: h.getTenantID(r), AppID: h.getAppID(r)})
-		return
 	}
-	if isTenantMiss(err) {
-		h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
-		return
-	}
-	if isAppOrTenantMiss(err) {
+	reply, notFound := appFailureReply(err, op+" failed")
+	if notFound {
 		h.respWriter.Error404(w, r, ErrAppNotFound{TenantID: h.getTenantID(r), AppID: h.getAppID(r)})
 		return
 	}
-	h.mapError(w, r, err, false)
+	h.writeAppReply(w, r, reply, err)
 }
 
 // isAppOrTenantMiss reports whether err carries an application or tenant
@@ -364,110 +435,137 @@ func isTenantMiss(err error) bool {
 	return errors.As(err, &tenantMiss) || (errors.As(err, &tenantMissPtr) && tenantMissPtr != nil)
 }
 
-// handleListAppsError maps a list failure: an explicit code decides first
-// (NotFound is the unknown tenant, any other code is written by its code
-// alone, see writeExplicitCode). A
-// list takes no application, so its only miss is the tenant
-// (ErrTenantNotFound by value or pointer); an ErrAppNotFound in either form
-// is a server fault, never a 404. A 404 carries a fixed body built from the
-// request, never the backend error's text.
+// handleListAppsError writes a failed list of the tenant's applications
+// through writeAppListFailure, the one function GetApp's failed list goes
+// through, too (docs/plans/3336.md rows 3 to 6).
 func (h *IAMHandlers) handleListAppsError(w http.ResponseWriter, r *http.Request, err error) {
-	// An explicit code decides first: NotFound is the unknown tenant, and
-	// any other code is mapped as it is, whatever it wraps.
-	if notFound, explicit := explicitNotFound(err); explicit {
-		if notFound {
-			h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
-			return
-		}
-		h.writeExplicitCode(w, r, err, ErrTenantNotFound{TenantID: h.getTenantID(r)})
-		return
-	}
-	var appMiss ErrAppNotFound
-	var appMissPtr *ErrAppNotFound
-	if errors.As(err, &appMiss) || (errors.As(err, &appMissPtr) && appMissPtr != nil) {
-		h.respWriter.Error500(w, r, err)
-		return
-	}
-	if isTenantMiss(err) {
+	h.writeAppListFailure(w, r, err)
+}
+
+// writeAppListFailure writes a failed list of the tenant's applications
+// (docs/plans/3336.md rows 3 to 6). An explicit NotFound is the unknown
+// tenant (404, ErrTenantNotFound built from the request); the backend
+// unavailable is the fixed 503 (row 4); any other explicit code keeps its
+// status under the fixed list body (row 5); an uncoded failure, the store's
+// missing index record among them, is the fixed 500 (row 6). A list takes
+// no application, so an ErrAppNotFound is no 404 here.
+func (h *IAMHandlers) writeAppListFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if !hasExplicitCode(err) && isTenantMiss(err) {
 		h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
 		return
 	}
-	h.mapError(w, r, err, false)
-}
-
-// writeExplicitCode writes a failure that carries an explicit code (an SDK
-// error or a gRPC status, see explicitNotFound) by that code alone
-// (explicitCodeOf): its text never chooses the status, so a backend
-// diagnostic that says "invalid" or "permission denied" under Unavailable
-// stays a 503 (#3406). The code is written through protorest.WriteError as
-// docs/iam/api.md section 9 sets it: InvalidArgument/OutOfRange 400,
-// Unauthenticated 401, PermissionDenied 403, AlreadyExists/
-// FailedPrecondition 409, Unimplemented 501, Unavailable 503, any other
-// code 500. NotFound writes miss, the fixed body built from the request.
-func (h *IAMHandlers) writeExplicitCode(w http.ResponseWriter, r *http.Request, err, miss error) {
-	code := explicitCodeOf(err)
-	if code == codes.NotFound {
-		h.respWriter.Error404(w, r, miss)
+	reply, notFound := appFailureReply(err, appListFailedText)
+	if notFound {
+		h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
 		return
 	}
-	protorest.WriteError(w, r, h.respWriter, explicitCodeError{code: code, err: err})
+	h.writeAppReply(w, r, reply, err)
 }
 
-// explicitCodeError carries err under the code explicitCodeOf read from it,
-// so protorest.WriteError writes that code and never a status err wraps
-// beneath it; err stays in the chain for the writer.
-type explicitCodeError struct {
-	code codes.Code
-	err  error
+// writeAppReply logs cause, the backend's own error, and writes reply, the
+// fixed body, by its code.
+func (h *IAMHandlers) writeAppReply(w http.ResponseWriter, r *http.Request, reply appReply, cause error) {
+	h.logger.Warn("iam application route failed", "code", reply.code.String(), "error", cause.Error(),
+		"tenant_id", h.getTenantID(r), "app_id", h.getAppID(r))
+	protorest.WriteError(w, r, h.respWriter, reply)
 }
 
-func (e explicitCodeError) Error() string { return e.err.Error() }
-
-func (e explicitCodeError) Unwrap() error { return e.err }
-
-// GRPCStatus answers the code explicitCodeOf read.
-func (e explicitCodeError) GRPCStatus() *status.Status {
-	return status.New(e.code, e.err.Error())
-}
-
-// explicitCodeOf reads the code err carries in the order explicitNotFound
-// does: the platform's own unsupported refusal (ErrAppOperationUnsupported,
-// by type) first as Unimplemented, then the SDK error's own code (an
-// Unimplemented or any other status it wraps never overrides it), then a
-// gRPC status.
-func explicitCodeOf(err error) codes.Code {
-	var unsupported ErrAppOperationUnsupported
-	var unsupportedPtr *ErrAppOperationUnsupported
-	if errors.As(err, &unsupported) || (errors.As(err, &unsupportedPtr) && unsupportedPtr != nil) {
-		return codes.Unimplemented
-	}
+// hasExplicitCode reports whether err carries an explicit code: an SDK
+// error, or else a gRPC status (docs/plans/3336.md rule 4).
+func hasExplicitCode(err error) bool {
 	var qb *sdkerrors.QBError
 	if errors.As(err, &qb) {
-		return grpcCodeOf(qb.Code)
+		return true
 	}
-	return status.Code(err)
+	_, ok := status.FromError(err)
+	return ok
 }
 
-// grpcCodeOf reads an SDK error code as the gRPC code it stands for; a code
-// with no counterpart here is Unknown, which writeExplicitCode writes as 500.
+// appFailureReply reads the failure err by its code, never by its text
+// (docs/plans/3336.md rule 4): an SDK error first, then a gRPC status, then,
+// with no code, the types the embedded transport answers. notFound reports
+// an explicit NotFound, whose body the caller builds from the request. The
+// backend unavailable (gRPC Unavailable, SDK Unavailable, Sealed or
+// NotInitialized, or ServiceNotConfiguredError) is the fixed 503 (row 4);
+// any other code keeps its status under failText (grpcCodeOf); an uncoded
+// error is failText's 500, or 501 for the transport's unknown method.
+func appFailureReply(err error, failText string) (reply appReply, notFound bool) {
+	var qb *sdkerrors.QBError
+	if errors.As(err, &qb) {
+		switch qb.Code {
+		case sdkerrors.CodeNotFound:
+			return appReply{}, true
+		case sdkerrors.CodeUnavailable, sdkerrors.CodeSealed, sdkerrors.CodeNotInitialized:
+			return appReply{code: codes.Unavailable, text: appBackendUnavailableText}, false
+		default:
+			return appReply{code: grpcCodeOf(qb.Code), text: failText}, false
+		}
+	}
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.NotFound:
+			return appReply{}, true
+		case codes.Unavailable:
+			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: notConfiguredServiceOf(st)}, false
+		default:
+			return appReply{code: st.Code(), text: failText}, false
+		}
+	}
+	var notConfigured *embedded.ServiceNotConfiguredError
+	if errors.As(err, &notConfigured) {
+		return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: notConfigured.Service}, false
+	}
+	var unknownMethod *embedded.UnknownMethodError
+	if errors.As(err, &unknownMethod) {
+		return appReply{code: codes.Unimplemented, text: failText}, false
+	}
+	return appReply{code: codes.Unknown, text: failText}, false
+}
+
+// notConfiguredServiceOf answers the service a SERVICE_NOT_CONFIGURED
+// ErrorInfo on st names, or "" when it carries none.
+func notConfiguredServiceOf(st *status.Status) string {
+	for _, detail := range st.Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		if ok && info.GetReason() == response.ReasonServiceNotConfigured && info.GetDomain() == response.ErrorInfoDomain {
+			return info.GetMetadata()["service"]
+		}
+	}
+	return ""
+}
+
+// grpcCodeOf reads an SDK error code as the gRPC code it stands for
+// (docs/plans/3336.md, SDK code table). Every SDK code is mapped, so none
+// falls through to Unknown by omission.
 func grpcCodeOf(code sdkerrors.ErrorCode) codes.Code {
 	switch code {
-	case sdkerrors.CodeNotFound:
-		return codes.NotFound
 	case sdkerrors.CodeInvalidInput:
 		return codes.InvalidArgument
-	case sdkerrors.CodeAlreadyExists:
-		return codes.AlreadyExists
 	case sdkerrors.CodeUnauthorized:
 		return codes.Unauthenticated
 	case sdkerrors.CodeForbidden:
 		return codes.PermissionDenied
+	case sdkerrors.CodeNotFound:
+		return codes.NotFound
+	case sdkerrors.CodeAlreadyExists:
+		return codes.AlreadyExists
+	case sdkerrors.CodeConflict:
+		return codes.Aborted
 	case sdkerrors.CodePreconditionFailed:
 		return codes.FailedPrecondition
+	case sdkerrors.CodeRateLimited, sdkerrors.CodeResourceExhausted:
+		return codes.ResourceExhausted
 	case sdkerrors.CodeUnimplemented:
 		return codes.Unimplemented
-	case sdkerrors.CodeUnavailable:
+	case sdkerrors.CodeUnavailable, sdkerrors.CodeSealed, sdkerrors.CodeNotInitialized,
+		sdkerrors.CodeConnection, sdkerrors.CodeTransport:
 		return codes.Unavailable
+	case sdkerrors.CodeTimeout:
+		return codes.DeadlineExceeded
+	case sdkerrors.CodeCanceled:
+		return codes.Canceled
+	case sdkerrors.CodeInternal, sdkerrors.CodeConfiguration:
+		return codes.Internal
 	default:
 		return codes.Unknown
 	}
@@ -2025,7 +2123,7 @@ func (h *IAMHandlers) GetApp(w http.ResponseWriter, r *http.Request) {
 
 	app, err := h.iamClient.GetApp(ctx, tenantID, appID)
 	if err != nil {
-		h.handleAppError(w, r, err)
+		h.handleAppError(w, r, appOpGet, err)
 		return
 	}
 
@@ -2064,7 +2162,7 @@ func (h *IAMHandlers) UpdateApp(w http.ResponseWriter, r *http.Request) {
 
 	app, err := h.iamClient.UpdateApp(ctx, tenantID, appID, sdkReq)
 	if err != nil {
-		h.handleAppError(w, r, err)
+		h.handleAppError(w, r, appOpUpdate, err)
 		return
 	}
 
@@ -2090,7 +2188,7 @@ func (h *IAMHandlers) DeleteApp(w http.ResponseWriter, r *http.Request) {
 
 	err := h.iamClient.DeleteApp(ctx, tenantID, appID)
 	if err != nil {
-		h.handleAppError(w, r, err)
+		h.handleAppError(w, r, appOpDelete, err)
 		return
 	}
 
@@ -2119,7 +2217,7 @@ func (h *IAMHandlers) RotateAppSecret(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.iamClient.RotateAppSecret(ctx, tenantID, appID)
 	if err != nil {
-		h.handleAppError(w, r, err)
+		h.handleAppError(w, r, appOpRotate, err)
 		return
 	}
 
