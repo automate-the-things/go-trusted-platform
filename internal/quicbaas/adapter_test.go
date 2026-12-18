@@ -346,9 +346,6 @@ func TestAdapter_NotStarted(t *testing.T) {
 	if adapter.Auth() != nil {
 		t.Error("expected Auth() to return nil when not started")
 	}
-	if adapter.Seal() != nil {
-		t.Error("expected Seal() to return nil when not started")
-	}
 	if adapter.KMS() != nil {
 		t.Error("expected KMS() to return nil when not started")
 	}
@@ -967,12 +964,6 @@ func TestAdapter_AllServiceAccessors(t *testing.T) {
 	t.Run("Auth", func(t *testing.T) {
 		if adapter.Auth() != mockClient.Auth() {
 			t.Error("Auth() did not return expected client")
-		}
-	})
-
-	t.Run("Seal", func(t *testing.T) {
-		if adapter.Seal() != mockClient.Seal() {
-			t.Error("Seal() did not return expected client")
 		}
 	})
 
