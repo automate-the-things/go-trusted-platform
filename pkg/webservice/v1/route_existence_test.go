@@ -123,6 +123,26 @@ func mountSurfaceRoutes(t *testing.T, surface string) []string {
 	return testutil.WalkServingRoutes(t, root)
 }
 
+// TestMountSurface_UnknownSurfaceMountsNothing: a surface name MountSurface
+// does not know (the empty name included) is refused with
+// *ErrUnknownSurface and mounts no route, so an unchecked name never falls
+// through to the full administrative table.
+func TestMountSurface_UnknownSurfaceMountsNothing(t *testing.T) {
+	for _, surface := range []string{"", "public", "FULL"} {
+		v1Router := newGatedTestV1Router(t, &testHandlerRegistry{
+			tokenHandler:   &anonymousAuth{},
+			ociDistBackend: &stubOCIDistBackend{},
+		})
+		root := mux.NewRouter()
+		mounted, err := v1Router.MountSurface(root, surface, "/api/v1")
+		var unknown *ErrUnknownSurface
+		require.ErrorAs(t, err, &unknown, "surface %q", surface)
+		require.Equal(t, surface, unknown.Surface)
+		require.False(t, mounted, "surface %q", surface)
+		require.Empty(t, testutil.WalkServingRoutes(t, root), "surface %q mounted routes", surface)
+	}
+}
+
 // requireRouteGolden compares one built route table with its golden file and
 // fails on every route added or removed, and when the walk found fewer than
 // floor routes.

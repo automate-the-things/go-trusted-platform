@@ -74,6 +74,22 @@ func TestWalkServingRoutes_RemovedHandlerUnderKeptSubrouter(t *testing.T) {
 		"the fixture reproduces the defect: WalkRoutes keeps the removed GET through the prefix")
 }
 
+// TestWalkServingRoutes_HandlerWithoutPathRefused: a route that serves a
+// handler on a Host matcher alone has no path template, so the golden walk
+// refuses the table with *ErrServedRouteWithoutPath instead of dropping the
+// route.
+func TestWalkServingRoutes_HandlerWithoutPathRefused(t *testing.T) {
+	router := mux.NewRouter()
+	router.HandleFunc("/api/v1/compute/images", noopHandler).Methods(http.MethodGet)
+	router.Host("app.example.com").Name("vhost").HandlerFunc(noopHandler)
+
+	routes, err := ServingRoutes(router)
+	var refused *ErrServedRouteWithoutPath
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "vhost", refused.Name)
+	require.Nil(t, routes)
+}
+
 func TestClaimPrefix(t *testing.T) {
 	require.Equal(t, "bmc", ClaimPrefix("/api/v1/bmc/{profileID}/power"))
 	require.Equal(t, "version", ClaimPrefix("/api/v1/version"))
