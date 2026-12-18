@@ -418,6 +418,27 @@ func TestService_GetVersion(t *testing.T) {
 }
 
 func TestService_ListServices(t *testing.T) {
+	t.Run("refuses a types or statuses filter", func(t *testing.T) {
+		svc, err := NewService(DefaultConfig())
+		if err != nil {
+			t.Fatalf("NewService() error: %v", err)
+		}
+		_ = svc.RegisterService(newMockService("tpm"))
+
+		for _, req := range []*platformv1.ListServicesRequest{
+			{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM}},
+			{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_STOPPED}},
+		} {
+			resp, err := svc.ListServices(context.Background(), req)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("ListServices(%v) error = %v; want InvalidArgument", req, err)
+			}
+			if resp != nil {
+				t.Errorf("ListServices(%v) = %v; want no response", req, resp)
+			}
+		}
+	})
+
 	t.Run("empty list when no services", func(t *testing.T) {
 		svc, err := NewService(DefaultConfig())
 		if err != nil {
