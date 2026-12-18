@@ -15,10 +15,13 @@ package quicbaas
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"math/big"
 	"net"
 	"sync/atomic"
+	"time"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
@@ -34,6 +37,16 @@ type ErrCeremonyCANotAvailable struct{}
 // Error implements the error interface.
 func (ErrCeremonyCANotAvailable) Error() string {
 	return "ceremony CA backend not available (platform CA has not been loaded yet)"
+}
+
+// errCeremonySignCSR reports a ceremony CSR the adapter cannot certify.
+type errCeremonySignCSR struct {
+	Reason string
+}
+
+// Error implements the error interface.
+func (e errCeremonySignCSR) Error() string {
+	return "ceremony CA: sign CSR: " + e.Reason
 }
 
 // CeremonyCAProvider is the lazy accessor the adapter consults on every
@@ -106,15 +119,60 @@ func (a *CeremonyCAAdapter) resolve() (xkmssdk.TrustedCA, error) {
 	return ca, nil
 }
 
-// SignCSR delegates to the platform CA's SignCSR with options translated
-// from the qrdb ceremony struct into the go-xkms equivalent.
-func (a *CeremonyCAAdapter) SignCSR(ctx context.Context, csrPEM []byte, opts *quicbaas.QRDBCeremonySignCSROptions) (*x509.Certificate, error) {
+// SignCSR issues the ceremony certificate under the platform CA. The
+// certificate is built here, not by the CA's SignCSR: the ceremony fixes the
+// whole identity (RawSubject: CN=Username, OU=[TenantID, Profile], one RDN
+// each), allows no SAN and states the exact key usages, and go-xkms
+// SignOptions cannot express a two-OU subject. The CSR contributes only its
+// public key and proof of possession; the CA contributes its certificate
+// and signing key.
+func (a *CeremonyCAAdapter) SignCSR(_ context.Context, csrPEM []byte, opts *quicbaas.QRDBCeremonySignCSROptions) (*x509.Certificate, error) {
 	ca, err := a.resolve()
 	if err != nil {
 		return nil, err
 	}
-	signOpts := translateSignCSROptions(opts)
-	return ca.SignCSR(ctx, csrPEM, signOpts)
+	if opts == nil {
+		return nil, errCeremonySignCSR{Reason: "sign options are required"}
+	}
+	rawSubject, err := opts.RawSubject()
+	if err != nil {
+		return nil, err
+	}
+	der := csrPEM
+	if block, _ := pem.Decode(csrPEM); block != nil {
+		der = block.Bytes
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return nil, errCeremonySignCSR{Reason: "parse CSR: " + err.Error()}
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, errCeremonySignCSR{Reason: "CSR signature: " + err.Error()}
+	}
+	caCert, err := ca.CACertificate()
+	if err != nil {
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		RawSubject:            rawSubject,
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.AddDate(0, 0, opts.ValidityDays),
+		KeyUsage:              opts.KeyUsage,
+		ExtKeyUsage:           opts.ExtKeyUsage,
+		BasicConstraintsValid: true,
+		IsCA:                  false,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, csr.PublicKey, ca)
+	if err != nil {
+		return nil, err
+	}
+	return x509.ParseCertificate(certDER)
 }
 
 // CACertificate returns the platform CA's own certificate.
@@ -169,25 +227,6 @@ func (a *CeremonyCAAdapter) IssueCertificate(ctx context.Context, req *quicbaas.
 		})
 	}
 	return out, nil
-}
-
-// translateSignCSROptions converts the qrdb ceremony SignCSROptions value
-// into the go-xkms SignOptions counterpart. Returns nil when the input is
-// nil so the CA falls back to its profile defaults.
-func translateSignCSROptions(opts *quicbaas.QRDBCeremonySignCSROptions) *xkmsca.SignOptions {
-	if opts == nil {
-		return nil
-	}
-	// opts.Profile is the ceremony's role label ("security-officer",
-	// "administrator", ...), not a go-xkms certificate profile: forwarding it
-	// makes the CA's profile registry reject every ceremony CSR. The ceremony
-	// states the whole certificate policy in the validity, key usage and
-	// extended key usage, which the CA issues with its TLS leaf profile.
-	return &xkmsca.SignOptions{
-		ValidityDays: opts.ValidityDays,
-		KeyUsage:     opts.KeyUsage,
-		ExtKeyUsage:  opts.ExtKeyUsage,
-	}
 }
 
 // translateIssueCertRequest converts the qrdb ceremony IssueCertRequest
