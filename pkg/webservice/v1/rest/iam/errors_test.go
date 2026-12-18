@@ -724,7 +724,7 @@ func TestAppErrors_SDKCodeDecidesOverWrappedStatus(t *testing.T) {
 
 // unconfirmedApps lists c1 as the tenant's own on every list and reads it,
 // then answers each mutating call with the store's missing-record error: a
-// store miss no list can confirm.
+// store miss its second list contradicts.
 type unconfirmedApps struct{ iamsdk.AppClient }
 
 func (unconfirmedApps) Get(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
@@ -751,21 +751,20 @@ type unconfirmedAppsClient struct{ *cov964Client }
 
 func (unconfirmedAppsClient) App() iamsdk.AppClient { return unconfirmedApps{} }
 
-// TestAppMutations_UncodedStoreMissIsFixed503 proves an update, delete or
-// rotation whose mutation answers the store's uncoded missing-record error
-// answers the fixed errAppLookupIncomplete (503): that error cannot tell a
-// deleted record from a missing shard, so it is never confirmed as a miss
-// (docs/plans/3336.md row 8), never the store's own error and never an
-// unsupported 501.
-func TestAppMutations_UncodedStoreMissIsFixed503(t *testing.T) {
+// TestAppMutations_UncodedStoreMissStillListedIs500 proves an update,
+// delete or rotation whose mutation answers the store's uncoded
+// missing-record error is decided by a second list (docs/plans/3336.md row
+// 8): the tenant still lists the ID, so the fixed errAppLookupUnconfirmed
+// (500), never the store's own error and never an unsupported 501.
+func TestAppMutations_UncodedStoreMissStillListedIs500(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	adapter := NewQuicBaaSIAMAdapter(unconfirmedAppsClient{cov964Client: cov964NewClient()})
 	_, err := adapter.UpdateApp(ctx, "tenant-a", "c1", &iamsdk.UpdateAppRequest{Name: "docs-v2"})
-	assert.Equal(t, errAppLookupIncomplete{}, err, "update")
-	assert.Equal(t, errAppLookupIncomplete{}, adapter.DeleteApp(ctx, "tenant-a", "c1"), "delete")
+	assert.Equal(t, errAppLookupUnconfirmed{}, err, "update")
+	assert.Equal(t, errAppLookupUnconfirmed{}, adapter.DeleteApp(ctx, "tenant-a", "c1"), "delete")
 	_, err = adapter.RotateAppSecret(ctx, "tenant-a", "c1")
-	assert.Equal(t, errAppLookupIncomplete{}, err, "rotate")
+	assert.Equal(t, errAppLookupUnconfirmed{}, err, "rotate")
 
 	for verb, call := range map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request){
 		"update": func(h *IAMHandlers, w http.ResponseWriter, r *http.Request) { h.UpdateApp(w, r) },
@@ -777,7 +776,7 @@ func TestAppMutations_UncodedStoreMissIsFixed503(t *testing.T) {
 		req := createRequestWithVars(http.MethodPut, "/api/v1/iam/tenants/tenant-a/apps/c1", map[string]any{"name": "docs-v2"}, map[string]string{"tenant": "tenant-a", "id": "c1"})
 		rec := httptest.NewRecorder()
 		call(handlers, rec, req)
-		assert.Equal(t, http.StatusServiceUnavailable, writer.lastStatus, verb)
+		assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, verb)
 		assert.Contains(t, rec.Body.String(), appLookupUnconfirmedText, verb)
 		assert.NotContains(t, rec.Body.String(), "iam.kv.get", verb)
 	}

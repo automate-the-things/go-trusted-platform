@@ -869,7 +869,7 @@ func (a *QuicBaaSIAMAdapter) RegisterApp(ctx context.Context, tenantID string, r
 }
 
 // GetApp answers the tenant's application clientID (docs/plans/3336.md).
-// The tenant's list is read once (readTenantApps) and decides ownership
+// The tenant's list is read to its end (readTenantApps) and decides ownership
 // alone (rules 1 and 2): a failed list answers the list's own failure (rows
 // 3 to 6); an ID the list does not hold answers ErrAppNotFound when the list
 // is complete (rows 1 and 2) and errAppLookupIncomplete when it is not (row
@@ -906,30 +906,65 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 	return app, nil
 }
 
-// readTenantApps reads the tenant's App().List once and reports what it
-// says of clientID (docs/plans/3336.md rule 1). The pinned List takes no
-// cursor or offset, so it is never called again for a next page: a second
-// call would answer the same first page, or a different snapshot (#3416).
-// A list shorter than its TotalCount is incomplete at once. A failed list
-// answers the list's failure (getAppListError), a nil one
-// errAppLookupIncomplete.
+// readTenantApps reads the tenant's App().List to its end and reports what
+// it says of clientID (docs/plans/3336.md rule 1 and row 7). The pinned
+// List takes no cursor or offset and answers every application in one call
+// with TotalCount set to the number returned, so there it is one call. A
+// transport that pages answers the next page on the next call: the loop
+// reads pages until the distinct applications read reach the latest
+// TotalCount. An ID listed on any page read is held at once. A first page
+// that fails answers the list's failure (getAppListError, rows 3 to 6). A
+// later page that fails, a nil page, a page that adds no application not
+// read before (a List that cannot page answers its first page again), the
+// total changing under the read twice in a row, or more than
+// maxAppListPages pages leave the listing incomplete (row 7).
 func (a *QuicBaaSIAMAdapter) readTenantApps(ctx context.Context, tenantID, clientID string) (tenantAppListing, error) {
-	resp, err := a.client.App().List(ctx, tenantID)
-	if err != nil {
-		return tenantAppListing{}, getAppListError(tenantID, err)
+	read := map[string]bool{}
+	total, changes := 0, 0
+	for page := 0; page < maxAppListPages; page++ {
+		resp, err := a.client.App().List(ctx, tenantID)
+		if err != nil {
+			if page == 0 {
+				return tenantAppListing{}, getAppListError(tenantID, err)
+			}
+			return tenantAppListing{}, nil
+		}
+		if resp == nil {
+			return tenantAppListing{}, nil
+		}
+		if tenantListsApp(resp.Applications, tenantID, clientID) {
+			return tenantAppListing{held: true, complete: true}, nil
+		}
+		if page > 0 && resp.TotalCount != total {
+			changes++
+			if changes >= 2 {
+				return tenantAppListing{}, nil
+			}
+		} else {
+			changes = 0
+		}
+		total = resp.TotalCount
+		before := len(read)
+		for i := range resp.Applications {
+			read[resp.Applications[i].ClientID] = true
+		}
+		if len(read) >= total {
+			return tenantAppListing{complete: true}, nil
+		}
+		if len(read) == before {
+			return tenantAppListing{}, nil
+		}
 	}
-	if resp == nil {
-		return tenantAppListing{}, errAppLookupIncomplete{}
-	}
-	return tenantAppListing{
-		held:     tenantListsApp(resp.Applications, tenantID, clientID),
-		complete: len(resp.Applications) >= resp.TotalCount,
-	}, nil
+	return tenantAppListing{}, nil
 }
 
-// tenantAppListing is what one read of the tenant's list says of an ID:
-// held, that the list holds it as the tenant's; complete, that the list
-// returned at least as many applications as its TotalCount. A complete list
+// maxAppListPages bounds the pages readTenantApps reads of one tenant's
+// list; a list longer than that is not read to its end (row 7).
+const maxAppListPages = 1024
+
+// tenantAppListing is what the tenant's list, read to its end, says of an
+// ID: held, that a page read holds it as the tenant's; complete, that the
+// pages read returned at least as many applications as the TotalCount. A complete list
 // that does not hold the ID answers it absent; the pinned List skips a
 // record it cannot read and counts only what it returned, so such a record
 // answers absent too (#3416, older than this row).
@@ -953,11 +988,10 @@ func tenantListsApp(apps []iamsdk.Application, tenantID, clientID string) bool {
 
 // appMissError answers the error a Get, Update, Delete or RotateSecret
 // failure err on the tenant's held ID stands for when it is an application
-// miss, and nil when it is none (docs/plans/3336.md row 8). Only an explicit
-// NotFound code (the SDK's own, then a gRPC status) is a candidate miss, and
-// a second list decides it (confirmAppMiss); any other explicit code is
-// none. The embedded store's uncoded missing-record error is
-// errAppLookupIncomplete (503): it never proves the application deleted.
+// miss, and nil when it is none (docs/plans/3336.md row 8). An explicit
+// NotFound code (the SDK's own, then a gRPC status) or the embedded store's
+// uncoded missing-record error is a candidate miss, and a second list read
+// to its end decides it (confirmAppMiss); any other explicit code is none.
 func (a *QuicBaaSIAMAdapter) appMissError(ctx context.Context, tenantID, clientID string, err error) error {
 	if notFound, ok := explicitNotFound(err); ok {
 		if !notFound {
@@ -966,12 +1000,10 @@ func (a *QuicBaaSIAMAdapter) appMissError(ctx context.Context, tenantID, clientI
 		return a.confirmAppMiss(ctx, tenantID, clientID)
 	}
 	if isStoreRecordMiss(err) {
-		// The pinned embedded GetApp falls back to the legacy key and
-		// answers that key's miss whatever the tenant's shard answered,
-		// and the pinned List skips the record it cannot read: this error
-		// cannot tell a deleted record from a missing shard, so no second
-		// list confirms it as a miss (#3416).
-		return errAppLookupIncomplete{}
+		// Row 8: the store's missing-record error after the list held the
+		// ID is decided as an explicit NotFound is, by a second list read
+		// to its end (confirmAppMiss).
+		return a.confirmAppMiss(ctx, tenantID, clientID)
 	}
 	return nil
 }
@@ -979,9 +1011,9 @@ func (a *QuicBaaSIAMAdapter) appMissError(ctx context.Context, tenantID, clientI
 // confirmAppMiss reads the tenant's list a second time (docs/plans/3336.md
 // row 8): an ID gone from a complete list, after the backend answered it a
 // miss, answers ErrAppNotFound; one it still lists the fixed
-// errAppLookupUnconfirmed (500); and a list shorter than its total, nil, or
-// failed, the fixed errAppLookupIncomplete (503). None
-// names a tenant or client ID.
+// errAppLookupUnconfirmed (500); and a list not read to its end (row 7), or
+// failed, the fixed errAppLookupIncomplete (503). None names a tenant or
+// client ID.
 func (a *QuicBaaSIAMAdapter) confirmAppMiss(ctx context.Context, tenantID, clientID string) error {
 	listing, err := a.readTenantApps(ctx, tenantID, clientID)
 	if err != nil || !listing.complete {
@@ -1004,9 +1036,9 @@ func (errAppLookupUnconfirmed) Error() string {
 }
 
 // errAppLookupIncomplete answers an application lookup whose tenant list
-// could not decide it (docs/plans/3336.md row 7): the list was nil, or, on
-// the second list of a miss, failed or answered fewer applications than
-// its total (#3416). 503,
+// could not decide it (docs/plans/3336.md row 7): a page was nil or failed
+// after the first, a page added nothing, or the total changed twice in a
+// row before the pages read reached it. 503,
 // mapped by its type, under a fixed text that names no tenant or client ID.
 type errAppLookupIncomplete struct{}
 
@@ -1036,10 +1068,9 @@ func explicitNotFound(err error) (notFound, ok bool) {
 // typed not-found answer: the pinned SDK's *DatabaseError with code
 // ErrNotFound, as pkg/storage/quicbaas reads an entity miss. The embedded
 // backend answers it as a bare store error, never inside an SDK error. Only
-// the type and its code decide, never any "not_found" in a message. The
-// pinned store answers both an absent record and a missing shard this way,
-// so on an application lookup it is never an application miss
-// (appMissError answers it errAppLookupIncomplete).
+// the type and its code decide, never any "not_found" in a message. On an
+// application lookup of a held ID it is a candidate miss that a second list
+// decides (appMissError, docs/plans/3336.md row 8).
 func isStoreRecordMiss(err error) bool {
 	var dbErr *quicbaassdk.DatabaseError
 	return errors.As(err, &dbErr) && dbErr.Code == quicbaassdk.ErrNotFound
