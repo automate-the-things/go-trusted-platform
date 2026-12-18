@@ -562,13 +562,10 @@ func (c *lookupAppsClient) App() iamsdk.AppClient { return c.apps }
 func TestGetApp_ForeignAndAbsentAnswerAlike(t *testing.T) {
 	t.Parallel()
 	other := []iamsdk.Application{{ClientID: "c2", TenantID: "tenant-a"}}
-	// GetApp decides ownership from the tenant's list before it reads the
-	// ID, so the list alone decides: a failed list keeps its Unavailable
-	// code (503, docs/iam/api.md section 9) under a fixed body, an
-	// incomplete one is the fixed 500, and a complete one without the ID
-	// the fixed 404.
-	// docs/plans/3336.md: an unavailable list is row 4's fixed 503 and a
-	// list not read to its end row 7's fixed 503.
+	// A failed list keeps its Unavailable code (503, docs/iam/api.md
+	// section 9) under a fixed body (docs/plans/3336.md row 4). A list that
+	// does not hold the ID, short or complete, proves nothing (#3416): the
+	// Get decides, and an absent, foreign or nil answer is the same 404.
 	lists := map[string]struct {
 		apps    lookupApps
 		status  int
@@ -577,7 +574,7 @@ func TestGetApp_ForeignAndAbsentAnswerAlike(t *testing.T) {
 	}{
 		"list fails":         {lookupApps{listErr: status.Error(codes.Unavailable, "tenant-a shard down")}, http.StatusServiceUnavailable, nil, appBackendUnavailableText},
 		"sdk list fails":     {lookupApps{listErr: sdkerrors.NewUnavailable("iam.app.list", "tenant-a shard down")}, http.StatusServiceUnavailable, nil, appBackendUnavailableText},
-		"list incomplete":    {lookupApps{listed: other, total: 5}, http.StatusServiceUnavailable, nil, appLookupUnconfirmedText},
+		"list short":         {lookupApps{listed: other, total: 5}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
 		"list complete":      {lookupApps{listed: other, total: 1}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
 		"list complete, nil": {lookupApps{}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
 	}

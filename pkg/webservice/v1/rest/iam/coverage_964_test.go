@@ -372,11 +372,13 @@ func (c *cov964Apps) Register(_ context.Context, tenantID string, req *iamsdk.Re
 	return app, nil
 }
 
+// Get answers a missing app as the SDK does, an explicit NotFound: the
+// adapter decides an ID the tenant's list does not hold by its Get (#3416).
 func (c *cov964Apps) Get(_ context.Context, _, clientID string) (*iamsdk.Application, error) {
 	if app, ok := c.apps[clientID]; ok {
 		return app, nil
 	}
-	return nil, cov964NotFound{Kind: "app", ID: clientID}
+	return nil, qberrors.NewNotFound("iam.app.get", "app "+clientID+" not found")
 }
 
 func (c *cov964Apps) Update(ctx context.Context, tenantID, clientID string, _ *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
@@ -620,8 +622,8 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 			assert.Same(t, tt.want(client), got)
 
 			if tt.kind == "app" {
-				// An ID the tenant does not list answers the adapter's own
-				// miss with no Get (#3404).
+				// An ID the tenant does not list and the Get misses answers
+				// the adapter's own miss (#3404, #3416).
 				cov964RequireAppNotFound(t, tt.absent(adapter), "missing")
 			} else {
 				cov964RequireNotFound(t, tt.absent(adapter), tt.kind, "missing")

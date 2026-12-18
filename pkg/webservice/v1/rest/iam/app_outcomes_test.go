@@ -172,15 +172,16 @@ var appMissText = ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}.Error()
 func TestAppOutcome_Rows1And2_AbsentAndForeignAreByteEqual(t *testing.T) {
 	t.Parallel()
 	for route := range appRoutes {
-		absent := &outcomeApps{pages: listing(ownC2)}
+		absent := &outcomeApps{pages: listing(ownC2), getErr: sdkerrors.NewNotFound("iam.app.get", "c1 not found")}
 		absentRec := serveApp(t, route, "c1", absent)
 		assertReply(t, absentRec, http.StatusNotFound, appMissText, route)
-		assert.Zero(t, absent.gets, route)
+		assert.Equal(t, 1, absent.gets, "%s: the Get decides an unlisted ID", route)
+		assert.Equal(t, 1, absent.lists, route)
 		assert.Zero(t, absent.muts, route)
 
 		foreign := &outcomeApps{pages: listing(ownC2, foreignC1), app: &foreignC1}
 		foreignRec := serveApp(t, route, "c1", foreign)
-		assert.Zero(t, foreign.gets, "%s: no Get runs for a foreign ID", route)
+		assert.Equal(t, 1, foreign.gets, route)
 		assert.Zero(t, foreign.muts, route)
 
 		// Second guard: the list holds c1, Get answers another tenant's.
@@ -194,6 +195,28 @@ func TestAppOutcome_Rows1And2_AbsentAndForeignAreByteEqual(t *testing.T) {
 			assert.Equal(t, absentRec.Header(), rec.Header(), "%s %s", route, name)
 			assert.Equal(t, absentRec.Body.Bytes(), rec.Body.Bytes(), "%s %s", route, name)
 		}
+	}
+}
+
+// TestAppOutcome_ListOmissionIsNoMiss: the pinned List skips a record it
+// cannot read and counts only what it returned, so a complete-looking list
+// without the ID is no proof of absence (#3416). The Get decides: the
+// tenant's own application is served on every route, and a Get that fails
+// otherwise than a miss answers its own failure, never a 404.
+func TestAppOutcome_ListOmissionIsNoMiss(t *testing.T) {
+	t.Parallel()
+	for route := range appRoutes {
+		skipped := &outcomeApps{pages: listing(ownC2)}
+		rec := serveApp(t, route, "c1", skipped)
+		assert.Equal(t, http.StatusOK, rec.Code, route)
+		assert.Equal(t, 1, skipped.gets, route)
+		if route != "get" {
+			assert.Equal(t, 1, skipped.muts, route)
+		}
+
+		down := &outcomeApps{pages: listing(ownC2), getErr: status.Error(codes.Unavailable, "shard 7 down")}
+		assertReply(t, serveApp(t, route, "c1", down), http.StatusServiceUnavailable, appBackendUnavailableText, route)
+		assert.Zero(t, down.muts, route)
 	}
 }
 
@@ -284,68 +307,37 @@ func TestAppOutcome_Rows5And6_ListFailed(t *testing.T) {
 	}
 }
 
-// TestAppOutcome_Row7_ListReadToItsEnd: a list that pages is read to its
-// end, so an ID on its second page is served; a page that cannot be read,
-// a page that adds nothing, or a total that changes twice in a row is the
-// fixed 503.
+// TestAppOutcome_Row7_ListReadToItsEnd: the pinned List takes no cursor,
+// so the tenant's list is read once; a list shorter than its total is no
+// proof, and a nil list is the fixed 503.
 func TestAppOutcome_Row7_ListReadToItsEnd(t *testing.T) {
 	t.Parallel()
-	paged := []outcomePage{
-		{apps: []iamsdk.Application{ownC2}, total: 2},
-		{apps: []iamsdk.Application{ownC1}, total: 2},
-	}
+	// A backend that caps its answer at a first page answers that page
+	// again on every call: the list is read once and never re-requested,
+	// and the Get decides an ID the short list does not hold (#3416).
+	capped := []outcomePage{{apps: []iamsdk.Application{ownC2}, total: 2}}
 	for route := range appRoutes {
-		apps := &outcomeApps{pages: paged}
+		apps := &outcomeApps{pages: capped}
 		rec := serveApp(t, route, "c1", apps)
-		assert.Equal(t, http.StatusOK, rec.Code, route)
-		assert.Equal(t, 2, apps.lists, route)
+		assert.Less(t, rec.Code, 300, route)
+		assert.Equal(t, 1, apps.lists, route)
 		assert.Equal(t, 1, apps.gets, route)
-	}
-	// A complete paged list without the ID is the miss of row 1.
-	absent := &outcomeApps{pages: []outcomePage{
-		{apps: []iamsdk.Application{ownC2}, total: 2},
-		{apps: []iamsdk.Application{{ClientID: "c3", TenantID: "tenant-a"}}, total: 2},
-	}}
-	assertReply(t, serveApp(t, "get", "c1", absent), http.StatusNotFound, appMissText)
 
-	short := map[string][]outcomePage{
-		"second page fails": {
-			{apps: []iamsdk.Application{ownC2}, total: 2},
-			{err: status.Error(codes.Internal, "page 2 lost")},
-		},
-		"second page nil": {
-			{apps: []iamsdk.Application{ownC2}, total: 2},
-			{isNil: true},
-		},
-		"first page nil": {{isNil: true}},
-		"no progress":    {{apps: []iamsdk.Application{ownC2}, total: 5}},
-		"total changes twice": {
-			{apps: []iamsdk.Application{ownC2}, total: 3},
-			{apps: []iamsdk.Application{{ClientID: "c3", TenantID: "tenant-a"}}, total: 4},
-			{apps: []iamsdk.Application{{ClientID: "c4", TenantID: "tenant-a"}}, total: 5},
-			{apps: []iamsdk.Application{{ClientID: "c5", TenantID: "tenant-a"}}, total: 6},
-		},
+		absent := &outcomeApps{pages: capped, getErr: sdkerrors.NewNotFound("iam.app.get", "c1 not found")}
+		assertReply(t, serveApp(t, route, "c1", absent), http.StatusNotFound, appMissText, route)
+		assert.Equal(t, 1, absent.lists, route)
+
+		// A nil list decides nothing: the fixed 503, with no Get.
+		empty := &outcomeApps{pages: []outcomePage{{isNil: true}}}
+		assertReply(t, serveApp(t, route, "c1", empty), http.StatusServiceUnavailable, appLookupUnconfirmedText, route)
+		assert.Zero(t, empty.gets+empty.muts, route)
 	}
-	for name, pages := range short {
-		for route := range appRoutes {
-			apps := &outcomeApps{pages: pages}
-			assertReply(t, serveApp(t, route, "c1", apps), http.StatusServiceUnavailable, appLookupUnconfirmedText, "%s %s", name, route)
-			assert.Zero(t, apps.gets+apps.muts, "%s %s", name, route)
-		}
-	}
-	// The total changing once is no short read.
-	once := &outcomeApps{pages: []outcomePage{
-		{apps: []iamsdk.Application{ownC2}, total: 2},
-		{apps: []iamsdk.Application{{ClientID: "c3", TenantID: "tenant-a"}}, total: 3},
-		{apps: []iamsdk.Application{ownC1}, total: 3},
-	}}
-	assert.Equal(t, http.StatusOK, serveApp(t, "get", "c1", once).Code)
 }
 
 // TestAppOutcome_Row8_ConcurrentDelete: a listed ID whose Get or mutation
-// answers a miss is decided by a second list read to its end: gone is the
-// 404 of row 1, byte-equal; still listed the fixed 500; a second list not
-// read to its end the fixed 503.
+// answers a miss is decided by a second list: gone from a complete one is
+// the 404 of row 1, byte-equal; still listed the fixed 500; a second list
+// that fails or is shorter than its total the fixed 503.
 func TestAppOutcome_Row8_ConcurrentDelete(t *testing.T) {
 	t.Parallel()
 	misses := map[string]error{
@@ -353,7 +345,7 @@ func TestAppOutcome_Row8_ConcurrentDelete(t *testing.T) {
 		"grpc not found": status.Error(codes.NotFound, "c1 gone from shard 7"),
 		"store miss":     storeRecordMiss(),
 	}
-	absentRec := serveApp(t, "get", "c1", &outcomeApps{pages: listing(ownC2)})
+	absentRec := serveApp(t, "get", "c1", &outcomeApps{pages: listing(ownC2), getErr: sdkerrors.NewNotFound("iam.app.get", "c1 not found")})
 	for name, miss := range misses {
 		for route := range appRoutes {
 			fake := func(pages []outcomePage) *outcomeApps {
@@ -378,6 +370,12 @@ func TestAppOutcome_Row8_ConcurrentDelete(t *testing.T) {
 
 			unread := fake([]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {err: status.Error(codes.Unavailable, "down")}})
 			assertReply(t, serveApp(t, route, "c1", unread), http.StatusServiceUnavailable, appLookupUnconfirmedText, "%s %s", name, route)
+
+			// A second list shorter than its total cannot confirm the miss
+			// (#3416): the fixed 503, read once.
+			short := fake([]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {apps: []iamsdk.Application{ownC2}, total: 2}})
+			assertReply(t, serveApp(t, route, "c1", short), http.StatusServiceUnavailable, appLookupUnconfirmedText, "%s %s", name, route)
+			assert.Equal(t, 2, short.lists, "%s %s", name, route)
 		}
 	}
 }
