@@ -61,13 +61,13 @@ func (e ErrUnknownServiceType) Error() string {
 	return fmt.Sprintf("service type %s names no daemon service", e.Type)
 }
 
-// ErrListFilterUnsupported is a ListServicesRequest carrying a types or
+// errListFilterUnsupported is a ListServicesRequest carrying a types or
 // statuses filter, which the daemon's name-keyed list takes no part of: the
 // request is refused rather than silently widened.
-type ErrListFilterUnsupported struct{}
+type errListFilterUnsupported struct{}
 
 // Error implements the error interface.
-func (ErrListFilterUnsupported) Error() string {
+func (errListFilterUnsupported) Error() string {
 	return "the daemon service list takes no types or statuses filter"
 }
 
@@ -97,7 +97,7 @@ func ServiceName(req *platformv1.GetServiceStatusRequest) (string, error) {
 // CheckListRequest refuses a list request that carries a filter.
 func CheckListRequest(req *platformv1.ListServicesRequest) error {
 	if len(req.GetTypes()) > 0 || len(req.GetStatuses()) > 0 {
-		return ErrListFilterUnsupported{}
+		return errListFilterUnsupported{}
 	}
 	return nil
 }

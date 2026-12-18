@@ -641,14 +641,14 @@ func (s *Service) GetServiceStatus(ctx context.Context, req *platformv1.GetServi
 	}, nil
 }
 
-// ErrListFilterUnsupported is a ListServicesRequest carrying a types or
+// errListFilterUnsupported is a ListServicesRequest carrying a types or
 // statuses filter. The daemon's service list is not filtered, so the request
-// is refused rather than answered with the whole registry; every transport
-// (gRPC, Unix, embedded, REST, MCP, QUIC) gives the same refusal.
-type ErrListFilterUnsupported struct{}
+// is refused rather than answered with the whole registry. It stays private:
+// callers receive a codes.InvalidArgument status, never this type (#3429).
+type errListFilterUnsupported struct{}
 
 // Error implements the error interface.
-func (ErrListFilterUnsupported) Error() string {
+func (errListFilterUnsupported) Error() string {
 	return "the daemon service list takes no types or statuses filter"
 }
 
@@ -656,7 +656,7 @@ func (ErrListFilterUnsupported) Error() string {
 // Types or Statuses is refused with codes.InvalidArgument.
 func (s *Service) ListServices(ctx context.Context, req *platformv1.ListServicesRequest) (*platformv1.ListServicesResponse, error) {
 	if len(req.GetTypes()) > 0 || len(req.GetStatuses()) > 0 {
-		return nil, status.Error(codes.InvalidArgument, ErrListFilterUnsupported{}.Error())
+		return nil, status.Error(codes.InvalidArgument, errListFilterUnsupported{}.Error())
 	}
 
 	s.mu.RLock()
