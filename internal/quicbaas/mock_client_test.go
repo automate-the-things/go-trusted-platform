@@ -46,7 +46,6 @@ type MockClient struct {
 	operationsClient     quicbaas.OperationsClient
 	cacheClient          quicbaas.CacheClient
 	authClient           quicbaas.AuthClient
-	sealClient           quicbaas.SealClient
 	kmsClient            quicbaas.KMSClient
 	secretsClient        quicbaas.SecretsClient
 	cryptoClient         quicbaas.CryptoClient
@@ -111,7 +110,6 @@ type mockSecurityService struct {
 // compare equal (both nil) without requiring a full AuthService implementation.
 func (s *mockSecurityService) Auth() quicbaas.AuthService { return nil }
 
-func (s *mockSecurityService) Seal() quicbaas.SealClient       { return s.m.Seal() }
 func (s *mockSecurityService) KMS() quicbaas.KMSClient         { return s.m.KMS() }
 func (s *mockSecurityService) Secrets() quicbaas.SecretsClient { return s.m.Secrets() }
 func (s *mockSecurityService) Crypto() quicbaas.CryptoClient   { return s.m.Crypto() }
@@ -133,6 +131,12 @@ func (s *mockSecurityService) RBAC() quicbaas.RBACClient { return s.m.RBAC() }
 func (s *mockSecurityService) SealStore() (quicbaas.QRDBSealStoreClient, error) {
 	return s.m.SealStore()
 }
+
+func (s *mockSecurityService) TenantDEK() (quicbaas.QRDBDEKClient, error) { return nil, nil }
+
+func (s *mockSecurityService) TPMPolicy() quicbaas.XKMSTPMPolicyService { return nil }
+
+func (s *mockSecurityService) QRDBAudit() (quicbaas.QRDBAuditClient, error) { return nil, nil }
 
 func (s *mockSecurityService) ACME() quicbaas.ACMEService   { return nil }
 func (s *mockSecurityService) Trust() quicbaas.TrustService { return nil }
@@ -326,20 +330,6 @@ func (m *MockClient) SetAuth(c quicbaas.AuthClient) {
 	m.authClient = c
 }
 
-// Seal returns the Seal client.
-func (m *MockClient) Seal() quicbaas.SealClient {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.sealClient
-}
-
-// SetSeal sets the Seal client.
-func (m *MockClient) SetSeal(c quicbaas.SealClient) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.sealClient = c
-}
-
 // KMS returns the KMS client.
 func (m *MockClient) KMS() quicbaas.KMSClient {
 	m.mu.RLock()
@@ -431,11 +421,18 @@ func (m *MockClient) DEK() quicbaas.DEKClient {
 	return m.dekClient
 }
 
-// Discovery returns the service-discovery registry. The mock returns nil;
-// platform consumers of MockClient do not exercise discovery.
-func (m *MockClient) Discovery() (*quicbaas.DiscoveryRegistry, error) {
-	return nil, nil
-}
+// Registry returns the service registry client. The mock returns nil;
+// platform consumers of MockClient do not exercise the registry.
+func (m *MockClient) Registry() quicbaas.RegistryClient { return nil }
+
+// Agents returns the agent catalog client; unused by platform tests.
+func (m *MockClient) Agents() quicbaas.AgentsClient { return nil }
+
+// Prompts returns the prompt-set client; unused by platform tests.
+func (m *MockClient) Prompts() quicbaas.PromptsClient { return nil }
+
+// QRDBData returns go-qrdb's data services; unused by platform tests.
+func (m *MockClient) QRDBData() (quicbaas.QRDBDataService, error) { return nil, nil }
 
 // SetDEK sets the DEK client.
 func (m *MockClient) SetDEK(c quicbaas.DEKClient) {
