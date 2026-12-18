@@ -36,12 +36,12 @@ func TestAcceptInvitation_NeedsTheUserRegisteredAgainstIt(t *testing.T) {
 	require.Equal(t, codes.InvalidArgument, status.Code(err), "no user 999: %v", err)
 
 	require.NoError(t, users.Save(ctx, &entities.User{ID: 7, Email: "b@x", TenantID: "tenant-a",
-		InvitationID: inv.ID, CreatedAt: time.Now().UTC()}))
+		InvitationID: inv.ID, InvitationIssuanceID: inv.IssuanceID, CreatedAt: time.Now().UTC()}))
 	_, err = svc.AcceptInvitation(operatorContext(), &platformv1.AcceptInvitationRequest{Token: inv.Token, UserId: 7})
 	require.Equal(t, codes.InvalidArgument, status.Code(err), "another email: %v", err)
 
 	require.NoError(t, users.Save(ctx, &entities.User{ID: 8, Email: "a@x", TenantID: "tenant-a",
-		InvitationID: inv.ID, IsTenantOwner: true, CreatedAt: time.Now().UTC()}))
+		InvitationID: inv.ID, InvitationIssuanceID: inv.IssuanceID, IsTenantOwner: true, CreatedAt: time.Now().UTC()}))
 	resp, err := svc.AcceptInvitation(operatorContext(), &platformv1.AcceptInvitationRequest{Token: inv.Token, UserId: 8})
 	require.NoError(t, err)
 	require.Equal(t, platformv1.InvitationStatus_INVITATION_STATUS_ACCEPTED, resp.GetInvitation().GetStatus())
