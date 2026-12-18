@@ -71,6 +71,9 @@ type Identity struct {
 	// Email is the email address from the certificate.
 	Email string
 
+	// Emails are every SAN e-mail address of the certificate, in order.
+	Emails []string
+
 	// Name is the display name (typically Common Name).
 	Name string
 
