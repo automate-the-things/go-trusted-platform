@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
 )
 
 // newServiceReadsFixture is a daemon Service with tpm running for 1h2m5s
@@ -160,6 +161,19 @@ func TestSDKMCP_DaemonServiceReadsMatchGRPC(t *testing.T) {
 	svc, tpm := newServiceReadsFixture(t)
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{HealthService: svc, Logger: slog.Default()})
 	a := serveMCPProvider(t, provider)
+
+	requireServiceReadsMatchGRPC(t, svc, tpm, platformv1.NewPlatformDaemonClient(a.Connection()))
+}
+
+// TestSDKEmbedded_DaemonServiceReadsMatchGRPC drives the service reads
+// through the SDK embedded adapter, connected to a ServiceRegistry holding
+// the fixture's daemon Service, so its method registration and response
+// copying are checked as the network adapters' are (#3429).
+func TestSDKEmbedded_DaemonServiceReadsMatchGRPC(t *testing.T) {
+	svc, tpm := newServiceReadsFixture(t)
+	a, err := embedded.New(&embedded.ServiceRegistry{Daemon: svc})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = a.Close() })
 
 	requireServiceReadsMatchGRPC(t, svc, tpm, platformv1.NewPlatformDaemonClient(a.Connection()))
 }
