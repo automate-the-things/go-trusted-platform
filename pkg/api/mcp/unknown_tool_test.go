@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -80,12 +81,41 @@ func assertErrorDataOnWire(t *testing.T, resp *mcpwire.JSONRPCResponse, want str
 	if !ok {
 		t.Fatalf("error.data missing from %s", raw)
 	}
-	var got string
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("error.data %s is not a string: %v", data, err)
+	got, err := decodeErrorDataString(data)
+	if err != nil {
+		t.Fatalf("error.data: %v", err)
 	}
 	if got != want {
 		t.Errorf("error.data = %q, want %q", got, want)
+	}
+}
+
+// decodeErrorDataString decodes error.data as a JSON string. JSON null is
+// refused: json.Unmarshal leaves a Go string unchanged on null, so decoding
+// into a plain string would read "data": null as "" (#3401).
+func decodeErrorDataString(data json.RawMessage) (string, error) {
+	var got *string
+	if err := json.Unmarshal(data, &got); err != nil {
+		return "", fmt.Errorf("%s is not a string: %w", data, err)
+	}
+	if got == nil {
+		return "", fmt.Errorf("%s is null, want a string", data)
+	}
+	return *got, nil
+}
+
+// TestDecodeErrorDataString_RefusesNull: the wire check tells "data": null
+// from "data": "", so an empty tool name must arrive as "" (#3401).
+func TestDecodeErrorDataString_RefusesNull(t *testing.T) {
+	if _, err := decodeErrorDataString(json.RawMessage(`null`)); err == nil {
+		t.Error(`error.data null decoded as a string, want an error`)
+	}
+	got, err := decodeErrorDataString(json.RawMessage(`""`))
+	if err != nil || got != "" {
+		t.Errorf(`error.data "" = %q, %v; want "", nil`, got, err)
+	}
+	if _, err := decodeErrorDataString(json.RawMessage(`42`)); err == nil {
+		t.Error("error.data 42 decoded as a string, want an error")
 	}
 }
 
