@@ -14,6 +14,7 @@
 package testutil
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -150,10 +151,39 @@ const AnyMethod = "ANY"
 // only carries a subrouter -- so a prefix shared with a real route cannot
 // keep a removed handler's line in the golden, and it records a served route
 // with no method matcher as AnyMethod instead of GET, so a handler that loses
-// its method restriction changes the golden too.
+// its method restriction changes the golden too. A served route with no
+// path template fails the test (ErrServedRouteWithoutPath).
 func WalkServingRoutes(t *testing.T, router *mux.Router) []string {
 	t.Helper()
 
+	routes, err := ServingRoutes(router)
+	if err != nil {
+		t.Fatalf("walk the route table: %v", err)
+	}
+	return routes
+}
+
+// ErrServedRouteWithoutPath is returned by ServingRoutes for a route that
+// serves a handler but has no path template (a Host, header or matcher-func
+// route): the golden has no line for it, so the walk refuses the table
+// rather than leave a served route out.
+type ErrServedRouteWithoutPath struct {
+	// Name is the route's name, empty when it has none.
+	Name string
+	// Cause is what GetPathTemplate reported.
+	Cause error
+}
+
+func (e *ErrServedRouteWithoutPath) Error() string {
+	return fmt.Sprintf("route %q serves a handler but has no path template: %v", e.Name, e.Cause)
+}
+
+func (e *ErrServedRouteWithoutPath) Unwrap() error { return e.Cause }
+
+// ServingRoutes is WalkServingRoutes without the test: it returns the
+// sorted "METHOD /template" lines, or *ErrServedRouteWithoutPath for a
+// served route the golden could not name.
+func ServingRoutes(router *mux.Router) ([]string, error) {
 	seen := map[string]bool{}
 	err := router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
 		if route.GetHandler() == nil {
@@ -161,7 +191,7 @@ func WalkServingRoutes(t *testing.T, router *mux.Router) []string {
 		}
 		template, err := route.GetPathTemplate()
 		if err != nil {
-			return nil
+			return &ErrServedRouteWithoutPath{Name: route.GetName(), Cause: err}
 		}
 		methods, err := route.GetMethods()
 		if err != nil || len(methods) == 0 {
@@ -173,7 +203,7 @@ func WalkServingRoutes(t *testing.T, router *mux.Router) []string {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk the route table: %v", err)
+		return nil, err
 	}
 
 	out := make([]string, 0, len(seen))
@@ -181,7 +211,7 @@ func WalkServingRoutes(t *testing.T, router *mux.Router) []string {
 		out = append(out, route)
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 // ClaimPrefix returns the first path segment under /api/v1/ — "bmc" for

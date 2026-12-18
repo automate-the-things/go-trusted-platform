@@ -195,6 +195,17 @@ func (v1Router *Router) RegisterCanonicalRoutes(root *mux.Router) {
 	restca.NewCARouter(v1Router.logger, v1Router.ca, v1Router.responseWriter).RegisterCanonicalRoutes(root)
 }
 
+// ErrUnknownSurface is returned by MountSurface for a surface name that is
+// none of SurfaceFull, SurfaceEdge and SurfaceProvisioning; nothing is
+// mounted.
+type ErrUnknownSurface struct {
+	Surface string
+}
+
+func (e *ErrUnknownSurface) Error() string {
+	return fmt.Sprintf("webservice: unknown listener surface %q: no route mounted", e.Surface)
+}
+
 // MountSurface mounts on root the route table a listener of surface carries
 // from this router, the one assembly every listener goes through
 // (webserver_v1.go buildRoutes):
@@ -202,9 +213,12 @@ func (v1Router *Router) RegisterCanonicalRoutes(root *mux.Router) {
 //   - SurfaceEdge: the ACME group under baseURI (RegisterEdgeRoutes);
 //   - SurfaceProvisioning: the boot-time config fetch
 //     (RegisterProvisioningRoutes);
-//   - any other surface (SurfaceFull): the root routes (health probes and
-//     /v2), the canonical trust-bootstrap route, and every API group under
-//     baseURI.
+//   - SurfaceFull: the root routes (health probes and /v2), the canonical
+//     trust-bootstrap route, and every API group under baseURI.
+//
+// Any other surface name is refused with *ErrUnknownSurface and mounts
+// nothing: an unrecognised name never falls through to the full
+// administrative table.
 //
 // It reports whether it mounted any route; an edge without ACME or a
 // provisioning listener without the device profile service mounts none,
@@ -216,13 +230,15 @@ func (v1Router *Router) MountSurface(root *mux.Router, surface, baseURI string) 
 		return v1Router.RegisterEdgeRoutes(root, baseURI), nil
 	case SurfaceProvisioning:
 		return v1Router.RegisterProvisioningRoutes(root, baseURI), nil
-	default:
+	case SurfaceFull:
 		if err := v1Router.RegisterRootRoutes(root); err != nil {
 			return false, err
 		}
 		v1Router.RegisterCanonicalRoutes(root)
 		v1Router.RegisterRoutes(root.PathPrefix(baseURI).Subrouter())
 		return true, nil
+	default:
+		return false, &ErrUnknownSurface{Surface: surface}
 	}
 }
 
