@@ -117,12 +117,13 @@ func TestTPMOperations_SealUnseal_AcrossInstancesOfOneBundle(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, ops.ProvisionIfNew())
 
-	sealed, err := ops.Seal(context.Background(), []byte("disk-key"), nil, "")
+	// A sealed object needs a policy or a password (go-quicbaas v0.16.2).
+	sealed, err := ops.Seal(context.Background(), []byte("disk-key"), nil, "disk-pass")
 	require.NoError(t, err, "Seal needs the bundle's sealed-data store")
 
 	restarted, err := newTPMOperations(tpmTransport, "", sealedDir, EKAlgorithmRSA, "vm-01", nil)
 	require.NoError(t, err)
-	plaintext, err := restarted.Unseal(context.Background(), sealed, "")
+	plaintext, err := restarted.Unseal(context.Background(), sealed, "disk-pass")
 	require.NoError(t, err)
 	assert.Equal(t, []byte("disk-key"), plaintext)
 }

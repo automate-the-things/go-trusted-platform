@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 )
 
 // ErrAlgorithm is returned when tpm.ssrk names a key algorithm a storage
@@ -142,15 +143,11 @@ func AttributesFromConfig(cfg *xkmssdk.SRKConfig) (*xkmssdk.KeyAttributes, error
 
 	var password, hierarchyAuth xkmssdk.Password
 	var err error
-	if cfg.Password != "" {
-		if password, err = xkmssdk.NewPassword([]byte(cfg.Password)); err != nil {
-			return nil, err
-		}
+	if password, err = secretvalue.Password(cfg.Password); err != nil {
+		return nil, err
 	}
-	if cfg.HierarchyAuth != "" {
-		if hierarchyAuth, err = xkmssdk.NewPassword([]byte(cfg.HierarchyAuth)); err != nil {
-			return nil, err
-		}
+	if hierarchyAuth, err = secretvalue.Password(cfg.HierarchyAuth); err != nil {
+		return nil, err
 	}
 
 	cn := cfg.CN
@@ -217,7 +214,9 @@ func Create(tpm xkmssdk.TrustedPlatformModule) (*xkmssdk.KeyAttributes, error) {
 	if _, _, err := tpm.ReadHandle(xkmssdk.TPMHandle(handle)); err == nil {
 		return nil, ErrExists{Handle: handle}
 	}
-	return Persist(tpm, cfg.SSRK, cfg.EncryptSession)
+	// go-xkms v0.49.1-alpha dropped TPMConfig.EncryptSession: CreateSRK
+	// salts its hierarchy session against the EK itself (#2735).
+	return Persist(tpm, cfg.SSRK, false)
 }
 
 // Delete is the single DeleteSRK entry point shared by every daemon

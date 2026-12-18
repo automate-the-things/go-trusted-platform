@@ -58,7 +58,7 @@ func newSimulatedTPM(t *testing.T) xkmssdk.TrustedPlatformModule {
 			EK: &xkmssdk.EKConfig{
 				CertHandle:    0x01C00002,
 				Handle:        0x81010001,
-				HierarchyAuth: xkmssdk.DEFAULT_PASSWORD,
+				HierarchyAuth: secret(xkmssdk.DEFAULT_PASSWORD),
 				RSAConfig:     rsa2048(),
 			},
 			IAK: &xkmssdk.IAKConfig{
@@ -73,7 +73,7 @@ func newSimulatedTPM(t *testing.T) xkmssdk.TrustedPlatformModule {
 			PlatformPCRBank: "sha256",
 			SSRK: &xkmssdk.SRKConfig{
 				Handle:        0x81000001,
-				HierarchyAuth: xkmssdk.DEFAULT_PASSWORD,
+				HierarchyAuth: secret(xkmssdk.DEFAULT_PASSWORD),
 				KeyAlgorithm:  x509.RSA.String(),
 				RSAConfig:     rsa2048(),
 			},
