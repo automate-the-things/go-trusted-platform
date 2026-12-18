@@ -541,11 +541,29 @@ func (w *walker) managedFields() []map[string]any {
 // second the object was created: its time is the object's creationTimestamp,
 // compared as instants to the second (the precision both carry). A reset of
 // managed fields drops every such entry, and an entry a later write records
-// or changes carries that write's time. It cannot prove an entry came from
-// the create request: a reset and a re-apply in the creation second, or
-// managedFields a client wrote itself, carry the same time. nil when the
-// creationTimestamp or an entry's time is not a timestamp.
+// or changes carries that write's time: an update by the manager that
+// created the object moves its entry out of this set (laterFields then holds
+// it, and the provenance of a port it leaves unowned is unknown). It cannot
+// prove an entry came from the create request: a reset and a re-apply in the
+// creation second, or managedFields a client wrote itself, carry the same
+// time. nil when the creationTimestamp or an entry's time is not a
+// timestamp.
 func (w *walker) createdFields() []map[string]any {
+	return w.stampedFields(func(at, created time.Time) bool { return at.Equal(created) })
+}
+
+// laterFields is the fieldsV1 of each managed fields entry recorded after
+// the second the object was created, compared as createdFields compares.
+// nil when the creationTimestamp or an entry's time is not a timestamp.
+func (w *walker) laterFields() []map[string]any {
+	return w.stampedFields(func(at, created time.Time) bool { return at.After(created) })
+}
+
+// stampedFields is the fieldsV1 of each managed fields entry whose time,
+// truncated to the second, keep accepts against the creationTimestamp
+// truncated the same way. nil when the creationTimestamp or an entry's time
+// is not a timestamp.
+func (w *walker) stampedFields(keep func(at, created time.Time) bool) []map[string]any {
 	md, _ := w.root["metadata"].(map[string]any)
 	created, ok := stampOf(md["creationTimestamp"])
 	if !ok {
@@ -563,7 +581,7 @@ func (w *walker) createdFields() []map[string]any {
 		if !ok {
 			return nil
 		}
-		if !at.Truncate(time.Second).Equal(created) {
+		if !keep(at.Truncate(time.Second), created) {
 			continue
 		}
 		if fv, ok := m["fieldsV1"].(map[string]any); ok {
@@ -643,23 +661,39 @@ func keyMatches(key string, elem map[string]any) bool {
 // that write was the create request: a reset of managed fields and a
 // re-apply in that same second, or managedFields a client wrote itself, look
 // the same. Ownership is per field, so a nodePort a manager
-// requested is owned by it. Owning the anchor later proves nothing: after
-// managed fields are reset, a server-side apply can claim an existing port's
-// anchor and leave its node port, which the workload may have requested,
-// unowned; claims split between managers establish nothing either. When
-// allocation is not established, the port's provenance is unknown and it
-// stays a finding. fieldPath is the field in fieldsV1 form; listAt is the
-// index in both paths of the list element that holds the port, or -1.
+// requested is owned by it: r, the port the workload requested. Owning the
+// anchor later proves nothing: after managed fields are reset, a server-side
+// apply can claim an existing port's anchor and leave its node port, which
+// the workload may have requested, unowned; claims split between managers
+// establish nothing either, and the port stays r. When one entry owns both
+// anchor and spec.type but was recorded after the creation second (Kubernetes
+// moves a manager's time when that manager changes its fields, so an
+// ordinary update by the Service's original manager does this), allocation
+// is possible but not established: the port is a finding of r's class whose
+// reason says its provenance is unknown, not that the workload requested it.
+// fieldPath is the field in fieldsV1 form; listAt is the index in both paths
+// of the list element that holds the port, or -1.
 func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker, map[string]any, any) *Rule {
+	unknown := &Rule{
+		Rows:    r.Rows,
+		Class:   r.Class,
+		Concept: "node port of unknown provenance: the object's field ownership changed after creation, so the assessment cannot tell a port the API server allocated from one the workload requested; " + r.Concept,
+		Note:    "re-run the assessment against the manifest the Service was applied from to settle whether the workload requests this node port",
+	}
 	return func(w *walker, parent map[string]any, v any) *Rule {
 		if !isSet(v) {
 			return nil
 		}
 		trees := w.managedFields()
-		if trees == nil || owned(trees, fieldPath, listAt, parent) || !allocated(w.createdFields(), anchor, listAt, parent) {
+		switch {
+		case trees == nil || owned(trees, fieldPath, listAt, parent):
 			return r
+		case allocated(w.createdFields(), anchor, listAt, parent):
+			return nil
+		case allocated(w.laterFields(), anchor, listAt, parent):
+			return unknown
 		}
-		return nil
+		return r
 	}
 }
 
@@ -674,7 +708,10 @@ var serviceTypePath = []string{"f:spec", "f:type"}
 // ownership reset one manager can reclaim the existing spec.type and another
 // the existing port entry, leaving a node port the workload requested
 // unowned, the same record a second manager adding a port would leave. The
-// port then stays a finding (docs/SPEC.md row kubernetes-assess).
+// port then stays a finding (docs/SPEC.md row kubernetes-assess). Given
+// createdFields it establishes allocation; given laterFields (the one owner
+// updated the object after creation) it says only that allocation is
+// possible, and the port is a finding of unknown provenance.
 func allocated(trees []map[string]any, anchor []string, at int, elem map[string]any) bool {
 	for _, t := range trees {
 		if ownedIn(t, anchor, at, elem) && ownedIn(t, serviceTypePath, -1, nil) {
