@@ -19,6 +19,8 @@ import (
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -48,17 +50,23 @@ func (p peerAs) AuthenticatePeer(context.Context, []*x509.Certificate) (*platfor
 }
 
 // clientCert is the presented certificate: its common name, its SAN e-mail
-// (empty for none), and the subject the certificate authenticator derives.
+// (empty for none), any further SAN e-mails, and the subject the
+// certificate authenticator derives.
 type clientCert struct {
 	cn, san, subject string
+	moreSANs         []string
+}
+
+func (c clientCert) emails() []string {
+	var out []string
+	if c.san != "" {
+		out = append(out, c.san)
+	}
+	return append(out, c.moreSANs...)
 }
 
 func (c clientCert) leaf() *x509.Certificate {
-	leaf := &x509.Certificate{Subject: pkix.Name{CommonName: c.cn}}
-	if c.san != "" {
-		leaf.EmailAddresses = []string{c.san}
-	}
-	return leaf
+	return &x509.Certificate{Subject: pkix.Name{CommonName: c.cn}, EmailAddresses: c.emails()}
 }
 
 func (c clientCert) state() *tls.ConnectionState {
@@ -72,7 +80,9 @@ func certContext(t *testing.T, transport callerTransport, c clientCert) context.
 	authCtx := &platformtoken.AuthorizedContext{Subject: c.subject, Scopes: []string{"*:*"}}
 	switch transport {
 	case callerTransportGRPC:
-		identity := &auth.Identity{ID: c.subject, UserID: c.subject, Name: c.cn, Email: c.san}
+		// As auth.MTLSAdapter.ExtractIdentity builds it: Email is the
+		// first SAN e-mail, Emails every one.
+		identity := &auth.Identity{ID: c.subject, UserID: c.subject, Name: c.cn, Email: c.san, Emails: c.emails()}
 		return context.WithValue(context.Background(), ContextKeyIdentity, identity)
 	case callerTransportREST:
 		return restGuardContext(t, restapi.NewScopeGuard(nil, peerAs{subject: c.subject}, nil), func(r *http.Request) {
@@ -177,5 +187,41 @@ func TestCallerIAMUser_CertificateNamesUserOnlyBySANEmail(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, callerVictimID, id)
 		})
+	}
+}
+
+// TestCallerIAMUser_CertificateWithSeveralSANEmailsIsRefused: one rule on
+// gRPC, REST, QUIC and MCP: a certificate with two SAN e-mail addresses
+// names no user and is refused, whichever of them is a stored user, and
+// whichever comes first (#3359).
+func TestCallerIAMUser_CertificateWithSeveralSANEmailsIsRefused(t *testing.T) {
+	users := emailUsers{callerVictimEmail: callerVictimID, callerHolderEmail: callerHolderID}
+	certs := []struct {
+		name string
+		cert clientCert
+	}{
+		{"both stored users", clientCert{cn: "holder", san: callerHolderEmail, moreSANs: []string{callerVictimEmail}, subject: "holder"}},
+		{"victim first", clientCert{cn: "holder", san: callerVictimEmail, moreSANs: []string{callerHolderEmail}, subject: "holder"}},
+		{"only the second stored", clientCert{cn: "holder", san: "nobody@acme.example", moreSANs: []string{callerHolderEmail}, subject: "holder"}},
+		{"the same address twice", clientCert{cn: "holder", san: callerHolderEmail, moreSANs: []string{callerHolderEmail}, subject: "holder"}},
+	}
+	for _, transport := range []callerTransport{callerTransportGRPC, callerTransportREST, callerTransportQUIC, callerTransportMCP} {
+		for _, tc := range certs {
+			t.Run(string(transport)+"/"+tc.name, func(t *testing.T) {
+				ctx := certContext(t, transport, tc.cert)
+				caller, ok := authenticatedCallerFromContext(ctx)
+				require.True(t, ok)
+				require.Equal(t, transport, caller.Transport)
+				require.Equal(t, callerCredentialCertificate, caller.Credential)
+				require.Empty(t, caller.names(), "a certificate with two SAN e-mails names someone")
+
+				id, err := callerIAMUser(ctx, users, nil)
+				var ambiguous ErrCertificateEmailsAmbiguous
+				require.ErrorAs(t, err, &ambiguous)
+				require.Equal(t, 2, ambiguous.Count)
+				require.Equal(t, codes.PermissionDenied, status.Code(err))
+				require.Zero(t, id)
+			})
+		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,6 +182,7 @@ func (m *MTLSAdapter) ExtractIdentity(cert *x509.Certificate) (*Identity, error)
 	identity := &Identity{
 		ID:              id,
 		Email:           email,
+		Emails:          slices.Clone(cert.EmailAddresses),
 		Name:            cert.Subject.CommonName,
 		CertFingerprint: computeFingerprint(cert),
 		CertExpiry:      cert.NotAfter,

@@ -160,8 +160,12 @@ type authenticatedCaller struct {
 	// common name, and an ID derived from it, never name an IAM user.
 	Subject string
 	// Emails are the e-mail addresses the credential binds the caller to: a
-	// certificate's SAN e-mail addresses, or an IAM session's e-mail.
+	// certificate's one SAN e-mail address, or an IAM session's e-mail.
 	Emails []string
+	// SANEmails is the number of SAN e-mail addresses of a certificate.
+	// Only a certificate with exactly one names a user; one with several
+	// is refused (#3359).
+	SANEmails int
 }
 
 // names returns the names that may resolve to the caller's IAM user, in
@@ -182,14 +186,25 @@ func bearerCaller(transport callerTransport, subject string) authenticatedCaller
 	return authenticatedCaller{Transport: transport, Credential: callerCredentialToken, Subject: subject}
 }
 
-// certificateCaller is a caller authenticated by the verified client
-// certificate leaf: only its SAN e-mail addresses name it.
-func certificateCaller(transport callerTransport, leaf *x509.Certificate) authenticatedCaller {
-	c := authenticatedCaller{Transport: transport, Credential: callerCredentialCertificate}
-	if leaf != nil {
-		c.Emails = slices.Clone(leaf.EmailAddresses)
+// certificateCaller is a caller authenticated by a verified client
+// certificate whose SAN e-mail addresses are emails. It is the one rule of
+// every transport: the certificate names a user only through exactly one
+// SAN e-mail address; with none it names nobody, and with several it is
+// refused, since no address is more the holder's than another (#3359).
+func certificateCaller(transport callerTransport, emails []string) authenticatedCaller {
+	c := authenticatedCaller{Transport: transport, Credential: callerCredentialCertificate, SANEmails: len(emails)}
+	if len(emails) == 1 {
+		c.Emails = []string{emails[0]}
 	}
 	return c
+}
+
+// leafEmails returns the SAN e-mail addresses of leaf, or none for nil.
+func leafEmails(leaf *x509.Certificate) []string {
+	if leaf == nil {
+		return nil
+	}
+	return leaf.EmailAddresses
 }
 
 // verifiedLeaf returns the leaf of the first verified chain of state, or nil.
@@ -212,7 +227,7 @@ func verifiedLeaf(state *tls.ConnectionState) *x509.Certificate {
 func authenticatedCallerFromContext(ctx context.Context) (authenticatedCaller, bool) {
 	if credential, ok := restapi.GuardedCredentialFromContext(ctx); ok {
 		if credential.Certificate != nil {
-			return certificateCaller(callerTransportREST, credential.Certificate), true
+			return certificateCaller(callerTransportREST, leafEmails(credential.Certificate)), true
 		}
 		if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 			return bearerCaller(callerTransportREST, authCtx.Subject), true
@@ -225,24 +240,24 @@ func authenticatedCallerFromContext(ctx context.Context) (authenticatedCaller, b
 		if token, _ := quic.TokenFromContext(ctx); token != "" {
 			return bearerCaller(callerTransportQUIC, authCtx.Subject), true
 		}
-		return certificateCaller(callerTransportQUIC, verifiedLeaf(quic.ConnectionTLS(ctx))), true
+		return certificateCaller(callerTransportQUIC, leafEmails(verifiedLeaf(quic.ConnectionTLS(ctx)))), true
 	}
 	if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 		if mcp.TokenFromContext(ctx) != "" {
 			return bearerCaller(callerTransportMCP, authCtx.Subject), true
 		}
 		state, _, _ := channelbind.ConnectionTLS(ctx)
-		return certificateCaller(callerTransportMCP, verifiedLeaf(state)), true
+		return certificateCaller(callerTransportMCP, leafEmails(verifiedLeaf(state))), true
 	}
 	if identity := IdentityFromContext(ctx); identity != nil {
-		// Email is the certificate's SAN e-mail; ID and UserID come from
-		// the common name or another field the issuer did not bind to an
-		// account, so they never name an IAM user (#3359).
-		c := authenticatedCaller{Transport: callerTransportGRPC, Credential: callerCredentialCertificate}
-		if identity.Email != "" {
-			c.Emails = []string{identity.Email}
+		// Emails are the certificate's SAN e-mail addresses; ID and UserID
+		// come from the common name or another field the issuer did not
+		// bind to an account, so they never name an IAM user (#3359).
+		emails := identity.Emails
+		if emails == nil && identity.Email != "" {
+			emails = []string{identity.Email}
 		}
-		return c, true
+		return certificateCaller(callerTransportGRPC, emails), true
 	}
 	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 		return bearerCaller(callerTransportREST, authCtx.Subject), true
@@ -260,14 +275,18 @@ func authenticatedCallerFromContext(ctx context.Context) (authenticatedCaller, b
 // callerIAMUser decides the IAM user the caller of ctx acts as, the same way
 // on gRPC, REST, QUIC and MCP. A token or session names its user by a
 // decimal subject, or else by a name resolver finds by e-mail. A certificate
-// names its user only through a SAN e-mail address that resolves to a stored
-// user. A caller with no identity is ErrCallerNotSignedIn.
+// names its user only through its one SAN e-mail address, if that resolves
+// to a stored user; a certificate with several is
+// ErrCertificateEmailsAmbiguous. A caller with no identity is ErrCallerNotSignedIn.
 func callerIAMUser(ctx context.Context, resolver inviterResolver, logger *slog.Logger) (uint64, error) {
 	caller, _ := authenticatedCallerFromContext(ctx)
 	if caller.Credential != callerCredentialCertificate {
 		if id, err := strconv.ParseUint(caller.Subject, 10, 64); err == nil && id != 0 {
 			return id, nil
 		}
+	}
+	if caller.Credential == callerCredentialCertificate && caller.SANEmails > 1 {
+		return 0, ErrCertificateEmailsAmbiguous{Count: caller.SANEmails}
 	}
 	if resolver == nil {
 		return 0, status.Error(codes.FailedPrecondition, "the caller has no user id to record as the inviter")
