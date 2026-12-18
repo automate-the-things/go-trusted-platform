@@ -37,10 +37,6 @@ func (c *tenantRecordingIAMClient) Role() sdkiam.RoleClient {
 	return tenantRecordingRoles{client: c}
 }
 
-func (c *tenantRecordingIAMClient) Group() sdkiam.GroupClient {
-	return tenantRecordingGroups{client: c}
-}
-
 type tenantRecordingUsers struct {
 	sdkiam.UserClient
 	client *tenantRecordingIAMClient
@@ -59,22 +55,6 @@ type tenantRecordingRoles struct {
 func (r tenantRecordingRoles) Get(_ context.Context, tenantID, roleID string) (*sdkiam.Role, error) {
 	r.client.servedTenant = tenantID
 	return &sdkiam.Role{ID: roleID, TenantID: tenantID}, nil
-}
-
-type tenantRecordingGroups struct {
-	sdkiam.GroupClient
-	client *tenantRecordingIAMClient
-}
-
-func (g tenantRecordingGroups) Get(_ context.Context, tenantID, groupID string) (*sdkiam.Group, error) {
-	g.client.servedTenant = tenantID
-	return &sdkiam.Group{ID: groupID, TenantID: tenantID}, nil
-}
-
-// ListMembers serves GetGroup's member listing (#2053) for the same tenant.
-func (g tenantRecordingGroups) ListMembers(_ context.Context, tenantID, _ string) (*sdkiam.ListMembersResponse, error) {
-	g.client.servedTenant = tenantID
-	return &sdkiam.ListMembersResponse{}, nil
 }
 
 func tokenCallerContext(tenantID string) context.Context {
@@ -261,10 +241,6 @@ func TestIAMGRPCService_TenantBinding(t *testing.T) {
 		},
 		"GetRole": func(s *IAMGRPCService, ctx context.Context, tenantID string) error {
 			_, err := s.GetRole(ctx, &platformv1.GetIAMRoleRequest{TenantId: tenantID, RoleId: "r-1"})
-			return err
-		},
-		"GetGroup": func(s *IAMGRPCService, ctx context.Context, tenantID string) error {
-			_, err := s.GetGroup(ctx, &platformv1.GetIAMGroupRequest{TenantId: tenantID, GroupId: "g-1"})
 			return err
 		},
 	}
