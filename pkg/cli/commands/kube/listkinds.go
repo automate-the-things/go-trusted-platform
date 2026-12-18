@@ -109,6 +109,7 @@ var builtinListed = map[string][]string{
 		"ResourceClaimTemplate", "ResourceSlice"},
 	"resource.k8s.io/v1alpha2": {"PodSchedulingContext", "ResourceClaim", "ResourceClaimParameters",
 		"ResourceClaimTemplate", "ResourceClass", "ResourceClassParameters", "ResourceSlice"},
+	"resource.k8s.io/v1alpha1": {"PodScheduling", "ResourceClaim", "ResourceClaimTemplate", "ResourceClass"},
 
 	"scheduling.k8s.io/v1":       {"PriorityClass"},
 	"scheduling.k8s.io/v1beta1":  {"PriorityClass"},
