@@ -4319,3 +4319,35 @@ func TestGetTenantID_ResolvesFromTheVerifiedSession(t *testing.T) {
 		})
 	}
 }
+
+// TestAppVerbs_NotFoundTextIs500 proves no error text decides an
+// application verb's 404: a backend failure whose own text says "not found",
+// with no typed application or tenant miss, is a server fault (500) on GET,
+// PUT, DELETE and rotate (#3336).
+func TestAppVerbs_NotFoundTextIs500(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const tenant = "tenant-a"
+	backendFault := errors.New("replica qrdb-7: index row not found")
+	connect := func(adapter *QuicBaaSIAMAdapter) platformv1.PlatformIAMServiceClient {
+		return platformv1.NewPlatformIAMServiceClient(sdkRESTConnection(t, adminSessionIAMServer(t, adapter, &mockPEPClient{})))
+	}
+	// GET: the read itself fails.
+	reads := connect(NewQuicBaaSIAMAdapter(&failingGetAppsClient{
+		cov964Client: cov964NewClient(),
+		apps:         failingGetApps{err: backendFault},
+	}))
+	_, err := reads.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: "c1"})
+	assert.Equal(t, codes.Internal, status.Code(err), "get: %v", err)
+	// PUT, DELETE and rotate: the check passes and the mutation fails.
+	mutations := connect(NewQuicBaaSIAMAdapter(&vanishingAppsClient{
+		cov964Client: cov964NewClient(),
+		apps:         vanishingApps{err: backendFault},
+	}))
+	_, err = mutations.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{TenantId: tenant, ClientId: "c1", Name: "docs-v2"})
+	assert.Equal(t, codes.Internal, status.Code(err), "update: %v", err)
+	_, err = mutations.DeleteApp(ctx, &platformv1.DeleteIAMAppRequest{TenantId: tenant, ClientId: "c1"})
+	assert.Equal(t, codes.Internal, status.Code(err), "delete: %v", err)
+	_, err = mutations.RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: "c1"})
+	assert.Equal(t, codes.Internal, status.Code(err), "rotate: %v", err)
+}

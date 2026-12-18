@@ -312,7 +312,35 @@ func (h *IAMHandlers) consistentTenant(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// handleAppError writes an application verb's failure. A miss is decided by
+// its type alone: ErrAppNotFound and ErrTenantNotFound (or an explicit
+// NotFound code, see explicitNotFound) are 404, and any other
+// failure whose text merely says "not found" (a backend's own diagnostic) is a
+// server fault, 500, never a 404 read from its words (#3336). Every other
+// failure is mapped as handleError maps it.
+func (h *IAMHandlers) handleAppError(w http.ResponseWriter, r *http.Request, err error) {
+	var appMiss ErrAppNotFound
+	var tenantMiss ErrTenantNotFound
+	if errors.As(err, &appMiss) || errors.As(err, &tenantMiss) {
+		h.respWriter.Error404(w, r, err)
+		return
+	}
+	// An IAM client that answers its own explicit NotFound code (a gRPC
+	// status or an SDK error) is a miss by that code, never by its text.
+	if notFound, explicit := explicitNotFound(err); explicit && notFound {
+		h.respWriter.Error404(w, r, err)
+		return
+	}
+	h.mapError(w, r, err, false)
+}
+
 func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err error) {
+	h.mapError(w, r, err, true)
+}
+
+// mapError writes err's status. notFoundByText reports whether a "not found"
+// in the error text is read as 404; when false that text is a 500.
+func (h *IAMHandlers) mapError(w http.ResponseWriter, r *http.Request, err error, notFoundByText bool) {
 	// The embedded transport answers an operation it does not serve with
 	// embedded.UnknownMethodError, which carries no gRPC status: normalise
 	// it to Unimplemented so it is written as 501, never 500.
@@ -350,7 +378,11 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 	errStr := err.Error()
 	switch {
 	case strings.Contains(errStr, "not found"):
-		h.respWriter.Error404(w, r, err)
+		if notFoundByText {
+			h.respWriter.Error404(w, r, err)
+		} else {
+			h.respWriter.Error500(w, r, err)
+		}
 	case strings.Contains(errStr, "invalid"),
 		strings.Contains(errStr, "required"),
 		strings.Contains(errStr, "already exists"):
@@ -1848,7 +1880,7 @@ func (h *IAMHandlers) GetApp(w http.ResponseWriter, r *http.Request) {
 
 	app, err := h.iamClient.GetApp(ctx, tenantID, appID)
 	if err != nil {
-		h.handleError(w, r, err)
+		h.handleAppError(w, r, err)
 		return
 	}
 
@@ -1887,7 +1919,7 @@ func (h *IAMHandlers) UpdateApp(w http.ResponseWriter, r *http.Request) {
 
 	app, err := h.iamClient.UpdateApp(ctx, tenantID, appID, sdkReq)
 	if err != nil {
-		h.handleError(w, r, err)
+		h.handleAppError(w, r, err)
 		return
 	}
 
@@ -1913,7 +1945,7 @@ func (h *IAMHandlers) DeleteApp(w http.ResponseWriter, r *http.Request) {
 
 	err := h.iamClient.DeleteApp(ctx, tenantID, appID)
 	if err != nil {
-		h.handleError(w, r, err)
+		h.handleAppError(w, r, err)
 		return
 	}
 
@@ -1942,7 +1974,7 @@ func (h *IAMHandlers) RotateAppSecret(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.iamClient.RotateAppSecret(ctx, tenantID, appID)
 	if err != nil {
-		h.handleError(w, r, err)
+		h.handleAppError(w, r, err)
 		return
 	}
 
