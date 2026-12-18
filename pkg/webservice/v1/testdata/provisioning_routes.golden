@@ -1,2 +1,1 @@
-GET /api/v1
 GET /api/v1/devices/config
