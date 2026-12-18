@@ -463,6 +463,26 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 			t.Errorf("anchor owned after creation: %s %+v (found %v)", p, f, ok)
 		}
 	}
+	// An existing LoadBalancer Service updated by its original field
+	// manager: Kubernetes moved that manager's time past creationTimestamp,
+	// and no manager owns the node ports. Allocation is possible but not
+	// established, so each port is a finding whose reason names its
+	// provenance unknown, not a port the workload requested.
+	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
+		f, ok := findingAt(Walk(liveAt(t, "", "2026-12-01T00:10:00Z")), p)
+		if !ok || f.Class != rNodePort.Class || f.Row != rNodePort.Name() {
+			t.Errorf("updated by the original manager: %s %+v (found %v)", p, f, ok)
+			continue
+		}
+		if f.Reason == rNodePort.Concept || !strings.Contains(f.Reason, "unknown provenance") || !strings.Contains(f.Note, "manifest the Service was applied from") {
+			t.Errorf("updated by the original manager: %s reason %q note %q; want the unknown-provenance finding", p, f.Reason, f.Note)
+		}
+	}
+	// A manager that owns the node port requested it: the finding keeps the
+	// requested-port reason whenever the owner's entry was recorded.
+	if f, ok := findingAt(Walk(liveAt(t, `"f:healthCheckNodePort":{},`, "2026-12-01T00:10:00Z")), "spec.healthCheckNodePort"); !ok || f.Reason != rNodePort.Concept {
+		t.Errorf("an owned health-check node port updated later: %+v (found %v)", f, ok)
+	}
 	// Ownership reset: a later update owns only a label, so neither port's
 	// provenance is known and both stay findings.
 	var reset map[string]any
