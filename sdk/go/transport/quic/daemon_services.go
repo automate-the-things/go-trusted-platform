@@ -74,7 +74,7 @@ func (w daemonServiceInfoWire) record() daemonwire.Record {
 }
 
 // daemonListServicesRequestWire mirrors the server's
-// QUICDaemonListServicesRequest.
+// quicDaemonListServicesRequest (pkg/api/daemon).
 type daemonListServicesRequestWire struct {
 	Types    []string `codec:"types"`
 	Statuses []string `codec:"statuses"`

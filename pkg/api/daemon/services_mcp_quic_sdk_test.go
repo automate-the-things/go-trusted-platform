@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // newServiceReadsFixture is a daemon Service with tpm running for 1h2m5s
@@ -186,4 +187,23 @@ func TestSDKQUIC_DaemonServiceReadsMatchGRPC(t *testing.T) {
 	h := newTestQUICServiceHandler(logging.DefaultLogger(), mtlsQUICAuth(t, bundle), WithQUICDaemonService(svc))
 
 	requireServiceReadsMatchGRPC(t, svc, tpm, platformv1.NewPlatformDaemonClient(newPhase35QUICClient(t, h, bundle).Connection()))
+}
+
+
+// TestQUICDaemonListServices_FilterPayload sends the list filter as the
+// handler's unexported wire type: the filter is a QUIC payload shape, not a
+// Go API, so no SPEC row has to list it (#3429).
+func TestQUICDaemonListServices_FilterPayload(t *testing.T) {
+	svc, _ := newServiceReadsFixture(t)
+	bundle := testutil.GenerateTestTLSBundle(t)
+	h := newTestQUICServiceHandler(logging.DefaultLogger(), mtlsQUICAuth(t, bundle), WithQUICDaemonService(svc))
+
+	payload, err := quicwire.EncodePayload(&quicDaemonListServicesRequest{Types: []string{"tpm", "dns"}, Statuses: []string{"stopped"}})
+	require.NoError(t, err)
+	resp := h.handleDaemonOperation(context.Background(), &quicwire.Request{Opcode: quicwire.OpDaemonListServices, Payload: payload})
+	require.Equal(t, quicwire.StatusOK, resp.Status)
+	var list QUICDaemonListServicesResponse
+	require.NoError(t, quicwire.DecodePayload(resp.Payload, &list))
+	require.Len(t, list.Services, 1)
+	require.Equal(t, "dns", list.Services[0].Name)
 }
