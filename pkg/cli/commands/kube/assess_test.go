@@ -392,8 +392,15 @@ func TestAssess_IntegerBeyondInt64IsExact(t *testing.T) {
 	if f["a"] != "-9223372036854775809" || f["b"] != json.Number("-9223372036854775809") || f["c"].([]any)[0] != json.Number("99999999999999999999") {
 		t.Errorf("tokens: a %#v, b %#v, c %#v", f["a"], f["b"], f["c"])
 	}
-	if _, err := ReadStream("m.yaml", strings.NewReader("apiVersion: v1\nkind: X\na: \"\\0kube-int:1\"\n")); err == nil {
-		t.Error("a value carrying the reserved mark is accepted")
+	// No string is reserved: a ConfigMap value that looks like an internal
+	// token decodes as itself, beside a rewritten integer (#3400).
+	objs, err = ReadStream("m.yaml", strings.NewReader("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: m}\ndata: {a: \"\\0kube-int:1\", b: \"\\0kube-int:0\"}\nn: 99999999999999999999\n"))
+	if err != nil {
+		t.Fatalf("a string that looks like an internal token: %v", err)
+	}
+	data := objs[0].Fields["data"].(map[string]any)
+	if data["a"] != "\x00kube-int:1" || data["b"] != "\x00kube-int:0" || objs[0].Fields["n"] != json.Number("99999999999999999999") {
+		t.Errorf("data %#v, n %#v", data, objs[0].Fields["n"])
 	}
 }
 
@@ -419,6 +426,83 @@ func TestAssess_EmptyBuiltinListsYieldNothing(t *testing.T) {
 	byName(t, assessReport(t, odd), "DeploymentList", "odd")
 	if !builtinList("networking.k8s.io/v1", "ServiceCIDRList") || builtinList("networking.k8s.io/v1", "ServiceCIDR") || builtinList("apps/v9", "DeploymentList") {
 		t.Error("builtinList is not exact by apiVersion and kind")
+	}
+}
+
+// A raw LIST response omits apiVersion and kind on its members: a member of
+// a typed list takes the list's apiVersion and the member kind the catalog
+// or the declaring CustomResourceDefinition names, while a member of the
+// generic v1 List still names its own (#3400).
+func TestReadStream_TypedListMembersTakeTheListIdentity(t *testing.T) {
+	objs, err := ReadStream("l.yaml", strings.NewReader(
+		"apiVersion: networking.k8s.io/v1\nkind: ServiceCIDRList\nitems:\n- metadata: {name: cidr}\n  spec: {cidrs: [10.0.0.0/16]}\n"+
+			"---\napiVersion: apps/v1\nkind: DeploymentList\nitems:\n- metadata: {name: web, namespace: shop}\n"+
+			"---\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: widgets.example.com}\n"+
+			"spec: {group: example.com, names: {kind: Widget, listKind: WidgetCollection}, versions: [{name: v1}]}\n"+
+			"---\napiVersion: example.com/v1\nkind: WidgetCollection\nitems:\n- metadata: {name: w}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, o := range objs {
+		got[o.Name] = o.APIVersion + " " + o.Kind
+		if o.Fields["kind"] != o.Kind || o.Fields["apiVersion"] != o.APIVersion {
+			t.Errorf("%s: fields carry %v %v", o.Name, o.Fields["apiVersion"], o.Fields["kind"])
+		}
+	}
+	want := map[string]string{
+		"cidr":                "networking.k8s.io/v1 ServiceCIDR",
+		"web":                 "apps/v1 Deployment",
+		"widgets.example.com": "apiextensions.k8s.io/v1 CustomResourceDefinition",
+		"w":                   "example.com/v1 Widget",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("objects %v, want %v", got, want)
+	}
+	for name, id := range want {
+		if got[name] != id {
+			t.Errorf("%s: %q, want %q", name, got[name], id)
+		}
+	}
+	if _, err := ReadStream("g.yaml", strings.NewReader("apiVersion: v1\nkind: List\nitems:\n- metadata: {name: x}\n")); err == nil {
+		t.Error("a generic v1 List member without apiVersion and kind is accepted")
+	}
+}
+
+// The catalog carries the stable and historical list identities upstream
+// registers, among them admissionregistration.k8s.io/v1 MutatingAdmissionPolicy
+// lists (Kubernetes 1.36) and the removed auditregistration.k8s.io/v1alpha1
+// AuditSinkList: an empty export of each yields nothing (#3400).
+func TestAssess_CatalogCarriesStableAndHistoricalLists(t *testing.T) {
+	ids := [][2]string{
+		{"admissionregistration.k8s.io/v1", "MutatingAdmissionPolicyList"},
+		{"admissionregistration.k8s.io/v1", "MutatingAdmissionPolicyBindingList"},
+		{"auditregistration.k8s.io/v1alpha1", "AuditSinkList"},
+		{"apps/v1alpha1", "PetSetList"},
+		{"batch/v2alpha1", "ScheduledJobList"},
+		{"certificates.k8s.io/v1beta1", "PodCertificateRequestList"},
+		{"extensions/v1beta1", "ThirdPartyResourceList"},
+		{"policy/v1alpha1", "PodDisruptionBudgetList"},
+		{"scheduling.k8s.io/v1alpha1", "WorkloadList"},
+		{"storagemigration.k8s.io/v1beta1", "StorageVersionMigrationList"},
+	}
+	var docs []string
+	for _, id := range ids {
+		if !builtinList(id[0], id[1]) {
+			t.Errorf("%s %s is not in the catalog", id[0], id[1])
+		}
+		docs = append(docs, "apiVersion: "+id[0]+"\nkind: "+id[1]+"\nitems: []\n")
+	}
+	in := writeFile(t, t.TempDir(), "empty.yaml", strings.Join(docs, "---\n"))
+	if rep := assessReport(t, in); len(rep.Objects) != 0 {
+		t.Errorf("empty built-in lists yielded objects: %+v", rep.Objects)
+	}
+	if _, err := runAssess(t, "--fail-on", "full-kubernetes", in); err != nil {
+		t.Errorf("--fail-on full-kubernetes over empty lists: %v", err)
+	}
+	objs, err := ReadStream("m.yaml", strings.NewReader("apiVersion: admissionregistration.k8s.io/v1\nkind: MutatingAdmissionPolicyList\nitems:\n- metadata: {name: p}\n"))
+	if err != nil || len(objs) != 1 || objs[0].Kind != "MutatingAdmissionPolicy" {
+		t.Errorf("MutatingAdmissionPolicyList members: %+v, %v", objs, err)
 	}
 }
 
