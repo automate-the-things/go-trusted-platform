@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -132,10 +133,13 @@ func TestRegisterInvitedUser_MirrorsInvitedOwnerIntoIAM(t *testing.T) {
 	_, err = svc.RegisterInvitedUser(context.Background(), newTestUser(invitation.Email), invitation.Token)
 	require.NoError(t, err)
 
-	require.Len(t, mirror.calls, 1)
+	// The admin role exists only once Accept completed the redemption: the
+	// mirror before it carries no role, the one after it the owner's (#3359).
+	require.Len(t, mirror.calls, 2)
+	assert.Equal(t, mirroredUser{TenantID: "tenant-a", Email: invitation.Email}, mirror.calls[0])
 	assert.Equal(t, mirroredUser{
 		TenantID: "tenant-a", Email: invitation.Email, Roles: []string{DefaultTenantOwnerRole},
-	}, mirror.calls[0])
+	}, mirror.calls[1])
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 	invitationService.AssertCalled(t, "Accept", context.Background(), invitation.Token, mock.AnythingOfType("uint64"))
 }
@@ -145,13 +149,15 @@ func TestRegisterInvitedUser_MirrorsInvitedOwnerIntoIAM(t *testing.T) {
 // it grants (#2362).
 func TestRegisterInvitedUser_MirrorsOrdinaryInviteeWithInvitationRole(t *testing.T) {
 	cases := []struct {
-		name  string
-		role  string
-		roles []string
+		name    string
+		role    string
+		pending []string // roles mirrored before Accept completes the redemption
+		roles   []string
 	}{
-		{name: "admin", role: "admin", roles: []string{"admin"}},
-		{name: "viewer", role: "viewer", roles: []string{"viewer"}},
-		{name: "no role", role: "", roles: nil},
+		// The admin role exists only once the redemption is complete (#3359).
+		{name: "admin", role: "admin", pending: nil, roles: []string{"admin"}},
+		{name: "viewer", role: "viewer", pending: []string{"viewer"}, roles: []string{"viewer"}},
+		{name: "no role", role: "", pending: nil, roles: nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,10 +175,18 @@ func TestRegisterInvitedUser_MirrorsOrdinaryInviteeWithInvitationRole(t *testing
 			require.NotNil(t, result.User)
 			assert.False(t, result.User.IsTenantOwner)
 
-			require.Len(t, mirror.calls, 1)
+			require.NotEmpty(t, mirror.calls)
+			assert.Equal(t, mirroredUser{
+				TenantID: "tenant-a", Email: invitation.Email, Roles: tc.pending,
+			}, mirror.calls[0])
+			wantCalls := 1
+			if !slices.Equal(tc.pending, tc.roles) {
+				wantCalls = 2
+			}
+			require.Len(t, mirror.calls, wantCalls)
 			assert.Equal(t, mirroredUser{
 				TenantID: "tenant-a", Email: invitation.Email, Roles: tc.roles,
-			}, mirror.calls[0])
+			}, mirror.calls[len(mirror.calls)-1])
 			userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 		})
 	}
@@ -325,7 +339,9 @@ func TestRegisterInvitedUser_ConcurrentRedemptionNeverDeletesTheWinner(t *testin
 	require.ErrorAs(t, errB, new(ErrInvitationRedemptionInProgress))
 	assert.Nil(t, resultB)
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
-	userService.AssertNumberOfCalls(t, "Save", 1)
+	// A's registration save and its completion grant of the role (#3359);
+	// the refused B saves nothing.
+	userService.AssertNumberOfCalls(t, "Save", 2)
 	invitationService.AssertNumberOfCalls(t, "Accept", 1)
 	assert.Len(t, mirror.calls, 1)
 	assert.Empty(t, mirror.undone)
@@ -387,7 +403,7 @@ func TestRegisterInvitedUser_AcrossServicesAnAcceptLoserKeepsTheWinner(t *testin
 	// A Delete here is the Accept loser deleting the winner's user.
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 	assert.Empty(t, mirror.undone, "the Accept loser undid the IAM identity the winner uses")
-	userService.AssertNumberOfCalls(t, "Save", 2)
+	userService.AssertNumberOfCalls(t, "Save", 3) // + the completion grant of the role (#3359)
 	invitationService.AssertNumberOfCalls(t, "Accept", 2)
 	assert.Len(t, mirror.calls, 2)
 }
@@ -446,7 +462,7 @@ func TestRegisterInvitedUser_AcrossServicesANotFoundAcceptKeepsTheWinner(t *test
 	// A Delete here is the Accept loser deleting the winner's user.
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 	assert.Empty(t, mirror.undone, "the Accept loser undid the IAM identity the winner uses")
-	userService.AssertNumberOfCalls(t, "Save", 2)
+	userService.AssertNumberOfCalls(t, "Save", 3) // + the completion grant of the role (#3359)
 	invitationService.AssertNumberOfCalls(t, "Accept", 2)
 	assert.Len(t, mirror.calls, 2)
 }
@@ -502,7 +518,7 @@ func TestRegisterInvitedUser_ARetryAfterAFailedAcceptCompletes(t *testing.T) {
 	assert.NotNil(t, result)
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 	assert.Empty(t, mirror.undone)
-	userService.AssertNumberOfCalls(t, "Save", 2)
+	userService.AssertNumberOfCalls(t, "Save", 3) // + the completion grant of the role (#3359)
 	invitationService.AssertNumberOfCalls(t, "Accept", 2)
 	assert.Len(t, mirror.calls, 2)
 }
@@ -653,7 +669,7 @@ func TestRegisterInvitedUser_AnotherPendingInvitationCannotOverwriteARedeemedUse
 	result, err := f.svc.RegisterInvitedUser(ctx, newTestUser(invA.Email), invA.Token)
 	require.ErrorAs(t, err, new(ErrUserAlreadyExists), "invitation A did not save this user")
 	assert.Nil(t, result)
-	f.userService.AssertNumberOfCalls(t, "Save", 1)
+	f.userService.AssertNumberOfCalls(t, "Save", 2) // + the completion grant of the role (#3359)
 	assert.Zero(t, acceptCalls(f.invitationService, invA.Token), "A is never accepted")
 	assert.Equal(t, "tenant-a", f.saved.TenantID)
 	assert.False(t, f.saved.IsTenantOwner, "A's owner grant never reaches B's user")
@@ -693,7 +709,7 @@ func TestRegisterInvitedUser_AFailedRedemptionIsRetryableOnlyByItsOwnInvitation(
 	result, err = f.svc.RegisterInvitedUser(ctx, newTestUser(invA.Email), invA.Token)
 	require.NoError(t, err, "A's own retry completes")
 	assert.NotNil(t, result)
-	f.userService.AssertNumberOfCalls(t, "Save", 2)
+	f.userService.AssertNumberOfCalls(t, "Save", 3) // + the completion grant of the role (#3359)
 	assert.Equal(t, 2, acceptCalls(f.invitationService, invA.Token))
 	f.userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 }

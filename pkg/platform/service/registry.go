@@ -202,6 +202,9 @@ func (registry *Registry) IAMUserReconciler(
 	if registry.userDAO != nil {
 		config.Users = registry.userDAO
 	}
+	if registry.invitationService != nil {
+		config.Invitations = registry.invitationService
+	}
 	return NewIAMUserReconciler(config)
 }
 
