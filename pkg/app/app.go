@@ -1336,7 +1336,6 @@ func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTP
 	return err
 }
 
-
 // heldStores names the handles a refused Init attempt opened and could not
 // shut down.
 type heldStores struct {

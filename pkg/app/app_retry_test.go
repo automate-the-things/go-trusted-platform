@@ -393,7 +393,6 @@ func TestInit_PreflightRefusesDisabledResolverScheme(t *testing.T) {
 	}
 }
 
-
 // TestInit_PreflightRefusesUnusableResolver checks that an enabled resolver
 // that cannot resolve the IPAM backend reference is refused before any
 // datastore opens: idevid:// with no IDevID configured (getIDevIDDecrypter

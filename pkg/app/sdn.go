@@ -290,7 +290,6 @@ func sdnSecretResolverEnabled(cfg *SecretsConfig, ref string, fileRef bool) bool
 	return true
 }
 
-
 // sdnSecretResolverUnusable reports why an enabled resolver cannot resolve
 // the reference ref, judged from configuration alone (the TPM and the
 // datastores are not open yet), or nil when it may resolve it.
