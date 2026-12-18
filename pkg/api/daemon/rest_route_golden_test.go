@@ -19,10 +19,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
@@ -46,21 +46,63 @@ const minimumDaemonRoutes = 100
 //
 // Public surface guard: rest-daemon-route-golden.
 func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
-	guard := restapi.NewScopeGuard(nil, nil, nil)
-	s, _ := daemonRouteTable(t, guard)
-	iam := newMemIAM()
-	require.NoError(t, s.SetIAMHandlers(logging.DefaultLogger(), restiam.NewQuicBaaSIAMAdapter(iam), restiam.NewQuicBaaSPEPAdapter(iam.PEP()), guard, iamRESTSystemTenant))
-	// Production (daemon.go) mounts the switch ports and the gateway control
-	// plane too; both are part of the daemon's public surface.
-	require.NoError(t, s.SetSwitchHandlers(switchRESTProvider{}, guard))
-	cp, _ := newGatewayControlPlane(t)
-	s.SetGatewayControlPlane(cp)
-	built := testutil.WalkServingRoutes(t, s.Router())
+	built := daemonGoldenRoutes(t, func(*RESTRoutes) {})
 
 	require.GreaterOrEqualf(t, len(built), minimumDaemonRoutes,
 		"the route walk enumerated only %d routes, below the %d vacuity floor: the fixture failed to build the table",
 		len(built), minimumDaemonRoutes)
 
+	added, removed := diffDaemonRouteGolden(t, built)
+	if len(removed) > 0 {
+		t.Errorf("%d route(s) the daemon used to serve are GONE from its REST table.\n"+
+			"If it is intended, remove these lines from %s and say in the PR who called them and why they no longer do:\n  %s",
+			len(removed), daemonRouteGoldenPath, strings.Join(removed, "\n  "))
+	}
+	if len(added) > 0 {
+		t.Errorf("%d new route(s) are not recorded in %s.\nAdd these lines, and check each is gated:\n  %s",
+			len(added), daemonRouteGoldenPath, strings.Join(added, "\n  "))
+	}
+}
+
+// TestDaemonREST_GoldenCatchesDroppedGroup proves the golden sees a group
+// production stops mounting: with the NTP service unset, MountRESTRoutes
+// skips the NTP group, and the comparison reports its routes gone.
+func TestDaemonREST_GoldenCatchesDroppedGroup(t *testing.T) {
+	built := daemonGoldenRoutes(t, func(r *RESTRoutes) { r.Core.NTP = nil })
+
+	added, removed := diffDaemonRouteGolden(t, built)
+	assert.Empty(t, added)
+	require.NotEmpty(t, removed, "the golden did not notice the NTP group was dropped")
+	for _, r := range removed {
+		assert.Contains(t, r, "/api/v1/ntp", "only the NTP group was dropped")
+	}
+}
+
+// daemonGoldenRoutes mounts, through MountRESTRoutes, every group the daemon
+// mounts (the constructor's groups, config delivery, BMC, IAM, the switch
+// ports and the gateway control plane), after edit adjusts them, and walks
+// the routes the table serves.
+func daemonGoldenRoutes(t *testing.T, edit func(*RESTRoutes)) []string {
+	t.Helper()
+	guard := restapi.NewScopeGuard(nil, nil, nil)
+	routes := daemonRESTRoutes(t)
+	iam := newMemIAM()
+	routes.SystemTenantID = iamRESTSystemTenant
+	routes.Core.IAM = restiam.NewQuicBaaSIAMAdapter(iam)
+	routes.Core.IAMPEP = restiam.NewQuicBaaSPEPAdapter(iam.PEP())
+	routes.Switch = switchRESTProvider{}
+	routes.GatewayControlPlane, _ = newGatewayControlPlane(t)
+	edit(&routes)
+
+	s := daemonRouteServer(t)
+	require.NoError(t, MountRESTRoutes(s, routes, guard))
+	return testutil.WalkServingRoutes(t, s.Router())
+}
+
+// diffDaemonRouteGolden compares built with the golden: added are routes
+// the golden does not record, removed are recorded routes built lacks.
+func diffDaemonRouteGolden(t *testing.T, built []string) (added, removed []string) {
+	t.Helper()
 	data, err := os.ReadFile(daemonRouteGoldenPath)
 	require.NoError(t, err, "missing %s -- it is the assertion, not a cache", daemonRouteGoldenPath)
 	inGolden := map[string]bool{}
@@ -70,7 +112,6 @@ func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
 		}
 	}
 	inBuilt := map[string]bool{}
-	var added, removed []string
 	for _, r := range built {
 		inBuilt[r] = true
 		if !inGolden[r] {
@@ -84,13 +125,5 @@ func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
 	}
 	sort.Strings(added)
 	sort.Strings(removed)
-	if len(removed) > 0 {
-		t.Errorf("%d route(s) the daemon used to serve are GONE from its REST table.\n"+
-			"If it is intended, remove these lines from %s and say in the PR who called them and why they no longer do:\n  %s",
-			len(removed), daemonRouteGoldenPath, strings.Join(removed, "\n  "))
-	}
-	if len(added) > 0 {
-		t.Errorf("%d new route(s) are not recorded in %s.\nAdd these lines, and check each is gated:\n  %s",
-			len(added), daemonRouteGoldenPath, strings.Join(added, "\n  "))
-	}
+	return added, removed
 }
