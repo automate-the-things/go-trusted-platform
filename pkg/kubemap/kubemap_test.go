@@ -264,6 +264,7 @@ func TestWalk_UnknownKindIsNotNative(t *testing.T) {
 		"apiVersion: policy/v1\nkind: PodSecurityPolicy\n":                 Unsupported,
 		"apiVersion: networking.k8s.io/v1alpha1\nkind: ClusterCIDR\n":      Unsupported,
 		"apiVersion: resource.k8s.io/v1alpha2\nkind: ResourceClass\n":      Unsupported,
+		"apiVersion: apps/v1alpha1\nkind: PetSet\n":                        Unsupported,
 		"kind: Deployment\n": Unsupported,
 		"apiVersion: v1\n":   Unsupported,
 	}

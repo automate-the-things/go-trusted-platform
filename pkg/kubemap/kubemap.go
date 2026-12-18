@@ -196,7 +196,7 @@ func Walk(doc map[string]any) []Finding {
 // networking.k8s.io/v1beta1, ...) is not here; its listed kinds are checked
 // against their own versions.
 var removedVersions = map[string]bool{
-	"apps/v1beta1": true, "apps/v1beta2": true,
+	"apps/v1alpha1": true, "apps/v1beta1": true, "apps/v1beta2": true,
 	"batch/v1beta1": true, "batch/v2alpha1": true,
 	"autoscaling/v2beta1": true, "autoscaling/v2beta2": true,
 	"policy/v1beta1":                     true,

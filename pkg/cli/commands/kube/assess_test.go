@@ -506,6 +506,18 @@ func TestAssess_CatalogCarriesStableAndHistoricalLists(t *testing.T) {
 	}
 }
 
+// TestAssess_PetSetListMembersAreUnsupported proves the members of a
+// populated apps/v1alpha1 PetSetList are classified as the removed version
+// they are: no supported minor serves apps/v1alpha1, so full Kubernetes does
+// not either.
+func TestAssess_PetSetListMembersAreUnsupported(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "petsets.yaml",
+		"apiVersion: apps/v1alpha1\nkind: PetSetList\nitems:\n- metadata: {name: web}\n")
+	if o := byName(t, assessReport(t, in), "PetSet", "web"); o.Class != "unsupported" {
+		t.Errorf("PetSet from the PetSetList: %+v; want unsupported", o)
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
