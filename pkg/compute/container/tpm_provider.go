@@ -73,6 +73,16 @@ func (e ErrHostTPMRequired) Error() string {
 	return "container host TPM provider: TPM is required"
 }
 
+// ErrHostAppraiserRequired is returned when the TPM attesting runtime is
+// built without the Verifier (the go-quicbaas HostAppraiser) that appraises
+// host quotes against signed reference values. go-quicbaas v0.16 refuses an
+// attesting runtime without one rather than degrade to Tier 0.
+type ErrHostAppraiserRequired struct{}
+
+func (e ErrHostAppraiserRequired) Error() string {
+	return "container trust stack: a host appraiser (Verifier) is required"
+}
+
 // ErrHostTPMOperationFailed is returned when a host TPM operation fails.
 type ErrHostTPMOperationFailed struct {
 	Op    string
@@ -175,6 +185,26 @@ func (p *HostTPMProvider) IAK() (crypto.PublicKey, error) {
 		return nil, ErrHostTPMOperationFailed{Op: "iak", Cause: err}
 	}
 	return iak, nil
+}
+
+// IAKCertificate forwards to the TPM: the certificate of the attestation
+// key that signs Quote, which the Verifier chains to an ak-root endorsement.
+func (p *HostTPMProvider) IAKCertificate() (*x509.Certificate, error) {
+	cert, err := p.tpm.IAKCertificate()
+	if err != nil {
+		return nil, ErrHostTPMOperationFailed{Op: "iak certificate", Cause: err}
+	}
+	return cert, nil
+}
+
+// IAKAttributes forwards to the TPM: the attributes of the attestation key
+// that signs Quote, whose hash algorithm names the PCR bank Quote covers.
+func (p *HostTPMProvider) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
+	attrs, err := p.tpm.IAKAttributes()
+	if err != nil {
+		return nil, ErrHostTPMOperationFailed{Op: "iak attributes", Cause: err}
+	}
+	return attrs, nil
 }
 
 // VerifyQuote verifies an IAK signature over the TPMS_ATTEST structure using

@@ -66,8 +66,7 @@ func rootIdentity() trustedca.CAIdentity {
 	id.Subject.Country = "US"
 	id.Valid = 10
 	id.IsRoot = true
-	id.KeystoreType = "pkcs8"
-	key := &xkmssdk.KeyConfig{KeyAlgorithm: "RSA", Hash: "SHA-256"}
+	key := &xkmssdk.KeyConfig{KeyAlgorithm: "RSA", Hash: "SHA-256", StoreType: "pkcs8"}
 	key.RSAConfig = newOf(key.RSAConfig)
 	key.RSAConfig.KeySize = 4096
 	id.Keys = []*xkmssdk.KeyConfig{key}

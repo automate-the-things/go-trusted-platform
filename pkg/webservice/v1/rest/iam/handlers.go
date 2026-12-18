@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
@@ -65,10 +66,10 @@ type IAMClient interface {
 	RevokeRole(ctx context.Context, tenantID, userID, roleID string) error
 
 	// Group operations
-	CreateGroup(ctx context.Context, tenantID string, req *iamsdk.CreateGroupRequest) (*iamsdk.Group, error)
-	GetGroup(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error)
-	ListGroups(ctx context.Context, tenantID string, req *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error)
-	UpdateGroup(ctx context.Context, tenantID, groupID string, req *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error)
+	CreateGroup(ctx context.Context, tenantID string, req *groupCreateSpec) (*iamGroup, error)
+	GetGroup(ctx context.Context, tenantID, groupID string) (*iamGroup, error)
+	ListGroups(ctx context.Context, tenantID string, req *listGroupsRequest) (*listGroupsResponse, error)
+	UpdateGroup(ctx context.Context, tenantID, groupID string, req *groupUpdateSpec) (*iamGroup, error)
 	DeleteGroup(ctx context.Context, tenantID, groupID string) error
 	AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error
 	RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error
@@ -342,6 +343,12 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 	}
 	errStr := err.Error()
 	switch {
+	// A go-quicbaas ErrForbidden (a cross-tenant refusal from tenantctx,
+	// "FORBIDDEN: <op>: ...") is the caller's fault: 403, never 500.
+	case sdkerrors.IsForbidden(err),
+		status.Code(err) == codes.PermissionDenied,
+		strings.HasPrefix(errStr, "FORBIDDEN:"):
+		h.respWriter.Error403(w, r, err, nil)
 	case strings.Contains(errStr, "not found"):
 		h.respWriter.Error404(w, r, err)
 	case strings.Contains(errStr, "invalid"),
@@ -415,7 +422,6 @@ func (h *IAMHandlers) CreateUser(w http.ResponseWriter, r *http.Request) {
 		Email:       req.Email,
 		DisplayName: req.Name,
 		Roles:       req.Roles,
-		Groups:      req.Groups,
 		Metadata:    req.Attributes,
 	}
 
@@ -448,7 +454,6 @@ func (h *IAMHandlers) ListUsers(w http.ResponseWriter, r *http.Request) {
 		PageSize: int(limit),
 		Filter:   r.URL.Query().Get("email"),
 		RoleID:   r.URL.Query().Get("role"),
-		GroupID:  r.URL.Query().Get("group"),
 	}
 
 	resp, err := h.iamClient.ListUsers(ctx, tenantID, sdkReq)
@@ -651,7 +656,6 @@ func userToResponse(u *iamsdk.User) UserResponse {
 		Email:      u.Email,
 		Name:       u.DisplayName,
 		Roles:      u.Roles,
-		Groups:     u.Groups,
 		Attributes: u.Metadata,
 		// quicbaas v0.8.0 removed iam.User.MFAEnabled and models the account's
 		// authentication policy as AuthMethods instead — the methods the account
@@ -697,7 +701,7 @@ func (h *IAMHandlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext()
 	defer cancel()
 
-	sdkReq := &iamsdk.CreateGroupRequest{
+	sdkReq := &groupCreateSpec{
 		ID:          req.ID,
 		Name:        req.Name,
 		Description: req.Description,
@@ -728,7 +732,7 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext()
 	defer cancel()
 
-	sdkReq := &iamsdk.ListGroupsRequest{
+	sdkReq := &listGroupsRequest{
 		PageSize: int(limit),
 	}
 
@@ -831,7 +835,7 @@ func membersSDKReason(code sdkerrors.ErrorCode) string {
 
 // GroupMemberLister lists a group's members: the IAM SDK's
 // Group().ListMembers, or GroupMemberListingClient.ListGroupMembers.
-type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*listMembersResponse, error)
 
 // GroupMemberListingClient is the optional interface an IAMClient adapter
 // implements when it can list a group's members. IAMClient does not require
@@ -839,7 +843,7 @@ type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*iam
 // NewIAMRouter and NewWorkspaceRoleResolver; GetGroup then answers the group
 // with MembersNotListedReason in members_unavailable.
 type GroupMemberListingClient interface {
-	ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+	ListGroupMembers(ctx context.Context, tenantID, groupID string) (*listMembersResponse, error)
 }
 
 // MembersNotListedReason is members_unavailable for an IAM adapter that
@@ -934,7 +938,7 @@ func (h *IAMHandlers) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext()
 	defer cancel()
 
-	sdkReq := &iamsdk.UpdateGroupRequest{
+	sdkReq := &groupUpdateSpec{
 		Name:        req.Name,
 		Description: req.Description,
 	}
@@ -1045,7 +1049,7 @@ func (h *IAMHandlers) RemoveGroupMember(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-func groupToResponse(g *iamsdk.Group) GroupResponse {
+func groupToResponse(g *iamGroup) GroupResponse {
 	resp := GroupResponse{
 		ID:          g.ID,
 		TenantID:    g.TenantID,
@@ -1644,6 +1648,11 @@ func (h *IAMHandlers) CheckPermission(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := h.createContext()
 	defer cancel()
+	// The PEP answers a check only for the tenant the caller acts for: the
+	// SDK refuses a system-bound caller naming another tenant
+	// (tenantctx.Target). tenantID is the caller's own tenant (RequireOwnTenant
+	// on the route, or the verified session), so the check is bound to it.
+	ctx = tenantctx.WithTenant(ctx, tenantID)
 
 	resp, err := h.pepClient.Check(ctx, &iamsdk.CheckRequest{
 		Subject: iamsdk.CheckSubject{

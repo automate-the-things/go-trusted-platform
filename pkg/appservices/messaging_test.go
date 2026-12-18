@@ -78,7 +78,7 @@ func (f *fakeMessagingClient) GetStats(context.Context) (*messaging.Stats, error
 	return &messaging.Stats{TotalChannels: 1}, nil
 }
 
-func (f *fakeMessagingClient) GetDedupStats(context.Context) (*messaging.DedupStats, error) {
+func (f *fakeMessagingClient) GetDedupStats(context.Context, string) (*messaging.DedupStats, error) {
 	if f.err != nil {
 		return nil, f.err
 	}

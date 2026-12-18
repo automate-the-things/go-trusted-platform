@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -194,7 +195,7 @@ func (m *PlatformTokenMiddleware) RequireAnyScope(scopes ...string) func(http.Ha
 				m.responseWriter.Error401(w, r, ErrUnauthorized{Reason: "no authorized context"})
 				return
 			}
-			if err := authCtx.RequireAnyScope(scopes...); err != nil {
+			if err := requireAnyScope(authCtx, scopes...); err != nil {
 				m.logger.Debugf("platform-token: scope denied: %v", err)
 				m.responseWriter.Error403(w, r, ErrForbidden{Reason: err.Error()}, nil)
 				return
@@ -214,7 +215,7 @@ func (m *PlatformTokenMiddleware) RequireRole(role string) func(http.Handler) ht
 				m.responseWriter.Error401(w, r, ErrUnauthorized{Reason: "no authorized context"})
 				return
 			}
-			if !authCtx.HasRole(role) {
+			if !slices.Contains(authCtx.Roles, role) {
 				m.logger.Debugf("platform-token: role %q not granted", role)
 				m.responseWriter.Error403(w, r, ErrForbidden{
 					Reason: "required role not granted: " + role,
@@ -277,6 +278,17 @@ func sessionFromAuthorizedContext(authCtx *platformtoken.AuthorizedContext) IAMS
 		Roles:    roles,
 	}
 	return NewIAMSession(user)
+}
+
+// requireAnyScope passes when authCtx was granted at least one of scopes and
+// otherwise returns a ScopeDeniedError naming them. go-quicbaas v0.16.2-alpha
+// dropped AuthorizedContext.RequireAnyScope; this keeps its behaviour on top
+// of HasAnyScope.
+func requireAnyScope(authCtx *platformtoken.AuthorizedContext, scopes ...string) error {
+	if authCtx.HasAnyScope(scopes...) {
+		return nil
+	}
+	return &platformtoken.ScopeDeniedError{Required: strings.Join(scopes, " | ")}
 }
 
 // authorizedContextKeyType is the context key for the AuthorizedContext.

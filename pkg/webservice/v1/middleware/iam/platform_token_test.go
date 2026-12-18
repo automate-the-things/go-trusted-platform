@@ -283,7 +283,7 @@ func TestPlatformTokenMiddleware_Verify_DPoPBound(t *testing.T) {
 	})
 
 	const htu = "https://platform.test/api/v1/system"
-	proof, err := quicbaas.NewDPoPProof(dpopKey, http.MethodGet, htu)
+	proof, err := quicbaas.NewDPoPProofForAccessToken(dpopKey, http.MethodGet, htu, token)
 	if err != nil {
 		t.Fatalf("dpop proof: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestPlatformTokenMiddleware_Verify_DPoPMismatchRejected(t *testing.T) {
 	// Attacker holds a different key.
 	attackerKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	const htu = "https://platform.test/api/v1/system"
-	attackerProof, _ := quicbaas.NewDPoPProof(attackerKey, http.MethodGet, htu)
+	attackerProof, _ := quicbaas.NewDPoPProofForAccessToken(attackerKey, http.MethodGet, htu, token)
 
 	next := func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("next must not be called on a cnf.jkt mismatch")
@@ -723,7 +723,7 @@ func TestPlatformTokenMiddleware_RemoteJWKS(t *testing.T) {
 	})
 
 	const htu = "https://platform.test/api/v1/system"
-	proof, err := quicbaas.NewDPoPProof(dpopKey, http.MethodGet, htu)
+	proof, err := quicbaas.NewDPoPProofForAccessToken(dpopKey, http.MethodGet, htu, token)
 	if err != nil {
 		t.Fatalf("dpop proof: %v", err)
 	}

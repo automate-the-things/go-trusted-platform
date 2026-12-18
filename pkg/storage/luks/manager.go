@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/drive"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/platformpolicy"
 )
 
 // Manager provides high-level LUKS operations with TPM integration
@@ -188,10 +189,10 @@ func (m *Manager) AddTPMSealedKey(ctx context.Context, part *drive.PartitionConf
 	}
 
 	attrs := &xkmssdk.KeyAttributes{
-		CN:             keyName,
-		KeyType:        xkmssdk.KeyTypeHMAC,
-		PlatformPolicy: tpmConfig.PCRPolicy,
-		TPMAttributes:  &xkmssdk.TPMAttributes{},
+		CN:            keyName,
+		KeyType:       xkmssdk.KeyTypeHMAC,
+		TPMPolicy:     platformpolicy.Name(tpmConfig.PCRPolicy),
+		TPMAttributes: &xkmssdk.TPMAttributes{},
 	}
 
 	// Set parent to SRK
@@ -315,9 +316,9 @@ func (m *Manager) UnlockWithTPM(ctx context.Context, part *drive.PartitionConfig
 	}
 
 	attrs := &xkmssdk.KeyAttributes{
-		CN:             keyName,
-		KeyType:        xkmssdk.KeyTypeHMAC,
-		PlatformPolicy: tpmConfig.PCRPolicy,
+		CN:        keyName,
+		KeyType:   xkmssdk.KeyTypeHMAC,
+		TPMPolicy: platformpolicy.Name(tpmConfig.PCRPolicy),
 	}
 
 	// Set parent to SRK
