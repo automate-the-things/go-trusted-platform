@@ -483,6 +483,10 @@ func TestAssess_CatalogCarriesStableAndHistoricalLists(t *testing.T) {
 		{"certificates.k8s.io/v1beta1", "PodCertificateRequestList"},
 		{"extensions/v1beta1", "ThirdPartyResourceList"},
 		{"policy/v1alpha1", "PodDisruptionBudgetList"},
+		{"resource.k8s.io/v1alpha1", "PodSchedulingList"},
+		{"resource.k8s.io/v1alpha1", "ResourceClaimList"},
+		{"resource.k8s.io/v1alpha1", "ResourceClaimTemplateList"},
+		{"resource.k8s.io/v1alpha1", "ResourceClassList"},
 		{"scheduling.k8s.io/v1alpha1", "WorkloadList"},
 		{"storagemigration.k8s.io/v1beta1", "StorageVersionMigrationList"},
 	}
@@ -515,6 +519,24 @@ func TestAssess_PetSetListMembersAreUnsupported(t *testing.T) {
 		"apiVersion: apps/v1alpha1\nkind: PetSetList\nitems:\n- metadata: {name: web}\n")
 	if o := byName(t, assessReport(t, in), "PetSet", "web"); o.Class != "unsupported" {
 		t.Errorf("PetSet from the PetSetList: %+v; want unsupported", o)
+	}
+}
+
+// TestAssess_DRAv1alpha1ListMembersAreClassified proves a populated
+// resource.k8s.io/v1alpha1 ResourceClaimList (the original Dynamic Resource
+// Allocation API) is read as its members, each classified as the removed
+// version it is, not as one unsupported list object.
+func TestAssess_DRAv1alpha1ListMembersAreClassified(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "claims.yaml",
+		"apiVersion: resource.k8s.io/v1alpha1\nkind: ResourceClaimList\nitems:\n- metadata: {name: gpu}\n- metadata: {name: fpga}\n")
+	rep := assessReport(t, in)
+	if len(rep.Objects) != 2 {
+		t.Fatalf("ResourceClaimList members: %+v; want two ResourceClaims", rep.Objects)
+	}
+	for _, name := range []string{"gpu", "fpga"} {
+		if o := byName(t, rep, "ResourceClaim", name); o.Class != "unsupported" {
+			t.Errorf("ResourceClaim %s from the list: %+v; want unsupported", name, o)
+		}
 	}
 }
 
