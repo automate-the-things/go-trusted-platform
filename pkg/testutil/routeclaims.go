@@ -138,6 +138,52 @@ func WalkRoutes(t *testing.T, router *mux.Router) []string {
 	return out
 }
 
+// AnyMethod is the method WalkServingRoutes records for a route with no method
+// matcher: it answers every method, and the golden says so rather than
+// guessing one.
+const AnyMethod = "ANY"
+
+// WalkServingRoutes returns every "METHOD /template" of the finished table
+// that a handler serves, sorted: the walk a route golden compares.
+//
+// Unlike WalkRoutes it skips a route with no handler -- a PathPrefix that
+// only carries a subrouter -- so a prefix shared with a real route cannot
+// keep a removed handler's line in the golden, and it records a served route
+// with no method matcher as AnyMethod instead of GET, so a handler that loses
+// its method restriction changes the golden too.
+func WalkServingRoutes(t *testing.T, router *mux.Router) []string {
+	t.Helper()
+
+	seen := map[string]bool{}
+	err := router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		if route.GetHandler() == nil {
+			return nil
+		}
+		template, err := route.GetPathTemplate()
+		if err != nil {
+			return nil
+		}
+		methods, err := route.GetMethods()
+		if err != nil || len(methods) == 0 {
+			methods = []string{AnyMethod}
+		}
+		for _, method := range methods {
+			seen[method+" "+template] = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk the route table: %v", err)
+	}
+
+	out := make([]string, 0, len(seen))
+	for route := range seen {
+		out = append(out, route)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ClaimPrefix returns the first path segment under /api/v1/ — "bmc" for
 // /api/v1/bmc/{profileID}/power.
 func ClaimPrefix(path string) string {
