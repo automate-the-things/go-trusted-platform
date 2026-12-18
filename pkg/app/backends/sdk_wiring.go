@@ -92,8 +92,8 @@ func PlatformAdminIdentity(a *app.App) AdminIdentity {
 // checker, so passphrase, recovery, remove and change operations reach the
 // volume header when platformd runs as root. FIDO2 keyslot enrolment gets the
 // default FIDO2 handler unless LUKSOptions set one. The TPM handler is set only
-// through LUKSOptions: platformd passes WithPlatformLUKSTPMHandler on its
-// resolved TPM device; without it TPM enrolment answers "not wired".
+// through LUKSOptions: platformd passes WithPlatformLUKSTPMHandler with the
+// platform TPM; without it TPM enrolment answers "not wired".
 func WireSDKBackends(target SDKBackendTarget, src SDKBackendSources, logger *logging.Logger) error {
 	if src.SDK == nil {
 		return ErrCeremonyBackendRequiresSDK{}
