@@ -17,13 +17,16 @@ package kube
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -52,14 +55,14 @@ var manifestExts = map[string]bool{".yaml": true, ".yml": true, ".json": true}
 // a directory is walked for .yaml, .yml and .json files in lexical order, and
 // "-" reads stdin.
 func ReadPaths(paths []string, stdin io.Reader) ([]Object, error) {
-	var objs []Object
+	var docs []document
 	for _, p := range paths {
 		if p == "-" {
-			got, err := ReadStream("-", stdin)
+			got, err := decodeStream("-", stdin)
 			if err != nil {
 				return nil, err
 			}
-			objs = append(objs, got...)
+			docs = append(docs, got...)
 			continue
 		}
 		files, err := manifestFiles(p)
@@ -71,14 +74,14 @@ func ReadPaths(paths []string, stdin io.Reader) ([]Object, error) {
 			if err != nil {
 				return nil, &ManifestError{Source: f, Err: err}
 			}
-			got, err := ReadStream(f, bytes.NewReader(data))
+			got, err := decodeStream(f, bytes.NewReader(data))
 			if err != nil {
 				return nil, err
 			}
-			objs = append(objs, got...)
+			docs = append(docs, got...)
 		}
 	}
-	return objs, nil
+	return expandDeclared(docs)
 }
 
 func manifestFiles(p string) ([]string, error) {
@@ -106,18 +109,35 @@ func manifestFiles(p string) ([]string, error) {
 	return files, nil
 }
 
-// ReadStream reads a YAML or JSON multi-document stream: a manifest set,
-// `helm template` output, or the reader plugin's output. Empty documents are
-// skipped; a List kind is flattened into its items. A document without
-// apiVersion or kind is refused with a ManifestError naming it.
+// ReadStream reads a YAML or JSON multi-document stream: a manifest set or
+// `helm template` output. Empty documents are skipped; a List envelope
+// (listKinds.envelope) is flattened into its items, a custom resource's typed
+// list by the listKind its CustomResourceDefinition in the stream declares. A
+// document without apiVersion or kind is refused with a ManifestError naming
+// it.
 func ReadStream(source string, r io.Reader) ([]Object, error) {
+	docs, err := decodeStream(source, r)
+	if err != nil {
+		return nil, err
+	}
+	return expandDeclared(docs)
+}
+
+// document is one decoded, non-empty document of a stream.
+type document struct {
+	source string
+	doc    int
+	fields map[string]any
+}
+
+// decodeStream decodes every non-empty document of a stream.
+func decodeStream(source string, r io.Reader) ([]document, error) {
 	dec := yaml.NewDecoder(r)
-	var objs []Object
+	var docs []document
 	for doc := 1; ; doc++ {
-		var fields map[string]any
-		err := dec.Decode(&fields)
+		fields, err := decodeDoc(dec)
 		if errors.Is(err, io.EOF) {
-			return objs, nil
+			return docs, nil
 		}
 		if err != nil {
 			return nil, &ManifestError{Source: source, Doc: doc, Err: err}
@@ -125,32 +145,153 @@ func ReadStream(source string, r io.Reader) ([]Object, error) {
 		if len(fields) == 0 {
 			continue
 		}
-		got, err := objectsOf(source, doc, fields)
+		docs = append(docs, document{source: source, doc: doc, fields: fields})
+	}
+}
+
+// bigIntMark prefixes, while one document decodes, the token of an integer
+// beyond int64 and uint64; decodeDoc turns it back into a json.Number.
+const bigIntMark = "\x00kube-int:"
+
+// decodeDoc decodes the next document into generic values. An integer token
+// beyond int64 and uint64 (-9223372036854775809) is kept exact as a
+// json.Number: yaml.v3 would decode it as the float64 it rounds to
+// (-9223372036854775808), which a field's range check would accept.
+func decodeDoc(dec *yaml.Decoder) (map[string]any, error) {
+	var n yaml.Node
+	if err := dec.Decode(&n); err != nil {
+		return nil, err
+	}
+	marked, err := markBigInts(&n)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]any
+	if err := n.Decode(&fields); err != nil {
+		return nil, err
+	}
+	if marked {
+		unmarkBigInts(fields)
+	}
+	return fields, nil
+}
+
+// markBigInts rewrites every plain scalar value that is a decimal integer
+// beyond int64 and uint64 into a string carrying bigIntMark and its exact
+// value, and reports whether it rewrote any. A string that already carries
+// the mark is refused.
+func markBigInts(n *yaml.Node) (bool, error) {
+	marked := false
+	var walk func(n *yaml.Node, key bool) error
+	walk = func(n *yaml.Node, key bool) error {
+		if n.Kind == yaml.ScalarNode {
+			if strings.HasPrefix(n.Value, bigIntMark) {
+				return fmt.Errorf("line %d: a value begins with a reserved control sequence", n.Line)
+			}
+			if i, ok := bigIntToken(n); ok && !key {
+				n.Tag, n.Value, n.Style = "!!str", bigIntMark+i.String(), 0
+				marked = true
+			}
+			return nil
+		}
+		for i, c := range n.Content {
+			if err := walk(c, n.Kind == yaml.MappingNode && i%2 == 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return marked, walk(n, false)
+}
+
+// bigIntToken is the exact value of a plain scalar that resolves to a
+// number and is a decimal integer literal outside int64 and uint64.
+func bigIntToken(n *yaml.Node) (*big.Int, bool) {
+	if n.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+		return nil, false
+	}
+	if tag := n.ShortTag(); tag != "!!int" && tag != "!!float" {
+		return nil, false
+	}
+	plain := strings.ReplaceAll(n.Value, "_", "")
+	digits := strings.TrimLeft(plain, "+-")
+	if digits == "" || len(plain)-len(digits) > 1 || strings.Trim(digits, "0123456789") != "" {
+		return nil, false
+	}
+	if _, err := strconv.ParseInt(plain, 0, 64); err == nil {
+		return nil, false
+	}
+	if _, err := strconv.ParseUint(plain, 0, 64); err == nil {
+		return nil, false
+	}
+	return new(big.Int).SetString(strings.TrimPrefix(plain, "+"), 10)
+}
+
+// unmarkBigInts turns every string markBigInts made back into a json.Number
+// of its exact value.
+func unmarkBigInts(v any) any {
+	switch x := v.(type) {
+	case string:
+		if tok, ok := strings.CutPrefix(x, bigIntMark); ok {
+			return json.Number(tok)
+		}
+	case map[string]any:
+		for k, e := range x {
+			x[k] = unmarkBigInts(e)
+		}
+	case []any:
+		for i, e := range x {
+			x[i] = unmarkBigInts(e)
+		}
+	}
+	return v
+}
+
+// expandDeclared is the objects of docs with the typed lists the
+// CustomResourceDefinitions among them declare: the CRDs are found with the
+// built-in lists alone (a CustomResourceDefinitionList or a v1 List of them
+// is flattened), then every document is read again knowing their listKinds.
+func expandDeclared(docs []document) ([]Object, error) {
+	objs, err := expand(docs, nil)
+	if err != nil {
+		return nil, err
+	}
+	declared := listKinds{}
+	for _, o := range objs {
+		declared.addCRD(o)
+	}
+	if len(declared) == 0 {
+		return objs, nil
+	}
+	return expand(docs, declared)
+}
+
+// expand is the objects of docs, Lists flattened by the built-in identities
+// and by declared.
+func expand(docs []document, declared listKinds) ([]Object, error) {
+	var objs []Object
+	for _, d := range docs {
+		got, err := objectsAt(d.source, d.doc, d.fields, 0, declared)
 		if err != nil {
 			return nil, err
 		}
 		objs = append(objs, got...)
 	}
+	return objs, nil
 }
 
 // maxListDepth bounds how deeply Lists may nest in one document.
 const maxListDepth = 32
 
-// objectsOf is the objects of one document: the document itself, or every
+// objectsAt is the objects of one document: the document itself, or every
 // item of a List, flattened recursively so a List inside a List yields its
 // members too, each with the outer document's source and number.
-func objectsOf(source string, doc int, fields map[string]any) ([]Object, error) {
-	return objectsAt(source, doc, fields, 0)
-}
-
-// objectsAt is objectsOf at List nesting depth, refusing Lists nested deeper
-// than maxListDepth.
-func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Object, error) {
+func objectsAt(source string, doc int, fields map[string]any, depth int, declared listKinds) ([]Object, error) {
 	obj, err := objectOf(source, doc, fields)
 	if err != nil {
 		return nil, err
 	}
-	if !listEnvelope(obj, fields) {
+	if !declared.envelope(obj.APIVersion, obj.Kind) || fields["items"] == nil {
 		return []Object{obj}, nil
 	}
 	if depth >= maxListDepth {
@@ -166,7 +307,7 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 		if !ok {
 			return nil, &ManifestError{Source: source, Doc: doc, Err: fmt.Errorf("%s item %d is not an object", obj.Kind, i)}
 		}
-		got, err := objectsAt(source, doc, m, depth+1)
+		got, err := objectsAt(source, doc, m, depth+1, declared)
 		if err != nil {
 			return nil, err
 		}
@@ -175,33 +316,61 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 	return objs, nil
 }
 
-// listEnvelope is true when fields is a Kubernetes list envelope whose items
-// are expanded, not an object to classify. The core v1 List always is. A
-// typed list (PodList, a custom resource's WidgetList) is one only when it
-// carries list metadata, which has no name or generateName, and its items
-// are all objects: a custom resource whose kind merely ends in List, such as
-// an example.com/v1 AllowList with its own items field, names itself in its
-// metadata and is classified as the object it is.
-func listEnvelope(obj Object, fields map[string]any) bool {
-	if obj.APIVersion == "v1" && obj.Kind == "List" {
-		return fields["items"] != nil
+// listKinds is the typed lists custom resources declare, as "apiVersion
+// kind" identities: the listKind of each version of a
+// CustomResourceDefinition.
+type listKinds map[string]bool
+
+// envelope is true when an apiVersion and kind name a Kubernetes list
+// envelope, by exact API identity: the generic v1 List; a typed list
+// Kubernetes itself serves at that version (builtinList: PodList, apps/v1
+// DeploymentList, networking.k8s.io/v1 ServiceCIDRList); or the listKind a
+// CustomResourceDefinition declares for that group and version. Nothing else
+// is a List, whatever its items hold: a custom AllowList whose items are
+// Allow objects of its own apiVersion is an ordinary object assessed as one.
+func (l listKinds) envelope(apiVersion, kind string) bool {
+	if apiVersion == "v1" && kind == "List" {
+		return true
 	}
-	if len(obj.Kind) <= len("List") || !strings.HasSuffix(obj.Kind, "List") {
-		return false
+	return builtinList(apiVersion, kind) || l[apiVersion+" "+kind]
+}
+
+// addCRD records the listKind of every version of o when o is a
+// CustomResourceDefinition: spec.names.listKind, or spec.names.kind+"List"
+// when it is not set, for spec.group at each spec.versions name (and the
+// v1beta1 spec.version).
+func (l listKinds) addCRD(o Object) {
+	if o.Kind != "CustomResourceDefinition" || (o.APIVersion != "apiextensions.k8s.io/v1" && o.APIVersion != "apiextensions.k8s.io/v1beta1") {
+		return
 	}
-	if meta, ok := fields["metadata"].(map[string]any); ok && (meta["name"] != nil || meta["generateName"] != nil) {
-		return false
+	spec, _ := o.Fields["spec"].(map[string]any)
+	group, _ := spec["group"].(string)
+	names, _ := spec["names"].(map[string]any)
+	listKind, _ := names["listKind"].(string)
+	if listKind == "" {
+		kind, _ := names["kind"].(string)
+		if kind == "" {
+			return
+		}
+		listKind = kind + "List"
 	}
-	items, ok := fields["items"].([]any)
-	if !ok {
-		return false
+	if group == "" {
+		return
 	}
-	for _, it := range items {
-		if _, ok := it.(map[string]any); !ok {
-			return false
+	var versions []string
+	if v, ok := spec["version"].(string); ok && v != "" {
+		versions = append(versions, v)
+	}
+	vs, _ := spec["versions"].([]any)
+	for _, v := range vs {
+		m, _ := v.(map[string]any)
+		if name, ok := m["name"].(string); ok && name != "" {
+			versions = append(versions, name)
 		}
 	}
-	return true
+	for _, v := range versions {
+		l[group+"/"+v+" "+listKind] = true
+	}
 }
 
 func objectOf(source string, doc int, fields map[string]any) (Object, error) {

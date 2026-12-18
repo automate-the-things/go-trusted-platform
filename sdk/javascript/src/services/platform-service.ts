@@ -13,7 +13,6 @@ import type { TPMInfoResponse } from '../types/tpm.js';
 import type {
   PlatformServicesListResponse,
   PlatformServiceInfo,
-  PlatformServiceActionResponse,
 } from '../types/platform-services.js';
 import type {
   GetVersionResponse,
@@ -211,39 +210,6 @@ export class PlatformService extends BaseService {
   async getServiceStatus(name: string): Promise<ApiResponse<PlatformServiceInfo>> {
     return this.client.get<PlatformServiceInfo>(
       this.buildUrl(`/services/${this.encodePathSegment(name)}`)
-    );
-  }
-
-  /**
-   * Start a daemon service.
-   * REST: POST /v1/platform/services/{service}/start (PlatformDaemon.StartService).
-   */
-  async startService(name: string): Promise<ApiResponse<PlatformServiceActionResponse>> {
-    return this.client.post<PlatformServiceActionResponse>(
-      this.buildUrl(`/services/${this.encodePathSegment(name)}/start`),
-      {}
-    );
-  }
-
-  /**
-   * Stop a daemon service.
-   * REST: POST /v1/platform/services/{service}/stop (PlatformDaemon.StopService).
-   */
-  async stopService(name: string): Promise<ApiResponse<PlatformServiceActionResponse>> {
-    return this.client.post<PlatformServiceActionResponse>(
-      this.buildUrl(`/services/${this.encodePathSegment(name)}/stop`),
-      {}
-    );
-  }
-
-  /**
-   * Restart a daemon service.
-   * REST: POST /v1/platform/services/{service}/restart (PlatformDaemon.RestartService).
-   */
-  async restartService(name: string): Promise<ApiResponse<PlatformServiceActionResponse>> {
-    return this.client.post<PlatformServiceActionResponse>(
-      this.buildUrl(`/services/${this.encodePathSegment(name)}/restart`),
-      {}
     );
   }
 }

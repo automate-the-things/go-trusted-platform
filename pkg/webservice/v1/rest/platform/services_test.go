@@ -70,54 +70,6 @@ func TestGetService_WithoutDaemonService(t *testing.T) {
 	}
 }
 
-func TestStartService_WithoutDaemonService(t *testing.T) {
-	logger := logging.DefaultLogger()
-	respWriter := response.NewResponseWriter(logger, nil)
-	handlers := NewPlatformHandlers(logger, respWriter)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/services/tpm/start", nil)
-	req = mux.SetURLVars(req, map[string]string{"service": "tpm"})
-	rec := httptest.NewRecorder()
-
-	handlers.StartService(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("expected status %d, got %d", http.StatusInternalServerError, rec.Code)
-	}
-}
-
-func TestStopService_WithoutDaemonService(t *testing.T) {
-	logger := logging.DefaultLogger()
-	respWriter := response.NewResponseWriter(logger, nil)
-	handlers := NewPlatformHandlers(logger, respWriter)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/services/tpm/stop", nil)
-	req = mux.SetURLVars(req, map[string]string{"service": "tpm"})
-	rec := httptest.NewRecorder()
-
-	handlers.StopService(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("expected status %d, got %d", http.StatusInternalServerError, rec.Code)
-	}
-}
-
-func TestRestartService_WithoutDaemonService(t *testing.T) {
-	logger := logging.DefaultLogger()
-	respWriter := response.NewResponseWriter(logger, nil)
-	handlers := NewPlatformHandlers(logger, respWriter)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/services/tpm/restart", nil)
-	req = mux.SetURLVars(req, map[string]string{"service": "tpm"})
-	rec := httptest.NewRecorder()
-
-	handlers.RestartService(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("expected status %d, got %d", http.StatusInternalServerError, rec.Code)
-	}
-}
-
 func TestServiceStatusToString(t *testing.T) {
 	tests := []struct {
 		name     string

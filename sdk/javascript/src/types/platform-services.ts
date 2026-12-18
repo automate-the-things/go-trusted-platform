@@ -42,15 +42,3 @@ export interface PlatformServicesListResponse {
   count: number;
   timestamp: number;
 }
-
-/**
- * The start, stop and restart reply: the Go struct ServiceActionResponse in
- * pkg/webservice/v1/rest/platform/types.go. Fields are snake_case JSON,
- * not protojson.
- */
-export interface PlatformServiceActionResponse {
-  service: string;
-  action: string;
-  success: boolean;
-  message: string;
-}

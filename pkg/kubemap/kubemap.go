@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -297,6 +298,9 @@ type node struct {
 	elem   *node
 	// key picks a rule for each key of a map (nil: no finding).
 	key func(k string) *Rule
+	// wide marks a number field of Kubernetes type int64; any other number
+	// field is an int32.
+	wide bool
 }
 
 type walker struct {
@@ -377,7 +381,7 @@ func (n *node) wrongScalar(v any) bool {
 	}
 	switch n.shape {
 	case shapeNumber:
-		return scalarShape(v) != n.shape || !integral(v)
+		return scalarShape(v) != n.shape || !integral(v) || !inRange(v, n.wide)
 	case shapeString, shapeBool:
 		return scalarShape(v) != n.shape
 	}
@@ -386,7 +390,8 @@ func (n *node) wrongScalar(v any) bool {
 
 // integral is true when a decoded number is a whole number: every number
 // field of the Kubernetes objects the rules know is an integer, and JSON
-// decodes one as float64, so 2.0 is one and 2.5 is not.
+// decodes one as float64, so 2.0 is one and 2.5 is not. A json.Number is
+// judged by its token (exactInt), not by the float64 it rounds to.
 func integral(v any) bool {
 	switch x := v.(type) {
 	case float64:
@@ -394,8 +399,65 @@ func integral(v any) bool {
 	case float32:
 		f := float64(x)
 		return f == math.Trunc(f) && !math.IsInf(f, 0)
+	case json.Number:
+		if _, ok := exactInt(x); ok {
+			return true
+		}
+		f, err := x.Float64()
+		return err == nil && integral(f)
 	}
 	return true
+}
+
+// inRange is true when a decoded whole number fits the field's Kubernetes
+// integer type, int64 when wide and int32 otherwise: the API server cannot
+// decode a value outside it into the field, so the object is malformed.
+func inRange(v any, wide bool) bool {
+	// Bounds as float64 are exact: -2^31, 2^31, -2^63 and 2^63; a whole
+	// number fits when lo <= x < end.
+	lo, end, umax := float64(math.MinInt32), float64(1<<31), uint64(math.MaxInt32)
+	if wide {
+		lo, end, umax = float64(math.MinInt64), float64(1<<63), uint64(math.MaxInt64)
+	}
+	switch x := v.(type) {
+	case int:
+		return wide || (x >= math.MinInt32 && x <= math.MaxInt32)
+	case int64:
+		return wide || (x >= math.MinInt32 && x <= math.MaxInt32)
+	case uint:
+		return uint64(x) <= umax
+	case uint32:
+		return uint64(x) <= umax
+	case uint64:
+		return x <= umax
+	case float32:
+		return float64(x) >= lo && float64(x) < end
+	case float64:
+		return x >= lo && x < end
+	case json.Number:
+		// An integer token is checked by its exact value, never by the
+		// float64 it rounds to: -9223372036854775809 is below int64.
+		if i, ok := exactInt(x); ok {
+			if !i.IsInt64() {
+				return false
+			}
+			return inRange(i.Int64(), wide)
+		}
+		f, err := x.Float64()
+		return err == nil && inRange(f, wide)
+	}
+	return true
+}
+
+// exactInt is the exact value of a number token that is a decimal integer
+// literal, of any magnitude: a decoder that keeps the token (json.Number)
+// keeps what float64 would round.
+func exactInt(n json.Number) (*big.Int, bool) {
+	s := strings.TrimPrefix(string(n), "+")
+	if s == "" || strings.ContainsAny(s, ".eE") {
+		return nil, false
+	}
+	return new(big.Int).SetString(s, 10)
 }
 
 // scalarShape is the shape of a decoded scalar: YAML decodes integers as
@@ -406,7 +468,7 @@ func scalarShape(v any) shape {
 		return shapeString
 	case bool:
 		return shapeBool
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
 		return shapeNumber
 	}
 	return shapeAny
@@ -549,27 +611,51 @@ func keyMatches(key string, elem map[string]any) bool {
 // by the API server (a LoadBalancer Service's default
 // allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
 // requirement of the workload: no finding. That holds only when the record
-// proves the port was allocated: anchor, a field (in the same fieldsV1 form)
-// of the port's context, is owned by an entry recorded at the object's
-// creation and unchanged since, so the request that created the port's
-// context did not ask for the port, and no manager has claimed it since.
-// Owning the anchor later proves nothing: after managed fields are reset, a
-// server-side apply can claim an existing port's anchor and leave its node
-// port, which the workload may have requested, unowned. When allocation is
-// not established, the port stays a finding. fieldPath is the
-// field in fieldsV1 form; listAt is the index in both paths of the list
-// element that holds the port, or -1.
+// proves the port was allocated: one entry recorded at the object's creation
+// and unchanged since owns both anchor, a field (in the same fieldsV1 form)
+// of the port's context, and the Service's spec.type, which a Service must
+// request to have node ports at all. So the request that created the port's
+// context typed the Service, did not ask for the port, and no manager has
+// claimed the port since. Ownership is per field, so a nodePort a manager
+// requested is owned by it. Owning the anchor later proves nothing: after
+// managed fields are reset, a server-side apply can claim an existing port's
+// anchor and leave its node port, which the workload may have requested,
+// unowned; claims split between managers establish nothing either. When
+// allocation is not established, the port's provenance is unknown and it
+// stays a finding. fieldPath is the field in fieldsV1 form; listAt is the
+// index in both paths of the list element that holds the port, or -1.
 func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker, map[string]any, any) *Rule {
 	return func(w *walker, parent map[string]any, v any) *Rule {
 		if !isSet(v) {
 			return nil
 		}
 		trees := w.managedFields()
-		if trees == nil || owned(trees, fieldPath, listAt, parent) || !owned(w.createdFields(), anchor, listAt, parent) {
+		if trees == nil || owned(trees, fieldPath, listAt, parent) || !allocated(w.createdFields(), anchor, listAt, parent) {
 			return r
 		}
 		return nil
 	}
+}
+
+// serviceTypePath is a Service's spec.type in fieldsV1 form.
+var serviceTypePath = []string{"f:spec", "f:type"}
+
+// allocated is true when the ownership record establishes that the API
+// server allocated the port: one manager owns both anchor (the port's
+// context, set without the port) and the Service's spec.type (node ports
+// asked for), so its own request typed the Service and left the port to the
+// server. Claims split between managers establish nothing: after a field
+// ownership reset one manager can reclaim the existing spec.type and another
+// the existing port entry, leaving a node port the workload requested
+// unowned, the same record a second manager adding a port would leave. The
+// port then stays a finding (docs/SPEC.md row kubernetes-assess).
+func allocated(trees []map[string]any, anchor []string, at int, elem map[string]any) bool {
+	for _, t := range trees {
+		if ownedIn(t, anchor, at, elem) && ownedIn(t, serviceTypePath, -1, nil) {
+			return true
+		}
+	}
+	return false
 }
 
 // Pickers of the rule a field's value selects.
@@ -641,13 +727,15 @@ func obj(fields map[string]field) *node { return &node{shape: shapeObject, field
 
 // Scalar shapes, and known fields of no rule of their own that must have one.
 var (
-	strNode  = &node{shape: shapeString}
-	numNode  = &node{shape: shapeNumber}
-	boolNode = &node{shape: shapeBool}
-	str      = field{node: strNode}
-	num      = field{node: numNode}
-	boolean  = field{node: boolNode}
-	strs     = field{node: list(strNode)}
+	strNode   = &node{shape: shapeString}
+	numNode   = &node{shape: shapeNumber}
+	boolNode  = &node{shape: shapeBool}
+	str       = field{node: strNode}
+	num       = field{node: numNode}
+	num64Node = &node{shape: shapeNumber, wide: true}
+	num64     = field{node: num64Node}
+	boolean   = field{node: boolNode}
+	strs      = field{node: list(strNode)}
 )
 
 func list(elem *node) *node { return &node{shape: shapeList, elem: elem} }
