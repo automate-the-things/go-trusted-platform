@@ -27,8 +27,10 @@ import (
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
-// daemonRouteGoldenPath holds every "METHOD /template" the daemon's REST
-// server exposes with every route-mounting setter wired.
+// daemonRouteGoldenPath holds every "METHOD /template" a handler serves on the
+// daemon's REST server with every route-mounting setter wired (switch ports
+// and gateway control plane included); a route with no method matcher is
+// listed as ANY (testutil.WalkServingRoutes).
 const daemonRouteGoldenPath = "testdata/daemon_routes.golden"
 
 // minimumDaemonRoutes is a vacuity floor, not the assertion: a table that
@@ -48,7 +50,12 @@ func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
 	s, _ := daemonRouteTable(t, guard)
 	iam := newMemIAM()
 	require.NoError(t, s.SetIAMHandlers(logging.DefaultLogger(), restiam.NewQuicBaaSIAMAdapter(iam), restiam.NewQuicBaaSPEPAdapter(iam.PEP()), guard, iamRESTSystemTenant))
-	built := testutil.WalkRoutes(t, s.Router())
+	// Production (daemon.go) mounts the switch ports and the gateway control
+	// plane too; both are part of the daemon's public surface.
+	require.NoError(t, s.SetSwitchHandlers(switchRESTProvider{}, guard))
+	cp, _ := newGatewayControlPlane(t)
+	s.SetGatewayControlPlane(cp)
+	built := testutil.WalkServingRoutes(t, s.Router())
 
 	require.GreaterOrEqualf(t, len(built), minimumDaemonRoutes,
 		"the route walk enumerated only %d routes, below the %d vacuity floor: the fixture failed to build the table",
