@@ -598,7 +598,10 @@ func (s *Service) stopService(ctx context.Context, serviceName string, force boo
 
 // GetServiceStatus returns the status of a specific service
 func (s *Service) GetServiceStatus(ctx context.Context, req *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error) {
-	serviceName := serviceNameFromType(req.GetService())
+	serviceName, err := knownServiceName(req.GetService())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 
 	s.mu.RLock()
 	state, exists := s.services[serviceName]
@@ -1057,6 +1060,30 @@ func serviceTypeFromName(name string) platformv1.ServiceType {
 	default:
 		return platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED
 	}
+}
+
+// errUnknownServiceType is a request naming a ServiceType with no daemon
+// service name: SERVICE_TYPE_UNSPECIFIED or a value this daemon does not
+// know. It stays private; callers receive codes.InvalidArgument (#3429).
+type errUnknownServiceType struct {
+	serviceType platformv1.ServiceType
+}
+
+// Error implements the error interface.
+func (e errUnknownServiceType) Error() string {
+	return fmt.Sprintf("service type %s names no daemon service", e.serviceType)
+}
+
+// knownServiceName returns the daemon name of svcType, or
+// errUnknownServiceType when the type names no service. Every transport
+// reaches GetServiceStatus through this check, so an unspecified or unknown
+// type is codes.InvalidArgument on each of them (#3429).
+func knownServiceName(svcType platformv1.ServiceType) (string, error) {
+	name := serviceNameFromType(svcType)
+	if name == "unknown" {
+		return "", errUnknownServiceType{serviceType: svcType}
+	}
+	return name, nil
 }
 
 func serviceNameFromType(svcType platformv1.ServiceType) string {

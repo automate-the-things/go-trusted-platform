@@ -94,8 +94,18 @@ func requireServiceReadsMatchGRPC(t *testing.T, svc *Service, backend *recording
 	require.Error(t, err, "an unregistered service is not answered")
 	require.Equal(t, codes.NotFound, status.Code(err), "an unregistered service: %v", err)
 
-	_, err = client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{})
-	require.Equal(t, codes.InvalidArgument, status.Code(err), "an unspecified service: %v", err)
+	// An unspecified or unrecognised type is refused by the shared handler
+	// and by the adapter with the same code (#3429).
+	for _, typ := range []platformv1.ServiceType{
+		platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED,
+		platformv1.ServiceType(99),
+	} {
+		req := &platformv1.GetServiceStatusRequest{Service: typ}
+		_, grpcErr := svc.GetServiceStatus(ctx, req)
+		require.Equal(t, codes.InvalidArgument, status.Code(grpcErr), "gRPC, service type %d: %v", typ, grpcErr)
+		_, err = client.GetServiceStatus(ctx, req)
+		require.Equal(t, status.Code(grpcErr), status.Code(err), "service type %d: %v", typ, err)
+	}
 	_, err = client.ListServices(ctx, &platformv1.ListServicesRequest{
 		Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM},
 	})
