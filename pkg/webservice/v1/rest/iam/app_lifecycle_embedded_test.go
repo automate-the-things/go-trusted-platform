@@ -120,15 +120,29 @@ func embeddedAppAuth(t *testing.T, f *quicbaas.Factory) (*qbiam.AppManager, qbia
 func embeddedAppCredentials(t *testing.T, f *quicbaas.Factory) (storedSecretOf func(id string) string, authenticatesAs func(id, secret string) bool) {
 	t.Helper()
 	ctx := context.Background()
-	appAuth, appStore := embeddedAppAuth(t, f)
+	// The manager and store are resolved on the first credential check, not
+	// here: the REST lifecycle runs before any credential proof, so a
+	// missing structural accessor fails that proof alone, never a verb.
+	var (
+		appAuth  *qbiam.AppManager
+		appStore qbiam.AppStorage
+	)
+	resolve := func() {
+		t.Helper()
+		if appAuth == nil {
+			appAuth, appStore = embeddedAppAuth(t, f)
+		}
+	}
 	storedSecretOf = func(id string) string {
 		t.Helper()
+		resolve()
 		stored, err := appStore.GetApp(ctx, id)
 		require.NoError(t, err, "the store reads the application %s", id)
 		return stored.ClientSecret
 	}
 	authenticatesAs = func(id, secret string) bool {
 		t.Helper()
+		resolve()
 		ok, err := appAuth.ValidateClientCredentials(ctx, id, secret)
 		if err == nil {
 			require.True(t, ok, "a credential check without error accepts the secret")
