@@ -32,14 +32,18 @@ package arch_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -642,6 +646,10 @@ func validateSurfaceList(root string, list surfaceList) []string {
 
 // skipDir reports the directories a repository walk never enters.
 func skipDir(name string) bool {
+	// Go ignores a directory whose name begins with _ or ., as it does a file.
+	if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+		return true
+	}
 	switch name {
 	case ".git", "node_modules", "vendor", "testdata", ".cache":
 		return true
@@ -701,11 +709,84 @@ func isGoTest(fn *ast.FuncDecl, testingName string) bool {
 	return ok && pkg.Name == testingName
 }
 
+// ciBuildContext is the build configuration go test runs this check under:
+// the GOOS, GOARCH, cgo setting and -tags this test binary was built with.
+// `make test` builds every package with the same tags it builds this one
+// with, so a guard file this configuration excludes is one CI never compiles.
+func ciBuildContext() (build.Context, error) {
+	bctx := build.Default
+	bctx.GOOS = runtime.GOOS
+	bctx.GOARCH = runtime.GOARCH
+	bctx.BuildTags = nil
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return bctx, errors.New("the test binary carries no build info, so the tags go test runs under are unknown")
+	}
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "-tags":
+			bctx.BuildTags = strings.Split(setting.Value, ",")
+		case "CGO_ENABLED":
+			bctx.CgoEnabled = setting.Value == "1"
+		}
+	}
+	return bctx, nil
+}
+
+// guardFileBuilt reports whether go test compiles the file name in dir under
+// bctx, and if not, why: Go ignores a name that begins with _ or ., and a
+// build constraint or a GOOS/GOARCH file-name suffix can exclude it.
+func guardFileBuilt(bctx build.Context, dir, name string) (bool, string, error) {
+	if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+		return false, "Go ignores a file whose name begins with _ or .", nil
+	}
+	ok, err := bctx.MatchFile(dir, name)
+	if err != nil {
+		return false, "", fmt.Errorf("match %s against the CI build: %w", filepath.Join(dir, name), err)
+	}
+	if !ok {
+		return false, fmt.Sprintf("its build constraint or file-name suffix excludes it on %s/%s with tags %q", bctx.GOOS, bctx.GOARCH, strings.Join(bctx.BuildTags, " ")), nil
+	}
+	return true, "", nil
+}
+
+// dirPackage returns the package the non-test Go files of dir that bctx
+// builds declare; "" when there are none.
+func dirPackage(bctx build.Context, dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", dir, err)
+	}
+	fset := token.NewFileSet()
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if built, _, err := guardFileBuilt(bctx, dir, name); err != nil || !built {
+			if err != nil {
+				return "", err
+			}
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.PackageClauseOnly)
+		if err != nil {
+			return "", fmt.Errorf("parse %s: %w", filepath.Join(dir, name), err)
+		}
+		return file.Name.Name, nil
+	}
+	return "", nil
+}
+
 func findGuardMarkers(root string) (map[string][]string, []string, error) {
 	markers := map[string][]string{}
 	var problems []string
 	fset := token.NewFileSet()
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	bctx, err := ciBuildContext()
+	if err != nil {
+		return nil, nil, err
+	}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -725,15 +806,33 @@ func findGuardMarkers(root string) (map[string][]string, []string, error) {
 		if !bytes.Contains(src, []byte(publicSurfaceGuardMarker)) {
 			return nil
 		}
-		file, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
-		if err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
 		rel, err := filepath.Rel(root, filepath.Dir(path))
 		if err != nil {
 			return fmt.Errorf("relative path of %s: %w", path, err)
 		}
 		rel = filepath.ToSlash(rel)
+		// A file go test does not compile runs no guard, whatever its
+		// markers say: count none of them, and say why.
+		built, why, err := guardFileBuilt(bctx, filepath.Dir(path), d.Name())
+		if err != nil {
+			return err
+		}
+		if !built {
+			problems = append(problems, fmt.Sprintf("%s/%s carries %q lines, but go test does not build it in CI (%s), so its guards never run", rel, d.Name(), publicSurfaceGuardMarker, why))
+			return nil
+		}
+		file, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
+		want, err := dirPackage(bctx, filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		if want != "" && file.Name.Name != want && file.Name.Name != want+"_test" {
+			problems = append(problems, fmt.Sprintf("%s/%s carries %q lines, but its package %s is neither %s nor %s_test, so go test does not build it", rel, d.Name(), publicSurfaceGuardMarker, file.Name.Name, want, want))
+			return nil
+		}
 		testingName := testingImportName(file)
 		attached := map[*ast.CommentGroup]bool{}
 		for _, decl := range file.Decls {
@@ -1248,6 +1347,58 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(problems) != 0 || strings.Join(markers["g"], ",") != "a.Test" || strings.Join(markers["h"], ",") != "a.Test_h" {
+			t.Fatalf("markers %v, problems %q", markers, problems)
+		}
+	})
+	t.Run("marker in a file go test does not build", func(t *testing.T) {
+		const guarded = "import \"testing\"\n\n// Public surface guard: g.\nfunc TestA(t *testing.T) {}\n"
+		for name, tc := range map[string]struct {
+			files map[string]string
+			want  string
+		}{
+			"name begins with _": {
+				files: map[string]string{"a/a.go": "package a\n", "a/_guard_test.go": "package a\n\n" + guarded},
+				want:  "begins with _ or .",
+			},
+			"name begins with .": {
+				files: map[string]string{"a/a.go": "package a\n", "a/.guard_test.go": "package a\n\n" + guarded},
+				want:  "begins with _ or .",
+			},
+			"a tag CI does not set": {
+				files: map[string]string{"a/a.go": "package a\n", "a/a_test.go": "//go:build nope\n\npackage a\n\n" + guarded},
+				want:  "build constraint",
+			},
+			"another GOOS": {
+				files: map[string]string{"a/a.go": "package a\n", "a/a_windows_test.go": "package a\n\n" + guarded},
+				want:  "build constraint",
+			},
+			"another package": {
+				files: map[string]string{"a/a.go": "package a\n", "a/a_test.go": "package b\n\n" + guarded},
+				want:  "is neither a nor a_test",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				markers, problems, err := findGuardMarkers(writeFixture(t, tc.files))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(markers) != 0 {
+					t.Fatalf("a marker go test never runs was taken as a guard: %v", markers)
+				}
+				requireProblem(t, problems, tc.want)
+			})
+		}
+	})
+	t.Run("marker under a constraint the run satisfies", func(t *testing.T) {
+		root := writeFixture(t, map[string]string{
+			"a/a.go":      "package a\n",
+			"a/a_test.go": "//go:build !nope && " + runtime.GOOS + "\n\npackage a_test\n\nimport \"testing\"\n\n// Public surface guard: g.\nfunc TestA(t *testing.T) {}\n",
+		})
+		markers, problems, err := findGuardMarkers(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(problems) != 0 || strings.Join(markers["g"], ",") != "a.TestA" {
 			t.Fatalf("markers %v, problems %q", markers, problems)
 		}
 	})
