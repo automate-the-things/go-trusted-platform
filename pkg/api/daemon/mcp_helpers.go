@@ -118,16 +118,6 @@ func mcpListServicesResponseMap(resp *platformv1.ListServicesResponse) map[strin
 	}
 }
 
-// mcpServiceActionMap creates an MCP-compatible service action response map.
-func mcpServiceActionMap(serviceName string, action string, success bool, message string) map[string]interface{} {
-	return map[string]interface{}{
-		"service": serviceName,
-		"action":  action,
-		"success": success,
-		"message": message,
-	}
-}
-
 // mcpListProtocolsMap creates an MCP-compatible protocol list response map
 // from the daemon service configuration.
 func mcpListProtocolsMap(config *Config) map[string]interface{} {

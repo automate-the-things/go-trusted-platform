@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -339,18 +340,30 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 	cases := []struct {
 		file string
 		want Class
+		// reported is the node ports that are findings; the others are
+		// the API server's.
+		reported []string
 	}{
-		{"manifest-lb.yaml", Native},
-		{"manifest-lb-nodeport.yaml", FullKubernetes},
-		{"live-lb.json", Native},
-		{"live-lb-nodeport.json", FullKubernetes},
+		{"manifest-lb.yaml", Native, nil},
+		{"manifest-lb-nodeport.yaml", FullKubernetes, []string{"http"}},
+		{"live-lb.json", Native, nil},
+		{"live-lb-nodeport.json", FullKubernetes, []string{"http"}},
 		// Field ownership reset, then a label update: no manager owns the
 		// port element, so its node port may be the workload's.
-		{"live-lb-reset.json", FullKubernetes},
+		{"live-lb-reset.json", FullKubernetes, []string{"http"}},
+		// Field ownership reset, then one manager reclaims spec.type and
+		// another the port entry, leaving the requested nodePort unowned:
+		// split claims do not establish an allocation (#3386).
+		{"live-lb-reset-split.json", FullKubernetes, []string{"http"}},
+		// A second manager added the https port without a nodePort to the
+		// LoadBalancer Service the first manager typed: the first manager's
+		// http port is the API server's; the https record is the same as a
+		// reset's split claims, so its port stays a finding.
+		{"live-lb-second-manager.json", FullKubernetes, []string{"https"}},
 		// Field ownership reset, then a partial server-side apply claims
 		// the port (port and protocol) but not its node port: owning the
 		// port since that apply does not prove the node port allocated.
-		{"live-lb-reset-apply.json", FullKubernetes},
+		{"live-lb-reset-apply.json", FullKubernetes, []string{"http"}},
 	}
 	for _, c := range cases {
 		b, err := os.ReadFile("testdata/services/" + c.file)
@@ -370,12 +383,14 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		if class != c.want {
 			t.Errorf("%s: class %s; want %s: %+v", c.file, class, c.want, findings)
 		}
-		f, ok := findingAt(findings, "spec.ports[http].nodePort")
-		if c.want == FullKubernetes && (!ok || f.Row != rNodePort.Name()) {
-			t.Errorf("%s: nodePort finding %+v (found %v)", c.file, f, ok)
-		}
-		if c.want == Native && ok {
-			t.Errorf("%s: allocated node port reported: %+v", c.file, f)
+		for _, port := range []string{"http", "https"} {
+			f, ok := findingAt(findings, "spec.ports["+port+"].nodePort")
+			if slices.Contains(c.reported, port) && (!ok || f.Row != rNodePort.Name()) {
+				t.Errorf("%s: %s nodePort finding %+v (found %v)", c.file, port, f, ok)
+			}
+			if !slices.Contains(c.reported, port) && ok {
+				t.Errorf("%s: allocated %s node port reported: %+v", c.file, port, f)
+			}
 		}
 		if f, ok := findingAt(findings, "spec.allocateLoadBalancerNodePorts"); ok {
 			t.Errorf("%s: the default allocateLoadBalancerNodePorts reported: %+v", c.file, f)
@@ -416,6 +431,50 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
 		if f, ok := findingAt(Walk(reset), p); !ok || f.Class != FullKubernetes {
 			t.Errorf("reset ownership: %s %+v (found %v)", p, f, ok)
+		}
+	}
+	// Ownership reset, then an apply that claims each port's anchor alone
+	// (the port entry, externalTrafficPolicy) and not spec.type: that is no
+	// record of the request that allocated the ports, so both stay findings.
+	var claimed map[string]any
+	js = `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[` +
+		`{"manager":"kubectl-label","operation":"Update","fieldsV1":{"f:metadata":{"f:labels":{"f:tier":{}}}}},` +
+		`{"manager":"kubectl","operation":"Apply","fieldsV1":{"f:spec":{"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+	if err := json.Unmarshal([]byte(js), &claimed); err != nil {
+		t.Fatal(err)
+	}
+	if class, findings := Classify(claimed); class != FullKubernetes {
+		t.Errorf("reset, then an apply of the anchors alone: class %s; want full-kubernetes: %+v", class, findings)
+	}
+	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
+		if f, ok := findingAt(Walk(claimed), p); !ok || f.Class != FullKubernetes {
+			t.Errorf("reset, then an apply of the anchors alone: %s %+v (found %v)", p, f, ok)
+		}
+	}
+	// Split ownership: one manager typed the Service, a second set
+	// externalTrafficPolicy and added a port. The first manager's port is
+	// allocated; the second's is a finding whether or not it owns the
+	// nodePort: claims split between managers establish no allocation
+	// (#3386).
+	split := func(second string) map[string]any {
+		var m map[string]any
+		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","creationTimestamp":"2026-12-01T00:00:00Z","managedFields":[` +
+			`{"manager":"a","operation":"Apply","time":"2026-12-01T00:00:00Z","fieldsV1":{"f:spec":{"f:type":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}},` +
+			`{"manager":"b","operation":"Update","time":"2026-12-02T00:00:00Z","fieldsV1":{"f:spec":{"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":443,\"protocol\":\"TCP\"}":{` + second + `"f:port":{}}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000},{"port":443,"protocol":"TCP","nodePort":31443}]}}`
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	for _, second := range []string{"", `"f:nodePort":{},`} {
+		findings := Walk(split(second))
+		if f, ok := findingAt(findings, "spec.ports[1].nodePort"); !ok || f.Class != FullKubernetes {
+			t.Errorf("split ownership %q: second manager's node port: %+v (found %v)", second, f, ok)
+		}
+		if _, ok := findingAt(findings, "spec.ports[0].nodePort"); ok {
+			t.Errorf("split ownership %q: the first manager's allocated node port is reported", second)
 		}
 	}
 }
@@ -553,6 +612,11 @@ status: {replicas: 1}
 	}
 }
 
+// job is a Job with spec lines appended.
+func job(spec string) string {
+	return "apiVersion: batch/v1\nkind: Job\nmetadata: {name: j}\nspec:\n  template:\n    spec: {containers: [{name: c, image: i}], restartPolicy: Never}\n" + spec
+}
+
 func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 	class, findings := Classify(doc(t, "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec: {containers: oops}\n"))
 	if f, ok := findingAt(findings, "spec.containers"); class != Unsupported || !ok {
@@ -582,6 +646,31 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 		{"apiVersion: autoscaling/v1\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec:\n  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: d}\n  maxReplicas: 2.5\n  minReplicas: 1\n  targetCPUUtilizationPercentage: 50\n", "spec.maxReplicas"},
 		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  priority: \"10\"\n  containers: [{name: c, image: i}]\n", "spec.priority"},
 		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  securityContext: {runAsUser: \"1000\"}\n  containers: [{name: c, image: i}]\n", "spec.securityContext.runAsUser"},
+		// Every known integer field is checked, not only those with a rule
+		// of their own: Job counts, HPA replica bounds and the rest.
+		{job("  parallelism: 1.5\n"), "spec.parallelism"},
+		{job("  completions: \"3\"\n"), "spec.completions"},
+		{job("  ttlSecondsAfterFinished: 0.5\n"), "spec.ttlSecondsAfterFinished"},
+		{job("  backoffLimitPerIndex: \"1\"\n"), "spec.backoffLimitPerIndex"},
+		{job("  maxFailedIndexes: 1.5\n"), "spec.maxFailedIndexes"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: 1.5, maxReplicas: 3}\n", "spec.minReplicas"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: \"3\"}\n", "spec.maxReplicas"},
+		{"apiVersion: autoscaling/v1\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: 3, targetCPUUtilizationPercentage: 50.5}\n", "spec.targetCPUUtilizationPercentage"},
+		{podWith("  priority: \"10\"\n"), "spec.priority"},
+		{podWith("  securityContext: {runAsUser: 1000.5}\n"), "spec.securityContext.runAsUser"},
+		{podWith("  securityContext: {fsGroup: \"2000\"}\n"), "spec.securityContext.fsGroup"},
+		{podWith("  volumes: [{name: v, projected: {defaultMode: 420.5, sources: []}}]\n"), "spec.volumes[v].projected.defaultMode"},
+		{"apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: p}\nvalue: \"10\"\n", "value"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p, deletionGracePeriodSeconds: 1.5}\nspec:\n  containers: [{name: c, image: i}]\n", "metadata.deletionGracePeriodSeconds"},
+		// A whole number outside the field's Kubernetes integer type does
+		// not decode into it: int32 fields above 2^31-1 or below -2^31,
+		// int64 fields beyond 2^63, in YAML and in JSON.
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: 2147483648}\n", "spec.maxReplicas"},
+		{`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"h"},"spec":{"maxReplicas":2147483648}}`, "spec.maxReplicas"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: -2147483649, maxReplicas: 3}\n", "spec.minReplicas"},
+		{job("  parallelism: 4294967296\n"), "spec.parallelism"},
+		{podWith("  securityContext: {runAsUser: 9223372036854775808}\n"), "spec.securityContext.runAsUser"},
+		{`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p"},"spec":{"containers":[{"name":"c","image":"i"}],"activeDeadlineSeconds":1e19}}`, "spec.activeDeadlineSeconds"},
 	} {
 		class, findings := Classify(doc(t, c.doc))
 		f, ok := findingAt(findings, c.path)
@@ -596,6 +685,48 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 	}
 	if class, findings := Classify(m); class != Native {
 		t.Errorf("JSON Service: %s %+v", class, findings)
+	}
+	// The bounds themselves fit: int32 and int64 extremes are not
+	// malformed, and an int64 field takes a value beyond int32.
+	for _, y := range []string{
+		"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: -2147483648, maxReplicas: 2147483647}\n",
+		podWith("  securityContext: {runAsUser: 9223372036854775807, fsGroup: 4294967296}\n  activeDeadlineSeconds: 4294967296\n"),
+		`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"h"},"spec":{"maxReplicas":2147483647}}`,
+	} {
+		for _, f := range Walk(doc(t, y)) {
+			if f.Row == rMalformed.Name() {
+				t.Errorf("%q: in-range value reported malformed: %+v", y, f)
+			}
+		}
+	}
+	// A number kept as its token (json.Number) is checked by its exact
+	// value, not by the float64 it rounds to: -9223372036854775809 rounds
+	// to the int64 minimum but is below it (#3386).
+	for _, c := range []struct {
+		js        string
+		path      string
+		malformed bool
+	}{
+		{`{"securityContext":{"runAsUser":-9223372036854775809}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":9223372036854775808}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":-9223372036854775808}}`, "spec.securityContext.runAsUser", false},
+		{`{"securityContext":{"runAsUser":9223372036854775807}}`, "spec.securityContext.runAsUser", false},
+		{`{"securityContext":{"runAsUser":1000.5}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":1e3}}`, "spec.securityContext.runAsUser", false},
+		{`{"priority":2147483648}`, "spec.priority", true},
+		{`{"priority":-2147483648}`, "spec.priority", false},
+	} {
+		js := `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p"},"spec":{"containers":[{"name":"c","image":"i"}],` + c.js[1:] + `}`
+		dec := json.NewDecoder(strings.NewReader(js))
+		dec.UseNumber()
+		var m map[string]any
+		if err := dec.Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		f, ok := findingAt(Walk(m), c.path)
+		if got := ok && f.Row == rMalformed.Name(); got != c.malformed {
+			t.Errorf("%s: malformed %v, want %v: %+v", c.js, got, c.malformed, f)
+		}
 	}
 }
 

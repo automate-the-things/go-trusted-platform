@@ -301,6 +301,149 @@ func TestAssess_ListKindCustomResourceIsObject(t *testing.T) {
 	}
 }
 
+// A custom resource whose kind ends in List is an object, not a List
+// envelope: inside a List, or on its own, with an empty or absent items
+// array, it is listed, classified and counted by --fail-on.
+func TestAssess_CustomListKindIsAnObject(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "allow.yaml", "apiVersion: v1\nkind: List\nitems:\n"+
+		"  - {apiVersion: example.com/v1, kind: AllowList, metadata: {name: inner}, items: []}\n"+
+		"  - {apiVersion: apps/v1, kind: DeploymentList, items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: typed}}]}\n"+
+		"---\napiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: top}\nitems: [a, b]\n")
+	rep := assessReport(t, in)
+	for _, name := range []string{"inner", "top"} {
+		o := byName(t, rep, "AllowList", name)
+		if o.Class == "" || len(o.Findings) == 0 {
+			t.Errorf("AllowList %s is not classified: %+v", name, o)
+		}
+	}
+	byName(t, rep, "ConfigMap", "typed")
+	if len(rep.Objects) != 3 {
+		t.Errorf("listed %d objects, want both AllowLists and the typed list's ConfigMap: %+v", len(rep.Objects), rep.Objects)
+	}
+	var fe *FailOnError
+	if _, err := runAssess(t, "--fail-on", "native", in); !errors.As(err, &fe) || fe.Objects != 3 {
+		t.Errorf("--fail-on native over the AllowLists: %v", err)
+	}
+}
+
+// List detection is by exact API identity, not by group suffix: a custom
+// AllowList of a .k8s.io group with empty items is an object, and a custom
+// resource's typed list (cert-manager.io/v1 IssuerList) is flattened into
+// its members by the listKind its CustomResourceDefinition declares for that
+// version, in another file of the set too; at a version it does not declare
+// it is an object.
+func TestAssess_ListByAPIIdentity(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "crd.yaml", "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: issuers.cert-manager.io}\n"+
+		"spec: {group: cert-manager.io, names: {kind: Issuer, listKind: IssuerList}, versions: [{name: v1}]}\n")
+	writeFile(t, dir, "lists.yaml",
+		"apiVersion: policy.example.k8s.io/v1\nkind: AllowList\nmetadata: {name: k8s-allow}\nitems: []\n"+
+			"---\napiVersion: cert-manager.io/v1\nkind: IssuerList\nitems:\n"+
+			"  - {apiVersion: cert-manager.io/v1, kind: Issuer, metadata: {name: one}, spec: {selfSigned: {}}}\n"+
+			"  - {apiVersion: cert-manager.io/v1, kind: Issuer, metadata: {name: two}, spec: {selfSigned: {}}}\n"+
+			// A version the CRD does not declare: an ordinary custom resource.
+			"---\napiVersion: cert-manager.io/v1alpha2\nkind: IssuerList\nmetadata: {name: odd}\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: c}}]\n"+
+			// A built-in typed list by its identity, items of any kind.
+			"---\napiVersion: v1\nkind: NodeList\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: listed}}]\n")
+	in := dir
+	rep := assessReport(t, in)
+	if o := byName(t, rep, "AllowList", "k8s-allow"); o.Class == "" || len(o.Findings) == 0 {
+		t.Errorf("AllowList of a .k8s.io group is not classified: %+v", o)
+	}
+	for _, name := range []string{"one", "two"} {
+		if o := byName(t, rep, "Issuer", name); o.Class == "" || len(o.Findings) == 0 {
+			t.Errorf("Issuer %s of an IssuerList is not classified: %+v", name, o)
+		}
+	}
+	byName(t, rep, "IssuerList", "odd")
+	byName(t, rep, "ConfigMap", "listed")
+	byName(t, rep, "CustomResourceDefinition", "issuers.cert-manager.io")
+	if len(rep.Objects) != 6 {
+		t.Errorf("listed %d objects, want 6: %+v", len(rep.Objects), rep.Objects)
+	}
+	var fe *FailOnError
+	if _, err := runAssess(t, "--fail-on", "native", in); !errors.As(err, &fe) || fe.Objects != 6 {
+		t.Errorf("--fail-on native over the lists: %v", err)
+	}
+}
+
+// A named custom resource whose items are objects of its own apiVersion and
+// a kind its own minus List (an AllowList of Allows) is the resource it is,
+// not a List: without a CustomResourceDefinition declaring that listKind it
+// is listed and classified, and its items are not (#3386).
+func TestAssess_CustomListOfItsMembersIsAnObject(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "allow.yaml",
+		"apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: allow, namespace: ns}\n"+
+			"items:\n  - {apiVersion: example.com/v1, kind: Allow, metadata: {name: a}}\n"+
+			"  - {apiVersion: example.com/v1, kind: Allow, metadata: {name: b}}\n")
+	rep := assessReport(t, in)
+	if o := byName(t, rep, "AllowList", "allow"); o.Class == "" || len(o.Findings) == 0 {
+		t.Errorf("AllowList is not classified: %+v", o)
+	}
+	if len(rep.Objects) != 1 {
+		t.Errorf("listed %d objects, want the AllowList alone: %+v", len(rep.Objects), rep.Objects)
+	}
+}
+
+// An integer token beyond int64 is read exactly, not as the float64 it rounds
+// to: runAsUser -9223372036854775809 (which rounds to the int64 minimum) and
+// 18446744073709551616 make the Pod unsupported, in YAML and in JSON, while
+// the minimum itself and a quoted token keep their meaning (#3386).
+func TestAssess_IntegerBeyondInt64IsExact(t *testing.T) {
+	pod := func(name, user string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata: {name: " + name + "}\nspec:\n  containers: [{name: c, image: i}]\n  securityContext: {runAsUser: " + user + "}\n"
+	}
+	in := writeFile(t, t.TempDir(), "pods.yaml", pod("below", "-9223372036854775809")+"---\n"+
+		pod("above", "18446744073709551616")+"---\n"+pod("underscored", "-9_223_372_036_854_775_809")+"---\n"+
+		`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"json"},"spec":{"containers":[{"name":"c","image":"i"}],"securityContext":{"runAsUser":-9223372036854775809}}}`+"\n---\n"+
+		pod("minimum", "-9223372036854775808"))
+	rep := assessReport(t, in)
+	for _, name := range []string{"below", "above", "underscored", "json"} {
+		if o := byName(t, rep, "Pod", name); o.Class != "unsupported" {
+			t.Errorf("Pod %s: class %s, want unsupported: %+v", name, o.Class, o)
+		}
+	}
+	if o := byName(t, rep, "Pod", "minimum"); o.Class == "unsupported" {
+		t.Errorf("Pod minimum: the int64 minimum is reported: %+v", o)
+	}
+	objs, err := ReadStream("q.yaml", strings.NewReader("apiVersion: v1\nkind: X\nmetadata: {name: q}\na: \"-9223372036854775809\"\nb: -9223372036854775809\nc: [99999999999999999999]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := objs[0].Fields
+	if f["a"] != "-9223372036854775809" || f["b"] != json.Number("-9223372036854775809") || f["c"].([]any)[0] != json.Number("99999999999999999999") {
+		t.Errorf("tokens: a %#v, b %#v, c %#v", f["a"], f["b"], f["c"])
+	}
+	if _, err := ReadStream("m.yaml", strings.NewReader("apiVersion: v1\nkind: X\na: \"\\0kube-int:1\"\n")); err == nil {
+		t.Error("a value carrying the reserved mark is accepted")
+	}
+}
+
+// An empty typed list Kubernetes serves is an export of nothing, for kinds
+// outside the assessment's table too (networking.k8s.io/v1 ServiceCIDRList,
+// a removed extensions/v1beta1 IngressList): it yields no object and fails
+// no --fail-on. The catalog is by version: a DeploymentList of an apps
+// version Kubernetes never served is an object (#3386).
+func TestAssess_EmptyBuiltinListsYieldNothing(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "empty.yaml",
+		"apiVersion: networking.k8s.io/v1\nkind: ServiceCIDRList\nitems: []\n"+
+			"---\napiVersion: extensions/v1beta1\nkind: IngressList\nitems: []\n"+
+			"---\napiVersion: resource.k8s.io/v1beta1\nkind: DeviceClassList\nitems: []\n"+
+			"---\napiVersion: v1\nkind: ComponentStatusList\nitems: []\n")
+	rep := assessReport(t, in)
+	if len(rep.Objects) != 0 {
+		t.Errorf("empty built-in lists yielded objects: %+v", rep.Objects)
+	}
+	if _, err := runAssess(t, "--fail-on", "full-kubernetes", in); err != nil {
+		t.Errorf("--fail-on full-kubernetes over empty lists: %v", err)
+	}
+	odd := writeFile(t, t.TempDir(), "odd.yaml", "apiVersion: apps/v9\nkind: DeploymentList\nmetadata: {name: odd}\nitems: []\n")
+	byName(t, assessReport(t, odd), "DeploymentList", "odd")
+	if !builtinList("networking.k8s.io/v1", "ServiceCIDRList") || builtinList("networking.k8s.io/v1", "ServiceCIDR") || builtinList("apps/v9", "DeploymentList") {
+		t.Error("builtinList is not exact by apiVersion and kind")
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
@@ -370,7 +513,7 @@ func TestAssess_ClusterScopedOwnerFolds(t *testing.T) {
 // dependent whose namespace is also omitted, and the dependent is counted
 // and fails --fail-on on its own; a known cluster-scoped owner still folds a
 // dependent with no namespace.
-func TestAssess_OmittedNamespacesDoNotFold(t *testing.T) {
+func TestAssess_OmittedNamespacesUnknownScopeDoNotFold(t *testing.T) {
 	in := "apiVersion: apps/v1\nkind: ReplicaSet\nmetadata: {name: rs, uid: r-1}\n" +
 		"spec: {selector: {matchLabels: {app: a}}, template: {metadata: {labels: {app: a}}, spec: {containers: [{name: c, image: c:1}]}}}\n---\n" +
 		"apiVersion: v1\nkind: Pod\nmetadata: {name: p, uid: p-1, " +
@@ -397,6 +540,32 @@ func TestAssess_OmittedNamespacesDoNotFold(t *testing.T) {
 	var fe *FailOnError
 	if _, err := runAssess(t, "--fail-on", "full-kubernetes", file); !errors.As(err, &fe) || fe.Objects != 2 {
 		t.Errorf("--fail-on full-kubernetes: %v, want the two Pods counted", err)
+	}
+}
+
+// Two omitted namespaces do not prove a shared one: a Namespace that names a
+// Deployment without a namespace as its controller is listed and counted, as
+// a cluster-scoped object cannot have a namespaced owner; so is a Pod under
+// such an owner, whose namespace is not proven either.
+func TestAssess_OmittedNamespacesDoNotFold(t *testing.T) {
+	in := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, uid: d-1}\n" +
+		"spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {containers: [{name: c, image: c:1}]}}}\n---\n" +
+		"apiVersion: v1\nkind: Namespace\nmetadata: {name: shop, uid: n-1, " +
+		"ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: d-1, controller: true}]}\n---\n" +
+		"apiVersion: v1\nkind: Pod\nmetadata: {name: p, uid: p-1, " +
+		"ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: d-1, controller: true}]}\n" +
+		"spec: {containers: [{name: c, image: c:1}]}\n"
+	rep := assessReport(t, writeFile(t, t.TempDir(), "omitted.yaml", in))
+	if len(rep.Objects) != 3 {
+		t.Fatalf("listed %d objects, want the Deployment, Namespace and Pod: %+v", len(rep.Objects), rep.Objects)
+	}
+	for _, o := range rep.Objects {
+		if len(o.Owned) != 0 {
+			t.Errorf("%s %s owns %d objects", o.Kind, o.Name, len(o.Owned))
+		}
+	}
+	if n := rep.Summary.Native + rep.Summary.APIFront + rep.Summary.FullKubernetes + rep.Summary.Unsupported; n != 3 {
+		t.Errorf("summary %+v counts %d objects, want 3", rep.Summary, n)
 	}
 }
 
