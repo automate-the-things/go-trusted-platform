@@ -25,7 +25,8 @@ func TestAcceptInvitation_NeedsTheUserRegisteredAgainstIt(t *testing.T) {
 	require.NoError(t, storage.Start(ctx))
 	logger := logging.DefaultLogger()
 	users := quicbaas.NewUserDAO(storage, logger)
-	invitations := platformservice.NewInvitationService(logger, quicbaas.NewInvitationDAO(storage, logger), users)
+	invitations, err := platformservice.NewInvitationService(logger, quicbaas.NewInvitationDAO(storage, logger), users)
+	require.NoError(t, err)
 	inv, err := invitations.CreateInitialAdmin(ctx, &platformservice.CreateInvitationRequest{
 		TenantID: "tenant-a", Email: "a@x", Role: "admin", InvitedByID: 1,
 	})

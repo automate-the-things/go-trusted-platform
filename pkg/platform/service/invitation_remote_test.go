@@ -43,7 +43,7 @@ func sdkInvitationService(t *testing.T, cfg *quicbaas.Config, server *quicbaas.E
 	logger := logging.DefaultLogger()
 	invitations := quicbaas.NewInvitationDAO(storage, logger)
 	users := quicbaas.NewUserDAO(storage, logger)
-	return NewInvitationService(logger, invitations, users), invitations, users
+	return mustInvitationService(t, logger, invitations, users), invitations, users
 }
 
 // Two independent SDK clients of one embedded server accept the same

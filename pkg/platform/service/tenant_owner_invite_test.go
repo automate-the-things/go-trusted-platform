@@ -1069,7 +1069,7 @@ func TestTenantHasOwner_SupersededRecipientIsNotTheOwner(t *testing.T) {
 				}).Return(nil)
 			mockInvDAO.On("Get", ctx, uint64(42)).Return(inv, nil)
 
-			owned, err := NewInvitationService(logging.DefaultLogger(), mockInvDAO, mockUserDAO).TenantHasOwner(ctx, "tenant-t")
+			owned, err := mustInvitationService(t, logging.DefaultLogger(), mockInvDAO, mockUserDAO).TenantHasOwner(ctx, "tenant-t")
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, owned)
 		})
@@ -1101,7 +1101,7 @@ func TestInvitationService_CreateInitialAdmin_PersistsTheMarker(t *testing.T) {
 			saved = append(saved, args.Get(1).(*entities.Invitation))
 		}).Return(nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.CreateInitialAdmin(ctx, &CreateInvitationRequest{
 		TenantID:    "tenant-123",
 		Email:       "first-admin@example.com",
@@ -1138,7 +1138,7 @@ func TestInvitationService_Create_DoesNotSetTheMarker(t *testing.T) {
 			saved = args.Get(1).(*entities.Invitation)
 		}).Return(nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	service.SetRoleLister(listedRoles("admin", "member", "viewer"))
 	invitation, err := service.Create(ctx, &CreateInvitationRequest{
 		TenantID:    "tenant-123",
@@ -1169,7 +1169,7 @@ func TestInvitationService_CreateInitialAdmin_SaveFails(t *testing.T) {
 	cause := errors.New("database connection failed")
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(cause)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.CreateInitialAdmin(ctx, &CreateInvitationRequest{
 		TenantID:    "tenant-123",
 		Email:       "first-admin@example.com",
@@ -1204,7 +1204,7 @@ func TestInvitationService_CreateInitialAdmin_RejectsInvalidRequests(t *testing.
 		t.Run(name, func(t *testing.T) {
 			mockInvDAO := new(MockInvitationDAO)
 			mockUserDAO := new(MockUserDAO)
-			service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+			service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 
 			invitation, err := service.CreateInitialAdmin(context.Background(), req)
 

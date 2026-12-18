@@ -109,21 +109,29 @@ func (realInvitationClock) Now() time.Time { return time.Now() }
 // only the interface cannot confer tenant ownership, and a caller that must
 // (the system admin's tenant-provisioning flow) holds the concrete service.
 // Assigning the result to an InvitationServicer still works everywhere it did.
+//
+// It refuses, with ErrInvitationStoreUnconditional, an invitation DAO that
+// cannot do the conditional write every invitation transition goes through.
 func NewInvitationService(
 	logger *logging.Logger,
 	invitationDAO datastore.InvitationDAO,
 	userDAO datastore.UserDAO,
-) *InvitationService {
+) (*InvitationService, error) {
 	return NewInvitationServiceWithExpiry(logger, invitationDAO, userDAO, DefaultInvitationExpiry)
 }
 
-// NewInvitationServiceWithExpiry creates a new InvitationService with custom default expiry.
+// NewInvitationServiceWithExpiry creates a new InvitationService with custom
+// default expiry. It refuses, with ErrInvitationStoreUnconditional, an
+// invitation DAO that cannot do the conditional write.
 func NewInvitationServiceWithExpiry(
 	logger *logging.Logger,
 	invitationDAO datastore.InvitationDAO,
 	userDAO datastore.UserDAO,
 	defaultExpiry time.Duration,
-) *InvitationService {
+) (*InvitationService, error) {
+	if !invitationtx.Supports(invitationDAO) {
+		return nil, ErrInvitationStoreUnconditional{DAO: fmt.Sprintf("%T", invitationDAO)}
+	}
 	if defaultExpiry <= 0 {
 		defaultExpiry = DefaultInvitationExpiry
 	}
@@ -133,8 +141,23 @@ func NewInvitationServiceWithExpiry(
 		userDAO:       userDAO,
 		defaultExpiry: defaultExpiry,
 		clk:           realInvitationClock{},
-	}
+	}, nil
 }
+
+// ErrInvitationStoreUnconditional refuses an invitation DAO whose storage
+// has no atomic conditional write: an invitation service on it could only
+// apply its transitions unconditionally, so none is built (#3359).
+type ErrInvitationStoreUnconditional struct {
+	// DAO is the Go type of the refused DAO.
+	DAO string
+}
+
+func (e ErrInvitationStoreUnconditional) Error() string {
+	return fmt.Sprintf("invitation service: the invitation store %s has no atomic conditional write", e.DAO)
+}
+
+// Unwrap is invitationtx.ErrUnsupported.
+func (e ErrInvitationStoreUnconditional) Unwrap() error { return invitationtx.ErrUnsupported }
 
 // InvitationService satisfies the tenant-scoped interface every transport
 // holder consumes; the owner-minting method it additionally carries is
