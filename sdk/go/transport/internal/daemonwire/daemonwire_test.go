@@ -45,7 +45,7 @@ func TestCheckListRequest(t *testing.T) {
 		{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM}},
 		{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_RUNNING}},
 	} {
-		if err := CheckListRequest(req); !errors.As(err, new(ErrListFilterUnsupported)) {
+		if err := CheckListRequest(req); !errors.As(err, new(errListFilterUnsupported)) {
 			t.Errorf("CheckListRequest(%v) = %v; want ErrListFilterUnsupported", req, err)
 		}
 	}
