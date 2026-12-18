@@ -100,7 +100,11 @@ func NewRegistryWithConfig(config *RegistryConfig) (*Registry, error) {
 	var invitationService InvitationServicer
 	invitationDAO, err := config.DAOFactory.InvitationDAO()
 	if err == nil && invitationDAO != nil {
-		invitationService = NewInvitationService(config.Logger, invitationDAO, userDAO)
+		service, err := NewInvitationService(config.Logger, invitationDAO, userDAO)
+		if err != nil {
+			return nil, err
+		}
+		invitationService = service
 	}
 
 	// Initialize tenant user service if tenant manager and invitation service are available

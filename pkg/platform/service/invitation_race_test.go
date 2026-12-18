@@ -79,7 +79,7 @@ func newRacingInvitations(t *testing.T) *racingInvitations {
 	logger := logging.DefaultLogger()
 	dao := &racingInvitationDAO{InvitationDAO: quicbaas.NewInvitationDAO(storage, logger)}
 	users := quicbaas.NewUserDAO(storage, logger)
-	return &racingInvitations{dao: dao, users: users, service: NewInvitationService(logger, dao, users)}
+	return &racingInvitations{dao: dao, users: users, service: mustInvitationService(t, logger, dao, users)}
 }
 
 // acceptStored accepts the stored record by a plain write, as the winning

@@ -43,9 +43,9 @@ func (c fixedInvitationClock) Now() time.Time { return c.now }
 var clockNow = time.Date(2031, time.July, 4, 12, 0, 0, 0, time.UTC)
 
 // newClockedInvitationService builds an InvitationService whose clock reports at.
-func newClockedInvitationService(invDAO *MockInvitationDAO, userDAO *MockUserDAO, at time.Time) *InvitationService {
+func newClockedInvitationService(t testing.TB, invDAO *MockInvitationDAO, userDAO *MockUserDAO, at time.Time) *InvitationService {
 	logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
-	service := NewInvitationService(logger, invDAO, userDAO)
+	service := mustInvitationService(t, logger, invDAO, userDAO)
 	service.clk = fixedInvitationClock{now: at}
 	service.SetRoleLister(listedRoles("admin", "member", "viewer"))
 	return service
@@ -67,8 +67,8 @@ func pendingInvitationExpiringAt(expiresAt time.Time) *entities.Invitation {
 func TestInvitationService_DefaultsToRealClock(t *testing.T) {
 	logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
 
-	assert.IsType(t, realInvitationClock{}, NewInvitationService(logger, nil, nil).clk)
-	assert.IsType(t, realInvitationClock{}, NewInvitationServiceWithExpiry(logger, nil, nil, time.Hour).clk)
+	assert.IsType(t, realInvitationClock{}, mustInvitationService(t, logger, new(MockInvitationDAO), nil).clk)
+	assert.IsType(t, realInvitationClock{}, mustInvitationServiceWithExpiry(t, logger, new(MockInvitationDAO), nil, time.Hour).clk)
 }
 
 func TestRealInvitationClock_Now(t *testing.T) {
@@ -87,7 +87,7 @@ func TestInvitationService_Create_StampsServiceClock(t *testing.T) {
 	mockUserDAO.On("ForEachPage", ctx, mock.Anything, mock.Anything).Return(nil)
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
 
-	service := newClockedInvitationService(mockInvDAO, mockUserDAO, clockNow)
+	service := newClockedInvitationService(t, mockInvDAO, mockUserDAO, clockNow)
 	invitation, err := service.Create(ctx, &CreateInvitationRequest{
 		TenantID:    "tenant-123",
 		Email:       "new@example.com",
@@ -110,7 +110,7 @@ func TestInvitationService_GetByToken_DecidedByServiceClock(t *testing.T) {
 		invitation := pendingInvitationExpiringAt(clockNow)
 		mockInvDAO.On("GetByToken", ctx, invitation.Token).Return(invitation, nil)
 
-		got, err := newClockedInvitationService(mockInvDAO, new(MockUserDAO), clockNow).
+		got, err := newClockedInvitationService(t, mockInvDAO, new(MockUserDAO), clockNow).
 			GetByToken(ctx, invitation.Token)
 
 		require.NoError(t, err)
@@ -122,7 +122,7 @@ func TestInvitationService_GetByToken_DecidedByServiceClock(t *testing.T) {
 		invitation := pendingInvitationExpiringAt(clockNow)
 		mockInvDAO.On("GetByToken", ctx, invitation.Token).Return(invitation, nil)
 
-		_, err := newClockedInvitationService(mockInvDAO, new(MockUserDAO), clockNow.Add(time.Nanosecond)).
+		_, err := newClockedInvitationService(t, mockInvDAO, new(MockUserDAO), clockNow.Add(time.Nanosecond)).
 			GetByToken(ctx, invitation.Token)
 
 		assert.ErrorIs(t, err, ErrInvitationExpired{Token: invitation.Token})
@@ -138,7 +138,7 @@ func TestInvitationService_Accept_StampsServiceClock(t *testing.T) {
 	users := new(MockUserDAO)
 	registerUser(users, ctx, 42, invitation)
 
-	err := newClockedInvitationService(mockInvDAO, users, clockNow).
+	err := newClockedInvitationService(t, mockInvDAO, users, clockNow).
 		Accept(ctx, invitation.Token, 42)
 
 	require.NoError(t, err)
@@ -156,7 +156,7 @@ func TestInvitationService_Accept_ExpiredStampsServiceClock(t *testing.T) {
 	mockInvDAO.On("Save", ctx, invitation).Return(nil)
 	later := clockNow.Add(time.Nanosecond)
 
-	err := newClockedInvitationService(mockInvDAO, new(MockUserDAO), later).
+	err := newClockedInvitationService(t, mockInvDAO, new(MockUserDAO), later).
 		Accept(ctx, invitation.Token, 42)
 
 	assert.ErrorIs(t, err, ErrInvitationExpired{Token: invitation.Token})
@@ -173,7 +173,7 @@ func TestInvitationService_Revoke_StampsServiceClock(t *testing.T) {
 	mockInvDAO.On("Get", ctx, invitation.ID).Return(invitation, nil)
 	mockInvDAO.On("Save", ctx, invitation).Return(nil)
 
-	err := newClockedInvitationService(mockInvDAO, new(MockUserDAO), clockNow).
+	err := newClockedInvitationService(t, mockInvDAO, new(MockUserDAO), clockNow).
 		Revoke(ctx, invitation.ID, 10)
 
 	require.NoError(t, err)
@@ -203,7 +203,7 @@ func TestInvitationService_CleanupExpired_UsesOneCutoff(t *testing.T) {
 		}).Return(nil)
 	mockInvDAO.On("Save", ctx, pastCutoff).Return(nil)
 
-	count, err := newClockedInvitationService(mockInvDAO, new(MockUserDAO), clockNow).CleanupExpired(ctx)
+	count, err := newClockedInvitationService(t, mockInvDAO, new(MockUserDAO), clockNow).CleanupExpired(ctx)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, count)

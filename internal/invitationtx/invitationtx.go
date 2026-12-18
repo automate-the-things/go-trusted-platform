@@ -70,6 +70,27 @@ func Register(r Resolver) {
 	resolvers = append(resolvers, r)
 }
 
+// Supports reports whether dao has the conditional write, directly or
+// through a registered resolver: a service built on a dao without it would
+// refuse every invitation transition, so its constructor refuses the dao.
+func Supports(dao any) bool {
+	if dao == nil {
+		return false
+	}
+	if _, ok := dao.(Conditional); ok {
+		return true
+	}
+	mu.RLock()
+	rs := resolvers
+	mu.RUnlock()
+	for _, r := range rs {
+		if _, ok := r(dao); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // SaveIf saves inv through dao's conditional write. A dao that is neither a
 // Conditional nor recognised by a registered resolver is refused with
 // ErrUnsupported, so a transition is never applied unconditionally.

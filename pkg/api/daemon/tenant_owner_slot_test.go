@@ -185,7 +185,11 @@ func newSharedOwnerStore() *sharedOwnerStore {
 }
 
 func (st *sharedOwnerStore) service() *platformservice.InvitationService {
-	return platformservice.NewInvitationService(logging.NewLogger(slog.LevelWarn, os.Stderr), st.invitations, st.users)
+	svc, err := platformservice.NewInvitationService(logging.NewLogger(slog.LevelWarn, os.Stderr), st.invitations, st.users)
+	if err != nil {
+		panic(err) // memInvitationDAO has the conditional write
+	}
+	return svc
 }
 
 // redeemable reports whether token still opens a pending owner invitation.
