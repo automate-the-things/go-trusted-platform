@@ -99,6 +99,9 @@ type stubTenantClient struct{}
 func (s stubTenantClient) Create(ctx context.Context, req *quicbaasiam.CreateTenantRequest) (*quicbaasiam.Tenant, error) {
 	return &quicbaasiam.Tenant{}, nil
 }
+func (s stubTenantClient) Provision(context.Context, *quicbaasiam.ProvisionTenantRequest) (*quicbaasiam.ProvisionTenantResponse, error) {
+	return nil, errors.New("stub: Provision is not exercised by the wiring tests")
+}
 func (s stubTenantClient) Get(ctx context.Context, tenantID string) (*quicbaasiam.Tenant, error) {
 	return &quicbaasiam.Tenant{}, nil
 }
@@ -116,7 +119,9 @@ func (stubRoleClient) Reconcile(ctx context.Context, tenantID string) (*quicbaas
 	return &quicbaasiam.ReconcileRolesResponse{TenantID: tenantID}, nil
 }
 
-type stubWiringFIDO2Client struct{}
+// stubWiringFIDO2Client embeds the SDK interface for the credential verbs
+// the wiring tests never call.
+type stubWiringFIDO2Client struct{ quicbaassdk.FIDO2Client }
 
 func (s stubWiringFIDO2Client) BeginRegistration(ctx context.Context, req *quicbaassdk.FIDO2BeginRegistrationRequest) (*quicbaassdk.FIDO2BeginRegistrationResponse, error) {
 	return nil, nil
