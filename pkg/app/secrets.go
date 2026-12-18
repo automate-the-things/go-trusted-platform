@@ -235,8 +235,9 @@ func (app *App) ProcessSecrets(ctx context.Context, cfg *SecretsConfig) (*quicba
 	logger := app.Logger.Slog()
 	logger.Info("processing secrets in configuration")
 
-	// The file-backed IPAM backend keeps the name the preflight checked.
-	defer app.pinSDNIPAMBackend()()
+	// The SDN IPAM backend keeps its configured value; its resolved name
+	// is held apart (#3385).
+	defer app.holdSDNIPAMBackend()()
 
 	registry, err := app.SetupSecretResolvers(ctx, cfg)
 	if err != nil {

@@ -183,15 +183,20 @@ func (app *App) initSDN(ctx context.Context) error {
 
 // sdnIPAMBackend returns the IPAM backend name of an enabled SDN section
 // with an ipam section ("memory" when the name is empty), and false when
-// there is no backend to check.
+// there is no backend to check. A configured secret reference this Init
+// attempt resolved answers with the name it resolved to (#3385).
 func (app *App) sdnIPAMBackend() (string, bool) {
 	if app.SDNConfig == nil || !app.SDNConfig.Enabled || app.SDNConfig.IPAM == nil {
 		return "", false
 	}
-	if app.SDNConfig.IPAM.Backend == "" {
+	backend := app.SDNConfig.IPAM.Backend
+	if app.sdnIPAMBackendRef != "" && backend == app.sdnIPAMBackendRef {
+		backend = app.sdnIPAMBackendName
+	}
+	if backend == "" {
 		return "memory", true
 	}
-	return app.SDNConfig.IPAM.Backend, true
+	return backend, true
 }
 
 // checkIPAMBackend refuses a backend name platformd does not build (for
@@ -206,39 +211,41 @@ func checkIPAMBackend(name string) error {
 
 // preflightSDNBackend is App.Init's check before the datastores open. It
 // looks at the backend name only, so no other error in the section can hide
-// it. A file:// reference is resolved here with the same resolver
-// ProcessSecrets registers, since it needs no datastore, and its value is
-// checked. The reference stays in the config: the App holds it and the
-// checked name, which secret resolution puts in the config in place of a
-// later read of the file, and a retried Init puts the reference back so the
-// retry reads the file again (#3385). A reference that secret resolution will never resolve
-// (secrets disabled, or file:// with the file resolver off) is refused as it
-// stands, as validateSDNBackend would refuse it after the stores opened. Any
-// other reference (kms://, ...) may need the datastores: it passes here and
+// it. It starts the attempt from the configured value, forgetting what an
+// earlier attempt resolved (#3385). A file reference (any spelling the file
+// resolver accepts) is resolved here with the resolver ProcessSecrets
+// registers, since it needs no datastore, and its value is checked and held
+// apart from the configured reference, which secret resolution does not read
+// again. A reference that secret resolution will never resolve (secrets
+// disabled, or file:// with the file resolver off) is refused as it stands,
+// as validateSDNBackend would refuse it after the stores opened. Any other
+// reference (kms://, ...) may need the datastores: it passes here and
 // validateSDNBackend checks its resolved value.
 func (app *App) preflightSDNBackend(ctx context.Context) error {
-	app.restoreSDNIPAMBackendRef()
+	app.sdnIPAMBackendRef, app.sdnIPAMBackendName = "", ""
 	name, ok := app.sdnIPAMBackend()
 	if !ok {
 		return nil
-	}
-	if !bootstrap.IsSecretURI(name) {
-		return checkIPAMBackend(name)
-	}
-	if app.SecretsConfig == nil || !app.SecretsConfig.Enabled {
-		return checkIPAMBackend(name)
-	}
-	if !strings.HasPrefix(name, bootstrap.SchemeFile) {
-		return nil
-	}
-	if !app.SecretsConfig.File {
-		return checkIPAMBackend(name)
 	}
 	var logger *slog.Logger
 	if app.Logger != nil {
 		logger = app.Logger.Slog()
 	}
-	value, err := secrets.NewFileResolver(logger).Resolve(ctx, name)
+	resolver := secrets.NewFileResolver(logger)
+	fileRef := resolver.CanResolve(name)
+	if !fileRef && !bootstrap.IsSecretURI(name) {
+		return checkIPAMBackend(name)
+	}
+	if app.SecretsConfig == nil || !app.SecretsConfig.Enabled {
+		return checkIPAMBackend(name)
+	}
+	if !fileRef {
+		return nil
+	}
+	if !app.SecretsConfig.File {
+		return checkIPAMBackend(name)
+	}
+	value, err := resolver.Resolve(ctx, name)
 	if err != nil {
 		return &WrappedError{Msg: "sdn ipam backend", Err: err}
 	}
@@ -255,36 +262,34 @@ func (app *App) preflightSDNBackend(ctx context.Context) error {
 	})
 }
 
-// restoreSDNIPAMBackendRef starts an Init attempt from the operator's
-// configuration: when an earlier attempt put the checked name of a file://
-// reference in the config and the config still holds it, the reference goes
-// back, so this attempt reads the file again (#3385). It forgets what the
-// earlier attempt held.
-func (app *App) restoreSDNIPAMBackendRef() {
-	ref, name := app.sdnIPAMBackendRef, app.sdnIPAMBackendName
-	app.sdnIPAMBackendRef, app.sdnIPAMBackendName = "", ""
-	if ref == "" || app.SDNConfig == nil || app.SDNConfig.IPAM == nil {
-		return
-	}
-	if app.SDNConfig.IPAM.Backend == name {
-		app.SDNConfig.IPAM.Backend = ref
-	}
-}
-
-// pinSDNIPAMBackend is armed before secret resolution and run after it:
-// when the config held the file:// reference the preflight checked, the
-// checked name replaces what resolution read, so startup uses the name the
-// preflight checked and not a later change to the file (#3385). The config's
-// backend must be a name for sdn.Config.Validate, which the network plan
-// runs.
-func (app *App) pinSDNIPAMBackend() func() {
-	ref := app.sdnIPAMBackendRef
-	if ref == "" || app.SDNConfig == nil || app.SDNConfig.IPAM == nil || app.SDNConfig.IPAM.Backend != ref {
+// holdSDNIPAMBackend is armed before the secret walk and run after it. The
+// walk resolves secret references in place; the SDN IPAM backend keeps its
+// configured value (#3385). The walk sees a copy of the ipam section: one
+// carrying the name the preflight held, so the file is not read again, or
+// the configured value, whose resolved name (kms://, ...) is held apart, so
+// a retried Init resolves the reference again. Every other field of the
+// section keeps what the walk resolved.
+func (app *App) holdSDNIPAMBackend() func() {
+	if app.SDNConfig == nil || app.SDNConfig.IPAM == nil {
 		return func() {}
 	}
-	ipam := app.SDNConfig.IPAM
-	name := app.sdnIPAMBackendName
-	return func() { ipam.Backend = name }
+	sdnConfig, configured := app.SDNConfig, app.SDNConfig.IPAM
+	backend := configured.Backend
+	held := app.sdnIPAMBackendRef != "" && backend == app.sdnIPAMBackendRef
+	walked := *configured
+	if held {
+		walked.Backend = app.sdnIPAMBackendName
+	}
+	sdnConfig.IPAM = &walked
+	return func() {
+		resolved := walked.Backend
+		walked.Backend = backend
+		*configured = walked
+		sdnConfig.IPAM = configured
+		if !held && resolved != backend {
+			app.sdnIPAMBackendRef, app.sdnIPAMBackendName = backend, resolved
+		}
+	}
 }
 
 // validateSDNBackend checks the backend name as it stands, after secret
@@ -297,6 +302,28 @@ func (app *App) validateSDNBackend() error {
 	return checkIPAMBackend(name)
 }
 
+// validateSDNConfig runs sdn.Config.Validate, which needs a backend name,
+// on a copy of the section carrying the name sdnIPAMBackend answers in
+// place of a configured secret reference (#3385); the zones and plan it
+// derives are kept, the configured backend value is not touched.
+func (app *App) validateSDNConfig() error {
+	cfg := app.SDNConfig
+	name, ok := app.sdnIPAMBackend()
+	if !ok || cfg.IPAM.Backend == name || cfg.IPAM.Backend == "" {
+		return cfg.Validate()
+	}
+	checked := *cfg
+	ipamCopy := *cfg.IPAM
+	ipamCopy.Backend = name
+	checked.IPAM = &ipamCopy
+	if err := checked.Validate(); err != nil {
+		return err
+	}
+	checked.IPAM = cfg.IPAM
+	*cfg = checked
+	return nil
+}
+
 // initSDNLinks is the part of SDN bring-up that needs no datastore: the OVS
 // bridge, the OVS bonds and the zone addresses on their tagged internal
 // ports. It records success in sdnLinksUp so initSDN does not repeat it.
@@ -305,7 +332,7 @@ func (app *App) initSDNLinks(ctx context.Context) error {
 		return nil
 	}
 
-	if err := app.SDNConfig.Validate(); err != nil {
+	if err := app.validateSDNConfig(); err != nil {
 		return ErrSDNConfigValidation{Cause: err}
 	}
 	// Every zone path into control-plane or management beyond the
@@ -707,11 +734,9 @@ var ipamBackendFactory = map[string]func(ctx context.Context, app *App) (ipam.Al
 // seeds pools from config using create-if-missing semantics. Existing pools
 // with the same name are left untouched. Nothing is ever deleted.
 func (app *App) initIPAMPools(ctx context.Context) error {
-	backendName := ""
-	if app.SDNConfig.IPAM != nil {
-		backendName = app.SDNConfig.IPAM.Backend
-	}
-	if backendName == "" {
+	// The checked name of a backend given as a secret reference.
+	backendName, ok := app.sdnIPAMBackend()
+	if !ok {
 		backendName = "memory"
 	}
 
