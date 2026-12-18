@@ -43,6 +43,30 @@ type jsonSecretsClient struct {
 	getErr  error
 }
 
+// fakeGetWithBytes answers a fake's GetWithBytes from what its Get returned,
+// the way the SDK lends a field: an empty field lends the whole data map as
+// JSON, any other field must hold a string and is lent as its bytes.
+func fakeGetWithBytes(secret *secrets.Secret, err error, field string, fn func([]byte) error) error {
+	if err != nil {
+		return err
+	}
+	if secret == nil {
+		return errors.New("fake: secret not found")
+	}
+	if field == "" {
+		payload, err := json.Marshal(secret.Data)
+		if err != nil {
+			return err
+		}
+		return fn(payload)
+	}
+	value, ok := secret.Data[field].(string)
+	if !ok {
+		return errors.New("fake: field not found or not a string")
+	}
+	return fn([]byte(value))
+}
+
 func newJSONSecretsClient() *jsonSecretsClient {
 	return &jsonSecretsClient{store: make(map[string][]byte)}
 }
@@ -69,6 +93,11 @@ func (c *jsonSecretsClient) Get(_ context.Context, path string, _ ...secrets.Get
 		return nil, err
 	}
 	return &secrets.Secret{Path: path, Data: data, Metadata: map[string]string{"k": "v"}, Version: 3}, nil
+}
+
+func (c *jsonSecretsClient) GetWithBytes(ctx context.Context, path, field string, fn func([]byte) error, opts ...secrets.GetOption) error {
+	secret, err := c.Get(ctx, path, opts...)
+	return fakeGetWithBytes(secret, err, field, fn)
 }
 
 func (c *jsonSecretsClient) List(_ context.Context, prefix string) (*secrets.ListSecretsResponse, error) {
