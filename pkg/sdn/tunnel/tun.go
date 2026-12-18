@@ -168,7 +168,7 @@ func (t *TUN) Close() error {
 
 // prefixToIPNet converts a netip.Prefix to the net.IPNet netlink expects,
 // keeping the address (not the masked network) so an interface address
-// such as 10.9.0.1/24 is programmed as given.
+// such as 192.0.2.1/24 is programmed as given.
 func prefixToIPNet(p netip.Prefix) *net.IPNet {
 	addr := p.Addr()
 	if addr.Is4() {
