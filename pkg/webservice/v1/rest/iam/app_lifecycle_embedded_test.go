@@ -178,7 +178,7 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	// The REST lifecycle has no access to the server's store: every
 	// stored-credential and authentication assertion is
 	// TestAppStoredCredentialOnEmbedded's.
-	_, adapter, client := embeddedAppServer(t, tenant, other)
+	f, adapter, client := embeddedAppServer(t, tenant, other)
 
 	registered, err := client.RegisterApp(ctx, &platformv1.RegisterIAMAppRequest{
 		TenantId:       tenant,
@@ -359,6 +359,13 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	var deletedMiss ErrAppNotFound
 	require.ErrorAs(t, err, &deletedMiss, "the deleted application is an application miss")
 	assert.Equal(t, ErrAppNotFound{TenantID: tenant, AppID: clientID}, deletedMiss)
+	// The store itself no longer holds the application: the SDK's own Get,
+	// not only the tenant's index, answers it as absent.
+	stored, err := f.SDK().Identity().IAM().App().Get(ctx, tenant, clientID)
+	require.Error(t, err, "the SDK reads the deleted application")
+	assert.Nil(t, stored)
+	notFound, explicit := explicitNotFound(err)
+	assert.True(t, (explicit && notFound) || (!explicit && isStoreRecordMiss(err)), "the SDK answers the deleted application as absent: %v", err)
 	listed, err := adapter.ListApps(ctx, tenant, 0, 0)
 	require.NoError(t, err, "list after delete")
 	for _, a := range listed.Apps {
