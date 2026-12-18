@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -85,8 +86,8 @@ func readServicesOver(t *testing.T, ctx context.Context, protocol platform.Proto
 }
 
 // assertSameService asserts that got describes the same service state as
-// want. Uptime advances between reads and QUIC carries the start time in
-// whole seconds, so the start time is compared to the second.
+// want. Uptime advances between reads, so it is not compared; the start
+// time is compared whole, nanoseconds included (#3429).
 func assertSameService(t *testing.T, protocol platform.Protocol, want, got *platformv1.ServiceInfo) {
 	t.Helper()
 	require.NotNil(t, got, "the %v SDK adapter answered no service", protocol)
@@ -94,8 +95,8 @@ func assertSameService(t *testing.T, protocol platform.Protocol, want, got *plat
 	assert.Equal(t, want.GetType(), got.GetType(), "%v type of %s", protocol, want.GetName())
 	assert.Equal(t, want.GetStatus(), got.GetStatus(), "%v status of %s", protocol, want.GetName())
 	assert.Equal(t, want.GetHealth(), got.GetHealth(), "%v health of %s", protocol, want.GetName())
-	assert.Equal(t, want.GetStartedAt().AsTime().Unix(), got.GetStartedAt().AsTime().Unix(),
-		"%v start time of %s", protocol, want.GetName())
+	assert.True(t, proto.Equal(want.GetStartedAt(), got.GetStartedAt()),
+		"%v start time of %s: want %v, got %v", protocol, want.GetName(), want.GetStartedAt(), got.GetStartedAt())
 	for _, key := range []string{"start_count", "stop_count", "last_error"} {
 		assert.Equal(t, want.GetMetadata()[key], got.GetMetadata()[key], "%v %s of %s", protocol, key, want.GetName())
 	}
