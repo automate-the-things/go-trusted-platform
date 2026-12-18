@@ -15,7 +15,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
@@ -692,6 +695,67 @@ func startForTest(t *testing.T, svc *Service, name string) {
 	state.startedAt = svc.currentTime()
 	state.startCount.Add(1)
 	state.mu.Unlock()
+}
+
+// TestRESTListServices_Filter lists through the daemon's REST route with the
+// types and statuses query: a valid filter answers the filtered list, read
+// as the QUIC and MCP handlers read theirs, and a value naming no type or
+// status is 400 rather than the whole list (#3429).
+func TestRESTListServices_Filter(t *testing.T) {
+	server := newTestRESTServerForPhase35(t)
+	for _, name := range []string{"tpm", "dns", "sdn"} {
+		if err := server.service.RegisterService(&recordingManagedService{name: name}); err != nil {
+			t.Fatalf("register %s: %v", name, err)
+		}
+	}
+	startForTest(t, server.service, "tpm")
+	allowServiceRoutes(t, server)
+
+	list := func(query string) (int, []string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		server.router.ServeHTTP(rec, servicesRequest(http.MethodGet, "/api/v1/services"+query, nil))
+		if rec.Code != http.StatusOK {
+			return rec.Code, nil
+		}
+		var resp ServicesListResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode %q: %v", query, err)
+		}
+		names := make([]string, 0, len(resp.Services))
+		for _, svc := range resp.Services {
+			names = append(names, svc.Name)
+		}
+		sort.Strings(names)
+		if resp.Count != len(names) {
+			t.Errorf("%q: count = %d, want %d", query, resp.Count, len(names))
+		}
+		return rec.Code, names
+	}
+
+	for query, want := range map[string][]string{
+		"":                                 {"dns", "sdn", "tpm"},
+		"?types=tpm,dns&statuses=stopped":  {"dns"},
+		"?types=tpm&types=sdn":             {"sdn", "tpm"},
+		"?statuses=running":                {"tpm"},
+		"?types=dns&statuses=running":      {},
+		"?statuses=stopped&statuses=error": {"dns", "sdn"},
+	} {
+		code, got := list(query)
+		if code != http.StatusOK {
+			t.Errorf("%q: status = %d, want 200", query, code)
+			continue
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%q: services = %v, want %v", query, got, want)
+		}
+	}
+
+	for _, query := range []string{"?types=bogus", "?types=tpm,", "?types=", "?statuses=unknown", "?statuses=running&types=tpm&types=nope"} {
+		if code, got := list(query); code != http.StatusBadRequest {
+			t.Errorf("%q: status = %d (%v), want 400", query, code, got)
+		}
+	}
 }
 
 func TestService_Shutdown(t *testing.T) {
