@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -154,13 +155,14 @@ func isProductionGoFile(name string) bool {
 // directly in one directory: the value of each one the scan resolves (a
 // string unquoted), and for each one it cannot, why.
 // basicKinds maps each predeclared type a constant can be converted to onto
-// the literal kind whose value the conversion keeps unchanged.
+// the literal kind whose value the conversion keeps unchanged. No float type
+// is one: a float constant's text is not its value (1.0, 1.00 and 1e0 are
+// one value), so a conversion to float is read as no value.
 var basicKinds = map[string]token.Token{
 	"string": token.STRING,
 	"int":    token.INT, "int8": token.INT, "int16": token.INT, "int32": token.INT, "int64": token.INT,
 	"uint": token.INT, "uint8": token.INT, "uint16": token.INT, "uint32": token.INT, "uint64": token.INT,
 	"uintptr": token.INT, "byte": token.INT, "rune": token.INT,
-	"float32": token.FLOAT, "float64": token.FLOAT,
 }
 
 // conversionKind returns the literal kind a conversion of call keeps
@@ -207,14 +209,18 @@ func (c packageConsts) has(name string) bool {
 // files directly in dir with the expression it is declared with; nil for a
 // constant with no expression of its own (an implicit repetition in a const
 // group, as with iota), and every type the files declare with the name of
-// its underlying type ("" when that is not a bare name).
-func constExprs(dir string) (map[string]ast.Expr, map[string]string, error) {
+// its underlying type ("" when that is not a bare name). The last map holds
+// each constant or type name declared in more than one file, with those
+// files: build constraints pick one of the declarations, and the scan does
+// not evaluate them, so it cannot tell which.
+func constExprs(dir string) (map[string]ast.Expr, map[string]string, map[string][]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read package %s: %w", dir, err)
+		return nil, nil, nil, fmt.Errorf("read package %s: %w", dir, err)
 	}
 	out := map[string]ast.Expr{}
 	types := map[string]string{}
+	declaredIn := map[string][]string{}
 	fset := token.NewFileSet()
 	for _, e := range entries {
 		if e.IsDir() || !isProductionGoFile(e.Name()) {
@@ -223,14 +229,19 @@ func constExprs(dir string) (map[string]ast.Expr, map[string]string, error) {
 		path := filepath.Join(dir, e.Name())
 		src, err := os.ReadFile(path)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read %s: %w", path, err)
+			return nil, nil, nil, fmt.Errorf("read %s: %w", path, err)
 		}
 		if !bytes.Contains(src, []byte("const")) && !bytes.Contains(src, []byte("type")) {
 			continue
 		}
 		file, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
 		if err != nil {
-			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+			return nil, nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		declare := func(name string) {
+			if files := declaredIn[name]; len(files) == 0 || files[len(files)-1] != e.Name() {
+				declaredIn[name] = append(declaredIn[name], e.Name())
+			}
 		}
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
@@ -246,6 +257,7 @@ func constExprs(dir string) (map[string]ast.Expr, map[string]string, error) {
 						underlying = id.Name
 					}
 					types[ts.Name.Name] = underlying
+					declare(ts.Name.Name)
 				}
 			case token.CONST:
 				for _, spec := range gen.Specs {
@@ -259,12 +271,19 @@ func constExprs(dir string) (map[string]ast.Expr, map[string]string, error) {
 							expr = vs.Values[i]
 						}
 						out[ident.Name] = expr
+						declare(ident.Name)
 					}
 				}
 			}
 		}
 	}
-	return out, types, nil
+	multi := map[string][]string{}
+	for name, files := range declaredIn {
+		if len(files) > 1 {
+			multi[name] = files
+		}
+	}
+	return out, types, multi, nil
 }
 
 // constLiterals resolves every package-level constant of the production Go
@@ -276,11 +295,19 @@ func constExprs(dir string) (map[string]ast.Expr, map[string]string, error) {
 // constant of another package) is reported unresolved with the reason: the
 // scan never reads a value Go would evaluate differently.
 func constLiterals(dir string) (packageConsts, error) {
-	exprs, types, err := constExprs(dir)
+	exprs, types, multi, err := constExprs(dir)
 	if err != nil {
 		return packageConsts{}, err
 	}
 	out := packageConsts{values: map[string]string{}, unresolved: map[string]string{}}
+	// declaredTwice says why the scan cannot read a name declared in more
+	// than one file, or "" for a name declared once.
+	declaredTwice := func(name string) string {
+		if files, ok := multi[name]; ok {
+			return fmt.Sprintf("the name %s, which is declared in more than one file (%s)", name, strings.Join(files, ", "))
+		}
+		return ""
+	}
 	// resolve returns the value of name with the literal kind it carries,
 	// or why the scan cannot read it.
 	var resolve func(name string, seen map[string]bool) (string, token.Token, string)
@@ -290,6 +317,9 @@ func constLiterals(dir string) (packageConsts, error) {
 			return "", token.ILLEGAL, "a cycle of constant names"
 		}
 		seen[name] = true
+		if why := declaredTwice(name); why != "" {
+			return "", token.ILLEGAL, why
+		}
 		expr := exprs[name]
 		if expr == nil {
 			return "", token.ILLEGAL, "an implicit repetition of the previous expression in its const group"
@@ -300,9 +330,15 @@ func constLiterals(dir string) (packageConsts, error) {
 		switch v := expr.(type) {
 		case *ast.BasicLit:
 			value := v.Value
-			if v.Kind == token.STRING {
+			switch v.Kind {
+			case token.STRING:
 				if unq, err := strconv.Unquote(v.Value); err == nil {
 					value = unq
+				}
+			case token.INT:
+				// 0x2, 0b10 and 2 are one value: list it in decimal.
+				if c := constant.MakeFromLiteral(v.Value, v.Kind, 0); c.Kind() == constant.Int {
+					value = c.ExactString()
 				}
 			}
 			return value, v.Kind, ""
@@ -312,6 +348,20 @@ func constLiterals(dir string) (packageConsts, error) {
 			// Only a conversion keeps its argument's value; any other call
 			// (len, a function) computes a value of its own the scan does
 			// not evaluate, so it is never read as its argument.
+			if fn, ok := v.Fun.(*ast.Ident); ok {
+				// Each type the conversion names on its way to a basic
+				// type must be declared once.
+				for name, hops := fn.Name, 0; hops < 16; hops++ {
+					if why := declaredTwice(name); why != "" {
+						return "", token.ILLEGAL, why
+					}
+					underlying, declared := types[name]
+					if !declared {
+						break
+					}
+					name = underlying
+				}
+			}
 			want, ok := conversionKind(v, types)
 			if !ok {
 				return "", token.ILLEGAL, fmt.Sprintf("a call the scan does not evaluate (%s)", exprString(v.Fun))
@@ -328,7 +378,7 @@ func constLiterals(dir string) (packageConsts, error) {
 			if v.Name == "iota" {
 				return "", token.ILLEGAL, "iota"
 			}
-			if _, declared := exprs[v.Name]; declared {
+			if _, declared := exprs[v.Name]; declared || declaredTwice(v.Name) != "" {
 				return resolve(v.Name, seen)
 			}
 			return "", token.ILLEGAL, fmt.Sprintf("the name %s, which is no constant of the package", v.Name)
@@ -1725,6 +1775,66 @@ func TestPublicSurface_FormatRefusals(t *testing.T) {
 		list.Surfaces[0].Owner = "pkg/seed"
 		list.Surfaces[0].Version = "12"
 		requireProblem(t, validateSurfaceList(planted, list), "constant pkg/seed.lengthRecordVersion is a call the scan does not evaluate (len), whose value the scan cannot read")
+	})
+	t.Run("a name declared in more than one file", func(t *testing.T) {
+		planted := writeFixture(t, map[string]string{
+			"pkg/seed/seed_linux.go": "package seed\n\ntype Tag string\n\nconst platformFormatVersion = 1\n",
+			"pkg/seed/seed_other.go": "//go:build !linux\n\npackage seed\n\ntype Tag int\n\nconst platformFormatVersion = 2\n",
+			"pkg/seed/seed.go": "package seed\n\nconst aliasFormatVersion = platformFormatVersion\n\n" +
+				"const tagFileVersion = Tag(\"1\")\n\nconst onceFileVersion = 3\n",
+		})
+		consts, err := constLiterals(filepath.Join(planted, "pkg", "seed"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]string{
+			"platformFormatVersion": "the name platformFormatVersion, which is declared in more than one file (seed_linux.go, seed_other.go)",
+			"aliasFormatVersion":    "the name platformFormatVersion, which is declared in more than one file (seed_linux.go, seed_other.go)",
+			"tagFileVersion":        "the name Tag, which is declared in more than one file (seed_linux.go, seed_other.go)",
+		} {
+			if v, ok := consts.values[name]; ok {
+				t.Fatalf("%s read as %q", name, v)
+			}
+			if got := consts.unresolved[name]; got != want {
+				t.Fatalf("%s unresolved as %q, want %q", name, got, want)
+			}
+		}
+		if consts.values["onceFileVersion"] != "3" {
+			t.Fatalf("a constant declared once did not resolve: %v", consts.values)
+		}
+		_, problems, err := findFormatVersionConsts(planted, []string{"pkg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireProblem(t, problems, "format version pkg/seed.platformFormatVersion is the name platformFormatVersion, which is declared in more than one file")
+	})
+	t.Run("a float conversion and a non-decimal integer", func(t *testing.T) {
+		planted := writeFixture(t, map[string]string{
+			"pkg/seed/seed.go": "package seed\n\ntype Ratio float64\n\n" +
+				"const floatFileVersion = float64(1.5)\n\nconst ratioFileVersion = Ratio(2.0)\n\nconst wideFormatVersion = float32(2)\n\n" +
+				"const hexFileVersion = 0x2\n\nconst octalFileVersion = uint8(0o10)\n\nconst binaryFileVersion = 0b11\n\nconst groupedFileVersion = 1_000\n",
+		})
+		consts, err := constLiterals(filepath.Join(planted, "pkg", "seed"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]string{"hexFileVersion": "2", "octalFileVersion": "8", "binaryFileVersion": "3", "groupedFileVersion": "1000"} {
+			if got := consts.values[name]; got != want {
+				t.Fatalf("%s = %q, want %q (values %v, unresolved %v)", name, got, want, consts.values, consts.unresolved)
+			}
+		}
+		for name, want := range map[string]string{
+			"floatFileVersion":  "a call the scan does not evaluate (float64)",
+			"ratioFileVersion":  "a call the scan does not evaluate (Ratio)",
+			"wideFormatVersion": "a call the scan does not evaluate (float32)",
+		} {
+			if v, ok := consts.values[name]; ok {
+				t.Fatalf("%s read as %q", name, v)
+			}
+			if got := consts.unresolved[name]; got != want {
+				t.Fatalf("%s unresolved as %q, want %q", name, got, want)
+			}
+		}
 	})
 	t.Run("unknown list key", func(t *testing.T) {
 		if _, err := loadSurfaceList([]byte("frozen: false\nsurfaces: []\nguardz: []\n")); err == nil {
