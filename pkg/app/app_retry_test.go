@@ -505,6 +505,88 @@ func TestInit_RetryKeepsFactoryWhoseShutdownFailed(t *testing.T) {
 	}
 }
 
+// halfStoppedFactory is a lifecycle factory whose Stop, like the QuicBaaS
+// factory's, stops its storage, so it reports itself not started, before a
+// shutdown that fails for the first failStops calls.
+type halfStoppedFactory struct {
+	lifecycleFactoryStub
+	failStops int
+}
+
+func (f *halfStoppedFactory) Stop(ctx context.Context) error {
+	if f.failStops > 0 {
+		f.failStops--
+		f.started = false
+		f.stops++
+		return errStopFailed
+	}
+	return f.lifecycleFactoryStub.Stop(ctx)
+}
+
+// TestInit_RetryStopsHeldFactoryReportingNotStarted checks that a retry
+// stops a held factory whose failed shutdown left it reporting itself not
+// started: the retry is refused while that shutdown still fails and opens
+// no replacement beside it, and proceeds once the shutdown succeeds.
+func TestInit_RetryStopsHeldFactoryReportingNotStarted(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	missing := "file://" + t.TempDir() + "/missing"
+	first := &halfStoppedFactory{failStops: 2}
+	var opened []datastore.Factory
+	original := initStoresFn
+	initStoresFn = func(a *App) error {
+		if a.daoFactory == nil {
+			var factory datastore.Factory = &lifecycleFactoryStub{}
+			if len(opened) == 0 {
+				factory = first
+			}
+			opened = append(opened, factory)
+			a.daoFactory = factory
+			if err := factory.(datastore.LifecycleFactory).Start(context.Background()); err != nil {
+				return err
+			}
+		}
+		if a.Storage == nil {
+			a.Storage = &objectStorageStub{}
+		}
+		// Secret resolution cannot read this field: the attempt is refused
+		// after the datastores opened.
+		a.Hostname = missing
+		return nil
+	}
+	t.Cleanup(func() { initStoresFn = original })
+	initAgain := func() error {
+		a.Hostname = "node-1"
+		_, err := a.Init(context.Background(), nil)
+		return err
+	}
+
+	err := initAgain()
+	if !errors.Is(err, errStopFailed) || a.daoFactory != first {
+		t.Fatalf("want the refused attempt to hold its factory, got %v", err)
+	}
+	if first.IsStarted() {
+		t.Fatal("the stub did not report itself stopped after its failed shutdown")
+	}
+
+	err = initAgain()
+	if !errors.Is(err, errStopFailed) || strings.Contains(err.Error(), "bootstrap secret resolution") {
+		t.Fatalf("want the retry refused on the held factory's shutdown, got %v", err)
+	}
+	if first.stops != 2 || len(opened) != 1 || a.daoFactory != first {
+		t.Fatalf("the retry did not stop the held factory or opened a replacement (%d stops, %d opened)",
+			first.stops, len(opened))
+	}
+
+	err = initAgain()
+	if errors.Is(err, errStopFailed) || err == nil {
+		t.Fatalf("want the retry past the released factory, got %v", err)
+	}
+	if first.stops != 3 || len(opened) != 2 {
+		t.Fatalf("the retry did not release the held factory and open its own (%d stops, %d opened)",
+			first.stops, len(opened))
+	}
+}
+
 // failingCloseTPM is a closableTPM whose Close fails.
 type failingCloseTPM struct {
 	closableTPM

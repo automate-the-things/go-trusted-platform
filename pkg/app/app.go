@@ -1272,14 +1272,20 @@ func (app *App) Close(ctx context.Context) error {
 }
 
 // stopDAOFactory stops the DAO factory if it supports lifecycle management
-// and is started: Close's teardown of the datastores, and Init's cleanup
+// and is started, or a refused attempt holds it: Close's teardown of the datastores, and Init's cleanup
 // when it refuses a configuration after the datastores opened.
 func (app *App) stopDAOFactory(ctx context.Context) error {
 	if app.daoFactory == nil {
 		return nil
 	}
 	lifecycleFactory, ok := app.daoFactory.(datastore.LifecycleFactory)
-	if !ok || !lifecycleFactory.IsStarted() {
+	if !ok {
+		return nil
+	}
+	// A factory a refused attempt holds is stopped even when it reports
+	// itself not started: its storage stopped on the failed shutdown while
+	// its embedded server may still run, and only Stop's error tells.
+	if !lifecycleFactory.IsStarted() && !app.heldStores.factory {
 		return nil
 	}
 	app.Logger.Info("Stopping lifecycle factory (QuicBaaS)")
