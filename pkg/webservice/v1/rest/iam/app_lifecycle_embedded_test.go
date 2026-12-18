@@ -279,7 +279,13 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	// after the rotation (refused, on the pinned SDK).
 	assert.True(t, proto.Equal(withoutSecret(beforeRotate), withoutSecret(got.GetApp())),
 		"rotation keeps every public field: before %v, after %v", beforeRotate, got.GetApp())
-	// A rotation may stamp the update time, never move it back.
+	if pinned {
+		// A refused rotation changes nothing: the whole read after it,
+		// UpdatedAt included, equals the read before it.
+		assert.True(t, proto.Equal(beforeRotate, got.GetApp()),
+			"a refused rotation keeps the whole application: before %v, after %v", beforeRotate, got.GetApp())
+	}
+	// Only a granted rotation may stamp the update time, never move it back.
 	assert.False(t, got.GetApp().GetUpdatedAt().AsTime().Before(beforeRotate.GetUpdatedAt().AsTime()),
 		"rotation never moves the update time back: before %v, after %v",
 		beforeRotate.GetUpdatedAt().AsTime(), got.GetApp().GetUpdatedAt().AsTime())
@@ -345,6 +351,11 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	require.Error(t, err, "the adapter reads the deleted application")
 	assert.Nil(t, deleted)
 	assert.Regexp(t, `not[ _]found`, err.Error(), "the adapter answers the deleted application as absent: %v", err)
+	// The embedded store's miss is read from its type, never its text: the
+	// deleted application answers the same ErrAppNotFound as a foreign one.
+	var deletedMiss ErrAppNotFound
+	require.ErrorAs(t, err, &deletedMiss, "the deleted application is an application miss")
+	assert.Equal(t, ErrAppNotFound{TenantID: tenant, AppID: clientID}, deletedMiss)
 	listed, err := adapter.ListApps(ctx, tenant, 0, 0)
 	require.NoError(t, err, "list after delete")
 	for _, a := range listed.Apps {
