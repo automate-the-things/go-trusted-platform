@@ -1496,7 +1496,12 @@ func (p *MCPServiceProvider) DaemonGetService(ctx context.Context, name string) 
 	if p.healthService == nil {
 		return nil, ErrServiceNotAvailable{Service: "daemon"}
 	}
+	// A name the daemon does not know is refused naming it, as REST
+	// refuses GET /api/v1/services/{service} (#3381).
 	svcType := serviceTypeFromName(name)
+	if svcType == platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
+		return nil, status.Error(codes.NotFound, ErrServiceNotFound{ServiceName: name}.Error())
+	}
 	resp, err := p.healthService.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{
 		Service: svcType,
 	})
