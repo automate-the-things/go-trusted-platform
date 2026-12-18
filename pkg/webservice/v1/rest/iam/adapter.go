@@ -906,65 +906,37 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 	return app, nil
 }
 
-// readTenantApps reads the tenant's App().List to its end and reports what
-// it says of clientID (docs/plans/3336.md rule 1 and row 7). The pinned
-// List takes no cursor or offset and answers every application in one call
-// with TotalCount set to the number returned, so there it is one call. A
-// transport that pages answers the next page on the next call: the loop
-// reads pages until the distinct applications read reach the latest
-// TotalCount. An ID listed on any page read is held at once. A first page
-// that fails answers the list's failure (getAppListError, rows 3 to 6). A
-// later page that fails, a nil page, a page that adds no application not
-// read before (a List that cannot page answers its first page again), the
-// total changing under the read twice in a row, or more than
-// maxAppListPages pages leave the listing incomplete (row 7).
+// readTenantApps reads the tenant's App().List once and reports what it
+// says of clientID (docs/plans/3336.md rule 1 and row 7). The pinned List
+// takes no cursor or offset, so two calls are two independent answers, not
+// pages of one snapshot: IDs seen in an older answer never count toward a
+// newer TotalCount (#3433). An ID the answer lists is held. The answer is
+// complete only when the distinct applications it returns reach its
+// TotalCount; a short answer (a backend that caps its response) is
+// incomplete until the SDK supplies a continuation that ties pages
+// together (row 7). A failed List answers the list's failure
+// (getAppListError, rows 3 to 6); a nil answer is incomplete.
 func (a *QuicBaaSIAMAdapter) readTenantApps(ctx context.Context, tenantID, clientID string) (tenantAppListing, error) {
-	read := map[string]bool{}
-	total, changes := 0, 0
-	for page := 0; page < maxAppListPages; page++ {
-		resp, err := a.client.App().List(ctx, tenantID)
-		if err != nil {
-			if page == 0 {
-				return tenantAppListing{}, getAppListError(tenantID, err)
-			}
-			return tenantAppListing{}, nil
-		}
-		if resp == nil {
-			return tenantAppListing{}, nil
-		}
-		if tenantListsApp(resp.Applications, tenantID, clientID) {
-			return tenantAppListing{held: true, complete: true}, nil
-		}
-		if page > 0 && resp.TotalCount != total {
-			changes++
-			if changes >= 2 {
-				return tenantAppListing{}, nil
-			}
-		} else {
-			changes = 0
-		}
-		total = resp.TotalCount
-		before := len(read)
-		for i := range resp.Applications {
-			read[resp.Applications[i].ClientID] = true
-		}
-		if len(read) >= total {
-			return tenantAppListing{complete: true}, nil
-		}
-		if len(read) == before {
-			return tenantAppListing{}, nil
-		}
+	resp, err := a.client.App().List(ctx, tenantID)
+	if err != nil {
+		return tenantAppListing{}, getAppListError(tenantID, err)
 	}
-	return tenantAppListing{}, nil
+	if resp == nil {
+		return tenantAppListing{}, nil
+	}
+	if tenantListsApp(resp.Applications, tenantID, clientID) {
+		return tenantAppListing{held: true, complete: true}, nil
+	}
+	read := make(map[string]bool, len(resp.Applications))
+	for i := range resp.Applications {
+		read[resp.Applications[i].ClientID] = true
+	}
+	return tenantAppListing{complete: len(read) >= resp.TotalCount}, nil
 }
 
-// maxAppListPages bounds the pages readTenantApps reads of one tenant's
-// list; a list longer than that is not read to its end (row 7).
-const maxAppListPages = 1024
-
 // tenantAppListing is what the tenant's list, read to its end, says of an
-// ID: held, that a page read holds it as the tenant's; complete, that the
-// pages read returned at least as many applications as the TotalCount. A complete list
+// ID: held, that the answer holds it as the tenant's; complete, that the
+// answer returned at least as many applications as its TotalCount. A complete list
 // that does not hold the ID answers it absent; the pinned List skips a
 // record it cannot read and counts only what it returned, so such a record
 // answers absent too (#3416, older than this row).
