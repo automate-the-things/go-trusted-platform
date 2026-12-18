@@ -741,7 +741,7 @@ func (s *IAMGRPCService) CreateGroup(ctx context.Context, req *platformv1.Create
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "id or name"}.Error())
 	}
 
-	return nil, groupsRefused("CreateGroup")
+	return nil, s.groupsRefused("CreateGroup")
 }
 
 // GetGroup retrieves a group by ID.
@@ -765,15 +765,15 @@ func (s *IAMGRPCService) GetGroup(ctx context.Context, req *platformv1.GetIAMGro
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "group_id"}.Error())
 	}
 
-	return nil, groupsRefused("GetGroup")
+	return nil, s.groupsRefused("GetGroup")
 }
 
 // groupsRefused answers every IAM group RPC: the go-quicbaas v0.16.2 IAM
 // SDK has no groups, so platformd refuses each one with
 // restiam.ErrGroupsNotSupported as codes.Unimplemented, after the request's
 // own checks, never with a fabricated group or member list.
-func groupsRefused(op string) error {
-	return status.Error(codes.Unimplemented, "iam."+op+": "+restiam.ErrGroupsNotSupported.Error())
+func (s *IAMGRPCService) groupsRefused(op string) error {
+	return s.wrapError(sdkerrors.Wrap(restiam.ErrGroupsNotSupported, sdkerrors.CodeUnimplemented, "iam."+op, restiam.ErrGroupsNotSupported.Error()))
 }
 
 // ListGroups returns a paginated list of groups.
@@ -792,7 +792,7 @@ func (s *IAMGRPCService) ListGroups(ctx context.Context, req *platformv1.ListIAM
 		return nil, err
 	}
 
-	return nil, groupsRefused("ListGroups")
+	return nil, s.groupsRefused("ListGroups")
 }
 
 // UpdateGroup updates an existing group.
@@ -814,7 +814,7 @@ func (s *IAMGRPCService) UpdateGroup(ctx context.Context, req *platformv1.Update
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "group_id"}.Error())
 	}
 
-	return nil, groupsRefused("UpdateGroup")
+	return nil, s.groupsRefused("UpdateGroup")
 }
 
 // DeleteGroup deletes a group.
@@ -838,7 +838,7 @@ func (s *IAMGRPCService) DeleteGroup(ctx context.Context, req *platformv1.Delete
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "group_id"}.Error())
 	}
 
-	return nil, groupsRefused("DeleteGroup")
+	return nil, s.groupsRefused("DeleteGroup")
 }
 
 // AddGroupMember adds a member to a group.
@@ -865,7 +865,7 @@ func (s *IAMGRPCService) AddGroupMember(ctx context.Context, req *platformv1.Add
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "user_id"}.Error())
 	}
 
-	return nil, groupsRefused("AddGroupMember")
+	return nil, s.groupsRefused("AddGroupMember")
 }
 
 // RemoveGroupMember removes a member from a group.
@@ -892,7 +892,7 @@ func (s *IAMGRPCService) RemoveGroupMember(ctx context.Context, req *platformv1.
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "user_id"}.Error())
 	}
 
-	return nil, groupsRefused("RemoveGroupMember")
+	return nil, s.groupsRefused("RemoveGroupMember")
 }
 
 // =============================================================================
