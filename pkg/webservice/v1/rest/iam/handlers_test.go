@@ -4031,6 +4031,27 @@ func TestListApps_GRPCError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, writer.lastStatus)
 }
 
+// TestListApps_NotFoundTextIsNoMiss proves a list misses only on its tenant
+// (by type) or an explicit NotFound code: a backend failure whose text says
+// "not found" is a 500, never a 404.
+func TestListApps_NotFoundTextIsNoMiss(t *testing.T) {
+	t.Parallel()
+	iamClient := &mockIAMClient{
+		listAppsFn: func(ctx context.Context, tenantID string, limit, offset int32) (*ListAppsResponse, error) {
+			return nil, errors.New("backend index not found")
+		},
+	}
+
+	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+
+	req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.ListApps(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, writer.lastStatus)
+}
+
 func TestGetApp_MissingTenantID(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
