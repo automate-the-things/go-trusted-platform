@@ -1840,7 +1840,9 @@ func (h *IAMHandlers) ListApps(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.iamClient.ListApps(ctx, tenantID, limit, offset)
 	if err != nil {
-		h.handleError(w, r, err)
+		// A list misses only on its tenant, by type or by an explicit
+		// NotFound code: no error text makes a backend failure a 404.
+		h.handleAppError(w, r, err)
 		return
 	}
 

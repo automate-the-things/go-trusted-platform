@@ -45,12 +45,14 @@ func quicbaasSDKVersion(t *testing.T) string {
 	return ""
 }
 
-// withoutSecret answers a copy of app with the client secret cleared: every
-// field the reply carries but the secret.
+// withoutSecret answers a copy of app with the client secret and the update
+// time cleared: every field the reply carries but the secret and the stamp a
+// granted rotation may move (its own assertion orders it).
 func withoutSecret(app *platformv1.IAMApp) *platformv1.IAMApp {
 	out, _ := proto.Clone(app).(*platformv1.IAMApp)
 	if out != nil {
 		out.ClientSecret = ""
+		out.UpdatedAt = nil
 	}
 	return out
 }
@@ -107,6 +109,42 @@ func embeddedAppAuth(t *testing.T, f *quicbaas.Factory) (*qbiam.AppManager, qbia
 	return mgr, store
 }
 
+// embeddedAppCredentials answers two checks on the embedded QuicBaaS's own
+// application store: storedSecretOf answers the stored credential (the hash
+// of the client secret) of a client, and authenticatesAs whether a secret
+// authenticates a client. A refusal counts only when it is the backend's
+// defined one: the manager's "invalid client credentials", and, because the
+// manager folds a store failure into that same refusal, the store's own
+// secret check answering no match without an error. Any operational error
+// fails the test instead of passing as a refused secret.
+func embeddedAppCredentials(t *testing.T, f *quicbaas.Factory) (storedSecretOf func(id string) string, authenticatesAs func(id, secret string) bool) {
+	t.Helper()
+	ctx := context.Background()
+	appAuth, appStore := embeddedAppAuth(t, f)
+	storedSecretOf = func(id string) string {
+		t.Helper()
+		stored, err := appStore.GetApp(ctx, id)
+		require.NoError(t, err, "the store reads the application %s", id)
+		return stored.ClientSecret
+	}
+	authenticatesAs = func(id, secret string) bool {
+		t.Helper()
+		ok, err := appAuth.ValidateClientCredentials(ctx, id, secret)
+		if err == nil {
+			require.True(t, ok, "a credential check without error accepts the secret")
+			return true
+		}
+		var refused *qbiam.IAMMessageError
+		require.ErrorAs(t, err, &refused, "the credential check fails only with the defined refusal: %v", err)
+		require.Equal(t, "invalid client credentials", refused.Message, "the credential check refusal")
+		match, err := appStore.ValidateClientSecret(ctx, id, secret)
+		require.NoError(t, err, "the store checks the secret of %s without an operational error", id)
+		require.False(t, match, "the store refuses the secret the manager refused")
+		return false
+	}
+	return storedSecretOf, authenticatesAs
+}
+
 // TestAppLifecycleOverSDKRESTOnEmbedded is the acceptance of SPEC row
 // iam-app-lifecycle (#3336): over the SDK REST transport, the real IAM
 // router and the production adapter on a real embedded QuicBaaS, with no
@@ -123,7 +161,8 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	ctx := context.Background()
 	const tenant, other = "tenant-a", "tenant-b"
 	pinned := quicbaasSDKVersion(t) == appLifecyclePinnedSDK
-	_, adapter, client := embeddedAppServer(t, tenant, other)
+	f, adapter, client := embeddedAppServer(t, tenant, other)
+	storedSecretOf, authenticatesAs := embeddedAppCredentials(t, f)
 
 	registered, err := client.RegisterApp(ctx, &platformv1.RegisterIAMAppRequest{
 		TenantId:       tenant,
@@ -160,6 +199,12 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	}
 	// The whole stored application before the update, read back.
 	beforeUpdate := got.GetApp()
+	// The stored credential before the update, and, where register answers
+	// it, the secret that authenticates the client.
+	secretBeforeUpdate := storedSecretOf(clientID)
+	if !pinned {
+		require.True(t, authenticatesAs(clientID, app.GetClientSecret()), "the registration secret authenticates the client before the update")
+	}
 
 	updated, err := client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{
 		TenantId: tenant, ClientId: clientID, Name: "docs-v2", ResourcePrefix: "docs-v2/",
@@ -186,6 +231,13 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	} else {
 		assert.Equal(t, "docs-v2", got.GetApp().GetName(), "the update is stored")
 		assert.Equal(t, "docs-v2/", got.GetApp().GetResourcePrefix(), "the updated prefix is stored")
+	}
+	// An update, granted or refused, never touches the credential: the
+	// stored secret is unchanged and the registration secret still
+	// authenticates the client through the embedded QuicBaaS.
+	assert.Equal(t, secretBeforeUpdate, storedSecretOf(clientID), "an update leaves the stored credential")
+	if !pinned {
+		assert.True(t, authenticatesAs(clientID, app.GetClientSecret()), "the registration secret still authenticates the client after the update")
 	}
 	beforeRotate := got.GetApp()
 
@@ -227,6 +279,10 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	// after the rotation (refused, on the pinned SDK).
 	assert.True(t, proto.Equal(withoutSecret(beforeRotate), withoutSecret(got.GetApp())),
 		"rotation keeps every public field: before %v, after %v", beforeRotate, got.GetApp())
+	// A rotation may stamp the update time, never move it back.
+	assert.False(t, got.GetApp().GetUpdatedAt().AsTime().Before(beforeRotate.GetUpdatedAt().AsTime()),
+		"rotation never moves the update time back: before %v, after %v",
+		beforeRotate.GetUpdatedAt().AsTime(), got.GetApp().GetUpdatedAt().AsTime())
 
 	// Another tenant's application: tenant-a's session is refused on every
 	// verb and the application is left as it was.
@@ -316,35 +372,7 @@ func TestAppRotationReplacesStoredCredentialOnEmbedded(t *testing.T) {
 	const tenant, other = "tenant-a", "tenant-b"
 	pinned := quicbaasSDKVersion(t) == appLifecyclePinnedSDK
 	f, adapter, client := embeddedAppServer(t, tenant, other)
-	appAuth, appStore := embeddedAppAuth(t, f)
-
-	storedSecretOf := func(id string) string {
-		t.Helper()
-		stored, err := appStore.GetApp(ctx, id)
-		require.NoError(t, err, "the store reads the application %s", id)
-		return stored.ClientSecret
-	}
-	// authenticatesAs answers whether secret authenticates client id. A
-	// refusal counts only when it is the backend's defined one: the
-	// manager's "invalid client credentials", and, because the manager
-	// folds a store failure into that same refusal, the store's own secret
-	// check answering no match without an error. Any operational error
-	// fails the test instead of passing as a refused secret.
-	authenticatesAs := func(id, secret string) bool {
-		t.Helper()
-		ok, err := appAuth.ValidateClientCredentials(ctx, id, secret)
-		if err == nil {
-			require.True(t, ok, "a credential check without error accepts the secret")
-			return true
-		}
-		var refused *qbiam.IAMMessageError
-		require.ErrorAs(t, err, &refused, "the credential check fails only with the defined refusal: %v", err)
-		require.Equal(t, "invalid client credentials", refused.Message, "the credential check refusal")
-		match, err := appStore.ValidateClientSecret(ctx, id, secret)
-		require.NoError(t, err, "the store checks the secret of %s without an operational error", id)
-		require.False(t, match, "the store refuses the secret the manager refused")
-		return false
-	}
+	storedSecretOf, authenticatesAs := embeddedAppCredentials(t, f)
 
 	registered, err := client.RegisterApp(ctx, &platformv1.RegisterIAMAppRequest{
 		TenantId:     tenant,
