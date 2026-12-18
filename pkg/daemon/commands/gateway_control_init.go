@@ -103,7 +103,10 @@ func wireGatewayControlPlane(logger *logging.Logger, d gatewayControlDaemon, gw 
 	if vpnControl != nil {
 		cp.SetVPNLeaseSink(vpnControl)
 	}
-	rest.SetGatewayControlPlane(cp)
+	// The control-plane group takes no scope guard.
+	if err := daemon.MountRESTRoutes(rest, daemon.RESTRoutes{GatewayControlPlane: cp}, nil); err != nil {
+		logger.Error(err, "component", "gateway_control_plane")
+	}
 }
 
 // viperDesiredConfigSource resolves the control plane's intended
