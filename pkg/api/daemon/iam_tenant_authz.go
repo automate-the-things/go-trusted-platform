@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/guardedcredential"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
-	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
@@ -225,7 +225,7 @@ func verifiedLeaf(state *tls.ConnectionState) *x509.Certificate {
 // QUIC or MCP grant with no token on ctx is the connection's verified client
 // certificate. The webservice middleware stores a REST token or IAM session.
 func authenticatedCallerFromContext(ctx context.Context) (authenticatedCaller, bool) {
-	if credential, ok := restapi.GuardedCredentialFromContext(ctx); ok {
+	if credential, ok := guardedcredential.FromContext(ctx); ok {
 		if credential.Certificate != nil {
 			return certificateCaller(callerTransportREST, leafEmails(credential.Certificate)), true
 		}
