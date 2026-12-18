@@ -392,8 +392,15 @@ func TestAssess_IntegerBeyondInt64IsExact(t *testing.T) {
 	if f["a"] != "-9223372036854775809" || f["b"] != json.Number("-9223372036854775809") || f["c"].([]any)[0] != json.Number("99999999999999999999") {
 		t.Errorf("tokens: a %#v, b %#v, c %#v", f["a"], f["b"], f["c"])
 	}
-	if _, err := ReadStream("m.yaml", strings.NewReader("apiVersion: v1\nkind: X\na: \"\\0kube-int:1\"\n")); err == nil {
-		t.Error("a value carrying the reserved mark is accepted")
+	// No string is reserved: a ConfigMap value that looks like an internal
+	// token decodes as itself, beside a rewritten integer (#3400).
+	objs, err = ReadStream("m.yaml", strings.NewReader("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: m}\ndata: {a: \"\\0kube-int:1\", b: \"\\0kube-int:0\"}\nn: 99999999999999999999\n"))
+	if err != nil {
+		t.Fatalf("a string that looks like an internal token: %v", err)
+	}
+	data := objs[0].Fields["data"].(map[string]any)
+	if data["a"] != "\x00kube-int:1" || data["b"] != "\x00kube-int:0" || objs[0].Fields["n"] != json.Number("99999999999999999999") {
+		t.Errorf("data %#v, n %#v", data, objs[0].Fields["n"])
 	}
 }
 
