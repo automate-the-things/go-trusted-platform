@@ -137,7 +137,6 @@ func TestSDKClient_ServiceAccessorsReturnNilWhenClosed(t *testing.T) {
 	assert.Nil(t, sdkClient.Cluster())
 	assert.Nil(t, sdkClient.Health())
 	assert.Nil(t, sdkClient.Auth())
-	assert.Nil(t, sdkClient.Seal())
 	assert.Nil(t, sdkClient.KMS())
 	assert.Nil(t, sdkClient.Secrets())
 	assert.Nil(t, sdkClient.Crypto())

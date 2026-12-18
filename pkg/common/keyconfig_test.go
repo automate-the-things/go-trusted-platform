@@ -135,7 +135,7 @@ func TestNewKeyConfigFromAttributes(t *testing.T) {
 		Debug:              true,
 		Hash:               crypto.SHA256,
 		KeyAlgorithm:       x509.RSA,
-		PlatformPolicy:     true,
+		TPMPolicy:          xkmssdk.TPMPolicyPlatform,
 		SignatureAlgorithm: x509.SHA256WithRSAPSS,
 		StoreType:          xkmssdk.StoreTPM2,
 		RSAAttributes: &xkmssdk.RSAAttributes{
@@ -337,9 +337,9 @@ func TestKeyConfigToKeyAttributes_PasswordCacheNil(t *testing.T) {
 
 func TestNewKeyConfigFromAttributes_PasswordCache(t *testing.T) {
 	attrs := &xkmssdk.KeyAttributes{
-		CN:             "test-key",
-		PlatformPolicy: true,
-		StoreType:      xkmssdk.StoreTPM2,
+		CN:        "test-key",
+		TPMPolicy: xkmssdk.TPMPolicyPlatform,
+		StoreType: xkmssdk.StoreTPM2,
 		PasswordCache: &xkmssdk.PasswordCacheConfig{
 			Enabled: true,
 			TTL:     900,
@@ -474,7 +474,7 @@ func TestNewKeyConfigFromAttributes_ECCAttributes(t *testing.T) {
 		Debug:              false,
 		Hash:               crypto.SHA384,
 		KeyAlgorithm:       x509.ECDSA,
-		PlatformPolicy:     false,
+		TPMPolicy:          "",
 		SignatureAlgorithm: x509.ECDSAWithSHA384,
 		StoreType:          xkmssdk.StoreSoftware,
 		ECCAttributes: &xkmssdk.ECCAttributes{

@@ -39,7 +39,7 @@ type fakeAuthenticator struct {
 	closed    bool
 }
 
-func (a *fakeAuthenticator) AssertWithOptions(_ context.Context, optionsJSON []byte) ([]byte, error) {
+func (a *fakeAuthenticator) AssertWithOptionsAndOrigin(_ context.Context, optionsJSON []byte, origin string) ([]byte, error) {
 	if err := json.Unmarshal(optionsJSON, &a.options); err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func (a *fakeAuthenticator) AssertWithOptions(_ context.Context, optionsJSON []b
 	clientData, err := json.Marshal(map[string]string{
 		"type":      "webauthn.get",
 		"challenge": a.options.Challenge,
-		"origin":    "https://" + a.options.RPID,
+		"origin":    origin,
 	})
 	if err != nil {
 		return nil, err
