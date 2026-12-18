@@ -47,7 +47,7 @@ type listGroupsRequest struct {
 
 // listGroupsResponse is one page of groups.
 type listGroupsResponse struct {
-	Groups     []iamGroup               `json:"groups"`
+	Groups     []iamGroup            `json:"groups"`
 	Pagination iamsdk.PaginationInfo `json:"pagination"`
 }
 
