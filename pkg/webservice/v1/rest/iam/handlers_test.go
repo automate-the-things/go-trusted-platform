@@ -2191,7 +2191,7 @@ func TestHandleGRPCError_NotFound(t *testing.T) {
 }
 
 // TestHandleError_StoreNotFoundIs404 checks that the embedded IAM store's
-// untyped "not_found" on the read of a deleted application is a 404, never
+// typed not-found on the read of a deleted application is a 404, never
 // a 500 (#3397): the adapter folds it into ErrAppNotFound, so the body
 // carries no store text.
 func TestHandleError_StoreNotFoundIs404(t *testing.T) {
@@ -4050,6 +4050,44 @@ func TestListApps_NotFoundTextIsNoMiss(t *testing.T) {
 	handlers.ListApps(rec, req)
 
 	assert.Equal(t, http.StatusInternalServerError, writer.lastStatus)
+}
+
+// TestAppRoutes_MissPointerFormIs404 proves an application or tenant miss is
+// a 404 through an application route whether the IAM client answers the
+// value or a pointer to it, wrapped or not: a pointer miss is never read as
+// a server fault (#3336).
+func TestAppRoutes_MissPointerFormIs404(t *testing.T) {
+	t.Parallel()
+	appMiss := ErrAppNotFound{TenantID: "tenant-1", AppID: "gone"}
+	tenantMiss := ErrTenantNotFound{TenantID: "tenant-1"}
+	// The pointers held as error: a caller that returns one wraps it as is.
+	var appMissPtr, tenantMissPtr error = &appMiss, &tenantMiss
+	for name, miss := range map[string]error{
+		"app value":              appMiss,
+		"app pointer":            appMissPtr,
+		"wrapped app pointer":    fmt.Errorf("get app: %w", appMissPtr),
+		"tenant value":           tenantMiss,
+		"tenant pointer":         tenantMissPtr,
+		"wrapped tenant pointer": fmt.Errorf("get app: %w", tenantMissPtr),
+	} {
+		iamClient := &mockIAMClient{
+			getAppFn: func(context.Context, string, string) (*iamsdk.Application, error) {
+				return nil, miss
+			},
+			listAppsFn: func(context.Context, string, int32, int32) (*ListAppsResponse, error) {
+				return nil, miss
+			},
+		}
+		handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+		req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps/gone", nil, map[string]string{"tenant": "tenant-1", "id": "gone"})
+		handlers.GetApp(httptest.NewRecorder(), req)
+		assert.Equal(t, http.StatusNotFound, writer.lastStatus, "get: %s", name)
+
+		handlers, writer = newTestHandlers(iamClient, &mockPEPClient{})
+		req = createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"})
+		handlers.ListApps(httptest.NewRecorder(), req)
+		assert.Equal(t, http.StatusNotFound, writer.lastStatus, "list: %s", name)
+	}
 }
 
 func TestGetApp_MissingTenantID(t *testing.T) {

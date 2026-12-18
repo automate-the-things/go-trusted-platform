@@ -319,9 +319,7 @@ func (h *IAMHandlers) consistentTenant(next http.HandlerFunc) http.HandlerFunc {
 // server fault, 500, never a 404 read from its words (#3336). Every other
 // failure is mapped as handleError maps it.
 func (h *IAMHandlers) handleAppError(w http.ResponseWriter, r *http.Request, err error) {
-	var appMiss ErrAppNotFound
-	var tenantMiss ErrTenantNotFound
-	if errors.As(err, &appMiss) || errors.As(err, &tenantMiss) {
+	if isAppOrTenantMiss(err) {
 		h.respWriter.Error404(w, r, err)
 		return
 	}
@@ -332,6 +330,20 @@ func (h *IAMHandlers) handleAppError(w http.ResponseWriter, r *http.Request, err
 		return
 	}
 	h.mapError(w, r, err, false)
+}
+
+// isAppOrTenantMiss reports whether err carries an application or tenant
+// miss in either form: the value (ErrAppNotFound) or a pointer to it
+// (&ErrAppNotFound), wrapped or not. Both types have value receivers, so a
+// pointer is an error too, and errors.As on the value type never matches it.
+func isAppOrTenantMiss(err error) bool {
+	var appMiss ErrAppNotFound
+	var appMissPtr *ErrAppNotFound
+	var tenantMiss ErrTenantNotFound
+	var tenantMissPtr *ErrTenantNotFound
+	return errors.As(err, &appMiss) || errors.As(err, &tenantMiss) ||
+		(errors.As(err, &appMissPtr) && appMissPtr != nil) ||
+		(errors.As(err, &tenantMissPtr) && tenantMissPtr != nil)
 }
 
 func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err error) {
