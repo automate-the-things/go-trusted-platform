@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -394,6 +395,46 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		}
 		if f, ok := findingAt(findings, "spec.allocateLoadBalancerNodePorts"); ok {
 			t.Errorf("%s: the default allocateLoadBalancerNodePorts reported: %+v", c.file, f)
+		}
+	}
+
+	// The timestamps compare as instants however the document spells or
+	// decodes them: the YAML export of live-lb.json, whose unquoted
+	// timestamps yaml.v3 decodes to time.Time, and the JSON export with
+	// creationTimestamp written +00:00 give the JSON export's result.
+	b, err := os.ReadFile("testdata/services/live-lb.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spellings := map[string]func() (map[string]any, error){
+		"unquoted YAML timestamps": func() (map[string]any, error) {
+			var m map[string]any
+			y := strings.ReplaceAll(string(b), `"2026-12-01T00:00:00Z"`, `2026-12-01T00:00:00Z`)
+			y = strings.ReplaceAll(y, `"2026-12-01T00:00:05Z"`, `2026-12-01T00:00:05Z`)
+			return m, yaml.Unmarshal([]byte(y), &m)
+		},
+		"creationTimestamp +00:00": func() (map[string]any, error) {
+			var m map[string]any
+			js := strings.Replace(string(b), `"creationTimestamp":"2026-12-01T00:00:00Z"`, `"creationTimestamp":"2026-12-01T00:00:00+00:00"`, 1)
+			return m, json.Unmarshal([]byte(js), &m)
+		},
+	}
+	for name, decode := range spellings {
+		m, err := decode()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if name == "unquoted YAML timestamps" {
+			if _, ok := m["metadata"].(map[string]any)["creationTimestamp"].(time.Time); !ok {
+				t.Fatalf("%s: creationTimestamp decoded as %T, not time.Time", name, m["metadata"].(map[string]any)["creationTimestamp"])
+			}
+		}
+		class, findings := Classify(m)
+		if class != Native {
+			t.Errorf("%s: class %s; want native: %+v", name, class, findings)
+		}
+		if f, ok := findingAt(findings, "spec.ports[http].nodePort"); ok {
+			t.Errorf("%s: allocated http node port reported: %+v", name, f)
 		}
 	}
 
