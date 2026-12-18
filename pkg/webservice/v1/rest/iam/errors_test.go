@@ -554,18 +554,18 @@ type lookupAppsClient struct {
 func (c *lookupAppsClient) App() iamsdk.AppClient { return c.apps }
 
 // TestGetApp_ForeignAndAbsentAnswerAlike proves an absent client ID (the
-// store's candidate miss or an explicit NotFound) and another tenant's
-// client ID answer the same status and body by one rule, the tenant's list:
-// a fixed body naming neither tenant nor ID while the list fails (503) or
-// is incomplete (500), and the same 404 once it succeeds complete without
-// the ID (#3404).
+// store's miss or an explicit NotFound) and another tenant's client ID
+// answer the same status and body by one rule, the tenant's list: a fixed
+// body naming neither tenant nor ID while the list fails or is short of its
+// total (503), and the same 404 once it succeeds complete without the ID
+// (#3404).
 func TestGetApp_ForeignAndAbsentAnswerAlike(t *testing.T) {
 	t.Parallel()
 	other := []iamsdk.Application{{ClientID: "c2", TenantID: "tenant-a"}}
 	// A failed list keeps its Unavailable code (503, docs/iam/api.md
 	// section 9) under a fixed body (docs/plans/3336.md row 4). A list that
-	// does not hold the ID, short or complete, proves nothing (#3416): the
-	// Get decides, and an absent, foreign or nil answer is the same 404.
+	// does not hold the ID decides with no Get (rules 1 and 2): a short one
+	// is row 7's fixed 503, a complete one the same 404 for every ID.
 	lists := map[string]struct {
 		apps    lookupApps
 		status  int
@@ -574,7 +574,7 @@ func TestGetApp_ForeignAndAbsentAnswerAlike(t *testing.T) {
 	}{
 		"list fails":         {lookupApps{listErr: status.Error(codes.Unavailable, "tenant-a shard down")}, http.StatusServiceUnavailable, nil, appBackendUnavailableText},
 		"sdk list fails":     {lookupApps{listErr: sdkerrors.NewUnavailable("iam.app.list", "tenant-a shard down")}, http.StatusServiceUnavailable, nil, appBackendUnavailableText},
-		"list short":         {lookupApps{listed: other, total: 5}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
+		"list short":         {lookupApps{listed: other, total: 5}, http.StatusServiceUnavailable, nil, appLookupUnconfirmedText},
 		"list complete":      {lookupApps{listed: other, total: 1}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
 		"list complete, nil": {lookupApps{}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
 	}
@@ -724,7 +724,7 @@ func TestAppErrors_SDKCodeDecidesOverWrappedStatus(t *testing.T) {
 
 // unconfirmedApps lists c1 as the tenant's own on every list and reads it,
 // then answers each mutating call with the store's missing-record error: a
-// store miss the tenant's list never confirms.
+// store miss no list can confirm.
 type unconfirmedApps struct{ iamsdk.AppClient }
 
 func (unconfirmedApps) Get(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
@@ -751,19 +751,21 @@ type unconfirmedAppsClient struct{ *cov964Client }
 
 func (unconfirmedAppsClient) App() iamsdk.AppClient { return unconfirmedApps{} }
 
-// TestAppMutations_UnconfirmedStoreMissIsFixed500 proves an update, delete
-// or rotation whose mutation answers a store miss the tenant's list does not
-// confirm answers the fixed errAppLookupUnconfirmed (500), never the store's
-// own error and never an unsupported 501.
-func TestAppMutations_UnconfirmedStoreMissIsFixed500(t *testing.T) {
+// TestAppMutations_UncodedStoreMissIsFixed503 proves an update, delete or
+// rotation whose mutation answers the store's uncoded missing-record error
+// answers the fixed errAppLookupIncomplete (503): that error cannot tell a
+// deleted record from a missing shard, so it is never confirmed as a miss
+// (docs/plans/3336.md row 8), never the store's own error and never an
+// unsupported 501.
+func TestAppMutations_UncodedStoreMissIsFixed503(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	adapter := NewQuicBaaSIAMAdapter(unconfirmedAppsClient{cov964Client: cov964NewClient()})
 	_, err := adapter.UpdateApp(ctx, "tenant-a", "c1", &iamsdk.UpdateAppRequest{Name: "docs-v2"})
-	assert.Equal(t, errAppLookupUnconfirmed{}, err, "update")
-	assert.Equal(t, errAppLookupUnconfirmed{}, adapter.DeleteApp(ctx, "tenant-a", "c1"), "delete")
+	assert.Equal(t, errAppLookupIncomplete{}, err, "update")
+	assert.Equal(t, errAppLookupIncomplete{}, adapter.DeleteApp(ctx, "tenant-a", "c1"), "delete")
 	_, err = adapter.RotateAppSecret(ctx, "tenant-a", "c1")
-	assert.Equal(t, errAppLookupUnconfirmed{}, err, "rotate")
+	assert.Equal(t, errAppLookupIncomplete{}, err, "rotate")
 
 	for verb, call := range map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request){
 		"update": func(h *IAMHandlers, w http.ResponseWriter, r *http.Request) { h.UpdateApp(w, r) },
@@ -775,9 +777,8 @@ func TestAppMutations_UnconfirmedStoreMissIsFixed500(t *testing.T) {
 		req := createRequestWithVars(http.MethodPut, "/api/v1/iam/tenants/tenant-a/apps/c1", map[string]any{"name": "docs-v2"}, map[string]string{"tenant": "tenant-a", "id": "c1"})
 		rec := httptest.NewRecorder()
 		call(handlers, rec, req)
-		assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, verb)
-		require.Error(t, writer.lastError, verb)
-		assert.Equal(t, appLookupUnconfirmedText, writer.lastError.Error(), verb)
+		assert.Equal(t, http.StatusServiceUnavailable, writer.lastStatus, verb)
+		assert.Contains(t, rec.Body.String(), appLookupUnconfirmedText, verb)
 		assert.NotContains(t, rec.Body.String(), "iam.kv.get", verb)
 	}
 }
