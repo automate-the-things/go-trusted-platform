@@ -328,7 +328,7 @@ func (h *IAMHandlers) handleAppError(w http.ResponseWriter, r *http.Request, err
 			h.respWriter.Error404(w, r, ErrAppNotFound{TenantID: h.getTenantID(r), AppID: h.getAppID(r)})
 			return
 		}
-		h.writeExplicitCode(w, r, err)
+		h.writeExplicitCode(w, r, err, ErrAppNotFound{TenantID: h.getTenantID(r), AppID: h.getAppID(r)})
 		return
 	}
 	if isTenantMiss(err) {
@@ -379,7 +379,7 @@ func (h *IAMHandlers) handleListAppsError(w http.ResponseWriter, r *http.Request
 			h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
 			return
 		}
-		h.writeExplicitCode(w, r, err)
+		h.writeExplicitCode(w, r, err, ErrTenantNotFound{TenantID: h.getTenantID(r)})
 		return
 	}
 	var appMiss ErrAppNotFound
@@ -396,34 +396,56 @@ func (h *IAMHandlers) handleListAppsError(w http.ResponseWriter, r *http.Request
 }
 
 // writeExplicitCode writes a failure that carries an explicit code (an SDK
-// error or a gRPC status, see explicitNotFound) by that code alone: its
-// text never chooses the status, so a backend diagnostic that says
-// "invalid" or "permission denied" under Unavailable stays a 500 (#3406).
-// An SDK error's code is read as the gRPC code it stands for, and both are
-// written as handleGRPCError writes them; Unimplemented (an outer
-// ErrAppOperationUnsupported, too) is 501 and any unmapped code is 500.
-func (h *IAMHandlers) writeExplicitCode(w http.ResponseWriter, r *http.Request, err error) {
-	code := status.Code(err)
-	written := err
-	if code != codes.Unimplemented {
-		var qb *sdkerrors.QBError
-		if errors.As(err, &qb) {
-			code = grpcCodeOf(qb.Code)
-			written = status.Error(code, err.Error())
-		}
+// error or a gRPC status, see explicitNotFound) by that code alone
+// (explicitCodeOf): its text never chooses the status, so a backend
+// diagnostic that says "invalid" or "permission denied" under Unavailable
+// stays a 503 (#3406). The code is written through protorest.WriteError as
+// docs/iam/api.md section 9 sets it: InvalidArgument/OutOfRange 400,
+// Unauthenticated 401, PermissionDenied 403, AlreadyExists/
+// FailedPrecondition 409, Unimplemented 501, Unavailable 503, any other
+// code 500. NotFound writes miss, the fixed body built from the request.
+func (h *IAMHandlers) writeExplicitCode(w http.ResponseWriter, r *http.Request, err, miss error) {
+	code := explicitCodeOf(err)
+	if code == codes.NotFound {
+		h.respWriter.Error404(w, r, miss)
+		return
 	}
-	switch code {
-	case codes.Unimplemented, codes.FailedPrecondition:
-		protorest.WriteError(w, r, h.respWriter, written)
-	case codes.NotFound:
-		h.respWriter.Error404(w, r, err)
-	case codes.InvalidArgument, codes.AlreadyExists, codes.OutOfRange:
-		h.respWriter.Error400(w, r, err)
-	case codes.PermissionDenied, codes.Unauthenticated:
-		h.respWriter.Error401(w, r, err)
-	default:
-		h.respWriter.Error500(w, r, err)
+	protorest.WriteError(w, r, h.respWriter, explicitCodeError{code: code, err: err})
+}
+
+// explicitCodeError carries err under the code explicitCodeOf read from it,
+// so protorest.WriteError writes that code and never a status err wraps
+// beneath it; err stays in the chain for the writer.
+type explicitCodeError struct {
+	code codes.Code
+	err  error
+}
+
+func (e explicitCodeError) Error() string { return e.err.Error() }
+
+func (e explicitCodeError) Unwrap() error { return e.err }
+
+// GRPCStatus answers the code explicitCodeOf read.
+func (e explicitCodeError) GRPCStatus() *status.Status {
+	return status.New(e.code, e.err.Error())
+}
+
+// explicitCodeOf reads the code err carries in the order explicitNotFound
+// does: the platform's own unsupported refusal (ErrAppOperationUnsupported,
+// by type) first as Unimplemented, then the SDK error's own code (an
+// Unimplemented or any other status it wraps never overrides it), then a
+// gRPC status.
+func explicitCodeOf(err error) codes.Code {
+	var unsupported ErrAppOperationUnsupported
+	var unsupportedPtr *ErrAppOperationUnsupported
+	if errors.As(err, &unsupported) || (errors.As(err, &unsupportedPtr) && unsupportedPtr != nil) {
+		return codes.Unimplemented
 	}
+	var qb *sdkerrors.QBError
+	if errors.As(err, &qb) {
+		return grpcCodeOf(qb.Code)
+	}
+	return status.Code(err)
 }
 
 // grpcCodeOf reads an SDK error code as the gRPC code it stands for; a code
@@ -444,6 +466,8 @@ func grpcCodeOf(code sdkerrors.ErrorCode) codes.Code {
 		return codes.FailedPrecondition
 	case sdkerrors.CodeUnimplemented:
 		return codes.Unimplemented
+	case sdkerrors.CodeUnavailable:
+		return codes.Unavailable
 	default:
 		return codes.Unknown
 	}
