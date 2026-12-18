@@ -24,7 +24,7 @@ import (
 // The daemon's QUIC get-service handler takes the service by its string
 // "name", not the ServiceType enum the gRPC request carries, and both service
 // handlers answer records with a status string, counters, Unix-second start
-// times and an uptime string (pkg/api/daemon/quic_service.go
+// times with their nanoseconds and an uptime string (pkg/api/daemon/quic_service.go
 // QUICDaemonServiceInfo). The mirror structs below carry the server's codec
 // tags, which are the wire contract, so the QUIC client gets the replies gRPC
 // answers (#3384).
@@ -49,6 +49,8 @@ type daemonServiceInfoWire struct {
 	StartCount uint64 `codec:"start_count"`
 	StopCount  uint64 `codec:"stop_count"`
 	LastError  string `codec:"last_error"`
+	// StartedAtNanos is the sub-second part of the start time (#3429).
+	StartedAtNanos int32 `codec:"started_at_nanos"`
 }
 
 // daemonListServicesWire mirrors the server's QUICDaemonListServicesResponse.
@@ -66,7 +68,7 @@ func (w daemonServiceInfoWire) record() daemonwire.Record {
 		LastError:  w.LastError,
 	}
 	if w.StartedAt > 0 {
-		rec.StartedAt = time.Unix(w.StartedAt, 0)
+		rec.StartedAt = time.Unix(w.StartedAt, int64(w.StartedAtNanos))
 	}
 	return rec
 }

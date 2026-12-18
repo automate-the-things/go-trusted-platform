@@ -1057,6 +1057,9 @@ type QUICDaemonServiceInfo struct {
 	StartCount uint64 `codec:"start_count"`
 	StopCount  uint64 `codec:"stop_count"`
 	LastError  string `codec:"last_error"`
+	// StartedAtNanos is the sub-second part of the start time, so a client
+	// rebuilds the full timestamp the gRPC handlers answer (#3429).
+	StartedAtNanos int32 `codec:"started_at_nanos"`
 }
 
 // QUICDaemonListServicesResponse is the QUIC wire format for listing services
@@ -1334,8 +1337,10 @@ func convertServiceInfoToQUIC(svc *platformv1.ServiceInfo) QUICDaemonServiceInfo
 	uptimeDuration := time.Duration(svc.UptimeSeconds) * time.Second
 
 	var startedAt int64
+	var startedAtNanos int32
 	if svc.StartedAt != nil {
 		startedAt = svc.StartedAt.Seconds
+		startedAtNanos = svc.StartedAt.Nanos
 	}
 
 	var startCount, stopCount uint64
@@ -1351,13 +1356,14 @@ func convertServiceInfoToQUIC(svc *platformv1.ServiceInfo) QUICDaemonServiceInfo
 	}
 
 	return QUICDaemonServiceInfo{
-		Name:       svc.Name,
-		Status:     normalizedStatus,
-		StartedAt:  startedAt,
-		Uptime:     uptimeDuration.String(),
-		StartCount: startCount,
-		StopCount:  stopCount,
-		LastError:  lastError,
+		Name:           svc.Name,
+		Status:         normalizedStatus,
+		StartedAt:      startedAt,
+		StartedAtNanos: startedAtNanos,
+		Uptime:         uptimeDuration.String(),
+		StartCount:     startCount,
+		StopCount:      stopCount,
+		LastError:      lastError,
 	}
 }
 
