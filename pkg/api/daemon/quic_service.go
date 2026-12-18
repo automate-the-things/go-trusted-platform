@@ -1069,6 +1069,15 @@ type QUICDaemonListServicesResponse struct {
 	Timestamp int64                   `codec:"timestamp"`
 }
 
+// QUICDaemonListServicesRequest is the QUIC wire format for the list
+// filter: service names ("tpm") and lower-case status names ("running"),
+// carried into the shared ListServices; an empty payload lists every
+// service (#3429).
+type QUICDaemonListServicesRequest struct {
+	Types    []string `codec:"types"`
+	Statuses []string `codec:"statuses"`
+}
+
 // QUICDaemonServiceRequest is the QUIC wire format for service action requests
 type QUICDaemonServiceRequest struct {
 	Name string `codec:"name"`
@@ -1196,9 +1205,18 @@ func (h *QUICServiceHandler) handleDaemonVersion(ctx context.Context, req *quicw
 
 // handleDaemonListServices lists all managed services
 func (h *QUICServiceHandler) handleDaemonListServices(ctx context.Context, req *quicwire.Request) *quicwire.Response {
-	listResp, err := h.daemonService.ListServices(ctx, &platformv1.ListServicesRequest{})
+	var listReq QUICDaemonListServicesRequest
+	if len(req.Payload) > 0 {
+		if err := quicwire.DecodePayload(req.Payload, &listReq); err != nil {
+			return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+		}
+	}
+	listResp, err := h.daemonService.ListServices(ctx, &platformv1.ListServicesRequest{
+		Types:    serviceTypesFromNames(listReq.Types),
+		Statuses: serviceStatusesFromNames(listReq.Statuses),
+	})
 	if err != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "DaemonListServices", Cause: err})
+		return h.daemonServiceErrorToQUIC("DaemonListServices", err)
 	}
 
 	services := make([]QUICDaemonServiceInfo, 0, len(listResp.Services))

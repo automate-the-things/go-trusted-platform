@@ -61,16 +61,6 @@ func (e ErrUnknownServiceType) Error() string {
 	return fmt.Sprintf("service type %s names no daemon service", e.Type)
 }
 
-// errListFilterUnsupported is a ListServicesRequest carrying a types or
-// statuses filter, which the daemon's name-keyed list takes no part of: the
-// request is refused rather than silently widened.
-type errListFilterUnsupported struct{}
-
-// Error implements the error interface.
-func (errListFilterUnsupported) Error() string {
-	return "the daemon service list takes no types or statuses filter"
-}
-
 // ErrBadUptime is a service record whose uptime does not parse.
 type ErrBadUptime struct {
 	Service string
@@ -94,12 +84,30 @@ func ServiceName(req *platformv1.GetServiceStatusRequest) (string, error) {
 	return name, nil
 }
 
-// CheckListRequest refuses a list request that carries a filter.
-func CheckListRequest(req *platformv1.ListServicesRequest) error {
-	if len(req.GetTypes()) > 0 || len(req.GetStatuses()) > 0 {
-		return errListFilterUnsupported{}
+// ListFilter renders the request's Types and Statuses as the daemon's
+// service names and lower-case status names, which its QUIC and MCP list
+// handlers carry into the shared ListServices filter. A type or status with
+// no daemon name renders as its enum string, which names nothing, so the
+// daemon refuses it with codes.InvalidArgument as gRPC does (#3429).
+func ListFilter(req *platformv1.ListServicesRequest) (types, statuses []string) {
+	for _, t := range req.GetTypes() {
+		name, ok := serviceNames[t]
+		if !ok {
+			name = t.String()
+		}
+		types = append(types, name)
 	}
-	return nil
+	for _, st := range req.GetStatuses() {
+		name := st.String()
+		for n, v := range serviceStatuses {
+			if v == st {
+				name = n
+				break
+			}
+		}
+		statuses = append(statuses, name)
+	}
+	return types, statuses
 }
 
 // serviceTypeOf maps a daemon service name back to its ServiceType.

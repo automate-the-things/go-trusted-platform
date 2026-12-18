@@ -15,6 +15,7 @@ package daemonwire
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -37,17 +38,25 @@ func TestServiceName(t *testing.T) {
 	}
 }
 
-func TestCheckListRequest(t *testing.T) {
-	if err := CheckListRequest(&platformv1.ListServicesRequest{}); err != nil {
-		t.Errorf("an unfiltered list: %v", err)
+func TestListFilter(t *testing.T) {
+	if types, statuses := ListFilter(&platformv1.ListServicesRequest{}); types != nil || statuses != nil {
+		t.Errorf("an unfiltered list: %v %v", types, statuses)
 	}
-	for _, req := range []*platformv1.ListServicesRequest{
-		{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM}},
-		{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_RUNNING}},
-	} {
-		if err := CheckListRequest(req); !errors.As(err, new(errListFilterUnsupported)) {
-			t.Errorf("CheckListRequest(%v) = %v; want ErrListFilterUnsupported", req, err)
-		}
+	types, statuses := ListFilter(&platformv1.ListServicesRequest{
+		Types: []platformv1.ServiceType{
+			platformv1.ServiceType_SERVICE_TYPE_TPM,
+			platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED,
+			platformv1.ServiceType(99),
+		},
+		Statuses: []platformv1.ServiceStatus{
+			platformv1.ServiceStatus_SERVICE_STATUS_RUNNING,
+			platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED,
+		},
+	})
+	wantTypes := []string{"tpm", "SERVICE_TYPE_UNSPECIFIED", "99"}
+	wantStatuses := []string{"running", "SERVICE_STATUS_UNSPECIFIED"}
+	if fmt.Sprint(types) != fmt.Sprint(wantTypes) || fmt.Sprint(statuses) != fmt.Sprint(wantStatuses) {
+		t.Errorf("ListFilter = %v %v; want %v %v", types, statuses, wantTypes, wantStatuses)
 	}
 }
 

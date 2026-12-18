@@ -109,18 +109,44 @@ func requireServiceReadsMatchGRPC(t *testing.T, svc *Service, backend *recording
 		_, err = client.GetServiceStatus(ctx, req)
 		require.Equal(t, status.Code(grpcErr), status.Code(err), "service type %d: %v", typ, err)
 	}
-	_, err = client.ListServices(ctx, &platformv1.ListServicesRequest{
-		Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM},
-	})
-	require.Equal(t, codes.InvalidArgument, status.Code(err), "a filtered list: %v", err)
-	for _, filtered := range []*platformv1.ListServicesRequest{
-		{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM}},
-		{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_RUNNING}},
+	// The filter applies on every transport: a mix of matching and
+	// nonmatching services lists what gRPC lists (#3429).
+	tpmType, dnsType := platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType_SERVICE_TYPE_DNS
+	running, stopped := platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, platformv1.ServiceStatus_SERVICE_STATUS_STOPPED
+	for _, tc := range []struct {
+		req  *platformv1.ListServicesRequest
+		want []string
+	}{
+		{&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpmType}}, []string{"tpm"}},
+		{&platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{running}}, []string{"tpm"}},
+		{&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpmType, dnsType}, Statuses: []platformv1.ServiceStatus{stopped}}, []string{"dns"}},
+		{&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_SDN}}, nil},
 	} {
-		_, err = svc.ListServices(ctx, filtered)
-		require.Equal(t, codes.InvalidArgument, status.Code(err), "gRPC, a filtered list %v: %v", filtered, err)
-		_, err = client.ListServices(ctx, filtered)
-		require.Equal(t, codes.InvalidArgument, status.Code(err), "a filtered list %v: %v", filtered, err)
+		want, err := svc.ListServices(ctx, tc.req)
+		require.NoError(t, err, "gRPC, list %v", tc.req)
+		got, err := client.ListServices(ctx, tc.req)
+		require.NoError(t, err, "list %v", tc.req)
+		wantList, gotList := byName(want.GetServices()), byName(got.GetServices())
+		var names []string
+		for _, s := range wantList {
+			names = append(names, s.GetName())
+		}
+		require.Equal(t, tc.want, names, "gRPC, list %v", tc.req)
+		require.Len(t, gotList, len(wantList), "list %v", tc.req)
+		for i := range wantList {
+			require.True(t, proto.Equal(wantList[i], gotList[i]),
+				"list %v [%d]:\nwant %v\n got %v", tc.req, i, wantList[i], gotList[i])
+		}
+	}
+	for _, bad := range []*platformv1.ListServicesRequest{
+		{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED}},
+		{Types: []platformv1.ServiceType{platformv1.ServiceType(99)}},
+		{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED}},
+	} {
+		_, grpcErr := svc.ListServices(ctx, bad)
+		require.Equal(t, codes.InvalidArgument, status.Code(grpcErr), "gRPC, list %v: %v", bad, grpcErr)
+		_, err = client.ListServices(ctx, bad)
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "list %v: %v", bad, err)
 	}
 
 	starts, stops := backend.calls()
