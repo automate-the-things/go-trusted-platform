@@ -148,7 +148,6 @@ func (r *ToolRegistry) executeDaemonListServices(ctx context.Context, args map[s
 	return marshalResult(result)
 }
 
-
 // errDaemonListFilterArg is a list_services `types` or `statuses` argument
 // that is not an array of non-empty strings. It is refused as
 // InvalidArgument rather than dropped, so a malformed filter never widens
