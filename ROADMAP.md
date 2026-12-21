@@ -16,7 +16,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **cluster** — the deployment's one go-qrdb cluster, re-exported through `sdk/go` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **compute** — one workload orchestrator over QEMU/KVM, podman and cloud providers — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **device** — profiles and enrolled devices, checked against each other — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **dns** — authoritative DNS on CoreDNS, signed with DNSSEC — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **eab** — ACME External Account Binding for expected machines — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **health** — per-subsystem health that no hung probe blocks — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **iam** — the stack's IAM, OIDC and RBAC, re-exported — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
@@ -121,6 +120,8 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **single-descriptor-clients** — the SDK and the CLI call every service through its generated client over go-qrdb's connections, with no per-transport client here — [#3442](../../issues/3442) — blocked: waits on go-qrdb `module-client-connections` and `module-embedded-derivation`, on go-quicbaas `single-descriptor-clients`, and on row `daemon`
 - **reproducible-builds** — two builds of one commit are byte-identical; CI builds each release target twice and compares — [#3451](../../issues/3451) — open
 - **plugin-unit-isolation** — isolation classes `vm` and `confidential-vm` for a plugin unit, supplied to the go-quicbaas plugin manager — [#3452](../../issues/3452) — blocked: waits on `confidential-node` and `platform-extension-points`, on go-quicbaas `plugin-host` and `plugin-admission`
+- **dns** — the platform's names as records in the system tenant's trusted domains, written through go-quicbaas; no DNS server in the platform once `quicbaas.coredns` passes the platform's DNS tests, and the DNS shipped in v0.1.0-alpha stays until then — [docs/dns/](docs/dns/README.md) — blocked: waits on go-quicbaas `trusted-domains`, `dns` and `plugin-ingress`
+- **platform-configuration** — one configuration system: node keys from the file, cluster keys seeded once and then held in the store — [#3455](../../issues/3455) — blocked: waits on go-qrdb `stored-configuration`
 
 ## Future
 - **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — [#2577](../../issues/2577) — open
