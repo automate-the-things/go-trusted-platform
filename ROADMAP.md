@@ -16,7 +16,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **cluster** — the deployment's one go-qrdb cluster, re-exported through `sdk/go` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **compute** — one workload orchestrator over QEMU/KVM, podman and cloud providers — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **device** — profiles and enrolled devices, checked against each other — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **dns** — authoritative DNS on CoreDNS, signed with DNSSEC — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **eab** — ACME External Account Binding for expected machines — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **health** — per-subsystem health that no hung probe blocks — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **iam** — the stack's IAM, OIDC and RBAC, re-exported — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
@@ -86,7 +85,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **tdx** — Intel TDX confidential guests with the same node lifecycle as sev-snp, accepted on a confidential VM of the class — DC: [docs/tdx/](docs/tdx/README.md) — open
 - **confidential-recovery** — tenant state recovered by attestation alone, upgrades widened only by logged signed measurements, cold start by custodian quorum — DC: [docs/confidential-recovery/](docs/confidential-recovery/README.md) — open
 - **attestation-api** — the auditor bundle: evidence, reference values, verdict and log proofs, checked offline — DC: [docs/attestation-api/](docs/attestation-api/README.md) — open
-- **descriptor-apply** — platformctl apply, diff and prune over signed native descriptors — DC: [docs/descriptor-apply/](docs/descriptor-apply/README.md) — open
+- **descriptor-apply** — the go-quicbaas descriptor command (apply, diff, get, delete, prune) mounted in platformctl — DC: [docs/descriptor-apply/](docs/descriptor-apply/README.md) — open
 - **platform-services** — every platform service outside the core as a system-tenant unit that restarts on its own, with a plugin manifest and only its grant — DC: [docs/platform-services/](docs/platform-services/README.md) — open
 - **deployment-modes** — one configuration selects all-in-one, split or units for a node — DC: [docs/deployment-modes/](docs/deployment-modes/README.md) — open
 - **seed-bootstrap** — platformctl bootstrap hydrates the control plane with the stack's one signed seed kind — DC: [docs/seed-bootstrap/](docs/seed-bootstrap/README.md) — open
@@ -95,14 +94,14 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **platform-iac-contract** — every platform object kind meets the infrastructure-as-code contract on every transport and in the SDK — DC: [docs/platform-iac-contract/](docs/platform-iac-contract/README.md) — open
 - **platform-provider-seam** — the SDK surface the platform's OpenTofu provider consumes — DC: [docs/platform-provider-seam/](docs/platform-provider-seam/README.md) — open
 - **tenant-isolation-class** — two tenant isolation classes: confined to a serving set on the shared network, or a dedicated cluster — DC: [docs/tenant-isolation-class/](docs/tenant-isolation-class/README.md) — open
-- **kubernetes-commands** — the `platformctl kube` command group behind the `kubernetes` tag, with no Kubernetes module linked into `platformctl` — DC: [docs/kubernetes-commands/](docs/kubernetes-commands/README.md) — open
-- **kubernetes-assess** — platformctl kube assess: per-object classification and an image report — DC: [docs/kubernetes-assess/](docs/kubernetes-assess/README.md) — open
-- **kubernetes-import** — platformctl kube import: documented kinds to native descriptors — DC: [docs/kubernetes-import/](docs/kubernetes-import/README.md) — open
+- **kubernetes-commands** — the `platformctl kube cluster` command group behind the `kubernetes` tag, with no Kubernetes module linked into `platformctl` — DC: [docs/kubernetes-commands/](docs/kubernetes-commands/README.md) — open
+- **kubernetes-assess** — the assess command of plugin `quicbaas.kube` shown in platformctl: per-object classification and an image report — DC: [docs/kubernetes-assess/](docs/kubernetes-assess/README.md) — open
+- **kubernetes-import** — the import command of plugin `quicbaas.kube` shown in platformctl: documented kinds to unsigned native descriptors — DC: [docs/kubernetes-import/](docs/kubernetes-import/README.md) — open
 - **kubernetes-network** — Pod and service ranges from the tenant's IPAM, routed by the SDN with no CNI plugin or kube-proxy — DC: [docs/kubernetes-network/](docs/kubernetes-network/README.md) — open
 - **kubernetes-dns** — the cluster zone served by the platform DNS — DC: [docs/kubernetes-dns/](docs/kubernetes-dns/README.md) — open
-- **kubernetes-api** — the tenant's unmodified upstream control plane, with every Pod realised as a unit instance — DC: [docs/kubernetes-api/](docs/kubernetes-api/README.md) — open
-- **kubernetes-controllers** — thin watchers that map Kubernetes objects onto the platform's own rows — DC: [docs/kubernetes-controllers/](docs/kubernetes-controllers/README.md) — open
-- **kubernetes-compatibility** — the published kind matrix, chart corpus result and end-to-end pass list — DC: [docs/kubernetes-compatibility/](docs/kubernetes-compatibility/README.md) — open
+- **kubernetes-api** — the platform's side of the API front that plugin `quicbaas.kube` runs: the tenant's control nodes, its database's placement and its VRF — DC: [docs/kubernetes-api/](docs/kubernetes-api/README.md) — open
+- **kubernetes-controllers** — the controllers of plugin `quicbaas.kube` write native documents; the platform's own rows enforce them — DC: [docs/kubernetes-controllers/](docs/kubernetes-controllers/README.md) — open
+- **kubernetes-compatibility** — the kind matrix, chart corpus result and end-to-end pass list of plugin `quicbaas.kube`, run on the platform's network — DC: [docs/kubernetes-compatibility/](docs/kubernetes-compatibility/README.md) — open
 - **kubernetes-node-image** — a signed node image per supported minor, with attested join and no bootstrap token — DC: [docs/kubernetes-node-image/](docs/kubernetes-node-image/README.md) — open
 - **kubernetes-cluster** — create, scale and delete a tenant's cluster on its own control nodes — DC: [docs/kubernetes-cluster/](docs/kubernetes-cluster/README.md) — open
 - **kubernetes-csi** — a CSI facade over platform volumes, opened as LUKS2 inside the guest — DC: [docs/kubernetes-csi/](docs/kubernetes-csi/README.md) — open
@@ -121,6 +120,8 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **single-descriptor-clients** — the SDK and the CLI call every service through its generated client over go-qrdb's connections, with no per-transport client here — [#3442](../../issues/3442) — blocked: waits on go-qrdb `module-client-connections` and `module-embedded-derivation`, on go-quicbaas `single-descriptor-clients`, and on row `daemon`
 - **reproducible-builds** — two builds of one commit are byte-identical; CI builds each release target twice and compares — [#3451](../../issues/3451) — open
 - **plugin-unit-isolation** — isolation classes `vm` and `confidential-vm` for a plugin unit, supplied to the go-quicbaas plugin manager — [#3452](../../issues/3452) — blocked: waits on `confidential-node` and `platform-extension-points`, on go-quicbaas `plugin-host` and `plugin-admission`
+- **dns** — the platform's names as records in the system tenant's trusted domains, written through go-quicbaas; no DNS server in the platform once `quicbaas.coredns` passes the platform's DNS tests, and the DNS shipped in v0.1.0-alpha stays until then — [docs/dns/](docs/dns/README.md) — blocked: waits on go-quicbaas `trusted-domains`, `dns` and `plugin-ingress`
+- **platform-configuration** — one configuration system: node keys from the file, cluster keys seeded once and then held in the store — [#3455](../../issues/3455) — blocked: waits on go-qrdb `stored-configuration`
 
 ## Future
 - **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — [#2577](../../issues/2577) — open
