@@ -13,7 +13,7 @@ A unit is one sandbox (one address, one identity, one shared network namespace) 
 The three ways in are drivers of that one primitive, not three stacks:
 
 1. **Native.** The go-quicbaas service descriptor and its rollout controller create units.
-2. **Kubernetes manifests and API.** (a) `platformctl kube import` turns manifests and rendered Helm charts into native descriptors. (b) An **API-compatible front** (the API front below): an unmodified upstream `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` per tenant, backed by the tenant's go-qrdb database, with a platform provider that realises every Pod as a unit on a virtual node. `kubectl`, Helm and GitOps tools work; the tenant manages no nodes. It is a compatibility tier: it is described as compatible, never as conformant.
+2. **Kubernetes manifests and API.** Both parts are plugin `quicbaas.kube`, an optional sandboxed plugin of go-quicbaas. (a) Its import command turns manifests and rendered Helm charts into native descriptors. (b) An **API-compatible front** (the API front below): an unmodified upstream `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` per tenant, backed by the tenant's go-qrdb database, with the plugin's provider that realises every Pod as a unit on a virtual node. `kubectl`, Helm and GitOps tools work; the tenant manages no nodes. It is a compatibility tier: it is described as compatible, never as conformant.
 3. **Full upstream Kubernetes.** The unmodified upstream `kubelet` on the tenant's confidential nodes, with its `containerRuntimeEndpoint` configuration field set to the CRI endpoint served by the go-quicbaas node agent, so every container the kubelet starts is a unit container. The control plane is the same as in 2(b). A conformance run applies only to this path: full Kubernetes on kubelet nodes.
 
 Full Kubernetes is offered only with the go-quicbaas CRI endpoint. A node image with another container runtime is never offered: the cluster could then start a container the tenant's signed policy does not admit, and no workload would be attested.
@@ -53,11 +53,11 @@ One configuration selects a node's mode (`deployment-modes`):
  ENTRY PATHS (all per tenant, all inside the tenant's boundary)
 
   (1) native                (2a) import            (2b) API front               (3) full Kubernetes
-  platformctl / SDK /       platformctl kube       kubectl / Helm / GitOps      kubectl / Helm / GitOps
-  signed descriptor         import | assess        -> kube-apiserver*           -> kube-apiserver*
+  quicbaas / platformctl    plugin quicbaas.kube   kubectl / Helm / GitOps      kubectl / Helm / GitOps
+  / SDK, signed descriptor  assess | import        -> kube-apiserver*           -> kube-apiserver*
         |                         |                   kube-controller-manager*     kube-controller-manager*
         |                   translates to             kube-scheduler*              kube-scheduler*
-        |                   native descriptors        platform provider            upstream kubelet* per node
+        |                   native descriptors        plugin's provider            upstream kubelet* per node
         |                         |                                                -> CRI endpoint
         v                         v                         |                           |
  +--------------------------------------------------------------------------------------------------+
@@ -65,7 +65,7 @@ One configuration selects a node's mode (`deployment-modes`):
  |   SDN (OVS/OpenFlow, tenant VRF, EVPN/VXLAN) . service address + east-west balancing . policy    |
  |   gatewayd (load balancer, reverse proxy, BGP, tunnels) . DNS . node lifecycle, images,          |
  |   attested join . confidential VMs (SEV-SNP, TDX) . volumes . attestation API                    |
- |   Kubernetes adapters: provider, controllers, CSI facade, node image, cluster lifecycle, import  |
+ |   Full Kubernetes: node image, cluster lifecycle, in-guest network, CSI facade, upgrades         |
  +--------------------------------------------------------------------------------------------------+
         | embeds (SDK only)
  +--------------------------------------------------------------------------------------------------+
@@ -74,6 +74,9 @@ One configuration selects a node's mode (`deployment-modes`):
  |   placement engine . service registry . policy engine . OCI registry . scheduler (jobs)          |
  |   NODE AGENT: container runtime (in-process) . sandbox . measured launch                         |
  |               CRI endpoint (full Kubernetes only) . volume attach . launch register              |
+ |               default network path, replaced by the SDN of L5 where the platform is present      |
+ |   PLUGINS (optional, sandboxed, own repositories): quicbaas.kube (assess, import, API front      |
+ |               with its provider and controllers) . quicbaas.delivery (sign and apply a release)  |
  +--------------------------------------------------------------------------------------------------+
         | embedded, or remote to a dedicated cluster
  +-----------------------------------------------+   +----------------------------------------------+
@@ -94,7 +97,9 @@ One configuration selects a node's mode (`deployment-modes`):
 
 Every arrow down goes through the lower layer's Go SDK only. The platform reaches go-xkms and go-qrdb only through go-quicbaas. go-quicbaas embeds go-xkms and go-qrdb, or reaches each as a dedicated cluster through the same client (go-quicbaas `remote-xkms`, `remote-qrdb`). The confidential-VM attester and key protector are go-xkms code; go-enclave supplies protected memory and tells a process whether it runs inside a hardware boundary.
 
-Kubernetes-specific code sits in four places: etcd semantics in go-qrdb; the Kubernetes certificate profiles, KMS v2 plugin, token signer and pod-certificate signer in go-xkms; the CRI endpoint in the go-quicbaas node agent; everything else in this repository. Each is in a nested module or a separate binary, so no daemon (`platformd`, `quicbaasd`, `xkmsd`) links a `k8s.io` module.
+The boundary between the top two layers: go-quicbaas runs workloads on the nodes and the network it is given; the platform makes and attests the nodes and the network. A workload feature that works on ordinary hosts with no SDN, no virtual machine and no hardware management is go-quicbaas's, or a plugin's of it.
+
+Kubernetes-specific code sits in five places: etcd semantics in go-qrdb; the Kubernetes certificate profiles, KMS v2 plugin, token signer and pod-certificate signer in go-xkms; the CRI endpoint in the go-quicbaas node agent; manifest reading, the API front's provider and the controllers in plugin `quicbaas.kube`, a sandboxed plugin of go-quicbaas in its own repository; the full-cluster parts (node image, cluster lifecycle, in-guest network, CSI facade, upgrade, conformance) in this repository. Each is in a nested module, a separate binary or a sandboxed plugin, so no daemon (`platformd`, `quicbaasd`, `xkmsd`) links a `k8s.io` module.
 
 ## 4. Trust model
 
@@ -225,6 +230,7 @@ No row and no contract fixes an algorithm. Every cryptographic choice is an iden
 - **Edge.** Load balancers and ingress through gatewayd; certificates by ACME; names through the platform DNS with DNSSEC. For a tenant on confidential nodes, TLS terminates in a reverse-proxy unit on the tenant's own nodes, holding a key from the tenant's go-xkms; the provider's edge gateway balances at the transport layer and never holds a tenant key or sees tenant plaintext. (`service-ingress`)
 - **Encryption in transit.** Between confidential nodes the underlay is untrusted, so node-to-node tunnels are encrypted and keyed from node identities; the tunnel transport and its algorithms are selected by policy per the cryptographic agility contract ([§4.9](#49-cryptographic-agility)), IPsec by default in FIPS builds and WireGuard otherwise. Service-to-service mutual TLS uses the unit SVIDs; a workload that cannot do it is fronted by the trusted reverse proxy (`proxy`).
 - No CNI plugin and no kube-proxy: the CRI runtime attaches the sandbox to the SDN itself.
+- **Without the platform.** go-quicbaas on nodes with no platform carries a unit's connections in the node agent (go-quicbaas `unit-network`): the same exposure and policy documents, checked at every connection, and the unit has no network interface. On a platform node the SDN replaces that path whole through the `SandboxNetworkAttacher` seam; a node has one or the other, never both.
 - **Dependencies.** The service address, the selector policy, the Pod network and confidential nodes are built on tenant VRFs (`tenant`) and the EVPN/VXLAN overlay service (`gateway`).
 
 ### 5.2 Storage
@@ -232,7 +238,7 @@ No row and no contract fixes an algorithm. Every cryptographic choice is an iden
 - A volume is a go-blockstore volume through go-qrdb's volume provider, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 inside the guest through go-xkms `luks-key-release`, with the cipher and integrity mode as parameters recorded with the volume (default: AES-XTS with no integrity mode): the keyslot credential is released on the node's evidence and held in protected memory and the kernel keyring only. The host and the storage backend hold ciphertext and the LUKS2 header.
 - With the default a volume is confidential, not integrity-protected: whoever holds the storage cannot read it, and block integrity and rollback protection come only with an integrity mode (go-luks2 `integrity`). A volume on a confidential node is not live-migrated.
 - Per-instance volumes follow the instance ordinal; StatefulSet claims map to them.
-- Full Kubernetes uses a CSI driver that is a facade: controller calls map to the platform volume row, node calls to the same open-and-mount step (`kubernetes-csi`). The API front calls the volume row directly.
+- Full Kubernetes uses a CSI driver that is a facade: controller calls map to the platform volume row, node calls to the same open-and-mount step (`kubernetes-csi`). On the API front a PersistentVolumeClaim becomes a volume claim in a native document (plugin `quicbaas.kube`), served by the same volume row.
 - Out of scope: shared read-write-many volumes and snapshots through the Kubernetes API. Shared data goes through object storage.
 
 ### 5.3 Identity and authorization
@@ -246,21 +252,24 @@ No row and no contract fixes an algorithm. Every cryptographic choice is an iden
 
 ### 6.1 Native
 
-The go-quicbaas service descriptor creates units; `platformctl apply` submits it ([§11](#11-the-descriptor-and-infrastructure-as-code)). Everything in [§2](#2-the-unit-model) to [§5](#5-network-storage-and-identity-one-engine-each) is available without any Kubernetes code.
+The go-quicbaas service descriptor creates units; the descriptor command submits it, as `quicbaas apply` or the same command in `platformctl` ([§11](#11-the-descriptor-and-infrastructure-as-code)). Everything in [§2](#2-the-unit-model) to [§5](#5-network-storage-and-identity-one-engine-each) is available without any Kubernetes code.
 
 ### 6.2 Assess and import
 
-- `platformctl kube assess` reads manifests, rendered Helm charts, or a live cluster through a read-only kubeconfig, and reports per object: runs natively after import, runs on the API front unchanged, needs full Kubernetes, or unsupported, with the field and the reason. It lists every image with whether it is signed and has provenance. (`kubernetes-assess`)
-- `platformctl kube import` turns the documented kinds into native descriptors and refuses any other kind or field with a typed error naming it. Reading a format a customer brings is a product feature. (`kubernetes-import`)
+Assess and import are commands of plugin `quicbaas.kube` (repository `plugin-quicbaas-kube`): an optional first-party plugin of go-quicbaas, sandboxed only. They appear in `quicbaas` and in `platformctl` through `plugin-commands`; no plugin code runs on the caller's machine, and no daemon or CLI links a Kubernetes module for them.
+
+- Assess reads manifests, rendered Helm charts, or a live cluster, and reports per object: runs natively after import, runs on the API front unchanged, needs full Kubernetes, or unsupported, with the field and the reason. It lists every image with whether it is signed and has provenance. A live cluster is read inside the plugin's sandbox: the cluster's address is on the plugin's approved egress list and the read-only credential is held as a secret. (`kubernetes-assess`)
+- Import turns the documented kinds into native descriptors and refuses any other kind or field with a typed error naming it. It returns unsigned descriptors; the caller reviews them, signs them and applies them with the descriptor command ([§11.2](#112-infrastructure-as-code)). Reading a format a customer brings is a product feature. (`kubernetes-import`)
+- The platform's side is showing the commands. The rule table, the assess engine and the cluster reader that this repository holds are the plugin's: they leave in the change that follows the plugin serving the commands, not before, and are not extended here. (`kubernetes-commands`)
 
 ### 6.3 API front
 
-The API-compatible front: one per tenant, inside the tenant's boundary. It is a compatibility tier and makes no conformance claim. (`kubernetes-api`, `kubernetes-controllers`)
+The API-compatible front: one per tenant, inside the tenant's boundary. It is a compatibility tier and makes no conformance claim. It is the second stage of plugin `quicbaas.kube`: the plugin runs the control-plane units, the provider and the controllers, and the platform supplies the nodes and the network under them. (`kubernetes-api`, `kubernetes-controllers`)
 
 - **Datastore**: the tenant's go-qrdb database with the etcd listener, on the tenant's own three control nodes. The API server uses a subset of the etcd API, and go-qrdb serves that subset exactly: create-if-absent and revision-compared transactions at one revision; ranged reads with a count, a limit and typed errors for a compacted or a future revision; watches with previous values, and progress notifications that are never ahead of delivered events; leases; compaction driven by the API server itself; member list; a status call that reports an etcd version the API server accepts; and a clean `Unimplemented` answer for the range-stream call, so the API server falls back to paging.
 - **Control-plane units**: `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` as measured services from signed upstream images. Certificates, the service-account signer and secrets encryption come from go-xkms.
-- **Provider**: registers one virtual node per platform node of the tenant, so scheduler decisions (selectors, affinity, spread, DaemonSets) keep their meaning; creates, updates and deletes a unit instance per Pod on the named node; reports status; serves logs, exec and port-forward through the node agent under launch policy.
-- **Controllers**: thin watchers that call platform rows. Service and EndpointSlice to `service-vip` and the gatewayd load balancer; Ingress and HTTPRoute to `service-ingress`; NetworkPolicy to `workload-network-policy`; PersistentVolumeClaim to the volume row; Node objects from platform nodes.
+- **Provider** (the plugin's): registers one virtual node per node of the tenant, so scheduler decisions (selectors, affinity, spread, DaemonSets) keep their meaning; creates, updates and deletes a unit instance per Pod on the named node; reports status; serves logs, exec and port-forward through the node agent under launch policy.
+- **Controllers** (the plugin's): thin watchers that write native documents and call no platform row. Service and EndpointSlice become exposure documents (`cluster`, `headless`, `loadBalancer`); Ingress and HTTPRoute become `routes`; NetworkPolicy becomes a `workload-network` policy document; PersistentVolumeClaim becomes a volume claim; Node objects come from the tenant's nodes. The network under go-quicbaas enforces the documents: on the platform, `service-vip`, the gatewayd load balancer, `service-ingress`, `workload-network-policy` and the volume row, exactly as for a native service; with no platform, the node agent's path (go-quicbaas `unit-network`). An object the network under it cannot serve is refused with a typed reason on its status.
 - **DNS**: the platform DNS serves the tenant's cluster zone at a service address in the tenant's VRF. (`kubernetes-dns`)
 - **Login**: client certificates from the tenant CA, or OIDC through the platform's IAM.
 
@@ -280,7 +289,7 @@ Unsupported on the API front by construction, and reported by assess:
 
 Works: custom resource definitions, operators and admission webhooks that run as ordinary Pods and create supported kinds, Helm, server-side apply, GitOps controllers in the cluster or outside it.
 
-**Compatibility evidence** (`kubernetes-compatibility`), each part produced by a scheduled CI job and published:
+**Compatibility evidence** (`kubernetes-compatibility`), the plugin's, each part produced by a scheduled CI job and published; the platform runs the same jobs on its own network and publishes the result beside it:
 
 1. A matrix by kind and field: supported, supported with a stated difference, refused; each line backed by a test.
 2. A fixed corpus of widely used public Helm charts installed unmodified with `helm install`; the list and the result, failures with the reason.
@@ -301,7 +310,8 @@ Works: custom resource definitions, operators and admission webhooks that run as
 | Node image | go-trusted-platform | A signed image per supported Kubernetes minor: the upstream kubelet with `containerRuntimeEndpoint` set to the node agent's CRI endpoint, no other runtime; reference values registered (`kubernetes-node-image`) |
 | Attested join | go-trusted-platform | A node joins after appraisal; kubelet client and serving certificates through ACME; no bootstrap token (`kubernetes-node-image`) |
 | Cluster lifecycle | go-trusted-platform | Create, scale and delete a tenant cluster; an admin kubeconfig (`kubernetes-cluster`) |
-| Controllers, DNS | go-trusted-platform | The same as the API front |
+| Control plane and controllers | plugin `quicbaas.kube` | The control-plane units and the controllers of the API front ([§6.3](#63-api-front)); a full cluster needs the plugin enabled for the tenant |
+| DNS | go-trusted-platform | The same as the API front (`kubernetes-dns`) |
 | Pod network | go-trusted-platform | Pod addresses from the tenant's IPAM, routed in the tenant VRF by the OVS instance inside the guest (`kubernetes-network`) |
 | Volumes | go-trusted-platform | The CSI facade; LUKS2 opened in the guest; key released on evidence (`kubernetes-csi`) |
 | Upgrades | go-trusted-platform | The control plane as a release; nodes by cordon, drain and replacement; version skew refused (`kubernetes-upgrade`) |
@@ -391,11 +401,12 @@ All Kubernetes support sits behind one shared build tag, `kubernetes`, so an opt
 | go-qrdb | Nothing. The etcd listener keeps its own tag, `qrdb_etcd`; etcd correctness is part of that feature. The upstream storage suites are test-only files under a test tag | unchanged |
 | go-xkms | The KMS v2 plugin, the external token signer adapter, the pod-certificate signer, the Kubernetes certificate profiles | off |
 | go-quicbaas | The CRI endpoint in the node agent | off |
-| go-trusted-platform | `platformctl kube` (assess, import, cluster; `kubernetes-commands`), the API front's provider, the controllers, the CSI facade, cluster lifecycle, the node-image recipes, the compatibility and conformance jobs | on in the server build; off in device and appliance profiles, [`platform-extension-points`](../platform-extension-points/README.md), [`platform-kinds`](../platform-kinds/README.md), [`network-function-units`](../network-function-units/README.md), [`plugin-console`](../plugin-console/README.md), [`plugin-commands`](../plugin-commands/README.md) |
+| plugin `quicbaas.kube` | Nothing. Manifest reading, the API front's provider, the controllers and the compatibility jobs are in the plugin, a sandboxed plugin in its own repository, and in no build of a daemon or CLI | enabled per tenant |
+| go-trusted-platform | `platformctl kube cluster` (`kubernetes-commands`), the CSI facade, cluster lifecycle, the node-image recipes, the conformance job | on in the server build; off in device and appliance profiles, [`platform-extension-points`](../platform-extension-points/README.md), [`platform-kinds`](../platform-kinds/README.md), [`network-function-units`](../network-function-units/README.md), [`plugin-console`](../plugin-console/README.md), [`plugin-commands`](../plugin-commands/README.md) |
 
-Never behind it: the unit model (sandbox, composition, scale, health, jobs, config), key release and identity on evidence, image encryption, the policy engine, the service address, ingress, selector policy, volumes, confidential nodes, the attestation API, the native descriptor and `platformctl apply`. Those are the platform; Kubernetes is one way in.
+Never behind it: the unit model (sandbox, composition, scale, health, jobs, config), key release and identity on evidence, image encryption, the policy engine, the service address, ingress, selector policy, volumes, confidential nodes, the attestation API, the native descriptor and its command. Those are the platform; Kubernetes is one way in.
 
-The tag complements the separate-binary rule of [§3](#3-layers): the provider, controllers and CSI facade are separate binaries from a nested module, so `platformd` never links the Kubernetes client libraries even with the tag on; the tag removes the verbs, commands and adapters from the daemons and CLIs. `platformctl kube` reads manifests and rendered charts without linking a Kubernetes module; a live cluster is read by a separate binary that `platformctl` invokes as a plugin. Both tag states compile in CI. The upstream storage tests, the chart corpus and the conformance suite are scheduled jobs.
+The tag complements the separate-binary rule of [§3](#3-layers): the CSI facade is a separate binary from a nested module, and the provider and controllers are in plugin `quicbaas.kube`, so `platformd` never links the Kubernetes client libraries even with the tag on; the tag removes the verbs, commands and adapters from the daemons and CLIs. `platformctl kube` links no Kubernetes module in either tag state; until the plugin serves assess it still holds the manifest reader and the separate reader binary (`kubernetes-commands`). Both tag states compile in CI. The upstream storage tests and the conformance suite are scheduled jobs; the chart corpus is a scheduled job of the plugin.
 
 Rejected: no tag (every build, appliances included, carries the Kubernetes surface and its dependencies); one tag per Kubernetes feature (combinations to keep compiling with no requirement behind them); a project-prefixed tag per repository (one feature, one name).
 
@@ -413,10 +424,11 @@ Rejected: Kubernetes formats only (the core model tied to an upstream schema and
 
 ### 11.2 Infrastructure as code
 
-The infrastructure-as-code path, with or without the `kubernetes` tag, is the signed native descriptor applied with `platformctl apply` and reconciled by the platform (go-quicbaas `native-descriptor`, `descriptor-apply`).
+The infrastructure-as-code path, with or without the `kubernetes` tag, is the signed native descriptor applied with the descriptor command (`quicbaas apply`, or the same command mounted in `platformctl`) and reconciled by the go-quicbaas service plane (go-quicbaas `native-descriptor`, `descriptor-apply`).
 
-- A repository holds descriptors: services, jobs, policies, volumes, exposure. A pipeline signs them with the tenant's release key through go-xkms and runs `platformctl apply -f`. The platform stores the signed desired state in the tenant's go-qrdb store and its controllers converge the running state to it; every change is in the transparency log.
-- `platformctl diff` shows desired against running state; `platformctl apply --prune` removes what the repository no longer declares. Nothing runs that is not in signed desired state, so drift is a detectable fault.
+- A repository holds descriptors: services, jobs, policies, volumes, exposure. A pipeline signs them with the tenant's release key through go-xkms and runs the descriptor command (`apply -f`). The go-quicbaas service plane stores the signed desired state in the tenant's go-qrdb store and its controllers converge the running state to it; the platform keeps no desired state of its own; every change is in the transparency log.
+- Plugin `quicbaas.delivery` (repository `plugin-quicbaas-delivery`) is such a pipeline, optional and sandboxed: it reads a repository's descriptors at a release, pins every image to its digest, shows the diff, waits for the approver, has the set signed with the repository's release key through go-xkms and applies it. When the repository holds Kubernetes manifests it calls the import of plugin `quicbaas.kube`, and refuses the delivery with a typed error naming that plugin when it is not enabled.
+- `diff` shows desired against running state; `apply --prune` removes what the repository no longer declares. Nothing runs that is not in signed desired state, so drift is a detectable fault.
 - A tool whose state file lives outside the platform is not the workload path: that file would be a second, unsigned record of desired state outside the attested system.
 
 The deployment is layered, and every object kind has exactly one writer class, recorded on the object (go-quicbaas `writer-class`, `platform-writer-class`). The host layer writes no platform object: it supplies machines, disks, addresses, the node's configuration file and delivery of the seed, through OpenTofu with stock providers and the node module (go-quicbaas `node-package`), or through `platformctl bootstrap` on bare metal.
@@ -454,9 +466,9 @@ The platform runs on the letstrust.net peer-to-peer network ([../p2p/README.md](
 
 ## 13. Migration from Kubernetes
 
-1. **Assess.** `platformctl kube assess` against manifests, charts or a live cluster ([§6.2](#62-assess-and-import)).
+1. **Assess.** The assess command of plugin `quicbaas.kube` against manifests, charts or a live cluster ([§6.2](#62-assess-and-import)).
 2. **Bring images.** Images are copied into the tenant's registry and signed with the tenant's release key under a recorded "imported" provenance statement, or admitted by an audited allow-unsigned grant that shows in the evidence. Nothing is silently trusted.
-3. **Deploy.** `kubectl` and Helm against the tenant's API front with the same manifests, or `platformctl kube import` to native services. One tenant may use both for different workloads; they share the VRF, DNS and policy.
+3. **Deploy.** `kubectl` and Helm against the tenant's API front with the same manifests, or the plugin's import command to native services. One tenant may use both for different workloads; they share the VRF, DNS and policy.
 4. **Run side by side.** The old cluster's network joins the tenant's VRF through a gatewayd tunnel; DNS forwards both ways; traffic shifts by weight at the load balancer or in DNS.
 5. **Cut over.** Move the names; keep the old cluster until the rollback window closes.
 
@@ -476,10 +488,10 @@ Each stage is built bottom-up, lower projects first.
 | Stage | Delivers | Projects | Depends on |
 |---|---|---|---|
 | 0. Seams | The go-quicbaas `services`, `container-runtime`, `declarative-placement` and `oci-registry` rows shaped for the unit model (container list with roles, instance records, rollout by generation, namespaced names, a sandbox-first runtime, a staged pull, encrypted layers stored opaque); go-qrdb `etcd-txn` | go-quicbaas, go-qrdb | none |
-| 1. Native complete | Scale, composition, health, jobs, config; key release and identity on evidence; encrypted images; the native descriptor with apply, diff and prune; service address, ingress, selector policy; the auditor bundle | go-xkms, go-quicbaas, go-trusted-platform | stage 0 |
-| 2. Assess and import | The assess report, the importer, the kind matrix | go-trusted-platform | stage 1 |
+| 1. Native complete | Scale, composition, health, jobs, config; key release and identity on evidence; encrypted images; the native descriptor and its command (apply, diff, get, delete, prune); the default network path of a unit (go-quicbaas `unit-network`); service address, ingress, selector policy; the auditor bundle | go-xkms, go-quicbaas, go-trusted-platform | stage 0 |
+| 2. Assess and import | The assess report, the importer and the kind matrix, as commands of plugin `quicbaas.kube`; the platform shows the commands | plugin `quicbaas.kube`, go-quicbaas, go-trusted-platform | stage 1; the extension host, call context and command tables of stage 6 |
 | 3. Confidential nodes | SEV-SNP guests with verifier-side appraisal, attested cluster join, the node agent, OVS and LUKS2 in the guest, in-guest pull, recovery by attestation, encrypted node tunnels; SEV-SNP and TDX, each accepted on a confidential VM of its class. The workload-host role builds on this stage | go-enclave, go-xkms, go-trusted-platform | a confidential VM of the class, local or a cloud instance; runs beside stages 1 and 2 |
-| 4. API front | etcd semantics proved; Kubernetes PKI, KMS plugin, token signer; provider and controllers; the compatibility evidence | go-qrdb, go-xkms, go-trusted-platform | stage 1; stage 3 for the confidential claim |
+| 4. API front | etcd semantics proved; Kubernetes PKI, KMS plugin, token signer; the plugin's provider and controllers; the compatibility evidence | go-qrdb, go-xkms, plugin `quicbaas.kube`, go-trusted-platform | stages 1 and 2; stage 3 for the confidential claim |
 | 5. Full Kubernetes | CRI, node image, attested join, pod certificates, cluster lifecycle, CSI facade, upgrades, the conformance run | go-quicbaas, go-trusted-platform | stage 4 |
 | 6. Plugin system | The plugin manifest and package, the extension host and call context, the capability grant, registered kinds and change feeds, lifecycle, admission and revocation, the kit and conformance suite, the catalog; the platform's extension points, kinds, network functions, console panels and commands; the marketplace and hosted offerings on the network | go-qrdb, go-xkms, go-quicbaas, go-trusted-platform | stages 1 and 3; the network rows for the marketplace |
 
@@ -494,9 +506,12 @@ Every stage is Dev complete scope; the stages are a build order, not a release o
 | Upstream controllers drive Pods; the native rollout controller drives native services | Translating every Deployment into a native service behind the API | Two controllers would fight over the same instances, and upstream semantics would be approximated |
 | Full Kubernetes only with the go-quicbaas CRI endpoint | Another container runtime in the node image | Workloads would not be attested ([§1](#1-the-shape)) |
 | The CRI runtime attaches the sandbox to the SDN itself; no CNI plugin, no kube-proxy | A CNI plugin with kube-proxy or an in-guest policy agent | A second network engine and a second policy engine inside the guest |
-| Services, load balancers, ingress, network policy and volumes are platform-native rows; the Kubernetes controllers are thin watchers that call them | A cloud controller manager, CNI and CSI that carry the logic | Native services would get none of it, and the logic would live at the wrong layer |
+| Services, load balancers, ingress, network policy and volumes are platform-native rows; the Kubernetes controllers are thin watchers that write native documents and call no platform row | A cloud controller manager, CNI and CSI that carry the logic; controllers that call platform rows | Native services would get none of it, and the logic would live at the wrong layer; a controller that calls a platform row works only with the platform and translates the same kinds a second time beside import |
 | Each tenant's control plane and datastore on that tenant's own confidential nodes | The provider's nodes hold tenant cluster state | Tenant plaintext outside the tenant's boundary |
-| Kubernetes code in four places, each a nested module or separate binary | `k8s.io` modules linked into the daemons | Upstream dependency weight and cadence inside the daemons |
+| Kubernetes code in five places, each a nested module, a separate binary or a sandboxed plugin | `k8s.io` modules linked into the daemons | Upstream dependency weight and cadence inside the daemons |
+| Manifest reading, the API front and its controllers are one optional sandboxed plugin of go-quicbaas (`quicbaas.kube`) | The same in this repository behind `platformctl kube`; built into go-quicbaas under the `kubernetes` tag; the front in the plugin with the controllers here | A go-quicbaas with no platform could take no Kubernetes manifest; more code in the core; a front that works only with the platform |
+| One descriptor command, written in go-quicbaas and mounted by `platformctl` | A command only in `platformctl`; a command only in `quicbaas` | A go-quicbaas with no platform would have an API and no command; platform operators would need two CLIs |
+| A go-quicbaas with no platform carries a unit's connections in the node agent, and the SDN replaces that path whole | A node-local bridge with forwarded ports and packet-filter rules in go-quicbaas; no network without the platform | Ports opened on node addresses, no caller identity across nodes and packet-filter management in go-quicbaas; a go-quicbaas that cannot serve what it runs |
 | Import is a product feature | Refusing foreign formats | Reading a format a customer brings is how a customer arrives |
 | One confidential VM per node, tenant-dedicated, by default | Per-unit CVMs by default; shared confidential nodes | [§4.5](#45-isolation-per-node-confidential-vms-by-default) |
 | Nodes replaced with re-attestation, never live-migrated | Live migration of confidential guests | [§4.5](#45-isolation-per-node-confidential-vms-by-default) |
@@ -531,7 +546,9 @@ The rows that specify this architecture, by project. Each project's SPEC is the 
 |---|---|
 | go-qrdb | `etcd-txn`, `etcd-range-delete`, `etcd-watch`, `etcd-status`, `etcd-kubernetes-conformance`, `serving-set-placement`, `firstboot-seed`; with `etcd-compatibility`, `strict-tenant-isolation` and `replica-forwarding` |
 | go-xkms | `attested-key-release`, `attested-workload-identity`, `confidential-vm-appraisal`, `attested-cluster-join`, `luks-key-release`, `image-key-wrap`, `kubernetes-pki`, `kubernetes-kms-plugin`, `kubernetes-token-signer`, `kubernetes-pod-certificates`, `hardware-root-endorsement`, `crypto-agility`, `seed-signing`, `state-key-provider`, `ca-continuity` |
-| go-quicbaas | `services`, `container-runtime`, `declarative-placement`, `oci-registry`, `service-policy`, `measured-launch`, `orchestration-volumes`, `deployment` (shaped for the unit model and the deploy path); `native-descriptor`, `service-scale`, `unit-composition`, `unit-health`, `service-jobs`, `unit-config`, `unit-identity`, `unit-isolation`, `image-encryption`, `kubernetes-cri`, `kubernetes-build-tag`, `measurement-register`, `remote-xkms`, `remote-qrdb`, `node-package`, `seed`, `iac-contract`, `writer-class`, `state-backend`, `iac-contract-extended`, `fleet-node-enrolment`, `openapi-generated`, `unit-supervision`, `unit-process-class`, `static-units`, `system-units`, `agent-handover`, `public-surface-stability`; `plugin-namespace`, `plugin-manifest`, `plugin-host`, `plugin-capabilities`, `plugin-call-context`, `plugin-kinds`, `plugin-events`, `plugin-data`, `plugin-lifecycle`, `plugin-admission`, `plugin-revocation`, `plugin-observability`, `plugin-kit`, `plugin-conformance`, `plugin-catalog`, `plugin-commands`, `plugin-metering`, `plugin-providers` |
+| go-quicbaas | `services`, `container-runtime`, `declarative-placement`, `oci-registry`, `service-policy`, `measured-launch`, `orchestration-volumes`, `deployment` (shaped for the unit model and the deploy path); `native-descriptor`, `unit-network`, `service-scale`, `unit-composition`, `unit-health`, `service-jobs`, `unit-config`, `unit-identity`, `unit-isolation`, `image-encryption`, `kubernetes-cri`, `kubernetes-build-tag`, `measurement-register`, `remote-xkms`, `remote-qrdb`, `node-package`, `seed`, `iac-contract`, `writer-class`, `state-backend`, `iac-contract-extended`, `fleet-node-enrolment`, `openapi-generated`, `unit-supervision`, `unit-process-class`, `static-units`, `system-units`, `agent-handover`, `public-surface-stability`; `plugin-namespace`, `plugin-manifest`, `plugin-host`, `plugin-capabilities`, `plugin-call-context`, `plugin-kinds`, `plugin-events`, `plugin-data`, `plugin-lifecycle`, `plugin-admission`, `plugin-revocation`, `plugin-observability`, `plugin-kit`, `plugin-conformance`, `plugin-catalog`, `plugin-commands`, `plugin-metering`, `plugin-providers` |
+| plugin `quicbaas.kube` (repository `plugin-quicbaas-kube`) | Assess, import, the API front with its provider, the controllers and the compatibility evidence; the platform's side of each is `kubernetes-assess`, `kubernetes-import`, `kubernetes-api`, `kubernetes-controllers` and `kubernetes-compatibility` |
+| plugin `quicbaas.delivery` (repository `plugin-quicbaas-delivery`) | Delivery of a release as a signed descriptor set ([§11.2](#112-infrastructure-as-code)) |
 | go-luks2 | `integrity`, `online-key-rotation` |
 | go-trusted-platform | [`service-vip`](../service-vip/README.md), [`service-ingress`](../service-ingress/README.md), [`workload-network-policy`](../workload-network-policy/README.md), [`confidential-node`](../confidential-node/README.md), [`confidential-recovery`](../confidential-recovery/README.md), [`tdx`](../tdx/README.md), [`attestation-api`](../attestation-api/README.md), [`descriptor-apply`](../descriptor-apply/README.md), [`kubernetes-assess`](../kubernetes-assess/README.md), [`kubernetes-import`](../kubernetes-import/README.md), [`kubernetes-api`](../kubernetes-api/README.md), [`kubernetes-controllers`](../kubernetes-controllers/README.md), [`kubernetes-compatibility`](../kubernetes-compatibility/README.md), [`kubernetes-node-image`](../kubernetes-node-image/README.md), [`kubernetes-cluster`](../kubernetes-cluster/README.md), [`kubernetes-network`](../kubernetes-network/README.md), [`kubernetes-csi`](../kubernetes-csi/README.md), [`kubernetes-dns`](../kubernetes-dns/README.md), [`kubernetes-upgrade`](../kubernetes-upgrade/README.md), [`kubernetes-conformance`](../kubernetes-conformance/README.md), [`kubernetes-commands`](../kubernetes-commands/README.md), [`tenant-isolation-class`](../tenant-isolation-class/README.md), [`seed-bootstrap`](../seed-bootstrap/README.md), [`seed-trust-measurement`](../seed-trust-measurement/README.md), [`platform-iac-contract`](../platform-iac-contract/README.md), [`platform-writer-class`](../platform-writer-class/README.md), [`platform-provider-seam`](../platform-provider-seam/README.md), `public-surface-stability`, [`platform-services`](../platform-services/README.md), [`deployment-modes`](../deployment-modes/README.md); with `sev-snp`, `volume`, `registry`, `compute`, `attestation`, `daemon` and `gateway-supervisor` |
 
@@ -560,7 +577,7 @@ A managed service and a plugin are one mechanism: a signed package of units with
 | Extension points | Console panels, network functions, compute drivers and node-image recipes are registered with the go-quicbaas extension host as data; providers are obtained only from it | `platform-extension-points` |
 | Kinds | The platform's object kinds are registered kinds, served by the host from their schemas, so the infrastructure-as-code contract holds by the registry's test | `platform-kinds` |
 | Network functions | A plugin unit attached to the SDN as a port in a service chain declared by signed policy; it sees only the traffic steered to it; not a datapath plugin | `network-function-units` |
-| Console and CLI | A panel in a sandboxed frame limited to the plugin's routes; command tables rendered in `platformctl`, with no plugin code on the caller's machine | `plugin-console`, `plugin-commands` |
+| Console and CLI | A panel in a sandboxed frame limited to the plugin's routes; command tables rendered in `platformctl`, with no plugin code on the caller's machine; the commands of `quicbaas.kube` and `quicbaas.delivery` appear this way | `plugin-console`, `plugin-commands` |
 | Marketplace | Signed catalog records published and searched on the network, attested attributes apart from statements, revocation through the trust log; no price, payment or token | `plugin-marketplace` |
 | Hosted offerings | A provider runs an offering on its confidential nodes; the consumer's own Verifier affirms the node and the offering's launch measurement before use, and key release is bound to both | `hosted-offerings` |
 | Metering | A plugin's declared usage dimensions beside the allocation in the usage record | `signed-usage-records` |
@@ -573,3 +590,45 @@ Two ways to consume a service on the network:
 | Hosted offering | The provider's confidential nodes | The provider node's evidence appraised by the consumer's own Verifier, the offering's launch measurement, and key release bound to both |
 
 Refused by design: request-path hooks in another process, code loaded into a daemon, and a second front door. Key stores that hold the daemon's keys, verifier evidence formats, seal strategies, authentication factors, storage engines and the datapath stay build-time and first party; key custody by another system is reached only through KMIP or an appliance. The extension contracts are at level `preview` at version 1 (`public-surface-stability`).
+
+## 19. What a buyer can verify
+
+Each feature is stated with the check a buyer runs against a deployment. A check holds once the rows beside it are built; a row with no project named is this repository's.
+
+| Feature | Rows | What a buyer can verify |
+|---|---|---|
+| Nothing starts unmeasured or unadmitted | go-quicbaas `measured-launch`, `services`, `kubernetes-cri` | Push an unsigned image and try to run it: it never starts. Fetch the node's evidence and find the launch measurement of a running container. As cluster administrator, fail to widen the launch policy |
+| Operator-blind secrets and disks | go-xkms `attested-key-release`; `confidential-node`, `sev-snp` | Read a volume from the host and find ciphertext. Change one byte of the node image and see every key release refused. Read a release record and find the evidence it names |
+| The database, the key service, network policy and TLS termination inside the tenant's boundary | go-qrdb `serving-set-placement`; `confidential-node`, `service-ingress` | Capture traffic and storage on the host and at the provider's gateway and find no plaintext and no tenant key. Fetch the evidence of the node that serves the database |
+| Verifiable deployment history | go-qrdb `verifiable-log`; go-xkms `transparency-log`; go-quicbaas `transparency-log` | Check the inclusion proof of a deployment offline. Compare two tree heads for consistency |
+| Hard multi-tenancy | go-qrdb `tenant-isolated-by-default`; go-xkms `workload-identity`; `tenant` | Present tenant A's certificate to tenant B and see it refused. Find no route between the two VRFs and no node in common |
+| An attestation API for auditors | go-xkms `attestation-verifier`; `attestation-api` | Run the published verifier on the auditor bundle, offline |
+| Cluster keys never on disk | go-xkms `kubernetes-pki`, `kubernetes-kms-plugin`, `kubernetes-token-signer` | Search the control nodes for a private key file and find none. Rotate a key and see the new key identifier |
+| One integrated system | `sdn`, `gateway`, `dns`, `ca`, `kms`, `registry` | Deploy a service and get an address, a DNS name, a certificate and a policy with no add-on installed |
+| Network admission tied to attestation | `sdn`, `attestation`; go-xkms `continuous-attestation` | Break a node's measured state and watch it quarantined |
+| One trust system from microcontrollers to confidential VMs | trusted-firmware's device attestation; go-xkey's phone key store; `sev-snp` | Enroll a device and a node through the same ACME flow and appraise both with one command |
+| Post-quantum key exchange and signatures | go-quicraft `pq-key-exchange`; go-xkms `post-quantum`, `transparency-log` | Capture a Raft handshake and read the negotiated group. Generate an ML-DSA key and verify a signature. Post-quantum X.509 certificates and image signatures are not claimed |
+| Kubernetes tooling with no nodes to manage and every Pod attested | plugin `quicbaas.kube`; `kubernetes-api` | Run `helm install` on a public chart against the API front, then fetch the evidence for its Pods |
+
+## 20. Risks and open questions
+
+| Risk | What bounds it |
+|---|---|
+| The CRI endpoint is the largest single piece and carries the trust claim of full Kubernetes; its streaming, log and stats surface is wide | The upstream CRI test suite, then the node conformance tests, then the conformance run (`kubernetes-conformance`). Until they pass, full Kubernetes is not offered |
+| etcd fidelity: transaction and range semantics block the API server at once; watch, lease and compaction faults show only under load and failure | The upstream storage tests and a linearizability check under faults (go-qrdb `etcd-kubernetes-conformance`) before the API front is built on the store |
+| Upstream cadence: three minors a year, each needing images, a conformance run and skew handling, for as long as full Kubernetes is offered | `kubernetes-upgrade`, `kubernetes-node-image`. The API front has the same cadence for three binaries only |
+| Compatibility expectations: the API front refuses host-level features on purpose | The assess report and the published matrix ([§6.2](#62-assess-and-import), [§6.3](#63-api-front)) |
+| The shared kernel on a node: a kernel escape exposes the keys released to that node | Nodes are per tenant; the per-unit class removes it at a cost ([§4.6](#46-claims-and-non-claims)) |
+| Hardware: no confidential claim is made for a class before a node of that class passes its suites on a confidential VM of the class | `sev-snp`, `tdx`; [§14](#14-stages) |
+| Dependency weight: the provider and controllers link the Kubernetes client libraries | They are in plugin `quicbaas.kube`, sandboxed and in its own repository, so no daemon links them. Whether they can run with only a sandboxed plugin's grant is settled in the plugin's own plan |
+| CI budget: the upstream storage tests, the chart corpus and the conformance suite do not fit the pull-request budget | They are scheduled jobs ([§10](#10-the-kubernetes-build-tag)) |
+| Scope: the stages are several times the size of any one project's current row set | [§14](#14-stages) is a build order; lower projects first |
+| Build order: assess, import and the API front wait for the extension host | Stage 2 depends on the plugin rows of stage 6 ([§14](#14-stages)) |
+
+Open, and each settled in the plan of the row that depends on it:
+
+- Post-quantum X.509 certificates and image signatures: go-xkms `post-quantum` covers key generation and use; neither is claimed here.
+- Whether the SEV-SNP derived-key protector binds to one processor as [§4.8](#48-recovery) assumes; its hardware round trip is open (`sev-snp`).
+- How a measurement reaches a TDX runtime register behind the launch-register seam (go-quicbaas `measurement-register`, `tdx`).
+- Whether a Helm chart is rendered by plugin `quicbaas.kube` or must arrive rendered.
+- Outside facts each depending row's plan confirms against the source before it is accepted: the kubelet against any CRI endpoint and what the conformance suite needs of a node (node count, exec, host ports, privileged Pods); the minimum version of the external service-account signer; the limits of the virtual-node pattern (DaemonSets, node APIs, metrics); the terms of the upstream certification programme, which is not sought ([§4.6](#46-claims-and-non-claims)); the per-host limit on SEV-SNP guests; the Linux interfaces for SNP vTPMs and TDX register extension; which clouds expose SEV-SNP and TDX guests with the launch measurement under the tenant's control.
