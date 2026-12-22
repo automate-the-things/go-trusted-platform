@@ -14,52 +14,33 @@
 package quic
 
 import (
-	"fmt"
-	"strconv"
 	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/internal/daemonwire"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// The daemon's OpDaemonGetService handler reads the service's name, as the
-// REST route GET /api/v1/services/{service} does, and answers the bare
-// QUICDaemonServiceInfo (pkg/api/daemon/quic_service.go). The gRPC request
-// carries a ServiceType, so it is sent as that name and the record is
-// wrapped back into the gRPC reply (#3381).
+// The daemon's QUIC get-service handler takes the service by its string
+// "name", not the ServiceType enum the gRPC request carries, and both service
+// handlers answer records with a status string, counters, Unix-second start
+// times with their nanoseconds and an uptime string (pkg/api/daemon/quic_service.go
+// QUICDaemonServiceInfo). The mirror structs below carry the server's codec
+// tags, which are the wire contract, so the QUIC client gets the replies gRPC
+// answers (#3384).
 func init() {
+	methodRequestEncoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = encodeDaemonListServicesRequest
 	methodRequestEncoders[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = encodeDaemonGetServiceRequest
+	methodResponseDecoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = decodeDaemonListServicesReply
 	methodResponseDecoders[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = decodeDaemonGetServiceReply
 }
 
-// daemonServiceNames are the service names the daemon accepts, those of
-// serviceNameFromType and serviceTypeFromName in pkg/api/daemon/service.go.
-var daemonServiceNames = map[platformv1.ServiceType]string{
-	platformv1.ServiceType_SERVICE_TYPE_TPM:         "tpm",
-	platformv1.ServiceType_SERVICE_TYPE_SDN:         "sdn",
-	platformv1.ServiceType_SERVICE_TYPE_COMPUTE:     "compute",
-	platformv1.ServiceType_SERVICE_TYPE_DNS:         "dns",
-	platformv1.ServiceType_SERVICE_TYPE_ACME:        "acme",
-	platformv1.ServiceType_SERVICE_TYPE_WEBSERVICE:  "webservice",
-	platformv1.ServiceType_SERVICE_TYPE_ATTESTATION: "attestation",
-}
-
-// daemonServiceStatuses inverts the daemon's normalizeServiceStatusEnum.
-var daemonServiceStatuses = map[string]platformv1.ServiceStatus{
-	"stopped":  platformv1.ServiceStatus_SERVICE_STATUS_STOPPED,
-	"starting": platformv1.ServiceStatus_SERVICE_STATUS_STARTING,
-	"running":  platformv1.ServiceStatus_SERVICE_STATUS_RUNNING,
-	"stopping": platformv1.ServiceStatus_SERVICE_STATUS_STOPPING,
-	"error":    platformv1.ServiceStatus_SERVICE_STATUS_ERROR,
-}
-
-// daemonServiceRequestWire mirrors the daemon's QUICDaemonServiceRequest.
+// daemonServiceRequestWire mirrors the server's QUICDaemonServiceRequest.
 type daemonServiceRequestWire struct {
 	Name string `codec:"name"`
 }
 
-// daemonServiceInfoWire mirrors the daemon's QUICDaemonServiceInfo.
+// daemonServiceInfoWire mirrors the server's QUICDaemonServiceInfo.
 type daemonServiceInfoWire struct {
 	Name       string `codec:"name"`
 	Status     string `codec:"status"`
@@ -68,21 +49,82 @@ type daemonServiceInfoWire struct {
 	StartCount uint64 `codec:"start_count"`
 	StopCount  uint64 `codec:"stop_count"`
 	LastError  string `codec:"last_error"`
+	// StartedAtNanos is the sub-second part of the start time (#3429).
+	StartedAtNanos int32 `codec:"started_at_nanos"`
 }
 
-// encodeDaemonGetServiceRequest sends the request's ServiceType as the
-// daemon's service name. UNSPECIFIED and unknown values are refused before
-// the call.
+// daemonListServicesWire mirrors the server's QUICDaemonListServicesResponse.
+type daemonListServicesWire struct {
+	Services []daemonServiceInfoWire `codec:"services"`
+}
+
+func (w daemonServiceInfoWire) record() daemonwire.Record {
+	rec := daemonwire.Record{
+		Name:       w.Name,
+		Status:     w.Status,
+		Uptime:     w.Uptime,
+		StartCount: w.StartCount,
+		StopCount:  w.StopCount,
+		LastError:  w.LastError,
+	}
+	if w.StartedAt > 0 {
+		rec.StartedAt = time.Unix(w.StartedAt, int64(w.StartedAtNanos))
+	}
+	return rec
+}
+
+// daemonListServicesRequestWire mirrors the server's
+// quicDaemonListServicesRequest (pkg/api/daemon).
+type daemonListServicesRequestWire struct {
+	Types    []string `codec:"types"`
+	Statuses []string `codec:"statuses"`
+}
+
+// encodeDaemonListServicesRequest carries the request's filter as service
+// and status names; the daemon applies it in the shared ListServices, so
+// the list matches gRPC's (#3429).
+func encodeDaemonListServicesRequest(args interface{}) (interface{}, error) {
+	req, ok := args.(*platformv1.ListServicesRequest)
+	if !ok {
+		return nil, ErrInvalidArgsType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
+	}
+	types, statuses := daemonwire.ListFilter(req)
+	return &daemonListServicesRequestWire{Types: types, Statuses: statuses}, nil
+}
+
+// encodeDaemonGetServiceRequest names the requested service by its daemon
+// name.
 func encodeDaemonGetServiceRequest(args interface{}) (interface{}, error) {
-	in, ok := args.(*platformv1.GetServiceStatusRequest)
+	req, ok := args.(*platformv1.GetServiceStatusRequest)
 	if !ok {
 		return nil, ErrInvalidArgsType{Method: platformv1.PlatformDaemon_GetServiceStatus_FullMethodName}
 	}
-	name, known := daemonServiceNames[in.GetService()]
-	if !known {
-		return nil, errUnknownDaemonService{Service: in.GetService().String()}
+	name, err := daemonwire.ServiceName(req)
+	if err != nil {
+		return nil, errUnknownDaemonService{Service: req.GetService().String()}
 	}
 	return &daemonServiceRequestWire{Name: name}, nil
+}
+
+func decodeDaemonListServicesReply(payload []byte, reply interface{}) error {
+	out, ok := reply.(*platformv1.ListServicesResponse)
+	if !ok {
+		return ErrInvalidReplyType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
+	}
+	var wire daemonListServicesWire
+	if err := quicwire.DecodePayload(payload, &wire); err != nil {
+		return ErrDecodingFailed{Err: err}
+	}
+	records := make([]daemonwire.Record, 0, len(wire.Services))
+	for _, w := range wire.Services {
+		records = append(records, w.record())
+	}
+	decoded, err := daemonwire.ListResponse(records)
+	if err != nil {
+		return ErrDecodingFailed{Err: err}
+	}
+	out.Services = decoded.Services
+	return nil
 }
 
 // decodeDaemonGetServiceReply wraps the daemon's bare service record into
@@ -96,61 +138,10 @@ func decodeDaemonGetServiceReply(payload []byte, reply interface{}) error {
 	if err := quicwire.DecodePayload(payload, &wire); err != nil {
 		return ErrDecodingFailed{Err: err}
 	}
-	info, err := wire.serviceInfo()
+	info, err := wire.record().ServiceInfo()
 	if err != nil {
 		return ErrDecodingFailed{Err: err}
 	}
 	out.Service = info
 	return nil
-}
-
-// serviceInfo converts the daemon's record into the proto ServiceInfo, as
-// the REST transport does with the same record.
-func (w daemonServiceInfoWire) serviceInfo() (*platformv1.ServiceInfo, error) {
-	svcStatus := daemonServiceStatuses[w.Status]
-	info := &platformv1.ServiceInfo{
-		Name:   w.Name,
-		Status: svcStatus,
-		Health: daemonServiceHealth(svcStatus),
-		Metadata: map[string]string{
-			"start_count": strconv.FormatUint(w.StartCount, 10),
-			"stop_count":  strconv.FormatUint(w.StopCount, 10),
-		},
-	}
-	for t, n := range daemonServiceNames {
-		if n == w.Name {
-			info.Type = t
-		}
-	}
-	if w.LastError != "" {
-		info.Metadata["last_error"] = w.LastError
-	}
-	if w.StartedAt > 0 {
-		info.StartedAt = timestamppb.New(time.Unix(w.StartedAt, 0))
-	}
-	if w.Uptime != "" {
-		uptime, err := time.ParseDuration(w.Uptime)
-		if err != nil {
-			return nil, fmt.Errorf("service %q uptime: %w", w.Name, err)
-		}
-		if uptime > 0 {
-			info.UptimeSeconds = uint64(uptime / time.Second)
-		}
-	}
-	return info, nil
-}
-
-// daemonServiceHealth is the daemon's healthStatusFromServiceStatus.
-func daemonServiceHealth(s platformv1.ServiceStatus) platformv1.HealthStatus {
-	switch s {
-	case platformv1.ServiceStatus_SERVICE_STATUS_RUNNING:
-		return platformv1.HealthStatus_HEALTH_STATUS_HEALTHY
-	case platformv1.ServiceStatus_SERVICE_STATUS_ERROR:
-		return platformv1.HealthStatus_HEALTH_STATUS_UNHEALTHY
-	case platformv1.ServiceStatus_SERVICE_STATUS_STARTING,
-		platformv1.ServiceStatus_SERVICE_STATUS_STOPPING:
-		return platformv1.HealthStatus_HEALTH_STATUS_DEGRADED
-	default:
-		return platformv1.HealthStatus_HEALTH_STATUS_UNSPECIFIED
-	}
 }

@@ -612,3 +612,67 @@ func TestAbandonStores_KeepsTPMWhoseCloseFailed(t *testing.T) {
 		t.Fatalf("release did not close the held TPM again (closes %d): %v", tpm.closes, err)
 	}
 }
+
+// TestClose_RepeatStopsFactoryWhoseShutdownFailed checks that Close stays
+// idempotent without hiding a failed datastore shutdown: the factory's
+// failed Stop leaves it reporting itself not started, and a repeat Close
+// stops it again instead of skipping it; a Close after the shutdown
+// succeeded stops nothing (#3430).
+func TestClose_RepeatStopsFactoryWhoseShutdownFailed(t *testing.T) {
+	factory := &halfStoppedFactory{failStops: 1}
+	factory.started = true
+	a := &App{Logger: logging.DefaultLogger(), daoFactory: factory}
+
+	if err := a.Close(context.Background()); !errors.Is(err, errStopFailed) {
+		t.Fatalf("want the shutdown error, got %v", err)
+	}
+	if err := a.Close(context.Background()); err != nil || factory.stops != 2 {
+		t.Fatalf("repeat Close skipped the failed shutdown (stops %d): %v", factory.stops, err)
+	}
+	if err := a.Close(context.Background()); err != nil || factory.stops != 2 {
+		t.Fatalf("Close after a full shutdown stopped the factory again (stops %d): %v", factory.stops, err)
+	}
+}
+
+// TestHoldFailedFactory_KeepsFactoryUntilItStops checks a factory whose
+// Start failed and whose shutdown of what it started failed too: the
+// error is returned with the start error, not discarded, and the factory
+// stays attached and held, so the next Init attempt shuts it down again
+// before opening a replacement, refused while it cannot (#3427).
+func TestHoldFailedFactory_KeepsFactoryUntilItStops(t *testing.T) {
+	ctx := context.Background()
+	startErr := errors.New("client refused the embedded service")
+	factory := &halfStoppedFactory{failStops: 2}
+	a := &App{Logger: logging.DefaultLogger()}
+
+	err := a.holdFailedFactory(factory, startErr)
+	if !errors.Is(err, startErr) || !errors.Is(err, errStopFailed) {
+		t.Fatalf("want the start error joined with the shutdown error, got %v", err)
+	}
+	if a.daoFactory != factory || !a.heldStores.factory {
+		t.Fatal("a factory whose shutdown failed was dropped")
+	}
+
+	if err := a.releaseHeldStores(ctx); !errors.Is(err, errStopFailed) || factory.stops != 2 {
+		t.Fatalf("the next attempt did not stop the held factory again (stops %d): %v", factory.stops, err)
+	}
+	if a.daoFactory != factory {
+		t.Fatal("the next attempt dropped the factory while its shutdown still failed")
+	}
+	if err := a.releaseHeldStores(ctx); err != nil || factory.stops != 3 {
+		t.Fatalf("the held factory was not released once it stopped (stops %d): %v", factory.stops, err)
+	}
+	if a.daoFactory != nil || a.heldStores.anyHeld() {
+		t.Fatal("a factory that stopped is still attached or held")
+	}
+
+	// A factory whose shutdown succeeds is neither attached nor held.
+	b := &App{Logger: logging.DefaultLogger()}
+	stopped := &lifecycleFactoryStub{}
+	if err := b.holdFailedFactory(stopped, startErr); !errors.Is(err, startErr) || errors.Is(err, errStopFailed) {
+		t.Fatalf("want only the start error, got %v", err)
+	}
+	if b.daoFactory != nil || b.heldStores.anyHeld() || stopped.stops != 1 {
+		t.Fatalf("a factory that stopped was kept (stops %d)", stopped.stops)
+	}
+}
