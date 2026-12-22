@@ -1003,10 +1003,14 @@ func testSealUnseal(t *testing.T, ctx context.Context, cmd VTPMCommands, prefix 
 		_, err := rand.Read(plaintext)
 		require.NoError(t, err, "Failed to generate random data")
 
-		// Seal the data
+		// Seal the data under an auth value: the vTPM refuses a seal
+		// with neither PCRs nor an auth value, which would leave the
+		// sealed object open to any caller.
+		const authValue = "seal-unseal-auth"
 		sealResult, err := cmd.Seal(testCtx, SealOptions{
-			BundleID: bundleID,
-			Data:     plaintext,
+			BundleID:  bundleID,
+			Data:      plaintext,
+			AuthValue: authValue,
 		})
 		requireSurface(t, "Seal", err)
 		require.NoError(t, err, "Seal should succeed")
@@ -1014,10 +1018,11 @@ func testSealUnseal(t *testing.T, ctx context.Context, cmd VTPMCommands, prefix 
 		assert.NotEmpty(t, sealResult.SealedData, "Sealed data should not be empty")
 		assert.NotEqual(t, plaintext, sealResult.SealedData, "Sealed data should differ from plaintext")
 
-		// Unseal the data
+		// Unseal the data with the same auth value
 		unsealResult, err := cmd.Unseal(testCtx, UnsealOptions{
 			BundleID:   bundleID,
 			SealedData: sealResult.SealedData,
+			AuthValue:  authValue,
 		})
 		requireSurface(t, "Unseal", err)
 		require.NoError(t, err, "Unseal should succeed")

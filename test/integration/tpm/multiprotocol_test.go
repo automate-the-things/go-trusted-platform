@@ -335,11 +335,15 @@ func testSealUnseal(t *testing.T, ctx context.Context, cmd TPMCommands, prefix s
 	t.Run("SealAndUnsealBasic", func(t *testing.T) {
 		cn := fmt.Sprintf("%s-basic", prefix)
 		secret := []byte("my-secret-data")
+		// The TPM refuses a seal with neither PCRs nor a password, which
+		// would leave the sealed object open to any caller.
+		password := "basic-password"
 
 		// Seal the secret
 		sealOpts := SealOptions{
-			CN:   cn,
-			Data: secret,
+			CN:       cn,
+			Data:     secret,
+			Password: password,
 		}
 
 		sealResult, err := cmd.Seal(testCtx, sealOpts)
@@ -347,9 +351,10 @@ func testSealUnseal(t *testing.T, ctx context.Context, cmd TPMCommands, prefix s
 		require.NotNil(t, sealResult, "Result should not be nil")
 		assert.True(t, sealResult.Success, "Seal should be successful")
 
-		// Unseal the secret
+		// Unseal the secret with the same password
 		unsealOpts := UnsealOptions{
-			CN: cn,
+			CN:       cn,
+			Password: password,
 		}
 
 		unsealResult, err := cmd.Unseal(testCtx, unsealOpts)
