@@ -51,3 +51,17 @@ func TestTenantBindsTheTenantAndLeavesEmptyUnbound(t *testing.T) {
 		t.Fatal("Tenant with an empty id bound a tenant")
 	}
 }
+
+func TestCallerBindsUnlessATenantIsBound(t *testing.T) {
+	got, ok := tenantctx.Lookup(Caller(context.Background(), "tenant-c"))
+	if !ok || got != "tenant-c" {
+		t.Fatalf("Caller bound %q (ok=%v), want tenant-c", got, ok)
+	}
+	bound := tenantctx.WithTenant(context.Background(), "tenant-a")
+	if got, _ := tenantctx.Lookup(Caller(bound, "tenant-c")); got != "tenant-a" {
+		t.Fatalf("Caller replaced the bound tenant with %q, want tenant-a", got)
+	}
+	if _, ok := tenantctx.Lookup(Caller(context.Background(), "")); ok {
+		t.Fatal("Caller with an empty id bound a tenant")
+	}
+}

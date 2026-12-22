@@ -17,7 +17,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
@@ -86,14 +85,11 @@ func PEPTenantFromContext(ctx context.Context) (string, bool) {
 // left as it is, so a tenant-scoped service refuses the call rather than
 // reading the absence as system reach.
 func bindCallerTenant(ctx context.Context) context.Context {
-	if _, ok := tenantctx.Lookup(ctx); ok {
-		return ctx
-	}
 	if authCtx, ok := AuthorizedContextFromContext(ctx); ok && authCtx != nil && authCtx.TenantID != "" {
-		return tenantbind.Tenant(ctx, authCtx.TenantID)
+		return tenantbind.Caller(ctx, authCtx.TenantID)
 	}
 	if tenantID, ok := PEPTenantFromContext(ctx); ok {
-		return tenantbind.Tenant(ctx, tenantID)
+		return tenantbind.Caller(ctx, tenantID)
 	}
 	return ctx
 }
