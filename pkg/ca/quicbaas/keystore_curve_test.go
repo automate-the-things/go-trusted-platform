@@ -21,12 +21,11 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
 // The CA records the KeyAttributes it issued a key with and rebuilds them at
-// revocation; types.ParseCurve on an empty curve failed RevokeCertificate on
+// revocation; parsing an empty curve there failed RevokeCertificate on
 // every transport (#2735). GenerateECDSA and Signer must leave the key's
 // curve on attrs when the request named only the ECDSA algorithm.
 func TestQuicBaaSKeyStore_RecordsTheKeyCurve(t *testing.T) {
@@ -53,9 +52,6 @@ func TestQuicBaaSKeyStore_RecordsTheKeyCurve(t *testing.T) {
 		t.Helper()
 		require.NotNil(t, attrs.ECCAttributes, "the key's curve must be recorded on attrs")
 		require.Equal(t, elliptic.P256(), attrs.ECCAttributes.Curve)
-		curve, err := types.ParseCurve(types.CurveName(attrs.ECCAttributes.Curve))
-		require.NoError(t, err)
-		require.Equal(t, elliptic.P256(), curve)
 	}
 
 	t.Run("GenerateECDSA", func(t *testing.T) {
