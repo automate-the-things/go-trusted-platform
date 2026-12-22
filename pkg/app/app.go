@@ -555,9 +555,10 @@ type App struct {
 	// (#3385).
 	reopenTPM bool
 
-	// heldStores records the handles a refused Init attempt could not shut
-	// down: abandonStores keeps each one attached until its own shutdown
-	// succeeds, and the retry opens no replacement while one is held.
+	// heldStores records the handles a refused Init attempt, a failed
+	// factory Start or a Close could not shut down: each stays attached
+	// until its own shutdown succeeds, and the retry opens no replacement
+	// while one is held.
 	heldStores heldStores
 
 	// ipamAllocator is the runtime IPAM allocator (not serialized).
@@ -1065,7 +1066,7 @@ func (app *App) ServiceRegistry() (*service.Registry, error) {
 		defer cancel()
 
 		if err := daoFactory.Start(ctx); err != nil {
-			return nil, err
+			return nil, app.holdFailedFactory(daoFactory, err)
 		}
 		app.Logger.Info("Started QuicBaaS factory")
 
@@ -1272,8 +1273,10 @@ func (app *App) Close(ctx context.Context) error {
 }
 
 // stopDAOFactory stops the DAO factory if it supports lifecycle management
-// and is started, or a refused attempt holds it: Close's teardown of the datastores, and Init's cleanup
-// when it refuses a configuration after the datastores opened.
+// and is started, or is held because an earlier shutdown of it failed:
+// Close's teardown of the datastores, and Init's cleanup when it refuses a
+// configuration after the datastores opened. A failed shutdown marks the
+// factory held, so a repeat Close stops it again.
 func (app *App) stopDAOFactory(ctx context.Context) error {
 	if app.daoFactory == nil {
 		return nil
@@ -1290,9 +1293,31 @@ func (app *App) stopDAOFactory(ctx context.Context) error {
 	}
 	app.Logger.Info("Stopping lifecycle factory (QuicBaaS)")
 	if err := lifecycleFactory.Stop(ctx); err != nil {
+		// Held until a shutdown succeeds: a repeat Close, or the next
+		// Init attempt, stops it again instead of skipping a factory
+		// that reports itself not started (#3430).
+		app.heldStores.factory = true
 		return &WrappedError{Msg: "failed to stop DAO factory", Err: err}
 	}
+	app.heldStores.factory = false
 	return nil
+}
+
+// holdFailedFactory handles a factory whose Start failed: a Start that
+// cannot shut down what it started returns that error with its own and
+// stays stopping. holdFailedFactory stops it once more; while that fails
+// the factory is attached and held, so a Close, or the next Init attempt,
+// shuts it down again before opening a replacement, and the next attempt
+// is refused while it cannot (#3427). It returns the start error, joined
+// with the failed shutdown's.
+func (app *App) holdFailedFactory(factory datastore.LifecycleFactory, startErr error) error {
+	stopErr := factory.Stop(context.Background())
+	if stopErr == nil {
+		return startErr
+	}
+	app.daoFactory = factory
+	app.heldStores.factory = true
+	return errors.Join(startErr, &WrappedError{Msg: "failed to stop DAO factory", Err: stopErr})
 }
 
 // abandonStores undoes the datastore start of an Init attempt that refuses
@@ -2009,7 +2034,7 @@ func (app *App) initStores() error {
 		defer cancel()
 
 		if err := daoFactory.Start(ctx); err != nil {
-			return &WrappedError{Msg: "failed to start QuicBaaS factory", Err: err}
+			return &WrappedError{Msg: "failed to start QuicBaaS factory", Err: app.holdFailedFactory(daoFactory, err)}
 		}
 		app.Logger.Info("Started QuicBaaS factory",
 			slog.String("transport", app.QuicBaaSConfig.Transport.String()))
