@@ -361,7 +361,7 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	assert.Equal(t, ErrAppNotFound{TenantID: tenant, AppID: clientID}, deletedMiss)
 	// The store itself no longer holds the application: the SDK's own Get,
 	// not only the tenant's index, answers it as absent.
-	stored, err := f.SDK().Identity().IAM().App().Get(ctx, tenant, clientID)
+	stored, err := f.SDK().Identity().IAM().App().Get(iamTenantContext(ctx, tenant), tenant, clientID)
 	require.Error(t, err, "the SDK reads the deleted application")
 	assert.Nil(t, stored)
 	notFound, explicit := explicitNotFound(err)
