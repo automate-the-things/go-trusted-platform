@@ -34,10 +34,12 @@ import (
 )
 
 // TestAppServices_EmbeddedSDK calls the services over the embedded
-// transport. That transport has no Scheduler or Messaging handlers, and its
-// Cache handlers are keyed by method names the SDK's cache client does not
-// send, so every call answers SERVICE_NOT_CONFIGURED rather than an internal
-// error. ObjectStorage it serves.
+// transport. Before go-quicbaas v0.16.2 that transport had no Scheduler or
+// Messaging handlers and keyed its Cache handlers by names the SDK did not
+// send, so every call answered SERVICE_NOT_CONFIGURED. v0.16.2 serves all
+// three (#2735): a call now reaches the service and answers its own result
+// (OK, or the service's error for the absent job or channel the call
+// names), never SERVICE_NOT_CONFIGURED. ObjectStorage it served already.
 func TestAppServices_EmbeddedSDK(t *testing.T) {
 	servers := embeddedAppServiceServers(t)
 	for name, c := range appServiceCalls(servers) {
@@ -45,8 +47,11 @@ func TestAppServices_EmbeddedSDK(t *testing.T) {
 			continue // served: TestObjectStorage_EmbeddedSDKRoundTrip
 		}
 		st := status.Convert(c.call(context.Background()))
-		require.Equal(t, codes.Unavailable, st.Code(), "%s: %s", name, st.Message())
-		assert.Equal(t, c.service, notConfiguredServiceName(t, st), name)
+		assert.NotEqual(t, codes.Unavailable, st.Code(), "%s answers not configured: %s", name, st.Message())
+	}
+	// The listing and stats calls name nothing absent, so they succeed.
+	for _, name := range []string{"cache.GetStats", "cache.GetConfig", "scheduler.ListJobs", "scheduler.GetStatus", "messaging.ListChannels", "messaging.GetStats"} {
+		require.NoError(t, appServiceCalls(servers)[name].call(context.Background()), name)
 	}
 }
 
