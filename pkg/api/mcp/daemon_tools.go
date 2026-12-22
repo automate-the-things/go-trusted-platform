@@ -55,10 +55,19 @@ func (r *ToolRegistry) registerDaemonTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_daemon_list_services",
-		Description: "List all managed services",
+		Description: "List the managed services, optionally only those of the given types and statuses",
 		InputSchema: map[string]interface{}{
-			"type":       "object",
-			"properties": map[string]interface{}{},
+			"type": "object",
+			"properties": map[string]interface{}{
+				"types": map[string]interface{}{
+					"type": "array", "items": map[string]interface{}{"type": "string"},
+					"description": "Service names to list (tpm, sdn, compute, dns, acme, webservice, attestation); empty lists every type",
+				},
+				"statuses": map[string]interface{}{
+					"type": "array", "items": map[string]interface{}{"type": "string"},
+					"description": "Statuses to list (stopped, starting, running, stopping, error); empty lists every status",
+				},
+			},
 		},
 	})
 
@@ -124,11 +133,68 @@ func (r *ToolRegistry) executeDaemonVersion(ctx context.Context, args map[string
 
 // executeDaemonListServices lists all managed services.
 func (r *ToolRegistry) executeDaemonListServices(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	result, err := r.service.DaemonListServices(ctx)
+	types, err := daemonListFilterArg(args, "types")
+	if err != nil {
+		return nil, err
+	}
+	statuses, err := daemonListFilterArg(args, "statuses")
+	if err != nil {
+		return nil, err
+	}
+	result, err := r.service.DaemonListServices(ctx, types, statuses)
 	if err != nil {
 		return nil, &mcpwire.WrappedError{Msg: "daemon list services", Err: err}
 	}
 	return marshalResult(result)
+}
+
+// errDaemonListFilterArg is a list_services `types` or `statuses` argument
+// that is not an array of non-empty strings. It is refused as
+// InvalidArgument rather than dropped, so a malformed filter never widens
+// the list to every service.
+type errDaemonListFilterArg struct {
+	key string
+}
+
+// Error implements the error interface.
+func (e errDaemonListFilterArg) Error() string {
+	return "list services: " + e.key + " must be an array of non-empty strings"
+}
+
+// GRPCStatus classifies the error as InvalidArgument.
+func (e errDaemonListFilterArg) GRPCStatus() *status.Status {
+	return status.New(codes.InvalidArgument, e.Error())
+}
+
+// daemonListFilterArg reads a list_services filter argument. An absent or
+// null argument is no filter; anything other than an array of non-empty
+// strings is errDaemonListFilterArg.
+func daemonListFilterArg(args map[string]interface{}, key string) ([]string, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	var items []interface{}
+	switch v := raw.(type) {
+	case []string:
+		items = make([]interface{}, len(v))
+		for i, s := range v {
+			items[i] = s
+		}
+	case []interface{}:
+		items = v
+	default:
+		return nil, errDaemonListFilterArg{key: key}
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok || s == "" {
+			return nil, errDaemonListFilterArg{key: key}
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 // executeDaemonGetService returns the status of a specific service.

@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestDaemonToolExecution(t *testing.T) {
@@ -87,6 +89,52 @@ func TestDaemonToolExecution(t *testing.T) {
 		}
 		if result == nil {
 			t.Fatal("result should not be nil")
+		}
+	})
+
+	t.Run("executeDaemonListServices passes its filter", func(t *testing.T) {
+		svc := newMockServiceProvider()
+		registry := NewToolRegistry(svc, log)
+
+		_, err := registry.ExecuteTool(ctx, "platform_daemon_list_services", map[string]interface{}{
+			"types":    []interface{}{"tpm", "dns"},
+			"statuses": []interface{}{"running"},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := svc.daemonListServicesTypes; len(got) != 2 || got[0] != "tpm" || got[1] != "dns" {
+			t.Errorf("types = %v, want [tpm dns]", got)
+		}
+		if got := svc.daemonListServicesStatuses; len(got) != 1 || got[0] != "running" {
+			t.Errorf("statuses = %v, want [running]", got)
+		}
+	})
+
+	t.Run("executeDaemonListServices refuses a malformed filter", func(t *testing.T) {
+		cases := map[string]interface{}{
+			"not an array":     "tpm",
+			"a number item":    []interface{}{"tpm", float64(1)},
+			"an empty item":    []interface{}{"tpm", ""},
+			"an object":        map[string]interface{}{"tpm": true},
+			"an empty Go item": []string{""},
+		}
+		for _, key := range []string{"types", "statuses"} {
+			for name, arg := range cases {
+				t.Run(key+" "+name, func(t *testing.T) {
+					svc := newMockServiceProvider()
+					svc.daemonListServicesFunc = func(context.Context) (interface{}, error) {
+						t.Fatal("a malformed filter reached the service")
+						return nil, nil
+					}
+					registry := NewToolRegistry(svc, log)
+
+					_, err := registry.ExecuteTool(ctx, "platform_daemon_list_services", map[string]interface{}{key: arg})
+					if status.Code(err) != codes.InvalidArgument {
+						t.Fatalf("code = %v (%v), want InvalidArgument", status.Code(err), err)
+					}
+				})
+			}
 		}
 	})
 
