@@ -45,7 +45,6 @@ func TestKnownGap_UnknownMethodOnEmbeddedSkips(t *testing.T) {
 	}{
 		{"Unix", unixErr},
 		{"CLI", cliErr},
-		{"gRPC-UDS", unixErr},
 	}
 	for _, tc := range cases {
 		rec := &recordingTB{TB: t}
@@ -55,6 +54,26 @@ func TestKnownGap_UnknownMethodOnEmbeddedSkips(t *testing.T) {
 		if len(rec.failures) != 0 {
 			t.Errorf("%s: recorded failures %q, want none", tc.adapter, rec.failures)
 		}
+	}
+}
+
+// TestKnownGap_ServedAdapterIsLeftToTheCaller: go-quicbaas v0.16.2 serves
+// AssignRole on gRPC-UDS, so the row neither skips nor fails there: a nil
+// error is the caller's success and any error the caller's failure.
+func TestKnownGap_ServedAdapterIsLeftToTheCaller(t *testing.T) {
+	unixErr := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.User/AssignRole")
+	for _, err := range []error{nil, unixErr} {
+		rec := &recordingTB{TB: t}
+		if KnownGap(rec, "gRPC-UDS", MethodIAMUserAssignRole, err) {
+			t.Errorf("gRPC-UDS AssignRole (%v): KnownGap = true, want false", err)
+		}
+		if len(rec.failures) != 0 {
+			t.Errorf("gRPC-UDS AssignRole (%v): recorded failures %q, want none", err, rec.failures)
+		}
+	}
+	rec := &recordingTB{TB: t}
+	if !KnownGap(rec, "gRPC-UDS", MethodIAMUserRevokeRole, errors.New("embedded: unknown method: quicbaas.IAM.User/RevokeRole")) {
+		t.Error("gRPC-UDS RevokeRole: KnownGap = false, want true")
 	}
 }
 
