@@ -34,6 +34,30 @@ var knownGapMethods = []string{
 	MethodIAMGroupAddMember,
 	MethodSecretsRotate,
 	MethodSecretsUpdateStatus,
+	MethodIAMCreateGroup,
+	MethodIAMGetGroup,
+	MethodIAMUpdateGroup,
+	MethodIAMDeleteGroup,
+	MethodIAMListGroups,
+}
+
+// TestKnownGap_GroupRefusalSkipsOnEveryAdapter: the v0.16.2 IAM SDK has no
+// group client, so each transport's group refusal is the known gap, and
+// any other error is left to the caller.
+func TestKnownGap_GroupRefusalSkipsOnEveryAdapter(t *testing.T) {
+	refusal := errors.New("REST adapter error [POST /api/v1/iam/tenants/system/groups]: request failed (status: 501): UNIMPLEMENTED: iam.CreateGroup: " + GroupsNotSupportedRefusal)
+	for _, adapter := range []string{"REST", "gRPC", "QUIC", "MCP", "Unix", "CLI", "gRPC-UDS"} {
+		rec := &recordingTB{TB: t}
+		if !KnownGap(rec, adapter, MethodIAMCreateGroup, refusal) {
+			t.Errorf("%s: KnownGap = false, want true for the group refusal", adapter)
+		}
+		if KnownGap(rec, adapter, MethodIAMCreateGroup, errors.New("connection refused")) {
+			t.Errorf("%s: KnownGap = true for another error, want false", adapter)
+		}
+		if len(rec.failures) != 0 {
+			t.Errorf("%s: recorded failures %q, want none", adapter, rec.failures)
+		}
+	}
 }
 
 func TestKnownGap_UnknownMethodOnEmbeddedSkips(t *testing.T) {
@@ -148,9 +172,9 @@ func TestKnownGap_UnlistedMethodFails(t *testing.T) {
 	}
 }
 
-func TestKnownGaps_ExactlyTheFiveRulingRows(t *testing.T) {
-	if len(KnownGaps) != 5 {
-		t.Fatalf("len(KnownGaps) = %d, want 5 (ruling 1234 and the Tenant's fifth row)", len(KnownGaps))
+func TestKnownGaps_ExactlyTheRulingRows(t *testing.T) {
+	if len(KnownGaps) != len(knownGapMethods) {
+		t.Fatalf("len(KnownGaps) = %d, want %d (ruling 1234, the Tenant's fifth row and the five #2735 group rows)", len(KnownGaps), len(knownGapMethods))
 	}
 	for _, method := range knownGapMethods {
 		row, ok := KnownGaps[method]
