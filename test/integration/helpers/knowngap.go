@@ -21,6 +21,7 @@
 package helpers
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -42,6 +43,10 @@ const KnownGapsRemovedBy = "the first go-quicbaas tag after v0.12.0-alpha that r
 type KnownGapRow struct {
 	Reason    string
 	RemovedBy string
+	// ServedOn lists the embedded adapters that serve the method at the
+	// pinned go-quicbaas tag: the row no longer covers them, and the
+	// caller's own assertion decides their result.
+	ServedOn []string
 }
 
 // KnownGaps is the ruling-1234 table: exactly these five rows, no others.
@@ -49,6 +54,8 @@ var KnownGaps = map[string]KnownGapRow{
 	MethodIAMUserAssignRole: {
 		Reason:    "the embedded transport has no quicbaas.IAM.User route at the pinned go-quicbaas tag",
 		RemovedBy: KnownGapsRemovedBy,
+		// go-quicbaas v0.16.2 serves AssignRole on gRPC-UDS.
+		ServedOn: []string{"gRPC-UDS"},
 	},
 	MethodIAMUserRevokeRole: {
 		Reason:    "the embedded transport has no quicbaas.IAM.User route at the pinned go-quicbaas tag",
@@ -82,11 +89,12 @@ var knownGapAdapters = map[string]bool{"Unix": true, "CLI": true, "gRPC-UDS": tr
 // own assertion fails.
 func KnownGap(t testing.TB, adapter, method string, err error) bool {
 	t.Helper()
-	if _, ok := KnownGaps[method]; !ok {
+	row, ok := KnownGaps[method]
+	if !ok {
 		t.Errorf("%s is not in helpers.KnownGaps: ruling 1234 and the Tenant approve only five rows", method)
 		return false
 	}
-	if !knownGapAdapters[adapter] {
+	if !knownGapAdapters[adapter] || slices.Contains(row.ServedOn, adapter) {
 		return false
 	}
 	if err == nil {
@@ -94,7 +102,7 @@ func KnownGap(t testing.TB, adapter, method string, err error) bool {
 		return false
 	}
 	if strings.Contains(err.Error(), "unknown method: "+method) {
-		t.Logf("known gap %s on %s (%s): %v", method, adapter, KnownGaps[method].Reason, err)
+		t.Logf("known gap %s on %s (%s): %v", method, adapter, row.Reason, err)
 		return true
 	}
 	return false
