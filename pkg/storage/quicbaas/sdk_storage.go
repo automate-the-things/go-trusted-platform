@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	qbservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
@@ -30,6 +31,10 @@ type SDKStorage struct {
 	sdk     quicbaas.Client
 	started atomic.Bool
 	closed  atomic.Bool
+
+	// embedded is the in-process service in embedded mode, whose KV
+	// transaction backs swapRecord; nil on the remote transport.
+	embedded qbservice.QuicBaaS
 }
 
 // NewSDKStorage creates a new SDK-based Storage implementation.

@@ -15,10 +15,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
@@ -106,21 +109,29 @@ func (realInvitationClock) Now() time.Time { return time.Now() }
 // only the interface cannot confer tenant ownership, and a caller that must
 // (the system admin's tenant-provisioning flow) holds the concrete service.
 // Assigning the result to an InvitationServicer still works everywhere it did.
+//
+// It refuses, with ErrInvitationStoreUnconditional, an invitation DAO that
+// cannot do the conditional write every invitation transition goes through.
 func NewInvitationService(
 	logger *logging.Logger,
 	invitationDAO datastore.InvitationDAO,
 	userDAO datastore.UserDAO,
-) *InvitationService {
+) (*InvitationService, error) {
 	return NewInvitationServiceWithExpiry(logger, invitationDAO, userDAO, DefaultInvitationExpiry)
 }
 
-// NewInvitationServiceWithExpiry creates a new InvitationService with custom default expiry.
+// NewInvitationServiceWithExpiry creates a new InvitationService with custom
+// default expiry. It refuses, with ErrInvitationStoreUnconditional, an
+// invitation DAO that cannot do the conditional write.
 func NewInvitationServiceWithExpiry(
 	logger *logging.Logger,
 	invitationDAO datastore.InvitationDAO,
 	userDAO datastore.UserDAO,
 	defaultExpiry time.Duration,
-) *InvitationService {
+) (*InvitationService, error) {
+	if !invitationtx.Supports(invitationDAO) {
+		return nil, ErrInvitationStoreUnconditional{DAO: fmt.Sprintf("%T", invitationDAO)}
+	}
 	if defaultExpiry <= 0 {
 		defaultExpiry = DefaultInvitationExpiry
 	}
@@ -130,8 +141,23 @@ func NewInvitationServiceWithExpiry(
 		userDAO:       userDAO,
 		defaultExpiry: defaultExpiry,
 		clk:           realInvitationClock{},
-	}
+	}, nil
 }
+
+// ErrInvitationStoreUnconditional refuses an invitation DAO whose storage
+// has no atomic conditional write: an invitation service on it could only
+// apply its transitions unconditionally, so none is built (#3359).
+type ErrInvitationStoreUnconditional struct {
+	// DAO is the Go type of the refused DAO.
+	DAO string
+}
+
+func (e ErrInvitationStoreUnconditional) Error() string {
+	return fmt.Sprintf("invitation service: the invitation store %s has no atomic conditional write", e.DAO)
+}
+
+// Unwrap is invitationtx.ErrUnsupported.
+func (e ErrInvitationStoreUnconditional) Unwrap() error { return invitationtx.ErrUnsupported }
 
 // InvitationService satisfies the tenant-scoped interface every transport
 // holder consumes; the owner-minting method it additionally carries is
@@ -160,7 +186,7 @@ func (s *InvitationService) Create(
 	ctx context.Context,
 	req *CreateInvitationRequest,
 ) (*entities.Invitation, error) {
-	return s.create(ctx, req, entities.NewInvitation, s.checkRoleListed)
+	return s.create(ctx, req, entities.NewInvitation, s.checkRoleListed, nil)
 }
 
 // SetRoleLister wires the tenant IAM role list Create checks a role
@@ -235,6 +261,7 @@ func (s *InvitationService) create(
 	req *CreateInvitationRequest,
 	newInvitation invitationFactory,
 	checkRole func(ctx context.Context, tenantID, role string) error,
+	prepare func(ctx context.Context, invitation *entities.Invitation) error,
 ) (*entities.Invitation, error) {
 	if req == nil {
 		return nil, ErrInvalidInvitation{Reason: "request cannot be nil"}
@@ -269,16 +296,6 @@ func (s *InvitationService) create(
 		"invited_by", req.InvitedByID,
 	)
 
-	// Check if email is already registered in the tenant
-	exists, err := s.emailExistsInTenant(ctx, req.Email, req.TenantID)
-	if err != nil {
-		s.logger.Error(err, "failed to check if email exists in tenant")
-		return nil, err
-	}
-	if exists {
-		return nil, ErrEmailAlreadyRegistered{Email: req.Email, TenantID: req.TenantID}
-	}
-
 	// Determine expiry duration
 	expiry := req.ExpiresIn
 	if expiry <= 0 {
@@ -291,12 +308,29 @@ func (s *InvitationService) create(
 		return nil, ErrInvitationSaveFailed{Cause: err}
 	}
 
+	// Check if email is already registered in the tenant. A user registered
+	// against this very record that never completed it is a stale
+	// redemption the new token takes over, not a registered user (#3359).
+	exists, err := s.emailExistsInTenant(ctx, req.Email, req.TenantID, invitation.ID)
+	if err != nil {
+		s.logger.Error(err, "failed to check if email exists in tenant")
+		return nil, err
+	}
+	if exists {
+		return nil, ErrEmailAlreadyRegistered{Email: req.Email, TenantID: req.TenantID}
+	}
+
+	if prepare != nil {
+		if err := prepare(ctx, invitation); err != nil {
+			return nil, err
+		}
+	}
+
 	// One save, so an invitation is never persisted in a state its caller did
 	// not ask for. Marking a saved invitation afterwards would leave an
 	// ordinary, redeemable invitation behind whenever the second write failed.
-	if err := s.invitationDAO.Save(ctx, invitation); err != nil {
-		s.logger.Error(err, "failed to save invitation")
-		return nil, ErrInvitationSaveFailed{Cause: err}
+	if err := s.saveNew(ctx, invitation); err != nil {
+		return nil, err
 	}
 
 	s.logger.Info("invitation created",
@@ -307,6 +341,116 @@ func (s *InvitationService) create(
 	)
 
 	return invitation, nil
+}
+
+// saveNew persists a new invitation. An owner invitation replaces the
+// tenant's one record only while that record is not accepted: a reissue that
+// read the tenant as ownerless before its owner redeemed the last token
+// must not put a pending record over the accepted one (#3359).
+func (s *InvitationService) saveNew(ctx context.Context, invitation *entities.Invitation) error {
+	if !invitation.InitialAdmin {
+		if err := s.invitationDAO.Save(ctx, invitation); err != nil {
+			s.logger.Error(err, "failed to save invitation")
+			return ErrInvitationSaveFailed{Cause: err}
+		}
+		return nil
+	}
+	var readErr error
+	err := invitationtx.SaveIf(ctx, s.invitationDAO, invitation, s.ownerSlotOpen(ctx, &readErr))
+	if readErr != nil {
+		s.logger.Error(readErr, "failed to read whether a user completes the owner invitation")
+		return ErrInvitationSaveFailed{Cause: readErr}
+	}
+	if errors.Is(err, invitationtx.ErrConditionFailed) {
+		return errTenantOwnerInvitationAccepted{TenantID: invitation.TenantID}
+	}
+	if err != nil {
+		s.logger.Error(err, "failed to save owner invitation")
+		return ErrInvitationSaveFailed{Cause: err}
+	}
+	return nil
+}
+
+// ownerSlotOpen admits an owner invitation over the tenant's record while
+// there is none or it does not hold the owner slot (holdsOwnerSlot). A
+// failed user read refuses the write and is reported through readErr.
+func (s *InvitationService) ownerSlotOpen(ctx context.Context, readErr *error) func(*entities.Invitation) bool {
+	return func(current *entities.Invitation) bool {
+		if current == nil {
+			return true
+		}
+		held, err := s.holdsOwnerSlot(ctx, current)
+		if err != nil {
+			*readErr = err
+			return false
+		}
+		return !held
+	}
+}
+
+// holdsOwnerSlot reports whether an owner record keeps its tenant's owner
+// slot: it is accepted and the stored user it names completes that
+// acceptance (completedBy). An acceptance naming a user no stored user
+// completes, such as an accept for a user that never registered, does not
+// make the tenant owned, so a reissue may replace it (#3359).
+func (s *InvitationService) holdsOwnerSlot(ctx context.Context, inv *entities.Invitation) (bool, error) {
+	if inv.Status != entities.InvitationStatusAccepted {
+		return false, nil
+	}
+	user, err := s.storedUser(ctx, inv.AcceptedByID)
+	if err != nil {
+		return false, err
+	}
+	return completedBy(inv, user), nil
+}
+
+// stillPending admits a transition of inv only from the record it was read
+// as: stored, pending and holding the same token. A reissue that replaced
+// the token in the meantime, or a concurrent accept, refuses it.
+func stillPending(inv *entities.Invitation) func(current *entities.Invitation) bool {
+	return func(current *entities.Invitation) bool {
+		return current != nil && current.Status == entities.InvitationStatusPending && holdsToken(current, inv.Token)
+	}
+}
+
+// unacceptedAs is the condition of a delete: the stored record is the one
+// that was read (same token, same status) and is not accepted. A record
+// already gone allows it.
+func unacceptedAs(inv *entities.Invitation) func(current *entities.Invitation) bool {
+	token, status := inv.Token, inv.Status
+	return func(current *entities.Invitation) bool {
+		return current == nil ||
+			current.Status != entities.InvitationStatusAccepted &&
+				current.Status == status && holdsToken(current, token)
+	}
+}
+
+// transitionRefused names why a conditional transition of the invitation
+// read by token found the stored record changed under it.
+func (s *InvitationService) transitionRefused(ctx context.Context, id uint64, token string) error {
+	current, err := s.invitationDAO.Get(ctx, id)
+	if err != nil {
+		if errors.Is(err, datastore.ErrRecordNotFound) {
+			return ErrInvitationNotFound{Token: token}
+		}
+		// A failed read explains nothing about the refusal: it is a
+		// storage failure, not a missing invitation (#3359).
+		s.logger.Error(err, "failed to re-read an invitation after a refused write", "invitation_id", id)
+		return ErrInvitationSaveFailed{Cause: err}
+	}
+	if !holdsToken(current, token) {
+		return ErrInvitationNotFound{Token: token}
+	}
+	switch current.Status {
+	case entities.InvitationStatusAccepted:
+		return ErrInvitationAlreadyAccepted{Token: token}
+	case entities.InvitationStatusRevoked:
+		return ErrInvitationAlreadyRevoked{Token: token}
+	case entities.InvitationStatusExpired:
+		return ErrInvitationExpired{Token: token}
+	default:
+		return ErrInvalidInvitationStatus{Status: string(current.Status)}
+	}
 }
 
 // CreateInitialAdmin creates the invitation that provisions a tenant's FIRST
@@ -331,7 +475,7 @@ func (s *InvitationService) CreateInitialAdmin(
 	req *CreateInvitationRequest,
 ) (*entities.Invitation, error) {
 
-	invitation, err := s.create(ctx, req, entities.NewInitialAdminInvitation, nil)
+	invitation, err := s.create(ctx, req, entities.NewInitialAdminInvitation, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -423,16 +567,40 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 	now := s.clk.Now()
 	if invitation.IsExpired(now) {
 		invitation.Expire(now)
-		if saveErr := s.invitationDAO.Save(ctx, invitation); saveErr != nil {
+		// Expire only the record that was read: a reissue that replaced
+		// it with a fresh token is not marked expired.
+		if saveErr := invitationtx.SaveIf(ctx, s.invitationDAO, invitation, stillPending(invitation)); saveErr != nil {
 			s.logger.Error(saveErr, "failed to update expired invitation")
 		}
 		return ErrInvitationExpired{Token: token}
 	}
 
-	// Mark as accepted
-	invitation.Accept(now)
+	// Only the user registered against this invitation accepts it, so an
+	// accepted record always names the user that completes it (#3359).
+	user, err := s.storedUser(ctx, userID)
+	if err != nil {
+		s.logger.Error(err, "failed to read the accepting user")
+		return ErrInvitationSaveFailed{Cause: err}
+	}
+	if !registeredAgainst(invitation, user) {
+		return ErrInvalidInvitation{Reason: "the user is not registered against this invitation"}
+	}
+	if !sameIssuance(invitation, user) {
+		return ErrInvalidInvitation{Reason: "the user registered against an earlier issuance of this invitation"}
+	}
 
-	if err := s.invitationDAO.Save(ctx, invitation); err != nil {
+	// Mark as accepted, only from the pending record that was read: a
+	// reissue or another accept in between refuses it (#3359).
+	// The accepting user is recorded in the same write, so the record names
+	// the one redemption that completed it (completedBy).
+	invitation.Accept(now)
+	invitation.AcceptedByID = userID
+
+	err = invitationtx.SaveIf(ctx, s.invitationDAO, invitation, stillPending(invitation))
+	if errors.Is(err, invitationtx.ErrConditionFailed) {
+		return s.transitionRefused(ctx, invitation.ID, token)
+	}
+	if err != nil {
 		s.logger.Error(err, "failed to save accepted invitation")
 		return ErrInvitationSaveFailed{Cause: err}
 	}
@@ -445,6 +613,22 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 	)
 
 	return nil
+}
+
+// storedUser returns the stored user with the given ID, or nil when there
+// is none. A failed read is returned, never taken for a missing user.
+func (s *InvitationService) storedUser(ctx context.Context, userID uint64) (*entities.User, error) {
+	if userID == 0 {
+		return nil, nil
+	}
+	user, err := s.userDAO.Get(ctx, userID)
+	if errors.Is(err, datastore.ErrRecordNotFound) || errors.As(err, new(quicbaas.ErrNotFound)) || quicbaas.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return user, nil
 }
 
 // Revoke marks an invitation as revoked.
@@ -480,9 +664,16 @@ func (s *InvitationService) Revoke(ctx context.Context, id uint64, revokerID uin
 		return ErrInvalidInvitationStatus{Status: string(invitation.Status)}
 	}
 
+	// Revoke only the pending record that was read: an accept or reissue in
+	// between keeps its record (#3359).
+	read := stillPending(invitation)
 	invitation.Revoke(s.clk.Now())
 
-	if err := s.invitationDAO.Save(ctx, invitation); err != nil {
+	err = invitationtx.SaveIf(ctx, s.invitationDAO, invitation, read)
+	if errors.Is(err, invitationtx.ErrConditionFailed) {
+		return s.transitionRefused(ctx, invitation.ID, invitation.Token)
+	}
+	if err != nil {
 		s.logger.Error(err, "failed to save revoked invitation")
 		return ErrInvitationSaveFailed{Cause: err}
 	}
@@ -551,8 +742,18 @@ func (s *InvitationService) CleanupExpired(ctx context.Context) (int, error) {
 
 			// Check if expired
 			if invitation.IsExpired(now) {
+				// Expire only the pending record that was read: one accepted
+				// or reissued since keeps its record (#3359).
+				read := stillPending(invitation)
 				invitation.Expire(now)
-				if saveErr := s.invitationDAO.Save(ctx, invitation); saveErr != nil {
+				saveErr := invitationtx.SaveIf(ctx, s.invitationDAO, invitation, read)
+				if errors.Is(saveErr, invitationtx.ErrConditionFailed) {
+					s.logger.Debug("invitation changed before it could be expired",
+						"invitation_id", invitation.ID,
+						"reason", s.transitionRefused(ctx, invitation.ID, invitation.Token))
+					continue
+				}
+				if saveErr != nil {
 					s.logger.Error(saveErr, "failed to mark invitation as expired",
 						"invitation_id", invitation.ID)
 					continue
@@ -596,7 +797,13 @@ func (s *InvitationService) Delete(ctx context.Context, id uint64) error {
 		return ErrInvalidInvitation{Reason: "an accepted invitation is the record of a finished redemption and cannot be deleted"}
 	}
 
-	if err := s.invitationDAO.Delete(ctx, invitation); err != nil {
+	// Delete only the unaccepted record that was read: a redemption in
+	// between keeps its accepted record (#3359).
+	err = invitationtx.DeleteIf(ctx, s.invitationDAO, invitation, unacceptedAs(invitation))
+	if errors.Is(err, invitationtx.ErrConditionFailed) {
+		return s.transitionRefused(ctx, invitation.ID, invitation.Token)
+	}
+	if err != nil {
 		s.logger.Error(err, "failed to delete invitation")
 		return ErrInvitationSaveFailed{Cause: err}
 	}
@@ -607,17 +814,16 @@ func (s *InvitationService) Delete(ctx context.Context, id uint64) error {
 }
 
 // emailExistsInTenant checks if an email is already registered in the tenant.
-func (s *InvitationService) emailExistsInTenant(ctx context.Context, email, tenantID string) (bool, error) {
+func (s *InvitationService) emailExistsInTenant(ctx context.Context, email, tenantID string, invitationID uint64) (bool, error) {
 	pageQuery := datastore.NewPageQuery()
 	pageQuery.PageSize = 100
 
-	var found bool
+	var matches []*entities.User
 
 	err := s.userDAO.ForEachPage(ctx, pageQuery, func(result datastore.PageResult[*entities.User]) error {
 		for _, user := range result.Entities {
 			if user.Email == email && user.TenantID == tenantID {
-				found = true
-				return datastore.ErrStopIteration
+				matches = append(matches, user)
 			}
 		}
 		return nil
@@ -627,31 +833,48 @@ func (s *InvitationService) emailExistsInTenant(ctx context.Context, email, tena
 		return false, err
 	}
 
-	return found, nil
+	for _, user := range matches {
+		if user.InvitationID == 0 || user.InvitationID != invitationID {
+			return true, nil
+		}
+		// Registered against the record this invitation replaces: it
+		// counts only once it completed that record's acceptance.
+		current, err := s.invitationDAO.Get(ctx, invitationID)
+		if err != nil {
+			if errors.Is(err, datastore.ErrRecordNotFound) {
+				continue
+			}
+			return false, err
+		}
+		if completedBy(current, user) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // holdsToken reports whether the record a token lookup returned still holds
 // that token. A tenant's owner invitation is one record (its id is the
-// tenant's, entities.OwnerInvitationID), so a re-issue overwrites the record
+// tenant's, see entities.NewInitialAdminInvitation), so a re-issue overwrites the record
 // with a new token; an index entry left for the old token must not redeem it.
 func holdsToken(inv *entities.Invitation, token string) bool {
 	return inv != nil && inv.Token == token
 }
 
 // TenantHasOwner reports whether the tenant has an owner: a stored user of the
-// tenant marked its owner. It is the tenant's ownership state, whichever way
-// the owner came to be (an accepted owner invitation, or registration), and
-// independent of the tenant's invitations.
+// tenant marked its owner whose ownership is finished. An owner made by
+// registration, with no invitation, is; one who registered through an
+// invitation is once that invitation is accepted, so a stale, unfinished
+// owner registration does not block reissuing the owner invitation.
 func (s *InvitationService) TenantHasOwner(ctx context.Context, tenantID string) (bool, error) {
 	pageQuery := datastore.NewPageQuery()
 	pageQuery.PageSize = 100
 
-	var found bool
+	var candidates []*entities.User
 	err := s.userDAO.ForEachPage(ctx, pageQuery, func(result datastore.PageResult[*entities.User]) error {
 		for _, user := range result.Entities {
 			if user != nil && user.TenantID == tenantID && user.IsTenantOwner {
-				found = true
-				return datastore.ErrStopIteration
+				candidates = append(candidates, user)
 			}
 		}
 		return nil
@@ -659,5 +882,64 @@ func (s *InvitationService) TenantHasOwner(ctx context.Context, tenantID string)
 	if err != nil && err != datastore.ErrStopIteration {
 		return false, err
 	}
-	return found, nil
+	for _, user := range candidates {
+		owner, err := s.ownsByInvitation(ctx, user)
+		if err != nil {
+			return false, err
+		}
+		if owner {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ownsByInvitation reports whether an owner-flagged user really owns the
+// tenant: a user made owner some other way (no invitation) does, and a user
+// who registered through an invitation does only once that invitation is
+// accepted. A registration whose accept never landed, or whose invitation
+// was since reissued, does not block a new owner invitation (#3359).
+func (s *InvitationService) ownsByInvitation(ctx context.Context, user *entities.User) (bool, error) {
+	if user.InvitationID == 0 {
+		return true, nil
+	}
+	inv, err := s.invitationDAO.Get(ctx, user.InvitationID)
+	if err != nil {
+		if errors.Is(err, datastore.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return completedBy(inv, user), nil
+}
+
+// completedBy reports whether inv is the accepted redemption of user: the
+// invitation the user registered with, accepted, and addressed to the
+// user's email in the user's tenant. A tenant's owner invitation keeps its
+// record ID when it is reissued, so the status alone would let a recipient
+// superseded by a replacement reach the tenant once the replacement is
+// accepted; the binding to the recipient refuses them (#3359).
+func completedBy(inv *entities.Invitation, user *entities.User) bool {
+	return registeredAgainst(inv, user) && sameIssuance(inv, user) &&
+		inv.Status == entities.InvitationStatusAccepted &&
+		inv.AcceptedByID == user.ID
+}
+
+// registeredAgainst reports whether user is registered against inv: it
+// names the record, its workspace and exactly its email. A different
+// spelling of the email is a different user (#3359).
+func registeredAgainst(inv *entities.Invitation, user *entities.User) bool {
+	return inv != nil && user != nil &&
+		user.InvitationID == inv.ID &&
+		user.TenantID == inv.TenantID &&
+		user.Email == inv.Email
+}
+
+// sameIssuance reports whether user registered against the invitation's
+// current issuance. A reissue keeps the record ID but is a new issuance, so a
+// registration that redeemed an earlier one neither accepts nor completes it;
+// a user with no recorded issuance never matches (#3359).
+func sameIssuance(inv *entities.Invitation, user *entities.User) bool {
+	return inv != nil && user != nil &&
+		user.InvitationIssuanceID != "" && user.InvitationIssuanceID == inv.IssuanceID
 }

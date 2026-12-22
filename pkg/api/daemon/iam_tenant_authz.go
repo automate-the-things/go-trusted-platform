@@ -2,13 +2,20 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/guardedcredential"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
+	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -122,59 +129,195 @@ func admitUnboundCaller(ctx context.Context) error {
 	return status.Error(codes.PermissionDenied, ErrUnboundCaller{}.Error())
 }
 
-// callerUserID returns the authenticated caller's numeric user id: the
-// subject of a platform token (gRPC, QUIC or MCP) or the IAM user id an mTLS
-// identity resolved to. It reports false when the caller has none, or when
-// the id is not a positive decimal integer.
-func callerUserID(ctx context.Context) (uint64, bool) {
-	id, err := strconv.ParseUint(callerSubject(ctx), 10, 64)
-	if err != nil || id == 0 {
-		return 0, false
-	}
-	return id, true
+// callerTransport names the transport an authenticated caller arrived on.
+type callerTransport string
+
+const (
+	callerTransportGRPC callerTransport = "grpc"
+	callerTransportREST callerTransport = "rest"
+	callerTransportQUIC callerTransport = "quic"
+	callerTransportMCP  callerTransport = "mcp"
+)
+
+// callerCredential names what an authenticated caller proved its identity
+// with.
+type callerCredential string
+
+const (
+	callerCredentialToken       callerCredential = "token"
+	callerCredentialCertificate callerCredential = "certificate"
+	callerCredentialSession     callerCredential = "session"
+)
+
+// authenticatedCaller is the verified caller of a request: the transport it
+// came over, the credential it proved itself with, and the names that
+// credential binds it to.
+type authenticatedCaller struct {
+	Transport  callerTransport
+	Credential callerCredential
+	// Subject is a token's or session's subject: a decimal IAM user id, or
+	// an e-mail that has to be resolved to one. A certificate has none: its
+	// common name, and an ID derived from it, never name an IAM user.
+	Subject string
+	// Emails are the e-mail addresses the credential binds the caller to: a
+	// certificate's one SAN e-mail address, or an IAM session's e-mail.
+	Emails []string
+	// SANEmails is the number of SAN e-mail addresses of a certificate.
+	// Only a certificate with exactly one names a user; one with several
+	// is refused (#3359).
+	SANEmails int
 }
 
-// callerSubject returns the verified caller's raw subject: a decimal IAM
-// user id, or a login name or email that has to be resolved to one.
-func callerSubject(ctx context.Context) string {
-	subject, _ := callerPrincipal(ctx)
-	return subject
-}
-
-// callerPrincipal returns the verified caller's raw subject and, from the
-// same credential, the other names it carries (the mTLS certificate email
-// and common name, or the IAM session email).
-func callerPrincipal(ctx context.Context) (string, []string) {
-	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-		return authCtx.Subject, nil
-	} else if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-		return authCtx.Subject, nil
-	} else if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-		return authCtx.Subject, nil
-	} else if identity := IdentityFromContext(ctx); identity != nil {
-		return identity.UserID, []string{identity.Email, identity.Name}
-	} else if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-		// The webservice REST path stores the verified platform token here.
-		return authCtx.Subject, nil
-	} else if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
-		// The webservice REST path stores a verified IAM session here.
-		return session.UserID(), []string{session.Email()}
-	}
-	return "", nil
-}
-
-// callerEmails returns the verified caller's login names or emails, in
-// order and without blanks or repeats, for resolution to a stored IAM user.
-func callerEmails(ctx context.Context) []string {
-	subject, aliases := callerPrincipal(ctx)
+// names returns the names that may resolve to the caller's IAM user, in
+// order and without duplicates.
+func (c authenticatedCaller) names() []string {
 	var out []string
-	for _, v := range append([]string{subject}, aliases...) {
+	for _, v := range append([]string{c.Subject}, c.Emails...) {
 		if v == "" || slices.Contains(out, v) {
 			continue
 		}
 		out = append(out, v)
 	}
 	return out
+}
+
+// bearerCaller is a caller authenticated by a token whose subject is subject.
+func bearerCaller(transport callerTransport, subject string) authenticatedCaller {
+	return authenticatedCaller{Transport: transport, Credential: callerCredentialToken, Subject: subject}
+}
+
+// certificateCaller is a caller authenticated by a verified client
+// certificate whose SAN e-mail addresses are emails. It is the one rule of
+// every transport: the certificate names a user only through exactly one
+// SAN e-mail address; with none it names nobody, and with several it is
+// refused, since no address is more the holder's than another (#3359).
+func certificateCaller(transport callerTransport, emails []string) authenticatedCaller {
+	c := authenticatedCaller{Transport: transport, Credential: callerCredentialCertificate, SANEmails: len(emails)}
+	if len(emails) == 1 {
+		c.Emails = []string{emails[0]}
+	}
+	return c
+}
+
+// leafEmails returns the SAN e-mail addresses of leaf, or none for nil.
+func leafEmails(leaf *x509.Certificate) []string {
+	if leaf == nil {
+		return nil
+	}
+	return leaf.EmailAddresses
+}
+
+// verifiedLeaf returns the leaf of the first verified chain of state, or nil.
+func verifiedLeaf(state *tls.ConnectionState) *x509.Certificate {
+	if state == nil || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+		return nil
+	}
+	return state.VerifiedChains[0][0]
+}
+
+// authenticatedCallerFromContext returns the verified caller of ctx on every
+// transport. The boolean is false for a caller with no identity, such as the
+// Unix-socket operator.
+//
+// A REST caller is the one the route's scope guard admitted, with its bearer
+// token or verified client certificate. A gRPC grant is bound only for a
+// token; a gRPC client certificate is the mTLS interceptor's identity. A
+// QUIC or MCP grant with no token on ctx is the connection's verified client
+// certificate. The webservice middleware stores a REST token or IAM session.
+func authenticatedCallerFromContext(ctx context.Context) (authenticatedCaller, bool) {
+	if credential, ok := guardedcredential.FromContext(ctx); ok {
+		if credential.Certificate != nil {
+			return certificateCaller(callerTransportREST, leafEmails(credential.Certificate)), true
+		}
+		if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return bearerCaller(callerTransportREST, authCtx.Subject), true
+		}
+	}
+	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return bearerCaller(callerTransportGRPC, authCtx.Subject), true
+	}
+	if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		if token, _ := quic.TokenFromContext(ctx); token != "" {
+			return bearerCaller(callerTransportQUIC, authCtx.Subject), true
+		}
+		return certificateCaller(callerTransportQUIC, leafEmails(verifiedLeaf(quic.ConnectionTLS(ctx)))), true
+	}
+	if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		if mcp.TokenFromContext(ctx) != "" {
+			return bearerCaller(callerTransportMCP, authCtx.Subject), true
+		}
+		state, _, _ := channelbind.ConnectionTLS(ctx)
+		return certificateCaller(callerTransportMCP, leafEmails(verifiedLeaf(state))), true
+	}
+	if identity := IdentityFromContext(ctx); identity != nil {
+		// Emails are the certificate's SAN e-mail addresses; ID and UserID
+		// come from the common name or another field the issuer did not
+		// bind to an account, so they never name an IAM user (#3359).
+		emails := identity.Emails
+		if emails == nil && identity.Email != "" {
+			emails = []string{identity.Email}
+		}
+		return certificateCaller(callerTransportGRPC, emails), true
+	}
+	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return bearerCaller(callerTransportREST, authCtx.Subject), true
+	}
+	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+		c := authenticatedCaller{Transport: callerTransportREST, Credential: callerCredentialSession, Subject: session.UserID()}
+		if email := session.Email(); email != "" {
+			c.Emails = []string{email}
+		}
+		return c, true
+	}
+	return authenticatedCaller{}, false
+}
+
+// callerIAMUser decides the IAM user the caller of ctx acts as, the same way
+// on gRPC, REST, QUIC and MCP. A token or session names its user by a
+// decimal subject, or else by a name resolver finds by e-mail. A certificate
+// names its user only through its one SAN e-mail address, if that resolves
+// to a stored user; a certificate with several is
+// ErrCertificateEmailsAmbiguous. A caller with no identity is ErrCallerNotSignedIn.
+func callerIAMUser(ctx context.Context, resolver inviterResolver, logger *slog.Logger) (uint64, error) {
+	caller, _ := authenticatedCallerFromContext(ctx)
+	if caller.Credential != callerCredentialCertificate {
+		if id, err := strconv.ParseUint(caller.Subject, 10, 64); err == nil && id != 0 {
+			return id, nil
+		}
+	}
+	if caller.Credential == callerCredentialCertificate && caller.SANEmails > 1 {
+		return 0, ErrCertificateEmailsAmbiguous{Count: caller.SANEmails}
+	}
+	if resolver == nil {
+		return 0, status.Error(codes.FailedPrecondition, "the caller has no user id to record as the inviter")
+	}
+	names := caller.names()
+	if len(names) == 0 {
+		// No identity at all (the Unix-socket operator), or a certificate
+		// with no SAN e-mail: question 5.
+		return 0, ErrCallerNotSignedIn{}
+	}
+	for _, name := range names {
+		user, err := resolver.GetByEmail(ctx, name)
+		if err != nil {
+			var notFound platformservice.ErrUserNotFound
+			if errors.As(err, &notFound) {
+				continue
+			}
+			var unusable ErrInviterIDNotUsable
+			if errors.As(err, &unusable) {
+				return 0, status.Error(codes.FailedPrecondition, unusable.Error())
+			}
+			if logger != nil {
+				logger.Error("failed to resolve the inviter", "error", err)
+			}
+			return 0, status.Error(codes.Internal, "failed to resolve the inviter")
+		}
+		if user != nil && user.ID != 0 {
+			return user.ID, nil
+		}
+	}
+	return 0, ErrCallerNotSignedIn{Name: names[0]}
 }
 
 // authorizeIAMTenant refuses an IAM request that names a tenant other than

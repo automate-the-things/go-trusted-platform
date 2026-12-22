@@ -53,6 +53,23 @@ type TenantGRPCServer struct {
 	// permissions decides tenant:write for the owner-invitation caller; nil
 	// refuses every owner invitation (no decision point, no permission).
 	permissions permissionDecider
+	// grants reads the caller's IAM user, whose roles, groups and metadata
+	// the decision is made with; nil refuses every owner invitation.
+	grants grantsResolver
+}
+
+// grantsResolver reads one IAM user by its ID in a tenant;
+// restiam.QuicBaaSIAMAdapter satisfies it.
+type grantsResolver interface {
+	GetUser(ctx context.Context, tenantID, userID string) (*sdkiam.User, error)
+}
+
+// SetGrantsResolver wires the IAM directory the owner-invitation decision
+// resolves the caller's grants from. Without it every owner invitation is
+// refused, so a caller outside this package that builds a tenant server
+// sets it next to SetPermissionDecider.
+func (s *TenantGRPCServer) SetGrantsResolver(g grantsResolver) {
+	s.grants = g
 }
 
 // inviterResolver maps a verified caller's certificate or session email to
@@ -360,7 +377,10 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 	// has at most one live owner invitation, whose record is keyed by the
 	// tenant: issuing again replaces it, so the old token stops working.
 	// That is how a system admin recovers an invitation whose token never
-	// reached them.
+	// reached them. The check below reads before the write, so the write
+	// itself is conditional too: the record is replaced only while it is
+	// absent or unaccepted, and an owner who redeemed the last token in
+	// between keeps the accepted record (AlreadyExists here) (#3359).
 	if err := s.refuseSecondOwner(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -401,8 +421,37 @@ func (s *TenantGRPCServer) authorizeOwnerInvitation(ctx context.Context, inviter
 	if s.permissions == nil {
 		return status.Error(codes.PermissionDenied, "no IAM decision point is wired to grant tenant:write")
 	}
+	if s.grants == nil {
+		return status.Error(codes.PermissionDenied, "no IAM directory is wired to resolve the caller's grants")
+	}
+	// The decision is made for the authenticated subject with the grants
+	// IAM holds for it, never the roles a transport put on the request: a
+	// certificate caller's transport role or a native gRPC caller's empty
+	// one would otherwise decide (#3359). The authenticated tenant is the
+	// request's TenantID (docs/SPEC.md); authorizeSystemTenant has admitted
+	// only a system-tenant caller, so an unbound tenant falls back to it.
+	tenantID, _ := callerTenant(ctx)
+	if tenantID == "" {
+		tenantID = s.systemTenantID
+	}
+	subject := strconv.FormatUint(inviterID, 10)
+	user, err := s.grants.GetUser(ctx, tenantID, subject)
+	if err != nil || user == nil {
+		s.logger.Error("failed to resolve the caller's IAM grants", "subject", subject, "tenant", tenantID, "error", err)
+		return status.Error(codes.PermissionDenied, "the caller's IAM grants could not be resolved")
+	}
+	if !certificateUserActive(user) {
+		return status.Error(codes.PermissionDenied, "the caller's IAM user is not active")
+	}
 	resp, err := s.permissions.Check(ctx, &sdkiam.CheckRequest{
-		Subject:  sdkiam.CheckSubject{ID: strconv.FormatUint(inviterID, 10), TenantID: s.systemTenantID},
+		Subject: sdkiam.CheckSubject{
+			ID:         subject,
+			TenantID:   tenantID,
+			Roles:      user.Roles,
+			Groups:     user.Groups,
+			Attributes: certificateUserAttributes(user),
+		},
+		TenantID: tenantID,
 		Action:   ownerInvitationAction,
 		Resource: ownerInvitationResource,
 	})
@@ -418,52 +467,11 @@ func (s *TenantGRPCServer) authorizeOwnerInvitation(ctx context.Context, inviter
 
 // resolveInviterID returns the canonical IAM user id of the verified
 // caller. A decimal subject is already that id; a login name or
-// certificate email is looked up through the wired IAM-backed resolver.
+// certificate SAN e-mail is looked up through the wired IAM-backed resolver.
 // The caller is refused FailedPrecondition when no resolver is wired, no
 // IAM user matches, or the IAM user's id is not a positive decimal.
 func (s *TenantGRPCServer) resolveInviterID(ctx context.Context) (uint64, error) {
-	return resolveCallerUserID(ctx, s.inviters, s.logger)
-}
-
-// resolveCallerUserID returns the caller's numeric IAM user id: a numeric
-// subject as is, otherwise the stored IAM user found by one of the caller's
-// verified emails (a login session carries an email as its subject). The
-// initial-admin flow and the invitation server record inviters and revokers
-// through it. A caller with no IAM identity, or whose names match no stored
-// IAM user, is refused with ErrCallerNotSignedIn (owner question 5).
-func resolveCallerUserID(ctx context.Context, resolver inviterResolver, logger *slog.Logger) (uint64, error) {
-	if id, ok := callerUserID(ctx); ok {
-		return id, nil
-	}
-	if resolver == nil {
-		return 0, status.Error(codes.FailedPrecondition, "the caller has no user id to record as the inviter")
-	}
-	names := callerEmails(ctx)
-	if len(names) == 0 {
-		// No identity at all (the Unix-socket operator): question 5.
-		return 0, ErrCallerNotSignedIn{}
-	}
-	for _, name := range names {
-		user, err := resolver.GetByEmail(ctx, name)
-		if err != nil {
-			var notFound platformservice.ErrUserNotFound
-			if errors.As(err, &notFound) {
-				continue
-			}
-			var unusable ErrInviterIDNotUsable
-			if errors.As(err, &unusable) {
-				return 0, status.Error(codes.FailedPrecondition, unusable.Error())
-			}
-			if logger != nil {
-				logger.Error("failed to resolve the inviter", "error", err)
-			}
-			return 0, status.Error(codes.Internal, "failed to resolve the inviter")
-		}
-		if user != nil && user.ID != 0 {
-			return user.ID, nil
-		}
-	}
-	return 0, ErrCallerNotSignedIn{Name: names[0]}
+	return callerIAMUser(ctx, s.inviters, s.logger)
 }
 
 // UpdateTenant updates tenant metadata.

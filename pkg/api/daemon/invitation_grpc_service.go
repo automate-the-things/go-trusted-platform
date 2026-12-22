@@ -63,7 +63,7 @@ func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error
 	if s.logger != nil {
 		logger = s.logger.Slog()
 	}
-	return resolveCallerUserID(ctx, s.inviters, logger)
+	return callerIAMUser(ctx, s.inviters, logger)
 }
 
 // verifiedActor is the user recorded as the inviter or revoker: always the
@@ -72,13 +72,11 @@ func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error
 // IAM user, the local Unix-socket operator (no tenant binding, admitted by
 // peer credentials), may name the actor itself, as the CLI does.
 func (s *InvitationGRPCService) verifiedActor(ctx context.Context, requested uint64, field string) (uint64, error) {
-	if _, bound := callerTenant(ctx); !bound && requested != 0 {
-		if _, ok := callerUserID(ctx); !ok {
-			if err := admitUnboundCaller(ctx); err != nil {
-				return 0, err
-			}
-			return requested, nil
+	if _, signedIn := authenticatedCallerFromContext(ctx); !signedIn && requested != 0 {
+		if err := admitUnboundCaller(ctx); err != nil {
+			return 0, err
 		}
+		return requested, nil
 	}
 	id, err := s.callerUserID(ctx)
 	if err != nil {
@@ -147,12 +145,16 @@ func invitationErrorCode(err error) codes.Code {
 		alreadyRevoke platformservice.ErrInvitationAlreadyRevoked
 		badStatus     platformservice.ErrInvalidInvitationStatus
 	)
+	// A conflict with existing state (the tenant already has an owner) is
+	// typed by the service without an exported error.
+	var conflict interface{ Conflict() bool }
 	switch {
 	case errors.As(err, &notFound):
 		return codes.NotFound
 	case errors.As(err, &invalid):
 		return codes.InvalidArgument
-	case errors.As(err, &registered):
+	case errors.As(err, &registered),
+		errors.As(err, &conflict) && conflict.Conflict():
 		return codes.AlreadyExists
 	case errors.As(err, &expired),
 		errors.As(err, &accepted),
@@ -389,7 +391,8 @@ func (s *InvitationGRPCService) RevokeInvitation(
 	}, nil
 }
 
-// AcceptInvitation marks an invitation as accepted.
+// AcceptInvitation marks an invitation as accepted. The service accepts it
+// only for the user registered against it (#3359).
 func (s *InvitationGRPCService) AcceptInvitation(
 	ctx context.Context,
 	req *platformv1.AcceptInvitationRequest,
