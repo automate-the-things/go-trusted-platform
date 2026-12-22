@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	sdnzone "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
@@ -358,6 +359,88 @@ func TestInit_RejectedBackendRetryStartsNewFactory(t *testing.T) {
 	}
 	if a.daoFactory != factories[1] || !factories[1].IsStarted() {
 		t.Fatal("retry did not attach a new started factory")
+	}
+	if got, _ := a.sdnIPAMBackend(); got != "memory" {
+		t.Fatalf("retry resolved the backend to %q, want memory", got)
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != reference {
+		t.Fatalf("config backend after the retry = %q, want the reference %q", got, reference)
+	}
+}
+
+// TestInit_DatastoreBackedBackendRefusedThenRetried drives Init end to end
+// on a real embedded QuicBaaS factory with the IPAM backend given as a
+// kms:// reference, which only the datastores can resolve. The first
+// attempt resolves it to a backend platformd does not build: Init refuses
+// it after the datastores opened, stops the factory and detaches it. The
+// operator stores a supported backend, and the retry on the same App
+// starts a new factory, resolves the reference through it and passes the
+// backend check (#3430). Not parallel: it replaces initStoresFn.
+func TestInit_DatastoreBackedBackendRefusedThenRetried(t *testing.T) {
+	const kmsPath = "sdn/ipam-backend"
+	reference := "kms://" + kmsPath
+	a := secretsFileBackendApp(t, "memory")
+	a.SecretsConfig = &SecretsConfig{Enabled: true, LocalKMS: true}
+	a.SDNConfig.IPAM.Backend = reference
+
+	// The value the operator has stored at the reference when each
+	// attempt's datastores open.
+	stored := []string{"dht", "memory"}
+	var factories []*quicbaas.Factory
+	original := initStoresFn
+	initStoresFn = func(a *App) error {
+		if a.daoFactory == nil {
+			factory, err := quicbaas.NewFactory(quicbaas.MemoryTestConfig(t), a.Logger, nil)
+			if err != nil {
+				return err
+			}
+			if err := factory.Start(context.Background()); err != nil {
+				return err
+			}
+			factories = append(factories, factory)
+			a.daoFactory = factory
+			t.Cleanup(func() { _ = factory.Stop(context.Background()) })
+		}
+		if a.Storage == nil {
+			a.Storage = &objectStorageStub{}
+		}
+		store := a.secureBootSecretStore()
+		if store == nil {
+			return errors.New("the started factory serves no SecretsService")
+		}
+		_, err := store.StoreSecret(context.Background(), &service.StoreSecretRequest{
+			Name: kmsPath, Data: []byte(stored[len(factories)-1])})
+		return err
+	}
+	t.Cleanup(func() { initStoresFn = original })
+
+	_, err := a.Init(context.Background(), nil)
+	var target sdn.ErrIPAMBackendUnknown
+	if !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if len(factories) != 1 || !factories[0].IsClosed() {
+		t.Fatalf("the refused attempt did not stop its factory (%d factories)", len(factories))
+	}
+	if a.daoFactory != nil || a.Storage != nil || a.heldStores.anyHeld() {
+		t.Fatal("the refused attempt left its factory or storage handle attached")
+	}
+	if got := a.SDNConfig.IPAM.Backend; got != reference {
+		t.Fatalf("config backend after the refused attempt = %q, want the reference %q", got, reference)
+	}
+
+	// A provisioning listener outside its zone stops the retry at the
+	// next configuration check after the backend's, before the steps a
+	// unit test cannot run.
+	a.WebServices = []*v1.Config{{Name: "provisioning", TLSPort: 8081,
+		Surface: v1.SurfaceProvisioning, BindHost: "203.0.113.10"}}
+	_, err = a.Init(context.Background(), nil)
+	var wsErr ErrWebServiceValidation
+	if !errors.As(err, &wsErr) {
+		t.Fatalf("want the retry past the backend check, stopped at ErrWebServiceValidation, got %v", err)
+	}
+	if len(factories) != 2 || a.daoFactory != factories[1] || !factories[1].IsStarted() {
+		t.Fatalf("the retry did not attach a new started factory (%d factories)", len(factories))
 	}
 	if got, _ := a.sdnIPAMBackend(); got != "memory" {
 		t.Fatalf("retry resolved the backend to %q, want memory", got)
