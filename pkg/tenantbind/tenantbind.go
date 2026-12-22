@@ -54,3 +54,14 @@ func Tenant(ctx context.Context, tenantID string) context.Context {
 	}
 	return tenantctx.WithTenant(ctx, tenantID)
 }
+
+// Caller binds tenantID, the tenant authentication verified for a request's
+// caller, unless ctx already carries a tenant: the binding an earlier layer
+// made (go-qrdb's middleware, an outer transport) stands. An empty tenantID
+// leaves ctx as it is, as Tenant does.
+func Caller(ctx context.Context, tenantID string) context.Context {
+	if _, ok := tenantctx.Lookup(ctx); ok {
+		return ctx
+	}
+	return Tenant(ctx, tenantID)
+}

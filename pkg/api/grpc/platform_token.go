@@ -18,6 +18,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc/metadata"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 )
 
 // DPoPMetadataKey is the lowercase gRPC metadata key carrying an RFC 9449 DPoP
@@ -52,7 +54,13 @@ var authorizedContextKey = authorizedContextKeyType{}
 // downstream handlers enforce scp -> RBAC and tenant_id -> RLS uniformly with
 // the HTTP path.
 func ContextWithAuthorizedContext(ctx context.Context, authCtx *platformtoken.AuthorizedContext) context.Context {
-	return context.WithValue(ctx, authorizedContextKey, authCtx)
+	ctx = context.WithValue(ctx, authorizedContextKey, authCtx)
+	// The verified tenant is the one the request acts for: go-quicbaas
+	// v0.16.2 services refuse a call with no tenant bound.
+	if authCtx != nil {
+		ctx = tenantbind.Caller(ctx, authCtx.TenantID)
+	}
+	return ctx
 }
 
 // AuthorizedContextFromContext retrieves the validated AuthorizedContext.
