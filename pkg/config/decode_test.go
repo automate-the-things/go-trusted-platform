@@ -42,6 +42,27 @@ func TestStringToSecretValueHookFunc(t *testing.T) {
 	assert.Equal(t, &secret.SecretValue{Raw: ref}, got, "a *SecretValue field is decoded the same way")
 }
 
+// A PKCS#11 PIN written unquoted decodes as its decimal string: the pin was a
+// plain string field before go-xkms made it a SecretValue (#2735), and the
+// shipped examples write it as a YAML integer.
+func TestStringToSecretValueHookFunc_IntegerPIN(t *testing.T) {
+	got, err := StringToSecretValueHookFunc(reflect.TypeOf(0), reflect.PointerTo(secretValueType), 123456)
+	require.NoError(t, err)
+	assert.Equal(t, &secret.SecretValue{Raw: "123456"}, got)
+
+	got, err = StringToSecretValueHookFunc(reflect.TypeOf(uint64(0)), secretValueType, uint64(42))
+	require.NoError(t, err)
+	assert.Equal(t, secret.SecretValue{Raw: "42"}, got)
+
+	var cfg trustedca.CAConfig
+	require.NoError(t, DecodeYAML([]byte("identity:\n  - keystores:\n      pkcs11:\n        pin: 123456\n"), &cfg))
+	require.Len(t, cfg.Identity, 1)
+	require.NotNil(t, cfg.Identity[0].Keystores)
+	require.NotNil(t, cfg.Identity[0].Keystores.PKCS11)
+	require.NotNil(t, cfg.Identity[0].Keystores.PKCS11.Pin)
+	assert.Equal(t, "123456", cfg.Identity[0].Keystores.PKCS11.Pin.Raw)
+}
+
 // TestStringToSecretValueHookFunc_LeavesOtherFieldsAlone covers the pass-through
 // paths: the hook must not touch any field that is not a SecretValue, nor a
 // SecretValue whose source is not a string (a map, as a structured value).
