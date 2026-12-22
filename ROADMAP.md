@@ -49,7 +49,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **maintenance** — standing row for dependency updates and CI configuration — [#2376](../../issues/2376) — open
 
 ## Next
-- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3458](../../issues/3458) — planned
 - **bootstrap** — every NBD package behind one build tag, omitted from a client binary that does not use NBD — [#883](../../issues/883) — open
 - **installer** — the initrd brings up the WireGuard overlay and attaches the NBD root inside it — [#883](../../issues/883) — open
 - **attestation** — the SDK peer verifier replaces the VM verifier and the DevID validator — [#666](../../issues/666) — open
@@ -68,6 +67,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **device-enrollment** — enrollment from pre-defined device configurations through enroll-01 and endorse-01, continuously attested — [#883](../../issues/883) — open
 
 ## Later
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3458](../../issues/3458) — planned
 - **gateway-supervisor** — the gateway services as one process each, process-class units under the go-quicbaas node agent, the zebra-role route owner and BGP graceful restart — [#1191](../../issues/1191) — open
 - **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring — [#90](../../issues/90) — open
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [Raspberry Pi templates](configs/platform/templates/dedicated/raspberrypi/README.md) — open
