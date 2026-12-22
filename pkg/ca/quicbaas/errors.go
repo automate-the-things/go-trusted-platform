@@ -13,7 +13,11 @@
 
 package caquicbaas
 
-import "fmt"
+import (
+	"fmt"
+
+	xkmsbackend "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
+)
 
 // ErrAdapterNotInitialized indicates the adapter was used before proper initialization.
 // This error is returned when operations are attempted on an adapter that has not
@@ -103,6 +107,13 @@ func (e ErrKeyNotFound) Error() string {
 // Unwrap returns the underlying cause.
 func (e ErrKeyNotFound) Unwrap() error {
 	return e.Cause
+}
+
+// Is reports the go-xkms backend key-not-found sentinel. go-xkms generates
+// a CA key only when the backend's lookup answers that sentinel; any other
+// lookup error fails the CA closed.
+func (e ErrKeyNotFound) Is(target error) bool {
+	return target == xkmsbackend.ErrKeyNotFound
 }
 
 // ErrKeyDisabled indicates that a key exists but is disabled.

@@ -3403,7 +3403,13 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	// through NewCA which auto-initializes both. We then re-load from
 	// storage via Load() to match the "lazy" (load existing) contract of
 	// this function.
-	root, intermediate, err := quicbaasca.NewCA(ctx, app.caParams(storeFactory))
+	params := app.caParams(storeFactory)
+	revocations, err := app.caRevocationStore()
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
+	}
+	params.RevocationStore = revocations
+	root, intermediate, err := quicbaasca.NewCA(ctx, params)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
@@ -3496,7 +3502,13 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	// per CA CN at platformDir/ca/<cn>/).
 	storeFactory := NewCAStoreFactory(app, app.PlatformDir, app.Storage, soPIN, userPIN)
 
-	root, intermediate, err := quicbaasca.NewCA(ctx, app.caParams(storeFactory))
+	params := app.caParams(storeFactory)
+	revocations, err := app.caRevocationStore()
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
+	}
+	params.RevocationStore = revocations
+	root, intermediate, err := quicbaasca.NewCA(ctx, params)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
@@ -3555,12 +3567,53 @@ func (app *App) VerifyLocalQuote(
 // factories. The operator's require-key-password setting is not forwarded
 // while the pinned go-xkms drops the CA key password when it rebuilds the
 // identity (go-xkms #1768, #833).
+//
+// The revocation store is set by the caller (caRevocationStore).
+//
+// go-xkms routes every CA signing key through BackendForStore, keyed on the
+// CA CN and the key's store type. Every CA key of platformd lives in the
+// one QuicBaaS KMS keystore of its CA whatever the store type, so both
+// factories answer the same keystore per CN, built once.
 func (app *App) caParams(storeFactory *CAStoreFactory) *quicbaasca.Params {
+	keyStores := sharedKeyStorePerCN(keyStoreFactoryAdapter(storeFactory))
 	return &quicbaasca.Params{
-		Identity:           app.CAConfig.Identity,
-		KeyStoreFactory:    keyStoreFactoryAdapter(storeFactory),
+		Identity: app.CAConfig.Identity,
+		// The operator's tcg-config names the TPM-manufacturer roots the CA
+		// checks an EK certificate against before it issues an IAK or
+		// IDevID; go-xkms refuses every EK with no anchors configured.
+		Config:             &quicbaasca.CAConfig{TCGConfig: app.CAConfig.TCGConfig},
+		KeyStoreFactory:    keyStores,
+		BackendForStore:    backendForStoreAdapter(keyStores),
 		CertStoreFactory:   certStoreFactoryAdapter(storeFactory),
 		ObjectStoreFactory: objectStoreFactoryAdapter(storeFactory),
+	}
+}
+
+// sharedKeyStorePerCN memoises keyStores per CA CN, so the CA's key store
+// and the backend of its signing keys are one instance. A failed build is
+// not cached.
+func sharedKeyStorePerCN(keyStores quicbaasca.KeyStoreFactoryFunc) quicbaasca.KeyStoreFactoryFunc {
+	var mu sync.Mutex
+	built := make(map[string]xkmsbackend.Backend)
+	return func(cn string) (xkmsbackend.Backend, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ks, ok := built[cn]; ok {
+			return ks, nil
+		}
+		ks, err := keyStores(cn)
+		if err != nil {
+			return nil, err
+		}
+		built[cn] = ks
+		return ks, nil
+	}
+}
+
+// backendForStoreAdapter answers the CA CN's keystore for every store type.
+func backendForStoreAdapter(keyStores quicbaasca.KeyStoreFactoryFunc) quicbaasca.BackendForStoreFunc {
+	return func(cn string, _ xkmssdk.StoreType) (xkmsbackend.Backend, error) {
+		return keyStores(cn)
 	}
 }
 
