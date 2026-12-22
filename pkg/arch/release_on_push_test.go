@@ -182,6 +182,7 @@ func TestReleaseAlphaNextVersion(t *testing.T) {
 		fails  bool
 	}{
 		{name: "an alpha bumps PATCH", tags: map[string][]string{"c1": {"v0.2.0-alpha"}}, commit: "c2", want: "v0.2.1-alpha"},
+		{name: "the forge's tags: the first push after v0.2.1-alpha", tags: map[string][]string{"c1": {"v0.2.0-alpha"}, "c2": {"v0.2.1-alpha"}}, commit: "c3", want: "v0.2.2-alpha"},
 		{name: "a release bumps PATCH, -alpha", tags: map[string][]string{"c1": {"v0.2.1"}}, commit: "c2", want: "v0.2.2-alpha"},
 		{name: "a commit already tagged is a no-op", tags: map[string][]string{"c2": {"v0.2.0-alpha"}}, commit: "c2", want: ""},
 		{name: "a hand release tag is a no-op", tags: map[string][]string{"c1": {"v0.2.0-alpha"}, "c2": {"v0.3.0"}}, commit: "c2", want: ""},
