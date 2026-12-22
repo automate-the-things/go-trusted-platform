@@ -32,14 +32,17 @@ func platformSDKBackendSources(a *app.App) appbackends.SDKBackendSources {
 }
 
 // platformLUKSOptions hands the LUKS backend the TPM sealing handler on the
-// platform's resolved TPM device (unattended unlock enrolment) and the staged
+// platform's TPM (unattended unlock enrolment) and the staged
 // kernel/UKI upgrade built from the `luks` section. An unreadable release signer is logged and
 // leaves the staged upgrade off, so no staged image can be accepted.
 func platformLUKSOptions(a *app.App) []appbackends.LUKSBackendOption {
 	if a == nil {
 		return nil
 	}
-	opts := []appbackends.LUKSBackendOption{appbackends.WithPlatformLUKSTPMHandler(a.TPMConfig.Device)}
+	// The platform TPM (nil when platformd runs without one) is the go-xkms
+	// sealer the LUKS handler seals under; a nil TPM leaves the handler
+	// unwired, so enroll-tpm answers ErrLUKSTPMNotWired.
+	opts := []appbackends.LUKSBackendOption{appbackends.WithPlatformLUKSTPMHandler(a.TPM)}
 	up, err := appbackends.NewStagedUpgradeFromConfig(a.LUKSConfig, a.Logger)
 	if err != nil {
 		if a.Logger != nil {
