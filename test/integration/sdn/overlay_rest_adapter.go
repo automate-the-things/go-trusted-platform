@@ -601,8 +601,6 @@ func (r *OverlayRESTAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusR
 		Modes:          modes,
 		Tier:           result.Tier,
 		Healthy:        result.Healthy,
-		Age:            time.Duration(result.UptimeSeconds) * time.Second,
-		UptimePct:      100.0, // REST API doesn't return this directly
 		IPv6Pool:       result.IPv6Pool,
 		IPv4Pool:       result.IPv4Pool,
 		BGPEnabled:     result.BGPEnabled,
