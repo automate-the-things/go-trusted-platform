@@ -238,6 +238,10 @@ const (
 	AuthFactorEnrollAction = "enroll"
 
 	authFactorPEPTimeout = 5 * time.Second
+
+	// authFactorSelfRole is go-qrdb's built-in user role: it carries
+	// authfactor:enroll for the caller's own user id only.
+	authFactorSelfRole = "user"
 )
 
 // AuthFactorPEP is the IAM decision point the auth-factor handlers ask
@@ -523,9 +527,12 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 
 // callerAuthorized returns true when the IAM PEP grants the request's
 // authenticated principal action AuthFactorEnrollAction on resource
-// AuthFactorResource for the enrolment of userID's certificate. A request
-// with no principal, no PEP wired, a PEP error or a denial is refused;
-// client-certificate names grant nothing.
+// AuthFactorResource for the enrolment of userID's certificate. For the
+// caller's own user id the PEP decides on all its roles; for any other user
+// id it decides on its roles without authFactorSelfRole, so a caller that
+// holds the permission through that role alone is refused (an administrator
+// holds it through admin or so). A request with no principal, no PEP wired,
+// a PEP error or a denial is refused; client-certificate names grant nothing.
 func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bool {
 	h.authMu.RLock()
 	pep, resolve := h.pep, h.principal
@@ -534,8 +541,19 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bo
 		return false
 	}
 	principal, ok := resolve(r)
-	if !ok || principal.Subject == "" {
+	if !ok || principal.Subject == "" || userID == "" {
 		return false
+	}
+	roles := principal.Roles
+	if userID != principal.Subject {
+		// Another user's factor: the grant must come through a role other
+		// than user, which carries the permission for the caller alone.
+		roles = withoutRole(principal.Roles, authFactorSelfRole)
+		if len(roles) == 0 {
+			h.logger.Warn("auth-factor enrolment for another user refused: the caller holds no role but user",
+				"user_id", userID, "subject", principal.Subject)
+			return false
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), authFactorPEPTimeout)
 	defer cancel()
@@ -543,7 +561,7 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bo
 		Subject: sdkiam.CheckSubject{
 			ID:       principal.Subject,
 			TenantID: principal.TenantID,
-			Roles:    principal.Roles,
+			Roles:    roles,
 		},
 		Action:   AuthFactorEnrollAction,
 		Resource: AuthFactorResource,
@@ -554,6 +572,18 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bo
 		return false
 	}
 	return resp != nil && resp.Allowed
+}
+
+// withoutRole returns roles with every entry equal to role, and every empty
+// entry, removed; roles itself is not changed.
+func withoutRole(roles []string, role string) []string {
+	out := make([]string, 0, len(roles))
+	for _, r := range roles {
+		if r != "" && r != role {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // =============================================================================
