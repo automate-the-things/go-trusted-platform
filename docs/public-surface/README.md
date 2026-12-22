@@ -61,7 +61,6 @@ Each entry under `internal:` names a format version constant (`<dir>.<Name>`) wh
 A row that adds a public surface adds its entry here, with its guard, in the same PR. The surfaces still to come and the rows that add them:
 
 - the platform infrastructure-as-code contract: row `platform-iac-contract`;
-- the capability and usage record formats ([docs/p2p/contract.md](../p2p/contract.md)): rows `attested-capability-records` and `signed-usage-records`;
 - the node-image and seed formats: the rows that build them;
 - the conformance suite a hosting provider runs against its node: slice 7 of the plan;
 - the extension contracts at level `preview`: rows `platform-extension-points` and `plugin-commands`.

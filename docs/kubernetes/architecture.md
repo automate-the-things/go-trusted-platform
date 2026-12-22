@@ -449,7 +449,7 @@ The platform runs on the letstrust.net peer-to-peer network ([../p2p/README.md](
 
 | Need | Design |
 |---|---|
-| Node admission | A provider's node is admitted only by hardware attestation (`network-admission`) |
+| Node admission | A provider's node is admitted only by hardware attestation (letstrust.net `network-admission`) |
 | A role for hosting workloads | A rule role, **workload host**: granted by rule (a qualifying confidential hardware class, the governed node-image measurement, a minimum score), lapsing the moment the node stops meeting it, enforced by go-quicbaas placement (`workload-host-role`) |
 | Verifiable provider capability | A node's attested attributes (TEE type, processor generation, firmware TCB level) are taken from its appraised evidence and written by the Verifier; capacity is the provider's statement and is shown as such. They are the same node labels as TEE selection, so a descriptor or a Pod selects a provider's hardware the way it selects a TEE type. The record is the capability record of the network contract ([../p2p/contract.md](../p2p/contract.md)) (`attested-capability-records`) |
 | A consumer verifies a provider without trusting its operator | The consumer's own Verifier, in the consumer's cell, appraises the node's fresh evidence against the governed measurement and the vendor endorsement chain before any key is released to it; the operator signs nothing that is trusted. The auditor bundle is the same for a hosted node |

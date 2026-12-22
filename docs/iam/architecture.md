@@ -587,7 +587,7 @@ Per-request authorization (~2-5us typical):
 ## Platform Modes
 
 The platform runs in Local mode today. Hybrid and P2P modes are planned with the
-letstrust.net network ([p2p/modes.md](../p2p/modes.md)):
+letstrust.net network ([letstrust.net `docs/modes.md`](../p2p/README.md)):
 
 | Mode | Description | IAM Architecture |
 |------|-------------|------------------|
@@ -724,12 +724,12 @@ iam:
 
 ## P2P Network IAM (P2P Mode, planned)
 
-P2P mode is planned ([p2p/modes.md](../p2p/modes.md)). IAM stays the lower
+P2P mode is planned ([letstrust.net `docs/modes.md`](../p2p/README.md)). IAM stays the lower
 layers' in every mode, re-exported through the go-quicbaas SDK; the platform
 keeps no IAM of its own. Differences in P2P mode:
 
 - **CA**: the go-xkms network CA, a threshold CA whose pools hold their keys in
-  custody boundaries ([p2p/architecture.md](../p2p/architecture.md) §6)
+  custody boundaries ([letstrust.net `docs/admission.md`](../p2p/README.md))
 - **Administrators**: hardware authenticators; destructive commands carry
   administrator signatures checked on the device
   ([p2p/signed-objects.md](../p2p/signed-objects.md))
