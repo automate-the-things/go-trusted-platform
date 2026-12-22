@@ -29,6 +29,7 @@ import (
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 )
 
 // csrPEMType is the PEM block type of a PKCS#10 request.
@@ -226,7 +227,10 @@ func checkKMSKey(ctx context.Context, kms KMS, keyID string, public crypto.Publi
 	if kms == nil {
 		return &KMSUnavailableError{}
 	}
-	resp, err := kms.GetPublicKey(ctx, &baasservice.GetPublicKeyRequest{KeyID: keyID})
+	// The platform KMS key a CSR names lives in the tenant the request is
+	// bound to, or in the system tenant when the platform acts for itself:
+	// go-quicbaas v0.16.2 refuses a lookup with no tenant bound.
+	resp, err := kms.GetPublicKey(tenantbind.RequestOrSystem(ctx), &baasservice.GetPublicKeyRequest{KeyID: keyID})
 	if err != nil {
 		return &CSRKeyError{KeyID: keyID, Err: err}
 	}
