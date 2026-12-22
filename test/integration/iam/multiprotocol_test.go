@@ -273,6 +273,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		result, err := adapter.CreateGroup(ctx, opts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("CreateGroup failed: %v", err)
 		}
@@ -300,6 +303,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		createResult, err := adapter.CreateGroup(ctx, createOpts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("CreateGroup failed: %v", err)
 		}
@@ -311,6 +317,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		getResult, err := adapter.GetGroup(ctx, getOpts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMGetGroup, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("GetGroup failed: %v", err)
 		}
@@ -334,6 +343,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		createResult, err := adapter.CreateGroup(ctx, createOpts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("CreateGroup failed: %v", err)
 		}
@@ -347,6 +359,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		updateResult, err := adapter.UpdateGroup(ctx, updateOpts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMUpdateGroup, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("UpdateGroup failed: %v", err)
 		}
@@ -375,6 +390,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		createResult, err := adapter.CreateGroup(ctx, createOpts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("CreateGroup failed: %v", err)
 		}
@@ -386,6 +404,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		deleteResult, err := adapter.DeleteGroup(ctx, deleteOpts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMDeleteGroup, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("DeleteGroup failed: %v", err)
 		}
@@ -417,6 +438,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 			}
 
 			_, err := adapter.CreateGroup(ctx, createOpts)
+			if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
+				return
+			}
 			if err != nil {
 				t.Fatalf("CreateGroup failed: %v", err)
 			}
@@ -429,6 +453,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		listResult, err := adapter.ListGroups(ctx, listOpts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMListGroups, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("ListGroups failed: %v", err)
 		}
@@ -448,6 +475,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		groupResult, err := adapter.CreateGroup(ctx, groupOpts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("CreateGroup failed: %v", err)
 		}
@@ -490,6 +520,9 @@ func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		getGroupResult, err := adapter.GetGroup(ctx, getGroupOpts)
+		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMGetGroup, err) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("GetGroup failed: %v", err)
 		}
@@ -1123,6 +1156,9 @@ func TestIAMMultiProtocol_ErrorHandling(t *testing.T) {
 				}
 
 				_, err := adapter.CreateGroup(ctx, opts)
+				if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
+					return
+				}
 				if err != nil {
 					t.Fatalf("First CreateGroup failed: %v", err)
 				}
@@ -1201,6 +1237,9 @@ func TestIAMMultiProtocol_ErrorHandling(t *testing.T) {
 				}
 
 				groupResult, err := adapter.CreateGroup(ctx, groupOpts)
+				if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
+					return
+				}
 				if err != nil {
 					t.Fatalf("CreateGroup failed: %v", err)
 				}

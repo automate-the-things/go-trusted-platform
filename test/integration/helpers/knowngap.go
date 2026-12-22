@@ -16,7 +16,10 @@
 // Owner ruling 1234 approves this table for four operations; the Tenant
 // approved a fifth, quicbaas.Secrets/UpdateStatus, on 2026-11-26. No others;
 // a row that starts passing fails the gate; delete this file and its call
-// sites with the go-quicbaas tag that routes them.
+// sites with the go-quicbaas tag that routes them. The #2735 brief (PR
+// #3436, ruling 1234 table) adds the five IAM group CRUD rows: the
+// go-quicbaas v0.16.2 IAM SDK has no group client, so every transport
+// refuses them with the same message.
 
 package helpers
 
@@ -36,6 +39,23 @@ const (
 	MethodSecretsUpdateStatus = "quicbaas.Secrets/UpdateStatus"
 )
 
+// The IAM group operations the go-quicbaas v0.16.2 IAM SDK has no client
+// for: every transport refuses them with GroupsNotSupportedRefusal.
+const (
+	MethodIAMCreateGroup = "iam.CreateGroup"
+	MethodIAMGetGroup    = "iam.GetGroup"
+	MethodIAMUpdateGroup = "iam.UpdateGroup"
+	MethodIAMDeleteGroup = "iam.DeleteGroup"
+	MethodIAMListGroups  = "iam.ListGroups"
+)
+
+// GroupsNotSupportedRefusal is the text of restiam.ErrGroupsNotSupported,
+// the refusal every transport answers a group operation with.
+const GroupsNotSupportedRefusal = "IAM groups are not supported by the go-quicbaas v0.16.2 SDK"
+
+// GroupsRemovedBy names the change that deletes the group rows.
+const GroupsRemovedBy = "the first go-quicbaas tag whose IAM SDK serves group CRUD, wired through the daemon's group handlers"
+
 // KnownGapsRemovedBy names the change that deletes the table.
 const KnownGapsRemovedBy = "the first go-quicbaas tag after v0.12.0-alpha that routes these methods in the embedded transport"
 
@@ -47,9 +67,13 @@ type KnownGapRow struct {
 	// pinned go-quicbaas tag: the row no longer covers them, and the
 	// caller's own assertion decides their result.
 	ServedOn []string
+	// Refusal, when set, is the error text the row matches on every
+	// adapter; when empty the row matches the embedded transport's
+	// unknown-method error on the embedded adapters only.
+	Refusal string
 }
 
-// KnownGaps is the ruling-1234 table: exactly these five rows, no others.
+// KnownGaps is the ruling-1234 table: exactly these ten rows, no others.
 var KnownGaps = map[string]KnownGapRow{
 	MethodIAMUserAssignRole: {
 		Reason:    "the embedded transport has no quicbaas.IAM.User route at the pinned go-quicbaas tag",
@@ -73,6 +97,20 @@ var KnownGaps = map[string]KnownGapRow{
 		Reason:    "the embedded transport does not route secret status updates at the pinned go-quicbaas tag (" + SecretsUpdateStatusGapIssue + ")",
 		RemovedBy: KnownGapsRemovedBy,
 	},
+	MethodIAMCreateGroup: groupsRow(),
+	MethodIAMGetGroup:    groupsRow(),
+	MethodIAMUpdateGroup: groupsRow(),
+	MethodIAMDeleteGroup: groupsRow(),
+	MethodIAMListGroups:  groupsRow(),
+}
+
+// groupsRow is the row of one IAM group operation.
+func groupsRow() KnownGapRow {
+	return KnownGapRow{
+		Reason:    "the go-quicbaas v0.16.2 IAM SDK has no group client, so every transport refuses group CRUD",
+		RemovedBy: GroupsRemovedBy,
+		Refusal:   GroupsNotSupportedRefusal,
+	}
 }
 
 // SecretsUpdateStatusGapIssue is the go-quicbaas issue for the missing
@@ -91,7 +129,18 @@ func KnownGap(t testing.TB, adapter, method string, err error) bool {
 	t.Helper()
 	row, ok := KnownGaps[method]
 	if !ok {
-		t.Errorf("%s is not in helpers.KnownGaps: ruling 1234 and the Tenant approve only five rows", method)
+		t.Errorf("%s is not in helpers.KnownGaps: ruling 1234 and the Tenant approve only its rows", method)
+		return false
+	}
+	if row.Refusal != "" {
+		if err == nil {
+			t.Errorf("known gap %s now passes on %s: delete its row from helpers.KnownGaps (ruling 1234) and the KnownGap call that guards it", method, adapter)
+			return false
+		}
+		if strings.Contains(err.Error(), row.Refusal) {
+			t.Logf("known gap %s on %s (%s): %v", method, adapter, row.Reason, err)
+			return true
+		}
 		return false
 	}
 	if !knownGapAdapters[adapter] || slices.Contains(row.ServedOn, adapter) {
