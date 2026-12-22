@@ -100,6 +100,13 @@ type PCRValue struct {
 }
 
 // HostManifest represents a comprehensive attestation of a host and its workloads.
+// HostManifestVersion is the format version of a HostManifest: the value of
+// its Version field that the platform's producers write, that the attestation
+// store persists as JSON and that the attestation API returns to clients. It
+// is the version of the host-attestation-manifest public surface
+// (docs/public-surface/surfaces.yaml).
+const HostManifestVersion = "1.0"
+
 type HostManifest struct {
 	// ID is a unique identifier for this manifest.
 	ID string
@@ -467,7 +474,7 @@ func DefaultManifestConfig() *ManifestConfig {
 		MaxManifestAge:       300, // 5 minutes
 		NonceSize:            32,
 		IncludeWorkloadPCR:   true,
-		Version:              "1.0",
+		Version:              HostManifestVersion,
 	}
 }
 

@@ -380,7 +380,7 @@ func (s *Service) CaptureFromEnrollment(input EnrollmentInput) (*manifest.HostMa
 		Nonce:      input.Nonce,
 		Host:       host,
 		MerkleRoot: input.MerkleRoot,
-		Version:    "1.0",
+		Version:    manifest.HostManifestVersion,
 		Metadata: map[string]string{
 			"source":        "enroll-01",
 			"product_model": input.ProductModel,
