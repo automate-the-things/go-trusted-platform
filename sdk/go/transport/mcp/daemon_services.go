@@ -15,68 +15,113 @@ package mcp
 
 import (
 	"encoding/json"
-	"fmt"
-	"strconv"
 	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	"google.golang.org/protobuf/types/known/timestamppb"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/internal/daemonwire"
 )
 
-// The daemon's platform_daemon_get_service tool takes the service's name,
-// as the REST route GET /api/v1/services/{service} does, and answers the
-// bare service record of mcpServiceInfoMap (pkg/api/daemon/mcp_helpers.go).
-// The gRPC request carries a ServiceType, so it is sent as that name and
-// the record is wrapped back into the gRPC reply (#3381).
+// The daemon's platform_daemon_get_service tool takes the service by its
+// string "name", not the ServiceType enum the gRPC request carries, and both
+// service tools answer camelCase records with a status string, counters and
+// an uptime string (pkg/api/daemon/mcp_helpers.go mcpServiceInfoMap). The
+// translations below give the MCP client the replies gRPC answers (#3384).
 func init() {
+	mcpArgBuilders[platformv1.PlatformDaemon_ListServices_FullMethodName] = buildDaemonListServicesArgs
 	mcpArgBuilders[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = buildDaemonGetServiceArgs
+	mcpReplyDecoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = decodeDaemonListServicesResult
 	mcpReplyDecoders[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = decodeDaemonGetServiceResult
 }
 
-// daemonServiceNames are the service names the daemon accepts, those of
-// serviceNameFromType and serviceTypeFromName in pkg/api/daemon/service.go.
-var daemonServiceNames = map[platformv1.ServiceType]string{
-	platformv1.ServiceType_SERVICE_TYPE_TPM:         "tpm",
-	platformv1.ServiceType_SERVICE_TYPE_SDN:         "sdn",
-	platformv1.ServiceType_SERVICE_TYPE_COMPUTE:     "compute",
-	platformv1.ServiceType_SERVICE_TYPE_DNS:         "dns",
-	platformv1.ServiceType_SERVICE_TYPE_ACME:        "acme",
-	platformv1.ServiceType_SERVICE_TYPE_WEBSERVICE:  "webservice",
-	platformv1.ServiceType_SERVICE_TYPE_ATTESTATION: "attestation",
-}
-
-// daemonServiceStatuses inverts the daemon's mcpServiceStatusString.
-var daemonServiceStatuses = map[string]platformv1.ServiceStatus{
-	"stopped":  platformv1.ServiceStatus_SERVICE_STATUS_STOPPED,
-	"starting": platformv1.ServiceStatus_SERVICE_STATUS_STARTING,
-	"running":  platformv1.ServiceStatus_SERVICE_STATUS_RUNNING,
-	"stopping": platformv1.ServiceStatus_SERVICE_STATUS_STOPPING,
-	"error":    platformv1.ServiceStatus_SERVICE_STATUS_ERROR,
-}
-
-// daemonServiceInfoWire is the record mcpServiceInfoMap answers.
-type daemonServiceInfoWire struct {
+// daemonServiceRecordJSON is one service as the daemon's MCP tools answer it.
+type daemonServiceRecordJSON struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`
-	StartCount uint64 `json:"startCount"`
-	StopCount  uint64 `json:"stopCount"`
 	StartedAt  int64  `json:"startedAt"`
 	Uptime     string `json:"uptime"`
+	StartCount uint64 `json:"startCount"`
+	StopCount  uint64 `json:"stopCount"`
 	LastError  string `json:"lastError"`
+	// StartedAtNanos is the sub-second part of the start time; a daemon
+	// that does not send it leaves the millisecond startedAt (#3429).
+	StartedAtNanos *int64 `json:"startedAtNanos"`
 }
 
-// buildDaemonGetServiceArgs sends the request's ServiceType as the daemon's
-// service name. UNSPECIFIED and unknown values are refused before the call.
+func (r daemonServiceRecordJSON) record() daemonwire.Record {
+	rec := daemonwire.Record{
+		Name:       r.Name,
+		Status:     r.Status,
+		Uptime:     r.Uptime,
+		StartCount: r.StartCount,
+		StopCount:  r.StopCount,
+		LastError:  r.LastError,
+	}
+	if r.StartedAt > 0 {
+		rec.StartedAt = time.UnixMilli(r.StartedAt)
+		if r.StartedAtNanos != nil {
+			rec.StartedAt = time.Unix(r.StartedAt/1000, *r.StartedAtNanos)
+		}
+	}
+	return rec
+}
+
+// buildDaemonListServicesArgs carries the request's filter as service and
+// status names; the daemon applies it in the shared ListServices, so the
+// list matches gRPC's (#3429).
+func buildDaemonListServicesArgs(args interface{}) (map[string]interface{}, error) {
+	req, ok := args.(*platformv1.ListServicesRequest)
+	if !ok {
+		return nil, ErrUnexpectedArgsType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
+	}
+	out := map[string]interface{}{}
+	types, statuses := daemonwire.ListFilter(req)
+	if len(types) > 0 {
+		out["types"] = types
+	}
+	if len(statuses) > 0 {
+		out["statuses"] = statuses
+	}
+	return out, nil
+}
+
+// buildDaemonGetServiceArgs names the requested service by its daemon name.
 func buildDaemonGetServiceArgs(args interface{}) (map[string]interface{}, error) {
 	req, ok := args.(*platformv1.GetServiceStatusRequest)
 	if !ok {
 		return nil, ErrUnexpectedArgsType{Method: platformv1.PlatformDaemon_GetServiceStatus_FullMethodName}
 	}
-	name, known := daemonServiceNames[req.GetService()]
-	if !known {
+	name, err := daemonwire.ServiceName(req)
+	if err != nil {
 		return nil, errUnknownDaemonService{Service: req.GetService().String()}
 	}
 	return map[string]interface{}{"name": name}, nil
+}
+
+func decodeDaemonListServicesResult(result interface{}, reply interface{}) error {
+	out, ok := reply.(*platformv1.ListServicesResponse)
+	if !ok {
+		return ErrUnexpectedReplyType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
+	}
+	data, err := resultJSON(result)
+	if err != nil {
+		return err
+	}
+	var wire struct {
+		Services []daemonServiceRecordJSON `json:"services"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return ErrUnmarshalFailed{Err: err}
+	}
+	records := make([]daemonwire.Record, 0, len(wire.Services))
+	for _, r := range wire.Services {
+		records = append(records, r.record())
+	}
+	decoded, err := daemonwire.ListResponse(records)
+	if err != nil {
+		return ErrUnmarshalFailed{Err: err}
+	}
+	out.Services = decoded.Services
+	return nil
 }
 
 // decodeDaemonGetServiceResult wraps the daemon's bare service record into
@@ -90,65 +135,14 @@ func decodeDaemonGetServiceResult(result interface{}, reply interface{}) error {
 	if err != nil {
 		return err
 	}
-	var wire daemonServiceInfoWire
+	var wire daemonServiceRecordJSON
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return ErrUnmarshalFailed{Err: err}
 	}
-	info, err := wire.serviceInfo()
+	info, err := wire.record().ServiceInfo()
 	if err != nil {
 		return ErrUnmarshalFailed{Err: err}
 	}
 	out.Service = info
 	return nil
-}
-
-// serviceInfo converts the daemon's record into the proto ServiceInfo, as
-// the REST transport does with the same record.
-func (w daemonServiceInfoWire) serviceInfo() (*platformv1.ServiceInfo, error) {
-	svcStatus := daemonServiceStatuses[w.Status]
-	info := &platformv1.ServiceInfo{
-		Name:   w.Name,
-		Status: svcStatus,
-		Health: daemonServiceHealth(svcStatus),
-		Metadata: map[string]string{
-			"start_count": strconv.FormatUint(w.StartCount, 10),
-			"stop_count":  strconv.FormatUint(w.StopCount, 10),
-		},
-	}
-	for t, n := range daemonServiceNames {
-		if n == w.Name {
-			info.Type = t
-		}
-	}
-	if w.LastError != "" {
-		info.Metadata["last_error"] = w.LastError
-	}
-	if w.StartedAt > 0 {
-		info.StartedAt = timestamppb.New(time.UnixMilli(w.StartedAt))
-	}
-	if w.Uptime != "" {
-		uptime, err := time.ParseDuration(w.Uptime)
-		if err != nil {
-			return nil, fmt.Errorf("service %q uptime: %w", w.Name, err)
-		}
-		if uptime > 0 {
-			info.UptimeSeconds = uint64(uptime / time.Second)
-		}
-	}
-	return info, nil
-}
-
-// daemonServiceHealth is the daemon's healthStatusFromServiceStatus.
-func daemonServiceHealth(s platformv1.ServiceStatus) platformv1.HealthStatus {
-	switch s {
-	case platformv1.ServiceStatus_SERVICE_STATUS_RUNNING:
-		return platformv1.HealthStatus_HEALTH_STATUS_HEALTHY
-	case platformv1.ServiceStatus_SERVICE_STATUS_ERROR:
-		return platformv1.HealthStatus_HEALTH_STATUS_UNHEALTHY
-	case platformv1.ServiceStatus_SERVICE_STATUS_STARTING,
-		platformv1.ServiceStatus_SERVICE_STATUS_STOPPING:
-		return platformv1.HealthStatus_HEALTH_STATUS_DEGRADED
-	default:
-		return platformv1.HealthStatus_HEALTH_STATUS_UNSPECIFIED
-	}
 }

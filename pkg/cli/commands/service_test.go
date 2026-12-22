@@ -345,3 +345,49 @@ func TestServiceCommandRejectsRemovedVerbs(t *testing.T) {
 		t.Errorf("bare service did not print help: %q", out)
 	}
 }
+
+// TestServiceCommandBareHelpSkipsConfig runs the production root command, with
+// its PersistentPreRunE, against a malformed config (#3384): bare `service`
+// still prints help and succeeds, a removed verb still fails as an unknown
+// command, and `service list` still loads the config and fails on it.
+func TestServiceCommandBareHelpSkipsConfig(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(bad, []byte("contexts: [unterminated\n\t: :"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	savedPath, savedFormat, savedConfig := configPath, outputFormat, config
+	t.Cleanup(func() {
+		configPath, outputFormat, config = savedPath, savedFormat, savedConfig
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+	})
+	configPath, outputFormat = bad, "table"
+
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		rootCmd.SetOut(&out)
+		rootCmd.SetErr(&out)
+		rootCmd.SetArgs(args)
+		err := rootCmd.Execute()
+		return out.String(), err
+	}
+
+	out, err := run("service")
+	if err != nil {
+		t.Fatalf("bare service with a malformed config failed: %v", err)
+	}
+	if !strings.Contains(out, "Usage:") || !strings.Contains(out, "list") || !strings.Contains(out, "status") {
+		t.Errorf("bare service did not print help: %q", out)
+	}
+
+	if _, err := run("service", "restart", "webservice"); err == nil ||
+		!strings.Contains(err.Error(), `unknown command "restart" for "platformctl service"`) {
+		t.Errorf("service restart webservice: got %v, want unknown command", err)
+	}
+
+	if _, err := run("service", "list"); err == nil ||
+		!strings.Contains(err.Error(), "failed to load config") {
+		t.Errorf("service list with a malformed config: got %v, want a config error", err)
+	}
+}
