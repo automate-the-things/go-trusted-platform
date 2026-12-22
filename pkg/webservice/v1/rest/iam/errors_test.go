@@ -14,9 +14,19 @@
 package iam
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestErrMissingTenantID_Error(t *testing.T) {
@@ -508,5 +518,266 @@ func TestAllErrorTypesAreDistinct(t *testing.T) {
 			t.Errorf("Duplicate error message found: %s", msg)
 		}
 		errorMessages[msg] = true
+	}
+}
+
+// lookupApps answers Get with app or err and List with listErr, or with
+// listed under TotalCount total: a total above len(listed) is an incomplete
+// list.
+type lookupApps struct {
+	iamsdk.AppClient
+	app     *iamsdk.Application
+	err     error
+	listed  []iamsdk.Application
+	total   int
+	listErr error
+}
+
+func (l lookupApps) Get(context.Context, string, string) (*iamsdk.Application, error) {
+	return l.app, l.err
+}
+
+func (l lookupApps) List(context.Context, string) (*iamsdk.ListAppsResponse, error) {
+	if l.listErr != nil {
+		return nil, l.listErr
+	}
+	return &iamsdk.ListAppsResponse{Applications: l.listed, TotalCount: l.total}, nil
+}
+
+// lookupAppsClient is the cov964 upstream client with lookupApps as its app
+// client.
+type lookupAppsClient struct {
+	*cov964Client
+	apps lookupApps
+}
+
+func (c *lookupAppsClient) App() iamsdk.AppClient { return c.apps }
+
+// TestGetApp_ForeignAndAbsentAnswerAlike proves an absent client ID (the
+// store's miss or an explicit NotFound) and another tenant's client ID
+// answer the same status and body by one rule, the tenant's list: a fixed
+// body naming neither tenant nor ID while the list fails or is short of its
+// total (503), and the same 404 once it succeeds complete without the ID
+// (#3404).
+func TestGetApp_ForeignAndAbsentAnswerAlike(t *testing.T) {
+	t.Parallel()
+	other := []iamsdk.Application{{ClientID: "c2", TenantID: "tenant-a"}}
+	// A failed list keeps its Unavailable code (503, docs/iam/api.md
+	// section 9) under a fixed body (docs/plans/3336.md row 4). A list that
+	// does not hold the ID decides with no Get (rules 1 and 2): a short one
+	// is row 7's fixed 503, a complete one the same 404 for every ID.
+	lists := map[string]struct {
+		apps    lookupApps
+		status  int
+		wantErr error
+		body    string
+	}{
+		"list fails":         {lookupApps{listErr: status.Error(codes.Unavailable, "tenant-a shard down")}, http.StatusServiceUnavailable, nil, appBackendUnavailableText},
+		"sdk list fails":     {lookupApps{listErr: sdkerrors.NewUnavailable("iam.app.list", "tenant-a shard down")}, http.StatusServiceUnavailable, nil, appBackendUnavailableText},
+		"list short":         {lookupApps{listed: other, total: 5}, http.StatusServiceUnavailable, nil, appLookupUnconfirmedText},
+		"list complete":      {lookupApps{listed: other, total: 1}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
+		"list complete, nil": {lookupApps{}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
+	}
+	ids := map[string]func(l lookupApps) lookupApps{
+		"absent": func(l lookupApps) lookupApps { l.err = storeRecordMiss(); return l },
+		"absent, explicit not found": func(l lookupApps) lookupApps {
+			l.err = sdkerrors.NewNotFound("iam.app.get", "no such application")
+			return l
+		},
+		"foreign": func(l lookupApps) lookupApps {
+			l.app = &iamsdk.Application{ClientID: "c1", TenantID: "tenant-b", Name: "secret-name"}
+			return l
+		},
+		"nil app": func(l lookupApps) lookupApps { return l },
+	}
+	for listName, list := range lists {
+		bodies := map[string]string{}
+		for idName, with := range ids {
+			adapter := NewQuicBaaSIAMAdapter(&lookupAppsClient{cov964Client: cov964NewClient(), apps: with(list.apps)})
+			writer := &mockHttpWriter{}
+			handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer)
+			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps/c1", nil, map[string]string{"tenant": "tenant-a", "id": "c1"})
+			rec := httptest.NewRecorder()
+			handlers.GetApp(rec, req)
+			assert.Equal(t, list.status, writer.lastStatus, "%s, %s", listName, idName)
+			if list.wantErr != nil {
+				assert.Equal(t, list.wantErr, writer.lastError, "%s, %s", listName, idName)
+			} else {
+				assert.Contains(t, rec.Body.String(), list.body, "%s, %s", listName, idName)
+			}
+			assert.NotContains(t, rec.Body.String(), "tenant-b", "%s, %s", listName, idName)
+			assert.NotContains(t, rec.Body.String(), "iam.kv.get", "%s, %s", listName, idName)
+			assert.NotContains(t, rec.Body.String(), "shard down", "%s, %s", listName, idName)
+			bodies[idName] = rec.Body.String()
+		}
+		assert.Equal(t, bodies["absent"], bodies["foreign"], listName)
+		assert.Equal(t, bodies["absent"], bodies["nil app"], listName)
+		assert.Equal(t, bodies["absent"], bodies["absent, explicit not found"], listName)
+	}
+}
+
+// TestAppErrors_ExplicitCodeDecidesNotText proves an explicit code, a gRPC
+// status or an SDK error, is written by its code alone on an application
+// route and on the list route: a failure code whose text says "invalid",
+// "already exists" or "permission denied" stays a 500 (Internal) or a 503
+// (Unavailable, docs/iam/api.md section 9), and InvalidArgument is a 400
+// whatever its text (#3406).
+// appErrorRoutes answers the two failure writers of the application
+// routes: GET on one application and the tenant's list.
+func appErrorRoutes() map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request, err error) {
+	return map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request, err error){
+		"app": func(h *IAMHandlers, w http.ResponseWriter, r *http.Request, err error) {
+			h.handleAppError(w, r, appOpGet, err)
+		},
+		"list": (*IAMHandlers).handleListAppsError,
+	}
+}
+
+func TestAppErrors_ExplicitCodeDecidesNotText(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		err    error
+		status int
+	}{}
+	for _, text := range []string{"invalid shard map", "replica already exists", "permission denied by the raft log", "backend down"} {
+		cases["grpc unavailable: "+text] = struct {
+			err    error
+			status int
+		}{status.Error(codes.Unavailable, text), http.StatusServiceUnavailable}
+		cases["grpc internal: "+text] = struct {
+			err    error
+			status int
+		}{status.Error(codes.Internal, text), http.StatusInternalServerError}
+		cases["sdk unavailable: "+text] = struct {
+			err    error
+			status int
+		}{sdkerrors.NewUnavailable("iam.app.get", text), http.StatusServiceUnavailable}
+		cases["sdk internal: "+text] = struct {
+			err    error
+			status int
+		}{sdkerrors.NewInternal("iam.app.get", text), http.StatusInternalServerError}
+		cases["grpc invalid argument: "+text] = struct {
+			err    error
+			status int
+		}{status.Error(codes.InvalidArgument, text), http.StatusBadRequest}
+		cases["sdk invalid input: "+text] = struct {
+			err    error
+			status int
+		}{sdkerrors.NewInvalidInput("iam.app.get", text), http.StatusBadRequest}
+	}
+	for name, tc := range cases {
+		for route, write := range appErrorRoutes() {
+			writer := &mockHttpWriter{}
+			handlers := NewIAMHandlers(newTestLogger(), nil, &mockPEPClient{}, writer)
+			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps/c1", nil, map[string]string{"tenant": "tenant-a", "id": "c1"})
+			rec := httptest.NewRecorder()
+			write(handlers, rec, req, tc.err)
+			require.Equal(t, tc.status, writer.lastStatus, "%s on the %s route", name, route)
+			// The body is the route's fixed text (docs/plans/3336.md rule
+			// 3), never the backend's.
+			want := appListFailedText
+			if route == "app" {
+				want = appOpGet + " failed"
+			}
+			if tc.status == http.StatusServiceUnavailable {
+				// protorest writes a 503 through Write, which records no
+				// error: the body carries the error written.
+				var body restwire.WebServiceResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "%s on the %s route", name, route)
+				assert.Equal(t, appBackendUnavailableText, body.Error, "%s on the %s route", name, route)
+			} else {
+				require.Error(t, writer.lastError, "%s on the %s route", name, route)
+				assert.Equal(t, want, writer.lastError.Error(), "%s on the %s route", name, route)
+			}
+		}
+	}
+}
+
+// TestAppErrors_SDKCodeDecidesOverWrappedStatus proves the SDK error's own
+// code decides over any status it wraps and is written as docs/iam/api.md
+// section 9 sets it: an SDK Unavailable wrapping an Unimplemented status is
+// 503, never 501, an SDK Forbidden is 403 and an SDK AlreadyExists is 409,
+// on an application route and on the list route.
+func TestAppErrors_SDKCodeDecidesOverWrappedStatus(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"sdk unavailable wrapping unimplemented": {
+			sdkerrors.Wrap(status.Error(codes.Unimplemented, "no such verb"), sdkerrors.CodeUnavailable, "iam.app.get", "down"),
+			http.StatusServiceUnavailable,
+		},
+		"sdk forbidden":                 {sdkerrors.New(sdkerrors.CodeForbidden, "iam.app.get", "denied"), http.StatusForbidden},
+		"sdk already exists":            {sdkerrors.New(sdkerrors.CodeAlreadyExists, "iam.app.get", "exists"), http.StatusConflict},
+		"sdk forbidden wrapping unauth": {sdkerrors.Wrap(status.Error(codes.Unauthenticated, "who"), sdkerrors.CodeForbidden, "iam.app.get", "denied"), http.StatusForbidden},
+	} {
+		for route, write := range appErrorRoutes() {
+			writer := &mockHttpWriter{}
+			handlers := NewIAMHandlers(newTestLogger(), nil, &mockPEPClient{}, writer)
+			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps/c1", nil, map[string]string{"tenant": "tenant-a", "id": "c1"})
+			write(handlers, httptest.NewRecorder(), req, tc.err)
+			assert.Equal(t, tc.status, writer.lastStatus, "%s on the %s route", name, route)
+		}
+	}
+}
+
+// unconfirmedApps lists c1 as the tenant's own on every list and reads it,
+// then answers each mutating call with the store's missing-record error: a
+// store miss its second list contradicts.
+type unconfirmedApps struct{ iamsdk.AppClient }
+
+func (unconfirmedApps) Get(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
+	return &iamsdk.Application{ClientID: clientID, TenantID: tenantID, Name: "docs"}, nil
+}
+
+func (unconfirmedApps) List(_ context.Context, tenantID string) (*iamsdk.ListAppsResponse, error) {
+	return &iamsdk.ListAppsResponse{Applications: []iamsdk.Application{{ClientID: "c1", TenantID: tenantID}}, TotalCount: 1}, nil
+}
+
+func (unconfirmedApps) Update(context.Context, string, string, *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
+	return nil, storeRecordMiss()
+}
+
+func (unconfirmedApps) Delete(context.Context, string, string) error { return storeRecordMiss() }
+
+func (unconfirmedApps) RotateSecret(context.Context, string, string) (*iamsdk.RotateSecretResponse, error) {
+	return nil, storeRecordMiss()
+}
+
+// unconfirmedAppsClient is the cov964 upstream client with unconfirmedApps
+// as its app client.
+type unconfirmedAppsClient struct{ *cov964Client }
+
+func (unconfirmedAppsClient) App() iamsdk.AppClient { return unconfirmedApps{} }
+
+// TestAppMutations_UncodedStoreMissStillListedIs500 proves an update,
+// delete or rotation whose mutation answers the store's uncoded
+// missing-record error is decided by a second list (docs/plans/3336.md row
+// 8): the tenant still lists the ID, so the fixed errAppLookupUnconfirmed
+// (500), never the store's own error and never an unsupported 501.
+func TestAppMutations_UncodedStoreMissStillListedIs500(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	adapter := NewQuicBaaSIAMAdapter(unconfirmedAppsClient{cov964Client: cov964NewClient()})
+	_, err := adapter.UpdateApp(ctx, "tenant-a", "c1", &iamsdk.UpdateAppRequest{Name: "docs-v2"})
+	assert.Equal(t, errAppLookupUnconfirmed{}, err, "update")
+	assert.Equal(t, errAppLookupUnconfirmed{}, adapter.DeleteApp(ctx, "tenant-a", "c1"), "delete")
+	_, err = adapter.RotateAppSecret(ctx, "tenant-a", "c1")
+	assert.Equal(t, errAppLookupUnconfirmed{}, err, "rotate")
+
+	for verb, call := range map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request){
+		"update": func(h *IAMHandlers, w http.ResponseWriter, r *http.Request) { h.UpdateApp(w, r) },
+		"delete": func(h *IAMHandlers, w http.ResponseWriter, r *http.Request) { h.DeleteApp(w, r) },
+		"rotate": func(h *IAMHandlers, w http.ResponseWriter, r *http.Request) { h.RotateAppSecret(w, r) },
+	} {
+		writer := &mockHttpWriter{}
+		handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer)
+		req := createRequestWithVars(http.MethodPut, "/api/v1/iam/tenants/tenant-a/apps/c1", map[string]any{"name": "docs-v2"}, map[string]string{"tenant": "tenant-a", "id": "c1"})
+		rec := httptest.NewRecorder()
+		call(handlers, rec, req)
+		assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, verb)
+		assert.Contains(t, rec.Body.String(), appLookupUnconfirmedText, verb)
+		assert.NotContains(t, rec.Body.String(), "iam.kv.get", verb)
 	}
 }

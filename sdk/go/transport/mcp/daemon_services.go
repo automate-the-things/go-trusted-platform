@@ -92,7 +92,7 @@ func buildDaemonGetServiceArgs(args interface{}) (map[string]interface{}, error)
 	}
 	name, err := daemonwire.ServiceName(req)
 	if err != nil {
-		return nil, err
+		return nil, errUnknownDaemonService{Service: req.GetService().String()}
 	}
 	return map[string]interface{}{"name": name}, nil
 }
@@ -124,6 +124,8 @@ func decodeDaemonListServicesResult(result interface{}, reply interface{}) error
 	return nil
 }
 
+// decodeDaemonGetServiceResult wraps the daemon's bare service record into
+// the GetServiceStatusResponse.
 func decodeDaemonGetServiceResult(result interface{}, reply interface{}) error {
 	out, ok := reply.(*platformv1.GetServiceStatusResponse)
 	if !ok {

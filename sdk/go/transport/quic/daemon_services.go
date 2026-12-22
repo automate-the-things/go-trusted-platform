@@ -101,7 +101,7 @@ func encodeDaemonGetServiceRequest(args interface{}) (interface{}, error) {
 	}
 	name, err := daemonwire.ServiceName(req)
 	if err != nil {
-		return nil, err
+		return nil, errUnknownDaemonService{Service: req.GetService().String()}
 	}
 	return &daemonServiceRequestWire{Name: name}, nil
 }
@@ -127,6 +127,8 @@ func decodeDaemonListServicesReply(payload []byte, reply interface{}) error {
 	return nil
 }
 
+// decodeDaemonGetServiceReply wraps the daemon's bare service record into
+// the GetServiceStatusResponse.
 func decodeDaemonGetServiceReply(payload []byte, reply interface{}) error {
 	out, ok := reply.(*platformv1.GetServiceStatusResponse)
 	if !ok {
