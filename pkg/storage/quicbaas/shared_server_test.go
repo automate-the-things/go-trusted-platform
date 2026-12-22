@@ -44,15 +44,19 @@ var sharedServerEntityTypes = []string{
 	entityTypeWebAuthn,
 }
 
-// sharedServer is the package's single embedded server for the DAO tests.
-// It boots on first use, not in TestMain, so a -run that selects none of
-// those tests pays nothing; TestMain stops it once every test has run.
+// sharedServer is the embedded server the DAO tests share. go-quicbaas
+// v0.16.2 runs one go-qrdb node per process (ruling 2072), and the other
+// tests of this package start their own embedded node, so the shared server
+// lives for one test only: it boots on the test's first newSharedTestClient,
+// later calls in that test reuse it, and it stops when the test ends, before
+// the next test starts its node. (It lived for the whole binary before
+// #2735; a second node then failed with "an embedded go-qrdb node is already
+// running in this process".) TestMain stops one left behind by a panic.
 var sharedServer struct {
-	once   sync.Once
+	mu     sync.Mutex
 	dir    string
 	config *Config
 	server *EmbeddedServer
-	err    error
 }
 
 // tempDirT satisfies TestingT for a directory that outlives any one test, so
@@ -117,22 +121,43 @@ func stopSharedServer() {
 			fmt.Fprintf(os.Stderr, "shared embedded server cleanup: %v\n", err)
 		}
 	}
+	sharedServer.dir, sharedServer.config, sharedServer.server = "", nil, nil
+}
+
+// sharedServerFor returns the shared server, booting it for t when no test
+// holds it; the server stops when t ends.
+func sharedServerFor(t *testing.T) (*Config, *EmbeddedServer) {
+	t.Helper()
+	sharedServer.mu.Lock()
+	defer sharedServer.mu.Unlock()
+	if sharedServer.server == nil {
+		err := bootSharedServer()
+		if err != nil {
+			stopSharedServer()
+		}
+		require.NoError(t, err, "failed to start the shared embedded server")
+		t.Cleanup(func() {
+			sharedServer.mu.Lock()
+			defer sharedServer.mu.Unlock()
+			stopSharedServer()
+		})
+	}
+	return sharedServer.config, sharedServer.server
 }
 
 // newSharedTestClient returns a started client on the shared embedded server,
-// with every entity of sharedServerEntityTypes deleted. The client stops when
-// the test ends; the server keeps running for the next test. Tests using it
+// with every entity of sharedServerEntityTypes deleted. The client and the
+// shared server stop when the test ends. Tests using it
 // must not call t.Parallel: the wipe assumes one test owns the server.
 func newSharedTestClient(t *testing.T) *Client {
 	t.Helper()
 
-	sharedServer.once.Do(func() { sharedServer.err = bootSharedServer() })
-	require.NoError(t, sharedServer.err, "failed to start the shared embedded server")
+	config, server := sharedServerFor(t)
 
 	logger := logging.DefaultLogger()
-	client, err := NewClient(sharedServer.config, logger)
+	client, err := NewClient(config, logger)
 	require.NoError(t, err, "failed to create client")
-	err = client.StartWithService(context.Background(), sharedServer.server.Service())
+	err = client.StartWithService(context.Background(), server.Service())
 	require.NoError(t, err, "failed to start client with service")
 	t.Cleanup(func() {
 		if err := client.Stop(context.Background()); err != nil {
