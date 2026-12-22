@@ -1230,12 +1230,17 @@ func (h *QUICServiceHandler) handleDaemonGetService(ctx context.Context, req *qu
 		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICMissingField{Field: "name"})
 	}
 
+	// A name the daemon does not know is refused naming it, as REST
+	// refuses GET /api/v1/services/{service} (#3381).
 	svcType := serviceTypeFromName(svcReq.Name)
+	if svcType == platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
+		return h.errorResponse(quicwire.StatusNotFound, ErrServiceNotFound{ServiceName: svcReq.Name})
+	}
 	statusResp, err := h.daemonService.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{
 		Service: svcType,
 	})
 	if err != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "DaemonGetService", Cause: err})
+		return h.errorResponse(grpcCodeToQUICStatus(err), ErrQUICOperationFailed{Op: "DaemonGetService", Cause: err})
 	}
 
 	info := convertServiceInfoToQUIC(statusResp.Service)
