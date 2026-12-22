@@ -568,7 +568,10 @@ func (s *Server) handleToolsCall(ctx context.Context, req *mcpwire.JSONRPCReques
 	if authErr != nil {
 		return s.handleAuthError(req.ID, authErr)
 	}
-	ctx = authCtx
+	// Since go-quicbaas v0.16.2 a tenant-scoped service refuses a call with
+	// no tenant bound, so the caller's verified tenant is bound here, once
+	// for every tool, as the other transports' auth middleware binds it.
+	ctx = bindCallerTenant(authCtx)
 
 	// Execute tool
 	result, err := s.tools.ExecuteTool(ctx, name, arguments)

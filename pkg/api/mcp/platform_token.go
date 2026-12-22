@@ -17,7 +17,10 @@ import (
 	"context"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 )
 
 // ClaimsAuthManager is the richer optional interface an AuthManager may
@@ -74,6 +77,26 @@ func ContextWithPEPTenant(ctx context.Context, tenantID string) context.Context 
 func PEPTenantFromContext(ctx context.Context) (string, bool) {
 	tenantID, ok := ctx.Value(pepTenantKey{}).(string)
 	return tenantID, ok && tenantID != ""
+}
+
+
+// bindCallerTenant binds the tenant authorization verified for the caller
+// on ctx: the AuthorizedContext's tenant (token claims or a verified peer
+// certificate), else the tenant the IAM PEP admitted a legacy token caller
+// in. A tenant already bound on ctx is kept. With no verified tenant ctx is
+// left as it is, so a tenant-scoped service refuses the call rather than
+// reading the absence as system reach.
+func bindCallerTenant(ctx context.Context) context.Context {
+	if _, ok := tenantctx.Lookup(ctx); ok {
+		return ctx
+	}
+	if authCtx, ok := AuthorizedContextFromContext(ctx); ok && authCtx != nil && authCtx.TenantID != "" {
+		return tenantbind.Tenant(ctx, authCtx.TenantID)
+	}
+	if tenantID, ok := PEPTenantFromContext(ctx); ok {
+		return tenantbind.Tenant(ctx, tenantID)
+	}
+	return ctx
 }
 
 // scopeForToolPermission maps an MCP tool-permission string to the platform
