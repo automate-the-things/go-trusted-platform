@@ -32,14 +32,34 @@
 # The release is never rebuilt; it names that commit, from the artifact
 # ci-it-source-<hash> publish-integration-image uploaded, in its log and
 # notes, or says the commit is unknown when the artifact has expired.
+#
+# #3462 (release-versioning.md §5, owner ruling 2123): release-on-push.yml
+# tags every green push to main -alpha and calls this workflow with the tag
+# (workflow_call), because a tag pushed with a job's GITHUB_TOKEN starts no
+# `push: tags` run. workflow_dispatch publishes an existing tag by hand. On
+# both, the tag and its commit come from the `tag` input, not from the
+# caller's ref and sha (RELEASE_TAG, RELEASE_SHA); every check below is the
+# same as on a pushed tag.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_call:
+    inputs:
+      tag:
+        description: the version tag v<major>.<minor>.<patch>[-<pre>] to publish, already pushed
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: the version tag v<major>.<minor>.<patch>[-<pre>] to publish, already pushed
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 permissions:
@@ -56,24 +76,29 @@ jobs:
       actions: read           # ci-it-keys from main's CI run of the tagged commit
     env:
       GOFLAGS: -buildvcs=false -mod=readonly
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: The tag is a version on main
         id: tag
         run: |
-          tag=$GITHUB_REF_NAME
+          tag=$RELEASE_TAG
           [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$tag is not v<major>.<minor>.<patch>[-<pre>]"; exit 1; }
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$tag is not on main"; exit 1; }
+          RELEASE_SHA=$(git rev-parse --verify "refs/tags/$tag^{commit}") || { echo "::error::no tag $tag"; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$RELEASE_SHA" ] || { echo "::error::the checkout is not the commit of $tag"; exit 1; }
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main || { echo "::error::$tag is not on main"; exit 1; }
+          echo "RELEASE_SHA=$RELEASE_SHA" >> "$GITHUB_ENV"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: The release does not exist yet
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.RELEASE_TAG }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::the release $TAG already exists; published assets are never replaced"
@@ -97,7 +122,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          mapfile -t runs < <(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --commit "$GITHUB_SHA" --limit 20 --json databaseId --jq '.[].databaseId')
+          mapfile -t runs < <(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --commit "$RELEASE_SHA" --limit 20 --json databaseId --jq '.[].databaseId')
           keys=
           for id in "${runs[@]}"; do
             if gh run download "$id" -R "$GITHUB_REPOSITORY" --name ci-it-keys --dir "$RUNNER_TEMP/ci-it-keys-$id" >/dev/null 2>&1; then
@@ -105,7 +130,7 @@ jobs:
               break
             fi
           done
-          [ -n "$keys" ] || { echo "::error::no ci.yml run on main for $GITHUB_SHA recorded its integration image (artifact ci-it-keys); main's push CI names and publishes it"; exit 1; }
+          [ -n "$keys" ] || { echo "::error::no ci.yml run on main for $RELEASE_SHA recorded its integration image (artifact ci-it-keys); main's push CI names and publishes it"; exit 1; }
           scripts/release-assets.sh it-keys "$keys" >> "$GITHUB_ENV"
 
       # Before the build: the tag hashes the image's input files in the
@@ -159,12 +184,12 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.RELEASE_TAG }}
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
           sdk="go-trusted-platform-sdk-$VERSION.tgz"
           integrity=$(scripts/release-assets.sh integrity "$RUNNER_TEMP/release/$sdk")
-          prev=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_SHA^" 2>/dev/null || true)
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$RELEASE_SHA^" 2>/dev/null || true)
           {
             echo "## $TAG"
             echo
@@ -175,7 +200,7 @@ jobs:
             if [ -n "$prev" ]; then
               echo "### Changes since $prev"
               echo
-              git log --no-merges --format='- %s' "$prev..$GITHUB_SHA"
+              git log --no-merges --format='- %s' "$prev..$RELEASE_SHA"
             fi
           } > "$RUNNER_TEMP/notes.md"
           pre=()
