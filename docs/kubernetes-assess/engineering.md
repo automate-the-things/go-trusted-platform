@@ -5,6 +5,8 @@
 
 Feature: [README](README.md). Design: [architecture](../kubernetes/architecture.md#7-kubernetes-to-native-mapping). Plan: [#2966](../plans/2966.md).
 
+Ownership: the report, the rule table and the cluster reader below are plugin `quicbaas.kube`'s, a sandboxed plugin of go-quicbaas in its own repository. They are in this repository until the plugin serves the assess command, are not extended here, and this page moves with them (`kubernetes-assess`, `kubernetes-commands`).
+
 ## The report
 
 `platformctl kube assess` (`pkg/cli/commands/kube/assess.go`, `report.go`) classifies every object it read with the rule table below and prints one report in the root's `--output` format. It reads and reports; it changes nothing.

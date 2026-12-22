@@ -69,6 +69,10 @@ type Factory struct {
 
 	mu     sync.RWMutex
 	closed bool
+	// stopping records that Stop has stopped the clients; closed is set
+	// only once the embedded server has stopped too, so a Stop after a
+	// failed shutdown tries the shutdown again.
+	stopping bool
 }
 
 // NewFactory creates a new QuicBaaS-backed datastore factory.
@@ -132,7 +136,8 @@ func (f *Factory) Start(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
+	// A factory whose Stop failed part way is not restarted.
+	if f.closed || f.stopping {
 		return ErrFactoryClosed{}
 	}
 
@@ -251,7 +256,12 @@ func (f *Factory) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	f.closed = true
+	// A Stop after a failed one only retries the embedded server's
+	// shutdown: the clients were stopped by the first.
+	if f.stopping {
+		return f.stopEmbeddedServer(ctx)
+	}
+	f.stopping = true
 
 	// Stop SDK storage first
 	if f.storage != nil {
@@ -274,11 +284,19 @@ func (f *Factory) Stop(ctx context.Context) error {
 		}
 	}
 
-	// For embedded mode, stop the embedded server
-	if f.config.IsEmbedded() && f.embeddedServer != nil {
-		return f.embeddedServer.Stop(ctx)
-	}
+	return f.stopEmbeddedServer(ctx)
+}
 
+// stopEmbeddedServer stops the embedded server, in embedded mode, and marks
+// the factory closed once it has stopped. A failed shutdown leaves the
+// factory open so a later Stop tries the shutdown again. f.mu is held.
+func (f *Factory) stopEmbeddedServer(ctx context.Context) error {
+	if f.config.IsEmbedded() && f.embeddedServer != nil {
+		if err := f.embeddedServer.Stop(ctx); err != nil {
+			return err
+		}
+	}
+	f.closed = true
 	return nil
 }
 
