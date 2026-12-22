@@ -917,11 +917,6 @@ func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) (*TestPolicyResp
 // Application operations.
 // -----------------------------------------------------------------------------
 
-// RegisterApp registers the app upstream and refuses the result when the
-// backend lost the one-time client secret or the requested resource prefix
-// (the pinned embedded converter drops both). Such an app is unusable, so it
-// is deleted and the call answers codes.Unimplemented (HTTP 501): refused,
-// never emulated.
 // iamTenantContext binds tenantID as the tenant an app or policy call acts
 // for. go-quicbaas v0.16.2 refuses a system-bound caller naming another
 // tenant on the IAM app routes (tenantctx.Target), and the embedded transport
@@ -938,11 +933,55 @@ func iamTenantContext(ctx context.Context, tenantID string) context.Context {
 	return tenantctx.WithTenant(ctx, tenantID)
 }
 
+// RegisterApp registers the app upstream for tenantID and answers it with
+// the requested resource prefix stored and its one-time client secret.
 func (a *QuicBaaSIAMAdapter) RegisterApp(ctx context.Context, tenantID string, req *iamsdk.RegisterAppRequest) (*iamsdk.Application, error) {
-	// The pinned embedded converter drops ClientSecret and ResourcePrefix.
-	// The created app is returned as the upstream gave it and never deleted;
-	// UPSTREAM go-quicbaas (sdkAppFromInternal) must copy both fields.
-	return a.client.App().Register(iamTenantContext(ctx, tenantID), tenantID, req)
+	bound := iamTenantContext(ctx, tenantID)
+	app, err := a.client.App().Register(bound, tenantID, req)
+	if err != nil || app == nil || req == nil {
+		return app, err
+	}
+	// The embedded go-quicbaas v0.16.2 register stores no resource prefix
+	// and answers no client secret (UPSTREAM go-quicbaas: handleIAMAppRegister
+	// passes ResourcePrefix "" and sdkAppFromInternal copies no secret). The
+	// registration is completed with the SDK's own verbs: the requested prefix
+	// is stored by Update and the one-time secret is issued by RotateSecret,
+	// so the client can authenticate with the secret it is answered. Either
+	// step runs only when the backend left it undone; a failed step deletes
+	// the half-registered application so the caller can register again.
+	if req.ResourcePrefix != "" && app.ResourcePrefix != req.ResourcePrefix {
+		updated, err := a.client.App().Update(bound, tenantID, app.ClientID, &iamsdk.UpdateAppRequest{ResourcePrefix: req.ResourcePrefix})
+		if err != nil {
+			return nil, a.abandonRegisteredApp(bound, tenantID, app.ClientID, "store the resource prefix", err)
+		}
+		if updated != nil {
+			app = updated
+		} else {
+			app.ResourcePrefix = req.ResourcePrefix
+		}
+	}
+	if app.ClientSecret == "" {
+		rotated, err := a.client.App().RotateSecret(bound, tenantID, app.ClientID)
+		if err == nil && (rotated == nil || rotated.ClientSecret == "") {
+			err = errors.New("the backend issued no client secret")
+		}
+		if err != nil {
+			return nil, a.abandonRegisteredApp(bound, tenantID, app.ClientID, "issue the client secret", err)
+		}
+		app.ClientSecret = rotated.ClientSecret
+	}
+	return app, nil
+}
+
+// abandonRegisteredApp deletes an application whose registration could not
+// be completed and answers the step's failure, joined with the delete's own
+// failure when the application could not be removed.
+func (a *QuicBaaSIAMAdapter) abandonRegisteredApp(ctx context.Context, tenantID, clientID, step string, cause error) error {
+	err := fmt.Errorf("register app: %s: %w", step, cause)
+	if delErr := a.client.App().Delete(ctx, tenantID, clientID); delErr != nil {
+		return errors.Join(err, fmt.Errorf("register app: delete the incomplete application %s: %w", clientID, delErr))
+	}
+	return err
 }
 
 // GetApp answers the tenant's application clientID (docs/plans/3336.md).
