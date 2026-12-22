@@ -315,7 +315,7 @@ func TestPlatformTokenAuthenticatorDPoP(t *testing.T) {
 	token := issuer.sign(t, issuedToken{subject: "svc-dpop", scopes: []string{"proxy:read"}, jkt: jkt})
 
 	t.Run("bound token with valid proof", func(t *testing.T) {
-		proof, err := quicbaas.NewDPoPProof(clientKey, htm, htu)
+		proof, err := quicbaas.NewDPoPProofForAccessToken(clientKey, htm, htu, token)
 		if err != nil {
 			t.Fatalf("build proof: %v", err)
 		}
@@ -335,7 +335,7 @@ func TestPlatformTokenAuthenticatorDPoP(t *testing.T) {
 	})
 
 	t.Run("proof bound to a different htu", func(t *testing.T) {
-		proof, err := quicbaas.NewDPoPProof(clientKey, htm, "https://evil.example.org/api/thing")
+		proof, err := quicbaas.NewDPoPProofForAccessToken(clientKey, htm, "https://evil.example.org/api/thing", token)
 		if err != nil {
 			t.Fatalf("build proof: %v", err)
 		}
@@ -354,7 +354,7 @@ func TestPlatformTokenAuthenticatorDPoP(t *testing.T) {
 		if err != nil {
 			t.Fatalf("wrong key: %v", err)
 		}
-		proof, err := quicbaas.NewDPoPProof(wrongKey, htm, htu)
+		proof, err := quicbaas.NewDPoPProofForAccessToken(wrongKey, htm, htu, token)
 		if err != nil {
 			t.Fatalf("build proof: %v", err)
 		}
@@ -368,8 +368,40 @@ func TestPlatformTokenAuthenticatorDPoP(t *testing.T) {
 		}
 	})
 
-	t.Run("proof replay is rejected", func(t *testing.T) {
+	// RFC 9449 section 4.2: a proof sent with an access token must carry
+	// ath, the hash of that token; the validator refuses one without it.
+	t.Run("proof without ath is rejected", func(t *testing.T) {
 		proof, err := quicbaas.NewDPoPProof(clientKey, htm, htu)
+		if err != nil {
+			t.Fatalf("build proof: %v", err)
+		}
+		if _, err := authn.Authorize(ctx, &proxy.TokenAuthRequest{
+			Token:     token,
+			DPoPProof: proof,
+			HTM:       htm,
+			HTU:       htu,
+		}); err == nil {
+			t.Fatal("proof without ath must fail")
+		}
+	})
+
+	t.Run("proof for a different access token is rejected", func(t *testing.T) {
+		proof, err := quicbaas.NewDPoPProofForAccessToken(clientKey, htm, htu, token+"x")
+		if err != nil {
+			t.Fatalf("build proof: %v", err)
+		}
+		if _, err := authn.Authorize(ctx, &proxy.TokenAuthRequest{
+			Token:     token,
+			DPoPProof: proof,
+			HTM:       htm,
+			HTU:       htu,
+		}); err == nil {
+			t.Fatal("ath mismatch must fail")
+		}
+	})
+
+	t.Run("proof replay is rejected", func(t *testing.T) {
+		proof, err := quicbaas.NewDPoPProofForAccessToken(clientKey, htm, htu, token)
 		if err != nil {
 			t.Fatalf("build proof: %v", err)
 		}
