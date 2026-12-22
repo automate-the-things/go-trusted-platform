@@ -177,7 +177,7 @@ func TestInit_RetryResolvesRefusedSecretBackendAgain(t *testing.T) {
 				Name:   gotpm2.TPM2BName{Buffer: []byte("idevid")},
 			}}, nil
 		},
-		rsaDecryptFn: func(gotpm2.TPMHandle, gotpm2.TPM2BName, []byte) ([]byte, error) {
+		rsaDecryptFn: func(*xkmssdk.KeyAttributes, xkmssdk.TPMKeyBackend, []byte) ([]byte, error) {
 			return []byte(secret), nil
 		},
 	}
@@ -304,7 +304,7 @@ func idevidTPM(secret *string) *closableTPM {
 				Name:   gotpm2.TPM2BName{Buffer: []byte("idevid")},
 			}}, nil
 		},
-		rsaDecryptFn: func(gotpm2.TPMHandle, gotpm2.TPM2BName, []byte) ([]byte, error) {
+		rsaDecryptFn: func(*xkmssdk.KeyAttributes, xkmssdk.TPMKeyBackend, []byte) ([]byte, error) {
 			return []byte(*secret), nil
 		},
 	}}
