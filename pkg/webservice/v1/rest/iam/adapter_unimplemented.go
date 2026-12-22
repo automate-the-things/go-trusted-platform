@@ -14,45 +14,39 @@
 package iam
 
 import (
-	"strings"
+	"errors"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-// upstreamUnimplemented maps an error that says the IAM service does not
-// implement op (the pinned go-quicbaas embedded transport answers an
-// unknown-method error for verbs it does not dispatch) to
-// codes.Unimplemented, which handleError answers as 501. Any other error is
-// returned unchanged. An operation the pinned upstream lacks is refused,
-// never emulated.
-func upstreamUnimplemented(op string, err error) error {
-	if err == nil {
-		return nil
+// verbRefused reports whether err is the backend's refusal of the verb
+// itself (docs/plans/3336.md row 9), by its code or type only, never its
+// text: an SDK error decides by its own code first, then a gRPC status,
+// and with neither, the embedded transport's UnknownMethodError.
+func verbRefused(err error) bool {
+	var qb *qberrors.QBError
+	if errors.As(err, &qb) {
+		return qb.Code == qberrors.CodeUnimplemented
 	}
-	if qberrors.IsUnimplemented(err) || status.Code(err) == codes.Unimplemented {
-		return status.Errorf(codes.Unimplemented, "%s is not implemented by the pinned IAM service: %v", op, err)
+	if st, ok := status.FromError(err); ok {
+		return st.Code() == codes.Unimplemented
 	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "unknown method") ||
-		strings.Contains(msg, "not implemented") ||
-		strings.Contains(msg, "unimplemented") {
-		return status.Errorf(codes.Unimplemented, "%s is not implemented by the pinned IAM service: %v", op, err)
-	}
-	return err
+	var unknown *embedded.UnknownMethodError
+	return errors.As(err, &unknown)
 }
 
-// appOperationUnsupported types an upstream error that upstreamUnimplemented
-// flags as a missing verb: it returns ErrAppOperationUnsupported, so callers
-// can tell "this backend lacks the verb" from every other failure. Any other
-// error is returned unchanged.
-func appOperationUnsupported(op string, err error) error {
-	if err == nil {
-		return nil
+// appOperationUnsupported types an application verb's failure err that
+// verbRefused reads as the backend refusing the verb (Update or
+// RotateSecret): it records op as unsupported and returns
+// ErrAppOperationUnsupported, which the handler answers 501 under a fixed
+// body. Any other error is returned unchanged.
+func (a *QuicBaaSIAMAdapter) appOperationUnsupported(op, verb string, err error) error {
+	if err == nil || !verbRefused(err) {
+		return err
 	}
-	if status.Code(upstreamUnimplemented(op, err)) == codes.Unimplemented {
-		return ErrAppOperationUnsupported{Op: op, Err: err}
-	}
-	return err
+	a.noteUnsupported(op, err)
+	return ErrAppOperationUnsupported{Op: verb, Err: err}
 }
