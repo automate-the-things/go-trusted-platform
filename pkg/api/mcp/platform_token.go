@@ -79,7 +79,6 @@ func PEPTenantFromContext(ctx context.Context) (string, bool) {
 	return tenantID, ok && tenantID != ""
 }
 
-
 // bindCallerTenant binds the tenant authorization verified for the caller
 // on ctx: the AuthorizedContext's tenant (token claims or a verified peer
 // certificate), else the tenant the IAM PEP admitted a legacy token caller
