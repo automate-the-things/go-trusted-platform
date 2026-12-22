@@ -19,6 +19,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -46,4 +47,29 @@ func TestClient_GuardedCreate_Embedded(t *testing.T) {
 
 		require.NoError(t, c.ReleaseGuarded(ctx, key))
 	}
+}
+
+// A guarded key is one claim per cluster: a caller bound to one tenant wins
+// it, and a caller bound to another tenant is refused the same key, so the
+// claim is not split per tenant keyspace.
+func TestClient_GuardedCreate_EmbeddedOneClaimAcrossTenants(t *testing.T) {
+	setup := newTestClient(t)
+	defer setup.cleanup()
+	c := setup.client
+	const key = "/gtp/device/profiles/7111/ek-first-use"
+	tenantA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	tenantB := tenantctx.WithTenant(context.Background(), "tenant-b")
+
+	created, err := c.PutIfAbsent(tenantA, key, []byte("a"))
+	require.NoError(t, err)
+	assert.True(t, created, "the first create claims")
+
+	created, err = c.PutIfAbsent(tenantB, key, []byte("b"))
+	require.NoError(t, err)
+	assert.False(t, created, "another tenant's create of the claimed key is refused")
+
+	require.NoError(t, c.ReleaseGuarded(tenantB, key))
+	created, err = c.PutIfAbsent(context.Background(), key, []byte("c"))
+	require.NoError(t, err)
+	assert.True(t, created, "a released claim can be taken again")
 }
