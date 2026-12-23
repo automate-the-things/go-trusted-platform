@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -266,11 +267,33 @@ func (a *SecretsServerAdapter) GetSecretVersion(ctx context.Context, req *pb.Get
 		return nil, status.Errorf(errclass.Code(err), "get secret version failed: %v", err)
 	}
 
+	data, err := secretVersionData(req.GetSecretId(), info.Data)
+	if err != nil {
+		return nil, err
+	}
+
 	return &pb.GetSecretVersionResponse{
 		Version:   secretVersionToPb(info),
-		Data:      info.Data,
+		Data:      data,
 		Timestamp: time.Now().Unix(),
 	}, nil
+}
+
+// secretVersionData returns the secret bytes of one stored version. The
+// secrets service answers a version's payload as it was written: for a
+// version StoreSecret wrote that is the JSON data map carrying the bytes
+// under secretRawKey, decoded here the way GetSecret decodes the current
+// version. A version written as plain bytes (RotateSecret passes new_data
+// through) is returned as it is.
+func secretVersionData(secretID string, payload []byte) ([]byte, error) {
+	var data map[string]interface{}
+	if json.Unmarshal(payload, &data) != nil {
+		return payload, nil
+	}
+	if _, ok := data[secretRawKey]; !ok {
+		return payload, nil
+	}
+	return secretRawData(secretID, data)
 }
 
 // ListSecretVersions lists the versions of a secret without their data.

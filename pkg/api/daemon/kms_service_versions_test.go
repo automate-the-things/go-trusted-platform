@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"log/slog"
 	"testing"
 	"time"
@@ -459,4 +460,44 @@ func TestSecretsServerAdapter_VersionsErrors(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "rollback without a target version")
 	_, err = adapter.UpdateSecretStatus(ctx, &pb.UpdateSecretStatusRequest{SecretId: "db/pw"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "unspecified status")
+}
+
+// payloadVersionSecretsClient answers GetVersion with the payload the
+// secrets service keeps for each version.
+type payloadVersionSecretsClient struct {
+	extSecretsClientMock
+	payloads map[int][]byte
+}
+
+func (c *payloadVersionSecretsClient) GetVersion(ctx context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
+	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: req.Version, Data: c.payloads[req.Version]}, nil
+}
+
+// A version StoreSecret wrote is kept as the JSON data map carrying the bytes
+// under secretRawKey; GetSecretVersion answers the secret bytes, as GetSecret
+// does, not the encoded map. A version RotateSecret wrote as plain bytes, and
+// a JSON object without secretRawKey, are answered as they are stored.
+func TestSecretsServerAdapter_GetSecretVersionDecodesTheStoredPayload(t *testing.T) {
+	ctx := context.Background()
+	client := &payloadVersionSecretsClient{payloads: map[int][]byte{
+		1: []byte(`{"_raw":"` + base64.StdEncoding.EncodeToString([]byte("version-1-data")) + `"}`),
+		2: []byte("version-2-data"),
+		3: []byte(`{"value":"kept"}`),
+	}}
+	adapter := NewSecretsServerAdapter(client, slog.Default())
+
+	for version, want := range map[uint64][]byte{
+		1: []byte("version-1-data"),
+		2: []byte("version-2-data"),
+		3: []byte(`{"value":"kept"}`),
+	} {
+		got, err := adapter.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: version})
+		require.NoError(t, err, "version %d", version)
+		assert.Equal(t, want, got.GetData(), "version %d", version)
+		assert.Equal(t, version, got.GetVersion().GetVersion())
+	}
+
+	client.payloads[4] = []byte(`{"_raw":"not base64!"}`)
+	_, err := adapter.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: 4})
+	assert.Equal(t, codes.DataLoss, status.Code(err))
 }
