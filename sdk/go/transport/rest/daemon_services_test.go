@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -333,6 +334,8 @@ func TestDaemonServices_RefusedBeforeTheWire(t *testing.T) {
 	}{
 		{"status unknown type", platformv1.PlatformDaemon_GetServiceStatus_FullMethodName,
 			&platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType(99)}, &platformv1.GetServiceStatusResponse{}},
+		{"list with another request type", platformv1.PlatformDaemon_ListServices_FullMethodName,
+			&emptypb.Empty{}, &platformv1.ListServicesResponse{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -346,6 +349,25 @@ func TestDaemonServices_RefusedBeforeTheWire(t *testing.T) {
 				t.Fatalf("requests = %v, want none", got)
 			}
 		})
+	}
+}
+
+// TestDaemonServices_ListReadsATypedNilRequestAsEmpty requires a typed nil
+// ListServicesRequest to list every service, as the empty request does (#3577).
+func TestDaemonServices_ListReadsATypedNilRequestAsEmpty(t *testing.T) {
+	rec := &daemonServicesRecorder{reply: `{"services":[{"name":"tpm","status":"running"},{"name":"dns","status":"stopped"}],"count":2}`}
+	a, _ := adapterAgainst(t, rec.handle)
+	reply := &platformv1.ListServicesResponse{}
+	var req *platformv1.ListServicesRequest
+	if err := a.Connection().Invoke(context.Background(),
+		platformv1.PlatformDaemon_ListServices_FullMethodName, req, reply); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got := rec.recorded(); len(got) != 1 || got[0] != "GET /api/v1/services" {
+		t.Fatalf("requests = %v, want one unfiltered list", got)
+	}
+	if got := len(reply.GetServices()); got != 2 {
+		t.Fatalf("services = %d, want 2", got)
 	}
 }
 

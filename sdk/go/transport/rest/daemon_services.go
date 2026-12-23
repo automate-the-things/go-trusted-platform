@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -100,14 +101,13 @@ func init() {
 			{name: "types", field: "types", encode: encodeDaemonServiceTypesQuery},
 			{name: "statuses", field: "statuses", encode: encodeDaemonServiceStatusesQuery},
 		},
+		checkRequest: checkDaemonListServices,
 	}
 	templatedRouteTable[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = templatedRoute{
 		path:       daemonServicesBasePath + "/{service}",
 		method:     http.MethodGet,
 		pathParams: serviceParam,
 	}
-
-	restRequestEncoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = encodeDaemonListServices
 
 	restResponseDecoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = decodeDaemonListServices
 	restResponseDecoders[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = decodeDaemonServiceStatus
@@ -129,10 +129,16 @@ func daemonServiceTypeOf(name string) platformv1.ServiceType {
 	return platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED
 }
 
-func encodeDaemonListServices(body interface{}) (interface{}, error) {
-	in, ok := body.(*platformv1.ListServicesRequest)
+// checkDaemonListServices refuses a request that is not a
+// ListServicesRequest before its filter is read into the query, and reads a
+// typed nil one as the empty request, which lists every service (#3577).
+func checkDaemonListServices(args interface{}) (proto.Message, error) {
+	in, ok := args.(*platformv1.ListServicesRequest)
 	if !ok {
 		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
+	}
+	if in == nil {
+		return &platformv1.ListServicesRequest{}, nil
 	}
 	return in, nil
 }
