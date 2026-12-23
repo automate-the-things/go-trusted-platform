@@ -107,10 +107,10 @@ func (p *Printer) printTable(data interface{}) error {
 	}
 }
 
-// printTableData prints tabular data
+// printTableData prints tabular data. A failed write or flush is returned,
+// so a truncated table is never reported as printed.
 func (p *Printer) printTableData(data TableData) error {
 	w := tabwriter.NewWriter(p.writer, 0, 0, 3, ' ', 0)
-	defer w.Flush()
 
 	// Print header
 	if len(data.Headers) > 0 {
@@ -119,15 +119,19 @@ func (p *Printer) printTableData(data TableData) error {
 		for i, h := range data.Headers {
 			headers[i] = headerColor.Sprint(strings.ToUpper(h))
 		}
-		fmt.Fprintln(w, strings.Join(headers, "\t"))
+		if _, err := fmt.Fprintln(w, strings.Join(headers, "\t")); err != nil {
+			return err
+		}
 	}
 
 	// Print rows
 	for _, row := range data.Rows {
-		fmt.Fprintln(w, strings.Join(row, "\t"))
+		if _, err := fmt.Fprintln(w, strings.Join(row, "\t")); err != nil {
+			return err
+		}
 	}
 
-	return nil
+	return w.Flush()
 }
 
 // PrintSuccess prints a success message
@@ -179,6 +183,12 @@ func (p *Printer) PrintKeyValue(key, value string) {
 // re-interpret it.
 func (p *Printer) Println(s string) {
 	fmt.Fprintln(p.writer, s)
+}
+
+// WriteLine prints a plain line like Println and returns the write's error.
+func (p *Printer) WriteLine(s string) error {
+	_, err := fmt.Fprintln(p.writer, s)
+	return err
 }
 
 // TableData represents data to be displayed in table format

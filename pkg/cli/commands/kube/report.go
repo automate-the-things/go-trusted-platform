@@ -111,9 +111,8 @@ func printReport(p *cli.Printer, format cli.OutputFormat, rep Report) error {
 		return err
 	}
 	s := rep.Summary
-	p.Println(fmt.Sprintf("%d object(s): %d native, %d api-front, %d full-kubernetes, %d unsupported",
+	return p.WriteLine(fmt.Sprintf("%d object(s): %d native, %d api-front, %d full-kubernetes, %d unsupported",
 		len(rep.Objects), s.Native, s.APIFront, s.FullKubernetes, s.Unsupported))
-	return nil
 }
 
 // addRows adds an object's deciding findings and its notes to the table; the
