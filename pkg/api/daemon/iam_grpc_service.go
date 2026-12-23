@@ -1531,7 +1531,10 @@ func (s *IAMGRPCService) ListPolicies(ctx context.Context, req *platformv1.ListI
 // Policy updates take effect immediately for all authorization decisions.
 //
 // Required fields: tenant_id, policy_name
-// Optional fields: description, priority, spec_yaml, labels
+// Optional fields: description, priority, labels
+//
+// The IAM SDK's update carries no document, so a request with spec_yaml is
+// refused as Unimplemented instead of reporting success without it.
 func (s *IAMGRPCService) UpdatePolicy(ctx context.Context, req *platformv1.UpdateIAMPolicyRequest) (*platformv1.IAMPolicyResponse, error) {
 	if s.iamClient == nil {
 		return nil, ErrIAMServiceNotAvailable{}
@@ -1545,6 +1548,10 @@ func (s *IAMGRPCService) UpdatePolicy(ctx context.Context, req *platformv1.Updat
 	}
 	if req.GetPolicyName() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "policy_name"}.Error())
+	}
+
+	if len(req.GetSpecYaml()) > 0 {
+		return nil, status.Error(codes.Unimplemented, "replacing a policy document (spec_yaml) on update is not implemented by the IAM service; delete and re-create the policy instead")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)

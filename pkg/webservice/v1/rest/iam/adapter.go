@@ -723,12 +723,11 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	if req == nil {
 		return nil, errors.New("update policy request is required")
 	}
-	// SDK does not accept raw SpecYAML on update — to reapply YAML we must
-	// delete and re-create the policy. Surface the limitation as an error so
-	// callers fall through to the create+delete path or use the partial
-	// pointer-field updates the SDK does support.
+	// The IAM SDK's update carries no document, so replacing one is not
+	// implemented for any policy: 501, never 500. Only this field is
+	// refused; the operation itself stays supported.
 	if req.SpecYAML != "" {
-		return nil, errors.New("update via spec_yaml not supported by IAM SDK; delete and re-create instead")
+		return nil, status.Error(codes.Unimplemented, "replacing a policy document (spec_yaml) on update is not implemented by the IAM service; delete and re-create the policy instead")
 	}
 	// Only the fields the request names are sent: a field it leaves out
 	// keeps its stored value, whoever changed it last.

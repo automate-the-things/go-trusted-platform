@@ -217,3 +217,19 @@ func TestDeletePolicyOverSDKREST_RefusesPathSegments(t *testing.T) {
 	require.NoError(t, client.DeletePolicy(context.Background(), "tenant-a", "p.1"))
 	assert.Equal(t, []string{"delete p.1"}, calls)
 }
+
+// TestUpdatePolicyOverSDKREST_DocumentIsUnimplemented: the IAM service cannot
+// replace a policy document, and the production adapter's refusal reaches the
+// SDK caller as Unimplemented, not Internal (#3538).
+func TestUpdatePolicyOverSDKREST_DocumentIsUnimplemented(t *testing.T) {
+	t.Parallel()
+	backend := cov964NewClient()
+	client := platformv1.NewPlatformIAMServiceClient(
+		sdkRESTConnection(t, adminSessionIAMServer(t, NewQuicBaaSIAMAdapter(backend), &mockPEPClient{})))
+
+	_, err := client.UpdatePolicy(context.Background(), &platformv1.UpdateIAMPolicyRequest{
+		TenantId: "tenant-a", PolicyName: "read-only", SpecYaml: []byte("rules: []"),
+	})
+	assert.Equal(t, codes.Unimplemented, status.Code(err), "update: %v", err)
+	assert.Nil(t, backend.policies.updated, "nothing of the refused update is applied")
+}

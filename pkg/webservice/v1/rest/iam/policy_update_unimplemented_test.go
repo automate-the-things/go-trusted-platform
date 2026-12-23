@@ -60,9 +60,13 @@ func TestUpdatePolicy_UpstreamUnknownMethodIsUnimplemented(t *testing.T) {
 	_, err := adapter.UpdatePolicy(context.Background(), "tenant-a", "read-only", &UpdatePolicyRequest{Description: "x"})
 	assert.Equal(t, codes.Unimplemented, status.Code(err), "update: %v", err)
 
-	// Any other upstream failure keeps its own error.
-	_, err = NewQuicBaaSIAMAdapter(base).UpdatePolicy(context.Background(), "tenant-a", "read-only", &UpdatePolicyRequest{SpecYAML: "rules: []"})
-	assert.NotEqual(t, codes.Unimplemented, status.Code(err))
+	// A document is refused as unimplemented before the upstream is asked,
+	// and the update of the other fields stays supported.
+	remote := NewQuicBaaSIAMAdapter(iamtransport.State(base, false))
+	_, err = remote.UpdatePolicy(context.Background(), "tenant-a", "read-only", &UpdatePolicyRequest{SpecYAML: "rules: []"})
+	assert.Equal(t, codes.Unimplemented, status.Code(err), "update with spec_yaml: %v", err)
+	assert.Nil(t, base.policies.updated, "the SDK must not be called")
+	assert.True(t, remote.supportsOperation(context.Background(), opUpdatePolicy))
 }
 
 // An upstream failure whose text merely contains "unimplemented" (a policy

@@ -170,10 +170,16 @@ platformctl iam tenant update --id acme --max-users 200
 | `create` | — | `--tenant`, `--name`, `--file` (all required), `--description`, `--priority`, `--labels` |
 | `get` | `<tenant-id> <policy-name>` | — |
 | `list` | — | `--tenant` (required), `--page`/`-p` (default `1`), `--page-size`/`-s` (default `50`) |
-| `update` | — | `--tenant`, `--name` (required), `--description`, `--priority`, `--file` (replaces the spec), `--labels` |
+| `update` | — | `--tenant`, `--name` (required), `--description`, `--priority`, `--file`, `--labels` |
 | `delete` | `<tenant-id> <policy-name>` | — |
 | **`validate`** | — | `--tenant`, `--file` (required) |
 | **`test`** | — | `--tenant`, `--subject`, `--action`, `--resource` (required), `--roles`, `--groups`, `--context` (`key=value`) |
+
+`update` changes only the flags you give: `--priority 0` and `--description ""`
+reset their fields, and an omitted flag leaves its field as it is. The IAM
+service cannot replace a policy's document yet, so `update --file` is refused as
+unimplemented and changes nothing: delete the policy and create it again to
+change its rules.
 
 **`validate` and `test` are the two verbs to use before `create`.** `validate`
 checks the YAML is a well-formed policy; `test` evaluates it against a concrete

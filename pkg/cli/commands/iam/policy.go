@@ -164,13 +164,17 @@ func newPolicyUpdateCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Update a policy",
-		Long: `Update an existing policy's settings or specification.
+		Long: `Update an existing policy's settings.
 
-If a file is provided, the policy specification will be replaced.
-Only specified fields will be updated.
+Only the flags you give are changed: --priority 0 and --description ""
+reset their fields, and an omitted flag leaves its field as it is.
+
+The IAM service cannot replace a policy's specification yet: an update with
+--file is refused as unimplemented and changes nothing. Delete the policy and
+create it again to change its rules.
 
 Example:
-  platformctl iam policy update --tenant acme --name admin-access --file updated-policy.yaml`,
+  platformctl iam policy update --tenant acme --name admin-access --priority 10`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if tenantID == "" {
 				return ErrMissingTenantID{}
