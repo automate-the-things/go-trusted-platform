@@ -122,7 +122,13 @@ func embeddedAppServer(t *testing.T, tenants ...string) (*quicbaas.Factory, *Qui
 // credentials (ValidateClientCredentials) and keeps the hash of its secret.
 // Neither the SDK nor the factory serves a client-credentials token request,
 // so the test reaches them through the same structural assertion the SDK's
-// embedded transport makes.
+// embedded transport makes. The pinned SDK (appLifecyclePinnedSDK) has no
+// public call that authenticates a client: its AppClient registers, reads,
+// updates, deletes, lists and rotates, and platformtoken's introspection
+// checker needs an HTTP endpoint the embedded factory does not serve. Until
+// the SDK adds one, the proof that the new secret authenticates and the old
+// one does not stays on these concrete types and the manager's defined
+// refusal text (#3406).
 func embeddedAppAuth(t *testing.T, f *quicbaas.Factory) (*qbiam.AppManager, qbiam.AppStorage) {
 	t.Helper()
 	srv := f.EmbeddedServer()
