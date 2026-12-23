@@ -851,6 +851,7 @@ func TestGeneralErrors_ExplicitCodeDecidesBeforeText(t *testing.T) {
 		"grpc already exists":                 {status.Error(codes.AlreadyExists, "user already exists"), http.StatusConflict},
 		"store conflict":                      {quicbaassdk.NewDatabaseError(quicbaassdk.ErrConflict, "iam.kv.put", "already exists"), http.StatusConflict},
 		"grpc permission denied":              {status.Error(codes.PermissionDenied, "permission denied"), http.StatusForbidden},
+		"sdk forbidden":                       {sdkerrors.New(sdkerrors.CodeForbidden, "iam.user", "permission denied"), http.StatusForbidden},
 		"grpc unauthenticated":                {status.Error(codes.Unauthenticated, "unauthenticated"), http.StatusUnauthorized},
 	} {
 		for writerName, write := range writers {
