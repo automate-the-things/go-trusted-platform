@@ -824,12 +824,19 @@ func forgedQuoteEvidence(t *testing.T, testID string) []byte {
 // the quote itself stays forged.
 func forgedQuoteEvidenceWithNonce(t *testing.T, testID string, nonce []byte) []byte {
 	t.Helper()
-	evidence := map[string][]byte{
-		"quote":     []byte("not-a-tpms-attest-structure-" + testID),
-		"signature": []byte("not-a-signature-" + testID),
-		"nonce":     nonce,
-	}
-	raw, err := json.Marshal(evidence)
+	// The evidence also reports one PCR value, so it passes the verifier's
+	// shape checks and the refusal is a verdict on the forged quote itself.
+	raw, err := json.Marshal(struct {
+		Quote     []byte         `json:"quote"`
+		Signature []byte         `json:"signature"`
+		Nonce     []byte         `json:"nonce"`
+		PCRs      map[int][]byte `json:"pcrs"`
+	}{
+		Quote:     []byte("not-a-tpms-attest-structure-" + testID),
+		Signature: []byte("not-a-signature-" + testID),
+		Nonce:     nonce,
+		PCRs:      map[int][]byte{0: make([]byte, 32)},
+	})
 	if err != nil {
 		t.Fatalf("marshal forged evidence: %v", err)
 	}
