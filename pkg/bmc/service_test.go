@@ -17,7 +17,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -521,17 +523,33 @@ type builtClient struct {
 // recordingFactory builds a new MockClient per call and records each one.
 // When hook is set it runs before the client is returned; onClose, when set,
 // runs in each client's Close.
-// lifecycleClient is a MockClient whose Close runs onClose first, so a test
-// can hold a close open.
+// lifecycleClient is a MockClient that, like the real clients, refuses an
+// operation once closed. Its Close runs onClose first, so a test can hold a
+// close open.
 type lifecycleClient struct {
 	*MockClient
 	onClose func()
+	closed  atomic.Bool
+}
+
+// PowerStatus fails if the client is closed before or while it runs.
+func (c *lifecycleClient) PowerStatus(ctx context.Context) (PowerState, error) {
+	if c.closed.Load() {
+		return PowerStateUnknown, ErrClientClosed{}
+	}
+	runtime.Gosched()
+	state, err := c.MockClient.PowerStatus(ctx)
+	if c.closed.Load() {
+		return PowerStateUnknown, ErrClientClosed{}
+	}
+	return state, err
 }
 
 func (c *lifecycleClient) Close() error {
 	if c.onClose != nil {
 		c.onClose()
 	}
+	c.closed.Store(true)
 	return c.MockClient.Close()
 }
 
@@ -841,6 +859,73 @@ func TestService_Invalidate_Concurrent(t *testing.T) {
 		if got := b.client.CloseCalls(); got != 1 {
 			t.Errorf("client %d (%s) closed %d times, want 1", i, b.address, got)
 		}
+	}
+}
+
+// An operation that got its client before Invalidate or Close removed it runs
+// to its end on that client: the close waits for it, and calls made meanwhile
+// use a new client.
+func TestService_RemovalWaitsForOperation(t *testing.T) {
+	tests := []struct {
+		name   string
+		remove func(svc *Service) error
+	}{
+		{"Invalidate", func(svc *Service) error { svc.Invalidate(1); return nil }},
+		{"Close", func(svc *Service) error { return svc.Close() }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			factory := &recordingFactory{}
+			store := &invalidateStore{configs: map[uint64]*Config{
+				1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
+			}}
+			svc := newInvalidateService(t, factory, store)
+
+			// The operation holds its client but has not used it yet.
+			client, err := svc.clientFor(ctx, 1)
+			if err != nil {
+				t.Fatalf("clientFor() error: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- tt.remove(svc) }()
+			for isCached(svc, 1) {
+				runtime.Gosched()
+			}
+
+			if _, err := svc.PowerStatus(ctx, 1); err != nil {
+				t.Errorf("PowerStatus() on the replacement error: %v", err)
+			}
+			if _, err := client.PowerStatus(ctx); err != nil {
+				t.Errorf("PowerStatus() overlapping the removal error: %v", err)
+			}
+			built := factory.snapshot()
+			if len(built) != 2 {
+				t.Fatalf("built %d clients, want 2", len(built))
+			}
+			if got := built[0].client.CloseCalls(); got != 0 {
+				t.Errorf("client closed %d times with an operation in flight, want 0", got)
+			}
+			select {
+			case <-done:
+				t.Error("removal returned with an operation in flight")
+			default:
+			}
+
+			client.release()
+			if err := <-done; err != nil {
+				t.Fatalf("removal error: %v", err)
+			}
+			if got := built[0].client.CloseCalls(); got != 1 {
+				t.Errorf("client closed %d times after the operation, want 1", got)
+			}
+			if err := svc.Close(); err != nil {
+				t.Fatalf("Close() error: %v", err)
+			}
+			if got := built[1].client.CloseCalls(); got != 1 {
+				t.Errorf("replacement closed %d times, want 1", got)
+			}
+		})
 	}
 }
 

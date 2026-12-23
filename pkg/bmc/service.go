@@ -29,7 +29,7 @@ type Service struct {
 	// cached after it. An entry lasts only while a build runs, which keeps the
 	// state bounded however many profile IDs callers ask for.
 	cacheMu  sync.Mutex
-	clients  map[uint64]Client
+	clients  map[uint64]*cachedClient
 	builds   map[uint64]*pendingBuild
 	factory  ClientFactory
 	profiles ProfileStore
@@ -49,6 +49,28 @@ type Service struct {
 }
 
 // userLockStripes returns the lock stripes, making them on first use.
+// cachedClient is a cached client and the operations running on it. clientFor
+// adds an operation under cacheMu while the client is cached, so once the
+// client is out of the cache no operation can start on it and closeWhenIdle
+// waits for the last one.
+type cachedClient struct {
+	Client
+	ops sync.WaitGroup
+}
+
+// release ends an operation clientFor started.
+func (c *cachedClient) release() {
+	c.ops.Done()
+}
+
+// closeWhenIdle waits for the operations in flight and closes the client. The
+// client must be out of the cache, and the caller must not hold cacheMu or an
+// operation on the client.
+func (c *cachedClient) closeWhenIdle() error {
+	c.ops.Wait()
+	return c.Close()
+}
+
 // pendingBuild is the client builds in flight for one profile that no
 // Invalidate has overtaken. cacheMu guards it.
 type pendingBuild struct {
@@ -102,8 +124,9 @@ func NewService(params ServiceParams) (*Service, error) {
 }
 
 // clientFor returns a cached BMC client for the given profile ID,
-// creating one if it does not already exist.
-func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, error) {
+// creating one if it does not already exist. The client stays open until the
+// caller calls its release, which the caller must do when its operation ends.
+func (s *Service) clientFor(ctx context.Context, profileID uint64) (*cachedClient, error) {
 	for {
 		// The build is registered before the configuration is read, so a
 		// stale mark on it at store time means an Invalidate may have dropped
@@ -111,6 +134,7 @@ func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, erro
 		s.cacheMu.Lock()
 		existing, ok := s.clients[profileID]
 		if ok {
+			existing.ops.Add(1)
 			s.cacheMu.Unlock()
 			return existing, nil
 		}
@@ -129,23 +153,23 @@ func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, erro
 			s.cacheMu.Unlock()
 			// An Invalidate ran while this client was built: it may hold a
 			// stale configuration, so close it and read the profile again.
-			s.closeClient(profileID, client, "bmc: failed to close stale client")
+			s.closeClient(profileID, client.Close, "bmc: failed to close stale client")
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		existing, ok = s.clients[profileID]
+		cached, ok := s.clients[profileID]
 		if !ok {
-			s.cacheLocked(profileID, client)
+			cached = s.cacheLocked(profileID, client)
 		}
+		cached.ops.Add(1)
 		s.cacheMu.Unlock()
 		if ok {
 			// Another goroutine created the client first; close ours.
-			s.closeClient(profileID, client, "bmc: failed to close duplicate client")
-			return existing, nil
+			s.closeClient(profileID, client.Close, "bmc: failed to close duplicate client")
 		}
-		return client, nil
+		return cached, nil
 	}
 }
 
@@ -187,17 +211,20 @@ func (s *Service) endBuildLocked(profileID uint64, build *pendingBuild) {
 }
 
 // cacheLocked caches the profile's client. The caller holds cacheMu.
-func (s *Service) cacheLocked(profileID uint64, client Client) {
+func (s *Service) cacheLocked(profileID uint64, client Client) *cachedClient {
 	if s.clients == nil {
-		s.clients = make(map[uint64]Client)
+		s.clients = make(map[uint64]*cachedClient)
 	}
-	s.clients[profileID] = client
+	cached := &cachedClient{Client: client}
+	s.clients[profileID] = cached
+	return cached
 }
 
-// closeClient closes a client that is not (or no longer) cached and logs a
-// failure as a warning with the profile ID only: no address or credential.
-func (s *Service) closeClient(profileID uint64, client Client, msg string) {
-	if err := client.Close(); err != nil {
+// closeClient closes, with closeFn, a client that is not (or no longer) cached
+// and logs a failure as a warning with the profile ID only: no address or
+// credential.
+func (s *Service) closeClient(profileID uint64, closeFn func() error, msg string) {
+	if err := closeFn(); err != nil {
 		s.logger.Warn(msg,
 			slog.Uint64("profile_id", profileID),
 			slog.String("error", err.Error()))
@@ -209,9 +236,11 @@ func (s *Service) closeClient(profileID uint64, client Client, msg string) {
 // A client built from a configuration read before Invalidate is not cached
 // after it returns. A profile with neither a cached client nor a build in
 // flight is a no-op, and other profiles are never affected. A failed close is
-// logged and not returned: the client is out of the cache either way. The
-// close runs without a lock held, since closing a client waits for its
-// operations in flight.
+// logged and not returned: the client is out of the cache either way.
+//
+// Operations already running on the client finish on it: Invalidate waits for
+// them before the close, so none of them fails with ErrClientClosed. The wait
+// and the close hold no lock, and calls made meanwhile use a new client.
 func (s *Service) Invalidate(profileID uint64) {
 	s.cacheMu.Lock()
 	if build, ok := s.builds[profileID]; ok {
@@ -224,7 +253,7 @@ func (s *Service) Invalidate(profileID uint64) {
 	if !ok {
 		return
 	}
-	s.closeClient(profileID, cached, "bmc: failed to close invalidated client")
+	s.closeClient(profileID, cached.closeWhenIdle, "bmc: failed to close invalidated client")
 }
 
 // PowerOn powers on the system identified by the given profile ID.
@@ -233,6 +262,7 @@ func (s *Service) PowerOn(ctx context.Context, profileID uint64) error {
 	if err != nil {
 		return err
 	}
+	defer client.release()
 	return client.PowerOn(ctx)
 }
 
@@ -242,6 +272,7 @@ func (s *Service) PowerOff(ctx context.Context, profileID uint64) error {
 	if err != nil {
 		return err
 	}
+	defer client.release()
 	return client.PowerOff(ctx)
 }
 
@@ -251,6 +282,7 @@ func (s *Service) PowerReset(ctx context.Context, profileID uint64) error {
 	if err != nil {
 		return err
 	}
+	defer client.release()
 	return client.PowerReset(ctx)
 }
 
@@ -260,6 +292,7 @@ func (s *Service) PowerCycle(ctx context.Context, profileID uint64) error {
 	if err != nil {
 		return err
 	}
+	defer client.release()
 	return client.PowerCycle(ctx)
 }
 
@@ -269,6 +302,7 @@ func (s *Service) PowerStatus(ctx context.Context, profileID uint64) (PowerState
 	if err != nil {
 		return PowerStateUnknown, err
 	}
+	defer client.release()
 	return client.PowerStatus(ctx)
 }
 
@@ -278,6 +312,7 @@ func (s *Service) SetBootDevice(ctx context.Context, profileID uint64, device Bo
 	if err != nil {
 		return err
 	}
+	defer client.release()
 	return client.SetBootDevice(ctx, device, persistent)
 }
 
@@ -287,6 +322,7 @@ func (s *Service) GetBootDevice(ctx context.Context, profileID uint64) (BootDevi
 	if err != nil {
 		return BootDeviceNone, err
 	}
+	defer client.release()
 	return client.GetBootDevice(ctx)
 }
 
@@ -296,6 +332,7 @@ func (s *Service) MountISO(ctx context.Context, profileID uint64, isoURL string)
 	if err != nil {
 		return err
 	}
+	defer client.release()
 	return client.MountISO(ctx, isoURL)
 }
 
@@ -305,6 +342,7 @@ func (s *Service) UnmountISO(ctx context.Context, profileID uint64) error {
 	if err != nil {
 		return err
 	}
+	defer client.release()
 	return client.UnmountISO(ctx)
 }
 
@@ -314,6 +352,7 @@ func (s *Service) VirtualMediaStatus(ctx context.Context, profileID uint64) (*Vi
 	if err != nil {
 		return nil, err
 	}
+	defer client.release()
 	return client.VirtualMediaStatus(ctx)
 }
 
@@ -323,6 +362,7 @@ func (s *Service) GetSensors(ctx context.Context, profileID uint64) ([]SensorRea
 	if err != nil {
 		return nil, err
 	}
+	defer client.release()
 	return client.GetSensors(ctx)
 }
 
@@ -332,14 +372,16 @@ func (s *Service) GetSystemInfo(ctx context.Context, profileID uint64) (*SystemI
 	if err != nil {
 		return nil, err
 	}
+	defer client.release()
 	return client.GetSystemInfo(ctx)
 }
 
 // Close removes the clients cached when it is called and closes each one,
 // returning the first close error. The removal is one step under cacheMu, so
 // Close and Invalidate never both take one client, and a replacement cached
-// while Close runs stays cached for the next Invalidate or Close. The closes
-// run without a lock held.
+// while Close runs stays cached for the next Invalidate or Close. Like
+// Invalidate, it waits for the operations running on a client before closing
+// it, with no lock held.
 func (s *Service) Close() error {
 	s.cacheMu.Lock()
 	detached := s.clients
@@ -348,7 +390,7 @@ func (s *Service) Close() error {
 
 	var firstErr error
 	for _, client := range detached {
-		if err := client.Close(); err != nil && firstErr == nil {
+		if err := client.closeWhenIdle(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
