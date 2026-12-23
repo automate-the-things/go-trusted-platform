@@ -37,9 +37,9 @@ them with a typed error; none drops them silently:
 | Unix | Refuses all three with `ErrUnsupportedOption`; the daemon authenticates by `SO_PEERCRED`. |
 | Embedded | Refuses all three with `ErrUnsupportedOption`; calls never leave the process. |
 
-The SDK's floor is `Options.ClientTLSConfig`. The daemon's REST and gRPC
-listeners accept TLS 1.2 and later (`newServerTLSConfig`); its QUIC and MCP
-listeners accept TLS 1.3 only.
+The SDK's floor is `Options.ClientTLSConfig`. Every TCP listener
+of the daemon (REST, gRPC and MCP, `newServerTLSConfig`) and its QUIC listener
+accept TLS 1.3 only.
 
 Connecting also proves the endpoint answers: REST probes `GET /health/live` and
 MCP runs `initialize`. REST probes liveness, not the aggregate `/health`, because
