@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The public surfaces of go-trusted-platform (SPEC row
+# public-surface-stability). The rules, and how to add or change an entry,
+# are in README.md beside this file. pkg/arch/publicsurface_test.go keeps
+# this list true: every entry has a version, a level and a listed guard;
+# every guard test in the repository is listed here; every format version
+# constant in pkg/ and sdk/go/ is a listed surface or an internal entry.
+
+# frozen is false until the platform's version 1 release-candidate freeze.
+# Until then any surface may change with no compatibility or migration code,
+# and each change is a reviewed diff of its guard's golden file. The owner
+# sets it to true with the version 1 release candidate.
+frozen: false
+
+surfaces:
+  - name: sdk-go
+    description: The exported API of the Go SDK module github.com/jeremyhahn/go-trusted-platform/sdk/go.
+    version: v0
+    version_source: module:sdk/go
+    level: stable
+    owner: sdk/go
+    guard: sdk-api-diff
+
+  - name: grpc-api
+    description: The gRPC services and messages of pkg/api/grpc/proto, package platform.v1.
+    version: v1
+    version_source: proto-package:pkg/api/grpc/proto
+    level: stable
+    owner: pkg/api/grpc/proto
+    guard: proto-breaking
+
+  - name: rest-api
+    description: The routes of the REST API under /api/v1.
+    version: v1
+    version_source: const:pkg/api/daemon.restAPIVersion
+    level: stable
+    owner: pkg/webservice/v1
+    guard: rest-route-golden
+
+  - name: platformctl-commands
+    description: The platformctl commands and their flags, flag types and defaults.
+    version: release
+    level: stable
+    owner: pkg/cli/commands
+    guard: cli-command-golden
+
+  - name: platformctl-json-output
+    description: The JSON field names and types of each result platformctl prints with --output json.
+    version: release
+    level: stable
+    owner: pkg/cli/commands
+    guard: cli-json-golden
+
+  - name: encrypted-image-layer
+    description: The envelope of an encrypted image layer stored by the registry.
+    version: "2"
+    version_source: const:pkg/registry.encryptedLayerEnvelopeVersion
+    level: stable
+    owner: pkg/registry
+    guard: format-fixtures
+
+  - name: sdn-policy-store
+    description: The SDN policy store file the daemon writes and reads at start.
+    version: "1"
+    version_source: const:pkg/api/daemon.policyStoreVersion
+    level: stable
+    owner: pkg/api/daemon
+    guard: format-fixtures
+
+  - name: vtpm-manifest
+    description: The manifest of a virtual TPM's state.
+    version: "1.0"
+    version_source: const:pkg/vtpm.ManifestVersion
+    level: stable
+    owner: pkg/vtpm
+    guard: format-fixtures
+
+  - name: installer-config
+    description: The installer configuration file.
+    version: "1.0"
+    version_source: const:pkg/installer.ConfigVersion
+    level: stable
+    owner: pkg/installer
+    guard: format-fixtures
+
+  - name: diskless-root-manifest
+    description: The manifest of a diskless node's root image.
+    version: "1"
+    version_source: const:pkg/disklessroot.ManifestVersion
+    level: stable
+    owner: pkg/disklessroot
+    guard: format-fixtures
+
+guards:
+  - id: rest-route-golden
+    status: built
+    test: pkg/webservice/v1.TestRegisterRoutes_EveryRouteStillExists
+
+  - id: sdk-api-diff
+    status: planned
+    plan: docs/plans/2993.md slice 2 (sdk-api-diff)
+
+  - id: proto-breaking
+    status: planned
+    plan: docs/plans/2993.md slice 3 (proto-breaking)
+
+  - id: cli-command-golden
+    status: planned
+    plan: docs/plans/2993.md slice 4 (cli-and-output-goldens)
+
+  - id: cli-json-golden
+    status: planned
+    plan: docs/plans/2993.md slice 4 (cli-and-output-goldens)
+
+  - id: format-fixtures
+    status: planned
+    plan: docs/plans/2993.md slice 5 (format-fixtures)
+
+# Format version constants that never leave one release: both the writer and
+# the reader ship in the same release, so a change needs no guard. Each entry
+# gives the reason.
+internal: []

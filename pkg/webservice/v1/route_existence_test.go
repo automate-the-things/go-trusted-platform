@@ -64,6 +64,8 @@ const minimumRoutes = 300
 // Regenerate deliberately, by hand or by pasting the reported lines. There is
 // intentionally no -update flag: the cost of editing this file is the point,
 // and a flag turns a decision into a keystroke.
+//
+// Public surface guard: rest-route-golden.
 func TestRegisterRoutes_EveryRouteStillExists(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}})
 	built := testutil.WalkRoutes(t, router)

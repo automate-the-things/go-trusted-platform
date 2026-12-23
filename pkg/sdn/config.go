@@ -443,6 +443,14 @@ func (c *IPAMConfig) Validate() error {
 	if c == nil {
 		return nil
 	}
+	// Only the backends platformd builds are accepted. Any other name,
+	// including "dht" (removed by the p2p-legacy-removal row), is a
+	// configuration error, never a silent fall back to memory.
+	switch c.Backend {
+	case "", "memory", "quicbaas":
+	default:
+		return ErrIPAMBackendUnknown{Backend: c.Backend}
+	}
 	seen := make(map[string]struct{}, len(c.Pools))
 	for i := range c.Pools {
 		if err := c.Pools[i].Validate(); err != nil {
