@@ -135,7 +135,7 @@ authentication. It cannot do it.
 
 The *top-level* `webservices[].proxy` key that used to sit beside
 `virtual-hosts` parsed and was never read; it was removed in #571. Only
-`virtual-hosts[].proxy` exists. Under ruling R4 (epic #553) the shipping
+`virtual-hosts[].proxy` exists. Under epic #553 the shipping
 edge proxy becomes `pkg/proxy`; until that lands, an `edge` surface fronts
 these virtual-host proxies.
 

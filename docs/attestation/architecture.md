@@ -434,7 +434,7 @@ not the control plane holds no device records, profiles or CA anchor to verify
 against, so the collector there would need the CP as a data source at request
 time — which is the coupling requirement 3 exists to avoid. The service is a
 platformd component enabled by `attestation.reporting.enabled`; the standalone
-topology needs a ruling on where a reporting server gets device records and is
+topology needs a decision on where a reporting server gets device records and is
 filed as a follow-up rather than shipped as a stub.
 
 ### Every node is its own root CA
@@ -640,7 +640,7 @@ section is not read as describing a shipped feature.
 | **A — collector, cache, the never-quote invariant** | `pkg/attestation/reporting`; PR b adds `NodeQuoteSource`, `DeviceAddressResolver`, persistence, `View` |
 | B — node-side attestation endpoint | quote production: #388. Caller admission (identity + strategy, anchors on the listener, audit events): `pkg/attestation/calleradmission`, PR a of #226. The collector that dials it: PR b. The state gate is upstream (go-qrdb#278 / go-xkms#273) |
 | C — `AttestDevice` on all transports | PR #316 (transports) + #373/#374 (the verifier contract below) — the **verifier** half only |
-| D — standalone reporting-server mode | not built; needs a ruling on the reporting server's device-record source (follow-up filed from PR b) |
+| D — standalone reporting-server mode | not built; needs a decision on the reporting server's device-record source (follow-up filed from PR b) |
 | E — console verdict + evidence age | server side built (PR b): reports on REST, gRPC/Unix and MCP with `fresh`, `age_seconds`, `pcr_baseline_source`, `ak_certificate_verified`. Console built: the Devices pages render each verdict beside its age (#428); the Attestation page summarises the fleet from the same reports and raises stale, unverdicted, failed, none-at-all and not-configured as problems (#643). Manifests and quotes are labelled signed/unsigned, never as verdicts |
 
 `pkg/attestation/reporting` implements the invariant structurally rather than
@@ -709,7 +709,7 @@ a MUST before trusting a quote.
 - **Verdict classes** are carried by `pkg/attestation/verdict.DeviceVerdict`
   and recorded by the attestation service (`RecordDeviceVerdict`): a
   cryptographic failure reaches the quarantine observers (deny + SDN
-  quarantine, the #226 ruling); an absence of evidence is denied but never
+  quarantine, #226); an absence of evidence is denied but never
   quarantined. Which class a failure falls in is the peer verdict's
   `Failure`, mapped onto `DeviceVerdict.Cryptographic` and nowhere else
   decided. A quoted PCR **selection** that differs from the baseline's

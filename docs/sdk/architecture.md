@@ -160,7 +160,7 @@ on REST, gRPC, QUIC, MCP and the Unix socket ([api.md §3.5](api.md#35-applicati
 `ObjectStorage()`, and platformctl has a group for each ([cli.md](cli.md)).
 Vector and time-series stay side-client routes.
 
-### 5.1 The re-export manifest (ruling 1158)
+### 5.1 The re-export manifest
 
 The platform does not re-export the whole go-quicbaas SDK. A re-export
 manifest places every go-quicbaas service in one of three tiers, and an

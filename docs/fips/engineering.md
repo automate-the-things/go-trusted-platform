@@ -129,7 +129,7 @@ The kernel and provider builders are `build/docker/fips-kernel-builder/` and
   - `pkg/sdn/gateway/tunnels_fips_test.go`.
 - **Untagged runtime-check tests**: `pkg/dns/config_fips_test.go` drives the NSEC3 refusal through `ValidateForMode` and `NewDNSSECService` (`:29`, `:142`).
 - **`CI / FIPS`** is the `fips` job in `.github/workflows/ci.yml:871-900`:
-  - it runs `make test-fips` on push to `main`, the nightly schedule and `workflow_dispatch` only, never on a pull request, `ci:full` or not (m1355 / DS-3878, DS-4613; `ci.yml:887`);
+  - it runs `make test-fips` on push to `main`, the nightly schedule and `workflow_dispatch` only, never on a pull request, `ci:full` or not (`ci.yml:887`);
   - it is **not** in `ci-gate`'s `needs`, so it does not block a merge;
   - `pkg/arch/citiers_test.go` fails `make test` if the job is gated, a gated job needs it, or its `if:` is not exactly `${{ github.event_name != 'pull_request' }}` (`ci.yml:878-879`).
 - **`Nightly / FIPS`** runs the same target (`.github/workflows/nightly.yml:174-207`) on `workflow_dispatch` only, and publishes a non-gating status (`:454`).

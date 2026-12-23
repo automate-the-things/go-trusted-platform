@@ -889,8 +889,7 @@ Stateless NAT failover is tracked in #596; conntrack/NAT state sync is #710.
 ### The process model — `pkg/sdn/gateway/process` (#557)
 
 > This section describes the code today, where `gatewayd serve` is the
-> supervisor. The target is [supervisor.md](supervisor.md) (#1191, ruling 240
-> item 4): one process per service under `platformd` as the single supervisor.
+> supervisor. The target is [supervisor.md](supervisor.md) (#1191): one process per service under `platformd` as the single supervisor.
 > It supersedes #557's open questions about the supervisor (systemd template
 > units).
 
@@ -1300,7 +1299,7 @@ than run unfiltered. The program's logic is unit-tested in the `x/net/bpf`
 VM; the filter on a real kernel is exercised by every supervised child in
 `make integration-test-proxy`.
 
-libcap's Go bindings are the owner's ruling among the alternatives #657
+libcap's Go bindings are the owner's choice among the alternatives #657
 listed (option 2). `syscall.AllThreadsSyscall` alone returns `ENOTSUP` under
 cgo, and gatewayd is built both ways: `make build-gatewayd` builds it with
 `CGO_ENABLED=1` (`Makefile:802`), and the static build uses `CGO_ENABLED=0`
@@ -1569,7 +1568,7 @@ the `vpn` child reads it as the service account when its lease store rebuilds
 (`projectedLeaseStore.rebuild`, `pkg/sdn/gateway/vpn_leases.go:295`, through
 `RevocationJournal.load`, `pkg/sdn/gateway/vpn_revocations.go:51`); owning
 `vpn/` is not enough to read a file in it, so the read failed with `EACCES` and
-the VPN did not start (Codex 7994). A `Definition` therefore names the
+the VPN did not start. A `Definition` therefore names the
 `StateFiles` it reads back (`vpn`: `gateway.VPNRevocationJournalFile`,
 `pkg/sdn/gateway/process/class.go:194`), and for an `Unprivileged` child
 `ensureStateDir` hands each one that exists to the child's uid and gid before
@@ -1924,7 +1923,7 @@ them.
 #### The wireguard process (#1698)
 
 The management VPN's WireGuard data plane runs in its own supervised
-`wireguard` process (ruling 942), a kernel-class row whose one service is
+`wireguard` process, a kernel-class row whose one service is
 `vpn-wireguard`. `GatewayConfig.EnabledServices` enables it with the
 management VPN when the VPN's `data-planes` offer `wireguard`; the default
 plane is MASQUE alone, and a FIPS build refuses the kind at validation, so

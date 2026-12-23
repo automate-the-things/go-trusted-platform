@@ -116,7 +116,7 @@ machine boots (provisioning zone: enrollment traffic only)
    ├─ install (SignDigest for Secure Boot; FIDO2 unlock enrolled)
    ├─ IDevID enrolment (fingerprint recorded)
    ├─ WebhookComplete (caller's mTLS leaf verified against the
-   │                   recorded IDevID fingerprint, ruling 673)
+   │                   recorded IDevID fingerprint)
    │
    └─ port authenticates → production zone
                                             → attestation
@@ -125,7 +125,7 @@ machine boots (provisioning zone: enrollment traffic only)
 The IDevID fingerprint recorded at enrolment is advisory until the webhook:
 a re-enrolment before install completion replaces the recorded fingerprint;
 once the install-complete webhook has presented it, the fingerprint is binding
-and a later enrolment does not change it (owner ruling 1234).
+and a later enrolment does not change it.
 
 Two states have no forward path without an external decision: **pending**
 (needs fulfilment) and **quarantined** (needs an operator).

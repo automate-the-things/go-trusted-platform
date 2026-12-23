@@ -45,7 +45,7 @@ What `main` does and does not do today:
   module.
 
 **Planned — no issue filed yet:** activating `fips140=only` automatically when
-the kernel indicator is on. The security model's FIPS ruling 1 requires it (one
+the kernel indicator is on. The security model requires it (one
 artifact for both markets; activation by configuration or by the kernel's FIPS
 mode). Until it is built, an operator sets `GODEBUG` by hand
 ([user.md](user.md)).
@@ -105,5 +105,5 @@ mode). Until it is built, an operator sets `GODEBUG` by hand
 - It does not boot a `diskless-nbd` node. That node's root block device runs
   over the WireGuard overlay (SPEC `installer` row), which a FIPS build does not
   link, so the attach is refused with a typed error and no NBD is sent outside
-  the overlay. The refusal is accepted (owner ruling 1873); a FIPS-approved
+  the overlay. The refusal is accepted; a FIPS-approved
   tunnel is a later row (#2874).

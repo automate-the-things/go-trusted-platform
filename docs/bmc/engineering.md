@@ -368,7 +368,7 @@ Two properties of that check are deliberate and easy to get wrong:
 The operational consequence, stated rather than softened: under FIPS activation
 a controller whose password is shorter than 14 bytes is **unreachable over
 RMCP+**. Redfish over TLS is unaffected and remains available for it. This is
-doc 04 ruling 7 applied to an interop surface — restrict to approved options, or
+The security model's FIPS rule applied to an interop surface — restrict to approved options, or
 disable with a clear typed error — and the error says the mode is the constraint
 so it does not read as a broken controller or a wrong password.
 

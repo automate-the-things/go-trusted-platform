@@ -33,7 +33,7 @@ Three things to know before you start:
 > the PCR values it determines, registered in the go-quicbaas
 > reference-values store. Manifest signing is opt-in: a Secure Boot build
 > run with `--manifest-key kms://<key>` (for example the tenant release key,
-> `kms://release-signer`, ruling 134; `make image-rpi
+> `kms://release-signer`; `make image-rpi
 > DISKIMAGE_MANIFEST_KEY=kms://<key>`) gets `<image>.corim` beside the image
 > (`bin/rpi.img.corim`), signed in the KMS (`--manifest-cert` names the key's
 > certificate on the platform CA when it is not the key's ID). With a key

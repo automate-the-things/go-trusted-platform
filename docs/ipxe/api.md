@@ -274,13 +274,13 @@ a report that passes two checks, in this order:
 1. **HMAC signature (#240).** The `X-PXE-Webhook-Signature` header is `sha256=`
    and the lower-case hex HMAC-SHA256 of the raw request body under
    `pxe.ServiceConfig.WebhookSecret`.
-2. **Device identity (ruling 673).** The TLS connection carries a verified mTLS
+2. **Device identity.** The TLS connection carries a verified mTLS
    client certificate chain, and the lower-case hex SHA-256 of its leaf
    certificate is the IDevID fingerprint recorded for the device registered
    under the MAC address the report names. A re-enrolment before install
    completion replaces the recorded fingerprint; once the install-complete
    webhook has presented it, the fingerprint is binding and a later enrolment
-   does not change it (owner ruling 1234).
+   does not change it.
 
 The refusals:
 

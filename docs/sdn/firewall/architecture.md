@@ -159,7 +159,7 @@ gates so inbound public traffic is translated before zone policy applies.
 
 ### Table 27 — NAT64 hand-off
 
-Table 27 belongs to the `nat64:` service (#601, ruling R6). OVS `ct(nat)`
+Table 27 belongs to the `nat64:` service (#601). OVS `ct(nat)`
 cannot rewrite between address families, so translation is never an OpenFlow
 action: the pipeline's whole job is to deliver frames addressed to the RFC
 6052 translation prefix to the translator's port, where the Jool kernel

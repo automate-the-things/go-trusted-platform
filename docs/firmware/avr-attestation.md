@@ -212,7 +212,7 @@ make bench-avr-attestation
 
 trusted-firmware#7 runs a real board through ACME `device-attest-01`; #1095
 asks where the ACME endpoint and the control plane run for that recorded run.
-This section is the answer. **No bench lane can run it yet**: the documented
+This section is the answer. **No bench can run it yet**: the documented
 command waits on the upstream pieces listed under [Status](#status).
 
 ### Where
@@ -326,7 +326,7 @@ Waiting:
 - then the `avr-enroll` integration suite, with a daemon-backed order that
   offers `device-attest-01` and refuses missing evidence, and the bench
   command `make integration-test-avr-enroll-hw TP_HW_AVR_PORT=<serial path>`,
-  whose `run.json` the trusted-firmware lane attaches to trusted-firmware#7.
+  whose `run.json` the trusted-firmware project attaches to trusted-firmware#7.
 
 ## Following work
 

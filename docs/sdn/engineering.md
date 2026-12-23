@@ -266,7 +266,7 @@ The refusal is narrow by design, and the boundaries matter:
 - **There is no opt-out knob; there is a shared-address declaration.** The
   guard is always on. The one protocol the platform runs that deliberately
   shares an address between two stations is the gateway's VRRPv3 speaker
-  (`pkg/sdn/fhrp`, RFC 5798 — epic #553 ruling R7, handbook amendment
+  (`pkg/sdn/fhrp`, RFC 5798 — epic #553, handbook amendment
   jeremyhahn/handbook#39). It declares each virtual address to the detector
   with `arp.WithSharedAddress(ip, virtualMAC)`: a defence of that address
   from the group's virtual MAC (`00:00:5e:00:01:{vrid}` / `00:00:5e:00:02:{vrid}`)
