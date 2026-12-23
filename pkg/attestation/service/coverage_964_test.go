@@ -422,10 +422,15 @@ func TestCaptureFromEnrollment_StoresTheManifestAndAudits(t *testing.T) {
 	assert.ElementsMatch(t, []manifest.PCRValue{{Index: 0, Value: []byte{0xa0}}, {Index: 7, Value: []byte{0xa7}}}, m.Host.PCRs)
 	assert.Equal(t, []byte("ak"), m.Host.AKPublicKey)
 	assert.Equal(t, []byte("idevid"), m.Host.IDevIDCertificate)
+	// The listed host-manifest surface is versioned by
+	// manifest.HostManifestVersion: the enrollment capture must stamp it on
+	// the manifest it returns and on the one it persists (#3419).
+	assert.Equal(t, manifest.HostManifestVersion, m.Version)
 
 	stored, err := svc.GetManifest(context.Background(), m.ID)
 	require.NoError(t, err)
 	assert.Equal(t, m.Nonce, stored.Nonce)
+	assert.Equal(t, manifest.HostManifestVersion, stored.Version)
 
 	events, err := svc.Store().ListEvents(store.EventFilter{ManifestID: m.ID})
 	require.NoError(t, err)

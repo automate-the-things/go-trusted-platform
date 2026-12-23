@@ -103,6 +103,8 @@ dump is unbounded.
 
 ## 4. Configuration snapshots and rollback
 
+Row `platform-configuration` in [SPEC.md](../SPEC.md) replaces the snapshots and their rollback with the history and rollback of the one configuration store, on every transport and in `platformctl`. Until that row ships, this section is what runs.
+
 REST exposes something the gRPC service does not:
 
 ```

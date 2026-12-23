@@ -250,6 +250,8 @@ leave these services alone.
 
 ## 3. Configuration snapshots — REST only
 
+Row `platform-configuration` in [SPEC.md](../SPEC.md) replaces the snapshots and their rollback with the history and rollback of the one configuration store, on every transport and in `platformctl`. Until that row ships, this section is what runs.
+
 | Method | Path |
 |---|---|
 | GET | `/api/v1/platform/config/snapshots` |
