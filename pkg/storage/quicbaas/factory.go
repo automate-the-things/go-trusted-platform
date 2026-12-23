@@ -180,7 +180,7 @@ func (f *Factory) startParts(ctx context.Context) (clientUp, serverUp bool, err 
 			// still owns its resources: it is reported up, so the
 			// failed Start shuts it down again and keeps it if that
 			// fails too (#3466).
-			return false, f.embeddedServer.HoldsServer(), err
+			return false, f.embeddedServer.holdsServer(), err
 		}
 		serverUp = true
 		if err := f.client.StartWithService(ctx, f.embeddedServer.Service()); err != nil {

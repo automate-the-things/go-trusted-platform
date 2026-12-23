@@ -278,7 +278,7 @@ func (s *EmbeddedServer) waitForReadyWith(ctx context.Context, srv startedReport
 // abandonStart shuts down the server a failed Start built and returns the
 // start error. The server is dropped only once its shutdown succeeded: a
 // failed shutdown is returned with the start error, and the server is kept,
-// so HoldsServer reports it and Stop shuts it down again (#3466). s.mu is
+// so holdsServer reports it and Stop shuts it down again (#3466). s.mu is
 // held.
 func (s *EmbeddedServer) abandonStart(startErr error) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -291,9 +291,9 @@ func (s *EmbeddedServer) abandonStart(startErr error) error {
 	return startErr
 }
 
-// HoldsServer reports whether the embedded server still owes a shutdown: it
+// holdsServer reports whether the embedded server still owes a shutdown: it
 // started, or a failed start could not shut down the server it built.
-func (s *EmbeddedServer) HoldsServer() bool {
+func (s *EmbeddedServer) holdsServer() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.server != nil && !s.closed.Load()
