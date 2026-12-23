@@ -158,14 +158,23 @@ func (h *PlatformHandlers) GetService(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	serviceName := vars["service"]
 
-	ctx := r.Context()
+	// A name the daemon does not know is a missing service, as the
+	// daemon's REST, MCP and QUIC routes answer it (404/NotFound), and the
+	// manager is not asked (#3463).
 	svcType := serviceTypeFromName(serviceName)
+	if svcType == platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
+		h.respWriter.Error404(w, r, ErrServiceNotFound{ServiceName: serviceName})
+		return
+	}
+
+	ctx := r.Context()
 	resp, err := h.servicesManager.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{
 		Service: svcType,
 	})
 	if err != nil {
-		// A name that is no service type is the caller's error, as the
-		// daemon's InvalidArgument says on every other transport (#3429).
+		// The manager refusing the service type itself (an enum value it
+		// does not serve) is the caller's error, as its InvalidArgument
+		// says on every other transport (#3429).
 		if status.Code(err) == codes.InvalidArgument {
 			h.respWriter.Error400(w, r, errUnknownServiceName{name: serviceName})
 			return
@@ -195,7 +204,8 @@ func (h *PlatformHandlers) GetService(w http.ResponseWriter, r *http.Request) {
 	h.respWriter.Success200(w, r, svcInfo)
 }
 
-// errUnknownServiceName is a {service} that names no daemon service type.
+// errUnknownServiceName is a {service} whose service type the manager
+// refuses as InvalidArgument.
 type errUnknownServiceName struct {
 	name string
 }
