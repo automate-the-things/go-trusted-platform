@@ -225,7 +225,6 @@ func TestFactory_StopRetriesFailedClientCloses(t *testing.T) {
 	assert.Equal(t, 3, inner.calls, "a Stop after a full shutdown closed the client again")
 }
 
-
 // failEmbeddedStart makes the embedded server's start fail: the server is
 // built (a bare one, so nothing real runs), its start returns startErr when
 // set, and its shutdown fails until it has been called failures times. It
