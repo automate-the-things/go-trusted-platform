@@ -764,29 +764,125 @@ func TestValidateConfig_ISODirNotFound(t *testing.T) {
 func TestPrepareISOContents_FIPSKernelCopyError(t *testing.T) {
 	tempDir := t.TempDir()
 	isoDir := filepath.Join(tempDir, "iso")
-	require.NoError(t, os.MkdirAll(isoDir, 0755))
-
-	// Create FIPS kernel dir with a file we can't copy (read-only directory for destination)
 	fipsKernelDir := filepath.Join(tempDir, "work", "fips-kernel")
 	require.NoError(t, os.MkdirAll(fipsKernelDir, 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(fipsKernelDir, "vmlinuz-fips"), []byte("kernel"), 0644))
 
-	// Make ISO dir read-only to cause copy failure
-	fipsDataDir := filepath.Join(isoDir, ".fips-data")
-	require.NoError(t, os.MkdirAll(fipsDataDir, 0444)) // Read-only
+	// A directory where the kernel must be written fails the copy, for root too.
+	require.NoError(t, os.MkdirAll(filepath.Join(isoDir, ".fips-data", "vmlinuz-fips"), 0755))
 
-	builder := NewBuilder(nil)
-	config := &ISOConfig{
+	err := NewBuilder(nil).prepareISOContents(&ISOConfig{
 		ISODir:  isoDir,
 		WorkDir: filepath.Join(tempDir, "work"),
+	})
+	var wrapped *WrappedError
+	require.ErrorAs(t, err, &wrapped)
+	assert.Contains(t, wrapped.Msg, "vmlinuz-fips")
+}
+
+func TestPrepareISOContents_UKICopyError(t *testing.T) {
+	tempDir := t.TempDir()
+	isoDir := filepath.Join(tempDir, "iso")
+	hostUKIDir := filepath.Join(tempDir, "work", "host-uki")
+	require.NoError(t, os.MkdirAll(hostUKIDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(hostUKIDir, "BOOTX64.EFI"), []byte("uki"), 0644))
+	require.NoError(t, os.MkdirAll(filepath.Join(isoDir, ".signed-uki", "BOOTX64.EFI"), 0755))
+
+	err := NewBuilder(nil).prepareISOContents(&ISOConfig{
+		ISODir:  isoDir,
+		WorkDir: filepath.Join(tempDir, "work"),
+	})
+	var wrapped *WrappedError
+	require.ErrorAs(t, err, &wrapped)
+	assert.Contains(t, wrapped.Msg, "BOOTX64.EFI")
+}
+
+// An optional file may be absent, but one that is present and cannot be read
+// fails the build.
+func TestPrepareISOContents_OptionalFileCopyError(t *testing.T) {
+	for _, tc := range []struct{ name, dir, required, optional string }{
+		{"FIPS", "fips-kernel", "vmlinuz-fips", "config-fips"},
+		{"UKI", "host-uki", "BOOTX64.EFI", "linux-x.efi"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workDir := filepath.Join(t.TempDir(), "work")
+			srcDir := filepath.Join(workDir, tc.dir)
+			require.NoError(t, os.MkdirAll(srcDir, 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(srcDir, tc.required), []byte("data"), 0644))
+			config := &ISOConfig{ISODir: t.TempDir(), WorkDir: workDir}
+			require.NoError(t, NewBuilder(nil).prepareISOContents(config))
+
+			require.NoError(t, os.Symlink("missing-target", filepath.Join(srcDir, tc.optional)))
+			err := NewBuilder(nil).prepareISOContents(config)
+			var wrapped *WrappedError
+			require.ErrorAs(t, err, &wrapped)
+			assert.Contains(t, wrapped.Msg, tc.optional)
+			assert.ErrorIs(t, err, os.ErrNotExist)
+		})
 	}
+}
 
-	// Should not fail, just log warnings
-	err := builder.prepareISOContents(config)
-	assert.NoError(t, err)
+// An unclosed "[" in the work directory's name makes every glob pattern under
+// it malformed: the files are there, but the pattern cannot match them.
+func TestPrepareISOContents_GlobError(t *testing.T) {
+	for _, tc := range []struct{ name, dir, file string }{
+		{"FIPS", "fips-kernel", "vmlinuz-fips"},
+		{"UKI", "host-uki", "BOOTX64.EFI"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workDir := filepath.Join(t.TempDir(), "work[")
+			srcDir := filepath.Join(workDir, tc.dir)
+			require.NoError(t, os.MkdirAll(srcDir, 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(srcDir, tc.file), []byte("data"), 0644))
 
-	// Restore permissions for cleanup
-	os.Chmod(fipsDataDir, 0755)
+			err := NewBuilder(nil).prepareISOContents(&ISOConfig{ISODir: t.TempDir(), WorkDir: workDir})
+			require.ErrorIs(t, err, filepath.ErrBadPattern)
+		})
+	}
+}
+
+func TestBuildISO_SecureBootKeyCopyError(t *testing.T) {
+	const wantMsg = "failed to copy secure boot keys"
+
+	t.Run("staged key directory is a regular file", func(t *testing.T) {
+		tempDir := t.TempDir()
+		isoDir := filepath.Join(tempDir, "iso")
+		keysDir := filepath.Join(tempDir, "keys")
+		writeTestDBPair(t, keysDir)
+		require.NoError(t, os.MkdirAll(isoDir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(isoDir, stagedKeysDirName(keysDir)), []byte("file"), 0644))
+
+		output := filepath.Join(tempDir, "out.iso")
+		ran := false
+		err := fakeXorrisoBuilder(output, nil, func() { ran = true }).BuildISO(context.Background(),
+			&ISOConfig{ISODir: isoDir, KeysDir: keysDir, OutputISO: output})
+		require.ErrorContains(t, err, wantMsg)
+		assert.False(t, ran, "xorriso must not pack an image without the keys")
+	})
+
+	t.Run("partial copy is wiped", func(t *testing.T) {
+		tempDir := t.TempDir()
+		isoDir := filepath.Join(tempDir, "iso")
+		keysDir := filepath.Join(tempDir, "keys")
+		keyPEM := writeTestDBPair(t, keysDir)
+		require.NoError(t, os.MkdirAll(isoDir, 0755))
+		// Sorts after DB.key, so the private key is staged before the copy fails.
+		require.NoError(t, os.Symlink("missing-target", filepath.Join(keysDir, "zz-missing.key")))
+
+		output := filepath.Join(tempDir, "out.iso")
+		ran := false
+		err := fakeXorrisoBuilder(output, nil, func() { ran = true }).BuildISO(context.Background(),
+			&ISOConfig{ISODir: isoDir, KeysDir: keysDir, OutputISO: output})
+		require.ErrorContains(t, err, wantMsg)
+		assert.False(t, ran, "xorriso must not pack an image with a partial key set")
+
+		stagedDir := filepath.Join(isoDir, stagedKeysDirName(keysDir))
+		assert.DirExists(t, stagedDir)
+		assert.NoFileExists(t, filepath.Join(stagedDir, "DB.key"))
+		got, err := os.ReadFile(filepath.Join(keysDir, "DB.key"))
+		require.NoError(t, err)
+		assert.Equal(t, keyPEM, got, "the source key must be kept")
+	})
 }
 
 // Benchmark tests

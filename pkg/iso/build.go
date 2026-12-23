@@ -79,7 +79,7 @@ func (b *Builder) BuildISO(ctx context.Context, config *ISOConfig) (retErr error
 	// Copy secure boot keys if provided
 	if config.KeysDir != "" && isDir(config.KeysDir) {
 		if err := b.copySecureBootKeys(config); err != nil {
-			b.logger.Warn("Failed to copy secure boot keys", "error", err)
+			return &WrappedError{Msg: "failed to copy secure boot keys", Err: err}
 		}
 	}
 
@@ -465,13 +465,14 @@ func (b *Builder) prepareISOContents(config *ISOConfig) error {
 
 			files := []string{"vmlinuz-fips", "modules-fips-*.tar.gz", "config-fips", "System.map-fips"}
 			for _, pattern := range files {
-				matches, _ := filepath.Glob(filepath.Join(fipsKernelDir, pattern))
+				matches, err := filepath.Glob(filepath.Join(fipsKernelDir, pattern))
+				if err != nil {
+					return &WrappedError{Msg: "failed to list FIPS files " + pattern, Err: err}
+				}
 				for _, src := range matches {
 					dest := filepath.Join(fipsDestDir, filepath.Base(src))
 					if err := copyFile(src, dest); err != nil {
-						b.logger.Warn("Failed to copy FIPS file",
-							"file", filepath.Base(src),
-							"error", err)
+						return &WrappedError{Msg: "failed to copy FIPS file " + filepath.Base(src), Err: err}
 					}
 				}
 			}
@@ -488,13 +489,14 @@ func (b *Builder) prepareISOContents(config *ISOConfig) error {
 
 			ukiFiles := []string{"BOOTX64.EFI", "linux-*.efi"}
 			for _, pattern := range ukiFiles {
-				matches, _ := filepath.Glob(filepath.Join(hostUKIDir, pattern))
+				matches, err := filepath.Glob(filepath.Join(hostUKIDir, pattern))
+				if err != nil {
+					return &WrappedError{Msg: "failed to list UKI files " + pattern, Err: err}
+				}
 				for _, src := range matches {
 					dest := filepath.Join(ukiDestDir, filepath.Base(src))
 					if err := copyFile(src, dest); err != nil {
-						b.logger.Warn("Failed to copy UKI file",
-							"file", filepath.Base(src),
-							"error", err)
+						return &WrappedError{Msg: "failed to copy UKI file " + filepath.Base(src), Err: err}
 					}
 				}
 			}
