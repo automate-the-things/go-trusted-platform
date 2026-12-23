@@ -503,19 +503,19 @@ func (s *Service) UpdateConfig(ctx context.Context, req *platformv1.UpdateConfig
 	// Capture a pre-change snapshot for audit / rollback when a store
 	// is configured. Snapshot failures are non-fatal — they must not
 	// block an operator-requested config change — but are surfaced in
-	// the daemon log.
-	if s.snapshotStore != nil {
-		if _, err := tpconfig.CaptureCurrent(s.snapshotStore, "pre-update", "daemon"); err != nil && s.config != nil && s.config.Logger != nil {
-			s.config.Logger.Warnf("config: pre-update snapshot failed: %v", err)
-		}
-	}
-
+	// the daemon log. The snapshot and the apply run under one hold of
+	// the config lock, so a concurrent update cannot snapshot the same
+	// old state.
 	var target interface{}
 	if s.config != nil && s.config.App != nil {
 		target = s.config.App
 	}
 
-	if _, err := tpconfig.ApplySection(target, section.GetSection(), section.GetValues(), req.GetPersist()); err != nil {
+	_, _, snapErr, err := tpconfig.ApplySectionWithSnapshot(s.snapshotStore, target, section.GetSection(), section.GetValues(), req.GetPersist(), "daemon")
+	if snapErr != nil && s.config != nil && s.config.Logger != nil {
+		s.config.Logger.Warnf("config: pre-update snapshot failed: %v", snapErr)
+	}
+	if err != nil {
 		if errors.As(err, &tpconfig.ErrInvalidSectionValue{}) {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
