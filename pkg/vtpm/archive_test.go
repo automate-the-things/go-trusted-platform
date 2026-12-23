@@ -155,7 +155,7 @@ func TestArchiver_Export_WithSubdirectories(t *testing.T) {
 	os.MkdirAll(filepath.Join(bundlePath, "secure-boot-keys"), 0700)
 
 	// Create files
-	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), []byte("{}"), 0600)
+	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), []byte(`{"version":"`+ManifestVersion+`"}`), 0600)
 	os.WriteFile(filepath.Join(bundlePath, "tpm", "state.bin"), []byte("tpm"), 0600)
 	os.WriteFile(filepath.Join(bundlePath, "ovmf", "VARS.fd"), []byte("ovmf"), 0600)
 	os.WriteFile(filepath.Join(bundlePath, "secure-boot-keys", "PK.key"), []byte("pk"), 0600)
