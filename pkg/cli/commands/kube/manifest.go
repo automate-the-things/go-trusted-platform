@@ -17,13 +17,16 @@ package kube
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -132,8 +135,7 @@ func decodeStream(source string, r io.Reader) ([]document, error) {
 	dec := yaml.NewDecoder(r)
 	var docs []document
 	for doc := 1; ; doc++ {
-		var fields map[string]any
-		err := dec.Decode(&fields)
+		fields, err := decodeDoc(dec)
 		if errors.Is(err, io.EOF) {
 			return docs, nil
 		}
@@ -145,6 +147,104 @@ func decodeStream(source string, r io.Reader) ([]document, error) {
 		}
 		docs = append(docs, document{source: source, doc: doc, fields: fields})
 	}
+}
+
+// bigIntMark prefixes, while one document decodes, the token of an integer
+// beyond int64 and uint64; decodeDoc turns it back into a json.Number.
+const bigIntMark = "\x00kube-int:"
+
+// decodeDoc decodes the next document into generic values. An integer token
+// beyond int64 and uint64 (-9223372036854775809) is kept exact as a
+// json.Number: yaml.v3 would decode it as the float64 it rounds to
+// (-9223372036854775808), which a field's range check would accept.
+func decodeDoc(dec *yaml.Decoder) (map[string]any, error) {
+	var n yaml.Node
+	if err := dec.Decode(&n); err != nil {
+		return nil, err
+	}
+	marked, err := markBigInts(&n)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]any
+	if err := n.Decode(&fields); err != nil {
+		return nil, err
+	}
+	if marked {
+		unmarkBigInts(fields)
+	}
+	return fields, nil
+}
+
+// markBigInts rewrites every plain scalar value that is a decimal integer
+// beyond int64 and uint64 into a string carrying bigIntMark and its exact
+// value, and reports whether it rewrote any. A string that already carries
+// the mark is refused.
+func markBigInts(n *yaml.Node) (bool, error) {
+	marked := false
+	var walk func(n *yaml.Node, key bool) error
+	walk = func(n *yaml.Node, key bool) error {
+		if n.Kind == yaml.ScalarNode {
+			if strings.HasPrefix(n.Value, bigIntMark) {
+				return fmt.Errorf("line %d: a value begins with a reserved control sequence", n.Line)
+			}
+			if i, ok := bigIntToken(n); ok && !key {
+				n.Tag, n.Value, n.Style = "!!str", bigIntMark+i.String(), 0
+				marked = true
+			}
+			return nil
+		}
+		for i, c := range n.Content {
+			if err := walk(c, n.Kind == yaml.MappingNode && i%2 == 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return marked, walk(n, false)
+}
+
+// bigIntToken is the exact value of a plain scalar that resolves to a
+// number and is a decimal integer literal outside int64 and uint64.
+func bigIntToken(n *yaml.Node) (*big.Int, bool) {
+	if n.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+		return nil, false
+	}
+	if tag := n.ShortTag(); tag != "!!int" && tag != "!!float" {
+		return nil, false
+	}
+	plain := strings.ReplaceAll(n.Value, "_", "")
+	digits := strings.TrimLeft(plain, "+-")
+	if digits == "" || len(plain)-len(digits) > 1 || strings.Trim(digits, "0123456789") != "" {
+		return nil, false
+	}
+	if _, err := strconv.ParseInt(plain, 0, 64); err == nil {
+		return nil, false
+	}
+	if _, err := strconv.ParseUint(plain, 0, 64); err == nil {
+		return nil, false
+	}
+	return new(big.Int).SetString(strings.TrimPrefix(plain, "+"), 10)
+}
+
+// unmarkBigInts turns every string markBigInts made back into a json.Number
+// of its exact value.
+func unmarkBigInts(v any) any {
+	switch x := v.(type) {
+	case string:
+		if tok, ok := strings.CutPrefix(x, bigIntMark); ok {
+			return json.Number(tok)
+		}
+	case map[string]any:
+		for k, e := range x {
+			x[k] = unmarkBigInts(e)
+		}
+	case []any:
+		for i, e := range x {
+			x[i] = unmarkBigInts(e)
+		}
+	}
+	return v
 }
 
 // expandDeclared is the objects of docs with the typed lists the

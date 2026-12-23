@@ -363,6 +363,40 @@ func TestAssess_CustomListOfItsMembersIsAnObject(t *testing.T) {
 	}
 }
 
+// An integer token beyond int64 is read exactly, not as the float64 it rounds
+// to: runAsUser -9223372036854775809 (which rounds to the int64 minimum) and
+// 18446744073709551616 make the Pod unsupported, in YAML and in JSON, while
+// the minimum itself and a quoted token keep their meaning (#3386).
+func TestAssess_IntegerBeyondInt64IsExact(t *testing.T) {
+	pod := func(name, user string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata: {name: " + name + "}\nspec:\n  containers: [{name: c, image: i}]\n  securityContext: {runAsUser: " + user + "}\n"
+	}
+	in := writeFile(t, t.TempDir(), "pods.yaml", pod("below", "-9223372036854775809")+"---\n"+
+		pod("above", "18446744073709551616")+"---\n"+pod("underscored", "-9_223_372_036_854_775_809")+"---\n"+
+		`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"json"},"spec":{"containers":[{"name":"c","image":"i"}],"securityContext":{"runAsUser":-9223372036854775809}}}`+"\n---\n"+
+		pod("minimum", "-9223372036854775808"))
+	rep := assessReport(t, in)
+	for _, name := range []string{"below", "above", "underscored", "json"} {
+		if o := byName(t, rep, "Pod", name); o.Class != "unsupported" {
+			t.Errorf("Pod %s: class %s, want unsupported: %+v", name, o.Class, o)
+		}
+	}
+	if o := byName(t, rep, "Pod", "minimum"); o.Class == "unsupported" {
+		t.Errorf("Pod minimum: the int64 minimum is reported: %+v", o)
+	}
+	objs, err := ReadStream("q.yaml", strings.NewReader("apiVersion: v1\nkind: X\nmetadata: {name: q}\na: \"-9223372036854775809\"\nb: -9223372036854775809\nc: [99999999999999999999]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := objs[0].Fields
+	if f["a"] != "-9223372036854775809" || f["b"] != json.Number("-9223372036854775809") || f["c"].([]any)[0] != json.Number("99999999999999999999") {
+		t.Errorf("tokens: a %#v, b %#v, c %#v", f["a"], f["b"], f["c"])
+	}
+	if _, err := ReadStream("m.yaml", strings.NewReader("apiVersion: v1\nkind: X\na: \"\\0kube-int:1\"\n")); err == nil {
+		t.Error("a value carrying the reserved mark is accepted")
+	}
+}
+
 // An empty typed list Kubernetes serves is an export of nothing, for kinds
 // outside the assessment's table too (networking.k8s.io/v1 ServiceCIDRList,
 // a removed extensions/v1beta1 IngressList): it yields no object and fails
