@@ -12,6 +12,13 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# The recipes under test read these from the caller: a pool runner exports
+# RUNNER_ENVIRONMENT=self-hosted, which makes docker-build-toolchain refuse to
+# build the tools image (wanted there), and CI exports TOOLS_IMAGE_ID and the
+# buildx variables. The stub docker has no tools image, so the run clears
+# them and builds the tools image as a developer's machine does.
+unset RUNNER_ENVIRONMENT TOOLS_IMAGE_ID BUILDX_BUILDER BUILDX_CLIENT_LOAD \
+	APT_PROXY APK_INDEX_SUM MODULE_ENV_FILE MAKEFLAGS MFLAGS
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat >"$work/docker" <<'EOF'
