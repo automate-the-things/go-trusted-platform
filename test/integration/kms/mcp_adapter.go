@@ -31,8 +31,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
@@ -1156,7 +1156,7 @@ func (m *MCPAdapter) DEKCreate(ctx context.Context, opts DEKCreateOptions) (*DEK
 		args["warning_percent"] = req.WarningPercent
 	}
 
-	var resp pb.CreateDEKResponse
+	var resp dekpb.CreateDEKResponse
 	if err := m.callTool(ctx, "dek_create", args, &resp); err != nil {
 		return nil, err
 	}
@@ -1165,7 +1165,7 @@ func (m *MCPAdapter) DEKCreate(ctx context.Context, opts DEKCreateOptions) (*DEK
 
 // DEKGet calls dek_get.
 func (m *MCPAdapter) DEKGet(ctx context.Context, path string) (*DEKGetResult, error) {
-	var resp pb.GetDEKResponse
+	var resp dekpb.GetDEKResponse
 	if err := m.callTool(ctx, "dek_get", map[string]interface{}{"path": path}, &resp); err != nil {
 		return nil, err
 	}
@@ -1185,7 +1185,7 @@ func (m *MCPAdapter) DEKList(ctx context.Context, opts DEKListOptions) (*DEKList
 		args["cursor"] = opts.Cursor
 	}
 
-	var resp pb.ListDEKsResponse
+	var resp dekpb.ListDEKsResponse
 	if err := m.callTool(ctx, "dek_list", args, &resp); err != nil {
 		return nil, err
 	}
@@ -1202,7 +1202,7 @@ func (m *MCPAdapter) DEKDelete(ctx context.Context, path string, opts DEKDeleteO
 		args["migrate_to"] = opts.MigrateTo
 	}
 
-	var resp pb.DeleteDEKResponse
+	var resp dekpb.DeleteDEKResponse
 	if err := m.callTool(ctx, "dek_delete", args, &resp); err != nil {
 		return nil, err
 	}
@@ -1219,7 +1219,7 @@ func (m *MCPAdapter) DEKRotate(ctx context.Context, path string, background bool
 		"background": background,
 	}
 
-	var resp pb.RotateDEKResponse
+	var resp dekpb.RotateDEKResponse
 	if err := m.callTool(ctx, "dek_rotate", args, &resp); err != nil {
 		return nil, err
 	}
@@ -1232,7 +1232,7 @@ func (m *MCPAdapter) DEKRotate(ctx context.Context, path string, background bool
 
 // DEKStatus calls dek_status.
 func (m *MCPAdapter) DEKStatus(ctx context.Context, path string) (*DEKStatusResult, error) {
-	var resp pb.GetDEKStatusResponse
+	var resp dekpb.GetDEKStatusResponse
 	if err := m.callTool(ctx, "dek_status", map[string]interface{}{"path": path}, &resp); err != nil {
 		return nil, err
 	}

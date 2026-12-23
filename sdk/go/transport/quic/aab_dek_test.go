@@ -16,8 +16,7 @@ package quic
 import (
 	"testing"
 
-	kmspb "github.com/jeremyhahn/go-quicbaas/api/proto"
-
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -25,15 +24,15 @@ import (
 // daemon's DEK dispatcher serves.
 func TestDEKMethodsRouteToTheKMSExtendedCategory(t *testing.T) {
 	want := map[string]byte{
-		kmspb.DEKManagement_CreateDEK_FullMethodName:      0x08,
-		kmspb.DEKManagement_ListDEKs_FullMethodName:       0x09,
-		kmspb.DEKManagement_GetDEK_FullMethodName:         0x0A,
-		kmspb.DEKManagement_GetDEKStatus_FullMethodName:   0x0B,
-		kmspb.DEKManagement_RotateDEK_FullMethodName:      0x0C,
-		kmspb.DEKManagement_DeleteDEK_FullMethodName:      0x0D,
-		kmspb.DEKManagement_SetDefaultDEK_FullMethodName:  0x0E,
-		kmspb.DEKManagement_SetDEKSafety_FullMethodName:   0x0F,
-		kmspb.DEKManagement_ClearDEKSafety_FullMethodName: 0x10,
+		dekpb.DEKManagement_CreateDEK_FullMethodName:      0x08,
+		dekpb.DEKManagement_ListDEKs_FullMethodName:       0x09,
+		dekpb.DEKManagement_GetDEK_FullMethodName:         0x0A,
+		dekpb.DEKManagement_GetDEKStatus_FullMethodName:   0x0B,
+		dekpb.DEKManagement_RotateDEK_FullMethodName:      0x0C,
+		dekpb.DEKManagement_DeleteDEK_FullMethodName:      0x0D,
+		dekpb.DEKManagement_SetDefaultDEK_FullMethodName:  0x0E,
+		dekpb.DEKManagement_SetDEKSafety_FullMethodName:   0x0F,
+		dekpb.DEKManagement_ClearDEKSafety_FullMethodName: 0x10,
 	}
 	for method, wantSub := range want {
 		t.Run(method, func(t *testing.T) {

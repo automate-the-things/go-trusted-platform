@@ -223,7 +223,11 @@ func (t *masqueTunnel) open(ctx context.Context, ep masqueEndpoint, openTUN open
 	setup, cancel := context.WithTimeout(ctx, masqueSetupTimeout)
 	defer cancel()
 	cc := (&http3.Transport{EnableDatagrams: true}).NewClientConn(t.quic)
-	conn, rsp, err := connectip.Dial(setup, cc, ep.template)
+	req, err := connectip.NewRequest(setup, ep.template)
+	if err != nil {
+		return &ErrGatewayUnreachable{Gateway: ep.authority, Cause: err}
+	}
+	conn, rsp, err := connectip.NewClientConn(cc).Dial(req)
 	if err != nil {
 		if rsp != nil {
 			return &ErrSessionRefused{Gateway: ep.authority, Status: rsp.StatusCode}
@@ -231,9 +235,15 @@ func (t *masqueTunnel) open(ctx context.Context, ep masqueEndpoint, openTUN open
 		return &ErrGatewayUnreachable{Gateway: ep.authority, Cause: err}
 	}
 	t.conn = conn
-	assigned, err := conn.LocalPrefixes(setup)
+	assignment, err := conn.ReceiveAddressAssignment(setup)
 	if err != nil {
 		return &ErrGatewayUnreachable{Gateway: ep.authority, Cause: err}
+	}
+	assigned := make([]netip.Prefix, 0, len(assignment))
+	for _, a := range assignment {
+		if !a.Rejected() {
+			assigned = append(assigned, a.IPPrefix)
+		}
 	}
 	if !slices.ContainsFunc(assigned, func(a netip.Prefix) bool { return a.Addr() == ep.address.Addr() }) {
 		return &ErrAddressNotAssigned{Kind: gwvpn.DataPlaneMASQUE, Lease: ep.address, Assigned: assigned}

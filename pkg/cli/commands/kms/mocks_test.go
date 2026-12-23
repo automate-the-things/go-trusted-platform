@@ -17,6 +17,8 @@ import (
 	"context"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 	"google.golang.org/grpc"
 )
 
@@ -183,62 +185,62 @@ func (m *MockKeyManagementClient) UnwrapKey(ctx context.Context, in *pb.UnwrapKe
 // NOTE: SetKeySafety, ClearKeySafety, SafetyCheck, SafetyReport methods
 // require go-quicbaas API features that are not yet released. Enable with key_safety build tag.
 
-// MockDEKManagementClient implements pb.DEKManagementClient for testing
+// MockDEKManagementClient implements dekpb.DEKManagementClient for testing
 type MockDEKManagementClient struct {
-	CreateDEKFunc     func(ctx context.Context, in *pb.CreateDEKRequest, opts ...grpc.CallOption) (*pb.CreateDEKResponse, error)
-	GetDEKFunc        func(ctx context.Context, in *pb.GetDEKRequest, opts ...grpc.CallOption) (*pb.GetDEKResponse, error)
-	ListDEKsFunc      func(ctx context.Context, in *pb.ListDEKsRequest, opts ...grpc.CallOption) (*pb.ListDEKsResponse, error)
-	DeleteDEKFunc     func(ctx context.Context, in *pb.DeleteDEKRequest, opts ...grpc.CallOption) (*pb.DeleteDEKResponse, error)
-	RotateDEKFunc     func(ctx context.Context, in *pb.RotateDEKRequest, opts ...grpc.CallOption) (*pb.RotateDEKResponse, error)
-	GetDEKStatusFunc  func(ctx context.Context, in *pb.GetDEKStatusRequest, opts ...grpc.CallOption) (*pb.GetDEKStatusResponse, error)
-	SetDefaultDEKFunc func(ctx context.Context, in *pb.SetDefaultDEKRequest, opts ...grpc.CallOption) (*pb.SetDefaultDEKResponse, error)
+	CreateDEKFunc     func(ctx context.Context, in *dekpb.CreateDEKRequest, opts ...grpc.CallOption) (*dekpb.CreateDEKResponse, error)
+	GetDEKFunc        func(ctx context.Context, in *dekpb.GetDEKRequest, opts ...grpc.CallOption) (*dekpb.GetDEKResponse, error)
+	ListDEKsFunc      func(ctx context.Context, in *dekpb.ListDEKsRequest, opts ...grpc.CallOption) (*dekpb.ListDEKsResponse, error)
+	DeleteDEKFunc     func(ctx context.Context, in *dekpb.DeleteDEKRequest, opts ...grpc.CallOption) (*dekpb.DeleteDEKResponse, error)
+	RotateDEKFunc     func(ctx context.Context, in *dekpb.RotateDEKRequest, opts ...grpc.CallOption) (*dekpb.RotateDEKResponse, error)
+	GetDEKStatusFunc  func(ctx context.Context, in *dekpb.GetDEKStatusRequest, opts ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error)
+	SetDefaultDEKFunc func(ctx context.Context, in *dekpb.SetDefaultDEKRequest, opts ...grpc.CallOption) (*dekpb.SetDefaultDEKResponse, error)
 	// NOTE: SetDEKSafetyFunc, ClearDEKSafetyFunc require go-quicbaas API features
 	// that are not yet released. Enable with key_safety build tag.
 }
 
-func (m *MockDEKManagementClient) CreateDEK(ctx context.Context, in *pb.CreateDEKRequest, opts ...grpc.CallOption) (*pb.CreateDEKResponse, error) {
+func (m *MockDEKManagementClient) CreateDEK(ctx context.Context, in *dekpb.CreateDEKRequest, opts ...grpc.CallOption) (*dekpb.CreateDEKResponse, error) {
 	if m.CreateDEKFunc != nil {
 		return m.CreateDEKFunc(ctx, in, opts...)
 	}
 	return nil, ErrMockClientOperation{Operation: "CreateDEK", Reason: "not implemented"}
 }
 
-func (m *MockDEKManagementClient) GetDEK(ctx context.Context, in *pb.GetDEKRequest, opts ...grpc.CallOption) (*pb.GetDEKResponse, error) {
+func (m *MockDEKManagementClient) GetDEK(ctx context.Context, in *dekpb.GetDEKRequest, opts ...grpc.CallOption) (*dekpb.GetDEKResponse, error) {
 	if m.GetDEKFunc != nil {
 		return m.GetDEKFunc(ctx, in, opts...)
 	}
 	return nil, ErrMockClientOperation{Operation: "GetDEK", Reason: "not implemented"}
 }
 
-func (m *MockDEKManagementClient) ListDEKs(ctx context.Context, in *pb.ListDEKsRequest, opts ...grpc.CallOption) (*pb.ListDEKsResponse, error) {
+func (m *MockDEKManagementClient) ListDEKs(ctx context.Context, in *dekpb.ListDEKsRequest, opts ...grpc.CallOption) (*dekpb.ListDEKsResponse, error) {
 	if m.ListDEKsFunc != nil {
 		return m.ListDEKsFunc(ctx, in, opts...)
 	}
 	return nil, ErrMockClientOperation{Operation: "ListDEKs", Reason: "not implemented"}
 }
 
-func (m *MockDEKManagementClient) DeleteDEK(ctx context.Context, in *pb.DeleteDEKRequest, opts ...grpc.CallOption) (*pb.DeleteDEKResponse, error) {
+func (m *MockDEKManagementClient) DeleteDEK(ctx context.Context, in *dekpb.DeleteDEKRequest, opts ...grpc.CallOption) (*dekpb.DeleteDEKResponse, error) {
 	if m.DeleteDEKFunc != nil {
 		return m.DeleteDEKFunc(ctx, in, opts...)
 	}
 	return nil, ErrMockClientOperation{Operation: "DeleteDEK", Reason: "not implemented"}
 }
 
-func (m *MockDEKManagementClient) RotateDEK(ctx context.Context, in *pb.RotateDEKRequest, opts ...grpc.CallOption) (*pb.RotateDEKResponse, error) {
+func (m *MockDEKManagementClient) RotateDEK(ctx context.Context, in *dekpb.RotateDEKRequest, opts ...grpc.CallOption) (*dekpb.RotateDEKResponse, error) {
 	if m.RotateDEKFunc != nil {
 		return m.RotateDEKFunc(ctx, in, opts...)
 	}
 	return nil, ErrMockClientOperation{Operation: "RotateDEK", Reason: "not implemented"}
 }
 
-func (m *MockDEKManagementClient) GetDEKStatus(ctx context.Context, in *pb.GetDEKStatusRequest, opts ...grpc.CallOption) (*pb.GetDEKStatusResponse, error) {
+func (m *MockDEKManagementClient) GetDEKStatus(ctx context.Context, in *dekpb.GetDEKStatusRequest, opts ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error) {
 	if m.GetDEKStatusFunc != nil {
 		return m.GetDEKStatusFunc(ctx, in, opts...)
 	}
 	return nil, ErrMockClientOperation{Operation: "GetDEKStatus", Reason: "not implemented"}
 }
 
-func (m *MockDEKManagementClient) SetDefaultDEK(ctx context.Context, in *pb.SetDefaultDEKRequest, opts ...grpc.CallOption) (*pb.SetDefaultDEKResponse, error) {
+func (m *MockDEKManagementClient) SetDefaultDEK(ctx context.Context, in *dekpb.SetDefaultDEKRequest, opts ...grpc.CallOption) (*dekpb.SetDefaultDEKResponse, error) {
 	if m.SetDefaultDEKFunc != nil {
 		return m.SetDefaultDEKFunc(ctx, in, opts...)
 	}
