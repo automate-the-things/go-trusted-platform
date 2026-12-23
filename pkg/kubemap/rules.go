@@ -18,7 +18,7 @@ import "strings"
 // The rules. Each native rule names the row of docs/kubernetes/architecture.md
 // §7 it implements; each rule for a feature of the §6.3 table names that row
 // too. A rule with a name of its own covers a kind or field neither table
-// lists. Rules lists them in the order of the docs table
+// lists. ruleTable lists them in the order of the docs table
 // (docs/kubernetes-assess/engineering.md).
 
 const launchPolicy = "operator-only privilege class: refused to tenant units and on the API front; full Kubernetes only, where the tenant's signed launch policy must admit it"
@@ -87,8 +87,10 @@ var (
 	rProvisioner     = noted("a pool as class", "the provisioner is replaced by the platform's volume pool", "StorageClass `provisioner`")
 )
 
-// Rules is every rule, in the order of the docs table.
-var Rules = []*Rule{
+// ruleTable is every rule, in the order of the docs table. It is private:
+// the walker and the docs generator read it, and no caller may change a
+// classification for everyone else.
+var ruleTable = []*Rule{
 	rNamespace, rPod, rContainers, rInit, rProbes, rRestartPolicy, rReplicas, rRolling, rRecreate,
 	rRevisions, rStatefulSet, rDaemonSet, rJob, rHPA, rConfigMap, rSecret, rResources,
 	rNodeSelector, rPodAffinity, rSpread, rTolerations, rPriority, rClusterIP, rHeadless,

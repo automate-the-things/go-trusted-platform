@@ -103,8 +103,17 @@ type KindRule struct {
 
 // Lookup is the rule of a kind as an apiVersion names it. ok is false when
 // the kind is not in the table; served is false when it is, but not at that
-// version.
+// version. The result is a copy: changing it changes no classification.
 func Lookup(apiVersion, kind string) (kr *KindRule, served, ok bool) {
+	in, served, ok := lookup(apiVersion, kind)
+	if !ok {
+		return nil, false, false
+	}
+	return in.detached(), served, true
+}
+
+// lookup is Lookup on the table's own entries, for the walker.
+func lookup(apiVersion, kind string) (kr *KindRule, served, ok bool) {
 	group, version := splitAPIVersion(apiVersion)
 	kr, ok = kinds[group+"/"+kind]
 	if !ok {
@@ -116,6 +125,18 @@ func Lookup(apiVersion, kind string) (kr *KindRule, served, ok bool) {
 		}
 	}
 	return kr, false, true
+}
+
+// detached is a deep copy of the entry's exported parts: its versions, its
+// rule and the rule's rows. The field schema stays unexported and shared;
+// nothing outside the package can reach it.
+func (kr *KindRule) detached() *KindRule {
+	out := *kr
+	out.Versions = append([]string(nil), kr.Versions...)
+	r := *kr.Rule
+	r.Rows = append([]string(nil), kr.Rule.Rows...)
+	out.Rule = &r
+	return &out
 }
 
 func splitAPIVersion(apiVersion string) (group, version string) {
@@ -143,7 +164,7 @@ func Walk(doc map[string]any) []Finding {
 	if apiVersion == "" || kind == "" {
 		return []Finding{rMalformed.at("kind")}
 	}
-	kr, served, ok := Lookup(apiVersion, kind)
+	kr, served, ok := lookup(apiVersion, kind)
 	switch {
 	case !ok && groupOf(apiVersion) == "extensions":
 		// Removed in Kubernetes 1.22; every kind of it is served elsewhere.

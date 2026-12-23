@@ -77,7 +77,7 @@ func architectureRows(t *testing.T) []string {
 }
 
 func ruleOfRow(row string) *Rule {
-	for _, r := range Rules {
+	for _, r := range ruleTable {
 		for _, x := range r.Rows {
 			if x == row {
 				return r
@@ -95,7 +95,7 @@ func TestRules_EveryArchitectureRowHasARule(t *testing.T) {
 		}
 		seen[row] = true
 	}
-	for _, r := range Rules {
+	for _, r := range ruleTable {
 		if r.Concept == "" || len(r.Rows) == 0 {
 			t.Errorf("rule %q has no concept or reason", r.Name())
 		}
@@ -379,7 +379,7 @@ func TestClass_StringAndParse(t *testing.T) {
 }
 
 func TestLookup(t *testing.T) {
-	if kr, served, ok := Lookup("apps/v1", "Deployment"); !ok || !served || kr.Rule != rReplicas {
+	if kr, served, ok := Lookup("apps/v1", "Deployment"); !ok || !served || kr.Rule.Name() != rReplicas.Name() || kr.Rule == rReplicas {
 		t.Errorf("apps/v1 Deployment: %v %v %v", kr, served, ok)
 	}
 	if _, served, ok := Lookup("apps/v1beta1", "Deployment"); !ok || served {
@@ -390,11 +390,29 @@ func TestLookup(t *testing.T) {
 	}
 }
 
+// A caller that changes what Lookup returns changes no classification.
+func TestLookup_ResultIsDetached(t *testing.T) {
+	before, _ := Classify(doc(t, deploy))
+	kr, _, _ := Lookup("apps/v1", "Deployment")
+	kr.Rule.Class = Unsupported
+	kr.Rule.Concept = "changed"
+	kr.Rule.Rows[0] = "changed"
+	kr.Versions[0] = "v9"
+	after, findings := Classify(doc(t, deploy))
+	if after != before || findings[0].Row != rReplicas.Name() || findings[0].Reason == "changed" {
+		t.Errorf("classification changed: %s -> %s, %+v", before, after, findings[0])
+	}
+	again, served, _ := Lookup("apps/v1", "Deployment")
+	if !served || again.Rule.Class != Native || again.Rule.Rows[0] == "changed" || again.Versions[0] != "v1" {
+		t.Errorf("table entry changed: %+v %+v", again, again.Rule)
+	}
+}
+
 // docsTables renders the generated part of the engineering document.
 func docsTables() string {
 	var b strings.Builder
 	b.WriteString("| Kubernetes kind or field | Class | Native concept or reason | Note |\n|---|---|---|---|\n")
-	for _, r := range Rules {
+	for _, r := range ruleTable {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", r.Name(), r.Class, r.Concept, r.Note)
 	}
 	b.WriteString("\n| apiVersion | Kind | Rule |\n|---|---|---|\n")
