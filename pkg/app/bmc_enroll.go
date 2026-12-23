@@ -820,9 +820,15 @@ func enrollCredentials(ctx context.Context, name string, core *enrollCore) (stri
 	if creds == nil {
 		return "skipped (no password on the profile)", nil
 	}
-	// Put takes ownership of creds when it succeeds.
-	if err := core.credStore.Put(ctx, name, creds); err != nil {
+	// Create writes only when the name has no account, so a concurrent
+	// enrollment that stored first is never replaced. It takes ownership
+	// of creds only when it succeeds; every other path destroys them.
+	if err := core.credStore.Create(ctx, name, creds); err != nil {
 		creds.Destroy()
+		var exists bmc.ErrCredentialsExist
+		if errors.As(err, &exists) {
+			return "already stored", nil
+		}
 		return "", err
 	}
 	return "stored", nil
