@@ -20,6 +20,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -204,6 +208,72 @@ func (f *racingSecrets) versionCount(path string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.versions[path])
+}
+
+// TestEnrollBMC_StoresProfileAccountInPlatformSecrets drives App.EnrollBMC
+// with the profile's account over the embedded QuicBaaS service that
+// App.Secrets returns, then reads the account back through a second
+// QuicBaaSStore. A fake Redfish TLS server stands for the BMC.
+func TestEnrollBMC_StoresProfileAccountInPlatformSecrets(t *testing.T) {
+	ctx := context.Background()
+	a := newStoresHarness(t)
+	if a.Secrets() == nil {
+		t.Fatal("the stores harness has no secrets service")
+	}
+	a.trustResolver = &fakeResolver{}
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"@odata.id":"/redfish/v1","RedfishVersion":"1.6.0"}`))
+	}))
+	defer srv.Close()
+	host, portStr, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.saveDeviceForEnroll(ctx, &entities.Device{ID: 7}); err != nil {
+		t.Fatalf("save device: %v", err)
+	}
+	cfg := &bmc.Config{
+		Address:  host,
+		Port:     port,
+		Protocol: bmc.ProtocolRedfish,
+		Username: enrollTestUser,
+		Password: enrollTestPassword,
+	}
+	// The harness's DNS service refuses zone registration; DNS and DANE
+	// are not under test here.
+	off := false
+	result, err := a.EnrollBMC(ctx, 3, cfg, &BMCEnrollOptions{DeviceID: 7, DNSRegister: &off, DANEPublish: &off})
+	if err != nil {
+		t.Fatalf("EnrollBMC: %v", err)
+	}
+	st := findStep(t, result, "credentials", true, "")
+	if st.Detail != "stored" {
+		t.Fatalf("credentials detail = %q, want %q", st.Detail, "stored")
+	}
+	assertNoPassword(t, result, err, enrollTestPassword)
+
+	reader, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reader.Get(ctx, host)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	defer got.Destroy()
+	if got.Username != enrollTestUser {
+		t.Errorf("stored username = %q, want %q", got.Username, enrollTestUser)
+	}
+	if string(got.Password.Bytes()) != enrollTestPassword {
+		t.Error("stored password is not the profile's")
+	}
 }
 
 // TestRunEnrollCore_ConcurrentEnrollmentsStoreOneAccount: many
