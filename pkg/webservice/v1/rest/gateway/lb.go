@@ -36,15 +36,15 @@ import (
 // types, so a client reads either surface's answer with one type.
 const lbBasePath = "/sdn/gateway/lb"
 
-// ErrInvalidPort is the 400 a path or body port outside 1-65535 answers.
+// errInvalidPort is the 400 a path or body port outside 1-65535 answers.
 // It is refused before the backend is called, so a value never wraps on
 // conversion to the 16-bit port.
-type ErrInvalidPort struct {
+type errInvalidPort struct {
 	// Field names the port that was refused ("port", "backend port").
 	Field string
 }
 
-func (e *ErrInvalidPort) Error() string {
+func (e *errInvalidPort) Error() string {
 	return e.Field + " must be 1-65535"
 }
 
@@ -181,7 +181,7 @@ func (r *LBRouter) vipTarget(w http.ResponseWriter, req *http.Request) (protocol
 	vars := mux.Vars(req)
 	parsed, err := strconv.ParseUint(vars["port"], 10, 16)
 	if err != nil || parsed == 0 {
-		r.respWriter.Error400(w, req, &ErrInvalidPort{Field: "port"})
+		r.respWriter.Error400(w, req, &errInvalidPort{Field: "port"})
 		return "", "", 0, false
 	}
 	return vars["protocol"], vars["address"], uint32(parsed), true
@@ -194,7 +194,7 @@ func (r *LBRouter) backendsToProto(w http.ResponseWriter, req *http.Request, bac
 	out := make([]*platformv1.VIPBackend, 0, len(backends))
 	for _, b := range backends {
 		if b.Port == 0 {
-			r.respWriter.Error400(w, req, &ErrInvalidPort{Field: "backend port"})
+			r.respWriter.Error400(w, req, &errInvalidPort{Field: "backend port"})
 			return nil, false
 		}
 		out = append(out, &platformv1.VIPBackend{
@@ -241,7 +241,7 @@ func (r *LBRouter) addVIP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if body.Port == 0 {
-		r.respWriter.Error400(w, req, &ErrInvalidPort{Field: "port"})
+		r.respWriter.Error400(w, req, &errInvalidPort{Field: "port"})
 		return
 	}
 	backends, ok := r.backendsToProto(w, req, body.Backends)

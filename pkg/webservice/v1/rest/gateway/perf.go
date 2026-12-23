@@ -35,13 +35,13 @@ import (
 // /perf/flows, which installs flows on a live bridge, is not served here.
 const perfBasePath = "/sdn/gateway/perf"
 
-// ErrInvalidZone is the 400 a ?zone= that is not a conntrack zone
+// errInvalidZone is the 400 a ?zone= that is not a conntrack zone
 // (0-65535) answers.
-type ErrInvalidZone struct {
+type errInvalidZone struct {
 	Value string
 }
 
-func (e *ErrInvalidZone) Error() string {
+func (e *errInvalidZone) Error() string {
 	return "zone must be 0-65535, got " + strconv.Quote(e.Value)
 }
 
@@ -152,7 +152,7 @@ func (r *PerfRouter) conntrack(w http.ResponseWriter, req *http.Request) {
 		value := q.Get("zone")
 		parsed, err := strconv.ParseUint(value, 10, 16)
 		if err != nil {
-			r.respWriter.Error400(w, req, &ErrInvalidZone{Value: value})
+			r.respWriter.Error400(w, req, &errInvalidZone{Value: value})
 			return
 		}
 		zone := uint32(parsed)
