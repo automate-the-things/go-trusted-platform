@@ -2,12 +2,16 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	iamsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
 )
 
 // TestPolicyMethodsOverSDKREST_RoundTrip drives the seven IAM policy methods
@@ -167,4 +171,38 @@ func TestPolicyMethodsOverSDKREST_RoundTrip(t *testing.T) {
 		{"validate", tenant, ""},
 		{"test", tenant, ""},
 	}, calls)
+}
+
+// TestDeletePolicyOverSDKREST_RefusesPathSegments: the real router cleans a
+// dot segment out of the path and redirects to the policy collection, whose
+// list reply the SDK once read as a successful delete. The SDK refuses the
+// name instead, and the server sees no call (#3538).
+func TestDeletePolicyOverSDKREST_RefusesPathSegments(t *testing.T) {
+	t.Parallel()
+	var calls []string
+	iamClient := &mockIAMClient{
+		listPoliciesFn: func(context.Context, string, int32, int32) (*ListPoliciesResponse, error) {
+			calls = append(calls, "list")
+			return &ListPoliciesResponse{}, nil
+		},
+		getPolicyFn: func(_ context.Context, _, policyName string) (*PolicyResponse, error) {
+			calls = append(calls, "get "+policyName)
+			return &PolicyResponse{Name: policyName}, nil
+		},
+		deletePolicyFn: func(_ context.Context, _, policyName string) error {
+			calls = append(calls, "delete "+policyName)
+			return nil
+		},
+	}
+	client := iamsvc.NewClientFromGRPC(platformv1.NewPlatformIAMServiceClient(
+		sdkRESTConnection(t, adminSessionIAMServer(t, iamClient, &mockPEPClient{}))))
+
+	for _, name := range []string{".", "..", "p1/..", "/p1"} {
+		err := client.DeletePolicy(context.Background(), "tenant-a", name)
+		assert.Equal(t, codes.InvalidArgument, status.Code(errors.Unwrap(err)), "delete %q: %v", name, err)
+	}
+	assert.Empty(t, calls, "no refused name reaches the server")
+
+	require.NoError(t, client.DeletePolicy(context.Background(), "tenant-a", "p.1"))
+	assert.Equal(t, []string{"delete p.1"}, calls)
 }

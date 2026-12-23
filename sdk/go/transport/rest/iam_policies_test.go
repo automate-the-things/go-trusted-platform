@@ -369,6 +369,50 @@ func TestIAMPolicyMissingName_RejectedBeforeTheWire(t *testing.T) {
 	}
 }
 
+// TestIAMPolicyPathSegments_RejectedBeforeTheWire: a tenant or policy name
+// the server's router would clean into another path is refused with
+// InvalidArgument and never sent (#3538).
+func TestIAMPolicyPathSegments_RejectedBeforeTheWire(t *testing.T) {
+	const deletePolicy = platformv1.PlatformIAMService_DeletePolicy_FullMethodName
+	cases := []struct {
+		name, tenant, policy string
+		refused              bool
+	}{
+		{"dot", "t1", ".", true},
+		{"dot dot", "t1", "..", true},
+		{"dot dot after a slash", "t1", "p1/..", true},
+		{"leading slash", "t1", "/p1", true},
+		{"dot dot tenant", "..", "p1", true},
+		{"dots inside a name", "t1", "p.1..x", false},
+		{"three dots", "t1", "...", false},
+		{"escaped dot is a plain name", "t1", "%2E", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &policyBodyRecorder{}
+			a, _ := adapterAgainst(t, rec.handler(t, `{"status":{"success":true}}`))
+			err := a.Connection().Invoke(context.Background(), deletePolicy,
+				&platformv1.DeleteIAMPolicyRequest{TenantId: tc.tenant, PolicyName: tc.policy},
+				&platformv1.DeleteIAMPolicyResponse{})
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("DeletePolicy: %v", err)
+				}
+				if want := "/api/v1/iam/tenants/" + tc.tenant + "/policies/" + tc.policy; rec.path != want {
+					t.Errorf("path = %q, want %q", rec.path, want)
+				}
+				return
+			}
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("err = %v, want InvalidArgument", err)
+			}
+			if rec.method != "" {
+				t.Errorf("sent %s %s; the request must not leave the client", rec.method, rec.path)
+			}
+		})
+	}
+}
+
 // TestIAMListPolicies_SendsPaginationAsLimitAndOffset: the IAM handlers read
 // pagination only from the limit and offset query parameters.
 func TestIAMListPolicies_SendsPaginationAsLimitAndOffset(t *testing.T) {

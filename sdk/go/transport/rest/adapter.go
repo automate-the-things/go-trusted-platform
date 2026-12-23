@@ -552,6 +552,9 @@ func buildTemplatedRequest(route templatedRoute, args interface{}) (path string,
 			return "", nil, status.Errorf(codes.InvalidArgument,
 				"%s requires non-zero %s for templated REST route", rm.Descriptor().FullName(), p.field)
 		}
+		if err := p.checkSegments(encoded); err != nil {
+			return "", nil, status.Errorf(codes.InvalidArgument, "%s: %v", rm.Descriptor().FullName(), err)
+		}
 		resolved = strings.ReplaceAll(resolved, p.placeholder, encoded)
 	}
 
@@ -775,11 +778,14 @@ func (c *restClientConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, m
 // may be a dotted path ("device.id") into a singular nested message, for
 // update requests that carry the identifier inside the resource. encode,
 // when set, replaces the default rendering for a server that spells the
-// value differently.
+// value differently. oneSegment refuses a value holding "/": a router that
+// matches the decoded path never binds one to its placeholder, and cleans
+// the path of some ("/p1") into a redirect to another resource.
 type pathParam struct {
 	placeholder string
 	field       string
 	encode      fieldEncoder
+	oneSegment  bool
 }
 
 // fieldEncoder renders a request field's value as the server spells it in
@@ -796,6 +802,28 @@ func (p pathParam) render(v protoreflect.Value, fd protoreflect.FieldDescriptor)
 	}
 	raw := p.encode(v)
 	return url.PathEscape(raw), raw != ""
+}
+
+// checkSegments refuses an escaped path value the server would not read as
+// the identifier the caller gave. url.PathEscape leaves "." and ".."
+// unchanged, and a router cleans them out of the path and redirects to the
+// resulting resource, which the HTTP client follows as a GET: a delete would
+// read the collection and report success.
+func (p pathParam) checkSegments(encoded string) error {
+	raw, err := url.PathUnescape(encoded)
+	if err != nil {
+		return err
+	}
+	segments := strings.Split(raw, "/")
+	if p.oneSegment && len(segments) > 1 {
+		return fmt.Errorf("%s %q must not contain \"/\"", p.field, raw)
+	}
+	for _, segment := range segments {
+		if segment == "." || segment == ".." {
+			return fmt.Errorf("%s %q must not contain a dot path segment", p.field, raw)
+		}
+	}
+	return nil
 }
 
 // queryParam describes a single query-string parameter derived from a

@@ -35,7 +35,7 @@ func init() {
 		policies = "/api/v1/iam/tenants/{tenant}/policies"
 		policy   = policies + "/{id}"
 	)
-	policyName := pathParam{placeholder: "{id}", field: "policy_name"}
+	policyName := pathParam{placeholder: "{id}", field: "policy_name", oneSegment: true}
 
 	templatedRouteTable[platformv1.PlatformIAMService_CreatePolicy_FullMethodName] =
 		tenantItemRoute(policies, http.MethodPost)
