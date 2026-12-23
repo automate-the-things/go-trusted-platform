@@ -222,6 +222,65 @@ func TestDaemonToolExecution(t *testing.T) {
 	})
 }
 
+// unfilteringProvider is a ServiceProvider written before the list filter:
+// it has DaemonListServices(ctx) and no DaemonListServicesFiltered.
+type unfilteringProvider struct {
+	ServiceProvider
+}
+
+// TestDaemonListServices_OptionalFilterer requires ServiceProvider to keep
+// DaemonListServices(ctx), so an existing provider still implements it; an
+// unfiltered call to use it; and a filtered call to a provider that cannot
+// filter to be refused as Unimplemented, never answered with every service
+// (#3463).
+func TestDaemonListServices_OptionalFilterer(t *testing.T) {
+	ctx := context.Background()
+	log := newTestLogger()
+	var _ ServiceProvider = unfilteringProvider{}
+	if _, ok := interface{}(unfilteringProvider{}).(daemonServiceListFilterer); ok {
+		t.Fatal("unfilteringProvider must not implement daemonServiceListFilterer")
+	}
+
+	t.Run("an unfiltered call lists through DaemonListServices", func(t *testing.T) {
+		svc := newMockServiceProvider()
+		registry := NewToolRegistry(svc, log)
+		if _, err := registry.ExecuteTool(ctx, "platform_daemon_list_services", map[string]interface{}{}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if svc.daemonListServicesCalls != 1 || svc.daemonListServicesTypes != nil || svc.daemonListServicesStatuses != nil {
+			t.Fatalf("calls = %d, filter = %v %v; want one unfiltered call",
+				svc.daemonListServicesCalls, svc.daemonListServicesTypes, svc.daemonListServicesStatuses)
+		}
+	})
+
+	t.Run("a provider that cannot filter lists unfiltered", func(t *testing.T) {
+		svc := newMockServiceProvider()
+		registry := NewToolRegistry(unfilteringProvider{svc}, log)
+		if _, err := registry.ExecuteTool(ctx, "platform_daemon_list_services", map[string]interface{}{}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if svc.daemonListServicesCalls != 1 {
+			t.Fatalf("calls = %d, want 1", svc.daemonListServicesCalls)
+		}
+	})
+
+	for _, key := range []string{"types", "statuses"} {
+		t.Run("a provider that cannot filter refuses "+key, func(t *testing.T) {
+			svc := newMockServiceProvider()
+			registry := NewToolRegistry(unfilteringProvider{svc}, log)
+			_, err := registry.ExecuteTool(ctx, "platform_daemon_list_services", map[string]interface{}{
+				key: []interface{}{"tpm"},
+			})
+			if status.Code(err) != codes.Unimplemented {
+				t.Fatalf("code = %v (%v), want Unimplemented", status.Code(err), err)
+			}
+			if svc.daemonListServicesCalls != 0 {
+				t.Fatalf("calls = %d, want none: a refused filter lists nothing", svc.daemonListServicesCalls)
+			}
+		})
+	}
+}
+
 // TestDaemonGetConfigTool checks that platform_daemon_get_config passes
 // the section argument to the provider and returns its result (#1689).
 func TestDaemonGetConfigTool(t *testing.T) {
