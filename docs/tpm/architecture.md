@@ -1,6 +1,6 @@
 # Physical TPM 2.0 — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/app/` (TPM lifecycle), `pkg/vtpm/target.go`, `pkg/api/daemon/tpm_grpc_service.go`, `pkg/api/quic/tpm_handlers.go`, `pkg/api/tpmnv/`, `pkg/webservice/v1/rest/tpm/`, `pkg/api/mcp/tpm_tools*.go`, `pkg/cli/commands/tpm/`, `sdk/go/services/tpm/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/app/` (TPM lifecycle), `pkg/vtpm/target.go`, `pkg/api/daemon/tpm_grpc_service.go`, `pkg/api/quic/tpm_handlers.go`, `pkg/api/tpmnv/`, `pkg/webservice/v1/rest/tpm/`, `pkg/api/mcp/tpm_tools*.go`, `pkg/cli/commands/tpm/`, `sdk/go/services/tpm/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -34,8 +34,9 @@ of trust than the one it asked for.**
 - **Fail closed on the root of trust.** A configuration that names a hardware
   device never silently degrades to software, and a configuration that names a
   swtpm socket never silently opens a hardware device.
-- **One NV implementation.** The upstream `TrustedPlatformModule` interface
-  does not expose NV operations, so `pkg/api/tpmnv` constructs the NV commands
+- **One NV implementation.** The NV methods of the upstream
+  `TrustedPlatformModule` interface work on key attributes, not on a caller's
+  index, so `pkg/api/tpmnv` constructs the NV commands
   once, over the module's raw transport, for every protocol to share.
 - **The platform PCR is the platform's own.** The platform extends a dedicated
   PCR (`tpm.platform-pcr`, `23` in the shipped single-node template) with a
@@ -43,7 +44,7 @@ of trust than the one it asked for.**
   boot because PCRs are volatile. Platform-owned keys are sealed to *that* PCR,
   not to firmware PCRs directly.
 
-There is **no `pkg/tpm/` package in this repository** (grepped 2026-08-18). The
+There is **no `pkg/tpm/` package in this repository**. The
 feature is a lifecycle, a resolver, six transport adapters, an SDK client and a
 CLI — nothing more.
 
@@ -72,7 +73,7 @@ CLI — nothing more.
 | QUIC TPM2 category handler (`0x99`) | `pkg/api/quic/tpm_handlers.go` | this repo |
 | REST routes under `/api/v1/tpm` | `pkg/webservice/v1/rest/tpm/` | this repo |
 | MCP `platform_tpm_*` tools | `pkg/api/mcp/tpm_tools.go`, `tpm_tools_exec.go` | this repo |
-| NV command construction (shared by gRPC and QUIC) | `pkg/api/tpmnv/` | this repo |
+| NV command construction (shared by gRPC, QUIC and MCP) | `pkg/api/tpmnv/` | this repo |
 | Device identity — IDevID / IAK / LDevID | `pkg/api/daemon/idevid_grpc_service.go`, `idevid_ldevid.go`, `pkg/webservice/v1/rest/idevid/`, `pkg/api/mcp/idevid_tools.go` | this repo |
 | SDK client | `sdk/go/services/tpm/`, `sdk/go/services/idevid/` | this repo |
 | CLI | `pkg/cli/commands/tpm/` | this repo |
@@ -81,11 +82,6 @@ CLI — nothing more.
 | **PKCS#11, cloud KMS, WebAuthn/FIDO2/PIV** | go-xkms | **not this repo** |
 | Virtual TPM bundles for VMs | `pkg/vtpm/`, `pkg/swtpm/` — [`docs/vtpm/`](../vtpm/) | this repo, separate feature |
 | Quote verification against policy, manifests, IMA | `pkg/attestation/`, `pkg/ima/` — [`docs/attestation/`](../attestation/) | this repo, separate feature |
-
-The §R capability row is the attestation row — *"TPM attestation of nodes and
-workloads"*, Tier 1 — reached through `services/tpm` alongside
-`services/attestation` and `services/vtpm`. The **hardware-crypto** row is
-go-xkms's, and this feature is a consumer of it, never a second owner.
 
 ### The SDK edge, precisely
 
@@ -99,8 +95,10 @@ The types that cross it and are used here: `TrustedPlatformModule`, `TPMConfig`,
 `DefaultTPMConfig`, `TPMParams`, `NewTPM2`, `TPMKeyBackend`,
 `TPMCertificateStorer`, `EKConfig`, `SRKConfig`, `Password`,
 `ErrTPMNotInitialized`, `NewTPM2BackendWithTPM`, `TPM2BackendExternalConfig`.
-Nothing in `pkg/` constructs a TPM command directly except `pkg/api/tpmnv`,
-which does so over the transport handed out by `TrustedPlatformModule`.
+Only `pkg/api/tpmnv` (NV commands), `pkg/tpmowner` (hierarchy state and the owner
+auth check) and `pkg/app/tpm_ek_cert_placement.go` (NV limits) build commands for
+the platform TPM directly, over the transport handed out by
+`TrustedPlatformModule`.
 
 ## 4. Data flow
 
@@ -110,16 +108,19 @@ which does so over the transport handed out by `TrustedPlatformModule`.
    populated; `DefaultTPMConfig` supplies the base.
 2. **PIN resolution first.** The Security Officer PIN is resolved *before* the
    TPM is touched, and `assertNoUnresolvedKMSURI` refuses to proceed with an
-   unresolved `kms://` reference in `TPMConfig.SSRK.HierarchyAuth` or
-   `TPMConfig.EK.HierarchyAuth`. An unresolved URI would be submitted verbatim
-   as a hierarchy auth value and rejected by the TPM as an oversized buffer.
+   unresolved `kms://` reference in the SO PIN or the user PIN. An unresolved URI
+   would be submitted verbatim as a hierarchy auth value and rejected by the TPM
+   as an oversized buffer. `TPMConfig.SSRK.HierarchyAuth` and
+   `TPMConfig.EK.HierarchyAuth` are set from the TPM's own record, never from the
+   configuration ([engineering.md](engineering.md) §4 item 5).
 3. **Target resolution.** `vtpm.ResolveTPMTarget` returns
    `TPMTargetHardware`, `TPMTargetSwtpm` or `TPMTargetSimulator` plus a concrete
    device path. An `auto` sentinel is rewritten to the detected path so
    downstream consumers see something real.
 4. **Open.** `xkms.NewTPM2` is given a key backend, a blob store, a certificate
    store, the config, the platform FQDN and a logger. The result is `App.TPM`.
-   When `tpm.entropy` is set, `App.Random` becomes the TPM.
+   With `TPMConfig.UseEntropy` set, `App.Random` becomes the TPM. The
+   configuration loader does not read a `tpm.entropy` key.
 5. **Platform policy restore.** `IsPlatformPCRExtended` is checked on every
    boot; if the platform PCR is clear, `CreatePlatformPolicy` re-extends it with
    the golden measurement. **PCR values are volatile — this must happen every
@@ -153,9 +154,8 @@ resolved target: /dev/tpmrm0 | swtpm .sock | in-process simulator
 Nothing is persisted by this feature. Sealed objects, NV contents and key
 handles live in the TPM; the EK certificate falls back to the platform
 certificate store when NVRAM cannot hold it (`App.TPMCertStore`). The IAK and
-IDevID certificates currently go to that same store unconditionally — their
-configured NV handles are ignored while the #81 interim stands (see
-[engineering.md](engineering.md) item 9).
+IDevID certificates always go to that store: their configured NV handles are
+ignored ([engineering.md](engineering.md) §4 item 9).
 
 ### 4c. Recovery — the one destructive path
 
@@ -183,7 +183,7 @@ seal-preservation gate.
 
 ### 4d. Diskless node — the identity lives in the TPM
 
-A diskless node (#690) boots a verified read-only root under a tmpfs overlay,
+A diskless node boots a verified read-only root under a tmpfs overlay,
 so none of §4c's evidence outlives a boot: no ESP to probe, no PPI-clear
 sentinel, no identity certificates. `InitTPM` reads the boot model from
 `/proc/cmdline` (`bootsDiskless`; an unreadable or ambiguous command line is
@@ -253,7 +253,7 @@ the TPM alone (`pkg/app/tpm_diskless.go`):
    4. The control plane refuses unless the presented leaf is the recorded
       IDevID, it chains to the platform CA with the client-auth usage, the
       quote's nonce is the connection's, and the device quote verifier — the
-      one `POST /api/v1/device/attest` runs — returns a verified verdict for
+      one `POST /api/v1/devices/{id}/attest` runs — returns a verified verdict for
       that device. Revoked and suspended devices are refused; a quarantined one
       may boot (quarantine is enforced on its port). It then returns that
       device's IDevID chain, IAK certificate, the platform CA bundle and its
@@ -288,12 +288,10 @@ the TPM alone (`pkg/app/tpm_diskless.go`):
    one bound to its TPM's EK. An EK the node cannot read is
    `ErrDisklessIdentityUnavailable`.
 
-**Open:** the verdict reports `pcr_baseline_source`. Until a signed baseline is
-published for a device, the first delivery captures a trust-on-first-use
-baseline, so that boot's quote proves freshness and IAK possession, not that
-the boot state is the expected one; the node logs which applied. Where a
-stateless node's PIN material lives across boots is an open owner decision
-(the SO PIN is never stored — #681).
+The verdict reports `pcr_baseline_source`. Until a signed baseline is published
+for a device, the first delivery captures a trust-on-first-use baseline, so that
+boot's quote proves freshness and IAK possession, not that the boot state is the
+expected one; the node logs which applied.
 
 ## 5. Trust boundaries
 
@@ -314,15 +312,13 @@ stateless node's PIN material lives across boots is an open owner decision
 4. **Transport → device.** Every transport reaches the *same* TPM with the
    *same* authority. There is no per-caller TPM identity, so transport
    authorization is the only thing standing between a token holder and
-   `Clear`. See §6 and [api.md](api.md) §6 — today that check is weaker than it
-   should be, and it is recorded as a defect rather than described as a design.
+   `Clear`. The scopes each transport checks are in [api.md](api.md).
 5. **Identity certificate storage.** When the EK certificate exceeds what
    NVRAM will hold, it is stored in the platform certificate store instead. A
    verifier trusting an EK certificate must know which of the two it read.
-   The IAK and IDevID certificates are in the store unconditionally today —
-   the #81 interim ignores their NV handles because go-xkms authorizes the
-   NV write with an empty owner password, so a verifier must not assume an
-   identity certificate is in NVRAM merely because a handle is configured.
+   The IAK and IDevID certificates are always in the store, so a verifier must
+   not assume an identity certificate is in NVRAM because a handle is
+   configured.
 
 ## 6. What this feature deliberately does not do
 
@@ -342,26 +338,11 @@ stateless node's PIN material lives across boots is an open owner decision
 - **It does not authorize.** The platform is a broker-token validator: it
   enforces `scp` claims offline where a catalog entry exists. There is no
   TPM-specific policy engine.
-- **It does not expose a `platformctl tpm quote` or `pcr read` verb.** No CLI
-  verb quotes the physical TPM at all — the only attest verb in `platformctl` is
-  `container attest` ([`docs/attestation/cli.md`](../attestation/cli.md) §1).
-  Quoting and physical PCR access are API-only. See [cli.md](cli.md) §8.
+- **It does not expose a `platformctl tpm quote` or `pcr read` verb.** Quoting
+  the platform TPM and reading its PCRs are API-only. `platformctl vtpm quote`
+  and `vtpm pcr read` act on a vTPM bundle. See [cli.md](cli.md) §8.
 
-## 7. Corrections against the pre-migration documents
-
-The legacy files in this folder are retained for mining and are **not
-authoritative**. Where they disagree with the code, the code won:
-
-| Legacy claim | Reality in code |
-|---|---|
-| `architecture.md` (old): "Shared SRK (SSRK) Handle: 0x81000002" | The shipped template sets `tpm.ssrk.handle: 0x81000001`. `0x81000002` is `tpm.platform-srk.srk-handle`, a **different key**. The old document conflated SSRK and PlatformSRK. |
-| `architecture.md` (old): a `tpm.pcr_policy:` config block with `indices`/`bank`/`description` entries | No such key exists. The real keys are `tpm.platform-pcr`, `tpm.platform-pcr-bank` and `tpm.golden-pcrs`. |
-| `architecture.md` (old): "Performance Considerations" latency table | Not measured in this repository and not derivable from it. Treat as folklore. |
-| `architecture.md` (old): NV index table listing `0x01C00012` "Platform Certificate" | The platform does not define or read that index anywhere in `pkg/`. The EK, IAK and IDevID each have their own `cert-handle` field; `tpm.idevid.cert-handle` is the IDevID's, not the EK's. Both `tpm.iak.cert-handle` and `tpm.idevid.cert-handle` are ignored today (interim, [engineering.md](engineering.md) item 9). |
-| Several legacy files: "go-xkms" imported directly | The import is `go-quicbaas/sdk/go/xkms`. |
-| Various: a `pkg/tpm/` package | Does not exist. |
-
-## 8. Related
+## 7. Related
 
 - [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
 - [`docs/vtpm/`](../vtpm/) — virtual TPMs for VMs

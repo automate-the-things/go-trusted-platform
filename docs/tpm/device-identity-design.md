@@ -1,11 +1,11 @@
 # Device Identity (IDevID/IAK/LDevID) Design
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Design notes for IDevID, IAK and LDevID. The contract is [api.md](api.md) §8.
 
 ## Overview
 
-This document describes the architecture and implementation of TPM-based Device Identity using IDevID (Initial Device Identifier) and IAK (Initial Attestation Key) certificates per TCG specifications, plus the CA-issued LDevID (Local Device Identifier) per IEEE 802.1AR. Device identity provides a cryptographically-bound, manufacturer-issued identity for secure device authentication and attestation.
+This document describes the architecture and implementation of TPM-based Device Identity using IDevID (Initial Device Identifier) and IAK (Initial Attestation Key) certificates per TCG specifications, plus the CA-issued LDevID (Local Device Identifier) per IEEE 802.1AR. Device identity provides an identity bound to the TPM for secure device authentication and attestation.
 
 ## References
 
@@ -57,8 +57,7 @@ This document describes the architecture and implementation of TPM-based Device 
 
 > **Note**: The CA above is the go-xkms CA/ACME engine, consumed by
 > go-trusted-platform through the go-quicbaas SDK (`Security().ACME()` /
-> `Security().Certificate()`). go-trusted-ca has been decommissioned; the
-> platform never imports it directly.
+> `Security().Certificate()`).
 
 ## Key Types and Hierarchy
 
@@ -119,17 +118,26 @@ identity operations:
 | `GetIDevIDCertificate`, `GetIAKCertificate` | `platformctl tpm idevid certificate`, `platformctl tpm iak certificate` |
 | `DeleteIDevID`, `DeleteIAK` | `platformctl tpm idevid delete`, `platformctl tpm iak delete` (refused: the key is not evicted) |
 | `GetDeviceAttributes` | `platformctl tpm device attributes` |
+| `HasIDevID`, `HasIAK` | - |
+| `DeleteIDevIDCertificate`, `DeleteIAKCertificate` | - |
+| `CreateLDevID` | `platformctl tpm idevid ldevid create` |
+| `FlushTransientContexts` | `platformctl tpm flush` |
 | `ActivateCredential` | - |
 
-The TCG-CSR-IDEVID itself (IAK public area, IDevID CSR, EK certificate) is built
-in go-xkms; see [Attestation](attestation.md#tcg-csr-idevid-structure).
+The generate and CSR RPCs read no request field: the keys come from the
+`tpm.idevid` and `tpm.iak` configuration, and the CSR from the device's own keys
+and EK certificate. `GenerateIDevID` creates the IAK first. `GenerateIAK` answers
+`AlreadyExists` when the daemon already holds an IAK.
+
+The TCG-CSR-IDEVID itself (IAK and IDevID public areas, certify information, EK
+certificate) is built in go-xkms; see [Attestation](attestation.md#tcg-csr-idevid-structure).
 
 ## Certificate Installation
 
 `InstallIDevIDCertificate` parses the PEM and hands the certificate to the TPM
 backend (`ProvisionIDevIDCert`); empty or malformed PEM is `InvalidArgument`.
 The shipped `tpm.idevid.cert-handle` (`0x01C90000`) and `tpm.iak.cert-handle`
-are not used today: both are cleared at startup
+are not used: both are cleared at startup
 (`applyCertHandleNVInterim`, `pkg/app/tpm_cert_nv.go`); see
 [Configuration](configuration.md).
 
@@ -151,11 +159,11 @@ IDevID and LDevID are the two halves of the IEEE 802.1AR device identity model:
 | Lifetime | Permanent, created once | Rotatable, many over device life |
 | Issued by | Manufacturer / enrollment CA via the TCG-CSR ceremony (endorse-01 / enroll-01) | The **platform CA** the device already trusts |
 | Wire format | TCG-CSR (TPM-attested) | Standard PKCS#10 CSR |
-| TPM key | IDevID key at `0x81010100` (+ IAK `0x81010101`) | Dedicated LDevID key at `0x81010102`, distinct from the birth keys |
+| TPM key | IDevID key at `0x81020000` (+ IAK `0x81010002`) | Dedicated LDevID key at `0x81010102`, distinct from the IDevID and IAK |
 | Cardinality | Exactly one | Zero-or-more |
-| Precondition | EK attestation | **A proven IDevID** |
+| Precondition | EK attestation | An installed, currently valid IDevID certificate |
 
-An IDevID is the device's cryptographic birth certificate; an LDevID is a
+The IDevID is the device's permanent identity; an LDevID is a
 locally significant, CA-issued, rotatable identity layered on top of it (for
 example, a per-deployment or per-tenant operational certificate).
 
@@ -163,12 +171,11 @@ example, a per-deployment or per-tenant operational certificate).
 
 `IDevIDService.CreateLDevID` provisions an LDevID in a single call:
 
-1. **Gate on a proven IDevID.** The service refuses issuance
-   (`FailedPrecondition`, typed `ErrIDevIDNotEnrolled`) unless the device has a
-   currently-valid IDevID certificate installed. That certificate is the
-   on-device materialization of a successful enroll-01 / endorse-01 attestation
-   — the CA only issues it after verifying the device's attestation manifest —
-   so its presence is proof the IDevID was enrolled.
+1. **Check the IDevID certificate.** The service refuses issuance
+   (`FailedPrecondition`, `ErrIDevIDNotEnrolled`) unless an IDevID certificate
+   is installed and inside its validity window. It does not repeat the
+   attestation that led to the certificate. A missing platform CA or platform
+   key store is `FailedPrecondition` too.
 2. **Create the LDevID key.** A dedicated TPM-resident signing key is created as
    a child of the platform key store SRK, using the existing TPM key management
    (`LDevIDAttributesFromConfig` + `CreateECDSA` / `CreateRSA`). It works
@@ -191,7 +198,7 @@ certificate metadata (`KeyType = "LDevID"`, TPM handle `0x81010102`).
 
 `CreateLDevID` is exposed over **every** platform transport. All of them are thin
 wire adapters that delegate to the one shared `IDevIDGRPCService.CreateLDevID`
-built by the daemon (TPM key + IAK-derived birth gate + CSR + platform-CA
+built by the daemon (TPM key + IDevID certificate check + CSR + platform-CA
 issuance live there exactly once — no transport re-implements the LDevID flow):
 
 | Transport | Entry point | Wiring |
@@ -229,10 +236,11 @@ certificate PEM to the path and the CSR to `<out>.csr`).
 
 ## ACME enroll-01 Challenge Flow
 
-enroll-01 is implemented. A device runs it with `platformctl tpm enroll`
-(`pkg/cli/commands/tpm/enroll.go`); the daemon registers the `enroll-01`
-verifier in `pkg/daemon/commands/serve.go`. The flow, the TCG-CSR-IDEVID
-structure and credential activation are described in
+The device runs enroll-01 through `App.EnrollIdentity`
+(`pkg/app/enroll_identity.go`); `platformctl tpm enroll` always returns an
+error. The daemon registers the `enroll-01` verifier in
+`pkg/daemon/commands/serve.go`. The flow, the TCG-CSR-IDEVID structure and
+credential activation are described in
 [Attestation](attestation.md#idevid-attestation-via-acme-enroll-01).
 
 ## Security Considerations
@@ -246,15 +254,15 @@ structure and credential activation are described in
 
 ### Certificate Validation
 
-1. CA must verify TPM binding via ActivateCredential
-2. EK certificate chain must be validated to TPM manufacturer
-3. Platform binding should be verified against SMBIOS data
+1. The CA verifies the TPM binding through credential activation (enroll-01)
+2. The installed IDevID certificate is checked for its validity window before
+   an LDevID is issued
 
 ### Storage Security
 
 1. Certificates are installed through the TPM backend; the NV cert handles are
-   not used today (see Certificate Installation)
-2. Certificate chain should be validated on use
+   not used (see Certificate Installation)
+2. The installed certificate is not a secret; the private key stays in the TPM
 
 ## Code Locations
 
@@ -267,5 +275,5 @@ pkg/api/mcp/ldevid_tools.go             - MCP idevid_create_ldevid
 pkg/cli/commands/tpm/idevid.go          - platformctl tpm idevid
 pkg/cli/commands/tpm/iak.go             - platformctl tpm iak
 pkg/cli/commands/tpm/ldevid.go          - platformctl tpm idevid ldevid
-pkg/cli/commands/tpm/enroll.go          - platformctl tpm enroll
+pkg/app/enroll_identity.go              - EnrollIdentity (enroll-01 / endorse-01 client)
 ```

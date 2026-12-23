@@ -1,6 +1,6 @@
 # TPM gRPC API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > `platform.v1.TPMService` messages over gRPC. The cross-transport contract is
 > [api.md](api.md).
 
@@ -96,6 +96,23 @@ enum PCRBank {
   PCR_BANK_SHA512 = 4;
   PCR_BANK_SM3_256 = 5;
 }
+
+enum TPMVersion {
+  TPM_VERSION_UNSPECIFIED = 0;
+  TPM_VERSION_1_2 = 1;
+  TPM_VERSION_2_0 = 2;
+}
+
+enum HashAlgorithm {
+  HASH_ALGORITHM_UNSPECIFIED = 0;
+  HASH_ALGORITHM_SHA1 = 1;
+  HASH_ALGORITHM_SHA256 = 2;
+  HASH_ALGORITHM_SHA384 = 3;
+  HASH_ALGORITHM_SHA512 = 4;
+  HASH_ALGORITHM_SHA3_256 = 5;
+  HASH_ALGORITHM_SHA3_384 = 6;
+  HASH_ALGORITHM_SHA3_512 = 7;
+}
 ```
 
 ## TPM Information
@@ -123,6 +140,19 @@ message TPMInfoResponse {
   repeated NVIndex nv_indexes = 9;
 }
 
+message TPMManufacturer {
+  string name = 1;
+  uint32 id = 2;     // not set
+  string model = 3;
+  string firmware_version = 4;
+}
+
+message TPMCapability {
+  string name = 1;
+  bool supported = 2;
+  string value = 3;
+}
+
 message NVIndex {
   uint32 handle = 1;
   string type = 2;   // ordinary | counter | extend | bits | pin_pass | pin_fail
@@ -146,6 +176,56 @@ if err != nil {
 fmt.Printf("Manufacturer: %s\n", response.GetManufacturer().GetName())
 fmt.Printf("Version: %v\n", response.Version)
 fmt.Printf("FIPS Mode: %v\n", response.FipsMode)
+```
+
+### Provision
+
+Provisions the TPM under the owner hierarchy. Only `owner_password` is read,
+and only `status` is set in the response.
+
+**Request:**
+```protobuf
+message TPMProvisionRequest {
+  string owner_password = 1;
+  string endorsement_password = 2;
+  bool create_ek = 3;
+  bool create_srk = 4;
+  bool create_ak = 5;
+  KeyAttributes ek_attributes = 6;
+  KeyAttributes srk_attributes = 7;
+  KeyAttributes ak_attributes = 8;
+}
+```
+
+**Response:**
+```protobuf
+message TPMProvisionResponse {
+  Status status = 1;
+  bytes ek_public = 2;
+  bytes srk_public = 3;
+  bytes ak_public = 4;
+  bytes ek_certificate = 5;
+}
+```
+
+### Clear
+
+Clears the TPM. `owner_password` is presented as the lockout hierarchy's
+authorization. Scope `tpm:delete`.
+
+**Request:**
+```protobuf
+message TPMClearRequest {
+  string owner_password = 1;
+  bool confirm = 2;
+}
+```
+
+**Response:**
+```protobuf
+message TPMClearResponse {
+  Status status = 1;
+}
 ```
 
 ## Endorsement Key Operations
@@ -191,9 +271,13 @@ message GetEKCertificateResponse {
 }
 ```
 
+`certificate` is the DER certificate. The request fields are not read and
+`format` is not set.
+
 ### CreateEK
 
-Creates a new Endorsement Key.
+Creates the Endorsement Key that `tpm.ek` configures. The request fields are not
+read; the response carries `status` and `handle`, not `public_key`.
 
 **Request:**
 ```protobuf
@@ -288,7 +372,8 @@ message GetSRKResponse {
 
 Creates the Shared SRK that `tpm.ssrk` configures and persists it at its
 handle (`0x81000001` by default). The key is built from the configuration, not
-read back from the handle, so it works on a cleared TPM. With
+read back from the handle, so it works on a cleared TPM. The request fields are
+not read; the response carries `status` and `handle`, not `public_key`. With
 `encrypt-sessions` on, the EK salts the session. An occupied handle is
 `AlreadyExists`; a `tpm.ssrk` without a handle is `FailedPrecondition`.
 
@@ -358,12 +443,14 @@ message GetAKResponse {
   bytes public_key = 1;
   uint32 handle = 2;
   KeyAlgorithm algorithm = 3;
+  bytes name = 4;  // the AK's TPM name (TPM2B_NAME)
 }
 ```
 
 ### CreateAK
 
-Creates a new Attestation Key.
+Creates the Attestation Key, the node's IAK. The request fields are not read; the
+response carries `status` and `handle`, not `public_key` or `credential_blob`.
 
 **Request:**
 ```protobuf
@@ -389,8 +476,7 @@ message CreateAKResponse {
 
 Refused with `FAILED_PRECONDITION` (`ErrDeviceIdentityKeyNotDeletable`),
 whatever the request: the AK this service names is the IAK, which is not
-evicted, so it answers as `IDevIDService.DeleteIAK` and the TPM is not touched
-(#704).
+evicted, so it answers as `IDevIDService.DeleteIAK` and the TPM is not touched.
 
 **Request:**
 ```protobuf
@@ -502,7 +588,7 @@ message QuoteResponse {
   repeated PCRValue pcr_values = 4;
   bytes event_log = 5;
   // TLS exporter of the request's connection; the TPM quoted
-  // SHA-256(nonce || channel_binding) (#482).
+  // SHA-256(nonce || channel_binding).
   bytes channel_binding = 6;
   // The IAK's signature scheme, e.g. "SHA256-RSAPSS".
   string signature_algorithm = 7;
@@ -590,11 +676,60 @@ message CertifyResponse {
 }
 ```
 
+## Credential Activation
+
+### MakeCredential
+
+Wraps a secret for a TPM (TPM2_MakeCredential). Scope `tpm:read`. With both
+`ek_cert` (DER) and `iak_pub`, the challenge is made for the TPM that holds that
+EK; otherwise it is made with the local EK for the key named by `ak_name`. An
+empty `secret` is replaced with a random one. The response returns the
+plaintext `secret` for the caller to compare.
+
+**Request:**
+```protobuf
+message MakeCredentialRequest {
+  bytes ak_name = 1;
+  bytes secret = 2;
+  bytes ek_cert = 3;
+  bytes iak_pub = 4;
+}
+```
+
+**Response:**
+```protobuf
+message MakeCredentialResponse {
+  bytes credential_blob = 1;
+  bytes encrypted_secret = 2;
+  bytes secret = 3;
+}
+```
+
+### ActivateCredential
+
+Recovers the secret (TPM2_ActivateCredential). Scope `tpm:write`. Both fields
+are required; an empty one is `InvalidArgument`.
+
+**Request:**
+```protobuf
+message TPMActivateCredentialRequest {
+  bytes credential_blob = 1;
+  bytes encrypted_secret = 2;
+}
+```
+
+**Response:**
+```protobuf
+message TPMActivateCredentialResponse {
+  bytes secret = 1;
+}
+```
+
 ## PCR Operations
 
 ### GetPCRs
 
-Reads PCR values.
+Reads PCR values. Empty `indices` reads PCRs 0-23.
 
 **Request:**
 ```protobuf
@@ -730,7 +865,8 @@ always `tcg2`. When the log cannot be parsed, `entries` is empty.
 
 ### DefineNVRAM
 
-Defines an NVRAM index.
+Defines an NVRAM index. `index` and `size` are required. With no `attributes`
+the index is AUTHREAD, AUTHWRITE and NO_DA.
 
 **Request:**
 ```protobuf
@@ -740,6 +876,13 @@ message DefineNVRAMRequest {
   string password = 3;
   repeated string attributes = 4;  // AUTHWRITE, AUTHREAD, ...
   string parent_password = 5;      // owner hierarchy auth, when set
+}
+```
+
+**Response** (`status` is not set):
+```protobuf
+message DefineNVRAMResponse {
+  Status status = 1;
 }
 ```
 
@@ -754,6 +897,13 @@ message WriteNVRAMRequest {
   bytes data = 2;
   string password = 3;
   uint32 offset = 4;
+}
+```
+
+**Response** (`status` is not set):
+```protobuf
+message WriteNVRAMResponse {
+  Status status = 1;
 }
 ```
 
@@ -780,7 +930,7 @@ message ReadNVRAMResponse {
 
 ### UndefineNVRAM
 
-Deletes an NVRAM index.
+Deletes an NVRAM index. `password` is not read.
 
 **Request:**
 ```protobuf
@@ -791,11 +941,19 @@ message UndefineNVRAMRequest {
 }
 ```
 
+**Response** (`status` is not set):
+```protobuf
+message UndefineNVRAMResponse {
+  Status status = 1;
+}
+```
+
 ## Random Number Generation
 
 ### GetRandom
 
-Gets random bytes from TPM hardware RNG.
+Gets random bytes from the TPM's RNG. `num_bytes` defaults to 32; more than 1024
+is `InvalidArgument`.
 
 **Request:**
 ```protobuf
@@ -854,13 +1012,15 @@ gRPC status codes:
 | `ALREADY_EXISTS` | Object already exists |
 | `INVALID_ARGUMENT` | Invalid request parameters |
 | `UNAVAILABLE` | The daemon has no TPM |
-| `PERMISSION_DENIED` | Authorization failed |
+| `UNAUTHENTICATED` | The caller presented no valid credentials |
+| `PERMISSION_DENIED` | The caller lacks the method's scope, or the TPM refused the authorization |
+| `CANCELED`, `DEADLINE_EXCEEDED` | The call ended while it waited for the TPM |
 | `FAILED_PRECONDITION` | PCR mismatch or TPM not ready; `IDevIDService.DeleteIDevID` and `DeleteIAK` and `TPMService.DeleteAK`, always |
 | `INTERNAL` | Server error |
 
-`IDevIDService.DeleteIDevID` and `DeleteIAK` are refused until the owner rules
-on eviction: the key is TPM-resident and is not evicted, and the refusal
-changes nothing — no key, no certificate, no state (#304). The certificates
+`IDevIDService.DeleteIDevID` and `DeleteIAK` are refused: the key is
+TPM-resident and is not evicted, and the refusal changes nothing — no key, no
+certificate, no state. The certificates
 are deleted with `DeleteIDevIDCertificate` and `DeleteIAKCertificate`. Every
 transport answers the same; see [api.md](api.md) §8. `TPMService.DeleteAK`
 names the same IAK and gives the same refusal, even with no TPM attached.
@@ -887,22 +1047,24 @@ import (
     platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// TLS connection
 creds, err := credentials.NewClientTLSFromFile("ca.crt", "")
 if err != nil {
     return err
 }
 
-conn, err := grpc.Dial("localhost:10443", grpc.WithTransportCredentials(creds))
+conn, err := grpc.NewClient("localhost:10443", grpc.WithTransportCredentials(creds))
 if err != nil {
     return err
 }
 defer conn.Close()
 
 client := platformv1.NewTPMServiceClient(conn)
+```
 
-// Unix socket connection
-conn, err := grpc.Dial(
+Over the Unix socket:
+
+```go
+conn, err := grpc.NewClient(
     "unix:///run/platformd.sock",
     grpc.WithTransportCredentials(insecure.NewCredentials()),
 )

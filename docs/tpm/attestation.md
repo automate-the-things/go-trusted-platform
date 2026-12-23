@@ -1,6 +1,6 @@
 # TPM Attestation
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Quote generation, verification and IDevID attestation as built.
 
 This document describes the remote attestation capabilities of the go-trusted-platform,
@@ -97,8 +97,8 @@ response, err := client.Quote(ctx, request)
 `pcr_indices` and `nonce`; `ak_handle`, `ak_password` and `pcr_bank` are not
 used, and `pcr_values` is not filled (read them with `GetPCRs`). The TPM never
 quotes the nonce as sent: it quotes SHA-256(nonce || channel binding), where the
-binding is the TLS exporter of the connection the request arrived on (#482,
-`pkg/attestation/channelbind`). A request with no TLS connection is refused.
+binding is the TLS exporter of the connection the request arrived on
+(`pkg/attestation/channelbind`). A request with no TLS connection is refused.
 
 ## Quote Verification
 
@@ -167,10 +167,22 @@ caller.
 ## IDevID Attestation via ACME enroll-01
 
 The platform implements device attestation using the ACME enroll-01 challenge
-type for IDevID certificate issuance. A device runs it with `platformctl tpm
-enroll` (`pkg/cli/commands/tpm/enroll.go`); the daemon registers the `enroll-01`
-verifier in `pkg/daemon/commands/serve.go`, and the TCG-CSR handling and
-credential activation below run in go-xkms, reached through the go-quicbaas SDK:
+type for IDevID certificate issuance.
+
+- **Device side:** `App.EnrollIdentity` (`pkg/app/enroll_identity.go`). It runs
+  as the enrollment step of `CompletePlatformIdentity`, and the installer calls
+  it for a diskless-nbd install. It needs the `acme.client.enrollment`
+  configuration, an open TPM and the platform CA; without one of them it
+  returns `ErrEnrollmentUnavailable`. `acme.client.enrollment.challenge` selects
+  enroll-01 or endorse-01. One enrollment may take at most 5 minutes. It stores
+  the issued IAK and IDevID certificates and imports the issuing chain.
+- **Server side:** the daemon registers the `enroll-01` verifier
+  (`buildChallengeMap`, `pkg/daemon/commands/serve.go`) when the web service's
+  ACME `challenges` list names it.
+
+`platformctl tpm enroll` does not run this flow: it always returns an error
+([cli.md](cli.md)). The TCG-CSR handling and credential activation below run in
+go-xkms, reached through the go-quicbaas SDK:
 
 ```
 ┌───────────────────────────────────────────────────────────────────┐
@@ -191,7 +203,7 @@ credential activation below run in go-xkms, reached through the go-quicbaas SDK:
 │    │     TCG-CSR    │                   │                │        │
 │    │     • IAK pub  │                   │                │        │
 │    │     • IDevID   │                   │                │        │
-│    │       CSR      │                   │                │        │
+│    │       pub      │                   │                │        │
 │    │     • EK cert  │                   │                │        │
 │    │                │                   │                │        │
 │    │  4. POST     ──────────────────────▶  5. Validate   │        │
@@ -223,31 +235,29 @@ credential activation below run in go-xkms, reached through the go-quicbaas SDK:
 
 ### TCG-CSR-IDEVID Structure
 
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                        TCG-CSR-IDEVID                             │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│  version: 1                                                       │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ attestation_type: TPM20                                     │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  identity_object:                                                 │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ iak_public: TPM2B_PUBLIC (IAK public key)                   │  │
-│  │ iak_name: TPM2B_NAME (hash of IAK public area)              │  │
-│  │ idevid_csr: PKCS#10 CSR signed by IAK                       │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  endorsement_object:                                              │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ ek_certificate: X.509 EK certificate (PEM/DER)              │  │
-│  │ ek_public: TPM2B_PUBLIC (EK public key)                     │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
+The CSR is the binary `TCG_CSR_IDEVID` structure, not a PKCS#10 request:
+
+| Field | Content |
+|-------|---------|
+| `StructVer` | Structure version |
+| `Contents` | Size of `CsrContents` |
+| `SigSz` | Size of `Signature` |
+| `CsrContents` | The `TCG_IDEVID_CONTENT` below |
+| `Signature` | Signature over the contents, verified with the IAK public key |
+
+`TCG_IDEVID_CONTENT` starts with its version (`StructVer`), the hash algorithm
+(`HashAlgoId`, `HashSz`) and the size of each field below. It then carries:
+
+| Field | Content |
+|-------|---------|
+| `ProdModel`, `ProdSerial`, `ProdCaData` | Product model, serial number and CA data |
+| `BootEvntLog` | Boot event log |
+| `EkCert` | EK certificate |
+| `AttestPub` | IAK public area |
+| `AtCreateTkt`, `AtCertifyInfo`, `AtCertifyInfoSig` | IAK creation ticket, certify information and its signature |
+| `SigningPub` | IDevID public area |
+| `SgnCertifyInfo`, `SgnCertifyInfoSig` | IDevID certify information and its signature |
+| `Pad` | Padding |
 
 ### Credential Activation
 
@@ -270,8 +280,8 @@ The ActivateCredential operation proves:
 │                                                                   │
 │  Client (ActivateCredential):                                     │
 │  ┌────────────────────────────────────────────────────────────┐  │
-│  │ 1. Load EK into TPM                                         │  │
-│  │ 2. Load IAK into TPM                                        │  │
+│  │ 1. Use the persistent EK                                    │  │
+│  │ 2. Use the persistent IAK                                   │  │
 │  │ 3. Call TPM2_ActivateCredential                             │  │
 │  │    • Uses EK to decrypt                                     │  │
 │  │    • Verifies IAK name binding                              │  │
@@ -283,7 +293,8 @@ The ActivateCredential operation proves:
 
 ## Event Log Verification
 
-The platform verifies boot measurements via the TPM event log:
+The daemon returns the event log and does not check it. A verifier replays it
+against the quoted PCRs:
 
 ```
 ┌───────────────────────────────────────────────────────────────────┐
@@ -366,16 +377,18 @@ validation (`PolicyConfig.Validate`) refuses an `engine` without a
 (`pkg/policy/opa`). The shipped `single-node/default.yaml` has no
 `attestation:` block.
 
+The daemon loads and validates `quote-pcrs` and `policy` but acts on neither: a
+quote covers the PCRs its request names, and accepting it is the verifier's
+decision.
+
 ## Error Handling
 
-| Error Condition         | Response                                     |
-|-------------------------|----------------------------------------------|
-| Invalid nonce           | Reject quote, require fresh attestation      |
-| Signature verification  | Reject quote, log failure                    |
-| PCR mismatch            | Policy-dependent (`default-action` allow/deny) |
-| Event log mismatch      | Additional verification required             |
-| AK not trusted          | Require AK certification                     |
-| EK certificate invalid  | Reject device enrollment                     |
+| Condition | Result |
+|-----------|--------|
+| Quote request over a connection without TLS | Refused: there is no channel binding |
+| Empty `quote` or `signature` in `VerifyQuote` | `InvalidArgument` |
+| Wrong magic or type, nonce mismatch, bad signature, unknown algorithm | `verified` is `false`; `message` gives the reason |
+| PCR values or event log do not match | Not checked by the daemon; the caller decides |
 
 ## Related Documentation
 
@@ -384,7 +397,7 @@ validation (`PolicyConfig.Validate`) refuses an `engine` without a
 - [Sealing](sealing.md) - PCR-based data protection
 - [PCRs](pcrs.md) - Platform Configuration Register reference
 - [Security](security.md) - Security considerations and CVEs
-- [API Reference](api-reference.md) - gRPC attestation API
+- [API Reference](api-reference.md) - index of transports and RPCs
 - [CA ACME](../ca/acme.md) - ACME server and enroll-01
 
 ## References

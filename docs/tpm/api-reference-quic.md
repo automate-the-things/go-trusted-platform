@@ -1,6 +1,6 @@
 # TPM QUIC API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The TPM opcodes of the platform QUIC protocol. The cross-transport contract
 > is [api.md](api.md).
 
@@ -132,8 +132,8 @@ unknown sub-opcode is `0x0B` NotImplemented; a daemon without a TPM answers
 
 ## Device Identity Key Delete
 
-The IDevID service has top-level opcodes of its own. Two of them are refused
-until the owner rules on eviction:
+The IDevID service has top-level opcodes of its own. Two of them are always
+refused:
 
 | Opcode | Name | Answer |
 |--------|------|--------|
@@ -141,9 +141,9 @@ until the owner rules on eviction:
 | `0x5E` | IAKDelete | `0x0C` FailedPrecondition; nothing is changed |
 
 The key is TPM-resident and is not evicted; the refusal deletes no key, no
-certificate and no state, as on every other transport (#304). The
+certificate and no state, as on every other transport. The
 certificates have their own opcodes, `0x7A` IDevIDDeleteCert and `0x7B`
-IAKDeleteCert, which do delete and answer in gRPC's classes (#704): no TPM is
+IAKDeleteCert, which do delete and answer in gRPC's classes: no TPM is
 `0x0C` FailedPrecondition, a missing certificate NotFound, and no IDevID
 service wired `Unavailable` (api.md §8).
 
@@ -156,12 +156,12 @@ service wired `Unavailable` (api.md §8).
 | `0x02` | NotFound | Resource not found |
 | `0x03` | Unauthorized | Missing or rejected token |
 | `0x04` | InternalError | Server error |
-| `0x05` | Timeout | Request timed out |
+| `0x05` | Timeout | The deadline passed while the request waited for the TPM |
 | `0x06` | AlreadyExists | Resource already exists |
 | `0x07` | PermissionDenied | Scope missing |
 | `0x08` | ResourceExhausted | Limit reached |
 | `0x09` | InvalidArgument | Invalid request field |
-| `0x0A` | Unavailable | The daemon has no TPM |
+| `0x0A` | Unavailable | The daemon has no TPM, or the request was cancelled while it waited for the TPM |
 | `0x0B` | NotImplemented | Unknown sub-opcode |
 | `0x0C` | FailedPrecondition | The gRPC class `FailedPrecondition`: the operation is refused in the current state |
 
@@ -245,6 +245,7 @@ type TPM2KeyResponse struct {
     PublicKey []byte `codec:"public_key"`
     Algorithm string `codec:"algorithm"`
     Timestamp int64  `codec:"timestamp"`
+    Name      []byte `codec:"name,omitempty"` // set by GetIAK only
 }
 ```
 
@@ -270,6 +271,7 @@ type TPM2KeyResponse struct {
     PublicKey []byte `codec:"public_key"`
     Algorithm string `codec:"algorithm"`
     Timestamp int64  `codec:"timestamp"`
+    Name      []byte `codec:"name,omitempty"` // set by GetIAK only
 }
 ```
 
@@ -352,8 +354,22 @@ type TPM2KeyResponse struct {
     PublicKey []byte `codec:"public_key"`
     Algorithm string `codec:"algorithm"`
     Timestamp int64  `codec:"timestamp"`
+    Name      []byte `codec:"name,omitempty"` // set by GetIAK only
 }
 ```
+
+### GetSRK (0x09)
+
+**Request Payload:**
+```go
+type TPM2GetSRKRequest struct {
+    Handle uint32 `codec:"handle"` // 0 or an empty payload: the SSRK
+}
+```
+
+A handle that names no SRK is NotFound.
+
+**Response Payload:** `TPM2KeyResponse`.
 
 ### GetIAK (0x0C)
 
@@ -374,6 +390,11 @@ type TPM2KeyResponse struct {
 ```
 
 `name` is the IAK's TPM name (the nameAlg digest of its public area), as on gRPC `GetAKResponse.name`; other key responses leave it unset.
+
+### CreateIAK (0x0D)
+
+No request payload. The response is `TPM2StatusResponse`, not a key response;
+`message` is `IAK created at handle 0x%08X`. Read the key with GetIAK.
 
 ### Quote (0x0F)
 
@@ -398,13 +419,36 @@ type TPM2QuoteResponse struct {
 ```
 
 The TPM quotes SHA-256(nonce || channel_binding), where `channel_binding` is
-the TLS exporter of the connection (#482). The types are in
+the TLS exporter of the connection. The types are in
 `sdk/go/wire/quicwire/tpm_quote.go`.
 
 `TPM2VerifyQuoteRequest` (0x10) carries `quote`, `signature`, `nonce`,
 `ak_public` (empty: the node's IAK), `channel_binding` and
 `signature_algorithm`; the signature is checked under `signature_algorithm`
-and fails without it.
+and fails without it. The response is `TPM2VerifyQuoteResponse`: `verified`,
+`message` and `timestamp`.
+
+### Certify (0x22)
+
+`TPM2CertifyRequest` carries `key_handle`, `key_password` and `nonce`.
+`TPM2CertifyResponse` carries `certify_info`, `signature`,
+`signature_algorithm`, `certify_info_signature`, `attesting_key_public`,
+`attested_key_public`, `attesting_key_public_area`,
+`attested_key_public_area` and `nonce`.
+
+### GetIDevID (0x1F) and IDevIDCSR (0x1C)
+
+Neither reads a request payload. GetIDevID answers `handle`, `public_key`,
+`algorithm` and `timestamp`. IDevIDCSR answers `csr` and `timestamp`; `csr` is
+the TCG CSR structure encoded as MessagePack.
+
+### Capabilities (0x17) and PlatformAttrs (0x1E)
+
+Neither reads a request payload. Capabilities answers `algorithms`,
+`commands`, `ecc_curves` and `timestamp`. PlatformAttrs answers `device`,
+`is_fips`, `pcr_extended`, `can_seal`, `is_simulator`, `manufacturer`,
+`timestamp`, and `ek`, `srk` and `iak`, each with `handle` and `algorithm` and
+left out when the key is absent.
 
 ### ReadPCRs (0x11)
 
@@ -562,7 +606,9 @@ type TPM2ActivateCredentialResponse struct {
 **Request Payload:**
 ```go
 type TPM2SealRequest struct {
-    Data []byte `codec:"data"` // required
+    Data     []byte `codec:"data"`     // required
+    CN       string `codec:"cn"`       // default "platform-sealing-key"
+    Password string `codec:"password"` // empty: no password
 }
 ```
 
@@ -574,14 +620,17 @@ type TPM2SealResponse struct {
 }
 ```
 
-The QUIC request carries no name, password or PCR selection.
+`cn` names the sealed object; Unseal takes the same name. The parent is the
+Shared SRK, as on gRPC and REST, so an object sealed on one of these transports
+unseals on the others. The QUIC request carries no PCR selection.
 
 ### Unseal (0x16)
 
 **Request Payload:**
 ```go
 type TPM2UnsealRequest struct {
-    CN string `codec:"cn"` // required
+    CN       string `codec:"cn"`       // required
+    Password string `codec:"password"` // the password given at seal
 }
 ```
 
@@ -660,8 +709,9 @@ type TPM2NVIndex struct {
 }
 ```
 
-Index 0, empty write data and a PCR index outside 0–23 are refused with
-`InvalidArgument` before the TPM is touched. The NV checks are shared with
+Index 0, empty write data and an extend of a PCR index outside 0–23 are refused
+with `InvalidArgument` before the TPM is touched. ReadPCRs and Quote do not
+check the index range. The NV checks are shared with
 gRPC, REST and MCP (`pkg/api/tpmnv`), the PCR checks with MCP
 (`pkg/api/tpmpcr`).
 

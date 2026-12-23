@@ -1,10 +1,10 @@
 # TPM API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of the TPM service's transports and RPCs. The cross-transport
 > contract is [api.md](api.md).
 
-The TPM service exposes physical Trusted Platform Module operations via multiple protocols for maximum interoperability.
+The TPM service exposes physical Trusted Platform Module operations over these protocols.
 
 ## Supported Protocols
 

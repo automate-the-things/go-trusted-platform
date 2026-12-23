@@ -1,9 +1,9 @@
 # Physical TPM 2.0 — API
 
-> **Status: NORMATIVE** · Scope: TPM and device-identity routes on every transport · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: TPM and device-identity routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
-> carry a capability is written `MISSING — docs/13 G7`, never omitted.
+> carry a capability is written `MISSING`, never omitted.
 
 ---
 
@@ -59,8 +59,8 @@ fields in the body, and the NV reads, writes and undefines to the same
 in the body. `POST /tpm/nvram` defines an index. `GET /tpm/pcrs` (parameters) and `POST /tpm/pcrs`
 (body) both call `GetPCRs`. `POST /tpm/activate-credential` calls
 `TPMService.ActivateCredential` (`credentialBlob`, `encryptedSecret` →
-`secret`) under `tpm:write`, its gRPC twin's scope; the IDevID-shaped body it
-used to take (`credential_blob`, `secret` → `decrypted`) is now a `400`.
+`secret`) under `tpm:write`, its gRPC twin's scope. The IDevID-shaped body
+(`credential_blob`, `secret`) is a `400`.
 `POST /tpm/certify` calls `TPMService.Certify` under `tpm:read`.
 `GET /tpm/capabilities` and `GET /tpm/platform` call `GetCapabilities` and
 `GetPlatformAttributes` under `tpm:read`; `POST /tpm/pcrs/extend` calls
@@ -69,8 +69,7 @@ them — `csr/idevid` and `POST /tpm/iak` — are not served by the daemon
 listener. The daemon listener's
 `/tpm/idevid*`, `/tpm/iak*` and `/tpm/device/attributes`
 routes are its device-identity routes (`pkg/api/daemon/rest_idevid.go`), not
-`TPMHandlers`, and carry no TPM scope. The cells in §3–§8 name the web service
-routes.
+`TPMHandlers`. The cells in §3–§8 name the web service routes.
 
 ---
 
@@ -152,8 +151,7 @@ keys, as `0x%08X` strings, built by `tpmsrk.InfoProperties`: `platform_srk_handl
 (`tpm.platform-srk.srk-handle`, default `0x81000002`) and `ssrk_handle`
 (`tpm.ssrk.handle`, default `0x81000001`). They are in `Properties` on gRPC/Unix,
 REST (`properties`) and QUIC, and top-level keys of the MCP `platform_tpm_info`
-result. A daemon that predates them omits the keys; clients fall back to the
-default. `platformctl tpm status` uses `platform_srk_handle` for its PlatformSRK
+result. `platformctl tpm status` uses `platform_srk_handle` for its PlatformSRK
 row.
 
 Request/response schemas: `TPMInfoRequest`/`TPMInfoResponse`,
@@ -161,7 +159,12 @@ Request/response schemas: `TPMInfoRequest`/`TPMInfoResponse`,
 `create_srk`, `create_ak`, plus optional `KeyAttributes` for each) /
 `TPMProvisionResponse` (`status`, `ek_public`, `srk_public`, `ak_public`,
 `ek_certificate`), `TPMClearRequest` (`owner_password`, `confirm`) /
-`TPMClearResponse`.
+`TPMClearResponse` (`status`).
+
+**Provision and Clear act on `owner_password`.** Provision ignores its other
+request fields.
+Provision sets only `status` in its reply; read the keys with the calls in §4.
+Clear presents `owner_password` as the lockout hierarchy auth.
 
 ---
 
@@ -179,7 +182,7 @@ Request/response schemas: `TPMInfoRequest`/`TPMInfoResponse`,
 | Delete SRK | `DELETE /api/v1/tpm/srk` | `DeleteSRK` | `0x99` · `0x0B` | `platform_tpm_srk_delete` | ✅ |
 | Get AK / IAK | `GET /api/v1/tpm/ak` | `GetAK` | `0x99` · `0x0C` (`GetIAK`) | `platform_tpm_iak` | ✅ |
 | Create AK / IAK | `POST /api/v1/tpm/ak` | `CreateAK` | `0x99` · `0x0D` (`CreateIAK`) | `platform_tpm_iak_create` | ✅ |
-| Delete AK / IAK (refused, §8) | `DELETE /api/v1/tpm/ak`, `DELETE /api/v1/tpm/ak/{handle}` | `DeleteAK` | `0x99` · `0x0E` (`DeleteIAK`) | `platform_tpm_iak_delete` | ✅ |
+| Delete AK / IAK (refused, §8) | `DELETE /api/v1/tpm/ak`; daemon listener also `DELETE /api/v1/tpm/ak/{handle}` | `DeleteAK` | `0x99` · `0x0E` (`DeleteIAK`) | `platform_tpm_iak_delete` | ✅ |
 
 **AK and IAK are the same key under two names.** gRPC and REST say `ak`; QUIC
 and MCP say `iak`. A client author who learns one transport will not find the
@@ -189,7 +192,7 @@ capability on the other by name. Recorded in [engineering.md](engineering.md)
 **`GetSRK` dispatches on the requested persistent handle, on every transport.**
 The platform has two storage root keys and they are different keys: the
 storage-hierarchy SSRK and the platform-hierarchy PlatformSRK that parents the
-Platform KeyStore. All five transports resolve a handle identically, through the
+Platform KeyStore. All six transports resolve a handle identically, through the
 single dispatch in `pkg/api/tpmsrk`:
 
 | requested handle | resolves to |
@@ -208,12 +211,6 @@ handle is rejected rather than defaulted, because `0` is itself a meaningful
 handle: defaulting it would answer with the SSRK, which is a key the caller did
 not ask for.
 
-**This was not true before #475.** The REST, QUIC and MCP handlers took no
-handle at all and answered every call from `SSRKAttributes`, so a request for
-the PlatformSRK returned the SSRK with a success status, and the PlatformSRK
-was unreachable on three of the five transports. Only gRPC, Unix and embedded
-dispatched correctly.
-
 **The default handles and the configured handles both resolve.** The dispatch
 matches the defaults `0x81000001` / `0x81000002` and the handles the daemon is
 configured with, which `Info` publishes (above). A request for any other handle is
@@ -225,6 +222,11 @@ read the handle from `Info` instead.
 Key algorithms across all transports: `RSA-2048`, `RSA-3072`, `RSA-4096`,
 `ECDSA-P256`, `ECDSA-P384`, `ECDSA-P521` (`KeyAlgorithm` in
 `sdk/go/services/tpm/types.go`).
+
+**The create calls build the key `tpm.ek`, `tpm.ssrk` and `tpm.iak`
+configure.** The gRPC request fields of `CreateEK`, `CreateSRK` and `CreateAK`
+are ignored, and the reply carries `status` and `handle` only; read the public
+key with the matching get.
 
 ---
 
@@ -242,9 +244,8 @@ Key algorithms across all transports: `RSA-2048`, `RSA-3072`, `RSA-4096`,
 | Event log | `GET /api/v1/tpm/eventlog` | `GetEventLog` | `0x99` · `0x13` | `platform_tpm_eventlog` | ✅ |
 | Get random | `POST /api/v1/tpm/random` | `GetRandom` | `0x99` · `0x14` | `platform_tpm_random` | ✅ |
 
-`POST /api/v1/tpm/pcrs` is a deliberate alias of the `GET` handler, added
-because the JavaScript SDK sends the index list and bank selection in a body.
-Both dispatch to the same handler.
+`POST /api/v1/tpm/pcrs` is an alias of the `GET` route that takes the index
+list and bank selection in a body. Both dispatch to the same handler.
 
 **Certify has one implementation (`pkg/api/tpmcertify`).** gRPC, Unix,
 embedded and both REST servers reach it through `TPMService.Certify`; QUIC
@@ -280,7 +281,7 @@ On gRPC a daemon without a TPM is `Unavailable` and a TPM failure is
 `pkg/api/daemon/tpm_attrs_parity_test.go`).
 
 **The SDK reaches `GetCapabilities`, `GetPlatformAttributes` and `ExtendPCR`
-over QUIC and MCP (#704).** The SDK QUIC adapter routes them onto `0x99` ·
+over QUIC and MCP.** The SDK QUIC adapter routes them onto `0x99` ·
 `0x17` / `0x1E` / `0x12` (`sdk/go/transport/quic/tpm_attrs.go`) and shares the
 server's wire bodies through `sdk/go/wire/quicwire/tpm_attrs.go`: the two reads
 send the sub-opcode alone, `ExtendPCR` sends `TPM2ExtendPCRRequest`, and the
@@ -292,7 +293,7 @@ sends `pcr_index`, `hash_alg` and base64 `data`, the tool's `success` /
 `message` become the reply's `status`, and the `<key>_handle` /
 `<key>_algorithm` pairs fold back into `ek`, `srk` and `iak`.
 
-**A quote is bound to the connection it is requested over (#482).** The node
+**A quote is bound to the connection it is requested over.** The node
 never quotes the nonce as sent: it derives the TLS exporter binding of the
 connection the request arrived on, quotes `SHA-256(nonce ‖ channel_binding)`
 and returns `channel_binding` so the caller can check the echo against its own
@@ -304,7 +305,7 @@ quote bound elsewhere (`quotebind.ErrQuoteNotBound` inside `ErrQuoteFailed`).
 qualifying data; a passing verify is not channel proof. The contract and its
 tests are in [attestation/api.md](../attestation/api.md) §5.1a.
 
-**A quote is verified under the scheme it declares (#482).** `Quote` returns
+**A quote is verified under the scheme it declares.** `Quote` returns
 `signature_algorithm`, the IAK's TPMT_SIGNATURE scheme as an
 `x509.SignatureAlgorithm` name (`SHA256-RSAPSS`, `SHA256-RSA`,
 `ECDSA-SHA256`), read from the IAK key attributes with
@@ -316,8 +317,8 @@ protojson body), QUIC `TPM2VerifyQuoteRequest.signature_algorithm`, MCP
 `platform_tpm_verify_quote` argument `signature_algorithm` — and checks the
 signature with `vm.VerifyQuoteSignatureWithAlgorithm`. A missing, unknown or
 mismatched scheme returns `verified: false` with
-`signature_verification_failed: …`; nothing infers PKCS#1 v1.5 from an RSA
-key any more, so an RSA-PSS IAK's quotes verify.
+`signature_verification_failed: …`; the scheme is never inferred from the key
+type.
 
 Schemas: `SealRequest` (`data`, `cn`, `parent_handle`, `parent_password`,
 `password`, `pcr_indices`, `pcr_bank`, `overwrite`) / `SealResponse`
@@ -328,6 +329,16 @@ Schemas: `SealRequest` (`data`, `cn`, `parent_handle`, `parent_password`,
 `QuoteResponse` (`status`, `quote`, `signature`, `pcr_values`, `event_log`,
 `channel_binding`, `signature_algorithm`); `VerifyQuoteRequest` carries the
 required `signature_algorithm` and an optional `channel_binding`.
+
+The TPM service reads a part of these messages:
+
+- **Seal** uses `data`, `cn` (default `platform-sealing-key`), `password`,
+  `pcr_indices` and `pcr_bank` (default SHA-256). The parent is always the
+  Shared SRK. The reply carries `status` and `sealed_data`.
+- **Unseal** uses `cn` (required) and `password`. The reply carries `data`.
+- **Quote** uses `pcr_indices` and `nonce`. The reply carries every field but
+  `status` and `pcr_values`.
+- **VerifyQuote** ignores `expected_pcrs`: it does not compare PCR values.
 
 **`ak_public` names the key that signed the quote, on every transport.** It is
 the attestation key's PKIX DER — the `ak_public` proto field on REST and
@@ -356,8 +367,8 @@ parent key was created, not a per-request option. The CLI's `--policy` flag has
 nowhere to go (see [cli.md](cli.md) §6).
 
 **QUIC bounds:** random requests are capped at 1024 bytes
-(`ErrTPM2InvalidNumBytes`); PCR indices must be 0–23
-(`ErrTPM2InvalidPCRIndex`). Payloads are capped at `MaxPayloadSize` (16 MiB) —
+(`ErrTPM2InvalidNumBytes`); the PCR index of an extend must be 0–23
+(`tpmpcr.ErrInvalidIndex`). Payloads are capped at `MaxPayloadSize` (16 MiB) —
 see [`docs/daemon/api.md`](../daemon/api.md) §4.
 
 ---
@@ -366,7 +377,7 @@ see [`docs/daemon/api.md`](../daemon/api.md) §4.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| **Define NV index** | `POST /api/v1/tpm/nvram` | `DefineNVRAM` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| **Define NV index** | `POST /api/v1/tpm/nvram` | `DefineNVRAM` | `MISSING` | `MISSING` | ✅ |
 | Read NV index | `GET /api/v1/tpm/nvram/{index}` | `ReadNVRAM` | `0x99` · `0x18` | `platform_tpm_nv_read` | ✅ |
 | Write NV index | `PUT /api/v1/tpm/nvram/{index}` | `WriteNVRAM` | `0x99` · `0x19` | `platform_tpm_nv_write` | ✅ |
 | Undefine NV index | `DELETE /api/v1/tpm/nvram/{index}` | `UndefineNVRAM` | `0x99` · `0x1A` | `platform_tpm_nv_delete` | ✅ |
@@ -454,7 +465,7 @@ REST base path `/api/v1/idevid`. QUIC uses **top-level** opcodes here, not the
 | Get IDevID certificate | `GET /api/v1/idevid/certificate` | `GetIDevIDCertificate` | `0x5B` | `idevid_get_cert` | ✅ |
 | Delete IDevID certificate | `DELETE /api/v1/idevid/certificate` | `DeleteIDevIDCertificate` | `0x7A` | `idevid_delete_cert` | ✅ |
 | Get IDevID public key | `GET /api/v1/idevid/info` (`keyInfo.publicKeyPem`) | `GetIDevIDInfo` | `0x99` · `0x1F`, also `0x57` | `idevid_info` | ✅ |
-| **List expiring IDevIDs** | `GET /api/v1/idevid/expiring` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| **List expiring IDevIDs** | `GET /api/v1/idevid/expiring` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
 | Generate IAK | `POST /api/v1/idevid/iak/generate` | `GenerateIAK` | `0x5C` | `iak_generate` | ✅ |
 | IAK info | `GET /api/v1/idevid/iak` | `GetIAKInfo` | `0x5D` | `iak_info` | ✅ |
 | IAK exists | `GET /api/v1/idevid/iak/exists` | `HasIAK` | `0x79` | `iak_exists` | ✅ |
@@ -465,13 +476,20 @@ REST base path `/api/v1/idevid`. QUIC uses **top-level** opcodes here, not the
 | Delete IAK certificate | `DELETE /api/v1/idevid/iak/certificate` | `DeleteIAKCertificate` | `0x7B` | `iak_delete_cert` | ✅ |
 | Create LDevID | `POST /api/v1/idevid/ldevid` | `CreateLDevID` | `0x99` · `0x1D` | `idevid_create_ldevid` | ✅ |
 | Device attributes | `GET /api/v1/idevid/attributes` | `GetDeviceAttributes` | `0x6D` | `device_attributes` | ✅ |
-| Flush transient contexts | `POST /api/v1/idevid/flush` | `FlushTransientContexts` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| Flush transient contexts | `POST /api/v1/idevid/flush` | `FlushTransientContexts` | `MISSING` | `MISSING` | ✅ |
 
 **The IDevID public key is part of `GetIDevIDInfo`.** Its `key_info` carries
 the persistent handle, the algorithm and `public_key_pem` on REST, gRPC/Unix,
 MCP (`idevid_info`), embedded and QUIC `0x57`. QUIC `0x99` · `0x1F` is the
 same key read inside the TPM category: `handle`, `algorithm` and the raw
 `public_key` bytes, `NotFound` when no IDevID exists.
+
+**The generate and CSR calls read no request field.** The IDevID and IAK are
+built from `tpm.idevid` and `tpm.iak`; `algorithm`, `overwrite` and the CSR
+subject fields are accepted and ignored. `GenerateIDevID` creates the IAK
+first. `GenerateIAK` answers `AlreadyExists` when the daemon already holds an
+IAK. `csr_pem` carries the packed bytes of a TCG-CSR-IDEVID structure, not
+PEM.
 
 **`GET /api/v1/idevid/expiring` is REST-only and has no gRPC method behind
 it.** It is the only certificate-expiry surface in the feature, and the only
@@ -484,29 +502,25 @@ listener's `DELETE /api/v1/tpm/idevid` / `/api/v1/tpm/iak` so the refusal
 below arrives as `409` and keeps its class. For every other RPC, `platformv1.NewIDevIDServiceClient` over
 REST reaches the same
 handlers a browser does (`TestSDKREST_*`,
-`pkg/webservice/v1/rest/idevid/ldevid_test.go`). Until #452 the table named
-seven RPCs that do not exist, and every real call except `CreateLDevID` fell
-through to a derived path that answered `404`. `POST /api/v1/idevid/ldevid` is served by both the
+`pkg/webservice/v1/rest/idevid/ldevid_test.go`). `POST /api/v1/idevid/ldevid` is served by both the
 web service and the daemon listener (`pkg/api/daemon/rest_idevid_ldevid.go`).
 
-**Delete IDevID and Delete IAK are refused until the owner rules on
-eviction.** No transport evicts the key, and none reports a deletion that did
+**Delete IDevID and Delete IAK are refused.** No transport evicts the key, and none reports a deletion that did
 not happen. gRPC and Unix `DeleteIDevID` / `DeleteIAK`, QUIC `0x58` / `0x5E`,
 the MCP `idevid_delete` / `iak_delete` tools and REST
 `DELETE /api/v1/tpm/idevid` / `DELETE /api/v1/tpm/iak` all refuse with
 `FailedPrecondition` (`ErrDeviceIdentityKeyNotDeletable`) and change nothing —
-no key, no certificate, no state (#304). The TPM service's Delete AK / IAK
-(§4) names the same IAK and answers the same (#704): gRPC and Unix
+no key, no certificate, no state. The TPM service's Delete AK / IAK
+(§4) names the same IAK and answers the same: gRPC and Unix
 `TPMService/DeleteAK` (any `handle`), QUIC `0x99` · `0x0E`, MCP
-`platform_tpm_iak_delete` and `DELETE /api/v1/tpm/ak` and
-`/api/v1/tpm/ak/{handle}` on both REST servers refuse before the TPM is
-reached, even with no TPM injected. Until #704 they flushed the IAK handle,
-which evicts nothing from a persistent handle, and reported success. Both REST servers serve those two
-paths: the daemon listener and the web service, which also keeps its own
-`DELETE /api/v1/idevid` / `DELETE /api/v1/idevid/iak` on the same handlers,
+`platform_tpm_iak_delete`, `DELETE /api/v1/tpm/ak` on both REST servers and
+`DELETE /api/v1/tpm/ak/{handle}` on the daemon listener refuse before the TPM
+is reached, even with no TPM injected. Both REST servers serve
+`DELETE /api/v1/tpm/idevid` and `DELETE /api/v1/tpm/iak`; the web service also
+serves `DELETE /api/v1/idevid` / `DELETE /api/v1/idevid/iak` on the same handlers,
 behind the admin role gate. On the wire the class is QUIC status `0x0C`
 (`StatusFailedPrecondition`) and HTTP `409` on both REST servers, the
-platform's status for `FailedPrecondition` (#665): the daemon listener's
+platform's status for `FailedPrecondition`: the daemon listener's
 IDevID-family mapping, shared with LDevID, and on the web service `protorest`'s
 shared mapping. The SDK's REST transport reads a `409` on a `DELETE` back as
 `FailedPrecondition` (a delete cannot collide with an existing resource) and on
@@ -515,16 +529,13 @@ any other method as `AlreadyExists`, so the refusal keeps its class. The SDK ret
 `platformctl tpm iak delete` exit `1` with the refusal.
 
 The certificate deletes (Delete IDevID Certificate, Delete IAK Certificate)
-are real on every transport and answer in gRPC's classes (#704): daemon REST
+are real on every transport and answer in gRPC's classes: daemon REST
 `DELETE /api/v1/tpm/idevid/cert` / `DELETE /api/v1/tpm/iak/cert` and QUIC
 `0x7A` / `0x7B` call the shared IDevID service, as gRPC, Unix and MCP do. No
 TPM is `FailedPrecondition` (QUIC `0x0C`, HTTP `409` on both REST servers), a
 missing certificate `NotFound` (`404`), a bad NV index `InvalidArgument`
 (`400`) and any other TPM failure `Internal` (`500`); with no IDevID service
-wired the daemon REST and QUIC handlers answer `Unavailable` (`503`). Until
-#704 daemon REST answered `503` with no TPM and `500` for every failure, QUIC
-answered `Unavailable` with no TPM and classified failures by its own table,
-and the web service answered no TPM with `400`.
+wired the daemon REST and QUIC handlers answer `Unavailable` (`503`).
 
 ---
 
@@ -539,19 +550,18 @@ catalogs are default-deny** ([`docs/daemon/api.md`](../daemon/api.md) §5).
 |---|---|
 | gRPC `TPMService` | **every RPC scoped** in `pkg/api/grpc/method_permissions.go`: `tpm:read` for the observers plus `Quote`, `VerifyQuote`, `Certify`, `ReadNVRAM`, `Unseal` and `MakeCredential`; `tpm:write` for `ActivateCredential`, the `Create*` calls, `DefineNVRAM`, `WriteNVRAM`, `ExtendPCR`, `ImportEKCertificate`, `Provision` and `Seal`; `tpm:delete` for `DeleteAK`, `DeleteEK`, `DeleteSRK`, `UndefineNVRAM` and `Clear` |
 | gRPC `IDevIDService` | **every RPC scoped**: `idevid:read` for the `Get*` / `Has*` calls; `idevid:write` for CSR, generate, install, `CreateLDevID`, `ActivateCredential` and `FlushTransientContexts`; `idevid:delete` for the four `Delete*` calls |
-| MCP — `platform_tpm_quote`, `platform_tpm_verify_quote`, `platform_tpm_certify` | **scoped `tpm:read`** in `pkg/api/mcp/authz.go`, the scope of their gRPC twins |
-| MCP — `platform_tpm_nv_*` tools | **scoped** in `pkg/api/mcp/authz.go` on their gRPC twins' tiers: `tpm:read` for `nv_list` (`Info`) and `nv_read`, `tpm:write` for `nv_write`, `tpm:delete` for `nv_delete` |
-| MCP — `platform_tpm_pcr_extend` | **scoped `tpm:write`** in `pkg/api/mcp/authz.go`, the scope of gRPC `ExtendPCR` and QUIC's `SubOpTPM2ExtendPCR` |
-| MCP — `platform_tpm_*` tools with a gRPC twin | **scoped** in `pkg/api/mcp/authz.go` on the gRPC tiers (#304), except `platform_tpm_unseal`, which needs `tpm:write`; the table is in [api-reference-mcp.md](api-reference-mcp.md) |
-| MCP — `platform_tpm_capabilities`, `platform_tpm_platform` | **scoped** `tpm:read` (#304), the scope of their gRPC twins `GetCapabilities` and `GetPlatformAttributes` and of QUIC `0x17` and `0x1E` |
-| MCP — `platform_tpm_{ek,srk,iak}_delete` | **scoped `tpm:delete`** in `pkg/api/mcp/authz.go`, the scope of gRPC `DeleteEK`/`DeleteSRK`/`DeleteAK`. `ek_delete` and `srk_delete` evict the configured persistent key; `iak_delete` is refused with `FailedPrecondition` (§8) |
-| MCP — `idevid_*` / `iak_*` tools | **scoped** in `pkg/api/mcp/authz.go` with their gRPC twins' scopes, IAK tools included: `idevid:read` for info, exists and get-cert; `idevid:write` for generate, CSR, install-cert and `idevid_create_ldevid`; `idevid:delete` for the deletes. The tools call the shared `IDevIDGRPCService`, so each answers with its gRPC message and error class (#304) |
-| MCP — `device_attributes`, `activate_credential` | **scoped** `idevid:read` and `idevid:write`, the scopes of gRPC `GetDeviceAttributes` and `IDevIDService/ActivateCredential` (#304). They make the same TPM calls as those methods but answer with the MCP provider's errors, not the gRPC status |
+| MCP — `platform_tpm_quote`, `platform_tpm_verify_quote`, `platform_tpm_certify` | **scoped `tpm:read`** in `pkg/api/mcp/tool_permissions.go`, the scope of their gRPC twins |
+| MCP — `platform_tpm_nv_*` tools | **scoped** in `pkg/api/mcp/tool_permissions.go` on their gRPC twins' tiers: `tpm:read` for `nv_list` (`Info`) and `nv_read`, `tpm:write` for `nv_write`, `tpm:delete` for `nv_delete` |
+| MCP — `platform_tpm_pcr_extend` | **scoped `tpm:write`** in `pkg/api/mcp/tool_permissions.go`, the scope of gRPC `ExtendPCR` and QUIC's `SubOpTPM2ExtendPCR` |
+| MCP — `platform_tpm_*` tools with a gRPC twin | **scoped** in `pkg/api/mcp/tool_permissions.go` on the gRPC tiers, except `platform_tpm_unseal`, which needs `tpm:write`; the table is in [api-reference-mcp.md](api-reference-mcp.md) |
+| MCP — `platform_tpm_capabilities`, `platform_tpm_platform` | **scoped** `tpm:read`, the scope of their gRPC twins `GetCapabilities` and `GetPlatformAttributes` and of QUIC `0x17` and `0x1E` |
+| MCP — `platform_tpm_{ek,srk,iak}_delete` | **scoped `tpm:delete`** in `pkg/api/mcp/tool_permissions.go`, the scope of gRPC `DeleteEK`/`DeleteSRK`/`DeleteAK`. `ek_delete` and `srk_delete` evict the configured persistent key; `iak_delete` is refused with `FailedPrecondition` (§8) |
+| MCP — `idevid_*` / `iak_*` tools | **scoped** in `pkg/api/mcp/tool_permissions.go` with their gRPC twins' scopes, IAK tools included: `idevid:read` for info, exists and get-cert; `idevid:write` for generate, CSR, install-cert and `idevid_create_ldevid`; `idevid:delete` for the deletes. The tools call the shared `IDevIDGRPCService`, so each answers with its gRPC message and error class |
+| MCP — `device_attributes`, `activate_credential` | **scoped** `idevid:read` and `idevid:write`, the scopes of gRPC `GetDeviceAttributes` and `IDevIDService/ActivateCredential`. They make the same TPM calls as those methods but answer with the MCP provider's errors, not the gRPC status |
 | QUIC `0x99` category | **every sub-opcode scoped** in `pkg/api/quic/opcode_permissions.go`, which is fail-closed: `tpm:read` for the observers plus `Quote`, `VerifyQuote`, `Certify`, `Unseal`, `MakeCred` and the NV reads; `tpm:write` for `Provision`, the `Create*` calls, `ImportEKCert`, `ExtendPCR`, `Seal`, `NVWrite`, the IDevID CSR and `ActivateCred`; `tpm:delete` for `Clear`, the `Delete*` calls and `NVDelete`. The exception is `LDevIDCSR` (`0x1D`): the daemon serves it with `IDevIDService.CreateLDevID`, so it takes `idevid:write` |
-| QUIC device-identity opcodes | **scoped** with their gRPC `IDevIDService` twins' scopes (#304): `idevid:read` for info, has, get-cert and device attributes; `idevid:write` for generate, CSR, install-cert and activate-credential; `idevid:delete` for the deletes. One `idevid:*` grant covers the same operation on gRPC, QUIC and MCP |
+| QUIC device-identity opcodes | **scoped** with their gRPC `IDevIDService` twins' scopes: `idevid:read` for info, has, get-cert and device attributes; `idevid:write` for generate, CSR, install-cert and activate-credential; `idevid:delete` for the deletes. One `idevid:*` grant covers the same operation on gRPC, QUIC and MCP |
 | REST — web service | route-level middleware only; no per-operation TPM scope (below) |
-| REST — daemon listener, `TPMHandlers` | **every route scoped** in `TPMHandlers.routes` (`pkg/api/rest/tpm_handlers.go`), on the gRPC tiers: `tpm:read` for the `GET` routes plus `POST pcrs`, `quote`, `quote/verify`, `certify`, `make-credential`, `random` and `unseal`; `tpm:write` for `provision`, `POST ek`, `POST ek/certificate`, `POST srk`, `POST ak`, `POST`/`PUT nvram`, `pcrs/extend`, `seal` and `activate-credential`; `tpm:delete` for `clear` and every `DELETE` (`ek`, `srk`, `ak`, `nvram`, with or without the path parameter). Each route goes through the listener's shared `ScopeGuard` (`pkg/api/rest/route_scope.go`), as every other daemon REST route does: a bearer platform token must grant the route's scope, and without one a verified operator client certificate (`*:*`) is accepted. No credential or a rejected token is `401` (`ErrRouteUnauthenticated`); a token without the scope, or no guard, is `403` (`ErrRouteForbidden`) |
-| REST — daemon listener, `rest_idevid.go` | no per-operation scope; mTLS only |
+| REST — daemon listener, `TPMHandlers` | **every route scoped** in `TPMHandlers.routes` (`pkg/api/rest/tpm_handlers.go`), on the gRPC tiers: `tpm:read` for the `GET` routes plus `POST pcrs`, `quote`, `quote/verify`, `certify`, `make-credential`, `random` and `unseal`; `tpm:write` for `provision`, `POST ek`, `POST ek/certificate`, `POST srk`, `POST ak`, `POST`/`PUT nvram`, `pcrs/extend`, `seal` and `activate-credential`; `tpm:delete` for `clear` and every `DELETE` (`ek`, `srk`, `ak`, `nvram`, with or without the path parameter). Each route goes through the listener's shared `ScopeGuard` (`pkg/api/rest/route_scope.go`): a bearer platform token must grant the route's scope, and without one a verified operator client certificate (`*:*`) is accepted. No credential or a rejected token is `401` (`ErrRouteUnauthenticated`); a token without the scope, or no guard, is `403` (`ErrRouteForbidden`) |
 
 **Concretely: on gRPC, `Clear` and `DeleteEK` need `tpm:delete`, `Unseal`
 needs `tpm:read`, and `DeleteIDevID` needs `idevid:delete`.** Note that
@@ -559,7 +569,7 @@ needs `tpm:read`, and `DeleteIDevID` needs `idevid:delete`.** Note that
 and `idevid_delete` needs `idevid:delete` as on gRPC. On QUIC, `SubOpTPM2Clear` needs
 `tpm:delete` and `SubOpTPM2Unseal` `tpm:read`, matching gRPC.
 
-### Web service REST is gated on the `admin` role (#165)
+### Web service REST is gated on the `admin` role
 
 `/api/v1/tpm/**` requires an authenticated caller holding `admin` — including
 `POST /tpm/clear`, `POST /tpm/provision`, EK/SRK/AK create and delete,
@@ -572,7 +582,7 @@ quote reads first.
 certificate install/delete, LDevID issuance, and `activate-credential` — is gated the same
 way. It is the identity every other node authenticates this one by.
 
-Until #165 both surfaces answered callers with no token at all. See
+See
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c. **This does not
 change the gRPC or MCP positions above.**
 
@@ -586,15 +596,18 @@ QUIC status bytes are the platform-wide vocabulary
 | QUIC byte | Name | REST | gRPC | TPM cause |
 |---|---|---|---|---|
 | `0x00` | `StatusOK` | 200 | `OK` | — |
-| `0x01` | `StatusInvalidRequest` | 400 | `InvalidArgument` | `ErrTPM2MissingSubOpcode`, `ErrTPM2MissingData`, `ErrTPM2MissingCN`, `ErrTPM2MissingCertificate`, `ErrTPM2MissingCredentialBlob`, `ErrTPM2MissingEncryptedSecret`, `ErrTPM2DecodingFailed`, `ErrTPM2InvalidNumBytes`, `ErrTPM2InvalidPCRIndex` |
+| `0x01` | `StatusInvalidRequest` | 400 | `InvalidArgument` | `ErrTPM2MissingSubOpcode`, `ErrTPM2DecodingFailed`; a quote with no channel binding |
 | `0x02` | `StatusNotFound` | 404 | `NotFound` | upstream error text matching `not found` / `does not exist` / `no such` |
 | `0x03` | `StatusUnauthorized` | 401 | `Unauthenticated` | Token invalid |
 | `0x04` | `StatusInternalError` | 500 | `Internal` | `ErrTPM2OperationFailed`, `ErrTPM2EncodingFailed`, anything unclassified |
+| `0x05` | `StatusTimeout` | — | `DeadlineExceeded` | the deadline passed while the request waited for the TPM lock |
 | `0x06` | `StatusAlreadyExists` | 409 | `AlreadyExists` | `tpmek.ErrEKExists` (Create EK at an occupied EK handle); upstream text matching `already exists` / `duplicate` |
 | `0x07` | `StatusPermissionDenied` | 403 | `PermissionDenied` | upstream text matching `permission` / `denied` / `unauthorized` / `forbidden` / `authorization` |
+| `0x09` | `StatusInvalidArgument` | 400 | `InvalidArgument` | `ErrTPM2MissingData`, `ErrTPM2MissingCN`, `ErrTPM2MissingCertificate`, `ErrTPM2MissingCredentialBlob`, `ErrTPM2MissingEncryptedSecret`, `ErrTPM2InvalidNumBytes`, `tpmpcr.ErrInvalidIndex`; upstream text matching `invalid` / `required` / `must be` / `cannot be` |
 | `0x0A` | `StatusUnavailable` | 503 | `Unavailable` | `ErrTPM2ServiceNotAvailable` — **the daemon has no TPM handle** |
 | `0x0B` | `StatusNotImplemented` | 501 | `Unimplemented` | `ErrTPM2UnknownSubOpcode` |
-| `0x01` | `StatusInvalidRequest` | 409 (#665) | `FailedPrecondition` | `tpmek.ErrNotConfigured` / `tpmek.ErrAlgorithm` (Create EK when `tpm.ek` names no handle, or an algorithm with no EK template); on gRPC and MCP also upstream text matching `TPM` / `tpm` / `handle` |
+| `0x01` | `StatusInvalidRequest` | 409 | `FailedPrecondition` | `tpmek.ErrNotConfigured` / `tpmek.ErrAlgorithm` (Create EK when `tpm.ek` names no handle, or an algorithm with no EK template); on gRPC and MCP also upstream text matching `TPM` / `tpm` / `handle` |
+| `0x0C` | `StatusFailedPrecondition` | 409 | `FailedPrecondition` | the refused deletes (`ErrDeviceIdentityKeyNotDeletable`); a certificate delete with no TPM |
 
 **503 on any TPM operation means the daemon has no TPM**, not that the operation
 failed. Check `platformctl tpm status` and the `"TPM target resolved"` log line
