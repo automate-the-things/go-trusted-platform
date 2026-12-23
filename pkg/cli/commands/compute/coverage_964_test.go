@@ -42,6 +42,8 @@ type fakeComputeServer struct {
 	migrateReq *platformv1.MigrateVMRequest
 
 	deleteStatus *platformv1.Status
+
+	refuse string // when set, StartVM and StopVM answer without success and with this message
 }
 
 var errFakeCompute = status.Error(codes.Internal, "fake compute failure")
@@ -83,7 +85,7 @@ func (s *fakeComputeServer) StartVM(_ context.Context, in *platformv1.StartVMReq
 	if s.fail {
 		return nil, errFakeCompute
 	}
-	return &platformv1.StartVMResponse{Status: &platformv1.Status{Success: true}}, nil
+	return &platformv1.StartVMResponse{Status: &platformv1.Status{Success: s.refuse == "", Message: s.refuse}}, nil
 }
 
 func (s *fakeComputeServer) StopVM(_ context.Context, in *platformv1.StopVMRequest) (*platformv1.StopVMResponse, error) {
@@ -91,7 +93,7 @@ func (s *fakeComputeServer) StopVM(_ context.Context, in *platformv1.StopVMReque
 	if s.fail {
 		return nil, errFakeCompute
 	}
-	return &platformv1.StopVMResponse{Status: &platformv1.Status{Success: true}}, nil
+	return &platformv1.StopVMResponse{Status: &platformv1.Status{Success: s.refuse == "", Message: s.refuse}}, nil
 }
 
 func (s *fakeComputeServer) MigrateVM(_ context.Context, in *platformv1.MigrateVMRequest) (*platformv1.MigrateVMResponse, error) {
@@ -366,6 +368,21 @@ func TestRunStartStop_Embedded(t *testing.T) {
 	flags, _ = embeddedFlags(failing, cli.OutputFormatTable)
 	assertOperationFailed(t, runStart(flags, "vm-4"), "start")
 	assertOperationFailed(t, runStop(flags, "vm-4", &stopOptions{}), "stop")
+}
+
+// TestRunStartStop_RefusedReplyFails: a start or stop the server answers
+// without success fails in every output format.
+func TestRunStartStop_RefusedReplyFails(t *testing.T) {
+	for _, format := range allFormats {
+		t.Run("start/"+string(format), func(t *testing.T) {
+			flags, _ := embeddedFlags(&fakeComputeServer{refuse: "busy"}, format)
+			assertOperationFailed(t, runStart(flags, "vm-4"), "start")
+		})
+		t.Run("stop/"+string(format), func(t *testing.T) {
+			flags, _ := embeddedFlags(&fakeComputeServer{refuse: "busy"}, format)
+			assertOperationFailed(t, runStop(flags, "vm-4", &stopOptions{}), "stop")
+		})
+	}
 }
 
 func TestRunMigrate_Embedded(t *testing.T) {
