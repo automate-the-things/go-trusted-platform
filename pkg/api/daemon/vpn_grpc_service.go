@@ -17,13 +17,9 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"time"
-
-	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -77,52 +73,13 @@ func buildVPNControlPlane(config *Config, logger *logging.Logger) *vpn.Service {
 	if storage == nil {
 		return nil
 	}
-	return buildVPNControlPlaneOn(context.Background(), storage, logger)
-}
-
-// vpnSDKSource is the platform store that hands out its quicbaas SDK client;
-// *quicbaas.Client is one.
-type vpnSDKSource interface {
-	SDK() quicbaassdk.Client
-}
-
-// buildVPNControlPlaneOn builds the VPN control plane over the qrdb KV store
-// of storage's SDK client, then reads back the VPN records storage holds from
-// before the indexed DAO, within vpnReadBackTimeout. A store with no SDK
-// client, a DataStore error or a failed or timed-out read-back leaves the
-// control plane nil with the logged error: there is no fallback to the
-// platform Storage path. While another node runs the read-back, the build
-// waits for it within the same timeout.
-func buildVPNControlPlaneOn(ctx context.Context, storage quicbaas.Storage, logger *logging.Logger) *vpn.Service {
-	source, ok := storage.(vpnSDKSource)
-	if !ok || source.SDK() == nil {
-		logger.Error(&vpn.ErrMissingDependency{Name: "the platform quicbaas SDK client"}, "vpn control plane unavailable")
-		return nil
-	}
-	store, err := source.SDK().DataStore()
+	service, err := vpn.NewService(storage, logger)
 	if err != nil {
-		logger.Error(&vpn.ErrStoreUnavailable{Op: "open the qrdb data store", Cause: err}, "vpn control plane unavailable")
-		return nil
-	}
-	service, err := vpn.NewService(store, logger)
-	if err != nil {
-		logger.Error(err, "vpn control plane unavailable")
-		return nil
-	}
-	readBackCtx, cancel := context.WithTimeout(ctx, vpnReadBackTimeout)
-	defer cancel()
-	if err := service.ReadBack(readBackCtx, storage); err != nil {
 		logger.Error(err, "vpn control plane unavailable")
 		return nil
 	}
 	return service
 }
-
-// vpnReadBackTimeout bounds the VPN read-back at daemon start, so a slow or
-// partitioned store leaves the control plane off instead of hanging the
-// start; the next start runs the read-back again. A variable so a test can
-// shorten it.
-var vpnReadBackTimeout = 2 * time.Minute
 
 // Backend returns the configured backend.
 func (s *VPNGRPCService) Backend() VPNBackend { return s.backend }

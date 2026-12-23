@@ -25,15 +25,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
-
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn/vpntest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
@@ -89,10 +85,11 @@ func (s *vpnTestSnapshots) Delete(id string) error {
 // newVPNTestServer builds the gRPC service over a real VPN control plane on
 // in-memory storage, with a telemetry store holding one VPN gateway and one
 // gateway that runs no VPN service.
-func newVPNTestServer(t *testing.T) (*VPNGRPCService, *vpntest.Faults) {
+func newVPNTestServer(t *testing.T) (*VPNGRPCService, *quicbaas.MockStorage) {
 	t.Helper()
-	store, faults := vpntest.NewKVStore()
-	controlPlane, err := vpn.NewService(store, logging.DefaultLogger())
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	controlPlane, err := vpn.NewService(storage, logging.DefaultLogger())
 	require.NoError(t, err)
 
 	reported := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
@@ -125,7 +122,7 @@ func newVPNTestServer(t *testing.T) (*VPNGRPCService, *vpntest.Faults) {
 		},
 		"gw-2": {GatewayID: "gw-2", ReportedAt: reported},
 	}})
-	return NewVPNGRPCService(logging.DefaultLogger(), controlPlane), faults
+	return NewVPNGRPCService(logging.DefaultLogger(), controlPlane), storage
 }
 
 func TestVPNGRPCService_PeerLifecycle(t *testing.T) {
@@ -225,7 +222,7 @@ func TestVPNGRPCService_RefusesCrossTenantCaller(t *testing.T) {
 // by omitting tenant_id: the empty request tenant reads as "all tenants" in
 // the backend, so the refusal must come before the backend is reached.
 func TestVPNGRPC_TenantlessCallerCannotListAllTenants(t *testing.T) {
-	server, faults := newVPNTestServer(t)
+	server, storage := newVPNTestServer(t)
 	_, err := server.EnrolPeer(operatorContext(), &platformv1.EnrolVPNPeerRequest{
 		Peer: &platformv1.VPNPeer{TenantId: "globex", DeviceId: "phone-1"},
 	})
@@ -235,14 +232,14 @@ func TestVPNGRPC_TenantlessCallerCannotListAllTenants(t *testing.T) {
 
 	// A store failure makes any backend call Unavailable, so PermissionDenied
 	// proves the backend was never called.
-	faults.Set(nil, nil, nil, errors.New("backend must not be called"))
+	storage.ListError = errors.New("backend must not be called")
 	peers, err := server.ListPeers(tenantless, &platformv1.ListVPNPeersRequest{TenantId: ""})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	assert.Nil(t, peers)
 	policies, err := server.ListPosturePolicies(tenantless, &platformv1.ListVPNPosturePoliciesRequest{TenantId: ""})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	assert.Nil(t, policies)
-	faults.Set(nil, nil, nil, nil)
+	storage.ListError = nil
 
 	// A tenant-bound caller naming its own tenant still lists.
 	globex := context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{ID: "op", TenantID: "globex"})
@@ -283,8 +280,8 @@ func TestVPNGRPCService_OperatorEmptyTenantDoesNotListEveryTenant(t *testing.T) 
 }
 
 func TestVPNGRPCService_StoreFailureIsUnavailable(t *testing.T) {
-	server, faults := newVPNTestServer(t)
-	faults.Set(nil, nil, nil, errors.New("raft leader lost"))
+	server, storage := newVPNTestServer(t)
+	storage.ListError = errors.New("raft leader lost")
 
 	_, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "acme"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
@@ -422,143 +419,4 @@ func TestClampUint32(t *testing.T) {
 func TestBuildVPNControlPlane(t *testing.T) {
 	assert.Nil(t, buildVPNControlPlane(nil, logging.DefaultLogger()), "no config means no control plane")
 	assert.Nil(t, buildVPNControlPlane(&Config{}, logging.DefaultLogger()), "no platform storage means no control plane")
-}
-
-// vpnSDKStorage is a platform store that hands out an SDK client, as
-// *quicbaas.Client does.
-type vpnSDKStorage struct {
-	*quicbaas.MockStorage
-	sdk quicbaassdk.Client
-}
-
-func (s *vpnSDKStorage) SDK() quicbaassdk.Client { return s.sdk }
-
-// vpnFakeSDK is an SDK client whose DataStore returns store or err; every
-// other method is the nil embedded interface and is never called.
-type vpnFakeSDK struct {
-	quicbaassdk.Client
-	store quicbaassdk.QRDBKVStore
-	err   error
-}
-
-func (c *vpnFakeSDK) DataStore() (quicbaassdk.QRDBKVStore, error) { return c.store, c.err }
-
-func newVPNSDKStorage(t *testing.T, sdk quicbaassdk.Client) *vpnSDKStorage {
-	t.Helper()
-	old := quicbaas.NewMockStorage()
-	require.NoError(t, old.Start(context.Background()))
-	return &vpnSDKStorage{MockStorage: old, sdk: sdk}
-}
-
-func TestBuildVPNControlPlaneOn(t *testing.T) {
-	ctx := context.Background()
-	logger := logging.DefaultLogger()
-
-	t.Run("store without an SDK client", func(t *testing.T) {
-		old := quicbaas.NewMockStorage()
-		require.NoError(t, old.Start(ctx))
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, old, logger))
-	})
-
-	t.Run("nil SDK client", func(t *testing.T) {
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, nil), logger))
-	})
-
-	t.Run("DataStore error", func(t *testing.T) {
-		sdk := &vpnFakeSDK{err: errors.New("qrdb transport down")}
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, sdk), logger))
-	})
-
-	t.Run("read-back of the old store fails", func(t *testing.T) {
-		store, _ := vpntest.NewKVStore()
-		old := newVPNSDKStorage(t, &vpnFakeSDK{store: store})
-		old.ListError = errors.New("raft leader lost")
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, old, logger))
-	})
-
-	t.Run("read-back marker cannot be written", func(t *testing.T) {
-		store, faults := vpntest.NewKVStore()
-		faults.Set(errors.New("put refused"), nil, nil, nil)
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, &vpnFakeSDK{store: store}), logger))
-	})
-
-	t.Run("re-index of the DAO store fails", func(t *testing.T) {
-		store, faults := vpntest.NewKVStore()
-		require.NoError(t, store.Put(ctx, "VPNPeer/43", []byte(`{"id":43,"tenant_id":"acme","device_id":"laptop-2"}`)))
-		faults.Set(nil, nil, nil, errors.New("raft leader lost"))
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, &vpnFakeSDK{store: store}), logger))
-	})
-
-	t.Run("working store", func(t *testing.T) {
-		store, faults := vpntest.NewKVStore()
-		old := newVPNSDKStorage(t, &vpnFakeSDK{store: store})
-		// A peer written through the platform Storage before the indexed DAO.
-		old.SetData("VPNPeer", 42, []byte(`{"id":42,"tenant_id":"acme","device_id":"laptop-1"}`))
-		// A peer the DAO store holds from before the TenantID index.
-		faults.SetUnindexed(true)
-		require.NoError(t, store.Put(ctx, "VPNPeer/43", []byte(`{"id":43,"tenant_id":"acme","device_id":"laptop-2"}`)))
-		faults.SetUnindexed(false)
-		controlPlane := buildVPNControlPlaneOn(ctx, old, logger)
-		require.NotNil(t, controlPlane)
-		peers, err := controlPlane.ListPeers(ctx, "acme")
-		require.NoError(t, err)
-		require.Len(t, peers, 2, "the read-back and the re-index make both old peers listable by their tenant index")
-		assert.ElementsMatch(t, []string{"laptop-1", "laptop-2"}, []string{peers[0].DeviceID, peers[1].DeviceID})
-
-		// The marker written by the first build makes the next build skip
-		// the read-back, so a failing old store no longer matters.
-		old.ListError = errors.New("old store gone")
-		assert.NotNil(t, buildVPNControlPlaneOn(ctx, old, logger))
-	})
-}
-
-// stalledVPNStorage is an old platform store whose List waits until its
-// context ends, as a partitioned store does.
-type stalledVPNStorage struct {
-	*vpnSDKStorage
-}
-
-func (s *stalledVPNStorage) List(ctx context.Context, _ string, _ uint64, _ string, _ uint64) ([]*service.Entity, string, error) {
-	<-ctx.Done()
-	return nil, "", ctx.Err()
-}
-
-func TestBuildVPNControlPlaneOn_BoundsTheReadBack(t *testing.T) {
-	saved := vpnReadBackTimeout
-	vpnReadBackTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { vpnReadBackTimeout = saved })
-	store, _ := vpntest.NewKVStore()
-	old := &stalledVPNStorage{newVPNSDKStorage(t, &vpnFakeSDK{store: store})}
-
-	done := make(chan *vpn.Service, 1)
-	go func() { done <- buildVPNControlPlaneOn(context.Background(), old, logging.DefaultLogger()) }()
-	select {
-	case controlPlane := <-done:
-		assert.Nil(t, controlPlane, "a read-back that runs out of time leaves the control plane off")
-	case <-time.After(10 * time.Second):
-		t.Fatal("the read-back of a stalled store hung the build")
-	}
-}
-
-func TestBuildVPNControlPlaneOn_OldLeasesSharingAWireGuardKey(t *testing.T) {
-	ctx := context.Background()
-	store, _ := vpntest.NewKVStore()
-	old := newVPNSDKStorage(t, &vpnFakeSDK{store: store})
-	// Two leases of one device with one key (a reconnect under a new lease
-	// ID before the old lease expired), written before the indexed DAO.
-	key := `"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="`
-	for id, lease := range map[uint64]string{
-		71: `{"id":71,"lease_id":"l-1","gateway_id":"gw-1","tenant_id":"acme","device_id":"laptop-1","address":"100.64.0.7/32","data_plane":"wireguard","wireguard_public_key":` + key + `,"issued_at":"2026-12-01T00:00:00Z","expires_at":"2026-12-01T08:00:00Z"}`,
-		72: `{"id":72,"lease_id":"l-2","gateway_id":"gw-1","tenant_id":"acme","device_id":"laptop-1","address":"100.64.0.8/32","data_plane":"wireguard","wireguard_public_key":` + key + `,"issued_at":"2026-12-01T01:00:00Z","expires_at":"2026-12-01T09:00:00Z"}`,
-	} {
-		old.SetData("VPNLease", id, []byte(lease))
-	}
-
-	controlPlane := buildVPNControlPlaneOn(ctx, old, logging.DefaultLogger())
-	require.NotNil(t, controlPlane, "leases that share a key never turn the control plane off")
-	for _, k := range []string{"VPNLease/71", "VPNLease/72"} {
-		_, err := store.Get(ctx, k)
-		assert.NoError(t, err, "%s is read back", k)
-	}
-	assert.NotNil(t, buildVPNControlPlaneOn(ctx, old, logging.DefaultLogger()), "and the next start builds too")
 }

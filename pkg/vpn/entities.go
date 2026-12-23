@@ -24,7 +24,7 @@ const (
 // only enrolled peers (docs/vpn/engineering.md §3, step 0).
 type Peer struct {
 	ID       uint64 `json:"id"`
-	TenantID string `json:"tenant_id" index:"true"`
+	TenantID string `json:"tenant_id"`
 	DeviceID string `json:"device_id"`
 	// Zones narrows the zones the peer may request below the gateway's
 	// allow-to set. Empty means every allow-to zone.
@@ -48,7 +48,7 @@ func (p *Peer) tenantID() string { return p.TenantID }
 // posture-policy.
 type PosturePolicy struct {
 	ID        uint64    `json:"id"`
-	TenantID  string    `json:"tenant_id" index:"true"`
+	TenantID  string    `json:"tenant_id"`
 	Name      string    `json:"name"`
 	Module    string    `json:"module"`
 	UpdatedAt time.Time `json:"updated_at"`
