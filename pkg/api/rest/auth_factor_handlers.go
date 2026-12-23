@@ -521,7 +521,10 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Authorization: the IAM PEP decides for the authenticated principal.
-	if !h.callerAuthorized(r, userID) {
+	// The principal is resolved once: the same one is authorized here and
+	// names the tenant the certificate request is checked against below.
+	principal, ok := h.callerAuthorized(r, userID)
+	if !ok {
 		h.writeError(w, http.StatusForbidden, ErrForbiddenUserID{})
 		return
 	}
@@ -542,9 +545,11 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 		h.writeError(w, http.StatusBadRequest, ErrInvalidCSRPEM{Reason: "PEM block not found or not a CERTIFICATE REQUEST"})
 		return
 	}
-	// The certificate names the path user and nothing else: the CA signs
-	// the subject as sent, so a request naming another user is refused here.
-	if err := checkCSRSubject(block.Bytes, userID); err != nil {
+	// The certificate names the path user in the caller's tenant and
+	// nothing else: the CA signs the subject as sent, and the tenant of a
+	// client certificate is read from its organizational unit, so a request
+	// naming another user or tenant is refused here.
+	if err := checkCSRSubject(block.Bytes, userID, principal.TenantID); err != nil {
 		h.logger.Warn("auth-factor certificate request refused", "user_id", userID, "error", err)
 		h.writeError(w, http.StatusBadRequest, err)
 		return
@@ -582,7 +587,8 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// callerAuthorized returns true when the IAM PEP grants the request's
+// callerAuthorized resolves the request's principal once and returns it
+// with true when the IAM PEP grants the request's
 // authenticated principal action AuthFactorEnrollAction on resource
 // AuthFactorResource for the enrolment of userID's certificate. For the
 // caller's own user id the PEP decides on all its roles, with no directory
@@ -597,18 +603,28 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 //
 // A request with no principal, no PEP wired, a lookup fault, a PEP error or
 // a denial is refused; client-certificate names grant nothing.
-func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bool {
+func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) (AuthFactorPrincipal, bool) {
 	h.authMu.RLock()
 	pep, resolve, dir := h.pep, h.principal, h.directory
 	h.authMu.RUnlock()
 	if pep == nil || resolve == nil {
-		return false
+		return AuthFactorPrincipal{}, false
 	}
 	principal, ok := resolve(r)
 	if !ok || principal.Subject == "" || userID == "" {
-		return false
+		return AuthFactorPrincipal{}, false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), authFactorPEPTimeout)
+	if !h.principalAuthorized(r.Context(), pep, dir, principal, userID) {
+		return AuthFactorPrincipal{}, false
+	}
+	return principal, true
+}
+
+// principalAuthorized asks the IAM PEP whether the resolved principal may
+// enrol a factor for userID; for another user the target must be in the
+// caller's tenant and the grant must come through a role other than user.
+func (h *AuthFactorHandlers) principalAuthorized(parent context.Context, pep AuthFactorPEP, dir AuthFactorDirectory, principal AuthFactorPrincipal, userID string) bool {
+	ctx, cancel := context.WithTimeout(parent, authFactorPEPTimeout)
 	defer cancel()
 	roles := principal.Roles
 	if userID != principal.Subject {
@@ -623,6 +639,7 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bo
 		if !h.targetInCallerTenant(ctx, dir, principal, userID) {
 			return false
 		}
+		var ok bool
 		if roles, ok = h.otherUserEnrollRoles(ctx, dir, principal, roles, userID); !ok {
 			return false
 		}
@@ -755,18 +772,22 @@ func listAllRoles(ctx context.Context, dir AuthFactorDirectory, tenantID string)
 	return nil, ErrAuthFactorRoleListing{Reason: "more than the page limit"}
 }
 
-// oidCommonName and oidSubjectAltName are the X.509 attribute and
-// extension a certificate request is checked for (checkCSRSubject).
+// oidCommonName, oidOrganizationalUnit and oidSubjectAltName are the X.509
+// attributes and extension a certificate request is checked for
+// (checkCSRSubject).
 var (
-	oidCommonName     = asn1.ObjectIdentifier{2, 5, 4, 3}
-	oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
+	oidCommonName         = asn1.ObjectIdentifier{2, 5, 4, 3}
+	oidOrganizationalUnit = asn1.ObjectIdentifier{2, 5, 4, 11}
+	oidSubjectAltName     = asn1.ObjectIdentifier{2, 5, 29, 17}
 )
 
 // checkCSRSubject parses the DER certificate request der, checks its
 // signature and returns ErrCSRSubjectInvalid unless its subject holds exactly
-// one common name, equal to userID, and it requests no subject alternative
-// name of any kind.
-func checkCSRSubject(der []byte, userID string) error {
+// one common name, equal to userID, exactly one organizational unit, equal to
+// tenantID (the tenant MTLSAdapter.ExtractTenant reads), and no other
+// attribute, and it requests no subject alternative name of any kind. An
+// empty tenantID is refused.
+func checkCSRSubject(der []byte, userID, tenantID string) error {
 	csr, err := x509.ParseCertificateRequest(der)
 	if err != nil {
 		return ErrInvalidCSRPEM{Reason: err.Error()}
@@ -774,11 +795,21 @@ func checkCSRSubject(der []byte, userID string) error {
 	if err := csr.CheckSignature(); err != nil {
 		return ErrInvalidCSRPEM{Reason: "signature: " + err.Error()}
 	}
-	var names []string
+	if tenantID == "" {
+		return ErrCSRSubjectInvalid{Reason: "the caller has no tenant"}
+	}
+	// Names holds every attribute of every relative distinguished name, so
+	// a repeated or multi-valued attribute is counted.
+	var names, units []string
 	for _, attr := range csr.Subject.Names {
-		if attr.Type.Equal(oidCommonName) {
-			v, _ := attr.Value.(string)
+		v, _ := attr.Value.(string)
+		switch {
+		case attr.Type.Equal(oidCommonName):
 			names = append(names, v)
+		case attr.Type.Equal(oidOrganizationalUnit):
+			units = append(units, v)
+		default:
+			return ErrCSRSubjectInvalid{Reason: "the subject attribute " + attr.Type.String() + " is not allowed"}
 		}
 	}
 	switch {
@@ -786,6 +817,10 @@ func checkCSRSubject(der []byte, userID string) error {
 		return ErrCSRSubjectInvalid{Reason: "the subject must carry exactly one common name, the user id"}
 	case names[0] != userID:
 		return ErrCSRSubjectInvalid{Reason: "the common name " + names[0] + " is not the user id " + userID}
+	case len(units) != 1:
+		return ErrCSRSubjectInvalid{Reason: "the subject must carry exactly one organizational unit, the caller's tenant"}
+	case units[0] != tenantID:
+		return ErrCSRSubjectInvalid{Reason: "the organizational unit " + units[0] + " is not the caller's tenant " + tenantID}
 	}
 	for _, ext := range csr.Extensions {
 		if ext.Id.Equal(oidSubjectAltName) {

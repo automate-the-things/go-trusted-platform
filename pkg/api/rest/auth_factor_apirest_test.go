@@ -153,7 +153,8 @@ func TestAuthFactorAPIRest_CallerAuthorized(t *testing.T) {
 			if tc.subject != nil {
 				req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Subject: *tc.subject}}}
 			}
-			assert.Equal(t, tc.want, h.callerAuthorized(req, "alice"))
+			_, got := h.callerAuthorized(req, "alice")
+			assert.Equal(t, tc.want, got)
 			if tc.pep != nil && tc.principal != nil {
 				require.NotNil(t, tc.pep.last, "the PEP is asked")
 				assert.Equal(t, tc.principal.Subject, tc.pep.last.Subject.ID)
@@ -295,7 +296,8 @@ func TestAuthFactorAPIRest_CallerAuthorizedEmptyUserID(t *testing.T) {
 	h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) {
 		return AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"admin"}}, true
 	})
-	assert.False(t, h.callerAuthorized(httptest.NewRequest(http.MethodPost, "/", nil), ""))
+	_, got := h.callerAuthorized(httptest.NewRequest(http.MethodPost, "/", nil), "")
+	assert.False(t, got)
 	assert.Nil(t, pep.last, "an empty user id: the PEP is not asked")
 }
 
@@ -417,19 +419,30 @@ func asCaller(h *AuthFactorHandlers, pep AuthFactorPEP, principal AuthFactorPrin
 // not exactly the path user is refused with 400 before the CA is called.
 func TestAuthFactorAPIRest_IssueCertSubjectMustNameTheUser(t *testing.T) {
 	oidCN := asn1.ObjectIdentifier{2, 5, 4, 3}
+	oidOU := asn1.ObjectIdentifier{2, 5, 4, 11}
+	t1 := []string{"t1"}
 	refused := []struct {
 		name string
 		tmpl *x509.CertificateRequest
 	}{
-		{"another user's name", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "bob"}}},
-		{"empty name", &x509.CertificateRequest{Subject: pkix.Name{}}},
-		{"two names", &x509.CertificateRequest{Subject: pkix.Name{ExtraNames: []pkix.AttributeTypeAndValue{
+		{"another user's name", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "bob", OrganizationalUnit: t1}}},
+		{"empty name", &x509.CertificateRequest{Subject: pkix.Name{OrganizationalUnit: t1}}},
+		{"two names", &x509.CertificateRequest{Subject: pkix.Name{OrganizationalUnit: t1, ExtraNames: []pkix.AttributeTypeAndValue{
 			{Type: oidCN, Value: "alice"}, {Type: oidCN, Value: "bob"},
 		}}}},
-		{"DNS name", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice"}, DNSNames: []string{"alice.example.com"}}},
-		{"email address", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice"}, EmailAddresses: []string{"bob@example.com"}}},
-		{"IP address", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice"}, IPAddresses: []net.IP{net.ParseIP("192.0.2.1")}}},
-		{"URI", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice"}, URIs: []*url.URL{{Scheme: "spiffe", Host: "t1", Path: "/bob"}}}},
+		{"DNS name", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: t1}, DNSNames: []string{"alice.example.com"}}},
+		{"email address", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: t1}, EmailAddresses: []string{"bob@example.com"}}},
+		{"IP address", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: t1}, IPAddresses: []net.IP{net.ParseIP("192.0.2.1")}}},
+		{"another tenant's organizational unit", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: []string{"t2"}}}},
+		{"two organizational units, the caller's first", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: []string{"t1", "t2"}}}},
+		{"two organizational units, the caller's last", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: []string{"t2", "t1"}}}},
+		{"a repeated organizational unit attribute", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", ExtraNames: []pkix.AttributeTypeAndValue{
+			{Type: oidOU, Value: "t1"}, {Type: oidOU, Value: "t1"},
+		}}}},
+		{"no organizational unit", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice"}}},
+		{"an organization", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: t1, Organization: []string{"acme"}}}},
+		{"a serial number", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: t1, SerialNumber: "42"}}},
+		{"URI", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: t1}, URIs: []*url.URL{{Scheme: "spiffe", Host: "t1", Path: "/bob"}}}},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
@@ -452,6 +465,57 @@ func TestAuthFactorAPIRest_IssueCertSubjectMustNameTheUser(t *testing.T) {
 		block.Bytes[len(block.Bytes)-1] ^= 0xff
 		rec := issueCertFor(t, h, "alice", string(pem.EncodeToMemory(block)))
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Zero(t, testCA.signCalls)
+	})
+
+	t.Run("a caller with no tenant", func(t *testing.T) {
+		testCA := newAuthTestCA(t)
+		h := asCaller(newHandlerWithCA(testCA), &stubAuthFactorPEP{allowed: true},
+			AuthFactorPrincipal{Subject: "alice", Roles: []string{"user"}})
+		rec := issueCertFor(t, h, "alice", generateAuthTestCSRPEM(t, "alice"))
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, authFactorErrorMessage(t, rec), "invalid csr subject: ")
+		assert.Zero(t, testCA.signCalls)
+	})
+
+	t.Run("an administrator naming another tenant for another user", func(t *testing.T) {
+		testCA := newAuthTestCA(t)
+		h := asCaller(newHandlerWithCA(testCA), &stubAuthFactorPEP{allowed: true},
+			AuthFactorPrincipal{Subject: "carol", TenantID: "t1", Roles: []string{"admin"}})
+		h.SetDirectory(newAuthTestDirectory())
+		rec := issueCertFor(t, h, "bob", generateAuthTestCSRPEMFrom(t, &x509.CertificateRequest{
+			Subject: pkix.Name{CommonName: "bob", OrganizationalUnit: []string{"t2"}},
+		}))
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, authFactorErrorMessage(t, rec), "invalid csr subject: ")
+		assert.Zero(t, testCA.signCalls)
+
+		rec = issueCertFor(t, h, "bob", generateAuthTestCSRPEM(t, "bob"))
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, testCA.signCalls)
+	})
+
+	t.Run("the principal is resolved once", func(t *testing.T) {
+		testCA := newAuthTestCA(t)
+		h := newHandlerWithCA(testCA)
+		resolved := 0
+		h.SetAuthorization(&stubAuthFactorPEP{allowed: true}, func(*http.Request) (AuthFactorPrincipal, bool) {
+			resolved++
+			return AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"user"}}, true
+		})
+		rec := issueCertFor(t, h, "alice", generateAuthTestCSRPEM(t, "alice"))
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, resolved)
+	})
+
+	t.Run("a refused principal is still 403", func(t *testing.T) {
+		testCA := newAuthTestCA(t)
+		h := asCaller(newHandlerWithCA(testCA), &stubAuthFactorPEP{allowed: false},
+			AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"user"}})
+		rec := issueCertFor(t, h, "alice", generateAuthTestCSRPEMFrom(t, &x509.CertificateRequest{
+			Subject: pkix.Name{CommonName: "alice", OrganizationalUnit: []string{"t2"}},
+		}))
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 		assert.Zero(t, testCA.signCalls)
 	})
 
