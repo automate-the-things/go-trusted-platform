@@ -28,6 +28,9 @@ type fakeDEKClient struct {
 	lastDelete *dekclient.DeleteDEKRequest
 	lastSafety *dekclient.SetDEKSafetyRequest
 	lastPath   string
+
+	lastReencrypt *dekclient.StartReencryptionRequest
+	lastProgress  *dekclient.GetReencryptionProgressRequest
 }
 
 func (f *fakeDEKClient) CreateDEK(ctx context.Context, req *dekclient.CreateDEKRequest) (*dekclient.CreateDEKResponse, error) {
@@ -103,11 +106,71 @@ func (f *fakeDEKClient) ClearDEKSafety(ctx context.Context, path string) error {
 }
 
 func (f *fakeDEKClient) StartReencryption(ctx context.Context, req *dekclient.StartReencryptionRequest) (*dekclient.StartReencryptionResponse, error) {
-	return nil, errKMSLifecycleMock{method: "StartReencryption"}
+	f.lastReencrypt = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &dekclient.StartReencryptionResponse{OperationID: "op-1", Path: req.Path, Started: true, EstimatedItems: 7}, nil
 }
 
 func (f *fakeDEKClient) GetReencryptionProgress(ctx context.Context, req *dekclient.GetReencryptionProgressRequest) (*dekclient.ReencryptionProgressResponse, error) {
-	return nil, errKMSLifecycleMock{method: "GetReencryptionProgress"}
+	f.lastProgress = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &dekclient.ReencryptionProgressResponse{
+		OperationID: req.OperationID,
+		Path:        req.Path,
+		Status:      "running",
+		Progress: &dekclient.ReencryptionProgress{
+			InProgress:          true,
+			TotalKeys:           7,
+			ProcessedKeys:       3,
+			EstimatedCompletion: time.Unix(1700000100, 0),
+		},
+	}, nil
+}
+
+// TestDEKServerAdapter_Reencryption proves the re-encryption RPCs reach the
+// DEK client instead of the generated Unimplemented stub, and map its
+// answer and errors.
+func TestDEKServerAdapter_Reencryption(t *testing.T) {
+	ctx := context.Background()
+	client := &fakeDEKClient{info: testDEKInfo()}
+	adapter := NewDEKServerAdapter(client, slog.Default())
+
+	started, err := adapter.StartReencryption(ctx, &dekpb.StartReencryptionRequest{
+		Path: "tenants/a/dek", FromVersion: 2, ToVersion: 3, BatchSize: 50, Force: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, &dekclient.StartReencryptionRequest{Path: "tenants/a/dek", FromVersion: 2, ToVersion: 3, BatchSize: 50, Force: true}, client.lastReencrypt)
+	assert.Equal(t, "op-1", started.GetOperationId())
+	assert.True(t, started.GetStarted())
+	assert.Equal(t, int32(7), started.GetEstimatedItems())
+
+	progress, err := adapter.GetReencryptionProgress(ctx, &dekpb.GetReencryptionProgressRequest{Path: "tenants/a/dek", OperationId: "op-1"})
+	require.NoError(t, err)
+	assert.Equal(t, &dekclient.GetReencryptionProgressRequest{Path: "tenants/a/dek", OperationID: "op-1"}, client.lastProgress)
+	assert.Equal(t, "running", progress.GetStatus())
+	assert.Equal(t, int32(3), progress.GetProgress().GetProcessedKeys())
+	assert.Equal(t, int64(1700000100), progress.GetProgress().GetEstimatedCompletion())
+
+	_, err = adapter.StartReencryption(ctx, &dekpb.StartReencryptionRequest{})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	_, err = adapter.GetReencryptionProgress(ctx, &dekpb.GetReencryptionProgressRequest{})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	client.err = errKMSLifecycleMock{method: "reencrypt"}
+	_, err = adapter.StartReencryption(ctx, &dekpb.StartReencryptionRequest{Path: "tenants/a/dek"})
+	require.Error(t, err)
+	_, err = adapter.GetReencryptionProgress(ctx, &dekpb.GetReencryptionProgressRequest{Path: "tenants/a/dek"})
+	require.Error(t, err)
+
+	unavailable := NewDEKServerAdapter(nil, slog.Default())
+	_, err = unavailable.StartReencryption(ctx, &dekpb.StartReencryptionRequest{Path: "p"})
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	_, err = unavailable.GetReencryptionProgress(ctx, &dekpb.GetReencryptionProgressRequest{Path: "p"})
+	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func testDEKInfo() dekclient.DEKInfo {
