@@ -1,6 +1,6 @@
 # Autoinstall Script Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-14
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The embedded `autoinstall.sh`: config and hostname resolution, log upload and failure handling.
 
 Reference for `autoinstall.sh` — the shell script that runs inside the
@@ -9,9 +9,10 @@ device config and hostname, runs `platformctl install system` (which
 partitions the disk, installs the UKI and stores the LUKS keys for
 first-boot sealing), uploads the install log, and powers off or reboots.
 
-The script is embedded into ISOs at build time by `pkg/iso/customize.go`.
-Do not edit `autoinstall.sh` in isolation — edit the heredoc in
-`customize.go` so the embedded copy matches.
+There is no `autoinstall.sh` in the source tree: `buildAutoinstallScript`
+(`pkg/iso/customize.go`) generates it at build time, and
+`createAutoinstallOverlay` puts it into the ISO's overlay. To change the
+script, change that function.
 
 For the bootstrap-level context in which autoinstall runs, see
 `docs/architecture/bootstrap-flow.md` and
@@ -30,7 +31,7 @@ In order of execution:
    non-removable, writable disk of at least 8 GB
 4. Run `platformctl install system`, which:
    - partitions the target disk (GPT, EFI + LUKS-wrapped root);
-   - formats the filesystems (FAT32 EFI, ext4 root inside LUKS);
+   - formats the filesystems (FAT32 EFI, ext4 root on LVM inside LUKS);
    - installs the UKI and tools;
    - adds the LUKS keys and stores them in `installer.luks` for
      first-boot sealing (§7);
@@ -43,44 +44,23 @@ In order of execution:
 
 ## 2. Config Resolution Priority Chain
 
-```
-                ISO boot → autoinstall.sh starts
-                          │
-                          ▼
-     ┌──────────────────────────────────────────────┐
-     │ Read /proc/cmdline                           │
-     │   platform_config=<URL>                      │
-     └─────────┬───────────────────────┬────────────┘
-               │ present               │ absent
-               ▼                       │
-  ┌─────────────────────────────┐      │
-  │ PRIO 1 — Dynamic            │      │
-  │   Discover local MAC        │      │
-  │   Format lowercase dashed   │      │
-  │   GET <URL>/<mac>/          │      │
-  │       installer.yaml        │      │
-  │   HTTP 200 + yaml-looking   │      │
-  │     body → use it           │      │
-  │   else fall through         │      │
-  └─────────┬───────────────────┘      │
-            │ fail                     ▼
-            ▼                  ┌─────────────────────────────┐
-            └─────────────────▶│ PRIO 2 — Baked              │
-                               │   /media/cdrom/configs/     │
-                               │     installer.yaml          │
-                               │   exists → use it           │
-                               └─────────┬───────────────────┘
-                                         │ absent
-                                         ▼
-                               ┌─────────────────────────────┐
-                               │ PRIO 3 — Fatal              │
-                               │   echo diagnostics          │
-                               │   exec /bin/sh              │
-                               └─────────────────────────────┘
-```
+The first source that yields a config wins:
 
-Implementation: `pkg/iso/customize.go` (search for
-`# Find installer configuration file`).
+| Priority | Source | Tried when |
+|---|---|---|
+| 1 | `<URL>/<mac>/installer.yaml`, then `<URL>?mac=<mac>` | `platform_config=<URL>` is on the kernel command line |
+| 1b | `http://<sink>/config/mac/<mac>/installer.yaml` | Priority 1 gave nothing and `platform_debug_sink=<sink>` is on the kernel command line |
+| 2 | `/media/cdrom/configs/installer.yaml`, baked into the ISO | Nothing was fetched |
+| 3 | The installer's built-in defaults | No config at all. For tests only |
+
+Priorities 1 and 1b try the MAC of every `eth*` and `en*` interface in turn.
+In a path the MAC is lowercase with dashes; in the `?mac=` query it has colons.
+A fetched body is accepted when it is not empty and its first line does not
+start with `<`, as an HTML error page does. Beside a config found by path, the
+script also fetches `ca-bundle.pem` from the same directory; its absence is not
+an error.
+
+Implementation: `buildAutoinstallScript` in `pkg/iso/customize.go`.
 
 **The installed system's runtime config.** The installer copies
 `/media/cdrom/configs/installer.yaml` onto the target as
@@ -109,7 +89,7 @@ hostname:
   │   For each local NIC MAC:                │
   │     GET http://<sink>/config/mac/<mac>/  │
   │         hostname                         │
-  │   First 2xx wins                         │
+  │   First usable answer wins               │
   └──────────┬───────────────────────────────┘
              │ none
              ▼
@@ -121,8 +101,8 @@ hostname:
              ▼
   ┌──────────────────────────────────────────┐
   │ PRIO 1 — Config yaml                     │
-  │   Scan resolved config for               │
-  │     os.hostname                          │
+  │   os.hostname of the first file present  │
+  │     (list below)                         │
   └──────────┬───────────────────────────────┘
              │ empty
              ▼
@@ -132,8 +112,18 @@ hostname:
   └──────────────────────────────────────────┘
 ```
 
-Implementation: `pkg/iso/customize.go` function
-`resolve_platform_hostname()` (embedded shell).
+An answer is usable when it is not empty and does not start with `<`, as an HTML
+error page does. `<sink>` is `platform_debug_sink` from the command line, else
+port 8080 on the DHCP server, else on the default gateway.
+
+PRIO 1 reads the first of these that exists: `/etc/platformd/install.yaml`,
+`/etc/platformd/config.yaml`, `/media/cdrom/configs/installer.yaml`,
+`/mnt/cdrom/configs/installer.yaml`. It does not read the config fetched in §2.
+If the chain ends in a live-environment name such as `localhost` or `alpine`,
+the node is named `trusted-platform`.
+
+Implementation: `resolve_platform_hostname()`, embedded shell in
+`pkg/iso/customize.go`.
 
 ---
 
@@ -147,7 +137,8 @@ by `autoinstall.sh`:
 | `platform_config=<URL>` | Dynamic config-server base URL |
 | `platform_hostname=<name>` | Hostname override (PRIO 0 of hostname chain) |
 | `platform_debug_sink=<host:port>` | Deployer HTTP sink for install-log + /config/mac fetches |
-| `platform_debug=1` | Passes `--password "password"` to the installer (§9) |
+| `platform_apk_mirror=<url>` | Package mirror, passed to the installer as `--mirror` |
+| `platform_debug=1` | Selects the debug install settings |
 
 `pkg/iso` also bakes `bootstrap_strategy`, `bootstrap_dns`,
 `bootstrap_noise_key` and `bootstrap_spki_pin` from the build config when
@@ -166,14 +157,14 @@ PUT http://<platform_debug_sink>/installs/mac/<mac>/install.log
 PUT http://<platform_debug_sink>/installs/<hostname>/install.log
 ```
 
-The MAC path (lowercase, dashed) is what the orchestrator polls; without
-a MAC the first upload uses the hostname path. Progress checkpoints go to
+Both are sent. The MAC path (lowercase, dashed) is what the orchestrator polls;
+without a MAC the first upload uses the hostname path too. Progress checkpoints go to
 `/installs/<hostname>/checkpoint-<name>.txt`. The receiving end is the
 iPXE HTTP server ([`docs/ipxe/api.md`](../ipxe/api.md)).
 
 If `platform_debug_sink` is not set on the cmdline, autoinstall
-auto-detects the DHCP server from the leases file and uses
-`<dhcp-server>:8080`. This matches the deployer's pxeboot HTTP
+auto-detects the DHCP server from the leases file, else takes the default
+gateway, and uses port 8080 on it. This matches the deployer's pxeboot HTTP
 server port in the standard bootstrap topology.
 
 ---
@@ -185,17 +176,21 @@ Produced layout on target disk:
 ```
   /dev/sda (GPT)
   ├── /dev/sda1  538 MiB (default)  FAT32  EFI system partition (ESP)
-  │     ├── /boot/efi (after install)
   │     ├── EFI/BOOT/BOOTX64.EFI (the UKI)
   │     └── tpm2/installer.luks (keys for first-boot sealing)
   └── /dev/sda2  remainder LUKS2 container
         └── cryptroot (mapper)
-              └── ext4 root filesystem
-                    ├── /etc/trusted-platform/config.yaml (resolved config)
-                    └── /var/lib/trusted-platform/
+              └── LVM vg0/root
+                    └── ext4 root filesystem
+                          ├── /etc/trusted-platform/config.yaml (resolved config)
+                          └── /var/lib/trusted-platform/
 ```
 
-The ESP size comes from `disk.efi_size` (default 538 MiB). LUKS2
+The installed system mounts the ESP at `/boot/efi`. LVM is the
+`disk.root-filesystem: lvm` default; the volume names come from
+`disk.lvm-volume-group` and `disk.lvm-logical-volume`.
+
+The ESP size comes from `disk.efi-partition-size` (default 538 MiB). LUKS2
 keyslot 0 holds the install passphrase. Keyslot 1 holds a random 32-byte
 key that first boot seals to the TPM. Keyslot 2 holds the recovery key,
 which is handled per `recovery-key-strategy` ([factory-reset.md](factory-reset.md)).
@@ -221,7 +216,7 @@ First boot kills keyslot 0.
 
 | Stage | Failure | Autoinstall behavior |
 |-------|---------|----------------------|
-| Config resolve | All three priorities fail | Drops to `/bin/sh`; install-log shows diagnostics |
+| Config resolve | No source has a config | Logs "No installer configuration found, using defaults" and installs with the built-in defaults |
 | Target | No local disk qualifies (not a `diskless-nbd` node) | `error`: stops before the installer runs |
 | Target | `diskless-nbd` node that did not enrol | The installer refuses with `ErrorTypeEnrollment` before the TPM or the export is touched; uploads log; **stops in the installer** ([engineering](engineering.md#enrolling-before-the-attach)) |
 | Target | `diskless-nbd` node whose `/dev/nbd0` is not attached to its export | The installer refuses with `ErrorTypeNBDTarget` before the TPM or the export is touched; uploads log; **stops in the installer** ([engineering](engineering.md#attaching-before-the-install)) |
@@ -256,11 +251,8 @@ two, because a test inside `pkg/installer` alone cannot see this seam.
 
 ## 9. Debugging
 
-There is no `platform_autoinstall_debug` parameter and no `set -x` mode.
 `pkg/iso` bakes `platform_debug=1` onto every ISO's kernel command line
-(see [engineering.md](engineering.md) §10). With it, the script passes
-`--password "password"` to `platformctl install system`, so keyslot 0
-holds a known passphrase until first boot kills it.
+([engineering.md §10](engineering.md#10-behaviour-to-know)).
 
 The install trace is `/tmp/install.log`. On failure the wrapper dumps it
 to the console. It is uploaded per §5 whenever a sink resolves. Use
