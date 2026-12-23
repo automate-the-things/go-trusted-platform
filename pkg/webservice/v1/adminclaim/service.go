@@ -86,6 +86,8 @@ import (
 	"sync"
 	"time"
 
+	quicbaasauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 
@@ -131,7 +133,10 @@ const (
 // explicit and testable; it is satisfied directly by
 // quicbaas.SDK().Security().Auth().FIDO2().
 type FIDO2Ceremony interface {
-	BeginRegistration(ctx context.Context, req *quicbaassdk.FIDO2BeginRegistrationRequest) (*quicbaassdk.FIDO2BeginRegistrationResponse, error)
+	// BeginAddCredential adds a passkey to the account the context's
+	// subject names. The admin account already exists after first boot, so
+	// BeginRegistration, which refuses an existing account, cannot serve it.
+	BeginAddCredential(ctx context.Context) (*quicbaassdk.FIDO2BeginRegistrationResponse, error)
 	FinishRegistration(ctx context.Context, req *quicbaassdk.FIDO2FinishRegistrationRequest) (*quicbaassdk.FIDO2FinishRegistrationResponse, error)
 }
 
@@ -270,6 +275,23 @@ func NewService(params ServiceParams) (*Service, error) {
 // the tenant rides the context, and an unscoped call fails closed.
 func (s *Service) tenantContext(ctx context.Context) context.Context {
 	return sdktransport.ContextWithTenant(ctx, s.tenantID)
+}
+
+// adminContext scopes an SDK call to the operating tenant AND binds the
+// system admin as the authenticated subject, so a ceremony that acts on the
+// caller's own account (BeginAddCredential) acts on the admin's.
+//
+// Binding the admin is only sound because the caller has already proved
+// possession of the admin credential: every caller checks the claim token
+// first, and nothing may reach this method before that check.
+func (s *Service) adminContext(ctx context.Context) context.Context {
+	return quicbaasauth.SubjectIntoContext(s.tenantContext(ctx), interfaces.Subject{
+		ID:            s.adminUsername,
+		Username:      s.adminUsername,
+		TenantID:      s.tenantID,
+		Authenticated: true,
+		IDKind:        interfaces.SubjectIDUsername,
+	})
 }
 
 // Claimed reports whether the admin identity CURRENTLY carries an
@@ -428,11 +450,7 @@ func (s *Service) BeginPasskey(
 	if _, err := s.refuseIfClaimed(ctx); err != nil {
 		return nil, err
 	}
-	return s.ceremony.BeginRegistration(s.tenantContext(ctx),
-		&quicbaassdk.FIDO2BeginRegistrationRequest{
-			Email:       s.adminEmail,
-			DisplayName: s.adminUsername,
-		})
+	return s.ceremony.BeginAddCredential(s.adminContext(ctx))
 }
 
 // FinishPasskey completes the ceremony, materialises the platform-local
@@ -487,7 +505,7 @@ func (s *Service) FinishPasskey(
 	if err != nil {
 		return "", err
 	}
-	credential, err := s.ceremony.FinishRegistration(s.tenantContext(ctx), req)
+	credential, err := s.ceremony.FinishRegistration(s.adminContext(ctx), req)
 	if err != nil {
 		return "", err
 	}
