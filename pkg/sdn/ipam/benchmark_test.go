@@ -191,7 +191,7 @@ func BenchmarkPoolStats_CalculateUtilization(b *testing.B) {
 
 func BenchmarkCalculatePoolSize(b *testing.B) {
 	cidrs := []netip.Prefix{
-		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("198.18.0.0/15"),
 		netip.MustParsePrefix("198.18.0.0/16"),
 		netip.MustParsePrefix("198.18.0.0/24"),
 		netip.MustParsePrefix("198.18.0.0/30"),
@@ -274,7 +274,7 @@ func BenchmarkIsNetworkOrBroadcast(b *testing.B) {
 
 func BenchmarkGetNetworkAddress(b *testing.B) {
 	cidrs := []netip.Prefix{
-		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("198.18.0.0/15"),
 		netip.MustParsePrefix("198.18.0.0/16"),
 		netip.MustParsePrefix("198.18.0.0/24"),
 		netip.MustParsePrefix("2001:db8::/64"),
@@ -290,7 +290,7 @@ func BenchmarkGetNetworkAddress(b *testing.B) {
 
 func BenchmarkGetBroadcastAddress(b *testing.B) {
 	cidrs := []netip.Prefix{
-		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("198.18.0.0/15"),
 		netip.MustParsePrefix("198.18.0.0/16"),
 		netip.MustParsePrefix("198.18.0.0/24"),
 	}
@@ -338,7 +338,7 @@ func BenchmarkGetLastUsableIP(b *testing.B) {
 
 func BenchmarkSplitCIDR(b *testing.B) {
 	cidrs := []netip.Prefix{
-		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("198.18.0.0/15"),
 		netip.MustParsePrefix("198.18.0.0/16"),
 		netip.MustParsePrefix("198.18.0.0/24"),
 	}
