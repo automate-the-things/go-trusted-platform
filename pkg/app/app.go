@@ -567,6 +567,12 @@ type App struct {
 	// (#3466).
 	storageFromFactory bool
 
+	// tpmOnStorage records that OpenTPM built the TPM's blob and
+	// certificate stores on the attached object storage client: when
+	// detachFactory drops that client, the TPM is closed and detached with
+	// it, so it does not keep the stopped factory's client (#3481).
+	tpmOnStorage bool
+
 	// ipamAllocator is the runtime IPAM allocator (not serialized).
 	ipamAllocator ipam.Allocator
 
@@ -1311,24 +1317,63 @@ func (app *App) stopDAOFactory(ctx context.Context) error {
 		// A held factory that stopped is detached, with the handles on
 		// it, so the next Init attempt starts a new factory instead of
 		// reusing the closed one (#3466).
-		app.detachFactory(app.heldStores.storage)
+		withStorage := app.heldStores.storage
 		app.heldStores.factory, app.heldStores.storage = false, false
+		if err := app.detachFactory(withStorage); err != nil {
+			// The TPM on the detached storage client did not close:
+			// it is held, and the next Init attempt closes it again
+			// before opening a replacement.
+			return err
+		}
 	}
 	return nil
 }
 
-// detachFactory drops the DAO factory and the object and certificate stores
-// built on its storage. The object storage client is dropped too when
-// withStorage says the caller created it, or when it was obtained from the
-// factory.
-func (app *App) detachFactory(withStorage bool) {
+// detachFactory drops the DAO factory and every handle built from it, so
+// nothing reaches the stopped factory once a new one starts (#3481):
+//
+//   - the service registry, whose DAOs and device, profile and template
+//     services sit on the factory's client, and the DNS service built with
+//     it;
+//   - the operating tenant adoption made through the factory's IAM, so the
+//     next factory's system tenant is adopted again;
+//   - the object store and the managed certificate store built on the
+//     object storage client.
+//
+// The object storage client is dropped too when withStorage says the caller
+// created it, or when it was obtained from the factory; a client supplied
+// independently stays attached, with everything built on it. With the
+// client, the TPM whose blob and certificate stores sit on it is closed and
+// detached with its certificate store and random source, and the next Init
+// opens it again on the new client. A TPM that does not close stays
+// attached, held, and its error is returned.
+func (app *App) detachFactory(withStorage bool) error {
 	app.daoFactory = nil
+	app.serviceRegistry = nil
+	app.DNSService = nil
+	app.tenantAdopted = false
 	app.ObjectStore = nil
 	app.ManagedCertStore = nil
-	if withStorage || app.storageFromFactory {
-		app.Storage = nil
-		app.storageFromFactory = false
+	if !withStorage && !app.storageFromFactory {
+		return nil
 	}
+	app.Storage = nil
+	app.storageFromFactory = false
+	if !app.tpmOnStorage {
+		return nil
+	}
+	if app.TPM != nil {
+		if err := app.TPM.Close(); err != nil {
+			app.heldStores.tpm = true
+			return &WrappedError{Msg: "close TPM built on the detached storage", Err: err}
+		}
+		app.TPM = nil
+		app.Random = nil
+		app.reopenTPM = true
+	}
+	app.TPMCertStore = nil
+	app.tpmOnStorage = false
+	return nil
 }
 
 // holdFailedFactory handles a factory whose Start failed: a Start that
@@ -1382,8 +1427,9 @@ func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTP
 			// its shutdown succeeds.
 			err = errors.Join(err, stopErr)
 			held.factory, held.storage = true, newStorage || app.storageFromFactory
-		} else {
-			app.detachFactory(newStorage)
+		} else if detachErr := app.detachFactory(newStorage); detachErr != nil {
+			err = errors.Join(err, detachErr)
+			held.tpm = true
 		}
 	}
 	app.heldStores = held
@@ -1940,6 +1986,34 @@ func (app *App) resolveHostname(osHostname func() (string, error)) error {
 // the host network at the moment the datastore starts.
 var initStoresFn = (*App).initStores
 
+// newStoresFactoryFn builds the QuicBaaS factory initStores starts, with
+// the CA injected later; a test replaces it with a fake factory.
+var newStoresFactoryFn = func(app *App) (datastore.LifecycleFactory, error) {
+	return quicbaas.NewFactory(app.QuicBaaSConfig, app.Logger, nil)
+}
+
+// factoryObjectStorageFn obtains the object storage client from the factory
+// initStores started; a test replaces it with one its fake factory serves.
+var factoryObjectStorageFn = (*App).factoryObjectStorage
+
+// factoryObjectStorage returns the object storage client of the started
+// QuicBaaS factory.
+func (app *App) factoryObjectStorage() (objectstorage.Client, error) {
+	dbFactory, ok := app.daoFactory.(*quicbaas.Factory)
+	if !ok {
+		return nil, &MessageError{Msg: fmt.Sprintf("expected *quicbaas.Factory, got %T", app.daoFactory)}
+	}
+	sdkClient := dbFactory.SDKClient()
+	if sdkClient == nil {
+		return nil, &MessageError{Msg: "QuicBaaS SDK client not available for ObjectStorage"}
+	}
+	storage := sdkClient.ObjectStorage()
+	if storage == nil {
+		return nil, &MessageError{Msg: "QuicBaaS ObjectStorage client not available"}
+	}
+	return storage, nil
+}
+
 // initNetworkAndStores is Init's datastore boundary: a clustered
 // datastore's Raft transport binds an address the SDN link bring-up
 // assigns, so initClusterNetwork runs before the stores start (#1702).
@@ -2031,11 +2105,7 @@ func (app *App) initStores() error {
 			slog.String("unix_socket", app.QuicBaaSConfig.UnixSocket),
 			slog.String("data_dir", app.QuicBaaSConfig.DataDir))
 
-		daoFactory, err := quicbaas.NewFactory(
-			app.QuicBaaSConfig,
-			app.Logger,
-			nil, // CA injected later
-		)
+		daoFactory, err := newStoresFactoryFn(app)
 		if err != nil {
 			return &WrappedError{Msg: "failed to create QuicBaaS factory", Err: err}
 		}
@@ -2075,18 +2145,12 @@ func (app *App) initStores() error {
 
 		// Get ObjectStorage client from the started QuicBaaS factory
 		if app.Storage == nil {
-			dbFactory, ok := app.daoFactory.(*quicbaas.Factory)
-			if !ok {
-				return &MessageError{Msg: fmt.Sprintf("expected *quicbaas.Factory, got %T", app.daoFactory)}
+			storage, err := factoryObjectStorageFn(app)
+			if err != nil {
+				return err
 			}
-			sdkClient := dbFactory.SDKClient()
-			if sdkClient == nil {
-				return &MessageError{Msg: "QuicBaaS SDK client not available for ObjectStorage"}
-			}
-			app.Storage = sdkClient.ObjectStorage()
-			if app.Storage == nil {
-				return &MessageError{Msg: "QuicBaaS ObjectStorage client not available"}
-			}
+			app.Storage = storage
+			// Obtained from the factory: detached with it (#3466).
 			app.storageFromFactory = true
 		}
 	}
@@ -2573,6 +2637,7 @@ func (app *App) OpenTPM(initialize bool) error {
 		if err != nil {
 			return err
 		}
+		app.tpmOnStorage = app.Storage != nil
 		// Wrap the object store for go-xkms compatibility
 		tpmObjectStoreAdapter := object.NewXKMSObjectAdapter(tpmObjectStore)
 		// Always create the certificate store - it's used as a fallback when NVRAM fails
