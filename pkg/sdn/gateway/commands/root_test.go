@@ -1,7 +1,9 @@
 package commands
 
 import (
+	"bytes"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -66,6 +68,38 @@ func TestVersionCommandProperties(t *testing.T) {
 
 func TestVersionCommandExecutes(t *testing.T) {
 	versionCmd.Run(versionCmd, []string{})
+}
+
+// TestVersionCommandPrintsCommitStampsOnly checks that `gatewayd version`
+// prints the commit's stamps and nothing that names the builder or the
+// checkout: no build user and no branch (reproducible-builds).
+func TestVersionCommandPrintsCommitStampsOnly(t *testing.T) {
+	origDate, origTag, origHash := BuildDate, GitTag, GitHash
+	defer func() { BuildDate, GitTag, GitHash = origDate, origTag, origHash }()
+	BuildDate = "2026-12-22T14:52:52Z"
+	GitTag = "v0.2.0-alpha"
+	GitHash = "c0fb18299dc492b686b8aa0951a275dee423e1ea"
+
+	var out bytes.Buffer
+	versionCmd.SetOut(&out)
+	defer versionCmd.SetOut(nil)
+	versionCmd.Run(versionCmd, []string{})
+
+	got := out.String()
+	for _, want := range []string{
+		"Build Date:\t\t2026-12-22T14:52:52Z\n",
+		"Git Tag:\t\tv0.2.0-alpha\n",
+		"Git Hash:\t\tc0fb18299dc492b686b8aa0951a275dee423e1ea\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("version output lacks %q:\n%s", want, got)
+		}
+	}
+	for _, banned := range []string{"Build User", "Git Branch"} {
+		if strings.Contains(got, banned) {
+			t.Errorf("version output names %q, which is not a function of the commit:\n%s", banned, got)
+		}
+	}
 }
 
 func TestServeCommandProperties(t *testing.T) {
