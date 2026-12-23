@@ -46,6 +46,13 @@ surfaces:
     owner: pkg/api/daemon
     guard: rest-daemon-route-golden
 
+  - name: pre-unseal-rest-api
+    description: The routes platformd serves on its loopback HTTP listener and its Unix socket before the barrier is unsealed (/healthz, /init, /unseal) and the methods each accepts.
+    version: release
+    level: stable
+    owner: pkg/api/daemon
+    guard: rest-init-route-golden
+
   - name: platformctl-commands
     description: The platformctl commands and their flags, flag types and defaults.
     version: release
@@ -117,25 +124,29 @@ guards:
     status: built
     test: pkg/api/daemon.TestDaemonREST_EveryRouteStillExists
 
+  - id: rest-init-route-golden
+    status: built
+    test: pkg/api/daemon.TestInitOnlyServer_EveryRouteStillExists
+
   - id: sdk-api-diff
-    status: planned
-    plan: docs/plans/2993.md slice 2 (sdk-api-diff)
+    status: built
+    test: sdk/go/internal/apisurface.TestExportedAPI_MatchesGolden
 
   - id: proto-breaking
     status: planned
     plan: docs/plans/2993.md slice 3 (proto-breaking)
 
   - id: cli-command-golden
-    status: planned
-    plan: docs/plans/2993.md slice 4 (cli-and-output-goldens)
+    status: built
+    test: pkg/cli/commands/surface.TestCommandTree_MatchesGolden
 
   - id: cli-json-golden
-    status: planned
-    plan: docs/plans/2993.md slice 4 (cli-and-output-goldens)
+    status: built
+    test: pkg/cli/commands/surface.TestJSONOutput_MatchesGolden
 
   - id: format-fixtures
-    status: planned
-    plan: docs/plans/2993.md slice 5 (format-fixtures)
+    status: built
+    test: pkg/arch.TestFormatFixtures_EveryListedFormatIsRead
 
 # Format version constants that never leave one release: both the writer and
 # the reader ship in the same release, so a change needs no guard. Each entry

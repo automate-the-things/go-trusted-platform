@@ -25,6 +25,19 @@ type indexServingStore[I any] struct {
 	mu      sync.Mutex
 	data    map[string][]byte
 	indexes map[string]storeIndex
+	scans   int // Scan and List calls: reads of a whole key prefix
+}
+
+// scanCounter is the indexServingStore seen through its scan count, which a
+// test reads to assert that an indexed lookup made no full scan.
+type scanCounter interface {
+	scanCount() int
+}
+
+func (s *indexServingStore[I]) scanCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.scans
 }
 
 // storeIndex is one registered index: the key prefix it covers and the JSON
@@ -33,6 +46,7 @@ type storeIndex struct {
 	prefix string
 	fields []string
 	unique bool
+	sparse bool // a document whose indexed field is empty is not indexed
 	fold   bool // case-insensitive: string values compare lower-cased
 }
 
@@ -46,7 +60,7 @@ func (idx storeIndex) values(doc []byte) ([][]byte, bool) {
 	vals := make([][]byte, 0, len(idx.fields))
 	for _, f := range idx.fields {
 		b, ok := fieldBytes(fields[f])
-		if !ok {
+		if !ok || (idx.sparse && len(b) == 0) {
 			return nil, false
 		}
 		vals = append(vals, idx.norm(b))
@@ -163,6 +177,7 @@ func (s *indexServingStore[I]) sortedKeys(prefix string) []string {
 
 func (s *indexServingStore[I]) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
 	s.mu.Lock()
+	s.scans++
 	keys := s.sortedKeys(prefix)
 	vals := make([][]byte, len(keys))
 	for i, k := range keys {
@@ -180,6 +195,7 @@ func (s *indexServingStore[I]) Scan(_ context.Context, prefix string, fn func(ke
 func (s *indexServingStore[I]) List(_ context.Context, prefix string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.scans++
 	return s.sortedKeys(prefix), nil
 }
 
@@ -240,11 +256,13 @@ func (s *indexServingStore[I]) RegisterEntityIndexes(entityType string, indexes 
 			name = entityType + "." + strings.Join(fieldNames, "_")
 		}
 		unique := v.FieldByName("Unique")
+		sparse := v.FieldByName("Sparse")
 		caseSensitive := v.FieldByName("CaseSensitive")
 		s.indexes[name] = storeIndex{
 			prefix: prefix,
 			fields: fields,
 			unique: unique.IsValid() && unique.Kind() == reflect.Bool && unique.Bool(),
+			sparse: sparse.IsValid() && sparse.Kind() == reflect.Bool && sparse.Bool(),
 			fold:   !caseSensitive.IsValid() || caseSensitive.Kind() != reflect.Bool || !caseSensitive.Bool(),
 		}
 	}

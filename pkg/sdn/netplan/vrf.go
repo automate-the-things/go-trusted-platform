@@ -14,25 +14,25 @@
 package netplan
 
 // IP-VRF numbers (owner ruling 2040). A tenant's IP-VRF in environment E
-// carries the L3VNI L3VNIBase + E·VNIBlock + t, where t is the tenant's VRF
+// carries the L3VNI l3vniBase + E·VNIBlock + t, where t is the tenant's VRF
 // number, 1-MaxTenantVRF. t = 0 is the platform-services VRF of the
 // environment. With E at most MaxEnvironment (40) the largest L3VNI is
 // 14,099,999, below the 24-bit VNI limit (16,777,215), and every L3VNI is
 // above every overlay VNI E·VNIBlock+n (at most 4,099,999).
 const (
-	// L3VNIBase is the first L3VNI: the platform-services VRF of
+	// l3vniBase is the first L3VNI: the platform-services VRF of
 	// environment 0, which is not a valid environment.
-	L3VNIBase uint32 = 10_000_000
+	l3vniBase uint32 = 10_000_000
 
 	// MaxTenantVRF is the highest tenant VRF number in an environment.
 	MaxTenantVRF uint32 = VNIBlock - 1
 )
 
 // PlatformL3VNI returns the L3VNI of the platform-services VRF of the
-// plan's environment: L3VNIBase + E·VNIBlock. It maps to no tenant VRF
+// plan's environment: l3vniBase + E·VNIBlock. It maps to no tenant VRF
 // number.
 func (p *Plan) PlatformL3VNI() uint32 {
-	return L3VNIBase + uint32(p.env.ID)*VNIBlock
+	return l3vniBase + uint32(p.env.ID)*VNIBlock
 }
 
 // TenantL3VNI returns the L3VNI of tenant VRF number t in the plan's
