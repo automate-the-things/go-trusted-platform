@@ -16,7 +16,8 @@
 // Owner ruling 1234 approves this table for four operations; the Tenant
 // approved a fifth, quicbaas.Secrets/UpdateStatus, on 2026-11-26. The
 // go-quicbaas v0.16.8 embedded transport routes every Secrets method, so the
-// Secrets/Rotate and Secrets/UpdateStatus rows are retired. No others;
+// Secrets/Rotate and Secrets/UpdateStatus rows are retired, and it routes
+// IAM.User AssignRole and RevokeRole, so those two rows are retired too. No others;
 // a row that starts passing fails the gate; delete this file and its call
 // sites with the go-quicbaas tag that routes them. The #2735 brief (PR
 // #3436, ruling 1234 table) adds the five IAM group CRUD rows: the
@@ -34,8 +35,6 @@ import (
 // The go-quicbaas methods the embedded transport does not route at the
 // pinned tag (owner ruling 1234).
 const (
-	MethodIAMUserAssignRole = "quicbaas.IAM.User/AssignRole"
-	MethodIAMUserRevokeRole = "quicbaas.IAM.User/RevokeRole"
 	MethodIAMGroupAddMember = "quicbaas.IAM.Group/AddMember"
 )
 
@@ -73,18 +72,8 @@ type KnownGapRow struct {
 	Refusal string
 }
 
-// KnownGaps is the ruling-1234 table: exactly these eight rows, no others.
+// KnownGaps is the ruling-1234 table: exactly these six rows, no others.
 var KnownGaps = map[string]KnownGapRow{
-	MethodIAMUserAssignRole: {
-		Reason:    "the embedded transport has no quicbaas.IAM.User route at the pinned go-quicbaas tag",
-		RemovedBy: KnownGapsRemovedBy,
-		// go-quicbaas v0.16.2 serves AssignRole on gRPC-UDS.
-		ServedOn: []string{"gRPC-UDS"},
-	},
-	MethodIAMUserRevokeRole: {
-		Reason:    "the embedded transport has no quicbaas.IAM.User route at the pinned go-quicbaas tag",
-		RemovedBy: KnownGapsRemovedBy,
-	},
 	MethodIAMGroupAddMember: {
 		Reason:    "the embedded transport has no quicbaas.IAM.Group route at the pinned go-quicbaas tag",
 		RemovedBy: KnownGapsRemovedBy,
