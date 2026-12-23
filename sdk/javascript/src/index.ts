@@ -885,6 +885,15 @@ export type {
   ListGatewayStateResponse,
 } from './types/gateway.js';
 
+// Tenant barrier types: the three barrier calls of TenantService.
+export type {
+  InitTenantBarrierRequest,
+  InitTenantBarrierResponse,
+  UnsealTenantBarrierRequest,
+  UnsealTenantBarrierResponse,
+  SealTenantBarrierResponse,
+} from './types/tenant.js';
+
 // SDN types
 export type {
   BridgeType,
