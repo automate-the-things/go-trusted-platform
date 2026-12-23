@@ -12,9 +12,11 @@ consumes exactly these shapes.
 Shared shapes:
 
 - **tenant** — `{id, name, display_name, state, created_at, updated_at,
-  compute_quota, network_quota, storage_quota}`, plus `dek_path`, `labels` and
-  `annotations` when set. `state` is one of `created`, `active`, `suspended`,
-  `deleting`, `deleted`. Times are RFC 3339.
+  compute_quota, network_quota, storage_quota}`, plus `dek_path`, `labels`,
+  `annotations` and `isolation_class` when set. `state` is one of `created`,
+  `active`, `suspended`, `deleting`, `deleted`. `isolation_class` is
+  `shared-network` or `dedicated-cluster`, and is left out for a tenant that has
+  no class. Times are RFC 3339.
 - **compute** — `{max_vms, max_containers, max_vcpus, max_memory_mb}`.
 - **network** — `{max_bridges, max_ports, max_bandwidth_mbps}`.
 - **storage** — `{max_volumes_gb, max_snapshots}`.
