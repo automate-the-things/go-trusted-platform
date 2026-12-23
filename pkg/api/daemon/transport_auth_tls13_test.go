@@ -18,6 +18,7 @@ package daemon
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"net"
 	"testing"
 
@@ -36,11 +37,28 @@ func TestNewServerTLSConfig_RefusesATLS12Client(t *testing.T) {
 	}
 }
 
+// TestHandshakeAsTLS12Client_SucceedsAgainstATLS12Floor proves the TLS 1.2
+// client is refused above only for its version: put the server's floor back
+// to TLS 1.2 and the same client completes the handshake.
+func TestHandshakeAsTLS12Client_SucceedsAgainstATLS12Floor(t *testing.T) {
+	cfg, err := newServerTLSConfig(DefaultConfig(), transportREST, testServerTLSCertificate(t))
+	require.NoError(t, err)
+	cfg.MinVersion = tls.VersionTLS12
+	require.NoError(t, handshakeAsTLS12Client(t, cfg))
+}
+
 // handshakeAsTLS12Client runs the server side of cfg against a client that
 // speaks TLS 1.2 at most, over an in-memory pipe, and returns the server's
 // handshake error.
 func handshakeAsTLS12Client(t *testing.T, cfg *tls.Config) error {
 	t.Helper()
+	// The client trusts the server's own certificate and names the host in
+	// it, so the protocol version is the only thing that can fail.
+	leaf, err := x509.ParseCertificate(testServerTLSCertificate(t).Certificate[0])
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+
 	client, server := net.Pipe()
 	t.Cleanup(func() {
 		_ = client.Close()
@@ -48,10 +66,10 @@ func handshakeAsTLS12Client(t *testing.T, cfg *tls.Config) error {
 	})
 	go func() {
 		_ = tls.Client(client, &tls.Config{
-			ServerName:         "server.example.internal",
-			InsecureSkipVerify: true, // the version is under test, not the certificate
-			MinVersion:         tls.VersionTLS12,
-			MaxVersion:         tls.VersionTLS12,
+			ServerName: "localhost",
+			RootCAs:    roots,
+			MinVersion: tls.VersionTLS12,
+			MaxVersion: tls.VersionTLS12,
 		}).Handshake()
 		_ = client.Close()
 	}()
