@@ -48,6 +48,7 @@ service SDNService {
 
   // Policy operations
   rpc ApplyPolicy(ApplyPolicyRequest) returns (ApplyPolicyResponse);
+  rpc CreatePolicy(CreatePolicyRequest) returns (CreatePolicyResponse);
   rpc GetPolicy(GetPolicyRequest) returns (GetPolicyResponse);
   rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse);
   rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse);
@@ -186,5 +187,3 @@ owner offset outside 9–99, reserved name, unaudited privileged path,
 required built-in deleted); `ALREADY_EXISTS` for a zone that exists (the
 built-ins always do); `NOT_FOUND` for an unknown zone;
 `FAILED_PRECONDITION` when the daemon has no zone service.
-
-`AssignNetworkZone` was removed with #708: networks are zones.

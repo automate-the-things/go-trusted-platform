@@ -1,6 +1,6 @@
 # SDN — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md). The edge gateway is a separate feature —
@@ -36,7 +36,8 @@ plus a handful of files at the root.
 
 `pkg/switch/` is separate and small: physical switch management — `ssh.go`,
 `ssh_manager.go`, `cisco_nexus.go`, `factory.go`, `manager_factory.go`,
-`noop.go`, `noop_manager.go`, `service.go`, `types.go`, `errors.go`.
+`noop.go`, `noop_manager.go`, `memory_manager.go`, `port_name.go`,
+`service.go`, `types.go`, `errors.go`.
 
 `pkg/sdn/netlink` is one of the packages `make test` deliberately excludes
 because it needs real host networking; it is covered by `make integration-test`.
@@ -49,7 +50,7 @@ This is the feature's core, and the thing most likely to be got wrong.
 authorised because the device on it presented a valid IDevID certificate, not
 because a RADIUS server said so. Nothing in `pkg/sdn/policy` speaks EAP.
 
-`PortState` (`pkg/sdn/policy/types.go:26`) is an `int` with eight values:
+`PortState` (`pkg/sdn/policy/types.go`) is an `int` with eight values:
 
 | Constant | `String()` | Meaning |
 |---|---|---|
@@ -63,7 +64,7 @@ because a RADIUS server said so. Nothing in `pkg/sdn/policy` speaks EAP.
 | `PortStateBlocked` | `blocked` | Blocked on policy violation |
 
 **Transitions are an explicit allowlist**, not free movement
-(`pkg/sdn/policy/state.go:186`):
+(`validateTransition` in `pkg/sdn/policy/state.go`):
 
 ```
 unconnected   -> provisioning | blocked
@@ -103,7 +104,7 @@ nothing knows about carries no authorisation.
 
 ## 3. Configuration
 
-`sdn.Config` (`pkg/sdn/config.go:170`) carries `Enabled`, `Controller`,
+`sdn.Config` (`pkg/sdn/config.go`) carries `Enabled`, `Controller`,
 `Environment` (a `netplan.Environment`), `Zones`, and the nested `OVSConfig`
 (with its `DPDKConfig`), `IPAMConfig` (with its `PoolConfig` list),
 `DHCPConfig`, `OverlayConfig`, `GatewayConfig`, `fabric.FabricConfig`,
@@ -146,7 +147,7 @@ An override moves one zone; it cannot land on another zone's VLAN or subnet,
 in the IPAM pool, or in a reserved range. The plan refuses the whole
 configuration rather than guessing.
 
-### The terminal of an allow rule (#567)
+### The terminal of an allow rule
 
 `zoneflows.ZoneFlowConfig.Terminal`, `zoneflows.MatrixRuleConfig.Terminal`,
 `policy.ZoneFlowManagerConfig.Terminal` and `policy.Config.Terminal` carry one
@@ -160,8 +161,8 @@ inside the gateway's own pipeline. The bridge `external_ids` keys
 (`zoneflows.PipelineOwnerKey`, `PipelineTerminalKey`) and
 `zoneflows.TerminalForBridge` are the shared definition both daemons read;
 platformd's `pipelineTerminalForBridge` (`pkg/daemon/commands/quarantine_init.go`)
-observes the owner and keeps the terminal `normal` until owner-change
-reconcile lands.
+observes the owner and keeps the terminal `normal`: it does not reconcile a
+change of owner.
 
 ## 4. Invariants
 
@@ -192,16 +193,10 @@ reconcile lands.
    its flows in the ovs-ofctl grammar. `pkg/sdn/ovs` (`parseMatchString`,
    `parseActions`) encodes them to OpenFlow itself, and an unknown match field
    or action is an error (`unsupported match field` / `unsupported action`),
-   never skipped. Until #718 the encoder skipped what it did not know, so flows
-   were installed broader or weaker than written, and the logs said nothing:
-   - the zone compiler's `ipv6_dst` matches and ICMPv6 `icmp_type`
-     allowances (invariant 5) were installed without those fields;
-   - the NAT service's per-uplink `load:N->NXM_NX_REG0[]` / `reg0=N`
-     selection never reached OVS;
-   - the load balancer's reply mark and `resubmit` were dropped;
-   - the compute adapter's `set_field:` actions were dropped.
+   never skipped: a skipped field would install a flow broader or weaker than
+   written.
 
-   The grammar now covers:
+   The grammar covers:
    - `regN=V[/M]` matches;
    - `icmp_type`/`icmp_code` (ICMPv6 under `nw_proto=58`);
    - `ipv6_src`/`ipv6_dst` (address or prefix);
@@ -210,12 +205,12 @@ reconcile lands.
      `set_field:V->{eth,ip}_{src,dst}`;
    - `vlan_vid=V[/M]`, the raw OXM VLAN_VID: `vlan_vid=0x1000/0x1000`
      matches every tagged frame, which `dl_vlan` cannot say. The NAT64
-     hand-off uses it to strip the tag of exactly those frames (#614).
+     hand-off uses it to strip the tag of exactly those frames.
 
-   An unparseable cookie is `ErrInvalidCookie`, never cookie 0 (#614). The
+   An unparseable cookie is `ErrInvalidCookie`, never cookie 0. The
    cookie is how a flow's owner deletes it.
 
-   The new encodings are pinned against `ovs-ofctl parse-actions`
+   The encodings are pinned against `ovs-ofctl parse-actions`
    (`pkg/sdn/ovs/flow_grammar_test.go`, `pkg/sdn/openflow/nicira_test.go`).
    A flow dump's `table=` and `cookie=V/M` scope the stats request; they are
    not match fields.
@@ -235,10 +230,10 @@ A port the fabric has never seen is not a fail-closed subject: there is no
 port to hold closed, so enrollment does not fail on it (§2) — enforcement
 attaches when the port appears.
 
-**Bridge addressing is the sixth fail-closed path.** `App.initZoneAddresses`
-(`pkg/app/sdn.go:953`) gives each zone address its own internal OVS port,
+**Bridge addressing fails closed.** `App.initZoneAddresses`
+(`pkg/app/sdn.go`) gives each zone address its own internal OVS port,
 `zone<VLAN>`, and brings it up. Before it assigns the address it calls
-`App.guardBridgeAddress` (`pkg/app/sdn_dad.go:115`), which probes the segment
+`App.guardBridgeAddress` (`pkg/app/sdn_dad.go`), which probes the segment
 for that address: `arp.DuplicateAddressDetector.Check` sends three
 RFC 5227 ARP probes on the zone port — sender protocol address
 `0.0.0.0`, so no receiver caches the probe itself — and listens one second
@@ -266,8 +261,7 @@ The refusal is narrow by design, and the boundaries matter:
 - **There is no opt-out knob; there is a shared-address declaration.** The
   guard is always on. The one protocol the platform runs that deliberately
   shares an address between two stations is the gateway's VRRPv3 speaker
-  (`pkg/sdn/fhrp`, RFC 5798 — epic #553, handbook amendment
-  jeremyhahn/handbook#39). It declares each virtual address to the detector
+  (`pkg/sdn/fhrp`, RFC 5798). It declares each virtual address to the detector
   with `arp.WithSharedAddress(ip, virtualMAC)`: a defence of that address
   from the group's virtual MAC (`00:00:5e:00:01:{vrid}` / `00:00:5e:00:02:{vrid}`)
   is accepted, a defence from any other MAC is still a `ConflictError`, and
@@ -282,7 +276,7 @@ Quarantine never degrades silently. Three rules, all enforced:
 
 0. **A present-but-unreadable zone extension is invalid policy input.**
    Only a genuinely absent `OIDTPNetworkZone` extension falls back to the
-   profile zone (pre-Z3 compatibility). A malformed extension makes
+   profile zone. A malformed extension makes
    `buildPortPolicy` build no policy and return
    `ErrZoneExtensionInvalid` — it never falls open to the trusted policy.
 
@@ -342,7 +336,7 @@ without hardware.
 BGP routing policy is tested against two real GoBGP speakers peered over
 loopback in the same process (`pkg/sdn/bgp/policy_session_test.go`), not
 against the mock server. A mock accepts whatever policy it is handed, which is
-how a per-peer policy GoBGP never applies passed every test until #717. The
+how a per-peer policy GoBGP never applies can pass every test. The
 session tests assert what each speaker's RIB and adjacency tables actually hold:
 an out-of-allowlist route is present in Adj-RIB-In and absent from the RIB, and
 an out-of-allowlist export is absent from Adj-RIB-Out and from the peer, for an
@@ -355,20 +349,17 @@ condition with a bound.
 BGP peer health is tested by calling `PeerManager.checkPeerHealth` directly:
 what the subtests assert is what a health check does to a peer, which is a
 property of the check and not of how many checks fit inside a wall-clock window.
-The old form slept 200ms against a 50ms interval and, on a loaded host, landed
-on the wrong element of the mock's scripted state list (issue #223). One subtest
+One subtest
 still runs the monitor to pin that the ticker performs checks at all; it
 advances on `GetPeerState` calls observed through the mock speaker, so the
 interval only sets how fast they arrive. `StopHealthMonitor` joins the monitor
 goroutine, so the post-stop read is not a race.
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(searched 2026-10-15), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide.
-
 ## 8. Observability
 
-`pkg/sdn/policy/monitor.go` watches port state. Flow logs stream over gRPC as
+`CertificateMonitor` (`pkg/sdn/policy/monitor.go`) rechecks the certificates of
+ports that hold a policy, and blocks a port whose certificate has expired or was
+revoked. It runs when the engine is built with `EnableMonitoring`. Flow logs stream over gRPC as
 `SDNService.StreamFlowLogs` — the only streaming RPC in the SDN service, and
 the right tool when you need to see what the datapath is actually doing rather
 than what the control plane believes.
@@ -400,18 +391,19 @@ bring-up, before any transport is listening, so the event is replayed when the
 daemon wires its event stream and a client that connects later will not see
 it — but it can read the component at any time.
 
-## 9. IPsec transport: the build and what the spike measured (#716)
+## 9. IPsec transport: the build and what was measured
 
-The overlay's IPsec transport (release plan §5.2, #709) rests on four things:
+The overlay's IPsec transport rests on four things:
 
 - a strongSwan build the platform owns;
 - charon signing with keys held behind the go-xkms PKCS#11 module;
 - GoBGP features the route reflectors need;
 - kernels that carry the datapath.
 
-Spike S (#716) built the first, measured the other three, and pinned what it
-found in tests. Nothing in this section is wired into platformd yet; the
-control path (`pkg/sdn/ipsec`, VICI) is #709.
+Tests pin what this section states. The control path is `pkg/sdn/ipsec`, over
+VICI. platformd starts it (`startOverlay`,
+`pkg/api/daemon/overlay_ipsec.go`) when `overlay.ipsec.enabled` is set, and
+gatewayd uses it for its overlay (`ipsec.NewEVPNService`).
 
 ### 9.1 The strongSwan build
 
@@ -429,12 +421,12 @@ README carries the detail.
   pem revocation constraints updown`, built with `--disable-defaults
   --disable-ikev1`.
   - The package step fails if any other plugin is installed.
-  - The plan's "openssl, pkcs11, swanctl, vici only" is honoured for crypto,
-    keys and control. The rest are the infrastructure charon cannot run
+  - `openssl`, `pkcs11` and `vici` carry crypto, keys and control. The rest
+    are the infrastructure charon cannot run
     without: `nonce` (IKE nonces), `kernel-netlink` (XFRM), `socket-default`
     (UDP 500/4500), `pem`, `revocation` (CRL checks, for
     `revocation=strict`), `constraints` (the tunnel CA's name constraints)
-    and `updown` (the identity check the plan puts in the updown hook).
+    and `updown` (the per-CHILD_SA script hook).
   - `counters` is forced on by configure whenever `vici` is enabled.
   - There is deliberately no `x509` plugin. The openssl plugin decodes X.509
     certificates and CRLs (`CERT_DECODE` for `CERT_X509`/`CERT_X509_CRL`).
@@ -451,7 +443,7 @@ README carries the detail.
 - **Plugin load order.** charon loads its plugins, the PKCS#11 provider
   included, *before* it drops root. A provider that authenticates its caller
   at `C_Initialize` therefore sees uid 0. The node-local xkms server's
-  SO_PEERCRED check (plan §5.2) must allow for this, or authenticate per
+  SO_PEERCRED check must allow for this, or authenticate per
   session.
 - **ML-KEM.** Alpine 3.22's OpenSSL provides ML-KEM-768 through the openssl
   plugin. The suite negotiates
@@ -459,9 +451,9 @@ README carries the detail.
   for IKE and `aes256gcm16-ecp384-ke1_mlkem768-esn` for the CHILD_SA. No `ml`
   plugin is needed.
 - **arm64.** The arm64 apk builds natively under binfmt/qemu-user. That
-  requires the qemu that `make binfmt` now registers (`tonistiigi/binfmt`,
-  qemu 10.2.3, pinned by digest). Under the qemu 7.2 that `make init` used to
-  register (`multiarch/qemu-user-static`), Alpine's gcc 14 segfaulted in `cc1`
+  requires the qemu that `make binfmt` registers (`tonistiigi/binfmt`,
+  qemu 10.2.3, pinned by digest). Under qemu 7.2
+  (`multiarch/qemu-user-static`), Alpine's gcc 14 segfaulted in `cc1`
   and `collect2` on two consecutive builds.
 
 ### 9.2 PKCS#11 on musl: the module cannot be loaded in-process
@@ -493,17 +485,16 @@ neither of which the platform can change:
   arguments, while Go's c-shared `rt0` reads argc, argv and envp from them,
   as glibc passes.
 
-Both are golang/go#13492, still open. Preloading avoids the first only by
+Both are golang/go#13492. Preloading avoids the first only by
 relying on undefined register contents for the second, so it is not an option.
 
-The plan's fallback as written ("`p11-kit server` hosting the module") does not
-work on musl either: p11-kit's server is a musl process that dlopens the
-module. It works only when the server is a glibc process. #709 packages that
-host as a glibc root filesystem beside the musl userland (§9.6). charon's side
+A musl `p11-kit server` hosting the module does not work either: it is a musl
+process that dlopens the module. It works only when the server is a glibc
+process. The platform packages that host as a glibc root filesystem beside the musl userland (§9.6). charon's side
 is `pkcs11 { modules { xkms { path = /usr/lib/pkcs11/p11-kit-client.so } } }`,
 plus `P11_KIT_SERVER_ADDRESS` in `/etc/conf.d/charon`.
 
-Three defects stood between that path and a working IKE_AUTH:
+That path needs three things for a working IKE_AUTH:
 
 1. **p11-kit RPC versions must match (≥ 0.26 on both ends).** Alpine 3.22's
    client is 0.26.2. Against a 0.24.1 (Debian bookworm) or 0.25.5 (trixie)
@@ -511,32 +502,27 @@ Three defects stood between that path and a working IKE_AUTH:
    `CKA_ID 01` arrives as `01000000`, labels disappear and key usage becomes
    `none`. 0.26.2 (Ubuntu 26.04) and 0.26.5 (sid) servers are correct. The
    module host is Ubuntu 26.04 for this reason, and §9.6 enforces the pin.
-2. **go-xkms: offline mode could not be initialized again after
+2. **The go-xkms module must accept `C_Initialize` again after
    `C_Finalize`.** p11-kit's server initializes, finalizes and initializes
-   every provider, so the second `C_Initialize` returned
-   `CKR_DEVICE_ERROR`. Fixed in go-xkms#1387.
-3. **go-xkms: raw `CKM_ECDSA` failed on every Go 1.27 build.** Go 1.27's
-   `ecdsa.PrivateKey.Sign` refuses `crypto.Hash(0)`. strongSwan's pkcs11
-   plugin hashes locally and always signs with raw `CKM_ECDSA`, so charon's
-   IKE_AUTH failed with `C_Sign() failed: FUNCTION_FAILED`. Fixed in go-xkms
-   v0.48.0-alpha: #1387 fixed the module's offline path, and #1388 has the
-   service infer the hash of a raw digest from its length.
+   every provider. Before go-xkms v0.48.0-alpha the second `C_Initialize`
+   returns `CKR_DEVICE_ERROR` in offline mode.
+3. **The go-xkms module must sign raw `CKM_ECDSA`.** strongSwan's pkcs11
+   plugin hashes locally and always signs with raw `CKM_ECDSA`, and Go 1.27's
+   `ecdsa.PrivateKey.Sign` refuses `crypto.Hash(0)`. Before go-xkms
+   v0.48.0-alpha, IKE_AUTH fails with `C_Sign() failed: FUNCTION_FAILED`.
 
 The suite builds the module from `IPSEC_XKMS_VERSION`, go-xkms
 **v0.48.0-alpha**, the first release with both fixes. In that release the raw
-`NONE` ECDSA path infers the digest's hash from its length (go-xkms#1388):
+`NONE` ECDSA path infers the digest's hash from its length:
 28, 32, 48 or 64 bytes, which covers strongSwan's SHA-2 digests. The go-xkms
-that go.mod resolves (v0.17.0-alpha) predates both fixes, and the platform
-catches up when go-quicbaas adopts that release.
+that go.mod resolves (v0.17.0-alpha) predates both fixes.
 
 **Also observed:** `pkcs11-tool --keypairgen` leaves the token's private key
-`extractable`. A sign-only IKE key should be created non-extractable by the
-xkms KMS API that sets its label and CKA_ID (plan §5.2, PR 0).
+`extractable`. A sign-only IKE key should be created non-extractable.
 
-**TPM2 vs software.** The spike's token is the module's offline (embedded)
+**TPM2 vs software.** The suite's token is the module's offline (embedded)
 mode: a software key store, sealed under the user PIN (`passphrase`). Offline
-mode has no TPM2 backend. A TPM2-held IKE key comes with the node-local xkms
-server (plan §5.2), which this spike does not have yet.
+mode has no TPM2 backend, so the suite does not test a TPM2-held IKE key.
 
 ### 9.3 The ipsec integration suite
 
@@ -600,43 +586,39 @@ demonstrate.
 
 - **RT-Constrain (RFC 4684) filters EVPN routes per peer.**
   - Once a peer has negotiated RTC, every non-RTC path to it is dropped unless
-    one of its route targets matches that peer's membership
-    (`pkg/server/server.go:487-500`, `peer.go:538-550`).
-  - EVPN is in the route-target index (`isVPNFamily`,
-    `internal/pkg/table/table.go:262-272`). A new membership re-advertises
-    the matching EVPN routes (`server.go:1351-1430`).
-  - Membership is reflected to route-reflector clients (`peer.go:577`).
+    one of its route targets matches that peer's membership.
+  - EVPN is in the route-target index (`isVPNFamily` in
+    GoBGP). A new membership re-advertises
+    the matching EVPN routes.
+  - Membership is reflected to route-reflector clients.
   - A VTEP originates its membership in the global RIB with `AddPath` of
-    `NewRouteTargetMembershipNLRI`, with no GoBGP VRFs, which fits the plan's
-    model.
+    `NewRouteTargetMembershipNLRI`, with no GoBGP VRFs.
   - `TestRealGoBGP_RTConstrainFiltersEVPN`: a reflector with clients A, B
     and C. B, which joined only RT 100, never receives A's RT 200 route,
     while C, which joined RT 200, does. B receives it once it joins.
 - **Dynamic neighbours.**
   - An incoming session with no configured neighbour is matched to the
-    longest dynamic-neighbour prefix (`server.go:445-465`). It is built from
+    longest dynamic-neighbour prefix. It is built from
     the peer group's configuration, including families, RR client, policy
-    and BFD (`peer.go:67-97`, `server.go:347-380`).
+    and BFD.
   - Anything else is accepted and then closed before a byte is sent.
   - `TestRealGoBGP_DynamicNeighborsAdmitOnlyTheFabric`: a VTEP inside
     `127.0.0.0/29` establishes EVPN with a reflector that has no configured
     neighbours, and an address outside the prefix gets EOF with zero bytes.
 - **Gaps** to design around:
   - `ListPeer` reports a dynamic peer's address only in
-    `State.NeighborAddress` (`Conf` stays zero, `peer.go:68-80`).
+    `State.NeighborAddress` (`Conf` stays zero).
   - Dynamic prefixes are ordered by comparing masks as strings, so keep one
     fabric prefix per family.
   - A refused speaker produces no FSM event.
-  - Admission is by source address alone. The plan's per-neighbour checks
+  - Admission is by source address alone. Per-neighbour checks
     (certificate SAN equals session address, allowed RTs and VNIs) are the
     platform's to add.
   - **One speaker per process, or start them all before any peers.** GoBGP
     keeps its route-selection options in package variables
     (`table.SelectionOptions`, `table.UseMultiplePaths`). `StartBgp` writes
-    them (`server.go:2697-2698`) and every server's FSM reads them
-    (`table_manager.go:379`). A second `BgpServer` started in the same
-    process while the first has a session up is a data race, and CI's race
-    job caught it in this spike's test. Its options would also silently
+    them and every server's FSM reads them. A second `BgpServer` started in the same
+    process while the first has a session up is a data race. Its options would also silently
     replace the first's. A node that runs an RR and a VTEP speaker in one
     platformd must therefore give both the same options and start both
     before either peers.
@@ -644,7 +626,7 @@ demonstrate.
 ### 9.5 Kernel configuration
 
 **The check.** `build/docker/kernel-config/platform-required.config` holds the
-plan's list:
+required options:
 
 - **datapath:** `OPENVSWITCH`, `OPENVSWITCH_VXLAN`, `VXLAN`
 - **IPsec:** `INET_ESP`, `INET6_ESP`, `XFRM_USER`, `CRYPTO_GCM`
@@ -663,8 +645,7 @@ named context, so `pkg/iso` and `pkg/diskimage/virtkernel` invocations get it
 too. A dropped option fails the build with exit 3, and
 `pkg/diskimage/virtkernel/requireconfig_test.go` tests the check.
 `make -C build/docker/<builder> config-check` runs the configuration step
-alone. It passes on both kernels. Its first run caught `NET_VRF` being dropped
-by both defconfigs: it needs `IP_ADVANCED_ROUTER`, `IP_MULTIPLE_TABLES`,
+alone. `NET_VRF` needs `IP_ADVANCED_ROUTER`, `IP_MULTIPLE_TABLES`,
 `IPV6_MULTIPLE_TABLES` and `NET_L3_MASTER_DEV`.
 
 **Kconfig findings:**
@@ -697,7 +678,7 @@ lack is the hardening.
   needs them needs a platform-built kernel, as the virt kernel already is
   for the QEMU stand-in.
 
-### 9.6 Packaging on a node (#709)
+### 9.6 Packaging on a node
 
 Two apks and their OpenRC subpackages, built by one `abuild` run in
 `build/docker/strongswan-builder` into one signed repository per architecture:

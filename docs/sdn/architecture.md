@@ -1,14 +1,12 @@
 # SDN Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
-> **Verification scope.** The whole page was re-checked against the code on
-> 2026-10-15: package boundaries, the port state machine and its diagram, the
-> package details, struct snippets and error lists. The box diagrams are
-> schematic; the error lists are a selection, not the full set.
+> The box diagrams are schematic. The error lists are a selection, not the
+> full set.
 
 ## The problem
 
@@ -26,7 +24,7 @@ the port is on a provisioning-only path or in quarantine.
 
 Segmentation is layered: **zones** (the trust boundary), **VLANs** (the L2
 boundary within a host), and **VXLAN/EVPN** (the L2 boundary across hosts).
-Zones are the unit everything else is checked against, which is why seventeen
+Zones are the unit everything else is checked against, which is why most
 of the configuration errors ([engineering.md](engineering.md) §3) are about
 zones.
 
@@ -58,12 +56,10 @@ zones.
 | **Device identity records and enrollment** | `pkg/device` — [`docs/device/`](../device/) | this repo |
 | **Workload admission policy (OPA)** | `pkg/policy/opa` | this repo |
 
-The §R capability row is *"SDN — bridges, ports, flows, IDevID port
-authentication, VXLAN/EVPN overlay, IPAM, physical switch management"*, Tier 1,
-reached through `services/sdn`, `services/overlay` and `services/switch` in the
-platform SDK.
+Clients reach this feature through `services/sdn`, `services/overlay` and
+`services/switch` in the platform SDK (`sdk/go`).
 
-**Port admission is decided on the platform OPA engine; the port state machine stays in Go.** `pkg/sdn/policy` is the port state machine and enforces the decision; the decision itself (an undeclared zone goes to quarantine, a profile's admission zone must be admissible) is the `sdn_port` Rego policy, asked of `policy.PortDecider` and evaluated by `OPAPortDecider` (#2612). In `platformd` the policy store is the decider's source, so a stored `sdn_port` module replaces the embedded one. Neither is a token-authorization decision point.
+**Port admission is decided on the platform OPA engine; the port state machine stays in Go.** `pkg/sdn/policy` is the port state machine and enforces the decision; the decision itself (an undeclared zone goes to quarantine, a profile's admission zone must be admissible) is the `sdn_port` Rego policy, asked of `policy.PortDecider` and evaluated by `OPAPortDecider`. In `platformd` the policy store is the decider's source, so a stored `sdn_port` module replaces the embedded one. Neither is a token-authorization decision point.
 
 **The API does not reach the engine yet, so it refuses port authentication.**
 The daemon builds the engine for quarantine and enrollment only (`initSDNPolicy`,
@@ -71,7 +67,7 @@ The daemon builds the engine for quarantine and enrollment only (`initSDNPolicy`
 that checks the chain to the platform anchor and that the certificate is an
 IDevID. Until both exist, `SDNService.AuthenticatePort` and `RevokePortAuth`
 refuse on every transport with `policy.ErrPortAuthNotEnforced`
-(`FailedPrecondition`) and keep no state ([api.md](api.md) §4, #304).
+(`FailedPrecondition`) and keep no state ([api.md](api.md) §4).
 
 ## Data flow — a device joining the network
 
@@ -119,9 +115,9 @@ nothing to open, and refusing the certificate would enforce nothing.
    gatewayd owns, so admission composes with the gateway's inter-zone
    verdicts instead of bypassing them. The owner is read from the bridge's
    `external_ids` (`zoneflows.TerminalForBridge`; gatewayd writes it from
-   `GatewayRuntime.EnsurePipeline`, #567). The hand-off is dormant today —
-   platformd logs the owner and keeps `normal` — until the owner-change
-   reconcile exists (#557); see
+   `GatewayRuntime.EnsurePipeline`). The hand-off is not active: platformd
+   logs the owner and keeps `normal`, because it does not reconcile a change
+   of owner; see
    [`docs/gateway/architecture.md`](../gateway/architecture.md).
 
 ## What this feature deliberately does not do
@@ -138,14 +134,11 @@ nothing to open, and refusing the certificate would enforce nothing.
   guard runs once, before assignment, and refuses a contested address. It is
   not a continuous RFC 5227 conflict-resolution loop. The one address a node
   *does* share with a peer on purpose is a first-hop redundancy address: the
-  gateway's VRRPv3 speaker (`pkg/sdn/fhrp`, RFC 5798; epic #553,
-  recorded for the handbook in jeremyhahn/handbook#39) holds the segment's
+  gateway's VRRPv3 speaker (`pkg/sdn/fhrp`, RFC 5798) holds the segment's
   virtual address on whichever gateway is master, and the guard is told about
   it (`arp.WithSharedAddress`) so a defence from the group's virtual MAC is
   the group answering, not a conflict. Any other MAC on that address is still
-  refused. The earlier rule here — "no first-party VRRP/HSRP speaker, ever" —
-  was written before the gateway pair replaced the site's routers and is
-  superseded.
+  refused.
 
 ## Overview
 
@@ -153,10 +146,8 @@ The SDN subsystem provides certificate-based network access control with
 OpenFlow for dynamic policy enforcement. All components are implemented in pure
 Go without external command dependencies.
 
-> **Corrected 2026-08-18.** This paragraph previously described the subsystem as
-> "using 802.1X principles". It is IDevID-certificate port authentication: there
-> is no EAP exchange and no RADIUS server anywhere in `pkg/sdn/policy`. The
-> phrase led readers to look for an authenticator they would not find.
+It is IDevID-certificate port authentication: there is no EAP exchange and no
+RADIUS server anywhere in `pkg/sdn/policy`.
 
 ## Component Architecture
 
@@ -337,7 +328,8 @@ type Operation struct {
     Where     *[][]interface{}         `json:"where,omitempty"`
     Columns   []string                 `json:"columns,omitempty"`
     Mutations [][]interface{}          `json:"mutations,omitempty"`
-    Timeout   uint                     `json:"timeout,omitempty"`
+    Timeout   *uint                    `json:"timeout,omitempty"` // wait: nil omits it, 0 fails at once
+    Until     string                   `json:"until,omitempty"`   // wait: "==" or "!="
     UUID      string                   `json:"uuid,omitempty"`
     UUIDName  string                   `json:"uuid-name,omitempty"`
     Comment   string                   `json:"comment,omitempty"`
@@ -359,8 +351,8 @@ TAP device management using netlink protocol.
 IDevID-certificate port authentication with certificate-based policies. It
 has the shape of 802.1X but no EAP exchange and no RADIUS server.
 
-**Port State Machine** (`pkg/sdn/policy/state.go:186`; the full transition
-list is in [engineering.md](engineering.md) §2):
+**Port State Machine** (`validateTransition` in `pkg/sdn/policy/state.go`; the full
+transition list is in [engineering.md](engineering.md) §2):
 
 ```
 ┌────────────────────────┐
@@ -392,8 +384,9 @@ re-enrollment (→ Provisioning, Engine.UnblockPort).
 
 **Certificate Policy Extraction** (`X509PolicyExtractor`,
 `pkg/sdn/policy/certificate.go`):
-- Tenant ID: the first `Subject.Organization`, else the first dot-separated
-  part of the CommonName
+- Tenant ID: the first `Subject.OrganizationalUnit`. A certificate without one
+  is refused with `ErrMissingTenantID`; the Organization and the CommonName are
+  not used
 - Zone: the network-zone extension (OID `1.3.6.1.4.1.29377.101.21`). Absent,
   the profile decides; a zone the node has not declared is replaced by the
   quarantine zone and reported as `ErrZoneNotDeclared`
@@ -582,10 +575,10 @@ Every platform host has two OVS bridges, with separate jobs:
   addresses. For every `network.bonds[].vlans[]` entry `{zone, ipv4-address}`
   platformd creates an OVS internal port named `zone<VLAN>` (`zone406` for
   control-plane in environment 4) on the bond's bridge, tagged with the zone's
-  VLAN from the plan, runs the duplicate-address guard (#508) and assigns the
+  VLAN from the plan, runs the duplicate-address guard and assigns the
   address. The bridge's own interface carries no address: an untagged address
   would land on the trunk's native VLAN, provisioning. The lifecycle and
   matrix flows of the policy engine are programmed here.
 - **`br-int`** is the integration bridge for workload ports. Nothing patches
   it to `br-fabric`: workloads reach the network only through the overlay
-  (EVPN/VXLAN, #709), never on an underlay VLAN.
+  (EVPN/VXLAN), never on an underlay VLAN.
