@@ -37,18 +37,31 @@ const redactedSecret = "[REDACTED]"
 // semantics as the core's memguard enclave: an empty value is alive with no
 // buffer, and a value whose buffer could not be locked is born dead.
 //
-// mu guards alive, destroyed and buf. Open holds the read lock while its
-// function runs and Destroy takes the write lock, so a Destroy waits for
-// every running Open and an Open after it returns ErrSecretDestroyed. A
-// function passed to Open must not call Destroy or Open on the same secret:
-// the first deadlocks, and the second can deadlock behind a waiting Destroy.
-// lockErr is set at construction and never changes.
+// mu guards every field but lockErr, which is set at construction and never
+// changes. No method holds mu while it runs caller code: Open counts itself
+// in opens and releases mu before it calls its function, and Destroy sets
+// destroying and waits on idle until opens is zero before it wipes the
+// buffer. So a function passed to Open may call IsAlive, Size and Bytes even
+// while a Destroy waits for it, and they describe the plaintext as still
+// held until it is wiped. An Open that starts after a Destroy has started
+// returns ErrSecretDestroyed. A function passed to Open must not call
+// Destroy on the same secret: Destroy would wait for the function itself.
 type lockedSecret struct {
-	mu        sync.RWMutex
-	buf       *secure.Buffer
-	alive     bool
-	destroyed bool
-	lockErr   error
+	mu         sync.Mutex
+	idle       *sync.Cond // on mu; signalled when opens falls to zero
+	opens      int        // Opens whose function is running
+	buf        *secure.Buffer
+	alive      bool
+	destroying bool // a Destroy has started: no new Open
+	destroyed  bool // the plaintext is wiped
+	lockErr    error
+}
+
+// newLockedSecret returns a live secret on buf (nil for an empty value).
+func newLockedSecret(buf *secure.Buffer) *lockedSecret {
+	s := &lockedSecret{buf: buf, alive: true}
+	s.idle = sync.NewCond(&s.mu)
+	return s
 }
 
 // newLockedBuffer copies b into a locked buffer and wipes b; tests replace
@@ -60,14 +73,17 @@ var newLockedBuffer = secure.NewBufferFromBytes
 // reports the lock error and IsAlive is false.
 func NewSecret(b []byte) Secret {
 	if len(b) == 0 {
-		return &lockedSecret{alive: true}
+		return newLockedSecret(nil)
 	}
 	buf, err := newLockedBuffer(b)
 	if err != nil {
 		clear(b)
-		return &lockedSecret{lockErr: errors.Join(errors.New("bmc: lock secret"), err)}
+		s := newLockedSecret(nil)
+		s.alive = false
+		s.lockErr = errors.Join(errors.New("bmc: lock secret"), err)
+		return s
 	}
-	return &lockedSecret{buf: buf, alive: true}
+	return newLockedSecret(buf)
 }
 
 // NewSecretFromString is NewSecret on the bytes of s.
@@ -84,8 +100,8 @@ func (s *lockedSecret) IsAlive() bool {
 	if s == nil {
 		return false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.isAlive()
 }
 
@@ -97,8 +113,8 @@ func (s *lockedSecret) Bytes() []byte {
 	if s == nil {
 		return nil
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !s.isAlive() {
 		return nil
 	}
@@ -108,47 +124,75 @@ func (s *lockedSecret) Bytes() []byte {
 	return s.buf.Bytes()
 }
 
-// Open runs fn with a borrowed view of the plaintext, holding the read lock
-// until fn returns, so a concurrent Destroy waits for fn and fn always sees
-// intact bytes.
+// Open runs fn with a borrowed view of the plaintext. A concurrent Destroy
+// waits for fn, so fn always sees intact bytes. No lock is held while fn
+// runs: fn may call IsAlive, Size and Bytes, but not Destroy.
 func (s *lockedSecret) Open(fn func([]byte) error) error {
 	if s == nil {
 		return ErrSecretDestroyed
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if !s.isAlive() {
-		if s.lockErr != nil {
-			return s.lockErr
-		}
-		return ErrSecretDestroyed
+	view, err := s.beginOpen()
+	if err != nil {
+		return err
 	}
+	defer s.endOpen()
+	return fn(view)
+}
+
+// beginOpen counts a running Open and returns its view of the plaintext, or
+// the reason the secret cannot be opened.
+func (s *lockedSecret) beginOpen() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lockErr != nil {
+		return nil, s.lockErr
+	}
+	if s.destroying || !s.isAlive() {
+		return nil, ErrSecretDestroyed
+	}
+	s.opens++
 	if s.buf == nil {
-		return fn([]byte{})
+		return []byte{}, nil
 	}
-	return fn(s.buf.Bytes())
+	return s.buf.Bytes(), nil
+}
+
+// endOpen ends an Open that beginOpen counted, waking a waiting Destroy when
+// it was the last one.
+func (s *lockedSecret) endOpen() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.opens--
+	if s.opens == 0 {
+		s.idle.Broadcast()
+	}
 }
 
 func (s *lockedSecret) Size() int {
 	if s == nil {
 		return 0
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !s.isAlive() || s.buf == nil {
 		return 0
 	}
 	return s.buf.Size()
 }
 
-// Destroy wipes and frees the plaintext. It takes the write lock, so it
-// waits for every running Open to return.
+// Destroy refuses every new Open, waits for the running ones to return, then
+// wipes and frees the plaintext. When it returns the plaintext is gone, also
+// when another Destroy did the wiping.
 func (s *lockedSecret) Destroy() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.destroying = true
+	for s.opens > 0 {
+		s.idle.Wait()
+	}
 	if s.destroyed {
 		return
 	}
