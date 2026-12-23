@@ -155,8 +155,20 @@ func (r *LBRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
 	return true
 }
 
+// maxLBRequestBody caps the add and replace bodies. The load balancer's
+// per-VIP backend cap (max-backends) is operator configuration with no upper
+// bound, so the bound that matters is the gRPC transport's, the other way to
+// set backends: grpc-go's default 4 MiB receive limit holds at most about
+// 84,000 backends at 50 or more bytes each in protobuf, and the JSON form of
+// a backend is at most about 95 bytes, so 8 MiB admits every VIP the gRPC
+// transport admits while bounding what the decoder reads.
+const maxLBRequestBody = 8 << 20
+
+// decode reads a JSON body of at most maxLBRequestBody bytes into v. A body
+// that is malformed or too large answers 400, as the other bounded bodies of
+// this server do, and reports false.
 func (r *LBRouter) decode(w http.ResponseWriter, req *http.Request, v any) bool {
-	if err := json.NewDecoder(req.Body).Decode(v); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxLBRequestBody)).Decode(v); err != nil {
 		r.respWriter.Error400(w, req, &protorest.ErrInvalidJSON{Cause: err})
 		return false
 	}

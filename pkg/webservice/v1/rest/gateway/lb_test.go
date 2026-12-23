@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -441,6 +442,30 @@ func TestLBRouter_RefusesBadPort(t *testing.T) {
 			}
 			if svc.calls != 0 {
 				t.Fatalf("backend called %d times; a bad port must never reach it", svc.calls)
+			}
+		})
+	}
+}
+
+
+// TestLBRouter_RefusesOversizedBody: add and replace stop reading a body
+// past maxLBRequestBody and answer 400 with no backend call.
+func TestLBRouter_RefusesOversizedBody(t *testing.T) {
+	oversized := `{"address":"` + strings.Repeat("a", maxLBRequestBody) + `","port":443,"protocol":"tcp"}`
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodPost, "/sdn/gateway/lb/vips"},
+		{http.MethodPut, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443/backends"},
+	} {
+		t.Run(rt.method, func(t *testing.T) {
+			svc := &mockLBGatewayService{}
+			req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(oversized))
+			rec := httptest.NewRecorder()
+			newGatewayStatusTestRouter(t, svc, admitAll).ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", rec.Code)
+			}
+			if svc.calls != 0 {
+				t.Fatalf("an oversized body reached the backend")
 			}
 		})
 	}
