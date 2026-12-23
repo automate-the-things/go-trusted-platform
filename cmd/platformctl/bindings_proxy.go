@@ -95,11 +95,17 @@ func (b *ProxyBinding) GetRoute(id string) (map[string]interface{}, error) {
 	return protoToMap(resp)
 }
 
-// UpdateRoute updates a proxy route from an UpdateProxyRouteRequest body.
+// UpdateRoute updates a proxy route from an UpdateProxyRouteRequest body. The
+// request id may be left out when the route carries it: the REST transport
+// builds its URL from the request id. Two ids that differ are sent as given,
+// and the service refuses them.
 func (b *ProxyBinding) UpdateRoute(body map[string]interface{}) (map[string]interface{}, error) {
 	req := &platformv1.UpdateProxyRouteRequest{}
 	if err := decodeProxyRequest(body, req); err != nil {
 		return nil, err
+	}
+	if req.GetId() == "" {
+		req.Id = req.GetRoute().GetId()
 	}
 	cl, err := b.getClient()
 	if err != nil {
@@ -168,11 +174,15 @@ func (b *ProxyBinding) GetPool(id string) (map[string]interface{}, error) {
 	return protoToMap(resp)
 }
 
-// UpdatePool updates a backend pool from an UpdateProxyPoolRequest body.
+// UpdatePool updates a backend pool from an UpdateProxyPoolRequest body. The
+// request id is taken from the pool when it is left out, as UpdateRoute does.
 func (b *ProxyBinding) UpdatePool(body map[string]interface{}) (map[string]interface{}, error) {
 	req := &platformv1.UpdateProxyPoolRequest{}
 	if err := decodeProxyRequest(body, req); err != nil {
 		return nil, err
+	}
+	if req.GetId() == "" {
+		req.Id = req.GetPool().GetId()
 	}
 	cl, err := b.getClient()
 	if err != nil {

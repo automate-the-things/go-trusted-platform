@@ -15,14 +15,19 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
@@ -315,6 +320,98 @@ func TestProxyBinding_SendsEachRequest(t *testing.T) {
 			}
 			if len(want) == 0 || !reflect.DeepEqual(result, want) {
 				t.Fatalf("result = %#v, want %#v", result, want)
+			}
+		})
+	}
+}
+
+// proxyBindingOverREST returns a ProxyBinding whose client reaches handler
+// through the SDK's REST transport.
+func proxyBindingOverREST(t *testing.T, handler http.HandlerFunc) *ProxyBinding {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health/live", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("/", handler)
+	server := httptest.NewTLSServer(mux)
+	t.Cleanup(server.Close)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	cl, err := platform.NewClient(
+		context.Background(),
+		platform.WithOnlyProtocol(platform.ProtocolREST),
+		platform.WithRESTAddr(server.URL),
+		platform.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := cl.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	conn := NewConnectionBinding(logger)
+	conn.SetClient(&cl)
+	return NewProxyBinding(logger, conn)
+}
+
+// An update may name its target by the nested id alone, as the service
+// allows: over REST, whose URL needs the request id, it still reaches that
+// resource. Two ids that differ are both sent, one in the URL and one in the
+// body, so the service can refuse
+// them.
+func TestProxyBinding_UpdateIDOverREST(t *testing.T) {
+	updateRoute := func(b *ProxyBinding, id string) (map[string]interface{}, error) {
+		body := map[string]interface{}{"route": testProxyRouteBody()}
+		if id != "" {
+			body["id"] = id
+		}
+		return b.UpdateRoute(body)
+	}
+	updatePool := func(b *ProxyBinding, id string) (map[string]interface{}, error) {
+		body := map[string]interface{}{"pool": testProxyPoolBody()}
+		if id != "" {
+			body["id"] = id
+		}
+		return b.UpdatePool(body)
+	}
+	cases := []struct {
+		name   string
+		update func(b *ProxyBinding, id string) (map[string]interface{}, error)
+		id     string
+		path   string
+		body   proto.Message // the transport moves the request id to the URL
+	}{
+		{"route id omitted", updateRoute, "", "/api/v1/proxy/routes/api", &platformv1.UpdateProxyRouteRequest{Route: testProxyRoute()}},
+		{"route ids differ", updateRoute, "other", "/api/v1/proxy/routes/other", &platformv1.UpdateProxyRouteRequest{Route: testProxyRoute()}},
+		{"pool id omitted", updatePool, "", "/api/v1/proxy/pools/backend", &platformv1.UpdateProxyPoolRequest{Pool: testProxyPool()}},
+		{"pool ids differ", updatePool, "other", "/api/v1/proxy/pools/other", &platformv1.UpdateProxyPoolRequest{Pool: testProxyPool()}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var target string
+			var sent []byte
+			binding := proxyBindingOverREST(t, func(w http.ResponseWriter, r *http.Request) {
+				target = r.Method + " " + r.URL.Path
+				sent, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"version":"8"}`)
+			})
+
+			if _, err := tc.update(binding, tc.id); err != nil {
+				t.Fatalf("update: %v", err)
+			}
+			if want := "PUT " + tc.path; target != want {
+				t.Fatalf("request = %q, want %q", target, want)
+			}
+			got := tc.body.ProtoReflect().New().Interface()
+			if err := protojson.Unmarshal(sent, got); err != nil {
+				t.Fatalf("decode the sent body %s: %v", sent, err)
+			}
+			if !proto.Equal(got, tc.body) {
+				t.Fatalf("body = %v, want %v", got, tc.body)
 			}
 		})
 	}
