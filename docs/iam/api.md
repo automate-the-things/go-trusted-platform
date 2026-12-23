@@ -756,6 +756,13 @@ read as a miss, whatever its text. A failed application list takes no
 application: an explicit NotFound is the unknown tenant (404), and the
 embedded store's missing-record error is a missing index record (500).
 
+On every IAM REST route an explicit code decides the status before any text
+is read: a gRPC or SDK Unavailable is 503, DeadlineExceeded or Timeout 504,
+ResourceExhausted 429, whatever words (`invalid`, `required`, `not found`,
+`permission denied`) the backend's message holds. The embedded store's bare
+error is classified by its database code the same way: unavailable is 503,
+timed out 504. Only an error with no code is read by its text.
+
 `ValidatePolicy` returning a rejection is a **200 with a negative result**, not a
 400 — validation is the operation, and "this policy is invalid" is its answer.
 Distinguish that from a 400 for a malformed request body.
