@@ -143,11 +143,9 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 		}
 
 		// The archived manifest carries checksums of the files as exported.
+		// It is made from the bytes the version check read: a file changed
+		// since then must not reach the archive unchecked.
 		if relPath == "manifest.json" {
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
 			data := exportManifest(bundlePath, raw)
 			header.Size = int64(len(data))
 			if err := tw.WriteHeader(header); err != nil {
