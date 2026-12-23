@@ -8,13 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
 )
@@ -698,6 +703,44 @@ func testProfileDeviceClass(t *testing.T, ctx context.Context, adapter DeviceCom
 	surface.RequireImplemented(t, err)
 	if !strings.Contains(err.Error(), deviceClassRefusal) {
 		t.Fatalf("CreateProfile failed without refusing the device class: %v", err)
+	}
+	requireInvalidRequest(t, adapter, err)
+}
+
+// requireInvalidRequest checks that a refusal is the caller's error and not an
+// internal error with the same text. The CLI adapter answers text without a
+// class, so for it the caller's text check stands alone.
+func requireInvalidRequest(t *testing.T, adapter DeviceCommands, err error) {
+	t.Helper()
+	switch adapter.(type) {
+	case *RESTAdapter:
+		var restErr *RESTAdapterError
+		if !errors.As(err, &restErr) {
+			t.Fatalf("%s refusal is a %T, want a *RESTAdapterError: %v", adapter.Name(), err, err)
+		}
+		if restErr.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s refusal has status %d, want %d: %v", adapter.Name(), restErr.StatusCode, http.StatusBadRequest, err)
+		}
+	case *GRPCAdapter, *UnixAdapter:
+		if got := status.Code(err); got != codes.InvalidArgument {
+			t.Fatalf("%s refusal has code %s, want %s: %v", adapter.Name(), got, codes.InvalidArgument, err)
+		}
+	case *QUICAdapter:
+		var quicErr ErrQUICStatus
+		if !errors.As(err, &quicErr) {
+			t.Fatalf("%s refusal is a %T, want an ErrQUICStatus: %v", adapter.Name(), err, err)
+		}
+		if quicErr.Status != quicwire.StatusInvalidArgument {
+			t.Fatalf("%s refusal has status %#x, want %#x: %v", adapter.Name(), quicErr.Status, quicwire.StatusInvalidArgument, err)
+		}
+	case *MCPAdapter:
+		var mcpErr *MCPAdapterError
+		if !errors.As(err, &mcpErr) {
+			t.Fatalf("%s refusal is a %T, want a *MCPAdapterError: %v", adapter.Name(), err, err)
+		}
+		if mcpErr.Code != mcpwire.InvalidParams {
+			t.Fatalf("%s refusal has code %d, want %d: %v", adapter.Name(), mcpErr.Code, mcpwire.InvalidParams, err)
+		}
 	}
 }
 
