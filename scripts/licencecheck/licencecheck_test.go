@@ -99,11 +99,51 @@ func TestLicenceCheck_UnknownLicenceFails(t *testing.T) {
 		assert.Contains(t, stderr, "example.com/notdownloaded v1.0.0 is needed by the build of testdata/go/missing but has no source directory; run `go mod download` in testdata/go/missing")
 		assert.NotContains(t, stderr, "every dependency")
 	})
+	t.Run("package that could not be loaded is a source error", func(t *testing.T) {
+		code, stdout, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", "testdata/go/unloaded")
+
+		assert.Equal(t, exitSource, code)
+		assert.Contains(t, stderr, "licencecheck: package example.com/unloaded/sub is needed by the build of testdata/go/unloaded but could not be loaded: module lookup disabled by GOPROXY=off\n")
+		assert.Contains(t, stderr, "FAILED: 1 source(s) could not be read")
+		assert.NotContains(t, stdout+stderr, "every dependency")
+	})
 	t.Run("unreadable lockfile is a source error", func(t *testing.T) {
 		code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-npm", "testdata/npm/absent/package-lock.json")
 
 		assert.Equal(t, exitSource, code)
 		assert.Contains(t, stderr, "licencecheck: reading testdata/npm/absent/package-lock.json")
+	})
+}
+
+// TestGoCommand_Packages runs the real go command, offline and with an empty
+// module cache.
+func TestGoCommand_Packages(t *testing.T) {
+	check := func(t *testing.T, goMod, source string) (int, string) {
+		t.Helper()
+		t.Setenv("GOMODCACHE", t.TempDir())
+		t.Setenv("GOPROXY", "off")
+		t.Setenv("GOFLAGS", "")
+		t.Setenv("GOWORK", "off")
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.go"), []byte(source), 0o600))
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"-allowlist", realAllowlist, "-shipped", dir}, goCommand{}, &stdout, &stderr)
+		return code, stderr.String()
+	}
+	t.Run("package no module gives", func(t *testing.T) {
+		code, stderr := check(t, "module example.com/app\n",
+			"package app\n\nimport (\n\t_ \"example.com/dep/sub\"\n\t_ \"fmt\"\n)\n")
+
+		assert.Equal(t, exitSource, code, stderr)
+		assert.Contains(t, stderr, "licencecheck: package example.com/dep/sub is needed by the build of ")
+		assert.Contains(t, stderr, "FAILED: 1 source(s) could not be read")
+	})
+	t.Run("no tool directive is no error", func(t *testing.T) {
+		code, stderr := check(t, "module example.com/app\n", "package app\n\nimport _ \"fmt\"\n")
+
+		assert.Equal(t, exitOK, code, stderr)
+		assert.Empty(t, stderr)
 	})
 }
 
