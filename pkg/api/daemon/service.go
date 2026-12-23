@@ -82,8 +82,9 @@ type Service struct {
 	// read it through currentTime.
 	now func() time.Time
 
-	shutdownCh chan struct{}
-	shutdownFn func() error
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once // guards the close of shutdownCh (closeStreams)
+	shutdownFn   func() error
 	// shutdownValidate and shutdownStart are the process's shutdown
 	// policy for the Shutdown RPC (SetShutdownPolicy); nil keeps the
 	// in-service stop.
@@ -463,13 +464,7 @@ func (s *Service) shutdown(ctx context.Context, req *platformv1.ShutdownRequest)
 		}
 	}
 
-	// Signal shutdown
-	select {
-	case <-s.shutdownCh:
-		// Already closed
-	default:
-		close(s.shutdownCh)
-	}
+	s.closeStreams()
 
 	shutdownStatus := &platformv1.Status{
 		Success: true,
@@ -488,6 +483,14 @@ func (s *Service) shutdown(ctx context.Context, req *platformv1.ShutdownRequest)
 	return &platformv1.ShutdownResponse{
 		Status: shutdownStatus,
 	}, nil
+}
+
+// closeStreams ends the open StreamEvents, StreamLogs and StreamMetrics calls,
+// and any that start later. Daemon.Stop calls it before it drains the gRPC
+// servers: GracefulStop waits for open streams, so an idle one would hold it
+// forever. It may be called more than once.
+func (s *Service) closeStreams() {
+	s.shutdownOnce.Do(func() { close(s.shutdownCh) })
 }
 
 // GetConfig returns the current configuration

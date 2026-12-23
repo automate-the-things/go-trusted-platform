@@ -3070,6 +3070,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 		return ErrDaemonNotRunning{}
 	}
 
+	// End the service's open streams first: the drains below wait for them.
+	d.service.closeStreams()
+
 	// Close health registry
 	if d.healthRegistry != nil {
 		if err := d.healthRegistry.Close(); err != nil {
