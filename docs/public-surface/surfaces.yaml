@@ -118,8 +118,8 @@ guards:
     test: pkg/api/daemon.TestDaemonREST_EveryRouteStillExists
 
   - id: sdk-api-diff
-    status: planned
-    plan: docs/plans/2993.md slice 2 (sdk-api-diff)
+    status: built
+    test: sdk/go/internal/apisurface.TestExportedAPI_MatchesGolden
 
   - id: proto-breaking
     status: planned
