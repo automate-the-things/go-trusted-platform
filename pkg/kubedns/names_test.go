@@ -206,7 +206,7 @@ func TestServiceRecords_RefusesInvalidName(t *testing.T) {
 	}
 
 	// Each part is valid and the name they make is too long.
-	zone, svc = valid()
+	_, svc = valid()
 	zone = strings.Repeat("a.", 119) + "aa" // 240 characters
 	_, err := ServiceRecords(zone, svc)
 	check(t, err, "record name", "db-0.db.shop.svc."+zone+".")
