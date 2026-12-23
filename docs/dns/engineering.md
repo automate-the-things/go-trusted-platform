@@ -199,14 +199,20 @@ that resolve to nothing.
 7. **Zone registration and creation are not idempotent.** A second `Register`
    of a taken name is `ErrZoneAlreadyExists`, not a no-op update. Create zone
    refuses a stored name the same way, whichever tenant holds it:
-   `Service.CreateZoneFrom` reads the name-derived ID through the zone table
-   and saves under one service lock, so of two parallel creates of a name one
-   succeeds. `Service.CreateZone`, the gRPC `CreateZone`
+   `Service.CreateZoneFrom` looks the name up in every row of the zone
+   table, in any letter case (RFC 4343), since a configured zone keeps an
+   explicit ID, and saves under a claim on the name, a guarded create
+   (`quicbaas.GuardedCreator`) in the shared store, so of parallel creates of
+   a name, in one daemon or several, one succeeds. Delete releases the claim,
+   and so does a create that fails; a daemon killed between the claim and the
+   save leaves the name refused until the claim (`zoneClaimKey`) is removed
+   from the store. `Service.CreateZone`, the gRPC `CreateZone`
    (`pkg/api/daemon/dns_grpc_service.go`) and every transport that calls it
-   answer `ErrZoneAlreadyExists` and leave the stored zone as it was. A store
-   that cannot be read is an error, not a free name. `Save`, `UpdateZone` and
-   the record calls still overwrite. The lock is per process: a cluster relies
-   on the datastore until the zone store moves to go-quicbaas `dns`.
+   answer `ErrZoneAlreadyExists` and leave the stored zone as it was. The
+   service's tenant and the zone's are checked before the name is looked up,
+   so a caller that may not create the zone learns nothing of the name. A store
+   that cannot be read, a missing shard included, is an error, not a free
+   name. `Save`, `UpdateZone` and the record calls still overwrite.
 8. **A record answers the name it owns, and no other.** `ownerMatchesQuery`
    (`owner.go`) compares the WHOLE query name against the record's owner,
    resolved from the relative or fully qualified stored form, case- and

@@ -2135,7 +2135,8 @@ func TestService_CreateZone_SetsTenantID(t *testing.T) {
 			TenantID: "platform-tenant",
 			Config:   &Config{},
 		},
-		zoneDAO: mockDAO,
+		zoneDAO:    mockDAO,
+		zoneClaims: quicbaas.NewMockStorage(),
 	}
 
 	ctx := context.Background()
@@ -2312,6 +2313,82 @@ func TestService_CreateZone_RefusesOtherTenantsZone(t *testing.T) {
 	assert.Len(t, zone.RecordSet.ARecords, 1)
 }
 
+// TestService_CreateZoneFrom_TenantBeforeLookup: a caller without a tenant,
+// or naming another tenant, gets the same answer for a taken name as for a
+// free one.
+func TestService_CreateZoneFrom_TenantBeforeLookup(t *testing.T) {
+	ctx := context.Background()
+	ds := createTestDatastore(t)
+	require.NoError(t, newCreateTestService(t, ds, "tenant-a").CreateZone(ctx, "taken.com"))
+
+	cases := map[string]struct {
+		service, zone string
+		want          error
+	}{
+		"service without a tenant":     {service: "", zone: "", want: ErrMissingTenantContext},
+		"zone tenant, service without": {service: "", zone: "tenant-a", want: ErrMissingTenantContext},
+		"zone of another tenant":       {service: "tenant-b", zone: "tenant-a", want: ErrUnauthorizedZoneAccess},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc, err := NewService(&Params{
+				TenantID: tc.service, Config: &Config{Logger: logging.DefaultLogger()}, Datastore: ds})
+			require.NoError(t, err)
+			for _, zoneName := range []string{"taken.com", "free.com"} {
+				err := svc.CreateZoneFrom(ctx, &entities.Zone{Name: zoneName, TenantID: tc.zone})
+				assert.ErrorIs(t, err, tc.want, zoneName)
+				assert.NotErrorIs(t, err, ErrZoneAlreadyExists, zoneName)
+			}
+		})
+	}
+}
+
+// TestService_CreateZone_RefusesZoneUnderExplicitID: a configured zone keeps
+// the ID its configuration gives it, and its name is still taken.
+func TestService_CreateZone_RefusesZoneUnderExplicitID(t *testing.T) {
+	ctx := context.Background()
+	ds := createTestDatastore(t)
+	zones, err := ds.ZoneDAO()
+	require.NoError(t, err)
+	seeded := DefaultConfig.InternalServer.Zone
+	require.NotZero(t, seeded.ID, "the default internal zone has an explicit ID")
+	seeded.TenantID = "tenant-a"
+	require.NoError(t, zones.Save(ctx, &seeded))
+
+	svc := newCreateTestService(t, ds, "platform")
+	assert.ErrorIs(t, svc.CreateZone(ctx, seeded.Name), ErrZoneAlreadyExists)
+	assert.ErrorIs(t, svc.CreateZone(ctx, strings.TrimSuffix(seeded.Name, ".")), ErrZoneAlreadyExists)
+
+	count, err := zones.Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count, "no second zone of the name")
+}
+
+// TestService_CreateZone_RefusesOtherLetterCase: a name is one zone in any
+// letter case (RFC 4343), whichever case the stored row has and whichever
+// tenant holds it.
+func TestService_CreateZone_RefusesOtherLetterCase(t *testing.T) {
+	ctx := context.Background()
+	for _, stored := range []string{"example.com.", "EXAMPLE.COM.", "Example.com"} {
+		t.Run(stored, func(t *testing.T) {
+			ds := createTestDatastore(t)
+			require.NoError(t, newCreateTestService(t, ds, "tenant-a").CreateZone(ctx, stored))
+
+			for _, tenant := range []string{"tenant-a", "tenant-b"} {
+				svc := newCreateTestService(t, ds, tenant)
+				for _, name := range []string{"example.com", "EXAMPLE.COM.", "eXample.Com"} {
+					assert.ErrorIs(t, svc.CreateZone(ctx, name), ErrZoneAlreadyExists, "%s creates %s", tenant, name)
+				}
+			}
+			zones, err := ds.ZoneDAO()
+			require.NoError(t, err)
+			count, err := zones.Count(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, 1, count)
+		})
+	}
+}
+
 // unreadableZoneDAO fails every read and records any save.
 type unreadableZoneDAO struct {
 	dao.ZoneDAO
@@ -2329,13 +2406,46 @@ func (d *unreadableZoneDAO) Save(context.Context, *entities.Zone) error {
 
 func TestService_CreateZoneFrom_StoreErrorSavesNothing(t *testing.T) {
 	store := &unreadableZoneDAO{}
-	svc := &Service{params: &Params{TenantID: "platform", Config: &Config{}}, zoneDAO: store}
+	svc := &Service{
+		params:     &Params{TenantID: "platform", Config: &Config{}},
+		zoneDAO:    store,
+		zoneClaims: quicbaas.NewMockStorage(),
+	}
 
 	err := svc.CreateZoneFrom(context.Background(), &entities.Zone{Name: "example.com", TenantID: "platform"})
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrZoneAlreadyExists)
 	assert.Contains(t, err.Error(), "store unavailable")
 	assert.False(t, store.saved, "a store that cannot be read must not count as free")
+}
+
+// TestService_CreateZoneFrom_BackendNotFoundSavesNothing: a store whose shard
+// is missing is a failed read, not a free name, whether the read reports it
+// or, as the QuicBaaS client does, answers it as a missing row.
+func TestService_CreateZoneFrom_BackendNotFoundSavesNothing(t *testing.T) {
+	shardErr := errors.New("shard not found")
+	cases := map[string]func(*quicbaas.MockStorage){
+		"the read reports it":        func(m *quicbaas.MockStorage) { m.GetError = shardErr },
+		"the read answers a missing": func(m *quicbaas.MockStorage) { m.ListError = shardErr },
+	}
+	for name, breakStore := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			storage := quicbaas.NewMockStorage()
+			require.NoError(t, storage.Start(ctx))
+			svc := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "platform")
+
+			breakStore(storage)
+			err := svc.CreateZone(ctx, "example.com")
+			require.ErrorIs(t, err, shardErr)
+			assert.NotErrorIs(t, err, ErrZoneAlreadyExists)
+
+			storage.GetError, storage.ListError = nil, nil
+			count, err := svc.zoneDAO.Count(ctx)
+			require.NoError(t, err)
+			assert.Zero(t, count, "a failed look-up must not write")
+		})
+	}
 }
 
 func TestService_CreateZoneFrom_Concurrent(t *testing.T) {
@@ -2364,4 +2474,104 @@ func TestService_CreateZoneFrom_Concurrent(t *testing.T) {
 		assert.ErrorIs(t, err, ErrZoneAlreadyExists)
 	}
 	assert.Equal(t, 1, created, "exactly one create succeeds")
+}
+
+// savingZoneDAO runs beforeSave between a create's look-up and its save.
+type savingZoneDAO struct {
+	dao.ZoneDAO
+	beforeSave func() error
+}
+
+func (d *savingZoneDAO) Save(ctx context.Context, zone *entities.Zone) error {
+	if err := d.beforeSave(); err != nil {
+		return err
+	}
+	return d.ZoneDAO.Save(ctx, zone)
+}
+
+// TestService_CreateZoneFrom_TwoServicesOneStore: a second daemon creating
+// the name after the first has found it free, and before it has saved, is
+// refused, and the first daemon's zone is the one stored.
+func TestService_CreateZoneFrom_TwoServicesOneStore(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	first := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "tenant-a")
+	second := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "tenant-b")
+
+	var secondErrs []error
+	first.zoneDAO = &savingZoneDAO{ZoneDAO: first.zoneDAO, beforeSave: func() error {
+		for _, name := range []string{"example.com", "EXAMPLE.COM."} {
+			secondErrs = append(secondErrs, second.CreateZone(ctx, name))
+		}
+		return nil
+	}}
+	require.NoError(t, first.CreateZone(ctx, "example.com"))
+
+	require.Len(t, secondErrs, 2)
+	for _, err := range secondErrs {
+		assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+	}
+	zone, err := first.Zone(ctx, "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-a", zone.TenantID)
+	count, err := second.zoneDAO.Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+}
+
+// TestService_CreateZoneFrom_FreesTheName: a create that saved nothing, and
+// a delete, leave the name free for the next create.
+func TestService_CreateZoneFrom_FreesTheName(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := newCreateTestService(t, createTestDatastore(t), "platform")
+	zones := svc.zoneDAO
+
+	saveErr := errors.New("store unavailable")
+	svc.zoneDAO = &savingZoneDAO{ZoneDAO: zones, beforeSave: func() error {
+		cancel()
+		return saveErr
+	}}
+	require.ErrorIs(t, svc.CreateZone(ctx, "example.com"), saveErr)
+
+	ctx = context.Background()
+	svc.zoneDAO = zones
+	require.NoError(t, svc.CreateZone(ctx, "example.com"), "after a failed create")
+	require.NoError(t, svc.DeleteZone(ctx, "example.com"))
+	require.NoError(t, svc.CreateZone(ctx, "EXAMPLE.com"), "after a delete")
+}
+
+// TestService_Delete_ReleaseFailureKeepsTheZone: a delete that cannot free
+// the name deletes nothing and can be repeated.
+func TestService_Delete_ReleaseFailureKeepsTheZone(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	svc := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "platform")
+	require.NoError(t, svc.CreateZone(ctx, "example.com"))
+
+	storage.DeleteError = errors.New("store unavailable")
+	require.ErrorIs(t, svc.DeleteZone(ctx, "example.com"), storage.DeleteError)
+	_, err := svc.Zone(ctx, "example.com")
+	require.NoError(t, err)
+
+	storage.DeleteError = nil
+	require.NoError(t, svc.DeleteZone(ctx, "example.com"))
+	require.NoError(t, svc.CreateZone(ctx, "example.com"))
+}
+
+// TestService_CreateZoneFrom_UnguardedStore: a store that cannot create a key
+// only once creates no zone.
+func TestService_CreateZoneFrom_UnguardedStore(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	unguarded := struct{ quicbaas.Storage }{storage}
+	svc := newCreateTestService(t, NewDatastore(unguarded, logging.DefaultLogger()), "platform")
+
+	assert.ErrorIs(t, svc.CreateZone(ctx, "example.com"), ErrZoneCreateUnguarded)
+	count, err := svc.zoneDAO.Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, count)
 }
