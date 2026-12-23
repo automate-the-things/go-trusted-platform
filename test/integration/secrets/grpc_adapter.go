@@ -112,6 +112,9 @@ func (g *GRPCAdapter) Store(ctx context.Context, opts StoreOptions) (*StoreResul
 		TenantId:    opts.TenantID,
 		KeyId:       opts.KeyID,
 		Algorithm:   opts.Algorithm,
+		// The server ignores the Tags field and keeps Metadata, so the
+		// tags travel in Metadata as they do on the REST and CLI transports.
+		Metadata: mergeTags(opts.Metadata, opts.Tags),
 	}
 
 	resp, err := g.secrets.StoreSecret(ctx, req)
