@@ -1,0 +1,45 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/ntp.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print []*sdk/go/gen.NTPSource
+print sdk/go/gen.NTPStatus
+
+result []*sdk/go/gen.NTPSource: array of sdk/go/gen.NTPSource
+result sdk/go/gen.NTPStatus: sdk/go/gen.NTPStatus
+
+type sdk/go/gen.NTPSource
+  address string omitempty
+  mode string omitempty
+  state string omitempty
+  stratum number omitempty
+  poll_seconds number omitempty
+  reach number omitempty
+  last_rx_seconds number omitempty
+  offset_seconds number omitempty
+  reachable bool omitempty
+
+type sdk/go/gen.NTPStatus
+  synced bool omitempty
+  stratum number omitempty
+  leap_status string omitempty
+  offset_seconds number omitempty
+  root_dispersion number omitempty
+  root_delay number omitempty
+  last_sync_unix number omitempty
+  mode string omitempty
+  reference_id string omitempty
+  reference_name string omitempty
+  sources_reachable number omitempty
+  sources_total number omitempty
+  anomaly bool omitempty
+  anomaly_reason string omitempty
+  serve_name_findings array of sdk/go/gen.NTSServeNameFinding omitempty
+
+type sdk/go/gen.NTSServeNameFinding
+  name string omitempty
+  address string omitempty
+  listen_networks array of string omitempty
+  kind string omitempty
+  error string omitempty
