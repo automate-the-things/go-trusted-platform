@@ -130,7 +130,6 @@ func TestCheckPlatformConfigViper(t *testing.T) {
 	assert.Equal(t, []string{"proxy.routes[0].auth.required-roles"}, unknownPaths(t, err))
 }
 
-
 // TestCheckPlatformConfig_RetiredCAKey: certificate-authority.platform-ca
 // was never read (the issuing CA is selected-ca), so both loader paths
 // refuse it by name, the YAML path with its line, and leave the section's
