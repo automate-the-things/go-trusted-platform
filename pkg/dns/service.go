@@ -1182,14 +1182,15 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 // CreateZoneFrom stores zone as a new zone. A name that is already a zone,
 // whichever tenant holds it, is refused with ErrZoneAlreadyExists and the
 // stored zone is left as it was, under whatever ID it is stored. The name is
-// compared with and without its trailing dot and in any letter case, and an ID the caller set is replaced by the name-derived
-// one, so neither gets round the check. The service's tenant and the zone's
-// are checked before the name is looked up. The name is claimed with a
-// guarded create in the shared store, so of parallel creates in any number
-// of processes one succeeds; Delete releases the claim, and so does a create
-// that fails. A store that cannot be read is an error and nothing is saved;
-// one without a guarded create is ErrZoneCreateUnguarded. Save, UpdateZone and the record calls still
-// overwrite.
+// compared with and without its trailing dot and in any letter case, and an
+// ID the caller set is replaced by the name-derived one, so neither gets
+// round the check. The service's tenant and the zone's are checked before the
+// name is looked up. The name is claimed with a guarded create in the shared
+// store, so of parallel creates in any number of processes one succeeds;
+// Delete releases the claim, and so does a create that fails. A store that
+// cannot be read is an error and nothing is saved; one without a guarded
+// create is ErrZoneCreateUnguarded. Save, UpdateZone and the record calls
+// still overwrite.
 func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
 	if zone == nil {
 		return errors.New("zone is required")
@@ -1291,9 +1292,9 @@ func isConfirmedMiss(err error) bool {
 const zoneScanPageSize = 1000
 
 // zoneNameStored reports whether the zone table holds a zone of this name, in
-// any letter case, under id, the name-derived ID, or any other: a configured zone keeps the
-// explicit ID its configuration gives it. It reads the table, not
-// Service.Zone: Zone checks the tenant, and another tenant's zone must be
+// any letter case, under id, the name-derived ID, or any other: a configured
+// zone keeps the explicit ID its configuration gives it. It reads the table,
+// not Service.Zone: Zone checks the tenant, and another tenant's zone must be
 // refused, not missed.
 func (s *Service) zoneNameStored(ctx context.Context, name string, id uint64) (bool, error) {
 	if _, err := s.zoneDAO.Get(ctx, id); err == nil {
