@@ -306,19 +306,21 @@ export class TenantService extends BaseService {
   /**
    * Initialise the tenant's barrier.
    *
-   * A daemon with no barrier refuses the call; the refusal reaches the caller.
+   * A daemon with no barrier refuses the call, and any daemon refuses a
+   * non-zero threshold or shares: the barrier has no key shares. The refusal
+   * reaches the caller.
    *
    * @param tenantId - Tenant ID
-   * @param request - Key share threshold and count
+   * @param request - Omit it; see InitTenantBarrierRequest
    * @returns Operation status (the server answers 201)
    */
   async initBarrier(
     tenantId: string,
-    request: InitTenantBarrierRequest
+    request: InitTenantBarrierRequest = {}
   ): Promise<ApiResponse<InitTenantBarrierResponse>> {
     return this.client.post<InitTenantBarrierResponse>(
       this.buildUrl(`/${this.encodePathSegment(tenantId)}/barrier/init`),
-      { threshold: request.threshold, shares: request.shares }
+      { threshold: request.threshold ?? 0, shares: request.shares ?? 0 }
     );
   }
 
