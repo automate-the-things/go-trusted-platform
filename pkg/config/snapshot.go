@@ -114,36 +114,43 @@ func LoadConfigTree(redactSecrets bool) ConfigTree {
 }
 
 // deepCopyValue copies the maps and slices of a Viper settings value, so
-// a caller may change the copy (redactInPlace does) without touching the
-// maps Viper still holds. Leaves are returned as they are.
+// a caller may change the copy (redactInPlace does) without touching what
+// Viper still holds. redactInPlace walks only map[string]interface{} and
+// []interface{}, so every map becomes the former (keys through fmt.Sprint)
+// and every slice whose elements can hold a map or a slice becomes the
+// latter. Other slices keep their type. Nil stays nil and empty stays
+// empty. Leaves are returned as they are.
 func deepCopyValue(v interface{}) interface{} {
-	switch t := v.(type) {
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(t))
-		for k, child := range t {
-			out[k] = deepCopyValue(child)
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.IsNil() {
+			return map[string]interface{}(nil)
+		}
+		out := make(map[string]interface{}, rv.Len())
+		for it := rv.MapRange(); it.Next(); {
+			out[fmt.Sprint(it.Key().Interface())] = deepCopyValue(it.Value().Interface())
 		}
 		return out
-	case map[interface{}]interface{}:
-		out := make(map[interface{}]interface{}, len(t))
-		for k, child := range t {
-			out[k] = deepCopyValue(child)
+	case reflect.Slice:
+		switch rv.Type().Elem().Kind() {
+		case reflect.Map, reflect.Interface, reflect.Slice, reflect.Array:
+			if rv.IsNil() {
+				return []interface{}(nil)
+			}
+			out := make([]interface{}, rv.Len())
+			for i := range out {
+				out[i] = deepCopyValue(rv.Index(i).Interface())
+			}
+			return out
+		default:
+			if rv.IsNil() {
+				return v
+			}
+			out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+			reflect.Copy(out, rv)
+			return out.Interface()
 		}
-		return out
-	case []interface{}:
-		out := make([]interface{}, len(t))
-		for i, child := range t {
-			out[i] = deepCopyValue(child)
-		}
-		return out
-	case []map[string]interface{}:
-		out := make([]map[string]interface{}, len(t))
-		for i, child := range t {
-			out[i], _ = deepCopyValue(child).(map[string]interface{})
-		}
-		return out
-	case []string:
-		return append([]string(nil), t...)
 	default:
 		return v
 	}
