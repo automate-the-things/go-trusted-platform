@@ -2,7 +2,9 @@ package rest
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
@@ -77,9 +79,13 @@ func init() {
 // CreatePolicyRequest, with spec_yaml as text. The tenant travels in the
 // path.
 func encodeCreateIAMPolicy(req *platformv1.CreateIAMPolicyRequest) (map[string]interface{}, error) {
+	spec, err := policySpecText(req.GetSpecYaml())
+	if err != nil {
+		return nil, err
+	}
 	body := map[string]interface{}{
 		"name":      req.GetName(),
-		"spec_yaml": string(req.GetSpecYaml()),
+		"spec_yaml": spec,
 	}
 	if req.GetDescription() != "" {
 		body["description"] = req.GetDescription()
@@ -107,7 +113,11 @@ func encodeUpdateIAMPolicy(req *platformv1.UpdateIAMPolicyRequest) (map[string]i
 		body["priority"] = req.GetPriority()
 	}
 	if len(req.GetSpecYaml()) > 0 {
-		body["spec_yaml"] = string(req.GetSpecYaml())
+		spec, err := policySpecText(req.GetSpecYaml())
+		if err != nil {
+			return nil, err
+		}
+		body["spec_yaml"] = spec
 	}
 	if len(req.GetLabels()) > 0 {
 		body["labels"] = req.GetLabels()
@@ -118,7 +128,22 @@ func encodeUpdateIAMPolicy(req *platformv1.UpdateIAMPolicyRequest) (map[string]i
 // encodeValidateIAMPolicy renders ValidateIAMPolicyRequest as the handler's
 // ValidatePolicyRequest, with spec_yaml as text.
 func encodeValidateIAMPolicy(req *platformv1.ValidateIAMPolicyRequest) (map[string]interface{}, error) {
-	return map[string]interface{}{"spec_yaml": string(req.GetSpecYaml())}, nil
+	spec, err := policySpecText(req.GetSpecYaml())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"spec_yaml": spec}, nil
+}
+
+// policySpecText returns the policy document as the text a JSON string
+// carries. encoding/json replaces bytes that are not UTF-8 with U+FFFD, which
+// would store or validate a document the caller never supplied, so such a
+// document is refused (InvalidArgument) before anything is sent.
+func policySpecText(spec []byte) (string, error) {
+	if !utf8.Valid(spec) {
+		return "", errors.New("spec_yaml is not valid UTF-8 and cannot be sent unchanged")
+	}
+	return string(spec), nil
 }
 
 // decodeIAMPolicy decodes the bare policy the handlers answer. spec_yaml is

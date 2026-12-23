@@ -267,6 +267,39 @@ func TestIAMPolicySpecYAML_TravelsAsText(t *testing.T) {
 	}
 }
 
+// TestIAMPolicySpecYAML_InvalidUTF8Refused: JSON would rewrite the offending
+// bytes as U+FFFD, so the document is refused before anything is sent (#3538).
+func TestIAMPolicySpecYAML_InvalidUTF8Refused(t *testing.T) {
+	spec := []byte("rules:\n  - resource: caf\xe9\n")
+	cases := []struct {
+		name, grpcMethod string
+		req, resp        proto.Message
+	}{
+		{"CreatePolicy", platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
+			&platformv1.CreateIAMPolicyRequest{TenantId: "t1", Name: "p1", SpecYaml: spec},
+			&platformv1.IAMPolicyResponse{}},
+		{"UpdatePolicy", platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
+			&platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: "p1", SpecYaml: spec},
+			&platformv1.IAMPolicyResponse{}},
+		{"ValidatePolicy", platformv1.PlatformIAMService_ValidatePolicy_FullMethodName,
+			&platformv1.ValidateIAMPolicyRequest{TenantId: "t1", SpecYaml: spec},
+			&platformv1.ValidateIAMPolicyResponse{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &policyBodyRecorder{}
+			a, _ := adapterAgainst(t, rec.handler(t, `{}`))
+			err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("err = %v, want InvalidArgument", err)
+			}
+			if rec.method != "" {
+				t.Errorf("sent %s %s; the request must not leave the client", rec.method, rec.path)
+			}
+		})
+	}
+}
+
 // TestIAMPolicyUpdate_OmitsUnsetFields: the handler changes every key the
 // update body names, so the SDK leaves out an empty description, a zero
 // priority, an empty spec_yaml and empty labels.
