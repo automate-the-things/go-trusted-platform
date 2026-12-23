@@ -24,6 +24,19 @@ import (
 )
 
 // ErrDaemonNotRunning is returned when attempting operations on a stopped daemon
+// ErrPolicyStoreVersion is returned when the SDN policy store file carries
+// a format version this build does not read. Found is the version in the
+// file, Want the one this build reads.
+type ErrPolicyStoreVersion struct {
+	Path  string
+	Found int
+	Want  int
+}
+
+func (e *ErrPolicyStoreVersion) Error() string {
+	return fmt.Sprintf("policy store %s has version %d, want %d", e.Path, e.Found, e.Want)
+}
+
 type ErrDaemonNotRunning struct{}
 
 func (e ErrDaemonNotRunning) Error() string {
