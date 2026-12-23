@@ -280,14 +280,23 @@ func (e errUndecodableManifest) Error() string { return e.err.Error() }
 
 func (e errUndecodableManifest) Unwrap() error { return e.err }
 
+// errNullManifest is the reason a stored file that holds JSON null is not a
+// manifest: null decodes into any struct without an error.
+type errNullManifest struct{}
+
+func (errNullManifest) Error() string { return "the file holds JSON null" }
+
 // decodeManifestFile decodes a stored manifest file. It reads the Version
 // field first, so a manifest of a version this build does not read is
 // ErrUnsupportedManifestVersion whatever shape its other fields have, and
 // then the full schema of the current version.
 func decodeManifestFile(id string, data []byte) (*manifest.HostManifest, error) {
-	var head struct{ Version string }
+	var head *struct{ Version string }
 	if err := json.Unmarshal(data, &head); err != nil {
 		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}}
+	}
+	if head == nil {
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: errNullManifest{}}}
 	}
 	if err := (&manifest.HostManifest{Version: head.Version}).CheckVersion(); err != nil {
 		return nil, err

@@ -391,3 +391,29 @@ func TestDAOStore_RecordWithoutAManifestIsNotFound(t *testing.T) {
 		})
 	}
 }
+
+// A file that holds JSON null has no version to refuse: it is not a manifest,
+// so a listing skips it like any other undecodable file.
+func TestFileStore_NullManifestFileIsNotAManifest(t *testing.T) {
+	fs, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	if err := fs.PutManifest(testManifest("good", "host-a", time.Now().UTC())); err != nil {
+		t.Fatalf("PutManifest: %v", err)
+	}
+	if err := os.WriteFile(fs.manifestPath("null-id"), []byte("null\n"), 0o600); err != nil {
+		t.Fatalf("write the null file: %v", err)
+	}
+
+	got, err := fs.ListManifests(ListFilter{})
+	if err != nil || len(got) != 1 || got[0].ID != "good" {
+		t.Fatalf("ListManifests = %d manifests, %v; want only the good one", len(got), err)
+	}
+
+	_, err = fs.GetManifest("null-id")
+	var null errNullManifest
+	if !errors.As(err, &null) {
+		t.Fatalf("GetManifest = %v, want errNullManifest", err)
+	}
+}
