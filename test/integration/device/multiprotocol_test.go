@@ -56,6 +56,9 @@ func TestDeviceMultiProtocol(t *testing.T) {
 			t.Run("ProfileCRUD", func(t *testing.T) {
 				testProfileCRUD(t, ctx, adapter)
 			})
+			t.Run("ProfileDeviceClass", func(t *testing.T) {
+				testProfileDeviceClass(t, ctx, adapter)
+			})
 			t.Run("ProfileLookups", func(t *testing.T) {
 				testProfileLookups(t, ctx, adapter)
 			})
@@ -602,6 +605,100 @@ func testProfileCRUD(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 			t.Error("ListProfiles returned no profiles")
 		}
 	})
+}
+
+// deviceClassRefusal starts the text every transport answers for a device
+// class outside entities.ValidDeviceClasses. It is asserted instead of the
+// bare field name because a missing route, tool or CLI flag also names what
+// it did not find.
+const deviceClassRefusal = "invalid device class"
+
+// testProfileDeviceClass drives the MCU device class through the profile
+// verbs of this transport. Every write is read back, so the class is asserted
+// as the server stored it and not as the write's answer echoed it.
+func testProfileDeviceClass(t *testing.T, ctx context.Context, adapter DeviceCommands) {
+	tenantID := DefaultTenantID()
+	testID := uuid.New().String()[:8]
+
+	created, err := adapter.CreateProfile(ctx, CreateProfileOptions{
+		TenantID:    tenantID,
+		Name:        GenerateTestProfileName(testID + "-class"),
+		Model:       "test-model-class",
+		Role:        entities.DeviceRoleIoT,
+		DeviceClass: entities.DeviceClassESP32C6,
+	})
+	if err != nil {
+		surface.RequireImplemented(t, err)
+		t.Fatalf("CreateProfile failed: %v", err)
+	}
+	if created.Profile == nil {
+		t.Fatal("CreateProfile returned nil profile")
+	}
+	if created.Profile.DeviceClass != entities.DeviceClassESP32C6 {
+		t.Errorf("CreateProfile answered device class %q, want %q", created.Profile.DeviceClass, entities.DeviceClassESP32C6)
+	}
+	profileID := fmt.Sprintf("%d", created.Profile.ID)
+
+	requireStored := func(after string, want entities.DeviceClass) {
+		t.Helper()
+		got, err := adapter.GetProfile(ctx, GetProfileOptions{TenantID: tenantID, ProfileID: profileID})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("GetProfile after %s failed: %v", after, err)
+		}
+		if got.Profile == nil {
+			t.Fatalf("GetProfile after %s returned nil profile", after)
+		}
+		if got.Profile.DeviceClass != want {
+			t.Fatalf("device class after %s is %q, want %q", after, got.Profile.DeviceClass, want)
+		}
+	}
+	update := func(name string, class entities.DeviceClass) {
+		t.Helper()
+		updated, err := adapter.UpdateProfile(ctx, UpdateProfileOptions{
+			TenantID:    tenantID,
+			ProfileID:   profileID,
+			Name:        name,
+			Model:       "test-model-class",
+			Role:        entities.DeviceRoleIoT,
+			DeviceClass: class,
+		})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("UpdateProfile with device class %q failed: %v", class, err)
+		}
+		if updated.Profile == nil {
+			t.Fatalf("UpdateProfile with device class %q returned nil profile", class)
+		}
+		// The new name shows that the update was applied, so a class that is
+		// kept was kept by an update that ran.
+		if updated.Profile.Name != name {
+			t.Fatalf("UpdateProfile answered name %q, want %q", updated.Profile.Name, name)
+		}
+	}
+
+	requireStored("create", entities.DeviceClassESP32C6)
+
+	update(GenerateTestProfileName(testID+"-class-kept"), "")
+	requireStored("an update that leaves the class out", entities.DeviceClassESP32C6)
+
+	update(GenerateTestProfileName(testID+"-class-replaced"), entities.DeviceClassNRF54L15)
+	requireStored("an update that sets the class", entities.DeviceClassNRF54L15)
+
+	refused, err := adapter.CreateProfile(ctx, CreateProfileOptions{
+		TenantID:    tenantID,
+		Name:        GenerateTestProfileName(testID + "-class-unknown"),
+		Model:       "test-model-class",
+		Role:        entities.DeviceRoleIoT,
+		DeviceClass: "esp32",
+	})
+	if err == nil {
+		t.Fatalf("CreateProfile accepted the unknown device class esp32: %+v", refused.Profile)
+	}
+	surface.RequireImplemented(t, err)
+	if !strings.Contains(err.Error(), deviceClassRefusal) {
+		t.Fatalf("CreateProfile failed without refusing the device class: %v", err)
+	}
 }
 
 // ============================================================================
