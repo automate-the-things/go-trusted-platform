@@ -109,8 +109,6 @@ func (v *vmVerifier) Initialize(ctx context.Context, config *VerifierConfig) err
 
 	v.logger.Info("VM verifier initialized",
 		"max_quote_age", config.MaxQuoteAge,
-		"require_host_binding", config.RequireHostBinding,
-		"allowed_hosts", len(config.AllowedHostIDs),
 	)
 
 	return nil
@@ -176,17 +174,6 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 		}
 	}
 
-	// Verify host binding if required
-	if v.config.RequireHostBinding && request.ExpectedHostID != "" {
-		hostValid := request.Identity.HostID == request.ExpectedHostID
-		result.HostBindingValid = hostValid
-		if !hostValid {
-			result.AddError("host binding mismatch: expected " + request.ExpectedHostID + ", got " + request.Identity.HostID)
-		}
-	} else {
-		result.HostBindingValid = true
-	}
-
 	// Verify timestamp if max age is configured
 	if request.MaxQuoteAge > 0 {
 		age := time.Since(request.Quote.Timestamp).Seconds()
@@ -201,7 +188,7 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 
 	// Determine overall status
 	if result.SignatureValid && result.CertificateChainValid && result.NonceValid &&
-		result.PCRsValid && result.HostBindingValid && result.TimestampValid {
+		result.PCRsValid && result.TimestampValid {
 		result.Status = VerificationStatusVerified
 	} else {
 		result.Status = VerificationStatusFailed
@@ -213,7 +200,6 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 		"chain_valid", result.CertificateChainValid,
 		"nonce_valid", result.NonceValid,
 		"pcrs_valid", result.PCRsValid,
-		"host_binding_valid", result.HostBindingValid,
 		"timestamp_valid", result.TimestampValid,
 	)
 
@@ -261,7 +247,6 @@ func (v *vmVerifier) VerifyAttestation(ctx context.Context, attestation *VMAttes
 
 	v.logger.Info("attestation verified",
 		"vm_id", attestation.Identity.VMID,
-		"host_id", attestation.Identity.HostID,
 		"status", result.Status,
 	)
 
@@ -319,7 +304,8 @@ func (v *vmVerifier) verifySignature(ctx context.Context, quote *VMQuote) (bool,
 	return true, nil
 }
 
-// verifyCertificateChain verifies the EK certificate chain.
+// verifyCertificateChain verifies that the EK certificate chains to a trusted
+// root. The certificate's subject takes no part in the decision.
 func (v *vmVerifier) verifyCertificateChain(ctx context.Context, identity *VMIdentity) (bool, error) {
 	if identity.EKCertificate == nil {
 		return false, ErrEKCertificateInvalid{Reason: "EK certificate is nil"}
@@ -343,39 +329,6 @@ func (v *vmVerifier) verifyCertificateChain(ctx context.Context, identity *VMIde
 		return false, ErrCertificateChainInvalid{
 			Reason: "certificate chain verification failed",
 			Cause:  err,
-		}
-	}
-
-	// Verify the certificate CN contains valid VM identity
-	cn := identity.EKCertificate.Subject.CommonName
-	parsedIdentity, err := ParseCN(cn)
-	if err != nil {
-		return false, err
-	}
-
-	// Verify parsed identity matches provided identity
-	if parsedIdentity.VMID != identity.VMID || parsedIdentity.HostID != identity.HostID {
-		return false, ErrInvalidVMIdentity{
-			VMID:   identity.VMID,
-			HostID: identity.HostID,
-			Reason: "certificate CN does not match provided identity",
-		}
-	}
-
-	// Verify host is in allowed list if configured
-	if len(v.config.AllowedHostIDs) > 0 {
-		allowed := false
-		for _, hostID := range v.config.AllowedHostIDs {
-			if hostID == identity.HostID {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return false, ErrHostBindingInvalid{
-				ExpectedHostID: "one of allowed hosts",
-				ActualHostID:   identity.HostID,
-			}
 		}
 	}
 

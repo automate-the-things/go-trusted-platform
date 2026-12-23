@@ -16,7 +16,6 @@ package vm
 import (
 	"crypto/x509"
 	"fmt"
-	"regexp"
 	"time"
 )
 
@@ -89,15 +88,12 @@ func (v VerificationStatus) IsValid() bool {
 	}
 }
 
-// VMIdentity represents the identity of a VM, linking it to its host.
-// The identity is typically encoded in the vTPM EK certificate subject CN
-// with the format: "vm:<vmID>@host:<hostID>"
+// VMIdentity represents the identity of a VM: the instance ID its caller knows
+// it by, and the certificate of its vTPM. The certificate's subject names
+// neither the VM nor its host, and no check reads it.
 type VMIdentity struct {
 	// VMID is the unique identifier for the virtual machine.
 	VMID string
-
-	// HostID is the unique identifier for the host running the VM.
-	HostID string
 
 	// EKCertificate is the vTPM Endorsement Key certificate.
 	EKCertificate *x509.Certificate
@@ -106,60 +102,11 @@ type VMIdentity struct {
 	EKCertificateChain []*x509.Certificate
 }
 
-// vmIdentityPattern is the regex pattern for parsing VM identity from certificate CN.
-var vmIdentityPattern = regexp.MustCompile(`^vm:([^@]+)@host:(.+)$`)
-
-// FormatCN returns the formatted Common Name for the EK certificate.
-func (v *VMIdentity) FormatCN() string {
-	return fmt.Sprintf("vm:%s@host:%s", v.VMID, v.HostID)
-}
-
-// ParseCN parses a VM identity from a certificate Common Name.
-// Expected format: "vm:<vmID>@host:<hostID>"
-func ParseCN(cn string) (*VMIdentity, error) {
-	matches := vmIdentityPattern.FindStringSubmatch(cn)
-	if matches == nil || len(matches) != 3 {
-		return nil, ErrInvalidVMIdentity{
-			Reason: "CN format must be 'vm:<vmID>@host:<hostID>'",
-		}
-	}
-
-	vmID := matches[1]
-	hostID := matches[2]
-
-	if vmID == "" {
-		return nil, ErrInvalidVMIdentity{
-			HostID: hostID,
-			Reason: "vmID cannot be empty",
-		}
-	}
-
-	if hostID == "" {
-		return nil, ErrInvalidVMIdentity{
-			VMID:   vmID,
-			Reason: "hostID cannot be empty",
-		}
-	}
-
-	return &VMIdentity{
-		VMID:   vmID,
-		HostID: hostID,
-	}, nil
-}
-
 // Validate validates the VM identity fields.
 func (v *VMIdentity) Validate() error {
 	if v.VMID == "" {
 		return ErrInvalidVMIdentity{
-			HostID: v.HostID,
 			Reason: "vmID cannot be empty",
-		}
-	}
-
-	if v.HostID == "" {
-		return ErrInvalidVMIdentity{
-			VMID:   v.VMID,
-			Reason: "hostID cannot be empty",
 		}
 	}
 
@@ -307,9 +254,6 @@ type VerificationResult struct {
 	// NonceValid indicates if the nonce matches the expected value.
 	NonceValid bool
 
-	// HostBindingValid indicates if the VM-to-host binding is valid.
-	HostBindingValid bool
-
 	// TimestampValid indicates if the quote timestamp is within acceptable range.
 	TimestampValid bool
 
@@ -402,9 +346,6 @@ type VerifyRequest struct {
 
 	// MaxQuoteAge is the maximum age of a quote in seconds (0 = no limit).
 	MaxQuoteAge int64
-
-	// ExpectedHostID is the expected host ID for binding validation (optional).
-	ExpectedHostID string
 }
 
 // Validate validates the VerifyRequest fields.
@@ -430,6 +371,11 @@ func (r *VerifyRequest) Validate() error {
 
 // AttestorConfig contains configuration for the VMAttestor.
 type AttestorConfig struct {
+	// VMID is the caller's instance ID of the VM, which GetIdentity and
+	// GetAttestation report. A caller that only generates quotes may leave it
+	// empty; an identity without it does not pass VMIdentity.Validate.
+	VMID string
+
 	// VTPMDevicePath is the path to the vTPM device.
 	VTPMDevicePath string
 
@@ -492,12 +438,6 @@ type VerifierConfig struct {
 
 	// MaxQuoteAge is the maximum age of a quote in seconds (0 = no limit).
 	MaxQuoteAge int64
-
-	// RequireHostBinding requires VM-to-host binding validation.
-	RequireHostBinding bool
-
-	// AllowedHostIDs is a list of allowed host IDs (empty = allow all).
-	AllowedHostIDs []string
 }
 
 // Validate validates the VerifierConfig fields.

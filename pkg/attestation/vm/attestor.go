@@ -30,7 +30,7 @@ type VMAttestor interface {
 	// The quote includes the specified PCR values signed by the AIK/AK.
 	GenerateQuote(ctx context.Context, request *QuoteRequest) (*VMQuote, error)
 
-	// GetIdentity returns the VM identity from the vTPM EK certificate.
+	// GetIdentity returns the configured VM ID with the vTPM EK certificate.
 	GetIdentity(ctx context.Context) (*VMIdentity, error)
 
 	// GetAttestation generates a full attestation including quote and identity.
@@ -247,7 +247,8 @@ func (a *vmAttestor) GenerateQuote(ctx context.Context, request *QuoteRequest) (
 	return quote, nil
 }
 
-// GetIdentity returns the VM identity from the vTPM EK certificate.
+// GetIdentity returns the configured VM ID with the vTPM EK certificate,
+// whatever the certificate's subject says.
 func (a *vmAttestor) GetIdentity(ctx context.Context) (*VMIdentity, error) {
 	select {
 	case <-ctx.Done():
@@ -275,16 +276,10 @@ func (a *vmAttestor) GetIdentity(ctx context.Context) (*VMIdentity, error) {
 		return nil, err
 	}
 
-	// Parse VM identity from certificate CN
-	cn := ekCert.Subject.CommonName
-	identity, err := ParseCN(cn)
-	if err != nil {
-		return nil, err
-	}
-
-	identity.EKCertificate = ekCert
-
-	return identity, nil
+	return &VMIdentity{
+		VMID:          a.config.VMID,
+		EKCertificate: ekCert,
+	}, nil
 }
 
 // GetAttestation generates a full attestation including quote and identity.
@@ -332,7 +327,6 @@ func (a *vmAttestor) GetAttestation(ctx context.Context, request *QuoteRequest) 
 
 	a.logger.Info("attestation generated",
 		"vm_id", identity.VMID,
-		"host_id", identity.HostID,
 		"attestation_id", attestation.AttestationID,
 	)
 

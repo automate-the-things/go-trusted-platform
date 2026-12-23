@@ -83,12 +83,13 @@ func newTestCA() *testCAKeyPair {
 	}
 }
 
-// issueEKCertificate issues an EK certificate signed by this CA.
-func (ca *testCAKeyPair) issueEKCertificate(vmID, hostID string, pubKey *rsa.PublicKey) (*x509.Certificate, []byte) {
+// issueEKCertificate issues an EK certificate with the given subject CN,
+// signed by this CA.
+func (ca *testCAKeyPair) issueEKCertificate(commonName string, pubKey *rsa.PublicKey) (*x509.Certificate, []byte) {
 	template := x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject: pkix.Name{
-			CommonName: "vm:" + vmID + "@host:" + hostID,
+			CommonName: commonName,
 		},
 		NotBefore:   time.Now(),
 		NotAfter:    time.Now().Add(time.Hour * 24 * 365),
@@ -153,10 +154,8 @@ func TestVMVerifier_Initialize(t *testing.T) {
 		verifier := NewVMVerifier()
 
 		config := &VerifierConfig{
-			PlatformCACert:     ca.cert,
-			MaxQuoteAge:        300,
-			RequireHostBinding: true,
-			AllowedHostIDs:     []string{"host-1", "host-2"},
+			PlatformCACert: ca.cert,
+			MaxQuoteAge:    300,
 		}
 
 		err := verifier.Initialize(ctx, config)
@@ -234,9 +233,8 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		verifier := NewVMVerifier()
 
 		config := &VerifierConfig{
-			PlatformCACert:     ca.cert,
-			MaxQuoteAge:        300,
-			RequireHostBinding: false,
+			PlatformCACert: ca.cert,
+			MaxQuoteAge:    300,
 		}
 
 		if err := verifier.Initialize(ctx, config); err != nil {
@@ -250,7 +248,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 
 		// Create test keys and certificate
 		aikPrivKey, _ := testRSAKey()
-		ekCert, _ := ca.issueEKCertificate("vm-123", "host-456", &aikPrivKey.PublicKey)
+		ekCert, _ := ca.issueEKCertificate("vm-123.example.internal", &aikPrivKey.PublicKey)
 
 		nonce := []byte{0x01, 0x02, 0x03, 0x04}
 		pcrs := []PCRValue{
@@ -262,7 +260,6 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 
 		identity := &VMIdentity{
 			VMID:          "vm-123",
-			HostID:        "host-456",
 			EKCertificate: ekCert,
 		}
 
@@ -311,7 +308,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 
 		request := &VerifyRequest{
 			Quote:          &VMQuote{},
-			Identity:       &VMIdentity{VMID: "vm", HostID: "host"},
+			Identity:       &VMIdentity{VMID: "vm"},
 			ExpectedNonce:  []byte{0x01},
 			PlatformCACert: ca.cert,
 		}
@@ -339,7 +336,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		verifier := setupVerifier()
 
 		aikPrivKey, _ := testRSAKey()
-		ekCert, _ := ca.issueEKCertificate("vm-123", "host-456", &aikPrivKey.PublicKey)
+		ekCert, _ := ca.issueEKCertificate("vm-123.example.internal", &aikPrivKey.PublicKey)
 
 		nonce := []byte{0x01, 0x02, 0x03, 0x04}
 		quote := createTestQuote(aikPrivKey, nonce, []PCRValue{
@@ -348,7 +345,6 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 
 		identity := &VMIdentity{
 			VMID:          "vm-123",
-			HostID:        "host-456",
 			EKCertificate: ekCert,
 		}
 
@@ -376,7 +372,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		verifier := setupVerifier()
 
 		aikPrivKey, _ := testRSAKey()
-		ekCert, _ := ca.issueEKCertificate("vm-123", "host-456", &aikPrivKey.PublicKey)
+		ekCert, _ := ca.issueEKCertificate("vm-123.example.internal", &aikPrivKey.PublicKey)
 
 		nonce := []byte{0x01, 0x02, 0x03, 0x04}
 		actualPCR := make([]byte, 32)
@@ -387,7 +383,6 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 
 		identity := &VMIdentity{
 			VMID:          "vm-123",
-			HostID:        "host-456",
 			EKCertificate: ekCert,
 		}
 
@@ -423,7 +418,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		verifier := setupVerifier()
 
 		aikPrivKey, _ := testRSAKey()
-		ekCert, _ := ca.issueEKCertificate("vm-123", "host-456", &aikPrivKey.PublicKey)
+		ekCert, _ := ca.issueEKCertificate("vm-123.example.internal", &aikPrivKey.PublicKey)
 
 		nonce := []byte{0x01, 0x02, 0x03, 0x04}
 		quote := createTestQuote(aikPrivKey, nonce, []PCRValue{
@@ -434,7 +429,6 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 
 		identity := &VMIdentity{
 			VMID:          "vm-123",
-			HostID:        "host-456",
 			EKCertificate: ekCert,
 		}
 
@@ -468,7 +462,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GenerateKey: %v", err)
 		}
-		ekCert, _ := ca.issueEKCertificate("vm-123", "host-456", &aikPrivKey.PublicKey)
+		ekCert, _ := ca.issueEKCertificate("vm-123.example.internal", &aikPrivKey.PublicKey)
 
 		nonce := []byte{0x01, 0x02, 0x03, 0x04}
 		quote := createTestQuote(aikPrivKey, nonce, nil)
@@ -482,7 +476,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 
 		result, err := verifier.VerifyQuote(ctx, &VerifyRequest{
 			Quote:          quote,
-			Identity:       &VMIdentity{VMID: "vm-123", HostID: "host-456", EKCertificate: ekCert},
+			Identity:       &VMIdentity{VMID: "vm-123", EKCertificate: ekCert},
 			ExpectedNonce:  nonce,
 			PlatformCACert: ca.cert,
 		})
@@ -530,7 +524,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 
 		request := &VerifyRequest{
 			Quote:          quote,
-			Identity:       &VMIdentity{VMID: "vm", HostID: "host"},
+			Identity:       &VMIdentity{VMID: "vm"},
 			ExpectedNonce:  nonce,
 			PlatformCACert: ca.cert,
 		}
@@ -542,6 +536,78 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 	})
 }
 
+// TestVMVerifier_VerifyQuote_AnyCommonName proves the EK certificate's subject
+// CN plays no part in appraisal: only its chain does.
+func TestVMVerifier_VerifyQuote_AnyCommonName(t *testing.T) {
+	ctx := context.Background()
+	ca := newTestCA()
+	aikPrivKey, err := testRSAKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	rogueKey, err := testRogueRSAKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	// The rogue CA has the trusted CA's subject name but its own key.
+	rogueTemplate := *ca.cert
+	rogueTemplate.PublicKey = nil
+	rogueDER, err := x509.CreateCertificate(rand.Reader, &rogueTemplate, &rogueTemplate, &rogueKey.PublicKey, rogueKey)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	rogueCert, err := x509.ParseCertificate(rogueDER)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	rogueCA := &testCAKeyPair{cert: rogueCert, privKey: rogueKey}
+
+	tests := []struct {
+		name       string
+		issuer     *testCAKeyPair
+		commonName string
+		wantStatus VerificationStatus
+	}{
+		{name: "hostname", issuer: ca, commonName: "guest.example.internal", wantStatus: VerificationStatusVerified},
+		{name: "empty", issuer: ca, commonName: "", wantStatus: VerificationStatusVerified},
+		{name: "names another VM and host", issuer: ca, commonName: "vm:other@host:other", wantStatus: VerificationStatusVerified},
+		{name: "untrusted chain", issuer: rogueCA, commonName: "guest.example.internal", wantStatus: VerificationStatusFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			verifier := NewVMVerifier()
+			if err := verifier.Initialize(ctx, &VerifierConfig{PlatformCACert: ca.cert}); err != nil {
+				t.Fatalf("Initialize failed: %v", err)
+			}
+			ekCert, _ := tt.issuer.issueEKCertificate(tt.commonName, &aikPrivKey.PublicKey)
+			if ekCert == nil {
+				t.Fatal("no EK certificate issued")
+			}
+			nonce := []byte{0x01, 0x02, 0x03, 0x04}
+
+			result, err := verifier.VerifyQuote(ctx, &VerifyRequest{
+				Quote:          createTestQuote(aikPrivKey, nonce, nil),
+				Identity:       &VMIdentity{VMID: "vm-123", EKCertificate: ekCert},
+				ExpectedNonce:  nonce,
+				PlatformCACert: ca.cert,
+			})
+			if err != nil {
+				t.Fatalf("VerifyQuote() unexpected error: %v", err)
+			}
+			if result.Status != tt.wantStatus {
+				t.Errorf("Status = %s, want %s: %v", result.Status, tt.wantStatus, result.Errors)
+			}
+			if wantChain := tt.wantStatus == VerificationStatusVerified; result.CertificateChainValid != wantChain {
+				t.Errorf("CertificateChainValid = %t, want %t: %v", result.CertificateChainValid, wantChain, result.Errors)
+			}
+			if !result.SignatureValid || !result.NonceValid {
+				t.Errorf("signature and nonce must stay valid, so only the chain decides: %v", result.Errors)
+			}
+		})
+	}
+}
+
 func TestVMVerifier_VerifyAttestation(t *testing.T) {
 	ctx := context.Background()
 	ca := newTestCA()
@@ -550,9 +616,8 @@ func TestVMVerifier_VerifyAttestation(t *testing.T) {
 		verifier := NewVMVerifier()
 
 		config := &VerifierConfig{
-			PlatformCACert:     ca.cert,
-			MaxQuoteAge:        300,
-			RequireHostBinding: false,
+			PlatformCACert: ca.cert,
+			MaxQuoteAge:    300,
 		}
 
 		if err := verifier.Initialize(ctx, config); err != nil {
@@ -565,7 +630,7 @@ func TestVMVerifier_VerifyAttestation(t *testing.T) {
 		verifier := setupVerifier()
 
 		aikPrivKey, _ := testRSAKey()
-		ekCert, _ := ca.issueEKCertificate("vm-123", "host-456", &aikPrivKey.PublicKey)
+		ekCert, _ := ca.issueEKCertificate("vm-123.example.internal", &aikPrivKey.PublicKey)
 
 		nonce := []byte{0x01, 0x02, 0x03, 0x04}
 		pcrs := []PCRValue{
@@ -577,7 +642,6 @@ func TestVMVerifier_VerifyAttestation(t *testing.T) {
 
 		identity := &VMIdentity{
 			VMID:          "vm-123",
-			HostID:        "host-456",
 			EKCertificate: ekCert,
 		}
 
@@ -618,7 +682,7 @@ func TestVMVerifier_VerifyAttestation(t *testing.T) {
 		verifier := NewVMVerifier()
 
 		attestation := &VMAttestation{
-			Identity: &VMIdentity{VMID: "vm", HostID: "host"},
+			Identity: &VMIdentity{VMID: "vm"},
 			Quote: &VMQuote{
 				QuoteData:     []byte{0x01},
 				Signature:     []byte{0x02},
@@ -672,8 +736,7 @@ func TestVMVerifier_VerifyEKCertificate(t *testing.T) {
 		verifier := NewVMVerifier()
 
 		config := &VerifierConfig{
-			PlatformCACert:     ca.cert,
-			RequireHostBinding: false,
+			PlatformCACert: ca.cert,
 		}
 
 		if err := verifier.Initialize(ctx, config); err != nil {
@@ -686,11 +749,10 @@ func TestVMVerifier_VerifyEKCertificate(t *testing.T) {
 		verifier := setupVerifier()
 
 		privKey, _ := testRSAKey()
-		ekCert, _ := ca.issueEKCertificate("vm-123", "host-456", &privKey.PublicKey)
+		ekCert, _ := ca.issueEKCertificate("vm-123.example.internal", &privKey.PublicKey)
 
 		identity := &VMIdentity{
 			VMID:          "vm-123",
-			HostID:        "host-456",
 			EKCertificate: ekCert,
 		}
 
@@ -704,8 +766,7 @@ func TestVMVerifier_VerifyEKCertificate(t *testing.T) {
 		verifier := NewVMVerifier()
 
 		identity := &VMIdentity{
-			VMID:   "vm-123",
-			HostID: "host-456",
+			VMID: "vm-123",
 		}
 
 		err := verifier.VerifyEKCertificate(ctx, identity)
@@ -728,7 +789,6 @@ func TestVMVerifier_VerifyEKCertificate(t *testing.T) {
 
 		identity := &VMIdentity{
 			VMID:          "vm-123",
-			HostID:        "host-456",
 			EKCertificate: nil,
 		}
 
@@ -745,7 +805,7 @@ func TestVMVerifier_VerifyEKCertificate(t *testing.T) {
 		privKey, _ := testRogueRSAKey()
 		template := x509.Certificate{
 			SerialNumber: big.NewInt(1),
-			Subject:      pkix.Name{CommonName: "vm:vm-123@host:host-456"},
+			Subject:      pkix.Name{CommonName: "vm-123.example.internal"},
 			NotBefore:    time.Now(),
 			NotAfter:     time.Now().Add(time.Hour),
 		}
@@ -754,96 +814,12 @@ func TestVMVerifier_VerifyEKCertificate(t *testing.T) {
 
 		identity := &VMIdentity{
 			VMID:          "vm-123",
-			HostID:        "host-456",
 			EKCertificate: cert,
 		}
 
 		err := verifier.VerifyEKCertificate(ctx, identity)
 		if err == nil {
 			t.Error("Expected error for certificate not signed by CA")
-		}
-	})
-
-	t.Run("identity mismatch", func(t *testing.T) {
-		verifier := setupVerifier()
-
-		privKey, _ := testRSAKey()
-		ekCert, _ := ca.issueEKCertificate("vm-different", "host-different", &privKey.PublicKey)
-
-		identity := &VMIdentity{
-			VMID:          "vm-123",
-			HostID:        "host-456",
-			EKCertificate: ekCert, // Certificate has different identity
-		}
-
-		err := verifier.VerifyEKCertificate(ctx, identity)
-		if err == nil {
-			t.Error("Expected error for identity mismatch")
-		}
-	})
-}
-
-func TestVMVerifier_HostBindingValidation(t *testing.T) {
-	ctx := context.Background()
-	ca := newTestCA()
-
-	t.Run("allowed host", func(t *testing.T) {
-		verifier := NewVMVerifier()
-
-		config := &VerifierConfig{
-			PlatformCACert:     ca.cert,
-			RequireHostBinding: true,
-			AllowedHostIDs:     []string{"host-allowed-1", "host-allowed-2"},
-		}
-
-		if err := verifier.Initialize(ctx, config); err != nil {
-			t.Fatalf("Initialize failed: %v", err)
-		}
-
-		aikPrivKey, _ := testRSAKey()
-		ekCert, _ := ca.issueEKCertificate("vm-123", "host-allowed-1", &aikPrivKey.PublicKey)
-
-		identity := &VMIdentity{
-			VMID:          "vm-123",
-			HostID:        "host-allowed-1",
-			EKCertificate: ekCert,
-		}
-
-		err := verifier.VerifyEKCertificate(ctx, identity)
-		if err != nil {
-			t.Errorf("VerifyEKCertificate() unexpected error: %v", err)
-		}
-	})
-
-	t.Run("disallowed host", func(t *testing.T) {
-		verifier := NewVMVerifier()
-
-		config := &VerifierConfig{
-			PlatformCACert:     ca.cert,
-			RequireHostBinding: true,
-			AllowedHostIDs:     []string{"host-allowed-1", "host-allowed-2"},
-		}
-
-		if err := verifier.Initialize(ctx, config); err != nil {
-			t.Fatalf("Initialize failed: %v", err)
-		}
-
-		aikPrivKey, _ := testRSAKey()
-		ekCert, _ := ca.issueEKCertificate("vm-123", "host-not-allowed", &aikPrivKey.PublicKey)
-
-		identity := &VMIdentity{
-			VMID:          "vm-123",
-			HostID:        "host-not-allowed",
-			EKCertificate: ekCert,
-		}
-
-		err := verifier.VerifyEKCertificate(ctx, identity)
-		if err == nil {
-			t.Error("Expected error for disallowed host")
-		}
-		var hostErr ErrHostBindingInvalid
-		if !errors.As(err, &hostErr) {
-			t.Errorf("Expected ErrHostBindingInvalid, got %T", err)
 		}
 	})
 }
@@ -906,8 +882,7 @@ func TestVMVerifier_Close(t *testing.T) {
 		}
 
 		identity := &VMIdentity{
-			VMID:   "vm-123",
-			HostID: "host-456",
+			VMID: "vm-123",
 		}
 
 		err := verifier.VerifyEKCertificate(ctx, identity)
@@ -973,7 +948,7 @@ func TestParseEKCertificate(t *testing.T) {
 	}
 	template := x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "vm:vm-1@host:host-1"},
+		Subject:      pkix.Name{CommonName: "vm-1.example.internal"},
 		NotBefore:    time.Now(),
 		NotAfter:     time.Now().Add(time.Hour),
 	}
