@@ -123,7 +123,6 @@ func TestSDNGatewayIPAM_NotShadowedBySDNStub(t *testing.T) {
 	}
 }
 
-
 func TestSDNGatewayStatusRoutes_NotShadowedBySDNStub(t *testing.T) {
 	// SDN unconfigured (503 stub on /sdn), gateway configured: the load
 	// balancer, NAT64 and perf routes register first and must be reached.
