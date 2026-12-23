@@ -30,6 +30,8 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
@@ -356,7 +358,9 @@ func newGatedTestV1Router(t *testing.T, registry *testHandlerRegistry) v1router.
 	registry.overlayService = &stubOverlayServer{}
 	registry.switchService = &stubSwitchService{}
 	registry.sdnService = &stubSDNServer{}
-	registry.gatewayService = &stubGatewayServer{}
+	if registry.gatewayService == nil {
+		registry.gatewayService = &stubGatewayServer{}
+	}
 	registry.gatewayStore = &stubGatewayStore{}
 	registry.configDelivery = &stubConfigDelivery{}
 	registry.pxeService = &stubPXEServer{}
@@ -1665,7 +1669,11 @@ func TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole(t *testin
 // shared gateway's load balancer, NAT64 or datapath.
 func TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{
-		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+		// Every sdn scope, so the refusal comes from the tenant guard.
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+			scopes:      gatewaySDNScopes,
+		},
 	})
 
 	for _, tc := range gatewayLBProbes {
@@ -1679,9 +1687,7 @@ func TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
 // TestGatewayLBRoutes_AdmitTheSystemTenant: the system tenant's
 // administrator still reaches the shared gateway.
 func TestGatewayLBRoutes_AdmitTheSystemTenant(t *testing.T) {
-	router := newGatedTestRouter(t, &testHandlerRegistry{
-		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
-	})
+	router := gatewayScopedAdmin(t, nil, gatewaySDNScopes...)
 
 	for _, tc := range gatewayLBProbes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1692,6 +1698,151 @@ func TestGatewayLBRoutes_AdmitTheSystemTenant(t *testing.T) {
 			assert.NotEqual(t, http.StatusNotFound, code, "the route is not registered")
 		})
 	}
+}
+
+// gatewaySDNScopes is every scope the load balancer, NAT64 and perf routes
+// check.
+var gatewaySDNScopes = []string{"sdn:read", "sdn:write", "sdn:delete"}
+
+// gatewayLBProbeRPCs names the GatewayService RPC behind each
+// gatewayLBProbes route, whose gRPC scope the route must check.
+var gatewayLBProbeRPCs = map[string]string{
+	"lb add vip":      "AddVIP",
+	"lb list vips":    "ListVIPs",
+	"lb get vip":      "GetVIP",
+	"lb remove vip":   "RemoveVIP",
+	"lb set backends": "SetVIPBackends",
+	"lb status":       "GetLBStatus",
+	"nat64 status":    "GetNAT64Status",
+	"perf datapath":   "GetPerfDatapath",
+	"perf conntrack":  "GetPerfConntrack",
+}
+
+// countingGatewayServer counts the load balancer, NAT64 and perf RPCs that
+// reach it and answers each with Unimplemented.
+type countingGatewayServer struct {
+	platformv1.UnimplementedGatewayServiceServer
+	calls int
+}
+
+func (c *countingGatewayServer) AddVIP(context.Context, *platformv1.AddVIPRequest) (*platformv1.AddVIPResponse, error) {
+	c.calls++
+	return nil, status.Error(codes.Unimplemented, "counted")
+}
+
+func (c *countingGatewayServer) ListVIPs(context.Context, *platformv1.ListVIPsRequest) (*platformv1.ListVIPsResponse, error) {
+	c.calls++
+	return nil, status.Error(codes.Unimplemented, "counted")
+}
+
+func (c *countingGatewayServer) GetVIP(context.Context, *platformv1.GetVIPRequest) (*platformv1.GetVIPResponse, error) {
+	c.calls++
+	return nil, status.Error(codes.Unimplemented, "counted")
+}
+
+func (c *countingGatewayServer) RemoveVIP(context.Context, *platformv1.RemoveVIPRequest) (*platformv1.RemoveVIPResponse, error) {
+	c.calls++
+	return nil, status.Error(codes.Unimplemented, "counted")
+}
+
+func (c *countingGatewayServer) SetVIPBackends(context.Context, *platformv1.SetVIPBackendsRequest) (*platformv1.SetVIPBackendsResponse, error) {
+	c.calls++
+	return nil, status.Error(codes.Unimplemented, "counted")
+}
+
+func (c *countingGatewayServer) GetLBStatus(context.Context, *platformv1.GetLBStatusRequest) (*platformv1.GetLBStatusResponse, error) {
+	c.calls++
+	return nil, status.Error(codes.Unimplemented, "counted")
+}
+
+func (c *countingGatewayServer) GetNAT64Status(context.Context, *platformv1.GetNAT64StatusRequest) (*platformv1.GetNAT64StatusResponse, error) {
+	c.calls++
+	return nil, status.Error(codes.Unimplemented, "counted")
+}
+
+func (c *countingGatewayServer) GetPerfDatapath(context.Context, *platformv1.GetPerfDatapathRequest) (*platformv1.GetPerfDatapathResponse, error) {
+	c.calls++
+	return nil, status.Error(codes.Unimplemented, "counted")
+}
+
+func (c *countingGatewayServer) GetPerfConntrack(context.Context, *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
+	c.calls++
+	return nil, status.Error(codes.Unimplemented, "counted")
+}
+
+// gatewayScopedAdmin is the real router with a system tenant admin holding
+// scopes; gateway, when set, serves the gateway routes.
+func gatewayScopedAdmin(t *testing.T, gateway platformv1.GatewayServiceServer, scopes ...string) *mux.Router {
+	return newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+			scopes:      scopes,
+		},
+		gatewayService: gateway,
+	})
+}
+
+// gatewayProbeBody is a valid VIP, so add and replace reach the backend
+// once the route admits the caller.
+const gatewayProbeBody = `{"address":"192.0.2.10","port":443,"protocol":"tcp",` +
+	`"backends":[{"address":"192.0.2.20","port":8080,"weight":1}]}`
+
+func serveGatewayProbe(router *mux.Router, method, path string) int {
+	req := httptest.NewRequest(method, path, strings.NewReader(gatewayProbeBody))
+	req.Header.Set("Content-Type", "application/json")
+	return serve(router, req)
+}
+
+func TestGatewayLBRoutes_AdmitTheAdminRoleWithTheRPCScope(t *testing.T) {
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := grpcapi.ScopeForMethod("/platform.v1.GatewayService/" + gatewayLBProbeRPCs[tc.name])
+			require.NotEmpty(t, scope, "%s is not in the gRPC catalog", tc.name)
+			gw := &countingGatewayServer{}
+
+			assert.Equal(t, http.StatusNotImplemented, serveGatewayProbe(gatewayScopedAdmin(t, gw, scope), tc.method, tc.path))
+			assert.Equal(t, 1, gw.calls, "the admitted request did not reach the backend")
+		})
+	}
+}
+
+func TestGatewayLBRoutes_RefuseTheAdminRoleWithoutTheRPCScope(t *testing.T) {
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := grpcapi.ScopeForMethod("/platform.v1.GatewayService/" + gatewayLBProbeRPCs[tc.name])
+			require.NotEmpty(t, scope, "%s is not in the gRPC catalog", tc.name)
+			others := slices.DeleteFunc(slices.Clone(gatewaySDNScopes), func(s string) bool { return s == scope })
+			gw := &countingGatewayServer{}
+
+			assert.Equal(t, http.StatusForbidden, serveGatewayProbe(gatewayScopedAdmin(t, gw, others...), tc.method, tc.path))
+			assert.Zero(t, gw.calls, "a refused request reached the backend")
+		})
+	}
+}
+
+func TestGatewayLBRoutes_ReadOnlyAdminCannotChangeAVIP(t *testing.T) {
+	gw := &countingGatewayServer{}
+	router := gatewayScopedAdmin(t, gw, "sdn:read")
+	for _, tc := range gatewayLBProbes {
+		if tc.method == http.MethodGet {
+			continue
+		}
+		assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path), tc.name)
+	}
+	assert.Zero(t, gw.calls, "an sdn:read token reached a mutation")
+}
+
+func TestGatewayLBRoutes_WithoutAScopeAuthorizerRefuseEveryRoute(t *testing.T) {
+	// sessionAuth has no RequireScope: no scope authorizer is wired.
+	gw := &countingGatewayServer{}
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler:   &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+		gatewayService: gw,
+	})
+	for _, tc := range gatewayLBProbes {
+		assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path), tc.name)
+	}
+	assert.Zero(t, gw.calls, "a request reached the backend with no scope authorizer")
 }
 
 // TestGatewayFacingRoutes_RefuseACallerWithNoClientCertificate is the
