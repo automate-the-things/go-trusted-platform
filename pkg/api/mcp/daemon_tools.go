@@ -166,12 +166,13 @@ func (e errDaemonListFilterArg) GRPCStatus() *status.Status {
 	return status.New(codes.InvalidArgument, e.Error())
 }
 
-// daemonListFilterArg reads a list_services filter argument. An absent or
-// null argument is no filter; anything other than an array of non-empty
-// strings is errDaemonListFilterArg.
+// daemonListFilterArg reads a list_services filter argument. An absent
+// argument is no filter; anything other than an array of non-empty strings,
+// a present null included (the schema says array), is
+// errDaemonListFilterArg (#3463).
 func daemonListFilterArg(args map[string]interface{}, key string) ([]string, error) {
 	raw, ok := args[key]
-	if !ok || raw == nil {
+	if !ok {
 		return nil, nil
 	}
 	var items []interface{}

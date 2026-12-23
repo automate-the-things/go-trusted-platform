@@ -118,6 +118,7 @@ func TestDaemonToolExecution(t *testing.T) {
 			"an empty item":    []interface{}{"tpm", ""},
 			"an object":        map[string]interface{}{"tpm": true},
 			"an empty Go item": []string{""},
+			"a null":           nil,
 		}
 		for _, key := range []string{"types", "statuses"} {
 			for name, arg := range cases {
