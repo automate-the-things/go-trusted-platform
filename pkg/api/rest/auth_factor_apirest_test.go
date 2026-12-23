@@ -6,10 +6,15 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 )
 
@@ -75,7 +81,7 @@ func TestAuthFactorAPIRest_IssueCertErrors(t *testing.T) {
 		testCA := newAuthTestCA(t)
 		testCA.signErr = errors.New("profile client disabled")
 		router := registerRoutes(allowAuthFactorIssuance(newHandlerWithCA(testCA)))
-		body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: generateAuthTestCSRPEM(t)})
+		body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: generateAuthTestCSRPEM(t, "alice")})
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", bytes.NewReader(body))
 		rec := httptest.NewRecorder()
@@ -258,7 +264,8 @@ func TestAuthFactorAPIRest_IssueCertEnrollGrant(t *testing.T) {
 			h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) {
 				return AuthFactorPrincipal{Subject: tc.subject, TenantID: "t1", Roles: tc.roles}, true
 			})
-			body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: generateAuthTestCSRPEM(t)})
+			h.SetDirectory(newAuthTestDirectory())
+			body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: generateAuthTestCSRPEM(t, tc.target)})
 			require.NoError(t, err)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+tc.target+"/factors/mtls/issue-cert", bytes.NewReader(body))
 			rec := httptest.NewRecorder()
@@ -299,14 +306,257 @@ func TestAuthFactorAPIRest_WithoutRole(t *testing.T) {
 	assert.Empty(t, withoutRole(nil, "user"))
 }
 
-// allowAuthFactorIssuance wires h with a PEP that allows and a resolver
-// that returns principal alice with role admin, for tests of what issuance
-// does once it is authorized, for any user id.
+// allowAuthFactorIssuance wires h with a PEP that allows, a resolver that
+// returns principal alice of tenant t1 with role admin and the directory of
+// newAuthTestDirectory, for tests of what issuance does once it is
+// authorized, for any user id of t1.
 func allowAuthFactorIssuance(h *AuthFactorHandlers) *AuthFactorHandlers {
 	h.SetAuthorization(&stubAuthFactorPEP{allowed: true}, func(*http.Request) (AuthFactorPrincipal, bool) {
 		return AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"admin"}}, true
 	})
+	h.SetDirectory(newAuthTestDirectory())
 	return h
+}
+
+// stubAuthFactorDirectory is an AuthFactorDirectory over fixed users and
+// roles. GetUser returns a held user whatever tenant is asked (the handler
+// checks the tenant) and an SDK not-found error for any other id; ListRoles
+// serves roles in pages of pageSize (all at once when 0).
+type stubAuthFactorDirectory struct {
+	users       map[string]sdkiam.User
+	roles       []sdkiam.Role
+	pageSize    int
+	userErr     error
+	roleErr     error
+	repeatToken bool // every page answers the same next-page token
+	userLookups int
+	roleTenants []string
+}
+
+func (d *stubAuthFactorDirectory) GetUser(_ context.Context, _, userID string) (*sdkiam.User, error) {
+	d.userLookups++
+	if d.userErr != nil {
+		return nil, d.userErr
+	}
+	u, ok := d.users[userID]
+	if !ok {
+		return nil, sdkerrors.NewNotFound("GetUser", "no user "+userID)
+	}
+	return &u, nil
+}
+
+func (d *stubAuthFactorDirectory) ListRoles(_ context.Context, tenantID string, req *sdkiam.ListRolesRequest) (*sdkiam.ListRolesResponse, error) {
+	d.roleTenants = append(d.roleTenants, tenantID)
+	if d.roleErr != nil {
+		return nil, d.roleErr
+	}
+	if !req.IncludeSystem {
+		return nil, errors.New("system roles not asked for")
+	}
+	start := 0
+	if req.PageToken != "" {
+		var err error
+		if start, err = strconv.Atoi(req.PageToken); err != nil {
+			return nil, err
+		}
+	}
+	end := len(d.roles)
+	if d.pageSize > 0 && start+d.pageSize < end {
+		end = start + d.pageSize
+	}
+	resp := &sdkiam.ListRolesResponse{Roles: d.roles[start:end]}
+	if end < len(d.roles) {
+		resp.Pagination = sdkiam.PaginationInfo{HasMore: true, NextPageToken: strconv.Itoa(end)}
+	}
+	if d.repeatToken {
+		resp.Pagination = sdkiam.PaginationInfo{HasMore: true, NextPageToken: "0"}
+	}
+	return resp, nil
+}
+
+// newAuthTestDirectory returns a directory whose tenant t1 holds alice, bob,
+// carol, dave, sam and user-abc, whose tenant t2 holds erin, and whose roles
+// are the system roles user, admin and so and the custom role viewer, listed
+// two to a page.
+func newAuthTestDirectory() *stubAuthFactorDirectory {
+	d := &stubAuthFactorDirectory{
+		users: map[string]sdkiam.User{"erin": {ID: "erin", TenantID: "t2"}},
+		roles: []sdkiam.Role{
+			{ID: "r-user", Name: "user", IsSystem: true},
+			{ID: "r-admin", Name: "admin", IsSystem: true},
+			{ID: "r-so", Name: "so", IsSystem: true},
+			{ID: "r-viewer", TenantID: "t1", Name: "viewer"},
+		},
+		pageSize: 2,
+	}
+	for _, id := range []string{"alice", "bob", "carol", "dave", "sam", "user-abc"} {
+		d.users[id] = sdkiam.User{ID: id, TenantID: "t1"}
+	}
+	return d
+}
+
+// issueCertFor posts csrPEM to the issuance route of target on h.
+func issueCertFor(t *testing.T, h *AuthFactorHandlers, target, csrPEM string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+target+"/factors/mtls/issue-cert", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	registerRoutes(h).ServeHTTP(rec, req)
+	return rec
+}
+
+// asCaller wires h with pep and a resolver that returns principal.
+func asCaller(h *AuthFactorHandlers, pep AuthFactorPEP, principal AuthFactorPrincipal) *AuthFactorHandlers {
+	h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) { return principal, true })
+	return h
+}
+
+// TestAuthFactorAPIRest_IssueCertSubjectMustNameTheUser drives the route
+// (#3055): the CA signs the subject as sent, so a request whose subject is
+// not exactly the path user is refused with 400 before the CA is called.
+func TestAuthFactorAPIRest_IssueCertSubjectMustNameTheUser(t *testing.T) {
+	oidCN := asn1.ObjectIdentifier{2, 5, 4, 3}
+	refused := []struct {
+		name string
+		tmpl *x509.CertificateRequest
+	}{
+		{"another user's name", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "bob"}}},
+		{"empty name", &x509.CertificateRequest{Subject: pkix.Name{}}},
+		{"two names", &x509.CertificateRequest{Subject: pkix.Name{ExtraNames: []pkix.AttributeTypeAndValue{
+			{Type: oidCN, Value: "alice"}, {Type: oidCN, Value: "bob"},
+		}}}},
+		{"DNS name", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice"}, DNSNames: []string{"alice.example.com"}}},
+		{"email address", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice"}, EmailAddresses: []string{"bob@example.com"}}},
+		{"IP address", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice"}, IPAddresses: []net.IP{net.ParseIP("192.0.2.1")}}},
+		{"URI", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "alice"}, URIs: []*url.URL{{Scheme: "spiffe", Host: "t1", Path: "/bob"}}}},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			testCA := newAuthTestCA(t)
+			h := asCaller(newHandlerWithCA(testCA), &stubAuthFactorPEP{allowed: true},
+				AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"user"}})
+			rec := issueCertFor(t, h, "alice", generateAuthTestCSRPEMFrom(t, tc.tmpl))
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Contains(t, authFactorErrorMessage(t, rec), "invalid csr subject: ")
+			assert.Zero(t, testCA.signCalls, "a refused request is not signed")
+		})
+	}
+
+	t.Run("a bad signature", func(t *testing.T) {
+		testCA := newAuthTestCA(t)
+		h := asCaller(newHandlerWithCA(testCA), &stubAuthFactorPEP{allowed: true},
+			AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"user"}})
+		block, _ := pem.Decode([]byte(generateAuthTestCSRPEM(t, "alice")))
+		require.NotNil(t, block)
+		block.Bytes[len(block.Bytes)-1] ^= 0xff
+		rec := issueCertFor(t, h, "alice", string(pem.EncodeToMemory(block)))
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Zero(t, testCA.signCalls)
+	})
+
+	t.Run("the user's own name", func(t *testing.T) {
+		testCA := newAuthTestCA(t)
+		h := asCaller(newHandlerWithCA(testCA), &stubAuthFactorPEP{allowed: true},
+			AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"user"}})
+		rec := issueCertFor(t, h, "alice", generateAuthTestCSRPEM(t, "alice"))
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, testCA.signCalls)
+	})
+}
+
+// TestAuthFactorAPIRest_IssueCertOtherTenantRefused drives the route
+// (#3333): an administrator may enrol only a user the directory holds in its
+// own tenant; the caller's own enrolment needs no lookup.
+func TestAuthFactorAPIRest_IssueCertOtherTenantRefused(t *testing.T) {
+	admin := AuthFactorPrincipal{Subject: "carol", TenantID: "t1", Roles: []string{"admin"}}
+	cases := []struct {
+		name      string
+		principal AuthFactorPrincipal
+		dir       *stubAuthFactorDirectory // nil: no directory wired
+		target    string
+		want      int
+	}{
+		{"a user of another tenant", admin, newAuthTestDirectory(), "erin", http.StatusForbidden},
+		{"an unknown user", admin, newAuthTestDirectory(), "nobody", http.StatusForbidden},
+		{"a directory fault", admin, &stubAuthFactorDirectory{userErr: errors.New("iam unavailable")}, "bob", http.StatusForbidden},
+		{"no directory", admin, nil, "bob", http.StatusForbidden},
+		{"a caller with no tenant", AuthFactorPrincipal{Subject: "carol", Roles: []string{"admin"}}, newAuthTestDirectory(), "bob", http.StatusForbidden},
+		{"a user of the caller's tenant", admin, newAuthTestDirectory(), "bob", http.StatusCreated},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pep := &rolePEP{}
+			h := asCaller(newHandlerWithCA(newAuthTestCA(t)), pep, tc.principal)
+			if tc.dir != nil {
+				h.SetDirectory(tc.dir)
+			}
+			rec := issueCertFor(t, h, tc.target, generateAuthTestCSRPEM(t, tc.target))
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.want == http.StatusForbidden {
+				assert.Equal(t, ErrForbiddenUserID{}.Error(), authFactorErrorMessage(t, rec))
+				assert.Empty(t, pep.asked, "a refused target: the PEP is not asked")
+				return
+			}
+			require.Len(t, pep.asked, 1)
+			assert.Equal(t, []string{"admin"}, pep.asked[0].Subject.Roles)
+			assert.Equal(t, []string{"t1", "t1"}, tc.dir.roleTenants, "the caller's tenant roles, every page")
+		})
+	}
+
+	t.Run("the caller's own enrolment needs no lookup", func(t *testing.T) {
+		dir := newAuthTestDirectory()
+		h := asCaller(newHandlerWithCA(newAuthTestCA(t)), &rolePEP{}, admin)
+		h.SetDirectory(dir)
+		rec := issueCertFor(t, h, "carol", generateAuthTestCSRPEM(t, "carol"))
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		assert.Zero(t, dir.userLookups)
+		assert.Empty(t, dir.roleTenants)
+	})
+}
+
+// TestAuthFactorAPIRest_IssueCertUserRoleByID drives the route (#3333): the
+// caller's role values are resolved against the tenant's roles, so the
+// built-in user role named by its id, a custom role carrying a built-in name,
+// or a value that names no role grants nothing for another user.
+func TestAuthFactorAPIRest_IssueCertUserRoleByID(t *testing.T) {
+	withCustomAdmin := func() *stubAuthFactorDirectory {
+		d := newAuthTestDirectory()
+		d.roles = append(d.roles, sdkiam.Role{ID: "c-admin", TenantID: "t1", Name: "admin"})
+		return d
+	}
+	cases := []struct {
+		name      string
+		roles     []string
+		dir       *stubAuthFactorDirectory
+		target    string
+		want      int
+		wantRoles []string // roles the PEP is asked with; nil: not asked
+	}{
+		{"user role by id refused for another user", []string{"r-user"}, newAuthTestDirectory(), "bob", http.StatusForbidden, nil},
+		{"user role by id allowed for itself", []string{"r-user"}, newAuthTestDirectory(), "alice", http.StatusCreated, []string{"r-user"}},
+		{"custom role named admin refused", []string{"c-admin"}, withCustomAdmin(), "bob", http.StatusForbidden, nil},
+		{"admin by name refused when a custom role shares it", []string{"admin"}, withCustomAdmin(), "bob", http.StatusForbidden, nil},
+		{"a value that names no role refused", []string{"ghost"}, newAuthTestDirectory(), "bob", http.StatusForbidden, nil},
+		{"admin role by id allowed", []string{"r-user", "r-admin"}, newAuthTestDirectory(), "bob", http.StatusCreated, []string{"r-admin"}},
+		{"a role listing fault refused", []string{"admin"}, &stubAuthFactorDirectory{users: newAuthTestDirectory().users, roleErr: errors.New("iam unavailable")}, "bob", http.StatusForbidden, nil},
+		{"a repeated page token refused", []string{"admin"}, func() *stubAuthFactorDirectory { d := newAuthTestDirectory(); d.repeatToken = true; return d }(), "bob", http.StatusForbidden, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pep := &stubAuthFactorPEP{allowed: true}
+			h := asCaller(newHandlerWithCA(newAuthTestCA(t)), pep, AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: tc.roles})
+			h.SetDirectory(tc.dir)
+			rec := issueCertFor(t, h, tc.target, generateAuthTestCSRPEM(t, tc.target))
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.wantRoles == nil {
+				assert.Nil(t, pep.last, "the PEP is not asked")
+				return
+			}
+			require.NotNil(t, pep.last)
+			assert.Equal(t, tc.wantRoles, pep.last.Subject.Roles)
+		})
+	}
 }
 
 func TestAuthFactorAPIRest_NewWiresCA(t *testing.T) {
