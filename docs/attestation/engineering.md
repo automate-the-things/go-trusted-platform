@@ -113,7 +113,7 @@ IMA: `Event`, `EventLog`, `EventFilter`, `Status`.
    and `ErrChainAlreadyInitialized` are both real errors: initialising twice is
    as much a bug as not initialising.
 6. **A host that has not attested cannot vouch for its workloads.**
-   `ErrHostNotAttested` and `ErrHostBindingInvalid` enforce the ordering: host
+   `ErrHostNotAttested` enforces the ordering in the host manifest: host
    attestation first, then VM and container attestation bound to it.
 7. **IMA verification is against PCR 10.** That is the kernel's IMA PCR and is
    not configurable; the configurable PCR (`attestation.workload.pcr`, default
@@ -243,7 +243,7 @@ strings. Grouped by what a caller should do about them:
 `ErrAttestationFailed`, `ErrQuoteVerificationFailed`, `ErrQuoteExpired`,
 `ErrNonceMismatch`, `ErrPCRMismatch`, `ErrManifestVerifyFailed`,
 `ErrMerkleRootMismatch`, `ErrCertificateChainInvalid`, `ErrEKCertificateInvalid`,
-`ErrHostNotAttested`, `ErrHostBindingInvalid`, `ErrManifestExpired`,
+`ErrHostNotAttested`, `ErrManifestExpired`,
 `ErrQuoteNotBound` (a collected quote bound to another connection, §3
 invariant 10; the SDK's `quotebind.ErrQuoteNotBound` is the caller-side twin,
 invariant 11).

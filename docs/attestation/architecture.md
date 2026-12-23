@@ -27,9 +27,9 @@ A **three-level chain**, verified in order:
 3. **Container** — measured into a platform PCR at start, bound to an attested
    host.
 
-Each level is only meaningful because the level below it verified. The binding
-is enforced in code (`ErrHostNotAttested`, `ErrHostBindingInvalid`), not by
-convention.
+Each level is only meaningful because the level below it verified. The order
+is enforced in code (`ErrHostNotAttested`), not by convention. A VM quote does
+not yet prove which host the VM runs on (row `vtpm-host-binding`).
 
 Two independent measurement sources feed it: the **TPM event log** (firmware and
 bootloader, early PCRs) and **Linux IMA** (files the kernel opened, PCR 10),

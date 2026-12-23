@@ -120,7 +120,7 @@ how attestation stops meaning anything.
 Freshness, not integrity. Almost always clock drift, occasionally a nonce being
 reused across calls. Check time synchronisation first.
 
-**"Host not attested" or "host binding invalid".**
+**"Host not attested".**
 You tried to attest a VM or container before its host attested. Attest the host
 first.
 
