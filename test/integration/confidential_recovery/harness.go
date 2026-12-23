@@ -262,7 +262,6 @@ type Node struct {
 	grpcPort int
 	quicPort int
 	mcpPort  int
-	raftPort int
 	officers []*officer
 	daemon   *process
 }
@@ -278,7 +277,7 @@ func NewNode(t *testing.T) *Node {
 		binary: envOr(EnvPlatformdBinary, "/tmp/platformd"),
 		ctl:    envOr(EnvPlatformctlBinary, "/tmp/platformctl"),
 	}
-	for _, port := range []*int{&n.restPort, &n.grpcPort, &n.quicPort, &n.mcpPort, &n.raftPort} {
+	for _, port := range []*int{&n.restPort, &n.grpcPort, &n.quicPort, &n.mcpPort} {
 		free, err := freePort()
 		if err != nil {
 			t.Fatalf("reserve a port: %v", err)
@@ -684,9 +683,11 @@ func tail(path string, size int) string {
 // directory.
 func (n *Node) renderConfig() string {
 	return fmt.Sprintf(nodeConfig,
-		n.dataDir(), quorumThreshold, quorumShares, n.raftPort, n.tpmSocket())
+		n.dataDir(), quorumThreshold, quorumShares, n.tpmSocket())
 }
 
+// officerConfig is the platformctl context of a share officer: the node address,
+// its CA bundle and the officer's certificate and key.
 const officerConfig = `current_context: officer
 contexts:
   - name: officer
@@ -717,7 +718,7 @@ quicbaas:
   node-id: 1
   spiffe-trust-domain: example.internal
   cache-size: 67108864
-  log-level: debug
+  log-level: warn
   consistency-level: linearizable
 
 certificate-authority:
@@ -778,7 +779,7 @@ certificate-authority:
           - ca01.localhost
 
 tpm:
-  device: %[5]s
+  device: %[4]s
   hash: SHA-256
   ek:
     handle: 0x81010001
