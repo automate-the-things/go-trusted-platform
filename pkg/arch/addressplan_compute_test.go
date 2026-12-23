@@ -42,6 +42,8 @@ var computeAndCommandsFixtureDirs = []string{
 // map.
 var computeAndCommandsFixtureExemptions = map[string]string{
 	"pkg/attestation/reporting/node_source_test.go": "an open pull request edits this file; a later slice moves its fixtures",
+	"pkg/bootstrap/example_config_test.go":          "it edits and reads back configs/bootstrap/pi-netboot.example.yaml, whose addresses this slice does not change, and the plan base is netplan.DefaultBase (pkg/sdn/netplan/number.go:84), which must be an IPv4 /8",
+	"pkg/bootstrap/orchestrator_dryrun_test.go":     "the switch plan's VLAN subnets derive from netplan.DefaultBase (pkg/sdn/netplan/number.go:84), which must be an IPv4 /8",
 	"pkg/platform/system/coverage_964_test.go":      "an open pull request edits this file; a later slice moves its fixtures",
 }
 
