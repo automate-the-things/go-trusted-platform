@@ -324,13 +324,14 @@ func (s *FileStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, 
 		// A file that does not decode is skipped; a manifest of a version
 		// this build does not read fails the listing with
 		// ErrUnsupportedManifestVersion rather than vanish from it.
-		m, err := decodeManifestFile(strings.TrimSuffix(e.Name(), ".json"), data)
+		id := strings.TrimSuffix(e.Name(), ".json")
+		m, err := decodeManifestFile(id, data)
 		if err != nil {
 			var undecodable errUndecodableManifest
 			if errors.As(err, &undecodable) {
 				continue
 			}
-			return nil, err
+			return nil, &WrappedError{Msg: "attestation/store: list manifests: manifest " + id, Err: err}
 		}
 		if !matchesManifest(filter, m) {
 			continue

@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -310,6 +311,9 @@ func TestStores_ListManifestsWithAnUnsupportedVersionIsTypedError(t *testing.T) 
 			}
 			list, err := s.ListManifests(ListFilter{})
 			requireUnsupportedVersion(t, "ListManifests", err, "99")
+			if !strings.Contains(err.Error(), hostManifestFixtureID) {
+				t.Fatalf("ListManifests error %q does not name manifest %s", err, hostManifestFixtureID)
+			}
 			if list != nil {
 				t.Fatalf("ListManifests returned %d manifests with the error", len(list))
 			}

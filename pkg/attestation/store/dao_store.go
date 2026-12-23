@@ -293,7 +293,10 @@ func (s *DAOStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, e
 		if err != nil || head.Manifest == nil {
 			return nil // left to the full decode, which skips it
 		}
-		return head.checkVersion()
+		if err := head.checkVersion(); err != nil {
+			return &WrappedError{Msg: "attestation/store: list manifests: manifest " + head.ManifestID, Err: err}
+		}
+		return nil
 	}
 	err := daoSnapshot(ctx, s, s.manifests.EntityType(), s.manifests.ShardID(), s.manifests.RequestTimeout(),
 		func() *AttestationManifestEntity { return &AttestationManifestEntity{} }, checkVersion, add)
