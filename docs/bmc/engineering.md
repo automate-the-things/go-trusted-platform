@@ -336,7 +336,8 @@ Precedence on the CLI: **flag > environment > built-in default.**
 
 | Path | Behavior |
 |---|---|
-| No `TLSProvider` on a Redfish/HTTPS connection | `BuildTLSConfig` returns system roots at TLS 1.2+ — which **fails** against a self-signed BMC. The doc comment names this "the correct secure default" |
+| No `TLSProvider` on a Redfish/HTTPS connection | `BuildTLSConfig` returns system roots at TLS 1.3 only — which **fails** against a self-signed BMC. The doc comment names this "the correct secure default" |
+| Management controller without TLS 1.3 | Every BMC connection offers TLS 1.3 only: the Redfish client and vendor probe, the Supermicro CGI certificate manager, discovery, every `platformctl bmc` verb (standalone and through platformd) and the capture dial. A controller that answers with TLS 1.2 or less is refused with `bmc.ErrTLS13Required`, which names its address and says it does not speak TLS 1.3; callers test for it with `errors.As`. No request is sent. Discovery counts the refusal as Redfish present and does not fall back to IPMI |
 | `certificate` set, `challenge != dns-01` | Config load fails. The node does not start with a BMC cert policy that cannot succeed |
 | `certificate` set without `key` (or the reverse) | Config load fails |
 | `backend` set with no `certificate`/`key` | Config load fails |
