@@ -554,13 +554,16 @@ func keyMatches(key string, elem map[string]any) bool {
 // by the API server (a LoadBalancer Service's default
 // allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
 // requirement of the workload: no finding. That holds only when the
-// ownership record shows the request that made the API server allocate it:
-// one manager owns both anchor, a field (in the same fieldsV1 form) the
-// request that set the port's context sets, and the Service's spec.type,
-// which a Service must request to have node ports at all. An anchor owned
-// alone is no proof: after managed fields were reset, a later apply may
-// claim the port's entry and leave a nodePort requested before the reset
-// untouched and unowned. When allocation is not so established, the port's
+// ownership record shows the requests that made the API server allocate
+// it: a manager owns anchor, a field (in the same fieldsV1 form) the request
+// that set the port's context sets, and a manager, the same or another
+// (a second manager may add a port to a Service the first typed), owns the
+// Service's spec.type, which a Service must request to have node ports at
+// all. Ownership is per field, so whichever manager added the port, the
+// nodePort it did not request stays unowned, and one it did request is
+// owned by it. An anchor owned with no owner of spec.type is no proof: after
+// managed fields were reset, a later apply may claim the port's entry and
+// leave a nodePort requested before the reset untouched and unowned. When allocation is not so established, the port's
 // provenance is unknown and it stays a finding. fieldPath is the field in
 // fieldsV1 form; listAt is the index in both paths of the list element that
 // holds the port, or -1.
@@ -580,16 +583,15 @@ func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker,
 // serviceTypePath is a Service's spec.type in fieldsV1 form.
 var serviceTypePath = []string{"f:spec", "f:type"}
 
-// allocated is true when one manager owns both anchor and the Service's
-// spec.type: the record of the request that asked for node ports and set
-// the port's context without the port.
+// allocated is true when the ownership record holds both requests a
+// server-allocated port follows from: a manager owns anchor (the port's
+// context, set without the port) and a manager owns the Service's
+// spec.type (node ports asked for). They need not be the same manager: a
+// second manager that adds a port entry without a nodePort to a
+// LoadBalancer Service another manager typed gets an allocated port, and
+// owns the entry but not the type.
 func allocated(trees []map[string]any, anchor []string, at int, elem map[string]any) bool {
-	for _, t := range trees {
-		if ownedIn(t, anchor, at, elem) && ownedIn(t, serviceTypePath, -1, nil) {
-			return true
-		}
-	}
-	return false
+	return owned(trees, anchor, at, elem) && owned(trees, serviceTypePath, -1, nil)
 }
 
 // Pickers of the rule a field's value selects.
