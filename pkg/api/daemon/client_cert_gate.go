@@ -118,8 +118,6 @@ func grpcTCPServerTLS(config *Config, logger *logging.Logger, bootStats *bootCon
 		// The handshake only verifies a certificate the client offers;
 		// the interceptors require one per method except BootCertificate.
 		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
-		// A listener that checks client certificates resumes no session.
-		tlsConfig.SessionTicketsDisabled = true
 		opts = append(opts,
 			grpc.ChainUnaryInterceptor(ClientCertGateUnaryInterceptor()),
 			grpc.ChainStreamInterceptor(ClientCertGateStreamInterceptor()))
