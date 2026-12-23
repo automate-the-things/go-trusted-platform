@@ -23,14 +23,15 @@ The SDK owns three things:
 | Service clients and domain wrappers | `sdk/go/gen` (package `platformv1`), `sdk/go/services/*` |
 
 It also carries connection credentials (`sdk/go/auth`) and a typed frontage
-over the go-quicbaas SDK (§5):
+over the go-quicbaas SDK, bounded by the re-export manifest (§5.1):
 
 - `sdk/go/services/quicbaas` and `sdk/go/services/auth`: wrappers;
 - `sdk/go/services/orchestration` and
   `sdk/go/services/{orchestrator,project,account,sdlc}`: agentic types;
 - `sdk/go/services/{kv,batch,transaction,query}`: data types;
 - `sdk/go/services/{cache,vector,timeseries,objectstorage,scheduler,messaging,backup,parameterstore,operations,objectstorageadmin,objecttransfer,embedding,ollama,rag}`:
-  application and search types.
+  application and search types;
+- `sdk/go/services/ca`: the ACME client types.
 
 These packages do not wrap a single generated client of the same name:
 
@@ -174,7 +175,12 @@ accessors. `sdk/go/services/auth` adapts `Security().Auth()` for
 types of the agentic surface as aliases, and
 `sdk/go/services/{orchestrator,project,account,sdlc}` re-export the request
 and response types of the matching agentic client. The data, application and
-search packages listed in §1 do the same for theirs. [api.md §3](api.md#3-go-quicbaas-re-export-surface) lists
+search packages listed in §1 do the same for theirs.
+`sdk/go/services/ca` re-exports the go-quicbaas ACME client types (the client,
+its configuration, the order and the `device-attest-01` challenge type) beside
+the platform CA service's own types; the pinned upstream server does not serve a
+complete `device-attest-01` flow, and the platform's own ACME server is in
+[../ca/acme.md](../ca/acme.md). [api.md §3](api.md#3-go-quicbaas-re-export-surface) lists
 which go-quicbaas groups are re-exported.
 
 A re-exported accessor is a route, not a platform service: its calls travel on

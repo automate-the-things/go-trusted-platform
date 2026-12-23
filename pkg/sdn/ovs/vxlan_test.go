@@ -49,7 +49,7 @@ func setupVXLANTest(t *testing.T) (*Client, *mockOVSDBServer) {
 func TestVXLANPortConfig_Validate(t *testing.T) {
 	t.Run("valid config with remote IP only", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("10.0.0.1"),
+			RemoteIP: netip.MustParseAddr("192.0.2.1"),
 		}
 		err := cfg.Validate()
 		assert.NoError(t, err)
@@ -57,8 +57,8 @@ func TestVXLANPortConfig_Validate(t *testing.T) {
 
 	t.Run("valid config with all options", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP:     netip.MustParseAddr("10.0.0.1"),
-			LocalIP:      netip.MustParseAddr("10.0.0.2"),
+			RemoteIP:     netip.MustParseAddr("192.0.2.1"),
+			LocalIP:      netip.MustParseAddr("192.0.2.2"),
 			Key:          1000,
 			DstPort:      4789,
 			TOS:          64,
@@ -73,7 +73,7 @@ func TestVXLANPortConfig_Validate(t *testing.T) {
 
 	t.Run("valid config with flow-based key", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.1.1"),
+			RemoteIP: netip.MustParseAddr("198.51.100.1"),
 			Key:      0, // Flow-based
 		}
 		err := cfg.Validate()
@@ -83,7 +83,7 @@ func TestVXLANPortConfig_Validate(t *testing.T) {
 	t.Run("valid flow-based remote", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
 			RemoteFlow: true,
-			LocalIP:    netip.MustParseAddr("10.0.0.2"),
+			LocalIP:    netip.MustParseAddr("192.0.2.2"),
 		}
 		assert.NoError(t, cfg.Validate())
 	})
@@ -91,14 +91,14 @@ func TestVXLANPortConfig_Validate(t *testing.T) {
 	t.Run("flow-based remote with a fixed remote IP", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
 			RemoteFlow: true,
-			RemoteIP:   netip.MustParseAddr("10.0.0.1"),
+			RemoteIP:   netip.MustParseAddr("192.0.2.1"),
 		}
 		assert.ErrorIs(t, cfg.Validate(), ErrInvalidRemoteIP)
 	})
 
 	t.Run("valid config with max VNI", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("10.0.0.1"),
+			RemoteIP: netip.MustParseAddr("192.0.2.1"),
 			Key:      MaxVNI,
 		}
 		err := cfg.Validate()
@@ -131,7 +131,7 @@ func TestVXLANPortConfig_Validate(t *testing.T) {
 
 	t.Run("invalid - VNI too large", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("10.0.0.1"),
+			RemoteIP: netip.MustParseAddr("192.0.2.1"),
 			Key:      MaxVNI + 1,
 		}
 		err := cfg.Validate()
@@ -140,7 +140,7 @@ func TestVXLANPortConfig_Validate(t *testing.T) {
 
 	t.Run("invalid - IP family mismatch", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("10.0.0.1"),    // IPv4
+			RemoteIP: netip.MustParseAddr("192.0.2.1"),   // IPv4
 			LocalIP:  netip.MustParseAddr("2001:db8::1"), // IPv6
 		}
 		err := cfg.Validate()
@@ -150,7 +150,7 @@ func TestVXLANPortConfig_Validate(t *testing.T) {
 	t.Run("invalid - reverse IP family mismatch", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
 			RemoteIP: netip.MustParseAddr("2001:db8::1"), // IPv6
-			LocalIP:  netip.MustParseAddr("10.0.0.1"),    // IPv4
+			LocalIP:  netip.MustParseAddr("192.0.2.1"),   // IPv4
 		}
 		err := cfg.Validate()
 		assert.ErrorIs(t, err, ErrIPFamilyMismatch)
@@ -160,41 +160,41 @@ func TestVXLANPortConfig_Validate(t *testing.T) {
 // TestGenerateVXLANPortName tests the port name generation
 func TestGenerateVXLANPortName(t *testing.T) {
 	t.Run("generates consistent names", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.1")
+		ip := netip.MustParseAddr("192.0.2.1")
 		name1 := generateVXLANPortName(ip, 100)
 		name2 := generateVXLANPortName(ip, 100)
 		assert.Equal(t, name1, name2)
 	})
 
 	t.Run("different IPs produce different names", func(t *testing.T) {
-		ip1 := netip.MustParseAddr("10.0.0.1")
-		ip2 := netip.MustParseAddr("10.0.0.2")
+		ip1 := netip.MustParseAddr("192.0.2.1")
+		ip2 := netip.MustParseAddr("192.0.2.2")
 		name1 := generateVXLANPortName(ip1, 100)
 		name2 := generateVXLANPortName(ip2, 100)
 		assert.NotEqual(t, name1, name2)
 	})
 
 	t.Run("different keys produce different names", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.1")
+		ip := netip.MustParseAddr("192.0.2.1")
 		name1 := generateVXLANPortName(ip, 100)
 		name2 := generateVXLANPortName(ip, 200)
 		assert.NotEqual(t, name1, name2)
 	})
 
 	t.Run("flow-based key produces special name", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.1")
+		ip := netip.MustParseAddr("192.0.2.1")
 		name := generateVXLANPortName(ip, 0)
 		assert.Contains(t, name, "-flow")
 	})
 
 	t.Run("non-flow key includes key value", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.1")
+		ip := netip.MustParseAddr("192.0.2.1")
 		name := generateVXLANPortName(ip, 1234)
 		assert.Contains(t, name, "-1234")
 	})
 
 	t.Run("name starts with vxlan prefix", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.1")
+		ip := netip.MustParseAddr("192.0.2.1")
 		name := generateVXLANPortName(ip, 100)
 		assert.True(t, len(name) > 0)
 		assert.Equal(t, "vxlan-", name[:6])
@@ -205,11 +205,11 @@ func TestGenerateVXLANPortName(t *testing.T) {
 func TestBuildVXLANOptions(t *testing.T) {
 	t.Run("minimal config", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("10.0.0.1"),
+			RemoteIP: netip.MustParseAddr("192.0.2.1"),
 		}
 		opts := buildVXLANOptions(cfg)
 
-		assert.Equal(t, "10.0.0.1", opts["remote_ip"])
+		assert.Equal(t, "192.0.2.1", opts["remote_ip"])
 		assert.Equal(t, "flow", opts["key"]) // Default for Key=0
 		_, hasLocal := opts["local_ip"]
 		assert.False(t, hasLocal)
@@ -218,19 +218,19 @@ func TestBuildVXLANOptions(t *testing.T) {
 	t.Run("flow-based remote and key", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
 			RemoteFlow: true,
-			LocalIP:    netip.MustParseAddr("10.0.0.2"),
+			LocalIP:    netip.MustParseAddr("192.0.2.2"),
 		}
 		opts := buildVXLANOptions(cfg)
 
 		assert.Equal(t, FlowOption, opts["remote_ip"])
 		assert.Equal(t, FlowOption, opts["key"])
-		assert.Equal(t, "10.0.0.2", opts["local_ip"])
+		assert.Equal(t, "192.0.2.2", opts["local_ip"])
 	})
 
 	t.Run("full config", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP:     netip.MustParseAddr("10.0.0.1"),
-			LocalIP:      netip.MustParseAddr("10.0.0.2"),
+			RemoteIP:     netip.MustParseAddr("192.0.2.1"),
+			LocalIP:      netip.MustParseAddr("192.0.2.2"),
 			Key:          1000,
 			DstPort:      8472,
 			TOS:          64,
@@ -241,8 +241,8 @@ func TestBuildVXLANOptions(t *testing.T) {
 		}
 		opts := buildVXLANOptions(cfg)
 
-		assert.Equal(t, "10.0.0.1", opts["remote_ip"])
-		assert.Equal(t, "10.0.0.2", opts["local_ip"])
+		assert.Equal(t, "192.0.2.1", opts["remote_ip"])
+		assert.Equal(t, "192.0.2.2", opts["local_ip"])
 		assert.Equal(t, "1000", opts["key"])
 		assert.Equal(t, "8472", opts["dst_port"])
 		assert.Equal(t, "64", opts["tos"])
@@ -254,7 +254,7 @@ func TestBuildVXLANOptions(t *testing.T) {
 
 	t.Run("default port not included", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("10.0.0.1"),
+			RemoteIP: netip.MustParseAddr("192.0.2.1"),
 			DstPort:  DefaultVXLANPort,
 		}
 		opts := buildVXLANOptions(cfg)
@@ -265,7 +265,7 @@ func TestBuildVXLANOptions(t *testing.T) {
 
 	t.Run("zero values not included", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("10.0.0.1"),
+			RemoteIP: netip.MustParseAddr("192.0.2.1"),
 			TOS:      0,
 			TTL:      0,
 			DF:       false,
@@ -306,7 +306,7 @@ func TestClient_AddVXLANPort(t *testing.T) {
 
 	t.Run("add VXLAN port successfully", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.1.100"),
+			RemoteIP: netip.MustParseAddr("198.51.100.100"),
 			Key:      1000,
 		}
 
@@ -318,7 +318,7 @@ func TestClient_AddVXLANPort(t *testing.T) {
 
 	t.Run("add VXLAN port with empty bridge name", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.1.101"),
+			RemoteIP: netip.MustParseAddr("198.51.100.101"),
 			Key:      1001,
 		}
 
@@ -346,7 +346,7 @@ func TestClient_AddVXLANPort(t *testing.T) {
 
 	t.Run("add VXLAN port to non-existent bridge", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.1.103"),
+			RemoteIP: netip.MustParseAddr("198.51.100.103"),
 			Key:      1003,
 		}
 
@@ -360,7 +360,7 @@ func TestClient_AddVXLANPort(t *testing.T) {
 		require.NoError(t, err)
 
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.1.104"),
+			RemoteIP: netip.MustParseAddr("198.51.100.104"),
 			Key:      1004,
 		}
 
@@ -380,7 +380,7 @@ func TestClient_AddVXLANPortWithName(t *testing.T) {
 
 	t.Run("add VXLAN port with custom name", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.2.100"),
+			RemoteIP: netip.MustParseAddr("203.0.113.100"),
 			Key:      2000,
 		}
 
@@ -392,7 +392,7 @@ func TestClient_AddVXLANPortWithName(t *testing.T) {
 
 	t.Run("add VXLAN port with empty name", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.2.101"),
+			RemoteIP: netip.MustParseAddr("203.0.113.101"),
 			Key:      2001,
 		}
 
@@ -403,7 +403,7 @@ func TestClient_AddVXLANPortWithName(t *testing.T) {
 
 	t.Run("add VXLAN port with empty bridge name", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.2.102"),
+			RemoteIP: netip.MustParseAddr("203.0.113.102"),
 			Key:      2002,
 		}
 
@@ -420,7 +420,7 @@ func TestClient_AddVXLANPortWithName(t *testing.T) {
 
 	t.Run("add duplicate VXLAN port name", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.2.103"),
+			RemoteIP: netip.MustParseAddr("203.0.113.103"),
 			Key:      2003,
 		}
 
@@ -429,7 +429,7 @@ func TestClient_AddVXLANPortWithName(t *testing.T) {
 
 		// Try to add again with same name
 		cfg2 := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.2.104"),
+			RemoteIP: netip.MustParseAddr("203.0.113.104"),
 			Key:      2004,
 		}
 
@@ -451,7 +451,7 @@ func TestClient_DeleteVXLANPort(t *testing.T) {
 	t.Run("delete existing VXLAN port", func(t *testing.T) {
 		// First create a VXLAN port
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.3.100"),
+			RemoteIP: netip.MustParseAddr("198.18.3.100"),
 			Key:      3000,
 		}
 
@@ -520,14 +520,14 @@ func TestClient_ListVXLANPorts(t *testing.T) {
 	t.Run("list VXLAN ports does not error", func(t *testing.T) {
 		// Create VXLAN ports
 		cfg1 := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.4.1"),
+			RemoteIP: netip.MustParseAddr("198.18.4.1"),
 			Key:      4001,
 		}
 		_, err := client.AddVXLANPortWithName(ctx, "br-vxlan-test", "vxlan-list-1", cfg1)
 		require.NoError(t, err)
 
 		cfg2 := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.4.2"),
+			RemoteIP: netip.MustParseAddr("198.18.4.2"),
 			Key:      4002,
 		}
 		_, err = client.AddVXLANPortWithName(ctx, "br-vxlan-test", "vxlan-list-2", cfg2)
@@ -544,7 +544,7 @@ func TestClient_ListVXLANPorts(t *testing.T) {
 	t.Run("verify VXLAN ports can be retrieved individually", func(t *testing.T) {
 		// This is more reliable than listing since it queries by name
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.4.3"),
+			RemoteIP: netip.MustParseAddr("198.18.4.3"),
 			Key:      4003,
 		}
 		_, err := client.AddVXLANPortWithName(ctx, "br-vxlan-test", "vxlan-list-3", cfg)
@@ -579,7 +579,7 @@ func TestClient_GetVXLANPort(t *testing.T) {
 
 	t.Run("get existing VXLAN port", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.5.1"),
+			RemoteIP: netip.MustParseAddr("198.18.5.1"),
 			Key:      5000,
 		}
 		_, err := client.AddVXLANPortWithName(ctx, "br-vxlan-test", "vxlan-get-1", cfg)
@@ -637,8 +637,8 @@ func TestClient_GetVXLANPortWithOptions(t *testing.T) {
 
 	t.Run("get VXLAN port with options", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.6.1"),
-			LocalIP:  netip.MustParseAddr("192.168.6.2"),
+			RemoteIP: netip.MustParseAddr("198.18.6.1"),
+			LocalIP:  netip.MustParseAddr("198.18.6.2"),
 			Key:      6000,
 			DstPort:  8472,
 		}
@@ -675,7 +675,7 @@ func TestClient_UpdateVXLANPort(t *testing.T) {
 	t.Run("update existing VXLAN port", func(t *testing.T) {
 		// Create initial port
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.7.1"),
+			RemoteIP: netip.MustParseAddr("198.18.7.1"),
 			Key:      7000,
 		}
 		_, err := client.AddVXLANPortWithName(ctx, "br-vxlan-test", "vxlan-update-1", cfg)
@@ -683,7 +683,7 @@ func TestClient_UpdateVXLANPort(t *testing.T) {
 
 		// Update with new config
 		newCfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.7.2"),
+			RemoteIP: netip.MustParseAddr("198.18.7.2"),
 			Key:      7001,
 			DstPort:  8472,
 		}
@@ -693,7 +693,7 @@ func TestClient_UpdateVXLANPort(t *testing.T) {
 
 	t.Run("update with empty bridge name", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.7.3"),
+			RemoteIP: netip.MustParseAddr("198.18.7.3"),
 		}
 		err := client.UpdateVXLANPort(ctx, "", "vxlan-test", cfg)
 		require.Error(t, err)
@@ -702,7 +702,7 @@ func TestClient_UpdateVXLANPort(t *testing.T) {
 
 	t.Run("update with empty port name", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.7.4"),
+			RemoteIP: netip.MustParseAddr("198.18.7.4"),
 		}
 		err := client.UpdateVXLANPort(ctx, "br-vxlan-test", "", cfg)
 		require.Error(t, err)
@@ -717,7 +717,7 @@ func TestClient_UpdateVXLANPort(t *testing.T) {
 
 	t.Run("update non-existent VXLAN port", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.7.5"),
+			RemoteIP: netip.MustParseAddr("198.18.7.5"),
 		}
 		err := client.UpdateVXLANPort(ctx, "br-vxlan-test", "vxlan-nonexistent", cfg)
 		require.Error(t, err)
@@ -727,7 +727,7 @@ func TestClient_UpdateVXLANPort(t *testing.T) {
 	t.Run("update with invalid config", func(t *testing.T) {
 		// Create a port first
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.7.6"),
+			RemoteIP: netip.MustParseAddr("198.18.7.6"),
 			Key:      7006,
 		}
 		_, err := client.AddVXLANPortWithName(ctx, "br-vxlan-test", "vxlan-update-invalid", cfg)
@@ -754,7 +754,7 @@ func TestClient_GetInterfaceOptions(t *testing.T) {
 
 	t.Run("get options for VXLAN interface", func(t *testing.T) {
 		cfg := &VXLANPortConfig{
-			RemoteIP: netip.MustParseAddr("192.168.8.1"),
+			RemoteIP: netip.MustParseAddr("198.18.8.1"),
 			Key:      8000,
 		}
 		_, err := client.AddVXLANPortWithName(ctx, "br-vxlan-test", "vxlan-opts-iface", cfg)
@@ -790,8 +790,8 @@ func TestParseVXLANPort(t *testing.T) {
 			Name: "vxlan-parse-test",
 			Type: VXLANInterfaceType,
 			OtherConfig: map[string]string{
-				"remote_ip": "10.0.0.1",
-				"local_ip":  "10.0.0.2",
+				"remote_ip": "192.0.2.1",
+				"local_ip":  "192.0.2.2",
 				"key":       "1000",
 				"dst_port":  "8472",
 			},
@@ -800,8 +800,8 @@ func TestParseVXLANPort(t *testing.T) {
 		vxlanPort := parseVXLANPort(port, iface)
 		assert.Equal(t, "test-uuid", vxlanPort.UUID)
 		assert.Equal(t, "vxlan-parse-test", vxlanPort.Name)
-		assert.Equal(t, netip.MustParseAddr("10.0.0.1"), vxlanPort.RemoteIP)
-		assert.Equal(t, netip.MustParseAddr("10.0.0.2"), vxlanPort.LocalIP)
+		assert.Equal(t, netip.MustParseAddr("192.0.2.1"), vxlanPort.RemoteIP)
+		assert.Equal(t, netip.MustParseAddr("192.0.2.2"), vxlanPort.LocalIP)
 		assert.Equal(t, uint32(1000), vxlanPort.Key)
 		assert.Equal(t, uint16(8472), vxlanPort.DstPort)
 		assert.False(t, vxlanPort.IsFlowKey)
@@ -817,7 +817,7 @@ func TestParseVXLANPort(t *testing.T) {
 			Name: "vxlan-flow-test",
 			Type: VXLANInterfaceType,
 			OtherConfig: map[string]string{
-				"remote_ip": "10.0.0.1",
+				"remote_ip": "192.0.2.1",
 				"key":       "flow",
 			},
 		}
@@ -837,7 +837,7 @@ func TestParseVXLANPort(t *testing.T) {
 			Name: "vxlan-default-port",
 			Type: VXLANInterfaceType,
 			OtherConfig: map[string]string{
-				"remote_ip": "10.0.0.1",
+				"remote_ip": "192.0.2.1",
 			},
 		}
 
@@ -910,7 +910,7 @@ func TestParseVXLANPort(t *testing.T) {
 			Name: "vxlan-invalid-key",
 			Type: VXLANInterfaceType,
 			OtherConfig: map[string]string{
-				"remote_ip": "10.0.0.1",
+				"remote_ip": "192.0.2.1",
 				"key":       "not-a-number",
 			},
 		}
