@@ -201,18 +201,18 @@ func TestNew_MountsRESTCoreGroups(t *testing.T) {
 		"SDN":          "GET /api/v1/sdn/bridges",
 		"Zones":        "GET /api/v1/sdn/zones",
 		"Cluster":      "GET /api/v1/cluster/status",
-		"Reporting":    "GET /api/v1/attestation/reports",
 		"TenantServer": "POST /api/v1/tenants/{id}/initial-admin-invitation",
 	}
 	// Sources this test does not check, each with the reason.
 	leftOut := map[string]string{
 		"Logger":        "not a route group",
 		"AuthFactorPEP": "sets the auth factor handlers' policy check and mounts no route",
-		"Overlay":       "needs an App with a QuicBaaS factory, which has no fake",
-		"KMS":           "needs an App with a QuicBaaS factory, which has no fake",
-		"IAM":           "needs an App with a QuicBaaS factory, which has no fake",
-		"IAMPEP":        "needs an App with a QuicBaaS factory, which has no fake",
-		"IAMTokens":     "needs an App with a QuicBaaS factory, which has no fake",
+		"Reporting":     "its routes mount with Attestation, whatever Reporting is",
+		"Overlay":       "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
+		"KMS":           "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
+		"IAM":           "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
+		"IAMPEP":        "a nil one makes New fail when IAM is set, which TestNew_MountsIdentityKMSAndOverlayGroups would see",
+		"IAMTokens":     "gates no route; TestNew_MountsIdentityKMSAndOverlayGroups checks the instance",
 	}
 	typ := reflect.TypeOf(restCoreSources{})
 	for i := range typ.NumField() {
