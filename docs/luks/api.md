@@ -109,6 +109,9 @@ honoured, and the token's `fido2-up-required` records it.
 | Service error | REST | gRPC | QUIC |
 |---|---|---|---|
 | `ErrLUKSNotConfigured` | 503 | `Unavailable` | `StatusUnavailable` |
+| `ErrLUKSFIDO2NotWired` (EnrollFIDO2, no FIDO2 handler) | 503 | `Unavailable` | `StatusUnavailable`, message as payload |
+| `ErrLUKSTPMNotWired` (EnrollTPM, no TPM handler) | 503 | `Unavailable` | `StatusUnavailable`, message as payload |
+| `ErrLUKSHardwareUnavailable` (handler present, hardware not reached) | 503 | `Unavailable` | `StatusUnavailable`, message as payload |
 | `ErrLUKSRootRequired` | 403 | `PermissionDenied` | `StatusPermissionDenied` |
 | `ErrLUKS{Device,Passphrase,NewPassphrase,CredentialID,Slot}Required` | 400 | `InvalidArgument` | `StatusInvalidArgument` |
 | `ErrLUKSFIDO2PINUnsupported` (EnrollFIDO2 with `require_pin`) | 400 | `InvalidArgument` | `StatusInvalidArgument`, message as payload |
