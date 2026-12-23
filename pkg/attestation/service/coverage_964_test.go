@@ -56,7 +56,7 @@ func newFailingService(t *testing.T) *Service {
 
 func putManifest(t *testing.T, svc *Service, id, host string, ts time.Time) {
 	t.Helper()
-	require.NoError(t, svc.Store().PutManifest(&manifest.HostManifest{ID: id, HostID: host, Timestamp: ts}))
+	require.NoError(t, svc.Store().PutManifest(&manifest.HostManifest{ID: id, HostID: host, Timestamp: ts, Version: manifest.HostManifestVersion}))
 }
 
 // Evidence that a node cannot produce (no daemon TPM session for manifests,
