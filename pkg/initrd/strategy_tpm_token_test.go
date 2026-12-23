@@ -79,6 +79,83 @@ func TestTPMTokenStrategy_UnsealsTheTokenSlot(t *testing.T) {
 	m.AssertExpectations(t)
 }
 
+// failingTokenListLUKS is a token area whose header cannot be read.
+type failingTokenListLUKS struct{ *fido2TokenLUKS }
+
+func (failingTokenListLUKS) TokenList(context.Context, string) (map[int]*luks.Token, error) {
+	return nil, errors.New("header unreadable")
+}
+
+// Every state without a usable token declines the volume, and an Unlock
+// called anyway returns an error and opens nothing: the mock LUKS handler
+// has no Open expectation, so an Open would panic.
+func TestTPMTokenStrategy_RefusesWithoutAUsableToken(t *testing.T) {
+	usable := map[int]*luks.Token{0: {Type: tpmTokenType, Keyslots: []string{"4"}, TPM2Blob: "c2VhbGVk"}}
+	tests := []struct {
+		name  string
+		setup func() *TPMTokenStrategy
+		want  error
+	}{
+		{"no unsealer", func() *TPMTokenStrategy {
+			p, _ := tpmTokenPlatform(usable)
+			s := NewTPMTokenStrategy(p, logging.DefaultLogger())
+			s.SetUnsealer(nil)
+			return s
+		}, ErrTPMTokenUnsealerUnavailable},
+		{"handler without tokens", func() *TPMTokenStrategy {
+			return NewTPMTokenStrategy(createTestPlatform(), logging.DefaultLogger())
+		}, nil},
+		{"unreadable header", func() *TPMTokenStrategy {
+			p, _ := tpmTokenPlatform(usable)
+			p.LUKS = failingTokenListLUKS{p.LUKS.(*fido2TokenLUKS)}
+			return NewTPMTokenStrategy(p, logging.DefaultLogger())
+		}, nil},
+		{"token without a blob", func() *TPMTokenStrategy {
+			p, _ := tpmTokenPlatform(map[int]*luks.Token{0: {Type: tpmTokenType, Keyslots: []string{"4"}}})
+			return NewTPMTokenStrategy(p, logging.DefaultLogger())
+		}, nil},
+		{"token naming no valid keyslot", func() *TPMTokenStrategy {
+			p, _ := tpmTokenPlatform(map[int]*luks.Token{
+				0: {Type: tpmTokenType, Keyslots: []string{"x", "-1"}, TPM2Blob: "c2VhbGVk"},
+			})
+			return NewTPMTokenStrategy(p, logging.DefaultLogger())
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := tt.setup()
+			s.sealPending = func() bool { return false }
+			s.upgradeSealsPending = func() bool { return false }
+			s.extendPCR = nil
+			fake := &fakeTokenUnsealer{passphrase: []byte("sealed-pass")}
+			if s.unsealer != nil {
+				s.unsealer = fake
+			}
+			if s.CanUnlock(context.Background(), tpmTokenVolume()) {
+				t.Error("CanUnlock = true, want false")
+			}
+			err := s.Unlock(context.Background(), tpmTokenVolume())
+			if err == nil {
+				t.Fatal("Unlock = nil, want an error")
+			}
+			if tt.want != nil && !errors.Is(err, tt.want) {
+				t.Errorf("Unlock error = %v, want %v", err, tt.want)
+			}
+			if fake.calls != 0 {
+				t.Errorf("unsealer calls = %d, want 0", fake.calls)
+			}
+		})
+	}
+}
+
+func TestTPMTokenStrategy_InstallIsRefused(t *testing.T) {
+	platform, _ := tpmTokenPlatform(nil)
+	s := NewTPMTokenStrategy(platform, logging.DefaultLogger())
+	if err := s.Install(context.Background(), tpmTokenVolume(), []byte("key")); err == nil {
+		t.Fatal("Install = nil, want a refusal: enrolment writes the token")
+	}
+}
+
 // tokenRecordingTPM counts the commands sent over the platform transport.
 type tokenRecordingTPM struct{ sends int }
 
