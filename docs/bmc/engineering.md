@@ -534,8 +534,11 @@ Non-negotiable, and enforced by signature rather than convention:
 - `Service.clients` is a map guarded by `cacheMu`. `clientFor` caches the first
   client built for a profile and closes the losing duplicate. `Invalidate` and
   `Close` take clients out under the mutex, so exactly one of them closes each
-  client; a replacement cached while `Close` runs stays cached. No mutex is
-  held across a network dial or a client close.
+  client; a replacement cached while `Close` runs stays cached. `Service.builds`
+  tracks the client builds in flight per profile, and only those: `Invalidate`
+  marks its own profile's builds stale, so their clients are closed and rebuilt
+  from the current configuration, and leaves other profiles' builds alone. No
+  mutex is held across a network dial or a client close.
 - `ipmiClient` is shared by every caller of a profile, so its lifecycle is
   locked in two layers. `openMu` serialises lazy establishment (`ensureOpen`,
   `ensureRedfishClient`), so concurrent first callers open exactly one RMCP+
