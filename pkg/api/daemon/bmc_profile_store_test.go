@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -24,6 +25,8 @@ import (
 	"testing"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -220,6 +223,39 @@ func TestBMCGRPCEnrollAndRestore_UseStoredCredential(t *testing.T) {
 		t.Fatalf("RestoreFactoryCert: %v", err)
 	}
 	assertAccount(t, restorer.calls().lastBMCCfg, credFixtureStoredUser, credFixtureStoredPassword)
+}
+
+// The text of a store's error, which a backend chooses, reaches neither the
+// client nor the log; the error itself stays reachable for errors.Is.
+func TestBMCGRPCEnrollBMC_StoreErrorTextIsNotExposed(t *testing.T) {
+	fault := errors.New("backend refused record " + credFixtureStoredPassword)
+	profiles := profileSvcWithBMCAccount(6)
+	credStore := &failingCredStore{err: fault}
+
+	_, err := newDeviceProfileStore(profiles, nil, credStore).Get(context.Background(), 6)
+	assertStoreFailure(t, err, 6, fault)
+
+	var logged bytes.Buffer
+	enroller := &fakeBMCEnroller{enrollResult: goodEnrollResult()}
+	svc := NewBMCGRPCService(&fakeBMCService{}, nil, slog.New(slog.NewTextHandler(&logged, nil)))
+	svc.SetEnroller(enroller, profiles)
+	svc.SetCredentialStore(credStore)
+
+	_, err = svc.EnrollBMC(context.Background(), &platformv1.BMCEnrollRequest{ProfileId: 6})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("code = %v, want Internal (err %v)", status.Code(err), err)
+	}
+	if logged.Len() == 0 {
+		t.Error("the failed lookup was not logged")
+	}
+	for _, text := range []string{credFixtureStoredPassword, "backend refused record"} {
+		if msg := status.Convert(err).Message(); strings.Contains(msg, text) {
+			t.Errorf("status message holds the store's text: %q", msg)
+		}
+		if strings.Contains(logged.String(), text) {
+			t.Errorf("log holds the store's text: %q", logged.String())
+		}
+	}
 }
 
 func TestBMCGRPCEnrollBMC_StoreErrorFails(t *testing.T) {

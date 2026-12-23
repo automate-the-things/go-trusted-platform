@@ -90,14 +90,31 @@ func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, e
 	return profileBMCConfig(ctx, id, profile, s.tlsProvider, s.credStore)
 }
 
+// errStoredAccountRead is the cause of a bmc.ErrProfileLookup when the
+// credential store fails. Its text is fixed, because the lookup error's text
+// reaches clients and the log and a backend's text can hold anything. Unwrap
+// keeps the store's error for errors.Is and errors.As.
+type errStoredAccountRead struct {
+	cause error
+}
+
+// Error returns the error message, without the store's text.
+func (errStoredAccountRead) Error() string {
+	return "stored BMC account could not be read"
+}
+
+// Unwrap returns the store's error.
+func (e errStoredAccountRead) Unwrap() error { return e.cause }
+
 // profileBMCConfig is the one place a device profile becomes the *bmc.Config
 // a BMC operation or an enrollment uses. It maps the profile with
 // profileBMCToConfig and, when credStore is non-nil, replaces the account
 // with the one stored under the profile's BMC address: the name enrollment
 // stores it under. With no record (bmc.ErrCredentialsNotFound) the profile's
 // own account stays. Any other store failure is bmc.ErrProfileLookup and
-// never falls back to the profile's password, which can be an old one. The
-// error carries the store's error, never a password.
+// never falls back to the profile's password, which can be an old one. Its
+// text is fixed: the store's error, whose text a backend chooses, is reached
+// only through errors.Is and errors.As.
 func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DeviceProfile, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) (*bmc.Config, error) {
 	cfg := profileBMCToConfig(profile, tlsProvider)
 	if credStore == nil || cfg.Address == "" {
@@ -109,7 +126,7 @@ func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DevicePr
 		if errors.As(err, &notFound) {
 			return cfg, nil
 		}
-		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountRead{cause: err}}
 	}
 	if creds == nil {
 		return cfg, nil
@@ -124,7 +141,7 @@ func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DevicePr
 		cfg.Password = string(pw)
 		return nil
 	}); err != nil {
-		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountRead{cause: err}}
 	}
 	return cfg, nil
 }
