@@ -184,6 +184,9 @@ needs one ([Configuration](engineering.md#4-configuration)).
 | Live migration without shared storage | `FAILED_PRECONDITION` |
 | Migration coordinator / TLS provider not wired (no CA) | `FAILED_PRECONDITION` |
 | Source guest arch differs from the destination's (`MigrationArchMismatchError`) | `FAILED_PRECONDITION` |
+| Guest with a vTPM, destination not appraised or no appraiser wired (`ErrMigrationDestinationNotAppraised`) | `FAILED_PRECONDITION` |
+| Guest with a vTPM, destination appraised at a lower class than the source (`ErrMigrationDestinationClassLower`) | `FAILED_PRECONDITION` |
+| Guest with a vTPM, destination appraised at an equal or higher class: its TPM state cannot be moved (`ErrMigrationVTPMUnsupported`) | `FAILED_PRECONDITION` |
 | Empty destination / VM id / receiver id / spec | `INVALID_ARGUMENT` |
 | Orchestrator does not support VM migration | `FAILED_PRECONDITION` |
 | Unknown receiver on finalize | `NOT_FOUND` |
