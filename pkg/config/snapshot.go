@@ -89,15 +89,20 @@ var secretKeyHints = []string{
 // (/api/v1/platform/config) or via Service.GetConfigTree for transport
 // callers (gRPC / QUIC / MCP / Unix) once protos are extended.
 func LoadConfigTree(redactSecrets bool) ConfigTree {
-	settings := viper.AllSettings()
+	configFileMu.Lock()
+	settings, _ := deepCopyValue(viper.AllSettings()).(map[string]interface{})
+	used := viper.ConfigFileUsed()
+	format := viperFormat()
+	configFileMu.Unlock()
+
 	redactedKeys := []string{}
 	if redactSecrets {
 		redactInPlace(settings, "", &redactedKeys)
 		sort.Strings(redactedKeys)
 	}
 	sources := []ConfigSource{}
-	if p := viper.ConfigFileUsed(); p != "" {
-		sources = append(sources, ConfigSource{Path: p, Format: viperFormat()})
+	if used != "" {
+		sources = append(sources, ConfigSource{Path: used, Format: format})
 	}
 	return ConfigTree{
 		Sources:       sources,
@@ -105,6 +110,42 @@ func LoadConfigTree(redactSecrets bool) ConfigTree {
 		GeneratedAt:   time.Now().UTC(),
 		RedactedKeys:  redactedKeys,
 		SecretsHidden: redactSecrets,
+	}
+}
+
+// deepCopyValue copies the maps and slices of a Viper settings value, so
+// a caller may change the copy (redactInPlace does) without touching the
+// maps Viper still holds. Leaves are returned as they are.
+func deepCopyValue(v interface{}) interface{} {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(t))
+		for k, child := range t {
+			out[k] = deepCopyValue(child)
+		}
+		return out
+	case map[interface{}]interface{}:
+		out := make(map[interface{}]interface{}, len(t))
+		for k, child := range t {
+			out[k] = deepCopyValue(child)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(t))
+		for i, child := range t {
+			out[i] = deepCopyValue(child)
+		}
+		return out
+	case []map[string]interface{}:
+		out := make([]map[string]interface{}, len(t))
+		for i, child := range t {
+			out[i], _ = deepCopyValue(child).(map[string]interface{})
+		}
+		return out
+	case []string:
+		return append([]string(nil), t...)
+	default:
+		return v
 	}
 }
 
@@ -364,6 +405,27 @@ func ReloadFromDiskWithSnapshot(store SnapshotStore, target interface{}, actor s
 		}
 	}
 	sections, reloadErr = reloadFromDisk(target)
+	return
+}
+
+// ApplySectionWithSnapshot is ApplySection preceded by a pre-update
+// snapshot capture, both under one hold of configFileMu, so two
+// concurrent updates can never both snapshot the same old state (a
+// rollback of the second would then lose the first). If store is nil no
+// snapshot is taken. A snapshot failure is non-fatal: the update still
+// runs and the failure is returned in snapErr.
+func ApplySectionWithSnapshot(store SnapshotStore, target interface{}, section string, values map[string]string, persist bool, actor string) (sections []string, snapshotID string, snapErr error, applyErr error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	if store != nil {
+		snap, err := captureCurrent(store, "pre-update", actor)
+		if err != nil {
+			snapErr = err
+		} else {
+			snapshotID = snap.ID
+		}
+	}
+	sections, applyErr = applySection(target, section, values, persist)
 	return
 }
 
