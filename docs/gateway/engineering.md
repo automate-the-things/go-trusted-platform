@@ -427,6 +427,8 @@ hot-loop); `ca-file` anchors server verification, falling back to the
 `platform-ca-file:` is configured, then to the OS trust store. The reporter POSTs
 `gwstate.Snapshot` (assembled by `Gateway.Snapshot`,
 `pkg/sdn/gateway/snapshot.go`) to `/api/v1/gateway/telemetry` over mTLS.
+Each POST also carries the tenants' traffic counters, which the control plane
+adds to [stored totals](#tenant-traffic-totals).
 **The reported `gateway_id` is bound to the client certificate.** The
 control plane derives the calling gateway's identity from the **Subject
 Common Name of the verified mTLS client certificate** and refuses any
@@ -3083,6 +3085,7 @@ the service it drives says so — extends to telemetry:
 | `nat` | `firewall.NAT.Health()` — SNAT/DNAT and the per-uplink pools (#586) |
 | `overlay` | overlay backend `Status()` plus `ListAdmittedVTEPs()` — local VTEP, table ids, admitted VTEPs and ND counters (punted, answered, meter-dropped, queue-dropped, fell-through) |
 | `pipeline` | `GatewayRuntime.PipelineStatus()` — owner, terminal and the held fail mode (#567) |
+| `traffic` | `proxysvc.Handler.AllTrafficCounters()`, or the supervised proxy child's own snapshot: the meter's start ID and every tenant's counters. The control plane takes it out before it stores the snapshot ([Tenant traffic totals](#tenant-traffic-totals)) |
 | `vpn` | `vpn.Service.Health()` and `Leases` — admissions, refusals, revocations by reason, posture violations by rule, the renewal re-attestation histogram, leases per data plane and every lease (#584; [docs/vpn/engineering.md](../vpn/engineering.md) §8) |
 
 Two invariants make the document readable:
@@ -3096,6 +3099,37 @@ Two invariants make the document readable:
   than a peer count of zero, and the reason is logged. Live reads are bounded
   by `snapshotTimeout` (5s) so a reporter tick cannot block on a wedged
   speaker.
+
+### Tenant traffic totals
+
+A gateway counts its tenants' traffic in memory (SPEC row
+`tenant-traffic-metering`), so its counters start from zero at every start.
+The control plane keeps the totals. Each telemetry POST carries the counters
+since the start and the meter's random start ID; the control plane adds what
+is new to one record per gateway under `<platform-dir>/gateway/traffic`
+(`pkg/sdn/gateway/state/traffic.go`):
+
+| Report | Effect on the totals |
+|---|---|
+| Same start ID, higher values | The growth since the last report is added |
+| Same start ID, equal values (a report sent twice) | Nothing |
+| Same start ID, any lower value, or a start ID that was replaced before | A late report: ignored whole |
+| New start ID | The gateway restarted: the full values are added, even when they are above the old ones |
+
+No clock is compared. `connections_active` is a gauge and keeps its last
+value. An entry missing from a report, and a gateway that is gone, keep their
+totals. A sum that would overflow is refused and logged.
+
+The totals are recorded under the client certificate's gateway ID. Only
+entries of a `gateway` point with an ID and of a tenant the tenant manager
+knows count; the others are dropped with one log line per report, and a
+report of more than 4096 entries is dropped whole. None of this fails the
+telemetry call. Without a tenant manager no totals are kept, which is logged
+once at start. The stored snapshot, the REST and gRPC gateway state and the
+metrics never carry the counters.
+
+**Limit:** bytes counted after the last report before a gateway stops are
+lost, at most one reporter `interval`.
 
 ### Prometheus
 
