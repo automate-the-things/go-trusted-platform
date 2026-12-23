@@ -240,6 +240,23 @@ func (h *Handlers) ensureKMS(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// refuseGenerateMetadata refuses a generate request that sets a
+// description, tags or an owner: the pinned SDK's generate call carries
+// none of them, so the route would drop them and still answer success.
+// The answer names the field and never echoes the value.
+func refuseGenerateMetadata(req *GenerateKeyRequest) error {
+	const setAfter = "not stored by key generate; set it after the generate with PUT /api/v1/kms/keys/{name}/metadata"
+	switch {
+	case req.Description != "":
+		return &ErrInvalidRequest{Field: "description", Reason: setAfter}
+	case len(req.Tags) > 0:
+		return &ErrInvalidRequest{Field: "tags", Reason: setAfter}
+	case req.Owner != "":
+		return &ErrInvalidRequest{Field: "owner", Reason: "this route cannot set a key owner"}
+	}
+	return nil
+}
+
 // GenerateKey handles POST /api/v1/kms/keys.
 func (h *Handlers) GenerateKey(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureKMS(w, r) {
@@ -247,6 +264,10 @@ func (h *Handlers) GenerateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	var req GenerateKeyRequest
 	if err := h.decodeJSON(r, &req); err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	if err := refuseGenerateMetadata(&req); err != nil {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
