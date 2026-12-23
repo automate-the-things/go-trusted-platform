@@ -18,6 +18,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
@@ -108,6 +109,8 @@ func (s *QuicBaaSStore) Put(ctx context.Context, name string, creds *bmc.Credent
 	defer zeroBytes(blob)
 
 	path := bmc.CredentialPath(name)
+	unlock := lockPath(path)
+	defer unlock()
 
 	// Try RotateSecret first. If the secret does not exist yet,
 	// fall back to StoreSecret for the initial version.
@@ -129,6 +132,94 @@ func (s *QuicBaaSStore) Put(ctx context.Context, name string, creds *bmc.Credent
 		}
 	}
 	return err
+}
+
+// Create stores creds at bmc.CredentialPath(name) only when no account
+// is stored there, and answers bmc.ErrCredentialsExist otherwise. A read
+// that fails for any reason other than absence, and a record with empty
+// data, are returned as errors and nothing is written. The store takes
+// ownership of creds (and destroys them after the write) only when
+// Create returns nil.
+//
+// The secrets service has no create-only or compare-and-set write:
+// StoreSecret writes a new version over an existing path. Create
+// therefore holds a lock per credential path, shared by every
+// QuicBaaSStore in this process, over its read and its write; Put holds
+// the same lock. This covers concurrent creates within one process
+// only. Two processes sharing one store are NOT covered: both can read
+// "absent" and the later write wins.
+func (s *QuicBaaSStore) Create(ctx context.Context, name string, creds *bmc.Credentials) error {
+	if name == "" {
+		return bmc.ErrInvalidCredentials{Reason: "empty name"}
+	}
+	if creds == nil || !creds.IsAlive() {
+		return bmc.ErrInvalidCredentials{Reason: "credentials are nil or destroyed"}
+	}
+	path := bmc.CredentialPath(name)
+	unlock := lockPath(path)
+	defer unlock()
+
+	resp, err := s.svc.GetSecret(ctx, &baasservice.GetSecretRequest{SecretID: path})
+	switch {
+	case err == nil && len(resp.Data) == 0:
+		return bmc.ErrCredentialsMalformed{Name: name, Reason: "record has no data"}
+	case err == nil:
+		zeroBytes(resp.Data)
+		return bmc.ErrCredentialsExist{Name: name}
+	case !isNotFound(err):
+		return err
+	}
+
+	blob, err := bmc.MarshalCredentials(creds)
+	if err != nil {
+		return err
+	}
+	defer zeroBytes(blob)
+	if _, err := s.svc.StoreSecret(ctx, &baasservice.StoreSecretRequest{
+		SecretID: path,
+		Name:     path,
+		Data:     blob,
+	}); err != nil {
+		return err
+	}
+	creds.Destroy()
+	return nil
+}
+
+// pathLocks serializes Create and Put per credential path across every
+// QuicBaaSStore in this process. Entries are counted and removed when
+// no caller holds or waits for them.
+var pathLocks = struct {
+	mu sync.Mutex
+	m  map[string]*pathLock
+}{m: map[string]*pathLock{}}
+
+type pathLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockPath locks path and returns the function that unlocks it.
+func lockPath(path string) func() {
+	pathLocks.mu.Lock()
+	l, ok := pathLocks.m[path]
+	if !ok {
+		l = &pathLock{}
+		pathLocks.m[path] = l
+	}
+	l.refs++
+	pathLocks.mu.Unlock()
+
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		pathLocks.mu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(pathLocks.m, path)
+		}
+		pathLocks.mu.Unlock()
+	}
 }
 
 // Delete soft-deletes the current version of credentials at

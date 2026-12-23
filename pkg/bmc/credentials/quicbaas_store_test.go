@@ -415,6 +415,145 @@ func TestQuicBaaSStore_FailedReadIsNotAbsence(t *testing.T) {
 	})
 }
 
+// barrierSecrets wraps fakeSecrets: GetSecret waits until a second
+// reader has arrived or 200 ms have passed, so unserialized readers all
+// see "absent" before any of them writes. It counts StoreSecret calls.
+type barrierSecrets struct {
+	*fakeSecrets
+	bmu     sync.Mutex
+	readers int
+	stores  int
+	second  chan struct{}
+}
+
+func newBarrierSecrets() *barrierSecrets {
+	return &barrierSecrets{fakeSecrets: newFakeSecrets(), second: make(chan struct{})}
+}
+
+func (b *barrierSecrets) GetSecret(ctx context.Context, req *baasservice.GetSecretRequest) (*baasservice.GetSecretResponse, error) {
+	b.bmu.Lock()
+	b.readers++
+	if b.readers == 2 {
+		close(b.second)
+	}
+	b.bmu.Unlock()
+	select {
+	case <-b.second:
+	case <-time.After(200 * time.Millisecond):
+	}
+	return b.fakeSecrets.GetSecret(ctx, req)
+}
+
+func (b *barrierSecrets) StoreSecret(ctx context.Context, req *baasservice.StoreSecretRequest) (*baasservice.StoreSecretResponse, error) {
+	b.bmu.Lock()
+	b.stores++
+	b.bmu.Unlock()
+	return b.fakeSecrets.StoreSecret(ctx, req)
+}
+
+// TestQuicBaaSStore_CreateIsCreateOnly: concurrent creates of one name,
+// each through its own QuicBaaSStore over one service. Exactly one
+// writes; the others answer ErrCredentialsExist and keep their creds.
+func TestQuicBaaSStore_CreateIsCreateOnly(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierSecrets()
+	const n = 4
+	creds := make([]*bmc.Credentials, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		creds[i] = bmc.NewCredentialsFromStrings(fmt.Sprintf("user-%d", i), fmt.Sprintf("pw-%d", i))
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			s, err := NewQuicBaaSStore(svc)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			errs[i] = s.Create(ctx, "b1", creds[i])
+		}(i)
+	}
+	wg.Wait()
+	winner := -1
+	for i, err := range errs {
+		var exists bmc.ErrCredentialsExist
+		switch {
+		case err == nil:
+			if winner >= 0 {
+				t.Fatalf("creates %d and %d both succeeded", winner, i)
+			}
+			winner = i
+			if creds[i].IsAlive() {
+				t.Errorf("successful create %d did not take ownership of its credentials", i)
+			}
+		case errors.As(err, &exists):
+			if !creds[i].IsAlive() {
+				t.Errorf("refused create %d destroyed the caller's credentials", i)
+			}
+			creds[i].Destroy()
+		default:
+			t.Fatalf("create %d: %v", i, err)
+		}
+	}
+	if winner < 0 {
+		t.Fatal("no create succeeded")
+	}
+	if svc.stores != 1 {
+		t.Errorf("StoreSecret calls = %d, want 1", svc.stores)
+	}
+	s, _ := NewQuicBaaSStore(svc.fakeSecrets)
+	got, err := s.Get(ctx, "b1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	defer got.Destroy()
+	if want := fmt.Sprintf("user-%d", winner); got.Username != want {
+		t.Errorf("stored %q, want the winner's %q", got.Username, want)
+	}
+	if len(pathLocks.m) != 0 {
+		t.Errorf("path locks left after use: %d", len(pathLocks.m))
+	}
+}
+
+// TestQuicBaaSStore_CreateWritesNothingOnAFailedRead: a read failing for
+// any reason other than absence, and a record with empty data, fail
+// Create without a write; a failed write leaves creds with the caller.
+func TestQuicBaaSStore_CreateWritesNothingOnAFailedRead(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]func(f *fakeSecrets){
+		"internal under not found": func(f *fakeSecrets) {
+			f.getErr = embeddedErr("secrets.get", quicbaas.ErrNotFound, quicbaas.ErrInternal)
+		},
+		"plain error": func(f *fakeSecrets) { f.getErr = errors.New("secret does not exist") },
+		"empty record": func(f *fakeSecrets) {
+			f.entries["bmc/b1"] = &secretEntry{versions: []versionedData{{version: 1, data: []byte{}}}}
+		},
+		"store fails": func(f *fakeSecrets) { f.storeErr = errors.New("disk full") },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeSecrets()
+			setup(f)
+			before := len(f.data())
+			s, _ := NewQuicBaaSStore(f)
+			c := bmc.NewCredentialsFromStrings("admin", "pw")
+			defer c.Destroy()
+			err := s.Create(ctx, "b1", c)
+			var exists bmc.ErrCredentialsExist
+			if err == nil || errors.As(err, &exists) {
+				t.Fatalf("Create err = %v, want a failure", err)
+			}
+			if !c.IsAlive() {
+				t.Error("failed Create destroyed the caller's credentials")
+			}
+			if after := len(f.data()); after != before {
+				t.Errorf("secrets %d -> %d after a failed Create", before, after)
+			}
+		})
+	}
+}
+
 func TestQuicBaaSStore_Get_UnmarshalErrorPropagates(t *testing.T) {
 	f := newFakeSecrets()
 	f.mu.Lock()

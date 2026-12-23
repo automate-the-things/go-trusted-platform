@@ -124,6 +124,13 @@ type CredentialStore interface {
 	// another handle via Clone.
 	Put(ctx context.Context, name string, creds *Credentials) error
 
+	// Create stores credentials for the given name only when the name
+	// has no stored account. It answers ErrCredentialsExist when one
+	// is stored and writes nothing. The store takes ownership of creds
+	// only when Create returns nil; on any error the caller still owns
+	// creds and must destroy them.
+	Create(ctx context.Context, name string, creds *Credentials) error
+
 	// Delete soft-deletes the current version of credentials for the
 	// given name. Previous versions are preserved for audit history.
 	// Returns nil if the entry does not exist (idempotent).
@@ -265,6 +272,26 @@ func (s *MemoryStore) Put(_ context.Context, name string, creds *Credentials) er
 	defer s.mu.Unlock()
 	if existing, ok := s.data[name]; ok {
 		existing.Destroy()
+	}
+	s.data[name] = creds
+	return nil
+}
+
+// Create stores creds under name only when no live entry exists. The
+// check and the write happen under the store's lock, so of concurrent
+// creates of one name exactly one succeeds; the others answer
+// ErrCredentialsExist and keep ownership of their creds.
+func (s *MemoryStore) Create(_ context.Context, name string, creds *Credentials) error {
+	if name == "" {
+		return ErrInvalidCredentials{Reason: "empty name"}
+	}
+	if creds == nil || !creds.IsAlive() {
+		return ErrInvalidCredentials{Reason: "credentials are nil or destroyed"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.data[name]; ok && existing.IsAlive() {
+		return ErrCredentialsExist{Name: name}
 	}
 	s.data[name] = creds
 	return nil
