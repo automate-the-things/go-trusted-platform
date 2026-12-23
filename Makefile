@@ -449,11 +449,18 @@ PLATFORM_INITRD_ARM64   ?= $(ARM64_BIN_DIR)/platform-initrd
 GATEWAYD_ARM64          ?= $(ARM64_BIN_DIR)/gatewayd
 
 APP_VERSION       		?= $(shell git describe --tags --abbrev=0)
-GIT_TAG                 = $(shell git describe --tags)
+# The stamps depend on the commit alone (reproducible-builds): the tag only
+# when the commit carries one, else the commit; the build date is the
+# commit's time in UTC. No stamp names the builder, the checkout's branch or
+# the clock. GIT_BRANCH is for the git targets, never a stamp.
 GIT_HASH                = $(shell git rev-parse HEAD)
+GIT_TAG                 = $(shell git describe --tags --exact-match 2>/dev/null || git rev-parse HEAD)
 GIT_BRANCH              = $(shell git branch --show-current)
 GIT_TOKEN               ?=
-BUILD_DATE              = $(shell date '+%Y-%m-%d_%H:%M:%S')
+BUILD_DATE              = $(shell TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
+# The release builds' flags: no build path and no VCS stamp in the binary,
+# so it is the same from any checkout (reproducible-builds).
+REPRO_BUILD_FLAGS       = -trimpath -buildvcs=false
 
 VERSION_FILE            ?= VERSION
 
@@ -468,10 +475,8 @@ endif
 LDFLAGS=-X github.com/jeremyhahn/$(PACKAGE)/pkg/app.Name=${APPNAME}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.Repository=${GIT_REPO}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.Package=${PACKAGE}
-LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.GitBranch=${GIT_BRANCH}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.GitHash=${GIT_HASH}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.GitTag=${GIT_TAG}
-LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.BuildUser=${USER}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.BuildDate=${BUILD_DATE}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.Version=${APP_VERSION}
 # gatewayd carries its own version vars (pkg/sdn/gateway/commands) so it
@@ -481,10 +486,8 @@ GATEWAYD_VERSION_PKG=github.com/jeremyhahn/$(PACKAGE)/pkg/sdn/gateway/commands
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).Name=${APPNAME}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).Repository=${GIT_REPO}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).Package=$(PACKAGE)
-LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).GitBranch=${GIT_BRANCH}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).GitHash=${GIT_HASH}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).GitTag=${GIT_TAG}
-LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).BuildUser=${USER}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).BuildDate=${BUILD_DATE}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).Version=${APP_VERSION}
 
@@ -828,10 +831,10 @@ build-desktop:
 .PHONY: build-no-web
 build-no-web:
 	@mkdir -p bin
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(PLATFORMD) -ldflags="-w -s ${LDFLAGS}" ./cmd/platformd
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(PLATFORMCTL) -ldflags="-w -s ${LDFLAGS}" ./cmd/platformctl
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(GATEWAYD) -ldflags="-w -s ${LDFLAGS}" ./cmd/gatewayd
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(DEPLOYER_PIN) -ldflags="-w -s ${LDFLAGS}" ./cmd/deployer-pin
+	CGO_ENABLED=1 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "$(BUILD_TAGS)" -v -o $(PLATFORMD) -ldflags="-w -s ${LDFLAGS}" ./cmd/platformd
+	CGO_ENABLED=1 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "$(BUILD_TAGS)" -v -o $(PLATFORMCTL) -ldflags="-w -s ${LDFLAGS}" ./cmd/platformctl
+	CGO_ENABLED=1 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "$(BUILD_TAGS)" -v -o $(GATEWAYD) -ldflags="-w -s ${LDFLAGS}" ./cmd/gatewayd
+	CGO_ENABLED=1 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "$(BUILD_TAGS)" -v -o $(DEPLOYER_PIN) -ldflags="-w -s ${LDFLAGS}" ./cmd/deployer-pin
 
 # Compile every package in BOTH modules, in BOTH tag configurations, emitting no
 # binaries. `build-no-web` only compiles what the three binaries import, so on
@@ -883,11 +886,11 @@ build-check:
 # replace the CGO-based user/net lookups with pure-Go fallbacks.
 build: _web-embed-prepare
 	@mkdir -p bin
-	CGO_ENABLED=0 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
-	CGO_ENABLED=0 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL) $(PLATFORMCTL_STATIC)
-	CGO_ENABLED=0 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(GATEWAYD) --ldflags '-w -s ${LDFLAGS}' ./cmd/gatewayd
-	CGO_ENABLED=0 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(DEPLOYER_PIN) --ldflags '-w -s ${LDFLAGS}' ./cmd/deployer-pin
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(GATEWAYD) --ldflags '-w -s ${LDFLAGS}' ./cmd/gatewayd
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(DEPLOYER_PIN) --ldflags '-w -s ${LDFLAGS}' ./cmd/deployer-pin
 
 .PHONY: build-debug
 build-debug: _web-embed-prepare
@@ -915,8 +918,8 @@ build-debug-static: build-debug
 ## build-arm64: Cross-compile platformd, platformctl and platformctl-static for linux/arm64 into bin/aarch64
 build-arm64: _web-embed-prepare
 	@mkdir -p $(ARM64_BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL_ARM64) $(PLATFORMCTL_STATIC_ARM64)
 
 .PHONY: build-arm64-static
@@ -1034,7 +1037,7 @@ build-gatewayd-arm64:
 	@mkdir -p $(ARM64_BIN_DIR)
 	@echo "Building gatewayd for ARM64 (static, pure Go)..."
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
-	$(GOBIN)/go build -tags "osusergo netgo $(GATEWAYD_BUILD_TAGS)" \
+	$(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(GATEWAYD_BUILD_TAGS)" \
 		--ldflags="-w -s ${LDFLAGS}" \
 		-o $(GATEWAYD_ARM64) ./cmd/gatewayd
 	@echo "Binary size: $$(du -h $(GATEWAYD_ARM64) | cut -f1)"
