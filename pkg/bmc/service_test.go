@@ -935,12 +935,14 @@ func TestService_Close_KeepsConcurrentReplacement(t *testing.T) {
 	ctx := context.Background()
 	closing := make(chan struct{})
 	release := make(chan struct{})
-	var once sync.Once
+	// Only the first close is held open. Not a sync.Once: a second closer
+	// would wait in it, and a regression would hang instead of failing.
+	var held atomic.Bool
 	factory := &recordingFactory{onClose: func() {
-		once.Do(func() {
+		if held.CompareAndSwap(false, true) {
 			close(closing)
 			<-release
-		})
+		}
 	}}
 	store := &invalidateStore{configs: map[uint64]*Config{
 		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
