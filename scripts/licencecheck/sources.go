@@ -40,10 +40,18 @@ func (m goModule) resolved() goModule {
 }
 
 // listedPackage is the part of one `go list -deps -json` entry read: the
-// module that gives the package, nil for the standard library.
+// module that gives the package, nil for the standard library and for a
+// package that could not be loaded, which has an Error instead.
 type listedPackage struct {
 	ImportPath string
 	Module     *goModule
+	Standard   bool
+	Error      *packageError
+}
+
+// packageError is the part of a listed package's Error read.
+type packageError struct {
+	Err string
 }
 
 // moduleSource answers the two questions licence-check asks the go command
@@ -75,7 +83,7 @@ func (g goCommand) Modules(dir string) ([]goModule, error) {
 // Dir and is reported. The tool pattern names a tools module's tool
 // directives; in a module without one it matches nothing.
 func (g goCommand) Packages(dir string) ([]listedPackage, error) {
-	args := []string{"list", "-e", "-deps", "-json"}
+	args := []string{"list", "-e", "-deps", "-json=ImportPath,Module,Standard,Error"}
 	if g.tags != "" {
 		args = append(args, "-tags", g.tags)
 	}
@@ -119,7 +127,9 @@ func decodeStream[T any](dir string, r io.Reader) ([]T, error) {
 // one package to the build, sorted by path, without the main module. A
 // module `go list -m all` names but nothing builds from (a test-only or
 // pruned requirement) is not checked. A built module without a source
-// directory is an error: its licence cannot be read.
+// directory is an error: its licence cannot be read. So is a package that is
+// neither of a module nor of the standard library: it could not be loaded,
+// and what it belongs to is not known.
 func builtModules(src moduleSource, dir string) ([]goModule, []error, error) {
 	all, err := src.Modules(dir)
 	if err != nil {
@@ -134,8 +144,16 @@ func builtModules(src moduleSource, dir string) ([]goModule, []error, error) {
 		byPath[m.Path] = m
 	}
 	used := make(map[string]goModule)
+	var missing []error
 	for _, p := range pkgs {
 		if p.Module == nil {
+			if !p.Standard {
+				e := &PackageNotLoadedError{ModuleDir: dir, ImportPath: p.ImportPath}
+				if p.Error != nil {
+					e.Reason = p.Error.Err
+				}
+				missing = append(missing, e)
+			}
 			continue
 		}
 		if _, ok := used[p.Module.Path]; ok {
@@ -148,7 +166,6 @@ func builtModules(src moduleSource, dir string) ([]goModule, []error, error) {
 		used[p.Module.Path] = m
 	}
 	var mods []goModule
-	var missing []error
 	for _, m := range used {
 		if m.Main {
 			continue

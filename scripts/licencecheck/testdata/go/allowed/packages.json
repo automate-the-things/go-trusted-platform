@@ -1,4 +1,4 @@
-{"ImportPath": "fmt"}
+{"ImportPath": "fmt", "Standard": true}
 {"ImportPath": "example.com/mit/a", "Module": {"Path": "example.com/mit", "Version": "v1.2.0"}}
 {"ImportPath": "example.com/mit/b", "Module": {"Path": "example.com/mit", "Version": "v1.2.0"}}
 {"ImportPath": "example.com/bsd3", "Module": {"Path": "example.com/bsd3", "Version": "v0.3.0"}}
