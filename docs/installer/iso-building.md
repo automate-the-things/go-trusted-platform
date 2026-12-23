@@ -25,6 +25,12 @@ The `platformctl iso create` command performs all build steps in sequence:
    keys, FIPS artifacts, web UI), and the live-ISO half rewrites Alpine's
    initramfs and GRUB so the ISO boots straight into the autoinstaller. A disk
    image builder reuses `StageMedia` alone and supplies its own boot chain.
+   Each name in the build config's `installer.extra_packages` must be in the
+   mirror's APKINDEX, either as a package's own name or as a name a package
+   provides (`cmd:<command>`, `so:<library>`, `pc:<module>`), as `apk add`
+   accepts; the providing package is carried in the pre-fetched repository.
+   A name the index neither has nor provides fails the build, since the node
+   installs from that repository with no network.
 5. Build final bootable ISO
 
 The resulting install is an Alpine Linux operating system configured for Secure and Measured Boot using custom keys. The kernel is built with [EFI Stub](https://docs.kernel.org/admin-guide/efi-stub.html) which supports being booted directly from your system's UEFI.
