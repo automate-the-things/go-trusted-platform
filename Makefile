@@ -2908,7 +2908,8 @@ coverage-vtpm:
 
 # Packages excluded from unit tests and coverage.
 #
-# NONE of these packages' own _test.go files run in any CI stage (#359, #34).
+# An excluded package's own _test.go files run in no CI stage (#359, #34) unless
+# TEST_UNIT_PKGS below names the package, as it does pkg/api/grpc.
 # Earlier versions of this block said "(tested via integration tests)" beside
 # most entries; measured 2026-09-05, that was false twice over: the integration
 # runner executes 24 ./test/integration/* directories and ZERO ./pkg/... paths,
@@ -2921,8 +2922,10 @@ coverage-vtpm:
 #
 # - test/integration: Integration suites; `make integration-test` runs them, no workflow invokes it (#359)
 # - sdk/go/gen: Generated protobuf code
-# - pkg/api/grpc$$: gRPC server harness — 15 test files / 596 tests that run nowhere (#34); the old
-#   "no testable code" reason was false
+# - pkg/api/grpc$$: STALE as of 2026-12-23 (#3568) — the package's own tests call
+#   the services and interceptors in-process. Re-added to the unit suite through
+#   TEST_UNIT_PKGS below; the regex entry stays because that mechanism is
+#   deliberately additive.
 # - cmd/platformctl$$, cmd/platformd$$: Entry points with main() only
 # - examples/: Example code
 # - pkg/webservice/v1/test$$: Webservice integration tests
@@ -3084,7 +3087,10 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/installer added 2026-12-07 (#2858): its own tests need no root or disk;
 # while excluded, TestNetworkConfig_Validate_RoleErrors sat red on main unseen.
 # pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+# pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
+# interceptors in-process over mocks, with no listener, platformd or TPM; about
+# 1 s with the full tag set.
+TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
