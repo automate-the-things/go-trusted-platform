@@ -188,6 +188,24 @@ func TestLicenceCheck_BuildOnlyIsMarked(t *testing.T) {
 	})
 }
 
+// mplText is the parts of the MPL-2.0 text that name a licence: its title,
+// section 1.12 and Exhibit A.
+const mplText = `Mozilla Public License Version 2.0
+==================================
+
+1.12. "Secondary License"
+    means either the GNU General Public License, Version 2.0, the GNU
+    Lesser General Public License, Version 2.1, the GNU Affero General
+    Public License, Version 3.0, or any later versions of those
+    licenses.
+
+Exhibit A - Source Code Form License Notice
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at http://mozilla.org/MPL/2.0/.
+`
+
 func TestDetect(t *testing.T) {
 	read := func(file string) string {
 		data, err := os.ReadFile(file) //#nosec G304 -- a test fixture
@@ -216,9 +234,22 @@ func TestDetect(t *testing.T) {
 		"GPL header":                    {"// under the terms of the GNU General Public License as published by\n// the Free Software Foundation; either version 2 of the License", []string{"GPL-2.0"}},
 		"BSD-3 or GPL-2.0 reports both": {"BSD 3-clause:\nRedistribution and use in source and binary forms of libx, with\nor without modification, are permitted provided that the following\nconditions are met:\n1. Redistributions of source code must retain any existing copyright\nnotice.\n3. The name of any author may not be used to endorse or promote\nproducts derived from this software.\n\nGNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\nthe GNU Lesser General Public License, version 2.1", []string{"BSD-3-Clause", "GPL-2.0"}},
 		"GPL v2.0 short form":           {"distributed under the terms of the\nGNU General Public License (v2.0 - see below)", []string{"GPL-2.0"}},
-		"no match is unknown":           {"All rights reserved. Do not copy.", []string{licenceUnknown}},
-		"empty file is unknown":         {"", []string{licenceUnknown}},
-		"copyright line not text":       {"Copyright 2021 Apache License Version 2.0 Holders Inc.", []string{licenceUnknown}},
+		// A restrictive licence that names an allowed one is not the allowed one.
+		"BUSL names its change licence":     {"Business Source License 1.1\n\nParameters\n\nChange Date: 2030-01-01\nChange License: Apache License, Version 2.0\n", []string{"Apache-2.0", "BUSL-1.1"}},
+		"Commons Clause before MIT":         {"\"Commons Clause\" License Condition v1.0\n\nThe grant of rights under the License will not include the right to Sell the Software.\n\n" + read("testdata/licences/mit/LICENSE"), []string{"Commons-Clause", "MIT"}},
+		"Commons Clause before Apache-2.0":  {"\"Commons Clause\" License Condition v1.0\n\n" + read("testdata/licences/apache/LICENSE.txt"), []string{"Apache-2.0", "Commons-Clause"}},
+		"SSPL":                              {"Server Side Public License\nVERSION 1, OCTOBER 16, 2018", []string{"SSPL-1.0"}},
+		"Elastic License beside Apache-2.0": {"Source code is under the Elastic License 2.0, parts under the\nApache License, Version 2.0", []string{"Apache-2.0", "Elastic-2.0"}},
+		// The plain MPL-2.0 text names the GNU licences and is MPL-2.0 only; a
+		// GNU text that follows it is a licence of the file.
+		"MPL-2.0 plain text":         {mplText, []string{"MPL-2.0"}},
+		"MPL-2.0 then GPL-3.0":       {mplText + "\n" + read("testdata/licences/gpl3/COPYING"), []string{"GPL-3.0", "MPL-2.0"}},
+		"MPL-2.0 then GPL-2.0":       {mplText + "\n\t\tGNU GENERAL PUBLIC LICENSE\n\t\t   Version 2, June 1991\n", []string{"GPL-2.0", "MPL-2.0"}},
+		"MPL-2.0 then LGPL-2.1":      {mplText + "\nGNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999\n", []string{"LGPL-2.1", "MPL-2.0"}},
+		"MPL-2.0 then two GNU texts": {mplText + "\nGNU LESSER GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n\nGNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n", []string{"GPL-3.0", "LGPL-3.0", "MPL-2.0"}},
+		"no match is unknown":        {"All rights reserved. Do not copy.", []string{licenceUnknown}},
+		"empty file is unknown":      {"", []string{licenceUnknown}},
+		"copyright line not text":    {"Copyright 2021 Apache License Version 2.0 Holders Inc.", []string{licenceUnknown}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
