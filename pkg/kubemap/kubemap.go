@@ -168,7 +168,7 @@ func Walk(doc map[string]any) []Finding {
 	}
 	kr, served, ok := lookup(apiVersion, kind)
 	switch {
-	case !ok && builtinGroup(groupOf(apiVersion)) && removedVersion(apiVersion):
+	case !ok && builtinGroup(groupOf(apiVersion)) && removedVersion(apiVersion, kind):
 		// Checked before the unlisted-kind fallback: full Kubernetes serves
 		// every upstream kind, but not at a version it no longer serves.
 		return []Finding{rUnservedVersion.at("apiVersion")}
@@ -208,20 +208,41 @@ var removedVersions = map[string]bool{
 	"scheduling.k8s.io/v1beta1":             true,
 	"flowcontrol.apiserver.k8s.io/v1alpha1": true, "flowcontrol.apiserver.k8s.io/v1beta1": true,
 	"flowcontrol.apiserver.k8s.io/v1beta2": true, "flowcontrol.apiserver.k8s.io/v1beta3": true,
+	"resource.k8s.io/v1alpha1": true, "resource.k8s.io/v1alpha2": true,
 }
 
-// removedVersion is true for an apiVersion of a built-in group that no
-// supported minor serves: a removed group version, any version of the
-// removed extensions group (1.22), or a core version other than v1.
-func removedVersion(apiVersion string) bool {
+// removedGroups is every built-in group no supported minor serves at any
+// version: the group itself was removed upstream (extensions in 1.22,
+// settings.k8s.io with PodPreset in 1.20, auditregistration.k8s.io with
+// AuditSink in 1.19).
+var removedGroups = map[string]bool{
+	"extensions": true, "settings.k8s.io": true, "auditregistration.k8s.io": true,
+}
+
+// removedKinds is every built-in kind, by group, no supported minor serves at
+// any version, in a group that still serves other kinds: no version of it
+// is accepted, so it is never the unlisted kind full Kubernetes serves.
+var removedKinds = map[string]bool{
+	"policy/PodSecurityPolicy":                true,
+	"networking.k8s.io/ClusterCIDR":           true,
+	"resource.k8s.io/PodScheduling":           true,
+	"resource.k8s.io/PodSchedulingContext":    true,
+	"resource.k8s.io/ResourceClass":           true,
+	"resource.k8s.io/ResourceClaimParameters": true,
+	"resource.k8s.io/ResourceClassParameters": true,
+	"settings.k8s.io/PodPreset":               true,
+	"auditregistration.k8s.io/AuditSink":      true,
+}
+
+// removedVersion is true for an apiVersion and kind of a built-in group that
+// no supported minor serves: a removed group version, any version of a
+// removed group or of a removed kind, or a core version other than v1.
+func removedVersion(apiVersion, kind string) bool {
 	group, version := splitAPIVersion(apiVersion)
-	switch group {
-	case "":
+	if group == "" {
 		return version != "v1"
-	case "extensions":
-		return true
 	}
-	return removedVersions[apiVersion]
+	return removedGroups[group] || removedKinds[group+"/"+kind] || removedVersions[apiVersion]
 }
 
 func groupOf(apiVersion string) string {
