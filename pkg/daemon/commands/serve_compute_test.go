@@ -43,7 +43,7 @@ func TestApplyLocalQEMUSettings_ConfiguredValuesWin(t *testing.T) {
 		EnableKVM:              true,
 		DefaultMemory:          2048,
 		DefaultCPUs:            4,
-		MigrationListenAddress: "10.20.0.11:49152",
+		MigrationListenAddress: "192.0.2.11:49152",
 		SharedStorage:          shared,
 	})
 
@@ -54,7 +54,7 @@ func TestApplyLocalQEMUSettings_ConfiguredValuesWin(t *testing.T) {
 	assert.True(t, dst.EnableKVM)
 	assert.Equal(t, 2048, dst.DefaultMemory)
 	assert.Equal(t, 4, dst.DefaultCPUs)
-	assert.Equal(t, "10.20.0.11:49152", dst.MigrationListenAddress)
+	assert.Equal(t, "192.0.2.11:49152", dst.MigrationListenAddress)
 	assert.Same(t, shared, dst.SharedStorage, "compute.shared_storage gates live migration and must reach the orchestrator")
 	assert.True(t, dst.SharedStorageEnabled())
 }
