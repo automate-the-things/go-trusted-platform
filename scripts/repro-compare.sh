@@ -10,7 +10,9 @@
 # in <dir-b> that <dir-a> lacks is "extra", and a file in both whose bytes
 # differ "differs". Every file of both directories is then scanned for each
 # builder string, and a file holding one "leaks" it: a reproducible asset
-# holds nothing of the job that built it.
+# holds nothing of the job that built it. A gzip file (the server tarball,
+# the SDK package) is known by its magic bytes and scanned both as it is and
+# decompressed, since compression hides the strings of the files in it.
 #
 # The builder strings (each option repeats, one value per build leg):
 #   --checkout <path>   the checkout path the build ran in
@@ -26,7 +28,9 @@
 #   missing <file> | extra <file> | differs <file>
 #   leaks <a|b>/<file> <kind> <value>
 # and the exit status is 0 when there is none, 1 when there is one and 2 on
-# a usage error.
+# a usage error or when the comparison could not be completed (a directory
+# that cannot be listed in full, a file that cannot be compared or scanned),
+# which stderr explains. The other files are still compared and scanned.
 set -euo pipefail
 
 usage() {
@@ -72,9 +76,18 @@ fi
 export LC_ALL=C
 
 # files <dir>: the relative paths of its regular files, NUL-terminated, sorted.
+# Fails when any part of the directory cannot be listed.
 files() {
 	(cd "$1" && find . -type f -print0) | sort -z
 }
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# The lists go through files, not process substitutions, whose exit status
+# the shell discards: a partial list must never be compared.
+files "$A" >"$WORK/list-a" || { echo "repro-compare: cannot list every file of $A" >&2; exit 2; }
+files "$B" >"$WORK/list-b" || { echo "repro-compare: cannot list every file of $B" >&2; exit 2; }
 
 declare -A IN_A=() IN_B=()
 LIST_A=()
@@ -83,12 +96,12 @@ while IFS= read -r -d '' f; do
 	f=${f#./}
 	IN_A[$f]=1
 	LIST_A+=("$f")
-done < <(files "$A")
+done <"$WORK/list-a"
 while IFS= read -r -d '' f; do
 	f=${f#./}
 	IN_B[$f]=1
 	LIST_B+=("$f")
-done < <(files "$B")
+done <"$WORK/list-b"
 
 found=0
 report() {
@@ -106,26 +119,63 @@ for f in "${LIST_B[@]}"; do
 		report extra "$f"
 	fi
 done
+
+# cmp and grep exit 1 for a plain "no" and higher when they could not tell.
+broken=0
+trouble() {
+	echo "repro-compare: $*" >&2
+	broken=1
+}
+
 for f in "${LIST_A[@]}"; do
-	if [[ -n ${IN_B[$f]+x} ]] && ! cmp -s -- "$A/$f" "$B/$f"; then
-		report differs "$f"
-	fi
+	[[ -n ${IN_B[$f]+x} ]] || continue
+	rc=0
+	cmp -s -- "$A/$f" "$B/$f" || rc=$?
+	case $rc in
+	0) ;;
+	1) report differs "$f" ;;
+	*) trouble "cannot compare $f (cmp exit $rc)" ;;
+	esac
 done
 
+# is_gzip <file>: whether it starts with the gzip magic bytes.
+is_gzip() {
+	local magic=
+	IFS= read -r -d '' -n 2 magic <"$1" || true
+	[[ $magic == $'\x1f\x8b' ]]
+}
+
 scan() {
-	local side=$1 dir=$2 f i
+	local side=$1 dir=$2 f i rc
+	local -a in
 	shift 2
 	for f in "$@"; do
-		for i in "${!FORBID_VALUE[@]}"; do
-			if grep -qaF -- "${FORBID_VALUE[$i]}" "$dir/$f"; then
-				report leaks "$side/$f" "${FORBID_KIND[$i]}" "${FORBID_VALUE[$i]}"
+		in=("$dir/$f")
+		if is_gzip "$dir/$f"; then
+			if gzip -dc <"$dir/$f" >"$WORK/plain"; then
+				in+=("$WORK/plain")
+			else
+				trouble "cannot decompress $side/$f"
 			fi
+		fi
+		for i in "${!FORBID_VALUE[@]}"; do
+			rc=0
+			grep -qaF -- "${FORBID_VALUE[$i]}" "${in[@]}" || rc=$?
+			case $rc in
+			0) report leaks "$side/$f" "${FORBID_KIND[$i]}" "${FORBID_VALUE[$i]}" ;;
+			1) ;;
+			*) trouble "cannot scan $side/$f for the ${FORBID_KIND[$i]} (grep exit $rc)" ;;
+			esac
 		done
 	done
 }
 scan a "$A" "${LIST_A[@]}"
 scan b "$B" "${LIST_B[@]}"
 
+if ((broken)); then
+	echo "repro-compare: the comparison of $A and $B is incomplete" >&2
+	exit 2
+fi
 if ((found)); then
 	echo "repro-compare: $A and $B are not reproducible" >&2
 	exit 1
