@@ -20,11 +20,11 @@ import (
 
 // sdkRESTConnection connects the SDK's REST transport to server and returns
 // the gRPC-shaped connection the generated clients invoke through.
-func sdkRESTConnection(t *testing.T, server *httptest.Server) grpc.ClientConnInterface {
+func sdkRESTConnection(t *testing.T, server *httptest.Server, opts ...platform.Option) grpc.ClientConnInterface {
 	t.Helper()
 	tlsConfig := server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-	conn, err := sdkrest.Connect(context.Background(), platform.NewOptions(
-		platform.WithRESTAddr(server.URL), platform.WithTLSConfig(tlsConfig)))
+	opts = append([]platform.Option{platform.WithRESTAddr(server.URL), platform.WithTLSConfig(tlsConfig)}, opts...)
+	conn, err := sdkrest.Connect(context.Background(), platform.NewOptions(opts...))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		if err := conn.Close(); err != nil {
