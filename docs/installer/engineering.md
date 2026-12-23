@@ -43,6 +43,7 @@
 
 `pkg/initrd/` — the boot-time unlock engine: `types.go`, `config.go`,
 `initrd.go`, `strategy.go`, `strategy_keyfile.go`, `strategy_tpm_pcr.go`,
+`strategy_tpm_token.go`,
 `strategy_tpm_upgrade.go`, `strategy_tpm_nopcr.go`, `strategy_fido2.go`,
 `strategy_password.go`, `boot.go`, `install.go`, `recovery.go`, `partition.go`,
 `multidrive.go`, `tpm_detect.go`, `diskless_root.go` (`MountDisklessRoot`:
@@ -229,7 +230,7 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
    `StrategyChain.sort()` orders by `Priority()` ascending and `Execute` takes
    the first strategy whose `CanUnlock` is true and whose `Unlock` succeeds.
    **The doc comment on `KeyfileStrategy.Priority()` says "higher = tried
-   first" and is wrong**; 80 is tried *after* TPM-PCR (1), TPM-Upgrade (2) and
+   first" and is wrong**; 80 is tried *after* TPM2-Token (0), TPM-PCR (1), TPM-Upgrade (2) and
    FIDO2 (3), and before Password (100). The effective order is in §5.
 8. **`Add` and `RegisterStrategy` ignore nil** so a minimal build can omit a
    strategy without a branch at the call site.
@@ -328,10 +329,11 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
 
 `initrdManager.registerDefaultStrategies()` always registers
 `KeyfileStrategy`, then registers one strategy per entry in
-`Config.FallbackMethods`.
+`Config.FallbackMethods`; `luks.UnlockTPMPCR` registers two.
 
 | Strategy | `Name()` | `Priority()` | Registered when | Source |
 |---|---|---|---|---|
+| TPM header token | `TPM2-Token` | **0** | `luks.UnlockTPMPCR`, with `TPM-PCR` | `strategy_tpm_token.go` |
 | TPM + PCR policy | `TPM-PCR` | **1** | `luks.UnlockTPMPCR` in `FallbackMethods` | `strategy_tpm_pcr.go` |
 | TPM upgrade seal | `TPM-Upgrade` | **2** | `luks.UnlockTPMUpgrade` | `strategy_tpm_upgrade.go` |
 | FIDO2 | `FIDO2` | **3** | `luks.UnlockFIDO2` **and** `Platform.FIDO2 != nil` | `strategy_fido2.go` |
@@ -342,8 +344,17 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
 `DefaultConfig().FallbackMethods` is
 `[UnlockTPMPCR, UnlockTPMUpgrade, UnlockFIDO2, UnlockPassword]`.
 
+**`TPM2-Token` opens the keyslot `luks enroll-tpm` bound.** It unseals the
+`systemd-tpm2` token in the LUKS2 header and has no unlock method of its own.
+`CanUnlock` is false without such a token, so a volume sealed only on the ESP
+goes on to `TPM-PCR`. It also declines while `installer.luks` or an upgrade
+seal is still on the ESP, because only a `TPM-PCR` unlock confirms the
+first-boot seal and removes them. Before it unseals it extends the platform
+PCR, as `TPM-PCR` does. `Install` is refused: enrolment runs through the LUKS
+service.
+
 **`TPM-Upgrade` has a reader and no production writer.** It is registered by
-default (`pkg/initrd/initrd.go:188-189`) and runs every boot: `CanUnlock`
+default (`pkg/initrd/initrd.go:195-196`) and runs every boot: `CanUnlock`
 mounts the ESP, finds no `tpm2/seal-upgrade.pub` / `.priv`, logs
 *"TPM-Upgrade: No upgrade seal files found"* and declines
 (`pkg/initrd/strategy_tpm_upgrade.go:108-118`). `Install` creates nothing but the `tpm2` directory
@@ -362,7 +373,8 @@ platform seal only and deletes any upgrade seal
 `platformctl firstboot` it runs (`installer.go:3355`) declines once
 `seal-platform.pub` exists (`FirstbootSealStrategy.CanUnlock`,
 `pkg/firstboot/strategy.go:140-181`). So a kernel
-or firmware change that moves the bound PCRs goes: `TPM-PCR` fails under the
+or firmware change that moves the bound PCRs goes: `TPM2-Token`, if a token is
+enrolled, fails to unseal, `TPM-PCR` fails under the
 platform policy (`unsealPlatformKeyStore`, `strategy_tpm_pcr.go:249-296`), `TPM-Upgrade` declines,
 `FIDO2` runs only if registered, `Keyfile` finds no `installer.luks`, and
 `Password` prompts. After the passphrase, platformd detects the Platform SRK
