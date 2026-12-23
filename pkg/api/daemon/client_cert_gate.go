@@ -150,15 +150,34 @@ func quicServerMTLS(config *Config, tlsConfig *tls.Config, clientCAPool *x509.Ce
 			Reason:    "mTLS is enabled but no client CA pool is available to verify client certificates",
 		}
 	}
-	tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
-	tlsConfig.ClientCAs = clientCAPool
-	// A listener that checks client certificates resumes no session.
-	tlsConfig.SessionTicketsDisabled = true
+	quicClientCertPolicy(tlsConfig, clientCAPool)
+	// A per-client configuration replaces this one for the handshake, so it
+	// gets the same policy.
+	if perClient := tlsConfig.GetConfigForClient; perClient != nil {
+		tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			clientConfig, err := perClient(hello)
+			if err != nil || clientConfig == nil {
+				return nil, err
+			}
+			clientConfig = clientConfig.Clone()
+			quicClientCertPolicy(clientConfig, clientCAPool)
+			return clientConfig, nil
+		}
+	}
 	if handler != nil {
 		handler.RequireClientCert()
 	}
 	logger.Info("QUIC server mTLS enabled on TLS config")
 	return nil
+}
+
+// quicClientCertPolicy makes tlsConfig verify a client certificate against
+// clientCAPool if one is given, and resume no session: every connection proves
+// its certificate in a full handshake.
+func quicClientCertPolicy(tlsConfig *tls.Config, clientCAPool *x509.CertPool) {
+	tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
+	tlsConfig.ClientCAs = clientCAPool
+	tlsConfig.SessionTicketsDisabled = true
 }
 
 // clientCertRefusal is the response for a request that needed a verified client
