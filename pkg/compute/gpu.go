@@ -259,10 +259,12 @@ const (
 //     asked;
 //   - otherwise it collects the device's signed SPDM measurement report
 //     (GET_MEASUREMENTS over the DOE mailbox) bound to the nonce, in
-//     format gpuReportFormatSPDM;
+//     format gpuReportFormatSPDM, after checking its signature against
+//     the device's certificate chain (verifySPDMEvidence);
 //   - a device with signed measurements whose report the host cannot
 //     collect (no common SPDM version, no certificate) is refused with
-//     ErrGPUReportUnavailable, as is any mailbox or protocol failure:
+//     ErrGPUReportUnavailable, as is any mailbox or protocol failure or
+//     a report that does not verify:
 //     a device that has a report is never recorded as one without.
 type PCIGPUAttestor struct {
 	// SysfsRoot is where the PCI device tree is read from; empty means

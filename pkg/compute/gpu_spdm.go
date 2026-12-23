@@ -14,11 +14,18 @@
 package compute
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
+	"math/big"
 	"math/bits"
 	"os"
 	"strconv"
@@ -537,7 +544,7 @@ func (r *spdmRequester) collect(ctx context.Context, nonce []byte) (*spdmEvidenc
 	if resp, err = need(resp, total, "MEASUREMENTS"); err != nil {
 		return nil, err
 	}
-	return &spdmEvidence{
+	evidence := &spdmEvidence{
 		Version:              strconv.Itoa(int(r.version>>4)) + "." + strconv.Itoa(int(r.version&0x0f)),
 		Slot:                 slot,
 		BaseAsymAlgo:         r.baseAsym,
@@ -547,5 +554,184 @@ func (r *spdmRequester) collect(ctx context.Context, nonce []byte) (*spdmEvidenc
 		MeasurementsRequest:  req,
 		MeasurementsResponse: resp,
 		CertificateChain:     chain,
-	}, nil
+	}
+	if err := verifySPDMEvidence(r.version, evidence); err != nil {
+		return nil, &WrappedError{Msg: "the SPDM measurement report does not verify", Err: err}
+	}
+	return evidence, nil
+}
+
+// spdmMeasurementsContext is the signing context an SPDM 1.2 responder
+// binds a MEASUREMENTS signature to (DSP0274 sec. 15).
+const spdmMeasurementsContext = "responder-measurements signing"
+
+// spdmSigningPrefixSize is the length of the SPDM 1.2 signing prefix: the
+// version string four times, zero padding and the signing context.
+const spdmSigningPrefixSize = 100
+
+// spdmAsymKey is the leaf key a BaseAsymAlgo selection takes: an RSA key
+// of rsaBits (PSS or PKCS #1 v1.5 signatures) or an ECDSA key on curve.
+type spdmAsymKey struct {
+	rsaBits int
+	pss     bool
+	curve   elliptic.Curve
+}
+
+func spdmAsymKeyOf(algo uint32) (spdmAsymKey, bool) {
+	switch algo {
+	case 1 << 0:
+		return spdmAsymKey{rsaBits: 2048}, true
+	case 1 << 1:
+		return spdmAsymKey{rsaBits: 2048, pss: true}, true
+	case 1 << 2:
+		return spdmAsymKey{rsaBits: 3072}, true
+	case 1 << 3:
+		return spdmAsymKey{rsaBits: 3072, pss: true}, true
+	case 1 << 4:
+		return spdmAsymKey{curve: elliptic.P256()}, true
+	case 1 << 5:
+		return spdmAsymKey{rsaBits: 4096}, true
+	case 1 << 6:
+		return spdmAsymKey{rsaBits: 4096, pss: true}, true
+	case 1 << 7:
+		return spdmAsymKey{curve: elliptic.P384()}, true
+	case 1 << 8:
+		return spdmAsymKey{curve: elliptic.P521()}, true
+	}
+	return spdmAsymKey{}, false
+}
+
+func spdmHashOf(algo uint32) crypto.Hash {
+	switch algo {
+	case 1 << 0:
+		return crypto.SHA256
+	case 1 << 1:
+		return crypto.SHA384
+	case 1 << 2:
+		return crypto.SHA512
+	}
+	return 0
+}
+
+func spdmDigest(h crypto.Hash, data []byte) []byte {
+	d := h.New()
+	d.Write(data)
+	return d.Sum(nil)
+}
+
+// verifySPDMEvidence checks that the measurement report in evidence is
+// signed by the leaf of its certificate chain:
+//
+//   - the chain is a uint16 length (little endian, the chain's own), two
+//     reserved bytes, the root hash and DER certificates, each signed by
+//     the one before it; a self-signed first certificate hashes to the
+//     root hash; the leaf's key fits BaseAsymAlgo;
+//   - the signature covers L1, the GET_MEASUREMENTS request and the
+//     MEASUREMENTS response less its signature, preceded at SPDM 1.2 by
+//     VCA. SPDM 1.1 signs hash(L1); 1.2 signs hash(M), M being the signing
+//     prefix and hash(L1).
+//
+// Whether the chain's root is the vendor's is not decided here: the
+// verifier of the report holds the vendor's root certificate and checks
+// it. A refusal never matches ErrGPUReportUnsupported.
+func verifySPDMEvidence(version byte, evidence *spdmEvidence) error {
+	h := spdmHashOf(evidence.BaseHashAlgo)
+	key, ok := spdmAsymKeyOf(evidence.BaseAsymAlgo)
+	sigSize := spdmSignatureSize(evidence.BaseAsymAlgo)
+	if h == 0 || !ok || sigSize == 0 {
+		return &MessageError{Msg: "SPDM evidence selects an algorithm this host does not verify"}
+	}
+	leaf, err := spdmChainLeaf(evidence.CertificateChain, h)
+	if err != nil {
+		return err
+	}
+	resp := evidence.MeasurementsResponse
+	if len(resp) < sigSize {
+		return &MessageError{Msg: "SPDM MEASUREMENTS response is shorter than its signature"}
+	}
+	split := len(resp) - sigSize
+	var l1 []byte
+	if version >= 0x12 {
+		l1 = append(l1, evidence.VCA...)
+	}
+	l1 = append(append(l1, evidence.MeasurementsRequest...), resp[:split]...)
+	digest := spdmDigest(h, l1)
+	if version >= 0x12 {
+		digest = spdmDigest(h, append(spdmSigningPrefix(version), digest...))
+	}
+	return spdmVerifySignature(leaf.PublicKey, key, h, digest, resp[split:])
+}
+
+// spdmSigningPrefix is the SPDM 1.2 combined signing prefix of a
+// MEASUREMENTS signature: "dmtf-spdm-v<major>.<minor>.*" four times, zero
+// bytes and the signing context, spdmSigningPrefixSize bytes in all.
+func spdmSigningPrefix(version byte) []byte {
+	tag := "dmtf-spdm-v" + strconv.Itoa(int(version>>4)) + "." + strconv.Itoa(int(version&0x0f)) + ".*"
+	prefix := make([]byte, 0, spdmSigningPrefixSize)
+	for range 4 {
+		prefix = append(prefix, tag...)
+	}
+	prefix = append(prefix, make([]byte, spdmSigningPrefixSize-len(prefix)-len(spdmMeasurementsContext))...)
+	return append(prefix, spdmMeasurementsContext...)
+}
+
+// spdmChainLeaf checks an SPDM certificate chain and returns its leaf.
+func spdmChainLeaf(chain []byte, h crypto.Hash) (*x509.Certificate, error) {
+	header := 4 + h.Size()
+	if len(chain) < header {
+		return nil, &MessageError{Msg: "SPDM certificate chain is shorter than its header"}
+	}
+	if declared := int(binary.LittleEndian.Uint16(chain)); declared != len(chain) {
+		return nil, &MessageError{Msg: "SPDM certificate chain declares " + strconv.Itoa(declared) + " bytes and holds " + strconv.Itoa(len(chain))}
+	}
+	certs, err := x509.ParseCertificates(chain[header:])
+	if err != nil {
+		return nil, &WrappedError{Msg: "SPDM certificate chain does not parse", Err: err}
+	}
+	if len(certs) == 0 {
+		return nil, &MessageError{Msg: "SPDM certificate chain holds no certificate"}
+	}
+	for i := 1; i < len(certs); i++ {
+		if err := certs[i-1].CheckSignature(certs[i].SignatureAlgorithm, certs[i].RawTBSCertificate, certs[i].Signature); err != nil {
+			return nil, &WrappedError{Msg: "SPDM certificate " + strconv.Itoa(i) + " is not signed by the one before it", Err: err}
+		}
+	}
+	first := certs[0]
+	if bytes.Equal(first.RawIssuer, first.RawSubject) && first.CheckSignature(first.SignatureAlgorithm, first.RawTBSCertificate, first.Signature) == nil {
+		if !bytes.Equal(spdmDigest(h, first.Raw), chain[4:header]) {
+			return nil, &MessageError{Msg: "SPDM certificate chain's root hash is not the digest of its root certificate"}
+		}
+	}
+	return certs[len(certs)-1], nil
+}
+
+// spdmVerifySignature checks sig over digest with the leaf key pub, which
+// must be of the kind and size key names.
+func spdmVerifySignature(pub any, key spdmAsymKey, h crypto.Hash, digest, sig []byte) error {
+	if key.curve != nil {
+		ec, ok := pub.(*ecdsa.PublicKey)
+		if !ok || ec.Curve != key.curve {
+			return &MessageError{Msg: "SPDM leaf key is not an ECDSA " + key.curve.Params().Name + " key"}
+		}
+		half := len(sig) / 2
+		r, s := new(big.Int).SetBytes(sig[:half]), new(big.Int).SetBytes(sig[half:])
+		if !ecdsa.Verify(ec, digest, r, s) {
+			return &MessageError{Msg: "SPDM measurement signature does not verify"}
+		}
+		return nil
+	}
+	rk, ok := pub.(*rsa.PublicKey)
+	if !ok || rk.N.BitLen() != key.rsaBits {
+		return &MessageError{Msg: "SPDM leaf key is not an RSA " + strconv.Itoa(key.rsaBits) + " key"}
+	}
+	var err error
+	if key.pss {
+		err = rsa.VerifyPSS(rk, h, digest, sig, &rsa.PSSOptions{SaltLength: h.Size(), Hash: h})
+	} else {
+		err = rsa.VerifyPKCS1v15(rk, h, digest, sig)
+	}
+	if err != nil {
+		return &WrappedError{Msg: "SPDM measurement signature does not verify", Err: err}
+	}
+	return nil
 }
