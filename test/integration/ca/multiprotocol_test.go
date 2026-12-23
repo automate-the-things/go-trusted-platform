@@ -202,7 +202,7 @@ func testIssueCertificate(t *testing.T, ctx context.Context, cmd CACommands, pre
 			Algorithm:  "ECDSA-P256",
 			ValidDays:  365,
 			SANsDNS:    []string{"www.example.com", "api.example.com"},
-			SANsIPs:    []string{"192.168.1.1", "10.0.0.1"},
+			SANsIPs:    []string{"198.51.100.1", "192.0.2.1"},
 		}
 
 		result, err := cmd.IssueCertificate(testCtx, opts)
