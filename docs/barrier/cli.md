@@ -1,13 +1,9 @@
 # Barrier CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl barrier` (`pkg/cli/commands/barrier/`) · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: `platformctl barrier` (`pkg/cli/commands/barrier/`) · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) ·
 > cli (this file) · [api.md](api.md) · [user.md](user.md).
->
-> **Derivation.** Verbs, flags and validation rules were read from the cobra
-> declarations and validators in `pkg/cli/commands/barrier/*.go`. They were
-> not taken from `--help` output.
 
 Nine verbs. `platformctl tenant barrier` is a different capability,
 documented in [`docs/tenant/cli.md`](../tenant/cli.md#5-platformctl-tenant-barrier).
@@ -17,7 +13,7 @@ documented in [`docs/tenant/cli.md`](../tenant/cli.md#5-platformctl-tenant-barri
 ```
 platformctl barrier status
 platformctl barrier init            --barrier-strategy <none|passphrase|shamir>
-                                    [--passphrase <pp>] [--so-pin <pin> --user-pin <pin>]
+                                    --passphrase <pp> [--so-pin <pin> --user-pin <pin>]
 platformctl barrier init-shamir     --passphrase <pp> --threshold <M> --total <N>
                                     [--so-pin <pin> --user-pin <pin>]
 platformctl barrier unseal          --passphrase <pp>
@@ -28,7 +24,8 @@ platformctl barrier recovery generate --threshold <M> --total <N> [--so-pin <pin
 platformctl barrier recovery recover  --share <s> [--share <s> ...]
 ```
 
-No flag is marked required in cobra. "Required" below means the verb's
+`init --barrier-strategy none` takes neither a passphrase nor PINs. No flag is
+marked required in cobra. "Required" below means the verb's
 validator rejects the call before any connection is opened.
 
 | Verb | Flags | Upstream call |
@@ -39,16 +36,29 @@ validator rejects the call before any connection is opened.
 | `unseal` | `--passphrase` (required) | `BarrierUnseal` |
 | `unseal-shares` | `--share` (repeatable) **or** `--shares-file` (newline-delimited, blank lines skipped, `-` reads stdin) | `BarrierUnsealWithShares` |
 | `seal` | `-y`/`--assume-yes` skips the prompt. No PIN: `BarrierSeal` takes no request, so `--so-pin` is rejected as an unknown flag. | `BarrierSeal` |
-| `rekey` | `--so-pin`; `--threshold`, `--total` (paired; when set, `2 ≤ M ≤ N`; omitted keeps the current layout). No `--user-pin`. | `BarrierRekey` |
+| `rekey` | `--so-pin`; `--threshold`, `--total` (paired; `2 ≤ M ≤ N`). The CLI accepts both omitted and sends zeros, which quicbaasd refuses, so give both. Shamir barriers only, while unsealed. No `--user-pin`. | `BarrierRekey` |
 | `recovery generate` | `--threshold`, `--total` (required, `2 ≤ M ≤ N`); `--so-pin` | `BarrierGenerateRecoveryKeys` |
 | `recovery recover` | `--share` (repeatable, at least one) | `BarrierRecoverWithKeys` |
+
+Flag types and defaults:
+
+| Flag | Type | Default | Verbs |
+|---|---|---|---|
+| `--barrier-strategy` | string | empty | `init` |
+| `--passphrase` | string | empty | `init`, `init-shamir`, `unseal` |
+| `--so-pin` | string | empty | `init`, `init-shamir`, `rekey`, `recovery generate` |
+| `--user-pin` | string | empty | `init`, `init-shamir` |
+| `--threshold`, `--total` | int | `0` | `init-shamir`, `rekey`, `recovery generate` |
+| `--share` | string, repeatable | none | `unseal-shares`, `recovery recover` |
+| `--shares-file` | string | empty | `unseal-shares` |
+| `-y`, `--assume-yes` | bool | `false` | `seal` |
 
 **`--passphrase` is not a PIN.** The two kinds of secret do different jobs:
 
 | Flag | Job |
 |---|---|
-| `--passphrase` | The seal strategy's wrapping secret. `passphrase` derives the wrapping key from it, `shamir` uses it as the strategy seal, and `none` takes none. |
-| `--so-pin`, `--user-pin` | The two-PIN dual-control pair, set at init and checked by the upstream PIN backend on rekey and recovery generation. The CLI enforces "both or neither" before anything is sent. |
+| `--passphrase` | The seal strategy's wrapping secret. `passphrase` derives the wrapping key from it, and `none` takes none. For `shamir` the CLI requires it, but a barrier sealed by the Shamir strategy splits its own key and does not use it. |
+| `--so-pin`, `--user-pin` | The two-PIN dual-control pair, set at init when quicbaasd has a PIN backend. `rekey` and `recovery generate` send `--so-pin` for quicbaasd to check. The CLI enforces "both or neither" before anything is sent. |
 
 `seal` asks `Sealing the barrier will block all data-plane access until unsealed.
 Proceed? [y/N]:` and proceeds only on `y` or `yes`.
@@ -68,10 +78,11 @@ platformd connection. The quicbaasd connection is resolved separately:
 | Transport | `PLATFORMCTL_QUICBAAS_TRANSPORT`; the context's `quicbaas_transport` | Local context: `unix`. Remote context: the context's platformd protocol |
 | TLS | Local context: `quicbaas_ca_cert`, `quicbaas_client_cert`, `quicbaas_client_key`. Remote context: its `ca_cert`, `client_cert`, `client_key` | None |
 
-Transport values are `unix`, `grpc`, `rest`, `quic` and `mcp`. Empty, `grpc` or
-an unknown value lets the quicbaas SDK auto-detect from the address: an HTTP URL
-means REST, a `.sock` path means Unix, and anything else means gRPC. `embedded`
-is listed as accepted in the code comments but is treated as unknown.
+Transport values are `unix`, `grpc`, `rest`, `quic` and `mcp`. Empty or `grpc`
+lets the quicbaas SDK auto-detect from the address: an HTTP URL means REST, a
+`.sock` path means Unix, and anything else means gRPC. Any other value,
+`embedded` included, fails with `ErrProtocolNotSupported` (wrapped in
+`ErrQuicBaaSInitFailed`).
 
 With no resolvable address, every verb fails with `ErrQuicBaaSNotConfigured`.
 
@@ -153,6 +164,12 @@ verb promises shares on stdout, and `rekey` names the claim verb that exists.
 
 ## 7. Examples
 
+An unencrypted barrier, for development only:
+
+```sh
+platformctl barrier init --barrier-strategy none
+```
+
 Passphrase strategy with the PIN pair:
 
 ```sh
@@ -168,7 +185,8 @@ Shamir 3-of-5, with shares read from stdin at unseal:
 ```sh
 platformctl barrier init-shamir --passphrase '<seed>' --threshold 3 --total 5 \
   --so-pin '<so-pin>' --user-pin '<user-pin>'
-platformctl barrier unseal-shares --shares-file - < <shares-file>
+platformctl barrier unseal-shares --shares-file - < shares.txt
+platformctl barrier unseal-shares --share '<s1>' --share '<s2>' --share '<s3>'
 ```
 
 Rekey to a new layout, then generate and use recovery shares:
