@@ -351,7 +351,7 @@ generation: a waiter blocks until the next signal (the gate's one-second
 | Kind | Where |
 |---|---|
 | Unit | `pkg/barrier/{manager,config,errors,error_codes}_test.go`, `pkg/app/barrier_cov2_test.go`, `pkg/daemon/commands/serve_barrier_gate{,_unseal}_test.go`, `pkg/api/rest/init_handlers_test.go`, `pkg/app/backends/ceremony_test.go`, `pkg/api/daemon/initonly_test.go`, `pkg/api/daemon/barrier_grpc_service_test.go`, `pkg/cli/commands/barrier/barrier_test.go`, `pkg/tenant/barrier_test.go` |
-| Route golden | `pkg/api/daemon/initonly_routes_test.go` — `TestInitOnlyServer_EveryRouteStillExists` (public surface guard `rest-init-route-golden`): the pre-unseal routes must match `pkg/api/daemon/testdata/initonly_routes.golden`, and each listed method and path must reach its handler on both listeners |
+| Route golden | `pkg/api/daemon/initonly_routes_test.go` — `TestInitOnlyServer_EveryRouteStillExists` (public surface guard `rest-init-route-golden`): the pre-unseal routes must match `pkg/api/daemon/testdata/initonly_routes.golden`, each listed method and path must answer 200 from its own handler on both listeners, and an unlisted method must answer 405 |
 | Integration | `test/integration/barrier_gate/` — `TestM6_WarmBoot_UnsealThenTransitions`: a real daemon and TPM restart sealed, the gate reports `sealed`, and `POST /unseal` releases it. The gate's serve-until-unsealed contract itself is unit-tested by `pkg/daemon/commands/serve_barrier_gate_unseal_test.go` |
 
 Run one package with `make test-pkg PKG=./pkg/barrier/`.
