@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 
@@ -164,6 +165,33 @@ func TestCountersOfAnUnmeteredTenantAreEmpty(t *testing.T) {
 	}
 	if len(sets) != 0 {
 		t.Fatalf("tenant-b sees %+v, want none of tenant-a's traffic", sets)
+	}
+}
+
+// TestAllCountersNamesTheRunAndListsEveryTenant: the whole meter is read in
+// one call, sorted by tenant and point, under an ID only this run has.
+func TestAllCountersNamesTheRunAndListsEveryTenant(t *testing.T) {
+	m := New()
+	start, all := m.AllCounters()
+	if start == "" || len(all) != 0 {
+		t.Fatalf("new meter: start ID %q, counters %+v, want an ID and none", start, all)
+	}
+	for _, p := range []struct{ tenant, id string }{{"tenant-b", "l1"}, {"tenant-a", "l3"}, {"tenant-a", "l2"}} {
+		meteredListener(t, m, p.tenant, sdkmetering.Point{Kind: sdkmetering.PointGateway, ID: p.id})
+	}
+	again, all := m.AllCounters()
+	if again != start {
+		t.Fatalf("start ID changed from %q to %q in one run", start, again)
+	}
+	var got []string
+	for _, c := range all {
+		got = append(got, c.TenantID+"/"+c.Point.ID)
+	}
+	if want := []string{"tenant-a/l2", "tenant-a/l3", "tenant-b/l1"}; !slices.Equal(got, want) {
+		t.Fatalf("counters of %v, want %v", got, want)
+	}
+	if other, _ := New().AllCounters(); other == start {
+		t.Fatalf("two meters share the start ID %q", start)
 	}
 }
 
