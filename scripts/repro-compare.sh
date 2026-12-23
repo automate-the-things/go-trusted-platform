@@ -138,11 +138,12 @@ for f in "${LIST_A[@]}"; do
 	esac
 done
 
-# is_gzip <file>: whether it starts with the gzip magic bytes.
+# is_gzip <file>: whether it starts with the gzip magic bytes: 0 when it does,
+# 1 when it does not (a shorter file included) and 2 when they cannot be read.
 is_gzip() {
-	local magic=
-	IFS= read -r -d '' -n 2 magic <"$1" || true
-	[[ $magic == $'\x1f\x8b' ]]
+	local magic
+	magic=$(od -An -tx1 -N2 -- "$1") || return 2
+	[[ ${magic//[[:space:]]/} == 1f8b ]]
 }
 
 scan() {
@@ -151,13 +152,19 @@ scan() {
 	shift 2
 	for f in "$@"; do
 		in=("$dir/$f")
-		if is_gzip "$dir/$f"; then
+		rc=0
+		is_gzip "$dir/$f" || rc=$?
+		case $rc in
+		0)
 			if gzip -dc <"$dir/$f" >"$WORK/plain"; then
 				in+=("$WORK/plain")
 			else
 				trouble "cannot decompress $side/$f"
 			fi
-		fi
+			;;
+		1) ;;
+		*) trouble "cannot tell whether $side/$f is a gzip file" ;;
+		esac
 		for i in "${!FORBID_VALUE[@]}"; do
 			rc=0
 			grep -qaF -- "${FORBID_VALUE[$i]}" "${in[@]}" || rc=$?

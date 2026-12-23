@@ -184,6 +184,19 @@ printf '\x1f\x8bnot gzip' >"$TMP/a/$server"
 cp "$TMP/a/$server" "$TMP/b/$server"
 expect "a tarball that does not decompress exits 2" 2 "" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
 
+# The gzip signature: a file too short to hold it is no gzip file, and a file
+# whose first bytes cannot be read is not taken for one that is not gzip.
+fresh
+: >"$TMP/a/empty"
+printf '\x1f' >"$TMP/a/one-byte"
+cp "$TMP/a/empty" "$TMP/a/one-byte" "$TMP/b/"
+expect "files shorter than the gzip signature pass" 0 "" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
+stub od <<<'exit 1'
+fresh
+pack "$TMP/a"
+pack "$TMP/b"
+failing od "a failed read of the gzip signature exits 2" ""
+
 # With no builder option the strings are the job's own: the git top level (the
 # working directory outside a checkout), $HOME, `id -un` and `uname -n`.
 stub id <<<'[ "$*" = -un ] && echo own-builder'
