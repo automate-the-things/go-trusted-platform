@@ -1,0 +1,188 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/tenant.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print pkg/cli/commands/tenant.BarrierInitResponse
+print pkg/cli/commands/tenant.BarrierSealResponse
+print pkg/cli/commands/tenant.BarrierStatusResponse
+print pkg/cli/commands/tenant.BarrierUnsealResponse
+print pkg/cli/commands/tenant.DeleteTenantResponse
+print pkg/cli/commands/tenant.QuotaCheckResult
+print pkg/cli/commands/tenant.QuotaSummary
+print pkg/cli/commands/tenant.ResumeTenantResponse
+print pkg/cli/commands/tenant.SuspendTenantResponse
+print pkg/cli/commands/tenant.SyncTenantsResponse
+print pkg/cli/commands/tenant.TenantDetail
+print pkg/cli/commands/tenant.TenantListResponse
+print pkg/cli/commands/tenant.UsageSummary
+print pkg/cli/commands/tenant.invitationDetail
+
+result pkg/cli/commands/tenant.BarrierInitResponse: pkg/cli/commands/tenant.BarrierInitResponse
+result pkg/cli/commands/tenant.BarrierSealResponse: pkg/cli/commands/tenant.BarrierSealResponse
+result pkg/cli/commands/tenant.BarrierStatusResponse: pkg/cli/commands/tenant.BarrierStatusResponse
+result pkg/cli/commands/tenant.BarrierUnsealResponse: pkg/cli/commands/tenant.BarrierUnsealResponse
+result pkg/cli/commands/tenant.DeleteTenantResponse: pkg/cli/commands/tenant.DeleteTenantResponse
+result pkg/cli/commands/tenant.QuotaCheckResult: pkg/cli/commands/tenant.QuotaCheckResult
+result pkg/cli/commands/tenant.QuotaSummary: pkg/cli/commands/tenant.QuotaSummary
+result pkg/cli/commands/tenant.ResumeTenantResponse: pkg/cli/commands/tenant.ResumeTenantResponse
+result pkg/cli/commands/tenant.SuspendTenantResponse: pkg/cli/commands/tenant.SuspendTenantResponse
+result pkg/cli/commands/tenant.SyncTenantsResponse: pkg/cli/commands/tenant.SyncTenantsResponse
+result pkg/cli/commands/tenant.TenantDetail: pkg/cli/commands/tenant.TenantDetail
+result pkg/cli/commands/tenant.TenantListResponse: pkg/cli/commands/tenant.TenantListResponse
+result pkg/cli/commands/tenant.UsageSummary: pkg/cli/commands/tenant.UsageSummary
+result pkg/cli/commands/tenant.invitationDetail: pkg/cli/commands/tenant.invitationDetail
+
+type pkg/cli/commands/tenant.BarrierInitResponse
+  tenant_id string
+  tenant_name string
+  threshold number
+  shares number
+  success bool
+
+type pkg/cli/commands/tenant.BarrierSealResponse
+  tenant_id string
+  tenant_name string
+  success bool
+
+type pkg/cli/commands/tenant.BarrierStatusResponse
+  tenant_id string
+  tenant_name string
+  sealed bool
+  initialized bool
+  strategy string
+  hardware_backed bool
+
+type pkg/cli/commands/tenant.BarrierUnsealResponse
+  tenant_id string
+  tenant_name string
+  success bool
+
+type pkg/cli/commands/tenant.ComputeQuotaDetail
+  max_vms number
+  max_containers number
+  max_vcpus number
+  max_memory_mb number
+
+type pkg/cli/commands/tenant.ComputeSummary
+  max_vms number
+  max_containers number
+  max_vcpus number
+  max_memory_mb number
+
+type pkg/cli/commands/tenant.ComputeUsageSummary
+  vms pkg/cli/commands/tenant.UsageItem
+  containers pkg/cli/commands/tenant.UsageItem
+  vcpus pkg/cli/commands/tenant.UsageItem
+  memory_mb pkg/cli/commands/tenant.UsageItem
+
+type pkg/cli/commands/tenant.DeleteTenantResponse
+  tenant_id string
+  tenant_name string
+  success bool
+
+type pkg/cli/commands/tenant.NetworkQuotaDetail
+  max_bridges number
+  max_ports number
+  max_bandwidth_mbps number
+
+type pkg/cli/commands/tenant.NetworkSummary
+  max_bridges number
+  max_ports number
+  max_bandwidth_mbps number
+
+type pkg/cli/commands/tenant.NetworkUsageSummary
+  bridges pkg/cli/commands/tenant.UsageItem
+  ports pkg/cli/commands/tenant.UsageItem
+  bandwidth_mbps pkg/cli/commands/tenant.UsageItem
+
+type pkg/cli/commands/tenant.QuotaCheckResult
+  tenant_id string
+  tenant_name string
+  resource string
+  amount number
+  allowed bool
+  message string omitempty
+
+type pkg/cli/commands/tenant.QuotaDetail
+  compute pkg/cli/commands/tenant.ComputeQuotaDetail
+  network pkg/cli/commands/tenant.NetworkQuotaDetail
+  storage pkg/cli/commands/tenant.StorageQuotaDetail
+
+type pkg/cli/commands/tenant.QuotaSummary
+  tenant_id string
+  compute pkg/cli/commands/tenant.ComputeSummary
+  network pkg/cli/commands/tenant.NetworkSummary
+  storage pkg/cli/commands/tenant.StorageSummary
+
+type pkg/cli/commands/tenant.ResumeTenantResponse
+  tenant_id string
+  tenant_name string
+  state string
+  success bool
+
+type pkg/cli/commands/tenant.StorageQuotaDetail
+  max_volumes_gb number
+  max_snapshots number
+
+type pkg/cli/commands/tenant.StorageSummary
+  max_volumes_gb number
+  max_snapshots number
+
+type pkg/cli/commands/tenant.StorageUsageSummary
+  volumes_gb pkg/cli/commands/tenant.UsageItem
+  snapshots pkg/cli/commands/tenant.UsageItem
+
+type pkg/cli/commands/tenant.SuspendTenantResponse
+  tenant_id string
+  tenant_name string
+  state string
+  success bool
+
+type pkg/cli/commands/tenant.SyncTenantsResponse
+  success bool
+
+type pkg/cli/commands/tenant.TenantDetail
+  id string
+  name string
+  display_name string
+  state string
+  quotas pkg/cli/commands/tenant.QuotaDetail
+  labels object of string omitempty
+  annotations object of string omitempty
+  created_at string
+  updated_at string
+
+type pkg/cli/commands/tenant.TenantListItem
+  id string
+  name string
+  created_at string
+
+type pkg/cli/commands/tenant.TenantListResponse
+  tenants array of pkg/cli/commands/tenant.TenantListItem
+  total number
+  limit number
+  offset number
+
+type pkg/cli/commands/tenant.UsageItem
+  used number
+  max number
+
+type pkg/cli/commands/tenant.UsageSummary
+  tenant_id string
+  compute pkg/cli/commands/tenant.ComputeUsageSummary
+  network pkg/cli/commands/tenant.NetworkUsageSummary
+  storage pkg/cli/commands/tenant.StorageUsageSummary
+
+type pkg/cli/commands/tenant.invitationDetail
+  id number
+  token string
+  tenant_id string
+  email string
+  role string
+  status string
+  expires_at string
+  created_at string
+  accepted_at string omitempty
+  updated_at string omitempty
+  invited_by_id number

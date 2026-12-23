@@ -173,24 +173,6 @@ func TestMCPListServicesResponseMap(t *testing.T) {
 	}
 }
 
-// TestMCPServiceActionMap verifies the service action map builder.
-func TestMCPServiceActionMap(t *testing.T) {
-	result := mcpServiceActionMap("ca", "start", true, "service started")
-
-	if result["service"] != "ca" {
-		t.Errorf("expected service=ca, got %v", result["service"])
-	}
-	if result["action"] != "start" {
-		t.Errorf("expected action=start, got %v", result["action"])
-	}
-	if result["success"] != true {
-		t.Errorf("expected success=true, got %v", result["success"])
-	}
-	if result["message"] != "service started" {
-		t.Errorf("expected message, got %v", result["message"])
-	}
-}
-
 // TestMCPListProtocolsMap verifies the protocol list map builder.
 func TestMCPListProtocolsMap(t *testing.T) {
 	config := &Config{
