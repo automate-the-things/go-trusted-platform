@@ -356,3 +356,38 @@ func TestFactory_StartAgainAfterStartupCleanupSucceededLate(t *testing.T) {
 	assert.Equal(t, 3, *shutdowns, "the second failed start was not shut down")
 	assert.False(t, f.IsClosed())
 }
+
+// TestFactory_StartAgainAfterFailurePastClientStartup checks that a factory
+// whose Start failed after its embedded server and client came up can start
+// again: the rollback stopped both, so both are renewed, and the next Start
+// serves requests through the same client handle instead of answering
+// ErrServerClosed (#3556).
+func TestFactory_StartAgainAfterFailurePastClientStartup(t *testing.T) {
+	ctx := context.Background()
+	f, err := NewFactory(TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	client := f.Client()
+
+	adoptErr := errors.New("data store unavailable")
+	original := openDataStore
+	t.Cleanup(func() { openDataStore = original })
+	openDataStore = func(quicbaassdk.Client) (quicbaassdk.QRDBKVStore, error) {
+		assert.True(t, client.IsStarted(), "the start did not reach past the client")
+		return nil, adoptErr
+	}
+	require.ErrorIs(t, f.Start(ctx), adoptErr)
+	assert.False(t, f.IsClosed())
+	assert.False(t, client.IsStarted(), "the rollback left the client running")
+	assert.False(t, client.IsClosed(), "the rollback left the client closed for good")
+	assert.Nil(t, client.Service(), "the client kept the stopped server's service")
+
+	openDataStore = original
+	require.NoError(t, f.Start(ctx), "a factory left open could not start again")
+	t.Cleanup(func() { assert.NoError(t, f.Stop(context.Background())) })
+	assert.True(t, f.IsStarted())
+	assert.Same(t, client, f.Client())
+	assert.True(t, client.IsStarted())
+	assert.Same(t, f.EmbeddedServer().Service(), client.Service(), "the client does not serve the new embedded server")
+	_, _, err = client.List(ctx, "restart-probe", 1, "", 0)
+	require.NoError(t, err, "the restarted factory's client does not serve requests")
+}
