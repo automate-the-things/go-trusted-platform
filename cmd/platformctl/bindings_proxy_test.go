@@ -539,7 +539,7 @@ func TestProxyBinding_DisconnectDuringCalls(t *testing.T) {
 
 // A client that has been closed serves no services: Proxy() is nil, and
 // every method refuses by name instead of dereferencing it.
-func TestProxyBinding_NoProxyService(t *testing.T) {
+func TestProxyBinding_ClosedClient(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	conn := NewConnectionBinding(logger)
 	cl, err := platform.NewClient(
@@ -568,6 +568,30 @@ func TestProxyBinding_NoProxyService(t *testing.T) {
 		}()
 		if !errors.As(err, &unavailable) || unavailable.Service != "Proxy" {
 			t.Errorf("%s err = %v, want ServiceUnavailableError{Proxy}", tc.rpc, err)
+		}
+	}
+}
+
+// An open connection to a daemon without the proxy service: Proxy() is set,
+// each call is answered Unimplemented, and every method refuses by name with
+// no result.
+func TestProxyBinding_NoProxyService(t *testing.T) {
+	binding := proxyBindingOver(t, nil)
+	if _, err := binding.getClient(); err != nil {
+		t.Fatalf("getClient: %v, want the client of an open connection", err)
+	}
+
+	for _, tc := range proxyCases() {
+		result, err := tc.call(binding)
+		if result != nil {
+			t.Errorf("%s result = %#v, want nil", tc.rpc, result)
+		}
+		var unavailable *ServiceUnavailableError
+		if !errors.As(err, &unavailable) || unavailable.Service != "Proxy" {
+			t.Errorf("%s err = %v, want ServiceUnavailableError{Proxy}", tc.rpc, err)
+		}
+		if status.Code(err) != codes.Unimplemented {
+			t.Errorf("%s code = %v, want Unimplemented", tc.rpc, status.Code(err))
 		}
 	}
 }
