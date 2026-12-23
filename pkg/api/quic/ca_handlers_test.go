@@ -2719,6 +2719,33 @@ func TestCAHandler_HandleVerify_ValidChain(t *testing.T) {
 	assert.NotEmpty(t, verifyResp.Chain)
 }
 
+// revocationOutageCA cannot answer whether a serial is revoked.
+type revocationOutageCA struct{ *mockCA }
+
+func (revocationOutageCA) IsRevoked(*big.Int) (bool, error) {
+	return false, errors.New("revocation list unreachable")
+}
+
+// A failed revocation lookup is an error when the check was asked for, and
+// is not consulted when it was not.
+func TestCAHandler_HandleVerify_RevocationLookupFails(t *testing.T) {
+	ca := newMockCA()
+	handler := NewCAHandler(logging.DefaultLogger(), revocationOutageCA{ca}, nil)
+
+	for checkRevoked, want := range map[bool]byte{true: quicwire.StatusUnavailable, false: quicwire.StatusOK} {
+		payload, err := quicwire.EncodePayload(&CAVerifyRequest{
+			CertificateDer: ca.rootCert.Raw,
+			CheckRevoked:   checkRevoked,
+		})
+		require.NoError(t, err)
+		resp := handler.HandleRequest(context.Background(), &quicwire.Request{
+			Opcode:  quicwire.OpCAVerify,
+			Payload: payload,
+		})
+		assert.Equal(t, want, resp.Status, "CheckRevoked=%v: %s", checkRevoked, resp.Payload)
+	}
+}
+
 // mockCANoCRL is a mock CA that returns an error for CRL generation.
 type mockCANoCRL struct {
 	baseMockCA

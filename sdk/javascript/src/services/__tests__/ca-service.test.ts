@@ -193,5 +193,33 @@ describe('CAService request bodies', () => {
       });
       expect(result.data?.revoked).toBe(true);
     });
+
+    it('reports false when the requested check found no revocation', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { valid: true } });
+
+      const result = await service.verifyCertificate({ certificatePem: 'pem', verifyRevocation: true });
+
+      expect(result.data?.revoked).toBe(false);
+    });
+
+    it.each([undefined, false])('gives no verdict when verifyRevocation is %s', async (verifyRevocation) => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { valid: true, revoked: false } });
+
+      const result = await service.verifyCertificate({ certificatePem: 'pem', verifyRevocation });
+
+      expect(result.data).toEqual({ valid: true });
+    });
+
+    it('returns a failed revocation lookup as the error it is', async () => {
+      const refusal = {
+        success: false,
+        error: { code: 'UNAVAILABLE', message: 'certificate revocation status could not be established', status: 503 },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(refusal);
+
+      const result = await service.verifyCertificate({ certificatePem: 'pem', verifyRevocation: true });
+
+      expect(result).toBe(refusal);
+    });
   });
 });

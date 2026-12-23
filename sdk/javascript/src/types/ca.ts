@@ -496,8 +496,12 @@ export interface VerifyCertificateResponse {
   warnings: string[];
   /** Response timestamp */
   timestamp: string;
-  /** Whether the certificate has been revoked (checked against the CRL) */
-  revoked: boolean;
+  /**
+   * Whether the certificate has been revoked. Present only when the request
+   * asked with verifyRevocation: absent means the status was never checked,
+   * not that the certificate is good. A lookup that fails is an error answer.
+   */
+  revoked?: boolean;
 }
 
 /**

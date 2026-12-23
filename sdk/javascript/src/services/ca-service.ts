@@ -191,10 +191,19 @@ export class CAService extends BaseService {
    * Verify a certificate
    *
    * @param request - Verification request with certificate and options
-   * @returns Verification result
+   * @returns Verification result; `revoked` is set only when verifyRevocation was
    */
   async verifyCertificate(request: VerifyCertificateRequest): Promise<ApiResponse<VerifyCertificateResponse>> {
-    return this.client.post<VerifyCertificateResponse>(this.buildUrl('/certificates/verify'), request);
+    const response = await this.client.post<VerifyCertificateResponse>(this.buildUrl('/certificates/verify'), request);
+    if (!response.data) {
+      return response;
+    }
+    // The wire field is a plain bool: false also when nothing was checked.
+    const { revoked, ...verdict } = response.data;
+    return {
+      ...response,
+      data: request.verifyRevocation ? { ...verdict, revoked: revoked ?? false } : verdict,
+    };
   }
 
   /**

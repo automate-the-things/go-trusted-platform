@@ -58,6 +58,17 @@ Two shapes:
   that have none yet, which is why they are HTTP-only — a client that cannot
   establish trust cannot use a mutually authenticated transport.
 
+### The revocation verdict of a verification
+
+`revoked` answers only a request that sets `verify_revocation` (QUIC
+`CheckRevoked`). The CA's own list and the revocation record in the object
+store are both read; either one makes the certificate revoked. When neither
+says so and one of them could not be read, or there is no source to read,
+the request fails (gRPC `Unavailable`, REST 503, QUIC `StatusUnavailable`):
+an unknown status is never answered as `revoked: false`. Without the flag
+the wire still carries the bool's zero value, which is no verdict; the
+JavaScript SDK leaves `revoked` out in that case.
+
 ### One certificate on every transport
 
 The gRPC service is the reference shape for a certificate. Its `Certificate`
