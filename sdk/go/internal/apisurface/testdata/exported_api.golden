@@ -6998,14 +6998,12 @@ sdk/go/transport/quic.ErrTPMSelectorUnsupported.Field field string
 sdk/go/transport/quic.ErrTPMSelectorUnsupported.Method field string
 sdk/go/transport/quicnet.Config type struct
 sdk/go/transport/quicnet.Config.Certificates field []tls.Certificate
-sdk/go/transport/quicnet.Config.Disable0RTT field bool
 sdk/go/transport/quicnet.Config.NextProtos field []string
 sdk/go/transport/quicnet.Config.PerSourceBurst field int
 sdk/go/transport/quicnet.Config.PerSourceRate field float64
 sdk/go/transport/quicnet.Config.RetryAboveRate field float64
 sdk/go/transport/quicnet.Config.RootCAs field *x509.CertPool
 sdk/go/transport/quicnet.Config.ServerName field string
-sdk/go/transport/quicnet.Config.SessionCache field tls.ClientSessionCache
 sdk/go/transport/quicnet.ConfigError type struct
 sdk/go/transport/quicnet.ConfigError.Error method (*ConfigError) func() string
 sdk/go/transport/quicnet.ConfigError.Field field string
