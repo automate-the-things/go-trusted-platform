@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	iamsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
@@ -131,7 +132,7 @@ func TestPolicyMethodsOverSDKREST_RoundTrip(t *testing.T) {
 
 	// An update that sets only the priority names nothing else, so the
 	// server leaves the description and the document as they are.
-	updatedResp, err := client.UpdatePolicy(ctx, &platformv1.UpdateIAMPolicyRequest{TenantId: tenant, PolicyName: "p1", Priority: 9})
+	updatedResp, err := client.UpdatePolicy(ctx, &platformv1.UpdateIAMPolicyRequest{TenantId: tenant, PolicyName: "p1", Priority: proto.Int32(9)})
 	require.NoError(t, err)
 	require.NotNil(t, updated)
 	assert.Equal(t, int32(9), updated.Priority)
@@ -232,4 +233,40 @@ func TestUpdatePolicyOverSDKREST_DocumentIsUnimplemented(t *testing.T) {
 	})
 	assert.Equal(t, codes.Unimplemented, status.Code(err), "update: %v", err)
 	assert.Nil(t, backend.policies.updated, "nothing of the refused update is applied")
+}
+
+// TestUpdatePolicyOverSDKREST_ResetsOnlyNamedFields: an explicit zero
+// priority or empty description resets the stored value through the SDK, the
+// real router and the production adapter, and an omitted field keeps its
+// value (#3538).
+func TestUpdatePolicyOverSDKREST_ResetsOnlyNamedFields(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		description *string
+		priority    *int32
+		wantDesc    string
+		wantPrio    int32
+	}{
+		"zero priority":     {priority: proto.Int32(0), wantDesc: "reads", wantPrio: 0},
+		"empty description": {description: proto.String(""), wantDesc: "", wantPrio: 3},
+		"both":              {description: proto.String(""), priority: proto.Int32(0)},
+		"neither":           {wantDesc: "reads", wantPrio: 3},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			backend := cov964NewClient()
+			client := iamsvc.NewClientFromGRPC(platformv1.NewPlatformIAMServiceClient(
+				sdkRESTConnection(t, adminSessionIAMServer(t, NewQuicBaaSIAMAdapter(backend), &mockPEPClient{}))))
+
+			_, err := client.UpdatePolicyDomain(context.Background(), "tenant-a", "read-only",
+				tc.description, tc.priority, nil, map[string]string{"tier": "1"})
+			require.NoError(t, err)
+
+			stored, err := client.GetPolicyDomain(context.Background(), "tenant-a", "read-only")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantDesc, stored.Description)
+			assert.Equal(t, tc.wantPrio, stored.Priority)
+		})
+	}
 }

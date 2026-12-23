@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // mockIAMService implements IAMService for testing.
@@ -1511,7 +1512,7 @@ func TestIAMGRPCService_UpdatePolicy_Success(t *testing.T) {
 	req := &platformv1.UpdateIAMPolicyRequest{
 		TenantId:    "tenant-1",
 		PolicyName:  "default-policy",
-		Description: "Updated policy",
+		Description: proto.String("Updated policy"),
 	}
 
 	resp, err := service.UpdatePolicy(ctx, req)
@@ -1530,7 +1531,7 @@ func TestIAMGRPCService_UpdatePolicy_MissingPolicyName(t *testing.T) {
 
 	req := &platformv1.UpdateIAMPolicyRequest{
 		TenantId:    "tenant-1",
-		Description: "Updated policy",
+		Description: proto.String("Updated policy"),
 	}
 
 	_, err := service.UpdatePolicy(ctx, req)

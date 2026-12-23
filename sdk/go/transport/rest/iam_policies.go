@@ -100,16 +100,16 @@ func encodeCreateIAMPolicy(req *platformv1.CreateIAMPolicyRequest) (map[string]i
 }
 
 // encodeUpdateIAMPolicy renders UpdateIAMPolicyRequest as the handler's
-// UpdatePolicyRequest. The handler changes every key the body names, so an
-// empty description, a zero priority, an empty spec_yaml and empty labels
-// are left out: an update changes only what the caller set. The tenant and
-// the policy name travel in the path.
+// UpdatePolicyRequest. The handler changes every key the body names, so the
+// body names a description or priority only when the caller set it (an empty
+// or zero one included), and an empty spec_yaml and empty labels are left
+// out. The tenant and the policy name travel in the path.
 func encodeUpdateIAMPolicy(req *platformv1.UpdateIAMPolicyRequest) (map[string]interface{}, error) {
 	body := map[string]interface{}{}
-	if req.GetDescription() != "" {
+	if req.Description != nil {
 		body["description"] = req.GetDescription()
 	}
-	if req.GetPriority() != 0 {
+	if req.Priority != nil {
 		body["priority"] = req.GetPriority()
 	}
 	if len(req.GetSpecYaml()) > 0 {

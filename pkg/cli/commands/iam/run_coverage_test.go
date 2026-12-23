@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	iamsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
@@ -291,7 +292,7 @@ func TestRunPolicyList_NoContext(t *testing.T) {
 }
 
 func TestRunPolicyUpdate_NoContext(t *testing.T) {
-	err := runPolicyUpdate(noCtxFlags(), "t-1", "test-policy", "updated desc", 20, "/tmp/nonexistent.yaml", "env=prod")
+	err := runPolicyUpdate(noCtxFlags(), "t-1", "test-policy", proto.String("updated desc"), proto.Int32(20), "/tmp/nonexistent.yaml", "env=prod")
 	assertNoCtxErr(t, err)
 }
 

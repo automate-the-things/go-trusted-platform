@@ -1557,13 +1557,15 @@ func (s *IAMGRPCService) UpdatePolicy(ctx context.Context, req *platformv1.Updat
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	desc := req.GetDescription()
-	priority := int(req.GetPriority())
-
+	// Only the fields the request sets are sent: an omitted one keeps its
+	// stored value, as over REST.
 	sdkReq := &sdkiam.UpdatePolicyRequest{
-		Description: &desc,
-		Priority:    &priority,
+		Description: req.Description,
 		Labels:      req.GetLabels(),
+	}
+	if req.Priority != nil {
+		priority := int(req.GetPriority())
+		sdkReq.Priority = &priority
 	}
 
 	resp, err := s.iamClient.Policy().Update(ctx, req.GetTenantId(), req.GetPolicyName(), sdkReq)

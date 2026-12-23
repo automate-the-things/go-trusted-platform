@@ -62,7 +62,7 @@ func iamPolicyRouteCases() []iamPolicyRouteCase {
 		{
 			name:       "UpdatePolicy",
 			grpcMethod: platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
-			req:        &platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: "p1", Priority: 3},
+			req:        &platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: "p1", Priority: proto.Int32(3)},
 			resp:       &platformv1.IAMPolicyResponse{},
 			wantMethod: http.MethodPut,
 			wantPath:   "/api/v1/iam/tenants/t1/policies/p1",
@@ -243,7 +243,7 @@ func TestIAMPolicySpecYAML_TravelsAsText(t *testing.T) {
 		{"GetPolicy", platformv1.PlatformIAMService_GetPolicy_FullMethodName,
 			&platformv1.GetIAMPolicyRequest{TenantId: "t1", PolicyName: "p1"}},
 		{"UpdatePolicy", platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
-			&platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: "p1", Priority: 2}},
+			&platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: "p1", Priority: proto.Int32(2)}},
 	}
 	reply, err := json.Marshal(map[string]any{"name": "p1", "tenant_id": "t1", "spec_yaml": doc})
 	if err != nil {
@@ -301,8 +301,8 @@ func TestIAMPolicySpecYAML_InvalidUTF8Refused(t *testing.T) {
 }
 
 // TestIAMPolicyUpdate_OmitsUnsetFields: the handler changes every key the
-// update body names, so the SDK leaves out an empty description, a zero
-// priority, an empty spec_yaml and empty labels.
+// update body names, so the SDK leaves out an unset description or priority, an
+// empty spec_yaml and empty labels, and keeps an explicit zero or empty one.
 func TestIAMPolicyUpdate_OmitsUnsetFields(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -310,12 +310,14 @@ func TestIAMPolicyUpdate_OmitsUnsetFields(t *testing.T) {
 		wantKeys []string
 	}{
 		{"nothing set", &platformv1.UpdateIAMPolicyRequest{}, nil},
-		{"priority only", &platformv1.UpdateIAMPolicyRequest{Priority: 5}, []string{"priority"}},
-		{"description only", &platformv1.UpdateIAMPolicyRequest{Description: "d"}, []string{"description"}},
+		{"priority only", &platformv1.UpdateIAMPolicyRequest{Priority: proto.Int32(5)}, []string{"priority"}},
+		{"description only", &platformv1.UpdateIAMPolicyRequest{Description: proto.String("d")}, []string{"description"}},
+		{"zero priority", &platformv1.UpdateIAMPolicyRequest{Priority: proto.Int32(0)}, []string{"priority"}},
+		{"empty description", &platformv1.UpdateIAMPolicyRequest{Description: proto.String("")}, []string{"description"}},
 		{"labels only", &platformv1.UpdateIAMPolicyRequest{Labels: map[string]string{"k": "v"}}, []string{"labels"}},
 		{"spec only", &platformv1.UpdateIAMPolicyRequest{SpecYaml: []byte("rules: []")}, []string{"spec_yaml"}},
 		{"all set", &platformv1.UpdateIAMPolicyRequest{
-			Description: "d", Priority: 5, SpecYaml: []byte("rules: []"), Labels: map[string]string{"k": "v"},
+			Description: proto.String("d"), Priority: proto.Int32(5), SpecYaml: []byte("rules: []"), Labels: map[string]string{"k": "v"},
 		}, []string{"description", "labels", "priority", "spec_yaml"}},
 	}
 	for _, tc := range cases {
@@ -359,7 +361,7 @@ func TestIAMPolicyMissingName_RejectedBeforeTheWire(t *testing.T) {
 		{"GetPolicy", platformv1.PlatformIAMService_GetPolicy_FullMethodName,
 			&platformv1.GetIAMPolicyRequest{TenantId: "t1"}, &platformv1.IAMPolicyResponse{}},
 		{"UpdatePolicy", platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
-			&platformv1.UpdateIAMPolicyRequest{TenantId: "t1", Priority: 1}, &platformv1.IAMPolicyResponse{}},
+			&platformv1.UpdateIAMPolicyRequest{TenantId: "t1", Priority: proto.Int32(1)}, &platformv1.IAMPolicyResponse{}},
 		{"DeletePolicy", platformv1.PlatformIAMService_DeletePolicy_FullMethodName,
 			&platformv1.DeleteIAMPolicyRequest{TenantId: "t1"}, &platformv1.DeleteIAMPolicyResponse{}},
 		{"CreatePolicy no tenant", platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
@@ -369,7 +371,7 @@ func TestIAMPolicyMissingName_RejectedBeforeTheWire(t *testing.T) {
 		{"GetPolicy no tenant", platformv1.PlatformIAMService_GetPolicy_FullMethodName,
 			&platformv1.GetIAMPolicyRequest{PolicyName: "p1"}, &platformv1.IAMPolicyResponse{}},
 		{"UpdatePolicy no tenant", platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
-			&platformv1.UpdateIAMPolicyRequest{PolicyName: "p1", Priority: 1}, &platformv1.IAMPolicyResponse{}},
+			&platformv1.UpdateIAMPolicyRequest{PolicyName: "p1", Priority: proto.Int32(1)}, &platformv1.IAMPolicyResponse{}},
 		{"DeletePolicy no tenant", platformv1.PlatformIAMService_DeletePolicy_FullMethodName,
 			&platformv1.DeleteIAMPolicyRequest{PolicyName: "p1"}, &platformv1.DeleteIAMPolicyResponse{}},
 		{"ValidatePolicy no tenant", platformv1.PlatformIAMService_ValidatePolicy_FullMethodName,

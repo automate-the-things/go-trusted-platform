@@ -477,8 +477,10 @@ message ListIAMPoliciesRequest {
 message UpdateIAMPolicyRequest {
   string tenant_id = 1;
   string policy_name = 2;
-  string description = 3;
-  int32 priority = 4;
+  // An unset description or priority keeps its stored value; one set to the
+  // empty string or zero resets it.
+  optional string description = 3;
+  optional int32 priority = 4;
   bytes spec_yaml = 5;
   map<string, string> labels = 6;
 }

@@ -183,7 +183,17 @@ Example:
 				return ErrMissingPolicyName{}
 			}
 			flags := getFlags()
-			return runPolicyUpdate(flags, tenantID, name, description, priority, file, labels)
+			// A flag the caller gave is sent even when empty or zero; one
+			// left out keeps the stored value.
+			var newDescription *string
+			if cmd.Flags().Changed("description") {
+				newDescription = &description
+			}
+			var newPriority *int32
+			if cmd.Flags().Changed("priority") {
+				newPriority = &priority
+			}
+			return runPolicyUpdate(flags, tenantID, name, newDescription, newPriority, file, labels)
 		},
 	}
 
@@ -431,7 +441,7 @@ func runPolicyList(flags *cli.CommonFlags, tenantID string, page, pageSize uint3
 	}
 }
 
-func runPolicyUpdate(flags *cli.CommonFlags, tenantID, name, description string, priority int32, file, labels string) error {
+func runPolicyUpdate(flags *cli.CommonFlags, tenantID, name string, description *string, priority *int32, file, labels string) error {
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err

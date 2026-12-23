@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gopkg.in/yaml.v3"
 
@@ -34,6 +35,7 @@ type fakeIAMServer struct {
 	rejected bool
 
 	lastTenantUpdate atomic.Pointer[platformv1.UpdateIAMTenantRequest]
+	lastPolicyUpdate atomic.Pointer[platformv1.UpdateIAMPolicyRequest]
 }
 
 var errFakeIAM = status.Error(codes.Internal, "fake iam failure")
@@ -284,7 +286,8 @@ func (s *fakeIAMServer) ListPolicies(context.Context, *platformv1.ListIAMPolicie
 	return &platformv1.ListIAMPoliciesResponse{Policies: []*platformv1.IAMPolicy{s.policy()}, Total: 1}, nil
 }
 
-func (s *fakeIAMServer) UpdatePolicy(context.Context, *platformv1.UpdateIAMPolicyRequest) (*platformv1.IAMPolicyResponse, error) {
+func (s *fakeIAMServer) UpdatePolicy(_ context.Context, req *platformv1.UpdateIAMPolicyRequest) (*platformv1.IAMPolicyResponse, error) {
+	s.lastPolicyUpdate.Store(req)
 	if s.fail {
 		return nil, errFakeIAM
 	}
@@ -641,7 +644,7 @@ func iamRunCases(policyFile string) []iamRunCase {
 		{
 			name: "PolicyUpdate", failMsg: "failed to update policy",
 			run: func(f *cli.CommonFlags) error {
-				return runPolicyUpdate(f, "t1", "p1", "allow reads", 10, policyFile, "env=dev")
+				return runPolicyUpdate(f, "t1", "p1", proto.String("allow reads"), proto.Int32(10), policyFile, "env=dev")
 			},
 			want: iamWant{policy, []string{"[SUCCESS] Policy updated successfully: p1"}},
 		},
@@ -844,7 +847,7 @@ func TestRunPolicy964_UnreadableFile(t *testing.T) {
 
 	runs := map[string]func() error{
 		"create":   func() error { return runPolicyCreate(flags, "t1", "p1", "", 1, missing, "") },
-		"update":   func() error { return runPolicyUpdate(flags, "t1", "p1", "", 1, missing, "") },
+		"update":   func() error { return runPolicyUpdate(flags, "t1", "p1", nil, proto.Int32(1), missing, "") },
 		"validate": func() error { return runPolicyValidate(flags, "t1", missing) },
 	}
 	for name, run := range runs {
@@ -854,6 +857,36 @@ func TestRunPolicy964_UnreadableFile(t *testing.T) {
 			require.ErrorAs(t, err, &wrapped)
 			require.Equal(t, "failed to read policy file", wrapped.Msg)
 			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}
+
+// TestPolicyUpdateCommand_SendsOnlyGivenFlags asserts a flag given as zero or
+// empty is sent, and a flag left out is not (#3538).
+func TestPolicyUpdateCommand_SendsOnlyGivenFlags(t *testing.T) {
+	srv := &fakeIAMServer{}
+	flags := startFakeIAM(t, srv)
+
+	cases := map[string]struct {
+		args     []string
+		wantDesc *string
+		wantPrio *int32
+	}{
+		"zero priority":     {args: []string{"--priority", "0"}, wantPrio: proto.Int32(0)},
+		"empty description": {args: []string{"--description", ""}, wantDesc: proto.String("")},
+		"neither":           {args: []string{"--labels", "tier=1"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cmd := newPolicyUpdateCommand(func() *cli.CommonFlags { return flags(cli.OutputFormatJSON) })
+			cmd.SetArgs(append([]string{"--tenant", "t1", "--name", "p1"}, tc.args...))
+			_, err := captureStdout(t, cmd.Execute)
+			require.NoError(t, err)
+
+			req := srv.lastPolicyUpdate.Load()
+			require.NotNil(t, req)
+			require.Equal(t, tc.wantDesc, req.Description)
+			require.Equal(t, tc.wantPrio, req.Priority)
 		})
 	}
 }

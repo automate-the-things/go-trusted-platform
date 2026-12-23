@@ -340,8 +340,10 @@ func (c *Client) ListPoliciesDomain(ctx context.Context, tenantID string, page, 
 	return result, nil
 }
 
-// UpdatePolicyDomain updates a policy and returns domain types.
-func (c *Client) UpdatePolicyDomain(ctx context.Context, tenantID, name, description string, priority int32, specYAML []byte, labels map[string]string) (*Policy, error) {
+// UpdatePolicyDomain updates a policy and returns domain types. A nil
+// description or priority keeps the stored value; a pointer to the empty
+// string or zero resets it.
+func (c *Client) UpdatePolicyDomain(ctx context.Context, tenantID, name string, description *string, priority *int32, specYAML []byte, labels map[string]string) (*Policy, error) {
 	resp, err := c.grpc.UpdatePolicy(ctx, &platformv1.UpdateIAMPolicyRequest{
 		TenantId:    tenantID,
 		PolicyName:  name,
