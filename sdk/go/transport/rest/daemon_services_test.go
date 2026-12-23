@@ -349,7 +349,6 @@ func TestDaemonServices_RefusedBeforeTheWire(t *testing.T) {
 	}
 }
 
-
 // TestDaemonServices_ListFilterTravelsAsQuery requires a filtered
 // ListServices to carry its filter as the daemon's comma-separated types
 // and statuses query parameters, and a value with no daemon name to travel

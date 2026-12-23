@@ -203,7 +203,6 @@ func TestSDKREST_DaemonServicesRefuse(t *testing.T) {
 	require.Zero(t, starts+stops, "no refused request reaches the backend")
 }
 
-
 // TestSDKREST_DaemonServicesFilteredList drives a filtered ListServices
 // through the SDK REST adapter into the daemon's handler: the filter lists
 // what gRPC lists, and a type or status with no daemon name is refused as
