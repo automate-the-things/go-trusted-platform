@@ -25,9 +25,9 @@ import (
 const joolTestKernelVersion = "6.12.13-r0"
 
 // joolMirrorEntry is one package of a Jool test mirror: its name, version,
-// raw D: line (empty for none) and the repository that carries it.
+// raw D: and p: lines (empty for none) and the repository that carries it.
 type joolMirrorEntry struct {
-	name, version, deps, repo string
+	name, version, deps, provides, repo string
 }
 
 // joolMirror serves the entries as a main and a community repository; with
@@ -40,6 +40,9 @@ func joolMirror(t *testing.T, entries []joolMirrorEntry, community bool) *httpte
 		fmt.Fprintf(indexes[e.repo], "P:%s\nV:%s\nA:%s\nS:4\nC:Q1%s=\n", e.name, e.version, platformTestArch, e.name)
 		if e.deps != "" {
 			fmt.Fprintf(indexes[e.repo], "D:%s\n", e.deps)
+		}
+		if e.provides != "" {
+			fmt.Fprintf(indexes[e.repo], "p:%s\n", e.provides)
 		}
 		indexes[e.repo].WriteString("\n")
 		mux.HandleFunc(fmt.Sprintf("/v3.22/%s/%s/%s-%s.apk", e.repo, platformTestArch, e.name, e.version), func(w http.ResponseWriter, _ *http.Request) {
@@ -83,6 +86,19 @@ func withoutEntry(entries []joolMirrorEntry, name string) []joolMirrorEntry {
 		}
 	}
 	return kept
+}
+
+// withProvider replaces the named package with one of another name and the
+// same version and dependencies that provides the name at an older version.
+func withProvider(entries []joolMirrorEntry, name string) []joolMirrorEntry {
+	out := append([]joolMirrorEntry(nil), entries...)
+	for i := range out {
+		if out[i].name == name {
+			out[i].name = name + "-provider"
+			out[i].provides = name + "=0.1-r0"
+		}
+	}
+	return out
 }
 
 func withModuleDeps(entries []joolMirrorEntry, deps string) []joolMirrorEntry {
@@ -135,6 +151,8 @@ func TestBuildLocalRepository_GatewayJoolPair(t *testing.T) {
 			"jool-tools missing":     {withoutEntry(joolEntries(kernel), "jool-tools"), true, "jool-tools"},
 			"kernel missing":         {withoutEntry(joolEntries(kernel), kernel), true, kernel},
 			"community index absent": {joolEntries(kernel), false, module},
+			"kernel only provided":   {withProvider(joolEntries(kernel), kernel), true, kernel},
+			"module only provided":   {withProvider(joolEntries(kernel), module), true, module},
 		}
 		for name, tc := range missing {
 			t.Run(kernel+"/"+name, func(t *testing.T) {

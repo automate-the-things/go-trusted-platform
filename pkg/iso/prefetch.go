@@ -518,7 +518,10 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 // Jool package, or whose Jool module is not built for the kernel the index
 // carries. An Alpine kernel module package depends on one exact kernel build
 // (D:linux-lts=<version>); a module with no such constraint proves no pair
-// and is refused too. A build with no gateway list is not checked.
+// and is refused too. Each must be a package of that name: the index parser
+// drops the version a virtual provide carries, so a package that only provides
+// the name proves nothing about its version. A build with no gateway list is
+// not checked.
 func (b *PreFetchBuilder) checkGatewayJool() error {
 	jool := b.config.gatewayPackages()
 	if len(jool) == 0 {
@@ -526,7 +529,7 @@ func (b *PreFetchBuilder) checkGatewayJool() error {
 	}
 	kernelName := b.config.kernelPackage()
 	for _, name := range append([]string{kernelName}, jool...) {
-		if b.findPackage(name) == nil {
+		if b.packageIndex[name] == nil {
 			return &ErrPreFetchFailed{
 				Operation: "resolve_packages",
 				Reason:    "the gateway's Jool translator needs a package the mirror does not carry (main and community indexes)",
@@ -534,8 +537,8 @@ func (b *PreFetchBuilder) checkGatewayJool() error {
 			}
 		}
 	}
-	kernel := b.findPackage(kernelName)
-	module := b.findPackage(jool[0])
+	kernel := b.packageIndex[kernelName]
+	module := b.packageIndex[jool[0]]
 	needed, ok := exactDependencyVersion(module.RawBlock, kernelName)
 	if !ok {
 		return &ErrPreFetchFailed{
