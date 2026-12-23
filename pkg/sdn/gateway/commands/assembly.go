@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/metering"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
@@ -455,10 +456,12 @@ func BuildProxyHandler(pcfg *proxysvc.Config, resolver trust.Resolver, anchor *t
 		return nil, &proxysvc.ErrClientCARequired{}
 	}
 
+	meter := metering.New()
 	deps := proxy.Deps{
 		ServerTLS: serverTLS,
 		Logger:    logger,
 		Audit:     buildAuditSink(pcfg.Audit, logger),
+		Meter:     meter,
 	}
 
 	var matrixProvider *proxysvc.ZoneMatrixProvider
@@ -514,6 +517,7 @@ func BuildProxyHandler(pcfg *proxysvc.Config, resolver trust.Resolver, anchor *t
 		Engine: engine,
 		Syncer: syncer,
 		Logger: logger,
+		Meter:  meter,
 	})
 }
 
