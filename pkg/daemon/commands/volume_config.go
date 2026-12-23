@@ -11,11 +11,12 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package config
+package commands
 
 import (
 	"github.com/spf13/viper"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/volume"
 )
 
@@ -24,8 +25,9 @@ const volumeSection = "volume"
 
 // LoadVolumeConfig decodes and validates the volume section of v. An absent
 // section, or one with no value, returns nil and no error. An unknown key
-// returns *ErrUnknownConfigKeys, and an invalid section the error of
-// volume.Config.Validate.
+// returns *config.ErrUnknownConfigKeys, and an invalid section the error of
+// volume.Config.Validate. The loader is not in pkg/config because gatewayd
+// imports that package and must not reach pkg/storage/volume.
 //
 // platformd does not call it yet: no volume backend exists, and a section
 // that is accepted and does nothing would mislead an operator.
@@ -34,11 +36,11 @@ func LoadVolumeConfig(v *viper.Viper) (*volume.Config, error) {
 		return nil, nil
 	}
 	cfg := &volume.Config{}
-	if err := CheckViperSection(v, volumeSection, cfg); err != nil {
+	if err := config.CheckViperSection(v, volumeSection, cfg); err != nil {
 		return nil, err
 	}
 	if err := cfg.Validate(); err != nil {
-		return nil, &WrappedError{Msg: "config: section " + volumeSection, Err: err}
+		return nil, &config.WrappedError{Msg: "config: section " + volumeSection, Err: err}
 	}
 	return cfg, nil
 }

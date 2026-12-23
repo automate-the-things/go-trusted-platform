@@ -11,22 +11,34 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package config
+package commands
 
 import (
+	"bytes"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/volume"
 )
+
+// volumeViper reads the YAML document doc into a new viper instance.
+func volumeViper(t *testing.T, doc string) *viper.Viper {
+	t.Helper()
+	v := viper.New()
+	v.SetConfigType("yaml")
+	require.NoError(t, v.ReadConfig(bytes.NewBufferString(doc)))
+	return v
+}
 
 // TestVolumeConfig_Absent returns no configuration and no error when the
 // section is missing or has no value.
 func TestVolumeConfig_Absent(t *testing.T) {
 	for _, doc := range []string{"other: 1\n", "volume:\n"} {
-		cfg, err := LoadVolumeConfig(viperOf(t, doc))
+		cfg, err := LoadVolumeConfig(volumeViper(t, doc))
 		require.NoError(t, err, doc)
 		assert.Nil(t, cfg, doc)
 	}
@@ -35,7 +47,7 @@ func TestVolumeConfig_Absent(t *testing.T) {
 // TestVolumeConfig_Validate decodes a valid section into every field and
 // returns the typed error of volume.Config.Validate for an invalid one.
 func TestVolumeConfig_Validate(t *testing.T) {
-	cfg, err := LoadVolumeConfig(viperOf(t, `
+	cfg, err := LoadVolumeConfig(volumeViper(t, `
 volume:
   default-class: general
   classes:
@@ -78,7 +90,7 @@ volume:
 		{"unknown default class", "volume:\n  default-class: b\n  classes: [{name: a, provider: local}]\n", volume.ErrUnknownDefaultClass},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadVolumeConfig(viperOf(t, tc.doc))
+			cfg, err := LoadVolumeConfig(volumeViper(t, tc.doc))
 			require.ErrorIs(t, err, tc.want)
 			assert.Nil(t, cfg)
 		})
@@ -88,16 +100,16 @@ volume:
 // TestVolumeConfig_UnknownKey refuses keys the section's types do not have,
 // at the top level and inside a class.
 func TestVolumeConfig_UnknownKey(t *testing.T) {
-	cfg, err := LoadVolumeConfig(viperOf(t, `
+	cfg, err := LoadVolumeConfig(volumeViper(t, `
 volume:
   default_class: a
   classes: [{name: a, provider: local, volume_group: vg0}]
 `))
-	var target *ErrUnknownConfigKeys
+	var target *config.ErrUnknownConfigKeys
 	require.ErrorAs(t, err, &target)
 	assert.Nil(t, cfg)
 	assert.Equal(t, "volume", target.Section)
-	assert.Equal(t, []UnknownKey{
+	assert.Equal(t, []config.UnknownKey{
 		{Path: "volume.classes[0].volume_group"},
 		{Path: "volume.default_class"},
 	}, target.Keys)
