@@ -231,6 +231,12 @@ printf 'x' >"$TMP/b/sub/extra"
 TMPDIR=$TMP/b/sub expect "a file beside the temporary directory is still compared" 1 \
 	"extra sub/extra" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
 
+fresh
+TMPDIR=$TMP/absent expect "no temporary directory exits 2" 2 "" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
+if [[ $(<"$TMP/stderr") != *"repro-compare: cannot create a temporary directory"* ]]; then
+	fail "no temporary directory is not explained: $(<"$TMP/stderr")"
+fi
+
 # With no builder option the strings are the job's own: the git top level (the
 # working directory outside a checkout), $HOME, `id -un` and `uname -n`.
 stub id <<<'[ "$*" = -un ] && echo own-builder'

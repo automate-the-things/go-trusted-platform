@@ -28,9 +28,9 @@
 #   missing <file> | extra <file> | differs <file>
 #   leaks <a|b>/<file> <kind> <value>
 # and the exit status is 0 when there is none, 1 when there is one and 2 on
-# a usage error or when the comparison could not be completed (a directory
-# that cannot be listed in full, a file that cannot be compared or scanned),
-# which stderr explains. The other files are still compared and scanned.
+# a usage error or when the comparison could not be completed (no temporary
+# directory, a directory that cannot be listed in full, a file that cannot be
+# compared or scanned), which stderr explains. The other files are still compared and scanned.
 set -euo pipefail
 
 usage() {
@@ -82,9 +82,13 @@ files() {
 	(cd "$1" && find . -samefile "$WORK" -prune -o -type f -print0) | sort -z -T "$WORK"
 }
 
-WORK=$(mktemp -d)
+no_work() {
+	echo "repro-compare: cannot create a temporary directory in ${TMPDIR:-/tmp}" >&2
+	exit 2
+}
+WORK=$(mktemp -d) || no_work
 trap 'rm -rf "$WORK"' EXIT
-WORK=$(cd "$WORK" && pwd -P) # files looks for it from another directory
+WORK=$(cd "$WORK" && pwd -P) || no_work # files looks for it from another directory
 
 # The lists go through files, not process substitutions, whose exit status
 # the shell discards: a partial list must never be compared.
