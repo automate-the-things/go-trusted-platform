@@ -76,7 +76,9 @@ func runStop(flags *cli.CommonFlags, bundleID string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(resp)
+		if err := printer.Print(resp); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if resp.Stopped {
@@ -84,9 +86,13 @@ func runStop(flags *cli.CommonFlags, bundleID string) error {
 		} else {
 			printer.PrintError(fmt.Sprintf("Failed to stop vTPM for bundle: %s", bundleID))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	if !resp.Stopped {
+		return ErrStopVTPMFailed{Reason: "the vTPM is still running"}
+	}
+	return nil
 }
