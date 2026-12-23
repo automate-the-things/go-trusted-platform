@@ -884,7 +884,7 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 		}
 	}
 
-	// Remove work directory (includes TPM state)
+	// Remove work directory. The TPM state is in the profile's vTPM bundle, which is kept.
 	if err := os.RemoveAll(qemuInst.instance.Config.WorkDir); err != nil {
 		o.logger.Warnf("Failed to remove work directory for instance %s: %v", instanceID, err)
 	}
