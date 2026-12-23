@@ -694,6 +694,23 @@ func TestSecretOperationErrorKeepsOtherFailures(t *testing.T) {
 	assert.NotErrorAs(t, err, new(ErrSecretsSDKGap))
 }
 
+// A rotate of a secret the service does not hold fails with
+// ErrSecretOperationFailed whose chain carries the SDK's typed not-found, so
+// a caller matches it by code; it is never reported as the SDK gap.
+func TestSecretsRotateMissingSecretCarriesNotFound(t *testing.T) {
+	missing := sdkerrors.NewNotFound("secretsService.RotateSecret", "secret not found")
+	fake := &fakeSecretsClient{err: missing}
+
+	err := executeSecretsRotate(context.Background(), fake, newTestKMSPrinter(), cli.OutputFormatJSON, "missing", "v", false)
+	var failed ErrSecretOperationFailed
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "rotate", failed.Operation)
+	assert.Equal(t, "missing", failed.Name)
+	assert.ErrorIs(t, err, missing)
+	assert.True(t, sdkerrors.IsNotFound(err), "the chain must carry the SDK not-found code, got %v", err)
+	assert.NotErrorAs(t, err, new(ErrSecretsSDKGap))
+}
+
 // encodingSecretsClient keeps each secret's data encoded the way the quicbaas
 // Secrets client's gRPC and embedded transports do: Store JSON-encodes the
 // data map, Rotate stores NewData as it is given, and Get decodes the latest
