@@ -224,3 +224,104 @@ func TestFactory_StopRetriesFailedClientCloses(t *testing.T) {
 	assert.Equal(t, 3, wrapped.calls, "a Stop after a full shutdown closed the wrapper again")
 	assert.Equal(t, 3, inner.calls, "a Stop after a full shutdown closed the client again")
 }
+
+
+// failEmbeddedStart makes the embedded server's start fail: the server is
+// built (a bare one, so nothing real runs), its start returns startErr when
+// set, and its shutdown fails until it has been called failures times. It
+// returns the shutdown call count and how many servers were built.
+func failEmbeddedStart(t *testing.T, startErr, shutdownErr error, failures int) (shutdowns, built *int) {
+	t.Helper()
+	shutdowns, built = new(int), new(int)
+	origNew, origStart, origShutdown := newEmbeddedQuicBaaSServer, startEmbeddedQuicBaaSServer, shutdownEmbeddedServer
+	newEmbeddedQuicBaaSServer = func(*quicbaassdk.ServerFullConfig, ...quicbaassdk.ServerOption) (*quicbaassdk.Server, error) {
+		*built++
+		return &quicbaassdk.Server{}, nil
+	}
+	startEmbeddedQuicBaaSServer = func(*quicbaassdk.Server) error { return startErr }
+	shutdownEmbeddedServer = func(context.Context, *quicbaassdk.Server) error {
+		*shutdowns++
+		if *shutdowns <= failures {
+			return shutdownErr
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		newEmbeddedQuicBaaSServer, startEmbeddedQuicBaaSServer, shutdownEmbeddedServer = origNew, origStart, origShutdown
+	})
+	return shutdowns, built
+}
+
+// TestEmbeddedServer_FailedStartKeepsServerWhoseShutdownFailed checks that
+// a server built by a start that then fails is shut down, and kept when that
+// shutdown fails too: the start returns both errors, the server reports it
+// still holds a server, a second start does not build another over it, and
+// Stop shuts it down even though it never started (#3466). It covers a
+// failed server start and a server that never reports ready.
+func TestEmbeddedServer_FailedStartKeepsServerWhoseShutdownFailed(t *testing.T) {
+	startErr := errors.New("listener bind failed")
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, tc := range map[string]struct {
+		ctx      context.Context
+		startErr error
+		want     error
+	}{
+		"server start fails":    {ctx: context.Background(), startErr: startErr, want: startErr},
+		"server is never ready": {ctx: canceled, want: context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shutdownErr := errors.New("listener still bound")
+			shutdowns, built := failEmbeddedStart(t, tc.startErr, shutdownErr, 1)
+			srv, err := NewEmbeddedServer(TestConfig(t), logging.DefaultLogger())
+			require.NoError(t, err)
+
+			err = srv.Start(tc.ctx)
+			require.ErrorIs(t, err, tc.want, "the start error was lost")
+			require.ErrorIs(t, err, shutdownErr, "the failed cleanup shutdown was discarded")
+			assert.Equal(t, 1, *shutdowns, "a failed start did not shut its server down")
+			assert.False(t, srv.IsStarted())
+			assert.True(t, srv.HoldsServer(), "a server whose cleanup failed escaped shutdown tracking")
+
+			require.ErrorIs(t, srv.Start(context.Background()), errEmbeddedServerHeld, "a second server was built over a held one")
+			assert.Equal(t, 1, *built)
+
+			require.NoError(t, srv.Stop(context.Background()))
+			assert.Equal(t, 2, *shutdowns, "Stop skipped the held server's shutdown")
+			assert.False(t, srv.HoldsServer())
+			assert.True(t, srv.IsClosed())
+		})
+	}
+}
+
+// TestFactory_FailedStartKeepsEmbeddedServerWhoseStartupCleanupFailed checks
+// that a factory whose embedded server failed to start, and then failed to
+// shut down, keeps that server: Start returns the start and shutdown errors,
+// is refused from then on, and Stop shuts the server down again until it
+// stops, instead of reporting a server that still owns resources stopped
+// (#3466).
+func TestFactory_FailedStartKeepsEmbeddedServerWhoseStartupCleanupFailed(t *testing.T) {
+	cfg := TestConfig(t)
+	require.True(t, cfg.IsEmbedded())
+	startErr := errors.New("listener bind failed")
+	shutdownErr := errors.New("listener still bound")
+	shutdowns, _ := failEmbeddedStart(t, startErr, shutdownErr, 3)
+	srv, err := NewEmbeddedServer(cfg, logging.DefaultLogger())
+	require.NoError(t, err)
+	f := &Factory{config: cfg, logger: logging.DefaultLogger(), embeddedServer: srv, client: &Client{}}
+
+	err = f.Start(context.Background())
+	require.ErrorIs(t, err, startErr, "the start error was lost")
+	require.ErrorIs(t, err, shutdownErr, "the failed server shutdown was discarded")
+	assert.Equal(t, 2, *shutdowns, "the failed factory Start did not shut the held server down again")
+	assert.False(t, f.IsClosed())
+	require.ErrorIs(t, f.Start(context.Background()), ErrFactoryClosed{}, "a factory holding a server restarted")
+
+	require.ErrorIs(t, f.Stop(context.Background()), shutdownErr, "Stop hid the failing shutdown")
+	assert.Equal(t, 3, *shutdowns)
+	assert.False(t, f.IsClosed())
+	require.NoError(t, f.Stop(context.Background()))
+	assert.Equal(t, 4, *shutdowns)
+	assert.True(t, f.IsClosed())
+	assert.False(t, srv.HoldsServer())
+}
