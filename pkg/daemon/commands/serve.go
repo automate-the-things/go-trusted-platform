@@ -471,6 +471,9 @@ func applyLocalQEMUSettings(dst, src *compute.OrchestratorConfig) {
 	if src.OVMFVars != "" {
 		dst.OVMFVars = src.OVMFVars
 	}
+	if src.OVMFSNP != "" {
+		dst.OVMFSNP = src.OVMFSNP
+	}
 	if src.WorkDir != "" {
 		dst.WorkDir = src.WorkDir
 	}

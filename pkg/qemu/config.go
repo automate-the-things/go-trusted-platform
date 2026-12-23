@@ -66,7 +66,7 @@ type Config struct {
 	SNP *SNPConfig `yaml:"snp,omitempty" json:"snp,omitempty" mapstructure:"snp"`
 
 	// SNPProbe reports the host's SNP parameters, or why it cannot launch
-	// an SNP guest. Nil means probeSNPHost; tests inject one.
+	// an SNP guest. Nil means ProbeSNPHost; tests inject one.
 	SNPProbe func() (SNPHost, error) `yaml:"-" json:"-" mapstructure:"-"`
 
 	// Firmware is the firmware image for architectures that take one as

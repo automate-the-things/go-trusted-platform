@@ -74,6 +74,9 @@ func (o *QEMUOrchestrator) snapshotSession(ctx context.Context, instanceID strin
 	if !exists {
 		return nil, nil, ErrInstanceNotFound
 	}
+	if err := refuseSNPGuest(qemuInst, "snapshot"); err != nil {
+		return nil, nil, err
+	}
 
 	// Internal snapshots are stored inside the qcow2 image; any other disk
 	// format cannot hold them, so reject instead of silently attempting.

@@ -65,6 +65,10 @@ type OrchestratorConfig struct {
 	// OVMFCodeSecure is the path to the UEFI firmware code with Secure Boot
 	OVMFCodeSecure string `json:"ovmf_code_secure,omitempty" yaml:"ovmf_code_secure,omitempty"`
 
+	// OVMFSNP is the path to an OVMF build for AMD SEV-SNP guests, booted
+	// with -bios. No default: an SNP guest is refused until it is set.
+	OVMFSNP string `json:"ovmf_snp,omitempty" yaml:"ovmf_snp,omitempty"`
+
 	// OVMFVars is the path to the UEFI NVRAM template
 	OVMFVars string `json:"ovmf_vars,omitempty" yaml:"ovmf_vars,omitempty"`
 

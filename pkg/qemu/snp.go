@@ -113,8 +113,10 @@ func snpUnavailable(cause error) error {
 	return &SentinelCauseError{Sentinel: ErrSNPUnavailable, Cause: cause}
 }
 
-// probeSNPHost is the default Config.SNPProbe.
-func probeSNPHost() (SNPHost, error) {
+// ProbeSNPHost is the default Config.SNPProbe: the kvm_amd sev_snp
+// parameter is on, /dev/sev opens read-write and the CPU reports memory
+// encryption.
+func ProbeSNPHost() (SNPHost, error) {
 	return probeSNPHostAt(snpParamPath, sevDevice, cpuid.CPU.AMDMemEncryption)
 }
 
@@ -153,7 +155,7 @@ func (c *Config) snpHost(kvm bool, kvmErr error) (SNPHost, error) {
 	}
 	probe := c.SNPProbe
 	if probe == nil {
-		probe = probeSNPHost
+		probe = ProbeSNPHost
 	}
 	return probe()
 }
