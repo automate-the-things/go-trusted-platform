@@ -13,6 +13,23 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
+// The pinned embedded store serves no secondary indexes, so it refuses each
+// indexed device DAO. This tripwire fails once the pinned SDK serves them, so
+// deviceQRDBIndexesServed is flipped with that bump.
+func TestQRDBDeviceDAOs_PinnedStoreRefusesIndexes(t *testing.T) {
+	require.False(t, deviceQRDBIndexesServed, "deviceQRDBIndexesServed is true: remove this tripwire")
+	store := startRealQRDBStore(t)
+	const refusal = "IndexServicer must not be nil"
+	const flip = "the pinned SDK now serves indexes: flip deviceQRDBIndexesServed as its comment in factory.go says"
+
+	_, err := NewQRDBDeviceDAO(store)
+	assert.ErrorContains(t, err, refusal, flip)
+	_, err = NewQRDBDeviceProfileDAO(store)
+	assert.ErrorContains(t, err, refusal, flip)
+	_, err = NewQRDBDeviceTemplateDAO(store)
+	assert.ErrorContains(t, err, refusal, flip)
+}
+
 // While deviceQRDBIndexesServed is false the device and device profile DAOs
 // stay on the raw-key DAOs, before and after the qrdb store is adopted, and
 // the client facade does not serve the device types.
