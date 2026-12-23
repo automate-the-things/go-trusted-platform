@@ -298,6 +298,9 @@ func captureAndConfirmSPKI(ctx context.Context, host string, port int) (string, 
 	// the connection is closed immediately after handshake for pin extraction.
 	captureCfg := &tls.Config{
 		InsecureSkipVerify: true, //nolint:gosec // capture-then-confirm: peer cert capture only, no app data exchanged; pinned reconnect follows
+		// The pinned reconnect speaks TLS 1.3 only, so a controller that
+		// cannot is refused here, before the operator is asked to trust it.
+		MinVersion: tls.VersionTLS13,
 	}
 	tlsDialer := &tls.Dialer{NetDialer: dialer, Config: captureCfg}
 	conn, err := tlsDialer.DialContext(ctx, "tcp", addr)

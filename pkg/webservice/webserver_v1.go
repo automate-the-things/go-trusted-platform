@@ -1123,7 +1123,7 @@ func (server *WebServerV1) buildTLSConfig(ctx context.Context) (*tls.Config, err
 		if err != nil {
 			return nil, err
 		}
-		return requestOptionalClientCert(tlsConfig), nil
+		return requestOptionalClientCert(withTLS13Floor(tlsConfig)), nil
 	}
 	// ServerTLSConfig (not bare TLSConfig) makes the server intent explicit.
 	// Bare TLSConfig defaults IsServer:false and triggers "TLS: ServerName not
@@ -1134,7 +1134,22 @@ func (server *WebServerV1) buildTLSConfig(ctx context.Context) (*tls.Config, err
 	if err != nil {
 		return nil, err
 	}
-	return server.trustCallerAnchors(requestOptionalClientCert(tlsConfig)), nil
+	return server.trustCallerAnchors(requestOptionalClientCert(withTLS13Floor(tlsConfig))), nil
+}
+
+// withTLS13Floor returns a clone of the CA's configuration that refuses
+// anything below TLS 1.3. The CA picks its own floor, and this listener serves
+// the platform's own links (the image registry at /v2/ among them), so the
+// floor is set here and never taken from the CA. A stricter one is kept.
+func withTLS13Floor(tlsConfig *tls.Config) *tls.Config {
+	if tlsConfig == nil {
+		return nil
+	}
+	tlsConfig = tlsConfig.Clone()
+	if tlsConfig.MinVersion < tls.VersionTLS13 {
+		tlsConfig.MinVersion = tls.VersionTLS13
+	}
+	return tlsConfig
 }
 
 // trustCallerAnchors adds the attestation caller-admission anchors to the
