@@ -151,5 +151,5 @@ QUIC carries no registry operation. That is a gap, not a decision; see
   configuration
 - [Container orchestrator](../compute/container-orchestrator.md)
 - [Attestation](../attestation/architecture.md)
-- [TPM](../tpm/README.md)
+- [TPM](../tpm/user.md#capabilities-and-default-keys)
 - [SDK architecture](../sdk/architecture.md)

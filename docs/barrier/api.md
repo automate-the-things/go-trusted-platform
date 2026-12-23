@@ -75,7 +75,7 @@ selects the barrier operation:
 
 | `barrier.seal_strategy` | Barrier operation |
 |---|---|
-| `shamir` | `Manager.RegisterOfficer` for each `officers` entry not yet enrolled (`Security().Barrier()` `OfficerRegister`, after `OfficerList`), then `Manager.InitializeShamir(user_pin, threshold, shares)`. The shares go to those Security Officers, who claim them ([`docs/cli/ceremony.md`](../cli/ceremony.md)); none is returned |
+| `shamir` | `Manager.RegisterOfficer` for each `officers` entry not yet enrolled (`Security().Barrier()` `OfficerRegister`, after `OfficerList`), then `Manager.InitializeShamir(user_pin, threshold, shares)`. The shares go to those Security Officers, who claim them ([`docs/cli/cli.md`](cli.md#platformctl-ceremony)); none is returned |
 | `software`, `passphrase`, `tpm2`, `pkcs11` | `Manager.Initialize(user_pin)`; the node seals the key with its registered strategy |
 | `none`, anything else | refused with 500 (`ErrBarrierStrategyUnsupported`): the SDK's system-barrier initialize cannot select an unencrypted barrier |
 

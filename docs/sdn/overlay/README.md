@@ -112,7 +112,7 @@ nc -zuv 192.0.2.2 4789
 | [Architecture](architecture.md) | Components, the VXLAN port, encapsulation and MTU |
 | [Overlay handler](../../gateway/engineering.md#the-overlay-handler-overlaymodehandler) | The OpenFlow data plane |
 | [Configuration](configuration.md) | Complete configuration reference |
-| [API Reference](api-reference.md) | Multi-protocol API documentation |
+| [API Reference](api.md#operations-and-data-types) | Multi-protocol API documentation |
 | [Operations](operations.md) | Day-to-day procedures |
 
 ## Performance Considerations

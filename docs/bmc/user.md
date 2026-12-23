@@ -390,7 +390,7 @@ Remove `backend:` or add the `certificate:`/`key:` blocks.
 hardware validation."**
 The platform detected Supermicro hardware whose certificate path is the legacy
 vendor CGI endpoint, and that path is gated until it has been validated against
-real firmware. Either set `allow_cgi_fallback: true` after validating, or pin
+real firmware. Either set `allowcgifallback: true` after validating, or pin
 `backend: smc-cgi` explicitly — pinning bypasses the gate. The gate is against
 *silently* choosing that path, not against using it.
 
@@ -495,6 +495,6 @@ Use it for bootstrap and recovery, not as a habit.
 - [api.md](api.md) — every capability on every transport, and the gaps
 - [architecture.md](architecture.md) — why it is shaped this way
 - [engineering.md](engineering.md) — types, errors, invariants, tests
-- [`docs/architecture/bmc-tls.md`](../architecture/bmc-tls.md) — the certificate lifecycle end to end
+- [`docs/bmc/architecture.md`](architecture.md#bmc-tls-certificates) — the certificate lifecycle end to end
 - [`docs/bootstrap/`](../bootstrap/) — where enrollment fits into node bring-up
 - [`docs/device/`](../device/) — device templates and profiles

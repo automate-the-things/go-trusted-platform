@@ -9,7 +9,7 @@
 |----------|-------|
 | Service | `platform.v1.DNSService` |
 | Port | 10443 |
-| Transport | TCP with TLS (the Unix socket carries the same service, see [api-reference-unix.md](api-reference-unix.md)) |
+| Transport | TCP with TLS (the Unix socket carries the same service, see [api.md](api.md)) |
 | Go package | `github.com/jeremyhahn/go-trusted-platform/sdk/go/gen` (`platformv1`) |
 
 ## Service Definition

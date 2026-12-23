@@ -77,8 +77,8 @@ picture. Other feature folders link to it rather than repeating it.
 
 ### The remaining directories are not features
 
-`api/`, `architecture/`, `assets/`, `cli/`, `configuration/`, `operations/`,
-`plans/`, `public-surface/`, `reference/`, `test/` and `ui/` are cross-cutting
+`api/`, `architecture/`, `assets/`, `configuration/`, `operations/`, `plans/`,
+`public-surface/`, `reference/` and `test/` are cross-cutting
 sections and collections, not capabilities, so the five-file layout does not
 apply to them. Do not add a feature page in their shape.
 
@@ -95,7 +95,10 @@ content of their own. Where one contradicts the five files, the five files win.
 
 - [Roadmap](../ROADMAP.md) - What is complete and what remains to the release candidate
 - [Specification](SPEC.md) - Every feature with its status
-- [Build Guide](BUILD.md) - Building from source
+- [System architecture](architecture/architecture.md) - The parts of the platform and how they fit
+- [Threat model](security/threat-model.md) - What the platform protects, and against whom
+- [Build guide](configuration/build.md) - Building from source
+- [Reference index](reference/README.md) - The standards the platform implements
 
 ---
 
@@ -216,7 +219,7 @@ sudo ./bin/platformctl compute get <vm-id>
 
 ## Key Documents
 
-- [802.1X Authentication](sdn/802.1x.md) - Certificate-based network access
+- [802.1X Authentication](sdn/engineering.md#8021x-port-authentication-in-the-policy-engine) - Certificate-based network access
 - [Reference Architecture](architecture/reference.md) - IoT hybrid cloud reference architecture
 
 ---
@@ -229,7 +232,6 @@ Each feature has its own directory under `docs/` with the five files shown in
 ```
 docs/
 ├── README.md              # This file - main documentation index
-├── BUILD.md               # Build instructions
 │
 ├── {feature}/             # Feature documentation
 │   ├── architecture.md    # Design, boundaries, rejected alternatives

@@ -102,7 +102,7 @@ created on any other transport. A get or delete of an unknown policy fails with
   `gateway_zone_update`, `gateway_zone_delete` (the zone object and its rules
   are in [api.md](api.md#5-network-zones))
 - Overlay: `overlay_*` tools — see
-  [overlay/api-reference-mcp.md](overlay/api-reference-mcp.md)
+  [MCP reference](overlay/api.md#mcp-reference)
 - Load balancer: `gateway_lb_status`, `gateway_lb_vip_add`,
   `gateway_lb_vip_remove`, `gateway_lb_vip_get`, `gateway_lb_vip_list`,
   `gateway_lb_vip_set_backends`

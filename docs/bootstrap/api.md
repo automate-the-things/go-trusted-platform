@@ -65,7 +65,7 @@ daemon start-up when the trust config sets `install-to-system-trust`
 ⁵ Constructed in production and wired into `tls.Config.GetCertificate`.
 `WebServerV1.ReloadCertificate` calls `Reload`; `serve` registers it as the
 webservice certificate installer, so the renewal sweep rotates the live
-certificate ([`docs/operations/cert-lifecycle.md`](../operations/cert-lifecycle.md)).
+certificate ([`docs/operations/user.md`](../ca/user.md#managed-tls-certificates-issue-renew-rotate)).
 `RolloverManager` also calls `Reload`, but nothing in production constructs it.
 
 ### `GET /v1/ca/bootstrap` and `GET /api/v1/ca/bootstrap`
@@ -132,7 +132,7 @@ What bootstrap adds on top is the officer ceremony:
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Ceremony init, status, claim-cert, claim-share, sign-CSR | `MISSING — docs/13 G7` | `CeremonyService` | `OpCeremonyCategory` (`0x9A`) | `platform_ceremony_*` ([`docs/cli/ceremony.md`](../cli/ceremony.md)) | `embedded.ServiceRegistry.Ceremony`; `barrier.Manager.CeremonyInitialize`, `.CeremonyStatus`, `.BeginClaimCert`, `.CompleteClaimCert`, `.BeginClaimShare`, `.CompleteClaimShare` ⁶ |
+| Ceremony init, status, claim-cert, claim-share, sign-CSR | `MISSING — docs/13 G7` | `CeremonyService` | `OpCeremonyCategory` (`0x9A`) | `platform_ceremony_*` ([`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony)) | `embedded.ServiceRegistry.Ceremony`; `barrier.Manager.CeremonyInitialize`, `.CeremonyStatus`, `.BeginClaimCert`, `.CompleteClaimCert`, `.BeginClaimShare`, `.CompleteClaimShare` ⁶ |
 
 ⁶ `barrier.Manager` has no CSR-signing method; signing is on
 `ServiceRegistry.Ceremony` only.

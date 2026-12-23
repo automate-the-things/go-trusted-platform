@@ -86,7 +86,7 @@ list of what CreateVM honours and refuses is in
 
 **`--firmware` defaults to `uefi`, and `--secure-boot` does not.** Secure Boot
 needs UEFI firmware. Use `--firmware uefi-secure-boot` when you want it
-configured as one thing. Secure Boot also needs `ovmf_code_secure` in the
+configured as one thing. Secure Boot also needs `ovmfcodesecure` in the
 daemon's compute configuration.
 
 **`--tpm` is what makes a VM attestable.** Without a virtual TPM the VM cannot
@@ -243,7 +243,7 @@ and sends the other flags, and the daemon accepts them without effect: the
 container has no extra environment, labels, ports, mounts, limits, privileges or
 TPM device, and it stays stopped whatever `--start` says. Start it with
 `container start`. A container gets the host TPM only through the daemon's own
-Podman setting ([embedded-podman.md](embedded-podman.md)). `--attest` measures
+Podman setting ([Embedded Podman runtime](engineering.md#embedded-podman-runtime)). `--attest` measures
 and verifies the container on create; if that fails, the command fails and names
 the container it left behind.
 

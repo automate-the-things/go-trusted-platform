@@ -15,7 +15,7 @@ go-trusted-platform builds seven binaries, one per directory under `cmd/`:
 | `platform-initrd` | Initramfs boot | boot, recovery, version |
 | `pxeboot` | PXE boot server (DHCP, TFTP, HTTP), the entrypoint of its container image | flags only |
 | `deployer-pin` | Captures SSH host keys and pins them against fingerprints the operator verified | flags only |
-| `deploy-agent` | QUIC deploy agent on a deploy target ([bootstrap/remote-deploy.md](bootstrap/remote-deploy.md)) | flags, and `csr` |
+| `deploy-agent` | QUIC deploy agent on a deploy target ([bootstrap/remote-deploy.md](../bootstrap/remote-deploy.md)) | flags, and `csr` |
 
 **Note**: `firstboot` runs via `platformctl` after switch_root (when the real filesystem is mounted), not in platform-initrd. This keeps platform-initrd minimal for initramfs size constraints.
 
@@ -58,10 +58,10 @@ Every target writes to `bin/`.
 | `make rpi-binaries` | Build the linux/arm64 platformd, platformctl, platform-initrd and gatewayd |
 
 `WITH_PKCS11=1` adds the PKCS #11 key backend, which needs cgo.
-[configuration/build-tags.md](configuration/build-tags.md) lists the build
+[build-tags.md](build-tags.md) lists the build
 options.
 
-The [trusted-platform-builder](../build/docker/trusted-platform-builder)
+The [trusted-platform-builder](../../build/docker/trusted-platform-builder)
 container images build the platform on [Debian](https://www.debian.org/)
 (`Dockerfile-debian`, glibc) and [Alpine Linux](https://www.alpinelinux.org/)
 (`Dockerfile-alpine`, [musl libc](https://musl.libc.org/)).
@@ -72,14 +72,14 @@ container images build the platform on [Debian](https://www.debian.org/)
 
 CI runs its stages through `make` targets. In the full tier it runs
 `make security-novuln`, which is `make security` without govulncheck, and
-`make vuln` in a job of its own. [test/integration.md](test/integration.md#ci)
+`make vuln` in a job of its own. [test/integration.md](../test/integration.md#ci)
 lists the jobs and tiers.
 
 | Target | Stage |
 |--------|-------|
 | `make build` | Build platformd, platformctl, gatewayd and deployer-pin |
 | `make test` | Unit tests |
-| `make integration-test` | Integration suites in the devcontainer ([test/integration.md](test/integration.md)) |
+| `make integration-test` | Integration suites in the devcontainer ([test/integration.md](../test/integration.md)) |
 | `make security` | gosec, govulncheck, `go mod verify`, trivy fs |
 | `make deps-check` | Latest-version check |
 

@@ -30,7 +30,7 @@ All paths are under `/api/v1/acme` (`ACMERouter.RegisterRoutes`,
 
 ## Supported Challenge Types
 
-`acme.challenges` accepts these names and no others:
+`webservices[].acme.challenges` accepts these names and no others:
 
 | Challenge | Description | Use case |
 |-----------|-------------|----------|
@@ -248,7 +248,7 @@ acme:
 
 - [User guide](user.md) - CA overview
 - [Architecture](architecture.md) - CA hierarchy
-- [Configuration](configuration.md) - Full configuration reference
+- [Configuration](engineering.md#configuration) - Full configuration reference
 - [TPM Attestation](../tpm/attestation.md) - Attestation details
 
 ## References

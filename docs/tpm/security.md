@@ -237,8 +237,8 @@ Without `--confirm`, `tpm clear` prints a warning and does nothing
 
 ## Related Documentation
 
-- [README](README.md) - TPM module overview
-- [Configuration](configuration.md) - Security configuration options
+- [README](user.md#capabilities-and-default-keys) - TPM module overview
+- [Configuration](engineering.md#configuration-reference) - Security configuration options
 - [Attestation](attestation.md) - Secure attestation practices
 - [Architecture](architecture.md) - TPM integration architecture
 

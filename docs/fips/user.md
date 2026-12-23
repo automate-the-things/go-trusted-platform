@@ -63,7 +63,7 @@ Use `only`, not `on`: `on` still permits non-approved algorithms.
 | Symptom | Cause | What to do |
 |---|---|---|
 | A tunnel or VPN configuration naming `wireguard` is refused | WireGuard is not in FIPS builds | Use the `ipsec` tunnel transport; VPN clients use MASQUE |
-| DNS refuses to start with `nsec-mode: nsec3` | NSEC3 is SHA-1 only | Use `nsec-mode: nsec` (this permits zone enumeration), or run that node outside FIPS mode. See [dnssec.md](../dns/dnssec.md) |
+| DNS refuses to start with `nsec-mode: nsec3` | NSEC3 is SHA-1 only | Use `nsec-mode: nsec` (this permits zone enumeration), or run that node outside FIPS mode. See [DNSSEC signing](../dns/engineering.md#dnssec-signing) |
 | An IPMI session fails: "FIPS 140-3 requires at least 14 …" | The BMC password or KG key is under 14 bytes | Set a password of 14 bytes or more, or manage the controller over Redfish |
 | An IPMI controller is refused for an unapproved algorithm | It offers only MD5 or SHA-1 for RMCP+ | Manage it over Redfish |
 | A BGP peer with `auth-type: md5` is refused | TCP-MD5 is not in FIPS builds | Use `auth-type: none` until TCP-AO works: a `tcp-ao` peer is refused at start. See the [BGP user guide](../bgp/user.md) |

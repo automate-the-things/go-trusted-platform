@@ -1,4 +1,7 @@
-# go-trusted-platform threat model
+# Threat model
+
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> The assets, actors, trust boundaries and threats of the product, and what the operator must do.
 
 go-trusted-platform is the outermost trust boundary of the platform. It provides:
 
@@ -13,15 +16,15 @@ Its binaries are:
 - `platformd`: the control plane or a worker;
 - `gatewayd`: the edge gateway;
 - `platformctl`: the operator CLI;
-- `pxeboot`, `platform-initrd` and `deployer-pin`.
+- `pxeboot`, `platform-initrd`, `deployer-pin` and `deploy-agent`.
 
-This threat model describes the product design. The release notes for your version list the controls it contains. It covers the product as an operator deploys it and as tenants, devices and users use it.
+This threat model covers the product as an operator deploys it and as tenants, devices and users use it.
 
 ## Security properties the product provides
 
 - **Measured launch and attestation.**
-  - TPM quotes are checked against a golden PCR and IMA policy, with the event log replayed.
-  - Workers are re-attested while they run.
+  - TPM quotes are checked against the PCR baseline of the device profile, under a nonce the verifier issued.
+  - The control plane collects and verifies each node's evidence on a schedule ([attestation](../attestation/architecture.md)).
 - **Hardware device identity.**
   - Every device has an EK, an IAK and an IDevID certificate chain.
 - **Port authentication.** Each access port moves through these states:
@@ -30,14 +33,14 @@ This threat model describes the product design. The release notes for your versi
   - enrolled;
   - authorised.
 
-  A failure moves the port to quarantine, then to blocked.
+  A zone mismatch moves the port to quarantine. An expired or revoked certificate blocks it ([802.1X](../sdn/engineering.md#8021x-port-authentication-in-the-policy-engine)).
 - **A secure boot chain.** Secure Boot with the operator's own keys, a signed unified kernel image, and LUKS2 volumes unlocked with FIDO2.
 - **An authenticating reverse proxy.**
   - It enforces the platform's own policy itself (mutual TLS, DPoP, per-route attestation requirements, OPA policy, and route scopes checked against the caller's platform token), without asking go-qrdb's decision point.
   - It fails closed: it refuses to start or reload with a policy it cannot enforce.
   - The proxy strips inbound identity headers and sets its own.
-- **Tenant isolation.** Each tenant has its own VLAN, keyspace, quota and data-encryption key.
-- **An OCI registry with per-layer encryption.**
+- **Tenant boundary.** Users, groups, roles and policies belong to a tenant, a caller acts only on its own tenant, and each tenant has quotas. A tenant has no network of its own ([tenant](../tenant/architecture.md)).
+- **An OCI registry that stores encrypted images.** Layers are encrypted in the ocicrypt format before they are pushed, with their keys in go-xkms; the registry does not decrypt them ([registry](../registry/architecture.md)).
 - **Fail-closed host-key pinning** (`deployer-pin`), with no trust on first use.
 - **DNSSEC** for platform zones.
 
@@ -53,7 +56,7 @@ This threat model describes the product design. The release notes for your versi
 
 | Asset | Notes |
 |---|---|
-| Golden PCR and IMA policy; the device registry | They decide which devices are trusted. |
+| PCR baselines; the device registry | They decide which devices are trusted. |
 | EK, IAK and IDevID certificates | The device identity chain. |
 | BMC credentials | — |
 | Secure Boot keys (PK, KEK, db) and the image signing key | Whoever holds them decides what boots. |
@@ -109,15 +112,15 @@ This threat model describes the product design. The release notes for your versi
 |---|---|---|---|---|---|
 | T1 | Elevation of privilege | Device templates or profiles, which set VLANs and ACLs, are changed without authorisation. | The administrative API requires a platform token with the right scope, decided by the single authorisation point. | — | Keep the management API on the management network. Complete first boot before connecting access ports. |
 | T2 | Spoofing | A device is admitted with a forged or borrowed IDevID. | The IDevID chain is issued by go-xkms after TPM attestation, and its key is TPM-resident. | A certificate and key copied from a retired device stay a risk while the certificate is not revoked. | Revoke a device's certificate and clear its TPM when you decommission it. |
-| T3 | Elevation of privilege | A device lands in another tenant's network because the tenant is read from certificate fields. | Certificates come only from the platform CA. | — | Use the platform CA only for platform identities. |
+| T3 | Elevation of privilege | A device lands in another tenant's network because the tenant is read from certificate fields. | Tenant membership is an IAM record, not a certificate field, and certificates come only from the platform CA. | — | Use the platform CA only for platform identities. |
 | T4 | Spoofing, Tampering | A rogue PXE, DHCP or TFTP responder serves a hostile installer. | Secure Boot with the operator's keys and a signed unified kernel image; measured boot shows any deviation at attestation. | Plain TFTP and HTTP stages are unauthenticated; Secure Boot verifies only the signed image. | Isolate the provisioning network. Enable DHCP snooping on the switches. Enrol your own Secure Boot keys. |
-| T5 | Elevation of privilege | A BMC is compromised over Redfish or IPMI. | BMC credentials are rotated, and vendor attestation is used where the hardware supports it. | BMC firmware is outside the platform's control. | Put BMCs on an isolated management network. Disable IPMI over LAN where Redfish is available. Install valid certificates on BMCs. |
-| T6 | Tampering | Golden policy is poisoned, or an old quote is replayed. | Quotes are checked against the golden PCRs with the event log replayed, plus IMA. | Whoever can write golden policy decides what is trusted. | Split the right to change golden policy between roles (`so` and `admin`). Review every change. |
-| T8 | Tampering | A BGP or EVPN peer injects routes or tunnel endpoints and hijacks a tenant overlay. | BGP and EVPN peers are configured explicitly. | Routing trust depends on peer configuration. | Use TCP-AO (or MD5 for interoperability), prefix filters, maximum-prefix limits and a VTEP allowlist. |
+| T5 | Elevation of privilege | A BMC is compromised over Redfish or IPMI. | The BMC certificate is pinned at enrollment, and BMC credentials are references to the KMS. | BMC firmware is outside the platform's control. | Put BMCs on an isolated management network. Disable IPMI over LAN where Redfish is available. Install valid certificates on BMCs. Rotate BMC passwords; the platform does not schedule that. |
+| T6 | Tampering | A PCR baseline is poisoned, or an old quote is replayed. | A quote carries the verifier's nonce, and its PCRs are checked against the baseline. No API writes the baseline. | A profile without a baseline takes it from the first quote that passes every other check. | Bring a device up in a known good state before its first quote. Review every `pcr_baseline_captured` event. |
+| T8 | Tampering | A BGP or EVPN peer injects routes or tunnel endpoints and hijacks a tenant overlay. | BGP and EVPN peers are configured explicitly, and a peer exchanges only the unicast prefixes its allowlists admit; EVPN routes are admitted only by route target. | Routing trust depends on peer configuration. | Set `import-allow`, `export-allow` and `max-prefixes` on every peer. Use MD5 session authentication, which FIPS builds refuse; there, isolate the peering network ([BGP](../bgp/user.md)). |
 | T9 | Elevation of privilege | The OVSDB, OpenFlow or switch-management channel is taken over. | Switch SSH host keys are pinned fail-closed with `deployer-pin`. | — | Keep control channels on the management network. |
 | T10 | Spoofing | A client forges the identity header, or reaches a backend directly and bypasses the proxy. | The proxy strips inbound identity headers and sets its own. | A backend reachable without the proxy trusts whatever headers reach it. | Accept backend connections only from the proxy. |
-| T11 | Elevation of privilege | A policy load error opens a route. | The proxy fails closed: it refuses to start or reload with a requirement it cannot enforce. | Whoever can publish policy bundles decides access. | Restrict who can publish policy bundles, and keep decision logs. |
-| T12 | Information disclosure | Registry layers or their keys are exposed. | Each layer is encrypted with its own key under platform-managed wrapping keys. | — | Restrict registry administration. |
+| T11 | Elevation of privilege | A policy load error opens a route. | The proxy fails closed: it refuses to start or reload with a requirement it cannot enforce. | Whoever can publish policy bundles decides access. | Restrict who can publish policy bundles. |
+| T12 | Information disclosure | Registry layers or their keys are exposed. | Encrypted layers stay encrypted in the registry; their keys are in go-xkms. | The registry does not encrypt an image that is pushed in plain text. | Encrypt images before you push them. Restrict registry administration. |
 | T13 | Elevation of privilege | An LLM agent steered by prompt injection drives admission or quarantine through the MCP server. | Every tool call is checked against the token's scope. | Anything within the agent's scopes is reachable. | Give agents separate read and admission scopes, and grant admission scopes rarely. |
 | T14 | Information disclosure | LUKS2 key slots are weakened, for example PBKDF2 under FIPS. | FIDO2 unlock. | — | Protect recovery keys as root secrets. |
 | T16 | Spoofing | DNSSEC signing keys are stolen and zones forged. | DNSSEC signing. | — | Run a key ceremony for the key-signing key. |

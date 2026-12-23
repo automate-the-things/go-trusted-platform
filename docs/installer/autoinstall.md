@@ -206,7 +206,7 @@ First boot kills keyslot 0.
   the ESP. No plaintext key is written.
 - First boot seals the keyslot 1 key to the TPM PCR policy
   (`FirstbootSealStrategy` in `pkg/firstboot/strategy.go`, files
-  `seal-platform.pub` / `seal-platform.priv`; PCRs in `docs/tpm/pcrs.md`).
+  `seal-platform.pub` / `seal-platform.priv`; PCRs in `docs/tpm/engineering.md`).
 - Unseal at runtime lives in `platform-initrd` — see
   `docs/installer/architecture.md` §5 (Phase B — first production boot).
 
@@ -268,4 +268,4 @@ generic hardware to watch over BMC serial-over-LAN.
 - `docs/installer/architecture.md` §5 (Phase B) — post-reboot boot path
 - `docs/installer/iso-building.md` — how the ISO was built
 - `docs/reference/kernel-cmdline.md` — all recognized cmdline params
-- `docs/tpm/pcrs.md` — PCR policy used by LUKS seal
+- `docs/tpm/engineering.md` — PCR policy used by LUKS seal

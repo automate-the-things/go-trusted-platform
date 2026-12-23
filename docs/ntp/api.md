@@ -303,7 +303,7 @@ REST under `/api/v1`; gRPC package `platform.v1`; QUIC `ProtocolVersion`
 `OpProvisioningCategory`, `0xCF`. `0x51` is `OpIAMCategory` (IAM tenant
 records), `0x52` is `OpVPNCategory`, and `0x53`–`0x55` are the cache, scheduler and messaging
 categories ([../sdk/api.md](../sdk/api.md) §3.5). `0x60` is object storage
-([../objectstorage/api-reference-quic.md](../objectstorage/api-reference-quic.md)).
+([../objectstorage/api.md](../objectstorage/api.md)).
 [`docs/daemon/api.md`](../daemon/api.md) §4 explains why opcode values repeat
 across categories.
 

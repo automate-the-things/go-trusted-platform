@@ -20,15 +20,15 @@ exist but are compiled out by default.
 ## Prerequisites
 
 1. **For VMs: a node whose daemon configuration selects the VM backend.** Set
-   `enable_kvm` for hardware acceleration.
+   `enablekvm` for hardware acceleration.
 
    ```yaml
    compute:
      provider: local-qemu
-     enable_kvm: true
+     enablekvm: true
    ```
 
-2. **For VMs: a bridge to attach to.** It is the daemon's `network_bridge`,
+2. **For VMs: a bridge to attach to.** It is the daemon's `networkbridge`,
    `br-int` unless configured. See [`docs/sdn/`](../sdn/).
 3. **For containers on a host with a TPM: `docker` or `podman` installed.**
    Without one the daemon refuses to start any container, because it could not
@@ -163,7 +163,7 @@ default, so plan for this at creation with `--tpm=false`.
 configuration (`shared_storage`). Without `--live` the VM is paused while its
 memory and disk are copied. To control each step yourself, use the staged pair
 `PrepareMigration` and `FinalizeMigration` on the API; see
-[migration.md](migration.md).
+[VM migration](engineering.md#vm-migration).
 
 ---
 
@@ -241,7 +241,7 @@ the web service every compute request needs the `admin` role. See
 
 - [cli.md](cli.md) — every verb and flag
 - [api.md](api.md) — every capability on every transport
-- [migration.md](migration.md) — live and cold VM migration
+- [VM migration](engineering.md#vm-migration) — live and cold VM migration
 - [architecture.md](architecture.md) — how compute is put together
 - [`docs/vtpm/`](../vtpm/) · [`docs/attestation/`](../attestation/) ·
   [`docs/sdn/`](../sdn/) · [`docs/registry/`](../registry/)

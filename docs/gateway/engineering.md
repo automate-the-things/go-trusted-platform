@@ -59,12 +59,8 @@ service over the SDK (`commands/provisioning_runtime.go`,
 IPAM in gatewayd) and the `pxe` builder (`pxe_service.go`) runs `pkg/ipxe`'s
 boot server. `wireProvisioningRuntime` dials platformd once, and sets the
 allocator and verifier only in the process that hosts those sections. The
-`edge` section's former handler (`modes.NewEdgeModeHandler`) accepted
-any non-empty EK and quote and issued no real IDevID; with no production
-caller it was deleted, along with `DDOSProtection` (a `Start`/`Stop` flag),
-`PerPeerRateLimiter`, the PXE controller and `modes.TransitModeHandler`
-(#709). Device onboarding returned as a builder that verifies through the
-platform SDK — never as a local check.
+`edge` builder's device onboarding verifies through the platform SDK, never as
+a local check.
 
 `proxy` is registered by `gatewayd serve` assembly through
 `RegisterServiceHandler`, which appends to the same start order. Adding a
@@ -126,7 +122,7 @@ string, with no `#<field>` selection. When go-quicbaas exports a remote-capable
 |---|---|
 | References resolve through the stack's canonical secret-resolution SPI (`go-quicbaas/sdk/go/secret`): a `ResolverRegistry` holding one `SecretResolver`, the gateway's `kms://` resolver, which returns a `SecretValue` (`StrategyRemoteKMS`); resolver failures arrive as the SPI's `ResolutionFailedError` and unwrap to the gateway's typed cause | `NewStore`, `Store.Resolve`, `kmsResolver` |
 | A reference is `kms://<path>`, optionally `?enc=raw\|base64\|hex` and `#<field>` | `parseRef` |
-| The `secret` scheme was removed (#659): such a reference is `ErrSchemeRemoved`, which wraps the SPI's `InvalidSecretURIError` and names the `kms://` replacement; it never reaches the store | `Store.Resolve` |
+| The `secret` scheme is refused: such a reference is `ErrSchemeRemoved`, which wraps the SPI's `InvalidSecretURIError` and names the `kms://` replacement; it never reaches the store | `Store.Resolve` |
 | A bare value is not a reference and never resolves (`ErrSchemeUnsupported`) — the SPI registry's literal fallback is refused, not returned as key material; nor does any other scheme, `?ensure=` included — the gateway reads keys, it does not mint them | `Store.Resolve`, `parseRef` |
 | A secret with one field needs no `#<field>`; more than one without it is `ErrFieldAmbiguous` | `selectField` |
 | An empty secret, an empty field, or a field that decodes to no bytes is `ErrSecretEmpty` — an empty key is a fail-open in every consumer | `decode` |
@@ -521,7 +517,7 @@ to `Gateway.Apply` (`pkg/sdn/gateway/reconcile.go`).
   whether what it authored took effect.
 
 On the control plane the document comes from `DesiredConfigSource`
-(`pkg/webservice/v1/rest/gateway/control_plane.go`), which now returns the
+(`pkg/webservice/v1/rest/gateway/control_plane.go`), which returns the
 typed document; platformd's implementation reads the `gateway.desired:`
 block of its own configuration (`pkg/daemon/commands/gateway_control_init.go`)
 and validates it before serving, so a control plane authoring intent the
@@ -773,16 +769,12 @@ The `hostfw` handler (`handlers.go`, #568) builds `hostfw.New` from the
 
 ### Tunnels and routing uplinks (`tunnels:`, `routing-uplinks:`)
 
-`pkg/sdn/tunnel` (#582, reachable from configuration since #606). Field
-reference: [`docs/sdn/tunnel/configuration.md`](../sdn/tunnel/configuration.md).
+`pkg/sdn/tunnel`. Field reference: [`docs/sdn/tunnel/configuration.md`](../sdn/tunnel/configuration.md).
 
-**Schema decision (#606).** `gateway.TunnelConfig` is a type alias of
+**One schema.** `gateway.TunnelConfig` is a type alias of
 `tunnel.TunnelConfig`, not a gateway-side struct mapped field by field. The
 section decodes straight into the type the manager consumes, so there is one
-schema and no copy function to fall behind: the old six-field copy silently
-dropped `uplink`, `mtu`, `ttl` and `key`, and had to be taught every new
-field by hand. The YAML/mapstructure keys of the two types were already
-identical, so nothing conflicted. The cost is that validation is the tunnel
+schema and no copy function to fall behind. Validation is therefore the tunnel
 package's (`*tunnel.ErrInvalidTunnelConfig`, `*tunnel.ErrTransportUnavailable`
 for `wireguard` under the `fips` tag) rather than `ErrConfigurationInvalid`,
 and is stricter: `tunnel-ip` and `tunnel-ipv6` must be CIDR, the name at most 15
@@ -907,9 +899,7 @@ assembly rather than placed somewhere by default.
 `TestClassTable_EveryGatewayServiceIsPlaced` checks the table against
 `GatewayConfig.EnabledServices` over a configuration that has every section
 switched on by reflection. A section added to the configuration without a
-process therefore fails the test, which is how `nat64` was caught after it
-landed (#631 review); it runs in `datapath`, the one process holding
-`CAP_NET_ADMIN`.
+process therefore fails the test.
 
 **The privilege drop is split between the parent and the child.** The parent
 sets the ambient capability set and the cgroup at clone time (`SysProcAttr`:
@@ -1299,9 +1289,7 @@ listed (option 2). `syscall.AllThreadsSyscall` alone returns `ENOTSUP` under
 cgo, and gatewayd is built both ways: `make build-gatewayd` builds it with
 `CGO_ENABLED=1` (`Makefile:802`), and the static build uses `CGO_ENABLED=0`
 (`Makefile:855`). Dropping before the runtime starts threads would need C that
-runs before the Go runtime, which a pure-Go build does not have. An earlier
-stand-in re-executed gatewayd from one hardened thread. `psx` replaces it, so
-the second exec stage and its `GATEWAYD_HARDENED_PARENT` marker are gone.
+runs before the Go runtime, which a pure-Go build does not have.
 
 **Dependency reading (doc 00).** `kernel.org/pub/linux/libs/security/libcap/cap`
 and `.../psx` (v1.2.78) are one new direct dependency: the Go binding of
@@ -1483,10 +1471,10 @@ reaps the child, closes its client, drops the cgroup leaf and returns
 **A start that fails releases what it claimed.** `StartService` is only
 successful when the child reports the service active, and the paths that fail
 after a launch — the child answering that the service is inactive or
-unhealthy, a readiness timeout, an unreachable socket — used to return the
-error with the child still running. The gateway's own start rollback
+unhealthy, a readiness timeout, an unreachable socket — release the child. The
+gateway's own start rollback
 (`node.go`) unwinds the handlers it already started and the failing one is not
-among them, so nothing else would have stopped it: for the kernel class, a
+among them, so nothing else would stop it: for the kernel class, that is a
 live `CAP_NET_ADMIN` child for a startup that failed. `releaseFailedStart`
 drops the service from `wanted` and stops the process when it was the last
 one; a service another caller still wants keeps its process running. The
@@ -1653,11 +1641,11 @@ the child's verdict, so no snapshot section needs `ServiceSnapshot`; the
 service's health instead.
 
 `datapath` (`firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`,
-`overlay`) moved last. Every other supervised process but `wireguard` and
+`overlay`) is a kernel-class process. Every other supervised process but `wireguard` and
 `hostfw` is a parser class and runs unprivileged. `datapath` stays uid 0 with
 exactly `CAP_NET_ADMIN` and `CAP_NET_RAW`, because it holds the OVS runtime and
 programs the kernel (`TestSupervises_OnlyTheMovedProcessIsSupervised`).
-`hostfw` runs in a kernel-class process of its own (#2610 slice 12): uid 0,
+`hostfw` runs in a kernel-class process of its own: uid 0,
 `CAP_NET_ADMIN` alone, `AF_UNIX` and `AF_NETLINK`
 (`TestClassTable_HostFWRunsAlone`). It builds its ruleset from its own
 configuration (the tunnel names and FHRP interfaces are read from the
@@ -1924,14 +1912,15 @@ management VPN when the VPN's `data-planes` offer `wireguard`; the default
 plane is MASQUE alone, and a FIPS build refuses the kind at validation, so
 neither starts the process (`TestGatewayConfig_EnabledServicesVPNWireGuard`).
 
-Part B2 (#2029) is preparatory wiring: the supervised `wireguard` process,
-the plane factory and the socket restriction are in place, but the hub plane
-refuses to start with `ErrVPNHubZoneUnenforced` until #2093 wires the hub
-through the compiled zone matrix. A configured hub therefore fails the
-process's start (no READY=1) and no WireGuard peer is admitted
-(`TestVPNDataPlanes_ProductionDefaultRefusesTheHubUntilZoneEnforcement`,
-`TestServeProcess_AnUnenforcedHubFailsTheStart`). The paragraphs below
-describe the wiring the plane runs on once #2093 lands.
+The plane factory (`vpnDataPlanes`) builds the hub only after
+`installVPNHubZoneEnforcement` has compiled the zone matrix and programmed the
+forward filter of `vpn-hub0`
+([docs/vpn/engineering.md](../vpn/engineering.md) has the rules). A configured
+hub whose enforcement cannot be installed, for example because the SDN zones do
+not declare `management-vpn`, is refused with `ErrVPNHubZoneUnenforced`: the
+process's start fails (no READY=1) and no WireGuard peer is admitted
+(`TestVPNDataPlanes_BuildsTheHubOnlyAfterTheEnforcementInstalls`,
+`TestServeProcess_AnUnenforcedHubFailsTheStart`).
 
 The process owns the hub device and is the only one that serves
 `VPNPlaneService`: its socket alone sets `ipc.Policy.VPNPlane`, admitting the
@@ -1952,8 +1941,11 @@ with its peers, before it reads its configuration or assembles the gateway
 `OnChildExit` hook removes it again whenever the `wireguard` child exits, and
 only for that row (`TestBuildSupervisor_OnChildExitRemovesHubForWireGuardOnly`).
 
-*(planned)* Operator `stop`, `start` and `restart` verbs for the process,
-lease `expires_at` enforcement and `RenewVPNPeer` (#1698 part B3), and an
+Each peer carries its lease's deadline (`expires_at_unix_nano`). The plane host
+removes a peer whose deadline has passed (`PlaneHost.ExpirePeers`), and
+`RenewVPNPeer` extends the deadline of a peer it already holds.
+
+*(planned)* Operator `stop`, `start` and `restart` verbs for the process, and an
 init-script stop hook that removes the hub when gatewayd itself is stopped.
 
 ### Supervisor IPC — `pkg/sdn/gateway/ipc` (#557)
@@ -1970,15 +1962,18 @@ in the generated headers, produces the same code.
 ```
 ProcessControlService   Status(StatusRequest) -> StatusResponse
                         Snapshot(SnapshotRequest) -> SnapshotResponse
+                        SetPeers(SetPeersRequest) -> SetPeersResponse
 DatapathService         ApplyDesired(ApplyDesiredRequest) -> ApplyDesiredResponse
-                        InstallVPNPeer(InstallVPNPeerRequest) -> InstallVPNPeerResponse
+VPNPlaneService         InstallVPNPeer(InstallVPNPeerRequest) -> InstallVPNPeerResponse
                         RemoveVPNPeer(RemoveVPNPeerRequest) -> RemoveVPNPeerResponse
+                        ReconcileVPNPeers(ReconcileVPNPeersRequest) -> ReconcileVPNPeersResponse
+                        RenewVPNPeer(RenewVPNPeerRequest) -> RenewVPNPeerResponse
 ```
 
 | Type | Purpose |
 |---|---|
 | `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)` |
-| `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `Close` |
+| `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer`, `Close` |
 | `Identity` | registered identity: the parent's pidfd (`NewIdentity`, `OpenParentIdentity`) and the peers `SetPeers` registers; binds each connection to its caller at the handshake and closes it when the caller exits or is unregistered |
 | `Node` | what the server drives: `GetState`, `ServiceReports`, `Snapshot`, `Apply`, `DesiredConfigState` — `*gateway.Gateway` satisfies it |
 | `VPNPlanes` | the VPN data plane host the peer RPCs reach: `InstallVPNPeer`, `RemoveVPNPeer` — `*vpn.PlaneHost` satisfies it |
@@ -1995,8 +1990,7 @@ older kernel `ExecLauncher` fails every launch. The paragraph below is uid
 mode, which `GatewayServicesService` uses.
 
 Authentication is `SO_PEERCRED` and nothing else, through
-`pkg/util/peercred` (moved there from `pkg/api/grpc` so both platformd's Unix
-transport and this IPC share one implementation). The transport credentials
+`pkg/util/peercred`, which platformd's Unix transport and this IPC share. The transport credentials
 require peer credentials, the required interceptor puts them in the context,
 and `Policy.unaryInterceptor` admits per method (`methodAdmissions`, keyed by
 the full gRPC method); a method the table does not name is
@@ -2321,16 +2315,12 @@ that.
 ## 5a. The overlay mode handler in `modes/`
 
 `pkg/sdn/gateway/modes` holds one handler, `OverlayModeHandler`, and gatewayd
-constructs it for the `overlay` section ([In gatewayd](#in-gatewayd)). The
-handlers named after the other deprecated modes are gone (#709):
-`EdgeModeHandler` accepted any non-empty TPM EK and quote and issued no real
-IDevID, `DDOSProtection` only flipped a running flag, and neither they, the PXE
-controller nor `TransitModeHandler` had a production caller. The `edge` and
+constructs it for the `overlay` section ([In gatewayd](#in-gatewayd)). The `edge` and
 `pxe` sections are built from `services/edge` and `pkg/ipxe`
 ([architecture.md](architecture.md#a-service-section-is-a-running-backend-or-a-refused-start)),
 not from `modes/`, and the `transit` section is built from the `pkg/sdn/bgp` speaker
-(`buildTransit`, `handlers.go`). The P2P trusted network the edge handler
-anticipated is planned, not implemented.
+(`buildTransit`, `handlers.go`). The P2P trusted network is planned, not
+implemented.
 
 ### The overlay handler (`OverlayModeHandler`)
 
@@ -2711,7 +2701,7 @@ in EVPN) before the service counts as running. A join that fails stops the
 handler and the speaker again and fails the start with the join's error, so
 nothing is left half-running. The service is healthy only while the handler
 runs and carries every configured VNI: a running handler with no VNI forwards
-nothing, and used to report healthy anyway.
+nothing, so it is unhealthy.
 
 Symmetric IRB is configured by `vnis[].subnet`, `anycast-gateway-mac` and
 `l3vni`. Start hands the handler `AnycastGateways` (each routed VNI's
@@ -3034,8 +3024,8 @@ The proxy's ten interfaces are the fault-injection points: substitute
 `AttestationGate` to force an attestation denial, `TokenAuthenticator` to force
 a token rejection, `TrustResolver` to force `TrustResolveError`.
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
+**Known repo-wide gap:** no `CommandDefinition` type exists in this repository,
+so the CLI parity requirement in
 `conventions/feature-docs.md` §4 is unmet repo-wide.
 
 ## 8. Observability

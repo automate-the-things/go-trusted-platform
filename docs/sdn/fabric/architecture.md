@@ -1,7 +1,11 @@
-# Physical Switch Fabric Management
+# Switch fabric — Architecture
 
 > **Status: REFERENCE** · Last verified: 2026-12-23
-> The physical switch fabric manager in `pkg/sdn/fabric`.
+> What the fabric manager does and which ports it configures.
+
+## The switch fabric manager
+
+The physical switch fabric manager in `pkg/sdn/fabric`.
 
 `pkg/sdn/fabric` programs the platform's physical switches to the
 [reference network](../../architecture/reference-network.md): the switch is **pure L2**. It carries the
@@ -12,7 +16,7 @@ Every number comes from the network plan (`pkg/sdn/netplan`), derived from `sdn.
 `sdn.zones`. The fabric configuration names switches, peer links, LAGs and port classes; it never names
 a VLAN.
 
-## What it does
+### What it does
 
 | Operation | Effect on every switch |
 |-----------|-----------------------|
@@ -27,7 +31,7 @@ node's two links stay identical. `ApplyFabric` applies each assigned port only o
 listed on. A port already in the requested state is not touched, and neither is a VLAN or port-channel that
 already exists.
 
-## Port classes
+### Port classes
 
 For environment _E_ (zone offsets `x00`–`x08`, owner-defined zones `x09`–`x99`):
 
@@ -41,7 +45,7 @@ For environment _E_ (zone offsets `x00`–`x08`, owner-defined zones `x09`–`x9
 
 Every port runs MTU 9216 so VXLAN encapsulation never fragments. The table is `netplan.Plan.PortClass`.
 
-## Example
+### Example
 
 ```yaml
 sdn:
@@ -72,16 +76,10 @@ sdn:
       - {switch-id: sw-01, port: Ethernet1/41, class: bmc, description: edge-01 bmc}
 ```
 
-## Status
+### Status
 
 The fabric manager is a library: `platformd` validates `sdn.fabric` at startup but does not yet drive
 the switches from it. No binary imports `pkg/sdn/fabric/nexus`, so no vendor driver is registered
 outside tests. Day-zero switch configuration is done by the bootstrap switch phase
 (`bootstrap.yaml` `switch:`, [switch management](../../switch/user.md)), which uses the
 same port classes from the same plan.
-
-## Documents
-
-- [configuration.md](configuration.md) — the `sdn.fabric` schema and validation
-- [api-reference.md](api-reference.md) — the Go API (`Manager`, `Driver`, types, errors)
-- [adding-drivers.md](adding-drivers.md) — how to write a vendor driver

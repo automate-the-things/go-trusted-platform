@@ -498,3 +498,84 @@ The parity suite is `test/integration/tpm/`, run with
 
 The suite has no test for `nvram`, `certify`, `idevid generate`, `idevid info`,
 `idevid csr`, `idevid delete` or `iak generate`.
+
+---
+
+## Worked examples and error messages
+
+The `platformctl tpm` commands, by example. The
+commands live in `pkg/cli/commands/tpm/` and call the daemon's `TPMService`.
+
+### Seal and Unseal
+
+`seal` takes the secret in `--data`; it reads no positional arguments and no
+stdin. Objects are named by `--cn`.
+
+```bash
+# Seal with a password
+platformctl tpm seal --cn my-secret --data "sensitive-data" --password "$PW"
+
+# Seal to PCRs 7 and 9 (sha256 bank)
+platformctl tpm seal --cn my-secret --data "sensitive-data" --pcrs 7,9
+
+# Seal a file's contents
+platformctl tpm seal --cn tls-private-key --data "$(cat server.key)"
+
+# Unseal: table output prints the data as is
+platformctl tpm unseal --cn my-secret > secret.txt
+platformctl tpm unseal --cn my-secret --password "$PW"
+```
+
+The options are in [Sealing](engineering.md#seal-options). The daemon always seals
+under the SSRK and does not act on `--parent`, `--parent-password` or
+`--overwrite`; `unseal` also ignores `--pcrs` and `--pcr-bank` and uses the PCRs
+recorded when the object was sealed. There is no `seal list` command.
+
+### Examples
+
+#### Provision and Seal Database Credentials
+
+```bash
+# 1. Provision TPM
+platformctl tpm provision
+
+# 2. Verify provisioning
+platformctl tpm status
+platformctl tpm ek info
+platformctl tpm srk info
+
+# 3. Seal database credentials
+platformctl tpm seal --cn db-credentials --data "postgres://user:pass@localhost/db"
+
+# 4. Unseal for use
+DB_URL=$(platformctl tpm unseal --cn db-credentials)
+```
+
+#### Seal a TLS Private Key
+
+```bash
+openssl ecparam -genkey -name prime256v1 -noout -out server.key
+platformctl tpm seal --cn tls-private-key --data "$(cat server.key)"
+
+# Later, unseal for use
+platformctl tpm unseal --cn tls-private-key > /run/secrets/server.key
+chmod 600 /run/secrets/server.key
+```
+
+#### PCR Values
+
+`platformctl tpm` has no PCR read or quote command. Read PCRs with the
+`TPMService.GetPCRs` RPC and quote with `TPMService.Quote`
+([Attestation](attestation.md)); `platformctl tpm eventlog` shows the
+measurements behind them.
+
+### Error Messages
+
+| Error                  | Cause                    | Solution                     |
+|------------------------|--------------------------|------------------------------|
+| "TPM service not available" | Daemon has no TPM   | Check `tpm.device` and the device node |
+| Authorization failure  | Wrong password           | Correct credentials          |
+| Policy failure         | PCR state changed        | Re-seal after update         |
+| Lockout                | Too many auth failures   | Wait, or clear the TPM (erases all keys) |
+
+---

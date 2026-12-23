@@ -1,23 +1,80 @@
-# DHCP Plugins
+# DHCP — Engineering
 
 > **Status: REFERENCE** · Last verified: 2026-12-23
-> The DHCP server's plugins and their options.
+> The Go service interface and the plugins of the DHCP server.
 
-## Overview
+## Go service interface
 
-The DHCP service uses a plugin-based architecture built on CoreDHCP. This document covers the two platform-specific plugins: the IPAM Plugin for IP allocation and the PXE Plugin for network boot support.
+How the DHCP server is driven: configuration, not an API.
 
-## IPAM Plugin
+### Overview
+
+gatewayd runs the DHCP server (`pkg/sdn/dhcp`) for its `dhcp:` section (see
+[Configuration](configuration.md)). There is no wire API for DHCP: no REST,
+gRPC, QUIC or MCP service and no `platformctl sdn dhcp` commands.
+
+The control plane's IPAM system holds the allocations behind the leases:
+
+- CLI: `platformctl sdn ipam pool list`, `platformctl sdn ipam allocations`
+- API: see [IPAM API Reference](../ipam/api-reference.md)
+
+### Go Service Interface
+
+Embedders interact with the DHCP service through the `Server` interface
+in `pkg/sdn/dhcp`:
+
+```go
+type Server interface {
+    // Start starts the DHCP server on all configured interfaces.
+    Start(ctx context.Context) error
+
+    // Stop stops the DHCP server gracefully.
+    Stop(ctx context.Context) error
+
+    // Running returns true if the server is currently running.
+    Running() bool
+
+    // GetLease retrieves a lease by MAC address.
+    GetLease(mac net.HardwareAddr) (*Lease, bool)
+
+    // GetLeaseByIP retrieves a lease by IP address.
+    GetLeaseByIP(ip netip.Addr) (*Lease, bool)
+
+    // ListLeases returns the leases that have not expired.
+    ListLeases() []*Lease
+
+    // ReleaseLease releases a lease by MAC address.
+    // Returns ErrLeaseNotFound if no lease exists for the MAC.
+    ReleaseLease(mac net.HardwareAddr) error
+
+    // Stats returns current server statistics.
+    Stats() ServerStats
+}
+```
+
+See `pkg/sdn/dhcp/types.go` for the `Lease`, `ServerStats`, and
+configuration types, and [Configuration](configuration.md) for the YAML
+reference.
+
+## Plugins
+
+The DHCP server's plugins and their options.
+
+### Overview
+
+The DHCP service uses a plugin-based architecture built on CoreDHCP. This section covers the two platform-specific plugins: the IPAM Plugin for IP allocation and the PXE Plugin for network boot support.
+
+### IPAM Plugin
 
 The IPAM Plugin (`platform-ipam`) bridges CoreDHCP to the platform's IPAM system, providing dynamic IP allocation from configured pools.
 
-### Plugin Name
+#### Plugin Name
 
 ```go
 const PluginName = "platform-ipam"
 ```
 
-### Features
+#### Features
 
 - Allocate IPs from named IPAM pools
 - Lease tracking with dual-index lookup (IP/MAC)
@@ -25,7 +82,7 @@ const PluginName = "platform-ipam"
 - Support for lease renewal and release
 - Automatic lease state management
 
-### Architecture
+#### Architecture
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
@@ -59,7 +116,7 @@ const PluginName = "platform-ipam"
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Creating the Plugin
+#### Creating the Plugin
 
 ```go
 import "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/dhcp"
@@ -84,7 +141,7 @@ if err != nil {
 defer plugin.Close()
 ```
 
-### Plugin Options
+#### Plugin Options
 
 | Option | Function | Description |
 |--------|----------|-------------|
@@ -92,9 +149,9 @@ defer plugin.Close()
 | Lease Store | `WithLeaseStore(ls)` | Use custom lease store |
 | Default Lease | `WithDefaultLease(d)` | Set default lease duration |
 
-### Message Handlers
+#### Message Handlers
 
-#### DHCPDISCOVER Handler
+##### DHCPDISCOVER Handler
 
 Handles client discovery requests by allocating an IP from the IPAM pool.
 
@@ -124,7 +181,7 @@ allocation, err := p.allocator.Allocate(ctx, &ipam.AllocationRequest{
 })
 ```
 
-#### DHCPREQUEST Handler
+##### DHCPREQUEST Handler
 
 Handles client requests to confirm or renew an IP allocation.
 
@@ -161,7 +218,7 @@ func (p *IPAMPlugin) getRequestedIP(req *dhcpv4.DHCPv4) netip.Addr {
 }
 ```
 
-#### DHCPRELEASE Handler
+##### DHCPRELEASE Handler
 
 Handles client release of an IP address.
 
@@ -177,7 +234,7 @@ func (p *IPAMPlugin) handleRelease(ctx context.Context, req, resp *dhcpv4.DHCPv4
 5. Remove lease from store
 6. Return nil (no response for RELEASE)
 
-#### DHCPDECLINE Handler
+##### DHCPDECLINE Handler
 
 Handles client notification of an address conflict.
 
@@ -192,7 +249,7 @@ func (p *IPAMPlugin) handleDecline(ctx context.Context, req, resp *dhcpv4.DHCPv4
 4. Release IP back to IPAM
 5. Return nil (no response for DECLINE)
 
-#### DHCPINFORM Handler
+##### DHCPINFORM Handler
 
 Handles client requests for configuration only (no IP allocation).
 
@@ -206,7 +263,7 @@ func (p *IPAMPlugin) handleInform(ctx context.Context, req, resp *dhcpv4.DHCPv4)
 3. Remove lease-related options (not applicable)
 4. Return DHCPACK with DNS, domain, NTP, etc.
 
-### DHCP Options
+#### DHCP Options
 
 The plugin adds standard DHCP options to responses:
 
@@ -278,7 +335,7 @@ func (p *IPAMPlugin) addLeaseOptions(resp *dhcpv4.DHCPv4) {
 }
 ```
 
-### Dynamic Option Updates
+#### Dynamic Option Updates
 
 Options can be updated at runtime:
 
@@ -294,7 +351,7 @@ if err := plugin.SetOptions(newOpts); err != nil {
 }
 ```
 
-### Plugin Lifecycle
+#### Plugin Lifecycle
 
 ```go
 // Create plugin
@@ -316,17 +373,17 @@ poolID := plugin.GetPoolID()
 err = plugin.Close()
 ```
 
-## PXE Plugin
+### PXE Plugin
 
 The PXE Plugin (`platform-pxe`) adds network boot support to DHCP responses for PXE clients.
 
-### Plugin Name
+#### Plugin Name
 
 ```go
 const PXEPluginName = "platform-pxe"
 ```
 
-### Features
+#### Features
 
 - Automatic PXE client detection
 - Architecture-aware boot file selection
@@ -334,7 +391,7 @@ const PXEPluginName = "platform-pxe"
 - Configurable TFTP server
 - iPXE chainloading support
 
-### Architecture Codes
+#### Architecture Codes
 
 | Code | Constant | Architecture |
 |------|----------|--------------|
@@ -359,7 +416,7 @@ const PXEPluginName = "platform-pxe"
 | 27 | `PXEArchRISCVUEFI64` | RISC-V 64-bit UEFI |
 | 29 | `PXEArchRISCVUEFI128` | RISC-V 128-bit UEFI |
 
-### Creating the Plugin
+#### Creating the Plugin
 
 ```go
 import "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/dhcp"
@@ -382,7 +439,7 @@ if err != nil {
 defer pxe.Close()
 ```
 
-### Plugin Options
+#### Plugin Options
 
 | Option | Function | Description |
 |--------|----------|-------------|
@@ -391,7 +448,7 @@ defer pxe.Close()
 | Architecture Filters | `WithArchitectureFilters(map)` | Set per-architecture boot files |
 | iPXE Script | `WithIPXEScript(url)` | Boot file for a client that already runs iPXE (option 77 is `iPXE`) |
 
-### PXE Client Detection
+#### PXE Client Detection
 
 The plugin detects PXE clients using:
 
@@ -419,7 +476,7 @@ func (p *PXEPlugin) isPXEClient(req *dhcpv4.DHCPv4) bool {
 }
 ```
 
-### Architecture Detection
+#### Architecture Detection
 
 ```go
 func (p *PXEPlugin) getClientArchitecture(req *dhcpv4.DHCPv4) uint16 {
@@ -434,7 +491,7 @@ func (p *PXEPlugin) getClientArchitecture(req *dhcpv4.DHCPv4) uint16 {
 }
 ```
 
-### Boot File Selection
+#### Boot File Selection
 
 ```go
 func (p *PXEPlugin) getBootFileForArch(arch uint16) string {
@@ -453,7 +510,7 @@ func (p *PXEPlugin) getBootFileForArch(arch uint16) string {
 }
 ```
 
-### PXE Options Added
+#### PXE Options Added
 
 The plugin adds the following options to DHCP responses:
 
@@ -490,7 +547,7 @@ func (p *PXEPlugin) Handler4() handler.Handler4 {
 }
 ```
 
-### Dynamic Configuration
+#### Dynamic Configuration
 
 ```go
 // Update TFTP server
@@ -518,9 +575,9 @@ filters := pxe.GetArchitectureFilters()
 tftpRoot := pxe.GetTFTPRoot()
 ```
 
-### Common PXE Configurations
+#### Common PXE Configurations
 
-#### BIOS (Legacy) Boot
+##### BIOS (Legacy) Boot
 
 ```go
 pxe, _ := dhcp.NewPXEPlugin(
@@ -532,7 +589,7 @@ pxe, _ := dhcp.NewPXEPlugin(
 )
 ```
 
-#### UEFI Boot with Secure Boot
+##### UEFI Boot with Secure Boot
 
 ```go
 pxe, _ := dhcp.NewPXEPlugin(
@@ -546,7 +603,7 @@ pxe, _ := dhcp.NewPXEPlugin(
 )
 ```
 
-#### iPXE Chainloading
+##### iPXE Chainloading
 
 ```go
 pxe, _ := dhcp.NewPXEPlugin(
@@ -559,7 +616,7 @@ pxe, _ := dhcp.NewPXEPlugin(
 )
 ```
 
-### Plugin Lifecycle
+#### Plugin Lifecycle
 
 ```go
 // Create plugin
@@ -579,7 +636,7 @@ err = pxe.Close()
 // Returns ErrPluginClosed if already closed
 ```
 
-## Plugin Chaining
+### Plugin Chaining
 
 Both plugins can be used together in a handler chain:
 
@@ -597,9 +654,9 @@ The PXE plugin is designed to be non-blocking (`return resp, false`) so it can b
 has `PXE` options. It calls the PXE plugin for an OFFER or ACK only, whatever
 `stop` flag the IPAM plugin returned.
 
-## Error Handling
+### Error Handling
 
-### IPAM Plugin Errors
+#### IPAM Plugin Errors
 
 | Error | Cause |
 |-------|-------|
@@ -607,17 +664,10 @@ has `PXE` options. It calls the PXE plugin for an OFFER or ACK only, whatever
 | `ErrPoolIDRequired` | Empty pool ID |
 | `ErrPluginClosed` | Operation on closed plugin |
 
-### PXE Plugin Errors
+#### PXE Plugin Errors
 
 | Error | Cause |
 |-------|-------|
 | `ErrInvalidNextServer` | Nil or unspecified server address |
 | `ErrInvalidBootFile` | Empty boot file name |
 | `ErrPluginClosed` | Operation on closed plugin |
-
-## See Also
-
-- [README](README.md) - Package overview
-- [Architecture](architecture.md) - Component design
-- [Configuration](configuration.md) - Configuration reference
-- [API Reference](api-reference.md) - API overview

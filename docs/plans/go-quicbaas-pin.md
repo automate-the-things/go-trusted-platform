@@ -171,7 +171,7 @@ the first go-quicbaas release after go-quicbaas #3027.**
   same surface.
 - A step pays off only if the release candidate needs something that exists
   in `v0.16.2-alpha` and cannot wait for the post-#3027 release (for
-  example, the HMAC key fix go-quicbaas#1782 that `docs/ui/coverage-matrix.md`
+  example, the HMAC key fix go-quicbaas#1782 that `docs/web/api.md`
   waits on, if that tag carries it). This note does not confirm which of
   those fixes `v0.16.2-alpha` contains.
 - Work that is cheap either way and does not need the new pin can start now

@@ -173,4 +173,4 @@ secrets:
 
 - [Architecture](./architecture.md) — overview of configuration secret resolution
 - [Engineering](./engineering.md) — resolution during bootstrap
-- [IDevID Design](../tpm/device-identity-design.md) — device identity architecture
+- [IDevID Design](../tpm/architecture.md#device-identity-idevid-iak-and-ldevid) — device identity architecture

@@ -420,19 +420,22 @@ os:
     # NOTE: no `bonding` module — we use OVS bonds, not Linux bonds
 ```
 
-### `webservices[].sans`
+### `webservices[].certificate.sans`
 
-Deployers should override the `sans:` list in their override file so
+Deployers should override `certificate.sans` in their override file so
 the ACME-issued certificate has the correct DNS SANs for the node's
 FQDNs. Example:
 
 ```yaml
 webservices:
   - name: internal
-    sans:
-      - cp-01.cp.example.internal
-      - cp-01.example.com
-      - 198.18.6.10
+    certificate:
+      sans:
+        dns:
+          - cp-01.cp.example.internal
+          - cp-01.example.com
+        ips:
+          - 198.18.6.10
 ```
 
 ---

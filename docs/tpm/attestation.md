@@ -392,12 +392,12 @@ decision.
 
 ## Related Documentation
 
-- [README](README.md) - TPM module overview
+- [README](user.md#capabilities-and-default-keys) - TPM module overview
 - [Architecture](architecture.md) - TPM integration details
-- [Sealing](sealing.md) - PCR-based data protection
-- [PCRs](pcrs.md) - Platform Configuration Register reference
+- [Sealing](engineering.md#sealing-and-pcr-policies) - PCR-based data protection
+- [PCRs](engineering.md#pcr-assignments) - Platform Configuration Register reference
 - [Security](security.md) - Security considerations and CVEs
-- [API Reference](api-reference.md) - index of transports and RPCs
+- [API Reference](api.md) - index of transports and RPCs
 - [CA ACME](../ca/acme.md) - ACME server and enroll-01
 
 ## References

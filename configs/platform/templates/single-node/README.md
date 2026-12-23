@@ -84,7 +84,7 @@ platformctl iso create \
 
 Common overrides: `os.hostname`, `domain`, `network.interfaces[].name`,
 `sdn.environment` (environment number and your own ULA /48),
-`webservices[].sans`, `tpm.idevid.serial`.
+`webservices[].certificate.sans`, `tpm.idevid.serial`.
 
 ## Process Model
 

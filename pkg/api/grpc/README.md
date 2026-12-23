@@ -83,8 +83,9 @@ pkg/api/grpc/
 │   ├── tpm.proto         # TPM service definitions
 │   ├── sdn.proto         # SDN service definitions
 │   ├── compute.proto     # Compute service definitions
-│   └── daemon.proto      # Main daemon service
-├── gen/                  # Generated Go code (gitignored)
+│   ├── daemon.proto      # Main daemon service
+│   └── ...               # One file for each further service
+├── buf.gen.yaml          # Code generation settings; output goes to sdk/go/gen/
 ├── generate.go           # go:generate directive
 └── README.md             # This file
 ```
@@ -93,43 +94,28 @@ pkg/api/grpc/
 
 ### Prerequisites
 
-Install the required tools:
-
-```bash
-# Install protoc compiler
-# Ubuntu/Debian
-sudo apt-get install -y protobuf-compiler
-
-# macOS
-brew install protobuf
-
-# Install Go plugins
-go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-
-# Ensure $GOPATH/bin is in your PATH
-export PATH="$PATH:$(go env GOPATH)/bin"
-```
+Install [`buf`](https://buf.build/docs/installation). `buf.gen.yaml` uses the
+remote plugins `buf.build/protocolbuffers/go` and `buf.build/grpc/go`, so the
+generation needs network access and no local `protoc` plugins.
 
 ### Generate Go Code
 
-```bash
-# From repository root
-cd pkg/api/grpc
-go generate
+From the repository root:
 
-# Or use make
-make proto-gen
+```bash
+make proto
 ```
 
-This will generate:
-- `gen/platform/v1/*.pb.go` - Protocol buffer message types
-- `gen/platform/v1/*_grpc.pb.go` - gRPC service interfaces
+This runs `buf generate` for every file in `proto/` and writes:
+- `sdk/go/gen/*.pb.go` - Protocol buffer message types
+- `sdk/go/gen/*_grpc.pb.go` - gRPC service interfaces
+
+`make proto-lint` checks the proto files with `buf lint`.
 
 ### Clean Generated Code
 
 ```bash
-rm -rf sdk/go/gen
+make proto-clean
 ```
 
 ## Usage Examples
@@ -450,7 +436,7 @@ When adding new RPC methods:
 1. Add the method to the appropriate service in the proto file
 2. Define request/response messages
 3. Update this README with usage examples
-4. Regenerate code with `go generate`
+4. Regenerate code with `make proto`
 5. Implement the server-side handler
 6. Add unit and integration tests
 7. Update API documentation

@@ -728,8 +728,8 @@ outside the vocabulary is a **`400`** carrying `device: unknown role "<value>"`
 `DeviceRole` enum carries every canonical value, and
 `pkg/api/grpc.EntityRoleToProto` / `ProtoRoleToEntity` is the one mapping the
 gRPC and Unix services use, so a role written over REST reads back identically
-over every transport. `platformctl device profile --role` accepts the same
-list.
+over every transport. `platformctl device profile create --role` and
+`platformctl device profile update --role` accept the same list.
 
 The JavaScript SDK's `DeviceRole` (`sdk/javascript/src/types/device.ts`) is
 exactly these ten REST strings, with no index signature.

@@ -64,7 +64,7 @@ Tests run inside the devcontainer which provides all dependencies. No root requi
 
 ```bash
 # Build devcontainer (one time)
-make devcontainer-build
+make build-devcontainer
 
 # Run tests
 make integration-test-e2e
@@ -328,18 +328,26 @@ rm -rf test-integration-e2e/
 
 ## Building Test ISOs
 
-To run the full integration test, you need to build platform ISOs:
+To run the full integration test, you need to build platform ISOs. The ISO
+includes the web console: put its bundle, `public_html.tar.gz` or
+`public_html/`, in the repository root, or name it with `--webui`.
 
 ```bash
+# Build platformctl
+make build
+mkdir -p build/iso
+
 # Build server ISO
-make iso-server
+bin/platformctl iso create --platform-type server --output build/iso/server.iso
 
 # Build client ISO
-make iso-client
+bin/platformctl iso create --platform-type client --output build/iso/client.iso
 
 # Set environment variables and run test
 export INTEGRATION_TEST_SERVER_ISO=build/iso/server.iso
 export INTEGRATION_TEST_CLIENT_ISO=build/iso/client.iso
+export INTEGRATION_TEST_SERVER_BOOT_MARKER='<line the server ISO prints when its services are up>'
+export INTEGRATION_TEST_CLIENT_ENROLL_MARKER='<line the client ISO prints when enrollment completes>'
 make integration-test-e2e
 ```
 
@@ -363,7 +371,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build devcontainer
-        run: make devcontainer-build
+        run: make build-devcontainer
 
       - name: Run E2E test
         run: make integration-test-e2e

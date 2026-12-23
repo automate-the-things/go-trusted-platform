@@ -25,6 +25,31 @@ when their adapter maps it:
 The server side of each transport, with ports, opcodes and authorization, is
 [../daemon/api.md](../daemon/api.md).
 
+`ProtocolUnknown` is the zero value. As `PreferredProtocol` or `OnlyProtocol` it
+means no preference.
+
+`sdk/go/options.go` holds the defaults. `NewOptions` sets the socket, the timeout
+and the message size:
+
+| Constant | Value |
+|---|---|
+| `DefaultUnixSocket` | `/run/platformd.sock` |
+| `DefaultGRPCPort` | `10443` |
+| `DefaultRESTPort` | `8443` |
+| `DefaultQUICPort` | `9444` |
+| `DefaultMCPPort` | `9445` |
+| `DefaultTimeout` | 5 seconds |
+| `DefaultMaxMessageSize` | 4 MiB |
+
+**The full list of exported names is generated.**
+`sdk/go/internal/apisurface/testdata/exported_api.golden` holds every exported
+type, function, method, constant and field of every package under `sdk/go`. This
+page covers the services and their transports, not each name. Beside the
+packages named below, `sdk/go/quotebind` checks that a TPM quote was made for the caller's own TLS
+connection,
+and `sdk/go/services/{dns,invitation,overlay,proxy,pxe,sdn,tenant,vtpm}` hold the
+typed clients of the services of those names.
+
 ## 2. Platform services by transport
 
 ✅ means the adapter maps the service; per-method coverage lives in the feature
