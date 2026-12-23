@@ -279,6 +279,31 @@ func TestAssess_NestedListFlattened(t *testing.T) {
 	}
 }
 
+// A custom resource whose kind ends in List is an object, not a List
+// envelope: inside a List, or on its own, with an empty or absent items
+// array, it is listed, classified and counted by --fail-on.
+func TestAssess_CustomListKindIsAnObject(t *testing.T) {
+	in := writeFile(t, t.TempDir(), "allow.yaml", "apiVersion: v1\nkind: List\nitems:\n"+
+		"  - {apiVersion: example.com/v1, kind: AllowList, metadata: {name: inner}, items: []}\n"+
+		"  - {apiVersion: apps/v1, kind: DeploymentList, items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: typed}}]}\n"+
+		"---\napiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: top}\nitems: [a, b]\n")
+	rep := assessReport(t, in)
+	for _, name := range []string{"inner", "top"} {
+		o := byName(t, rep, "AllowList", name)
+		if o.Class == "" || len(o.Findings) == 0 {
+			t.Errorf("AllowList %s is not classified: %+v", name, o)
+		}
+	}
+	byName(t, rep, "ConfigMap", "typed")
+	if len(rep.Objects) != 3 {
+		t.Errorf("listed %d objects, want both AllowLists and the typed list's ConfigMap: %+v", len(rep.Objects), rep.Objects)
+	}
+	var fe *FailOnError
+	if _, err := runAssess(t, "--fail-on", "native", in); !errors.As(err, &fe) || fe.Objects != 3 {
+		t.Errorf("--fail-on native over the AllowLists: %v", err)
+	}
+}
+
 const ownedYAML = `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, uid: d-1}
