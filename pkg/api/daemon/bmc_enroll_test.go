@@ -80,7 +80,7 @@ func (f *fakeBMCEnroller) BMCTLSProvider() bmc.TLSProvider {
 func goodEnrollResult() *app.BMCEnrollResult {
 	return &app.BMCEnrollResult{
 		DeviceID:      42,
-		Endpoint:      "192.168.1.100:443",
+		Endpoint:      "192.0.2.100:443",
 		Hostname:      "bmc-01.example.com",
 		PinSPKISHA256: "sha256/abc123",
 		FactoryCertMeta: app.BMCFactoryCertMeta{
@@ -107,7 +107,7 @@ func fakeDeviceProfileSvcForEnroll(id uint64, hasBMC bool) *mockProfileService {
 	profile := &entities.DeviceProfile{ID: id}
 	if hasBMC {
 		profile.BMC = &entities.BMCConfig{
-			Address:  "192.168.1.100",
+			Address:  "192.0.2.100",
 			Port:     443,
 			Username: "admin",
 			Password: "secret",
@@ -323,8 +323,8 @@ func TestDeviceProfileStore_GetHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Address != "192.168.1.100" {
-		t.Errorf("Address: got %q, want %q", cfg.Address, "192.168.1.100")
+	if cfg.Address != "192.0.2.100" {
+		t.Errorf("Address: got %q, want %q", cfg.Address, "192.0.2.100")
 	}
 	if cfg.Port != 443 {
 		t.Errorf("Port: got %d, want 443", cfg.Port)
@@ -406,7 +406,7 @@ func TestRESTBMCEnrollerAdapter_EnrollBMCHappyPath(t *testing.T) {
 	enroller := &fakeBMCEnroller{enrollResult: want}
 	adapter := newRESTBMCEnrollerAdapter(enroller)
 
-	bmcCfg := &bmc.Config{Address: "10.0.0.1", Port: 443}
+	bmcCfg := &bmc.Config{Address: "198.18.0.1", Port: 443}
 	result, err := adapter.EnrollBMC(context.Background(), 7, bmcCfg, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
