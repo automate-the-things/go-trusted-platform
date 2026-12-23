@@ -867,10 +867,15 @@ func (v1Router *Router) gatewayRoutes() {
 // routes they register before sdnRoutes, whose unconfigured-SDN 503 stub on
 // /sdn would otherwise hide them.
 //
-// The load balancer and datapath are one shared gateway with no tenant
-// filter: operator work behind the admin gate, then the system tenant, so
-// an admin of another tenant is refused. Without the tenant guard every
-// route answers 403, so a guard that cannot be built mounts none of them.
+// The load balancer, NAT64 translator and datapath are one shared gateway
+// with no tenant filter: operator work behind the admin gate, then the
+// system tenant, so an admin of another tenant is refused, then the route's
+// scope as on gRPC (sdn:read for the reads, sdn:write to add a VIP or
+// replace its backends, sdn:delete to remove one), so an admin token
+// limited to sdn:read cannot change a VIP. A guard that cannot be built
+// mounts none of the routes. Without the platform token middleware no
+// scope authorizer is set and every route answers 403, so the capabilities
+// listing reports them unavailable.
 func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServer) {
 	_, guard, err := v1Router.authorization()
 	if err != nil {
@@ -879,18 +884,29 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 		return
 	}
 	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
+	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
 
 	lb := restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter)
-	lb.SetSystemTenantGuard(systemTenant)
-	lb.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
-
 	nat64 := restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter)
-	nat64.SetSystemTenantGuard(systemTenant)
-	nat64.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
-
 	perf := restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter)
-	perf.SetSystemTenantGuard(systemTenant)
-	perf.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	routers := []interface {
+		SetSystemTenantGuard(func(http.Handler) http.Handler)
+		SetScopeAuthorizer(middleware.ScopeAuthorizer)
+		RegisterRoutes(*mux.Router)
+	}{lb, nat64, perf}
+	for _, r := range routers {
+		r.SetSystemTenantGuard(systemTenant)
+		if hasScopes {
+			r.SetScopeAuthorizer(scoped)
+		}
+		group := v1Router.gated(common.ROLE_ADMIN)
+		routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
+		if !hasScopes && v1Router.serviceRegistry != nil {
+			for route := range routes {
+				v1Router.serviceRegistry.recordUnavailable("platform-token", route)
+			}
+		}
+	}
 }
 
 func (v1Router *Router) idevidRoutes() {

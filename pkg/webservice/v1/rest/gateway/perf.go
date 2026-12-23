@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
@@ -45,10 +46,11 @@ func (e *ErrInvalidZone) Error() string {
 // PerfRouter wires the datapath and conntrack counters onto the
 // in-process GatewayServiceServer.
 type PerfRouter struct {
-	logger       *logging.Logger
-	server       platformv1.GatewayServiceServer
-	respWriter   response.HttpWriter
-	systemTenant func(http.Handler) http.Handler
+	logger          *logging.Logger
+	server          platformv1.GatewayServiceServer
+	respWriter      response.HttpWriter
+	scopeAuthorizer middleware.ScopeAuthorizer
+	systemTenant    func(http.Handler) http.Handler
 	router.WebServiceRouter
 }
 
@@ -67,14 +69,26 @@ func (r *PerfRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler)
 	r.systemTenant = guard
 }
 
-// RegisterRoutes mounts the perf routes.
+// SetScopeAuthorizer sets the authorizer that enforces each route's scope.
+// Without one every route answers 403.
+func (r *PerfRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
+	r.scopeAuthorizer = authorizer
+}
+
+// requireScope admits a system tenant caller holding scope to handler.
+func (r *PerfRouter) requireScope(scope string, handler http.HandlerFunc) http.Handler {
+	return systemTenantScoped(r.systemTenant, r.scopeAuthorizer, scope, handler)
+}
+
+// RegisterRoutes mounts the perf routes. Both need the admin role (the
+// parent's gate), the system tenant, and sdn:read.
 //
 //	GET /api/v1/sdn/gateway/perf/datapath  - GetPerfDatapath (?bridge=)
 //	GET /api/v1/sdn/gateway/perf/conntrack - GetPerfConntrack (?zone=)
 func (r *PerfRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(perfBasePath).Subrouter()
-	sr.Handle("/datapath", systemTenantOnly(r.systemTenant, r.datapath)).Methods(http.MethodGet)
-	sr.Handle("/conntrack", systemTenantOnly(r.systemTenant, r.conntrack)).Methods(http.MethodGet)
+	sr.Handle("/datapath", r.requireScope(scopeSDNRead, r.datapath)).Methods(http.MethodGet)
+	sr.Handle("/conntrack", r.requireScope(scopeSDNRead, r.conntrack)).Methods(http.MethodGet)
 }
 
 func (r *PerfRouter) ensure(w http.ResponseWriter, req *http.Request) bool {

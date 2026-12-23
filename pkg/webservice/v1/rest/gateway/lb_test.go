@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -131,9 +132,44 @@ func (m *mockLBGatewayService) GetPerfConntrack(ctx context.Context, req *platfo
 // admitAll stands in for the system tenant guard in the handler tests.
 func admitAll(next http.Handler) http.Handler { return next }
 
+// grantedScopes is a ScopeAuthorizer whose caller holds exactly the listed
+// scopes: a route needing any other answers 403.
+type grantedScopes []string
+
+func (g grantedScopes) RequireScope(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			for _, held := range g {
+				if held == scope {
+					next.ServeHTTP(w, req)
+					return
+				}
+			}
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		})
+	}
+}
+
+// allSDNScopes holds every scope the load balancer, NAT64 and perf routes
+// need.
+var allSDNScopes = grantedScopes{"sdn:read", "sdn:write", "sdn:delete"}
+
 // newGatewayStatusTestRouter mounts the load balancer, NAT64 and perf
-// routers on one mux, each behind guard.
+// routers on one mux, each behind guard and a caller holding every sdn
+// scope.
 func newGatewayStatusTestRouter(t *testing.T, svc platformv1.GatewayServiceServer, guard func(http.Handler) http.Handler) *mux.Router {
+	t.Helper()
+	return newScopedGatewayTestRouter(t, svc, guard, allSDNScopes)
+}
+
+// newScopedGatewayTestRouter mounts the three routers behind guard and
+// authorizer; a nil guard or authorizer is left unset.
+func newScopedGatewayTestRouter(
+	t *testing.T,
+	svc platformv1.GatewayServiceServer,
+	guard func(http.Handler) http.Handler,
+	authorizer middleware.ScopeAuthorizer,
+) *mux.Router {
 	t.Helper()
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	writer := response.NewResponseWriter(logger, nil)
@@ -145,6 +181,11 @@ func newGatewayStatusTestRouter(t *testing.T, svc platformv1.GatewayServiceServe
 		lb.SetSystemTenantGuard(guard)
 		nat.SetSystemTenantGuard(guard)
 		perf.SetSystemTenantGuard(guard)
+	}
+	if authorizer != nil {
+		lb.SetScopeAuthorizer(authorizer)
+		nat.SetScopeAuthorizer(authorizer)
+		perf.SetScopeAuthorizer(authorizer)
 	}
 	lb.RegisterRoutes(mr)
 	nat.RegisterRoutes(mr)
@@ -482,5 +523,104 @@ func TestLBRouter_NoTenantGuardFailsClosed(t *testing.T) {
 	}
 	if svc.calls != 0 {
 		t.Fatalf("backend called %d times with no tenant guard", svc.calls)
+	}
+}
+
+// gatewayScopedRoutes lists the nine load balancer, NAT64 and perf routes
+// with the scope each needs, as pkg/api/grpc/method_permissions.go gives
+// the RPC each calls.
+var gatewayScopedRoutes = []struct {
+	method, path, scope string
+}{
+	{http.MethodPost, "/sdn/gateway/lb/vips", "sdn:write"},
+	{http.MethodGet, "/sdn/gateway/lb/vips", "sdn:read"},
+	{http.MethodGet, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443", "sdn:read"},
+	{http.MethodDelete, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443", "sdn:delete"},
+	{http.MethodPut, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443/backends", "sdn:write"},
+	{http.MethodGet, "/sdn/gateway/lb/status", "sdn:read"},
+	{http.MethodGet, "/sdn/gateway/nat64/status", "sdn:read"},
+	{http.MethodGet, "/sdn/gateway/perf/datapath", "sdn:read"},
+	{http.MethodGet, "/sdn/gateway/perf/conntrack", "sdn:read"},
+}
+
+// scopedRouteBody is a body every route accepts: a VIP add and a backend
+// replace both decode it, the reads ignore it.
+var scopedRouteBody = rest.LBVIPRequest{
+	Address:  "198.51.100.5",
+	Port:     443,
+	Protocol: "tcp",
+	Backends: []rest.LBBackend{{Address: "192.0.2.10", Port: 8080, Weight: 1}},
+}
+
+// TestGatewayRoutes_RequireScope shows each route admits a caller holding
+// its scope, and refuses with 403 a caller holding only the other two
+// sdn scopes, without calling the backend: an admin token limited to
+// sdn:read cannot add, change or remove a VIP.
+func TestGatewayRoutes_RequireScope(t *testing.T) {
+	all := []string{"sdn:read", "sdn:write", "sdn:delete"}
+	for _, rt := range gatewayScopedRoutes {
+		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
+			svc := &mockLBGatewayService{}
+			mr := newScopedGatewayTestRouter(t, svc, admitAll, grantedScopes{rt.scope})
+			rec := serveGateway(t, mr, rt.method, rt.path, scopedRouteBody)
+			if rec.Code == http.StatusForbidden {
+				t.Fatalf("with %s: status 403, want the route admitted (body=%s)", rt.scope, rec.Body.String())
+			}
+			if svc.calls != 1 {
+				t.Fatalf("with %s: backend called %d times, want 1", rt.scope, svc.calls)
+			}
+
+			var others grantedScopes
+			for _, s := range all {
+				if s != rt.scope {
+					others = append(others, s)
+				}
+			}
+			svc = &mockLBGatewayService{}
+			mr = newScopedGatewayTestRouter(t, svc, admitAll, others)
+			rec = serveGateway(t, mr, rt.method, rt.path, scopedRouteBody)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("with %v only: status %d, want 403", others, rec.Code)
+			}
+			if svc.calls != 0 {
+				t.Fatalf("with %v only: backend called %d times, want 0", others, svc.calls)
+			}
+		})
+	}
+}
+
+// TestGatewayRoutes_ReadOnlyTokenRefusedMutations is the defect the scope
+// check closes: a system tenant admin holding only sdn:read gets 403 on
+// every mutation and the backend gets no call.
+func TestGatewayRoutes_ReadOnlyTokenRefusedMutations(t *testing.T) {
+	svc := &mockLBGatewayService{}
+	mr := newScopedGatewayTestRouter(t, svc, admitAll, grantedScopes{"sdn:read"})
+	for _, rt := range gatewayScopedRoutes {
+		if rt.scope == "sdn:read" {
+			continue
+		}
+		if rec := serveGateway(t, mr, rt.method, rt.path, scopedRouteBody); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s with sdn:read only = %d, want 403", rt.method, rt.path, rec.Code)
+		}
+	}
+	if svc.calls != 0 {
+		t.Fatalf("backend called %d times by a read-only token", svc.calls)
+	}
+}
+
+// TestGatewayRoutes_NoScopeAuthorizerFailsClosed shows that without a scope
+// authorizer (the legacy JWT handler, whose session carries no scopes)
+// every route answers 403 and the backend gets no call, even when the
+// system tenant guard admits the caller.
+func TestGatewayRoutes_NoScopeAuthorizerFailsClosed(t *testing.T) {
+	svc := &mockLBGatewayService{}
+	mr := newScopedGatewayTestRouter(t, svc, admitAll, nil)
+	for _, rt := range gatewayScopedRoutes {
+		if rec := serveGateway(t, mr, rt.method, rt.path, scopedRouteBody); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s with no scope authorizer = %d, want 403", rt.method, rt.path, rec.Code)
+		}
+	}
+	if svc.calls != 0 {
+		t.Fatalf("backend called %d times with no scope authorizer", svc.calls)
 	}
 }
