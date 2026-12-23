@@ -240,7 +240,7 @@ A removed verb is absent, not refused:
 `TestServiceVerbs_AbsentOnEveryTransport` (`pkg/api/daemon`) and
 `TestNoServiceVerbThatOnlyRefuses` (`pkg/arch`) hold this.
 
-The SDK REST transport sends `ListServices` and `GetServiceStatus` to the daemon server's `/api/v1/services` routes (`sdk/go/transport/rest/daemon_services.go`). A list filter travels as the comma-separated `types` and `statuses` query parameters (service names, `tpm`, and lower-case status names, `running`), which the daemon applies as gRPC does; a type or status with no daemon name is 400 (`InvalidArgument`).
+The SDK REST transport sends `ListServices` and `GetServiceStatus` to the daemon server's `/api/v1/services` routes (`sdk/go/transport/rest/daemon_services.go`). A list filter travels as the comma-separated `types` and `statuses` query parameters (service names, `tpm`, and lower-case status names, `running`), which the daemon applies as gRPC does; a type or status with no daemon name is 400 (`InvalidArgument`), and the SDK refuses it with the same code before sending. The SDK also applies the filter to the reply, so a daemon that ignores the query (v0.2.1-alpha) never widens a filtered list.
 
 Status is read from the subsystem, never from what the registry last recorded,
 so `list` and `get` say what is actually running. Auto-start and `Shutdown`

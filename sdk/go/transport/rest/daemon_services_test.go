@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -336,6 +337,12 @@ func TestDaemonServices_RefusedBeforeTheWire(t *testing.T) {
 			&platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType(99)}, &platformv1.GetServiceStatusResponse{}},
 		{"list with another request type", platformv1.PlatformDaemon_ListServices_FullMethodName,
 			&emptypb.Empty{}, &platformv1.ListServicesResponse{}},
+		{"list unspecified type", platformv1.PlatformDaemon_ListServices_FullMethodName,
+			&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED}}, &platformv1.ListServicesResponse{}},
+		{"list unknown type", platformv1.PlatformDaemon_ListServices_FullMethodName,
+			&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType(99)}}, &platformv1.ListServicesResponse{}},
+		{"list unspecified status", platformv1.PlatformDaemon_ListServices_FullMethodName,
+			&platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED}}, &platformv1.ListServicesResponse{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -371,10 +378,47 @@ func TestDaemonServices_ListReadsATypedNilRequestAsEmpty(t *testing.T) {
 	}
 }
 
+// TestDaemonServices_ListFilterHoldsAgainstADaemonThatIgnoresIt requires a
+// filtered ListServices to return only the matching services from a daemon
+// that ignores the query and answers every service, as v0.2.1-alpha does (#3577).
+func TestDaemonServices_ListFilterHoldsAgainstADaemonThatIgnoresIt(t *testing.T) {
+	tpm, dns := platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType_SERVICE_TYPE_DNS
+	running, stopped := platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, platformv1.ServiceStatus_SERVICE_STATUS_STOPPED
+	cases := []struct {
+		name string
+		req  *platformv1.ListServicesRequest
+		want string
+	}{
+		{"no filter", &platformv1.ListServicesRequest{}, "tpm,dns"},
+		{"type", &platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpm}}, "tpm"},
+		{"status", &platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{stopped}}, "dns"},
+		{"both types", &platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpm, dns}}, "tpm,dns"},
+		{"type and status", &platformv1.ListServicesRequest{
+			Types: []platformv1.ServiceType{dns}, Statuses: []platformv1.ServiceStatus{running}}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &daemonServicesRecorder{reply: `{"services":[{"name":"tpm","status":"running"},{"name":"dns","status":"stopped"}],"count":2}`}
+			a, _ := adapterAgainst(t, rec.handle)
+			reply := &platformv1.ListServicesResponse{}
+			if err := a.Connection().Invoke(context.Background(),
+				platformv1.PlatformDaemon_ListServices_FullMethodName, tc.req, reply); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			var names []string
+			for _, svc := range reply.GetServices() {
+				names = append(names, svc.GetName())
+			}
+			if got := strings.Join(names, ","); got != tc.want {
+				t.Fatalf("services = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestDaemonServices_ListFilterTravelsAsQuery requires a filtered
 // ListServices to carry its filter as the daemon's comma-separated types
-// and statuses query parameters, and a value with no daemon name to travel
-// as its number for the daemon to refuse (#3463).
+// and statuses query parameters (#3463).
 func TestDaemonServices_ListFilterTravelsAsQuery(t *testing.T) {
 	cases := []struct {
 		name string
@@ -390,10 +434,6 @@ func TestDaemonServices_ListFilterTravelsAsQuery(t *testing.T) {
 			Types:    []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_SDN},
 			Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_STOPPED}},
 			"statuses=stopped&types=sdn"},
-		{"unnamed", &platformv1.ListServicesRequest{
-			Types:    []platformv1.ServiceType{platformv1.ServiceType(99)},
-			Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED}},
-			"statuses=0&types=99"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
