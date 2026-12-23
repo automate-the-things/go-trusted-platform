@@ -3841,7 +3841,6 @@ func selectIssuingCA(cfg *trustedca.CAConfig, root, intermediate quicbaasca.Trus
 	return root
 }
 
-
 // ErrSelectedCAOutOfRange is returned when the issuing CA index (the
 // --intermediate flag or certificate-authority.selected-ca) names no
 // configured identity.
