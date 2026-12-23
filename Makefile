@@ -1408,6 +1408,18 @@ test-sdk-go:
 	@echo "Running Go SDK unit tests..."
 	cd sdk/go && go test -tags "$(BUILD_TAGS)" ./...
 
+.PHONY: update-public-surface
+## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
+#
+# The golden files of docs/public-surface/surfaces.yaml's guards that are
+# written from the code: today the exported API of sdk/go
+# (sdk/go/internal/apisurface/testdata/exported_api.golden, guard
+# sdk-api-diff). A second run leaves the tree unchanged. After the freeze a
+# removed or changed name of a stable surface still fails its guard: the
+# rewrite accepts a change, it does not make a break compatible.
+update-public-surface:
+	cd sdk/go && $(GO) test -count=1 -run '^TestExportedAPI_MatchesGolden$$' ./internal/apisurface -args -update
+
 .PHONY: sdk-consumer-check
 ## sdk-consumer-check: Build sdk/go from a throwaway consumer module, without the root module (#840)
 sdk-consumer-check:
