@@ -218,8 +218,7 @@ version, the service list and get at `0x89`–`0x8C`, and list protocols at
 gRPC, MCP or embedded.
 
 **`POST /api/v1/platform/shutdown` answers 202 before the stop starts.** The
-body is an optional `{"graceful": true, "timeoutSeconds": 30}`; an empty body
-is a graceful stop. In
+body is an optional `ShutdownRequest`; an empty body is a graceful stop. In
 `serve` the route signals the serve loop, which always stops gracefully with
 its own timeout, so `graceful: false` and a non-zero `timeoutSeconds` are
 refused with 400 before any 202, and no stop starts. The route answers 503,

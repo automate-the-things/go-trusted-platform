@@ -101,20 +101,7 @@ approach.
 
 ## Secrets
 
-```bash
-platformctl kms secrets store api-token --value "s3cret" --tag env=prod
-platformctl kms secrets list
-platformctl kms secrets get api-token
-platformctl kms secrets delete api-token
-```
-
-Versions, rollback, rotation and rotation policy have verbs too
-([cli.md](cli.md) §7). They need a server that serves them: a platformd running
-its embedded KMS refuses `rotate`, `version`, `versions`, `rollback`, `status`
-and `policy`. `kms secrets watch` always refuses.
-
-The same operations are on REST. The caller needs the `admin` role and a
-membership in the system tenant:
+The CLI subtree is a stub. The API is not:
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $TOKEN" \
@@ -124,7 +111,9 @@ curl -s -H "Authorization: Bearer $TOKEN" \
      https://platform.example.com/api/v1/kms/secrets/api-token
 ```
 
-Write a `/` in a secret name as `%2F` in the URL.
+Versions, rollback and rotation policy are all there. Note that secrets have
+**no gRPC service** — they are REST, QUIC and partially MCP — so the SDK's typed
+gRPC path and embedded mode cannot reach them.
 
 ---
 

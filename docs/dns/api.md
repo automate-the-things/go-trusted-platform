@@ -205,7 +205,7 @@ positions described above are unchanged. See
 | `0x02` | `StatusNotFound` | 404 | Unknown zone or record |
 | `0x03` | `StatusUnauthorized` | 401 | Token invalid |
 | `0x04` | `StatusInternalError` | 500 | Resolver or key-store failure |
-| `0x06` | `StatusAlreadyExists` | 409 | `Register` of a taken name: `ErrZoneAlreadyExists` is gRPC `ALREADY_EXISTS` and REST 409 (`registerStatus`, `pkg/api/daemon/dns_grpc_service.go`). QUIC has no register opcode, so no QUIC call answers `0x06`. Create zone saves over an existing zone on every transport |
+| `0x06` | `StatusAlreadyExists` | 409 | `ErrZoneAlreadyExists`: create zone of a name that is already a zone, whichever tenant holds it (gRPC `ALREADY_EXISTS`, REST 409 on `POST /api/v1/dns/zones`; the stored zone is unchanged), and `Register` of a taken name |
 | `0x07` | `StatusPermissionDenied` | 403 | Missing `dns:*` scope |
 | `0x09` | `StatusInvalidArgument` | 400 | `ErrRecordTypeNotSupported`, `ErrInvalidResolverAddress`, `ErrInvalidResolverPort` |
 | `0x0A` | `StatusUnavailable` | 503 | No DNS backend: the daemon has no `dns:` section |
@@ -330,8 +330,9 @@ POST /api/v1/dns/zones
 ```
 
 Only `name` is required. The response is `CreateZoneResponse`,
-`{"status": {"success": true, "message": "..."}, "zone": { ... }}`. There is
-no conflict check: creating a name that already exists replaces that zone.
+`{"status": {"success": true, "message": "..."}, "zone": { ... }}`. A
+name that is already a zone answers 409, whichever tenant holds it, and the
+stored zone is unchanged.
 
 A `Zone` is `id`, `name`, `ttl`, `description`, `internal` and `records`, a
 `RecordSet`: `soa` plus one list per type (`aRecords`, `aaaaRecords`,
@@ -623,8 +624,8 @@ record (including a zone of another tenant), `INVALID_ARGUMENT` for a malformed 
 `ALREADY_EXISTS` for a zone name that is taken, `FAILED_PRECONDITION` when the
 configuration does not allow the registration, and `INVALID_ARGUMENT` for a
 malformed FQDN or IP or one that does not fit the zone (`registerStatus`).
-`CreateZone` never answers `ALREADY_EXISTS`: a taken name replaces the existing
-zone.
+`CreateZone` answers `ALREADY_EXISTS` for a taken name too, and leaves the
+stored zone unchanged.
 
 With no `dns:` section the answer is `UNAVAILABLE` with an `ErrorInfo` detail,
 reason `SERVICE_NOT_CONFIGURED` and metadata `service=dns`. Every method checks

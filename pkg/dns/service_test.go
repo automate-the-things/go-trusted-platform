@@ -18,8 +18,10 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -2260,4 +2262,106 @@ func TestService_TenantIsolation_MultipleZones(t *testing.T) {
 	// Tenant A cannot access Tenant B's zone
 	err = svc.Delete(ctx, zone2)
 	assert.ErrorIs(t, err, ErrUnauthorizedZoneAccess)
+}
+
+func newCreateTestService(t *testing.T, ds *Datastore, tenant string) *Service {
+	t.Helper()
+	svc, err := NewService(&Params{TenantID: tenant, Config: &Config{}, Datastore: ds})
+	require.NoError(t, err)
+	return svc
+}
+
+func TestService_CreateZone_RefusesExisting(t *testing.T) {
+	ctx := context.Background()
+	svc := newCreateTestService(t, createTestDatastore(t), "platform")
+
+	require.NoError(t, svc.CreateZone(ctx, "example.com"))
+	require.NoError(t, svc.AddRecord(ctx, "www.example.com", "A", "192.0.2.10", 300))
+
+	for _, name := range []string{"example.com", "example.com."} {
+		err := svc.CreateZone(ctx, name)
+		assert.ErrorIs(t, err, ErrZoneAlreadyExists, "create %q", name)
+	}
+	// A caller-set ID does not get round the check.
+	err := svc.CreateZoneFrom(ctx, &entities.Zone{ID: 12345, Name: "example.com", TenantID: "platform"})
+	assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+
+	rec, err := svc.GetRecord(ctx, "www.example.com", "A")
+	require.NoError(t, err, "the first zone's record must survive a refused create")
+	assert.NotNil(t, rec)
+	zone, err := svc.Zone(ctx, "example.com")
+	require.NoError(t, err)
+	assert.Len(t, zone.RecordSet.ARecords, 1)
+}
+
+func TestService_CreateZone_RefusesOtherTenantsZone(t *testing.T) {
+	ctx := context.Background()
+	ds := createTestDatastore(t)
+	owner := newCreateTestService(t, ds, "tenant-a")
+	other := newCreateTestService(t, ds, "tenant-b")
+
+	require.NoError(t, owner.CreateZone(ctx, "example.com"))
+	require.NoError(t, owner.AddRecord(ctx, "www.example.com", "A", "192.0.2.10", 300))
+
+	err := other.CreateZone(ctx, "example.com.")
+	assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+
+	zone, err := owner.Zone(ctx, "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-a", zone.TenantID)
+	assert.Len(t, zone.RecordSet.ARecords, 1)
+}
+
+// unreadableZoneDAO fails every read and records any save.
+type unreadableZoneDAO struct {
+	dao.ZoneDAO
+	saved bool
+}
+
+func (d *unreadableZoneDAO) Get(context.Context, uint64) (*entities.Zone, error) {
+	return nil, errors.New("store unavailable")
+}
+
+func (d *unreadableZoneDAO) Save(context.Context, *entities.Zone) error {
+	d.saved = true
+	return nil
+}
+
+func TestService_CreateZoneFrom_StoreErrorSavesNothing(t *testing.T) {
+	store := &unreadableZoneDAO{}
+	svc := &Service{params: &Params{TenantID: "platform", Config: &Config{}}, zoneDAO: store}
+
+	err := svc.CreateZoneFrom(context.Background(), &entities.Zone{Name: "example.com", TenantID: "platform"})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrZoneAlreadyExists)
+	assert.Contains(t, err.Error(), "store unavailable")
+	assert.False(t, store.saved, "a store that cannot be read must not count as free")
+}
+
+func TestService_CreateZoneFrom_Concurrent(t *testing.T) {
+	ctx := context.Background()
+	svc := newCreateTestService(t, createTestDatastore(t), "platform")
+
+	const callers = 16
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- svc.CreateZone(ctx, "example.com")
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	created := 0
+	for err := range errs {
+		if err == nil {
+			created++
+			continue
+		}
+		assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+	}
+	assert.Equal(t, 1, created, "exactly one create succeeds")
 }

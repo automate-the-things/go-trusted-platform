@@ -187,8 +187,8 @@ You can write nine record types: A, AAAA, CNAME, MX, NS, SRV, TXT, CAA and
 TLSA. The SOA is written when the zone is created, and the DNSSEC records when
 it is signed.
 
-Creating a zone under a name that exists replaces that zone and its records.
-List the zones first, and use update to change a zone's TTL or description.
+Creating a zone under a name that exists is refused, and the stored zone is
+unchanged. Use update to change a zone's TTL or description.
 
 ---
 

@@ -128,12 +128,13 @@ _, err = client.AddRecord(ctx, &platformv1.AddRecordRequest{
 
 Status codes follow [api.md](api.md) §5: `NOT_FOUND` for an unknown zone or
 record (including a zone of another tenant), `INVALID_ARGUMENT` for a malformed request or unsupported record type,
-`PERMISSION_DENIED` for a missing `dns:*` scope. `Register` answers
-`ALREADY_EXISTS` for a zone name that is taken, `FAILED_PRECONDITION` when the
-configuration does not allow the registration, and `INVALID_ARGUMENT` for a
-malformed FQDN or IP or one that does not fit the zone (`registerStatus`).
-`CreateZone` never answers `ALREADY_EXISTS`: a taken name replaces the existing
-zone.
+`PERMISSION_DENIED` for a missing `dns:*` scope. `CreateZone` and `Register`
+answer `ALREADY_EXISTS` for a zone name that is taken. A refused `CreateZone`
+leaves the stored zone as it was, whichever tenant holds it, and its message
+carries nothing of that zone. `Register` also answers `FAILED_PRECONDITION`
+when the configuration does not allow the registration, and
+`INVALID_ARGUMENT` for a malformed FQDN or IP or one that does not fit the
+zone (`registerStatus`).
 
 With no `dns:` section the answer is `UNAVAILABLE` with an `ErrorInfo` detail,
 reason `SERVICE_NOT_CONFIGURED` and metadata `service=dns`. Every method checks

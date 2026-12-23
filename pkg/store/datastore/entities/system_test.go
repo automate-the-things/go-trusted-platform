@@ -257,13 +257,13 @@ func TestNetworkInfo_Print(t *testing.T) {
 	network := NetworkInfo{
 		Hostname:   "net-host",
 		Interfaces: []string{"eth0", "wlan0"},
-		IPv4:       "192.168.1.100",
+		IPv4:       "192.0.2.100",
 		IPv6:       "::1",
 	}
 
 	output := captureStdout(func() { network.Print() })
 	assert.Contains(t, output, "net-host")
-	assert.Contains(t, output, "192.168.1.100")
+	assert.Contains(t, output, "192.0.2.100")
 	assert.Contains(t, output, "::1")
 }
 
