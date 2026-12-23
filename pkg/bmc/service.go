@@ -23,18 +23,17 @@ import (
 type Service struct {
 	// cacheMu guards clients, the client cached per profile ID: whoever
 	// removes a client under it, Invalidate or Close, is the one to close it.
-	// It also orders the store of a newly built client against Invalidate,
-	// and generation counts the Invalidate calls: clientFor stores a client
-	// only if no Invalidate ran since it began to read the configuration, so
-	// a client built from a configuration read before an Invalidate is never
-	// cached after it. One counter for the whole service keeps the state
-	// bounded however many profile IDs callers ask for.
-	cacheMu    sync.Mutex
-	clients    map[uint64]Client
-	generation uint64
-	factory    ClientFactory
-	profiles   ProfileStore
-	logger     *slog.Logger
+	// It also guards builds, the client builds in flight per profile ID, so
+	// Invalidate marks the builds of its own profile stale and no other: a
+	// client built from a configuration read before an Invalidate is never
+	// cached after it. An entry lasts only while a build runs, which keeps the
+	// state bounded however many profile IDs callers ask for.
+	cacheMu  sync.Mutex
+	clients  map[uint64]Client
+	builds   map[uint64]*pendingBuild
+	factory  ClientFactory
+	profiles ProfileStore
+	logger   *slog.Logger
 
 	// certTrust moves the pin, TLSA records and enrollment around a web
 	// certificate replace; nil refuses the replace.
@@ -50,6 +49,13 @@ type Service struct {
 }
 
 // userLockStripes returns the lock stripes, making them on first use.
+// pendingBuild is the client builds in flight for one profile that no
+// Invalidate has overtaken. cacheMu guards it.
+type pendingBuild struct {
+	builders int
+	stale    bool
+}
+
 func (s *Service) userLockStripes() *[64]chan struct{} {
 	s.userLocksOnce.Do(func() {
 		for i := range s.userLocks {
@@ -99,32 +105,27 @@ func NewService(params ServiceParams) (*Service, error) {
 // creating one if it does not already exist.
 func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, error) {
 	for {
-		// The generation is read before the configuration, so a change in it
-		// at store time means an Invalidate may have dropped a configuration
-		// this build read.
+		// The build is registered before the configuration is read, so a
+		// stale mark on it at store time means an Invalidate may have dropped
+		// a configuration this build read.
 		s.cacheMu.Lock()
 		existing, ok := s.clients[profileID]
-		generation := s.generation
-		s.cacheMu.Unlock()
 		if ok {
+			s.cacheMu.Unlock()
 			return existing, nil
 		}
+		build := s.startBuildLocked(profileID)
+		s.cacheMu.Unlock()
 
-		// Profiles is an optional dependency (see NewService): when no profile
-		// store is wired, profile-based methods cannot resolve config and must
-		// report the profile as missing rather than dereferencing a nil store.
-		config, err := s.profileConfig(ctx, profileID)
-		if err != nil {
-			return nil, err
-		}
-
-		client, err := s.factory.NewClient(config)
-		if err != nil {
-			return nil, err
-		}
+		client, err := s.newClient(ctx, profileID)
 
 		s.cacheMu.Lock()
-		if s.generation != generation {
+		s.endBuildLocked(profileID, build)
+		if err != nil {
+			s.cacheMu.Unlock()
+			return nil, err
+		}
+		if build.stale {
 			s.cacheMu.Unlock()
 			// An Invalidate ran while this client was built: it may hold a
 			// stale configuration, so close it and read the profile again.
@@ -145,6 +146,43 @@ func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, erro
 			return existing, nil
 		}
 		return client, nil
+	}
+}
+
+// newClient reads the profile's configuration and builds a client from it.
+func (s *Service) newClient(ctx context.Context, profileID uint64) (Client, error) {
+	// Profiles is an optional dependency (see NewService): when no profile
+	// store is wired, profile-based methods cannot resolve config and must
+	// report the profile as missing rather than dereferencing a nil store.
+	config, err := s.profileConfig(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	return s.factory.NewClient(config)
+}
+
+// startBuildLocked registers a client build for the profile. The caller holds
+// cacheMu and ends the build with endBuildLocked.
+func (s *Service) startBuildLocked(profileID uint64) *pendingBuild {
+	build, ok := s.builds[profileID]
+	if !ok {
+		if s.builds == nil {
+			s.builds = make(map[uint64]*pendingBuild)
+		}
+		build = &pendingBuild{}
+		s.builds[profileID] = build
+	}
+	build.builders++
+	return build
+}
+
+// endBuildLocked ends a build and drops the profile's entry with its last
+// builder. A stale entry is already out of the map, and the profile may have
+// a newer one, which is left alone. The caller holds cacheMu.
+func (s *Service) endBuildLocked(profileID uint64, build *pendingBuild) {
+	build.builders--
+	if build.builders == 0 && s.builds[profileID] == build {
+		delete(s.builds, profileID)
 	}
 }
 
@@ -169,13 +207,17 @@ func (s *Service) closeClient(profileID uint64, client Client, msg string) {
 // Invalidate drops the profile's cached client and closes it, so the next
 // call builds a client from the configuration the profile store holds then.
 // A client built from a configuration read before Invalidate is not cached
-// after it returns. A profile with no cached client is a no-op. A failed
-// close is logged and not returned: the client is out of the cache either
-// way. The close runs without a lock held, since closing a client waits for
-// its operations in flight.
+// after it returns. A profile with neither a cached client nor a build in
+// flight is a no-op, and other profiles are never affected. A failed close is
+// logged and not returned: the client is out of the cache either way. The
+// close runs without a lock held, since closing a client waits for its
+// operations in flight.
 func (s *Service) Invalidate(profileID uint64) {
 	s.cacheMu.Lock()
-	s.generation++
+	if build, ok := s.builds[profileID]; ok {
+		build.stale = true
+		delete(s.builds, profileID)
+	}
 	cached, ok := s.clients[profileID]
 	delete(s.clients, profileID)
 	s.cacheMu.Unlock()

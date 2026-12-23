@@ -739,6 +739,66 @@ func TestService_Invalidate_DuringClientBuild(t *testing.T) {
 	}
 }
 
+// Invalidating other profiles, known or not, must not discard a build in
+// flight, and the build tracking must not outlive the builds.
+func TestService_Invalidate_OtherProfileKeepsBuild(t *testing.T) {
+	ctx := context.Background()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	factory := &recordingFactory{}
+	var once sync.Once
+	factory.hook = func(*Config) {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+	}
+	store := &invalidateStore{configs: map[uint64]*Config{
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
+	}}
+	svc := newInvalidateService(t, factory, store)
+	t.Cleanup(func() { svc.Close() })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.PowerStatus(ctx, 1)
+		done <- err
+	}()
+
+	<-started
+	for id := uint64(2); id < 100; id++ {
+		svc.Invalidate(id)
+	}
+	svc.cacheMu.Lock()
+	tracked := len(svc.builds)
+	svc.cacheMu.Unlock()
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("PowerStatus() error: %v", err)
+	}
+	if tracked != 1 {
+		t.Errorf("%d profiles tracked during one build, want 1", tracked)
+	}
+
+	built := factory.snapshot()
+	if len(built) != 1 {
+		t.Fatalf("built %d clients, want 1 (the build must not be discarded)", len(built))
+	}
+	if got := built[0].client.CloseCalls(); got != 0 {
+		t.Errorf("client closed %d times, want 0", got)
+	}
+
+	// A build that fails is no longer tracked either.
+	if _, err := svc.PowerStatus(ctx, 99); !errors.As(err, new(ErrProfileNotFound)) {
+		t.Fatalf("PowerStatus(99) error = %v, want ErrProfileNotFound", err)
+	}
+	svc.cacheMu.Lock()
+	defer svc.cacheMu.Unlock()
+	if len(svc.builds) != 0 {
+		t.Errorf("%d profiles tracked with no build in flight, want 0", len(svc.builds))
+	}
+}
+
 func TestService_Invalidate_Concurrent(t *testing.T) {
 	ctx := context.Background()
 	factory := &recordingFactory{}
