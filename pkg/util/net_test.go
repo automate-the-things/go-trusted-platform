@@ -128,7 +128,7 @@ func TestLocalAddresses(t *testing.T) {
 			&net.IPNet{IP: net.ParseIP("192.0.2.10"), Mask: net.CIDRMask(24, 32)},
 			&net.IPNet{IP: net.ParseIP("2001:db8::10"), Mask: net.CIDRMask(64, 128)},
 			&net.IPAddr{IP: net.ParseIP("198.51.100.1")},
-			&net.IPNet{IP: net.ParseIP("10.0.0.5"), Mask: net.CIDRMask(8, 32)},
+			&net.IPNet{IP: net.ParseIP("203.0.113.5"), Mask: net.CIDRMask(8, 32)},
 		}, nil
 	})
 
@@ -138,7 +138,7 @@ func TestLocalAddresses(t *testing.T) {
 	}
 
 	// Loopback, IPv6 and non-IPNet addresses are dropped; order is kept.
-	want := []string{"192.0.2.10", "10.0.0.5"}
+	want := []string{"192.0.2.10", "203.0.113.5"}
 	if !reflect.DeepEqual(addrs, want) {
 		t.Errorf("LocalAddresses() = %v, want %v", addrs, want)
 	}
