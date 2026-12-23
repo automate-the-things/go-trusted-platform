@@ -255,6 +255,36 @@ func (m *MemoryBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	return m.updatePoolLocked(pool)
+}
+
+// ModifyPool applies change to a pool under the backend's lock.
+func (m *MemoryBackend) ModifyPool(ctx context.Context, poolID string, change func(*ipam.Pool) error) (*ipam.Pool, error) {
+	if err := m.checkClosed(); err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	existing, exists := m.pools[poolID]
+	if !exists {
+		return nil, ipam.ErrPoolNotFound
+	}
+	pool := existing.Clone()
+	if err := change(pool); err != nil {
+		return nil, err
+	}
+	pool.ID = poolID
+	if err := m.updatePoolLocked(pool); err != nil {
+		return nil, err
+	}
+	return pool, nil
+}
+
+// updatePoolLocked stores pool over the record with its ID. The caller holds
+// m.mu.
+func (m *MemoryBackend) updatePoolLocked(pool *ipam.Pool) error {
 	existing, exists := m.pools[pool.ID]
 	if !exists {
 		return ipam.ErrPoolNotFound

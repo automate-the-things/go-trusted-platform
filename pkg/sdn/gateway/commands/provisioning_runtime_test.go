@@ -189,6 +189,8 @@ func TestDHCPRuntimeAllocator_PoolAdministrationIsRefused(t *testing.T) {
 	var unsupported *ErrDHCPIPAMUnsupported
 	assert.True(t, errors.As(alloc.CreatePool(ctx, &ipam.Pool{}), &unsupported))
 	assert.True(t, errors.As(alloc.UpdatePool(ctx, &ipam.Pool{}), &unsupported))
+	_, modifyErr := alloc.ModifyPool(ctx, "pool-1", func(*ipam.Pool) error { return nil })
+	assert.True(t, errors.As(modifyErr, &unsupported))
 	assert.True(t, errors.As(alloc.DeletePool(ctx, "pool-405"), &unsupported))
 	_, err := alloc.ExpireInactive(ctx, "pool-405")
 	assert.True(t, errors.As(err, &unsupported))

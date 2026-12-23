@@ -71,6 +71,9 @@ replaces the reservations (`[]` clears them) and a present `range_start` or
 `range_end` replaces that bound (`""` clears it); a range left with one
 bound is refused with 400.
 
+Each update is one atomic step: concurrent updates of different fields all
+hold, and of two updates of the same field the later one wins.
+
 ## Allocation Endpoints
 
 ```http

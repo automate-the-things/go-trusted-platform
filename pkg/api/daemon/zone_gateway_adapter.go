@@ -557,52 +557,52 @@ func (a *fullGatewayQUICAdapter) UpdateIPAMPool(ctx context.Context, poolID stri
 	if poolID == "" {
 		return nil, quic.ErrGatewayMissingPoolID
 	}
-	existing, err := a.ipamAlloc.GetPool(ctx, poolID)
-	if err != nil {
-		return nil, mapIPAMToQUICError(err)
-	}
-	updated := existing.Clone()
-	if opts != nil {
+	badGateway := false
+	updated, err := a.ipamAlloc.ModifyPool(ctx, poolID, func(pool *ipam.Pool) error {
+		if opts == nil {
+			return nil
+		}
 		if opts.Name != "" {
-			updated.Name = opts.Name
+			pool.Name = opts.Name
 		}
 		if opts.Gateway != "" {
 			gw, parseErr := netip.ParseAddr(opts.Gateway)
 			if parseErr != nil {
-				return nil, quic.ErrGatewayInvalidIPAddress
+				badGateway = true
+				return parseErr
 			}
-			updated.Gateway = gw
+			pool.Gateway = gw
 		}
 		if opts.Zone != "" {
-			updated.Zone = opts.Zone
+			pool.Zone = opts.Zone
 		}
 		if opts.Description != "" {
-			updated.Description = opts.Description
+			pool.Description = opts.Description
 		}
 		if opts.LeaseDuration > 0 {
-			updated.DefaultLeaseDuration = time.Duration(opts.LeaseDuration)
+			pool.DefaultLeaseDuration = time.Duration(opts.LeaseDuration)
 		}
 		if opts.InactivityTimeout > 0 {
-			updated.InactivityTimeout = time.Duration(opts.InactivityTimeout)
+			pool.InactivityTimeout = time.Duration(opts.InactivityTimeout)
 		}
 		if opts.UpdateWindow {
 			reserved, rangeStart, rangeEnd, parseErr := ipam.ParseWindow(opts.Reserved, opts.RangeStart, opts.RangeEnd)
 			if parseErr != nil {
-				return nil, mapIPAMToQUICError(parseErr)
+				return parseErr
 			}
-			updated.Reserved = reserved
-			updated.RangeStart = rangeStart
-			updated.RangeEnd = rangeEnd
+			pool.Reserved = reserved
+			pool.RangeStart = rangeStart
+			pool.RangeEnd = rangeEnd
 		}
+		return nil
+	})
+	if badGateway {
+		return nil, quic.ErrGatewayInvalidIPAddress
 	}
-	if err := a.ipamAlloc.UpdatePool(ctx, updated); err != nil {
-		return nil, mapIPAMToQUICError(err)
-	}
-	refreshed, err := a.ipamAlloc.GetPool(ctx, poolID)
 	if err != nil {
 		return nil, mapIPAMToQUICError(err)
 	}
-	return ipamPoolToQUICInfo(refreshed), nil
+	return ipamPoolToQUICInfo(updated), nil
 }
 
 // DeleteIPAMPool removes a pool. Returns ErrGatewayPoolNotFound if the pool

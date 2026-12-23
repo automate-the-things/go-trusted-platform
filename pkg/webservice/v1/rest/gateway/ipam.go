@@ -14,12 +14,15 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -53,6 +56,15 @@ type IPAMPoolRequest struct {
 	// omitted field keeps the pool's bound and "" clears it.
 	RangeStart *string `json:"range_start,omitempty"`
 	RangeEnd   *string `json:"range_end,omitempty"`
+}
+
+// IPAMPoolPatcher is the partial pool update behind PUT /pools/{id}: the
+// fields patch omits keep the pool's values, and the whole update is one
+// atomic step. The gRPC UpdateIPAMPool replaces the zone and description
+// outright, so building it from an earlier read would lose a concurrent
+// update.
+type IPAMPoolPatcher interface {
+	PatchIPAMPool(ctx context.Context, id string, patch *IPAMPoolRequest) (*platformv1.IPAMPool, error)
 }
 
 // IPAMPoolResponse mirrors the daemon REST pool contract
@@ -315,71 +327,18 @@ func (r *IPAMRouter) updatePool(w http.ResponseWriter, req *http.Request) {
 	if !r.decode(w, req, &body) {
 		return
 	}
-	id := ipamPathVar(req, "id")
-
-	// Partial-update semantics per the documented contract: omitted
-	// fields preserve the pool's current values. The gRPC
-	// UpdateIPAMPool applies zone/description/lease/inactivity
-	// unconditionally, so forwarding the REST body's zero values would
-	// silently clear them — merge from the current pool first.
-	current, err := r.server.GetIPAMPool(req.Context(), &platformv1.GetIPAMPoolRequest{Id: id})
+	patcher, ok := r.server.(IPAMPoolPatcher)
+	if !ok {
+		protorest.WriteError(w, req, r.respWriter,
+			status.Error(codes.Unimplemented, "the gateway service has no partial pool update"))
+		return
+	}
+	pool, err := patcher.PatchIPAMPool(req.Context(), ipamPathVar(req, "id"), &body)
 	if err != nil {
 		protorest.WriteError(w, req, r.respWriter, err)
 		return
 	}
-	pool := current.GetPool()
-
-	update := &platformv1.UpdateIPAMPoolRequest{
-		Id:                        id,
-		Name:                      pool.GetName(),
-		Gateway:                   pool.GetGateway(),
-		Zone:                      pool.GetZone(),
-		Description:               pool.GetDescription(),
-		DefaultLeaseDurationNanos: pool.GetDefaultLeaseDurationNanos(),
-		InactivityTimeoutNanos:    pool.GetInactivityTimeoutNanos(),
-	}
-	if body.Name != "" {
-		update.Name = body.Name
-	}
-	if body.Gateway != "" {
-		update.Gateway = body.Gateway
-	}
-	if body.Zone != "" {
-		update.Zone = body.Zone
-	}
-	if body.Description != "" {
-		update.Description = body.Description
-	}
-	if body.DefaultLeaseDurationNs > 0 {
-		update.DefaultLeaseDurationNanos = body.DefaultLeaseDurationNs
-	}
-	if body.InactivityTimeoutNs > 0 {
-		update.InactivityTimeoutNanos = body.InactivityTimeoutNs
-	}
-	if body.Reserved != nil || body.RangeStart != nil || body.RangeEnd != nil {
-		// Any window field present replaces the window; the others keep
-		// the pool's current values.
-		update.UpdateWindow = true
-		update.Reserved = pool.GetReserved()
-		update.RangeStart = pool.GetRangeStart()
-		update.RangeEnd = pool.GetRangeEnd()
-		if body.Reserved != nil {
-			update.Reserved = body.Reserved
-		}
-		if body.RangeStart != nil {
-			update.RangeStart = *body.RangeStart
-		}
-		if body.RangeEnd != nil {
-			update.RangeEnd = *body.RangeEnd
-		}
-	}
-
-	resp, err := r.server.UpdateIPAMPool(req.Context(), update)
-	if err != nil {
-		protorest.WriteError(w, req, r.respWriter, err)
-		return
-	}
-	r.respWriter.Success200(w, req, poolProtoToResponse(resp.GetPool()))
+	r.respWriter.Success200(w, req, poolProtoToResponse(pool))
 }
 
 func (r *IPAMRouter) deletePool(w http.ResponseWriter, req *http.Request) {
