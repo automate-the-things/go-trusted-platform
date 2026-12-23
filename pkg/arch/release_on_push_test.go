@@ -191,6 +191,7 @@ func TestReleaseAlphaNextVersion(t *testing.T) {
 		{name: "two commits whose CI ends out of order: the earlier takes the next alpha", tags: map[string][]string{"c1": {"v0.2.0-alpha"}, "c3": {"v0.2.1-alpha"}}, commit: "c2", want: "v0.2.2-alpha"},
 		{name: "a release sorts above its alpha", tags: map[string][]string{"c1": {"v0.2.1"}, "c2": {"v0.2.1-alpha"}}, commit: "c3", want: "v0.2.2-alpha"},
 		{name: "an alpha older than its release is not the last tag", tags: map[string][]string{"c1": {"v0.2.1-alpha"}, "c3": {"v0.2.1"}}, commit: "c2", want: ""},
+		{name: "a release covers the commit below a higher alpha", tags: map[string][]string{"c2": {"v0.2.0"}, "c3": {"v0.2.1-alpha"}}, commit: "c1", want: ""},
 		{name: "versions sort as numbers", tags: map[string][]string{"c1": {"v0.10.0"}, "c2": {"v0.9.0"}}, commit: "c3", want: "v0.10.1-alpha"},
 		{name: "other tags are not versions", tags: map[string][]string{"c1": {"v0.2.0", "vnext", "sdk/go/v9.0.0"}}, commit: "c2", want: "v0.2.1-alpha"},
 		{name: "no version tag fails", tags: map[string][]string{"c1": {"sdk/go/v0.1.0"}}, commit: "c2", fails: true},
