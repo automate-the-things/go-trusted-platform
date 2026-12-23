@@ -180,7 +180,7 @@ MCP: eleven tools.
 | Readiness | `GET /health/ready` | `Readiness` | `OpReadiness` (`0x02`) | `platform_readiness` | ✅ |
 | Version | `GET /api/v1/platform/version` | `GetVersion` | `OpDaemonVersion` (`0x8A`) | `platform_daemon_version` | ✅ |
 | System info | `GET /api/v1/platform/system` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| **Shutdown** | `MISSING — docs/13 G7` | `Shutdown` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| **Shutdown** | `POST /api/v1/platform/shutdown` (202; `graceful: false` or a non-zero `timeoutSeconds` is 400 in `serve`) | `Shutdown` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Get config | `GET /api/v1/platform/config` | `GetConfig` | `MISSING — docs/13 G7` | `platform_daemon_get_config` | ✅ |
 | Update config | `MISSING — docs/13 G7` | `UpdateConfig` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Reload config | `POST /api/v1/platform/config/reload` | `ReloadConfig` | `MISSING — docs/13 G7` | `platform_daemon_reload_config` | ✅ |
@@ -200,6 +200,15 @@ MCP: eleven tools.
 version, the service list and get at `0x89`–`0x8C`, and list protocols at
 `0x98`. `0x8D`–`0x8F`, once start, stop and restart, stay reserved. Everything else about running the daemon is REST,
 gRPC, MCP or embedded.
+
+**`POST /api/v1/platform/shutdown` answers 202 before the stop starts.** The
+body is an optional `ShutdownRequest`; an empty body is a graceful stop. In
+`serve` the route signals the serve loop, which always stops gracefully with
+its own timeout, so `graceful: false` and a non-zero `timeoutSeconds` are
+refused with 400 before any 202, and no stop starts. The route answers 503,
+and the capabilities listing shows it as `platform-shutdown`, when no daemon
+is wired; `POST /api/v1/platform/config/reload` does the same as
+`platform-config-reload` when no config reloader is wired.
 
 **Each operation needs the gRPC scope on every transport (#304, #317).** The
 reads (status, version, list and get service) need `platform:read`. List protocols, which has no gRPC twin,
