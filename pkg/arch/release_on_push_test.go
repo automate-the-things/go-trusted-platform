@@ -172,7 +172,6 @@ func releaseGitEnv(dir string) []string {
 }
 
 func TestReleaseAlphaNextVersion(t *testing.T) {
-	script := filepath.Join(repoRoot(t), releaseAlphaNextScript)
 	for _, tc := range []struct {
 		name string
 		// tags names the tag on each commit c1, c2, c3 (a linear history).
@@ -180,41 +179,96 @@ func TestReleaseAlphaNextVersion(t *testing.T) {
 		commit string
 		want   string
 		fails  bool
+		// failArg makes every git call with this argument fail (exit 128).
+		failArg string
 	}{
 		{name: "an alpha bumps PATCH", tags: map[string][]string{"c1": {"v0.2.0-alpha"}}, commit: "c2", want: "v0.2.1-alpha"},
 		{name: "the forge's tags: the first push after v0.2.1-alpha", tags: map[string][]string{"c1": {"v0.2.0-alpha"}, "c2": {"v0.2.1-alpha"}}, commit: "c3", want: "v0.2.2-alpha"},
 		{name: "a release bumps PATCH, -alpha", tags: map[string][]string{"c1": {"v0.2.1"}}, commit: "c2", want: "v0.2.2-alpha"},
 		{name: "a commit already tagged is a no-op", tags: map[string][]string{"c2": {"v0.2.0-alpha"}}, commit: "c2", want: ""},
 		{name: "a hand release tag is a no-op", tags: map[string][]string{"c1": {"v0.2.0-alpha"}, "c2": {"v0.3.0"}}, commit: "c2", want: ""},
-		{name: "a commit older than the last tag is a no-op", tags: map[string][]string{"c2": {"v0.2.0-alpha"}}, commit: "c1", want: ""},
+		{name: "a green commit older than the last alpha takes its own next alpha", tags: map[string][]string{"c2": {"v0.2.0-alpha"}}, commit: "c1", want: "v0.2.1-alpha"},
+		{name: "two commits whose CI ends out of order: the earlier takes the next alpha", tags: map[string][]string{"c1": {"v0.2.0-alpha"}, "c3": {"v0.2.1-alpha"}}, commit: "c2", want: "v0.2.2-alpha"},
 		{name: "a release sorts above its alpha", tags: map[string][]string{"c1": {"v0.2.1"}, "c2": {"v0.2.1-alpha"}}, commit: "c3", want: "v0.2.2-alpha"},
 		{name: "an alpha older than its release is not the last tag", tags: map[string][]string{"c1": {"v0.2.1-alpha"}, "c3": {"v0.2.1"}}, commit: "c2", want: ""},
 		{name: "versions sort as numbers", tags: map[string][]string{"c1": {"v0.10.0"}, "c2": {"v0.9.0"}}, commit: "c3", want: "v0.10.1-alpha"},
 		{name: "other tags are not versions", tags: map[string][]string{"c1": {"v0.2.0", "vnext", "sdk/go/v9.0.0"}}, commit: "c2", want: "v0.2.1-alpha"},
 		{name: "no version tag fails", tags: map[string][]string{"c1": {"sdk/go/v0.1.0"}}, commit: "c2", fails: true},
+		{name: "a failing git tag --points-at fails", tags: map[string][]string{"c2": {"v0.2.0-alpha"}}, commit: "c2", failArg: "--points-at", fails: true},
+		{name: "a failing git tag --list fails", tags: map[string][]string{"c1": {"v0.2.0"}}, commit: "c2", failArg: "--sort=-v:refname", fails: true},
+		{name: "a failing git merge-base fails", tags: map[string][]string{"c1": {"v0.2.0"}}, commit: "c2", failArg: "merge-base", fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			releaseGit(t, dir, "init", "-q", "-b", "main")
-			sha := map[string]string{}
-			for _, c := range []string{"c1", "c2", "c3"} {
-				releaseGit(t, dir, "commit", "-q", "--allow-empty", "-m", c)
-				sha[c] = releaseGit(t, dir, "rev-parse", "HEAD")
-				for _, tg := range tc.tags[c] {
-					releaseGit(t, dir, "tag", tg, sha[c])
-				}
-			}
-			cmd := exec.Command("bash", script, sha[tc.commit])
-			cmd.Dir = dir
-			cmd.Env = releaseGitEnv(dir)
-			out, err := cmd.Output()
+			dir, sha := releaseHistory(t, tc.tags)
+			out, err := runReleaseAlphaNext(t, dir, sha[tc.commit], tc.failArg)
 			if tc.fails {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, tc.want, strings.TrimSpace(string(out)))
-			require.NotContains(t, string(out), "+", "a version never carries +metadata")
+			require.Equal(t, tc.want, out)
+			require.NotContains(t, out, "+", "a version never carries +metadata")
 		})
 	}
+}
+
+// TestReleaseAlphaNextOutOfOrder runs the release of two green pushes whose
+// CI ends out of order: the later commit is tagged first, and the earlier
+// one still gets its own pre-release, once.
+func TestReleaseAlphaNextOutOfOrder(t *testing.T) {
+	dir, sha := releaseHistory(t, map[string][]string{"c1": {"v0.2.0-alpha"}})
+	for _, step := range []struct{ commit, want string }{
+		{"c3", "v0.2.1-alpha"},
+		{"c2", "v0.2.2-alpha"},
+		{"c2", ""},
+		{"c3", ""},
+	} {
+		out, err := runReleaseAlphaNext(t, dir, sha[step.commit], "")
+		require.NoError(t, err)
+		require.Equal(t, step.want, out, "release of %s", step.commit)
+		if out != "" {
+			releaseGit(t, dir, "tag", out, sha[step.commit])
+		}
+	}
+}
+
+// releaseHistory makes a repository with the linear history c1, c2, c3 and
+// the tags on each commit.
+func releaseHistory(t *testing.T, tags map[string][]string) (string, map[string]string) {
+	t.Helper()
+	dir := t.TempDir()
+	releaseGit(t, dir, "init", "-q", "-b", "main")
+	sha := map[string]string{}
+	for _, c := range []string{"c1", "c2", "c3"} {
+		releaseGit(t, dir, "commit", "-q", "--allow-empty", "-m", c)
+		sha[c] = releaseGit(t, dir, "rev-parse", "HEAD")
+		for _, tg := range tags[c] {
+			releaseGit(t, dir, "tag", tg, sha[c])
+		}
+	}
+	return dir, sha
+}
+
+// runReleaseAlphaNext runs the script on commit in dir and returns its
+// trimmed output. A failArg puts a git ahead on PATH that fails (exit 128)
+// every call carrying that argument and runs the real git for the rest.
+func runReleaseAlphaNext(t *testing.T, dir, commit, failArg string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("bash", filepath.Join(repoRoot(t), releaseAlphaNextScript), commit)
+	cmd.Dir = dir
+	cmd.Env = releaseGitEnv(dir)
+	if failArg != "" {
+		realGit, err := exec.LookPath("git")
+		require.NoError(t, err)
+		bin := t.TempDir()
+		wrapper := "#!/usr/bin/env bash\nfor a in \"$@\"; do\n\tif [ \"$a\" = \"$RELEASE_FAIL_ARG\" ]; then echo \"git: failing $a\" >&2; exit 128; fi\ndone\nexec \"$RELEASE_REAL_GIT\" \"$@\"\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755))
+		cmd.Env = append(cmd.Env,
+			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"RELEASE_FAIL_ARG="+failArg,
+			"RELEASE_REAL_GIT="+realGit,
+		)
+	}
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
 }
