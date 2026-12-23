@@ -108,3 +108,20 @@ func TestDeviceHandlers_DeviceClass_UnknownIsRefused(t *testing.T) {
 	assert.Equal(t, entities.DeviceClassESP32C6, stored.DeviceClass)
 	assert.Empty(t, stored.Model, "a refused update must change nothing")
 }
+
+// TestDeviceHandlers_DeviceClass_RefusalIgnoresItsText pins that the refusal
+// is classified by its type. The error text quotes the caller's value, so the
+// string-matching arms of writeProfileError would read these classes as a
+// missing profile (404) or a taken name (409).
+func TestDeviceHandlers_DeviceClass_RefusalIgnoresItsText(t *testing.T) {
+	router, _ := setupDeviceClassHandler(t)
+
+	for _, class := range []string{"not found", "duplicate"} {
+		req := httptest.NewRequest(http.MethodPost, deviceClassProfilesPath,
+			strings.NewReader(fmt.Sprintf(`{"name": "bad", "role": "iot", "device_class": %q}`, class)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	}
+}
