@@ -1066,6 +1066,17 @@ func (f ciTestFilter) skipped(rel, test string) string {
 	return ""
 }
 
+// TestCITestFilterCoversInternal: a package under internal/ that TEST_EXCLUDE
+// drops is reported, as one under pkg/ or cmd/ is.
+func TestCITestFilterCoversInternal(t *testing.T) {
+	filter := ciTestFilter{module: "example.com/x", exclude: regexp.MustCompile(`/d$`)}
+	for rel, dropped := range map[string]bool{"pkg/d": true, "cmd/d": true, "internal/d": true, "internal/e": false, "scripts/d": false} {
+		if why := filter.skipped(rel, "TestA"); (why != "") != dropped {
+			t.Errorf("skipped(%q) = %q, want a reason: %v", rel, why, dropped)
+		}
+	}
+}
+
 // checkGuardsListed compares the guard markers found in the tests with the
 // list's guards, both ways.
 func checkGuardsListed(list surfaceList, markers map[string][]string) []string {
