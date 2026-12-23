@@ -136,7 +136,16 @@ describe('CAService request bodies', () => {
     it('posts csrPem and validDays to /v1/ca/sign-csr and returns the certificate answer', async () => {
       const answer = {
         success: true,
-        data: { certificate: { serial: '0a1b', pem: 'LS0tLS1CRUdJTg==' } },
+        data: {
+          status: { success: true, message: 'certificate issued' },
+          certificate: {
+            serial: '0a1b',
+            status: 'CERTIFICATE_STATUS_VALID',
+            keyAlgorithm: 'KEY_ALGORITHM_ECDSA_P256',
+            isCa: false,
+            pem: 'LS0tLS1CRUdJTg==',
+          },
+        },
       };
       vi.mocked(mockClient.post).mockResolvedValue(answer);
 
@@ -144,7 +153,19 @@ describe('CAService request bodies', () => {
 
       expect(mockClient.post).toHaveBeenCalledTimes(1);
       expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem, validDays: 30 }, noRetry);
-      expect(result).toBe(answer);
+      expect(result).toEqual({
+        success: true,
+        data: {
+          status: { success: true, message: 'certificate issued' },
+          certificate: {
+            serial: '0a1b',
+            status: 'VALID',
+            keyAlgorithm: 'ECDSA_P256',
+            isCA: false,
+            pem: '-----BEGIN',
+          },
+        },
+      });
     });
 
     it('leaves validDays out when it is not given', async () => {
@@ -180,7 +201,7 @@ describe('CAService request bodies', () => {
 
       const result = await service.signCSR({ csrPem, validDays: 30 });
 
-      expect(result).toBe(refusal);
+      expect(result).toEqual(refusal);
     });
   });
 

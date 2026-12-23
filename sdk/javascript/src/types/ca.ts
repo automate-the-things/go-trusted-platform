@@ -79,6 +79,18 @@ export type CertificateStatus =
   | 'EXPIRED'
   | 'PENDING';
 
+/** Protobuf enum name of a certificate status (platform.v1.CertificateStatus). */
+export type CertificateStatusProtoName = `CERTIFICATE_STATUS_${CertificateStatus}`;
+
+/** Protobuf enum name of every certificate status, as answers carry it. */
+export const CERTIFICATE_STATUS_PROTO_NAMES: Readonly<Record<CertificateStatus, CertificateStatusProtoName>> = {
+  UNSPECIFIED: 'CERTIFICATE_STATUS_UNSPECIFIED',
+  VALID: 'CERTIFICATE_STATUS_VALID',
+  REVOKED: 'CERTIFICATE_STATUS_REVOKED',
+  EXPIRED: 'CERTIFICATE_STATUS_EXPIRED',
+  PENDING: 'CERTIFICATE_STATUS_PENDING',
+};
+
 /**
  * Key algorithm
  */
@@ -360,7 +372,8 @@ export interface SignCSRRequest {
 }
 
 /**
- * Answer to signCSR (201): the same certificate reply as issueCertificate.
+ * Answer to signCSR (201). The SDK maps the certificate of the wire: `status`
+ * and `keyAlgorithm` are the short names, and `pem` is the PEM text.
  */
 export type SignCSRResponse = IssueCertificateResponse;
 
