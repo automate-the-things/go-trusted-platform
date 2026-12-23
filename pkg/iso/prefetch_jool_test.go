@@ -1,3 +1,8 @@
+//go:build !fips
+
+// The mirror helpers these tests share (platformMirror, platformTestArch) are
+// in platform_apk_test.go, which a FIPS build leaves out.
+
 package iso
 
 import (
