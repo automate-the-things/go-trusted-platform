@@ -328,7 +328,7 @@ images do not start it.
 `seal-pcrs` comes from the template: `[0, 7, 9]` in the single-node
 default, `[0, 4, 7, 9]` in every Raspberry Pi template.
 On the Pi, PCR 0 is only U-Boot's version string, so the list must include
-PCR 4, the measured UKI. A board without a template of its own (`rpi400`, `cm4`,
+PCR 4, the measured UKI. A board without a template of its own (the Pi 400, `cm4`,
 `rpi3b+` and `rpi5` single-node) gets the single-node default; set `seal-pcrs`
 for it with `--overrides`.
 
