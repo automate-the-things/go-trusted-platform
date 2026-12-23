@@ -772,3 +772,31 @@ func TestListEntityTypes_RepeatedTokenRefused(t *testing.T) {
 		t.Fatal("expected DumpEntityType to refuse a repeated page token")
 	}
 }
+
+func TestListEntityTypes_LaterCountPageErrorStaysError(t *testing.T) {
+	svc := newPagingService(t, &pagingMockClient{
+		typePages: [][]string{{"users", "zones"}},
+		entityPages: map[string][][]*service.Entity{
+			"users": {entityPage(1, 2), entityPage(3)},
+			"zones": {entityPage(1)},
+		},
+		failEntityPage: map[string]int{"users": 1},
+	})
+
+	resp, err := svc.ListEntityTypes(context.Background(), &platformv1.ListEntityTypesRequest{})
+	if err != nil {
+		t.Fatalf("ListEntityTypes failed: %v", err)
+	}
+	if len(resp.EntityTypes) != 2 {
+		t.Fatalf("expected 2 entity types, got %d", len(resp.EntityTypes))
+	}
+	if got := resp.EntityTypes[0].Status; got != "error" {
+		t.Errorf("users status = %q, want error", got)
+	}
+	if got := resp.EntityTypes[1].Status; got != "active" {
+		t.Errorf("zones status = %q, want active", got)
+	}
+	if resp.ActiveTypes != 1 {
+		t.Errorf("ActiveTypes = %d, want 1", resp.ActiveTypes)
+	}
+}

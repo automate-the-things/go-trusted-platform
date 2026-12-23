@@ -944,7 +944,7 @@ func (s *Service) ListEntityTypes(ctx context.Context, req *platformv1.ListEntit
 			pageToken = nextToken
 		}
 
-		if count > 0 {
+		if typeStatus != "error" && count > 0 {
 			typeStatus = "active"
 			activeTypes++
 		}
