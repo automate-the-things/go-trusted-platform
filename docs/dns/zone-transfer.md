@@ -1,6 +1,6 @@
 # DNS Zone Transfers (AXFR)
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Outbound AXFR with the platform as primary, as served by `pkg/dns/axfr.go`.
 
 The platform DNS server is a **primary nameserver**. It serves full zone
@@ -24,10 +24,10 @@ platform never pulls a zone from an upstream primary.
 ### What "primary" means here
 
 - The platform holds the authoritative zone data in its own store (the same
-  zone/record store used by the DNS CRUD APIs and WebUI).
+  zone/record store used by the DNS API).
 - A secondary sends an `AXFR` query for a zone over **TCP**, signed with a
   configured **TSIG** key.
-- The platform validates the TSIG, then streams the full zone — the apex SOA,
+- The platform validates the TSIG, then sends the full zone in one DNS message — the apex SOA,
   every record in the zone (including any DNSSEC records), and a closing apex
   SOA, in RFC 5936 order — signing the response with the same key.
 - Any request that is not TCP, not TSIG-signed, or signed with an
@@ -37,7 +37,8 @@ platform never pulls a zone from an upstream primary.
 
 ## Where the AXFR responder lives (transport)
 
-AXFR is a **DNS-protocol operation on TCP/53**, not one of the platform's five
+AXFR is a **DNS operation over TCP** on the DNS listeners (8053 public, 9053
+internal by default), not one of the platform's five
 API protocols (REST/gRPC/QUIC/MCP/Unix). The wire responder therefore lives in
 the authoritative DNS server itself — the CoreDNS `trustedPlatform` plugin —
 which is where secondaries connect. It is **not** exposed through the API
@@ -55,7 +56,7 @@ caller outside `pkg/dns`.
 
 Zone transfers are configured under `dns.transfer`. Transfers are **off by
 default**; they are served only when `enabled: true` and at least one TSIG key
-is configured (explicit-config, fail-closed).
+is configured (fail-closed).
 
 ```yaml
 dns:
@@ -88,7 +89,7 @@ the responder stays fail-closed.
 ## Secondary (BIND) configuration example
 
 A downstream BIND secondary pulling from the platform (primary at
-`192.0.2.1`):
+`192.0.2.1`, public listener on its default port 8053):
 
 ```
 key "secondary1." {
@@ -102,7 +103,7 @@ server 192.0.2.1 {
 
 zone "example.com." {
     type secondary;
-    primaries { 192.0.2.1 key "secondary1."; };
+    primaries { 192.0.2.1 port 8053 key "secondary1."; };
     file "db.example.com.";
 };
 ```
@@ -135,20 +136,19 @@ The code reads none of this configuration:
 | Feature | Status |
 |---------|--------|
 | **IXFR** (incremental, RFC 1995) | Not implemented — an `IXFR` query is served as a full `AXFR` |
+| **Serial update on a record change** | Not implemented — a secondary that compares serials does not see a change made through the CLI or API ([records.md](records.md#soa-record-1)) |
+| **Multi-message AXFR** (RFC 5936 §2.2) | Not implemented — the whole zone is one DNS message, so a zone that does not fit in 65535 bytes cannot be transferred |
 | **NOTIFY** (RFC 1996) | Not implemented — secondaries poll on their SOA refresh timer |
 | **Secondary/slave mode** | Not implemented — the platform is primary-only and never pulls a zone |
 | **IP-based `allow-transfer` ACLs** | Not implemented — authorization is by TSIG key, not source IP |
-| **Per-zone key scoping / rate limiting** | Not implemented — a configured key may transfer any served zone |
+| **Per-zone key scoping / rate limiting** | Not implemented — a configured key may transfer every zone the listener serves; the public listener does not serve internal zones |
 | **Transfer or export over the API transports** | Not implemented — no REST, gRPC, QUIC, MCP or Unix surface, and no `platformctl` command |
-
-When any of these lands, this document and the `dns.transfer` schema must be
-updated in the same change.
 
 ## Related Documentation
 
 | Document | Description |
 |----------|-------------|
-| [Security](security.md) | DNS security model and TPM integration |
+| [Security](security.md) | DNS security controls |
 | [Zones](zones.md) | Zone management and configuration |
 | [DNSSEC](dnssec.md) | DNSSEC signing and validation |
 | [Architecture](architecture.md) | DNS system architecture |

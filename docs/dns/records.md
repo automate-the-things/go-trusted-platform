@@ -1,6 +1,6 @@
 # DNS Record Types
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The record types a platform zone stores and serves.
 
 ## Overview
@@ -35,6 +35,10 @@ The Trusted Platform DNS service supports standard DNS record types and DNSSEC e
 | **NSEC3** | Next Secure v3 | Hashed denial of existence, generated at signing when `nsec-mode: nsec3` |
 | **NSEC3PARAM** | NSEC3 parameters | Published with NSEC3 chains |
 
+When DNSSEC is enabled, `DNSSECService.SignZone` clears all six types and
+generates them again each time it signs a zone. Values that you configure for
+them, including a DS record for a child zone, do not survive signing.
+
 ## Record Structure
 
 ### RecordSet
@@ -67,6 +71,11 @@ tags. The config loader decodes through the `mapstructure` tags, which differ
 for five fields: `min_ttl`, `key_tag`, `original_ttl`, `type_covered` and
 `matching_type`. In the `dns:` section of the platform config only the
 underscore spelling is read; the hyphenated spelling is ignored.
+
+Set a `ttl` on every record in the configuration. Only the SOA falls back to the
+zone's `ttl` in query answers; any other record without one is answered with a
+TTL of 0. A record added through the CLI, REST or gRPC with no TTL gets
+`default-ttl`.
 
 ## Owner names
 
@@ -174,7 +183,7 @@ mx:
 
 ### NS Record
 
-Delegates authority to nameservers.
+Names an authoritative name server for its owner name.
 
 ```yaml
 ns:
@@ -214,7 +223,7 @@ soa:
 | `name` | string | Zone name |
 | `mname` | string | Primary nameserver FQDN |
 | `rname` | string | Admin email (`@` replaced with `.`) |
-| `serial` | uint32 | Zone serial (increment on changes) |
+| `serial` | uint32 | Zone serial; see [Serial management](#soa-record-1) |
 | `refresh` | uint32 | Seconds before refresh check |
 | `retry` | uint32 | Seconds before retry on failure |
 | `expire` | uint32 | Seconds before zone expiration |
@@ -252,17 +261,18 @@ srv:
 
 ### TXT Record
 
-Stores arbitrary text data for SPF, DKIM, domain verification.
+Stores arbitrary text data for SPF, DKIM, domain verification. The value is sent
+as one character-string, so it can hold at most 255 bytes (RFC 1035 §3.3).
 
 ```yaml
 txt:
   - name: "example.com."
-    value: "v=spf1 include:_spf.google.com ~all"
+    value: "v=spf1 mx -all"
     ttl: 3600
   - name: "_dmarc.example.com."
     value: "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com"
     ttl: 3600
-  - name: "google._domainkey.example.com."
+  - name: "mail._domainkey.example.com."
     value: "v=DKIM1; k=rsa; p=MIIBIjAN..."
     ttl: 3600
 ```
@@ -297,7 +307,7 @@ key:
 | `id` | uint64 | Key identifier |
 | `ttl` | uint32 | Time-to-live in seconds (optional) |
 
-**Algorithm Values:**
+**Algorithm values the signer supports** ([dnssec.md](dnssec.md#supported-algorithms)):
 
 | Value | Algorithm |
 |-------|-----------|
@@ -306,7 +316,6 @@ key:
 | 13 | ECDSA P-256/SHA-256 |
 | 14 | ECDSA P-384/SHA-384 |
 | 15 | Ed25519 |
-| 16 | Ed448 |
 
 ### DS Record
 
@@ -372,12 +381,12 @@ caa:
   - name: "example.com."
     flags: 0
     tag: "issue"
-    value: "letsencrypt.org"
+    value: "ca.example.net"
     ttl: 3600
   - name: "example.com."
     flags: 0
     tag: "issuewild"
-    value: "letsencrypt.org"
+    value: "ca.example.net"
     ttl: 3600
   - name: "example.com."
     flags: 0
@@ -499,7 +508,7 @@ srvRecord := dns.NewSRVRecord("_sip._tcp", "sip.example.com.", 5060, 10, 20, 360
 // DNSSEC records
 dnskeyRecord := dns.NewDNSKEYRecord("example.com.", "publickey...", 257, 3, 13, 3600)
 dsRecord := dns.NewDSRecord("child.example.com.", 12345, 13, 2, "digest...", 3600)
-rrsigRecord := dns.NewRRSIGRecord("www", "A", 13, 3, 3600, "20250201", "20250101", 12345, "example.com.", "signature...")
+rrsigRecord := dns.NewRRSIGRecord("www", "A", 13, 3, 3600, "20250201000000", "20250101000000", 12345, "example.com.", "signature...")
 
 // SOA record
 soaRecord := dns.NewSOARecord(
@@ -582,7 +591,9 @@ rrsigRecords := zone.RecordSet.RRSIGRecords
 ### SOA Record
 
 - **One per zone**: Each zone must have exactly one SOA record
-- **Serial management**: Increment serial number on every zone change
+- **Serial management**: The CLI, REST and gRPC do not raise the serial when a
+  record changes. A secondary that compares serials then does not transfer the
+  change. In Go code, raise `SOARecord.Serial` before `Save`
 - **Timing parameters**: Control zone transfer and caching behavior
 
 **Serial number conventions:**
@@ -596,8 +607,7 @@ rrsigRecords := zone.RecordSet.RRSIGRecords
 ### NS Records
 
 - **Minimum two**: Production zones should have at least 2 NS records
-- **Delegation**: NS records delegate authority for subdomains
-- **Glue records**: A records for NS servers within same zone
+- **Addresses**: Add A or AAAA records for name servers inside the zone
 
 ```yaml
 ns:
@@ -609,7 +619,7 @@ ns:
     ttl: 86400
 
 a:
-  # Glue records for nameservers
+  # Addresses of the name servers
   - name: "ns1"
     value: "192.0.2.10"
     ttl: 86400
@@ -621,27 +631,30 @@ a:
 ### DNSKEY Record
 
 - **Key types**: KSK (257) for signing DNSKEY RRset, ZSK (256) for other records
-- **Key rotation**: Maintain overlap periods when rotating keys
-- **Algorithm selection**: Use ECDSA (13, 14) or EdDSA (15, 16) for new zones
+- **Key rotation**: See [dnssec-rollover.md](dnssec-rollover.md)
+- **Algorithm selection**: Use ECDSA (13, 14) or Ed25519 (15) for new zones
 
 ### DS Record
 
 - **Parent zone**: DS records are published in parent zone
 - **Chain of trust**: Links child zone DNSKEY to parent zone
-- **Digest algorithm**: SHA-256 (2) recommended, SHA-384 (4) for higher security
+- **Digest algorithm**: The signer generates SHA-256 (2) digests
 
 ### RRSIG Record
 
-- **Signature validity**: Set appropriate expiration windows
-- **Covered types**: Each record type gets its own RRSIG
-- **Inception/expiration**: Use absolute timestamps
+- **Signature validity**: Set by the `dnssec:` configuration ([dnssec.md](dnssec.md#configuration))
+- **Covered types**: Each RRset (owner name and type) gets its own RRSIG
+- **Inception/expiration**: Absolute UTC timestamps
 
-## Records Without a CLI
+## Managing Records
 
 `platformctl dns record` ([cli.md](cli.md)) adds, updates, lists, reads and
 deletes records. The API equivalents are REST `/api/v1/dns/zones/{zone}/records`
-or gRPC `DNSService`; [api-reference-rest.md](api-reference-rest.md) has the
-request bodies. REST has no record update route: delete and re-add.
+(`PUT` updates a record) and gRPC `DNSService`;
+[api-reference-rest.md](api-reference-rest.md) has the request bodies.
+
+These paths accept A, AAAA, CNAME, MX, NS, TXT, SRV, CAA and TLSA records. They
+refuse SOA and the DNSSEC types.
 
 ## See Also
 

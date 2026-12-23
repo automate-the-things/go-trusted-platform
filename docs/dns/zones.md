@@ -1,6 +1,6 @@
 # DNS Zone Management
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The zone model and zone management.
 
 ## Overview
@@ -11,47 +11,38 @@ The Trusted Platform DNS service provides authoritative DNS for internal and pub
 
 ### Internal Zones
 
-Internal zones use private TLDs that are not registered with IANA. These zones are only resolvable within your private network.
-
-An internal zone's TLD must not appear in the IANA root list (`IsTLD`,
-`pkg/dns/tld.go`). `.home.arpa` does not qualify: its TLD, `arpa`, is in that list.
+An internal zone has `internal: true`. The internal listener answers it; the
+public listener does not. It normally uses a TLD that is not in the IANA root
+list:
 
 | TLD | Use Case |
 |-----|----------|
-| `.internal` | Recommended private TLD (ICANN reserved, 2024) |
-| `.local` | mDNS/Bonjour (may conflict with multicast DNS) |
+| `.internal` | Reserved by ICANN for private use |
+| `.local` | Used by mDNS (RFC 6762); may conflict with it |
 | `.lan` | Common private network TLD |
 | `.corp` | Corporate internal networks |
 
-**Security characteristics:**
-- Only accepts registrations from private IP addresses
-- Isolated from public DNS queries
-- No external delegation
-
 ### Public Zones
 
-Public zones use IANA-registered TLDs and are resolvable from the public internet.
+A public zone has `internal: false`, and the public listener answers it.
+Resolvers on the internet find it only when the parent zone delegates the
+domain to your name servers.
 
-| Validation | Requirement |
-|------------|-------------|
-| TLD | Must be a valid IANA TLD |
-| IP Address | Must be a public (non-private) IP |
-| Ownership | Domain must be delegated to your nameservers |
-
-**Security characteristics:**
-- Validates TLD against IANA registry
-- Rejects private IP addresses
-- Supports DNSSEC signing
-
-### Zone Isolation
+### Listeners and Registration Checks
 
 | Property | Internal Zone | Public Zone |
 |----------|---------------|-------------|
-| Server Port | Configurable (default 9053) | Configurable (default 8053) |
-| Forwarders | Private DNS servers | Public DNS (8.8.8.8, 4.4.4.4) |
-| IP Validation | Private subnets only | Public IPs only |
-| TLD Validation | Non-IANA TLDs | IANA TLDs |
-| Query Scope | Internal network | Public internet |
+| Configuration key | `dns.internal` | `dns.public` |
+| Default port | 9053 (`DefaultInternalPort`) | 8053 (`DefaultPublicPort`) |
+| Address accepted by `Register` | RFC 1918 IPv4 only | Any address outside RFC 1918 |
+| TLD accepted by `Register` | Not in the IANA root list | In the IANA root list (`IsTLD`) |
+
+`Service.Register` makes the address and TLD checks for names under the two
+configured zones. Creating a zone or adding a record through the CLI, REST or
+gRPC does not make them.
+
+Both kinds of zone are signed when DNSSEC is enabled
+([dnssec.md](dnssec.md#configuration)).
 
 ## Zone Structure
 
@@ -70,19 +61,23 @@ type Zone struct {
     Internal    bool      // True for internal zones, false for public
     CreatedAt   time.Time
     UpdatedAt   time.Time
+
+    // Template address records held back because no public address is configured
+    PendingAddressRecords []string
 }
 ```
 
 | Field | Description | Required |
 |-------|-------------|----------|
-| `id` | Unique identifier generated from zone name hash | Auto |
+| `id` | Hash of the zone name; leave it out of the configuration, because the lookups use the hash | Auto |
 | `name` | FQDN with trailing dot | Yes |
-| `tenant_id` | Tenant identifier for multi-tenant isolation | Yes |
+| `tenant_id` | Tenant that owns the zone; the DNS service fills it in | Auto |
 | `ttl` | Default TTL in seconds | Yes |
-| `ksk`, `zsk` | Per-zone DNSSEC key overrides; absent means the `dnssec:` defaults (`pkg/dns/entities/zone.go:30`) | No |
+| `ksk`, `zsk` | Per-zone DNSSEC key overrides; absent means the `dnssec:` defaults | No |
 | `records` | SOA, NS, A, AAAA, CAA, CNAME, MX, TXT, SRV, TLSA, DNSKEY, DS, RRSIG, NSEC, NSEC3, NSEC3PARAM | Yes |
 | `description` | Zone description | No |
-| `internal` | Internal zone flag | Yes |
+| `internal` | Internal zone flag; `false` when absent | No |
+| `pending_address_records` | `A/<name>` and `AAAA/<name>` entries for template records held back; see [Macro Expansion](#macro-expansion) | Auto |
 
 ### Zone Ownership
 
@@ -98,7 +93,7 @@ func (z *Zone) IsOwnedBy(tenantID string) bool {
 - Zones are assigned the DNS service's own TenantID on creation (the tenant the
   daemon configured it with; the caller's tenant is not consulted)
 - Zone reads and modifications refuse a zone another tenant owns
-  (`pkg/dns/service.go:174`)
+  (`Service.authorizeZoneAccess`, `ErrUnauthorizedZoneAccess`)
 - DNSSEC key IDs are tenant-scoped: `dnssec_{tenantID}_{zoneName}_{keyType}`
 
 ### SOA Record Requirements
@@ -118,12 +113,12 @@ soa:
   ttl: 3600                            # SOA record TTL
 ```
 
-The config loader reads `min_ttl`, the field's `mapstructure` tag
-(`pkg/dns/entities/records.go:115`); a `min-ttl:` key is silently ignored.
+The config loader reads `min_ttl`, the `mapstructure` tag of
+`SOARecord.MinimumTTL`; a `min-ttl:` key is silently ignored.
 
 ### NS Record Configuration
 
-NS records delegate authority for the zone:
+NS records at the zone's own name list its name servers:
 
 ```yaml
 ns:
@@ -180,47 +175,45 @@ err := dnsService.Save(ctx, zone)
 
 ### Loading Default Zones from Config
 
-Zones are automatically loaded from the platform configuration at startup:
-
-```yaml
-dns:
-  internal:
-    zone:
-      # Zone configuration loaded at startup
-  public:
-    zone:
-      # Zone configuration loaded at startup
-```
+At startup the service stores the zones under `dns.internal.zone` and
+`dns.public.zone` when they are not stored yet. After that the stored zone is
+used, and later changes to its records in the configuration are not applied.
 
 ### Zone Registration Flow
 
-The `Register` function handles zone and record creation:
+`Service.Register` adds an address record for a host name:
 
-1. **Validate registration is allowed** - `allow-registration` must be true
-2. **Validate the IP** - `ErrInvalidIPAddress` if it does not parse
-3. **Parse FQDN** - Extract hostname, subdomains, root domain, TLD
-4. **Configured zones first** - an FQDN under the `internal` zone needs a private
-   IP and a non-IANA TLD; one under the `public` zone needs a public IP and an
-   IANA TLD. A match registers the record in that zone.
-5. **Otherwise a new zone** - `allow-external-registration` (IANA TLD) or
-   `allow-internal-registration` (other TLD) must be true, and the root domain
-   must not already be a zone (`ErrZoneAlreadyExists`)
-6. **Persist** - the zone is saved to the datastore
+1. `allow-registration` must be true (`ErrRegistrationDisabled`).
+2. The address must parse (`ErrInvalidIPAddress`).
+3. The name is split at its registrable domain, for example `example.com`
+   (`ParseDomainName`, `ErrParsingDomainName`). The label directly below it, if
+   more labels follow to the left, belongs to the zone: `myhost.example.com` is
+   `myhost` in `example.com.`, and `a.b.example.com` is `a` in
+   `b.example.com.`.
+4. A name under a configured zone must pass the address and TLD checks in
+   [Listeners and Registration Checks](#listeners-and-registration-checks).
+5. For any other name, `allow-external-registration` (IANA TLD) or
+   `allow-internal-registration` (other TLD) must be true.
+6. When the zone from step 3 is a configured zone, an A or AAAA record is added
+   to it. Otherwise a new zone is created with an SOA, an NS record and address
+   records for the apex, `ns1` and the host. `ErrZoneAlreadyExists` is returned
+   when that zone is already stored.
+7. The zone is signed when DNSSEC is enabled, and saved.
+
+A zone that `Register` creates is always an internal zone. The returned zone is
+nil on success, so read it with `Service.Zone`:
 
 ```go
-// Register creates zone or adds record based on FQDN
-zone, err := dnsService.Register(ctx, "myhost.example.internal", "192.0.2.100")
+if _, err := dnsService.Register(ctx, "myhost.example.com", "203.0.113.10"); err != nil {
+    return err
+}
+zone, err := dnsService.Zone(ctx, "example.com")
 ```
 
 ### Zone Persistence
 
-Zones are persisted to the configured datastore:
-
-| Storage | Key Format |
-|---------|------------|
-| Partition | `dns/zones` |
-| Key | Zone ID (hash of zone name) |
-| Serialization | JSON or configured serializer |
+Zones are stored in the platform database through go-quicbaas, keyed by the
+zone ID.
 
 ## Configuration Examples
 
@@ -237,7 +230,6 @@ dns:
       - "192.0.2.1"
       - "198.51.100.1"
     zone:
-      id: 2
       name: "example.internal."
       ttl: 3600
       description: "Internal zone for example.internal"
@@ -289,7 +281,6 @@ dns:
       - "4.4.4.4"
       - "8.8.8.8"
     zone:
-      id: 1
       name: "example.com."
       ttl: 3600
       description: "Public zone for example.com"
@@ -319,7 +310,7 @@ dns:
           - name: "ns2"
             value: "${PUBLIC_IPv4}"
             ttl: 3600
-          - name: "www"
+          - name: "mail"
             value: "${PUBLIC_IPv4}"
             ttl: 3600
         cname:
@@ -333,18 +324,22 @@ dns:
             ttl: 3600
         txt:
           - name: "example.com."
-            value: "v=spf1 include:_spf.google.com ~all"
+            value: "v=spf1 mx -all"
             ttl: 3600
 ```
 
 ### Macro Expansion
 
-Configuration values support macro expansion (`pkg/dns/macros.go`):
+Macros (`pkg/dns/macros.go`) are expanded once, when a configured zone is first
+stored. They work in the owner name and the value of A, AAAA, CNAME, MX, NS and
+TXT records, and in the owner name and target of SRV records. SOA, CAA and TLSA
+records are not expanded. An unknown macro becomes an empty string.
 
 | Macro | Description | Example |
 |-------|-------------|---------|
 | `${PUBLIC_IPv4}`, `${PUBLIC_IPv6}` | Public address | `203.0.113.10` |
 | `${PRIVATE_IPv4}`, `${PRIVATE_IPv6}` | Private address | `192.0.2.10` |
+| `${PREFERRED_IP}` | The host's preferred IPv4 address (`util.PreferredIPv4`) | `192.0.2.10` |
 | `${HOSTNAME}` | System hostname | `server01` |
 | `${PUBLIC_DOMAIN}`, `${PRIVATE_DOMAIN}`, `${PUBLIC_FQDN}`, `${PRIVATE_FQDN}` | Domain names | `example.com` |
 
@@ -352,22 +347,27 @@ The domain and FQDN macros are set only when that server (`dns.public`,
 `dns.internal`) is configured. If the local hostname cannot be read, DNS
 startup fails with `ErrHostnameLookup`.
 
+An A or AAAA record whose address is empty after expansion is held back, not
+served. This happens to a `${PUBLIC_IPv4}` record when no public address is
+configured. The record is added at a later start, once the address is
+configured, unless you have set or deleted that name in the meantime.
+
 ```yaml
 a:
   - name: "ns1"
-    value: "${PUBLIC_IPv4}"  # Expanded at runtime
+    value: "${PUBLIC_IPv4}"
     ttl: 3600
   - name: "${HOSTNAME}"      # Creates record for this host
     value: "${PRIVATE_IPv4}"
     ttl: 3600
 ```
 
-## Zone Operations Without a CLI
+## Managing Zones
 
 `platformctl dns zone` and `platformctl dns record` ([cli.md](cli.md)) manage
-zones and records. The same CRUD is available through REST `/api/v1/dns/zones` or gRPC `DNSService`; host registration
-is `POST /api/v1/dns/register`. [api-reference-rest.md](api-reference-rest.md)
-has the request bodies.
+zones and records. REST `/api/v1/dns/zones` and gRPC `DNSService` offer the same
+operations; host registration is `POST /api/v1/dns/register`.
+[api-reference-rest.md](api-reference-rest.md) has the request bodies.
 
 ## Error Handling
 
@@ -375,12 +375,13 @@ has the request bodies.
 |-------|-------------|
 | `ErrZoneAlreadyExists` | Zone with this name already exists |
 | `ErrZoneNotFound` | Requested zone does not exist |
+| `ErrUnauthorizedZoneAccess` | The zone belongs to another tenant |
 | `ErrParsingDomainName` | Failed to parse FQDN |
 | `ErrInvalidIPAddress` | IP address format is invalid |
-| `ErrInvalidPrivateIP` | Private IP required for internal zone |
-| `ErrInvalidPublicIP` | Public IP required for public zone |
-| `ErrInvalidPrivateTLD` | Cannot use IANA TLD for internal zone |
-| `ErrInvalidPublicTLD` | Must use IANA TLD for public zone |
+| `ErrInvalidPrivateIP` | `Register`: an RFC 1918 address is required under the internal zone |
+| `ErrInvalidPublicIP` | `Register`: an RFC 1918 address is refused under the public zone |
+| `ErrInvalidPrivateTLD` | `Register`: the internal zone has an IANA TLD |
+| `ErrInvalidPublicTLD` | `Register`: the public zone does not have an IANA TLD |
 | `ErrRegistrationDisabled` | Zone registration is disabled |
 | `ErrExternalRegistrationDisabled` | External zone registration disabled |
 | `ErrInternalRegistrationDisabled` | Internal zone registration disabled |

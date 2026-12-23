@@ -1,6 +1,6 @@
 # DNSSEC Key Rollover
 
-> **Status: REFERENCE** · Last verified: 2026-10-19
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > DNSSEC key rollover is **not implemented**. This page states what `pkg/dns` does with zone keys today and what a rollover would need.
 
 ## What the code does
@@ -10,10 +10,10 @@ and scoped by tenant and zone ([dnssec.md](dnssec.md)).
 
 | Step | Code | Behaviour |
 |------|------|-----------|
-| First sign | `DNSSECService.SignZone`, `pkg/dns/dnssec.go:296` | `LoadKeys` fails, so `generateKeysXKMS` creates a KSK and a ZSK |
-| Every later sign | same | Loads the two keys, clears every DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM and DS record, then publishes the two DNSKEYs and re-signs |
+| First sign | `DNSSECService.SignZone` (`pkg/dns/dnssec.go`) | `LoadKeys` fails, so `generateKeysXKMS` creates a KSK and a ZSK |
+| Every later sign | same | Loads the two keys and checks each pair, replaces a stored key whose key tag is 0, clears every DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM and DS record, then publishes the two DNSKEYs and re-signs |
 | DS record | `GenerateDS` | One DS for the current KSK, added to the zone itself; nothing sends it to a parent |
-| Key replacement | `DNSSECService.PrepareKeyRollover`, `pkg/dns/dnssec.go:1210` | Deletes the KSK or ZSK, then generates a new one: the key store holds one key per tenant, zone and type, so the new key cannot be generated beside the old one. A failed delete is returned and the current key kept; a failed generation after the delete returns `ErrRolloverKeyDeleted`, since the zone then has no key of that type. Only tests call it; no API route, CLI verb or scheduler reaches it |
+| Key replacement | `DNSSECService.PrepareKeyRollover` (`pkg/dns/dnssec.go`) | Deletes the KSK or ZSK, then generates a new one: the key store holds one key per tenant, zone and type, so the new key cannot be generated beside the old one. A failed delete is returned and the current key kept; a failed generation after the delete returns `ErrRolloverKeyDeleted`, since the zone then has no key of that type. The new key uses the global algorithm, not the zone's own key configuration. Only tests call it; no API route, CLI verb or scheduler reaches it |
 
 `dnssec.ksk.lifetime` and `dnssec.zsk.lifetime` are validated at startup
 (`ErrInvalidKeyLifetime` unless a positive duration) but nothing schedules a
