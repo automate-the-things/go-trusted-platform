@@ -22,6 +22,8 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	grpccreds "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
@@ -123,7 +125,7 @@ func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicb
 		}
 		logger.Info("gRPC TCP server: mTLS authentication enabled")
 		return grpcAuthSelection{
-			unary:    MTLSUnaryInterceptor(interceptorCfg),
+			unary:    refuseMTLSShutdown(MTLSUnaryInterceptor(interceptorCfg)),
 			stream:   MTLSStreamInterceptor(interceptorCfg),
 			required: true,
 		}, nil
@@ -171,6 +173,29 @@ func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicb
 		validator: local,
 		required:  true,
 	}, nil
+}
+
+// ErrMTLSShutdownRefused is returned when a caller authenticated only by its
+// client certificate calls PlatformDaemon/Shutdown.
+type ErrMTLSShutdownRefused struct{}
+
+func (ErrMTLSShutdownRefused) Error() string {
+	return "shutdown requires a platform:admin token or a root caller on the Unix socket; a client certificate does not authorize it"
+}
+
+// refuseMTLSShutdown wraps the mTLS unary interceptor so that Shutdown answers
+// PermissionDenied once the caller is authenticated: a client certificate
+// carries no scopes, so it cannot prove the platform:admin the method catalog
+// asks. An unauthenticated caller still gets the interceptor's own refusal.
+func refuseMTLSShutdown(authenticate grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if info.FullMethod == platformv1.PlatformDaemon_Shutdown_FullMethodName {
+			handler = func(context.Context, any) (any, error) {
+				return nil, status.Error(codes.PermissionDenied, ErrMTLSShutdownRefused{}.Error())
+			}
+		}
+		return authenticate(ctx, req, info, handler)
+	}
 }
 
 // selectQUICAuth decides how the QUIC transport authenticates callers. It
@@ -249,7 +274,8 @@ func selectQUICAuth(config *Config, shared *platformTokenValidator, pep quicbaas
 // mtlsOperatorScope is the grant of a principal authenticated by an mTLS
 // client certificate. The daemon's client CA pool admits only operator
 // certificates (the admin bundle /init issues), and gRPC and REST authorize
-// such a caller for every operation without a scope check, so QUIC grants the
+// such a caller for every operation without a scope check (gRPC refuses it
+// Shutdown only, see refuseMTLSShutdown), so QUIC grants the
 // same authority rather than refusing the operator its own platform. The
 // operator certificate also holds the admin role (common.ROLE_ADMIN), so
 // admin-gated routes (the registry image routes SetRegistryHandlers mounts)

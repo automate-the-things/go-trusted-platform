@@ -211,7 +211,10 @@ The gRPC `PlatformDaemon/Shutdown` in `serve` follows the same policy: it
 needs `graceful: true` (proto3 has no default, so an unset `graceful` is
 false), answers `InvalidArgument` for `graceful: false` or a non-zero
 `timeoutSeconds` with the node still running, and on success signals the
-serve loop, so the process stops as on the REST route. The route answers 503,
+serve loop, so the process stops as on the REST route. The gRPC call needs a
+token with `platform:admin`, or a root peer on the Unix socket: a non-root
+local peer and a caller authenticated only by its mTLS client certificate
+both get `PermissionDenied`, and no stop starts. The REST route answers 503,
 and the capabilities listing shows it as `platform-shutdown`, when no daemon
 is wired; `POST /api/v1/platform/config/reload` does the same as
 `platform-config-reload` when no config reloader is wired.
