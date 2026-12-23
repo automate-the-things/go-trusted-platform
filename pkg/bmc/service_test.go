@@ -519,12 +519,28 @@ type builtClient struct {
 }
 
 // recordingFactory builds a new MockClient per call and records each one.
-// When hook is set it runs before the client is returned.
+// When hook is set it runs before the client is returned; onClose, when set,
+// runs in each client's Close.
+// lifecycleClient is a MockClient whose Close runs onClose first, so a test
+// can hold a close open.
+type lifecycleClient struct {
+	*MockClient
+	onClose func()
+}
+
+func (c *lifecycleClient) Close() error {
+	if c.onClose != nil {
+		c.onClose()
+	}
+	return c.MockClient.Close()
+}
+
 type recordingFactory struct {
 	mu       sync.Mutex
 	built    []builtClient
 	closeErr error
 	hook     func(config *Config)
+	onClose  func()
 }
 
 func (f *recordingFactory) NewClient(config *Config) (Client, error) {
@@ -539,7 +555,7 @@ func (f *recordingFactory) NewClient(config *Config) (Client, error) {
 	defer f.mu.Unlock()
 	client.CloseErr = f.closeErr
 	f.built = append(f.built, builtClient{client: client, address: config.Address})
-	return client, nil
+	return &lifecycleClient{MockClient: client, onClose: f.onClose}, nil
 }
 
 func (f *recordingFactory) snapshot() []builtClient {
@@ -555,6 +571,14 @@ func newInvalidateService(t *testing.T, factory *recordingFactory, store *invali
 		t.Fatalf("NewService() error: %v", err)
 	}
 	return svc
+}
+
+// isCached reports whether the service holds a client for the profile.
+func isCached(svc *Service, id uint64) bool {
+	svc.cacheMu.Lock()
+	defer svc.cacheMu.Unlock()
+	_, ok := svc.clients[id]
+	return ok
 }
 
 func TestService_Invalidate(t *testing.T) {
@@ -637,7 +661,7 @@ func TestService_Invalidate_CloseError(t *testing.T) {
 		t.Fatalf("PowerStatus() error: %v", err)
 	}
 	svc.Invalidate(1)
-	if _, ok := svc.clients.Load(uint64(1)); ok {
+	if isCached(svc, 1) {
 		t.Fatal("client still cached after a failed close")
 	}
 	if _, err := svc.PowerStatus(ctx, 1); err != nil {
@@ -756,6 +780,60 @@ func TestService_Invalidate_Concurrent(t *testing.T) {
 	for i, b := range factory.snapshot() {
 		if got := b.client.CloseCalls(); got != 1 {
 			t.Errorf("client %d (%s) closed %d times, want 1", i, b.address, got)
+		}
+	}
+}
+
+// A client that replaces one being closed by Service.Close must stay cached:
+// removing it without closing it would leak its BMC session.
+func TestService_Close_KeepsConcurrentReplacement(t *testing.T) {
+	ctx := context.Background()
+	closing := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	factory := &recordingFactory{onClose: func() {
+		once.Do(func() {
+			close(closing)
+			<-release
+		})
+	}}
+	store := &invalidateStore{configs: map[uint64]*Config{
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
+	}}
+	svc := newInvalidateService(t, factory, store)
+	if _, err := svc.PowerStatus(ctx, 1); err != nil {
+		t.Fatalf("PowerStatus() error: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- svc.Close() }()
+
+	// Close is inside the first client's Close: drop the profile and cache a
+	// replacement.
+	<-closing
+	svc.Invalidate(1)
+	_, statusErr := svc.PowerStatus(ctx, 1)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+	if statusErr != nil {
+		t.Fatalf("PowerStatus() during Close error: %v", statusErr)
+	}
+
+	built := factory.snapshot()
+	if len(built) != 2 {
+		t.Fatalf("built %d clients, want 2", len(built))
+	}
+	if !isCached(svc, 1) {
+		t.Error("replacement client left the cache without being closed")
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("second Close() error: %v", err)
+	}
+	for i, b := range built {
+		if got := b.client.CloseCalls(); got != 1 {
+			t.Errorf("client %d closed %d times, want 1", i, got)
 		}
 	}
 }

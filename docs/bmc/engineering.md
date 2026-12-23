@@ -531,8 +531,11 @@ Non-negotiable, and enforced by signature rather than convention:
 
 ## 9. Concurrency
 
-- `Service.clients` is a `sync.Map`; `clientFor` uses `LoadOrStore` and closes
-  the losing duplicate. No mutex is held across a network dial.
+- `Service.clients` is a map guarded by `cacheMu`. `clientFor` caches the first
+  client built for a profile and closes the losing duplicate. `Invalidate` and
+  `Close` take clients out under the mutex, so exactly one of them closes each
+  client; a replacement cached while `Close` runs stays cached. No mutex is
+  held across a network dial or a client close.
 - `ipmiClient` is shared by every caller of a profile, so its lifecycle is
   locked in two layers. `openMu` serialises lazy establishment (`ensureOpen`,
   `ensureRedfishClient`), so concurrent first callers open exactly one RMCP+
