@@ -34,7 +34,7 @@ import {
   KEY_ALGORITHM_PROTO_NAMES,
   REVOCATION_REASON_PROTO_NAMES,
 } from '../types/ca.js';
-import { decodeTextBytes } from './wire-bytes.js';
+import { decodeTextBytes, encodeTextBytes } from './wire-bytes.js';
 import { decodeEnum, encodeEnum } from './wire-enum.js';
 
 /**
@@ -233,7 +233,12 @@ export class CAService extends BaseService {
    * @returns Verification result; `revoked` is set only when verifyRevocation was
    */
   async verifyCertificate(request: VerifyCertificateRequest): Promise<ApiResponse<VerifyCertificateResponse>> {
-    const response = await this.client.post<VerifyCertificateResponse>(this.buildUrl('/certificates/verify'), request);
+    // certificate_pem is a bytes field, which protojson reads as base64.
+    const body: VerifyCertificateRequest = { ...request };
+    if (request.certificatePem !== undefined) {
+      body.certificatePem = encodeTextBytes(request.certificatePem);
+    }
+    const response = await this.client.post<VerifyCertificateResponse>(this.buildUrl('/certificates/verify'), body);
     if (!response.data) {
       return response;
     }

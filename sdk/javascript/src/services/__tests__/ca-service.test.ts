@@ -224,10 +224,35 @@ describe('CAService request bodies', () => {
       const result = await service.verifyCertificate({ certificatePem: 'pem', verifyRevocation: true });
 
       expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/certificates/verify', {
-        certificatePem: 'pem',
+        certificatePem: 'cGVt',
         verifyRevocation: true,
       });
       expect(result.data?.revoked).toBe(true);
+    });
+
+    // certificate_pem is a bytes field: TestSDKJSVerifyCertificateBody sends
+    // this encoding through the real decoder and has PEM text refused.
+    it('sends a PEM certificate as the base64 of its text and leaves the request alone', async () => {
+      const certificatePem = `-----BEGIN CERTIFICATE-----
+MIIBTzCCAQGgAwIBAgIUEA9HqXq0vBM0A34mJanuUUlS+uwwBQYDK2VwMB0xGzAZ
+BgNVBAMMEnZlcmlmeS5leGFtcGxlLmNvbTAeFw0yNjEyMjMxMTQ5NTNaFw0zNjEy
+MjAxMTQ5NTNaMB0xGzAZBgNVBAMMEnZlcmlmeS5leGFtcGxlLmNvbTAqMAUGAytl
+cAMhAM+mmbML1oNLMzQAjRGNWet8EkY5DEUSb76KQAkU8ynIo1MwUTAdBgNVHQ4E
+FgQUSq9TR4lAj9WlXG0ebZEtONZ9+owwHwYDVR0jBBgwFoAUSq9TR4lAj9WlXG0e
+bZEtONZ9+owwDwYDVR0TAQH/BAUwAwEB/zAFBgMrZXADQQCqW83FPg2oi3vImFhu
+OSJz9xoumKOe4YiP+wadEtgnuQiNqS848gmcD1c+2NDi+idqcaUhnSqHDMjnFqjy
++nEN
+-----END CERTIFICATE-----
+`;
+      const request = { certificatePem, trustedRoots: ['MAA='] };
+
+      await service.verifyCertificate(request);
+
+      const body = vi.mocked(mockClient.post).mock.calls[0]?.[1] as typeof request;
+      expect(body.certificatePem).toMatch(/^[A-Za-z0-9+/]+=*$/);
+      expect(atob(body.certificatePem)).toBe(certificatePem);
+      expect(body.trustedRoots).toEqual(['MAA=']);
+      expect(request.certificatePem).toBe(certificatePem);
     });
 
     it('reports false when the requested check found no revocation', async () => {

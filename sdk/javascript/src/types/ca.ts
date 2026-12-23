@@ -381,7 +381,7 @@ export type SignCSRResponse = IssueCertificateResponse;
  * Certificate verification request
  */
 export interface VerifyCertificateRequest {
-  /** Certificate in PEM format */
+  /** Certificate as PEM text; the SDK base64-encodes it for the wire */
   certificatePem?: string;
   /** Certificate in DER format (base64) */
   certificateDer?: string;
@@ -389,7 +389,7 @@ export interface VerifyCertificateRequest {
   verifyRevocation?: boolean;
   /** Whether to verify expiration */
   verifyExpiration?: boolean;
-  /** Additional trusted roots (PEM, base64) */
+  /** Additional trusted roots, each the base64 of a DER certificate */
   trustedRoots?: string[];
 }
 
