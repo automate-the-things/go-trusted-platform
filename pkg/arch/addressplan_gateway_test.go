@@ -34,6 +34,12 @@ var gatewayFixtureDirs = []string{
 // finding, so the entry goes when the file is fixed.
 var gatewayFixtureExempt = map[string]string{
 	"pkg/sdn/gateway/commands/assembly_test.go": "open pull requests edit this file; a later slice fixes it",
+	"pkg/sdn/config_test.go": "validates pools against the reference plan, which netplan.DefaultBase " +
+		"(pkg/sdn/netplan/number.go) takes from an IPv4 /8 no documentation range can hold",
+	"pkg/sdn/networks_test.go": "asserts the control-plane subnet the reference plan derives from " +
+		"netplan.DefaultBase (pkg/sdn/netplan/number.go), an IPv4 /8",
+	"pkg/sdn/ipam/pool_test.go":      "pins the size of an IPv4 /8 pool; no documentation range is that wide",
+	"pkg/sdn/ipam/benchmark_test.go": "benchmarks an IPv4 /8 pool; no documentation range is that wide",
 }
 
 // gatewayFixtureFindings walks the *_test.go files directly in dirs below root
