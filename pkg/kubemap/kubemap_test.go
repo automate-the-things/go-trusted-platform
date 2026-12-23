@@ -593,6 +593,15 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 		{podWith("  volumes: [{name: v, projected: {defaultMode: 420.5, sources: []}}]\n"), "spec.volumes[v].projected.defaultMode"},
 		{"apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: p}\nvalue: \"10\"\n", "value"},
 		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p, deletionGracePeriodSeconds: 1.5}\nspec:\n  containers: [{name: c, image: i}]\n", "metadata.deletionGracePeriodSeconds"},
+		// A whole number outside the field's Kubernetes integer type does
+		// not decode into it: int32 fields above 2^31-1 or below -2^31,
+		// int64 fields beyond 2^63, in YAML and in JSON.
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: 2147483648}\n", "spec.maxReplicas"},
+		{`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"h"},"spec":{"maxReplicas":2147483648}}`, "spec.maxReplicas"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: -2147483649, maxReplicas: 3}\n", "spec.minReplicas"},
+		{job("  parallelism: 4294967296\n"), "spec.parallelism"},
+		{podWith("  securityContext: {runAsUser: 9223372036854775808}\n"), "spec.securityContext.runAsUser"},
+		{`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p"},"spec":{"containers":[{"name":"c","image":"i"}],"activeDeadlineSeconds":1e19}}`, "spec.activeDeadlineSeconds"},
 	} {
 		class, findings := Classify(doc(t, c.doc))
 		f, ok := findingAt(findings, c.path)
@@ -607,6 +616,19 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 	}
 	if class, findings := Classify(m); class != Native {
 		t.Errorf("JSON Service: %s %+v", class, findings)
+	}
+	// The bounds themselves fit: int32 and int64 extremes are not
+	// malformed, and an int64 field takes a value beyond int32.
+	for _, y := range []string{
+		"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {minReplicas: -2147483648, maxReplicas: 2147483647}\n",
+		podWith("  securityContext: {runAsUser: 9223372036854775807, fsGroup: 4294967296}\n  activeDeadlineSeconds: 4294967296\n"),
+		`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"h"},"spec":{"maxReplicas":2147483647}}`,
+	} {
+		for _, f := range Walk(doc(t, y)) {
+			if f.Row == rMalformed.Name() {
+				t.Errorf("%q: in-range value reported malformed: %+v", y, f)
+			}
+		}
 	}
 }
 

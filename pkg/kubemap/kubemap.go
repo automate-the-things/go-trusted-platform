@@ -297,6 +297,9 @@ type node struct {
 	elem   *node
 	// key picks a rule for each key of a map (nil: no finding).
 	key func(k string) *Rule
+	// wide marks a number field of Kubernetes type int64; any other number
+	// field is an int32.
+	wide bool
 }
 
 type walker struct {
@@ -377,7 +380,7 @@ func (n *node) wrongScalar(v any) bool {
 	}
 	switch n.shape {
 	case shapeNumber:
-		return scalarShape(v) != n.shape || !integral(v)
+		return scalarShape(v) != n.shape || !integral(v) || !inRange(v, n.wide)
 	case shapeString, shapeBool:
 		return scalarShape(v) != n.shape
 	}
@@ -394,6 +397,35 @@ func integral(v any) bool {
 	case float32:
 		f := float64(x)
 		return f == math.Trunc(f) && !math.IsInf(f, 0)
+	}
+	return true
+}
+
+// inRange is true when a decoded whole number fits the field's Kubernetes
+// integer type, int64 when wide and int32 otherwise: the API server cannot
+// decode a value outside it into the field, so the object is malformed.
+func inRange(v any, wide bool) bool {
+	// Bounds as float64 are exact: -2^31, 2^31, -2^63 and 2^63; a whole
+	// number fits when lo <= x < end.
+	lo, end, umax := float64(math.MinInt32), float64(1<<31), uint64(math.MaxInt32)
+	if wide {
+		lo, end, umax = float64(math.MinInt64), float64(1<<63), uint64(math.MaxInt64)
+	}
+	switch x := v.(type) {
+	case int:
+		return wide || (x >= math.MinInt32 && x <= math.MaxInt32)
+	case int64:
+		return wide || (x >= math.MinInt32 && x <= math.MaxInt32)
+	case uint:
+		return uint64(x) <= umax
+	case uint32:
+		return uint64(x) <= umax
+	case uint64:
+		return x <= umax
+	case float32:
+		return float64(x) >= lo && float64(x) < end
+	case float64:
+		return x >= lo && x < end
 	}
 	return true
 }
@@ -634,6 +666,8 @@ var (
 	boolNode = &node{shape: shapeBool}
 	str      = field{node: strNode}
 	num      = field{node: numNode}
+	num64Node = &node{shape: shapeNumber, wide: true}
+	num64     = field{node: num64Node}
 	boolean  = field{node: boolNode}
 	strs     = field{node: list(strNode)}
 )
