@@ -495,6 +495,27 @@ func TestAuthFactorAPIRest_IssueCertSubjectMustNameTheUser(t *testing.T) {
 		assert.Equal(t, 1, testCA.signCalls)
 	})
 
+	t.Run("the signer receives exactly the checked request", func(t *testing.T) {
+		testCA := newAuthTestCA(t)
+		h := asCaller(newHandlerWithCA(testCA), &stubAuthFactorPEP{allowed: true},
+			AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"user"}})
+		checked := generateAuthTestCSRPEM(t, "alice")
+		smuggled := generateAuthTestCSRPEMFrom(t, &x509.CertificateRequest{
+			Subject: pkix.Name{CommonName: "bob", OrganizationalUnit: []string{"t2"}},
+		})
+		rec := issueCertFor(t, h, "alice", checked+smuggled+"trailing text\n")
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		require.Equal(t, 1, testCA.signCalls)
+
+		want, _ := pem.Decode([]byte(checked))
+		require.NotNil(t, want)
+		got, rest := pem.Decode(testCA.signedPEM)
+		require.NotNil(t, got, "the signer receives a PEM block")
+		assert.Equal(t, "CERTIFICATE REQUEST", got.Type)
+		assert.Equal(t, want.Bytes, got.Bytes, "the signed DER is the checked request")
+		assert.Empty(t, rest, "nothing follows the checked request")
+	})
+
 	t.Run("the principal is resolved once", func(t *testing.T) {
 		testCA := newAuthTestCA(t)
 		h := newHandlerWithCA(testCA)

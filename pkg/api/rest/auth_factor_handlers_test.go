@@ -55,6 +55,8 @@ type authTestCA struct {
 	rootPoolErr error
 	// signCalls counts SignCSR calls.
 	signCalls int
+	// signedPEM is the request the last SignCSR call received.
+	signedPEM []byte
 }
 
 // Compile-time interface check.
@@ -105,8 +107,9 @@ func newAuthTestCA(t *testing.T) *authTestCA {
 	}
 }
 
-func (a *authTestCA) SignCSR(_ context.Context, _ []byte, _ *quicbaasca.SignOptions) (*x509.Certificate, error) {
+func (a *authTestCA) SignCSR(_ context.Context, csrPEM []byte, _ *quicbaasca.SignOptions) (*x509.Certificate, error) {
 	a.signCalls++
+	a.signedPEM = append([]byte(nil), csrPEM...)
 	if a.signErr != nil {
 		return nil, a.signErr
 	}
