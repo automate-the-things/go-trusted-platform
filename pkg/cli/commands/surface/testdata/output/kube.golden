@@ -1,0 +1,37 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/kube.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print pkg/cli/commands/kube.Report
+
+result pkg/cli/commands/kube.Report: pkg/cli/commands/kube.Report
+
+type pkg/cli/commands/kube.Finding
+  path string
+  class string
+  rule string omitempty
+  reason string
+  note string omitempty
+
+type pkg/cli/commands/kube.ObjectResult
+  source string
+  doc number omitempty
+  apiVersion string
+  kind string
+  namespace string omitempty
+  name string omitempty
+  class string
+  findings array of pkg/cli/commands/kube.Finding
+  owned array of pkg/cli/commands/kube.ObjectResult omitempty
+
+type pkg/cli/commands/kube.Report
+  version string
+  summary pkg/cli/commands/kube.Summary
+  objects array of pkg/cli/commands/kube.ObjectResult
+
+type pkg/cli/commands/kube.Summary
+  native number
+  api-front number
+  full-kubernetes number
+  unsupported number
