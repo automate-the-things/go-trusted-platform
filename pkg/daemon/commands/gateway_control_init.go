@@ -16,6 +16,7 @@ package commands
 import (
 	"context"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/viper"
 
@@ -23,9 +24,11 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
+	sdkmetering "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/metering"
 )
 
 // gatewayControlPlane bundles the two halves of the CP-side gateway
@@ -35,6 +38,10 @@ import (
 type gatewayControlPlane struct {
 	Store      *gwstate.FileStore
 	DesiredCfg *viperDesiredConfigSource
+	// Traffic keeps the per-tenant traffic totals; nil when they cannot be
+	// kept. Every router that takes telemetry shares it, so that one lock
+	// guards the totals.
+	Traffic *gatewayTrafficSink
 }
 
 // initGatewayControlPlane stands up the telemetry store under
@@ -55,6 +62,85 @@ func initGatewayControlPlane(logger *logging.Logger, a *app.App) *gatewayControl
 	return &gatewayControlPlane{
 		Store:      store,
 		DesiredCfg: &viperDesiredConfigSource{v: viper.GetViper()},
+	}
+}
+
+// initGatewayTraffic opens the per-tenant traffic totals under
+// <PlatformDir>/gateway/traffic, beside the telemetry store and never inside
+// it, and makes them part of gw. Totals are kept only for tenants the tenant
+// manager knows, so without one the gateways' counters are dropped.
+func initGatewayTraffic(logger *logging.Logger, a *app.App, gw *gatewayControlPlane, tenants *tenant.Manager) {
+	if a == nil || gw == nil {
+		return
+	}
+	if tenants == nil {
+		logger.Warn("gateway traffic totals not kept: tenant manager unavailable")
+		return
+	}
+	store, err := gwstate.NewTrafficFileStore(filepath.Join(a.PlatformDir, "gateway", "traffic"))
+	if err != nil {
+		logger.Warnf("gateway traffic totals not kept: store unavailable: %v", err)
+		return
+	}
+	gw.Traffic = &gatewayTrafficSink{logger: logger, store: store, tenants: tenants}
+}
+
+// maxTrafficEntries bounds the entries of one gateway's traffic report.
+const maxTrafficEntries = 4096
+
+// gatewayTenants is the part of the tenant manager the traffic sink uses.
+type gatewayTenants interface {
+	GetTenant(ctx context.Context, id string) (*tenant.TenantEntity, error)
+}
+
+// gatewayTrafficSink satisfies restgateway.TrafficSink: it checks a
+// gateway's report and counts it into the stored totals.
+type gatewayTrafficSink struct {
+	logger  *logging.Logger
+	store   gwstate.TrafficStore
+	tenants gatewayTenants
+}
+
+// RecordGatewayTraffic counts the entries of report that name a gateway
+// point and a known tenant. The others are dropped and logged in one line; a
+// report over maxTrafficEntries is dropped whole.
+func (s *gatewayTrafficSink) RecordGatewayTraffic(ctx context.Context, gatewayID string, report *gwstate.TrafficReport) {
+	if report == nil {
+		return
+	}
+	if len(report.Counters) > maxTrafficEntries {
+		s.logger.Warn("gateway traffic report dropped: too many entries",
+			"gateway_id", gatewayID, "entries", len(report.Counters), "limit", maxTrafficEntries)
+		return
+	}
+	accepted := &gwstate.TrafficReport{StartID: report.StartID}
+	known := make(map[string]bool)
+	var unknown []string
+	invalid := 0
+	for _, entry := range report.Counters {
+		if entry.Point.Kind != sdkmetering.PointGateway || strings.TrimSpace(entry.Point.ID) == "" {
+			invalid++
+			continue
+		}
+		ok, checked := known[entry.TenantID]
+		if !checked {
+			_, err := s.tenants.GetTenant(ctx, entry.TenantID)
+			ok = err == nil
+			known[entry.TenantID] = ok
+			if !ok {
+				unknown = append(unknown, entry.TenantID)
+			}
+		}
+		if ok {
+			accepted.Counters = append(accepted.Counters, entry)
+		}
+	}
+	if len(unknown) > 0 || invalid > 0 {
+		s.logger.Warn("gateway traffic entries dropped",
+			"gateway_id", gatewayID, "unknown_tenants", unknown, "invalid_points", invalid)
+	}
+	if err := s.store.Add(gatewayID, accepted); err != nil {
+		s.logger.Warn("gateway traffic report not fully counted", "gateway_id", gatewayID, "error", err)
 	}
 }
 
@@ -102,6 +188,9 @@ func wireGatewayControlPlane(logger *logging.Logger, d gatewayControlDaemon, gw 
 	cp := restgateway.NewControlPlane(logger, gw.Store, cfgSource, response.NewResponseWriter(logger, nil))
 	if vpnControl != nil {
 		cp.SetVPNLeaseSink(vpnControl)
+	}
+	if gw.Traffic != nil {
+		cp.SetTrafficSink(gw.Traffic)
 	}
 	// The control-plane group takes no scope guard.
 	if err := daemon.MountRESTRoutes(rest, daemon.RESTRoutes{GatewayControlPlane: cp}, nil); err != nil {

@@ -38,6 +38,7 @@ type ControlPlane struct {
 	store      gwstate.Store
 	cfgSource  DesiredConfigSource
 	vpnLeases  VPNLeaseSink
+	traffic    TrafficSink
 	respWriter response.HttpWriter
 }
 
@@ -54,6 +55,20 @@ type VPNLeaseSink interface {
 // Without one the lease routes answer 500 ErrGatewayControlNotConfigured.
 func (c *ControlPlane) SetVPNLeaseSink(sink VPNLeaseSink) {
 	c.vpnLeases = sink
+}
+
+// TrafficSink counts the per-tenant traffic counters of a gateway's report
+// into stored totals. It logs what it refuses and returns nothing: the
+// counters are cumulative, so the gateway's next report makes up for one that
+// was not counted, and the telemetry call must not fail for it.
+type TrafficSink interface {
+	RecordGatewayTraffic(ctx context.Context, gatewayID string, report *gwstate.TrafficReport)
+}
+
+// SetTrafficSink makes sink the receiver of the gateways' traffic counters.
+// Without one the counters of a report are dropped.
+func (c *ControlPlane) SetTrafficSink(sink TrafficSink) {
+	c.traffic = sink
 }
 
 // DesiredConfigSource produces the CP-side intended configuration
@@ -238,6 +253,14 @@ func (c *ControlPlane) postTelemetry(w http.ResponseWriter, r *http.Request) {
 	}
 	if !c.authorizeGatewayID(w, r, principal, snap.GatewayID) {
 		return
+	}
+	// The traffic counters are tenants' usage and no part of the gateway's
+	// state: taken out here, they reach neither the stored snapshot nor
+	// anything that is served from it.
+	traffic := snap.Traffic
+	snap.Traffic = nil
+	if traffic != nil && c.traffic != nil {
+		c.traffic.RecordGatewayTraffic(r.Context(), principal, traffic)
 	}
 	if err := c.store.Put(&snap); err != nil {
 		c.respWriter.Error500(w, r, err)

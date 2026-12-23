@@ -382,6 +382,8 @@ func (r *testHandlerRegistry) GatewayControlPlane() (restgateway.GatewayStateSto
 
 func (r *testHandlerRegistry) GatewayVPNLeases() restgateway.VPNLeaseSink { return nil }
 
+func (r *testHandlerRegistry) GatewayTraffic() restgateway.TrafficSink { return nil }
+
 // Tests
 
 func TestRegisterRoutes_NilServicesSkipped(t *testing.T) {
