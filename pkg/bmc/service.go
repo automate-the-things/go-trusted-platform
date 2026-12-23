@@ -21,14 +21,16 @@ import (
 
 // Service manages BMC client lifecycle and provides the business logic layer.
 type Service struct {
-	clients sync.Map // map[uint64]Client
-	// cacheMu orders the store of a newly built client against Invalidate,
+	// cacheMu guards clients, the client cached per profile ID: whoever
+	// removes a client under it, Invalidate or Close, is the one to close it.
+	// It also orders the store of a newly built client against Invalidate,
 	// and generation counts the Invalidate calls: clientFor stores a client
 	// only if no Invalidate ran since it began to read the configuration, so
 	// a client built from a configuration read before an Invalidate is never
 	// cached after it. One counter for the whole service keeps the state
 	// bounded however many profile IDs callers ask for.
 	cacheMu    sync.Mutex
+	clients    map[uint64]Client
 	generation uint64
 	factory    ClientFactory
 	profiles   ProfileStore
@@ -97,16 +99,16 @@ func NewService(params ServiceParams) (*Service, error) {
 // creating one if it does not already exist.
 func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, error) {
 	for {
-		if existing, ok := s.clients.Load(profileID); ok {
-			return existing.(Client), nil
-		}
-
 		// The generation is read before the configuration, so a change in it
 		// at store time means an Invalidate may have dropped a configuration
 		// this build read.
 		s.cacheMu.Lock()
+		existing, ok := s.clients[profileID]
 		generation := s.generation
 		s.cacheMu.Unlock()
+		if ok {
+			return existing, nil
+		}
 
 		// Profiles is an optional dependency (see NewService): when no profile
 		// store is wired, profile-based methods cannot resolve config and must
@@ -132,15 +134,26 @@ func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, erro
 			}
 			continue
 		}
-		// Use LoadOrStore to handle concurrent creation for the same profile.
-		actual, loaded := s.clients.LoadOrStore(profileID, client)
+		existing, ok = s.clients[profileID]
+		if !ok {
+			s.cacheLocked(profileID, client)
+		}
 		s.cacheMu.Unlock()
-		if loaded {
+		if ok {
 			// Another goroutine created the client first; close ours.
 			s.closeClient(profileID, client, "bmc: failed to close duplicate client")
+			return existing, nil
 		}
-		return actual.(Client), nil
+		return client, nil
 	}
+}
+
+// cacheLocked caches the profile's client. The caller holds cacheMu.
+func (s *Service) cacheLocked(profileID uint64, client Client) {
+	if s.clients == nil {
+		s.clients = make(map[uint64]Client)
+	}
+	s.clients[profileID] = client
 }
 
 // closeClient closes a client that is not (or no longer) cached and logs a
@@ -163,12 +176,13 @@ func (s *Service) closeClient(profileID uint64, client Client, msg string) {
 func (s *Service) Invalidate(profileID uint64) {
 	s.cacheMu.Lock()
 	s.generation++
-	cached, ok := s.clients.LoadAndDelete(profileID)
+	cached, ok := s.clients[profileID]
+	delete(s.clients, profileID)
 	s.cacheMu.Unlock()
 	if !ok {
 		return
 	}
-	s.closeClient(profileID, cached.(Client), "bmc: failed to close invalidated client")
+	s.closeClient(profileID, cached, "bmc: failed to close invalidated client")
 }
 
 // PowerOn powers on the system identified by the given profile ID.
@@ -279,16 +293,22 @@ func (s *Service) GetSystemInfo(ctx context.Context, profileID uint64) (*SystemI
 	return client.GetSystemInfo(ctx)
 }
 
-// Close closes all cached BMC clients and removes them from the cache.
+// Close removes the clients cached when it is called and closes each one,
+// returning the first close error. The removal is one step under cacheMu, so
+// Close and Invalidate never both take one client, and a replacement cached
+// while Close runs stays cached for the next Invalidate or Close. The closes
+// run without a lock held.
 func (s *Service) Close() error {
+	s.cacheMu.Lock()
+	detached := s.clients
+	s.clients = nil
+	s.cacheMu.Unlock()
+
 	var firstErr error
-	s.clients.Range(func(key, value any) bool {
-		client := value.(Client)
+	for _, client := range detached {
 		if err := client.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		s.clients.Delete(key)
-		return true
-	})
+	}
 	return firstErr
 }
