@@ -20,11 +20,6 @@ type tenantRecord interface {
 	tenantID() string
 }
 
-// listTenant is the one place a tenant's VPN records are read. It refuses an
-// empty tenant (an empty tenant never means every tenant), pages the tenant's
-// records through the TenantID index ordered by sortField, and drops any
-// record the index returns for another tenant, so a stale index entry never
-// leaks a record across tenants.
 // recordOrder is the order a VPN listing is returned in. The DAO orders
 // records within a page only, by field, so every listing sorts the whole
 // result by compare, a total order: the gateway's desired configuration and
@@ -49,6 +44,11 @@ var (
 	}}
 )
 
+// listTenant is the one place a tenant's VPN records are read. It refuses an
+// empty tenant (an empty tenant never means every tenant), pages the tenant's
+// records through the TenantID index sorted by order, and drops any record
+// the index returns for another tenant, so a stale index entry never leaks a
+// record across tenants.
 func listTenant[E tenantRecord](ctx context.Context, dao quicbaassdk.QRDBGenericDAO[E], tenantID string, order recordOrder[E]) ([]E, error) {
 	if err := validateID("tenant_id", tenantID); err != nil {
 		return nil, err

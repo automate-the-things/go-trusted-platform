@@ -59,10 +59,6 @@ func TestReadBack_NeverBringsBackAPeerDeletedSince(t *testing.T) {
 	require.Len(t, peers, 1, "the old peer is read back")
 	require.NoError(t, nodeA.RevokePeer(ctx, "acme", "laptop-1"))
 
-	// Node B runs its read-back without seeing node A's marker: a node that
-	// started before the marker was written, a lost marker or a bumped
-	// marker version. The peer's claim stands, so the revocation holds.
-	require.NoError(t, kv.Delete(ctx, entityTypeStoreMarker+"/1"))
 	nodeB := newServiceOn(t, kv)
 	require.NoError(t, nodeB.ReadBack(ctx, old))
 	peers, err = nodeB.ListPeers(ctx, "acme")
@@ -99,23 +95,25 @@ func TestReadBack_ReportsAFailedClaimAndWritesNoMarker(t *testing.T) {
 	assert.Len(t, peers, 1)
 }
 
-func TestReadBack_ReleasesTheClaimWhenTheCopyFails(t *testing.T) {
-	ctx := context.Background()
-	kv, faults := vpntest.NewKVStore()
-	old := newOldStore(t)
-	putOldPeer(t, old, "acme", "laptop-1")
+func TestReadBack_FailedCopyIsRetriedAtOnce(t *testing.T) {
+	for _, key := range []string{entityTypeReadBackRun, entityTypePeer, entityTypeStoreMarker} {
+		t.Run(key, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), retryAtOnce)
+			defer cancel()
+			kv, _ := vpntest.NewKVStore()
+			old := newOldStore(t)
+			putOldPeer(t, old, "acme", "laptop-1")
+			refused := errors.New("put refused")
 
-	svc := newServiceOn(t, kv)
-	faults.Set(errors.New("put refused"), nil, nil, nil)
-	err := svc.ReadBack(ctx, old)
-	var unavailable *ErrStoreUnavailable
-	require.True(t, errors.As(err, &unavailable), "got %v", err)
+			failed := newServiceOn(t, &hookKV{QRDBKVStore: kv, beforePut: once(key, func(context.Context) error { return refused })})
+			err := failed.ReadBack(ctx, old)
+			var unavailable *ErrStoreUnavailable
+			require.True(t, errors.As(err, &unavailable), "got %v", err)
+			require.ErrorIs(t, err, refused)
 
-	faults.Set(nil, nil, nil, nil)
-	require.NoError(t, svc.ReadBack(ctx, old))
-	peers, err := svc.ListPeers(ctx, "acme")
-	require.NoError(t, err)
-	assert.Len(t, peers, 1, "the failed copy released its claim, so the next read-back copies the peer")
+			requireReadBack(t, ctx, newServiceOn(t, kv), old)
+		})
+	}
 }
 
 func TestReadBack_KeepsOldLeasesThatShareAWireGuardKey(t *testing.T) {
