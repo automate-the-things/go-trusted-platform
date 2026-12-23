@@ -219,7 +219,7 @@ func Prepare(tpm Module, soPIN xkmssdk.Password) error {
 		return &OwnerAuthReleaseError{Cause: err}
 	}
 	if cfg := tpm.Config(); cfg.SSRK != nil {
-		cfg.SSRK.HierarchyAuth = ""
+		cfg.SSRK.HierarchyAuth = nil
 	}
 	return nil
 }
