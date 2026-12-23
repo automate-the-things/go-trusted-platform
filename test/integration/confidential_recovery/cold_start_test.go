@@ -48,11 +48,8 @@ func TestColdStart_BelowQuorumStaysSealed(t *testing.T) {
 	}
 
 	// The same share again is still one share.
-	if quorumThreshold > 1 {
-		got, err := node.Unseal(t.Context(), node.officers[0].share)
-		if err == nil && !got.Sealed {
-			t.Fatalf("a repeated share opened the barrier: %+v", got)
-		}
+	if got, err := node.Unseal(t.Context(), node.officers[0].share); err == nil && !got.Sealed {
+		t.Fatalf("a repeated share opened the barrier: %+v", got)
 	}
 
 	health, err := node.State(t.Context())
