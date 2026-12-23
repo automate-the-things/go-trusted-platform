@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/firstboot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/install"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/internal/commandtree"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/iso"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/kms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/luks"
@@ -102,6 +103,9 @@ or HTTPS with mTLS (remote).`,
 		return validateGlobalFlags()
 	},
 }
+
+// The public surface guard tests of pkg/cli/commands/surface walk this tree.
+func init() { commandtree.Root = rootCmd }
 
 // loadGlobalConfig loads the platformctl configuration into config. A
 // configuration that cannot be loaded is an error only when --config named it;
