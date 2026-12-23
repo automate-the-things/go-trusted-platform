@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TenantService } from '../tenant-service.js';
+import { UnsafeIntegerError } from '../../errors/index.js';
 import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
@@ -34,9 +35,10 @@ describe('TenantService routes', () => {
   });
 
   it('checkQuota posts to /v1/tenants/{id}/quota-check', async () => {
+    // protojson writes int64 as a decimal string.
     const answer = {
       success: true,
-      data: { tenantId: 't1', resource: 'vms', amount: 5, available: true },
+      data: { tenantId: 't1', resource: 'vms', amount: '5', available: true, message: '' },
     };
     vi.mocked(mockClient.post).mockResolvedValue(answer);
 
@@ -45,19 +47,52 @@ describe('TenantService routes', () => {
     expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(vi.mocked(mockClient.post).mock.calls[0]?.[0]).toBe('/v1/tenants/t1/quota-check');
     expect(vi.mocked(mockClient.post).mock.calls[0]?.[1]).toEqual({ resource: 'vms', amount: 5 });
-    expect(result).toBe(answer);
-    expect(result.data?.available).toBe(true);
+    expect(result).toEqual({
+      success: true,
+      data: { tenantId: 't1', resource: 'vms', amount: 5, available: true, message: '' },
+    });
+  });
+
+  it('checkQuota throws on an amount no number holds exactly', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { amount: '9007199254740993' } });
+
+    await expect(service.checkQuota({ tenantId: 't1', resource: 'vms', amount: 1 })).rejects.toThrow(
+      new UnsafeIntegerError('amount', '9007199254740993')
+    );
   });
 
   it('getDEKStatus reads /v1/tenants/{id}/dek', async () => {
-    const answer = { success: true, data: { dekStatus: { tenantId: 't1' } } };
-    vi.mocked(mockClient.get).mockResolvedValue(answer);
+    // protojson writes uint64 as a decimal string, int32 and double as numbers.
+    const plain = { tenantId: 't1', status: 'active', warningPercent: 80, usagePercent: 12.5, needsRotation: false };
+    const counters = { version: '3', usageCount: '42', bytesUsed: '0', maxUsageCount: '4294967296' };
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { dekStatus: { ...plain, ...counters, maxBytesUsed: '9007199254740991' } },
+    });
 
     const result = await service.getDEKStatus('t1');
 
     expect(mockClient.get).toHaveBeenCalledTimes(1);
     expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/tenants/t1/dek');
-    expect(result).toBe(answer);
+    expect(result.data?.dekStatus).toEqual({
+      ...plain,
+      version: 3,
+      usageCount: 42,
+      bytesUsed: 0,
+      maxUsageCount: 4294967296,
+      maxBytesUsed: Number.MAX_SAFE_INTEGER,
+    });
+  });
+
+  it('getDEKStatus throws on a limit no number holds exactly', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { dekStatus: { version: '1', maxBytesUsed: '18446744073709551615' } },
+    });
+
+    await expect(service.getDEKStatus('t1')).rejects.toThrow(
+      new UnsafeIntegerError('maxBytesUsed', '18446744073709551615')
+    );
   });
 
   it('initBarrier posts zero threshold and shares to /v1/tenants/{id}/barrier/init', async () => {

@@ -8,6 +8,7 @@ import type { ApiClient } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
+import { decodeInt64Fields } from './wire-int.js';
 import type {
   ListTenantsRequest,
   ListTenantsResponse,
@@ -262,12 +263,17 @@ export class TenantService extends BaseService {
    *
    * @param request - Check request
    * @returns Availability result
+   * @throws UnsafeIntegerError when the amount answered has no exact number
    */
   async checkQuota(request: CheckQuotaRequest): Promise<ApiResponse<CheckQuotaResponse>> {
-    return this.client.post<CheckQuotaResponse>(
+    const response = await this.client.post<CheckQuotaResponse>(
       this.buildUrl(`/${this.encodePathSegment(request.tenantId)}/quota-check`),
       { resource: request.resource, amount: request.amount }
     );
+    if (!response.data) {
+      return response;
+    }
+    return { ...response, data: decodeInt64Fields(response.data, ['amount']) };
   }
 
   // =========================================================================
@@ -292,11 +298,23 @@ export class TenantService extends BaseService {
    *
    * @param tenantId - Tenant ID
    * @returns DEK status
+   * @throws UnsafeIntegerError when a counter or limit has no exact number
    */
   async getDEKStatus(tenantId: string): Promise<ApiResponse<GetTenantDEKStatusResponse>> {
-    return this.client.get<GetTenantDEKStatusResponse>(
+    const response = await this.client.get<GetTenantDEKStatusResponse>(
       this.buildUrl(`/${this.encodePathSegment(tenantId)}/dek`)
     );
+    if (!response.data?.dekStatus) {
+      return response;
+    }
+    const dekStatus = decodeInt64Fields(response.data.dekStatus, [
+      'version',
+      'usageCount',
+      'bytesUsed',
+      'maxUsageCount',
+      'maxBytesUsed',
+    ]);
+    return { ...response, data: { ...response.data, dekStatus } };
   }
 
   // =========================================================================

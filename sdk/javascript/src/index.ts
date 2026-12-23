@@ -233,6 +233,7 @@ export {
   getErrorCodeFromStatus,
   SERVICE_NOT_CONFIGURED,
   isServiceNotConfigured,
+  UnsafeIntegerError,
 } from './errors/index.js';
 
 // =============================================================================
