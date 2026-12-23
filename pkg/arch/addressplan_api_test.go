@@ -1,6 +1,7 @@
 package arch
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -78,5 +79,36 @@ func TestAPIFixturesCarryNoPrivateAddresses(t *testing.T) {
 		count, ok := exempt[name]
 		require.True(t, ok, "exempt file %s (%s) is gone: drop its entry", name, reason)
 		require.NotZero(t, count, "exempt file %s (%s) has no private address left: drop its entry", name, reason)
+	}
+}
+
+// TestAPIFixtureFindingsSeeAddressesAfterEscapedWhitespace requires the guard
+// to report a private address that directly follows an escaped whitespace, with
+// the file and line that hold it (#3557).
+func TestAPIFixtureFindingsSeeAddressesAfterEscapedWhitespace(t *testing.T) {
+	private := netip.AddrFrom4([4]byte{10, 0, 0, 1}).String()
+	const name = "pkg/api/rest/peers_test.go"
+	for _, escape := range []string{
+		`\n`, `\r\n`, `\t`, `\v`, `\f`, `\x0a`, `\x0A`, `\x20`, `\012`, `\040`, `\u000a`, `\U0000000a`,
+	} {
+		t.Run(escape, func(t *testing.T) {
+			root := t.TempDir()
+			for _, pkg := range apiFixturePackages {
+				require.NoError(t, os.MkdirAll(filepath.Join(root, filepath.FromSlash(pkg)), 0o750))
+			}
+			write := func(addr string) {
+				source := "package rest\n\nconst peers = \"peers" + escape + addr + escape + "end\"\n"
+				require.NoError(t, os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), []byte(source), 0o600))
+			}
+
+			write(private)
+			findings, exempt := apiFixtureFindings(t, root)
+			require.Equal(t, []string{name + ":3: " + private}, findings)
+			require.Empty(t, exempt)
+
+			write("192.0.2.1")
+			findings, _ = apiFixtureFindings(t, root)
+			require.Empty(t, findings)
+		})
 	}
 }

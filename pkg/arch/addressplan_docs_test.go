@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -88,7 +89,25 @@ func isProse(name string) bool {
 	return strings.HasSuffix(name, ".md") || strings.HasSuffix(name, ".mmd")
 }
 
+// escapedWhitespace matches a Go escape sequence for a control character or a
+// space, in its letter, hex, octal and Unicode forms.
+var escapedWhitespace = regexp.MustCompile(
+	`\\(?:[abfnrtv]|0(?:1[1-5]|40)|(?:x|u00|U000000)(?:0[9a-dA-D]|20))`)
+
+// blankEscapedWhitespace replaces each escaped whitespace in Go source with
+// spaces of the same length. The last character of an escape such as \n is a
+// word character in the source, so it would hide the word boundary in front
+// of an address that starts a line of the fixture's value.
+func blankEscapedWhitespace(source string) string {
+	return escapedWhitespace.ReplaceAllStringFunc(source, func(escape string) string {
+		return strings.Repeat(" ", len(escape))
+	})
+}
+
 func privateAddressFindings(name, data string) []string {
+	if strings.HasSuffix(name, ".go") {
+		data = blankEscapedWhitespace(data)
+	}
 	var findings []string
 	for i, line := range strings.Split(data, "\n") {
 		for _, loc := range ipv4Literal.FindAllStringIndex(line, -1) {
