@@ -3,9 +3,19 @@
 # Written by the tests of pkg/cli/commands/surface with -update; review the diff.
 # build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
 
+print map from buildDeleteOutput in runDelete
+print map from buildGetOutput in registerAndPrint
+print map from buildGetOutput in runFindSerial
+print map from buildGetOutput in runGet
+print map from buildGetOutput in updateAndPrint
+print map from buildListOutput in runList
+print map from buildProfileListOutput in runProfileList
+print map from buildProfileOutput in createProfileFromTemplateAndPrint
+print map from buildProfileOutput in outputProfile
+print map from buildTemplateListOutput in listTemplatesAndPrint
+print map from buildTemplateOutput in printTemplate
 print map literal in deleteTemplateAndPrint
 print map literal in runProfileDelete
-print map[string]interface{}
 print pkg/cli/commands/device.attestCertRecordOutput
 print pkg/cli/commands/device.attestChallengeOutput
 print pkg/cli/commands/device.attestOutput
@@ -13,9 +23,19 @@ print pkg/cli/commands/device.bootCertificateOutput
 print pkg/cli/commands/device.bootDeliveryOutput
 print pkg/cli/commands/device.lifecycleOutput
 
+result map from buildDeleteOutput in runDelete: {id number, success bool, message string}
+result map from buildGetOutput in registerAndPrint: {id number, serial string, model string, hash_algo_id number, ek_cert string optional, attest_pub string optional, attest_cert string optional, signing_pub string optional}
+result map from buildGetOutput in runFindSerial: {id number, serial string, model string, hash_algo_id number, ek_cert string optional, attest_pub string optional, attest_cert string optional, signing_pub string optional}
+result map from buildGetOutput in runGet: {id number, serial string, model string, hash_algo_id number, ek_cert string optional, attest_pub string optional, attest_cert string optional, signing_pub string optional}
+result map from buildGetOutput in updateAndPrint: {id number, serial string, model string, hash_algo_id number, ek_cert string optional, attest_pub string optional, attest_cert string optional, signing_pub string optional}
+result map from buildListOutput in runList: {page number, page_size number, total number, total_pages number, devices array of pkg/cli/commands/device.deviceInfo}
+result map from buildProfileListOutput in runProfileList: {page number, page_size number, total number, total_pages number, profiles array of object of any}
+result map from buildProfileOutput in createProfileFromTemplateAndPrint: {id string, name string, model string optional, role string optional, zone string optional, ek_serial string optional, mac_address string optional, ek_cert string optional, config_bytes number optional, tls_server_name string optional, dice_device_id string optional, device_class string optional, golden_fw_hash string optional, match_rules object of any optional, pcr_baseline object of any optional, assigned bool}
+result map from buildProfileOutput in outputProfile: {id string, name string, model string optional, role string optional, zone string optional, ek_serial string optional, mac_address string optional, ek_cert string optional, config_bytes number optional, tls_server_name string optional, dice_device_id string optional, device_class string optional, golden_fw_hash string optional, match_rules object of any optional, pcr_baseline object of any optional, assigned bool}
+result map from buildTemplateListOutput in listTemplatesAndPrint: {page number, page_size number, total number, total_pages number, templates array of object of any}
+result map from buildTemplateOutput in printTemplate: {id string, name string, description string optional, role string optional, config_bytes number optional, match_rules object of any optional}
 result map literal in deleteTemplateAndPrint: {id string, deleted bool}
 result map literal in runProfileDelete: {id string, deleted bool}
-result map[string]interface{}: object of any
 result pkg/cli/commands/device.attestCertRecordOutput: pkg/cli/commands/device.attestCertRecordOutput
 result pkg/cli/commands/device.attestChallengeOutput: pkg/cli/commands/device.attestChallengeOutput
 result pkg/cli/commands/device.attestOutput: pkg/cli/commands/device.attestOutput
@@ -71,6 +91,11 @@ type pkg/cli/commands/device.bootDeliveryOutput
   admitted_vlan number
   pcr_baseline_source string
   pcr_baseline_captured bool
+
+type pkg/cli/commands/device.deviceInfo
+  id number
+  serial string
+  model string
 
 type pkg/cli/commands/device.lifecycleOutput
   id number

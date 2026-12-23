@@ -57,6 +57,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -555,8 +556,10 @@ type printedResult struct {
 }
 
 type mapLiteral struct {
-	keys  []string
-	types []types.Type
+	keys     []string
+	types    []types.Type
+	optional []bool // a key set only under a condition
+	from     string // the function that returns the map, if not a literal
 }
 
 type jsonSurface struct {
@@ -697,13 +700,22 @@ func funcDisplay(fn *types.Func) string {
 func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	defs := map[*types.Var][]ast.Expr{}
 	tuples := map[*types.Var]tupleDef{}
+	sets := map[*types.Var][]mapSet{}
+	funcs := map[string]funcSource{}
 	var calls []callSite
 	for _, p := range pkgs {
 		info := p.info
 		for _, f := range p.files {
+			var stack []ast.Node
 			ast.Inspect(f, func(n ast.Node) bool {
+				if n == nil {
+					stack = stack[:len(stack)-1]
+					return true
+				}
+				stack = append(stack, n)
 				switch n := n.(type) {
 				case *ast.AssignStmt:
+					recordMapSets(info, n, stack, sets)
 					if len(n.Lhs) == len(n.Rhs) {
 						for i, l := range n.Lhs {
 							if id, ok := l.(*ast.Ident); ok {
@@ -738,6 +750,7 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 				switch d := decl.(type) {
 				case *ast.FuncDecl:
 					if fn, _ := info.Defs[d.Name].(*types.Func); fn != nil && d.Body != nil {
+						funcs[funcKey(fn)] = funcSource{decl: d, info: info}
 						calls = walkCalls(p, fn, funcDisplay(fn), d.Body, calls)
 					}
 				case *ast.GenDecl:
@@ -761,6 +774,7 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	r := &printResolver{
 		fset:       fset,
 		defs:       defs,
+		maps:       &mapSources{defs: defs, sets: sets, funcs: funcs},
 		tuples:     tuples,
 		sinks:      map[string]map[int]string{cliPrinterPrint: {0: ""}, cliBaseOutput: {0: ""}},
 		results:    map[string]map[[2]int]string{},
@@ -879,6 +893,7 @@ type tupleDef struct {
 type printResolver struct {
 	fset       *token.FileSet
 	defs       map[*types.Var][]ast.Expr
+	maps       *mapSources
 	tuples     map[*types.Var]tupleDef
 	sinks      map[string]map[int]string      // function (or function value) -> printed parameter -> kind
 	results    map[string]map[[2]int]string   // function -> (function parameter, result) printed -> kind
@@ -910,7 +925,7 @@ func (r *printResolver) resolve(c callSite, e ast.Expr, depth int, kind string) 
 		return
 	}
 	if !types.IsInterface(t) {
-		r.out.add(r.fset, c, e, t, r.defs, r.litCount, kind)
+		r.out.add(r.fset, c, e, t, r.maps, r.litCount, kind)
 		return
 	}
 	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok && depth < 8 {
@@ -1193,7 +1208,7 @@ func paramIndex(fn *types.Func, v *types.Var) int {
 	return -1
 }
 
-func (a *jsonSurface) add(fset *token.FileSet, c callSite, e ast.Expr, t types.Type, defs map[*types.Var][]ast.Expr, litCount map[string]int, kind string) {
+func (a *jsonSurface) add(fset *token.FileSet, c callSite, e ast.Expr, t types.Type, maps *mapSources, litCount map[string]int, kind string) {
 	if p, ok := t.(*types.Pointer); ok {
 		t = p.Elem()
 	}
@@ -1209,45 +1224,243 @@ func (a *jsonSurface) add(fset *token.FileSet, c callSite, e ast.Expr, t types.T
 	if kind == kindProto {
 		name = "proto3 JSON of " + name
 		r.proto = true
-	} else if lit := mapLiteralOf(e, c.pkg.info, defs); lit != nil {
+	} else if lit, fail := mapLiteralOf(e, c.pkg.info, maps); lit != nil {
 		key := c.pkg.path + " " + c.fnName
-		litCount[key]++
 		name = "map literal in " + c.fnName
+		if lit.from != "" {
+			key += " " + lit.from
+			name = "map from " + lit.from + " in " + c.fnName
+		}
+		litCount[key]++
 		if n := litCount[key]; n > 1 {
 			name += " #" + strconv.Itoa(n)
 		}
 		r.lit = lit
+	} else if fail != "" {
+		a.unresolved = append(a.unresolved, fmt.Sprintf("%s (%s in %s: %s)", r.pos, types.ExprString(e), c.fnName, fail))
+		return
 	}
 	if _, ok := a.byFile[file][name]; !ok {
 		a.byFile[file][name] = r
 	}
 }
 
-// mapLiteralOf returns the keys of a map composite literal with constant
-// string keys, printed directly or through a variable assigned only it.
-func mapLiteralOf(e ast.Expr, info *types.Info, defs map[*types.Var][]ast.Expr) *mapLiteral {
+// mapLiteralOf returns the keys of a printed map with constant string
+// keys (see mapSources.mapOf), or why a map it follows has other keys.
+func mapLiteralOf(e ast.Expr, info *types.Info, m *mapSources) (*mapLiteral, string) {
+	return m.mapOf(e, info, 0)
+}
+
+// mapSet is an assignment m[key] = value to a map variable.
+type mapSet struct {
+	key      string
+	dynamic  bool // the key is not a constant
+	typ      types.Type
+	optional bool // under an if, switch or loop the map's declaration is not in
+}
+
+// funcSource is the declaration of a function of a scanned package.
+type funcSource struct {
+	decl *ast.FuncDecl
+	info *types.Info
+}
+
+// mapSources is what mapLiteralOf follows: the assignments of variables,
+// the constant-key assignments to map variables, and the declared
+// functions of the scanned packages.
+type mapSources struct {
+	defs  map[*types.Var][]ast.Expr
+	sets  map[*types.Var][]mapSet
+	funcs map[string]funcSource
+}
+
+// recordMapSets records the assignments to an element of a map variable.
+func recordMapSets(info *types.Info, n *ast.AssignStmt, stack []ast.Node, sets map[*types.Var][]mapSet) {
+	if n.Tok != token.ASSIGN || len(n.Lhs) != len(n.Rhs) {
+		return
+	}
+	for i, l := range n.Lhs {
+		ix, ok := ast.Unparen(l).(*ast.IndexExpr)
+		if !ok {
+			continue
+		}
+		id, ok := ast.Unparen(ix.X).(*ast.Ident)
+		if !ok {
+			continue
+		}
+		v, ok := info.Uses[id].(*types.Var)
+		if !ok {
+			continue
+		}
+		if _, ok := v.Type().Underlying().(*types.Map); !ok {
+			continue
+		}
+		set := mapSet{typ: info.TypeOf(n.Rhs[i])}
+		if tv := info.Types[ix.Index]; tv.Value != nil && tv.Value.Kind() == constant.String {
+			set.key = constant.StringVal(tv.Value)
+		} else {
+			set.dynamic = true
+		}
+		for _, s := range stack {
+			switch s.(type) {
+			case *ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.ForStmt, *ast.RangeStmt:
+				if s.Pos() > v.Pos() {
+					set.optional = true
+				}
+			}
+		}
+		sets[v] = append(sets[v], set)
+	}
+}
+
+// mapOf returns the keys of a map with string keys that e evaluates to: a
+// composite literal, a variable assigned once a literal, a make or a call,
+// with the constant-key assignments to it, or the result of a function of
+// a scanned package. It returns a reason when it follows a map whose keys
+// it cannot name, and neither when e is no map it follows.
+func (m *mapSources) mapOf(e ast.Expr, info *types.Info, depth int) (*mapLiteral, string) {
+	if depth > 8 {
+		return nil, "nested too deep"
+	}
 	e = ast.Unparen(e)
 	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
 		e = ast.Unparen(u.X)
 	}
-	if id, ok := e.(*ast.Ident); ok {
-		v, ok := info.Uses[id].(*types.Var)
-		if !ok || len(defs[v]) != 1 {
-			return nil
+	if t := info.TypeOf(e); t == nil || !stringKeyedMap(t) {
+		return nil, ""
+	}
+	switch x := e.(type) {
+	case *ast.CompositeLit:
+		return compositeKeys(x, info), ""
+	case *ast.Ident:
+		v, ok := info.Uses[x].(*types.Var)
+		if !ok || len(m.defs[v]) != 1 {
+			return nil, ""
 		}
-		e = ast.Unparen(defs[v][0])
+		var lit *mapLiteral
+		var fail string
+		switch d := ast.Unparen(m.defs[v][0]).(type) {
+		case *ast.CompositeLit:
+			lit = compositeKeys(d, info)
+		case *ast.CallExpr:
+			if b, ok := calledObject(d, info).(*types.Builtin); ok && b.Name() == "make" {
+				lit = &mapLiteral{}
+			} else {
+				lit, fail = m.mapOf(d, info, depth+1)
+			}
+		}
+		if lit == nil {
+			return nil, fail
+		}
+		return m.withSets(lit, v)
+	case *ast.CallExpr:
+		fn, ok := calledObject(x, info).(*types.Func)
+		if !ok {
+			return nil, ""
+		}
+		src, ok := m.funcs[funcKey(fn)]
+		if !ok {
+			return nil, ""
+		}
+		if sig, _ := fn.Type().(*types.Signature); sig == nil || sig.Results().Len() != 1 {
+			return nil, ""
+		}
+		lit, fail := m.returned(src, depth+1)
+		if lit == nil {
+			return nil, "the map " + funcDisplay(fn) + " returns: " + fail
+		}
+		lit.from = funcDisplay(fn)
+		return lit, ""
 	}
-	cl, ok := e.(*ast.CompositeLit)
+	return nil, ""
+}
+
+// withSets adds to lit the keys assigned to the map variable v.
+func (m *mapSources) withSets(lit *mapLiteral, v *types.Var) (*mapLiteral, string) {
+	for _, s := range m.sets[v] {
+		if s.dynamic {
+			return nil, "an element of " + v.Name() + " is set with a key that is not a constant"
+		}
+		if i := slices.Index(lit.keys, s.key); i >= 0 {
+			lit.optional[i] = lit.optional[i] && s.optional
+			continue
+		}
+		lit.keys = append(lit.keys, s.key)
+		lit.types = append(lit.types, s.typ)
+		lit.optional = append(lit.optional, s.optional)
+	}
+	return lit, ""
+}
+
+// returned merges the maps the return statements of src return: a key
+// is optional unless every return sets it unconditionally.
+func (m *mapSources) returned(src funcSource, depth int) (*mapLiteral, string) {
+	var rets []*ast.ReturnStmt
+	ast.Inspect(src.decl.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			rets = append(rets, n)
+		}
+		return true
+	})
+	var lits []*mapLiteral
+	for _, ret := range rets {
+		if len(ret.Results) != 1 {
+			return nil, "a return without its value"
+		}
+		if id, ok := ast.Unparen(ret.Results[0]).(*ast.Ident); ok {
+			if _, ok := src.info.Uses[id].(*types.Nil); ok {
+				continue
+			}
+		}
+		lit, fail := m.mapOf(ret.Results[0], src.info, depth)
+		if lit == nil {
+			if fail == "" {
+				fail = "a returned map that is no literal, make or local variable assigned once"
+			}
+			return nil, fail
+		}
+		lits = append(lits, lit)
+	}
+	if len(lits) == 0 {
+		return nil, "no returned map"
+	}
+	out := &mapLiteral{}
+	for _, lit := range lits {
+		for i, k := range lit.keys {
+			if j := slices.Index(out.keys, k); j >= 0 {
+				out.optional[j] = out.optional[j] || lit.optional[i]
+				continue
+			}
+			out.keys = append(out.keys, k)
+			out.types = append(out.types, lit.types[i])
+			out.optional = append(out.optional, lit.optional[i])
+		}
+	}
+	for j, k := range out.keys {
+		for _, lit := range lits {
+			if !slices.Contains(lit.keys, k) {
+				out.optional[j] = true
+			}
+		}
+	}
+	return out, ""
+}
+
+func stringKeyedMap(t types.Type) bool {
+	mt, ok := t.Underlying().(*types.Map)
 	if !ok {
-		return nil
+		return false
 	}
-	m, ok := info.TypeOf(cl).Underlying().(*types.Map)
-	if !ok {
-		return nil
-	}
-	if b, ok := m.Key().Underlying().(*types.Basic); !ok || b.Info()&types.IsString == 0 {
-		return nil
-	}
+	b, ok := mt.Key().Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
+}
+
+// compositeKeys returns the keys of a map composite literal, or nil when
+// a key is not a constant string.
+func compositeKeys(cl *ast.CompositeLit, info *types.Info) *mapLiteral {
 	lit := &mapLiteral{}
 	for _, el := range cl.Elts {
 		kv, ok := el.(*ast.KeyValueExpr)
@@ -1260,8 +1473,20 @@ func mapLiteralOf(e ast.Expr, info *types.Info, defs map[*types.Var][]ast.Expr) 
 		}
 		lit.keys = append(lit.keys, constant.StringVal(tv.Value))
 		lit.types = append(lit.types, info.TypeOf(kv.Value))
+		lit.optional = append(lit.optional, false)
 	}
 	return lit
+}
+
+// calledObject is the function or builtin a call names.
+func calledObject(call *ast.CallExpr, info *types.Info) types.Object {
+	switch fun := ast.Unparen(call.Fun).(type) {
+	case *ast.SelectorExpr:
+		return info.Uses[fun.Sel]
+	case *ast.Ident:
+		return info.Uses[fun]
+	}
+	return nil
 }
 
 func relPosition(p token.Position) string {
@@ -1461,6 +1686,9 @@ func (a *jsonSurface) render(file string, listed []string, tags []string) string
 			parts := make([]string, len(r.lit.keys))
 			for i, k := range r.lit.keys {
 				parts[i] = k + " " + s.shape(r.lit.types[i])
+				if r.lit.optional[i] {
+					parts[i] += " optional"
+				}
 			}
 			b.WriteString("result " + name + ": {" + strings.Join(parts, ", ") + "}\n")
 			continue
@@ -1719,5 +1947,51 @@ func showDirect() error { return writeDirect(os.Stdout) }`})
 	want := []string{"pkg/cli/commands/fx.deep", "pkg/cli/commands/fx.direct", "pkg/cli/commands/fx.shown"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("printed results through a writer parameter:\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// TestShape_ReturnedMap: a printed map built by a function is followed into
+// it; keys set under an if are optional, and a map with a key that is not a
+// constant is reported as unresolved.
+func TestShape_ReturnedMap(t *testing.T) {
+	a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import "` + surfaceModulePath + `/pkg/cli"
+type detail struct {
+	ID   int
+	Cert string
+	Tags []string
+}
+func buildOutput(d *detail) map[string]interface{} {
+	output := map[string]interface{}{
+		"id": d.ID,
+	}
+	if d.Cert != "" {
+		output["cert"] = d.Cert
+	}
+	output["tags"] = d.Tags
+	return output
+}
+func buildDynamic(d *detail) map[string]interface{} {
+	output := map[string]interface{}{"id": d.ID}
+	for _, tag := range d.Tags {
+		output[tag] = true
+	}
+	return output
+}
+func runGet(b *cli.BaseCommand, d *detail) error {
+	output := buildOutput(d)
+	return b.Output(output)
+}
+func runDynamic(b *cli.BaseCommand, d *detail) error { return b.Output(buildDynamic(d)) }`})
+	got := fixtureRender(a, "fx")
+	want := "result map from buildOutput in runGet: {id number, cert string optional, tags array of string}"
+	if !strings.Contains(got, want) {
+		t.Fatalf("the map buildOutput returns is not followed; want %q in:\n%s", want, got)
+	}
+	if strings.Contains(got, "runDynamic") {
+		t.Fatalf("a map with a dynamic key is listed:\n%s", got)
+	}
+	if len(a.unresolved) != 1 || !strings.Contains(a.unresolved[0], "buildDynamic") {
+		t.Fatalf("unresolved = %q, want the map buildDynamic returns", a.unresolved)
 	}
 }
