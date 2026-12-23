@@ -280,14 +280,14 @@ func TestEmbeddedServer_FailedStartKeepsServerWhoseShutdownFailed(t *testing.T) 
 			require.ErrorIs(t, err, shutdownErr, "the failed cleanup shutdown was discarded")
 			assert.Equal(t, 1, *shutdowns, "a failed start did not shut its server down")
 			assert.False(t, srv.IsStarted())
-			assert.True(t, srv.HoldsServer(), "a server whose cleanup failed escaped shutdown tracking")
+			assert.True(t, srv.holdsServer(), "a server whose cleanup failed escaped shutdown tracking")
 
 			require.ErrorIs(t, srv.Start(context.Background()), errEmbeddedServerHeld, "a second server was built over a held one")
 			assert.Equal(t, 1, *built)
 
 			require.NoError(t, srv.Stop(context.Background()))
 			assert.Equal(t, 2, *shutdowns, "Stop skipped the held server's shutdown")
-			assert.False(t, srv.HoldsServer())
+			assert.False(t, srv.holdsServer())
 			assert.True(t, srv.IsClosed())
 		})
 	}
@@ -322,5 +322,5 @@ func TestFactory_FailedStartKeepsEmbeddedServerWhoseStartupCleanupFailed(t *test
 	require.NoError(t, f.Stop(context.Background()))
 	assert.Equal(t, 4, *shutdowns)
 	assert.True(t, f.IsClosed())
-	assert.False(t, srv.HoldsServer())
+	assert.False(t, srv.holdsServer())
 }
