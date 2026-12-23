@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/metering"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy/metering"
 )
 
 // AuthDecision is the result of an AuthChain evaluation for one request.
