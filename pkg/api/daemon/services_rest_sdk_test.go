@@ -255,6 +255,21 @@ func TestSDKREST_DaemonServicesFilteredList(t *testing.T) {
 	require.Zero(t, stops, "reads stop nothing")
 }
 
+// TestDaemonServicesREST_AnUnparsableQueryIsBadRequest requires a list query
+// that does not parse to be 400 rather than dropped: r.URL.Query drops
+// ?types=%ZZ, which listed every service with 200 (#3463).
+func TestDaemonServicesREST_AnUnparsableQueryIsBadRequest(t *testing.T) {
+	s := newTestRESTServerForPhase35(t)
+	require.NoError(t, s.service.RegisterService(&recordingManagedService{name: "tpm"}))
+	require.NoError(t, s.service.RegisterService(&recordingManagedService{name: "dns"}))
+	allowServiceRoutes(t, s)
+	for _, query := range []string{"types=%ZZ", "statuses=%ZZ", "types=tpm&statuses=run%G0"} {
+		rec := httptest.NewRecorder()
+		s.router.ServeHTTP(rec, servicesRequest(http.MethodGet, "/api/v1/services?"+query, nil))
+		require.Equal(t, http.StatusBadRequest, rec.Code, "?%s: %s", query, rec.Body.String())
+	}
+}
+
 // serviceRPCs calls each of the two service RPCs on tpm and returns
 // their errors, keyed by RPC name.
 func serviceRPCs(ctx context.Context, client platformv1.PlatformDaemonClient) map[string]error {
