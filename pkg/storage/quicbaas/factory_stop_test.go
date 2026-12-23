@@ -280,14 +280,14 @@ func TestEmbeddedServer_FailedStartKeepsServerWhoseShutdownFailed(t *testing.T) 
 			require.ErrorIs(t, err, shutdownErr, "the failed cleanup shutdown was discarded")
 			assert.Equal(t, 1, *shutdowns, "a failed start did not shut its server down")
 			assert.False(t, srv.IsStarted())
-			assert.True(t, srv.HoldsServer(), "a server whose cleanup failed escaped shutdown tracking")
+			assert.True(t, srv.holdsServer(), "a server whose cleanup failed escaped shutdown tracking")
 
 			require.ErrorIs(t, srv.Start(context.Background()), errEmbeddedServerHeld, "a second server was built over a held one")
 			assert.Equal(t, 1, *built)
 
 			require.NoError(t, srv.Stop(context.Background()))
 			assert.Equal(t, 2, *shutdowns, "Stop skipped the held server's shutdown")
-			assert.False(t, srv.HoldsServer())
+			assert.False(t, srv.holdsServer())
 			assert.True(t, srv.IsClosed())
 		})
 	}
@@ -322,5 +322,37 @@ func TestFactory_FailedStartKeepsEmbeddedServerWhoseStartupCleanupFailed(t *test
 	require.NoError(t, f.Stop(context.Background()))
 	assert.Equal(t, 4, *shutdowns)
 	assert.True(t, f.IsClosed())
-	assert.False(t, srv.HoldsServer())
+	assert.False(t, srv.holdsServer())
+}
+
+// TestFactory_StartAgainAfterStartupCleanupSucceededLate checks that a
+// factory whose embedded server failed to start, whose first shutdown of
+// that server failed and whose rollback then shut it down, can start
+// again: the rollback closed the embedded server, so the factory puts a
+// fresh one in place and the next Start builds a new server rather than
+// answering ErrServerClosed for ever (#3481).
+func TestFactory_StartAgainAfterStartupCleanupSucceededLate(t *testing.T) {
+	cfg := TestConfig(t)
+	require.True(t, cfg.IsEmbedded())
+	startErr := errors.New("listener bind failed")
+	shutdownErr := errors.New("listener still bound")
+	shutdowns, built := failEmbeddedStart(t, startErr, shutdownErr, 1)
+	srv, err := NewEmbeddedServer(cfg, logging.DefaultLogger())
+	require.NoError(t, err)
+	f := &Factory{config: cfg, logger: logging.DefaultLogger(), embeddedServer: srv, client: &Client{}}
+
+	err = f.Start(context.Background())
+	require.ErrorIs(t, err, startErr, "the start error was lost")
+	require.ErrorIs(t, err, shutdownErr, "the failed start-up cleanup was discarded")
+	assert.Equal(t, 2, *shutdowns, "the rollback did not shut the held server down again")
+	assert.False(t, f.IsClosed())
+	assert.False(t, srv.holdsServer())
+
+	err = f.Start(context.Background())
+	require.NotErrorIs(t, err, ErrServerClosed{}, "a factory left open cannot start its embedded server again")
+	require.NotErrorIs(t, err, ErrFactoryClosed{})
+	require.ErrorIs(t, err, startErr, "the second Start did not try the server again")
+	assert.Equal(t, 2, *built, "the second Start did not build a fresh server")
+	assert.Equal(t, 3, *shutdowns, "the second failed start was not shut down")
+	assert.False(t, f.IsClosed())
 }
