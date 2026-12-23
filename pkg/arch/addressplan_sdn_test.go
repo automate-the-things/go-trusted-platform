@@ -28,7 +28,8 @@ var sdnFixturePackages = []string{
 var sdnFixtureExemptions = map[string]string{}
 
 // sdnFixtureFindings returns the private-address findings, dotted quads and
-// numeric octets alike, in the test files of dir (relative to root), and the names of the test files it read.
+// numeric octets alike, in the test files of dir (relative to root), and the
+// names of the test files it read.
 func sdnFixtureFindings(t *testing.T, root, dir string) (findings, files []string) {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(dir)))
