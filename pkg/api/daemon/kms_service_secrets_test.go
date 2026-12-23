@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -29,18 +30,63 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 )
 
 var errJSONSecretsList = errors.New("list failed")
 
 // jsonSecretsClient keeps secret data the way the SDK embedded transport
 // does: the data map is JSON-encoded on Store and decoded on Get, so a
-// []byte value comes back as a base64 string.
+// []byte value comes back as a base64 string. Rotate stores the new bytes
+// as they are. Get answers a payload that is not a JSON object as a string
+// under "data", and GetWithBytes with an empty field lends the stored bytes
+// themselves.
 type jsonSecretsClient struct {
 	extSecretsClientMock
 	store   map[string][]byte
+	version int
 	listErr error
 	getErr  error
+
+	getWithBytesErr error
+	// lentVersion and lentOpts record the version option and the number of
+	// options of the last GetWithBytes call.
+	lentVersion int
+	lentOpts    int
+}
+
+// getRequestRecorder is a transport that records the request the SDK
+// secrets client sends, so a test can read what a GetOption selects.
+type getRequestRecorder struct {
+	req interface{}
+}
+
+func (r *getRequestRecorder) Request(_ context.Context, _, _ string, req interface{}) (interface{}, error) {
+	r.req = req
+	return nil, errors.New("recorded")
+}
+
+func (r *getRequestRecorder) RequestStream(context.Context, string, string, interface{}) (transport.Stream, error) {
+	return nil, errors.New("recorded")
+}
+
+func (r *getRequestRecorder) Conn() interface{} { return nil }
+
+func (r *getRequestRecorder) Close() error { return nil }
+
+func (r *getRequestRecorder) Healthy() bool { return true }
+
+// getOptionVersion returns the version opts select, as the SDK secrets
+// client puts it on the wire.
+func getOptionVersion(opts ...secrets.GetOption) int {
+	rec := &getRequestRecorder{}
+	_, _ = secrets.NewClient(rec).Get(context.Background(), "probe", opts...)
+	if rec.req == nil {
+		return -1
+	}
+	return int(reflect.ValueOf(rec.req).Elem().FieldByName("Version").Int())
 }
 
 // fakeGetWithBytes answers a fake's GetWithBytes from what its Get returned,
@@ -68,7 +114,16 @@ func fakeGetWithBytes(secret *secrets.Secret, err error, field string, fn func([
 }
 
 func newJSONSecretsClient() *jsonSecretsClient {
-	return &jsonSecretsClient{store: make(map[string][]byte)}
+	return &jsonSecretsClient{store: make(map[string][]byte), version: 3}
+}
+
+func (c *jsonSecretsClient) Rotate(_ context.Context, req *secrets.RotateSecretRequest) (*secrets.RotateSecretResponse, error) {
+	if _, ok := c.store[req.SecretID]; !ok {
+		return nil, errors.New("not found")
+	}
+	c.store[req.SecretID] = append([]byte(nil), req.NewData...)
+	c.version++
+	return &secrets.RotateSecretResponse{SecretID: req.SecretID, OldVersion: c.version - 1, NewVersion: c.version}, nil
 }
 
 func (c *jsonSecretsClient) Store(_ context.Context, req *secrets.StoreSecretRequest) (*secrets.StoreSecretResponse, error) {
@@ -90,12 +145,33 @@ func (c *jsonSecretsClient) Get(_ context.Context, path string, _ ...secrets.Get
 	}
 	data := make(map[string]interface{})
 	if err := json.Unmarshal(encoded, &data); err != nil {
-		return nil, err
+		data = map[string]interface{}{"data": string(encoded)}
 	}
-	return &secrets.Secret{Path: path, Data: data, Metadata: map[string]string{"k": "v"}, Version: 3}, nil
+	return &secrets.Secret{Path: path, Data: data, Metadata: map[string]string{"k": "v"}, Version: c.version}, nil
 }
 
 func (c *jsonSecretsClient) GetWithBytes(ctx context.Context, path, field string, fn func([]byte) error, opts ...secrets.GetOption) error {
+	c.lentVersion = getOptionVersion(opts...)
+	c.lentOpts = len(opts)
+	if c.getWithBytesErr != nil {
+		return c.getWithBytesErr
+	}
+	if field == "" {
+		if c.getErr != nil {
+			return c.getErr
+		}
+		encoded, ok := c.store[path]
+		if !ok {
+			return errors.New("not found")
+		}
+		lent := append([]byte(nil), encoded...)
+		err := fn(lent)
+		// The SDK wipes the lent bytes once fn returns.
+		for i := range lent {
+			lent[i] = 0
+		}
+		return err
+	}
 	secret, err := c.Get(ctx, path, opts...)
 	return fakeGetWithBytes(secret, err, field, fn)
 }
@@ -139,10 +215,7 @@ func TestSecretRawData(t *testing.T) {
 		{name: "null", data: map[string]interface{}{secretRawKey: nil}},
 		{name: "not base64", data: map[string]interface{}{secretRawKey: "%%%"}, wantErr: true},
 		{name: "number", data: map[string]interface{}{secretRawKey: 42.0}, wantErr: true},
-		{name: "secrets service string", data: map[string]interface{}{secretServiceDataKey: "prefix-data-0"}, want: []byte("prefix-data-0")},
-		{name: "raw key wins over service key", data: map[string]interface{}{secretRawKey: "YWJj", secretServiceDataKey: "other"}, want: []byte("abc")},
-		{name: "secrets service null", data: map[string]interface{}{secretServiceDataKey: nil}},
-		{name: "secrets service number", data: map[string]interface{}{secretServiceDataKey: 42.0}, wantErr: true},
+		{name: "raw key wins over service key", data: map[string]interface{}{secretRawKey: "YWJj", "data": "other"}, want: []byte("abc")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -179,6 +252,98 @@ func TestSecretsServerAdapter_GetSecret_UndecodableData(t *testing.T) {
 	_, err := adapter.GetSecret(context.Background(), &pb.GetSecretRequest{SecretId: "bad"})
 
 	assert.Equal(t, codes.DataLoss, status.Code(err))
+}
+
+// readSecretBothWays reads id through GetSecret and through
+// GetSecretsByPrefix and checks that both answer the same bytes and version.
+func readSecretBothWays(t *testing.T, adapter *SecretsServerAdapter, id string) ([]byte, uint64) {
+	t.Helper()
+	ctx := context.Background()
+	got, err := adapter.GetSecret(ctx, &pb.GetSecretRequest{SecretId: id})
+	require.NoError(t, err)
+	byPrefix, err := adapter.GetSecretsByPrefix(ctx, &pb.GetSecretsByPrefixRequest{Prefix: id, IncludeData: true})
+	require.NoError(t, err)
+	entry := byPrefix.GetSecrets()[id]
+	require.NotNil(t, entry)
+	assert.Equal(t, got.GetData(), entry.GetData()[secretPrefixDataKey], "GetSecretsByPrefix data")
+	assert.Equal(t, int64(got.GetVersion()), entry.GetVersion(), "GetSecretsByPrefix version")
+	return got.GetData(), got.GetVersion()
+}
+
+// A secret RotateSecret or the secrets service wrote has no _raw key: the
+// adapter answers its stored bytes exactly, whatever their form, and reads
+// them at the version Get answered.
+func TestSecretsServerAdapter_GetSecret_RotatedPayloadVerbatim(t *testing.T) {
+	payloads := []struct {
+		name string
+		data string
+	}{
+		{name: "cli value object", data: `{"value":"cm90YXRlZA=="}`},
+		{name: "plain bytes", data: "rotated-plain"},
+		{name: "object with data key", data: `{"data":"x"}`},
+		{name: "object with non-string data", data: `{"data":42}`},
+		{name: "key order and spacing", data: "{ \"z\" : 1,\n  \"value\":\"b\" }"},
+	}
+	for _, tt := range payloads {
+		t.Run("rotate/"+tt.name, func(t *testing.T) {
+			client := newJSONSecretsClient()
+			adapter := NewSecretsServerAdapter(client, slog.Default())
+			storeTestSecrets(t, adapter, "db/password")
+			_, err := adapter.RotateSecret(context.Background(), &pb.RotateSecretRequest{SecretId: "db/password", NewData: []byte(tt.data)})
+			require.NoError(t, err)
+
+			data, version := readSecretBothWays(t, adapter, "db/password")
+
+			assert.Equal(t, []byte(tt.data), data)
+			assert.Equal(t, uint64(4), version)
+			assert.Equal(t, 4, client.lentVersion, "GetWithBytes reads the version Get answered")
+		})
+		t.Run("stored/"+tt.name, func(t *testing.T) {
+			client := newJSONSecretsClient()
+			client.store["svc/secret"] = []byte(tt.data)
+			adapter := NewSecretsServerAdapter(client, slog.Default())
+
+			data, version := readSecretBothWays(t, adapter, "svc/secret")
+
+			assert.Equal(t, []byte(tt.data), data)
+			assert.Equal(t, uint64(3), version)
+			assert.Equal(t, 3, client.lentVersion)
+		})
+	}
+}
+
+// A secret whose Get answers version 0 is read with no version option.
+func TestSecretsServerAdapter_GetSecret_RotatedPayloadUnversioned(t *testing.T) {
+	client := newJSONSecretsClient()
+	client.store["svc/secret"] = []byte(`{"value":"cm90YXRlZA=="}`)
+	client.version = 0
+	adapter := NewSecretsServerAdapter(client, slog.Default())
+
+	data, _ := readSecretBothWays(t, adapter, "svc/secret")
+
+	assert.Equal(t, []byte(`{"value":"cm90YXRlZA=="}`), data)
+	assert.Equal(t, 0, client.lentOpts)
+}
+
+// A failed read of the stored payload is an error, never empty data.
+func TestSecretsServerAdapter_GetSecret_StoredPayloadReadError(t *testing.T) {
+	ctx := context.Background()
+	readErr := sdkerrors.NewNotFound("secrets.GetWithBytes", "secret has no data")
+	client := newJSONSecretsClient()
+	client.store["svc/secret"] = []byte(`{"value":"cm90YXRlZA=="}`)
+	client.getWithBytesErr = readErr
+	adapter := NewSecretsServerAdapter(client, slog.Default())
+
+	resp, err := adapter.GetSecret(ctx, &pb.GetSecretRequest{SecretId: "svc/secret"})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, errclass.Code(readErr), status.Code(err))
+	assert.Contains(t, err.Error(), "secret has no data")
+
+	byPrefix, err := adapter.GetSecretsByPrefix(ctx, &pb.GetSecretsByPrefixRequest{Prefix: "svc/", IncludeData: true})
+	require.Error(t, err)
+	assert.Nil(t, byPrefix)
+	assert.Equal(t, errclass.Code(readErr), status.Code(err))
 }
 
 func TestSecretsServerAdapter_ListSecrets_Pages(t *testing.T) {
