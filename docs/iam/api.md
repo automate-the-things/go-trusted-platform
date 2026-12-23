@@ -97,8 +97,8 @@ build both from the same converters (`pkg/webservice/v1/rest/iam/proto.go`).
 a zero field. They previously answered `{"total", "limit", "offset"}` with
 snake_case items, a shape the SDK's generated replies do not carry. The Go SDK's REST
 transport routes ListUsers, ListGroups, ListRoles and ListTenants with no
-query parameters, so it reads page 1 of 50. No policy or application RPC has
-an SDK REST route. The web console reads the list replies typed as the
+query parameters, so it reads page 1 of 50. Policy and application RPCs
+use tenant-scoped SDK REST routes, including limit and offset for list calls. The web console reads the list replies typed as the
 JavaScript SDK's `ListIAM*Response`; the single-resource Get replies stay the
 bare resource, so the console still accepts both a bare and a wrapped one there.
 
