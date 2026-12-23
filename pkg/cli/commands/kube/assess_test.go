@@ -326,6 +326,14 @@ func TestAssess_FailOn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--fail-on") || !strings.Contains(err.Error(), "bogus") {
 		t.Errorf("--fail-on bogus: got %v", err)
 	}
+	// An empty threshold, as an unset pipeline variable gives, is refused
+	// too: it never disables the gate.
+	for _, args := range [][]string{{"--fail-on="}, {"--fail-on", ""}} {
+		_, err = runAssess(t, append(args, "/no/such/file.yaml")...)
+		if err == nil || !strings.Contains(err.Error(), "--fail-on") || !strings.Contains(err.Error(), "unknown class") {
+			t.Errorf("%q: got %v", args, err)
+		}
+	}
 }
 
 func TestAssess_InvalidOutputFormatRefused(t *testing.T) {
