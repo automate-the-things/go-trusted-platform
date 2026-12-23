@@ -1,6 +1,6 @@
 # `platformctl ceremony`
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `platformctl ceremony` command reference, wire mapping and scopes.
 
 Ceremony operations for barrier initialization and officer enrollment.
@@ -19,12 +19,13 @@ backends"}`), so `ceremony: backend not configured` is never the answer of a
 running platformd. platformctl's desktop embedded daemon wires the same
 backend and likewise refuses to start without an SDK client.
 
-The subcommands honor the global flags `--config`, `--context`,
-`--transport`, `--server`, `--output`.
+The subcommands honor the [global flags](../daemon/cli.md) `--config`,
+`--context`, `--transport`, `--server`, `--output`. Every flag of a subcommand
+is a string with an empty default; the tables say which are required.
 
 ## Subcommands
 
-### `ceremony init` (removed)
+### `ceremony init`
 
 `platformctl ceremony init` exits non-zero with `CanonicalRedirectError`. Use
 the root `platformctl init` ([`docs/bootstrap/cli.md`](../bootstrap/cli.md) §1a),
@@ -43,7 +44,7 @@ issues ([`docs/bootstrap/cli.md`](../bootstrap/cli.md) §1a).
 
 ### `ceremony status`
 
-Print the current ceremony state.
+Print the current ceremony state. No flags of its own.
 
 ```
 platformctl ceremony status
@@ -53,6 +54,13 @@ platformctl ceremony status
 
 Start an officer cert-claim challenge. The server issues a nonce that the
 officer must sign with their authenticator.
+
+| Flag | Type | Default | Required | Meaning |
+|------|------|---------|----------|---------|
+| `--username` | string | _(empty)_ | yes | Officer username |
+| `--authenticator-type` | string | _(empty)_ | yes | `piv`, `fido2` or `software` |
+| `--slot` | string | _(empty)_ | with `piv` | PIV slot, such as `9a` |
+| `--credential-id` | string | _(empty)_ | with `fido2` | FIDO2 credential ID |
 
 ```
 # PIV
@@ -65,13 +73,19 @@ platformctl ceremony claim-cert begin \
 platformctl ceremony claim-cert begin \
     --username alice \
     --authenticator-type fido2 \
-    --credential-id <base64url credID>
+    --credential-id <credential-id>
 ```
 
 ### `ceremony claim-cert complete`
 
 Submit the signature over the nonce; receive the issued officer certificate
 and intermediate chain.
+
+| Flag | Type | Default | Required | Meaning |
+|------|------|---------|----------|---------|
+| `--username` | string | _(empty)_ | yes | Officer username |
+| `--nonce` | string | _(empty)_ | yes | Nonce from `claim-cert begin` |
+| `--signature` | string | _(empty)_ | yes | Signature over the nonce, base64 |
 
 ```
 platformctl ceremony claim-cert complete \
@@ -85,6 +99,10 @@ platformctl ceremony claim-cert complete \
 Request a share-claim challenge nonce. The officer signs the nonce with the
 private key matching their claimed certificate.
 
+| Flag | Type | Default | Required | Meaning |
+|------|------|---------|----------|---------|
+| `--username` | string | _(empty)_ | yes | Officer username |
+
 ```
 platformctl ceremony claim-share begin --username alice
 ```
@@ -93,6 +111,12 @@ platformctl ceremony claim-share begin --username alice
 
 Submit the signature over the nonce; receive the caller's Shamir share.
 Only returned once.
+
+| Flag | Type | Default | Required | Meaning |
+|------|------|---------|----------|---------|
+| `--username` | string | _(empty)_ | yes | Officer username |
+| `--nonce` | string | _(empty)_ | yes | Nonce from `claim-share begin` |
+| `--signature` | string | _(empty)_ | yes | Signature over the nonce, base64 |
 
 ```
 platformctl ceremony claim-share complete \
@@ -105,10 +129,17 @@ platformctl ceremony claim-share complete \
 
 Sign a CSR with the ceremony CA.
 
+| Flag | Type | Default | Required | Meaning |
+|------|------|---------|----------|---------|
+| `--username` | string | _(empty)_ | yes | Officer username |
+| `--so-pin` | string | _(empty)_ | yes | Security officer PIN |
+| `--csr-file` | string | _(empty)_ | yes | Path of the CSR (PEM) |
+| `--role` | string | _(empty)_ | yes | `so`, `admin` or `user` |
+
 ```
 platformctl ceremony sign-csr \
     --username alice \
-    --so-pin 123456 \
+    --so-pin <so-pin> \
     --csr-file ./alice.csr \
     --role admin
 ```
@@ -164,7 +195,7 @@ The embedded transport dispatches every RPC in-process through
 gRPC checks a per-action scope (`pkg/api/grpc/method_permissions.go`), and the
 daemon REST `/api/v1/ceremony` routes check the same scope as their RPC
 (`catalogRouteRPCs`, [`docs/daemon/api.md`](../daemon/api.md)); QUIC
-(`pkg/api/quic/opcode_permissions.go`) and MCP (`pkg/api/mcp/authz.go`) check
+(`pkg/api/quic/opcode_permissions.go`) and MCP (`pkg/api/mcp/tool_permissions.go`) check
 `ceremony:read` / `ceremony:write`.
 
 `init` and `status` are scoped, not pre-auth. First boot has no token to present,
@@ -178,4 +209,4 @@ is 401), and so is a QUIC caller with no
 principal; under mTLS the client certificate is the principal and holds every
 scope ([`docs/daemon/api.md`](../daemon/api.md) §5). Scopes are minted by the broker
 from the subject's IAM permissions, so a role gains `ceremony:read` /
-`ceremony:write` by being granted those permissions; the admin role needs both.
+`ceremony:write` by being granted those permissions.

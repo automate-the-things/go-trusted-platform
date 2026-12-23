@@ -1,14 +1,9 @@
-# Web Console and Web Server — Architecture
+# Web Server — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/webserver/`, `pkg/webservice/`, `web/` · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: `pkg/webserver/`, `pkg/webservice/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> The web console (`web/`, `public_html/`, `test/integration/web/`) and the desktop frontend (`cmd/platformctl/frontend/`) moved to the trusted-platform-console repository (#3124); paths and make targets for them below refer to that repository.
+> The console that this server can serve is built in its own repository, trusted-platform-console.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Verification scope.** Package layout, server construction, static-serving
-> behavior, embedding mechanism, config keys, route registration, frontend tree
-> and build targets were read out of the code on 2026-08-18. The pre-migration
-> documents had drifted substantially; each correction is called out inline.
 
 ---
 
@@ -32,26 +27,26 @@ without one.
 
 ## 2. The shape chosen
 
-**A statically exported Next.js application, served by the platform's own HTTP
-server, optionally compiled into the binary.**
+**A statically exported console, served by the platform's own HTTP server,
+optionally compiled into the binary.** The console is built in the
+trusted-platform-console repository; this repository holds the server.
 
-Three pieces:
+Two pieces:
 
 | Piece | What it is |
 |---|---|
-| `web/` | Next.js 16 / React 19 control panel. `output: 'export'` — no server runtime, no SSR at runtime. Consumes the platform through `sdk/javascript` (`trusted-platform-sdk`) |
-| `pkg/webserver/embed/` | A two-file build-tag switch that either embeds `dist/` into the binary or leaves the FS nil |
+| `pkg/webserver/embed/` | A build-tag switch that either embeds `dist/` into the binary or leaves the FS nil |
 | `pkg/webservice/` | `WebServerV1` — HTTP/1.1 + HTTP/2 + HTTP/3 server, virtual hosts, static and SPA serving, CORS, the `/api/v1` mount and the OCI `/v2` mount |
 
 **One server, one certificate, one port pair.** The console and the REST API
 are the same listener: `/api/v1/...` goes to the API router, everything else
-falls through to static serving. There is no CORS problem to solve in
-production because there is no cross origin.
+falls through to static serving. The console needs no
+CORS rule because it has the same origin as the API.
 
 ### 2.1 Static export means the URL space is a directory tree
 
-`trailingSlash: true` turns `/devices` into `devices/index.html`. That is why
-the server's fallback logic is more than "serve index.html": a static export of
+A static export turns `/devices` into `devices/index.html`. That is why the
+server's fallback logic is more than "serve index.html": a static export of
 a dynamic route like `/devices/[id]` pre-renders exactly one literal segment,
 `__placeholder__`, and no directory exists for a real ID at runtime.
 
@@ -59,13 +54,10 @@ Both serving paths therefore walk the requested path from the deepest segment
 up, looking for a sibling `__placeholder__/index.html`
 (`findPlaceholderFallback` for the embedded FS, `findPlaceholderFallbackFS` for
 disk), and serve that so the client component can hydrate and read the real ID
-out of the URL. `web/src/utils/dynamic-route.ts: resolveDynamicId` is the
-client half of the same contract — it trusts `useParams()` unless the value is
-missing or literally `__placeholder__`, and then reads the pathname.
+out of the URL.
 
-Without this, a click on a detail row misses on disk, is not a non-SPA path,
-falls through to `/index.html`, and the browser lands back on the dashboard.
-That failure was real and the fallback exists because of it.
+Without this, a request for a detail page would fall through to `/index.html`
+and the browser would show the start page instead.
 
 ### 2.2 The SPA fallback has an exclusion list
 
@@ -74,22 +66,19 @@ That failure was real and the fallback exists because of it.
 shell (`isNonSPAPath`). A miss under an API prefix returns a **JSON** 404
 (`{"error","path","message"}`); a miss under a static-asset prefix returns a
 plain 404.
-Without this the frontend would answer REST calls with HTML, and every client
-error would surface as a JSON parse failure instead of a 404.
+Without this a REST client would receive HTML for a mistyped endpoint.
 
 ## 3. Alternatives rejected
 
 | Alternative | Why it was rejected |
 |---|---|
 | **A separately deployed frontend service** | Two artifacts, two TLS identities, a real CORS boundary, and an install path that cannot be a single ISO. |
-| **Server-side rendering / `next start`** | A Node runtime inside the control plane: a second supply chain and a second attack surface beside the TPM and CA. `output: 'export'` removes the runtime entirely. |
-| **Embedding always** | Every UI change would need a Go rebuild and a binary redeploy. `WITH_WEB` is **off by default** for development speed, and the ISO path installs `public_html` to disk instead — you can rsync a UI fix without rebuilding the platform. |
+| **Server-side rendering** | A Node runtime inside the control plane: a second supply chain and a second attack surface beside the TPM and CA. A static export needs no runtime. |
+| **Embedding always** | Every UI change would need a Go rebuild and a binary redeploy. `WITH_WEB` is **off by default**, and the ISO installs `public_html` to disk instead, so a UI change does not need a new platform binary. |
 | **Embedding never** | An air-gapped or immutable-root deployment wants exactly one artifact. `WITH_WEB=1` gives it. Both modes exist because both deployments exist. |
 | **Serving the SPA shell for every miss** | REST clients would receive HTML for a mistyped endpoint. §2.2. |
-| **Serving `/index.html` for unmatched dynamic routes** | Users landed back on the dashboard instead of the detail page. §2.1. |
-| **Hand-written `fetch` wrappers per page** | The frontend consumes `trusted-platform-sdk` and its React hooks (`useDevice`, `useCA`, `useKMS`, …) so the API contract lives in one generated place. **Correction:** the pre-migration `control-panel.md` describes a `src/lib/api/` client layer and `api-integration.md` an `apiRequest` helper. Neither exists — `src/lib/` holds pure helpers and no API client, and the hooks barrel `src/hooks/index.ts` re-exports 32 SDK hooks. |
+| **Serving `/index.html` for unmatched dynamic routes** | The browser would show the start page instead of the detail page. §2.1. |
 | **Mounting the OCI distribution API under `/api/v1`** | The distribution specification mandates `/v2/` at the host root; under `/api/v1` a `docker pull` against the registry fails. It is registered on the root router before the API subrouter. |
-| **Turbopack for the default dev and build scripts** | The linked local SDK (`file:../sdk/javascript`) resolves more reliably under webpack. `dev` and `build` are `next dev --webpack` / `next build --webpack`; `dev:turbopack` remains available. **Correction:** the pre-migration `configuration.md` and `README.md` document `next dev --turbopack` as the default. |
 
 ## 4. Component boundaries
 
@@ -102,11 +91,12 @@ error would surface as a JSON parse failure instead of a 404.
 | mTLS client / signer helpers | `pkg/webservice/mtls_client.go`, `mtls_signer.go` | this repo |
 | `/api/v1` route registration | `pkg/webservice/v1/router.go`, `pkg/webservice/v1/router/` | this repo |
 | Service registry and its status endpoint | `pkg/webservice/v1/service_registry.go` | this repo |
+| Route capabilities endpoint | `pkg/webservice/v1/capabilities.go` | this repo |
 | CORS, mTLS, IAM and tenant middleware | `pkg/webservice/v1/middleware/` | this repo |
-| Browser JWT issue / refresh | `pkg/webservice/v1/jwt/` | this repo |
+| JWT issue / refresh | `pkg/webservice/v1/jwt/` | this repo |
 | Response envelope | `sdk/go/wire/restwire/` (type), `pkg/webservice/v1/response/` (writer) | this repo |
 | Embed switch | `pkg/webserver/embed/embed.go`, `embed_web.go` | this repo |
-| Control-panel frontend | `web/src/` | this repo |
+| Console | trusted-platform-console | separate repository |
 | JavaScript/TypeScript SDK | `sdk/javascript` (`trusted-platform-sdk`) | this repo, separate feature |
 | **Certificate issuance and TLS config for the listener** | the CA, through `go-quicbaas/sdk/go/xkms/acme` | **not this repo** |
 | **Certificate hot reload** | `pkg/bootstrap.CertReloader` | this repo, separate feature |
@@ -115,7 +105,7 @@ error would surface as a JSON parse failure instead of a 404.
 | **The OCI `/v2` surface** | `pkg/webservice/v1/rest/registry` — [`docs/registry/`](../registry/) | this repo, separate feature |
 | **The ISO installer that lays down `public_html`** | `pkg/installer/` | this repo, separate feature |
 
-**This folder documents the server and the console, not the API it serves.**
+**This folder documents the server, not the API it serves.**
 Route inventories for individual services belong to those services' folders;
 the transport model belongs to [`docs/daemon/api.md`](../daemon/api.md).
 
@@ -133,68 +123,64 @@ in `gatewayd`.
 Do not reach for the virtual-host proxy when the requirement is
 authentication. It cannot do it.
 
-The *top-level* `webservices[].proxy` key that used to sit beside
-`virtual-hosts` parsed and was never read; it was removed in #571. Only
-`virtual-hosts[].proxy` exists. Under epic #553 the shipping
-edge proxy becomes `pkg/proxy`; until that lands, an `edge` surface fronts
-these virtual-host proxies.
+Only `virtual-hosts[].proxy` exists; a web service entry has no `proxy` key of
+its own.
 
 ## 5. Data flow
 
 ### 5.1 Build and delivery
 
 ```
-web/src ──npm run build──▶ web/out/            (static export)
-                             │
-              ┌──────────────┼─────────────────────────┐
-              ▼              ▼                         ▼
+        console build output (trusted-platform-console)
+              │                    │                    │
+              ▼                    ▼                    ▼
    pkg/webserver/embed/dist   public_html/     public_html.tar.gz
-   (WITH_WEB=1, tag           (make web-build,  (ISO payload,
-    platform_web)              make build-       platformctl iso
-                               public-html)      create --webui)
+   (make build WITH_WEB=1,    (copied by the   (platformctl iso
+    tag platform_web)          operator)        create --webui)
               │                    │                    │
               ▼                    ▼                    ▼
    compiled into the binary   served from disk   installed to
-   (embed.WebFS)              (webservices[].home) <install-dir>/public_html
+   (embed.WebFS)              (webservices[].home) /var/lib/trusted-platform/public_html
 ```
 
-`make build-public-html` additionally generates the Swagger/OpenAPI document
-and vendors Swagger UI into `public_html/swagger/`; the embed path
-(`_web-embed-prepare`) does not.
+`make swagger` and `make swagger-ui` write the OpenAPI document and the Swagger
+UI to `public_html/swagger/`. The embed path does not include them.
 
 ### 5.2 A request arriving at the web server
 
-1. **Listener.** Plain HTTP on `port` (a redirect to the TLS port, #535);
+1. **Listener.** Plain HTTP on `port` (a redirect to the TLS port);
    when `tls-port > 0`, additionally HTTPS on TCP **and HTTP/3 on UDP at the
    same port number**. ALPN is `["h3", "h2", "http/1.1"]`; every response
-   carries `Alt-Svc: h3=":<tls-port>"; ma=86400`. Each TCP listener is capped at
-   `max-connections` when set (always on an edge surface). **Residual risk:**
+   of the TLS listeners carries `Alt-Svc: h3=":<tls-port>"; ma=86400`. Each TCP listener is capped at
+   `max-connections` when set (always on the `edge` and `provisioning`
+   surfaces). **Residual risk:**
    the cap counts TCP connections only; QUIC connections over UDP are not
-   counted (quic-go exposes no server-side connection cap), so an edge
-   surface bounds each HTTP/3 connection to 100 streams instead, and the
+   counted (quic-go exposes no server-side connection cap), so both
+   surfaces bound each HTTP/3 connection to 100 streams instead, and the
    per-source rate limit still applies to every request.
-2. **Rate limit**, when configured (always on an edge surface): a per-source
+2. **Rate limit**, when configured (always on the `edge` and `provisioning`
+   surfaces): a per-source
    token bucket (`pkg/security/ratelimit`) answers `429` before any handler.
 3. **CORS** middleware, when `cors:` is configured — globally, and/or per
    virtual host.
-4. **Virtual hosts** — registered **before every path route** (#571), each
+4. **Virtual hosts** — registered **before every path route**, each
    matched by an allowlist of its configured names (exact, or a `*.suffix`
    wildcard by one label; `hostSetMatcher`), each either the static handler
    for its directory or the unauthenticated proxy. A virtual host owns its
    Host entirely: a request for it never falls through to this server's own
-   API or console, on either surface.
+   API or console, on any surface.
 5. **The surface** (`surface: full`, the default):
    - `/v2/...` — the OCI distribution surface, on the root router, only when
      the handler registry supplies a backend; every route behind the v1
-     router's caller gate and admin chain (`RegisterRootRoutes`, #549). A
+     router's caller gate and admin chain (`RegisterRootRoutes`). A
      mount that cannot be gated is a startup failure, not a degraded node.
    - `/v1/ca/bootstrap` — the canonical trust-bootstrap bundle.
-   - `/api/v1/...` — the API subrouter; ~25 route groups registered in a
+   - `/api/v1/...` — the API subrouter; 31 route groups registered in a
      fixed order, each degrading to a recorded "unconfigured" state rather
      than vanishing.
    - Everything else — the global static handler for `home` / `index`.
 
-   **`surface: edge`** (#571) mounts none of that. A public edge listener
+   **`surface: edge`** mounts none of that. A public edge listener
    carries the virtual hosts above, the ACME group under `/api/v1/acme`
    **only when this node has an ACME server** (the control plane does; a
    gateway node does not, and its edge is a pure reverse-proxy listener), and
@@ -204,7 +190,7 @@ and vendors Swagger UI into `public_html/swagger/`; the embed path
    host would mount nothing and refuses to start (`ErrEdgeSurfaceEmpty`); an
    unknown `surface` value refuses to start (`ErrUnknownSurface`).
 
-   **`surface: provisioning`** (#177) mounts only the unauthenticated
+   **`surface: provisioning`** mounts only the unauthenticated
    boot-time `GET /api/v1/devices/config` and the plaintext redirect. Every
    other path gets the unknown-route `404`, and no other surface mounts that
    route. Its address is its trust boundary. Startup refuses the listener
@@ -218,28 +204,12 @@ Static serving resolves in this order: rewrite rules → exact file → director
 index → non-SPA exclusion (JSON or plain 404) → `__placeholder__` fallback →
 SPA index → 404.
 
-### 5.3 A browser session
+### 5.3 A login
 
-1. The console loads. `/` client-side `replace`s to `/auth/webauthn` — a
-   deliberate client-side redirect, because Next's server `redirect()` is a
-   no-op in a static export and previously produced a blank `index.html`.
-2. WebAuthn registration or login runs against
-   `/api/v1/webauthn/{registration,login}/{begin,finish}` using
-   `@simplewebauthn/browser`.
-3. On success the **page JavaScript** writes the returned JWT into a `jwt`
-   cookie: `secure`, `SameSite=Strict`, `expires` **7 days**.
-4. `AuthProvider` (`src/contexts/AuthContext.tsx`) reads that cookie, decodes
-   the JWT **without verifying the signature**, and exposes
-   `{id, email, tenantId, isTenantOwner, roles}` plus `isAuthenticated`,
-   `isLoading`, `login`, `logout`. It is the console's only auth
-   implementation: `@/hooks` re-exports `useAuth` and `AuthProvider` from it, so
-   every import path reaches the same React context.
-5. `AuthGuard` (`src/app/(dashboard)/dashboard-providers.tsx`) renders
-   nothing and `replace`s to `/auth/webauthn` whenever the decode yields no
-   user.
-6. Every API call goes through `PlatformProvider` (`src/app/providers.tsx`)
-   with `baseUrl: getBaseUrl()` — the page's own origin in the browser — and
-   `credentials: "include"`, so the cookie rides along.
+The WebAuthn login ceremony (`/api/v1/webauthn/login/begin`, then `finish`)
+returns a JWT that this server signs. `/api/v1/login` answers 403
+([api.md](api.md) §5). A client sends it with each request; the server verifies its
+signature and expiry on each protected route (§6.2).
 
 ## 6. Trust boundaries
 
@@ -252,7 +222,7 @@ When a certificate is present, `bootstrap.CertReloader` is installed as
 `GetCertificate`, so rotation happens without a restart.
 
 **The plain-HTTP listener on `port` is a redirect to `tls-port`** and mounts
-nothing else (#535): a request for the console or the API in the clear is
+nothing else: a request for the console or the API in the clear is
 answered with a permanent redirect and never a page, a route or a 401 inviting
 a credential. Without a TLS port the plaintext listener may carry the router
 only when `bind-host` is loopback; an exposed plaintext-only webservice refuses
@@ -261,20 +231,21 @@ to construct (`ErrPlaintextExposure`). `port: 0` opens no plaintext listener.
 **`webservices[].certificate` and `webservices[].key`** select the identity and
 its storage; the defaults put the key in the TPM
 (`StoreType: StoreTPM2`, `PlatformPolicy: true`) for the RSA and ECDSA
-profiles, and in software for Ed25519.
+profiles, and in software for Ed25519 (`PlatformPolicy: true` as well).
 
 ### 6.2 Where token validation happens
 
 **In middleware, on the `/api/v1` router, per protected route.** The precedence
-is fixed (`systemRoutes`):
+is fixed (`Router.authMiddleware`):
 
 1. **Broker platform-token validator** when `jwt.platform-token.enabled` — the
    pure-validator inbound path. Verifies the signature against the broker JWKS
    by `kid`, checks `iss`/`aud`/`exp`, optionally binds a presented DPoP proof
    to the token's `cnf.jkt`, and maps `scp` → RBAC and `tenant_id` → row-level
    security.
-2. **WebAuthn handler** when configured.
-3. **Legacy locally minted JWT handler** otherwise.
+2. **Locally minted JWT handler** otherwise.
+
+The WebAuthn handler is not a candidate: its `Verify` authenticates nothing.
 
 Same statement as the rest of the platform: **this is a broker-token validator,
 not a token-authorization decision point.** It enforces the `scp` claim
@@ -284,43 +255,20 @@ locally. Embedded OPA (`pkg/policy/opa`) is used elsewhere in the platform —
 workload admission, attestation evidence, proxy authz
 ([`docs/proxy/`](../proxy/)) — and **is not in this server's request path**.
 
-The locally minted JWT path (`/api/v1/login`) is the legacy alternative and
-exists for deployments with no broker.
+The locally minted JWT, issued by a WebAuthn login, is the alternative for
+deployments with no broker.
 
-### 6.3 Session handling
+### 6.3 Session lifetime
 
-**A JWT in a cookie, written and read by JavaScript. There is no server-side
-session.**
-
-Consequences, all deliberate or all observable, and worth stating plainly:
-
-| Property | Value | Why it matters |
-|---|---|---|
-| Cookie name | `jwt` | Also `uid` after WebAuthn registration |
-| `HttpOnly` | **No** — it cannot be, the page sets it | The token is readable by any script on the origin. The mitigation is that the origin serves only the platform's own static bundle |
-| `Secure` | Yes | |
-| `SameSite` | `Strict` | |
-| Cookie lifetime | **7 days**, hard-coded in the page | |
-| **Token** lifetime | `webservices[].jwt.expiration` **minutes**, default **60** | |
-| Signature verification | **Client-side: none.** `decodeJWT` splits and base64-decodes. The server verifies on every request | |
-
-**The cookie outlives the token by design of neither.** After the token
-expires the console still believes it is authenticated — `AuthGuard` only
-checks that the JWT decodes and carries `sub`/`email`, not `exp` — until an API
-call returns 401. Users experience this as a UI that looks logged in and
-answers 401. Recorded here rather than resolved; changing either lifetime is a
-behavior change.
-
-**Correction:** the pre-migration `README.md` states a "7-day token lifetime
-with server-side validation". Seven days is the *cookie*; the token default is
-60 minutes (`jwt.Expiration` is multiplied by `time.Minute` in
-`pkg/webservice/v1/jwt/service.go`).
+A locally minted token is valid for `webservices[].jwt.expiration` **minutes**,
+default **60** (`pkg/webservice/v1/jwt/service.go`). `/api/v1/login/refresh`
+exchanges a valid token for a new one.
 
 ### 6.4 The rest
 
 1. **Browser → server.** Everything from the browser is untrusted. Multi-tenancy
-   is enforced **server-side** from the token's `tenant_id`; the console's
-   tenant state is display only, and hiding a button hides nothing.
+   is enforced **server-side** from the token's `tenant_id`; what a
+   client displays or hides has no effect.
 2. **Virtual-host proxy → backend.** Unauthenticated and unauthorised. §4.1.
 3. **Host header.** The `full` surface applies no general `Host` check.
    Virtual hosts match an allowlist of their configured names
@@ -332,10 +280,9 @@ with server-side validation". Seven days is the *cookie*; the token default is
    the configured root; on the embedded path the FS is a `fs.Sub` of the
    compiled `dist/`. Directories outside the root are not reachable through
    either path.
-5. **The embedded bundle is part of the measured binary.** With `WITH_WEB=1`
-   the UI is inside the artifact the platform attests. Serving from
-   `public_html` on disk moves the UI outside that boundary — a real
-   deployment-time trade-off, not a detail.
+5. **The embedded bundle is part of the binary.** With `WITH_WEB=1` a
+   measurement of the binary covers the UI. Serving from `public_html` on disk
+   leaves the UI outside that measurement.
 6. **Default index generation.** `ensureDirectoryExists` creates a missing
    virtual-host directory and writes a templated placeholder `index.html`. A
    typo in `home` produces a working "Welcome to …" page rather than an error.
@@ -344,20 +291,16 @@ with server-side validation". Seven days is the *cookie*; the token default is
 
 - **It does not render on the server.** No SSR, no ISR, no Node runtime in the
   platform.
-- **It does not verify JWT signatures in the browser.** Client-side decoding is
-  for display; the server is the authority.
-- **It does not enforce tenancy in the frontend.** The UI hides what a role
-  cannot use; the API refuses it.
 - **It does not authenticate the virtual-host reverse proxy.** §4.1.
 - **It does not serve anything but the HTTPS redirect on the plain port** when
   a TLS port exists; `port: 0` disables the plain listener entirely.
-- **It does not hot-reload the frontend.** Embedded assets change with the
+- **It does not hot-reload the console.** Embedded assets change with the
   binary; disk assets change when you copy files.
 - **It does not own the API it serves.** Route groups belong to their features.
 - **It does not offer a CLI of its own.** [cli.md](cli.md).
 - **It does not expose any of its own behavior on gRPC, QUIC, Unix, MCP or the
   embedded transport.** [api.md](api.md) records the whole surface as
-  REST-and-browser-only.
+  REST only.
 
 ## 8. Related
 

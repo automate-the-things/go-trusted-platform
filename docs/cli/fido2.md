@@ -1,6 +1,6 @@
 # `platformctl fido2`
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `platformctl fido2` command reference, wire mapping and scopes.
 
 FIDO2 authenticator device operations and WebAuthn register / authenticate.
@@ -10,42 +10,27 @@ FIDO2 service adapter. The platform repo does not implement FIDO2 CTAP2 or
 WebAuthn logic locally. Runtime WebAuthn/FIDO2 ceremony support belongs behind
 `quicbaas.SDK().Security().Auth().FIDO2()` in the composed SDK.
 
-`platformd serve` currently leaves the daemon FIDO2 backend unwired because the
-SDK exposes the WebAuthn ceremony surface and client-local device discovery,
-but not the daemon backend shape used by these platform transports
-(`ListDevices`, `WaitDevice`, `Info`, `Register`, `Authenticate`). Until that
-SDK surface exists, every FIDO2 transport returns the typed
-`fido2: backend not configured` error rather than installing a local CTAP2/KV
-credential implementation.
+`platformd serve` leaves the daemon FIDO2 backend unwired. The SDK exposes the
+WebAuthn ceremony surface and client-local device discovery, but not the daemon
+backend shape these platform transports use (`ListDevices`, `WaitDevice`,
+`Info`, `Register`, `Authenticate`). Every FIDO2 transport therefore returns the
+typed `fido2: backend not configured` error.
 
 The `quicbaas/sdk/go/xkms/fido2` re-export remains valid for the initramfs
 carve-out and LUKS-specific flows that run before the runtime SDK is available.
 It is not used by the long-running daemon FIDO2 service.
 
-The subcommands honor the global flags `--config`, `--context`,
-`--transport`, `--server`, `--output`.
+The subcommands honor the [global flags](../daemon/cli.md) `--config`,
+`--context`, `--transport`, `--server`, `--output`.
 
-## Migration from the LUKS-focused command tree
-
-LUKS-specific FIDO2 management has moved under `platformctl luks`
-([`docs/luks/cli.md`](../luks/cli.md)):
-
-| Old command | New command |
-|-------------|-------------|
-| `platformctl fido2 enroll` | `platformctl luks enroll-fido2` |
-| `platformctl fido2 list`   | `platformctl luks list-slots` |
-| `platformctl fido2 remove` | `platformctl luks remove-key` |
-| `platformctl fido2 test`   | `platformctl luks test-unlock` |
-| `platformctl fido2 info` (LUKS view) | `platformctl luks info` |
-
-`platformctl fido2 info` is now device-level only (AAGUID, firmware,
-capabilities). LUKS volume information lives under `platformctl luks`.
+FIDO2 keyslots of a LUKS volume are managed with `platformctl luks`
+([`docs/luks/cli.md`](../luks/cli.md)).
 
 ## Subcommands
 
 ### `fido2 list-devices`
 
-Enumerate attached FIDO2 authenticators via CTAP2 HID.
+Enumerate attached FIDO2 authenticators. No flags of its own.
 
 ```
 platformctl fido2 list-devices
@@ -55,6 +40,10 @@ platformctl fido2 list-devices
 
 Block until a FIDO2 device is detected. Useful in scripts.
 
+| Flag | Type | Default | Meaning |
+|------|------|---------|---------|
+| `--timeout` | int32 | `0` | Seconds to wait; `0` waits without limit, a negative value is refused |
+
 ```
 platformctl fido2 wait-device            # wait indefinitely
 platformctl fido2 wait-device --timeout 10   # 10 seconds max
@@ -63,6 +52,10 @@ platformctl fido2 wait-device --timeout 10   # 10 seconds max
 ### `fido2 info`
 
 Show device-level capability profile for a single authenticator.
+
+| Flag | Type | Default | Meaning |
+|------|------|---------|---------|
+| `--device` | string | _(required)_ | Device ID from `list-devices` |
 
 ```
 platformctl fido2 info --device <device-id>
@@ -74,6 +67,14 @@ booleans (`rk`, `uv`, `clientPin`, ...).
 ### `fido2 register`
 
 Register a new WebAuthn credential for a user.
+
+| Flag | Type | Default | Meaning |
+|------|------|---------|---------|
+| `--username` | string | _(required)_ | User the credential belongs to |
+| `--role` | string | _(empty)_ | `so`, `admin` or `user` |
+| `--require-pin` | bool | `false` | Require the authenticator PIN |
+| `--require-uv` | bool | `false` | Require user verification |
+| `--rp-id` | string | _(empty)_ | WebAuthn relying party ID |
 
 ```
 platformctl fido2 register \
@@ -95,13 +96,17 @@ FIDO2 credential: with the backend unwired (above), `platformd serve` answers
 
 Test an authentication ceremony against a registered credential.
 
+| Flag | Type | Default | Meaning |
+|------|------|---------|---------|
+| `--credential-id` | string | _(required)_ | Credential ID in hexadecimal |
+
 ```
 platformctl fido2 authenticate --credential-id <hex credID from register>
 ```
 
 The id is the hex string `fido2 register` printed. Like every FIDO2 call,
-`platformd serve` answers it with `fido2: backend not configured` until the
-backend is wired.
+`platformd serve` answers it with `fido2: backend not configured` while
+the backend is unwired.
 
 ## Exit codes
 
@@ -138,10 +143,10 @@ The embedded transport dispatches every RPC in-process through
 | `fido2 register` | `Register` | `0x04` | `fido2:write` |
 | `fido2 authenticate` | `Authenticate` | `0x05` | `fido2:write` |
 
-gRPC (TCP), QUIC and MCP refuse a token that lacks the scope (`PermissionDenied`
-/ `StatusPermissionDenied`). QUIC refuses a caller with no principal the same
+gRPC (TCP), REST, QUIC and MCP refuse a token that lacks the scope (`PermissionDenied`
+/ REST 403 / `StatusPermissionDenied`). QUIC refuses a caller with no principal the same
 way; under mTLS the client certificate is the principal and holds every scope
 ([`docs/daemon/api.md`](../daemon/api.md) §5). The Unix socket is local and not
 token-gated. Scopes are minted by the broker from the subject's IAM
-permissions, so a role gains `fido2:read` / `fido2:write` by being granted those permissions; the admin role
-needs both.
+permissions, so a role gains `fido2:read` / `fido2:write` by being
+granted those permissions.
