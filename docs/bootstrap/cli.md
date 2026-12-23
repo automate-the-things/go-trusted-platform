@@ -1,11 +1,8 @@
 # Bootstrap — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl init`, `platformctl bootstrap`, `platformctl firstboot`, `platform-initrd` · Last verified: 2026-10-19
+> **Status: NORMATIVE** · Scope: `platformctl init`, `platformctl bootstrap`, `platformctl firstboot`, `platform-initrd` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every verb and every flag below was read out of `pkg/cli/commands/bootstrap/`,
-> `pkg/cli/commands/firstboot/` and `pkg/boot/commands/` on 2026-10-19.
 
 ---
 
@@ -17,7 +14,7 @@ platformctl bootstrap            Platform bootstrap operations
 platformctl bootstrap secrets    Manage bootstrap secrets
 platformctl firstboot            First-boot TPM PCR sealing operations
 platform-initrd boot             Unlock the encrypted root filesystem
-platform-initrd recovery         Recovery mode with re-seal
+platform-initrd recovery         Unlock with password or FIDO2 fallbacks
 ```
 
 `platformctl bootstrap` carries **five unrelated families** under one noun, and
@@ -37,7 +34,7 @@ node fails to boot.
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:134`), precedence
+`platformctl` persistent flags (`pkg/cli/commands/root.go`), precedence
 **flag > environment > config file > built-in default**:
 
 | Flag | Short | Default | Environment | Meaning |
@@ -123,11 +120,7 @@ code, and nothing is resent to the `Location` it names.
 **There is no second admin credential.** `platformd` keeps its server key in
 the CA keystore and writes only the public CA bundle to `<platform-dir>/tls/`
 ([`../daemon/architecture.md`](../daemon/architecture.md)); it mints no admin
-key. Earlier builds also wrote `client-bundle.pem`, a `CN=admin` certificate
-and its private key in clear, to `/tmp/platformd-integration/tls/` on every
-host with a TLS transport enabled. On a host that ran one of them, delete that
-file and revoke its certificate (`platformctl ca revoke <serial>`): it carries the same authority as the `/init`
-bundle and stays valid for 365 days from issue.
+key.
 
 The devcontainer integration harness
 (`build/docker/devcontainer/run-integration-tests.sh`) runs `platformd` without
@@ -141,8 +134,8 @@ platformctl init --so-pin "$SO_PIN" --user-pin "$USER_PIN" \
   --hostname cp-01.example.com --admin-bundle /root/admin.pem -o json
 ```
 
-`platformctl ceremony init` was removed in favour of this command
-([`docs/cli/ceremony.md`](../cli/ceremony.md)).
+`platformctl ceremony init` does nothing but fail with an error that names this
+command ([`docs/cli/ceremony.md`](../cli/ceremony.md)).
 
 ---
 
@@ -166,7 +159,7 @@ platformctl bootstrap run --config ./bootstrap.yaml --verbose
 and prints the merged per-node device config, probes every BMC, reads each
 reachable BMC's System Event Log, and prints the execution plan. Nothing is
 powered, mounted or written. A full event log or memory faults on record show up
-under `Warnings:` naming the node and DIMM (`node-02: DIMMB1 has 505 memory
+under `Warnings:` naming the node and DIMM (`cp-02: DIMMB1 has 505 memory
 faults on record …`) — fix or replace the part before provisioning, because a
 failed DIMM halts POST and the install never starts.
 
@@ -275,9 +268,7 @@ port that replies is that node's answer and ends the search.
 
 **It grades on the body, not only the status code.** A status code alone cannot
 tell platformd from a proxy, a load balancer, or a static file server that
-answers 200 for everything. That is not hypothetical: before the SPA fallback
-was closed for API paths, this command's probe was answered by `index.html` with
-a 200 and reported **every node healthy regardless of its state** (#235).
+answers 200 for everything.
 
 `unknown` is not a network problem. It means the control plane's CA bundle could
 not be fetched and verified, so the command refused to probe over an unverified
@@ -478,8 +469,7 @@ planes do not bind privileged port 53 (the daemon runs unprivileged); their
 resolver port is 8053. Pointing `--dns-server` at a control plane without a port
 silently queries the wrong socket, so pass `host:8053` explicitly.
 
-**`--per-method-timeout` defaults to 5 seconds**, not the 15 seconds several
-example configurations in this folder use. Raise it for slow DNSSEC resolution.
+**`--per-method-timeout` defaults to 5 seconds.** Raise it for slow DNSSEC resolution.
 
 **`--strategy embedded` fetches nothing** and prints "Using embedded CA bundle";
 `--install-to-system-trust` has no effect in that mode.
@@ -493,8 +483,7 @@ there is a warning, not an error — the certificate file is already in place.
 
 These are the locked cross-binary bootstrap surface — the shape
 `<binary> bootstrap auto | dane | noise | spki | direct` is identical across
-every daemon CLI in the stack, and the locked-surface specification (`docs/11`)
-is the authority for it, not this file. All five verbs exist on `platformctl`.
+every daemon CLI in the stack. All five verbs exist on `platformctl`.
 
 | Verb | Args | Flags | State |
 |---|---|---|---|
@@ -527,7 +516,7 @@ trust-store update (for example `update-ca-certificates`) afterwards, as with
 `bootstrap trust`.
 
 The stubs are a divergence between the locked surface and the implementation.
-It is recorded here and in [engineering.md](engineering.md) §7.6 rather than
+It is recorded here and in [engineering.md](engineering.md) §7 item 5 rather than
 documented as if the stubs worked.
 
 ---
@@ -619,7 +608,7 @@ normally invoked by a service unit, not by hand.
 | `--pcrs` | uint slice | `nil` | PCRs to seal against; read from configuration when unset |
 | `--config` | string | `""` | Platform configuration file |
 | `--fips` | bool | `false` | Parsed but not read ([FIPS mode](../fips/cli.md)) |
-| `--verbose` | `-v` | `false` | Verbose logging |
+| `--verbose`, `-v` | bool | `false` | Verbose logging |
 | `--debug` | bool | `false` | Debug logging |
 | `--platform-dir` | string | `/var/lib/trusted-platform` | Platform data directory |
 | `--config-dir` | string | `/etc/trusted-platform` | Configuration directory |
@@ -671,7 +660,7 @@ Called by initramfs hooks. Listed for the operator reading a failed boot.
 
 ```
 platform-initrd boot       Unlock the encrypted root filesystem
-platform-initrd recovery   Unlock with fallbacks and re-seal
+platform-initrd recovery   Unlock with password or FIDO2 fallbacks
 platform-initrd version    Print version information
 ```
 
@@ -700,7 +689,7 @@ platform-initrd version    Print version information
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--reseal-pcrs` | bool | **`true`** | Re-seal to the current PCRs after unlocking |
+| `--reseal-pcrs` | bool | `true` | Recorded but not read; recovery does not reseal the TPM-PCR key |
 | `--fido2` | bool | **`true`** | Allow a FIDO2 authenticator to unlock |
 | `--interactive` | bool | `false` | Interactive recovery menu |
 
@@ -716,10 +705,11 @@ Disabling it registers none of them: only the first-boot `Keyfile` strategy
 remains, so an enrolled node cannot unlock at all (`registerDefaultStrategies`
 in `pkg/initrd/initrd.go`).
 
-**`recovery --reseal-pcrs` defaults to true**, so a successful recovery unlock
-re-seals to whatever the PCRs are *now*. That is what you want after a firmware
-or kernel change and emphatically not what you want if you have not established
-why the measurements changed.
+**`recovery` never reseals.** The initrd cannot store a new seal, so a recovery
+unlock leaves the TPM-PCR key as it was and the next boot falls back again until
+the key is resealed. Establish why the measurements changed, boot, and reseal
+from the running system. The reseal entry of the `--interactive` menu refuses
+for the same reason (`ResealStoreError`).
 
 PCR resolution order for `boot`: `--pcrs`, then `<efi-path>/tpm2/pcr-banks`, then
 `seal-pcrs` in a configuration file found inside the mounted installer container
@@ -754,12 +744,3 @@ read the log, then retry with `platformctl bmc enroll`.
 | Device templates and profiles outside seeding | `platformctl device` — [`docs/device/`](../device/) |
 | DANE TLSA record management | `platformctl dns record add --type tlsa` — [`docs/dns/cli.md`](../dns/cli.md) |
 | Running bootstrap remotely | Nothing. There is no bootstrap service on any transport — [api.md](api.md) §5 |
-
----
-
-## 14. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines no
-`CommandDefinition` type** (searched repo-wide, 2026-10-19), so that requirement
-is unmet — repo-wide, not only for bootstrap.
