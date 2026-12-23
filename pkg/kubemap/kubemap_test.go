@@ -324,6 +324,32 @@ spec:
 
 // What Kubernetes fills in itself in a live cluster changes nothing, and
 // "off" values of host fields are not host access.
+// A PersistentVolume is full Kubernetes by its kind, and its host access is
+// still named at its field with the launch-policy reason.
+func TestWalk_PersistentVolumeHostPath(t *testing.T) {
+	class, findings := Classify(doc(t, `apiVersion: v1
+kind: PersistentVolume
+metadata: {name: pv}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: manual
+  hostPath: {path: /data}
+`))
+	if class != FullKubernetes {
+		t.Errorf("class %s; want full-kubernetes", class)
+	}
+	f, ok := findingAt(findings, "spec.hostPath")
+	if !ok || f.Row != rHost.Name() || f.Reason != launchPolicy || f.Class != FullKubernetes {
+		t.Errorf("spec.hostPath: %+v (found %v); want the host-access finding", f, ok)
+	}
+	// An unlisted field of a PersistentVolume is named too.
+	if _, ok := findingAt(Walk(doc(t, "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: pv}\nspec: {frob: 1}\n")), "spec.frob"); !ok {
+		t.Error("unknown PersistentVolume field not named")
+	}
+}
+
 func TestWalk_DefaultsAreNative(t *testing.T) {
 	d := doc(t, `apiVersion: apps/v1
 kind: Deployment
