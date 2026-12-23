@@ -164,6 +164,15 @@ func (f *Factory) Start(ctx context.Context) error {
 	}
 	f.storage, f.kvStore, f.sdkClient = nil, nil, nil
 	f.storageDown, f.sdkClientDown, f.clientDown, f.serverDown = false, false, false, false
+	// The rollback may have stopped the embedded server, which closes it
+	// for good: a start that failed after the server came up, or a server
+	// whose start-up cleanup failed and whose shutdown here succeeded. The
+	// factory stays open, so a fresh embedded server is put in its place and
+	// the next Start builds a new one, rather than answering
+	// ErrServerClosed for ever (#3481).
+	if f.embeddedServer != nil {
+		f.embeddedServer.renew()
+	}
 	return err
 }
 
