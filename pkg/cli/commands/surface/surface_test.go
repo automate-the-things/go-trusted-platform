@@ -535,8 +535,9 @@ func machinePlaceholders(f *pflag.Flag, def string) string {
 // The JSON output.
 //
 // A printed result is the argument of (*cli.Printer).Print, of a Print
-// method of a local printer interface, or of (*json.Encoder).Encode on an
-// encoder of os.Stdout, in the non-test code of pkg/cli/commands/... . When
+// method of a local printer interface, of (*cli.BaseCommand).Output, or of
+// (*json.Encoder).Encode on an encoder of os.Stdout (or of a writer
+// parameter whose caller passes os.Stdout), in the non-test code of pkg/cli/commands/... . When
 // that argument is an interface parameter of the enclosing function, that
 // function prints too, and its callers' arguments are followed; when it is
 // an interface variable, its assignments are. The packages are type-checked
@@ -758,11 +759,13 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	}
 
 	r := &printResolver{
-		fset:    fset,
-		defs:    defs,
-		tuples:  tuples,
-		sinks:   map[string]map[int]string{cliPrinterPrint: {0: ""}, cliBaseOutput: {0: ""}},
-		results: map[string]map[[2]int]string{},
+		fset:       fset,
+		defs:       defs,
+		tuples:     tuples,
+		sinks:      map[string]map[int]string{cliPrinterPrint: {0: ""}, cliBaseOutput: {0: ""}},
+		results:    map[string]map[[2]int]string{},
+		writers:    map[string]map[int][]writerUse{},
+		writerSeen: map[string]bool{},
 	}
 	for changed := true; changed; {
 		r.changed = false
@@ -773,8 +776,27 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 			if c.sig != "" {
 				idx = r.sinks[c.sig]
 			}
-			if c.sinkIf || (c.callee == jsonEncoderEncode && isStdoutEncoder(c, defs)) {
+			if c.sinkIf {
 				idx = map[int]string{0: ""}
+			}
+			if c.callee == jsonEncoderEncode && len(c.call.Args) == 1 {
+				for _, w := range encoderWriters(c, defs) {
+					r.writeTo(c, w, writerUse{site: c, arg: c.call.Args[0]})
+				}
+			}
+			// A function that writes JSON to one of its parameters:
+			// what it writes is printed where the caller passes os.Stdout.
+			var writes []func()
+			for wi, uses := range r.writers[c.callee] {
+				if wi >= len(c.call.Args) {
+					continue
+				}
+				for _, u := range uses {
+					writes = append(writes, func() { r.writeTo(c, c.call.Args[wi], r.substitute(c, u)) })
+				}
+			}
+			for _, w := range writes {
+				w()
 			}
 			for i, kind := range idx {
 				if i < len(c.call.Args) {
@@ -855,14 +877,16 @@ type tupleDef struct {
 // printResolver follows a printed expression to the concrete types it can
 // hold, marking the functions that forward it to a printer.
 type printResolver struct {
-	fset     *token.FileSet
-	defs     map[*types.Var][]ast.Expr
-	tuples   map[*types.Var]tupleDef
-	sinks    map[string]map[int]string    // function (or function value) -> printed parameter -> kind
-	results  map[string]map[[2]int]string // function -> (function parameter, result) printed -> kind
-	changed  bool
-	out      *jsonSurface
-	litCount map[string]int
+	fset       *token.FileSet
+	defs       map[*types.Var][]ast.Expr
+	tuples     map[*types.Var]tupleDef
+	sinks      map[string]map[int]string      // function (or function value) -> printed parameter -> kind
+	results    map[string]map[[2]int]string   // function -> (function parameter, result) printed -> kind
+	writers    map[string]map[int][]writerUse // function -> writer parameter -> the values written to it as JSON
+	writerSeen map[string]bool
+	changed    bool
+	out        *jsonSurface
+	litCount   map[string]int
 }
 
 func (r *printResolver) mark(key string, i int, kind string) {
@@ -1043,40 +1067,114 @@ func isInterfacePrint(fn *types.Func) bool {
 	return sig.Params().Len() == 1 && types.IsInterface(sig.Params().At(0).Type())
 }
 
-func isStdoutEncoder(c callSite, defs map[*types.Var][]ast.Expr) bool {
+// encoderWriters returns the writers the encoder of an Encode call was
+// made for by json.NewEncoder, directly or through a variable.
+func encoderWriters(c callSite, defs map[*types.Var][]ast.Expr) []ast.Expr {
 	sel, ok := ast.Unparen(c.call.Fun).(*ast.SelectorExpr)
 	if !ok {
-		return false
+		return nil
 	}
 	info := c.pkg.info
-	var check func(e ast.Expr, depth int) bool
-	check = func(e ast.Expr, depth int) bool {
+	var out []ast.Expr
+	var walk func(e ast.Expr, depth int)
+	walk = func(e ast.Expr, depth int) {
 		switch e := ast.Unparen(e).(type) {
 		case *ast.CallExpr:
 			var obj types.Object
 			if s, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr); ok {
 				obj = info.Uses[s.Sel]
 			}
-			fn, ok := obj.(*types.Func)
-			if !ok || funcKey(fn) != jsonNewEncoder || len(e.Args) != 1 {
-				return false
-			}
-			if s, ok := ast.Unparen(e.Args[0]).(*ast.SelectorExpr); ok {
-				v, ok := info.Uses[s.Sel].(*types.Var)
-				return ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stdout"
+			if fn, ok := obj.(*types.Func); ok && funcKey(fn) == jsonNewEncoder && len(e.Args) == 1 {
+				out = append(out, e.Args[0])
 			}
 		case *ast.Ident:
 			if v, ok := info.Uses[e].(*types.Var); ok && depth < 8 {
 				for _, x := range defs[v] {
-					if check(x, depth+1) {
-						return true
-					}
+					walk(x, depth+1)
 				}
 			}
 		}
-		return false
 	}
-	return check(sel.X, 0)
+	walk(sel.X, 0)
+	return out
+}
+
+// isOsStdout reports whether e is os.Stdout, directly or through a
+// variable assigned it.
+func isOsStdout(info *types.Info, defs map[*types.Var][]ast.Expr, e ast.Expr, depth int) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.SelectorExpr:
+		v, ok := info.Uses[e.Sel].(*types.Var)
+		return ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stdout"
+	case *ast.Ident:
+		if v, ok := info.Uses[e].(*types.Var); ok && depth < 8 {
+			for _, x := range defs[v] {
+				if isOsStdout(info, defs, x, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// writerUse is a value written as JSON to a writer: arg, evaluated in the
+// function of site.
+type writerUse struct {
+	site callSite
+	arg  ast.Expr
+}
+
+// writeTo records that use is written to the writer w, an argument of the
+// call c: printed when w is os.Stdout, and written to the writer
+// parameter of c's function when w is one, which its callers decide.
+func (r *printResolver) writeTo(c callSite, w ast.Expr, use writerUse) {
+	info := c.pkg.info
+	if isOsStdout(info, r.defs, w, 0) {
+		r.resolve(use.site, use.arg, 0, "")
+		return
+	}
+	id, ok := ast.Unparen(w).(*ast.Ident)
+	if !ok || c.fn == nil {
+		return
+	}
+	v, ok := info.Uses[id].(*types.Var)
+	if !ok || (c.lit != nil && litParamIndex(c.lit, info, v) >= 0) {
+		return
+	}
+	wi := paramIndex(c.fn, v)
+	if wi < 0 {
+		return
+	}
+	key := funcKey(c.fn)
+	seen := fmt.Sprintf("%s %d %d", key, wi, use.arg.Pos())
+	if r.writerSeen[seen] {
+		return
+	}
+	r.writerSeen[seen] = true
+	if r.writers[key] == nil {
+		r.writers[key] = map[int][]writerUse{}
+	}
+	r.writers[key][wi] = append(r.writers[key][wi], use)
+	r.changed = true
+}
+
+// substitute rewrites a use recorded in a callee for the call c: a value
+// that is a parameter of the callee is c's argument for it.
+func (r *printResolver) substitute(c callSite, u writerUse) writerUse {
+	id, ok := ast.Unparen(u.arg).(*ast.Ident)
+	if !ok {
+		return u
+	}
+	info := u.site.pkg.info
+	v, ok := info.Uses[id].(*types.Var)
+	if !ok || (u.site.lit != nil && litParamIndex(u.site.lit, info, v) >= 0) {
+		return u
+	}
+	if vi := paramIndex(u.site.fn, v); vi >= 0 && vi < len(c.call.Args) {
+		return writerUse{site: c, arg: c.call.Args[vi]}
+	}
+	return u
 }
 
 func paramIndex(fn *types.Func, v *types.Var) int {
@@ -1584,5 +1682,42 @@ func run(b *cli.BaseCommand) error { return b.Output(result{}) }`})
 	want := "result pkg/cli/commands/fx.result: pkg/cli/commands/fx.result"
 	if !strings.Contains(got, want) || !strings.Contains(got, "name string") {
 		t.Fatalf("the value given to BaseCommand.Output is not listed:\n%s", got)
+	}
+}
+
+// TestCollectPrints_WriterParameter: JSON written to a writer parameter is
+// printed where a caller passes os.Stdout, and only there.
+func TestCollectPrints_WriterParameter(t *testing.T) {
+	a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import (
+	"encoding/json"
+	"io"
+	"os"
+)
+type shown struct{ A string ` + "`json:\"a\"`" + ` }
+type hidden struct{ B string ` + "`json:\"b\"`" + ` }
+type deep struct{ C string ` + "`json:\"c\"`" + ` }
+type direct struct{ D string ` + "`json:\"d\"`" + ` }
+func encodeJSON(w io.Writer, v interface{}) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+func writeDirect(w io.Writer) error { return json.NewEncoder(w).Encode(direct{}) }
+func through(w io.Writer, v any) error { return encodeJSON(w, v) }
+func show() error { return encodeJSON(os.Stdout, shown{}) }
+func log() error { return encodeJSON(os.Stderr, hidden{}) }
+func showDeep() error {
+	out := os.Stdout
+	return through(out, deep{})
+}
+func showDirect() error { return writeDirect(os.Stdout) }`})
+	if len(a.unresolved) > 0 {
+		t.Fatalf("unresolved: %v", a.unresolved)
+	}
+	got := sortedKeys(a.byFile["fx.golden"])
+	want := []string{"pkg/cli/commands/fx.deep", "pkg/cli/commands/fx.direct", "pkg/cli/commands/fx.shown"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("printed results through a writer parameter:\ngot  %q\nwant %q", got, want)
 	}
 }
