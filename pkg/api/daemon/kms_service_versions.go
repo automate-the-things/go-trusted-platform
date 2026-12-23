@@ -63,16 +63,82 @@ func (a *DEKServerAdapter) GetDEKStatus(ctx context.Context, req *dekpb.GetDEKSt
 	if resp.DEK != nil {
 		out.UsagePercent = dekUsagePercent(resp.DEK)
 	}
-	if progress := resp.ReencryptionProgress; progress != nil {
-		out.ReencryptionProgress = &dekpb.ReencryptionProgress{
-			InProgress:    progress.InProgress,
-			TotalKeys:     int32(progress.TotalKeys),
-			ProcessedKeys: int32(progress.ProcessedKeys),
-			FailedKeys:    int32(progress.FailedKeys),
-			StartedAt:     unixOrZero(progress.StartedAt),
-		}
-	}
+	out.ReencryptionProgress = reencryptionProgressToPb(resp.ReencryptionProgress)
 	return out, nil
+}
+
+// StartReencryption starts background re-encryption of the data sealed under
+// the DEK at path from one version to another.
+func (a *DEKServerAdapter) StartReencryption(ctx context.Context, req *dekpb.StartReencryptionRequest) (*dekpb.StartReencryptionResponse, error) {
+	if a.client == nil {
+		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
+	}
+	if req.GetPath() == "" {
+		return nil, status.Error(codes.InvalidArgument, "path is required")
+	}
+
+	resp, err := a.client.StartReencryption(ctx, &dekclient.StartReencryptionRequest{
+		Path:        req.GetPath(),
+		FromVersion: int(req.GetFromVersion()),
+		ToVersion:   int(req.GetToVersion()),
+		BatchSize:   int(req.GetBatchSize()),
+		Force:       req.GetForce(),
+	})
+	if err != nil {
+		return nil, status.Errorf(errclass.Code(err), "DEK re-encryption start failed: %v", err)
+	}
+
+	return &dekpb.StartReencryptionResponse{
+		OperationId:    resp.OperationID,
+		Started:        resp.Started,
+		Path:           resp.Path,
+		EstimatedItems: int32(resp.EstimatedItems),
+		Timestamp:      time.Now().Unix(),
+	}, nil
+}
+
+// GetReencryptionProgress reports the progress of a re-encryption of the DEK
+// at path, or of the operation named by operation_id.
+func (a *DEKServerAdapter) GetReencryptionProgress(ctx context.Context, req *dekpb.GetReencryptionProgressRequest) (*dekpb.GetReencryptionProgressResponse, error) {
+	if a.client == nil {
+		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
+	}
+	if req.GetPath() == "" && req.GetOperationId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "path or operation_id is required")
+	}
+
+	resp, err := a.client.GetReencryptionProgress(ctx, &dekclient.GetReencryptionProgressRequest{
+		Path:        req.GetPath(),
+		OperationID: req.GetOperationId(),
+	})
+	if err != nil {
+		return nil, status.Errorf(errclass.Code(err), "DEK re-encryption progress failed: %v", err)
+	}
+
+	return &dekpb.GetReencryptionProgressResponse{
+		OperationId: resp.OperationID,
+		Path:        resp.Path,
+		Status:      resp.Status,
+		Progress:    reencryptionProgressToPb(resp.Progress),
+		Error:       resp.Error,
+		Timestamp:   time.Now().Unix(),
+	}, nil
+}
+
+// reencryptionProgressToPb converts SDK re-encryption progress to its proto
+// form; nil stays nil.
+func reencryptionProgressToPb(progress *dekclient.ReencryptionProgress) *dekpb.ReencryptionProgress {
+	if progress == nil {
+		return nil
+	}
+	return &dekpb.ReencryptionProgress{
+		InProgress:          progress.InProgress,
+		TotalKeys:           int32(progress.TotalKeys),
+		ProcessedKeys:       int32(progress.ProcessedKeys),
+		FailedKeys:          int32(progress.FailedKeys),
+		StartedAt:           unixOrZero(progress.StartedAt),
+		EstimatedCompletion: unixOrZero(progress.EstimatedCompletion),
+	}
 }
 
 // SetDefaultDEK marks the DEK at path as the default for its path level.

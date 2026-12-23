@@ -174,7 +174,10 @@ func TestMCPGoCompat_AuthBearerReachesServer(t *testing.T) {
 		authHeaders <- req.Header.Get("Authorization")
 		return echoResult(t, req.GetString("key", "")), nil
 	})
-	tr := newMCPCompatTransport(t, newMCPCompatServer(t, srv), sdkmcp.WithCredentials("admin", "secret"))
+	// The compat server is a loopback httptest server, so the bearer goes
+	// over plain http; the SDK refuses that unless told to allow it.
+	tr := newMCPCompatTransport(t, newMCPCompatServer(t, srv),
+		sdkmcp.WithCredentials("admin", "secret"), sdkmcp.WithInsecurePlaintextCredentials())
 
 	resp, err := requestGet(context.Background(), tr, "k1")
 	if err != nil {
