@@ -113,6 +113,16 @@ func TestPolicyMethodsOverSDKREST_RoundTrip(t *testing.T) {
 	assert.Equal(t, int32(7), listLimit)
 	assert.Equal(t, int32(7), listOffset)
 
+	// A page size past int32 still lists the page its offset was counted
+	// for, not the server's default page size (#3538).
+	_, err = client.ListPolicies(ctx, &platformv1.ListIAMPoliciesRequest{
+		TenantId:   tenant,
+		Pagination: &platformv1.PaginationRequest{Page: 2, PageSize: 1 << 31},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1000), listLimit)
+	assert.Equal(t, int32(1000), listOffset)
+
 	got, err := client.GetPolicy(ctx, &platformv1.GetIAMPolicyRequest{TenantId: tenant, PolicyName: "p1"})
 	require.NoError(t, err)
 	assert.Equal(t, "p1", got.GetPolicy().GetName())
@@ -163,6 +173,7 @@ func TestPolicyMethodsOverSDKREST_RoundTrip(t *testing.T) {
 
 	assert.Equal(t, []call{
 		{"create", tenant, "p1"},
+		{"list", tenant, ""},
 		{"list", tenant, ""},
 		{"list", tenant, ""},
 		{"get", tenant, "p1"},

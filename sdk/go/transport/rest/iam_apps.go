@@ -1,6 +1,8 @@
 package rest
 
 import (
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 
@@ -36,10 +38,7 @@ func init() {
 	templatedRouteTable[platformv1.PlatformIAMService_RegisterApp_FullMethodName] =
 		tenantItemRoute(apps, http.MethodPost)
 	listApps := tenantItemRoute(apps, http.MethodGet)
-	listApps.queryParams = []queryParam{
-		{name: "limit", field: "pagination.page_size"},
-		{name: "offset", field: "pagination", encode: paginationOffset},
-	}
+	listApps.queryParams = iamListPagination()
 	templatedRouteTable[platformv1.PlatformIAMService_ListApps_FullMethodName] = listApps
 	templatedRouteTable[platformv1.PlatformIAMService_GetApp_FullMethodName] =
 		tenantItemRoute(app, http.MethodGet, clientID)
@@ -80,26 +79,67 @@ const (
 	iamMaxPageSize     int64 = 1000
 )
 
-// paginationOffset renders a 1-based PaginationRequest page as the
-// zero-based row offset the IAM handlers read (getPaginationParams):
-// (page-1)*page_size, using the page size the server applies. No page size
-// means the server's 50, and sizes above 1000 count as 1000. The first page
-// sends no offset.
-func paginationOffset(v protoreflect.Value) string {
-	m := v.Message()
-	fields := m.Descriptor().Fields()
-	page := paginationInt(m.Get(fields.ByName("page")))
-	size := paginationInt(m.Get(fields.ByName("page_size")))
-	if page <= 1 {
+// iamListPagination maps a PaginationRequest to the limit and offset query
+// parameters the IAM list handlers read (getPaginationParams). The handlers
+// parse both as int32 and fall back to their defaults on overflow, so the
+// limit is sent capped at the server's maximum and an offset past int32 is
+// refused: either would otherwise list the wrong page.
+func iamListPagination() []queryParam {
+	return []queryParam{
+		{name: "limit", field: "pagination", encode: paginationLimit},
+		{name: "offset", field: "pagination", encode: paginationOffset, check: checkPaginationOffset},
+	}
+}
+
+// paginationLimit renders the page size, with sizes above 1000 sent as 1000.
+// No page size sends no limit.
+func paginationLimit(v protoreflect.Value) string {
+	size := paginationField(v, "page_size")
+	if size <= 0 {
 		return ""
+	}
+	return strconv.FormatInt(min(size, iamMaxPageSize), 10)
+}
+
+// paginationOffset renders a 1-based PaginationRequest page as the
+// zero-based row offset the IAM handlers read. The first page sends no
+// offset.
+func paginationOffset(v protoreflect.Value) string {
+	offset := paginationRowOffset(v)
+	if offset == 0 {
+		return ""
+	}
+	return strconv.FormatInt(offset, 10)
+}
+
+// checkPaginationOffset refuses a page whose row offset the handlers cannot
+// parse.
+func checkPaginationOffset(v protoreflect.Value) error {
+	if offset := paginationRowOffset(v); offset > math.MaxInt32 {
+		return fmt.Errorf("pagination page %d starts at row %d, past the last row %d the server can address",
+			paginationField(v, "page"), offset, math.MaxInt32)
+	}
+	return nil
+}
+
+// paginationRowOffset is (page-1)*page_size, using the page size the server
+// applies: no page size means the server's 50, and sizes above 1000 count as
+// 1000.
+func paginationRowOffset(v protoreflect.Value) int64 {
+	page, size := paginationField(v, "page"), paginationField(v, "page_size")
+	if page <= 1 {
+		return 0
 	}
 	if size <= 0 {
 		size = iamDefaultPageSize
 	}
-	if size > iamMaxPageSize {
-		size = iamMaxPageSize
-	}
-	return strconv.FormatInt((page-1)*size, 10)
+	return (page - 1) * min(size, iamMaxPageSize)
+}
+
+// paginationField reads a number field of a PaginationRequest value.
+func paginationField(v protoreflect.Value, name protoreflect.Name) int64 {
+	m := v.Message()
+	return paginationInt(m.Get(m.Descriptor().Fields().ByName(name)))
 }
 
 // paginationInt reads a PaginationRequest number field whatever its

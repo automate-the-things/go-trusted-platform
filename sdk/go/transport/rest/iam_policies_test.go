@@ -433,3 +433,65 @@ func TestIAMListPolicies_SendsPaginationAsLimitAndOffset(t *testing.T) {
 		t.Errorf("query = %q, want limit=7&offset=7", gotQuery)
 	}
 }
+
+// TestIAMLists_LargePagination: the limit goes out capped as the offset
+// calculation caps it, and an offset past the int32 the handlers parse is
+// refused instead of listing the first page (#3538).
+func TestIAMLists_LargePagination(t *testing.T) {
+	lists := []struct {
+		name, grpcMethod string
+		req              func(*platformv1.PaginationRequest) proto.Message
+		resp             proto.Message
+	}{
+		{"policies", platformv1.PlatformIAMService_ListPolicies_FullMethodName,
+			func(p *platformv1.PaginationRequest) proto.Message {
+				return &platformv1.ListIAMPoliciesRequest{TenantId: "t1", Pagination: p}
+			}, &platformv1.ListIAMPoliciesResponse{}},
+		{"apps", platformv1.PlatformIAMService_ListApps_FullMethodName,
+			func(p *platformv1.PaginationRequest) proto.Message {
+				return &platformv1.ListIAMAppsRequest{TenantId: "t1", Pagination: p}
+			}, &platformv1.ListIAMAppsResponse{}},
+	}
+	cases := []struct {
+		name       string
+		page, size uint32
+		wantQuery  string
+		refused    bool
+	}{
+		{"size past int32", 2, 1 << 31, "limit=1000&offset=1000", false},
+		{"size past the server maximum", 3, 5000, "limit=1000&offset=2000", false},
+		{"first page", 1, 1 << 31, "limit=1000", false},
+		{"default size", 2, 0, "offset=50", false},
+		{"last addressable offset", 1 << 31, 1, "limit=1&offset=2147483647", false},
+		{"offset one past int32", 1<<31 + 1, 1, "", true},
+		{"offset far past int32", 1<<32 - 1, 1000, "", true},
+	}
+	for _, list := range lists {
+		for _, tc := range cases {
+			t.Run(list.name+" "+tc.name, func(t *testing.T) {
+				var queries []string
+				a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/health/live" {
+						queries = append(queries, r.URL.RawQuery)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"total":"0"}`))
+				})
+				err := a.Connection().Invoke(context.Background(), list.grpcMethod,
+					list.req(&platformv1.PaginationRequest{Page: tc.page, PageSize: tc.size}), list.resp)
+				if tc.refused {
+					if status.Code(err) != codes.InvalidArgument || len(queries) != 0 {
+						t.Fatalf("err = %v after requests %q, want InvalidArgument and none sent", err, queries)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				if len(queries) != 1 || queries[0] != tc.wantQuery {
+					t.Errorf("queries = %q, want %q", queries, tc.wantQuery)
+				}
+			})
+		}
+	}
+}
