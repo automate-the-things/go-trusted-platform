@@ -299,6 +299,26 @@ func (s *EmbeddedServer) holdsServer() bool {
 	return s.server != nil && !s.closed.Load()
 }
 
+// renew puts a fresh embedded server in place of one that Stop has closed:
+// the QuicBaaS server it shut down is dropped and the manager is open again,
+// so the next Start builds and starts a new server. The external CA, the
+// ceremony CA, the DANE publisher and the container attestor are kept, so
+// handles the platform took from this manager stay wired. It reports
+// whether it renewed anything: a server that is not closed is left as it is.
+// The factory calls it after a failed Start's rollback has stopped the
+// server (#3481).
+func (s *EmbeddedServer) renew() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed.Load() {
+		return false
+	}
+	s.server = nil
+	s.started.Store(false)
+	s.closed.Store(false)
+	return true
+}
+
 // errEmbeddedServerHeld refuses a Start while a server that a failed start
 // could not shut down is still held.
 var errEmbeddedServerHeld = errors.New("a failed start left a server that has not shut down; stop it first")
