@@ -175,7 +175,7 @@ func (s *AttestationServiceServer) GetManifest(
 	m, err := s.service.GetManifest(ctx, req.GetId())
 	if err != nil {
 		s.logger.Error("GetManifest failed", "error", err, "id", req.GetId())
-		return nil, s.mapError(err)
+		return nil, s.mapStoredManifestError(err)
 	}
 
 	return &platformv1.GetManifestResponse{
@@ -293,7 +293,7 @@ func (s *AttestationServiceServer) ListManifests(
 	manifests, total, err := s.service.ListManifests(ctx, filter)
 	if err != nil {
 		s.logger.Error("ListManifests failed", "error", err)
-		return nil, s.mapError(err)
+		return nil, s.mapStoredManifestError(err)
 	}
 
 	protoManifests := make([]*platformv1.HostManifest, 0, len(manifests))
@@ -973,6 +973,18 @@ func (s *AttestationServiceServer) verificationStatusToProto(status manifest.Ver
 // =============================================================================
 // Error Mapping
 // =============================================================================
+
+// mapStoredManifestError converts an error from reading stored manifests. A
+// stored manifest of a version this build does not read is the state of the
+// store, not a fault in the request, so it is FailedPrecondition; mapError
+// answers InvalidArgument for the same error on a manifest the caller sent.
+func (s *AttestationServiceServer) mapStoredManifestError(err error) error {
+	var unsupported manifest.ErrUnsupportedManifestVersion
+	if errors.As(err, &unsupported) {
+		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return s.mapError(err)
+}
 
 // mapError converts attestation service errors to gRPC status errors.
 func (s *AttestationServiceServer) mapError(err error) error {
