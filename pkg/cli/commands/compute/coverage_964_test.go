@@ -324,7 +324,10 @@ func TestRunDelete_Embedded(t *testing.T) {
 			t.Run(name+"/"+string(format), func(t *testing.T) {
 				srv := &fakeComputeServer{deleteStatus: st}
 				flags, _ := embeddedFlags(srv, format)
-				if err := runDelete(flags, "vm-3", &deleteOptions{deleteDisks: true}); err != nil {
+				err := runDelete(flags, "vm-3", &deleteOptions{deleteDisks: true})
+				if name == "refused" {
+					assertOperationFailed(t, err, "delete")
+				} else if err != nil {
 					t.Fatalf("runDelete: %v", err)
 				}
 				if srv.deleteReq.GetId() != "vm-3" || !srv.deleteReq.GetDeleteDisks() {

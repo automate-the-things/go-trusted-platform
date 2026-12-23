@@ -505,16 +505,21 @@ func TestRunRevoke_NotRevoked(t *testing.T) {
 		name    string
 		message string
 		want    string
+		reason  string
 	}{
-		{"server message", "certificate is a CA", "[ERROR] Failed to revoke certificate: certificate is a CA\n"},
-		{"no message", "", "[ERROR] Failed to revoke certificate: unknown error\n"},
+		{"server message", "certificate is a CA", "[ERROR] Failed to revoke certificate: certificate is a CA\n", "certificate is a CA"},
+		{"no message", "", "[ERROR] Failed to revoke certificate: unknown error\n", "unknown error"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv.revoke = &platformv1.RevokeCertificateResponse{Status: &platformv1.Status{Message: tt.message}}
 			out, err := captureStdout(t, func() error { return runRevoke(flags(cli.OutputFormatTable), "01", "", false) })
-			require.NoError(t, err)
+			assert.Equal(t, ErrRevokeCertificateFailed{Reason: tt.reason}, err)
 			assert.Equal(t, tt.want, out)
+
+			out, err = captureStdout(t, func() error { return runRevoke(flags(cli.OutputFormatJSON), "01", "", false) })
+			assert.Equal(t, ErrRevokeCertificateFailed{Reason: tt.reason}, err)
+			assert.False(t, decodeJSON[casvc.RevokeCertificateResult](t, out).Success)
 		})
 	}
 }
@@ -551,8 +556,12 @@ func TestRunRenew_InProcess(t *testing.T) {
 
 	srv.cert = nil
 	out, err = captureStdout(t, func() error { return runRenew(flags(cli.OutputFormatTable), "OLD01", 45, false) })
-	require.NoError(t, err)
+	var renewErr ErrRenewCertificateFailed
+	require.ErrorAs(t, err, &renewErr)
 	assert.Equal(t, "[ERROR] Failed to renew certificate\n", out)
+
+	_, err = captureStdout(t, func() error { return runRenew(flags(cli.OutputFormatJSON), "OLD01", 45, false) })
+	require.ErrorAs(t, err, &renewErr)
 }
 
 func TestRunVerify_InProcess(t *testing.T) {

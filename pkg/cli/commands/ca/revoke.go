@@ -112,7 +112,9 @@ func runRevoke(flags *cli.CommonFlags, serial, reason string, deleteKeys bool) e
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(result)
+		if err := printer.Print(result); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if result.Success {
@@ -125,17 +127,25 @@ func runRevoke(flags *cli.CommonFlags, serial, reason string, deleteKeys bool) e
 				printer.PrintInfo("Associated keys have been deleted")
 			}
 		} else {
-			msg := "unknown error"
-			if result.Message != "" {
-				msg = result.Message
-			}
-			printer.PrintError(fmt.Sprintf("Failed to revoke certificate: %s", msg))
+			printer.PrintError(fmt.Sprintf("Failed to revoke certificate: %s", revokeFailure(result)))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	if !result.Success {
+		return ErrRevokeCertificateFailed{Reason: revokeFailure(result)}
+	}
+	return nil
+}
+
+// revokeFailure returns the server's reason for refusing a revocation.
+func revokeFailure(result *casvc.RevokeCertificateResult) string {
+	if result.Message != "" {
+		return result.Message
+	}
+	return "unknown error"
 }
 
 // parseRevocationReason parses a revocation reason string to the SDK domain type

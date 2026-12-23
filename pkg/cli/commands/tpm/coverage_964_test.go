@@ -534,8 +534,8 @@ func TestCov964InstallCertificate(t *testing.T) {
 			g := newCov964GRPC()
 			g.installStatus = &platformv1.Status{Success: false, Message: "chain does not verify"}
 			b := newCov964Base(g, cli.OutputFormatTable)
-			if err := r.install(b, writeCert(t)); err != nil {
-				t.Fatalf("install: %v", err)
+			if err := r.install(b, writeCert(t)); !r.installErr(err) || !strings.Contains(err.Error(), "chain does not verify") {
+				t.Fatalf("install err = %v, want the typed refusal", err)
 			}
 			cov964RequireContains(t, b.out.String(), "[ERROR] Failed to install certificate: chain does not verify")
 		})
@@ -544,10 +544,22 @@ func TestCov964InstallCertificate(t *testing.T) {
 			g := newCov964GRPC()
 			g.installStatus = &platformv1.Status{Success: false}
 			b := newCov964Base(g, cli.OutputFormatTable)
-			if err := r.install(b, writeCert(t)); err != nil {
-				t.Fatalf("install: %v", err)
+			if err := r.install(b, writeCert(t)); !r.installErr(err) || !strings.Contains(err.Error(), "unknown error") {
+				t.Fatalf("install err = %v, want the typed refusal", err)
 			}
 			cov964RequireContains(t, b.out.String(), "[ERROR] Failed to install certificate: unknown error")
+		})
+
+		t.Run(r.name+"/JSON prints a refusal and fails", func(t *testing.T) {
+			g := newCov964GRPC()
+			g.installStatus = &platformv1.Status{Success: false, Message: "chain does not verify"}
+			b := newCov964Base(g, cli.OutputFormatJSON)
+			if err := r.install(b, writeCert(t)); !r.installErr(err) {
+				t.Fatalf("install err = %v, want the typed refusal", err)
+			}
+			if got := b.decodeJSON(t); got["installed"] != false {
+				t.Fatalf("output = %v", got)
+			}
 		})
 
 		t.Run(r.name+"/unreadable file sends nothing", func(t *testing.T) {
