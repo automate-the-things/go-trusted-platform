@@ -745,10 +745,12 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	if err != nil {
 		a.noteUnsupported(opUpdatePolicy, err)
 		// The pinned embedded transport does not dispatch policy update:
-		// refuse it as 501, never 500. Only a typed unknown-method or
-		// Unimplemented error maps to 501; the error text is never matched,
-		// so a not-found naming a policy "unimplemented" keeps its 404.
-		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+		// refuse it as 501, never 500. Only a refusal of the verb by its
+		// code or type maps to 501 (verbRefused): an SDK Unavailable that
+		// wraps an Unimplemented status stays the outage it is, and the
+		// error text is never matched, so a not-found naming a policy
+		// "unimplemented" keeps its 404.
+		if verbRefused(err) {
 			return nil, status.Errorf(codes.Unimplemented, "policy update is not implemented by the pinned IAM service: %v", err)
 		}
 		return nil, err
@@ -774,7 +776,7 @@ func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specY
 		a.noteUnsupported(opValidatePolicy, err)
 		// The pinned embedded transport does not dispatch validation:
 		// refuse it as 501, never 500 (typed errors only, as in update).
-		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+		if verbRefused(err) {
 			return nil, status.Errorf(codes.Unimplemented, "policy validation is not implemented by the pinned IAM service: %v", err)
 		}
 		return nil, err

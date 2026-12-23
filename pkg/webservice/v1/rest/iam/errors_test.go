@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -23,6 +24,8 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-trusted-platform/internal/iamtransport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 	"github.com/stretchr/testify/assert"
@@ -862,6 +865,106 @@ func TestGeneralErrors_ExplicitCodeDecidesBeforeText(t *testing.T) {
 				var body restwire.WebServiceResponse
 				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 				assert.Equal(t, tc.status, body.Code)
+			})
+		}
+	}
+}
+
+// TestPolicyVerbs_WrappedUnimplementedIsAnOutage: an SDK Unavailable that
+// wraps a gRPC Unimplemented is the backend's outage, by the SDK error's own
+// code, on every policy verb: through the adapter and the REST handler it
+// answers 503, never 501, and the verb stays offered and served once the
+// backend recovers. A real refusal still answers 501 and is remembered
+// (#3573).
+func TestPolicyVerbs_WrappedUnimplementedIsAnOutage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const spec = "spec:\n  rules:\n    - name: ok\n      actions: [read]\n"
+	verbs := map[string]struct {
+		body any
+		call func(h *IAMHandlers, w http.ResponseWriter, r *http.Request)
+	}{
+		opUpdatePolicy:   {map[string]any{"description": "changed"}, (*IAMHandlers).UpdatePolicy},
+		opValidatePolicy: {map[string]any{"spec_yaml": spec}, (*IAMHandlers).ValidatePolicy},
+		opTestPolicy: {
+			map[string]any{"policy_name": "read-only", "subject_id": "u1", "action": "read", "resource": "doc"},
+			(*IAMHandlers).TestPolicy,
+		},
+	}
+	unimplemented := status.Error(codes.Unimplemented, "no such verb")
+	for op, verb := range verbs {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+			client := cov964NewClient()
+			client.policies.validRes = &iamsdk.ValidationResult{Valid: true}
+			client.policies.testRes = &iamsdk.TestPolicyResponse{Passed: 1, Results: []iamsdk.TestCaseResult{{
+				Passed: true, ActualResult: iamsdk.EffectAllow, MatchedRule: "read",
+			}}}
+			adapter := NewQuicBaaSIAMAdapter(iamtransport.State(client, false))
+			serve := func(backendErr error) int {
+				client.policies.err = backendErr
+				handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, response.NewResponseWriter(newTestLogger(), nil))
+				req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-a/policies/read-only", verb.body,
+					map[string]string{"tenant": "tenant-a", "id": "read-only"})
+				rec := httptest.NewRecorder()
+				verb.call(handlers, rec, req)
+				return rec.Code
+			}
+
+			outage := sdkerrors.Wrap(unimplemented, sdkerrors.CodeUnavailable, "iam.policy", "down")
+			assert.Equal(t, http.StatusServiceUnavailable, serve(outage), "outage")
+			assert.True(t, adapter.supportsOperation(ctx, op), "an outage keeps the operation offered")
+			assert.Equal(t, http.StatusOK, serve(nil), "recovered")
+
+			assert.Equal(t, http.StatusNotImplemented, serve(unimplemented), "refused")
+			assert.False(t, adapter.supportsOperation(ctx, op), "a refusal is remembered")
+		})
+	}
+}
+
+// TestErrors_UnavailableKeepsNotConfiguredFromChain: an Unavailable whose
+// chain holds an embedded ServiceNotConfiguredError beside the gRPC status
+// or the SDK error that decides the code keeps the SERVICE_NOT_CONFIGURED
+// reason and the service on its 503, on the general and the application
+// routes. Another code never takes the discriminator, and a plain
+// Unavailable stays a transient outage (#3573).
+func TestErrors_UnavailableKeepsNotConfiguredFromChain(t *testing.T) {
+	t.Parallel()
+	cause := embedded.NewServiceNotConfiguredError("IAM.User")
+	writers := appErrorRoutes()
+	writers["handleError"] = (*IAMHandlers).handleError
+	writers["handleGRPCError"] = (*IAMHandlers).handleGRPCError
+	for name, tc := range map[string]struct {
+		err     error
+		status  int
+		reason  string
+		service string
+	}{
+		"grpc status joined with the cause": {
+			errors.Join(status.Error(codes.Unavailable, "iam down"), cause),
+			http.StatusServiceUnavailable, response.ReasonServiceNotConfigured, "IAM.User",
+		},
+		"sdk error joined with the cause": {
+			errors.Join(sdkerrors.NewUnavailable("iam.user", "iam down"), cause),
+			http.StatusServiceUnavailable, response.ReasonServiceNotConfigured, "IAM.User",
+		},
+		"plain grpc unavailable": {status.Error(codes.Unavailable, "iam down"), http.StatusServiceUnavailable, "", ""},
+		"grpc internal joined with the cause": {
+			errors.Join(status.Error(codes.Internal, "iam failed"), cause),
+			http.StatusInternalServerError, "", "",
+		},
+	} {
+		for writerName, write := range writers {
+			t.Run(name+" through "+writerName, func(t *testing.T) {
+				t.Parallel()
+				handlers := NewIAMHandlers(newTestLogger(), nil, &mockPEPClient{}, response.NewResponseWriter(newTestLogger(), nil))
+				rec := httptest.NewRecorder()
+				write(handlers, rec, httptest.NewRequest(http.MethodGet, "/api/v1/iam/tenants/tenant-a/users/u1", nil), tc.err)
+				assert.Equal(t, tc.status, rec.Code)
+				var body response.ServiceUnavailableResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				assert.Equal(t, tc.reason, body.Reason)
+				assert.Equal(t, tc.service, body.Service)
 			})
 		}
 	}
