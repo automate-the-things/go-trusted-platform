@@ -15,6 +15,9 @@ package platform
 
 import (
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -31,9 +34,19 @@ func (h *PlatformHandlers) ListServices(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	ctx := r.Context()
-	resp, err := h.servicesManager.ListServices(ctx, &platformv1.ListServicesRequest{})
+	filter, err := serviceListFilterFromQuery(r.URL.RawQuery)
 	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+
+	ctx := r.Context()
+	resp, err := h.servicesManager.ListServices(ctx, filter)
+	if err != nil {
+		if status.Code(err) == codes.InvalidArgument {
+			h.respWriter.Error400(w, r, err)
+			return
+		}
 		h.respWriter.Error500(w, r, err)
 		return
 	}
@@ -67,6 +80,75 @@ func (h *PlatformHandlers) ListServices(w http.ResponseWriter, r *http.Request) 
 }
 
 // GetService handles GET /api/v1/platform/services/{service}
+// errServiceListFilter is a types or statuses query value that names no
+// daemon service type or status, or a query string that does not parse.
+type errServiceListFilter struct {
+	msg string
+}
+
+// Error implements the error interface.
+func (e errServiceListFilter) Error() string {
+	return "list services: " + e.msg
+}
+
+// serviceListFilterFromQuery reads the types and statuses query parameters,
+// each repeated or comma-separated, as the daemon's /api/v1/services route
+// reads them: service names ("tpm") and lower-case status names
+// ("running"). A query that does not parse, or a value that names no
+// service type or status, is errServiceListFilter, so a bad filter never
+// widens the list to every service (#3463).
+func serviceListFilterFromQuery(rawQuery string) (*platformv1.ListServicesRequest, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, errServiceListFilter{msg: "query: " + err.Error()}
+	}
+	req := &platformv1.ListServicesRequest{}
+	for _, name := range serviceListFilterNames(query["types"]) {
+		t := serviceTypeFromName(name)
+		if t == platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
+			return nil, errServiceListFilter{msg: "type " + strconv.Quote(name) + " names no daemon service type"}
+		}
+		req.Types = append(req.Types, t)
+	}
+	for _, name := range serviceListFilterNames(query["statuses"]) {
+		st := serviceStatusFromName(name)
+		if st == platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED {
+			return nil, errServiceListFilter{msg: "status " + strconv.Quote(name) + " names no service status"}
+		}
+		req.Statuses = append(req.Statuses, st)
+	}
+	return req, nil
+}
+
+// serviceListFilterNames splits a filter's query values, each repeated or
+// comma-separated, into names. An empty name is kept: it names nothing, so
+// the filter refuses it.
+func serviceListFilterNames(values []string) []string {
+	var names []string
+	for _, v := range values {
+		names = append(names, strings.Split(v, ",")...)
+	}
+	return names
+}
+
+// serviceStatusFromName maps a lower-case status name, as
+// serviceStatusToString renders it, back to its ServiceStatus; any other
+// name is SERVICE_STATUS_UNSPECIFIED.
+func serviceStatusFromName(name string) platformv1.ServiceStatus {
+	for _, st := range []platformv1.ServiceStatus{
+		platformv1.ServiceStatus_SERVICE_STATUS_STOPPED,
+		platformv1.ServiceStatus_SERVICE_STATUS_STARTING,
+		platformv1.ServiceStatus_SERVICE_STATUS_RUNNING,
+		platformv1.ServiceStatus_SERVICE_STATUS_STOPPING,
+		platformv1.ServiceStatus_SERVICE_STATUS_ERROR,
+	} {
+		if serviceStatusToString(st) == name {
+			return st
+		}
+	}
+	return platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED
+}
+
 func (h *PlatformHandlers) GetService(w http.ResponseWriter, r *http.Request) {
 	if h.servicesManager == nil {
 		h.respWriter.Error500(w, r, ErrServiceRegistryNotConfigured{})
