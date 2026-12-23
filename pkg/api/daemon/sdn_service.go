@@ -2552,7 +2552,7 @@ func (s *SDNService) loadPolicyStore() error {
 		return fmt.Errorf("decode policy store %s: %w", s.policyStorePath, err)
 	}
 	if file.Version != policyStoreVersion {
-		return fmt.Errorf("policy store %s has version %d, want %d", s.policyStorePath, file.Version, policyStoreVersion)
+		return &ErrPolicyStoreVersion{Path: s.policyStorePath, Found: file.Version, Want: policyStoreVersion}
 	}
 	policies := make(map[string]*policyResource, len(file.Policies))
 	for i, rec := range file.Policies {
