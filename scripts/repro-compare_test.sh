@@ -213,6 +213,24 @@ PATH=$TMP/stub-grep:$PATH expect "a leak beside a failed scan is named and exits
 leaks b/$server checkout /work/leg-a/go-trusted-platform" -- \
 	--checkout /work/leg-a/go-trusted-platform "$TMP/a" "$TMP/b"
 
+# The script's own temporary files are no assets, wherever TMPDIR puts them:
+# in either directory, by a relative path or through a symbolic link.
+inside() { # inside <TMPDIR> <name>
+	local -x TMPDIR=$1
+	expect "a TMPDIR $2 is not compared" 0 "" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
+}
+fresh
+inside "$TMP/a" "that is directory a"
+inside "$TMP/b/sub" "inside directory b"
+ln -s "$TMP/a/sub" "$TMP/link-to-a"
+inside "$TMP/link-to-a" "linked into directory a"
+pushd "$TMP" >/dev/null
+inside b "relative to the working directory"
+popd >/dev/null
+printf 'x' >"$TMP/b/sub/extra"
+TMPDIR=$TMP/b/sub expect "a file beside the temporary directory is still compared" 1 \
+	"extra sub/extra" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
+
 # With no builder option the strings are the job's own: the git top level (the
 # working directory outside a checkout), $HOME, `id -un` and `uname -n`.
 stub id <<<'[ "$*" = -un ] && echo own-builder'

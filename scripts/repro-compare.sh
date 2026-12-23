@@ -76,13 +76,15 @@ fi
 export LC_ALL=C
 
 # files <dir>: the relative paths of its regular files, NUL-terminated, sorted.
-# Fails when any part of the directory cannot be listed.
+# Fails when any part of the directory cannot be listed. $WORK, where sort too
+# keeps its temporary files, is left out: TMPDIR may be inside the directory.
 files() {
-	(cd "$1" && find . -type f -print0) | sort -z
+	(cd "$1" && find . -samefile "$WORK" -prune -o -type f -print0) | sort -z -T "$WORK"
 }
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+WORK=$(cd "$WORK" && pwd -P) # files looks for it from another directory
 
 # The lists go through files, not process substitutions, whose exit status
 # the shell discards: a partial list must never be compared.
