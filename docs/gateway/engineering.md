@@ -713,9 +713,19 @@ so the Jool packages arrive the way every other package does:
   exact build of its kernel), and nothing beside any other kernel, or on a
   FIPS or kernel-less ISO, where a module would drag a second kernel in beside
   the one the medium actually boots.
+- The ISO build stops when that pair is missing or does not match
+  (`checkGatewayJool`, `pkg/iso/prefetch.go`), before anything is downloaded
+  and before the `.pre-fetch` marker is written: the kernel package, the
+  module, `jool-tools` and `jool-tools-openrc` must all be in the mirror's
+  indexes (Jool lives in community, so a missing community index stops it
+  too), and the module's exact kernel dependency on its `D:` line
+  (`linux-lts=<version>`) must equal the kernel version the index carries.
+  A module with no exact kernel dependency is refused as well, as nothing
+  then proves the pair. The error names the module, the kernel version it
+  needs and the one found. Builds with no Jool list are not checked.
 - The prefetch and the install take the list from one function,
-  `PreFetchConfig.installedPackages` (`pkg/iso/prefetch.go`), under that one
-  kernel condition. Whenever the medium prefetches the Jool packages, the
+  `PreFetchConfig.gatewayPackages` (`pkg/iso/prefetch.go`, called by
+  `installedPackages` and by the check), under that one kernel condition. Whenever the medium prefetches the Jool packages, the
   `configs/installer.yaml` it bakes lists them in `os.packages`
   (`applyInstallerOverrides`, `pkg/iso/customize.go`), once and after the
   config's own entries. A gateway-role config that does not list them is
