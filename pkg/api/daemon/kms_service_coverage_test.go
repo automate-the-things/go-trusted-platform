@@ -49,9 +49,11 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 )
 
 // =============================================================================
@@ -1104,7 +1106,7 @@ func TestKMSService_RegisterGRPCServices_VerifyRegistration(t *testing.T) {
 		pb.KeyManagement_ServiceDesc.ServiceName,
 		pb.SecretsManagement_ServiceDesc.ServiceName,
 		pb.Crypto_ServiceDesc.ServiceName,
-		pb.DEKManagement_ServiceDesc.ServiceName,
+		dekpb.DEKManagement_ServiceDesc.ServiceName,
 	}
 
 	for _, expected := range expectedServices {
@@ -1749,7 +1751,7 @@ func TestDEKServerAdapter_CreateDEK_NilClient(t *testing.T) {
 	t.Parallel()
 
 	adapter := &DEKServerAdapter{logger: slog.Default()}
-	_, err := adapter.CreateDEK(context.Background(), &pb.CreateDEKRequest{})
+	_, err := adapter.CreateDEK(context.Background(), &dekpb.CreateDEKRequest{})
 	if err == nil {
 		t.Error("expected error for nil client")
 	}
@@ -1762,7 +1764,7 @@ func TestDEKServerAdapter_GetDEK_NilClient(t *testing.T) {
 	t.Parallel()
 
 	adapter := &DEKServerAdapter{logger: slog.Default()}
-	_, err := adapter.GetDEK(context.Background(), &pb.GetDEKRequest{})
+	_, err := adapter.GetDEK(context.Background(), &dekpb.GetDEKRequest{})
 	if err == nil {
 		t.Error("expected error for nil client")
 	}
@@ -1775,7 +1777,7 @@ func TestDEKServerAdapter_RotateDEK_NilClient(t *testing.T) {
 	t.Parallel()
 
 	adapter := &DEKServerAdapter{logger: slog.Default()}
-	_, err := adapter.RotateDEK(context.Background(), &pb.RotateDEKRequest{})
+	_, err := adapter.RotateDEK(context.Background(), &dekpb.RotateDEKRequest{})
 	if err == nil {
 		t.Error("expected error for nil client")
 	}
@@ -1788,7 +1790,7 @@ func TestDEKServerAdapter_DeleteDEK_NilClient(t *testing.T) {
 	t.Parallel()
 
 	adapter := &DEKServerAdapter{logger: slog.Default()}
-	_, err := adapter.DeleteDEK(context.Background(), &pb.DeleteDEKRequest{})
+	_, err := adapter.DeleteDEK(context.Background(), &dekpb.DeleteDEKRequest{})
 	if err == nil {
 		t.Error("expected error for nil client")
 	}

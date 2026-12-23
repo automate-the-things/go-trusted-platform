@@ -22,8 +22,10 @@ import (
 	"google.golang.org/grpc"
 
 	kmspb "github.com/jeremyhahn/go-quicbaas/api/proto"
+
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	sdkkms "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
@@ -128,7 +130,7 @@ func (e ErrDEKStatusEmpty) Error() string {
 // dekStatusClient is the quicbaas.kms.v1 DEKManagement status call platformd
 // registers beside its own services (DEKServerAdapter in pkg/api/daemon).
 type dekStatusClient interface {
-	GetDEKStatus(ctx context.Context, in *kmspb.GetDEKStatusRequest, opts ...grpc.CallOption) (*kmspb.GetDEKStatusResponse, error)
+	GetDEKStatus(ctx context.Context, in *dekpb.GetDEKStatusRequest, opts ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error)
 }
 
 // dekStatusSource fetches one DEK's status in the shape `kms dek status` prints.
@@ -186,7 +188,7 @@ func setDEKStatusSourceFactory(f dekStatusSourceFactory) func() {
 // platformDEKStatus reads status from platformd's DEKManagement service.
 func platformDEKStatus(client dekStatusClient) dekStatusSource {
 	return func(ctx context.Context, path string) (dekStatusOutput, error) {
-		resp, err := client.GetDEKStatus(ctx, &kmspb.GetDEKStatusRequest{Path: path})
+		resp, err := client.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: path})
 		if err != nil {
 			return dekStatusOutput{}, err
 		}
@@ -303,11 +305,11 @@ func setDEKSafetyClientFactory(f dekSafetyClientFactory) func() {
 // platformDEKSafety makes the default and safety calls on platformd's
 // DEKManagement service (DEKServerAdapter in pkg/api/daemon).
 type platformDEKSafety struct {
-	client kmspb.DEKManagementClient
+	client dekpb.DEKManagementClient
 }
 
 func (p platformDEKSafety) SetDefaultDEK(ctx context.Context, path string) (*dekclient.SetDefaultDEKResponse, error) {
-	resp, err := p.client.SetDefaultDEK(ctx, &kmspb.SetDefaultDEKRequest{Path: path})
+	resp, err := p.client.SetDefaultDEK(ctx, &dekpb.SetDefaultDEKRequest{Path: path})
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +320,7 @@ func (p platformDEKSafety) SetDEKSafety(ctx context.Context, req *dekclient.SetD
 	if req.WarningPercent < 0 || req.WarningPercent > 100 {
 		return ErrInvalidDEKWarnPercent{Percent: req.WarningPercent}
 	}
-	_, err := p.client.SetDEKSafety(ctx, &kmspb.SetDEKSafetyRequest{
+	_, err := p.client.SetDEKSafety(ctx, &dekpb.SetDEKSafetyRequest{
 		Path:           req.Path,
 		MaxOperations:  req.MaxOperations,
 		MaxBytes:       req.MaxBytes,
@@ -328,7 +330,7 @@ func (p platformDEKSafety) SetDEKSafety(ctx context.Context, req *dekclient.SetD
 }
 
 func (p platformDEKSafety) ClearDEKSafety(ctx context.Context, path string) error {
-	_, err := p.client.ClearDEKSafety(ctx, &kmspb.ClearDEKSafetyRequest{Path: path})
+	_, err := p.client.ClearDEKSafety(ctx, &dekpb.ClearDEKSafetyRequest{Path: path})
 	return err
 }
 
@@ -396,7 +398,7 @@ func formatUnixOrEmpty(ts int64) string {
 	return formatTimeOrEmpty(time.Unix(ts, 0))
 }
 
-func newDEKOutputFromPb(meta *kmspb.DEKMetadata) dekOutput {
+func newDEKOutputFromPb(meta *dekpb.DEKMetadata) dekOutput {
 	if meta == nil {
 		return dekOutput{}
 	}

@@ -190,6 +190,26 @@ func (m *MockClient) Storage() quicbaas.StorageService {
 	return nil
 }
 
+func (m *MockClient) Compute() quicbaas.ComputeService {
+	return nil
+}
+
+func (m *MockClient) PolicyDocuments() quicbaas.PolicyDocumentsClient {
+	return nil
+}
+
+func (m *MockClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error) {
+	return nil, nil
+}
+
+func (m *MockClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error) {
+	return nil, nil
+}
+
+func (m *MockClient) Services() quicbaas.ServicesClient {
+	return nil
+}
+
 // Async returns nil (stub for testing).
 func (m *MockClient) Async() quicbaas.AsyncService {
 	return nil

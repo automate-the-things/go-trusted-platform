@@ -223,12 +223,28 @@ func (h *masqueHarness) dial(t *testing.T, cert tls.Certificate) (*connectip.Con
 	}
 	tr := &http3.Transport{EnableDatagrams: true}
 	t.Cleanup(func() { _ = tr.Close() })
-	conn, _, err := connectip.Dial(ctx, tr.NewClientConn(qc), h.tmpl)
+	req, err := connectip.NewRequest(ctx, h.tmpl)
+	require.NoError(t, err)
+	conn, _, err := connectip.NewClientConn(tr.NewClientConn(qc)).Dial(req)
 	if err != nil {
 		return nil, err
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn, nil
+}
+
+// assignedPrefixes waits for the address assignment the plane sends on conn
+// and returns the assigned prefixes.
+func assignedPrefixes(ctx context.Context, conn *connectip.Conn) ([]netip.Prefix, error) {
+	assigned, err := conn.ReceiveAddressAssignment(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prefixes := make([]netip.Prefix, 0, len(assigned))
+	for _, a := range assigned {
+		prefixes = append(prefixes, a.IPPrefix)
+	}
+	return prefixes, nil
 }
 
 // ipv4Packet builds a minimal, well-formed IPv4 packet with a TTL the
@@ -242,6 +258,17 @@ func ipv4Packet(src, dst string, payload ...byte) []byte {
 	pkt[9] = 253
 	copy(pkt[12:16], netip.MustParseAddr(src).AsSlice())
 	copy(pkt[16:20], netip.MustParseAddr(dst).AsSlice())
+	// connect-ip-go drops a proxied packet whose IPv4 header checksum is
+	// wrong, so the header carries the RFC 791 checksum.
+	var sum uint32
+	for i := 0; i < 20; i += 2 {
+		sum += uint32(pkt[i])<<8 | uint32(pkt[i+1])
+	}
+	for sum > 0xffff {
+		sum = sum>>16 + sum&0xffff
+	}
+	csum := ^uint16(sum)
+	pkt[10], pkt[11] = byte(csum>>8), byte(csum)
 	return append(pkt, payload...)
 }
 
@@ -258,7 +285,7 @@ func TestMASQUEPlane_RoundTrip(t *testing.T) {
 
 	// The plane assigns exactly the lease address and advertises the
 	// configured routes as RFC 9484 address ranges.
-	prefixes, err := client.LocalPrefixes(ctx)
+	prefixes, err := assignedPrefixes(ctx, client)
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.23/32")}, prefixes)
 	routes, err := client.Routes(ctx)
@@ -316,7 +343,7 @@ func TestMASQUEPlane_DropsSpoofedSourceAddress(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = client.LocalPrefixes(ctx)
+	_, err = assignedPrefixes(ctx, client)
 	require.NoError(t, err)
 
 	// Sourced from an address this lease does not hold: dropped before it
@@ -341,7 +368,7 @@ func TestMASQUEPlane_RemovePeerClosesTheSession(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = client.LocalPrefixes(ctx)
+	_, err = assignedPrefixes(ctx, client)
 	require.NoError(t, err)
 
 	require.NoError(t, h.plane.RemovePeer(context.Background(), "l1"))
@@ -362,12 +389,12 @@ func TestMASQUEPlane_ReconnectReplacesTheSession(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = first.LocalPrefixes(ctx)
+	_, err = assignedPrefixes(ctx, first)
 	require.NoError(t, err)
 
 	second, err := h.dial(t, h.pki.clientCert)
 	require.NoError(t, err)
-	_, err = second.LocalPrefixes(ctx)
+	_, err = assignedPrefixes(ctx, second)
 	require.NoError(t, err)
 
 	buf := make([]byte, 1500)
@@ -518,7 +545,7 @@ func TestMASQUEPlane_DeviceWriteFailureEndsTheSession(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = client.LocalPrefixes(ctx)
+	_, err = assignedPrefixes(ctx, client)
 	require.NoError(t, err)
 
 	h.dev.failWrites(errors.New("device gone"))
@@ -537,7 +564,7 @@ func TestMASQUEPlane_DropsDeviceTrafficWithNoSession(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = client.LocalPrefixes(ctx)
+	_, err = assignedPrefixes(ctx, client)
 	require.NoError(t, err)
 
 	// Neither of these can be delivered: one does not parse, the other is

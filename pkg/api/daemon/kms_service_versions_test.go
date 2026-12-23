@@ -7,8 +7,10 @@ import (
 	"time"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -130,7 +132,7 @@ func TestDEKServerAdapter_DelegatesToDEKClient(t *testing.T) {
 	client := &fakeDEKClient{info: testDEKInfo()}
 	adapter := NewDEKServerAdapter(client, slog.Default())
 
-	created, err := adapter.CreateDEK(ctx, &pb.CreateDEKRequest{
+	created, err := adapter.CreateDEK(ctx, &dekpb.CreateDEKRequest{
 		Path:          "tenants/a/dek",
 		Algorithm:     pb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305,
 		Description:   "orders",
@@ -144,41 +146,41 @@ func TestDEKServerAdapter_DelegatesToDEKClient(t *testing.T) {
 	assert.Equal(t, int64(1700000000), created.GetDek().GetCreatedAt())
 	assert.Zero(t, created.GetDek().GetRotatedAt(), "zero time maps to 0")
 
-	got, err := adapter.GetDEK(ctx, &pb.GetDEKRequest{Path: "tenants/a/dek"})
+	got, err := adapter.GetDEK(ctx, &dekpb.GetDEKRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/dek", client.lastPath)
 	assert.True(t, got.GetDek().GetIsDefault())
 
-	listed, err := adapter.ListDEKs(ctx, &pb.ListDEKsRequest{Prefix: "tenants/", Recursive: true, Limit: 5})
+	listed, err := adapter.ListDEKs(ctx, &dekpb.ListDEKsRequest{Prefix: "tenants/", Recursive: true, Limit: 5})
 	require.NoError(t, err)
 	assert.Equal(t, &dekclient.ListDEKsRequest{Prefix: "tenants/", Recursive: true, Limit: 5}, client.lastList)
 	require.Len(t, listed.GetDeks(), 1)
 	assert.Equal(t, int32(1), listed.GetTotalCount())
 
-	rotated, err := adapter.RotateDEK(ctx, &pb.RotateDEKRequest{Path: "tenants/a/dek", Background: true})
+	rotated, err := adapter.RotateDEK(ctx, &dekpb.RotateDEKRequest{Path: "tenants/a/dek", Background: true})
 	require.NoError(t, err)
 	assert.True(t, client.lastRotate.Background)
 	assert.Equal(t, uint64(1), rotated.GetOldVersion())
 	assert.Equal(t, uint64(2), rotated.GetNewVersion())
 
-	deleted, err := adapter.DeleteDEK(ctx, &pb.DeleteDEKRequest{Path: "tenants/a/dek", Force: true, MigrateTo: "tenants/b/dek"})
+	deleted, err := adapter.DeleteDEK(ctx, &dekpb.DeleteDEKRequest{Path: "tenants/a/dek", Force: true, MigrateTo: "tenants/b/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, &dekclient.DeleteDEKRequest{Path: "tenants/a/dek", Force: true, MigrateTo: "tenants/b/dek"}, client.lastDelete)
 	assert.True(t, deleted.GetDeleted())
 
-	st, err := adapter.GetDEKStatus(ctx, &pb.GetDEKStatusRequest{Path: "tenants/a/dek"})
+	st, err := adapter.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.InDelta(t, 50.0, st.GetUsagePercent(), 0.001, "the byte limit (10/20) dominates the count limit (25/100)")
 	assert.Equal(t, int32(4), st.GetReencryptionProgress().GetProcessedKeys())
 	assert.True(t, st.GetReencryptionProgress().GetInProgress())
 
-	def, err := adapter.SetDefaultDEK(ctx, &pb.SetDefaultDEKRequest{Path: "tenants/a/dek"})
+	def, err := adapter.SetDefaultDEK(ctx, &dekpb.SetDefaultDEKRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/dek", client.lastPath)
 	assert.Equal(t, "tenants/a/dek", def.GetPath())
 	assert.Equal(t, "tenants/a/old", def.GetPreviousDefault())
 
-	safety, err := adapter.SetDEKSafety(ctx, &pb.SetDEKSafetyRequest{
+	safety, err := adapter.SetDEKSafety(ctx, &dekpb.SetDEKSafetyRequest{
 		Path: "tenants/a/dek", MaxOperations: 1000, MaxBytes: 4096, WarningPercent: 75,
 	})
 	require.NoError(t, err)
@@ -188,7 +190,7 @@ func TestDEKServerAdapter_DelegatesToDEKClient(t *testing.T) {
 	assert.Equal(t, "tenants/a/dek", safety.GetPath())
 
 	client.lastPath = ""
-	cleared, err := adapter.ClearDEKSafety(ctx, &pb.ClearDEKSafetyRequest{Path: "tenants/a/dek"})
+	cleared, err := adapter.ClearDEKSafety(ctx, &dekpb.ClearDEKSafetyRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/dek", client.lastPath)
 	assert.Equal(t, "tenants/a/dek", cleared.GetPath())
@@ -198,35 +200,35 @@ func TestDEKServerAdapter_Errors(t *testing.T) {
 	ctx := context.Background()
 	calls := map[string]func(a *DEKServerAdapter, path string) error{
 		"CreateDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.CreateDEK(ctx, &pb.CreateDEKRequest{Path: path})
+			_, err := a.CreateDEK(ctx, &dekpb.CreateDEKRequest{Path: path})
 			return err
 		},
 		"GetDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.GetDEK(ctx, &pb.GetDEKRequest{Path: path})
+			_, err := a.GetDEK(ctx, &dekpb.GetDEKRequest{Path: path})
 			return err
 		},
 		"RotateDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.RotateDEK(ctx, &pb.RotateDEKRequest{Path: path})
+			_, err := a.RotateDEK(ctx, &dekpb.RotateDEKRequest{Path: path})
 			return err
 		},
 		"DeleteDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.DeleteDEK(ctx, &pb.DeleteDEKRequest{Path: path})
+			_, err := a.DeleteDEK(ctx, &dekpb.DeleteDEKRequest{Path: path})
 			return err
 		},
 		"GetDEKStatus": func(a *DEKServerAdapter, path string) error {
-			_, err := a.GetDEKStatus(ctx, &pb.GetDEKStatusRequest{Path: path})
+			_, err := a.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: path})
 			return err
 		},
 		"SetDefaultDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.SetDefaultDEK(ctx, &pb.SetDefaultDEKRequest{Path: path})
+			_, err := a.SetDefaultDEK(ctx, &dekpb.SetDefaultDEKRequest{Path: path})
 			return err
 		},
 		"SetDEKSafety": func(a *DEKServerAdapter, path string) error {
-			_, err := a.SetDEKSafety(ctx, &pb.SetDEKSafetyRequest{Path: path})
+			_, err := a.SetDEKSafety(ctx, &dekpb.SetDEKSafetyRequest{Path: path})
 			return err
 		},
 		"ClearDEKSafety": func(a *DEKServerAdapter, path string) error {
-			_, err := a.ClearDEKSafety(ctx, &pb.ClearDEKSafetyRequest{Path: path})
+			_, err := a.ClearDEKSafety(ctx, &dekpb.ClearDEKSafetyRequest{Path: path})
 			return err
 		},
 	}
@@ -256,11 +258,11 @@ func TestDEKServerAdapter_Errors(t *testing.T) {
 	}
 
 	t.Run("ListDEKs", func(t *testing.T) {
-		_, err := NewDEKServerAdapter(nil, slog.Default()).ListDEKs(ctx, &pb.ListDEKsRequest{})
+		_, err := NewDEKServerAdapter(nil, slog.Default()).ListDEKs(ctx, &dekpb.ListDEKsRequest{})
 		assert.Equal(t, codes.Unavailable, status.Code(err))
 
 		client := &fakeDEKClient{err: errKMSLifecycleMock{method: "ListDEKs"}}
-		_, err = NewDEKServerAdapter(client, slog.Default()).ListDEKs(ctx, &pb.ListDEKsRequest{})
+		_, err = NewDEKServerAdapter(client, slog.Default()).ListDEKs(ctx, &dekpb.ListDEKsRequest{})
 		assert.Equal(t, codes.Internal, status.Code(err))
 	})
 }
