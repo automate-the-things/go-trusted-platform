@@ -565,6 +565,9 @@ type mapLiteral struct {
 type jsonSurface struct {
 	byFile     map[string]map[string]printedResult
 	unresolved []string
+	// marshalers maps a type of a scanned package whose MarshalJSON
+	// returns json.Marshal(v) to the static type of v.
+	marshalers map[string]types.Type
 }
 
 type checkedPackage struct {
@@ -697,11 +700,54 @@ func funcDisplay(fn *types.Func) string {
 	return fn.Name()
 }
 
+// marshalerOf reads a MarshalJSON method declared in a scanned package. It
+// returns the receiver type's name and, when the body is
+// "return json.Marshal(v)", the static type of v; any other body gives a
+// reason the JSON cannot be described. A declaration that is not a
+// MarshalJSON method gives an empty name.
+func marshalerOf(d *ast.FuncDecl, fn *types.Func, info *types.Info) (string, types.Type, string) {
+	sig, _ := fn.Type().(*types.Signature)
+	if d.Name.Name != "MarshalJSON" || sig == nil || sig.Recv() == nil {
+		return "", nil, ""
+	}
+	recv := sig.Recv().Type()
+	if p, ok := recv.(*types.Pointer); ok {
+		recv = p.Elem()
+	}
+	n := namedOf(recv)
+	if n == nil {
+		return "", nil, ""
+	}
+	name := surfaceTypeString(n)
+	if len(d.Body.List) != 1 {
+		return name, nil, "the body is not return json.Marshal(v)"
+	}
+	ret, ok := d.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return name, nil, "the body is not return json.Marshal(v)"
+	}
+	call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return name, nil, "the body is not return json.Marshal(v)"
+	}
+	m, ok := calledObject(call, info).(*types.Func)
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "encoding/json" || m.Name() != "Marshal" {
+		return name, nil, "the body is not return json.Marshal(v)"
+	}
+	t := info.TypeOf(call.Args[0])
+	if t == nil {
+		return name, nil, "the type of the marshalled value is unknown"
+	}
+	return name, t, ""
+}
+
 func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	defs := map[*types.Var][]ast.Expr{}
 	tuples := map[*types.Var]tupleDef{}
 	sets := map[*types.Var][]mapSet{}
 	funcs := map[string]funcSource{}
+	marshalers := map[string]types.Type{}
+	var badMarshalers []string
 	var calls []callSite
 	for _, p := range pkgs {
 		info := p.info
@@ -751,6 +797,11 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 				case *ast.FuncDecl:
 					if fn, _ := info.Defs[d.Name].(*types.Func); fn != nil && d.Body != nil {
 						funcs[funcKey(fn)] = funcSource{decl: d, info: info}
+						if name, t, fail := marshalerOf(d, fn, info); fail != "" {
+							badMarshalers = append(badMarshalers, fmt.Sprintf("%s (MarshalJSON of %s: %s)", relPosition(fset.Position(d.Pos())), name, fail))
+						} else if t != nil {
+							marshalers[name] = t
+						}
 						calls = walkCalls(p, fn, funcDisplay(fn), d.Body, calls)
 					}
 				case *ast.GenDecl:
@@ -840,6 +891,8 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 		changed = r.changed
 	}
 	a := r.out
+	a.marshalers = marshalers
+	a.unresolved = append(a.unresolved, badMarshalers...)
 	sort.Strings(a.unresolved)
 	a.unresolved = uniqueStrings(a.unresolved)
 	return a
@@ -1518,9 +1571,11 @@ func surfaceTypeString(t types.Type) string {
 // jsonShaper describes the JSON encoding/json writes for a Go type: named
 // struct types by name, each expanded once in the file's type section.
 type jsonShaper struct {
-	structs map[string]*types.Struct
-	queue   []string
-	inline  map[*types.Named]bool
+	marshalers map[string]types.Type // see jsonSurface.marshalers
+	marshaling map[string]bool       // the marshalers being shaped
+	structs    map[string]*types.Struct
+	queue      []string
+	inline     map[*types.Named]bool
 }
 
 func (s *jsonShaper) shape(t types.Type) string {
@@ -1531,6 +1586,11 @@ func (s *jsonShaper) shape(t types.Type) string {
 			return "string(time)"
 		}
 		if hasMethod(n, "MarshalJSON") {
+			if mt, ok := s.marshalers[name]; ok && !s.marshaling[name] {
+				s.marshaling[name] = true
+				defer delete(s.marshaling, name)
+				return s.shape(mt)
+			}
 			return "json(" + name + ")"
 		}
 		if hasMethod(n, "MarshalText") {
@@ -1671,7 +1731,7 @@ func (a *jsonSurface) render(file string, listed []string, tags []string) string
 		b.WriteString("print " + name + "\n")
 	}
 	b.WriteString("\n")
-	s := &jsonShaper{structs: map[string]*types.Struct{}, inline: map[*types.Named]bool{}}
+	s := &jsonShaper{marshalers: a.marshalers, marshaling: map[string]bool{}, structs: map[string]*types.Struct{}, inline: map[*types.Named]bool{}}
 	printed := a.byFile[file]
 	for _, name := range listed {
 		r, ok := printed[name]
@@ -1993,5 +2053,49 @@ func runDynamic(b *cli.BaseCommand, d *detail) error { return b.Output(buildDyna
 	}
 	if len(a.unresolved) != 1 || !strings.Contains(a.unresolved[0], "buildDynamic") {
 		t.Fatalf("unresolved = %q, want the map buildDynamic returns", a.unresolved)
+	}
+}
+
+// TestShape_Marshaler: a MarshalJSON of a scanned package that returns
+// json.Marshal(v) is shaped as the static type of v; any other MarshalJSON
+// there is reported as unresolved.
+func TestShape_Marshaler(t *testing.T) {
+	a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import (
+	"encoding/json"
+	"` + surfaceModulePath + `/pkg/cli"
+)
+type document struct {
+	State string ` + "`json:\"state\"`" + `
+}
+type Result struct{ state string }
+func (r *Result) document() document { return document{State: r.state} }
+func (r *Result) MarshalJSON() ([]byte, error) { return json.Marshal(r.document()) }
+type seconds int64
+func (s seconds) text() string { return "" }
+func (s seconds) MarshalJSON() ([]byte, error) { return json.Marshal(s.text()) }
+type opaque struct{}
+func (opaque) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(1)
+	return b, err
+}
+type item struct {
+	At    seconds ` + "`json:\"at\"`" + `
+	Other opaque  ` + "`json:\"other\"`" + `
+}
+func runStatus(b *cli.BaseCommand) error { return b.Output(&Result{}) }
+func runItem(b *cli.BaseCommand) error { return b.Output(item{}) }`})
+	got := fixtureRender(a, "fx")
+	for _, want := range []string{
+		"result pkg/cli/commands/fx.Result: pkg/cli/commands/fx.document",
+		"  state string",
+		"  at string",
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Fatalf("want %q in:\n%s", want, got)
+		}
+	}
+	if len(a.unresolved) != 1 || !strings.Contains(a.unresolved[0], "MarshalJSON of pkg/cli/commands/fx.opaque") {
+		t.Fatalf("unresolved = %q, want the MarshalJSON of opaque", a.unresolved)
 	}
 }
