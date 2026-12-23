@@ -95,7 +95,7 @@ func TestGatewayBGPWithdraw_RESTSDKRefusesBadPrefixLikeGRPC(t *testing.T) {
 	cases := []struct{ prefix, reason string }{
 		{prefix: "", reason: "prefix is required"},
 		{prefix: "not-a-prefix", reason: "invalid prefix"},
-		{prefix: "10.0.0.1", reason: "invalid prefix"},
+		{prefix: "198.18.0.1", reason: "invalid prefix"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.reason+" "+tc.prefix, func(t *testing.T) {
