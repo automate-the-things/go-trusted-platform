@@ -133,6 +133,8 @@ func TestRewrap_RefusesBadBody(t *testing.T) {
 		"not JSON":              `{`,
 		"empty":                 ``,
 		"ciphertext not base64": `{"source_key_id":"kek","destination_key_id":"kek","ciphertext":"!!"}`,
+		// Every required field is set, so only the decode error refuses it.
+		"nonce not base64": `{"source_key_id":"kek","destination_key_id":"kek","ciphertext":"` + b64("sealed") + `","source_nonce":"!!"}`,
 	} {
 		t.Run(name, func(t *testing.T) { refuseRewrap(t, body, "") })
 	}
