@@ -1479,12 +1479,17 @@ func (p *MCPServiceProvider) DaemonVersion(ctx context.Context) (interface{}, er
 	return mcpVersionResponseMap(resp), nil
 }
 
-// DaemonListServices lists all managed services.
-func (p *MCPServiceProvider) DaemonListServices(ctx context.Context) (interface{}, error) {
+// DaemonListServices lists the managed services, filtered by service names
+// ("tpm") and lower-case status names ("running") through the shared
+// ListServices; empty filters list every service (#3429).
+func (p *MCPServiceProvider) DaemonListServices(ctx context.Context, types, statuses []string) (interface{}, error) {
 	if p.healthService == nil {
 		return nil, ErrServiceNotAvailable{Service: "daemon"}
 	}
-	resp, err := p.healthService.ListServices(ctx, &platformv1.ListServicesRequest{})
+	resp, err := p.healthService.ListServices(ctx, &platformv1.ListServicesRequest{
+		Types:    serviceTypesFromNames(types),
+		Statuses: serviceStatusesFromNames(statuses),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1496,7 +1501,12 @@ func (p *MCPServiceProvider) DaemonGetService(ctx context.Context, name string) 
 	if p.healthService == nil {
 		return nil, ErrServiceNotAvailable{Service: "daemon"}
 	}
+	// A name the daemon does not know is refused naming it, as REST
+	// refuses GET /api/v1/services/{service} (#3381).
 	svcType := serviceTypeFromName(name)
+	if svcType == platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
+		return nil, status.Error(codes.NotFound, ErrServiceNotFound{ServiceName: name}.Error())
+	}
 	resp, err := p.healthService.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{
 		Service: svcType,
 	})
@@ -1504,63 +1514,6 @@ func (p *MCPServiceProvider) DaemonGetService(ctx context.Context, name string) 
 		return nil, err
 	}
 	return mcpServiceInfoMap(resp.GetService()), nil
-}
-
-// DaemonStartService starts a managed service.
-func (p *MCPServiceProvider) DaemonStartService(ctx context.Context, name string) (interface{}, error) {
-	if p.healthService == nil {
-		return nil, ErrServiceNotAvailable{Service: "daemon"}
-	}
-	svcType := serviceTypeFromName(name)
-	resp, err := p.healthService.StartService(ctx, &platformv1.StartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mcpServiceActionMap(
-		name, "start",
-		resp.GetStatus().GetSuccess(),
-		resp.GetStatus().GetMessage(),
-	), nil
-}
-
-// DaemonStopService stops a managed service.
-func (p *MCPServiceProvider) DaemonStopService(ctx context.Context, name string) (interface{}, error) {
-	if p.healthService == nil {
-		return nil, ErrServiceNotAvailable{Service: "daemon"}
-	}
-	svcType := serviceTypeFromName(name)
-	resp, err := p.healthService.StopService(ctx, &platformv1.StopServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mcpServiceActionMap(
-		name, "stop",
-		resp.GetStatus().GetSuccess(),
-		resp.GetStatus().GetMessage(),
-	), nil
-}
-
-// DaemonRestartService restarts a managed service.
-func (p *MCPServiceProvider) DaemonRestartService(ctx context.Context, name string) (interface{}, error) {
-	if p.healthService == nil {
-		return nil, ErrServiceNotAvailable{Service: "daemon"}
-	}
-	svcType := serviceTypeFromName(name)
-	resp, err := p.healthService.RestartService(ctx, &platformv1.RestartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mcpServiceActionMap(
-		name, "restart",
-		resp.GetStatus().GetSuccess(),
-		resp.GetStatus().GetMessage(),
-	), nil
 }
 
 // DaemonListProtocols lists all supported protocol endpoints.

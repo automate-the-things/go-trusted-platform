@@ -19,6 +19,8 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy/metering"
+	sdkmetering "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/metering"
 )
 
 // HandlerConfig configures a Handler.
@@ -32,6 +34,11 @@ type HandlerConfig struct {
 
 	// Logger is optional; nil uses slog.Default().
 	Logger *slog.Logger
+
+	// Meter is the traffic meter the engine's tenant listeners count into
+	// (SPEC row tenant-traffic-metering). Nil when metering is not wired;
+	// TrafficCounters then refuses with ErrMeterUnavailable.
+	Meter *metering.Meter
 }
 
 // Handler is the gateway ServiceHandler that owns the proxy engine
@@ -42,6 +49,7 @@ type Handler struct {
 	engine *proxy.Engine
 	syncer *ConfigSyncer
 	logger *slog.Logger
+	meter  *metering.Meter
 
 	mu     sync.Mutex
 	active bool
@@ -61,7 +69,22 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 		engine: cfg.Engine,
 		syncer: cfg.Syncer,
 		logger: cfg.Logger,
+		meter:  cfg.Meter,
 	}, nil
+}
+
+// TrafficCounters returns tenantID's traffic counters at this gateway's
+// listeners that name it; another tenant's counters are never returned.
+// It refuses an empty tenant and a handler with no meter.
+func (h *Handler) TrafficCounters(tenantID string) ([]sdkmetering.TrafficCounters, error) {
+	if h.meter == nil {
+		return nil, &ErrTrafficCountersFailed{TenantID: tenantID, Cause: &ErrMeterUnavailable{}}
+	}
+	sets, err := h.meter.Counters(tenantID)
+	if err != nil {
+		return nil, &ErrTrafficCountersFailed{TenantID: tenantID, Cause: err}
+	}
+	return sets, nil
 }
 
 // Name implements the gateway ServiceHandler interface.

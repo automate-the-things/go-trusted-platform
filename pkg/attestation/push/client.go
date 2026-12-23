@@ -107,7 +107,7 @@ func NewClient(config *ClientConfig, opts ...ClientOption) (*Client, error) {
 		tlsConfig := clientTLS
 		if tlsConfig == nil {
 			tlsConfig = &tls.Config{
-				MinVersion: tls.VersionTLS12,
+				MinVersion: tls.VersionTLS13,
 				RootCAs:    options.rootCAs, // nil → system roots
 			}
 		}
@@ -521,7 +521,7 @@ func (c *Client) grpcTLSConfig(target *PushTarget) (*tls.Config, error) {
 	if c.clientTLS != nil {
 		return c.clientTLS, nil
 	}
-	return &tls.Config{MinVersion: tls.VersionTLS12}, nil
+	return &tls.Config{MinVersion: tls.VersionTLS13}, nil
 }
 
 // grpcTransportCredentials wraps grpcTLSConfig as gRPC transport credentials.
@@ -540,7 +540,7 @@ func (c *Client) buildTLSConfig(auth *AuthConfig) (*tls.Config, error) {
 	}
 
 	tlsConfig := &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 	}
 
 	if auth.ClientCert != "" && auth.ClientKey != "" {
@@ -611,7 +611,7 @@ func (c *Client) isRetryable(err error, statusCode int, retry *RetryConfig) bool
 // LoadTLSConfigFromFiles creates a TLS config from certificate files.
 func LoadTLSConfigFromFiles(certFile, keyFile, caFile string) (*tls.Config, error) {
 	tlsConfig := &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 	}
 
 	if certFile != "" && keyFile != "" {

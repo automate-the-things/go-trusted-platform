@@ -114,7 +114,7 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool-1",
-			CIDR: netip.MustParsePrefix("10.0.0.0/16"),
+			CIDR: netip.MustParsePrefix("198.18.0.0/16"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -122,7 +122,7 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		pool2 := &ipam.Pool{
 			ID:   "pool-2",
 			Name: "test-pool-2",
-			CIDR: netip.MustParsePrefix("10.0.1.0/24"),
+			CIDR: netip.MustParsePrefix("198.18.1.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool2)
 		if !errors.Is(err, ipam.ErrPoolCIDROverlaps) {
@@ -2410,7 +2410,7 @@ func TestMemoryBackend_ConcurrentAccess(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/20"), // 4094 usable IPs
+			CIDR: netip.MustParsePrefix("198.18.0.0/20"), // 4094 usable IPs
 		}
 		_ = backend.CreatePool(ctx, pool)
 

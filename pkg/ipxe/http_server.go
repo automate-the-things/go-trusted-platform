@@ -673,8 +673,10 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 			DisableKeepAlives: true,
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxProxyRedirects {
-				return fmt.Errorf("proxy stopped after %d redirects", len(via))
+			// via holds every request made so far: the first plus one per
+			// redirect already followed, so this is redirect number len(via).
+			if len(via) > maxProxyRedirects {
+				return fmt.Errorf("proxy stopped after %d redirects", maxProxyRedirects)
 			}
 			if req.URL.Scheme != "https" {
 				return fmt.Errorf("proxy refuses redirect to %s", logSafeURL(req.URL))
@@ -720,8 +722,9 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 // sharedAddressSpace is the 100.64.0.0/10 carrier-grade NAT range.
 var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
 
-// maxProxyRedirects bounds the HTTPS redirect hops a boot-asset fetch follows.
-const maxProxyRedirects = 10
+// maxProxyRedirects bounds the HTTPS redirect hops a boot-asset fetch follows;
+// a sixth hop is refused before it is dialled.
+const maxProxyRedirects = 5
 
 // proxyDestinationBlocked reports whether the proxy must not dial ip.
 // It applies on every listener, the bootstrap one included: a bootstrap

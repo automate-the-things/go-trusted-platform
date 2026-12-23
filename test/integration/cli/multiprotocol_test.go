@@ -30,7 +30,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -469,9 +471,12 @@ func testServiceCommands(t *testing.T, ctx context.Context, cmd CLICommands) {
 		require.Error(t, err, "Service status should fail for invalid service type")
 	})
 
-	// start, stop and restart are refused for every service (#317,
-	// docs/daemon/cli.md §4.4): the command fails with the daemon's refusal
-	// and the service status does not change. --force does not override it.
+	// start, stop and restart are gone from platformctl (row daemon #3329,
+	// docs/daemon/cli.md §4.4): each fails as an unknown command with a
+	// nonzero exit, never help and exit zero (#3355), and the service status
+	// does not change. Straight against the daemon, every transport answers
+	// the verb, naming the service, as an unknown method, and the service
+	// status is read again after each transport's call.
 	t.Run("ServiceStartStopRestartRefused", func(t *testing.T) {
 		serviceType := "webservice"
 
@@ -481,36 +486,48 @@ func testServiceCommands(t *testing.T, ctx context.Context, cmd CLICommands) {
 		}
 		require.NotNil(t, statusBefore.Service, "Service status should name the service")
 
-		verbs := map[string]func() error{
-			"stop": func() error {
-				_, err := cmd.ServiceStop(testCtx, serviceType, ServiceStopOptions{Timeout: 30})
-				return err
-			},
-			"stop --force": func() error {
-				_, err := cmd.ServiceStop(testCtx, serviceType, ServiceStopOptions{Force: true, Timeout: 10})
-				return err
-			},
-			"start": func() error {
+		verbs := []struct {
+			verb string
+			run  func() error
+		}{
+			{"start", func() error {
 				_, err := cmd.ServiceStart(testCtx, serviceType)
 				return err
-			},
-			"restart": func() error {
-				_, err := cmd.ServiceRestart(testCtx, serviceType, 30)
+			}},
+			{"stop", func() error {
+				_, err := cmd.ServiceStop(testCtx, serviceType, ServiceStopOptions{})
 				return err
-			},
+			}},
+			{"restart", func() error {
+				_, err := cmd.ServiceRestart(testCtx, serviceType, 0)
+				return err
+			}},
 		}
 
-		for verb, run := range verbs {
-			err := run()
-			require.Error(t, err, "service %s %s must be refused", verb, serviceType)
-			assert.Contains(t, err.Error(), "cannot be started or stopped at runtime",
-				"service %s %s must fail with the daemon's refusal", verb, serviceType)
+		for _, v := range verbs {
+			t.Run(v.verb, func(t *testing.T) {
+				err := v.run()
+				require.Error(t, err, "service %s %s must fail", v.verb, serviceType)
+				var exitErr *exec.ExitError
+				require.True(t, errors.As(err, &exitErr),
+					"service %s %s must fail with a CLI exit status: %v", v.verb, serviceType, err)
+				assert.NotZero(t, exitErr.ExitCode(), "service %s %s must exit nonzero", v.verb, serviceType)
+				assert.Contains(t, err.Error(),
+					fmt.Sprintf(`unknown command %q for "platformctl service"`, v.verb),
+					"service %s %s must fail as an unknown command", v.verb, serviceType)
 
-			statusAfter, err := cmd.ServiceStatus(testCtx, serviceType)
-			require.NoError(t, err, "Service status after a refused %s should succeed", verb)
-			require.NotNil(t, statusAfter.Service, "Service status should name the service")
-			assert.Equal(t, statusBefore.Service.Status, statusAfter.Service.Status,
-				"a refused %s must not change the service status", verb)
+				assertStatusUnchanged := func(t *testing.T, after string) {
+					t.Helper()
+					statusAfter, err := cmd.ServiceStatus(testCtx, serviceType)
+					require.NoError(t, err, "Service status after %s should succeed", after)
+					require.NotNil(t, statusAfter.Service, "Service status should name the service")
+					assert.Equal(t, statusBefore.Service.Status, statusAfter.Service.Status,
+						"%s must not change the %s status", after, serviceType)
+				}
+				assertStatusUnchanged(t, "platformctl service "+v.verb)
+
+				assertRemovedServiceVerbUnknownOnTransports(t, testCtx, v.verb, serviceType, assertStatusUnchanged)
+			})
 		}
 	})
 }

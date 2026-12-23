@@ -61,9 +61,8 @@ func newMockGateway() *mockGateway {
 			StartedAt:   time.Now().Add(-30 * time.Second),
 		},
 		node: gateway.GatewayNode{
-			ID:         "gw-1",
-			NodeID:     12345,
-			Reputation: 0.95,
+			ID:     "gw-1",
+			NodeID: 12345,
 		},
 		config: &gateway.GatewayConfig{
 			ID:   "gw-1",

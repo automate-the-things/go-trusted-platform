@@ -15,6 +15,18 @@ package installer
 
 import "fmt"
 
+// ErrUnsupportedConfigVersion is returned when an installer configuration
+// file carries a format version this build does not read. Found is the
+// version in the file, Want the one this build reads.
+type ErrUnsupportedConfigVersion struct {
+	Found string
+	Want  string
+}
+
+func (e *ErrUnsupportedConfigVersion) Error() string {
+	return fmt.Sprintf("unsupported config version: %s (expected %s)", e.Found, e.Want)
+}
+
 // Error types
 type ErrorType string
 

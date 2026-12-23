@@ -433,6 +433,20 @@ func (a *CLIAdapter) TenantBarrierStatus(ctx context.Context, opts TenantBarrier
 	}, nil
 }
 
+// CreateInitialAdminInvitation runs
+// `platformctl tenant invite-owner <name> --email <address> [--expires-in <d>]`.
+func (a *CLIAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	name, err := a.nameForID(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var resp cliInvitation
+	if err := a.runJSON(ctx, "CreateInitialAdminInvitation", &resp, inviteOwnerArgs(name, opts)...); err != nil {
+		return nil, err
+	}
+	return resp.toInvitationData()
+}
+
 // =============================================================================
 // Compile-time Interface Verification
 // =============================================================================

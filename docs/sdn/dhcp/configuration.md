@@ -69,7 +69,7 @@ embedder with these types:
 type ServerConfig struct {
     Interfaces           []InterfaceConfig
     DefaultLeaseDuration time.Duration
-    IPAMBackend          string            // "memory", "quicbaas", "dht"
+    IPAMBackend          string            // "memory" or "quicbaas"; any other name is refused
     IPAMConfig           map[string]string // backend-specific settings
 }
 

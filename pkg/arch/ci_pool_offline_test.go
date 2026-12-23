@@ -522,9 +522,9 @@ func TestToolsImageKeyCoversItsBuild(t *testing.T) {
 		}
 		return p
 	}
-	stage := strings.Replace(string(df), "no trivy pin for ${TARGETARCH}", "no trivy pin (changed) for ${TARGETARCH}", 1)
+	stage := strings.Replace(string(df), "trivy: go get attempt ${attempt} failed", "trivy: go get attempt ${attempt} failed (changed)", 1)
 	if stage == string(df) {
-		t.Fatal("the tools-fetch stage has no 'no trivy pin for' line to change")
+		t.Fatal("the tools-fetch stage has no 'trivy: go get attempt' line to change")
 	}
 	if got := makeExpand(t, "TOOLS_TAG", "DEVCONTAINER_DOCKERFILE="+write("stage", stage)); got == base {
 		t.Error("TOOLS_TAG does not change with the tools-fetch stage's text")

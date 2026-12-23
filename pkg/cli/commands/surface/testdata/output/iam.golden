@@ -1,0 +1,146 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/iam.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print sdk/go/services/iam.App
+print sdk/go/services/iam.Group
+print sdk/go/services/iam.ListAppsResult
+print sdk/go/services/iam.ListGroupsResult
+print sdk/go/services/iam.ListPoliciesResult
+print sdk/go/services/iam.ListRolesResult
+print sdk/go/services/iam.ListTenantsResult
+print sdk/go/services/iam.ListUsersResult
+print sdk/go/services/iam.OperationStatus
+print sdk/go/services/iam.Policy
+print sdk/go/services/iam.Role
+print sdk/go/services/iam.RotateSecretResult
+print sdk/go/services/iam.Tenant
+print sdk/go/services/iam.TestPolicyResult
+print sdk/go/services/iam.User
+print sdk/go/services/iam.ValidatePolicyResult
+
+result sdk/go/services/iam.App: sdk/go/services/iam.App
+result sdk/go/services/iam.Group: sdk/go/services/iam.Group
+result sdk/go/services/iam.ListAppsResult: sdk/go/services/iam.ListAppsResult
+result sdk/go/services/iam.ListGroupsResult: sdk/go/services/iam.ListGroupsResult
+result sdk/go/services/iam.ListPoliciesResult: sdk/go/services/iam.ListPoliciesResult
+result sdk/go/services/iam.ListRolesResult: sdk/go/services/iam.ListRolesResult
+result sdk/go/services/iam.ListTenantsResult: sdk/go/services/iam.ListTenantsResult
+result sdk/go/services/iam.ListUsersResult: sdk/go/services/iam.ListUsersResult
+result sdk/go/services/iam.OperationStatus: sdk/go/services/iam.OperationStatus
+result sdk/go/services/iam.Policy: sdk/go/services/iam.Policy
+result sdk/go/services/iam.Role: sdk/go/services/iam.Role
+result sdk/go/services/iam.RotateSecretResult: sdk/go/services/iam.RotateSecretResult
+result sdk/go/services/iam.Tenant: sdk/go/services/iam.Tenant
+result sdk/go/services/iam.TestPolicyResult: sdk/go/services/iam.TestPolicyResult
+result sdk/go/services/iam.User: sdk/go/services/iam.User
+result sdk/go/services/iam.ValidatePolicyResult: sdk/go/services/iam.ValidatePolicyResult
+
+type sdk/go/services/iam.App
+  client_id string
+  client_secret string omitempty
+  name string
+  tenant_id string
+  redirect_uris array of string omitempty
+  grant_types array of string omitempty
+  response_types array of string omitempty
+  resource_prefix string omitempty
+  created_at string(time)
+  updated_at string(time) omitempty
+
+type sdk/go/services/iam.Group
+  id string
+  tenant_id string
+  name string omitempty
+  description string omitempty
+  members array of string omitempty
+  members_unavailable string omitempty
+  created_at string(time)
+  updated_at string(time) omitempty
+
+type sdk/go/services/iam.ListAppsResult
+  apps array of sdk/go/services/iam.App
+  total number
+
+type sdk/go/services/iam.ListGroupsResult
+  groups array of sdk/go/services/iam.Group
+  total number
+
+type sdk/go/services/iam.ListPoliciesResult
+  policies array of sdk/go/services/iam.Policy
+  total number
+
+type sdk/go/services/iam.ListRolesResult
+  roles array of sdk/go/services/iam.Role
+  total number
+
+type sdk/go/services/iam.ListTenantsResult
+  tenants array of sdk/go/services/iam.Tenant
+  total number
+
+type sdk/go/services/iam.ListUsersResult
+  users array of sdk/go/services/iam.User
+  total number
+
+type sdk/go/services/iam.OperationStatus
+  success bool
+  message string omitempty
+
+type sdk/go/services/iam.Policy
+  name string
+  tenant_id string
+  description string omitempty
+  priority number
+  spec_yaml string(base64) omitempty
+  labels object of string omitempty
+  created_at string(time)
+  updated_at string(time) omitempty
+
+type sdk/go/services/iam.Role
+  id string
+  tenant_id string
+  name string omitempty
+  description string omitempty
+  permissions array of string omitempty
+  created_at string(time)
+  updated_at string(time) omitempty
+
+type sdk/go/services/iam.RotateSecretResult
+  client_id string
+  name string
+  client_secret string omitempty
+
+type sdk/go/services/iam.Tenant
+  id string
+  name string
+  settings sdk/go/services/iam.TenantSettings omitempty
+  created_at string(time)
+  updated_at string(time) omitempty
+
+type sdk/go/services/iam.TenantSettings
+  max_users number
+  mfa_required bool
+
+type sdk/go/services/iam.TestPolicyResult
+  allowed bool
+  matched_policy string omitempty
+  matched_rule string omitempty
+  evaluation_time_ns number
+
+type sdk/go/services/iam.User
+  id string
+  tenant_id string
+  email string
+  name string omitempty
+  roles array of string omitempty
+  groups array of string omitempty
+  attributes object of string omitempty
+  mfa_verified bool
+  created_at string(time)
+  updated_at string(time) omitempty
+  last_auth string(time) omitempty
+
+type sdk/go/services/iam.ValidatePolicyResult
+  valid bool
+  errors array of string omitempty

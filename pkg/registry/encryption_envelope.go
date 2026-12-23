@@ -15,7 +15,6 @@ package registry
 
 import (
 	"encoding/json"
-	"fmt"
 )
 
 // On-disk envelope wrapping an EncryptedLayer. The envelope is JSON
@@ -80,7 +79,7 @@ func decodeEncryptedLayer(data []byte) (*EncryptedLayer, error) {
 		return nil, &WrappedError{Msg: "registry: decode encrypted layer", Err: err}
 	}
 	if env.Version != encryptedLayerEnvelopeVersion {
-		return nil, &MessageError{Msg: fmt.Sprintf("registry: unsupported encrypted-layer envelope version %d", env.Version)}
+		return nil, &ErrUnsupportedEnvelopeVersion{Found: env.Version, Want: encryptedLayerEnvelopeVersion}
 	}
 	return &EncryptedLayer{
 		Digest:       env.Digest,

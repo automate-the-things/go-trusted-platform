@@ -642,9 +642,6 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.PlatformDaemon/StreamMetrics":    scope(platform, read),
 		"/platform.v1.PlatformDaemon/UpdateConfig":     scope(platform, write),
 		"/platform.v1.PlatformDaemon/ReloadConfig":     scope(platform, write),
-		"/platform.v1.PlatformDaemon/StartService":     scope(platform, write),
-		"/platform.v1.PlatformDaemon/StopService":      scope(platform, write),
-		"/platform.v1.PlatformDaemon/RestartService":   scope(platform, write),
 		"/platform.v1.PlatformDaemon/Shutdown":         scope(platform, admin),
 		"/platform.v1.PlatformDaemon/DumpEntityType":   scope(platform, admin),
 

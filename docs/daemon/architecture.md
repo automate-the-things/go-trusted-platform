@@ -175,9 +175,6 @@ REST Server
     +-- /api/v1/version     GET  - Version info
     +-- /api/v1/services    GET  - List services
     +-- /api/v1/services/{service}        GET  - Get service
-    +-- /api/v1/services/{service}/start  POST - Start service
-    +-- /api/v1/services/{service}/stop   POST - Stop service
-    +-- /api/v1/services/{service}/restart POST - Restart service
     +-- /api/v1/protocols   GET  - Protocol status
     +-- /api/v1/tpm/...     TPM routes (restapi.TPMHandlers, SetTPMHandlers)
 ```
@@ -404,10 +401,9 @@ type ManagedService interface {
 ```
 
 The services configured under `services:` are owned by the process, not by
-this state machine: they are registered as `subsystemService`, whose `Start`
-and `Stop` refuse with `ErrServiceNotControllable` (`FailedPrecondition`) and
-whose `IsRunning` reads the subsystem itself. A refused verb leaves the
-recorded state untouched ([api.md](api.md) §2).
+this state machine: they are registered as `subsystemService`, whose
+`IsRunning` reads the subsystem itself. No transport offers a start, stop or
+restart of them (row daemon, #3329; [api.md](api.md) §2).
 
 ## Protocol Feature Matrix
 

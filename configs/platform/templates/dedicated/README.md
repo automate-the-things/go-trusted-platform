@@ -22,17 +22,17 @@ For single-box or cluster topologies, see the sibling profiles:
                     │   gateway   │  role: gateway (routes, NATs)
                     └──────┬──────┘
                            │ bond0 → br-fabric, port class gateway
-                           │ (400, 401, 404-406, 408)
+                           │ (1800, 1801, 1804-1806, 1808)
               Platform switch pair (pure L2, MTU 9216)
                            │ bond0 → br-fabric, port class hypervisor
-                           │ (401, 403-408, native 405)
+                           │ (1801, 1803-1808, native 1805)
              ┌─────────────┴─────────────┐
         ┌────▼────┐                 ┌────▼────┐
         │  cp-01  │                 │compute-01│
         │   CP    │ platformd       │ compute │ platformd
         │         │ (server)        │         │ (client)
         └─────────┘                 └─────────┘
-   BMCs: access ports on management (402), port class bmc
+   BMCs: access ports on management (1802), port class bmc
 ```
 
 Every node's data trunk is an **OVS bond of two 10G NICs on `br-fabric`**,
@@ -90,9 +90,9 @@ explains why. `control-plane.yaml` has no challenge: it is the CA.
 ### Overlay Underlay
 
 The gateway templates enable the overlay without IPsec, so they name its
-underlay explicitly: `sdn.overlay.underlay-interface: zone401` (the fabric
-zone's internal port on `br-fabric`, VLAN 401) and `sdn.overlay.vtep-address`
-the gateway's fabric address `10.4.1.2`. Nothing falls back to loopback: an
+underlay explicitly: `sdn.overlay.underlay-interface: zone1801` (the fabric
+zone's internal port on `br-fabric`, VLAN 1801) and `sdn.overlay.vtep-address`
+the gateway's fabric address `198.18.1.2`. Nothing falls back to loopback: an
 overlay without IPsec that lacks the underlay interface refuses to start
 with `OverlayVTEPSettingError` (#93), and an unset `vtep-address` falls back
 only to the platform `public-ipv4` key (see
@@ -107,9 +107,9 @@ A host holds an address only on the zones it uses (reference network,
 
 | Node | Role | Zone addresses | Platform VRF |
 |------|------|----------------|--------------|
-| edge-01 | `gateway` | `.2` on transit, fabric, quarantine, provisioning, control-plane, backup; answers for `.1` | `10.4.144.2/32` |
-| cp-01 | `control-plane` | fabric `10.4.1.10`, control-plane `10.4.6.10` | `10.4.144.10/32` |
-| compute-01 | `compute` | fabric `10.4.1.20`, hypervisor `10.4.3.20`, storage `10.4.7.20` | `10.4.144.20/32` |
+| edge-01 | `gateway` | `.2` on transit, fabric, quarantine, provisioning, control-plane, backup; answers for `.1` | `198.18.144.2/32` |
+| cp-01 | `control-plane` | fabric `198.18.1.10`, control-plane `198.18.6.10` | `198.18.144.10/32` |
+| compute-01 | `compute` | fabric `198.18.1.20`, hypervisor `198.18.3.20`, storage `198.18.7.20` | `198.18.144.20/32` |
 
 `network.role` drives the installer's checks and what it writes:
 
@@ -153,31 +153,31 @@ Search-domain list is populated by the bootstrap orchestrator from
 ### Environment and Zones
 
 Every number comes from `sdn.environment`; the templates use environment
-4, the reference example. The zone at offset _n_ is VLAN `4·100+n` with
-`10.4.n.0/24` and `<ULA>:40n::/64`; the upper half of the /16
-(`10.4.128.0/17`) is the IPAM pool. Inside a zone subnet: `.1` the gateway,
+18 on the `198.0.0.0/8` base, an example plan in the RFC 2544 range. The zone at offset _n_ is VLAN `18·100+n` with
+`198.18.n.0/24` and `<ULA>:180n::/64`; the upper half of the /16
+(`198.18.128.0/17`) is the IPAM pool. Inside a zone subnet: `.1` the gateway,
 `.2`/`.3` the gateway nodes, `.10`–`.19` control-plane nodes, `.20`–`.49`
 other static hosts, `.50`–`.254` DHCP where the zone serves it.
 
 | Zone | VLAN | IPv4 | Purpose |
 |------|------|------|---------|
-| transit | 400 | 10.4.0.0/24 | Gateway edge: upstream handoff and peering (gateway ports only) |
-| fabric | 401 | 10.4.1.0/24 | VXLAN underlay: VTEPs and EVPN |
-| management | 402 | 198.51.100.128/25 | BMCs only (BMC access ports only) |
-| hypervisor | 403 | 10.4.3.0/24 | Live migration |
-| quarantine | 404 | 10.4.4.0/24 | Non-compliant nodes: authentication and remediation |
-| provisioning | 405 | 192.0.2.0/24 | Onboarding: DHCP, PXE, DNS, ACME (the hypervisor trunk's native VLAN) |
-| control-plane | 406 | 10.4.6.0/24 | Control-plane nodes |
-| storage | 407 | 10.4.7.0/24 | Storage traffic |
-| backup | 408 | 10.4.8.0/24 | Backup traffic |
+| transit | 1800 | 198.18.0.0/24 | Gateway edge: upstream handoff and peering (gateway ports only) |
+| fabric | 1801 | 198.18.1.0/24 | VXLAN underlay: VTEPs and EVPN |
+| management | 1802 | 198.51.100.128/25 | BMCs only (BMC access ports only) |
+| hypervisor | 1803 | 198.18.3.0/24 | Live migration |
+| quarantine | 1804 | 198.18.4.0/24 | Non-compliant nodes: authentication and remediation |
+| provisioning | 1805 | 192.0.2.0/24 | Onboarding: DHCP, PXE, DNS, ACME (the hypervisor trunk's native VLAN) |
+| control-plane | 1806 | 198.18.6.0/24 | Control-plane nodes |
+| storage | 1807 | 198.18.7.0/24 | Storage traffic |
+| backup | 1808 | 198.18.8.0/24 | Backup traffic |
 
 | IPAM range | Prefix | Use |
 |------------|--------|-----|
-| tunnel point-to-point | 10.4.128.0/22 | /31 links; `10.4.128.0/31` is the reserved gateway HA sync link |
-| loopbacks | 10.4.132.0/22 | /32 loopbacks |
-| service VIPs | 10.4.136.0/21 | platform service VIPs |
-| platform-VRF hosts | 10.4.144.0/20 | one address per attested host |
-| tenant default | 10.4.192.0/18 | tenant overlay subnets |
+| tunnel point-to-point | 198.18.128.0/22 | /31 links; `198.18.128.0/31` is the reserved gateway HA sync link |
+| loopbacks | 198.18.132.0/22 | /32 loopbacks |
+| service VIPs | 198.18.136.0/21 | platform service VIPs |
+| platform-VRF hosts | 198.18.144.0/20 | one address per attested host |
+| tenant default | 198.18.192.0/18 | tenant overlay subnets |
 
 The zone pools and the IPAM ranges are seeded into IPAM at startup; the
 templates declare no networks or pools. `public` and tenant networks are
@@ -258,8 +258,8 @@ normal APIs.
 ```yaml
 sdn:
   environment:
-    id: 4
-    base: 10.0.0.0/8
+    id: 18
+    base: 198.0.0.0/8
     ula: fd12:3456:789a::/48   # generate your own random global ID
   ovs:
     socket: /var/run/openvswitch/db.sock
@@ -269,7 +269,7 @@ network:
   role: control-plane
   ip-forward: false
   platform-vrf:
-    address: 10.4.144.10/32
+    address: 198.18.144.10/32
   bridges:
     - name: br-fabric
       type: ovs
@@ -284,8 +284,8 @@ network:
       lacp: active
       interfaces: [eth6, eth7]
       vlans:
-        - {zone: fabric, ipv4-address: 10.4.1.10/24, auto-start: true}
-        - {zone: control-plane, ipv4-address: 10.4.6.10/24, auto-start: true}
+        - {zone: fabric, ipv4-address: 198.18.1.10/24, auto-start: true}
+        - {zone: control-plane, ipv4-address: 198.18.6.10/24, auto-start: true}
 ```
 
 `platformd` reads `network.bonds` at startup and creates the OVS bond via
@@ -298,12 +298,12 @@ The control-plane template carries the switch fabric. Every platform port
 has a class, and its allowed VLANs, native VLAN and MTU 9216 are derived
 from the environment; no port is trunked the whole block.
 
-| Class | Mode | VLANs (block 4) |
+| Class | Mode | VLANs (block 18) |
 |-------|------|-----------------|
-| `gateway` | trunk | 400, 401, 404-406, 408 |
-| `hypervisor` | trunk | 401, 403-408, native 405 |
-| `bmc` | access | 402 |
-| `mgmt-uplink` | trunk | 402 |
+| `gateway` | trunk | 1800, 1801, 1804-1806, 1808 |
+| `hypervisor` | trunk | 1801, 1803-1808, native 1805 |
+| `bmc` | access | 1802 |
+| `mgmt-uplink` | trunk | 1802 |
 | `peer-link` | trunk | every zone of the block (`peers[].peer-link-ports`) |
 
 ```yaml
@@ -334,7 +334,7 @@ RTC says.
 
 | Role | Mode | Sources | Serves |
 |------|------|---------|--------|
-| control-plane | `both` | `10.4.6.1` (the gateway, preferred) + `pool.ntp.org` | `10.4.6.0/24`, `192.0.2.0/24` with NTS as `cp.example.internal` |
+| control-plane | `both` | `198.18.6.1` (the gateway, preferred) + `pool.ntp.org` | `198.18.6.0/24`, `192.0.2.0/24` with NTS as `cp.example.internal` |
 | gateway | `consume` | `cp.example.internal` (control plane) over NTS | — |
 | compute | `consume` | `cp.example.internal` (control plane) over NTS | — |
 
@@ -427,7 +427,7 @@ webservices:
     sans:
       - cp-01.cp.example.internal
       - cp-01.example.com
-      - 10.4.6.10
+      - 198.18.6.10
 ```
 
 ---
@@ -446,7 +446,7 @@ trust:
     # serves none. Use a per-node bmc_spki_pin for first contact.
     strategies: [dane, spki, ca-file]
     dane:
-      dns-server: "10.4.6.10:8053"       # CP public DNS (GW/compute)
+      dns-server: "198.18.6.10:8053"       # CP public DNS (GW/compute)
       # dns-server: "127.0.0.1:8053"     # for CP itself
 ```
 

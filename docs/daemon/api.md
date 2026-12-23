@@ -180,16 +180,13 @@ MCP: eleven tools.
 | Readiness | `GET /health/ready` | `Readiness` | `OpReadiness` (`0x02`) | `platform_readiness` | ✅ |
 | Version | `GET /api/v1/platform/version` | `GetVersion` | `OpDaemonVersion` (`0x8A`) | `platform_daemon_version` | ✅ |
 | System info | `GET /api/v1/platform/system` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| **Shutdown** | `MISSING — docs/13 G7` | `Shutdown` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| **Shutdown** | `POST /api/v1/platform/shutdown` (202; `graceful: false` or a non-zero `timeoutSeconds` is 400 in `serve`) | `Shutdown` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Get config | `GET /api/v1/platform/config` | `GetConfig` | `MISSING — docs/13 G7` | `platform_daemon_get_config` | ✅ |
 | Update config | `MISSING — docs/13 G7` | `UpdateConfig` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Reload config | `POST /api/v1/platform/config/reload` | `ReloadConfig` | `MISSING — docs/13 G7` | `platform_daemon_reload_config` | ✅ |
 | **Validate config** | `POST /api/v1/platform/config/validate` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | List services | `GET /api/v1/platform/services` | `ListServices` | `OpDaemonListServices` (`0x8B`) | `platform_daemon_list_services` | ✅ |
 | Get service | `GET /api/v1/platform/services/{service}` | `GetServiceStatus` | `OpDaemonGetService` (`0x8C`) | `platform_daemon_get_service` | ✅ |
-| Start service | `POST /api/v1/platform/services/{service}/start` | `StartService` | `OpDaemonStartService` (`0x8D`) | `platform_daemon_start_service` | ✅ |
-| Stop service | `POST /api/v1/platform/services/{service}/stop` | `StopService` | `OpDaemonStopService` (`0x8E`) | `platform_daemon_stop_service` | ✅ |
-| Restart service | `POST /api/v1/platform/services/{service}/restart` | `RestartService` | `OpDaemonRestartService` (`0x8F`) | `platform_daemon_restart_service` | ✅ |
 | List protocols | `GET /api/v1/platform/protocols` | `MISSING — docs/13 G7` | `OpDaemonListProtocols` (`0x98`) | `platform_daemon_list_protocols` | — |
 | Metrics | `GET /api/v1/platform/metrics` | `StreamMetrics` (stream) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Query logs | `GET /api/v1/platform/logs` | `StreamLogs` (stream) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
@@ -199,30 +196,38 @@ MCP: eleven tools.
 | List entity types | `MISSING — docs/13 G7` | `ListEntityTypes` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Dump entity type | `MISSING — docs/13 G7` | `DumpEntityType` (stream) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 
-**QUIC carries eleven daemon opcodes**: the probes at `0x00`–`0x02`, status,
-version, the service list, get, start, stop and restart at `0x89`–`0x8F`, and
-list protocols at `0x98`. Everything else about running the daemon is REST,
+**QUIC carries eight daemon opcodes**: the probes at `0x00`–`0x02`, status,
+version, the service list and get at `0x89`–`0x8C`, and list protocols at
+`0x98`. `0x8D`–`0x8F`, once start, stop and restart, stay reserved. Everything else about running the daemon is REST,
 gRPC, MCP or embedded.
 
+**`POST /api/v1/platform/shutdown` answers 202 before the stop starts.** The
+body is an optional `ShutdownRequest`; an empty body is a graceful stop. In
+`serve` the route signals the serve loop, which always stops gracefully with
+its own timeout, so `graceful: false` and a non-zero `timeoutSeconds` are
+refused with 400 before any 202, and no stop starts. The route answers 503,
+and the capabilities listing shows it as `platform-shutdown`, when no daemon
+is wired; `POST /api/v1/platform/config/reload` does the same as
+`platform-config-reload` when no config reloader is wired.
+
 **Each operation needs the gRPC scope on every transport (#304, #317).** The
-reads (status, version, list and get service) need `platform:read`; start,
-stop and restart need `platform:write`. List protocols, which has no gRPC twin,
+reads (status, version, list and get service) need `platform:read`. List protocols, which has no gRPC twin,
 needs `platform:read` on QUIC and MCP. Before #317 the QUIC catalog filed these
 opcodes under a `daemon` resource no role grants
 ([`docs/iam/api.md`](../iam/api.md) §8 has the full table;
 `TestDaemonProvisionScopeParity` pins it).
 
-### Service start, stop and restart are refused (#317)
+### Services are listed, not started or stopped (#3329)
 
 The service registry holds one entry for each service enabled under
 `services:` whose type is one of the seven below (`registerConfiguredServices`,
 `pkg/api/daemon/daemon.go`). `platformd serve` builds each of them once and
 owns it for the life of the process, and none can be stopped and started again
-without stopping the process, so every start, stop and restart of one is
-refused with `ErrServiceNotControllable` (`pkg/api/daemon/errors.go`) before
-anything changes:
+without stopping the process. The daemon therefore offers listing and status
+only: `StartService`, `StopService` and `RestartService`, which refused every
+service, are removed from every transport (row daemon, #3329).
 
-| Service | Why it is refused | Status reports |
+| Service | Why it has no start or stop | Status reports |
 |---|---|---|
 | `tpm` | the TPM is opened once and shared by the keystores, CA, IDevID and attestation | running when the daemon holds a TPM |
 | `sdn` | the SDN service drives the host's Open vSwitch, which platformd does not run | running when an OVS client is wired |
@@ -232,33 +237,29 @@ anything changes:
 | `webservice` | the web services carry the REST API and cannot serve again once shut down | running while the web services serve |
 | `attestation` | attestation reporting is wired once at start-up and stopped once at exit | running when the reporter is wired |
 
-The refusal is the class `FailedPrecondition`, not `Unimplemented`: the RPC
-works, and the request is refused because of the state of the target it names,
-the same class as stopping a service that is not running. It reads
-`service <name> cannot be started or stopped at runtime: <reason>` on every
-transport:
+A removed verb is absent, not refused:
 
-| Transport | Answer | Where |
-|---|---|---|
-| gRPC, Unix | `FailedPrecondition` | `ErrServiceNotControllable.GRPCStatus` (`errors.go`) |
-| REST, daemon server (`/api/v1/services/{service}/…`) | 409 | `restServiceRefusalStatus` (`rest_service.go`) |
-| REST, web services (`/api/v1/platform/services/{service}/…`) | 409 | `writeServiceError` (`pkg/webservice/v1/rest/platform/services.go`) through `protorest.WriteError` |
-| QUIC | `StatusInvalidRequest` | `grpcDelegateErrorToQUIC` (`quic_grpc_delegates.go`) |
-| MCP | `-32007` (`FailedPrecondition`) | `toolErrorCode` (`pkg/api/mcp/error_class.go`) |
+| Transport | Answer |
+|---|---|
+| gRPC, Unix | `Unimplemented`; the proto keeps a comment where the rpcs were |
+| REST (`/api/v1/services/{service}/…`, `/api/v1/platform/services/{service}/…`) | 404 or 405: no route |
+| QUIC | `StatusPermissionDenied` with `ErrOperationNotClassified`; `0x8D`–`0x8F` are reserved |
+| MCP | `tools/call` answers `-32603` (`InternalError`), "tool '<name>' has no permission mapping and cannot be authorized": `AuthorizeTool` refuses the name as unclassified (`AuthErrorToolNotClassified`, §5) before the registry is consulted, so the registry's unknown tool never reaches a client |
 
-The SDK REST transport sends `ListServices`, `GetServiceStatus`, `StartService`, `StopService` and `RestartService` to the daemon server's `/api/v1/services` routes (`sdk/go/transport/rest/daemon_services.go`), and refuses list filters, `force` and `timeout_seconds` with `InvalidArgument` because those routes do not honour them.
+`TestServiceVerbs_AbsentOnEveryTransport` (`pkg/api/daemon`) and
+`TestNoServiceVerbThatOnlyRefuses` (`pkg/arch`) hold this.
 
-A refused verb changes nothing: the service's status, start and stop counts
-and last error are as they were, and a refused stop of a running service
-still reports `running`. Status is read from the subsystem, never from what
-the registry last recorded, so `list` and `get` say what is actually running.
-Auto-start and `Shutdown` leave these services alone. A service registered
-with a `ManagedService` that does own its lifecycle is still started, stopped
-and restarted for real.
+The SDK REST transport sends `ListServices` and `GetServiceStatus` to the daemon server's `/api/v1/services` routes (`sdk/go/transport/rest/daemon_services.go`), and refuses list filters with `InvalidArgument` because those routes do not honour them.
+
+Status is read from the subsystem, never from what the registry last recorded,
+so `list` and `get` say what is actually running. Auto-start and `Shutdown`
+leave these services alone.
 
 ---
 
 ## 3. Configuration snapshots — REST only
+
+Row `platform-configuration` in [SPEC.md](../SPEC.md) replaces the snapshots and their rollback with the history and rollback of the one configuration store, on every transport and in `platformctl`. Until that row ships, this section is what runs.
 
 | Method | Path |
 |---|---|
@@ -874,7 +875,8 @@ tools are **refused, not served** — measured from the built registry on
 11, `container` 10, `platform_luks` 10, and smaller families. Until #304
 classifies a tool it cannot be called by any caller, which is why `platform_tpm_*`
 and `attestation_*` answer `-32603 tool '<name>' has no permission mapping` on
-the fleet. Where a capability has two tool names, frequently only the older one
+the fleet. That refusal is for registered tools only: a name the registry does
+not list answers `-32601 unknown tool: <name>` before authorization (#3376). Where a capability has two tool names, frequently only the older one
 is mapped ([`docs/dns/api.md`](../dns/api.md) §3,
 [`docs/vtpm/api.md`](../vtpm/api.md) §5). Since that measurement #65 mapped
 `gateway_status` (`sdn:read`) and `gateway_mode_set` (`sdn:write`), so the
@@ -893,7 +895,7 @@ listings is raised for the owner on #412 and is not decided here.
 
 **The gRPC catalog defaults to deny (#768).** Before #768, about 345 RPCs had no
 entry and were served to any caller with a valid token whatever its scopes. That
-included `PlatformDaemon/Shutdown`, `UpdateConfig` and `StopService`, and every
+included `PlatformDaemon/Shutdown`, `UpdateConfig` and the service stop verb (since removed), and every
 BMC power and media method. The MCP half of that gap was closed by #300.
 
 **A token without scope claims is authorized by the IAM PEP (#768).** The

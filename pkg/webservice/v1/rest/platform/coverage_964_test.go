@@ -27,6 +27,8 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/spf13/viper"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
@@ -486,18 +488,6 @@ func (f *fixedServices) GetServiceStatus(_ context.Context, req *platformv1.GetS
 	return &platformv1.GetServiceStatusResponse{Service: f.svc}, nil
 }
 
-func (f *fixedServices) StartService(context.Context, *platformv1.StartServiceRequest) (*platformv1.StartServiceResponse, error) {
-	return &platformv1.StartServiceResponse{}, nil
-}
-
-func (f *fixedServices) StopService(context.Context, *platformv1.StopServiceRequest) (*platformv1.StopServiceResponse, error) {
-	return &platformv1.StopServiceResponse{}, nil
-}
-
-func (f *fixedServices) RestartService(context.Context, *platformv1.RestartServiceRequest) (*platformv1.RestartServiceResponse, error) {
-	return &platformv1.RestartServiceResponse{}, nil
-}
-
 func runningCA() *platformv1.ServiceInfo {
 	return &platformv1.ServiceInfo{
 		Name:      "ca",
@@ -563,6 +553,21 @@ func TestGetService_ManagerErrorIsNotFound(t *testing.T) {
 	rec := serve(root, http.MethodGet, "/api/v1/platform/services/ghost", "", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "ghost") {
+		t.Errorf("body %s does not name the service", rec.Body.String())
+	}
+}
+
+// TestGetService_UnknownTypeIsBadRequest: the daemon answers a name that is
+// no service type InvalidArgument, and the route answers 400, not a
+// missing service (#3429).
+func TestGetService_UnknownTypeIsBadRequest(t *testing.T) {
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(&fixedServices{statusErr: status.Error(codes.InvalidArgument, "service type SERVICE_TYPE_UNSPECIFIED names no daemon service")})
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services/ghost", "", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
 	}
 	if !strings.Contains(rec.Body.String(), "ghost") {
 		t.Errorf("body %s does not name the service", rec.Body.String())

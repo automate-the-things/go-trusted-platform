@@ -1,0 +1,89 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/compute.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print map literal in runMigrate
+print sdk/go/services/compute.ListVMsResult
+print sdk/go/services/compute.VM
+print sdk/go/services/compute.VMStatus
+
+result map literal in runMigrate: {vm_id string, destination_host string, mode string, success bool}
+result sdk/go/services/compute.ListVMsResult: sdk/go/services/compute.ListVMsResult
+result sdk/go/services/compute.VM: sdk/go/services/compute.VM
+result sdk/go/services/compute.VMStatus: sdk/go/services/compute.VMStatus
+
+type sdk/go/services/compute.CPUConfig
+  cores number
+  sockets number omitempty
+  threads number omitempty
+  model string omitempty
+  features array of string omitempty
+
+type sdk/go/services/compute.DiskConfig
+  id string omitempty
+  path string omitempty
+  type string
+  bus string
+  size_gb number
+  readonly bool
+  bootable bool
+
+type sdk/go/services/compute.ListVMsResult
+  vms array of sdk/go/services/compute.VM
+  total_items number
+  total_pages number
+
+type sdk/go/services/compute.MemoryConfig
+  size_mb number
+  hugepages bool
+  shared bool
+
+type sdk/go/services/compute.NetworkConfig
+  id string omitempty
+  bridge string omitempty
+  mac_address string omitempty
+  model string
+  vlan number omitempty
+  bandwidth_limit_mbps number omitempty
+
+type sdk/go/services/compute.TPMConfig
+  enabled bool
+  emulated bool omitempty
+
+type sdk/go/services/compute.VM
+  id string
+  state string
+  config sdk/go/services/compute.VMConfig omitempty
+  host_id string omitempty
+  metrics sdk/go/services/compute.VMMetrics omitempty
+  created_at string(time)
+  updated_at string(time)
+
+type sdk/go/services/compute.VMConfig
+  name string
+  description string omitempty
+  firmware string
+  boot_device string
+  cpu sdk/go/services/compute.CPUConfig omitempty
+  memory sdk/go/services/compute.MemoryConfig omitempty
+  disks array of sdk/go/services/compute.DiskConfig omitempty
+  networks array of sdk/go/services/compute.NetworkConfig omitempty
+  tpm sdk/go/services/compute.TPMConfig omitempty
+  secure_boot bool
+  labels object of string omitempty
+  metadata object of string omitempty
+
+type sdk/go/services/compute.VMMetrics
+  cpu_usage_percent number
+  memory_used_mb number
+  memory_available_mb number
+  disk_read_bytes number
+  disk_write_bytes number
+  network_rx_bytes number
+  network_tx_bytes number
+  uptime_seconds number
+
+type sdk/go/services/compute.VMStatus
+  success bool
+  message string omitempty

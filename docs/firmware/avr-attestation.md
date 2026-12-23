@@ -222,9 +222,9 @@ the ACME endpoint (the REST route group, `pkg/webservice/v1/router/acme.go`,
 [../ca/api.md §3](../ca/api.md)) and the control plane, over loopback. The
 board is reached in process on that host through the go-quicbaas SDK, which
 composes trusted-firmware's `xkms` adapter into go-xkms as a hardware crypto
-backend; the platform imports no trusted-firmware module for the run. The
-gateway relay of #698 is not on the path: a bench run needs no network path
-to the board.
+backend; the platform imports no trusted-firmware module for the run. No
+gateway relay is on the path: a bench run needs no network path to the
+board.
 
 `make integration-test-acme` runs platformd in the devcontainer and drives
 `platformctl acme`, but it has no serial port and does not list
@@ -232,11 +232,12 @@ to the board.
 
 ### Owner
 
-- **#1095** owns the endpoint configuration, the make target, the run record
-  and the `notSecure` admission setting.
-- **#774** owns `finalizeOrder` with the CSR the device builds.
-- **#698** owns the enrolment driver (`AttestCert` into `device-attest-01`),
-  the device registry and the gateway relay.
+- **#1095** owns the endpoint configuration, the make target, the run
+  record, the `notSecure` admission setting, the enrolment driver
+  (`AttestCert` into `device-attest-01`), `finalizeOrder` with the CSR the
+  device builds, and the device registry. #698, #774 and #1699, which earlier
+  held the driver, the CSR finalize and the registry, are closed NOT_PLANNED
+  and folded into #1095 ([../plans/1095.md](../plans/1095.md), "Slices").
 - **Upstream** (go-xkms, re-exported through the go-quicbaas SDK) owns the
   `device-attest-01` verifier, DICE chain verification and the AVR hardware
   backend, and with them the SDK bump.
@@ -245,55 +246,87 @@ to the board.
 
 | # | Operation | On main | Missing |
 |---|-----------|---------|---------|
-| 1 | Device profile | `platformctl device profile create --dice-device-id --golden-fw-hash` ([../device/cli.md §3.2](../device/cli.md)); the profile store resolves a profile by DICE device id | Nothing for the record. Enrollment does not read the two fields yet (#698). |
+| 1 | Device profile | `platformctl device profile create --dice-device-id --golden-fw-hash` ([../device/cli.md §3.2](../device/cli.md)); the profile store resolves a profile by DICE device id | Nothing for the record. Enrollment does not read the two fields yet (the driver, #1095). |
 | 2 | EAB, if required | `webservices[].acme.external-account-required` (`ACMEConfig.ExternalAccountRequired`); credentials through `POST /api/v1/eab/credentials` | Nothing. The bench leaves EAB off. |
 | 3 | `newAccount`, then `newOrder` for a `permanent-identifier` | The ACME routes | Nothing. |
-| 4 | Answer the `device-attest-01` challenge | The board signs the SHA-256 of the key authorization with its alias key; `buildChallengeMap` (`pkg/daemon/commands/serve.go`) registers `device-attest-01` through `newDeviceAttestVerifier` | The verifier itself: `newDeviceAttestVerifier` stays nil, so the challenge is not registered, until the SDK tag carries it. The client that carries the alias certificate (#698). |
-| 5 | `finalizeOrder` with the CSR the device built | The `finalizeOrder` route | The device-built CSR path (#774). |
-| 6 | Download the issued certificate | The `certificate` route | Nothing once step 5 succeeds. Putting the device in the registry is #698. |
+| 4 | Answer the `device-attest-01` challenge | The board signs the SHA-256 of the key authorization with its alias key; `buildChallengeMap` (`pkg/daemon/commands/serve.go`) registers `device-attest-01` through `newDeviceAttestVerifier` | The verifier itself: `newDeviceAttestVerifier` stays nil, so the challenge is not registered, until the SDK tag carries it. The client that carries the alias certificate (the driver, #1095). |
+| 5 | `finalizeOrder` with the CSR the device built | The `finalizeOrder` route | The device-built CSR path (#1095). |
+| 6 | Download the issued certificate | The `certificate` route | Nothing once step 5 succeeds. Putting the device in the registry (#1095). |
 
 ### Policy
 
 A soft-rooted (`notSecure`) DICE device is admitted only through
 `webservices[].acme.device-attest.allow-not-secure` (`ACMEDeviceAttestConfig`
 in `pkg/webservice/v1/config.go`). It is off by default, so every existing
-configuration keeps its behaviour. platformd refuses to start when it is set
+configuration keeps its behaviour. platformd checks every web service's ACME
+configuration before it opens any listener (`acmeChallengeMaps` in
+`pkg/daemon/commands/serve.go`) and refuses to start when the setting is on
 without `device-attest-01` among the ACME challenges
-(`ErrAllowNotSecureWithoutDeviceAttest`), logs a warning at start when it is
-on, and hands it to the verifier. Use it only on a dedicated bench instance.
+(`ErrAllowNotSecureWithoutDeviceAttest`), or when it is on while this build
+has no `device-attest-01` verifier to enforce it
+(`ErrChallengeVerifierUnavailable`; on main today, see [Status](#status)).
+With a verifier, platformd logs a warning at start and hands the setting to
+the verifier. Use it only on a dedicated bench instance, bound to loopback:
 
 ```yaml
 webservices:
-  - acme:
+  - name: bench
+    bind-host: 127.0.0.1
+    tls-port: 8443
+    acme:
       enabled: true
+      directory: https://127.0.0.1:8443/api/v1/acme/directory
       challenges: [device-attest-01]
       external-account-required: false
       device-attest:
         allow-not-secure: true
 ```
 
+`bind-host: 127.0.0.1` keeps the soft-root admission off every other
+interface (an empty `bind-host` binds them all), and the ACME directory URL
+names the same loopback address and TLS port.
+
+### What the run proves
+
+This run is **attestation only**. It shows that a board's DICE evidence
+answers `device-attest-01` and that the CA issues a certificate for the key
+the board built; it does not complete device enrollment. Enrollment as
+`docs/SPEC.md` states it (row `device-enrollment`) also needs the `enroll-01`
+identity issuance, the configuration fetch over mTLS with that identity, and
+the `endorse-01` QR admission, none of which the configuration above enables
+or the procedure exercises, so its `run.json` attached to trusted-firmware#7
+is reported as an attestation-only run. Enrollment is recorded as complete
+only by a run that also performs those three steps.
+
 ### Status
 
 On main, built ahead of the upstream tag:
 
-- the `device-attest.allow-not-secure` setting, its start-up refusal and
-  warning;
-- `buildChallengeMap`'s policy parameter and `newDeviceAttestVerifier`;
-- the run record (`test/integration/avrenroll`: `RunRecord`, `Write`, which
-  writes `run.json` and `chain.pem` and refuses an incomplete record or any
-  PEM block but `CERTIFICATE`) and the bench helpers (`LoadBenchConfig`,
-  which refuses an empty `TP_HW_AVR_PORT`, `TP_HW_AVR_OUT`, directory URL or
-  CA, and `VerifyChainToCA`).
+- the `device-attest.allow-not-secure` setting, its start-up refusals and
+  warning, checked before any listener opens;
+- `buildChallengeMap`'s policy parameter and `newDeviceAttestVerifier`
+  (nil: `device-attest-01` is not offered, a listed one is named in a
+  start-up warning, and a configuration that sets `allow-not-secure` is
+  refused);
+- the run record (`test/bench/avrenroll`: `RunRecord`, `Write`, which
+  refuses an incomplete record, a `fw_hash` that is not a 32-byte SHA-256, and
+  a chain with anything but bare `CERTIFICATE` blocks, and publishes
+  canonical `run.json` and `chain.pem` in a fresh `run-*` directory) and the
+  bench helpers (`LoadBenchConfig`, which refuses an empty `TP_HW_AVR_PORT`,
+  `TP_HW_AVR_OUT`, directory URL or CA, and `VerifyChainToCA`, which requires
+  a non-CA client-auth leaf holding the board-built CSR's key).
 
 Waiting:
 
 - a go-quicbaas SDK tag with the `device-attest-01` verifier (one that sees
   the challenge payload), DICE verification and the AVR backend on a serial
   path; main pins `v0.12.0-alpha`, which has none of them;
-- the enrolment driver (#698) and the device-built CSR finalize (#774);
-- then the `avr-enroll` integration suite and the bench command
-  `make integration-test-avr-enroll-hw TP_HW_AVR_PORT=<serial path>`, whose
-  `run.json` the trusted-firmware lane attaches to trusted-firmware#7.
+- the enrolment driver, the device-built CSR finalize and the registry
+  (#1095);
+- then the `avr-enroll` integration suite, with a daemon-backed order that
+  offers `device-attest-01` and refuses missing evidence, and the bench
+  command `make integration-test-avr-enroll-hw TP_HW_AVR_PORT=<serial path>`,
+  whose `run.json` the trusted-firmware lane attaches to trusted-firmware#7.
 
 ## Following work
 

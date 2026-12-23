@@ -2096,7 +2096,6 @@ type GatewayStatus struct {
 	NodeId        string                 `protobuf:"bytes,2,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	Modes         uint32                 `protobuf:"varint,3,opt,name=modes,proto3" json:"modes,omitempty"` // Bitmask of GatewayModeEnum
 	Tier          string                 `protobuf:"bytes,4,opt,name=tier,proto3" json:"tier,omitempty"`    // backbone, datacenter, coordinator
-	Reputation    float64                `protobuf:"fixed64,5,opt,name=reputation,proto3" json:"reputation,omitempty"`
 	UptimeSeconds uint64                 `protobuf:"varint,6,opt,name=uptime_seconds,json=uptimeSeconds,proto3" json:"uptime_seconds,omitempty"`
 	Healthy       bool                   `protobuf:"varint,7,opt,name=healthy,proto3" json:"healthy,omitempty"`
 	StartedAt     *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
@@ -2160,13 +2159,6 @@ func (x *GatewayStatus) GetTier() string {
 		return x.Tier
 	}
 	return ""
-}
-
-func (x *GatewayStatus) GetReputation() float64 {
-	if x != nil {
-		return x.Reputation
-	}
-	return 0
 }
 
 func (x *GatewayStatus) GetUptimeSeconds() uint64 {
@@ -5998,19 +5990,17 @@ const file_gateway_proto_rawDesc = "" +
 	"\x06bridge\x18\x02 \x01(\tR\x06bridge\x12\x14\n" +
 	"\x05owner\x18\x03 \x01(\tR\x05owner\x12\x1a\n" +
 	"\bterminal\x18\x04 \x01(\tR\bterminal\x12\x1b\n" +
-	"\tfail_mode\x18\x05 \x01(\tR\bfailMode\"\xfe\x01\n" +
+	"\tfail_mode\x18\x05 \x01(\tR\bfailMode\"\xf0\x01\n" +
 	"\rGatewayStatus\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\anode_id\x18\x02 \x01(\tR\x06nodeId\x12\x14\n" +
 	"\x05modes\x18\x03 \x01(\rR\x05modes\x12\x12\n" +
-	"\x04tier\x18\x04 \x01(\tR\x04tier\x12\x1e\n" +
-	"\n" +
-	"reputation\x18\x05 \x01(\x01R\n" +
-	"reputation\x12%\n" +
+	"\x04tier\x18\x04 \x01(\tR\x04tier\x12%\n" +
 	"\x0euptime_seconds\x18\x06 \x01(\x04R\ruptimeSeconds\x12\x18\n" +
 	"\ahealthy\x18\a \x01(\bR\ahealthy\x129\n" +
 	"\n" +
-	"started_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\"\xf3\x01\n" +
+	"started_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAtJ\x04\b\x05\x10\x06R\n" +
+	"reputation\"\xf3\x01\n" +
 	"\aBGPPeer\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x10\n" +
 	"\x03asn\x18\x02 \x01(\rR\x03asn\x12\x14\n" +

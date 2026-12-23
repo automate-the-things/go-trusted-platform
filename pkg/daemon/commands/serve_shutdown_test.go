@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	platformrest "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/platform"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -47,6 +48,27 @@ func TestServeShutdowner_SignalsTheServeLoop(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Shutdown blocked on a full signal channel")
 	}
+}
+
+// TestServeShutdowner_RefusesUnsupportedOptions pins that the serve
+// command's shutdowner refuses a forced or timed stop, which the
+// signal-driven serve loop cannot honour, and accepts a graceful one.
+func TestServeShutdowner_RefusesUnsupportedOptions(t *testing.T) {
+	sig := make(chan os.Signal, 1)
+	v, ok := platformShutdowner(sig).(platformrest.ShutdownValidator)
+	require.True(t, ok, "the serve shutdowner must validate shutdown options")
+
+	for _, req := range []*platformv1.ShutdownRequest{
+		{Graceful: false},
+		{Graceful: true, TimeoutSeconds: 5},
+		{Graceful: false, TimeoutSeconds: 5},
+	} {
+		err := v.ValidateShutdown(req)
+		var unsupported ErrUnsupportedShutdownOption
+		require.ErrorAsf(t, err, &unsupported, "request %+v", req)
+	}
+	require.NoError(t, v.ValidateShutdown(&platformv1.ShutdownRequest{Graceful: true}))
+	require.Empty(t, sig, "validation must not signal the serve loop")
 }
 
 // TestShutdown_SwitchesCloseBeforeStop pins the shutdown order: the switch

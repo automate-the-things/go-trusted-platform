@@ -94,7 +94,6 @@ WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 # -----------------------------------------------------------------------------
 WITH_WEB                ?= 0    # Embed a web console built in trusted-platform-console (copied into pkg/webserver/embed/dist)
 WITH_DESKTOP            ?= 0    # Build desktop GUI (requires Wails v2)
-WITH_P2P                ?= 0    # P2P/libp2p networking support
 WITH_FIPS               ?= 0    # FIPS 140-3 build tag (selects the FIPS crypto implementations at compile time; pair with GODEBUG=fips140=only)
 
 # -----------------------------------------------------------------------------
@@ -246,6 +245,17 @@ ifeq ($(strip $(WITH_L2_REDIS)),1)
     BUILD_TAGS += l2_redis
 endif
 
+# kubernetes: the shared Kubernetes build tag (docs/kubernetes/architecture.md
+# §10, SPEC row kubernetes-commands). On by default (the server build); a
+# device or appliance build passes WITH_KUBERNETES=0 on the make command line
+# (no make target sets it for them yet), and gatewayd leaves it out.
+# Without it `platformctl kube` is a stub returning kube.ErrNotBuilt. Neither
+# state links a k8s.io module (pkg/cli/commands/kube linkage_test.go).
+WITH_KUBERNETES ?= 1
+ifeq ($(strip $(WITH_KUBERNETES)),1)
+    BUILD_TAGS += kubernetes
+endif
+
 # go-xkms tags
 ifeq ($(strip $(WITH_PKCS8)),1)
     BUILD_TAGS += pkcs8
@@ -313,9 +323,6 @@ ifeq ($(strip $(WITH_WEB)),1)
 endif
 ifeq ($(strip $(WITH_DESKTOP)),1)
     BUILD_TAGS += desktop
-endif
-ifeq ($(strip $(WITH_P2P)),1)
-    BUILD_TAGS += platform_p2p
 endif
 
 # FIPS. Additive on purpose: the FIPS suite must compile and test the SAME
@@ -442,11 +449,18 @@ PLATFORM_INITRD_ARM64   ?= $(ARM64_BIN_DIR)/platform-initrd
 GATEWAYD_ARM64          ?= $(ARM64_BIN_DIR)/gatewayd
 
 APP_VERSION       		?= $(shell git describe --tags --abbrev=0)
-GIT_TAG                 = $(shell git describe --tags)
+# The stamps depend on the commit alone (reproducible-builds): the tag only
+# when the commit carries one, else the commit; the build date is the
+# commit's time in UTC. No stamp names the builder, the checkout's branch or
+# the clock. GIT_BRANCH is for the git targets, never a stamp.
 GIT_HASH                = $(shell git rev-parse HEAD)
+GIT_TAG                 = $(shell git describe --tags --exact-match 2>/dev/null || git rev-parse HEAD)
 GIT_BRANCH              = $(shell git branch --show-current)
 GIT_TOKEN               ?=
-BUILD_DATE              = $(shell date '+%Y-%m-%d_%H:%M:%S')
+BUILD_DATE              = $(shell TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
+# The release builds' flags: no build path and no VCS stamp in the binary,
+# so it is the same from any checkout (reproducible-builds).
+REPRO_BUILD_FLAGS       = -trimpath -buildvcs=false
 
 VERSION_FILE            ?= VERSION
 
@@ -461,10 +475,8 @@ endif
 LDFLAGS=-X github.com/jeremyhahn/$(PACKAGE)/pkg/app.Name=${APPNAME}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.Repository=${GIT_REPO}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.Package=${PACKAGE}
-LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.GitBranch=${GIT_BRANCH}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.GitHash=${GIT_HASH}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.GitTag=${GIT_TAG}
-LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.BuildUser=${USER}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.BuildDate=${BUILD_DATE}
 LDFLAGS+= -X github.com/jeremyhahn/$(PACKAGE)/pkg/app.Version=${APP_VERSION}
 # gatewayd carries its own version vars (pkg/sdn/gateway/commands) so it
@@ -474,10 +486,8 @@ GATEWAYD_VERSION_PKG=github.com/jeremyhahn/$(PACKAGE)/pkg/sdn/gateway/commands
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).Name=${APPNAME}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).Repository=${GIT_REPO}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).Package=$(PACKAGE)
-LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).GitBranch=${GIT_BRANCH}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).GitHash=${GIT_HASH}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).GitTag=${GIT_TAG}
-LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).BuildUser=${USER}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).BuildDate=${BUILD_DATE}
 LDFLAGS+= -X $(GATEWAYD_VERSION_PKG).Version=${APP_VERSION}
 
@@ -821,10 +831,10 @@ build-desktop:
 .PHONY: build-no-web
 build-no-web:
 	@mkdir -p bin
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(PLATFORMD) -ldflags="-w -s ${LDFLAGS}" ./cmd/platformd
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(PLATFORMCTL) -ldflags="-w -s ${LDFLAGS}" ./cmd/platformctl
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(GATEWAYD) -ldflags="-w -s ${LDFLAGS}" ./cmd/gatewayd
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(DEPLOYER_PIN) -ldflags="-w -s ${LDFLAGS}" ./cmd/deployer-pin
+	CGO_ENABLED=1 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "$(BUILD_TAGS)" -v -o $(PLATFORMD) -ldflags="-w -s ${LDFLAGS}" ./cmd/platformd
+	CGO_ENABLED=1 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "$(BUILD_TAGS)" -v -o $(PLATFORMCTL) -ldflags="-w -s ${LDFLAGS}" ./cmd/platformctl
+	CGO_ENABLED=1 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "$(BUILD_TAGS)" -v -o $(GATEWAYD) -ldflags="-w -s ${LDFLAGS}" ./cmd/gatewayd
+	CGO_ENABLED=1 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "$(BUILD_TAGS)" -v -o $(DEPLOYER_PIN) -ldflags="-w -s ${LDFLAGS}" ./cmd/deployer-pin
 
 # Compile every package in BOTH modules, in BOTH tag configurations, emitting no
 # binaries. `build-no-web` only compiles what the three binaries import, so on
@@ -834,8 +844,8 @@ build-no-web:
 # build is the shipped one, and it alone reaches the tagged-only code. But this
 # tree also carries files selected by the ABSENCE of a tag — pkg/api/daemon's
 # iam_service_stub.go and cluster_service_stub.go are `//go:build !iam` and
-# `!cluster`, and !awscompute, !azurecompute, !fips, !gcpcompute, !key_safety,
-# !platform_p2p and !platform_web exist too. Every one of those files is
+# `!cluster`, and !awscompute, !azurecompute, !fips, !gcpcompute, !key_safety
+# and !platform_web exist too. Every one of those files is
 # invisible to the tagged build and compiled only by the untagged one. Dropping
 # either pass leaves a live surface unchecked.
 #
@@ -870,18 +880,17 @@ build-check:
 # from (pkg/iso ISOBuildConfig.UseBinariesDir); with CGO disabled it is
 # byte-identical to platformctl, so it is a copy, as in build-arm64.
 # Set WITH_WEB=1 to embed a web console from trusted-platform-console (default off)
-# Set WITH_P2P=1 to include P2P/libp2p support in gatewayd
 .PHONY: build
 # Alpine/musl targets require CGO=0 (glibc-linked static still imports
 # __vfprintf_chk and other symbols that fail on musl). osusergo+netgo
 # replace the CGO-based user/net lookups with pure-Go fallbacks.
 build: _web-embed-prepare
 	@mkdir -p bin
-	CGO_ENABLED=0 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
-	CGO_ENABLED=0 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL) $(PLATFORMCTL_STATIC)
-	CGO_ENABLED=0 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(GATEWAYD) --ldflags '-w -s ${LDFLAGS}' ./cmd/gatewayd
-	CGO_ENABLED=0 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(DEPLOYER_PIN) --ldflags '-w -s ${LDFLAGS}' ./cmd/deployer-pin
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(GATEWAYD) --ldflags '-w -s ${LDFLAGS}' ./cmd/gatewayd
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(DEPLOYER_PIN) --ldflags '-w -s ${LDFLAGS}' ./cmd/deployer-pin
 
 .PHONY: build-debug
 build-debug: _web-embed-prepare
@@ -909,8 +918,8 @@ build-debug-static: build-debug
 ## build-arm64: Cross-compile platformd, platformctl and platformctl-static for linux/arm64 into bin/aarch64
 build-arm64: _web-embed-prepare
 	@mkdir -p $(ARM64_BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL_ARM64) $(PLATFORMCTL_STATIC_ARM64)
 
 .PHONY: build-arm64-static
@@ -988,14 +997,13 @@ platform-initrd-arm64-static: platform-initrd-arm64
 # ==============================================================================
 # gatewayd is a standalone gateway daemon supporting three operational modes:
 #   - Overlay: VXLAN tunneling for east-west VM/container traffic (EVPN Type-2/3/5)
-#   - Edge: IoT device onboarding, DHT bootstrap, NAT traversal
+#   - Edge: IoT device onboarding, NAT traversal
 #   - Transit: Announce platform IPv4/IPv6 blocks to ISPs/fabric
 #
-# Build without P2P: make build-gatewayd
-# Build with P2P:    make build-gatewayd WITH_P2P=1
+# Build: make build-gatewayd
 
 # Gateway daemon build tags - core SDN functionality
-GATEWAYD_BUILD_TAGS     := $(BUILD_TAGS)
+GATEWAYD_BUILD_TAGS     := $(filter-out kubernetes,$(BUILD_TAGS))
 
 .PHONY: build-gatewayd
 build-gatewayd:
@@ -1029,7 +1037,7 @@ build-gatewayd-arm64:
 	@mkdir -p $(ARM64_BIN_DIR)
 	@echo "Building gatewayd for ARM64 (static, pure Go)..."
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
-	$(GOBIN)/go build -tags "osusergo netgo $(GATEWAYD_BUILD_TAGS)" \
+	$(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(GATEWAYD_BUILD_TAGS)" \
 		--ldflags="-w -s ${LDFLAGS}" \
 		-o $(GATEWAYD_ARM64) ./cmd/gatewayd
 	@echo "Binary size: $$(du -h $(GATEWAYD_ARM64) | cut -f1)"
@@ -1236,7 +1244,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
@@ -1277,6 +1285,34 @@ test-fips:
 	fi; \
 	exit $$status
 
+.PHONY: test-fips-touched
+## test-fips-touched: The FIPS unit tier on the packages a commit range touches (BASE, TIP): a lane's gate before it pushes
+#
+# The same build tags, environment and baseline verdict as test-fips, on the
+# packages scripts/touched-packages.sh names for BASE..TIP (the changed
+# packages and their direct importers). A range that touches no Go package
+# runs nothing; one that touches the whole module (go.mod, the Makefile) is
+# left to CI's four FIPS shards and says so.
+test-fips-touched: SHELL := /bin/bash
+test-fips-touched:
+	@set -o pipefail; \
+	[ -n "$(BASE)" ] && [ -n "$(TIP)" ] || { echo "$@: BASE and TIP are required" >&2; exit 2; }; \
+	dirs="$$(scripts/touched-packages.sh "$(BASE)" "$(TIP)")" || { echo "$@: scripts/touched-packages.sh failed" >&2; exit 1; }; \
+	if [ -z "$$dirs" ]; then echo "$@: the range touches no Go package; nothing to run"; exit 0; fi; \
+	if printf '%s\n' "$$dirs" | grep -qxF './...'; then echo "$@: the range touches the whole module; the full FIPS suite is CI's (make test-fips)"; exit 0; fi; \
+	tags="$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)"; \
+	pkgs="$$(go list -e -tags "$$tags" -f '{{if or .GoFiles .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $$dirs | grep -v -E "$(TEST_EXCLUDE)" || true)"; \
+	if [ -z "$$pkgs" ]; then echo "$@: no unit-test package among the touched directories under the fips tags"; exit 0; fi; \
+	status=0; \
+	GOFIPS140=latest GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	if [ $$status -ne 0 ]; then \
+		echo "FIPS unit tests of the touched packages failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
+		status=0; \
+		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
+	fi; \
+	exit $$status
+
 .PHONY: test-noopa
 ## test-noopa: Unit tests of the !opa build: the OPA engine packages and their consumers with opa dropped from BUILD_TAGS (#1691)
 #
@@ -1295,6 +1331,32 @@ NOOPA_PKGS := ./pkg/policy/opa/ ./pkg/compute/container/ \
 	./pkg/vpn/... ./pkg/api/daemon/... ./pkg/sdn/gateway/commands/...
 test-noopa:
 	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
+
+.PHONY: test-nokubernetes
+## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` stub (SPEC row kubernetes-commands)
+#
+# BUILD_TAGS carries kubernetes (WITH_KUBERNETES=1), so `make test` never
+# compiles kube_stub.go. This runs the group and the root command with the tag
+# dropped: the stub's ErrNotBuilt and the linkage test (no k8s.io module in
+# platformctl or platformd in either tag state). `make test` runs it once
+# (shard 0), like test-noopa.
+NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
+NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/
+test-nokubernetes:
+	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
+
+.PHONY: test-kube-reader build-kube-reader
+## test-kube-reader: Unit tests of the nested kubernetes module (the platformctl-kube-reader plugin)
+#
+# kubernetes/ is a nested module so client-go is never in the root module's
+# graph; `go test ./...` at the root does not enter it. `make test` runs it
+# once (shard 0).
+test-kube-reader:
+	cd kubernetes && $(GOBIN)/go test -count=1 ./...
+
+## build-kube-reader: Build the live-cluster reader plugin next to platformctl
+build-kube-reader:
+	cd kubernetes && CGO_ENABLED=0 $(GOBIN)/go build -v -o $(abspath $(dir $(PLATFORMCTL)))/platformctl-kube-reader -ldflags="-w -s" ./cmd/platformctl-kube-reader
 
 .PHONY: test-nonbd
 ## test-nonbd: Unit tests of the !nbd build: the packages that split on the nbd tag, with nbd dropped from BUILD_TAGS (#2608)
@@ -1348,6 +1410,18 @@ test-pkg:
 test-sdk-go:
 	@echo "Running Go SDK unit tests..."
 	cd sdk/go && go test -tags "$(BUILD_TAGS)" ./...
+
+.PHONY: update-public-surface
+## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
+#
+# The golden files of docs/public-surface/surfaces.yaml's guards that are
+# written from the code: today the exported API of sdk/go
+# (sdk/go/internal/apisurface/testdata/exported_api.golden, guard
+# sdk-api-diff). A second run leaves the tree unchanged. After the freeze a
+# removed or changed name of a stable surface still fails its guard: the
+# rewrite accepts a change, it does not make a break compatible.
+update-public-surface:
+	cd sdk/go && $(GO) test -count=1 -run '^TestExportedAPI_MatchesGolden$$' ./internal/apisurface -args -update
 
 .PHONY: sdk-consumer-check
 ## sdk-consumer-check: Build sdk/go from a throwaway consumer module, without the root module (#840)
@@ -1555,6 +1629,11 @@ integration-test-ceremony: build-devcontainer
 integration-test-piv: build-devcontainer
 	$(call run-integration-suite,piv)
 
+## integration-test-p2p-legacy-removal: Prove the libp2p stack, the dht IPAM backend and the gateway reputation gate are gone (p2p-legacy-removal)
+.PHONY: integration-test-p2p-legacy-removal
+integration-test-p2p-legacy-removal: build-devcontainer
+	$(call run-integration-suite,p2p-legacy-removal)
+
 ## integration-test-luks: Run LUKS multi-protocol integration tests in devcontainer
 .PHONY: integration-test-luks
 integration-test-luks: build-devcontainer
@@ -1564,11 +1643,6 @@ integration-test-luks: build-devcontainer
 .PHONY: integration-test-fido2
 integration-test-fido2: build-devcontainer
 	$(call run-integration-suite,fido2)
-
-## integration-test-avrenroll: Run the AVR enrollment bench harness tests (no platformd) in devcontainer
-.PHONY: integration-test-avrenroll
-integration-test-avrenroll: build-devcontainer
-	$(call run-integration-suite,avrenroll)
 
 ## integration-test-proxy: Run reverse-proxy multi-protocol + gatewayd traffic integration tests in devcontainer
 .PHONY: integration-test-proxy
@@ -2213,6 +2287,17 @@ APT_REFRESH ?= $(eval APT_REFRESH := $$(shell scripts/apt-refresh-key.sh))$(APT_
 # argument is passed so the integration stages take it as the template does.
 APK_INDEX_SUM ?=
 
+# The WAN cache an image build goes through (#2859). APT_PROXY is an apt
+# HTTP proxy (an apt-cacher-ng URL): every Dockerfile that runs apt-get writes
+# it as Acquire::http::Proxy into an apt.conf.d file for that RUN alone. CI
+# passes the runner's DEVCACHE_APT_PROXY when the cache answers. It is passed
+# only when set, so a build without it reaches Debian's mirrors. No image runs
+# npm since the web console left this repository, so there is no npm registry
+# argument.
+APT_PROXY ?=
+APT_PROXY_BUILD_ARG = $(if $(APT_PROXY),--build-arg "APT_PROXY=$(APT_PROXY)")
+IMAGE_CACHE_BUILD_ARGS = $(APT_PROXY_BUILD_ARG)
+
 # GO_BUILD_PROXY, when the caller sets it (CI: <DEVCACHE_GOPROXY>|https://
 # proxy.golang.org), reaches the build only as the BuildKit secret goproxy,
 # read from the exported variable, never as a build argument: BuildKit records
@@ -2227,6 +2312,7 @@ export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
 	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
+	$(APT_PROXY_BUILD_ARG) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
 
@@ -2276,7 +2362,7 @@ docker-build-toolchain:
 	  if [ -n "$${RUNNER_ENVIRONMENT:-}" ] && [ "$$RUNNER_ENVIRONMENT" != github-hosted ]; then \
 	    echo "docker-build-toolchain: no $(TOOLS_IMAGE) on this pool runner; it never downloads trivy or govulncheck (pull it: scripts/ci-image-cache.sh pull tools)" >&2; exit 1; \
 	  fi; \
-	  $(MAKE) --no-print-directory docker-build-tools; \
+	  $(TOOLS_BUILD); \
 	fi; \
 	c=$$(docker create $(TOOLS_IMAGE) /none); \
 	if ! docker cp "$$c:/out" "$$ctx/"; then docker rm -f "$$c" >/dev/null 2>&1 || true; exit 1; fi; \
@@ -2288,7 +2374,13 @@ docker-build-toolchain:
 ## The one target that downloads trivy from github.com; CI pulls the image.
 docker-build-tools: APT_REFRESH := unused
 docker-build-tools:
-	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target tools-bin -t $(TOOLS_IMAGE) .
+	$(TOOLS_BUILD)
+
+# The tools image's build command, for docker-build-tools and inline in
+# docker-build-toolchain (no recursive make there, so `make -n
+# docker-build-toolchain` prints the recipe and runs nothing). The tools stage
+# takes no apt refresh key: APT_REFRESH is passed as unused.
+TOOLS_BUILD = $(DEVCONTAINER_BUILD) $(patsubst APT_REFRESH=%,APT_REFRESH=unused,$(DEVCONTAINER_BUILD_ARGS)) --target tools-bin -t $(TOOLS_IMAGE) .
 
 ## docker-build-modcache: Build the module cache image as $(MODCACHE_IMAGE)
 docker-build-modcache: APT_REFRESH := unused
@@ -2992,7 +3084,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/installer added 2026-12-07 (#2858): its own tests need no root or disk;
 # while excluded, TestNetworkConfig_Validate_RoleErrors sat red on main unseen.
 # pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3343,11 +3435,33 @@ check-insecure-tls:
 	@echo "$(GREEN)✓ insecure.NewCredentials allowlist check passed$(RESET)"
 
 
+# Scoped lint and vet (#3295) for lane-verify's touched gates: with
+# LINT_BASE / VET_BASE set, the target checks only the packages the commits
+# <base>..<tip> touch and their direct importers (scripts/touched-packages.sh,
+# listed under the tag set the full target uses). The scope is every package
+# (./...) on a go.mod, go.sum, go.work, .golangci*, Makefile or other file
+# no package owns, or when the packages cannot be listed; it is nothing on a
+# docs-only range. With no base both targets check ./..., as CI does. The
+# tip defaults to HEAD; run from a checkout of it.
+LINT_BASE               ?=
+LINT_TIP                ?= HEAD
+VET_BASE                ?=
+VET_TIP                 ?= HEAD
+GO_LINT_PKGS            ?= ./...
+GO_VET_PKGS             ?= ./...
+VET_TAGS                 = $(strip $(BUILD_TAGS) pkcs11 objstore integration)
+
 .PHONY: vet
-## vet: Run go vet on all packages
+## vet: Run go vet on all packages (VET_BASE=<sha> [VET_TIP=<sha>]: only the touched ones)
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@$(GOVET) -tags "$(BUILD_TAGS) pkcs11 objstore integration" ./...
+	@pkgs='$(GO_VET_PKGS)'; \
+	if [ -n '$(VET_BASE)' ]; then \
+		pkgs=$$(TOUCHED_TAGS='$(VET_TAGS)' scripts/touched-packages.sh '$(VET_BASE)' '$(VET_TIP)') || exit 1; \
+		if [ -z "$$pkgs" ]; then echo "$(GREEN)✓ go vet: no Go package touched since $(VET_BASE)$(RESET)"; exit 0; fi; \
+		echo "go vet scope: $$(echo $$pkgs)"; \
+	fi; \
+	$(GOVET) -tags "$(VET_TAGS)" $$pkgs
 	@echo "$(GREEN)✓ go vet complete$(RESET)"
 
 .PHONY: lint-cli
@@ -3365,17 +3479,23 @@ lint-cli:
 	@echo "CLI lint passed — no direct protocol imports found."
 
 .PHONY: lint
-## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment)
+## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
 # GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0); CI's
 # affected-package selection (scripts/ci-affected.py) narrows it on a scoped
-# pull request, every other run lints ./...
-GO_LINT_PKGS ?= ./...
+# pull request, every other run lints ./... . LINT_BASE overrides it with the
+# touched packages ($${pkgs:-...}: empty pkgs = GO_LINT_PKGS).
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
 	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
-	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $(GO_LINT_PKGS); then \
+	@pkgs=; \
+	if [ -n '$(LINT_BASE)' ]; then \
+		pkgs=$$(TOUCHED_TAGS='$(strip $(GO_BUILD_TAGS))' scripts/touched-packages.sh '$(LINT_BASE)' '$(LINT_TIP)') || exit 1; \
+		if [ -z "$$pkgs" ]; then echo "$(GREEN)✓ Linting: no Go package touched since $(LINT_BASE)$(RESET)"; exit 0; fi; \
+		echo "lint scope: $$(echo $$pkgs)"; \
+	fi; \
+	if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $${pkgs:-$(GO_LINT_PKGS)}; then \
 		echo "$(GREEN)✓ Linting complete$(RESET)"; \
 	else \
 		echo "$(RED)$(BOLD)✗ Linting failed with errors$(RESET)"; \
@@ -3483,6 +3603,10 @@ vuln:
 		exit 1; \
 	fi; \
 	scan() { \
+		if [ ! -f "$$1/go.mod" ]; then \
+			echo "$(RED)✗ GOVULN_MODULES entry $$1 is not a module dir (no $$1/go.mod): nothing of it would be scanned$(RESET)"; \
+			exit 1; \
+		fi; \
 		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>&1); STATUS=$$?; \
 		echo "$$OUT"; \
 		if [ $$STATUS -ne 0 ] && [ $$STATUS -ne 3 ]; then \
@@ -3959,7 +4083,8 @@ docker-builder-load-amd64:
 		--pull \
 		--progress=plain \
 	 	--platform=linux/amd64 \
-		-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
+		$(IMAGE_CACHE_BUILD_ARGS) \
+	-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
 		-f build/docker/$(APPNAME)-builder/$(DOCKER_BUILDER_DOCKERFILE) .
 
 # U-Boot for the Raspberry Pi factory image (build/docker/uboot-builder):
@@ -4151,7 +4276,7 @@ ipsec-pkcs11-module:
 ## ipsec-module-host: Export the glibc module-host root filesystems (p11-kit 0.26 server + the module) the p11-host apk packages, amd64 and arm64
 ipsec-module-host: ipsec-pkcs11-module
 	@for a in $(IPSEC_ARCHES); do \
-		docker build --platform linux/$$a --build-context module=$(abspath $(IPSEC_WORK_DIR))/$$a \
+		docker build --platform linux/$$a --build-context module=$(abspath $(IPSEC_WORK_DIR))/$$a $(APT_PROXY_BUILD_ARG) \
 			-t $(IPSEC_HOST_IMAGE):$$a build/docker/strongswan-builder/modulehost || exit 1; \
 		cid=$$(docker create --platform linux/$$a $(IPSEC_HOST_IMAGE):$$a /bin/true) || exit 1; \
 		docker export -o $(IPSEC_WORK_DIR)/modulehost-$$a.tar $$cid; rc=$$?; \
@@ -4189,7 +4314,8 @@ docker-builder-load-aarch64:
 		--pull \
 		--progress=plain \
 	    --platform=linux/arm64 \
-		-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):arm64 \
+		$(IMAGE_CACHE_BUILD_ARGS) \
+	-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):arm64 \
 		-f build/docker/$(APPNAME)-builder/$(DOCKER_BUILDER_DOCKERFILE) .
 
 
@@ -4201,6 +4327,7 @@ docker-builder-push:
 			--memory=16g \
 			--platform=linux/amd64,linux/arm64 \
 			--progress=plain \
+			$(IMAGE_CACHE_BUILD_ARGS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:$(APP_VERSION) \
 			-f build/docker/$(APPNAME)-builder/Dockerfile-alpine .; \
@@ -4208,6 +4335,7 @@ docker-builder-push:
 			--memory=16g \
 			--platform=linux/amd64,linux/arm64 \
 			--progress=plain \
+			$(IMAGE_CACHE_BUILD_ARGS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:$(APP_VERSION) \
 			-f build/docker/$(APPNAME)-builder/Dockerfile-debian .; \
@@ -4311,6 +4439,12 @@ DISKIMAGE_HOST_ARCH   ?= $(ARCH)
 DISKIMAGE_FLAGS       ?=
 RPI_SDCARD            ?=
 RPI_SDCARD_CONFIRM    ?=
+# The kms:// key that signs each image's measurement manifest
+# (<image>.corim). Signing is opt-in: empty builds a measured image with no
+# manifest and needs no platform; set, the build reaches the platform KMS
+# before it assembles anything (e.g. DISKIMAGE_MANIFEST_KEY=kms://release-signer).
+DISKIMAGE_MANIFEST_KEY ?=
+DISKIMAGE_MANIFEST_FLAGS = $(if $(strip $(DISKIMAGE_MANIFEST_KEY)),--manifest-key $(DISKIMAGE_MANIFEST_KEY))
 
 .PHONY: docker-diskimage-builder-load
 ## docker-diskimage-builder-load: Build the host-platform assemble container image (tag :<hostarch>) for platformctl diskimage
@@ -4322,7 +4456,7 @@ docker-diskimage-builder-load:
 image-rpi: build rpi-binaries
 	$(PLATFORMCTL) diskimage create --target rpi --model $(DISKIMAGE_MODEL) --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: image-rpi-qemu
 ## image-rpi-qemu: Build the QEMU virt stand-in image the diskimage integration suite boots
@@ -4330,7 +4464,7 @@ image-rpi-qemu: build rpi-binaries
 	$(PLATFORMCTL) diskimage create --target qemu-virt --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
 		--virt-kernel-output-dir $(VIRT_KERNEL_OUTPUT_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: netboot-media
 ## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
@@ -4408,6 +4542,28 @@ integration-test-diskimage: build-devcontainer image-rpi image-rpi-qemu
 ## integration-test-diskimage-only: The diskimage suite against images already in bin/ (no rebuild)
 integration-test-diskimage-only: build-devcontainer
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_SUITE_ENV))
+
+# The live event log checks' inputs: each -e passes the caller's variable
+# through to the devcontainer; paths are as the devcontainer sees them
+# (under /workspace).
+DISKIMAGE_EVENTLOG_ENV := $(DISKIMAGE_SUITE_ENV) -e DISKIMAGE_MANIFEST_ROOTS \
+	-e DISKIMAGE_CONSOLE_LOGIN -e DISKIMAGE_CONSOLE_PASSWORD \
+	-e DISKIMAGE_X86_ISO -e DISKIMAGE_X86_MANIFEST -e DISKIMAGE_X86_OVMF_CODE \
+	-e DISKIMAGE_X86_OVMF_VARS -e DISKIMAGE_X86_READY
+
+# The live check reads the signed manifest beside the qemu-virt image, and
+# signing is opt-in: refuse before anything is built when no key is named.
+ifneq ($(filter integration-test-diskimage-eventlog,$(MAKECMDGOALS)),)
+ifeq ($(strip $(DISKIMAGE_MANIFEST_KEY)),)
+$(error integration-test-diskimage-eventlog needs DISKIMAGE_MANIFEST_KEY=kms://<key>: the live check reads the image's signed measurement manifest)
+endif
+endif
+
+.PHONY: integration-test-diskimage-eventlog
+## integration-test-diskimage-eventlog: The diskimage suite plus the eventlog_live checks of both architectures (aarch64 image, x86 ISO); needs DISKIMAGE_MANIFEST_KEY; missing inputs fail
+integration-test-diskimage-eventlog: TEST_BUILD_TAGS += eventlog_live
+integration-test-diskimage-eventlog: build-devcontainer image-rpi image-rpi-qemu
+	$(call run-integration-suite,diskimage,$(DISKIMAGE_EVENTLOG_ENV))
 
 # The aarch64 network-boot suite: QEMU virt booted from the qemu_arm64
 # U-Boot on the PXE test bridge — the Raspberry Pi stand-in from U-Boot

@@ -105,7 +105,7 @@ func (a *Anchor) TLSConfig(ctx context.Context) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, nil
+	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, nil
 }
 
 // FileAnchorSource reads the platform CA bundle from a PEM file: the source

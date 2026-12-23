@@ -127,7 +127,7 @@ generate-server-config:
 		--dns-datastore-dir trusted-data \
 		--tpm-simulator $(TPM_SIMULATOR) \
 		--public-domain $(SERVER_DOMAIN) \
-		--public-ip 172.20.0.10 \
+		--public-ip 198.18.20.10 \
 		--internal-domain $(SERVER_HOSTNAME).internal \
 		--acme-directory-url $(SERVER_ACME_URL) \
 		--webauthn-rp-id localhost \
@@ -150,7 +150,7 @@ generate-client-config:
 		--platform-dir trusted-data \
 		--tpm-simulator $(TPM_SIMULATOR) \
 		--public-domain $(CLIENT_DOMAIN) \
-		--public-ip 172.20.0.20 \
+		--public-ip 198.18.20.20 \
 		--internal-domain $(CLIENT_HOSTNAME).internal \
 		--acme-directory-url $(SERVER_ACME_URL) \
 		--acme-client-enrollment-challenge $(CLIENT_ENROLLMENT) \

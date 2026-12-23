@@ -275,7 +275,6 @@ func (m *mockGatewayService) GetGatewayStatus(ctx context.Context) (*GatewayStat
 		NodeID:        "node-1",
 		Modes:         uint32(GatewayModeOverlay),
 		Tier:          "tier1",
-		Reputation:    0.95,
 		UptimeSeconds: 3600,
 		Healthy:       true,
 		StartedAt:     time.Now().Add(-time.Hour),

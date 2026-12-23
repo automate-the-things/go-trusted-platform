@@ -1,4 +1,8 @@
 
+# APT_PROXY: the apt cache the image's apt-get goes through, passed only when
+# set (the top-level Makefile's APT_PROXY, #2859).
+APT_PROXY_BUILD_ARG = $(if $(APT_PROXY),--build-arg "APT_PROXY=$(APT_PROXY)")
+
 default: clean init build run mount
 
 .PHONY: init
@@ -8,11 +12,11 @@ init:
 
 .PHONY: build
 build:
-	docker buildx build --load -t nfs-server .
+	docker buildx build --load $(APT_PROXY_BUILD_ARG) -t nfs-server .
 
 .PHONY: push
 push:
-	docker buildx build --push -t jeremyhahn/nfs-server .
+	docker buildx build --push $(APT_PROXY_BUILD_ARG) -t jeremyhahn/nfs-server .
 
 .PHONY: run
 run: clean

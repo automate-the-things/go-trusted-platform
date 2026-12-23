@@ -92,7 +92,8 @@ Key **revocation, metadata, policy and the algorithm list** have no RPC on the
 platform `KeyManagementService`; gRPC serves them through
 `quicbaas.kms.v1.KeyManagement`.
 
-`GenerateKey` on every transport: the request's `name` is the key ID.
+`GenerateKey` on every transport, except the web service route below: the
+request's `name` is the key ID.
 `key_spec.exportable` and `key_spec.deletion_protection` are set at generation;
 a delete of a deletion-protected key is refused with FailedPrecondition.
 `description` and `tags` are recorded as key metadata right after the generate,
@@ -107,7 +108,11 @@ fails the request with the metadata error's class; the key itself exists.
 (`AES-256-GCM`, `CHACHA20-POLY1305`, `RSA-2048`, `RSA-4096`, `ECDSA-P256`,
 `ECDSA-P384`, `ED25519`; underscores are accepted for dashes) and `usage` as
 names (`ENCRYPT`, `DECRYPT`, `SIGN`, `VERIFY`, `WRAP`, `UNWRAP`). It answers
-`key_id`, `version` and `algorithm` under the same names. The SDK REST client
+`key_id`, `version` and `algorithm` under the same names. It refuses
+`description`, `tags` and `owner` with 400 naming the field and makes no key,
+because the SDK generate call cannot store them: set `description` and `tags`
+after the generate with `PUT /api/v1/kms/keys/{name}/metadata`; this route
+cannot set `owner`. An empty value is not refused. The SDK REST client
 (`sdk/go/transport/rest/kms_keys.go`) flattens the gRPC `key_spec` onto those
 fields and decodes the reply into `key` and `metadata`. It refuses an algorithm
 or usage outside those lists as InvalidArgument before sending, because the

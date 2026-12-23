@@ -513,8 +513,10 @@ export class IAMService extends BaseService {
     // exactOptionalPropertyTypes: set the optional fields only when present.
     const data: CheckIAMPermissionResponse = {
       allowed: w.allowed,
-      timestamp: w.timestamp ?? '',
     };
+    if (typeof w.timestamp === 'string' && w.timestamp !== '') {
+      data.timestamp = w.timestamp;
+    }
     const matchedPolicy = w.matched_policy ?? w.matchedPolicy;
     const matchedRule = w.matched_rule ?? w.matchedRule;
     const evaluationTimeNs = w.evaluation_time_ns ?? w.evaluationTimeNs;

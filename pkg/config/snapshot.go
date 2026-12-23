@@ -20,11 +20,19 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
+
+// configFileMu serialises every read-modify-write of the config file and
+// of Viper's live state (ApplySection, ReloadFromDisk,
+// ReloadFromDiskWithSnapshot, CaptureCurrent, RollbackTo), so a
+// concurrent update is never lost. Each exported function holds it over
+// its whole transaction and calls an unexported body that does not take it.
+var configFileMu sync.Mutex
 
 // ConfigSource describes where the daemon's runtime configuration was
 // loaded from. Today we only honor one config file at a time (Viper's
@@ -136,6 +144,14 @@ func ValidateConfigYAML(yamlBody []byte) []string {
 // these the *app.App rejects the reload with cryptic "cannot parse
 // value as ..." errors.
 func ReloadFromDisk(target interface{}) ([]string, error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	return reloadFromDisk(target)
+}
+
+// reloadFromDisk is ReloadFromDisk without the lock; the caller holds
+// configFileMu.
+func reloadFromDisk(target interface{}) ([]string, error) {
 	if err := viper.ReadInConfig(); err != nil {
 		return nil, ErrReloadFailed{Cause: err}
 	}
@@ -196,6 +212,14 @@ func sortedTopLevelSections() []string {
 // dotted key "<section>.<key>". Returns the sorted top-level section
 // list after the apply.
 func ApplySection(target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	return applySection(target, section, values, persist)
+}
+
+// applySection is ApplySection without the lock; the caller holds
+// configFileMu.
+func applySection(target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
 	if section == "" {
 		return nil, ErrApplySectionFailed{Cause: errEmptySection}
 	}
@@ -249,6 +273,8 @@ func ApplySection(target interface{}, section string, values map[string]string, 
 // own contents plus the section values. It works on a file-layer Viper,
 // not the global one, whose WriteConfig would marshal AllSettings and so
 // write every bound flag, default and environment value into the file.
+//
+// The caller holds configFileMu.
 func persistSectionToFile(section string, values map[string]string) error {
 	fv := viper.New()
 	fv.SetConfigFile(viper.ConfigFileUsed())
@@ -327,15 +353,17 @@ var (
 // error returned via the snapErr return value so callers can decide
 // whether to surface it.
 func ReloadFromDiskWithSnapshot(store SnapshotStore, target interface{}, actor string) (sections []string, snapshotID string, snapErr error, reloadErr error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
 	if store != nil {
-		snap, err := CaptureCurrent(store, "pre-reload", actor)
+		snap, err := captureCurrent(store, "pre-reload", actor)
 		if err != nil {
 			snapErr = err
 		} else {
 			snapshotID = snap.ID
 		}
 	}
-	sections, reloadErr = ReloadFromDisk(target)
+	sections, reloadErr = reloadFromDisk(target)
 	return
 }
 

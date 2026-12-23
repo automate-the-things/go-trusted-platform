@@ -150,9 +150,7 @@ func TestService_ShutdownWithErrors(t *testing.T) {
 		_ = svc.RegisterService(mockSvc)
 
 		ctx := context.Background()
-		_, _ = svc.StartService(ctx, &platformv1.StartServiceRequest{
-			Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		})
+		startForTest(t, svc, "tpm")
 
 		// Set the service to fail on stop
 		mockSvc.stopErr = errors.New("stop failed")

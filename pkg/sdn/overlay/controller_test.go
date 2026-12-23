@@ -42,7 +42,7 @@ func TestNew(t *testing.T) {
 			name: "empty node ID returns error",
 			config: &Config{
 				NodeID:            "",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "eth0",
 			},
 			wantErr: ErrNodeIDEmpty,
@@ -69,7 +69,7 @@ func TestNew(t *testing.T) {
 			name: "empty underlay interface returns error",
 			config: &Config{
 				NodeID:            "node1",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "",
 			},
 			wantErr: ErrUnderlayInterfaceEmpty,
@@ -78,7 +78,7 @@ func TestNew(t *testing.T) {
 			name: "valid config creates controller",
 			config: &Config{
 				NodeID:            "node1",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "eth0",
 				BridgeName:        "br-overlay",
 			},
@@ -88,7 +88,7 @@ func TestNew(t *testing.T) {
 			name: "defaults are applied",
 			config: &Config{
 				NodeID:            "node1",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "eth0",
 			},
 			wantErr: nil,
@@ -145,7 +145,7 @@ func TestNew_WithOptions(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -174,7 +174,7 @@ func TestController_StartStop(t *testing.T) {
 
 	config := &Config{
 		NodeID:              "test-node",
-		VTEPIP:              netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:              netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface:   "eth0",
 		BridgeName:          "br-test",
 		HealthCheckInterval: 1 * time.Hour, // Long interval to avoid timing issues
@@ -230,7 +230,7 @@ func TestController_StartStopWithCancel(t *testing.T) {
 
 	config := &Config{
 		NodeID:              "test-node",
-		VTEPIP:              netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:              netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface:   "eth0",
 		BridgeName:          "br-test",
 		HealthCheckInterval: 1 * time.Hour,
@@ -398,7 +398,7 @@ func TestController_MACOperations(t *testing.T) {
 	}
 
 	testMAC, _ := net.ParseMAC("00:11:22:33:44:55")
-	remoteVTEP := netip.MustParseAddr("10.0.0.2")
+	remoteVTEP := netip.MustParseAddr("192.0.2.2")
 
 	t.Run("learn MAC", func(t *testing.T) {
 		if err := ctrl.LearnMAC(ctx, testMAC, 100000, remoteVTEP); err != nil {
@@ -419,7 +419,7 @@ func TestController_MACOperations(t *testing.T) {
 	})
 
 	t.Run("learn MAC updates existing", func(t *testing.T) {
-		newVTEP := netip.MustParseAddr("10.0.0.3")
+		newVTEP := netip.MustParseAddr("192.0.2.3")
 		if err := ctrl.LearnMAC(ctx, testMAC, 100000, newVTEP); err != nil {
 			t.Errorf("LearnMAC() update error = %v", err)
 		}
@@ -432,7 +432,7 @@ func TestController_MACOperations(t *testing.T) {
 
 	t.Run("learn MAC with IP", func(t *testing.T) {
 		testMAC2, _ := net.ParseMAC("00:11:22:33:44:66")
-		testIP := netip.MustParseAddr("192.168.1.100")
+		testIP := netip.MustParseAddr("198.51.100.100")
 
 		if err := ctrl.LearnMACWithIP(ctx, testMAC2, testIP, 100000, remoteVTEP); err != nil {
 			t.Errorf("LearnMACWithIP() error = %v", err)
@@ -449,8 +449,8 @@ func TestController_MACOperations(t *testing.T) {
 
 	t.Run("learn MAC with IP updates existing", func(t *testing.T) {
 		testMAC2, _ := net.ParseMAC("00:11:22:33:44:66")
-		newIP := netip.MustParseAddr("192.168.1.200")
-		newVTEP := netip.MustParseAddr("10.0.0.5")
+		newIP := netip.MustParseAddr("198.51.100.200")
+		newVTEP := netip.MustParseAddr("192.0.2.5")
 
 		if err := ctrl.LearnMACWithIP(ctx, testMAC2, newIP, 100000, newVTEP); err != nil {
 			t.Errorf("LearnMACWithIP() update error = %v", err)
@@ -533,7 +533,7 @@ func TestController_MACOperations(t *testing.T) {
 	})
 
 	t.Run("learn MAC with IP nil MAC returns error", func(t *testing.T) {
-		testIP := netip.MustParseAddr("192.168.1.100")
+		testIP := netip.MustParseAddr("198.51.100.100")
 		err := ctrl.LearnMACWithIP(ctx, nil, testIP, 100000, remoteVTEP)
 		if err == nil {
 			t.Errorf("LearnMACWithIP(nil MAC) should return error")
@@ -556,7 +556,7 @@ func TestController_MACOperations(t *testing.T) {
 
 	t.Run("learn MAC with IP for nonexistent VNI returns error", func(t *testing.T) {
 		newMAC, _ := net.ParseMAC("00:11:22:33:44:aa")
-		testIP := netip.MustParseAddr("192.168.1.100")
+		testIP := netip.MustParseAddr("198.51.100.100")
 		err := ctrl.LearnMACWithIP(ctx, newMAC, testIP, 999999, remoteVTEP)
 		if err == nil {
 			t.Errorf("LearnMACWithIP() for nonexistent VNI should return error")
@@ -585,7 +585,7 @@ func TestController_VTEPOperations(t *testing.T) {
 	t.Run("add VTEP", func(t *testing.T) {
 		vtep := &VTEPInfo{
 			NodeID:  "remote-node",
-			IP:      netip.MustParseAddr("10.0.0.2"),
+			IP:      netip.MustParseAddr("192.0.2.2"),
 			Healthy: true,
 		}
 
@@ -606,7 +606,7 @@ func TestController_VTEPOperations(t *testing.T) {
 	t.Run("add duplicate VTEP returns error", func(t *testing.T) {
 		vtep := &VTEPInfo{
 			NodeID:  "another-node",
-			IP:      netip.MustParseAddr("10.0.0.2"),
+			IP:      netip.MustParseAddr("192.0.2.2"),
 			Healthy: true,
 		}
 
@@ -620,7 +620,7 @@ func TestController_VTEPOperations(t *testing.T) {
 		// Add another VTEP
 		vtep := &VTEPInfo{
 			NodeID:  "third-node",
-			IP:      netip.MustParseAddr("10.0.0.3"),
+			IP:      netip.MustParseAddr("192.0.2.3"),
 			Healthy: true,
 		}
 		if err := ctrl.AddVTEP(ctx, vtep); err != nil {
@@ -638,7 +638,7 @@ func TestController_VTEPOperations(t *testing.T) {
 	})
 
 	t.Run("remove VTEP", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.2")
+		ip := netip.MustParseAddr("192.0.2.2")
 		if err := ctrl.RemoveVTEP(ctx, ip); err != nil {
 			t.Errorf("RemoveVTEP() error = %v", err)
 		}
@@ -650,7 +650,7 @@ func TestController_VTEPOperations(t *testing.T) {
 	})
 
 	t.Run("remove nonexistent VTEP returns error", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.99")
+		ip := netip.MustParseAddr("192.0.2.99")
 		err := ctrl.RemoveVTEP(ctx, ip)
 		if err == nil {
 			t.Errorf("RemoveVTEP() nonexistent should return error")
@@ -684,7 +684,7 @@ func TestController_GetState(t *testing.T) {
 
 	vtep := &VTEPInfo{
 		NodeID:  "remote-node",
-		IP:      netip.MustParseAddr("10.0.0.2"),
+		IP:      netip.MustParseAddr("192.0.2.2"),
 		Healthy: true,
 	}
 	if err := ctrl.AddVTEP(ctx, vtep); err != nil {
@@ -789,7 +789,7 @@ func TestController_OperationsWhenNotRunning(t *testing.T) {
 
 	t.Run("LearnMAC returns error", func(t *testing.T) {
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		err := ctrl.LearnMAC(ctx, mac, 100000, netip.MustParseAddr("10.0.0.2"))
+		err := ctrl.LearnMAC(ctx, mac, 100000, netip.MustParseAddr("192.0.2.2"))
 		if err != ErrControllerNotRunning {
 			t.Errorf("LearnMAC() = %v, want %v", err, ErrControllerNotRunning)
 		}
@@ -797,8 +797,8 @@ func TestController_OperationsWhenNotRunning(t *testing.T) {
 
 	t.Run("LearnMACWithIP returns error", func(t *testing.T) {
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.1")
-		err := ctrl.LearnMACWithIP(ctx, mac, ip, 100000, netip.MustParseAddr("10.0.0.2"))
+		ip := netip.MustParseAddr("198.51.100.1")
+		err := ctrl.LearnMACWithIP(ctx, mac, ip, 100000, netip.MustParseAddr("192.0.2.2"))
 		if err != ErrControllerNotRunning {
 			t.Errorf("LearnMACWithIP() = %v, want %v", err, ErrControllerNotRunning)
 		}
@@ -828,21 +828,21 @@ func TestController_OperationsWhenNotRunning(t *testing.T) {
 	})
 
 	t.Run("AddVTEP returns error", func(t *testing.T) {
-		err := ctrl.AddVTEP(ctx, &VTEPInfo{IP: netip.MustParseAddr("10.0.0.2")})
+		err := ctrl.AddVTEP(ctx, &VTEPInfo{IP: netip.MustParseAddr("192.0.2.2")})
 		if err != ErrControllerNotRunning {
 			t.Errorf("AddVTEP() = %v, want %v", err, ErrControllerNotRunning)
 		}
 	})
 
 	t.Run("RemoveVTEP returns error", func(t *testing.T) {
-		err := ctrl.RemoveVTEP(ctx, netip.MustParseAddr("10.0.0.2"))
+		err := ctrl.RemoveVTEP(ctx, netip.MustParseAddr("192.0.2.2"))
 		if err != ErrControllerNotRunning {
 			t.Errorf("RemoveVTEP() = %v, want %v", err, ErrControllerNotRunning)
 		}
 	})
 
 	t.Run("GetVTEP returns error", func(t *testing.T) {
-		_, err := ctrl.GetVTEP(ctx, netip.MustParseAddr("10.0.0.2"))
+		_, err := ctrl.GetVTEP(ctx, netip.MustParseAddr("192.0.2.2"))
 		if err != ErrControllerNotRunning {
 			t.Errorf("GetVTEP() = %v, want %v", err, ErrControllerNotRunning)
 		}
@@ -888,7 +888,7 @@ func TestController_GetConfig(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -980,7 +980,7 @@ func TestController_ExpireMACs(t *testing.T) {
 	entry := &RemoteMACEntry{
 		MAC:        expiredMAC,
 		VNI:        100000,
-		RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+		RemoteVTEP: netip.MustParseAddr("192.0.2.2"),
 		LearnedAt:  time.Now().Add(-1 * time.Hour),
 		ExpiresAt:  time.Now().Add(-1 * time.Minute), // Already expired
 		Source:     "test",
@@ -1052,7 +1052,7 @@ func TestController_AddVNIWithEVPNAdvertisement(t *testing.T) {
 
 	config := &Config{
 		NodeID:              "test-node",
-		VTEPIP:              netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:              netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface:   "eth0",
 		BridgeName:          "br-test",
 		HealthCheckInterval: 1 * time.Hour,
@@ -1091,7 +1091,7 @@ func TestController_RemoveVNIWithIMETAdvertised(t *testing.T) {
 
 	config := &Config{
 		NodeID:              "test-node",
-		VTEPIP:              netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:              netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface:   "eth0",
 		BridgeName:          "br-test",
 		HealthCheckInterval: 1 * time.Hour,
@@ -1172,7 +1172,7 @@ func newTestController(tb testing.TB, opts ...Option) *Controller {
 
 	config := &Config{
 		NodeID:              "test-node",
-		VTEPIP:              netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:              netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface:   "eth0",
 		BridgeName:          "br-test",
 		HealthCheckInterval: 1 * time.Hour, // Long interval to avoid background task issues
@@ -1193,7 +1193,7 @@ func testMAC(n uint64) net.HardwareAddr {
 }
 
 // testVTEPIP returns a remote VTEP address unique to n, outside the local
-// VTEP's 10.0.0.0/24.
+// VTEP's 192.0.2.0/24.
 func testVTEPIP(n uint64) netip.Addr {
 	return netip.AddrFrom4([4]byte{100, byte(n >> 16), byte(n >> 8), byte(n)})
 }

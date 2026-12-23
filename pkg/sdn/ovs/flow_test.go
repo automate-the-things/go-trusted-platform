@@ -549,13 +549,13 @@ func TestParseMatchString(t *testing.T) {
 
 	t.Run("nw_src IPv4", func(t *testing.T) {
 		match := openflow.NewMatch()
-		err := parseMatchString(match, "nw_src=192.168.1.1")
+		err := parseMatchString(match, "nw_src=198.51.100.1")
 		assert.NoError(t, err)
 	})
 
 	t.Run("nw_dst IPv4", func(t *testing.T) {
 		match := openflow.NewMatch()
-		err := parseMatchString(match, "nw_dst=10.0.0.1")
+		err := parseMatchString(match, "nw_dst=192.0.2.1")
 		assert.NoError(t, err)
 	})
 
@@ -579,7 +579,7 @@ func TestParseMatchString(t *testing.T) {
 
 	t.Run("multiple fields", func(t *testing.T) {
 		match := openflow.NewMatch()
-		err := parseMatchString(match, "in_port=1,dl_type=0x0800,nw_src=192.168.1.1,tp_dst=80")
+		err := parseMatchString(match, "in_port=1,dl_type=0x0800,nw_src=198.51.100.1,tp_dst=80")
 		assert.NoError(t, err)
 	})
 
@@ -755,13 +755,13 @@ func TestParseActionsString(t *testing.T) {
 	})
 
 	t.Run("mod_nw_src", func(t *testing.T) {
-		actions, err := parseActionsString("mod_nw_src:192.168.1.1")
+		actions, err := parseActionsString("mod_nw_src:198.51.100.1")
 		assert.NoError(t, err)
 		assert.Len(t, actions, 1)
 	})
 
 	t.Run("mod_nw_dst", func(t *testing.T) {
-		actions, err := parseActionsString("mod_nw_dst:10.0.0.1")
+		actions, err := parseActionsString("mod_nw_dst:192.0.2.1")
 		assert.NoError(t, err)
 		assert.Len(t, actions, 1)
 	})
@@ -941,8 +941,8 @@ func TestFlowMatchBuilder(t *testing.T) {
 			DLSrc("aa:bb:cc:dd:ee:ff").
 			DLDst("11:22:33:44:55:66").
 			DLType("0x0800").
-			NWSrc("192.168.1.1").
-			NWDst("10.0.0.1").
+			NWSrc("198.51.100.1").
+			NWDst("192.0.2.1").
 			NWProto(6).
 			TPSrc(80).
 			TPDst(443).
@@ -953,8 +953,8 @@ func TestFlowMatchBuilder(t *testing.T) {
 		assert.Contains(t, result, "dl_src=aa:bb:cc:dd:ee:ff")
 		assert.Contains(t, result, "dl_dst=11:22:33:44:55:66")
 		assert.Contains(t, result, "dl_type=0x0800")
-		assert.Contains(t, result, "nw_src=192.168.1.1")
-		assert.Contains(t, result, "nw_dst=10.0.0.1")
+		assert.Contains(t, result, "nw_src=198.51.100.1")
+		assert.Contains(t, result, "nw_dst=192.0.2.1")
 		assert.Contains(t, result, "nw_proto=6")
 		assert.Contains(t, result, "tp_src=80")
 		assert.Contains(t, result, "tp_dst=443")
@@ -963,11 +963,11 @@ func TestFlowMatchBuilder(t *testing.T) {
 
 	t.Run("chaining", func(t *testing.T) {
 		builder := NewFlowMatchBuilder()
-		result := builder.InPort("1").DLType("0x0800").NWSrc("192.168.1.1")
+		result := builder.InPort("1").DLType("0x0800").NWSrc("198.51.100.1")
 		assert.NotNil(t, result)
 		assert.Contains(t, builder.Build(), "in_port=1")
 		assert.Contains(t, builder.Build(), "dl_type=0x0800")
-		assert.Contains(t, builder.Build(), "nw_src=192.168.1.1")
+		assert.Contains(t, builder.Build(), "nw_src=198.51.100.1")
 	})
 
 	t.Run("multiple builds", func(t *testing.T) {
@@ -1040,13 +1040,13 @@ func TestFlowActionBuilder(t *testing.T) {
 	})
 
 	t.Run("set NW src", func(t *testing.T) {
-		builder := NewFlowActionBuilder().SetNWSrc("192.168.1.1")
-		assert.Equal(t, "mod_nw_src:192.168.1.1", builder.Build())
+		builder := NewFlowActionBuilder().SetNWSrc("198.51.100.1")
+		assert.Equal(t, "mod_nw_src:198.51.100.1", builder.Build())
 	})
 
 	t.Run("set NW dst", func(t *testing.T) {
-		builder := NewFlowActionBuilder().SetNWDst("10.0.0.1")
-		assert.Equal(t, "mod_nw_dst:10.0.0.1", builder.Build())
+		builder := NewFlowActionBuilder().SetNWDst("192.0.2.1")
+		assert.Equal(t, "mod_nw_dst:192.0.2.1", builder.Build())
 	})
 
 	t.Run("resubmit", func(t *testing.T) {
@@ -1059,14 +1059,14 @@ func TestFlowActionBuilder(t *testing.T) {
 			Output("1").
 			ModVLAN(100).
 			SetDLSrc("aa:bb:cc:dd:ee:ff").
-			SetNWSrc("192.168.1.1").
+			SetNWSrc("198.51.100.1").
 			Output("2")
 
 		result := builder.Build()
 		assert.Contains(t, result, "output:1")
 		assert.Contains(t, result, "mod_vlan_vid:100")
 		assert.Contains(t, result, "mod_dl_src:aa:bb:cc:dd:ee:ff")
-		assert.Contains(t, result, "mod_nw_src:192.168.1.1")
+		assert.Contains(t, result, "mod_nw_src:198.51.100.1")
 		assert.Contains(t, result, "output:2")
 	})
 
@@ -1184,7 +1184,7 @@ func TestSplitStatsFilter(t *testing.T) {
 		{"empty", "", "", openflow.OFPTTAll, 0, 0, false},
 		{"table only", "table=21", "", 21, 0, 0, false},
 		{"table with fields", "table=21,ct_state=+inv+trk,dl_vlan=100", "ct_state=+inv+trk,dl_vlan=100", 21, 0, 0, false},
-		{"fields only", "dl_type=0x0800,nw_dst=10.0.0.0/24", "dl_type=0x0800,nw_dst=10.0.0.0/24", openflow.OFPTTAll, 0, 0, false},
+		{"fields only", "dl_type=0x0800,nw_dst=192.0.2.0/24", "dl_type=0x0800,nw_dst=192.0.2.0/24", openflow.OFPTTAll, 0, 0, false},
 		{"table zero", "table=0", "", 0, 0, 0, false},
 		{"masked cookie", "cookie=0xf1be000300000000/0xffffffff00000000,table=26", "", 26, 0xf1be000300000000, 0xffffffff00000000, false},
 		{"exact cookie", "cookie=0x5", "", openflow.OFPTTAll, 5, ^uint64(0), false},
@@ -1257,12 +1257,12 @@ func TestFormatMatchString(t *testing.T) {
 		match.AddEthSrc(net.HardwareAddr{0x0e, 0x1b, 0x00, 0x00, 0x00, 0x01})
 		match.AddEthDst(net.HardwareAddr{0x0e, 0x1b, 0x00, 0x00, 0x00, 0x02})
 		match.AddEthType(0x0800)
-		match.AddIPv4SrcMasked(net.ParseIP("10.230.1.0"), net.CIDRMask(24, 32))
-		match.AddIPv4Dst(net.ParseIP("10.230.2.5"))
+		match.AddIPv4SrcMasked(net.ParseIP("198.18.1.0"), net.CIDRMask(24, 32))
+		match.AddIPv4Dst(net.ParseIP("198.18.2.5"))
 		match.AddIPProto(6)
 		match.AddTCPDst(9090)
 		want := "in_port=3,dl_src=0e:1b:00:00:00:01,dl_dst=0e:1b:00:00:00:02," +
-			"dl_type=0x0800,nw_src=10.230.1.0/24,nw_dst=10.230.2.5,nw_proto=6,tp_dst=9090"
+			"dl_type=0x0800,nw_src=198.18.1.0/24,nw_dst=198.18.2.5,nw_proto=6,tp_dst=9090"
 		if got := formatMatchString(match); got != want {
 			t.Errorf("formatMatchString = %q, want %q", got, want)
 		}

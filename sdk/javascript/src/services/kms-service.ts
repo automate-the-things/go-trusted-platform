@@ -184,6 +184,27 @@ function throwsOnError(client: unknown): boolean {
   return config?.throwOnError === true;
 }
 
+/**
+ * HMAC_KNOWN_BROKEN is the default of the HMAC gate. The server this SDK
+ * ships with pins go-quicbaas v0.12.0-alpha, which keys each HMAC with a
+ * fresh random data key (go-quicbaas#1782): no tag it computes ever
+ * verifies. It turns false with the pin bump that fixes it (#2735).
+ */
+const HMAC_KNOWN_BROKEN = true;
+
+/**
+ * A data-key size the caller names must be a whole number of bits: NaN and
+ * Infinity serialize as null, which the server reads as 0 (its default), so
+ * a bad size would mint a default key instead of failing. 0 and an omitted
+ * size both ask for the server's default.
+ */
+function invalidKeySize(keySize: unknown): boolean {
+  return keySize !== undefined && !(typeof keySize === 'number' && Number.isSafeInteger(keySize) && keySize >= 0);
+}
+
+const INVALID_KEY_SIZE = 'INVALID_KEY_SIZE';
+const KEY_SIZE_REFUSAL = 'keySize must be a non-negative integer number of bits; leave it unset or 0 for the server default';
+
 /** refusal is a failed answer the SDK gives without a request. */
 function refusal<T>(code: string, message: string): ApiResponse<T> {
   return { success: false, error: { code, message } };
@@ -277,9 +298,19 @@ export class KMSService extends BaseService {
    *
    * @param client - The API client to use for requests
    */
-  constructor(client: Transport | ApiClient) {
+  constructor(client: Transport | ApiClient, options: { hmacKnownBroken?: boolean } = {}) {
     super(client, '/v1/kms');
+    this.hmacKnownBroken = options.hmacKnownBroken ?? HMAC_KNOWN_BROKEN;
   }
+
+  /**
+   * hmacKnownBroken gates HMAC computation on the known-broken backend: when
+   * set, hmac() refuses with HMAC_UNAVAILABLE and sends nothing. A client of
+   * a server whose go-quicbaas computes verifiable tags passes
+   * `{ hmacKnownBroken: false }`; hmac() and verifyHMAC() are then one
+   * independent request each.
+   */
+  private readonly hmacKnownBroken: boolean;
 
   /**
    * refuse answers a failure the SDK finds itself (a refused input or an
@@ -563,6 +594,16 @@ export class KMSService extends BaseService {
     if (!DIGEST_HASHES.has(hash)) {
       return this.refuse('UNSUPPORTED_HASH_ALGORITHM', `the server computes HMAC only with SHA256, SHA384 or SHA512, not ${hash}`);
     }
+    // A tag the server cannot verify is no usable HMAC. The known-broken
+    // backend (go-quicbaas#1782, see HMAC_KNOWN_BROKEN) is gated here, by
+    // name, without a request; on any other backend computing a tag is one
+    // request, and verifying it is verifyHMAC's own.
+    if (this.hmacKnownBroken) {
+      return this.refuse(
+        'HMAC_UNAVAILABLE',
+        'the server keys each HMAC with a fresh data key (go-quicbaas#1782), so its tags never verify; HMAC is unavailable until the go-quicbaas pin bump (#2735)',
+      );
+    }
     const resp = await this.client.post<WireHMACResponse>(
       this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}`),
       { data: request.message, hash },
@@ -571,24 +612,6 @@ export class KMSService extends BaseService {
       const tag = isRecord(resp.data) ? resp.data.hmac : undefined;
       if (typeof tag !== 'string' || base64ByteLength(tag) !== DIGEST_BYTES[hash]) {
         return this.refuse('MALFORMED_HMAC', `the server answered no base64 ${hash} HMAC of ${DIGEST_BYTES[hash]} bytes`);
-      }
-      // A tag the server cannot verify is no usable HMAC: the pinned
-      // go-quicbaas (go-quicbaas#1782) keys each HMAC with a fresh random
-      // data key, so every verdict on its tags is valid=false. Each tag is
-      // checked against the verify route before it is answered; the check
-      // is this call's only, never a client-wide verdict.
-      const check = await this.client.post<WireVerifyHMACResponse>(
-        this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
-        { data: request.message, hmac: tag, hash },
-      );
-      if (!check.success) {
-        return this.refuse(
-          'HMAC_UNVERIFIABLE',
-          `the server computed an HMAC but could not verify it: ${check.error?.message ?? 'no verdict'}`,
-        );
-      }
-      if (!(isRecord(check.data) && check.data.valid === true)) {
-        return this.refuse('HMAC_UNVERIFIABLE', 'the server cannot verify the HMAC it computed; this backend offers no usable HMAC');
       }
     }
     return mapAnswer(resp, (w) => ({
@@ -697,6 +720,9 @@ export class KMSService extends BaseService {
     if (hasContext(request.context)) {
       return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
     }
+    if (invalidKeySize(request.keySize)) {
+      return this.refuse(INVALID_KEY_SIZE, KEY_SIZE_REFUSAL);
+    }
     const body: Record<string, unknown> = { key_id: request.keyId };
     if (request.algorithm !== undefined) {
       body.algorithm = request.algorithm;
@@ -755,6 +781,9 @@ export class KMSService extends BaseService {
     }
     if (hasContext(request.context)) {
       return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
+    }
+    if (invalidKeySize(request.keySize)) {
+      return this.refuse(INVALID_KEY_SIZE, KEY_SIZE_REFUSAL);
     }
     const body: Record<string, unknown> = { wrapping_key_id: request.wrappingKeyId };
     if (request.keyAlgorithm !== undefined) {

@@ -106,20 +106,6 @@ type CreateInvitationResult struct {
 	Invitation *InvitationData `json:"invitation"`
 }
 
-// InvitationData represents invitation data in results.
-type InvitationData struct {
-	ID          uint64    `json:"id"`
-	Token       string    `json:"token"`
-	TenantID    string    `json:"tenant_id"`
-	Email       string    `json:"email"`
-	Role        string    `json:"role"`
-	Status      string    `json:"status"`
-	InvitedByID uint64    `json:"invited_by_id"`
-	ExpiresAt   time.Time `json:"expires_at"`
-	CreatedAt   time.Time `json:"created_at"`
-	AcceptedAt  time.Time `json:"accepted_at,omitempty"`
-}
-
 // ListInvitationsOptions contains options for listing invitations.
 type ListInvitationsOptions struct {
 	TenantID string `json:"tenant_id"`

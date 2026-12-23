@@ -1298,13 +1298,13 @@ func TestNetworkPhaseConversions(t *testing.T) {
 	t.Run("networkPhaseRequestToEntity", func(t *testing.T) {
 		req := &NetworkPhaseRequest{
 			VLAN:     100,
-			StaticIP: "192.168.1.100",
-			Gateway:  "192.168.1.1",
-			DNS:      []string{"8.8.8.8"},
+			StaticIP: "198.51.100.100",
+			Gateway:  "198.51.100.1",
+			DNS:      []string{"192.0.2.53"},
 			DHCPPool: &DHCPPoolRequest{
-				Network:    "192.168.1.0/24",
-				RangeStart: "192.168.1.10",
-				RangeEnd:   "192.168.1.50",
+				Network:    "198.51.100.0/24",
+				RangeStart: "198.51.100.10",
+				RangeEnd:   "198.51.100.50",
 				LeaseTime:  3600,
 			},
 			ACLs: []ACLRequest{
@@ -1319,18 +1319,18 @@ func TestNetworkPhaseConversions(t *testing.T) {
 
 		entity := networkPhaseRequestToEntity(req)
 		assert.Equal(t, uint16(100), entity.VLAN)
-		assert.Equal(t, "192.168.1.100", entity.StaticIP)
+		assert.Equal(t, "198.51.100.100", entity.StaticIP)
 		assert.NotNil(t, entity.DHCPPool)
-		assert.Equal(t, "192.168.1.0/24", entity.DHCPPool.Network)
+		assert.Equal(t, "198.51.100.0/24", entity.DHCPPool.Network)
 		assert.Len(t, entity.ACLs, 1)
 	})
 
 	t.Run("networkPhaseEntityToResponse", func(t *testing.T) {
 		entity := &entities.NetworkPhaseConfig{
 			VLAN:     100,
-			StaticIP: "192.168.1.100",
+			StaticIP: "198.51.100.100",
 			DHCPPool: &entities.DHCPPoolConfig{
-				Network: "192.168.1.0/24",
+				Network: "198.51.100.0/24",
 			},
 			ACLs: []entities.ACLConfig{
 				{Priority: 100, Action: "allow"},

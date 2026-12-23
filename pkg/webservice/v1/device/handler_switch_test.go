@@ -63,7 +63,7 @@ func newQuarantineTestPlan(serial string, vlan uint16) *fakeActivationPlan {
 // device serial and, when switchName is non-empty, the switch mapping.
 func newSwitchActivateRequest(serial, switchName, switchPort string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/device/activate", nil)
-	req.RemoteAddr = "192.168.1.100:12345"
+	req.RemoteAddr = "203.0.113.100:12345"
 	ctx := context.WithValue(req.Context(), ContextKeyDeviceSerial, serial)
 	if switchName != "" {
 		ctx = context.WithValue(ctx, contextKeySwitchName, switchName)

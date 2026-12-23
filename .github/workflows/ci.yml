@@ -1092,6 +1092,7 @@ jobs:
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
       it_scan: ${{ steps.diff.outputs.it_scan }}       # #3080: the PR changes a file IT_SCAN_PATTERN names (true too when the diff is unread)
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
+      gomod_dirs: ${{ steps.diff.outputs.gomod_dirs }}   # LOCAL (#2978): space-separated module dirs of the changed go.mod/go.sum (`.` = root; `.` when the diff is unread)
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       # v1.80: the tree this run tests; on a merge_group run, the jobs a green
@@ -1715,7 +1716,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
         run: |
-          docs_only=false gomod=false
+          docs_only=false gomod=false gomod_dirs=""
           # v1.84.0: code_paths is false only on a PR under the merge queue,
           # not labelled ci:full, whose readable diff has no file matching
           # CODE_PATTERN (grep's no-match, never its error); such a PR is then
@@ -1769,12 +1770,24 @@ jobs:
           # ci:full or not, and true too (fail closed, #2883) when the diff cannot be read.
           if [ "$EVENT" = pull_request ]; then
             if ! names=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
-              gomod=true
+              gomod_dirs="."
               echo "::warning::the PR diff cannot be read, so go.mod/go.sum changes are unknown and govulncheck runs (fail closed)"
-            elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
-              gomod=true
+            else
+              # LOCAL (#2978): the module dir of each changed go.mod/go.sum
+              # (`.` for the root), so govulncheck scans each changed module.
+              # A dir name outside [A-Za-z0-9._/-] fails the run: the list is
+              # space-separated and the vuln step splices each name into a
+              # command line.
+              gomod_dirs=$(printf '%s\n' "$names" | { grep -E '(^|/)go\.(mod|sum)$' || true; } | while IFS= read -r f; do dirname "$f"; done | sort -u)
+              if [ -n "$gomod_dirs" ] && printf '%s\n' "$gomod_dirs" | grep -qvxE '[A-Za-z0-9._/-]+'; then
+                echo "::error::a changed go.mod or go.sum lies in a dir whose name has a character outside [A-Za-z0-9._/-]"
+                exit 1
+              fi
+              gomod_dirs=$(printf '%s\n' "$gomod_dirs" | tr '\n' ' ')
+              gomod_dirs=${gomod_dirs% }
             fi
           fi
+          [ -z "$gomod_dirs" ] || gomod=true
           # v1.86.0: the component scope. components is ",all," on every
           # event but a pull request under the merge queue, and on any doubt:
           # an unreadable diff, a path of the always-all set or of
@@ -1857,6 +1870,7 @@ jobs:
           echo "integration image inputs: $it_inputs"
           echo "integration image scan (PR tier): $it_scan"
           echo "go.mod or go.sum changed: $gomod"
+          echo "go.mod or go.sum module dirs: ${gomod_dirs:-none}"
           echo "components: $components"
           {
             echo "code_paths=$code_paths"
@@ -1864,6 +1878,7 @@ jobs:
             echo "go_paths=$go_paths"
             echo "docs_only=$docs_only"
             echo "gomod=$gomod"
+            echo "gomod_dirs=$gomod_dirs"
             echo "integration_paths=$integration_paths"
             echo "it_inputs=$it_inputs"
             echo "it_scan=$it_scan"
@@ -2526,6 +2541,9 @@ jobs:
       # exits non-zero and fails this job. It reads the vulnerability
       # database, so the stage gets the network. The tag list takes commas
       # (devops.md §8).
+      # LOCAL (#2978): it scans each module whose go.mod/go.sum changed
+      # (preflight `gomod_dirs`): `.` runs the root scan below unchanged, a
+      # nested module (kubernetes/) is scanned from its own dir, untagged.
       - name: govulncheck (go.mod or go.sum changed, v1.81)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.gomod == 'true' }}
         env:
@@ -2539,8 +2557,42 @@ jobs:
         # package scan peaks at 0.05 GiB; the symbol scan runs only for an
         # imported ID outside GOVULN_ALLOW, and the target fails if it cannot
         # complete. GO_BUILD_TAGS: the whole derived tag set, as before.
+        # LOCAL (#2978): `.` runs that root scan; a nested module dir
+        # (kubernetes/) runs the same two-step `make vuln` on that module
+        # alone, untagged.
+          GOMOD_DIRS: ${{ needs.preflight.outputs.gomod_dirs }}
         run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vuln GO_BUILD_TAGS=\"\$(make -s print-build-tags)\""   # CUSTOMIZE: the Makefile derives the tag set
+          # A module dir comes from the PR's file paths: only
+          # [A-Za-z0-9._/-] names pass, so a dir spliced into the stage's
+          # command line carries no quote, space or shell character; the
+          # list is read one name per line, never word-split or globbed.
+          dirs=${GOMOD_DIRS:-.}
+          rc=0
+          while IFS= read -r d; do
+            [ -n "$d" ] || continue
+            if ! printf '%s\n' "$d" | grep -qxE '[A-Za-z0-9._/-]+'; then
+              echo "::error::vuln scan: module dir name refused (only [A-Za-z0-9._/-] pass)"
+              exit 1
+            fi
+            case "$d" in
+              -*|/*|*..*) echo "::error::vuln scan: module dir $d starts with - or /, or contains '..'"; exit 1 ;;
+            esac
+            if [ ! -d "$d" ]; then
+              echo "::error::vuln scan: module dir $d does not exist"
+              exit 1
+            fi
+            if [ ! -f "$d/go.mod" ]; then
+              echo "::notice::vuln scan: $d has no go.mod (the PR removes the module): nothing to scan there"
+              continue
+            fi
+            echo "vuln scan: module dir $d"
+            if [ "$d" = . ]; then
+              scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vuln GO_BUILD_TAGS=\"\$(make -s print-build-tags)\"" || rc=1   # CUSTOMIZE: the Makefile derives the tag set
+            else
+              scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vuln GOVULN_MODULES='$d' GO_BUILD_TAGS=" || rc=1
+            fi
+          done < <(printf '%s\n' "$dirs" | tr ' ' '\n')
+          exit "$rc"
 
       # v1.42 (ruling 742 (1)): `make deps-check` left this job. It reads the
       # module proxy, so its answer changes with no change to the tree;
@@ -3161,10 +3213,13 @@ jobs:
             echo "OK: no lint-gates target in the Makefile; nothing to run"; echo "has_target=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # #3319: no Go cache. No gate compiles, so the job fills no module
+      # cache; with the cache on, it saved an empty entry under the key the Go
+      # jobs restore, and they then fetched every module from the WAN.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: ${{ steps.probe.outputs.has_target == 'true' }}
         with:
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: false
           go-version: ${{ env.GO_VERSION }}
 
       # v1.29.1: no -k; the first failing gate ends the step (ruling 226(15)).
@@ -3332,9 +3387,11 @@ jobs:
       # Go is not used by the tests: the root Makefile evaluates `go env` at
       # parse time for every target, and without a toolchain the log opens
       # with noise that gets misread as the cause when something else breaks.
+      # #3319: no Go cache, as in lint-gates: the job fills none, and an empty
+      # entry it saved was what the Go jobs restored.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: false
           go-version: ${{ env.GO_VERSION }}
 
       # Pinned, like GO_VERSION. sdk/javascript declares only
@@ -3410,10 +3467,23 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
+      # #3319: the cache key hashes go.mod and go.sum, not go.sum alone, so no
+      # run restores the empty entries the Go-less jobs saved under the old key.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        id: setup-go
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
+          cache-dependency-path: |
+            go.mod
+            go.sum
           go-version: ${{ env.GO_VERSION }}
+
+      # #3319: on a cache miss, the first job to end saves the entry every
+      # later run restores, so the job loads every package's modules first,
+      # not only the ones its own tests build.
+      - name: Fill the module cache
+        if: ${{ runner.environment == 'github-hosted' && steps.setup-go.outputs.cache-hit != 'true' }}
+        run: go list -e -deps -test ./... > /dev/null
 
       # cpio: pkg/diskimage/netboot repacks an initramfs with it. libssl-dev:
       # pkg/app's IDevID mTLS tests run go-tpm-tools' simulator, which
@@ -3473,10 +3543,23 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
+      # #3319: the cache key hashes go.mod and go.sum, not go.sum alone, so no
+      # run restores the empty entries the Go-less jobs saved under the old key.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        id: setup-go
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
+          cache-dependency-path: |
+            go.mod
+            go.sum
           go-version: ${{ env.GO_VERSION }}
+
+      # #3319: on a cache miss, the first job to end saves the entry every
+      # later run restores, so the job loads every package's modules first,
+      # not only the ones its own tests build.
+      - name: Fill the module cache
+        if: ${{ runner.environment == 'github-hosted' && steps.setup-go.outputs.cache-hit != 'true' }}
+        run: go list -e -deps -test ./... > /dev/null
 
       # cpio and libssl-dev, for the same tests as in the race job.
       - name: Install cpio and the OpenSSL headers
@@ -4853,9 +4936,11 @@ jobs:
           rm -rf "$RUNNER_TEMP/it-image"
 
       # CUSTOMIZE (ruling 125): Go on the runner for scripts/foreignfailures.
+      # #3319: no Go cache: foreignfailures imports the standard library only,
+      # so the job fills no module cache and would save an empty entry.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: false
           go-version: ${{ env.GO_VERSION }}
 
       # This leg's share of the runner's ALL_TARGETS
@@ -5048,9 +5133,11 @@ jobs:
           echo "IT_LEASE_ID=$id" >> "$GITHUB_ENV"
 
       # CUSTOMIZE (ruling 125): Go on the runner for scripts/foreignfailures.
+      # #3319: no Go cache: foreignfailures imports the standard library only,
+      # so the job fills no module cache and would save an empty entry.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: false
           go-version: ${{ env.GO_VERSION }}
 
       # CUSTOMIZE (ruling 125): each iteration applies the foreign-failure
@@ -5138,10 +5225,23 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
+      # #3319: the cache key hashes go.mod and go.sum, not go.sum alone, so no
+      # run restores the empty entries the Go-less jobs saved under the old key.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        id: setup-go
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
+          cache-dependency-path: |
+            go.mod
+            go.sum
           go-version: ${{ env.GO_VERSION }}
+
+      # #3319: on a cache miss, the first job to end saves the entry every
+      # later run restores, so the job loads every package's modules first,
+      # not only the ones its own tests build.
+      - name: Fill the module cache
+        if: ${{ runner.environment == 'github-hosted' && steps.setup-go.outputs.cache-hit != 'true' }}
+        run: go list -e -deps -test ./... > /dev/null
 
       - name: Install cpio and the OpenSSL headers
         if: runner.environment == 'github-hosted'
@@ -5323,10 +5423,23 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
+      # #3319: the cache key hashes go.mod and go.sum, not go.sum alone, so no
+      # run restores the empty entries the Go-less jobs saved under the old key.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        id: setup-go
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment != 'self-hosted' }}
+          cache-dependency-path: |
+            go.mod
+            go.sum
+
+      # #3319: on a cache miss, the first job to end saves the entry every
+      # later run restores, so the job loads every package's modules first,
+      # not only the ones its own tests build.
+      - name: Fill the module cache
+        if: ${{ runner.environment == 'github-hosted' && steps.setup-go.outputs.cache-hit != 'true' }}
+        run: go list -e -deps -test ./... > /dev/null
 
       - name: Template harness (python3 required)
         run: |

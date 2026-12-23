@@ -104,7 +104,7 @@ func TestCollectorTLSDialer_BuildsTheClientConfig(t *testing.T) {
 	cfg, err := dial(context.Background(), reporting.Endpoint{Address: "192.0.2.5:9443", ServerName: "host-05.example.internal"})
 	require.NoError(t, err)
 	assert.Equal(t, "host-05.example.internal", cfg.ServerName)
-	assert.Equal(t, uint16(tls.VersionTLS12), cfg.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), cfg.MinVersion)
 	assert.NotNil(t, cfg.RootCAs, "the node certificate must be verified against the platform anchor")
 	require.Len(t, cfg.Certificates, 1)
 }
@@ -189,12 +189,13 @@ func TestBuildChallengeMap_FollowsTheConfiguredChallenges(t *testing.T) {
 	}{
 		{name: "none", in: nil, want: []string{}},
 		{name: "all four", in: []string{"http-01", "dns-01", "enroll-01", "endorse-01"}, want: []string{"dns-01", "endorse-01", "enroll-01", "http-01"}},
-		{name: "unknown types are ignored", in: []string{"tls-alpn-01", "dns-01"}, want: []string{"dns-01"}},
 		{name: "duplicates collapse", in: []string{"http-01", "http-01"}, want: []string{"http-01"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := buildChallengeMap(tc.in, nil, v1.ACMEDeviceAttestConfig{})
+			got, unregistered, err := buildChallengeMap(tc.in, nil, v1.ACMEDeviceAttestConfig{})
+			require.NoError(t, err)
+			assert.Empty(t, unregistered)
 			keys := make([]string, 0, len(got))
 			for k, verify := range got {
 				assert.NotNil(t, verify, k)

@@ -22,7 +22,7 @@ func TestMatch_AddIPv4Masked(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			match := NewMatch()
 			before := match.Length
-			_, network, err := net.ParseCIDR("10.20.0.0/16")
+			_, network, err := net.ParseCIDR("198.18.0.0/16")
 			require.NoError(t, err)
 
 			tt.add(match, network.IP, network.Mask)
@@ -33,7 +33,7 @@ func TestMatch_AddIPv4Masked(t *testing.T) {
 			assert.Equal(t, tt.field, field.Field)
 			assert.True(t, field.HasMask)
 			assert.Equal(t, uint8(8), field.Length, "a masked IPv4 payload is value plus mask")
-			assert.Equal(t, []byte{10, 20, 0, 0}, field.Value, "the address is encoded as 4 bytes")
+			assert.Equal(t, []byte{198, 18, 0, 0}, field.Value, "the address is encoded as 4 bytes")
 			assert.Equal(t, []byte{0xff, 0xff, 0, 0}, field.Mask)
 			assert.Equal(t, before+12, match.Length, "OXM header, value and mask")
 

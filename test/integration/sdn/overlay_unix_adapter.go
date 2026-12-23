@@ -522,12 +522,10 @@ func (a *OverlayUnixAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusR
 	modes := overlayUnixGatewayModesFromBitmask(resp.Status.Modes)
 
 	return &GatewayStatusResult{
-		NodeID:     resp.Status.NodeId,
-		Modes:      modes,
-		Tier:       resp.Status.Tier,
-		Healthy:    resp.Status.Healthy,
-		Reputation: resp.Status.Reputation,
-		Age:        time.Duration(resp.Status.UptimeSeconds) * time.Second,
+		NodeID:  resp.Status.NodeId,
+		Modes:   modes,
+		Tier:    resp.Status.Tier,
+		Healthy: resp.Status.Healthy,
 	}, nil
 }
 

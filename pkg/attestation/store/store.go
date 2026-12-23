@@ -264,6 +264,9 @@ func (s *FileStore) GetManifest(id string) (*manifest.HostManifest, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}
 	}
+	if err := m.CheckVersion(); err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 
@@ -291,6 +294,11 @@ func (s *FileStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, 
 		}
 		var m manifest.HostManifest
 		if err := json.Unmarshal(data, &m); err != nil {
+			continue
+		}
+		// A manifest of a version this build does not read is skipped like
+		// one it cannot decode; GetManifest of its ID names the version.
+		if m.CheckVersion() != nil {
 			continue
 		}
 		if !matchesManifest(filter, &m) {

@@ -1,3 +1,9 @@
+//go:build !fips
+
+// Every test here builds from the platform mirror, whose apks are verified
+// against their APKINDEX SHA-1 checksum, which a FIPS build refuses to
+// compute (apk_checksum_fips_test.go).
+
 package iso
 
 import (

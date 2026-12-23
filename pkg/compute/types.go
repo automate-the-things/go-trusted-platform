@@ -129,6 +129,11 @@ type Instance struct {
 	// by the VM disk manager as disks are attached and detached at runtime.
 	Disks []DiskInfo `json:"disks,omitempty" yaml:"disks,omitempty"`
 
+	// GPUs is the unit's GPU manifest: each GPU assigned to the unit with
+	// its firmware inventory and, when the device supports one, its
+	// attestation report. A GPU not listed is not visible to the unit.
+	GPUs []AssignedGPU `json:"gpus,omitempty" yaml:"gpus,omitempty"`
+
 	// CreatedAt is the timestamp when the instance was created
 	CreatedAt time.Time `json:"created_at" yaml:"created_at"`
 
@@ -187,6 +192,10 @@ type InstanceConfig struct {
 
 	// AdditionalDisks are additional disk images to attach
 	AdditionalDisks []string `json:"additional_disks,omitempty" yaml:"additional_disks,omitempty"`
+
+	// GPUs are the PCI addresses of the GPUs assigned to the instance (VMs
+	// only)
+	GPUs []string `json:"gpus,omitempty" yaml:"gpus,omitempty"`
 
 	// Environment variables for the instance
 	Environment map[string]string `json:"environment,omitempty" yaml:"environment,omitempty"`

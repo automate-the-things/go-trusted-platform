@@ -98,20 +98,23 @@ the platform's consumer row.
 | Merging P2P into `hosted-control-plane` | A managed control plane run by one provider is a different trust model |
 | A browser extension; AI arbitration | Not part of the network |
 
-## 6. Old-design code on main
+## 6. Old-design code, removed
 
-| What | Where | State |
+| What | Where it was | State before removal |
 |---|---|---|
-| libp2p node and identity | `pkg/sdn/gateway/p2p/` (`platform_p2p` tag) | No daemon constructs it |
-| DHT IPAM backend | `pkg/sdn/ipam/backends/dht.go`, registered by `pkg/app/sdn_ipam_backends_p2p.go` (same tag) | The registration has no caller |
-| Build switch | `WITH_P2P` in the `Makefile`; inverse `!platform_p2p` tags on the production files | A tagged build drops the production IPAM backend |
+| libp2p node and identity | `pkg/sdn/gateway/p2p/` (`platform_p2p` tag) | No daemon constructed it |
+| DHT IPAM backend | `pkg/sdn/ipam/backends/dht.go`, registered by `pkg/app/sdn_ipam_backends_p2p.go` (same tag) | The registration had no caller |
+| Build switch | `WITH_P2P` in the `Makefile`; inverse `!platform_p2p` tags on the production files | A tagged build dropped the production IPAM backend |
 | The `dht` IPAM backend name and its error | `pkg/sdn/dhcp/types.go`, `pkg/sdn/config.go`, `pkg/app/sdn.go` | Configuration validation in the default build |
-| libp2p modules in `go.mod` | | Hold the platform's QUIC library at an older release |
-| Gateway reputation, age and uptime gate | `pkg/sdn/gateway/types.go` (`MinReputation`, `MinAgeDays`, `MinUptimePct`), `pkg/sdn/gateway/node.go`, `pkg/sdn/gateway/commands/assembly.go` | Compiled into the default gateway and served on REST, gRPC, the CLI and the SDK wire type; a node sets its own figures, so it controls nothing |
+| libp2p modules in `go.mod` | | Part of what held the platform's QUIC library |
+| Gateway reputation, age and uptime gate | `pkg/sdn/gateway/types.go` (`MinReputation`, `MinAgeDays`, `MinUptimePct`), `pkg/sdn/gateway/node.go`, `pkg/sdn/gateway/commands/assembly.go` | Compiled into the default gateway and served on REST, gRPC, the CLI and the SDK wire type; a node set its own figures, so it controlled nothing |
 
-All of it is removed by `p2p-legacy-removal` (planned), with the documents
-that describe it (in [gateway](../gateway/), [IPAM](../sdn/ipam/) and
+`p2p-legacy-removal` removed all of it, with the documents that described it
+(in [gateway](../gateway/), [IPAM](../sdn/ipam/) and
 [build tags](../configuration/build-tags.md)): nothing in the new design
-replaces it by interface. It
-is removed as step B of [implementation-order.md](implementation-order.md),
-after the current release candidate is cut.
+replaces it by interface. gRPC `GatewayStatus` reserves field 5 and the name
+`reputation`; a `dht` IPAM backend is refused as unknown; and
+`pkg/arch/p2plegacy_test.go` fails on a libp2p module or import, the
+`platform_p2p` tag or `WITH_P2P`. `make integration-test-p2p-legacy-removal`
+runs the suite that proves it on every transport. The `quic-go` pin in
+`go.mod` remains: no libp2p module needs it any more; it waits on #933.

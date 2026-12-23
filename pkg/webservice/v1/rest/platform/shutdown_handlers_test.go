@@ -15,6 +15,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -102,6 +103,45 @@ func TestShutdown_BodyIsDecoded(t *testing.T) {
 		t.Fatalf("request = graceful %v timeout %d, want graceful false timeout 5",
 			req.GetGraceful(), req.GetTimeoutSeconds())
 	}
+}
+
+// validatingShutdowner is a fakeShutdowner that refuses every option but
+// a plain graceful stop, as the serve command's shutdowner does.
+type validatingShutdowner struct{ *fakeShutdowner }
+
+func (validatingShutdowner) ValidateShutdown(req *platformv1.ShutdownRequest) error {
+	if !req.GetGraceful() || req.GetTimeoutSeconds() != 0 {
+		return errors.New("unsupported shutdown option")
+	}
+	return nil
+}
+
+func TestShutdown_UnsupportedOptionsAre400BeforeThe202(t *testing.T) {
+	for _, body := range []string{`{"graceful":false}`, `{"timeoutSeconds":5}`, `{"graceful":false,"timeoutSeconds":5}`} {
+		pr, root := newMountedRouter(t)
+		f := validatingShutdowner{newFakeShutdowner()}
+		pr.SetShutdowner(f)
+
+		rec := serve(root, http.MethodPost, shutdownPath, body, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body %s: status = %d, want 400 (body %s)", body, rec.Code, rec.Body.String())
+		}
+		select {
+		case req := <-f.got:
+			t.Fatalf("body %s: Shutdown was called with %+v, want no call", body, req)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+
+	// A plain graceful request still passes the validator.
+	pr, root := newMountedRouter(t)
+	f := validatingShutdowner{newFakeShutdowner()}
+	pr.SetShutdowner(f)
+	rec := serve(root, http.MethodPost, shutdownPath, "", nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("empty body: status = %d, want 202 (body %s)", rec.Code, rec.Body.String())
+	}
+	waitShutdown(t, f.fakeShutdowner)
 }
 
 func TestShutdown_BadJSONIs400(t *testing.T) {

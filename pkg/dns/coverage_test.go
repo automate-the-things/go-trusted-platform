@@ -694,7 +694,7 @@ func TestCoverage_Service_RegisterWebservice_InternalZone_Success(t *testing.T) 
 		Zone: entities.Zone{Name: "internal.local."},
 	}
 	svc.params.Config.PublicServer = nil
-	svc.params.PrivateIPv4 = net.ParseIP("192.168.1.10")
+	svc.params.PrivateIPv4 = net.ParseIP("192.0.2.10")
 
 	zoneName := "internal.local."
 	zone := &entities.Zone{
@@ -716,7 +716,7 @@ func TestCoverage_Service_RegisterWebservice_DuplicateSkipped(t *testing.T) {
 		Zone: entities.Zone{Name: "internal.local."},
 	}
 	svc.params.Config.PublicServer = nil
-	svc.params.PrivateIPv4 = net.ParseIP("192.168.1.10")
+	svc.params.PrivateIPv4 = net.ParseIP("192.0.2.10")
 
 	zoneName := "internal.local."
 	zone := &entities.Zone{
@@ -726,7 +726,7 @@ func TestCoverage_Service_RegisterWebservice_DuplicateSkipped(t *testing.T) {
 		TTL:      3600,
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "server", Value: "192.168.1.10", TTL: 3600},
+				{Name: "server", Value: "192.0.2.10", TTL: 3600},
 			},
 		},
 	}
@@ -764,7 +764,7 @@ func TestCoverage_Service_RegisterWebservice_ConfigIP(t *testing.T) {
 	svc.params.Config.InternalServer = &InternalServer{
 		Zone: entities.Zone{Name: "internal.local."},
 	}
-	svc.params.Config.PrivateIPv4 = "10.0.0.1"
+	svc.params.Config.PrivateIPv4 = "198.51.100.1"
 	svc.params.Config.PublicServer = nil
 
 	zoneName := "internal.local."
@@ -2336,7 +2336,7 @@ func TestCoverage_SignUnsignedZones_WithZones(t *testing.T) {
 				RName: "hostmaster.internal.test.",
 			},
 			ARecords: []*entities.ARecord{
-				{Name: "@", Value: "192.168.1.1", TTL: 3600},
+				{Name: "@", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}

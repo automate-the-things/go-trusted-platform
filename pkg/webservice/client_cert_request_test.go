@@ -32,6 +32,9 @@ func TestRequestOptionalClientCert_AsksForCertificate(t *testing.T) {
 	if got.ClientAuth != tls.VerifyClientCertIfGiven {
 		t.Fatalf("ClientAuth = %v, want tls.VerifyClientCertIfGiven", got.ClientAuth)
 	}
+	if !got.SessionTicketsDisabled {
+		t.Fatal("a listener that checks client certificates issues session tickets")
+	}
 }
 
 // TestRequestOptionalClientCert_DoesNotRequire pins the "if given" half.

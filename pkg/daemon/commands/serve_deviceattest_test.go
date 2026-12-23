@@ -27,6 +27,15 @@ func stubDeviceAttestVerifier(t *testing.T) *[]v1.ACMEDeviceAttestConfig {
 	return &seen
 }
 
+// noDeviceAttestVerifier makes the test run as this build does: no SDK
+// device-attest-01 verifier.
+func noDeviceAttestVerifier(t *testing.T) {
+	t.Helper()
+	prev := newDeviceAttestVerifier
+	newDeviceAttestVerifier = nil
+	t.Cleanup(func() { newDeviceAttestVerifier = prev })
+}
+
 func challengeKeys(m map[string]quicbaassdk.ACMEChallengeVerifierFunc) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -40,30 +49,50 @@ func TestBuildChallengeMap_DeviceAttest(t *testing.T) {
 	t.Run("registered only when configured", func(t *testing.T) {
 		seen := stubDeviceAttestVerifier(t)
 
-		got := buildChallengeMap([]string{"http-01", "dns-01", "enroll-01", "endorse-01"}, nil, v1.ACMEDeviceAttestConfig{})
+		got, unregistered, err := buildChallengeMap([]string{"http-01", "dns-01", "enroll-01", "endorse-01"}, nil, v1.ACMEDeviceAttestConfig{})
+		require.NoError(t, err)
+		assert.Empty(t, unregistered)
 		assert.Equal(t, []string{"dns-01", "endorse-01", "enroll-01", "http-01"}, challengeKeys(got))
 		assert.Empty(t, *seen, "the verifier is not built when device-attest-01 is not listed")
 
-		got = buildChallengeMap([]string{"http-01", "dns-01", "enroll-01", "endorse-01", "device-attest-01"}, nil, v1.ACMEDeviceAttestConfig{})
+		got, unregistered, err = buildChallengeMap([]string{"http-01", "dns-01", "enroll-01", "endorse-01", "device-attest-01", "device-attest-01"}, nil, v1.ACMEDeviceAttestConfig{})
+		require.NoError(t, err)
+		assert.Empty(t, unregistered)
 		assert.Equal(t, []string{"device-attest-01", "dns-01", "endorse-01", "enroll-01", "http-01"}, challengeKeys(got))
 		require.NotNil(t, got["device-attest-01"])
 		assert.Len(t, *seen, 1)
 	})
 
-	t.Run("not registered without an SDK verifier", func(t *testing.T) {
-		prev := newDeviceAttestVerifier
-		newDeviceAttestVerifier = nil
-		t.Cleanup(func() { newDeviceAttestVerifier = prev })
+	t.Run("without an SDK verifier it is reported, not silently dropped", func(t *testing.T) {
+		noDeviceAttestVerifier(t)
 
-		got := buildChallengeMap([]string{"device-attest-01", "http-01"}, nil, v1.ACMEDeviceAttestConfig{AllowNotSecure: true})
+		got, unregistered, err := buildChallengeMap([]string{"device-attest-01", "http-01", "device-attest-01"}, nil, v1.ACMEDeviceAttestConfig{})
+		require.NoError(t, err)
 		assert.Equal(t, []string{"http-01"}, challengeKeys(got))
+		assert.Equal(t, []string{"device-attest-01"}, unregistered)
 	})
+
+	t.Run("without an SDK verifier the admission policy is refused", func(t *testing.T) {
+		noDeviceAttestVerifier(t)
+
+		got, _, err := buildChallengeMap([]string{"device-attest-01", "http-01"}, nil, v1.ACMEDeviceAttestConfig{AllowNotSecure: true})
+		require.ErrorIs(t, err, ErrChallengeVerifierUnavailable)
+		assert.Nil(t, got)
+	})
+}
+
+func TestBuildChallengeMap_RefusesAnUnknownChallenge(t *testing.T) {
+	got, _, err := buildChallengeMap([]string{"dns-01", "tls-alpn-01"}, nil, v1.ACMEDeviceAttestConfig{})
+	require.ErrorIs(t, err, ErrChallengeVerifierUnavailable)
+	assert.Contains(t, err.Error(), "tls-alpn-01")
+	assert.Nil(t, got)
 }
 
 func TestBuildChallengeMap_DeviceAttestPolicy(t *testing.T) {
 	for _, allow := range []bool{false, true} {
 		seen := stubDeviceAttestVerifier(t)
-		buildChallengeMap([]string{"device-attest-01"}, nil, v1.ACMEDeviceAttestConfig{AllowNotSecure: allow})
+		_, _, err := buildChallengeMap([]string{"device-attest-01"}, nil, v1.ACMEDeviceAttestConfig{AllowNotSecure: allow})
+		require.NoError(t, err)
 		require.Len(t, *seen, 1)
 		assert.Equal(t, allow, (*seen)[0].AllowNotSecure)
 	}
@@ -73,4 +102,73 @@ func TestBuildChallengeMap_DeviceAttestPolicy(t *testing.T) {
 		DeviceAttest: v1.ACMEDeviceAttestConfig{AllowNotSecure: true},
 	}
 	assert.ErrorIs(t, refused.ValidateDeviceAttest(), v1.ErrAllowNotSecureWithoutDeviceAttest)
+}
+
+// acmeWebService is a web service with ACME enabled and the given
+// challenges and admission policy.
+func acmeWebService(name string, allowNotSecure bool, challenges ...string) *v1.Config {
+	return &v1.Config{
+		Name: name,
+		ACME: &v1.ACMEConfig{
+			Enabled:      true,
+			Challenges:   challenges,
+			DeviceAttest: v1.ACMEDeviceAttestConfig{AllowNotSecure: allowNotSecure},
+		},
+	}
+}
+
+// TestACMEChallengeMaps_RefusesAnyInvalidWebService checks the start-up
+// preflight: one web service with a refused ACME policy fails the whole
+// preflight, wherever it sits, so start-up stops before any listener opens.
+func TestACMEChallengeMaps_RefusesAnyInvalidWebService(t *testing.T) {
+	noDeviceAttestVerifier(t)
+	valid := acmeWebService("public", false, "http-01")
+
+	cases := map[string]struct {
+		bad  *v1.Config
+		want error
+	}{
+		"allow-not-secure without device-attest-01": {
+			bad:  acmeWebService("bench", true, "http-01"),
+			want: v1.ErrAllowNotSecureWithoutDeviceAttest,
+		},
+		"allow-not-secure with no verifier in this build": {
+			bad:  acmeWebService("bench", true, "device-attest-01"),
+			want: ErrChallengeVerifierUnavailable,
+		},
+		"an unknown challenge": {
+			bad:  acmeWebService("bench", false, "tls-alpn-01"),
+			want: ErrChallengeVerifierUnavailable,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			for _, order := range [][]*v1.Config{{valid, tc.bad}, {tc.bad, valid}} {
+				maps, err := acmeChallengeMaps(order, nil, nil)
+				require.ErrorIs(t, err, tc.want)
+				assert.Contains(t, err.Error(), "webservice bench")
+				assert.Nil(t, maps)
+			}
+		})
+	}
+}
+
+func TestACMEChallengeMaps_BuildsEachEnabledWebService(t *testing.T) {
+	seen := stubDeviceAttestVerifier(t)
+	disabled := acmeWebService("off", true, "tls-alpn-01")
+	disabled.ACME.Enabled = false
+
+	maps, err := acmeChallengeMaps([]*v1.Config{
+		nil,
+		{Name: "no-acme"},
+		disabled,
+		acmeWebService("", false, "http-01", "dns-01"),
+		acmeWebService("bench", true, "device-attest-01"),
+	}, nil, nil)
+	require.NoError(t, err)
+	assert.Len(t, maps, 2, "only web services with ACME enabled get a map")
+	assert.Equal(t, []string{"dns-01", "http-01"}, challengeKeys(maps["default"]))
+	assert.Equal(t, []string{"device-attest-01"}, challengeKeys(maps["bench"]))
+	require.Len(t, *seen, 1)
+	assert.True(t, (*seen)[0].AllowNotSecure)
 }

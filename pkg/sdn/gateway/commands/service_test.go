@@ -449,6 +449,35 @@ func TestCloseGatewayRuntime_ARuntimeWithoutOVSClosesCleanly(t *testing.T) {
 	assert.Empty(t, logged.String())
 }
 
+// countingCloser counts Close calls and fails them with err.
+type countingCloser struct {
+	closes int
+	err    error
+}
+
+func (c *countingCloser) Close() error { c.closes++; return c.err }
+
+// The anycast platformd connection a host runtime holds is closed with the
+// gateway, once, and a close failure is logged.
+func TestCloseGatewayRuntime_ClosesTheAnycastPlatformConnection(t *testing.T) {
+	var logged bytes.Buffer
+	conn := &countingCloser{}
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test", Host: &gateway.HostRuntime{AnycastPlatform: conn}})
+	require.NoError(t, err)
+
+	closeGatewayRuntime(gw, slog.New(slog.NewTextHandler(&logged, nil)))
+	closeGatewayRuntime(gw, slog.New(slog.NewTextHandler(&logged, nil)))
+
+	assert.Equal(t, 1, conn.closes)
+	assert.Empty(t, logged.String())
+
+	failing := &countingCloser{err: errors.New("close failed")}
+	closeHostRuntime(&gateway.HostRuntime{AnycastPlatform: failing}, slog.New(slog.NewTextHandler(&logged, nil)))
+	assert.Equal(t, 1, failing.closes)
+	assert.Contains(t, logged.String(), "close failed")
+	closeHostRuntime(nil, slog.New(slog.NewTextHandler(&logged, nil)))
+}
+
 // fakeServiceHandler stands in for the service a supervised process hosts.
 type fakeServiceHandler struct {
 	name     string
@@ -543,9 +572,6 @@ func (r *serviceRun) deps() serviceDeps {
 			if err != nil {
 				return nil, err
 			}
-			// Admit the node at its own minimums, as BuildGateway does.
-			gwCfg = gw.GetConfig()
-			gw.SetNodeMetrics(gwCfg.MinReputation, time.Duration(gwCfg.MinAgeDays)*24*time.Hour, gwCfg.MinUptimePct)
 			if r.gatewayConfig != nil {
 				return gw, nil
 			}
@@ -855,11 +881,8 @@ func vpnGatewayConfig(t *testing.T) *gateway.GatewayConfig {
 
 	bundle := testutil.GenerateTestTLSBundle(t)
 	return &gateway.GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-vpn-test",
-		MinReputation: gateway.MinReputation,
-		MinAgeDays:    gateway.MinAgeDays,
-		MinUptimePct:  gateway.MinUptimePct,
+		Enabled: true,
+		ID:      "gw-vpn-test",
 		ManagementVPN: &gateway.ManagementVPNServiceConfig{Enabled: true, Config: vpn.Config{
 			Pool:     "remote-access",
 			AllowTo:  []string{"management"},

@@ -668,6 +668,49 @@ const decrypted = await client.kms.decrypt({
 const random = await client.kms.generateRandom({ numBytes: 32 });
 ```
 
+### SDN Network Zones
+
+`client.sdn` manages the underlay network zones of the reference network
+(see [SDN API §5](../sdn/api.md#5-network-zones)). The request and response
+types come from `sdk/javascript/src/types/sdn-zones.ts`; their fields are the
+handler's snake_case JSON names.
+
+| Method | Route | Request | Response |
+|---|---|---|---|
+| `listNetworkZones(request?)` | `GET /api/v1/sdn/zones` (`?lifecycle_role=`) | `ListNetworkZonesRequest` (`lifecycleRole`) | `ListNetworkZonesResponse` (`zones`, `count`, `timestamp`) |
+| `createNetworkZone(zone)` | `POST /api/v1/sdn/zones` | `CreateNetworkZoneRequest` (`NetworkZoneSpec` with a required `name`) | `NetworkZone` |
+| `updateNetworkZone(name, zone)` | `PUT /api/v1/sdn/zones/{name}` | `UpdateNetworkZoneRequest` (`NetworkZoneSpec`; the path names the zone) | `NetworkZone` |
+| `deleteNetworkZone(name)` | `DELETE /api/v1/sdn/zones/{name}` | zone name | `NetworkZoneDeleteResponse` (`deleted`, `restart_required`) |
+
+`NetworkZoneSpec` carries `offset`, `port_classes`, `internet_ingress`,
+`isolate_from`, `allow_to` (`NetworkZonePathSpec`: `zone`, `services`),
+`services`, `isolate`, `oob`, `lifecycle_role` and `privileged_access`
+(`NetworkZonePrivilegedAccess`: `reason`, `approved_by`). A `NetworkZone`
+adds `name`, `numbering` (`NetworkZoneNumbering`: `vlan`, `subnet4`,
+`subnet6`, `gateway`, present when the node has an `sdn.environment`),
+`restart_required`, `created_at` and `updated_at`. Every accepted mutation
+returns `restart_required: true`: the network plan is derived at daemon
+startup.
+
+```typescript
+// List zones, optionally by lifecycle role
+const zones = await client.sdn.listNetworkZones({ lifecycleRole: 'provisioning' });
+
+// Create an owner-defined zone (offset 9-99)
+const lab = await client.sdn.createNetworkZone({
+  name: 'lab',
+  offset: 12,
+  port_classes: ['hypervisor'],
+  isolate: true,
+});
+
+// Tune or replace a zone
+await client.sdn.updateNetworkZone('lab', { offset: 12, port_classes: ['hypervisor'], isolate: false });
+
+// Delete a zone (deleting an optional built-in omits it)
+const removed = await client.sdn.deleteNetworkZone('lab');
+```
+
 ## Authentication
 
 ### Token-Based with Interceptors

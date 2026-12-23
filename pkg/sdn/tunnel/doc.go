@@ -42,7 +42,7 @@ Usage:
 		Type:     "gre",
 		Local:    "198.51.100.4",
 		Remote:   "198.51.100.100",
-		TunnelIP: "10.255.0.1/30",
+		TunnelIP: "192.0.2.1/30",
 		MTU:      1400,
 		TTL:      64,
 	})

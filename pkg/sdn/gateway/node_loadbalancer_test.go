@@ -66,11 +66,8 @@ func lbGatewayConfig() *GatewayConfig {
 	runtime := newTestRuntime()
 	runtime.Groups = newFakeGroupClient()
 	return &GatewayConfig{
-		Enabled:       true,
-		ID:            "lb-handler-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      "lb-handler-gw",
 		LoadBalancer: &LoadBalancerConfig{
 			Enabled:             true,
 			Algorithm:           "hash",
@@ -133,8 +130,6 @@ func TestLoadBalancerServiceHandler_MissingRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)
 	}
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	err = gw.Start(context.Background())
 	if err == nil {
@@ -154,8 +149,6 @@ func TestLoadBalancerServiceHandler_MissingGroups(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)
 	}
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	err = gw.Start(context.Background())
 	var missing *ErrRuntimeMissing
@@ -173,8 +166,6 @@ func TestLoadBalancerServiceHandler_InvalidVIPConfig(t *testing.T) {
 		t.Fatalf("NewGateway: %v", err)
 	}
 	cfg.LoadBalancer.VIPs[0].Address = "not-an-ip"
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	err = gw.Start(context.Background())
 	if err == nil {
@@ -240,11 +231,8 @@ func TestGatewayVIPOperations_ServiceNotActive(t *testing.T) {
 	// A gateway without the load balancer section registers no LB handler:
 	// every VIP operation returns the typed not-active error.
 	gw, err := NewGateway(&GatewayConfig{
-		Enabled:       true,
-		ID:            "no-lb-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      "no-lb-gw",
 	})
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)

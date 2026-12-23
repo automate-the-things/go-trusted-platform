@@ -67,7 +67,7 @@ Push an image to the registry. Reads the image from `--input` or stdin.
 
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
-| `--encrypt` | `-e` | bool | `false` | Encrypt image layers before storage |
+| `--encrypt` | `-e` | bool | `false` | Ask the registry to encrypt image layers; the daemon holds no layer key and refuses it, storing nothing. Push images already encrypted in the ocicrypt encrypted-layer format |
 | `--key-id` | `-k` | string | `""` | Encryption key ID — **required with `--encrypt`** |
 | `--sign` | `-s` | bool | `false` | Sign the image manifest |
 | `--signing-key-id` | | string | `""` | SDK KMS key used for manifest signing; defaults to `registry-default`. The key must already exist (ECDSA P-256 or P-384); the registry never creates it |
@@ -76,7 +76,7 @@ Push an image to the registry. Reads the image from `--input` or stdin.
 
 ```bash
 platformctl registry push registry.example.com/apps/api:1.4.2 \
-    --input ./api-1.4.2.tar --encrypt --key-id apps-api-dek --sign
+    --input ./api-1.4.2.tar --sign
 ```
 
 Without `--overwrite`, pushing over an existing tag fails with

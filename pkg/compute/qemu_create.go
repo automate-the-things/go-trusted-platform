@@ -16,6 +16,7 @@ package compute
 import (
 	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
@@ -75,6 +76,7 @@ func (o *QEMUOrchestrator) instanceConfig(instanceID string, spec VMSpec) *Insta
 		Description: spec.Description,
 		Labels:      maps.Clone(spec.Labels),
 		Metadata:    maps.Clone(spec.Metadata),
+		GPUs:        slices.Clone(spec.GPUs),
 	}
 	if spec.MemoryMB > 0 {
 		cfg.Memory = spec.MemoryMB

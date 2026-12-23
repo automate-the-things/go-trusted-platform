@@ -111,7 +111,8 @@ type PreFetchConfig struct {
 	// prefetched with them. See PlatformPackages.
 	PlatformAPKDir string
 
-	// GatewayRole adds the gateway's packages (tpconfig.GatewaydPackages):
+	// GatewayRole adds the gateway's packages (tpconfig.GatewaydPackagesFor
+	// the kernel package):
 	// the bundled platform config enables the gateway role.
 	GatewayRole bool
 }
@@ -379,11 +380,12 @@ func (c *PreFetchConfig) installedPackages() []string {
 	if c.PlatformAPKDir != "" {
 		packages = append(packages, PlatformPackages()...)
 	}
-	// A gateway's Jool translator (#603). jool-modules-lts depends on one
-	// exact linux-lts build, so it is carried only alongside that kernel;
-	// with any other kernel it would drag linux-lts onto the node.
-	if c.GatewayRole && !c.FIPS && !c.SkipKernel && c.kernelPackage() == defaultKernelPackage {
-		packages = append(packages, tpconfig.GatewaydPackages...)
+	// A gateway's Jool translator (#603). Each module package depends on
+	// one exact kernel build, so the module follows the kernel package
+	// (jool-modules-lts with linux-lts, jool-modules-rpi with linux-rpi);
+	// a kernel with no module package gets none rather than a second kernel.
+	if c.GatewayRole && !c.FIPS && !c.SkipKernel {
+		packages = append(packages, tpconfig.GatewaydPackagesFor(c.kernelPackage())...)
 	}
 	return append(packages, c.ExtraPackages...)
 }

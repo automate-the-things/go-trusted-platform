@@ -399,7 +399,7 @@ type dhcpExchange struct {
 	addr   net.Addr
 }
 
-// startDHCPExchange starts a DHCP server for 192.168.1.100-200 on a
+// startDHCPExchange starts a DHCP server for 192.0.2.100-200 on a
 // loopback socket and stops it at cleanup.
 func startDHCPExchange(t *testing.T) dhcpExchange {
 	t.Helper()
@@ -412,14 +412,14 @@ func startDHCPExchange(t *testing.T) dhcpExchange {
 	require.NoError(t, err)
 
 	server, err := NewDHCPServer(&DHCPConfig{
-		ServerIP:       net.ParseIP("192.168.1.1"),
+		ServerIP:       net.ParseIP("192.0.2.1"),
 		SubnetMask:     net.ParseIP("255.255.255.0"),
-		RangeStart:     net.ParseIP("192.168.1.100"),
-		RangeEnd:       net.ParseIP("192.168.1.200"),
+		RangeStart:     net.ParseIP("192.0.2.100"),
+		RangeEnd:       net.ParseIP("192.0.2.200"),
 		LeaseTime:      time.Hour,
-		TFTPServerIP:   net.ParseIP("192.168.1.1"),
+		TFTPServerIP:   net.ParseIP("192.0.2.1"),
 		BootFilename:   "ipxe.efi",
-		IPXEScript:     "http://192.168.1.1:8080/boot.ipxe",
+		IPXEScript:     "http://192.0.2.1:8080/boot.ipxe",
 		TFTPServerName: "pxeserver",
 	}, logging.DefaultLogger(), WithPacketConnFactory(&loopbackConnFactory{
 		conn: &loopbackReplyConn{PacketConn: serverConn, client: client.LocalAddr()},
@@ -484,8 +484,8 @@ func (x dhcpExchange) receive(t *testing.T) *dhcpv4.DHCPv4 {
 
 func TestDHCPServer_DiscoverRequestExchange(t *testing.T) {
 	x := startDHCPExchange(t)
-	rangeStart := net.ParseIP("192.168.1.100").To4()
-	rangeEnd := net.ParseIP("192.168.1.200").To4()
+	rangeStart := net.ParseIP("192.0.2.100").To4()
+	rangeEnd := net.ParseIP("192.0.2.200").To4()
 
 	t.Run("NonPXEAndZeroMACAreIgnored", func(t *testing.T) {
 		plain, err := dhcpv4.New(
@@ -517,7 +517,7 @@ func TestDHCPServer_DiscoverRequestExchange(t *testing.T) {
 		require.NotNil(t, ip, "the offer should carry an IPv4 address")
 		assert.True(t, compareIPs(ip, rangeStart) >= 0 && compareIPs(ip, rangeEnd) <= 0,
 			"offered %s should be in the range", ip)
-		assert.Equal(t, "192.168.1.1", offer.ServerIPAddr.String(),
+		assert.Equal(t, "192.0.2.1", offer.ServerIPAddr.String(),
 			"the TFTP server IP should be set")
 		assert.Contains(t, offer.BootFileName, "ipxe.efi",
 			"an EFI x64 PXE client should get ipxe.efi")
@@ -533,7 +533,7 @@ func TestDHCPServer_DiscoverRequestExchange(t *testing.T) {
 		for _, step := range []string{"request", "renewal"} {
 			x.send(t, pxePacket(t, dhcpv4.MessageTypeRequest, mac, "",
 				dhcpv4.WithOption(dhcpv4.OptRequestedIPAddress(offer.YourIPAddr)),
-				dhcpv4.WithOption(dhcpv4.OptServerIdentifier(net.ParseIP("192.168.1.1")))))
+				dhcpv4.WithOption(dhcpv4.OptServerIdentifier(net.ParseIP("192.0.2.1")))))
 			ack := x.receive(t)
 			assert.Equal(t, dhcpv4.MessageTypeAck, ack.MessageType(), step)
 			assert.Equal(t, offer.YourIPAddr.String(), ack.YourIPAddr.String(), step)
