@@ -21,9 +21,10 @@ import (
 	"strconv"
 )
 
-// ipmiBMCPort is the standard IPMI over LAN port. When a Config carries
-// this port number (or zero) in a context where HTTPS connectivity is
-// needed, httpsEndpoint falls back to port 443.
+// ipmiBMCPort is the standard IPMI over LAN port. When a Config whose
+// protocol is not Redfish carries this port number in a context where
+// HTTPS connectivity is needed, httpsEndpoint falls back to port 443. A
+// Redfish config is dialled on its own port, 623 included.
 const ipmiBMCPort = 623
 
 // TLSProvider produces a *tls.Config for a specific BMC endpoint.
@@ -52,20 +53,22 @@ func (e ErrTLSProvider) Error() string {
 func (e ErrTLSProvider) Unwrap() error { return e.Err }
 
 // httpsEndpoint derives the host:port string used when building a TLS
-// connection to a BMC. If cfg.Port is the standard IPMI port (623) or
-// zero — both indicate the config was originally created for IPMI and
-// was not updated for HTTPS use — the port is overridden to 443.
-// Otherwise cfg.Port is preserved as-is.
+// connection to a BMC. A zero port becomes 443 for every protocol. Port
+// 623, the standard IPMI port, becomes 443 unless cfg.Protocol is
+// ProtocolRedfish: such a config was made for IPMI and its HTTPS service
+// is on 443, while the Redfish transport dials cfg.Port, so trust is
+// resolved for the port it connects to. Any other port is kept.
 func httpsEndpoint(cfg *Config) string {
 	port := cfg.Port
-	if port == ipmiBMCPort || port == 0 {
+	if port == 0 || (port == ipmiBMCPort && cfg.Protocol != ProtocolRedfish) {
 		port = 443
 	}
 	return net.JoinHostPort(cfg.Address, strconv.Itoa(port))
 }
 
 // HTTPSEndpoint returns the host:port string suitable for HTTPS connections
-// to the BMC described by cfg. It is the exported form of httpsEndpoint for
+// to the BMC described by cfg, with the port rule of httpsEndpoint (623
+// becomes 443 unless the protocol is Redfish). It is the exported form of httpsEndpoint for
 // callers outside the bmc package (e.g. pkg/app).
 func HTTPSEndpoint(cfg *Config) string {
 	return httpsEndpoint(cfg)
