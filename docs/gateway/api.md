@@ -357,7 +357,7 @@ consumed by gateways:
 | GET | `/api/v1/gateway/state` | List reported gateway state | operator surface (see below) |
 | GET | `/api/v1/gateway/state/{id}` | One gateway's state | operator surface (see below) |
 | DELETE | `/api/v1/gateway/state/{id}` | Forget a gateway's state | operator surface (see below) |
-| POST | `/api/v1/gateway/telemetry` | Gateway pushes telemetry | body `gateway_id` **must equal** the client certificate CN |
+| POST | `/api/v1/gateway/telemetry` | Gateway pushes telemetry. Its optional `traffic` section, the tenants' traffic counters, is added to the stored totals and is never part of the gateway's state ([engineering.md](engineering.md#tenant-traffic-totals)) | body `gateway_id` **must equal** the client certificate CN |
 | GET | `/api/v1/gateway/desired-config/{id}` | Gateway fetches its desired configuration | `{id}` **must equal** the client certificate CN |
 | PUT | `/api/v1/gateway/vpn-leases/{id}` | Gateway records a management VPN lease it admitted or renewed ([docs/vpn/api.md](../vpn/api.md) §6) | `{id}` **must equal** the client certificate CN |
 | DELETE | `/api/v1/gateway/vpn-leases/{id}/{tenant}/{lease}` | Gateway releases a lease it revoked | `{id}` **must equal** the client certificate CN |
