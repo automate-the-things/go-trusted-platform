@@ -161,11 +161,12 @@ func TestGatewayService_AbsentBackendAnswersNotConfigured(t *testing.T) {
 		name    string
 		opts    []GatewayServiceOption
 		absent  func(*GatewayService) error
+		message string
 		present []func(*GatewayService) error
 	}{
-		{"load balancer", []GatewayServiceOption{nat, perf}, lbStatus, []func(*GatewayService) error{nat64Status, perfDatapath}},
-		{"nat64", []GatewayServiceOption{lb, perf}, nat64Status, []func(*GatewayService) error{lbStatus, perfDatapath}},
-		{"perf", []GatewayServiceOption{lb, nat}, perfDatapath, []func(*GatewayService) error{lbStatus, nat64Status}},
+		{"load balancer", []GatewayServiceOption{nat, perf}, lbStatus, "load balancer not configured", []func(*GatewayService) error{nat64Status, perfDatapath}},
+		{"nat64", []GatewayServiceOption{lb, perf}, nat64Status, "nat64 translator not configured", []func(*GatewayService) error{lbStatus, perfDatapath}},
+		{"perf", []GatewayServiceOption{lb, nat}, perfDatapath, "gateway perf service not configured", []func(*GatewayService) error{lbStatus, nat64Status}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := NewGatewayService(tc.opts...)
@@ -173,6 +174,7 @@ func TestGatewayService_AbsentBackendAnswersNotConfigured(t *testing.T) {
 			require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
 			st, _ := status.FromError(err)
 			assert.Equal(t, "gateway", notConfiguredServiceName(t, st))
+			assert.Contains(t, st.Message(), tc.message)
 			for _, call := range tc.present {
 				assert.NoError(t, call(svc))
 			}
