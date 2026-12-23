@@ -1,13 +1,12 @@
 # IPAM Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > IPAM pools and where they come from.
 
 ## Overview
 
-IPAM holds the platform's address pools and their allocations. Since the
-reference network (#708) the pools of an environment are **derived**, not
-declared: the network plan (`pkg/sdn/netplan`, configured by
+IPAM holds the platform's address pools and their allocations. The pools of
+an environment are **derived**, not declared: the network plan (`pkg/sdn/netplan`, configured by
 `sdn.environment`) produces one pool per underlay zone and one pool per range
 of the environment's IPAM `/17`, and the control plane seeds them at startup.
 `sdn.ipam.pools` only adds explicit pools beside them, for example a public
@@ -62,6 +61,14 @@ subnets are carved from it, each a pool of its own. See
 [reference network](../../architecture/reference-network.md) for the full
 layout and budgets.
 
+## IPAM Parameters
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sdn.ipam.backend` | string | `memory` | `memory` or `quicbaas` ([Backend Selection](#backend-selection)) |
+| `sdn.ipam.asn` | uint32 | none | Parsed; nothing reads it today |
+| `sdn.ipam.pools` | []pool | none | Explicit pools, below |
+
 ## Explicit Pool Parameters
 
 `sdn.ipam.pools[]` (`sdn.PoolConfig`):
@@ -78,7 +85,7 @@ layout and budgets.
 | `dhcp` | bool | No | Parsed; IPAM does not read it today (no daemon serves DHCP, see [DHCP](../dhcp/README.md)) |
 
 A pool's ID is its name, for derived and explicit pools alike
-(`pkg/app/sdn.go:572`).
+(`ipamSeedPools` in `pkg/app/sdn.go`).
 
 ### Validation
 
@@ -100,9 +107,9 @@ with `sdn.ErrEnvironmentRequired`) each pool is created if no pool of that name
 exists in the backend; an existing pool and its allocations are never mutated
 or deleted. An existing pool whose CIDR, gateway, range or reserved prefixes
 differ from the seed stops startup with `ErrSDNIPAMPoolDrift`
-(`pkg/app/sdn.go:553`). Removing a pool from configuration does not delete it from the
-backend. Pre-release, the upgrade path is wipe and re-bootstrap, so a
-changed environment means a fresh backend.
+(`poolDrift` in `pkg/app/sdn.go`). Removing a pool from configuration does not
+delete it from the backend. A changed `sdn.environment` therefore needs a fresh
+backend.
 
 ## Backend Selection
 
@@ -112,14 +119,12 @@ changed environment means a fresh backend.
 | `quicbaas` | Raft log and snapshots (via the quicbaas SDK) | each write replicated; allocation has no compare-and-swap, so concurrent allocators race and the last writer wins ([README](README.md#quicbaas-backend)) | production |
 
 `quicbaas` needs the top-level `quicbaas:` client (`sdn.ErrIPAMBackendUnconfigured`
-otherwise). Any other name is `sdn.ErrIPAMBackendUnknown`, including `dht`, whose
-backend the `p2p-legacy-removal` row removed. Both backends apply the same window
+otherwise). Any other name is `sdn.ErrIPAMBackendUnknown`. Both backends apply the same window
 rules and hand out the lowest free address of the window.
 
 `quicbaas` writes with no condition, so two allocators racing on one pool can
 both get the same address. A failed pool write returns `ErrPoolOperationFailed`.
-Known limitation: atomic allocation waits on a conditional put in the
-go-quicbaas SDK ([architecture.md](architecture.md#quicbaas-concurrency)).
+See [architecture.md](architecture.md#quicbaas-concurrency).
 
 ## Pool Size
 

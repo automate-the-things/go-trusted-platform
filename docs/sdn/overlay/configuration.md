@@ -1,6 +1,6 @@
 # VXLAN Overlay Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-16
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The overlay's configuration and runtime-derived settings.
 
 ## Overview
@@ -21,7 +21,7 @@ sdn:
   # OVS connection (shared by all SDN components)
   ovs:
     socket: "/var/run/openvswitch/db.sock"
-    bridge: "br-int"
+    bridge: "br-fabric"          # the trunk bridge; the overlay does not use it
     datapath: "system"
 
   overlay:
@@ -134,12 +134,6 @@ floor drops.
 | State backend | Applied default | `memory`. The daemon always sets it, and the controller does not read the field |
 | Health check interval | Applied default | 30s |
 | MAC expiration | Applied default | 5m |
-
-### Flow Programming
-
-Flows are currently programmed one FlowMod per call; there is no flow
-batching configuration. Batched OVS transactions are a planned
-optimization.
 
 ## Gateway Configuration (gatewayd)
 
@@ -268,15 +262,14 @@ With `EnableEVPN` and an EVPN manager (`WithEVPNManager`), `AddVNI` with
 `VNIConfig.AdvertiseIMET` joins the VNI's EVI, which originates its Type-3
 route, and `RemoveVNI` leaves it again (see [BGP EVPN](../../bgp/engineering.md#7-evpn)).
 A failed join is logged; the VNI is still added, with `IMETAdvertised` false.
+platformd passes no EVPN manager to its controller.
 
 ## Multi-Host Deployment
 
 Each host sets its own underlay interface; the VTEP IP is
 `overlay.vtep-address`, else the platform `public-ipv4` key
 ([public addresses](../../daemon/configuration.md#public-addresses)). With overlay
-IPsec, each host instead sets
-
-its own `overlay.ipsec.fabric-interface` and `overlay.ipsec.local-address`,
+IPsec, each host instead sets its own `overlay.ipsec.fabric-interface` and `overlay.ipsec.local-address`,
 which are its underlay interface and VTEP IP; `underlay-interface` may be
 left unset.
 
@@ -331,8 +324,8 @@ platformctl sdn overlay vtep list
 
 ### Startup Validation
 
-`Config.Validate()` enforces these invariants when the controller
-starts:
+`Config.Validate()` enforces these invariants when `overlay.New`
+builds the controller:
 
 | Check | Description |
 |-------|-------------|

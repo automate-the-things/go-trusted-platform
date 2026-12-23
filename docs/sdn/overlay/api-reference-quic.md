@@ -1,6 +1,6 @@
 # VXLAN Overlay QUIC API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The overlay opcodes of the platform QUIC protocol.
 
 ## Overview
@@ -56,7 +56,8 @@ type OverlayStatusInfo struct {
 ```
 
 `CreateVNI` takes `OverlayCreateVNIRequest`; its `VLAN` field (0-4094, 0 maps
-no VLAN) reaches the controller's `VNIConfig`.
+no VLAN) reaches the controller's `VNIConfig`. The VNI must lie in the
+environment's block.
 
 List requests carry `limit` and `offset`; a page holds 100 entries by default
 and at most 1000, and a negative offset is refused with `InvalidRequest`. List
@@ -71,8 +72,7 @@ Typed sentinel errors map onto QUIC error frames, including: overlay
 service not available, VTEP/VNI/MAC/tunnel not found, VNI already exists,
 invalid VNI (must be 1-16777215), invalid VLAN (must be 0-4094; answered
 `StatusInvalidArgument`, the class REST answers 400 for), invalid MAC
-address format, and a
-missing or malformed remote VTEP address.
+address format, and a missing or malformed remote VTEP address.
 
 `TunnelStats` takes `{remote_vtep, vni}` (`OverlayTunnelStatsRequest`); a
 VNI of 0 selects the first tunnel to the remote VTEP. It answers

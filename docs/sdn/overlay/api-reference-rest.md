@@ -1,6 +1,6 @@
 # VXLAN Overlay REST API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The overlay REST routes.
 
 ## Overview
@@ -44,7 +44,9 @@ Content-Type: application/json
 `vni` is required (1-16777215) and `vlan` is optional (0-4094). The
 `name` and `labels` fields of `VNIConfig` are accepted and not stored.
 gRPC status codes map to HTTP statuses: `InvalidArgument` is `400`,
-`NotFound` `404`, `Unavailable` `503`.
+`NotFound` `404`, `Unavailable` `503`, `Internal` `500`. Creating a VNI that
+exists or lies outside the environment's block, and deleting an unknown one,
+are `Internal`.
 
 ## Daemon-only REST Endpoints
 
@@ -55,7 +57,7 @@ GET /api/v1/sdn/overlay/status
 ```
 
 Returns the overlay status: node ID, VTEP IP, VTEP/VNI/tunnel/remote-MAC
-counts, health flag, VXLAN port, underlay MTU, and a timestamp.
+counts, health flag, VXLAN port, and a timestamp.
 
 ### VTEP Endpoints
 
@@ -93,7 +95,8 @@ Content-Type: application/json
 
 Creates a VNI. `vni` is required (1-16777215); `vlan` is optional (0-4094,
 0 maps no VLAN). `name` and `labels` are accepted and not stored. Returns
-`201` with the created VNI, or `400` for a VNI or VLAN out of range.
+`201` with the created VNI, `400` for a VNI or VLAN out of range,
+`409` for a VNI that exists, or `500` for one outside the environment's block.
 
 ```http
 DELETE /api/v1/sdn/overlay/vnis/{vni}
@@ -136,6 +139,8 @@ URL-encoded; `vni` is passed as a query parameter.
 |--------|---------|
 | 400 | Invalid VNI / VLAN / MAC / node ID, missing required field |
 | 404 | VTEP, VNI, or MAC not found |
+| 409 | VNI already exists |
+| 500 | Any other controller error, such as a VNI outside the environment's block |
 | 503 | Overlay service not available |
 
 ## See Also
