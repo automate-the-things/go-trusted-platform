@@ -296,6 +296,8 @@ func TestProgrammer_SyncConverges(t *testing.T) {
 		{"port removed", []Bound{onePort}, []string{ep1}, nil, 1},
 		{"second service shares the endpoint", []Bound{bound("web", vipA, ep1), bound("api", vipB, ep1)}, []string{ep1}, []string{ep1}, 1},
 		{"the sharing service leaves", []Bound{bound("web", vipA, ep1)}, []string{ep1}, nil, 1},
+		{"the first is back and takes over the shared flows", []Bound{bound("web", vipA, ep1), bound("api", vipB, ep1)}, []string{ep1}, []string{ep1}, 1},
+		{"it leaves the shared flows to the other", []Bound{bound("api", vipB, ep1)}, nil, []string{ep1}, 1},
 		{"it comes back and the first leaves", []Bound{bound("api", vipB, ep1)}, nil, []string{ep1}, 1},
 		{"an address moves to another service", []Bound{bound("web", vipB, ep2)}, nil, []string{ep2}, 1},
 		{"headless has nothing", []Bound{headless}, nil, nil, 0},
@@ -518,16 +520,21 @@ func TestProgrammer_RefusesConflicts(t *testing.T) {
 	}
 }
 
-// TestProgrammer_CanceledSyncStillRollsBack cancels the context before the
-// install: what was allocated is given back all the same.
+// TestProgrammer_CanceledSyncStillRollsBack cancels the context during an
+// install: what was installed is taken back all the same.
 func TestProgrammer_CanceledSyncStillRollsBack(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
 	p := newTestProgrammer(t, bridge, allocator)
 	kept := bound("web", "198.51.100.10", "192.0.2.11")
 	require.NoError(t, p.Sync(ctx, []Bound{kept}))
-	cancel()
-	require.ErrorIs(t, p.Sync(ctx, []Bound{kept, bound("api", "198.51.100.11", "192.0.2.12")}), context.Canceled)
+	added := bound("api", "198.51.100.11", "192.0.2.12")
+	bridge.failFlow = func(zoneflows.FlowRule) bool {
+		cancel()
+		return true
+	}
+	require.ErrorIs(t, p.Sync(ctx, []Bound{kept, added}), errSwitch)
+	require.ErrorIs(t, p.Sync(ctx, []Bound{kept, added}), context.Canceled)
 	bridge.requireSame(t, allocator, kept)
 }
 
