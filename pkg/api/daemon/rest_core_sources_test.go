@@ -14,9 +14,11 @@
 package daemon
 
 import (
+	"context"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -24,13 +26,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 type (
 	coreSourceAuthFactorPEP struct{ restapi.AuthFactorPEP }
 	coreSourceZones         struct{ gateway.ZoneService }
+	coreSourceOrchestrator  struct{ compute.Orchestrator }
 )
 
 // fullRESTCoreSources sets every source: the golden's, plus the ones the
@@ -154,5 +160,97 @@ func TestNew_SetsEveryRESTCoreSource(t *testing.T) {
 	for i := range typ.NumField() {
 		name := typ.Field(i).Name
 		assert.True(t, keys[name], "New does not set restCoreSources.%s", name)
+	}
+}
+
+// TestNew_MountsRESTCoreGroups builds a daemon with REST on and walks the
+// routes its REST server serves: a group whose service New creates, or takes
+// from the config, must be mounted. The parser test above sees a source New
+// stops setting; this one also sees a gated source New sets to nil.
+func TestNew_MountsRESTCoreGroups(t *testing.T) {
+	// One route of each group, by the source that gates it. The route is
+	// gone when New passes that source as nil.
+	routes := map[string]string{
+		"VPN":             "GET /api/v1/vpn/status",
+		"Registry":        "GET /api/v1/compute/images/status",
+		"Attestation":     "GET /api/v1/attestation/reports",
+		"DeviceService":   "GET /api/v1/devices/count",
+		"DeviceProfiles":  "GET /api/v1/device/profiles",
+		"DeviceTemplates": "GET /api/v1/device/templates",
+		"DeviceAttest":    "POST /api/v1/devices/{id}/attest",
+		"DNS":             "GET /api/v1/dns/zones",
+		"PXE":             "GET /api/v1/pxe/status",
+		"CA":              "GET /api/v1/ca/bundle",
+		"CALifecycle":     "POST /api/v1/ca/init",
+		"TPM":             "GET /api/v1/tpm/info",
+		"Gateway":         "GET /api/v1/sdn/gateway/status",
+		"VTPM":            "GET /api/v1/vtpm/bundles",
+		"NTP":             "GET /api/v1/ntp/status",
+		"Compute":         "GET /api/v1/compute/vms",
+		"TenantManager":   "GET /api/v1/tenants",
+		"Proxy":           "GET /api/v1/proxy/status",
+		"Ceremony":        "GET /api/v1/ceremony/status",
+		"PIV":             "GET /api/v1/piv/devices",
+		"LUKS":            "GET /api/v1/luks/info",
+		"FIDO2":           "GET /api/v1/fido2/devices",
+	}
+	// Groups MountRESTRoutes mounts with or without their source: the walk
+	// shows New mounts them, not that the source is set.
+	ungated := map[string]string{
+		"AppServices":  "GET /api/v1/cache/stats",
+		"SDN":          "GET /api/v1/sdn/bridges",
+		"Zones":        "GET /api/v1/sdn/zones",
+		"Cluster":      "GET /api/v1/cluster/status",
+		"Reporting":    "GET /api/v1/attestation/reports",
+		"TenantServer": "POST /api/v1/tenants/{id}/initial-admin-invitation",
+	}
+	// Sources this test does not check, each with the reason.
+	leftOut := map[string]string{
+		"Logger":        "not a route group",
+		"AuthFactorPEP": "sets the auth factor handlers' policy check and mounts no route",
+		"Overlay":       "needs an App with a QuicBaaS factory, which has no fake",
+		"KMS":           "needs an App with a QuicBaaS factory, which has no fake",
+		"IAM":           "needs an App with a QuicBaaS factory, which has no fake",
+		"IAMPEP":        "needs an App with a QuicBaaS factory, which has no fake",
+		"IAMTokens":     "needs an App with a QuicBaaS factory, which has no fake",
+	}
+	typ := reflect.TypeOf(restCoreSources{})
+	for i := range typ.NumField() {
+		name := typ.Field(i).Name
+		listed := 0
+		for _, m := range []map[string]string{routes, ungated, leftOut} {
+			if _, ok := m[name]; ok {
+				listed++
+			}
+		}
+		assert.Equal(t, 1, listed, "restCoreSources.%s needs one route or one reason", name)
+	}
+
+	config := testConfig(filepath.Join(t.TempDir(), "daemon.sock"))
+	config.EnableREST = true
+	config.ComputeOrchestrator = coreSourceOrchestrator{}
+	config.RegistryService = statusOnlyRegistry{}
+	config.DeviceService = routeTableDeviceService{}
+	config.DeviceProfileService = routeTableDeviceProfiles{}
+	config.DeviceTemplateService = routeTableDeviceTemplates{}
+	config.VTPMService = routeTableVTPM{}
+	config.PlatformTenantManager = &tenant.Manager{}
+	config.PlatformTenantID = iamRESTSystemTenant
+
+	d, err := New(config)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		// The daemon was never started, which Stop reports.
+		if err := d.Stop(context.Background()); err != nil {
+			assert.ErrorIs(t, err, ErrDaemonNotRunning{})
+		}
+	})
+	require.NotNil(t, d.concreteRestServer, "New built no REST server")
+
+	served := testutil.WalkServingRoutes(t, d.concreteRestServer.Router())
+	for _, m := range []map[string]string{routes, ungated} {
+		for source, route := range m {
+			assert.Contains(t, served, route, "New does not mount the %s group", source)
+		}
 	}
 }
