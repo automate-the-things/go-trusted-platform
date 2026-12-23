@@ -557,9 +557,6 @@ func (e ErrSigningKeyUnsupported) Error() string {
 	return fmt.Sprintf("registry: signing key %s cannot sign manifests: %s", e.KeyID, e.Reason)
 }
 
-// MessageError is a typed error carrying a fully formatted message with no
-// underlying cause. It replaces inline formatted-error constructions that do not wrap
-// another error.
 // ErrUnsupportedEnvelopeVersion is returned when a stored encrypted-layer
 // envelope carries a version this build does not read. Found is the version
 // in the envelope, Want the one this build reads.
@@ -572,6 +569,9 @@ func (e *ErrUnsupportedEnvelopeVersion) Error() string {
 	return fmt.Sprintf("registry: unsupported encrypted-layer envelope version %d (this build reads version %d)", e.Found, e.Want)
 }
 
+// MessageError is a typed error carrying a fully formatted message with no
+// underlying cause. It replaces inline formatted-error constructions that do not wrap
+// another error.
 type MessageError struct {
 	Msg string
 }
