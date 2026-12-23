@@ -335,8 +335,8 @@ type stubAuthFactorDirectory struct {
 	// no HasMore and no total, as the pinned embedded role list does.
 	cutAt int
 	// totalCount is answered as the pagination total when set.
-	totalCount int
-	pageSizes  []int // the page size each listing request asked for
+	totalCount  int
+	pageSizes   []int // the page size each listing request asked for
 	userLookups int
 	roleTenants []string
 }
@@ -733,6 +733,45 @@ func TestAuthFactorAPIRest_IssueCertTruncatedRoleList(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A role listing is followed through every page with a distinct token, with
+// no page cap; a repeated token and the request deadline bound it (#3333).
+func TestAuthFactorAPIRest_IssueCertFollowsEveryRolePage(t *testing.T) {
+	paged := func() *stubAuthFactorDirectory {
+		d := newAuthTestDirectory()
+		roles := []sdkiam.Role{{ID: "r-admin", Name: "admin", IsSystem: true}}
+		for i := range 100 {
+			roles = append(roles, sdkiam.Role{ID: "f-" + strconv.Itoa(i), TenantID: "t1", Name: "filler-" + strconv.Itoa(i)})
+		}
+		d.roles = roles
+		d.pageSize = 1
+		return d
+	}
+	issue := func(t *testing.T, dir *stubAuthFactorDirectory) int {
+		h := asCaller(newHandlerWithCA(newAuthTestCA(t)), &stubAuthFactorPEP{allowed: true},
+			AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"admin"}})
+		h.SetDirectory(dir)
+		return issueCertFor(t, h, "bob", generateAuthTestCSRPEM(t, "bob")).Code
+	}
+
+	t.Run("101 pages with distinct tokens", func(t *testing.T) {
+		dir := paged()
+		require.Equal(t, http.StatusCreated, issue(t, dir))
+		assert.Len(t, dir.roleTenants, 101, "every page is read")
+	})
+	t.Run("a repeated token", func(t *testing.T) {
+		dir := paged()
+		dir.repeatToken = true
+		assert.Equal(t, http.StatusForbidden, issue(t, dir))
+		assert.Len(t, dir.roleTenants, 2)
+	})
+	t.Run("a cancelled request", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := listAllRoles(ctx, paged(), "t1")
+		require.ErrorIs(t, err, context.Canceled)
+	})
 }
 
 func TestAuthFactorAPIRest_NewWiresCA(t *testing.T) {
