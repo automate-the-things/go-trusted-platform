@@ -475,6 +475,8 @@ func (h *TenantHandlers) RegisterRoutes(router *mux.Router) {
 
 	// Get by name (before {id} to prevent conflict)
 	router.HandleFunc("/api/v1/tenants/name/{name}", h.guard.RequireCaller(scopeTenantRead, h.handleGetTenantByName)).Methods(http.MethodGet)
+	// The SDK's REST transport and the web service use /by-name/{name}.
+	router.HandleFunc("/api/v1/tenants/by-name/{name}", h.guard.RequireCaller(scopeTenantRead, h.handleGetTenantByName)).Methods(http.MethodGet)
 
 	// Individual tenant operations
 	router.HandleFunc("/api/v1/tenants/{id}", h.ownOrSystem(scopeTenantRead, h.handleGetTenant)).Methods(http.MethodGet)
