@@ -3373,9 +3373,9 @@ endif
 lint-gates: check-insecure-tls check-devcontainer-goproxy
 
 .PHONY: check-devcontainer-goproxy
-## check-devcontainer-goproxy: The module proxy reaches the devcontainer builds only as the BuildKit secret goproxy, never as a build arg or ENV (#2953)
+## check-devcontainer-goproxy: The module and apt proxies reach the devcontainer builds only as the BuildKit secrets goproxy and aptproxy, never as a build arg or ENV (#2953)
 check-devcontainer-goproxy:
-	@echo "$(CYAN)$(BOLD)→ Checking GO_BUILD_PROXY reaches the devcontainer builds only as a secret...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Checking GO_BUILD_PROXY and APT_PROXY reach the devcontainer builds only as secrets...$(RESET)"
 	@env -u MAKEFLAGS -u MAKELEVEL -u GO_BUILD_PROXY -u APT_PROXY bash scripts/devcontainer-goproxy-test.sh
 
 .PHONY: check-insecure-tls
