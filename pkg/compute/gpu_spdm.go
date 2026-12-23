@@ -262,6 +262,10 @@ const (
 	spdmCertChunk        = 0x400
 	spdmMaxMessage       = 0x10000
 
+	// spdmAlgorithmsMinLength is the length of an ALGORITHMS response
+	// without algorithm structure tables.
+	spdmAlgorithmsMinLength = 36
+
 	// The algorithms offered: RSASSA and RSAPSS 2048/3072/4096 and ECDSA
 	// P-256/P-384/P-521; SHA-256/384/512.
 	spdmOfferedAsym = 0x1ff
@@ -406,10 +410,14 @@ func (r *spdmRequester) negotiate(ctx context.Context) error {
 	if resp, err = r.call(ctx, req, spdmAlgorithms); err != nil {
 		return err
 	}
-	if _, err = need(resp, 36, "ALGORITHMS"); err != nil {
+	if _, err = need(resp, spdmAlgorithmsMinLength, "ALGORITHMS"); err != nil {
 		return err
 	}
-	if resp, err = need(resp, int(binary.LittleEndian.Uint16(resp[4:])), "ALGORITHMS"); err != nil {
+	declared := int(binary.LittleEndian.Uint16(resp[4:]))
+	if declared < spdmAlgorithmsMinLength {
+		return &MessageError{Msg: "SPDM ALGORITHMS response declares " + strconv.Itoa(declared) + " bytes, under " + strconv.Itoa(spdmAlgorithmsMinLength)}
+	}
+	if resp, err = need(resp, declared, "ALGORITHMS"); err != nil {
 		return err
 	}
 	r.vca = append(append(r.vca, req...), resp...)

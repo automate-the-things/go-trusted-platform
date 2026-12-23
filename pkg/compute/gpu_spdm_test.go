@@ -327,3 +327,30 @@ func TestCreateWithSpec_DefaultAttestorCollectsSPDMReport(t *testing.T) {
 	assert.Equal(t, GPUReportFormatSPDM, inst.GPUs[0].Report.Format)
 	assert.Equal(t, responder.nonce, inst.GPUs[0].Report.Nonce)
 }
+
+func TestSPDMNegotiate_RefusesMalformedAlgorithmsLength(t *testing.T) {
+	for name, declared := range map[string]uint16{
+		"zero":                  0,
+		"four":                  4,
+		"one under the minimum": 35,
+		"larger than received":  37,
+		"far larger than sent":  0xffff,
+	} {
+		t.Run(name, func(t *testing.T) {
+			responder := newFakeSPDMResponder()
+			requester := &spdmRequester{send: func(_ context.Context, req []byte) ([]byte, error) {
+				resp := responder.handle(req)
+				if req[1] == spdmNegotiateAlgorithms {
+					binary.LittleEndian.PutUint16(resp[4:], declared)
+				}
+				return resp, nil
+			}}
+
+			var err error
+			require.NotPanics(t, func() { err = requester.negotiate(context.Background()) })
+
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, ErrGPUReportUnsupported)
+		})
+	}
+}
