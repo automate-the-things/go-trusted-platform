@@ -170,7 +170,7 @@ func (g *fakeGateway) Admit(_ context.Context, req *gwvpn.AdmissionRequestWire) 
 	if g.lease != nil {
 		return g.lease, nil
 	}
-	return &gwvpn.LeaseWire{ID: "l-1", DeviceID: req.DeviceID, Address: "10.8.0.2/32", DataPlane: req.DataPlane}, nil
+	return &gwvpn.LeaseWire{ID: "l-1", DeviceID: req.DeviceID, Address: "192.0.2.2/32", DataPlane: req.DataPlane}, nil
 }
 
 func (g *fakeGateway) Renew(_ context.Context, id gwvpn.LeaseID, req *gwvpn.RenewalRequestWire) (*gwvpn.LeaseWire, error) {
