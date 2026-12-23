@@ -2542,9 +2542,62 @@ func TestService_CreateZoneFrom_FreesTheName(t *testing.T) {
 	require.NoError(t, svc.CreateZone(ctx, "EXAMPLE.com"), "after a delete")
 }
 
-// TestService_Delete_ReleaseFailureKeepsTheZone: a delete that cannot free
-// the name deletes nothing and can be repeated.
-func TestService_Delete_ReleaseFailureKeepsTheZone(t *testing.T) {
+// TestService_Delete_KeepsTheClaimOfACreate: a delete that still holds the
+// object of a zone deleted before it does not free the name while a create of
+// it is between its look-up and its save, so no second create gets in.
+func TestService_Delete_KeepsTheClaimOfACreate(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	first := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "tenant-a")
+	second := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "tenant-b")
+
+	require.NoError(t, first.CreateZone(ctx, "example.com"))
+	old, err := first.Zone(ctx, "example.com")
+	require.NoError(t, err)
+	require.NoError(t, first.DeleteZone(ctx, "example.com"))
+
+	zones := first.zoneDAO
+	var deleteErr, secondErr error
+	first.zoneDAO = &savingZoneDAO{ZoneDAO: zones, beforeSave: func() error {
+		deleteErr = first.Delete(ctx, old)
+		secondErr = second.CreateZone(ctx, "example.com")
+		return nil
+	}}
+	require.NoError(t, first.CreateZone(ctx, "example.com"))
+
+	require.NoError(t, deleteErr)
+	assert.ErrorIs(t, secondErr, ErrZoneAlreadyExists)
+	zone, err := first.Zone(ctx, "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-a", zone.TenantID)
+}
+
+// TestService_CreateZoneFrom_ReleasesTheClaim: the claim lasts as long as the
+// create; after it the stored zone refuses the name. A claim that cannot be
+// released does not turn a stored zone into a failed create.
+func TestService_CreateZoneFrom_ReleasesTheClaim(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	svc := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "platform")
+
+	require.NoError(t, svc.CreateZone(ctx, "example.com"))
+	assert.False(t, storage.HasGuarded(zoneClaimKey("example.com")))
+	assert.ErrorIs(t, svc.CreateZone(ctx, "example.com"), ErrZoneAlreadyExists)
+	assert.False(t, storage.HasGuarded(zoneClaimKey("example.com")), "after a refused create")
+
+	storage.DeleteError = errors.New("store unavailable")
+	require.NoError(t, svc.CreateZone(ctx, "example.org"))
+	storage.DeleteError = nil
+	assert.True(t, storage.HasGuarded(zoneClaimKey("example.org")))
+	_, err := svc.Zone(ctx, "example.org")
+	require.NoError(t, err)
+}
+
+// TestService_Delete_StoreFailureKeepsTheZone: a delete the store fails
+// deletes nothing and can be repeated.
+func TestService_Delete_StoreFailureKeepsTheZone(t *testing.T) {
 	ctx := context.Background()
 	storage := quicbaas.NewMockStorage()
 	require.NoError(t, storage.Start(ctx))

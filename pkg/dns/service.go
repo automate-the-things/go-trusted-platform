@@ -297,11 +297,8 @@ func (s *Service) Delete(ctx context.Context, zone *entities.Zone) error {
 		return err
 	}
 
-	// Release the name first: if either step fails the zone is still there,
-	// its name still refused by the look-up, and the delete can be repeated.
-	if err := s.releaseZoneClaim(ctx, zone.Name); err != nil {
-		return err
-	}
+	// A stored zone has no claim: a claim found here belongs to a create in
+	// progress, which releases it itself.
 	if err := s.zoneDAO.Delete(ctx, zone); err != nil {
 		return &WrappedError{Msg: "failed to delete zone", Err: err}
 	}
@@ -1187,10 +1184,10 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 // round the check. The service's tenant and the zone's are checked before the
 // name is looked up. The name is claimed with a guarded create in the shared
 // store, so of parallel creates in any number of processes one succeeds;
-// Delete releases the claim, and so does a create that fails. A store that
-// cannot be read is an error and nothing is saved; one without a guarded
-// create is ErrZoneCreateUnguarded. Save, UpdateZone and the record calls
-// still overwrite.
+// the create releases its claim when it ends, and from then on the stored
+// zone refuses the name. A store that cannot be read is an error and nothing
+// is saved; one without a guarded create is ErrZoneCreateUnguarded. Save,
+// UpdateZone and the record calls still overwrite.
 func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
 	if zone == nil {
 		return errors.New("zone is required")
@@ -1219,18 +1216,25 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 	if !claimed {
 		return ErrZoneAlreadyExists
 	}
-	if err := s.saveClaimedZone(ctx, zone, name, id); err != nil {
-		// This call saved nothing: give the name back.
-		if relErr := s.releaseZoneClaim(ctx, name); relErr != nil {
-			return errors.Join(err, relErr)
-		}
+	// Only this call releases the claim it took: a delete that did so could
+	// free the name under another create.
+	err = s.saveClaimedZone(ctx, zone, name, id)
+	relErr := s.releaseZoneClaim(ctx, name)
+	if relErr == nil {
 		return err
+	}
+	if err != nil {
+		return errors.Join(err, relErr)
+	}
+	// The zone is stored, so the create has not failed.
+	if s.params.Config.Logger != nil {
+		s.params.Config.Logger.Error(relErr)
 	}
 	return nil
 }
 
 // saveClaimedZone saves zone under id, the name-derived ID, unless its name
-// is stored already: a configured, registered or older zone has no claim.
+// is stored already: the claim tells only of creates in progress.
 func (s *Service) saveClaimedZone(ctx context.Context, zone *entities.Zone, name string, id uint64) error {
 	stored, err := s.zoneNameStored(ctx, name, id)
 	if err != nil {
@@ -1255,9 +1259,6 @@ const zoneClaimReleaseTimeout = 10 * time.Second
 // releaseZoneClaim frees a zone name for the next create. It runs even when
 // ctx has ended, or an abandoned request would leave the name claimed.
 func (s *Service) releaseZoneClaim(ctx context.Context, name string) error {
-	if s.zoneClaims == nil {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), zoneClaimReleaseTimeout)
 	defer cancel()
 	if err := s.zoneClaims.ReleaseGuarded(ctx, zoneClaimKey(name)); err != nil {
