@@ -1,6 +1,6 @@
 # Unified Architecture: Dependency Stack
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The module dependency stack and the barrier call path, as built. Identifiers in
 > go-qrdb, go-xkms and go-quicbaas belong to those repositories.
 
@@ -20,7 +20,7 @@ go-quicbaas      (service layer: barrier, auth, QUIC transport, SDK)
 go-trusted-platform  (platform: CA, attestation, device management)
 ```
 
-That chain describes where capabilities *originate*, not what the platform is allowed to import. The platform reaches every crypto, key, auth, ceremony, and trust-bootstrap capability through the go-quicbaas SDK alone. Importing `go-xkms`, `go-qrdb`, `go-quicraft`, or `go-truststrap` directly is forbidden everywhere in the repo, including in `_test.go` files, and the rule is machine-enforced by `pkg/arch/layerguard_test.go`, which parses every `.go` file in the module and fails with a `file:line` report naming the sanctioned SDK replacement. See [../CLAUDE.md](../CLAUDE.md) for the full layer-ownership table and the canonical `Security().*` entry point for each capability.
+That chain describes where capabilities *originate*, not what the platform is allowed to import. The platform reaches every crypto, key, auth, ceremony, and trust-bootstrap capability through the go-quicbaas SDK alone. Importing `go-xkms`, `go-qrdb`, `go-quicraft`, or `go-truststrap` directly is forbidden everywhere in the repo, including in `_test.go` files. `github.com/awnumar/memguard` is forbidden too: locked memory comes from `pkg/memguard`, which holds an SDK secure buffer. `pkg/arch/layerguard_test.go` enforces the rule: it parses every `.go` file in the module and fails with a `file:line` report naming the SDK replacement.
 
 ### The real go.mod dependency set
 
@@ -29,11 +29,11 @@ The four-layer chain understates what the module actually declares. The full set
 | Module | In go.mod as | Reached how |
 |--------|--------------|-------------|
 | `go-quicbaas/sdk/go` | direct | Imported directly; the single sanctioned runtime path |
-| `go-quicbaas` | direct | Imported directly for the `api/proto` protobuf types in the daemon services |
+| `go-quicbaas` | direct | Imported directly for the `api/proto` protobuf types (`pkg/api/daemon`, `pkg/cli/commands/kms`, `sdk/go`), and for `pkg/iam` (`pkg/api/daemon`), `pkg/service` (`pkg/storage/quicbaas`) and `pkg/errors` (`pkg/webservice/v1/rest/iam`) |
 | `go-trusted-platform/sdk/go` | direct (`replace` → `./sdk/go`) | This repository's own Go SDK |
 | `trusted-firmware/sdk/go` | direct | Imported directly for AVR attestation (`pkg/firmware/avr/attestation`) |
-| `go-codec` | direct | Imported directly (`pkg/api/daemon/daemon.go` and the QUIC/REST services) |
-| `go-luks2` | direct | Imported directly (`pkg/firstboot`, `pkg/boot/commands`, `pkg/installer`, `pkg/app/backends`, `pkg/storage`, `pkg/cli/commands`) |
+| `go-codec` | direct | Imported directly (`pkg/api/daemon/daemon.go`, and `sdk/go/wire/quicwire` in the SDK module) |
+| `go-luks2` | direct | Imported directly (`pkg/app/backends`, `pkg/boot/commands`, `pkg/cli/commands`, `pkg/cli/commands/luks`, `pkg/firstboot`, `pkg/installer`, `pkg/storage/drive`, `pkg/storage/luks`) |
 | `go-xkms`, `go-xkms/sdk/go` | indirect | **Never imported.** Present because the `quicbaas/sdk/go/xkms/*` type-alias re-exports resolve into them |
 | `go-qrdb`, `go-qrdb/sdk/go` | indirect | **Never imported.** Reached only through the SDK |
 | `go-quicraft` | indirect | **Never imported.** Consensus is reached through the SDK |
@@ -55,7 +55,7 @@ Foundation layer providing embedded database and system-level utilities.
 - Barrier storage encryption (encrypt-at-rest for all data)
 - Shamir secret sharing implementation
 - OpenSSL configuration parsing (`pkg/system`)
-- Transport abstractions: gRPC, QUIC, REST, MCP, embedded
+- Transport abstractions: gRPC, QUIC, REST, MCP, Unix socket, embedded
 
 **Key interfaces:**
 - `transport.BarrierClient` -- barrier lifecycle operations (init, seal, unseal, rekey)
@@ -69,6 +69,7 @@ Key Management Services layer implementing secure key and certificate storage.
 - Software cryptographic backend (asymmetric + symmetric operations)
 - TPM 2.0 backend for hardware-bound key operations
 - PKCS#11 backend for HSM integration
+- Cloud KMS backends (AWS KMS, Azure Key Vault, Google Cloud KMS) and Vault
 - Certificate store with pluggable storage backends
 - Key generation, signing, verification, encryption
 - Platform password management for TPM sealing
@@ -83,7 +84,7 @@ Key Management Services layer implementing secure key and certificate storage.
 Backend-as-a-Service layer providing service orchestration and SDK.
 
 **Capabilities provided:**
-- QuicBaaS SDK client (`sdk/go/Client`) wrapping go-qrdb transports
+- QuicBaaS SDK client (`Client` in `sdk/go`) over embedded, gRPC, QUIC, REST, MCP and Unix-socket transports
 - Barrier lifecycle management via SDK
 - IAM / authentication / token validation
 - Object storage service
@@ -93,8 +94,7 @@ Backend-as-a-Service layer providing service orchestration and SDK.
 
 **Key interfaces:**
 - `quicbaassdk.Client` -- SDK entry point; barrier lifecycle is reached via `Security().Barrier()`
-- `service.ServiceInterface` -- platform service abstraction
-- `client/objectstorage` -- object storage client
+- `sdk/go/client/objectstorage` -- object storage client
 
 ### go-trusted-platform
 
@@ -139,15 +139,15 @@ Pebble storage                          -- encrypted data at rest
 ### Initialization
 
 1. `BarrierGRPCService.Init()` receives the gRPC request
-2. If `threshold >= 2`, delegates to `barrier.Manager.InitializeShamir()`
+2. If the threshold is at least `barrier.MinShamirThreshold` (2), delegates to `barrier.Manager.InitializeShamir()`; otherwise to `Manager.Initialize()`, which creates one key
 3. Manager calls the SDK barrier client's `BarrierInitializeShamir()` (reached via `Security().Barrier()`)
 4. go-qrdb generates Shamir shares and encrypts the barrier key
-5. Shares are returned through the stack to the gRPC client
+5. The shares are sealed to the enrolled security officers, one officer per share. The response carries only the strategy, the threshold and the share counts; each officer claims their own share afterwards
 
 ### Unseal
 
 1. `BarrierGRPCService.Unseal()` checks `barrier.Config.IsShamir()`
-2. Shamir mode: calls `Manager.UnsealWithShare()` for each share
+2. Shamir mode: one call submits one share through `Manager.UnsealWithShare()`; the barrier opens when the threshold is reached
 3. Single-key mode: calls `Manager.Unseal()` with the master secret
 4. Manager delegates to the SDK barrier client
 5. go-qrdb reconstructs the encryption key and unlocks storage
@@ -182,10 +182,9 @@ The platform selects backends at startup based on configuration. Multiple backen
 
 Object storage is portable behind a single interface shape, but the platform never imports go-objstore to get there. `pkg/store/object/objstore_adapter.go` wraps the SDK's `quicbaas/sdk/go/client/objectstorage` client and presents it as the `ObjectStorage` interface re-exported from `quicbaas/sdk/go/xkms`, which is the interface the CA expects:
 
-| Data Type | Owning Layer | Platform reaches it via | Backend Options |
-|-----------|--------------|-------------------------|-----------------|
-| Keys | go-xkms | `Security().KMS()` | File, Memory, TPM NVRAM |
-| Certificates | go-xkms certstore | `Security().Certificate()` | File, Memory, object storage |
-| Barrier data | go-qrdb (Pebble) | `Security().Barrier()` | Local embedded DB |
-| Objects | go-objstore interface shape | `pkg/store/object` adapter over the SDK objectstorage client | Local FS, S3, Azure Blob, GCS |
-| Configuration | go-quicbaas | SDK | Embedded or remote QRDB |
+| Data Type | Owning Layer | Platform reaches it via |
+|-----------|--------------|-------------------------|
+| Keys | go-xkms | `Security().KMS()` |
+| Certificates | go-xkms certstore | `Security().Certificate()` |
+| Barrier data | go-qrdb (Pebble) | `Security().Barrier()` |
+| Objects | go-objstore interface shape | `pkg/store/object` adapter over the SDK objectstorage client |
