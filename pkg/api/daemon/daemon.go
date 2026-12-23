@@ -1643,7 +1643,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				core.IAMPEP = restiam.NewQuicBaaSPEPAdapter(sdkPEP)
 			}
 			core.IAMTokens = iamTokenService
-			core.IAM = NewIAMRESTAdapter(iamService)
+			iamAdapter := NewIAMRESTAdapter(iamService)
+			core.IAM = iamAdapter
+			// Auth-factor issuance for another user is checked against
+			// the same IAM directory (#3333).
+			core.AuthFactorDirectory = iamAdapter
 		}
 		// The tenant routes share the manager every transport uses. The
 		// owner-invitation route runs the tenant gRPC server's RPC, so REST

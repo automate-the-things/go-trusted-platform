@@ -99,10 +99,13 @@ type RESTServer struct {
 	iamTokens             *IAMTokenService
 	// authFactorHandlers serves the auth-factor routes SetCAHolder mounts;
 	// authFactorPEP is the IAM PEP that decides their certificate issuance
-	// (SetAuthFactorPEP), guarded by authFactorMu.
-	authFactorMu       sync.Mutex
-	authFactorHandlers *restapi.AuthFactorHandlers
-	authFactorPEP      restapi.AuthFactorPEP
+	// (SetAuthFactorPEP) and authFactorDirectory the IAM directory that
+	// issuance for another user is checked against
+	// (SetAuthFactorDirectory), guarded by authFactorMu.
+	authFactorMu        sync.Mutex
+	authFactorHandlers  *restapi.AuthFactorHandlers
+	authFactorPEP       restapi.AuthFactorPEP
+	authFactorDirectory restapi.AuthFactorDirectory
 	// registryMaxPushBytes overrides the image push body cap when non-zero.
 	registryMaxPushBytes int64
 }
@@ -602,6 +605,7 @@ func (s *RESTServer) SetCAHolder(holder *CAHolder, guard *restapi.ScopeGuard) {
 	authFactorHandlers := restapi.NewAuthFactorHandlers(nil, s.logger).WithCASource(authFactorSource)
 	s.authFactorMu.Lock()
 	authFactorHandlers.SetAuthorization(s.authFactorPEP, authFactorPrincipal)
+	authFactorHandlers.SetDirectory(s.authFactorDirectory)
 	s.authFactorHandlers = authFactorHandlers
 	s.authFactorMu.Unlock()
 	// Issuance runs behind the REST scope guard: authorize authenticates the
@@ -650,6 +654,19 @@ func (s *RESTServer) SetAuthFactorPEP(pep restapi.AuthFactorPEP) {
 	s.authFactorPEP = pep
 	if s.authFactorHandlers != nil {
 		s.authFactorHandlers.SetPEP(pep)
+	}
+}
+
+// SetAuthFactorDirectory hands the auth-factor handlers the IAM directory
+// that certificate issuance for another user is checked against: the target
+// user's tenant and the caller's roles. Called before or after SetCAHolder;
+// a nil dir leaves issuance for another user refused.
+func (s *RESTServer) SetAuthFactorDirectory(dir restapi.AuthFactorDirectory) {
+	s.authFactorMu.Lock()
+	defer s.authFactorMu.Unlock()
+	s.authFactorDirectory = dir
+	if s.authFactorHandlers != nil {
+		s.authFactorHandlers.SetDirectory(dir)
 	}
 }
 

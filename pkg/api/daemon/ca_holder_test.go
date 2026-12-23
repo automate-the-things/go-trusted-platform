@@ -172,6 +172,70 @@ func TestCAHolder_AuthFactorRoutesFollowTheHolder(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, issue())
 }
 
+// TestCAHolder_AuthFactorDirectoryIsWired pins that SetAuthFactorDirectory
+// reaches the auth-factor handlers whether it is called before or after
+// SetCAHolder: an administrator's request for another user of its tenant
+// passes authorization (and then fails on its CSR, 400) only with the
+// directory wired, and is refused with 403 without one.
+func TestCAHolder_AuthFactorDirectoryIsWired(t *testing.T) {
+	issue := func(server *RESTServer) int {
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/v1/users/bob/factors/mtls/issue-cert",
+			strings.NewReader(`{"csr_pem":"not-a-pem"}`))
+		req.Header.Set("Content-Type", "application/json")
+		caller := &platformtoken.AuthorizedContext{Subject: "carol", TenantID: "t1", Roles: []string{"admin"}}
+		req = req.WithContext(context.WithValue(req.Context(), restCallerKey{}, caller))
+		w := httptest.NewRecorder()
+		server.router.ServeHTTP(w, req)
+		return w.Code
+	}
+	newServer := func(t *testing.T) *RESTServer {
+		config := DefaultConfig()
+		service, err := NewService(config)
+		require.NoError(t, err)
+		server, err := NewRESTServer(config, service, slog.Default())
+		require.NoError(t, err)
+		server.SetAuthFactorPEP(allowingAuthFactorPEP{})
+		return server
+	}
+
+	t.Run("no directory", func(t *testing.T) {
+		server := newServer(t)
+		server.SetCAHolder(NewCAHolder(lifecycleCA(t)), nil)
+		assert.Equal(t, http.StatusForbidden, issue(server))
+	})
+	t.Run("directory before the holder", func(t *testing.T) {
+		server := newServer(t)
+		dir := &tenantDirectory{}
+		server.SetAuthFactorDirectory(dir)
+		server.SetCAHolder(NewCAHolder(lifecycleCA(t)), nil)
+		assert.Equal(t, http.StatusBadRequest, issue(server))
+		assert.Equal(t, 1, dir.lookups)
+	})
+	t.Run("directory after the holder", func(t *testing.T) {
+		server := newServer(t)
+		server.SetCAHolder(NewCAHolder(lifecycleCA(t)), nil)
+		require.Equal(t, http.StatusForbidden, issue(server))
+		dir := &tenantDirectory{}
+		server.SetAuthFactorDirectory(dir)
+		assert.Equal(t, http.StatusBadRequest, issue(server))
+		assert.Equal(t, 1, dir.lookups)
+	})
+}
+
+// tenantDirectory is an auth-factor IAM directory that holds every asked
+// user in the asked tenant and lists the system admin role.
+type tenantDirectory struct{ lookups int }
+
+func (d *tenantDirectory) GetUser(_ context.Context, tenantID, userID string) (*sdkiam.User, error) {
+	d.lookups++
+	return &sdkiam.User{ID: userID, TenantID: tenantID}, nil
+}
+
+func (d *tenantDirectory) ListRoles(context.Context, string, *sdkiam.ListRolesRequest) (*sdkiam.ListRolesResponse, error) {
+	return &sdkiam.ListRolesResponse{Roles: []sdkiam.Role{{ID: "r-admin", Name: "admin", IsSystem: true}}}, nil
+}
+
 // allowingAuthFactorPEP is an IAM PEP that allows every check.
 type allowingAuthFactorPEP struct{}
 

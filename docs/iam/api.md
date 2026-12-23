@@ -292,6 +292,30 @@ allocates a VLAN, a bridge, a keyspace and a DEK
 ([`docs/tenant/`](../tenant/)). Two routes, one word, two meanings — raised as an
 owner question.
 
+### Auth-factor client certificates
+
+`POST /api/v1/users/{id}/factors/mtls/issue-cert` signs a client-auth
+certificate for user `{id}` (`pkg/api/rest/auth_factor_handlers.go`). The
+caller needs scope `authfactor:enroll` and the IAM PEP's grant of
+`authfactor:enroll`; on top of that:
+
+1. **The certificate names the path user and nothing else.** The CSR is
+   parsed and its signature checked before the CA is called. Its subject
+   must carry exactly one common name, equal to `{id}`, and it must request
+   no subject alternative name (DNS, email, IP, URI or any other). Anything
+   else answers 400 (`invalid csr subject`) and nothing is signed.
+2. **Another user must be in the caller's tenant.** For any `{id}` but the
+   caller's own, the IAM directory must return `{id}` as a user of the
+   caller's tenant. An unknown user, a user of another tenant, a lookup
+   fault, a caller with no tenant or a daemon with no IAM directory answers
+   403. The caller's own enrolment needs no lookup.
+3. **The built-in `user` role enrols only its holder.** For another user,
+   the caller's role values are matched, by role id or name, against the
+   tenant's roles (system roles included, every page). A value is dropped
+   when it is the system role `user`, a role that is not a system role but
+   is named `user`, `admin` or `so`, or no role at all; the PEP is asked with
+   what is left. Nothing left, or a role listing fault, answers 403.
+
 ---
 
 ## 7. The WebAuthn user mirror

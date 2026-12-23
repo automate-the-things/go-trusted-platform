@@ -89,9 +89,12 @@ type RESTCoreRoutes struct {
 
 	CA            *CAHolder
 	AuthFactorPEP restapi.AuthFactorPEP
-	CALifecycle   platformv1.CAServiceServer
-	TPM           platformv1.TPMServiceServer
-	KMS           restapi.KMSService
+	// AuthFactorDirectory is the IAM directory auth-factor issuance for
+	// another user is checked against; nil refuses it.
+	AuthFactorDirectory restapi.AuthFactorDirectory
+	CALifecycle         platformv1.CAServiceServer
+	TPM                 platformv1.TPMServiceServer
+	KMS                 restapi.KMSService
 
 	// IAM gates the IAM group; IAMTokens and IAMPEP ride with it.
 	IAM       restiam.IAMClient
@@ -183,6 +186,9 @@ func mountRESTCoreRoutes(server *RESTServer, c *RESTCoreRoutes, guard *restapi.S
 	server.SetCAHolder(c.CA, guard)
 	if c.AuthFactorPEP != nil {
 		server.SetAuthFactorPEP(c.AuthFactorPEP)
+	}
+	if c.AuthFactorDirectory != nil {
+		server.SetAuthFactorDirectory(c.AuthFactorDirectory)
 	}
 	server.SetCALifecycle(c.CALifecycle, guard)
 	server.SetTPMHandlers(c.TPM, guard)
