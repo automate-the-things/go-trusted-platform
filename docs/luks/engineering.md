@@ -153,7 +153,9 @@
 `ErrLUKSTokenMissing` and `LUKSTokenWriteError{Slot, Err, RollbackErr}` (§2.8).
 `LUKSTokenWriteError` unwraps to the write error and, when the keyslot could
 not be removed either, to the rollback error; its message then says the keyslot
-is still on the volume. None has a dedicated transport mapping, so each
+is still on the volume. `ErrLUKSFIDO2NotWired`, `ErrLUKSTPMNotWired` and
+`ErrLUKSHardwareUnavailable` alias the API's sentinels and answer 503 /
+`Unavailable`. The others have no dedicated transport mapping, so each
 surfaces as 500 / `Internal`.
 
 ### SDK and CLI
