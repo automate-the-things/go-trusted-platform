@@ -197,6 +197,22 @@ pack "$TMP/a"
 pack "$TMP/b"
 failing od "a failed read of the gzip signature exits 2" ""
 
+# A match in one form of a tarball does not hide that the other could not be
+# read: this grep is the real one, but the compressed file is absent to it. Only
+# the string that matches is given, as one that does not fails the scan anyway.
+stub grep <<EOF
+for arg; do
+	shift
+	case \$arg in */$server) arg=\$arg.absent ;; esac
+	set -- "\$@" "\$arg"
+done
+exec "$(command -v grep)" "\$@"
+EOF
+PATH=$TMP/stub-grep:$PATH expect "a leak beside a failed scan is named and exits 2" 2 \
+	"leaks a/$server checkout /work/leg-a/go-trusted-platform
+leaks b/$server checkout /work/leg-a/go-trusted-platform" -- \
+	--checkout /work/leg-a/go-trusted-platform "$TMP/a" "$TMP/b"
+
 # With no builder option the strings are the job's own: the git top level (the
 # working directory outside a checkout), $HOME, `id -un` and `uname -n`.
 stub id <<<'[ "$*" = -un ] && echo own-builder'

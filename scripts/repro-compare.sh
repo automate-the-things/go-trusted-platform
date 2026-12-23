@@ -147,7 +147,7 @@ is_gzip() {
 }
 
 scan() {
-	local side=$1 dir=$2 f i rc
+	local side=$1 dir=$2 f i p rc leaked
 	local -a in
 	shift 2
 	for f in "$@"; do
@@ -166,13 +166,21 @@ scan() {
 		*) trouble "cannot tell whether $side/$f is a gzip file" ;;
 		esac
 		for i in "${!FORBID_VALUE[@]}"; do
-			rc=0
-			grep -qaF -- "${FORBID_VALUE[$i]}" "${in[@]}" || rc=$?
-			case $rc in
-			0) report leaks "$side/$f" "${FORBID_KIND[$i]}" "${FORBID_VALUE[$i]}" ;;
-			1) ;;
-			*) trouble "cannot scan $side/$f for the ${FORBID_KIND[$i]} (grep exit $rc)" ;;
-			esac
+			# One grep an input, and no -q: a match must not hide a
+			# failure to read, nor a failure a match in the other input.
+			leaked=0
+			for p in "${in[@]}"; do
+				rc=0
+				grep -aF -- "${FORBID_VALUE[$i]}" "$p" >/dev/null || rc=$?
+				case $rc in
+				0) leaked=1 ;;
+				1) ;;
+				*) trouble "cannot scan $side/$f for the ${FORBID_KIND[$i]} (grep exit $rc)" ;;
+				esac
+			done
+			if ((leaked)); then
+				report leaks "$side/$f" "${FORBID_KIND[$i]}" "${FORBID_VALUE[$i]}"
+			fi
 		done
 	done
 }
