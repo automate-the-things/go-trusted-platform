@@ -1,6 +1,6 @@
 # Certificate Lifecycle -- Operator Runbook
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How platformd issues, registers and renews its managed TLS certificates (`pkg/app` cert targets and the renewal job).
 
 How the platform issues, deploys, and renews TLS certificates for
@@ -17,15 +17,14 @@ intervene when the automatic flow needs a nudge.
 3. Each managed cert is registered as a `CertTarget` in
    `app.CertTargets`.
 4. A single scheduler job `platform.cert-renewal.<nodeID>` fires
-   daily at 02:00 (configurable), sweeps the registry, and
-   re-issues anything within 30 days of expiry (configurable). It is
-   registered only on the embedded deployment; a node backed by a remote
-   go-quicbaas schedules no renewal (#1173, see
+   daily at 02:00, sweeps the registry, and re-issues anything within
+   30 days of expiry. It is registered only on the embedded deployment;
+   a node backed by a remote go-quicbaas schedules no renewal (see
    [Where the renewal job runs](#where-the-renewal-job-runs)).
 5. The job is pinned to its owning node via `NodeAffinity` so
    a 3-node cluster renews each node's own certs independently.
 
-## Identities managed today
+## Managed identities
 
 | Kind | Where configured | Issuance trigger |
 |---|---|---|
@@ -46,8 +45,8 @@ Created once per node by `RegisterCertRenewal` during
 Name:         platform.cert-renewal.<nodeID>
 Handler:      platform.cert-renewal
 JobType:      Recurring
-Schedule:     "0 2 * * *"       (02:00 daily, configurable)
-NodeAffinity: <nodeID>          (P1 scheduler gate)
+Schedule:     "0 2 * * *"       (02:00 daily)
+NodeAffinity: <nodeID>          (runs on this node only)
 OwnerType:    System
 Timeout:      30m
 MaxRetries:   3
@@ -55,8 +54,8 @@ MaxRetries:   3
 
 **`NodeAffinity` is mandatory** for correctness. Without it, in a
 3-node cluster the scheduler would fire the job on all three nodes
-simultaneously (see `docs/architecture/bmc-tls.md`
-Cluster scheduling).
+simultaneously (see "Cluster scheduling" in
+[BMC TLS](../architecture/bmc-tls.md)).
 
 ## Boot wiring
 
@@ -212,23 +211,15 @@ stopped. Both properties matter because this runs unattended, once a day.
 | Job timeout | 30m | `DefaultCertRenewalTimeout` or `CertRenewalRegistration.Timeout` |
 | Max retries | 3 | `CertRenewalRegistration.MaxRetries` |
 
-Override at boot via the `CertRenewalRegistration` passed to
-`RegisterCertRenewal`. Platform config hooks for these are
-follow-up wiring.
+These are Go constants and `CertRenewalRegistration` fields passed to
+`RegisterCertRenewal`; no platform configuration key sets them.
 
-⚠️ **The stored job is preserved, not reconciled.** The renewal *threshold* lives
-in the handler closure, which is rebuilt every boot, so changing it takes effect
-on restart. The **schedule, timeout and max-retries** are baked into the
-scheduler job when it is first created, and a later boot leaves that job alone —
-so editing them and restarting has no effect. Boot now logs a WARN naming both
-the stored and the configured value when they differ; until then this was
-entirely silent.
-
-Updating the stored job in place needs the scheduler's `UpdateJob`, whose
-`JobUpdateParams` type is not re-exported through `go-quicbaas/sdk/go`, and the
-platform may only import `sdk/go`. Filed upstream. There is no operator
-workaround on any deployment: the `platformctl scheduler` commands cannot reach
-this job (see below).
+**The stored job is preserved, not reconciled.** The renewal *threshold* lives
+in the handler closure, which is rebuilt every boot. The **schedule, timeout and
+max-retries** are stored in the scheduler job when it is first created, and a
+later boot leaves that job alone. When the stored values differ from the ones
+the running build registers, boot logs a WARN naming both. The
+`platformctl scheduler` commands cannot reach this job (see below).
 
 ## Where the renewal job runs
 
@@ -245,10 +236,8 @@ transport the storage client holds no in-process service: `Client.Service()`
 only the SDK client. `CertManagementScheduler()` then returns nil, and boot logs
 `certificate renewal NOT scheduled: no scheduler engine available` and returns
 before registering either the job or its handler. Every managed certificate on
-that node runs to expiry. This is issue #1173, blocked on go-quicbaas#1951: a
-remote scheduler client cannot register a job handler. There is no
-`platform.cert-renewal.<nodeID>` job for the remote scheduler to list, trigger,
-pause or update.
+that node runs to expiry. There is no `platform.cert-renewal.<nodeID>` job for
+the remote scheduler to list, trigger, pause or update.
 
 On the embedded deployment the job exists, but the `platformctl scheduler`
 commands cannot reach it. They take a different path:
@@ -268,11 +257,11 @@ target's due rule in `pkg/app/bmc_cert.go`); being inside the renewal threshold
 does not trigger it. Registering the job does not run the sweep. A restarted
 node keeps serving a near-expiry certificate until the next scheduled sweep.
 
-So, today, on either deployment:
+So, on either deployment:
 
 - **Renew now:** there is no way. On an embedded node the next 02:00 sweep
   renews every certificate inside its threshold; on a remote-backed node
-  nothing does (#1173).
+  nothing does.
 - **Pause renewals:** there is none. On an embedded node the job stays on the
   in-process engine for the life of the process.
 
@@ -280,20 +269,15 @@ So, today, on either deployment:
 
 ### Trigger an immediate renewal (no wait for the cron tick)
 
-Not available on any deployment today
+Not available on any deployment
 ([Where the renewal job runs](#where-the-renewal-job-runs)): the embedded
 transport has no scheduler handlers, and a remote-backed node registers no
-renewal job (#1173). Once the embedded handlers land, the workflow is to find the
-node's job by its name, `platform.cert-renewal.<nodeID>`, run it outside its
-schedule and read the result:
+renewal job.
 
-```bash
-platformctl scheduler list
-platformctl scheduler trigger <job-id>
-platformctl scheduler history <job-id> -o json
-```
+### Read the outcome of a sweep
 
-The handler's JSON payload (in `JobResult.Output`) lists per-target
+The handler logs `cert-renewal sweep: N renewed, N skipped, N failed (of N targets)`.
+Its JSON payload (in `JobResult.Output`) lists per-target
 outcomes:
 
 ```json
@@ -306,69 +290,58 @@ outcomes:
 
 ### Pause renewals on a specific node (maintenance)
 
-Each node's renewal job carries its nodeID in its name. There is no way to pause
-it yet: the embedded transport rejects the scheduler CLI, and a remote-backed
-node has no job to pause (#1173). Once the embedded handlers land:
+Not available. The embedded transport rejects the scheduler CLI, and a
+remote-backed node has no job to pause.
+
+### Replace a BMC certificate by hand
+
+No command renews one managed certificate ahead of its threshold. For a BMC you
+can upload a certificate and key of your own:
 
 ```bash
-platformctl scheduler pause <job-id>
-platformctl scheduler resume <job-id>
-```
-
-### Force a specific cert to renew (bypass threshold)
-
-No direct CLI yet -- workaround: set the threshold temporarily on a
-one-shot run. Or: trigger the job after artificially aging the cert
-in the registry (future: `platformctl cert target renew <name>`).
-
-For BMC certs specifically:
-
-```bash
-# platformctl bmc cert replace uploads the given certificate and key
-# to the BMC directly; it bypasses the registry, the scheduler and ACME.
+# Uploads the given certificate and key to the BMC directly; it bypasses
+# the registry, the scheduler and ACME.
 platformctl bmc cert replace \
     --profile-id <id> \
     --cert <path> --key <path>
 ```
 
+The command selects the backend in `auto` mode, so it refuses a Supermicro BMC
+with `ErrAutoCertCGIGated`.
+
 ### Rotate all certs on a node
 
-There is no procedure for this today. Restarting platformd does **not** renew
+There is no procedure for this. Restarting platformd does **not** renew
 near-expiry webservice or BMC certificates: boot reuses every such certificate
 the CA already holds, and reissues a BMC certificate only when it is unreadable
 or does not match the configured issuer and identity
 ([Where the renewal job runs](#where-the-renewal-job-runs)). Otherwise boot
-issues a certificate only where none exists. Early renewal waits on the scheduler CLI
-reaching the job on the embedded deployment; a remote-backed node does not renew
-at all (#1173).
+issues a certificate only where none exists.
 
 The exception is the daemon's own TLS server identity. At every start
-`provisionDaemonIdentity` (`pkg/daemon/commands/provision_identity.go:98`)
+`provisionDaemonIdentity` (`pkg/daemon/commands/provision_identity.go`)
 reuses the held certificate only while `daemonServerCertCurrent`
-(`provision_identity.go:392`) finds it outside the 30-day `renewalThreshold`
-(`pkg/daemon/commands/serve.go:1807`), still covering the required SANs and
-chaining to the CA; otherwise `daemonServerIdentity` (`provision_identity.go:198`)
+finds it outside the 30-day `renewalThreshold`
+(`pkg/daemon/commands/serve.go`), still covering the required SANs and
+chaining to the CA; otherwise `daemonServerIdentity`
 issues a new one into the other slot and retires the old slot
 (`TestProvisionDaemonIdentity_RenewsNearExpiryIntoTheOtherSlot`,
-`pkg/daemon/commands/provision_identity_test.go:537`). A restart inside that
+`pkg/daemon/commands/provision_identity_test.go`). A restart inside that
 window therefore renews the daemon TLS certificate.
 
 ## Troubleshooting
 
 ### `ErrAutoCertCGIGated` on Supermicro BMC
 
-The platform detected a Supermicro BMC and `auto` mode resolved to
-the SMC-CGI backend, but `allow_cgi_fallback` is disabled (default).
+The BMC was detected as Supermicro, so `auto` mode resolved to the SMC-CGI
+backend, which `auto` does not use by default (`bmc.Config.AllowCGIFallback` is
+false).
 
-Fix: either
+Pin the backend in platformd's `bmc:` block:
 
-1. Pin the backend explicitly via `bmc.backend: redfish` (works on
-   X11+ where Redfish CertificateService is reliable), or
-2. Pin to `bmc.backend: smc-cgi` (opt into the CGI path for this
-   BMC; bypasses the gate), or
-3. Run the X10 hardware validation procedure at
-   `docs/operations/x10-smc-cgi-validation.md` and set
-   `bmc.allow_cgi_fallback: true` for the validated BMC.
+- `backend: redfish` where the BMC's Redfish CertificateService works, or
+- `backend: smc-cgi` for the CGI path. Validate the board and firmware first with
+  the [X10 validation procedure](x10-smc-cgi-validation.md).
 
 ### `ErrRotationReverted` / `ErrRotationCatastrophic` in logs
 
@@ -382,27 +355,26 @@ Operator intervention required for catastrophic case.
 
 Inspect the JSON payload for per-target errors. Common causes:
 
-- ACME rate limit hit -- the next daily sweep retries (a manual trigger is not
-  available yet; see [Where the renewal job runs](#where-the-renewal-job-runs))
+- ACME rate limit hit -- the next daily sweep retries
 - BMC unreachable -- network issue; next tick will retry
-- Local CA unavailable -- platform CA service not ready; check
-  `platformctl ca info`
+- Local CA unavailable (webservice and daemon targets) -- platform CA service
+  not ready; check `platformctl ca info`
 
 ### Renewal job exists but never fires
 
 On a remote-backed node the job never exists: look for
-`certificate renewal NOT scheduled` in the boot log (#1173). On an embedded node:
+`certificate renewal NOT scheduled` in the boot log. On an embedded node:
 
-- Check `allow_cgi_fallback` if BMCs are involved
 - Check that `NodeAffinity` matches the node's current ID
   (hostname change after boot would leave an orphaned job)
 - Verify the node is reachable by the scheduler (not a leader gap
   -- node-affine jobs bypass the leader check)
 
-### Job fires but all targets report "skipped: not due"
+### Every target is `skipped`
 
-Working as intended -- all managed certs have more than
-`Threshold` time left.
+Working as intended: no managed certificate is inside the threshold, and no
+target reported itself due for another reason. The DEBUG line
+`cert-renewal: not due` names each one.
 
 ## Under the hood
 
@@ -422,8 +394,7 @@ Code paths:
 
 ## Related docs
 
-- `docs/architecture/bmc-tls.md` -- overall architecture
-- `docs/architecture/bmc-tls.md` Cluster scheduling -- scheduler clustering semantics
-- `docs/bmc/engineering.md` §3 -- BMC YAML schema
-- `docs/bmc/user.md` -- BMC admin tasks
-- `docs/operations/x10-smc-cgi-validation.md` -- X10 hardware cert path runbook
+- [BMC TLS architecture](../architecture/bmc-tls.md), including "Cluster scheduling"
+- [BMC engineering](../bmc/engineering.md) §3: the `bmc:` YAML schema
+- [BMC administration](../bmc/user.md)
+- [X10 CGI certificate validation](x10-smc-cgi-validation.md)

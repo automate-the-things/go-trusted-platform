@@ -1,25 +1,28 @@
 # Single-Node Deployment Profile
 
-All services (control-plane + gateway + compute data plane) collocated
-on a single host. Used as the **default** when `platformctl iso create`
-is invoked with no flags.
+The whole platform on one host. `default.yaml` is the **default** template
+when `platformctl iso create` is invoked with no flags.
 
-## Status
+## What the template sets up
 
-`default.yaml` is the shipped single-node reference config. It enables:
-
-- `platformd` in server mode with CA, ACME, DNS authoritative, IAM,
-  KMS, QuicBaaS standalone (local pebble, no Raft)
-- `gatewayd` with edge onboarding, firewall, NAT — DHCP/BGP/LB off by
-  default (operator opts in)
+- `platformd` in server mode with CA, ACME, authoritative DNS, IAM, KMS and
+  QuicBaaS standalone (`file` storage, no Raft)
 - the standalone topology of the reference network
   (`docs/architecture/reference-network.md`): environment 18, every zone on
   one host-local OVS bridge `br-fabric` with no physical trunk, and
-  workloads on the integration bridge `br-int`
-- eth0 as the only NIC (DHCP from upstream router); the box takes
-  `network.role: gateway`, since it routes and NATs for itself
-- no DHCP for workloads yet: workload networks are overlays, and workload
-  DHCP arrives with the overlay service (#709)
+  workloads on the integration bridge `br-int`, with the platformd gateway
+  controller enabled (`sdn.gateway.enabled: true`)
+- `eth0` as the only NIC (DHCP from the upstream router); the box takes
+  `network.role: gateway`, so it holds the zone gateway addresses itself
+- no DHCP for workloads
+
+`default.yaml` does not run `gatewayd`. The installer sets up the `gatewayd`
+service only when the platform configuration has a top-level `gateway:` section
+with `enabled: true`, and this template has none. To run it, add that section in
+an override file, with the sections `gatewayd` reads (`proxy`, `trust`,
+`secret-store`, `sdn`, `control-plane`). The x10
+[`gateway.yaml`](../dedicated/supermicro/x10/gateway.yaml) and
+[`gatewayd.yaml`](../dedicated/supermicro/x10/gatewayd.yaml) show their shape.
 
 See `docs/architecture/deployment-reference.md` §1 for the topology
 this template implements.
@@ -28,8 +31,8 @@ this template implements.
 
 `standalone-cp.example.yaml` runs `platformd` standalone as the control
 plane on a host that already runs its own network: edge-01, the VLAN 1805
-boot node (`bond0.1805`, `192.0.2.1`), serves the rack Raspberry Pi workers
-until the CM4 control plane is proven. The bootstrap config that names it is
+boot node (`bond0.1805`, `192.0.2.1`), serves Raspberry Pi workers in the
+rack. The bootstrap config that names it is
 `configs/bootstrap/pi-netboot.example.yaml` (`templates.control-plane`).
 
 It is `default.yaml` made plan-free:
@@ -85,16 +88,16 @@ Common overrides: `os.hostname`, `domain`, `network.interfaces[].name`,
 
 ## Process Model
 
-| systemd unit | Binary | Role |
-|--------------|--------|------|
-| `platformd.service` | `platformd` | Control plane — CA, ACME, DNS, IAM, KMS, OVS master |
-| `gatewayd.service` | `gatewayd` | Data plane — firewall, NAT, DHCP, BGP |
-| `trusted-platform.target` | (target) | Bundles both services |
+The installed host runs Alpine with OpenRC.
 
-Both daemons run on the same host with a Unix-socket IPC boundary
-between them. See `docs/gateway/architecture.md` (Component boundaries) and
-`docs/architecture/bootstrap-flow.md` §1 for the architectural
-rationale.
+| OpenRC service | Binary | Installed | Role |
+|----------------|--------|-----------|------|
+| `platformd` | `platformd` | Always | Control plane: CA, ACME, DNS, IAM, KMS, host OVS bridges |
+| `gatewayd` | `gatewayd serve` | Only with `gateway.enabled: true`; starts after `platformd` | Data plane: the gateway services its `sdn:` section configures |
+
+When both run on one host, `platformd` reaches the gateway datapath over the
+Unix socket named in `sdn.gateway.datapath-socket`. See
+`docs/gateway/architecture.md` and `docs/architecture/bootstrap-flow.md` §1.
 
 ## Time Synchronization (ntp)
 
@@ -121,22 +124,22 @@ API surface: `docs/ntp/api.md`.
 
 The single-node template ships a `trust.bmc` scope that configures the TLS
 trust chain used when the platform connects to its own BMC (Redfish HTTPS,
-IPMI-over-TLS). The single-node node serves its own public DNS on
+IPMI-over-TLS). The node serves its own public DNS on
 `127.0.0.1:8053`, which is used for DANE TLSA lookups.
 
 ```yaml
 trust:
   bmc:
-    # tofu is NOT available here (#83): it fetches a CA bundle and a BMC
-    # serves none. Use a per-node bmc_spki_pin for first contact.
-    strategies: [dane, spki, ca-file]
+    strategies: [dane, spki, tofu, ca-file]
     dane:
       dns-server: "127.0.0.1:8053"
 ```
 
-Once BMC enrollment is complete and DANE TLSA records for
-`_443._tcp.<hostname>-bmc.<internal-zone>` are live, you can drop `bmc_spki_pin` from the
-chain in your override file:
+`tofu` (trust on first use) records the public-key hash (SPKI) of the
+certificate the BMC presents at the first contact, and later connections must
+match it. Once BMC enrollment is complete and DANE TLSA records for
+`_443._tcp.<hostname>-bmc.<internal-zone>` are live, drop `tofu` from the chain
+in your override file:
 
 ```yaml
 trust:
@@ -144,7 +147,7 @@ trust:
     strategies: [dane, spki, ca-file]
 ```
 
-See [`docs/device-templates.md`](../../../docs/device-templates.md#bmc-trust-chain-trustbmc)
+See [`docs/device-templates.md`](../../../../docs/device-templates.md#bmc-trust-chain-trustbmc)
 for full chain semantics and the deprecated `bmc.skip-tls-verify` /
 `bmc.ca-cert-path` field replacements.
 
@@ -154,9 +157,10 @@ To scale out to dedicated 3-node:
 
 1. Install a second (gateway) + third (compute) box using the
    `dedicated/` role-specific templates.
-2. On the original single-node host, set `gatewayd.enabled: false`
-   and restart.
-3. Point `sdn.gateway.endpoint` at the new gateway host (or leave
-   platformd-local OVS and run with no external gateway).
+2. If the original host runs `gatewayd`, stop it and remove it from its
+   runlevel (`rc-service gatewayd stop`, `rc-update del gatewayd`).
 
-See `dedicated/README.md` for the full 3-node flow.
+The original host keeps `network.role: gateway` and its zone gateway addresses
+until it is reinstalled from the `dedicated/` control-plane template.
+
+See [dedicated/README.md](../dedicated/README.md) for the 3-node flow.
