@@ -55,7 +55,7 @@ func (s *GatewayService) NAT64() GatewayNAT64Interface {
 // requireNAT64 refuses the call when no translator backend is wired.
 func (s *GatewayService) requireNAT64() error {
 	if s.nat64 == nil {
-		return serviceNotConfigured("gateway", "NAT64 translator not configured on this node")
+		return serviceNotConfigured("gateway", "nat64 translator not configured on this node")
 	}
 	return nil
 }
