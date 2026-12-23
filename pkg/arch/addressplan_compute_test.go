@@ -45,6 +45,7 @@ var computeAndCommandsFixtureExemptions = map[string]string{
 	"pkg/bootstrap/example_config_test.go":          "it edits and reads back configs/bootstrap/pi-netboot.example.yaml, whose addresses this slice does not change, and the plan base is netplan.DefaultBase (pkg/sdn/netplan/number.go:84), which must be an IPv4 /8",
 	"pkg/bootstrap/orchestrator_dryrun_test.go":     "the switch plan's VLAN subnets derive from netplan.DefaultBase (pkg/sdn/netplan/number.go:84), which must be an IPv4 /8",
 	"pkg/platform/system/coverage_964_test.go":      "an open pull request edits this file; a later slice moves its fixtures",
+	"pkg/util/net_test.go":                          "TestIsPrivateIP checks that util.IsPrivateIP classifies each RFC 1918 block as private, so the private values are what it tests",
 }
 
 // TestComputeAndCommandsFixturesCarryNoPrivateAddresses keeps RFC 1918
