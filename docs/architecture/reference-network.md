@@ -206,7 +206,7 @@ the link-local space or the host-services `/64` all fail validation.
 ### Worked example: environment 4
 
 Two zones in this example have a subnet override that puts them in a documentation range:
-`management` (derived: `10.4.2.0/24`) and `provisioning` (derived: `10.4.5.0/24`). Every other
+`management` (offset 2) and `provisioning` (offset 5). Every other
 subnet is the derived one.
 
 | VLAN | Zone | IPv4 | IPv6 |
