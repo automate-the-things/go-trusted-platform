@@ -320,6 +320,9 @@ func (o *QEMUOrchestrator) retireMigratedInstance(instanceID string, mode Migrat
 	if err := o.lifecycle.DeleteInstance(instanceID); err != nil {
 		o.logger.Warnf("migration: lifecycle cleanup for %s failed: %v", instanceID, err)
 	}
+	if err := o.launchRegister.Release(context.Background(), instanceID); err != nil {
+		o.logger.Warnf("migration: launch record cleanup for %s failed: %v", instanceID, err)
+	}
 	if workDir == "" {
 		return
 	}

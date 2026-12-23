@@ -45,7 +45,7 @@ func TestVPNGRPCService_PosturePolicyLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, vpnTestPolicy, got.GetPolicy().GetModule())
 
-	listed, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{})
+	listed, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: "acme"})
 	require.NoError(t, err)
 	assert.Len(t, listed.GetPolicies(), 1)
 
@@ -74,7 +74,7 @@ func TestVPNGRPCService_RefusesInvalidRequests(t *testing.T) {
 	})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "a module outside package vpn.posture")
 
-	listed, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{})
+	listed, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: "acme"})
 	require.NoError(t, err)
 	assert.Empty(t, listed.GetPolicies(), "a refused policy must not be stored")
 }
@@ -110,7 +110,7 @@ func TestMCPProvidersRunTheVPNOperationsOnTheSharedServer(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "corp", got.(*platformv1.GetVPNPosturePolicyResponse).GetPolicy().GetName())
 
-			policies, err := provider.VPNPosturePolicyList(ctx, "")
+			policies, err := provider.VPNPosturePolicyList(ctx, "acme")
 			require.NoError(t, err)
 			assert.Len(t, policies.(*platformv1.ListVPNPosturePoliciesResponse).GetPolicies(), 1)
 

@@ -100,7 +100,7 @@ func TestRegisterWithNetworkZone_DefaultTTL(t *testing.T) {
 	}
 	mockDAO.AddZone(subZone)
 
-	require.NoError(t, svc.RegisterWithNetworkZone(context.Background(), "node1", "lab", "10.0.0.5"))
+	require.NoError(t, svc.RegisterWithNetworkZone(context.Background(), "node1", "lab", "198.51.100.5"))
 
 	require.Len(t, subZone.RecordSet.ARecords, 1)
 	assert.Equal(t, uint32(90), subZone.RecordSet.ARecords[0].TTL)

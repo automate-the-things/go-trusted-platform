@@ -34,11 +34,10 @@ type GatewayStatusInfo struct {
 	ID     string `codec:"id"`
 	NodeID string `codec:"node_id"`
 	// Modes is the GatewayModeEnum bitmask (overlay 1, edge 2, transit 4).
-	Modes         uint32  `codec:"modes"`
-	Tier          string  `codec:"tier,omitempty"`
-	Reputation    float64 `codec:"reputation"`
-	UptimeSeconds uint64  `codec:"uptime_seconds"`
-	Healthy       bool    `codec:"healthy"`
+	Modes         uint32 `codec:"modes"`
+	Tier          string `codec:"tier,omitempty"`
+	UptimeSeconds uint64 `codec:"uptime_seconds"`
+	Healthy       bool   `codec:"healthy"`
 	// StartedAt is Unix seconds; zero means unknown.
 	StartedAt int64 `codec:"started_at,omitempty"`
 }

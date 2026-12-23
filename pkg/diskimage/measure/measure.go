@@ -4,7 +4,11 @@
 //
 // The values are predicted, not measured: each predictor replays the event
 // sequence the boot chain extends into one PCR (U-Boot's EFI TCG2 protocol,
-// then the Linux EFI stub) over the build's own inputs. This package's own
+// then the Linux EFI stub) over the build's own inputs. Which PCRs the
+// manifest carries, and the exact event sequences, are checked against a
+// live event log on the QEMU virt stand-in (docs/plans/669.md slice 5b) by
+// test/integration/diskimage's TestBootEventLogMatchesTheSignedManifest,
+// which make integration-test-diskimage-eventlog runs. This package's own
 // tests use recorded logs only.
 package measure
 

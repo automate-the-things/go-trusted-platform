@@ -40,15 +40,6 @@ import (
 
 // Gateway requirement constants.
 const (
-	// MinReputation is the minimum reputation score required to be a gateway.
-	MinReputation float64 = 0.85
-
-	// MinAgeDays is the minimum node age in days required to be a gateway.
-	MinAgeDays int = 175
-
-	// MinUptimePct is the minimum uptime percentage required to be a gateway.
-	MinUptimePct float64 = 95.0
-
 	// MinBandwidthBps is the minimum bandwidth in bits per second required.
 	MinBandwidthBps uint64 = 100_000_000 // 100 Mbps
 
@@ -287,15 +278,6 @@ type GatewayNode struct {
 	// ActiveServices is the set of currently active service handler names.
 	ActiveServices map[string]bool
 
-	// Reputation is the node's reputation score (must be >= 0.85).
-	Reputation float64
-
-	// Age is how long the node has been active (must be >= 175 days).
-	Age time.Duration
-
-	// Uptime is the node's uptime percentage (must be >= 95%).
-	Uptime float64
-
 	// UplinkPorts are the physical network uplinks.
 	UplinkPorts []UplinkPort
 
@@ -325,27 +307,6 @@ type GatewayNode struct {
 
 	// UpdatedAt is when this gateway node was last updated.
 	UpdatedAt time.Time
-}
-
-// MeetsMinReputation returns true if the node meets the minimum reputation requirement.
-func (n *GatewayNode) MeetsMinReputation() bool {
-	return n.Reputation >= MinReputation
-}
-
-// MeetsMinAge returns true if the node meets the minimum age requirement.
-func (n *GatewayNode) MeetsMinAge() bool {
-	minAge := time.Duration(MinAgeDays) * 24 * time.Hour
-	return n.Age >= minAge
-}
-
-// MeetsMinUptime returns true if the node meets the minimum uptime requirement.
-func (n *GatewayNode) MeetsMinUptime() bool {
-	return n.Uptime >= MinUptimePct
-}
-
-// MeetsAllRequirements returns true if the node meets all gateway requirements.
-func (n *GatewayNode) MeetsAllRequirements() bool {
-	return n.MeetsMinReputation() && n.MeetsMinAge() && n.MeetsMinUptime()
 }
 
 // HasService returns true if the specified service is active.
@@ -1446,15 +1407,6 @@ type GatewayConfig struct {
 	// Tier is the BGP speaker tier name.
 	Tier string `yaml:"tier,omitempty" json:"tier,omitempty" mapstructure:"tier"`
 
-	// MinReputation is the minimum reputation required.
-	MinReputation float64 `yaml:"min-reputation,omitempty" json:"min_reputation,omitempty" mapstructure:"min-reputation"`
-
-	// MinAgeDays is the minimum node age in days.
-	MinAgeDays int `yaml:"min-age-days,omitempty" json:"min_age_days,omitempty" mapstructure:"min-age-days"`
-
-	// MinUptimePct is the minimum uptime percentage.
-	MinUptimePct float64 `yaml:"min-uptime-pct,omitempty" json:"min_uptime_pct,omitempty" mapstructure:"min-uptime-pct"`
-
 	// AnycastIP is the shared anycast gateway IP address.
 	AnycastIP string `yaml:"anycast-ip,omitempty" json:"anycast_ip,omitempty" mapstructure:"anycast-ip"`
 
@@ -1480,6 +1432,11 @@ type GatewayConfig struct {
 
 	// BGP is the BGP speaker configuration.
 	BGP *bgp.BGPConfig `yaml:"bgp,omitempty" json:"bgp,omitempty" mapstructure:"bgp"`
+
+	// Anycast is the prefix the transit service's BGP speaker originates
+	// only while this gateway is healthy, attested and permitted; it needs
+	// the bgp: section.
+	Anycast *AnycastConfig `yaml:"anycast,omitempty" json:"anycast,omitempty" mapstructure:"anycast"`
 
 	// DHCP is the DHCP server configuration.
 	DHCP *DHCPServiceConfig `yaml:"dhcp,omitempty" json:"dhcp,omitempty" mapstructure:"dhcp"`
@@ -1555,15 +1512,6 @@ func (c *GatewayConfig) Validate() error {
 	if c.ID == "" {
 		return ErrConfigurationInvalid
 	}
-	if c.MinReputation <= 0 || c.MinReputation > 1.0 {
-		c.MinReputation = MinReputation
-	}
-	if c.MinAgeDays <= 0 {
-		c.MinAgeDays = MinAgeDays
-	}
-	if c.MinUptimePct <= 0 || c.MinUptimePct > 100 {
-		c.MinUptimePct = MinUptimePct
-	}
 	for i := range c.Uplinks {
 		if err := c.Uplinks[i].Validate(); err != nil {
 			return err
@@ -1617,6 +1565,17 @@ func (c *GatewayConfig) Validate() error {
 	}
 	if c.Transit != nil {
 		if err := c.Transit.Validate(); err != nil {
+			return err
+		}
+	}
+	if c.Anycast != nil {
+		if c.BGP == nil {
+			return &ErrAnycastConfigInvalid{Reason: "the anycast section needs a bgp: section"}
+		}
+		if _, err := c.Anycast.originatorConfig(c.BGP.ASN); err != nil {
+			return err
+		}
+		if err := c.Anycast.checkStaticAnnounce(c.BGP.Announce); err != nil {
 			return err
 		}
 	}

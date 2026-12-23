@@ -12,7 +12,7 @@
 platformctl tenant    Tenant management operations
 ```
 
-Nine verbs on the group itself, three under `quotas` and four under `barrier`.
+Ten verbs on the group itself, three under `quotas` and four under `barrier`.
 
 ### Global flags
 
@@ -81,6 +81,36 @@ any call. Quotas are not changed here: use `quotas set`.
 
 Re-running `suspend` on a suspended tenant succeeds — same-state transitions are
 allowed so retried calls do not fail.
+
+### `invite-owner`
+
+| Verb | Positional | Flags |
+|---|---|---|
+| `invite-owner` | `<tenant-name>` | `--email` (required), `--expires-in <duration>` (`0`, the default, keeps the service's lifetime; a negative value is refused before any call) |
+
+Creates the invitation that makes the invited user the tenant's first owner
+when accepted. The verb resolves the name, then calls `TenantService`
+`CreateInitialAdminInvitation` ([api.md](api.md) §2, §7). The CLI adds no
+permission check: the server's system-tenant rule is the only gate, so a
+caller bound to any other tenant is refused with `PermissionDenied`, and a
+name that does not resolve ends with a non-zero exit before the call.
+
+**The server records who invited.** It takes the inviter from the caller's
+IAM user. A caller with none — the Unix-socket operator, admitted as root or
+the daemon's UID with no identity — is refused with `FailedPrecondition`
+("no user id to record as the inviter"). Call it as a system-tenant IAM user,
+over `grpc`, `rest`, `quic` or `mcp` with that user's credential.
+
+**The token is printed once.** The table, JSON and YAML forms all carry it;
+hand it to the invited user and do not keep the output. The JSON/YAML form is
+`{id, token, tenant_id, email, role, status, expires_at, created_at,
+accepted_at, updated_at, invited_by_id}`; `accepted_at` and `updated_at` are
+left out while empty.
+
+```bash
+platformctl tenant invite-owner tenant-a --email owner@example.com
+platformctl tenant invite-owner tenant-a --email owner@example.com --expires-in 48h -o json
+```
 
 ---
 

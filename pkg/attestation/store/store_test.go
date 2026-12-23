@@ -40,6 +40,7 @@ func testManifest(id, hostID string, ts time.Time) *manifest.HostManifest {
 		Timestamp:  ts,
 		Nonce:      []byte("nonce"),
 		MerkleRoot: []byte("root"),
+		Version:    manifest.HostManifestVersion,
 		Host: &manifest.HostAttestation{
 			QuoteData: []byte("quote"),
 			Signature: []byte("sig"),

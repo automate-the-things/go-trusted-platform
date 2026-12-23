@@ -21,8 +21,11 @@ import (
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-trusted-platform/internal/iamtransport"
 )
 
 // unknownMethodPolicies answers policy update the way the pinned embedded
@@ -63,27 +66,35 @@ func TestUpdatePolicy_UpstreamUnknownMethodIsUnimplemented(t *testing.T) {
 }
 
 // An upstream failure whose text merely contains "unimplemented" (a policy
-// named that way) is not a missing verb: it keeps its own status.
+// named that way) is not a missing verb: it keeps its own status, and the
+// remote adapter keeps offering UpdatePolicy to every tenant. Only a typed
+// refusal is cached.
 func TestUpdatePolicy_UpstreamErrorTextIsNotUnimplemented(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	base := cov964NewClient()
 	for _, upstream := range []error{
 		status.Error(codes.NotFound, `policy "unimplemented" not found`),
 		errors.New("policy unknown method not implemented: not found"),
 	} {
-		adapter := NewQuicBaaSIAMAdapter(&unknownMethodPolicyClient{
+		adapter := NewQuicBaaSIAMAdapter(iamtransport.State(&unknownMethodPolicyClient{
 			cov964Client: base,
 			policies:     &unknownMethodPolicies{cov964Policies: base.policies, err: upstream},
-		})
-		_, err := adapter.UpdatePolicy(context.Background(), "tenant-a", "unimplemented", &UpdatePolicyRequest{Description: "x"})
+		}, false))
+		_, err := adapter.UpdatePolicy(ctx, "tenant-a", "unimplemented", &UpdatePolicyRequest{Description: "x"})
 		assert.NotEqual(t, codes.Unimplemented, status.Code(err), "update: %v", err)
 		assert.ErrorIs(t, err, upstream)
+		assert.True(t, adapter.supportsOperation(ctx, opUpdatePolicy),
+			"a resource error (%v) does not disable UpdatePolicy for every tenant", upstream)
 	}
-	// A typed Unimplemented status from the upstream is still a 501.
-	adapter := NewQuicBaaSIAMAdapter(&unknownMethodPolicyClient{
+	// A typed Unimplemented status from the upstream is still a 501, and
+	// the remote adapter reports UpdatePolicy unsupported from then on.
+	adapter := NewQuicBaaSIAMAdapter(iamtransport.State(&unknownMethodPolicyClient{
 		cov964Client: base,
 		policies:     &unknownMethodPolicies{cov964Policies: base.policies, err: status.Error(codes.Unimplemented, "no")},
-	})
-	_, err := adapter.UpdatePolicy(context.Background(), "tenant-a", "read-only", &UpdatePolicyRequest{Description: "x"})
+	}, false))
+	require.True(t, adapter.supportsOperation(ctx, opUpdatePolicy))
+	_, err := adapter.UpdatePolicy(ctx, "tenant-a", "read-only", &UpdatePolicyRequest{Description: "x"})
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.False(t, adapter.supportsOperation(ctx, opUpdatePolicy), "a typed refusal is cached")
 }

@@ -19,6 +19,10 @@ MIRROR         ?= deb.debian.org
 ARCH           ?= amd64
 DIST           ?= stable
 
+# APT_PROXY: the apt cache the image's apt-get goes through, passed only when
+# set (the top-level Makefile's APT_PROXY, #2859).
+APT_PROXY_BUILD_ARG = $(if $(APT_PROXY),--build-arg "APT_PROXY=$(APT_PROXY)")
+
 default: load pxe-server
 
 .PHONY: init
@@ -68,15 +72,18 @@ require-network:
 build:
 	docker buildx build --load \
 		--platform=linux/amd64 \
+		$(APT_PROXY_BUILD_ARG) \
 		-t $(IMAGE_NAME) .
 	docker buildx build --load \
 		--platform=linux/arm64 \
+		$(APT_PROXY_BUILD_ARG) \
 		-t $(IMAGE_NAME) .
 
 .PHONY: push
 push:
 	docker buildx build --push \
 		--platform=linux/amd64,linux/arm64 \
+		$(APT_PROXY_BUILD_ARG) \
 		-t jeremyhahn/$(IMAGE_NAME) .
 
 .PHONY: pxe-server

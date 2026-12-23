@@ -14,6 +14,7 @@ The `qemu` package provides Go bindings for managing QEMU virtual machines with 
 - Serial console and VNC support
 - qcow2 disk image management
 - NVRAM management for UEFI variables
+- PCI device passthrough (vfio-pci) through `Config.VFIODevices`: only the listed host devices are visible to the guest
 
 ## Installation
 

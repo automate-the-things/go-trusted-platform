@@ -2797,9 +2797,6 @@ func newProvisioningGateway(t *testing.T, cfg *gateway.GatewayConfig) *gateway.G
 	t.Helper()
 	gw, err := gateway.NewGateway(cfg)
 	require.NoError(t, err)
-	// Admit the node at its own minimums, as BuildGateway does.
-	gwCfg := gw.GetConfig()
-	gw.SetNodeMetrics(gwCfg.MinReputation, time.Duration(gwCfg.MinAgeDays)*24*time.Hour, gwCfg.MinUptimePct)
 	return gw
 }
 

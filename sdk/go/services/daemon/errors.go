@@ -72,19 +72,6 @@ func (e *ErrShutdownFailed) Unwrap() error {
 	return e.Cause
 }
 
-// ErrRestartFailed is returned when platform restart fails.
-type ErrRestartFailed struct {
-	Cause error
-}
-
-func (e *ErrRestartFailed) Error() string {
-	return fmt.Sprintf("failed to restart platform: %v", e.Cause)
-}
-
-func (e *ErrRestartFailed) Unwrap() error {
-	return e.Cause
-}
-
 // ErrGetVersionFailed is returned when getting version fails.
 type ErrGetVersionFailed struct {
 	Cause error
@@ -164,48 +151,6 @@ func (e *ErrReloadConfigFailed) Error() string {
 }
 
 func (e *ErrReloadConfigFailed) Unwrap() error {
-	return e.Cause
-}
-
-// ErrStartServiceFailed is returned when starting a service fails.
-type ErrStartServiceFailed struct {
-	Service string
-	Cause   error
-}
-
-func (e *ErrStartServiceFailed) Error() string {
-	return fmt.Sprintf("failed to start service %s: %v", e.Service, e.Cause)
-}
-
-func (e *ErrStartServiceFailed) Unwrap() error {
-	return e.Cause
-}
-
-// ErrStopServiceFailed is returned when stopping a service fails.
-type ErrStopServiceFailed struct {
-	Service string
-	Cause   error
-}
-
-func (e *ErrStopServiceFailed) Error() string {
-	return fmt.Sprintf("failed to stop service %s: %v", e.Service, e.Cause)
-}
-
-func (e *ErrStopServiceFailed) Unwrap() error {
-	return e.Cause
-}
-
-// ErrRestartServiceFailed is returned when restarting a service fails.
-type ErrRestartServiceFailed struct {
-	Service string
-	Cause   error
-}
-
-func (e *ErrRestartServiceFailed) Error() string {
-	return fmt.Sprintf("failed to restart service %s: %v", e.Service, e.Cause)
-}
-
-func (e *ErrRestartServiceFailed) Unwrap() error {
 	return e.Cause
 }
 
