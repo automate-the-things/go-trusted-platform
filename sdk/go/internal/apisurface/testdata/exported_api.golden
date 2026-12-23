@@ -923,6 +923,28 @@ sdk/go/services/bmc.VirtualMediaInfo type struct
 sdk/go/services/bmc.VirtualMediaInfo.ImageURL field string
 sdk/go/services/bmc.VirtualMediaInfo.MediaType field string
 sdk/go/services/bmc.VirtualMediaInfo.Mounted field bool
+sdk/go/services/ca.ACMECertificateRequest type = upstream.ACMECertificateRequest
+sdk/go/services/ca.ACMEChallengeTypeDNS01 const = upstream.ACMEChallengeTypeDNS01
+sdk/go/services/ca.ACMEChallengeTypeDeviceAttest01 const = upstream.ACMEChallengeTypeDeviceAttest01
+sdk/go/services/ca.ACMEChallengeTypeEndorse01 const = upstream.ACMEChallengeTypeEndorse01
+sdk/go/services/ca.ACMEChallengeTypeEnroll01 const = upstream.ACMEChallengeTypeEnroll01
+sdk/go/services/ca.ACMEChallengeTypeHTTP01 const = upstream.ACMEChallengeTypeHTTP01
+sdk/go/services/ca.ACMEClient type = upstream.ACMEClient
+sdk/go/services/ca.ACMEClientConfig type = upstream.ACMEClientConfig
+sdk/go/services/ca.ACMEClientParams type = upstream.ACMEClientParams
+sdk/go/services/ca.ACMEEnrollmentConfig type = upstream.ACMEEnrollmentConfig
+sdk/go/services/ca.ACMEErrInvalidConfiguration var = upstream.ACMEErrInvalidConfiguration
+sdk/go/services/ca.ACMEOrder type = upstream.ACMEOrder
+sdk/go/services/ca.ACMEOrderIdentifier type = upstream.ACMEOrderIdentifier
+sdk/go/services/ca.ACMEOrderStatus type = upstream.ACMEOrderStatus
+sdk/go/services/ca.ACMEStatusDeactivated const = upstream.ACMEStatusDeactivated
+sdk/go/services/ca.ACMEStatusExpired const = upstream.ACMEStatusExpired
+sdk/go/services/ca.ACMEStatusInvalid const = upstream.ACMEStatusInvalid
+sdk/go/services/ca.ACMEStatusPending const = upstream.ACMEStatusPending
+sdk/go/services/ca.ACMEStatusProcessing const = upstream.ACMEStatusProcessing
+sdk/go/services/ca.ACMEStatusReady const = upstream.ACMEStatusReady
+sdk/go/services/ca.ACMEStatusRevoked const = upstream.ACMEStatusRevoked
+sdk/go/services/ca.ACMEStatusValid const = upstream.ACMEStatusValid
 sdk/go/services/ca.CABundle type struct
 sdk/go/services/ca.CABundle.CertCount field int32
 sdk/go/services/ca.CABundle.Certificates field []*CertificateSummary
@@ -1137,6 +1159,7 @@ sdk/go/services/ca.ListCertificatesResult.Certificates field []*CertificateSumma
 sdk/go/services/ca.ListCertificatesResult.Page field uint32
 sdk/go/services/ca.ListCertificatesResult.TotalItems field uint64
 sdk/go/services/ca.ListCertificatesResult.TotalPages field uint32
+sdk/go/services/ca.NewACMEClient var = upstream.NewACMEClient
 sdk/go/services/ca.NewClient func(transport.Adapter) (*Client, error)
 sdk/go/services/ca.NewClientFromGRPC func(platformv1.CAServiceClient) *Client
 sdk/go/services/ca.ParseCertificateStatus func(string) (CertificateStatus, bool)
@@ -6996,14 +7019,12 @@ sdk/go/transport/quic.ErrTPMSelectorUnsupported.Field field string
 sdk/go/transport/quic.ErrTPMSelectorUnsupported.Method field string
 sdk/go/transport/quicnet.Config type struct
 sdk/go/transport/quicnet.Config.Certificates field []tls.Certificate
-sdk/go/transport/quicnet.Config.Disable0RTT field bool
 sdk/go/transport/quicnet.Config.NextProtos field []string
 sdk/go/transport/quicnet.Config.PerSourceBurst field int
 sdk/go/transport/quicnet.Config.PerSourceRate field float64
 sdk/go/transport/quicnet.Config.RetryAboveRate field float64
 sdk/go/transport/quicnet.Config.RootCAs field *x509.CertPool
 sdk/go/transport/quicnet.Config.ServerName field string
-sdk/go/transport/quicnet.Config.SessionCache field tls.ClientSessionCache
 sdk/go/transport/quicnet.ConfigError type struct
 sdk/go/transport/quicnet.ConfigError.Error method (*ConfigError) func() string
 sdk/go/transport/quicnet.ConfigError.Field field string

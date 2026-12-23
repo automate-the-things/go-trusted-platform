@@ -216,7 +216,7 @@ type otherDAOFactory struct{ datastore.Factory }
 func writeSeedManifest(t *testing.T, id string) string {
 	t.Helper()
 	dir := t.TempDir()
-	body, err := json.Marshal(&manifest.HostManifest{ID: id, HostID: "host-a"})
+	body, err := json.Marshal(&manifest.HostManifest{ID: id, HostID: "host-a", Version: manifest.HostManifestVersion})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, id+".json"), body, 0o600))
 	return dir
