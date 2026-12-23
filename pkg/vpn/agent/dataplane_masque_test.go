@@ -163,7 +163,7 @@ func newMASQUEGateway(t *testing.T) *masqueGateway {
 			ClientCAs:    clientCAs,
 			MinVersion:   tls.VersionTLS13,
 		},
-		Routes: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")},
+		Routes: []netip.Prefix{netip.MustParsePrefix("198.18.0.0/16")},
 	}, dev, nil)
 	require.NoError(t, err)
 	require.NoError(t, plane.Start(context.Background()))
@@ -188,11 +188,11 @@ func (g *masqueGateway) admit(t *testing.T, address string) {
 func (g *masqueGateway) lease() *gwvpn.LeaseWire {
 	return &gwvpn.LeaseWire{
 		ID:        "l-1",
-		Address:   "10.8.0.2/32",
+		Address:   "192.0.2.2/32",
 		DataPlane: gwvpn.DataPlaneMASQUE,
 		Endpoint: gwvpn.EndpointWire{MASQUE: &gwvpn.MASQUEEndpointWire{
 			Template: g.template,
-			Routes:   []string{"10.20.0.0/16"},
+			Routes:   []string{"198.18.0.0/16"},
 		}},
 	}
 }
@@ -225,7 +225,7 @@ func (g *masqueGateway) clientPlane(t *testing.T) (*masquePlane, *fakeTUNs) {
 
 func TestMASQUEPlane_CarriesPacketsBetweenTheTUNAndTheGateway(t *testing.T) {
 	gw := newMASQUEGateway(t)
-	gw.admit(t, "10.8.0.2/32")
+	gw.admit(t, "192.0.2.2/32")
 	plane, tuns := gw.clientPlane(t)
 
 	session, err := plane.Up(context.Background(), gw.lease())
@@ -235,16 +235,16 @@ func TestMASQUEPlane_CarriesPacketsBetweenTheTUNAndTheGateway(t *testing.T) {
 	require.Len(t, tuns.configs, 1)
 	assert.Equal(t, tunnel.TUNConfig{
 		Name:      "vpn-masque0",
-		Addresses: []netip.Prefix{netip.MustParsePrefix("10.8.0.2/32")},
-		Routes:    []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")},
+		Addresses: []netip.Prefix{netip.MustParsePrefix("192.0.2.2/32")},
+		Routes:    []netip.Prefix{netip.MustParsePrefix("198.18.0.0/16")},
 	}, tuns.configs[0])
 	tun := tuns.devs[0]
 
-	out := ipv4Packet("10.8.0.2", "10.20.0.5")
+	out := ipv4Packet("192.0.2.2", "198.18.0.5")
 	tun.fromHost <- out
 	assertForwarded(t, out, receive(t, gw.dev.toHost))
 
-	in := ipv4Packet("10.20.0.5", "10.8.0.2")
+	in := ipv4Packet("198.18.0.5", "192.0.2.2")
 	gw.dev.fromHost <- in
 	assertForwarded(t, in, receive(t, tun.toHost))
 
@@ -256,7 +256,7 @@ func TestMASQUEPlane_CarriesPacketsBetweenTheTUNAndTheGateway(t *testing.T) {
 
 func TestMASQUEPlane_TheGatewayEndingTheSessionClosesTheTUN(t *testing.T) {
 	gw := newMASQUEGateway(t)
-	gw.admit(t, "10.8.0.2/32")
+	gw.admit(t, "192.0.2.2/32")
 	plane, tuns := gw.clientPlane(t)
 	_, err := plane.Up(context.Background(), gw.lease())
 	require.NoError(t, err)
@@ -286,21 +286,21 @@ func TestMASQUEPlane_ASessionTheGatewayRefusesLeavesNothingBehind(t *testing.T) 
 
 func TestMASQUEPlane_RefusesAnAddressTheGatewayDidNotAssign(t *testing.T) {
 	gw := newMASQUEGateway(t)
-	gw.admit(t, "10.8.0.9/32")
+	gw.admit(t, "192.0.2.9/32")
 	plane, tuns := gw.clientPlane(t)
 
 	_, err := plane.Up(context.Background(), gw.lease())
 
 	var notAssigned *ErrAddressNotAssigned
 	require.ErrorAs(t, err, &notAssigned)
-	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.8.0.9/32")}, notAssigned.Assigned)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.9/32")}, notAssigned.Assigned)
 	assert.Empty(t, tuns.configs)
 	assert.Nil(t, plane.active.Load())
 }
 
 func TestMASQUEPlane_AGatewayOutsideTheRootsIsUnreachable(t *testing.T) {
 	gw := newMASQUEGateway(t)
-	gw.admit(t, "10.8.0.2/32")
+	gw.admit(t, "192.0.2.2/32")
 	gw.roots = x509.NewCertPool()
 	plane, tuns := gw.clientPlane(t)
 
@@ -314,7 +314,7 @@ func TestMASQUEPlane_AGatewayOutsideTheRootsIsUnreachable(t *testing.T) {
 
 func TestMASQUEPlane_ATUNThatFailsClosesTheSession(t *testing.T) {
 	gw := newMASQUEGateway(t)
-	gw.admit(t, "10.8.0.2/32")
+	gw.admit(t, "192.0.2.2/32")
 	plane, tuns := gw.clientPlane(t)
 	tuns.err = &tunnel.ErrTunnelCreateFailed{Name: MASQUEInterface, Cause: &errFake{"link add"}}
 
@@ -330,7 +330,7 @@ func TestMASQUEPlane_ATUNThatFailsClosesTheSession(t *testing.T) {
 
 func TestMASQUEPlane_UpWhileConnectedIsRefused(t *testing.T) {
 	gw := newMASQUEGateway(t)
-	gw.admit(t, "10.8.0.2/32")
+	gw.admit(t, "192.0.2.2/32")
 	plane, tuns := gw.clientPlane(t)
 	_, err := plane.Up(context.Background(), gw.lease())
 	require.NoError(t, err)
@@ -366,7 +366,7 @@ func TestMASQUEPlane_UpRefusesALeaseItCannotUse(t *testing.T) {
 		{"template not a URL", func(l *gwvpn.LeaseWire) { l.Endpoint.MASQUE.Template = "https://gw.example:port/ip/" }},
 		{"template not https", func(l *gwvpn.LeaseWire) { l.Endpoint.MASQUE.Template = "http://gw.example/ip/" }},
 		{"template without a host", func(l *gwvpn.LeaseWire) { l.Endpoint.MASQUE.Template = "https:///ip/" }},
-		{"address not a prefix", func(l *gwvpn.LeaseWire) { l.Address = "10.8.0.2" }},
+		{"address not a prefix", func(l *gwvpn.LeaseWire) { l.Address = "192.0.2.2" }},
 		{"no routes", func(l *gwvpn.LeaseWire) { l.Endpoint.MASQUE.Routes = nil }},
 		{"route not a prefix", func(l *gwvpn.LeaseWire) { l.Endpoint.MASQUE.Routes = []string{"zone-b"} }},
 	}
@@ -422,10 +422,10 @@ func TestOpenHostTUN_ReportsAConfigurationTheKernelWouldRefuse(t *testing.T) {
 func TestMASQUEErrors_NameTheGatewayAndTheAddresses(t *testing.T) {
 	assert.Equal(t, "gateway gw.example:443 refused the MASQUE session: HTTP 403",
 		(&ErrSessionRefused{Gateway: "gw.example:443", Status: 403}).Error())
-	assert.Equal(t, "data plane masque: the gateway assigned [10.8.0.9/32], not the lease address 10.8.0.2/32",
+	assert.Equal(t, "data plane masque: the gateway assigned [192.0.2.9/32], not the lease address 192.0.2.2/32",
 		(&ErrAddressNotAssigned{
 			Kind:     gwvpn.DataPlaneMASQUE,
-			Lease:    netip.MustParsePrefix("10.8.0.2/32"),
-			Assigned: []netip.Prefix{netip.MustParsePrefix("10.8.0.9/32")},
+			Lease:    netip.MustParsePrefix("192.0.2.2/32"),
+			Assigned: []netip.Prefix{netip.MustParsePrefix("192.0.2.9/32")},
 		}).Error())
 }
