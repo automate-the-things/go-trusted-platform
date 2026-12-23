@@ -432,7 +432,9 @@ func TestEFIImageLayoutFor(t *testing.T) {
 // boots, the one the last top-level `set default=N` or `default=N` names,
 // wherever in grub.cfg it is set.
 func TestParseISOBootEntryDefault(t *testing.T) {
-	first, second := ukiTestGrubCfg[:strings.Index(ukiTestGrubCfg, "menuentry \"Second\"")], ukiTestGrubCfg[strings.Index(ukiTestGrubCfg, "menuentry \"Second\""):]
+	first, rest, found := strings.Cut(ukiTestGrubCfg, "menuentry \"Second\"")
+	require.True(t, found, "the fixture has a second menuentry")
+	second := "menuentry \"Second\"" + rest
 	for _, tc := range []struct {
 		name, cfg, kernel, cmdline string
 	}{

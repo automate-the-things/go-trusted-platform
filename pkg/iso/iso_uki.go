@@ -100,17 +100,17 @@ func parseISOBootEntry(grubCfg string) (isoBootEntry, error) {
 		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 			continue
 		}
-		switch {
-		case fields[0] == "submenu":
+		switch fields[0] {
+		case "submenu":
 			return refuse("a submenu, which the UKI cannot be built from")
-		case fields[0] == "menuentry":
+		case "menuentry":
 			if inEntry {
 				return refuse("a menuentry inside another")
 			}
 			entries = append(entries, &isoBootEntry{})
 			inEntry = true
 			continue
-		case fields[0] == "}":
+		case "}":
 			inEntry = false
 			continue
 		}
