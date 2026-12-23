@@ -15,6 +15,7 @@ package quicnet
 
 import (
 	"container/list"
+	"math"
 	"net"
 	"net/netip"
 	"sync"
@@ -163,12 +164,47 @@ func sourceKey(addr net.Addr) string {
 	if addr == nil {
 		return ""
 	}
+	ip, ok := remoteIP(addr)
+	if !ok {
+		return addr.String()
+	}
+	if ip.Is4() {
+		return ip.String()
+	}
+	return netip.PrefixFrom(ip, ipv6SourcePrefixBits).Masked().String()
+}
+
+// prefixKey keys a remote address by its aggregated prefix: an IPv4 address
+// (IPv4-mapped included) masked to bits4, an IPv6 address masked to bits6.
+// A remote that is not an IP keys as itself.
+func prefixKey(addr net.Addr, bits4, bits6 int) string {
+	if addr == nil {
+		return ""
+	}
+	ip, ok := remoteIP(addr)
+	if !ok {
+		return addr.String()
+	}
+	bits := bits6
+	if ip.Is4() {
+		bits = bits4
+	}
+	return netip.PrefixFrom(ip, bits).Masked().String()
+}
+
+// remoteIP returns addr's IP, unmapped and without its zone.
+func remoteIP(addr net.Addr) (netip.Addr, bool) {
 	var ip netip.Addr
 	ok := false
 	switch a := addr.(type) {
 	case *net.UDPAddr:
 		if a == nil {
-			return ""
+			return netip.Addr{}, false
+		}
+		ip, ok = netip.AddrFromSlice(a.IP)
+	case *net.TCPAddr:
+		if a == nil {
+			return netip.Addr{}, false
 		}
 		ip, ok = netip.AddrFromSlice(a.IP)
 	default:
@@ -181,11 +217,106 @@ func sourceKey(addr net.Addr) string {
 		ok = err == nil
 	}
 	if !ok {
-		return addr.String()
+		return netip.Addr{}, false
 	}
-	ip = ip.Unmap().WithZone("")
-	if ip.Is4() {
-		return ip.String()
+	return ip.Unmap().WithZone(""), true
+}
+
+// Default aggregation of the per-prefix limit: an IPv4 source counts
+// against its /24, an IPv6 source against its /48.
+const (
+	DefaultPrefixBits4 = 24
+	DefaultPrefixBits6 = 48
+)
+
+// PreAuthLimit is the stack's pre-authentication rate limit: a token bucket
+// per source IP (an IPv6 source is its /64) and a token bucket per
+// aggregated prefix, each kept in an LRU table bounded to a fixed number of
+// entries. A rate is tokens per second, a burst the bucket size (below 1 is
+// taken as 1); a rate of 0 turns that bucket off. An attempt is admitted
+// only when its source bucket and then its prefix bucket each have a token.
+type PreAuthLimit struct {
+	PerSourceRate  float64
+	PerSourceBurst int
+
+	PerPrefixRate  float64
+	PerPrefixBurst int
+
+	// PrefixBits4 and PrefixBits6 are the prefix lengths IPv4 and IPv6
+	// sources aggregate to for the per-prefix bucket. 0 means
+	// DefaultPrefixBits4 / DefaultPrefixBits6.
+	PrefixBits4 int
+	PrefixBits6 int
+}
+
+// Validate returns a *ConfigError when a rate is negative or not finite,
+// or a prefix length is outside 0..32 (IPv4) or 0..128 (IPv6).
+func (l PreAuthLimit) Validate() error {
+	for _, r := range []struct {
+		field string
+		v     float64
+	}{{"PerSourceRate", l.PerSourceRate}, {"PerPrefixRate", l.PerPrefixRate}} {
+		if r.v < 0 || math.IsNaN(r.v) || math.IsInf(r.v, 0) {
+			return &ConfigError{Field: r.field, Reason: "must be a finite rate >= 0"}
+		}
 	}
-	return netip.PrefixFrom(ip, ipv6SourcePrefixBits).Masked().String()
+	if l.PrefixBits4 < 0 || l.PrefixBits4 > 32 {
+		return &ConfigError{Field: "PrefixBits4", Reason: "must be 0..32"}
+	}
+	if l.PrefixBits6 < 0 || l.PrefixBits6 > 128 {
+		return &ConfigError{Field: "PrefixBits6", Reason: "must be 0..128"}
+	}
+	return nil
+}
+
+// Admitter applies a PreAuthLimit to connection attempts or datagrams. It
+// is safe for concurrent use. A nil *Admitter admits everything.
+type Admitter struct {
+	sources  *sourceLimiter
+	prefixes *sourceLimiter
+	bits4    int
+	bits6    int
+}
+
+// NewAdmitter checks l and returns its Admitter. An Admitter whose rates
+// are both 0 admits everything.
+func NewAdmitter(l PreAuthLimit) (*Admitter, error) {
+	return newAdmitter(l, nil)
+}
+
+func newAdmitter(l PreAuthLimit, now func() time.Time) (*Admitter, error) {
+	if err := l.Validate(); err != nil {
+		return nil, err
+	}
+	a := &Admitter{bits4: l.PrefixBits4, bits6: l.PrefixBits6}
+	if a.bits4 == 0 {
+		a.bits4 = DefaultPrefixBits4
+	}
+	if a.bits6 == 0 {
+		a.bits6 = DefaultPrefixBits6
+	}
+	if l.PerSourceRate > 0 {
+		a.sources = newSourceLimiter(l.PerSourceRate, l.PerSourceBurst, defaultMaxSources, now)
+	}
+	if l.PerPrefixRate > 0 {
+		a.prefixes = newSourceLimiter(l.PerPrefixRate, l.PerPrefixBurst, defaultMaxSources, now)
+	}
+	return a, nil
+}
+
+// Allow takes one attempt from addr's source bucket and then from its
+// prefix bucket. It returns ErrSourceRateLimited or ErrPrefixRateLimited
+// when the bucket is empty; an attempt refused on its source does not
+// count against its prefix.
+func (a *Admitter) Allow(addr net.Addr) error {
+	if a == nil {
+		return nil
+	}
+	if a.sources != nil && !a.sources.allow(sourceKey(addr)) {
+		return ErrSourceRateLimited
+	}
+	if a.prefixes != nil && !a.prefixes.allow(prefixKey(addr, a.bits4, a.bits6)) {
+		return ErrPrefixRateLimited
+	}
+	return nil
 }

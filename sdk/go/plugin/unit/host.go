@@ -46,6 +46,17 @@ type Grant struct {
 	// Store is the namespace of the unit's entities in the system tenant's
 	// store. Empty means "units/<Unit>".
 	Store string
+
+	// RateLimit is the pre-authentication rate limit the unit's listeners
+	// apply per client address and per aggregated prefix (see
+	// quicnet.PreAuthLimit). Over-limit traffic is refused inside the
+	// Host's wrappers, before the unit's code sees it: Listen closes an
+	// over-limit TCP connection inside Accept; ListenPacket drops an
+	// over-limit datagram inside ReadFrom, each datagram counting as one
+	// attempt; ListenQUIC refuses an over-limit connection attempt before
+	// the TLS handshake. Each listener keeps its own buckets. nil means no
+	// limit.
+	RateLimit *quicnet.PreAuthLimit
 }
 
 // Host binds a unit's listeners and reaches its state under its grant.
@@ -83,6 +94,13 @@ func New(g Grant, store kv.Client) (*Host, error) {
 	if ns == "" {
 		return nil, fmt.Errorf("%w: empty store namespace", ErrInvalidGrant)
 	}
+	if g.RateLimit != nil {
+		if err := g.RateLimit.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: rate limit: %v", ErrInvalidGrant, err)
+		}
+		rl := *g.RateLimit
+		g.RateLimit = &rl
+	}
 	g.Store = ns
 	g.Listen = append([]string(nil), g.Listen...)
 	return &Host{grant: g, listen: allowed, state: &State{kv: store, ns: ns}}, nil
@@ -92,6 +110,10 @@ func New(g Grant, store kv.Client) (*Host, error) {
 func (h *Host) Grant() Grant {
 	g := h.grant
 	g.Listen = append([]string(nil), g.Listen...)
+	if g.RateLimit != nil {
+		rl := *g.RateLimit
+		g.RateLimit = &rl
+	}
 	return g
 }
 
@@ -113,8 +135,16 @@ func (h *Host) Listen(ctx context.Context, network, addr string) (net.Listener, 
 	if err := h.Check(addr); err != nil {
 		return nil, err
 	}
+	admit, err := h.admitter()
+	if err != nil {
+		return nil, err
+	}
 	var lc net.ListenConfig
-	return lc.Listen(ctx, network, addr)
+	ln, err := lc.Listen(ctx, network, addr)
+	if err != nil || admit == nil {
+		return ln, err
+	}
+	return &limitedListener{Listener: ln, admit: admit}, nil
 }
 
 // ListenPacket binds a datagram socket ("udp", "udp4" or "udp6") on a
@@ -123,16 +153,81 @@ func (h *Host) ListenPacket(ctx context.Context, network, addr string) (net.Pack
 	if err := h.Check(addr); err != nil {
 		return nil, err
 	}
+	admit, err := h.admitter()
+	if err != nil {
+		return nil, err
+	}
 	var lc net.ListenConfig
-	return lc.ListenPacket(ctx, network, addr)
+	pc, err := lc.ListenPacket(ctx, network, addr)
+	if err != nil || admit == nil {
+		return pc, err
+	}
+	return &limitedPacketConn{PacketConn: pc, admit: admit}, nil
 }
 
 // ListenQUIC binds a QUIC listener (package quicnet) on a granted address.
+// The grant's rate limit wins over cfg's: each limit the grant turns on
+// replaces cfg's, so a unit cannot loosen its grant.
 func (h *Host) ListenQUIC(addr string, cfg quicnet.Config) (*quicnet.Listener, error) {
 	if err := h.Check(addr); err != nil {
 		return nil, err
 	}
+	if rl := h.grant.RateLimit; rl != nil {
+		if rl.PerSourceRate > 0 {
+			cfg.PerSourceRate, cfg.PerSourceBurst = rl.PerSourceRate, rl.PerSourceBurst
+		}
+		if rl.PerPrefixRate > 0 {
+			cfg.PerPrefixRate, cfg.PerPrefixBurst = rl.PerPrefixRate, rl.PerPrefixBurst
+			cfg.PrefixBits4, cfg.PrefixBits6 = rl.PrefixBits4, rl.PrefixBits6
+		}
+	}
 	return quicnet.Listen(addr, cfg)
+}
+
+// admitter returns a fresh Admitter for the grant's rate limit, or nil when
+// the grant has none.
+func (h *Host) admitter() (*quicnet.Admitter, error) {
+	rl := h.grant.RateLimit
+	if rl == nil || (rl.PerSourceRate == 0 && rl.PerPrefixRate == 0) {
+		return nil, nil
+	}
+	return quicnet.NewAdmitter(*rl)
+}
+
+// limitedListener closes a connection over the grant's rate limit inside
+// Accept, so the unit never sees it.
+type limitedListener struct {
+	net.Listener
+	admit *quicnet.Admitter
+}
+
+func (l *limitedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if l.admit.Allow(c.RemoteAddr()) == nil {
+			return c, nil
+		}
+		_ = c.Close()
+	}
+}
+
+// limitedPacketConn drops a datagram over the grant's rate limit inside
+// ReadFrom, so the unit never sees it.
+type limitedPacketConn struct {
+	net.PacketConn
+	admit *quicnet.Admitter
+}
+
+func (c *limitedPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, from, err := c.PacketConn.ReadFrom(p)
+		if err != nil || c.admit.Allow(from) == nil {
+			return n, from, err
+		}
+	}
 }
 
 // State returns the unit's durable state in the system tenant's store.

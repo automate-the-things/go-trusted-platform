@@ -77,6 +77,33 @@ type Config struct {
 	// burst below 1 is taken as 1. Listen only.
 	PerSourceRate  float64
 	PerSourceBurst int
+
+	// PerPrefixRate and PerPrefixBurst bound new connection attempts per
+	// aggregated prefix: every source in the same IPv4 /PrefixBits4 or IPv6
+	// /PrefixBits6 shares one token bucket, kept in an LRU table bounded
+	// like the per-source one. It is checked after the per-source bucket;
+	// an attempt over it is refused with ErrPrefixRateLimited before the
+	// TLS handshake. PerPrefixRate 0 turns the limit off; a negative or
+	// non-finite rate is a ConfigError; a burst below 1 is taken as 1.
+	// PrefixBits4 (0..32) and PrefixBits6 (0..128) default to
+	// DefaultPrefixBits4 and DefaultPrefixBits6 when 0; a value out of range
+	// is a ConfigError. Listen only.
+	PerPrefixRate  float64
+	PerPrefixBurst int
+	PrefixBits4    int
+	PrefixBits6    int
+}
+
+// PreAuthLimit returns the per-source and per-prefix limits of c.
+func (c Config) PreAuthLimit() PreAuthLimit {
+	return PreAuthLimit{
+		PerSourceRate:  c.PerSourceRate,
+		PerSourceBurst: c.PerSourceBurst,
+		PerPrefixRate:  c.PerPrefixRate,
+		PerPrefixBurst: c.PerPrefixBurst,
+		PrefixBits4:    c.PrefixBits4,
+		PrefixBits6:    c.PrefixBits6,
+	}
 }
 
 func (c Config) nextProtos() []string {
@@ -136,13 +163,12 @@ func Listen(addr string, cfg Config) (*Listener, error) {
 // listen is Listen with a hook that observes every admitted connection
 // attempt before the per-source check (tests only).
 func listen(addr string, cfg Config, hook func(*quic.ClientInfo)) (*Listener, error) {
-	for _, r := range []struct {
-		field string
-		v     float64
-	}{{"RetryAboveRate", cfg.RetryAboveRate}, {"PerSourceRate", cfg.PerSourceRate}} {
-		if r.v < 0 || math.IsNaN(r.v) || math.IsInf(r.v, 0) {
-			return nil, &ConfigError{Field: r.field, Reason: "must be a finite rate >= 0"}
-		}
+	if r := cfg.RetryAboveRate; r < 0 || math.IsNaN(r) || math.IsInf(r, 0) {
+		return nil, &ConfigError{Field: "RetryAboveRate", Reason: "must be a finite rate >= 0"}
+	}
+	limit := cfg.PreAuthLimit()
+	if err := limit.Validate(); err != nil {
+		return nil, err
 	}
 	tlsConf, err := serverTLSConfig(cfg)
 	if err != nil {
@@ -164,17 +190,22 @@ func listen(addr string, cfg Config, hook func(*quic.ClientInfo)) (*Listener, er
 		// rate is exceeded, require a Retry round trip.
 		tr.VerifySourceAddress = func(net.Addr) bool { return !retry.allow() }
 	}
-	var sources *sourceLimiter
-	if cfg.PerSourceRate > 0 {
-		sources = newSourceLimiter(cfg.PerSourceRate, cfg.PerSourceBurst, defaultMaxSources, nil)
+	var admit *Admitter
+	if limit.PerSourceRate > 0 || limit.PerPrefixRate > 0 {
+		if admit, err = NewAdmitter(limit); err != nil {
+			_ = udp.Close()
+			return nil, err
+		}
 	}
-	if hook != nil || sources != nil {
+	if hook != nil || admit != nil {
 		tr.ConnContext = func(ctx context.Context, ci *quic.ClientInfo) (context.Context, error) {
 			if hook != nil {
 				hook(ci)
 			}
-			if sources != nil && !sources.allow(sourceKey(ci.RemoteAddr)) {
-				return ctx, ErrSourceRateLimited
+			// The source bucket first, then its prefix's: both refuse
+			// before the TLS handshake.
+			if err := admit.Allow(ci.RemoteAddr); err != nil {
+				return ctx, err
 			}
 			return ctx, nil
 		}

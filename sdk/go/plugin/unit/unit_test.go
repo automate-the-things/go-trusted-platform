@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"net"
 	"os"
@@ -39,6 +40,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/kv"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/quicnet"
+	"github.com/quic-go/quic-go"
 )
 
 // serviceIP stands in for the anycast service address a node carries: a
@@ -373,6 +375,11 @@ func TestNewRefusesUnenforceableGrant(t *testing.T) {
 		{"port 0", Grant{Unit: "u", Tenant: SystemTenant, Listen: []string{"203.0.113.10:0"}}, store, ErrInvalidGrant},
 		{"slash store", Grant{Unit: "u", Tenant: SystemTenant, Store: "/"}, store, ErrInvalidGrant},
 		{"no store", Grant{Unit: "u", Tenant: SystemTenant}, nil, ErrNoStore},
+		{"negative source rate", Grant{Unit: "u", Tenant: SystemTenant, RateLimit: &quicnet.PreAuthLimit{PerSourceRate: -1}}, store, ErrInvalidGrant},
+		{"NaN prefix rate", Grant{Unit: "u", Tenant: SystemTenant, RateLimit: &quicnet.PreAuthLimit{PerPrefixRate: math.NaN()}}, store, ErrInvalidGrant},
+		{"infinite source rate", Grant{Unit: "u", Tenant: SystemTenant, RateLimit: &quicnet.PreAuthLimit{PerSourceRate: math.Inf(1)}}, store, ErrInvalidGrant},
+		{"prefix bits4 33", Grant{Unit: "u", Tenant: SystemTenant, RateLimit: &quicnet.PreAuthLimit{PrefixBits4: 33}}, store, ErrInvalidGrant},
+		{"prefix bits6 129", Grant{Unit: "u", Tenant: SystemTenant, RateLimit: &quicnet.PreAuthLimit{PrefixBits6: 129}}, store, ErrInvalidGrant},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -381,6 +388,208 @@ func TestNewRefusesUnenforceableGrant(t *testing.T) {
 				t.Fatalf("New = %v, %v; want %v", h, err, tc.want)
 			}
 		})
+	}
+}
+
+// Rate-limit clients: srcA twice (its source is then over), srcB in the
+// same /24 (takes the prefix's last token), srcD in the same /24 (the
+// prefix is over), srcC in another /24.
+const (
+	srcA = "127.0.0.1"
+	srcB = "127.0.0.3"
+	srcD = "127.0.0.4"
+	srcC = "127.0.1.1"
+)
+
+// rateLimitSteps is the order the clients try, and whether each is admitted.
+var rateLimitSteps = []struct {
+	src   string
+	admit bool
+}{{srcA, true}, {srcA, false}, {srcB, true}, {srcD, false}, {srcC, true}}
+
+func rateLimitedHost(t *testing.T, network string) (*Host, string) {
+	t.Helper()
+	port := freePort(t, network, serviceIP)
+	addr := net.JoinHostPort(serviceIP, strconv.Itoa(port))
+	g := Grant{
+		Unit: "rl-unit", Tenant: SystemTenant, Listen: []string{addr},
+		RateLimit: &quicnet.PreAuthLimit{
+			PerSourceRate: 0.001, PerSourceBurst: 1,
+			PerPrefixRate: 0.001, PerPrefixBurst: 2,
+			PrefixBits4: 24,
+		},
+	}
+	h, err := New(g, openFileKV(t, filepath.Join(t.TempDir(), "s.json")))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return h, addr
+}
+
+// TestGrantRateLimitRefusesBeforeUnit is the row's acceptance
+// (plugin-listener-rate-limit): a source and a prefix over the grant's
+// limits are refused before the unit's code sees the TCP connection, the
+// UDP datagram or the QUIC connection attempt; another prefix is admitted.
+func TestGrantRateLimitRefusesBeforeUnit(t *testing.T) {
+	t.Run("tcp", func(t *testing.T) {
+		h, addr := rateLimitedHost(t, "tcp")
+		ln, err := h.Listen(context.Background(), "tcp", addr)
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		seen := make(chan string, len(rateLimitSteps))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				seen <- c.RemoteAddr().(*net.TCPAddr).IP.String()
+				fmt.Fprintln(c, "ok")
+				c.Close()
+			}
+		}()
+		for i, st := range rateLimitSteps {
+			d := net.Dialer{Timeout: 5 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(st.src)}}
+			c, err := d.Dial("tcp", addr)
+			if err != nil {
+				skipNoServiceIP(t, err)
+				t.Fatalf("step %d dial from %s: %v", i, st.src, err)
+			}
+			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			c.Close()
+			if got := line == "ok\n"; got != st.admit {
+				t.Fatalf("step %d from %s: admitted %v, want %v", i, st.src, got, st.admit)
+			}
+		}
+		ln.Close()
+		<-done
+		close(seen)
+		var got []string
+		for ip := range seen {
+			got = append(got, ip)
+		}
+		if want := []string{srcA, srcB, srcC}; strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("unit accepted %v, want %v", got, want)
+		}
+	})
+
+	t.Run("udp", func(t *testing.T) {
+		h, addr := rateLimitedHost(t, "udp")
+		pc, err := h.ListenPacket(context.Background(), "udp", addr)
+		if err != nil {
+			t.Fatalf("ListenPacket: %v", err)
+		}
+		defer pc.Close()
+		raddr := pc.LocalAddr().(*net.UDPAddr)
+		var want []string
+		for i, st := range rateLimitSteps {
+			c, err := net.DialUDP("udp", &net.UDPAddr{IP: net.ParseIP(st.src)}, raddr)
+			if err != nil {
+				skipNoServiceIP(t, err)
+				t.Fatalf("step %d socket from %s: %v", i, st.src, err)
+			}
+			msg := fmt.Sprintf("%d-%s", i, st.src)
+			if _, err := c.Write([]byte(msg)); err != nil {
+				t.Fatalf("step %d send: %v", i, err)
+			}
+			c.Close()
+			if st.admit {
+				want = append(want, msg)
+			}
+		}
+		_ = pc.SetReadDeadline(time.Now().Add(5 * time.Second))
+		buf := make([]byte, 64)
+		var got []string
+		for len(got) < len(want) {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				t.Fatalf("ReadFrom after %v: %v", got, err)
+			}
+			msg := string(buf[:n])
+			if !strings.HasSuffix(msg, "-"+from.(*net.UDPAddr).IP.String()) {
+				t.Fatalf("datagram %q from %v", msg, from)
+			}
+			got = append(got, msg)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("unit read %v, want %v", got, want)
+		}
+	})
+
+	t.Run("quic", func(t *testing.T) {
+		h, addr := rateLimitedHost(t, "udp")
+		cfg := quicConfig(t)
+		cfg.NextProtos = []string{"rl-test"}
+		// Looser than the grant: the grant wins.
+		cfg.PerSourceRate, cfg.PerSourceBurst = 1000, 1000
+		cfg.PerPrefixRate, cfg.PerPrefixBurst = 1000, 1000
+		ql, err := h.ListenQUIC(addr, cfg)
+		if err != nil {
+			t.Fatalf("ListenQUIC: %v", err)
+		}
+		defer ql.Close()
+		raddr, err := net.ResolveUDPAddr("udp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tlsConf := &tls.Config{
+			MinVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			Certificates:     cfg.Certificates,
+			RootCAs:          cfg.RootCAs,
+			ServerName:       serviceIP,
+			NextProtos:       cfg.NextProtos,
+		}
+		for i, st := range rateLimitSteps {
+			udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(st.src)})
+			if err != nil {
+				skipNoServiceIP(t, err)
+				t.Fatalf("step %d socket from %s: %v", i, st.src, err)
+			}
+			tr := &quic.Transport{Conn: udp}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			conn, err := tr.Dial(ctx, raddr, tlsConf, &quic.Config{})
+			cancel()
+			if err == nil {
+				_ = conn.CloseWithError(0, "")
+			}
+			_ = tr.Close()
+			_ = udp.Close()
+			if got := err == nil; got != st.admit {
+				t.Fatalf("step %d from %s: admitted %v (err %v), want %v", i, st.src, got, err, st.admit)
+			}
+		}
+	})
+}
+
+func TestGrantWithoutRateLimitIsUnwrapped(t *testing.T) {
+	port := freePort(t, "tcp", serviceIP)
+	addr := net.JoinHostPort(serviceIP, strconv.Itoa(port))
+	h, err := New(Grant{Unit: "plain", Tenant: SystemTenant, Listen: []string{addr}}, &fileKV{data: map[string][]byte{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ln, err := h.Listen(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer ln.Close()
+	if _, ok := ln.(*net.TCPListener); !ok || h.Grant().RateLimit != nil {
+		t.Fatalf("no RateLimit: listener %T, grant limit %v; want a plain listener", ln, h.Grant().RateLimit)
+	}
+
+	rl := &quicnet.PreAuthLimit{PerSourceRate: 1}
+	h, err = New(Grant{Unit: "limited", Tenant: SystemTenant, RateLimit: rl}, &fileKV{data: map[string][]byte{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rl.PerSourceRate = 0
+	if g := h.Grant(); g.RateLimit == nil || g.RateLimit.PerSourceRate != 1 {
+		t.Fatalf("grant limit %+v changed with the caller's copy", g.RateLimit)
 	}
 }
 

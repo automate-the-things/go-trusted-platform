@@ -28,4 +28,11 @@
 //   - State reads and writes entities in the system tenant's store, under
 //     the grant's namespace only, with linearizable, synchronous writes, so
 //     a unit that restarts reads back what it wrote before.
+//   - RateLimit, when the grant sets it, is the stack's pre-authentication
+//     rate limit (quicnet.PreAuthLimit) per client address and per
+//     aggregated prefix on every listener the unit binds: a TCP connection,
+//     a UDP datagram or a QUIC connection attempt over its source's or its
+//     prefix's budget is refused inside the Host before the unit sees it.
+//     A negative, NaN or infinite rate or a prefix length out of range is
+//     refused by New with ErrInvalidGrant.
 package unit

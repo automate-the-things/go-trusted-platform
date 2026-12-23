@@ -23,6 +23,12 @@ import (
 // The attempt is refused before the TLS handshake starts.
 var ErrSourceRateLimited = errors.New("quicnet: source over its connection rate limit")
 
+// ErrPrefixRateLimited is returned from the listener's connection admission
+// when the aggregated prefix an attempt's source belongs to (PrefixBits4 /
+// PrefixBits6) is over its pre-authentication budget. The attempt is
+// refused before the TLS handshake starts.
+var ErrPrefixRateLimited = errors.New("quicnet: source prefix over its connection rate limit")
+
 // ConfigError reports an invalid Config field.
 type ConfigError struct {
 	Field  string
