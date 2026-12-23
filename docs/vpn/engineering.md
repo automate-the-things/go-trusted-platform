@@ -252,56 +252,12 @@ public key stays in memory, and it is what an admission response advertises.
 ## 6. Persistence
 
 Enrolled peers, posture policies and leases exist today: `pkg/vpn` stores them
-as `VPNPeer`, `VPNPosturePolicy` and `VPNLease` records in the qrdb KV store,
+as `VPNPeer`, `VPNPosturePolicy` and `VPNLease` records in the platform store,
 keyed by `<tenant>/<device>`, `<tenant>/<name>` and
 `tenant/<id>/vpn/lease/<lease-id>`. Two keys that hash to the same record ID
 are refused (`ErrKeyCollision`) rather than overwriting each other. A lease
 record also names the gateway that issued it, which is the only gateway that
 may rewrite or delete it.
-
-The three types are qrdb entities reached through the quicbaas SDK's
-`QRDBGenericDAO`, built over the `QRDBKVStore` of the platform SDK client's
-`DataStore()`. Each declares a `TenantID` index; a lease also declares a
-`GatewayID` index and an `ExpiresAtKey` index: the expiry in Unix seconds,
-zero-padded to 19 digits so the index's byte order is time order. The
-WireGuard public key is not indexed: a unique key spanning every tenant would
-let one tenant's lease refuse another's, and two leases of one device may hold
-one key, so whether one key may hold two leases is the gateway's rule, not the
-store's. A tenant's records are read by `PageByIndex` on `TenantID` (an empty
-tenant is refused, never read as every tenant, and a record the index returns
-for another tenant is dropped) and sorted in memory before they are returned,
-so a list is in one order across pages; only `DesiredVPN` pages the whole
-type. The lease sweep finds expired leases by `ScanByIndex` on `ExpiresAtKey`
-and re-reads each one before deleting it, so a renewal saved after the scan
-survives. At control-plane build the daemon runs `Service.ReadBack`, bounded
-by a two-minute deadline: every peer, policy and lease written through the
-platform `Storage` before the indexed DAO is saved through the DAO once,
-which writes its index entries, and a `VPNStoreMarker` record then makes later
-builds skip the read-back. One node of the cluster runs it. The node claims a
-numbered attempt by a guarded create on the platform store
-(`/gtp/vpn/readback/run/<attempt>`) and renews a `VPNReadBackRun` record while
-it copies; every other node waits for the marker, so no node serves, and none
-can delete a record, before the copy is complete. A record deleted after the
-marker is never copied back. A run that fails or reaches its deadline marks
-itself idle, so the next one starts at once; a run whose node crashed is taken
-over after its record has not changed for 30 seconds, and the next run copies
-every record again. A run that loses its attempt, or cannot renew it for 12
-seconds, stops and writes no marker. A node whose platform store has no
-SDK client or no guarded create, a `DataStore()` error, or any failed or
-timed-out read-back leaves the VPN control plane nil (every route answers not
-configured) rather than serving a partial list; there is no fallback to the
-platform `Storage` path.
-
-**Upgrade constraint: stop every node first.** A build from before the indexed
-DAO reads and writes VPN records in the platform `Storage` alone. Stop every
-such node before the first node with the indexed DAO starts, and do not start
-one again afterwards; a rolling upgrade is not supported for this step. Once
-the marker is written the two stores diverge: a peer enrolled on an old node
-never reaches the new nodes, and a peer revoked on a new node stays enrolled
-on an old one, which keeps rendering it to its gateways. **Nothing enforces
-this**: an old build announces no version a new one could refuse. If an old
-node did run after the marker, stop it, then enrol and revoke again on a new
-node whatever was changed through the old one.
 
 Leases and posture policies are tenant-scoped entities on the control plane,
 reached through the quicbaas SDK's entity/DAO seam (the data-access convention:

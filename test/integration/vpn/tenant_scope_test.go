@@ -152,29 +152,11 @@ func TestVPNCLI_ListIsTenantScoped(t *testing.T) {
 	}
 }
 
-// requireOneTenantOrInvalid checks the answer to a list with no --tenant. A
-// transport that passes the omitted tenant on is refused as an invalid
-// argument; REST fills in the caller's own tenant and answers that tenant's
-// records. Records of two tenants are wrong on every transport.
-func requireOneTenantOrInvalid[R interface{ GetTenantId() string }](t *testing.T, list string, records []R, err error) {
-	t.Helper()
-	if err != nil {
-		if !IsInvalid(err) {
-			t.Fatalf("%s with no --tenant returned %v, want invalid argument", list, err)
-		}
-		return
-	}
-	for _, r := range records {
-		if r.GetTenantId() == "" || r.GetTenantId() != records[0].GetTenantId() {
-			t.Fatalf("%s with no --tenant lists records of tenants %q and %q, want one tenant's", list, records[0].GetTenantId(), r.GetTenantId())
-		}
-	}
-}
-
 // TestVPNCLI_EmptyTenantDoesNotListEveryTenant: `platformctl vpn peer list`
 // and `vpn posture-policy list` with no --tenant, after records exist in two
-// tenants, are refused as an invalid argument or answer one tenant's records,
-// and never print both tenants' records (row #2421).
+// tenants, are refused as an invalid argument (row #2421). The CLI adapter
+// runs in the local Unix context, whose operator is bound to no tenant, so no
+// transport fills one in and any answer but the refusal is wrong.
 func TestVPNCLI_EmptyTenantDoesNotListEveryTenant(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
@@ -183,12 +165,61 @@ func TestVPNCLI_EmptyTenantDoesNotListEveryTenant(t *testing.T) {
 	cctx, cancel := ShortContext(ctx)
 	defer cancel()
 
-	peers, err := f.cli.ListPeers(cctx, "")
-	requireOneTenantOrInvalid(t, "peer list", peers, err)
+	if peers, err := f.cli.ListPeers(cctx, ""); !IsInvalid(err) {
+		t.Fatalf("peer list with no --tenant returned %v, %v; want invalid argument", peers, err)
+	}
 
 	if !f.policiesConfigured {
 		return
 	}
-	policies, err := f.cli.ListPosturePolicies(cctx, "")
-	requireOneTenantOrInvalid(t, "posture-policy list", policies, err)
+	if policies, err := f.cli.ListPosturePolicies(cctx, ""); !IsInvalid(err) {
+		t.Fatalf("posture-policy list with no --tenant returned %v, %v; want invalid argument", policies, err)
+	}
+}
+
+// TestVPNREST_OmittedTenantIsTheCallersOwn: a REST list that omits tenant_id
+// answers the tenant the caller's credential is bound to, the harness tenant:
+// its seeded records are there and every record listed is that tenant's
+// (row #2421).
+func TestVPNREST_OmittedTenantIsTheCallersOwn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	f := newTenantScopeFixture(t, ctx)
+
+	rest := NewRESTAdapter()
+	gate := helpers.NewAdapterGate(t, "vpn", rest.Name())
+	gate.RequireSetup(t, rest.Name(), rest.Setup(ctx))
+	t.Cleanup(func() { _ = rest.Teardown() })
+
+	cctx, cancel := ShortContext(ctx)
+	defer cancel()
+
+	peers, err := rest.ListPeers(cctx, "")
+	if err != nil {
+		t.Fatalf("REST peer list with no tenant_id: %v", err)
+	}
+	if !listsPeer(peers, f.deviceA) {
+		t.Fatalf("REST peer list with no tenant_id lists %v, want the caller's peer %s among them", peers, f.deviceA)
+	}
+	for _, p := range peers {
+		if p.GetTenantId() != f.tenantA {
+			t.Fatalf("REST peer list with no tenant_id lists %s of tenant %q, want tenant %q only", p.GetDeviceId(), p.GetTenantId(), f.tenantA)
+		}
+	}
+
+	if !f.policiesConfigured {
+		return
+	}
+	policies, err := rest.ListPosturePolicies(cctx, "")
+	if err != nil {
+		t.Fatalf("REST posture-policy list with no tenant_id: %v", err)
+	}
+	if !listsPolicy(policies, f.policyA) {
+		t.Fatalf("REST posture-policy list with no tenant_id lists %v, want the caller's policy %s among them", policies, f.policyA)
+	}
+	for _, p := range policies {
+		if p.GetTenantId() != f.tenantA {
+			t.Fatalf("REST posture-policy list with no tenant_id lists %s of tenant %q, want tenant %q only", p.GetName(), p.GetTenantId(), f.tenantA)
+		}
+	}
 }
