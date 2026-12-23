@@ -280,10 +280,9 @@ dns:
   default-ttl: 3600
   internal:
     port: 9053
-    forwarders:
-    - 192.0.2.1
-    - 198.51.100.1
-    - 203.0.113.1
+    # List here the resolvers this deployment can reach. With none, the
+    # server answers only for its own zones.
+    forwarders: []
     zone:
       id: 18411453967522201964
       name: dev.example.internal.
@@ -296,12 +295,6 @@ dns:
         - name: ns1
           ttl: 3600
           value: ${PRIVATE_IPv4}
-        - name: ns2
-          ttl: 3600
-          value: 198.51.100.1
-        - name: ns3
-          ttl: 3600
-          value: 203.0.113.1
         - name: ${HOSTNAME}
           ttl: 3600
           value: ${PRIVATE_IPv4}
@@ -313,12 +306,6 @@ dns:
         - name: dev.example.internal.
           ttl: 3600
           value: ns1.dev.example.internal.
-        - name: dev.example.internal.
-          ttl: 3600
-          value: ns2.dev.example.internal.
-        - name: dev.example.internal.
-          ttl: 3600
-          value: ns3.dev.example.internal.
         soa:
           expire: 86400
           mname: ns1.dev.example.internal.
