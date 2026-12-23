@@ -1151,6 +1151,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		return ErrServeStartup{Phase: "ACME configuration", Cause: err}
 	}
 
+	// The Shutdown RPC follows the serve loop's policy, as the REST route
+	// does: refuse what the loop cannot honour, signal the loop otherwise.
+	setServeShutdownPolicy(platformDaemon.Service(), sigChan)
 	if err := platformDaemon.Start(ctx); err != nil {
 		logger.Error(err, "Failed to start platform daemon")
 		cmd.PrintErrln(fmt.Sprintf("Failed to start platform daemon: %v", err))
@@ -1925,6 +1928,9 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 		"mcp", listeners.MCP.Address(),
 	)
 
+	// The Shutdown RPC follows the serve loop's policy, as the REST route
+	// does: refuse what the loop cannot honour, signal the loop otherwise.
+	setServeShutdownPolicy(d.Service(), sigChan)
 	if err := d.Start(ctx); err != nil {
 		logger.Error(err, "Failed to start daemon")
 		cmd.PrintErrln(fmt.Sprintf("Failed to start daemon: %v", err))

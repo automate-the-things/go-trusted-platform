@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
-	platformrest "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/platform"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -55,7 +57,9 @@ func TestServeShutdowner_SignalsTheServeLoop(t *testing.T) {
 // signal-driven serve loop cannot honour, and accepts a graceful one.
 func TestServeShutdowner_RefusesUnsupportedOptions(t *testing.T) {
 	sig := make(chan os.Signal, 1)
-	v, ok := platformShutdowner(sig).(platformrest.ShutdownValidator)
+	v, ok := platformShutdowner(sig).(interface {
+		ValidateShutdown(*platformv1.ShutdownRequest) error
+	})
 	require.True(t, ok, "the serve shutdowner must validate shutdown options")
 
 	for _, req := range []*platformv1.ShutdownRequest{
@@ -64,11 +68,48 @@ func TestServeShutdowner_RefusesUnsupportedOptions(t *testing.T) {
 		{Graceful: false, TimeoutSeconds: 5},
 	} {
 		err := v.ValidateShutdown(req)
-		var unsupported ErrUnsupportedShutdownOption
+		var unsupported errUnsupportedShutdownOption
 		require.ErrorAsf(t, err, &unsupported, "request %+v", req)
 	}
 	require.NoError(t, v.ValidateShutdown(&platformv1.ShutdownRequest{Graceful: true}))
 	require.Empty(t, sig, "validation must not signal the serve loop")
+}
+
+// TestServeShutdownPolicy_GRPCMatchesREST pins that the daemon's Shutdown
+// RPC in the serve command follows the REST policy: an option the serve
+// loop cannot honour answers InvalidArgument without signalling the loop,
+// and an accepted request signals it, so the process ends.
+func TestServeShutdownPolicy_GRPCMatchesREST(t *testing.T) {
+	svc, err := daemon.NewService(daemon.DefaultConfig())
+	require.NoError(t, err)
+	sig := make(chan os.Signal, 1)
+	setServeShutdownPolicy(svc, sig)
+	ctx := context.Background()
+
+	for _, req := range []*platformv1.ShutdownRequest{
+		{Graceful: false},
+		{Graceful: true, TimeoutSeconds: 5},
+	} {
+		_, err := svc.Shutdown(ctx, req)
+		require.Equalf(t, codes.InvalidArgument, status.Code(err), "request %+v: %v", req, err)
+		require.Empty(t, sig, "a refused gRPC shutdown must not signal the serve loop")
+	}
+
+	statusResp, err := svc.GetStatus(ctx, &platformv1.GetStatusRequest{})
+	require.NoError(t, err)
+	require.NotEqual(t, platformv1.SystemStatus_SYSTEM_STATUS_SHUTTING_DOWN, statusResp.GetStatus(), "a refused gRPC shutdown must leave the node running")
+
+	resp, err := svc.Shutdown(ctx, &platformv1.ShutdownRequest{Graceful: true})
+	require.NoError(t, err)
+	require.True(t, resp.GetStatus().GetSuccess())
+	select {
+	case got := <-sig:
+		require.Equal(t, syscall.SIGTERM, got)
+	default:
+		t.Fatal("an accepted gRPC shutdown must signal the serve loop")
+	}
+
+	setServeShutdownPolicy(nil, sig) // a nil service is a no-op
 }
 
 // TestShutdown_SwitchesCloseBeforeStop pins the shutdown order: the switch
