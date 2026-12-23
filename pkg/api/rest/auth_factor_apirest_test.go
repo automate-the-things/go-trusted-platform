@@ -331,6 +331,12 @@ type stubAuthFactorDirectory struct {
 	userErr     error
 	roleErr     error
 	repeatToken bool // every page answers the same next-page token
+	// cutAt, when set, answers only the first cutAt roles with no token,
+	// no HasMore and no total, as the pinned embedded role list does.
+	cutAt int
+	// totalCount is answered as the pagination total when set.
+	totalCount int
+	pageSizes  []int // the page size each listing request asked for
 	userLookups int
 	roleTenants []string
 }
@@ -349,6 +355,7 @@ func (d *stubAuthFactorDirectory) GetUser(_ context.Context, _, userID string) (
 
 func (d *stubAuthFactorDirectory) ListRoles(_ context.Context, tenantID string, req *sdkiam.ListRolesRequest) (*sdkiam.ListRolesResponse, error) {
 	d.roleTenants = append(d.roleTenants, tenantID)
+	d.pageSizes = append(d.pageSizes, req.PageSize)
 	if d.roleErr != nil {
 		return nil, d.roleErr
 	}
@@ -362,6 +369,11 @@ func (d *stubAuthFactorDirectory) ListRoles(_ context.Context, tenantID string, 
 			return nil, err
 		}
 	}
+	if d.cutAt > 0 {
+		resp := &sdkiam.ListRolesResponse{Roles: d.roles[:min(d.cutAt, len(d.roles))]}
+		resp.Pagination.TotalCount = d.totalCount
+		return resp, nil
+	}
 	end := len(d.roles)
 	if d.pageSize > 0 && start+d.pageSize < end {
 		end = start + d.pageSize
@@ -374,6 +386,41 @@ func (d *stubAuthFactorDirectory) ListRoles(_ context.Context, tenantID string, 
 		resp.Pagination = sdkiam.PaginationInfo{HasMore: true, NextPageToken: "0"}
 	}
 	return resp, nil
+}
+
+// findingAuthFactorDirectory adds a direct role lookup (AuthFactorRoleFinder)
+// over every role of the stub directory, however its listing is cut.
+type findingAuthFactorDirectory struct {
+	*stubAuthFactorDirectory
+	finds   []string // the values looked up
+	findErr error
+}
+
+func (d *findingAuthFactorDirectory) FindRoles(_ context.Context, tenantID, value string) ([]sdkiam.Role, error) {
+	d.finds = append(d.finds, tenantID+"/"+value)
+	if d.findErr != nil {
+		return nil, d.findErr
+	}
+	var out []sdkiam.Role
+	for _, role := range d.roles {
+		if role.ID == value || role.Name == value {
+			out = append(out, role)
+		}
+	}
+	return out, nil
+}
+
+// withFillerRoles returns the test directory with n custom roles of tenant t1
+// ahead of its usual roles, so those fall past the first n.
+func withFillerRoles(n int, extra ...sdkiam.Role) *stubAuthFactorDirectory {
+	d := newAuthTestDirectory()
+	filler := make([]sdkiam.Role, 0, n+len(d.roles)+len(extra))
+	for i := range n {
+		filler = append(filler, sdkiam.Role{ID: "f-" + strconv.Itoa(i), TenantID: "t1", Name: "filler-" + strconv.Itoa(i)})
+	}
+	d.roles = append(append(filler, d.roles...), extra...)
+	d.pageSize = 0
+	return d
 }
 
 // newAuthTestDirectory returns a directory whose tenant t1 holds alice, bob,
@@ -640,6 +687,50 @@ func TestAuthFactorAPIRest_IssueCertUserRoleByID(t *testing.T) {
 			}
 			require.NotNil(t, pep.last)
 			assert.Equal(t, tc.wantRoles, pep.last.Subject.Roles)
+		})
+	}
+}
+
+// A role list a backend cuts short is never read as the whole list: with no
+// direct lookup a full last page that proves nothing refuses; with one, a role
+// past the cut resolves, and a custom role with a reserved name past it is
+// still seen (#3333).
+func TestAuthFactorAPIRest_IssueCertTruncatedRoleList(t *testing.T) {
+	cut := func(d *stubAuthFactorDirectory) *stubAuthFactorDirectory { d.cutAt = 100; return d }
+	customAdmin := sdkiam.Role{ID: "c-admin", TenantID: "t1", Name: "admin"}
+	cases := []struct {
+		name  string
+		roles []string
+		dir   AuthFactorDirectory
+		want  int
+	}{
+		{"100 roles with no token and no total refused", []string{"admin"}, cut(withFillerRoles(96)), http.StatusForbidden},
+		{"100 roles with a matching total read as complete", []string{"admin"}, func() AuthFactorDirectory { d := cut(withFillerRoles(96)); d.totalCount = 100; return d }(), http.StatusCreated},
+		{"a last page shorter than the page size is complete", []string{"admin"}, cut(withFillerRoles(90)), http.StatusCreated},
+		{"lookup: admin past the first 100 allowed", []string{"admin"}, &findingAuthFactorDirectory{stubAuthFactorDirectory: cut(withFillerRoles(150))}, http.StatusCreated},
+		{"lookup: admin by id past the first 100 allowed", []string{"r-admin"}, &findingAuthFactorDirectory{stubAuthFactorDirectory: cut(withFillerRoles(150))}, http.StatusCreated},
+		{"lookup: a custom role named admin past the first 100 refused", []string{"c-admin"}, &findingAuthFactorDirectory{stubAuthFactorDirectory: cut(withFillerRoles(150, customAdmin))}, http.StatusForbidden},
+		{"lookup: admin by name refused when a custom role past the first 100 shares it", []string{"admin"}, &findingAuthFactorDirectory{stubAuthFactorDirectory: cut(withFillerRoles(150, customAdmin))}, http.StatusForbidden},
+		{"lookup: a value that names no role refused", []string{"ghost"}, &findingAuthFactorDirectory{stubAuthFactorDirectory: cut(withFillerRoles(150))}, http.StatusForbidden},
+		{"lookup: a lookup fault refused", []string{"admin"}, &findingAuthFactorDirectory{stubAuthFactorDirectory: cut(withFillerRoles(150)), findErr: errors.New("iam unavailable")}, http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pep := &stubAuthFactorPEP{allowed: true}
+			h := asCaller(newHandlerWithCA(newAuthTestCA(t)), pep, AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: tc.roles})
+			h.SetDirectory(tc.dir)
+			rec := issueCertFor(t, h, "bob", generateAuthTestCSRPEM(t, "bob"))
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.want == http.StatusForbidden {
+				assert.Nil(t, pep.last, "the PEP is not asked")
+			}
+			switch d := tc.dir.(type) {
+			case *findingAuthFactorDirectory:
+				assert.Empty(t, d.roleTenants, "a direct lookup lists no roles")
+				assert.Equal(t, []string{"t1/" + tc.roles[0]}, d.finds)
+			case *stubAuthFactorDirectory:
+				assert.Equal(t, []int{authFactorRolePageSize}, d.pageSizes, "the listing asks for an explicit page size")
+			}
 		})
 	}
 }

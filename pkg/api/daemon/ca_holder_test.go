@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"sync"
 	"testing"
 
+	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
@@ -220,6 +222,97 @@ func TestCAHolder_AuthFactorDirectoryIsWired(t *testing.T) {
 		server.SetAuthFactorDirectory(dir)
 		assert.Equal(t, http.StatusBadRequest, issue(server))
 		assert.Equal(t, 1, dir.lookups)
+	})
+}
+
+// idRoleStorage is the capped embedded role storage with roles also stored
+// under their ids, so GetRole finds them.
+type idRoleStorage struct{ cappedRoleStorage }
+
+func (s *idRoleStorage) GetRole(ctx context.Context, tenantID, roleID string) (*qbiam.Role, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	for _, name := range s.roles {
+		if "id-"+name == roleID {
+			return s.GetRoleByName(ctx, tenantID, name)
+		}
+	}
+	return nil, qbiam.ErrRoleNotFound
+}
+
+// embeddedRoleDirectory is the auth-factor directory wired over an embedded
+// identity store holding names, of which the role list answers the first 100.
+func embeddedRoleDirectory(names []string, err error) restapi.AuthFactorDirectory {
+	store := qbiam.NewIdentityStore(qbiam.IdentityStoreOptions{
+		RoleStorage: &idRoleStorage{cappedRoleStorage{roles: names, err: err}},
+	})
+	return authFactorDirectory(&tenantDirectory{}, staticRoleStore{store: store})
+}
+
+// The auth-factor directory looks roles up on the embedded identity store,
+// past the first 100 its role list answers, and is the plain directory on a
+// remote backend (#3333).
+func TestAuthFactorDirectory_EmbeddedRoleLookup(t *testing.T) {
+	names := make([]string, 0, 151)
+	for i := range 150 {
+		names = append(names, fmt.Sprintf("filler-%d", i))
+	}
+	names = append(names, "ops")
+
+	t.Run("no embedded store: the plain directory", func(t *testing.T) {
+		dir := &tenantDirectory{}
+		got := authFactorDirectory(dir, nil)
+		assert.Same(t, dir, got)
+		_, finds := got.(restapi.AuthFactorRoleFinder)
+		assert.False(t, finds)
+		assert.Nil(t, authFactorDirectory(nil, staticRoleStore{}))
+	})
+
+	finder, ok := embeddedRoleDirectory(names, nil).(restapi.AuthFactorRoleFinder)
+	require.True(t, ok, "the embedded store gives a direct lookup")
+	for _, value := range []string{"ops", "id-ops"} {
+		t.Run("a role past the first 100 by "+value, func(t *testing.T) {
+			roles, err := finder.FindRoles(context.Background(), "t1", value)
+			require.NoError(t, err)
+			require.Len(t, roles, 1, "found once by id or by name")
+			assert.Equal(t, sdkiam.Role{ID: "id-ops", Name: "ops", TenantID: "t1"}, roles[0])
+		})
+	}
+	t.Run("no such role", func(t *testing.T) {
+		roles, err := finder.FindRoles(context.Background(), "t1", "ghost")
+		require.NoError(t, err)
+		assert.Empty(t, roles)
+		roles, err = finder.FindRoles(context.Background(), "t1", "")
+		require.NoError(t, err)
+		assert.Empty(t, roles)
+	})
+	t.Run("a store fault", func(t *testing.T) {
+		faulty := embeddedRoleDirectory(names, errors.New("iam unavailable")).(restapi.AuthFactorRoleFinder)
+		_, err := faulty.FindRoles(context.Background(), "t1", "ops")
+		require.Error(t, err)
+		failing := authFactorDirectory(&tenantDirectory{}, failingRoleStore{err: errors.New("no store")}).(restapi.AuthFactorRoleFinder)
+		_, err = failing.FindRoles(context.Background(), "t1", "ops")
+		require.Error(t, err)
+	})
+	t.Run("a custom role named admin past the first 100 is refused through the route", func(t *testing.T) {
+		config := DefaultConfig()
+		service, err := NewService(config)
+		require.NoError(t, err)
+		server, err := NewRESTServer(config, service, slog.Default())
+		require.NoError(t, err)
+		server.SetAuthFactorPEP(allowingAuthFactorPEP{})
+		server.SetCAHolder(NewCAHolder(lifecycleCA(t)), nil)
+		server.SetAuthFactorDirectory(embeddedRoleDirectory(append(names, "admin"), nil))
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/v1/users/bob/factors/mtls/issue-cert",
+			strings.NewReader(`{"csr_pem":"not-a-pem"}`))
+		req.Header.Set("Content-Type", "application/json")
+		caller := &platformtoken.AuthorizedContext{Subject: "carol", TenantID: "t1", Roles: []string{"admin"}}
+		req = req.WithContext(context.WithValue(req.Context(), restCallerKey{}, caller))
+		w := httptest.NewRecorder()
+		server.router.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Code, "the listing alone shows only r-admin; the lookup sees the custom admin")
 	})
 }
 
