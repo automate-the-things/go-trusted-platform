@@ -32,9 +32,11 @@ const (
 type PlatformRouter struct {
 	handlers *PlatformHandlers
 
-	// configUpdateRoute and shutdownRoute are the writes that answer 503
-	// while their backend is nil; UnavailableRoutes reports them.
+	// configUpdateRoute, configReloadRoute and shutdownRoute are the
+	// writes that answer 503 while their backend is nil;
+	// UnavailableRoutes reports them.
 	configUpdateRoute *mux.Route
+	configReloadRoute *mux.Route
 	shutdownRoute     *mux.Route
 }
 
@@ -138,7 +140,7 @@ func (r *PlatformRouter) RegisterRoutes(router *mux.Router) {
 // PUT    /api/v1/platform/config/sections/{section}           - Apply (and optionally persist) one config section
 func (r *PlatformRouter) registerConfigRoutes(router *mux.Router) {
 	router.HandleFunc("/config", r.handlers.GetConfig).Methods("GET")
-	router.HandleFunc("/config/reload", r.handlers.ReloadConfig).Methods("POST")
+	r.configReloadRoute = router.HandleFunc("/config/reload", r.handlers.ReloadConfig).Methods("POST")
 	router.HandleFunc("/config/validate", r.handlers.ValidateConfig).Methods("POST")
 	router.HandleFunc("/config/snapshots", r.handlers.ListSnapshots).Methods("GET")
 	router.HandleFunc("/config/snapshots", r.handlers.CreateSnapshot).Methods("POST")
@@ -222,6 +224,9 @@ func (r *PlatformRouter) UnavailableRoutes() map[*mux.Route]string {
 	routes := map[*mux.Route]string{}
 	if r.configUpdateRoute != nil && r.handlers.configUpdater == nil {
 		routes[r.configUpdateRoute] = "platform-config-update"
+	}
+	if r.configReloadRoute != nil && r.handlers.configReloader == nil {
+		routes[r.configReloadRoute] = "platform-config-reload"
 	}
 	if r.shutdownRoute != nil && r.handlers.shutdowner == nil {
 		routes[r.shutdownRoute] = "platform-shutdown"
