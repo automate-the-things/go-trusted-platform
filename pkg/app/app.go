@@ -597,11 +597,12 @@ type AppInitParams struct {
 	Env          string
 	EKCert       string
 	Initialize   bool
-	PlatformCA   int
-	PlatformDir  string
-	LogDir       string
-	Pin          []byte
-	SOPin        []byte
+	// PlatformCA overrides the selected-ca key when positive; 0 keeps it.
+	PlatformCA  int
+	PlatformDir string
+	LogDir      string
+	Pin         []byte
+	SOPin       []byte
 }
 
 func NewApp() *App {
@@ -1958,9 +1959,9 @@ func (app *App) initStores() error {
 	// QuicBaaS's second Initialize() call becomes a no-op, and all KMS
 	// operations use persistent filesystem storage that survives reboots.
 	if app.CAConfig != nil && len(app.CAConfig.Identity) > 0 {
-		selectedCA := app.CAConfig.SelectedCA
-		if selectedCA == 0 && len(app.CAConfig.Identity) > 1 {
-			selectedCA = 1
+		selectedCA, err := issuingCAIndex(app.CAConfig, 0)
+		if err != nil {
+			return err
 		}
 		issuingIdentity := app.CAConfig.Identity[selectedCA]
 		caRoot := fmt.Sprintf("%s/ca/%s", app.PlatformDir, issuingIdentity.Subject.CommonName)
@@ -3537,15 +3538,12 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 		return nil, trustedca.CAErrInvalidConfig
 	}
 
-	// Ensure SelectedCA (platform-ca) is properly set when an intermediate CA is configured
-	// If SelectedCA is 0 but there's more than one identity, default to 1 (intermediate)
-	if app.CAConfig.SelectedCA == 0 && len(app.CAConfig.Identity) > 1 {
-		app.Logger.Debug("SelectedCA is 0 but intermediate CA exists, defaulting to 1")
-		app.CAConfig.SelectedCA = 1
+	selected, err := issuingCAIndex(app.CAConfig, 0)
+	if err != nil {
+		return nil, err
 	}
-
-	// Get the issuing CA identity (intermediate when SelectedCA > 0)
-	issuingIdentity := app.CAConfig.Identity[app.CAConfig.SelectedCA]
+	app.CAConfig.SelectedCA = selected
+	issuingIdentity := app.CAConfig.Identity[selected]
 
 	// Build CA home directory path for XKMS service
 	// Uses the ISSUING CA's CommonName for backward compatibility
@@ -3560,7 +3558,7 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	}
 
 	// Initialize XKMS service before creating CA
-	_, err := app.initXKMSService(caRoot, soPIN, userPIN)
+	_, err = app.initXKMSService(caRoot, soPIN, userPIN)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
 	}
@@ -3638,14 +3636,13 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 		return nil, trustedca.CAErrInvalidConfig
 	}
 
-	// Set the selected CA index (use intermediate by default if available)
-	app.CAConfig.SelectedCA = initParams.PlatformCA
-	if app.CAConfig.SelectedCA == 0 && len(app.CAConfig.Identity) > 1 {
-		app.CAConfig.SelectedCA = 1
+	// --intermediate, when given, wins over the selected-ca key.
+	selected, err := issuingCAIndex(app.CAConfig, initParams.PlatformCA)
+	if err != nil {
+		return nil, err
 	}
-
-	// Get the issuing CA identity (intermediate when SelectedCA > 0)
-	issuingIdentity := app.CAConfig.Identity[app.CAConfig.SelectedCA]
+	app.CAConfig.SelectedCA = selected
+	issuingIdentity := app.CAConfig.Identity[selected]
 
 	// Build CA home directory path for XKMS service
 	// Uses the ISSUING CA's CommonName for backward compatibility
@@ -3660,7 +3657,7 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	}
 
 	// Initialize XKMS service
-	_, err := app.initXKMSService(caRoot, soPIN, userPIN)
+	_, err = app.initXKMSService(caRoot, soPIN, userPIN)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
 	}
@@ -3823,6 +3820,23 @@ func (app *App) TPMManufacturerCode() string {
 	}
 	app.tpmManufacturerCode = props.ManufacturerCode
 	return app.tpmManufacturerCode
+}
+
+// issuingCAIndex returns the index in cfg.Identity of the CA that issues for
+// the platform: override when it is positive, else the selected-ca key. With
+// an intermediate configured, index 0 means the intermediate, because the root
+// never issues leaves. quicbaasca.NewCA builds the root and Identity[1] only,
+// so any index that names neither is refused rather than issued from another CA.
+func issuingCAIndex(cfg *trustedca.CAConfig, override int) (int, error) {
+	selected := cfg.SelectedCA
+	if override != 0 {
+		selected = override
+	}
+	last := min(len(cfg.Identity)-1, 1)
+	if selected < 0 || selected > last {
+		return 0, ErrCAIssuerIndex{Index: selected, Identities: len(cfg.Identity)}
+	}
+	return last, nil
 }
 
 // selectIssuingCA returns the TrustedCA that corresponds to config.SelectedCA.

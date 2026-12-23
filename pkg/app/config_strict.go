@@ -14,6 +14,9 @@
 package app
 
 import (
+	"errors"
+
+	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	"github.com/spf13/viper"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
@@ -39,25 +42,52 @@ var strictSections = []strictSection{
 	{name: "proxy", target: func() any { return &proxy.ControlPlaneConfig{} }},
 }
 
+// caSection is the certificate-authority section.
+const caSection = "certificate-authority"
+
+// retiredCAKey is the key the templates once named the issuing CA with. The
+// CA configuration type never had it, so the setting was silently ignored;
+// the key is selected-ca.
+const retiredCAKey = caSection + ".platform-ca"
+
+// refuseRetiredCAKey narrows the result of checking the CA section to the
+// retired key. The section is not strict: configurations still carry other
+// keys the go-xkms type does not have, which stay accepted. Any other error
+// passes through.
+func refuseRetiredCAKey(err error) error {
+	var unknown *config.ErrUnknownConfigKeys
+	if !errors.As(err, &unknown) {
+		return err
+	}
+	for _, k := range unknown.Keys {
+		if k.Path == retiredCAKey {
+			return &config.ErrUnknownConfigKeys{Section: caSection, Keys: []config.UnknownKey{k}}
+		}
+	}
+	return nil
+}
+
 // CheckPlatformConfigViper refuses unknown keys in the strictly checked
-// sections of the configuration v holds (platformd's viper load path).
+// sections of the configuration v holds (platformd's viper load path), and
+// the retired certificate-authority.platform-ca.
 func CheckPlatformConfigViper(v *viper.Viper) error {
 	for _, s := range strictSections {
 		if err := config.CheckViperSection(v, s.name, s.target()); err != nil {
 			return err
 		}
 	}
-	return nil
+	return refuseRetiredCAKey(config.CheckViperSection(v, caSection, &trustedca.CAConfig{}))
 }
 
 // CheckPlatformConfigYAML refuses unknown keys, with their lines, in the
 // strictly checked sections of a platform config document (the yaml
-// loaders of platformctl install and diskimage assemble).
+// loaders of platformctl install and diskimage assemble), and the retired
+// certificate-authority.platform-ca.
 func CheckPlatformConfigYAML(doc []byte) error {
 	for _, s := range strictSections {
 		if err := config.CheckYAMLSection(doc, s.name, s.target()); err != nil {
 			return err
 		}
 	}
-	return nil
+	return refuseRetiredCAKey(config.CheckYAMLSection(doc, caSection, &trustedca.CAConfig{}))
 }

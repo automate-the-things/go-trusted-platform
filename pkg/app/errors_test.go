@@ -242,6 +242,7 @@ func TestAllErrorTypes_ImplementError(t *testing.T) {
 		{"ErrQuicBaaSFactory", ErrQuicBaaSFactory{Cause: errors.New("x")}},
 		{"ErrQuicBaaSStart", ErrQuicBaaSStart{Cause: errors.New("x")}},
 		{"ErrPlatformCAInit", ErrPlatformCAInit{Cause: errors.New("x")}},
+		{"ErrCAIssuerIndex", ErrCAIssuerIndex{Index: 2, Identities: 2}},
 		{"ErrStorageInit", ErrStorageInit{Cause: errors.New("x")}},
 		{"ErrBarrierInit", ErrBarrierInit{Cause: errors.New("x")}},
 		{"ErrKeyBackendInit", ErrKeyBackendInit{Path: "p", Cause: errors.New("x")}},

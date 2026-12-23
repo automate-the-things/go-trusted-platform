@@ -124,7 +124,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVarP(&InitParams.ConfigFile, "config", "c", "", "Path to specific config file (overrides config-dir)")
 	rootCmd.PersistentFlags().StringVarP(&InitParams.LogDir, "log-dir", "", "trusted-data/log", "Platform logs directory")
 	rootCmd.PersistentFlags().StringVarP(&InitParams.CADir, "ca-dir", "", "trusted-data/ca", "Certificate Authority data directory")
-	rootCmd.PersistentFlags().IntVarP(&InitParams.PlatformCA, "intermediate", "", 1, "The target Certificate Authority index")
+	rootCmd.PersistentFlags().IntVarP(&InitParams.PlatformCA, "intermediate", "", 0, "Index of the issuing CA in certificate-authority.identity; 0 uses the selected-ca key")
 	rootCmd.PersistentFlags().BoolVar(&bSOPin, "so-pin", false, "Security Officer PIN / password")
 	rootCmd.PersistentFlags().BoolVar(&bPin, "pin", false, "Platform Administrator or user PIN / password")
 	rootCmd.PersistentFlags().BoolVar(&InitParams.Initialize, "init", false, "True to automatically initialize and provision the platform")

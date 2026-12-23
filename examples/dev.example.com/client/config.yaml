@@ -37,7 +37,8 @@ certificate-authority:
   auto-import-issuing-ca: true
   default-validity: 10
   identity:
-  - keystores:
+  - max-path-length: 1  # one CA, the intermediate, may follow the root
+    keystores:
       software:
         platform-policy: true
       pkcs11:
@@ -134,7 +135,8 @@ certificate-authority:
       address: 123 acme street
       postal-code: "012345"
     valid: 1
-  - keystores:
+  - max-path-length-zero: true  # pathlen 0: this CA issues leaves only
+    keystores:
       software:
         platform-policy: true
       pkcs11:
@@ -234,7 +236,7 @@ certificate-authority:
       postal-code: "012345"
     valid: 1
   sans-include-localhost: false
-  platform-ca: 1
+  selected-ca: 1
   require-password: true
   system-cert-pool: false
   quantum-safe: false

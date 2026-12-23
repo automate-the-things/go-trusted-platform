@@ -301,6 +301,7 @@ certificate-authority:
           password: "kms://ca/root/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 20
+      max-path-length: 1
       subject:
         cn: root-ca.example.com
         organization: Example Corp
@@ -326,6 +327,7 @@ certificate-authority:
           password: "kms://ca/tls/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 10
+      max-path-length-zero: true
       subject:
         cn: tls-ca.example.com
         organization: Example Corp
@@ -351,6 +353,7 @@ certificate-authority:
           password: "kms://ca/device/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 10
+      max-path-length-zero: true
       subject:
         cn: device-ca.example.com
         organization: Example Corp
