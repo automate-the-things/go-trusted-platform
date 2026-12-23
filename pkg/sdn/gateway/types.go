@@ -1481,6 +1481,11 @@ type GatewayConfig struct {
 	// BGP is the BGP speaker configuration.
 	BGP *bgp.BGPConfig `yaml:"bgp,omitempty" json:"bgp,omitempty" mapstructure:"bgp"`
 
+	// Anycast is the prefix the transit service's BGP speaker originates
+	// only while this gateway is healthy, attested and permitted; it needs
+	// the bgp: section.
+	Anycast *AnycastConfig `yaml:"anycast,omitempty" json:"anycast,omitempty" mapstructure:"anycast"`
+
 	// DHCP is the DHCP server configuration.
 	DHCP *DHCPServiceConfig `yaml:"dhcp,omitempty" json:"dhcp,omitempty" mapstructure:"dhcp"`
 
@@ -1617,6 +1622,17 @@ func (c *GatewayConfig) Validate() error {
 	}
 	if c.Transit != nil {
 		if err := c.Transit.Validate(); err != nil {
+			return err
+		}
+	}
+	if c.Anycast != nil {
+		if c.BGP == nil {
+			return &ErrAnycastConfigInvalid{Reason: "the anycast section needs a bgp: section"}
+		}
+		if _, err := c.Anycast.originatorConfig(c.BGP.ASN); err != nil {
+			return err
+		}
+		if err := c.Anycast.checkStaticAnnounce(c.BGP.Announce); err != nil {
 			return err
 		}
 	}

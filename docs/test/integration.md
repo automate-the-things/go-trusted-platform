@@ -595,6 +595,14 @@ does not run, or the `integration` job's matrix in `ci.yml` is not the
 runner's legs. To add a suite, add its key to `ALL_TARGETS` and to the leg
 with the most room; a new leg also needs its number in the matrix.
 
+`bash build/docker/devcontainer/run-integration-tests.sh outside-legs` prints
+the targets no leg runs, each with its reason, from the runner's `OUTSIDE_LEGS`
+(#3098). It exits 1 when a `TARGET_PACKAGES` key is in no leg and not in
+`OUTSIDE_LEGS`, or an `OUTSIDE_LEGS` key is in a leg or is no target, and
+`pkg/arch/integration_legs_test.go` fails `make test` on it. `lb`,
+`testenv-enrollment` and `ipxe-dhcp` are not listed: they are `-run` slices of
+packages a leg runs whole.
+
 The runner does not pre-compile the whole of `./test/integration/...`. Each
 suite's package is checked with `go vet` under the run's tags, which compiles
 it without running a `TestMain`. A single key is checked before Open vSwitch,

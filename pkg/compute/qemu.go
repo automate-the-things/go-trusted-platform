@@ -71,6 +71,22 @@ type QEMUOrchestrator struct {
 	// createDisk creates a VM's disk image.
 	// Overridable seam for tests; defaults to (*qemu.VM).CreateDisk.
 	createDisk func(vm *qemu.VM) error
+
+	// gpuAttestor collects assigned GPUs' attestation reports; nil means
+	// a PCIGPUAttestor over gpuSysfsRoot.
+	gpuAttestor GPUAttestor
+
+	// launchRegister records units' launch measurements (the GPU
+	// inventory). Defaults to the orchestrator's in-memory register.
+	launchRegister LaunchRegister
+
+	// gpuSysfsRoot is where GPU inventories are read from. Empty means
+	// /sys. Overridable seam for tests.
+	gpuSysfsRoot string
+
+	// readGPUROM reads a GPU's option ROM. Nil means through sysfs.
+	// Overridable seam for tests.
+	readGPUROM func(path string) ([]byte, error)
 }
 
 // tpmEmulator is the software TPM a VM boots against; *swtpm.SWTPM
@@ -148,6 +164,7 @@ func NewQEMUOrchestrator(config *OrchestratorConfig, logger *logging.Logger) (*Q
 		instances:      make(map[string]*qemuInstance),
 		instanceToPort: make(map[string]string),
 		tpmProvider:    vtpm.NewTPMProvider(logger),
+		launchRegister: newMemoryLaunchRegister(),
 	}
 	o.snapshotOpsFor = o.defaultSnapshotOps
 	o.vtpmDeviceFor = o.defaultVTPMDevice
@@ -370,6 +387,16 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, ErrInstanceAlreadyExists
 	}
 
+	// Assign the GPUs the spec asks for: inventory each, refuse one another
+	// unit holds, and collect its report for the manifest. Only these GPUs
+	// are passed through; no other host GPU is visible to the unit. This
+	// runs before the unit has a lifecycle entry or a work directory, so a
+	// refused assignment leaves nothing behind.
+	gpus, err := o.assignGPUs(ctx, spec.GPUs)
+	if err != nil {
+		return nil, err
+	}
+
 	// Set initial state
 	if err := o.lifecycle.SetState(instanceID, StateCreating); err != nil {
 		return nil, err
@@ -412,6 +439,7 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	qemuConfig.NetworkMode = instanceConfig.NetworkMode
 	qemuConfig.MACAddress = instanceConfig.MACAddress
 	qemuConfig.TPMSocket = tpmSocket
+	qemuConfig.VFIODevices = vfioDevices(gpus)
 
 	// Enable the serial transcript (GetVMLogs) and the interactive console
 	// socket (AttachVMConsole multi-viewer broker). Paths match
@@ -432,6 +460,20 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, &WrappedError{Msg: "failed to create VM disk", Err: err}
 	}
 
+	// Measure the GPU inventory into the unit's launch register before the
+	// unit exists: a unit whose GPUs are not measured is not created.
+	if len(gpus) > 0 {
+		event, err := gpuInventoryEvent(gpus)
+		if err == nil {
+			err = o.launchRegister.Extend(ctx, instanceID, event)
+		}
+		if err != nil {
+			_ = o.launchRegister.Release(ctx, instanceID)
+			o.lifecycle.SetState(instanceID, StateError)
+			return nil, &WrappedError{Msg: "failed to record the GPU inventory in the launch register", Err: err}
+		}
+	}
+
 	// Create instance metadata
 	instance := &Instance{
 		ID:                 instanceID,
@@ -441,6 +483,7 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		Profile:            profile,
 		Config:             instanceConfig,
 		NetworkAttachments: []NetworkAttachment{},
+		GPUs:               gpus,
 		CreatedAt:          time.Now(),
 		UpdatedAt:          time.Now(),
 		Metadata:           make(map[string]string),
@@ -464,6 +507,7 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	// Update state to stopped
 	if err := o.lifecycle.SetState(instanceID, StateStopped); err != nil {
 		delete(o.instances, instanceID)
+		_ = o.launchRegister.Release(ctx, instanceID)
 		return nil, err
 	}
 	instance.State = StateStopped
@@ -471,7 +515,10 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 
 	o.logger.Infof("Created VM instance: %s (profile: %s)", instanceID, profile.Name)
 
-	return instance, nil
+	// The caller gets a copy: the stored instance is what GPU ownership
+	// (assignGPUs), Get and AttestVM read, and an edit to the result must
+	// not reach it.
+	return cloneInstance(instance), nil
 }
 
 // Start starts a stopped VM instance
@@ -892,6 +939,9 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	if err := o.lifecycle.DeleteInstance(instanceID); err != nil {
 		o.logger.Warnf("Failed to remove instance from lifecycle manager: %v", err)
 	}
+	if err := o.launchRegister.Release(ctx, instanceID); err != nil {
+		o.logger.Warnf("Failed to release the launch record of instance %s: %v", instanceID, err)
+	}
 
 	// Remove from instance-to-port mapping
 	delete(o.instanceToPort, instanceID)
@@ -961,6 +1011,7 @@ func cloneInstance(in *Instance) *Instance {
 	}
 	out := *in
 	out.Disks = slices.Clone(in.Disks)
+	out.GPUs = cloneGPUs(in.GPUs)
 	out.NetworkAttachments = slices.Clone(in.NetworkAttachments)
 	out.Metadata = maps.Clone(in.Metadata)
 	if in.Profile != nil {
@@ -970,6 +1021,7 @@ func cloneInstance(in *Instance) *Instance {
 	if in.Config != nil {
 		cfg := *in.Config
 		cfg.AdditionalDisks = slices.Clone(in.Config.AdditionalDisks)
+		cfg.GPUs = slices.Clone(in.Config.GPUs)
 		cfg.Environment = maps.Clone(in.Config.Environment)
 		cfg.Labels = maps.Clone(in.Config.Labels)
 		cfg.Metadata = maps.Clone(in.Config.Metadata)

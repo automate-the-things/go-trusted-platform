@@ -197,7 +197,7 @@ func TestService_RegisterWithNetworkZone_CreatesRecord(t *testing.T) {
 	require.NoError(t, err)
 
 	// Register the host under the control-plane network zone.
-	err = svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "10.0.0.1")
+	err = svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "198.51.100.1")
 	require.NoError(t, err)
 
 	// Verify A record was added to the sub-zone.
@@ -205,12 +205,12 @@ func TestService_RegisterWithNetworkZone_CreatesRecord(t *testing.T) {
 	require.NoError(t, err)
 	found := false
 	for _, r := range saved.RecordSet.ARecords {
-		if r.Name == "node-01" && r.Value == "10.0.0.1" {
+		if r.Name == "node-01" && r.Value == "198.51.100.1" {
 			found = true
 			break
 		}
 	}
-	assert.True(t, found, "A record node-01->10.0.0.1 must be present in control-plane.example.internal.")
+	assert.True(t, found, "A record node-01->198.51.100.1 must be present in control-plane.example.internal.")
 }
 
 // TestService_RegisterWithNetworkZone_Disabled verifies that no record is
@@ -231,7 +231,7 @@ func TestService_RegisterWithNetworkZone_Disabled(t *testing.T) {
 	require.NoError(t, err)
 
 	// Should be a no-op; no sub-zone created.
-	err = svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "10.0.0.1")
+	err = svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "198.51.100.1")
 	assert.NoError(t, err)
 
 	// Confirm the sub-zone was never written.
@@ -259,7 +259,7 @@ func TestService_RegisterWithNetworkZone_EmptyNetworkZone(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = svc.RegisterWithNetworkZone(context.Background(), "node-01", "", "10.0.0.1")
+	err = svc.RegisterWithNetworkZone(context.Background(), "node-01", "", "198.51.100.1")
 	assert.NoError(t, err)
 }
 
@@ -304,7 +304,7 @@ func TestService_RegisterWithNetworkZone_BMCNameSkipped(t *testing.T) {
 	err = zoneDAO.Save(context.Background(), subZone)
 	require.NoError(t, err)
 
-	err = svc.RegisterWithNetworkZone(context.Background(), "node-01-bmc", "management", "10.0.0.5")
+	err = svc.RegisterWithNetworkZone(context.Background(), "node-01-bmc", "management", "198.51.100.5")
 	assert.NoError(t, err)
 
 	// Confirm no A record was written for the BMC alias.
@@ -355,14 +355,14 @@ func TestService_RegisterWithNetworkZone_Idempotent(t *testing.T) {
 	err = zoneDAO.Save(context.Background(), subZone)
 	require.NoError(t, err)
 
-	require.NoError(t, svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "10.0.0.1"))
-	require.NoError(t, svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "10.0.0.1"))
+	require.NoError(t, svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "198.51.100.1"))
+	require.NoError(t, svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "198.51.100.1"))
 
 	saved, err := zoneDAO.Get(context.Background(), util.NewID([]byte(subZoneName)))
 	require.NoError(t, err)
 	count := 0
 	for _, r := range saved.RecordSet.ARecords {
-		if r.Name == "node-01" && r.Value == "10.0.0.1" {
+		if r.Name == "node-01" && r.Value == "198.51.100.1" {
 			count++
 		}
 	}
@@ -394,7 +394,7 @@ func TestService_RegisterWithNetworkZone_GetFails(t *testing.T) {
 				zoneDAO: mockDAO,
 			}
 
-			err := svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "10.0.0.1")
+			err := svc.RegisterWithNetworkZone(context.Background(), "node-01", "control-plane", "198.51.100.1")
 			if tc.wantErr == nil {
 				require.NoError(t, err)
 				return

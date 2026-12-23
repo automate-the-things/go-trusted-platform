@@ -59,3 +59,46 @@ func TestRESTAdapterCheckPermissionEnvelope(t *testing.T) {
 		t.Fatalf("enveloped allow not decoded: %+v", res)
 	}
 }
+
+// TestRESTAdapterCheckPermissionNeedsDecision: a successful reply whose
+// decision is missing or null is an error, never a denial; an explicit
+// false is a denial.
+func TestRESTAdapterCheckPermissionNeedsDecision(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body    string
+		wantErr bool
+	}{
+		"empty object":         {`{}`, true},
+		"null payload":         {`{"code":200,"success":true,"payload":null}`, true},
+		"empty payload":        {`{"code":200,"success":true,"payload":{}}`, true},
+		"null decision":        {`{"code":200,"success":true,"payload":{"allowed":null}}`, true},
+		"decision absent":      {`{"code":200,"success":true,"payload":{"matched_rule":"r"}}`, true},
+		"explicit false":       {`{"code":200,"success":true,"payload":{"allowed":false}}`, false},
+		"explicit false, flat": {`{"allowed":false}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			a := &RESTAdapter{endpoint: srv.URL, client: srv.Client()}
+			res, err := a.CheckPermission(context.Background(), CheckPermissionOptions{
+				TenantID: "acme", SubjectID: "alice", Action: "read", Resource: "doc/1",
+			})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("a reply without a decision was accepted: %+v", res)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.Allowed {
+				t.Fatalf("explicit false decoded as allowed")
+			}
+		})
+	}
+}

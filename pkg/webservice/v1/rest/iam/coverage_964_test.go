@@ -1027,12 +1027,13 @@ func TestCov964Adapter_GetListDeletePolicy(t *testing.T) {
 
 	list, err := adapter.ListPolicies(ctx, "tenant-a", 20, 0)
 	require.NoError(t, err)
-	assert.Equal(t, 20, client.policies.listed.Limit)
+	assert.Zero(t, client.policies.listed.Limit, "the adapter reads every policy and pages locally")
 	require.Len(t, list.Policies, 1)
 	assert.Equal(t, "tenant-a", list.Policies[0].TenantID)
-	_, err = adapter.ListPolicies(ctx, "tenant-a", 0, 0)
+	assert.Equal(t, int64(1), list.Total)
+	list, err = adapter.ListPolicies(ctx, "tenant-a", 0, 5)
 	require.NoError(t, err)
-	assert.Zero(t, client.policies.listed.Limit, "no limit leaves the SDK default")
+	assert.Empty(t, list.Policies, "an offset past the end answers an empty page")
 
 	require.NoError(t, adapter.DeletePolicy(ctx, "tenant-a", "read-only"))
 	cov964RequireNotFound(t, adapter.DeletePolicy(ctx, "tenant-a", "read-only"), "policy", "read-only")

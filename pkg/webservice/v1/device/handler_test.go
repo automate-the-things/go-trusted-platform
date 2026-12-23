@@ -111,7 +111,7 @@ func TestGetProfile_Success(t *testing.T) {
 		AdmittedNetwork: NetworkConfig{
 			VLAN:    100,
 			UseDHCP: true,
-			DNS:     []string{"10.99.99.2"},
+			DNS:     []string{"192.0.2.53"},
 		},
 		ACLs: []ACLConfig{
 			{
@@ -284,7 +284,7 @@ func TestActivate_Success(t *testing.T) {
 
 	// Create request
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/device/activate", nil)
-	req.RemoteAddr = "192.168.1.100:12345"
+	req.RemoteAddr = "203.0.113.100:12345"
 	ctx := context.WithValue(req.Context(), ContextKeyDeviceSerial, "DEVICE-12345")
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
@@ -331,7 +331,7 @@ func TestActivate_DeferredManagementLANDevice_RoutesThroughHook(t *testing.T) {
 	mockActivator.On("FinalizeActivation", plan).Return().Once()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/device/activate", nil)
-	req.RemoteAddr = "192.168.100.50:40000"
+	req.RemoteAddr = "203.0.113.50:40000"
 	ctx := context.WithValue(req.Context(), ContextKeyDeviceSerial, "SRV-MGMT-01")
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
@@ -372,7 +372,7 @@ func TestActivate_HookFailureNotSwallowed(t *testing.T) {
 	mockResponseWriter.On("Error500", mock.Anything, mock.Anything, hookErr).Return()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/device/activate", nil)
-	req.RemoteAddr = "192.168.1.100:54321"
+	req.RemoteAddr = "203.0.113.100:54321"
 	ctx := context.WithValue(req.Context(), ContextKeyDeviceSerial, "DEVICE-12345")
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
@@ -404,7 +404,7 @@ func TestActivate_NoPendingActivation_Returns404(t *testing.T) {
 	mockResponseWriter.On("Error404", mock.Anything, mock.Anything, hookErr).Return()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/device/activate", nil)
-	req.RemoteAddr = "192.168.1.100:54321"
+	req.RemoteAddr = "203.0.113.100:54321"
 	ctx := context.WithValue(req.Context(), ContextKeyDeviceSerial, "DEVICE-12345")
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
@@ -437,7 +437,7 @@ func TestActivate_PortNotRegistered_Returns404(t *testing.T) {
 	mockResponseWriter.On("Error404", mock.Anything, mock.Anything, hookErr).Return()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/device/activate", nil)
-	req.RemoteAddr = "192.168.100.50:40000"
+	req.RemoteAddr = "203.0.113.50:40000"
 	ctx := context.WithValue(req.Context(), ContextKeyDeviceSerial, "SRV-MGMT-01")
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
@@ -470,7 +470,7 @@ func TestActivate_ZoneMismatch_ReturnsQuarantined(t *testing.T) {
 	mockActivator.On("FinalizeActivation", plan).Return().Once()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/device/activate", nil)
-	req.RemoteAddr = "192.168.1.100:54321"
+	req.RemoteAddr = "203.0.113.100:54321"
 	ctx := context.WithValue(req.Context(), ContextKeyDeviceSerial, "DEVICE-12345")
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
@@ -570,7 +570,7 @@ func TestActivate_SupersededPlan_Error500(t *testing.T) {
 
 	// Create request
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/device/activate", nil)
-	req.RemoteAddr = "192.168.1.100:54321"
+	req.RemoteAddr = "203.0.113.100:54321"
 	ctx := context.WithValue(req.Context(), ContextKeyDeviceSerial, "DEVICE-12345")
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
@@ -713,9 +713,9 @@ func TestGetProfile_WithStaticIP(t *testing.T) {
 		AdmittedNetwork: NetworkConfig{
 			VLAN:     200,
 			UseDHCP:  false,
-			StaticIP: "10.100.1.50",
-			Gateway:  "10.100.1.1",
-			DNS:      []string{"10.100.1.2", "8.8.8.8"},
+			StaticIP: "198.51.100.50",
+			Gateway:  "198.51.100.1",
+			DNS:      []string{"198.51.100.2", "192.0.2.53"},
 		},
 	}
 
@@ -734,8 +734,8 @@ func TestGetProfile_WithStaticIP(t *testing.T) {
 	err := json.NewDecoder(w.Body).Decode(&response)
 	require.NoError(t, err)
 	assert.False(t, response.AdmittedNetwork.UseDHCP)
-	assert.Equal(t, "10.100.1.50", response.AdmittedNetwork.StaticIP)
-	assert.Equal(t, "10.100.1.1", response.AdmittedNetwork.Gateway)
+	assert.Equal(t, "198.51.100.50", response.AdmittedNetwork.StaticIP)
+	assert.Equal(t, "198.51.100.1", response.AdmittedNetwork.Gateway)
 	assert.Len(t, response.AdmittedNetwork.DNS, 2)
 
 	mockProfileService.AssertExpectations(t)
@@ -810,7 +810,7 @@ func TestActivate_ResponseContainsCorrectFields(t *testing.T) {
 	mockActivator.On("FinalizeActivation", plan).Return().Once()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/device/activate", nil)
-	req.RemoteAddr = "192.168.1.1:1234"
+	req.RemoteAddr = "203.0.113.1:1234"
 	ctx := context.WithValue(req.Context(), ContextKeyDeviceSerial, "DEVICE-999")
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()

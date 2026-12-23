@@ -14,7 +14,11 @@
 package registry
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -84,8 +88,11 @@ type RegistryAttestationConfig struct {
 	// Clients must have matching PCR values to access the registry
 	RequiredPCRs map[int][]byte `yaml:"required_pcrs" json:"required_pcrs"`
 
-	// AllowedAIKs is a list of allowed Attestation Identity Key fingerprints
-	// If empty, any valid AIK is accepted
+	// AllowedAIKs enrolls the Attestation Identity Keys the registry trusts,
+	// each as the hex SHA-256 of its canonical PKIX (DER) public key, as
+	// `openssl pkey -pubin -in aik.pem -outform DER | sha256sum` prints it
+	// from the trusted public key. VerifyClient accepts a quote only under an enrolled AIK: if
+	// empty, no client verifies.
 	AllowedAIKs []string `yaml:"allowed_aiks" json:"allowed_aiks"`
 
 	// AttestationPolicy is the OPA policy path for attestation evaluation
@@ -288,6 +295,10 @@ func (c *TLSConfig) Validate() error {
 
 // Validate checks if the attestation configuration is valid
 func (c *RegistryAttestationConfig) Validate() error {
+	if err := validateAllowedAIKs(c.AllowedAIKs); err != nil {
+		return err
+	}
+
 	if !c.RequireAttestation {
 		return nil
 	}
@@ -305,6 +316,38 @@ func (c *RegistryAttestationConfig) Validate() error {
 	}
 
 	return nil
+}
+
+// validateAllowedAIKs refuses an allowed_aiks entry that is not an AIK
+// fingerprint VerifyClient can match: 64 hex characters, the SHA-256 of the
+// AIK's canonical public key. An entry of an earlier enrollment form (such
+// as the 32-character prefix) would load and then refuse every client, so
+// it fails construction and names the field and the re-enrollment.
+func validateAllowedAIKs(aiks []string) error {
+	_, err := normalizeAIKFingerprints("attestation.allowed_aiks", aiks)
+	return err
+}
+
+// normalizeAIKFingerprints returns the enrolled AIK fingerprints trimmed and
+// lowercased, the form aikFingerprint produces, or an ErrInvalidConfig
+// naming field when an entry is not 64 hex characters. The error gives the
+// entry's index and length, never its text: a PEM or secret pasted into the
+// field by mistake stays out of the logs.
+func normalizeAIKFingerprints(field string, aiks []string) ([]string, error) {
+	normalized := make([]string, 0, len(aiks))
+	for i, aik := range aiks {
+		entry := strings.ToLower(strings.TrimSpace(aik))
+		if _, err := hex.DecodeString(entry); err != nil || len(entry) != 2*sha256.Size {
+			return nil, ErrInvalidConfig{
+				Field: field,
+				Reason: fmt.Sprintf("entry %d (%d characters) is not a SHA-256 AIK fingerprint (64 hex characters): "+
+					"re-enroll it from the trusted AIK public key "+
+					"(openssl pkey -pubin -in aik.pem -outform DER | sha256sum)", i, len(aik)),
+			}
+		}
+		normalized = append(normalized, entry)
+	}
+	return normalized, nil
 }
 
 // Validate checks if the storage configuration is valid

@@ -154,10 +154,10 @@ type ServerConfig struct {
 	// DHCPInterface is the network interface for DHCP (defaults to Interface if empty).
 	DHCPInterface string
 
-	// DHCPRangeStart is the start of the IP range (e.g., "192.168.1.100").
+	// DHCPRangeStart is the start of the IP range (e.g., "192.0.2.100").
 	DHCPRangeStart string
 
-	// DHCPRangeEnd is the end of the IP range (e.g., "192.168.1.200").
+	// DHCPRangeEnd is the end of the IP range (e.g., "192.0.2.200").
 	DHCPRangeEnd string
 
 	// DHCPSubnetMask is the subnet mask (e.g., "255.255.255.0").

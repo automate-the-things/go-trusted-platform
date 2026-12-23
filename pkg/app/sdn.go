@@ -841,6 +841,15 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 			continue
 		}
 
+		if err := app.ensureOVSBondBridge(ctx, bridge); err != nil {
+			app.Logger.Warn("SDN: failed to create the OVS bridge of a bond",
+				slog.String("bond", bond.Name),
+				slog.String("bridge", bridge),
+				slog.String("error", err.Error()))
+			errs = errors.Join(errs, fmt.Errorf("bond %s: %w", bond.Name, err))
+			continue
+		}
+
 		if err := app.createOVSBond(ctx, bridge, &bond); err != nil {
 			app.Logger.Warn("SDN: failed to create OVS bond",
 				slog.String("bond", bond.Name),
@@ -860,14 +869,98 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 	return errs
 }
 
+// ensureOVSBondBridge creates the OVS bridge a bond names when it is not
+// sdn.ovs.bridge (initOVSBridge creates that one). The installer writes only
+// a comment for a bridge declared in network.bridges with type ovs, so on a
+// fresh install platformd is the one that creates it, with the datapath and
+// protocols of sdn.ovs. Idempotent: an existing bridge is kept as it is. A
+// missing bridge is created only when network.bridges declares it with type
+// ovs; any other missing bridge fails with ErrSDNBondBridgeUndeclared.
+func (app *App) ensureOVSBondBridge(ctx context.Context, bridge string) error {
+	opts := &ovs.BridgeOptions{}
+	if app.SDNConfig != nil && app.SDNConfig.OVS != nil {
+		if bridge == app.SDNConfig.OVS.Bridge {
+			return nil
+		}
+		opts.DatapathType = app.SDNConfig.OVS.Datapath
+		opts.Protocols = app.SDNConfig.OVS.Protocols
+	}
+	existing, err := app.ovsClient.GetBridge(ctx, bridge)
+	switch {
+	case err == nil && existing != nil:
+		return nil
+	case err != nil && !errors.Is(err, ovs.ErrBridgeNotFound):
+		// Only a confirmed miss goes on to the declaration check: a failed
+		// read says nothing about whether the bridge exists.
+		return &WrappedError{Msg: fmt.Sprintf("ovs GetBridge %s", bridge), Err: err}
+	}
+	if declared, ok := app.declaredBridgeType(bridge); !ok || declared != installer.BridgeTypeOVS {
+		return ErrSDNBondBridgeUndeclared{Bridge: bridge, Type: declared}
+	}
+	if _, err := app.ovsClient.CreateBridgeWithOptions(ctx, bridge, opts); err != nil && !errors.Is(err, ovs.ErrBridgeExists) {
+		return &WrappedError{Msg: fmt.Sprintf("ovs CreateBridge %s", bridge), Err: err}
+	}
+	app.Logger.Info("SDN: created the OVS bridge of a bond", slog.String("bridge", bridge))
+	return nil
+}
+
+// declaredBridgeType returns the type network.bridges declares for bridge,
+// with an empty type read as ovs (the installer's default), and false when
+// network.bridges does not declare it.
+func (app *App) declaredBridgeType(bridge string) (installer.BridgeType, bool) {
+	if app.NetworkConfig == nil {
+		return "", false
+	}
+	for _, br := range app.NetworkConfig.Bridges {
+		if br.Name != bridge {
+			continue
+		}
+		if br.Type == "" {
+			return installer.BridgeTypeOVS, true
+		}
+		return br.Type, true
+	}
+	return "", false
+}
+
+// ErrSDNBondBridgeUndeclared is returned when an OVS bond names a bridge that
+// does not exist in OVS and network.bridges does not declare it as an ovs
+// bridge. Startup creates only a declared ovs bridge: a misspelled name, or a
+// bridge declared as a Linux bridge, would otherwise get a new OVS switch
+// with the bond's NICs on it.
+type ErrSDNBondBridgeUndeclared struct {
+	// Bridge is the bridge the bond names.
+	Bridge string
+	// Type is the type network.bridges declares for it; empty when it is
+	// not declared.
+	Type installer.BridgeType
+}
+
+// Error implements the error interface.
+func (e ErrSDNBondBridgeUndeclared) Error() string {
+	if e.Type == "" {
+		return fmt.Sprintf("app: OVS bridge %q does not exist and network.bridges does not declare it; declare it with type ovs or fix bonds[].bridge", e.Bridge)
+	}
+	return fmt.Sprintf("app: OVS bridge %q does not exist and network.bridges declares it as type %q, not ovs; startup creates only declared ovs bridges", e.Bridge, e.Type)
+}
+
 // createOVSBond issues an OVSDB Transact to create the bond port
 // with N member interfaces on the named bridge. Uses the pure-Go
 // native OVSDB wire-protocol client (pkg/sdn/ovs) — no ovs-vsctl
 // exec, no kernel bonding module.
 //
+// A one-member bond is a trunk port, not a bond (OVS refuses a bond of
+// one, and the installer accepts it only as an `ovs` bond on an `ovs`
+// bridge): the member is added to the bridge as a plain port under its
+// own name, and the bond's zone VLANs ride it as zone ports
+// (initZoneAddresses).
+//
 // Idempotent: returns nil if the port already exists under the same
 // name on the bridge.
 func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installer.BondConfig) error {
+	if len(bond.Interfaces) == 1 && bond.Interfaces[0] != "" {
+		return app.addOVSTrunkPort(ctx, bridge, bond.Interfaces[0])
+	}
 	if len(bond.Interfaces) < 2 {
 		return &MessageError{Msg: fmt.Sprintf("OVS bond %q needs at least 2 member interfaces (got %d)", bond.Name, len(bond.Interfaces))}
 	}
@@ -891,6 +984,57 @@ func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installe
 		return &WrappedError{Msg: "ovs.AddBond", Err: err}
 	}
 	return nil
+}
+
+// addOVSTrunkPort adds member to bridge as a plain OVS port: the uplink of a
+// one-member trunk bond. Idempotent: an existing port of that name is kept
+// when it is on bridge. OVS port names are global, so a port of that name on
+// another bridge (found by GetPort, or reported by AddPort as ErrPortExists)
+// is refused with ErrSDNTrunkPortElsewhere: the zone ports on bridge would
+// have no physical uplink.
+func (app *App) addOVSTrunkPort(ctx context.Context, bridge, member string) error {
+	existing, err := app.ovsClient.GetPort(ctx, member)
+	if err != nil || existing == nil {
+		_, addErr := app.ovsClient.AddPort(ctx, bridge, member)
+		if addErr == nil {
+			return nil
+		}
+		if !errors.Is(addErr, ovs.ErrPortExists) {
+			return &WrappedError{Msg: fmt.Sprintf("ovs AddPort %s on %s", member, bridge), Err: addErr}
+		}
+		existing, err = app.ovsClient.GetPort(ctx, member)
+		if err != nil {
+			return &WrappedError{Msg: fmt.Sprintf("ovs GetPort %s after it already exists", member), Err: err}
+		}
+		if existing == nil {
+			return &MessageError{Msg: fmt.Sprintf("ovs port %s exists but cannot be read", member)}
+		}
+	}
+	br, err := app.ovsClient.GetBridge(ctx, bridge)
+	if err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("ovs GetBridge %s", bridge), Err: err}
+	}
+	if br == nil || existing.UUID == "" || !slices.Contains(br.Ports, existing.UUID) {
+		return ErrSDNTrunkPortElsewhere{Port: member, Bridge: bridge}
+	}
+	app.Logger.Debug("SDN: OVS trunk port already on its bridge, skipping add",
+		slog.String("port", member),
+		slog.String("bridge", bridge))
+	return nil
+}
+
+// ErrSDNTrunkPortElsewhere is returned when the member of a one-member trunk
+// bond is already an OVS port, but not on the bond's bridge.
+type ErrSDNTrunkPortElsewhere struct {
+	// Port is the trunk member.
+	Port string
+	// Bridge is the bridge the bond names.
+	Bridge string
+}
+
+// Error implements the error interface.
+func (e ErrSDNTrunkPortElsewhere) Error() string {
+	return fmt.Sprintf("app: trunk member %q is an OVS port on another bridge, not on %q; remove it there or set bonds[].bridge to that bridge", e.Port, e.Bridge)
 }
 
 // ErrSDNUnknownZoneAddress is returned when an OVS bond VLAN entry names a
@@ -1020,14 +1164,42 @@ type zonePortClient interface {
 	AddPort(ctx context.Context, bridgeName, portName string) (*ovs.Port, error)
 	SetInterfaceType(ctx context.Context, name, ifType string) error
 	SetPortVLAN(ctx context.Context, portName string, tag int64) error
+	GetBridge(ctx context.Context, name string) (*ovs.Bridge, error)
 }
 
 // ensureZonePort creates (idempotently) the internal port of a zone address
-// on its bridge, tagged with the zone's VLAN.
+// on its bridge, tagged with the zone's VLAN. A zone port that already
+// exists on another bridge fails with ErrSDNZonePortElsewhere, untouched.
 func ensureZonePort(ctx context.Context, client zonePortClient, za zoneAddress) error {
-	if existing, err := client.GetPort(ctx, za.port); err != nil || existing == nil {
-		if _, err := client.AddPort(ctx, za.bridge, za.port); err != nil && !errors.Is(err, ovs.ErrPortExists) {
-			return &WrappedError{Msg: fmt.Sprintf("ovs AddPort %s on %s", za.port, za.bridge), Err: err}
+	existing, err := client.GetPort(ctx, za.port)
+	if err != nil || existing == nil {
+		_, addErr := client.AddPort(ctx, za.bridge, za.port)
+		switch {
+		case addErr == nil:
+			existing = nil
+		case !errors.Is(addErr, ovs.ErrPortExists):
+			return &WrappedError{Msg: fmt.Sprintf("ovs AddPort %s on %s", za.port, za.bridge), Err: addErr}
+		default:
+			existing, err = client.GetPort(ctx, za.port)
+			if err != nil {
+				return &WrappedError{Msg: fmt.Sprintf("ovs GetPort %s after it already exists", za.port), Err: err}
+			}
+			if existing == nil {
+				return &MessageError{Msg: fmt.Sprintf("ovs port %s exists but cannot be read", za.port)}
+			}
+		}
+	}
+	// OVS port names are global: a zone port found by name may sit on
+	// another bridge (the bond moved to a new bridge, say). Retagging and
+	// addressing it there would leave the zone address with no path through
+	// the bond's uplink, so it is refused before anything is changed.
+	if existing != nil {
+		br, err := client.GetBridge(ctx, za.bridge)
+		if err != nil && !errors.Is(err, ovs.ErrBridgeNotFound) {
+			return &WrappedError{Msg: fmt.Sprintf("ovs GetBridge %s", za.bridge), Err: err}
+		}
+		if br == nil || existing.UUID == "" || !slices.Contains(br.Ports, existing.UUID) {
+			return ErrSDNZonePortElsewhere{Port: za.port, Bridge: za.bridge}
 		}
 	}
 	if err := client.SetInterfaceType(ctx, za.port, "internal"); err != nil {
@@ -1037,6 +1209,21 @@ func ensureZonePort(ctx context.Context, client zonePortClient, za zoneAddress) 
 		return &WrappedError{Msg: fmt.Sprintf("ovs SetPortVLAN %s %d", za.port, za.vlan), Err: err}
 	}
 	return nil
+}
+
+// ErrSDNZonePortElsewhere is returned when the zone<VLAN> port of a zone
+// address is already an OVS port, but not on the bridge of the bond that
+// declares the address.
+type ErrSDNZonePortElsewhere struct {
+	// Port is the zone port.
+	Port string
+	// Bridge is the bridge of the bond.
+	Bridge string
+}
+
+// Error implements the error interface.
+func (e ErrSDNZonePortElsewhere) Error() string {
+	return fmt.Sprintf("app: zone port %q is an OVS port on another bridge, not on %q; remove it there so startup can create it on %q", e.Port, e.Bridge, e.Bridge)
 }
 
 // initZoneAddresses realises the host's zone addresses: for every OVS bond

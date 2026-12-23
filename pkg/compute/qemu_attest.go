@@ -164,6 +164,7 @@ func (o *QEMUOrchestrator) AttestVM(ctx context.Context, instanceID string, nonc
 		Signature:          quote.Signature,
 		SignatureAlgorithm: quote.SignatureAlgorithm,
 		AKPublicKey:        quote.AIKPublicKey,
+		GPUs:               cloneGPUs(qemuInst.instance.GPUs),
 	}
 
 	o.logger.Infof("Generated vTPM quote for VM instance %s (%d PCRs)", instanceID, len(pcrValues))

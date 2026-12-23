@@ -16,6 +16,7 @@ package registry
 import (
 	"crypto/tls"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -357,6 +358,35 @@ func TestAttestationConfigValidate(t *testing.T) {
 			expectError: true,
 		},
 		{
+			name: "allowed AIK fingerprint",
+			cfg: RegistryAttestationConfig{
+				RequireAttestation:    true,
+				NonceValidityDuration: 5 * time.Minute,
+				QuoteMaxAge:           10 * time.Minute,
+				CacheSessionDuration:  1 * time.Hour,
+				AllowedAIKs:           []string{strings.Repeat("ab", 32)},
+			},
+			expectError: false,
+		},
+		{
+			name: "legacy 32-character allowed AIK entry",
+			cfg: RegistryAttestationConfig{
+				RequireAttestation:    true,
+				NonceValidityDuration: 5 * time.Minute,
+				QuoteMaxAge:           10 * time.Minute,
+				CacheSessionDuration:  1 * time.Hour,
+				AllowedAIKs:           []string{strings.Repeat("ab", 16)},
+			},
+			expectError: true,
+		},
+		{
+			name: "legacy allowed AIK entry with attestation disabled",
+			cfg: RegistryAttestationConfig{
+				AllowedAIKs: []string{strings.Repeat("ab", 16)},
+			},
+			expectError: true,
+		},
+		{
 			name: "zero cache session duration",
 			cfg: RegistryAttestationConfig{
 				RequireAttestation:    true,
@@ -378,6 +408,25 @@ func TestAttestationConfigValidate(t *testing.T) {
 				t.Errorf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+// TestAttestationConfigValidateDoesNotEchoAllowedAIK: a refused
+// allowed_aiks entry is named by its index and length, never its text, so
+// a key or secret pasted into the field stays out of the logs.
+func TestAttestationConfigValidateDoesNotEchoAllowedAIK(t *testing.T) {
+	pasted := "pasted-secret-value-" + strings.Repeat("Q", 44)
+	cfg := RegistryAttestationConfig{AllowedAIKs: []string{strings.Repeat("ab", 32), pasted}}
+	err := cfg.Validate()
+	var invalid ErrInvalidConfig
+	if !errors.As(err, &invalid) || invalid.Field != "attestation.allowed_aiks" {
+		t.Fatalf("Validate = %v, want ErrInvalidConfig for attestation.allowed_aiks", err)
+	}
+	if strings.Contains(err.Error(), "pasted-secret-value") {
+		t.Fatalf("error %v echoes the refused entry", err)
+	}
+	if !strings.Contains(invalid.Reason, "entry 1") || !strings.Contains(invalid.Reason, "re-enroll") {
+		t.Fatalf("error %v does not name the entry's index and the re-enrollment", err)
 	}
 }
 

@@ -17,8 +17,8 @@
 #   absent.
 #
 # DEPLOYER: Before using this template, update the following for your environment:
-#   - IP addresses (10.4.x.x: the block-4 example of the reference network
-#     design, 10.4.0.0/16 with VLANs 400-408; also PUBLIC_IPv4, PRIVATE_IPv4)
+#   - IP addresses (198.18.x.x: the block-18 example of the reference network
+#     design, 198.18.0.0/16 with VLANs 1800-1808; also PUBLIC_IPv4, PRIVATE_IPv4)
 #   - Domain names (cp.example.com, example.internal)
 #   - TPM serial number (idevid.serial)
 #   - DNS zone records and nameservers
@@ -165,18 +165,18 @@ os:
 network:
   dns:
     nameservers:
-      - 10.4.6.10
+      - 198.18.6.10
     search-domains:
       - example.internal
   # Host addressing by role (reference network, "Host addressing"): a
   # control-plane node holds its fabric VTEP and its control-plane address,
   # plus hypervisor and storage only when it hosts VMs or mounts storage. It
   # never forwards, its host firewall drops traffic between interfaces, and
-  # its one platform-VRF address (from 10.4.144.0/20) lives in a Linux VRF.
+  # its one platform-VRF address (from 198.18.144.0/20) lives in a Linux VRF.
   role: control-plane
   ip-forward: false
   platform-vrf:
-    address: 10.4.144.10/32
+    address: 198.18.144.10/32
   bridges:
     # br-fabric carries the physical trunk. The host's zone addresses are
     # OVS internal ports on it; the VLANs it only passes through to guests
@@ -208,13 +208,13 @@ network:
         - eth6
         - eth7
       # Port class hypervisor (reference switch port model): the switch
-      # trunk carries 401 and 403-408 with native VLAN 405, MTU 9216.
+      # trunk carries 1801 and 1803-1808 with native VLAN 1805, MTU 9216.
       vlans:
         - zone: fabric
-          ipv4-address: 10.4.1.10/24
+          ipv4-address: 198.18.1.10/24
           auto-start: true
         - zone: control-plane
-          ipv4-address: 10.4.6.10/24
+          ipv4-address: 198.18.6.10/24
           auto-start: true
       auto-start: true
   vlans: []
@@ -474,7 +474,7 @@ ntp:
       # The edge router / default gateway is the preferred upstream: it is on
       # the local segment, so its round-trip is an order of magnitude tighter
       # than any public source. Most routers cannot do NTS, hence nts: false.
-      - address: 10.4.6.1
+      - address: 198.18.6.1
         prefer: true
         iburst: true
         nts: false
@@ -500,7 +500,7 @@ ntp:
     # Explicit CIDR allow-list. NEVER 0.0.0.0/0 - an open NTP server is a
     # reflection-amplification source.
     listen-networks:
-      - 10.4.6.0/24
+      - 198.18.6.0/24
       - 192.0.2.0/24
     local-stratum: 10
     nts:
@@ -642,7 +642,7 @@ trust:
 # =============================================================================
 
 bmc:
-  address: 198.51.100.148  # management (VLAN 402) carries BMCs only
+  address: 198.51.100.148  # management (VLAN 1802) carries BMCs only
   port: 623
   username: admin
   password: "kms://bmc/password?ensure=true&len=16&enc=base64"
@@ -711,13 +711,14 @@ sdn:
   enabled: true
   controller: true
   # The environment numbers every zone (docs/architecture/reference-network.md):
-  # the zone at offset n is VLAN E*100+n with IPv4 10.E.n.0/24 and IPv6
+  # the zone at offset n is VLAN E*100+n with IPv4 <base>.E.n.0/24 and IPv6
   # <ula>:<VLAN digits>::/64, and overlay network n is VNI E*100000+n.
-  # Block 4 is the reference example. A non-reference site overrides single
+  # Environment 18 on 198.0.0.0/8 is a documentation example (RFC 2544);
+  # a site sets its own. A site overrides single
   # zones under `overrides:` (vlan, subnet, subnet6) instead of renumbering.
   environment:
-    id: 4
-    base: 10.0.0.0/8
+    id: 18
+    base: 198.0.0.0/8
     # The deployment's RFC 4193 ULA /48. Generate your own random global
     # ID; this one is the reference document's example.
     ula: fd12:3456:789a::/48
@@ -750,11 +751,11 @@ sdn:
   ipam:
     backend: quicbaas
     # Every zone pool (subnet, gateway .1, DHCP range from .50) and the IPAM
-    # ranges of 10.4.128.0/17 (tunnel point-to-point, loopbacks, service
+    # ranges of 198.18.128.0/17 (tunnel point-to-point, loopbacks, service
     # VIPs, platform-VRF hosts) are derived from the environment and seeded
     # at startup. `pools:` adds explicit pools beside them, for example a
     # public block or an overlay subnet from the tenant default range
-    # 10.4.192.0/18.
+    # 198.18.192.0/18.
     pools: []
   # The control-plane node is addressed on no zone that serves DHCP
   # (provisioning and quarantine are the gateway's), so it runs no DHCP
