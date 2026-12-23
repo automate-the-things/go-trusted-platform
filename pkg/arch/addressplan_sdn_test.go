@@ -60,7 +60,7 @@ func TestSDNFixturesCarryNoPrivateAddresses(t *testing.T) {
 			}
 		}
 		for _, f := range got {
-			file := f[:strings.Index(f, ":")]
+			file, _, _ := strings.Cut(f, ":")
 			if _, ok := sdnFixtureExemptions[file]; ok {
 				exemptHits[file] = true
 				continue
