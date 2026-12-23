@@ -50,7 +50,7 @@ func TestDeviceToResponse_NoHeartbeatAddrOmitted(t *testing.T) {
 // TestRequestToDevice_CannotSetLastHeartbeatAddr pins that the address is
 // server-recorded: a body naming it reaches the entity with none.
 func TestRequestToDevice_CannotSetLastHeartbeatAddr(t *testing.T) {
-	d, err := device.DecodeRequest(strings.NewReader(`{"serial":"SN","last_heartbeat_addr":"10.0.0.1:1"}`))
+	d, err := device.DecodeRequest(strings.NewReader(`{"serial":"SN","last_heartbeat_addr":"192.0.2.1:1"}`))
 	require.NoError(t, err)
 	assert.Empty(t, d.LastHeartbeatAddr)
 }

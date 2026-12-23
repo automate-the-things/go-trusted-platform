@@ -531,7 +531,7 @@ func TestCoverage964_SetupSecureBootEnrollmentFails(t *testing.T) {
 // writeBundleManifest writes the manifest that makes a bundle exist on disk.
 func writeBundleManifest(t *testing.T, cfg *Config, id string) {
 	t.Helper()
-	writeBundleManifestJSON(t, cfg, id, `{"id":"`+id+`","hostname":"vm-964","ek_algorithm":"RSA"}`)
+	writeBundleManifestJSON(t, cfg, id, `{"version":"1.0","id":"`+id+`","hostname":"vm-964","ek_algorithm":"RSA"}`)
 }
 
 // writeBundleManifestJSON writes the given manifest document into the
@@ -661,7 +661,7 @@ func TestCoverage964_ExtractEKSerial(t *testing.T) {
 	cfg := createTestConfig(t)
 	service, err := NewService(cfg, logging.DefaultLogger(), nil)
 	require.NoError(t, err)
-	writeBundleManifestJSON(t, cfg, "serial-964", `{"id":"serial-964","ek_certificate":{"serial_number":"0a1b"}}`)
+	writeBundleManifestJSON(t, cfg, "serial-964", `{"version":"1.0","id":"serial-964","ek_certificate":{"serial_number":"0a1b"}}`)
 	writeBundleManifest(t, cfg, "plain-964")
 	generator := &GeneratorService{vtpmService: service, logger: logging.DefaultLogger()}
 
@@ -745,7 +745,7 @@ func buildArchive(t *testing.T, entries []tarEntry, cut int) []byte {
 }
 
 func manifestEntry(id string) tarEntry {
-	return tarEntry{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"id":"` + id + `"}`}
+	return tarEntry{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"` + id + `"}`}
 }
 
 func TestCoverage964_ImportFromFileRejectsBrokenArchives(t *testing.T) {

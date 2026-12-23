@@ -77,7 +77,6 @@ func protoGatewayStatusToQUIC(s *platformv1.GatewayStatus) *quic.GatewayStatusIn
 		NodeID:        s.GetNodeId(),
 		Modes:         s.GetModes(),
 		Tier:          s.GetTier(),
-		Reputation:    s.GetReputation(),
 		UptimeSeconds: s.GetUptimeSeconds(),
 		Healthy:       s.GetHealthy(),
 	}
@@ -97,7 +96,6 @@ type gatewayStatusView struct {
 	Modes         []string   `json:"modes"`
 	ModeBitmask   uint32     `json:"mode_bitmask"`
 	Tier          string     `json:"tier,omitempty"`
-	Reputation    float64    `json:"reputation"`
 	UptimeSeconds uint64     `json:"uptime_seconds"`
 	Healthy       bool       `json:"healthy"`
 	StartedAt     *time.Time `json:"started_at,omitempty"`
@@ -115,7 +113,6 @@ func newGatewayStatusView(s *platformv1.GatewayStatus) *gatewayStatusView {
 		Modes:         gatewaysvc.ModeNames(s.GetModes()),
 		ModeBitmask:   s.GetModes(),
 		Tier:          s.GetTier(),
-		Reputation:    s.GetReputation(),
 		UptimeSeconds: s.GetUptimeSeconds(),
 		Healthy:       s.GetHealthy(),
 	}

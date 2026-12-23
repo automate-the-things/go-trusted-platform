@@ -25,17 +25,17 @@ The IPAM package implements a pool-based IP address management system with plugg
 |           |    Backend Abstraction  |                              |
 |           +------------+------------+                              |
 |                        |                                           |
-|     +------------------+------------------+                        |
-|     |                  |                  |                        |
-| +---v----+       +-----v----+       +-----v----+                  |
-| | Memory |       | QuicBaaS |       |   DHT    |                  |
-| | Backend|       | Backend  |       | Backend  |                  |
-| +--------+       +----------+       +----------+                  |
-|                        |                  |                        |
-|                  +-----v-----+      +-----v-----+                  |
-|                  | QuicBaaS  |      | libp2p    |                  |
-|                  | Cluster   |      | Kademlia  |                  |
-|                  +-----------+      +-----------+                  |
+|     +------------------+                                           |
+|     |                  |                                           |
+| +---v----+       +-----v----+                                     |
+| | Memory |       | QuicBaaS |                                     |
+| | Backend|       | Backend  |                                     |
+| +--------+       +----------+                                     |
+|                        |                                           |
+|                  +-----v-----+                                     |
+|                  | QuicBaaS  |                                     |
+|                  | Cluster   |                                     |
+|                  +-----------+                                     |
 +------------------------------------------------------------------+
 ```
 
@@ -376,10 +376,9 @@ var ipamBackendFactory = map[string]func(ctx context.Context, app *App) (ipam.Al
 | Config value | Factory registered in | Availability |
 |-------------|----------------------|--------------|
 | `memory` | `sdn_ipam_backends.go` | Always |
-| `quicbaas` | `sdn_ipam_backends.go` | Requires a QuicBaaS SDK client; not registered in `platform_p2p` builds |
-| `dht` | `sdn_ipam_backends_p2p.go` | Requires the `platform_p2p` build tag, and a p2p node passed to `RegisterDHTIPAMBackend` — nothing calls it yet, so the placeholder entry (`sdn_ipam_backends_p2p.go:37`) refuses |
+| `quicbaas` | `sdn_ipam_backends.go` | Requires a QuicBaaS SDK client |
 
-`memory` is registered in both builds. An unknown backend returns `ErrIPAMBackendUnknown`. Requesting `dht` without the build tag returns `ErrIPAMBackendP2PRequired`. Requesting `quicbaas` without a configured SDK client returns `ErrIPAMBackendUnconfigured`.
+An unknown backend returns `ErrIPAMBackendUnknown`; that includes `dht`, whose backend the `p2p-legacy-removal` row removed. Requesting `quicbaas` without a configured SDK client returns `ErrIPAMBackendUnconfigured`.
 
 ### Memory Backend
 
@@ -435,38 +434,6 @@ var ipamBackendFactory = map[string]func(ctx context.Context, app *App) (ipam.Al
 +------------------------------------------------------------------+
 ```
 
-### DHT Backend (P2P)
-
-```
-+------------------------------------------------------------------+
-|                      DHT BACKEND                                   |
-+------------------------------------------------------------------+
-|                                                                    |
-|  Key Namespaces:                                                   |
-|  +--------------------+                                            |
-|  | /ipam/pool/{id}    |  -> JSON pool metadata                     |
-|  | /ipam/alloc/{ip}   |  -> JSON allocation                        |
-|  | /ipam/device/{id}  |  -> Device allocation index                |
-|  +--------------------+                                            |
-|                                                                    |
-|  Allocation Flow (Claim-Based):                                    |
-|                                                                    |
-|  1. Generate random IP in pool                                     |
-|  2. Check DHT for existing allocation                              |
-|  3. Write claim to DHT                                             |
-|  4. Wait for propagation delay                                     |
-|  5. Verify claim ownership                                         |
-|  6. If conflict, retry with new IP                                 |
-|                                                                    |
-|  Local Caches:                                                     |
-|  +------------------+  +------------------+  +------------------+  |
-|  |   poolCache      |  |   poolNameIndex  |  |   poolCIDRIndex  |  |
-|  |   sync.Map       |  |   sync.Map       |  |   sync.Map       |  |
-|  +------------------+  +------------------+  +------------------+  |
-|                                                                    |
-+------------------------------------------------------------------+
-```
-
 ## Allocation Flow
 
 ### Sequential Allocation (Memory/QuicBaaS)
@@ -505,43 +472,6 @@ var ipamBackendFactory = map[string]func(ctx context.Context, app *App) (ipam.Al
 |                                                                    |
 |  6. Return Allocation                                              |
 |                                                                    |
-+------------------------------------------------------------------+
-```
-
-### DHT Claim-Based Allocation
-
-```
-+------------------------------------------------------------------+
-|                   DHT ALLOCATION FLOW                              |
-+------------------------------------------------------------------+
-|                                                                    |
-|     Node A                       DHT                  Node B       |
-|        |                          |                      |         |
-|        |  1. Random IP in window  |                      |         |
-|        |----------------------->  |                      |         |
-|        |                          |                      |         |
-|        |  2. Check if allocated   |                      |         |
-|        |  GET /ipam/alloc/IP      |                      |         |
-|        |<----------------------   |                      |         |
-|        |     (not found)          |                      |         |
-|        |                          |                      |         |
-|        |  3. Write claim          |                      |         |
-|        |  PUT /ipam/alloc/IP      |                      |         |
-|        |----------------------->  |                      |         |
-|        |                          |                      |         |
-|        |  4. Wait propagation     |  (propagating)       |         |
-|        |     (100ms)              |--------------------> |         |
-|        |                          |                      |         |
-|        |  5. Verify claim         |                      |         |
-|        |  GET /ipam/alloc/IP      |                      |         |
-|        |<----------------------   |                      |         |
-|        |                          |                      |         |
-|        |  6a. Our claim wins      |                      |         |
-|        |      -> Success          |                      |         |
-|        |                          |                      |         |
-|        |  6b. Other claim wins    |                      |         |
-|        |      -> Retry new IP     |                      |         |
-|        |                          |                      |         |
 +------------------------------------------------------------------+
 ```
 
@@ -606,40 +536,6 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *AllocationRequest) 
 the stored version is unchanged) in the go-quicbaas SDK. The SDK has none: the
 KV `PutRequest` carries no expected version, and its transaction compare always
 checks version 1. The gap is reported upstream.
-
-### DHT Eventual Consistency
-
-```go
-// DHT uses claim-verify pattern for eventual consistency
-func (d *DHTBackend) tryClaim(ctx context.Context, pool *Pool, ip netip.Addr, req *AllocationRequest) (*Allocation, error) {
-    // 1. Check existing: an active allocation at this address wins
-    existing, err := d.dht.GetValue(opCtx, key)
-    // ... unmarshal; Status == Active -> return nil, ErrIPAlreadyAllocated
-
-    // 2. Write claim (and the device index, best effort)
-    if err := d.dht.PutValue(opCtx, key, data); err != nil {
-        return nil, &ErrAllocationFailed{PoolID: pool.ID, Reason: "DHT put failed", Cause: err}
-    }
-
-    // 3. Propagation delay
-    select {
-    case <-time.After(claimPropagationDelay):
-    case <-ctx.Done():
-        return nil, ctx.Err()
-    }
-
-    // 4. Verify our claim won (read and unmarshal errors are ErrAllocationFailed)
-    verified, err := d.dht.GetValue(verifyCtx, key)
-    var verifiedAlloc Allocation
-    json.Unmarshal(verified, &verifiedAlloc)
-
-    if verifiedAlloc.DeviceID != req.DeviceID {
-        return nil, ErrIPAlreadyAllocated
-    }
-
-    return &alloc, nil
-}
-```
 
 ## Lease Management
 

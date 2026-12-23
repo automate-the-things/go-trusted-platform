@@ -346,42 +346,6 @@ func TestErrGatewayOperationFailed(t *testing.T) {
 	}
 }
 
-func TestErrRequirementsNotMet(t *testing.T) {
-	tests := []struct {
-		name     string
-		err      *ErrRequirementsNotMet
-		contains []string
-	}{
-		{
-			name: "with checks",
-			err: &ErrRequirementsNotMet{
-				GatewayID: "gw-1",
-				Checks: []RequirementCheck{
-					{Name: "reputation", Required: "0.85", Actual: "0.70", Passed: false},
-					{Name: "age", Required: "175 days", Actual: "100 days", Passed: false},
-				},
-			},
-			contains: []string{"gw-1", "2 requirement(s) not met"},
-		},
-		{
-			name:     "without checks",
-			err:      &ErrRequirementsNotMet{GatewayID: "gw-2", Checks: nil},
-			contains: []string{"gw-2", "requirements not met"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			errStr := tt.err.Error()
-			for _, s := range tt.contains {
-				if !strings.Contains(errStr, s) {
-					t.Errorf("error %q does not contain %q", errStr, s)
-				}
-			}
-		})
-	}
-}
-
 func TestErrStartupFailed(t *testing.T) {
 	cause := errors.New("startup cause")
 

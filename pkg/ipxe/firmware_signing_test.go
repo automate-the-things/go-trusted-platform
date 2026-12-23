@@ -61,7 +61,7 @@ func TestTFTPServer_FirmwareSigner(t *testing.T) {
 		signer := &recordingSigner{}
 		cfg := DefaultServerConfig()
 		cfg.FirmwareSigner = signer
-		server := NewTFTPServer(cfg, net.ParseIP("192.168.1.1"), logging.DefaultLogger())
+		server := NewTFTPServer(cfg, net.ParseIP("192.0.2.1"), logging.DefaultLogger())
 
 		require.NoError(t, server.loadFirmwareFile(context.Background(), FirmwareSNPOnlyAArch64, "http://unused", cache))
 		require.NoError(t, server.loadFirmwareFile(context.Background(), "undionly.kpxe", "http://unused", cache))
@@ -77,7 +77,7 @@ func TestTFTPServer_FirmwareSigner(t *testing.T) {
 	})
 
 	t.Run("no signer serves the upstream binary", func(t *testing.T) {
-		server := NewTFTPServer(DefaultServerConfig(), net.ParseIP("192.168.1.1"), logging.DefaultLogger())
+		server := NewTFTPServer(DefaultServerConfig(), net.ParseIP("192.0.2.1"), logging.DefaultLogger())
 		require.NoError(t, server.loadFirmwareFile(context.Background(), FirmwareSNPOnlyAArch64, "http://unused", cache))
 		server.firmwareMu.RLock()
 		defer server.firmwareMu.RUnlock()
@@ -87,7 +87,7 @@ func TestTFTPServer_FirmwareSigner(t *testing.T) {
 	t.Run("a signing failure is fatal and typed", func(t *testing.T) {
 		cfg := DefaultServerConfig()
 		cfg.FirmwareSigner = &recordingSigner{err: errors.New("no key")}
-		server := NewTFTPServer(cfg, net.ParseIP("192.168.1.1"), logging.DefaultLogger())
+		server := NewTFTPServer(cfg, net.ParseIP("192.0.2.1"), logging.DefaultLogger())
 
 		err := server.loadFirmwareFile(context.Background(), FirmwareSNPOnlyAArch64, "http://unused", cache)
 
@@ -140,7 +140,7 @@ func TestTFTPServer_FirmwareOverrides(t *testing.T) {
 		cfg.FirmwareOffline = true
 		cfg.FirmwareSigner = &recordingSigner{}
 		cfg.FirmwareOverrides = map[string]string{FirmwareSNPOnlyAArch64: local}
-		server := NewTFTPServer(cfg, net.ParseIP("192.168.1.1"), logging.DefaultLogger())
+		server := NewTFTPServer(cfg, net.ParseIP("192.0.2.1"), logging.DefaultLogger())
 
 		require.NoError(t, server.loadFirmware(context.Background()))
 
@@ -155,7 +155,7 @@ func TestTFTPServer_FirmwareOverrides(t *testing.T) {
 		cfg.FirmwareDir = cache
 		cfg.FirmwareOffline = true
 		cfg.FirmwareOverrides = map[string]string{FirmwareSNPOnlyAArch64: filepath.Join(t.TempDir(), "missing.efi")}
-		server := NewTFTPServer(cfg, net.ParseIP("192.168.1.1"), logging.DefaultLogger())
+		server := NewTFTPServer(cfg, net.ParseIP("192.0.2.1"), logging.DefaultLogger())
 
 		err := server.loadFirmware(context.Background())
 

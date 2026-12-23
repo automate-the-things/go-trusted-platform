@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v2"
@@ -74,6 +75,10 @@ type Customizer struct {
 	// convention the installer falls back to.
 	sbPKCertFile  string
 	sbKEKCertFile string
+
+	// hostStub returns the build host's systemd stub for an architecture
+	// (uki.StubPath when nil); tests point it at a fixture.
+	hostStub func(uki.Architecture) (string, error)
 }
 
 // NewCustomizer creates a new ISO customizer
@@ -156,9 +161,11 @@ func (c *Customizer) StageMedia(ctx context.Context) error {
 	}
 	if platformInitrdBinary != "" {
 		c.logger.Info("Copying platform-initrd binary", "path", platformInitrdBinary)
+		// Fatal (#353): CopyPlatformInitrdBinary refuses a missing binary
+		// (#48), and warning past its error here shipped the media without
+		// the binary that unlocks the root disk.
 		if err := c.CopyPlatformInitrdBinary(ctx, platformInitrdBinary); err != nil {
-			// This is critical for boot - log the error but try to continue
-			c.logger.Warn("Failed to copy platform-initrd binary", "error", err)
+			return &WrappedError{Msg: "failed to copy platform-initrd binary", Err: err}
 		}
 	}
 
@@ -179,20 +186,24 @@ func (c *Customizer) StageMedia(ctx context.Context) error {
 		return &WrappedError{Msg: "failed to bundle platform config", Err: err}
 	}
 
-	// Copy CA bundle for client trust store (secure delivery via ISO)
+	// Copy CA bundle for client trust store (secure delivery via ISO).
+	// Unset means none is bundled; a named bundle that cannot be staged
+	// fails the build (#353), since the node would otherwise boot without
+	// the trust anchor the build asked for.
 	if c.config.Platform.CABundlePath != "" {
 		c.logger.Info("Bundling CA certificate bundle")
 		if err := c.CopyCABundle(ctx, c.config.Platform.CABundlePath); err != nil {
-			c.logger.Warn("Failed to bundle CA certificate", "error", err)
+			return &WrappedError{Msg: "failed to bundle CA certificate", Err: err}
 		}
 	}
 
-	// Copy objcopy binary if specified
+	// Copy the objcopy binary when the build names one. The default
+	// ("objcopy") means the target's own and stages nothing; a named binary
+	// that cannot be staged fails the build (#353).
 	if c.config.Platform.ObjcopyBinary != "" && c.config.Platform.ObjcopyBinary != "objcopy" {
 		c.logger.Info("Copying objcopy binary")
 		if err := c.copyObjcopyBinary(ctx, c.config.Platform.ObjcopyBinary); err != nil {
-			// Log warning but don't fail - objcopy is optional
-			c.logger.Warn("Failed to copy objcopy binary", "error", err)
+			return &WrappedError{Msg: "failed to copy objcopy binary", Err: err}
 		}
 	}
 
@@ -2074,6 +2085,13 @@ func (c *Customizer) UpdateEFIBootloader(ctx context.Context) error {
 		return &MessageError{Msg: fmt.Sprintf("EFI bootloader not found: %s", bootx64Path)}
 	}
 
+	// A media-signing build boots UEFI into a DB-signed UKI, not GRUB: the
+	// firmware then verifies the kernel, initrd and command line, where a
+	// signed GRUB would load them unchecked (#356).
+	if c.mediaSigningEnabled() {
+		return c.installSignedISOUKI(ctx, bootx64Path)
+	}
+
 	// Find grub-mkstandalone
 	grubMkstandalone := "grub-mkstandalone"
 	if _, err := exec.LookPath(grubMkstandalone); err != nil {
@@ -2176,17 +2194,6 @@ search --no-floppy --set=root --label "%s"
 	}
 	c.logger.Debug("Generated new bootx64.efi", "size", newInfo.Size())
 
-	// Sign BEFORE the two consumers below, not after.
-	//
-	// The ISO filesystem copy (bootx64Path) and the El Torito boot image
-	// (efi.img, built from newEFIPath) are separate copies of this binary, and
-	// firmware boots the El Torito one. Signing after the copy would leave the
-	// image firmware actually loads unsigned while the filesystem copy looked
-	// correct -- the fix would appear to work and change nothing.
-	if err := c.signISOBootloader(ctx, newEFIPath); err != nil {
-		return err
-	}
-
 	// Replace the original bootx64.efi with the new one
 	if err := copyFile(newEFIPath, bootx64Path); err != nil {
 		return &WrappedError{Msg: "failed to replace bootx64.efi", Err: err}
@@ -2205,9 +2212,12 @@ search --no-floppy --set=root --label "%s"
 	return nil
 }
 
-// signISOBootloader signs the regenerated EFI bootloader with the Secure Boot
-// DB key staged on the media, so firmware enforcing Secure Boot will load the
-// installer ISO instead of refusing it with "Access Denied" (#59).
+// signISOBootloader signs the media's UEFI boot file -- the installer UKI
+// (installSignedISOUKI) -- with the Secure Boot DB key staged on the media, so
+// firmware enforcing Secure Boot will load the installer ISO instead of
+// refusing it with "Access Denied" (#59). It signs before the file is copied
+// to the ISO filesystem and into the El Torito efi.img firmware boots, so
+// both copies carry the signature.
 //
 // No-op unless this build signs with media-staged keys. When it does, the key
 // material is guaranteed: CopySecureBootKeys runs earlier in Customize and
@@ -2216,9 +2226,8 @@ search --no-floppy --set=root --label "%s"
 // (authenticode.LoadSigningPair). There is deliberately no
 // "keys missing" branch here -- that build has already failed.
 //
-// SCOPE: this signs the BOOTLOADER only. The kernel and initrd on the ISO
-// remain unsigned, and with no shim in the chain nothing verifies them once
-// grub is running. Firmware verifies the loader, not the system. See #354.
+// The UKI holds the kernel, initrd and command line, so the firmware's check
+// of this one signature covers all three (#356).
 func (c *Customizer) signISOBootloader(ctx context.Context, efiPath string) error {
 	if !c.mediaSigningEnabled() {
 		return nil
@@ -2276,22 +2285,29 @@ func (c *Customizer) regenerateEFIImage(bootx64Src, efiImgDst string) error {
 		return &WrappedError{Msg: "failed to stat bootx64.efi", Err: err}
 	}
 
-	// Calculate image size: bootx64.efi size + overhead for FAT filesystem structures.
-	// Round up to nearest MB, minimum 4MB to ensure FAT12/16 compatibility.
-	imgSizeBytes := info.Size() + 512*1024 // 512KB overhead for FAT metadata
-	imgSizeMB := (imgSizeBytes / (1024 * 1024)) + 1
-	if imgSizeMB < 4 {
-		imgSizeMB = 4
+	// Size the image from what it holds (efiImageLayoutFor) and format it
+	// with exactly that geometry: no alignment padding, one reserved
+	// sector, two FATs and a 512-entry root directory.
+	layout, err := efiImageLayoutFor(info.Size())
+	if err != nil {
+		return err
 	}
 
 	// Create a new empty image file
-	truncateCmd := exec.Command("truncate", "-s", fmt.Sprintf("%dM", imgSizeMB), efiImgDst)
+	truncateCmd := exec.Command("truncate", "-s", strconv.FormatInt(layout.Sectors*efiSectorSize, 10), efiImgDst)
 	if output, err := truncateCmd.CombinedOutput(); err != nil {
 		return &CommandOutputError{Msg: "failed to create efi.img", Err: err, Detail: fmt.Sprintf(", output: %s", string(output))}
 	}
 
 	// Format as FAT filesystem
-	mkfsCmd := exec.Command("mkfs.vfat", "-F", "12", efiImgDst)
+	mkfsCmd := exec.Command("mkfs.vfat", "-a",
+		"-F", strconv.FormatInt(layout.FATBits, 10),
+		"-s", strconv.FormatInt(layout.SectorsPerCluster, 10),
+		"-S", strconv.Itoa(efiSectorSize),
+		"-R", strconv.Itoa(efiReservedSectors),
+		"-f", "2",
+		"-r", strconv.Itoa(efiRootEntries),
+		efiImgDst)
 	if output, err := mkfsCmd.CombinedOutput(); err != nil {
 		return &CommandOutputError{Msg: "failed to format efi.img", Err: err, Detail: fmt.Sprintf(", output: %s", string(output))}
 	}

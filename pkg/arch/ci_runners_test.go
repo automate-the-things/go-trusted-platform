@@ -376,6 +376,8 @@ var selectionRunsOn = map[string]string{
 	// integration image published, on a hosted runner on github.com.
 	"toolchain":                 hostedRunner,
 	"publish-integration-image": hostedRunner,
+	// #3133: the image reaches the legs' daemons on the legs' runner label.
+	"integration-distribute": selectionDocker,
 }
 
 // forgejoPublishJob is ci-template v1.85's Forgejo publish job (#3026). Its

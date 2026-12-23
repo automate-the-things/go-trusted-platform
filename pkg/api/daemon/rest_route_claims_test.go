@@ -64,48 +64,67 @@ type (
 // setter wired, and returns it with its built table.
 func daemonRouteTable(t *testing.T, guard *restapi.ScopeGuard) (*RESTServer, []string) {
 	t.Helper()
+	s := daemonRouteServer(t)
+	require.NoError(t, MountRESTRoutes(s, daemonRESTRoutes(t), guard))
+	return s, testutil.WalkRoutes(t, s.Router())
+}
 
+// daemonRouteServer is a daemon REST server with no route group mounted.
+func daemonRouteServer(t *testing.T) *RESTServer {
+	t.Helper()
 	cfg := DefaultConfig()
 	cfg.RESTListenAddr = "127.0.0.1:0"
 	svc, err := NewService(cfg)
 	require.NoError(t, err)
 	s, err := NewRESTServer(cfg, svc, slog.Default())
 	require.NoError(t, err)
+	return s
+}
 
+// daemonRESTRoutes sets every route group the daemon constructor, config
+// delivery and BMC mount through MountRESTRoutes, each with a fake service,
+// so the table holds every route those groups serve.
+func daemonRESTRoutes(t *testing.T) RESTRoutes {
+	t.Helper()
 	log := logging.DefaultLogger()
-	s.SetConfigDeliveryHandler(routeTableConfigDelivery{})
-	s.SetBMCHandler(routeTableBMC{}, guard, "")
-	s.SetNTPHandlers(platformv1.UnimplementedNTPServiceServer{}, guard)
-	s.SetVPNHandlers(platformv1.UnimplementedVPNServiceServer{}, guard)
-	s.SetAppServiceHandlers(restapi.AppServiceServers{}, guard)
-	require.NoError(t, s.SetAttestationRouterHandlers(log, platformv1.UnimplementedAttestationServiceServer{},
-		ReportingHandles{Reports: routeTableAttestationCache{}}, guard))
-	require.NoError(t, s.SetDeviceRouterHandlers(log, routeTableDeviceService{}, routeTableDeviceProfiles{},
-		routeTableDeviceTemplates{}, platformv1.UnimplementedDeviceServiceServer{}, guard))
-	require.NoError(t, s.SetDeviceHandlers(routeTableDevices{}, routeTableProfiles{}, platformv1.UnimplementedDeviceServiceServer{}, guard))
-	require.NoError(t, s.SetDNSRouterHandlers(log, platformv1.UnimplementedDNSServiceServer{}, guard, ""))
-	require.NoError(t, s.SetPXERouterHandlers(log, platformv1.UnimplementedPXEServiceServer{}, guard))
-	s.SetTenantHandlers(routeTableTenants{}, guard, "")
-	s.SetKMSHandlers(routeTableKMS{})
-	s.SetComputeHandlers(platformv1.UnimplementedComputeServiceServer{}, guard)
-	s.SetRegistryHandlers(statusOnlyRegistry{}, guard)
-	require.NoError(t, s.SetOverlayHandlers(routeTableOverlay{}, guard))
-	s.SetCAHandlers(routeTableCA{}, guard)
-	// The daemon mounts the CA lifecycle routes on every transport (SetCALifecycle), so the SDK's three lifecycle claims resolve.
-	s.SetCALifecycle(platformv1.UnimplementedCAServiceServer{}, guard)
-	s.SetTPMHandlers(platformv1.UnimplementedTPMServiceServer{}, guard)
-	require.NoError(t, s.SetServiceControlHandlers(guard))
-	require.NoError(t, s.SetVTPMService(routeTableVTPM{}, guard))
-	require.NoError(t, s.SetSDNService(nil, guard))
-	require.NoError(t, s.SetGatewayIPAMService(nil, nil, guard))
-	require.NoError(t, s.SetProxyService(routeTableProxy{}, guard))
-	require.NoError(t, s.SetClusterService(nil, guard))
-	require.NoError(t, s.SetCeremonyService(NewCeremonyService(log, nil), guard))
-	require.NoError(t, s.SetPIVService(NewPIVService(log, nil), guard))
-	require.NoError(t, s.SetLUKSService(NewLUKSService(log, nil, RootCheckerFunc(func() bool { return true })), guard))
-	require.NoError(t, s.SetFIDO2Service(NewFIDO2Service(log, nil), guard))
-
-	return s, testutil.WalkRoutes(t, s.Router())
+	return RESTRoutes{
+		ConfigDelivery: routeTableConfigDelivery{},
+		BMC:            routeTableBMC{},
+		Core: &RESTCoreRoutes{
+			Logger:          log,
+			NTP:             platformv1.UnimplementedNTPServiceServer{},
+			VPN:             platformv1.UnimplementedVPNServiceServer{},
+			AppServices:     restapi.AppServiceServers{},
+			Compute:         platformv1.UnimplementedComputeServiceServer{},
+			Registry:        statusOnlyRegistry{},
+			Attestation:     platformv1.UnimplementedAttestationServiceServer{},
+			Reporting:       ReportingHandles{Reports: routeTableAttestationCache{}},
+			DeviceService:   routeTableDeviceService{},
+			DeviceProfiles:  routeTableDeviceProfiles{},
+			DeviceTemplates: routeTableDeviceTemplates{},
+			Devices:         routeTableDevices{},
+			Profiles:        routeTableProfiles{},
+			DeviceAttest:    platformv1.UnimplementedDeviceServiceServer{},
+			DNS:             platformv1.UnimplementedDNSServiceServer{},
+			PXE:             platformv1.UnimplementedPXEServiceServer{},
+			CA:              NewCAHolder(routeTableCA{}),
+			// The daemon mounts the CA lifecycle routes on every transport, so the SDK's three lifecycle claims resolve.
+			CALifecycle:   platformv1.UnimplementedCAServiceServer{},
+			TPM:           platformv1.UnimplementedTPMServiceServer{},
+			KMS:           routeTableKMS{},
+			TenantManager: routeTableTenants{},
+			// Mounting only stores the service; the routes never call it here.
+			SDN:      &SDNService{},
+			Overlay:  routeTableOverlay{},
+			Gateway:  NewGatewayService(),
+			VTPM:     routeTableVTPM{},
+			Proxy:    routeTableProxy{},
+			Ceremony: NewCeremonyService(log, nil),
+			PIV:      NewPIVService(log, nil),
+			LUKS:     NewLUKSService(log, nil, RootCheckerFunc(func() bool { return true })),
+			FIDO2:    NewFIDO2Service(log, nil),
+		},
+	}
 }
 
 // daemonDivergentClaims are SDK claims under a prefix both REST servers serve
@@ -165,7 +184,6 @@ var daemonDivergentClaims = map[string]string{
 
 	"/platform.v1.TenantService/CheckQuota":             "#452 (claim from #304): the daemon checks at POST /api/v1/tenants/{id}/check-quota with its own JSON; the claim is the webservice's /quota-check (sdk_rest_roundtrip_test.go)",
 	"/platform.v1.TenantService/GetTenantBarrierStatus": "#452: the daemon serves GET /api/v1/tenants/{id}/barrier/status (docs/tenant/api.md); the claim is the webservice's /barrier",
-	"/platform.v1.TenantService/GetTenantByName":        "#452 (claim from #304): the daemon looks up at GET /api/v1/tenants/name/{name}; the claim is the webservice's system-only /by-name/{name} (sdk_rest_roundtrip_test.go)",
 
 	"/platform.v1.RegistryService/Delete": "#452: the daemon serves DELETE /api/v1/compute/images/{repository:.+} (rest/registry/router.go's route), one path var holding repository[:tag]; the claim's {repository}:{reference} segment has no route of its shape",
 

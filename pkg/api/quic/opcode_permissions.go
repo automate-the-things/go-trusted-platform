@@ -245,8 +245,7 @@ var (
 	certsRead     = OpcodePermission{Resource: "certs", Action: actionRead}
 	certsList     = OpcodePermission{Resource: "certs", Action: actionList}
 
-	platformRead  = OpcodePermission{Resource: "platform", Action: actionRead}
-	platformWrite = OpcodePermission{Resource: "platform", Action: actionWrite}
+	platformRead = OpcodePermission{Resource: "platform", Action: actionRead}
 
 	iamRead   = OpcodePermission{Resource: "iam", Action: actionRead}
 	iamWrite  = OpcodePermission{Resource: "iam", Action: actionWrite}
@@ -466,14 +465,11 @@ var opcodePermissions = map[byte]OpcodePermission{
 
 	// Daemon management (gRPC PlatformDaemon). ListProtocols has no gRPC
 	// twin; it is a daemon read like Status and Version.
-	quicwire.OpDaemonStatus:         platformRead,
-	quicwire.OpDaemonVersion:        platformRead,
-	quicwire.OpDaemonListServices:   platformRead,
-	quicwire.OpDaemonGetService:     platformRead,
-	quicwire.OpDaemonStartService:   platformWrite,
-	quicwire.OpDaemonStopService:    platformWrite,
-	quicwire.OpDaemonRestartService: platformWrite,
-	quicwire.OpDaemonListProtocols:  platformRead,
+	quicwire.OpDaemonStatus:        platformRead,
+	quicwire.OpDaemonVersion:       platformRead,
+	quicwire.OpDaemonListServices:  platformRead,
+	quicwire.OpDaemonGetService:    platformRead,
+	quicwire.OpDaemonListProtocols: platformRead,
 
 	// IAM users, roles, groups and tokens (gRPC PlatformIAMService)
 	quicwire.OpIAMUserCreate:        iamWrite,

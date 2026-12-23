@@ -36,9 +36,6 @@ const (
 	// IPAMBackendQuicBaaS uses QuicBaaS for distributed lease storage.
 	IPAMBackendQuicBaaS = "quicbaas"
 
-	// IPAMBackendDHT uses a distributed hash table for lease storage.
-	IPAMBackendDHT = "dht"
-
 	// NetworkPublic represents a public-facing network.
 	NetworkPublic = "public"
 
@@ -56,7 +53,7 @@ type ServerConfig struct {
 	DefaultLeaseDuration time.Duration
 
 	// IPAMBackend specifies the IPAM storage backend.
-	// Valid values: "memory", "quicbaas", "dht".
+	// Valid values: "memory", "quicbaas".
 	IPAMBackend string
 
 	// IPAMConfig contains backend-specific configuration.
@@ -102,7 +99,7 @@ func (c *ServerConfig) Validate() error {
 	}
 	if c.IPAMBackend != "" {
 		switch c.IPAMBackend {
-		case IPAMBackendMemory, IPAMBackendQuicBaaS, IPAMBackendDHT:
+		case IPAMBackendMemory, IPAMBackendQuicBaaS:
 			// Valid backends
 		default:
 			return ErrIPAMBackendInvalid

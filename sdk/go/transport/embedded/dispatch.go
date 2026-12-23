@@ -128,15 +128,6 @@ func registerDaemonHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.PlatformDaemon_ReloadConfig_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.ReloadConfig(ctx, req.(*platformv1.ReloadConfigRequest))
 	}
-	m[platformv1.PlatformDaemon_StartService_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
-		return svc.StartService(ctx, req.(*platformv1.StartServiceRequest))
-	}
-	m[platformv1.PlatformDaemon_StopService_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
-		return svc.StopService(ctx, req.(*platformv1.StopServiceRequest))
-	}
-	m[platformv1.PlatformDaemon_RestartService_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
-		return svc.RestartService(ctx, req.(*platformv1.RestartServiceRequest))
-	}
 	m[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetServiceStatus(ctx, req.(*platformv1.GetServiceStatusRequest))
 	}

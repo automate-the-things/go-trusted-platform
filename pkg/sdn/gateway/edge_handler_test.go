@@ -79,7 +79,6 @@ func TestGateway_EdgeSectionAdmitsThroughTheVerifier(t *testing.T) {
 	cfg := edgeTestConfig(t, "edge-running", passingEdgeVerifier{})
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	require.NoError(t, gw.Start(context.Background()))
 	t.Cleanup(func() { _ = gw.Stop(context.Background()) })
 	assert.Contains(t, gw.ActiveServices(), ServiceEdge)

@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# ci-image-cache.sh v10 (#3134): two more families, `tools` (trivy and
+# govulncheck, `make -s tools-image`, keyed by scripts/tool-pins.sh) and
+# `modcache` (the Go module cache, `make -s modcache-image`, keyed like the CI
+# module cache volume), at ghcr.io/<owner>/<repo>/tools and .../modcache.
+# Every verb takes them; publish builds them with `make docker-build-tools` or
+# `make docker-build-modcache` and runs no trivy scan on them (the toolchain
+# image that carries the same binaries is scanned; a module cache holds
+# third-party fixtures trivy's secret scan refuses, DS-11241), but checks their
+# history as every push does. A pool job takes them from the registry and
+# never from the internet.
 # ci-image-cache.sh v9 (#3080): adds `scan [toolchain|it]`, the trivy scan
 # publish runs, alone, on the daemon's image (a pull request that changes a
 # package file or the Node pin runs it on the integration image); publish
@@ -151,12 +161,16 @@ ghcr_digest() {
 # daemon's $2 (family $1) to a file, scans it in the toolchain image with the
 # caller's IN_IMAGE_NETWORK (bridge, for the database) and removes the file.
 # Returns trivy's status: non-zero on a fixed CRITICAL or HIGH finding.
+# #3060: it reads the images' ignore file, as scans.yml's trivy image does;
+# without --ignorefile trivy read only the root .trivyignore, which is the
+# source scan's, so an entry there with its reason and expiry never applied.
 trivy_scan() {
   local fam=$1 local_tag=$2 tar rc=0
   tar=$fam-image.tar
   docker save -o "$tar" "$local_tag" || { rm -f "$tar"; die "docker save of $local_tag failed"; }
   scripts/in-toolchain-image.sh "$(make -s toolchain-image)" \
-    trivy image --input "$tar" --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1 || rc=$?
+    trivy image --input "$tar" --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1 \
+      --ignorefile build/docker/devcontainer/trivyignore-image.yaml || rc=$?
   rm -f "$tar"
   return "$rc"
 }
@@ -166,7 +180,7 @@ ghcr() {
   # (v7; a local cfg ended every failure in `cfg: unbound variable`).
   local cmd=${1:-} fam=toolchain local_tag repo path hash tag ref digest want got try
   [ $# -gt 0 ] && shift
-  case ${1:-} in toolchain|it) fam=$1; shift ;; esac
+  case ${1:-} in toolchain|it|tools|modcache) fam=$1; shift ;; esac
   local_tag=$(make -s "$fam-image") || die "make -s $fam-image failed"
   case $local_tag in
     *:*) ;;
@@ -174,7 +188,7 @@ ghcr() {
   esac
   repo=${GITHUB_REPOSITORY:-}
   [ -n "$repo" ] || die "GITHUB_REPOSITORY is not set"
-  path="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')/$([ "$fam" = it ] && echo ci-it || echo toolchain)"
+  path="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')/$([ "$fam" = it ] && echo ci-it || echo "$fam")"
   hash=$(content_hash "$fam" "$local_tag") || exit 1
   # The ONE tag every event class reads, and only main writes.
   tag="$hash-main"
@@ -233,9 +247,12 @@ ghcr() {
         want=${IMAGE_ID:-}
         [ -n "$want" ] && [ "$got" = "$want" ] || die "$local_tag loaded as $got, not the builder's ${want:-<no id>}"
         echo "ci-image-cache: loaded $local_tag ($got), built once in this run"
+        [ -z "${PULL_ID_FILE:-}" ] || printf '%s\n' "$got" > "$PULL_ID_FILE"
         exit 0
       fi
-      if [ -n "$held" ] && [ "$class" = pr ]; then
+      # v10 (#3134): a caller that asks for the verified id (PULL_ID_FILE)
+      # gets the digest's image, never a held tag taken on trust.
+      if [ -n "$held" ] && [ "$class" = pr ] && [ -z "${PULL_ID_FILE:-}" ]; then
         echo "ci-image-cache: the daemon holds $local_tag; no pull (a pr job)"
         exit 0
       fi
@@ -271,6 +288,9 @@ ghcr() {
       docker tag "ghcr.io/$path@$digest" "$local_tag"
       docker image rm "ghcr.io/$path@$digest" >/dev/null 2>&1 || true   # untags only
       echo "ci-image-cache: pulled ghcr.io/$path@$digest ($tag) as $local_tag"
+      # v10 (#3134): the image id of main's digest, for a caller that checks
+      # the tag it builds from (make docker-build-toolchain TOOLS_IMAGE_ID).
+      [ -z "${PULL_ID_FILE:-}" ] || printf '%s\n' "$got" > "$PULL_ID_FILE"
       exit 0
       ;;
     save)
@@ -307,13 +327,20 @@ ghcr() {
       fi
       if [ "$fam" = toolchain ]; then
         make docker-build-toolchain "$@"
+      elif [ "$fam" = tools ] || [ "$fam" = modcache ]; then
+        # v10 (#3134): built here, from the Dockerfile's tools-bin or
+        # modcache stage.
+        make "docker-build-$fam" "$@"
       else
         # v6: the integration image is published as the run built it (its
         # build upgrades Alpine packages, so a rebuild can differ); never
         # rebuilt here.
         docker image inspect "$local_tag" >/dev/null 2>&1 || die "the daemon holds no $local_tag to publish (load the run's build first)"
       fi
-      trivy_scan "$fam" "$local_tag" || die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
+      case $fam in
+        tools | modcache) echo "ci-image-cache: $local_tag is not scanned (v10: the toolchain image carries the same tools; a module cache is never scanned, DS-11241)" ;;
+        *) trivy_scan "$fam" "$local_tag" || die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push" ;;
+      esac
       scripts/ci-image-history.sh "$local_tag" \
         || die "$local_tag carries a private address in its history or config; refusing the push"
       docker tag "$local_tag" "$ref"
@@ -336,7 +363,7 @@ ghcr() {
       exit 0
       ;;
     *)
-      die "usage: ci-image-cache.sh resolve|pull|scan [toolchain|it] | save toolchain|it <file> | publish [toolchain|it] [make args]"
+      die "usage: ci-image-cache.sh resolve|pull|scan [toolchain|it|tools|modcache] | save toolchain|it|tools|modcache <file> | publish [toolchain|it|tools|modcache] [make args]"
       ;;
   esac
 }
@@ -344,6 +371,15 @@ ghcr() {
 case ${GITHUB_SERVER_URL:-} in
   '') echo "ci-image-cache: no forge on this host; nothing to do"; exit 0 ;;
   https://github.com) ghcr "$@" ;;
+esac
+# v10: the forge registry caches the toolchain image alone. A tools or
+# modcache publish is a no-op that succeeds (toolchain-image.yml goes on to
+# the toolchain); any other tools or modcache request misses, and the caller
+# builds the image: a forge runner leaves RUNNER_ENVIRONMENT unset, which every
+# caller (ci.yml, the Makefile, in-toolchain-image.sh) reads as "not a pool".
+case ${1:-}:${2:-} in
+  publish:tools | publish:modcache) echo "ci-image-cache: this forge's registry does not cache the $2 image; nothing to publish"; exit 0 ;;
+  *:tools | *:modcache) echo "ci-image-cache: this forge's registry does not cache the $2 image"; exit 1 ;;
 esac
 host=${GITHUB_SERVER_URL#*://}
 host=${host%%/*}

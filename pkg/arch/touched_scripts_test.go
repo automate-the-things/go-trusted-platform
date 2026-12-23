@@ -71,6 +71,7 @@ type touchedCase struct {
 	files  map[string]string
 	remove []string // paths deleted in the same commit
 	base   string   // the <base> argument; empty means HEAD^
+	env    []string // extra environment for the script, KEY=value
 	want   []string
 }
 
@@ -118,9 +119,9 @@ func touchedRepo(t *testing.T) (string, func(map[string]string, []string)) {
 	return dir, commit
 }
 
-// runTouched runs a touched script on HEAD^..HEAD of dir and returns its
-// stdout lines.
-func runTouched(t *testing.T, dir, name, base string) []string {
+// runTouched runs a touched script on HEAD^..HEAD of dir, with env added to
+// its environment, and returns its stdout lines.
+func runTouched(t *testing.T, dir, name, base string, env ...string) []string {
 	t.Helper()
 	script, err := filepath.Abs("../../scripts/" + name)
 	if err != nil {
@@ -128,7 +129,7 @@ func runTouched(t *testing.T, dir, name, base string) []string {
 	}
 	cmd := exec.Command("bash", script, base, "HEAD") // #nosec G204 -- the repository's own script
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=mod")
+	cmd.Env = append(append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=mod"), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -151,7 +152,7 @@ func runTouchedCases(t *testing.T, script string, cases []touchedCase) {
 		if base == "" {
 			base = "HEAD^"
 		}
-		if got := runTouched(t, dir, script, base); !reflect.DeepEqual(got, c.want) {
+		if got := runTouched(t, dir, script, base, c.env...); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %s printed %q, want %q", c.name, script, got, c.want)
 		}
 	}
@@ -263,5 +264,26 @@ func TestTouchedPackages(t *testing.T) {
 		// failure to list the packages, which fails closed to ./... .
 		// Last: the broken file stays in the repository.
 		{name: "a package go list reports an error for", files: map[string]string{"pkg/e/e.go": "package e\n\nimport (\n\t\"fmt\"\n\nfunc E() int { return 1 }\n"}, want: []string{"./..."}},
+	})
+}
+
+// TestTouchedPackagesScopedTags: the scope of `make lint LINT_BASE=` and
+// `make vet VET_BASE=` (#3295). TOUCHED_TAGS lists the packages under the
+// full gate's tag set, so a package only that set builds is in scope with
+// the importers it has under it; ./... on go.mod, .golangci* or Makefile;
+// nothing on docs only.
+func TestTouchedPackagesScopedTags(t *testing.T) {
+	const tagged = "//go:build integration\n\npackage tg\n\nimport \"example.com/m/pkg/a\"\n\nfunc T() int { return a.A() }\n"
+	vet := []string{"TOUCHED_TAGS=integration"}
+	lint := []string{"TOUCHED_TAGS="}
+	runTouchedCases(t, "touched-packages.sh", []touchedCase{
+		{name: "a package only the vet tags build", files: map[string]string{"pkg/tg/tg.go": tagged}, env: vet, want: []string{"./pkg/tg"}},
+		{name: "one package under the vet tags", files: map[string]string{"pkg/a/a.go": "package a\n\nfunc A() int { return 3 }\n"}, env: vet, want: []string{"./pkg/a", "./pkg/b", "./pkg/tg"}},
+		{name: "one package under the lint tags", files: map[string]string{"pkg/a/a.go": "package a\n\nfunc A() int { return 4 }\n"}, env: lint, want: []string{"./pkg/a", "./pkg/b"}},
+		{name: "a tagged package under the lint tags", files: map[string]string{"pkg/tg/tg.go": tagged + "\n// changed\n"}, env: lint},
+		{name: "docs only", files: map[string]string{"README.md": "# scoped\n"}, env: vet},
+		{name: "a go.mod change", files: map[string]string{"go.mod": "module example.com/m\n\ngo 1.21\n\n// scoped\n"}, env: vet, want: []string{"./..."}},
+		{name: "a .golangci.yml change", files: map[string]string{".golangci.yml": "version: \"2\"\n"}, env: lint, want: []string{"./..."}},
+		{name: "a Makefile change", files: map[string]string{"Makefile": "print-build-tags:\n\t@echo\n\n# scoped\n"}, env: vet, want: []string{"./..."}},
 	})
 }

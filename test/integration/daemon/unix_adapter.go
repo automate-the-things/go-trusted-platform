@@ -252,57 +252,6 @@ func (u *UnixAdapter) GetService(ctx context.Context, serviceName string) (*Serv
 	return result, nil
 }
 
-// StartService starts a service via Unix socket.
-func (u *UnixAdapter) StartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	resp, err := u.daemon.StartService(ctx, &pb.StartServiceRequest{
-		Service: serviceNameToType(serviceName),
-	})
-	if err != nil {
-		return nil, ErrUnixRPCFailed{Method: "StartService", Err: err}
-	}
-
-	return &ServiceActionResult{
-		Service: serviceName,
-		Action:  "start",
-		Success: resp.Status != nil && resp.Status.Success,
-		Message: getStatusMessage(resp.Status),
-	}, nil
-}
-
-// StopService stops a service via Unix socket.
-func (u *UnixAdapter) StopService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	resp, err := u.daemon.StopService(ctx, &pb.StopServiceRequest{
-		Service: serviceNameToType(serviceName),
-	})
-	if err != nil {
-		return nil, ErrUnixRPCFailed{Method: "StopService", Err: err}
-	}
-
-	return &ServiceActionResult{
-		Service: serviceName,
-		Action:  "stop",
-		Success: resp.Status != nil && resp.Status.Success,
-		Message: getStatusMessage(resp.Status),
-	}, nil
-}
-
-// RestartService restarts a service via Unix socket.
-func (u *UnixAdapter) RestartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	resp, err := u.daemon.RestartService(ctx, &pb.RestartServiceRequest{
-		Service: serviceNameToType(serviceName),
-	})
-	if err != nil {
-		return nil, ErrUnixRPCFailed{Method: "RestartService", Err: err}
-	}
-
-	return &ServiceActionResult{
-		Service: serviceName,
-		Action:  "restart",
-		Success: resp.Status != nil && resp.Status.Success,
-		Message: getStatusMessage(resp.Status),
-	}, nil
-}
-
 // =============================================================================
 // Protocol Operations
 // =============================================================================

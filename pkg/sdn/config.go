@@ -146,15 +146,6 @@ func (e ErrIPAMBackendUnknown) Error() string {
 	return fmt.Sprintf("sdn: unknown ipam backend %q", e.Backend)
 }
 
-// ErrIPAMBackendP2PRequired indicates the "dht" backend was requested but the
-// binary was not compiled with the platform_p2p build tag.
-type ErrIPAMBackendP2PRequired struct{}
-
-// Error implements the error interface.
-func (ErrIPAMBackendP2PRequired) Error() string {
-	return "sdn: ipam backend \"dht\" requires build tag platform_p2p"
-}
-
 // ErrManagementVPNUnknownZone indicates the management VPN allow_to list
 // references a zone that is not declared in the resolved zone set.
 type ErrManagementVPNUnknownZone struct {
@@ -271,6 +262,13 @@ func (c *Config) Validate() error {
 	}
 	if !c.Enabled {
 		return nil
+	}
+	// The backend name comes first: an OVS error is runtime-deferrable to
+	// a caller, and it must not hide a removed backend (#3352).
+	if c.IPAM != nil {
+		if err := validateIPAMBackend(c.IPAM.Backend); err != nil {
+			return err
+		}
 	}
 	if c.OVS != nil {
 		if err := c.OVS.Validate(); err != nil {
@@ -430,10 +428,9 @@ func (c *OVSConfig) Validate() error {
 
 // IPAMConfig configures IP address management.
 type IPAMConfig struct {
-	// Backend is the IPAM storage backend ("memory", "quicbaas", "dht").
+	// Backend is the IPAM storage backend ("memory" or "quicbaas").
 	// Defaults to "memory" when empty.
 	// "quicbaas" requires the platform QuicBaaS SDK client to be configured.
-	// "dht" requires the platform_p2p build tag.
 	Backend string `yaml:"backend" json:"backend" mapstructure:"backend"`
 
 	// ASN is the Autonomous System Number for this platform. Used by BGP
@@ -453,6 +450,9 @@ func (c *IPAMConfig) Validate() error {
 	if c == nil {
 		return nil
 	}
+	if err := validateIPAMBackend(c.Backend); err != nil {
+		return err
+	}
 	seen := make(map[string]struct{}, len(c.Pools))
 	for i := range c.Pools {
 		if err := c.Pools[i].Validate(); err != nil {
@@ -464,6 +464,18 @@ func (c *IPAMConfig) Validate() error {
 		seen[c.Pools[i].Name] = struct{}{}
 	}
 	return nil
+}
+
+// validateIPAMBackend accepts only the backends platformd builds. Any other
+// name, including "dht" (removed by the p2p-legacy-removal row), is a
+// configuration error, never a silent fall back to memory.
+func validateIPAMBackend(name string) error {
+	switch name {
+	case "", "memory", "quicbaas":
+		return nil
+	default:
+		return ErrIPAMBackendUnknown{Backend: name}
+	}
 }
 
 // validateAgainstPlan checks the explicit pools against the network plan:

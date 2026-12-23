@@ -272,6 +272,18 @@ both inputs at `pkg/cli/commands/iso/iso_builder.go:252`). Customizing
 a tree again removes a `platformctl` or `platformctl-static` the earlier run
 staged when the new build leaves that input unset.
 
+**Conditionally required inputs fail the build too (#353).** Staging used to
+detect these missing and log a warning, so the build exited 0 with media that
+lacked them. Each is required only under its condition. `platform-initrd`
+beside `platformd` is required whenever `platformd` is staged, because the
+initramfs unlock hook runs it. The `--ca-bundle` file and the build config's
+`objcopy_binary` are required when the build names them. Unset (or, for
+objcopy, the default `objcopy`, the target's own) stages nothing. A package
+the build config's `installer.extra_packages` names must be in the mirror's
+APKINDEX when the media carries an offline repository (pre-fetch): the node
+installs it from that repository with no network, so a missing one fails the
+build instead of the install.
+
 Dynamic configuration and trust bootstrap:
 
 | Flag | Type | Default | Meaning |

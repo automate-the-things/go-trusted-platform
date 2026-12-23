@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/fips140"
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
@@ -194,6 +195,150 @@ func TestLUKSBackend_FIPSActive_ChangePassphraseKeepsPBKDF2(t *testing.T) {
 		t.Fatalf("the rotated passphrase does not open the volume: %v", err)
 	}
 	requireApprovedPBKDF2(t, device, res.Slot)
+}
+
+// luksFIPSSeedEnv names the environment variables that hand the FIPS child a
+// volume and keyslot the parent wrote: the Go cryptographic module refuses to
+// write Argon2 in FIPS 140-3 mode, so the slot cannot be written in the child.
+const (
+	luksFIPSSeedImageEnv = "GTP_LUKS_FIPS140_SEED_IMAGE"
+	luksFIPSSeedSlotEnv  = "GTP_LUKS_FIPS140_SEED_SLOT"
+)
+
+// seedLUKSSlotForFIPSChild writes, outside FIPS mode, a volume with one extra
+// keyslot opened by passphrase and written with opts, and hands it to the
+// FIPS child through the environment. In the child it returns that volume and
+// slot. A parent already under FIPS (a FIPS kernel or `make test-fips`)
+// cannot write the slot and skips.
+func seedLUKSSlotForFIPSChild(t *testing.T, passphrase string, opts *luks2.AddKeyOptions) (string, int32) {
+	t.Helper()
+	if os.Getenv(luksFIPSChildEnv) == "1" {
+		slot, err := strconv.Atoi(os.Getenv(luksFIPSSeedSlotEnv))
+		if err != nil {
+			t.Fatalf("seed slot from the parent: %v", err)
+		}
+		return os.Getenv(luksFIPSSeedImageEnv), int32(slot)
+	}
+	if luksFIPSActive() {
+		t.Skip("FIPS is active in this process: a non-approved keyslot cannot be written to test against")
+	}
+	device := newLUKSImage(t)
+	before, err := luks2.ListKeyslots(device)
+	if err != nil {
+		t.Fatalf("list keyslots: %v", err)
+	}
+	if err := luks2.AddKey(device, []byte(testLUKSPassphrase), []byte(passphrase), opts); err != nil {
+		t.Fatalf("add the %s/%s keyslot: %v", opts.KDFType, opts.Hash, err)
+	}
+	slot, err := detectNewSlot(device, before)
+	if err != nil {
+		t.Fatalf("detect new slot: %v", err)
+	}
+	t.Setenv(luksFIPSSeedImageEnv, device)
+	t.Setenv(luksFIPSSeedSlotEnv, strconv.Itoa(slot))
+	return device, int32(slot)
+}
+
+// requireRotationRefused rotates slot under FIPS and fails unless the backend
+// refuses with ErrLUKSRotationKDFNotApproved and leaves the volume image
+// byte-for-byte as it was.
+func requireRotationRefused(t *testing.T, device string, slot int32, oldPassphrase string) error {
+	t.Helper()
+	before, err := os.ReadFile(device)
+	if err != nil {
+		t.Fatalf("read image: %v", err)
+	}
+	err = newFIPSTestLUKSBackend(t).ChangePassphrase(context.Background(), &daemon.LUKSChangePassphraseRequest{
+		Device: device, Slot: slot, OldPassphrase: oldPassphrase, NewPassphrase: "fips-rotated-passphrase",
+	})
+	if !errors.Is(err, ErrLUKSRotationKDFNotApproved) {
+		t.Fatalf("ChangePassphrase(slot %d) error = %v, want ErrLUKSRotationKDFNotApproved", slot, err)
+	}
+	after, readErr := os.ReadFile(device)
+	if readErr != nil {
+		t.Fatalf("read image: %v", readErr)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a refused rotation changed the volume")
+	}
+	return err
+}
+
+// TestLUKSBackend_FIPSActive_ChangePassphraseRefusesArgon2Slot: go-luks2
+// ChangeKey keeps a slot's KDF, so rotating an argon2id slot under FIPS would
+// write another argon2id keyslot (#28). The backend refuses it first.
+func TestLUKSBackend_FIPSActive_ChangePassphraseRefusesArgon2Slot(t *testing.T) {
+	device, slot := seedLUKSSlotForFIPSChild(t, "argon2-passphrase", &luks2.AddKeyOptions{
+		KDFType: "argon2id", Argon2Time: 1, Argon2Memory: 1024, Argon2Parallel: 1,
+	})
+	if !underFIPS140(t) {
+		return
+	}
+	err := requireRotationRefused(t, device, slot, "argon2-passphrase")
+	var notApproved fips.ErrKDFNotApproved
+	if !errors.As(err, &notApproved) || notApproved.KDF != fips.KDFArgon2id {
+		t.Fatalf("ChangePassphrase error = %v, want a fips.ErrKDFNotApproved naming argon2id", err)
+	}
+}
+
+// TestLUKSBackend_FIPSActive_ChangePassphraseRefusesSHA1Slot: the slot's KDF
+// is PBKDF2, which FIPS approves, but its PRF is SHA-1, which it does not; a
+// rotation would select SHA-1 again (#28: no SHA-1 selection).
+func TestLUKSBackend_FIPSActive_ChangePassphraseRefusesSHA1Slot(t *testing.T) {
+	device, slot := seedLUKSSlotForFIPSChild(t, "sha1-passphrase", &luks2.AddKeyOptions{
+		KDFType: "pbkdf2", Hash: "sha1", PBKDFIterTime: 1,
+	})
+	if kdf := keyslotKDF(t, device, slot); kdf.Type != fips.KDFPBKDF2 || kdf.Hash != fips.HashSHA1 {
+		t.Fatalf("seeded keyslot KDF = %s/%s, want pbkdf2/sha1", kdf.Type, kdf.Hash)
+	}
+	if !underFIPS140(t) {
+		return
+	}
+	err := requireRotationRefused(t, device, slot, "sha1-passphrase")
+	var notApproved fips.ErrHashNotApproved
+	if !errors.As(err, &notApproved) || notApproved.Hash != fips.HashSHA1 {
+		t.Fatalf("ChangePassphrase error = %v, want a fips.ErrHashNotApproved naming sha1", err)
+	}
+}
+
+// TestLUKSBackend_FIPSActive_ChangePassphraseRefusesUnknownSlot: the policy
+// check fails closed; a slot that is not on the volume has no KDF to approve.
+func TestLUKSBackend_FIPSActive_ChangePassphraseRefusesUnknownSlot(t *testing.T) {
+	if !underFIPS140(t) {
+		return
+	}
+	requireRotationRefused(t, newLUKSImage(t), 7, testLUKSPassphrase)
+}
+
+// TestLUKSBackend_FIPSInactive_ChangePassphraseRotatesSHA1Slot: without FIPS
+// activation the refusal does not apply, so the FIPS tests above cannot pass
+// by refusing every rotation.
+func TestLUKSBackend_FIPSInactive_ChangePassphraseRotatesSHA1Slot(t *testing.T) {
+	if luksFIPSActive() {
+		t.Skip("FIPS is active in this process")
+	}
+	device := newLUKSImage(t)
+	before, err := luks2.ListKeyslots(device)
+	if err != nil {
+		t.Fatalf("list keyslots: %v", err)
+	}
+	if err := luks2.AddKey(device, []byte(testLUKSPassphrase), []byte("sha1-passphrase"), &luks2.AddKeyOptions{
+		KDFType: "pbkdf2", Hash: "sha1", PBKDFIterTime: 1,
+	}); err != nil {
+		t.Fatalf("add the pbkdf2/sha1 keyslot: %v", err)
+	}
+	slot, err := detectNewSlot(device, before)
+	if err != nil {
+		t.Fatalf("detect new slot: %v", err)
+	}
+	if err := newTestLUKSBackend(t).ChangePassphrase(context.Background(), &daemon.LUKSChangePassphraseRequest{
+		Device: device, Slot: int32(slot), OldPassphrase: "sha1-passphrase", NewPassphrase: "rotated-passphrase",
+	}); err != nil {
+		t.Fatalf("ChangePassphrase without FIPS: %v", err)
+	}
+	if err := luks2.TestKey(device, []byte("rotated-passphrase")); err != nil {
+		t.Fatalf("the rotated passphrase does not open the volume: %v", err)
+	}
 }
 
 // Without FIPS activation the go-luks2 default (argon2id) applies, so the

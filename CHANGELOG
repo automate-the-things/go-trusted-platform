@@ -74,6 +74,14 @@
   keeps its stored value, and an explicit `0` or `""` is still applied. A
   policy rule whose `effect` is null or empty is refused instead of being
   read as allow; YAML aliases and `<<` merge keys in policy rules are
-  resolved before the rule is checked. A remote IAM backend that does not
-  report the methods it serves has its gated policy and app operations
-  disabled in the capabilities listing.
+  resolved before the rule is checked. A remote IAM backend cannot report
+  the methods it serves through the pinned IAM SDK, so its gated policy and
+  app operations (validate, update and test a policy, update an app, rotate
+  an app secret) are enabled in the capabilities listing at first; when the
+  backend refuses one with an unknown-method or Unimplemented answer, that
+  request returns 501 and the operation is reported disabled from then on.
+  Over the embedded backend they are disabled from the start. Review
+  findings #3105: only that typed refusal disables an operation (an error
+  that merely mentions "unimplemented" does not), and the gRPC `TestPolicy`
+  answers an evaluation failure with a fixed `Internal` message, logging
+  the upstream's detail.

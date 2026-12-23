@@ -101,7 +101,7 @@ func TestTestEnvConfig_Validate(t *testing.T) {
 		{
 			name: "server IP outside subnet",
 			setup: func(c *TestEnvConfig) {
-				c.ServerIP = net.ParseIP("192.168.1.1")
+				c.ServerIP = net.ParseIP("192.0.2.1")
 			},
 			wantErr: true,
 			errType: ErrInvalidConfig,
@@ -109,7 +109,7 @@ func TestTestEnvConfig_Validate(t *testing.T) {
 		{
 			name: "DHCP start IP outside subnet",
 			setup: func(c *TestEnvConfig) {
-				c.DHCPStart = net.ParseIP("192.168.1.100")
+				c.DHCPStart = net.ParseIP("192.0.2.100")
 			},
 			wantErr: true,
 			errType: ErrInvalidConfig,

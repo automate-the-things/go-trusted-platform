@@ -21,7 +21,8 @@ end-to-end.
 
 Every template follows the reference network
 ([docs/architecture/reference-network.md](../../../docs/architecture/reference-network.md))
-on environment 4, the reference example: `sdn.environment` numbers every
+on environment 18 over the `198.0.0.0/8` base, an example plan in the
+RFC 2544 range: `sdn.environment` numbers every
 zone, `network.role` decides which zones a host holds addresses on, the
 physical trunk rides `br-fabric` and workloads attach to `br-int`. The
 templates carry no site values; a site sets its own environment and ULA,
