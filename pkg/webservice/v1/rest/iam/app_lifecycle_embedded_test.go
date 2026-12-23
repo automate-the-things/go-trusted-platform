@@ -4,11 +4,14 @@ package iam
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"runtime/debug"
 	"testing"
 	"time"
 
 	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +58,36 @@ func withoutSecret(app *platformv1.IAMApp) *platformv1.IAMApp {
 		out.UpdatedAt = nil
 	}
 	return out
+}
+
+// storeMissIsDeletion reports whether err is the embedded store's answer for
+// a deleted record: its *DatabaseError with code ErrNotFound and no cause
+// beneath it. The store answers a missing shard with the same code over the
+// shard's error, which confirmStoreMiss reads as indeterminate: that is a
+// storage fault, never proof of a deletion.
+func storeMissIsDeletion(err error) bool {
+	var dbErr *quicbaassdk.DatabaseError
+	return errors.As(err, &dbErr) && dbErr != nil && dbErr.Code == quicbaassdk.ErrNotFound && dbErr.Err == nil
+}
+
+// TestStoreMissIsDeletion_RefusesStorageFaults: the deletion proof accepts
+// the store's bare record miss and refuses a missing shard, with a typed or
+// a plain cause, and every other store failure.
+func TestStoreMissIsDeletion_RefusesStorageFaults(t *testing.T) {
+	t.Parallel()
+	assert.True(t, storeMissIsDeletion(storeRecordMiss()), "the bare record miss")
+	assert.True(t, storeMissIsDeletion(fmt.Errorf("get app: %w", storeRecordMiss())), "the wrapped record miss")
+	for name, fault := range map[string]error{
+		"shard miss":               storeShardMiss(&testShardNotFound{ShardID: 7}),
+		"shard miss in mode":       storeShardMiss(&testShardNotFoundInMode{ShardID: 7, Mode: "standalone"}),
+		"shard miss, plain cause":  storeShardMiss(errors.New("shard 7 not found")),
+		"wrapped shard miss":       fmt.Errorf("replica sync: %w", storeShardMiss(&testShardNotFound{ShardID: 7})),
+		"store unavailable":        &quicbaassdk.DatabaseError{Code: quicbaassdk.ErrUnavailable, Op: "iam.kv.get"},
+		"untyped record-miss text": errors.New(storeMissText),
+	} {
+		assert.False(t, storeMissIsDeletion(fault), name)
+	}
+	assert.False(t, storeMissIsDeletion(nil), "no error")
 }
 
 // embeddedAppServer starts a real embedded QuicBaaS, creates the tenants
@@ -364,8 +397,25 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	stored, err := f.SDK().Identity().IAM().App().Get(ctx, tenant, clientID)
 	require.Error(t, err, "the SDK reads the deleted application")
 	assert.Nil(t, stored)
+	// A store miss is no proof by its code alone: the store answers a
+	// missing shard with the same ErrNotFound, which confirmStoreMiss
+	// reads as indeterminate. Only the record miss with no cause beneath it
+	// (storeMissIsDeletion) is accepted, so a missing shard fails here.
 	notFound, explicit := explicitNotFound(err)
-	assert.True(t, (explicit && notFound) || (!explicit && isStoreRecordMiss(err)), "the SDK answers the deleted application as absent: %v", err)
+	assert.True(t, (explicit && notFound) || (!explicit && isStoreRecordMiss(err) && storeMissIsDeletion(err)),
+		"the SDK answers the deleted application as a deleted record, not a storage fault: %v", err)
+	// The store's own lookup, read healthy, decides the deletion: the same
+	// store reads the other tenant's live application, so it serves reads,
+	// and answers the deleted ID with the record miss, not a storage fault.
+	_, appStore := embeddedAppAuth(t, f)
+	live, err := appStore.GetApp(ctx, theirs.ClientID)
+	require.NoError(t, err, "the store reads a live application: it is healthy")
+	require.NotNil(t, live, "the store reads a live application")
+	assert.Equal(t, theirs.ClientID, live.ClientID, "the store reads the live application")
+	storedAfter, err := appStore.GetApp(ctx, clientID)
+	require.Error(t, err, "the store reads the deleted application")
+	assert.Nil(t, storedAfter, "the store answers no deleted application")
+	assert.True(t, storeMissIsDeletion(err), "the store answers the deleted application as a deleted record, not a storage fault: %v", err)
 	listed, err := adapter.ListApps(ctx, tenant, 0, 0)
 	require.NoError(t, err, "list after delete")
 	for _, a := range listed.Apps {
