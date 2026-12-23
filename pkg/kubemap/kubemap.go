@@ -166,8 +166,9 @@ func Walk(doc map[string]any) []Finding {
 	}
 	kr, served, ok := lookup(apiVersion, kind)
 	switch {
-	case !ok && groupOf(apiVersion) == "extensions":
-		// Removed in Kubernetes 1.22; every kind of it is served elsewhere.
+	case !ok && builtinGroup(groupOf(apiVersion)) && removedVersion(apiVersion):
+		// Checked before the unlisted-kind fallback: full Kubernetes serves
+		// every upstream kind, but not at a version it no longer serves.
 		return []Finding{rUnservedVersion.at("apiVersion")}
 	case !ok && builtinGroup(groupOf(apiVersion)):
 		return []Finding{rUnknownKind.at("kind")}
@@ -183,6 +184,42 @@ func Walk(doc map[string]any) []Finding {
 	w := walker{out: out}
 	w.object(doc, topLevel(kr.spec), "")
 	return w.out
+}
+
+// removedVersions is every built-in group version no supported Kubernetes
+// minor (1.36 and later) serves any kind at: each was removed upstream and
+// none was brought back for a newer kind. A group version a newer kind
+// reuses (admissionregistration.k8s.io/v1beta1, certificates.k8s.io/v1beta1,
+// networking.k8s.io/v1beta1, ...) is not here; its listed kinds are checked
+// against their own versions.
+var removedVersions = map[string]bool{
+	"apps/v1beta1": true, "apps/v1beta2": true,
+	"batch/v1beta1": true, "batch/v2alpha1": true,
+	"autoscaling/v2beta1": true, "autoscaling/v2beta2": true,
+	"policy/v1beta1":                     true,
+	"rbac.authorization.k8s.io/v1alpha1": true, "rbac.authorization.k8s.io/v1beta1": true,
+	"events.k8s.io/v1beta1":         true,
+	"authentication.k8s.io/v1beta1": true, "authorization.k8s.io/v1beta1": true,
+	"discovery.k8s.io/v1beta1": true,
+	"node.k8s.io/v1alpha1":     true, "node.k8s.io/v1beta1": true,
+	"apiextensions.k8s.io/v1beta1": true, "apiregistration.k8s.io/v1beta1": true,
+	"scheduling.k8s.io/v1beta1":             true,
+	"flowcontrol.apiserver.k8s.io/v1alpha1": true, "flowcontrol.apiserver.k8s.io/v1beta1": true,
+	"flowcontrol.apiserver.k8s.io/v1beta2": true, "flowcontrol.apiserver.k8s.io/v1beta3": true,
+}
+
+// removedVersion is true for an apiVersion of a built-in group that no
+// supported minor serves: a removed group version, any version of the
+// removed extensions group (1.22), or a core version other than v1.
+func removedVersion(apiVersion string) bool {
+	group, version := splitAPIVersion(apiVersion)
+	switch group {
+	case "":
+		return version != "v1"
+	case "extensions":
+		return true
+	}
+	return removedVersions[apiVersion]
 }
 
 func groupOf(apiVersion string) string {
