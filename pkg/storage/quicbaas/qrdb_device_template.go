@@ -43,6 +43,15 @@ func NewQRDBDeviceTemplateDAO(store quicbaassdk.QRDBKVStore) (*QRDBDeviceTemplat
 	return &QRDBDeviceTemplateDAO{QRDBGenericDAO: dao}, nil
 }
 
+// Save persists a template. A nil template is an error: the generic Save
+// would panic on it.
+func (d *QRDBDeviceTemplateDAO) Save(ctx context.Context, template *entities.DeviceTemplate) error {
+	if template == nil {
+		return fmt.Errorf("qrdb device template dao: save: nil template")
+	}
+	return d.QRDBGenericDAO.Save(ctx, template)
+}
+
 // FindByName returns tenantID's template with the given name. When several
 // share the name it answers the one with the lowest ID, the first that
 // DeviceTemplateDAO.FindByName meets in its ascending-ID list.
