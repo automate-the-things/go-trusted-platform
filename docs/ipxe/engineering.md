@@ -359,6 +359,7 @@ field.
 | Cached firmware file present | Served without revalidation | **open** — see [architecture.md](architecture.md) §6.3 |
 | `/proxy/…` with a non-HTTPS scheme | 400 | closed on scheme |
 | `/proxy/https/…` to any host | Fetched, TLS verified, relayed | **open** — no host allowlist |
+| `/proxy/https/…` redirect chain | At most 5 hops, each `https` and dialled through the destination guard; a sixth hop is a 502 before it is fetched | closed |
 | `/config/mac/…` malformed path or `..` | 400 | closed on shape |
 | `PUT /config/mac/…` | 403, unless the listener set `UnauthenticatedConfigWrites` (bootstrap container only); reads and the install index are 403 on a `DeviceFacing` listener too | closed on platformd's PXE listener |
 | `GET /config/mac/…` from any client | Read, unauthenticated | **open** |

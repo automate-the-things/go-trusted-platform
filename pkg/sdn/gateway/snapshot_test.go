@@ -51,7 +51,6 @@ func TestSnapshotRunningGateway(t *testing.T) {
 	if err := gw.RegisterServiceHandler(&registeredTestHandler{name: ServicePXE}); err != nil {
 		t.Fatalf("RegisterServiceHandler: %v", err)
 	}
-	gw.SetNodeMetrics(validNodeMetrics())
 	if err := gw.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -117,7 +116,6 @@ func TestSnapshotDegradedGateway(t *testing.T) {
 	if err := gw.RegisterServiceHandler(&unhealthyTestHandler{name: ServiceProxy}); err != nil {
 		t.Fatalf("RegisterServiceHandler: %v", err)
 	}
-	gw.SetNodeMetrics(validNodeMetrics())
 	if err := gw.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

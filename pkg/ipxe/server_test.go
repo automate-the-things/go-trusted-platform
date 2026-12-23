@@ -16,7 +16,6 @@ package ipxe
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"syscall"
 	"testing"
@@ -119,7 +118,7 @@ func TestNewServer(t *testing.T) {
 			config: &ServerConfig{
 				HTTPPort:      8080,
 				TFTPPort:      69,
-				ExternalURL:   "http://192.168.1.1:8080",
+				ExternalURL:   "http://192.0.2.1:8080",
 				IPXEScript:    "", // Should be auto-detected
 				LocalFilesDir: "/tmp",
 				EnableDHCP:    false,
@@ -227,36 +226,8 @@ func TestServer_IsRunning(t *testing.T) {
 	}
 }
 
-// freeTCPPort asks the OS for an unused TCP port so tests never collide
-// with daemons already listening on fixed ports.
-func freeTCPPort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("freeTCPPort: %v", err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
-}
-
-// freeUDPPort asks the OS for an unused UDP port so tests never collide
-// with daemons already listening on fixed ports.
-func freeUDPPort(t *testing.T) int {
-	t.Helper()
-	c, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("freeUDPPort: %v", err)
-	}
-	defer c.Close()
-	return c.LocalAddr().(*net.UDPAddr).Port
-}
-
 func TestServer_StartStop(t *testing.T) {
-	// OS-allocated ports avoid conflicts with anything already
-	// listening on the host (e.g. a fixed-port daemon).
 	config := &ServerConfig{
-		HTTPPort:        freeTCPPort(t),
-		TFTPPort:        freeUDPPort(t),
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -265,6 +236,7 @@ func TestServer_StartStop(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 
@@ -272,6 +244,8 @@ func TestServer_StartStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewServer() error: %v", err)
 	}
+
+	held.into(server)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -348,8 +322,6 @@ func TestServer_StopWhenNotRunning(t *testing.T) {
 
 func TestServer_StartAlreadyRunning(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:        28080,
-		TFTPPort:        20069,
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -358,6 +330,7 @@ func TestServer_StartAlreadyRunning(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 
@@ -366,17 +339,17 @@ func TestServer_StartAlreadyRunning(t *testing.T) {
 		t.Fatalf("NewServer() error: %v", err)
 	}
 
+	held.into(server)
+
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	defer cancel1()
 
 	// Start server
-	go func() {
-		server.Start(ctx1)
-	}()
+	returned := startServer(ctx1, server)
 
 	// Server.Ready() closes once every listener has bound; the 500ms sleep
 	// this replaces was guessing at it (#260).
-	awaitReady(t, server)
+	awaitReady(t, server, returned)
 
 	// Try to start again
 	ctx2 := context.Background()
@@ -392,8 +365,6 @@ func TestServer_StartAlreadyRunning(t *testing.T) {
 
 func TestServer_WaitForReady(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:        38080,
-		TFTPPort:        30069,
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -402,6 +373,7 @@ func TestServer_WaitForReady(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 
@@ -409,6 +381,8 @@ func TestServer_WaitForReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewServer() error: %v", err)
 	}
+
+	held.into(server)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -451,6 +425,9 @@ func TestServer_WaitForReadyTimeout(t *testing.T) {
 	// synctest time, so the 500ms timeout costs nothing (#284).
 	synctest.Test(t, func(t *testing.T) {
 		config := createMinimalConfig(t)
+		// Nothing listens on a port the test holds bound but not listening,
+		// so every dial is refused; a fixed port could be anyone's.
+		config.HTTPPort = refusingTCPPort(t)
 		logger := logging.DefaultLogger()
 
 		server, err := NewServer(config, logger)
@@ -468,8 +445,6 @@ func TestServer_WaitForReadyTimeout(t *testing.T) {
 
 func TestServer_WaitForReadyDefaultTimeout(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:        48080,
-		TFTPPort:        40069,
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -478,11 +453,14 @@ func TestServer_WaitForReadyDefaultTimeout(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 
 	server, err := NewServer(config, logger)
 	require.NoError(t, err)
+
+	held.into(server)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -629,8 +607,6 @@ func TestServer_BuildDHCPConfig(t *testing.T) {
 
 func TestServer_RunWithSignals(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:        58080,
-		TFTPPort:        50069,
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -639,11 +615,14 @@ func TestServer_RunWithSignals(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 
 	server, err := NewServer(config, logger)
 	require.NoError(t, err)
+
+	held.into(server)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -654,7 +633,7 @@ func TestServer_RunWithSignals(t *testing.T) {
 		errChan <- server.RunWithSignals(ctx)
 	}()
 
-	awaitReady(t, server)
+	awaitReady(t, server, errChan)
 
 	// Verify server is running
 	assert.True(t, server.IsRunning())
@@ -679,8 +658,6 @@ func TestServer_RunWithSignals(t *testing.T) {
 
 func TestServer_RunWithSignals_ContextCancel(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:        59080,
-		TFTPPort:        50169,
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -689,11 +666,14 @@ func TestServer_RunWithSignals_ContextCancel(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 
 	server, err := NewServer(config, logger)
 	require.NoError(t, err)
+
+	held.into(server)
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -703,7 +683,7 @@ func TestServer_RunWithSignals_ContextCancel(t *testing.T) {
 		errChan <- server.RunWithSignals(ctx)
 	}()
 
-	awaitReady(t, server)
+	awaitReady(t, server, errChan)
 
 	// Cancel context to trigger shutdown
 	cancel()
@@ -774,8 +754,6 @@ func TestServer_DHCPConfigWithoutOptionalFields(t *testing.T) {
 
 func TestServer_MultipleStopCalls(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:        58080,
-		TFTPPort:        60069,
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -784,21 +762,22 @@ func TestServer_MultipleStopCalls(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 
 	server, err := NewServer(config, logger)
 	require.NoError(t, err)
 
+	held.into(server)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	// Start server
-	go func() {
-		server.Start(ctx)
-	}()
+	returned := startServer(ctx, server)
 
-	awaitReady(t, server)
+	awaitReady(t, server, returned)
 
 	// Multiple Stop calls should be safe
 	err1 := server.Stop()
@@ -811,11 +790,10 @@ func TestServer_MultipleStopCalls(t *testing.T) {
 }
 
 // createMinimalConfig creates a minimal valid configuration for testing.
-// Uses high ports to avoid conflicts with other services.
+// It holds its own loopback sockets (holdLoopback), so it never names a
+// port another listener on the host could hold.
 func createMinimalConfig(t *testing.T) *ServerConfig {
-	return &ServerConfig{
-		HTTPPort:        58080,
-		TFTPPort:        50069,
+	config := &ServerConfig{
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -828,6 +806,8 @@ func createMinimalConfig(t *testing.T) *ServerConfig {
 			},
 		},
 	}
+	holdLoopback(t, config)
+	return config
 }
 
 // isErrorType checks if the error chain contains the target error type.
@@ -847,7 +827,7 @@ func TestServer_BuildDHCPConfig_InvalidRangeEnd(t *testing.T) {
 		EnableDHCP:     true,
 		DHCPServerIP:   "127.0.0.1",
 		DHCPInterface:  "lo",
-		DHCPRangeStart: "192.168.1.100",
+		DHCPRangeStart: "192.0.2.100",
 		DHCPRangeEnd:   "invalid",
 		DHCPSubnetMask: "255.255.255.0",
 		DHCPLeaseTime:  1 * time.Hour,
@@ -873,8 +853,8 @@ func TestServer_BuildDHCPConfig_InvalidSubnetMask(t *testing.T) {
 		EnableDHCP:     true,
 		DHCPServerIP:   "127.0.0.1",
 		DHCPInterface:  "lo",
-		DHCPRangeStart: "192.168.1.100",
-		DHCPRangeEnd:   "192.168.1.200",
+		DHCPRangeStart: "192.0.2.100",
+		DHCPRangeEnd:   "192.0.2.200",
 		DHCPSubnetMask: "invalid",
 		DHCPLeaseTime:  1 * time.Hour,
 		BootEntries: []BootEntry{
@@ -899,11 +879,11 @@ func TestServer_BuildDHCPConfig_WithOptionalFields(t *testing.T) {
 		EnableDHCP:     true,
 		DHCPServerIP:   "127.0.0.1",
 		DHCPInterface:  "lo",
-		DHCPRangeStart: "192.168.1.100",
-		DHCPRangeEnd:   "192.168.1.200",
+		DHCPRangeStart: "192.0.2.100",
+		DHCPRangeEnd:   "192.0.2.200",
 		DHCPSubnetMask: "255.255.255.0",
 		DHCPLeaseTime:  1 * time.Hour,
-		DHCPGateway:    "192.168.1.1",
+		DHCPGateway:    "192.0.2.1",
 		DHCPDNS:        []string{"8.8.8.8"},
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test", Kernel: "http://example.com/kernel"},
@@ -920,8 +900,6 @@ func TestServer_BuildDHCPConfig_WithOptionalFields(t *testing.T) {
 
 func TestServer_StartErrorAlreadyRunning(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:        48080,
-		TFTPPort:        40069,
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -930,23 +908,22 @@ func TestServer_StartErrorAlreadyRunning(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 	server, err := NewServer(config, logger)
 	require.NoError(t, err)
+
+	held.into(server)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	// Start server in background, tracking the goroutine so cleanup can join
 	// it rather than sleep for it.
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		server.Start(ctx)
-	}()
+	returned := startServer(ctx, server)
 
-	awaitReady(t, server)
+	awaitReady(t, server, returned)
 
 	// Try to start again - should fail
 	ctx2 := context.Background()
@@ -959,7 +936,7 @@ func TestServer_StartErrorAlreadyRunning(t *testing.T) {
 	// finish while the server was still shutting down.
 	cancel()
 	select {
-	case <-stopped:
+	case <-returned:
 	case <-time.After(ipxeDeadline):
 		t.Fatalf("server did not stop within %s after context cancellation", ipxeDeadline)
 	}

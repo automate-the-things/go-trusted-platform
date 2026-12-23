@@ -158,8 +158,8 @@ func (s *Service) ListPeers(ctx context.Context, tenantID string) ([]*Peer, erro
 	return listTenant(ctx, s.peers, tenantID, peerOrder)
 }
 
-// allPeers reads every tenant's peers, ordered by the DAO. Only DesiredVPN,
-// which programs every enrolment on every gateway, calls it.
+// allPeers reads every tenant's peers sorted by tenant and device. Only
+// DesiredVPN, which programs every enrolment on every gateway, calls it.
 func (s *Service) allPeers(ctx context.Context) ([]*Peer, error) {
 	return listAll(ctx, s.peers, peerOrder)
 }
@@ -265,8 +265,8 @@ func (s *Service) ListPosturePolicies(ctx context.Context, tenantID string) ([]*
 	return listTenant(ctx, s.policies, tenantID, posturePolicyOrder)
 }
 
-// allPosturePolicies reads every tenant's posture policies, ordered by the
-// DAO. Only DesiredVPN calls it.
+// allPosturePolicies reads every tenant's posture policies sorted by tenant
+// and name. Only DesiredVPN calls it.
 func (s *Service) allPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
 	return listAll(ctx, s.policies, posturePolicyOrder)
 }

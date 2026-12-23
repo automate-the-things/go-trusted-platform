@@ -278,23 +278,23 @@ platformctl -o json version --client      # {"client_version": "..."}
 
 ### 4.4 `service`
 
-Start, stop and inspect the daemon's services.
+List and inspect the daemon's services. There is no start, stop or restart
+(row daemon, #3329): the process owns every service it lists.
 
 | Verb | Args | Flags |
 |---|---|---|
 | `service list` | none | none |
 | `service status <service-type>` | exactly 1 | none |
-| `service start <service-type>` | exactly 1 | none |
-| `service stop <service-type>` | exactly 1 | `-f, --force` (bool, `false`): force the stop; `-t, --timeout` (uint32, `30`): seconds to wait |
-| `service restart <service-type>` | exactly 1 | `-t, --timeout` (uint32, `30`): seconds to wait for the stop |
 
 `<service-type>` is one of `tpm`, `sdn`, `compute`, `dns`, `acme`,
 `webservice` (alias `web`), `attestation`.
 
-`start`, `stop` and `restart` are refused for every one of them (#317): the
-process owns each service, so the daemon answers `service <name> cannot be
-started or stopped at runtime: <reason>`, changes nothing, and the command
-exits 1. `--force` does not override the refusal. Restart `platformd` instead
+`start`, `stop` and `restart` are not verbs: `platformctl service restart
+webservice` fails with `unknown command "restart" for "platformctl service"`
+(or `unknown flag` when the old `--force` or `--timeout` is given), reaches no
+daemon, changes nothing, and exits 1, never help and 0 (#3355). Bare
+`platformctl service` prints help and exits 0 without reading the
+configuration, so a malformed `--config` does not stop it. Restart `platformd` instead
 ([api.md](api.md) §2).
 
 With `-o json` (or `yaml`), `service list` prints a bare array, one object per

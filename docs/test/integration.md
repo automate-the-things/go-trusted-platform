@@ -578,7 +578,7 @@ minutes of suites for a job of about 7.
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` | about 170 s (`compute-vm-power` 121 s; `pxe` on its own daemon) |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` | about 175 s (`sdn` 101 s, `vtpm` 56 s; `tpm` last) |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | about 135 s (`iso` 84 s) |
-| 7 | `helpers`, `avrenroll`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
+| 7 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
 
 Before this split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
 minutes against 4 to 9 for the others: `compute` alone was 467 s, 276 of them
@@ -594,6 +594,14 @@ fails `make test` when a key is in no leg or in two, a leg holds a key `all`
 does not run, or the `integration` job's matrix in `ci.yml` is not the
 runner's legs. To add a suite, add its key to `ALL_TARGETS` and to the leg
 with the most room; a new leg also needs its number in the matrix.
+
+`bash build/docker/devcontainer/run-integration-tests.sh outside-legs` prints
+the targets no leg runs, each with its reason, from the runner's `OUTSIDE_LEGS`
+(#3098). It exits 1 when a `TARGET_PACKAGES` key is in no leg and not in
+`OUTSIDE_LEGS`, or an `OUTSIDE_LEGS` key is in a leg or is no target, and
+`pkg/arch/integration_legs_test.go` fails `make test` on it. `lb`,
+`testenv-enrollment` and `ipxe-dhcp` are not listed: they are `-run` slices of
+packages a leg runs whole.
 
 The runner does not pre-compile the whole of `./test/integration/...`. Each
 suite's package is checked with `go vet` under the run's tags, which compiles
@@ -939,12 +947,20 @@ nothing called them, and the `trivy image` step scans every package left. The to
 (`make -s toolchain-image`). Forge credentials reach the build only as the
 `gomodauth` BuildKit secret, from `MODULE_ENV_FILE`.
 
-The integration image is named by its content (ci-standard.md §9, #1272): `make
--s it-image` prints `go-trusted-platform-ci-it:<hash>`, the first 16 hex digits
-of a SHA-256 over the build arguments that change the image (`GO_IMAGE`,
-`APT_REFRESH`, `APK_INDEX_SUM`, the build target and, for `integration-legs`,
-its build tags), the commit's tree, the uncommitted diff and the untracked
-files git does not ignore. `APK_INDEX_SUM` is `scripts/apk-index-sum.sh` (the
+The integration image is named by its inputs (ci-standard.md §9, #1272, #3154):
+`make -s it-image` prints `go-trusted-platform-ci-it:<hash>`, the first 16 hex
+digits of a SHA-256 over the build arguments that change the image
+(`GO_IMAGE`, `APT_REFRESH`, `APK_INDEX_SUM`, the build target and, for
+`integration-legs`, its build tags) and the files `make -s it-base-tag` hashes
+(`IT_BASE_INPUTS`: the Dockerfile, the tool pins, the root and `sdk/go`
+`go.mod` and `go.sum`, `build/tools-src` and the devcontainer scripts the image
+copies), never over the tree. The image still carries the tree it was built
+from at `/workspace`, which its warm build cache compiled, but no suite runs
+it: `make integration-test` streams the checkout (`make -s it-source-tar`:
+the tracked files on disk and the untracked files git does not ignore) into
+the `integration` service, whose `it-source.sh` empties `/workspace`, unpacks
+the stream there and runs that tree's suite runner. So a commit that changes
+none of the inputs names the image main already published. `APK_INDEX_SUM` is `scripts/apk-index-sum.sh` (the
 ci-template's, verbatim) over the base image; that base is Debian (`GO_IMAGE`
 in `scripts/tool-pins.sh`), so it is `none`, and `APT_REFRESH`
 (`scripts/apt-refresh-key.sh`) is what changes the tag when a Debian package is
@@ -952,7 +968,7 @@ fixed. Each job reads both once and passes the same values to the tag and to
 the build. The `image` job names the `integration` stage (`IT_WARM_CACHE=0`);
 `integration-image`, the legs and `soak` name `integration-legs`. A job that
 finds its tag on the daemon reuses it and builds nothing, and every job and run
-of one tree on a runner shares the tag, so no job removes it. The three jobs
+of one input set on a runner shares the tag, so no job removes it. The three jobs
 build on a `docker-container` BuildKit builder of their own
 (`BUILDX_BUILDER`, which `make docker-build` honours; empty uses the daemon's
 builder). Each job names its builder

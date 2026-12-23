@@ -16,6 +16,8 @@ package kms
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -109,5 +111,62 @@ func TestGenerateRandom_DebugLogCarriesNoRandomBytes(t *testing.T) {
 	}
 	if !strings.Contains(logged.String(), "status: 200") {
 		t.Fatalf("debug log lost the response line: %s", logged.String())
+	}
+}
+
+// unwrapDataKeyCrypto mints a data key and unwraps its wrapped copy back to
+// the same plaintext, as a real key-encryption key does.
+type unwrapDataKeyCrypto struct {
+	fakeDataKeyCrypto
+}
+
+func (unwrapDataKeyCrypto) Decrypt(_ context.Context, req *cryptoclient.DecryptRequest) (*cryptoclient.DecryptResponse, error) {
+	if string(req.Ciphertext) != "wrapped-dek" {
+		return nil, errors.New("ciphertext was not wrapped under this key")
+	}
+	return &cryptoclient.DecryptResponse{Plaintext: []byte("plaintext-dek")}, nil
+}
+
+// An operator who mints a data key and later unwraps its encrypted copy
+// through the decrypt route gets the key back, and neither step writes the
+// plaintext key to the debug log (#3107).
+func TestDataKeyRecovery_DebugLogCarriesNoKeyMaterial(t *testing.T) {
+	var logged bytes.Buffer
+	logger := logging.NewLogger(slog.LevelDebug, &logged)
+	h := NewHandlers(logger, nil, &unwrapDataKeyCrypto{}, nil, nil, response.NewResponseWriter(logger, nil))
+
+	minted := serveDataKey(h.GenerateDataKey, "/api/v1/kms/data-keys", `{"key_id":"kek","key_size":256}`)
+	if minted.Code != http.StatusOK {
+		t.Fatalf("mint status = %d, want 200 (body: %s)", minted.Code, minted.Body.String())
+	}
+	var envelope struct {
+		Payload GenerateDataKeyResponse `json:"payload"`
+	}
+	if err := json.Unmarshal(minted.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode minted key: %v (body: %s)", err, minted.Body.String())
+	}
+	dataKey := envelope.Payload
+	if len(dataKey.EncryptedKey) == 0 {
+		t.Fatalf("minted key carries no wrapped copy: %s", minted.Body.String())
+	}
+	body, err := json.Marshal(map[string][]byte{"ciphertext": dataKey.EncryptedKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recovered := serveDataKey(h.Decrypt, "/api/v1/kms/decrypt/kek", string(body))
+
+	if recovered.Code != http.StatusOK {
+		t.Fatalf("decrypt status = %d, want 200 (body: %s)", recovered.Code, recovered.Body.String())
+	}
+	secret := b64("plaintext-dek")
+	if !strings.Contains(recovered.Body.String(), secret) {
+		t.Fatalf("decrypt reply lacks the recovered key %q: %s", secret, recovered.Body.String())
+	}
+	if strings.Contains(logged.String(), secret) {
+		t.Fatalf("debug log carries the recovered data key %q: %s", secret, logged.String())
+	}
+	if strings.Count(logged.String(), "status: 200") < 2 {
+		t.Fatalf("debug log lost a response line: %s", logged.String())
 	}
 }

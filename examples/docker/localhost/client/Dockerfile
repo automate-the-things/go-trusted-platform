@@ -1,13 +1,19 @@
 FROM debian:bookworm
 
+# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
+# through when it is set: each RUN writes it to an apt.conf.d file and removes
+# it again, so the image keeps no proxy (#2859).
+ARG APT_PROXY
 # Install required packages
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     curl \
     jq \
     swtpm \
     swtpm-tools \
     softhsm2 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # Create tpadm user
 RUN useradd -m -u 1000 -s /bin/bash tpadm

@@ -191,7 +191,7 @@ network:
   role: gateway
   ip-forward: true
   platform-vrf:
-    address: 10.4.144.10/32
+    address: 198.18.144.10/32
   interfaces:
     - name: eth0
       type: dhcp
@@ -462,8 +462,8 @@ ntp:
   serve:
     # Explicit CIDR allow-list. NEVER 0.0.0.0/0.
     listen-networks:
-      # The environment's /16 (block 4 of the reference network).
-      - 10.4.0.0/16
+      # The environment's /16 (block 18 of the reference network).
+      - 198.18.0.0/16
     local-stratum: 10
     nts:
       enabled: true
@@ -525,7 +525,7 @@ trust:
 # =============================================================================
 
 bmc:
-  address: 198.51.100.138  # management (VLAN 402); .129 is the gateway VIP
+  address: 198.51.100.138  # management (VLAN 1802); .129 is the gateway VIP
   port: 623
   username: admin
   password: "kms://bmc/password?ensure=true&len=16&enc=base64"
@@ -589,13 +589,14 @@ sdn:
   enabled: true
   controller: true
   # The environment numbers every zone (docs/architecture/reference-network.md):
-  # the zone at offset n is VLAN E*100+n with IPv4 10.E.n.0/24 and IPv6
+  # the zone at offset n is VLAN E*100+n with IPv4 <base>.E.n.0/24 and IPv6
   # <ula>:<VLAN digits>::/64, and overlay network n is VNI E*100000+n.
-  # Block 4 is the reference example. A non-reference site overrides single
+  # Environment 18 on 198.0.0.0/8 is a documentation example (RFC 2544);
+  # a site sets its own. A site overrides single
   # zones under `overrides:` (vlan, subnet, subnet6) instead of renumbering.
   environment:
-    id: 4
-    base: 10.0.0.0/8
+    id: 18
+    base: 198.0.0.0/8
     # The deployment's RFC 4193 ULA /48. Generate your own random global
     # ID; this one is the reference document's example.
     ula: fd12:3456:789a::/48
@@ -628,11 +629,11 @@ sdn:
   ipam:
     backend: quicbaas
     # Every zone pool (subnet, gateway .1, DHCP range from .50) and the IPAM
-    # ranges of 10.4.128.0/17 (tunnel point-to-point, loopbacks, service
+    # ranges of 198.18.128.0/17 (tunnel point-to-point, loopbacks, service
     # VIPs, platform-VRF hosts) are derived from the environment and seeded
     # at startup. `pools:` adds explicit pools beside them, for example a
     # public block or an overlay subnet from the tenant default range
-    # 10.4.192.0/18.
+    # 198.18.192.0/18.
     pools: []
   # No zone on this box serves DHCP to anything attached: provisioning has
   # no physical port, and workload DHCP arrives with the overlay (#709).

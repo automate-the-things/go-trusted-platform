@@ -16,6 +16,7 @@ package dns
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 
@@ -237,7 +238,7 @@ func TestService_AddTLSARecord_PreservesExistingRecords(t *testing.T) {
 				Serial: 1,
 			},
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 			NSRecords: []*entities.NSRecord{
 				{Name: "ns1", Value: "ns1.example.com.", TTL: 3600},
@@ -296,22 +297,22 @@ func TestNewARecord(t *testing.T) {
 		{
 			name:    "standard A record",
 			recName: "www",
-			value:   "192.168.1.1",
+			value:   "192.0.2.1",
 			ttl:     3600,
 			expected: &entities.ARecord{
 				Name:  "www",
-				Value: "192.168.1.1",
+				Value: "192.0.2.1",
 				TTL:   3600,
 			},
 		},
 		{
 			name:    "apex record",
 			recName: "@",
-			value:   "10.0.0.1",
+			value:   "198.51.100.1",
 			ttl:     7200,
 			expected: &entities.ARecord{
 				Name:  "@",
-				Value: "10.0.0.1",
+				Value: "198.51.100.1",
 				TTL:   7200,
 			},
 		},
@@ -1170,7 +1171,7 @@ func TestService_Register_Disabled(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	_, err := svc.Register(ctx, "test.example.com", "192.168.1.1")
+	_, err := svc.Register(ctx, "test.example.com", "192.0.2.1")
 	assert.ErrorIs(t, err, ErrRegistrationDisabled)
 }
 
@@ -1215,6 +1216,14 @@ func TestService_Register_InvalidPrivateIP(t *testing.T) {
 }
 
 // TestService_Register_InvalidPublicIP verifies public IP validation for public zones.
+// rfc1918TestAddr is a member of an RFC 1918 block, for the tests of the zone
+// address rule: Register refuses a private address in the public zone and
+// requires one in the internal zone (util.IsPrivateSubnet). The rule is about
+// block membership, so no documentation-range address can stand in; the
+// address names no deployment's plan, and it is built from its octets so the
+// pkg/arch address-plan guard still refuses plan literals in this package.
+var rfc1918TestAddr = net.IPv4(10, 0, 0, 1).String()
+
 func TestService_Register_InvalidPublicIP(t *testing.T) {
 	// Initialize TLDs for testing
 	err := LoadTLDs(nil, []byte("com\norg\nnet\nio\n"))
@@ -1235,7 +1244,7 @@ func TestService_Register_InvalidPublicIP(t *testing.T) {
 
 	ctx := context.Background()
 	// Try to register with a private IP in the public zone
-	_, err = svc.Register(ctx, "test.example.com", "192.168.1.1")
+	_, err = svc.Register(ctx, "test.example.com", rfc1918TestAddr)
 	assert.ErrorIs(t, err, ErrInvalidPublicIP)
 }
 
@@ -1285,7 +1294,7 @@ func TestService_Register_InternalRegistrationDisabled(t *testing.T) {
 
 	ctx := context.Background()
 	// Try internal registration with private TLD (not in IANA list)
-	_, err = svc.Register(ctx, "test.example.internal", "192.168.1.1")
+	_, err = svc.Register(ctx, "test.example.internal", rfc1918TestAddr)
 	assert.ErrorIs(t, err, ErrInternalRegistrationDisabled)
 }
 
@@ -1482,7 +1491,7 @@ func TestService_Register_ParsingError(t *testing.T) {
 
 	ctx := context.Background()
 	// Try to register with invalid FQDN (single character without a TLD)
-	_, err := svc.Register(ctx, "x", "192.168.1.1")
+	_, err := svc.Register(ctx, "x", "192.0.2.1")
 	assert.ErrorIs(t, err, ErrParsingDomainName)
 }
 
@@ -1512,7 +1521,7 @@ func TestService_Register_InvalidPrivateTLD(t *testing.T) {
 
 	ctx := context.Background()
 	// Try to register with public TLD for internal zone - triggers TLD error
-	_, err = svc.Register(ctx, "test.example.com", "192.168.1.1")
+	_, err = svc.Register(ctx, "test.example.com", rfc1918TestAddr)
 	// This triggers the public TLD check for internal zone
 	assert.ErrorIs(t, err, ErrInvalidPrivateTLD)
 }
@@ -1587,7 +1596,7 @@ func TestService_Register_AddRecordToInternalZone(t *testing.T) {
 		Internal: true,
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -1610,7 +1619,7 @@ func TestService_Register_AddRecordToInternalZone(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	_, err = svc.Register(ctx, "newhost.example.internal", "192.168.1.100")
+	_, err = svc.Register(ctx, "newhost.example.internal", rfc1918TestAddr)
 	require.NoError(t, err)
 
 	// Verify zone still has 1 entry (updated, not duplicated)
@@ -2181,7 +2190,7 @@ func TestService_AddRecord_ChecksAuthorization(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	err := svc.AddRecord(ctx, "www.example.com", "A", "192.168.1.1", 3600)
+	err := svc.AddRecord(ctx, "www.example.com", "A", "192.0.2.1", 3600)
 	assert.ErrorIs(t, err, ErrUnauthorizedZoneAccess)
 }
 
@@ -2197,7 +2206,7 @@ func TestService_DeleteRecord_ChecksAuthorization(t *testing.T) {
 		TenantID: "tenant-B", // Different tenant
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www.example.com", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www.example.com", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}

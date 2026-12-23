@@ -533,13 +533,22 @@ func stopVPNPlanes(host *vpn.PlaneHost) error {
 	return host.Stop(ctx)
 }
 
-// closeGatewayRuntime releases the OVS runtime a gateway holds, if any.
+// closeGatewayRuntime releases the host runtime's platformd connections and
+// the OVS runtime a gateway holds, if any.
 func closeGatewayRuntime(gw *gateway.Gateway, logger *slog.Logger) {
+	closeHostRuntime(gw.GetConfig().Host, logger)
 	rt := gw.GetConfig().Runtime
 	if rt == nil {
 		return
 	}
 	if err := rt.Close(); err != nil {
 		logger.Warn("OVS runtime close failed", slog.Any("error", err))
+	}
+}
+
+// closeHostRuntime releases the platformd connections of a host runtime.
+func closeHostRuntime(host *gateway.HostRuntime, logger *slog.Logger) {
+	if err := host.Close(); err != nil {
+		logger.Warn("gatewayd: closing the host runtime's platformd connection failed", slog.Any("error", err))
 	}
 }

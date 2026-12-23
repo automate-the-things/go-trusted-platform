@@ -234,6 +234,8 @@ adapters against a stub backend, and the wiring by
 | Test | Covers |
 |---|---|
 | `pkg/api/daemon/luks_service_test.go` | validation order, root gate, not-configured paths |
+| `pkg/app/backends/luks_fido2_boot_roundtrip_test.go` | a FIDO2 keyslot enrolled through platformd, off the slot the boot configuration numbers, is found from its header token and opened by the initrd `FIDO2Strategy` (#1365) |
+| `pkg/api/daemon/luks_wired_test.go` | the daemon's `SetLUKSBackend` and `SetLUKSRootChecker` reach the service the transports hold: not configured before, the backend's answer after, the injected checker gates mutations, nil leaves the service as it was |
 | `pkg/api/daemon/luks_grpc_service_test.go` | gRPC adapter and error mapping |
 | `pkg/api/daemon/mcp_luks_parity_test.go` | the MCP provider and the gRPC service over one service and an in-memory backend: same answers, and the same code for invalid input, a backend error, non-root and not configured, test-unlock included |
 | `pkg/api/mcp/luks_authz_test.go` | each LUKS tool's scope, `tools/call` running the handler only for a caller holding it, test-unlock included |
