@@ -145,7 +145,8 @@ export class CAService extends BaseService {
    * (POST /v1/ca/sign-csr; the server answers 201).
    *
    * Needs a platform token with the `ca:sign-csr` scope; without it the
-   * server answers 403, which is returned as it is.
+   * server answers 403, which is returned as it is. The request is never
+   * retried: after a lost answer, look the certificate up before signing again.
    *
    * @param request - The PEM CSR and the validity in days
    * @returns The issued certificate, as issueCertificate answers it
@@ -155,7 +156,9 @@ export class CAService extends BaseService {
     if (request.validDays !== undefined) {
       body.validDays = request.validDays;
     }
-    return this.client.post<SignCSRResponse>(this.buildUrl('/sign-csr'), body);
+    // Signing is not idempotent: when the answer is lost after the CA signed, a
+    // replayed POST would issue a second certificate, so this never retries.
+    return this.client.post<SignCSRResponse>(this.buildUrl('/sign-csr'), body, { retry: { enabled: false } });
   }
 
   /**

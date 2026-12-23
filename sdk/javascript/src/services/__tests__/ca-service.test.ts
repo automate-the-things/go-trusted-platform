@@ -10,7 +10,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CAService } from '../ca-service.js';
-import type { ApiClient } from '../../client/api-client.js';
+import { ApiClient } from '../../client/api-client.js';
 import type { CertificateType, KeyAlgorithm, RevocationReason } from '../../types/ca.js';
 
 function createMockApiClient(): ApiClient {
@@ -130,6 +130,7 @@ describe('CAService request bodies', () => {
   // validDays); TestSDKJSSignCSRBody sends this exact body through the
   // real handler.
   describe('signCSR', () => {
+    const noRetry = { retry: { enabled: false } };
     const csrPem = '-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n';
 
     it('posts csrPem and validDays to /v1/ca/sign-csr and returns the certificate answer', async () => {
@@ -142,14 +143,28 @@ describe('CAService request bodies', () => {
       const result = await service.signCSR({ csrPem, validDays: 30 });
 
       expect(mockClient.post).toHaveBeenCalledTimes(1);
-      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem, validDays: 30 });
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem, validDays: 30 }, noRetry);
       expect(result).toBe(answer);
     });
 
     it('leaves validDays out when it is not given', async () => {
       await service.signCSR({ csrPem });
 
-      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem });
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem }, noRetry);
+    });
+
+    it('is sent once when the answer is lost, so one call cannot sign twice', async () => {
+      const fetch = vi.fn(() => Promise.reject(new TypeError('fetch failed')));
+      const client = new ApiClient({
+        baseUrl: 'https://api.example.com',
+        fetch: fetch as unknown as typeof globalThis.fetch,
+        retry: { maxRetries: 2, initialDelayMs: 1, maxDelayMs: 1 },
+      });
+
+      const result = await new CAService(client).signCSR({ csrPem, validDays: 30 });
+
+      expect(result.success).toBe(false);
+      expect(fetch).toHaveBeenCalledTimes(1);
     });
 
     it('returns the 403 of a caller without the ca:sign-csr scope as it is', async () => {
@@ -202,10 +217,10 @@ describe('CAService request bodies', () => {
       expect(result.data?.revoked).toBe(false);
     });
 
-    it.each([undefined, false])('gives no verdict when verifyRevocation is %s', async (verifyRevocation) => {
+    it.each([{}, { verifyRevocation: false }])('gives no verdict when the request is %j', async (options) => {
       vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { valid: true, revoked: false } });
 
-      const result = await service.verifyCertificate({ certificatePem: 'pem', verifyRevocation });
+      const result = await service.verifyCertificate({ certificatePem: 'pem', ...options });
 
       expect(result.data).toEqual({ valid: true });
     });
