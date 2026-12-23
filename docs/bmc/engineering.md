@@ -28,6 +28,7 @@
 | `cert.go`, `auto_cert.go`, `redfish_cert.go`, `cert_restore.go`, `cert_info.go` | `CertBackend`, `CertificateManager`, `ManagedCertificateManager`, `AutoCertManager`, the backend factory registry, `CertificateInfo` |
 | `user.go`, `ipmi_user.go`, `redfish_user.go` | `Privilege`, `User`, `UserManager`, `ManagedUserManager` |
 | `credentials.go` | `Credentials`, `CredentialStore`, `MemoryStore`, `CredentialPath` |
+| `credential_name.go` | `CredentialName` |
 | `rotation.go` | `RotationEngine`, `RotationOptions`, `GenerateRandomPassword` |
 | `enrollment.go` | `EnrollmentConfig`, `DefaultEnrollmentConfig` |
 | `tls.go` | `TLSProvider`, `BuildTLSConfig`, `HTTPSEndpoint`, `ErrTLSProvider` |
@@ -124,6 +125,7 @@ Package functions:
 `DiscoverMACs(ctx, *Config, *slog.Logger) ([]string, error)`,
 `DetectProtocol(ctx, address string, timeout time.Duration) Protocol`,
 `GenerateRandomPassword(n int) (*memguard.MemoryEnclave, error)`,
+`CredentialName(address string, port int) string`,
 `CredentialPath(name string) string`,
 `NameFromCredentialPath(path string) string`,
 `MarshalCredentials(*Credentials) ([]byte, error)`,
@@ -509,14 +511,23 @@ and rotation. Both rules are stated in `pkg/bmc/CLAUDE.md`.
 **Where a profile operation's account comes from.** The daemon turns a device
 profile into a `bmc.Config` in one place (`profileBMCConfig` in
 `pkg/api/daemon/bmc_profile_store.go`), used by every profile operation and by
-REST and gRPC enrollment and restore. It looks up the record named by the
-profile's BMC address in the store `App.BMCCredentialStore` builds from the
-secrets service. A record replaces the profile's `username` and `password`;
+REST and gRPC enrollment and restore. It looks up the record named by
+`CredentialName(address, port)` of the profile's BMC in the store
+`App.BMCCredentialStore` builds from the secrets service. A record replaces the profile's `username` and `password`;
 `ErrCredentialsNotFound` keeps the profile's own account; any other store error
 fails the lookup with `ErrProfileLookup{ProfileID, Cause}` and never falls back
-to the profile's password. Neither error carries a password. With no App or no
+to the profile's password. So does a record with no account or no password. The
+error's text is fixed: the store's own error is reached only through
+`errors.Is` and `errors.As`, never through a status message or the log. With no App or no
 secrets service the store is nil and the profile's account is used. A BMC
 client already cached by `Service` keeps the account it was built with.
+
+**One name per controller.** `CredentialName` is the address alone for port `0`,
+`443` and `623`, because Redfish and IPMI of one controller share its accounts,
+and `net.JoinHostPort(address, port)` for any other port: `192.0.2.10:8443`,
+`[2001:db8::10]:8443`. Two controllers behind one host on different forwarded
+ports therefore never read each other's account. Every reader and writer of a
+stored account, enrollment included, builds the name with this function.
 
 Compatibility: `credentialRecord` is the on-disk contract for stored
 credentials; changing its field names breaks every stored credential.

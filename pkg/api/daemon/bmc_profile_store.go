@@ -56,7 +56,7 @@ var _ bmc.ProfileStore = (*deviceProfileStore)(nil)
 // nil; when non-nil it is injected into every *bmc.Config returned by Get so
 // daemon-mode BMC operations route TLS through the platform trust resolver.
 // credStore may be nil; when non-nil the account stored for the profile's
-// BMC address replaces the profile's own (see profileBMCConfig).
+// BMC address and port replaces the profile's own (see profileBMCConfig).
 func newDeviceProfileStore(profileSvc device.DeviceProfileService, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) *deviceProfileStore {
 	return &deviceProfileStore{
 		profileSvc:  profileSvc,
@@ -118,8 +118,8 @@ func (errStoredAccountIncomplete) Error() string {
 // profileBMCConfig is the one place a device profile becomes the *bmc.Config
 // a BMC operation or an enrollment uses. It maps the profile with
 // profileBMCToConfig and, when credStore is non-nil, replaces the account
-// with the one stored under the profile's BMC address: the name enrollment
-// stores it under. With no record (bmc.ErrCredentialsNotFound) the profile's
+// with the one stored under bmc.CredentialName of the profile's BMC address
+// and port: the name enrollment uses. With no record (bmc.ErrCredentialsNotFound) the profile's
 // own account stays. Any other store failure, and a record with no account
 // or no password, is bmc.ErrProfileLookup and never falls back to the profile's password, which can be an old one. Its
 // text is fixed: the store's error, whose text a backend chooses, is reached
@@ -129,7 +129,7 @@ func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DevicePr
 	if credStore == nil || cfg.Address == "" {
 		return cfg, nil
 	}
-	creds, err := credStore.Get(ctx, cfg.Address)
+	creds, err := credStore.Get(ctx, bmc.CredentialName(cfg.Address, cfg.Port))
 	if err != nil {
 		var notFound bmc.ErrCredentialsNotFound
 		if errors.As(err, &notFound) {

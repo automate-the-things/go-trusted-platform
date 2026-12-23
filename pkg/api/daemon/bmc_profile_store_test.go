@@ -163,6 +163,36 @@ func TestDeviceProfileStore_Get_StoreErrorFails(t *testing.T) {
 	assertStoreFailure(t, err, 3, fault)
 }
 
+// Two controllers behind one host on different ports: the account stored for
+// one is never used for the other.
+func TestDeviceProfileStore_Get_AccountPerPort(t *testing.T) {
+	for _, tc := range []struct{ storedPort, otherPort int }{{8443, 8444}, {8443, 443}, {443, 8443}} {
+		profiles := profileSvcWithBMCAccount(3)
+		profiles.profiles[3].BMC.Port = tc.storedPort
+		profiles.profiles[4] = profileSvcWithBMCAccount(4).profiles[4]
+		profiles.profiles[4].BMC.Port = tc.otherPort
+
+		creds := bmc.NewMemoryStore()
+		t.Cleanup(creds.DestroyAll)
+		if err := creds.Put(context.Background(), bmc.CredentialName(credFixtureAddress, tc.storedPort),
+			bmc.NewCredentialsFromStrings(credFixtureStoredUser, credFixtureStoredPassword)); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		store := newDeviceProfileStore(profiles, nil, creds)
+
+		stored, err := store.Get(context.Background(), 3)
+		if err != nil {
+			t.Fatalf("Get(port %d): %v", tc.storedPort, err)
+		}
+		assertAccount(t, stored, credFixtureStoredUser, credFixtureStoredPassword)
+		other, err := store.Get(context.Background(), 4)
+		if err != nil {
+			t.Fatalf("Get(port %d): %v", tc.otherPort, err)
+		}
+		assertAccount(t, other, credFixtureProfileUser, credFixtureProfilePassword)
+	}
+}
+
 // answeringCredStore is a CredentialStore whose Get answers creds and no
 // error, whatever creds is.
 type answeringCredStore struct {

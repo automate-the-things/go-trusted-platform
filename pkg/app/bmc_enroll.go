@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -546,7 +547,7 @@ func runEnrollCore(
 			Detail: "skipped (no credential store available)",
 		})
 	} else {
-		if credErr := enrollCredentials(ctx, deviceID, host, effective, core); credErr != nil {
+		if credErr := enrollCredentials(ctx, deviceID, enrollCredentialName(host, endpoint), effective, core); credErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "credentials",
 				OK:     false,
@@ -791,6 +792,19 @@ func effectiveEnrollmentOpts(cfg *bmc.Config, opts *BMCEnrollOptions) enrollment
 		flags.DANEPublish = *opts.DANEPublish
 	}
 	return flags
+}
+
+// enrollCredentialName returns the store name of the account of the BMC at
+// host, whose port is the one bmc.HTTPSEndpoint wrote at the end of endpoint.
+// HTTPSEndpoint writes 443 for the IPMI port and for none, and
+// bmc.CredentialName gives all three the same name, so the name equals the one
+// built from the BMC config. An endpoint with no port is its own name.
+func enrollCredentialName(host, endpoint string) string {
+	port, err := strconv.Atoi(endpoint[strings.LastIndexByte(endpoint, ':')+1:])
+	if err != nil {
+		return endpoint
+	}
+	return bmc.CredentialName(host, port)
 }
 
 // enrollCredentials records current BMC credentials in the credential store.

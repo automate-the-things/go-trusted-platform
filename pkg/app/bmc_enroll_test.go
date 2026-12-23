@@ -19,10 +19,15 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
+	"log/slog"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -78,6 +83,7 @@ type fakeCredStore struct {
 	getErr   error
 	putErr   error
 	getCalls int
+	getNames []string
 }
 
 func newFakeCredStore() *fakeCredStore {
@@ -86,6 +92,7 @@ func newFakeCredStore() *fakeCredStore {
 
 func (f *fakeCredStore) Get(ctx context.Context, name string) (*bmc.Credentials, error) {
 	f.getCalls++
+	f.getNames = append(f.getNames, name)
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
@@ -260,6 +267,77 @@ func TestRunEnrollCore_StepCredentials_Success(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	findStep(t, result, "credentials", true, "")
+}
+
+// The credentials step uses the name the daemon's profile lookup builds from
+// the same BMC config, for every address form and port.
+func TestRunEnrollCore_StepCredentials_NamePerController(t *testing.T) {
+	ctx := context.Background()
+	for _, address := range []string{"192.0.2.10", "bmc.example.test", "2001:db8::10", "[2001:db8::10]"} {
+		for _, port := range []int{0, 443, 623, 8443, 8444} {
+			cfg := &bmc.Config{Address: address, Port: port}
+			core := minimalCore(t)
+			cs := newFakeCredStore()
+			core.credStore = cs
+
+			if _, err := runEnrollCore(ctx, 1, address, bmc.HTTPSEndpoint(cfg), "internal.", enrollmentFlags{}, core); err != nil {
+				t.Fatalf("runEnrollCore(%s, %d): %v", address, port, err)
+			}
+			if want := []string{bmc.CredentialName(address, port)}; !slices.Equal(cs.getNames, want) {
+				t.Errorf("port %d: store names = %q, want %q", port, cs.getNames, want)
+			}
+		}
+	}
+}
+
+// The platform's secrets service keeps one account per bmc.CredentialName,
+// for IPv4, IPv6 and host names with and without a port.
+func TestBMCCredentialStore_AccountPerController(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.NewLogger(slog.LevelError, io.Discard)
+	factory, err := quicbaas.NewFactory(quicbaas.MemoryTestConfig(t), logger, nil)
+	if err != nil {
+		t.Fatalf("NewFactory: %v", err)
+	}
+	if err := factory.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = factory.Stop(context.Background()) })
+	store := (&App{Logger: logger, daoFactory: factory}).BMCCredentialStore()
+	if store == nil {
+		t.Fatal("the started factory serves no credential store")
+	}
+
+	var names []string
+	for _, address := range []string{"192.0.2.10", "bmc.example.test", "2001:db8::10"} {
+		for _, port := range []int{443, 8443, 8444} {
+			names = append(names, bmc.CredentialName(address, port))
+		}
+	}
+	for _, name := range names {
+		if err := store.Put(ctx, name, bmc.NewCredentialsFromStrings("admin@"+name, "fixture-password")); err != nil {
+			t.Fatalf("Put(%q): %v", name, err)
+		}
+	}
+	for _, name := range names {
+		creds, err := store.Get(ctx, name)
+		if err != nil {
+			t.Fatalf("Get(%q): %v", name, err)
+		}
+		if want := "admin@" + name; creds.Username != want {
+			t.Errorf("Get(%q) = the account of %q, want %q", name, creds.Username, want)
+		}
+		creds.Destroy()
+	}
+	listed, err := store.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	slices.Sort(listed)
+	slices.Sort(names)
+	if !slices.Equal(listed, names) {
+		t.Errorf("List = %q, want %q", listed, names)
+	}
 }
 
 func TestRunEnrollCore_StepCredentials_GetError(t *testing.T) {
