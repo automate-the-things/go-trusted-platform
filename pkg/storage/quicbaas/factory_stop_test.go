@@ -129,7 +129,6 @@ func TestFactory_FailedStartReturnsAndKeepsServerWhoseShutdownFailed(t *testing.
 	assert.False(t, srv.IsStarted())
 }
 
-
 // closeFailingSDK is a go-quicbaas client whose Close fails while err is
 // set; it counts the calls so a test sees whether a retry reached it.
 type closeFailingSDK struct {
