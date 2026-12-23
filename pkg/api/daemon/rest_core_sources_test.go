@@ -25,7 +25,6 @@ import (
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
-	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -38,8 +37,7 @@ type (
 // golden leaves out.
 func fullRESTCoreSources(t *testing.T) restCoreSources {
 	t.Helper()
-	src := daemonRESTCoreSources(t)
-	iam := newMemIAM()
+	src := goldenRESTCoreSources(t)
 	src.AppServices = restapi.AppServiceServers{
 		Cache:         platformv1.UnimplementedCacheServiceServer{},
 		Scheduler:     platformv1.UnimplementedSchedulerServiceServer{},
@@ -47,8 +45,6 @@ func fullRESTCoreSources(t *testing.T) restCoreSources {
 		ObjectStorage: platformv1.UnimplementedObjectStorageServiceServer{},
 	}
 	src.AuthFactorPEP = coreSourceAuthFactorPEP{}
-	src.IAM = restiam.NewQuicBaaSIAMAdapter(iam)
-	src.IAMPEP = restiam.NewQuicBaaSPEPAdapter(iam.PEP())
 	src.IAMTokens = &IAMTokenService{}
 	src.Zones = coreSourceZones{}
 	src.Cluster = platformv1.UnimplementedClusterServiceServer{}
