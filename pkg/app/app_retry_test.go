@@ -15,6 +15,8 @@ package app
 
 import (
 	"context"
+	"crypto/elliptic"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -658,6 +660,91 @@ func TestCloseTPM_DropsPlatformKeyStoreWithTheTPM(t *testing.T) {
 			t.Fatal("a TPM that did not close lost its keystore or was not held")
 		}
 	})
+}
+
+// sealRefusingClosedTPM is a TPM that refuses to seal once it is closed. Its
+// Close leaves the TPM it wraps open, for the TPM the next Init opens.
+type sealRefusingClosedTPM struct {
+	xkmssdk.TrustedPlatformModule
+	closed bool
+}
+
+func (c *sealRefusingClosedTPM) Close() error {
+	c.closed = true
+	return nil
+}
+
+func (c *sealRefusingClosedTPM) Seal(ctx context.Context, data []byte, opts *xkmssdk.SealOptions) (*xkmssdk.SealedData, error) {
+	if c.closed {
+		return nil, xkmssdk.ErrTPMNotInitialized
+	}
+	return c.TrustedPlatformModule.Seal(ctx, data, opts)
+}
+
+// TestInitXKMSService_ReopensTPM2BackendOnNewTPM checks that the "tpm2"
+// backend of an initialized key service moves to the TPM a new Init opened
+// after the one it was built on was closed, also for a caller that took the
+// backend before, and that the software backend, which the embedded server
+// uses, stays the same and open (#3556).
+func TestInitXKMSService_ReopensTPM2BackendOnNewTPM(t *testing.T) {
+	ctx := context.Background()
+	a := newCAHarness(t)
+	reopened := a.TPM
+	t.Cleanup(func() { a.TPM = reopened; restoreXKMSService(t) })
+	first := &sealRefusingClosedTPM{TrustedPlatformModule: reopened}
+	a.TPM = first
+	xkmssdk.ServiceReset()
+	software, err := a.initXKMSService(t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpm2, err := xkmssdk.ServiceGetBackend("tpm2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tpm2.Seal(ctx, []byte("before"), nil); err != nil {
+		t.Fatalf("seal on the first TPM: %v", err)
+	}
+	attrs := &xkmssdk.KeyAttributes{
+		CN:            "kept-software-key",
+		KeyType:       xkmssdk.KeyTypeSigning,
+		StoreType:     xkmssdk.StoreSoftware,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := software.GenerateECDSA(ctx, attrs); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.closeTPM(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tpm2.Seal(ctx, []byte("closed"), nil); !errors.Is(err, xkmssdk.ErrTPMNotInitialized) {
+		t.Fatalf("want the closed TPM to refuse, got %v", err)
+	}
+
+	// As the next Init does: a TPM, a platform keystore on it, the service.
+	a.TPM = reopened
+	so, user, err := a.ParsePINs([]byte(harnessSOPIN), []byte("123456"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.InitPlatformKeyStore(so, user); err != nil {
+		t.Fatal(err)
+	}
+	again, err := a.initXKMSService(t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != software {
+		t.Fatal("the software backend was replaced")
+	}
+	if _, err := software.GetKey(ctx, attrs); err != nil {
+		t.Fatalf("the software backend lost its key: %v", err)
+	}
+	if _, err := tpm2.Seal(ctx, []byte("after"), nil); err != nil {
+		t.Fatalf("the tpm2 backend stayed on the closed TPM: %v", err)
+	}
 }
 
 // zoneReadCountingStorage is a quicbaas.Storage that counts the zone reads
