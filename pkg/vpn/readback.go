@@ -3,7 +3,6 @@ package vpn
 import (
 	"context"
 	"errors"
-	"strconv"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
@@ -14,7 +13,9 @@ import (
 
 const (
 	// entityTypeStoreMarker records that the read-back of records written
-	// before the indexed DAO has run, so it runs once.
+	// before the indexed DAO has run, so it runs once. A later version may
+	// re-index, but must never copy the old store again: that would bring back
+	// every record deleted since.
 	entityTypeStoreMarker = "VPNStoreMarker"
 	storeMarkerID         = 1
 	storeVersionIndexed   = 1
@@ -35,20 +36,20 @@ func (m *storeMarker) SetEntityID(id uint64) { m.ID = id }
 
 // ReadBack makes the VPNPeer, VPNPosturePolicy and VPNLease records written
 // through the platform Storage, before these types moved to the indexed qrdb
-// DAO, load through the DAO with their indexes. For each old record it first
-// claims the record once per cluster (readBackClaimKey, a guarded create on
-// the platform store) and then: when the DAO has the record under its ID
-// (the two stores may share a key) the DAO's own record is saved again,
-// which writes its index entries; when the DAO has none, the old record is
-// copied in only if this call made the claim. A record whose claim already
-// exists was read back before, by this node or another, so its absence from
-// the DAO means it was deleted since: it is never copied back, not by a
-// second node still in its own read-back, and not after the marker is lost
-// or its version bumped. A marker record then makes later builds skip the
-// read-back. Before the marker it re-indexes every record the DAO already
-// holds (Service.reindex), so a record the DAO stored before its type
-// declared an index is listable too. Any error is returned before the marker
-// is written: the caller must not serve a partial list.
+// DAO, load through the DAO with their indexes. One node of the cluster runs
+// it (claimReadBack): it copies every old record, re-indexes every record the
+// DAO holds (Service.reindex) and then writes a marker record, after which no
+// build reads the old store again. Every other node waits here for the marker,
+// so no node serves, and none can delete a record, before the copy is
+// complete: a record missing from the DAO before the marker was never copied,
+// and one missing after it was deleted and is never copied back. A run that
+// fails, times out or crashes writes no marker, so the next run copies every
+// record again; the old store is the authority until the marker exists. Any
+// error is returned: the caller must not serve a partial list.
+//
+// Nodes older than the indexed DAO read and write the old store alone, so they
+// must all be stopped before the first node with it starts
+// (docs/vpn/engineering.md §6).
 func (s *Service) ReadBack(ctx context.Context, old quicbaas.Storage) error {
 	if old == nil {
 		return &ErrMissingDependency{Name: "the platform store"}
@@ -57,24 +58,49 @@ func (s *Service) ReadBack(ctx context.Context, old quicbaas.Storage) error {
 	if !ok {
 		return &ErrMissingDependency{Name: "a guarded create on the platform store"}
 	}
-	marker, err := s.markers.Get(ctx, storeMarkerID)
-	switch {
-	case err == nil && marker.Version >= storeVersionIndexed:
-		return nil
-	case err != nil && !quicbaassdk.IsDAONotFound(err):
-		return &ErrStoreUnavailable{Op: "get " + entityTypeStoreMarker, Cause: err}
-	}
-	if err := readBackType(ctx, old, guard, s.peers, entityTypePeer, func() *Peer { return &Peer{} }, nil); err != nil {
+	if done, err := s.readBackDone(ctx); err != nil || done {
 		return err
 	}
-	if err := readBackType(ctx, old, guard, s.policies, entityTypePosturePolicy, func() *PosturePolicy { return &PosturePolicy{} }, nil); err != nil {
+	run, err := s.claimReadBack(ctx, guard)
+	if err != nil || run == nil {
 		return err
 	}
-	if err := readBackType(ctx, old, guard, s.leases.leases, entityTypeLease, func() *Lease { return &Lease{} }, (*Lease).setExpiryKey); err != nil {
+	if err := run.do(ctx, func(ctx context.Context) error { return s.readBackAll(ctx, old, run) }); err != nil {
+		return errors.Join(err, run.release(ctx))
+	}
+	return nil
+}
+
+// readBackDone reports whether the marker of a completed read-back exists.
+func (s *Service) readBackDone(ctx context.Context) (bool, error) {
+	marker, err := getRecord(ctx, s.markers, storeMarkerID)
+	if err != nil {
+		return false, err
+	}
+	return marker != nil && marker.Version >= storeVersionIndexed, nil
+}
+
+// readBackAll copies and re-indexes every record, then writes the marker.
+func (s *Service) readBackAll(ctx context.Context, old quicbaas.Storage, run *readBackRun) error {
+	// The run may have been claimed just after another completed.
+	if done, err := s.readBackDone(ctx); err != nil || done {
+		return err
+	}
+	if err := readBackType(ctx, old, s.peers, entityTypePeer, func() *Peer { return &Peer{} }, nil); err != nil {
+		return err
+	}
+	if err := readBackType(ctx, old, s.policies, entityTypePosturePolicy, func() *PosturePolicy { return &PosturePolicy{} }, nil); err != nil {
+		return err
+	}
+	if err := readBackType(ctx, old, s.leases.leases, entityTypeLease, func() *Lease { return &Lease{} }, (*Lease).setExpiryKey); err != nil {
 		return err
 	}
 	if err := s.reindex(ctx); err != nil {
 		return err
+	}
+	// Only the node that still holds the read-back says it is complete.
+	if err := run.renew(ctx); err != nil {
+		return &ErrStoreUnavailable{Op: "renew the read-back", Cause: err}
 	}
 	if err := s.markers.Save(ctx, &storeMarker{ID: storeMarkerID, Version: storeVersionIndexed}); err != nil {
 		return &ErrStoreUnavailable{Op: "save " + entityTypeStoreMarker, Cause: err}
@@ -82,25 +108,27 @@ func (s *Service) ReadBack(ctx context.Context, old quicbaas.Storage) error {
 	return nil
 }
 
-// readBackClaimKey is the guarded key that records that the old record id of
-// entityType was read back. It is never released once the record is copied.
-func readBackClaimKey(entityType string, id uint64) string {
-	return "/gtp/vpn/readback/" + entityType + "/" + strconv.FormatUint(id, 10)
-}
-
-// readBackType reads every old record of entityType and saves it, or the
-// DAO's record under the same ID, through dao. fix, when set, fills the
-// fields an index reads that the old record lacks.
-func readBackType[E entities.KeyValueEntity](ctx context.Context, old quicbaas.Storage, guard quicbaas.GuardedCreator, dao quicbaassdk.QRDBGenericDAO[E], entityType string, newEntity func() E, fix func(E)) error {
+// readBackType copies every old record of entityType into dao. fix, when set,
+// fills the fields an index reads that the old record lacks.
+func readBackType[E entities.KeyValueEntity](ctx context.Context, old quicbaas.Storage, dao quicbaassdk.QRDBGenericDAO[E], entityType string, newEntity func() E, fix func(E)) error {
+	fail := func(cause error) error { return &ErrStoreUnavailable{Op: "read back " + entityType, Cause: cause} }
 	token := ""
 	for {
 		page, next, err := old.List(ctx, entityType, readBackPageSize, token, 0)
 		if err != nil {
-			return &ErrStoreUnavailable{Op: "read back " + entityType, Cause: err}
+			return fail(err)
 		}
-		for _, entity := range page {
-			if err := readBackRecord(ctx, guard, dao, entityType, entity.ID, entity.Data, newEntity, fix); err != nil {
-				return err
+		for _, stored := range page {
+			record := newEntity()
+			if err := datastore.DecodeEntity(stored.Data, record); err != nil {
+				return fail(err)
+			}
+			record.SetEntityID(stored.ID)
+			if fix != nil {
+				fix(record)
+			}
+			if err := dao.Save(ctx, record); err != nil {
+				return fail(err)
 			}
 		}
 		if next == "" || len(page) == 0 {
@@ -108,46 +136,4 @@ func readBackType[E entities.KeyValueEntity](ctx context.Context, old quicbaas.S
 		}
 		token = next
 	}
-}
-
-// readBackRecord reads back one old record: it claims the record, then saves
-// the DAO's copy again or, when the DAO has none and this call made the claim,
-// copies the old record in. A claim made by this call is released when the
-// copy fails, so the next read-back tries the record again.
-func readBackRecord[E entities.KeyValueEntity](ctx context.Context, guard quicbaas.GuardedCreator, dao quicbaassdk.QRDBGenericDAO[E], entityType string, id uint64, data []byte, newEntity func() E, fix func(E)) error {
-	fail := func(cause error) error { return &ErrStoreUnavailable{Op: "read back " + entityType, Cause: cause} }
-	key := readBackClaimKey(entityType, id)
-	claimed, err := guard.PutIfAbsent(ctx, key, []byte(entityType))
-	if err != nil {
-		return fail(err)
-	}
-	record, err := dao.Get(ctx, id)
-	switch {
-	case err == nil:
-	case !quicbaassdk.IsDAONotFound(err):
-		return fail(errors.Join(err, release(ctx, guard, key, claimed)))
-	case !claimed:
-		return nil
-	default:
-		record = newEntity()
-		if err := datastore.DecodeEntity(data, record); err != nil {
-			return fail(errors.Join(err, release(ctx, guard, key, claimed)))
-		}
-		record.SetEntityID(id)
-	}
-	if fix != nil {
-		fix(record)
-	}
-	if err := dao.Save(ctx, record); err != nil {
-		return fail(errors.Join(err, release(ctx, guard, key, claimed)))
-	}
-	return nil
-}
-
-// release removes the claim key when this call made it.
-func release(ctx context.Context, guard quicbaas.GuardedCreator, key string, claimed bool) error {
-	if !claimed {
-		return nil
-	}
-	return guard.ReleaseGuarded(ctx, key)
 }

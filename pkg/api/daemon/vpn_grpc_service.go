@@ -89,8 +89,10 @@ type vpnSDKSource interface {
 // buildVPNControlPlaneOn builds the VPN control plane over the qrdb KV store
 // of storage's SDK client, then reads back the VPN records storage holds from
 // before the indexed DAO, within vpnReadBackTimeout. A store with no SDK
-// client, a DataStore error or a failed or timed-out read-back leaves the control plane nil with the logged error: there
-// is no fallback to the platform Storage path.
+// client, a DataStore error or a failed or timed-out read-back leaves the
+// control plane nil with the logged error: there is no fallback to the
+// platform Storage path. While another node runs the read-back, the build
+// waits for it within the same timeout.
 func buildVPNControlPlaneOn(ctx context.Context, storage quicbaas.Storage, logger *logging.Logger) *vpn.Service {
 	source, ok := storage.(vpnSDKSource)
 	if !ok || source.SDK() == nil {

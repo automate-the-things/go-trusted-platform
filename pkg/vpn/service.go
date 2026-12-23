@@ -72,9 +72,12 @@ type Service struct {
 	peers     quicbaassdk.QRDBGenericDAO[*Peer]
 	policies  quicbaassdk.QRDBGenericDAO[*PosturePolicy]
 	markers   quicbaassdk.QRDBGenericDAO[*storeMarker]
+	runs      quicbaassdk.QRDBGenericDAO[*readBackRecordState]
 	leases    *LeaseStore
 	snapshots atomic.Pointer[snapshotSource]
 	now       func() time.Time
+	// readBackTiming is a field so a test can shorten it.
+	readBackTiming readBackTiming
 }
 
 // NewService builds the service over the platform store. The gateway
@@ -99,12 +102,18 @@ func NewService(store quicbaassdk.QRDBKVStore, logger *logging.Logger) (*Service
 	if err != nil {
 		return nil, &ErrStoreUnavailable{Op: "register " + entityTypeStoreMarker, Cause: err}
 	}
+	runs, err := quicbaassdk.NewDAO(store, entityTypeReadBackRun, func() *readBackRecordState { return &readBackRecordState{} })
+	if err != nil {
+		return nil, &ErrStoreUnavailable{Op: "register " + entityTypeReadBackRun, Cause: err}
+	}
 	return &Service{
-		peers:    peers,
-		policies: policies,
-		markers:  markers,
-		leases:   leases,
-		now:      time.Now,
+		peers:          peers,
+		policies:       policies,
+		markers:        markers,
+		runs:           runs,
+		leases:         leases,
+		now:            time.Now,
+		readBackTiming: defaultReadBackTiming,
 	}, nil
 }
 

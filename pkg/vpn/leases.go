@@ -252,9 +252,6 @@ func (s *LeaseStore) lease(ctx context.Context, probe *Lease) (*Lease, error) {
 	return stored, nil
 }
 
-// expired reads the leases whose ExpiresAt is not after now through the
-// ExpiresAtKey index. The index holds whole seconds, so the scan runs to the
-// next second and Expired decides each record.
 // indexExpiresAtKey is the lease field Sweep scans.
 const indexExpiresAtKey = "ExpiresAtKey"
 
@@ -273,6 +270,9 @@ func expiryKey(t time.Time) string {
 // setExpiryKey sets ExpiresAtKey from ExpiresAt.
 func (l *Lease) setExpiryKey() { l.ExpiresAtKey = expiryKey(l.ExpiresAt) }
 
+// expired reads the leases whose ExpiresAt is not after now through the
+// ExpiresAtKey index. The index holds whole seconds, so the scan runs to the
+// next second and Expired decides each record.
 func (s *LeaseStore) expired(ctx context.Context, now time.Time) ([]*Lease, error) {
 	found, err := s.leases.ScanByIndex(ctx, indexExpiresAtKey, expiryKey(time.Unix(0, 0)), expiryKey(now.Add(time.Second)))
 	if err != nil {
