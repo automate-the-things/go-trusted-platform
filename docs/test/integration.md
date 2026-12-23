@@ -939,12 +939,20 @@ nothing called them, and the `trivy image` step scans every package left. The to
 (`make -s toolchain-image`). Forge credentials reach the build only as the
 `gomodauth` BuildKit secret, from `MODULE_ENV_FILE`.
 
-The integration image is named by its content (ci-standard.md §9, #1272): `make
--s it-image` prints `go-trusted-platform-ci-it:<hash>`, the first 16 hex digits
-of a SHA-256 over the build arguments that change the image (`GO_IMAGE`,
-`APT_REFRESH`, `APK_INDEX_SUM`, the build target and, for `integration-legs`,
-its build tags), the commit's tree, the uncommitted diff and the untracked
-files git does not ignore. `APK_INDEX_SUM` is `scripts/apk-index-sum.sh` (the
+The integration image is named by its inputs (ci-standard.md §9, #1272, #3154):
+`make -s it-image` prints `go-trusted-platform-ci-it:<hash>`, the first 16 hex
+digits of a SHA-256 over the build arguments that change the image
+(`GO_IMAGE`, `APT_REFRESH`, `APK_INDEX_SUM`, the build target and, for
+`integration-legs`, its build tags) and the files `make -s it-base-tag` hashes
+(`IT_BASE_INPUTS`: the Dockerfile, the tool pins, the root and `sdk/go`
+`go.mod` and `go.sum`, `build/tools-src` and the devcontainer scripts the image
+copies), never over the tree. The image still carries the tree it was built
+from at `/workspace`, which its warm build cache compiled, but no suite runs
+it: `make integration-test` streams the checkout (`make -s it-source-tar`:
+the tracked files on disk and the untracked files git does not ignore) into
+the `integration` service, whose `it-source.sh` empties `/workspace`, unpacks
+the stream there and runs that tree's suite runner. So a commit that changes
+none of the inputs names the image main already published. `APK_INDEX_SUM` is `scripts/apk-index-sum.sh` (the
 ci-template's, verbatim) over the base image; that base is Debian (`GO_IMAGE`
 in `scripts/tool-pins.sh`), so it is `none`, and `APT_REFRESH`
 (`scripts/apt-refresh-key.sh`) is what changes the tag when a Debian package is
@@ -952,7 +960,7 @@ fixed. Each job reads both once and passes the same values to the tag and to
 the build. The `image` job names the `integration` stage (`IT_WARM_CACHE=0`);
 `integration-image`, the legs and `soak` name `integration-legs`. A job that
 finds its tag on the daemon reuses it and builds nothing, and every job and run
-of one tree on a runner shares the tag, so no job removes it. The three jobs
+of one input set on a runner shares the tag, so no job removes it. The three jobs
 build on a `docker-container` BuildKit builder of their own
 (`BUILDX_BUILDER`, which `make docker-build` honours; empty uses the daemon's
 builder). Each job names its builder

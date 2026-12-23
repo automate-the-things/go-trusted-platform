@@ -109,8 +109,11 @@ jobs:
       # #2896 round 2: the same build exports the layers before the
       # integration stage's `COPY .` to ghcr.io, keyed on `make -s
       # it-base-tag` (scripts/ci-it-base-cache.sh), when ghcr.io lacks that
-      # key: ci.yml's integration-image job imports them, so a new tree there
-      # rebuilds only the COPY and warm stages. Only this push to main writes
+      # key: ci.yml's integration-image job imports them, so a new input set
+      # there rebuilds only the COPY and warm stages. LOCAL (go-trusted-
+      # platform, #3154): a new tree with the same inputs rebuilds nothing,
+      # as the image tag hashes the inputs alone and main's image is pulled
+      # from ghcr.io. Only this push to main writes
       # the key; pull request and merge_group runs read it. mode=max keeps the
       # build-only stages (tools, modules) too.
       - name: Build the integration-legs stage and export its Go build cache
