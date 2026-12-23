@@ -118,7 +118,6 @@ func TestPerfRouter_ConntrackBadZone(t *testing.T) {
 	}
 }
 
-
 // TestPerfRouter_MalformedQueryRefused: URL.Query drops a malformed pair,
 // so ?zone=%zz would read every zone; both routes refuse a malformed query
 // string with 400 before the backend.

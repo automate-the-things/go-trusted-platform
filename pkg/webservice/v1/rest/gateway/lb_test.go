@@ -216,7 +216,7 @@ func testVIPStatus(address string, port uint32) *platformv1.VIPStatus {
 			Address:   address,
 			Port:      port,
 			Protocol:  "tcp",
-			Algorithm: "round_robin",
+			Algorithm: "round-robin",
 		},
 		CtZone:  7,
 		GroupId: 42,
@@ -249,14 +249,14 @@ func TestLBRouter_AddVIP(t *testing.T) {
 		Address:   "198.51.100.5",
 		Port:      443,
 		Protocol:  "tcp",
-		Algorithm: "round_robin",
+		Algorithm: "round-robin",
 		Backends:  []rest.LBBackend{{Address: "192.0.2.10", Port: 8080, Weight: 3}},
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
 	}
 	vip := got.GetVip()
-	if vip.GetAddress() != "198.51.100.5" || vip.GetPort() != 443 || vip.GetProtocol() != "tcp" || vip.GetAlgorithm() != "round_robin" {
+	if vip.GetAddress() != "198.51.100.5" || vip.GetPort() != 443 || vip.GetProtocol() != "tcp" || vip.GetAlgorithm() != "round-robin" {
 		t.Fatalf("backend got VIP %+v", vip)
 	}
 	if len(vip.GetBackends()) != 1 || vip.GetBackends()[0].GetPort() != 8080 || vip.GetBackends()[0].GetWeight() != 3 {
@@ -446,7 +446,6 @@ func TestLBRouter_RefusesBadPort(t *testing.T) {
 		})
 	}
 }
-
 
 // TestLBRouter_RefusesOversizedBody: add and replace stop reading a body
 // past maxLBRequestBody and answer 400 with no backend call.
