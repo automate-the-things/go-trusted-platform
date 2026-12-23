@@ -38,6 +38,8 @@ var gatewayFixtureExempt = map[string]string{
 		"(pkg/sdn/netplan/number.go) takes from an IPv4 /8 no documentation range can hold",
 	"pkg/sdn/networks_test.go": "asserts the control-plane subnet the reference plan derives from " +
 		"netplan.DefaultBase (pkg/sdn/netplan/number.go), an IPv4 /8",
+	"pkg/sdn/gateway/zone_service_test.go": "asserts the lab zone numbering the reference plan derives from " +
+		"netplan.DefaultBase (pkg/sdn/netplan/number.go), an IPv4 /8",
 	"pkg/sdn/ipam/pool_test.go":      "pins the size of an IPv4 /8 pool; no documentation range is that wide",
 	"pkg/sdn/ipam/benchmark_test.go": "benchmarks an IPv4 /8 pool; no documentation range is that wide",
 }
