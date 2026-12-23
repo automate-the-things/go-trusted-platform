@@ -21,7 +21,7 @@ import (
 
 // Service manages BMC client lifecycle and provides the business logic layer.
 type Service struct {
-	clients  sync.Map // map[uint64]Client
+	clients sync.Map // map[uint64]Client
 	// cacheMu orders the store of a newly built client against Invalidate,
 	// and generation counts the Invalidate calls: clientFor stores a client
 	// only if no Invalidate ran since it began to read the configuration, so
@@ -30,9 +30,9 @@ type Service struct {
 	// bounded however many profile IDs callers ask for.
 	cacheMu    sync.Mutex
 	generation uint64
-	factory  ClientFactory
-	profiles ProfileStore
-	logger   *slog.Logger
+	factory    ClientFactory
+	profiles   ProfileStore
+	logger     *slog.Logger
 
 	// certTrust moves the pin, TLSA records and enrollment around a web
 	// certificate replace; nil refuses the replace.

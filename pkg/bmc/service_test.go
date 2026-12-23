@@ -488,7 +488,6 @@ func TestService_Close_WithError(t *testing.T) {
 	}
 }
 
-
 // invalidateStore is a profile store whose configurations change under a
 // mutex, so a test can replace one while calls are in flight.
 type invalidateStore struct {
