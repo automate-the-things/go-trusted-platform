@@ -62,8 +62,8 @@ func TestQRDBDeviceTemplateDAO_SameNameInTwoTenants(t *testing.T) {
 	assertNoScan(t, store, before, "FindByName")
 }
 
-// A tenant cannot save a second template of a name it already has; saving
-// the same template again is an update.
+// A tenant can save several templates of one name: each keeps its own record,
+// and FindByName answers the one with the lowest ID.
 func TestQRDBDeviceTemplateDAO_DuplicateNameInTenantAllowed(t *testing.T) {
 	ctx := context.Background()
 	dao, _ := templateQRDBDAO(t)
@@ -88,5 +88,17 @@ func TestQRDBDeviceTemplateDAO_DuplicateNameInTenantAllowed(t *testing.T) {
 	got, err := dao.FindByName(ctx, "tenant-a", "core")
 	if err != nil || got.ID != 9 {
 		t.Fatalf("FindByName(core) = %v, %v; want template 9, the lowest ID, as DeviceTemplateDAO answers", got, err)
+	}
+}
+
+// Save of a nil template is an error, not a panic, and stores nothing.
+func TestQRDBDeviceTemplateDAO_SaveNilRefused(t *testing.T) {
+	ctx := context.Background()
+	dao, _ := templateQRDBDAO(t)
+	if err := dao.Save(ctx, nil); err == nil {
+		t.Fatal("Save(nil) = nil, want an error")
+	}
+	if n, err := dao.Count(ctx); err != nil || n != 0 {
+		t.Fatalf("Count after Save(nil) = %d, %v; want 0", n, err)
 	}
 }
