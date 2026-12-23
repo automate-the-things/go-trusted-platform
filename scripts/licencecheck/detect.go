@@ -169,10 +169,11 @@ func gnuVersion(family, n string) string {
 	// or as "... as published by the free software foundation either
 	// version 2" in a header. Look no further, or a later reference to
 	// another version would decide.
-	window := n[:min(len(n), 120)]
+	window := " " + n[:min(len(n), 120)] + " "
 	best, version := -1, ""
 	for _, v := range []struct{ text, id string }{
-		{"version 2 1", "-2.1"}, {"version 3", "-3.0"}, {"version 2", "-2.0"},
+		{" version 2 1 ", "-2.1"}, {" version 3 ", "-3.0"}, {" version 2 ", "-2.0"},
+		{" v2 1 ", "-2.1"}, {" v3 ", "-3.0"}, {" v2 ", "-2.0"},
 	} {
 		if i := strings.Index(window, v.text); i >= 0 && (best < 0 || i < best) {
 			best, version = i, v.id
@@ -186,6 +187,11 @@ func gnuVersion(family, n string) string {
 // or -MIT.
 func isLicenceFile(name string) bool {
 	upper := strings.ToUpper(name)
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".go", ".js", ".ts", ".py", ".c", ".h", ".rs", ".sh", ".json", ".yaml", ".yml", ".tmpl":
+		// license.go, licence_test.go: source code, not a licence.
+		return false
+	}
 	for _, base := range []string{"LICENSE", "LICENCE", "COPYING"} {
 		if upper == base || strings.HasPrefix(upper, base+".") || strings.HasPrefix(upper, base+"-") || strings.HasPrefix(upper, base+"_") {
 			return true

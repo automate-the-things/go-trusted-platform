@@ -215,6 +215,7 @@ func TestDetect(t *testing.T) {
 		"GPL-2.0 names the Library GPL": {"GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n... the GNU Library General Public License instead ...", []string{"GPL-2.0"}},
 		"GPL header":                    {"// under the terms of the GNU General Public License as published by\n// the Free Software Foundation; either version 2 of the License", []string{"GPL-2.0"}},
 		"BSD-3 or GPL-2.0 reports both": {"BSD 3-clause:\nRedistribution and use in source and binary forms of libx, with\nor without modification, are permitted provided that the following\nconditions are met:\n1. Redistributions of source code must retain any existing copyright\nnotice.\n3. The name of any author may not be used to endorse or promote\nproducts derived from this software.\n\nGNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\nthe GNU Lesser General Public License, version 2.1", []string{"BSD-3-Clause", "GPL-2.0"}},
+		"GPL v2.0 short form":           {"distributed under the terms of the\nGNU General Public License (v2.0 - see below)", []string{"GPL-2.0"}},
 		"no match is unknown":           {"All rights reserved. Do not copy.", []string{licenceUnknown}},
 		"empty file is unknown":         {"", []string{licenceUnknown}},
 		"copyright line not text":       {"Copyright 2021 Apache License Version 2.0 Holders Inc.", []string{licenceUnknown}},
@@ -239,6 +240,7 @@ func TestModuleLicence(t *testing.T) {
 	for name, want := range map[string]bool{
 		"LICENSE": true, "LICENCE": true, "COPYING": true, "license.md": true, "LICENSE.txt": true,
 		"LICENSE-MIT": true, "COPYING.LESSER": true, "LICENSES": false, "README": false, "licensing.go": false,
+		"license.go": false, "license_test.go": false, "LICENSE.json": false,
 	} {
 		assert.Equal(t, want, isLicenceFile(name), name)
 	}
