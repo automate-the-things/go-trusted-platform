@@ -1,0 +1,8 @@
+{"ImportPath": "fmt"}
+{"ImportPath": "example.com/mit/a", "Module": {"Path": "example.com/mit", "Version": "v1.2.0"}}
+{"ImportPath": "example.com/mit/b", "Module": {"Path": "example.com/mit", "Version": "v1.2.0"}}
+{"ImportPath": "example.com/bsd3", "Module": {"Path": "example.com/bsd3", "Version": "v0.3.0"}}
+{"ImportPath": "example.com/apache", "Module": {"Path": "example.com/apache", "Version": "v1.0.0"}}
+{"ImportPath": "example.com/dual", "Module": {"Path": "example.com/dual", "Version": "v2.0.0"}}
+{"ImportPath": "github.com/jeremyhahn/go-first", "Module": {"Path": "github.com/jeremyhahn/go-first", "Version": "v0.1.0-alpha"}}
+{"ImportPath": "example.com/app/cmd", "Module": {"Path": "example.com/app", "Main": true}}
