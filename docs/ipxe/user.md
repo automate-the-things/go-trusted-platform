@@ -1,6 +1,6 @@
 # iPXE Network Boot — Using It
 
-> **Status: REFERENCE** · Scope: booting a bare machine over the network · Last verified: 2026-08-18
+> **Status: REFERENCE** · Scope: booting a bare machine over the network · Last verified: 2026-12-23
 > Task-oriented, in the order you do things. Internals are in
 > [engineering.md](engineering.md); the design is in
 > [architecture.md](architecture.md).
@@ -19,9 +19,8 @@ Two things to internalise before you plug anything in:
 
 1. **There is no authentication anywhere in this path.** A machine is
    identified by a MAC address it claims. Anything on the segment can claim any
-   MAC and receive that MAC's hostname and installer config. **Run this on an
-   isolated provisioning network.** That is not a suggestion; it is the only
-   control.
+   MAC. **Run this on an isolated provisioning network.** That is not a
+   suggestion; the network is the control.
 2. **Whatever this server hands out is what the machine executes.** If you can
    change the boot server, you own every node that boots from it.
 
@@ -30,9 +29,10 @@ Two things to internalise before you plug anything in:
 ## Prerequisites
 
 - A network segment you control, ideally a dedicated provisioning VLAN.
-- **No other DHCP server on it**, unless you know exactly how the two will
-  interact. This one answers PXE clients by default and can be told to answer
-  everyone.
+- **No other DHCP server on it.** `pxeboot` answers every DHCP client on the
+  segment, not only PXE clients. On a segment that already has a DHCP server,
+  run it with `--dhcp-proxy`: it then offers boot options to PXE clients and
+  leases no address.
 - Privilege to bind UDP 67 and UDP 69 — root, or `CAP_NET_BIND_SERVICE` (plus
   `CAP_NET_RAW` if you use the raw-socket DHCP path).
 - Outbound HTTPS to `boot.ipxe.org` **the first time**, so the iPXE firmware can
@@ -58,9 +58,11 @@ pxeboot \
   --dhcp-dns 192.0.2.1
 ```
 
-Five flags are required — `--manifest`, `--media-dir` (it defaults to
-`/data/media`), `--dhcp-server-ip`, `--dhcp-range-start`, `--dhcp-range-end`. If any is missing
-you get one message naming all of them, then usage, then exit 1.
+You must give four flags: `--manifest`, `--dhcp-server-ip`,
+`--dhcp-range-start` and `--dhcp-range-end`. `--media-dir` is checked with them,
+but it defaults to `/data/media`, so give it only when the media is elsewhere.
+If any is missing you get one message naming all of them, then usage, then
+exit 1.
 
 Two more you will usually want:
 
@@ -116,16 +118,15 @@ curl http://192.0.2.1:8080/config/mac/aa-bb-cc-dd-ee-ff/hostname
 ```
 
 **The MAC must be lowercase and dash-separated here.** `AA:BB:CC:DD:EE:FF` and
-`aa:bb:cc:dd:ee:ff` are both rejected with a 400. Confusingly, the
-`/boot/device/{mac}.ipxe` route accepts either form and any case — the two
-routes normalise differently. When in doubt, use lowercase dashes for `/config`
-and copy the exact string from your manifest for boot scripts.
+`aa:bb:cc:dd:ee:ff` are both rejected with a 400. The
+`/boot/device/{mac}.ipxe` route accepts dashes or colons, in any case. When in
+doubt, use lowercase dashes for both.
 
 Values are capped at 256 KiB, which comfortably fits a fully merged
-`installer.yaml` (typically 10–40 KiB).
+`installer.yaml`.
 
-**Anyone who can reach port 8080 can read or overwrite these.** They contain a
-LUKS passphrase and a root password. Isolate the network.
+An `installer.yaml` can carry secrets, a LUKS passphrase or a root password
+among them. Keep this port on the isolated provisioning network only.
 
 ---
 
@@ -134,15 +135,15 @@ LUKS passphrase and a root password. Isolate the network.
 Set the machine to PXE boot and power it on. What you should see, in order:
 
 1. The firmware DISCOVERs and gets an offer with a boot filename.
-2. It TFTPs `ipxe.efi` (or `ipxe32.efi`, or `undionly.kpxe` on legacy BIOS).
+2. It TFTPs `ipxe.efi` (`ipxe32.efi` on 32-bit UEFI, `snponly-aarch64.efi` on
+   ARM64, `undionly.kpxe` on legacy BIOS).
 3. iPXE starts, DISCOVERs again, and is handed
    `http://<server>:8080/boot.ipxe`.
 4. It chains to `/boot/device/<mac>.ipxe`: a MAC the manifest knows boots its
    media set with its role and hostname; any other MAC gets 404 and falls
    through to its architecture's default media set (`/menu.ipxe` only for
    an architecture with none).
-5. It fetches the kernel and initrd from `/data/…` (`/data/media/<set>/…` for
-   a set other than the x86_64 installer).
+5. It fetches the kernel and initrd from `/data/media/<set>/…`.
 6. The installer runs.
 
 The server's request log is the fastest way to watch this. Every HTTP request is
@@ -162,8 +163,10 @@ http://192.0.2.1:8080/installs/node-01.example.com/
 http://192.0.2.1:8080/installs/node-01.example.com/install.log
 ```
 
-Browse the index in a browser or `curl` the file. On disk it is under
-`<InstallsDir>/{hostname}/{filename}`, default `/data/installs`. Uploads are
+Browse the index in a browser or `curl` the file. On disk it is
+`installs/{hostname}/{filename}` under `--data-dir`, so
+`/data/installs/{hostname}/{filename}` by default; a log uploaded by MAC is
+under `installs/mac/{mac}/`. Uploads are
 capped at 16 MiB and written via a `.partial` file plus an atomic rename, so a
 log you can see is a log that finished uploading.
 
@@ -378,8 +381,7 @@ SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) make netboot-media NETBOOT_MEDIA_FL
 platformctl bootstrap run --config ./bootstrap.yaml
 ```
 
-Without it, the node's device script fails with `ErrDisklessUnavailable`:
-`… boots diskless and media set … has no diskless root (rebuild the netboot
+Without it, `pxeboot` refuses the node: `… boots diskless and media set … has no diskless root (rebuild the netboot
 media with --diskless)`.
 
 In order:
@@ -410,7 +412,7 @@ refusing to clear it` ([tpm architecture](../tpm/architecture.md)).
 Almost always the wrong boot file for the client's architecture. A UEFI binary
 handed to a legacy-BIOS ROM fails the TFTP load silently. Check the TFTP log for
 which filename was requested; `undionly.kpxe` means legacy BIOS, `ipxe32.efi`
-means UEFI IA32, `ipxe.efi` means UEFI x64. If the optional binaries failed to
+means UEFI IA32, `ipxe.efi` means UEFI x64, `snponly-aarch64.efi` means ARM64. If the optional binaries failed to
 download at startup you will have a warning in the log and clients on those
 architectures cannot boot.
 
@@ -421,48 +423,45 @@ this. If you are seeing it, something is stripping option 43 or option 60 —
 check for a relay or a second DHCP server on the segment.
 
 **The client gets an address from something else.**
-Two DHCP servers on the same segment. Isolate the provisioning network. If this
-server genuinely should be the only one, that is what `DHCPRespondToAll` is for
-— but do not enable it on a shared network.
+Two DHCP servers on the same segment. Isolate the provisioning network, or keep
+the other server and run this one with `--dhcp-proxy`.
 
 **iPXE loads, chainloads fine, then "Could not boot: Not found".**
-The `/data/` endpoint is not registered. It only exists when `DataDir` is
-non-empty. Kernel and initrd fetches 404 while everything before them worked,
-which is exactly the confusing shape this produces.
+The boot script names a kernel or initrd the server does not have. Find the 404
+in the request log: a `/data/…` path is a file under `--data-dir`, a `/files/…`
+path one under the server's local files directory.
 
-**The console's Networking → PXE page says PXE is not available on this node.**
-Not a fault. PXE is served by the **gateway** role, so on a control plane the
-`/api/v1/pxe/*` endpoints answer 503 with the discriminator
-`SERVICE_NOT_CONFIGURED`, and the page renders the reporting gateways' PXE
-telemetry — status, listen address, boots served — from
-`/api/v1/gateway/state` instead of an error. A 503 *without* that discriminator
-means a node that does serve PXE has a stopped or failing service, and the page
-raises it as an error.
+**The platform API answers 503 `SERVICE_NOT_CONFIGURED` on `/api/v1/pxe/*`.**
+Not a fault: the PXE service is not enabled on that node. It runs where
+platformd's `pxe` section has `enabled: true`. A 503 without
+`SERVICE_NOT_CONFIGURED` means that the service is enabled and is stopped or
+failing.
 
 **"device not found" on `/boot/device/…`.**
 The manifest does not know that MAC — expected for a machine that is not in
 `bootstrap.yaml`, which then boots its architecture's default. For a node that
 should be known, the MAC in the URL does not match the manifest. The route
-lowercases and rewrites dashes to colons before the lookup, so the callback
-always sees colon form.
+accepts dashes or colons in any case, so only the digits matter.
 
 **A `/config/mac/…` request returns 400.**
 Wrong MAC format. Lowercase, dash-separated, 12–17 characters. Or the key is
 not `[a-z0-9][a-z0-9._-]{0,64}`. Or the path contains `..`.
 
-**A `/config/mac/…` request returns 503.**
-`InstallsDir` is empty, so there is nowhere to store values. Configure it.
+**A `/config/mac/…` or `/installs/…` request returns 403.**
+You reached platformd's own boot listener, which serves neither. Use the
+bootstrap container.
 
 **The TFTP server refuses to start.**
 `ipxe.efi` could not be loaded — no cache and no network to `boot.ipxe.org`.
-That one binary is required; the other two are optional. Pre-seed the
+That one binary is required; `ipxe32.efi`, `undionly.kpxe` and
+`snponly-aarch64.efi` are optional. Pre-seed the
 `--firmware-dir` directory if the host is air-gapped — in the `platform-pxeboot`
 image that is `/var/cache/go-trusted-platform/firmware/`, which under
 `deployer.boot_node` is the host's `deployer.firmware_cache_dir`.
 
 **Firmware behaves oddly after an upgrade.**
-A cached firmware file is served without revalidation. Delete the cache
-directory and let it re-download. A boot node keeps its cache across
+The server uses a firmware file it already has and does not look for a newer
+one. Delete the files in the cache directory and let it download them again. A boot node keeps its cache across
 `bootstrap run` and `bootstrap teardown`, so delete the host's
 `deployer.firmware_cache_dir` contents yourself.
 
@@ -474,8 +473,8 @@ instead.
 
 **Permission denied binding a port.**
 UDP 67 and 69 are privileged. Run as root, grant `CAP_NET_BIND_SERVICE`, or
-change `--http-port` / `--tftp-port` — but note that PXE firmware only ever asks
-for TFTP on 69, so moving that port is not useful in practice.
+change `--http-port`. PXE firmware only asks for TFTP on 69, so moving
+`--tftp-port` does not help.
 
 **IPv6.**
 Not supported. The DHCP server is DHCPv4 only and server-IP detection returns
@@ -505,11 +504,10 @@ before boot: `the build has no Raspberry Pi TFTP tree or arm64 iPXE`.
 With `SIGNED_BOOT=1` the EEPROM runs `boot.img` only if `boot.sig` verifies
 against the key whose hash is in OTP. Run
 [`probe rpi-http`](../bootstrap/cli.md#6a-1-platformctl-bootstrap-probe-rpi-http)
-with the key and hash from the board's provisioning record:
-`DigestMismatchError` is a `boot.img` changed after signing, `SignatureError`
-a signature by another key, `KeyHashMismatchError` a `pubkey.bin` that is not
-the key whose hash the board holds, `TargetSoCError` a `target-soc` other
-than 2711 or 2712. Rebuild the media; never burn another hash to match it.
+with the key and hash from the board's provisioning record. Its message names the cause: `boot.img digest …` is a
+`boot.img` changed after signing, `signature does not verify` a signature by
+another key, `the public key hash …` a `pubkey.bin` that is not the key whose
+hash the board holds, `target-soc …` a value other than 2711 or 2712. Rebuild the media; never burn another hash to match it.
 
 **A Pi's TPM is not found.**
 First boot cannot seal without it. The image binds the SLB9670 through
