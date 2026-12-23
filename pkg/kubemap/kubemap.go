@@ -583,15 +583,22 @@ func explicitPort(r *Rule, fieldPath, anchor []string, listAt int) func(*walker,
 // serviceTypePath is a Service's spec.type in fieldsV1 form.
 var serviceTypePath = []string{"f:spec", "f:type"}
 
-// allocated is true when the ownership record holds both requests a
-// server-allocated port follows from: a manager owns anchor (the port's
-// context, set without the port) and a manager owns the Service's
-// spec.type (node ports asked for). They need not be the same manager: a
-// second manager that adds a port entry without a nodePort to a
-// LoadBalancer Service another manager typed gets an allocated port, and
-// owns the entry but not the type.
+// allocated is true when the ownership record establishes that the API
+// server allocated the port: one manager owns both anchor (the port's
+// context, set without the port) and the Service's spec.type (node ports
+// asked for), so its own request typed the Service and left the port to the
+// server. Claims split between managers establish nothing: after a field
+// ownership reset one manager can reclaim the existing spec.type and another
+// the existing port entry, leaving a node port the workload requested
+// unowned, the same record a second manager adding a port would leave. The
+// port then stays a finding (docs/SPEC.md row kubernetes-assess).
 func allocated(trees []map[string]any, anchor []string, at int, elem map[string]any) bool {
-	return owned(trees, anchor, at, elem) && owned(trees, serviceTypePath, -1, nil)
+	for _, t := range trees {
+		if ownedIn(t, anchor, at, elem) && ownedIn(t, serviceTypePath, -1, nil) {
+			return true
+		}
+	}
+	return false
 }
 
 // Pickers of the rule a field's value selects.
