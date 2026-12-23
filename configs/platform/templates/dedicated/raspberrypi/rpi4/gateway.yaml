@@ -604,7 +604,7 @@ tpm:
 # =============================================================================
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: true
   default-validity: 365
@@ -615,6 +615,7 @@ certificate-authority:
   identity:
     - # Root Certificate Authority
       is-root: true
+      max-path-length: 1  # one CA, the intermediate, may follow the root
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -664,6 +665,7 @@ certificate-authority:
           - hostmaster@gw.example.com
 
     - # Intermediate Certificate Authority
+      max-path-length-zero: true  # pathlen 0: this CA issues leaves only
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software

@@ -585,7 +585,7 @@ Persistent flags:
 | `--debug` | `-d` | bool | `false` | Debug logging |
 | `--debug-secrets` | | bool | `false` | Log secrets in debug output; never in production |
 | `--init` | | bool | `false` | Initialise and provision the platform on start |
-| `--intermediate` | | int | `1` | Index of the target intermediate CA |
+| `--intermediate` | | int | `0` | Index of the issuing CA in `certificate-authority.identity` when a CA is initialized; `0` uses the `selected-ca` key |
 | `--pin` | | bool | `false` | Supply the administrator/user PIN interactively |
 | `--so-pin` | | bool | `false` | Supply the Security Officer PIN interactively |
 | `--raw-pin` | | string | | User PIN, non-interactive |

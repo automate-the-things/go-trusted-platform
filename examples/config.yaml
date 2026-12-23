@@ -77,7 +77,7 @@ quicbaas:
     enabled: true
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: false
   default-validity: 365
@@ -87,6 +87,7 @@ certificate-authority:
   quantum-safe: false
   identity:
     - # Root Certificate Authority (index 0)
+      max-path-length: 1  # one CA, the intermediate, may follow the root
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -110,6 +111,7 @@ certificate-authority:
           platform-policy: false
 
     - # Issuing/Intermediate CA (index 1) - Used for issuing certs
+      max-path-length-zero: true  # pathlen 0: this CA issues leaves only
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software

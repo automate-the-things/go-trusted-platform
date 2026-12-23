@@ -58,6 +58,14 @@ func TestRootCommandPersistentFlags(t *testing.T) {
 	}
 }
 
+// TestIntermediateFlagKeepsSelectedCA holds the --intermediate default to 0:
+// any other default would override the selected-ca key on every start.
+func TestIntermediateFlagKeepsSelectedCA(t *testing.T) {
+	if got := rootCmd.PersistentFlags().Lookup("intermediate").DefValue; got != "0" {
+		t.Errorf("--intermediate default = %s, want 0", got)
+	}
+}
+
 func TestVersionCommandProperties(t *testing.T) {
 	if versionCmd.Use != "version" {
 		t.Errorf("expected Use 'version', got %s", versionCmd.Use)
