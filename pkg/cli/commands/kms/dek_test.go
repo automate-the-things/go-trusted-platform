@@ -826,3 +826,319 @@ func TestDEKCommands_RejectUndocumentedInput(t *testing.T) {
 		})
 	}
 }
+
+func TestDEKClientFor(t *testing.T) {
+	noSDK := func() (dekclient.Client, error) {
+		t.Fatal("the SDK DEK client must not be opened on a transport that carries DEKManagement")
+		return nil, nil
+	}
+
+	for _, protocol := range []platform.Protocol{platform.ProtocolGRPC, platform.ProtocolUnix, platform.ProtocolQUIC} {
+		t.Run("PlatformServiceOver"+protocol.String(), func(t *testing.T) {
+			var got *dekpb.GetDEKRequest
+			rpc := &MockDEKManagementClient{GetDEKFunc: func(_ context.Context, in *dekpb.GetDEKRequest, _ ...grpc.CallOption) (*dekpb.GetDEKResponse, error) {
+				got = in
+				return &dekpb.GetDEKResponse{Dek: &dekpb.DEKMetadata{Path: in.GetPath()}}, nil
+			}}
+			client, err := dekClientFor(fakeStatusPlatformClient{protocol: protocol, dek: rpc}, noSDK)
+			require.NoError(t, err)
+
+			require.NoError(t, executeDEKGet(context.Background(), client, newTestKMSPrinter(), "/t/app"))
+			assert.Equal(t, "/t/app", got.GetPath())
+		})
+	}
+
+	t.Run("NoPlatformConnectionIsUnavailable", func(t *testing.T) {
+		_, err := dekClientFor(fakeStatusPlatformClient{protocol: platform.ProtocolQUIC}, noSDK)
+		assert.ErrorIs(t, err, ErrDEKServiceUnavailable{})
+	})
+
+	for _, protocol := range []platform.Protocol{platform.ProtocolREST, platform.ProtocolMCP} {
+		t.Run("SDKClientOver"+protocol.String(), func(t *testing.T) {
+			sdk := &fakeDEKClient{}
+			client, err := dekClientFor(fakeStatusPlatformClient{protocol: protocol},
+				func() (dekclient.Client, error) { return sdk, nil })
+			require.NoError(t, err)
+			assert.Same(t, sdk, client)
+		})
+	}
+
+	t.Run("SDKClientErrorStopsTheCommand", func(t *testing.T) {
+		sdkErr := errors.New("quicbaas not configured")
+		_, err := dekClientFor(fakeStatusPlatformClient{protocol: platform.ProtocolREST},
+			func() (dekclient.Client, error) { return nil, sdkErr })
+		assert.ErrorIs(t, err, sdkErr)
+	})
+}
+
+// newPlatformDEKClient is the DEK client the gRPC, Unix and QUIC transports use.
+func newPlatformDEKClient(rpc dekpb.DEKManagementClient) platformDEKClient {
+	return platformDEKClient{platformDEKSafety: platformDEKSafety{client: rpc}}
+}
+
+func TestPlatformDEKClient_Create(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("SendsPathAlgorithmAndLimits", func(t *testing.T) {
+		var got *dekpb.CreateDEKRequest
+		rpc := &MockDEKManagementClient{CreateDEKFunc: func(_ context.Context, in *dekpb.CreateDEKRequest, _ ...grpc.CallOption) (*dekpb.CreateDEKResponse, error) {
+			got = in
+			return &dekpb.CreateDEKResponse{Dek: &dekpb.DEKMetadata{
+				Path: in.GetPath(), Algorithm: in.GetAlgorithm(), Version: 1, Status: "active",
+				CreatedAt: dekTestCreatedAt.Unix(), MaxUsageCount: in.GetMaxOperations(),
+				MaxBytesUsed: in.GetMaxBytes(), WarningPercent: in.GetWarningPercent(),
+			}}, nil
+		}}
+		printer, buf := newDEKJSONPrinter()
+		limits := dekSafetyOptions{MaxOperations: 1000, MaxBytes: 4096, WarningPercent: 75}
+
+		require.NoError(t, executeDEKCreate(ctx, newPlatformDEKClient(rpc), printer, "/t/app", limits))
+		require.NotNil(t, got, "create must reach platformd's DEKManagement service")
+		assert.Equal(t, "/t/app", got.GetPath())
+		assert.Equal(t, kmspb.KeyAlgorithm_KEY_ALG_AES_256_GCM, got.GetAlgorithm())
+		assert.Equal(t, uint64(1000), got.GetMaxOperations())
+		assert.Equal(t, uint64(4096), got.GetMaxBytes())
+		assert.Equal(t, int32(75), got.GetWarningPercent())
+
+		var out dekOutput
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+		assert.Equal(t, "/t/app", out.Path)
+		assert.Equal(t, "AES-256-GCM", out.Algorithm)
+		assert.Equal(t, 1, out.Version)
+		assert.Equal(t, "2026-10-21T12:00:00Z", out.CreatedAt)
+		assert.Empty(t, out.RotatedAt, "a zero rotated_at is omitted, not printed as 1970")
+		assert.Equal(t, uint64(1000), out.MaxUsageCount)
+		assert.Equal(t, uint64(4096), out.MaxBytesUsed)
+		assert.Equal(t, 75, out.WarningPercent)
+	})
+
+	t.Run("UnsetLimitsStayUnset", func(t *testing.T) {
+		var got *dekpb.CreateDEKRequest
+		rpc := &MockDEKManagementClient{CreateDEKFunc: func(_ context.Context, in *dekpb.CreateDEKRequest, _ ...grpc.CallOption) (*dekpb.CreateDEKResponse, error) {
+			got = in
+			return &dekpb.CreateDEKResponse{Dek: &dekpb.DEKMetadata{Path: in.GetPath()}}, nil
+		}}
+		require.NoError(t, executeDEKCreate(ctx, newPlatformDEKClient(rpc), newTestKMSPrinter(), "/t/app", dekSafetyOptions{}))
+		assert.Zero(t, got.GetMaxOperations())
+		assert.Zero(t, got.GetMaxBytes())
+		assert.Zero(t, got.GetWarningPercent())
+	})
+
+	t.Run("WarnPercentOutsideZeroToHundredIsRefused", func(t *testing.T) {
+		for _, percent := range []int32{-1, 101} {
+			called := false
+			rpc := &MockDEKManagementClient{CreateDEKFunc: func(context.Context, *dekpb.CreateDEKRequest, ...grpc.CallOption) (*dekpb.CreateDEKResponse, error) {
+				called = true
+				return nil, nil
+			}}
+			err := executeDEKCreate(ctx, newPlatformDEKClient(rpc), newTestKMSPrinter(), "/t/app", dekSafetyOptions{WarningPercent: percent})
+			assert.ErrorIs(t, err, ErrInvalidDEKWarnPercent{Percent: int(percent)})
+			assert.False(t, called, "an invalid percentage must not reach platformd")
+		}
+	})
+
+	t.Run("UnknownAlgorithmIsRefused", func(t *testing.T) {
+		_, err := newPlatformDEKClient(&MockDEKManagementClient{}).CreateDEK(ctx, &dekclient.CreateDEKRequest{Path: "/t/app", Algorithm: "DES"})
+		assert.Equal(t, ErrDEKUnknownAlgorithm{Algorithm: "DES"}, err)
+	})
+
+	t.Run("EmptyAnswerIsAnError", func(t *testing.T) {
+		rpc := &MockDEKManagementClient{CreateDEKFunc: func(context.Context, *dekpb.CreateDEKRequest, ...grpc.CallOption) (*dekpb.CreateDEKResponse, error) {
+			return &dekpb.CreateDEKResponse{}, nil
+		}}
+		err := executeDEKCreate(ctx, newPlatformDEKClient(rpc), newTestKMSPrinter(), "/t/app", dekSafetyOptions{})
+		assert.ErrorIs(t, err, ErrDEKResponseEmpty{Verb: "create", Path: "/t/app"})
+	})
+
+	t.Run("ServiceErrorIsWrapped", func(t *testing.T) {
+		rpcErr := errors.New("exists")
+		rpc := &MockDEKManagementClient{CreateDEKFunc: func(context.Context, *dekpb.CreateDEKRequest, ...grpc.CallOption) (*dekpb.CreateDEKResponse, error) {
+			return nil, rpcErr
+		}}
+		err := executeDEKCreate(ctx, newPlatformDEKClient(rpc), newTestKMSPrinter(), "/t/app", dekSafetyOptions{})
+		assert.Equal(t, ErrDEKOperationFailed{Verb: "create", Path: "/t/app", Err: rpcErr}, err)
+	})
+}
+
+func TestPlatformDEKClient_Get(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("PrintsTheDEK", func(t *testing.T) {
+		rpc := &MockDEKManagementClient{GetDEKFunc: func(_ context.Context, in *dekpb.GetDEKRequest, _ ...grpc.CallOption) (*dekpb.GetDEKResponse, error) {
+			return &dekpb.GetDEKResponse{Dek: &dekpb.DEKMetadata{
+				Path: in.GetPath(), Algorithm: kmspb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305, Version: 3, IsDefault: true,
+				RotatedAt: dekTestCreatedAt.Unix(), Description: "app", BackendType: "pkcs11",
+			}}, nil
+		}}
+		printer, buf := newDEKJSONPrinter()
+		require.NoError(t, executeDEKGet(ctx, newPlatformDEKClient(rpc), printer, "/t/app"))
+
+		var out dekOutput
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+		assert.Equal(t, dekOutput{
+			Path: "/t/app", Algorithm: sdkkms.AlgorithmChaCha20Poly1305.String(), Version: 3, IsDefault: true,
+			RotatedAt: "2026-10-21T12:00:00Z", Description: "app", BackendType: "pkcs11",
+		}, out)
+	})
+
+	t.Run("EmptyAnswerIsAnError", func(t *testing.T) {
+		rpc := &MockDEKManagementClient{GetDEKFunc: func(context.Context, *dekpb.GetDEKRequest, ...grpc.CallOption) (*dekpb.GetDEKResponse, error) {
+			return &dekpb.GetDEKResponse{}, nil
+		}}
+		err := executeDEKGet(ctx, newPlatformDEKClient(rpc), newTestKMSPrinter(), "/t/app")
+		assert.ErrorIs(t, err, ErrDEKResponseEmpty{Verb: "get", Path: "/t/app"})
+	})
+
+	t.Run("ServiceErrorIsWrapped", func(t *testing.T) {
+		rpcErr := errors.New("not found")
+		err := executeDEKGet(ctx, newPlatformDEKClient(&MockDEKManagementClient{GetDEKFunc: func(context.Context, *dekpb.GetDEKRequest, ...grpc.CallOption) (*dekpb.GetDEKResponse, error) {
+			return nil, rpcErr
+		}}), newTestKMSPrinter(), "/t/app")
+		assert.Equal(t, ErrDEKOperationFailed{Verb: "get", Path: "/t/app", Err: rpcErr}, err)
+	})
+}
+
+func TestPlatformDEKClient_List(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("SendsTheFiltersAndPrintsEachDEK", func(t *testing.T) {
+		var got *dekpb.ListDEKsRequest
+		rpc := &MockDEKManagementClient{ListDEKsFunc: func(_ context.Context, in *dekpb.ListDEKsRequest, _ ...grpc.CallOption) (*dekpb.ListDEKsResponse, error) {
+			got = in
+			return &dekpb.ListDEKsResponse{Deks: []*dekpb.DEKMetadata{{Path: "/t/a"}, {Path: "/t/b"}}, TotalCount: 2}, nil
+		}}
+		printer, buf := newDEKJSONPrinter()
+		require.NoError(t, executeDEKList(ctx, newPlatformDEKClient(rpc), printer, dekListOptions{Prefix: "/t", Recursive: true, Limit: 5}))
+		assert.Equal(t, "/t", got.GetPrefix())
+		assert.True(t, got.GetRecursive())
+		assert.Equal(t, int32(5), got.GetLimit())
+
+		var out dekListOutput
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+		assert.Equal(t, 2, out.TotalCount)
+		require.Len(t, out.DEKs, 2)
+		assert.Equal(t, "/t/a", out.DEKs[0].Path)
+		assert.Equal(t, "/t/b", out.DEKs[1].Path)
+	})
+
+	t.Run("ServiceErrorIsWrapped", func(t *testing.T) {
+		rpcErr := errors.New("denied")
+		err := executeDEKList(ctx, newPlatformDEKClient(&MockDEKManagementClient{ListDEKsFunc: func(context.Context, *dekpb.ListDEKsRequest, ...grpc.CallOption) (*dekpb.ListDEKsResponse, error) {
+			return nil, rpcErr
+		}}), newTestKMSPrinter(), dekListOptions{Prefix: "/t", Limit: 1})
+		assert.Equal(t, ErrDEKOperationFailed{Verb: "list", Path: "/t", Err: rpcErr}, err)
+	})
+}
+
+func TestPlatformDEKClient_Rotate(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("PrintsBothVersions", func(t *testing.T) {
+		var got *dekpb.RotateDEKRequest
+		rpc := &MockDEKManagementClient{RotateDEKFunc: func(_ context.Context, in *dekpb.RotateDEKRequest, _ ...grpc.CallOption) (*dekpb.RotateDEKResponse, error) {
+			got = in
+			return &dekpb.RotateDEKResponse{Path: in.GetPath(), OldVersion: 1, NewVersion: 2}, nil
+		}}
+		printer, buf := newDEKJSONPrinter()
+		require.NoError(t, executeDEKRotate(ctx, newPlatformDEKClient(rpc), printer, "/t/app"))
+		assert.Equal(t, "/t/app", got.GetPath())
+
+		var out dekRotateOutput
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+		assert.Equal(t, dekRotateOutput{Path: "/t/app", OldVersion: 1, NewVersion: 2}, out)
+	})
+
+	t.Run("ServiceErrorIsWrapped", func(t *testing.T) {
+		rpcErr := errors.New("not found")
+		err := executeDEKRotate(ctx, newPlatformDEKClient(&MockDEKManagementClient{RotateDEKFunc: func(context.Context, *dekpb.RotateDEKRequest, ...grpc.CallOption) (*dekpb.RotateDEKResponse, error) {
+			return nil, rpcErr
+		}}), newTestKMSPrinter(), "/t/app")
+		assert.Equal(t, ErrDEKOperationFailed{Verb: "rotate", Path: "/t/app", Err: rpcErr}, err)
+	})
+}
+
+func TestPlatformDEKClient_Delete(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("SendsForceAndPrintsTheResult", func(t *testing.T) {
+		var got *dekpb.DeleteDEKRequest
+		rpc := &MockDEKManagementClient{DeleteDEKFunc: func(_ context.Context, in *dekpb.DeleteDEKRequest, _ ...grpc.CallOption) (*dekpb.DeleteDEKResponse, error) {
+			got = in
+			return &dekpb.DeleteDEKResponse{Path: in.GetPath(), Deleted: true}, nil
+		}}
+		printer, buf := newDEKJSONPrinter()
+		require.NoError(t, executeDEKDelete(ctx, newPlatformDEKClient(rpc), printer, "/t/app", true))
+		assert.Equal(t, "/t/app", got.GetPath())
+		assert.True(t, got.GetForce())
+
+		var out dekDeleteOutput
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+		assert.Equal(t, dekDeleteOutput{Path: "/t/app", Deleted: true}, out)
+	})
+
+	t.Run("ServiceErrorIsWrapped", func(t *testing.T) {
+		rpcErr := errors.New("protected")
+		err := executeDEKDelete(ctx, newPlatformDEKClient(&MockDEKManagementClient{DeleteDEKFunc: func(context.Context, *dekpb.DeleteDEKRequest, ...grpc.CallOption) (*dekpb.DeleteDEKResponse, error) {
+			return nil, rpcErr
+		}}), newTestKMSPrinter(), "/t/app", false)
+		assert.Equal(t, ErrDEKOperationFailed{Verb: "delete", Path: "/t/app", Err: rpcErr}, err)
+	})
+}
+
+func TestPlatformDEKClient_StatusAndReencryption(t *testing.T) {
+	ctx := context.Background()
+	progress := &dekpb.ReencryptionProgress{InProgress: true, TotalKeys: 4, ProcessedKeys: 1, StartedAt: dekTestCreatedAt.Unix()}
+	rpc := &MockDEKManagementClient{
+		GetDEKStatusFunc: func(_ context.Context, in *dekpb.GetDEKStatusRequest, _ ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error) {
+			if in.GetPath() == "/t/empty" {
+				return &dekpb.GetDEKStatusResponse{}, nil
+			}
+			return &dekpb.GetDEKStatusResponse{Dek: &dekpb.DEKMetadata{Path: in.GetPath()}, ReencryptionProgress: progress}, nil
+		},
+		StartReencryptionFunc: func(_ context.Context, in *dekpb.StartReencryptionRequest, _ ...grpc.CallOption) (*dekpb.StartReencryptionResponse, error) {
+			return &dekpb.StartReencryptionResponse{OperationId: "op-1", Path: in.GetPath(), Started: in.GetToVersion() == 2, EstimatedItems: in.GetBatchSize()}, nil
+		},
+		GetReencryptionProgressFunc: func(_ context.Context, in *dekpb.GetReencryptionProgressRequest, _ ...grpc.CallOption) (*dekpb.GetReencryptionProgressResponse, error) {
+			return &dekpb.GetReencryptionProgressResponse{OperationId: in.GetOperationId(), Path: in.GetPath(), Status: "running", Progress: progress}, nil
+		},
+	}
+	client := newPlatformDEKClient(rpc)
+
+	status, err := client.GetDEKStatus(ctx, "/t/app")
+	require.NoError(t, err)
+	assert.Equal(t, "/t/app", status.DEK.Path)
+	assert.Equal(t, 25.0, status.ReencryptionProgress.PercentComplete)
+	assert.Equal(t, dekTestCreatedAt, status.ReencryptionProgress.StartedAt)
+
+	_, err = client.GetDEKStatus(ctx, "/t/empty")
+	assert.ErrorIs(t, err, ErrDEKStatusEmpty{Path: "/t/empty"})
+
+	started, err := client.StartReencryption(ctx, &dekclient.StartReencryptionRequest{Path: "/t/app", FromVersion: 1, ToVersion: 2, BatchSize: 10})
+	require.NoError(t, err)
+	assert.Equal(t, &dekclient.StartReencryptionResponse{OperationID: "op-1", Path: "/t/app", Started: true, EstimatedItems: 10}, started)
+
+	prog, err := client.GetReencryptionProgress(ctx, &dekclient.GetReencryptionProgressRequest{Path: "/t/app", OperationID: "op-1"})
+	require.NoError(t, err)
+	assert.Equal(t, "op-1", prog.OperationID)
+	assert.Equal(t, "running", prog.Status)
+	assert.Equal(t, 4, prog.Progress.TotalKeys)
+
+	rpcErr := errors.New("unavailable")
+	failing := newPlatformDEKClient(&MockDEKManagementClient{
+		GetDEKStatusFunc: func(context.Context, *dekpb.GetDEKStatusRequest, ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error) {
+			return nil, rpcErr
+		},
+		StartReencryptionFunc: func(context.Context, *dekpb.StartReencryptionRequest, ...grpc.CallOption) (*dekpb.StartReencryptionResponse, error) {
+			return nil, rpcErr
+		},
+		GetReencryptionProgressFunc: func(context.Context, *dekpb.GetReencryptionProgressRequest, ...grpc.CallOption) (*dekpb.GetReencryptionProgressResponse, error) {
+			return nil, rpcErr
+		},
+	})
+	_, err = failing.GetDEKStatus(ctx, "/t/app")
+	assert.ErrorIs(t, err, rpcErr)
+	_, err = failing.StartReencryption(ctx, &dekclient.StartReencryptionRequest{Path: "/t/app"})
+	assert.ErrorIs(t, err, rpcErr)
+	_, err = failing.GetReencryptionProgress(ctx, &dekclient.GetReencryptionProgressRequest{Path: "/t/app"})
+	assert.ErrorIs(t, err, rpcErr)
+}
