@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"os"
+	"sync"
 	"syscall"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
@@ -71,6 +72,20 @@ func setServeShutdownPolicy(svc *daemon.Service, sig chan<- os.Signal) {
 	}
 	s := serveShutdowner{sig: sig}
 	svc.SetShutdownPolicy(s.ValidateShutdown, s.Shutdown)
+}
+
+// webServer is the part of webservice.WebServerV1 the serve loop's stop uses.
+type webServer interface{ Shutdown() }
+
+// drainWebServers shuts the web servers down concurrently and returns when all
+// have finished. Each Shutdown bounds its own wait, and it is called once per
+// server because WebServerV1 does not accept a second call.
+func drainWebServers(servers []webServer) {
+	var wg sync.WaitGroup
+	for _, ws := range servers {
+		wg.Go(ws.Shutdown)
+	}
+	wg.Wait()
 }
 
 // stopWithSwitchesFirst closes the switch service and then stops the daemon

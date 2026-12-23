@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -50,6 +53,55 @@ func TestServeShutdowner_SignalsTheServeLoop(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Shutdown blocked on a full signal channel")
 	}
+}
+
+// blockingWebServer finishes its Shutdown only once every server of the
+// barrier has started its own, so a one-by-one drain never completes.
+type blockingWebServer struct {
+	barrier  *sync.WaitGroup
+	calls    atomic.Int32
+	finished atomic.Bool
+}
+
+func (b *blockingWebServer) Shutdown() {
+	b.calls.Add(1)
+	b.barrier.Done()
+	b.barrier.Wait()
+	time.Sleep(20 * time.Millisecond)
+	b.finished.Store(true)
+}
+
+// TestDrainWebServers pins that every web server is shut down once, all at the
+// same time, and has finished before the next step of the stop runs.
+func TestDrainWebServers(t *testing.T) {
+	var barrier sync.WaitGroup
+	fakes := make([]*blockingWebServer, 3)
+	servers := make([]webServer, len(fakes))
+	barrier.Add(len(fakes))
+	for i := range fakes {
+		fakes[i] = &blockingWebServer{barrier: &barrier}
+		servers[i] = fakes[i]
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		drainWebServers(servers)
+		for i, f := range fakes {
+			assert.True(t, f.finished.Load(), "server %d was still draining at the next step", i)
+			assert.EqualValues(t, 1, f.calls.Load(), "server %d", i)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the web servers were not drained concurrently")
+	}
+}
+
+func TestDrainWebServers_Empty(t *testing.T) {
+	drainWebServers(nil)
+	drainWebServers([]webServer{})
 }
 
 // TestServeShutdowner_RefusesUnsupportedOptions pins that the serve
