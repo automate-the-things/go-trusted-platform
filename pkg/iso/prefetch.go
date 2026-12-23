@@ -763,9 +763,12 @@ func (b *PreFetchBuilder) GenerateAPKINDEX(ctx context.Context, packagesDir stri
 	return nil
 }
 
-// loadPackageIndex downloads and parses APKINDEX from the main repository.
+// loadPackageIndex downloads and parses the mirror's main and community
+// indexes, and the platform's own when it has one, into a fresh index: a
+// builder used again keeps no entry of an earlier load.
 func (b *PreFetchBuilder) loadPackageIndex(ctx context.Context) error {
 	b.logger.Info("[PREFETCH] Loading package index from mirror")
+	b.packageIndex = make(map[string]*apkPackageEntry)
 
 	// Download APKINDEX for main repository
 	mainIndexURL := fmt.Sprintf("%s/v%s/main/%s/APKINDEX.tar.gz",

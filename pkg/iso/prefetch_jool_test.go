@@ -207,6 +207,25 @@ func TestBuildLocalRepository_GatewayJoolPair(t *testing.T) {
 	})
 }
 
+// A builder used again reads the indexes the mirror serves now: Jool entries
+// of an earlier build do not stand in for a community index that is gone.
+func TestBuildLocalRepository_GatewayRetryReadsAFreshIndex(t *testing.T) {
+	const kernel = "linux-lts"
+	b := joolBuilder(t, joolMirror(t, joolEntries(kernel), true).URL, t.TempDir(), kernel, true)
+	require.NoError(t, b.BuildLocalRepository(context.Background()))
+
+	isoDir := t.TempDir()
+	b.config.Mirror = joolMirror(t, joolEntries(kernel), false).URL
+	b.config.ISODir = isoDir
+
+	err := b.BuildLocalRepository(context.Background())
+	var notFound *ErrPackageNotFound
+	require.ErrorAs(t, err, &notFound)
+	assert.Equal(t, tpconfig.GatewaydPackagesFor(kernel)[0], notFound.Package)
+	assert.NoFileExists(t, filepath.Join(isoDir, ".pre-fetch"))
+	assert.NoDirExists(t, filepath.Join(isoDir, "apks-prefetch"), "nothing is downloaded")
+}
+
 // A gateway on a kernel with no Jool module package gets no Jool list, so
 // the build is not checked for one.
 func TestBuildLocalRepository_GatewayKernelWithoutJoolIsNotChecked(t *testing.T) {
