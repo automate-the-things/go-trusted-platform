@@ -132,6 +132,33 @@ func TestNodeQuoteSource_ClockSyncedFailsWhenNoEndpointAnswers(t *testing.T) {
 	assert.Contains(t, unavailable.Error(), "reported clock state")
 }
 
+// TestNodeQuoteSource_ClockSyncedKeepsEachCause asserts a clock read that no
+// endpoint answered still yields each endpoint's own typed error.
+func TestNodeQuoteSource_ClockSyncedKeepsEachCause(t *testing.T) {
+	src, err := NewNodeQuoteSource(NodeQuoteSourceConfig{
+		Addresses: &fixedResolver{eps: []Endpoint{{Address: "192.0.2.1:443"}, {Address: "192.0.2.2:443"}}},
+		TLS: func(_ context.Context, ep Endpoint) (*tls.Config, error) {
+			if ep.Address == "192.0.2.1:443" {
+				return verificationDisabled(&tls.Config{MinVersion: tls.VersionTLS13}), nil
+			}
+			return &tls.Config{MinVersion: tls.VersionTLS12}, nil
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = src.ClockSynced(context.Background(), "42")
+
+	var unavailable ErrClockStateUnavailable
+	require.ErrorAs(t, err, &unavailable)
+	assert.Len(t, unavailable.Causes, 2)
+	var insecure ErrInsecureDialer
+	require.ErrorAs(t, err, &insecure)
+	assert.Equal(t, "192.0.2.1:443", insecure.Endpoint)
+	var weak ErrWeakTLSDialer
+	require.ErrorAs(t, err, &weak)
+	assert.Equal(t, "192.0.2.2:443", weak.Endpoint)
+}
+
 // TestNodeQuoteSource_ClockSyncedPropagatesResolverFailure asserts a device
 // with no dialable address fails before any request.
 func TestNodeQuoteSource_ClockSyncedPropagatesResolverFailure(t *testing.T) {
