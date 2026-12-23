@@ -411,6 +411,25 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 			t.Errorf("reset ownership: %s %+v (found %v)", p, f, ok)
 		}
 	}
+	// Ownership reset, then an apply that claims each port's anchor alone
+	// (the port entry, externalTrafficPolicy) and not spec.type: that is no
+	// record of the request that allocated the ports, so both stay findings.
+	var claimed map[string]any
+	js = `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[` +
+		`{"manager":"kubectl-label","operation":"Update","fieldsV1":{"f:metadata":{"f:labels":{"f:tier":{}}}}},` +
+		`{"manager":"kubectl","operation":"Apply","fieldsV1":{"f:spec":{"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+	if err := json.Unmarshal([]byte(js), &claimed); err != nil {
+		t.Fatal(err)
+	}
+	if class, findings := Classify(claimed); class != FullKubernetes {
+		t.Errorf("reset, then an apply of the anchors alone: class %s; want full-kubernetes: %+v", class, findings)
+	}
+	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
+		if f, ok := findingAt(Walk(claimed), p); !ok || f.Class != FullKubernetes {
+			t.Errorf("reset, then an apply of the anchors alone: %s %+v (found %v)", p, f, ok)
+		}
+	}
 }
 
 // A claim's data source is classified explicitly, whether the claim is
