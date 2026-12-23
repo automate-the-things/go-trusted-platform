@@ -1,0 +1,221 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/pxe.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print sdk/go/gen.AuthorizePXEDeviceResponse
+print sdk/go/gen.GetPXEDeviceByMACResponse
+print sdk/go/gen.GetPXEDeviceResponse
+print sdk/go/gen.GetPXEEventsResponse
+print sdk/go/gen.GetPXEStatusResponse
+print sdk/go/gen.ListPXEDevicesResponse
+print sdk/go/gen.QuarantinePXEDeviceResponse
+print sdk/go/gen.RegisterPXEDeviceResponse
+print sdk/go/gen.RemovePXEDeviceResponse
+print sdk/go/gen.RetryPXEDeviceResponse
+print sdk/go/gen.SetPXEDeviceEnrolledResponse
+print sdk/go/gen.StartPXEServiceResponse
+print sdk/go/gen.StopPXEServiceResponse
+print sdk/go/gen.UpdatePXEStateResponse
+print untyped nil
+
+result sdk/go/gen.AuthorizePXEDeviceResponse: sdk/go/gen.AuthorizePXEDeviceResponse
+result sdk/go/gen.GetPXEDeviceByMACResponse: sdk/go/gen.GetPXEDeviceByMACResponse
+result sdk/go/gen.GetPXEDeviceResponse: sdk/go/gen.GetPXEDeviceResponse
+result sdk/go/gen.GetPXEEventsResponse: sdk/go/gen.GetPXEEventsResponse
+result sdk/go/gen.GetPXEStatusResponse: sdk/go/gen.GetPXEStatusResponse
+result sdk/go/gen.ListPXEDevicesResponse: sdk/go/gen.ListPXEDevicesResponse
+result sdk/go/gen.QuarantinePXEDeviceResponse: sdk/go/gen.QuarantinePXEDeviceResponse
+result sdk/go/gen.RegisterPXEDeviceResponse: sdk/go/gen.RegisterPXEDeviceResponse
+result sdk/go/gen.RemovePXEDeviceResponse: sdk/go/gen.RemovePXEDeviceResponse
+result sdk/go/gen.RetryPXEDeviceResponse: sdk/go/gen.RetryPXEDeviceResponse
+result sdk/go/gen.SetPXEDeviceEnrolledResponse: sdk/go/gen.SetPXEDeviceEnrolledResponse
+result sdk/go/gen.StartPXEServiceResponse: sdk/go/gen.StartPXEServiceResponse
+result sdk/go/gen.StopPXEServiceResponse: sdk/go/gen.StopPXEServiceResponse
+result sdk/go/gen.UpdatePXEStateResponse: sdk/go/gen.UpdatePXEStateResponse
+result untyped nil: null
+
+type google.golang.org/protobuf/types/known/timestamppb.Timestamp
+  seconds number omitempty
+  nanos number omitempty
+
+type sdk/go/gen.ACLConfig
+  priority number omitempty
+  protocol string omitempty
+  src_ip string omitempty
+  dst_ip string omitempty
+  src_port number omitempty
+  dst_port number omitempty
+  action string omitempty
+
+type sdk/go/gen.AuthorizePXEDeviceResponse
+  status sdk/go/gen.Status omitempty
+  device sdk/go/gen.PXEDeviceInfo omitempty
+
+type sdk/go/gen.BMCConfig
+  address string omitempty
+  port number omitempty
+  username string omitempty
+  password string omitempty
+  protocol string omitempty
+
+type sdk/go/gen.DHCPPoolConfig
+  network string omitempty
+  range_start string omitempty
+  range_end string omitempty
+  lease_time number omitempty
+
+type sdk/go/gen.DeviceProfile
+  id number omitempty
+  name string omitempty
+  model string omitempty
+  role number omitempty
+  event_log string(base64) omitempty
+  platformd_config sdk/go/gen.PlatformdConfigRef omitempty
+  match_rules sdk/go/gen.ProfileMatchRules omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  updated_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  config string(base64) omitempty
+  ek_serial string omitempty
+  mac_address string omitempty
+  assigned bool omitempty
+  assigned_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  bmc sdk/go/gen.BMCConfig omitempty
+  zone string omitempty
+  networks object of sdk/go/gen.NetworkPhaseConfig omitempty
+  enrollment_network string omitempty
+  post_enrollment_network string omitempty
+  failure_network string omitempty
+  tenant_id string omitempty
+  ek_cert string omitempty
+  tls_server_name string omitempty
+  pcr_baseline sdk/go/gen.PCRBaseline omitempty
+  dice_device_id string omitempty
+  golden_fw_hash string omitempty
+  device_class string omitempty
+
+type sdk/go/gen.ErrorDetail
+  code number omitempty
+  message string omitempty
+  metadata object of string omitempty
+
+type sdk/go/gen.GetPXEDeviceByMACResponse
+  device sdk/go/gen.PXEDeviceInfo omitempty
+
+type sdk/go/gen.GetPXEDeviceResponse
+  device sdk/go/gen.PXEDeviceInfo omitempty
+
+type sdk/go/gen.GetPXEEventsResponse
+  events array of sdk/go/gen.ProvisioningEvent omitempty
+
+type sdk/go/gen.GetPXEStatusResponse
+  status sdk/go/gen.PXEServiceStatus omitempty
+
+type sdk/go/gen.ListPXEDevicesResponse
+  devices array of sdk/go/gen.PXEDeviceInfo omitempty
+  total_count number omitempty
+
+type sdk/go/gen.NetworkPhaseConfig
+  vlan number omitempty
+  dhcp_pool sdk/go/gen.DHCPPoolConfig omitempty
+  static_ip string omitempty
+  gateway string omitempty
+  dns array of string omitempty
+  auth_method number omitempty
+  acls array of sdk/go/gen.ACLConfig omitempty
+  subnet string omitempty
+  dns_servers array of string omitempty
+  dhcp bool omitempty
+  zone string omitempty
+
+type sdk/go/gen.PCRBaseline
+  values object of string(base64) omitempty
+  source string omitempty
+  recorded_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  recorded_from_device_id number omitempty
+
+type sdk/go/gen.PXEDeviceInfo
+  id string omitempty
+  mac_address string omitempty
+  port_id string omitempty
+  state number omitempty
+  state_reason string omitempty
+  profile sdk/go/gen.DeviceProfile omitempty
+  certificate_serial string omitempty
+  current_vlan number omitempty
+  target_vlan number omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  updated_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  state_changed_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  retry_count number omitempty
+  events array of sdk/go/gen.ProvisioningEvent omitempty
+
+type sdk/go/gen.PXEServiceStatus
+  running bool omitempty
+  device_count number omitempty
+  start_time google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  ipxe_server_addr string omitempty
+  quarantine_vlan number omitempty
+  provisioning_vlan number omitempty
+
+type sdk/go/gen.PlatformdConfigRef
+  config_type string omitempty
+  inline string(base64) omitempty
+  reference string omitempty
+  config_name string omitempty
+  config_path string omitempty
+  version string omitempty
+
+type sdk/go/gen.ProfileMatchRules
+  mac_prefix string omitempty
+  serial_prefix string omitempty
+  model string omitempty
+  model_pattern string omitempty
+  serial_pattern string omitempty
+  manufacturer_match string omitempty
+  tpm_vendor string omitempty
+  custom_attributes object of string omitempty
+
+type sdk/go/gen.ProvisioningEvent
+  id string omitempty
+  device_id string omitempty
+  timestamp google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  event_type number omitempty
+  from_state number omitempty
+  to_state number omitempty
+  details object of string omitempty
+  error string omitempty
+
+type sdk/go/gen.QuarantinePXEDeviceResponse
+  status sdk/go/gen.Status omitempty
+  device sdk/go/gen.PXEDeviceInfo omitempty
+
+type sdk/go/gen.RegisterPXEDeviceResponse
+  status sdk/go/gen.Status omitempty
+  device sdk/go/gen.PXEDeviceInfo omitempty
+
+type sdk/go/gen.RemovePXEDeviceResponse
+  status sdk/go/gen.Status omitempty
+
+type sdk/go/gen.RetryPXEDeviceResponse
+  status sdk/go/gen.Status omitempty
+  device sdk/go/gen.PXEDeviceInfo omitempty
+
+type sdk/go/gen.SetPXEDeviceEnrolledResponse
+  status sdk/go/gen.Status omitempty
+  device sdk/go/gen.PXEDeviceInfo omitempty
+
+type sdk/go/gen.StartPXEServiceResponse
+  status sdk/go/gen.Status omitempty
+
+type sdk/go/gen.Status
+  success bool omitempty
+  message string omitempty
+  error sdk/go/gen.ErrorDetail omitempty
+
+type sdk/go/gen.StopPXEServiceResponse
+  status sdk/go/gen.Status omitempty
+
+type sdk/go/gen.UpdatePXEStateResponse
+  status sdk/go/gen.Status omitempty
+  device sdk/go/gen.PXEDeviceInfo omitempty

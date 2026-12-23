@@ -1,0 +1,94 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/attestation.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print map[string]any
+print pkg/attestation/calleradmission.Description
+print pkg/attestation/reporting.View
+print pkg/cli/commands/attestation.manifestDeleteOutput
+print pkg/cli/commands/attestation.manifestsOutput
+print pkg/cli/commands/attestation.refreshOutput
+print pkg/cli/commands/attestation.reportsOutput
+print pkg/cli/commands/attestation.verdictOutput
+
+result map[string]any: object of any
+result pkg/attestation/calleradmission.Description: pkg/attestation/calleradmission.Description
+result pkg/attestation/reporting.View: pkg/attestation/reporting.View
+result pkg/cli/commands/attestation.manifestDeleteOutput: pkg/cli/commands/attestation.manifestDeleteOutput
+result pkg/cli/commands/attestation.manifestsOutput: pkg/cli/commands/attestation.manifestsOutput
+result pkg/cli/commands/attestation.refreshOutput: pkg/cli/commands/attestation.refreshOutput
+result pkg/cli/commands/attestation.reportsOutput: pkg/cli/commands/attestation.reportsOutput
+result pkg/cli/commands/attestation.verdictOutput: pkg/cli/commands/attestation.verdictOutput
+
+type pkg/attestation/calleradmission.Description
+  strategy string
+  identities array of string
+  identities_source string omitempty
+  list_valid bool
+  invalid_entries array of string omitempty
+  anchors_configured bool
+  anchor_source string omitempty
+  attested_peers_available bool
+  admits_nobody bool
+
+type pkg/attestation/reporting.View
+  device_id string
+  serial string omitempty
+  model string omitempty
+  verified bool
+  ak_certificate_verified bool
+  signature_valid bool
+  nonce_valid bool
+  pcrs_valid bool
+  cryptographic_failure bool
+  pcr_baseline_source string omitempty
+  pcr_baseline_recorded_at string(time) omitempty
+  pcr_baseline_captured bool
+  status string
+  message string omitempty
+  attested_at string(time)
+  collected_at string(time)
+  fresh bool
+  age_seconds number
+  as_of string(time)
+  time_synced bool omitempty
+
+type pkg/cli/commands/attestation.manifestDeleteOutput
+  id string
+  deleted bool
+
+type pkg/cli/commands/attestation.manifestView
+  id string
+  host_id string
+  timestamp string
+  version string
+  signature_algorithm string
+  merkle_root string
+  vms number
+  containers number
+
+type pkg/cli/commands/attestation.manifestsOutput
+  manifests array of pkg/cli/commands/attestation.manifestView
+  count number
+  total number
+
+type pkg/cli/commands/attestation.refreshOutput
+  device_id string
+  enqueued bool
+  note string
+
+type pkg/cli/commands/attestation.reportsOutput
+  reports array of pkg/attestation/reporting.View
+  count number
+
+type pkg/cli/commands/attestation.verdictOutput
+  event_id string
+  recorded_at string(time)
+  device_id number
+  tenant_id string
+  host_id string
+  serial string
+  passed bool
+  cryptographic bool
+  reason string
