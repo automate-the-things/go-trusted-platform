@@ -30,6 +30,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -1723,63 +1724,80 @@ var gatewayLBProbeRPCs = map[string]string{
 type countingGatewayServer struct {
 	platformv1.UnimplementedGatewayServiceServer
 	calls int
+	// absent names the backend ("lb", "nat64" or "perf") that answers
+	// SERVICE_NOT_CONFIGURED, as the daemon does for a backend this node
+	// lacks.
+	absent string
+}
+
+func (c *countingGatewayServer) answer(backend string) error {
+	c.calls++
+	if backend == c.absent {
+		st, err := status.New(codes.Unavailable, backend+" not configured on this node").WithDetails(&errdetails.ErrorInfo{
+			Reason:   response.ReasonServiceNotConfigured,
+			Domain:   response.ErrorInfoDomain,
+			Metadata: map[string]string{"service": "gateway"},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return st.Err()
+	}
+	return status.Error(codes.Unimplemented, "counted")
 }
 
 func (c *countingGatewayServer) AddVIP(context.Context, *platformv1.AddVIPRequest) (*platformv1.AddVIPResponse, error) {
-	c.calls++
-	return nil, status.Error(codes.Unimplemented, "counted")
+	return nil, c.answer("lb")
 }
 
 func (c *countingGatewayServer) ListVIPs(context.Context, *platformv1.ListVIPsRequest) (*platformv1.ListVIPsResponse, error) {
-	c.calls++
-	return nil, status.Error(codes.Unimplemented, "counted")
+	return nil, c.answer("lb")
 }
 
 func (c *countingGatewayServer) GetVIP(context.Context, *platformv1.GetVIPRequest) (*platformv1.GetVIPResponse, error) {
-	c.calls++
-	return nil, status.Error(codes.Unimplemented, "counted")
+	return nil, c.answer("lb")
 }
 
 func (c *countingGatewayServer) RemoveVIP(context.Context, *platformv1.RemoveVIPRequest) (*platformv1.RemoveVIPResponse, error) {
-	c.calls++
-	return nil, status.Error(codes.Unimplemented, "counted")
+	return nil, c.answer("lb")
 }
 
 func (c *countingGatewayServer) SetVIPBackends(context.Context, *platformv1.SetVIPBackendsRequest) (*platformv1.SetVIPBackendsResponse, error) {
-	c.calls++
-	return nil, status.Error(codes.Unimplemented, "counted")
+	return nil, c.answer("lb")
 }
 
 func (c *countingGatewayServer) GetLBStatus(context.Context, *platformv1.GetLBStatusRequest) (*platformv1.GetLBStatusResponse, error) {
-	c.calls++
-	return nil, status.Error(codes.Unimplemented, "counted")
+	return nil, c.answer("lb")
 }
 
 func (c *countingGatewayServer) GetNAT64Status(context.Context, *platformv1.GetNAT64StatusRequest) (*platformv1.GetNAT64StatusResponse, error) {
-	c.calls++
-	return nil, status.Error(codes.Unimplemented, "counted")
+	return nil, c.answer("nat64")
 }
 
 func (c *countingGatewayServer) GetPerfDatapath(context.Context, *platformv1.GetPerfDatapathRequest) (*platformv1.GetPerfDatapathResponse, error) {
-	c.calls++
-	return nil, status.Error(codes.Unimplemented, "counted")
+	return nil, c.answer("perf")
 }
 
 func (c *countingGatewayServer) GetPerfConntrack(context.Context, *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
-	c.calls++
-	return nil, status.Error(codes.Unimplemented, "counted")
+	return nil, c.answer("perf")
 }
 
 // gatewayScopedAdmin is the real router with a system tenant admin holding
 // scopes; gateway, when set, serves the gateway routes.
 func gatewayScopedAdmin(t *testing.T, gateway platformv1.GatewayServiceServer, scopes ...string) *mux.Router {
-	return newGatedTestRouter(t, &testHandlerRegistry{
+	router := newGatedTestRouter(t, &testHandlerRegistry{
 		tokenHandler: &scopedSessionAuth{
 			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
 			scopes:      scopes,
 		},
 		gatewayService: gateway,
 	})
+	// The router asks each backend once at registration whether it is
+	// configured; count only the requests a test sends.
+	if counting, ok := gateway.(*countingGatewayServer); ok {
+		counting.calls = 0
+	}
+	return router
 }
 
 // gatewayProbeBody is a valid VIP, so add and replace reach the backend
@@ -1839,10 +1857,59 @@ func TestGatewayLBRoutes_WithoutAScopeAuthorizerRefuseEveryRoute(t *testing.T) {
 		tokenHandler:   &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
 		gatewayService: gw,
 	})
+	gw.calls = 0 // the registration probes
 	for _, tc := range gatewayLBProbes {
 		assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path), tc.name)
 	}
 	assert.Zero(t, gw.calls, "a request reached the backend with no scope authorizer")
+}
+
+// gatewayBackendOf names the backend behind each gatewayLBProbes route.
+func gatewayBackendOf(name string) string {
+	switch {
+	case strings.HasPrefix(name, "lb "):
+		return "lb"
+	case strings.HasPrefix(name, "nat64 "):
+		return "nat64"
+	default:
+		return "perf"
+	}
+}
+
+// TestGatewayLBRoutes_AbsentBackendIsNotConfigured: with one backend absent
+// on this node and the other two present, the absent backend's routes answer
+// 503 SERVICE_NOT_CONFIGURED and are listed disabled with the not-configured
+// reason; the other routes stay enabled.
+func TestGatewayLBRoutes_AbsentBackendIsNotConfigured(t *testing.T) {
+	services := map[string]string{"lb": "gateway-load-balancer", "nat64": "gateway-nat64", "perf": "gateway-perf"}
+	for _, absent := range []string{"lb", "nat64", "perf"} {
+		t.Run(absent, func(t *testing.T) {
+			gw := &countingGatewayServer{absent: absent}
+			router := gatewayScopedAdmin(t, gw, gatewaySDNScopes...)
+			caps := getCapabilities(t, router)
+			for _, tc := range gatewayLBProbes {
+				c, found := caps[tc.route]
+				require.Truef(t, found, "%s is missing from the capabilities", tc.route)
+				code := serveGatewayProbe(router, tc.method, tc.path)
+				if gatewayBackendOf(tc.name) != absent {
+					assert.Truef(t, c.Enabled, "%s is listed disabled although its backend is present (%s)", tc.route, c.Reason)
+					assert.Equal(t, http.StatusNotImplemented, code, tc.name)
+					continue
+				}
+				assert.Falsef(t, c.Enabled, "%s is listed enabled without its backend", tc.route)
+				assert.Equal(t, CapabilityReasonNotConfigured+services[absent], c.Reason, tc.route)
+				assert.Equal(t, http.StatusServiceUnavailable, code, tc.name)
+			}
+		})
+	}
+}
+
+func TestGatewayLBRoutes_AbsentBackendAnswersServiceNotConfigured(t *testing.T) {
+	router := gatewayScopedAdmin(t, &countingGatewayServer{absent: "nat64"}, gatewaySDNScopes...)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sdn/gateway/nat64/status", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Contains(t, rec.Body.String(), response.ReasonServiceNotConfigured)
 }
 
 // TestGatewayFacingRoutes_RefuseACallerWithNoClientCertificate is the
