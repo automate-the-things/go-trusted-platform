@@ -299,11 +299,18 @@ certificate for user `{id}` (`pkg/api/rest/auth_factor_handlers.go`). The
 caller needs scope `authfactor:enroll` and the IAM PEP's grant of
 `authfactor:enroll`; on top of that:
 
-1. **The certificate names the path user and nothing else.** The CSR is
-   parsed and its signature checked before the CA is called. Its subject
-   must carry exactly one common name, equal to `{id}`, and it must request
-   no subject alternative name (DNS, email, IP, URI or any other). Anything
-   else answers 400 (`invalid csr subject`) and nothing is signed.
+1. **The certificate names the path user in the caller's tenant and nothing
+   else.** The CSR is parsed and its signature checked before the CA is
+   called. Its subject must carry exactly one common name, equal to `{id}`,
+   and exactly one organizational unit, equal to the caller's tenant (the
+   platform reads a client certificate's tenant from its organizational
+   unit), and no other attribute (no organization, serial number or any
+   other); it must request no subject alternative name (DNS, email, IP, URI
+   or any other). A caller with no tenant, a repeated or multi-valued
+   attribute, or anything else answers 400 (`invalid csr subject`) and
+   nothing is signed; this holds for the caller's own enrolment and for an
+   administrator's enrolment of another user. The CA receives the one checked
+   request block alone, never text that follows it.
 2. **Another user must be in the caller's tenant.** For any `{id}` but the
    caller's own, the IAM directory must return `{id}` as a user of the
    caller's tenant. An unknown user, a user of another tenant, a lookup
@@ -314,7 +321,17 @@ caller needs scope `authfactor:enroll` and the IAM PEP's grant of
    tenant's roles (system roles included, every page). A value is dropped
    when it is the system role `user`, a role that is not a system role but
    is named `user`, `admin` or `so`, or no role at all; the PEP is asked with
-   what is left. Nothing left, or a role listing fault, answers 403.
+   what is left. Nothing left, or a role lookup fault, answers 403.
+
+   On the embedded identity store each value is looked up directly by id and
+   by name (every match, so a custom role with a reserved name is seen),
+   because the embedded role list answers only its first page. Otherwise
+   (a remote backend) the role list is read page by page through every
+   distinct page token; a last page ends it only when it holds fewer roles
+   than the page size asked for or the reported total equals the roles read.
+   A list that cannot be read in full (a full last page with neither, a page
+   that says more follow with no token, a repeated token, or the 5 s request
+   deadline) is never read as complete and answers 403.
 
 ---
 
