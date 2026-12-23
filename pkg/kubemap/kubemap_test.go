@@ -324,6 +324,57 @@ spec:
 
 // What Kubernetes fills in itself in a live cluster changes nothing, and
 // "off" values of host fields are not host access.
+// A claim's data source is classified explicitly, whether the claim is
+// standalone or a StatefulSet's claim template: a snapshot restore is out of
+// scope, never an empty native volume.
+func TestWalk_ClaimDataSource(t *testing.T) {
+	const pvc = "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: c}\nspec:\n  accessModes: [ReadWriteOnce]\n  storageClassName: fast\n  resources: {requests: {storage: 1Gi}}\n"
+	const sts = `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers: [{name: c, image: i}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 1Gi}}
+`
+	snapshot := "{apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: s}"
+	cases := []struct {
+		name, doc, path string
+		want            Class
+		row             *Rule
+	}{
+		{"claim", pvc, "", Native, nil},
+		{"claim from snapshot", pvc + "  dataSource: " + snapshot + "\n", "spec.dataSource", Unsupported, rSnapshotSource},
+		{"claim from snapshot ref", pvc + "  dataSourceRef: " + snapshot + "\n", "spec.dataSourceRef", Unsupported, rSnapshotSource},
+		{"claim clone", pvc + "  dataSource: {kind: PersistentVolumeClaim, name: other}\n", "spec.dataSource", FullKubernetes, rVolumeSource},
+		{"claim populator", pvc + "  dataSourceRef: {apiGroup: example.com, kind: Populator, name: p}\n", "spec.dataSourceRef", FullKubernetes, rVolumeSource},
+		{"claim unknown field", pvc + "  frob: 1\n", "spec.frob", FullKubernetes, rUnknownField},
+		{"template", sts, "", Native, nil},
+		{"template from snapshot", sts + "        dataSource: " + snapshot + "\n", "spec.volumeClaimTemplates[0].spec.dataSource", Unsupported, rSnapshotSource},
+		{"ephemeral from snapshot", podWith("  volumes: [{name: e, ephemeral: {volumeClaimTemplate: {spec: {dataSource: " + snapshot + "}}}}]\n"), "spec.volumes[e].ephemeral.volumeClaimTemplate.spec.dataSource", Unsupported, rSnapshotSource},
+	}
+	for _, c := range cases {
+		class, findings := Classify(doc(t, c.doc))
+		if class != c.want {
+			t.Errorf("%s: class %s; want %s: %+v", c.name, class, c.want, findings)
+		}
+		if c.row == nil {
+			continue
+		}
+		if f, ok := findingAt(findings, c.path); !ok || f.Row != c.row.Name() || f.Class != c.want {
+			t.Errorf("%s: %s: %+v (found %v); want %q", c.name, c.path, f, ok, c.row.Name())
+		}
+	}
+}
+
 // A PersistentVolume is full Kubernetes by its kind, and its host access is
 // still named at its field with the launch-policy reason.
 func TestWalk_PersistentVolumeHostPath(t *testing.T) {

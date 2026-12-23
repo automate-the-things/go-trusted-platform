@@ -84,6 +84,8 @@ var (
 	rWindows         = rule(Unsupported, "Windows nodes and options: no path runs Windows containers", "Windows")
 	rPullSecret      = noted("image pull through the tenant registry", "images are copied to the tenant's registry (§13); the pull secret is not carried", "`imagePullSecrets`")
 	rServiceLinks    = noted("DNS names", "service environment variables are not injected; use the DNS name", "`enableServiceLinks`")
+	rSnapshotSource  = rule(Unsupported, "a volume restored from a Kubernetes VolumeSnapshot: snapshots through the Kubernetes API are out of scope (architecture §5.2); import would provision an empty volume", "PersistentVolumeClaim `dataSource` VolumeSnapshot")
+	rVolumeSource    = rule(FullKubernetes, "a volume filled at provisioning by a clone of another claim or a volume populator: a CSI driver or populator controller does it, which needs full Kubernetes; import would provision an empty volume", "PersistentVolumeClaim `dataSource` clone or populator")
 	rProvisioner     = noted("a pool as class", "the provisioner is replaced by the platform's volume pool", "StorageClass `provisioner`")
 )
 
@@ -98,7 +100,7 @@ var ruleTable = []*Rule{
 	rServiceAccount, rProjectedToken, rRBAC, rPDB, rLaunchPolicy, rCRD, rRuntimeClass,
 	rDevicePlugins, rNodeLevel, rCustomResource,
 	rUnknownKind, rUnservedVersion, rUnknownField, rMalformed, rFrontKind, rFrontField,
-	rOldVolume, rWindows, rPullSecret, rServiceLinks, rProvisioner,
+	rOldVolume, rWindows, rPullSecret, rServiceLinks, rProvisioner, rSnapshotSource, rVolumeSource,
 }
 
 func rule(c Class, concept string, rows ...string) *Rule {
@@ -284,8 +286,10 @@ var volume = obj(with(volumeSources, map[string]field{
 		"sources":     part(list(projection)),
 	})),
 	"downwardAPI": is(rFrontField, nil),
-	"ephemeral":   is(rFrontField, nil),
-	"image":       is(rFrontField, nil),
+	"ephemeral": is(rFrontField, obj(map[string]field{
+		"volumeClaimTemplate": part(pvcTemplate),
+	})),
+	"image": is(rFrontField, nil),
 }))
 
 // pvSpec is a PersistentVolume's spec: its volume source is walked, so host
@@ -363,14 +367,50 @@ var deploymentSpec = obj(map[string]field{
 	"paused":                  when(truthy(rFrontField), nil),
 })
 
-var pvcSpec = obj(map[string]field{"metadata": part(metadataNode), "spec": part(anyNode), "status": {}, "apiVersion": {}, "kind": {}})
+// dataSource picks the rule of a claim's dataSource or dataSourceRef: a
+// snapshot restore is out of scope, a clone or a populator needs full
+// Kubernetes. No data source is an empty volume, which is native.
+func dataSource(v any) *Rule {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	group, _ := m["apiGroup"].(string)
+	kind, _ := m["kind"].(string)
+	if group == "snapshot.storage.k8s.io" && kind == "VolumeSnapshot" {
+		return rSnapshotSource
+	}
+	return rVolumeSource
+}
+
+var dataSourceNode = obj(map[string]field{"apiGroup": {}, "kind": {}, "name": {}, "namespace": {}})
+
+// pvcSpec is the spec of a PersistentVolumeClaim, whether standalone, a
+// StatefulSet's claim template or an ephemeral volume's.
+var pvcSpec = obj(map[string]field{
+	"accessModes": {},
+	"resources": part(obj(map[string]field{
+		"requests": {}, "limits": {},
+	})),
+	"storageClassName":          {},
+	"volumeMode":                {},
+	"volumeName":                {},
+	"volumeAttributesClassName": {},
+	"selector":                  part(labelSelector),
+	"dataSource":                when(dataSource, dataSourceNode),
+	"dataSourceRef":             when(dataSource, dataSourceNode),
+})
+
+// pvcTemplate is a claim inside another object: a StatefulSet's claim
+// template or an ephemeral volume's.
+var pvcTemplate = obj(map[string]field{"metadata": part(metadataNode), "spec": part(pvcSpec), "status": {}, "apiVersion": {}, "kind": {}})
 
 var statefulSetSpec = obj(map[string]field{
 	"replicas":             is(rReplicas, nil),
 	"selector":             part(labelSelector),
 	"template":             part(podTemplate),
 	"serviceName":          is(rHeadless, nil),
-	"volumeClaimTemplates": is(rVolumeClaim, list(pvcSpec)),
+	"volumeClaimTemplates": is(rVolumeClaim, list(pvcTemplate)),
 	"podManagementPolicy":  when(unless(rFrontField, "OrderedReady"), nil),
 	"updateStrategy": part(obj(map[string]field{
 		"type":          when(byValue(map[string]*Rule{"RollingUpdate": rRolling}, rFrontField), nil),
@@ -500,7 +540,7 @@ func init() {
 	kind("networking.k8s.io", "Ingress", v1, rIngress, map[string]field{"spec": part(anyNode)})
 	kind("gateway.networking.k8s.io", "HTTPRoute", gwRoutes, rIngress, map[string]field{"spec": part(anyNode)})
 	kind("networking.k8s.io", "NetworkPolicy", v1, rNetworkPolicy, map[string]field{"spec": part(anyNode)})
-	kind("", "PersistentVolumeClaim", v1, rVolumeClaim, map[string]field{"spec": part(anyNode)})
+	kind("", "PersistentVolumeClaim", v1, rVolumeClaim, map[string]field{"spec": part(pvcSpec)})
 	kind("storage.k8s.io", "StorageClass", v1, rVolumeClaim, map[string]field{
 		"provisioner": is(rProvisioner, nil), "parameters": {}, "reclaimPolicy": {},
 		"volumeBindingMode": {}, "allowVolumeExpansion": {}, "mountOptions": {}, "allowedTopologies": {},
