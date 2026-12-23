@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -135,7 +136,14 @@ var (
 	goTestInvocationRe = regexp.MustCompile(`(?:^|[\s;&|(])go\s+test\s+([^\n;&|)]+)`)
 
 	// dotPkgPathRe matches a `./pkg/...`-style path argument.
-	dotPkgPathRe = regexp.MustCompile(`\./((?:pkg|cmd)(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*)/?(\.\.\.)?`)
+	dotPkgPathRe = regexp.MustCompile(`\./((?:pkg|cmd|internal)(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*)/?(\.\.\.)?`)
+
+	// goListRe captures the arguments of a `go list` call up to the next pipe,
+	// separator or line end.
+	goListRe = regexp.MustCompile(`\bgo list\b([^|;\n]*)`)
+
+	// goListTreeRe captures the root of a `./root/...` argument.
+	goListTreeRe = regexp.MustCompile(`\s\./([A-Za-z0-9_-]+)/\.\.\.`)
 
 	// shellCommentRe matches a whole-line shell comment.
 	shellCommentRe = regexp.MustCompile(`(?m)^\s*#.*$`)
@@ -153,6 +161,57 @@ var (
 	destinationClaimRe = regexp.MustCompile(`(?i)\b(covered|integration|tested via|run by|runs? in|re-added)\b`)
 )
 
+// testRoots are the top-level directories whose test-bearing packages must be
+// reached.
+var testRoots = []string{"cmd", "internal", "pkg"}
+
+// discoveryPlaces are the Makefile rules, and the variable test-race and
+// print-race-pkgs share, that take a unit suite's packages from `go list`.
+var discoveryPlaces = []string{"test", "coverage", "coverage-full", "RACE_PKGS_DISCOVER"}
+
+// discoveryList is the package discovery of one Makefile place.
+type discoveryList struct {
+	// place is the rule or variable name.
+	place string
+
+	// line is the 1-based Makefile line the place starts on.
+	line int
+
+	// roots are the directories its `go list` names as `./root/...`.
+	roots []string
+}
+
+// discoveryLists reads the `go list` roots of every discoveryPlaces entry the
+// Makefile text defines. A place without a `go list` over a tree is left out.
+func discoveryLists(makefile string) []discoveryList {
+	lines := strings.Split(makefile, "\n")
+	var lists []discoveryList
+	for _, place := range discoveryPlaces {
+		startRe := regexp.MustCompile(`^` + regexp.QuoteMeta(place) + `\s*[:=]`)
+		start := slices.IndexFunc(lines, startRe.MatchString)
+		if start < 0 {
+			continue
+		}
+		// The recipe or value runs on over tab-indented lines; make allows
+		// comment lines at column 0 between them.
+		end := start + 1
+		for end < len(lines) && (strings.HasPrefix(lines[end], "\t") || strings.HasPrefix(lines[end], "#")) {
+			end++
+		}
+		block := shellCommentRe.ReplaceAllString(strings.Join(lines[start:end], "\n"), "")
+		var roots []string
+		for _, call := range goListRe.FindAllStringSubmatch(block, -1) {
+			for _, tree := range goListTreeRe.FindAllStringSubmatch(call[1], -1) {
+				roots = append(roots, tree[1])
+			}
+		}
+		if len(roots) > 0 {
+			lists = append(lists, discoveryList{place: place, line: start + 1, roots: roots})
+		}
+	}
+	return lists
+}
+
 // testReach is the measured test-execution surface of one repository tree:
 // which package directories some stage of some workflow, or some path in the
 // integration runner, actually runs the tests of.
@@ -161,6 +220,9 @@ type testReach struct {
 	excludeLine int
 	excludeRe   *regexp.Regexp
 	unitPkgs    map[string]bool
+
+	// lists are the Makefile's package discoveries.
+	lists []discoveryList
 
 	// runsMakeTest is true when at least one workflow step invokes `make
 	// test` or `make test-race`, the only stages that discover packages.
@@ -310,6 +372,7 @@ func loadTestReach(root string) (*testReach, error) {
 		excludeLine:  excludeLine,
 		excludeRe:    excludeRe,
 		unitPkgs:     map[string]bool{},
+		lists:        discoveryLists(string(data)),
 		explicitDirs: map[string]bool{},
 	}
 	if unitVal, _, found := makeVarAt(string(data), "TEST_UNIT_PKGS"); found {
@@ -337,6 +400,22 @@ func loadTestReach(root string) (*testReach, error) {
 	return r, nil
 }
 
+// missingFrom returns the first Makefile discovery that does not name the root
+// of the package at rel, or ok=false when every one does. A Makefile with no
+// discovery at all names nothing.
+func (r *testReach) missingFrom(rel string) (list discoveryList, ok bool) {
+	if len(r.lists) == 0 {
+		return discoveryList{place: "test"}, true
+	}
+	root, _, _ := strings.Cut(rel, "/")
+	for _, l := range r.lists {
+		if !slices.Contains(l.roots, root) {
+			return l, true
+		}
+	}
+	return discoveryList{}, false
+}
+
 // reaches reports whether some stage runs the tests of the package at rel,
 // and which one.
 func (r *testReach) reaches(rel string) (bool, string) {
@@ -354,13 +433,13 @@ func (r *testReach) reaches(rel string) (bool, string) {
 	if r.unitPkgs[rel] {
 		return true, "TEST_UNIT_PKGS, via make test"
 	}
-	if !r.excludeRe.MatchString(rel) {
+	if _, missing := r.missingFrom(rel); !missing && !r.excludeRe.MatchString(rel) {
 		return true, "make test discovery"
 	}
 	return false, ""
 }
 
-// testBearingPackages lists every pkg/ and cmd/ directory under root that
+// testBearingPackages lists every directory of testRoots under root that
 // contains at least one _test.go file.
 func testBearingPackages(root string) ([]string, error) {
 	var pkgs []string
@@ -373,11 +452,11 @@ func testBearingPackages(root string) ([]string, error) {
 			return relErr
 		}
 		rel = filepath.ToSlash(rel)
-		if rel != "pkg" && rel != "cmd" && !strings.HasPrefix(rel, "pkg/") && !strings.HasPrefix(rel, "cmd/") {
-			if rel != "." {
-				return filepath.SkipDir
-			}
+		if rel == "." {
 			return nil
+		}
+		if top, _, _ := strings.Cut(rel, "/"); !slices.Contains(testRoots, top) {
+			return filepath.SkipDir
 		}
 		matches, _ := filepath.Glob(filepath.Join(path, "*_test.go"))
 		if len(matches) > 0 {
@@ -434,6 +513,18 @@ func unreachedFindings(root string, list map[string]string) ([]UnreachedPackageE
 			continue
 		}
 		if _, listed := list[p]; listed {
+			continue
+		}
+		if l, missing := r.missingFrom(p); missing && r.runsMakeTest {
+			top, _, _ := strings.Cut(p, "/")
+			findings = append(findings, UnreachedPackageError{
+				File:    makefilePath,
+				Line:    l.line,
+				Package: p,
+				Reason: "the `go list` call of " + l.place + " does not name ./" + top +
+					"/..., and no other stage runs the package (stages: " + stages + "). " +
+					"Add ./" + top + "/... to that call",
+			})
 			continue
 		}
 		findings = append(findings, UnreachedPackageError{
@@ -508,6 +599,26 @@ func TestEveryTestBearingPackageIsReached(t *testing.T) {
 		}
 	}
 	require.Empty(t, lines, "these packages contain tests that NO stage runs:\n%s", strings.Join(lines, "\n"))
+}
+
+// TestInternalPackagesAreInEveryList asserts that each place in the Makefile
+// that discovers a unit suite's packages names ./internal/..., so a test under
+// internal/ runs in the unit, race and coverage runs alike.
+func TestInternalPackagesAreInEveryList(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), makefilePath))
+	require.NoError(t, err)
+	lists := discoveryLists(string(data))
+	for _, place := range discoveryPlaces {
+		i := slices.IndexFunc(lists, func(l discoveryList) bool { return l.place == place })
+		if i < 0 {
+			t.Errorf("%s: %s has no `go list ./...` call over a package tree", makefilePath, place)
+			continue
+		}
+		if !slices.Contains(lists[i].roots, "internal") {
+			t.Errorf("%s:%d: the `go list` call of %s does not name ./internal/... (it names %v)",
+				makefilePath, lists[i].line, place, lists[i].roots)
+		}
+	}
 }
 
 // TestDeliberatelyUnreachedHasNoStaleEntries is the ratchet: once a package
@@ -586,6 +697,38 @@ func TestUnreachedFindingsFailOnKnownUncoveredPackage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, findings, 1)
 	require.Equal(t, "pkg/c", findings[0].Package)
+}
+
+// TestUnreachedFindingsFailOnInternalPackageInNoList asserts that a test
+// package under internal/ is a finding until every `go list` call in the
+// Makefile names ./internal/....
+func TestUnreachedFindingsFailOnInternalPackageInNoList(t *testing.T) {
+	root := reachFixture(t, fixtureWorkflowMakeTest, fixtureRunnerNoPkg)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "internal/d"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "internal/d/x_test.go"), []byte("package x\n"), 0o644))
+	acknowledged := map[string]string{"pkg/b": "needs a TPM", "pkg/c": "needs root"}
+
+	makefile, err := os.ReadFile(filepath.Join(root, makefilePath))
+	require.NoError(t, err)
+	findings, err := unreachedFindings(root, acknowledged)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.Contains(t, findings[0].Error(), "Makefile:4: internal/d: the `go list` call of test does not name ./internal/...")
+
+	// Named by one list of two: the finding names the other.
+	listed := strings.ReplaceAll(string(makefile), "./pkg/...", "./pkg/... ./internal/...")
+	require.NotEqual(t, string(makefile), listed)
+	race := "\nRACE_PKGS_DISCOVER = \\\n\tpkgs=$$(go list -tags \"$(BUILD_TAGS)\" ./pkg/...); \\\n\techo $$pkgs\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, makefilePath), []byte(listed+race), 0o644))
+	findings, err = unreachedFindings(root, acknowledged)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.Contains(t, findings[0].Error(), "internal/d: the `go list` call of RACE_PKGS_DISCOVER does not name ./internal/...")
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, makefilePath), []byte(listed), 0o644))
+	findings, err = unreachedFindings(root, acknowledged)
+	require.NoError(t, err)
+	require.Empty(t, findings)
 }
 
 // TestUnreachedFindingsHonourEveryRoute is the negative control: each way a

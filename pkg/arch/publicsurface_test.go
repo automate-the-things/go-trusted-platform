@@ -944,9 +944,9 @@ func findGuardMarkers(root string, ci ciTestFilter) (map[string][]string, []stri
 
 // ciTestFilter is what `make test` leaves out of the CI unit run, read from
 // the root Makefile the way citiers_test.go reads ci.yml: go test -skip
-// "$(TEST_SKIP)" over `go list ./pkg/... ./cmd/...` with the TEST_EXCLUDE
-// packages dropped, plus the TEST_UNIT_PKGS packages. The zero filter
-// leaves nothing out.
+// "$(TEST_SKIP)" over `go list ./pkg/... ./cmd/... ./internal/...` with the
+// TEST_EXCLUDE packages dropped, plus the TEST_UNIT_PKGS packages. The zero
+// filter leaves nothing out.
 type ciTestFilter struct {
 	// module is the module path the excluded import paths start with.
 	module string
@@ -1058,7 +1058,8 @@ func (f ciTestFilter) skipped(rel, test string) string {
 	if f.exclude == nil || f.unitPkgs[rel] {
 		return ""
 	}
-	listed := rel == "pkg" || rel == "cmd" || strings.HasPrefix(rel, "pkg/") || strings.HasPrefix(rel, "cmd/")
+	top, _, _ := strings.Cut(rel, "/")
+	listed := top == "pkg" || top == "cmd" || top == "internal"
 	if importPath := f.module + "/" + rel; listed && f.exclude.MatchString(importPath) {
 		return fmt.Sprintf("make test drops %s: TEST_EXCLUDE matches it and TEST_UNIT_PKGS does not list it", importPath)
 	}
