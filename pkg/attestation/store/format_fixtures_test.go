@@ -347,6 +347,7 @@ func TestStores_DeleteManifestOfAnUnsupportedVersion(t *testing.T) {
 	docs := map[string][]byte{
 		"99":     withHostManifestVersion(t, readHostManifestFixture(t, manifest.HostManifestVersion), "99"),
 		"future": futureHostManifest(t),
+		"number": withHostManifestFields(t, readHostManifestFixture(t, manifest.HostManifestVersion), map[string]any{"Version": 2}),
 	}
 	for docName, data := range docs {
 		for name, s := range fixtureStores(t, data) {
@@ -363,5 +364,30 @@ func TestStores_DeleteManifestOfAnUnsupportedVersion(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestDAOStore_RecordWithoutAManifestIsNotFound: a record whose manifest is
+// absent or null holds none, for a read and for a delete.
+func TestDAOStore_RecordWithoutAManifestIsNotFound(t *testing.T) {
+	for name, field := range map[string]string{"absent": "", "null": `,"manifest": null`} {
+		t.Run(name, func(t *testing.T) {
+			ds := newDAOTestStore(t, newDAOTestMock(t))
+			raw := []byte(`{"manifest_id":"` + hostManifestFixtureID + `"` + field + `}`)
+			err := ds.storage.Put(context.Background(), ds.manifests.EntityType(), attestationEntityID(hostManifestFixtureID), raw, ds.manifests.ShardID())
+			if err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			var nf ErrManifestNotFound
+			if _, err := ds.GetManifest(hostManifestFixtureID); !errors.As(err, &nf) {
+				t.Fatalf("GetManifest = %v, want ErrManifestNotFound", err)
+			}
+			if err := ds.DeleteManifest(hostManifestFixtureID); !errors.As(err, &nf) {
+				t.Fatalf("DeleteManifest = %v, want ErrManifestNotFound", err)
+			}
+			if list, err := ds.ListManifests(ListFilter{}); err != nil || len(list) != 0 {
+				t.Fatalf("ListManifests = %d, %v; want none", len(list), err)
+			}
+		})
 	}
 }

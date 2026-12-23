@@ -150,17 +150,26 @@ func (s *DAOStore) PutManifest(m *manifest.HostManifest) error {
 }
 
 // manifestRecordHead is the part of a stored manifest record read before
-// its full schema: the record's identity and the manifest's format version.
+// its full schema: the record's identity, and the manifest as stored, whose
+// version may have any JSON type.
 type manifestRecordHead struct {
-	ManifestID string `json:"manifest_id"`
-	Manifest   *struct {
-		Version string
-	} `json:"manifest"`
+	ManifestID string          `json:"manifest_id"`
+	Manifest   json.RawMessage `json:"manifest"`
 }
 
-// checkVersion is the manifest's CheckVersion, read from the record head.
-func (h *manifestRecordHead) checkVersion() error {
-	return (&manifest.HostManifest{Version: h.Manifest.Version}).CheckVersion()
+// hasManifest reports whether the record holds a manifest: an absent one
+// and a JSON null are none.
+func (h *manifestRecordHead) hasManifest() bool {
+	return len(h.Manifest) != 0 && string(h.Manifest) != "null"
+}
+
+// version decodes the format version of the record's manifest.
+func (h *manifestRecordHead) version() (string, error) {
+	var m struct{ Version string }
+	if err := json.Unmarshal(h.Manifest, &m); err != nil {
+		return "", quicbaas.ErrDeserializationFailed{EntityType: entityTypeAttestationManifest, Cause: err}
+	}
+	return m.Version, nil
 }
 
 // decodeManifestRecordHead decodes the head of a stored manifest record.
@@ -193,7 +202,7 @@ func (s *DAOStore) lookupManifest(id string) ([]byte, *manifestRecordHead, error
 		return nil, nil, err
 	}
 	// A hash collision or an empty record is not this manifest.
-	if head.Manifest == nil || head.ManifestID != id {
+	if !head.hasManifest() || head.ManifestID != id {
 		return nil, nil, ErrManifestNotFound{ID: id}
 	}
 	return data, head, nil
@@ -207,7 +216,11 @@ func (s *DAOStore) GetManifest(id string) (*manifest.HostManifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := head.checkVersion(); err != nil {
+	version, err := head.version()
+	if err != nil {
+		return nil, err
+	}
+	if err := (&manifest.HostManifest{Version: version}).CheckVersion(); err != nil {
 		return nil, err
 	}
 	var e AttestationManifestEntity
@@ -290,10 +303,14 @@ func (s *DAOStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, e
 	// version is read before its full schema.
 	checkVersion := func(data []byte) error {
 		head, err := decodeManifestRecordHead(data)
-		if err != nil || head.Manifest == nil {
+		if err != nil || !head.hasManifest() {
 			return nil // left to the full decode, which skips it
 		}
-		if err := head.checkVersion(); err != nil {
+		version, err := head.version()
+		if err != nil {
+			return nil // left to the full decode, which skips it
+		}
+		if err := (&manifest.HostManifest{Version: version}).CheckVersion(); err != nil {
 			return &WrappedError{Msg: "attestation/store: list manifests: manifest " + head.ManifestID, Err: err}
 		}
 		return nil
