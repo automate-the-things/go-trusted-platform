@@ -83,7 +83,7 @@ func kubeAPIWordingFindings(text string) []string {
 		}
 		for _, at := range kubeAPIClaimWord.FindAllStringIndex(sentence, -1) {
 			denial := kubeAPIDenial.FindStringSubmatch(sentence[:at[0]])
-			if denial == nil || kubeAPITurn.MatchString(denial[1]) {
+			if len(denial) != 2 || kubeAPITurn.MatchString(denial[1]) {
 				findings = append(findings, sentence)
 				break
 			}
