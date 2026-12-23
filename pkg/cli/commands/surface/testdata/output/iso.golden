@@ -1,0 +1,90 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/iso.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print pkg/cli/commands/iso.buildResult
+print pkg/cli/commands/iso.createResult
+print pkg/cli/commands/iso.customizeResult
+print pkg/cli/commands/iso.downloadResult
+print pkg/cli/commands/iso.extractResult
+print pkg/cli/commands/iso.profileGenerateResult
+print pkg/cli/commands/iso.profileListResult
+print pkg/cli/commands/iso.profileShowResult
+print pkg/cli/commands/iso.profileValidateResult
+
+result pkg/cli/commands/iso.buildResult: pkg/cli/commands/iso.buildResult
+result pkg/cli/commands/iso.createResult: pkg/cli/commands/iso.createResult
+result pkg/cli/commands/iso.customizeResult: pkg/cli/commands/iso.customizeResult
+result pkg/cli/commands/iso.downloadResult: pkg/cli/commands/iso.downloadResult
+result pkg/cli/commands/iso.extractResult: pkg/cli/commands/iso.extractResult
+result pkg/cli/commands/iso.profileGenerateResult: pkg/cli/commands/iso.profileGenerateResult
+result pkg/cli/commands/iso.profileListResult: pkg/cli/commands/iso.profileListResult
+result pkg/cli/commands/iso.profileShowResult: pkg/cli/commands/iso.profileShowResult
+result pkg/cli/commands/iso.profileValidateResult: pkg/cli/commands/iso.profileValidateResult
+
+type pkg/cli/commands/iso.buildResult
+  success bool
+  output_iso string
+  sha256 string
+  size_bytes number
+  checksum_file string omitempty
+  message string
+
+type pkg/cli/commands/iso.createResult
+  success bool
+  output_iso string
+  sha256 string
+  size_bytes number
+  message string
+
+type pkg/cli/commands/iso.customizeResult
+  success bool
+  iso_dir string
+  message string
+
+type pkg/cli/commands/iso.downloadResult
+  success bool
+  iso_path string
+  sha256 string
+  size_bytes number
+  verified bool
+  message string
+
+type pkg/cli/commands/iso.extractResult
+  success bool
+  output_dir string
+  file_count number
+  message string
+
+type pkg/cli/commands/iso.profileGenerateResult
+  success bool
+  output_file string
+  yaml string
+  message string
+
+type pkg/cli/commands/iso.profileListResult
+  success bool
+  profiles array of pkg/cli/commands/iso.profileSummary
+  message string
+
+type pkg/cli/commands/iso.profileShowResult
+  success bool
+  profile pkg/cli/commands/iso.profileSummary
+  yaml string
+  message string
+
+type pkg/cli/commands/iso.profileSummary
+  name string
+  description string
+  secure_boot bool
+  tpm_unseal bool
+  luks bool
+  fips bool
+  lockdown string
+
+type pkg/cli/commands/iso.profileValidateResult
+  success bool
+  valid bool
+  errors array of string
+  message string
