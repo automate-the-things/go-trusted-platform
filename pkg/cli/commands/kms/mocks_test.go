@@ -187,16 +187,20 @@ func (m *MockKeyManagementClient) UnwrapKey(ctx context.Context, in *pb.UnwrapKe
 
 // MockDEKManagementClient implements dekpb.DEKManagementClient for testing
 type MockDEKManagementClient struct {
-	CreateDEKFunc     func(ctx context.Context, in *dekpb.CreateDEKRequest, opts ...grpc.CallOption) (*dekpb.CreateDEKResponse, error)
-	GetDEKFunc        func(ctx context.Context, in *dekpb.GetDEKRequest, opts ...grpc.CallOption) (*dekpb.GetDEKResponse, error)
-	ListDEKsFunc      func(ctx context.Context, in *dekpb.ListDEKsRequest, opts ...grpc.CallOption) (*dekpb.ListDEKsResponse, error)
-	DeleteDEKFunc     func(ctx context.Context, in *dekpb.DeleteDEKRequest, opts ...grpc.CallOption) (*dekpb.DeleteDEKResponse, error)
-	RotateDEKFunc     func(ctx context.Context, in *dekpb.RotateDEKRequest, opts ...grpc.CallOption) (*dekpb.RotateDEKResponse, error)
-	GetDEKStatusFunc  func(ctx context.Context, in *dekpb.GetDEKStatusRequest, opts ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error)
-	SetDefaultDEKFunc func(ctx context.Context, in *dekpb.SetDefaultDEKRequest, opts ...grpc.CallOption) (*dekpb.SetDefaultDEKResponse, error)
-	// NOTE: SetDEKSafetyFunc, ClearDEKSafetyFunc require go-quicbaas API features
-	// that are not yet released. Enable with key_safety build tag.
+	CreateDEKFunc               func(ctx context.Context, in *dekpb.CreateDEKRequest, opts ...grpc.CallOption) (*dekpb.CreateDEKResponse, error)
+	GetDEKFunc                  func(ctx context.Context, in *dekpb.GetDEKRequest, opts ...grpc.CallOption) (*dekpb.GetDEKResponse, error)
+	ListDEKsFunc                func(ctx context.Context, in *dekpb.ListDEKsRequest, opts ...grpc.CallOption) (*dekpb.ListDEKsResponse, error)
+	DeleteDEKFunc               func(ctx context.Context, in *dekpb.DeleteDEKRequest, opts ...grpc.CallOption) (*dekpb.DeleteDEKResponse, error)
+	RotateDEKFunc               func(ctx context.Context, in *dekpb.RotateDEKRequest, opts ...grpc.CallOption) (*dekpb.RotateDEKResponse, error)
+	GetDEKStatusFunc            func(ctx context.Context, in *dekpb.GetDEKStatusRequest, opts ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error)
+	SetDefaultDEKFunc           func(ctx context.Context, in *dekpb.SetDefaultDEKRequest, opts ...grpc.CallOption) (*dekpb.SetDefaultDEKResponse, error)
+	SetDEKSafetyFunc            func(ctx context.Context, in *dekpb.SetDEKSafetyRequest, opts ...grpc.CallOption) (*dekpb.SetDEKSafetyResponse, error)
+	ClearDEKSafetyFunc          func(ctx context.Context, in *dekpb.ClearDEKSafetyRequest, opts ...grpc.CallOption) (*dekpb.ClearDEKSafetyResponse, error)
+	StartReencryptionFunc       func(ctx context.Context, in *dekpb.StartReencryptionRequest, opts ...grpc.CallOption) (*dekpb.StartReencryptionResponse, error)
+	GetReencryptionProgressFunc func(ctx context.Context, in *dekpb.GetReencryptionProgressRequest, opts ...grpc.CallOption) (*dekpb.GetReencryptionProgressResponse, error)
 }
+
+var _ dekpb.DEKManagementClient = (*MockDEKManagementClient)(nil)
 
 func (m *MockDEKManagementClient) CreateDEK(ctx context.Context, in *dekpb.CreateDEKRequest, opts ...grpc.CallOption) (*dekpb.CreateDEKResponse, error) {
 	if m.CreateDEKFunc != nil {
@@ -247,8 +251,33 @@ func (m *MockDEKManagementClient) SetDefaultDEK(ctx context.Context, in *dekpb.S
 	return nil, ErrMockClientOperation{Operation: "SetDefaultDEK", Reason: "not implemented"}
 }
 
-// NOTE: SetDEKSafety, ClearDEKSafety methods require go-quicbaas API features
-// that are not yet released. Enable with key_safety build tag.
+func (m *MockDEKManagementClient) SetDEKSafety(ctx context.Context, in *dekpb.SetDEKSafetyRequest, opts ...grpc.CallOption) (*dekpb.SetDEKSafetyResponse, error) {
+	if m.SetDEKSafetyFunc != nil {
+		return m.SetDEKSafetyFunc(ctx, in, opts...)
+	}
+	return nil, ErrMockClientOperation{Operation: "SetDEKSafety", Reason: "not implemented"}
+}
+
+func (m *MockDEKManagementClient) ClearDEKSafety(ctx context.Context, in *dekpb.ClearDEKSafetyRequest, opts ...grpc.CallOption) (*dekpb.ClearDEKSafetyResponse, error) {
+	if m.ClearDEKSafetyFunc != nil {
+		return m.ClearDEKSafetyFunc(ctx, in, opts...)
+	}
+	return nil, ErrMockClientOperation{Operation: "ClearDEKSafety", Reason: "not implemented"}
+}
+
+func (m *MockDEKManagementClient) StartReencryption(ctx context.Context, in *dekpb.StartReencryptionRequest, opts ...grpc.CallOption) (*dekpb.StartReencryptionResponse, error) {
+	if m.StartReencryptionFunc != nil {
+		return m.StartReencryptionFunc(ctx, in, opts...)
+	}
+	return nil, ErrMockClientOperation{Operation: "StartReencryption", Reason: "not implemented"}
+}
+
+func (m *MockDEKManagementClient) GetReencryptionProgress(ctx context.Context, in *dekpb.GetReencryptionProgressRequest, opts ...grpc.CallOption) (*dekpb.GetReencryptionProgressResponse, error) {
+	if m.GetReencryptionProgressFunc != nil {
+		return m.GetReencryptionProgressFunc(ctx, in, opts...)
+	}
+	return nil, ErrMockClientOperation{Operation: "GetReencryptionProgress", Reason: "not implemented"}
+}
 
 // MockSecretsManagementClient implements pb.SecretsManagementClient for testing
 type MockSecretsManagementClient struct {
