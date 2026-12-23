@@ -255,10 +255,6 @@ const (
 
 	authFactorPEPTimeout = 5 * time.Second
 
-	// authFactorMaxRolePages bounds the pages of a role listing the
-	// handlers follow; a longer listing is a fault and refuses.
-	authFactorMaxRolePages = 100
-
 	// authFactorRolePageSize is the page size a role listing asks for: a
 	// last page that holds fewer roles proves the listing complete.
 	authFactorRolePageSize = 100
@@ -776,13 +772,17 @@ func enrollRoleUsable(value string, roles []sdkiam.Role) bool {
 // roles collected: a backend that cuts its listing short answers a full page
 // with no token, and a role past it must not read as absent. A listing error,
 // a nil page, a repeated page token, a page that says more follow with no
-// token, a last page that does not prove the listing complete, or more than
-// authFactorMaxRolePages pages is an error.
+// token, or a last page that does not prove the listing complete is an error.
+// Distinct page tokens are followed until the listing ends: the repeated-token
+// check and the deadline of ctx (authFactorPEPTimeout) bound it.
 func listAllRoles(ctx context.Context, dir AuthFactorDirectory, tenantID string) ([]sdkiam.Role, error) {
 	var all []sdkiam.Role
 	token := ""
 	seen := map[string]bool{}
-	for page := 0; page < authFactorMaxRolePages; page++ {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		resp, err := dir.ListRoles(ctx, tenantID, &sdkiam.ListRolesRequest{
 			PageSize:      authFactorRolePageSize,
 			PageToken:     token,
@@ -811,7 +811,6 @@ func listAllRoles(ctx context.Context, dir AuthFactorDirectory, tenantID string)
 		seen[next] = true
 		token = next
 	}
-	return nil, ErrAuthFactorRoleListing{Reason: "more than the page limit"}
 }
 
 // oidCommonName, oidOrganizationalUnit and oidSubjectAltName are the X.509
