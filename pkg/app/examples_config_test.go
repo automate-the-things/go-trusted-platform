@@ -103,7 +103,6 @@ func TestLoadExampleConfigRefusesBadDocuments(t *testing.T) {
 	}
 }
 
-
 // documentationPrefixes are the ranges set aside for documentation: the three
 // RFC 5737 IPv4 blocks and the RFC 3849 IPv6 block. No host answers there, so a
 // server example must not forward to them or publish a record in them.
