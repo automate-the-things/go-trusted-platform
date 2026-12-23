@@ -27,8 +27,6 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/kubemap"
 )
 
 // Object is one Kubernetes object read from a manifest, a rendered chart or a
@@ -177,7 +175,8 @@ func objectsAt(source string, doc int, fields map[string]any, depth int) ([]Obje
 
 // listEnvelope is true when an apiVersion and kind name a Kubernetes list
 // envelope, by exact API identity: the generic v1 List; a typed list
-// (PodList, apps DeploymentList) of a built-in kind of its group; or a custom
+// Kubernetes itself serves at that version (builtinList: PodList, apps/v1
+// DeploymentList, networking.k8s.io/v1 ServiceCIDRList); or a custom
 // resource's typed list whose items identify themselves as its members
 // (membersIdentify). The group alone proves nothing: a custom resource of a
 // .k8s.io group may end in List, and a custom AllowList, with empty items or
@@ -186,67 +185,14 @@ func listEnvelope(apiVersion, kind string, items any) bool {
 	if apiVersion == "v1" && kind == "List" {
 		return true
 	}
-	member, ok := strings.CutSuffix(kind, "List")
-	if !ok || member == "" {
+	if builtinList(apiVersion, kind) {
+		return true
+	}
+	member, ok := cutListSuffix(kind)
+	if !ok {
 		return false
 	}
-	group := ""
-	if i := strings.LastIndex(apiVersion, "/"); i >= 0 {
-		group = apiVersion[:i]
-	}
-	if builtinListMember(group, member) {
-		return true
-	}
 	return membersIdentify(apiVersion, member, items)
-}
-
-// builtinListMember is true when group and kind name a kind Kubernetes
-// itself serves, so that kind+"List" of the group is its typed list: a kind
-// the assessment's table knows, or another built-in kind of a built-in group.
-func builtinListMember(group, kind string) bool {
-	if _, _, ok := kubemap.Lookup(apiVersionOf(group), kind); ok {
-		return true
-	}
-	return builtinKinds[group+"/"+kind]
-}
-
-func apiVersionOf(group string) string {
-	if group == "" {
-		return "v1"
-	}
-	return group + "/v1"
-}
-
-// builtinKinds is the built-in kinds, by group and kind, the assessment's
-// table does not list, whose typed lists an export may hold.
-var builtinKinds = map[string]bool{
-	"/Node":                                   true,
-	"/Event":                                  true,
-	"/Endpoints":                              true,
-	"/PersistentVolume":                       true,
-	"/ReplicationController":                  true,
-	"/LimitRange":                             true,
-	"/ResourceQuota":                          true,
-	"/PodTemplate":                            true,
-	"/ComponentStatus":                        true,
-	"apps/ReplicaSet":                         true,
-	"apps/ControllerRevision":                 true,
-	"discovery.k8s.io/EndpointSlice":          true,
-	"events.k8s.io/Event":                     true,
-	"coordination.k8s.io/Lease":               true,
-	"networking.k8s.io/IngressClass":          true,
-	"apiregistration.k8s.io/APIService":       true,
-	"storage.k8s.io/CSIDriver":                true,
-	"storage.k8s.io/CSINode":                  true,
-	"storage.k8s.io/VolumeAttachment":         true,
-	"storage.k8s.io/CSIStorageCapacity":       true,
-	"flowcontrol.apiserver.k8s.io/FlowSchema": true,
-	"flowcontrol.apiserver.k8s.io/PriorityLevelConfiguration":       true,
-	"certificates.k8s.io/CertificateSigningRequest":                 true,
-	"admissionregistration.k8s.io/ValidatingWebhookConfiguration":   true,
-	"admissionregistration.k8s.io/MutatingWebhookConfiguration":     true,
-	"admissionregistration.k8s.io/ValidatingAdmissionPolicy":        true,
-	"admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding": true,
 }
 
 // membersIdentify is true when items is the explicit list-kind information
