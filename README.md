@@ -19,7 +19,7 @@ The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, 
 Key capabilities include:
 
 - **Certificate Authority** - Full X.509 PKI with ACME server/client, CRL management, and cross-signing
-- **Key Management** - PKCS #8, PKCS #11, TPM 2.0 and Cloud KMS/HSM key storage (PKCS #8 is built in by default; the `WITH_*` options in the [Makefile](Makefile) add the others)
+- **Key Management** - PKCS #8, PKCS #11, TPM 2.0 and Cloud KMS/HSM key storage (PKCS #8 and TPM 2.0 are always built in; `WITH_PKCS11`, `WITH_AWS_KMS`, `WITH_GCP_KMS`, `WITH_AZURE_KV` and `WITH_VAULT` in the [Makefile](Makefile) add the others)
 - **TPM 2.0** - Hardware-backed security with attestation, sealing, and device identity
 - **Web Services** - HTTP/1-3, TLS 1.3, REST API, WebAuthn/FIDO2, and OAuth2/OIDC/JWT authentication
 - **SDN Controller** - OVS/OpenFlow with 802.1X certificate-based network access
@@ -52,7 +52,9 @@ All platform services are exposed via multiple protocols for seamless integratio
 | MCP | HTTP | 9445 | AI/LLM tool integration |
 | Unix | Socket | /run/platformd.sock | Local IPC, CLI |
 
-These are the defaults of `platformd serve`, overridable with `--rest-port`, `--grpc-port`, `--quic-port`, and `--mcp-port`. Every listener binds `127.0.0.1` unless its `--<transport>-bind-host` flag or `daemon.<transport>.bind-host` key names another address (see [docs/daemon/cli.md](docs/daemon/cli.md)).
+These are the defaults of `platformd serve`, overridable with `--rest-port`, `--grpc-port`, `--quic-port`, and `--mcp-port`. Each of these listeners binds `127.0.0.1` unless its `--<transport>-bind-host` flag or `daemon.<transport>.bind-host` key names another address (see [docs/daemon/cli.md](docs/daemon/cli.md)).
+
+When the configuration has a `webservices` section, as the single-node profile does, the web service serves REST on its own `tls-port` and `--rest-port` does not apply. A web service with no `bind-host` listens on every interface.
 
 The protocols share the same services, but some operations are not available on every protocol; [docs/daemon/cli.md](docs/daemon/cli.md) lists differences. The platform daemon starts the protocol servers that your configuration and flags enable.
 
@@ -91,8 +93,9 @@ The included [Makefile](Makefile) provides automated builds on 64-bit x86 Debian
     # Build the static platform binaries into bin/
     make build
 
-    # Build platform binaries, docker images, and ISOs
-    make release-local
+    # Build the installer ISO bin/trusted-platform.iso with the platformctl
+    # that make build made
+    make isos
 
     # Cut an internal alpha from main: signed, annotated vX.Y.Z-alpha and
     # sdk/go/vX.Y.Z-alpha tags (docs/sdk/engineering.md §1)
@@ -154,7 +157,17 @@ sudo ./bin/platformctl ca info
 sudo ./bin/platformctl tpm info
 ```
 
-If you add a `barrier` section to the configuration, the daemon waits at its first start until you run `sudo ./bin/platformctl init`. The REST API is described in [docs/web/api.md](docs/web/api.md).
+If you add a `barrier` section to the configuration, the daemon waits at its first start until you initialize it:
+
+```bash
+# Both PINs are required. The bundle holds the administrator's certificate and
+# private key, and is returned only once
+sudo ./bin/platformctl init --so-pin <so-pin> --user-pin <user-pin> --admin-bundle admin.pem
+```
+
+Keep the user PIN: with the default barrier strategy you unseal with it after each restart, as described in [docs/barrier/user.md](docs/barrier/user.md#unsealing-after-a-restart).
+
+The REST API is described in [docs/web/api.md](docs/web/api.md).
 
 
 ## SDK Integration
