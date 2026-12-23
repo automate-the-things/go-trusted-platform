@@ -4513,6 +4513,7 @@ func buildWebServiceCertTarget(ctx context.Context, wsName string, wsConfig *v1.
 				&tls.Config{
 					RootCAs:    caPool,
 					ServerName: serverName,
+					MinVersion: tls.VersionTLS13,
 				},
 			)
 			if dialErr != nil {
