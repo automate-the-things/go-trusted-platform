@@ -915,7 +915,7 @@ func (s *Service) ListEntityTypes(ctx context.Context, req *platformv1.ListEntit
 	}
 
 	// Discover entity types dynamically from QuicBaaS
-	entityTypeNames, _, _, err := client.ListEntityTypes(ctx, 1000, "")
+	entityTypeNames, err := listAllEntityTypes(ctx, client)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "failed to list entity types: "+err.Error())
 	}
@@ -982,7 +982,7 @@ func (s *Service) DumpEntityType(req *platformv1.DumpEntityTypeRequest, stream p
 		entityTypes = []string{req.EntityType}
 	} else {
 		// Discover entity types dynamically from QuicBaaS
-		discoveredTypes, _, _, listErr := client.ListEntityTypes(ctx, 1000, "")
+		discoveredTypes, listErr := listAllEntityTypes(ctx, client)
 		if listErr != nil {
 			return status.Error(codes.Internal, "failed to list entity types: "+listErr.Error())
 		}
@@ -1064,6 +1064,33 @@ func (s *Service) getQuicBaaSClient() (quicbaas.ClientInterface, string, error) 
 	datastorePath := dbFactory.DataDir()
 
 	return client, datastorePath, nil
+}
+
+// entityTypePageSize is the page size used to discover entity types.
+const entityTypePageSize = 1000
+
+// listAllEntityTypes pages through every entity type the client reports.
+// A next-page token that was already seen is refused, so a faulty server
+// cannot keep the loop going.
+func listAllEntityTypes(ctx context.Context, client quicbaas.ClientInterface) ([]string, error) {
+	var all []string
+	seen := make(map[string]struct{})
+	pageToken := ""
+	for {
+		names, nextToken, _, err := client.ListEntityTypes(ctx, entityTypePageSize, pageToken)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, names...)
+		if nextToken == "" {
+			return all, nil
+		}
+		if _, dup := seen[nextToken]; dup {
+			return nil, fmt.Errorf("entity type page token %q repeated", nextToken)
+		}
+		seen[nextToken] = struct{}{}
+		pageToken = nextToken
+	}
 }
 
 // Helper functions

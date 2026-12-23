@@ -17,7 +17,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -608,4 +611,164 @@ func (m *nilClientMockFactory) IsStarted() bool {
 
 func (m *nilClientMockFactory) IsClosed() bool {
 	return false
+}
+
+// pagingMockClient serves entity types and entities in pages, which the
+// plain MockClient never does. A page token is the index of the next page.
+type pagingMockClient struct {
+	*quicbaas.MockClient
+
+	// typePages are the pages ListEntityTypes returns, in order.
+	typePages [][]string
+	// typeTokens, when set, replaces the next-page token after each type page.
+	typeTokens []string
+	// entityPages are the pages List returns for each entity type.
+	entityPages map[string][][]*service.Entity
+	// failEntityPage makes List fail on that page index for the entity type.
+	failEntityPage map[string]int
+}
+
+func pageIndex(token string) int {
+	i, err := strconv.Atoi(token)
+	if err != nil {
+		return 0
+	}
+	return i
+}
+
+func nextPageToken(i, n int) string {
+	if i+1 >= n {
+		return ""
+	}
+	return strconv.Itoa(i + 1)
+}
+
+func (c *pagingMockClient) ListEntityTypes(_ context.Context, _ int, pageToken string) ([]string, string, int, error) {
+	i := pageIndex(pageToken)
+	if i >= len(c.typePages) {
+		return nil, "", 0, nil
+	}
+	next := nextPageToken(i, len(c.typePages))
+	if c.typeTokens != nil {
+		next = c.typeTokens[i]
+	}
+	return c.typePages[i], next, len(c.typePages[i]), nil
+}
+
+func (c *pagingMockClient) List(_ context.Context, entityType string, _ uint64, pageToken string, _ uint64) ([]*service.Entity, string, error) {
+	i := pageIndex(pageToken)
+	if fail, ok := c.failEntityPage[entityType]; ok && fail == i {
+		return nil, "", errors.New("list page failed")
+	}
+	pages := c.entityPages[entityType]
+	if i >= len(pages) {
+		return nil, "", nil
+	}
+	return pages[i], nextPageToken(i, len(pages)), nil
+}
+
+// pagingMockFactory hands out a pagingMockClient.
+type pagingMockFactory struct {
+	*quicbaas.MockFactory
+	client *pagingMockClient
+}
+
+func (f *pagingMockFactory) QuicBaaSClient() quicbaas.ClientInterface {
+	return f.client
+}
+
+func newPagingService(t *testing.T, client *pagingMockClient) *Service {
+	t.Helper()
+	ctx := context.Background()
+	mockFactory := quicbaas.NewMockFactory()
+	if err := mockFactory.Start(ctx); err != nil {
+		t.Fatalf("failed to start mock factory: %v", err)
+	}
+	t.Cleanup(func() { _ = mockFactory.Stop(ctx) })
+	client.MockClient = mockFactory.MockClient()
+	svc, err := NewService(DefaultConfig(), WithQuicBaaSFactory(&pagingMockFactory{MockFactory: mockFactory, client: client}))
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	return svc
+}
+
+func entityPage(ids ...uint64) []*service.Entity {
+	page := make([]*service.Entity, 0, len(ids))
+	for _, id := range ids {
+		page = append(page, &service.Entity{ID: id, Data: []byte(`{}`)})
+	}
+	return page
+}
+
+func TestListEntityTypes_AllTypePages(t *testing.T) {
+	svc := newPagingService(t, &pagingMockClient{
+		typePages: [][]string{{"users", "devices"}, {"zones"}, {"keys"}},
+		entityPages: map[string][][]*service.Entity{
+			"users": {entityPage(1, 2)},
+			"zones": {entityPage(1)},
+			"keys":  {entityPage(1), entityPage(2)},
+		},
+	})
+
+	resp, err := svc.ListEntityTypes(context.Background(), &platformv1.ListEntityTypesRequest{})
+	if err != nil {
+		t.Fatalf("ListEntityTypes failed: %v", err)
+	}
+	var names []string
+	for _, et := range resp.EntityTypes {
+		names = append(names, et.Name)
+	}
+	want := []string{"users", "devices", "zones", "keys"}
+	if len(names) != len(want) {
+		t.Fatalf("entity types = %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("entity types = %v, want %v", names, want)
+		}
+	}
+	if resp.TotalEntities != 5 {
+		t.Errorf("TotalEntities = %d, want 5", resp.TotalEntities)
+	}
+	if resp.ActiveTypes != 3 {
+		t.Errorf("ActiveTypes = %d, want 3", resp.ActiveTypes)
+	}
+}
+
+func TestDumpEntityType_AllTypePages(t *testing.T) {
+	svc := newPagingService(t, &pagingMockClient{
+		typePages: [][]string{{"users"}, {"zones"}},
+		entityPages: map[string][][]*service.Entity{
+			"users": {entityPage(1)},
+			"zones": {entityPage(7), entityPage(8)},
+		},
+	})
+
+	stream := &mockDumpStream{ctx: context.Background()}
+	if err := svc.DumpEntityType(&platformv1.DumpEntityTypeRequest{}, stream); err != nil {
+		t.Fatalf("DumpEntityType failed: %v", err)
+	}
+	got := map[string]int{}
+	for _, r := range stream.responses {
+		got[r.EntityType]++
+	}
+	if got["users"] != 1 || got["zones"] != 2 || len(stream.responses) != 3 {
+		t.Errorf("dumped per type = %v (%d responses), want users:1 zones:2", got, len(stream.responses))
+	}
+}
+
+func TestListEntityTypes_RepeatedTokenRefused(t *testing.T) {
+	svc := newPagingService(t, &pagingMockClient{
+		typePages:  [][]string{{"users"}, {"zones"}},
+		typeTokens: []string{"1", "1"},
+	})
+
+	if _, err := svc.ListEntityTypes(context.Background(), &platformv1.ListEntityTypesRequest{}); err == nil {
+		t.Fatal("expected an error for a repeated page token")
+	}
+	stream := &mockDumpStream{ctx: context.Background()}
+	if err := svc.DumpEntityType(&platformv1.DumpEntityTypeRequest{}, stream); err == nil {
+		t.Fatal("expected DumpEntityType to refuse a repeated page token")
+	}
 }
