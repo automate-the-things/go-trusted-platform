@@ -729,8 +729,6 @@ func spdmChainLeaf(chain []byte, h crypto.Hash) (*x509.Certificate, error) {
 	return certs[len(certs)-1], nil
 }
 
-// spdmVerifySignature checks sig over digest with the leaf key pub, which
-// must be of the kind and size key names.
 // spdmCheckIssuer checks that certs[i] signed certs[i+1] and was authorized
 // to: it is a CA, its key usage (if it states one) allows signing
 // certificates, and no more intermediates follow it than its path length
@@ -759,6 +757,8 @@ func spdmCheckIssuer(certs []*x509.Certificate, i int) error {
 	return nil
 }
 
+// spdmVerifySignature checks sig over digest with the leaf key pub, which
+// must be of the kind and size key names.
 func spdmVerifySignature(pub any, key spdmAsymKey, h crypto.Hash, digest, sig []byte) error {
 	if key.curve != nil {
 		ec, ok := pub.(*ecdsa.PublicKey)
