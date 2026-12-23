@@ -343,6 +343,32 @@ func TestAssess_ClusterScopedOwnerFolds(t *testing.T) {
 	}
 }
 
+// Two omitted namespaces do not prove a shared one: a Namespace that names a
+// Deployment without a namespace as its controller is listed and counted, as
+// a cluster-scoped object cannot have a namespaced owner; so is a Pod under
+// such an owner, whose namespace is not proven either.
+func TestAssess_OmittedNamespacesDoNotFold(t *testing.T) {
+	in := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, uid: d-1}\n" +
+		"spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {containers: [{name: c, image: c:1}]}}}\n---\n" +
+		"apiVersion: v1\nkind: Namespace\nmetadata: {name: shop, uid: n-1, " +
+		"ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: d-1, controller: true}]}\n---\n" +
+		"apiVersion: v1\nkind: Pod\nmetadata: {name: p, uid: p-1, " +
+		"ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: d-1, controller: true}]}\n" +
+		"spec: {containers: [{name: c, image: c:1}]}\n"
+	rep := assessReport(t, writeFile(t, t.TempDir(), "omitted.yaml", in))
+	if len(rep.Objects) != 3 {
+		t.Fatalf("listed %d objects, want the Deployment, Namespace and Pod: %+v", len(rep.Objects), rep.Objects)
+	}
+	for _, o := range rep.Objects {
+		if len(o.Owned) != 0 {
+			t.Errorf("%s %s owns %d objects", o.Kind, o.Name, len(o.Owned))
+		}
+	}
+	if n := rep.Summary.Native + rep.Summary.APIFront + rep.Summary.FullKubernetes + rep.Summary.Unsupported; n != 3 {
+		t.Errorf("summary %+v counts %d objects, want 3", rep.Summary, n)
+	}
+}
+
 // An object is folded only under an owner that is surely the one that made
 // it; otherwise it is listed and counted itself.
 func TestAssess_OwnerNotSurelyFoundIsListed(t *testing.T) {
