@@ -1094,7 +1094,7 @@ func (app *App) ServiceRegistry() (*service.Registry, error) {
 	if !ok {
 		return nil, &MessageError{Msg: fmt.Sprintf("device service requires QuicBaaS factory, got %T", app.daoFactory)}
 	}
-	deviceDatastore := device.NewDatastore(dbFactory.Client(), app.Logger)
+	deviceDatastore := device.NewDatastoreWithDAOs(dbFactory.Client(), dbFactory, app.Logger)
 	deviceService, err := device.NewService(deviceDatastore)
 	if err != nil {
 		return nil, err
