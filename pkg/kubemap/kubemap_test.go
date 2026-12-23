@@ -1,0 +1,477 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build kubernetes
+
+package kubemap
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+var update = flag.Bool("update", false, "rewrite the generated tables in docs/kubernetes-assess/engineering.md")
+
+const (
+	architectureDoc = "../../docs/kubernetes/architecture.md"
+	engineeringDoc  = "../../docs/kubernetes-assess/engineering.md"
+)
+
+func doc(t testing.TB, y string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := yaml.Unmarshal([]byte(y), &m); err != nil {
+		t.Fatalf("test document: %v", err)
+	}
+	return m
+}
+
+// tableRows is the first column of every body row of the markdown table that
+// follows the line header, up to the first line that is not a table row.
+func tableRows(t *testing.T, text, header string) []string {
+	t.Helper()
+	i := strings.Index(text, header+"\n")
+	if i < 0 {
+		t.Fatalf("%s: no table %q", architectureDoc, header)
+	}
+	lines := strings.Split(text[i:], "\n")
+	var rows []string
+	for _, l := range lines[2:] {
+		if !strings.HasPrefix(l, "|") {
+			break
+		}
+		rows = append(rows, strings.TrimSpace(strings.Split(l, "|")[1]))
+	}
+	if len(rows) == 0 {
+		t.Fatalf("%s: table %q has no rows", architectureDoc, header)
+	}
+	return rows
+}
+
+// architectureRows is every row of §7 (the mapping table) and of the §6.3
+// table of what the API front does not serve.
+func architectureRows(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(architectureDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	return append(tableRows(t, text, "| Kubernetes kind or field | Native concept |"),
+		tableRows(t, text, "| Feature | Behaviour |")...)
+}
+
+func ruleOfRow(row string) *Rule {
+	for _, r := range Rules {
+		for _, x := range r.Rows {
+			if x == row {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+func TestRules_EveryArchitectureRowHasARule(t *testing.T) {
+	seen := map[string]bool{}
+	for _, row := range architectureRows(t) {
+		if ruleOfRow(row) == nil {
+			t.Errorf("architecture row %q has no rule", row)
+		}
+		seen[row] = true
+	}
+	for _, r := range Rules {
+		if r.Concept == "" || len(r.Rows) == 0 {
+			t.Errorf("rule %q has no concept or reason", r.Name())
+		}
+	}
+	// Every row has a test case below.
+	for _, c := range rowCases {
+		delete(seen, c.row)
+	}
+	for row := range seen {
+		t.Errorf("architecture row %q has no case in rowCases", row)
+	}
+}
+
+const podOf = `apiVersion: v1
+kind: Pod
+metadata: {name: p}
+spec:
+  containers: [{name: c, image: i}]
+`
+
+func podWith(spec string) string { return podOf + spec }
+
+const deploy = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: d}
+spec:
+  selector: {matchLabels: {app: d}}
+  template:
+    metadata: {labels: {app: d}}
+    spec:
+      containers: [{name: c, image: i}]
+`
+
+func svc(spec string) string {
+	return "apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: 80}]\n" + spec
+}
+
+// rowCases is one object per row of the two architecture tables: the row's
+// rule must match it, with the row's class.
+var rowCases = []struct {
+	row  string
+	doc  string
+	path string
+	want Class
+}{
+	{"Namespace", "apiVersion: v1\nkind: Namespace\nmetadata: {name: n}\n", "kind", Native},
+	{"Pod", podOf, "kind", Native},
+	{"Pod `containers[]`, sidecars", podOf, "spec.containers", Native},
+	{"`initContainers`", podWith("  initContainers: [{name: i, image: i}]\n"), "spec.initContainers", Native},
+	{"liveness, readiness and startup probes", "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, readinessProbe: {httpGet: {port: 80}}}]\n", "spec.containers[c].readinessProbe", Native},
+	{"`restartPolicy`", podWith("  restartPolicy: OnFailure\n"), "spec.restartPolicy", Native},
+	{"Deployment `replicas`", deploy + "  replicas: 3\n", "spec.replicas", Native},
+	{"Deployment `strategy` RollingUpdate (`maxSurge`, `maxUnavailable`)", deploy + "  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1}}\n", "spec.strategy.rollingUpdate", Native},
+	{"Deployment `strategy` Recreate, blue/green, canary", deploy + "  strategy: {type: Recreate}\n", "spec.strategy.type", Native},
+	{"revision history, rollback", deploy + "  revisionHistoryLimit: 5\n", "spec.revisionHistoryLimit", Native},
+	{"StatefulSet", "apiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: s}\nspec: {serviceName: s}\n", "kind", Native},
+	{"DaemonSet", "apiVersion: apps/v1\nkind: DaemonSet\nmetadata: {name: d}\n", "kind", Native},
+	{"DaemonSets", "apiVersion: apps/v1\nkind: DaemonSet\nmetadata: {name: d}\n", "kind", Native},
+	{"Job, CronJob", "apiVersion: batch/v1\nkind: CronJob\nmetadata: {name: c}\nspec: {schedule: '* * * * *'}\n", "spec.schedule", Native},
+	{"HorizontalPodAutoscaler", "apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec: {maxReplicas: 3}\n", "kind", Native},
+	{"Metrics API and HorizontalPodAutoscaler", "apiVersion: autoscaling/v1\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\n", "kind", Native},
+	{"ConfigMap, `envFrom`, config volume", podWith("  volumes: [{name: v, configMap: {name: m}}]\n"), "spec.volumes[v].configMap", Native},
+	{"Secret, secret volume", podWith("  volumes: [{name: v, secret: {secretName: s}}]\n"), "spec.volumes[v].secret", Native},
+	{"`resources.requests` and `limits`", "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, resources: {limits: {cpu: 1}}}]\n", "spec.containers[c].resources", Native},
+	{"`nodeSelector`, node affinity", podWith("  nodeSelector: {zone: a}\n"), "spec.nodeSelector", Native},
+	{"pod affinity and anti-affinity", podWith("  affinity: {podAntiAffinity: {}}\n"), "spec.affinity.podAntiAffinity", Native},
+	{"`topologySpreadConstraints`", podWith("  topologySpreadConstraints: [{maxSkew: 1}]\n"), "spec.topologySpreadConstraints", Native},
+	{"taints, tolerations, cordon, drain", podWith("  tolerations: [{key: k}]\n"), "spec.tolerations", Native},
+	{"PriorityClass, preemption", "apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: p}\nvalue: 10\n", "kind", Native},
+	{"PriorityClass preemption, user-set taints", podWith("  priorityClassName: high\n"), "spec.priorityClassName", Native},
+	{"Service ClusterIP", svc(""), "kind", Native},
+	{"headless Service", svc("  clusterIP: None\n"), "spec.clusterIP", Native},
+	{"Service LoadBalancer", svc("  type: LoadBalancer\n"), "spec.type", Native},
+	{"Service NodePort", svc("  type: NodePort\n"), "spec.type", FullKubernetes},
+	{"NodePort", "apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  type: LoadBalancer\n  ports: [{name: web, port: 80, nodePort: 30080}]\n", "spec.ports[web].nodePort", FullKubernetes},
+	{"Ingress, Gateway API HTTPRoute", "apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata: {name: r}\nspec: {}\n", "kind", Native},
+	{"NetworkPolicy", "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: n}\nspec: {}\n", "kind", Native},
+	{"PersistentVolumeClaim, StorageClass", "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: s}\nreclaimPolicy: Delete\n", "kind", Native},
+	{"`emptyDir`", podWith("  volumes: [{name: v, emptyDir: {}}]\n"), "spec.volumes[v].emptyDir", Native},
+	{"`hostPath`, `hostNetwork`, `hostPID`, `privileged`", podWith("  hostPID: true\n"), "spec.hostPID", FullKubernetes},
+	{"`privileged`, `hostPath`, `hostNetwork`, `hostPID`, host ports, added device access", "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, ports: [{containerPort: 80, hostPort: 80}]}]\n", "spec.containers[c].ports[0].hostPort", FullKubernetes},
+	{"ServiceAccount", podWith("  serviceAccountName: sa\n"), "spec.serviceAccountName", Native},
+	{"projected service-account token", podWith("  volumes: [{name: t, projected: {sources: [{serviceAccountToken: {path: t}}]}}]\n"), "spec.volumes[t].projected.sources[0].serviceAccountToken", Native},
+	{"Role, ClusterRole, bindings", "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: b}\nroleRef: {}\n", "kind", APIFront},
+	{"PodDisruptionBudget", "apiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata: {name: p}\nspec: {minAvailable: 1}\n", "kind", Native},
+	{"PodSecurity admission, image policy", podWith("  securityContext: {runAsNonRoot: true}\n"), "spec.securityContext.runAsNonRoot", Native},
+	{"CustomResourceDefinition, operators", "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: c}\nspec: {}\n", "kind", APIFront},
+	{"RuntimeClass", podWith("  runtimeClassName: kata\n"), "spec.runtimeClassName", Native},
+	{"Third-party CNI and CSI drivers, device plugins", "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, image: i, resources: {limits: {nvidia.com/gpu: 1}}}]\n", "spec.containers[c].resources.limits.nvidia.com/gpu", FullKubernetes},
+	{"Node-level APIs (node proxy, kubelet configuration, static Pods)", "apiVersion: v1\nkind: Node\nmetadata: {name: n}\nspec: {}\n", "kind", FullKubernetes},
+}
+
+func TestRules_EachRow(t *testing.T) {
+	for _, c := range rowCases {
+		t.Run(c.row, func(t *testing.T) {
+			r := ruleOfRow(c.row)
+			if r == nil {
+				t.Fatalf("no rule for row %q", c.row)
+			}
+			findings := Walk(doc(t, c.doc))
+			var got *Finding
+			for i := range findings {
+				if findings[i].Path == c.path {
+					got = &findings[i]
+				}
+			}
+			if got == nil {
+				t.Fatalf("no finding at %s: %+v", c.path, findings)
+			}
+			if got.Row != r.Name() || got.Class != c.want || got.Reason != r.Concept {
+				t.Errorf("finding %+v; want row %q class %s reason %q", *got, r.Name(), c.want, r.Concept)
+			}
+		})
+	}
+}
+
+func findingAt(findings []Finding, path string) (Finding, bool) {
+	for _, f := range findings {
+		if f.Path == path {
+			return f, true
+		}
+	}
+	return Finding{}, false
+}
+
+func TestWalk_UnknownFieldIsNamed(t *testing.T) {
+	d := doc(t, deploy+"  frobnicate: true\n")
+	class, findings := Classify(d)
+	f, ok := findingAt(findings, "spec.frobnicate")
+	if !ok {
+		t.Fatalf("unknown field not named: %+v", findings)
+	}
+	if f.Class == Native || class == Native || f.Row != rUnknownField.Name() {
+		t.Errorf("unknown field %+v, object %s: want not native", f, class)
+	}
+
+	// An unknown field deep in a Pod template is named with its full path.
+	d = doc(t, strings.Replace(deploy, "{name: c, image: i}", "{name: c, image: i, gpuShare: 2}", 1))
+	if _, ok := findingAt(Walk(d), "spec.template.spec.containers[c].gpuShare"); !ok {
+		t.Errorf("deep unknown field not named: %+v", Walk(d))
+	}
+}
+
+func TestWalk_UnknownKindIsNotNative(t *testing.T) {
+	cases := map[string]Class{
+		"apiVersion: apps/v1\nkind: Frobnicator\n":                       FullKubernetes,
+		"apiVersion: v1\nkind: Frobnicator\n":                            FullKubernetes,
+		"apiVersion: cert-manager.io/v1\nkind: Certificate\n":            APIFront,
+		"apiVersion: cluster.x-k8s.io/v1beta1\nkind: Cluster\n":          APIFront,
+		"apiVersion: extensions/v1beta1\nkind: Deployment\n":             Unsupported,
+		"apiVersion: apps/v1beta2\nkind: Deployment\n":                   Unsupported,
+		"apiVersion: autoscaling/v2beta2\nkind: HorizontalPodAutoscaler": Unsupported,
+		"kind: Deployment\n":                                             Unsupported,
+		"apiVersion: v1\n":                                               Unsupported,
+	}
+	for y, want := range cases {
+		class, findings := Classify(doc(t, y))
+		if class != want || len(findings) != 1 {
+			t.Errorf("%q: %s %+v; want %s", y, class, findings, want)
+		}
+	}
+}
+
+func TestWalk_WorstClassWins(t *testing.T) {
+	d := doc(t, podWith("  priorityClassName: high\n  hostNetwork: true\n  dnsConfig: {}\n  os: {name: windows}\n"))
+	class, findings := Classify(d)
+	if class != Unsupported {
+		t.Errorf("class %s; want unsupported", class)
+	}
+	// Every finding is reported, not only the deciding one.
+	want := map[string]Class{
+		"kind": Native, "spec.containers": Native, "spec.priorityClassName": Native,
+		"spec.hostNetwork": FullKubernetes, "spec.dnsConfig": APIFront, "spec.os.name": Unsupported,
+	}
+	for p, c := range want {
+		f, ok := findingAt(findings, p)
+		if !ok || f.Class != c {
+			t.Errorf("%s: %+v (found %v); want %s", p, f, ok, c)
+		}
+	}
+	if f, _ := findingAt(findings, "spec.priorityClassName"); f.Note == "" {
+		t.Error("a harmless lost effect carries no note")
+	}
+	if Worst(nil) != Native {
+		t.Error("Worst of nothing is not native")
+	}
+}
+
+func TestWalk_PathNamesTheListElement(t *testing.T) {
+	d := doc(t, `apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: agent}
+spec:
+  template:
+    spec:
+      containers:
+        - {name: web, image: w}
+        - {name: shell, image: s, securityContext: {privileged: true}}
+        - {image: x, securityContext: {capabilities: {add: [NET_ADMIN]}}}
+      volumes: [{name: root, hostPath: {path: /}}]
+`)
+	class, findings := Classify(d)
+	if class != FullKubernetes {
+		t.Errorf("class %s; want full-kubernetes", class)
+	}
+	for _, p := range []string{
+		"spec.template.spec.containers[shell].securityContext.privileged",
+		"spec.template.spec.containers[2].securityContext.capabilities.add",
+		"spec.template.spec.volumes[root].hostPath",
+	} {
+		if f, ok := findingAt(findings, p); !ok || f.Row != rHost.Name() {
+			t.Errorf("%s: %+v (found %v)", p, f, ok)
+		}
+	}
+}
+
+// What Kubernetes fills in itself in a live cluster changes nothing, and
+// "off" values of host fields are not host access.
+func TestWalk_DefaultsAreNative(t *testing.T) {
+	d := doc(t, `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: d, namespace: n, uid: u, resourceVersion: "1", generation: 1, creationTimestamp: x, annotations: {a: b}}
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 600
+  revisionHistoryLimit: 10
+  selector: {matchLabels: {app: d}}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 25%, maxUnavailable: 25%}}
+  template:
+    metadata: {labels: {app: d}, creationTimestamp: null}
+    spec:
+      containers:
+        - name: c
+          image: i
+          imagePullPolicy: IfNotPresent
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+          resources: {requests: {cpu: 100m, memory: 64Mi, hugepages-2Mi: 1Gi}}
+          securityContext: {privileged: false, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+          ports: [{containerPort: 8080, protocol: TCP}]
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      terminationGracePeriodSeconds: 30
+      hostNetwork: false
+      enableServiceLinks: false
+status: {replicas: 1}
+`)
+	class, findings := Classify(d)
+	if class != Native {
+		t.Errorf("class %s; want native: %+v", class, findings)
+	}
+	for _, f := range findings {
+		if f.Note != "" {
+			t.Errorf("unexpected note %+v", f)
+		}
+	}
+}
+
+func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
+	class, findings := Classify(doc(t, "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec: {containers: oops}\n"))
+	if f, ok := findingAt(findings, "spec.containers"); class != Unsupported || !ok {
+		t.Errorf("class %s, %+v", class, f)
+	}
+}
+
+func TestClass_StringAndParse(t *testing.T) {
+	for c := Native; c <= Unsupported; c++ {
+		got, err := ParseClass(c.String())
+		if err != nil || got != c {
+			t.Errorf("ParseClass(%q) = %v, %v", c.String(), got, err)
+		}
+	}
+	if _, err := ParseClass("mostly-native"); err == nil {
+		t.Error("an unknown class name is accepted")
+	}
+	if s := Class(9).String(); s != "class(9)" {
+		t.Errorf("Class(9) = %q", s)
+	}
+}
+
+func TestLookup(t *testing.T) {
+	if kr, served, ok := Lookup("apps/v1", "Deployment"); !ok || !served || kr.Rule != rReplicas {
+		t.Errorf("apps/v1 Deployment: %v %v %v", kr, served, ok)
+	}
+	if _, served, ok := Lookup("apps/v1beta1", "Deployment"); !ok || served {
+		t.Errorf("apps/v1beta1 Deployment: served %v ok %v", served, ok)
+	}
+	if _, _, ok := Lookup("example.com/v1", "Widget"); ok {
+		t.Error("a custom resource is in the table")
+	}
+}
+
+// docsTables renders the generated part of the engineering document.
+func docsTables() string {
+	var b strings.Builder
+	b.WriteString("| Kubernetes kind or field | Class | Native concept or reason | Note |\n|---|---|---|---|\n")
+	for _, r := range Rules {
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", r.Name(), r.Class, r.Concept, r.Note)
+	}
+	b.WriteString("\n| apiVersion | Kind | Rule |\n|---|---|---|\n")
+	keys := make([]string, 0, len(kinds))
+	for k := range kinds {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		kr := kinds[k]
+		var vs []string
+		for _, v := range kr.Versions {
+			if kr.Group == "" {
+				vs = append(vs, "`"+v+"`")
+			} else {
+				vs = append(vs, "`"+kr.Group+"/"+v+"`")
+			}
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", strings.Join(vs, ", "), kr.Kind, kr.Rule.Name())
+	}
+	return b.String()
+}
+
+const (
+	tableBegin = "<!-- generated by pkg/kubemap TestDocsTableMatchesRules -update: begin -->\n"
+	tableEnd   = "<!-- generated: end -->\n"
+)
+
+func TestDocsTableMatchesRules(t *testing.T) {
+	b, err := os.ReadFile(engineeringDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	i, j := strings.Index(text, tableBegin), strings.Index(text, tableEnd)
+	if i < 0 || j < i {
+		t.Fatalf("%s: no generated table markers", engineeringDoc)
+	}
+	want := docsTables()
+	got := text[i+len(tableBegin) : j]
+	if got == want {
+		return
+	}
+	if *update {
+		if err := os.WriteFile(engineeringDoc, []byte(text[:i+len(tableBegin)]+want+text[j:]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Errorf("%s is not the rules' table; run go test -tags kubernetes ./pkg/kubemap -run TestDocsTableMatchesRules -update", engineeringDoc)
+}
+
+func FuzzWalk(f *testing.F) {
+	for _, c := range rowCases {
+		var m map[string]any
+		if err := yaml.Unmarshal([]byte(c.doc), &m); err == nil {
+			if js, err := json.Marshal(m); err == nil {
+				f.Add(js)
+			}
+		}
+	}
+	f.Add([]byte(`{"apiVersion":"v1","kind":"Pod","spec":{"containers":[1,"x",{"name":"a.b"}],"volumes":{}}}`))
+	f.Fuzz(func(t *testing.T, js []byte) {
+		var m map[string]any
+		if json.Unmarshal(js, &m) != nil {
+			return
+		}
+		findings := Walk(m)
+		if len(findings) == 0 {
+			t.Fatal("no findings")
+		}
+		for _, fd := range findings {
+			if fd.Class < Native || fd.Class > Unsupported || fd.Row == "" || fd.Reason == "" || fd.Path == "" {
+				t.Fatalf("finding %+v", fd)
+			}
+		}
+	})
+}
