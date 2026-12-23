@@ -1,6 +1,6 @@
 # Edge Gateway Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/gateway/`, `pkg/proxy/`, `cmd/gatewayd` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/sdn/gateway/`, `pkg/proxy/`, `cmd/gatewayd` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -35,22 +35,24 @@ Its capabilities are **independently enabled service sections**
 | `ServicePXE` | `pxe` | Network boot |
 | `ServiceLoadBalancer` | `load-balancer` | VIP load balancing |
 | `ServiceNAT` | `nat` | Network address translation |
+| `ServiceNAT64` | `nat64` | NAT64 translation for IPv6-only clients |
 | `ServiceTunnels` | `tunnels` | Tunnel management |
 | `ServiceProxy` | `proxy` | The trusted authenticating reverse proxy |
 | `ServiceHostFW` | `hostfw` | The nftables host packet filter |
+| `ServiceFHRP` | `fhrp` | First-hop redundancy (VRRPv3) |
 | `ServiceManagementVPN` | `management-vpn` | The attested remote-access VPN ([../vpn/](../vpn/)) |
+| `ServiceVPNWireGuard` | `vpn-wireguard` | The kernel side of the management VPN's WireGuard plane |
 
-**Note the value spelling: `load-balancer` and `management-vpn`, hyphenated**,
-while the others are single words. Configuration that writes `loadbalancer`
-will not match.
+**The values `load-balancer`, `management-vpn` and `vpn-wireguard` are
+hyphenated.** Configuration that writes `loadbalancer` does not match.
+The configuration key of `management-vpn` is `management_vpn`, with an
+underscore.
 
 ### `GatewayMode` is deprecated compatibility, not the model
 
-`pkg/sdn/gateway/compat.go:26` declares `GatewayMode uint8` — a bitmask with
-three values (`GatewayModeOverlay`, `GatewayModeEdge`, `GatewayModeTransit`) —
-carrying an explicit deprecation notice: *"Gateway services are now
-config-driven. Use GatewayConfig service sections instead of mode flags. This
-type is retained for API compatibility during the migration period."*
+`pkg/sdn/gateway/compat.go` declares `GatewayMode`, a bitmask with three values:
+`GatewayModeOverlay`, `GatewayModeEdge` and `GatewayModeTransit`. The type is
+marked deprecated. It is kept for API compatibility.
 
 It maps only three of the services (`serviceToMode` / `modeToService`).
 **Do not model a gateway as a mode.** The bitmask cannot express the other
@@ -64,71 +66,69 @@ are the compatibility surface.
 | Alternative | Why it was rejected |
 |---|---|
 | **Run edge services inside `platformd`** | Puts untrusted WAN and IoT termination in the same process as the Raft cluster and the composed API. A gateway compromise would be a control-plane compromise. |
-| **A `mode` bitmask as the configuration model** | Tried, and retained only for compatibility. Most services have no bit. Every added service would need a new bit and a new mapping in two directions. |
-| **A separate binary per edge function** | Eleven binaries to deploy, version and attest, all sharing the same datapath and the same node identity. One binary with config-driven sections keeps the attestation surface singular. |
+| **A `mode` bitmask as the configuration model** | Most services have no bit. Every added service would need a new bit and a new mapping in two directions. |
+| **A separate binary per edge function** | One binary for each function to deploy, version and attest, all sharing the same datapath and the same node identity. One binary with config-driven sections keeps the attestation surface singular. |
 | **A general-purpose reverse proxy in front of the platform** | An off-the-shelf proxy authenticates a user or a token. The trusted proxy authenticates against the platform's own identity chain and consults the SDN zone matrix, so a route's reachability follows network zoning rather than being configured twice. |
 | **Letting the gateway serve the composed SDK** | Then the edge would need the whole stack's surface at the point where untrusted traffic lands. Gateways consume control-plane configuration; they do not re-export it. |
 
-### IPv6-only clients — NAT64, DNS64 and 464XLAT (R6, spike #595)
+### IPv6-only clients — NAT64, DNS64 and 464XLAT
 
-An IPv6-only client zone (RFC 6146 NAT64 with RFC 6147 DNS64, and RFC 6877
-464XLAT for clients that need literal IPv4) is a Phase 5 feature. The spike
-measured the alternatives; the decision is below. The
-translator, its pipeline gate and its health are implemented (#601,
-`pkg/sdn/gateway/services/nat64`), and gateway nodes install the Jool
-packages and load the module for an enabled `nat64:` section (#603); DNS64
-(#602) is not.
+A client zone can be IPv6-only: RFC 6146 NAT64 with RFC 6147 DNS64, and RFC 6877
+464XLAT for clients that need literal IPv4. The translator, its pipeline gate and
+its health are in `pkg/sdn/gateway/services/nat64`. DNS64 is in `pkg/dns`
+(`DNS64Config`).
 
 - **The PLAT is the Jool kernel translator, packaged by Alpine.** The gateway
   owns the Jool instance the way it owns nftables and the OVS bridge: it
   renders the configuration, drives it, watches it, and refuses to start the
-  section when the module is not loadable. Alpine 3.22 ships
-  `jool-modules-lts`, `jool-tools` and `jool-tools-openrc`, so the fleet's
-  `linux-lts` kernel gets the module from the distribution, not from an
-  out-of-tree build the platform would have to attest.
-- **DNS64 is the CoreDNS `dns64` plugin inside `pkg/dns`,** enabled per zone
-  with the prefix the translator uses (the well-known `64:ff9b::/96` or a
-  site prefix). It is a directive and a Corefile stanza, not new code.
-- **A Go userspace translator stays the portable fallback,** behind the
-  existing NAT service's uplink pool model, for hosts where the module is
-  unavailable. Its ceiling was measured (below) and is the reason it is not
-  the default.
-- **eBPF is deferred, not rejected.** It is the right long-term shape for a
-  translator the gateway itself loads, but it adds a clang/BTF toolchain and
+  section when the module is not loadable. The gateway node templates install
+  `jool-modules-lts`, `jool-tools` and `jool-tools-openrc`, so the kernel module
+  comes from the distribution and not from an out-of-tree build. The init script
+  loads the module when `nat64:` is enabled.
+- **DNS64 is the CoreDNS `dns64` plugin inside `pkg/dns`,** enabled for the
+  selected resolver listeners with the prefix the translator uses (the
+  well-known `64:ff9b::/96` or a site prefix).
+- **A Go userspace translator is not implemented.** The measurement program in
+  `test/spike/nat64` shows its ceiling (below).
+- **An eBPF translator is not implemented.** It adds a clang/BTF toolchain and
   a verifier-bound program to the build surface for no current need.
-- **464XLAT's CLAT is the client's job.** Android, iOS, Windows and NetworkManager
-  ship a CLAT that discovers the prefix by RFC 7050 (AAAA for
-  `ipv4only.arpa`), which DNS64 answers. The gateway is the PLAT only.
+- **464XLAT's CLAT is the client's job.** The client discovers the prefix
+  by RFC 7050 (AAAA for `ipv4only.arpa`), which DNS64 answers. The gateway is the PLAT only.
 
 | Option | Measured / known | Why it is or is not the default |
 |---|---|---|
-| **Jool kernel module (chosen)** | Alpine 3.22 packages `jool-modules-lts-6.12.108-r0`, `jool-tools-4.1.14-r0`, `jool-tools-openrc`; full RFC 6146/7915 including ICMP, fragments and session timeouts; line rate on the fleet's NICs | Distribution-packaged and kernel-resident. The gateway drives it exactly as it drives nftables — a rendered configuration, applied and verified. The only cost is a module dependency the section checks at start. |
-| Go userspace translator (fallback) | Spike `test/spike/nat64` (`//go:build spike`): one goroutine per direction, a lock-guarded binding table, two TUNs, UDP/TCP only. 24-core Xeon Gold 6258R, user namespace, bidirectional with echo, three 5 s runs each: **1.0–1.14 Gbit/s goodput at 1200 B (106k–119k pps)**; **85–88 Mbit/s at 64 B (165k–171k pps)** | The pps ceiling, not the bandwidth, is the limit: ~170k pps without per-core fan-out means small-packet workloads saturate one core at a fraction of a 10 GbE uplink. Every packet crosses the kernel boundary twice. RFC 7915 ICMP, fragment and timeout handling is all code to write and maintain, and it is one more parser process under R14. Kept because it needs nothing from the kernel. |
-| OVS-native | `ct(nat)` cannot rewrite between address families; OpenFlow has no header-family transform | Not implementable in the pipeline. The pipeline's role is the gate, which is what #601 built: a table-27 divert of `dl_type=0x86dd, ipv6_dst=<prefix>` to the translator port, above the `prioIPv6Pass` pass-through. |
+| **Jool kernel module (chosen)** | Packaged by Alpine; RFC 6146 and RFC 7915 in the kernel, including ICMP, fragments and session timeouts | Distribution-packaged and kernel-resident. The gateway drives it as it drives nftables: a rendered configuration, applied and verified. The cost is a module dependency the section checks at start. |
+| Go userspace translator | Spike `test/spike/nat64` (`//go:build spike`): one goroutine per direction, a lock-guarded binding table, two TUNs, UDP/TCP only. 24-core Xeon Gold 6258R, user namespace, bidirectional with echo, three 5 s runs each: **1.0–1.14 Gbit/s goodput at 1200 B (106k–119k pps)**; **85–88 Mbit/s at 64 B (165k–171k pps)** | The pps ceiling, not the bandwidth, is the limit: ~170k pps without per-core fan-out means small-packet workloads saturate one core at a fraction of a 10 GbE uplink. Every packet crosses the kernel boundary twice. RFC 7915 ICMP, fragment and timeout handling is all code to write and maintain, and it is one more packet parser. |
+| OVS-native | `ct(nat)` cannot rewrite between address families; OpenFlow has no header-family transform | Not implementable in the pipeline. The pipeline's role is the gate, a table-27 divert of `dl_type=0x86dd, ipv6_dst=<prefix>` to the translator port, above the `prioIPv6Pass` pass-through. |
 | Tayga (userspace, packaged elsewhere) | Not in Alpine 3.22; single-threaded TUN, stateless (needs a NAT44 stage behind it) | Same ceiling as the Go translator with a second dependency and no session state. |
-| eBPF XDP/TC translator | No measurement; verifier limits fragments and ICMP error translation; needs BTF and a clang toolchain in the build | Deferred: revisit if the fleet ever runs a kernel Alpine does not package Jool for. |
+| eBPF XDP/TC translator | No measurement; verifier limits fragments and ICMP error translation; needs BTF and a clang toolchain in the build | A larger build surface for no current need. |
 
 The trade-off the table settles is **dependency versus ceiling**: a kernel
 module the distribution ships, or a translator the platform ships whose
 small-packet rate is one core wide. The gateway already depends on the
 distribution kernel for OVS, XFRM, WireGuard and nftables; one more module in
 that set is a smaller surface than a second packet parser in the daemon. The
-packet path, the section shape and the follow-up issues are in
+packet path and the section shape are in
 [engineering.md](engineering.md) §5 "IPv6-only clients".
 
 ## Component boundaries
 
 | Piece | Package | Notes |
 |---|---|---|
-| Gateway node model, service registry | `pkg/sdn/gateway/node.go`, `types.go`, `runtime.go`, `handlers.go` | The service constants, the builder table that turns an enabled section into a running backend, and the refusals for sections that have none |
+| Gateway node model, service registry | `pkg/sdn/gateway/node.go`, `types.go`, `runtime.go`, `handlers.go` | The service constants, the builder table that turns an enabled section into a running backend, and the refusal of a section that has none |
 | Supervisor seam | `pkg/sdn/gateway/supervised.go` | `ServiceSupervisor`, the handler that relays a section to a child process, and `ServiceReports` |
-| Supervisor IPC | `pkg/sdn/gateway/ipc/` | gRPC over a Unix socket, `SO_PEERCRED` uid policy; the contract is `ipc/proto/ipc.proto` |
+| Supervisor IPC | `pkg/sdn/gateway/ipc/` | gRPC over a Unix socket, callers admitted by process identity; the contract is `ipc/proto/ipc.proto` |
 | Deprecated mode compatibility | `pkg/sdn/gateway/compat.go` | Do not build on it |
 | Overlay mode | `pkg/sdn/gateway/modes/` — `overlay.go`, `overlay_evpn.go`, `overlay_flows.go`, `overlay_flowtable.go`, `overlay_nd.go`, `errors.go` | The only mode handler. `transit` runs the `pkg/sdn/bgp` speaker from `handlers.go`; `edge`, `dhcp` and `pxe` are built by `edge_service.go`, `dhcp_service.go` and `pxe_service.go` |
 | Edge onboarding | `pkg/sdn/gateway/services/edge/` | Challenge, evidence and verdict exchange; admission fails closed |
 | Management VPN builder | `pkg/sdn/gateway/vpn_service.go` | `buildManagementVPN`, the builder-table entry for `management-vpn` |
 | Pipeline ownership | `pkg/sdn/gateway/pipeline.go` | The base pipeline's `CookiePipeline` and `ErrPipelineOwned` when another gateway holds the bridge |
-| Firewall, load balancer, perf | `pkg/sdn/gateway/services/{firewall,loadbalancer,perf}` | |
+| Firewall, NAT, load balancer, NAT64, perf | `pkg/sdn/gateway/services/{firewall,loadbalancer,nat64,perf}` | NAT is `firewall.NewNAT` |
+| Host packet filter | `pkg/sdn/gateway/services/hostfw/` | |
+| Management VPN admission | `pkg/sdn/gateway/services/vpn/` | |
+| Anycast origination | `pkg/sdn/gateway/anycast/`, `anycast_service.go` | Originates the `anycast:` prefix through the transit speaker |
+| Process model | `pkg/sdn/gateway/process/` | Process classes and the supervisor; see [supervisor.md](supervisor.md) |
+| Secret store | `pkg/sdn/gateway/secrets/` | The `secret-store:` section |
 | Control-plane liaison | `pkg/sdn/gateway/controlplane/` | State reporting and desired-config fetch |
 | Gateway state | `pkg/sdn/gateway/state/` | |
 | Zone service | `pkg/sdn/gateway/zone_service.go` | Network zones at the edge |
@@ -137,9 +137,7 @@ packet path, the section shape and the follow-up issues are in
 | Binary | `cmd/gatewayd/main.go` | |
 | **Import closure** | enforced by `pkg/arch/gatewayguard_test.go` | Separate from the layer guard; never weaken it |
 
-The §R capability row is *"Edge gateway and trusted reverse proxy (routes,
-pools, zones)"*, Tier 1, reached through `services/gateway` and
-`services/proxy`.
+The Go SDK reaches this feature through `services/gateway` and `services/proxy`.
 
 `gatewayd` has its **own import-closure guard test**
 (`pkg/arch/gatewayguard_test.go`), separate from the layer guard. That is
@@ -158,29 +156,31 @@ proxy bolted on. Three files carry the distinction:
   claim offline; it is **not** a token-authorization decision point and does not
   run an authorization engine for tokens.
 
-`policy.go` and the `GetZoneMatrix` RPC connect proxy routing to SDN zones: a
+`authchain.go` and the `GetZoneMatrix` RPC connect proxy routing to SDN zones: a
 route's reachability is derived from network zoning rather than configured
 separately and left to drift.
 
 ## Data flow — a request arriving at the edge
 
 1. TLS terminates on the proxy listener (`listener.go`).
-2. The auth chain runs (`authchain.go`): token validation, client attestation,
-   identity resolution — in the order the chain is configured.
-3. Policy is evaluated against the zone matrix (`policy.go`).
-4. The router picks a route (`router.go`), the balancer picks a backend from its
-   pool (`balancer.go`).
-5. The request is forwarded (`transport.go`), and the decision is audited
+2. Every client-supplied identity header is removed (`handler.go`). The router
+   then matches the host and path to a route (`router.go`). A request that
+   matches no route gets `404`.
+3. For a route that is not public, the auth chain runs (`authchain.go`, `Chain`): authentication, zone
+   reachability, attestation, token scopes and the route's OPA policy
+   (`policy.go`), as the route requires them.
+4. The balancer picks a backend from the route's pool (`balancer.go`).
+5. The request is forwarded (`transport.go`). The decision is audited
    (`audit.go`) and counted (`metrics.go`).
 
-Steps 2 and 3 fail closed. A route with no matching policy is not reachable.
+The auth chain fails closed.
 
 ## The host packet filter
 
 Open vSwitch filters what crosses the bridge. It structurally cannot filter
 traffic addressed to the host itself — the daemons' listeners, ssh, the tunnel
-endpoints — and until #569 nothing did: no host filter existed anywhere in
-`pkg/`. The gateway is the node that sits on the public side, so it carries one:
+endpoints. The gateway is the node that sits on the public side, so it carries a
+host filter:
 `pkg/sdn/gateway/services/hostfw`.
 
 The shape is **declarative and derived, not hand-written**. The filter is
@@ -224,8 +224,8 @@ names every such interface so the exception is visible, not implicit.
 ## Tunnels, transports and uplinks
 
 The gateway reaches its transit relays over point-to-point tunnels
-(`pkg/sdn/tunnel`, #582). A tunnel is a **carrier** (GRE, GRE6, IPIP) under a
-**transport**: `gre` (plain, the relays' shape today), `ipsec` (the carrier
+(`pkg/sdn/tunnel`). A tunnel is a **carrier** (GRE, GRE6, IPIP) under a
+**transport**: `gre` (plain), `ipsec` (the carrier
 wrapped in ESP through the kernel's XFRM framework — AES-256-GCM, FIPS-approved,
 keys resolved from the platform key store through a `KeyProvider`, never carried
 in configuration) or `wireguard` (a kernel WireGuard interface, compiled out of
@@ -251,11 +251,9 @@ the predecessor's kill
 Each WAN uplink owns a **routing table** and `ip rule`s (`UplinkManager`): the
 uplink's own addresses and every tunnel's outer endpoint pair are steered into
 its table, so a tunnel sourced on one ISP never egresses through the other when
-the main table's default changes. This replaces an upstream router's `tunnel route-via …
-mandatory` and return-path PBR. Liveness is BFD on the BGP session (#556), not
-vendor keepalives.
+the main table's default changes. Liveness is BFD on the BGP session.
 
-## The overlay's IPsec transport: packaging (#709)
+## The overlay's IPsec transport: packaging
 
 The overlay's `ipsec` transport is not the kernel-keyed one above: it is IKEv2.
 A strongSwan 6 charon negotiates each tunnel and installs the SAs, and the
@@ -290,20 +288,18 @@ media is in [`docs/installer/cli.md`](../installer/cli.md).
    routes under `/api/v1/gateway`). It consumes configuration; it does not
    author it. The fetched document is a typed, closed contract
    (`gwstate.DesiredConfig`) applied declaratively by `Gateway.Apply`, and the
-   outcome rides back in the telemetry snapshot (#555).
+   outcome rides back in the telemetry snapshot.
 3. **Proxy → backend.** Crossed after authentication and policy. A backend pool
    trusts that the proxy did its job, which is why the auth chain fails closed.
 4. **BGP peer → gateway.** A BGP session accepts routes from an external
    speaker. Prefix filtering is the control, and it is configuration.
-   No route is signed; route signing is a design (epic #553).
-5. **Management VPN.** (Design for the attested remote-access service: [`docs/vpn/`](../vpn/).) `ManagementVPNConfig` exists so administrators
-   reach management endpoints through an authenticated tunnel rather than being
-   dual-homed onto a data zone. Gateways should expose it by default. It is
-   IPsec in FIPS builds, and WireGuard only in non-FIPS builds. Today the `type` field documents only `wireguard`.
-   The section is not refused: `handlers.go` builds it with
-   `buildManagementVPN` (`vpn_service.go`), and it fails `ErrRuntimeMissing`
-   at start until the assembly supplies a `VPNRuntime` (see the
-   `management-vpn` row below).
+   No route is signed.
+5. **Management VPN.** An administrator reaches management endpoints through an
+   authenticated tunnel rather than being dual-homed onto a data zone
+   ([docs/vpn/](../vpn/)). The section is `ManagementVPNServiceConfig` and it is
+   off unless it is enabled. It cannot start in gatewayd: `buildManagementVPN`
+   (`vpn_service.go`) returns `ErrRuntimeMissing`, because the gatewayd assembly
+   supplies no `VPNRuntime`.
 6. **The host itself.** Traffic *to* the gateway's own addresses never crosses
    the OVS pipeline; the nftables host filter (`services/hostfw`) is the only
    control in front of the daemons' listeners and the tunnel endpoints, and it
@@ -311,34 +307,30 @@ media is in [`docs/installer/cli.md`](../installer/cli.md).
 
 ## A service section is a running backend or a refused start
 
-Before #568 the gateway kept a `ServiceHandler` per section whose `Start` set
-a boolean. A gateway with `firewall.enabled: true` reported `firewall: active`
-while nothing installed a flow; `IsActive` was the record of a config key, not
-of a process. That is the failure the reporter cannot see and the operator
-cannot distinguish from a working node, so it is gone.
+`handlers.go` holds one **builder table**, `serviceBuilders`: service name →
+constructor of a `backedService` (`Start`, `Stop`, `Active`, `Healthy`).
+`NewGateway` walks the enabled sections in a fixed order. It registers a
+`backedServiceHandler` for every name in the builder table and a
+`refusedServiceHandler` for every other name. The refusal reason comes from
+`serviceRefusals`, which is empty: every section has a builder, except `proxy`.
 
-`handlers.go` holds one **builder table** — service name → constructor of a
-`backedService` (`Start`, `Stop`, `Active`, `Healthy`) — and one **refusal
-table** — service name → the reason no builder exists. `NewGateway` walks the
-enabled sections in a fixed order and registers a `backedServiceHandler` for
-every name in the builder table and a `refusedServiceHandler` for every name in
-the refusal table. There is no third kind.
-
-| Section | Backend the handler drives | Refused until |
+| Section | Backend the handler drives | Notes |
 |---|---|---|
 | `firewall` | `services/firewall` over the runtime's OVS bridge | — |
-| `nat` | `services/nat` | — |
+| `nat` | `firewall.NewNAT` in `services/firewall` | — |
+| `nat64` | `services/nat64`, the Jool instance and its pipeline gate | refused when the kernel module is not loadable |
 | `load-balancer` | `services/loadbalancer` | — |
 | `hostfw` | `services/hostfw` with the listener inventory `HostRuntime` carries | — |
 | `fhrp` | `pkg/sdn/fhrp` VRRPv3 speaker over `HostRuntime.FHRPTransport` / `FHRPProgrammer` (raw sockets and netlink when nil) | — |
 | `tunnels` | `pkg/sdn/tunnel` manager, every configured tunnel ensured, rolled back on the first failure; `ipsec` and `wireguard` keys resolved through `HostRuntime.SecretResolver` | — |
 | `transit` (or a `bgp` section) | `pkg/sdn/bgp` speaker with secrets resolved through `HostRuntime.SecretResolver`, every configured neighbour added | the speaker is in [docs/bgp/](../bgp/architecture.md) |
 | `proxy` | registered by `gatewayd serve` assembly (`proxysvc`), not by the table | — |
-| `overlay` | `modes.NewOverlayModeHandler` with runtime OVS/OpenFlow, IPAM fabric reservations, device lookup and attestation verdict reader | the overlay handler forwards over a flow-based VXLAN port ([engineering.md §5a](engineering.md#5a-the-overlay-mode-handler-in-modes)). The config schema carries the local VTEP, underlay, access port, overlay ASN, RR peers and verdict freshness window. Admission is backed by IPAM fabric allocations plus platform attestation verdicts; revoked or failed verdicts withdraw decap. `TerminalOverlay` hands the OpenFlow table defaults to the overlay handler. The EVPN overlay is required; lighting a public address block depends on it plus gateway HA (planned) |
+| `overlay` | `modes.NewOverlayModeHandler` with runtime OVS/OpenFlow, IPAM fabric reservations, device lookup and attestation verdict reader | the handler forwards over a flow-based VXLAN port ([engineering.md §5a](engineering.md#5a-the-overlay-mode-handler-in-modes)). The config schema carries the local VTEP, underlay, access port, overlay ASN, RR peers and verdict freshness window. Admission is backed by IPAM fabric allocations plus platform attestation verdicts; revoked or failed verdicts withdraw decap. `TerminalOverlay` hands the OpenFlow table defaults to the overlay handler. |
 | `edge` | `services/edge` onboarding listener on `edge.listen`: a device is challenged and admitted only on the control plane's verified verdict, through `HostRuntime.EdgeVerifier` (gatewayd: platformd's device service over the SDK); the exchange is [api.md §10a](api.md#10a-edge-onboarding-exchange) | `p2p` and `service-discovery` are refused by `Validate` (design only); a nil `EdgeVerifier` fails `ErrRuntimeMissing` |
 | `dhcp` | `pkg/sdn/dhcp` DHCPv4 server on the section interface over `HostRuntime.DHCPAllocator` (gatewayd: platformd's IPAM over the SDK; the control plane holds every lease) | a nil `DHCPAllocator` fails `ErrRuntimeMissing` |
 | `pxe` | `pkg/ipxe` boot server (HTTP and TFTP) on the section interface's address, serving the configured kernel and initrd; with `dhcp` on the same interface the DHCP offer points PXE clients at it | — |
-| `management-vpn` | `services/vpn` admission service over the planes and collaborators `GatewayRuntime.VPN` carries, and its mTLS admission listener on `management_vpn.listener`, opened after the service starts and closed first on stop, in the process that runs the service (the supervised `vpn` child under a `process:` supervisor, `gatewayd serve` otherwise); enrolments and tenant posture policies arrive as the desired-config `vpn` section | the gatewayd assembly supplies no `VPNRuntime` yet: the person-factor verifier has no SDK verb ([../vpn/engineering.md §1](../vpn/engineering.md)), so the service fails `ErrRuntimeMissing` |
+| `management-vpn` | `services/vpn` admission service over the planes and collaborators `GatewayRuntime.VPN` carries, and its mTLS admission listener on `management_vpn.listener`, opened after the service starts and closed first on stop, in the process that runs the service (the supervised `vpn` child under a `process:` supervisor, `gatewayd serve` otherwise); enrolments and tenant posture policies arrive as the desired-config `vpn` section | not implemented: the gatewayd assembly supplies no `VPNRuntime`, so the service fails `ErrRuntimeMissing` at start |
+| `vpn-wireguard` | the WireGuard hub plane of the management VPN | built when the management VPN offers `wireguard` with a key reference and an address |
 
 A `backedServiceHandler` builds its backend on `Start` and drops it on `Stop`,
 so `IsActive` is true exactly while a backend exists and `Health` is the
@@ -346,8 +338,7 @@ backend's own answer. A `refusedServiceHandler` fails `Start` with
 `ErrServiceUnavailable{Service, Reason}`; `Gateway.Start` surfaces it as
 `ErrStartupFailed{Phase: "service-start"}` and rolls back what already started.
 **An enabled section the gateway cannot run stops the daemon with the reason
-in the log; it never reports as running.** The row moves from the refusal table
-to the builder table when the implementation lands, and nowhere else.
+in the log; it never reports as running.**
 
 The builders need host resources the OVS runtime does not model — the host
 filter's listener inventory and applier, the tunnel manager, the BGP server
@@ -364,18 +355,16 @@ names a reference fails closed rather than running unauthenticated.
 
 ## The supervisor seam: a section can be a handler for a child process
 
-> This section describes the code today, where `gatewayd serve` is the
-> supervisor. The target is [supervisor.md](supervisor.md) (#1191): one process per service under `platformd` as the single supervisor,
-> with a zebra-role process owning the kernel routes. It supersedes #557's open
-> questions about the supervisor (systemd template units).
+`gatewayd serve` is the supervisor. [supervisor.md](supervisor.md) describes the
+process model in full: the nine processes, their privileges, the restart policy
+and the IPC.
 
-The same registration walk has a third mode, and it is the one an internet
-edge runs in (#557). When `GatewayConfig.Supervisor` is set (the `process:`
-section, `enabled: true`), every enabled section whose process the supervisor
-`Supervises` registers a `supervisedServiceHandler` instead — the builder and
-refusal tables are not consulted for it, because the service is built inside a
-child process (`gatewayd service run <process>`, dropped to its R14 privilege
-class) and this process only relays:
+The same registration walk has a third mode. When `GatewayConfig.Supervisor` is
+set (the `process:` section, `enabled: true`), every enabled section whose
+process the supervisor `Supervises` registers a `supervisedServiceHandler`
+instead. The builder table is not consulted for it, because the service is built
+inside a child process (`gatewayd service run <process>`) and this process only
+relays:
 
 | Call | What it does under a supervisor |
 |---|---|
@@ -384,55 +373,23 @@ class) and this process only relays:
 | `IsActive` | the child's own verdict, read over the IPC — never a bool this process set |
 | `Health` | `ErrServiceUnhealthy{Service, Cause}` when the child is down, over its restart budget, or reports the service unhealthy |
 
-**The processes move one at a time.** `routing` (`transit`, the BGP speaker)
-moved first: the smallest privilege set of the processes with a backend
-(`CAP_NET_BIND_SERVICE` alone) and the most exposed parser. `proxy` followed:
-the same one capability, and it terminates TLS from the internet. Its
-`proxy:` section is gatewayd's own, not a gateway section, so `BuildGateway`
-registers its relay directly (`RegisterSupervisedService`). `provisioning`
-(`edge`, `dhcp`, `pxe`) moved third: the same one capability, for the
-privileged ports it answers on, and every request it parses comes from a
-device not yet trusted. None of its sections has a backend yet, so its child
-hosts the refusals and the parent relays them; a backend that lands later
-lands in the child. `datapath` (`firewall`, `nat`, `load-balancer`, `nat64`,
-`tunnels`, `fhrp`, `overlay`) moved last. It keeps uid 0 with exactly
-`CAP_NET_ADMIN` and `CAP_NET_RAW`, the capabilities its kernel programming
-needs. `hostfw` has since left it for a kernel-class process of its own
-(#2610 slice 12): uid 0, `CAP_NET_ADMIN` alone, `AF_UNIX` and `AF_NETLINK`
-only, since it replaces one nftables table over netlink; it takes no section
-of the desired document. `nat64` and `tunnels` stay in `datapath` for now:
-platformd reaches `nat64` only on the datapath socket, and an `fhrp` group may
-name a tunnel interface, which only one process's start order guarantees is
-up first. Every child,
-whatever its class, also runs under a seccomp filter that denies the kernel
-surface no gateway service uses (module load, mounts, namespaces, `ptrace`,
-`bpf`, `io_uring`, the keyring) and refuses a socket outside the process's
-address families (`AF_UNIX`, `AF_INET`, `AF_INET6`, `AF_NETLINK`; never
-`AF_PACKET`); a parser is additionally denied `execve`, which the datapath
-keeps because `nat64` runs `jool`. If the supervisor
-itself dies, the kernel kills every child (`SIGKILL`, not `SIGTERM`), so the
-datapath never runs its withdraw path: its flows stay in place for the
-successor to adopt (cookie-scoped reconcile for the flow tables, `hostfw`
-replaced in one transaction, a matching GRE carrier, WireGuard device or IPsec
-SA kept, and the ESP state under SPIs the configuration no longer names swept;
-see [engineering.md](engineering.md)), while a planned stop still withdraws
-them.
-The management VPN moved with them: `process/class.go` defines a `vpn` process
-(parser class, hosting `management-vpn`, state directory `vpn`) that runs as
-the service account with no capability, takes the `vpn` section of the desired
-document, and records its leases with the control plane from inside the child.
-[`engineering.md`](engineering.md) §The process model carries the state.
+The `proxy:` section is gatewayd's own and not a gateway section, so
+`BuildGateway` registers its relay directly (`RegisterSupervisedService`).
 
-Moving `datapath` has two deliberate consequences. `Gateway.Apply` forwards
-the whole desired document to the supervisor and records the state the
-datapath child reports, rather than reconciling anything locally — the
-services it would reconcile are not in this process. A failed apply keeps the
-version and applied time of the last document every child applied: a document
-the datapath child applied but the `vpn` child refused is not applied, so the
-same document applied again is retried rather than taken as already applied.
-The supervisor keeps the
+If the supervisor itself dies, the kernel kills every child with `SIGKILL`, so
+the datapath never runs its withdraw path. Its flows stay in place for the
+successor to adopt: cookie-scoped reconcile for the flow tables, `hostfw`
+replaced in one transaction, and a matching GRE carrier, WireGuard device or
+IPsec SA kept. See [engineering.md](engineering.md). A planned stop withdraws
+them.
+
+Under a supervisor, `Gateway.Apply` forwards the whole desired document to the
+supervisor and records the state the children report. It reconciles nothing
+locally. A failed apply keeps the version and applied time of the last document
+every child applied: a document the `datapath` child applied but the `vpn` child
+refused is not applied, so the same document is retried. The supervisor keeps the
 document and re-sends it to a relaunched child, which reconciles its flows
-from it. And the parent installs no base pipeline: `Runtime` is nil there
+from it. The parent installs no base pipeline: `Runtime` is nil there
 because the datapath child holds the OVSDB connection and owns the bridge.
 
 A child hosts only its own process's services (`GatewayConfig.HostedServices`):
@@ -454,53 +411,44 @@ returns it verbatim, so parent and child describe a service the same way.
 
 ## The supervisor <-> service-process contract
 
-`pkg/sdn/gateway/ipc` is that IPC: gRPC over a Unix socket per child process, authenticated **only** by the kernel's `SO_PEERCRED`
-(`pkg/util/peercred`, shared with platformd's Unix transport). There is no
-token and no certificate — a local socket peer's uid is kernel-verified and
-cannot be forged.
-
-| Service | Method | Who may call it |
-|---|---|---|
-| `ProcessControlService` | `Status`, `Snapshot` | the supervisor's uid (root) |
-| `DatapathService` | `ApplyDesired` | the supervisor's uid alone: it replaces the whole desired document, firewall included |
-| `DatapathService` | `InstallVPNPeer`, `RemoveVPNPeer` | the supervisor, plus — on the kernel-class process only — the parser class's unprivileged uid; a parser process admits no other parser |
-| `GatewayServicesService` | `LBStatus`, `ListVIPs`, `GetVIP`, `NAT64Status`, `PerfFlows`, `PerfDatapath`, `PerfConntrack` (reads); `AddVIP`, `RemoveVIP`, `SetVIPBackends` (control) | the supervisor, plus — on the kernel-class process only — the uids in `process.platform-uids` (a non-root platformd; a root platformd is the supervisor's uid already) |
+`pkg/sdn/gateway/ipc` is that IPC: gRPC over one Unix socket per child process.
+There is no token and no certificate. A server admits the supervisor and a peer
+process by the identity of the process itself (its pidfd), which the kernel
+verifies. The table of services, methods and admitted callers is in
+[supervisor.md](supervisor.md#f-the-ipc-seam-over-the-platform-local-transport).
 
 `GatewayServicesService` is how platformd reaches the load balancer, NAT64
-and perf (#660): every API read and every control action is a live call on
-the kernel-class `datapath` child, never the #594 `Snapshot`, which stays
-telemetry. The child serves the gateway's own load balancer and NAT64 and a
-perf service on the runtime's OVS client; any other process, or a child
-without an OVS client for perf, refuses with `ErrServiceNotActive`. A
-service's refusal comes back in the response as a `ServiceRefusal` class
-the caller rebuilds into the same typed or sentinel error
-(`loadbalancer.ErrVIPNotFound`, `*perf.ErrBridgeUnavailable`, ...), so
-every transport's error mapping is unchanged. An RPC error means the child
-did not answer: the caller gets `*ipc.ErrServiceUnreachable`, which unwraps
-to `*gateway.ErrServiceNotActive`, so the APIs answer "unavailable".
+and perf: every API read and every control action is a live call on the
+`datapath` child, never the `Snapshot`, which is telemetry. The child serves the
+gateway's own load balancer and NAT64 and a perf service on the runtime's OVS
+client; any other process, or a child without an OVS client for perf, refuses
+with `ErrServiceNotActive`. A service's refusal comes back in the response as a
+`ServiceRefusal` class the caller rebuilds into the same typed or sentinel error
+(`loadbalancer.ErrVIPNotFound`, `*perf.ErrBridgeUnavailable`, ...). An RPC error
+means the child did not answer: the caller gets `*ipc.ErrServiceUnreachable`,
+which unwraps to `*gateway.ErrServiceNotActive`, so the APIs answer
+"unavailable".
 
-The two VPN peer RPCs are the VPN `DataPlane` seam carried across the socket
-(`docs/vpn/architecture.md`): the datapath child owns the WireGuard (`!fips`)
-and MASQUE planes and installs or removes a leased peer on them, so the
-`CAP_NET_ADMIN` the planes need stays in that child and admission holds none.
-A plane's refusal comes back in the response as a typed class
+`VPNPlaneService` is the VPN `DataPlane` seam carried across the socket
+([docs/vpn/architecture.md](../vpn/architecture.md)). The `wireguard` child owns
+the WireGuard hub (non-FIPS builds) and installs, renews or removes a leased peer
+on it, so the `CAP_NET_ADMIN` the plane needs stays in that child and the `vpn`
+child holds no capability. No process hosts a MASQUE plane: that plane is not
+implemented in gatewayd. A plane's refusal comes back in the response as a typed class
 (invalid request, peer key invalid, peer conflict, not started, lease not
 found, unavailable); an RPC error means the child did not answer, and the
 caller treats it as a refusal.
 
-Each socket is mode `0660` in the service group, so a parser reaches the
-kernel-class socket through the filesystem before `SO_PEERCRED` decides. The
-socket inherits that group from the supervisor's setgid `runtime-dir`: the
-kernel-class child stays root but keeps only `CAP_NET_ADMIN` and `CAP_NET_RAW`
-and is not in the service group, so it could not chown the socket itself.
+Each socket is mode `0660` in the service group. It inherits that group from the
+supervisor's setgid `runtime-dir`, because a kernel-class child is not in the
+service group and could not change the socket's owner itself.
 
-The supervisor is root and the parser class runs unprivileged, so the uid is
-the whole authorization question. `Policy` is the per-method uid table; an RPC for a method it does not name is
-refused (`ErrUnknownService`), so the policy fails closed rather than defaulting
-to allow. The table is per method, not per service, because the parsers'
-surface on the datapath is narrow (R14): a parser that is compromised can
-install or remove a VPN peer it was leased, and cannot send a desired document
-that rewrites the firewall, NAT or tunnels. Structured documents ride as JSON inside the messages:
+`Policy` is the admission table per method. An RPC for a method it does not name
+is refused (`ErrUnknownService`), so the policy fails closed. The `vpn` process
+can install, renew, reconcile or remove VPN peers, and cannot send a desired
+document that rewrites the firewall, NAT or tunnels.
+
+Structured documents ride as JSON inside the messages:
 `gwstate.Snapshot` and `gwstate.DesiredConfig` are already the schema the
 control plane, the reporter and the reconciler share, and both ends of the
 socket are the same binary — redeclaring them in proto would be a second schema
@@ -513,42 +461,31 @@ reportable.
 Every datapath service — the firewall into the conntrack tables (20/21), NAT
 into table 25, the load balancer into tables 26, 28 and 29 — gates traffic out of
 **table 10**, and relies on something having routed table 0 into table 10
-first. Until #567 that something was the overlay mode handler, which nothing
-in a running binary constructs, so a bridge carried **no table-0 flow at all**:
-OVS's implicit table-0 miss is `NORMAL`, every gate was dead, and a gateway
-reporting `firewall: healthy` forwarded every packet it claimed to drop.
-
-`GatewayRuntime.EnsurePipeline` (`pkg/sdn/gateway/pipeline.go`) now installs
-the hand-off itself, from `Gateway.Start` **before** any service handler
-starts (handler iteration is map-random; the pipeline must exist before the
-first gate), and `RemovePipeline` tears it down after the last service stops.
-It is deliberately not a `ServiceHandler`.
+first. `GatewayRuntime.EnsurePipeline` (`pkg/sdn/gateway/pipeline.go`) installs
+that hand-off, from `Gateway.Start` before any service handler starts, and
+`RemovePipeline` removes it after the last service stops. It is not a
+`ServiceHandler`.
 
 | Property | Value |
 |---|---|
-| Flows | table 0 → `goto_table:10`, table 10 → `goto_table:30`, table 20 → `goto_table:30`, table 30 → terminal; all **priority 0**, so a platformd flow in table 0 still wins its match and a service gate or divert still outranks the default. The table-20 flow is the miss for the conntrack gate every datapath service routes into: it belongs to the pipeline so that no service can forget it (NAT and NAT64 alone once dropped every frame they did not claim) or delete it from under another (#614) |
+| Flows | table 0 → `goto_table:10`, table 10 → `goto_table:30`, table 20 → `goto_table:30`, table 30 → terminal; all **priority 0**, so a platformd flow in table 0 still wins its match and a service gate or divert still outranks the default. The table-20 flow is the miss for the conntrack gate every datapath service routes into: it belongs to the pipeline so that no service can delete it from under another |
 | Cookie | `CookiePipeline` `0xF1BE0000…` under the gateway's `0xF1BE` owner prefix |
-| Terminal | `normal` by default — identical to the bridge's behaviour before the pipeline existed for traffic no service claims. `overlay` is runnable when the overlay service is enabled and the runtime injects OVS/OpenFlow, IPAM, device lookup and verdict dependencies; gatewayd then hands the overlapping table defaults to the overlay handler. The overlay is required (#709) |
-| `fail_mode` | held at **`secure`** while the pipeline is installed, restored on removal — a controller loss must not fall back to `NORMAL` around the firewall. On a bridge with no configured controller, Open vSwitch **flushes every flow** when `fail_mode` changes (`connmgr_set_fail_mode`), so the mode is set *before* the pipeline is installed and only when it differs; installing first left a secure bridge with no pipeline (#614, measured on OVS 3.5). A bridge provisioned `secure` — the mode `docs/sdn/cli.md` prescribes — is never flushed by gatewayd; one provisioned `standalone` loses every flow on it, platformd's included, when gatewayd starts and again when it stops |
+| Terminal | `normal` by default — traffic no service claims is switched as on a plain bridge. `overlay` is runnable when the overlay service is enabled and the runtime injects OVS/OpenFlow, IPAM, device lookup and verdict dependencies; gatewayd then hands the overlapping table defaults to the overlay handler |
+| `fail_mode` | held at **`secure`** while the pipeline is installed, restored on removal — a controller loss must not fall back to `NORMAL` around the firewall. On a bridge with no configured controller, Open vSwitch **flushes every flow** when `fail_mode` changes (`connmgr_set_fail_mode`), so the mode is set *before* the pipeline is installed and only when it differs. A bridge provisioned `secure` — the mode `docs/sdn/cli.md` prescribes — is never flushed by gatewayd; one provisioned `standalone` loses every flow on it, platformd's included, when gatewayd starts and again when it stops |
 | Ownership | recorded in the bridge's `external_ids` (`tp-pipeline-owner=gatewayd:<id>`, `tp-pipeline-terminal`); a bridge another gateway holds is refused (`ErrPipelineOwned`); a crashed gateway's own stale record is reclaimed |
-| When | only when a datapath service (firewall, NAT, load balancer, overlay) is enabled and a runtime is injected; a proxy-only or telemetry-only gateway leaves the bridge untouched |
+| When | only when a datapath service (firewall, NAT, NAT64, load balancer, overlay) is enabled and a runtime is injected; a proxy-only or telemetry-only gateway leaves the bridge untouched |
 
-**The two firewalls compose.** platformd programs per-port admission flows on
-the same bridge with terminal `normal`, which on a shared bridge would be a
-hole straight through the gatewayd firewall. platformd's compilers now carry a
-`Terminal` (`zoneflows.TerminalGatewayPipeline` = `goto_table:10`), and
-`zoneflows.TerminalForBridge` reads the owner from the bridge's `external_ids`.
-The hand-off is **dormant today**: platformd observes and logs the owner but
-keeps `normal`, because a flow that points at table 10 blackholes the port the
-moment gatewayd stops and empties it — flipping it needs the owner-change
-reconcile the supervised process model brings (#557). See
-[`docs/sdn/architecture.md`](../sdn/architecture.md) §Trust boundaries.
+**platformd's flows on the same bridge.** platformd programs per-port admission
+flows that end in the terminal `normal`. Handing them to the gateway pipeline is
+not implemented: `zoneflows.TerminalForBridge` reads the pipeline owner from the
+bridge's `external_ids`, and platformd logs that owner and keeps `normal`. A flow
+that points at table 10 would drop the port's traffic when gatewayd stops and
+empties the table. See [`docs/sdn/architecture.md`](../sdn/architecture.md) §Trust boundaries.
 
 ## High availability
 
 A site's hosts point at one first-hop address per segment, and a gateway pair
-must be able to hold it. The mechanism depends on the segment (epic #553; the handbook's doc 00 amendment is jeremyhahn/handbook#39; wiring
-into gatewayd is #596):
+must be able to hold it. The mechanism depends on the segment:
 
 - **Plain L2 segments** (the environment VLANs the gateway serves, plus
   transit; see [`../architecture/reference-network.md`](../architecture/reference-network.md))
@@ -565,8 +502,7 @@ into gatewayd is #596):
   (`fhrp.Group`), the sockets and address programming sit behind
   `fhrp.Transport` and `fhrp.Programmer`, and the speaker (`fhrp.Speaker`)
   has the gateway service shape (`Start/Stop/Active/Health`). gatewayd runs
-  it as the `fhrp` service in the `datapath` process (#1696); the second
-  gateway that pairs with it is #596.
+  it as the `fhrp` service in the `datapath` process.
 - **Overlay segments**, which include the public address block (`public` is
   an overlay, not a VLAN) — the **EVPN distributed anycast gateway** (RFC 9135)
   the overlay pipeline programs per VNI in
@@ -574,17 +510,13 @@ into gatewayd is #596):
   gateway answers for the segment's gateway MAC/IP locally, so there is no
   election to run.
 
-The duplicate-address guard (`pkg/sdn/arp`) is told which addresses are
-shared (`arp.WithSharedAddress`) so the peer's virtual MAC answering for the
-virtual address is not a conflict; any other MAC still is.
+The duplicate-address guard (`pkg/sdn/arp`) has an option for an address a pair
+shares (`arp.WithSharedAddress`). Nothing in the gateway passes it.
 
 **Not implemented:** NAT/conntrack state replication between the pair
-(stateless NAT failover comes first, with #596 — sessions
-re-establish; stateful conntrack sync is #710) and any
-Raft-coordinated VIP takeover. `pkg/sdn/cluster/gateway_partitions.go` still
-declares partition keys for such a design; it is referenced by nothing and is
-kept only until R8 decides whether conntrack/NAT-session replication uses it or
-replaces it.
+(sessions re-establish after a takeover) and any Raft-coordinated VIP takeover.
+`pkg/sdn/cluster/gateway_partitions.go` declares partition keys for such a
+design; nothing references them.
 
 ## Telemetry is one document, derived from the services
 
@@ -610,11 +542,8 @@ an unreadable section is **omitted and logged** rather than guessed — are in
 
 - **It does not serve the composed platform SDK.** Gateways terminate and route.
 - **It does not decide token authorization.** It validates broker tokens offline.
-- **It does not implement the P2P trusted network.** The
-  unwired libp2p peer discovery the gateway once carried was removed by the
-  `p2p-legacy-removal` row. The network plan is
-  [docs/p2p/](../p2p/README.md), with no implementation yet; its anycast
-  ingress is the `anycast-ingress` row.
+- **It does not implement the P2P trusted network.** The network plan is
+  [docs/p2p/](../p2p/README.md).
 - **It does not own the port authentication state machine.** That is SDN —
   [`docs/sdn/`](../sdn/).
 - **It is not configured by `GatewayMode`.** See above.
