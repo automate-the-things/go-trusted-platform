@@ -7,4 +7,4 @@ print map literal in runSign
 print map literal in runVerify
 
 result map literal in runSign: {input string, output string, success bool, message string}
-result map literal in runVerify: {input string, verified bool, message string}
+result map literal in runVerify: {input string, verified bool, message string, certificate string optional}
