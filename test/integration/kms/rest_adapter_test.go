@@ -117,3 +117,38 @@ func TestRESTAdapter_GenerateReturnsTheRouteRefusal(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
 	assert.Len(t, recorder.snapshot(), 1, "no metadata update follows a refused generate")
 }
+
+func TestIsRESTStatus_OnlyA404ProvesAMissingKey(t *testing.T) {
+	for _, tt := range []struct {
+		status int
+		want   bool
+	}{
+		{http.StatusNotFound, true},
+		{http.StatusOK, false},
+		{http.StatusForbidden, false},
+		{http.StatusInternalServerError, false},
+		{http.StatusGatewayTimeout, false},
+	} {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"error":"answer"}`))
+			}))
+			t.Cleanup(server.Close)
+			adapter := &RESTAdapter{baseURL: server.URL, httpClient: server.Client()}
+
+			_, err := adapter.KeyGet(context.Background(), "k", 0)
+			assert.Equal(t, tt.want, isRESTStatus(err, http.StatusNotFound))
+		})
+	}
+
+	t.Run("a request that ended before an answer", func(t *testing.T) {
+		adapter, _ := recordingREST(t, http.StatusNotFound, `{}`)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := adapter.KeyGet(ctx, "k", 0)
+		require.Error(t, err)
+		assert.False(t, isRESTStatus(err, http.StatusNotFound))
+	})
+}
