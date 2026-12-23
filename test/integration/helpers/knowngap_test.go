@@ -29,8 +29,6 @@ func (r *recordingTB) Errorf(format string, args ...any) {
 }
 
 var knownGapMethods = []string{
-	MethodIAMUserAssignRole,
-	MethodIAMUserRevokeRole,
 	MethodIAMGroupAddMember,
 	MethodIAMCreateGroup,
 	MethodIAMGetGroup,
@@ -59,7 +57,7 @@ func TestKnownGap_GroupRefusalSkipsOnEveryAdapter(t *testing.T) {
 }
 
 func TestKnownGap_UnknownMethodOnEmbeddedSkips(t *testing.T) {
-	unixErr := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.User/AssignRole")
+	unixErr := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.Group/AddMember")
 	cliErr := fmt.Errorf("CLI command failed: exit status 1\nstderr: Error: %v", unixErr)
 	cases := []struct {
 		adapter string
@@ -70,7 +68,7 @@ func TestKnownGap_UnknownMethodOnEmbeddedSkips(t *testing.T) {
 	}
 	for _, tc := range cases {
 		rec := &recordingTB{TB: t}
-		if !KnownGap(rec, tc.adapter, MethodIAMUserAssignRole, tc.err) {
+		if !KnownGap(rec, tc.adapter, MethodIAMGroupAddMember, tc.err) {
 			t.Errorf("%s: KnownGap = false, want true for %v", tc.adapter, tc.err)
 		}
 		if len(rec.failures) != 0 {
@@ -79,32 +77,37 @@ func TestKnownGap_UnknownMethodOnEmbeddedSkips(t *testing.T) {
 	}
 }
 
-// TestKnownGap_ServedAdapterIsLeftToTheCaller: go-quicbaas v0.16.2 serves
-// AssignRole on gRPC-UDS, so the row neither skips nor fails there: a nil
-// error is the caller's success and any error the caller's failure.
+// TestKnownGap_ServedAdapterIsLeftToTheCaller: a row served on gRPC-UDS
+// neither skips nor fails there: a nil error is the caller's success and
+// any error the caller's failure. No row of the table is served on an
+// embedded adapter at the pinned tag, so the test adds a sample row.
 func TestKnownGap_ServedAdapterIsLeftToTheCaller(t *testing.T) {
-	unixErr := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.User/AssignRole")
+	const served = "quicbaas.Sample.Served/Call"
+	KnownGaps[served] = KnownGapRow{Reason: "sample row", RemovedBy: "this test", ServedOn: []string{"gRPC-UDS"}}
+	t.Cleanup(func() { delete(KnownGaps, served) })
+	unixErr := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: " + served)
 	for _, err := range []error{nil, unixErr} {
 		rec := &recordingTB{TB: t}
-		if KnownGap(rec, "gRPC-UDS", MethodIAMUserAssignRole, err) {
-			t.Errorf("gRPC-UDS AssignRole (%v): KnownGap = true, want false", err)
+		if KnownGap(rec, "gRPC-UDS", served, err) {
+			t.Errorf("gRPC-UDS served row (%v): KnownGap = true, want false", err)
 		}
 		if len(rec.failures) != 0 {
-			t.Errorf("gRPC-UDS AssignRole (%v): recorded failures %q, want none", err, rec.failures)
+			t.Errorf("gRPC-UDS served row (%v): recorded failures %q, want none", err, rec.failures)
 		}
 	}
 	rec := &recordingTB{TB: t}
-	if !KnownGap(rec, "gRPC-UDS", MethodIAMUserRevokeRole, errors.New("embedded: unknown method: quicbaas.IAM.User/RevokeRole")) {
-		t.Error("gRPC-UDS RevokeRole: KnownGap = false, want true")
+	if !KnownGap(rec, "gRPC-UDS", MethodIAMGroupAddMember, errors.New("embedded: unknown method: quicbaas.IAM.Group/AddMember")) {
+		t.Error("gRPC-UDS AddMember: KnownGap = false, want true")
 	}
 }
 
 // TestKnownGap_RetiredSecretsRowsAreUnlisted: go-quicbaas v0.16.8 routes
 // Secrets/Rotate and Secrets/UpdateStatus on the embedded transport, so
-// their rows are gone and a guard on either fails as unlisted.
+// their rows are gone and a guard on either fails as unlisted. The same
+// holds for the retired IAM.User AssignRole and RevokeRole rows.
 func TestKnownGap_RetiredSecretsRowsAreUnlisted(t *testing.T) {
 	err := errors.New("rpc error: code = Unimplemented desc = secret rotation failed: UNIMPLEMENTED: embedded: unknown method: quicbaas.Secrets/Rotate")
-	for _, method := range []string{"quicbaas.Secrets/Rotate", "quicbaas.Secrets/UpdateStatus"} {
+	for _, method := range []string{"quicbaas.Secrets/Rotate", "quicbaas.Secrets/UpdateStatus", "quicbaas.IAM.User/AssignRole", "quicbaas.IAM.User/RevokeRole"} {
 		rec := &recordingTB{TB: t}
 		if KnownGap(rec, "Unix", method, err) {
 			t.Errorf("%s: KnownGap = true, want false for a retired row", method)
@@ -139,7 +142,7 @@ func TestKnownGap_OtherErrorIsNotMasked(t *testing.T) {
 		errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.PEP/Check"),
 	} {
 		rec := &recordingTB{TB: t}
-		if KnownGap(rec, "Unix", MethodIAMUserAssignRole, err) {
+		if KnownGap(rec, "Unix", MethodIAMGroupAddMember, err) {
 			t.Errorf("KnownGap = true for %v, want false", err)
 		}
 		if len(rec.failures) != 0 {
@@ -149,13 +152,13 @@ func TestKnownGap_OtherErrorIsNotMasked(t *testing.T) {
 }
 
 func TestKnownGap_NonEmbeddedAdapterIsNotMasked(t *testing.T) {
-	err := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.User/AssignRole")
+	err := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.Group/AddMember")
 	for _, adapter := range []string{"REST", "gRPC", "QUIC", "MCP"} {
 		rec := &recordingTB{TB: t}
-		if KnownGap(rec, adapter, MethodIAMUserAssignRole, err) {
+		if KnownGap(rec, adapter, MethodIAMGroupAddMember, err) {
 			t.Errorf("%s: KnownGap = true, want false", adapter)
 		}
-		if KnownGap(rec, adapter, MethodIAMUserAssignRole, nil) {
+		if KnownGap(rec, adapter, MethodIAMGroupAddMember, nil) {
 			t.Errorf("%s: KnownGap(nil) = true, want false", adapter)
 		}
 		if len(rec.failures) != 0 {
@@ -177,7 +180,7 @@ func TestKnownGap_UnlistedMethodFails(t *testing.T) {
 
 func TestKnownGaps_ExactlyTheRulingRows(t *testing.T) {
 	if len(KnownGaps) != len(knownGapMethods) {
-		t.Fatalf("len(KnownGaps) = %d, want %d (ruling 1234's three embedded rows and the five #2735 group rows)", len(KnownGaps), len(knownGapMethods))
+		t.Fatalf("len(KnownGaps) = %d, want %d (ruling 1234's AddMember row and the five #2735 group rows)", len(KnownGaps), len(knownGapMethods))
 	}
 	for _, method := range knownGapMethods {
 		row, ok := KnownGaps[method]

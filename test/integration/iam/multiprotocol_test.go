@@ -881,9 +881,6 @@ func testRoleHierarchy(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		assignResult, err := adapter.AssignRole(ctx, assignOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMUserAssignRole, err) {
-			return
-		}
 		if err != nil {
 			t.Fatalf("AssignRole failed: %v", err)
 		}
@@ -952,9 +949,6 @@ func testRoleHierarchy(t *testing.T, ctx context.Context, adapter IAMCommands) {
 		}
 
 		revokeResult, err := adapter.RevokeRole(ctx, revokeOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMUserRevokeRole, err) {
-			return
-		}
 		if err != nil {
 			t.Fatalf("RevokeRole failed: %v", err)
 		}
