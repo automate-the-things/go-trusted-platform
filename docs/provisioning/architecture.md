@@ -1,14 +1,9 @@
 # Zero-Touch Provisioning — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/provisioning/`, `pkg/ipxe/`, `pkg/installer/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/provisioning/`, `pkg/compute/pxe/`, `pkg/ipxe/`, `pkg/installer/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Scope note.** BMC (`pkg/bmc/`) and bootstrap (`pkg/bootstrap/`) belong to the
-> same capability row and are **not documented in this pass** — see
-> [engineering.md](engineering.md) §1. `docs/bmc/` and `docs/bootstrap/` remain
-> unconverted.
 
 ---
 
@@ -26,36 +21,42 @@ does not hold.
 
 ## The shape chosen
 
-Identify the machine by **what it cannot choose**, and require **out-of-band
-authorisation** before it receives anything.
+Authorise a machine **before** it asks, and give a configuration only to a
+machine whose credential was issued for it.
 
-1. The machine presents its **TPM endorsement key serial** and its **MAC
-   address** — neither of which it selects — plus an **EAB credential** issued to
-   it out of band.
-2. That opens a **provisioning session**, which is **pending**.
-3. An operator or an authorised automation **fulfils** the session by linking a
-   **device profile** to it.
-4. Only then is configuration delivered.
-5. The installer runs, with **Secure Boot digests signed remotely** so the
-   signing key never reaches the machine.
-6. The machine reports completion; the platform decides what that means, and
-   attestation establishes trust afterwards.
+1. An operator creates a **device profile** for the machine and has an **EAB
+   credential** issued for that profile.
+2. The machine asks for a single-use **nonce**, then presents its TPM
+   endorsement key serial, its MAC address and the EAB credential.
+3. The platform checks the credential, finds the profile, and requires that the
+   credential belongs to it. An endorsement key recorded on the profile must
+   match.
+4. When every check passes, the configuration is returned at once. A valid
+   credential with no matching profile is refused.
+5. The installer runs. With `resign-mode: remote`, the platform signs the
+   Secure Boot digests, so the signing key never reaches the machine.
+6. The machine reports completion, and attestation establishes trust
+   afterwards.
+
+A **pending session** is the second path. It opens only on a platform whose
+config delivery runs without a profile service, or without EAB validation when
+no profile matches. The machine then receives nothing until an operator
+**fulfils** the session by linking a profile to it.
 
 Throughout, the machine sits in a **provisioning-role network zone** whose flows
-permit enrollment traffic and nothing else, and a failed check moves it to a
-**quarantine** zone rather than leaving it ambiguous.
+carry boot and enrollment traffic only. A machine whose state becomes `failed`
+or `quarantined` is moved to the **quarantine** zone.
 
 ### Alternatives rejected
 
 | Alternative | Why it was rejected |
 |---|---|
-| **Let a machine provision itself once it presents valid credentials** | Then the credential *is* the identity, and a copied credential is a machine on your platform. `FulfillSession` makes a human or an authorised automation the gate, and there is no self-service path. |
-| **Identify the machine by a hostname, serial file or DMI string it reports** | All of those are things the machine chooses or that a compromised firmware can change. The EK serial is burned into the TPM. |
+| **Accept a valid credential from any machine** | The credential must belong to the profile that matched, and an endorsement key recorded on that profile must match, so a credential issued for one profile does not fetch the config of another. |
+| **Identify the machine by a hostname or DMI string it reports** | Profiles are matched on the TPM endorsement key and the MAC address. |
 | **Put a Secure Boot signing key on the machine so it can sign its own boot chain** | A machine you have not yet decided to trust would hold a key that signs boot chains. `SignDigest` keeps the key on the platform; the machine sends a digest and receives a signature. |
-| **Give a booting machine ordinary network access** | It would be on the network before anything established what it was. A provisioning-role zone permits enrollment and nothing else. |
-| **Mark a failed machine "failed" and leave it connected** | An ambiguous state is one somebody eventually authorises past. Quarantine is a distinct state on an isolated VLAN, with `Retry` as the only way back. |
-| **Enrol disk-unlock factors after installation** | A disk encrypted at install time with no enrolled factor is a disk nobody can unlock. FIDO2 enrolment happens during installation. |
-| **Trust the install-complete webhook** | It is the machine reporting on itself, which is exactly what the design refuses to trust. It is an input to the state machine; attestation is what establishes trust. |
+| **Give a booting machine ordinary network access** | It would be on the network before anything established what it is. The provisioning zone carries boot and enrollment traffic only. |
+| **Leave a failed machine connected** | `failed` and `quarantined` both put the port under quarantine flows, and `Retry` is the way back to provisioning. |
+| **Trust the install-complete webhook** | It is the machine reporting on itself. It moves the device to `install-complete` or `failed`; attestation is what establishes trust. |
 
 ## Component boundaries
 
@@ -64,30 +65,28 @@ permit enrollment traffic and nothing else, and a failed check moves it to a
 | Provisioning client and types | `pkg/provisioning/` | this repo |
 | **Pre-enrollment config delivery, nonces, remote signing, sessions** | `pkg/provisioning/configdelivery/` | this repo |
 | Bare-metal provisioning service | `pkg/provisioning/baremetal/` | this repo |
-| iPXE / network boot | `pkg/ipxe/` | this repo |
-| OS installer, UKI, FIDO2 enrolment | `pkg/installer/` | this repo |
+| PXE device lifecycle and VLAN transitions | `pkg/compute/pxe/` | this repo |
+| iPXE / network boot | `pkg/ipxe/`: [`docs/ipxe/`](../ipxe/) | this repo |
+| OS installer, UKI, FIDO2 enrolment | `pkg/installer/`: [`docs/installer/`](../installer/) | this repo |
 | ISO build and test | `pkg/iso/` | this repo |
-| **BMC (Redfish/IPMI/SOL, vendor quirks)** | `pkg/bmc/` — **not documented in this pass** | this repo |
-| **Bootstrap** | `pkg/bootstrap/` — **not documented in this pass** | this repo |
+| **BMC (Redfish/IPMI/SOL, vendor quirks)** | `pkg/bmc/` — [`docs/bmc/`](../bmc/) | this repo |
+| **Bootstrap** | `pkg/bootstrap/` — [`docs/bootstrap/`](../bootstrap/) | this repo |
 | **Device records, profiles, IDevID** | `pkg/device/` — [`docs/device/`](../device/) | this repo, separate feature |
 | **EAB credentials** | `pkg/eab/` — [`docs/eab/`](../eab/) | this repo, separate feature |
 | **The provisioning and quarantine zones** | `pkg/sdn/` — [`docs/sdn/`](../sdn/) | this repo, separate feature |
 | **Certificate issuance** | the stack's CA — [`docs/ca/`](../ca/) | **not this repo** |
 | **Signing keys** | the stack's KMS — [`docs/kms/`](../kms/) | **not this repo** |
 
-The §R capability row is *"Zero-touch provisioning — BMC (Redfish/IPMI),
-iPXE/network boot, installer"*, Tier 1, reached through `services/bmc`,
-`services/pxe` and `services/provision`.
-
 ## Trust boundaries
 
-1. **Unidentified machine → platform.** The primary boundary, and the reason
-   this feature exists. It is crossed by an EAB credential plus a nonce, and it
-   is **rate-limited** (`RateLimitConfig`) because anything can reach it.
-2. **Pending session → fulfilled session.** The authorisation boundary. Nothing
-   the machine does crosses it.
-3. **Secure Boot signing.** The key stays on the platform.
-   `pkg/provisioning/configdelivery/sign.go` and
+1. **Unidentified machine → platform.** Crossed by an EAB credential and a
+   nonce that is accepted once.
+2. **Credential → configuration.** The credential must belong to the matched
+   profile. Creating the profile and issuing the credential are the operator's
+   authorisation. On the pending-session path the authorisation is
+   `FulfillSession`, which needs `provisioning:write`.
+3. **Secure Boot signing.** With `resign-mode: remote` the key stays on the
+   platform. `pkg/provisioning/configdelivery/sign.go` and
    `pkg/installer/remote_sign_client.go` are the two ends.
 4. **Provisioning zone → production zone.** Crossed when the port authenticates
    with the IDevID the machine obtained during provisioning
@@ -95,7 +94,7 @@ iPXE/network boot, installer"*, Tier 1, reached through `services/bmc`,
 5. **Install-complete report.** Untrusted. Attestation is what follows.
 6. **Booting machine → its profile's config (`GET /api/v1/devices/config`).**
    Unauthenticated by design, because the caller has no credential yet. It is
-   reachable only from the isolated provisioning VLAN (#177). Only a
+   reachable only from the isolated provisioning VLAN. Only a
    `surface: provisioning` listener bound inside the provisioning zone serves
    it, and every other listener answers `404`. The zone's flows keep everyone
    else off that address. An EK-bound challenge is planned
@@ -108,27 +107,28 @@ machine boots (provisioning zone: enrollment traffic only)
    │
    ├─ GetNonce                      → nonce
    ├─ FetchConfig (EK serial + MAC + EAB credential + nonce)
-   │      └─ session PENDING ───────────────────────────────┐
-   │                                                        │
-   │   operator: FulfillSession(session, profile-id) ───────┘
+   │      ├─ credential and profile match  → config delivered
+   │      ├─ credential valid, no profile  → refused
+   │      └─ pending session (no profile service, or no EAB validation)
+   │             operator: FulfillSession(session, profile-id)
+   │             machine:  PollSession  → config delivered
    │
-   ├─ PollSession → config delivered
-   ├─ install (SignDigest for Secure Boot; FIDO2 unlock enrolled)
+   ├─ install (SignDigest for Secure Boot when resign-mode is remote)
    ├─ IDevID enrolment (fingerprint recorded)
-   ├─ WebhookComplete (caller's mTLS leaf verified against the
+   ├─ WebhookComplete (the client certificate must match the
    │                   recorded IDevID fingerprint)
    │
    └─ port authenticates → production zone
                                             → attestation
 ```
 
-The IDevID fingerprint recorded at enrolment is advisory until the webhook:
-a re-enrolment before install completion replaces the recorded fingerprint;
-once the install-complete webhook has presented it, the fingerprint is binding
-and a later enrolment does not change it.
+The IDevID fingerprint can be replaced until the install completes: a new
+enrolment while the device is `discovered`, `booting` or `installing` records
+the new one. After that it is fixed until `Retry` starts a new attempt and
+clears it.
 
-Two states have no forward path without an external decision: **pending**
-(needs fulfilment) and **quarantined** (needs an operator).
+Two situations need an operator's decision to go forward: a **pending** session
+needs `FulfillSession`, and a **quarantined** device needs `Retry`.
 
 A state transition that moves the device's VLAN fails closed. When the SDN
 flow manager cannot enforce the new VLAN, the transition is not recorded:
@@ -137,7 +137,7 @@ transition (for example `UpdateState`) returns the
 enforcement error. A device is never recorded in a state whose zone it is
 not in.
 
-PXE device records survive a daemon restart (#2028). The daemon builds its
+PXE device records survive a daemon restart. The daemon builds its
 PXE state manager over a device store backed by the deployment datastore
 (`pkg/compute/pxe/state_datastore.go`, wired in
 `pkg/api/daemon/pxe_device_store.go`). Every registration, state change,
@@ -149,15 +149,16 @@ IDevID fingerprint. On start the manager loads every stored record back as
 it was saved, so a machine that was mid-install when the daemon restarted
 can still report completion: its install-complete webhook, authenticated
 with the IDevID recorded before the restart, is accepted, and one with
-another certificate is refused. Quarantine and retry find their device. Without a datastore (no quicbaas DAO factory)
-the daemon logs a warning and keeps PXE devices in memory only.
+another certificate is refused. Without a datastore a daemon with an enabled `pxe:`
+section does not start (`ErrPXENoDatastore`).
 
 ## What this feature deliberately does not do
 
-- **It does not decide whether a machine belongs.** Fulfilment does, and
-  fulfilment is an operator action.
+- **It does not decide whether a machine belongs.** An operator does, by
+  creating the profile and issuing the credential, or by fulfilling a session.
 - **It does not issue certificates or hold signing keys.** Both come from the
   stack.
 - **It does not establish trust.** It gets a machine to the point where
   attestation can.
-- **It does not put a Secure Boot signing key on the machine.**
+- **It does not put the platform's Secure Boot signing key on the machine.** With
+  `resign-mode: remote` the machine receives signatures only.

@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — API
 
-> **Status: NORMATIVE** · Scope: provisioning, PXE and config-delivery routes on every transport · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: provisioning, PXE and config-delivery routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -12,23 +12,30 @@
 `sdk/go/protocol.go` declares six: `ProtocolEmbedded`, `ProtocolUnix`,
 `ProtocolGRPC`, `ProtocolREST`, `ProtocolQUIC`, `ProtocolMCP`. **Unix is gRPC
 over a Unix domain socket**, so gRPC and Unix share a column.
-`ServiceRegistry.PXE` and `ServiceRegistry.ConfigDelivery` carry both services
-in-process — the latter with its own comment noting it *"backs the pre-enrollment
-provisioning verbs (nonce issuance, config fetch, remote Secure Boot digest
-signing, provisioning session management)."*
+The embedded transport calls the daemon's own services in-process, through
+`ServiceRegistry.PXE`, `ServiceRegistry.ConfigDelivery` and
+`ServiceRegistry.BMC`.
 
-Three gRPC services are in scope:
+| Transport | Default address |
+|---|---|
+| Unix | `/run/platformd.sock` |
+| gRPC | port `10443` |
+| REST | port `8443` |
+| QUIC | port `9444` (UDP) |
+| MCP | port `9445`, path `/mcp` |
+
+Three gRPC service definitions are in scope, and `BMCService` in §5:
 
 | Service | RPCs | File |
 |---|---|---|
 | `PXEService` | 15 | `pkg/api/grpc/proto/pxe.proto` |
 | `ConfigDeliveryService` | 7 | `pkg/api/grpc/proto/configdelivery.proto` |
-| `ProvisioningGateway` | 4 | `pkg/api/grpc/proto/provisioning.proto` |
+| `ProvisioningGateway` | 4, served over REST only (§4) | `pkg/api/grpc/proto/provisioning.proto` |
 
 QUIC uses a **provisioning category opcode `0xCF`**
-(`sdk/go/wire/quicwire/provisioning_opcodes.go`, which notes it follows "the same
-pattern as OpSwitchCategory (0xCC)"), plus eight direct PXE opcodes, `0xEC`–`0xEF`
-and `0xFC`–`0xFF` (`sdk/go/wire/quicwire/protocol.go`). The seven `PXEService`
+(`sdk/go/wire/quicwire/provisioning_opcodes.go`): the first byte of the request
+payload selects the operation, and the encoded request follows it. There are also eight direct PXE opcodes, `0xEC`–`0xEF` and `0xFC`–`0xFF`
+(`sdk/go/wire/quicwire/protocol.go`). The seven `PXEService`
 methods without a direct opcode ride `0xCF` subs `0x30`–`0x36`
 (`sdk/go/wire/quicwire/pxe_opcodes.go`).
 
@@ -56,14 +63,14 @@ REST base path `/api/v1/pxe` (`pkg/webservice/v1/rest/pxe/router.go`).
 | Stop service | `POST /api/v1/pxe/stop` | `StopService` | `0xCF` / `0x35` | `pxe_stop_service` | ✅ |
 | Install-complete webhook | `POST /api/v1/pxe/webhook/complete` | `WebhookComplete` | `0xCF` / `0x36` | `pxe_webhook_complete` | ✅ |
 
-**This is the most complete capability set in the platform** — fifteen
-capabilities, all fifteen on five transports.
+The service answers when platformd runs with `pxe.enabled`
+([engineering.md](engineering.md) §6). Without it every operation is refused as
+unavailable.
 
-**`ListDevices` filters on every transport (#975).** The `PXEDeviceFilter`
-fields `state`, `mac_address` and `vlan` narrow the list, and `limit` and
-`offset` page it; a field left unset matches every device. On REST they are
-the query parameters of `GET /api/v1/pxe/devices`
-(`pkg/webservice/v1/rest/pxe/filter.go`):
+**`ListDevices` filters on every transport.** The `PXEDeviceFilter` fields
+`state`, `mac_address` and `vlan` narrow the list, and `limit` and `offset` page
+it; a field left unset matches every device. On REST they are the query
+parameters of `GET /api/v1/pxe/devices` (`pkg/webservice/v1/rest/pxe/filter.go`):
 
 | Parameter | Value | Refused with `400` |
 |---|---|---|
@@ -73,131 +80,173 @@ the query parameters of `GET /api/v1/pxe/devices`
 | `limit`, `offset` | a count; `0` is no limit, no offset | a negative number, or anything but an integer that fits 32 bits |
 
 An absent or empty parameter is no filter. A refused value never reaches the
-service. Until #975, REST ignored the query and listed every device, and gRPC
-read an unset `state` as `PROVISIONING_STATE_UNKNOWN`, so a VLAN- or MAC-only
-filter matched nothing. The SDK REST transport sends the filter as these
-parameters: `state` as the enum name, and unset fields left out
-(`sdk/go/transport/rest/adapter.go`). Before #975 it mapped only eight of the
-fifteen methods; it now maps all fifteen (`docs/ipxe/api.md` §4).
+service.
 
 `Authorize` and `Quarantine` are separate operations, and the presence of
 `Quarantine` is the design point: a device that fails a check goes to an
 isolated state rather than being left in an ambiguous one. `Retry` is how it
 comes back.
 
-**`WebhookComplete` is an input, not a truth.** It is the machine reporting that
-installation finished; the state machine decides what that means. Its REST route
-is registered only when `pxe.ServiceConfig.WebhookEnabled` is true (default
-false), and then admits only a report HMAC-signed with
-`pxe.ServiceConfig.WebhookSecret` (#240) and sent over a verified mTLS device
-client certificate whose SHA-256 is the IDevID fingerprint recorded for the
-reported MAC's device — see [`docs/ipxe/api.md`](../ipxe/api.md)
-§4 for both checks and their refusals.
+`UpdateState` refuses the states `authorized`, `enrolled` and `discovered`:
+`Authorize`, `SetDeviceEnrolled` and `Retry` set them. `Authorize` takes a
+device in the state `authorizing` and a target VLAN from 1 to 4094. `Retry` is
+refused once the device has used its `pxe.max-retries`.
+
+**`WebhookComplete` is the machine's report that installation finished.** The
+state machine decides what that means. Its REST route is registered only when
+`pxe.webhook-enabled` is true (default false). It then admits only a report
+signed with `pxe.webhook-secret`, in the header `X-PXE-Webhook-Signature`, and
+sent over a verified mTLS client certificate whose SHA-256 is the IDevID
+fingerprint recorded for the reported MAC's device. See
+[`docs/ipxe/api.md`](../ipxe/api.md) §4 for both checks and their refusals.
 
 ---
 
 ## 3. Config delivery — pre-enrollment
 
-The routes a machine with no identity uses.
+The operations a machine with no identity uses, and the operator's view of
+them. All seven QUIC operations ride category opcode `0xCF`; the column gives
+the sub-opcode (`ProvisioningSub*`).
 
 | Capability | REST | gRPC / Unix | QUIC (under `0xCF`) | MCP | Embedded |
 |---|---|---|---|---|---|
-| Get nonce | `GET /api/v1/provisioning/config/nonce` | `GetNonce` | ✅ | `provision_get_nonce` | ✅ |
-| Fetch config | `POST /api/v1/provisioning/config` | `FetchConfig` | ✅ | `provision_fetch_config` | ✅ |
-| **Sign digest** (remote Secure Boot signing) | `POST /api/v1/provisioning/sign` | `SignDigest` | ✅ | `provision_sign_digest` | ✅ |
-| Poll session | `GET /api/v1/provisioning/sessions/{sessionID}/poll` | `PollSession` | ✅ | `provision_poll_session` | ✅ |
-| **Fulfil session** | `POST /api/v1/provisioning/sessions/{sessionID}/fulfill` | `FulfillSession` | ✅ | `provision_fulfill_session` | ✅ |
-| List sessions | `GET /api/v1/provisioning/sessions` | `ListSessions` | ✅ | `provision_list_sessions` | ✅ |
-| Get session | `GET /api/v1/provisioning/sessions/{sessionID}` | `GetSession` | ✅ | `provision_get_session` | ✅ |
+| Get nonce | `GET /api/v1/provisioning/config/nonce` | `GetNonce` | `0x01` | `provision_get_nonce` | ✅ |
+| Fetch config | `POST /api/v1/provisioning/config` | `FetchConfig` | `0x02` | `provision_fetch_config` | ✅ |
+| **Sign digest** (remote Secure Boot signing) | `POST /api/v1/provisioning/sign` | `SignDigest` | `0x03` | `provision_sign_digest` | ✅ |
+| Poll session | `GET /api/v1/provisioning/sessions/{sessionID}/poll` | `PollSession` | `0x04` | `provision_poll_session` | ✅ |
+| **Fulfil session** | `POST /api/v1/provisioning/sessions/{sessionID}/fulfill` | `FulfillSession` | `0x05` | `provision_fulfill_session` | ✅ |
+| List sessions | `GET /api/v1/provisioning/sessions` | `ListSessions` | `0x06` | `provision_list_sessions` | ✅ |
+| Get session | `GET /api/v1/provisioning/sessions/{sessionID}` | `GetSession` | `0x07` | `provision_get_session` | ✅ |
 
-**Config delivery is on REST** (`pkg/webservice/v1/router/device.go`,
-`registerProvisioningDeviceRoutes` and `registerProvisioningOperatorRoutes`).
-An earlier revision of this table said it had no REST surface at all; the
-routes were registered and the web console was calling them, so the table
-was corrected against the router (#418). The four device-facing routes carry
-no role gate — a machine at boot has no certificate or session — and
-authenticate by EAB (SignDigest also by the EK); the three operator routes
-sit behind the gated router and take the gRPC scopes (§6).
+### 3.1 Who can reach it
 
-`FulfillSession` is the **authorisation step**: a provisioning session stays
-pending until something with authority links a device profile to it. There is no
-self-service path.
+Two REST routers register the seven routes:
 
-**Session body (`pkg/provisioning/configdelivery/types.go`, `Session`)** —
-returned by *Get session* and, as an array, by *List sessions*:
-`{"id", "ek_serial", "mac_address", "tenant_id", "profile_id", "profile",
-"fulfilled", "created_at", "expires_at"}`, snake_case throughout. `profile_id`
-is the platform's wire id type and is **emitted as a JSON string** (#375's
-response half, applied here by #425), so a JavaScript client reads it exactly
-above 2^53; `profile` is the linked `DeviceProfile` once fulfilled. The
-JavaScript SDK's `ProvisioningSession` declares exactly these names, pinned by
-`session_wire_parity_test.go`; before #425 it declared camelCase for every one
-of them, so the console's session pages read `undefined` for values the server
-had sent.
+| Router | Device routes (nonce, config, sign, poll) | Operator routes (list, get, fulfil) |
+|---|---|---|
+| Webservice (`pkg/webservice/v1/router/device.go`) | No role or scope: a machine at boot has no certificate or session | The scopes of §6 |
+| Daemon REST, port `8443` (`pkg/api/daemon/rest_service.go`) | Behind the listener's mTLS when it is enabled, so a machine without a client certificate cannot reach them | The same |
 
-**Fulfil body (`pkg/provisioning/configdelivery/types.go`, `FulfillRequest`):**
-`{"session_id": "…", "profile_id": "…"}`. `session_id` is optional when the
-path carries it. `profile_id` is the platform's wire id type
-(`pkg/webservice/v1/device.ID`, the #375 rule): it **decodes from a JSON string
-or a JSON number** and rejects anything else with `400` and
-`device: id must be a JSON string or number holding an unsigned integer`. Send
-it as a string — ids are minted above 2^53 and a JSON number at that magnitude
-is rounded by every JavaScript client. Before #418 the field was a plain
-`uint64` and the JavaScript SDK posted it under `profileId`, a key the server
-does not read, so every console fulfil ran with profile id 0 and answered
-`404 profile not found`. The `Session` body's `profile_id` uses the same type
-and is emitted as a JSON string (#425, above).
+The service itself authenticates the device, the same way on every transport:
 
-A missing or zero `profile_id` names no profile. `configdelivery.Service`
-refuses it with `ErrProfileIDRequired`
-(`configdelivery: profile_id is required and must be non-zero`) before it looks
-the session up, so every transport answers it the same way: REST `400`, gRPC and
-Unix `InvalidArgument`, QUIC `StatusInvalidArgument`, MCP `InvalidParams` (#304).
+1. **Nonce.** 32 random bytes in hex from `GetNonce`, valid for five minutes and
+   spent on first use.
+2. **EAB.** `FetchConfig` and `SignDigest` carry a key ID and its HMAC key.
+3. **EAB binding.** A credential issued for another profile or tenant is refused.
+4. **EK binding.** The presented EK certificate must match the one prestaged in
+   the profile. With `provisioning.require-ek` (default true) a profile without
+   a prestaged EK is refused ([config-delivery.md](config-delivery.md)).
+
+### 3.2 Outcome of a fetch
+
+| Outcome | When | Answer |
+|---|---|---|
+| Delivered | The credential is valid, a device profile matches the EK serial or MAC address, and both bindings hold | The merged configuration and status `ok`, at once |
+| Refused | The credential is valid and no profile matches it | `403` / `PermissionDenied` |
+| Pending | The daemon has no EAB credential service and no profile matches, or it has no profile service | A provisioning session, which `FulfillSession` links to a profile |
+
+| Transport | Delivered | Pending |
+|---|---|---|
+| REST, MCP | `{"config": {…}, "status": "ok"}` | `{"session_id", "provision_url", "poll_interval_seconds"}`: a result with no `config` key |
+| gRPC, Unix | `oneof` member `delivered`: `config_json`, `status` | `oneof` member `pending` with the same three fields |
+| QUIC | `Result` is `delivered`, with `ConfigJson` and `Status` | `Result` is `pending`, with `SessionId`, `ProvisionUrl` and `PollIntervalSeconds` |
+
+`PollSession` answers the delivered form once the session is fulfilled and the
+status `pending` before that. Its QUIC form is `Result`, with `PendingStatus`
+while pending. The SDK's QUIC and MCP transports rebuild the protobuf `oneof`,
+so an SDK caller sees the gRPC reply on every transport.
+
+REST wraps each answer in the envelope `{"code", "error", "success",
+"payload"}`; the bodies here are the `payload`. MCP returns
+`provision_list_sessions` under a `sessions` key and `provision_get_session`
+under `session`.
+
+### 3.3 Bodies
+
+The request bodies of *Fetch config* and *Sign digest*, with examples, are in
+[config-delivery.md](config-delivery.md).
+
+**Session** (`Session` in `pkg/provisioning/configdelivery/types.go`), returned
+by *Get session* and, as an array, by *List sessions*: `{"id", "ek_serial",
+"mac_address", "tenant_id", "profile_id", "profile", "fulfilled", "created_at",
+"expires_at"}`. `profile_id` is **emitted as a JSON string**, so a JavaScript
+client reads it exactly above 2^53. `profile` is the linked device profile once
+the session is fulfilled. A session is held in memory and expires 30 minutes
+after it was created.
+
+**Fulfil body** (`FulfillRequest`, same file): `{"session_id": "…",
+"profile_id": "…"}`, answered with `{"status": "fulfilled"}`. The path's session
+ID wins over `session_id`. `profile_id` **decodes from a JSON string or a JSON
+number**; anything else is `400` with `device: id must be a JSON string or number
+holding an unsigned integer`. Send it as a string: IDs above 2^53 are rounded by
+JavaScript clients. The MCP tool accepts both forms too.
+
+A missing or zero `profile_id` names no profile. The service refuses it with
+`ErrProfileIDRequired` (`configdelivery: profile_id is required and must be
+non-zero`) before it looks the session up, so every transport answers it the same
+way: REST `400`, gRPC and Unix `InvalidArgument`, QUIC `StatusInvalidArgument`,
+MCP `InvalidParams`.
 
 `SignDigest` signs a Secure Boot digest **on the platform**, so the signing key
-never travels to the machine being provisioned.
+never travels to the machine being provisioned. Only the `db` key signs
+remotely.
+
+### 3.4 From the Go SDK
+
+The client in `sdk/go/services/provision` works over every SDK transport:
+
+```go
+client, err := platform.NewClient(ctx,
+    platform.WithOnlyProtocol(platform.ProtocolGRPC),
+    platform.WithGRPCAddr("localhost:10443"),
+    platform.WithTLSConfig(tlsConfig))
+if err != nil {
+    return err
+}
+defer client.Close()
+
+prov := provision.NewClientFromGRPC(client.ConfigDelivery())
+sessions, err := prov.ListSessions(ctx)
+```
 
 ---
 
 ## 4. Provisioning gateway
 
 `ProvisioningGateway` (`pkg/api/grpc/proto/provisioning.proto`) is the
-gateway-side view — four RPCs:
+gateway-side view of the PXE service. Its messages are generated, but the daemon
+registers no gRPC server for it: three of its four operations are served over
+REST.
 
-| RPC | Purpose |
+| Operation | REST | gRPC / Unix | QUIC | MCP | Embedded |
+|---|---|---|---|---|---|
+| `RegisterPXEDevice` — register a device seen by the gateway | `POST /api/v1/provisioning/devices/{mac}/register` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| `ReportDeviceState` — report a device's state | `POST /api/v1/provisioning/devices/{mac}/state` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| `NotifyInstallComplete` — report completion | `POST /api/v1/provisioning/devices/{mac}/install-complete` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| `GetBootConfig` — deliver a boot configuration | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+
+`GetBootConfig` has no route because platformd holds no per-MAC boot
+configuration to answer it from.
+
+The device's MAC is the path segment and the rest of the request is the body.
+The routes (`pkg/webservice/v1/rest/pxe/gateway.go`) need the admin role and
+`provisioning:write`, and translate each report onto the `PXEService`:
+
+| Operation | Served by |
 |---|---|
-| `RegisterPXEDevice` | Register a device seen by the gateway |
-| `GetBootConfig` | Deliver a boot configuration |
-| `ReportDeviceState` | Report state upward |
-| `NotifyInstallComplete` | Report completion upward |
-
-These are consumed by gatewayd in its `pxe` service section
-([`docs/gateway/`](../gateway/)).
-
-Over REST (#452) the device's MAC is the path segment and the rest of the
-request is the body. The webservice routes
-(`pkg/webservice/v1/rest/pxe/gateway.go`) translate each report onto the
-`PXEService` the gRPC server runs:
-
-| RPC | REST route | Credential | Served by |
-|---|---|---|---|
-| `RegisterPXEDevice` | `POST /api/v1/provisioning/devices/{mac}/register` | admin role + `provisioning:write` | `PXEService.RegisterDevice`; a known MAC answers `200` with its ID and `already_registered`, a new one `201` |
-| `ReportDeviceState` | `POST /api/v1/provisioning/devices/{mac}/state` | admin role + `provisioning:write` | `PXEService.GetDeviceByMAC`, then `UpdateState`; `state` is a `ProvisioningState` name without its prefix (`booting`) |
-| `NotifyInstallComplete` | `POST /api/v1/provisioning/devices/{mac}/install-complete` | admin role + `provisioning:write` | `PXEService.WebhookComplete`; `status` is `success` or `failure` |
-| `GetBootConfig` | none | — | no per-MAC boot configuration exists in platformd to answer it from; the SDK's `GET /api/v1/provisioning/devices/{mac}/boot-config` claim stays in the route ledger |
+| `RegisterPXEDevice` | `PXEService.RegisterDevice`; a known MAC answers `200` with its ID and `already_registered`, a new one `201` |
+| `ReportDeviceState` | `PXEService.GetDeviceByMAC`, then `UpdateState`; `state` is a `ProvisioningState` name without its prefix (`booting`) |
+| `NotifyInstallComplete` | `PXEService.WebhookComplete`; `status` is `success` or `failure` |
 
 An unknown MAC answers `404`, a bad `state` or `status` `400`, a transition the
-PXE service refuses (`FailedPrecondition`) `409` (#665), and a token without
+PXE service refuses (`FailedPrecondition`) `409`, and a token without
 `provisioning:write` `403`. Under the legacy JWT handler the role gate
 alone applies.
 
 `NotifyInstallComplete` is the same operation as the booting node's
-`POST /api/v1/pxe/webhook/complete`. That webhook presents an HMAC of the body
-under the shared `WebhookSecret` (#240) and a verified mTLS device client
-certificate matching the IDevID fingerprint recorded for the device
-([`docs/ipxe/api.md`](../ipxe/api.md) §4). The gateway route takes the admin gate
-and the scope. The EAB check was not used, because it authenticates a device
-on its own first contact, not a gateway reporting on a device.
+`POST /api/v1/pxe/webhook/complete` (§2). That webhook checks an HMAC and the
+device's client certificate; the gateway route takes the admin role and the
+scope.
 
 **Note the near-duplicate naming.** `ProvisioningGateway.RegisterPXEDevice` and
 `PXEService.RegisterDevice` are different RPCs on different services with
@@ -206,18 +255,45 @@ different request messages (`RegisterProvisioningDeviceRequest` versus
 
 ---
 
-## 5. BMC — transport shape only
+## 5. BMC
 
-`BMCService` (`pkg/api/grpc/proto/bmc.proto`) carries 23 RPCs — power control,
-boot device, virtual media, sensors, system info, provisioning, web certificate
-management, enrollment, factory restore and user management. QUIC reaches every
-RPC through the **BMC category opcode `0x9F`**, one sub-opcode per RPC; there
-are 23 `platform_bmc_*` MCP tools, one per RPC; and the embedded transport
-carries all 23 through `ServiceRegistry.BMC`.
+`BMCService` (`pkg/api/grpc/proto/bmc.proto`) carries 25 RPCs, and each has one
+QUIC sub-opcode under the BMC category opcode `0x9F` and one `platform_bmc_*`
+MCP tool. The REST paths below start with `/api/v1/bmc/{profileID}`
+(`RegisterRoutes` in `pkg/webservice/v1/bmc/routes.go`). The four power actions
+share one route, with `action` in the body.
 
-**BMC internals are not documented in this pass** — see
-[engineering.md](engineering.md) §1. The transport shape is recorded here so the
-matrix is not silently incomplete; `docs/bmc/` remains unconverted.
+| Capability | REST | gRPC / Unix | QUIC (under `0x9F`) | MCP | Embedded |
+|---|---|---|---|---|---|
+| Enroll BMC | `POST …/enroll` | `EnrollBMC` | `0x01` | `platform_bmc_enroll` | ✅ |
+| Restore factory certificate | `POST …/cert/restore` | `RestoreFactoryCert` | `0x02` | `platform_bmc_cert_restore` | ✅ |
+| Power on | `POST …/power` | `PowerOn` | `0x03` | `platform_bmc_power_on` | ✅ |
+| Power off | `POST …/power` | `PowerOff` | `0x04` | `platform_bmc_power_off` | ✅ |
+| Power reset | `POST …/power` | `PowerReset` | `0x05` | `platform_bmc_power_reset` | ✅ |
+| Power cycle | `POST …/power` | `PowerCycle` | `0x06` | `platform_bmc_power_cycle` | ✅ |
+| Power status | `GET …/power` | `PowerStatus` | `0x07` | `platform_bmc_power_status` | ✅ |
+| Set boot device | `POST …/boot-device` | `SetBootDevice` | `0x08` | `platform_bmc_set_boot_device` | ✅ |
+| Get boot device | `GET …/boot-device` | `GetBootDevice` | `0x09` | `platform_bmc_get_boot_device` | ✅ |
+| Mount ISO | `POST …/virtual-media` | `MountISO` | `0x0A` | `platform_bmc_mount_iso` | ✅ |
+| Unmount ISO | `DELETE …/virtual-media` | `UnmountISO` | `0x0B` | `platform_bmc_unmount_iso` | ✅ |
+| Virtual media status | `GET …/virtual-media` | `VirtualMediaStatus` | `0x0C` | `platform_bmc_virtual_media_status` | ✅ |
+| Sensors | `GET …/sensors` | `GetSensors` | `0x0D` | `platform_bmc_get_sensors` | ✅ |
+| System information | `GET …/system-info` | `GetSystemInfo` | `0x0E` | `platform_bmc_get_system_info` | ✅ |
+| Provision | `POST …/provision` | `Provision` | `0x0F` | `platform_bmc_provision` | ✅ |
+| Provision status | `GET …/provision` | `ProvisionStatus` | `0x10` | `platform_bmc_provision_status` | ✅ |
+| Get web certificate | `GET …/cert` | `GetWebCertificate` | `0x11` | `platform_bmc_get_web_certificate` | ✅ |
+| Replace web certificate | `PUT …/cert` | `ReplaceWebCertificate` | `0x12` | `platform_bmc_replace_web_certificate` | ✅ |
+| List users | `GET …/users` | `ListUsers` | `0x13` | `platform_bmc_list_users` | ✅ |
+| Create user | `POST …/users` | `CreateUser` | `0x14` | `platform_bmc_create_user` | ✅ |
+| Delete user | `DELETE …/users/{slot}` | `DeleteUser` | `0x15` | `platform_bmc_delete_user` | ✅ |
+| Set user password | `PUT …/users/{slot}/password` | `SetUserPassword` | `0x16` | `platform_bmc_set_user_password` | ✅ |
+| Set user privilege | `PUT …/users/{slot}/privilege` | `SetUserPrivilege` | `0x17` | `platform_bmc_set_user_privilege` | ✅ |
+| Enable user | `POST …/users/{slot}/enable` | `EnableUser` | `0x18` | `platform_bmc_enable_user` | ✅ |
+| Disable user | `POST …/users/{slot}/disable` | `DisableUser` | `0x19` | `platform_bmc_disable_user` | ✅ |
+
+*Provision* and *Provision status* need a bare-metal orchestrator, which
+platformd does not wire: they answer `Unavailable` (REST `503`). The other
+operations are described in [`docs/bmc/api.md`](../bmc/api.md).
 
 ---
 
@@ -236,7 +312,7 @@ services is classified in the gRPC catalog (`pkg/api/grpc/method_permissions.go`
 | `ProvisioningGateway` | `GetBootConfig` needs `provisioning:read`; `RegisterPXEDevice`, `ReportDeviceState` and `NotifyInstallComplete` need `provisioning:write` |
 | `BMCService` | `bmc:read` / `bmc:write` / `bmc:power` / `bmc:media` / `bmc:admin` ([`docs/bmc/api.md`](../bmc/api.md) §8) |
 
-**QUIC requires per-operation scopes (#767)**
+**QUIC requires per-operation scopes**
 (`pkg/api/quic/opcode_permissions.go`):
 
 | Scope | QUIC operations |
@@ -246,17 +322,18 @@ services is classified in the gRPC catalog (`pkg/api/grpc/method_permissions.go`
 | `pxe:delete` | `OpPXERemoveDevice` |
 | `provisioning:read` | `OpProvisioningCategory` (`0xCF`) subs `ListSessions`, `GetSession` |
 | `provisioning:write` | sub `FulfillSession` |
-| open (pre-auth) | subs `GetNonce`, `FetchConfig`, `SignDigest`, `PollSession`, as on gRPC (#317) |
+| open (pre-auth) | subs `GetNonce`, `FetchConfig`, `SignDigest`, `PollSession`, as on gRPC |
 | `device:write` | subs `DeviceProfileSubAssign`, `DeviceProfileSubUnassign`, `DeviceSubRecordAttestCert`, `DeviceSubDisable`, `DeviceSubEnable` |
 
 The EAB sub-opcodes of the same category carry the `eab` scopes
 ([`docs/eab/api.md`](../eab/api.md) §5); BMC enrollment carries `bmc:admin`
 ([`docs/bmc/api.md`](../bmc/api.md) §8).
 
-`FulfillSession` is the authorisation gate for bringing a new machine onto the
-platform, so `provisioning:write` is the grant to guard.
+Two grants bring a new machine onto the platform. `provisioning:write` links a
+pending session to a profile. `device:write` creates the profile that a machine
+with a valid EAB credential matches without any session. Guard both.
 
-**The webservice REST operator routes take the same scopes (#484).** Behind the
+**The webservice REST operator routes take the same scopes.** Behind the
 platform-token middleware, `GET /api/v1/provisioning/sessions` and
 `GET /api/v1/provisioning/sessions/{sessionID}` require `provisioning:read`
 and `POST /api/v1/provisioning/sessions/{sessionID}/fulfill` requires
@@ -266,52 +343,48 @@ device-facing routes take no scope (§3). The gateway's device reports under
 `/api/v1/provisioning/devices/{mac}` require `provisioning:write` the same way
 (§4).
 
-On MCP, the fifteen `pxe_*` tools take the scopes of their gRPC twin
-(`pkg/api/mcp/pxe_tools.go`), and the 23 BMC tools are mapped ([`docs/bmc/api.md`](../bmc/api.md) §8).
-The `provision_*` tools take the scopes of their gRPC twin (#304):
-`provision_list_sessions` and `provision_get_session` need `provisioning:read`,
-`provision_fulfill_session` needs `provisioning:write`, and
-`provision_get_nonce`, `provision_fetch_config`, `provision_sign_digest` and
-`provision_poll_session` are open, as the gRPC methods are pre-auth. The open
-tools reach the same `configdelivery.Service`, which checks the nonce, EAB HMAC
-and EK binding before it answers. QUIC serves the same four open, through
-its pre-auth sub-opcode list (#317); before #317 it required
-`provisioning:read` or `provisioning:write` for them, so a device without a
-token could not provision over QUIC. No transport binds a caller to a
-session's tenant, so `provisioning:read` lists every tenant's sessions.
+On MCP, each `pxe_*`, `provision_*` and `platform_bmc_*` tool takes the scope of
+its gRPC twin (`pkg/api/mcp/authz.go`, `pkg/api/mcp/pxe_tools.go`;
+[`docs/bmc/api.md`](../bmc/api.md) §8). `provision_get_nonce`,
+`provision_fetch_config`, `provision_sign_digest` and `provision_poll_session`
+are open, as the gRPC methods are pre-auth: fetch and sign check the nonce, the
+EAB credential and the EK binding, and poll needs the random session ID.
 
-Note that the config-delivery path is *separately* protected: a device presents
-an EAB credential and a nonce, and `RateLimitConfig` bounds the endpoint. That
-protects against unidentified machines; the operator half is the scoped
-`ListSessions` / `GetSession` / `FulfillSession` above.
+On the webservice's `edge` and `provisioning` surfaces a per-source rate limit
+bounds the device routes ([`docs/web/engineering.md`](../web/engineering.md)).
 
 ---
 
 ## 7. Status and error mapping
 
-| QUIC byte | Name | REST | Provisioning cause |
-|---|---|---|---|
-| `0x00` | `StatusOK` | 200 | — |
-| `0x01` | `StatusInvalidRequest` | 400 | Malformed MAC, EK serial or device record; for config delivery, a profile not provisioned for remote signing (REST answers that one `409`) |
-| `0x02` | `StatusNotFound` | 404 | Unknown device or session |
-| `0x03` | `StatusUnauthorized` | 401 | EAB credential rejected by `FetchConfig` |
-| `0x04` | `StatusInternalError` | 500 | Installer or boot-config failure |
-| `0x06` | `StatusAlreadyExists` | 409 | Device already registered |
-| `0x07` | `StatusPermissionDenied` | 403 | Device quarantined or not authorised; EAB rejected by `SignDigest`; EK certificate required or mismatched |
-| `0x08` | `StatusResourceExhausted` | 429 | Provisioning endpoint rate limit |
-| `0x09` | `StatusInvalidArgument` | 400 | Missing fields, a spent or expired nonce, an unparseable EK certificate, an expired or already-fulfilled session |
-| `0x0A` | `StatusUnavailable` | 503 | PXE service stopped or not wired in; no Secure Boot DB signer |
+| QUIC byte | Name | REST | gRPC | Provisioning cause |
+|---|---|---|---|---|
+| `0x00` | `StatusOK` | 200 | `OK` | — |
+| `0x01` | `StatusInvalidRequest` | 400 | — | A body that does not decode. For `SignDigest`, a profile not provisioned for remote signing, which is REST `409` and gRPC `FailedPrecondition` |
+| `0x02` | `StatusNotFound` | 404 | `NotFound` | Unknown device, session or profile |
+| `0x03` | `StatusUnauthorized` | 401 | `Unauthenticated` | EAB credential rejected by `FetchConfig` |
+| `0x04` | `StatusInternalError` | 500 | `Internal` | A VLAN transition or flow installation that failed; a session fulfilled without a resolved profile |
+| `0x06` | `StatusAlreadyExists` | 409 | `AlreadyExists` | MAC address or switch port already registered |
+| `0x07` | `StatusPermissionDenied` | 403 | `PermissionDenied` | EAB credential rejected by `SignDigest`; EAB credential that matches no profile or is bound to another one; EK certificate required or mismatched |
+| `0x08` | `StatusResourceExhausted` | 429 | `ResourceExhausted` | The device has used its PXE retries |
+| `0x09` | `StatusInvalidArgument` | 400 | `InvalidArgument` | Malformed MAC, missing fields, a spent or expired nonce, an unparseable EK certificate, an expired or already-fulfilled session, a missing `profile_id` |
+| `0x0A` | `StatusUnavailable` | 503 | `Unavailable` | PXE or config delivery not configured; no Secure Boot DB signer |
+| `0x0C` | `StatusFailedPrecondition` | 409 | `FailedPrecondition` | A PXE state transition the device's state refuses; the PXE service already running, not running or not initialized |
 
-**429 here is expected under a mass provisioning event.** The endpoint is
-reachable by machines with no identity, so it is rate-limited by design
-(`RateLimitConfig`).
+`SignDigest` on a daemon without a profile service is the one failure REST and
+gRPC class differently: REST `500`, gRPC `Unavailable`. An unknown sub-opcode
+answers `StatusNotImplemented`.
 
-**503 from `/api/v1/pxe/*` may mean the PXE service is simply stopped** —
-`StartService` and `StopService` exist, so "not running" is a state, not a
-fault. `StartService` returns once every iPXE listener has bound, and the
-server then runs until `StopService` or platformd shuts down; it does not
-end with the request that started it. An `ipxe.Server` is single-use
-(`pkg/ipxe/server.go`), so each `StartService` runs a fresh one and a
+MCP returns the service's error text with a JSON-RPC code that follows the gRPC
+status: `InvalidParams`, `AuthenticationRequired`, `PermissionDenied`,
+`NotFound` or `ServiceUnavailable`.
+
+The webservice's rate limiter also answers `429`, before the request reaches the
+service.
+
+**A stopped PXE service is a state, not a fault.** `StartService` returns once
+every iPXE listener has bound, and the server then runs until `StopService` or
+platformd shuts down. It does not end with the request that started it. A
 stopped service starts again.
 
 ---
