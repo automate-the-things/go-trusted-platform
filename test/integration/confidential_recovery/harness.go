@@ -210,17 +210,23 @@ type officer struct {
 	name  string
 	key   *ecdsa.PrivateKey
 	csr   string
+	ctl   string
 	share string
 }
 
 // newOfficer generates the officer's P-256 key and certificate request.
+// officerTenant is the tenant an officer's certificate names in its
+// organizational unit. The node refuses a client certificate without one, and
+// the officers of the platform barrier act for the system tenant.
+const officerTenant = "system"
+
 func newOfficer(name string) (*officer, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject: pkix.Name{CommonName: name},
+		Subject: pkix.Name{CommonName: name, OrganizationalUnit: []string{officerTenant}},
 	}, key)
 	if err != nil {
 		return nil, err
@@ -474,9 +480,13 @@ func (n *Node) ClaimShares(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		err = n.officerCall(ctx, o, &ceremonysvc.ClaimCertCompleteResponse{},
+		var issued ceremonysvc.ClaimCertCompleteResponse
+		err = n.officerCall(ctx, o, &issued,
 			"claim-cert", "complete", "--nonce", cert.Nonce, "--signature", signature)
 		if err != nil {
+			return err
+		}
+		if err := n.writeOfficerConfig(o, issued.Certificate); err != nil {
 			return err
 		}
 
@@ -498,9 +508,31 @@ func (n *Node) ClaimShares(ctx context.Context) error {
 	return nil
 }
 
+// writeOfficerConfig writes the officer's certificate and key and a platformctl
+// context that dials the node with them. The node releases a share only to the
+// connection whose client certificate is the officer's own.
+func (n *Node) writeOfficerConfig(o *officer, certificate string) error {
+	der, err := x509.MarshalECPrivateKey(o.key)
+	if err != nil {
+		return err
+	}
+	bundle := filepath.Join(n.dir, o.name+".pem")
+	key := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	if err := os.WriteFile(bundle, append([]byte(certificate+"\n"), key...), 0o600); err != nil {
+		return err
+	}
+	o.ctl = filepath.Join(n.dir, o.name+".yaml")
+	return os.WriteFile(o.ctl, []byte(fmt.Sprintf(officerConfig,
+		n.grpcAddr(), filepath.Join(n.dataDir(), "tls", "ca-bundle.crt"), bundle)), 0o600)
+}
+
 func (n *Node) officerCall(ctx context.Context, o *officer, out any, args ...string) error {
+	config := n.ctlFile
+	if o.ctl != "" {
+		config = o.ctl
+	}
 	args = append([]string{"ceremony"}, args...)
-	raw, err := n.platformctl(ctx, append(args, "--username", o.name)...)
+	raw, err := n.platformctl(ctx, config, append(args, "--username", o.name)...)
 	if err != nil {
 		return err
 	}
@@ -509,16 +541,18 @@ func (n *Node) officerCall(ctx context.Context, o *officer, out any, args ...str
 
 // Secrets returns the tenant secrets verbs of platformctl against this node.
 func (n *Node) Secrets() helpers.SecretsCLI {
-	return helpers.SecretsCLI{Run: n.platformctl}
+	return helpers.SecretsCLI{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		return n.platformctl(ctx, n.ctlFile, args...)
+	}}
 }
 
 // platformctl runs the CLI against the node and returns its standard output.
-func (n *Node) platformctl(ctx context.Context, args ...string) ([]byte, error) {
+func (n *Node) platformctl(ctx context.Context, config string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, n.ctl, append([]string{"--config", n.ctlFile, "--output", "json"}, args...)...)
+	cmd := exec.CommandContext(ctx, n.ctl, append([]string{"--config", config, "--output", "json"}, args...)...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -652,6 +686,19 @@ func (n *Node) renderConfig() string {
 	return fmt.Sprintf(nodeConfig,
 		n.dataDir(), quorumThreshold, quorumShares, n.raftPort, n.tpmSocket())
 }
+
+const officerConfig = `current_context: officer
+contexts:
+  - name: officer
+    type: remote
+    remote:
+      server: %[1]s
+      protocol: grpc
+      ca_cert: %[2]s
+      client_cert: %[3]s
+      client_key: %[3]s
+      server_name: localhost
+`
 
 const nodeConfig = `debug: true
 platform-dir: %[1]s
