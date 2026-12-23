@@ -22,6 +22,14 @@ import (
 // Service manages BMC client lifecycle and provides the business logic layer.
 type Service struct {
 	clients  sync.Map // map[uint64]Client
+	// cacheMu orders the store of a newly built client against Invalidate,
+	// and generation counts the Invalidate calls: clientFor stores a client
+	// only if no Invalidate ran since it began to read the configuration, so
+	// a client built from a configuration read before an Invalidate is never
+	// cached after it. One counter for the whole service keeps the state
+	// bounded however many profile IDs callers ask for.
+	cacheMu    sync.Mutex
+	generation uint64
 	factory  ClientFactory
 	profiles ProfileStore
 	logger   *slog.Logger
@@ -88,35 +96,79 @@ func NewService(params ServiceParams) (*Service, error) {
 // clientFor returns a cached BMC client for the given profile ID,
 // creating one if it does not already exist.
 func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, error) {
-	if existing, ok := s.clients.Load(profileID); ok {
-		return existing.(Client), nil
-	}
-
-	// Profiles is an optional dependency (see NewService): when no profile
-	// store is wired, profile-based methods cannot resolve config and must
-	// report the profile as missing rather than dereferencing a nil store.
-	config, err := s.profileConfig(ctx, profileID)
-	if err != nil {
-		return nil, err
-	}
-
-	client, err := s.factory.NewClient(config)
-	if err != nil {
-		return nil, err
-	}
-
-	// Use LoadOrStore to handle concurrent creation for the same profile.
-	actual, _ := s.clients.LoadOrStore(profileID, client)
-	if actual != client {
-		// Another goroutine created the client first; close ours.
-		closeErr := client.Close()
-		if closeErr != nil {
-			s.logger.Warn("bmc: failed to close duplicate client",
-				slog.Uint64("profile_id", profileID),
-				slog.String("error", closeErr.Error()))
+	for {
+		if existing, ok := s.clients.Load(profileID); ok {
+			return existing.(Client), nil
 		}
+
+		// The generation is read before the configuration, so a change in it
+		// at store time means an Invalidate may have dropped a configuration
+		// this build read.
+		s.cacheMu.Lock()
+		generation := s.generation
+		s.cacheMu.Unlock()
+
+		// Profiles is an optional dependency (see NewService): when no profile
+		// store is wired, profile-based methods cannot resolve config and must
+		// report the profile as missing rather than dereferencing a nil store.
+		config, err := s.profileConfig(ctx, profileID)
+		if err != nil {
+			return nil, err
+		}
+
+		client, err := s.factory.NewClient(config)
+		if err != nil {
+			return nil, err
+		}
+
+		s.cacheMu.Lock()
+		if s.generation != generation {
+			s.cacheMu.Unlock()
+			// An Invalidate ran while this client was built: it may hold a
+			// stale configuration, so close it and read the profile again.
+			s.closeClient(profileID, client, "bmc: failed to close stale client")
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		// Use LoadOrStore to handle concurrent creation for the same profile.
+		actual, loaded := s.clients.LoadOrStore(profileID, client)
+		s.cacheMu.Unlock()
+		if loaded {
+			// Another goroutine created the client first; close ours.
+			s.closeClient(profileID, client, "bmc: failed to close duplicate client")
+		}
+		return actual.(Client), nil
 	}
-	return actual.(Client), nil
+}
+
+// closeClient closes a client that is not (or no longer) cached and logs a
+// failure as a warning with the profile ID only: no address or credential.
+func (s *Service) closeClient(profileID uint64, client Client, msg string) {
+	if err := client.Close(); err != nil {
+		s.logger.Warn(msg,
+			slog.Uint64("profile_id", profileID),
+			slog.String("error", err.Error()))
+	}
+}
+
+// Invalidate drops the profile's cached client and closes it, so the next
+// call builds a client from the configuration the profile store holds then.
+// A client built from a configuration read before Invalidate is not cached
+// after it returns. A profile with no cached client is a no-op. A failed
+// close is logged and not returned: the client is out of the cache either
+// way. The close runs without a lock held, since closing a client waits for
+// its operations in flight.
+func (s *Service) Invalidate(profileID uint64) {
+	s.cacheMu.Lock()
+	s.generation++
+	cached, ok := s.clients.LoadAndDelete(profileID)
+	s.cacheMu.Unlock()
+	if !ok {
+		return
+	}
+	s.closeClient(profileID, cached.(Client), "bmc: failed to close invalidated client")
 }
 
 // PowerOn powers on the system identified by the given profile ID.
