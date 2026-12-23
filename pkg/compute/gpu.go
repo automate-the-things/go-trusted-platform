@@ -255,7 +255,8 @@ const (
 //   - a device without a Data Object Exchange mailbox, or whose mailboxes
 //     offer no CMA/SPDM protocol (DOE discovery), or whose SPDM responder
 //     has no signed measurements (CAPABILITIES), has no report support:
-//     ErrGPUReportUnsupported;
+//     ErrGPUReportUnsupported, answered only once every mailbox has been
+//     asked;
 //   - otherwise it collects the device's signed SPDM measurement report
 //     (GET_MEASUREMENTS over the DOE mailbox) bound to the nonce, in
 //     format GPUReportFormatSPDM;
@@ -314,7 +315,8 @@ func (a *PCIGPUAttestor) Report(ctx context.Context, inventory GPUInventory, non
 		}}
 		evidence, err := requester.collect(ctx, nonce)
 		if errors.Is(err, errSPDMNoReport) {
-			return nil, ErrGPUReportUnsupported
+			// Another mailbox's responder may sign measurements.
+			continue
 		}
 		if err != nil {
 			return nil, &WrappedError{Msg: "failed to collect the SPDM measurements of GPU " + inventory.Address, Err: err}

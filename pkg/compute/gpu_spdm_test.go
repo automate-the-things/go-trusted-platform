@@ -397,3 +397,68 @@ func TestDOEExchange_RefusesTruncatedAndOverlongObjects(t *testing.T) {
 		})
 	}
 }
+
+// twoMailboxDevice is a configuration space with two DOE mailboxes, 0x40
+// apart after an AER capability, each answered by its own fake device.
+type twoMailboxDevice struct {
+	first, second *fakeDOEDevice
+	closed        bool
+}
+
+func (d *twoMailboxDevice) target(off int64) *fakeDOEDevice {
+	if off >= d.second.offset {
+		return d.second
+	}
+	return d.first
+}
+
+func (d *twoMailboxDevice) ReadAt(p []byte, off int64) (int, error) {
+	return d.target(off).ReadAt(p, off)
+}
+
+func (d *twoMailboxDevice) WriteAt(p []byte, off int64) (int, error) {
+	return d.target(off).WriteAt(p, off)
+}
+
+func (d *twoMailboxDevice) Close() error {
+	d.closed = true
+	return nil
+}
+
+func TestPCIGPUAttestor_ContinuesPastAResponderWithoutReports(t *testing.T) {
+	unsigned := newFakeSPDMResponder()
+	unsigned.flags = spdmCapCert
+	for name, tc := range map[string]struct {
+		second  *fakeSPDMResponder
+		collect bool
+	}{
+		"the second mailbox has reports": {second: newFakeSPDMResponder(), collect: true},
+		"neither mailbox has reports":    {second: unsigned},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := newFakeSPDMResponder()
+			first.flags = spdmCapCert
+			device := &twoMailboxDevice{first: spdmDevice(first), second: spdmDevice(tc.second)}
+			device.first.offset = pciExtCapOffset + 0x40
+			device.second.offset = pciExtCapOffset + 0x80
+			gpu := gpuDevice("0000:01:00.0")
+			gpu.config = pciConfig(0x0001, pciExtCapIDDOE, pciExtCapIDDOE)
+			root, _ := fakeSysfs(t, gpu)
+			attestor := &PCIGPUAttestor{SysfsRoot: root, openConfig: func(string) (pciConfigSpace, error) { return device, nil }}
+			nonce := bytes.Repeat([]byte{0x22}, gpuNonceSize)
+
+			report, err := attestor.Report(context.Background(), GPUInventory{Address: "0000:01:00.0"}, nonce)
+
+			assert.True(t, device.closed)
+			if !tc.collect {
+				assert.Nil(t, report)
+				assert.ErrorIs(t, err, ErrGPUReportUnsupported, "unsupported only after every mailbox")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, nonce, tc.second.nonce, "the second mailbox's responder signs")
+			assert.Nil(t, first.nonce)
+			assert.Equal(t, nonce, report.Nonce)
+		})
+	}
+}
