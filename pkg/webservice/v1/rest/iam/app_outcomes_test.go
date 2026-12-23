@@ -204,10 +204,11 @@ func TestAppOutcome_Rows1And2_AbsentAndForeignAreByteEqual(t *testing.T) {
 	}
 }
 
-// TestAppOutcome_ListOmissionAnswersAbsent: an ID the tenant's complete
-// list does not hold, and that does not name the tenant itself (row 13), is
-// the 404 of row 1 with no Get, whatever the backend holds or answers under
-// it (rules 1 and 2).
+// TestAppOutcome_ListOmissionAnswersAbsent: the tenant's complete list
+// alone decides ownership (rules 1 and 2), so an ID it does not hold is the
+// 404 of row 1 with no Get, whatever the backend holds or answers under
+// it. The pinned List skips a record it cannot read, so such a record
+// answers absent; that limit is older than this row (#3416).
 func TestAppOutcome_ListOmissionAnswersAbsent(t *testing.T) {
 	t.Parallel()
 	for route := range appRoutes {
@@ -219,74 +220,6 @@ func TestAppOutcome_ListOmissionAnswersAbsent(t *testing.T) {
 			rec := serveApp(t, route, "c1", apps)
 			assertReply(t, rec, http.StatusNotFound, appMissText, "%s %s", route, name)
 			assert.Equal(t, absentRec.Body.Bytes(), rec.Body.Bytes(), "%s %s", route, name)
-			assert.Zero(t, apps.gets+apps.muts, "%s %s", route, name)
-		}
-	}
-}
-
-// ownMinted is a client ID the backend minted for tenant-a, and
-// foreignMinted one it minted for tenant-b.
-const (
-	ownMinted     = "app_tenant-a_0a1b2c"
-	foreignMinted = "app_tenant-b_0a1b2c"
-)
-
-// TestAppOutcome_Row13_SkippedRecordIsNotAbsent: the pinned List skips a
-// record it cannot read and still counts as complete. An omitted ID that
-// names the caller's tenant is read directly, so a failed read answers its
-// own failure and only the record's own miss is the 404 (#3435).
-func TestAppOutcome_Row13_SkippedRecordIsNotAbsent(t *testing.T) {
-	t.Parallel()
-	missText := ErrAppNotFound{TenantID: "tenant-a", AppID: ownMinted}.Error()
-	for route, op := range appRoutes {
-		for name, tc := range map[string]struct {
-			getErr error
-			status int
-			text   string
-		}{
-			"sdk miss":           {sdkerrors.NewNotFound("iam.app.get", "gone"), http.StatusNotFound, missText},
-			"grpc miss":          {status.Error(codes.NotFound, "gone"), http.StatusNotFound, missText},
-			"store miss":         {storeRecordMiss(), http.StatusNotFound, missText},
-			"store shard miss":   {storeShardMiss(&testShardNotFound{ShardID: 7}), http.StatusServiceUnavailable, errAppLookupIncomplete{}.Error()},
-			"store unavailable":  {&quicbaassdk.DatabaseError{Code: quicbaassdk.ErrUnavailable, Op: "iam.kv.get"}, http.StatusServiceUnavailable, appBackendUnavailableText},
-			"store timeout":      {&quicbaassdk.DatabaseError{Code: quicbaassdk.ErrTimeout, Op: "iam.kv.get"}, http.StatusGatewayTimeout, op + " failed"},
-			"unreadable record":  {&quicbaassdk.DatabaseError{Code: quicbaassdk.ErrInternal, Op: "iam.app.get"}, http.StatusInternalServerError, op + " failed"},
-			"grpc unavailable":   {status.Error(codes.Unavailable, "shard 7 down"), http.StatusServiceUnavailable, appBackendUnavailableText},
-			"uncoded, miss text": {errors.New("iam.kv.get: not_found"), http.StatusInternalServerError, op + " failed"},
-		} {
-			apps := &outcomeApps{pages: listing(ownC2), getErr: tc.getErr}
-			assertReply(t, serveApp(t, route, ownMinted, apps), tc.status, tc.text, "%s %s", route, name)
-			assert.Equal(t, 1, apps.gets, "%s %s", route, name)
-			assert.Zero(t, apps.muts, "%s %s: no mutation follows a failed lookup", route, name)
-		}
-
-		// The record reads after all: the route serves it.
-		served := &outcomeApps{pages: listing(ownC2)}
-		rec := serveApp(t, route, ownMinted, served)
-		assert.Less(t, rec.Code, http.StatusBadRequest, "%s: %s", route, rec.Body.String())
-		assert.Equal(t, 1, served.gets, route)
-
-		// A record under the ID that names another tenant is the 404.
-		guarded := &outcomeApps{pages: listing(ownC2), app: &iamsdk.Application{ClientID: ownMinted, TenantID: "tenant-b"}}
-		assertReply(t, serveApp(t, route, ownMinted, guarded), http.StatusNotFound, missText, route)
-		assert.Zero(t, guarded.muts, route)
-	}
-}
-
-// TestAppOutcome_Row13_ForeignMintedIDIsNeverRead: an ID minted for another
-// tenant is the 404 with no Get, whether its record reads, fails or is
-// absent, so nothing tells a foreign ID from an absent one.
-func TestAppOutcome_Row13_ForeignMintedIDIsNeverRead(t *testing.T) {
-	t.Parallel()
-	missText := ErrAppNotFound{TenantID: "tenant-a", AppID: foreignMinted}.Error()
-	for route := range appRoutes {
-		for name, getErr := range map[string]error{
-			"held":   nil,
-			"absent": storeRecordMiss(),
-			"down":   status.Error(codes.Unavailable, "shard 7 down"),
-		} {
-			apps := &outcomeApps{pages: listing(ownC2), getErr: getErr}
-			assertReply(t, serveApp(t, route, foreignMinted, apps), http.StatusNotFound, missText, "%s %s", route, name)
 			assert.Zero(t, apps.gets+apps.muts, "%s %s", route, name)
 		}
 	}

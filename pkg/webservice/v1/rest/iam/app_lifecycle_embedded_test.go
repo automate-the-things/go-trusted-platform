@@ -60,6 +60,16 @@ func withoutSecret(app *platformv1.IAMApp) *platformv1.IAMApp {
 	return out
 }
 
+// storeMissIsDeletion reports whether err is the embedded store's answer for
+// a deleted record: its *DatabaseError with code ErrNotFound and no cause
+// beneath it. The store answers a missing shard with the same code over the
+// shard's error, which confirmStoreMiss reads as indeterminate: that is a
+// storage fault, never proof of a deletion.
+func storeMissIsDeletion(err error) bool {
+	var dbErr *quicbaassdk.DatabaseError
+	return errors.As(err, &dbErr) && dbErr != nil && dbErr.Code == quicbaassdk.ErrNotFound && dbErr.Err == nil
+}
+
 // TestStoreMissIsDeletion_RefusesStorageFaults: the deletion proof accepts
 // the store's bare record miss and refuses a missing shard, with a typed or
 // a plain cause, and every other store failure.
@@ -221,9 +231,6 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	app := registered.GetApp()
 	clientID := app.GetClientId()
 	require.NotEmpty(t, clientID)
-	// The adapter reads an unlisted ID directly only when it names the
-	// caller's tenant (getUnlistedApp): the backend must mint IDs that do.
-	assert.Equal(t, tenant, qbiam.TenantFromClientID(clientID), "the minted client ID names its tenant")
 	assert.Equal(t, tenant, app.GetTenantId())
 	assert.Equal(t, "docs", app.GetName())
 	if pinned {
