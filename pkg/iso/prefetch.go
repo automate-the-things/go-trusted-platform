@@ -514,7 +514,6 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 	return nil
 }
 
-
 // checkGatewayJool refuses a gateway build whose index lacks the kernel or a
 // Jool package, or whose Jool module is not built for the kernel the index
 // carries. An Alpine kernel module package depends on one exact kernel build
