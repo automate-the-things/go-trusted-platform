@@ -152,8 +152,31 @@ func (m *doeMailbox) waitStatus(ctx context.Context, done func(uint32) bool) err
 }
 
 // exchange sends one data object of vendor and type and returns the
-// response object's payload (padded to a whole number of DWs).
-func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, payload []byte) ([]byte, error) {
+// response object's payload (padded to a whole number of DWs). It checks
+// the mailbox status before every response DW it reads and after the
+// last (checkResponseStatus). Every failure once the request has started
+// to go out aborts the mailbox, so the next exchange starts clean.
+// checkResponseStatus checks the mailbox status while a response object
+// is read: an error is a failure; so is Ready clear when more DWs are
+// due (a truncated object) or Ready still set after the declared length
+// (an overlong object).
+func (m *doeMailbox) checkResponseStatus(more bool) error {
+	status, err := m.read32(doeStatus)
+	if err != nil {
+		return err
+	}
+	switch {
+	case status&doeStatusError != 0:
+		return &MessageError{Msg: "DOE mailbox reported an error while its response was read"}
+	case more && status&doeStatusReady == 0:
+		return &MessageError{Msg: "DOE response object is shorter than its declared length"}
+	case !more && status&doeStatusReady != 0:
+		return &MessageError{Msg: "DOE response object is longer than its declared length"}
+	}
+	return nil
+}
+
+func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, payload []byte) (resp []byte, err error) {
 	if err := m.waitStatus(ctx, func(s uint32) bool { return s&doeStatusBusy == 0 }); err != nil {
 		return nil, err
 	}
@@ -168,6 +191,11 @@ func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, pay
 	for i := 0; i < words; i++ {
 		out = append(out, binary.LittleEndian.Uint32(padded[i*4:]))
 	}
+	defer func() {
+		if err != nil {
+			_ = m.write32(doeControl, doeControlAbrt)
+		}
+	}()
 	for _, dw := range out {
 		if err := m.write32(doeWriteMbox, dw); err != nil {
 			return nil, err
@@ -180,6 +208,9 @@ func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, pay
 		return nil, err
 	}
 	next := func() (uint32, error) {
+		if err := m.checkResponseStatus(true); err != nil {
+			return 0, err
+		}
 		dw, err := m.read32(doeReadMbox)
 		if err != nil {
 			return 0, err
@@ -199,16 +230,18 @@ func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, pay
 		n = doeMaxLengthDW
 	}
 	if header&0xffff != uint32(vendor) || (header>>16)&0xff != uint32(typ) || n < doeHeaderDW {
-		_ = m.write32(doeControl, doeControlAbrt)
 		return nil, &MessageError{Msg: "DOE response does not answer the request (header " + strconv.FormatUint(uint64(header), 16) + ")"}
 	}
-	resp := make([]byte, 0, (n-doeHeaderDW)*4)
+	resp = make([]byte, 0, (n-doeHeaderDW)*4)
 	for i := doeHeaderDW; i < n; i++ {
 		dw, err := next()
 		if err != nil {
 			return nil, err
 		}
 		resp = binary.LittleEndian.AppendUint32(resp, dw)
+	}
+	if err := m.checkResponseStatus(false); err != nil {
+		return nil, err
 	}
 	return resp, nil
 }

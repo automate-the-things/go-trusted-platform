@@ -40,6 +40,15 @@ type fakeDOEDevice struct {
 	out       []uint32
 	in        []uint32
 	closed    bool
+
+	// lengthDelta is added to the length a response object declares, so
+	// it declares more (truncated) or fewer (overlong) DWs than it holds.
+	lengthDelta int
+	// errAfter sets the Error status once that many response DWs have
+	// been read (0: never); an abort clears it.
+	errAfter int
+	reads    int
+	midError bool
 }
 
 func (d *fakeDOEDevice) ReadAt(p []byte, off int64) (int, error) {
@@ -51,7 +60,7 @@ func (d *fakeDOEDevice) ReadAt(p []byte, off int64) (int, error) {
 		if len(d.in) > 0 {
 			v |= doeStatusReady
 		}
-		if d.errStatus {
+		if d.errStatus || d.midError {
 			v |= doeStatusError
 		}
 	case doeReadMbox:
@@ -74,9 +83,13 @@ func (d *fakeDOEDevice) WriteAt(p []byte, off int64) (int, error) {
 		if len(d.in) > 0 {
 			d.in = d.in[1:]
 		}
+		d.reads++
+		if d.errAfter > 0 && d.reads == d.errAfter {
+			d.midError = true
+		}
 	case doeControl:
 		if v&doeControlAbrt != 0 {
-			d.out, d.in = nil, nil
+			d.out, d.in, d.midError = nil, nil, false
 		}
 		if v&doeControlGo != 0 {
 			d.respond()
@@ -114,7 +127,9 @@ func (d *fakeDOEDevice) respond() {
 	for len(resp)%4 != 0 {
 		resp = append(resp, 0)
 	}
-	d.in = []uint32{header, uint32(doeHeaderDW + len(resp)/4)}
+	// A response object queues behind any DWs not read, as a mailbox
+	// that is not aborted keeps them.
+	d.in = append(d.in, header, uint32(doeHeaderDW+len(resp)/4+d.lengthDelta))
 	for i := 0; i < len(resp); i += 4 {
 		d.in = append(d.in, binary.LittleEndian.Uint32(resp[i:]))
 	}
@@ -351,6 +366,34 @@ func TestSPDMNegotiate_RefusesMalformedAlgorithmsLength(t *testing.T) {
 
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, ErrGPUReportUnsupported)
+		})
+	}
+}
+
+func TestDOEExchange_RefusesTruncatedAndOverlongObjects(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lengthDelta int
+		errAfter    int
+	}{
+		"truncated object":             {lengthDelta: 2},
+		"overlong object":              {lengthDelta: -1},
+		"error while the object reads": {errAfter: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			device := &fakeDOEDevice{
+				protocols:   []uint32{doeVendorPCISIG, doeVendorPCISIG | doeTypeCMASPDM<<16},
+				lengthDelta: tc.lengthDelta,
+				errAfter:    tc.errAfter,
+			}
+			mailbox := &doeMailbox{config: device}
+
+			_, err := mailbox.exchange(context.Background(), doeVendorPCISIG, doeTypeDiscovery, []byte{0, 0, 0, 0})
+			require.Error(t, err)
+
+			device.lengthDelta, device.errAfter = 0, 0
+			resp, err := mailbox.exchange(context.Background(), doeVendorPCISIG, doeTypeDiscovery, []byte{1, 0, 0, 0})
+			require.NoError(t, err, "the next exchange on the mailbox starts clean")
+			assert.Equal(t, binary.LittleEndian.AppendUint32(nil, doeVendorPCISIG|doeTypeCMASPDM<<16), resp)
 		})
 	}
 }
