@@ -11,7 +11,7 @@ This software is intended for use by OEM device manufacturers, enterprise admini
 
 This software may be used as a program, toolkit, and/or library for building custom platforms and services based on Trusted, Confidential Computing technologies.
 
-The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore), or reaches each as a dedicated cluster over a remote transport through the same client, so key storage and the datastore can scale apart from the platform (go-quicbaas rows `remote-xkms` and `remote-qrdb`). The workload model and the Kubernetes entry paths are in [docs/kubernetes/architecture.md](docs/kubernetes/architecture.md).
+The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore), or reaches each as a dedicated cluster over a remote transport through the same client, so key storage and the datastore can scale apart from the platform. The workload model and the Kubernetes entry paths are in [docs/kubernetes/architecture.md](docs/kubernetes/architecture.md).
 
 
 ## Features
@@ -19,7 +19,7 @@ The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, 
 Key capabilities include:
 
 - **Certificate Authority** - Full X.509 PKI with ACME server/client, CRL management, and cross-signing
-- **Key Management** - PKCS #8, PKCS #11, TPM 2.0 and Cloud KMS/HSM key storage
+- **Key Management** - PKCS #8, PKCS #11, TPM 2.0 and Cloud KMS/HSM key storage (PKCS #8 is built in by default; the `WITH_*` options in the [Makefile](Makefile) add the others)
 - **TPM 2.0** - Hardware-backed security with attestation, sealing, and device identity
 - **Web Services** - HTTP/1-3, TLS 1.3, REST API, WebAuthn/FIDO2, and OAuth2/OIDC/JWT authentication
 - **SDN Controller** - OVS/OpenFlow with 802.1X certificate-based network access
@@ -32,8 +32,8 @@ Key capabilities include:
 
 These are designed but not yet implemented. They are documented here so the design is discoverable, not because the code ships today:
 
-- **P2P network (letstrust.net)** (design) - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The plan lives in [docs/p2p/](docs/p2p/README.md). There is no P2P code today: the unwired libp2p peer discovery and its `platform_p2p` build tag were removed by the `p2p-legacy-removal` row.
-- **Firmware Support** (roadmap) - AVR, Raspberry Pi, and Android with secure OTA updates. See [docs/firmware/](docs/firmware/) and [ROADMAP.md](ROADMAP.md); it is at Phase 0 - Planned. There is no `pkg/firmware`.
+- **P2P network (letstrust.net)** (design) - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The plan lives in [docs/p2p/](docs/p2p/README.md). There is no P2P code today.
+- **Firmware Support** (roadmap) - AVR, Raspberry Pi, and Android with secure OTA updates. See [docs/firmware/](docs/firmware/) and [ROADMAP.md](ROADMAP.md); only the AVR attestation provider, `pkg/firmware/avr/attestation`, exists today.
 
 For what is complete and what remains, see [ROADMAP.md](ROADMAP.md).
 
@@ -54,7 +54,7 @@ All platform services are exposed via multiple protocols for seamless integratio
 
 These are the defaults of `platformd serve`, overridable with `--rest-port`, `--grpc-port`, `--quic-port`, and `--mcp-port`. Every listener binds `127.0.0.1` unless its `--<transport>-bind-host` flag or `daemon.<transport>.bind-host` key names another address (see [docs/daemon/cli.md](docs/daemon/cli.md)).
 
-Each protocol provides full feature parity with the others, allowing you to choose the best fit for your integration. The platform daemon starts all protocol servers automatically based on your configuration.
+The protocols share the same services, but some operations are not available on every protocol; [docs/daemon/cli.md](docs/daemon/cli.md) lists differences. The platform daemon starts the protocol servers that your configuration and flags enable.
 
 
 ## Use Cases
@@ -83,16 +83,13 @@ For detailed documentation on architecture and components, see:
 
 ## Build
 
-The included [Makefile](Makefile) provides automated builds on 64-bit x86 Debian based operating systems.
+The included [Makefile](Makefile) provides automated builds on 64-bit x86 Debian based operating systems. Install Go first (the version is in [go.mod](go.mod)), then run these commands in the root of your clone of this repository:
 
     # Initialize the build environment
     make init
 
-    # Build platform binaries
+    # Build the static platform binaries into bin/
     make build
-
-    # Build static binaries
-    make build-static
 
     # Build platform binaries, docker images, and ISOs
     make release-local
@@ -140,23 +137,24 @@ For local web console work, [`configs/platform/standalone/web-test.example.yaml`
 
 #### Quick Start
 
-Copy a configuration and start the platform:
+Run these commands in the root of the repository after `make build`. The single-node profile is for a dedicated host with a TPM 2.0 at `/dev/tpmrm0`: it configures the network of the host and writes to `/var/lib/trusted-platform`, `/etc/trusted-platform` and `/var/log/trusted-platform`.
 
 ```bash
-# Copy the single-node profile
+# Copy the single-node profile, then edit it for your host: the header of
+# the file lists the values to change (domain, hostname, network interface, ...)
 cp configs/platform/templates/single-node/default.yaml config.yaml
 
-# Initialize the platform and start the daemon (all protocol servers auto-start)
-sudo ./platformd --config config.yaml --init serve --enable-mtls
+# Initialize the platform and start the daemon; it stays in the foreground
+sudo ./bin/platformd --config config.yaml --init serve --enable-mtls
 
-# Use the CLI to manage the platform
-platformctl daemon status
-platformctl ca info
-platformctl tpm info
-
-# Browse REST API documentation
-xdg-open https://localhost:8443/swagger/
+# In a second terminal, use the CLI to manage the platform. The daemon runs as
+# root, so only root can open its socket (/run/platformd.sock)
+sudo ./bin/platformctl status
+sudo ./bin/platformctl ca info
+sudo ./bin/platformctl tpm info
 ```
+
+If you add a `barrier` section to the configuration, the daemon waits at its first start until you run `sudo ./bin/platformctl init`. The REST API is described in [docs/web/api.md](docs/web/api.md).
 
 
 ## SDK Integration
@@ -164,19 +162,29 @@ xdg-open https://localhost:8443/swagger/
 Use the Go SDK to integrate platform services into your applications:
 
 ```go
-import platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+import (
+    platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+    platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
-// Connect via Unix socket for local IPC
-client, err := platform.NewClient("unix:///run/platformd.sock")
+    // Each protocol is registered by importing its transport package
+    _ "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/unix"
+)
+
+// Connect via Unix socket for local IPC (run as the user of the daemon, root)
+client, err := platform.NewClient(ctx,
+    platform.WithUnixSocket("/run/platformd.sock"),
+    platform.WithOnlyProtocol(platform.ProtocolUnix))
 if err != nil {
     return err
 }
+defer client.Close()
 
-// Or connect via REST, gRPC, QUIC, or other protocols
-// client, err := platform.NewClient("https://localhost:8443")
+// Or connect via REST, gRPC, QUIC or MCP: import that transport package and
+// use its options, for example platform.WithGRPCAddr("localhost:10443")
+// with platform.WithTLSConfig(tlsConfig)
 
 // Interact with platform services
-status, err := client.Daemon.Status(ctx)
+status, err := client.Daemon().GetStatus(ctx, &platformv1.GetStatusRequest{})
 if err != nil {
     return err
 }

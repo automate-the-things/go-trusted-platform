@@ -1,6 +1,6 @@
 # go-trusted-platform roadmap
 
-> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-11-22
+> **Status: REFERENCE** · Last verified: 2026-11-22
 > The one roadmap of this repository. [docs/SPEC.md](docs/SPEC.md) specifies the features; this file orders them and names each by its SPEC table name. The issue tracker is the backlog.
 
 ## Mission
