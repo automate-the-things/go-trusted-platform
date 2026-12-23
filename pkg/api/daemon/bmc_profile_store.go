@@ -106,13 +106,22 @@ func (errStoredAccountRead) Error() string {
 // Unwrap returns the store's error.
 func (e errStoredAccountRead) Unwrap() error { return e.cause }
 
+// errStoredAccountIncomplete is the cause of a bmc.ErrProfileLookup when the
+// credential store answers without an account or without a password.
+type errStoredAccountIncomplete struct{}
+
+// Error returns the error message.
+func (errStoredAccountIncomplete) Error() string {
+	return "stored BMC account record is incomplete"
+}
+
 // profileBMCConfig is the one place a device profile becomes the *bmc.Config
 // a BMC operation or an enrollment uses. It maps the profile with
 // profileBMCToConfig and, when credStore is non-nil, replaces the account
 // with the one stored under the profile's BMC address: the name enrollment
 // stores it under. With no record (bmc.ErrCredentialsNotFound) the profile's
-// own account stays. Any other store failure is bmc.ErrProfileLookup and
-// never falls back to the profile's password, which can be an old one. Its
+// own account stays. Any other store failure, and a record with no account
+// or no password, is bmc.ErrProfileLookup and never falls back to the profile's password, which can be an old one. Its
 // text is fixed: the store's error, whose text a backend chooses, is reached
 // only through errors.Is and errors.As.
 func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DeviceProfile, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) (*bmc.Config, error) {
@@ -128,15 +137,12 @@ func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DevicePr
 		}
 		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountRead{cause: err}}
 	}
-	if creds == nil {
-		return cfg, nil
+	// Checked before Destroy is deferred: it needs a password to release.
+	if creds == nil || creds.Password == nil {
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountIncomplete{}}
 	}
 	defer creds.Destroy()
 	cfg.Username = creds.Username
-	if creds.Password == nil {
-		cfg.Password = ""
-		return cfg, nil
-	}
 	if err := creds.Password.Open(func(pw []byte) error {
 		cfg.Password = string(pw)
 		return nil

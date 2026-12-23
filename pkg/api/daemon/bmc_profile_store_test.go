@@ -163,6 +163,36 @@ func TestDeviceProfileStore_Get_StoreErrorFails(t *testing.T) {
 	assertStoreFailure(t, err, 3, fault)
 }
 
+// answeringCredStore is a CredentialStore whose Get answers creds and no
+// error, whatever creds is.
+type answeringCredStore struct {
+	bmc.MemoryStore
+	creds *bmc.Credentials
+}
+
+func (a *answeringCredStore) Get(context.Context, string) (*bmc.Credentials, error) {
+	return a.creds, nil
+}
+
+// An answer with no record or no password is a broken record, not a miss:
+// neither the profile's password nor an empty one is used.
+func TestDeviceProfileStore_Get_IncompleteRecordFails(t *testing.T) {
+	for name, creds := range map[string]*bmc.Credentials{
+		"nil record":   nil,
+		"nil password": {Username: credFixtureStoredUser},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newDeviceProfileStore(profileSvcWithBMCAccount(3), nil, &answeringCredStore{creds: creds})
+
+			cfg, err := store.Get(context.Background(), 3)
+			if cfg != nil {
+				t.Error("a config was returned for an incomplete record")
+			}
+			assertStoreFailure(t, err, 3, errStoredAccountIncomplete{})
+		})
+	}
+}
+
 func TestProfileLookupAdapter_BMCConfig_StoredCredential(t *testing.T) {
 	lookup := &profileLookupAdapter{profileSvc: profileSvcWithBMCAccount(4), credStore: storeWithFixtureAccount(t)}
 	cfg, err := lookup.BMCConfig(context.Background(), 4, nil)
