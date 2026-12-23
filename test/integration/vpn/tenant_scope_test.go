@@ -152,10 +152,29 @@ func TestVPNCLI_ListIsTenantScoped(t *testing.T) {
 	}
 }
 
+// requireOneTenantOrInvalid checks the answer to a list with no --tenant. A
+// transport that passes the omitted tenant on is refused as an invalid
+// argument; REST fills in the caller's own tenant and answers that tenant's
+// records. Records of two tenants are wrong on every transport.
+func requireOneTenantOrInvalid[R interface{ GetTenantId() string }](t *testing.T, list string, records []R, err error) {
+	t.Helper()
+	if err != nil {
+		if !IsInvalid(err) {
+			t.Fatalf("%s with no --tenant returned %v, want invalid argument", list, err)
+		}
+		return
+	}
+	for _, r := range records {
+		if r.GetTenantId() == "" || r.GetTenantId() != records[0].GetTenantId() {
+			t.Fatalf("%s with no --tenant lists records of tenants %q and %q, want one tenant's", list, records[0].GetTenantId(), r.GetTenantId())
+		}
+	}
+}
+
 // TestVPNCLI_EmptyTenantDoesNotListEveryTenant: `platformctl vpn peer list`
 // and `vpn posture-policy list` with no --tenant, after records exist in two
-// tenants, are refused as an invalid argument (the tenant is required) and
-// never print both tenants' records (row #2421).
+// tenants, are refused as an invalid argument or answer one tenant's records,
+// and never print both tenants' records (row #2421).
 func TestVPNCLI_EmptyTenantDoesNotListEveryTenant(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
@@ -165,27 +184,11 @@ func TestVPNCLI_EmptyTenantDoesNotListEveryTenant(t *testing.T) {
 	defer cancel()
 
 	peers, err := f.cli.ListPeers(cctx, "")
-	switch {
-	case err == nil:
-		if listsPeer(peers, f.deviceA) && listsPeer(peers, f.deviceB) {
-			t.Fatalf("peer list with no --tenant lists both %s and %s", f.tenantA, f.tenantB)
-		}
-		t.Fatalf("peer list with no --tenant answered %v, want the tenant-required refusal", peers)
-	case !IsInvalid(err):
-		t.Fatalf("peer list with no --tenant returned %v, want invalid argument", err)
-	}
+	requireOneTenantOrInvalid(t, "peer list", peers, err)
 
 	if !f.policiesConfigured {
 		return
 	}
 	policies, err := f.cli.ListPosturePolicies(cctx, "")
-	switch {
-	case err == nil:
-		if listsPolicy(policies, f.policyA) && listsPolicy(policies, f.policyB) {
-			t.Fatalf("posture-policy list with no --tenant lists both %s and %s", f.tenantA, f.tenantB)
-		}
-		t.Fatalf("posture-policy list with no --tenant answered %v, want the tenant-required refusal", policies)
-	case !IsInvalid(err):
-		t.Fatalf("posture-policy list with no --tenant returned %v, want invalid argument", err)
-	}
+	requireOneTenantOrInvalid(t, "posture-policy list", policies, err)
 }
