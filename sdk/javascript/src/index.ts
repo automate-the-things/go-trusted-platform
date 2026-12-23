@@ -885,6 +885,13 @@ export type {
   ListGatewayStateResponse,
 } from './types/gateway.js';
 
+// Gateway IPAM pool CRUD types (/api/v1/sdn/gateway/ipam/pools).
+export type {
+  IPAMPoolRecord,
+  IPAMPoolWriteRequest,
+  IPAMPoolActionResponse,
+} from './types/gateway.js';
+
 // Tenant barrier types: the three barrier calls of TenantService.
 export type {
   InitTenantBarrierRequest,
