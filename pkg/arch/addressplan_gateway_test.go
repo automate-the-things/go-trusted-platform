@@ -44,6 +44,22 @@ var gatewayFixtureExempt = map[string]string{
 		"netplan.DefaultBase (pkg/sdn/netplan/number.go), an IPv4 /8",
 	"pkg/sdn/ipam/pool_test.go":      "pins the size of an IPv4 /8 pool; no documentation range is that wide",
 	"pkg/sdn/ipam/benchmark_test.go": "benchmarks an IPv4 /8 pool; no documentation range is that wide",
+	// pkg/sdn/netplan numbers environments inside the reference plan: Subnet4
+	// (pkg/sdn/netplan/number.go:126) builds base.E.n.0/24 from netplan.DefaultBase
+	// (number.go:85), an IPv4 /8 that validateBase requires and no documentation
+	// range can hold, and Subnet6 requires a fd00::/8 ULA.
+	"pkg/sdn/netplan/benchmark_test.go": "looks up a host of the zone subnet Subnet4 (number.go:126) derives " +
+		"from netplan.DefaultBase (number.go:85), an IPv4 /8",
+	"pkg/sdn/netplan/environment_test.go": "asserts netplan.DefaultBase (number.go:85), an IPv4 /8, refused " +
+		"non-/8 bases and fd00::/8 ULAs, and overrides inside the plan Subnet4 (number.go:126) derives",
+	"pkg/sdn/netplan/number_test.go": "asserts the base.E.n.0/24 numbering Subnet4 (number.go:126) computes " +
+		"on netplan.DefaultBase (number.go:85), an IPv4 /8, and the ULA subnets Subnet6 computes",
+	"pkg/sdn/netplan/plan_test.go": "asserts the zone subnets and gateways Subnet4 (number.go:126) derives " +
+		"from netplan.DefaultBase (number.go:85), an IPv4 /8",
+	"pkg/sdn/netplan/pools_test.go": "asserts the pool ranges carved from the zone subnets Subnet4 " +
+		"(number.go:126) derives from netplan.DefaultBase (number.go:85), an IPv4 /8",
+	"pkg/sdn/netplan/tenant_test.go": "asserts the tenant subnets the plan derives from netplan.DefaultBase " +
+		"(number.go:85), an IPv4 /8, through Subnet4 (number.go:126)",
 }
 
 // gatewayFixtureFindings walks the *_test.go files directly in dirs below root
