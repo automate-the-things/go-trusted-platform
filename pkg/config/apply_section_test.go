@@ -17,6 +17,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -127,6 +129,112 @@ func writeDNSConfig(t *testing.T) (string, []byte) {
 		t.Fatalf("read config: %v", err)
 	}
 	return cfgPath, orig
+}
+
+// Concurrent persisted writes of different keys must all reach the file:
+// without one lock over each read-modify-write, a writer that read the
+// file before another wrote it puts the old content back.
+func TestApplySection_ConcurrentPersistKeepsBothUpdates(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	cfgPath, _ := writeDNSConfig(t)
+
+	const writers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, writers)
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			key := "k" + strconv.Itoa(i)
+			if _, err := ApplySection(nil, "svc", map[string]string{key: "v" + strconv.Itoa(i)}, true); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("ApplySection: %v", err)
+	}
+
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	var onDisk struct {
+		Svc map[string]string `yaml:"svc"`
+	}
+	if err := yaml.Unmarshal(data, &onDisk); err != nil {
+		t.Fatalf("persisted config does not parse: %v\n%s", err, data)
+	}
+	for i := 0; i < writers; i++ {
+		key := "k" + strconv.Itoa(i)
+		if got := onDisk.Svc[key]; got != "v"+strconv.Itoa(i) {
+			t.Errorf("svc.%s = %q on disk, want v%d (lost update)", key, got, i)
+		}
+	}
+}
+
+// Reloads, snapshots and rollbacks running beside persisted writes finish
+// and leave a config file that still parses.
+func TestReloadAndRollback_DuringApply(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	cfgPath, _ := writeDNSConfig(t)
+	store := newTestStore(t)
+	base, err := CaptureCurrent(store, "base", "tester")
+	if err != nil {
+		t.Fatalf("CaptureCurrent: %v", err)
+	}
+
+	const rounds = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, rounds*4)
+	for i := 0; i < rounds; i++ {
+		wg.Add(4)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := ApplySection(nil, "dns", map[string]string{"default-ttl": strconv.Itoa(100 + i)}, true); err != nil {
+				errs <- err
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			if _, err := ReloadFromDisk(nil); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, _, snapErr, reloadErr := ReloadFromDiskWithSnapshot(store, nil, "tester"); snapErr != nil || reloadErr != nil {
+				errs <- errors.Join(snapErr, reloadErr)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := RollbackTo(store, base.ID, "tester", nil); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent config transaction: %v", err)
+	}
+
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	var onDisk map[string]interface{}
+	if err := yaml.Unmarshal(data, &onDisk); err != nil {
+		t.Fatalf("config file does not parse after concurrent transactions: %v\n%s", err, data)
+	}
+	if _, ok := onDisk["dns"]; !ok {
+		t.Fatalf("config file lost the dns section: %s", data)
+	}
 }
 
 func TestApplySection_InvalidValueChangesNothing(t *testing.T) {
