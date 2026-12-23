@@ -22,7 +22,11 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // SecretsService is the narrow subset of the QuicBaaS SecretsService
@@ -78,7 +82,7 @@ func (s *QuicBaaSStore) Get(ctx context.Context, name string) (*bmc.Credentials,
 		return nil, err
 	}
 	if len(resp.Data) == 0 {
-		return nil, bmc.ErrCredentialsNotFound{Name: name}
+		return nil, bmc.ErrCredentialsMalformed{Name: name, Reason: "record has no data"}
 	}
 	// UnmarshalCredentials zeros its input, including resp.Data below.
 	// Copy so we don't corrupt the caller's response struct.
@@ -215,34 +219,58 @@ func secretID(sec *baasservice.Secret) string {
 	return sec.Name
 }
 
-// isNotFound reports whether err represents a secret-not-found
-// condition at the QuicBaaS service layer. QuicBaaS error wrapping
-// loses type information across transports; fall back to string
-// matching when unwrapping fails. This pattern is documented in
-// MEMORY.md under "Not-found error wrapping".
+// isNotFound reports whether err says the secret is absent. It reads
+// codes only, never text: the chain must carry at least one coded error
+// (a quicbaas.DatabaseError, an SDK errors.QBError or a gRPC status) and
+// every coded error in it must say not found. The walk takes the nearest
+// coded error, refuses if its code is anything else, and goes on with
+// that error's wrapped cause.
+//
+// The embedded service labels every failed read NotFound, an outage or
+// a decryption failure included, but keeps the secrets manager's own
+// coded error as the cause; that inner code tells absence (NotFound)
+// from a failure (Timeout, Internal). A remote server sends only the
+// outer code, so over a remote transport an outage that the server
+// labels NotFound cannot be told from absence here.
 func isNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	// Typed check (best case).
-	if errors.Is(err, errNotFoundSentinel) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	for _, needle := range []string{
-		"not found", "no such secret", "does not exist", "404",
-	} {
-		if strings.Contains(msg, needle) {
-			return true
-		}
-	}
-	return false
+	coded, absent := notFoundChain(err)
+	return coded && absent
 }
 
-// errNotFoundSentinel is a local sentinel used only for errors.Is
-// inspection. It will never match unless an upstream layer explicitly
-// wraps it; in that case, prefer the typed path.
-var errNotFoundSentinel = errors.New("quicbaas: not found")
+// notFoundChain walks err and reports whether it met a coded error and
+// whether every coded error it met says not found.
+func notFoundChain(err error) (coded, absent bool) {
+	if err == nil {
+		return false, true
+	}
+	switch e := err.(type) {
+	case *quicbaas.DatabaseError:
+		if e.Code != quicbaas.ErrNotFound {
+			return true, false
+		}
+		_, ok := notFoundChain(e.Err)
+		return true, ok
+	case *sdkerrors.QBError:
+		if e.Code != sdkerrors.CodeNotFound {
+			return true, false
+		}
+		_, ok := notFoundChain(e.Err)
+		return true, ok
+	}
+	if gs, ok := err.(interface{ GRPCStatus() *status.Status }); ok {
+		return true, gs.GRPCStatus().Code() == codes.NotFound
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		coded, absent = false, true
+		for _, inner := range multi.Unwrap() {
+			c, a := notFoundChain(inner)
+			coded = coded || c
+			absent = absent && a
+		}
+		return coded, absent
+	}
+	return notFoundChain(errors.Unwrap(err))
+}
 
 // zeroBytes wipes b. Best-effort; compiler may elide if b is
 // otherwise unreachable.

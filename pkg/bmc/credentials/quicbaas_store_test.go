@@ -25,8 +25,23 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+// embeddedErr builds an error shaped like the embedded secrets service's
+// failed read: an outer coded error (the service labels every failed read
+// NotFound) wrapping an OperationFailedError-like cause that wraps the
+// secrets manager's own coded error.
+func embeddedErr(op string, outer, inner quicbaas.DatabaseErrorCode) error {
+	in := quicbaas.NewDatabaseError(inner, "secrets.manager.get", "inner")
+	out := quicbaas.NewDatabaseError(outer, op, "failed")
+	out.Err = &WrappedError{Msg: "operation failed", Err: in}
+	return out
+}
 
 // secretEntry tracks a versioned secret in the fake store.
 type secretEntry struct {
@@ -100,7 +115,7 @@ func (f *fakeSecrets) GetSecret(_ context.Context, req *baasservice.GetSecretReq
 	}
 	e, ok := f.entries[req.SecretID]
 	if !ok || len(e.versions) == 0 {
-		return nil, fmt.Errorf("secret not found: %s", req.SecretID)
+		return nil, embeddedErr("secrets.get", quicbaas.ErrNotFound, quicbaas.ErrNotFound)
 	}
 	latest := e.versions[len(e.versions)-1]
 	return &baasservice.GetSecretResponse{
@@ -156,7 +171,7 @@ func (f *fakeSecrets) RotateSecret(_ context.Context, req *baasservice.RotateSec
 	}
 	e, ok := f.entries[req.SecretID]
 	if !ok {
-		return nil, fmt.Errorf("secret not found: %s", req.SecretID)
+		return nil, embeddedErr("secrets.get", quicbaas.ErrNotFound, quicbaas.ErrNotFound)
 	}
 	oldVersion := e.versions[len(e.versions)-1].version
 	newVersion := oldVersion + 1
@@ -182,7 +197,7 @@ func (f *fakeSecrets) ListSecretVersions(_ context.Context, req *baasservice.Lis
 	}
 	e, ok := f.entries[req.SecretID]
 	if !ok {
-		return nil, fmt.Errorf("secret not found: %s", req.SecretID)
+		return nil, embeddedErr("secrets.get", quicbaas.ErrNotFound, quicbaas.ErrNotFound)
 	}
 	out := make([]*baasservice.SecretVersion, 0, len(e.versions))
 	for _, v := range e.versions {
@@ -335,10 +350,69 @@ func TestQuicBaaSStore_Get_EmptyData(t *testing.T) {
 	f.mu.Unlock()
 	s, _ := NewQuicBaaSStore(f)
 	_, err := s.Get(context.Background(), "b1")
-	var want bmc.ErrCredentialsNotFound
+	// A record with no data is malformed, not absent.
+	var want bmc.ErrCredentialsMalformed
 	if !errors.As(err, &want) {
-		t.Errorf("err = %v, want ErrCredentialsNotFound", err)
+		t.Errorf("err = %v, want ErrCredentialsMalformed", err)
 	}
+	var notFound bmc.ErrCredentialsNotFound
+	if errors.As(err, &notFound) {
+		t.Errorf("err = %v, must not be ErrCredentialsNotFound", err)
+	}
+}
+
+// TestQuicBaaSStore_FailedReadIsNotAbsence: the embedded service labels
+// every failed read NotFound; the inner code decides. NotFound over
+// NotFound is absent; NotFound over Internal or Timeout is an error from
+// Get, and Put does not store after it.
+func TestQuicBaaSStore_FailedReadIsNotAbsence(t *testing.T) {
+	ctx := context.Background()
+	t.Run("absent", func(t *testing.T) {
+		f := newFakeSecrets()
+		f.getErr = embeddedErr("secrets.get", quicbaas.ErrNotFound, quicbaas.ErrNotFound)
+		s, _ := NewQuicBaaSStore(f)
+		_, err := s.Get(ctx, "b1")
+		var nf bmc.ErrCredentialsNotFound
+		if !errors.As(err, &nf) {
+			t.Fatalf("err = %v, want ErrCredentialsNotFound", err)
+		}
+	})
+	for _, inner := range []struct {
+		name string
+		code quicbaas.DatabaseErrorCode
+	}{{"internal", quicbaas.ErrInternal}, {"timeout", quicbaas.ErrTimeout}} {
+		t.Run(inner.name, func(t *testing.T) {
+			f := newFakeSecrets()
+			f.getErr = embeddedErr("secrets.get", quicbaas.ErrNotFound, inner.code)
+			f.rotateErr = embeddedErr("secrets.rotate", quicbaas.ErrNotFound, inner.code)
+			s, _ := NewQuicBaaSStore(f)
+			_, err := s.Get(ctx, "b1")
+			var nf bmc.ErrCredentialsNotFound
+			if err == nil || errors.As(err, &nf) {
+				t.Fatalf("Get err = %v, want a failed read", err)
+			}
+			c := bmc.NewCredentials("admin", []byte("pw"))
+			defer c.Destroy()
+			if err := s.Put(ctx, "b1", c); err == nil {
+				t.Fatal("Put after a failed read: want error")
+			}
+			if n := len(f.data()); n != 0 {
+				t.Fatalf("Put stored %d secrets after a failed read", n)
+			}
+		})
+	}
+	t.Run("plain text is not a code", func(t *testing.T) {
+		for _, e := range []error{errors.New("status: 404"), errors.New("secret does not exist")} {
+			f := newFakeSecrets()
+			f.getErr = e
+			s, _ := NewQuicBaaSStore(f)
+			_, err := s.Get(ctx, "b1")
+			var nf bmc.ErrCredentialsNotFound
+			if err == nil || errors.As(err, &nf) {
+				t.Fatalf("Get(%v) err = %v, want a failed read", e, err)
+			}
+		}
+	})
 }
 
 func TestQuicBaaSStore_Get_UnmarshalErrorPropagates(t *testing.T) {
@@ -480,7 +554,7 @@ func TestQuicBaaSStore_Delete_NotFound_NoOp(t *testing.T) {
 	f := newFakeSecrets()
 	// Arrange: DeleteSecret returns a not-found-like error; adapter
 	// should swallow it.
-	f.delErr = errors.New("not found")
+	f.delErr = embeddedErr("secrets.delete", quicbaas.ErrNotFound, quicbaas.ErrNotFound)
 	s, _ := NewQuicBaaSStore(f)
 	if err := s.Delete(context.Background(), "x"); err != nil {
 		t.Errorf("expected nil for not-found delete, got %v", err)
@@ -630,14 +704,23 @@ func TestIsNotFound(t *testing.T) {
 		want bool
 	}{
 		{nil, false},
-		{errors.New("not found"), true},
-		{errors.New("NOT FOUND"), true},
-		{errors.New("No such secret here"), true},
-		{errors.New("does not exist"), true},
-		{errors.New("status: 404"), true},
+		{embeddedErr("op", quicbaas.ErrNotFound, quicbaas.ErrNotFound), true},
+		{quicbaas.NewDatabaseError(quicbaas.ErrNotFound, "op", "not found"), true},
+		{sdkerrors.NewNotFound("op", "no such secret here"), true},
+		{status.Error(codes.NotFound, "does not exist"), true},
+		{&WrappedError{Msg: "wrap", Err: sdkerrors.NewNotFound("op", "gone")}, true},
+		{fmt.Errorf("wrap: %w", embeddedErr("op", quicbaas.ErrNotFound, quicbaas.ErrNotFound)), true},
+		{embeddedErr("op", quicbaas.ErrNotFound, quicbaas.ErrInternal), false},
+		{embeddedErr("op", quicbaas.ErrNotFound, quicbaas.ErrTimeout), false},
+		{quicbaas.NewDatabaseError(quicbaas.ErrInternal, "op", "not found"), false},
+		{sdkerrors.Wrap(status.Error(codes.Unavailable, "down"), sdkerrors.CodeNotFound, "op", "not found"), false},
+		{status.Error(codes.Internal, "not found"), false},
+		{errors.Join(sdkerrors.NewNotFound("op", "a"), sdkerrors.NewInternal("op", "b")), false},
+		{errors.Join(sdkerrors.NewNotFound("op", "a"), errors.New("plain")), true},
+		{errors.New("not found"), false},
+		{errors.New("status: 404"), false},
+		{errors.New("secret does not exist"), false},
 		{errors.New("permission denied"), false},
-		{errNotFoundSentinel, true},
-		{&WrappedError{Msg: "wrap", Err: errNotFoundSentinel}, true},
 	}
 	for _, tc := range cases {
 		if got := isNotFound(tc.err); got != tc.want {
