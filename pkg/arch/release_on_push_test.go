@@ -250,8 +250,10 @@ func releaseHistory(t *testing.T, tags map[string][]string) (string, map[string]
 }
 
 // runReleaseAlphaNext runs the script on commit in dir and returns its
-// trimmed output. A failArg puts a git ahead on PATH that fails (exit 128)
-// every call carrying that argument and runs the real git for the rest.
+// trimmed output. A failArg puts a git ahead on PATH that runs the real git
+// for every call and then fails (exit 128) a call carrying that argument:
+// the failed call has printed its whole output first, so a script that
+// ignores the exit status reads a valid result and goes on.
 func runReleaseAlphaNext(t *testing.T, dir, commit, failArg string) (string, error) {
 	t.Helper()
 	cmd := exec.Command("bash", filepath.Join(repoRoot(t), releaseAlphaNextScript), commit)
@@ -261,7 +263,7 @@ func runReleaseAlphaNext(t *testing.T, dir, commit, failArg string) (string, err
 		realGit, err := exec.LookPath("git")
 		require.NoError(t, err)
 		bin := t.TempDir()
-		wrapper := "#!/usr/bin/env bash\nfor a in \"$@\"; do\n\tif [ \"$a\" = \"$RELEASE_FAIL_ARG\" ]; then echo \"git: failing $a\" >&2; exit 128; fi\ndone\nexec \"$RELEASE_REAL_GIT\" \"$@\"\n"
+		wrapper := "#!/usr/bin/env bash\nrc=0\n\"$RELEASE_REAL_GIT\" \"$@\" || rc=$?\nfor a in \"$@\"; do\n\tif [ \"$a\" = \"$RELEASE_FAIL_ARG\" ]; then echo \"git: failing $a\" >&2; exit 128; fi\ndone\nexit $rc\n"
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755))
 		cmd.Env = append(cmd.Env,
 			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
