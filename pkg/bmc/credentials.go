@@ -84,6 +84,13 @@ func (c *Credentials) IsAlive() bool {
 	return c.Password.IsAlive()
 }
 
+// checkHeld returns nil while c holds its password, and otherwise why it does
+// not: the lock error of a password that could not be put in locked memory, or
+// ErrSecretDestroyed.
+func (c *Credentials) checkHeld() error {
+	return c.Password.Open(func([]byte) error { return nil })
+}
+
 // Clone returns an independent copy of c whose password lives in a
 // fresh locked buffer. The returned value has its own lifecycle;
 // destroying the clone has no effect on the source.
@@ -184,7 +191,8 @@ func MarshalCredentials(creds *Credentials) ([]byte, error) {
 }
 
 // UnmarshalCredentials parses stored bytes back into a Credentials
-// value with the password restored to locked memory. The input slice
+// value with the password restored to locked memory. When the memory cannot
+// be locked it returns that error and no credentials. The input slice
 // b is zeroed before return regardless of outcome.
 func UnmarshalCredentials(b []byte) (*Credentials, error) {
 	defer zero(b)
@@ -201,6 +209,9 @@ func UnmarshalCredentials(b []byte) (*Credentials, error) {
 	// Go strings are immutable so we can only zero the copy we owned
 	// via []byte(rec.Password); that slice already became part of the
 	// memguard.MemoryEnclave and was wiped as "source" by memguard.New.
+	if err := creds.checkHeld(); err != nil {
+		return nil, err
+	}
 	return creds, nil
 }
 
@@ -234,7 +245,11 @@ func (s *MemoryStore) Get(_ context.Context, name string) (*Credentials, error) 
 	if !ok || !c.IsAlive() {
 		return nil, ErrCredentialsNotFound{Name: name}
 	}
-	return c.Clone(), nil
+	clone := c.Clone()
+	if err := clone.checkHeld(); err != nil {
+		return nil, err
+	}
+	return clone, nil
 }
 
 // Put stores or replaces the credentials for name. Any previously
