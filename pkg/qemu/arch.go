@@ -69,7 +69,7 @@ var archProfiles = map[Arch]archProfile{
 		kvmHostArch: "amd64",
 		diskFormat:  DiskFormatQCOW2,
 		tpmDevice:   "tpm-tis",
-		nvram:       func(*Config) bool { return true },
+		nvram:       func(c *Config) bool { return c.SNP == nil },
 		machine:     x86Machine,
 		cpu:         x86CPU,
 		disk:        x86Disk,
@@ -188,6 +188,9 @@ func (c *Config) tpmDevice(p archProfile) string {
 // required for a Secure Boot OVMF but can trip KVM emulation
 // (cpu_asidx_from_attrs assertion failures) when it is not.
 func x86Machine(c *Config, _ bool) string {
+	if c.SNP != nil {
+		return snpMachine
+	}
 	if c.SecureBoot {
 		return "q35,smm=on"
 	}
@@ -257,6 +260,9 @@ func x86Display(c *Config) []string {
 // install with a secboot boot leaves NVRAM state that crashes QEMU. With
 // Secure Boot the flash is marked secure so SMM protects it.
 func x86Firmware(c *Config) ([]string, error) {
+	if c.SNP != nil {
+		return snpFirmware(c)
+	}
 	args := pflashArgs(c)
 	if c.SecureBoot {
 		args = append(args, "-global", "driver=cfi.pflash01,property=secure,value=on")

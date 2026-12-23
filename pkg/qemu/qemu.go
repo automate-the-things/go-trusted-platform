@@ -220,7 +220,16 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 	args := append([]string{}, romDirArgs(c, p)...)
 
 	kvm, kvmErr := c.kvm(p)
-	if kvmErr != nil {
+	var snp SNPHost
+	if c.SNP != nil {
+		// An SNP guest never falls back to TCG or to a plain guest.
+		if err := c.validateSNP(); err != nil {
+			return nil, err
+		}
+		if snp, err = c.snpHost(kvm, kvmErr); err != nil {
+			return nil, err
+		}
+	} else if kvmErr != nil {
 		vm.logger.Warnf("KVM requested but unusable, running TCG: %v", kvmErr)
 	}
 	if kvm {
@@ -231,6 +240,9 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 	args = append(args, "-cpu", p.cpu(c, kvm))
 	args = append(args, "-smp", fmt.Sprintf("cores=%d,threads=1", c.CPUs))
 	args = append(args, "-m", strconv.Itoa(c.Memory))
+	if c.SNP != nil {
+		args = append(args, snpObjectArgs(c, snp)...)
+	}
 
 	// Disk configuration — MUST be before the boot arguments so the disk
 	// controller exists before any bus references (the install CD-ROM on
@@ -263,7 +275,10 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 
 	// TPM configuration
 	tpmSocket := c.GetTPMSocketPath()
-	if _, err := os.Stat(tpmSocket); err == nil {
+	if c.SNP != nil {
+		// The host swtpm is outside an SNP guest's trust boundary.
+		vm.logger.Debugf("SNP guest: no host TPM attached")
+	} else if _, err := os.Stat(tpmSocket); err == nil {
 		args = append(args,
 			"-chardev", fmt.Sprintf("socket,id=chrtpm,path=%s", tpmSocket),
 			"-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
@@ -324,6 +339,10 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 		args = append(args, "-nographic")
 	} else if c.VNCDisplay > 0 {
 		args = append(args, "-vnc", fmt.Sprintf(":%d", c.VNCDisplay))
+	}
+
+	if c.SNP != nil {
+		args = snpVirtioArgs(args)
 	}
 
 	qemuBinary := c.qemuBinary(p)
