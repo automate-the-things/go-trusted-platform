@@ -704,8 +704,8 @@ func TestUnreachedFindingsFailOnKnownUncoveredPackage(t *testing.T) {
 // Makefile names ./internal/....
 func TestUnreachedFindingsFailOnInternalPackageInNoList(t *testing.T) {
 	root := reachFixture(t, fixtureWorkflowMakeTest, fixtureRunnerNoPkg)
-	require.NoError(t, os.MkdirAll(filepath.Join(root, "internal/d"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "internal/d/x_test.go"), []byte("package x\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "internal", "d"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "internal", "d", "x_test.go"), []byte("package x\n"), 0o644))
 	acknowledged := map[string]string{"pkg/b": "needs a TPM", "pkg/c": "needs root"}
 
 	makefile, err := os.ReadFile(filepath.Join(root, makefilePath))
