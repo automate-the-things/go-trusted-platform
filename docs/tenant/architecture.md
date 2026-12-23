@@ -698,9 +698,12 @@ is made once, by the issuer, at creation time:
 | `*InvitationService.CreateInitialAdmin` | issuer | the only service path that persists the marker |
 
 `CreateInitialAdminInvitation` on `TenantService` (system tenant only, on every
-transport but QUIC, whose opcode is pending) is the call site that holds the
+transport, QUIC under the tenant barrier category `0x9E` sub `0x05`, and from
+the CLI as `platformctl tenant invite-owner`) is the call site that holds the
 concrete `*InvitationService` and calls `CreateInitialAdmin`; see
-[api.md §2](api.md#2-tenant-lifecycle).
+[api.md §2](api.md#2-tenant-lifecycle). It records the caller's IAM user as
+the inviter, so a caller with none — the Unix-socket operator — is refused
+with `FailedPrecondition` after it passes the system-tenant rule.
 
 A redeemer cannot ask for ownership, and an ordinary invitation cannot be
 promoted to an owner invitation after the fact. `CreateInitialAdmin` is a

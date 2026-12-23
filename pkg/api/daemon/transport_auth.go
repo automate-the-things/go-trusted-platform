@@ -409,7 +409,7 @@ func resolveMTLSClientCAPool(config *Config, transport string) (*x509.CertPool, 
 func newServerTLSConfig(config *Config, transport string, cert tls.Certificate) (*tls.Config, error) {
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS12,
+		MinVersion:   tls.VersionTLS13,
 	}
 	// A renewable identity is read per handshake. Certificates must stay
 	// empty: crypto/tls prefers Certificates[0] over GetCertificate when a

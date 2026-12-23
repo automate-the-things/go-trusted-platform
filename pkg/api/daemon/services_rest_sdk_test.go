@@ -37,7 +37,8 @@ import (
 )
 
 // recordingManagedService is the fake backend behind the daemon's service
-// routes: it records every Start and Stop the handler drives into it.
+// routes: it records every Start and Stop, so a test can require that the
+// read-only routes drive neither.
 type recordingManagedService struct {
 	name string
 
@@ -155,10 +156,9 @@ func connectServicesRESTAs(t *testing.T, s *RESTServer, token string) platformv1
 	return platformv1.NewPlatformDaemonClient(a.Connection())
 }
 
-// TestSDKREST_DaemonServicesRoundTrip drives ListServices, GetServiceStatus,
-// StartService, StopService and RestartService through the SDK REST adapter
-// into the daemon's handler and requires the backend to receive the verb on
-// the named service and the decoded replies to carry what the handler wrote.
+// TestSDKREST_DaemonServicesRoundTrip drives ListServices and GetServiceStatus
+// through the SDK REST adapter into the daemon's handler and requires the
+// decoded replies to carry what the handler wrote, without touching the backend.
 func TestSDKREST_DaemonServicesRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	tpm := &recordingManagedService{name: "tpm"}
@@ -177,55 +177,20 @@ func TestSDKREST_DaemonServicesRoundTrip(t *testing.T) {
 	require.Equal(t, platformv1.ServiceType_SERVICE_TYPE_TPM, got[1].GetType())
 	require.Nil(t, got[1].GetStartedAt(), "a service never started carries no started_at")
 
-	start, err := client.StartService(ctx, &platformv1.StartServiceRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM})
-	require.NoError(t, err)
-	require.True(t, start.GetStatus().GetSuccess())
-	require.Equal(t, "service started successfully", start.GetStatus().GetMessage())
-	require.Equal(t, platformv1.ServiceType_SERVICE_TYPE_TPM, start.GetService().GetType())
-	require.Equal(t, "tpm", start.GetService().GetName())
-	starts, stops := tpm.calls()
-	require.Equal(t, 1, starts)
-	require.Equal(t, 0, stops)
-	dnsStarts, dnsStops := dns.calls()
-	require.Zero(t, dnsStarts+dnsStops, "the verb reaches only the named service")
-
 	st, err := client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM})
 	require.NoError(t, err)
 	info := st.GetService()
 	require.Equal(t, platformv1.ServiceType_SERVICE_TYPE_TPM, info.GetType())
-	require.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, info.GetStatus())
-	require.Equal(t, platformv1.HealthStatus_HEALTH_STATUS_HEALTHY, info.GetHealth())
-	require.NotNil(t, info.GetStartedAt())
-	require.Equal(t, "1", info.GetMetadata()["start_count"])
+	require.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_STOPPED, info.GetStatus())
+	require.Equal(t, platformv1.HealthStatus_HEALTH_STATUS_UNSPECIFIED, info.GetHealth())
+	require.Equal(t, "0", info.GetMetadata()["start_count"])
 	require.Equal(t, "0", info.GetMetadata()["stop_count"])
-
-	restart, err := client.RestartService(ctx, &platformv1.RestartServiceRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM})
-	require.NoError(t, err)
-	require.True(t, restart.GetStatus().GetSuccess())
-	require.Equal(t, "tpm", restart.GetService().GetName())
-	starts, stops = tpm.calls()
-	require.Equal(t, 2, starts)
-	require.Equal(t, 1, stops)
-
-	stop, err := client.StopService(ctx, &platformv1.StopServiceRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM})
-	require.NoError(t, err)
-	require.True(t, stop.GetStatus().GetSuccess())
-	require.Equal(t, "service stopped successfully", stop.GetStatus().GetMessage())
-	starts, stops = tpm.calls()
-	require.Equal(t, 2, starts)
-	require.Equal(t, 2, stops)
-
-	st, err = client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM})
-	require.NoError(t, err)
-	require.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_STOPPED, st.GetService().GetStatus())
-	require.Equal(t, platformv1.HealthStatus_HEALTH_STATUS_UNSPECIFIED, st.GetService().GetHealth())
-	require.Equal(t, "2", st.GetService().GetMetadata()["start_count"])
-	require.Equal(t, "2", st.GetService().GetMetadata()["stop_count"])
+	starts, stops := tpm.calls()
+	require.Zero(t, starts+stops, "listing and status only read")
 }
 
-// TestSDKREST_DaemonServicesRefuse requires the handler's refusals to reach
-// the caller as gRPC codes, and the SDK to refuse a request field the daemon
-// route does not honour before the backend is reached.
+// TestSDKREST_DaemonServicesRefuse requires the handler's refusal of an
+// unregistered service to reach the caller as a gRPC code.
 func TestSDKREST_DaemonServicesRefuse(t *testing.T) {
 	ctx := context.Background()
 	tpm := &recordingManagedService{name: "tpm"}
@@ -234,83 +199,17 @@ func TestSDKREST_DaemonServicesRefuse(t *testing.T) {
 	_, err := client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_DNS})
 	require.Equal(t, codes.NotFound, status.Code(err), "an unregistered service: %v", err)
 
-	_, err = client.StopService(ctx, &platformv1.StopServiceRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM})
-	require.Equal(t, codes.FailedPrecondition, status.Code(err), "stopping a stopped service, as gRPC answers: %v", err)
-
-	_, err = client.StopService(ctx, &platformv1.StopServiceRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM, Force: true})
-	require.Error(t, err)
-
-	_, err = client.StartService(ctx, &platformv1.StartServiceRequest{
-		Service: platformv1.ServiceType_SERVICE_TYPE_TPM,
-		Options: map[string]string{"mode": "fast"},
-	})
-	require.Error(t, err, "the daemon route ignores options, so the SDK refuses them")
-
 	starts, stops := tpm.calls()
 	require.Zero(t, starts+stops, "no refused request reaches the backend")
 }
 
-// TestSDKREST_DaemonServicesConflictCodes pins the gRPC class of each 409 the
-// daemon's service routes answer: the SDK REST transport reads them back as
-// the gRPC service returns them, not as the default POST 409, AlreadyExists.
-func TestSDKREST_DaemonServicesConflictCodes(t *testing.T) {
-	ctx := context.Background()
-	tpm := &recordingManagedService{name: "tpm"}
-	s := newTestRESTServerForPhase35(t)
-	require.NoError(t, s.service.RegisterService(tpm))
-	require.NoError(t, s.service.RegisterService(newOwnedService("compute", true)))
-	client := connectServicesRESTAs(t, s, "writer")
-
-	tpmType := platformv1.ServiceType_SERVICE_TYPE_TPM
-	_, err := client.StopService(ctx, &platformv1.StopServiceRequest{Service: tpmType})
-	require.Equal(t, codes.FailedPrecondition, status.Code(err), "stop of a stopped service: %v", err)
-
-	_, err = client.StartService(ctx, &platformv1.StartServiceRequest{Service: tpmType})
-	require.NoError(t, err)
-	_, err = client.StartService(ctx, &platformv1.StartServiceRequest{Service: tpmType})
-	require.Equal(t, codes.AlreadyExists, status.Code(err), "start of a running service: %v", err)
-
-	owned := platformv1.ServiceType_SERVICE_TYPE_COMPUTE
-	_, err = client.StartService(ctx, &platformv1.StartServiceRequest{Service: owned})
-	require.Equal(t, codes.FailedPrecondition, status.Code(err), "start of a process-owned service: %v", err)
-	_, err = client.StopService(ctx, &platformv1.StopServiceRequest{Service: owned})
-	require.Equal(t, codes.FailedPrecondition, status.Code(err), "stop of a process-owned service: %v", err)
-	_, err = client.RestartService(ctx, &platformv1.RestartServiceRequest{Service: owned})
-	require.Equal(t, codes.FailedPrecondition, status.Code(err), "restart of a process-owned service: %v", err)
-}
-
-// TestSDKREST_DaemonRestartOfAStoppedServiceStartsIt: a REST restart of a
-// stopped service starts it with no Stop call, as before #1947 (ruling 939).
-func TestSDKREST_DaemonRestartOfAStoppedServiceStartsIt(t *testing.T) {
-	ctx := context.Background()
-	tpm := &recordingManagedService{name: "tpm"}
-	s := newTestRESTServerForPhase35(t)
-	require.NoError(t, s.service.RegisterService(tpm))
-	client := connectServicesRESTAs(t, s, "writer")
-
-	tpmType := platformv1.ServiceType_SERVICE_TYPE_TPM
-	_, err := client.RestartService(ctx, &platformv1.RestartServiceRequest{Service: tpmType})
-	require.NoError(t, err, "REST restart of a stopped service")
-	starts, stops := tpm.calls()
-	require.Equal(t, 1, starts, "a restart of a stopped service starts it")
-	require.Equal(t, 0, stops, "a restart of a stopped service stops nothing")
-
-	st, err := client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{Service: tpmType})
-	require.NoError(t, err)
-	require.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, st.GetService().GetStatus())
-	require.Equal(t, "1", st.GetService().GetMetadata()["start_count"])
-}
-
-// serviceRPCs calls each of the five service-control RPCs on tpm and returns
+// serviceRPCs calls each of the two service RPCs on tpm and returns
 // their errors, keyed by RPC name.
 func serviceRPCs(ctx context.Context, client platformv1.PlatformDaemonClient) map[string]error {
 	tpmType := platformv1.ServiceType_SERVICE_TYPE_TPM
 	errs := map[string]error{}
 	_, errs["ListServices"] = client.ListServices(ctx, &platformv1.ListServicesRequest{})
 	_, errs["GetServiceStatus"] = client.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{Service: tpmType})
-	_, errs["StartService"] = client.StartService(ctx, &platformv1.StartServiceRequest{Service: tpmType})
-	_, errs["StopService"] = client.StopService(ctx, &platformv1.StopServiceRequest{Service: tpmType})
-	_, errs["RestartService"] = client.RestartService(ctx, &platformv1.RestartServiceRequest{Service: tpmType})
 	return errs
 }
 
@@ -349,21 +248,17 @@ func TestSDKREST_DaemonServicesRefuseAnUnknownBearer(t *testing.T) {
 	requireServicesRefused(t, "forged", codes.Unauthenticated)
 }
 
-// TestSDKREST_DaemonServicesReadScopeCannotDriveLifecycle requires
-// platform:read to list and read services, and platform:write, as the gRPC
-// catalog does, for start, stop and restart.
-func TestSDKREST_DaemonServicesReadScopeCannotDriveLifecycle(t *testing.T) {
+// TestSDKREST_DaemonServicesReadScopeReads requires platform:read to list
+// and read services, the only service operations left (row daemon, #3329).
+func TestSDKREST_DaemonServicesReadScopeReads(t *testing.T) {
 	ctx := context.Background()
 	tpm := &recordingManagedService{name: "tpm"}
 	s := newTestRESTServerForPhase35(t)
 	require.NoError(t, s.service.RegisterService(tpm))
 	client := connectServicesRESTAs(t, s, "reader")
 
-	errs := serviceRPCs(ctx, client)
-	require.NoError(t, errs["ListServices"])
-	require.NoError(t, errs["GetServiceStatus"])
-	for _, rpc := range []string{"StartService", "StopService", "RestartService"} {
-		require.Equal(t, codes.PermissionDenied, status.Code(errs[rpc]), "%s: %v", rpc, errs[rpc])
+	for rpc, err := range serviceRPCs(ctx, client) {
+		require.NoError(t, err, rpc)
 	}
 	starts, stops := tpm.calls()
 	require.Equal(t, 0, starts)

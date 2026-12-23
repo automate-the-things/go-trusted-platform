@@ -15,11 +15,14 @@ package arch
 
 import (
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -31,7 +34,8 @@ import (
 // switch. Peer-to-peer networking belongs to go-quicbaas; these checks keep
 // the old stack from coming back here.
 var (
-	// p2pLegacyModule is a libp2p-family module path in go.mod or an import.
+	// p2pLegacyModule is a libp2p-family module path in go.mod, or (with a
+	// trailing slash appended) an unquoted import path.
 	p2pLegacyModule = regexp.MustCompile(`github\.com/(libp2p|multiformats|ipfs)/`)
 	// p2pLegacyTag is the removed build tag on a constraint line.
 	p2pLegacyTag = regexp.MustCompile(`^//\s*(go:build|\+build)\b.*\bplatform_p2p\b`)
@@ -67,11 +71,38 @@ func p2pLegacyFindings(files map[string]string) []string {
 				if p2pLegacyTag.MatchString(trimmed) {
 					findings = append(findings, at+": platform_p2p build tag")
 				}
-				if strings.Contains(trimmed, `"`) && p2pLegacyModule.MatchString(trimmed) &&
-					!strings.HasPrefix(trimmed, "//") {
-					findings = append(findings, at+": libp2p import "+trimmed)
-				}
 			}
+		}
+		if strings.HasSuffix(p, ".go") {
+			findings = append(findings, p2pLegacyImports(p, files[p])...)
+		}
+	}
+	return findings
+}
+
+// p2pLegacyImports returns one "path:line: libp2p import <module>" per
+// libp2p-family import declaration of the Go source src. It reads the
+// import declarations themselves (parser.ImportsOnly, strconv.Unquote), as
+// the OPA architecture guard does, so a raw-string import is caught and an
+// ordinary string or comment naming a module path is not. A source that
+// does not parse is a finding: its imports cannot be checked.
+func p2pLegacyImports(path, src string) []string {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, src, parser.ImportsOnly)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: Go source does not parse, imports unchecked: %v", path, err)}
+	}
+	var findings []string
+	for _, imp := range file.Imports {
+		module, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			findings = append(findings, fmt.Sprintf("%s:%d: unreadable import %s",
+				path, fset.Position(imp.Pos()).Line, imp.Path.Value))
+			continue
+		}
+		if p2pLegacyModule.MatchString(module + "/") {
+			findings = append(findings, fmt.Sprintf("%s:%d: libp2p import %s",
+				path, fset.Position(imp.Pos()).Line, module))
 		}
 	}
 	return findings
@@ -83,16 +114,27 @@ func TestP2PLegacyFindingsFlagsEachReturn(t *testing.T) {
 		"Makefile": "BUILD_TAGS ?=\nifeq ($(WITH_P2P),1)\nendif\n",
 		"pkg/a/a.go": "//go:build !platform_p2p\n\npackage a\n\nimport (\n" +
 			"\t\"fmt\"\n\tdht \"github.com/libp2p/go-libp2p-kad-dht\"\n)\n",
-		"pkg/b/b.go":    "// Package b once used github.com/libp2p/go-libp2p.\npackage b\n",
+		"pkg/b/b.go": "// Package b once used github.com/libp2p/go-libp2p.\npackage b\n\n" +
+			"const old = \"github.com/libp2p/go-libp2p\"\n",
+		"pkg/c/c.go":    "package c\n\nimport ma `github.com/multiformats/go-multiaddr`\n",
 		"sdk/go/go.mod": "module y\n\nrequire github.com/multiformats/go-multiaddr v0.13.0\n",
 	}
 	require.Equal(t, []string{
 		"Makefile:2: WITH_P2P make switch",
 		"go.mod:4: libp2p module github.com/libp2p/go-libp2p v0.36.0",
 		"pkg/a/a.go:1: platform_p2p build tag",
-		`pkg/a/a.go:7: libp2p import dht "github.com/libp2p/go-libp2p-kad-dht"`,
+		"pkg/a/a.go:7: libp2p import github.com/libp2p/go-libp2p-kad-dht",
+		"pkg/c/c.go:3: libp2p import github.com/multiformats/go-multiaddr",
 		"sdk/go/go.mod:3: libp2p module require github.com/multiformats/go-multiaddr v0.13.0",
-	}, p2pLegacyFindings(files), "a comment naming libp2p is not an import")
+	}, p2pLegacyFindings(files), "a comment or a string naming libp2p is not an import; a raw-string import is")
+}
+
+// TestP2PLegacyImportsUnparsable: a Go source the parser rejects is a
+// finding, not a silent pass.
+func TestP2PLegacyImportsUnparsable(t *testing.T) {
+	findings := p2pLegacyImports("pkg/d/d.go", "package d\n\nimport (\n")
+	require.Len(t, findings, 1)
+	require.Contains(t, findings[0], "pkg/d/d.go: Go source does not parse")
 }
 
 // TestNoP2PLegacyStack walks the repository's Go modules, Go sources and the
@@ -184,7 +226,7 @@ func TestP2PLegacySourcesWalksEveryModule(t *testing.T) {
 	require.Equal(t, []string{
 		"kubernetes/go.mod:3: libp2p module require github.com/libp2p/go-libp2p v0.36.0",
 		"kubernetes/reader/reader.go:1: platform_p2p build tag",
-		`kubernetes/reader/reader.go:5: libp2p import import "github.com/libp2p/go-libp2p"`,
+		"kubernetes/reader/reader.go:5: libp2p import github.com/libp2p/go-libp2p",
 	}, p2pLegacyFindings(files))
 }
 

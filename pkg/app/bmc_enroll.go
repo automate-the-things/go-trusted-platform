@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -209,6 +210,11 @@ type enrollCore struct {
 	// available, in which case the credentials step is skipped.
 	credStore bmc.CredentialStore
 
+	// initialCreds returns a new copy of the profile's account on each call,
+	// or nil when the profile has no password. May be nil. The credentials
+	// step stores it when the credential store holds no record for the BMC.
+	initialCreds func() *bmc.Credentials
+
 	// dnsRegister registers an A record for the BMC host in the internal DNS
 	// zone and returns the FQDN that was registered. May be nil when DNS is
 	// disabled.
@@ -350,6 +356,12 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 			return app.updateTOFUPin(ctx, host, port, spkiPin, certFP)
 		},
 		credStore: credStore,
+		initialCreds: func() *bmc.Credentials {
+			if bmcCfg.Password == "" {
+				return nil
+			}
+			return bmc.NewCredentialsFromStrings(bmcCfg.Username, bmcCfg.Password)
+		},
 		// Re-read the resolved device at stamp time so the stamp lands on
 		// its current record.
 		deviceLoader: func(ctx context.Context, _ uint64) (*entities.Device, error) {
@@ -536,7 +548,8 @@ func runEnrollCore(
 			Detail: "skipped (no credential store available)",
 		})
 	} else {
-		if credErr := enrollCredentials(ctx, deviceID, host, effective, core); credErr != nil {
+		credDetail, credErr := enrollCredentials(ctx, host, core)
+		if credErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "credentials",
 				OK:     false,
@@ -547,7 +560,7 @@ func runEnrollCore(
 		result.Steps = append(result.Steps, BMCEnrollStep{
 			Name:   "credentials",
 			OK:     true,
-			Detail: "credentials recorded",
+			Detail: credDetail,
 		})
 	}
 
@@ -783,29 +796,36 @@ func effectiveEnrollmentOpts(cfg *bmc.Config, opts *BMCEnrollOptions) enrollment
 	return flags
 }
 
-// enrollCredentials records current BMC credentials in the credential store.
-// When RotatePassword is true, the intention is noted here; actual rotation
-// is performed by the daemon-layer RotationEngine (which holds the
-// UserManagerFactory required to issue the new password and apply it to the
-// BMC). The App layer's responsibility is only persistence of the current
-// state so operators have an audit trail of when credentials were last
-// confirmed during enrollment.
-func enrollCredentials(ctx context.Context, deviceID uint64, name string, flags enrollmentFlags, core *enrollCore) error {
-	_ = deviceID
-	// Probe whether a credential record already exists.
-	_, err := core.credStore.Get(ctx, name)
-	if err != nil {
-		// No stored credential yet. We have no cleartext password at this
-		// layer to persist (the operator supplies credentials via config at
-		// enrollment call sites). Return nil so the step succeeds — the
-		// credential store will be populated on first rotation cycle.
-		return nil
+// enrollCredentials stores the profile's account under name when the
+// credential store holds none, and returns the step detail. A record that is
+// already stored is left as it is. A store that cannot be read (other than
+// not-found) or written is an error. Neither the detail nor the error carries
+// the password. Rotation is not done here.
+func enrollCredentials(ctx context.Context, name string, core *enrollCore) (string, error) {
+	existing, err := core.credStore.Get(ctx, name)
+	if err == nil {
+		// A stored account is the record of truth: never replace it with
+		// the profile's.
+		existing.Destroy()
+		return "already stored", nil
 	}
-	// Credential exists. RotatePassword schedules rotation via the daemon;
-	// at the App layer we do not have the new password yet, so we simply
-	// confirm the record is present and return.
-	_ = flags.RotatePassword
-	return nil
+	var notFound bmc.ErrCredentialsNotFound
+	if !errors.As(err, &notFound) {
+		return "", err
+	}
+	var creds *bmc.Credentials
+	if core.initialCreds != nil {
+		creds = core.initialCreds()
+	}
+	if creds == nil {
+		return "skipped (no password on the profile)", nil
+	}
+	// Put takes ownership of creds when it succeeds.
+	if err := core.credStore.Put(ctx, name, creds); err != nil {
+		creds.Destroy()
+		return "", err
+	}
+	return "stored", nil
 }
 
 // updateTOFUPin persists an updated TOFU pin for a BMC endpoint into the

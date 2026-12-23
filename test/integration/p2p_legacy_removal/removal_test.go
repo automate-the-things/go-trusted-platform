@@ -27,13 +27,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/dhcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/commands"
 	gen "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
@@ -145,15 +146,24 @@ func TestGatewayNodeCarriesNoSelfReportedAgeOrUptime(t *testing.T) {
 
 // TestGatewayStartsWithoutSelfReportedMetrics: a gateway starts with no
 // reputation, age or uptime set, and a config that still names the old gate
-// keys loads without it (the keys no longer map to anything).
+// keys loads through gatewayd's loader without it (the keys no longer map to
+// anything), and the gateway built from that load starts under its ID.
 func TestGatewayStartsWithoutSelfReportedMetrics(t *testing.T) {
-	var cfg gateway.GatewayConfig
-	require.NoError(t, yaml.Unmarshal([]byte(
-		"enabled: true\nid: gw-legacy\nnode-id: 7\nmin-reputation: 0.85\nmin-age-days: 180\nmin-uptime-pct: 95\n"), &cfg))
-	assert.Empty(t, gateFieldsIn(reflect.TypeOf(cfg), map[reflect.Type]bool{}))
+	v := viper.New()
+	v.SetConfigType("yaml")
+	require.NoError(t, v.ReadConfig(strings.NewReader("gateway:\n"+
+		"  enabled: true\n  id: gw-legacy\n  node-id: 7\n"+
+		"  min-reputation: 0.85\n  min-age-days: 180\n  min-uptime-pct: 95\n")))
+	loaded, err := commands.LoadServeConfig(v)
+	require.NoError(t, err, "gatewayd loads a deployed config that still names the removed gate keys")
+	require.NotNil(t, loaded.Gateway)
+	assert.Equal(t, "gw-legacy", loaded.Gateway.ID)
+	assert.Equal(t, uint64(7), uint64(loaded.Gateway.NodeID))
+	assert.Empty(t, gateFieldsIn(reflect.TypeOf(*loaded.Gateway), map[reflect.Type]bool{}))
 
-	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-1", NodeID: 7})
+	gw, err := gateway.NewGateway(loaded.Gateway)
 	require.NoError(t, err)
+	assert.Equal(t, "gw-legacy", gw.GetConfig().ID)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, gw.Start(ctx), "a fresh gateway starts: no age or uptime gate holds it back")

@@ -2035,6 +2035,99 @@ func TestGetApp_Success(t *testing.T) {
 	assert.Equal(t, http.StatusOK, writer.lastStatus)
 }
 
+// getAppAnswering runs the GetApp handler for tenant-1's client-abc over an
+// IAM client that answers err, and returns the writer and the reply body.
+func getAppAnswering(t *testing.T, err error) (*mockHttpWriter, string) {
+	t.Helper()
+	iamClient := &mockIAMClient{
+		getAppFn: func(context.Context, string, string) (*iamsdk.Application, error) { return nil, err },
+	}
+	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+	req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps/client-abc", nil, map[string]string{"tenant": "tenant-1", "id": "client-abc"})
+	rec := httptest.NewRecorder()
+	handlers.GetApp(rec, req)
+	return writer, rec.Body.String()
+}
+
+// TestHandleAppError_ExplicitCodeDecidesFirst proves an explicit
+// non-NotFound code (a gRPC status or an SDK error) decides over an
+// application or tenant miss it wraps: it answers the status mapError gives
+// that code, never a 404 (#3336).
+func TestHandleAppError_ExplicitCodeDecidesFirst(t *testing.T) {
+	t.Parallel()
+	bare, _ := getAppAnswering(t, status.Error(codes.Unavailable, "down"))
+	require.NotEqual(t, http.StatusNotFound, bare.lastStatus)
+	appMiss := ErrAppNotFound{TenantID: "tenant-1", AppID: "client-abc"}
+	tenantMiss := ErrTenantNotFound{TenantID: "tenant-1"}
+	for name, err := range map[string]error{
+		"grpc unavailable wrapping an app miss":    fmt.Errorf("lookup: %w: %w", status.Error(codes.Unavailable, "down"), appMiss),
+		"grpc unavailable wrapping a tenant miss":  fmt.Errorf("lookup: %w: %w", status.Error(codes.Unavailable, "down"), tenantMiss),
+		"sdk unavailable wrapping an app miss":     sdkerrors.Wrap(appMiss, sdkerrors.CodeUnavailable, "iam.app.get", "down"),
+		"sdk unavailable wrapping an app miss ptr": sdkerrors.Wrap(&appMiss, sdkerrors.CodeUnavailable, "iam.app.get", "down"),
+	} {
+		writer, _ := getAppAnswering(t, err)
+		assert.Equal(t, bare.lastStatus, writer.lastStatus, name)
+	}
+}
+
+// TestHandleAppError_NotFoundBodyIsFixed proves every 404 an application
+// handler writes carries a fixed body built from the request: a backend
+// NotFound, or a miss whose own text names other IDs, never puts the
+// backend's diagnostic in the reply (#3336).
+func TestHandleAppError_NotFoundBodyIsFixed(t *testing.T) {
+	t.Parallel()
+	const leak = "backend-diagnostic-7f3a"
+	for name, err := range map[string]error{
+		"grpc not found":        status.Error(codes.NotFound, leak),
+		"sdk not found":         sdkerrors.NewNotFound("iam.app.get", leak),
+		"wrapped sdk not found": fmt.Errorf("%s: %w", leak, sdkerrors.NewNotFound("iam.app.get", leak)),
+		"wrapped app miss":      fmt.Errorf("%s: %w", leak, ErrAppNotFound{TenantID: leak, AppID: leak}),
+		"wrapped app miss ptr":  errors.Join(errors.New(leak), &ErrAppNotFound{TenantID: leak, AppID: leak}),
+		"wrapped tenant miss":   fmt.Errorf("%s: %w", leak, ErrTenantNotFound{TenantID: leak}),
+	} {
+		writer, body := getAppAnswering(t, err)
+		assert.Equal(t, http.StatusNotFound, writer.lastStatus, name)
+		assert.NotContains(t, body, leak, name)
+		assert.NotContains(t, writer.lastError.Error(), leak, name)
+		if name == "wrapped tenant miss" {
+			assert.Equal(t, ErrTenantNotFound{TenantID: "tenant-1"}, writer.lastError, name)
+		} else {
+			assert.Equal(t, ErrAppNotFound{TenantID: "tenant-1", AppID: "client-abc"}, writer.lastError, name)
+		}
+	}
+}
+
+// TestHandleListAppsError_ExplicitCodeAndFixedBody proves a list's explicit
+// non-NotFound code decides over a tenant miss it wraps, and its 404 carries
+// the request's tenant, never the backend's text (#3336).
+func TestHandleListAppsError_ExplicitCodeAndFixedBody(t *testing.T) {
+	t.Parallel()
+	const leak = "backend-diagnostic-7f3a"
+	list := func(err error) (*mockHttpWriter, string) {
+		iamClient := &mockIAMClient{
+			listAppsFn: func(context.Context, string, int32, int32) (*ListAppsResponse, error) { return nil, err },
+		}
+		handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+		req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"})
+		rec := httptest.NewRecorder()
+		handlers.ListApps(rec, req)
+		return writer, rec.Body.String()
+	}
+	bare, _ := list(status.Error(codes.Unavailable, "down"))
+	require.NotEqual(t, http.StatusNotFound, bare.lastStatus)
+	writer, _ := list(sdkerrors.Wrap(ErrTenantNotFound{TenantID: "tenant-1"}, sdkerrors.CodeUnavailable, "iam.app.list", "down"))
+	assert.Equal(t, bare.lastStatus, writer.lastStatus)
+	for name, err := range map[string]error{
+		"grpc not found":      status.Error(codes.NotFound, leak),
+		"wrapped tenant miss": fmt.Errorf("%s: %w", leak, ErrTenantNotFound{TenantID: leak}),
+	} {
+		writer, body := list(err)
+		assert.Equal(t, http.StatusNotFound, writer.lastStatus, name)
+		assert.Equal(t, ErrTenantNotFound{TenantID: "tenant-1"}, writer.lastError, name)
+		assert.NotContains(t, body, leak, name)
+	}
+}
+
 func TestUpdateApp_Success(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
@@ -2186,6 +2279,58 @@ func TestHandleGRPCError_NotFound(t *testing.T) {
 	rec := httptest.NewRecorder()
 
 	handlers.handleGRPCError(rec, req, status.Error(codes.NotFound, "not found"))
+
+	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
+}
+
+// TestHandleError_StoreNotFoundIs404 checks that the embedded IAM store's
+// typed not-found on the read of a deleted application is a 404, never
+// a 500 (#3397): the adapter folds it into ErrAppNotFound, so the body
+// carries no store text.
+func TestHandleError_StoreNotFoundIs404(t *testing.T) {
+	t.Parallel()
+	apps := &orderedApps{}
+	adapter := NewQuicBaaSIAMAdapter(&storeMissAppsClient{cov964Client: cov964NewClient(), apps: storeMissApps{orderedApps: apps}})
+	writer := &mockHttpWriter{}
+	handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer)
+
+	req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps/gone", nil, map[string]string{"tenant": "tenant-1", "id": "gone"})
+	rec := httptest.NewRecorder()
+
+	handlers.GetApp(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
+	assert.NotContains(t, rec.Body.String(), "iam.kv.get")
+}
+
+// TestHandleError_NonAppStoreNotFoundIs500 checks that the store's
+// missing-record error from any other endpoint (a user, group, role, tenant
+// or policy) is a server fault, never read as a missing REST resource.
+func TestHandleError_NonAppStoreNotFoundIs500(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{
+		errors.New("iam.kv.get: not_found"),
+		fmt.Errorf("get user: %w", errors.New("iam.kv.get: not_found")),
+	} {
+		handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		rec := httptest.NewRecorder()
+
+		handlers.handleError(rec, req, err)
+
+		assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, "%v", err)
+	}
+}
+
+// TestHandleError_WrappedStoreNotFoundIs404 checks that an application miss
+// is a 404 when a caller wraps it (#3403).
+func TestHandleError_WrappedStoreNotFoundIs404(t *testing.T) {
+	t.Parallel()
+	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	rec := httptest.NewRecorder()
+
+	handlers.handleError(rec, req, fmt.Errorf("get app: %w", ErrAppNotFound{TenantID: "t", AppID: "a"}))
 
 	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
 }
@@ -3979,6 +4124,100 @@ func TestListApps_GRPCError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, writer.lastStatus)
 }
 
+// TestListApps_NotFoundTextIsNoMiss proves a list misses only on its tenant
+// (by type) or an explicit NotFound code: a backend failure whose text says
+// "not found" is a 500, never a 404.
+func TestListApps_NotFoundTextIsNoMiss(t *testing.T) {
+	t.Parallel()
+	iamClient := &mockIAMClient{
+		listAppsFn: func(ctx context.Context, tenantID string, limit, offset int32) (*ListAppsResponse, error) {
+			return nil, errors.New("backend index not found")
+		},
+	}
+
+	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+
+	req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.ListApps(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, writer.lastStatus)
+}
+
+// TestAppRoutes_MissPointerFormIs404 proves an application or tenant miss is
+// a 404 through an application route whether the IAM client answers the
+// value or a pointer to it, wrapped or not: a pointer miss is never read as
+// a server fault (#3336). A list takes no application: only its tenant miss
+// is a 404 there, and an application miss in either form is a 500.
+func TestAppRoutes_MissPointerFormIs404(t *testing.T) {
+	t.Parallel()
+	appMiss := ErrAppNotFound{TenantID: "tenant-1", AppID: "gone"}
+	tenantMiss := ErrTenantNotFound{TenantID: "tenant-1"}
+	// The pointers held as error: a caller that returns one wraps it as is.
+	var appMissPtr, tenantMissPtr error = &appMiss, &tenantMiss
+	for name, tc := range map[string]struct {
+		miss       error
+		listStatus int
+	}{
+		"app value":              {appMiss, http.StatusInternalServerError},
+		"app pointer":            {appMissPtr, http.StatusInternalServerError},
+		"wrapped app pointer":    {fmt.Errorf("get app: %w", appMissPtr), http.StatusInternalServerError},
+		"tenant value":           {tenantMiss, http.StatusNotFound},
+		"tenant pointer":         {tenantMissPtr, http.StatusNotFound},
+		"wrapped tenant pointer": {fmt.Errorf("get app: %w", tenantMissPtr), http.StatusNotFound},
+	} {
+		miss := tc.miss
+		iamClient := &mockIAMClient{
+			getAppFn: func(context.Context, string, string) (*iamsdk.Application, error) {
+				return nil, miss
+			},
+			listAppsFn: func(context.Context, string, int32, int32) (*ListAppsResponse, error) {
+				return nil, miss
+			},
+		}
+		handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+		req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps/gone", nil, map[string]string{"tenant": "tenant-1", "id": "gone"})
+		handlers.GetApp(httptest.NewRecorder(), req)
+		assert.Equal(t, http.StatusNotFound, writer.lastStatus, "get: %s", name)
+
+		handlers, writer = newTestHandlers(iamClient, &mockPEPClient{})
+		req = createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"})
+		handlers.ListApps(httptest.NewRecorder(), req)
+		assert.Equal(t, tc.listStatus, writer.lastStatus, "list: %s", name)
+	}
+}
+
+// TestListApps_AppMissIsNoListMiss proves a list, which takes no
+// application, answers an IAM client's ErrAppNotFound, by value or pointer,
+// as a server fault (500), while its tenant miss stays a 404.
+func TestListApps_AppMissIsNoListMiss(t *testing.T) {
+	t.Parallel()
+	appMiss := ErrAppNotFound{TenantID: "tenant-1", AppID: "gone"}
+	tenantMiss := ErrTenantNotFound{TenantID: "tenant-1"}
+	var appMissPtr, tenantMissPtr error = &appMiss, &tenantMiss
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"app value":      {appMiss, http.StatusInternalServerError},
+		"app pointer":    {appMissPtr, http.StatusInternalServerError},
+		"tenant value":   {tenantMiss, http.StatusNotFound},
+		"tenant pointer": {tenantMissPtr, http.StatusNotFound},
+	} {
+		listErr := tc.err
+		iamClient := &mockIAMClient{
+			listAppsFn: func(context.Context, string, int32, int32) (*ListAppsResponse, error) {
+				return nil, listErr
+			},
+		}
+		handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+		req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"})
+		handlers.ListApps(httptest.NewRecorder(), req)
+		assert.Equal(t, tc.status, writer.lastStatus, name)
+	}
+}
+
 func TestGetApp_MissingTenantID(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
@@ -4266,4 +4505,40 @@ func TestGetTenantID_ResolvesFromTheVerifiedSession(t *testing.T) {
 			assert.Equal(t, tt.want, handlers.getTenantID(req))
 		})
 	}
+}
+
+// TestAppVerbs_NotFoundTextIs500 proves no error text decides an
+// application verb's 404: a backend failure whose own text says "not found",
+// with no typed application or tenant miss, is a server fault (500) on GET,
+// PUT, DELETE and rotate (#3336).
+func TestAppVerbs_NotFoundTextIs500(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const tenant = "tenant-a"
+	backendFault := errors.New("replica qrdb-7: index row not found")
+	connect := func(adapter *QuicBaaSIAMAdapter) platformv1.PlatformIAMServiceClient {
+		return platformv1.NewPlatformIAMServiceClient(sdkRESTConnection(t, adminSessionIAMServer(t, adapter, &mockPEPClient{})))
+	}
+	// GET: the read itself fails.
+	reads := connect(NewQuicBaaSIAMAdapter(&failingGetAppsClient{
+		cov964Client: cov964NewClient(),
+		// The tenant lists c1, so GetApp reads it (#3404).
+		apps: failingGetApps{err: backendFault, listed: []iamsdk.Application{{ClientID: "c1", TenantID: tenant}}},
+	}))
+	_, err := reads.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: "c1"})
+	assert.Equal(t, codes.Internal, status.Code(err), "get: %v", err)
+	// PUT, DELETE and rotate: the check passes and the mutation fails.
+	// Each verb runs on its own store, which lists c1 until it mutates.
+	mutations := func() platformv1.PlatformIAMServiceClient {
+		return connect(NewQuicBaaSIAMAdapter(&vanishingAppsClient{
+			cov964Client: cov964NewClient(),
+			apps:         vanishingApps{err: backendFault},
+		}))
+	}
+	_, err = mutations().UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{TenantId: tenant, ClientId: "c1", Name: "docs-v2"})
+	assert.Equal(t, codes.Internal, status.Code(err), "update: %v", err)
+	_, err = mutations().DeleteApp(ctx, &platformv1.DeleteIAMAppRequest{TenantId: tenant, ClientId: "c1"})
+	assert.Equal(t, codes.Internal, status.Code(err), "delete: %v", err)
+	_, err = mutations().RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: "c1"})
+	assert.Equal(t, codes.Internal, status.Code(err), "rotate: %v", err)
 }
