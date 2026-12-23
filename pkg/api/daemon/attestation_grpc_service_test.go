@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/manifest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -40,4 +42,16 @@ func TestAttestationServiceServer_ListManifests_UnconfiguredIsFailedPrecondition
 	assert.Nil(t, resp)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 	assert.Contains(t, err.Error(), "not configured")
+}
+
+// A manifest of a format version this build does not read is the caller's
+// error: InvalidArgument, naming the version, not Internal.
+func TestAttestationServiceServer_UnsupportedManifestVersionIsInvalidArgument(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := NewAttestationServiceServer(nil, logger)
+
+	err := srv.mapError(fmt.Errorf("verify: %w", manifest.ErrUnsupportedManifestVersion{Found: "99", Want: manifest.HostManifestVersion}))
+
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Contains(t, err.Error(), `"99"`)
 }

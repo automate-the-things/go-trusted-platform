@@ -1002,6 +1002,7 @@ func (s *AttestationServiceServer) mapError(err error) error {
 		errManifestSignFailed   manifest.ErrManifestSignFailed
 		errManifestVerifyFailed manifest.ErrManifestVerifyFailed
 		errSignatureUnchecked   ErrAttestationManifestSignatureUnchecked
+		errUnsupportedVersion   manifest.ErrUnsupportedManifestVersion
 	)
 
 	switch {
@@ -1021,6 +1022,8 @@ func (s *AttestationServiceServer) mapError(err error) error {
 	case errors.As(err, &errNonceMismatch):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.As(err, &errEmptyManifest):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.As(err, &errUnsupportedVersion):
 		return status.Error(codes.InvalidArgument, err.Error())
 
 	// Failed Precondition errors
