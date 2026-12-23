@@ -14,6 +14,7 @@
 package kubemap
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -181,7 +182,7 @@ func Walk(doc map[string]any) []Finding {
 	if kr.spec == nil {
 		return out
 	}
-	w := walker{out: out}
+	w := walker{out: out, root: doc}
 	w.object(doc, topLevel(kr.spec), "")
 	return w.out
 }
@@ -246,9 +247,12 @@ func Classify(doc map[string]any) (Class, []Finding) {
 
 // field is a known field: the rule its value picks (nil: no finding of its
 // own, it is part of what its parent maps to) and the shape of its value.
+// pickIn, when set, picks from the value, the object that holds it and the
+// document (its managedFields) instead of pick.
 type field struct {
-	pick func(v any) *Rule
-	node *node
+	pick   func(v any) *Rule
+	pickIn func(w *walker, parent map[string]any, v any) *Rule
+	node   *node
 }
 
 type shape int
@@ -273,7 +277,10 @@ type node struct {
 	key func(k string) *Rule
 }
 
-type walker struct{ out []Finding }
+type walker struct {
+	out  []Finding
+	root map[string]any
+}
 
 func (w *walker) add(r *Rule, path string) {
 	if r != nil {
@@ -386,8 +393,13 @@ func (w *walker) object(m map[string]any, fields map[string]field, path string) 
 		}
 		// A scalar of the wrong type is only malformed: the field's rule
 		// reads a value it does not have.
-		if f.pick != nil && !f.node.wrongScalar(m[k]) {
-			w.add(f.pick(m[k]), p)
+		if !f.node.wrongScalar(m[k]) {
+			switch {
+			case f.pickIn != nil:
+				w.add(f.pickIn(w, m, m[k]), p)
+			case f.pick != nil:
+				w.add(f.pick(m[k]), p)
+			}
 		}
 		w.value(m[k], f.node, p)
 	}
@@ -405,6 +417,86 @@ func topLevel(spec map[string]field) map[string]field {
 		out[k] = f
 	}
 	return out
+}
+
+// managedFields is the document's field ownership (metadata.managedFields):
+// what a live object carries, one fieldsV1 tree per manager. nil when the
+// document has none, as a manifest does not.
+func (w *walker) managedFields() []map[string]any {
+	md, _ := w.root["metadata"].(map[string]any)
+	l, _ := md["managedFields"].([]any)
+	var out []map[string]any
+	for _, e := range l {
+		if m, ok := e.(map[string]any); ok {
+			if fv, ok := m["fieldsV1"].(map[string]any); ok {
+				out = append(out, fv)
+			}
+		}
+	}
+	return out
+}
+
+// owned is true when a manager of the document owns the field at path in
+// fieldsV1 form ("f:spec", "f:ports", ...). An element of a list is named by
+// a "k:{...}" key and matched against elem: every merge key of the key
+// equals elem's value. at is the index in path of that list element, or -1.
+func owned(trees []map[string]any, path []string, at int, elem map[string]any) bool {
+	for _, t := range trees {
+		if ownedIn(t, path, at, elem) {
+			return true
+		}
+	}
+	return false
+}
+
+func ownedIn(t map[string]any, path []string, at int, elem map[string]any) bool {
+	if len(path) == 0 {
+		return true
+	}
+	if at == 0 {
+		for k, sub := range t {
+			m, ok := sub.(map[string]any)
+			if ok && strings.HasPrefix(k, "k:") && keyMatches(k[2:], elem) && ownedIn(m, path[1:], at-1, elem) {
+				return true
+			}
+		}
+		return false
+	}
+	sub, ok := t[path[0]].(map[string]any)
+	return ok && ownedIn(sub, path[1:], at-1, elem)
+}
+
+func keyMatches(key string, elem map[string]any) bool {
+	var want map[string]any
+	if json.Unmarshal([]byte(key), &want) != nil || len(want) == 0 {
+		return false
+	}
+	for k, v := range want {
+		if fmt.Sprint(elem[k]) != fmt.Sprint(v) {
+			return false
+		}
+	}
+	return true
+}
+
+// explicitPort picks r for a node port a manifest requests. In a document
+// with field ownership (a live object), a port no manager owns was allocated
+// by the API server (a LoadBalancer Service's default
+// allocateLoadBalancerNodePorts, or externalTrafficPolicy Local) and is no
+// requirement of the workload: no finding. fieldPath is the field in fieldsV1
+// form; listAt is the index in it of the list element that holds the port,
+// or -1.
+func explicitPort(r *Rule, fieldPath []string, listAt int) func(*walker, map[string]any, any) *Rule {
+	return func(w *walker, parent map[string]any, v any) *Rule {
+		if !isSet(v) {
+			return nil
+		}
+		trees := w.managedFields()
+		if trees == nil || owned(trees, fieldPath, listAt, parent) {
+			return r
+		}
+		return nil
+	}
 }
 
 // Pickers of the rule a field's value selects.

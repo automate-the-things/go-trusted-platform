@@ -324,6 +324,71 @@ spec:
 
 // What Kubernetes fills in itself in a live cluster changes nothing, and
 // "off" values of host fields are not host access.
+// A LoadBalancer Service is native until the workload itself asks for a node
+// port. A live object's node ports the API server allocated (no manager owns
+// them) are no such request; a manifest's, or an owned one, is.
+func TestWalk_LoadBalancerNodePorts(t *testing.T) {
+	cases := []struct {
+		file string
+		want Class
+	}{
+		{"manifest-lb.yaml", Native},
+		{"manifest-lb-nodeport.yaml", FullKubernetes},
+		{"live-lb.json", Native},
+		{"live-lb-nodeport.json", FullKubernetes},
+	}
+	for _, c := range cases {
+		b, err := os.ReadFile("testdata/services/" + c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if strings.HasSuffix(c.file, ".json") {
+			err = json.Unmarshal(b, &m) // as the live reader's stream decodes
+		} else {
+			err = yaml.Unmarshal(b, &m)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", c.file, err)
+		}
+		class, findings := Classify(m)
+		if class != c.want {
+			t.Errorf("%s: class %s; want %s: %+v", c.file, class, c.want, findings)
+		}
+		f, ok := findingAt(findings, "spec.ports[http].nodePort")
+		if c.want == FullKubernetes && (!ok || f.Row != rNodePort.Name()) {
+			t.Errorf("%s: nodePort finding %+v (found %v)", c.file, f, ok)
+		}
+		if c.want == Native && ok {
+			t.Errorf("%s: allocated node port reported: %+v", c.file, f)
+		}
+		if f, ok := findingAt(findings, "spec.allocateLoadBalancerNodePorts"); ok {
+			t.Errorf("%s: the default allocateLoadBalancerNodePorts reported: %+v", c.file, f)
+		}
+	}
+
+	// The health-check node port externalTrafficPolicy Local allocates is the
+	// API server's too; an owned one is the workload's.
+	live := func(owner string) map[string]any {
+		var m map[string]any
+		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[{"manager":"m","fieldsV1":{"f:spec":{` + owner + `"f:type":{}}}}]},
+			"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if _, ok := findingAt(Walk(live("")), "spec.healthCheckNodePort"); ok {
+		t.Error("an allocated health-check node port is reported")
+	}
+	if f, ok := findingAt(Walk(live(`"f:healthCheckNodePort":{},`)), "spec.healthCheckNodePort"); !ok || f.Class != FullKubernetes {
+		t.Errorf("an owned health-check node port: %+v (found %v)", f, ok)
+	}
+	if _, ok := findingAt(Walk(live("")), "spec.ports[0].nodePort"); ok {
+		t.Error("an allocated node port is reported")
+	}
+}
+
 // A claim's data source is classified explicitly, whether the claim is
 // standalone or a StatefulSet's claim template: a snapshot restore is out of
 // scope, never an empty native volume.
