@@ -34,6 +34,11 @@ import (
 // downstream KMS service. The flat form is the original REST contract
 // preserved by integration tests; the nested form matches the JS SDK's
 // `kms.generateKey({keySpec: {...}, name})` call.
+//
+// Description, Tags and Owner are read only to be refused: the generate
+// call cannot store them, so the handler answers 400 naming the field
+// rather than dropping it. Description and tags are set afterwards through
+// PUT /api/v1/kms/keys/{name}/metadata; this route cannot set an owner.
 type GenerateKeyRequest struct {
 	Name        string            `json:"name"`
 	Algorithm   string            `json:"algorithm,omitempty"`
