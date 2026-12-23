@@ -100,9 +100,8 @@ type Deps struct {
 
 	// VTPMGenerator is the profile-aware vTPM facade used by the local QEMU
 	// orchestrator to source a VM's swtpm from a profile-bound, CA-issued-EK
-	// bundle instead of an anonymous swtpm. Optional; when nil the QEMU
-	// orchestrator fails closed for profiles that require a hardware-rooted
-	// identity and otherwise falls back to an identity-less swtpm.
+	// bundle. Optional; when nil the QEMU orchestrator refuses every VM that
+	// asks for a TPM with ErrVTPMIdentityRequired.
 	VTPMGenerator vtpm.Generator
 }
 

@@ -167,13 +167,40 @@ func TestCov964_ProvisionVTPM(t *testing.T) {
 	ctx := context.Background()
 	profile := &entities.DeviceProfile{ID: 9, Name: "cov964-profile"}
 
-	t.Run("prestaged EK identity without a generator fails closed", func(t *testing.T) {
-		orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+	noGenerator := []struct {
+		name    string
+		profile *entities.DeviceProfile
+		spec    VMSpec
+	}{
+		{"prestaged EK serial", &entities.DeviceProfile{ID: 3, Name: "staged", EKSerial: "01:02"}, VMSpec{}},
+		{"prestaged EK certificate", &entities.DeviceProfile{ID: 3, Name: "staged", EKCert: "pem"}, VMSpec{}},
+		{"secure boot", &entities.DeviceProfile{ID: 3, Name: "secure"}, VMSpec{SecureBoot: true}},
+		{"profile with no identity", &entities.DeviceProfile{ID: 3, Name: "anon"}, VMSpec{}},
+	}
+	for _, tt := range noGenerator {
+		t.Run(tt.name+" without a generator fails closed", func(t *testing.T) {
+			host := &fakeHost{}
+			orch := newSWTPMTestOrchestrator(t, host)
+			orch.SetVTPMGenerator(nil)
 
-		_, err := orch.Create(ctx, &entities.DeviceProfile{ID: 3, Name: "staged", EKSerial: "01:02"})
+			_, err := orch.CreateWithSpec(ctx, tt.profile, tt.spec)
 
-		assert.ErrorIs(t, err, ErrVTPMIdentityRequired)
-		assert.Empty(t, orch.instances)
+			assert.ErrorIs(t, err, ErrVTPMIdentityRequired)
+			assert.Empty(t, orch.instances)
+			assert.Empty(t, host.opened())
+		})
+	}
+
+	t.Run("VM without a TPM needs no generator", func(t *testing.T) {
+		host := &fakeHost{}
+		orch := newSWTPMTestOrchestrator(t, host)
+		orch.SetVTPMGenerator(nil)
+
+		inst, err := orch.CreateWithSpec(ctx, profile, VMSpec{DisableTPM: true})
+
+		require.NoError(t, err)
+		assert.NotContains(t, inst.Metadata, "tpm_socket")
+		assert.Empty(t, host.opened())
 	})
 
 	t.Run("bundle lookup failure is not masked by generation", func(t *testing.T) {
@@ -244,25 +271,6 @@ func TestCov964_ProvisionVTPM(t *testing.T) {
 		cov964WrappedMsg(t, err, "failed to generate vTPM bundle for profile")
 		assert.Empty(t, orch.instances)
 	})
-}
-
-func TestCov964_VTPMIdentityRequired(t *testing.T) {
-	tests := []struct {
-		name    string
-		profile *entities.DeviceProfile
-		cfg     *InstanceConfig
-		want    bool
-	}{
-		{"secure boot without a profile", nil, &InstanceConfig{SecureBoot: true}, true},
-		{"EK certificate", &entities.DeviceProfile{EKCert: "pem"}, &InstanceConfig{}, true},
-		{"no profile and no config", nil, nil, false},
-		{"anonymous profile", &entities.DeviceProfile{Name: "anon"}, &InstanceConfig{}, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, vtpmIdentityRequired(tt.profile, tt.cfg))
-		})
-	}
 }
 
 func TestCov964_CreateWithSpecHostFailures(t *testing.T) {
