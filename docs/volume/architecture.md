@@ -111,7 +111,7 @@ volume rule adds go-blockstore and go-objstore.
   volume on the host, not a platform volume. VM disks are not allocated
   from a storage class.
 - **Live migration on volumes.** Live migration of a QEMU guest is gated on a
-  shared-storage declaration ([compute/migration.md](../compute/migration.md)),
+  shared-storage declaration ([compute/engineering.md](../compute/engineering.md#vm-migration)),
   which names no volume.
 - **NFS root.** There is no NFS root; the boot models are `sd`, `diskless`
   and `diskless-nbd`.
