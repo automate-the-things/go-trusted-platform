@@ -21,6 +21,7 @@
 package metering
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -55,13 +56,14 @@ type counters struct {
 // Meter holds per-tenant traffic counters. The zero value is not usable;
 // call New. A Meter is safe for concurrent use.
 type Meter struct {
+	startID string
 	mu      sync.RWMutex
 	entries map[key]*counters
 }
 
-// New returns an empty Meter.
+// New returns an empty Meter with a new random start ID.
 func New() *Meter {
-	return &Meter{entries: make(map[key]*counters)}
+	return &Meter{startID: rand.Text(), entries: make(map[key]*counters)}
 }
 
 func validTenant(tenantID string) error {
@@ -141,10 +143,23 @@ func (m *Meter) Counters(tenantID string) ([]sdkmetering.TrafficCounters, error)
 	if err := validTenant(tenantID); err != nil {
 		return nil, err
 	}
+	return m.collect(func(tenant string) bool { return tenant == tenantID }), nil
+}
+
+// AllCounters returns the meter's start ID and every tenant's counters,
+// ordered by tenant and point. The counters start at zero with the meter, so
+// a reader that sees a new start ID knows that they were reset.
+func (m *Meter) AllCounters() (startID string, all []sdkmetering.TrafficCounters) {
+	return m.startID, m.collect(func(string) bool { return true })
+}
+
+// collect reads the counters of the tenants include admits, ordered by
+// tenant and point.
+func (m *Meter) collect(include func(tenant string) bool) []sdkmetering.TrafficCounters {
 	m.mu.RLock()
 	out := make([]sdkmetering.TrafficCounters, 0)
 	for k, c := range m.entries {
-		if k.tenant != tenantID {
+		if !include(k.tenant) {
 			continue
 		}
 		active := c.active.Load()
@@ -162,6 +177,9 @@ func (m *Meter) Counters(tenantID string) ([]sdkmetering.TrafficCounters, error)
 	}
 	m.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].TenantID != out[j].TenantID {
+			return out[i].TenantID < out[j].TenantID
+		}
 		a, b := out[i].Point, out[j].Point
 		if a.Kind != b.Kind {
 			return a.Kind < b.Kind
@@ -171,7 +189,7 @@ func (m *Meter) Counters(tenantID string) ([]sdkmetering.TrafficCounters, error)
 		}
 		return a.ID < b.ID
 	})
-	return out, nil
+	return out
 }
 
 type listener struct {
