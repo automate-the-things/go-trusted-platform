@@ -629,7 +629,7 @@ func (a *SecretsServerAdapter) GetSecret(ctx context.Context, req *pb.GetSecretR
 		return nil, status.Errorf(codes.NotFound, "secret not found: %v", err)
 	}
 
-	data, err := secretRawData(req.GetSecretId(), secret.Data)
+	data, err := a.secretData(ctx, req.GetSecretId(), secret)
 	if err != nil {
 		return nil, err
 	}
