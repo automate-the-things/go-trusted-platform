@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -36,6 +38,16 @@ var (
 	markerMPL2 = marker{id: "MPL-2.0", sentences: []string{
 		"mozilla public license version 2 0",
 	}}
+	// restrictiveMarkers are the names of licences that restrict use. Their
+	// texts name or wrap a permissive licence (a change licence, the licence
+	// a condition is added to), so each name adds an id of its own, which is
+	// not on the allowlist.
+	restrictiveMarkers = []marker{
+		{id: "BUSL-1.1", sentences: []string{"business source license"}},
+		{id: "Commons-Clause", sentences: []string{"commons clause"}},
+		{id: "SSPL-1.0", sentences: []string{"server side public license"}},
+		{id: "Elastic-2.0", sentences: []string{"elastic license"}},
+	}
 	// bsdBody is the part BSD-2-Clause and BSD-3-Clause share.
 	bsdBody = []string{
 		"redistribution and use in source and binary forms",
@@ -54,6 +66,10 @@ var (
 		{"gnu library general public license", "LGPL"},
 		{"gnu general public license", "GPL"},
 	}
+	// gnuTitleDate is what follows the title at the head of a GNU licence's
+	// own text: its version and date, as in "version 3 29 june 2007". A
+	// reference to a GNU licence has no date.
+	gnuTitleDate = regexp.MustCompile(`^ version \d( \d)?( \d{1,2})? (january|february|march|april|may|june|july|august|september|october|november|december) \d{4}\b`)
 )
 
 // normalise lower-cases text, drops copyright lines, and turns every run of
@@ -93,8 +109,6 @@ func (m marker) in(text string) bool {
 	return true
 }
 
-// detect returns every licence the text of one licence file names, sorted,
-// or [licenceUnknown] when it matches none.
 // isCopyrightLine reports whether a lower-cased line is a copyright notice:
 // "copyright (c) ...", "copyright © ..." or "copyright 2020 ..." anywhere a
 // holder is named. A wrapped sentence that merely starts with "copyright
@@ -112,10 +126,12 @@ func isCopyrightLine(lower string) bool {
 	return rest != "" && rest[0] >= '0' && rest[0] <= '9'
 }
 
+// detect returns every licence the text of one licence file names, sorted,
+// or [licenceUnknown] when it matches none.
 func detect(text string) []string {
 	n := normalise(text)
 	var found []string
-	for _, m := range []marker{markerMIT, markerISC, markerApache2, markerMPL2} {
+	for _, m := range append([]marker{markerMIT, markerISC, markerApache2, markerMPL2}, restrictiveMarkers...) {
 		if m.in(n) {
 			found = append(found, m.id)
 		}
@@ -140,12 +156,11 @@ func detect(text string) []string {
 
 // detectGNU finds the GNU licences. The MPL-2.0 text names the GPL, LGPL and
 // AGPL as its secondary licences, and the LGPL and AGPL texts name the GPL,
-// so a family named only inside one of those is not reported.
+// so a family named only inside one of those is not reported. In a file with
+// the MPL-2.0 only a GNU licence's own text counts.
 func detectGNU(n string, found []string) []string {
-	for _, id := range found {
-		if id == markerMPL2.id {
-			return nil
-		}
+	if slices.Contains(found, markerMPL2.id) {
+		return gnuTexts(n)
 	}
 	// A GNU licence text or header names itself first; the titles it names
 	// later (the GPL-2.0 points at the Library GPL, the LGPL at the GPL) are
@@ -160,6 +175,29 @@ func detectGNU(n string, found []string) []string {
 		return nil
 	}
 	return []string{gnuVersion(family, n[first:])}
+}
+
+// gnuTexts returns, without repeats, the GNU licences whose own text is in
+// n: those with a title block, the title followed by a version and date.
+func gnuTexts(n string) []string {
+	var ids []string
+	for _, g := range gnuFamilies {
+		for i := 0; ; {
+			at := strings.Index(n[i:], g.title)
+			if at < 0 {
+				break
+			}
+			start := i + at
+			i = start + len(g.title)
+			if !gnuTitleDate.MatchString(n[i:]) {
+				continue
+			}
+			if id := gnuVersion(g.family, n[start:]); !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
 }
 
 // gnuVersion appends to a GNU family the version named right after its
