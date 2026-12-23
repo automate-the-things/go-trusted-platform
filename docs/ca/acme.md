@@ -1,229 +1,89 @@
 # ACME Server
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> Deep dive on the stack's ACME server and the `webservices[].acme` configuration; the challenge handlers are go-xkms's ([architecture.md](architecture.md)).
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> The stack's ACME server and the `webservices[].acme` configuration; the challenge handlers are go-xkms's ([architecture.md](architecture.md)).
 
-This document describes the ACME (Automated Certificate Management Environment)
-server implementation, including the enroll-01 challenge for TPM attestation.
+The platform serves an RFC 8555 ACME server on every web service whose `acme`
+block is enabled, with two extra challenge types for TPM device enrollment.
 
-## ACME Overview
+## Endpoints
 
-The platform implements an RFC 8555-compliant ACME server with extensions
-for device attestation.
+All paths are under `/api/v1/acme` (`ACMERouter.RegisterRoutes`,
+`pkg/webservice/v1/router/acme.go`).
 
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                     ACME Server Architecture                      │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│  ACME Endpoints                                                   │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ /directory     │ Server capabilities and URLs               │  │
-│  │ /new-nonce     │ Request fresh nonce                        │  │
-│  │ /new-account   │ Register new account                       │  │
-│  │ /new-order     │ Request certificate order                  │  │
-│  │ /authz/{id}    │ Authorization object                       │  │
-│  │ /challenge/{id}│ Challenge endpoint                         │  │
-│  │ /order/{id}    │ Order status                               │  │
-│  │ /cert/{id}     │ Download certificate                       │  │
-│  │ /revoke-cert   │ Revoke certificate                         │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  Challenge Handlers                                               │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐ │
-│  │    http-01      │  │     dns-01       │  │   enroll-01      │ │
-│  │  (RFC 8555)     │  │   (RFC 8555)     │  │  (TPM Attest)    │ │
-│  └──────────────────┘  └──────────────────┘  └──────────────────┘ │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
+| Path | Method | Purpose |
+|------|--------|---------|
+| `/directory` | GET | Server URLs and metadata |
+| `/new-nonce` | HEAD, GET | Fresh nonce |
+| `/new-account` | POST | Register an account |
+| `/account/{id}` | POST | Read or update an account |
+| `/key-change` | POST | Roll the account key |
+| `/new-order` | POST | Request a certificate order |
+| `/orders` | POST | List the account's orders |
+| `/order/{id}` | POST | Order status |
+| `/order/{id}/finalize` | POST | Submit the CSR |
+| `/authz/{id}` | GET, POST | Authorization object |
+| `/challenge/{id}` | POST | Accept a challenge |
+| `/cert/{id}` | POST | Download the certificate |
+| `/revoke-cert` | POST | Revoke a certificate |
+| `/ca-bundle`, `/ca-bundle/{storeType}`, `/ca-bundle/{storeType}/{keyAlgo}` | GET | The CA bundle |
 
 ## Supported Challenge Types
 
-| Challenge    | Description                      | Use Case                    |
-|--------------|----------------------------------|-----------------------------|
-| http-01      | HTTP validation (/.well-known/)  | Web servers                 |
-| dns-01       | DNS TXT record validation        | Wildcard certs, non-HTTP    |
-| enroll-01    | TPM attestation                  | IDevID issuance             |
-| endorse-01   | EK certificate installation      | TPM without mfr EK cert     |
+`acme.challenges` accepts these names and no others:
+
+| Challenge | Description | Use case |
+|-----------|-------------|----------|
+| `http-01` | HTTP validation under `/.well-known/acme-challenge/` | Web servers |
+| `dns-01` | DNS TXT record validation | Hosts without a reachable HTTP port |
+| `enroll-01` | TPM credential activation | IAK and IDevID issuance |
+| `endorse-01` | EK certificate issuance | A TPM without a manufacturer EK certificate |
+| `device-attest-01` | Device attestation | Accepted in the list, but this build has no verifier for it: the server logs it and does not offer it |
+
+`platformd` refuses to start when an enabled `acme` block lists any other name,
+including a port-suffixed one such as `http-8080`, or sets
+`device-attest.allow-not-secure` while `device-attest-01` has no verifier or is
+not listed (`buildChallengeMap`, `pkg/daemon/commands/serve.go`).
 
 ## enroll-01 Challenge Flow
 
-The enroll-01 challenge enables IDevID certificate issuance
-with TPM attestation:
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                   enroll-01 Challenge Flow                        │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│    ACME Client                           ACME Server              │
-│    ┌────────────────┐                   ┌────────────────┐        │
-│    │                │                   │                │        │
-│    │  1. POST /new-order ─────────────▶                 │        │
-│    │     identifiers:                   │                │        │
-│    │       type: "device"               │                │        │
-│    │       value: "device-serial"       │                │        │
-│    │                │                   │                │        │
-│    │  2. Order Created ◀────────────────                 │        │
-│    │     status: "pending"              │                │        │
-│    │     authorizations: [authz-url]    │                │        │
-│    │                │                   │                │        │
-│    │  3. GET authz-url ─────────────────▶                 │        │
-│    │                │                   │                │        │
-│    │  4. Authorization ◀────────────────                 │        │
-│    │     challenges: [{                 │                │        │
-│    │       type: "enroll-01"            │                │        │
-│    │       token: "xyz..."              │                │        │
-│    │     }]                             │                │        │
-│    │                │                   │                │        │
-│    └────────────────┘                   └────────────────┘        │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
-
-### TCG-CSR-IDEVID Submission
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                  TCG-CSR-IDEVID Submission                        │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│    ACME Client                           ACME Server              │
-│    ┌────────────────┐                   ┌────────────────┐        │
-│    │                │                   │                │        │
-│    │  5. Prepare TCG-CSR-IDEVID:        │                │        │
-│    │     • IAK public key               │                │        │
-│    │     • IDevID CSR (signed by IAK)   │                │        │
-│    │     • EK certificate               │                │        │
-│    │                │                   │                │        │
-│    │  6. Serve TCG-CSR-IDEVID at                         │        │
-│    │     /.well-known/acme-challenge/{token}             │        │
-│    │                ◀───────────────── GET (server)      │        │
-│    │                │                   │                │        │
-│    │                │                   │ 7. Validate:   │        │
-│    │                │                   │    • EK cert   │        │
-│    │                │                   │      chain     │        │
-│    │                │                   │    • IAK is    │        │
-│    │                │                   │      restricted│        │
-│    │                │                   │      key       │        │
-│    │                │                   │    • CSR sig   │        │
-│    │                │                   │                │        │
-│    └────────────────┘                   └────────────────┘        │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
-
-### Credential Activation
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                    Credential Activation                          │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│    ACME Client                           ACME Server              │
-│    ┌────────────────┐                   ┌────────────────┐        │
-│    │                │                   │                │        │
-│    │                │                   │ 8. MakeCredential:      │
-│    │                │                   │    • Generate secret    │
-│    │                │                   │    • Encrypt to EK      │
-│    │                │                   │    • Bind to IAK name   │
-│    │                │                   │                │        │
-│    │  9. Server POSTs the credential blob to the client: │        │
-│    │     /.well-known/acme-activation/{token}            │        │
-│    │                │                   │                │        │
-│    │  10. Credential Blob ◀─────────────                 │        │
-│    │      (encrypted secret)            │                │        │
-│    │                │                   │                │        │
-│    │  11. ActivateCredential            │                │        │
-│    │      (TPM operation)               │                │        │
-│    │      • Load EK                     │                │        │
-│    │      • Load IAK                    │                │        │
-│    │      • Decrypt secret              │                │        │
-│    │                │                   │                │        │
-│    │  12. Response to the POST in step 9:                │        │
-│    │      decrypted secret ────────────▶                 │        │
-│    │                │                   │                │        │
-│    │                │                   │ 13. Verify     │        │
-│    │                │                   │     secret     │        │
-│    │                │                   │     matches    │        │
-│    │                │                   │                │        │
-│    │  14. Challenge Valid ◀─────────────                 │        │
-│    │                │                   │                │        │
-│    └────────────────┘                   └────────────────┘        │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
-
-### Certificate Issuance
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                       IDevID Issuance                             │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│    ACME Client                           ACME Server              │
-│    ┌────────────────┐                   ┌────────────────┐        │
-│    │                │                   │                │        │
-│    │  15. POST /order/{id}/finalize     │                │        │
-│    │      CSR: (same as TCG-CSR) ───────▶                 │        │
-│    │                │                   │                │        │
-│    │                │                   │ 16. Issue IDevID        │
-│    │                │                   │     • Add TCG OIDs      │
-│    │                │                   │     • Sign with CA      │
-│    │                │                   │                │        │
-│    │  17. Order Valid ◀─────────────────                 │        │
-│    │      certificate: cert-url         │                │        │
-│    │                │                   │                │        │
-│    │  18. GET cert-url ─────────────────▶                 │        │
-│    │                │                   │                │        │
-│    │  19. IDevID Certificate ◀──────────                 │        │
-│    │      (PEM format)                  │                │        │
-│    │                │                   │                │        │
-│    └────────────────┘                   └────────────────┘        │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
+1. The client creates an order whose identifier has type `permanent-identifier`,
+   then reads the authorization and picks its `enroll-01` challenge.
+2. The client's TPM creates the IDevID key. The client builds a TCG-CSR-IDEVID
+   that carries the attestation key (IAK), the IDevID public area, the TPM's
+   certification of the IDevID key and the EK certificate.
+3. The client serves the packed TCG-CSR-IDEVID, base64url-encoded, at
+   `/.well-known/acme-challenge/{token}` over plain HTTP and accepts the
+   challenge.
+4. The server fetches it with a GET and verifies it.
+5. The server makes a credential for the client's TPM and POSTs the credential
+   blob and the encrypted secret to `/.well-known/acme-activation/{token}` on
+   the client.
+6. The client recovers the secret with `TPM2_ActivateCredential` and returns it
+   in the response to that POST. The challenge is valid when the secret matches.
+7. The client finalizes the order with the same TCG-CSR-IDEVID.
+8. The client downloads the result with a POST to `/cert/{id}`. The PEM holds
+   the IAK certificate, then the IDevID certificate, then the issuing chain.
 
 ## IDevID Certificate Content
 
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                      IDevID Certificate                           │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│  Subject:                                                         │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ CN = Device Serial Number                                   │  │
-│  │ O  = Organization                                           │  │
-│  │ serialNumber = TPM-extracted serial                         │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  Extensions:                                                      │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ Key Usage: digitalSignature                                 │  │
-│  │ Extended Key Usage: clientAuth                              │  │
-│  │ Subject Alt Names:                                          │  │
-│  │   • otherName: hwSerialNum                                  │  │
-│  │   • otherName: hwType (OID)                                 │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  TCG OIDs (2.23.133.x):                                           │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ tcg-at-tpmManufacturer   = Infineon                         │  │
-│  │ tcg-at-tpmModel          = SLB9670                          │  │
-│  │ tcg-at-tpmVersion        = 7.85                             │  │
-│  │ tcg-at-tpmSpecification  = 2.0                              │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
+| Field | Value |
+|-------|-------|
+| Subject CN | `<product model>-<product serial>` |
+| Subject organization, unit, country, locality, province | Taken from the CA certificate |
+| Subject `serialNumber` | The product serial |
+| Key usage | `digitalSignature` |
+| Subject alternative names | `hardwareModuleName` (hardware type 2.23.133.1.2, TPM 2.0) and `permanentIdentifier` (assigner 2.23.133.12.1), both derived from the EK certificate |
+| Platform model | 2.23.133.2.5, when the request carries a product model |
+
+A TCG-CSR-IDEVID from which the two alternative names cannot be derived is
+refused.
 
 ## Rate Limiting
 
-The platform's ACME router sets one limiter per route
-(`pkg/webservice/v1/router/acme.go:45-55`); each is keyed by the
-`ACMEClientID` middleware. The limits are fixed in code, not configurable.
+The router sets the limiters below (`ACMERouter.RegisterRoutes`). Each counts
+per client: the account key ID of the signed request, or the client IP address
+when there is none. The limits are fixed in code, not configurable.
 
 | Route (under `/api/v1/acme`)        | Limit                 |
 |-------------------------------------|-----------------------|
@@ -259,14 +119,10 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01           # TPM attestation for IDevID
-        - device-attest-01    # Device attestation
         - dns-01              # DNS TXT record validation
         - endorse-01          # EK certificate installation
         - http-01             # Standard HTTP validation (RFC 8555)
-        - http-8080           # HTTP on port 8080
-        - http-8081           # HTTP on port 8081
-        - enroll-8080         # Enrollment on port 8080
-        - enroll-8081         # Enrollment on port 8081
+      external-account-required: false   # true requires external account binding
 
     jwt:
       expiration: 60      # Token expiration in minutes (1 hour default)
@@ -300,7 +156,7 @@ webservices:
     # TLS certificate configuration
     certificate:
       acme:
-        challenge: http-01    # Challenge type for auto-renewal
+        challenge: http-01    # ACME challenge type
         renew: 15             # Renew when N days remain
       subject:
         cn: server.example.com
@@ -318,62 +174,44 @@ webservices:
           - admin@example.com
 ```
 
-## Dynamic Port Configuration
-
-The platform supports dynamic port configuration for challenges:
-
-```
-Challenge Type    Port Suffix    Example
-http-01           (standard)     /.well-known/acme-challenge/
-http-8080         8080           http://host:8080/.well-known/acme-challenge/
-enroll-01         (standard)     /.well-known/acme-challenge/
-enroll-8080       8080           http://host:8080/.well-known/acme-challenge/
-```
-
 ## Cross-Signed Certificates
 
-The ACME server supports cross-signing with public CAs:
+A web service can hold a second certificate for the same key from another ACME
+directory, for example a public CA:
 
+```yaml
+    certificate:
+      acme:
+        challenge: http-01
+        cross-sign:
+          directory: https://acme-staging-v02.api.letsencrypt.org/directory
+          challenge: http-01
 ```
-┌───────────────────────────────────────────────────────────────────┐
-│                   Cross-Signed Certificate                        │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│  Certificate Chain (Standard):                                    │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ 1. End-entity certificate (issued by Enterprise CA)         │  │
-│  │ 2. Enterprise Intermediate CA                               │  │
-│  │ 3. Enterprise Root CA                                       │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  Certificate Chain (Cross-Signed):                                │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ 1. End-entity certificate                                   │  │
-│  │ 2. Enterprise Intermediate CA (cross-signed)                │  │
-│  │ 3. Public CA (Let's Encrypt / other)                        │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  Benefits:                                                        │
-│  • Browser trust without custom CA installation                  │
-│  • TCG attributes still present in certificate                   │
-│  • Enterprise attestation for "trusted" clients                  │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
+
+After the platform CA has issued the web service's TLS certificate, the platform
+sends a CSR for the same key to the `cross-sign` directory. A failure is logged
+as a warning and the web service keeps its platform-issued certificate.
 
 ## Error Responses
 
 | Error Type              | HTTP Code | ACME Error Type              |
 |-------------------------|-----------|------------------------------|
+| Malformed request       | 400       | malformed                    |
 | Bad CSR                 | 400       | badCSR                       |
-| Account does not exist  | 400       | accountDoesNotExist          |
+| Bad nonce               | 400       | badNonce                     |
+| Unauthorized            | 401       | unauthorized                 |
+| External account binding required | 401 | externalAccountRequired  |
+| Order not ready         | 403       | orderNotReady                |
+| Account does not exist  | 404       | accountDoesNotExist          |
 | Rate limited            | 429       | rateLimited                  |
-| Unauthorized            | 403       | unauthorized                 |
 | Server error            | 500       | serverInternal               |
+
+The `type` field carries the ACME error type with the prefix
+`urn:ietf:params:acme:error:`.
 
 ## Client Configuration
 
-Example ACME client configuration for enroll-01:
+The platform's own ACME client is configured under `acme.client`:
 
 ```yaml
 acme:
@@ -408,7 +246,7 @@ acme:
 
 ## Related Documentation
 
-- [README](user.md) - CA module overview
+- [User guide](user.md) - CA overview
 - [Architecture](architecture.md) - CA hierarchy
 - [Configuration](configuration.md) - Full configuration reference
 - [TPM Attestation](../tpm/attestation.md) - Attestation details
