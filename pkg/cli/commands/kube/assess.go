@@ -203,16 +203,29 @@ func controllerOf(objs []Object, byUID map[string]int, i int, o Object) int {
 		uid, _ := ref["uid"].(string)
 		kind, _ := ref["kind"].(string)
 		j, ok := byUID[uid]
-		if uid == "" || !ok || j < 0 || j == i {
+		if uid == "" || !ok || j < 0 {
 			return -1
 		}
+		// A reference to the object itself is returned as is: it is a loop,
+		// and the chain walk leaves every object on or under a loop listed.
 		owner := objs[j]
-		if owner.Kind != kind || (owner.Namespace != "" && owner.Namespace != o.Namespace) {
+		if owner.Kind != kind || !sameScope(owner, o) {
 			return -1
 		}
 		return j
 	}
 	return -1
+}
+
+// sameScope is true when owner can be o's owner by scope: both have the
+// same namespace, or owner is of a kind kubemap knows is cluster-scoped and
+// has no namespace. An omitted namespace is not proof of cluster scope: a
+// namespaced owner without one may be in any namespace.
+func sameScope(owner, o Object) bool {
+	if owner.Namespace == o.Namespace {
+		return true
+	}
+	return owner.Namespace == "" && kubemap.ClusterScoped(owner.APIVersion, owner.Kind)
 }
 
 func metaString(fields map[string]any, key string) string {
