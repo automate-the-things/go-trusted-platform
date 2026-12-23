@@ -1,6 +1,6 @@
 # ACME External Account Binding — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -32,7 +32,8 @@ the control plane to sign a Secure Boot key on its behalf.
    ([`docs/device/`](../device/)).
 3. **You need a way to call the API.** There is **no `platformctl eab`
    command** — see [cli.md](cli.md). Use the REST API, the Go SDK, the
-   JavaScript SDK, or an MCP client.
+   JavaScript SDK, an MCP client, or the desktop GUI.
+4. **You need the right permission.** See [Who may do what](#who-may-do-what).
 
 ---
 
@@ -53,21 +54,32 @@ The response is the **only** time you will see the HMAC key:
 
 ```json
 {
-  "credential": {
-    "id": "1234567890",
-    "key_id": "REPLACE_WITH_KEY_ID",
-    "hmac_key": "REPLACE_WITH_BASE64URL_HMAC",
-    "profile_id": "4242",
-    "tenant_id": "platform",
-    "status": "EAB_CREDENTIAL_STATUS_ACTIVE",
-    "expires_at": "2026-08-19T12:00:00Z",
-    "created_at": "2026-08-18T12:00:00Z"
+  "code": 201,
+  "error": "",
+  "success": true,
+  "payload": {
+    "credential": {
+      "id": "1234567890",
+      "keyId": "REPLACE_WITH_KEY_ID",
+      "hmacKey": "REPLACE_WITH_BASE64URL_HMAC",
+      "profileId": "4242",
+      "tenantId": "platform",
+      "status": "EAB_CREDENTIAL_STATUS_ACTIVE",
+      "expiresAt": "2026-08-19T12:00:00Z",
+      "createdAt": "2026-08-18T12:00:00Z",
+      "usedAt": null
+    },
+    "timestamp": "2026-08-18T12:00:00Z"
   }
 }
 ```
 
 **Capture it now.** Every later read — get, list, validate — returns the
-credential *without* `hmac_key`. Losing it means issuing a new credential.
+credential with an empty `hmacKey`. After that, only the QR code and the
+enrollment URL carry the key.
+
+Every REST answer has this envelope: read the result from `payload`. Answers
+spell field names like `keyId`; requests accept that spelling and `key_id`.
 
 Two options worth setting explicitly:
 
@@ -81,14 +93,24 @@ Two options worth setting explicitly:
 
 ## Get it onto the machine
 
-Three shapes, same credential.
+Two shapes, same credential.
 
 **QR code** — for a technician standing at a console:
 
 ```bash
-curl -s https://platform.example.com:8443/api/v1/eab/credentials/1234567890/qrcode?size=512 \
-  -H "Authorization: Bearer $PLATFORM_TOKEN" -o enroll.png
+curl -s "https://platform.example.com:8443/api/v1/eab/credentials/1234567890/qrcode?size=512" \
+  -H "Authorization: Bearer $PLATFORM_TOKEN" \
+  | jq -r .payload.qrCode | base64 -d > enroll.png
 ```
+
+The answer is JSON; `payload.qrCode` is the PNG in base64. `size` is in
+pixels and defaults to 256. The code holds a small JSON document:
+
+```json
+{"kid": "...", "hmac_key": "...", "profile_id": 4242, "tenant_id": "platform"}
+```
+
+A credential that expires also has `expires_at`.
 
 **Enrollment URL** — for a browser or a paste buffer:
 
@@ -98,16 +120,9 @@ curl -s https://platform.example.com:8443/api/v1/eab/credentials/1234567890/url 
 ```
 
 The HMAC key travels in the query string of that URL. Query strings end up in
-proxy logs, browser history and `Referer` headers — prefer the QR code or a
-file where you control the channel.
+proxy logs, browser history and `Referer` headers — prefer the QR code.
 
-**JSON** — for a script:
-
-```json
-{"kid": "...", "hmac_key": "...", "profile_id": 4242, "tenant_id": "platform"}
-```
-
-`hmac_key` is `base64url` without padding on all three.
+The HMAC key is `base64url` without padding everywhere.
 
 ---
 
@@ -125,8 +140,11 @@ platformctl provision fetch-config \
     --output /tmp/platform-config.yaml
 ```
 
-Exit code `2` is not a failure — it means the server has the request and is
-waiting for a human to approve the device. Follow it with:
+All six flags are required. The device must match the device profile that the
+credential was issued for; otherwise the server refuses the request with 403.
+
+Exit code `2` is not a failure — it means that the server has the request and
+that the device waits for approval. Follow it with:
 
 ```bash
 platformctl provision interactive \
@@ -157,8 +175,7 @@ curl -sX POST https://platform.example.com:8443/api/v1/eab/credentials/123456789
   -d '{"revoker_id": "98765"}'
 ```
 
-Both are one-way. `used` and `revoked` are terminal; nothing reactivates a
-credential.
+Neither can be undone: nothing makes a credential active again.
 
 Sweep expired ones periodically:
 
@@ -167,6 +184,8 @@ curl -sX POST https://platform.example.com:8443/api/v1/eab/credentials/cleanup \
   -H "Authorization: Bearer $PLATFORM_TOKEN" \
   -H "Content-Type: application/json" -d '{"tenant_id": "platform"}'
 ```
+
+Cleanup deletes the expired credentials permanently.
 
 There is no background expiry job. Expired credentials sit in the store,
 correctly refusing to validate, until something calls cleanup.
@@ -183,7 +202,7 @@ curl -sX POST https://platform.example.com:8443/api/v1/eab/credentials/validate 
 ```
 
 **A rejection comes back as HTTP 200** with `"valid": false` and an
-`error_message`. Check the `valid` field, not the status code. Validating does
+`errorMessage` in `payload`. Check `payload.valid`, not the status code. Validating does
 **not** consume the credential — only `used` does that.
 
 ---
@@ -194,46 +213,66 @@ curl -sX POST https://platform.example.com:8443/api/v1/eab/credentials/validate 
 The platform is not QuicBaaS-backed. There is no credential store, so nothing to
 serve. Fix the deployment, not the request.
 
-**QR code and enrollment URL return 503, everything else works.**
-The delivery handler has no base URL — the platform FQDN or REST port is
-unset. Credentials still issue; only rendering is unavailable.
+**The enrollment URL returns 400 "base URL not configured".**
+The platform has no fully qualified domain name configured, so it cannot build
+a link to itself. The QR code does not need it and still works.
 
-**Enrollment fails with "credential expired" and you did not set an expiry.**
-Then it is not expired — re-read the error. If you *did* set
-`expires_in_seconds`, note the clock is the server's.
+**The call returns 403.**
+Your token does not have the permission, or the credential or the `tenant_id`
+belongs to another tenant. See [Who may do what](#who-may-do-what).
+
+**Enrollment fails with "credential expired".**
+The credential passed the lifetime you gave it in `expires_in_seconds`. The
+clock is the server's. Issue a new credential.
+
+**Enrollment fails with a profile mismatch (403).**
+The credential is valid, but it was issued for another device profile or
+another tenant than the one this device resolves to. Issue a credential for the
+right profile.
 
 **Enrollment fails with "credential already used".**
-Something called `mark used` — usually a previous successful enrollment of the
-same machine, or a re-run of an install script. Issue a fresh credential.
+Somebody marked the credential as used. The platform never does this by itself.
+Issue a fresh credential.
 
 **Enrollment fails with "invalid credential: HMAC key mismatch".**
 The KeyID exists and the key does not match. Almost always a transcription
-error, or padding: the key is `base64url` **without** padding. Do not add `=`.
+error.
+
+**Enrollment fails with an "illegal base64 data" message.**
+The key is `base64url` **without** padding. Do not add `=`.
 
 **Enrollment fails with "credential not found".**
 The KeyID itself is wrong, or the credential was deleted (not revoked —
 deleted).
 
-**Pre-enrollment succeeds with a credential you know is revoked.**
-The provisioning service was started without an EAB service wired. In that
-configuration the EAB fields are required to be *present* and are never
-*checked* — a fail-open path documented in [architecture.md](architecture.md)
-§5 and [engineering.md](engineering.md) §4. Treat it as a misconfiguration and
-fix the wiring.
-
 **You cannot find the HMAC key anywhere.**
-It was returned once. It is not readable afterwards, by anyone, through any
-transport. Issue a new credential and revoke the old one.
+The create response is the only one that shows it as a field. The QR code and
+the enrollment URL still contain it. If you cannot use those, issue a new
+credential and revoke the old one.
 
 ---
 
-## One thing to be aware of
+## Who may do what
 
-On gRPC and Unix, issuing an EAB credential needs `eab:write`, and a create
-response contains a live HMAC key, so guard that grant. MCP refuses every
-`platform_eab_*` tool until they are classified. The QUIC opcode catalog
-(`DefaultOpcodePermissions`) has no EAB entry, so on QUIC any valid platform
-token can still issue a credential. Recorded in [api.md](api.md) §5.
+| You want to | Permission |
+|---|---|
+| Get, list or validate credentials; get the QR code or the enrollment URL | `eab:read` |
+| Issue or revoke a credential, or mark it as used | `eab:write` |
+| Delete a credential | `eab:delete` |
+| Clean up expired credentials | `eab:write`; over QUIC, `eab:delete` |
+
+These permissions apply to gRPC, QUIC and MCP. The REST API needs the `admin`
+role instead. A caller without the permission is refused.
+
+**Guard `eab:write` and `eab:read` alike.** The create response contains a live
+HMAC key, and so do the QR code and the enrollment URL.
+
+**You see only your own tenant.** If you leave out `tenant_id`, the platform
+uses your tenant. If you name another tenant, or a credential of another
+tenant, the call is refused. The exceptions are the platform's system tenant and
+an operator on the local Unix socket (root, or the user the daemon runs as): they
+may name any tenant, and leaving out `tenant_id` in a list or a cleanup means
+every tenant.
 
 ---
 
