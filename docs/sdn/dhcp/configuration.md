@@ -1,18 +1,86 @@
 # DHCP Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
-> The `sdn.dhcp` configuration and where each daemon reads it.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> The gatewayd `dhcp:` and `pxe:` sections, platformd's `sdn.dhcp`, and the Go types.
 
-## Overview
+Two daemon sections name DHCP. gatewayd's `dhcp:` runs the server; platformd's
+`sdn.dhcp` only reports zones.
 
-Two daemon configuration sections name DHCP, and **neither serves DHCP
-today**:
+## gatewayd: `dhcp:`
 
-- **platformd**: the `sdn.dhcp` section (minimal bind config). It only logs
-  the zones the node would serve (`pkg/app/sdn.go:655`).
-- **gatewayd**: the `dhcp:` section (`DHCPServiceConfig`,
-  `pkg/sdn/gateway/types.go:717`). gatewayd refuses it at start as planned,
-  not implemented (`pkg/sdn/gateway/handlers.go:80`).
+The section sits under `gateway:` in gatewayd's configuration
+(`DHCPServiceConfig` in `pkg/sdn/gateway`).
+
+```yaml
+gateway:
+  dhcp:
+    enabled: true
+    interface: "eth0"
+    zone: "provisioning"          # the zone whose IPAM pool to lease from
+    # pool-start: "198.18.0.50"   # or: the pool with exactly this range
+    # pool-end: "198.18.0.254"
+    lease-duration: 24h
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| enabled | bool | Serve DHCP |
+| interface | string | Interface to serve; required |
+| zone | string | Zone whose IPAM pool supplies the addresses |
+| pool-start / pool-end | string | Select the pool whose dynamic range is exactly this one; both or neither |
+| lease-duration | duration | Lease time; `0` or absent is 24 hours |
+
+A section with neither `zone` nor a full range, or with half a range, is
+refused with `ErrConfigurationInvalid`.
+
+**Choosing the pool.** `pool-start` and `pool-end` do not create a range: they
+pick an existing pool, within `zone` when that is set, and
+`ErrDHCPPoolRange` is returned unless exactly one pool has that range. With
+`zone` alone, the zone must have exactly one pool: none is
+`ErrNoPoolForZone`, more than one is `ErrAmbiguousZonePool`. The pool is
+resolved each time the server starts.
+
+**The interface.** The pool must be IPv4, and the interface's first IPv4
+address must lie inside the pool's CIDR (`ErrDHCPServerAddress` otherwise).
+That address is the server identifier in the replies.
+
+**What a client receives.** The subnet mask of the pool's CIDR, the pool's
+gateway as router, the lease time, T1 at 50% and T2 at 87.5% of it. This
+section has no DNS, domain or NTP keys, and those options are not sent.
+
+The addresses come from platformd over gatewayd's control-plane connection.
+Without that allocator the section fails to start (`ErrRuntimeMissing`).
+
+## gatewayd: `pxe:`
+
+`pxe:` serves the boot files (`PXEServiceConfig`). When `dhcp:` serves the
+same interface, its offers and acknowledgements point network-boot clients at
+this server.
+
+```yaml
+gateway:
+  pxe:
+    enabled: true
+    interface: "eth0"
+    http-port: 8069
+    tftp-port: 69
+    kernel-path: /var/lib/gatewayd/boot/vmlinuz
+    initrd-path: /var/lib/gatewayd/boot/initramfs
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| enabled | bool | Serve boot files |
+| interface | string | Interface whose IPv4 address the HTTP and TFTP servers bind |
+| firmware-dir | string | Directory of iPXE firmware; empty is the iPXE cache directory. Nothing is downloaded |
+| http-port | int | HTTP port, 1-65535; required |
+| tftp-port | int | TFTP port; `0` is 69 |
+| kernel-path / initrd-path | string | Boot files; both required, in the same directory |
+| config-server-url | string | Passed to the kernel as `platform_config=` |
+| bootstrap-strategy | string | Passed to the kernel as `bootstrap_strategy=` |
+
+The HTTP server publishes the directory of the kernel under `/files/` and the
+boot script at `/boot.ipxe`.
 
 ## platformd: `sdn.dhcp`
 
@@ -26,76 +94,70 @@ sdn:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| enabled | bool | Report the zones this node would serve |
-| interface | string | Network interface to bind |
+| enabled | bool | Log the zones this host is placed to serve |
+| interface | string | Named in the log line; nothing is bound |
 
-The zones it reports come from the platform IPAM system: each zone's pool is
-derived from `sdn.environment` (DHCP range `.50` to the last usable address),
-and explicit pools come from `sdn.ipam.pools`.
+A zone is logged when its policy lists the `dhcp` service and the host holds
+an address in it. Without one, platformd logs a warning. No DHCP is served
+either way.
 
-## gatewayd: `dhcp:`
+## Pools
 
-The section parses, and gatewayd then refuses to start with it
-(`ErrServiceUnavailable`: it needs an IPAM allocator gatewayd does not have).
+Each zone's pool is derived from `sdn.environment`; its dynamic range starts
+at host number 50. Further pools come from `sdn.ipam.pools`. See
+[IPAM Configuration](../ipam/configuration.md).
 
-```yaml
-dhcp:
-  enabled: true
-  interface: "eth0"
-  zone: "provisioning"          # resolve pool by zone
-  # pool-start: "198.18.0.100"  # explicit range (overrides zone)
-  # pool-end:   "198.18.0.200"
-  lease-duration: 24h
-```
+## Go configuration types
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| enabled | bool | Enable the DHCP service |
-| interface | string | Network interface to bind |
-| zone | string | Zone name used to resolve the IPAM pool |
-| pool-start / pool-end | string | Explicit address range (overrides zone) |
-| lease-duration | duration | DHCP lease duration |
-
-Precedence for pool selection (highest first): `pool-start`+`pool-end` →
-`zone`. gatewayd's `pxe:` section is refused the same way
-(`pkg/sdn/gateway/handlers.go:82`).
-
-## Go Configuration API
-
-The DHCP engine (`pkg/sdn/dhcp`) is configured programmatically by its
-embedder with these types:
+Code that embeds `pkg/sdn/dhcp` fills in these types:
 
 ```go
 type ServerConfig struct {
     Interfaces           []InterfaceConfig
     DefaultLeaseDuration time.Duration
-    IPAMBackend          string            // "memory" or "quicbaas"; any other name is refused
-    IPAMConfig           map[string]string // backend-specific settings
+    IPAMBackend          string            // "", "memory" or "quicbaas"
+    IPAMConfig           map[string]string
 }
 
 type InterfaceConfig struct {
     Name    string      // eth0, br0, ...
-    Network string      // "public" or "private"
-    Address netip.Addr  // server address on this interface
+    Network string      // "", "public" or "private"
+    Address netip.Addr  // server identifier in the replies
     PoolID  string      // IPAM pool ID
     Options DHCPOptions
+    PXE     *PXEOptions // nil: no network-boot options
 }
 
 type DHCPOptions struct {
-    SubnetMask  net.IPMask
-    Router      netip.Addr
-    DNS         []netip.Addr
-    DomainName  string
-    LeaseTime   time.Duration
-    RenewalTime time.Duration // T1
-    RebindTime  time.Duration // T2
-    NTPServers  []netip.Addr
-    MTU         uint16
-    Hostname    string
-    NextServer   net.IP // PXE next-server (siaddr)
-    BootFileName string // PXE boot file
+    SubnetMask   net.IPMask
+    Router       netip.Addr
+    DNS          []netip.Addr
+    DomainName   string
+    LeaseTime    time.Duration // 0: 24 hours
+    RenewalTime  time.Duration // T1; 0: half of LeaseTime
+    RebindTime   time.Duration // T2; 0: 7/8 of LeaseTime
+    NTPServers   []netip.Addr
+    MTU          uint16
+    Hostname     string
+    NextServer   net.IP
+    BootFileName string
+}
+
+type PXEOptions struct {
+    NextServer          net.IP            // required
+    BootFileName        string            // required; the default boot file
+    TFTPRoot            string
+    ArchitectureFilters map[uint16]string // client architecture -> boot file
+    IPXEScript          string            // boot file for a client running iPXE
 }
 ```
+
+`NewCoreDHCPServer` checks the configuration: at least one interface, each
+with a name, a valid address and a pool ID. The allocator passed to it is the
+one used; `IPAMBackend` is only checked against the names above
+(`ErrIPAMBackendInvalid`). The lease time is each interface's
+`Options.LeaseTime`; `DefaultLeaseDuration` is not read. Network-boot options
+come from `PXE`, not from `Options.NextServer` and `Options.BootFileName`.
 
 ```go
 allocator := backends.NewMemoryBackend() // pkg/sdn/ipam/backends
@@ -105,29 +167,28 @@ server, err := dhcp.NewCoreDHCPServer(&dhcp.ServerConfig{
         Name:    "eth0",
         Network: dhcp.NetworkPrivate,
         Address: netip.MustParseAddr("192.0.2.1"),
-        PoolID:  "internal-pool",
+        PoolID:  "internal-pool", // a pool that exists in the allocator
         Options: dhcp.DHCPOptions{
-            Router:    netip.MustParseAddr("192.0.2.1"),
-            DNS:       []netip.Addr{netip.MustParseAddr("8.8.8.8")},
-            LeaseTime: 24 * time.Hour,
+            SubnetMask: net.CIDRMask(24, 32),
+            Router:     netip.MustParseAddr("192.0.2.1"),
+            DNS:        []netip.Addr{netip.MustParseAddr("192.0.2.53")},
+            LeaseTime:  24 * time.Hour,
         },
     }},
     IPAMBackend: dhcp.IPAMBackendMemory,
 }, allocator)
+if err != nil {
+    return err
+}
+if err := server.Start(ctx); err != nil {
+    return err
+}
+defer server.Stop(ctx)
 ```
-
-See [Plugins](plugins.md) for the IPAM and PXE plugin configuration
-(architecture filters, TFTP root, boot files).
-
-## Validation
-
-- `NewCoreDHCPServer` validates the `ServerConfig` it is given.
-- `ResolvePoolForZone` (`pkg/sdn/dhcp/zone_pool.go:77`) picks the pool: an
-  explicit pool ID wins, otherwise the zone's pool, which must exist.
 
 ## See Also
 
 - [README](README.md) — Service overview
 - [Architecture](architecture.md) — Component design
-- [Plugins](plugins.md) — IPAM and PXE plugins
 - [IPAM Configuration](../ipam/configuration.md) — Pool definitions
+- [Gateway user guide](../../gateway/user.md) — The other `gateway:` sections

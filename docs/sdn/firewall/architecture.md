@@ -1,6 +1,6 @@
 # Firewall Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How zone policy compiles to OVS conntrack flows.
 
 The stateful firewall is a compiler and lifecycle manager for OVS
@@ -12,11 +12,14 @@ flows. Packets are filtered exclusively by the OVS datapath.
 
 ## Pipeline
 
-The gateway's base pipeline (`pkg/sdn/gateway/pipeline.go`; the table
-numbers are in `pkg/sdn/gateway/modes/overlay.go:43`) is
-`0 → 10 → 30 → 40 → 50 → 60`. Tables 20 and 21 (firewall), 25 (NAT), 26, 28
-and 29 (load balancer) and 27 (NAT64) are reserved for the datapath services
-and are empty when they are disabled:
+The gateway's base pipeline (`BasePipelineRules` in
+`pkg/sdn/gateway/pipeline.go`; the table numbers are in
+`pkg/sdn/gateway/modes/overlay.go`) is `0 → 10 → 30`, where table 30 applies
+the bridge's built-in L2 learning (`normal`). Tables 20 and 21 (firewall), 25
+(NAT), 26, 28 and 29 (load balancer) and 27 (NAT64) are reserved for the
+datapath services and are empty when they are disabled, except for the
+pipeline's own miss in table 20. Tables 40 to 70 are filled only by the
+overlay, which never runs beside the firewall, NAT or load balancer:
 
 ```
         table 0          table 10                 table 20               table 21
@@ -27,10 +30,9 @@ and are empty when they are disabled:
                    └───────┬────────┘      │ miss → 30       │   │ +new: matrix verdict │
                            │(fw disabled)  │ nat diverts→25  │   │   allow: ct(commit)→30│
                            ▼               └─────────────────┘   │   deny:  drop        │
-                    table 30 MAC learning ◀──────────────────────│ miss: default-policy │
-                    table 40 ARP                       ▲         └──────────────────────┘
-                    table 50 L3            table 25 NAT│
-                    table 60 egress        ct(commit,nat(...)) ──┘
+                    table 30 normal ◀────────────────────────────│ miss: default-policy │
+                                                       ▲         └──────────────────────┘
+                                          table 25 NAT ┘ ct(commit,nat(...))
 ```
 
 ### Table 10 — activation gate
@@ -39,7 +41,7 @@ The gateway's base pipeline (`GatewayRuntime.EnsurePipeline`,
 `pkg/sdn/gateway/pipeline.go`) installs the table 10 default (priority 0,
 `goto_table:30`). The firewall service never edits that flow. Instead it
 installs its own priority-2 catch-all `goto_table:20` in table 10 on
-`Start` and strict-deletes it on `Stop`. The NAT service does the same at
+`Start` and removes it on `Stop`. The NAT service gates at
 priority 1, the load balancer at priority 3 and the NAT64 service at
 priority 4, so the gates are distinct OVS flows with independent lifecycles.
 Identical match+priority would make the second `OFPFC_ADD` replace the
@@ -47,9 +49,9 @@ first: OpenFlow identifies a flow by (table, priority, match), and the
 cookie scopes deletion rather than distinguishing flows on install, so two
 services on one priority share a single resident gate and whichever owns its
 cookie removes the other's gate on `Stop`. One priority per service, and
-`TestGatewayGates_Table10PriorityIsUnique` holds them to it. With every service stopped,
-table 10 contains exactly the flows the base pipeline installed —
-byte-identical to the firewall-disabled build.
+`TestGatewayGates_Table10PriorityIsUnique` holds them to it. With every
+service stopped, table 10 contains exactly the flow the base pipeline
+installed.
 
 The NAT64 gate is why the service works on a gateway running neither the
 firewall nor NAT: without it nothing enters table 20, and the divert below
@@ -59,7 +61,7 @@ The firewall, NAT and load balancer never share a gateway with an enabled
 overlay: under the overlay terminal table 10 is VXLAN decap authorisation,
 whose miss drops unadmitted tunnelled frames, so a service gate there would
 forward frames from revoked VTEPs. Validation refuses the combination with
-`ErrOverlayServiceConflict` (`pkg/sdn/gateway/types.go:1421`).
+`ErrOverlayServiceConflict`.
 
 ### Table 20 — conntrack gate
 
@@ -76,19 +78,15 @@ forward frames from revoked VTEPs. Validation refuses the combination with
 | 80 | `ipv6` | `goto_table:30` (NAT44 only: IPv6 passes untranslated, ND included) |
 | 0 | (miss) | `goto_table:30` — the base pipeline's flow (`CookiePipeline`), not a service's |
 
-**The table-20 miss belongs to the pipeline (#614).**
-Every datapath service gates table 10 into table 20 with an empty-match flow
-and then claims only the frames it handles there, so what none of them
-claims needs one disposition that no single service owns. OVS's own table
-miss is a drop. When each service carried its own miss, NAT and NAT64 on
-their own carried none and dropped every unclaimed frame (ARP, neighbour
-discovery, all other IPv4 and IPv6), and the firewall's (priority 1) and the
-load balancer's (priority 0) were two flows where one would do, the second
-of them identical to any third a service added — one OpenFlow flow that
-either service's cookie-scoped `Stop` deleted from under the other. The
-pipeline installs it once; no service installs an empty-match table-20
-flow. `TestPipelineInvariant_EveryGatedTableHasAMiss` starts each datapath
-service alone and asserts every table a gate or a `goto` routes into has an
+**The table-20 miss belongs to the pipeline.** Every datapath service gates
+table 10 into table 20 with an empty-match flow and then claims only the
+frames it handles there, so what none of them claims (ARP, unclassified IPv4
+and IPv6) needs one disposition that no single service owns. OVS's own table
+miss is a drop, and two services that each installed a miss at one priority
+would share a single flow that either one's cookie-scoped `Stop` deletes. The
+pipeline installs it once; no service installs an empty-match table-20 flow.
+`TestPipelineInvariant_EveryGatedTableHasAMiss` starts each datapath service
+alone and asserts every table a gate or a `goto` routes into has an
 empty-match miss; `TestPipelineInvariant_TheTableTwentyMissIsThePipelines`
 asserts there is exactly one in table 20 and it carries the pipeline's
 cookie.
@@ -111,16 +109,15 @@ VLAN-backed source and subnet-backed destination — including intra-zone
 (`from == to`) pairs, because once traffic is gated through conntrack,
 intra-zone connections also need a commit verdict.
 
-**The compiler is dual-stack (#554).** Every rule that matches an IP header is
+**The compiler is dual-stack.** Every rule that matches an IP header is
 emitted once per address family: the IPv4 rule and its IPv6 twin differ only in
 the EtherType (`dl_type=0x0800` / `0x86dd`) and the destination field
-(`nw_dst` / `ipv6_dst`). A network declares its IPv6 prefix with `subnet6:`; a
-network without one still has its IPv6 traffic gated into conntrack and
-subject to the same default policy — it simply has no per-prefix verdicts
-addressed to it. ICMPv6 neighbor discovery (RS/RA/NS/NA/redirect) bypasses
-conntrack ahead of the gate, exactly as ARP is permitted, because a segment
-cannot resolve its gateway without it. Before #554 every match was IPv4-only,
-so IPv6 frames matched nothing — including the default deny — and passed.
+(`nw_dst` / `ipv6_dst`). The tables here write `ip` and `ipv6` for the two
+EtherTypes. A zone network without an IPv6 prefix still has its IPv6 traffic
+gated into conntrack and subject to the default policy; it has no per-prefix
+verdicts addressed to it. ICMPv6 neighbor discovery (RS/RA/NS/NA/redirect)
+bypasses conntrack ahead of the gate because a segment cannot resolve its
+gateway without it.
 The `zoneflows` unit tests hold a static parity invariant: an IPv4 rule with
 no IPv6 twin at the same table, priority and action fails the build.
 
@@ -137,29 +134,34 @@ no IPv6 twin at the same table, priority and action fails the build.
 | 100 | `ct_state=+new+trk,ip,nw_src=<internal>,reg0=<selector>` | `ct(commit,zone=Znat,nat(src=POOL:pmin-pmax)),goto_table:30` (SNAT per uplink pool; `POOL` is one address or an inclusive range `a-b`) |
 | 0 | (miss) | `goto_table:30` |
 
-**Multi-uplink NAT (#586).** With `uplinks:` configured, the uplink an egress
+**Multi-uplink NAT.** With more than one SNAT pool, the uplink an egress
 connection leaves through is chosen at the table-20 divert and carried in
 `reg0` (uplink index + 1; registers survive the `ct(table=25)` recirculation):
 the default uplink's divert at priority 90 loads its selector, and every
 destination prefix another uplink claims loads that uplink's selector at
-priority 95 — the platform's equivalent of the ASRs' per-ISP routing. Table 25
-then commits each selector to its own pool. Statics and DNAT bindings are bound
-to the uplink whose pool or static set owns the external address (the default
-uplink otherwise), so their `in_port` is that uplink's port. IPv6 is passed
-untranslated at priority 80 — the service is NAT44; NAT66/NPTv6 are out of
-scope by design. OVS exposes no per-pool exhaustion counter (`ct-stats` counts
-entries, not free ports), so `NATHealth.Uplinks[].PoolExhaustion` is always
-false and documents the gap: exhaustion is observable only as new connections
-failing to commit.
+priority 95. Table 25 then commits each selector to its own pool. Statics and
+DNAT bindings are bound to the uplink whose pool or static set owns the
+external address (the default uplink otherwise), so their `in_port` is that
+uplink's port. The hairpin flows exist only when the NAT has an internal
+prefix. This is the NAT service's own capability (`NATConfig.Uplinks` and
+`NATConfig.Static` in `pkg/sdn/gateway/services/firewall`); the gateway does
+not pass it the `uplinks` and `static` keys of the `nat` section, so a
+gateway started from configuration runs the single-address flows only (see
+[Configuration](./configuration.md#nat)).
 
-When both services are active, VLAN-tagged zone traffic is claimed by the
-firewall gates (priority 100) and is not source-NATed; SNAT applies to
-traffic no zone gate claimed (untagged/routed), and DNAT outranks the zone
-gates so inbound public traffic is translated before zone policy applies.
+IPv6 is passed untranslated at priority 80: the service is NAT44. OVS exposes
+no per-pool exhaustion counter (`ct-stats` counts entries, not free ports), so
+`NATHealth.Uplinks[].PoolExhaustion` is always false; exhaustion is observable
+only as new connections failing to commit.
+
+When both services are active, VLAN-tagged traffic of a firewall zone is
+claimed by the firewall gates (priority 100) and is not source-NATed. SNAT
+applies to traffic no zone gate claimed (untagged or routed). DNAT ingress
+outranks the zone gates.
 
 ### Table 27 — NAT64 hand-off
 
-Table 27 belongs to the `nat64:` service (#601). OVS `ct(nat)`
+Table 27 belongs to the `nat64:` service. OVS `ct(nat)`
 cannot rewrite between address families, so translation is never an OpenFlow
 action: the pipeline's whole job is to deliver frames addressed to the RFC
 6052 translation prefix to the translator's port, where the Jool kernel
@@ -184,8 +186,8 @@ before the `PREROUTING` hook where Jool translates; a frame still carrying
 its 802.1Q tag is not an IPv6 packet to the host at all. So the hand-off
 rewrites the destination to the translator port's own MAC (read from OVSDB
 `mac_in_use` at Start and on every reconcile) and strips the tag. The NAT64
-VM suite (`make integration-test-nat64`) proves both: with the rewrite
-removed, the translated ping goes unanswered.
+VM suite (`make integration-test-nat64`) runs the datapath end to end against
+the real module.
 
 The divert at 210 outranks the firewall's per-zone gate (100) and NAT's
 IPv6 pass (80), on the same reasoning as the DNAT divert: a frame addressed
@@ -207,10 +209,13 @@ for traffic that reaches it and matches nothing.
 (1–65535; zone 0 is the kernel default and reserved) to named owners:
 `firewall/<zone-name>`, `nat/default`, `lb/<vip>`. Allocation is
 deterministic — a truncated xxhash of `owner/key` picks the slot, linear
-probing resolves collisions — so restarts converge on the same layout.
-The authoritative snapshot can additionally be persisted as JSON in the
-bridge `external_ids` column (`trusted-platform-ct-zones` key) via
-`OVSExternalIDsPersister`, surviving daemon restarts alongside the bridge.
+probing resolves collisions — so a
+restart converges on the same layout unless colliding names are allocated in
+another order.
+The allocator is memory-only in `gatewayd`. The package also has a persister
+that stores the snapshot as JSON in the bridge `external_ids` column
+(`OVSExternalIDsPersister`, key `trusted-platform-ct-zones`), which no daemon
+uses.
 
 ## Flow Ownership and Teardown
 
@@ -223,17 +228,24 @@ Every flow carries an owner cookie:
 | Load balancer | `0xF1BE000300000000` | `0xFFFFFFFF00000000` |
 | NAT64 | `0xF1BE000400000000` | `0xFFFFFFFF00000000` |
 | Base pipeline | `0xF1BE000000000000` | `0xFFFFFFFF00000000` |
+| Perf flows (table 250, `platformctl sdn gateway perf flows`) | `0xF1BE00FF00000000` | full cookie |
 
-Every owner sweeps with the same mask, so the owner id in the high 32 bits
+The low 32 bits of a datapath service's cookie are a generation, fresh on
+every start. Every service sweeps with the same mask, so the owner id in the high 32 bits
 must be unique across services: two services sharing one delete each other's
 flows on `Stop`, silently, while both keep reporting themselves healthy.
 `TestServiceFlowCookies_OwnerIDsAreUnique` (`pkg/sdn/gateway`) holds the
 registry to that.
 
-- **Stop** removes the table 10 gate first (strict delete: exact
-  table/priority/match/cookie), then sweeps everything else with one
-  cookie-masked `OFPFC_DELETE`, then releases the conntrack zones.
-- **Reconcile** recompiles from the current zone set, batch-installs
+- **Start** installs the new generation over whatever a process that exited
+  without `Stop` left behind, then sweeps the owner's flows of every older
+  generation. A `Start` that fails takes back its gate, its flows and its
+  conntrack zones.
+- **Stop** of the firewall removes the table 10 gate first (strict delete:
+  exact table/priority/match/cookie), then sweeps everything else with one
+  cookie-masked `OFPFC_DELETE`, then releases the conntrack zones. `Stop` of
+  the NAT deletes the gate and its flows in the one cookie-masked delete.
+- **Reconcile** (firewall) recompiles from the current zone set, batch-installs
   changed/missing rules (`OFPFC_ADD` replaces identical match+priority
   entries), then strict-deletes stale rules — the pipeline is never empty
   mid-update.
@@ -249,7 +261,7 @@ priority, match, and full-mask cookie.
 |-----------|----------------|
 | `pkg/sdn/zone` | Zone schema, matrix compilation (`CompileMatrix`) |
 | `pkg/sdn/policy/zoneflows` | `CompileStatefulMatrixRules` — matrix → ct flow strings |
-| `pkg/sdn/ct` | Conntrack zone allocator + external_ids persistence |
+| `pkg/sdn/ct` | Conntrack zone allocator |
 | `pkg/sdn/ovs` | Match/action string grammar (`ct_state`, `ct()`, `nat()`, `goto_table`), cookie/strict deletes |
 | `pkg/sdn/openflow` | Wire encoders: `ActionCT`, `ActionNAT`, conntrack OXM fields |
 | `pkg/sdn/gateway/services/firewall` | Service lifecycle: Start/Stop/Reconcile/Health, SNAT/DNAT management |

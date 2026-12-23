@@ -1,19 +1,15 @@
 # DHCP API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How the DHCP server is driven: configuration, not an API.
 
 ## Overview
 
-The DHCP engine is an **in-process library** (`pkg/sdn/dhcp`). No daemon
-runs it today: platformd's `sdn.dhcp` only logs the zones it would serve,
-and gatewayd refuses its `dhcp:` section (see [Configuration](configuration.md)).
-It does **not** expose a wire API — there are no DHCP REST endpoints,
-gRPC/QUIC/MCP services, or `platformctl sdn dhcp` CLI commands.
+gatewayd runs the DHCP server (`pkg/sdn/dhcp`) for its `dhcp:` section (see
+[Configuration](configuration.md)). There is no wire API for DHCP: no REST,
+gRPC, QUIC or MCP service and no `platformctl sdn dhcp` commands.
 
-The engine allocates from the platform IPAM system, so pool and allocation
-state is observable through the IPAM surface. With no daemon running the
-engine, the allocations there are not DHCP leases today:
+The control plane's IPAM system holds the allocations behind the leases:
 
 - CLI: `platformctl sdn ipam pool list`, `platformctl sdn ipam allocations`
 - API: see [IPAM API Reference](../ipam/api-reference.md)
@@ -40,7 +36,7 @@ type Server interface {
     // GetLeaseByIP retrieves a lease by IP address.
     GetLeaseByIP(ip netip.Addr) (*Lease, bool)
 
-    // ListLeases returns all current leases.
+    // ListLeases returns the leases that have not expired.
     ListLeases() []*Lease
 
     // ReleaseLease releases a lease by MAC address.

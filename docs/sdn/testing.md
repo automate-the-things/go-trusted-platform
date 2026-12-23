@@ -1,21 +1,20 @@
 # SDN Testing Strategy
 
-> **Status: REFERENCE** · Last verified: 2026-10-26
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How the SDN packages are tested.
 
 ## Overview
 
-Testing follows TDD principles with distinct unit and integration test layers.
-Unit tests run fast in-memory with mocks; integration tests run in the
-devcontainer with real OVS infrastructure.
+Unit tests run in memory with mocks; integration tests run in the devcontainer
+against a real OVS.
 
 ## Test Layers
 
 | Layer | Location | Dependencies | Run by |
 |-------|----------|--------------|--------|
-| Unit | `pkg/sdn/*/` | None (mocks) | `make test` (CI Gate) |
-| Integration | `test/integration/sdn/` | OVS, swtpm and platformd in the devcontainer | `make integration-test-sdn`; CI's full-tier `integration` job |
-| Stress | `test/integration/sdn/stress/` | Privileged devcontainer | `make stress-sdn` |
+| Unit | `pkg/sdn/*/` | None (mocks) | `make test`; CI's `race` job runs `make test-race` |
+| Integration | `test/integration/sdn/` | OVS, swtpm and platformd in the devcontainer | `make integration-test-sdn`; CI's `integration` job |
+| Stress | `test/integration/sdn/stress/` | Privileged devcontainer | `make stress-sdn`; CI's `integration` job |
 | Benchmark | `pkg/sdn/*/benchmark_test.go` | None | `make bench-sdn` |
 
 `make test` runs every `pkg/sdn/...` package except `pkg/sdn/netlink`, which
@@ -26,10 +25,7 @@ No CI stage runs the netlink tests.
 
 ### Requirements
 
-- Run in-memory, no system modifications
-- Complete quickly
-- No skip guards or -short flags
-- 90%+ code coverage target
+- Run in memory, no system modifications
 - Test both success and error paths
 
 ### Package Layout
@@ -67,8 +63,8 @@ IP address       HW type     Flags       HW address            Mask     Device
 192.0.2.1        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
 ```
 
-There is no shared `testdata/` directory; certificates for the policy tests
-are generated in the tests.
+The policy tests generate their certificates. The gateway packages keep fixtures
+in `testdata/` directories beside the tests that read them.
 
 ## Integration Tests
 
@@ -115,11 +111,13 @@ package sdn
 | `make test-pkg PKG=./pkg/sdn/openflow/` | One package with the derived build tags; add `TESTFLAGS='-run TestFoo -v'` to narrow it |
 | `make coverage-sdn` | `./pkg/sdn/...` with a coverage profile and HTML report in the coverage directory |
 | `make bench-sdn` | Benchmarks for vxlan, bgp, gateway, ipam, overlay, dhcp and openflow |
-| `make bench-sdn-<pkg>` | One of those seven; `make bench-sdn-ipam`, `make bench-sdn-overlay`, `make bench-sdn-dhcp` and `make bench-sdn-bgp` are the IPAM, overlay, DHCP and BGP load profiles (#964) |
+| `make bench-sdn-<pkg>` | One of those seven; `make bench-sdn-ipam`, `make bench-sdn-overlay`, `make bench-sdn-dhcp` and `make bench-sdn-bgp` are the IPAM, overlay, DHCP and BGP load profiles |
 | `make integration-test-sdn` | `./test/integration/sdn/...` through the shared devcontainer runner (OVS, swtpm, platformd) |
 | `make integration-test-sdn-full` | The SDN suite with OVS in a privileged devcontainer |
 | `make integration-test-sdn-shell` | An interactive shell in the SDN devcontainer |
-| `make stress-sdn`, `make stress-sdn-cluster` | The stress suites; IPAM, overlay, DHCP and BGP load moved to `make bench-sdn-ipam`, `make bench-sdn-overlay`, `make bench-sdn-dhcp` and `make bench-sdn-bgp` (#964) |
+| `make integration-test-sdn-stress` | The stress package through the shared devcontainer runner |
+| `make stress-sdn` | The stress package in a privileged devcontainer |
+| `make stress-sdn-cluster` | Its `TestCluster*` tests only |
 
 There are no per-package `test-sdn-*` targets; use `make test-pkg`. Never
 hand-write the `-tags` list: derive it with `make -s print-build-tags`.
@@ -148,7 +146,7 @@ make coverage-sdn
 make integration-test-sdn
 ```
 
-The runner and what `make integration-test` leaves out are described in
+The runner is described in
 [docs/test/integration.md](../test/integration.md).
 
 ### End-to-End Test
@@ -160,8 +158,8 @@ sudo platformctl iso test client-server --use-ovs
 
 ## Test Conventions
 
-1. **Error Paths** - Every function has at least 2 tests: success and error
-2. **Typed Errors** - Never use fmt.Errorf, always typed errors
+1. **Error Paths** - Test success and error
+2. **Typed Errors** - Assert the error type, not its text
 3. **Table Tests** - Use table-driven tests for multiple inputs
 4. **Cleanup** - Always clean up resources in defer or t.Cleanup
 5. **Parallel** - Mark independent tests with t.Parallel()
@@ -169,20 +167,23 @@ sudo platformctl iso test client-server --use-ovs
 
 ## CI
 
-CI's `image` job runs `make test`, and its `race` job runs `make test-race` in
-four shards (`SHARD=n SHARDS=4`), on every run but a docs-only PR (every changed file markdown or under `docs/`), which runs only
-the lint steps and the gates unless it is labelled `ci:full`
-(`.github/workflows/ci.yml:150-166`). The full tier's `integration` job runs
-the suite `make integration-test` runs, split into five parallel legs
-(`make integration-test-leg`, `ci.yml:1508` and `:1715`); every runner
-target is in exactly one leg, and `sdn` is in leg 2
-(`build/docker/devcontainer/run-integration-tests.sh:218-224`). The job runs
-on every push to main, on `workflow_dispatch`, on the weekly schedule and on a
-`ci:full` PR (`ci.yml:182-204` and `:1490`). A failed leaf test fails the job
-unless `.github/foreign-failures.tsv` lists it (`ci.yml:1706-1715`; see
-[docs/test/integration.md](../test/integration.md)). Run
-`make integration-test-sdn` in the devcontainer before merging SDN changes;
-an unlabelled PR does not run it.
+The jobs are in `.github/workflows/ci.yml`.
+
+- **`race`** runs `make test-race` in four shards (`SHARD=n SHARDS=4`), and its
+  first shard also runs `make test-noopa`. No job runs `make test`. The job is
+  skipped on a draft and on a docs-only PR (every changed file is markdown or
+  under `docs/`).
+- **`integration`** runs the suite `make integration-test` runs, split into
+  seven parallel legs (`make integration-test-leg`; `INTEGRATION_LEGS` in
+  `build/docker/devcontainer/run-integration-tests.sh`). `sdn` is in leg 5 and
+  `sdn-stress` in leg 7. The job runs on a push to main, in the merge queue, on
+  `workflow_dispatch`, on the weekly schedule, and on a PR labelled `ci:full`
+  whose diff touches the integration paths, which include `pkg/sdn`.
+
+A failed leaf test fails the `integration` job unless
+`.github/foreign-failures.tsv` lists it (see
+[docs/test/integration.md](../test/integration.md)). A PR without the label does
+not run the job, so run `make integration-test-sdn` before merging an SDN change.
 
 ## Performance Testing
 

@@ -1,6 +1,6 @@
 # DHCP Plugins
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The DHCP server's plugins and their options.
 
 ## Overview
@@ -71,7 +71,7 @@ plugin, err := dhcp.NewIPAMPlugin(
     dhcp.DHCPOptions{            // DHCP options
         SubnetMask: net.CIDRMask(24, 32),
         Router:     netip.MustParseAddr("192.0.2.1"),
-        DNS:        []netip.Addr{netip.MustParseAddr("8.8.8.8")},
+        DNS:        []netip.Addr{netip.MustParseAddr("192.0.2.53")},
         LeaseTime:  24 * time.Hour,
     },
     dhcp.WithLogger(logger),
@@ -288,7 +288,7 @@ opts := plugin.GetOptions()
 
 // Update options
 newOpts := opts
-newOpts.DNS = []netip.Addr{netip.MustParseAddr("1.1.1.1")}
+newOpts.DNS = []netip.Addr{netip.MustParseAddr("192.0.2.54")}
 if err := plugin.SetOptions(newOpts); err != nil {
     return err
 }
@@ -341,14 +341,23 @@ const PXEPluginName = "platform-pxe"
 | 0 | `PXEArchIntelX86` | Intel x86 BIOS |
 | 1 | `PXEArchNECPC98` | NEC/PC98 |
 | 2 | `PXEArchEFIItanium` | EFI Itanium |
+| 3 | `PXEArchDECAlpha` | DEC Alpha |
+| 4 | `PXEArchArcX86` | Arc x86 |
+| 5 | `PXEArchIntelLeanClient` | Intel Lean Client |
 | 6 | `PXEArchEFIIA32` | EFI IA32 |
 | 7 | `PXEArchEFIX8664` | EFI x86-64 (UEFI) |
+| 8 | `PXEArchEFIXscale` | EFI Xscale |
 | 9 | `PXEArchEFIBC` | EFI Byte Code |
 | 10 | `PXEArchARMUEFI32` | ARM 32-bit UEFI |
 | 11 | `PXEArchARMUEFI64` | ARM 64-bit UEFI |
+| 12 | `PXEArchPowerPCOpenFirmware` | PowerPC Open Firmware |
+| 13 | `PXEArchPowerPCePAPR` | PowerPC ePAPR |
+| 14 | `PXEArchPowerPCOPAL` | POWER OPAL v3 |
 | 15 | `PXEArchX8664HTTP` | x86-64 UEFI HTTP |
+| 16 | `PXEArchX8632HTTP` | x86 UEFI HTTP |
 | 25 | `PXEArchRISCVUEFI32` | RISC-V 32-bit UEFI |
 | 27 | `PXEArchRISCVUEFI64` | RISC-V 64-bit UEFI |
+| 29 | `PXEArchRISCVUEFI128` | RISC-V 128-bit UEFI |
 
 ### Creating the Plugin
 
@@ -380,6 +389,7 @@ defer pxe.Close()
 | Logger | `WithPXELogger(logger)` | Set structured logger |
 | TFTP Root | `WithTFTPRoot(path)` | Set TFTP root directory |
 | Architecture Filters | `WithArchitectureFilters(map)` | Set per-architecture boot files |
+| iPXE Script | `WithIPXEScript(url)` | Boot file for a client that already runs iPXE (option 77 is `iPXE`) |
 
 ### PXE Client Detection
 
@@ -463,6 +473,9 @@ func (p *PXEPlugin) Handler4() handler.Handler4 {
 
         arch := p.getClientArchitecture(req)
         bootFile := p.getBootFileForArch(arch)
+        if p.ipxeScript != "" && isIPXEClient(req) {
+            bootFile = p.ipxeScript
+        }
 
         // Set server fields
         resp.ServerIPAddr = p.nextServer
@@ -546,19 +559,6 @@ pxe, _ := dhcp.NewPXEPlugin(
 )
 ```
 
-#### HTTP Boot (UEFI)
-
-```go
-pxe, _ := dhcp.NewPXEPlugin(
-    net.ParseIP("192.0.2.10"),
-    "http://boot.example.com/boot.efi",
-    dhcp.WithArchitectureFilters(map[uint16]string{
-        dhcp.PXEArchX8664HTTP: "http://boot.example.com/bootx64.efi",
-        dhcp.PXEArchX8632HTTP: "http://boot.example.com/bootia32.efi",
-    }),
-)
-```
-
 ### Plugin Lifecycle
 
 ```go
@@ -593,10 +593,9 @@ Request → IPAM Plugin → PXE Plugin → Response
 
 The PXE plugin is designed to be non-blocking (`return resp, false`) so it can be chained with other plugins. It only modifies responses for PXE clients and passes through all others unchanged.
 
-The chain above is not built anywhere today: `CoreDHCPServer` calls only the
-IPAM plugin (`pkg/sdn/dhcp/coredhcp.go:243`). An embedder that builds it must
-also note that the IPAM plugin returns `stop = true` with every OFFER, ACK and
-NAK, so a plugin placed after it never sees those replies.
+`CoreDHCPServer` builds this chain for an interface whose `InterfaceConfig`
+has `PXE` options. It calls the PXE plugin for an OFFER or ACK only, whatever
+`stop` flag the IPAM plugin returned.
 
 ## Error Handling
 
