@@ -1,6 +1,6 @@
 # ACME DNS Integration
 
-> **Status: REFERENCE** · Last verified: 2026-10-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > dns-01 ACME challenges answered from the platform's DNS zones (`pkg/dns/`, `pkg/app/bmc_cert.go`).
 
 ## Overview
@@ -10,16 +10,15 @@ The DNS subsystem takes part in ACME `dns-01` (RFC 8555 §8.4) in two places:
 | Role | Who | Code |
 |------|-----|------|
 | **Client side**: publish the challenge TXT record | BMC certificate issuance | `pkg/app/bmc_cert.go` |
-| **Server side**: verify a client's TXT record | the platform ACME server, when `dns-01` is in its `challenges` list | `buildChallengeMap`, `pkg/daemon/commands/serve.go:248` |
+| **Server side**: verify a client's TXT record | the platform ACME server, when `dns-01` is in its `challenges` list | `buildChallengeMap`, `pkg/daemon/commands/serve.go` |
 
-There is no general-purpose dns-01 client, no ACME scheduler and no
-`platformctl cert` command. Platform certificates other than BMC certificates
-are issued by the platform CA ([docs/ca/](../ca/)).
+No other certificate publishes its challenge record through the DNS service.
+The platform's own ACME server is described in [docs/ca/acme.md](../ca/acme.md).
 
 ## Publishing a challenge (BMC certificates)
 
 A BMC certificate request is built with `ChallengeType: "dns-01"`
-(`pkg/app/bmc_cert.go:279`). BMCs sit on isolated management VLANs, so
+(`buildBMCACMERequest`, `pkg/app/bmc_cert.go`). BMCs sit on isolated management VLANs, so
 `dns-01` is the only challenge the BMC config accepts; see
 [docs/bmc/user.md](../bmc/user.md).
 
@@ -30,9 +29,8 @@ A BMC certificate request is built with `ChallengeType: "dns-01"`
 | Authz value | `certificate.acme.authz-value`, falling back to the certificate subject CN. |
 | Cleanup | `DeleteRecord(name, "TXT")` after the challenge, best effort: a failure is logged at info level and does not fail issuance. |
 
-`Service.AddRecord` (`pkg/dns/service.go:1151`) files the record in the
-longest stored zone whose name is a suffix of the record name (`zoneForName`,
-`pkg/dns/service.go:1317`), so `_acme-challenge.bmc.internal.example.com.`
+`Service.AddRecord` (`pkg/dns/service.go`) files the record in the
+longest stored zone whose name is a suffix of the record name (`zoneForName`), so `_acme-challenge.bmc.internal.example.com.`
 lands in `internal.example.com.` when that zone exists. It then adds the
 record and saves the zone. With `dns.dnssec.enabled`, every zone save re-signs
 the zone ([dnssec.md](dnssec.md#zone-signing-process)), so the TXT record is
@@ -41,7 +39,7 @@ served with an RRSIG.
 ## Verifying a challenge (platform ACME server)
 
 The ACME server on a webservice is configured under its `acme:` block
-(`ACMEConfig`, `pkg/webservice/v1/config.go:94`):
+(`ACMEConfig`, `pkg/webservice/v1/config.go`):
 
 ```yaml
 acme:
@@ -51,8 +49,11 @@ acme:
     - dns-01
 ```
 
-`buildChallengeMap` maps `http-01`, `dns-01`, `enroll-01` and `endorse-01` to
-verifiers; any other name in the list is ignored. `dns-01` calls the SDK's
+`buildChallengeMap` maps `http-01`, `dns-01`, `enroll-01`, `endorse-01` and
+`device-attest-01` to verifiers. `device-attest-01` is offered only by a build
+that carries its verifier; otherwise it is left out with a warning. Any other
+name in the list stops platformd at startup with
+`ErrChallengeVerifierUnavailable`. `dns-01` calls the SDK's
 `ACMEVerifyDNS01` with the `*net.Resolver` the SDK ACME server passes in.
 The ACME server itself is documented in [docs/ca/acme.md](../ca/acme.md).
 

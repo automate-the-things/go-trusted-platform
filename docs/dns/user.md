@@ -1,6 +1,6 @@
 # DNS — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Task-oriented guide for operators running the platform's authoritative DNS.
 > Internals are in [engineering.md](engineering.md).
 
@@ -23,77 +23,77 @@ RPC.
 
 ---
 
-## Two things to settle before you deploy
+## Decide whether hosts may register
 
-### 1. Zone registration does not verify ownership
+A host can register its own name and address with the `Register` call. Three
+keys control it, and all three are off by default:
 
-The `Register` route creates a zone after checking only that the name is not
-already taken. Ownership verification is deferred in the code, blocked on the
-IAM domain-ownership model.
-
-That is fine on an internal-only server. On anything reachable from outside,
-with `allow-external-registration` on, **a caller can claim any zone name that
-is not already taken.** Decide deliberately:
-
-| Key | Set it to |
+| Key | Effect |
 |---|---|
-| `allow-registration` | The master switch. Off unless you need dynamic registration. |
-| `allow-internal-registration` | Reasonable on a trusted segment. |
-| `allow-external-registration` | Not without an ownership check, or a compensating control in front of it. |
+| `allow-registration` | The master switch. While it is off, every registration is refused. |
+| `allow-internal-registration` | Allows names outside the server's own zones that end in a private top-level domain. |
+| `allow-external-registration` | Allows names outside the server's own zones that end in a public top-level domain. |
 
-### 2. Which DNSSEC key store you are using
+Leave each one off unless you need it. [configuration.md](configuration.md)
+lists every key.
 
-Three backends exist. Each keeps the private key in its KMS and publishes the
-matching public key as the zone's DNSKEY; confirm which backend is configured
-before signing anything.
+DNSSEC signing keys are held in the platform's own key store. There is no
+setting to choose another one.
 
 ---
 
 ## Zones and records
 
 ```bash
+DNS=https://platform.example.com:8443/api/v1/dns
+
 # List zones
-curl -s https://platform.example.com/api/v1/dns/zones
+curl -s -H "Authorization: Bearer $TOKEN" $DNS/zones
 
 # Create a zone
-curl -s -X POST https://platform.example.com/api/v1/dns/zones \
-     -d '{"name":"apps.example.com"}'
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" $DNS/zones \
+     -d '{"name":"apps.example.com.","ttl":3600}'
 
 # Add a record
-curl -s -X POST https://platform.example.com/api/v1/dns/zones/apps.example.com/records \
-     -d '{"type":"A","name":"web","value":"203.0.113.10","ttl":300}'
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" $DNS/zones/apps.example.com./records \
+     -d '{"record":{"type":"RECORD_TYPE_A","a":{"name":"web","value":"203.0.113.10","ttl":300}}}'
 
 # List records
-curl -s https://platform.example.com/api/v1/dns/zones/apps.example.com/records
+curl -s -H "Authorization: Bearer $TOKEN" $DNS/zones/apps.example.com./records
 
-# Delete a record — keyed by type AND name
-curl -s -X DELETE \
-     https://platform.example.com/api/v1/dns/zones/apps.example.com/records/A/web
+# Delete a record: keyed by type AND name
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+     $DNS/zones/apps.example.com./records/A/web
 ```
 
 Deleting a record takes both the type and the name in the path, so `A web` and
 `AAAA web` are removed independently.
 
-Supported record types are a closed set: A, AAAA, CNAME, MX, NS, SOA, SRV, TXT,
-CAA, TLSA, DNSKEY, DS, RRSIG. Anything else is rejected as an unsupported record
-type.
+Write zone names with the trailing dot.
 
-Creating a zone that exists is an error, not an update.
+You can write nine record types: A, AAAA, CNAME, MX, NS, SRV, TXT, CAA and
+TLSA. The SOA is written when the zone is created, and the DNSSEC records when
+it is signed.
+
+Creating a zone under a name that exists replaces that zone and its records.
+List the zones first, and use update to change a zone's TTL or description.
 
 ---
 
 ## Signing a zone
 
 ```bash
-curl -s -X POST https://platform.example.com/api/v1/dns/zones/apps.example.com/sign
-curl -s https://platform.example.com/api/v1/dns/zones/apps.example.com/dnssec
+curl -s -X POST -H "Authorization: Bearer $TOKEN" $DNS/zones/apps.example.com./sign
+curl -s -H "Authorization: Bearer $TOKEN" $DNS/zones/apps.example.com./dnssec
 ```
 
 Signing and status are separate operations: a zone is not "signed" because
 signing was requested, only because status says so.
 
-**DNSSEC is reachable on REST, gRPC and in-process only.** There is no QUIC or
-MCP route for signing or status.
+Signing and status are available on REST, gRPC, the Unix socket and MCP
+(`dns_zone_sign`, `dns_zone_dnssec_status`). QUIC does not carry them.
 
 ---
 
@@ -107,23 +107,21 @@ Two things an operator regularly wants have **no REST and no gRPC route**:
 | Read DNS config | `OpDNSGetConfig` (`0x2A`) |
 
 There is no way to change DNS config at runtime or to flush a cache on any
-transport: change the configuration and restart. The two QUIC opcodes that
-claimed those verbs never did anything and were retired (#317); see
-[api.md](api.md) §2.
+transport: change the configuration and restart.
 
 ---
 
 ## If you are driving DNS from an AI/MCP client
 
-There are **two parallel tool families** for the same operations —
-`dns_create_zone` and `dns_zone_create` both create a zone — and **only the
-older family requires a permission.** `dns_create_zone` needs `dns:write`;
-`dns_zone_create` needs nothing beyond a valid token.
+There are two tool families for the same operations: `dns_create_zone` and
+`dns_zone_create` both create a zone. Every tool in both requires a scope:
+`dns:read`, `dns:write` or `dns:delete`.
 
-Until that is resolved, prefer the older names (`dns_create_zone`,
-`dns_add_record`, `dns_list_zones`, `dns_delete_zone`, `dns_delete_record`,
-`dns_get_record`, `dns_list_records`, `dns_resolve`) so calls are actually
-scope-checked. [api.md](api.md) §3 has the full mapping.
+The `dns_zone_*` and `dns_record_*` family, with `dns_lookup` and
+`dns_register`, takes the same messages as gRPC and is the only one that can
+update, sign and register. The other family takes a record's full name instead
+of a zone and a relative name. [api-reference-mcp.md](api-reference-mcp.md)
+lists every tool with its scope and arguments.
 
 ---
 
@@ -190,9 +188,9 @@ An empty answer means synthesis is not on for that listener.
 ## Troubleshooting
 
 **The DNS service will not start, and the error mentions resolver servers.**
-`ErrNoResolverServers` — no forwarders or resolver addresses configured. Also
-check `ErrInvalidResolverAddress` and `ErrInvalidResolverPort` for a malformed
-entry.
+The configuration has a `dns.resolver` section with no `servers`
+(`ErrNoResolverServers`). Add a server or remove the section. A malformed entry
+gives `ErrInvalidResolverAddress` or `ErrInvalidResolverPort`.
 
 **The service will not start, and the error mentions zone subdomains.**
 Subdomain expansion needs **both** an internal server and declared network
@@ -200,11 +198,11 @@ zones. Configuring one without the other is refused at load rather than
 producing zones that resolve to nothing.
 
 **A record will not save and the type is rejected.**
-It is outside the thirteen supported types.
+It is not one of the nine types you can write.
 
-**Creating a zone returns "already exists" for a zone you cannot see.**
-The name is taken. With registration open, it may have been taken by somebody
-else — see "zone registration does not verify ownership" above.
+**Registering a host returns "already exists".**
+A zone of that name is already on the server. Add the host's record to that
+zone instead.
 
 **Everything returns 503 (gRPC `UNAVAILABLE`, reason `SERVICE_NOT_CONFIGURED`).**
 The daemon configuration has no `dns:` section, so no DNS service started.
@@ -219,7 +217,7 @@ forwarder configuration instead.
 ## Where to go next
 
 - [api.md](api.md) — every capability on every transport, and the gaps
-- [engineering.md](engineering.md) — the two known defects, in detail
+- [engineering.md](engineering.md) — how the service is built
 - [architecture.md](architecture.md) — how zones, DNSSEC and the resolver compose
 - [dnssec.md](dnssec.md), [dnssec-rollover.md](dnssec-rollover.md),
   [dane.md](dane.md), [dot-doh.md](dot-doh.md) — deep dives

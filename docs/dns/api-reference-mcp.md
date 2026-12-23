@@ -1,6 +1,6 @@
 # DNS MCP API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The DNS tools of the platform MCP server (`pkg/api/mcp/`). Why there are two
 > tool families, and which transports carry what, is [api.md](api.md) §2–3.
 
@@ -13,7 +13,7 @@
 | Authorization | each tool requires a `dns:read`, `dns:write` or `dns:delete` scope |
 
 Two DNS resources are readable with `resources/read`
-(`pkg/api/mcp/resources.go:65`, `:72`): `platform://dns/zones` lists the zones,
+(`registerResources` in `pkg/api/mcp/resources.go`): `platform://dns/zones` lists the zones,
 and `platform://dns/zone/{zone}` returns one zone's records. Everything else is
 a tool.
 

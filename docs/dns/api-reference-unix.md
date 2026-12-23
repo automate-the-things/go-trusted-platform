@@ -1,6 +1,6 @@
 # DNS Unix Socket API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How to reach the DNS service over the local socket. The cross-transport
 > matrix is [api.md](api.md).
 
