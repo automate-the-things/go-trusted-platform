@@ -570,8 +570,10 @@ func (s *Server) handleToolsCall(ctx context.Context, req *mcpwire.JSONRPCReques
 	}
 	// Since go-quicbaas v0.16.2 a tenant-scoped service refuses a call with
 	// no tenant bound, so the caller's verified tenant is bound here, once
-	// for every tool, as the other transports' auth middleware binds it.
-	ctx = bindCallerTenant(authCtx)
+	// for every tool, as the other transports' auth middleware binds it. The
+	// caller is bound as the quicbaas Subject only for the tools whose
+	// service authorizes by it (bindToolCaller).
+	ctx = bindToolCaller(authCtx, s.authChecker.toolPermissions[name])
 
 	// Execute tool
 	result, err := s.tools.ExecuteTool(ctx, name, arguments)
