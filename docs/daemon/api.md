@@ -192,7 +192,7 @@ MCP: the `platform_health`, `platform_liveness`, `platform_readiness` and
 | Readiness | `GET /health/ready`; `GET /api/v1/platform/readiness` | `Readiness` | `OpReadiness` (`0x02`) | `platform_readiness` | ✅ |
 | Version | `GET /api/v1/platform/version` | `GetVersion` | `OpDaemonVersion` (`0x8A`) | `platform_daemon_version` | ✅ |
 | System info | `GET /api/v1/platform/system` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| **Shutdown** | `POST /api/v1/platform/shutdown` | `Shutdown` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| **Shutdown** | `POST /api/v1/platform/shutdown` (202; `graceful: false` or a non-zero `timeoutSeconds` is 400 in `serve`) | `Shutdown` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Get config | `GET /api/v1/platform/config` | `GetConfig` | `MISSING — docs/13 G7` | `platform_daemon_get_config` | ✅ |
 | Update config | `PUT /api/v1/platform/config/sections/{section}` | `UpdateConfig` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Reload config | `POST /api/v1/platform/config/reload` | `ReloadConfig` | `MISSING — docs/13 G7` | `platform_daemon_reload_config` | ✅ |
@@ -208,12 +208,6 @@ MCP: the `platform_health`, `platform_liveness`, `platform_readiness` and
 | List entity types | `GET /api/v1/platform/entity-types` | `ListEntityTypes` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Dump entity type | `MISSING — docs/13 G7` | `DumpEntityType` (stream) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 
-**REST shutdown answers before it acts.** The optional body is
-`{"graceful": true, "timeoutSeconds": 30}`, and `graceful` defaults to `true`.
-The reply is `202`, written before the shutdown runs, because the shutdown can
-stop the listener that carries it. A server built without a shutdown hook
-answers `503`.
-
 The full list of REST routes is generated from the built servers:
 `pkg/webservice/v1/testdata/routes.golden` for the web service and
 `pkg/api/daemon/testdata/daemon_routes.golden` for the daemon REST server.
@@ -222,6 +216,16 @@ The full list of REST routes is generated from the built servers:
 version, the service list and get at `0x89`–`0x8C`, and list protocols at
 `0x98`. `0x8D`–`0x8F` are reserved. Everything else about running the daemon is REST,
 gRPC, MCP or embedded.
+
+**`POST /api/v1/platform/shutdown` answers 202 before the stop starts.** The
+body is an optional `{"graceful": true, "timeoutSeconds": 30}`; an empty body
+is a graceful stop. In
+`serve` the route signals the serve loop, which always stops gracefully with
+its own timeout, so `graceful: false` and a non-zero `timeoutSeconds` are
+refused with 400 before any 202, and no stop starts. The route answers 503,
+and the capabilities listing shows it as `platform-shutdown`, when no daemon
+is wired; `POST /api/v1/platform/config/reload` does the same as
+`platform-config-reload` when no config reloader is wired.
 
 **Each operation needs the gRPC scope on every transport.** The
 reads (status, version, list and get service) need `platform:read`. List
