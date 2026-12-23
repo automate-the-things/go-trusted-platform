@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,6 +92,24 @@ func runWarmTarget(t *testing.T, failPkg string) (calls []string, out string) {
 // runWarmHarness runs the given runner parts and command under bash against
 // warmFakeGo (and the same fake as make), with the run's tags and a target of
 // two packages, and returns the go calls made and the output.
+// warmHarnessCallerVars are the variables the warm harness or its fake go
+// command reads, which a runner may export: a pool runner exports
+// CGO_ENABLED=1, and the fake go command would log every call with it.
+var warmHarnessCallerVars = []string{"CGO_ENABLED", "FAIL_PKG", "GO_LOG", "GOFLAGS", "BUILD_TAGS"}
+
+// warmHarnessEnv returns environ without warmHarnessCallerVars, so a call
+// is logged with CGO_ENABLED only when the script itself sets it.
+func warmHarnessEnv(environ []string) []string {
+	env := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(warmHarnessCallerVars, name) {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
 func runWarmHarness(t *testing.T, failPkg string, parts ...string) (calls []string, out string) {
 	t.Helper()
 	bash, err := exec.LookPath("bash")
@@ -109,7 +128,7 @@ func runWarmHarness(t *testing.T, failPkg string, parts ...string) (calls []stri
 		"select_platform_build_dir() { PLATFORM_BUILD_DIR=" + dir + "; }",
 	}, parts...), "\n")
 	cmd := exec.CommandContext(t.Context(), bash, "-c", harness)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(warmHarnessEnv(os.Environ()),
 		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"GO_LOG="+log, "FAIL_PKG="+failPkg)
 	b, err := cmd.CombinedOutput()
@@ -141,6 +160,26 @@ func TestIntegrationWarmLinksNothing(t *testing.T) {
 	require.True(t, compiled, "no `go list -e -test -export` of both packages under the run's tags; calls:\n%s", strings.Join(calls, "\n"))
 	require.True(t, vetted, "no `go vet` of both packages with WARM_VET_FLAGS under the run's tags; calls:\n%s", strings.Join(calls, "\n"))
 	require.NotContains(t, out, "WARNING")
+}
+
+// TestIntegrationWarmIgnoresCallerEnvironment runs the warm harness as a pool
+// runner does, with CGO_ENABLED=1 and RUNNER_ENVIRONMENT=self-hosted
+// exported: no call is logged with the caller's CGO_ENABLED, and the vet of
+// both packages still runs with WARM_VET_FLAGS.
+func TestIntegrationWarmIgnoresCallerEnvironment(t *testing.T) {
+	t.Setenv("CGO_ENABLED", "1")
+	t.Setenv("RUNNER_ENVIRONMENT", "self-hosted")
+	t.Setenv("GOFLAGS", "-mod=mod")
+	calls, out := runWarmTarget(t, "")
+	var vetted bool
+	for _, c := range calls {
+		require.False(t, strings.HasPrefix(c, "CGO_ENABLED="),
+			"warm_target logged the caller's CGO_ENABLED: %s; output:\n%s", c, out)
+		if c == "vet -tags integration iam -atomic -bools -buildtag -directive -errorsas -ifaceassert -nilfunc -printf -slog -stdversion -stringintconv -tests ./suite/a ./suite/b" {
+			vetted = true
+		}
+	}
+	require.True(t, vetted, "no `go vet` of both packages under a pool runner's environment; calls:\n%s", strings.Join(calls, "\n"))
 }
 
 // TestIntegrationWarmReportsFailingPackage: when one package of a target

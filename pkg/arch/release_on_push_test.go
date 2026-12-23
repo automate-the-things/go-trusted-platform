@@ -191,6 +191,7 @@ func TestReleaseAlphaNextVersion(t *testing.T) {
 		{name: "two commits whose CI ends out of order: the earlier takes the next alpha", tags: map[string][]string{"c1": {"v0.2.0-alpha"}, "c3": {"v0.2.1-alpha"}}, commit: "c2", want: "v0.2.2-alpha"},
 		{name: "a release sorts above its alpha", tags: map[string][]string{"c1": {"v0.2.1"}, "c2": {"v0.2.1-alpha"}}, commit: "c3", want: "v0.2.2-alpha"},
 		{name: "an alpha older than its release is not the last tag", tags: map[string][]string{"c1": {"v0.2.1-alpha"}, "c3": {"v0.2.1"}}, commit: "c2", want: ""},
+		{name: "a release covers the commit below a higher alpha", tags: map[string][]string{"c2": {"v0.2.0"}, "c3": {"v0.2.1-alpha"}}, commit: "c1", want: ""},
 		{name: "versions sort as numbers", tags: map[string][]string{"c1": {"v0.10.0"}, "c2": {"v0.9.0"}}, commit: "c3", want: "v0.10.1-alpha"},
 		{name: "other tags are not versions", tags: map[string][]string{"c1": {"v0.2.0", "vnext", "sdk/go/v9.0.0"}}, commit: "c2", want: "v0.2.1-alpha"},
 		{name: "no version tag fails", tags: map[string][]string{"c1": {"sdk/go/v0.1.0"}}, commit: "c2", fails: true},
@@ -250,8 +251,10 @@ func releaseHistory(t *testing.T, tags map[string][]string) (string, map[string]
 }
 
 // runReleaseAlphaNext runs the script on commit in dir and returns its
-// trimmed output. A failArg puts a git ahead on PATH that fails (exit 128)
-// every call carrying that argument and runs the real git for the rest.
+// trimmed output. A failArg puts a git ahead on PATH that runs the real git
+// for every call and then fails (exit 128) a call carrying that argument:
+// the failed call has printed its whole output first, so a script that
+// ignores the exit status reads a valid result and goes on.
 func runReleaseAlphaNext(t *testing.T, dir, commit, failArg string) (string, error) {
 	t.Helper()
 	cmd := exec.Command("bash", filepath.Join(repoRoot(t), releaseAlphaNextScript), commit)
@@ -261,7 +264,7 @@ func runReleaseAlphaNext(t *testing.T, dir, commit, failArg string) (string, err
 		realGit, err := exec.LookPath("git")
 		require.NoError(t, err)
 		bin := t.TempDir()
-		wrapper := "#!/usr/bin/env bash\nfor a in \"$@\"; do\n\tif [ \"$a\" = \"$RELEASE_FAIL_ARG\" ]; then echo \"git: failing $a\" >&2; exit 128; fi\ndone\nexec \"$RELEASE_REAL_GIT\" \"$@\"\n"
+		wrapper := "#!/usr/bin/env bash\nrc=0\n\"$RELEASE_REAL_GIT\" \"$@\" || rc=$?\nfor a in \"$@\"; do\n\tif [ \"$a\" = \"$RELEASE_FAIL_ARG\" ]; then echo \"git: failing $a\" >&2; exit 128; fi\ndone\nexit $rc\n"
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755))
 		cmd.Env = append(cmd.Env,
 			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
