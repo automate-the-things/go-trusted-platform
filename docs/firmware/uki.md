@@ -22,7 +22,6 @@ UKIs simplify secure boot by consolidating all boot components into a single sig
 | **Single Signature** | One Authenticode signature protects all boot components |
 | **Tamper Protection** | Command line is embedded and cannot be modified at boot |
 | **Simplified Boot Chain** | Firmware loads one file instead of multiple components |
-| **Measured Boot** | Single PCR measurement for entire boot payload |
 | **Distribution** | Single file to deploy, sign, and manage |
 
 ## Features
@@ -32,7 +31,7 @@ UKIs simplify secure boot by consolidating all boot components into a single sig
 | Native PE/COFF manipulation | Pure Go section patcher (`NewBuilder`); `NewObjcopyBuilder` is an alternative that drives `objcopy` |
 | Multi-architecture support | x86_64, aarch64, arm, riscv64 |
 | Section management | Add standard and custom PE sections |
-| EFI stub integration | systemd-stub is the base PE; the kernel goes in `.linux` |
+| EFI stub integration | The native builder uses systemd-stub as the base PE and puts the kernel in `.linux` |
 | SBAT support | Secure Boot Advanced Targeting metadata |
 | Parser included | Extract and inspect UKI components |
 | Authenticode compatible | Sign with `pkg/authenticode` for Secure Boot |
@@ -296,6 +295,7 @@ ukiConfig := &uki.UKI{
 Note: When `Stub` is nil, the builder reads the systemd-stub from the builder's
 stub path (see the table above); a missing file fails with a hint to install
 `systemd-efistub`. The stub is the base PE and the kernel is placed in `.linux`.
+The objcopy builder uses the kernel as the base PE and ignores `Stub`.
 
 ## Integration with Authenticode Signing
 

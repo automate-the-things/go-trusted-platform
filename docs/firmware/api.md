@@ -1,11 +1,11 @@
 # Firmware Trust — API
 
-> **Status: NORMATIVE** · Scope: firmware-trust capabilities on every transport · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: firmware-trust capabilities on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
 > One row per capability across all six transports. A transport that does not
-> carry a capability is written `MISSING — docs/13 G7`, never omitted.
+> carry a capability is written `none`, never omitted.
 
 ---
 
@@ -29,8 +29,7 @@ Secure Boot DB key so the node never holds the private key. That capability is
 complete on all six transports. Everything else is an embedded Go call, reached
 from the CLI verbs in [cli.md](cli.md).
 
-Where a row is `MISSING`, read it as "there is no service surface here", and
-then read the note under the table saying whether that is deliberate.
+`none` in a table means that the transport has no operation for the capability.
 
 ---
 
@@ -42,8 +41,8 @@ the network half of Secure Boot.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Sign a UKI / kernel-module digest with the CP DB key | `POST /api/v1/provisioning/sign` | `ConfigDeliveryService.SignDigest` | `OpProvisioningCategory` (`0xCF`) + sub `ProvisioningSubSignDigest` (`0x03`) | `provision_sign_digest` | ✅ `ServiceRegistry.ConfigDelivery` |
-| Issue the single-use nonce the sign request needs | `GET /api/v1/provisioning/config/nonce` | `ConfigDeliveryService.GetNonce` | `0xCF` + `ProvisioningSubGetNonce` (`0x01`) | `provision_get_nonce` | ✅ |
+| Sign a UKI / kernel-module digest with the CP DB key | `POST /api/v1/provisioning/sign` | `ConfigDeliveryService.SignDigest` | `OpProvisioningCategory` (`0xCF`) + sub `ProvisioningSubSignDigest` (`0x03`) | `provision_sign_digest` | `ServiceRegistry.ConfigDelivery` |
+| Issue the single-use nonce the sign request needs | `GET /api/v1/provisioning/config/nonce` | `ConfigDeliveryService.GetNonce` | `0xCF` + `ProvisioningSubGetNonce` (`0x01`) | `provision_get_nonce` | `ServiceRegistry.ConfigDelivery` |
 
 Complete on all six. The remaining config-delivery capabilities
 (`FetchConfig`, session poll/fulfil/list/get, sub-opcodes `0x02`, `0x04`–`0x07`,
@@ -83,10 +82,10 @@ platform's normal `scp`-claim path. It authenticates instead with, in order:
 
 All five are enforced **before the digest is signed**. There is no `scp`
 permission on the REST route, and gRPC `SignDigest` is pre-auth. On MCP
-`provision_sign_digest` is classified open (`""`, #304) to match: it needs no
+`provision_sign_digest` is classified open (`""`) to match: it needs no
 token, and the five checks above, made by the shared
 `configdelivery.Service`, are the whole gate. The QUIC sign sub-opcode is
-pre-auth the same way (#317).
+pre-auth the same way.
 
 Post-install the node stops using this endpoint and reaches the KMS directly:
 `install uki-rebuild` calls the platform `KeyManagementService.Sign` RPC over its
@@ -110,9 +109,17 @@ certificate through `CAService.GetCertificate`.
 | DB certificate unavailable | `ErrCertUnavailable{Cause}` |
 | Profile service missing | `ErrMissingProfileService` |
 
-Status mapping follows the platform vocabulary in
-[`docs/daemon/api.md`](../daemon/api.md) §4: invalid request → `0x01` / 400,
-not-configured → `0x02` / 404, unavailable → `0x0A` / 503, internal → `0x04` / 500.
+Status mapping of a sign request. The status bytes are those of
+[`docs/daemon/api.md`](../daemon/api.md) §4.
+
+| Error | REST | gRPC / Unix | QUIC |
+|---|---|---|---|
+| `ErrInvalidRequest`, `ErrNonceRequired`, `ErrNonceExpired`, `ErrEKCertParseFailed` | 400 | `InvalidArgument` | `0x09` |
+| `ErrEABValidationFailed`, `ErrEKCertRequired`, `ErrEKCertMismatch`, `ErrEABProfileMismatch` | 403 | `PermissionDenied` | `0x07` |
+| `ErrRemoteSignNotConfigured` | 409 | `FailedPrecondition` | `0x01` |
+| `ErrSignerUnavailable` | 503 | `Unavailable` | `0x0A` |
+| `ErrMissingProfileService` | 500 | `Unavailable` | `0x0A` |
+| anything else | 500 | `Internal` | `0x04` |
 
 Pagination does not apply — the result set is a single signature.
 
@@ -122,25 +129,26 @@ Pagination does not apply — the result set is a single signature.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Read firmware Secure Boot state (efivarfs) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uefi.ReadSecureBootStatus()` / `ReadSecureBootStatusFromDir(dir)` |
-| Report Setup Mode | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uefi.IsSetupMode()` |
-| Report Secure Boot enforced | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uefi.SecureBootEnabled()` |
-| Report efivarfs availability | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uefi.EfivarsAvailable()` / `firmware.IsAvailable()` |
-| Enroll PK/KEK/db into live firmware | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uefi.EnrollKeysToEfivars(...)` / `...Dir(...)` |
-| Verify a signed UKI against the db certificate | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uefi.VerifySignedUKI(...)` |
-| Enroll PK/KEK/db into an OVMF NVRAM file | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uefi.NewSecureBootEnroller(...).EnrollKeys(ctx)` |
-| Read OVMF enrollment status | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(*uefi.SecureBootEnroller).GetEnrollmentStatus()` |
-| Read / write an arbitrary EFI variable | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `firmware.ReadVariable` / `WriteVariable` / `DeleteVariable` / `ListVariables` / `GetVariable` / `SetVariable` |
-| Set / read the `TRUSTED_PLATFORM` marker | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `firmware.SetTrustedPlatform` / `ClearTrustedPlatform` / `GetTrustedPlatform` / `IsTrustedPlatform`; also `(*uefi.SecureBootEnroller).SetPlatformInfo` / `GetPlatformInfo` |
+| Read firmware Secure Boot state (efivarfs) | none | none | none | none | `uefi.ReadSecureBootStatus()` / `ReadSecureBootStatusFromDir(dir)` |
+| Report Setup Mode | none | none | none | none | `uefi.IsSetupMode()` |
+| Report Secure Boot enforced | none | none | none | none | `uefi.SecureBootEnabled()` |
+| Report efivarfs availability | none | none | none | none | `uefi.EfivarsAvailable()` / `firmware.IsAvailable()` |
+| Enroll PK/KEK/db into live firmware | none | none | none | none | `uefi.EnrollKeysToEfivars(...)` / `...Dir(...)` |
+| Verify a signed UKI against the db certificate | none | none | none | none | `uefi.VerifySignedUKI(...)` |
+| Enroll PK/KEK/db into an OVMF NVRAM file | none | none | none | none | `uefi.NewSecureBootEnroller(...).EnrollKeys(ctx)` |
+| Read OVMF enrollment status | none | none | none | none | `(*uefi.SecureBootEnroller).GetEnrollmentStatus()` |
+| Read / write an arbitrary EFI variable | none | none | none | none | `firmware.ReadVariable` / `WriteVariable` / `DeleteVariable` / `ListVariables` / `GetVariable` / `SetVariable` |
+| Set / read the `TRUSTED_PLATFORM` marker | none | none | none | none | `firmware.SetTrustedPlatform` / `ClearTrustedPlatform` / `GetTrustedPlatform` / `IsTrustedPlatform`; also `(*uefi.SecureBootEnroller).SetPlatformInfo` / `GetPlatformInfo` |
 
-**Every `MISSING` in this table is deliberate for the write rows and a real gap
-for the read rows.** Enrolling keys or writing an EFI variable over a network is
-the remote-brick primitive this feature refuses to build. *Reading* firmware
-state — Setup Mode, Secure Boot enforced, the db/dbx contents — is not dangerous
-and has an obvious fleet use: a control plane cannot currently ask a node
-"are you enforcing Secure Boot, and against which certificates?" over any
-transport. It is recorded as a gap so it is a tracked debt rather than an
-assumption.
+Enrolling keys or writing an EFI variable over a network is the remote-brick
+primitive this feature refuses to build. Reading firmware state — Setup Mode,
+Secure Boot enforced, the db/dbx contents — has no transport operation either: a
+control plane cannot ask a node over any transport whether it enforces Secure
+Boot, or against which certificates.
+
+The OVMF rows are about a direct call. A VM created with Secure Boot on gets its
+own NVRAM file with keys enrolled as part of VM creation; see
+[`docs/vtpm/`](../vtpm/).
 
 Note also that the two `TRUSTED_PLATFORM` writers use **different vendor
 GUIDs** ([engineering.md](engineering.md) §2.4), so a reader of one will not see
@@ -152,18 +160,18 @@ the other.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Generate PK / KEK / DB keypairs and self-signed certificates | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `secureboot.NewXKMSManager(...).GenerateAll(ctx)` (and the per-role `GeneratePlatformKey` / `GenerateKeyExchangeKey` / `GenerateDatabaseKey`) |
-| Report whether Secure Boot keys already exist | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(*secureboot.XKMSManager).KeysExist()` |
-| Resolve the on-disk key/certificate paths | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(*secureboot.XKMSManager).GetKeyPaths()` |
-| Obtain a `crypto.Signer` for PK / KEK / DB | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(*secureboot.XKMSManager).GetSigner(ctx, keyType)` |
-| Construct a KMS-resident DB signer (hash-signing) | see §2 | see §2 | see §2 | see §2 | ✅ `secureboot.NewKMSSigner(ctx, kms, ca, keyURI, certURI)` |
-| Generate the stable kernel module-signing key | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `secureboot.GenerateModuleSigningKey(ctx, cfg)` |
-| Load the module-signing key back | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `secureboot.LoadModuleSigningKey(path)` |
+| Generate PK / KEK / DB keypairs and self-signed certificates | none | none | none | none | `secureboot.NewXKMSManager(...).GenerateAll(ctx)` (and the per-role `GeneratePlatformKey` / `GenerateKeyExchangeKey` / `GenerateDatabaseKey`) |
+| Report whether Secure Boot keys already exist | none | none | none | none | `(*secureboot.XKMSManager).KeysExist()` |
+| Resolve the on-disk key/certificate paths | none | none | none | none | `(*secureboot.XKMSManager).GetKeyPaths()` |
+| Obtain a `crypto.Signer` for PK / KEK / DB | none | none | none | none | `(*secureboot.XKMSManager).GetSigner(ctx, keyType)` |
+| Construct a KMS-resident DB signer (hash-signing) | see §2 | see §2 | see §2 | see §2 | `secureboot.NewKMSSigner(ctx, kms, ca, keyURI, certURI)` |
+| Generate the stable kernel module-signing key | none | none | none | none | `secureboot.GenerateModuleSigningKey(ctx, cfg)` |
+| Load the module-signing key back | none | none | none | none | `secureboot.LoadModuleSigningKey(path)` |
 
 The generic key-management surface (`KeyManagementService.Sign`, key create,
 list, rotate) **is** on the transports and is documented in
-[`docs/kms/`](../kms/). What is missing here is a *Secure Boot–shaped* wrapper
-over it — "generate this platform's PK/KEK/DB set" is not an RPC.
+[`docs/kms/`](../kms/). There is no Secure Boot wrapper over it: "generate this
+platform's PK/KEK/DB set" is not an RPC.
 
 ---
 
@@ -171,24 +179,21 @@ over it — "generate this platform's PK/KEK/DB set" is not an RPC.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Build a UKI (native Go PE patcher) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uki.NewBuilder(logger).BuildFile(u, path)` / `.Build(u, w)` |
-| Build a UKI (objcopy) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uki.NewObjcopyBuilder(logger)` |
-| Add a custom PE section | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(UKIBuilder).AddSection(name, data)` |
-| Select target architecture | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(UKIBuilder).SetArchitecture(arch)` |
-| Parse a UKI | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `uki.NewParser(logger).ParseFile(path)` / `.Parse(r)` |
-| List UKI sections | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(UKIParser).ListSections(r)` |
-| Extract one UKI section | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(UKIParser).ExtractSection(r, name)` |
-| Authenticode-sign a PE/COFF file | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `authenticode.NewSigner(ctx, opts).SignFile(in, out)` / `.Sign(r, w)` |
-| Verify an Authenticode signature | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(Authenticode).VerifyFile(path)` / `.Verify(r)` |
-| Extract the embedded signing certificate | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(Authenticode).ExtractCertificateFile(path)` / `.ExtractCertificate(r)` |
-| Read the signing time from a signed PE | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `authenticode.SigningTime(r)` |
-| RFC 3161 timestamping | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `SignerOptions.TimestampURL` — the token is embedded as the SPC RFC 3161 unauthenticated attribute and checked by `Verify`; a TSA that cannot stamp fails signing with `*TimestampError` |
+| Build a UKI (native Go PE patcher) | none | none | none | none | `uki.NewBuilder(logger).BuildFile(u, path)` / `.Build(u, w)` |
+| Build a UKI (objcopy) | none | none | none | none | `uki.NewObjcopyBuilder(logger)` |
+| Add a custom PE section | none | none | none | none | `(UKIBuilder).AddSection(name, data)` |
+| Select target architecture | none | none | none | none | `(UKIBuilder).SetArchitecture(arch)` |
+| Parse a UKI | none | none | none | none | `uki.NewParser(logger).ParseFile(path)` / `.Parse(r)` |
+| List UKI sections | none | none | none | none | `(UKIParser).ListSections(r)` |
+| Extract one UKI section | none | none | none | none | `(UKIParser).ExtractSection(r, name)` |
+| Authenticode-sign a PE/COFF file | none | none | none | none | `authenticode.NewSigner(ctx, opts).SignFile(in, out)` / `.Sign(r, w)` |
+| Verify an Authenticode signature | none | none | none | none | `(Authenticode).VerifyFile(path)` / `.Verify(r)` |
+| Extract the embedded signing certificate | none | none | none | none | `(Authenticode).ExtractCertificateFile(path)` / `.ExtractCertificate(r)` |
+| Read the signing time from a signed PE | none | none | none | none | `authenticode.SigningTime(r)` |
+| RFC 3161 timestamping | none | none | none | none | `SignerOptions.TimestampURL` — the token is embedded as the SPC RFC 3161 unauthenticated attribute and checked by `Verify`; a TSA that cannot stamp fails signing with `*TimestampError` |
 
-These are file-manipulation operations over local paths. There is no sensible
-RPC shape for "build a UKI from `/boot/vmlinuz`" that does not amount to shipping
-a kernel over the wire, so the absence is not a gap in the same sense as §3's
-read rows. It is still recorded as `MISSING` so nobody has to re-derive that
-conclusion.
+These operations work on local files. An RPC for "build a UKI from
+`/boot/vmlinuz`" would have to send a kernel over the wire, so there is none.
 
 ---
 
@@ -196,37 +201,17 @@ conclusion.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Sign a kernel module in place | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `modulesign.SignModule(koPath, signer, cert)` |
-| Build the detached CMS + kernel trailer only | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `modulesign.BuildModuleSignature(content, signer, cert)` |
-| Enumerate modules under `<rootfs>/lib/modules/<kver>` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `modulesign.EnumerateModules(rootfs, kver)` |
+| Sign a kernel module in place | none | none | none | none | `modulesign.SignModule(koPath, signer, cert)` |
+| Build the detached CMS + kernel trailer only | none | none | none | none | `modulesign.BuildModuleSignature(content, signer, cert)` |
+| Enumerate modules under `<rootfs>/lib/modules/<kver>` | none | none | none | none | `modulesign.EnumerateModules(rootfs, kver)` |
 
-There is also **no CLI verb** for any of these ([cli.md](cli.md) §7). The only
-production callers of `pkg/modulesign` today are the integration tests; in-tree
-modules are signed by the kernel build itself via `CONFIG_MODULE_SIG_ALL`.
-Out-of-tree module signing is a complete library with no operator-facing
-surface — **PLANNED**.
+There is also **no CLI verb** for any of these. `pkg/modulesign` is a library
+for out-of-tree modules; only the integration tests call it. In-tree modules are
+signed by the kernel build itself via `CONFIG_MODULE_SIG_ALL`.
 
 ---
 
-## 7. Capabilities that do not exist anywhere
-
-Recorded because the legacy documents in this folder describe them and an agent
-must be able to tell "not exposed" from "not built".
-
-| Capability | Status |
-|---|---|
-| Sign, flash, attest or OTA-update AVR firmware | **Not implemented.** `pkg/ota` and `pkg/avr` do not exist; `pkg/firmware` holds only `pkg/firmware/avr/attestation` ([avr-attestation.md](avr-attestation.md)), with no sign, flash or OTA path |
-| Raspberry Pi OTP secure boot, boot-chain signing, A/B OTA | **Not implemented.** `pkg/rpi` does not exist |
-| Android / GrapheneOS fastboot, AVB 2.0, hardware attestation | **Not implemented.** `pkg/android` does not exist |
-| Firmware encryption (AES-128-CTR), ATECC608A support | **Not implemented** |
-| A `firmware:` configuration section | **Not implemented** |
-
-All PLANNED. See [architecture.md](architecture.md) §8–§9 and the legacy
-ROADMAP.md.
-
----
-
-## 8. Versioning and deprecation
+## 7. Versioning and deprecation
 
 REST under `/api/v1`; gRPC package `platform.v1`; QUIC `ProtocolVersion 0x01`.
 Nothing in this feature is deprecated. The QUIC provisioning surface is
@@ -236,7 +221,7 @@ provisioning operation means adding a sub-opcode, not a top-level opcode.
 
 ---
 
-## 9. Related
+## 8. Related
 
 - [`docs/daemon/api.md`](../daemon/api.md) — transports, frame constants, the
   canonical QUIC opcode table, and the status-byte vocabulary

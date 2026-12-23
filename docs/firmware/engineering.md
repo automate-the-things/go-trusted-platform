@@ -1,11 +1,8 @@
 # Firmware Trust — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/uefi/`, `pkg/uefi/firmware/`, `pkg/secureboot/`, `pkg/uki/`, `pkg/authenticode/`, `pkg/modulesign/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/uefi/`, `pkg/uefi/firmware/`, `pkg/secureboot/`, `pkg/uki/`, `pkg/authenticode/`, `pkg/modulesign/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every identifier below was grepped in this repository on 2026-08-18. Nothing
-> here is aspirational; PLANNED surface is labelled as such.
 
 ---
 
@@ -15,13 +12,13 @@
 
 | File | Holds |
 |---|---|
-| `types.go` | `EFITime`, `FirmwareVolumeHeader`, `VariableStoreHeader`, `Variable`, `SignatureList`, `SignatureData`; the `Attr*` / `Fvb*` / `VarState*` constants; `SecureBootAttributes` |
+| `types.go` | `EFITime`, `FirmwareVolumeHeader`, `FvBlockMapEntry`, `VariableStoreHeader`, `Variable`, `SignatureList`, `SignatureData`; the `Attr*` / `Fvb*` / `VarState*` constants; `SecureBootAttributes`; the sentinel error set |
 | `guid.go` | `GUID`, `NewGUID`, `ParseGUID`, `MustParseGUID`, `GUIDFromBytes`, `GUIDSize`, and the well-known GUID table |
 | `esl.go` | `EFI_SIGNATURE_LIST` encode/decode |
 | `nvram.go` | Firmware-volume and variable-store parsing over an `OVMF_VARS.fd` file |
 | `enrollment.go` | `SecureBootEnroller` — the **NVRAM-file** enrollment path, plus `EnrollmentStatus` and the `TRUSTED_PLATFORM` record |
-| `efivars_enroll.go` | The **live-firmware** enrollment path, `EfivarsPath`, the Setup-Mode guards, `UKIVerifier` and `VerifySignedUKI` |
-| `efivars_status.go` | `SecureBootStatus`, `SignatureDatabase`, and the efivarfs read side |
+| `efivars_enroll.go` | The **live-firmware** enrollment path, `EfivarsPath`, the Setup-Mode guards, `UKIVerifier` and `VerifySignedUKI`, `ErrEnrollWrite`, `ErrUKIVerify` |
+| `efivars_status.go` | `SecureBootStatus`, `SignatureDatabase`, `ReadDBCertificates`, `ErrEfivarRead`, and the efivarfs read side |
 | `errors.go` | `MessageError`, `SentinelCauseError`, `WrappedError` |
 
 ### `pkg/uefi/firmware` — raw runtime variable access
@@ -35,14 +32,16 @@ individual-variable level. `pkg/uefi` does the Secure Boot semantics;
 | File | Holds |
 |---|---|
 | `keychain.go` | `XKMSManager`, `XKMSConfig`, `BackendType`, key generation and export |
-| `kms_signer.go` | `NewKMSSigner`, `FetchKMSCertificate`, `KMSKeyID` — KMS hash-signing over the platform client |
+| `kms_signer.go` | `NewKMSSigner`, `NewKMSKeySigner`, `FetchKMSCertificate`, `KMSKeyID`, the certificate pin — KMS hash-signing over the platform client |
 | `modulekey.go` | `GenerateModuleSigningKey`, `LoadModuleSigningKey`, `ModuleSigningKey` |
 | `types.go` | `KeyType`, `KeyPaths`, `ResignMode*`, the sentinel error set |
-| `errors.go` | `MessageError`, `SentinelCauseError`, `WrappedError` |
+| `ski.go`, `ski_fips.go` | The subject key identifier, one file per build mode |
+| `errors.go` | `MessageError`, `SentinelCauseError`, `WrappedError`, and the typed module-key and KMS errors |
 
 ### `pkg/uki` — boot payload construction
 
-`uki.go` (types and interfaces), `builder.go` (native Go PE patcher),
+`uki.go` (types and interfaces), `arch.go` (stub path and boot file name per
+architecture), `sign_kernel.go` (`SignKernel`), `builder.go` (native Go PE patcher),
 `builder_objcopy.go` (objcopy path), `parser.go`, `pe.go` (PE patcher and its
 typed errors), `errors.go`.
 
@@ -50,7 +49,8 @@ typed errors), `errors.go`.
 
 `authenticode.go` (the `Authenticode` interface and `Signer`), `pe.go` (PE
 parsing, digest computation, PKCS#7 encode/decode, signature embedding),
-`errors.go`.
+`filesigner.go` (`NewCryptoSigner`, `NewFileSigner`, key and certificate
+loading), `timestamp.go` (RFC 3161 timestamps), `errors.go`.
 
 ### `pkg/modulesign` — kernel module signing
 
@@ -170,6 +170,8 @@ func VerifySignedUKI(verifier UKIVerifier, ukiPath string, dbCert *x509.Certific
 
 func ReadSecureBootStatus() (*SecureBootStatus, error)
 func ReadSecureBootStatusFromDir(dir string) (*SecureBootStatus, error)
+func ReadDBCertificates() ([]*x509.Certificate, error)
+func ReadDBCertificatesFromDir(dir string) ([]*x509.Certificate, error)
 
 type SecureBootStatus struct {
     EfivarsAvailable, SetupMode, SecureBoot, UserMode bool
@@ -186,8 +188,8 @@ type SignatureDatabase struct {
 }
 ```
 
-`UKIVerifier` is deliberately a two-method interface: it is satisfied by
-`*authenticode.Signer`, and accepting it keeps `pkg/uefi` free of any keystore or
+`UKIVerifier` is a two-method interface: every `authenticode.Authenticode`
+satisfies it, and accepting it keeps `pkg/uefi` free of any keystore or
 SDK dependency.
 
 ### 2.4 `pkg/uefi/firmware` — raw runtime variables
@@ -224,14 +226,13 @@ func IsTrustedPlatform() bool
 the GUID, so short names such as `Boot0000` are listed; directories and
 names without a valid GUID are skipped.
 
-> **Defect: two different `TRUSTED_PLATFORM` variables.**
+> **There are two different `TRUSTED_PLATFORM` variables.**
 > `uefi.TrustedPlatformGUID` is `F47E4B3D-8C21-4A9F-B6E5-1D2C3E4F5A6B`;
 > `firmware.TrustedPlatformGUID` is `F47DE8A7-8E5B-4F4A-A73C-6D8F2E1B9C54`.
 > `SecureBootEnroller.SetPlatformInfo` writes a pipe-delimited
 > `VERSION|BUILD_DATE|GIT_COMMIT` record under the first;
 > `firmware.SetTrustedPlatform` writes the literal `true` under the second.
-> A reader of one will not find the other. Raised as an owner question; not
-> resolved by picking one here.
+> A reader of one does not find the other.
 
 `uefi.TrustedPlatformGUID` is also the owner GUID stamped into every enrolled
 Secure Boot `EFI_SIGNATURE_LIST` (`secureBootKeyOwnerGUID`). The owner GUID is
@@ -287,16 +288,22 @@ type KeyPaths struct { PKCert, KEKCert, DBCert, PKKey, KEKKey, DBKey string }
 ```go
 type KMSSignClient interface { Sign(ctx, *platformv1.SignRequest, ...grpc.CallOption) (*platformv1.SignResponse, error) }
 type CertificateGetter interface { GetCertificate(ctx, *platformv1.GetCertificateRequest, ...grpc.CallOption) (*platformv1.GetCertificateResponse, error) }
+type CABundleGetter interface { GetCABundle(ctx, *platformv1.GetCABundleRequest, ...grpc.CallOption) (*platformv1.GetCABundleResponse, error) }
 
 func NewKMSSigner(ctx context.Context, kms KMSSignClient, ca CertificateGetter, keyURI, certURI string) (crypto.Signer, *x509.Certificate, error)
+func NewKMSKeySigner(kms KMSSignClient, keyURI string, public crypto.PublicKey) (crypto.Signer, error)
 func FetchKMSCertificate(ctx context.Context, ca CertificateGetter, ref string) (*x509.Certificate, error)
 func KMSKeyID(ref string) string
 ```
 
-`platform.Client.KMS()` and `.CA()` satisfy the two interfaces, so the node
+`platform.Client.KMS()` satisfies the first interface and `.CA()` the other two, so the node
 (IDevID mTLS) and an operator's build (its own client) use the same signer. The
-certificate is fetched by `cert-uri`, or by the key id when `cert-uri` is empty;
-`Sign` sends the Authenticode digest with `PreHashed` set.
+certificate is fetched by `cert-uri`, or by the key id when `cert-uri` is empty.
+A `cert-uri` of the form `kms://<ref>#sha256=<fingerprint>` pins the
+certificate: one whose DER has another SHA-256 fingerprint is refused. The pin
+is optional. `NewKMSKeySigner` is for a key that has no certificate yet: the
+caller passes the public key. `Sign` sends the digest with `PreHashed` set, and
+refuses RSA-PSS (`ErrKMSPSSUnsupported`).
 
 ```go
 const (
@@ -334,7 +341,7 @@ type UKI struct {
     Initramfs  io.Reader   // required
     Cmdline    string      // required
     OSRelease  string
-    Stub       io.Reader   // nil -> DefaultStubPath
+    Stub       io.Reader   // nil -> the builder's default stub
     Microcode  io.Reader
     Splash     io.Reader
     DeviceTree io.Reader
@@ -343,6 +350,7 @@ type UKI struct {
 func (u *UKI) Validate() error
 func (u *UKI) Close() error
 func FromFiles(kernelPath, initramfsPath, cmdline string) (*UKI, error)
+func OpenKernel(path string) (io.ReadCloser, error)
 
 type Section struct { Name string; Data []byte }
 
@@ -368,7 +376,26 @@ const DefaultStubPath = "/usr/lib/systemd/boot/efi/linuxx64.efi.stub"
 
 type Architecture string
 const ( ArchX86_64 = "x86_64"; ArchAArch64 = "aarch64"; ArchARM = "arm"; ArchRISCV64 = "riscv64" )
+
+func StubPath(arch Architecture) (string, error)
+func BootFileName(arch Architecture) (string, error)
+func ParseArchitecture(name string) (Architecture, error) // "" -> x86_64; accepts amd64, arm64
+func HostArchitecture() Architecture
+
+type FileSigner interface { SignFile(inputPath, outputPath string) error }
+func SignKernel(src, dst string, signer FileSigner) error
 ```
+
+With no `Stub`, `NewBuilder` reads the systemd-stub of the architecture it runs
+on; another architecture needs `Stub` set. The objcopy builder reads no
+stub: the kernel is its base PE.
+
+| Architecture | Stub (`StubPath`) | Boot file (`BootFileName`) |
+|---|---|---|
+| `x86_64` | `/usr/lib/systemd/boot/efi/linuxx64.efi.stub` | `BOOTX64.EFI` |
+| `aarch64` | `/usr/lib/systemd/boot/efi/linuxaa64.efi.stub` | `BOOTAA64.EFI` |
+| `arm` | `/usr/lib/systemd/boot/efi/linuxarm.efi.stub` | `BOOTARM.EFI` |
+| `riscv64` | `/usr/lib/systemd/boot/efi/linuxriscv64.efi.stub` | `BOOTRISCV64.EFI` |
 
 ### 2.7 `pkg/authenticode`
 
@@ -392,6 +419,7 @@ type SignerOptions struct {
 }
 
 func NewSigner(ctx context.Context, opts *SignerOptions) (Authenticode, error)
+func NewVerifier(ctx context.Context, logger *logging.Logger) Authenticode // verify and extract only
 func (s *Signer) Public() crypto.PublicKey
 func SigningTime(input io.Reader) (time.Time, error)
 ```
@@ -436,10 +464,11 @@ issuer + serial against its keyring.
 
 ## 3. Invariants
 
-1. **`db` → `KEK` → `PK`, PK last, in both enrollment paths.** `enrollKeysToDir`
+1. **Live enrollment writes `db` → `KEK` → `PK`, PK last.** `enrollKeysToDir`
    writes in that order; `runEnroll` reports `EnrollOrder: ["db","KEK","PK"]`.
    Writing PK is the step that arms enforcement, so any earlier failure leaves a
-   bootable node.
+   bootable node. The NVRAM-file path sets all three in memory and saves the file
+   once, so a failure there leaves the file as it was.
 2. **Live enrollment requires Setup Mode.** `EnrollKeysToEfivarsDir` stats the
    directory (`ErrEfivarsUnavailable`) and reads `SetupMode`
    (`ErrNotSetupMode`) before writing anything. A stray call is a no-op, never a
@@ -475,8 +504,9 @@ issuer + serial against its keyring.
     (`IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ`) — deliberately **not**
     `IMAGE_SCN_ALIGN_1BYTES`, which is object-file-only and makes some UEFI PE
     loaders reject the image.
-12. **`BuildFile` fsyncs.** FAT32 on real SATA SSDs loses data without it. It
-    also chmods `0755` and removes the output on any build failure.
+12. **The native builder's `BuildFile` fsyncs.** FAT32 on real SATA SSDs loses
+    data without it. The objcopy builder does not. Both chmod the output to
+    `0755` and remove it when the build fails.
 13. **Module signing is atomic.** `atomicWrite` writes a temp file in the same
     directory, chmods to the original mode, and renames over the target; the temp
     file is removed on any failure.
@@ -538,10 +568,13 @@ Declared and **never returned** by non-test code: `ErrKeysNotFound`,
 Typed: `ErrModuleKeyExists{Path}`, `ErrModuleKeyNotFound{Path, Err}`,
 `ErrModuleKeyMalformed{Path, Reason}`, and for the KMS signer
 `KMSKeyRefError{KeyURI}`, `KMSCertificateError{Ref, Err}`,
-`KMSSignError{KeyID, Err}`, `UnsupportedHashError{Hash}`.
+`KMSPublicKeyError{KeyID}`, `KMSSignError{KeyID, Err}`,
+`UnsupportedHashError{Hash}`, `CertPinError{Ref, Want, Got}`,
+`CertPinFormatError{CertURI}`, and the sentinel `ErrKMSPSSUnsupported`.
 
 **`NewKMSSigner` fails closed**: a key URI that names no KMS key, a certificate
-the CA cannot return or parse, an empty signature and a hash the KMS cannot carry
+the CA cannot return or parse, a certificate that does not match its pin, an
+RSA-PSS request, an empty signature and a hash the KMS cannot carry
 are each a typed error — never a fall-back to a local key.
 
 ### `pkg/modulesign`
@@ -554,7 +587,8 @@ are each a typed error — never a fall-back to a local key.
 
 ### `pkg/uki`
 
-`ErrInvalidPE`, `ErrNoHeaderSpace`, `ErrSectionNameTooLong`, plus
+`ErrInvalidPE`, `ErrNoHeaderSpace`, `ErrSectionNameTooLong`,
+`UnsupportedArchitectureError{Arch}`, plus
 `MessageError`, `WrappedError`, and `CommandOutputError` (an external-command
 failure with captured output or a remediation hint — for example
 "install systemd-efistub package" when the stub is missing).
@@ -563,6 +597,10 @@ failure with captured output or a remediation hint — for example
 
 `TimestampError{URL, Reason, Err}` — the TSA could not stamp the signature
 (unreachable, refused, or its token did not verify); `Sign` writes nothing.
+`KeyFileError` (with its `KeyFileStage`) and `CertFileError` — a key or
+certificate file could not be loaded; `KeyCertMismatchError` — the certificate
+does not certify the key; `ErrSignerCertificateNotFound{SerialNumber}` — the
+signature names a certificate it does not carry.
 Everything else is `MessageError` / `WrappedError`. Verification failures
 surface as `"Authenticode digest mismatch"`, `"PE file is not signed"`, or a
 wrapped `"cryptographic signature verification failed"` or
@@ -571,14 +609,14 @@ wrapped `"cryptographic signature verification failed"` or
 ### CLI errors
 
 `pkg/cli/commands/secureboot`: `ErrCertificateLoad{Role, Path, Cause}`,
-`ErrUKINotFound{Path}`, `ErrVerifierBuild{Cause}`, `ErrEnforceIncomplete{Reason}`,
-`ErrVerifyOnlyBackend{Operation}`, `ErrNotPEMCertificate{Path}`.
+`ErrUKINotFound{Path}`, `ErrEnforceIncomplete{Reason}`,
+`ErrNotPEMCertificate{Path}`.
 
-`pkg/cli/commands/authenticode`: `ErrDaemonConnectionRequired`,
-`ErrReadKeyFailed`, `ErrDecodeKeyFailed`, `ErrParseKeyFailed`,
-`ErrReadCertificateFailed`, `ErrDecodeCertificateFailed`,
-`ErrParseCertificateFailed`, `ErrCreateSignerFailed`, `ErrSignFileFailed`,
-`ErrVerifyFileFailed`, `ErrKeyNotSigner`, `ErrNotImplemented{Operation}`.
+`pkg/cli/commands/authenticode`: `ErrDaemonConnectionRequired{Operation}`,
+`ErrReadKeyFailed{Path, Reason}`, `ErrDecodeKeyFailed{Path}`,
+`ErrParseKeyFailed{Reason}`, `ErrReadCertificateFailed{Path, Reason}`,
+`ErrParseCertificateFailed{Reason}`, `ErrCreateSignerFailed{Reason}`,
+`ErrSignFileFailed{Input, Reason}`, `ErrVerifyFileFailed{Input, Reason}`.
 
 `pkg/provisioning/configdelivery` (the remote-signing path):
 `ErrInvalidRequest{Reason}`, `ErrNonceRequired`, `ErrMissingProfileService`,
@@ -630,7 +668,7 @@ supplies `cn` and `store` — plus:
 | Field | Meaning |
 |---|---|
 | `key-uri` | `kms://<path>` or `file://<path>`. Any other scheme is rejected |
-| `cert-uri` | Companion certificate reference, same scheme rule |
+| `cert-uri` | Companion certificate reference, same scheme rule. A `kms://` reference may end in `#sha256=<fingerprint>`, which pins the certificate |
 
 Validation rules, in order: `resign-mode` must be `remote` or `local`;
 `db.key-uri` must be non-empty; when `enforce` is set, `pk.key-uri` and
@@ -670,11 +708,14 @@ variables `FIPS_KERNEL_IMAGE`, `FIPS_MODULES_TAR`, `FIPS_MODULE_SIGNING_KEY`.
 | `installer.DefaultModulesDir` | `/lib/modules` |
 | `installer.DefaultBootDir` | `/boot` |
 | `installer.DefaultKernelCmdlinePath` | `/etc/kernel/cmdline` |
-| `uki.DefaultStubPath` | `/usr/lib/systemd/boot/efi/linuxx64.efi.stub` |
+| `uki.DefaultStubPath` | `/usr/lib/systemd/boot/efi/linuxx64.efi.stub` (the x86_64 stub; §2.6 lists the others) |
 | `uefi.EfivarsPath` / `firmware.EfiVarsPath` | `/sys/firmware/efi/efivars` |
 | `iso.SecureBootKeysISODirName` | `secure-boot-keys` |
 | `iso.SecureBootKeysMediaDir` | `/media/cdrom/secure-boot-keys` |
 | module-signing key default | `$HOME/.trusted-platform/secure-boot/module-signing-key.pem` |
+
+`installer.ESPUKIPathFor` gives the ESP path for an architecture, with the boot
+file name of §2.6; `DefaultESPUKIPath` is the x86_64 one.
 
 Install-media probe order for pre-baked keys: `/media/cdrom`, `/media/usb`,
 `/mnt/cdrom`. OVMF template probe order:
@@ -728,21 +769,20 @@ PEM bundle → `0600`, its parent directory `0700`. Built UKI → `0755`.
 
 | Layer | Location | In `make test`? | Covers |
 |---|---|---|---|
-| Unit | `pkg/uefi/*_test.go` | **yes** | GUID round-trip, ESL encode/parse, NVRAM parse/serialise, enrollment ordering, efivars enroll payload bytes, status parsing |
+| Unit | `pkg/uefi/*_test.go` | **yes** | GUID round-trip, ESL encode/parse, NVRAM parse/serialise, enrollment into the store, efivars enrollment order and payload bytes, status parsing |
 | Unit | `pkg/secureboot/*_test.go` | **yes** | Key generation, key paths, re-sign mode, KMS signer (fake KMS and CA clients), module-key generate/load/malformed |
-| Unit | `pkg/authenticode/authenticode_test.go` | **yes** | Sign/verify round-trip, certificate extraction, constructor validation |
+| Unit | `pkg/authenticode/*_test.go` | **yes** | Sign/verify round-trip, certificate extraction, constructor validation, key and certificate files, in-place signing, timestamps |
 | Unit | `pkg/modulesign/*_test.go` | **yes** | CMS envelope, trailer, compression codecs, guards, error paths |
 | Unit | `pkg/uefi/firmware/*_test.go` | **no** — excluded | Raw variable read/write/delete/list and the `TRUSTED_PLATFORM` marker against a temp-dir efivarfs root with a fake `chattr`; never `/sys` or the host `chattr` |
 | Unit | `pkg/uki/*_test.go` | **no** — excluded | PE patching, section ordering, parser, helpers |
-| Unit | `pkg/cli/commands/secureboot/secureboot_test.go` | **no** — excluded | Verb wiring, flags, the guard pipeline with an injected `uefi.UKIVerifier` |
+| Unit | `pkg/cli/commands/secureboot/*_test.go` | **yes** | Verb wiring, flags, the guard pipeline with an injected `uefi.UKIVerifier` |
 | Integration | `test/integration/secureboot/` | separate target | The whole chain against real external verifiers and real firmware |
 | Integration (hardware) | `test/integration/secureboot/hardware/` | separate target | Opt-in, run **on the target node** |
 
-**Three of this feature's packages are excluded from the default sweep.**
-`TEST_EXCLUDE` in the `Makefile` names `pkg/uefi/firmware$`, `pkg/uki$` and
-`pkg/cli/commands` (the whole tree). Their tests exist and pass when run
-directly — `go test ./pkg/uki/...` — but a green `make test` says nothing about
-them. Note that `pkg/uefi` itself is **not** excluded; only its `firmware`
+**Two of this feature's packages are excluded from the default sweep.**
+`TEST_EXCLUDE` in the `Makefile` names `pkg/uefi/firmware$` and `pkg/uki$`. Run
+their tests directly, for example `go test ./pkg/uki/...`; a green `make test`
+says nothing about them. Note that `pkg/uefi` itself is **not** excluded; only its `firmware`
 subpackage is.
 
 Integration entry points: `make integration-test-secureboot` and
@@ -776,10 +816,6 @@ commit workflow.
 **The FIPS-kernel test consumes prebuilt artefacts** (the kernel takes hours to
 build) and fails with a typed setup error when they are absent, which is why the
 `secureboot` target is excluded from the `all` integration sweep.
-
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide, not only here.
 
 ---
 
@@ -815,7 +851,7 @@ No metric names are defined for this feature.
 ## 9. Related
 
 - [architecture.md](architecture.md) — boundaries, trust model, rejected alternatives
-- [api.md](api.md) — the transport matrix, including everything that is `MISSING`
+- [api.md](api.md) — the transport matrix
 - [cli.md](cli.md) · [user.md](user.md)
 - [`docs/ima/engineering.md`](../ima/engineering.md) — the PCR 10 half
 - [`docs/attestation/`](../attestation/) · [`docs/installer/`](../installer/) ·
