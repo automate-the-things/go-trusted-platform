@@ -128,40 +128,24 @@ Addresses and VLANs in these examples follow
 same node: every zone's VLAN and subnet is derived from it, so gatewayd and
 platformd agree on the numbering without a per-VLAN list.
 
-NAT may translate to one address (`external-ip`) or, for a gateway with more
-than one ISP uplink, to one pool per uplink. `nat:` is a key under `gateway:`:
+NAT translates to one address, `external-ip`. `nat:` is a key under `gateway:`:
 
 ```yaml
 nat:
   enabled: true
+  external-ip: 198.51.100.4             # required
   internal-cidr: 10.4.6.0/24
+  uplink-port: eth6                     # OVS port; defaults to the first uplink
   port-range-start: 1024
   port-range-end: 65535
   max-sessions: 65536                   # required, above 0
-  uplinks:
-    - name: ispa
-      port: eth6                       # OVS port; defaults to name
-      addresses: ["198.51.100.4"]       # single addresses or a-b ranges
-      default: true                     # carries every unclaimed destination
-    - name: ispb
-      port: eth7
-      addresses: ["192.0.2.4-192.0.2.5"]
-      port-range-start: 2048            # overrides the NAT-wide range
-      port-range-end: 60000
-      destinations: ["192.0.2.128/25"] # leaves through ISP B
-  static:
-    - internal: 10.4.6.10
-      external: 203.0.113.4             # on the default uplink
-    - internal: 10.4.6.11
-      external: 192.0.2.6
-      uplink: ispb
 ```
 
-`static` entries are 1:1 in both directions and hairpin: an internal client
-addressing the external address reaches the inside host, and the reply comes
-back from the external address. IPv6 is never translated (the service is
-NAT44) and passes through the NAT gate untouched; `static` requires
-`uplinks`. `gatewayd` refuses the section without `max-sessions`, without a
+The section also accepts `uplinks` (one pool per ISP uplink) and `static` (1:1
+translations). gatewayd checks their values but does not apply them, and a
+section with `uplinks` and no `external-ip` fails at start. IPv6 is never
+translated (the service is NAT44) and passes through the NAT gate untouched.
+`gatewayd` refuses the section without `max-sessions`, without a
 port range whose start is below its end, and with neither `external-ip` nor
 `uplinks`.
 
@@ -206,8 +190,8 @@ gateway:
     enabled: true
     interface: zone405        # the segment the server answers on (UDP 67)
     zone: zone405             # the control-plane IPAM pool's zone, or:
-    # pool-start: 10.40.5.100 # with pool-end: the pool whose dynamic range
-    # pool-end: 10.40.5.199   # is exactly this range
+    # pool-start: 198.18.0.50 # with pool-end: the pool whose dynamic range
+    # pool-end: 198.18.0.254  # is exactly this range
     lease-duration: 1h
   pxe:
     enabled: true

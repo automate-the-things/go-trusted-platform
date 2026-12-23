@@ -86,7 +86,7 @@ apply to them. Do not add a feature page in their shape.
 folders with a single `README.md`, such as `kubernetes-api/` and
 `service-vip/`, describe one feature each; [SPEC.md](SPEC.md) gives its status.
 
-`objectstorage/` holds API reference pages only.
+`objectstorage/` holds [api.md](objectstorage/api.md), [cli.md](objectstorage/cli.md) and API reference pages.
 
 Extra files inside a feature folder are kept and linked where they carry
 content of their own. Where one contradicts the five files, the five files win.

@@ -7,27 +7,29 @@
 
 ---
 
-## 1. The six binaries
+## 1. The seven binaries
 
-Node **roles are configuration, not binaries**. There are six binaries:
+Node **roles are configuration, not binaries**. There are seven binaries:
 
 | Binary | `cmd/` | What it is |
 |---|---|---|
 | `platformd` | `platformd/main.go` | The platform daemon. Runs as a **control-plane** node or a **worker** by configuration. |
 | `gatewayd` | `gatewayd/main.go` | The **edge** role — [`docs/gateway/`](../gateway/). Has its own import-closure guard (`pkg/arch/gatewayguard_test.go`). |
-| `platformctl` | `platformctl/` — 31 files | The CLI **and** the desktop GUI. |
+| `platformctl` | `platformctl/` — 34 files | The CLI **and** the desktop GUI. |
 | `pxeboot` | `pxeboot/main.go`, `errors.go` | *"a minimal container entrypoint that runs the PXE bootstrap server… delegates to `container.Server` for DHCP, TFTP, and HTTP boot services."* |
 | `platform-initrd` | `platform-initrd/main.go` | *"a minimal binary optimized for initramfs boot operations… `boot`: Unlock encrypted root filesystem using TPM-sealed keys; `recovery`: Recovery mode for boot failures. **This binary is NOT user-facing.** It is called by dracut hooks during the early boot process. After `switch_root`, firstboot provisioning runs via `platformctl firstboot`."* |
 | `deployer-pin` | `deployer-pin/main.go` | Deployer pin management; the doc comment notes a pin is *"rotated (removed then re-added)"*. |
+| `deploy-agent` | `deploy-agent/main.go` | The QUIC deploy agent. It runs on a deploy target in place of an SSH server and serves the bootstrap deployer over mutually authenticated TLS 1.3 ([bootstrap/remote-deploy.md](../bootstrap/remote-deploy.md)). `make build-deploy-agent` builds it; `make build` does not. |
 
 `platformd` and `gatewayd` are each a single `main.go`. All the substance is in
 `pkg/`.
 
 ### `platformctl` is two products in one binary
 
-31 files, of which **22 are `bindings_*.go`** — attestation, ca, cluster,
-compute, daemon, desktop, device, dns, gateway, iam, idevid, kms, ntp, overlay,
-pxe, registry, sdn, server, tenant, tpm, types, plus `bindings.go`. Those are
+34 non-test files, of which **25 are `bindings_*.go`** — attestation, bmc, ca,
+cluster, compute, daemon, desktop, device, dns, eab, gateway, iam, idevid,
+invitation, kms, ntp, overlay, pxe, registry, sdn, server, tenant, tpm, types,
+vtpm — plus `bindings.go`. Those are
 the **desktop GUI bindings**.
 
 `gui_desktop.go` and `gui_stub.go` are a build-tagged pair, and
@@ -133,7 +135,7 @@ it is REST-only.
    `cluster_service_stub.go` are the mechanism.
 3. **A panicking handler becomes an error response**, not a dropped connection.
 4. **Roles are configuration.** Do not add a binary for a role.
-5. **The GUI bindings must track the service surface.** 22 `bindings_*.go` files
+5. **The GUI bindings must track the service surface.** The `bindings_*.go` files
    are the coupling.
 6. **`gatewayd`'s import closure is guarded separately** and the guard is
    normative — a failure is an architecture violation, not a flaky test.

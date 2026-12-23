@@ -14,7 +14,7 @@ platformctl bootstrap            Platform bootstrap operations
 platformctl bootstrap secrets    Manage bootstrap secrets
 platformctl firstboot            First-boot TPM PCR sealing operations
 platform-initrd boot             Unlock the encrypted root filesystem
-platform-initrd recovery         Unlock with password or FIDO2 fallbacks
+platform-initrd recovery         Diagnose a failed unlock
 ```
 
 `platformctl bootstrap` carries **five unrelated families** under one noun, and
@@ -527,10 +527,15 @@ Four verbs over a configuration file's secret URIs.
 
 | Verb | Argument | Purpose |
 |---|---|---|
-| `migrate` | — | Rewrite plaintext secrets into KMS URIs |
-| `verify` | — | Confirm every secret URI resolves |
+| `migrate` | — | Rewrite `env://` and `file://` references into `kms://` references |
+| `verify` | — | Confirm every secret URI resolves; only `env://` can |
 | `status` | — | Report which secrets are present and how they resolve |
-| `resolve` | `<uri>` | Resolve one URI |
+| `resolve` | `<uri>` | Resolve one `env://` URI |
+
+`resolve` and `verify` resolve `env://` only (`resolveSecretValue`,
+`pkg/cli/commands/bootstrap/helpers.go`). They fail on every
+`kms://`, `remote-kms://` and `idevid://` value, even one that platformd resolves
+at start.
 
 **`migrate`**
 
@@ -539,7 +544,7 @@ Four verbs over a configuration file's secret URIs.
 | `--config` | string | `""` | Configuration file (**required**) |
 | `--dry-run` | bool | `false` | Preview without modifying the file |
 | `--no-backup` | bool | `false` | Skip the timestamped backup |
-| `--force` | bool | `false` | Continue even when some secrets fail to resolve |
+| `--force` | bool | `false` | Continue when some secrets fail to resolve; those keep their value |
 | `--key-id` | string | `config-secrets` | KMS key used to encrypt migrated secrets |
 
 **`verify`**
@@ -569,14 +574,13 @@ Four verbs over a configuration file's secret URIs.
 platformctl bootstrap secrets status  --config <install-dir>/config.yaml
 platformctl bootstrap secrets verify  --config <install-dir>/config.yaml
 platformctl bootstrap secrets migrate --config <install-dir>/config.yaml --dry-run
-platformctl bootstrap secrets migrate --config <install-dir>/config.yaml
-platformctl bootstrap secrets resolve "kms://config/db/password"
+platformctl bootstrap secrets resolve "env://DB_PASSWORD"
 ```
 
-**`--no-backup` and `--force` are both loaded.** `migrate` rewrites the file in
-place; without a backup a bad run is unrecoverable, and `--force` writes KMS
-references for secrets that did not resolve, which produces a configuration that
-parses and then fails at startup.
+**Run `migrate` with `--dry-run` only.** Without it, `migrate` encrypts each value
+with the KMS key but does not store the result, and rewrites the file in place to
+`kms://config/<path>` references that no stored secret backs. The original
+references are then only in the backup, so never pass `--no-backup`.
 
 **`--show-secrets` and `--raw` print secrets to your terminal**, which means into
 your scrollback and possibly your shell history file. Prefer the masked default
@@ -660,7 +664,7 @@ Called by initramfs hooks. Listed for the operator reading a failed boot.
 
 ```
 platform-initrd boot       Unlock the encrypted root filesystem
-platform-initrd recovery   Unlock with password or FIDO2 fallbacks
+platform-initrd recovery   Diagnose a failed unlock
 platform-initrd version    Print version information
 ```
 
@@ -690,7 +694,7 @@ platform-initrd version    Print version information
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--reseal-pcrs` | bool | `true` | Recorded but not read; recovery does not reseal the TPM-PCR key |
-| `--fido2` | bool | **`true`** | Allow a FIDO2 authenticator to unlock |
+| `--fido2` | bool | **`true`** | Recorded but not read; `recovery` does not unlock with FIDO2 |
 | `--interactive` | bool | `false` | Interactive recovery menu |
 
 ```bash
@@ -705,7 +709,11 @@ Disabling it registers none of them: only the first-boot `Keyfile` strategy
 remains, so an enrolled node cannot unlock at all (`registerDefaultStrategies`
 in `pkg/initrd/initrd.go`).
 
-**`recovery` never reseals.** The initrd cannot store a new seal, so a recovery
+**`recovery` has no password or FIDO2 unlock.** `platform-initrd boot` has the
+fallback unlock methods (`--fallback`). The `--interactive` menu of `recovery`
+offers TPM diagnostics, a PCR comparison, an emergency shell and a reboot.
+
+**`recovery` never reseals.** The initrd cannot store a new seal, so a fallback
 unlock leaves the TPM-PCR key as it was and the next boot falls back again until
 the key is resealed. Establish why the measurements changed, boot, and reseal
 from the running system. The reseal entry of the `--interactive` menu refuses

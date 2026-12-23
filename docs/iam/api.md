@@ -157,11 +157,17 @@ for them — see [SPEC](../SPEC.md#interfaces).
 |---|---|---|---|---|---|
 | Role CRUD | `/api/v1/iam/roles`, `/roles/{id}` | ✅ | `0xB5` create, `0xB6` delete, `0xB7` get, `0xB8` list | `iam_create_role` `iam:write`, `iam_get_role` `iam:read`, `iam_list_roles` `iam:read`, `iam_delete_role` `iam:delete` | ✅ |
 | Update role | `PUT /api/v1/iam/roles/{id}` | ✅ | `0x51` sub `0x07` | `iam_update_role`, `iam:write` | ✅ |
-| Policy CRUD | `/api/v1/iam/policies`, `/policies/{id}` | ✅ | `MISSING` | `MISSING — docs/13 G7` | ✅ |
-| **Validate policy** | `POST /api/v1/iam/policies/validate` | ✅ | `MISSING` | `MISSING — docs/13 G7` | ✅ |
-| **Test policy** | `POST /api/v1/iam/policies/test` | ✅ | `MISSING` | `MISSING — docs/13 G7` | ✅ |
-| Application CRUD | `/api/v1/iam/apps`, `/apps/{id}` | ✅ | `MISSING` | `MISSING — docs/13 G7` | ✅ |
-| Rotate app secret | `POST /api/v1/iam/apps/{id}/rotate` | ✅ | `MISSING` | `MISSING — docs/13 G7` | ✅ |
+| Policy CRUD | `/api/v1/iam/policies`, `/policies/{id}` | ✅ | `MISSING` | `MISSING — docs/13 G7` | ✅ except update: missing upstream, [SPEC](../SPEC.md#interfaces) |
+| **Validate policy** | `POST /api/v1/iam/policies/validate` | ✅ | `MISSING` | `MISSING — docs/13 G7` | missing upstream, [SPEC](../SPEC.md#interfaces) |
+| **Test policy** | `POST /api/v1/iam/policies/test` | ✅ | `MISSING` | `MISSING — docs/13 G7` | missing upstream, [SPEC](../SPEC.md#interfaces) |
+| Application CRUD | `/api/v1/iam/apps`, `/apps/{id}` | ✅ | `MISSING` | `MISSING — docs/13 G7` | ✅ except update: missing upstream, [SPEC](../SPEC.md#interfaces) |
+| Rotate app secret | `POST /api/v1/iam/apps/{id}/rotate` | ✅ | `MISSING` | `MISSING — docs/13 G7` | missing upstream, [SPEC](../SPEC.md#interfaces) |
+
+With the embedded backend, policy update, validate and test, application update
+and secret rotation are refused on every transport, whatever the other columns
+show
+([architecture.md](architecture.md#what-the-embedded-backend-refuses)). They
+work against a remote go-quicbaas.
 
 **Policies and applications have no MCP tools and no QUIC opcodes.**
 Twenty-eight `iam_*` tools cover users, groups, roles, tenants, tokens and the

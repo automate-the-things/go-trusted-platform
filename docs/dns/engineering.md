@@ -198,8 +198,8 @@ that resolve to nothing.
    per the portfolio data-access convention.
 7. **Zone registration is not idempotent.** A second `Register` of a taken name
    is `ErrZoneAlreadyExists`, not a no-op update. Create zone is not guarded
-   the same way: `Service.CreateZone` (`service.go:1145`) and the gRPC/REST
-   `CreateZone` (`pkg/api/daemon/dns_grpc_service.go:60`) call `Save` with no
+   the same way: `Service.CreateZone` (`service.go`) and the gRPC/REST
+   `CreateZone` (`pkg/api/daemon/dns_grpc_service.go`) call `Save` with no
    existence check and replace the existing zone. That is a code defect.
 8. **A record answers the name it owns, and no other.** `ownerMatchesQuery`
    (`owner.go`) compares the WHOLE query name against the record's owner,
