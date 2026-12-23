@@ -131,8 +131,8 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 		return ipam.ErrInvalidPoolID
 	}
 
-	if pool.ID == "" {
-		return ipam.ErrInvalidPoolID
+	if err := ipam.ValidateNewPoolID(pool.ID); err != nil {
+		return err
 	}
 
 	if pool.Name == "" {

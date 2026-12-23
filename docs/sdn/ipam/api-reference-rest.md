@@ -59,6 +59,10 @@ is immutable after creation. `reserved` lists never-allocatable prefixes
 dynamic allocation and are set together. Responses carry the same three
 fields.
 
+An `id` may hold a `/`, which the `{id}` paths take percent-encoded
+(`site/a` is `/pools/site%2Fa`). An `id` with a `/`-separated part that is
+empty, `.` or `..` is refused with 400, because no path can name it.
+
 ### Update a Pool
 
 `PUT /api/v1/sdn/gateway/ipam/pools/{id}` is a partial update: omitted

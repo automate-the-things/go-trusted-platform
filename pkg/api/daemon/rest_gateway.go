@@ -501,6 +501,12 @@ func (s *gatewayRESTService) mapIPAMError(err error) error {
 		return rest.ErrIPAMPoolHasAllocations{}
 	case errors.Is(err, ipam.ErrPoolExhausted):
 		return rest.ErrIPAMPoolExhausted{}
+	case errors.Is(err, ipam.ErrInvalidPoolID):
+		var unaddressable *ipam.ErrPoolIDUnaddressable
+		if errors.As(err, &unaddressable) {
+			return rest.ErrInvalidPoolID{ID: unaddressable.ID}
+		}
+		return rest.ErrInvalidPoolID{}
 	case isIPAMWindowError(err):
 		return rest.ErrIPAMWindow{Reason: err.Error()}
 	default:

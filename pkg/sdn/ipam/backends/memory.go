@@ -92,6 +92,9 @@ func (m *MemoryBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error {
 	if err := m.validatePool(pool); err != nil {
 		return err
 	}
+	if err := ipam.ValidateNewPoolID(pool.ID); err != nil {
+		return err
+	}
 	if ipam.CalculatePoolSize(pool.CIDR) > maxMemoryPoolSize {
 		return &ipam.ErrPoolTooLarge{CIDR: pool.CIDR, Max: maxMemoryPoolSize}
 	}

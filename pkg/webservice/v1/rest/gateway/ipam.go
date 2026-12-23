@@ -16,6 +16,7 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -154,6 +155,9 @@ func NewIPAMRouter(
 //	DELETE /api/v1/sdn/gateway/ipam/allocations/{ip}  - ReleaseIP
 func (r *IPAMRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(ipamBasePath).Subrouter()
+	// Match on the escaped path so a pool ID holding a slash, sent as %2F,
+	// stays one path segment; ipamPathVar unescapes it.
+	sr.UseEncodedPath()
 	sr.HandleFunc("/pools", r.createPool).Methods("POST")
 	sr.HandleFunc("/pools", r.listPools).Methods("GET")
 	sr.HandleFunc("/pools/{id}", r.getPool).Methods("GET")
@@ -162,6 +166,18 @@ func (r *IPAMRouter) RegisterRoutes(parent *mux.Router) {
 	sr.HandleFunc("/allocations", r.allocate).Methods("POST")
 	sr.HandleFunc("/allocations", r.listAllocations).Methods("GET")
 	sr.HandleFunc("/allocations/{ip}", r.release).Methods("DELETE")
+}
+
+// ipamPathVar returns the named route variable of req unescaped. The IPAM
+// router matches on the escaped path; a variable that does not unescape is
+// kept as sent.
+func ipamPathVar(req *http.Request, name string) string {
+	raw := mux.Vars(req)[name]
+	v, err := url.PathUnescape(raw)
+	if err != nil {
+		return raw
+	}
+	return v
 }
 
 func (r *IPAMRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
@@ -282,7 +298,7 @@ func (r *IPAMRouter) getPool(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	resp, err := r.server.GetIPAMPool(req.Context(), &platformv1.GetIPAMPoolRequest{
-		Id: mux.Vars(req)["id"],
+		Id: ipamPathVar(req, "id"),
 	})
 	if err != nil {
 		protorest.WriteError(w, req, r.respWriter, err)
@@ -299,7 +315,7 @@ func (r *IPAMRouter) updatePool(w http.ResponseWriter, req *http.Request) {
 	if !r.decode(w, req, &body) {
 		return
 	}
-	id := mux.Vars(req)["id"]
+	id := ipamPathVar(req, "id")
 
 	// Partial-update semantics per the documented contract: omitted
 	// fields preserve the pool's current values. The gRPC
@@ -370,7 +386,7 @@ func (r *IPAMRouter) deletePool(w http.ResponseWriter, req *http.Request) {
 	if !r.ensure(w, req) {
 		return
 	}
-	id := mux.Vars(req)["id"]
+	id := ipamPathVar(req, "id")
 	if _, err := r.server.DeleteIPAMPool(req.Context(), &platformv1.DeleteIPAMPoolRequest{
 		Id: id,
 	}); err != nil {
@@ -432,7 +448,7 @@ func (r *IPAMRouter) release(w http.ResponseWriter, req *http.Request) {
 	if !r.ensure(w, req) {
 		return
 	}
-	ip := mux.Vars(req)["ip"]
+	ip := ipamPathVar(req, "ip")
 	if _, err := r.server.ReleaseIP(req.Context(), &platformv1.ReleaseIPRequest{
 		Ip: ip,
 	}); err != nil {

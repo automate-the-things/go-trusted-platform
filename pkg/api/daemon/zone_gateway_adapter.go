@@ -704,9 +704,12 @@ func mapIPAMToQUICError(err error) error {
 	case errors.Is(err, ipam.ErrInvalidCIDR),
 		errors.Is(err, ipam.ErrInvalidGateway):
 		return quic.ErrGatewayInvalidPoolCIDR
-	case errors.Is(err, ipam.ErrInvalidPoolName),
-		errors.Is(err, ipam.ErrInvalidPoolID):
+	case errors.Is(err, ipam.ErrInvalidPoolName):
 		return quic.ErrGatewayMissingPoolName
+	case errors.As(err, new(*ipam.ErrPoolIDUnaddressable)):
+		return quic.ErrGatewayInvalidPoolID
+	case errors.Is(err, ipam.ErrInvalidPoolID):
+		return quic.ErrGatewayMissingPoolID
 	case isIPAMWindowError(err):
 		return quic.ErrGatewayIPAMWindowDetail{Reason: err.Error()}
 	case errors.Is(err, ipam.ErrPoolExhausted):
