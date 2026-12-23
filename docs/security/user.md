@@ -52,6 +52,15 @@ into a policy directory.
 | `proxy_authz.rego` | `proxy.authz` | Whether a proxied request is authorized |
 | `vpn_posture.rego` | `vpn.posture` | Whether a remote-access VPN client's posture is acceptable; tenants replace it through the posture-policy API ([`docs/vpn/`](../vpn/)) |
 
+`vm.rego` reports a violation when `data.require_confidential_vm` is `true` and
+the VM is not confidential. A VM is confidential only when
+`input.appraised_platform_class`, the platform class the verifier appraised, is
+in the list `data.confidential_platform_classes`. The VM's own statement (such
+as `sev_enabled` or `tdx_enabled`) is ignored, and an empty or absent list makes
+no class confidential. The requirement appears in `violations` only: it does not
+change `allow`. An override of `vm.rego` that reads the old flags must
+be moved to these names.
+
 The **file name** (without `.rego`) is the policy's name — what a route's
 `auth.opa-policy` refers to. The **Rego package** determines where the engine
 looks for the `allow` and `violations` rules.

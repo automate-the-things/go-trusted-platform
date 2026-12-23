@@ -70,7 +70,7 @@ Eleven embedded policies:
 | File / policy name | Rego package | Subject |
 |---|---|---|
 | `host.rego` | `attestation.host` | Host attestation evidence |
-| `vm.rego` | `attestation.vm` | VM attestation evidence |
+| `vm.rego` | `attestation.vm` | VM attestation evidence; a VM is confidential only when `input.appraised_platform_class` is in `data.confidential_platform_classes`, never by its own statement ([`docs/tdx/architecture.md`](../tdx/architecture.md)) |
 | `container.rego` | `attestation.container` | Container admission |
 | `image.rego` | `attestation.image` | Image admission |
 | `quote.rego` | `attestation.quote` | TPM quote acceptance |
