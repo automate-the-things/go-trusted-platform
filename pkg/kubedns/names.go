@@ -33,9 +33,9 @@ const Built = true
 const RecordTTL = 5 * time.Second
 
 const (
-	// schemaVersion is the version of the Kubernetes DNS specification the
-	// names follow.
-	schemaVersion = "1.1.0"
+	// dnsSpecVersion is the version of the Kubernetes DNS specification the
+	// names follow. It is upstream's, not a format of this project.
+	dnsSpecVersion = "1.1.0"
 
 	// srvPreference is the priority and weight of every SRV record: all
 	// targets of a service are equal.
@@ -108,7 +108,7 @@ func ZoneRecords(zone string) ([]Record, error) {
 		return nil, err
 	}
 	var set recordSet
-	set.add("dns-version."+zone, "TXT", schemaVersion)
+	set.add("dns-version."+zone, "TXT", dnsSpecVersion)
 	return set.finish()
 }
 
