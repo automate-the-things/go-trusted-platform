@@ -49,12 +49,13 @@ func TestRESTAdapter_GenerateSendsTheRequestedMetadata(t *testing.T) {
 
 	_, err := adapter.KeyGenerate(context.Background(), KeyGenerateOptions{
 		KeyID: "k", Algorithm: "AES-256-GCM", Purpose: "encrypt",
-		Description: "a description", Owner: "an-owner",
+		Description: "a description", Tags: map[string]string{"team": "security"}, Owner: "an-owner",
 	})
 	require.NoError(t, err)
 
 	require.Len(t, *got, 1, "the metadata travels in the generate request, never in a second one")
 	assert.Equal(t, "a description", (*got)[0]["description"])
+	assert.Equal(t, map[string]interface{}{"team": "security"}, (*got)[0]["tags"])
 	assert.Equal(t, "an-owner", (*got)[0]["owner"])
 }
 
