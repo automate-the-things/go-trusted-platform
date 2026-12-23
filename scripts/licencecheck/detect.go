@@ -27,7 +27,8 @@ var (
 		"the above copyright notice and this permission notice shall be included",
 	}}
 	markerISC = marker{id: "ISC", sentences: []string{
-		"permission to use copy modify and or distribute this software for any purpose with or without fee is hereby granted",
+		// The OpenBSD wording drops "and/or": match from "distribute".
+		"distribute this software for any purpose with or without fee is hereby granted",
 	}}
 	markerApache2 = marker{id: "Apache-2.0", sentences: []string{
 		"apache license version 2 0",
@@ -37,17 +38,22 @@ var (
 	}}
 	// bsdBody is the part BSD-2-Clause and BSD-3-Clause share.
 	bsdBody = []string{
-		"redistribution and use in source and binary forms with or without modification are permitted provided that the following conditions are met",
-		"redistributions of source code must retain the above copyright notice",
+		"redistribution and use in source and binary forms",
+		"are permitted provided that the following conditions are met",
+		"redistributions of source code must retain",
 	}
 	// bsdThirdClause is the non-endorsement clause only BSD-3-Clause has.
 	bsdThirdClause = "to endorse or promote products derived from this software"
 	// bsdAdvertising is the advertising clause of the four-clause BSD.
 	bsdAdvertising = "all advertising materials mentioning features or use of this software"
 
-	gnuAffero = "gnu affero general public license"
-	gnuLesser = []string{"gnu lesser general public license", "gnu library general public license"}
-	gnuGPL    = "gnu general public license"
+	// gnuFamilies are the GNU licence titles and their SPDX families.
+	gnuFamilies = []struct{ title, family string }{
+		{"gnu affero general public license", "AGPL"},
+		{"gnu lesser general public license", "LGPL"},
+		{"gnu library general public license", "LGPL"},
+		{"gnu general public license", "GPL"},
+	}
 )
 
 // normalise lower-cases text, drops copyright lines, and turns every run of
@@ -141,31 +147,38 @@ func detectGNU(n string, found []string) []string {
 			return nil
 		}
 	}
-	if strings.Contains(n, gnuAffero) {
-		return []string{gnuVersion("AGPL", n)}
-	}
-	for _, s := range gnuLesser {
-		if strings.Contains(n, s) {
-			return []string{gnuVersion("LGPL", n)}
+	// A GNU licence text or header names itself first; the titles it names
+	// later (the GPL-2.0 points at the Library GPL, the LGPL at the GPL) are
+	// references, not its licence.
+	first, family := -1, ""
+	for _, g := range gnuFamilies {
+		if i := strings.Index(n, g.title); i >= 0 && (first < 0 || i < first) {
+			first, family = i, g.family
 		}
 	}
-	if strings.Contains(n, gnuGPL) {
-		return []string{gnuVersion("GPL", n)}
+	if first < 0 {
+		return nil
 	}
-	return nil
+	return []string{gnuVersion(family, n[first:])}
 }
 
-// gnuVersion appends the version the text names to a GNU family.
+// gnuVersion appends to a GNU family the version named right after its
+// title; n starts at the title.
 func gnuVersion(family, n string) string {
-	switch {
-	case strings.Contains(n, "version 3"):
-		return family + "-3.0"
-	case strings.Contains(n, "version 2 1"):
-		return family + "-2.1"
-	case strings.Contains(n, "version 2"):
-		return family + "-2.0"
+	// The version follows the title: in the title block of a licence text,
+	// or as "... as published by the free software foundation either
+	// version 2" in a header. Look no further, or a later reference to
+	// another version would decide.
+	window := n[:min(len(n), 120)]
+	best, version := -1, ""
+	for _, v := range []struct{ text, id string }{
+		{"version 2 1", "-2.1"}, {"version 3", "-3.0"}, {"version 2", "-2.0"},
+	} {
+		if i := strings.Index(window, v.text); i >= 0 && (best < 0 || i < best) {
+			best, version = i, v.id
+		}
 	}
-	return family
+	return family + version
 }
 
 // isLicenceFile reports whether a file name is a licence file: LICENSE,
