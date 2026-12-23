@@ -80,6 +80,7 @@ const (
 	jsonGoldenDir       = "testdata/output"
 	goldenTagsPrefix    = "# build tags: "
 	cliPrinterPrint     = "(*" + surfaceModulePath + "/pkg/cli.Printer).Print"
+	cliBaseOutput       = "(*" + surfaceModulePath + "/pkg/cli.BaseCommand).Output"
 	cliTableData        = surfaceModulePath + "/pkg/cli.TableData"
 	jsonEncoderEncode   = "(*encoding/json.Encoder).Encode"
 	jsonNewEncoder      = "encoding/json.NewEncoder"
@@ -104,11 +105,66 @@ var machineDependentFlags = map[string]string{
 // Public surface guard: cli-command-golden.
 func TestCommandTree_MatchesGolden(t *testing.T) {
 	tags := surfaceTagGate(t, commandsGoldenPath)
+	if os.Getenv(commandTreeChildEnv) == "" {
+		runCommandTreeChild(t)
+		return
+	}
 	got, err := commandTreeText(commandtree.Root, tags)
 	if err != nil {
 		t.Fatal(err)
 	}
 	compareGolden(t, commandsGoldenPath, got)
+}
+
+// commandTreeChildEnv marks the child process of the test binary that
+// compares the command tree.
+const commandTreeChildEnv = "SURFACE_COMMAND_TREE_CHILD"
+
+// runCommandTreeChild runs TestCommandTree_MatchesGolden in a child process
+// of the test binary without any PLATFORMCTL_* variable or NO_COLOR:
+// pkg/cli/commands reads them for flag defaults in its init, before a test
+// could clear them, so the parent's tree depends on the environment.
+func runCommandTreeChild(t *testing.T) {
+	t.Helper()
+	args := []string{"-test.run=^TestCommandTree_MatchesGolden$", "-test.count=1", "-test.v=true"}
+	if *updateSurface {
+		args = append(args, "-update")
+	}
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(surfaceChildEnv(os.Environ()), commandTreeChildEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the command tree comparison, run without PLATFORMCTL_* and NO_COLOR, failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestCommandTree_MatchesGolden") {
+		t.Fatalf("the command tree comparison did not run in the child process:\n%s", out)
+	}
+}
+
+// surfaceChildEnv is env without the variables that change platformctl's
+// flag defaults.
+func surfaceChildEnv(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "PLATFORMCTL_") || name == "NO_COLOR" || name == commandTreeChildEnv {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// TestCommandTree_IgnoresEnvironment: the comparison passes with an
+// environment that changes a flag default.
+func TestCommandTree_IgnoresEnvironment(t *testing.T) {
+	surfaceTagGate(t, commandsGoldenPath)
+	if *updateSurface {
+		t.Skip("the goldens are being rewritten")
+	}
+	t.Setenv("PLATFORMCTL_OUTPUT", "json")
+	t.Setenv("NO_COLOR", "1")
+	runCommandTreeChild(t)
 }
 
 // TestJSONOutput_MatchesGolden compares the JSON field names and types of
@@ -705,7 +761,7 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 		fset:    fset,
 		defs:    defs,
 		tuples:  tuples,
-		sinks:   map[string]map[int]string{cliPrinterPrint: {0: ""}},
+		sinks:   map[string]map[int]string{cliPrinterPrint: {0: ""}, cliBaseOutput: {0: ""}},
 		results: map[string]map[[2]int]string{},
 	}
 	for changed := true; changed; {
@@ -1430,4 +1486,103 @@ func uniqueStrings(in []string) []string {
 		}
 	}
 	return out
+}
+
+// fixtureFakes are stand-ins for the standard library and pkg/cli, enough
+// for the analyzer to recognise os.Stdout, encoding/json and the printers.
+var fixtureFakes = []fixtureSource{
+	{"io", `package io
+type Writer interface{ Write(p []byte) (int, error) }`},
+	{"os", `package os
+type File struct{}
+func (*File) Write(p []byte) (int, error) { return len(p), nil }
+var Stdout, Stderr = &File{}, &File{}`},
+	{"encoding/json", `package json
+import "io"
+type Encoder struct{ w io.Writer }
+func NewEncoder(w io.Writer) *Encoder { return &Encoder{w: w} }
+func (*Encoder) SetIndent(prefix, indent string) {}
+func (*Encoder) Encode(v any) error { return nil }
+func Marshal(v any) ([]byte, error) { return nil, nil }`},
+	{surfaceModulePath + "/pkg/cli", `package cli
+type Printer struct{}
+func (*Printer) Print(v any) error { return nil }
+type BaseCommand struct{ printer *Printer }
+func (b *BaseCommand) Output(v any) error { return b.printer.Print(v) }`},
+}
+
+type fixtureSource struct {
+	path, src string
+}
+
+// fixtureSurface type-checks the fake packages, then the command packages
+// given (paths below pkg/cli/commands), and runs collectPrints on the
+// command packages alone, as analyzeJSONSurface does.
+func fixtureSurface(t *testing.T, cmds ...fixtureSource) *jsonSurface {
+	t.Helper()
+	fset := token.NewFileSet()
+	checked := map[string]*types.Package{}
+	imp := importerFunc(func(path string) (*types.Package, error) {
+		if p, ok := checked[path]; ok {
+			return p, nil
+		}
+		return nil, fmt.Errorf("fixture has no package %s", path)
+	})
+	var out []*checkedPackage
+	check := func(s fixtureSource) *checkedPackage {
+		f, err := parser.ParseFile(fset, s.path+"/fixture.go", s.src, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp := &checkedPackage{path: s.path, files: []*ast.File{f}, info: &types.Info{
+			Types: map[ast.Expr]types.TypeAndValue{},
+			Defs:  map[*ast.Ident]types.Object{},
+			Uses:  map[*ast.Ident]types.Object{},
+		}}
+		conf := types.Config{Importer: imp}
+		p, err := conf.Check(s.path, fset, cp.files, cp.info)
+		if err != nil {
+			t.Fatalf("type-check fixture %s: %v", s.path, err)
+		}
+		checked[s.path] = p
+		return cp
+	}
+	for _, s := range fixtureFakes {
+		check(s)
+	}
+	for _, s := range cmds {
+		s.path = surfaceCLIPackage + "/" + s.path
+		out = append(out, check(s))
+	}
+	return collectPrints(fset, out)
+}
+
+type importerFunc func(path string) (*types.Package, error)
+
+func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
+
+// fixtureRender renders the golden of fixture package pkg with every
+// printed result listed, without the header.
+func fixtureRender(a *jsonSurface, pkg string) string {
+	file := pkg + ".golden"
+	return shapeSection(a.render(file, sortedKeys(a.byFile[file]), nil))
+}
+
+// TestCollectPrints_BaseCommandOutput: a value passed to
+// (*cli.BaseCommand).Output is printed.
+func TestCollectPrints_BaseCommandOutput(t *testing.T) {
+	a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import "` + surfaceModulePath + `/pkg/cli"
+type result struct {
+	Name string ` + "`json:\"name\"`" + `
+}
+func run(b *cli.BaseCommand) error { return b.Output(result{}) }`})
+	if len(a.unresolved) > 0 {
+		t.Fatalf("unresolved: %v", a.unresolved)
+	}
+	got := fixtureRender(a, "fx")
+	want := "result pkg/cli/commands/fx.result: pkg/cli/commands/fx.result"
+	if !strings.Contains(got, want) || !strings.Contains(got, "name string") {
+		t.Fatalf("the value given to BaseCommand.Output is not listed:\n%s", got)
+	}
 }

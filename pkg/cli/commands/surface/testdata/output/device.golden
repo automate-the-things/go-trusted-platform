@@ -4,7 +4,77 @@
 # build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
 
 print map literal in deleteTemplateAndPrint
+print map literal in runProfileDelete
 print map[string]interface{}
+print pkg/cli/commands/device.attestCertRecordOutput
+print pkg/cli/commands/device.attestChallengeOutput
+print pkg/cli/commands/device.attestOutput
+print pkg/cli/commands/device.bootCertificateOutput
+print pkg/cli/commands/device.bootDeliveryOutput
+print pkg/cli/commands/device.lifecycleOutput
 
 result map literal in deleteTemplateAndPrint: {id string, deleted bool}
+result map literal in runProfileDelete: {id string, deleted bool}
 result map[string]interface{}: object of any
+result pkg/cli/commands/device.attestCertRecordOutput: pkg/cli/commands/device.attestCertRecordOutput
+result pkg/cli/commands/device.attestChallengeOutput: pkg/cli/commands/device.attestChallengeOutput
+result pkg/cli/commands/device.attestOutput: pkg/cli/commands/device.attestOutput
+result pkg/cli/commands/device.bootCertificateOutput: pkg/cli/commands/device.bootCertificateOutput
+result pkg/cli/commands/device.bootDeliveryOutput: pkg/cli/commands/device.bootDeliveryOutput
+result pkg/cli/commands/device.lifecycleOutput: pkg/cli/commands/device.lifecycleOutput
+
+type pkg/cli/commands/device.attestCertRecordOutput
+  id number
+  serial string omitempty
+  model string omitempty
+  changed bool
+  source string
+  source_detail string omitempty
+  reissued bool
+  subject string
+  certificate_serial string
+  not_after string(time) omitempty
+  attest_cert string
+  cleared bool
+  refusal string omitempty
+
+type pkg/cli/commands/device.attestChallengeOutput
+  device_id number
+  challenge_id string
+  nonce string(base64)
+  expires_at string(time)
+
+type pkg/cli/commands/device.attestOutput
+  device_id number
+  serial string omitempty
+  model string omitempty
+  verified bool
+  signature_valid bool
+  nonce_valid bool
+  pcrs_valid bool
+  ak_certificate_verified bool
+  attestation_status string
+  message string omitempty
+  attested_at string(time) omitempty
+  pcr_baseline_source string omitempty
+  pcr_baseline_captured bool
+
+type pkg/cli/commands/device.bootCertificateOutput
+  identity string
+  idevid_chain string
+
+type pkg/cli/commands/device.bootDeliveryOutput
+  serial string
+  idevid_chain string
+  attest_cert string omitempty
+  ca_bundle string
+  admitted_vlan number
+  pcr_baseline_source string
+  pcr_baseline_captured bool
+
+type pkg/cli/commands/device.lifecycleOutput
+  id number
+  state string
+  previous_state string
+  state_reason string omitempty
+  reattestation_requested bool
