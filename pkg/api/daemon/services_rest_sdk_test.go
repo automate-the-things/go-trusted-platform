@@ -203,6 +203,59 @@ func TestSDKREST_DaemonServicesRefuse(t *testing.T) {
 	require.Zero(t, starts+stops, "no refused request reaches the backend")
 }
 
+
+// TestSDKREST_DaemonServicesFilteredList drives a filtered ListServices
+// through the SDK REST adapter into the daemon's handler: the filter lists
+// what gRPC lists, and a type or status with no daemon name is refused as
+// InvalidArgument, as on gRPC, MCP and QUIC (#3463).
+func TestSDKREST_DaemonServicesFilteredList(t *testing.T) {
+	ctx := context.Background()
+	tpm := &recordingManagedService{name: "tpm"}
+	s := newTestRESTServerForPhase35(t)
+	require.NoError(t, s.service.RegisterService(tpm))
+	require.NoError(t, s.service.RegisterService(&recordingManagedService{name: "dns"}))
+	startForTest(t, s.service, "tpm")
+	client := connectServicesRESTAs(t, s, "reader")
+
+	tpmType, dnsType := platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType_SERVICE_TYPE_DNS
+	running, stopped := platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, platformv1.ServiceStatus_SERVICE_STATUS_STOPPED
+	for _, tc := range []struct {
+		req  *platformv1.ListServicesRequest
+		want []string
+	}{
+		{&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpmType}}, []string{"tpm"}},
+		{&platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{running}}, []string{"tpm"}},
+		{&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpmType, dnsType}, Statuses: []platformv1.ServiceStatus{stopped}}, []string{"dns"}},
+		{&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_SDN}}, nil},
+	} {
+		want, err := s.service.ListServices(ctx, tc.req)
+		require.NoError(t, err, "gRPC, list %v", tc.req)
+		got, err := client.ListServices(ctx, tc.req)
+		require.NoError(t, err, "list %v", tc.req)
+		names := func(list []*platformv1.ServiceInfo) []string {
+			var out []string
+			for _, svc := range list {
+				out = append(out, svc.GetName())
+			}
+			sort.Strings(out)
+			return out
+		}
+		require.Equal(t, tc.want, names(want.GetServices()), "gRPC, list %v", tc.req)
+		require.Equal(t, tc.want, names(got.GetServices()), "list %v", tc.req)
+	}
+	for _, bad := range []*platformv1.ListServicesRequest{
+		{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED}},
+		{Types: []platformv1.ServiceType{platformv1.ServiceType(99)}},
+		{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED}},
+	} {
+		_, err := client.ListServices(ctx, bad)
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "list %v: %v", bad, err)
+	}
+	starts, stops := tpm.calls()
+	require.Equal(t, 1, starts, "only the fixture started tpm")
+	require.Zero(t, stops, "reads stop nothing")
+}
+
 // serviceRPCs calls each of the two service RPCs on tpm and returns
 // their errors, keyed by RPC name.
 func serviceRPCs(ctx context.Context, client platformv1.PlatformDaemonClient) map[string]error {

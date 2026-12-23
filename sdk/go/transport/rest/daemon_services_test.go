@@ -325,7 +325,6 @@ func TestPXEService_RegisterConflictIsAlreadyExists(t *testing.T) {
 }
 
 func TestDaemonServices_RefusedBeforeTheWire(t *testing.T) {
-	dns := platformv1.ServiceType_SERVICE_TYPE_DNS
 	cases := []struct {
 		name   string
 		method string
@@ -334,11 +333,6 @@ func TestDaemonServices_RefusedBeforeTheWire(t *testing.T) {
 	}{
 		{"status unknown type", platformv1.PlatformDaemon_GetServiceStatus_FullMethodName,
 			&platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType(99)}, &platformv1.GetServiceStatusResponse{}},
-		{"list types filter", platformv1.PlatformDaemon_ListServices_FullMethodName,
-			&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{dns}}, &platformv1.ListServicesResponse{}},
-		{"list statuses filter", platformv1.PlatformDaemon_ListServices_FullMethodName,
-			&platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_RUNNING}},
-			&platformv1.ListServicesResponse{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -350,6 +344,61 @@ func TestDaemonServices_RefusedBeforeTheWire(t *testing.T) {
 			}
 			if got := rec.recorded(); len(got) != 0 {
 				t.Fatalf("requests = %v, want none", got)
+			}
+		})
+	}
+}
+
+
+// TestDaemonServices_ListFilterTravelsAsQuery requires a filtered
+// ListServices to carry its filter as the daemon's comma-separated types
+// and statuses query parameters, and a value with no daemon name to travel
+// as its number for the daemon to refuse (#3463).
+func TestDaemonServices_ListFilterTravelsAsQuery(t *testing.T) {
+	cases := []struct {
+		name string
+		req  *platformv1.ListServicesRequest
+		want string
+	}{
+		{"none", &platformv1.ListServicesRequest{}, ""},
+		{"types", &platformv1.ListServicesRequest{Types: []platformv1.ServiceType{
+			platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType_SERVICE_TYPE_DNS}}, "types=tpm%2Cdns"},
+		{"statuses", &platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{
+			platformv1.ServiceStatus_SERVICE_STATUS_RUNNING}}, "statuses=running"},
+		{"both", &platformv1.ListServicesRequest{
+			Types:    []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_SDN},
+			Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_STOPPED}},
+			"statuses=stopped&types=sdn"},
+		{"unnamed", &platformv1.ListServicesRequest{
+			Types:    []platformv1.ServiceType{platformv1.ServiceType(99)},
+			Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED}},
+			"statuses=0&types=99"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var got []string
+			a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/health/live" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				mu.Lock()
+				got = append(got, r.Method+" "+r.URL.Path+" "+r.URL.RawQuery)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"services":[],"count":0}`)
+			})
+			err := a.Connection().Invoke(context.Background(),
+				platformv1.PlatformDaemon_ListServices_FullMethodName, tc.req, &platformv1.ListServicesResponse{})
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			want := "GET /api/v1/services " + tc.want
+			if len(got) != 1 || got[0] != want {
+				t.Fatalf("requests = %q, want [%q]", got, want)
 			}
 		})
 	}
