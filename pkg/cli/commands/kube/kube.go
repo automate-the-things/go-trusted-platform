@@ -23,12 +23,13 @@ import (
 const Built = true
 
 // Engine consumes the objects a verb read. The assess and import engines are
-// their own SPEC rows (kubernetes-assess, kubernetes-import); until a row
-// ships, its engine stops with a NotShippedError naming it.
+// their own SPEC rows (kubernetes-assess, kubernetes-import): assess is the
+// classifier of assess.go; until a row ships, its engine stops with a
+// NotShippedError naming it.
 type Engine func(cmd *cobra.Command, objs []Object) error
 
 var (
-	assessEngine Engine = notShipped("assess", "kubernetes-assess")
+	assessEngine Engine = assess
 	importEngine Engine = notShipped("import", "kubernetes-import")
 )
 
@@ -86,7 +87,9 @@ func NewCommand() *cobra.Command {
 			"manage a tenant's Kubernetes cluster. Manifests are read as plain documents; a live " +
 			"cluster is read by the " + ReaderName + " plugin, so platformctl links no Kubernetes module.",
 	}
-	cmd.AddCommand(newReadVerb("assess", "Classify every object of manifests, a rendered chart or a live cluster", &assessEngine))
+	assessCmd := newReadVerb("assess", "Classify every object of manifests, a rendered chart or a live cluster", &assessEngine)
+	registerAssessFlags(assessCmd)
+	cmd.AddCommand(assessCmd)
 	cmd.AddCommand(newReadVerb("import", "Turn Kubernetes objects into native descriptors", &importEngine))
 	cmd.AddCommand(newClusterCommand())
 	return cmd

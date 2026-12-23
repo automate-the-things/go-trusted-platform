@@ -1,0 +1,361 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build kubernetes
+
+package kube
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/kubemap"
+)
+
+var update = flag.Bool("update", false, "rewrite the assess report golden files")
+
+const goldenInput = "testdata/assess/manifests.yaml"
+
+// runAssess runs `kube assess` under a root that carries platformctl's
+// --output and --no-color persistent flags, and returns what it printed.
+func runAssess(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	root := &cobra.Command{Use: "platformctl", SilenceErrors: true, SilenceUsage: true}
+	root.PersistentFlags().StringP("output", "o", "table", "output format")
+	root.PersistentFlags().Bool("no-color", false, "no color")
+	root.AddCommand(NewCommand())
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs(append([]string{"kube", "assess", "--no-color"}, args...))
+	err := root.Execute()
+	return out.String(), err
+}
+
+// assessReport runs assess with JSON output and decodes the report.
+func assessReport(t *testing.T, args ...string) Report {
+	t.Helper()
+	out, err := runAssess(t, append([]string{"-o", "json"}, args...)...)
+	if err != nil {
+		t.Fatalf("assess: %v", err)
+	}
+	var rep Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("decode the report: %v\n%s", err, out)
+	}
+	return rep
+}
+
+func byName(t *testing.T, rep Report, kind, name string) ObjectResult {
+	t.Helper()
+	for _, o := range rep.Objects {
+		if o.Kind == kind && o.Name == name {
+			return o
+		}
+	}
+	t.Fatalf("no %s %s in the report", kind, name)
+	return ObjectResult{}
+}
+
+func finding(o ObjectResult, path string) (Finding, bool) {
+	for _, f := range o.Findings {
+		if f.Path == path {
+			return f, true
+		}
+	}
+	return Finding{}, false
+}
+
+func TestAssess_EachClass(t *testing.T) {
+	rep := assessReport(t, goldenInput)
+	if rep.Version != reportVersion {
+		t.Fatalf("version %q, want %q", rep.Version, reportVersion)
+	}
+	for _, c := range []struct{ kind, name, class string }{
+		{"Deployment", "web", "native"},
+		{"Role", "reader", "api-front"},
+		{"Widget", "w1", "api-front"},
+		{"DaemonSet", "agent", "full-kubernetes"},
+		{"Ingress", "legacy", "unsupported"},
+	} {
+		if got := byName(t, rep, c.kind, c.name).Class; got != c.class {
+			t.Errorf("%s %s: class %q, want %q", c.kind, c.name, got, c.class)
+		}
+	}
+	want := Summary{Native: 2, APIFront: 2, FullKubernetes: 1, Unsupported: 1}
+	if rep.Summary != want {
+		t.Errorf("summary %+v, want %+v", rep.Summary, want)
+	}
+}
+
+// Every object names a field and a reason, and its class is the worst class
+// of its findings; the deciding field of a non-native object is named.
+func TestAssess_NamesFieldAndReason(t *testing.T) {
+	dir := t.TempDir()
+	file := writeFile(t, dir, "ds.yaml", `apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: agent, namespace: shop}
+spec:
+  selector: {matchLabels: {app: agent}}
+  template:
+    metadata: {labels: {app: agent}}
+    spec:
+      hostNetwork: true
+      bogusField: 1
+      containers: [{name: agent, image: agent:1}]
+`)
+	rep := assessReport(t, file, goldenInput)
+	for _, o := range rep.Objects {
+		if len(o.Findings) == 0 {
+			t.Errorf("%s %s: no finding", o.Kind, o.Name)
+			continue
+		}
+		worst := "native"
+		for _, f := range o.Findings {
+			if f.Path == "" || f.Reason == "" {
+				t.Errorf("%s %s: finding without a field or a reason: %+v", o.Kind, o.Name, f)
+			}
+			fc, err := kubemap.ParseClass(f.Class)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wc, _ := kubemap.ParseClass(worst); fc > wc {
+				worst = f.Class
+			}
+		}
+		if o.Class != worst {
+			t.Errorf("%s %s: class %q, worst finding %q", o.Kind, o.Name, o.Class, worst)
+		}
+	}
+	ds := byName(t, rep, "DaemonSet", "agent")
+	for _, path := range []string{"spec.template.spec.hostNetwork", "spec.template.spec.bogusField"} {
+		f, ok := finding(ds, path)
+		if !ok || f.Class != "full-kubernetes" || f.Reason == "" {
+			t.Errorf("DaemonSet: %s: got %+v (found %v), want a full-kubernetes finding with a reason", path, f, ok)
+		}
+	}
+	web := byName(t, rep, "Deployment", "web")
+	if f, ok := finding(web, "spec.template.spec.imagePullSecrets"); !ok || f.Note == "" || f.Class != "native" {
+		t.Errorf("Deployment: imagePullSecrets: got %+v, want a native finding with a note", f)
+	}
+}
+
+func TestAssess_ListFlattened(t *testing.T) {
+	rep := assessReport(t, goldenInput)
+	cm := byName(t, rep, "ConfigMap", "settings")
+	if cm.Class != "native" || cm.Doc != 5 || cm.Source != goldenInput {
+		t.Errorf("ConfigMap from the List: %+v", cm)
+	}
+	byName(t, rep, "Widget", "w1")
+	for _, o := range rep.Objects {
+		if o.Kind == "List" {
+			t.Error("the List itself is listed")
+		}
+	}
+}
+
+const ownedYAML = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop, uid: d-1}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers: [{name: web, image: web:1}]
+---
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: web-5d8
+  namespace: shop
+  uid: r-1
+  ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: d-1, controller: true}]
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers: [{name: web, image: web:1}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-5d8-x
+  namespace: shop
+  uid: p-1
+  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: web-5d8, uid: r-1, controller: true}]
+spec:
+  containers: [{name: web, image: web:1}]
+`
+
+func TestAssess_OwnedPodFoldedIntoDeployment(t *testing.T) {
+	rep := assessReport(t, writeFile(t, t.TempDir(), "owned.yaml", ownedYAML))
+	if len(rep.Objects) != 1 {
+		t.Fatalf("listed %d objects, want the Deployment only: %+v", len(rep.Objects), rep.Objects)
+	}
+	d := rep.Objects[0]
+	if d.Kind != "Deployment" || len(d.Owned) != 2 || d.Owned[0].Kind != "ReplicaSet" || d.Owned[1].Kind != "Pod" {
+		t.Fatalf("Deployment owns %+v, want its ReplicaSet and Pod", d.Owned)
+	}
+	if d.Owned[1].Class == "" || len(d.Owned[1].Findings) == 0 {
+		t.Errorf("owned Pod is not classified: %+v", d.Owned[1])
+	}
+	if rep.Summary != (Summary{Native: 1}) {
+		t.Errorf("summary %+v counts owned objects", rep.Summary)
+	}
+}
+
+// An object is folded only under an owner that is surely the one that made
+// it; otherwise it is listed and counted itself.
+func TestAssess_OwnerNotSurelyFoundIsListed(t *testing.T) {
+	pod := func(name, ns, refs string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata: {name: " + name + ", namespace: " + ns +
+			", uid: u-" + name + ", ownerReferences: " + refs + "}\nspec: {containers: [{name: c, image: c:1}]}\n---\n"
+	}
+	in := "apiVersion: apps/v1\nkind: ReplicaSet\nmetadata: {name: rs, namespace: shop, uid: r-1}\n" +
+		"spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {containers: [{name: c, image: c:1}]}}}\n---\n" +
+		pod("not-controller", "shop", "[{kind: ReplicaSet, name: rs, uid: r-1}]") +
+		pod("absent-owner", "shop", "[{kind: ReplicaSet, name: gone, uid: r-9, controller: true}]") +
+		pod("other-namespace", "dev", "[{kind: ReplicaSet, name: rs, uid: r-1, controller: true}]") +
+		pod("wrong-kind", "shop", "[{kind: StatefulSet, name: rs, uid: r-1, controller: true}]") +
+		pod("no-uid", "shop", "[{kind: ReplicaSet, name: rs, controller: true}]") +
+		pod("loop-a", "shop", "[{kind: Pod, name: loop-b, uid: u-loop-b, controller: true}]") +
+		pod("loop-b", "shop", "[{kind: Pod, name: loop-a, uid: u-loop-a, controller: true}]") +
+		pod("self", "shop", "[{kind: Pod, name: self, uid: u-self, controller: true}]")
+	rep := assessReport(t, writeFile(t, t.TempDir(), "pods.yaml", in))
+	if len(rep.Objects) != 9 {
+		t.Fatalf("listed %d objects, want all 9", len(rep.Objects))
+	}
+	for _, o := range rep.Objects {
+		if len(o.Owned) != 0 {
+			t.Errorf("%s %s owns %d objects", o.Kind, o.Name, len(o.Owned))
+		}
+	}
+
+	// Two objects with one uid: neither is taken for the owner.
+	dup := "apiVersion: apps/v1\nkind: ReplicaSet\nmetadata: {name: rs2, namespace: shop, uid: r-1}\n" +
+		"spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {containers: [{name: c, image: c:1}]}}}\n---\n"
+	in = strings.Replace(in, pod("not-controller", "shop", "[{kind: ReplicaSet, name: rs, uid: r-1}]"),
+		dup+pod("owned", "shop", "[{kind: ReplicaSet, name: rs, uid: r-1, controller: true}]"), 1)
+	rep = assessReport(t, writeFile(t, t.TempDir(), "dup.yaml", in))
+	for _, o := range rep.Objects {
+		if len(o.Owned) != 0 {
+			t.Errorf("duplicate uid: %s %s owns %d objects", o.Kind, o.Name, len(o.Owned))
+		}
+	}
+}
+
+// The reader plugin hands Secrets over as metadata only; such a Secret is
+// still classified.
+func TestAssess_SecretMetadataOnlyIsClassified(t *testing.T) {
+	file := writeFile(t, t.TempDir(), "secret.json",
+		`{"apiVersion":"v1","kind":"Secret","type":"Opaque","metadata":{"name":"db","namespace":"shop","uid":"s-1"}}`)
+	s := byName(t, assessReport(t, file), "Secret", "db")
+	if s.Class != "native" {
+		t.Errorf("Secret class %q, want native", s.Class)
+	}
+	if f, ok := finding(s, "kind"); !ok || f.Reason == "" {
+		t.Errorf("Secret: no kind finding with a reason: %+v", s.Findings)
+	}
+}
+
+func TestAssess_FailOn(t *testing.T) {
+	for _, c := range []struct {
+		class string
+		n     int
+	}{
+		{"native", 6}, {"api-front", 4}, {"full-kubernetes", 2}, {"unsupported", 1},
+	} {
+		out, err := runAssess(t, "--fail-on", c.class, goldenInput)
+		var fe *FailOnError
+		if !errors.As(err, &fe) || fe.Class.String() != c.class || fe.Objects != c.n {
+			t.Errorf("--fail-on %s: got %v, want %d object(s)", c.class, err, c.n)
+		}
+		if !strings.Contains(out, "Deployment shop/web") {
+			t.Errorf("--fail-on %s: the report was not printed:\n%s", c.class, out)
+		}
+	}
+	nativeOnly := writeFile(t, t.TempDir(), "cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n")
+	if _, err := runAssess(t, "--fail-on", "api-front", nativeOnly); err != nil {
+		t.Errorf("--fail-on api-front on a native ConfigMap: %v", err)
+	}
+	if _, err := runAssess(t, goldenInput); err != nil {
+		t.Errorf("no --fail-on: %v", err)
+	}
+	// A bad class is refused before any input is read.
+	_, err := runAssess(t, "--fail-on", "bogus", "/no/such/file.yaml")
+	if err == nil || !strings.Contains(err.Error(), "--fail-on") || !strings.Contains(err.Error(), "bogus") {
+		t.Errorf("--fail-on bogus: got %v", err)
+	}
+}
+
+func TestAssess_InvalidOutputFormatRefused(t *testing.T) {
+	_, err := runAssess(t, "-o", "xml", goldenInput)
+	var fe cli.ErrInvalidOutputFormat
+	if !errors.As(err, &fe) {
+		t.Fatalf("-o xml: got %v, want ErrInvalidOutputFormat", err)
+	}
+}
+
+func TestAssess_JSONGolden(t *testing.T) {
+	out, err := runAssess(t, "-o", "json", goldenInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "testdata/assess/report.json", out)
+}
+
+func TestAssess_TableGolden(t *testing.T) {
+	out, err := runAssess(t, goldenInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "testdata/assess/report.txt", out)
+}
+
+// golden compares got with the file at path, each line without its trailing
+// blanks (the table pads its cells); -update rewrites the file.
+func golden(t *testing.T, path, got string) {
+	t.Helper()
+	got = trimLines(got)
+	if *update {
+		if err := os.WriteFile(filepath.FromSlash(path), []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(filepath.FromSlash(path))
+	if err != nil {
+		t.Fatalf("%v (run with -update to write it)", err)
+	}
+	if got != trimLines(string(want)) {
+		t.Errorf("%s differs (run with -update to rewrite it):\ngot:\n%s", path, got)
+	}
+}
+
+func trimLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " \t")
+	}
+	return strings.Join(lines, "\n")
+}

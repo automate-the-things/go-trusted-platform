@@ -1,0 +1,144 @@
+{
+  "version": "kube-assess/v1",
+  "summary": {
+    "native": 2,
+    "api-front": 2,
+    "full-kubernetes": 1,
+    "unsupported": 1
+  },
+  "objects": [
+    {
+      "source": "testdata/assess/manifests.yaml",
+      "doc": 1,
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "shop",
+      "name": "web",
+      "class": "native",
+      "findings": [
+        {
+          "path": "kind",
+          "class": "native",
+          "rule": "Deployment `replicas`",
+          "reason": "scale: a replica count"
+        },
+        {
+          "path": "spec.replicas",
+          "class": "native",
+          "rule": "Deployment `replicas`",
+          "reason": "scale: a replica count"
+        },
+        {
+          "path": "spec.template.spec.containers",
+          "class": "native",
+          "rule": "Pod `containers[]`, sidecars",
+          "reason": "unit template containers, role `main` or `sidecar`"
+        },
+        {
+          "path": "spec.template.spec.imagePullSecrets",
+          "class": "native",
+          "rule": "`imagePullSecrets`",
+          "reason": "image pull through the tenant registry",
+          "note": "images are copied to the tenant's registry (§13); the pull secret is not carried"
+        }
+      ]
+    },
+    {
+      "source": "testdata/assess/manifests.yaml",
+      "doc": 2,
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "Role",
+      "namespace": "shop",
+      "name": "reader",
+      "class": "api-front",
+      "findings": [
+        {
+          "path": "kind",
+          "class": "api-front",
+          "rule": "Role, ClusterRole, bindings",
+          "reason": "Kubernetes RBAC inside a Kubernetes API only; not carried by import"
+        }
+      ]
+    },
+    {
+      "source": "testdata/assess/manifests.yaml",
+      "doc": 3,
+      "apiVersion": "apps/v1",
+      "kind": "DaemonSet",
+      "namespace": "shop",
+      "name": "agent",
+      "class": "full-kubernetes",
+      "findings": [
+        {
+          "path": "kind",
+          "class": "native",
+          "rule": "DaemonSet; DaemonSets",
+          "reason": "scale: one instance per node matching a selector; a DaemonSet that needs host access is reported for that field"
+        },
+        {
+          "path": "spec.template.spec.containers",
+          "class": "native",
+          "rule": "Pod `containers[]`, sidecars",
+          "reason": "unit template containers, role `main` or `sidecar`"
+        },
+        {
+          "path": "spec.template.spec.hostNetwork",
+          "class": "full-kubernetes",
+          "rule": "`hostPath`, `hostNetwork`, `hostPID`, `privileged`; `privileged`, `hostPath`, `hostNetwork`, `hostPID`, host ports, added device access",
+          "reason": "operator-only privilege class: refused to tenant units and on the API front; full Kubernetes only, where the tenant's signed launch policy must admit it"
+        }
+      ]
+    },
+    {
+      "source": "testdata/assess/manifests.yaml",
+      "doc": 4,
+      "apiVersion": "extensions/v1beta1",
+      "kind": "Ingress",
+      "namespace": "shop",
+      "name": "legacy",
+      "class": "unsupported",
+      "findings": [
+        {
+          "path": "apiVersion",
+          "class": "unsupported",
+          "rule": "unserved apiVersion",
+          "reason": "an apiVersion no supported Kubernetes minor (1.36 and later) serves"
+        }
+      ]
+    },
+    {
+      "source": "testdata/assess/manifests.yaml",
+      "doc": 5,
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "shop",
+      "name": "settings",
+      "class": "native",
+      "findings": [
+        {
+          "path": "kind",
+          "class": "native",
+          "rule": "ConfigMap, `envFrom`, config volume",
+          "reason": "parameter-store references, resolved at launch as environment or files"
+        }
+      ]
+    },
+    {
+      "source": "testdata/assess/manifests.yaml",
+      "doc": 5,
+      "apiVersion": "example.com/v1",
+      "kind": "Widget",
+      "namespace": "shop",
+      "name": "w1",
+      "class": "api-front",
+      "findings": [
+        {
+          "path": "kind",
+          "class": "api-front",
+          "rule": "custom resource",
+          "reason": "a custom resource: served by the upstream API server with its definition on the API front; refused by import"
+        }
+      ]
+    }
+  ]
+}
