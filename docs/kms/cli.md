@@ -674,18 +674,30 @@ SDK method and wrapping the refusal: `kms secrets <verb>: the go-quicbaas SDK
 does not serve SecretsClient.<Method>: <refusal>`. Every verb maps its failure
 in one place (`secretOperationError`).
 
-**Server coverage.** The pinned go-quicbaas embedded transport serves
-`Store`, `Get`, `List` and `Delete` only. Against an embedded platformd,
-`rotate`, `version`, `versions`, `rollback`, `status` and `policy` exit 1 with
-`embedded: unknown method: quicbaas.Secrets.*` until go-quicbaas #1619 lands.
-The SDK gRPC transport has no `SecretsManagement` proto method for
-`GetVersion`, `GetRotationPolicy` or `SetRotationPolicy`: over it, `version`,
-`policy get` and `policy set` exit 1 with `ErrSecretsSDKGap` wrapping
-`UNIMPLEMENTED: ... method not exposed by SecretsManagement gRPC proto`.
+**Server coverage.** The pinned go-quicbaas (v0.16.8-alpha) serves every
+`SecretsClient` verb above but `Watch` on each of its transports: the embedded
+dispatcher and the SDK gRPC secrets handler both register `Store`, `Get`,
+`List`, `Delete`, `Rotate`, `GetVersion`, `ListVersions`, `Rollback`,
+`UpdateStatus`, `GetRotationPolicy` and `SetRotationPolicy`.
+
+**Which secrets take an enabled rotation policy.** The server rotates on a
+schedule: at each `--interval` it replaces the secret's value with a new random
+value as a new version. It therefore accepts `policy set --enabled` only for a
+secret whose metadata records how to make that value: `auto_generated=true`,
+`spec_length` (1 to 4096) and `spec_encoding` (`base64`, `hex`, `numeric` or
+`raw`). For any other secret `policy set` exits 1 with
+`ErrSecretOperationFailed` wrapping the server's precondition-failed refusal
+`no recorded secret spec to make a rotated value`, and the policy stays
+disabled. `policy set --enabled=false` is accepted for every secret.
 
 ```bash
 platformctl kms secrets store api-token --value "s3cret" --tag env=prod -o json
 platformctl kms secrets get api-token -o json
+
+# A secret the server rotates every 24 h with a new 32-byte base64 value.
+platformctl kms secrets store db-password --value "$(openssl rand -base64 32)" \
+  --tag auto_generated=true --tag spec_length=32 --tag spec_encoding=base64
+platformctl kms secrets policy set db-password --interval 24h --retain-versions 10
 ```
 
 ---
