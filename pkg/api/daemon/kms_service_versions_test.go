@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -349,6 +350,9 @@ type versionSecretsClient struct {
 	lastRotate     *secretsclient.RotateSecretRequest
 	lastRollback   *secretsclient.RollbackSecretRequest
 	lastStatus     *secretsclient.UpdateSecretStatusRequest
+	// written holds the versions Rotate and Rollback wrote, so the
+	// listing names them the way the secrets service does.
+	written []int
 }
 
 func (c *versionSecretsClient) GetVersion(ctx context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
@@ -357,19 +361,25 @@ func (c *versionSecretsClient) GetVersion(ctx context.Context, req *secretsclien
 }
 
 func (c *versionSecretsClient) ListVersions(ctx context.Context, secretID string) (*secretsclient.ListSecretVersionsResponse, error) {
-	return &secretsclient.ListSecretVersionsResponse{Versions: []secretsclient.SecretVersionInfo{
+	versions := []secretsclient.SecretVersionInfo{
 		{SecretID: secretID, Version: 1, Data: []byte("v1-data")},
 		{SecretID: secretID, Version: 2, Data: []byte("v2-data")},
-	}}, nil
+	}
+	for _, version := range c.written {
+		versions = append(versions, secretsclient.SecretVersionInfo{SecretID: secretID, Version: version})
+	}
+	return &secretsclient.ListSecretVersionsResponse{Versions: versions}, nil
 }
 
 func (c *versionSecretsClient) Rotate(ctx context.Context, req *secretsclient.RotateSecretRequest) (*secretsclient.RotateSecretResponse, error) {
 	c.lastRotate = req
+	c.written = append(c.written, 3)
 	return &secretsclient.RotateSecretResponse{SecretID: req.SecretID, OldVersion: 2, NewVersion: 3}, nil
 }
 
 func (c *versionSecretsClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
 	c.lastRollback = req
+	c.written = append(c.written, 4)
 	return &secretsclient.RollbackSecretResponse{SecretID: req.SecretID, NewVersion: 4}, nil
 }
 
@@ -500,4 +510,52 @@ func TestSecretsServerAdapter_GetSecretVersionDecodesTheStoredPayload(t *testing
 	client.payloads[4] = []byte(`{"_raw":"not base64!"}`)
 	_, err := adapter.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: 4})
 	assert.Equal(t, codes.DataLoss, status.Code(err))
+}
+
+// rollbackSecretsClient keeps a secret's versions the way the secrets
+// service does: a rollback writes the target's data as the next version.
+// It answers the rollback as the quicbaas secrets service does, with the
+// target version plus one.
+type rollbackSecretsClient struct {
+	extSecretsClientMock
+	versions [][]byte
+	listErr  error
+}
+
+func (c *rollbackSecretsClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
+	c.versions = append(c.versions, c.versions[req.TargetVersion-1])
+	return &secretsclient.RollbackSecretResponse{SecretID: req.SecretID, NewVersion: req.TargetVersion + 1}, nil
+}
+
+func (c *rollbackSecretsClient) ListVersions(ctx context.Context, secretID string) (*secretsclient.ListSecretVersionsResponse, error) {
+	if c.listErr != nil {
+		return nil, c.listErr
+	}
+	listed := make([]secretsclient.SecretVersionInfo, 0, len(c.versions))
+	for i, data := range c.versions {
+		listed = append(listed, secretsclient.SecretVersionInfo{SecretID: secretID, Version: i + 1, Data: data})
+	}
+	return &secretsclient.ListSecretVersionsResponse{Versions: listed}, nil
+}
+
+// A rollback reports the version it wrote. With three versions, a rollback
+// to version 1 writes version 4; the service's own answer (target + 1)
+// names version 2, which already exists.
+func TestSecretsServerAdapter_RollbackReportsTheVersionItWrote(t *testing.T) {
+	ctx := context.Background()
+	client := &rollbackSecretsClient{versions: [][]byte{[]byte("v1"), []byte("v2"), []byte("v3")}}
+	adapter := NewSecretsServerAdapter(client, slog.Default())
+
+	rolled, err := adapter.RollbackSecret(ctx, &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
+	require.NoError(t, err)
+	require.Len(t, client.versions, 4)
+	assert.Equal(t, uint64(4), rolled.GetNewVersion())
+	assert.Equal(t, "db/pw", rolled.GetSecretId())
+
+	// The rollback succeeded, so a listing that fails keeps the service's
+	// answer rather than failing the call.
+	client.listErr = errors.New("list failed")
+	rolled, err = adapter.RollbackSecret(ctx, &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), rolled.GetNewVersion())
 }

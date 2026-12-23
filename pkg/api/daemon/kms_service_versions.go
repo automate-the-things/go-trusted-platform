@@ -371,9 +371,37 @@ func (a *SecretsServerAdapter) RollbackSecret(ctx context.Context, req *pb.Rollb
 
 	return &pb.RollbackSecretResponse{
 		SecretId:   resp.SecretID,
-		NewVersion: uint64(resp.NewVersion),
+		NewVersion: a.rolledBackVersion(ctx, req.GetSecretId(), resp.NewVersion),
 		Timestamp:  time.Now().Unix(),
 	}, nil
+}
+
+// rolledBackVersion answers the number of the version a rollback wrote.
+// The quicbaas secrets service answers the target version plus one, which
+// names an existing, older version whenever later versions exist: a
+// rollback to version 1 of a three-version secret writes version 4, not 2.
+// The rollback writes the newest version, so the newest listed version is
+// the one it wrote. When the listing fails or is empty, the service's own
+// answer is kept: the rollback itself succeeded.
+func (a *SecretsServerAdapter) rolledBackVersion(ctx context.Context, secretID string, answered int) uint64 {
+	listed, err := a.client.ListVersions(ctx, secretID)
+	if err != nil || listed == nil {
+		if err != nil {
+			a.logger.Warn("secret rollback: version listing failed, reporting the service's version",
+				"secret_id", secretID, "error", err)
+		}
+		return uint64(answered)
+	}
+	newest := 0
+	for _, version := range listed.Versions {
+		if version.Version > newest {
+			newest = version.Version
+		}
+	}
+	if newest == 0 {
+		return uint64(answered)
+	}
+	return uint64(newest)
 }
 
 // secretStatusFromPb maps the proto secret status to the SDK status.
