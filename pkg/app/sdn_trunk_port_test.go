@@ -400,17 +400,17 @@ func TestInitSDNLinks_TrunkCarriesTaggedZonePorts(t *testing.T) {
 	require.NoError(t, a.initSDNLinks(context.Background()))
 	assert.True(t, a.sdnLinksUp)
 
-	// Environment 4: fabric is VLAN 401, control-plane VLAN 406.
+	// Environment 18: fabric is VLAN 1801, control-plane VLAN 1806.
 	got := append([]string(nil), client.ports...)
 	sort.Strings(got)
-	assert.Equal(t, []string{"br-lan eth0", "br-lan zone401", "br-lan zone406"}, got)
+	assert.Equal(t, []string{"br-lan eth0", "br-lan zone1801", "br-lan zone1806"}, got)
 	assert.Equal(t, []string{"br-lan"}, client.created)
 	assert.Equal(t, ovs.BridgeOptions{DatapathType: "netdev", Protocols: []string{"OpenFlow13"}}, client.createOpts["br-lan"])
-	assert.Equal(t, map[string]int64{"zone401": 401, "zone406": 406}, client.tags)
-	assert.Equal(t, map[string]string{"zone401": "internal", "zone406": "internal"}, client.types)
+	assert.Equal(t, map[string]int64{"zone1801": 1801, "zone1806": 1806}, client.tags)
+	assert.Equal(t, map[string]string{"zone1801": "internal", "zone1806": "internal"}, client.types)
 	_, tagged := client.tags["eth0"]
 	assert.False(t, tagged, "the physical uplink is a trunk, untagged")
-	assert.Equal(t, []string{"zone401 10.4.1.10/24", "zone406 10.4.6.10/24"}, *assigned)
+	assert.Equal(t, []string{"zone1801 198.18.1.10/24", "zone1806 198.18.6.10/24"}, *assigned)
 }
 
 // TestInitSDNLinks_ZonePortOnOldBridgeRefused: when the trunk moves to a new
@@ -430,8 +430,8 @@ func TestInitSDNLinks_ZonePortOnOldBridgeRefused(t *testing.T) {
 	assigned := stubBridgeNetlink(t)
 	stubProbe(t, func(context.Context, string, net.IP) error { return nil })
 
-	// zone401 is left on br-fabric from before the trunk moved to br-lan.
-	client.portBridge["zone401"] = "br-fabric"
+	// zone1801 is left on br-fabric from before the trunk moved to br-lan.
+	client.portBridge["zone1801"] = "br-fabric"
 	a.NetworkConfig.Bridges = []installer.BridgeConfig{{Name: "br-lan", Type: installer.BridgeTypeOVS}}
 	a.NetworkConfig.Bonds[0].Bridge = "br-lan"
 	a.NetworkConfig.Bonds[0].Interfaces = []string{"eth0"}
@@ -440,39 +440,39 @@ func TestInitSDNLinks_ZonePortOnOldBridgeRefused(t *testing.T) {
 	require.Error(t, err)
 	var target ErrSDNZonePortElsewhere
 	require.ErrorAs(t, err, &target)
-	assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone401", Bridge: "br-lan"}, target)
+	assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone1801", Bridge: "br-lan"}, target)
 	assert.False(t, a.sdnLinksUp)
 
-	assert.Equal(t, "br-fabric", client.portBridge["zone401"])
-	_, tagged := client.tags["zone401"]
+	assert.Equal(t, "br-fabric", client.portBridge["zone1801"])
+	_, tagged := client.tags["zone1801"]
 	assert.False(t, tagged, "the port on the old bridge is not retagged")
-	_, typed := client.types["zone401"]
+	_, typed := client.types["zone1801"]
 	assert.False(t, typed)
-	assert.Equal(t, []string{"zone406 10.4.6.10/24"}, *assigned)
+	assert.Equal(t, []string{"zone1806 198.18.6.10/24"}, *assigned)
 }
 
 // TestEnsureZonePort_OnAnotherBridge: a zone port found on another bridge,
 // by GetPort or after AddPort reports ErrPortExists, is refused untouched;
 // one already on its bridge is retagged in place.
 func TestEnsureZonePort_OnAnotherBridge(t *testing.T) {
-	za := zoneAddress{bridge: "br-lan", port: "zone401", vlan: 401, addr: "10.4.1.10/24"}
+	za := zoneAddress{bridge: "br-lan", port: "zone1801", vlan: 1801, addr: "198.18.1.10/24"}
 
 	for _, misses := range []int{0, 1} {
 		client := newFakeTrunkOVS("br-lan", "br-fabric")
-		client.portBridge["zone401"] = "br-fabric"
+		client.portBridge["zone1801"] = "br-fabric"
 		client.getPortMisses = misses
 		err := ensureZonePort(context.Background(), client, za)
 		var target ErrSDNZonePortElsewhere
 		require.ErrorAs(t, err, &target, "misses=%d", misses)
-		assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone401", Bridge: "br-lan"}, target)
+		assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone1801", Bridge: "br-lan"}, target)
 		assert.Empty(t, client.tags)
 		assert.Empty(t, client.types)
 	}
 
 	client := newFakeTrunkOVS("br-lan")
-	client.portBridge["zone401"] = "br-lan"
+	client.portBridge["zone1801"] = "br-lan"
 	require.NoError(t, ensureZonePort(context.Background(), client, za))
-	assert.Equal(t, map[string]int64{"zone401": 401}, client.tags)
+	assert.Equal(t, map[string]int64{"zone1801": 1801}, client.tags)
 	assert.Empty(t, client.ports, "the existing port is reused, not added again")
 }
 
@@ -481,21 +481,21 @@ func TestEnsureZonePort_OnAnotherBridge(t *testing.T) {
 // an undeclared one) is refused with ErrSDNZonePortElsewhere, untouched; a
 // failed OVSDB read of the bridge is returned as such.
 func TestEnsureZonePort_DestinationBridgeMissing(t *testing.T) {
-	za := zoneAddress{bridge: "br-lan", port: "zone401", vlan: 401, addr: "10.4.1.10/24"}
+	za := zoneAddress{bridge: "br-lan", port: "zone1801", vlan: 1801, addr: "198.18.1.10/24"}
 
 	client := newFakeTrunkOVS("br-fabric")
-	client.portBridge["zone401"] = "br-fabric"
+	client.portBridge["zone1801"] = "br-fabric"
 	err := ensureZonePort(context.Background(), client, za)
 	var target ErrSDNZonePortElsewhere
 	require.ErrorAs(t, err, &target)
-	assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone401", Bridge: "br-lan"}, target)
-	assert.Equal(t, "br-fabric", client.portBridge["zone401"])
+	assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone1801", Bridge: "br-lan"}, target)
+	assert.Equal(t, "br-fabric", client.portBridge["zone1801"])
 	assert.Empty(t, client.tags)
 	assert.Empty(t, client.types)
 
 	readErr := errors.New("ovsdb read timed out")
 	failing := newFakeTrunkOVS("br-lan")
-	failing.portBridge["zone401"] = "br-lan"
+	failing.portBridge["zone1801"] = "br-lan"
 	failing.getBridgeErr = readErr
 	err = ensureZonePort(context.Background(), failing, za)
 	require.ErrorIs(t, err, readErr)
