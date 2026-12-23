@@ -1266,6 +1266,13 @@ func (app *App) Close(ctx context.Context) error {
 
 	if err := app.stopDAOFactory(ctx); err != nil {
 		errs = append(errs, err)
+	} else if app.heldStores.tpm && !app.heldStores.factory {
+		// A TPM a detach could not close is held with no factory left to
+		// stop: Close tries it again, as the next Init attempt would, and
+		// reports its error until it closes (#3556).
+		if err := app.abandonStores(ctx, false, false, true); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
 	// KMS cleanup is handled by QuicBaaS lifecycle - no separate close needed
@@ -1351,6 +1358,11 @@ func (app *App) detachFactory(withStorage bool) error {
 	app.daoFactory = nil
 	app.serviceRegistry = nil
 	app.DNSService = nil
+	// The cached DANE publisher writes through the DNS service it was built
+	// on: dropped with it, so the next publish, and the embedded server's
+	// adapter, whose backend asks ensureDANEPublisher on every call, write
+	// through the next Init's DNS service (#3556).
+	app.danePublisher = nil
 	app.tenantAdopted = false
 	app.ObjectStore = nil
 	app.ManagedCertStore = nil
@@ -1362,17 +1374,35 @@ func (app *App) detachFactory(withStorage bool) error {
 	if !app.tpmOnStorage {
 		return nil
 	}
-	if app.TPM != nil {
-		if err := app.TPM.Close(); err != nil {
-			app.heldStores.tpm = true
-			return &WrappedError{Msg: "close TPM built on the detached storage", Err: err}
-		}
-		app.TPM = nil
-		app.Random = nil
-		app.reopenTPM = true
+	if err := app.closeTPM(); err != nil {
+		app.heldStores.tpm = true
+		return &WrappedError{Msg: "close TPM built on the detached storage", Err: err}
 	}
 	app.TPMCertStore = nil
 	app.tpmOnStorage = false
+	return nil
+}
+
+// closeTPM closes the attached TPM and, once it closed, detaches it with
+// everything built on it: its certificate store, the random source and the
+// platform keystore, whose SRK and sealed passwords go through that TPM.
+// InitPlatformKeyStore and its callers build a keystore only when none is
+// attached, so the next Init attempt builds one on the TPM it reopens
+// instead of keeping the closed one (#3556). A TPM whose Close fails stays
+// attached with its keystore, and the error is returned. The platform
+// keystore has no Close of its own: the TPM it uses is closed here.
+func (app *App) closeTPM() error {
+	if app.TPM == nil {
+		return nil
+	}
+	if err := app.TPM.Close(); err != nil {
+		return err
+	}
+	app.TPM = nil
+	app.TPMCertStore = nil
+	app.Random = nil
+	app.PlatformKS = nil
+	app.reopenTPM = true
 	return nil
 }
 
@@ -1411,14 +1441,9 @@ func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTP
 		// The TPM's blob and certificate stores sit on this attempt's
 		// storage: a retry must open its own (#3385). A TPM that did not
 		// close stays attached, so the retry does not open another.
-		if closeErr := app.TPM.Close(); closeErr != nil {
+		if closeErr := app.closeTPM(); closeErr != nil {
 			err = &WrappedError{Msg: "close TPM", Err: closeErr}
 			held.tpm = true
-		} else {
-			app.TPM = nil
-			app.TPMCertStore = nil
-			app.Random = nil
-			app.reopenTPM = true
 		}
 	}
 	if newFactory {
