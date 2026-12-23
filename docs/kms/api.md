@@ -256,6 +256,16 @@ unknown key fails it whole. Each answer has the layout of the platform.v1 reply
 | Get rotation policy | `GET /api/v1/kms/secrets/{name}/policy` | `SecretsManagement.GetRotationPolicy` | sub `0x06` | `secret_get_rotation_policy` (`secrets:read`) | — |
 | Set rotation policy | `PUT /api/v1/kms/secrets/{name}/policy` | `SecretsManagement.SetRotationPolicy` | sub `0x05` | `secret_set_rotation_policy` (`secrets:write`) | — |
 
+**An enabled rotation policy needs a recorded secret spec.** At each interval
+the server replaces the secret's value with a new random value, written as a
+new version. Set rotation policy with `enabled` true is therefore accepted only
+for a secret stored with the metadata `auto_generated` = `true`, `spec_length`
+= 1 to 4096 and `spec_encoding` = `base64`, `hex`, `numeric` or `raw` (on REST
+and the CLI, the store `tags`); on every transport any other secret is refused
+as a failed precondition with `no recorded secret spec to make a rotated
+value`, and its policy stays disabled. A policy with `enabled` false is always
+accepted.
+
 **gRPC DEK and REST DEK are one store.** `DEKManagement` calls the same SDK DEK
 client (`Security().DEK()`) as the `/deks` routes, so a DEK created on one
 transport is read, rotated and deleted on the other. The gRPC secret version,
@@ -309,31 +319,16 @@ Subs `0x01`–`0x06` take platform wire structs and are not routed by method nam
 Every secrets sub needs the scope in its row's MCP cell, the one its gRPC method
 needs; the two list subs, `0x03` and `0x08`, need `secrets:list`.
 
-**An embedded daemon cannot serve secret versions, rotate, rollback, status
-or rotation policy.** Seam: go-quicbaas embedded Secrets `GetVersion`,
-`ListVersions`, `Rotate`, `Rollback`, `UpdateStatus`, `SetRotationPolicy` and
-`GetRotationPolicy`. The pinned SDK's embedded dispatcher
-(`sdk/go/transport/embedded/transport.go` `unaryHandlers`, v0.12.0-alpha)
-registers only `Store`, `Get`, `List`, `Delete` and `Ensure` for
-`quicbaas.Secrets`, so on an embedded daemon every transport's route for the
-other seven reaches the SDK and answers its unknown-method error, classed
-`Unimplemented` by `pkg/api/errclass`; its service also refuses a `deleted`
-status. A daemon on a remote quicbaas transport serves them.
-
-**The CLI reaches them through the same SDK client** — `platformctl kms
-secrets` and `kms dek` call `Security().Secrets()` and `Security().DEK()`, so
-against an embedded daemon the same seven secrets verbs exit 1 with the SDK's
-unknown-method error. See [cli.md](cli.md) §7.
-
-**An embedded daemon cannot disable or enable a key.** Seam: go-quicbaas
-`sdk/go` `kms.Client.UpdateKeyStatus`. The SDK client sends
-`*kms.UpdateKeyStatusRequest`, and the pinned embedded handler for
-`quicbaas.KMS/UpdateKeyStatus` (`sdk/go/transport/embedded`, v0.12.0-alpha and
-still v0.14.0-alpha) accepts only `*service.UpdateKeyStatusRequest`, so the
-gRPC, Unix and QUIC `UpdateKeyStatus` routes, which call the SDK through
-`KMSServerAdapter.UpdateKeyStatus`, answer its `invalid request type for
-quicbaas.KMS/UpdateKeyStatus` error. A daemon on a remote quicbaas transport
-serves them.
+**An embedded daemon serves every secrets and key-status route.** The pinned
+SDK's embedded dispatcher (`sdk/go/transport/embedded/transport.go`
+`unaryHandlers`, v0.16.8-alpha) registers `Store`, `Get`, `GetData`, `List`,
+`Delete`, `Ensure`, `Rotate`, `UpdateStatus`, `SetRotationPolicy`,
+`GetRotationPolicy`, `GetVersion`, `ListVersions` and `Rollback` for
+`quicbaas.Secrets`, and its `quicbaas.KMS/UpdateKeyStatus` handler accepts the
+SDK client's `*kms.UpdateKeyStatusRequest`, so the routes above answer on an
+embedded daemon as on a remote quicbaas transport. The CLI reaches them through
+the same SDK client (`Security().Secrets()` and `Security().DEK()`); see
+[cli.md](cli.md) §7.
 
 **Generating a data key and creating a DEK are different operations.**
 `/data-keys` mints a key under the KEK named by `key_id` (`wrapping_key_id` on
