@@ -128,3 +128,100 @@ func TestFactory_FailedStartReturnsAndKeepsServerWhoseShutdownFailed(t *testing.
 	assert.True(t, f.IsClosed())
 	assert.False(t, srv.IsStarted())
 }
+
+
+// closeFailingSDK is a go-quicbaas client whose Close fails while err is
+// set; it counts the calls so a test sees whether a retry reached it.
+type closeFailingSDK struct {
+	quicbaassdk.Client
+	err   error
+	calls int
+}
+
+func (c *closeFailingSDK) Close() error {
+	c.calls++
+	return c.err
+}
+
+// TestSDKClient_CloseRetriesAfterFailedClose checks that an SDK client whose
+// close failed stays open: Close returns the error each time it fails, a
+// later Close closes the underlying client again instead of answering a
+// false success, and once it succeeds no further Close reaches it (#3466).
+func TestSDKClient_CloseRetriesAfterFailedClose(t *testing.T) {
+	closeErr := errors.New("stream still draining")
+	sdk := &closeFailingSDK{err: closeErr}
+	c := &SDKClient{client: sdk, config: TestConfig(t)}
+
+	require.ErrorIs(t, c.Close(), closeErr)
+	assert.False(t, c.IsClosed(), "a failed close marked the SDK client closed")
+	require.ErrorIs(t, c.Close(), closeErr, "the second Close hid a persistent close failure")
+	assert.Equal(t, 2, sdk.calls, "the second Close did not close the client again")
+
+	sdk.err = nil
+	require.NoError(t, c.Close())
+	assert.True(t, c.IsClosed())
+	require.NoError(t, c.Close())
+	assert.Equal(t, 3, sdk.calls, "a Close after a successful close closed the client again")
+}
+
+// TestClient_StopReturnsAndRetriesFailedSDKClose checks that a client whose
+// SDK close failed returns the error and stays started, so a later Stop
+// closes the SDK client again, instead of logging the failure and reporting
+// the client stopped (#3466).
+func TestClient_StopReturnsAndRetriesFailedSDKClose(t *testing.T) {
+	closeErr := errors.New("stream still draining")
+	sdk := &closeFailingSDK{err: closeErr}
+	c := &Client{config: TestConfig(t), logger: logging.DefaultLogger(), sdk: sdk}
+	c.started.Store(true)
+
+	require.ErrorIs(t, c.Stop(context.Background()), closeErr, "Stop hid a failed SDK close")
+	assert.True(t, c.IsStarted(), "a failed SDK close reported the client stopped")
+	assert.False(t, c.IsClosed(), "a failed SDK close marked the client closed")
+	require.ErrorIs(t, c.Stop(context.Background()), closeErr, "the second Stop hid a persistent close failure")
+	assert.Equal(t, 2, sdk.calls)
+
+	sdk.err = nil
+	require.NoError(t, c.Stop(context.Background()))
+	assert.Equal(t, 3, sdk.calls)
+	assert.True(t, c.IsClosed())
+	assert.False(t, c.IsStarted())
+}
+
+// TestFactory_StopRetriesFailedClientCloses checks the factory over both
+// client implementations: while the SDK client wrapper and the client fail
+// to close, every Stop returns both errors and closes them again, and the
+// factory stays open; after a transient failure clears, Stop closes each
+// once more and the factory is closed (#3466).
+func TestFactory_StopRetriesFailedClientCloses(t *testing.T) {
+	wrapperErr := errors.New("wrapper stream still draining")
+	clientErr := errors.New("client stream still draining")
+	wrapped := &closeFailingSDK{err: wrapperErr}
+	inner := &closeFailingSDK{err: clientErr}
+	cfg := TestConfig(t)
+	client := &Client{config: cfg, logger: logging.DefaultLogger(), sdk: inner}
+	client.started.Store(true)
+	f := &Factory{
+		config:    cfg,
+		logger:    logging.DefaultLogger(),
+		client:    client,
+		sdkClient: &SDKClient{client: wrapped, config: cfg},
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := f.Stop(context.Background())
+		require.ErrorIs(t, err, wrapperErr, "Stop %d hid the SDK client wrapper's failed close", attempt)
+		require.ErrorIs(t, err, clientErr, "Stop %d hid the client's failed close", attempt)
+		assert.False(t, f.IsClosed(), "Stop %d marked a factory with open clients closed", attempt)
+		assert.Equal(t, attempt, wrapped.calls, "Stop %d did not close the wrapper again", attempt)
+		assert.Equal(t, attempt, inner.calls, "Stop %d did not close the client again", attempt)
+	}
+
+	wrapped.err, inner.err = nil, nil
+	require.NoError(t, f.Stop(context.Background()))
+	assert.True(t, f.IsClosed())
+	assert.Equal(t, 3, wrapped.calls)
+	assert.Equal(t, 3, inner.calls)
+	require.NoError(t, f.Stop(context.Background()))
+	assert.Equal(t, 3, wrapped.calls, "a Stop after a full shutdown closed the wrapper again")
+	assert.Equal(t, 3, inner.calls, "a Stop after a full shutdown closed the client again")
+}
