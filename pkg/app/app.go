@@ -562,6 +562,12 @@ type App struct {
 	// while one is held.
 	heldStores heldStores
 
+	// storageFromFactory records that Storage is the object storage client
+	// initStores obtained from daoFactory: it is detached with the factory,
+	// so a replacement factory is not served by the stopped one's client
+	// (#3466).
+	storageFromFactory bool
+
 	// ipamAllocator is the runtime IPAM allocator (not serialized).
 	ipamAllocator ipam.Allocator
 
@@ -1296,12 +1302,34 @@ func (app *App) stopDAOFactory(ctx context.Context) error {
 	if err := lifecycleFactory.Stop(ctx); err != nil {
 		// Held until a shutdown succeeds: a repeat Close, or the next
 		// Init attempt, stops it again instead of skipping a factory
-		// that reports itself not started (#3430).
+		// that reports itself not started (#3430). The object storage
+		// client obtained from it is held with it (#3466).
 		app.heldStores.factory = true
+		app.heldStores.storage = app.heldStores.storage || app.storageFromFactory
 		return &WrappedError{Msg: "failed to stop DAO factory", Err: err}
 	}
-	app.heldStores.factory = false
+	if app.heldStores.factory {
+		// A held factory that stopped is detached, with the handles on
+		// it, so the next Init attempt starts a new factory instead of
+		// reusing the closed one (#3466).
+		app.detachFactory(app.heldStores.storage)
+		app.heldStores.factory, app.heldStores.storage = false, false
+	}
 	return nil
+}
+
+// detachFactory drops the DAO factory and the object and certificate stores
+// built on its storage. The object storage client is dropped too when
+// withStorage says the caller created it, or when it was obtained from the
+// factory.
+func (app *App) detachFactory(withStorage bool) {
+	app.daoFactory = nil
+	app.ObjectStore = nil
+	app.ManagedCertStore = nil
+	if withStorage || app.storageFromFactory {
+		app.Storage = nil
+		app.storageFromFactory = false
+	}
 }
 
 // holdFailedFactory handles a factory whose Start failed: a Start that
@@ -1354,14 +1382,9 @@ func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTP
 			// The factory, and the stores on it, stay attached until
 			// its shutdown succeeds.
 			err = errors.Join(err, stopErr)
-			held.factory, held.storage = true, newStorage
+			held.factory, held.storage = true, newStorage || app.storageFromFactory
 		} else {
-			app.daoFactory = nil
-			app.ObjectStore = nil
-			app.ManagedCertStore = nil
-			if newStorage {
-				app.Storage = nil
-			}
+			app.detachFactory(newStorage)
 		}
 	}
 	app.heldStores = held
@@ -2065,6 +2088,7 @@ func (app *App) initStores() error {
 			if app.Storage == nil {
 				return &MessageError{Msg: "QuicBaaS ObjectStorage client not available"}
 			}
+			app.storageFromFactory = true
 		}
 	}
 

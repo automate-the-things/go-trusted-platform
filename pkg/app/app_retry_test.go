@@ -676,3 +676,136 @@ func TestHoldFailedFactory_KeepsFactoryUntilItStops(t *testing.T) {
 		t.Fatalf("a factory that stopped was kept (stops %d)", stopped.stops)
 	}
 }
+
+// errStartFailed is the start failure startFailingFactory reports.
+var errStartFailed = errors.New("factory start failed")
+
+// startFailingFactory is a stopFailingFactory whose Start fails, as a
+// QuicBaaS factory's does when its client refuses the embedded service.
+type startFailingFactory struct {
+	stopFailingFactory
+}
+
+func (f *startFailingFactory) Start(context.Context) error { return errStartFailed }
+
+// TestInit_AfterCloseReleasesFactoryHeldByFailedStart checks the sequence
+// failed Init, successful Close, then Init: the first attempt's factory
+// failed to start and to shut down, so it is held; once Close stops it, it
+// is detached, and the next Init starts a new factory instead of reusing the
+// closed one (#3466).
+func TestInit_AfterCloseReleasesFactoryHeldByFailedStart(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	missing := "file://" + t.TempDir() + "/missing"
+	first := &startFailingFactory{stopFailingFactory{failStops: 1}}
+	var opened []datastore.LifecycleFactory
+	original := initStoresFn
+	initStoresFn = func(a *App) error {
+		if a.daoFactory == nil {
+			var factory datastore.LifecycleFactory = &lifecycleFactoryStub{}
+			if len(opened) == 0 {
+				factory = first
+			}
+			opened = append(opened, factory)
+			// As initStores does: a factory whose Start failed is
+			// attached only while its shutdown fails.
+			if err := factory.Start(context.Background()); err != nil {
+				return a.holdFailedFactory(factory, err)
+			}
+			a.daoFactory = factory
+		}
+		if a.Storage == nil {
+			a.Storage = &objectStorageStub{}
+		}
+		a.Hostname = missing
+		return nil
+	}
+	t.Cleanup(func() { initStoresFn = original })
+	initAgain := func() error {
+		a.Hostname = "node-1"
+		_, err := a.Init(context.Background(), nil)
+		return err
+	}
+
+	err := initAgain()
+	if !errors.Is(err, errStartFailed) || !errors.Is(err, errStopFailed) {
+		t.Fatalf("want the start error joined with the shutdown error, got %v", err)
+	}
+	if a.daoFactory != first || !a.heldStores.factory {
+		t.Fatal("a factory whose shutdown failed was dropped")
+	}
+
+	if err := a.Close(context.Background()); err != nil || first.stops != 2 {
+		t.Fatalf("Close did not stop the held factory (stops %d): %v", first.stops, err)
+	}
+	if a.daoFactory != nil || a.heldStores.anyHeld() {
+		t.Fatal("Close stopped the held factory but left it attached")
+	}
+
+	err = initAgain()
+	if err == nil || errors.Is(err, errStartFailed) || !strings.Contains(err.Error(), "bootstrap secret resolution") {
+		t.Fatalf("want the retry past the datastores, got %v", err)
+	}
+	if len(opened) != 2 || opened[1] == datastore.LifecycleFactory(first) {
+		t.Fatalf("the retry reused the closed factory instead of starting its own (%d opened)", len(opened))
+	}
+	if first.stops != 2 {
+		t.Fatalf("the retry stopped the closed factory again (stops %d)", first.stops)
+	}
+}
+
+// TestInit_AfterFailedCloseObtainsNewStorageClient checks the sequence
+// failed Close, then Init: the object storage client came from the factory
+// whose shutdown failed, so it is held with it, and when the next Init
+// releases that factory it drops the client too and obtains a new one from
+// the replacement factory, instead of building the object and certificate
+// stores over the stopped factory's client (#3466).
+func TestInit_AfterFailedCloseObtainsNewStorageClient(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	missing := "file://" + t.TempDir() + "/missing"
+	first := &stopFailingFactory{failStops: 1}
+	first.started = true
+	stale := &objectStorageStub{}
+	a.daoFactory, a.Storage, a.storageFromFactory = first, stale, true
+	var opened []datastore.LifecycleFactory
+	var storages []*objectStorageStub
+	original := initStoresFn
+	initStoresFn = func(a *App) error {
+		if a.daoFactory == nil {
+			factory := &lifecycleFactoryStub{}
+			opened = append(opened, factory)
+			if err := factory.Start(context.Background()); err != nil {
+				return err
+			}
+			a.daoFactory = factory
+		}
+		// As initStores does: the object storage client is obtained
+		// from the factory when none is attached.
+		if a.Storage == nil {
+			storage := &objectStorageStub{}
+			storages = append(storages, storage)
+			a.Storage, a.storageFromFactory = storage, true
+		}
+		a.Hostname = missing
+		return nil
+	}
+	t.Cleanup(func() { initStoresFn = original })
+
+	if err := a.Close(context.Background()); !errors.Is(err, errStopFailed) {
+		t.Fatalf("want the shutdown error, got %v", err)
+	}
+	if !a.heldStores.factory || !a.heldStores.storage {
+		t.Fatalf("a failed Close did not hold the factory with its storage client (held %+v)", a.heldStores)
+	}
+
+	a.Hostname = "node-1"
+	_, err := a.Init(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), "bootstrap secret resolution") {
+		t.Fatalf("want the attempt past the datastores, got %v", err)
+	}
+	if first.stops != 2 || len(opened) != 1 {
+		t.Fatalf("the attempt did not release the held factory and start its own (stops %d, %d opened)", first.stops, len(opened))
+	}
+	if len(storages) != 1 {
+		t.Fatal("the replacement factory was served by the stopped factory's storage client")
+	}
+}
