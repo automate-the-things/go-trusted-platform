@@ -1,24 +1,16 @@
 # Embedded Podman Runtime
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> Deep dive on `pkg/compute/podman`, the embedded OCI runtime under the container orchestrator.
-
-Direct OCI container runtime for trusted computing without external daemon dependencies.
-
-The container path is specified to become go-quicbaas `container-runtime`, the in-process runtime every unit uses; this package is removed when that row lands (row `compute`).
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> How `pkg/compute/podman`, the embedded OCI runtime under the container orchestrator, works and what it does not do.
 
 ## Overview
 
-The `pkg/compute/podman` package provides embedded container management using direct
-OCI runtime invocation (crun/runc). This architecture eliminates external daemon
-dependencies for improved security and simplified trust boundaries.
+The `pkg/compute/podman` package manages containers by running an OCI runtime
+(crun or runc) directly. It talks to no container daemon and opens no daemon
+socket. Image pulls run the host's `podman` or `skopeo` command.
 
-### Design Goals
-
-- **Single Trust Boundary**: One binary to attest, no external daemon
-- **Direct Container Control**: Full access to container internals for TPM measurements
-- **No IPC Vulnerabilities**: No socket connections that could be compromised
-- **TPM Integration**: First-class support for container attestation
+[What the Runtime Does Not Do](#what-the-runtime-does-not-do) lists the parts of
+the interface that have no effect.
 
 ## Architecture
 
@@ -119,32 +111,32 @@ type PodmanConfig struct {
     // OCI Runtime (crun, runc, youki, runsc, kata)
     OCIRuntime string   // Default: crun
 
-    // Cgroup manager (systemd, cgroupfs)
+    // Cgroup manager (systemd, cgroupfs); validated, not used
     CgroupManager string  // Default: systemd
 
-    // Events logger (file, journald, none)
+    // Events logger (file, journald, none); not used
     EventsLogger string   // Default: file
 
-    Namespace          string
-    NetworkConfigDir   string  // Default: /etc/cni/net.d
+    Namespace          string  // Not used
+    NetworkConfigDir   string  // Default: /etc/cni/net.d; not used
     DefaultNetworkMode string  // Default: bridge
     DefaultImage       string
     Debug              bool
 
     // Timeouts
-    Timeout     time.Duration  // Default: 30s
+    Timeout     time.Duration  // Default: 30s; validated, not used
     StopTimeout int            // Default: 10 (seconds)
 
     // Limits
     MaxContainers int  // Default: 100
 
-    // TPM access. This is a default for the container SPECIFICATION, which
+    // TPM access. This is a default for the container specification, which
     // ComputeOrchestrator.buildContainerSpec copies into
     // OrchestratorContainerSpec.TPMAccess before the container is measured.
-    // It is deliberately not carried into RuntimeConfig or ManagerConfig.
+    // It is not carried into RuntimeConfig or ManagerConfig.
     EnableTPMAccess bool  // Default: false
 
-    // Registry configuration
+    // Registry configuration; not used
     RegistryAuth       map[string]*RegistryCredentials
     InsecureRegistries []string
 }
@@ -167,14 +159,14 @@ type RuntimeConfig struct {
 }
 ```
 
-The runtime carries **no** TPM default. A host-level `EnableTPMAccess` flag used
-to grant `/dev/tpm0` to every container the runtime started, whatever its
-configuration said, so a container could receive the host root of trust without
-that grant appearing in its configuration digest. The grant now has exactly one
-source: `ContainerConfig.TPMAccess`, which the orchestrator derives from the
-measured `/dev/tpm0` mount (`PodmanContainerConfig.GrantsTPMDevice`). A caller
-that wants a default must put it in the specification, where it is measured,
-before the container is created.
+The runtime carries no TPM default. `/dev/tpm0` is granted only by
+`ContainerConfig.TPMAccess`, which the orchestrator derives from the measured
+`/dev/tpm0` mount (`PodmanContainerConfig.GrantsTPMDevice`). A caller that wants
+a default puts it in the specification, where it is measured, before the
+container is created.
+
+`NewRuntime` requires the OCI runtime binary on `PATH` and returns
+`ErrOCIRuntimeNotFound` without it.
 
 ## Usage
 
@@ -236,12 +228,16 @@ manager, _ := podman.NewPodmanManager(
     podman.WithManagerLogger(logger),
 )
 
-// Containers automatically measured on start/stop
+// The attestor measures the container after each start and stop
 if err := manager.StartContainer(ctx, id); err != nil {
     return err
 }
 // TPM PCR 14 extended, measurement log updated
 ```
+
+`platformd` does not use this attestor. The container orchestrator measures the
+configuration before the container runs; see
+[Container Orchestrator](container-orchestrator.md).
 
 ## Container Configuration
 
@@ -251,27 +247,27 @@ if err := manager.StartContainer(ctx, id); err != nil {
 type ContainerConfig struct {
     Name        string              // Container name (required, unique)
     Image       string              // Image reference (required)
-    Command     []string            // Command to run
-    Entrypoint  []string            // Override image entrypoint
+    Command     []string            // Command to run (default /bin/sh)
+    Entrypoint  []string            // Not applied
     Environment map[string]string   // Environment variables
     Labels      map[string]string   // Container labels
     Mounts      []Mount             // Volume/bind mounts
-    Ports       []PortMapping       // Port mappings
+    Ports       []PortMapping       // Not applied
     Resources   *ResourceLimits     // Resource limits
     TPMAccess   bool                // TPM device access
-    NetworkMode string              // bridge, host, none, slirp4netns
-    User        string              // User to run as (uid or username)
-    WorkDir     string              // Working directory
+    NetworkMode string              // Not applied
+    User        string              // Not applied
+    WorkDir     string              // Working directory (default /)
     Hostname    string              // Container hostname
     Privileged  bool                // Privileged mode
     ReadOnly    bool                // Read-only root filesystem
-    AutoRemove  bool                // Remove on exit
-    StopTimeout *int                // Stop timeout (seconds)
-    CapAdd      []string            // Linux capabilities to add
-    CapDrop     []string            // Linux capabilities to drop
-    SecurityOpt []string            // Security options
-    DNS         []string            // DNS servers
-    DNSSearch   []string            // DNS search domains
+    AutoRemove  bool                // Not applied
+    StopTimeout *int                // Not applied; pass the timeout to StopContainer
+    CapAdd      []string            // Linux capabilities to add (ignored if Privileged)
+    CapDrop     []string            // Linux capabilities to drop (ignored if Privileged)
+    SecurityOpt []string            // Not applied
+    DNS         []string            // Not applied
+    DNSSearch   []string            // Not applied
 }
 ```
 
@@ -285,14 +281,14 @@ type ResourceLimits struct {
     CPUQuota          int64    // CPU quota (microseconds per period)
     CPUPeriod         int64    // CPU CFS period (microseconds)
     CPUShares         int64    // CPU shares (relative weight)
-    CPUs              float64  // Number of CPUs, e.g. 1.5
+    CPUs              float64  // Not applied; use CPUQuota and CPUPeriod
     PidsLimit         int64    // Process limit
 }
 ```
 
 ### TPM Device Access
 
-Enable container access to host TPM:
+`TPMAccess` gives the container the host's TPM device:
 
 ```go
 config := &podman.ContainerConfig{
@@ -301,6 +297,22 @@ config := &podman.ContainerConfig{
     TPMAccess: true,  // Adds the /dev/tpm0 device (char 10:224)
 }
 ```
+
+## What the Runtime Does Not Do
+
+- **Root filesystem**: `CreateContainer` creates an empty
+  `<RunRoot>/bundles/<id>/rootfs` directory and writes `config.json` beside it.
+  It does not unpack the image. A command starts only if it is reachable through
+  a mount.
+- **Images**: `PullImage` runs `podman pull`, or
+  `skopeo copy docker://… dir:<ImageStorePath>/<name>` when that fails, and
+  returns `ErrImagePullFailed` when neither works. `ListImages` returns an empty
+  list and `InspectImage` returns the reference it was given.
+- **Logs**: `GetContainerLogs` returns empty logs.
+- **Network**: each container gets new pid, network, ipc, uts and mount
+  namespaces. No network is set up in the network namespace.
+- **Container limit**: at `MaxContainers`, `CreateContainer` returns a
+  `ContainerError` that wraps `ErrContainerAlreadyExists`.
 
 ## Package Structure
 
@@ -322,7 +334,7 @@ pkg/compute/podman/
 
 ## Error Handling
 
-All errors are typed for proper error handling:
+Callers match the sentinel errors with `errors.Is` and the types with `errors.As`:
 
 ```go
 var (
@@ -363,55 +375,28 @@ type ConfigValidationError struct {
 
 ### Trust Boundary
 
-The embedded architecture provides a single trust boundary:
+The manager, the runtime and the attestor run in the calling process, which is
+`platformd` when the container orchestrator uses them. The OCI runtime is a
+separate host binary that this process executes, and the host's `podman` or
+`skopeo` pulls the images. All of them belong to the trusted base.
 
-```
-┌─────────────────────────────────────────────┐
-│              platformd Binary               │
-│                                             │
-│  ┌─────────┐  ┌─────────┐  ┌─────────────┐  │
-│  │ Runtime │  │ Manager │  │ Attestation │  │
-│  └─────────┘  └─────────┘  └─────────────┘  │
-│                                             │
-│         Single Binary to Attest             │
-└─────────────────────────────────────────────┘
-         │
-         │ exec
-         ▼
-┌─────────────────────────────────────────────┐
-│           OCI Runtime (crun/runc)           │
-│         (Isolated per container)            │
-└─────────────────────────────────────────────┘
-```
+### Measurements
 
-### TPM Integration
+With a `ContainerAttestor` set (`podman.WithAttestor`):
 
-- PCR 14 used for container measurements
-- Image digest + config digest measured at creation
-- Start/stop events recorded in measurement log
-- Quote verification replays log to validate PCR
-
-### Compared to Daemon Architecture
-
-| Aspect | Embedded | External Daemon |
-|--------|----------|-----------------|
-| Trust boundary | Single binary | Multiple processes |
-| Attack surface | Minimal | IPC/socket exposure |
-| TPM access | Direct | Proxy required |
-| Startup time | Fast | Daemon startup overhead |
-| Resource usage | Lower | Daemon overhead |
+- `OnContainerStart` runs after the container has started. It extends PCR 14
+  with a SHA-256 digest over the container ID, the image reference, the image
+  digest if known, the name, the command and the creation time.
+- `OnContainerStop` extends PCR 14 with a digest over the container ID, the exit
+  code and the finish time.
+- Both events go into the container's measurement log.
+- `VerifyQuote` compares the quote's PCR value with the expected one and replays
+  the measurement log. The caller verifies the quote signature.
 
 ## OCI Runtime Support
 
-Supported OCI runtimes:
-
-| Runtime | Description |
-|---------|-------------|
-| `crun` | Default, fast C-based runtime |
-| `runc` | Reference OCI runtime |
-| `youki` | Rust-based runtime |
-| `runsc` | gVisor sandboxed runtime |
-| `kata` | Kata Containers VM-based runtime |
+`PodmanConfig.Validate` accepts `crun` (default), `runc`, `youki`, `runsc` and
+`kata`.
 
 ## See Also
 
