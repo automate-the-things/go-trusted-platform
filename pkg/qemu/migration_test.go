@@ -28,16 +28,16 @@ import (
 func TestErrMigrationFailed(t *testing.T) {
 	t.Run("with cause", func(t *testing.T) {
 		cause := errors.New("connection refused")
-		err := ErrMigrationFailed{URI: "tcp:192.168.1.100:4444", Cause: cause}
+		err := ErrMigrationFailed{URI: "tcp:192.0.2.100:4444", Cause: cause}
 
-		assert.Equal(t, "migration to tcp:192.168.1.100:4444 failed: connection refused", err.Error())
+		assert.Equal(t, "migration to tcp:192.0.2.100:4444 failed: connection refused", err.Error())
 		assert.ErrorIs(t, err, cause)
 	})
 
 	t.Run("without cause", func(t *testing.T) {
-		err := ErrMigrationFailed{URI: "tcp:192.168.1.100:4444"}
+		err := ErrMigrationFailed{URI: "tcp:192.0.2.100:4444"}
 
-		assert.Equal(t, "migration to tcp:192.168.1.100:4444 failed", err.Error())
+		assert.Equal(t, "migration to tcp:192.0.2.100:4444 failed", err.Error())
 		assert.Nil(t, err.Unwrap())
 	})
 }
@@ -45,9 +45,9 @@ func TestErrMigrationFailed(t *testing.T) {
 // TestErrMigrationCancelled tests the ErrMigrationCancelled error type.
 func TestErrMigrationCancelled(t *testing.T) {
 	t.Run("with URI", func(t *testing.T) {
-		err := ErrMigrationCancelled{URI: "tcp:192.168.1.100:4444"}
+		err := ErrMigrationCancelled{URI: "tcp:192.0.2.100:4444"}
 
-		assert.Equal(t, "migration to tcp:192.168.1.100:4444 was cancelled", err.Error())
+		assert.Equal(t, "migration to tcp:192.0.2.100:4444 was cancelled", err.Error())
 	})
 
 	t.Run("without URI", func(t *testing.T) {
@@ -92,15 +92,15 @@ func TestErrMigrationInvalidURI(t *testing.T) {
 // TestErrMigrationTimeout tests the ErrMigrationTimeout error type.
 func TestErrMigrationTimeout(t *testing.T) {
 	t.Run("with elapsed", func(t *testing.T) {
-		err := ErrMigrationTimeout{URI: "tcp:192.168.1.100:4444", Elapsed: "30s"}
+		err := ErrMigrationTimeout{URI: "tcp:192.0.2.100:4444", Elapsed: "30s"}
 
-		assert.Equal(t, "migration to tcp:192.168.1.100:4444 timed out after 30s", err.Error())
+		assert.Equal(t, "migration to tcp:192.0.2.100:4444 timed out after 30s", err.Error())
 	})
 
 	t.Run("without elapsed", func(t *testing.T) {
-		err := ErrMigrationTimeout{URI: "tcp:192.168.1.100:4444"}
+		err := ErrMigrationTimeout{URI: "tcp:192.0.2.100:4444"}
 
-		assert.Equal(t, "migration to tcp:192.168.1.100:4444 timed out", err.Error())
+		assert.Equal(t, "migration to tcp:192.0.2.100:4444 timed out", err.Error())
 	})
 }
 
@@ -238,14 +238,14 @@ func TestMigrationManagerValidateURI(t *testing.T) {
 		uri         string
 		expectError bool
 	}{
-		{"tcp valid", "tcp:192.168.1.100:4444", false},
+		{"tcp valid", "tcp:192.0.2.100:4444", false},
 		{"tcp ipv6", "tcp:[::1]:4444", false},
 		{"unix valid", "unix:/var/run/migration.sock", false},
 		{"exec valid", "exec:nc -l 4444", false},
 		{"fd valid", "fd:migration-fd", false},
-		{"rdma valid", "rdma:192.168.1.100:4444", false},
+		{"rdma valid", "rdma:192.0.2.100:4444", false},
 		{"empty", "", true},
-		{"no protocol", "192.168.1.100:4444", true},
+		{"no protocol", "192.0.2.100:4444", true},
 		{"invalid protocol", "http://host:4444", true},
 		{"incomplete tcp", "tcp", true},
 	}
@@ -271,7 +271,7 @@ func TestMigrationManagerNotConnected(t *testing.T) {
 	manager := NewMigrationManager(monitor, logger)
 
 	t.Run("migrate", func(t *testing.T) {
-		err := manager.Migrate(context.TODO(), "tcp:192.168.1.100:4444")
+		err := manager.Migrate(context.TODO(), "tcp:192.0.2.100:4444")
 		assert.Error(t, err)
 		var notConnected ErrMonitorNotConnected
 		assert.ErrorAs(t, err, &notConnected)
