@@ -259,7 +259,7 @@ const (
 //     asked;
 //   - otherwise it collects the device's signed SPDM measurement report
 //     (GET_MEASUREMENTS over the DOE mailbox) bound to the nonce, in
-//     format GPUReportFormatSPDM;
+//     format gpuReportFormatSPDM;
 //   - a device with signed measurements whose report the host cannot
 //     collect (no common SPDM version, no certificate) is refused with
 //     ErrGPUReportUnavailable, as is any mailbox or protocol failure:
@@ -326,7 +326,7 @@ func (a *PCIGPUAttestor) Report(ctx context.Context, inventory GPUInventory, non
 			return nil, &WrappedError{Msg: "failed to encode the SPDM measurements of GPU " + inventory.Address, Err: err}
 		}
 		return &GPUAttestationReport{
-			Format:      GPUReportFormatSPDM,
+			Format:      gpuReportFormatSPDM,
 			Nonce:       slices.Clone(nonce),
 			Evidence:    encoded,
 			CollectedAt: time.Now().UTC(),

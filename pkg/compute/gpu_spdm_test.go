@@ -247,11 +247,11 @@ func TestPCIGPUAttestor_CollectsSPDMReport(t *testing.T) {
 			report, err := attestor.Report(context.Background(), GPUInventory{Address: "0000:01:00.0"}, nonce)
 			require.NoError(t, err)
 
-			assert.Equal(t, GPUReportFormatSPDM, report.Format)
+			assert.Equal(t, gpuReportFormatSPDM, report.Format)
 			assert.Equal(t, nonce, report.Nonce)
 			assert.Equal(t, nonce, responder.nonce, "the device signs over the report's nonce")
 			assert.True(t, device.closed, "the configuration space is closed after collection")
-			var evidence SPDMEvidence
+			var evidence spdmEvidence
 			require.NoError(t, json.Unmarshal(report.Evidence, &evidence))
 			assert.Equal(t, tc.want, evidence.Version)
 			assert.Equal(t, uint8(1), evidence.Slot, "the lowest provisioned slot signs")
@@ -339,7 +339,7 @@ func TestCreateWithSpec_DefaultAttestorCollectsSPDMReport(t *testing.T) {
 	require.Len(t, inst.GPUs, 1)
 	assert.Equal(t, GPUReportCollected, inst.GPUs[0].ReportStatus)
 	require.NotNil(t, inst.GPUs[0].Report)
-	assert.Equal(t, GPUReportFormatSPDM, inst.GPUs[0].Report.Format)
+	assert.Equal(t, gpuReportFormatSPDM, inst.GPUs[0].Report.Format)
 	assert.Equal(t, responder.nonce, inst.GPUs[0].Report.Nonce)
 }
 

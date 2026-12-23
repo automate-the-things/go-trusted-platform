@@ -25,17 +25,17 @@ import (
 	"time"
 )
 
-// GPUReportFormatSPDM is the format of a report PCIGPUAttestor collects:
-// Evidence is the JSON encoding of SPDMEvidence.
-const GPUReportFormatSPDM = "spdm-measurements+json"
+// gpuReportFormatSPDM is the format of a report PCIGPUAttestor collects:
+// Evidence is the JSON encoding of spdmEvidence.
+const gpuReportFormatSPDM = "spdm-measurements+json"
 
-// SPDMEvidence is a GPU's signed SPDM measurement report with what a
+// spdmEvidence is a GPU's signed SPDM measurement report with what a
 // verifier needs to check it: the negotiation transcript, the signed
 // GET_MEASUREMENTS exchange and the device's certificate chain. The
 // signature in MeasurementsResponse covers, for SPDM 1.2, VCA followed by
 // MeasurementsRequest and MeasurementsResponse less the signature; for
 // SPDM 1.1, the measurement exchange alone (DSP0274).
-type SPDMEvidence struct {
+type spdmEvidence struct {
 	// Version is the negotiated SPDM version (for example "1.2").
 	Version string `json:"version"`
 
@@ -508,7 +508,7 @@ func (r *spdmRequester) certificate(ctx context.Context) (uint8, []byte, error) 
 
 // collect runs the exchange and returns the device's signed measurement
 // report bound to nonce.
-func (r *spdmRequester) collect(ctx context.Context, nonce []byte) (*SPDMEvidence, error) {
+func (r *spdmRequester) collect(ctx context.Context, nonce []byte) (*spdmEvidence, error) {
 	if len(nonce) != spdmNonceSize {
 		return nil, &MessageError{Msg: "SPDM nonce must be " + strconv.Itoa(spdmNonceSize) + " bytes"}
 	}
@@ -537,7 +537,7 @@ func (r *spdmRequester) collect(ctx context.Context, nonce []byte) (*SPDMEvidenc
 	if resp, err = need(resp, total, "MEASUREMENTS"); err != nil {
 		return nil, err
 	}
-	return &SPDMEvidence{
+	return &spdmEvidence{
 		Version:              strconv.Itoa(int(r.version>>4)) + "." + strconv.Itoa(int(r.version&0x0f)),
 		Slot:                 slot,
 		BaseAsymAlgo:         r.baseAsym,
