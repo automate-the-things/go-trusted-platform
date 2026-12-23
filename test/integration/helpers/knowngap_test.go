@@ -32,8 +32,6 @@ var knownGapMethods = []string{
 	MethodIAMUserAssignRole,
 	MethodIAMUserRevokeRole,
 	MethodIAMGroupAddMember,
-	MethodSecretsRotate,
-	MethodSecretsUpdateStatus,
 	MethodIAMCreateGroup,
 	MethodIAMGetGroup,
 	MethodIAMUpdateGroup,
@@ -101,14 +99,19 @@ func TestKnownGap_ServedAdapterIsLeftToTheCaller(t *testing.T) {
 	}
 }
 
-func TestKnownGap_SecretsRotateUnimplementedSkips(t *testing.T) {
+// TestKnownGap_RetiredSecretsRowsAreUnlisted: go-quicbaas v0.16.8 routes
+// Secrets/Rotate and Secrets/UpdateStatus on the embedded transport, so
+// their rows are gone and a guard on either fails as unlisted.
+func TestKnownGap_RetiredSecretsRowsAreUnlisted(t *testing.T) {
 	err := errors.New("rpc error: code = Unimplemented desc = secret rotation failed: UNIMPLEMENTED: embedded: unknown method: quicbaas.Secrets/Rotate")
-	rec := &recordingTB{TB: t}
-	if !KnownGap(rec, "Unix", MethodSecretsRotate, err) {
-		t.Fatalf("KnownGap = false, want true for %v", err)
-	}
-	if len(rec.failures) != 0 {
-		t.Fatalf("recorded failures %q, want none", rec.failures)
+	for _, method := range []string{"quicbaas.Secrets/Rotate", "quicbaas.Secrets/UpdateStatus"} {
+		rec := &recordingTB{TB: t}
+		if KnownGap(rec, "Unix", method, err) {
+			t.Errorf("%s: KnownGap = true, want false for a retired row", method)
+		}
+		if len(rec.failures) != 1 || !strings.Contains(rec.failures[0], "not in helpers.KnownGaps") {
+			t.Errorf("%s: recorded failures %q, want one containing %q", method, rec.failures, "not in helpers.KnownGaps")
+		}
 	}
 }
 
@@ -174,7 +177,7 @@ func TestKnownGap_UnlistedMethodFails(t *testing.T) {
 
 func TestKnownGaps_ExactlyTheRulingRows(t *testing.T) {
 	if len(KnownGaps) != len(knownGapMethods) {
-		t.Fatalf("len(KnownGaps) = %d, want %d (ruling 1234, the Tenant's fifth row and the five #2735 group rows)", len(KnownGaps), len(knownGapMethods))
+		t.Fatalf("len(KnownGaps) = %d, want %d (ruling 1234's three embedded rows and the five #2735 group rows)", len(KnownGaps), len(knownGapMethods))
 	}
 	for _, method := range knownGapMethods {
 		row, ok := KnownGaps[method]

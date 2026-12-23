@@ -1193,10 +1193,6 @@ func testSecretsRotate(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 			wantData = originalData
 			return
 		}
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
-			wantData = originalData
-			return
-		}
 		require.NoError(t, err, "SecretsRotate should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Equal(t, originalVersion, result.OldVersion, "OldVersion should match original")
@@ -1235,10 +1231,6 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 	_, err := cmd.SecretsStore(testCtx, storeOpts)
 	require.NoError(t, err, "Setup: SecretsStore should succeed")
 
-	// rotated is false when the rotation known gap left only version 1;
-	// version 1 comes from the SecretsStore above, so its read always runs.
-	rotated := true
-
 	// Rotate a few times
 	for i := 2; i <= 3; i++ {
 		rotateOpts := SecretsRotateOptions{
@@ -1249,19 +1241,10 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			continue
 		}
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
-			// The version list below needs the rotated versions this known
-			// gap could not create: stop rotating and skip that check only.
-			rotated = false
-			break
-		}
 		require.NoError(t, err, "Setup: SecretsRotate should succeed")
 	}
 
 	t.Run("ListSecretVersions", func(t *testing.T) {
-		if !rotated {
-			return
-		}
 		result, err := cmd.SecretsVersions(testCtx, secretName, SecretsVersionsOptions{Limit: 10})
 		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
@@ -1304,11 +1287,6 @@ func testSecretsRollback(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 	}
 	_, err = cmd.SecretsRotate(testCtx, rotateOpts)
 	if !helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
-			// The rollback checks below need the rotated version this
-			// known gap could not create: stop the rollback group here.
-			return
-		}
 		require.NoError(t, err, "Setup: SecretsRotate should succeed")
 	}
 
@@ -1379,9 +1357,6 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
 		}
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsUpdateStatus, err) {
-			return
-		}
 		require.NoError(t, err, "SecretsStatus (disable) should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Contains(t, result.Status, "DISABLED", "Status should indicate disabled")
@@ -1391,9 +1366,6 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 	t.Run("EnableSecret", func(t *testing.T) {
 		result, err := cmd.SecretsStatus(testCtx, secretName, true)
 		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			return
-		}
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsUpdateStatus, err) {
 			return
 		}
 		require.NoError(t, err, "SecretsStatus (enable) should succeed")
