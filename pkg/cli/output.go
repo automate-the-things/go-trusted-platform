@@ -185,12 +185,6 @@ func (p *Printer) Println(s string) {
 	fmt.Fprintln(p.writer, s)
 }
 
-// WriteLine prints a plain line like Println and returns the write's error.
-func (p *Printer) WriteLine(s string) error {
-	_, err := fmt.Fprintln(p.writer, s)
-	return err
-}
-
 // TableData represents data to be displayed in table format
 type TableData struct {
 	Headers []string
