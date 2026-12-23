@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -78,6 +79,14 @@ func storeFixtureBundle(t *testing.T, data []byte) *Service {
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeFixtureBundle(t, cfg, data)
+	return svc
+}
+
+// writeFixtureBundle stores data as the manifest of the fixture bundle under
+// cfg's bundle directory.
+func writeFixtureBundle(t *testing.T, cfg *Config, data []byte) {
+	t.Helper()
 	dir := cfg.BundlePath(vtpmManifestFixtureID)
 	if err := os.MkdirAll(filepath.Join(dir, "tpm"), 0o700); err != nil {
 		t.Fatal(err)
@@ -85,7 +94,6 @@ func storeFixtureBundle(t *testing.T, data []byte) *Service {
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return svc
 }
 
 // fixtureArchive wraps data as the manifest of a bundle archive.
@@ -175,8 +183,9 @@ func TestFormat_ReadsEveryReleasedVersion(t *testing.T) {
 }
 
 // TestFormat_UnknownVersionIsTypedError changes the current fixture's version
-// to 99 and checks that the bundle loader and the archive validator refuse it
-// with ErrUnsupportedManifestVersion naming it.
+// to 99, and writes a future manifest whose fields have another shape, and
+// checks that the bundle loader, the archive validator and Export refuse each
+// with ErrUnsupportedManifestVersion naming its version.
 func TestFormat_UnknownVersionIsTypedError(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(vtpmManifestFixtures, ManifestVersion, "manifest.json"))
 	if err != nil {
@@ -191,28 +200,80 @@ func TestFormat_UnknownVersionIsTypedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := func(t *testing.T, err error) {
-		t.Helper()
-		var verr ErrUnsupportedManifestVersion
-		if !errors.As(err, &verr) {
-			t.Fatalf("want ErrUnsupportedManifestVersion, got %T: %v", err, err)
-		}
-		if verr.Found != "99" || verr.Want != ManifestVersion {
-			t.Errorf("Found, Want = %q, %q, want \"99\", %q", verr.Found, verr.Want, ManifestVersion)
-		}
-	}
+	future := []byte(`{"version":"2.0","id":["` + vtpmManifestFixtureID + `"],"checksums":["tpm/state"],"created_at":7}`)
 
-	t.Run("bundle", func(t *testing.T) {
-		_, err := storeFixtureBundle(t, changed).GetBundle(context.Background(), vtpmManifestFixtureID)
-		check(t, err)
-	})
-	t.Run("archive", func(t *testing.T) {
-		_, err := NewArchiver(createTestConfig(t), nil).ValidateArchive(context.Background(), fixtureArchive(t, changed))
-		check(t, err)
-	})
-	t.Run("export keeps the stored bytes", func(t *testing.T) {
-		if got := exportManifest(t.TempDir(), changed); !bytes.Equal(got, changed) {
-			t.Errorf("exportManifest re-encoded a manifest of an unknown version: %s", got)
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		version string
+	}{
+		{name: "version 99", data: changed, version: "99"},
+		{name: "future shape", data: future, version: "2.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(t *testing.T, err error) {
+				t.Helper()
+				var verr ErrUnsupportedManifestVersion
+				if !errors.As(err, &verr) {
+					t.Fatalf("want ErrUnsupportedManifestVersion, got %T: %v", err, err)
+				}
+				if verr.Found != tc.version || verr.Want != ManifestVersion {
+					t.Errorf("Found, Want = %q, %q, want %q, %q", verr.Found, verr.Want, tc.version, ManifestVersion)
+				}
+			}
+
+			t.Run("bundle", func(t *testing.T) {
+				_, err := storeFixtureBundle(t, tc.data).GetBundle(context.Background(), vtpmManifestFixtureID)
+				check(t, err)
+			})
+			t.Run("archive", func(t *testing.T) {
+				_, err := NewArchiver(createTestConfig(t), nil).ValidateArchive(context.Background(), fixtureArchive(t, tc.data))
+				check(t, err)
+			})
+			t.Run("export writes nothing", func(t *testing.T) {
+				cfg := createTestConfig(t)
+				writeFixtureBundle(t, cfg, tc.data)
+				var out bytes.Buffer
+				err := NewArchiver(cfg, nil).Export(context.Background(), vtpmManifestFixtureID, &out)
+				check(t, err)
+				if out.Len() != 0 {
+					t.Errorf("Export wrote %d bytes for a manifest of version %s", out.Len(), tc.version)
+				}
+			})
+		})
+	}
+}
+
+// TestFormat_ExportKeepsAnUnparseableManifest checks that Export still
+// archives a stored manifest it cannot parse, as stored.
+func TestFormat_ExportKeepsAnUnparseableManifest(t *testing.T) {
+	stored := []byte(`["not", "a", "manifest"]`)
+	cfg := createTestConfig(t)
+	writeFixtureBundle(t, cfg, stored)
+	var out bytes.Buffer
+	if err := NewArchiver(cfg, nil).Export(context.Background(), vtpmManifestFixtureID, &out); err != nil {
+		t.Fatalf("Export of an unparseable manifest: %v", err)
+	}
+	gzr, err := gzip.NewReader(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(gzr)
+	for {
+		header, err := tr.Next()
+		if err != nil {
+			t.Fatalf("no manifest.json in the exported archive: %v", err)
 		}
-	})
+		if filepath.Base(header.Name) != "manifest.json" {
+			continue
+		}
+		got, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, stored) {
+			t.Errorf("exported manifest = %s, want %s", got, stored)
+		}
+		return
+	}
 }
