@@ -384,10 +384,17 @@ func (c *PreFetchConfig) installedPackages() []string {
 	// one exact kernel build, so the module follows the kernel package
 	// (jool-modules-lts with linux-lts, jool-modules-rpi with linux-rpi);
 	// a kernel with no module package gets none rather than a second kernel.
-	if c.GatewayRole && !c.FIPS && !c.SkipKernel {
-		packages = append(packages, tpconfig.GatewaydPackagesFor(c.kernelPackage())...)
-	}
+	packages = append(packages, c.gatewayPackages()...)
 	return append(packages, c.ExtraPackages...)
+}
+
+// gatewayPackages is the gateway's Jool list (module, tools, openrc) when the
+// build installs it, nil otherwise.
+func (c *PreFetchConfig) gatewayPackages() []string {
+	if c.GatewayRole && !c.FIPS && !c.SkipKernel {
+		return tpconfig.GatewaydPackagesFor(c.kernelPackage())
+	}
+	return nil
 }
 
 // BuildLocalRepository downloads all packages and creates a local APK repository in the ISO.
@@ -425,6 +432,14 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 				Err:       &ErrPackageNotFound{Package: name},
 			}
 		}
+	}
+
+	// A gateway installs Jool offline from this repository, so a missing
+	// package or a module built for another kernel fails the build here,
+	// before anything is downloaded and before the marker is written,
+	// rather than at install.
+	if err := b.checkGatewayJool(); err != nil {
+		return err
 	}
 
 	// Resolve all dependencies
@@ -497,6 +512,64 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 		"total_packages", len(allPackages))
 
 	return nil
+}
+
+
+// checkGatewayJool refuses a gateway build whose index lacks the kernel or a
+// Jool package, or whose Jool module is not built for the kernel the index
+// carries. An Alpine kernel module package depends on one exact kernel build
+// (D:linux-lts=<version>); a module with no such constraint proves no pair
+// and is refused too. A build with no gateway list is not checked.
+func (b *PreFetchBuilder) checkGatewayJool() error {
+	jool := b.config.gatewayPackages()
+	if len(jool) == 0 {
+		return nil
+	}
+	kernelName := b.config.kernelPackage()
+	for _, name := range append([]string{kernelName}, jool...) {
+		if b.findPackage(name) == nil {
+			return &ErrPreFetchFailed{
+				Operation: "resolve_packages",
+				Reason:    "the gateway's Jool translator needs a package the mirror does not carry (main and community indexes)",
+				Err:       &ErrPackageNotFound{Package: name},
+			}
+		}
+	}
+	kernel := b.findPackage(kernelName)
+	module := b.findPackage(jool[0])
+	needed, ok := exactDependencyVersion(module.RawBlock, kernelName)
+	if !ok {
+		return &ErrPreFetchFailed{
+			Operation: "resolve_packages",
+			Reason: fmt.Sprintf("%s %s has no exact %s dependency, so nothing proves it matches kernel %s",
+				module.Name, module.Version, kernelName, kernel.Version),
+		}
+	}
+	if needed != kernel.Version {
+		return &ErrPreFetchFailed{
+			Operation: "resolve_packages",
+			Reason: fmt.Sprintf("%s %s needs %s=%s but the mirror carries %s %s",
+				module.Name, module.Version, kernelName, needed, kernelName, kernel.Version),
+		}
+	}
+	return nil
+}
+
+// exactDependencyVersion returns the version of an exact "<name>=<version>"
+// dependency on the D: line of a raw APKINDEX entry.
+func exactDependencyVersion(rawBlock, name string) (string, bool) {
+	for _, line := range strings.Split(rawBlock, "\n") {
+		deps, ok := strings.CutPrefix(line, "D:")
+		if !ok {
+			continue
+		}
+		for _, dep := range strings.Fields(deps) {
+			if version, ok := strings.CutPrefix(dep, name+"="); ok && version != "" {
+				return version, true
+			}
+		}
+	}
+	return "", false
 }
 
 // fetchMinirootfs downloads the alpine-minirootfs-<ver>-<arch>.tar.gz tarball
