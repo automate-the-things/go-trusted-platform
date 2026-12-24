@@ -473,14 +473,25 @@ func (a *MCPAdapter) RecordAttestCert(ctx context.Context, opts RecordAttestCert
 		return nil, err
 	}
 
-	var out RecordAttestCertResult
-	if err := json.Unmarshal(result, &out); err != nil {
+	return decodeMCPRecordAttestCertResult(result)
+}
+
+// decodeMCPRecordAttestCertResult decodes a device_record_attest_cert
+// answer. The tool marshals the platform.v1 message with encoding/json, so
+// device_id is a number here and a string on REST.
+func decodeMCPRecordAttestCertResult(raw []byte) (*RecordAttestCertResult, error) {
+	var out struct {
+		RecordAttestCertResult
+		DeviceID json.Number `json:"device_id"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, &MCPAdapterError{
 			Operation: "RecordAttestCert",
 			Message:   "failed to parse response: " + err.Error(),
 		}
 	}
-	return &out, nil
+	out.RecordAttestCertResult.DeviceID = out.DeviceID.String()
+	return &out.RecordAttestCertResult, nil
 }
 
 // AttestDevice submits quote evidence to the device_attest tool and returns
@@ -500,18 +511,33 @@ func (a *MCPAdapter) AttestDevice(ctx context.Context, opts AttestDeviceOptions)
 		return nil, err
 	}
 
-	var attestResult AttestDeviceResult
-	if err := json.Unmarshal(result, &attestResult); err != nil {
-		return nil, &MCPAdapterError{
-			Operation: "AttestDevice",
-			Message:   "failed to parse response: " + err.Error(),
-		}
+	attestResult, err := decodeMCPAttestResult(result)
+	if err != nil {
+		return nil, err
 	}
 	if attestResult.DeviceID == "" {
 		attestResult.DeviceID = opts.DeviceID
 	}
 
-	return &attestResult, nil
+	return attestResult, nil
+}
+
+// decodeMCPAttestResult decodes a device_attest answer. The tool names the
+// verdict's state status, where the other transports name it
+// attestation_status.
+func decodeMCPAttestResult(raw []byte) (*AttestDeviceResult, error) {
+	var out struct {
+		AttestDeviceResult
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, &MCPAdapterError{
+			Operation: "AttestDevice",
+			Message:   "failed to parse response: " + err.Error(),
+		}
+	}
+	out.AttestationStatus = out.Status
+	return &out.AttestDeviceResult, nil
 }
 
 // IssueAttestationChallenge calls the device_attest_challenge tool, whose
