@@ -327,9 +327,9 @@ const (
 // and match rules for automatic device provisioning.
 type DeviceProfile struct {
 	ID       uint64     `yaml:"id" json:"id"`
-	TenantID string     `yaml:"tenant_id" json:"tenant_id"`
+	TenantID string     `yaml:"tenant_id" json:"tenant_id" index:"true"`
 	Name     string     `yaml:"name" json:"name"`
-	Model    string     `yaml:"model" json:"model"`
+	Model    string     `yaml:"model" json:"model" index:"true"`
 	Role     DeviceRole `yaml:"role" json:"role"`
 	EventLog []byte     `yaml:"eventLog" json:"eventLog"`
 
@@ -414,6 +414,10 @@ type DeviceProfile struct {
 	// is not bound to a DICE device. The profile store resolves a profile
 	// by it (FindByDICEDeviceID), case-insensitively.
 	DICEDeviceID string `yaml:"dice-device-id,omitempty" json:"dice_device_id,omitempty"`
+
+	// DeviceClass is the MCU board family the device enrolls as (one of
+	// ValidDeviceClasses). Empty means the profile is not an MCU device.
+	DeviceClass DeviceClass `yaml:"device-class,omitempty" json:"device_class,omitempty"`
 
 	// GoldenFWHash is the hex-encoded expected firmware measurement
 	// (FWHash, GoldenFWHashBytes bytes) of the device bound to this

@@ -14,7 +14,7 @@ import (
 
 // benchPoolCIDR is the pool every single-pool benchmark allocates from:
 // 4094 usable addresses, refilled by a fresh backend when exhausted.
-var benchPoolCIDR = netip.MustParsePrefix("10.0.0.0/20")
+var benchPoolCIDR = netip.MustParsePrefix("198.18.0.0/20")
 
 // newBenchBackend returns a memory backend holding one pool with the given
 // ID and CIDR.

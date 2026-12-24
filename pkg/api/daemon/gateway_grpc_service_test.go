@@ -61,9 +61,8 @@ func newMockGateway() *mockGateway {
 			StartedAt:   time.Now().Add(-30 * time.Second),
 		},
 		node: gateway.GatewayNode{
-			ID:         "gw-1",
-			NodeID:     12345,
-			Reputation: 0.95,
+			ID:     "gw-1",
+			NodeID: 12345,
 		},
 		config: &gateway.GatewayConfig{
 			ID:   "gw-1",
@@ -138,7 +137,7 @@ func newMockBGPSpeaker() *mockBGPSpeaker {
 	return &mockBGPSpeaker{
 		started: true,
 		status: &bgp.SpeakerStatus{
-			RouterID:         netip.MustParseAddr("10.0.0.1"),
+			RouterID:         netip.MustParseAddr("198.18.0.1"),
 			ASN:              65001,
 			Running:          true,
 			PeerCount:        2,
@@ -147,7 +146,7 @@ func newMockBGPSpeaker() *mockBGPSpeaker {
 		},
 		peers: []bgp.PeerInfo{
 			{
-				Address:     netip.MustParseAddr("10.0.0.2"),
+				Address:     netip.MustParseAddr("198.18.0.2"),
 				ASN:         65002,
 				State:       bgp.PeerStateEstablished,
 				Description: "peer-1",
@@ -281,7 +280,7 @@ func (m *mockIPAMAllocator) Allocate(ctx context.Context, req *ipam.AllocationRe
 	if m.allocateErr != nil {
 		return nil, m.allocateErr
 	}
-	ip := netip.MustParseAddr("192.168.1.10")
+	ip := netip.MustParseAddr("192.0.2.10")
 	alloc := &ipam.Allocation{
 		ID:          "alloc-1",
 		PoolID:      req.PoolID,
@@ -613,8 +612,8 @@ func TestGatewayService_ListBGPPeers(t *testing.T) {
 			setupMock: func() *mockBGPSpeaker {
 				mock := newMockBGPSpeaker()
 				mock.peers = []bgp.PeerInfo{
-					{Address: netip.MustParseAddr("10.0.0.2"), ASN: 65002, State: bgp.PeerStateEstablished},
-					{Address: netip.MustParseAddr("10.0.0.3"), ASN: 65003, State: bgp.PeerStateActive},
+					{Address: netip.MustParseAddr("198.18.0.2"), ASN: 65002, State: bgp.PeerStateEstablished},
+					{Address: netip.MustParseAddr("198.18.0.3"), ASN: 65003, State: bgp.PeerStateActive},
 				}
 				return mock
 			},
@@ -673,14 +672,14 @@ func TestGatewayService_AnnouncePrefix(t *testing.T) {
 	}{
 		{
 			name:        "success",
-			prefix:      "10.0.0.0/24",
-			nextHop:     "192.168.1.1",
+			prefix:      "198.18.0.0/24",
+			nextHop:     "192.0.2.1",
 			setupMock:   newMockBGPSpeaker,
 			expectError: false,
 		},
 		{
 			name:        "success without next_hop",
-			prefix:      "10.0.0.0/24",
+			prefix:      "198.18.0.0/24",
 			nextHop:     "",
 			setupMock:   newMockBGPSpeaker,
 			expectError: false,
@@ -701,7 +700,7 @@ func TestGatewayService_AnnouncePrefix(t *testing.T) {
 		},
 		{
 			name:          "invalid next_hop",
-			prefix:        "10.0.0.0/24",
+			prefix:        "198.18.0.0/24",
 			nextHop:       "invalid",
 			setupMock:     newMockBGPSpeaker,
 			expectError:   true,
@@ -709,7 +708,7 @@ func TestGatewayService_AnnouncePrefix(t *testing.T) {
 		},
 		{
 			name:   "speaker not configured",
-			prefix: "10.0.0.0/24",
+			prefix: "198.18.0.0/24",
 			setupMock: func() *mockBGPSpeaker {
 				return nil
 			},
@@ -718,7 +717,7 @@ func TestGatewayService_AnnouncePrefix(t *testing.T) {
 		},
 		{
 			name:   "speaker not running",
-			prefix: "10.0.0.0/24",
+			prefix: "198.18.0.0/24",
 			setupMock: func() *mockBGPSpeaker {
 				mock := newMockBGPSpeaker()
 				mock.started = false
@@ -729,7 +728,7 @@ func TestGatewayService_AnnouncePrefix(t *testing.T) {
 		},
 		{
 			name:   "announce error",
-			prefix: "10.0.0.0/24",
+			prefix: "198.18.0.0/24",
 			setupMock: func() *mockBGPSpeaker {
 				mock := newMockBGPSpeaker()
 				mock.announcePrefixErr = errors.New("internal error")
@@ -779,7 +778,7 @@ func TestGatewayService_WithdrawPrefix(t *testing.T) {
 	}{
 		{
 			name:        "success",
-			prefix:      "10.0.0.0/24",
+			prefix:      "198.18.0.0/24",
 			setupMock:   newMockBGPSpeaker,
 			expectError: false,
 		},
@@ -799,7 +798,7 @@ func TestGatewayService_WithdrawPrefix(t *testing.T) {
 		},
 		{
 			name:   "speaker not configured",
-			prefix: "10.0.0.0/24",
+			prefix: "198.18.0.0/24",
 			setupMock: func() *mockBGPSpeaker {
 				return nil
 			},
@@ -808,7 +807,7 @@ func TestGatewayService_WithdrawPrefix(t *testing.T) {
 		},
 		{
 			name:   "withdraw error",
-			prefix: "10.0.0.0/24",
+			prefix: "198.18.0.0/24",
 			setupMock: func() *mockBGPSpeaker {
 				mock := newMockBGPSpeaker()
 				mock.withdrawPrefixErr = errors.New("internal error")
@@ -857,7 +856,7 @@ func TestGatewayService_ListAnnouncedPrefixes(t *testing.T) {
 			setupMock: func() *mockBGPSpeaker {
 				mock := newMockBGPSpeaker()
 				mock.paths[bgp.AFamilyIPv4Unicast] = []bgp.Path{
-					{Prefix: netip.MustParsePrefix("10.0.0.0/24"), NextHop: netip.MustParseAddr("192.168.1.1")},
+					{Prefix: netip.MustParsePrefix("198.18.0.0/24"), NextHop: netip.MustParseAddr("192.0.2.1")},
 				}
 				mock.paths[bgp.AFamilyIPv6Unicast] = []bgp.Path{
 					{Prefix: netip.MustParsePrefix("2001:db8::/32"), NextHop: netip.MustParseAddr("::1")},
@@ -922,7 +921,7 @@ func TestGatewayService_ListIPAMPools(t *testing.T) {
 				mock.pools["pool-1"] = &ipam.Pool{
 					ID:           "pool-1",
 					Name:         "default",
-					CIDR:         netip.MustParsePrefix("192.168.1.0/24"),
+					CIDR:         netip.MustParsePrefix("192.0.2.0/24"),
 					TotalIPs:     254,
 					AllocatedIPs: 10,
 					AvailableIPs: 244,
@@ -1069,7 +1068,7 @@ func TestGatewayService_ReleaseIP(t *testing.T) {
 	}{
 		{
 			name:        "success",
-			ip:          "192.168.1.10",
+			ip:          "192.0.2.10",
 			setupMock:   newMockIPAMAllocator,
 			expectError: false,
 		},
@@ -1089,7 +1088,7 @@ func TestGatewayService_ReleaseIP(t *testing.T) {
 		},
 		{
 			name: "IPAM not configured",
-			ip:   "192.168.1.10",
+			ip:   "192.0.2.10",
 			setupMock: func() *mockIPAMAllocator {
 				return nil
 			},
@@ -1098,7 +1097,7 @@ func TestGatewayService_ReleaseIP(t *testing.T) {
 		},
 		{
 			name: "release error",
-			ip:   "192.168.1.10",
+			ip:   "192.0.2.10",
 			setupMock: func() *mockIPAMAllocator {
 				mock := newMockIPAMAllocator()
 				mock.releaseErr = errors.New("not found")
@@ -1149,10 +1148,10 @@ func TestGatewayService_ListAllocations(t *testing.T) {
 			setupMock: func() *mockIPAMAllocator {
 				mock := newMockIPAMAllocator()
 				mock.pools["pool-1"] = &ipam.Pool{ID: "pool-1"}
-				mock.allocations[netip.MustParseAddr("192.168.1.10")] = &ipam.Allocation{
+				mock.allocations[netip.MustParseAddr("192.0.2.10")] = &ipam.Allocation{
 					ID:       "alloc-1",
 					PoolID:   "pool-1",
-					IP:       netip.MustParseAddr("192.168.1.10"),
+					IP:       netip.MustParseAddr("192.0.2.10"),
 					DeviceID: "device-1",
 					Status:   ipam.AllocationStatusActive,
 				}
@@ -1166,10 +1165,10 @@ func TestGatewayService_ListAllocations(t *testing.T) {
 			poolID: "pool-1",
 			setupMock: func() *mockIPAMAllocator {
 				mock := newMockIPAMAllocator()
-				mock.allocations[netip.MustParseAddr("192.168.1.10")] = &ipam.Allocation{
+				mock.allocations[netip.MustParseAddr("192.0.2.10")] = &ipam.Allocation{
 					ID:       "alloc-1",
 					PoolID:   "pool-1",
-					IP:       netip.MustParseAddr("192.168.1.10"),
+					IP:       netip.MustParseAddr("192.0.2.10"),
 					DeviceID: "device-1",
 					Status:   ipam.AllocationStatusActive,
 				}
@@ -1219,7 +1218,7 @@ func TestPeerInfoToProto(t *testing.T) {
 
 	t.Run("valid input", func(t *testing.T) {
 		info := &bgp.PeerInfo{
-			Address:          netip.MustParseAddr("10.0.0.2"),
+			Address:          netip.MustParseAddr("198.18.0.2"),
 			ASN:              65002,
 			State:            bgp.PeerStateEstablished,
 			Description:      "test-peer",
@@ -1229,7 +1228,7 @@ func TestPeerInfoToProto(t *testing.T) {
 		}
 		result := peerInfoToProto(info)
 		require.NotNil(t, result)
-		assert.Equal(t, "10.0.0.2", result.Address)
+		assert.Equal(t, "198.18.0.2", result.Address)
 		assert.Equal(t, uint32(65002), result.Asn)
 		assert.Equal(t, "Established", result.State)
 		assert.Equal(t, "test-peer", result.Description)
@@ -1247,14 +1246,14 @@ func TestPathToAnnouncedPrefix(t *testing.T) {
 	t.Run("valid input", func(t *testing.T) {
 		now := time.Now()
 		path := &bgp.Path{
-			Prefix:  netip.MustParsePrefix("10.0.0.0/24"),
-			NextHop: netip.MustParseAddr("192.168.1.1"),
+			Prefix:  netip.MustParsePrefix("198.18.0.0/24"),
+			NextHop: netip.MustParseAddr("192.0.2.1"),
 			Age:     now,
 		}
 		result := pathToAnnouncedPrefix(path)
 		require.NotNil(t, result)
-		assert.Equal(t, "10.0.0.0/24", result.Prefix)
-		assert.Equal(t, "192.168.1.1", result.NextHop)
+		assert.Equal(t, "198.18.0.0/24", result.Prefix)
+		assert.Equal(t, "192.0.2.1", result.NextHop)
 	})
 }
 
@@ -1267,8 +1266,8 @@ func TestIpamPoolToProto(t *testing.T) {
 	t.Run("valid input", func(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:           "pool-1",
-			CIDR:         netip.MustParsePrefix("192.168.1.0/24"),
-			Gateway:      netip.MustParseAddr("192.168.1.1"),
+			CIDR:         netip.MustParsePrefix("192.0.2.0/24"),
+			Gateway:      netip.MustParseAddr("192.0.2.1"),
 			TotalIPs:     254,
 			AllocatedIPs: 10,
 			AvailableIPs: 244,
@@ -1276,8 +1275,8 @@ func TestIpamPoolToProto(t *testing.T) {
 		result := ipamPoolToProto(pool)
 		require.NotNil(t, result)
 		assert.Equal(t, "pool-1", result.Id)
-		assert.Equal(t, "192.168.1.0/24", result.Cidr)
-		assert.Equal(t, "192.168.1.1", result.Gateway)
+		assert.Equal(t, "192.0.2.0/24", result.Cidr)
+		assert.Equal(t, "192.0.2.1", result.Gateway)
 		assert.Equal(t, uint64(254), result.Total)
 		assert.Equal(t, uint64(10), result.Allocated)
 		assert.Equal(t, uint64(244), result.Available)
@@ -1293,7 +1292,7 @@ func TestIpamAllocationToProto(t *testing.T) {
 	t.Run("valid input without expiry", func(t *testing.T) {
 		now := time.Now()
 		alloc := &ipam.Allocation{
-			IP:          netip.MustParseAddr("192.168.1.10"),
+			IP:          netip.MustParseAddr("192.0.2.10"),
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
 			Hostname:    "host-1",
@@ -1302,7 +1301,7 @@ func TestIpamAllocationToProto(t *testing.T) {
 		}
 		result := ipamAllocationToProto(alloc)
 		require.NotNil(t, result)
-		assert.Equal(t, "192.168.1.10", result.Ip)
+		assert.Equal(t, "192.0.2.10", result.Ip)
 		assert.Equal(t, "pool-1", result.PoolId)
 		assert.Equal(t, "device-1", result.DeviceId)
 		assert.Equal(t, "host-1", result.Hostname)
@@ -1314,7 +1313,7 @@ func TestIpamAllocationToProto(t *testing.T) {
 		now := time.Now()
 		expires := now.Add(24 * time.Hour)
 		alloc := &ipam.Allocation{
-			IP:          netip.MustParseAddr("192.168.1.10"),
+			IP:          netip.MustParseAddr("192.0.2.10"),
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
 			AllocatedAt: now,

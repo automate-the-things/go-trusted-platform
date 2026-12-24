@@ -73,7 +73,7 @@ paths.**
 | **Redfish only** | X10-era ATEN firmware advertises a Redfish service root whose `EthernetInterfaces` collection is empty, whose `CertificateService` rejects uploads, and whose `VirtualMedia.EjectMedia` returns 404. Redfish-only would have stranded the hardware the platform is developed on. |
 | **IPMI only** | IPMI has no virtual media, no certificate management, and no structured inventory. The `ipmiClient` therefore lazily constructs an embedded Redfish sub-client (`ensureRedfishClient`, port 443, same credentials and `TLSProvider`) for exactly those operations. |
 | **`if vendor == VendorSupermicro` branches inside the control paths** | This is what the code used to do for cert-backend fallback; the comment in `AutoCertManager.wireFallbackBackend` calls the quirk chain "the data-driven replacement for the previous inline `vendor == VendorSupermicro` branch". Adding a board must be a data-only change, or every new board is a new code review of the boot path. |
-| **`InsecureSkipVerify` for BMC HTTPS** | It makes the enrollment ceremony meaningless: you cannot pin an identity you never verified. `BuildTLSConfig` returns system roots with TLS 1.2+ when no `TLSProvider` is injected — which *fails* against a self-signed BMC, and the doc comment says that is "the correct secure default". The single permitted `InsecureSkipVerify` in the tree is the capture-only dial in `captureAndConfirmSPKI`, which exchanges no application data and is followed by a pinned reconnect. |
+| **`InsecureSkipVerify` for BMC HTTPS** | It makes the enrollment ceremony meaningless: you cannot pin an identity you never verified. `BuildTLSConfig` returns system roots with TLS 1.3 only when no `TLSProvider` is injected — which *fails* against a self-signed BMC, and the doc comment says that is "the correct secure default". The single permitted `InsecureSkipVerify` in the tree is the capture-only dial in `captureAndConfirmSPKI`, which offers TLS 1.3 only, exchanges no application data and is followed by a pinned reconnect. A controller without TLS 1.3 is refused with `bmc.ErrTLS13Required` on every path. |
 | **Re-upload the backed-up factory certificate on restore** | The platform never holds the factory certificate's private key, so it *cannot*. Restore instructs the BMC firmware to regenerate its own default self-signed certificate; the backup is identity evidence only. |
 | **Trust `http-01` for BMC certificate issuance** | BMCs live on isolated management VLANs that ACME servers cannot reach, so `http-01` validation can never succeed. `Config.validateCertBlock` rejects any challenge other than `dns-01` **at config-load time**, so the mistake surfaces as an operator error at boot rather than as a mysterious failure at first renewal. |
 | **Enable the Supermicro CGI backend automatically** | The CGI wire protocol was implemented against the SMCIPMITool manual and `httptest` fakes, not against firmware. Auto-mode selection of `smc-cgi` is gated behind `AllowCGIFallback` and returns `ErrAutoCertCGIGated` until an operator clears it. Explicitly pinning `backend: smc-cgi` bypasses the gate — the gate is against *silent* selection, not against use. |
@@ -281,6 +281,14 @@ see [engineering.md](engineering.md) §6.
      tags. Config values use `kms://` references, not literals.
    - At rest, credentials live in the QuicBaaS secrets service via
      `credentials.QuicBaaSStore` at path `bmc/<name>`, versioned.
+   - A daemon profile operation, and both enrollment entry points (REST and
+     gRPC) with restore, connect with the account stored under the profile's
+     BMC address (`bmc/<address>`, the name enrollment stores it under) when
+     there is one, and with the profile's own `username`/`password` when there
+     is none. When the secrets service cannot answer, the lookup fails
+     (`ErrProfileLookup`); it never falls back to the profile's password,
+     which can be an old one. A daemon with no secrets service uses the
+     profile's account.
    - `--bmc-pass-file` is rejected unless the file mode is `0600` or stricter
      (`ErrBMCInsecurePasswordFile`).
 2. **The BMC's TLS identity is a trust boundary.** Until enrollment runs, the
@@ -478,7 +486,7 @@ code as of 2026-08-18.
 | Legacy claim | Location | What the code does |
 |---|---|---|
 | "CLI commands under `pkg/cli/commands/bmc` use this SDK exclusively" | `sdk.md` | Only `bmc cert get/status/replace`, `bmc enroll` and `bmc cert restore` use the SDK. `power-*`, `set-boot-device`, `get-boot-device`, `mount-iso`, `unmount-iso`, `media-status`, `sensors`, `system-info`, `provision` build a raw `*http.Client` and call `/api/v1/bmc/...` directly (`pkg/cli/commands/bmc/helpers.go`) |
-| "Clients are created on demand using the `ClientFactory`" (implying protocol dispatch) | `README.md` | The daemon constructs the service with `bmc.NewIPMIClientFactory` (`pkg/api/daemon/daemon.go`), whose `NewClient` **ignores `Config.Protocol`** and always returns an IPMI client. `NewDefaultClientFactory` — which does dispatch on protocol — is used by the standalone CLI path, not the daemon |
+| "Clients are created on demand using the `ClientFactory`" (implying protocol dispatch) | `README.md` | The profile's protocol selects the client: the daemon builds the service with `bmc.NewDefaultClientFactory` (`newDaemonBMCService`, `pkg/api/daemon/bmc_service.go`), so a Redfish profile is contacted over HTTPS and an IPMI profile over IPMI, and an unsupported protocol is `ErrInvalidConfig`. User management is the limit: `userManagerFor` opens an IPMI session for every profile, except that `SetUserEnabled` has a Redfish path |
 | `password: "vault://bmc/..."` | `configuration.md` | `vault://` appears nowhere in `pkg/`. The secret-reference scheme is `kms://`, e.g. `kms://bmc/password?ensure=true&len=16&enc=base64` |
 | `enrollment:`, `certificate:`, `key:`, `backend:`, `allow_cgi_fallback` shown as **device-profile** fields | `configuration.md` | `entities.BMCConfig` has exactly five fields: `address`, `port`, `username`, `password`, `protocol`. Those other keys belong to `bmc.Config`, which is populated from the top-level `bmc:` block of the platformd YAML — not from a device profile |
 | `acme.request.authz_type` / `challenge_type` | `configuration.md` | The validated field is `Certificate.ACME.Challenge`; `validateCertBlock` requires it to equal `dns-01` |

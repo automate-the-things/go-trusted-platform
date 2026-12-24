@@ -16,6 +16,7 @@ package backends
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -23,6 +24,9 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeQuicbaasClient routes BarrierCeremonyMgmt().Ceremony() to a fake
@@ -321,16 +325,18 @@ func TestMapCeremonyState(t *testing.T) {
 func TestThresholdQuorum(t *testing.T) {
 	cases := []struct {
 		in   string
-		want int
+		m, n int
 	}{
-		{"3-of-5", 3},
-		{"2-of-3", 2},
-		{"1-of-1", 1},
-		{"10-of-25", 10},
+		{"", 0, 0},
+		{"3-of-5", 3, 5},
+		{"2-of-3", 2, 3},
+		{"1-of-1", 1, 1},
+		{"10-of-25", 10, 25},
 	}
 	for _, tc := range cases {
-		if got := thresholdQuorum(tc.in); got != tc.want {
-			t.Errorf("thresholdQuorum(%q) = %d, want %d", tc.in, got, tc.want)
+		m, n, err := thresholdQuorum(tc.in)
+		if err != nil || m != tc.m || n != tc.n {
+			t.Errorf("thresholdQuorum(%q) = %d, %d, %v; want %d, %d, nil", tc.in, m, n, err, tc.m, tc.n)
 		}
 	}
 }
@@ -338,9 +344,14 @@ func TestThresholdQuorum(t *testing.T) {
 // TestThresholdQuorum_Malformed falls back to zero, the ceremony's
 // single-admin mode, for any spec that is not "M-of-N".
 func TestThresholdQuorum_Malformed(t *testing.T) {
-	for _, in := range []string{"", "garbage", "x-of-5", "-1-of-3", "3of5"} {
-		if got := thresholdQuorum(in); got != 0 {
-			t.Errorf("thresholdQuorum(%q) = %d, want 0", in, got)
+	for _, in := range []string{"garbage", "x-of-5", "-1-of-3", "+2-of-3", "3of5", "0-of-3", "4-of-3", "2-of-", "2-of-x"} {
+		_, _, err := thresholdQuorum(in)
+		var bad *ErrInvalidCeremonyThreshold
+		if !errors.As(err, &bad) || bad.Spec != in {
+			t.Errorf("thresholdQuorum(%q) error = %v, want ErrInvalidCeremonyThreshold", in, err)
+		}
+		if !errors.Is(err, daemon.ErrCeremonyInvalidInit) {
+			t.Errorf("thresholdQuorum(%q) error = %v, want one matching daemon.ErrCeremonyInvalidInit", in, err)
 		}
 	}
 }
@@ -396,6 +407,81 @@ func TestCeremonyBackend_Initialize_SingleAdminSendsNoOfficers(t *testing.T) {
 	if ceremony.req.Threshold != 0 || ceremony.req.Officers != nil {
 		t.Errorf("single-admin request carried threshold %d and officers %v", ceremony.req.Threshold, ceremony.req.Officers)
 	}
+}
+
+// TestCeremonyBackend_Initialize_RefusesBadRequestBeforeAnyCall pins that a
+// malformed threshold and a named officer list whose count is not N are
+// refused before the admin bundle is minted or the ceremony is reached.
+func TestCeremonyBackend_Initialize_RefusesBadRequestBeforeAnyCall(t *testing.T) {
+	cases := []struct {
+		name      string
+		threshold string
+		officers  int
+		wantCount bool
+	}{
+		{"malformed threshold", "three-of-five", 0, false},
+		{"quorum above N", "4-of-3", 3, false},
+		{"3-of-5 with two officers", "3-of-5", 2, true},
+		{"single-admin naming an officer", "", 1, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			b := newInitBackend(&calls, nil, nil)
+			_, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{
+				SOPIN: "so", Threshold: tc.threshold, Officers: make([]daemon.CeremonyOfficer, tc.officers),
+			})
+			if !errors.Is(err, daemon.ErrCeremonyInvalidInit) {
+				t.Fatalf("Initialize error = %v, want one matching daemon.ErrCeremonyInvalidInit", err)
+			}
+			var count *ErrCeremonyOfficerCount
+			if got := errors.As(err, &count); got != tc.wantCount {
+				t.Errorf("Initialize error = %v, ErrCeremonyOfficerCount = %v, want %v", err, got, tc.wantCount)
+			}
+			if len(calls) != 0 {
+				t.Errorf("calls = %v, want none", calls)
+			}
+		})
+	}
+}
+
+// TestCeremonyBackend_Initialize_ValidationErrorsAreInvalidArgument drives
+// the real backend through the daemon's ceremony service and gRPC mapping,
+// with no prebuilt status: a bad threshold must reach the client as
+// InvalidArgument, not Internal. The officer-count refusal is reached
+// through the daemon's CeremonyService, the layer that carries officers.
+func TestCeremonyBackend_Initialize_ValidationErrorsAreInvalidArgument(t *testing.T) {
+	for _, threshold := range []string{"three-of-five", "0-of-3", "4-of-3"} {
+		t.Run("gRPC "+threshold, func(t *testing.T) {
+			var calls []string
+			b := newInitBackend(&calls, nil, nil)
+			svc := daemon.NewCeremonyGRPCService(logging.DefaultLogger(), daemon.NewCeremonyService(logging.DefaultLogger(), b))
+			_, err := svc.Init(context.Background(), &platformv1.CeremonyInitRequest{SoPin: "so", Threshold: threshold})
+			if st, _ := status.FromError(err); st.Code() != codes.InvalidArgument {
+				t.Errorf("gRPC status = %v (%v), want InvalidArgument", st.Code(), err)
+			}
+			if len(calls) != 0 {
+				t.Errorf("calls = %v, want none", calls)
+			}
+		})
+	}
+
+	t.Run("service officer count", func(t *testing.T) {
+		var calls []string
+		officers := make([]daemon.CeremonyOfficer, 2)
+		for i := range officers {
+			officers[i] = daemon.CeremonyOfficer{Username: fmt.Sprintf("officer%d", i), CSRPEM: fmt.Sprintf("csr-%d", i)}
+		}
+		svc := daemon.NewCeremonyService(logging.DefaultLogger(), newInitBackend(&calls, nil, nil))
+		_, err := svc.Init(context.Background(), &daemon.CeremonyInitRequest{SOPIN: "so", Threshold: "3-of-5", Officers: officers})
+		var count *ErrCeremonyOfficerCount
+		if !errors.As(err, &count) || count.Want != 5 || count.Got != 2 || !errors.Is(err, daemon.ErrCeremonyInvalidInit) {
+			t.Errorf("service Init error = %v, want ErrCeremonyOfficerCount{5, 2} matching ErrCeremonyInvalidInit", err)
+		}
+		if len(calls) != 0 {
+			t.Errorf("calls = %v, want none", calls)
+		}
+	})
 }
 
 func TestCeremonyBackend_ImplementsInterface(t *testing.T) {

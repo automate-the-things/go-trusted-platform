@@ -36,7 +36,8 @@ var errStubHandler = errors.New("stub handler failure")
 
 // newTestLUKSBackend returns a backend whose keyslots use a minimal KDF cost
 // so each keyslot write takes milliseconds instead of a calibrated second.
-func newTestLUKSBackend(opts ...LUKSBackendOption) *LUKSBackend {
+func newTestLUKSBackend(t testing.TB, opts ...LUKSBackendOption) *LUKSBackend {
+	t.Helper()
 	b := NewLUKSBackend(nil, opts...)
 	b.kdfCost = &luksKDFCost{
 		kdfType:        "pbkdf2",
@@ -45,6 +46,9 @@ func newTestLUKSBackend(opts ...LUKSBackendOption) *LUKSBackend {
 		argon2Time:     1,
 		argon2Memory:   1024,
 		argon2Parallel: 1,
+	}
+	if b.lockDir == defaultLUKSLockDir {
+		b.lockDir = t.TempDir()
 	}
 	return b
 }
@@ -97,7 +101,7 @@ func tokenByID(t *testing.T, device string, tokenID string) map[string]any {
 
 func TestLUKSBackend_Status(t *testing.T) {
 	device := newLUKSImage(t)
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 
 	st, err := b.Status(context.Background(), device)
 	if err != nil {
@@ -115,7 +119,7 @@ func TestLUKSBackend_Status(t *testing.T) {
 }
 
 func TestLUKSBackend_ReadsRejectANonLUKSDevice(t *testing.T) {
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 	ctx := context.Background()
 
 	if _, err := b.ListSlots(ctx, "/dev/null"); err == nil {
@@ -148,7 +152,7 @@ func TestLUKSBackend_ListSlotsTypesSlotsFromTheirTokens(t *testing.T) {
 		}
 	}
 
-	res, err := newTestLUKSBackend().ListSlots(context.Background(), device)
+	res, err := newTestLUKSBackend(t).ListSlots(context.Background(), device)
 	if err != nil {
 		t.Fatalf("ListSlots: %v", err)
 	}
@@ -195,7 +199,7 @@ func TestResolveSlotTypes(t *testing.T) {
 
 func TestLUKSBackend_Info(t *testing.T) {
 	device := newLUKSImage(t)
-	info, err := newTestLUKSBackend().Info(context.Background(), device)
+	info, err := newTestLUKSBackend(t).Info(context.Background(), device)
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
@@ -245,7 +249,7 @@ func TestVolumeKeyBits(t *testing.T) {
 
 func TestLUKSBackend_EnrollPassphrase(t *testing.T) {
 	device := newLUKSImage(t)
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 
 	res, err := b.EnrollPassphrase(context.Background(), &daemon.LUKSEnrollPassphraseRequest{
 		Device:             device,
@@ -265,7 +269,7 @@ func TestLUKSBackend_EnrollPassphrase(t *testing.T) {
 
 func TestLUKSBackend_EnrollPassphraseErrors(t *testing.T) {
 	device := newLUKSImage(t)
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 	ctx := context.Background()
 
 	if _, err := b.EnrollPassphrase(ctx, &daemon.LUKSEnrollPassphraseRequest{
@@ -287,7 +291,7 @@ func TestLUKSBackend_EnrollFIDO2(t *testing.T) {
 	t.Run("minimal handler writes a fido2-manual token", func(t *testing.T) {
 		device := newLUKSImage(t)
 		key := []byte("fido2-hmac-secret-derived-key-32")
-		b := newTestLUKSBackend(WithLUKSFIDO2Handler(&stubFIDO2Key{key: append([]byte(nil), key...)}))
+		b := newTestLUKSBackend(t, WithLUKSFIDO2Handler(&stubFIDO2Key{key: append([]byte(nil), key...)}))
 		handlerKey := b.fido2.(*stubFIDO2Key).key
 
 		res, err := b.EnrollFIDO2(context.Background(), &daemon.LUKSEnrollFIDO2Request{
@@ -321,7 +325,7 @@ func TestLUKSBackend_EnrollFIDO2(t *testing.T) {
 			DerivedKey: []byte("fido2-hmac-secret-derived-key-32"),
 			TokenJSON:  []byte(`{"type":"fido2-manual","fido2-credential":"Y3JlZA","fido2-salt":"c2FsdA","keyslots":[]}`),
 		}}
-		b := newTestLUKSBackend(WithLUKSFIDO2Handler(rich))
+		b := newTestLUKSBackend(t, WithLUKSFIDO2Handler(rich))
 
 		res, err := b.EnrollFIDO2(context.Background(), &daemon.LUKSEnrollFIDO2Request{
 			Device: device, ExistingPassphrase: testLUKSPassphrase, CredentialID: "Y3JlZA",
@@ -376,7 +380,7 @@ func TestLUKSBackend_EnrollFIDO2Errors(t *testing.T) {
 			if device == "" {
 				device = newLUKSImage(t)
 			}
-			b := newTestLUKSBackend(WithLUKSFIDO2Handler(tc.handler))
+			b := newTestLUKSBackend(t, WithLUKSFIDO2Handler(tc.handler))
 			res, err := b.EnrollFIDO2(context.Background(), &daemon.LUKSEnrollFIDO2Request{
 				Device: device, ExistingPassphrase: tc.passphrase, CredentialID: "Y3JlZA",
 			})
@@ -401,7 +405,7 @@ func TestLUKSBackend_EnrollTPM(t *testing.T) {
 		passphrase: []byte("tpm-sealed-volume-passphrase"),
 		token:      []byte(`{"type":"tpm2","tpm2-blob":"YmxvYg","keyslots":[]}`),
 	}
-	b := newTestLUKSBackend(WithLUKSTPMHandler(sealer))
+	b := newTestLUKSBackend(t, WithLUKSTPMHandler(sealer))
 
 	res, err := b.EnrollTPM(context.Background(), &daemon.LUKSEnrollTPMRequest{
 		Device:             device,
@@ -438,14 +442,14 @@ func TestLUKSBackend_EnrollTPMErrors(t *testing.T) {
 	}
 
 	t.Run("seal failure", func(t *testing.T) {
-		b := newTestLUKSBackend(WithLUKSTPMHandler(&stubTPMSealer{err: errStubHandler}))
+		b := newTestLUKSBackend(t, WithLUKSTPMHandler(&stubTPMSealer{err: errStubHandler}))
 		_, err := b.EnrollTPM(ctx, &daemon.LUKSEnrollTPMRequest{Device: newLUKSImage(t)})
 		if !errors.Is(err, errStubHandler) {
 			t.Fatalf("EnrollTPM error = %v, want %v", err, errStubHandler)
 		}
 	})
 	t.Run("not a LUKS device", func(t *testing.T) {
-		b := newTestLUKSBackend(WithLUKSTPMHandler(newSealer()))
+		b := newTestLUKSBackend(t, WithLUKSTPMHandler(newSealer()))
 		if _, err := b.EnrollTPM(ctx, &daemon.LUKSEnrollTPMRequest{
 			Device: "/dev/null", ExistingPassphrase: testLUKSPassphrase,
 		}); err == nil {
@@ -454,7 +458,7 @@ func TestLUKSBackend_EnrollTPMErrors(t *testing.T) {
 	})
 	t.Run("wrong existing passphrase", func(t *testing.T) {
 		device := newLUKSImage(t)
-		b := newTestLUKSBackend(WithLUKSTPMHandler(newSealer()))
+		b := newTestLUKSBackend(t, WithLUKSTPMHandler(newSealer()))
 		if _, err := b.EnrollTPM(ctx, &daemon.LUKSEnrollTPMRequest{
 			Device: device, ExistingPassphrase: "wrong-passphrase",
 		}); err == nil {
@@ -468,7 +472,7 @@ func TestLUKSBackend_EnrollTPMErrors(t *testing.T) {
 		device := newLUKSImage(t)
 		sealer := newSealer()
 		sealer.token = nil
-		b := newTestLUKSBackend(WithLUKSTPMHandler(sealer))
+		b := newTestLUKSBackend(t, WithLUKSTPMHandler(sealer))
 		_, err := b.EnrollTPM(ctx, &daemon.LUKSEnrollTPMRequest{
 			Device: device, ExistingPassphrase: testLUKSPassphrase,
 		})
@@ -484,7 +488,7 @@ func TestLUKSBackend_EnrollTPMErrors(t *testing.T) {
 
 func TestLUKSBackend_EnrollRecovery(t *testing.T) {
 	device := newLUKSImage(t)
-	res, err := newTestLUKSBackend().EnrollRecovery(context.Background(), &daemon.LUKSEnrollRecoveryRequest{
+	res, err := newTestLUKSBackend(t).EnrollRecovery(context.Background(), &daemon.LUKSEnrollRecoveryRequest{
 		Device: device, ExistingPassphrase: testLUKSPassphrase,
 	})
 	if err != nil {
@@ -515,7 +519,7 @@ func TestLUKSBackend_EnrollRecovery(t *testing.T) {
 
 func TestLUKSBackend_EnrollRecoveryWrongPassphrase(t *testing.T) {
 	device := newLUKSImage(t)
-	res, err := newTestLUKSBackend().EnrollRecovery(context.Background(), &daemon.LUKSEnrollRecoveryRequest{
+	res, err := newTestLUKSBackend(t).EnrollRecovery(context.Background(), &daemon.LUKSEnrollRecoveryRequest{
 		Device: device, ExistingPassphrase: "wrong-passphrase",
 	})
 	if err == nil {
@@ -529,7 +533,7 @@ func TestLUKSBackend_EnrollRecoveryWrongPassphrase(t *testing.T) {
 func TestLUKSBackend_RemoveKey(t *testing.T) {
 	device := newLUKSImage(t)
 	slot := addTestKeyslot(t, device, "second-passphrase")
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 	ctx := context.Background()
 
 	if err := b.RemoveKey(ctx, &daemon.LUKSRemoveKeyRequest{Device: device, Slot: int32(slot)}); err != nil {
@@ -545,7 +549,7 @@ func TestLUKSBackend_RemoveKey(t *testing.T) {
 
 func TestLUKSBackend_TestUnlock(t *testing.T) {
 	device := newLUKSImage(t)
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 	tests := []struct {
 		slot int32
 		want bool
@@ -563,7 +567,7 @@ func TestLUKSBackend_TestUnlock(t *testing.T) {
 
 func TestLUKSBackend_ChangePassphraseWrongOldPassphrase(t *testing.T) {
 	device := newLUKSImage(t)
-	err := newTestLUKSBackend().ChangePassphrase(context.Background(), &daemon.LUKSChangePassphraseRequest{
+	err := newTestLUKSBackend(t).ChangePassphrase(context.Background(), &daemon.LUKSChangePassphraseRequest{
 		Device: device, OldPassphrase: "wrong-passphrase", NewPassphrase: "changed-passphrase", Slot: 0,
 	})
 	if err == nil {
@@ -589,7 +593,7 @@ func TestLUKSKDFCost(t *testing.T) {
 		}
 	})
 	t.Run("set cost fixes the KDF", func(t *testing.T) {
-		cost := newTestLUKSBackend().kdfCost
+		cost := newTestLUKSBackend(t).kdfCost
 		add := &luks2.AddKeyOptions{KDFType: "argon2id"}
 		cost.applyAddKey(add)
 		if add.KDFType != "pbkdf2" || add.Hash != "sha256" || add.PBKDFIterTime != 1 {

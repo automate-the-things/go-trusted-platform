@@ -96,10 +96,8 @@ func NewCertManager(cfg *bmc.Config, logger *slog.Logger) (*CertManager, error) 
 		username: cfg.Username,
 		password: bmc.NewSecretFromString(cfg.Password),
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: tlsCfg,
-			},
+			Timeout:   60 * time.Second,
+			Transport: bmc.NewTLS13Transport(tlsCfg),
 		},
 		logger:         logger,
 		resetWaitCheck: 2 * time.Second,
@@ -396,17 +394,18 @@ func (m *CertManager) log(msg string, args ...any) {
 // dialTLS opens a TLS connection respecting ctx cancellation.
 func dialTLS(ctx context.Context, host string, port int, tlsCfg *tls.Config) (*tls.Conn, error) {
 	d := &net.Dialer{Timeout: 10 * time.Second}
-	raw, err := d.DialContext(ctx, "tcp", fmt.Sprintf("%s:%d", host, port))
+	addr := fmt.Sprintf("%s:%d", host, port)
+	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, ErrTransport{Op: "dial", Cause: err}
 	}
-	conn := tls.Client(raw, tlsCfg)
+	conn := tls.Client(raw, bmc.TLS13Only(tlsCfg))
 	// Run the handshake under the caller's deadline.
 	hsCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := conn.HandshakeContext(hsCtx); err != nil {
 		_ = raw.Close()
-		return nil, ErrTransport{Op: "tls handshake", Cause: err}
+		return nil, ErrTransport{Op: "tls handshake", Cause: bmc.TLS13Refusal(addr, err)}
 	}
 	return conn, nil
 }

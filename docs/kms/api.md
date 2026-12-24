@@ -92,7 +92,8 @@ Key **revocation, metadata, policy and the algorithm list** have no RPC on the
 platform `KeyManagementService`; gRPC serves them through
 `quicbaas.kms.v1.KeyManagement`.
 
-`GenerateKey` on every transport: the request's `name` is the key ID.
+`GenerateKey` on every transport, except the web service route below: the
+request's `name` is the key ID.
 `key_spec.exportable` and `key_spec.deletion_protection` are set at generation;
 a delete of a deletion-protected key is refused with FailedPrecondition.
 `description` and `tags` are recorded as key metadata right after the generate,
@@ -107,7 +108,11 @@ fails the request with the metadata error's class; the key itself exists.
 (`AES-256-GCM`, `CHACHA20-POLY1305`, `RSA-2048`, `RSA-4096`, `ECDSA-P256`,
 `ECDSA-P384`, `ED25519`; underscores are accepted for dashes) and `usage` as
 names (`ENCRYPT`, `DECRYPT`, `SIGN`, `VERIFY`, `WRAP`, `UNWRAP`). It answers
-`key_id`, `version` and `algorithm` under the same names. The SDK REST client
+`key_id`, `version` and `algorithm` under the same names. It refuses
+`description`, `tags` and `owner` with 400 naming the field and makes no key,
+because the SDK generate call cannot store them: set `description` and `tags`
+after the generate with `PUT /api/v1/kms/keys/{name}/metadata`; this route
+cannot set `owner`. An empty value is not refused. The SDK REST client
 (`sdk/go/transport/rest/kms_keys.go`) flattens the gRPC `key_spec` onto those
 fields and decodes the reply into `key` and `metadata`. It refuses an algorithm
 or usage outside those lists as InvalidArgument before sending, because the
@@ -419,8 +424,38 @@ Until #165 the whole surface answered callers with no token at all. The gate
 is `v1Router.gated(common.ROLE_ADMIN)` in `pkg/webservice/v1/router.go`;
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c has the mechanism
 and [`docs/api/rest-routers.md`](../api/rest-routers.md) the router-level
-picture. The REST gate is role-based; the gRPC and MCP positions are the scope
-catalogs above.
+picture. The gRPC and MCP positions are the scope catalogs above.
+
+### REST also requires system-tenant membership (#2057)
+
+The KMS clients behind `/api/v1/kms/**` are the daemon's, bound to the
+platform's own key namespace. On the webservice listener (the console and
+control-plane REST API, `pkg/webservice/v1/router.go`), behind the `admin`
+gate, each KMS route, including `hash` and `random`, also requires the
+caller's session to belong to the configured system tenant
+(`guard.RequireTenant` on the KMS subrouter). A tenant administrator holds
+`admin` inside their own tenant and is refused.
+
+So a REST caller needs **both**:
+
+1. the `admin` role, and
+2. membership in the system tenant.
+
+A `403` from a caller that already holds `admin` means the session belongs to
+another tenant: sign in with a system-tenant account. When the RBAC guard
+cannot be built at startup, the KMS routes refuse every request (fail closed)
+and the daemon logs `KMS routes refuse every request`.
+
+**Scope.** This guarantee, and the `admin` gate above, does not cover the
+daemon REST listener. The daemon's own REST server mounts a separate KMS
+facade (`SetKMSHandlers` in `pkg/api/daemon/rest_service.go`, handlers in
+`pkg/api/rest/kms_handlers.go`) behind no role, scope or tenant guard: it
+relies on the listener's mTLS handshake alone, and
+`pkg/api/daemon/rest_scope_test.go` lists it among the mTLS-only routes until
+its guard ships. Any client certificate that listener accepts reaches the
+platform's keys there, whatever its tenant. Expose that listener only to
+system-tenant operators, and give tenant administrators the webservice
+listener.
 
 ---
 

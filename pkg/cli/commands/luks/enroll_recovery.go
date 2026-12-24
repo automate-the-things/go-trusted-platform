@@ -37,8 +37,8 @@ func newEnrollRecoveryCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Use:   "enroll-recovery",
 		Short: "Enroll a recovery-key keyslot",
 		Long: `Generate a new recovery-key keyslot on a LUKS device. The recovery key
-is only returned once and is written to the --output path with mode 0600;
-store it offline.`,
+is only returned once and is written to the --key-file path with mode 0600;
+store it offline. The global --output/-o flag selects the output format.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runEnrollRecovery(getFlags(), f)
 		},
@@ -46,7 +46,9 @@ store it offline.`,
 
 	cmd.Flags().StringVar(&f.device, "device", "", "LUKS device path (auto-detected if empty)")
 	cmd.Flags().StringVar(&f.existingPassphrase, "existing-passphrase", "", "existing passphrase")
-	cmd.Flags().StringVar(&f.output, "output", "", "path to write the recovery key")
+	// "key-file", not "output": a local --output would shadow the persistent
+	// --output/-o format flag, so "--output json" would become the key path.
+	cmd.Flags().StringVar(&f.output, "key-file", "", "path to write the recovery key (mode 0600)")
 
 	return cmd
 }

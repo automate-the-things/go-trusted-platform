@@ -1561,6 +1561,11 @@ func (s *Speaker) apiPathToPath(p *api.Path, family AddressFamily) *Path {
 		Best:   p.Best,
 		Stale:  p.Stale,
 	}
+	// A path learned from a peer carries the peer's address; a locally
+	// originated one carries none, so SourceID stays invalid for it.
+	if neighbor, err := netip.ParseAddr(p.NeighborIp); err == nil && !neighbor.IsUnspecified() {
+		path.SourceID = neighbor
+	}
 
 	// Parse NLRI
 	if ipPrefix := p.GetNlri().GetPrefix(); ipPrefix != nil {

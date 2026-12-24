@@ -251,7 +251,7 @@ func TestRunRestoreCore_DANE_UsesEnrolledDNSName(t *testing.T) {
 		return nil
 	}
 
-	result, err := runRestoreCore(context.Background(), 42, "10.4.6.102", "10.4.6.102:443", "internal.", core)
+	result, err := runRestoreCore(context.Background(), 42, "198.18.6.102", "198.18.6.102:443", "internal.", core)
 	if err != nil {
 		t.Fatalf("runRestoreCore: %v", err)
 	}

@@ -1,0 +1,152 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/registry.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print pkg/cli/commands/registry.DeleteResultCLI
+print pkg/cli/commands/registry.InspectResult
+print pkg/cli/commands/registry.ListResult
+print pkg/cli/commands/registry.PullResult
+print pkg/cli/commands/registry.PushResult
+print pkg/cli/commands/registry.StatusResult
+
+result pkg/cli/commands/registry.DeleteResultCLI: pkg/cli/commands/registry.DeleteResultCLI
+result pkg/cli/commands/registry.InspectResult: pkg/cli/commands/registry.InspectResult
+result pkg/cli/commands/registry.ListResult: pkg/cli/commands/registry.ListResult
+result pkg/cli/commands/registry.PullResult: pkg/cli/commands/registry.PullResult
+result pkg/cli/commands/registry.PushResult: pkg/cli/commands/registry.PushResult
+result pkg/cli/commands/registry.StatusResult: pkg/cli/commands/registry.statusDocument
+
+type pkg/cli/commands/registry.AttestationStatus
+  enabled bool
+  required bool
+  policy_engine string omitempty
+  policy_endpoint string omitempty
+  policy_healthy bool
+
+type pkg/cli/commands/registry.DeleteResultCLI
+  reference string
+  digest string
+  deleted bool
+  message string omitempty
+  bytes_freed number omitempty
+  timestamp number
+
+type pkg/cli/commands/registry.EncryptionInfo
+  encrypted bool
+  key_ids array of string omitempty
+  algorithm string omitempty
+  encrypted_layer_count number
+
+type pkg/cli/commands/registry.EncryptionStatus
+  enabled bool
+  key_management string omitempty
+  default_key_id string omitempty
+  encrypted_images number
+  unencrypted_images number
+
+type pkg/cli/commands/registry.ImageListItem
+  reference string
+  digest string
+  size number
+  encrypted bool
+  signed bool
+  created_at string
+  pushed_at string
+  platform string omitempty
+  layer_count number
+  annotations object of string omitempty
+
+type pkg/cli/commands/registry.ImageManifest
+  reference string
+  digest string
+  media_type string
+  schema_version number
+  os string omitempty
+  architecture string omitempty
+  config pkg/cli/commands/registry.ManifestConfig
+  layers array of pkg/cli/commands/registry.LayerInfo
+  annotations object of string omitempty
+  signature pkg/cli/commands/registry.SignatureInfo omitempty
+  encryption pkg/cli/commands/registry.EncryptionInfo omitempty
+  created_at string
+  pushed_at string
+  pushed_by string omitempty
+
+type pkg/cli/commands/registry.InspectResult
+  manifest pkg/cli/commands/registry.ImageManifest
+
+type pkg/cli/commands/registry.LayerInfo
+  digest string
+  size number
+  media_type string
+  encrypted bool omitempty
+
+type pkg/cli/commands/registry.ListResult
+  images array of pkg/cli/commands/registry.ImageListItem
+  total_count number
+  has_more bool
+  next_cursor string omitempty
+
+type pkg/cli/commands/registry.ManifestConfig
+  digest string
+  size number
+  media_type string
+
+type pkg/cli/commands/registry.PullResult
+  reference string
+  digest string
+  size number
+  decrypted bool
+  verified bool
+  platform string omitempty
+  timestamp number
+
+type pkg/cli/commands/registry.PushResult
+  reference string
+  digest string
+  size number
+  encrypted bool
+  key_id string omitempty
+  signed bool
+  timestamp number
+
+type pkg/cli/commands/registry.RegistryMetrics
+  push_count number
+  pull_count number
+  delete_count number
+  requests_per_sec number
+  avg_response_ms number
+  active_pushes number
+  active_pulls number
+
+type pkg/cli/commands/registry.SignatureInfo
+  signed bool
+  signed_by string omitempty
+  key_id string omitempty
+  algorithm string omitempty
+  validated_at number omitempty
+  valid bool
+
+type pkg/cli/commands/registry.StorageStatus
+  backend string
+  healthy bool
+  used_bytes number
+  total_bytes number omitempty
+  image_count number
+  layer_count number
+  blob_count number
+
+type pkg/cli/commands/registry.statusDocument
+  healthy bool
+  status string
+  version string
+  endpoint string omitempty
+  uptime_seconds number
+  image_count number
+  total_size number
+  storage_backend string omitempty
+  storage pkg/cli/commands/registry.StorageStatus omitempty
+  attestation pkg/cli/commands/registry.AttestationStatus omitempty
+  encryption pkg/cli/commands/registry.EncryptionStatus omitempty
+  metrics pkg/cli/commands/registry.RegistryMetrics omitempty

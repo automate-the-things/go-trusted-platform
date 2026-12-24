@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/routereport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restattestation "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/attestation"
@@ -54,6 +55,7 @@ import (
 	restvpn "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/vpn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/vtpm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // Router mounts the versioned API and the host-root surfaces.
@@ -182,6 +184,63 @@ func (v1Router *Router) RegisterProvisioningRoutes(root *mux.Router, baseURI str
 		profileService,
 	).RegisterConfigRoute(root.PathPrefix(baseURI).Subrouter())
 	return true
+}
+
+// RegisterCanonicalRoutes mounts on root the unauthenticated trust-bootstrap
+// bundle at its canonical root-relative path (GET /v1/ca/bootstrap), in
+// addition to the /api/v1-prefixed route RegisterRoutes mounts. The path is
+// the go-xkms trust fetcher's DefaultBundlePath, what
+// `xkey trust import-platform <host:port>` fetches: a client making first
+// contact has no credential and no way to discover the API prefix (#201).
+func (v1Router *Router) RegisterCanonicalRoutes(root *mux.Router) {
+	restca.NewCARouter(v1Router.logger, v1Router.ca, v1Router.responseWriter).RegisterCanonicalRoutes(root)
+}
+
+// ErrUnknownSurface is returned by MountSurface for a surface name that is
+// none of SurfaceFull, SurfaceEdge and SurfaceProvisioning; nothing is
+// mounted.
+type ErrUnknownSurface struct {
+	Surface string
+}
+
+func (e *ErrUnknownSurface) Error() string {
+	return fmt.Sprintf("webservice: unknown listener surface %q: no route mounted", e.Surface)
+}
+
+// MountSurface mounts on root the route table a listener of surface carries
+// from this router, the one assembly every listener goes through
+// (webserver_v1.go buildRoutes):
+//
+//   - SurfaceEdge: the ACME group under baseURI (RegisterEdgeRoutes);
+//   - SurfaceProvisioning: the boot-time config fetch
+//     (RegisterProvisioningRoutes);
+//   - SurfaceFull: the root routes (health probes and /v2), the canonical
+//     trust-bootstrap route, and every API group under baseURI.
+//
+// Any other surface name is refused with *ErrUnknownSurface and mounts
+// nothing: an unrecognised name never falls through to the full
+// administrative table.
+//
+// It reports whether it mounted any route; an edge without ACME or a
+// provisioning listener without the device profile service mounts none,
+// and the caller decides whether that is a misconfiguration. A root mount
+// that fails is returned as an error.
+func (v1Router *Router) MountSurface(root *mux.Router, surface, baseURI string) (bool, error) {
+	switch surface {
+	case SurfaceEdge:
+		return v1Router.RegisterEdgeRoutes(root, baseURI), nil
+	case SurfaceProvisioning:
+		return v1Router.RegisterProvisioningRoutes(root, baseURI), nil
+	case SurfaceFull:
+		if err := v1Router.RegisterRootRoutes(root); err != nil {
+			return false, err
+		}
+		v1Router.RegisterCanonicalRoutes(root)
+		v1Router.RegisterRoutes(root.PathPrefix(baseURI).Subrouter())
+		return true, nil
+	default:
+		return false, &ErrUnknownSurface{Surface: surface}
+	}
 }
 
 // callerGate builds the machine-caller gate from the node's caller-admission
@@ -770,6 +829,8 @@ func (v1Router *Router) gatewayRoutes() {
 			server,
 			v1Router.responseWriter)
 		ipamRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+
+		v1Router.gatewayStatusRoutes(server)
 	} else {
 		v1Router.logger.Debug("Gateway service server is nil - gateway service routes not registered")
 	}
@@ -798,6 +859,38 @@ func (v1Router *Router) gatewayRoutes() {
 		cp.RegisterGatewayFacingRoutes(v1Router.router)
 		cp.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	}
+}
+
+// gatewayStatusRoutes mounts the load balancer VIP routes, the NAT64 status
+// and the datapath and conntrack counters under /sdn/gateway/{lb,nat64,perf},
+// at the paths and with the JSON the daemon REST stack serves. Like the IPAM
+// routes they register before sdnRoutes, whose unconfigured-SDN 503 stub on
+// /sdn would otherwise hide them.
+//
+// The load balancer and datapath are one shared gateway with no tenant
+// filter: operator work behind the admin gate, then the system tenant, so
+// an admin of another tenant is refused. Without the tenant guard every
+// route answers 403, so a guard that cannot be built mounts none of them.
+func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServer) {
+	_, guard, err := v1Router.authorization()
+	if err != nil {
+		v1Router.logger.Error(err,
+			"Gateway load balancer, NAT64 and perf routes not registered: the RBAC guard could not be built")
+		return
+	}
+	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
+
+	lb := restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter)
+	lb.SetSystemTenantGuard(systemTenant)
+	lb.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+
+	nat64 := restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter)
+	nat64.SetSystemTenantGuard(systemTenant)
+	nat64.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+
+	perf := restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter)
+	perf.SetSystemTenantGuard(systemTenant)
+	perf.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 }
 
 func (v1Router *Router) idevidRoutes() {
@@ -1213,9 +1306,31 @@ func (v1Router *Router) kmsRoutes() {
 		dek,
 		secrets,
 		v1Router.responseWriter)
+	// The KMS clients are the daemon's, bound to the platform's own key
+	// namespace: behind the admin gate, only the system tenant reaches them
+	// (#2849 Codex P0; docs/SPEC.md tenant row). A tenant administrator holds
+	// the admin role inside their own tenant and must not operate the
+	// platform's keys. The guard sits on the subrouter the KMS routes are
+	// mounted on; when it cannot be built, that subrouter refuses every
+	// request (fail closed).
+	mount := v1Router.gated(common.ROLE_ADMIN).NewRoute().Subrouter()
+	if _, guard, err := v1Router.authorization(); err != nil {
+		// Logger.Error drops its trailing arguments: the diagnostic
+		// docs/kms/api.md names goes in the message itself.
+		v1Router.logger.Errorf(
+			"KMS routes refuse every request: the RBAC guard could not be built: %v", err)
+		mount.Use(v1Router.denyAll(err))
+	} else {
+		mount.Use(mux.MiddlewareFunc(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())))
+	}
 	// Keys, DEKs, secrets, and the crypto operations that use them —
 	// encrypt, decrypt, sign. The whole surface is credential-bearing.
-	kmsRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	// A route whose backing SDK client is not configured answers 503: the
+	// capability listing reports it disabled under that client's name, so a
+	// partially configured server offers only what it serves.
+	routereport.Mount(mount, func(service string, route *mux.Route) {
+		v1Router.serviceRegistry.recordUnavailable("kms-"+service, route)
+	}, kmsRouter.RegisterRoutes)
 }
 
 func (v1Router *Router) sdnRoutes() {

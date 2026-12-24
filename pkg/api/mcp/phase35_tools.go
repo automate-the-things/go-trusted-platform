@@ -334,8 +334,12 @@ func (r *ToolRegistry) registerPhase35Tools() {
 	}
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_luks_remove_key",
-		Description: "Remove a LUKS keyslot",
-		InputSchema: map[string]interface{}{"type": "object", "properties": slotProps, "required": []string{"device", "slot"}},
+		Description: "Remove a LUKS keyslot; confirm must be true",
+		InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+			"device":  map[string]interface{}{"type": "string"},
+			"slot":    map[string]interface{}{"type": "integer"},
+			"confirm": map[string]interface{}{"type": "boolean"},
+		}, "required": []string{"device", "slot", "confirm"}},
 	})
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_luks_test_unlock",

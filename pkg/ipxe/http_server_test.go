@@ -118,7 +118,7 @@ func TestHTTPServer_handleBootScript(t *testing.T) {
 
 func TestHTTPServer_handleMenuScript(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "alpine",
@@ -205,7 +205,7 @@ func TestHTTPServer_handleBootEntry(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := DefaultServerConfig()
-			cfg.ExternalURL = "http://192.168.1.10:8080"
+			cfg.ExternalURL = "http://192.0.2.10:8080"
 			if tt.entry.Name != "" {
 				cfg.BootEntries = []BootEntry{tt.entry}
 			} else {
@@ -598,7 +598,7 @@ func TestHTTPServer_handleProxy(t *testing.T) {
 
 func TestHTTPServer_generateNetbootScript(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 
 	tests := []struct {
 		name     string
@@ -653,7 +653,7 @@ func TestHTTPServer_generateNetbootScript(t *testing.T) {
 
 func TestHTTPServer_generateKernelScript(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := newTestHTTPServer(t, cfg)
 
 	entry := &BootEntry{
@@ -676,7 +676,7 @@ func TestHTTPServer_generateKernelScript(t *testing.T) {
 
 func TestHTTPServer_proxyURL(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := newTestHTTPServer(t, cfg)
 
 	tests := []struct {
@@ -687,7 +687,7 @@ func TestHTTPServer_proxyURL(t *testing.T) {
 		{
 			name:     "https URL",
 			url:      "https://example.com/file.iso",
-			expected: "http://192.168.1.10:8080/proxy/https/example.com/file.iso",
+			expected: "http://192.0.2.10:8080/proxy/https/example.com/file.iso",
 		},
 		{
 			name:     "http URL unchanged",
@@ -711,7 +711,7 @@ func TestHTTPServer_proxyURL(t *testing.T) {
 
 func TestHTTPServer_proxyArgsURLs(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := newTestHTTPServer(t, cfg)
 
 	tests := []struct {
@@ -723,7 +723,7 @@ func TestHTTPServer_proxyArgsURLs(t *testing.T) {
 		{
 			name:        "single https URL in args",
 			args:        "console=tty0 repo=https://example.com/repo modules=test",
-			contains:    []string{"console=tty0", "repo=http://192.168.1.10:8080/proxy/https/example.com/repo", "modules=test"},
+			contains:    []string{"console=tty0", "repo=http://192.0.2.10:8080/proxy/https/example.com/repo", "modules=test"},
 			notContains: []string{"https://"},
 		},
 		{
@@ -857,7 +857,7 @@ func TestHTTPServer_Start_InvalidConfig(t *testing.T) {
 
 func TestHTTPServer_handleMenuScript_EmptyEntries(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{} // Empty entries
 
 	server := newTestHTTPServer(t, cfg)
@@ -882,7 +882,7 @@ func TestHTTPServer_handleMenuScript_EmptyEntries(t *testing.T) {
 
 func TestHTTPServer_handleBootEntry_InvalidEntryType(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "invalid",
@@ -1389,6 +1389,45 @@ func TestHTTPServer_handleProxy_FollowsHTTPSRedirect(t *testing.T) {
 	assert.Equal(t, "kernel-bytes", body)
 }
 
+// The proxy follows at most five HTTPS redirect hops: a chain of five
+// reaches the asset, and a sixth hop is refused before it is fetched.
+func TestHTTPServer_handleProxy_RedirectLimitFive(t *testing.T) {
+	var sixthHits atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var chain string
+		var hop int
+		if _, err := fmt.Sscanf(r.URL.Path, "/%4s/%d", &chain, &hop); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		hops := map[string]int{"five": 5, "sixx": 6}[chain]
+		if hop == 6 {
+			sixthHits.Add(1)
+		}
+		if hop < hops {
+			http.Redirect(w, r, fmt.Sprintf("/%s/%d", chain, hop+1), http.StatusFound)
+			return
+		}
+		w.Write([]byte("asset-bytes"))
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	cfg.proxyAllowPrivateDestinations = true
+	server := newTestHTTPServer(t, cfg)
+
+	status, body := proxyGet(server, proxyPathFor(t, server, upstream.URL+"/five/0"))
+	assert.Equal(t, http.StatusOK, status, "five redirect hops are followed")
+	assert.Equal(t, "asset-bytes", body)
+
+	status, _ = proxyGet(server, proxyPathFor(t, server, upstream.URL+"/sixx/0"))
+	assert.Equal(t, http.StatusBadGateway, status, "a sixth redirect hop is refused")
+	assert.Equal(t, int64(0), sixthHits.Load(), "the sixth hop's target is never fetched")
+}
+
 func TestHTTPServer_handleProxy_RedirectHopRecheckedForPrivate(t *testing.T) {
 	var otherHits atomic.Int64
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1478,7 +1517,7 @@ func TestProxyDestinationBlocked(t *testing.T) {
 		{"::1", true},
 		{"0.0.0.0", true},
 		{"::", true},
-		{"10.0.0.1", true},
+		{"10.0.0.1", true}, // RFC 1918: the proxy refuses a private destination
 		{"169.254.169.254", true},
 		{"fe80::1", true},
 		{"fd00::1", true},
@@ -1683,7 +1722,7 @@ func TestHTTPServer_handleBootScript_ArchitectureGuard(t *testing.T) {
 // say gets everything.
 func TestHTTPServer_handleMenuScript_PerArchitecture(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{Name: "x86", Description: "x86_64 installer", Architecture: ArchitectureX86_64, Kernel: "k", Initrd: "i"},
 		{Name: "arm", Description: "aarch64 installer", Architecture: ArchitectureARM64, Kernel: "k", Initrd: "i"},

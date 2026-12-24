@@ -13,7 +13,10 @@
 
 package grpc
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // =============================================================================
 // gRPC Method -> Scope Permission Catalog
@@ -100,6 +103,30 @@ var preAuthMethods = map[string]struct{}{
 // method as pre-auth. The lookup is constant time.
 func ScopeForMethod(fullMethod string) string {
 	return grpcMethodPermissions[fullMethod]
+}
+
+// splitScope splits a "resource:action" scope at its first colon. ok is false
+// when the scope has no colon or either half is empty.
+func splitScope(scope string) (resource, action string, ok bool) {
+	resource, action, found := strings.Cut(scope, ":")
+	if !found || resource == "" || action == "" {
+		return "", "", false
+	}
+	return resource, action, true
+}
+
+// PermissionForMethod returns the resource and action a gRPC method requires,
+// read from the method catalog. ok is false, with two empty strings, for a
+// method with no catalog entry (pre-auth or unclassified) and for a scope that
+// does not split. A caller must deny the request when ok is false and the
+// method is not pre-auth (IsPreAuthMethod).
+func PermissionForMethod(fullMethod string) (resource, action string, ok bool) {
+	return splitScope(ScopeForMethod(fullMethod))
+}
+
+// IsPreAuthMethod reports whether a gRPC method is served without a token.
+func IsPreAuthMethod(fullMethod string) bool {
+	return isPreAuthMethod(fullMethod)
 }
 
 // isPreAuthMethod reports whether a gRPC method is served without a token.
@@ -657,9 +684,6 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.PlatformDaemon/StreamMetrics":    scope(platform, read),
 		"/platform.v1.PlatformDaemon/UpdateConfig":     scope(platform, write),
 		"/platform.v1.PlatformDaemon/ReloadConfig":     scope(platform, write),
-		"/platform.v1.PlatformDaemon/StartService":     scope(platform, write),
-		"/platform.v1.PlatformDaemon/StopService":      scope(platform, write),
-		"/platform.v1.PlatformDaemon/RestartService":   scope(platform, write),
 		"/platform.v1.PlatformDaemon/Shutdown":         scope(platform, admin),
 		"/platform.v1.PlatformDaemon/DumpEntityType":   scope(platform, admin),
 

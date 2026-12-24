@@ -315,6 +315,12 @@ message DeviceProfile {
   // is expected to run (#1699). Writable on create and update; an update
   // that omits it keeps the stored value.
   string golden_fw_hash = 29;
+  // device_class is the MCU board family the device enrolls as (#1095): one
+  // of avr, rp2350, esp32-c6, nrf54l15, stm32h5; empty means the profile is
+  // not an MCU device. Any other value is refused with INVALID_ARGUMENT.
+  // Writable on create and update; an update that omits it keeps the stored
+  // value.
+  string device_class = 30;
 }
 
 // PCRBaseline is the expected PCR state recorded for a device profile. See

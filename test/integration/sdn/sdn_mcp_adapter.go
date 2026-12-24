@@ -611,9 +611,6 @@ type mcpGatewayStatusResponse struct {
 	Modes          []string `json:"modes"`
 	Tier           string   `json:"tier"`
 	Healthy        bool     `json:"healthy"`
-	Reputation     float64  `json:"reputation"`
-	AgeSec         int64    `json:"age_sec"`
-	UptimePct      float64  `json:"uptime_pct"`
 	IPv6Pool       string   `json:"ipv6_pool"`
 	IPv4Pool       string   `json:"ipv4_pool"`
 	BGPEnabled     bool     `json:"bgp_enabled"`
@@ -638,9 +635,6 @@ func (r *mcpGatewayStatusResponse) toResponse() *GatewayStatusResponse {
 		Modes:          modes,
 		Tier:           r.Tier,
 		Healthy:        r.Healthy,
-		Reputation:     r.Reputation,
-		Age:            time.Duration(r.AgeSec) * time.Second,
-		UptimePct:      r.UptimePct,
 		IPv6Pool:       r.IPv6Pool,
 		IPv4Pool:       r.IPv4Pool,
 		BGPEnabled:     r.BGPEnabled,

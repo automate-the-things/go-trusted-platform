@@ -130,7 +130,7 @@ func TestParseMatch_RefusesWhatItCannotEncode(t *testing.T) {
 		"reg1=x",                  // value
 		"reg1=1/x",                // mask
 		"icmp_type=300",           // a byte
-		"ipv6_dst=10.0.0.1",       // not IPv6
+		"ipv6_dst=198.51.100.1",   // not IPv6
 		"ipv6_dst=::ffff:1.2.3.4", // IPv4-mapped is not an IPv6 destination
 		"ipv6_src=2001:db8::/129",
 		"tun_id=5", // a real ovs-ofctl field this grammar does not carry

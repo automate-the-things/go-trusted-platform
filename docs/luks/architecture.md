@@ -69,12 +69,15 @@ sdk/go/services/luks  (Service)          pkg/api/daemon transport adapters
   and applies the platform FIPS keyslot policy. FIDO2 and TPM enrollment go
   through pluggable handlers built on the go-xkms re-exports.
 
-**As shipped, the chain is not connected at the server end** (see
-[engineering.md](engineering.md) §6): the platformd startup path injects
-neither the go-luks2 backend nor a root checker, so every server transport
-answers *backend not configured* or *root required*. `platformctl luks` builds
-the SDK's `GRPCClient` from `platform.Client.LUKS()` and reaches that refusal
-over whichever transport is active.
+**As shipped, the chain is connected at the server end** (see
+[engineering.md](engineering.md) §6): `backends.WireSDKBackends`, which
+`platformd serve` and every embedded host run, injects the go-luks2 backend and
+`DefaultRootChecker` through the setters into the service every transport
+holds. Run as root, platformd reads and changes the volume header; run as
+another user, it still answers reads and refuses each mutating call with
+*root required*. `platformctl luks` builds the SDK's `GRPCClient` from
+`platform.Client.LUKS()` and reaches that service over whichever transport is
+active.
 
 ---
 

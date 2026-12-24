@@ -26,6 +26,8 @@ import (
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config/secrets"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
@@ -118,6 +120,29 @@ func (app *App) IPAMAllocator() ipam.Allocator {
 	return app.ipamAllocator
 }
 
+// startSDN runs initSDN for App.Init. SDN may not be available during
+// early boot or on non-controller nodes, so a runtime failure is logged and
+// deferred; an IPAM backend name platformd does not build (for example
+// "dht", removed by the p2p-legacy-removal row) is a configuration error
+// and is returned, so the daemon never serves in-memory IPAM in its place.
+func (app *App) startSDN(ctx context.Context) error {
+	// The backend name is checked on its own first: initSDN validates the
+	// whole section, and an OVS error there is deferred, which would hide
+	// a removed backend behind it (#3352).
+	if err := app.validateSDNBackend(); err != nil {
+		return err
+	}
+	err := app.initSDN(ctx)
+	if err == nil {
+		return nil
+	}
+	if errors.As(err, new(sdn.ErrIPAMBackendUnknown)) {
+		return err
+	}
+	app.Logger.Warnf("SDN initialization deferred: %v", err)
+	return nil
+}
+
 // initSDN initializes the SDN controller including the OVS client, IPAM
 // allocator, and DHCP server based on the platform configuration. It is
 // safe to call when SDN is not configured or disabled.
@@ -156,6 +181,194 @@ func (app *App) initSDN(ctx context.Context) error {
 	return nil
 }
 
+// sdnIPAMBackend returns the IPAM backend name of an enabled SDN section
+// with an ipam section ("memory" when the name is empty), and false when
+// there is no backend to check. A configured secret reference this Init
+// attempt resolved answers with the name it resolved to (#3385).
+func (app *App) sdnIPAMBackend() (string, bool) {
+	if app.SDNConfig == nil || !app.SDNConfig.Enabled || app.SDNConfig.IPAM == nil {
+		return "", false
+	}
+	backend := app.SDNConfig.IPAM.Backend
+	if app.sdnIPAMBackendRef != "" && backend == app.sdnIPAMBackendRef {
+		backend = app.sdnIPAMBackendName
+	}
+	if backend == "" {
+		return "memory", true
+	}
+	return backend, true
+}
+
+// checkIPAMBackend refuses a backend name platformd does not build (for
+// example "dht", removed by the p2p-legacy-removal row): the same lookup
+// initIPAMPools makes, without building the allocator.
+func checkIPAMBackend(name string) error {
+	if _, ok := ipamBackendFactory[name]; !ok {
+		return sdn.ErrIPAMBackendUnknown{Backend: name}
+	}
+	return nil
+}
+
+// preflightSDNBackend is App.Init's check before the datastores open. It
+// looks at the backend name only, so no other error in the section can hide
+// it. It starts the attempt from the configured value, forgetting what an
+// earlier attempt resolved (#3385). A file reference (any spelling the file
+// resolver accepts) is resolved here with the resolver ProcessSecrets
+// registers, since it needs no datastore, and its value is checked and held
+// apart from the configured reference, which secret resolution does not read
+// again. A reference that secret resolution will never resolve (secrets
+// disabled, or file:// with the file resolver off) is refused as it stands,
+// as validateSDNBackend would refuse it after the stores opened. Any other
+// reference (kms://, ...) may need the datastores: it passes here and
+// validateSDNBackend checks its resolved value.
+func (app *App) preflightSDNBackend(ctx context.Context) error {
+	app.sdnIPAMBackendRef, app.sdnIPAMBackendName = "", ""
+	name, ok := app.sdnIPAMBackend()
+	if !ok {
+		return nil
+	}
+	var logger *slog.Logger
+	if app.Logger != nil {
+		logger = app.Logger.Slog()
+	}
+	resolver := secrets.NewFileResolver(logger)
+	fileRef := resolver.CanResolve(name)
+	if !fileRef && !bootstrap.IsSecretURI(name) {
+		return checkIPAMBackend(name)
+	}
+	if app.SecretsConfig == nil || !app.SecretsConfig.Enabled {
+		return checkIPAMBackend(name)
+	}
+	if !sdnSecretResolverEnabled(app.SecretsConfig, name, fileRef) {
+		// Secret resolution leaves a reference whose resolver is off as
+		// it is, and validateSDNBackend would refuse it after the
+		// datastores opened: refuse it before them.
+		return checkIPAMBackend(name)
+	}
+	if err := sdnSecretResolverUnusable(app, name); err != nil {
+		// The resolver is on but cannot resolve this reference, and
+		// secret resolution would refuse it after the datastores
+		// opened: refuse it before them.
+		return &WrappedError{Msg: "sdn ipam backend", Err: err}
+	}
+	if !fileRef {
+		return nil
+	}
+	value, err := resolver.Resolve(ctx, name)
+	if err != nil {
+		return &WrappedError{Msg: "sdn ipam backend", Err: err}
+	}
+	defer value.Clear()
+	return value.WithBytes(func(resolved []byte) error {
+		if err := checkIPAMBackend(string(resolved)); err != nil {
+			return err
+		}
+		// The backend name is not secret: hold the checked value, so
+		// startup does not see a later change to the file.
+		app.sdnIPAMBackendRef = name
+		app.sdnIPAMBackendName = string(resolved)
+		return nil
+	})
+}
+
+// sdnSecretResolverEnabled reports whether cfg turns on the resolver of the
+// secret reference ref: file:// (fileRef), idevid://, dynamic:// and xkms://
+// each have a flag in cfg. The schemes the QuicBaaS registry resolves
+// (kms://, credential://, ...) have none and are known only once the
+// datastores are open, so they pass here.
+func sdnSecretResolverEnabled(cfg *SecretsConfig, ref string, fileRef bool) bool {
+	switch {
+	case fileRef:
+		return cfg.File
+	case strings.HasPrefix(ref, bootstrap.SchemeIDevID):
+		return cfg.Encrypted
+	case strings.HasPrefix(ref, bootstrap.SchemeDynamic):
+		return cfg.DynamicSecrets
+	case strings.HasPrefix(ref, bootstrap.SchemeXKMS):
+		return cfg.XKMS
+	}
+	return true
+}
+
+// sdnSecretResolverUnusable reports why an enabled resolver cannot resolve
+// the reference ref, judged from configuration alone (the TPM and the
+// datastores are not open yet), or nil when it may resolve it.
+func sdnSecretResolverUnusable(app *App, ref string) error {
+	switch {
+	case strings.HasPrefix(ref, bootstrap.SchemeIDevID) && app.TPMConfig.IDevID == nil:
+		// getIDevIDDecrypter refuses an unset IDevID, so no idevid://
+		// resolver registers.
+		return ErrIDevIDNotConfigured{}
+	case strings.HasPrefix(ref, bootstrap.SchemeXKMS):
+		// The registered xkms:// resolver's client adapter never seals
+		// and its GetKey always refuses, so no xkms:// reference resolves.
+		return ErrXKMSNotAvailable{}
+	}
+	return nil
+}
+
+// holdSDNIPAMBackend is armed before the secret walk and run after it. The
+// walk resolves secret references in place; the SDN IPAM backend keeps its
+// configured value (#3385). The walk sees a copy of the ipam section: one
+// carrying the name the preflight held, so the file is not read again, or
+// the configured value, whose resolved name (kms://, ...) is held apart, so
+// a retried Init resolves the reference again. Every other field of the
+// section keeps what the walk resolved.
+func (app *App) holdSDNIPAMBackend() func() {
+	if app.SDNConfig == nil || app.SDNConfig.IPAM == nil {
+		return func() {}
+	}
+	sdnConfig, configured := app.SDNConfig, app.SDNConfig.IPAM
+	backend := configured.Backend
+	held := app.sdnIPAMBackendRef != "" && backend == app.sdnIPAMBackendRef
+	walked := *configured
+	if held {
+		walked.Backend = app.sdnIPAMBackendName
+	}
+	sdnConfig.IPAM = &walked
+	return func() {
+		resolved := walked.Backend
+		walked.Backend = backend
+		*configured = walked
+		sdnConfig.IPAM = configured
+		if !held && resolved != backend {
+			app.sdnIPAMBackendRef, app.sdnIPAMBackendName = backend, resolved
+		}
+	}
+}
+
+// validateSDNBackend checks the backend name as it stands, after secret
+// resolution: a reference left unresolved is refused like any other name.
+func (app *App) validateSDNBackend() error {
+	name, ok := app.sdnIPAMBackend()
+	if !ok {
+		return nil
+	}
+	return checkIPAMBackend(name)
+}
+
+// validateSDNConfig runs sdn.Config.Validate, which needs a backend name,
+// on a copy of the section carrying the name sdnIPAMBackend answers in
+// place of a configured secret reference (#3385); the zones and plan it
+// derives are kept, the configured backend value is not touched.
+func (app *App) validateSDNConfig() error {
+	cfg := app.SDNConfig
+	name, ok := app.sdnIPAMBackend()
+	if !ok || cfg.IPAM.Backend == name || cfg.IPAM.Backend == "" {
+		return cfg.Validate()
+	}
+	checked := *cfg
+	ipamCopy := *cfg.IPAM
+	ipamCopy.Backend = name
+	checked.IPAM = &ipamCopy
+	if err := checked.Validate(); err != nil {
+		return err
+	}
+	checked.IPAM = cfg.IPAM
+	*cfg = checked
+	return nil
+}
+
 // initSDNLinks is the part of SDN bring-up that needs no datastore: the OVS
 // bridge, the OVS bonds and the zone addresses on their tagged internal
 // ports. It records success in sdnLinksUp so initSDN does not repeat it.
@@ -164,7 +377,7 @@ func (app *App) initSDNLinks(ctx context.Context) error {
 		return nil
 	}
 
-	if err := app.SDNConfig.Validate(); err != nil {
+	if err := app.validateSDNConfig(); err != nil {
 		return ErrSDNConfigValidation{Cause: err}
 	}
 	// Every zone path into control-plane or management beyond the
@@ -552,14 +765,10 @@ func (app *App) reconcileBridgeDatapath(ctx context.Context, client ovsBridgeDat
 
 // ipamBackendFactory maps backend name strings to their constructor functions.
 // The default empty-string case is handled by selecting "memory".
-// The map is populated by build-tagged registration files (sdn_ipam_backends.go
-// and sdn_ipam_backends_p2p.go) so that platform_p2p-gated constructors are
-// only referenced when that tag is set.
+// The map is populated by the init function of sdn_ipam_backends.go.
 //
-// It is written from those init functions, with exactly one later writer:
-// RegisterDHTIPAMBackend (sdn_ipam_backends_p2p.go, platform_p2p builds only)
-// replaces the "dht" entry during single-threaded daemon startup and must run
-// before App.initSDN. From that point the map is read-only. initIPAMPools
+// It is written only from that init function; from then on the map is
+// read-only. initIPAMPools
 // reads it from whatever goroutine the caller runs on, so any other write —
 // including from a test substituting a backend — is a data race against every
 // concurrent reader. Tests that need a specific allocator call seedIPAMPools
@@ -570,20 +779,14 @@ var ipamBackendFactory = map[string]func(ctx context.Context, app *App) (ipam.Al
 // seeds pools from config using create-if-missing semantics. Existing pools
 // with the same name are left untouched. Nothing is ever deleted.
 func (app *App) initIPAMPools(ctx context.Context) error {
-	backendName := ""
-	if app.SDNConfig.IPAM != nil {
-		backendName = app.SDNConfig.IPAM.Backend
-	}
-	if backendName == "" {
+	// The checked name of a backend given as a secret reference.
+	backendName, ok := app.sdnIPAMBackend()
+	if !ok {
 		backendName = "memory"
 	}
 
 	factory, ok := ipamBackendFactory[backendName]
 	if !ok {
-		// "dht" is valid only when compiled with platform_p2p build tag.
-		if backendName == "dht" {
-			return sdn.ErrIPAMBackendP2PRequired{}
-		}
 		return sdn.ErrIPAMBackendUnknown{Backend: backendName}
 	}
 
@@ -841,6 +1044,15 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 			continue
 		}
 
+		if err := app.ensureOVSBondBridge(ctx, bridge); err != nil {
+			app.Logger.Warn("SDN: failed to create the OVS bridge of a bond",
+				slog.String("bond", bond.Name),
+				slog.String("bridge", bridge),
+				slog.String("error", err.Error()))
+			errs = errors.Join(errs, fmt.Errorf("bond %s: %w", bond.Name, err))
+			continue
+		}
+
 		if err := app.createOVSBond(ctx, bridge, &bond); err != nil {
 			app.Logger.Warn("SDN: failed to create OVS bond",
 				slog.String("bond", bond.Name),
@@ -860,14 +1072,98 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 	return errs
 }
 
+// ensureOVSBondBridge creates the OVS bridge a bond names when it is not
+// sdn.ovs.bridge (initOVSBridge creates that one). The installer writes only
+// a comment for a bridge declared in network.bridges with type ovs, so on a
+// fresh install platformd is the one that creates it, with the datapath and
+// protocols of sdn.ovs. Idempotent: an existing bridge is kept as it is. A
+// missing bridge is created only when network.bridges declares it with type
+// ovs; any other missing bridge fails with ErrSDNBondBridgeUndeclared.
+func (app *App) ensureOVSBondBridge(ctx context.Context, bridge string) error {
+	opts := &ovs.BridgeOptions{}
+	if app.SDNConfig != nil && app.SDNConfig.OVS != nil {
+		if bridge == app.SDNConfig.OVS.Bridge {
+			return nil
+		}
+		opts.DatapathType = app.SDNConfig.OVS.Datapath
+		opts.Protocols = app.SDNConfig.OVS.Protocols
+	}
+	existing, err := app.ovsClient.GetBridge(ctx, bridge)
+	switch {
+	case err == nil && existing != nil:
+		return nil
+	case err != nil && !errors.Is(err, ovs.ErrBridgeNotFound):
+		// Only a confirmed miss goes on to the declaration check: a failed
+		// read says nothing about whether the bridge exists.
+		return &WrappedError{Msg: fmt.Sprintf("ovs GetBridge %s", bridge), Err: err}
+	}
+	if declared, ok := app.declaredBridgeType(bridge); !ok || declared != installer.BridgeTypeOVS {
+		return ErrSDNBondBridgeUndeclared{Bridge: bridge, Type: declared}
+	}
+	if _, err := app.ovsClient.CreateBridgeWithOptions(ctx, bridge, opts); err != nil && !errors.Is(err, ovs.ErrBridgeExists) {
+		return &WrappedError{Msg: fmt.Sprintf("ovs CreateBridge %s", bridge), Err: err}
+	}
+	app.Logger.Info("SDN: created the OVS bridge of a bond", slog.String("bridge", bridge))
+	return nil
+}
+
+// declaredBridgeType returns the type network.bridges declares for bridge,
+// with an empty type read as ovs (the installer's default), and false when
+// network.bridges does not declare it.
+func (app *App) declaredBridgeType(bridge string) (installer.BridgeType, bool) {
+	if app.NetworkConfig == nil {
+		return "", false
+	}
+	for _, br := range app.NetworkConfig.Bridges {
+		if br.Name != bridge {
+			continue
+		}
+		if br.Type == "" {
+			return installer.BridgeTypeOVS, true
+		}
+		return br.Type, true
+	}
+	return "", false
+}
+
+// ErrSDNBondBridgeUndeclared is returned when an OVS bond names a bridge that
+// does not exist in OVS and network.bridges does not declare it as an ovs
+// bridge. Startup creates only a declared ovs bridge: a misspelled name, or a
+// bridge declared as a Linux bridge, would otherwise get a new OVS switch
+// with the bond's NICs on it.
+type ErrSDNBondBridgeUndeclared struct {
+	// Bridge is the bridge the bond names.
+	Bridge string
+	// Type is the type network.bridges declares for it; empty when it is
+	// not declared.
+	Type installer.BridgeType
+}
+
+// Error implements the error interface.
+func (e ErrSDNBondBridgeUndeclared) Error() string {
+	if e.Type == "" {
+		return fmt.Sprintf("app: OVS bridge %q does not exist and network.bridges does not declare it; declare it with type ovs or fix bonds[].bridge", e.Bridge)
+	}
+	return fmt.Sprintf("app: OVS bridge %q does not exist and network.bridges declares it as type %q, not ovs; startup creates only declared ovs bridges", e.Bridge, e.Type)
+}
+
 // createOVSBond issues an OVSDB Transact to create the bond port
 // with N member interfaces on the named bridge. Uses the pure-Go
 // native OVSDB wire-protocol client (pkg/sdn/ovs) — no ovs-vsctl
 // exec, no kernel bonding module.
 //
+// A one-member bond is a trunk port, not a bond (OVS refuses a bond of
+// one, and the installer accepts it only as an `ovs` bond on an `ovs`
+// bridge): the member is added to the bridge as a plain port under its
+// own name, and the bond's zone VLANs ride it as zone ports
+// (initZoneAddresses).
+//
 // Idempotent: returns nil if the port already exists under the same
 // name on the bridge.
 func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installer.BondConfig) error {
+	if len(bond.Interfaces) == 1 && bond.Interfaces[0] != "" {
+		return app.addOVSTrunkPort(ctx, bridge, bond.Interfaces[0])
+	}
 	if len(bond.Interfaces) < 2 {
 		return &MessageError{Msg: fmt.Sprintf("OVS bond %q needs at least 2 member interfaces (got %d)", bond.Name, len(bond.Interfaces))}
 	}
@@ -891,6 +1187,57 @@ func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installe
 		return &WrappedError{Msg: "ovs.AddBond", Err: err}
 	}
 	return nil
+}
+
+// addOVSTrunkPort adds member to bridge as a plain OVS port: the uplink of a
+// one-member trunk bond. Idempotent: an existing port of that name is kept
+// when it is on bridge. OVS port names are global, so a port of that name on
+// another bridge (found by GetPort, or reported by AddPort as ErrPortExists)
+// is refused with ErrSDNTrunkPortElsewhere: the zone ports on bridge would
+// have no physical uplink.
+func (app *App) addOVSTrunkPort(ctx context.Context, bridge, member string) error {
+	existing, err := app.ovsClient.GetPort(ctx, member)
+	if err != nil || existing == nil {
+		_, addErr := app.ovsClient.AddPort(ctx, bridge, member)
+		if addErr == nil {
+			return nil
+		}
+		if !errors.Is(addErr, ovs.ErrPortExists) {
+			return &WrappedError{Msg: fmt.Sprintf("ovs AddPort %s on %s", member, bridge), Err: addErr}
+		}
+		existing, err = app.ovsClient.GetPort(ctx, member)
+		if err != nil {
+			return &WrappedError{Msg: fmt.Sprintf("ovs GetPort %s after it already exists", member), Err: err}
+		}
+		if existing == nil {
+			return &MessageError{Msg: fmt.Sprintf("ovs port %s exists but cannot be read", member)}
+		}
+	}
+	br, err := app.ovsClient.GetBridge(ctx, bridge)
+	if err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("ovs GetBridge %s", bridge), Err: err}
+	}
+	if br == nil || existing.UUID == "" || !slices.Contains(br.Ports, existing.UUID) {
+		return ErrSDNTrunkPortElsewhere{Port: member, Bridge: bridge}
+	}
+	app.Logger.Debug("SDN: OVS trunk port already on its bridge, skipping add",
+		slog.String("port", member),
+		slog.String("bridge", bridge))
+	return nil
+}
+
+// ErrSDNTrunkPortElsewhere is returned when the member of a one-member trunk
+// bond is already an OVS port, but not on the bond's bridge.
+type ErrSDNTrunkPortElsewhere struct {
+	// Port is the trunk member.
+	Port string
+	// Bridge is the bridge the bond names.
+	Bridge string
+}
+
+// Error implements the error interface.
+func (e ErrSDNTrunkPortElsewhere) Error() string {
+	return fmt.Sprintf("app: trunk member %q is an OVS port on another bridge, not on %q; remove it there or set bonds[].bridge to that bridge", e.Port, e.Bridge)
 }
 
 // ErrSDNUnknownZoneAddress is returned when an OVS bond VLAN entry names a
@@ -1020,14 +1367,42 @@ type zonePortClient interface {
 	AddPort(ctx context.Context, bridgeName, portName string) (*ovs.Port, error)
 	SetInterfaceType(ctx context.Context, name, ifType string) error
 	SetPortVLAN(ctx context.Context, portName string, tag int64) error
+	GetBridge(ctx context.Context, name string) (*ovs.Bridge, error)
 }
 
 // ensureZonePort creates (idempotently) the internal port of a zone address
-// on its bridge, tagged with the zone's VLAN.
+// on its bridge, tagged with the zone's VLAN. A zone port that already
+// exists on another bridge fails with ErrSDNZonePortElsewhere, untouched.
 func ensureZonePort(ctx context.Context, client zonePortClient, za zoneAddress) error {
-	if existing, err := client.GetPort(ctx, za.port); err != nil || existing == nil {
-		if _, err := client.AddPort(ctx, za.bridge, za.port); err != nil && !errors.Is(err, ovs.ErrPortExists) {
-			return &WrappedError{Msg: fmt.Sprintf("ovs AddPort %s on %s", za.port, za.bridge), Err: err}
+	existing, err := client.GetPort(ctx, za.port)
+	if err != nil || existing == nil {
+		_, addErr := client.AddPort(ctx, za.bridge, za.port)
+		switch {
+		case addErr == nil:
+			existing = nil
+		case !errors.Is(addErr, ovs.ErrPortExists):
+			return &WrappedError{Msg: fmt.Sprintf("ovs AddPort %s on %s", za.port, za.bridge), Err: addErr}
+		default:
+			existing, err = client.GetPort(ctx, za.port)
+			if err != nil {
+				return &WrappedError{Msg: fmt.Sprintf("ovs GetPort %s after it already exists", za.port), Err: err}
+			}
+			if existing == nil {
+				return &MessageError{Msg: fmt.Sprintf("ovs port %s exists but cannot be read", za.port)}
+			}
+		}
+	}
+	// OVS port names are global: a zone port found by name may sit on
+	// another bridge (the bond moved to a new bridge, say). Retagging and
+	// addressing it there would leave the zone address with no path through
+	// the bond's uplink, so it is refused before anything is changed.
+	if existing != nil {
+		br, err := client.GetBridge(ctx, za.bridge)
+		if err != nil && !errors.Is(err, ovs.ErrBridgeNotFound) {
+			return &WrappedError{Msg: fmt.Sprintf("ovs GetBridge %s", za.bridge), Err: err}
+		}
+		if br == nil || existing.UUID == "" || !slices.Contains(br.Ports, existing.UUID) {
+			return ErrSDNZonePortElsewhere{Port: za.port, Bridge: za.bridge}
 		}
 	}
 	if err := client.SetInterfaceType(ctx, za.port, "internal"); err != nil {
@@ -1037,6 +1412,21 @@ func ensureZonePort(ctx context.Context, client zonePortClient, za zoneAddress) 
 		return &WrappedError{Msg: fmt.Sprintf("ovs SetPortVLAN %s %d", za.port, za.vlan), Err: err}
 	}
 	return nil
+}
+
+// ErrSDNZonePortElsewhere is returned when the zone<VLAN> port of a zone
+// address is already an OVS port, but not on the bridge of the bond that
+// declares the address.
+type ErrSDNZonePortElsewhere struct {
+	// Port is the zone port.
+	Port string
+	// Bridge is the bridge of the bond.
+	Bridge string
+}
+
+// Error implements the error interface.
+func (e ErrSDNZonePortElsewhere) Error() string {
+	return fmt.Sprintf("app: zone port %q is an OVS port on another bridge, not on %q; remove it there so startup can create it on %q", e.Port, e.Bridge, e.Bridge)
 }
 
 // initZoneAddresses realises the host's zone addresses: for every OVS bond

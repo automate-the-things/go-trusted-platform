@@ -492,6 +492,10 @@ type App struct {
 	// Enable FIDO2 enrollment for LUKS
 	EnableFIDO2Enrollment bool `yaml:"enable-fido2-enrollment" json:"enable_fido2_enrollment" mapstructure:"enable-fido2-enrollment"`
 
+	// LUKSConfig is the `luks` section: the release signer certificate a
+	// staged kernel/UKI upgrade is verified against (SPEC luks row).
+	LUKSConfig *config.LUKS `yaml:"luks" json:"luks" mapstructure:"luks"`
+
 	// FIDO2 configuration for LUKS enrollment
 	FIDO2Config *installer.FIDO2Config `yaml:"fido2,omitempty" json:"fido2,omitempty" mapstructure:"fido2"`
 
@@ -536,6 +540,38 @@ type App struct {
 	// sdnLinksUp records that initSDNLinks brought up the OVS bridge, bonds
 	// and zone addresses (not serialized).
 	sdnLinksUp bool
+
+	// sdnIPAMBackendRef is the configured SDN IPAM backend value, a secret
+	// reference (file://, kms://, ...), this Init attempt resolved, and
+	// sdnIPAMBackendName the backend name it resolved to and checked (#3385).
+	// The configured value is never rewritten: startup reads the name, and
+	// a retried Init resolves the reference again.
+	sdnIPAMBackendRef  string
+	sdnIPAMBackendName string
+
+	// reopenTPM records that a refused Init attempt closed a TPM it had
+	// opened (the SO PIN handoff opens it before secret resolution), so
+	// the retry opens its own before the idevid:// resolver needs it
+	// (#3385).
+	reopenTPM bool
+
+	// heldStores records the handles a refused Init attempt, a failed
+	// factory Start or a Close could not shut down: each stays attached
+	// until its own shutdown succeeds, and the retry opens no replacement
+	// while one is held.
+	heldStores heldStores
+
+	// storageFromFactory records that Storage is the object storage client
+	// initStores obtained from daoFactory: it is detached with the factory,
+	// so a replacement factory is not served by the stopped one's client
+	// (#3466).
+	storageFromFactory bool
+
+	// tpmOnStorage records that OpenTPM built the TPM's blob and
+	// certificate stores on the attached object storage client: when
+	// detachFactory drops that client, the TPM is closed and detached with
+	// it, so it does not keep the stopped factory's client (#3481).
+	tpmOnStorage bool
 
 	// ipamAllocator is the runtime IPAM allocator (not serialized).
 	ipamAllocator ipam.Allocator
@@ -642,11 +678,28 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 		return nil, err
 	}
 
+	// An IPAM backend platformd does not build is a configuration error:
+	// refuse it before the datastores start, so a rejected startup leaves
+	// no QuicBaaS factory or open data directory to block a retry (#3352).
+	// A file:// reference is resolved and checked here; a reference that
+	// needs the datastores (kms://) is checked after ProcessSecrets below.
+	if err := app.preflightSDNBackend(ctx); err != nil {
+		return nil, err
+	}
+
 	// A clustered datastore's Raft transport binds an address that the SDN
 	// link bring-up assigns, so the links come up first (#1702).
 	// Initialize the platform datastores. The QuicBaaS SecretsService comes
 	// up here — everything downstream (kms:// resolution, PIN parsing, TPM
 	// provisioning, CA init) depends on it.
+	// Which datastore handles this attempt creates, so a refusal below
+	// detaches only those (#3385). The SO PIN handoff below may open the TPM
+	// on this attempt's storage; a refusal closes a TPM the attempt opened.
+	if err := app.releaseHeldStores(ctx); err != nil {
+		return nil, err
+	}
+	newFactory, newStorage := app.daoFactory == nil, app.Storage == nil
+	newTPM := app.TPM == nil
 	if err := app.initNetworkAndStores(ctx); err != nil {
 		return nil, err
 	}
@@ -674,6 +727,18 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 		return nil, &WrappedError{Msg: "SO PIN handoff", Err: err}
 	}
 
+	// A refused attempt closed the TPM it opened, and its handoff is
+	// consumed, so nothing on this retry opens the TPM again before secret
+	// resolution: open it here, as the refused attempt had it, so the
+	// idevid:// resolver registers (#3385).
+	if err := app.reopenRefusedAttemptTPM(); err != nil {
+		err = &WrappedError{Msg: "reopen TPM", Err: err}
+		if stopErr := app.abandonStores(ctx, newFactory, newStorage, newTPM); stopErr != nil {
+			return nil, errors.Join(err, stopErr)
+		}
+		return nil, err
+	}
+
 	// Resolve kms:// URIs in config before platform services consume them.
 	// EnsureSecret provides the generate-on-first-boot / stable-on-reboot
 	// semantics — no local cache file is needed. Must run after
@@ -686,17 +751,38 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// strings never reach TPM hierarchy auth, CA init, or BMC creds — which would
 	// treat them as literal passwords and fail with cryptic errors (TPM_RC_SIZE, etc.).
 	if app.SecretsConfig != nil && app.SecretsConfig.Enabled {
+		// A refusal here stops what initNetworkAndStores started, as the
+		// backend check below does, so nothing blocks a retry (#3385).
 		result, err := app.ProcessSecrets(context.Background(), app.SecretsConfig)
 		if err != nil {
-			return nil, &WrappedError{Msg: "bootstrap secret resolution", Err: err}
+			err = &WrappedError{Msg: "bootstrap secret resolution", Err: err}
+			if stopErr := app.abandonStores(ctx, newFactory, newStorage, newTPM); stopErr != nil {
+				return nil, errors.Join(err, stopErr)
+			}
+			return nil, err
 		}
 		if len(result.Errors) > 0 {
 			for _, resolveErr := range result.Errors {
 				app.Logger.Error(resolveErr, "bootstrap secret resolution error")
 			}
-			return nil, &MessageError{Msg: fmt.Sprintf("bootstrap secret resolution: %d field(s) failed to resolve; "+
+			err := &MessageError{Msg: fmt.Sprintf("bootstrap secret resolution: %d field(s) failed to resolve; "+
 				"refusing to start with unresolved secret URIs in config", len(result.Errors))}
+			if stopErr := app.abandonStores(ctx, newFactory, newStorage, newTPM); stopErr != nil {
+				return nil, errors.Join(err, stopErr)
+			}
+			return nil, err
 		}
+	}
+
+	// The IPAM backend given as a secret reference is known only now, and
+	// the reference may need the datastores (kms://), so the check cannot
+	// move ahead of them: a refused value stops what initNetworkAndStores
+	// started before Init returns, so nothing blocks a retry (#3352).
+	if err := app.validateSDNBackend(); err != nil {
+		if stopErr := app.abandonStores(ctx, newFactory, newStorage, newTPM); stopErr != nil {
+			return nil, errors.Join(err, stopErr)
+		}
+		return nil, err
 	}
 
 	// Initialize the barrier manager if configured
@@ -719,10 +805,10 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 		return nil, err
 	}
 
-	// Initialize the SDN controller (OVS bridge, IPAM pools)
-	// Non-fatal: SDN may not be available during early boot or on non-controller nodes
-	if err := app.initSDN(context.Background()); err != nil {
-		app.Logger.Warnf("SDN initialization deferred: %v", err)
+	// Initialize the SDN controller (OVS bridge, IPAM pools). Runtime
+	// unavailability is deferred; a configuration error is fatal.
+	if err := app.startSDN(context.Background()); err != nil {
+		return nil, err
 	}
 
 	// Starts the embedded DNS server. A configuration this process cannot
@@ -992,7 +1078,7 @@ func (app *App) ServiceRegistry() (*service.Registry, error) {
 		defer cancel()
 
 		if err := daoFactory.Start(ctx); err != nil {
-			return nil, err
+			return nil, app.holdFailedFactory(daoFactory, err)
 		}
 		app.Logger.Info("Started QuicBaaS factory")
 
@@ -1178,16 +1264,8 @@ func (app *App) Close(ctx context.Context) error {
 	// it reports through.
 	app.StopDeviceHeartbeat()
 
-	// Stop the DAO factory if it supports lifecycle management
-	if app.daoFactory != nil {
-		if lifecycleFactory, ok := app.daoFactory.(datastore.LifecycleFactory); ok {
-			if lifecycleFactory.IsStarted() {
-				app.Logger.Info("Stopping lifecycle factory (QuicBaaS)")
-				if err := lifecycleFactory.Stop(ctx); err != nil {
-					errs = append(errs, &WrappedError{Msg: "failed to stop DAO factory", Err: err})
-				}
-			}
-		}
+	if err := app.stopDAOFactory(ctx); err != nil {
+		errs = append(errs, err)
 	}
 
 	// KMS cleanup is handled by QuicBaaS lifecycle - no separate close needed
@@ -1203,6 +1281,201 @@ func (app *App) Close(ctx context.Context) error {
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
+	return nil
+}
+
+// stopDAOFactory stops the DAO factory if it supports lifecycle management
+// and is started, or is held because an earlier shutdown of it failed:
+// Close's teardown of the datastores, and Init's cleanup when it refuses a
+// configuration after the datastores opened. A failed shutdown marks the
+// factory held, so a repeat Close stops it again.
+func (app *App) stopDAOFactory(ctx context.Context) error {
+	if app.daoFactory == nil {
+		return nil
+	}
+	lifecycleFactory, ok := app.daoFactory.(datastore.LifecycleFactory)
+	if !ok {
+		return nil
+	}
+	// A factory a refused attempt holds is stopped even when it reports
+	// itself not started: its storage stopped on the failed shutdown while
+	// its embedded server may still run, and only Stop's error tells.
+	if !lifecycleFactory.IsStarted() && !app.heldStores.factory {
+		return nil
+	}
+	app.Logger.Info("Stopping lifecycle factory (QuicBaaS)")
+	if err := lifecycleFactory.Stop(ctx); err != nil {
+		// Held until a shutdown succeeds: a repeat Close, or the next
+		// Init attempt, stops it again instead of skipping a factory
+		// that reports itself not started (#3430). The object storage
+		// client obtained from it is held with it (#3466).
+		app.heldStores.factory = true
+		app.heldStores.storage = app.heldStores.storage || app.storageFromFactory
+		return &WrappedError{Msg: "failed to stop DAO factory", Err: err}
+	}
+	if app.heldStores.factory {
+		// A held factory that stopped is detached, with the handles on
+		// it, so the next Init attempt starts a new factory instead of
+		// reusing the closed one (#3466).
+		withStorage := app.heldStores.storage
+		app.heldStores.factory, app.heldStores.storage = false, false
+		if err := app.detachFactory(withStorage); err != nil {
+			// The TPM on the detached storage client did not close:
+			// it is held, and the next Init attempt closes it again
+			// before opening a replacement.
+			return err
+		}
+	}
+	return nil
+}
+
+// detachFactory drops the DAO factory and every handle built from it, so
+// nothing reaches the stopped factory once a new one starts (#3481):
+//
+//   - the service registry, whose DAOs and device, profile and template
+//     services sit on the factory's client, and the DNS service built with
+//     it;
+//   - the operating tenant adoption made through the factory's IAM, so the
+//     next factory's system tenant is adopted again;
+//   - the object store and the managed certificate store built on the
+//     object storage client.
+//
+// The object storage client is dropped too when withStorage says the caller
+// created it, or when it was obtained from the factory; a client supplied
+// independently stays attached, with everything built on it. With the
+// client, the TPM whose blob and certificate stores sit on it is closed and
+// detached with its certificate store and random source, and the next Init
+// opens it again on the new client. A TPM that does not close stays
+// attached, held, and its error is returned.
+func (app *App) detachFactory(withStorage bool) error {
+	app.daoFactory = nil
+	app.serviceRegistry = nil
+	app.DNSService = nil
+	app.tenantAdopted = false
+	app.ObjectStore = nil
+	app.ManagedCertStore = nil
+	if !withStorage && !app.storageFromFactory {
+		return nil
+	}
+	app.Storage = nil
+	app.storageFromFactory = false
+	if !app.tpmOnStorage {
+		return nil
+	}
+	if app.TPM != nil {
+		if err := app.TPM.Close(); err != nil {
+			app.heldStores.tpm = true
+			return &WrappedError{Msg: "close TPM built on the detached storage", Err: err}
+		}
+		app.TPM = nil
+		app.Random = nil
+		app.reopenTPM = true
+	}
+	app.TPMCertStore = nil
+	app.tpmOnStorage = false
+	return nil
+}
+
+// holdFailedFactory handles a factory whose Start failed: a Start that
+// cannot shut down what it started returns that error with its own and
+// stays stopping. holdFailedFactory stops it once more; while that fails
+// the factory is attached and held, so a Close, or the next Init attempt,
+// shuts it down again before opening a replacement, and the next attempt
+// is refused while it cannot (#3427). It returns the start error, joined
+// with the failed shutdown's.
+func (app *App) holdFailedFactory(factory datastore.LifecycleFactory, startErr error) error {
+	stopErr := factory.Stop(context.Background())
+	if stopErr == nil {
+		return startErr
+	}
+	app.daoFactory = factory
+	app.heldStores.factory = true
+	return errors.Join(startErr, &WrappedError{Msg: "failed to stop DAO factory", Err: stopErr})
+}
+
+// abandonStores undoes the datastore start of an Init attempt that refuses
+// its configuration after the stores opened: it stops the DAO factory and
+// detaches the factory and object storage handles the attempt created, so a
+// retry on the same App with corrected configuration starts a new factory
+// instead of reusing the closed clients (#3385). A handle that was set
+// before the attempt is left attached; newFactory and newStorage say which
+// handles the attempt created. When newTPM says the attempt opened the TPM
+// (the SO PIN handoff does, on the attempt's storage), the TPM is closed
+// and it, its certificate store and the random source are detached. The
+// object store and managed certificate store initStores built on the
+// attempt's storage are detached with the factory.
+func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTPM bool) error {
+	var err error
+	var held heldStores
+	if newTPM && app.TPM != nil {
+		// The TPM's blob and certificate stores sit on this attempt's
+		// storage: a retry must open its own (#3385). A TPM that did not
+		// close stays attached, so the retry does not open another.
+		if closeErr := app.TPM.Close(); closeErr != nil {
+			err = &WrappedError{Msg: "close TPM", Err: closeErr}
+			held.tpm = true
+		} else {
+			app.TPM = nil
+			app.TPMCertStore = nil
+			app.Random = nil
+			app.reopenTPM = true
+		}
+	}
+	if newFactory {
+		if stopErr := app.stopDAOFactory(ctx); stopErr != nil {
+			// The factory, and the stores on it, stay attached until
+			// its shutdown succeeds.
+			err = errors.Join(err, stopErr)
+			held.factory, held.storage = true, newStorage || app.storageFromFactory
+		} else if detachErr := app.detachFactory(newStorage); detachErr != nil {
+			err = errors.Join(err, detachErr)
+			held.tpm = true
+		}
+	}
+	app.heldStores = held
+	return err
+}
+
+// heldStores names the handles a refused Init attempt opened and could not
+// shut down.
+type heldStores struct {
+	factory, storage, tpm bool
+}
+
+// anyHeld reports whether a handle is held.
+func (h heldStores) anyHeld() bool {
+	return h.factory || h.storage || h.tpm
+}
+
+// releaseHeldStores shuts down again the handles a refused Init attempt
+// could not, before the retry opens replacements: a handle whose shutdown
+// still fails stays attached, and the retry is refused.
+func (app *App) releaseHeldStores(ctx context.Context) error {
+	held := app.heldStores
+	if !held.anyHeld() {
+		return nil
+	}
+	if err := app.abandonStores(ctx, held.factory, held.storage, held.tpm); err != nil {
+		return &WrappedError{Msg: "a refused attempt's stores did not shut down; " +
+			"refusing to open replacements", Err: err}
+	}
+	return nil
+}
+
+// openTPMFn opens the TPM for reopenRefusedAttemptTPM; a test replaces it.
+var openTPMFn = (*App).OpenTPM
+
+// reopenRefusedAttemptTPM opens the TPM when a refused Init attempt closed
+// the one it had opened and none is open now. A TPM not yet initialised
+// is left closed, as the SO PIN handoff leaves it.
+func (app *App) reopenRefusedAttemptTPM() error {
+	if !app.reopenTPM || app.TPM != nil {
+		return nil
+	}
+	if err := openTPMFn(app, false); err != nil && !errors.Is(err, xkmssdk.ErrTPMNotInitialized) {
+		return err
+	}
+	app.reopenTPM = false
 	return nil
 }
 
@@ -1381,7 +1654,7 @@ func (app *App) NetworkPlan() (*netplan.Plan, error) {
 	if plan := app.SDNConfig.Plan(); plan != nil {
 		return plan, nil
 	}
-	if err := app.SDNConfig.Validate(); err != nil {
+	if err := app.validateSDNConfig(); err != nil {
 		return nil, ErrSDNConfigValidation{Cause: err}
 	}
 	return app.SDNConfig.Plan(), nil
@@ -1713,6 +1986,34 @@ func (app *App) resolveHostname(osHostname func() (string, error)) error {
 // the host network at the moment the datastore starts.
 var initStoresFn = (*App).initStores
 
+// newStoresFactoryFn builds the QuicBaaS factory initStores starts, with
+// the CA injected later; a test replaces it with a fake factory.
+var newStoresFactoryFn = func(app *App) (datastore.LifecycleFactory, error) {
+	return quicbaas.NewFactory(app.QuicBaaSConfig, app.Logger, nil)
+}
+
+// factoryObjectStorageFn obtains the object storage client from the factory
+// initStores started; a test replaces it with one its fake factory serves.
+var factoryObjectStorageFn = (*App).factoryObjectStorage
+
+// factoryObjectStorage returns the object storage client of the started
+// QuicBaaS factory.
+func (app *App) factoryObjectStorage() (objectstorage.Client, error) {
+	dbFactory, ok := app.daoFactory.(*quicbaas.Factory)
+	if !ok {
+		return nil, &MessageError{Msg: fmt.Sprintf("expected *quicbaas.Factory, got %T", app.daoFactory)}
+	}
+	sdkClient := dbFactory.SDKClient()
+	if sdkClient == nil {
+		return nil, &MessageError{Msg: "QuicBaaS SDK client not available for ObjectStorage"}
+	}
+	storage := sdkClient.ObjectStorage()
+	if storage == nil {
+		return nil, &MessageError{Msg: "QuicBaaS ObjectStorage client not available"}
+	}
+	return storage, nil
+}
+
 // initNetworkAndStores is Init's datastore boundary: a clustered
 // datastore's Raft transport binds an address the SDN link bring-up
 // assigns, so initClusterNetwork runs before the stores start (#1702).
@@ -1804,11 +2105,7 @@ func (app *App) initStores() error {
 			slog.String("unix_socket", app.QuicBaaSConfig.UnixSocket),
 			slog.String("data_dir", app.QuicBaaSConfig.DataDir))
 
-		daoFactory, err := quicbaas.NewFactory(
-			app.QuicBaaSConfig,
-			app.Logger,
-			nil, // CA injected later
-		)
+		daoFactory, err := newStoresFactoryFn(app)
 		if err != nil {
 			return &WrappedError{Msg: "failed to create QuicBaaS factory", Err: err}
 		}
@@ -1830,7 +2127,7 @@ func (app *App) initStores() error {
 		defer cancel()
 
 		if err := daoFactory.Start(ctx); err != nil {
-			return &WrappedError{Msg: "failed to start QuicBaaS factory", Err: err}
+			return &WrappedError{Msg: "failed to start QuicBaaS factory", Err: app.holdFailedFactory(daoFactory, err)}
 		}
 		app.Logger.Info("Started QuicBaaS factory",
 			slog.String("transport", app.QuicBaaSConfig.Transport.String()))
@@ -1848,18 +2145,13 @@ func (app *App) initStores() error {
 
 		// Get ObjectStorage client from the started QuicBaaS factory
 		if app.Storage == nil {
-			dbFactory, ok := app.daoFactory.(*quicbaas.Factory)
-			if !ok {
-				return &MessageError{Msg: fmt.Sprintf("expected *quicbaas.Factory, got %T", app.daoFactory)}
+			storage, err := factoryObjectStorageFn(app)
+			if err != nil {
+				return err
 			}
-			sdkClient := dbFactory.SDKClient()
-			if sdkClient == nil {
-				return &MessageError{Msg: "QuicBaaS SDK client not available for ObjectStorage"}
-			}
-			app.Storage = sdkClient.ObjectStorage()
-			if app.Storage == nil {
-				return &MessageError{Msg: "QuicBaaS ObjectStorage client not available"}
-			}
+			app.Storage = storage
+			// Obtained from the factory: detached with it (#3466).
+			app.storageFromFactory = true
 		}
 	}
 
@@ -2345,6 +2637,7 @@ func (app *App) OpenTPM(initialize bool) error {
 		if err != nil {
 			return err
 		}
+		app.tpmOnStorage = app.Storage != nil
 		// Wrap the object store for go-xkms compatibility
 		tpmObjectStoreAdapter := object.NewXKMSObjectAdapter(tpmObjectStore)
 		// Always create the certificate store - it's used as a fallback when NVRAM fails
@@ -2528,10 +2821,11 @@ func (app *App) InitACMEClient(ctx context.Context, initialize bool) error {
 	}
 
 	// Get account signer from CA
-	if app.CA == nil {
+	platformCA := app.CurrentCA()
+	if platformCA == nil {
 		return errors.New("CA not configured")
 	}
-	signer, err := app.CA.Signer(ctx)
+	signer, err := platformCA.Signer(ctx)
 	if err != nil {
 		return &WrappedError{Msg: "failed to get account signer", Err: err}
 	}
@@ -2789,6 +3083,9 @@ func (app *App) CompletePlatformIdentity(
 			return nil, err
 		}
 	}
+	// One CA snapshot for the whole IDevID flow below, so the CSR is verified,
+	// signed and imported by the same CA even if a runtime InitCA swaps it.
+	platformCA := app.CurrentCA()
 
 	// Initialize the ACME client if configured
 	if app.ACMEClient == nil && app.ACMEConfig != nil && app.ACMEConfig.Client != nil {
@@ -2892,7 +3189,7 @@ func (app *App) CompletePlatformIdentity(
 			}
 
 			// Verify the TCG_CSR_IDEVID and receive the encrypted challenge
-			credentialBlob, encryptedSecret, secret, err := app.CA.VerifyTCG_CSR_IDevIDBytes(
+			credentialBlob, encryptedSecret, secret, err := platformCA.VerifyTCG_CSR_IDevIDBytes(
 				packedCSR, iakAttrs.SignatureAlgorithm)
 			if err != nil {
 				return nil, err
@@ -2925,7 +3222,7 @@ func (app *App) CompletePlatformIdentity(
 			}
 
 			// Sign TCG_CSR_IDEVID, create IDevID x509 device certificate
-			iakDER, idevidDER, err := app.CA.SignTCGCSRIDevID(ctx, tcgCSRIDevID, &quicbaasca.CACertificateRequest{
+			iakDER, idevidDER, err := platformCA.SignTCGCSRIDevID(ctx, tcgCSRIDevID, &quicbaasca.CACertificateRequest{
 				// KeyAttributes: ekAttrs,
 				KeyAttributes: idevidAttrs,
 				// Used only when the EK certificate records no
@@ -2955,7 +3252,7 @@ func (app *App) CompletePlatformIdentity(
 			if err != nil {
 				return nil, err
 			}
-			if err := app.CA.ImportCertificate(ctx, iakCert); err != nil {
+			if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
 				return nil, err
 			}
 			// Persist to the TPM certificate store: the daemon's IDevID
@@ -2970,7 +3267,7 @@ func (app *App) CompletePlatformIdentity(
 			if err != nil {
 				return nil, err
 			}
-			if err := app.CA.ImportCertificate(ctx, idevidCert); err != nil {
+			if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
 				return nil, err
 			}
 			if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
@@ -3182,7 +3479,7 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 			} else {
 				// Generate new Endorsement Key x509 Certificate using the local CA and save
 				// the certificate to blob storage.
-				ekCert, err = app.CA.IssueEKCertificate(ctx, &certReq, publicKey)
+				ekCert, err = app.CurrentCA().IssueEKCertificate(ctx, &certReq, publicKey)
 				if err != nil {
 					return nil, err
 				}
@@ -3207,7 +3504,7 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 			return nil, err
 		}
 	}
-	err = app.CA.ImportEndorsementKeyCertificate(ekCert)
+	err = app.CurrentCA().ImportEndorsementKeyCertificate(ekCert)
 	if err != nil {
 		return nil, err
 	}
@@ -3273,7 +3570,9 @@ func (app *App) buildCA(ctx context.Context, initParams *AppInitParams) (quicbaa
 var appCAMu sync.RWMutex
 
 // CurrentCA returns the published CA, or nil before LoadCA or InitCA set it.
-// Paths that may run while the CA initializer runs read App.CA through it.
+// Every read of App.CA in this file goes through it (or through one
+// snapshot of it per operation), so a runtime InitCA that publishes a new CA
+// while the daemon serves never races a reader.
 func (app *App) CurrentCA() quicbaasca.CACertificateAuthority {
 	appCAMu.RLock()
 	defer appCAMu.RUnlock()
@@ -3303,12 +3602,12 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 		return nil, trustedca.CAErrInvalidConfig
 	}
 
-	// Ensure SelectedCA (platform-ca) is properly set when an intermediate CA is configured
-	// If SelectedCA is 0 but there's more than one identity, default to 1 (intermediate)
-	if app.CAConfig.SelectedCA == 0 && len(app.CAConfig.Identity) > 1 {
-		app.Logger.Debug("SelectedCA is 0 but intermediate CA exists, defaulting to 1")
-		app.CAConfig.SelectedCA = 1
+	// The issuing CA is selected-ca; 0 with an intermediate configured is 1.
+	selected, err := resolveSelectedCA(app.CAConfig, 0)
+	if err != nil {
+		return nil, err
 	}
+	app.CAConfig.SelectedCA = selected
 
 	// Get the issuing CA identity (intermediate when SelectedCA > 0)
 	issuingIdentity := app.CAConfig.Identity[app.CAConfig.SelectedCA]
@@ -3326,7 +3625,7 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	}
 
 	// Initialize XKMS service before creating CA
-	_, err := app.initXKMSService(caRoot, soPIN, userPIN)
+	_, err = app.initXKMSService(caRoot, soPIN, userPIN)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
 	}
@@ -3404,11 +3703,13 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 		return nil, trustedca.CAErrInvalidConfig
 	}
 
-	// Set the selected CA index (use intermediate by default if available)
-	app.CAConfig.SelectedCA = initParams.PlatformCA
-	if app.CAConfig.SelectedCA == 0 && len(app.CAConfig.Identity) > 1 {
-		app.CAConfig.SelectedCA = 1
+	// The issuing CA is selected-ca unless the --intermediate flag is above
+	// 0; 0 with an intermediate configured is 1.
+	selected, err := resolveSelectedCA(app.CAConfig, initParams.PlatformCA)
+	if err != nil {
+		return nil, err
 	}
+	app.CAConfig.SelectedCA = selected
 
 	// Get the issuing CA identity (intermediate when SelectedCA > 0)
 	issuingIdentity := app.CAConfig.Identity[app.CAConfig.SelectedCA]
@@ -3426,7 +3727,7 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	}
 
 	// Initialize XKMS service
-	_, err := app.initXKMSService(caRoot, soPIN, userPIN)
+	_, err = app.initXKMSService(caRoot, soPIN, userPIN)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
 	}
@@ -3477,13 +3778,14 @@ func (app *App) VerifyLocalQuote(
 	quote xkmssdk.Quote,
 	nonce []byte) error {
 
-	if err := app.CA.VerifyQuote(akAttrs, &quote, nonce); err != nil {
+	platformCA := app.CurrentCA()
+	if err := platformCA.VerifyQuote(akAttrs, &quote, nonce); err != nil {
 		// DEFERRED: Re-seal the CA, run intrusion detection handlers,
 		// wipe the file system, etc. Blocked by: intrusion detection subsystem not yet designed.
 		return &SentinelCauseError{Sentinel: ErrInvalidLocalAttestationSignature, Cause: err}
 	}
 
-	if err := app.CA.ImportLocalAttestation(ctx, akAttrs, &quote); err != nil {
+	if err := platformCA.ImportLocalAttestation(ctx, akAttrs, &quote); err != nil {
 		return &WrappedError{Msg: "failed to import local attestation", Err: err}
 	}
 
@@ -3602,6 +3904,39 @@ func selectIssuingCA(cfg *trustedca.CAConfig, root, intermediate quicbaasca.Trus
 		return intermediate
 	}
 	return root
+}
+
+// ErrSelectedCAOutOfRange is returned when the issuing CA index (the
+// --intermediate flag or certificate-authority.selected-ca) names no
+// configured identity.
+type ErrSelectedCAOutOfRange struct {
+	// Index is the selected index.
+	Index int
+	// Identities is the number of configured identities.
+	Identities int
+}
+
+// Error implements the error interface.
+func (e *ErrSelectedCAOutOfRange) Error() string {
+	return fmt.Sprintf("certificate-authority: selected CA index %d is outside the %d configured identities", e.Index, e.Identities)
+}
+
+// resolveSelectedCA returns the index of the issuing CA identity: flag when
+// it is above 0 (the --intermediate flag), else certificate-authority's
+// selected-ca. Index 0 with more than one identity is 1, the intermediate.
+// An index outside the identities is *ErrSelectedCAOutOfRange.
+func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
+	selected := cfg.SelectedCA
+	if flag > 0 {
+		selected = flag
+	}
+	if selected == 0 && len(cfg.Identity) > 1 {
+		selected = 1
+	}
+	if selected < 0 || selected >= len(cfg.Identity) {
+		return 0, &ErrSelectedCAOutOfRange{Index: selected, Identities: len(cfg.Identity)}
+	}
+	return selected, nil
 }
 
 // mustTCGCA narrows a TrustedCA to its TCGCA interface. The native pkg/ca
@@ -3764,7 +4099,7 @@ func (app *App) initWebServiceKeyAttributes(ctx context.Context, wsConfig *v1.Co
 			"webservice", wsName,
 			"cn", keyAttrs.CN)
 
-		_, err := app.CA.PEM(ctx, keyAttrs)
+		_, err := app.CurrentCA().PEM(ctx, keyAttrs)
 		if err == nil {
 			// Cert exists and loaded successfully, keep PlatformPassword
 			app.Logger.Debug("PlatformPassword configured for webservice (existing cert)",
@@ -3821,7 +4156,7 @@ func (app *App) initWebServiceKeyAttributes(ctx context.Context, wsConfig *v1.Co
 			"webservice", wsName,
 			"cn", keyAttrs.CN)
 
-		_, err := app.CA.PEM(ctx, keyAttrs)
+		_, err := app.CurrentCA().PEM(ctx, keyAttrs)
 		if err == nil {
 			goto certLoaded
 		}
@@ -3987,7 +4322,7 @@ func (app *App) issueWebServiceCertificate(
 			}
 		}
 
-		csrDER, err := app.CA.CreateCSR(ctx, &quicbaasca.CACertificateRequest{
+		csrDER, err := app.CurrentCA().CreateCSR(ctx, &quicbaasca.CACertificateRequest{
 			KeyAttributes: keyAttrs,
 			Valid:         365,
 			Subject: quicbaasca.CASubject{
@@ -4042,7 +4377,7 @@ func (app *App) issueWebServiceCertificate(
 			KeyAttributes: keyAttrs,
 		}
 
-		localCert, err := app.CA.IssueCertificate(ctx, certReq)
+		localCert, err := app.CurrentCA().IssueCertificate(ctx, certReq)
 		if err != nil {
 			app.Logger.Error(err, "Failed to issue TLS certificate from local CA", "webservice", wsName, "cn", keyAttrs.CN)
 			return &WrappedError{Msg: fmt.Sprintf("failed to issue certificate for webservice %s", wsName), Err: err}
@@ -4069,7 +4404,7 @@ func (app *App) issueWebServiceCertificate(
 				"webservice", wsName, "cn", keyAttrs.CN,
 				"cross_signer", wsConfig.Certificate.ACME.CrossSign.DirectoryURL)
 
-			csrDER, err := app.CA.CreateCSR(ctx, certReq)
+			csrDER, err := app.CurrentCA().CreateCSR(ctx, certReq)
 			if err != nil {
 				app.Logger.Warn("cross-sign skipped — CSR creation failed (non-fatal)",
 					"webservice", wsName, "cn", keyAttrs.CN, "err", err.Error())
@@ -4238,11 +4573,12 @@ func buildWebServiceCertTarget(ctx context.Context, wsName string, wsConfig *v1.
 	// Build a trusted root pool from the platform CA so the live
 	// handshake validates the served certificate without
 	// InsecureSkipVerify.
-	rootCert, err := app.CA.TrustedRoot()
+	platformCA := app.CurrentCA()
+	rootCert, err := platformCA.TrustedRoot()
 	if err != nil {
 		return nil, ErrWebserviceCertRead{Cause: &WrappedError{Msg: "trusted root", Err: err}}
 	}
-	caPool, err := app.CA.TrustedRootCertPool(rootCert)
+	caPool, err := platformCA.TrustedRootCertPool(rootCert)
 	if err != nil {
 		return nil, ErrWebserviceCertRead{Cause: &WrappedError{Msg: "cert pool", Err: err}}
 	}
@@ -4277,6 +4613,7 @@ func buildWebServiceCertTarget(ctx context.Context, wsName string, wsConfig *v1.
 				&tls.Config{
 					RootCAs:    caPool,
 					ServerName: serverName,
+					MinVersion: tls.VersionTLS13,
 				},
 			)
 			if dialErr != nil {
@@ -4345,9 +4682,10 @@ func (app *App) publishDANETLSA(wsName string, certDER []byte, keyAttrs *xkmssdk
 	// Get the CA certificate for DANE-TA record.
 	// Prefer intermediate CA; fall back to root CA.
 	var caCert *x509.Certificate
-	caCert, err = app.CA.TrustedIntermediate()
+	platformCA := app.CurrentCA()
+	caCert, err = platformCA.TrustedIntermediate()
 	if err != nil || caCert == nil {
-		caCert, err = app.CA.TrustedRoot()
+		caCert, err = platformCA.TrustedRoot()
 		if err != nil {
 			return &ErrDANEPublish{
 				Hostname: leafCert.Subject.CommonName,

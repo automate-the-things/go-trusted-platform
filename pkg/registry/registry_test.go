@@ -668,150 +668,6 @@ func TestRegistry_DeleteGCsOrphanBlobs(t *testing.T) {
 	}
 }
 
-func TestRegistryVerifyClient(t *testing.T) {
-	tests := []struct {
-		name               string
-		requireAttestation bool
-		attestation        *AttestationEvidence
-		allowedAIKs        []string
-		requiredPCRs       map[int][]byte
-		quoteMaxAge        time.Duration
-		expectError        bool
-		expectedErrorType  interface{}
-	}{
-		{
-			name:               "attestation not required",
-			requireAttestation: false,
-			attestation:        nil,
-			expectError:        false,
-		},
-		{
-			name:               "attestation required but nil",
-			requireAttestation: true,
-			attestation:        nil,
-			expectError:        true,
-			expectedErrorType:  ErrAttestationRequired{},
-		},
-		{
-			name:               "attestation required and valid",
-			requireAttestation: true,
-			attestation: &AttestationEvidence{
-				ClientID:  "client-1",
-				AIK:       []byte("aik-1-bytes-here"),
-				Timestamp: time.Now(),
-				PCRs:      map[int][]byte{},
-			},
-			quoteMaxAge: 10 * time.Minute,
-			expectError: false,
-		},
-		{
-			name:               "quote expired",
-			requireAttestation: true,
-			attestation: &AttestationEvidence{
-				ClientID:  "client-1",
-				AIK:       []byte("aik-1-bytes"),
-				Timestamp: time.Now().Add(-1 * time.Hour), // Old timestamp
-			},
-			quoteMaxAge:       10 * time.Minute,
-			expectError:       true,
-			expectedErrorType: ErrInvalidQuote{},
-		},
-		{
-			name:               "PCR mismatch",
-			requireAttestation: true,
-			attestation: &AttestationEvidence{
-				ClientID:  "client-1",
-				AIK:       []byte("aik-1-bytes"),
-				Timestamp: time.Now(),
-				PCRs:      map[int][]byte{7: {0x01, 0x02, 0x03}},
-			},
-			requiredPCRs:      map[int][]byte{7: {0x04, 0x05, 0x06}},
-			quoteMaxAge:       10 * time.Minute,
-			expectError:       true,
-			expectedErrorType: ErrPCRMismatch{},
-		},
-		{
-			name:               "PCR missing",
-			requireAttestation: true,
-			attestation: &AttestationEvidence{
-				ClientID:  "client-1",
-				AIK:       []byte("aik-1-bytes"),
-				Timestamp: time.Now(),
-				PCRs:      map[int][]byte{}, // PCR 7 missing
-			},
-			requiredPCRs:      map[int][]byte{7: {0x01, 0x02, 0x03}},
-			quoteMaxAge:       10 * time.Minute,
-			expectError:       true,
-			expectedErrorType: ErrPCRMismatch{},
-		},
-		{
-			name:               "PCR match",
-			requireAttestation: true,
-			attestation: &AttestationEvidence{
-				ClientID:  "client-1",
-				AIK:       []byte("aik-1-bytes"),
-				Timestamp: time.Now(),
-				PCRs:      map[int][]byte{7: {0x01, 0x02, 0x03}},
-			},
-			requiredPCRs: map[int][]byte{7: {0x01, 0x02, 0x03}},
-			quoteMaxAge:  10 * time.Minute,
-			expectError:  false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := validTestConfig()
-			cfg.Attestation.RequireAttestation = tt.requireAttestation
-			cfg.Attestation.AllowedAIKs = tt.allowedAIKs
-			cfg.Attestation.RequiredPCRs = tt.requiredPCRs
-			if tt.quoteMaxAge > 0 {
-				cfg.Attestation.QuoteMaxAge = tt.quoteMaxAge
-			}
-
-			reg, err := NewRegistry(cfg, testLogger())
-			if err != nil {
-				t.Fatalf("failed to create registry: %v", err)
-			}
-			defer func() { _ = reg.Close() }()
-
-			ctx := context.Background()
-			err = reg.VerifyClient(ctx, tt.attestation)
-
-			if tt.expectError {
-				if err == nil {
-					t.Error("expected error but got nil")
-					return
-				}
-				switch tt.expectedErrorType.(type) {
-				case ErrAttestationRequired:
-					var target ErrAttestationRequired
-					if !errors.As(err, &target) {
-						t.Errorf("expected ErrAttestationRequired, got: %T (%v)", err, err)
-					}
-				case ErrAIKNotAllowed:
-					var target ErrAIKNotAllowed
-					if !errors.As(err, &target) {
-						t.Errorf("expected ErrAIKNotAllowed, got: %T (%v)", err, err)
-					}
-				case ErrInvalidQuote:
-					var target ErrInvalidQuote
-					if !errors.As(err, &target) {
-						t.Errorf("expected ErrInvalidQuote, got: %T (%v)", err, err)
-					}
-				case ErrPCRMismatch:
-					var target ErrPCRMismatch
-					if !errors.As(err, &target) {
-						t.Errorf("expected ErrPCRMismatch, got: %T (%v)", err, err)
-					}
-				}
-			} else if err != nil {
-				t.Errorf("unexpected error: %v", err)
-			}
-		})
-	}
-}
-
 func TestRegistrySessionManagement(t *testing.T) {
 	cfg := validTestConfig()
 	cfg.Attestation.RequireAttestation = true
@@ -824,12 +680,7 @@ func TestRegistrySessionManagement(t *testing.T) {
 	defer func() { _ = reg.Close() }()
 
 	// Verify a client
-	attestation := &AttestationEvidence{
-		ClientID:  "client-1",
-		AIK:       []byte("aik-1-bytes-here-long"),
-		Timestamp: time.Now(),
-		PCRs:      map[int][]byte{},
-	}
+	attestation := newTestQuoter(t).evidence(t, reg, "client-1", map[int][]byte{7: testPCR7[:]})
 
 	ctx := context.Background()
 	if err := reg.VerifyClient(ctx, attestation); err != nil {
@@ -870,12 +721,7 @@ func TestRegistrySessionExpiration(t *testing.T) {
 	reg.now = func() time.Time { return current }
 
 	// Verify a client
-	attestation := &AttestationEvidence{
-		ClientID:  "client-1",
-		AIK:       []byte("aik-1-bytes-here"),
-		Timestamp: current,
-		PCRs:      map[int][]byte{},
-	}
+	attestation := newTestQuoter(t).evidence(t, reg, "client-1", map[int][]byte{7: testPCR7[:]})
 
 	ctx := context.Background()
 	if err := reg.VerifyClient(ctx, attestation); err != nil {

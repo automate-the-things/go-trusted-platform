@@ -96,8 +96,8 @@ Constructors:
 
 | Constructor | Returns | Notes |
 |---|---|---|
-| `NewDefaultClientFactory(*slog.Logger) *DefaultClientFactory` | dispatches on `Config.Protocol` via `protocolFactories` | used by the **standalone CLI** path |
-| `NewIPMIClientFactory(*slog.Logger) *IPMIClientFactory` | always an IPMI client | **used by the daemon** — see §4 |
+| `NewDefaultClientFactory(*slog.Logger) *DefaultClientFactory` | dispatches on `Config.Protocol` via `protocolFactories`; an unsupported protocol is `ErrInvalidConfig` | **used by the daemon** (`newDaemonBMCService`, `pkg/api/daemon/bmc_service.go`) and the standalone CLI path — see §4 |
+| `NewIPMIClientFactory(*slog.Logger) *IPMIClientFactory` | always an IPMI client | used by `pkg/bmc` and its tests |
 | `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | |
 | `NewService(ServiceParams) (*Service, error)` | profile-facing service | `Factory` required; `Profiles` optional |
 | `NewVendorProbe(*Config, *slog.Logger) (*VendorProbe, error)` | one unauthenticated `GET /redfish/v1/` | no session, no caching |
@@ -279,18 +279,21 @@ Precedence on the CLI: **flag > environment > built-in default.**
    indistinguishable to the caller.
 4. **`Config.Validate()` runs inside every `NewClient`.** Invalid config never
    reaches a transport.
-5. **The daemon's factory ignores `Config.Protocol`.**
-   `pkg/api/daemon/daemon.go` constructs the service with
-   `bmc.NewIPMIClientFactory`, and `IPMIClientFactory.NewClient` returns an IPMI
-   client unconditionally. A device profile with `protocol: redfish` still gets
-   an IPMI client on the daemon path. This is verified behavior, not a
-   simplification.
+5. **The profile's protocol selects the daemon's client.**
+   `pkg/api/daemon/daemon.go` builds the service through `newDaemonBMCService`
+   (`pkg/api/daemon/bmc_service.go`) with `bmc.NewDefaultClientFactory`: a
+   device profile with `protocol: redfish` gets a Redfish client over HTTPS, one
+   with `protocol: ipmi` an IPMI client, and any other protocol is refused with
+   `ErrInvalidConfig`. `TestDaemonBMCService_ProtocolDispatch` proves each case.
+   The factory covers the cached power, boot and media client only: user
+   management (`userManagerFor`) still opens an IPMI session for every profile,
+   except that `SetUserEnabled` has a Redfish path (see 7).
 6. **The IPMI client borrows a Redfish client lazily.** `ensureRedfishClient`
    builds one on port `443` with the same address, credentials and `TLSProvider`,
    and `MountISO`, `UnmountISO`, `MountVirtualMedia`, `UnmountVirtualMedia`,
-   `VirtualMediaStatus` and `ClearUEFIBootEntries` delegate to it. Consequence
-   of (5): virtual media works from a `protocol: ipmi` profile, and requires
-   HTTPS reachability on 443.
+   `VirtualMediaStatus` and `ClearUEFIBootEntries` delegate to it. Consequence:
+   a `protocol: ipmi` profile (an IPMI client under (5)) can still use virtual
+   media, and then requires HTTPS reachability on 443.
 7. **Cert and user managers are per call, never cached.** `certManagerFor` and
    `userManagerFor` build a fresh manager each time and the `Service` methods
    `defer mgr.Close()`. Cert managers hold short-lived TLS state; user managers
@@ -333,7 +336,8 @@ Precedence on the CLI: **flag > environment > built-in default.**
 
 | Path | Behavior |
 |---|---|
-| No `TLSProvider` on a Redfish/HTTPS connection | `BuildTLSConfig` returns system roots at TLS 1.2+ — which **fails** against a self-signed BMC. The doc comment names this "the correct secure default" |
+| No `TLSProvider` on a Redfish/HTTPS connection | `BuildTLSConfig` returns system roots at TLS 1.3 only — which **fails** against a self-signed BMC. The doc comment names this "the correct secure default" |
+| Management controller without TLS 1.3 | Every BMC connection offers TLS 1.3 only: the Redfish client and vendor probe, the Supermicro CGI certificate manager, discovery, every `platformctl bmc` verb (standalone and through platformd) and the capture dial. A controller that answers with TLS 1.2 or less is refused with `bmc.ErrTLS13Required`, which names its address and says it does not speak TLS 1.3; callers test for it with `errors.As`. No request is sent. Discovery counts the refusal as Redfish present and does not fall back to IPMI |
 | `certificate` set, `challenge != dns-01` | Config load fails. The node does not start with a BMC cert policy that cannot succeed |
 | `certificate` set without `key` (or the reverse) | Config load fails |
 | `backend` set with no `certificate`/`key` | Config load fails |
@@ -502,6 +506,18 @@ are in [api.md](api.md) §7.
 **BMC TLS private keys are never persisted.** They are generated fresh per
 issuance and shipped to the BMC. BMC *account* passwords do persist, for audit
 and rotation. Both rules are stated in `pkg/bmc/CLAUDE.md`.
+
+**Where a profile operation's account comes from.** The daemon turns a device
+profile into a `bmc.Config` in one place (`profileBMCConfig` in
+`pkg/api/daemon/bmc_profile_store.go`), used by every profile operation and by
+REST and gRPC enrollment and restore. It looks up the record named by the
+profile's BMC address in the store `App.BMCCredentialStore` builds from the
+secrets service. A record replaces the profile's `username` and `password`;
+`ErrCredentialsNotFound` keeps the profile's own account; any other store error
+fails the lookup with `ErrProfileLookup{ProfileID, Cause}` and never falls back
+to the profile's password. Neither error carries a password. With no App or no
+secrets service the store is nil and the profile's account is used. A BMC
+client already cached by `Service` keeps the account it was built with.
 
 Compatibility: `credentialRecord` is the on-disk contract for stored
 credentials; changing its field names breaks every stored credential.

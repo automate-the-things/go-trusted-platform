@@ -279,6 +279,9 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 		if overrides.DICEDeviceID != "" {
 			profile.DICEDeviceID = overrides.DICEDeviceID
 		}
+		if overrides.DeviceClass != "" {
+			profile.DeviceClass = overrides.DeviceClass
+		}
 		if overrides.GoldenFWHash != "" {
 			profile.GoldenFWHash = overrides.GoldenFWHash
 		}

@@ -223,7 +223,8 @@ node needs and no other node does:
    gateway template's `os.packages`. The shipped gateway templates
    (`configs/platform/templates/dedicated/*/*/gateway.yaml`) already do; an
    ISO built for a gateway-role config also carries them in its offline
-   repository.
+   repository. On a Raspberry Pi kernel (`linux-rpi`) the module package is
+   `jool-modules-rpi` instead, and the ISO carries that one.
 2. Add the `nat64:` section below to the gateway's config. The x10 profile's
    `gatewayd.yaml` carries it commented out; uncommenting it gives a section
    the gateway accepts, ready for your own addresses and translator port.
@@ -254,7 +255,8 @@ nat64:
 Three things refuse the start rather than half-working:
 
 - **The kernel module has to be there.** `jool-modules-lts` is built for
-  exactly one `linux-lts` release, so its version follows the kernel's.
+  exactly one `linux-lts` release (`jool-modules-rpi` for one `linux-rpi`
+  release), so its version follows the kernel's.
   Upgrade the two together: a kernel upgrade that outruns the module package
   leaves `jool` unloadable, and that shows up as a refused section, never as
   traffic silently passing untranslated.
@@ -570,6 +572,74 @@ gateway bgp` verbs answer "not configured" because `platformd` holds no
 speaker. Peering, prefix filtering, ranking one relay against another with
 `local-pref`, `med` and `prepend`, and checking session state are in the
 [BGP user guide](../bgp/user.md).
+
+### Originating an anycast prefix (`anycast:`)
+
+With an `anycast:` section beside `bgp:`, `gatewayd` originates one prefix
+only while the gateway deserves to carry it. One owner in the transit
+service is the only caller of originate and withdraw for the prefix, so
+every withdraw has one author and one reason. Each
+round (`interval`) it judges four gates:
+
+- the gateway's own attestation verdict (`device-id`), read from the
+  Verifier's verdict log, passed against a signed baseline and is no older
+  than `verdict-max-age`;
+- when `permit-authorities` are set, the signed announce permit in
+  `permit-file` is signed by one of them, names `prefix` and `holder`, and
+  is inside its validity window; the file is re-read every round, so a
+  renewed permit needs no restart. A section with neither
+  `permit-authorities` nor `no-permit: true` is refused;
+- when `rpki:` is set, route origin validation of `prefix` and `origin-asn`
+  (default: the `bgp:` ASN) through the BGP RPKI validator, holding the
+  `roas` given, is not Invalid;
+- every TCP health check in `health-checks` connects within its `timeout`.
+
+```yaml
+bgp:
+  # ... the transit speaker; anycast needs it
+anycast:
+  prefix: 203.0.113.0/24
+  device-id: 1042                  # this gateway's platform device ID
+  holder: gw-east-1                # the name announce permits carry
+  permit-authorities: [<base64 ed25519 public key>]
+  permit-file: /etc/gatewayd/anycast-permit.json
+  interval: 5s                     # defaults shown
+  fail-threshold: 3
+  pass-threshold: 3
+  hold-down: 30s
+  verdict-max-age: 15m
+  verdict-clock-skew: 30s
+  verifier-grace: 2m
+  health-checks:
+    - {name: service, address: 203.0.113.10:443, timeout: 2s}
+  rpki:
+    validators: [rpki-cache-1]     # the RPKI validator's validator names
+    roas:
+      - {prefix: 203.0.113.0/24, max-length: 24, asn: 64512}
+```
+
+How it behaves:
+
+- A failed health check withdraws after `fail-threshold` failed rounds in a
+  row; the prefix is announced again after `pass-threshold` passing rounds
+  once `hold-down` has passed since the withdraw. A failed verdict, a
+  missing or expired permit and an RPKI-invalid origin withdraw at the next
+  round, and so does an error reading the permit or validating the origin.
+- The gateway never withdraws as the last announcer it can see: while no
+  other announcer of the prefix (with an origin RPKI does not judge Invalid)
+  is in its routing table, a failing gate leaves the prefix announced.
+  "Can see" is this gateway's own table, so give the gateways a session
+  that carries each other's announcements (a session between them, or
+  ADD-PATH from the upstream): an upstream advertises only its best path,
+  and the gateway it prefers never learns of the others through it.
+- A stale verdict always withdraws, last announcer included. While the
+  Verifier is unreachable the last verdict read is used for at most
+  `verifier-grace`, and only while it is younger than `verdict-max-age`;
+  past either bound the prefix is withdrawn.
+- A routing error never withdraws. A speaker that crashes withdraws nothing
+  by itself: the owner keeps the prefix and originates it again on the
+  restarted speaker. Stopping `gatewayd` withdraws nothing either; the
+  sessions closing take the route away.
 
 ---
 

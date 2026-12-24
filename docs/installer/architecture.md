@@ -385,6 +385,15 @@ UEFI → signed UKI → platform-initrd boot
         Password (100)   operator types the LUKS passphrase
 ```
 
+**FIDO2 enrolment asks for two touches.** `FIDO2Strategy.Install` asks the
+user to touch the key once to enrol a credential and once more to derive the
+unlock key from it. It writes the credential ID, salt and relying party to a
+LUKS2 token bound to the new keyslot (if that write fails, the keyslot is
+killed again), so the header alone carries what boot needs: `Unlock`
+reads that token and derives the same key with one touch, and skips a FIDO2
+keyslot that has no token. A LUKS handler without token support is refused
+before the first touch.
+
 **What is persisted, and where.** The installed root filesystem holds the OS
 and, after Phase B, the platform state. The **ESP holds every artefact the
 machine needs before the root is readable**: the UKI, `tpm2/pcr-banks`,

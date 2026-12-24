@@ -770,7 +770,7 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			}
 
 		case "nw_src":
-			// Check for CIDR notation (e.g., 192.168.1.0/24)
+			// Check for CIDR notation (e.g., 192.0.2.0/24)
 			if strings.Contains(value, "/") {
 				_, ipNet, err := net.ParseCIDR(value)
 				if err != nil {
@@ -786,7 +786,7 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			}
 
 		case "nw_dst":
-			// Check for CIDR notation (e.g., 10.0.200.0/24)
+			// Check for CIDR notation (e.g., 198.51.100.0/24)
 			if strings.Contains(value, "/") {
 				_, ipNet, err := net.ParseCIDR(value)
 				if err != nil {

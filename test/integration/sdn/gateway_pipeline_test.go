@@ -75,12 +75,9 @@ func newGatewayRuntime(t *testing.T, client *ovs.Client, bridge string,
 
 func baseGatewayConfig(id string, rt *gateway.GatewayRuntime) *gateway.GatewayConfig {
 	return &gateway.GatewayConfig{
-		Enabled:       true,
-		ID:            id,
-		MinReputation: gateway.MinReputation,
-		MinAgeDays:    gateway.MinAgeDays,
-		MinUptimePct:  gateway.MinUptimePct,
-		Runtime:       rt,
+		Enabled: true,
+		ID:      id,
+		Runtime: rt,
 	}
 }
 
@@ -88,7 +85,6 @@ func startGatewayForTest(t *testing.T, ctx context.Context, cfg *gateway.Gateway
 	t.Helper()
 	gw, err := gateway.NewGateway(cfg)
 	require.NoError(t, err, "create gateway")
-	gw.SetNodeMetrics(1.0, 365*24*time.Hour, 100.0)
 	require.NoError(t, gw.Start(ctx), "start gateway")
 	t.Cleanup(func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 30*time.Second)

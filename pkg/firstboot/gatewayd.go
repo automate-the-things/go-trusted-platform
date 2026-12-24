@@ -60,11 +60,13 @@ start_pre() {
 
 // gatewaydJoolModprobe loads the Jool NAT64 kernel module ahead of a gateway
 // whose nat64: section is enabled (#603). The module comes from Alpine's
-// jool-modules-lts and is built for one linux-lts version; a kernel upgrade
+// jool-modules-lts (jool-modules-rpi on linux-rpi) and is built for one
+// version of its kernel package; a kernel upgrade
 // that outruns the package leaves it unloadable. The failure is a warning, not
 // a failed start: gatewayd still runs its other services and refuses the
 // section with ErrNAT64ModuleUnavailable, so no traffic passes untranslated.
-const gatewaydJoolModprobe = `    # nat64: is enabled. The module follows linux-lts (jool-modules-lts); if it
+const gatewaydJoolModprobe = `    # nat64: is enabled. The module follows the kernel (jool-modules-lts,
+    # jool-modules-rpi); if it
     # does not load, gatewayd refuses the section (ErrNAT64ModuleUnavailable).
     if ! modprobe jool; then
         ewarn "jool kernel module did not load; gatewayd will refuse the nat64 section"

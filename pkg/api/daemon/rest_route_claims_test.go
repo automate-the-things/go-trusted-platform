@@ -25,11 +25,13 @@ import (
 
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	grpccreds "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/reporting"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
@@ -47,16 +49,14 @@ type (
 	routeTableProfiles       struct {
 		restapi.ProfileServiceInterface
 	}
-	routeTableTenants struct{ restapi.TenantManagerInterface }
-	routeTableKMS     struct{ restapi.KMSService }
 	routeTableOverlay struct {
 		restapi.OverlayServiceInterface
 	}
-	routeTableCA struct {
+	routeTableOverlayController struct{ OverlayControllerInterface }
+	routeTableCA                struct {
 		quicbaasca.CACertificateAuthority
 	}
 	routeTableVTPM             struct{ vtpm.VTPMService }
-	routeTableProxy            struct{ restapi.ProxyServiceBackend }
 	routeTableDeviceService    struct{ device.DeviceService }
 	routeTableDeviceProfiles   struct{ device.DeviceProfileService }
 	routeTableDeviceTemplates  struct{ device.DeviceTemplateService }
@@ -77,7 +77,18 @@ func daemonRouteTable(t *testing.T, guard *restapi.ScopeGuard) (*RESTServer, []s
 // answered. A nil kms mounts the router with no backend.
 func daemonRouteTableWithKMS(t *testing.T, guard *restapi.ScopeGuard, kms kmsclient.Client) (*RESTServer, []string) {
 	t.Helper()
+	s := daemonRouteServer(t)
+	src := daemonRESTCoreSources(t)
+	src.KMS = &PlatformKMSBackend{kmsClient: kms}
+	routes := daemonRESTRoutes(t)
+	routes.Core = newRESTCoreRoutes(src)
+	require.NoError(t, MountRESTRoutes(s, routes, guard))
+	return s, testutil.WalkRoutes(t, s.Router())
+}
 
+// daemonRouteServer is a daemon REST server with no route group mounted.
+func daemonRouteServer(t *testing.T) *RESTServer {
+	t.Helper()
 	cfg := DefaultConfig()
 	cfg.RESTListenAddr = "127.0.0.1:0"
 	cfg.PlatformTenantID = testPlatformTenantID
@@ -85,42 +96,59 @@ func daemonRouteTableWithKMS(t *testing.T, guard *restapi.ScopeGuard, kms kmscli
 	require.NoError(t, err)
 	s, err := NewRESTServer(cfg, svc, slog.Default())
 	require.NoError(t, err)
+	return s
+}
 
+// daemonRESTRoutes sets every route group the daemon constructor, config
+// delivery and BMC mount through MountRESTRoutes, each with a fake service,
+// so the table holds every route those groups serve.
+func daemonRESTRoutes(t *testing.T) RESTRoutes {
+	t.Helper()
+	return RESTRoutes{
+		ConfigDelivery: routeTableConfigDelivery{},
+		BMC:            routeTableBMC{},
+		Core:           newRESTCoreRoutes(daemonRESTCoreSources(t)),
+	}
+}
+
+// daemonRESTCoreSources are the sources the route golden mounts: every core
+// group the constructor can mount, less IAM (the golden sets its own),
+// zones, cluster and the tenant owner-invitation server.
+func daemonRESTCoreSources(t *testing.T) restCoreSources {
+	t.Helper()
 	log := logging.DefaultLogger()
-	s.SetConfigDeliveryHandler(routeTableConfigDelivery{})
-	s.SetBMCHandler(routeTableBMC{}, guard, "")
-	s.SetNTPHandlers(platformv1.UnimplementedNTPServiceServer{}, guard)
-	s.SetVPNHandlers(platformv1.UnimplementedVPNServiceServer{}, guard)
-	s.SetAppServiceHandlers(restapi.AppServiceServers{}, guard)
-	require.NoError(t, s.SetAttestationRouterHandlers(log, platformv1.UnimplementedAttestationServiceServer{},
-		ReportingHandles{Reports: routeTableAttestationCache{}}, guard))
-	require.NoError(t, s.SetDeviceRouterHandlers(log, routeTableDeviceService{}, routeTableDeviceProfiles{},
-		routeTableDeviceTemplates{}, platformv1.UnimplementedDeviceServiceServer{}, guard))
-	require.NoError(t, s.SetDeviceHandlers(routeTableDevices{}, routeTableProfiles{}, platformv1.UnimplementedDeviceServiceServer{}, guard))
-	require.NoError(t, s.SetDNSRouterHandlers(log, platformv1.UnimplementedDNSServiceServer{}, guard, ""))
-	require.NoError(t, s.SetPXERouterHandlers(log, platformv1.UnimplementedPXEServiceServer{}, guard))
-	s.SetTenantHandlers(routeTableTenants{}, guard, "")
-	s.SetKMSRouter(kms, nil, nil, nil, guard)
-	s.SetKMSHandlers(routeTableKMS{})
-	s.SetComputeHandlers(platformv1.UnimplementedComputeServiceServer{}, guard)
-	s.SetRegistryHandlers(statusOnlyRegistry{}, guard)
-	require.NoError(t, s.SetOverlayHandlers(routeTableOverlay{}, guard))
-	s.SetCAHandlers(routeTableCA{}, guard)
-	// The daemon mounts the CA lifecycle routes on every transport (SetCALifecycle), so the SDK's three lifecycle claims resolve.
-	s.SetCALifecycle(platformv1.UnimplementedCAServiceServer{}, guard)
-	s.SetTPMHandlers(platformv1.UnimplementedTPMServiceServer{}, guard)
-	require.NoError(t, s.SetServiceControlHandlers(guard))
-	require.NoError(t, s.SetVTPMService(routeTableVTPM{}, guard))
-	require.NoError(t, s.SetSDNService(nil, guard))
-	require.NoError(t, s.SetGatewayIPAMService(nil, nil, guard))
-	require.NoError(t, s.SetProxyService(routeTableProxy{}, guard))
-	require.NoError(t, s.SetClusterService(nil, guard))
-	require.NoError(t, s.SetCeremonyService(NewCeremonyService(log, nil), guard))
-	require.NoError(t, s.SetPIVService(NewPIVService(log, nil), guard))
-	require.NoError(t, s.SetLUKSService(NewLUKSService(log, nil, RootCheckerFunc(func() bool { return true })), guard))
-	require.NoError(t, s.SetFIDO2Service(NewFIDO2Service(log, nil), guard))
-
-	return s, testutil.WalkRoutes(t, s.Router())
+	return restCoreSources{
+		Logger:          log,
+		NTP:             NewNTPGRPCService(log, nil),
+		VPN:             platformv1.UnimplementedVPNServiceServer{},
+		AppServices:     restapi.AppServiceServers{},
+		Compute:         &ComputeGRPCService{},
+		Registry:        statusOnlyRegistry{},
+		Attestation:     platformv1.UnimplementedAttestationServiceServer{},
+		Reporting:       &ReportingHandles{Reports: routeTableAttestationCache{}},
+		DeviceService:   routeTableDeviceService{},
+		DeviceProfiles:  routeTableDeviceProfiles{},
+		DeviceTemplates: routeTableDeviceTemplates{},
+		DeviceAttest:    &DeviceGRPCService{},
+		DNS:             platformv1.UnimplementedDNSServiceServer{},
+		PXE:             platformv1.UnimplementedPXEServiceServer{},
+		CA:              NewCAHolder(routeTableCA{}),
+		// The daemon mounts the CA lifecycle routes on every transport, so the SDK's three lifecycle claims resolve.
+		CALifecycle:   platformv1.UnimplementedCAServiceServer{},
+		TPM:           platformv1.UnimplementedTPMServiceServer{},
+		KMS:           &PlatformKMSBackend{},
+		TenantManager: &tenant.Manager{},
+		// Mounting only stores the service; the routes never call it here.
+		SDN:      &SDNService{},
+		Overlay:  routeTableOverlayController{},
+		Gateway:  NewGatewayService(),
+		VTPM:     routeTableVTPM{},
+		Proxy:    &grpccreds.ProxyGRPCService{},
+		Ceremony: NewCeremonyGRPCService(log, NewCeremonyService(log, nil)),
+		PIV:      NewPIVGRPCService(log, NewPIVService(log, nil)),
+		LUKS:     NewLUKSGRPCService(log, NewLUKSService(log, nil, RootCheckerFunc(func() bool { return true }))),
+		FIDO2:    NewFIDO2GRPCService(log, NewFIDO2Service(log, nil)),
+	}
 }
 
 // kmsRESTRouteCalls is one request per route the KMS REST router mounts
@@ -237,7 +265,6 @@ var daemonDivergentClaims = map[string]string{
 
 	"/platform.v1.TenantService/CheckQuota":             "#452 (claim from #304): the daemon checks at POST /api/v1/tenants/{id}/check-quota with its own JSON; the claim is the webservice's /quota-check (sdk_rest_roundtrip_test.go)",
 	"/platform.v1.TenantService/GetTenantBarrierStatus": "#452: the daemon serves GET /api/v1/tenants/{id}/barrier/status (docs/tenant/api.md); the claim is the webservice's /barrier",
-	"/platform.v1.TenantService/GetTenantByName":        "#452 (claim from #304): the daemon looks up at GET /api/v1/tenants/name/{name}; the claim is the webservice's system-only /by-name/{name} (sdk_rest_roundtrip_test.go)",
 
 	"/platform.v1.RegistryService/Delete": "#452: the daemon serves DELETE /api/v1/compute/images/{repository:.+} (rest/registry/router.go's route), one path var holding repository[:tag]; the claim's {repository}:{reference} segment has no route of its shape",
 

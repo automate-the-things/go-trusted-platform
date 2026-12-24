@@ -217,12 +217,10 @@ jobs:
         run: |
           set -euo pipefail
           # The runner has no gh: the GitHub REST API through curl, parsed with jq.
+          # jq comes with the runner image; the job installs no package.
           if ! command -v jq >/dev/null 2>&1; then
-            if [ "$(id -u)" = 0 ]; then
-              apt-get update -qq && apt-get install -y -qq jq >/dev/null
-            else
-              sudo -n apt-get update -qq && sudo -n apt-get install -y -qq jq >/dev/null
-            fi
+            echo "::error::jq is required on the runner image"
+            exit 1
           fi
           api_url=${GITHUB_API_URL:-https://api.github.com}
           # api METHOD PATH: a request body, when there is one, comes on stdin.

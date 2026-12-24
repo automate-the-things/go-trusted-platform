@@ -15,15 +15,26 @@ package registry
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 )
+
+// nonceLength is the size in bytes of an attestation challenge.
+const nonceLength = 32
 
 // TrustedRegistry is a container registry requiring host attestation.
 // It provides TPM-based attestation verification, encrypted image storage,
@@ -183,6 +194,11 @@ type Registry struct {
 
 	// closed tracks whether the registry has been closed
 	closed atomic.Bool
+
+	// nonceMu guards nonces, the challenges IssueNonce handed out (nonce ->
+	// expiry); VerifyClient removes each one it accepts.
+	nonceMu sync.Mutex
+	nonces  map[string]time.Time
 
 	// sessions stores authenticated client sessions (clientID -> *RegistrySessionView)
 	sessions sync.Map
@@ -761,7 +777,11 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 	return out, nil
 }
 
-// VerifyClient verifies a client's attestation evidence
+// VerifyClient verifies a client's attestation evidence: the quote's
+// signature under the AIK, its freshness (a nonce from IssueNonce that the
+// quote signs, used once, within challengeLifetime: the smaller of
+// NonceValidityDuration and QuoteMaxAge) and its PCRs (the digest the quote signs, then
+// RequiredPCRs). Any failure refuses; only a verified client gets a session.
 func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvidence) error {
 	if err := r.checkState(); err != nil {
 		return err
@@ -774,34 +794,55 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 	if attestation == nil {
 		return ErrAttestationRequired{}
 	}
+	if attestation.ClientID == "" {
+		return ErrInvalidQuote{Reason: "evidence names no client"}
+	}
 
 	r.logger.Debug("verifying client attestation",
 		"client_id", attestation.ClientID,
 	)
 
-	// Check if AIK is allowed
-	if len(r.config.Attestation.AllowedAIKs) > 0 {
-		allowed := false
-		aikStr := aikToString(attestation.AIK)
-		for _, aik := range r.config.Attestation.AllowedAIKs {
-			if aik == aikStr {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return ErrAIKNotAllowed{AIK: aikStr}
-		}
+	// Enrollment: the quote is trusted only under an AIK the operator
+	// enrolled in AllowedAIKs, matched by the SHA-256 fingerprint of its
+	// canonical public key. A key the evidence merely carries proves
+	// nothing about the TPM, so no enrolled AIK refuses every client.
+	fingerprint, err := aikFingerprint(attestation.AIK)
+	if err != nil {
+		return ErrInvalidQuote{Reason: "AIK", Cause: fmt.Errorf("client %s: %w", attestation.ClientID, err)}
+	}
+	if !r.aikEnrolled(fingerprint) {
+		return ErrAIKNotAllowed{AIK: fingerprint}
 	}
 
-	// Check quote age
-	if r.config.Attestation.QuoteMaxAge > 0 {
-		if r.now().Sub(attestation.Timestamp) > r.config.Attestation.QuoteMaxAge {
-			return ErrInvalidQuote{Reason: "quote has expired"}
-		}
+	// Signature: the quote verifies under the AIK with the scheme the
+	// evidence declares. An empty or unknown scheme fails closed.
+	if err := vm.VerifyQuoteSignatureWithAlgorithm(attestation.AIK, attestation.Quote,
+		attestation.Signature, attestation.SignatureAlgorithm); err != nil {
+		return ErrInvalidQuote{Reason: "quote signature", Cause: fmt.Errorf("client %s: quote signature: %w", attestation.ClientID, err)}
 	}
 
-	// Verify required PCR values
+	// Freshness: the signed quote's extraData is the evidence nonce. This is
+	// checked before the registry's challenge table is touched, so a quote
+	// that does not sign a challenge cannot consume it.
+	if len(attestation.Nonce) == 0 {
+		return ErrInvalidQuote{Reason: "evidence carries no nonce"}
+	}
+	if err := vm.VerifyQuoteNonce(attestation.Quote, attestation.Nonce); err != nil {
+		return ErrInvalidQuote{Reason: "quote nonce", Cause: fmt.Errorf("client %s: quote nonce: %w", attestation.ClientID, err)}
+	}
+
+	// PCRs: every reported value has the SHA-256 bank's fixed width, so
+	// the concatenation the quote digests has exactly one split into
+	// values; the reported values are the ones the signed quote digests;
+	// then each required PCR matches its golden value.
+	for pcrIndex, value := range attestation.PCRs {
+		if len(value) != sha256.Size {
+			return ErrInvalidQuote{Reason: "quote PCR digest", Cause: fmt.Errorf("client %s: PCR %d is %d bytes, the SHA-256 bank's values are %d", attestation.ClientID, pcrIndex, len(value), sha256.Size)}
+		}
+	}
+	if err := vm.VerifyQuotePCRDigest(attestation.Quote, attestation.PCRs); err != nil {
+		return ErrInvalidQuote{Reason: "quote PCR digest", Cause: fmt.Errorf("client %s: quote PCR digest: %w", attestation.ClientID, err)}
+	}
 	for pcrIndex, expectedValue := range r.config.Attestation.RequiredPCRs {
 		actualValue, ok := attestation.PCRs[pcrIndex]
 		if !ok {
@@ -820,12 +861,12 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 		}
 	}
 
-	// Implementation would also:
-	// 1. Verify quote signature with AIK
-	// 2. Verify nonce freshness
-	// 3. Replay measurement log if provided
-	// 4. Evaluate OPA policy if configured
-	// 5. Create and cache session
+	// Every evidence check passed: consume the challenge (issued by this
+	// registry, unexpired, never used before) atomically, then create the
+	// session. A concurrent verification of the same nonce loses here.
+	if err := r.consumeNonce(attestation.Nonce); err != nil {
+		return err
+	}
 
 	// Cache the session
 	session := &RegistrySessionView{
@@ -841,6 +882,65 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 		"valid_until", session.ValidUntil,
 	)
 
+	return nil
+}
+
+// IssueNonce returns a fresh random challenge for a client's TPM quote. The
+// nonce is valid for challengeLifetime (NonceValidityDuration capped at
+// QuoteMaxAge) and is accepted by VerifyClient once.
+func (r *Registry) IssueNonce(ctx context.Context) ([]byte, error) {
+	if err := r.checkState(); err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, nonceLength)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("registry: generate attestation nonce: %w", err)
+	}
+	now := r.now()
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	if r.nonces == nil {
+		r.nonces = make(map[string]time.Time)
+	}
+	for k, exp := range r.nonces {
+		if now.After(exp) {
+			delete(r.nonces, k)
+		}
+	}
+	r.nonces[string(nonce)] = now.Add(r.challengeLifetime())
+	return nonce, nil
+}
+
+// challengeLifetime is how long a nonce IssueNonce hands out stays
+// acceptable: NonceValidityDuration, capped at QuoteMaxAge. The quote signs
+// the nonce in its extraData and the registry records when it issued it, so
+// a quote accepted against an unexpired nonce is no older than this
+// lifetime. That is the quote-age bound; the evidence's own Timestamp is
+// unsigned and is not used for it.
+func (r *Registry) challengeLifetime() time.Duration {
+	lifetime := r.config.Attestation.NonceValidityDuration
+	if maxAge := r.config.Attestation.QuoteMaxAge; maxAge > 0 && maxAge < lifetime {
+		lifetime = maxAge
+	}
+	return lifetime
+}
+
+// consumeNonce accepts a nonce IssueNonce handed out that has not expired and
+// removes it, so a replayed quote is refused. Any other nonce is refused.
+func (r *Registry) consumeNonce(nonce []byte) error {
+	if len(nonce) == 0 {
+		return ErrInvalidQuote{Reason: "evidence carries no nonce"}
+	}
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	exp, ok := r.nonces[string(nonce)]
+	if !ok {
+		return ErrInvalidQuote{Reason: "nonce was not issued by this registry or was already used"}
+	}
+	delete(r.nonces, string(nonce))
+	if r.now().After(exp) {
+		return ErrInvalidQuote{Reason: "nonce has expired"}
+	}
 	return nil
 }
 
@@ -1005,8 +1105,54 @@ func validateImageRef(ref string) error {
 
 // aikToString converts an AIK byte slice to a string representation
 func aikToString(aik []byte) string {
-	if len(aik) == 0 {
+	fingerprint, err := aikFingerprint(aik)
+	if err != nil {
 		return ""
 	}
-	return computeAIKFingerprint(aik)
+	return fingerprint
+}
+
+// aikFingerprint is the enrollment identity of an attestation key: the
+// lowercase hex SHA-256 of its canonical PKIX (SubjectPublicKeyInfo) DER
+// encoding. The key may be given as PKIX DER, PEM or PKCS#1 RSA DER, the
+// forms the quote-signature check accepts; every encoding of one key has
+// the same fingerprint and distinct keys have distinct ones. An operator
+// enrolls an AIK by listing this value in attestation.allowed_aiks,
+// derived from the trusted public key with
+// `openssl pkey -pubin -in aik.pem -outform DER | sha256sum`.
+func aikFingerprint(aik []byte) (string, error) {
+	if len(aik) == 0 {
+		return "", errors.New("registry: AIK is empty")
+	}
+	pub, err := x509.ParsePKIXPublicKey(aik)
+	if err != nil {
+		if block, _ := pem.Decode(aik); block != nil {
+			pub, err = x509.ParsePKIXPublicKey(block.Bytes)
+		}
+	}
+	if err != nil {
+		if rsaPub, rsaErr := x509.ParsePKCS1PublicKey(aik); rsaErr == nil {
+			pub, err = rsaPub, nil
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("registry: parse AIK public key: %w", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return "", fmt.Errorf("registry: encode AIK public key: %w", err)
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// aikEnrolled reports whether fingerprint is one of the configured
+// AllowedAIKs (case-insensitive hex, surrounding space ignored).
+func (r *Registry) aikEnrolled(fingerprint string) bool {
+	for _, enrolled := range r.config.Attestation.AllowedAIKs {
+		if strings.EqualFold(strings.TrimSpace(enrolled), fingerprint) {
+			return true
+		}
+	}
+	return false
 }

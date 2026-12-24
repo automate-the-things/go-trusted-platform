@@ -1,7 +1,7 @@
 # Per-node overrides for the rack Pis in pi-netboot.example.yaml, merged
 # over the rpi4 compute template (nodes[].overrides_file; inline overrides
-# win). The template is written for the reference network, where the control
-# plane is 10.4.6.10; here it is edge-01 at 192.0.2.1.
+# win). The template is written for the documentation example environment
+# 18, where the control plane is 198.18.6.10; here it is edge-01 at 192.0.2.1.
 #
 # network.dns.upstream-dns is not set here: the bootstrap derives it from the
 # control plane's static address and internal DNS port.
@@ -27,3 +27,18 @@ trust:
   bmc:
     dane:
       dns-server: "192.0.2.1:8053"
+
+# The rack runs in environment 4 (VLAN 405 is its provisioning zone), and
+# each Pi's inline overrides in pi-netboot.example.yaml address it in block 4
+# (10.4.x.x, VLANs 401-407). The template numbers on environment 18 over
+# 198.0.0.0/8, and the bootstrap does not copy its top-level environment into
+# a worker's sdn section, so the whole block-4 plan is pinned here: platformd
+# checks every zone address against the subnet this plan derives.
+sdn:
+  environment:
+    id: 4
+    base: 10.0.0.0/8
+    ula: fd12:3456:789a::/48
+    overrides:
+      - {zone: management, subnet: 198.51.100.0/24}
+      - {zone: provisioning, subnet: 192.0.2.0/24}

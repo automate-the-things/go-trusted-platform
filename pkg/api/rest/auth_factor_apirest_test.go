@@ -217,12 +217,107 @@ func (s *stubAuthFactorPEP) Check(_ context.Context, req *sdkiam.CheckRequest) (
 	return &sdkiam.CheckResponse{Allowed: s.allowed}, nil
 }
 
+// rolePEP is an AuthFactorPEP that allows a subject holding one of the
+// roles that carry authfactor:enroll (go-qrdb's user, admin and so) and
+// records every request it is asked.
+type rolePEP struct {
+	asked []*sdkiam.CheckRequest
+}
+
+func (p *rolePEP) Check(_ context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	p.asked = append(p.asked, req)
+	for _, role := range req.Subject.Roles {
+		switch role {
+		case "user", "admin", "so":
+			return &sdkiam.CheckResponse{Allowed: true}, nil
+		}
+	}
+	return &sdkiam.CheckResponse{Allowed: false}, nil
+}
+
+// TestAuthFactorAPIRest_IssueCertEnrollGrant drives the issuance route
+// (row authfactor-enroll-grant): a principal with a role carrying
+// authfactor:enroll is allowed, one without it refused, and a caller that
+// holds it through user alone is refused for any user id but its own.
+func TestAuthFactorAPIRest_IssueCertEnrollGrant(t *testing.T) {
+	cases := []struct {
+		name      string
+		subject   string
+		roles     []string
+		target    string
+		want      int
+		wantRoles []string // roles the PEP is asked with; nil: not asked
+	}{
+		{"user enrolls itself", "alice", []string{"user"}, "alice", http.StatusCreated, []string{"user"}},
+		{"user alone refused for another user", "alice", []string{"user"}, "bob", http.StatusForbidden, nil},
+		{"user with empty role refused for another user", "alice", []string{"user", ""}, "bob", http.StatusForbidden, nil},
+		{"user and a non-carrying role refused for another user", "alice", []string{"user", "viewer"}, "bob", http.StatusForbidden, []string{"viewer"}},
+		{"admin enrolls another user", "carol", []string{"admin"}, "bob", http.StatusCreated, []string{"admin"}},
+		{"admin also user enrolls another user", "carol", []string{"user", "admin"}, "bob", http.StatusCreated, []string{"admin"}},
+		{"so enrolls another user", "sam", []string{"so"}, "bob", http.StatusCreated, []string{"so"}},
+		{"no carrying role refused for itself", "dave", []string{"viewer"}, "dave", http.StatusForbidden, []string{"viewer"}},
+		{"no role refused for itself", "dave", nil, "dave", http.StatusForbidden, nil},
+		{"no role refused for another user", "dave", nil, "bob", http.StatusForbidden, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pep := &rolePEP{}
+			h := newHandlerWithCA(newAuthTestCA(t)).WithUsers(&fakeAuthFactorUsers{users: map[string]*sdkiam.User{
+				"t1/alice": {ID: "alice", TenantID: "t1", Username: "alice", Lifecycle: "active"},
+				"t1/bob":   {ID: "bob", TenantID: "t1", Username: "bob", Lifecycle: "active"},
+				"t1/dave":  {ID: "dave", TenantID: "t1", Username: "dave", Lifecycle: "active"},
+			}})
+			h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) {
+				return AuthFactorPrincipal{Subject: tc.subject, TenantID: "t1", Roles: tc.roles}, true
+			})
+			body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: generateAuthTestCSRPEM(t)})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+tc.target+"/factors/mtls/issue-cert", bytes.NewReader(body))
+			rec := httptest.NewRecorder()
+			registerRoutes(h).ServeHTTP(rec, req)
+
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.want == http.StatusForbidden {
+				assert.Equal(t, ErrForbiddenUserID{}.Error(), authFactorErrorMessage(t, rec))
+			}
+			if tc.wantRoles == nil && tc.subject != tc.target {
+				assert.Empty(t, pep.asked, "no role but user for another user: the PEP is not asked")
+				return
+			}
+			if tc.wantRoles != nil {
+				require.Len(t, pep.asked, 1)
+				assert.Equal(t, tc.wantRoles, pep.asked[0].Subject.Roles)
+				assert.Equal(t, tc.subject, pep.asked[0].Subject.ID)
+				assert.Equal(t, "t1", pep.asked[0].TenantID)
+			}
+		})
+	}
+}
+
+func TestAuthFactorAPIRest_CallerAuthorizedEmptyUserID(t *testing.T) {
+	pep := &stubAuthFactorPEP{allowed: true}
+	h := NewAuthFactorHandlers(nil, nil)
+	h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) {
+		return AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"admin"}}, true
+	})
+	_, ok := h.callerAuthorized(httptest.NewRequest(http.MethodPost, "/", nil), "")
+	assert.False(t, ok)
+	assert.Nil(t, pep.last, "an empty user id: the PEP is not asked")
+}
+
+func TestAuthFactorAPIRest_WithoutRole(t *testing.T) {
+	roles := []string{"user", "", "admin", "user", "so"}
+	assert.Equal(t, []string{"admin", "so"}, withoutRole(roles, "user"))
+	assert.Equal(t, []string{"user", "", "admin", "user", "so"}, roles, "the input is not changed")
+	assert.Empty(t, withoutRole(nil, "user"))
+}
+
 // allowAuthFactorIssuance wires h with a PEP that allows and a resolver
-// that returns principal alice, for tests of what issuance does once it
-// is authorized.
+// that returns principal alice with role admin, for tests of what issuance
+// does once it is authorized, for any user id.
 func allowAuthFactorIssuance(h *AuthFactorHandlers) *AuthFactorHandlers {
 	h.SetAuthorization(&stubAuthFactorPEP{allowed: true}, func(*http.Request) (AuthFactorPrincipal, bool) {
-		return AuthFactorPrincipal{Subject: "alice", TenantID: "tenant-a"}, true
+		return AuthFactorPrincipal{Subject: "alice", TenantID: "tenant-a", Roles: []string{"admin"}}, true
 	})
 	// Issuance also looks the target account up in the principal's tenant.
 	return h.WithUsers(newTenantAUsers())

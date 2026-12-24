@@ -5,7 +5,7 @@
 #
 # Not a template: the overrides deep-merge onto the control-plane template
 # (docs/device-templates.md, "Merge Rules"). They take the CM4 off the rack
-# trunk and give it one static address, 192.0.2.10/24 in VLAN 405, on an
+# trunk and give it one static address, 192.0.2.10/24 in VLAN 1805, on an
 # untagged eth0. There is no router and no default gateway on the desk. The
 # README beside the templates says what the control plane keeps and loses
 # without one.

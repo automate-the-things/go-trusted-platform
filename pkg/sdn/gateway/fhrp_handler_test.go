@@ -274,7 +274,6 @@ func TestFHRPSweepsVIPsOfRemovedGroups(t *testing.T) {
 		cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
 		gw, err := NewGateway(cfg)
 		require.NoError(t, err)
-		gw.SetNodeMetrics(validNodeMetrics())
 
 		err = gw.Start(context.Background())
 		var startup *ErrStartupFailed

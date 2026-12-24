@@ -62,18 +62,17 @@ func TestPXEMultiProtocol(t *testing.T) {
 
 	gate := helpers.NewAdapterGate(t, "pxe", helpers.AdapterNames(adapters)...)
 
-	// The daemon only initializes the PXE backend and never starts it, and
-	// testGetStatus requires it running, so this suite starts it itself
-	// whichever test runs first.
-	starter := NewGRPCAdapter()
-	helpers.RequireAdapterSetup(t, "pxe", starter.Name(), starter.Setup(ctx))
+	// The daemon starts the PXE backend before it reports
+	// SYSTEM_STATUS_READY, which the runner waits for (#3130), and
+	// testGetStatus requires it running: check it is, never start it here.
+	checker := NewGRPCAdapter()
+	helpers.RequireAdapterSetup(t, "pxe", checker.Name(), checker.Setup(ctx))
 	defer func() {
-		if err := starter.Teardown(); err != nil {
-			t.Logf("Warning: teardown error for %s: %v", starter.Name(), err)
+		if err := checker.Teardown(); err != nil {
+			t.Logf("Warning: teardown error for %s: %v", checker.Name(), err)
 		}
 	}()
-	restartPXEService(t, starter)
-	requireServiceRunning(t, ctx, starter, true)
+	requireServiceRunning(t, ctx, checker, true)
 
 	for _, adapter := range adapters {
 		adapter := adapter // Capture for closure

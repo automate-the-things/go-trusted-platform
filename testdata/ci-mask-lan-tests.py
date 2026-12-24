@@ -83,11 +83,11 @@ def script_cases():
               f"the script masks {l}: a public host or a keyword")
     # v1.53 (Tenant Agent on go-quicbaas #2667): every *_REGISTRY variable,
     # a secret's copy in the mask step's env included.
-    regs = dict(PATH=env["PATH"], LAN_REGISTRY="registry.lan:5005", IT_REGISTRY="10.4.4.4:5000",
+    regs = dict(PATH=env["PATH"], LAN_REGISTRY="registry.lan:5005", IT_REGISTRY="10.99.4.4:5000",
                 CI_IMAGE_REGISTRY="build-node-3:5000", CI_REGISTRY_OWNER="someowner", CI_IMAGE_NAMESPACE="ghcr.io/someowner")
     got = subprocess.run(["bash", SCRIPT], env=regs, capture_output=True, text=True).stdout.split()
-    for want in ["::add-mask::registry.lan:5005", "::add-mask::registry.lan", "::add-mask::10.4.4.4:5000",
-                 "::add-mask::10.4.4.4", "::add-mask::build-node-3:5000", "::add-mask::build-node-3"]:
+    for want in ["::add-mask::registry.lan:5005", "::add-mask::registry.lan", "::add-mask::10.99.4.4:5000",
+                 "::add-mask::10.99.4.4", "::add-mask::build-node-3:5000", "::add-mask::build-node-3"]:
         check(want in got, f"the script does not mask a _REGISTRY variable: {want}")
     check(not any("someowner" in l for l in got), f"the script masks a non-host variable: {got}")
     empty = subprocess.run(["bash", SCRIPT], env={"PATH": env["PATH"]}, capture_output=True, text=True)
