@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -785,9 +786,11 @@ case "$1" in
     exit "$rc" ;;
   pull)
     if mkdir "$s/first-pull" 2>/dev/null; then
-      for ((i = 0; ; i++)); do
-        [ -e "$s/pull-lock-contended" ] || [ -e "$s/second-pull" ] && break
-        [ "$i" -lt 1200 ] || { echo "fake docker: the other leg never reached the pull lock" >&2; exit 1; }
+      # The test starts the other leg only now and ends both at its deadline;
+      # timeout(1) puts this pull in its own process group, out of that kill's
+      # reach, so the wait also ends when the test removes the state.
+      until [ -e "$s/pull-lock-contended" ] || [ -e "$s/second-pull" ]; do
+        [ -d "$s" ] || exit 1
         command sleep 0.05
       done
     else
@@ -799,11 +802,20 @@ esac
 `
 
 // TestCIRegistryPullHoldsItsPullLockAcrossThePull runs two legs of the pull
-// step at once on one fake daemon, with the workflow's own image_lock and
-// image_unlock. The first pull is held until the other leg has tried the
-// same pull lock (or has started a pull of its own): a step that holds the
-// pull lock across docker pull makes the other leg wait and then reuse the
-// image, so one pull starts and both legs lease it.
+// step on one fake daemon, with the workflow's own image_lock and
+// image_unlock. Leg B starts once leg A's pull has begun, and that pull is
+// held until B has tried the same pull lock (or has started a pull of its
+// own): a step that holds the pull lock across docker pull makes B wait and
+// then reuse the image, so one pull starts and both legs lease it.
+//
+// #3314: both legs used to start together, and the held pull gave up on its
+// own after 1200 polls of 50 ms, a second 60 s clock beside the test's. On a
+// starved runner A could still be in that window when the test's deadline
+// killed the legs' shells; the kill missed the pull (timeout(1) runs it in
+// its own process group), whose open pipe kept Wait blocked until its give-up
+// message, so the failure read as a deadlock and hid where the legs were.
+// Now the only clock is the test's: each leg runs in its own process group,
+// the deadline kills the group, and the failure prints each leg's trace.
 func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
 	step := ciStepRun(t, ciDistJob, "pull")
 	dir := t.TempDir()
@@ -830,9 +842,11 @@ func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	type leg struct {
-		name string
-		cmd  *exec.Cmd
-		out  strings.Builder
+		name  string
+		cmd   *exec.Cmd
+		out   strings.Builder
+		trace *os.File
+		done  chan error
 	}
 	legs := []*leg{{name: "a"}, {name: "b"}}
 	linkDockerConfigHelper(t, dir)
@@ -840,7 +854,11 @@ func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
 		for _, f := range []string{l.name + ".env", l.name + ".out"} {
 			require.NoError(t, os.WriteFile(file(f), nil, 0o644))
 		}
-		l.cmd = exec.CommandContext(ctx, "bash", "-e", stepFile)
+		trace, err := os.Create(file(l.name + ".trace"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = trace.Close() })
+		l.trace = trace
+		l.cmd = exec.CommandContext(ctx, "bash", "-x", "-e", stepFile)
 		l.cmd.Dir = dir
 		l.cmd.Env = append(os.Environ(),
 			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -858,28 +876,84 @@ func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
 			"IT_LEASE=lease-"+l.name,
 			"GITHUB_ENV="+file(l.name+".env"),
 			"GITHUB_OUTPUT="+file(l.name+".out"),
+			// The step's xtrace goes to its own file (fd 3), out of the output.
+			"BASH_XTRACEFD=3", "PS4=+ ",
 		)
+		l.cmd.ExtraFiles = []*os.File{trace}
 		l.cmd.Stdout, l.cmd.Stderr = &l.out, &l.out
+		// The deadline ends the leg's whole process group, not only its shell,
+		// and Wait stops waiting for the pipe a process outside it still holds.
+		l.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		l.cmd.Cancel = func() error { return syscall.Kill(-l.cmd.Process.Pid, syscall.SIGKILL) }
+		l.cmd.WaitDelay = 5 * time.Second
 	}
-	// With Stdout and Stderr the same writer, exec writes it from one
-	// goroutine at a time.
-	for _, l := range legs {
+	// What each leg was doing: its output and the last lines of its trace.
+	report := func() string {
+		var b strings.Builder
+		for _, l := range legs {
+			lines := strings.Split(strings.TrimSpace(read(l.name+".trace")), "\n")
+			lines = lines[max(0, len(lines)-15):]
+			fmt.Fprintf(&b, "%s:\n%s\n%s trace (last lines):\n%s\n", strings.ToUpper(l.name), l.out.String(), l.name, strings.Join(lines, "\n"))
+		}
+		entries, _ := os.ReadDir(state)
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		fmt.Fprintf(&b, "state: %s", strings.Join(names, " "))
+		return b.String()
+	}
+	start := func(l *leg) {
 		require.NoError(t, l.cmd.Start())
+		l.done = make(chan error, 1)
+		go func() { l.done <- l.cmd.Wait() }()
 	}
+	// A leg still running when the test fails is ended and waited for before
+	// its directory is removed.
+	t.Cleanup(func() {
+		cancel()
+		for _, l := range legs {
+			if l.done != nil {
+				<-l.done
+			}
+		}
+	})
+	// Leg B starts once leg A's pull is under way, so B meets the pull lock
+	// while A holds it, whatever the runner's load.
+	start(legs[0])
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if _, err := os.Stat(filepath.Join(state, "first-pull")); err == nil {
+			break
+		}
+		select {
+		case err := <-legs[0].done:
+			legs[0].done <- err
+			t.Fatalf("leg a ended (%v) before it pulled:\n%s", err, report())
+		case <-ctx.Done():
+			// The deadline ends leg a; its output is read once Wait returns.
+			legs[0].done <- <-legs[0].done
+			t.Fatalf("leg a did not start its pull within 60 s:\n%s", report())
+		case <-poll.C:
+		}
+	}
+	start(legs[1])
 	errs := make([]error, len(legs))
 	for i, l := range legs {
-		errs[i] = l.cmd.Wait()
+		errs[i] = <-l.done
+		l.done <- errs[i]
 	}
-	require.NoError(t, ctx.Err(), "the legs did not end within 60 s:\nA:\n%s\nB:\n%s", legs[0].out.String(), legs[1].out.String())
+	require.NoError(t, ctx.Err(), "the legs did not end within 60 s:\n%s", report())
 	for i, l := range legs {
-		require.NoError(t, errs[i], "leg %s:\n%s", l.name, l.out.String())
-		require.Contains(t, read(l.name+".out"), "leased=true", "leg %s:\n%s", l.name, l.out.String())
+		require.NoError(t, errs[i], "leg %s:\n%s", l.name, report())
+		require.Contains(t, read(l.name+".out"), "leased=true", "leg %s:\n%s", l.name, report())
 	}
 	pulls, _ := os.ReadFile(filepath.Join(state, "pull-context"))
 	require.Equal(t, 1, strings.Count(string(pulls), "\n"),
-		"two overlapping legs on one daemon pulled more than once:\nA:\n%s\nB:\n%s", legs[0].out.String(), legs[1].out.String())
+		"two overlapping legs on one daemon pulled more than once:\n%s", report())
 	require.FileExists(t, filepath.Join(state, "pull-lock-contended"),
-		"the other leg never contended for the pull lock held across the pull:\nA:\n%s\nB:\n%s", legs[0].out.String(), legs[1].out.String())
+		"the other leg never contended for the pull lock held across the pull:\n%s", report())
 }
 
 // Containerd fails a pull that races another on its ref lock with errors a

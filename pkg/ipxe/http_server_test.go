@@ -118,7 +118,7 @@ func TestHTTPServer_handleBootScript(t *testing.T) {
 
 func TestHTTPServer_handleMenuScript(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "alpine",
@@ -205,7 +205,7 @@ func TestHTTPServer_handleBootEntry(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := DefaultServerConfig()
-			cfg.ExternalURL = "http://192.168.1.10:8080"
+			cfg.ExternalURL = "http://192.0.2.10:8080"
 			if tt.entry.Name != "" {
 				cfg.BootEntries = []BootEntry{tt.entry}
 			} else {
@@ -598,7 +598,7 @@ func TestHTTPServer_handleProxy(t *testing.T) {
 
 func TestHTTPServer_generateNetbootScript(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 
 	tests := []struct {
 		name     string
@@ -653,7 +653,7 @@ func TestHTTPServer_generateNetbootScript(t *testing.T) {
 
 func TestHTTPServer_generateKernelScript(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := newTestHTTPServer(t, cfg)
 
 	entry := &BootEntry{
@@ -676,7 +676,7 @@ func TestHTTPServer_generateKernelScript(t *testing.T) {
 
 func TestHTTPServer_proxyURL(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := newTestHTTPServer(t, cfg)
 
 	tests := []struct {
@@ -687,7 +687,7 @@ func TestHTTPServer_proxyURL(t *testing.T) {
 		{
 			name:     "https URL",
 			url:      "https://example.com/file.iso",
-			expected: "http://192.168.1.10:8080/proxy/https/example.com/file.iso",
+			expected: "http://192.0.2.10:8080/proxy/https/example.com/file.iso",
 		},
 		{
 			name:     "http URL unchanged",
@@ -711,7 +711,7 @@ func TestHTTPServer_proxyURL(t *testing.T) {
 
 func TestHTTPServer_proxyArgsURLs(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := newTestHTTPServer(t, cfg)
 
 	tests := []struct {
@@ -723,7 +723,7 @@ func TestHTTPServer_proxyArgsURLs(t *testing.T) {
 		{
 			name:        "single https URL in args",
 			args:        "console=tty0 repo=https://example.com/repo modules=test",
-			contains:    []string{"console=tty0", "repo=http://192.168.1.10:8080/proxy/https/example.com/repo", "modules=test"},
+			contains:    []string{"console=tty0", "repo=http://192.0.2.10:8080/proxy/https/example.com/repo", "modules=test"},
 			notContains: []string{"https://"},
 		},
 		{
@@ -857,7 +857,7 @@ func TestHTTPServer_Start_InvalidConfig(t *testing.T) {
 
 func TestHTTPServer_handleMenuScript_EmptyEntries(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{} // Empty entries
 
 	server := newTestHTTPServer(t, cfg)
@@ -882,7 +882,7 @@ func TestHTTPServer_handleMenuScript_EmptyEntries(t *testing.T) {
 
 func TestHTTPServer_handleBootEntry_InvalidEntryType(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "invalid",
@@ -1517,7 +1517,7 @@ func TestProxyDestinationBlocked(t *testing.T) {
 		{"::1", true},
 		{"0.0.0.0", true},
 		{"::", true},
-		{"10.0.0.1", true},
+		{"10.0.0.1", true}, // RFC 1918: the proxy refuses a private destination
 		{"169.254.169.254", true},
 		{"fe80::1", true},
 		{"fd00::1", true},
@@ -1722,7 +1722,7 @@ func TestHTTPServer_handleBootScript_ArchitectureGuard(t *testing.T) {
 // say gets everything.
 func TestHTTPServer_handleMenuScript_PerArchitecture(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{Name: "x86", Description: "x86_64 installer", Architecture: ArchitectureX86_64, Kernel: "k", Initrd: "i"},
 		{Name: "arm", Description: "aarch64 installer", Architecture: ArchitectureARM64, Kernel: "k", Initrd: "i"},

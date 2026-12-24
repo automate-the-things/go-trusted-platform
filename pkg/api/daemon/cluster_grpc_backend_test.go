@@ -221,6 +221,12 @@ func TestDaemonSetClusterService_GRPCAndMCPShareServicer(t *testing.T) {
 	roots.AddCert(leaf)
 	grpcServer := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(&cert)))
 	service, backend := registerClusterGRPCService(logging.DefaultLogger(), grpcServer)
+	// A fixed clock: each GetStatus response carries the time it was
+	// served, so a wall clock lets the gRPC and MCP calls straddle a second
+	// boundary and differ only in the timestamp (#3307). The clock is set
+	// before the server serves, so no request reads it concurrently.
+	servedAt := time.Unix(1797427308, 0)
+	backend.now = func() time.Time { return servedAt }
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	grpcClient := dialClusterGRPC(t, grpcServer, listener, listener.Addr().String(),
@@ -256,6 +262,8 @@ func TestDaemonSetClusterService_GRPCAndMCPShareServicer(t *testing.T) {
 	viaMCP := &platformv1.GetClusterStatusResponse{}
 	require.NoError(t, mcpConn.Invoke(ctx, platformv1.ClusterService_GetStatus_FullMethodName, statusReq, viaMCP))
 	assert.True(t, proto.Equal(viaGRPC, viaMCP), "MCP status %v, gRPC status %v", viaMCP, viaGRPC)
+	assert.Equal(t, servedAt.Unix(), viaGRPC.GetTimestamp().GetSeconds(), "gRPC status timestamp")
+	assert.Equal(t, servedAt.Unix(), viaMCP.GetTimestamp().GetSeconds(), "MCP status timestamp")
 
 	nodesReq := &platformv1.ListClusterNodesRequest{}
 	nodesGRPC, err := grpcClient.ListNodes(ctx, nodesReq)

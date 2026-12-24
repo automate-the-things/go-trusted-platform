@@ -2272,6 +2272,17 @@ APT_REFRESH ?= $(eval APT_REFRESH := $$(shell scripts/apt-refresh-key.sh))$(APT_
 # argument is passed so the integration stages take it as the template does.
 APK_INDEX_SUM ?=
 
+# The WAN cache an image build goes through (#2859). APT_PROXY is an apt
+# HTTP proxy (an apt-cacher-ng URL): every Dockerfile that runs apt-get writes
+# it as Acquire::http::Proxy into an apt.conf.d file for that RUN alone. CI
+# passes the runner's DEVCACHE_APT_PROXY when the cache answers. It is passed
+# only when set, so a build without it reaches Debian's mirrors. No image runs
+# npm since the web console left this repository, so there is no npm registry
+# argument.
+APT_PROXY ?=
+APT_PROXY_BUILD_ARG = $(if $(APT_PROXY),--build-arg "APT_PROXY=$(APT_PROXY)")
+IMAGE_CACHE_BUILD_ARGS = $(APT_PROXY_BUILD_ARG)
+
 # GO_BUILD_PROXY, when the caller sets it (CI: <DEVCACHE_GOPROXY>|https://
 # proxy.golang.org), reaches the build only as the BuildKit secret goproxy,
 # read from the exported variable, never as a build argument: BuildKit records
@@ -2286,6 +2297,7 @@ export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
 	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
+	$(APT_PROXY_BUILD_ARG) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
 
@@ -2335,7 +2347,7 @@ docker-build-toolchain:
 	  if [ -n "$${RUNNER_ENVIRONMENT:-}" ] && [ "$$RUNNER_ENVIRONMENT" != github-hosted ]; then \
 	    echo "docker-build-toolchain: no $(TOOLS_IMAGE) on this pool runner; it never downloads trivy or govulncheck (pull it: scripts/ci-image-cache.sh pull tools)" >&2; exit 1; \
 	  fi; \
-	  $(MAKE) --no-print-directory docker-build-tools; \
+	  $(TOOLS_BUILD); \
 	fi; \
 	c=$$(docker create $(TOOLS_IMAGE) /none); \
 	if ! docker cp "$$c:/out" "$$ctx/"; then docker rm -f "$$c" >/dev/null 2>&1 || true; exit 1; fi; \
@@ -2347,7 +2359,13 @@ docker-build-toolchain:
 ## The one target that downloads trivy from github.com; CI pulls the image.
 docker-build-tools: APT_REFRESH := unused
 docker-build-tools:
-	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target tools-bin -t $(TOOLS_IMAGE) .
+	$(TOOLS_BUILD)
+
+# The tools image's build command, for docker-build-tools and inline in
+# docker-build-toolchain (no recursive make there, so `make -n
+# docker-build-toolchain` prints the recipe and runs nothing). The tools stage
+# takes no apt refresh key: APT_REFRESH is passed as unused.
+TOOLS_BUILD = $(DEVCONTAINER_BUILD) $(patsubst APT_REFRESH=%,APT_REFRESH=unused,$(DEVCONTAINER_BUILD_ARGS)) --target tools-bin -t $(TOOLS_IMAGE) .
 
 ## docker-build-modcache: Build the module cache image as $(MODCACHE_IMAGE)
 docker-build-modcache: APT_REFRESH := unused
@@ -3402,11 +3420,33 @@ check-insecure-tls:
 	@echo "$(GREEN)✓ insecure.NewCredentials allowlist check passed$(RESET)"
 
 
+# Scoped lint and vet (#3295) for lane-verify's touched gates: with
+# LINT_BASE / VET_BASE set, the target checks only the packages the commits
+# <base>..<tip> touch and their direct importers (scripts/touched-packages.sh,
+# listed under the tag set the full target uses). The scope is every package
+# (./...) on a go.mod, go.sum, go.work, .golangci*, Makefile or other file
+# no package owns, or when the packages cannot be listed; it is nothing on a
+# docs-only range. With no base both targets check ./..., as CI does. The
+# tip defaults to HEAD; run from a checkout of it.
+LINT_BASE               ?=
+LINT_TIP                ?= HEAD
+VET_BASE                ?=
+VET_TIP                 ?= HEAD
+GO_LINT_PKGS            ?= ./...
+GO_VET_PKGS             ?= ./...
+VET_TAGS                 = $(strip $(BUILD_TAGS) pkcs11 objstore integration)
+
 .PHONY: vet
-## vet: Run go vet on all packages
+## vet: Run go vet on all packages (VET_BASE=<sha> [VET_TIP=<sha>]: only the touched ones)
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@$(GOVET) -tags "$(BUILD_TAGS) pkcs11 objstore integration" ./...
+	@pkgs='$(GO_VET_PKGS)'; \
+	if [ -n '$(VET_BASE)' ]; then \
+		pkgs=$$(TOUCHED_TAGS='$(VET_TAGS)' scripts/touched-packages.sh '$(VET_BASE)' '$(VET_TIP)') || exit 1; \
+		if [ -z "$$pkgs" ]; then echo "$(GREEN)✓ go vet: no Go package touched since $(VET_BASE)$(RESET)"; exit 0; fi; \
+		echo "go vet scope: $$(echo $$pkgs)"; \
+	fi; \
+	$(GOVET) -tags "$(VET_TAGS)" $$pkgs
 	@echo "$(GREEN)✓ go vet complete$(RESET)"
 
 .PHONY: lint-cli
@@ -3424,17 +3464,23 @@ lint-cli:
 	@echo "CLI lint passed — no direct protocol imports found."
 
 .PHONY: lint
-## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment)
+## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
 # GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0); CI's
 # affected-package selection (scripts/ci-affected.py) narrows it on a scoped
-# pull request, every other run lints ./...
-GO_LINT_PKGS ?= ./...
+# pull request, every other run lints ./... . LINT_BASE overrides it with the
+# touched packages ($${pkgs:-...}: empty pkgs = GO_LINT_PKGS).
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
 	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
-	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $(GO_LINT_PKGS); then \
+	@pkgs=; \
+	if [ -n '$(LINT_BASE)' ]; then \
+		pkgs=$$(TOUCHED_TAGS='$(strip $(GO_BUILD_TAGS))' scripts/touched-packages.sh '$(LINT_BASE)' '$(LINT_TIP)') || exit 1; \
+		if [ -z "$$pkgs" ]; then echo "$(GREEN)✓ Linting: no Go package touched since $(LINT_BASE)$(RESET)"; exit 0; fi; \
+		echo "lint scope: $$(echo $$pkgs)"; \
+	fi; \
+	if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $${pkgs:-$(GO_LINT_PKGS)}; then \
 		echo "$(GREEN)✓ Linting complete$(RESET)"; \
 	else \
 		echo "$(RED)$(BOLD)✗ Linting failed with errors$(RESET)"; \
@@ -4022,7 +4068,8 @@ docker-builder-load-amd64:
 		--pull \
 		--progress=plain \
 	 	--platform=linux/amd64 \
-		-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
+		$(IMAGE_CACHE_BUILD_ARGS) \
+	-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
 		-f build/docker/$(APPNAME)-builder/$(DOCKER_BUILDER_DOCKERFILE) .
 
 # U-Boot for the Raspberry Pi factory image (build/docker/uboot-builder):
@@ -4214,7 +4261,7 @@ ipsec-pkcs11-module:
 ## ipsec-module-host: Export the glibc module-host root filesystems (p11-kit 0.26 server + the module) the p11-host apk packages, amd64 and arm64
 ipsec-module-host: ipsec-pkcs11-module
 	@for a in $(IPSEC_ARCHES); do \
-		docker build --platform linux/$$a --build-context module=$(abspath $(IPSEC_WORK_DIR))/$$a \
+		docker build --platform linux/$$a --build-context module=$(abspath $(IPSEC_WORK_DIR))/$$a $(APT_PROXY_BUILD_ARG) \
 			-t $(IPSEC_HOST_IMAGE):$$a build/docker/strongswan-builder/modulehost || exit 1; \
 		cid=$$(docker create --platform linux/$$a $(IPSEC_HOST_IMAGE):$$a /bin/true) || exit 1; \
 		docker export -o $(IPSEC_WORK_DIR)/modulehost-$$a.tar $$cid; rc=$$?; \
@@ -4252,7 +4299,8 @@ docker-builder-load-aarch64:
 		--pull \
 		--progress=plain \
 	    --platform=linux/arm64 \
-		-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):arm64 \
+		$(IMAGE_CACHE_BUILD_ARGS) \
+	-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):arm64 \
 		-f build/docker/$(APPNAME)-builder/$(DOCKER_BUILDER_DOCKERFILE) .
 
 
@@ -4264,6 +4312,7 @@ docker-builder-push:
 			--memory=16g \
 			--platform=linux/amd64,linux/arm64 \
 			--progress=plain \
+			$(IMAGE_CACHE_BUILD_ARGS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:$(APP_VERSION) \
 			-f build/docker/$(APPNAME)-builder/Dockerfile-alpine .; \
@@ -4271,6 +4320,7 @@ docker-builder-push:
 			--memory=16g \
 			--platform=linux/amd64,linux/arm64 \
 			--progress=plain \
+			$(IMAGE_CACHE_BUILD_ARGS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:$(APP_VERSION) \
 			-f build/docker/$(APPNAME)-builder/Dockerfile-debian .; \

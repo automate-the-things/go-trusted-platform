@@ -1300,7 +1300,7 @@ func TestNetworkPhaseConversions(t *testing.T) {
 			VLAN:     100,
 			StaticIP: "198.51.100.100",
 			Gateway:  "198.51.100.1",
-			DNS:      []string{"8.8.8.8"},
+			DNS:      []string{"192.0.2.53"},
 			DHCPPool: &DHCPPoolRequest{
 				Network:    "198.51.100.0/24",
 				RangeStart: "198.51.100.10",

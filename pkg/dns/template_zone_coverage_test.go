@@ -237,7 +237,7 @@ func TestShippedTemplateZonesServeTheirCertificateNames(t *testing.T) {
 // for the purposes of this test. They must differ, so that a record pointing
 // at the wrong network is detectable at all.
 const (
-	testPrivateIPv4 = "10.0.0.10"
+	testPrivateIPv4 = "198.51.100.10"
 	testPublicIPv4  = "203.0.113.10"
 )
 

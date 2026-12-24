@@ -715,7 +715,7 @@ func TestGetProfile_WithStaticIP(t *testing.T) {
 			UseDHCP:  false,
 			StaticIP: "198.51.100.50",
 			Gateway:  "198.51.100.1",
-			DNS:      []string{"198.51.100.2", "8.8.8.8"},
+			DNS:      []string{"198.51.100.2", "192.0.2.53"},
 		},
 	}
 

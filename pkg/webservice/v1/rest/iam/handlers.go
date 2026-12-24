@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -29,6 +30,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -750,14 +752,81 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Fixed members_unavailable reasons, one per class of member-lookup
+// failure. The client sees only these; the backend's own error text, which
+// can name internal services, hosts or records, is logged server-side.
+const (
+	membersLookupTimedOutReason     = "the member lookup timed out"
+	membersLookupRefusedReason      = "the IAM backend refused the member lookup"
+	membersLookupNotFoundReason     = "the IAM backend has no member list for the group"
+	membersBackendUnavailableReason = "the IAM backend is unavailable"
+	membersLookupFailedReason       = "the member lookup failed"
+)
+
 // membersUnavailableReason answers why a group's members could not be
-// listed: the gRPC status message when the error carries one, else the
-// error text.
+// listed: a fixed reason per class of err (an unknown method, its SDK
+// code, its gRPC code, or a context deadline or cancellation), never err's
+// own text.
 func membersUnavailableReason(err error) string {
-	if st, ok := status.FromError(err); ok && st.Message() != "" {
-		return st.Message()
+	// An SDK error carries its category in its own code, which decides over
+	// anything it wraps: a canceled SDK call that wraps a deadline is a
+	// cancellation, an explicit CodeUnknown that wraps a NotFound status is
+	// not proof the group has no member list, and a CodeUnavailable that
+	// wraps an embedded unknown-method error is an unavailable backend.
+	var sdkErr *sdkerrors.QBError
+	if errors.As(err, &sdkErr) {
+		return membersSDKReason(sdkErr.Code)
 	}
-	return err.Error()
+	// The pinned embedded transport does not route IAM.Group/ListMembers:
+	// its UnknownMethodError carries no gRPC status.
+	if isUnknownMethod(err) {
+		return MembersNotListedReason
+	}
+	switch {
+	// Only a deadline's expiry is a timeout: a cancellation, which can come
+	// while the deadline is still ahead, is the generic failure.
+	case errors.Is(err, context.DeadlineExceeded):
+		return membersLookupTimedOutReason
+	case errors.Is(err, context.Canceled):
+		return membersLookupFailedReason
+	}
+	switch status.Code(err) {
+	case codes.DeadlineExceeded:
+		return membersLookupTimedOutReason
+	case codes.Unimplemented:
+		return MembersNotListedReason
+	case codes.NotFound:
+		return membersLookupNotFoundReason
+	case codes.PermissionDenied, codes.Unauthenticated:
+		return membersLookupRefusedReason
+	case codes.Unavailable:
+		return membersBackendUnavailableReason
+	default:
+		return membersLookupFailedReason
+	}
+}
+
+// membersSDKReason is the members_unavailable reason for an SDK error
+// code. A cancellation, an explicit CodeUnknown and every code without a
+// class of its own are the generic failure.
+func membersSDKReason(code sdkerrors.ErrorCode) string {
+	switch code {
+	case sdkerrors.CodeUnimplemented:
+		return MembersNotListedReason
+	case sdkerrors.CodeTimeout:
+		return membersLookupTimedOutReason
+	case sdkerrors.CodeNotFound:
+		return membersLookupNotFoundReason
+	case sdkerrors.CodeForbidden, sdkerrors.CodeUnauthorized:
+		return membersLookupRefusedReason
+	// The codes errclass classes as Unavailable: a connection, transport
+	// or sealed backend is unavailable, as the gRPC status it wraps says.
+	case sdkerrors.CodeUnavailable, sdkerrors.CodeConnection,
+		sdkerrors.CodeTransport, sdkerrors.CodeSealed:
+		return membersBackendUnavailableReason
+	default:
+		return membersLookupFailedReason
+	}
 }
 
 // GroupMemberLister lists a group's members: the IAM SDK's
@@ -784,24 +853,30 @@ func (h *IAMHandlers) groupMembers(ctx context.Context, tenantID, groupID string
 	if !ok {
 		return nil, MembersNotListedReason
 	}
-	return GroupMemberIDs(ctx, lister.ListGroupMembers, tenantID, groupID)
+	ids, unavailable, cause := GroupMemberIDs(ctx, lister.ListGroupMembers, tenantID, groupID)
+	if cause != nil && h.logger != nil {
+		h.logger.Warn("group members unavailable", "reason", unavailable, "error", cause.Error(), "tenant_id", tenantID, "group_id", groupID)
+	}
+	return ids, unavailable
 }
 
 // GroupMemberIDs answers the user IDs of a group's members, or, when they
-// cannot be listed, why. REST and gRPC GetGroup both answer membership
-// through it, so the two transports agree on the same group.
-func GroupMemberIDs(ctx context.Context, list GroupMemberLister, tenantID, groupID string) (ids []string, unavailable string) {
+// cannot be listed, why: a fixed reason for the client, and the lookup's
+// error as cause for the caller to log (it never goes to the client).
+// REST and gRPC GetGroup both answer membership through it, so the two
+// transports agree on the same group.
+func GroupMemberIDs(ctx context.Context, list GroupMemberLister, tenantID, groupID string) (ids []string, unavailable string, cause error) {
 	members, err := list(ctx, tenantID, groupID)
 	if err != nil {
-		return nil, membersUnavailableReason(err)
+		return nil, membersUnavailableReason(err), fmt.Errorf("list members of group %q in tenant %q: %w", groupID, tenantID, err)
 	}
 	if members == nil {
-		return nil, ""
+		return nil, "", nil
 	}
 	for _, m := range members.Members {
 		ids = append(ids, m.UserID)
 	}
-	return ids, ""
+	return ids, "", nil
 }
 
 // GetGroup handles GET /api/v1/iam/tenants/{tenant}/groups/{id}

@@ -305,6 +305,7 @@ func stubBridgeNetlink(t *testing.T) *[]string {
 // fakeZonePorts is an in-memory zonePortClient.
 type fakeZonePorts struct {
 	ports   map[string]*ovs.Port
+	on      map[string]string // port name -> bridge holding it
 	types   map[string]string
 	tags    map[string]int64
 	addErr  error
@@ -313,7 +314,7 @@ type fakeZonePorts struct {
 }
 
 func newFakeZonePorts() *fakeZonePorts {
-	return &fakeZonePorts{ports: map[string]*ovs.Port{}, types: map[string]string{}, tags: map[string]int64{}}
+	return &fakeZonePorts{ports: map[string]*ovs.Port{}, on: map[string]string{}, types: map[string]string{}, tags: map[string]int64{}}
 }
 
 func (f *fakeZonePorts) GetPort(_ context.Context, name string) (*ovs.Port, error) {
@@ -327,9 +328,23 @@ func (f *fakeZonePorts) AddPort(_ context.Context, bridge, name string) (*ovs.Po
 	if f.addErr != nil {
 		return nil, f.addErr
 	}
-	p := &ovs.Port{Name: name}
+	if _, ok := f.ports[name]; ok {
+		return nil, ovs.ErrPortExists
+	}
+	p := &ovs.Port{Name: name, UUID: "uuid-" + name}
 	f.ports[name] = p
+	f.on[name] = bridge
 	return p, nil
+}
+
+func (f *fakeZonePorts) GetBridge(_ context.Context, name string) (*ovs.Bridge, error) {
+	b := &ovs.Bridge{Name: name}
+	for port, on := range f.on {
+		if on == name {
+			b.Ports = append(b.Ports, f.ports[port].UUID)
+		}
+	}
+	return b, nil
 }
 
 func (f *fakeZonePorts) SetInterfaceType(_ context.Context, name, ifType string) error {
