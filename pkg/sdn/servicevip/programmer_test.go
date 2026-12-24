@@ -47,7 +47,10 @@ type fakeBridge struct {
 	// the batch are installed.
 	failFlow func(zoneflows.FlowRule) bool
 
-	addGroupErr, deleteFlowErr, deleteGroupErr, listErr, descErr error
+	addGroupErr, deleteFlowErr, deleteGroupErr, flushErr, listErr, descErr error
+
+	// onFlush sees the zones that are flushed.
+	onFlush func(zone uint16)
 
 	writes int
 }
@@ -170,6 +173,17 @@ func (f *fakeBridge) DeleteGroup(ctx context.Context, _ string, id uint32) error
 	return nil
 }
 
+func (f *fakeBridge) FlushConntrackZone(_ context.Context, _ string, zone uint16) error {
+	f.writes++
+	if f.flushErr != nil {
+		return f.flushErr
+	}
+	if f.onFlush != nil {
+		f.onFlush(zone)
+	}
+	return nil
+}
+
 func (f *fakeBridge) GetGroupDesc(context.Context, string) ([]openflow.GroupDesc, error) {
 	if f.descErr != nil {
 		return nil, f.descErr
@@ -219,7 +233,7 @@ func (f *fakeBridge) actions() map[string]string {
 func (f *fakeBridge) requireSame(t *testing.T, allocator *ct.ZoneAllocator, desired ...Bound) {
 	t.Helper()
 	fresh := newFakeBridge()
-	p, err := NewProgrammer(Deps{Controller: fresh, Groups: fresh, Allocator: allocator, Config: testConfig()})
+	p, err := NewProgrammer(Deps{Controller: fresh, Groups: fresh, Conntrack: fresh, Allocator: allocator, Config: testConfig()})
 	require.NoError(t, err)
 	require.NoError(t, p.Sync(context.Background(), desired))
 	names := func(b *fakeBridge) []string {
@@ -235,7 +249,7 @@ func (f *fakeBridge) requireSame(t *testing.T, allocator *ct.ZoneAllocator, desi
 
 func newTestProgrammer(t *testing.T, bridge *fakeBridge, allocator *ct.ZoneAllocator) *Programmer {
 	t.Helper()
-	p, err := NewProgrammer(Deps{Controller: bridge, Groups: bridge, Allocator: allocator, Config: testConfig()})
+	p, err := NewProgrammer(Deps{Controller: bridge, Groups: bridge, Conntrack: bridge, Allocator: allocator, Config: testConfig()})
 	require.NoError(t, err)
 	return p
 }
@@ -255,10 +269,11 @@ func bound(name, address string, endpoints ...string) Bound {
 
 func TestNewProgrammer_RefusesMissingDependency(t *testing.T) {
 	bridge := newFakeBridge()
-	full := Deps{Controller: bridge, Groups: bridge, Allocator: ct.NewZoneAllocator(nil), Config: testConfig()}
+	full := Deps{Controller: bridge, Groups: bridge, Conntrack: bridge, Allocator: ct.NewZoneAllocator(nil), Config: testConfig()}
 	for name, strip := range map[string]func(*Deps){
 		"controller": func(d *Deps) { d.Controller = nil },
 		"groups":     func(d *Deps) { d.Groups = nil },
+		"conntrack":  func(d *Deps) { d.Conntrack = nil },
 		"allocator":  func(d *Deps) { d.Allocator = nil },
 		"bridge":     func(d *Deps) { d.Config.Bridge = "" },
 	} {
@@ -480,6 +495,7 @@ func TestProgrammer_FailedCleanupIsRetried(t *testing.T) {
 		"list groups":  func(b *fakeBridge) *error { return &b.descErr },
 		"delete flow":  func(b *fakeBridge) *error { return &b.deleteFlowErr },
 		"delete group": func(b *fakeBridge) *error { return &b.deleteGroupErr },
+		"flush zone":   func(b *fakeBridge) *error { return &b.flushErr },
 	} {
 		t.Run(name, func(t *testing.T) {
 			bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
@@ -494,6 +510,41 @@ func TestProgrammer_FailedCleanupIsRetried(t *testing.T) {
 			assert.Empty(t, allocator.Snapshot())
 		})
 	}
+}
+
+// TestProgrammer_FlushesZoneBeforeRelease keeps the conntrack entries of one
+// VRF out of the next that gets its zone: the zone is flushed once nothing
+// adds to it, while it is still reserved, and stays reserved when that fails.
+func TestProgrammer_FlushesZoneBeforeRelease(t *testing.T) {
+	ctx := context.Background()
+	bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
+	p := newTestProgrammer(t, bridge, allocator)
+	kept := bound("web", "198.51.100.10", "192.0.2.11")
+	leaving := bound("api", "198.51.100.11", "192.0.2.12")
+	leaving.VRF = testVRF + 1
+	require.NoError(t, p.Sync(ctx, []Bound{kept, leaving}))
+	zoneKey := fmt.Sprintf("vrf-%d", leaving.VRF)
+	zone, ok := allocator.Lookup(AllocatorOwner, zoneKey)
+	require.True(t, ok)
+
+	bridge.flushErr = errSwitch
+	require.ErrorIs(t, p.Sync(ctx, []Bound{kept}), errSwitch)
+	held, ok := allocator.Lookup(AllocatorOwner, zoneKey)
+	require.True(t, ok, "a zone that was not flushed was released")
+	assert.Equal(t, zone, held)
+
+	var flushed []uint16
+	bridge.flushErr = nil
+	bridge.onFlush = func(id uint16) {
+		flushed = append(flushed, id)
+		_, reserved := allocator.Lookup(AllocatorOwner, zoneKey)
+		assert.True(t, reserved, "the zone was released before the flush")
+		assert.Nil(t, bridge.forward(t, "198.51.100.11", 80), "the service still adds entries")
+	}
+	require.NoError(t, p.Sync(ctx, []Bound{kept}))
+	assert.Equal(t, []uint16{zone}, flushed)
+	_, ok = allocator.Lookup(AllocatorOwner, zoneKey)
+	assert.False(t, ok)
 }
 
 // TestProgrammer_RefusesConflicts refuses what would silently replace

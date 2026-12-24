@@ -76,6 +76,7 @@ var (
 type Deps struct {
 	Controller policy.FlowController
 	Groups     ovs.GroupClient
+	Conntrack  ovs.ConntrackFlusher
 	Allocator  *ct.ZoneAllocator
 	Config     Config
 
@@ -139,6 +140,8 @@ func NewProgrammer(deps Deps) (*Programmer, error) {
 		return nil, fmt.Errorf("%w: flow controller", ErrMissingDependency)
 	case deps.Groups == nil:
 		return nil, fmt.Errorf("%w: group client", ErrMissingDependency)
+	case deps.Conntrack == nil:
+		return nil, fmt.Errorf("%w: conntrack client", ErrMissingDependency)
 	case deps.Allocator == nil:
 		return nil, fmt.Errorf("%w: conntrack zone allocator", ErrMissingDependency)
 	case deps.Config.Bridge == "":
@@ -446,9 +449,16 @@ func (p *Programmer) cleanup(ctx context.Context, bridge *bridgeState) error {
 			errs = append(errs, fmt.Errorf("servicevip: delete group %#x: %w", id, err))
 		}
 	}
-	for name := range p.deps.Allocator.Snapshot() {
+	for name, zone := range p.deps.Allocator.Snapshot() {
 		key, own := strings.CutPrefix(name, AllocatorOwner+"/")
 		if _, used := zones[name]; used || !own {
+			continue
+		}
+		// The next holder of the zone must not find the translations of
+		// this one. A zone that was not flushed stays reserved, and the
+		// next Sync tries again.
+		if err := p.deps.Conntrack.FlushConntrackZone(ctx, p.deps.Config.Bridge, zone); err != nil {
+			errs = append(errs, fmt.Errorf("servicevip: flush conntrack zone %d: %w", zone, err))
 			continue
 		}
 		if err := p.deps.Allocator.Release(ctx, AllocatorOwner, key); err != nil {
