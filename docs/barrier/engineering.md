@@ -1,6 +1,6 @@
 # Barrier Engineering
 
-> **Status: NORMATIVE** · Scope: `pkg/barrier/`, `pkg/app/barrier.go`, `pkg/daemon/commands/serve_barrier_gate.go`, `pkg/api/daemon/initonly.go`, `pkg/api/rest/init_handlers.go`, `pkg/api/daemon/barrier_grpc_service.go`, `pkg/cli/commands/barrier/` · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: `pkg/barrier/`, `pkg/app/barrier.go`, `pkg/daemon/commands/serve_barrier_gate.go`, `pkg/api/daemon/initonly.go`, `pkg/api/rest/init_handlers.go`, `pkg/api/daemon/barrier_grpc_service.go`, `pkg/cli/commands/barrier/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · engineering (this file) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -29,6 +29,8 @@ func NewManager(sdk quicbaassdk.Client, config *Config, logger *slog.Logger) (*M
 func (m *Manager) SyncStatus(ctx context.Context) error
 func (m *Manager) Initialize(ctx context.Context, secret string) error
 func (m *Manager) InitializeShamir(ctx context.Context, secret string, threshold, shares int) (*quicbaassdk.QRDBBarrierInitializeShamirResponse, error)
+func (m *Manager) RegisterOfficer(ctx context.Context, username string, csrPEM []byte) error
+func (m *Manager) Officers(ctx context.Context) ([]string, error)
 func (m *Manager) Unseal(ctx context.Context, secret string) error
 func (m *Manager) UnsealWithShare(ctx context.Context, share string) (*quicbaassdk.QRDBBarrierUnsealShareResponse, error)
 func (m *Manager) Seal(ctx context.Context) error
@@ -79,9 +81,9 @@ Some methods refuse on the cached flags without calling upstream:
 
 | Method | Refuses with | When |
 |---|---|---|
-| `Initialize` | `ErrAlreadyInitialized` | `initialized` is set |
+| `Initialize`, `InitializeShamir` | `ErrAlreadyInitialized` | `initialized` is set |
 | `Unseal` | `ErrNotSealed` | `sealed` is clear |
-| `Seal` | `ErrSealed` | `sealed` is set |
+| `Seal`, `Rekey` | `ErrSealed` | `sealed` is set |
 
 A stale cache therefore produces a wrong refusal rather than a wrong action.
 
@@ -93,8 +95,9 @@ bytes; the share is destroyed upstream once retrieved.
 
 ### Secret handling
 
-`Initialize` and `Unseal` copy the secret into a byte slice for the request and
-wipe it with `secure.Wipe` on return.
+`Initialize`, `InitializeShamir` and `Unseal` copy the secret into a byte slice
+for the request and wipe that slice with `secure.Wipe` on return. The secret
+parameter itself is a Go string, which cannot be wiped.
 
 ## 3. Configuration
 
@@ -103,8 +106,8 @@ The daemon configuration key is `barrier` (`App.BarrierConfig`, `pkg/app/app.go`
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `barrier.seal_strategy` | string | `software` | One of `none`, `passphrase`, `software`, `shamir`, `tpm2`, `pkcs11`; empty is accepted |
-| `barrier.shamir_threshold` | int | `0` | M of M-of-N; `0` means a single key |
-| `barrier.shamir_shares` | int | `0` | N of M-of-N |
+| `barrier.shamir_threshold` | int | `0` | M of M-of-N; with `shamir`, `0` leaves the embedded store's default of 2 |
+| `barrier.shamir_shares` | int | `0` | N of M-of-N; with `shamir`, `0` leaves the embedded store's default of 3 |
 
 The strategy constants in `pkg/barrier/config.go` are `SealStrategyNone`,
 `SealStrategyPassphrase`, `SealStrategySoftware` (alias of passphrase),
@@ -124,7 +127,7 @@ The split rule is `ValidateShamirSplit(threshold, shares)`:
 It is the only copy of the rule. `Config.Validate`, `Manager.InitializeShamir`,
 `Manager.Rekey`, the `barrier` CLI flags (`init-shamir`, `recovery generate`,
 `rekey`) and `platformctl init --barrier-strategy=shamir` all call it. The gRPC
-`Initialize` RPC uses `MinShamirThreshold` to choose between Shamir and
+`Init` RPC uses `MinShamirThreshold` to choose between Shamir and
 single-key mode.
 
 `IsShamir()` is true when both Shamir values are positive. `RequiresCeremony()`
@@ -181,15 +184,20 @@ cancellation, the manager's `WaitReady` and a one-second ticker that calls
 |---|---|
 | `SocketPath` | `/run/platformd.sock` |
 | `SocketMode` | `0660` |
-| `HTTPListenAddr` | `DefaultInitOnlyHTTPAddr`, `127.0.0.1:9446`. No production transport uses that port. |
+| `HTTPListenAddr` | `DefaultInitOnlyHTTPAddr`, `127.0.0.1:9446` |
 | `State` | required — `ErrInitOnlyMissingState` |
+| `Logger` | required — `ErrInitOnlyMissingLogger` |
 | `Init`, `Unseal` | optional; nil answers `503` |
+| `InitAttemptBurst` | 5 |
+| `InitAttemptInterval` | 12 s |
 | `ShutdownTimeout` | 10 s |
 | `UnixHandler` | the same three-route mux as the HTTP listener |
 
 `Start` binds HTTP first, then removes any stale socket and binds the Unix
-socket. Either bind failure is `ErrInitOnlyListenerFailed{Address, Cause}`. A
-failed `chmod` on the socket is logged and does not stop the gate. A second
+socket. `listenUnixSocket` binds it inside a private `0700` directory, sets the
+mode there and only then renames it into place, so the socket is never reachable
+with a wider mode. Any failure, a failed `chmod` included, is
+`ErrInitOnlyListenerFailed{Address, Cause}` and stops the gate. A second
 `Start` returns `ErrInitOnlyAlreadyRunning`, and `Stop` on a stopped server
 returns `ErrInitOnlyNotRunning`. Both listeners use a 5-second
 `ReadHeaderTimeout`.
@@ -209,6 +217,9 @@ The gate's init service:
    `ErrInitInvalidRequest{ErrBarrierInitMissingSecret}`, and a `shamir` quorum
    outside `2 <= threshold <= shares` is
    `ErrInitInvalidRequest{ErrBarrierShamirQuorum}` (both `400`).
+   `validateInitOfficers` then checks the officer set: `ErrBarrierInitOfficers`,
+   `ErrBarrierInitOfficerInvalid` or `ErrBarrierInitOfficerCSRNotPEM`, each
+   inside `ErrInitInvalidRequest` (`400`).
 2. For `shamir`, reads `Manager.Status` (`requireQuorumBarrier`). A registered
    strategy other than `shamir`, or no manager, is
    `ErrInitBarrierConflict{ErrBarrierShamirUnenforceable}` (`409`); a failed
@@ -219,14 +230,16 @@ The gate's init service:
    (`409`).
 4. Calls the quicbaas ceremony backend (`CeremonyBackend.Initialize`) with
    `so_pin`, `user_pin`, a `"M-of-N"` threshold built from `threshold` and
-   `shares` (empty unless both are positive), `hostname`, `sans` and
-   `credential_seal_strategy`. The backend mints the admin bundle from the
+   `shares` (empty unless both are positive), the officers, `hostname`, `sans`
+   and `credential_seal_strategy`. The backend mints the admin bundle from the
    platform CA before the ceremony. The response is retained
    (`newIssuedInit`: digest, caller uid, the admin key in a `pkg/memguard`
    enclave) **before** the barrier step.
 5. Unless the manager already reports initialized, calls `Manager.Initialize(ctx,
-   user_pin)`, or `Manager.InitializeShamir(ctx, user_pin, threshold, shares)`
-   for `shamir`, **using the user PIN as the barrier secret**. An error fails
+   user_pin)`, **using the user PIN as the barrier secret**. For `shamir` it
+   first enrolls each officer not yet enrolled (`enrollBarrierOfficers`), then
+   calls `Manager.InitializeShamir(ctx, user_pin, threshold, shares)`; the Shamir
+   strategy splits the barrier's own key, not the PIN. An error fails
    the request with `ErrBarrierInitFailed{Cause}`, which unwraps to the
    manager's error; the retained response lets an identical retry re-attempt it.
 6. Calls `SyncStatus`. An error is logged as a warning. The response then
@@ -243,7 +256,7 @@ ceremony stays initialized; only an identical Unix-socket retry from the
 issuing uid can finish the barrier step.
 
 The handlers decode with `DisallowUnknownFields`, so a body that carries a field
-the request does not define, such as the removed `barrier_strategy`, is a `400`.
+the request does not define, such as `barrier_strategy`, is a `400`.
 `serviceErrorStatus` maps a service error that wraps `ErrMissingRequiredField`,
 `ErrInvalidRequestBody` or `ErrInitInvalidRequest` to `400`, and
 `ErrInitAlreadyIssued` or `ErrInitBarrierConflict` to `409`. Any other service
@@ -263,7 +276,7 @@ the gate returns `ErrMissingRequiredField{Field: "secret or share"}`, a `400`.
 |---|---|
 | `Init` | `threshold >= 2` → `InitializeShamir(secret, threshold, shares)`, response `SHAMIR` with `threshold`, `shares_total`, `share_count`. Otherwise `Initialize(secret)`, response `SINGLE_KEY`. Neither path has a root token to return; `root_token` (4) is reserved. |
 | `GetStatus` | One `Manager.Status` call fills every field, never the cached flags: `sealed`; `initialized` = `InitializedAt != ""`, as `SyncStatus` decides it; `threshold` and `shares_total` from `ShamirThreshold` and `ShamirTotal`; `initialized_at` parsed as RFC 3339, left unset with a warning log when it does not parse. `strategyToProto` maps the strategy: a non-zero threshold or `shamir` → `SHAMIR`; `passphrase`, `software`, `tpm2`, `pkcs11`, `system-barrier` → `SINGLE_KEY`; anything else `UNSPECIFIED`. `shares_provided` (7) is reserved — upstream status has no share progress. |
-| `Unseal` | When `Config.IsShamir()`, `secret` is submitted as a share and the response carries `sealed`, `shares_provided`, `shares_threshold`. Otherwise a direct unseal. |
+| `Unseal` | When `Config.IsShamir()` (both Shamir values are set), `secret` is submitted as a share and the response carries `sealed`, `shares_provided`, `shares_threshold`. Otherwise a direct unseal. |
 | `Seal` | `Manager.Seal`. |
 | `Rekey` | `Manager.Rekey(threshold, shares)`. `threshold`, `shares_total` and `share_count` come from the SDK rekey response, and the strategy is `strategyToProto("", Threshold)`: `SHAMIR` for the split upstream reports, `UNSPECIFIED` if it reports none. The SDK rekey response has no strategy name; upstream rekey is Shamir-only. |
 
@@ -300,18 +313,21 @@ the quicbaas SDK does not re-export the qrdb seal sentinels — and come out as
 `ErrSealed`, `ErrNotSealed`, `ErrNilSDKClient`, `ErrNilConfig`, `ErrNilContext`,
 `ErrEmptySecret`, `ErrEmptyShare`, `ErrInvalidThreshold`,
 `ErrCeremonyNotSupported`, `ErrEmptyUsername`, `ErrEmptyNonce`,
-`ErrEmptySignature`. Upstream failures are wrapped in `*ManagerError{Op, Err}`,
-which unwraps. `barrier.Code` classifies all of them for every transport
-([§5](#5-barriergrpcservice)).
+`ErrEmptySignature`, `ErrEmptyCSR`. Upstream failures are wrapped in `*ManagerError{Op, Err}`,
+which unwraps. `barrier.Code` classifies them for every transport
+([§5](#5-barriergrpcservice)); `ErrEmptyCSR` has no entry of its own and is
+`Internal`.
 
 The gate's REST handlers use `ErrInitNotPermitted{Current}`,
 `ErrUnsealNotPermitted{Current}`, `ErrBarrierInitServiceUnavailable{}`,
 `ErrBarrierUnsealServiceUnavailable{}`, `ErrInitRateLimited`,
 `ErrInitAlreadyIssued`, `ErrInitInvalidRequest{Err}` and
 `ErrInitBarrierConflict{Err}`. The gate itself adds
-`ErrBarrierGateRequiresApp`, `ErrBarrierGateRequiresSDK`,
+`ErrBarrierGateRequiresApp`,
 `ErrBarrierInitFailed{Cause}`, `ErrBarrierStrategyUnsupported`,
 `ErrBarrierInitMissingSecret`, `ErrBarrierShamirQuorum`,
+`ErrBarrierInitOfficers`, `ErrBarrierInitOfficerInvalid`,
+`ErrBarrierInitOfficerCSRNotPEM`,
 `ErrBarrierShamirUnenforceable` and `ErrBarrierStatusUnavailable`. Request
 validation reuses the REST package's `ErrMissingRequiredField`.
 
@@ -350,7 +366,7 @@ generation: a waiter blocks until the next signal (the gate's one-second
 
 | Kind | Where |
 |---|---|
-| Unit | `pkg/barrier/{manager,config,errors,error_codes}_test.go`, `pkg/app/barrier_cov2_test.go`, `pkg/daemon/commands/serve_barrier_gate{,_unseal}_test.go`, `pkg/api/rest/init_handlers_test.go`, `pkg/app/backends/ceremony_test.go`, `pkg/api/daemon/initonly_test.go`, `pkg/api/daemon/barrier_grpc_service_test.go`, `pkg/cli/commands/barrier/barrier_test.go`, `pkg/tenant/barrier_test.go` |
+| Unit | `pkg/barrier/*_test.go`, `pkg/app/barrier_*_test.go`, `pkg/daemon/commands/serve_barrier_gate{,_unseal}_test.go`, `pkg/api/rest/init_handlers_test.go`, `pkg/app/backends/ceremony_test.go`, `pkg/api/daemon/initonly_test.go`, `pkg/api/daemon/barrier_grpc_service_test.go`, `pkg/cli/commands/barrier/*_test.go`, `pkg/tenant/barrier_test.go` |
 | Integration | `test/integration/barrier_gate/` — `TestM6_WarmBoot_UnsealThenTransitions`: a real daemon and TPM restart sealed, the gate reports `sealed`, and `POST /unseal` releases it. The gate's serve-until-unsealed contract itself is unit-tested by `pkg/daemon/commands/serve_barrier_gate_unseal_test.go` |
 
 Run one package with `make test-pkg PKG=./pkg/barrier/`.

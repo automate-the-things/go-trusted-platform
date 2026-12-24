@@ -50,7 +50,7 @@ Directory structure:
 **Notes:**
 - The vTPM service reads only `ovmf-vars`: it is copied into each bundle's
   NVRAM, and Secure Boot keys are enrolled into that copy
-  (`pkg/vtpm/service.go:236`, `:477`).
+  (`Service.buildBundle` and `Service.setupSecureBoot` in `pkg/vtpm/service.go`).
 - `ovmf-code` and `ovmf-code-secure` are not read by the vTPM service. The
   firmware a VM boots comes from the compute service's own OVMF settings
   (`OVMFCode`, `OVMFCodeSecure` and `OVMFVars` in `pkg/compute/config.go`).
@@ -85,7 +85,7 @@ Supported values:
 
 `secure-boot-keys-dir` is only checked for existence by `Validate`; the service
 reads no keys from it. Every bundle gets freshly generated keys in its own
-`secure-boot-keys/` directory (`pkg/vtpm/service.go:185`):
+`secure-boot-keys/` directory (`Service.setupSecureBoot` in `pkg/vtpm/service.go`):
 
 ```
 {base-dir}/bundles/{id}/secure-boot-keys/
