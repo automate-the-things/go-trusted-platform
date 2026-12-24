@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -333,5 +334,41 @@ func assertAllZero(t *testing.T, data []byte) {
 		if b != 0 {
 			t.Fatalf("buffer byte %d = %#x, want the whole %d-byte buffer zeroed", i, b, len(data))
 		}
+	}
+}
+
+// TestReplaceOwnerOnlyFileKeepsTheOldFileWhenTheWriteFails pins that a write
+// that fails part-way leaves the existing key as it was and no partial file.
+func TestReplaceOwnerOnlyFileKeepsTheOldFileWhenTheWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "module-signing-key.pem")
+	if err := os.WriteFile(path, []byte("previous key"), 0o600); err != nil {
+		t.Fatalf("write previous key: %v", err)
+	}
+	errWrite := errors.New("no space left on device")
+
+	err := replaceOwnerOnlyFile(path, func(w io.Writer) error {
+		if _, err := io.WriteString(w, "partial"); err != nil {
+			t.Fatalf("write partial key: %v", err)
+		}
+		return errWrite
+	})
+	if !errors.Is(err, errWrite) {
+		t.Fatalf("err = %v, want the write failure", err)
+	}
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read previous key: %v", err)
+	}
+	if string(got) != "previous key" {
+		t.Errorf("file = %q, want the previous key", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read directory: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("%d files in the directory, want only the previous key", len(entries))
 	}
 }
