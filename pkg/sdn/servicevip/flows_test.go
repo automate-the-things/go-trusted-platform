@@ -170,7 +170,8 @@ func TestRules_ClusterBalancesReadyEndpoints(t *testing.T) {
 
 	// An endpoint balanced to itself sees the service as its peer.
 	hairpin := findRule(t, rules, 41,
-		"reg5=7,ct_zone=900,dl_type=0x0800,nw_proto=6,nw_src=192.0.2.11,nw_dst=192.0.2.11,tp_dst=8080")
+		"reg5=7,ct_zone=900,ct_state=-inv+trk,dl_type=0x0800,nw_proto=6,"+
+			"ct_nw_dst=198.51.100.10,nw_src=192.0.2.11,nw_dst=192.0.2.11,tp_dst=8080")
 	assert.Equal(t, "set_field:198.51.100.10->ip_src,goto_table:50", hairpin.Actions)
 	pass := findRule(t, rules, 41, "reg5=7,ct_zone=900")
 	assert.Equal(t, "goto_table:50", pass.Actions)
@@ -300,6 +301,37 @@ func TestRules_HeadlessHasNoRules(t *testing.T) {
 	assert.Empty(t, groups)
 }
 
+// TestRules_SharedEndpointKeepsHairpinsApart gives two services one endpoint
+// and target port: no flow of one replaces a different flow of the other.
+func TestRules_SharedEndpointKeepsHairpinsApart(t *testing.T) {
+	for name, addrs := range map[string][3]string{
+		"ipv4": {"198.51.100.10", "198.51.100.11", "192.0.2.11"},
+		"ipv6": {"2001:db8::10", "2001:db8::11", "2001:db8:1::11"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			actions := make(map[flowID]string)
+			hairpins := 0
+			for i, vip := range addrs[:2] {
+				b := bound("web", vip, addrs[2])
+				b.Service.Ports = b.Service.Ports[:1]
+				rules, _, err := Rules(testConfig(), testVRF, b.Service, 900, GroupIDBase+uint32(i))
+				require.NoError(t, err)
+				for _, rule := range rules {
+					if old, ok := actions[idOf(rule)]; ok {
+						assert.Equal(t, old, rule.Actions, rule.Match)
+					}
+					actions[idOf(rule)] = rule.Actions
+					if rule.Priority == prioHairpin && rule.Table == int(testConfig().Tables.Hairpin) {
+						hairpins++
+						assert.Contains(t, rule.Actions, "set_field:"+vip+"->")
+					}
+				}
+			}
+			assert.Equal(t, 2, hairpins)
+		})
+	}
+}
+
 func TestRules_IPv6(t *testing.T) {
 	cfg, svc := testConfig(), testService()
 	svc.Address = netip.MustParseAddr("2001:db8::10")
@@ -319,7 +351,8 @@ func TestRules_IPv6(t *testing.T) {
 	lookup := findRule(t, rules, 40, "reg5=7,dl_type=0x86dd,nw_proto=6,ipv6_dst=2001:db8::10,tp_dst=80")
 	assert.Equal(t, "ct(table=40,zone=900,nat)", lookup.Actions)
 	hairpin := findRule(t, rules, 41,
-		"reg5=7,ct_zone=900,dl_type=0x86dd,nw_proto=17,ipv6_src=2001:db8:1::11,ipv6_dst=2001:db8:1::11,tp_dst=5353")
+		"reg5=7,ct_zone=900,ct_state=-inv+trk,dl_type=0x86dd,nw_proto=17,"+
+			"ct_ipv6_dst=2001:db8::10,ipv6_src=2001:db8:1::11,ipv6_dst=2001:db8:1::11,tp_dst=5353")
 	assert.Equal(t, "set_field:2001:db8::10->ipv6_src,goto_table:50", hairpin.Actions)
 	hairpinReply := findRule(t, rules, 40,
 		"reg5=7,dl_type=0x86dd,nw_proto=17,ipv6_src=2001:db8:1::11,ipv6_dst=2001:db8::10,tp_src=5353")

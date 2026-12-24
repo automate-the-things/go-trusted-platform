@@ -291,3 +291,18 @@ func TestServiceVIP_HairpinReachesOwnService(t *testing.T) {
 	require.Positive(t, answers[svipFirst], "no connection came back to the endpoint: %v", answers)
 	require.Positive(t, answers[svipSecond], "%v", answers)
 }
+
+// TestServiceVIP_HairpinThroughTwoServices has two services share their
+// endpoints: an endpoint reaches itself through the address of each.
+func TestServiceVIP_HairpinThroughTwoServices(t *testing.T) {
+	h := newSVIPHarness(t)
+	h.sync(t,
+		svipService("web", svipAddress, svipFirst, svipSecond),
+		svipService("api", svipOther, svipFirst, svipSecond))
+
+	for _, address := range []string{svipAddress, svipOther} {
+		answers := sampleSVIP(t, "svip-1", address)
+		require.Positive(t, answers[svipFirst], "%s: no connection came back to the endpoint: %v", address, answers)
+		require.Positive(t, answers[svipSecond], "%s: %v", address, answers)
+	}
+}

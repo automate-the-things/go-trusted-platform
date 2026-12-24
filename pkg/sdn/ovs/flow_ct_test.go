@@ -15,6 +15,7 @@ package ovs
 
 import (
 	"context"
+	"encoding/hex"
 	"net"
 	"net/netip"
 	"testing"
@@ -129,6 +130,29 @@ func TestParseMatchString_Conntrack(t *testing.T) {
 		wantBytes, err := want.MarshalBinary()
 		require.NoError(t, err)
 		assert.Equal(t, wantBytes, gotBytes)
+	})
+
+	t.Run("original destination parses, encodes and formats", func(t *testing.T) {
+		for spec, golden := range map[string]string{
+			"ct_nw_dst=198.51.100.10": "0001f204c633640a",
+			"ct_ipv6_dst=2001:db8::a": "0001f61020010db800000000000000000000000a",
+		} {
+			match := openflow.NewMatch()
+			require.NoError(t, parseMatchString(match, spec))
+			data, err := match.MarshalBinary()
+			require.NoError(t, err)
+			assert.Equal(t, golden, hex.EncodeToString(data[4:match.Length]), spec)
+			assert.Equal(t, spec, formatMatchField(match.Fields[0]))
+		}
+	})
+
+	t.Run("invalid original destination", func(t *testing.T) {
+		for _, spec := range []string{
+			"ct_nw_dst=2001:db8::a", "ct_ipv6_dst=198.51.100.10", "ct_nw_dst=198.51.100.0/24",
+			"ct_ipv6_dst=::ffff:198.51.100.10", "ct_nw_dst=",
+		} {
+			require.Error(t, parseMatchString(openflow.NewMatch(), spec), spec)
+		}
 	})
 
 	t.Run("invalid ct_state", func(t *testing.T) {

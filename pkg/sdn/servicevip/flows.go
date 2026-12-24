@@ -66,17 +66,18 @@ type family struct {
 	ethType  string
 	srcMatch string
 	dstMatch string
+	origDst  string
 	srcField string
 	dstField string
 }
 
 var (
 	ipv4 = family{
-		ethType: "0x0800", srcMatch: "nw_src", dstMatch: "nw_dst",
+		ethType: "0x0800", srcMatch: "nw_src", dstMatch: "nw_dst", origDst: "ct_nw_dst",
 		srcField: "ip_src", dstField: "ip_dst",
 	}
 	ipv6 = family{
-		ethType: "0x86dd", srcMatch: "ipv6_src", dstMatch: "ipv6_dst",
+		ethType: "0x86dd", srcMatch: "ipv6_src", dstMatch: "ipv6_dst", origDst: "ct_ipv6_dst",
 		srcField: "ipv6_src", dstField: "ipv6_dst",
 	}
 )
@@ -250,9 +251,11 @@ func (b *builder) addEndpointRules(port Port, endpoint netip.Addr) {
 	b.add(tables.Dispatch, prioHairpinReply,
 		fmt.Sprintf("%s,%s=%s,tp_src=%d", source, b.fam.dstMatch, b.vip, port.TargetPort),
 		fmt.Sprintf("set_field:%s->%s,%s", endpoint, b.fam.dstField, b.lookup(tables.Reply)))
+	// The destination is already the endpoint here. The address the
+	// connection was opened to tells apart services that share the endpoint.
 	b.add(tables.Hairpin, prioHairpin,
-		fmt.Sprintf("%s,%s,%s=%s,%s=%s,tp_dst=%d", b.zoneMatch(), b.transport(port),
-			b.fam.srcMatch, endpoint, b.fam.dstMatch, endpoint, port.TargetPort),
+		fmt.Sprintf("%s,ct_state=-inv+trk,%s,%s=%s,%s=%s,%s=%s,tp_dst=%d", b.zoneMatch(), b.transport(port),
+			b.fam.origDst, b.vip, b.fam.srcMatch, endpoint, b.fam.dstMatch, endpoint, port.TargetPort),
 		fmt.Sprintf("set_field:%s->%s,goto_table:%d", b.vip, b.fam.srcField, tables.Next))
 }
 
