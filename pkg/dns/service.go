@@ -43,7 +43,6 @@ import (
 
 var (
 	ErrZoneAlreadyExists            = errors.New("zone already exists")
-	ErrZoneCreateUnguarded          = errors.New("dns: the zone store has no create-if-absent, so no zone can be created")
 	ErrParsingDomainName            = errors.New("failed to parse FQDN or domain name")
 	ErrInvalidIPAddress             = errors.New("invalid IP address")
 	ErrZoneNotFound                 = errors.New("zone not found")
@@ -58,6 +57,8 @@ var (
 	ErrDNSNotRunning                = errors.New("DNS server is not running")
 	ErrMissingTenantContext         = errors.New("missing tenant context")
 	ErrUnauthorizedZoneAccess       = errors.New("unauthorized: caller tenant does not own this zone")
+
+	errZoneCreateUnguarded = errors.New("dns: the zone store has no create-if-absent, so no zone can be created")
 	ErrInvalidRecordValue           = errors.New("dns: invalid record value")
 	ErrRecordNotFound               = errors.New("dns: record not found")
 	ErrInvalidTTL                   = errors.New("dns: TTL must be 0 to 2147483647 (RFC 2181 §8)")
@@ -1186,7 +1187,7 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 // store, so of parallel creates in any number of processes one succeeds;
 // the create releases its claim when it ends, and from then on the stored
 // zone refuses the name. A store that cannot be read is an error and nothing
-// is saved; one without a guarded create is ErrZoneCreateUnguarded. Save,
+// is saved; one without a guarded create creates no zone. Save,
 // UpdateZone and the record calls still overwrite.
 func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
 	if zone == nil {
@@ -1207,7 +1208,7 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 	// The claim comes before the look-up: whoever holds it is the only
 	// caller, in any process sharing the store, that may save this name.
 	if s.zoneClaims == nil {
-		return ErrZoneCreateUnguarded
+		return errZoneCreateUnguarded
 	}
 	claimed, err := s.zoneClaims.PutIfAbsent(ctx, zoneClaimKey(name), []byte(strconv.FormatUint(id, 10)))
 	if err != nil {

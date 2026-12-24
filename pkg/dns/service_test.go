@@ -2623,7 +2623,7 @@ func TestService_CreateZoneFrom_UnguardedStore(t *testing.T) {
 	unguarded := struct{ quicbaas.Storage }{storage}
 	svc := newCreateTestService(t, NewDatastore(unguarded, logging.DefaultLogger()), "platform")
 
-	assert.ErrorIs(t, svc.CreateZone(ctx, "example.com"), ErrZoneCreateUnguarded)
+	assert.ErrorIs(t, svc.CreateZone(ctx, "example.com"), errZoneCreateUnguarded)
 	count, err := svc.zoneDAO.Count(ctx)
 	require.NoError(t, err)
 	assert.Zero(t, count)
