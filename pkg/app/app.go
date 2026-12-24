@@ -3602,12 +3602,12 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 		return nil, trustedca.CAErrInvalidConfig
 	}
 
-	// Ensure SelectedCA (platform-ca) is properly set when an intermediate CA is configured
-	// If SelectedCA is 0 but there's more than one identity, default to 1 (intermediate)
-	if app.CAConfig.SelectedCA == 0 && len(app.CAConfig.Identity) > 1 {
-		app.Logger.Debug("SelectedCA is 0 but intermediate CA exists, defaulting to 1")
-		app.CAConfig.SelectedCA = 1
+	// The issuing CA is selected-ca; 0 with an intermediate configured is 1.
+	selected, err := resolveSelectedCA(app.CAConfig, 0)
+	if err != nil {
+		return nil, err
 	}
+	app.CAConfig.SelectedCA = selected
 
 	// Get the issuing CA identity (intermediate when SelectedCA > 0)
 	issuingIdentity := app.CAConfig.Identity[app.CAConfig.SelectedCA]
@@ -3625,7 +3625,7 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	}
 
 	// Initialize XKMS service before creating CA
-	_, err := app.initXKMSService(caRoot, soPIN, userPIN)
+	_, err = app.initXKMSService(caRoot, soPIN, userPIN)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
 	}
@@ -3703,11 +3703,13 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 		return nil, trustedca.CAErrInvalidConfig
 	}
 
-	// Set the selected CA index (use intermediate by default if available)
-	app.CAConfig.SelectedCA = initParams.PlatformCA
-	if app.CAConfig.SelectedCA == 0 && len(app.CAConfig.Identity) > 1 {
-		app.CAConfig.SelectedCA = 1
+	// The issuing CA is selected-ca unless the --intermediate flag is above
+	// 0; 0 with an intermediate configured is 1.
+	selected, err := resolveSelectedCA(app.CAConfig, initParams.PlatformCA)
+	if err != nil {
+		return nil, err
 	}
+	app.CAConfig.SelectedCA = selected
 
 	// Get the issuing CA identity (intermediate when SelectedCA > 0)
 	issuingIdentity := app.CAConfig.Identity[app.CAConfig.SelectedCA]
@@ -3725,7 +3727,7 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	}
 
 	// Initialize XKMS service
-	_, err := app.initXKMSService(caRoot, soPIN, userPIN)
+	_, err = app.initXKMSService(caRoot, soPIN, userPIN)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
 	}
@@ -3902,6 +3904,39 @@ func selectIssuingCA(cfg *trustedca.CAConfig, root, intermediate quicbaasca.Trus
 		return intermediate
 	}
 	return root
+}
+
+// ErrSelectedCAOutOfRange is returned when the issuing CA index (the
+// --intermediate flag or certificate-authority.selected-ca) names no
+// configured identity.
+type ErrSelectedCAOutOfRange struct {
+	// Index is the selected index.
+	Index int
+	// Identities is the number of configured identities.
+	Identities int
+}
+
+// Error implements the error interface.
+func (e *ErrSelectedCAOutOfRange) Error() string {
+	return fmt.Sprintf("certificate-authority: selected CA index %d is outside the %d configured identities", e.Index, e.Identities)
+}
+
+// resolveSelectedCA returns the index of the issuing CA identity: flag when
+// it is above 0 (the --intermediate flag), else certificate-authority's
+// selected-ca. Index 0 with more than one identity is 1, the intermediate.
+// An index outside the identities is *ErrSelectedCAOutOfRange.
+func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
+	selected := cfg.SelectedCA
+	if flag > 0 {
+		selected = flag
+	}
+	if selected == 0 && len(cfg.Identity) > 1 {
+		selected = 1
+	}
+	if selected < 0 || selected >= len(cfg.Identity) {
+		return 0, &ErrSelectedCAOutOfRange{Index: selected, Identities: len(cfg.Identity)}
+	}
+	return selected, nil
 }
 
 // mustTCGCA narrows a TrustedCA to its TCGCA interface. The native pkg/ca
