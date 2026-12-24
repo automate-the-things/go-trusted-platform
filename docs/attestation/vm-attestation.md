@@ -3,11 +3,11 @@
 > **Status: REFERENCE** · Last verified: 2026-10-13
 > The `pkg/attestation/vm` attestor and verifier API; [architecture.md](architecture.md) is normative.
 
-VM attestation extends the platform's hardware root of trust into virtual machines using vTPM (virtual TPM) technology. Each VM receives a vTPM with an EK certificate that cryptographically binds it to its host.
+VM attestation extends the platform's hardware root of trust into virtual machines using vTPM (virtual TPM) technology. Each VM receives a vTPM with its own EK certificate.
 
 ## Overview
 
-The VM attestation system enables virtual machines to generate TPM quotes that can be verified by remote parties. The vTPM EK certificate contains the VM-to-host binding in its subject Common Name, enabling verification that a VM is running on an authorized host.
+The VM attestation system enables virtual machines to generate TPM quotes that can be verified by remote parties. A quote is appraised by its signature, the chain of the vTPM EK certificate, its nonce, its PCR values and its age. The subject of the EK certificate is not read, and this package does not check which host a VM runs on.
 
 Package: `pkg/attestation/vm/`
 
@@ -30,18 +30,17 @@ const (
 
 ### VMIdentity
 
-Represents the identity of a VM, linking it to its host.
+Represents the identity of a VM.
 
 ```go
 type VMIdentity struct {
     VMID               string              // Unique identifier for the VM
-    HostID             string              // Host identifier running the VM
     EKCertificate      *x509.Certificate   // vTPM EK certificate
     EKCertificateChain []*x509.Certificate // Intermediate certificates
 }
 ```
 
-The identity is encoded in the EK certificate subject CN with format: `vm:<vmID>@host:<hostID>`
+`VMID` is the instance ID the caller sets in `AttestorConfig.VMID`. It is not taken from the EK certificate, whose subject may be anything.
 
 ### VMQuote
 
@@ -88,7 +87,6 @@ type VerificationResult struct {
     CertificateChainValid bool                // EK certificate chain validity
     PCRsValid             bool                // PCR values match expected
     NonceValid            bool                // Nonce matches expected
-    HostBindingValid      bool                // VM-to-host binding valid
     TimestampValid        bool                // Quote timestamp within range
     VerifiedAt            time.Time           // When verification performed
     Errors                []string            // Errors encountered
@@ -110,7 +108,7 @@ type VMAttestor interface {
     // GenerateQuote generates a TPM quote using the vTPM's AIK/AK.
     GenerateQuote(ctx context.Context, request *QuoteRequest) (*VMQuote, error)
 
-    // GetIdentity returns the VM identity from the vTPM EK certificate.
+    // GetIdentity returns the configured VM ID with the vTPM EK certificate.
     GetIdentity(ctx context.Context) (*VMIdentity, error)
 
     // GetAttestation generates a full attestation including quote and identity.
@@ -163,6 +161,7 @@ attestor := vm.NewVMAttestor(
 
 // Initialize
 cfg := &vm.AttestorConfig{
+    VMID:                 "vm-123",
     VTPMDevicePath:       "/dev/tpmrm0",
     DefaultHashAlgorithm: vm.HashAlgorithmSHA256,
     DefaultPCRIndices:    []int{0, 1, 2, 3, 4, 5, 6, 7},
@@ -186,7 +185,7 @@ if err != nil {
     log.Fatal(err)
 }
 
-fmt.Printf("VM: %s on Host: %s\n", attestation.Identity.VMID, attestation.Identity.HostID)
+fmt.Printf("VM: %s\n", attestation.Identity.VMID)
 ```
 
 ### Verifying Attestations
@@ -201,10 +200,8 @@ verifier := vm.NewVMVerifier(
 
 // Initialize with Platform CA
 cfg := &vm.VerifierConfig{
-    PlatformCACert:     platformCACert,
-    MaxQuoteAge:        300, // 5 minutes
-    RequireHostBinding: true,
-    AllowedHostIDs:     []string{"host-1", "host-2"},
+    PlatformCACert: platformCACert,
+    MaxQuoteAge:    300, // 5 minutes
 }
 if err := verifier.Initialize(ctx, cfg); err != nil {
     log.Fatal(err)
@@ -228,36 +225,20 @@ if result.Status == vm.VerificationStatusVerified {
 }
 ```
 
-### Parsing VM Identity
-
-```go
-// Parse identity from certificate CN
-cn := "vm:vm-123@host:host-456"
-identity, err := vm.ParseCN(cn)
-if err != nil {
-    log.Fatal(err)
-}
-fmt.Printf("VMID: %s, HostID: %s\n", identity.VMID, identity.HostID)
-
-// Format identity as CN
-formatted := identity.FormatCN()
-// Returns: "vm:vm-123@host:host-456"
-```
-
 ## EK Certificate Chain
 
-The vTPM EK certificate chain enables verification of VM identity:
+The vTPM EK certificate chain shows that the quote comes from a vTPM the platform issued a certificate to:
 
 ```
 Platform CA (Root)
     |
     +-- Host EK Certificate (bound to physical TPM)
         |
-        +-- vTPM EK Certificate (bound to VM and host)
+        +-- vTPM EK Certificate (bound to the vTPM)
 ```
 
 The vTPM EK certificate contains:
-- Subject CN: `vm:<vmID>@host:<hostID>`
+- Subject: not used in verification
 - Issuer: Platform CA or intermediate
 - Extensions: TPM-specific OIDs
 
@@ -269,7 +250,6 @@ The vTPM EK certificate contains:
 | Certificate Chain | EK certificate chains to Platform CA |
 | Nonce | Anti-replay nonce matches expected value |
 | PCRs | PCR values match expected golden values |
-| Host Binding | VM is running on an authorized host |
 | Timestamp | Quote is within acceptable age |
 
 ## Configuration
@@ -278,6 +258,7 @@ The vTPM EK certificate contains:
 
 ```go
 type AttestorConfig struct {
+    VMID                 string        // Caller's instance ID, reported by GetIdentity
     VTPMDevicePath       string        // Path to vTPM device
     AIKHandle            uint32        // TPM handle for AIK/AK
     DefaultHashAlgorithm HashAlgorithm // Default hash algorithm
@@ -290,11 +271,9 @@ type AttestorConfig struct {
 
 ```go
 type VerifierConfig struct {
-    PlatformCACert     *x509.Certificate   // Platform CA certificate
-    TrustedRoots       []*x509.Certificate // Additional trusted roots
-    MaxQuoteAge        int64               // Maximum quote age in seconds
-    RequireHostBinding bool                // Require host binding validation
-    AllowedHostIDs     []string            // Allowed host IDs (empty = all)
+    PlatformCACert *x509.Certificate   // Platform CA certificate
+    TrustedRoots   []*x509.Certificate // Additional trusted roots
+    MaxQuoteAge    int64               // Maximum quote age in seconds
 }
 ```
 
@@ -311,8 +290,7 @@ type VerifierConfig struct {
 | `ErrEKCertificateInvalid` | EK certificate is invalid |
 | `ErrCertificateChainInvalid` | Certificate chain validation failed |
 | `ErrSignatureInvalid` | Quote signature is invalid |
-| `ErrHostBindingInvalid` | Host binding check failed |
-| `ErrInvalidVMIdentity` | Invalid VM identity format |
+| `ErrInvalidVMIdentity` | VM identity is missing or has no VM ID |
 | `ErrPCRReadFailed` | Failed to read PCR value |
 | `ErrContextCanceled` | Operation canceled via context |
 
