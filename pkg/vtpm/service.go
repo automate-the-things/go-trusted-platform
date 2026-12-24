@@ -686,8 +686,8 @@ func (s *Service) getBundleLocked(id string) (*Bundle, error) {
 	}
 
 	var manifest Manifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("failed to parse manifest: %v", err)}
+	if err := decodeManifest(data, &manifest, "failed to parse manifest: "); err != nil {
+		return nil, err
 	}
 
 	bundle := &Bundle{
@@ -1078,8 +1078,8 @@ func (s *Service) getTemplateLocked(id string) (*Template, error) {
 	}
 
 	var manifest Manifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("failed to parse manifest: %v", err)}
+	if err := decodeManifest(data, &manifest, "failed to parse manifest: "); err != nil {
+		return nil, err
 	}
 
 	template := &Template{

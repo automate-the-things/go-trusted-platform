@@ -1,0 +1,10 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/authenticode.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print map literal in runSign
+print map literal in runVerify
+
+result map literal in runSign: {input string, output string, success bool, message string}
+result map literal in runVerify: {input string, verified bool, message string, certificate string optional}

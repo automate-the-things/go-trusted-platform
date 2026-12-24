@@ -1,0 +1,88 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print []*sdk/go/services/daemon.ConfigSection
+print []*sdk/go/services/daemon.ServiceInfo
+print map literal in runVersion
+print map literal in runVersion #2
+print pkg/cli/commands.initSummary
+print sdk/go/services/daemon.HealthInfo
+print sdk/go/services/daemon.ServiceInfo
+print sdk/go/services/daemon.StatusInfo
+
+result []*sdk/go/services/daemon.ConfigSection: array of sdk/go/services/daemon.ConfigSection
+result []*sdk/go/services/daemon.ServiceInfo: array of sdk/go/services/daemon.ServiceInfo
+result map literal in runVersion: {client_version string}
+result map literal in runVersion #2: {client object of string, server sdk/go/services/daemon.VersionInfo}
+result pkg/cli/commands.initSummary: pkg/cli/commands.initSummary
+result sdk/go/services/daemon.HealthInfo: sdk/go/services/daemon.HealthInfo
+result sdk/go/services/daemon.ServiceInfo: sdk/go/services/daemon.ServiceInfo
+result sdk/go/services/daemon.StatusInfo: sdk/go/services/daemon.StatusInfo
+
+type pkg/cli/commands.initSummary
+  ceremony_id string omitempty
+  state string
+  initialized_at string(time) omitempty
+  spki_pin string omitempty
+  admin_bundle string
+
+type sdk/go/services/daemon.ComponentHealth
+  name string
+  status string
+  message string omitempty
+
+type sdk/go/services/daemon.ConfigSection
+  section string
+  values object of string
+
+type sdk/go/services/daemon.HealthInfo
+  status string
+  components array of sdk/go/services/daemon.ComponentHealth omitempty
+
+type sdk/go/services/daemon.PlatformInfo
+  hostname string
+  platform_id string
+  version string
+  build_time string
+  git_commit string
+  fips_mode bool
+  system_info sdk/go/services/daemon.SystemInfo omitempty
+  tpm_info sdk/go/services/daemon.TPMInfo omitempty
+
+type sdk/go/services/daemon.ServiceInfo
+  name string
+  type string
+  status string
+  health string
+  uptime_seconds number
+  version string
+
+type sdk/go/services/daemon.StatusInfo
+  status string
+  info sdk/go/services/daemon.PlatformInfo omitempty
+  services array of sdk/go/services/daemon.ServiceInfo omitempty
+
+type sdk/go/services/daemon.SystemInfo
+  os string
+  arch string
+  kernel_version string
+  num_cpus number
+  total_memory_mb number
+  available_memory_mb number
+  uptime_seconds number
+
+type sdk/go/services/daemon.TPMInfo
+  version string
+  manufacturer string
+  firmware_version string
+  is_simulator bool
+  fips_mode bool
+
+type sdk/go/services/daemon.VersionInfo
+  version string
+  build_time string
+  git_commit string
+  go_version string
+  components object of string omitempty

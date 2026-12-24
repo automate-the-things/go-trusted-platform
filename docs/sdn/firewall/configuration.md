@@ -1,13 +1,13 @@
 # Firewall Configuration
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The firewall and NAT gateway service configuration.
 
 The firewall and NAT services are config-driven gateway services: each
 loads when its section is present with `enabled: true`. Policy itself is
 not configured here — it is derived from the
-[zone declarations](../../device-templates.md) and their compiled
-allow/deny matrix.
+[zones](../../architecture/reference-network.md) of the `sdn:` section and
+their compiled allow/deny matrix.
 
 ## Firewall
 
@@ -26,9 +26,10 @@ gateway:
 | `bridge` | string | runtime bridge | OVS bridge carrying the conntrack pipeline |
 
 Everything else — which zone may open connections to which, on which
-VLANs and subnets — comes from the zone matrix. Adding or changing a zone
-and calling `Gateway.ReconcileFirewall` converges the datapath without a
-restart.
+VLANs and subnets — comes from the zone matrix. `gatewayd` reads its zones
+from the configuration once, at start, so a zone change takes a restart of
+the daemon. Code that embeds the gateway with its own zone providers calls
+`Gateway.ReconcileFirewall` to converge the datapath without one.
 
 ## NAT
 
@@ -51,16 +52,21 @@ gateway:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `false` | Load the NAT service |
-| `external-ip` | string | — (required unless `uplinks` is set) | Public IPv4 address SNAT translates to and DNAT accepts on |
-| `port-range-start` / `port-range-end` | uint16 | — (required, start < end) | L4 port range SNAT may allocate from |
+| `external-ip` | string | — (required) | Public IPv4 address SNAT translates to and DNAT accepts on |
+| `port-range-start` / `port-range-end` | uint16 | — (required, non-zero, start < end) | L4 port range SNAT may allocate from |
 | `max-sessions` | int | — (required, > 0) | Session ceiling (validation only; the kernel conntrack table enforces capacity) |
 | `internal-cidr` | string | empty | IPv4 prefix whose egress is source-NATed at start; empty defers SNAT to `EnableSNAT` |
-| `uplink-port` | string | first gateway uplink | OVS port name DNAT ingress matches on (`pkg/sdn/gateway/handlers.go:346`) |
+| `uplink-port` | string | first gateway uplink | OVS port name DNAT ingress matches on |
 | `bridge` | string | runtime bridge | OVS bridge carrying the NAT tables |
-| `uplinks` | list | empty | One SNAT pool per uplink in place of `external-ip`; see below |
-| `static` | list | empty | 1:1 translations, both directions, with hairpin; requires `uplinks` |
+| `uplinks` | list | empty | One SNAT pool per uplink; validated but not applied, see below |
+| `static` | list | empty | 1:1 translations; requires `uplinks`; validated but not applied, see below |
 
-Each `uplinks` entry (`NATUplinkConfig`, `pkg/sdn/gateway/types.go:830`):
+The gateway validates `uplinks` and `static` and checks them against the
+NAT64 pools, but does not hand them to the NAT service, which starts with
+`external-ip` alone. A `nat` section with `uplinks` and no `external-ip`
+passes validation and then fails at start with an invalid external address.
+
+Each `uplinks` entry (`NATUplinkConfig`) has
 `name` (a gateway uplink), `port` (OVS port; defaults to `name`), `addresses`
 (IPv4 addresses or inclusive ranges such as `192.0.2.4-192.0.2.5`),
 optional `port-range-start` / `port-range-end` overriding the NAT-wide range,
@@ -79,15 +85,17 @@ nat, ok := gw.NATService()
 // SNAT
 err := nat.EnableSNAT(ctx, netip.MustParsePrefix("198.18.100.0/24"))
 err  = nat.DisableSNAT(ctx)
-// DNAT: tcp 203.0.113.10:443 → 198.18.100.5:8443
+// DNAT, tcp: 203.0.113.10:443 → 198.18.100.5:8443
 err  = nat.AddDNAT(ctx, "tcp",
         netip.MustParseAddrPort("203.0.113.10:443"),
         netip.MustParseAddrPort("198.18.100.5:8443"))
 err  = nat.RemoveDNAT(ctx, "tcp", netip.MustParseAddrPort("203.0.113.10:443"))
 ```
 
-DNAT protocols are `tcp` and `udp`. All addresses are IPv4 (matching the
-OVS NAT action encoder).
+DNAT protocols are `tcp` and `udp`, and all addresses are IPv4. `AddDNAT`
+needs an uplink port and fails with `ErrEmptyUplink` without one. When
+platformd manages the gateway, its desired state carries the SNAT prefix and
+the DNAT rules, and the gateway makes the running set equal to it.
 
 ## Runtime Dependencies
 
@@ -95,17 +103,16 @@ Both services need live infrastructure the config file cannot carry: the
 OVS client, the flow controller, and the zone providers. The daemon
 injects them via `GatewayConfig.Runtime` (`gateway.GatewayRuntime`, never
 serialized). `gatewayd serve` assembles the runtime from its `sdn:`
-configuration section (OVSDB socket, bridge, zones, networks — see
-`docs/gateway/engineering.md` §5); enabling `firewall` or `nat` without
+configuration section (OVSDB socket, bridge, zones, networks; see
+[engineering.md §5](../../gateway/engineering.md#5-configuration)); enabling `firewall` or `nat` without
 that section fails assembly with `ErrSDNRequiredForService`, and a
-runtime-less `Gateway.Start` fails with `ErrRuntimeMissing` — typed,
-immediate errors rather than a silently inert service.
+`Gateway` without a runtime fails with `ErrRuntimeMissing`.
 
 ## Health
 
 ```go
 fw, ok  := gw.FirewallHealth() // Active, FlowCount, LastReconcile, CTZones
-nh, ok  := gw.NATHealth()      // Active, SNATEnabled, DNATRules, CTZone
+nh, ok  := gw.NATHealth()      // Active, SNATEnabled, DNATRules, CTZone, Uplinks
 ```
 
 ## Inspecting the Datapath
@@ -123,4 +130,4 @@ Firewall flows carry cookie `0xf1be0001…`, NAT flows `0xf1be0002…`.
 
 - [README](./README.md) — overview
 - [Architecture](./architecture.md) — table and flow design
-- [Performance](./performance.md) — tuning
+- [Performance](architecture.md#performance) — tuning

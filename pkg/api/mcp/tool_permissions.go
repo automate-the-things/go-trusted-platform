@@ -724,9 +724,6 @@ func platformToolTable() map[string]string {
 	permissions["platform_daemon_version"] = "platform:read"
 	permissions["platform_daemon_list_services"] = "platform:read"
 	permissions["platform_daemon_get_service"] = "platform:read"
-	permissions["platform_daemon_start_service"] = "platform:write"
-	permissions["platform_daemon_stop_service"] = "platform:write"
-	permissions["platform_daemon_restart_service"] = "platform:write"
 	// GetConfig and ReloadConfig carry the scopes of their gRPC twins
 	// (/platform.v1.PlatformDaemon/GetConfig and /ReloadConfig).
 	permissions["platform_daemon_get_config"] = "platform:read"

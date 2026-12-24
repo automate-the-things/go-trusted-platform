@@ -392,63 +392,6 @@ func (m *MCPAdapter) GetService(ctx context.Context, serviceName string) (*Servi
 	return result, nil
 }
 
-// StartService starts a service via MCP tool call.
-func (m *MCPAdapter) StartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	args := map[string]interface{}{
-		"name": serviceName,
-	}
-
-	var resp mcpServiceActionResponse
-	if err := m.callTool(ctx, "platform_daemon_start_service", args, &resp); err != nil {
-		return nil, err
-	}
-
-	return &ServiceActionResult{
-		Service: resp.Service,
-		Action:  resp.Action,
-		Success: resp.Success,
-		Message: resp.Message,
-	}, nil
-}
-
-// StopService stops a service via MCP tool call.
-func (m *MCPAdapter) StopService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	args := map[string]interface{}{
-		"name": serviceName,
-	}
-
-	var resp mcpServiceActionResponse
-	if err := m.callTool(ctx, "platform_daemon_stop_service", args, &resp); err != nil {
-		return nil, err
-	}
-
-	return &ServiceActionResult{
-		Service: resp.Service,
-		Action:  resp.Action,
-		Success: resp.Success,
-		Message: resp.Message,
-	}, nil
-}
-
-// RestartService restarts a service via MCP tool call.
-func (m *MCPAdapter) RestartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	args := map[string]interface{}{
-		"name": serviceName,
-	}
-
-	var resp mcpServiceActionResponse
-	if err := m.callTool(ctx, "platform_daemon_restart_service", args, &resp); err != nil {
-		return nil, err
-	}
-
-	return &ServiceActionResult{
-		Service: resp.Service,
-		Action:  resp.Action,
-		Success: resp.Success,
-		Message: resp.Message,
-	}, nil
-}
-
 // =============================================================================
 // Protocol Operations
 // =============================================================================
@@ -522,13 +465,6 @@ type mcpServiceInfoResponse struct {
 	StartCount uint64 `json:"startCount"`
 	StopCount  uint64 `json:"stopCount"`
 	LastError  string `json:"lastError,omitempty"`
-}
-
-type mcpServiceActionResponse struct {
-	Service string `json:"service"`
-	Action  string `json:"action"`
-	Success bool   `json:"success"`
-	Message string `json:"message"`
 }
 
 type mcpListProtocolsResponse struct {

@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime"
 	"slices"
 	"strconv"
@@ -72,12 +73,6 @@ var serviceStatusStringMap = map[platformv1.ServiceStatus]string{
 
 // serviceStatusToString converts an atomic int32 service status value to
 // a human-readable string using the protobuf ServiceStatus enum.
-// restServiceRefusalStatus answers ErrServiceNotControllable. The refusal is
-// FailedPrecondition, which the platform webservice REST mapper
-// (protorest.WriteError) sends as 409 Conflict (#665); this server matches it
-// so both REST surfaces answer the same refusal the same way.
-const restServiceRefusalStatus = http.StatusConflict
-
 func serviceStatusToString(rawStatus int32) string {
 	s, ok := serviceStatusStringMap[platformv1.ServiceStatus(rawStatus)]
 	if !ok {
@@ -690,8 +685,8 @@ func (s *RESTServer) SetTPMHandlers(tpm platformv1.TPMServiceServer, guard *rest
 
 // SetServiceControlHandlers mounts the service-control routes
 // (/api/v1/services) behind guard with the scopes the gRPC catalog gives
-// their PlatformDaemon twins: platform:read to list or read a service,
-// platform:write to start, stop or restart one. A nil guard mounts nothing.
+// their PlatformDaemon twins: platform:read to list or read a service.
+// There are no service verbs (row daemon, #3329). A nil guard mounts nothing.
 func (s *RESTServer) SetServiceControlHandlers(guard *restapi.ScopeGuard) error {
 	if guard == nil {
 		return ErrServiceRESTUnavailable{Reason: "no REST scope guard"}
@@ -699,9 +694,6 @@ func (s *RESTServer) SetServiceControlHandlers(guard *restapi.ScopeGuard) error 
 	api := s.catalogGuardedAPI(guard)
 	api.HandleFunc("/services", s.handleListServices).Methods(http.MethodGet)
 	api.HandleFunc("/services/{service}", s.handleGetService).Methods(http.MethodGet)
-	api.HandleFunc("/services/{service}/start", s.handleStartService).Methods(http.MethodPost)
-	api.HandleFunc("/services/{service}/stop", s.handleStopService).Methods(http.MethodPost)
-	api.HandleFunc("/services/{service}/restart", s.handleRestartService).Methods(http.MethodPost)
 	return nil
 }
 
@@ -873,15 +865,40 @@ func (s *RESTServer) handleVersion(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, versionResp)
 }
 
-// handleListServices handles GET /api/v1/services
+// handleListServices handles GET /api/v1/services. The types and statuses
+// query parameters (repeated or comma-separated service names, "tpm", and
+// lower-case status names, "running") filter the list the way the QUIC and
+// MCP handlers' filters do; a value naming no service type or status is
+// 400 (#3429), and so is a query string that does not parse: r.URL.Query
+// drops what it cannot parse, which widened ?types=%ZZ to every service
+// (#3463).
 func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, errServiceListQuery{err: err})
+		return
+	}
+	filter, err := newServiceListFilter(&platformv1.ListServicesRequest{
+		Types:    serviceTypesFromNames(restListFilterNames(query["types"])),
+		Statuses: serviceStatusesFromNames(restListFilterNames(query["statuses"])),
+	})
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	s.service.mu.RLock()
 	defer s.service.mu.RUnlock()
 
 	services := make([]ServiceInfoResponse, 0, len(s.service.services))
 	for name, state := range s.service.services {
 		state.mu.RLock()
-		status := serviceStatusToString(int32(state.observedStatus()))
+		observed := state.observedStatus()
+		if !filter.matches(serviceTypeFromName(name), observed) {
+			state.mu.RUnlock()
+			continue
+		}
+		status := serviceStatusToString(int32(observed))
 
 		var uptime string
 		if !state.startedAt.IsZero() {
@@ -906,6 +923,31 @@ func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) 
 		Count:     len(services),
 		Timestamp: time.Now().UTC(),
 	})
+}
+
+// restListFilterNames splits a list filter's query values, each repeated or
+// comma-separated, into names. An empty name is kept: it names no service
+// type or status, so the filter refuses it rather than widening the list.
+// errServiceListQuery is a GET /api/v1/services query string that does not
+// parse.
+type errServiceListQuery struct {
+	err error
+}
+
+// Error implements the error interface.
+func (e errServiceListQuery) Error() string {
+	return "list services: query: " + e.err.Error()
+}
+
+// Unwrap returns the parse error.
+func (e errServiceListQuery) Unwrap() error { return e.err }
+
+func restListFilterNames(values []string) []string {
+	var names []string
+	for _, v := range values {
+		names = append(names, strings.Split(v, ",")...)
+	}
+	return names
 }
 
 // handleGetService handles GET /api/v1/services/{service}
@@ -942,160 +984,6 @@ func (s *RESTServer) handleGetService(w http.ResponseWriter, r *http.Request) {
 	state.mu.RUnlock()
 
 	s.writeJSON(w, http.StatusOK, svcInfo)
-}
-
-// handleStartService handles POST /api/v1/services/{service}/start
-func (s *RESTServer) handleStartService(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	s.service.mu.RLock()
-	state, exists := s.service.services[serviceName]
-	s.service.mu.RUnlock()
-
-	if !exists {
-		s.writeError(w, http.StatusNotFound, ErrServiceNotFound{ServiceName: serviceName})
-		return
-	}
-	if refusal, owned := processOwned(state.service); owned {
-		s.writeError(w, restServiceRefusalStatus, refusal)
-		return
-	}
-
-	state.mu.Lock()
-	if state.observedStatus() == platformv1.ServiceStatus_SERVICE_STATUS_RUNNING {
-		state.mu.Unlock()
-		s.writeError(w, http.StatusConflict, ErrServiceAlreadyRunning{ServiceName: serviceName})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STARTING))
-	state.lastError = ""
-
-	if err := state.service.Start(r.Context()); err != nil {
-		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
-		state.lastError = err.Error()
-		state.mu.Unlock()
-		s.writeError(w, http.StatusInternalServerError, ErrServiceStartFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_RUNNING))
-	state.startedAt = time.Now()
-	state.startCount.Add(1)
-	state.mu.Unlock()
-
-	s.writeJSON(w, http.StatusOK, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "start",
-		Success: true,
-		Message: "service started successfully",
-	})
-}
-
-// handleStopService handles POST /api/v1/services/{service}/stop
-func (s *RESTServer) handleStopService(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	s.service.mu.RLock()
-	state, exists := s.service.services[serviceName]
-	s.service.mu.RUnlock()
-
-	if !exists {
-		s.writeError(w, http.StatusNotFound, ErrServiceNotFound{ServiceName: serviceName})
-		return
-	}
-	if refusal, owned := processOwned(state.service); owned {
-		s.writeError(w, restServiceRefusalStatus, refusal)
-		return
-	}
-
-	state.mu.Lock()
-	if state.observedStatus() == platformv1.ServiceStatus_SERVICE_STATUS_STOPPED {
-		state.mu.Unlock()
-		s.writeError(w, http.StatusConflict, ErrServiceNotRunning{ServiceName: serviceName})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STOPPING))
-
-	if err := state.service.Stop(r.Context()); err != nil {
-		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
-		state.lastError = err.Error()
-		state.mu.Unlock()
-		s.writeError(w, http.StatusInternalServerError, ErrServiceStopFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STOPPED))
-	state.stopCount.Add(1)
-	state.mu.Unlock()
-
-	s.writeJSON(w, http.StatusOK, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "stop",
-		Success: true,
-		Message: "service stopped successfully",
-	})
-}
-
-// handleRestartService handles POST /api/v1/services/{service}/restart
-func (s *RESTServer) handleRestartService(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	s.service.mu.RLock()
-	state, exists := s.service.services[serviceName]
-	s.service.mu.RUnlock()
-
-	if !exists {
-		s.writeError(w, http.StatusNotFound, ErrServiceNotFound{ServiceName: serviceName})
-		return
-	}
-	if refusal, owned := processOwned(state.service); owned {
-		s.writeError(w, restServiceRefusalStatus, refusal)
-		return
-	}
-
-	ctx := r.Context()
-
-	state.mu.Lock()
-	// Stop if running
-	if state.observedStatus() == platformv1.ServiceStatus_SERVICE_STATUS_RUNNING {
-		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STOPPING))
-		if err := state.service.Stop(ctx); err != nil {
-			state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
-			state.lastError = err.Error()
-			state.mu.Unlock()
-			s.writeError(w, http.StatusInternalServerError, ErrServiceStopFailed{ServiceName: serviceName, Reason: err.Error()})
-			return
-		}
-		state.stopCount.Add(1)
-	}
-
-	// Start
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STARTING))
-	state.lastError = ""
-	if err := state.service.Start(ctx); err != nil {
-		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
-		state.lastError = err.Error()
-		state.mu.Unlock()
-		s.writeError(w, http.StatusInternalServerError, ErrServiceStartFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_RUNNING))
-	state.startedAt = time.Now()
-	state.startCount.Add(1)
-	state.mu.Unlock()
-
-	s.writeJSON(w, http.StatusOK, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "restart",
-		Success: true,
-		Message: "service restarted successfully",
-	})
 }
 
 // handleProtocols handles GET /api/v1/protocols
@@ -1229,14 +1117,6 @@ type ServicesListResponse struct {
 	Services  []ServiceInfoResponse `json:"services"`
 	Count     int                   `json:"count"`
 	Timestamp time.Time             `json:"timestamp"`
-}
-
-// ServiceActionResponse represents a service action result
-type ServiceActionResponse struct {
-	Service string `json:"service"`
-	Action  string `json:"action"`
-	Success bool   `json:"success"`
-	Message string `json:"message"`
 }
 
 // ProtocolStatusResponse represents a protocol's status

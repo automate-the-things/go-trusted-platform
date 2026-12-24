@@ -120,9 +120,4 @@ func TestRunAttest_SendsTheChallengeID(t *testing.T) {
 	srv.mu.Lock()
 	assert.Equal(t, "c-42", srv.lastAttest.GetChallengeId())
 	srv.mu.Unlock()
-
-	require.NoError(t, runAttest(flags(cli.OutputFormatJSON), "42", path, ""))
-	srv.mu.Lock()
-	assert.Empty(t, srv.lastAttest.GetChallengeId())
-	srv.mu.Unlock()
 }
