@@ -1,6 +1,6 @@
 # Component Health — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -36,7 +36,8 @@ timeout**, aggregated into a four-state verdict.
   is still reported as timed out: its answer describes the component at an
   unknown point past where the registry stopped waiting. See §5.
 - The overall verdict is derived, never stored: any unhealthy component makes
-  the system unhealthy; otherwise any degraded component makes it degraded.
+  the system unhealthy; otherwise any degraded component makes it degraded;
+  otherwise it is `unknown` when checks timed out and nothing answered healthy.
 - The probe verdicts are derived from that one sweep, once, in
   `pkg/health/probe.go`, and every transport encodes them ([api.md](api.md) §4):
   - **liveness** consults nothing — the process answering is the proof;
@@ -45,7 +46,8 @@ timeout**, aggregated into a four-state verdict.
     closed registry takes it out;
   - **aggregate** passes only when the overall status is healthy — no
     component unhealthy or degraded. Unknowns do not move the overall status,
-    so healthy components mixed with unknown ones still pass.
+    so healthy components mixed with unknown ones still pass. When every
+    component is unknown the overall status is `unknown` and this verdict fails.
 
 The status vocabulary is **not** this package's. `HealthStatus` is a type alias
 for `quicbaas.HealthCheckStatus`, so healthy/degraded/unhealthy mean the same
@@ -57,13 +59,13 @@ same claim as "the component is broken".
 
 | Alternative | Why it was rejected |
 |---|---|
-| **A single boolean `healthy` for the daemon** | Answers the question nobody asks. An operator paged at 03:00 needs the component name, and a boolean cannot carry it. `SystemHealth` keeps the per-component list and the four counts. |
+| **A single boolean `healthy` for the daemon** | An operator needs the component name, and a boolean cannot carry it. `SystemHealth` keeps the per-component list and the four counts. |
 | **Sequential checks** | Total latency would be the sum of every probe. With a CA probe that reads certificates and an NTP probe that polls a control socket, the health endpoint becomes the slowest thing in the process. `Registry.Check` fans out with a `WaitGroup` and a buffered result channel. |
 | **One shared timeout for the whole sweep** | A single hung checker would consume the budget and starve the rest, so one broken subsystem would blank out the report for all of them. Each check gets its own `context.WithTimeout` from `DefaultTimeout`. |
 | **Three states (healthy / degraded / unhealthy)** | A probe that timed out is not evidence that the component is down; reporting it as `unhealthy` manufactures an outage. `StatusUnknown` keeps "we do not know" distinct from "it is broken", and `calculateOverallStatus` deliberately does **not** let unknowns alone make the system unhealthy. |
 | **Defining a platform-local status enum** | Would fork the stack's health vocabulary and force translation at every boundary. `HealthStatus` is an alias of the quicbaas SDK type, so the values interoperate by construction. |
 | **Reimplementing the liveness/readiness/startup probe primitives here** | The Kubernetes-style probe primitives are the quicbaas SDK's (`quicbaas.HealthChecker`). This package adds only what the shared framework lacks: parallel timeout-bounded sweeps, per-component queries, `Details`-bearing results, aggregate counts, and the platform's three verdicts over this registry (`probe.go`). |
-| **Each transport computing its own probe answer** | That is how it was until #452: QUIC answered liveness with a constant and readiness with a nil-check over wired services, and REST and gRPC had no probe at all, so one daemon gave different answers per transport. `Liveness`, `Readiness` and `Aggregate` are defined once here; a transport only encodes the `Probe`. |
+| **Each transport computing its own probe answer** | One daemon could then give a different answer on each transport. `Liveness`, `Readiness` and `Aggregate` are defined once here; a transport only encodes the `Probe`. |
 | **A push model — components report status when it changes** | A component that has crashed reports nothing, which is indistinguishable from a component that is fine. Pull-on-demand means an unresponsive component is visible as a timeout. |
 | **Letting `Register` overwrite an existing name** | Two subsystems silently sharing a name would erase one of them from every report. `ErrCheckerAlreadyRegistered` makes the collision loud at wiring time. |
 
@@ -104,7 +106,8 @@ Registry.Check(ctx)
     │
     ├── collect into SystemHealth.Components, tally the four counts
     ├── sort components by name (deterministic output)
-    └── calculateOverallStatus → SystemHealth.Status
+    ├── calculateOverallStatus → SystemHealth.Status
+    └── overall not healthy: log one warning per component that is not healthy
 ```
 
 **Nothing is persisted.** Every call re-probes; there is no cache, no
@@ -124,23 +127,27 @@ business, which is exactly why each one is separately timeout-bounded.
 This feature holds no keys, mints no tokens, and makes no tenancy decision. It
 has one security-relevant property, and it is about **disclosure**:
 
-**Health is served to unauthenticated callers, and is shaped for it.** The
-probes — REST `/health`, `/health/live` and `/health/ready` on both listeners,
+**Health is served to callers without a platform token, and is shaped for it.**
+The probes — REST `/health`, `/health/live` and `/health/ready` on both listeners,
 gRPC `Liveness`, `Readiness` and `grpc.health.v1.Health/Check`, the QUIC probe
 opcodes, and the MCP `platform_health`, `platform_liveness` and
 `platform_readiness` tools (mapped to the **empty permission string** in
-`pkg/api/mcp/authz.go`) — answer without a credential, deliberately, so a probe
-never needs one. They carry the overall status only, never a component name.
+`pkg/api/mcp/tool_permissions.go`) — need no token and no permission, so a probe
+never has to hold one. They carry the overall status only, never a component name.
+With `--enable-mtls` the daemon's own TCP and QUIC listeners still require a client
+certificate, for the probes too; the webservice listener does not.
 
-The breakdown is gated — gRPC `GetHealth` needs `platform:read`,
-`/api/v1/platform/health` needs `admin` — with one exception: `/api/v1/health`
-on the daemon's own listener is unauthenticated and lists every component with
-its status and message. `Details` crosses no wire transport today, but it is
-written as public all the same, so a projection that adds it leaks nothing:
+The breakdown is gated — gRPC `GetHealth` needs the permission `platform:read`,
+`/api/v1/platform/health` needs the role `admin` — with one exception:
+`/api/v1/health` on the daemon's own listener has no permission check and lists
+every component with its status and message. `Details` crosses no transport, but
+it is written as public all the same, so a projection that adds it leaks nothing:
 
 - the CA checker publishes the root subject common name and validity window,
 - the QUIC checker publishes the listen address and connection counters,
 - the REST checker publishes the listen address and whether TLS is on,
+- the bridge-address checker publishes the bridges and addresses in conflict or
+  assigned without a probe, and the MAC address that answered for them,
 - the NTP checker publishes stratum, offset, source counts, and any
   advertised NTS-KE server name clients cannot usefully dial — the name, and
   either the address and allow list that refuse it or the resolver's error.
@@ -151,11 +158,12 @@ written as public all the same, so a projection that adds it leaks nothing:
 None of this is secret material, and it is intentionally on the public side of
 the line. **A new checker must not put key material, tokens, tenant
 identifiers, or subject identities into `Details` or `Message`** — that is the boundary, and
-it is enforced by review rather than by code.
+no code enforces it.
 
 The second property is availability: a checker is untrusted code from the
 registry's point of view. It may hang. The per-check timeout is what stops that
-from becoming a denial of service on the health endpoint.
+from becoming a denial of service on the health endpoint. A checker must
+return, never panic ([engineering.md](engineering.md) §5).
 
 For the same reason a checker's answer is trusted only while its budget is
 intact. `executeCheck` waits on the checker and on the deadline together, and
@@ -165,16 +173,10 @@ The branch therefore only records whether an answer arrived; the single
 `checkOutcome` call decides, from that answer and the sampled deadline error,
 and an answer observed past the deadline is recorded as the timeout.
 
-Without that rule a check that overruns its deadline **and then completes** has
-its late answer reported at face value — measured on a loaded host as a 200 ms
-check reporting healthy against a 50 ms deadline (issue #221).
-
-Note the exact scope. A checker that never returns is reported correctly with or
-without this rule: it never sends a result, so the deadline is the only ready
-case. What the rule protects against is the **degrading** component — one slow
-enough to blow its budget, which is reported healthy on a coin flip once it
-finally answers. That is the more common failure in a fleet and the harder one
-to notice.
+Without that rule, a check that overruns its deadline **and then completes**
+could be reported healthy. The rule matters for a component that is slow, not
+for one that hangs: a checker that never returns leaves the deadline as the only
+ready case and is reported as timed out either way.
 
 The conservative direction is deliberate: a genuinely fast check that the
 runtime could not observe in time is reported `unknown`, which says "we do not
@@ -191,7 +193,7 @@ this registry's own surfaces, and it answers from this registry.
 node is not drained from a load balancer. `Check` with an empty service name
 returns that overall verdict. No service names are registered, so any named
 `Check` answers `NOT_FOUND` — deliberately, so an unauthenticated caller cannot
-enumerate the daemon's services (#337).
+enumerate the daemon's services.
 
 | | `pkg/health` registry | `grpc.health.v1` |
 |---|---|---|
@@ -203,14 +205,12 @@ enumerate the daemon's services (#337).
 
 **The two `HealthChecker` interfaces are different types with the same name.**
 `health.HealthChecker` returns a `ComponentHealth`; `daemon.HealthChecker`
-returns only an `error`. This is the single most common confusion in this area,
-and it is recorded here rather than fixed, because collapsing them would force
-either the load balancer path to carry `Details` or the operator path to lose
-them.
+returns only an `error`. They stay separate because one type would force either
+the load balancer path to carry `Details` or the operator path to lose them.
 
-The bridge that does exist runs the other way: a `ManagedService` that
-implements `daemon.HealthCheckable` has its `HealthCheck` called by
-`ServiceHealthChecker.Check`, and a non-nil error downgrades that component to
+A `ManagedService` can also feed the registry. When it implements
+`daemon.HealthCheckable`, the generic `ServiceHealthChecker` calls its
+`HealthCheck`, and a non-nil error downgrades that component to
 **degraded**, not unhealthy — the service is running, it just reported a
 problem.
 
@@ -227,8 +227,8 @@ problem.
   history, no trend, no alerting. Every result is on demand.
 - **It does not persist anything.** No store, no schema, no migration.
 - **It does not know any component.** The concrete checkers live in
-  `pkg/api/daemon/`; this package would compile if every one of them were
-  deleted.
+  `pkg/api/daemon/`. `pkg/health` imports no checker and no daemon package, and
+  must not start to.
 - **It does not restart, repair or degrade anything.** It reports. Service
   lifecycle is the daemon's ([`docs/daemon/`](../daemon/)).
-- **It does not authenticate.** Probes are deliberately unauthenticated; see §5.
+- **It does not authenticate.** Each transport decides who may call it; see §5.

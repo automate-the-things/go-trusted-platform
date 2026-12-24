@@ -1,6 +1,6 @@
 # Security Primitives and Policy Engine — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -9,14 +9,15 @@
 ## 1. This is a cross-cutting section, scoped honestly
 
 `docs/security/` is not one feature. It covers two unrelated package trees that
-happen to be the platform's *local* security machinery, as opposed to the
+are the platform's *local* security machinery, as opposed to the
 security capabilities re-exported from the stack:
 
-| Tree | What is actually there (2026-08-18) | State |
+| Tree | What is there | Used by |
 |---|---|---|
-| `pkg/security/ratelimit/` | Two rate limiters — token bucket and sliding window — behind one `Limiter` interface | Complete, tested (95.6% coverage), **zero importers in this repository** |
-| `pkg/security/validation/` | Input validators and sanitizers — string, numeric, email, URL, IP, CIDR, UUID, XSS, SQL injection, path traversal | Complete, tested (98.7% coverage), **zero importers in this repository** |
-| `pkg/policy/opa/` | An embedded Open Policy Agent engine with six built-in Rego policies and a file watcher | Complete, tested (92.1% coverage), **one importer**: `pkg/sdn/gateway/proxysvc` |
+| `pkg/security/ratelimit/` | Two rate limiters — token bucket and sliding window — behind one `Limiter` interface | The webservice listeners and the `POST /init` attempt budget (§3) |
+| `pkg/security/validation/` | Input validators and sanitizers — string, numeric, email, URL, IP, CIDR, UUID, XSS, SQL injection, path traversal | Nothing: no non-test code imports it (§3) |
+| `pkg/policy/opa/` | An embedded Open Policy Agent engine with eleven built-in Rego policies and a file watcher | The edge proxy, the VPN posture check and the SDN port decider (§4) |
+| `pkg/policy/store/` | The datastore holding Rego modules that load over the built-in ones | `platformd`'s SDN port decider |
 
 **Where the platform's security actually happens is mostly elsewhere**, and this
 document links rather than duplicates:
@@ -41,8 +42,8 @@ Nothing in this folder makes an authentication or an identity decision.
 
 ### The problem
 
-The platform admits workloads and proxies requests on the strength of evidence:
-a TPM quote, an image digest, a set of PCR values, a client identity. Encoding
+The platform admits ports and VPN clients and proxies requests on the strength
+of evidence: a device certificate, a posture report, a client identity. Encoding
 "which evidence is acceptable" as Go conditionals means every policy change is a
 release.
 
@@ -52,7 +53,7 @@ release.
 
 - Policies are **compiled into the binary** (`//go:embed policies/*.rego`) so a
   node with no policy directory still has working defaults.
-- Policies held in the datastore **overlay** both (#2612): the policy store
+- Policies held in the datastore **overlay** both: the policy store
   (`pkg/policy/store`) is the engine's `opa.ModuleSource`, and the engine
   builds a floor from the operator policy directory and the embedded set,
   then lays the stored modules over it by name. A stored module that leaves
@@ -61,9 +62,10 @@ release.
   rebuilds the whole set aside and swaps it only when it compiles.
 - Every evaluation queries two rules in the policy's package: `allow` (the
   decision) and `violations` (the explanation).
-- **When `allow` produces no result, the configured default action applies**,
-  and the platform default is `deny` (`config.DefaultPolicyAction ==
-  DefaultActionDeny`).
+- **When `allow` produces no result, the default action of the engine's
+  configuration applies.** Only the value `allow` permits; an empty value or
+  `deny` denies. Every engine the platform builds passes `deny` or leaves the
+  value empty.
 
 Eleven embedded policies:
 
@@ -81,6 +83,13 @@ Eleven embedded policies:
 | `container_resource_limits.rego` | `container.builtin.resource_limits` | Container resource limits |
 | `sdn_port.rego` | `sdn.port` | SDN port admission from a device certificate's tenant and zone: an undeclared zone is placed in quarantine; a profile's admission zone must be declared and admissible (`pkg/sdn/policy.OPAPortDecider`) |
 
+Three of the eleven have a caller: `proxy_authz` (when a proxy route names it),
+`vpn_posture` and `sdn_port`. The `host`, `vm`, `container`, `image` and
+`quote` policies ship with the engine and no component evaluates them. The
+three `container.builtin.*` policies are evaluated by
+`pkg/compute/container.NewContainerPolicyEvaluator`, which no component
+constructs.
+
 The SDN port decision is asked of `pkg/sdn/policy.PortDecider`, whose
 `OPAPortDecider` evaluates `sdn_port` on this engine; the port state machine
 and the flows it installs stay in Go. `platformd` builds the decider with the
@@ -92,23 +101,23 @@ built, the SDN flow policy is not initialised, and no port is admitted.
 **OPA answers evidence questions; it never answers access questions.** "May
 this principal perform this action on this resource" is the IAM decision, made
 by go-qrdb ABAC through the go-quicbaas PEP (`docs/iam/`). Rego decides whether
-the evidence presented is acceptable: a TPM quote, an image digest, a client
-zone, an attestation outcome, an auth method. That is why `proxy_authz` is given
+the evidence presented is acceptable: a client zone, an attestation outcome, an
+auth method, a client's posture. That is why `proxy_authz` is given
 no roles and a proxy route carries no role requirement — a route's permission is
-its `required-scopes` (#926).
+its `required-scopes`.
 
 ### Alternatives rejected
 
 | Alternative | Why it was rejected |
 |---|---|
 | **Hard-code admission rules in Go** | Every policy change becomes a release, and the rules end up scattered across the packages that enforce them. Rego keeps them in one declarative place, reviewable as text. |
-| **Run OPA as a sidecar** | An admission decision on the boot path cannot depend on another process being up. The engine is in-process and its defaults are in the binary. |
+| **Run OPA as a sidecar** | An admission decision cannot depend on another process being up. The engine is in-process and its defaults are in the binary. |
 | **Ship no default policies** | A node with an empty policy directory would then have nothing to evaluate. `//go:embed` guarantees a floor. |
 | **Let the operator directory be additive only** | Then a broken default could not be replaced without a build. Same-name override is the escape hatch. |
 | **Default to allow when a policy is silent** | An undefined `allow` rule is the commonest Rego mistake. `DefaultPolicyAction` is `deny`, and `proxysvc.NewOPAEvaluator` hard-codes `DefaultAction: "deny"` regardless of configuration. |
 | **Fail open when the engine will not initialise** | `NewOPAEvaluator` returns initialisation errors so the proxy **fails closed at assembly time** rather than denying every request at runtime with an opaque error. |
-| **Use this engine as the platform's token/RBAC decision point** | There is exactly one RBAC decision point in the portfolio, in go-qrdb. This engine does workload admission, attestation-evidence and proxy request-evidence policy — never `scp` claim authorization, and never an access decision. |
-| **Keep SDN port admission as Go conditionals in `pkg/sdn/policy/`** | The admission decision is an evidence question (does this certificate's zone belong to the declared set?), so it is the `sdn_port` policy on this engine (#2612). The port state machine and the flows it installs stay in Go: Rego decides, `pkg/sdn/policy` enforces. |
+| **Use this engine as the platform's token/RBAC decision point** | There is exactly one RBAC decision point in the portfolio, in go-qrdb. This engine does evidence policy — never `scp` claim authorization, and never an access decision. |
+| **Keep SDN port admission as Go conditionals in `pkg/sdn/policy/`** | The admission decision is an evidence question (does this certificate's zone belong to the declared set?), so it is the `sdn_port` policy on this engine. The port state machine and the flows it installs stay in Go: Rego decides, `pkg/sdn/policy` enforces. |
 
 ---
 
@@ -116,23 +125,24 @@ its `required-scopes` (#926).
 
 ### What they are
 
-`pkg/security/ratelimit` and `pkg/security/validation` are two self-contained,
-well-tested, dependency-free libraries. `ratelimit` offers a `Limiter` interface
+`pkg/security/ratelimit` and `pkg/security/validation` are two self-contained
+libraries. `ratelimit` offers a `Limiter` interface
 with `Allow` / `AllowN` / `Wait` / `WaitN` / `Reset` / `ResetAll` / `Close` and
 two implementations. `validation` offers a `Validator` interface, a
 `ValidationResult` accumulator, nine concrete validators, and three sanitizers.
 
 ### Where they are used
 
-**`ratelimit` has three production importers**, all using
+**`ratelimit` is used in two places**, both through
 `TokenBucketLimiter`:
 
 - `pkg/webservice` — every listener gets a per-source token bucket from its
   `rate-limit: {requests-per-second, burst}` block (`pkg/webservice/v1/config.go`,
   `RateLimitConfig`), applied by `rateLimitMiddleware` before any handler
-  (`webserver_v1.go`, #571). An edge listener with no `rate-limit` block gets
+  (`webserver_v1.go`). An edge listener with no `rate-limit` block gets
   `EdgeRateLimitBurst` / `EdgeRateLimitPerSecond` (`edge.go`). A zero
-  `requests-per-second` disables the limiter.
+  or negative `requests-per-second` disables the limiter, and a listener that
+  is not an edge listener and has no block is not limited.
 - `pkg/api/daemon/initonly.go` builds the `POST /init` attempt budget
   (`newInitLimiter`) and hands it to `pkg/api/rest/init_handlers.go`
   (`InitHandlersConfig.InitLimiter`), which refuses an over-budget caller
@@ -142,8 +152,7 @@ two implementations. `validation` offers a `Validator` interface, a
 
 **`validation` is not wired into anything.** No non-test file imports
 `go-trusted-platform/pkg/security/validation`; no handler sanitizes input with
-it. Handlers validate what they validate individually. The package is an
-honest, tested building block awaiting a decision about where it belongs.
+it. Handlers validate their own input.
 
 ### Alternatives rejected
 
@@ -165,20 +174,18 @@ honest, tested building block awaiting a decision about where it belongs.
 | `Validator`, `ValidationResult`, nine validators | `pkg/security/validation/validators.go` | this repo — **unused** |
 | `Sanitizer`, `PathSanitizer`, `SQLSanitizer` | `pkg/security/validation/sanitize.go` | this repo — **unused** |
 | `PolicyEngine` / `PolicyWatcher` interfaces, `OPAEngine`, `FileWatcher`, `WatchedEngine` | `pkg/policy/opa/` | this repo |
-| Seven embedded Rego policies | `pkg/policy/opa/policies/*.rego` | this repo |
+| Eleven embedded Rego policies | `pkg/policy/opa/policies/*.rego` | this repo |
+| `Module`, `Service` — Rego modules in the datastore, the engine's `ModuleSource` | `pkg/policy/store/` | this repo |
 | `PolicyConfig` (`engine`, `policy-dir`, `default-action`) | `pkg/config/attestation.go` | this repo |
 | `OPAEvaluator`, `OPAConfig` — the proxy consumer | `pkg/sdn/gateway/proxysvc/opa.go` | this repo — [`docs/proxy/`](../proxy/) |
 | `CompilePosturePolicy` — the VPN posture consumer, one isolated engine per tenant policy | `pkg/sdn/gateway/services/vpn/tenant_posture.go` | this repo — [`docs/vpn/`](../vpn/) |
+| `OPAPortDecider` — the SDN port admission consumer | `pkg/sdn/policy/` | this repo — [`docs/sdn/`](../sdn/) |
+| `NewContainerPolicyEvaluator` — container policy evaluation; no component constructs it | `pkg/compute/container/policy.go` | this repo |
 | `proxy.PolicyEvaluator` — the seam that keeps `pkg/proxy` free of the OPA runtime | `pkg/proxy/policy.go` | this repo |
 | **The OPA runtime** (`github.com/open-policy-agent/opa/v1`) | third party | **not this repo** |
 | **The RBAC decision point** | go-qrdb, via go-quicbaas | **not this repo** — [`docs/iam/`](../iam/) |
-| **SDN port authentication** | `pkg/sdn/policy/` — a state machine, not OPA | this repo, **different feature** |
+| **SDN port authentication** | `pkg/sdn/policy/` — a state machine that asks `sdn_port` for the admission decision | this repo, **different feature** |
 | **Attestation evidence collection and verification** | `pkg/attestation/` | this repo, **different feature** |
-
-The §R capability rows touched are *"TPM attestation of nodes and workloads"*
-(the engine evaluates the evidence) and the gateway/proxy row (the engine
-evaluates a proxied request's evidence; access is the route's
-`required-scopes`).
 
 ---
 
@@ -206,24 +213,29 @@ evaluates a proxied request's evidence; access is the route's
 5. The result is projected onto the chain's `(allowed, violations, error)`
    contract. **The chain fails closed**: a false decision denies with
    `"opa_denied"`, an evaluation error denies with `"opa_error"`.
-6. Violations are logged and audited server-side, **never returned to the
+6. Violations are logged server-side, **never returned to the
    client**.
 
 ### Policy reload
 
 `FileWatcher` (fsnotify) watches a directory, debounces changes, and invokes an
 `OnPolicyChange(name, content, deleted)` callback. `WatchedEngine` pairs an
-`OPAEngine` with a watcher. `OPAEngine.Reload(ctx)` re-reads the configured
-directory.
+`OPAEngine` with a watcher. `OPAEngine.Reload(ctx)` is `Refresh`: it reads the
+module source, the directory and the embedded set again and swaps the new set
+in when it compiles.
 
-**`proxysvc.OPAEvaluator` does not use the watcher.** Its doc comment is
-explicit: *"Policies are loaded once at startup."* Changing a policy file on a
-running gateway has no effect until restart.
+**No component uses the watcher or calls `Reload` or `Refresh`.**
+`proxysvc.OPAEvaluator` loads its policies once, at startup: changing a policy
+file on a running gateway has no effect until restart. `platformd` reads the
+stored modules once, when it builds the port decider. A tenant's VPN posture
+policy is the exception: it is compiled into a new engine each time the gateway
+receives it (`CompilePosturePolicy`).
 
 ### What is persisted
 
-Nothing. Policies live in the binary and on disk; the engine's store is
-`inmem.New()`; statistics are in-process atomics.
+The modules of `pkg/policy/store`, in the platform store. Everything else is
+in the binary, on disk or in memory: the engine's data store is `inmem.New()`
+and its statistics are in-process atomics.
 
 ---
 
@@ -232,26 +244,18 @@ Nothing. Policies live in the binary and on disk; the engine's store is
 1. **The policy directory is a trust boundary.** Anything in it that parses as
    Rego is compiled and can override an embedded policy of the same name.
    **Write access to that directory is equivalent to write access to the
-   platform's admission rules.** There is no signature check, no checksum
-   allow-list, and no provenance requirement — `PolicyBundle.Checksum` is
-   computed *after* loading, for identification, not for verification.
+   gateway's request policy.** Keep it writable by root only.
+   `PolicyBundle.Checksum` identifies a loaded module; it is not a
+   verification.
 
-2. **Default deny, in two places.** `config.DefaultPolicyAction` is
-   `DefaultActionDeny`, and `proxysvc.NewOPAEvaluator` hard-codes
-   `DefaultAction: "deny"` irrespective of configuration. A policy whose `allow`
-   rule is undefined denies. **`DefaultActionAllow` exists as a valid
-   configuration value** — setting it turns every silent policy into a permit.
-
-3a. **The host packet filter is derived, not authored.** `pkg/sdn/gateway/services/hostfw`
-   renders `inet tp_host` (input policy drop) from the daemons' listener
-   inventory plus declared peers and tunnels — see
-   [`docs/gateway/architecture.md`](../gateway/architecture.md) §The host packet
-   filter. A listener nobody declared is unreachable; the filter is the only
-   control in front of host-addressed traffic, which OVS cannot see.
+2. **Default deny.** `proxysvc.NewOPAEvaluator` hard-codes
+   `DefaultAction: "deny"`; the VPN, SDN port and policy-store engines leave the
+   value empty, which also denies. A policy whose `allow` rule is undefined
+   denies. `attestation.policy.default-action` reaches none of these engines
+   ([engineering.md](engineering.md) §5).
 
 3. **Fail closed at assembly, not at request time.** `NewOPAEvaluator` returns
-   initialisation errors. A gateway with a broken policy does not start; it does
-   not start and deny everything with an opaque error.
+   initialisation errors, so a gateway with a broken policy does not start.
 
 4. **`Evaluate` errors are not decisions.** A nil input, an unknown policy name,
    an uninitialised engine or a Rego evaluation failure returns
@@ -265,28 +269,26 @@ Nothing. Policies live in the binary and on disk; the engine's store is
 
 6. **`EvaluateWithData` writes caller-supplied data into the shared store.**
    Each key becomes a storage path (`/key`), added or replaced in a transaction
-   on the engine's single `inmem` store. **Two concurrent evaluations with
-   different `data` for the same key race.** Use `Evaluate` unless you need
-   external data and can guarantee it is stable.
+   on the engine's single `inmem` store. Use `Evaluate` unless you need
+   external data and it is the same for every evaluation. No component calls
+   `EvaluateWithData`.
 
-7. **The engine is not an access decision point.** It decides workload
-   admission, attestation-evidence acceptance and a proxied request's evidence
-   (zone, attestation, method); access is the IAM decision.
+7. **The engine is not an access decision point.** It decides whether evidence is
+   acceptable: a proxied request's zone, attestation and method, a VPN client's
+   posture, a port's certificate zone. Access is the IAM decision.
    `scp` claim enforcement is the interceptors' job
    ([`docs/daemon/api.md`](../daemon/api.md) §5).
 
-8. **`pkg/security` protects nothing today** because nothing calls it. Do not
-   cite `pkg/security/validation` as the reason an input is safe, or
-   `pkg/security/ratelimit` as the reason an endpoint is throttled.
+8. **`pkg/security/validation` protects nothing**, because nothing calls it. Do
+   not cite it as the reason an input is safe.
 
 9. **`SQLSanitizer` is escaping, not parameterisation.** `EscapeString`,
    `EscapeIdentifier` and `ValidateIdentifier` exist; escaping is strictly worse
    than a bound parameter and should be the last resort, not the pattern.
 
-10. **Daemon key custody: the server key never leaves the keystore (#33).** The
+10. **Daemon key custody: the server key never leaves the keystore.** The
    daemon's mTLS server key is generated and held in the platform CA keystore.
-   The listeners present it through a `crypto.Signer`. Before #33 it was
-   written as a PEM bundle to `/tmp/platformd-integration/tls`.
+   The listeners present it through a `crypto.Signer`.
    - **No admin key is written.** The operator's only admin credential is the
      one-shot `/init` reply ([`docs/bootstrap/cli.md`](../bootstrap/cli.md)
      §1a). Only an `integration`-tagged test build writes a
@@ -298,11 +300,7 @@ Nothing. Policies live in the binary and on disk; the engine's store is
    Detail: [`docs/daemon/architecture.md`](../daemon/architecture.md) §Daemon
    TLS identity and key custody.
 
----
-
-## 7. What this section deliberately does not do
-
-10. **The overlay IPsec key never leaves the PKCS#11 module (#709).** charon
+11. **The overlay IPsec key never leaves the PKCS#11 module.** charon
     (`trusted-platform-strongswan`) authenticates IKEv2 with a P-256 key held
     behind the go-xkms module and signs through `p11-kit-client.so`; no key
     file exists on the node. The boundaries around it:
@@ -317,53 +315,46 @@ Nothing. Policies live in the binary and on disk; the engine's store is
     - *charon runs as `strongswan`* with `CAP_NET_ADMIN` only. It loads its
       plugins, the PKCS#11 provider among them, before dropping root.
     - *Fail closed.* charon `need`s the module host, so it never runs without
-      its key store; the SAs are ESP-required transport policies, so a tunnel
-      that is not established carries nothing; PSK authentication cannot be
-      compiled out, so connections say `auth = pubkey`.
+      its key store. The connections are transport mode with public-key
+      authentication on both ends, and kernel block policies
+      (`pkg/sdn/ipsec.BlockPolicy`) sit below charon's, so tunnel traffic with
+      no established SA is dropped.
     - *The p11-kit version is pinned at 0.26 or newer.* A 0.26 client against
       an older server silently corrupts `CKA_ID` and labels, so the apk
       dependencies, the module-host build and the service start refuse an older
       server. See [`docs/sdn/engineering.md`](../sdn/engineering.md) §9.2 and
       §9.6.
 
+12. **The host packet filter is derived, not authored.** `pkg/sdn/gateway/services/hostfw`
+    renders `inet tp_host` (input policy drop) from the daemons' listener
+    inventory plus declared peers and tunnels — see
+    [`docs/gateway/architecture.md`](../gateway/architecture.md) §The host packet
+    filter. A listener nobody declared is unreachable; the filter is the only
+    control in front of host-addressed traffic, which OVS cannot see.
+
+---
+
+## 7. What this section deliberately does not do
+
 - **It does not authenticate anyone.** [`docs/auth/`](../auth/).
 - **It does not decide RBAC.** There is one decision point and it is in
   go-qrdb. [`docs/iam/`](../iam/).
 - **It does not collect or verify attestation evidence.** It evaluates evidence
   someone else collected. [`docs/attestation/`](../attestation/).
-- **It does not authenticate SDN ports.** That is `pkg/sdn/policy/`, a separate
-  engine. [`docs/sdn/`](../sdn/).
-- **It does not verify policy provenance.** No signing, no allow-list.
-- **It does not hot-reload policies in the shipped consumer.** The watcher
-  exists; `proxysvc` loads once at startup.
-- **It does not expose any API.** No REST route, no gRPC service, no QUIC
+- **It does not run SDN port authentication.** The port state machine is in
+  `pkg/sdn/policy/`; this engine only answers its admission question. [`docs/sdn/`](../sdn/).
+- **It does not hot-reload policies.** The watcher exists and no component
+  uses it (§5).
+- **It does not expose any API of its own.** No REST route, no gRPC service, no QUIC
   opcode, no MCP tool, no CLI verb. [api.md](api.md), [cli.md](cli.md).
 - **It does not sanitize anything**, because nothing imports
   `pkg/security/validation`. §3.
 
 ---
 
-## 8. Corrections against the code
-
-Recorded per `conventions/feature-docs.md` §7 — the code wins.
-
-| Stale statement | Where | Reality (2026-08-18) |
-|---|---|---|
-| A `pkg/security/audit/` package with `AuditEvent`, `AuditLogger`, `logger.go`, `middleware.go`, `audit.NewLogger(...)`, `audit.NewEvent()...Build()` | deleted legacy `docs/security/README.md` | **`pkg/security/audit` does not exist.** `pkg/security` contains exactly two subpackages: `ratelimit` and `validation`. The audit package appears in a stale build coverage log; the source is gone. |
-| `ratelimit.NewTokenBucket(1000, 100)` | deleted legacy `docs/security/README.md` | The constructor is `NewTokenBucketLimiter(config LimitConfig) (*TokenBucketLimiter, error)`. |
-| `ratelimit.NewSlidingWindow(100, time.Minute)` | deleted legacy `docs/security/README.md` | The constructor is `NewSlidingWindowLimiter(config SlidingWindowConfig) (*SlidingWindowLimiter, error)`. |
-| `validation.StripXSS(html)` | deleted legacy `docs/security/README.md` | No such function. The XSS surface is `StripHTML(input string, allowedTags []string) string` and `NewXSSValidator(field string) *XSSValidator`. |
-| `validation.ValidateEmail(email)` | deleted legacy `docs/security/README.md` | No such function. The email surface is `NewEmailValidator(field string) *EmailValidator` implementing `Validator`. |
-| `safe := validation.SanitizePath(input)` (single return) | deleted legacy `docs/security/README.md` | `SanitizePath(path string) (string, error)` returns two values. There is also a method form, `(*PathSanitizer).SanitizePath(input string) (string, error)`. |
-| Coverage "Rate limiting 82%+, Audit 69%+, Validation 86%+" | deleted legacy `docs/security/README.md` | Current build log: ratelimit 95.6%, validation 98.7%, `pkg/policy/opa` 92.1%. Audit is not measured because it does not exist. |
-| The README does not mention `pkg/policy/opa` at all | deleted legacy `docs/security/README.md` | It has two production consumers, the proxy and the VPN posture check. `ratelimit` is also in production use (§3). |
-
----
-
-## 9. Related
+## 8. Related
 
 - [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
-- [`docs/proxy/`](../proxy/) and [`docs/vpn/`](../vpn/) — the production consumers of the OPA engine
-- [`docs/attestation/`](../attestation/) — the evidence the attestation policies evaluate
+- [`docs/proxy/`](../proxy/), [`docs/vpn/`](../vpn/) and [`docs/sdn/`](../sdn/) — the consumers of the OPA engine
+- [`docs/attestation/`](../attestation/) — attestation evidence
 - [`docs/auth/`](../auth/) · [`docs/iam/`](../iam/) — authentication and authorization
-- [`docs/sdn/`](../sdn/) — port authentication, a different engine

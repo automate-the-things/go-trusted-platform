@@ -1,6 +1,6 @@
 # DNS gRPC API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `DNSService` gRPC surface as declared in
 > `pkg/api/grpc/proto/platform_dns.proto`. The cross-transport matrix is
 > [api.md](api.md).
@@ -9,7 +9,7 @@
 |----------|-------|
 | Service | `platform.v1.DNSService` |
 | Port | 10443 |
-| Transport | TCP with TLS (the Unix socket carries the same service, see [api-reference-unix.md](api-reference-unix.md)) |
+| Transport | TCP with TLS (the Unix socket carries the same service, see [api.md](api.md)) |
 | Go package | `github.com/jeremyhahn/go-trusted-platform/sdk/go/gen` (`platformv1`) |
 
 ## Service Definition
@@ -128,10 +128,13 @@ _, err = client.AddRecord(ctx, &platformv1.AddRecordRequest{
 
 Status codes follow [api.md](api.md) §5: `NOT_FOUND` for an unknown zone or
 record (including a zone of another tenant), `INVALID_ARGUMENT` for a malformed request or unsupported record type,
-`PERMISSION_DENIED` for a missing `dns:*` scope, `ALREADY_EXISTS` for
-`CreateZone` or `Register` of a taken name. A refused `CreateZone` leaves the
-stored zone as it was, whichever tenant holds it, and its message carries
-nothing of that zone.
+`PERMISSION_DENIED` for a missing `dns:*` scope. `CreateZone` and `Register`
+answer `ALREADY_EXISTS` for a zone name that is taken. A refused `CreateZone`
+leaves the stored zone as it was, whichever tenant holds it, and its message
+carries nothing of that zone. `Register` also answers `FAILED_PRECONDITION`
+when the configuration does not allow the registration, and
+`INVALID_ARGUMENT` for a malformed FQDN or IP or one that does not fit the
+zone (`registerStatus`).
 
 With no `dns:` section the answer is `UNAVAILABLE` with an `ErrorInfo` detail,
 reason `SERVICE_NOT_CONFIGURED` and metadata `service=dns`. Every method checks
