@@ -1,28 +1,19 @@
-# X10 Lab Validation Runbook — Hardware Offload / 400G
+# Hardware Offload Validation
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
-> The lab runbook for offload and datapath measurements.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> How to measure hardware offload and the datapath on your own hardware.
 
 Concise procedure for validating OVS hardware flow offload and recording
-datapath performance numbers on the X10 mini cluster. Companion to
+datapath performance numbers. Companion to
 [hw-offload.md](./hw-offload.md) (bring-up detail) and the
 `platformctl sdn gateway perf` command
 ([user.md](../../gateway/user.md#measuring-the-datapath)).
 
-> **Written ahead of hardware availability.** The current lab NICs on the
-> X10 minis are 1/10G Intel parts with no tc-flower offload engine —
-> 400G validation requires ConnectX-6 Dx/Lx or ConnectX-7 (or Broadcom
-> Thor2) hardware plus a peer traffic generator. This runbook is the
-> procedure to execute when that hardware lands; every results cell
-> below stays empty until then. **Record measured values only — never
-> projections.**
-
-## 1. Lab prerequisites
+## 1. Prerequisites
 
 - Two nodes with offload-capable NICs cabled back-to-back or through a
-  switch fabric rated for the target line rate (400G validation:
-  ConnectX-7 / QSFP-DD DACs; the X10 minis' onboard NICs cannot carry
-  this test).
+  switch fabric rated for the target line rate. The NICs that offload are
+  in the [support matrix](./hw-offload.md#nic-support-matrix).
 - Kernel config verified on BOTH nodes — run the checks from
   [hw-offload.md §Kernel config](./hw-offload.md#kernel-config) on both.
   `CheckHWOffloadSupport` in `pkg/installer/hwoffload.go` implements the
@@ -44,7 +35,8 @@ devlink dev eswitch set pci/<pcie-addr> mode switchdev
 # 2. Enable OVS offload (declaratively via sdn.ovs.hw-offload, or):
 ovs-vsctl set Open_vSwitch . other_config:hw-offload=true \
                             other_config:tc-policy=none
-systemctl restart openvswitch   # hw-offload is read at vswitchd start
+# then restart ovs-vswitchd with your distribution's service manager:
+# hw-offload is read at vswitchd start
 
 # 3. Attach the uplink + representors to the bridge, then verify
 platformctl sdn gateway perf datapath   # hw_offload_enabled must be true
@@ -89,15 +81,15 @@ platformctl sdn gateway perf flows --count 10000 --batch -o json
 
 **Acceptance criterion:** with steady-state established traffic, ≥ 99%
 of packets must land on hardware-offloaded flows. Compute it from the
-before/after `perf datapath` snapshots: the delta of `hits` attributable
-to `type=offloaded` flows (cross-check with `ethtool -S` representor
-counters — representor RX/TX barely moving while uplink counters race is
-the signature of working offload).
+packet counts `ovs-appctl dpctl/dump-flows -m type=offloaded` and `type=ovs`
+print per flow. `hits` in `perf datapath` is the total and is not split by
+offload; `offloaded_flow_count` counts flows, not packets. Cross-check with the
+`ethtool -S` representor counters: representor RX/TX barely moving while the
+uplink counters race is the signature of working offload.
 
 ## 5. Results template
 
-Measured values only. Leave cells empty until the run is executed on
-real hardware; do not copy numbers from vendor datasheets.
+Record measured values only, never projections or vendor datasheet numbers.
 
 | Run | NIC / fw | Kernel | Profile (gen, flows, MTU) | Offered rate | Achieved rate | % pkts offloaded | dp hits Δ | dp misses Δ | dp lost Δ | CT entries | Notes |
 |-----|----------|--------|---------------------------|--------------|---------------|------------------|-----------|-------------|-----------|------------|-------|

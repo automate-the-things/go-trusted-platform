@@ -1,6 +1,6 @@
 # Fabric API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The Go API of `pkg/sdn/fabric`.
 
 Package `github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fabric`. A Go library: there is no network
@@ -26,8 +26,8 @@ func NewManagerWithDrivers(config *FabricConfig, plan *netplan.Plan, logger *slo
 
 `NewManager` validates the configuration, refuses a nil plan (`ErrNilPlan`) and creates a driver per
 switch from the registered vendor factories; a vendor with no factory fails as `ErrDriverConnect`
-wrapping `ErrDriverNotFound`. The errors are struct types: match them with `errors.As`. `NewManagerWithDrivers` takes caller-supplied drivers
-keyed by switch ID.
+wrapping `ErrDriverNotFound`. The errors are struct types: match them with `errors.As`.
+`NewManagerWithDrivers` takes caller-supplied drivers keyed by switch ID.
 
 | Method | Does |
 |--------|------|
@@ -36,6 +36,11 @@ keyed by switch ID.
 | `ActivatePort` | The class plan: `SetPortAccess` for `bmc`, `SetPortTrunk` otherwise |
 | `QuarantinePort` | `SetPortTrunk([quarantine], native quarantine, 9216)` |
 | `DisablePort` | `DisablePort` on the port and its peers |
+| `SwitchStatus` | Pings the driver; a failed ping is `Connected: false`, not an error |
+| `Close` | Closes every driver and returns the last close error |
+
+`ActivatePort` and `QuarantinePort` act on the MC-LAG peers too. The lifecycle methods do not connect: call
+`ApplyFabric`, or connect the drivers, first.
 
 ## Driver
 
@@ -59,6 +64,32 @@ func DriverFor(cfg SwitchConfig, logger *slog.Logger) (Driver, error)
 An `mtu` of 0 leaves the port MTU as it is; a `native` of 0 means no native VLAN. Every method must be
 idempotent. The Cisco Nexus driver (`pkg/sdn/fabric/nexus`, vendor `cisco-nexus`) reads the port's
 running configuration first and leaves a converged port untouched.
+
+### Writing a driver
+
+A driver is a package under `pkg/sdn/fabric/<vendor>` that implements `Driver` and registers a
+`DriverFactory` from `init`:
+
+```go
+func init() {
+    fabric.RegisterDriver("vendor-name", NewDriver)
+}
+
+func NewDriver(cfg fabric.SwitchConfig, logger *slog.Logger) (fabric.Driver, error)
+```
+
+- The registered name is the value of `vendor` in [`switches[]`](configuration.md#switches).
+- `init` runs only when a binary imports the package, so the program that builds the manager needs a blank
+  import of it.
+- `SetPortTrunk` carries exactly `allowed`, and both port setters bring the port up.
+- Return the driver's own typed errors. The manager wraps an operation failure in `ErrDriverOperation` and a
+  `Connect` failure in `ErrDriverConnect`.
+- `pkg/sdn/fabric/nexus` is the reference: `commands.go` builds the CLI commands, `parser.go` reads the
+  switch output, and `NewDriverWithExecutor` takes an `Executor` so tests run without a switch.
+
+```bash
+go test ./pkg/sdn/fabric/...
+```
 
 ## Types
 

@@ -1,6 +1,6 @@
 # Physical Switch Fabric Management
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The physical switch fabric manager in `pkg/sdn/fabric`.
 
 `pkg/sdn/fabric` programs the platform's physical switches to the
@@ -16,7 +16,7 @@ a VLAN.
 
 | Operation | Effect on every switch |
 |-----------|-----------------------|
-| `ApplyFabric` | Creates one VLAN per zone (named after the zone), the LAGs, the peer-link class on every peer-link port, and each assigned port's class |
+| `ApplyFabric` | Creates one VLAN per zone (named after the zone) and the LAGs, then applies the peer-link class on every peer-link port, and each assigned port's class |
 | `ProvisionPort` | Port becomes a trunk carrying only `provisioning`, native |
 | `ActivatePort(class)` | Port carries its class: allowed VLANs, native VLAN, MTU 9216 |
 | `QuarantinePort` | Port becomes a trunk carrying only `quarantine`, native |
@@ -24,7 +24,8 @@ a VLAN.
 
 The lifecycle operations are applied to the same port on every MC-LAG/vPC peer switch, so a dual-homed
 node's two links stay identical. `ApplyFabric` applies each assigned port only on the switch it is
-listed on. All driver operations are idempotent: a port already in the requested state is not touched.
+listed on. A port already in the requested state is not touched, and neither is a VLAN or port-channel that
+already exists.
 
 ## Port classes
 
@@ -83,4 +84,4 @@ same port classes from the same plan.
 
 - [configuration.md](configuration.md) — the `sdn.fabric` schema and validation
 - [api-reference.md](api-reference.md) — the Go API (`Manager`, `Driver`, types, errors)
-- [adding-drivers.md](adding-drivers.md) — writing a vendor driver
+- [adding-drivers.md](adding-drivers.md) — how to write a vendor driver

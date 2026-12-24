@@ -1,6 +1,6 @@
 # OVS Hardware Offload (tc-flower)
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > OVS hardware flow offload and the `sdn.ovs.hw-offload` key.
 
 Hardware flow offload moves established OVS datapath flows out of the
@@ -63,9 +63,9 @@ zcat /proc/config.gz | grep -E 'CONFIG_(MLX5_ESWITCH|MLX5_CLS_ACT|MLX5_TC_CT|BNX
 `=y` or `=m` is required for each; a missing line or `# ... is not set`
 means that offload stage silently falls back to the kernel software path.
 The same check exists as a library function,
-`installer.CheckHWOffloadSupport` (`pkg/installer/hwoffload.go:95`): it parses
+`installer.CheckHWOffloadSupport` (`pkg/installer/hwoffload.go`): it parses
 `/proc/config.gz`-style content and reports missing symbols, grouped
-core/mlx5/bnxt. No installer step calls it yet, so run the commands above.
+core/mlx5/bnxt. No installer step calls it, so run the commands above.
 
 ## Bring-up order
 
@@ -100,14 +100,20 @@ startup.
 
 3. **Restart ovs-vswitchd** if the value changed on a running system.
    ovs-vswitchd reads `hw-offload` once at startup; platformd logs a
-   prominent warning when it changes the value but never restarts the
+   warning when it changes the value but never restarts the
    daemon itself.
 
-`tc-policy` values:
+   Setting the key to `false`, or removing it, does not clear a value already
+   written. Clear it with
+   `ovs-vsctl remove Open_vSwitch . other_config hw-offload` and restart
+   ovs-vswitchd.
+
+`tc-policy` needs `hw-offload: true` (`ErrTCPolicyWithoutHWOffload`); any value
+but these is refused (`ErrInvalidTCPolicy`):
 
 | Value | Behavior |
 |-------|----------|
-| `none` (default) | Try hardware, fall back to tc software path |
+| `none` (Open vSwitch's own default when the key is empty) | Try hardware, fall back to tc software path |
 | `skip_sw` | Hardware only — flows that cannot offload are dropped from tc (debugging/enforcement) |
 | `skip_hw` | Software only — disables hardware offload while keeping the tc datapath (A/B debugging) |
 
@@ -149,8 +155,6 @@ hardware.
 
 ## Performance numbers
 
-None are published here by design. Throughput/latency/CPS figures depend
-on NIC generation, firmware, and kernel; they will be captured in the
-X10 lab validation report ([x10-lab-validation.md](./x10-lab-validation.md)
-— runbook ready, results table empty until measured on offload-capable
-platform hardware).
+This page publishes none: throughput, latency and connection rate depend on the
+NIC generation, its firmware and the kernel. Measure your own hardware with
+[x10-lab-validation.md](./x10-lab-validation.md).
