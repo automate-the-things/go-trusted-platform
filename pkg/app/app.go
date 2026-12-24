@@ -723,10 +723,10 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 		return nil, err
 	}
 
-	// Initialize the SDN controller (OVS bridge, IPAM pools)
-	// Non-fatal: SDN may not be available during early boot or on non-controller nodes
-	if err := app.initSDN(context.Background()); err != nil {
-		app.Logger.Warnf("SDN initialization deferred: %v", err)
+	// Initialize the SDN controller (OVS bridge, IPAM pools). Runtime
+	// unavailability is deferred; a configuration error is fatal.
+	if err := app.startSDN(context.Background()); err != nil {
+		return nil, err
 	}
 
 	// Starts the embedded DNS server. A configuration this process cannot

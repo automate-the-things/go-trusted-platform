@@ -101,7 +101,10 @@ func TestInitIPAMPools_NoIPAMSectionUsesMemory(t *testing.T) {
 func TestInitIPAMPools_UnknownBackend(t *testing.T) {
 	t.Parallel()
 
-	app := newSDNTestApp(t, &sdn.IPAMConfig{Backend: "redis"})
+	// Validation rejects the name first; the factory lookup is the second
+	// line of defence for a config that skipped Validate.
+	app := newSDNTestApp(t, &sdn.IPAMConfig{})
+	app.SDNConfig.IPAM.Backend = "redis"
 	err := app.initIPAMPools(context.Background())
 	var target sdn.ErrIPAMBackendUnknown
 	if !errors.As(err, &target) || target.Backend != "redis" {
@@ -112,10 +115,50 @@ func TestInitIPAMPools_UnknownBackend(t *testing.T) {
 func TestInitIPAMPools_DHTBackendRemoved(t *testing.T) {
 	t.Parallel()
 
-	app := newSDNTestApp(t, &sdn.IPAMConfig{Backend: "dht"})
+	app := newSDNTestApp(t, &sdn.IPAMConfig{})
+	app.SDNConfig.IPAM.Backend = "dht"
 	var target sdn.ErrIPAMBackendUnknown
 	if err := app.initIPAMPools(context.Background()); !errors.As(err, &target) || target.Backend != "dht" {
 		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+}
+
+// TestStartSDN_DHTBackendIsFatal drives the App.Init SDN step: a removed
+// backend name fails startup with the configuration error, and no
+// allocator is registered in its place.
+func TestStartSDN_DHTBackendIsFatal(t *testing.T) {
+	t.Parallel()
+
+	app := newSDNTestApp(t, &sdn.IPAMConfig{})
+	app.SDNConfig.IPAM.Backend = "dht"
+	app.sdnLinksUp = true // the factory-lookup path, past link bring-up
+	var target sdn.ErrIPAMBackendUnknown
+	if err := app.startSDN(context.Background()); !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if app.ipamAllocator != nil {
+		t.Fatal("no IPAM allocator may be registered after a rejected backend")
+	}
+
+	app = newSDNTestApp(t, &sdn.IPAMConfig{})
+	app.SDNConfig.IPAM.Backend = "dht"
+	if err := app.startSDN(context.Background()); !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("validation path: want ErrIPAMBackendUnknown{dht}, got %v", err)
+	}
+	if app.ipamAllocator != nil {
+		t.Fatal("no IPAM allocator may be registered after a rejected backend")
+	}
+}
+
+// TestStartSDN_RuntimeFailureDeferred keeps runtime unavailability
+// non-fatal: a quicbaas backend without its client logs and continues.
+func TestStartSDN_RuntimeFailureDeferred(t *testing.T) {
+	t.Parallel()
+
+	app := newSDNTestApp(t, &sdn.IPAMConfig{Backend: "quicbaas"})
+	app.sdnLinksUp = true
+	if err := app.startSDN(context.Background()); err != nil {
+		t.Fatalf("runtime failure must be deferred, got %v", err)
 	}
 }
 

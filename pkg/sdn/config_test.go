@@ -122,6 +122,21 @@ func TestValidate_IPAM_PoolShape(t *testing.T) {
 	require.ErrorIs(t, c.Validate(), sdn.ErrInvalidPoolName{})
 }
 
+// TestValidate_IPAM_Backend accepts the backends platformd builds and
+// rejects any other name at validation, including the removed "dht".
+func TestValidate_IPAM_Backend(t *testing.T) {
+	for _, name := range []string{"", "memory", "quicbaas"} {
+		c := minValidConfig()
+		c.IPAM = &sdn.IPAMConfig{Backend: name}
+		require.NoError(t, c.Validate(), "backend %q", name)
+	}
+	for _, name := range []string{"dht", "redis"} {
+		c := minValidConfig()
+		c.IPAM = &sdn.IPAMConfig{Backend: name}
+		require.ErrorIs(t, c.Validate(), sdn.ErrIPAMBackendUnknown{Backend: name})
+	}
+}
+
 // TestValidate_IPAM_ExplicitPools accepts a public block and an overlay
 // subnet carved from the tenant default range.
 func TestValidate_IPAM_ExplicitPools(t *testing.T) {
