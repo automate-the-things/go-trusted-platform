@@ -441,7 +441,7 @@ resp, err := client.GetStatus(ctx, req)
 - [gRPC Documentation](https://grpc.io/docs/)
 - [Protocol Buffers v3](https://protobuf.dev/)
 - [gRPC-Go](https://github.com/grpc/grpc-go)
-- [go-trusted-platform Documentation](../../docs/)
+- [go-trusted-platform Documentation](../../../docs/)
 
 ## Contributing
 
