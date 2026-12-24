@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
@@ -80,6 +81,13 @@ func handleServiceErr(responseWriter response.HttpWriter, w http.ResponseWriter,
 	var noMatch device.ErrNoMatchingConfig
 	if errors.As(err, &noMatch) {
 		responseWriter.Error404(w, r, err)
+		return
+	}
+
+	// The request names a tenant that is not the caller's.
+	var foreignTenant tenant.ErrTenantForbidden
+	if errors.As(err, &foreignTenant) {
+		responseWriter.Error403(w, r, err, nil)
 		return
 	}
 

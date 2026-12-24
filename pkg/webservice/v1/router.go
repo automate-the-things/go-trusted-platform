@@ -539,6 +539,7 @@ func (v1Router *Router) deviceRoutes() {
 			templateService,
 			profileService,
 			deviceService,
+			device.WithTemplateCaller(device.SessionTemplateCaller(v1Router.restHandlerRegistry.TenantID())),
 		)
 	}
 

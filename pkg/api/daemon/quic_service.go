@@ -51,6 +51,8 @@ type QUICServiceHandler struct {
 	vtpmService    vtpm.VTPMService
 	deviceService  device.DeviceService
 	profileService device.DeviceProfileService
+	// deviceSystemTenantID is the operating tenant deviceGRPC is built with.
+	deviceSystemTenantID string
 	// templateService backs the device template sub-opcodes through
 	// deviceGRPC.
 	templateService device.DeviceTemplateService
@@ -432,6 +434,13 @@ func (h *QUICServiceHandler) SetDeviceProfileService(svc device.DeviceProfileSer
 // construction.
 func (h *QUICServiceHandler) SetDeviceTemplateService(svc device.DeviceTemplateService) {
 	h.templateService = svc
+	h.rebuildDeviceGRPC()
+}
+
+// SetDeviceSystemTenant sets the platform's operating (system) tenant for the
+// device operations, see WithDeviceSystemTenant.
+func (h *QUICServiceHandler) SetDeviceSystemTenant(tenantID string) {
+	h.deviceSystemTenantID = tenantID
 	h.rebuildDeviceGRPC()
 }
 

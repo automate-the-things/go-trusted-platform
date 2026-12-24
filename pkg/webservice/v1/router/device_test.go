@@ -16,6 +16,7 @@ package router
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -471,6 +472,45 @@ func TestRegisterRoutes_MountsTheTemplateRoutes(t *testing.T) {
 		"POST /device/profiles/{id:[0-9]+}/unassign",
 	} {
 		assert.True(t, operator[route], "%s is not registered", route)
+	}
+}
+
+// scopeListAuthorizer is a ScopeAuthorizer whose caller holds the listed scopes.
+type scopeListAuthorizer []string
+
+func (a scopeListAuthorizer) RequireScope(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !slices.Contains(a, scope) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// TestRegisterRoutes_CreateProfileFromTemplateNeedsReadToo verifies the route
+// takes device:read, which reads the template, as well as device:write.
+func TestRegisterRoutes_CreateProfileFromTemplateNeedsReadToo(t *testing.T) {
+	tests := map[string]struct {
+		scopes []string
+		want   int
+	}{
+		"write only":     {[]string{deviceWriteScope}, http.StatusForbidden},
+		"read only":      {[]string{deviceReadScope}, http.StatusForbidden},
+		"read and write": {[]string{deviceReadScope, deviceWriteScope}, http.StatusOK},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := newTestDeviceRouter(t, &MockMTLSMiddleware{}, &MockDeviceRestHandler{}, &MockDeviceCRUDHandler{})
+			r.SetScopeAuthorizer(scopeListAuthorizer(tt.scopes))
+			m := mux.NewRouter()
+			r.RegisterRoutes(m)
+			rec := httptest.NewRecorder()
+			m.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/device/templates/7/create-profile", nil))
+			assert.Equal(t, tt.want, rec.Code)
+		})
 	}
 }
 

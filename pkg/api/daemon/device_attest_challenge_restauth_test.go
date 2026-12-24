@@ -61,7 +61,7 @@ func TestDaemonRESTDeviceAttest_ChallengeKeepsTheBearerTenant(t *testing.T) {
 	}{
 		{"webservice router", true, func(s *RESTServer, svc *DeviceGRPCService) error {
 			return s.SetDeviceRouterHandlers(logging.DefaultLogger(), routeTableDeviceService{}, deviceRESTProfiles{},
-				routeTableDeviceTemplates{}, svc, guard)
+				routeTableDeviceTemplates{}, svc, guard, testOperatingTenant)
 		}},
 		{"device facade", false, func(s *RESTServer, svc *DeviceGRPCService) error {
 			return s.SetDeviceHandlers(routeTableDevices{}, routeTableProfiles{}, svc, guard)

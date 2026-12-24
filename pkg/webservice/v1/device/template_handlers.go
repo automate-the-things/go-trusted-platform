@@ -14,6 +14,7 @@
 package device
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
@@ -55,6 +57,33 @@ type TemplateHandler struct {
 	// deviceService resolves a registered device for assign-by-device_id;
 	// nil disables that path with a 500, never a silent fall-through.
 	deviceService device.DeviceService
+	// caller resolves who asks for a profile from a template.
+	caller func(context.Context) device.TemplateCaller
+}
+
+// TemplateHandlerOption configures a TemplateHandler.
+type TemplateHandlerOption func(*TemplateHandler)
+
+// WithTemplateCaller sets how the handler resolves the caller of
+// CreateProfileFromTemplate. The default is SessionTemplateCaller with no
+// operating tenant, which holds every session to its own tenant.
+func WithTemplateCaller(caller func(context.Context) device.TemplateCaller) TemplateHandlerOption {
+	return func(h *TemplateHandler) { h.caller = caller }
+}
+
+// SessionTemplateCaller resolves the caller from the platform token or IAM
+// session the webservice middleware stored. systemTenantID is the platform's
+// operating tenant, whose callers may use any tenant's templates.
+func SessionTemplateCaller(systemTenantID string) func(context.Context) device.TemplateCaller {
+	return func(ctx context.Context) device.TemplateCaller {
+		if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return device.NewTemplateCaller(authCtx.TenantID, true, systemTenantID)
+		}
+		if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+			return device.NewTemplateCaller(session.TenantID(), true, systemTenantID)
+		}
+		return device.NewTemplateCaller("", false, systemTenantID)
+	}
 }
 
 // NewTemplateHandler creates a new TemplateHandler. deviceService may be nil
@@ -66,14 +95,20 @@ func NewTemplateHandler(
 	templateService device.DeviceTemplateService,
 	profileService device.DeviceProfileService,
 	deviceService device.DeviceService,
+	opts ...TemplateHandlerOption,
 ) TemplateCRUDHandler {
-	return &TemplateHandler{
+	h := &TemplateHandler{
 		logger:          logger,
 		responseWriter:  responseWriter,
 		templateService: templateService,
 		profileService:  profileService,
 		deviceService:   deviceService,
+		caller:          SessionTemplateCaller(""),
 	}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
 }
 
 // CreateTemplate handles POST /api/v1/device/templates
@@ -284,7 +319,7 @@ func (h *TemplateHandler) CreateProfileFromTemplate(w http.ResponseWriter, r *ht
 		}
 	}
 
-	profile, err := device.CreateProfileFromTemplate(r.Context(), h.templateService, h.profileService, templateID, overrides)
+	profile, err := device.CreateProfileFromTemplate(r.Context(), h.caller(r.Context()), h.templateService, h.profileService, templateID, overrides)
 	if err != nil {
 		h.logger.Errorf("failed to create profile from template: template_id=%d error=%v", templateID, err)
 		handleServiceErr(h.responseWriter, w, r, err)
