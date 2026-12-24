@@ -403,7 +403,10 @@ func TestReleaseAssetsCheckReadsTheServerArchive(t *testing.T) {
 		}, asset + ": bin/gatewayd carries a VCS stamp"},
 		{"a name with a line break hides no member", func(t *testing.T) []byte {
 			return reproServerArchive(t, v, map[string][]byte{"platformd": good, "platformctl": good, "platformd\nplatformctl": vcs})
-		}, "carries a VCS stamp"},
+		}, asset + ": a file name in bin/ holds a control character"},
+		{"a name with a tab", func(t *testing.T) []byte {
+			return reproServerArchive(t, v, map[string][]byte{"platformd": good, "platformctl": good, "platformd\tx": good})
+		}, asset + ": a file name in bin/ holds a control character"},
 		{"bin is a symbolic link", func(t *testing.T) []byte {
 			return reproTar(t, []tar.Header{
 				{Typeflag: tar.TypeDir, Name: top, Mode: 0o755},
