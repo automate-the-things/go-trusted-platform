@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -138,6 +139,11 @@ func RenderKubeconfig(p KubeletParams) ([]byte, error) {
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		// The value is left out: it may hold a password.
 		return nil, &ParamError{Field: "APIServer", Reason: "is not an https URL of a host without credentials, query or fragment"}
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return nil, &ParamError{Field: "APIServer", Reason: fmt.Sprintf("has port %s, which is not from 1 through 65535", port)}
+		}
 	}
 	if err := checkFiles(
 		file{"ClusterCAFile", p.ClusterCAFile},
