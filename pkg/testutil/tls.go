@@ -138,6 +138,8 @@ func (b *TestTLSBundle) ServerTLSConfig() *tls.Config {
 		ClientCAs:    b.CAPool,
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		MinVersion:   tls.VersionTLS13,
+		// A listener that checks client certificates resumes no session.
+		SessionTicketsDisabled: true,
 	}
 }
 

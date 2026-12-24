@@ -1607,6 +1607,93 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 	}
 }
 
+// gatewayLBProbes are the load balancer, NAT64 and datapath status routes
+// (#2052). The load balancer and datapath are one gateway shared by every
+// tenant, with no tenant filter, so only the system tenant's admin reaches
+// them.
+var gatewayLBProbes = []struct {
+	name   string
+	method string
+	path   string
+	route  string
+}{
+	{"lb add vip", http.MethodPost, "/api/v1/sdn/gateway/lb/vips", "POST /api/v1/sdn/gateway/lb/vips"},
+	{"lb list vips", http.MethodGet, "/api/v1/sdn/gateway/lb/vips", "GET /api/v1/sdn/gateway/lb/vips"},
+	{"lb get vip", http.MethodGet, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443", "GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}"},
+	{"lb remove vip", http.MethodDelete, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443", "DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}"},
+	{"lb set backends", http.MethodPut, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443/backends", "PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends"},
+	{"lb status", http.MethodGet, "/api/v1/sdn/gateway/lb/status", "GET /api/v1/sdn/gateway/lb/status"},
+	{"nat64 status", http.MethodGet, "/api/v1/sdn/gateway/nat64/status", "GET /api/v1/sdn/gateway/nat64/status"},
+	{"perf datapath", http.MethodGet, "/api/v1/sdn/gateway/perf/datapath", "GET /api/v1/sdn/gateway/perf/datapath"},
+	{"perf conntrack", http.MethodGet, "/api/v1/sdn/gateway/perf/conntrack", "GET /api/v1/sdn/gateway/perf/conntrack"},
+}
+
+// TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers: each route
+// registers, so the refusals below are not vacuous, and an anonymous caller
+// is refused authentication.
+func TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}})
+
+	registered := map[string]bool{}
+	for _, route := range testutil.WalkRoutes(t, router) {
+		registered[route] = true
+	}
+	for _, tc := range gatewayLBProbes {
+		require.True(t, registered[tc.route], "%s did not register", tc.route)
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusUnauthorized, probe(router, tc.method, tc.path))
+		})
+	}
+}
+
+// TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole: a
+// valid session of the system tenant without admin is refused.
+func TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{"user"}, tenantID: "system"},
+	})
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path))
+		})
+	}
+}
+
+// TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant: a tenant administrator
+// holds admin inside their own tenant and must not read or change the
+// shared gateway's load balancer, NAT64 or datapath.
+func TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+	})
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+				"an admin of tenant-a reached the shared gateway")
+		})
+	}
+}
+
+// TestGatewayLBRoutes_AdmitTheSystemTenant: the system tenant's
+// administrator still reaches the shared gateway.
+func TestGatewayLBRoutes_AdmitTheSystemTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+	})
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			code := probe(router, tc.method, tc.path)
+			assert.NotEqual(t, http.StatusForbidden, code,
+				"the system tenant was denied the shared gateway")
+			assert.NotEqual(t, http.StatusUnauthorized, code)
+			assert.NotEqual(t, http.StatusNotFound, code, "the route is not registered")
+		})
+	}
+}
+
 // TestGatewayFacingRoutes_RefuseACallerWithNoClientCertificate is the
 // assertion that keeps the audit's green from being accidental.
 //

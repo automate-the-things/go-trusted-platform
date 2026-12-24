@@ -27,7 +27,7 @@ import (
 // TestCheckBootModel_InstallableNBD is TestCheckBootModel_Installable's
 // diskless-nbd case: only a binary built with the nbd tag installs one.
 func TestCheckBootModel_InstallableNBD(t *testing.T) {
-	model, err := checkBootModel("alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=10.0.0.1:10809")
+	model, err := checkBootModel("alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=192.0.2.1:10809")
 	require.NoError(t, err)
 	assert.Equal(t, disklessroot.BootModelNBD, model)
 }
