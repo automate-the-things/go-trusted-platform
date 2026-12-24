@@ -425,7 +425,7 @@ RUN npm ci
 			want: "mounts no secret aptproxy",
 		},
 		"a mount flag inside the command": {
-			file: "FROM debian\nRUN echo " + mount + "; " + read + write + "apt-get update && " + remove + "\n",
+			file: "FROM debian\nRUN echo " + mount + " ; " + read + write + "apt-get update && " + remove + "\n",
 			want: "mounts no secret aptproxy",
 		},
 		"another secret's path read": {
