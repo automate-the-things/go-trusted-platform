@@ -13,7 +13,10 @@
 
 package install
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ErrDaemonConnectionRequired is returned when a command requires daemon connection
 // but dual-mode is not yet implemented
@@ -45,6 +48,18 @@ type ErrConfigValidationFailed struct {
 
 func (e ErrConfigValidationFailed) Error() string {
 	return fmt.Sprintf("invalid configuration: %v", e.Err)
+}
+
+// flagChoiceError is returned when a flag names a value that is not one of its
+// choices
+type flagChoiceError struct {
+	flag    string
+	value   string
+	allowed []string
+}
+
+func (e flagChoiceError) Error() string {
+	return fmt.Sprintf("invalid --%s %q: must be one of %s", e.flag, e.value, strings.Join(e.allowed, ", "))
 }
 
 // ErrPasswordRequired is returned when password is required but not provided
