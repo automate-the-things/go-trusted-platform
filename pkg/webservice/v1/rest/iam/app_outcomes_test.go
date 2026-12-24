@@ -441,19 +441,23 @@ func TestAppOutcome_Row8_ConcurrentDelete(t *testing.T) {
 		}
 	}
 	// The store's uncoded missing-record error after the list held the ID
-	// is decided as an explicit NotFound is: gone from the second list the
-	// 404 of row 1, still listed the fixed 500, a second list not read to
-	// its end the fixed 503.
+	// cannot tell a deleted record from a missing shard, and the second
+	// list skips a record it cannot read (#3433): a held ID, a store miss
+	// and a second list that omits the ID is the fixed 503, never a 404;
+	// still listed the fixed 500; a second list not read to its end, or
+	// failed, the fixed 503.
 	for route := range appRoutes {
 		for name, tc := range map[string]struct {
 			pages  []outcomePage
 			status int
 			text   string
 		}{
-			"gone":   {[]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {apps: nil, total: 0}}, http.StatusNotFound, appMissText},
-			"still":  {listing(ownC1), http.StatusInternalServerError, appLookupUnconfirmedText},
-			"unread": {[]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {err: status.Error(codes.Unavailable, "down")}}, http.StatusServiceUnavailable, appLookupUnconfirmedText},
-			"short":  {[]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {apps: []iamsdk.Application{ownC2}, total: 2}}, http.StatusServiceUnavailable, appLookupUnconfirmedText},
+			"omitted":             {[]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {apps: nil, total: 0}}, http.StatusServiceUnavailable, appLookupUnconfirmedText},
+			"omitted with others": {[]outcomePage{{apps: []iamsdk.Application{ownC1, ownC2}, total: 2}, {apps: []iamsdk.Application{ownC2}, total: 1}}, http.StatusServiceUnavailable, appLookupUnconfirmedText},
+			"failed":              {[]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {err: status.Error(codes.PermissionDenied, "no")}}, http.StatusServiceUnavailable, appLookupUnconfirmedText},
+			"still":               {listing(ownC1), http.StatusInternalServerError, appLookupUnconfirmedText},
+			"unread":              {[]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {err: status.Error(codes.Unavailable, "down")}}, http.StatusServiceUnavailable, appLookupUnconfirmedText},
+			"short":               {[]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {apps: []iamsdk.Application{ownC2}, total: 2}}, http.StatusServiceUnavailable, appLookupUnconfirmedText},
 		} {
 			apps := &outcomeApps{pages: tc.pages}
 			if route == "get" {
