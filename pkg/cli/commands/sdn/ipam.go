@@ -34,7 +34,7 @@ IPAM provides:
   - Pool management for IPv4 and IPv6 address ranges
   - Automatic allocation with lease tracking
   - Integration with DHCP for dynamic assignment
-  - Multiple backends (memory, QuicBaaS, DHT)
+  - Multiple backends (memory, QuicBaaS)
 
 Examples:
   # List all pools

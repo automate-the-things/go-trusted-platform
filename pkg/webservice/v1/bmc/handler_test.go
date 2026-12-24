@@ -413,7 +413,7 @@ func TestPowerAction(t *testing.T) {
 			name:           "service_error",
 			profileID:      "42",
 			body:           PowerActionRequest{Action: "on"},
-			powerOnErr:     bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"},
+			powerOnErr:     bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"},
 			expectedStatus: http.StatusInternalServerError,
 		},
 		{
@@ -1029,7 +1029,7 @@ func TestGetSensors(t *testing.T) {
 		rw := &mockResponseWriter{}
 		svc := &mockBMCService{
 			getSensorsFn: func(ctx context.Context, profileID uint64) ([]bmcpkg.SensorReading, error) {
-				return nil, bmcpkg.ErrInventory{Cause: bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}}
+				return nil, bmcpkg.ErrInventory{Cause: bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}}
 			},
 		}
 		h, err := NewHandler(HandlerParams{
@@ -1333,7 +1333,7 @@ func TestProvision_GenericError(t *testing.T) {
 	rw := &mockResponseWriter{}
 	bmSvc := &mockBaremetalService{
 		provisionFn: func(ctx context.Context, req baremetal.ProvisionRequest) (*baremetal.ProvisionResult, error) {
-			return nil, bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}
+			return nil, bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}
 		},
 	}
 	h, err := NewHandler(HandlerParams{
@@ -1409,7 +1409,7 @@ func TestProvisionStatus_GenericError(t *testing.T) {
 	rw := &mockResponseWriter{}
 	bmSvc := &mockBaremetalService{
 		statusFn: func(ctx context.Context, profileID uint64) (*baremetal.ProvisionResult, error) {
-			return nil, bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}
+			return nil, bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}
 		},
 	}
 	h, err := NewHandler(HandlerParams{
@@ -1560,7 +1560,7 @@ func TestPowerStatus_ServiceError(t *testing.T) {
 	rw := &mockResponseWriter{}
 	svc := &mockBMCService{
 		powerStatusFn: func(ctx context.Context, profileID uint64) (bmcpkg.PowerState, error) {
-			return bmcpkg.PowerStateUnknown, bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}
+			return bmcpkg.PowerStateUnknown, bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}
 		},
 	}
 	h, err := NewHandler(HandlerParams{
@@ -1631,7 +1631,7 @@ func TestVirtualMediaStatus_ServiceError(t *testing.T) {
 	rw := &mockResponseWriter{}
 	svc := &mockBMCService{
 		virtualMediaStatFn: func(ctx context.Context, profileID uint64) (*bmcpkg.VirtualMediaInfo, error) {
-			return nil, bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}
+			return nil, bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}
 		},
 	}
 	h, err := NewHandler(HandlerParams{

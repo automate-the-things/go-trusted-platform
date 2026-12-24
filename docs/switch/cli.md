@@ -1,11 +1,8 @@
 # Managed Switch Provisioning — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl switch` · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: `platformctl switch` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every verb and every flag below was read out of `pkg/cli/commands/switch/`
-> on 2026-10-27.
 
 ---
 
@@ -16,8 +13,8 @@ platformctl switch    Physical switch management operations
 ```
 
 Five verbs: `list-ports`, `port-status`, `set-vlan`, `enable-port`,
-`disable-port`. Registered on the root command at
-`pkg/cli/commands/root.go:206`.
+`disable-port`. The root command registers the group in
+`pkg/cli/commands/root.go`.
 
 ### 1.1 This group does not use the standard transport flags
 
@@ -32,7 +29,7 @@ verb builds a `switchsdk.Client` over an `*http.Client`
 | `--server` | **Ignored.** Use `--server-url` (§1.3). |
 | `--server-name` | **Ignored.** |
 | `--context` | Used **only** to resolve TLS material — `Remote.CACert`, `Remote.ClientCert`, `Remote.ClientKey`. |
-| `--output` / `-o` | Honoured: `table`, `json`, `yaml`. |
+| `--output` / `-o` | Honoured: `table`, `json`, `yaml` (`yaml` on the two read verbs only, §6). |
 | `--no-color` | Honoured on table output. |
 | `--config`, `--verbose` | Parsed at the root; no local effect. |
 
@@ -54,9 +51,12 @@ CAs, no client certificate. That is a silent downgrade from "pinned to your
 platform CA" to "any publicly-trusted certificate". Configure a context with a
 `ca-cert` before using these verbs against anything you care about.
 
+The routes require the `admin` role ([api.md](api.md) §7). The client sends no
+token, so the caller's identity is the client certificate of the context.
+
 ### 1.3 Common flags
 
-Every verb takes `--server-url`; every verb except `list-ports` also takes
+Every verb takes `--server-url` and `--switch`; every verb except `list-ports` also takes
 `--port`.
 
 | Flag | Type | Default | Required | Meaning |
@@ -119,22 +119,21 @@ platformctl switch port-status \
     --server-url https://platform.example.com:8443 --switch core-01 --port Eth1/3
 ```
 
-**`link_up` and `description` are always empty from this verb.** The
-single-port parser does not populate them; `list-ports` does. If you need link
-state for one port, read it out of `list-ports`
-([architecture.md](architecture.md) §6).
+Table output prints `Trunk VLANs`, `Native VLAN` and `Description` only when
+they are set.
 
-**A nonexistent port does not error.** The parser returns a zero-valued status
-rather than a not-found, and the single-port path does not run the
-`containsError` check on the switch's reply, so you get an empty `mode`,
-`access_vlan: 0` and `enabled: false` for a port that does not exist.
-Cross-check against `list-ports`.
+**`description` is always empty from this verb.** Only `list-ports` reads it
+from the switch ([architecture.md](architecture.md) §6).
+
+**A nonexistent port is a server error, not a "not found".** The switch's
+status table has no row for it, so the server answers `500` with the parse
+error. Take the port name from `list-ports`.
 
 ---
 
 ## 4. `platformctl switch set-vlan`
 
-Move an access-mode port to a VLAN.
+Make a port an access port in one VLAN.
 
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
@@ -188,6 +187,9 @@ platformctl switch disable-port \
     --server-url https://platform.example.com:8443 --switch core-01 --port Eth1/3
 ```
 
+Output is `Switch`, `Port`, `Action` and `Status: ok` or, with
+`--output json`, `{"switch":…,"port":…,"action":"enable"|"disable","status":"ok"}`.
+
 **There is no confirmation prompt and no `--force` flag on `disable-port`.**
 It takes the port down immediately. There is also no dry-run.
 
@@ -211,6 +213,9 @@ It takes the port down immediately. There is also no dry-run.
 All five verbs set `SilenceUsage: true`, so a runtime failure prints the error
 without dumping the help text.
 
+`--output yaml` applies to `list-ports` and `port-status`. The three verbs that
+change a port print their text form for it.
+
 `--output json` is the form to parse. The table renderer is for humans and its
 columns are not a stable interface.
 
@@ -230,9 +235,10 @@ columns are not a stable interface.
 
 ## 8. Before this works at all
 
-Every verb returns **503** — *"switch service not configured by daemon — REST
-surface is dark"* — on a daemon that has no switch service wired, which is the
-current default. See [architecture.md](architecture.md) §8 and
+A node whose config has no `switches:` block serves no switch operations. Its
+web listener answers every verb with **503** — *"switch service not configured
+by daemon — REST surface is dark"* — and a node without a `webservices:` block
+answers **404**. See [architecture.md](architecture.md) §8 and
 [user.md](user.md). Check first:
 
 ```bash
@@ -243,17 +249,7 @@ Look for the `switch` entry and whether `configured` is true.
 
 ---
 
-## 9. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines
-no `CommandDefinition` type** (grepped repo-wide, 2026-08-18), so the
-requirement is unmet — repo-wide, not only for switches. It is recorded here
-rather than quietly marked satisfied.
-
----
-
-## 10. Related
+## 9. Related
 
 - [architecture.md](architecture.md) · [engineering.md](engineering.md) · [api.md](api.md) · [user.md](user.md)
 - [`docs/daemon/cli.md`](../daemon/cli.md) — global flags and the `platformctl` command tree
