@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,9 +53,31 @@ type memoryBlobs struct {
 	miss error
 	// pages counts Page calls: one per page a sweep reads.
 	pages int
+	// scan, when set, runs at the start of every Page call, outside mu.
+	scan func(ctx context.Context)
 }
 
-func (m *memoryBlobs) Page(_ context.Context, query datastore.PageQuery) (datastore.PageResult[*entities.Blob], error) {
+// waitSwept waits for the background sweep a Revoke on store started.
+func waitSwept(t *testing.T, store *BlobRevocationStore) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		return !store.sweeping
+	}, 10*time.Second, time.Millisecond, "the background sweep ends")
+}
+
+// pageCount is how many Page calls the store has served.
+func (m *memoryBlobs) pageCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pages
+}
+
+func (m *memoryBlobs) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[*entities.Blob], error) {
+	if m.scan != nil {
+		m.scan(ctx)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pages++
@@ -289,8 +313,9 @@ func TestRevocation_ALogoutSweepsExpiredRecordsAnEarlierProcessLeft(t *testing.T
 	require.NoError(t, err)
 	require.NoError(t, issuer.Revoke(token))
 
-	require.False(t, blobs.stored(revocationBlobID("left-by-an-earlier-process")),
-		"the logout swept the expired record")
+	require.Eventually(t, func() bool {
+		return !blobs.stored(revocationBlobID("left-by-an-earlier-process"))
+	}, 10*time.Second, time.Millisecond, "the logout swept the expired record")
 	require.ErrorIs(t, verifyString(other, bearer), ErrTokenRevoked, "the new revocation holds")
 	require.True(t, blobs.stored(sessionID), "the sweep leaves other blobs alone")
 }
@@ -305,11 +330,90 @@ func TestBlobRevocationStore_SweepsAtMostOncePerInterval(t *testing.T) {
 	ctx := context.Background()
 
 	require.NoError(t, store.Revoke(ctx, "first", expiry, now))
+	waitSwept(t, store)
 	require.NoError(t, store.Revoke(ctx, "second", expiry, now))
-	require.Equal(t, 1, blobs.pages, "the second logout within the interval does not sweep")
+	waitSwept(t, store)
+	require.Equal(t, 1, blobs.pageCount(), "the second logout within the interval does not sweep")
 
 	require.NoError(t, store.Revoke(ctx, "third", expiry, now.Add(revocationSweepInterval)))
-	require.Equal(t, 2, blobs.pages, "a logout after the interval sweeps again")
+	waitSwept(t, store)
+	require.Equal(t, 2, blobs.pageCount(), "a logout after the interval sweeps again")
+}
+
+// Every Page call scans the whole blob store, so a sweep of a store with
+// thousands of blobs reads it in one.
+func TestBlobRevocationStore_ASweepScansTheStoreOnce(t *testing.T) {
+	t.Parallel()
+	blobs := &memoryBlobs{}
+	const expired = 1500
+	for i := range expired {
+		seedRevocation(t, blobs, "expired-"+strconv.Itoa(i), time.Now().Add(-time.Hour))
+	}
+	for id := uint64(1); id <= 1500; id++ {
+		blobs.blobs[id] = []byte("webauthn-session")
+	}
+
+	swept, err := NewBlobRevocationStore(blobs).Sweep(context.Background(), time.Now())
+
+	require.NoError(t, err)
+	require.Equal(t, expired, swept)
+	require.Equal(t, 1, blobs.pageCount())
+}
+
+// A logout is answered while the sweep it started still scans the store;
+// later logouts start no second sweep beside it, and the end of the logout's
+// request does not end the sweep.
+func TestBlobRevocationStore_ALogoutDoesNotWaitForTheSweep(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 8)
+	blobs := &memoryBlobs{}
+	var scanErr error
+	blobs.scan = func(ctx context.Context) {
+		started <- struct{}{}
+		<-release
+		scanErr = ctx.Err()
+	}
+	seedRevocation(t, blobs, "expired", time.Now().Add(-time.Hour))
+	store := NewBlobRevocationStore(blobs)
+	now := time.Now()
+	request, end := context.WithCancel(context.Background())
+
+	require.NoError(t, store.Revoke(request, "first", now.Add(time.Hour), now), "returns with the scan blocked")
+	<-started
+	require.NoError(t, store.Revoke(request, "second", now.Add(time.Hour), now))
+	end()
+	revoked, err := store.Revoked(context.Background(), "first", now)
+	require.NoError(t, err)
+	require.True(t, revoked, "the revocation holds before the sweep ends")
+
+	close(release)
+	waitSwept(t, store)
+	require.NoError(t, scanErr, "the sweep outlives the request")
+	require.False(t, blobs.stored(revocationBlobID("expired")))
+	require.Equal(t, 1, blobs.pageCount(), "one sweep ran")
+}
+
+// A failed sweep does not fail the logout, and the next logout retries it.
+func TestBlobRevocationStore_AFailedSweepIsRetried(t *testing.T) {
+	t.Parallel()
+	blobs := &memoryBlobs{}
+	seedRevocation(t, blobs, "expired", time.Now().Add(-time.Hour))
+	store := NewBlobRevocationStore(blobs)
+	now := time.Now()
+	blobs.scan = func(context.Context) {
+		blobs.mu.Lock()
+		defer blobs.mu.Unlock()
+		blobs.fail = errors.New("scan failed")
+	}
+	require.NoError(t, store.Revoke(context.Background(), "first", now.Add(time.Hour), now))
+	waitSwept(t, store)
+	require.True(t, blobs.stored(revocationBlobID("expired")))
+
+	blobs.scan, blobs.fail = nil, nil
+	require.NoError(t, store.Revoke(context.Background(), "second", now.Add(time.Hour), now))
+	waitSwept(t, store)
+	require.False(t, blobs.stored(revocationBlobID("expired")), "the next logout sweeps")
 }
 
 // A store that cannot answer fails verification closed: a signed-out token
@@ -480,6 +584,91 @@ func TestRefresh_SignedPastTheRefreshWindowIsRefused(t *testing.T) {
 				assert.NotContains(t, rec.Body.String(), "eyJ", "no token is returned")
 			}
 		})
+	}
+}
+
+// slowRevocations is a RevocationStore whose lookup number slowAt reads its
+// answer and then calls stall before returning it: a delayed read.
+type slowRevocations struct {
+	RevocationStore
+	lookups int
+	slowAt  int
+	stall   func()
+}
+
+func (s *slowRevocations) Revoked(ctx context.Context, key string, now time.Time) (bool, error) {
+	revoked, err := s.RevocationStore.Revoked(ctx, key, now)
+	s.lookups++
+	if s.lookups == s.slowAt {
+		s.stall()
+	}
+	return revoked, err
+}
+
+// The refresh window runs from before the last revocation check: when the
+// store reads "not revoked", a logout lands, and the answer arrives more than
+// the window later, the refresh is refused, though signing took no time. A
+// logout that lands during a prompt answer is covered by the window.
+func TestRefresh_ADelayedRevocationReadCountsAgainstTheWindow(t *testing.T) {
+	t.Parallel()
+	for session, issue := range map[string]func(*testing.T, *RestHandler) string{
+		"backbone": issueBackboneBearer,
+		"platform": func(t *testing.T, handler *RestHandler) string {
+			t.Helper()
+			user := entities.NewUser("slow@example.com")
+			users, ok := handler.userService.(*MockUserService)
+			require.True(t, ok)
+			users.On("Get", mock.Anything, user.ID).Return(user, nil)
+			bearer, err := handler.jwtService.GenerateToken(user)
+			require.NoError(t, err)
+			return bearer
+		},
+	} {
+		for name, tc := range map[string]struct {
+			delay time.Duration
+			want  int
+		}{
+			"prompt answer":  {delay: 0, want: http.StatusOK},
+			"delayed answer": {delay: sessionRefreshWindow + time.Second, want: http.StatusUnauthorized},
+		} {
+			t.Run(session+" "+name, func(t *testing.T) {
+				t.Parallel()
+				handler := newHandlerForLoginTest(t)
+				handler.SetPrincipalResolver(&fakePrincipals{tenants: map[string]map[string][]string{
+					"tenant-a": {backboneSubject: {"admin"}},
+				}})
+				store := &slowRevocations{RevocationStore: NewBlobRevocationStore(&memoryBlobs{})}
+				handler.jwtService.params.Revocations = store
+				current := time.Now()
+				handler.now = func() time.Time { return current }
+				bearer := issue(t, handler)
+				refresh := func() *httptest.ResponseRecorder {
+					rec := httptest.NewRecorder()
+					handler.RefreshToken(rec, bearerRequest(http.MethodPost, "/login/refresh", bearer))
+					return rec
+				}
+
+				// A refresh that is not disturbed counts the lookups; the
+				// last one is the final revocation check.
+				require.Equal(t, http.StatusOK, refresh().Code)
+				require.Positive(t, store.lookups)
+				store.slowAt = 2 * store.lookups
+				stalled := false
+				store.stall = func() {
+					stalled = true
+					require.Equal(t, http.StatusOK, logout(handler, bearer).Code)
+					current = current.Add(tc.delay)
+				}
+
+				rec := refresh()
+
+				require.True(t, stalled)
+				assert.Equal(t, tc.want, rec.Code)
+				if tc.want != http.StatusOK {
+					assert.NotContains(t, rec.Body.String(), "eyJ", "no token is returned")
+				}
+			})
+		}
 	}
 }
 

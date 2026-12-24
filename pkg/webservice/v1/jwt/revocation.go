@@ -194,23 +194,31 @@ type revocationRecord struct {
 // so a signed-out token stays refused after a restart and on every
 // platformd instance sharing that store. A record lives until the token's
 // own expiry. An expired token is refused before revocation is consulted,
-// so expired records are removed by the sweep each logout runs (at most
-// once per revocationSweepInterval), and also when one is looked up.
+// so expired records are removed by the background sweep a logout starts (at
+// most once per revocationSweepInterval), and also when one is looked up.
 type BlobRevocationStore struct {
 	blobs RevocationBlobs
 
-	// mu guards lastSweep.
+	// mu guards lastSweep and sweeping. It is never held during a sweep.
 	mu sync.Mutex
 	// lastSweep is when the last successful sweep ran; zero until then.
 	lastSweep time.Time
+	// sweeping is true while a background sweep runs, so there is at most
+	// one.
+	sweeping bool
 }
 
 // revocationSweepInterval is the least time between two sweeps the logout
-// path runs.
+// path starts.
 const revocationSweepInterval = time.Hour
 
-// revocationSweepPageSize is how many blobs a sweep reads per page.
-const revocationSweepPageSize = 100
+// revocationSweepTimeout bounds one background sweep.
+const revocationSweepTimeout = 5 * time.Minute
+
+// revocationSweepPageSize is how many blobs a sweep reads per page. Every
+// Page call scans and sorts the whole blob store whatever the page size, so
+// the page is large enough that a sweep reads the store in one scan.
+const revocationSweepPageSize = 1 << 16
 
 // Sweep deletes every revocation record that expired before now and
 // returns how many it deleted. WebAuthn session blobs and revocations
@@ -280,18 +288,34 @@ func (store *BlobRevocationStore) Revoke(ctx context.Context, key string, expiry
 	if err := store.blobs.Save(ctx, entities.NewBlob(revocationBlobID(key), bytes)); err != nil {
 		return fmt.Errorf("%w: save: %w", ErrRevocationUnavailable, err)
 	}
-	// Only a logout adds a record, so sweeping on the logout path bounds
-	// the store; the first logout after a restart sweeps the records an
-	// earlier process left. A failed sweep does not fail the logout (the
-	// record is saved) and the next Revoke retries it.
+	store.startSweep(ctx, now)
+	return nil
+}
+
+// startSweep sweeps in the background when a sweep is due and none is
+// running, so a logout never waits for a scan of the store. Only a logout
+// adds a record, so sweeping from there bounds the store; the first logout
+// after a restart sweeps the records an earlier process left. A failed sweep
+// is retried by the next Revoke.
+func (store *BlobRevocationStore) startSweep(ctx context.Context, now time.Time) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if store.lastSweep.IsZero() || now.Sub(store.lastSweep) >= revocationSweepInterval {
-		if _, err := store.Sweep(ctx, now); err == nil {
+	if store.sweeping || (!store.lastSweep.IsZero() && now.Sub(store.lastSweep) < revocationSweepInterval) {
+		return
+	}
+	store.sweeping = true
+	// The sweep outlives the logout request that starts it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revocationSweepTimeout)
+	go func() {
+		defer cancel()
+		_, err := store.Sweep(ctx, now)
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		store.sweeping = false
+		if err == nil {
 			store.lastSweep = now
 		}
-	}
-	return nil
+	}()
 }
 
 // Revoked implements RevocationStore.

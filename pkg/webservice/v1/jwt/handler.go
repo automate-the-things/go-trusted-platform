@@ -300,19 +300,23 @@ func (handler *RestHandler) RefreshToken(w http.ResponseWriter, r *http.Request)
 // stillLive re-checks the presented token after a refresh's IAM read and
 // answers 401 when a logout revoked its session meanwhile: the check at
 // the top of the refresh ran before the read, and a token minted now
-// would belong to a signed-out session (#1906 Codex).
+// would belong to a signed-out session (#1906 Codex). The time it returns
+// is read before the check: a logout may land any time after the store
+// answered, so a slow answer counts against the window mintedInWindow
+// enforces.
 func (handler *RestHandler) stillLive(w http.ResponseWriter, r *http.Request, token *jwt.Token) (time.Time, bool) {
+	checked := handler.clock()
 	if err := handler.jwtService.Verify(token); err != nil {
 		handler.logger.Debugf("rest/jwt: refresh refused after the IAM read: %v", err)
 		handler.responseWriter.Error401(w, r, ErrInvalidToken)
 		return time.Time{}, false
 	}
-	return handler.clock(), true
+	return checked, true
 }
 
 // mintedInWindow enforces the bound sessionRevocationExpiry assumes: a
-// refreshed token is signed within sessionRefreshWindow of the session's
-// last revocation check (checked, from stillLive). A session revoked
+// refreshed token is signed within sessionRefreshWindow of the start of the
+// session's last revocation check (checked, from stillLive). A session revoked
 // after that check stays revoked for the token lifetime plus that window,
 // so a token signed later could outlive the revocation; it is discarded
 // and the refresh refused (401).
