@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -176,16 +177,31 @@ func KubeletArgs(p KubeletParams) ([]string, error) {
 	if p.NodeName == "" {
 		return nil, &ParamError{Field: "NodeName", Reason: "is empty"}
 	}
-	// The kubelet trims and lower-cases the name, and would then not match
-	// the name its client certificate was issued for.
-	if p.NodeName != strings.ToLower(strings.TrimSpace(p.NodeName)) {
-		return nil, &ParamError{Field: "NodeName", Reason: fmt.Sprintf("%q has upper-case letters or outer spaces", p.NodeName)}
+	// The kubelet registers the name also as the value of the node's
+	// kubernetes.io/hostname label, which holds less than a DNS name.
+	if len(p.NodeName) > maxLabelValue || !isDNSSubdomain(p.NodeName) {
+		return nil, &ParamError{Field: "NodeName", Reason: fmt.Sprintf("%q is not a lower-case DNS subdomain of at most %d characters", p.NodeName, maxLabelValue)}
 	}
 	return []string{
 		"--config=" + p.ConfigFile,
 		"--kubeconfig=" + p.KubeconfigFile,
 		"--hostname-override=" + p.NodeName,
 	}, nil
+}
+
+// maxLabelValue is the length limit of a Kubernetes label value.
+const maxLabelValue = 63
+
+// maxDNSName is the length limit of a DNS name in its text form.
+const maxDNSName = 253
+
+// dnsSubdomain matches dot-separated DNS labels of at most 63 characters, in
+// the lower case Kubernetes requires.
+var dnsSubdomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+
+// isDNSSubdomain reports whether name is a lower-case DNS subdomain.
+func isDNSSubdomain(name string) bool {
+	return len(name) <= maxDNSName && dnsSubdomain.MatchString(name)
 }
 
 // checkEndpoint refuses an endpoint that is not unix:// and the absolute path
