@@ -311,3 +311,40 @@ func TestHandler_WritesTheTextOfErrorAttrs(t *testing.T) {
 		}
 	}
 }
+
+// ptrError reads its receiver, so Error panics on a nil *ptrError.
+type ptrError struct{ msg string }
+
+func (e *ptrError) Error() string { return e.msg }
+
+// panicError always panics in Error.
+type panicError struct{}
+
+func (panicError) Error() string { panic("broken error") }
+
+// TestHandler_ErrorAttrThatPanics proves an error attribute whose Error method
+// panics does not take down the caller, and the record is still written.
+func TestHandler_ErrorAttrThatPanics(t *testing.T) {
+	h, dir := newTestHandler(t, Options{Service: "errs"})
+
+	var nilErr *ptrError
+	slog.New(h).Warn("write failed", "nil", nilErr, "panic", panicError{}, "after", "kept")
+
+	data, err := os.ReadFile(filepath.Join(dir, "errs.jsonl"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	var e Entry
+	if err := json.Unmarshal(data, &e); err != nil {
+		t.Fatalf("unmarshal: %v\nline: %s", err, data)
+	}
+	for key, want := range map[string]string{
+		"nil":   "<nil>",
+		"panic": "!PANIC: broken error",
+		"after": "kept",
+	} {
+		if e.Attrs[key] != want {
+			t.Errorf("attrs.%s = %v, want %q", key, e.Attrs[key], want)
+		}
+	}
+}
