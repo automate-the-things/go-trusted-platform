@@ -231,15 +231,13 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 
 	_, err = client.DeleteApp(ctx, &platformv1.DeleteIAMAppRequest{TenantId: tenant, ClientId: clientID})
 	require.NoError(t, err, "delete")
-	// The delete removed the application: neither the REST transport nor the
-	// adapter reads it back, and the tenant's list no longer holds it.
-	// The pinned SDK answers a deleted application's read with an
-	// unclassified "iam.kv.get: not_found" that the REST layer maps to
-	// Internal, not NotFound: the read is only required to fail here.
+	// The delete removed the application: the owner's REST client reads it
+	// back as NotFound, the adapter reads it as absent, and the tenant's
+	// list no longer holds it.
 	gone, err := client.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: clientID})
 	require.Error(t, err, "get after delete")
 	assert.Nil(t, gone.GetApp(), "get after delete answers no application")
-	assert.NotEqual(t, codes.OK, status.Code(err), "get after delete: %v", err)
+	assert.Equal(t, codes.NotFound, status.Code(err), "get after delete: %v", err)
 	deleted, err := adapter.GetApp(ctx, tenant, clientID)
 	require.Error(t, err, "the adapter reads the deleted application")
 	assert.Nil(t, deleted)
