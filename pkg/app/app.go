@@ -4246,10 +4246,15 @@ func (app *App) issueWebServiceCertificate(
 			"acme_directory", wsConfig.ACME.DirectoryURL)
 	}
 
-	// Build SANS from webservice config
+	// Build SANS from a copy of the webservice config: a renewal runs with the
+	// same config again, so the localhost names added below must not stay in it.
 	var sans *quicbaasca.CASubjectAlternativeNames
 	if wsConfig.Certificate.SANS != nil {
-		sans = wsConfig.Certificate.SANS
+		configured := *wsConfig.Certificate.SANS
+		configured.DNS = append([]string(nil), configured.DNS...)
+		configured.IPs = append([]string(nil), configured.IPs...)
+		configured.Email = append([]string(nil), configured.Email...)
+		sans = &configured
 	} else {
 		sans = &quicbaasca.CASubjectAlternativeNames{
 			DNS:   []string{keyAttrs.CN},
