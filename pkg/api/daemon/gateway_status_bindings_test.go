@@ -237,6 +237,40 @@ func TestGatewayStatusTools_GatewayModeSet(t *testing.T) {
 	})
 }
 
+// TestGatewayStatusTools_SerializedResultCarriesNoRemovedGate: the JSON an
+// MCP client gets from gateway_status and gateway_mode_set has exactly the
+// status keys, so a self-reported reputation, age or uptime gate restored on
+// gatewayStatusView reaches no MCP client unnoticed (SPEC row
+// p2p-legacy-removal, #3232).
+func TestGatewayStatusTools_SerializedResultCarriesNoRemovedGate(t *testing.T) {
+	ctx := context.Background()
+	tools := gatewayStatusTools{controller: newFakeGatewayStatusController()}
+
+	want := []string{"healthy", "id", "mode_bitmask", "modes", "node_id", "started_at", "tier", "uptime_seconds"}
+	for name, call := range map[string]func() (any, error){
+		"gateway_status":   func() (any, error) { return tools.GatewayStatus(ctx) },
+		"gateway_mode_set": func() (any, error) { return tools.GatewayModeSet(ctx, []string{"edge"}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := call()
+			require.NoError(t, err)
+			raw, err := json.Marshal(out)
+			require.NoError(t, err)
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(raw, &fields))
+
+			keys := make([]string, 0, len(fields))
+			for k := range fields {
+				keys = append(keys, k)
+			}
+			assert.ElementsMatch(t, want, keys, "the %s result keys", name)
+			for _, gone := range []string{"reputation", "age", "uptime", "min_reputation", "min_age_days", "min_uptime_pct"} {
+				assert.NotContains(t, fields, gone, "%s still serializes %s", name, gone)
+			}
+		})
+	}
+}
+
 // TestGatewayStatus_UnconfiguredServiceParity runs the real gateway gRPC
 // service with no in-process gateway through the QUIC adapter and the MCP
 // tools: both report it unavailable, as gRPC does.
