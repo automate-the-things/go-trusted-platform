@@ -483,6 +483,7 @@ certificate-authority:
 
   identity:
     - # Root CA
+      max-path-length: 1            # one CA (the intermediate) below it
       keystore-type: software
       keystores:
         software:
@@ -506,6 +507,7 @@ certificate-authority:
           - dev-root-ca.local
 
     - # Intermediate CA
+      max-path-length-zero: true    # path length 0: issues leaves only
       keystore-type: software
       keystores:
         software:
@@ -529,6 +531,14 @@ certificate-authority:
           - dev-ca.local
 ```
 
+Every shipped platform file sets these path lengths: the root allows one CA
+below it, and the intermediate, with `max-path-length-zero: true` (go-xkms
+writes a zero limit only with that flag), allows none. The issuing CA is
+`selected-ca`; the old key `platform-ca` was never read, and a file that
+still carries it is refused by name. platformd's `--intermediate` flag
+overrides `selected-ca` only when it is above 0 (its default 0 uses the
+file).
+
 ### Production TPM Configuration
 
 ```yaml
@@ -539,6 +549,7 @@ certificate-authority:
 
   identity:
     - # Root CA with TPM-backed keys
+      max-path-length: 1            # one CA (the intermediate) below it
       keystore-type: tpm2
       keystores:
         tpm2:
@@ -576,6 +587,7 @@ certificate-authority:
           - security@enterprise.com
 
     - # Intermediate CA
+      max-path-length-zero: true    # path length 0: issues leaves only
       keystore-type: tpm2
       keystores:
         tpm2:

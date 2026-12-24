@@ -296,16 +296,17 @@ func captureAndConfirmSPKI(ctx context.Context, host string, port int) (string, 
 	// Step 1: capture-only dial — InsecureSkipVerify is intentional here.
 	// This is the only call site in standalone mode. No app data is sent;
 	// the connection is closed immediately after handshake for pin extraction.
+	// The dial offers TLS 1.3 only: a controller without it is refused with
+	// bmc.ErrTLS13Required before any pin is learned.
 	captureCfg := &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // capture-then-confirm: peer cert capture only, no app data exchanged; pinned reconnect follows
-		// The pinned reconnect speaks TLS 1.3 only, so a controller that
-		// cannot is refused here, before the operator is asked to trust it.
-		MinVersion: tls.VersionTLS13,
+		MinVersion:         tls.VersionTLS13,
+		MaxVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, // #nosec G402 -- certificate capture only: no application data is sent, and the captured certificate is pinned for the verified reconnect
 	}
 	tlsDialer := &tls.Dialer{NetDialer: dialer, Config: captureCfg}
 	conn, err := tlsDialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return "", ErrBMCCaptureDial{Host: addr, Cause: err}
+		return "", ErrBMCCaptureDial{Host: addr, Cause: bmc.TLS13Refusal(addr, err)}
 	}
 	// tls.Dialer always returns a *tls.Conn.
 	certs := conn.(*tls.Conn).ConnectionState().PeerCertificates
