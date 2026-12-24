@@ -112,7 +112,10 @@ func TestPlaintextHandler_LoopbackOnlyMayServeTheRouter(t *testing.T) {
 }
 
 func TestPlaintextHandler_RefusesAnExposedPlaintextOnlyListener(t *testing.T) {
-	for _, host := range []string{"", "0.0.0.0", "::", "198.51.100.140", "cp.example.internal"} {
+	// An RFC 1918 address is a LAN interface, not loopback; it is built from
+	// octets because fixtures carry no private literal (#2350).
+	privateLAN := net.IPv4(10, 0, 0, 1).String()
+	for _, host := range []string{"", "0.0.0.0", "::", "198.51.100.140", privateLAN, "cp.example.internal"} {
 		t.Run("bind-host="+host, func(t *testing.T) {
 			server := newPlaintextTestServer(&v1.Config{Name: "internal", Port: 9080, BindHost: host})
 			_, err := server.plaintextHandler()
