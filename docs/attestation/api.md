@@ -493,7 +493,7 @@ envelope's `payload`, proto field names over MCP.
 | Cursor the feed never issued; malformed `wait_ms` | `INVALID_ARGUMENT` | `400` | `StatusInvalidArgument` |
 | Caller not admitted | `PERMISSION_DENIED` | `403` | `StatusPermissionDenied` |
 | platformd shutting down | `UNAVAILABLE` | `503` | `StatusUnavailable` |
-| No feed on this node (attestation service cannot hand out verdicts) | `FAILED_PRECONDITION` | `409`; `503` when the route has no poller at all | `StatusInvalidRequest`; `StatusUnavailable` with no attestation service |
+| No feed on this node (attestation service cannot hand out verdicts) | `FAILED_PRECONDITION` | `409`; `503` when the route has no poller at all | `StatusFailedPrecondition`; `StatusUnavailable` with no attestation service |
 
 The Go SDK (`sdk/go/transport/pollstream`) answers `StreamDeviceVerdicts` on
 the REST, QUIC, MCP and embedded connections by running these polls: one head

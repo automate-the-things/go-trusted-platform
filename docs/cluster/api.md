@@ -346,12 +346,8 @@ A refusal comes back as the QUIC status its gRPC code maps to
 `InvalidArgument` → `StatusInvalidArgument`, `NotFound` → `StatusNotFound`,
 `AlreadyExists` → `StatusAlreadyExists`, `PermissionDenied` →
 `StatusPermissionDenied`, `Unavailable` → `StatusUnavailable`,
-`DeadlineExceeded` → `StatusTimeout`, `Internal` → `StatusInternalError`.
-
-**`FailedPrecondition` has no QUIC byte of its own:** it is sent as
-`StatusInvalidRequest`, which the SDK reads back as `InvalidArgument`. So
-`ErrClusterNotInitialized` and `ErrCannotLeaveAsLeader` reach a QUIC client as
-`InvalidArgument`, not `FailedPrecondition`.
+`FailedPrecondition` → `StatusFailedPrecondition`, `DeadlineExceeded` →
+`StatusTimeout`, `Internal` → `StatusInternalError`.
 
 The handler refuses three cases itself: a handler with no cluster service is
 `StatusUnavailable` (`ErrQUICServiceUnavailable{Service: "cluster"}`), an empty
@@ -389,7 +385,7 @@ transport adapter maps all five onto its own wire:
 | Embedded | `sdk/go/transport/embedded/dispatch.go`: method → `ServiceRegistry.Cluster` — which the embedded host sets to the daemon's cluster gRPC service (§2) |
 
 A client on QUIC or MCP gets the reply its gRPC call gives, and the refusal
-code — except `FailedPrecondition` on QUIC (§6).
+code.
 `pkg/api/daemon/cluster_quic_sdk_test.go` and `cluster_mcp_sdk_test.go` drive
 every method through the SDK adapter against the daemon handler and compare
 it with a direct gRPC call.
