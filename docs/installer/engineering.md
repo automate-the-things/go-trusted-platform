@@ -347,8 +347,9 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
 `systemd-tpm2` token in the LUKS2 header and has no unlock method of its own.
 `CanUnlock` is false without such a token, so a volume sealed only on the ESP
 goes on to `TPM-PCR`. It also declines while `installer.luks` or an upgrade
-seal is still on the ESP, because only a `TPM-PCR` unlock confirms the
-first-boot seal and removes them. Before it unseals it extends the platform
+seal is still on the ESP, or when it cannot tell because the file's state is
+unreadable: only a `TPM-PCR` unlock confirms the first-boot seal and removes
+them. Before it unseals it extends the platform
 PCR, as `TPM-PCR` does. `Install` is refused: enrolment runs through the LUKS
 service.
 
