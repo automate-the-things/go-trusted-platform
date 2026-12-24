@@ -15,7 +15,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **bootstrap** — a seed with control-plane, gateway and compute templates, the EK policy, EK retrieval through the BMC, and every NBD package behind one build tag — [docs/bootstrap/](docs/bootstrap/) — done
 - **ca** — the stack's CA and ACME, re-exported through the go-quicbaas SDK — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **cluster** — the deployment's one go-qrdb cluster, re-exported through `sdk/go` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **compute** — one workload orchestrator over QEMU/KVM, podman and cloud providers — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **device** — profiles and enrolled devices, checked against each other — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **eab** — ACME External Account Binding for expected machines — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **gateway** — `gatewayd`, a separate binary with independently enabled service sections — [docs/gateway/](docs/gateway/) — done
@@ -103,6 +102,24 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **seed-trust-measurement** — the seed trust key in the measured boot configuration and the reference values — DC: [docs/seed-trust-measurement/](docs/seed-trust-measurement/README.md) — open
 - **platform-writer-class** — every platform object records one writer class and refuses a change from another — DC: [docs/platform-writer-class/](docs/platform-writer-class/README.md) — open
 - **platform-iac-contract** — every platform object kind meets the infrastructure-as-code contract on every transport and in the SDK — DC: [docs/platform-iac-contract/](docs/platform-iac-contract/README.md) — open
+- **compute** — one driver contract over local QEMU/KVM and containers, AWS, GCP and Azure; in progress until the seam rows below are in — DC: [docs/compute/](docs/compute/) — open
+- **compute-provider-seam** — one driver contract for every compute backend: descriptor, exported registration, one error taxonomy; core code names no provider — DC: [#3839](../../issues/3839) — blocked: see issue
+- **compute-provider-instances** — any number of named compute backends in one deployment, each naming a backend type and a cloud account — DC: [#3840](../../issues/3840) — blocked: see issue
+- **compute-conformance** — one exported suite every compute backend passes; CI builds every compute tag — DC: [#3841](../../issues/3841) — blocked: see issue
+- **compute-local** — the QEMU/KVM and container backends under provider `local`, on the contract and the suite — DC: [#3842](../../issues/3842) — blocked: see issue
+- **compute-aws** — the EC2 backend on the contract: lifecycle, disks, seed, quota, credentials only from the cloud account — DC: [#3843](../../issues/3843) — blocked: see issue
+- **compute-gcp** — the Compute Engine backend on the contract: lifecycle, disks, seed, quota, credentials only from the cloud account — DC: [#3845](../../issues/3845) — blocked: see issue
+- **compute-azure** — the Azure backend on the contract: lifecycle, disks, seed, quota, credentials only from the cloud account — DC: [#3848](../../issues/3848) — blocked: see issue
+- **cloud-confidential-class** — a confidential class on an instance request, mapped per cloud and refused before any call that bills; evidence from the guest — DC: [#3849](../../issues/3849) — blocked: see issue
+- **cloud-node-image** — one node-image artefact per provider image format, with reference values per image, provider and class — DC: [#3850](../../issues/3850) — blocked: see issue
+- **cloud-seed-delivery** — the signed seed through the provider's user-data or metadata channel; no private key in it — DC: [#3851](../../issues/3851) — blocked: see issue
+- **cloud-node-network** — cloud nodes on the platform overlay; a tenant's VRF spans local and cloud nodes — DC: [#3852](../../issues/3852) — blocked: see issue
+- **cloud-load-balancer** — a pass-through layer-4 load balancer and public address, local and on each cloud; never ends TLS — DC: [#3853](../../issues/3853) — blocked: see issue
+- **cloud-placement-labels** — provider, region, zone and instance family from the provider-signed document, shown apart from attested attributes — DC: [#3854](../../issues/3854) — blocked: see issue
+- **cloud-confidential-ci** — scheduled jobs that prove each confidential class on each provider; nothing starts before the accounts and the ceiling are named — DC: [#3855](../../issues/3855) — blocked: see issue
+- **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — DC: [docs/p2p/](docs/p2p/README.md) — open
+- **network-admission** — accounts with a hardware-authenticator administrator, operator onboarding, node admission on a hardware root; design only — DC: [docs/p2p/](docs/p2p/README.md) — open
+- **anycast-ingress** — the anycast prefix originated by gatewayd only while healthy and attested; design only — DC: [docs/p2p/](docs/p2p/README.md) — open
 - **platform-provider-seam** — the SDK surface the platform's OpenTofu provider consumes — DC: [docs/platform-provider-seam/](docs/platform-provider-seam/README.md) — open
 - **tenant-isolation-class** — two tenant isolation classes: confined to a serving set on the shared network, or a dedicated cluster — DC: [docs/tenant-isolation-class/](docs/tenant-isolation-class/README.md) — open
 - **kubernetes-assess** — the assess command of plugin `quicbaas.kube` shown in platformctl: per-object classification and an image report — DC: [docs/kubernetes-assess/](docs/kubernetes-assess/README.md) — open
@@ -120,6 +137,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **platform-extension-points** — the platform's extension points registered with the go-quicbaas extension host; no loader, registry or grant store of its own — DC: [docs/platform-extension-points/](docs/platform-extension-points/README.md) — open
 - **platform-kinds** — the platform's object kinds served through the kind registry — DC: [docs/platform-kinds/](docs/platform-kinds/README.md) — open
 - **network-function-units** — a plugin unit as a port in a policy-declared service chain, seeing only the traffic steered to it — DC: [docs/network-function-units/](docs/network-function-units/README.md) — open
+- **gateway-inspection** — the gateway's inspection section: a tenant sees inside the outbound TLS of its workloads on the platform's network, off by default, with go-quicbaas's inspection package — DC: [docs/gateway-inspection/](docs/gateway-inspection/README.md), [docs/plans/3678.md](docs/plans/3678.md) — open
 - **plugin-console** — a plugin's own front end in a sandboxed frame in the platform console, on the go-quicbaas `plugin-ui` bridge — DC: [docs/plugin-console/](docs/plugin-console/README.md) — open
 - **plugin-commands** — plugin command tables rendered in `platformctl` — DC: [docs/plugin-commands/](docs/plugin-commands/README.md) — open
 - **vtpm-host-binding** — every VM quote returned with the host's binding quote; vTPM EK certificates only through go-xkms `vtpm-ek-issuance` — [#3074](../../issues/3074) — blocked: waits on the go-xkms `vtpm-ek-issuance` and `virtual-tpm-appraisal` tags
@@ -146,15 +164,12 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
 
 ## Future
-- **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — [docs/p2p/](docs/p2p/README.md) — open
 - **p2p-mode** — a tenant's control plane in a cell hosted by network nodes; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **hybrid-mode** — a deployment on its own cluster that publishes records, takes network-facing certificates from the network CA and logs effects; design only — [docs/p2p/](docs/p2p/README.md) — open
-- **network-admission** — accounts with a hardware-authenticator administrator, operator onboarding, node admission on a hardware root; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **device-claims** — pre-registration as a logged claim that takes effect when the bound device attests; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **signed-configuration** — signed, sequence-numbered device configuration with secrets encrypted to the device key; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **command-signatures** — destructive commands refused without the required administrator signatures, checked on the device; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **roles-and-score** — node roles on attested capability and a governed rule or seat, acting on the network score; design only — [docs/p2p/](docs/p2p/README.md) — open
-- **anycast-ingress** — the anycast prefix originated by gatewayd only while healthy and attested; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **launch-stages** — each network capability offered only when the governed lists allow it; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **content-distribution** — content distribution over the network; no design — [docs/p2p/](docs/p2p/README.md) — open
 - **android-ota** — Android and secure OTA updates; design only — [docs/firmware/android.md](docs/firmware/android.md) — open
