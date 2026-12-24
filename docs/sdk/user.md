@@ -1,6 +1,6 @@
 # Go SDK — User Guide
 
-> **Status: NORMATIVE** · Scope: connecting to `platformd` from Go · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Scope: connecting to `platformd` from Go · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -63,6 +63,11 @@ first one that connects:
 3. gRPC, REST, QUIC, MCP;
 4. embedded.
 
+A process that is not root never tries Unix on its own: name it with
+`WithOnlyProtocol(platform.ProtocolUnix)` or
+`WithPreferredProtocol(platform.ProtocolUnix)`, or `NewClient` fails with
+`ErrDaemonUnavailable` when no other address is set.
+
 `WithOnlyProtocol` disables fallback. `client.Protocol()` reports the transport
 in use, and `client.Ping(ctx)` checks the daemon.
 
@@ -78,6 +83,7 @@ in use, and `client.Ping(ctx)` checks the daemon.
 | `WithTLSConfig(*tls.Config)` | system roots, TLS 1.3 (see [§3](#3-credentials)) |
 | `WithTLSServerName(name)` | from the address (see [§3](#3-credentials)) |
 | `WithBearerToken(token)` | none (see [§3](#3-credentials)) |
+| `WithPXEWebhookKey(key []byte)` | none; REST only, at least 14 bytes, else `ErrPXEWebhookKeyShort` |
 | `WithTimeout(time.Duration)` | `5s` |
 | `WithMaxMessageSize(bytes)` | 4 MiB |
 | `WithPreferredProtocol(platform.Protocol)` | none |
@@ -98,7 +104,7 @@ options. Where each one can go:
 |---|---|
 | gRPC, QUIC | honoured; always TLS 1.3 |
 | REST | honoured; an `http://` address fails with `ErrInsecureTransport` |
-| MCP | honoured over `https://`, the default when the address has no scheme; always TLS 1.3. Over `http://` they fail with `ErrInsecureTransport`; a bare `http://` works only without them, and never against platformd, which serves MCP over TLS 1.3 only (#844) |
+| MCP | honoured over `https://`, the default when the address has no scheme; always TLS 1.3. Over `http://` they fail with `ErrInsecureTransport`; a bare `http://` works only without them, and never against platformd, which serves MCP over TLS 1.3 only |
 | Unix | refused with `ErrUnsupportedOption`; the daemon authenticates the local user from the socket |
 | Embedded | refused with `ErrUnsupportedOption`; calls never leave the process |
 
@@ -144,8 +150,10 @@ info, err := ca.NewClientFromGRPC(client.CA()).GetCAInfo(ctx)
 ```
 
 A wrapper can also be built without a `platform.Client`, on an adapter from a
-transport package's `Connect`; every wrapper's `NewClient` takes a
-`transport.Adapter`:
+transport package's `Connect`; most wrappers' `NewClient` takes a
+`transport.Adapter`
+([engineering.md §2](engineering.md#service-wrapper-constructors) lists the
+others):
 
 ```go
 import (
@@ -168,6 +176,7 @@ Set the go-quicbaas address to open the second client:
 ```go
 client, err := platform.NewClient(ctx,
     platform.WithUnixSocket("/run/platformd.sock"),
+    platform.WithOnlyProtocol(platform.ProtocolUnix),
     platform.WithQuicBaaSAddr("baas.example.com:10443"),
     platform.WithQuicBaaSTransport("grpc"),
     platform.WithQuicBaaSTLSConfig(baasTLS), // *tls.Config for quicbaasd
@@ -235,14 +244,15 @@ _, err = baas.Project().GrantAgentRole(ctx, &project.GrantAgentRoleRequest{
 })
 ```
 
-### Application and search services
+### Data, application and search services
 
-The same wrapper routes `Cache()`, `Vector()`, `TimeSeries()`,
+The same wrapper routes `KV()`, `Batch()`, `Transaction()`, `Query()`,
+`Cache()`, `Vector()`, `TimeSeries()`,
 `ObjectStorage()`, `Scheduler()`, `Messaging()`, `Backup()`,
 `ParameterStore()`, `Operations()`, `ObjectStorageAdmin()`,
 `ObjectTransfer()`, `Embedding()`, `Ollama()` and `RAG()`. Their types come
 from
-`sdk/go/services/{cache,vector,timeseries,objectstorage,scheduler,messaging,backup,parameterstore,operations,objectstorageadmin,objecttransfer,embedding,ollama,rag}`
+`sdk/go/services/{kv,batch,transaction,query,cache,vector,timeseries,objectstorage,scheduler,messaging,backup,parameterstore,operations,objectstorageadmin,objecttransfer,embedding,ollama,rag}`
 ([api.md §3.4](api.md#34-application-and-search-client-types)):
 
 ```go
@@ -281,7 +291,9 @@ client, err := platform.NewClient(ctx,
 
 Calls run on the caller's goroutine and replies are copied, so the result never
 aliases server state. A method whose service is not in the registry returns
-`codes.Unimplemented`. Streaming RPCs need gRPC or Unix.
+`codes.Unimplemented`. Streaming RPCs need gRPC
+or Unix, except `AttestationService`'s `StreamDeviceVerdicts`, which works on
+every transport.
 
 ## 7. Errors
 
