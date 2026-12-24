@@ -246,6 +246,21 @@ func TestGRPCTCPServerTLS_RefusesWhatItCannotEnforce(t *testing.T) {
 	}
 }
 
+func TestQUICServerMTLS_NoSessionTickets(t *testing.T) {
+	config := DefaultConfig()
+	config.EnableMTLS = true
+	tlsConfig := &tls.Config{}
+	if err := quicServerMTLS(config, tlsConfig, x509.NewCertPool(), nil, logging.DefaultLogger()); err != nil {
+		t.Fatalf("quicServerMTLS: %v", err)
+	}
+	if tlsConfig.ClientAuth != tls.VerifyClientCertIfGiven {
+		t.Fatalf("ClientAuth = %v, want VerifyClientCertIfGiven", tlsConfig.ClientAuth)
+	}
+	if !tlsConfig.SessionTicketsDisabled {
+		t.Fatal("a listener that checks client certificates issues session tickets")
+	}
+}
+
 func TestQUICServerMTLS_RefusesWhatItCannotEnforce(t *testing.T) {
 	logger := logging.DefaultLogger()
 

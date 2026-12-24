@@ -352,7 +352,7 @@ func TestMCPServiceProvider_DNSOperations_NilService(t *testing.T) {
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("DNSAddRecord returns error", func(t *testing.T) {
-		err := provider.DNSAddRecord(ctx, "test.example.com", "A", "192.168.1.1", 300)
+		err := provider.DNSAddRecord(ctx, "test.example.com", "A", "192.0.2.1", 300)
 		if err == nil {
 			t.Error("expected error")
 		}

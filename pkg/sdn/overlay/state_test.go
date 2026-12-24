@@ -30,7 +30,7 @@ func TestStateManager_VTEPOperations(t *testing.T) {
 	t.Run("add VTEP", func(t *testing.T) {
 		vtep := &VTEPInfo{
 			NodeID:  "node1",
-			IP:      netip.MustParseAddr("10.0.0.1"),
+			IP:      netip.MustParseAddr("192.0.2.1"),
 			Healthy: true,
 		}
 
@@ -40,7 +40,7 @@ func TestStateManager_VTEPOperations(t *testing.T) {
 	})
 
 	t.Run("get VTEP", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.1")
+		ip := netip.MustParseAddr("192.0.2.1")
 		vtep, err := sm.GetVTEP(ctx, ip)
 		if err != nil {
 			t.Errorf("GetVTEP() error = %v", err)
@@ -53,7 +53,7 @@ func TestStateManager_VTEPOperations(t *testing.T) {
 	t.Run("add duplicate VTEP", func(t *testing.T) {
 		vtep := &VTEPInfo{
 			NodeID:  "node1-duplicate",
-			IP:      netip.MustParseAddr("10.0.0.1"),
+			IP:      netip.MustParseAddr("192.0.2.1"),
 			Healthy: true,
 		}
 
@@ -66,7 +66,7 @@ func TestStateManager_VTEPOperations(t *testing.T) {
 	t.Run("update VTEP", func(t *testing.T) {
 		vtep := &VTEPInfo{
 			NodeID:  "node1",
-			IP:      netip.MustParseAddr("10.0.0.1"),
+			IP:      netip.MustParseAddr("192.0.2.1"),
 			Healthy: false,
 		}
 
@@ -83,7 +83,7 @@ func TestStateManager_VTEPOperations(t *testing.T) {
 	t.Run("update nonexistent VTEP", func(t *testing.T) {
 		vtep := &VTEPInfo{
 			NodeID: "node99",
-			IP:     netip.MustParseAddr("10.0.0.99"),
+			IP:     netip.MustParseAddr("192.0.2.99"),
 		}
 
 		err := sm.UpdateVTEP(ctx, vtep)
@@ -96,7 +96,7 @@ func TestStateManager_VTEPOperations(t *testing.T) {
 		// Add another VTEP
 		vtep2 := &VTEPInfo{
 			NodeID:  "node2",
-			IP:      netip.MustParseAddr("10.0.0.2"),
+			IP:      netip.MustParseAddr("192.0.2.2"),
 			Healthy: true,
 		}
 		sm.AddVTEP(ctx, vtep2)
@@ -111,7 +111,7 @@ func TestStateManager_VTEPOperations(t *testing.T) {
 	})
 
 	t.Run("remove VTEP", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.1")
+		ip := netip.MustParseAddr("192.0.2.1")
 		if err := sm.RemoveVTEP(ctx, ip); err != nil {
 			t.Errorf("RemoveVTEP() error = %v", err)
 		}
@@ -123,7 +123,7 @@ func TestStateManager_VTEPOperations(t *testing.T) {
 	})
 
 	t.Run("remove nonexistent VTEP", func(t *testing.T) {
-		ip := netip.MustParseAddr("10.0.0.99")
+		ip := netip.MustParseAddr("192.0.2.99")
 		err := sm.RemoveVTEP(ctx, ip)
 		if err != ErrVTEPNotFound {
 			t.Errorf("RemoveVTEP() nonexistent = %v, want %v", err, ErrVTEPNotFound)
@@ -162,8 +162,8 @@ func TestStateManager_TunnelOperations(t *testing.T) {
 	sm := NewStateManager()
 	ctx := context.Background()
 
-	localVTEP := netip.MustParseAddr("10.0.0.1")
-	remoteVTEP := netip.MustParseAddr("10.0.0.2")
+	localVTEP := netip.MustParseAddr("192.0.2.1")
+	remoteVTEP := netip.MustParseAddr("192.0.2.2")
 	vni := uint32(100000)
 
 	t.Run("add tunnel", func(t *testing.T) {
@@ -227,7 +227,7 @@ func TestStateManager_TunnelOperations(t *testing.T) {
 		tunnel := &TunnelInfo{
 			ID:         "tunnel-nonexistent",
 			LocalVTEP:  localVTEP,
-			RemoteVTEP: netip.MustParseAddr("10.0.0.99"),
+			RemoteVTEP: netip.MustParseAddr("192.0.2.99"),
 			VNI:        vni,
 		}
 
@@ -249,7 +249,7 @@ func TestStateManager_TunnelOperations(t *testing.T) {
 		tunnel2 := &TunnelInfo{
 			ID:         "tunnel-2",
 			LocalVTEP:  localVTEP,
-			RemoteVTEP: netip.MustParseAddr("10.0.0.3"),
+			RemoteVTEP: netip.MustParseAddr("192.0.2.3"),
 			VNI:        vni,
 		}
 		sm.AddTunnel(ctx, tunnel2)
@@ -268,7 +268,7 @@ func TestStateManager_TunnelOperations(t *testing.T) {
 		tunnel3 := &TunnelInfo{
 			ID:         "tunnel-3",
 			LocalVTEP:  localVTEP,
-			RemoteVTEP: netip.MustParseAddr("10.0.0.4"),
+			RemoteVTEP: netip.MustParseAddr("192.0.2.4"),
 			VNI:        200000,
 		}
 		sm.AddTunnel(ctx, tunnel3)
@@ -436,7 +436,7 @@ func TestStateManager_RemoteMACOperations(t *testing.T) {
 	sm.AddVNI(ctx, vni)
 
 	testMAC, _ := net.ParseMAC("00:11:22:33:44:55")
-	remoteVTEP := netip.MustParseAddr("10.0.0.2")
+	remoteVTEP := netip.MustParseAddr("192.0.2.2")
 
 	t.Run("add remote MAC", func(t *testing.T) {
 		entry := &RemoteMACEntry{
@@ -466,7 +466,7 @@ func TestStateManager_RemoteMACOperations(t *testing.T) {
 		entry := &RemoteMACEntry{
 			MAC:        testMAC,
 			VNI:        100000,
-			RemoteVTEP: netip.MustParseAddr("10.0.0.3"),
+			RemoteVTEP: netip.MustParseAddr("192.0.2.3"),
 		}
 
 		err := sm.AddRemoteMAC(ctx, entry)
@@ -476,7 +476,7 @@ func TestStateManager_RemoteMACOperations(t *testing.T) {
 	})
 
 	t.Run("update remote MAC", func(t *testing.T) {
-		newVTEP := netip.MustParseAddr("10.0.0.3")
+		newVTEP := netip.MustParseAddr("192.0.2.3")
 		entry := &RemoteMACEntry{
 			MAC:        testMAC,
 			VNI:        100000,
@@ -639,7 +639,7 @@ func TestStateManager_AddRemoteMACWithoutVNIIndex(t *testing.T) {
 	entry := &RemoteMACEntry{
 		MAC:        mac,
 		VNI:        100000,
-		RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+		RemoteVTEP: netip.MustParseAddr("192.0.2.2"),
 		LearnedAt:  time.Now(),
 		Source:     "test",
 	}
@@ -673,7 +673,7 @@ func TestStateManager_MACExpiration(t *testing.T) {
 	expiredEntry := &RemoteMACEntry{
 		MAC:        expiredMAC,
 		VNI:        100000,
-		RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+		RemoteVTEP: netip.MustParseAddr("192.0.2.2"),
 		LearnedAt:  time.Now().Add(-1 * time.Hour),
 		ExpiresAt:  time.Now().Add(-1 * time.Minute), // Already expired
 	}
@@ -684,7 +684,7 @@ func TestStateManager_MACExpiration(t *testing.T) {
 	validEntry := &RemoteMACEntry{
 		MAC:        validMAC,
 		VNI:        100000,
-		RemoteVTEP: netip.MustParseAddr("10.0.0.3"),
+		RemoteVTEP: netip.MustParseAddr("192.0.2.3"),
 		LearnedAt:  time.Now(),
 		ExpiresAt:  time.Now().Add(1 * time.Hour), // Not expired
 	}
@@ -727,7 +727,7 @@ func TestStateManager_MACExpirationWithZeroExpiry(t *testing.T) {
 	neverExpiresEntry := &RemoteMACEntry{
 		MAC:        neverExpiresMAC,
 		VNI:        100000,
-		RemoteVTEP: netip.MustParseAddr("10.0.0.4"),
+		RemoteVTEP: netip.MustParseAddr("192.0.2.4"),
 		LearnedAt:  time.Now().Add(-1 * time.Hour),
 		ExpiresAt:  time.Time{}, // Zero time - never expires
 	}
@@ -757,14 +757,14 @@ func TestStateManager_GetStats(t *testing.T) {
 	ctx := context.Background()
 
 	// Add some data
-	sm.AddVTEP(ctx, &VTEPInfo{NodeID: "node1", IP: netip.MustParseAddr("10.0.0.1")})
-	sm.AddVTEP(ctx, &VTEPInfo{NodeID: "node2", IP: netip.MustParseAddr("10.0.0.2")})
+	sm.AddVTEP(ctx, &VTEPInfo{NodeID: "node1", IP: netip.MustParseAddr("192.0.2.1")})
+	sm.AddVTEP(ctx, &VTEPInfo{NodeID: "node2", IP: netip.MustParseAddr("192.0.2.2")})
 
 	sm.AddVNI(ctx, &VNIInfo{VNI: 100000})
 
 	sm.AddTunnel(ctx, &TunnelInfo{
-		LocalVTEP:  netip.MustParseAddr("10.0.0.1"),
-		RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+		LocalVTEP:  netip.MustParseAddr("192.0.2.1"),
+		RemoteVTEP: netip.MustParseAddr("192.0.2.2"),
 		VNI:        100000,
 	})
 
@@ -772,7 +772,7 @@ func TestStateManager_GetStats(t *testing.T) {
 	sm.AddRemoteMAC(ctx, &RemoteMACEntry{
 		MAC:        mac,
 		VNI:        100000,
-		RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+		RemoteVTEP: netip.MustParseAddr("192.0.2.2"),
 	})
 
 	stats := sm.GetStats(ctx)
@@ -798,11 +798,11 @@ func TestStateManager_Clear(t *testing.T) {
 	ctx := context.Background()
 
 	// Add some data
-	sm.AddVTEP(ctx, &VTEPInfo{NodeID: "node1", IP: netip.MustParseAddr("10.0.0.1")})
+	sm.AddVTEP(ctx, &VTEPInfo{NodeID: "node1", IP: netip.MustParseAddr("192.0.2.1")})
 	sm.AddVNI(ctx, &VNIInfo{VNI: 100000})
 	sm.AddTunnel(ctx, &TunnelInfo{
-		LocalVTEP:  netip.MustParseAddr("10.0.0.1"),
-		RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+		LocalVTEP:  netip.MustParseAddr("192.0.2.1"),
+		RemoteVTEP: netip.MustParseAddr("192.0.2.2"),
 		VNI:        100000,
 	})
 
@@ -843,7 +843,7 @@ func TestStateManager_ConcurrentAccess(t *testing.T) {
 			sm.AddRemoteMAC(ctx, &RemoteMACEntry{
 				MAC:        mac,
 				VNI:        100000,
-				RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+				RemoteVTEP: netip.MustParseAddr("192.0.2.2"),
 			})
 		}
 		done <- struct{}{}

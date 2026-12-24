@@ -26,6 +26,22 @@ type Provider interface {
 	Attach(identity string) (string, error)
 }
 
+// Detacher is the optional detach operation of a Provider. A caller
+// type-asserts the Provider; a backend without this interface does not
+// support the operation.
+type Detacher interface {
+	// Detach releases identity's volume from this node and keeps its data.
+	Detach(identity string) error
+}
+
+// Deleter is the optional delete operation of a Provider. A caller
+// type-asserts the Provider; a backend without this interface does not
+// support the operation.
+type Deleter interface {
+	// Delete removes identity's volume and its data.
+	Delete(identity string) error
+}
+
 // Factory constructs a block Provider from a provider name and its
 // construction settings. It is supplied by the go-quicbaas SDK's volumes
 // surface once it has one; this package constructs nothing itself.

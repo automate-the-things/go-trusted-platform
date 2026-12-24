@@ -289,23 +289,20 @@ func keyName(opts KeyGenerateOptions) string {
 	return opts.KeyID
 }
 
-// applyKeyDisplay sets the test's display Name and Description as key
-// metadata after generation, because the generate request carries only
-// the key ID, and records them on result. A test that sets neither makes
-// no call.
+// applyKeyDisplay sets the test's display Name as key metadata after
+// generation, because the generate request's name is the key ID, and
+// records it on result. It never sends the description or the owner: those
+// travel in the generate request alone, so a transport that drops or
+// refuses them shows it. A test that sets no Name makes no call.
 func applyKeyDisplay(ctx context.Context, cmd KMSCommands, opts KeyGenerateOptions, result *KeyGenerateResult) error {
-	if opts.Name == "" && opts.Description == "" {
+	if opts.Name == "" {
 		return nil
 	}
-	updated, err := cmd.KeyMetadataUpdate(ctx, result.KeyID, KeyMetadataUpdateOptions{
-		Name:        opts.Name,
-		Description: opts.Description,
-	})
+	updated, err := cmd.KeyMetadataUpdate(ctx, result.KeyID, KeyMetadataUpdateOptions{Name: opts.Name})
 	if err != nil {
 		return err
 	}
 	result.Name = updated.Name
-	result.Description = opts.Description
 	return nil
 }
 
