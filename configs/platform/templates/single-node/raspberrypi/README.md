@@ -17,7 +17,7 @@ experimental Pi 5 compute and control-plane templates list what differs there).
 |---|---|---|---|
 | `rpi4/` | Raspberry Pi 4 Model B | `bcm2711-rpi-4-b.dtb` | Image builds and boots on the QEMU virt stand-in; hardware validation per the runbook |
 
-Without `--role`, the other boards the image builder knows (`rpi400`,
+Without `--role`, the other boards the image builder knows (the Pi 400,
 `cm4`, `rpi3b+`, `rpi5`) have no directory here and fall back to
 `single-node/default.yaml`, which describes an x86 host. For one of them, copy
 `rpi4/default.yaml`, change `hardware-model` and `os.hostname`, and pass the

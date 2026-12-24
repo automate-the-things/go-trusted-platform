@@ -305,7 +305,7 @@ filters results.
       "lifecycle_role": "provisioning",
       "services": ["dhcp", "tftp", "http", "dns", "acme"],
       "allow_to": [{"zone": "control-plane", "services": ["tftp", "http", "dns", "acme"]}],
-      "numbering": {"vlan": 405, "subnet4": "10.4.5.0/24", "gateway": "10.4.5.1"},
+      "numbering": {"vlan": 605, "subnet4": "10.6.5.0/24", "gateway": "10.6.5.1"},
       "created_at": "2026-10-01T00:00:00Z",
       "updated_at": "2026-10-01T00:00:00Z"
     }

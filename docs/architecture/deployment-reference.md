@@ -173,8 +173,8 @@ Management (402) leaves the platform only through an external management firewal
 x09–x99.
 
 The numbers derive from `sdn.environment` (`id: 4`, `base: 10.0.0.0/8`, the deployment's ULA `/48`).
-Two subnets are set under `sdn.environment.overrides` instead: the derived ones would be `10.4.2.0/24`
-(management) and `10.4.5.0/24` (provisioning). The upper `/17` splits into tunnel
+Two subnets are set under `sdn.environment.overrides` instead of the derived ones: management
+(offset 2) and provisioning (offset 5). The upper `/17` splits into tunnel
 point-to-point links (`10.4.128.0/22`, of which `10.4.128.0/31` is the reserved gateway HA sync
 link), loopbacks (`10.4.132.0/22`), service VIPs (`10.4.136.0/21`), platform-VRF hosts
 (`10.4.144.0/20`) and the tenant default pools (`10.4.192.0/18`).
