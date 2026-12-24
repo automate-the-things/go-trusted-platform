@@ -403,6 +403,46 @@ func TestMemoryBackend_ReservationsScopedByVRF(t *testing.T) {
 	assert.Equal(t, addr, reserved[0].IP)
 }
 
+// TestMemoryBackend_UnreserveInPool removes the reservation of a pool with a
+// VRF and keeps the platform's reservation of the same address.
+func TestMemoryBackend_UnreserveInPool(t *testing.T) {
+	ctx := context.Background()
+	addr := netip.MustParseAddr("198.18.0.10")
+	backend := NewMemoryBackend()
+	require.NoError(t, backend.CreatePool(ctx, vrfPool("a", "tenant-a", vrfTestCIDR)))
+	require.NoError(t, backend.CreatePool(ctx, vrfPool("a2", "tenant-a", "198.18.1.0/24")))
+	require.NoError(t, backend.CreatePool(ctx, vrfPool("platform", "", vrfTestCIDR)))
+	require.NoError(t, backend.Reserve(ctx, "a", addr, "tenant"))
+	require.ErrorIs(t, backend.Unreserve(ctx, addr), ipam.ErrAllocationNotFound, "an address alone is the platform's")
+	require.NoError(t, backend.Reserve(ctx, "platform", addr, "platform"))
+
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "a", netip.Addr{}), ipam.ErrInvalidIP)
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "none", addr), ipam.ErrPoolNotFound)
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "a2", addr), ipam.ErrAllocationNotFound, "another pool of the VRF")
+	require.NoError(t, backend.UnreserveInPool(ctx, "a", addr))
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "a", addr), ipam.ErrAllocationNotFound)
+
+	for id, want := range map[string]int{"a": 0, "platform": 1} {
+		reserved, err := backend.ListReservations(ctx, id)
+		require.NoError(t, err)
+		assert.Lenf(t, reserved, want, "pool %s", id)
+		pool, err := backend.GetPool(ctx, id)
+		require.NoError(t, err)
+		assert.Equalf(t, uint64(want), pool.AllocatedIPs, "pool %s", id)
+	}
+
+	// The address is free in the tenant's pool; an allocation is no
+	// reservation.
+	_, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "a", DeviceID: "dev", RequestedIP: addr})
+	require.NoError(t, err)
+	var status *ipam.ErrInvalidAllocationStatus
+	require.ErrorAs(t, backend.UnreserveInPool(ctx, "a", addr), &status)
+
+	require.NoError(t, backend.UnreserveInPool(ctx, "platform", addr))
+	require.NoError(t, backend.Close())
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "platform", addr), ipam.ErrBackendUnavailable)
+}
+
 // TestQuicBaaSBackend_AllocationWrite_ExcludesDeletePool parks each call that
 // writes an allocation before that write and deletes the pool meanwhile: no
 // allocation may be reported, or stored, for a pool that is gone.

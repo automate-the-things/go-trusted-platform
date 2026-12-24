@@ -123,6 +123,7 @@ type ReservationAllocator interface {
     Allocator
     Reserve(ctx context.Context, poolID string, ip netip.Addr, description string) error
     Unreserve(ctx context.Context, ip netip.Addr) error
+    UnreserveInPool(ctx context.Context, poolID string, ip netip.Addr) error
     ListReservations(ctx context.Context, poolID string) ([]*Allocation, error)
 }
 ```
