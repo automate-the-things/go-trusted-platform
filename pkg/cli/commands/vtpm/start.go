@@ -98,7 +98,7 @@ func runStart(flags *cli.CommonFlags, bundleID string) error {
 	}
 
 	if refusal != "" {
-		return ErrStartVTPMFailed{Reason: refusal}
+		return &cli.RenderedError{Err: ErrStartVTPMFailed{Reason: refusal}}
 	}
 	return nil
 }

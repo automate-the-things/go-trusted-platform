@@ -145,7 +145,7 @@ func runDelete(flags *cli.CommonFlags, ref string, force, dryRun, keepUntagged b
 		return err
 	}
 	if !resp.Success {
-		return ErrDeleteFailed{Reference: ref, Err: &MessageError{Msg: resp.Message}}
+		return &cli.RenderedError{Err: ErrDeleteFailed{Reference: ref, Err: &MessageError{Msg: resp.Message}}}
 	}
 	return nil
 }

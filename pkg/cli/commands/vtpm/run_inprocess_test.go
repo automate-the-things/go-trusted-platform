@@ -953,7 +953,7 @@ func TestRunPCRExtend_ExtendedAndRefused(t *testing.T) {
 			if tt.extended {
 				require.NoError(t, err)
 			} else {
-				assert.Equal(t, ErrExtendPCRFailed{Reason: "the PCR was not extended"}, err)
+				assert.Equal(t, &cli.RenderedError{Err: ErrExtendPCRFailed{Reason: "the PCR was not extended"}}, err)
 			}
 			assert.Equal(t, tt.want, out)
 			assertRequest(t, srv, &platformv1.ExtendVTPMPCRRequest{BundleId: "b-1", PcrIndex: 7, Data: []byte{0xab, 0xcd}})
@@ -975,7 +975,7 @@ func TestRunPCRExtend_ExtendedAndRefused(t *testing.T) {
 			out, err := captureStdout(t, func() error {
 				return runPCRExtend(socketFlags(sock, format), "b-1", 7, "abcd")
 			})
-			assert.Equal(t, ErrExtendPCRFailed{Reason: "the PCR was not extended"}, err)
+			assert.Equal(t, &cli.RenderedError{Err: ErrExtendPCRFailed{Reason: "the PCR was not extended"}}, err)
 			assert.Contains(t, out, "b-1")
 		})
 	}
@@ -1105,7 +1105,7 @@ func TestRunStart_States(t *testing.T) {
 			if tt.srv.running {
 				require.NoError(t, err)
 			} else {
-				assert.Equal(t, ErrStartVTPMFailed{Reason: "the vTPM is not running"}, err)
+				assert.Equal(t, &cli.RenderedError{Err: ErrStartVTPMFailed{Reason: "the vTPM is not running"}}, err)
 			}
 			assert.Equal(t, tt.want, out)
 			assertRequest(t, tt.srv, &platformv1.StartVTPMRequest{BundleId: "b-1"})
@@ -1127,7 +1127,7 @@ func TestRunStart_States(t *testing.T) {
 			out, err := captureStdout(t, func() error {
 				return runStart(socketFlags(sock, format), "b-1")
 			})
-			assert.Equal(t, ErrStartVTPMFailed{Reason: "the vTPM is not running"}, err)
+			assert.Equal(t, &cli.RenderedError{Err: ErrStartVTPMFailed{Reason: "the vTPM is not running"}}, err)
 			assert.Contains(t, out, "b-1")
 		})
 	}

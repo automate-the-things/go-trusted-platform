@@ -81,10 +81,10 @@ func (v vmVerb) run(ctx context.Context, client *computesvc.Client, printer *cli
 
 // checkStatus returns an error when a reply reports that operation failed on
 // vmID, so the command exits non-zero in every output format. A reply without
-// a status is not a failure.
+// a status is not a failure. The caller has printed the reply.
 func checkStatus(operation, vmID string, status *computesvc.VMStatus) error {
 	if status == nil || status.Success {
 		return nil
 	}
-	return ErrVMOperationFailed{Operation: operation, ID: vmID, Err: &cli.MessageError{Msg: status.Message}}
+	return &cli.RenderedError{Err: ErrVMOperationFailed{Operation: operation, ID: vmID, Err: &cli.MessageError{Msg: status.Message}}}
 }
