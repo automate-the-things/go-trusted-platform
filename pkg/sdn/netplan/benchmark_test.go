@@ -14,7 +14,6 @@
 package netplan_test
 
 import (
-	"net/netip"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
@@ -41,7 +40,11 @@ func BenchmarkZoneForAddr(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	addr := netip.MustParseAddr("10.4.8.77")
+	backup, ok := p.Zone(zone.ZoneBackup)
+	if !ok {
+		b.Fatal("no backup zone")
+	}
+	addr := backup.Gateway
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, ok := p.ZoneForAddr(addr); !ok {
