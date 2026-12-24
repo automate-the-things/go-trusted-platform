@@ -83,7 +83,7 @@ func (s *BMCGRPCService) RestoreFactoryCert(ctx context.Context, req *platformv1
 
 	result, err := s.restorer.RestoreBMC(ctx, req.GetProfileId(), bmcCfg)
 	if err != nil {
-		return nil, toRestoreGRPCError(err)
+		return nil, s.toRestoreGRPCError(err)
 	}
 
 	return restoreResultToProto(result), nil
@@ -140,29 +140,13 @@ func restoreResultToProto(r *app.BMCRestoreResult) *platformv1.BMCRestoreRespons
 // Error mapping
 // =============================================================================
 
-// toRestoreGRPCError maps restore-specific errors to gRPC status codes.
-// Falls through to the existing toGRPCError for generic BMC errors.
-func toRestoreGRPCError(err error) error {
-	if err == nil {
-		return nil
-	}
+// toRestoreGRPCError maps a missing cert restorer, which only the restore
+// ceremony reports, and leaves every other error to toGRPCError, so a restore
+// answers the same codes as an enroll.
+func (s *BMCGRPCService) toRestoreGRPCError(err error) error {
 	var noCertRestorer app.ErrBMCRestoreNoCertRestorer
 	if errors.As(err, &noCertRestorer) {
 		return status.Error(codes.FailedPrecondition, noCertRestorer.Error())
 	}
-	var restoreCert app.ErrBMCRestoreCert
-	if errors.As(err, &restoreCert) {
-		return status.Error(codes.Internal, restoreCert.Error())
-	}
-	var devLoad app.ErrBMCEnrollDeviceLoad
-	// Only a load that named no device is not found; a datastore fault is
-	// Internal.
-	if errors.As(err, &devLoad) && devLoad.BMCDeviceNotFound() {
-		return status.Error(codes.NotFound, devLoad.Error())
-	}
-	var devSave app.ErrBMCEnrollDeviceSave
-	if errors.As(err, &devSave) {
-		return status.Error(codes.Internal, devSave.Error())
-	}
-	return status.Error(codes.Internal, err.Error())
+	return s.toGRPCError("restore_factory_cert", err)
 }
