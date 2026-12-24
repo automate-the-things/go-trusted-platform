@@ -3090,6 +3090,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 		return ErrDaemonNotRunning{}
 	}
 
+	// End the service's open streams first: the drains below wait for them.
+	d.service.closeStreams()
+
 	// Close health registry
 	if d.healthRegistry != nil {
 		if err := d.healthRegistry.Close(); err != nil {
@@ -3182,7 +3185,7 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closePXEBackend("stop", 0)
 
 	// Trigger shutdown through the service
-	_, err := d.service.Shutdown(ctx, &platformv1.ShutdownRequest{
+	_, err := d.service.shutdown(ctx, &platformv1.ShutdownRequest{
 		Graceful:       true,
 		TimeoutSeconds: uint32(d.config.ShutdownTimeout.Seconds()),
 	})
@@ -3370,7 +3373,7 @@ func (d *Daemon) ForceStop() error {
 	d.closePXEBackend("force stop", forceStopTimeoutSeconds*time.Second)
 
 	// Force shutdown through the service
-	_, _ = d.service.Shutdown(context.Background(), &platformv1.ShutdownRequest{
+	_, _ = d.service.shutdown(context.Background(), &platformv1.ShutdownRequest{
 		Graceful:       false,
 		TimeoutSeconds: forceStopTimeoutSeconds,
 	})
