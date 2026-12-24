@@ -1652,15 +1652,17 @@ func TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers(t *testing.T) {
 }
 
 // TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole: a
-// valid session of the system tenant without admin is refused.
+// valid session of the system tenant holding every sdn scope but not the
+// admin role is refused with a valid request, and the backend gets no call.
+// The role is the only thing missing, so the refusal is the admin gate's.
 func TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole(t *testing.T) {
-	router := newGatedTestRouter(t, &testHandlerRegistry{
-		tokenHandler: &sessionAuth{roles: []string{"user"}, tenantID: "system"},
-	})
+	gw := &countingGatewayServer{}
+	router := gatewayScopedSession(t, gw, "user", gatewaySDNScopes...)
 
 	for _, tc := range gatewayLBProbes {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path))
+			assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path))
+			assert.Zero(t, gw.calls, "a caller without the admin role reached the backend")
 		})
 	}
 }
@@ -1785,9 +1787,15 @@ func (c *countingGatewayServer) GetPerfConntrack(context.Context, *platformv1.Ge
 // gatewayScopedAdmin is the real router with a system tenant admin holding
 // scopes; gateway, when set, serves the gateway routes.
 func gatewayScopedAdmin(t *testing.T, gateway platformv1.GatewayServiceServer, scopes ...string) *mux.Router {
+	return gatewayScopedSession(t, gateway, common.ROLE_ADMIN, scopes...)
+}
+
+// gatewayScopedSession is gatewayScopedAdmin for a system tenant caller
+// holding role instead of admin.
+func gatewayScopedSession(t *testing.T, gateway platformv1.GatewayServiceServer, role string, scopes ...string) *mux.Router {
 	router := newGatedTestRouter(t, &testHandlerRegistry{
 		tokenHandler: &scopedSessionAuth{
-			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+			sessionAuth: sessionAuth{roles: []string{role}, tenantID: "system"},
 			scopes:      scopes,
 		},
 		gatewayService: gateway,
