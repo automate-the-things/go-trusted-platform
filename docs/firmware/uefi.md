@@ -516,8 +516,8 @@ if errors.Is(err, uefi.ErrVariableNotFound) {
 - [Secure Boot](secure-boot.md) - Automated Secure Boot implementation
 - [UEFI Secure Boot](uefi-secure-boot.md) - Detailed Secure Boot specification
 - [Architecture](architecture.md) - Firmware architecture overview
-- [API Reference](api-reference.md) - CLI and API commands
-- [Configuration](configuration.md) - Configuration examples
+- [CLI](cli.md) - `platformctl` commands
+- [Secure Boot](secure-boot.md#configuration-model) - The `secure-boot:` configuration
 
 ## References
 

@@ -364,8 +364,10 @@ sbverify --cert DB.crt bootx64-signed.efi
 
 ## Error Handling
 
-Errors are `*MessageError` and `*WrappedError` (`pkg/authenticode/errors.go`)
-carrying the messages below; `NewSigner` returns the keystore ones:
+Most errors are `*MessageError` and `*WrappedError` (`pkg/authenticode/errors.go`)
+with the messages below; `NewSigner` returns the keystore ones. Timestamping
+returns `*TimestampError`. Loading a key and certificate from files returns
+`*KeyFileError`, `*CertFileError` or `*KeyCertMismatchError`:
 
 ```go
 err := signer.SignFile(input, output)
@@ -390,6 +392,6 @@ if err != nil {
 - [Secure Boot Implementation](secure-boot.md) - Automated Secure Boot with custom keys
 - [UEFI Secure Boot](uefi-secure-boot.md) - UEFI Secure Boot concepts
 - [Firmware Architecture](architecture.md) - Overall firmware architecture
-- [API Reference](api-reference.md) - Firmware CLI commands
+- [CLI](cli.md) - `platformctl authenticode` and related commands
 - [KMS API Reference](../kms/api.md) - Key management integration
 - [TPM CLI Usage](../tpm/cli-usage.md) - TPM key operations

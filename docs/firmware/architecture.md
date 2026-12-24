@@ -1,13 +1,8 @@
 # Firmware Trust — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/uefi/`, `pkg/uefi/firmware/`, `pkg/secureboot/`, `pkg/uki/`, `pkg/authenticode/`, `pkg/modulesign/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/uefi/`, `pkg/uefi/firmware/`, `pkg/secureboot/`, `pkg/uki/`, `pkg/authenticode/`, `pkg/modulesign/`, `pkg/firmware/avr/attestation/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Verification scope.** Package layout, exported surface, error sets, CLI flags,
-> config keys and the transport matrix were read out of the code on 2026-08-18.
-> Where the legacy files in this folder disagree with the code, the code wins and
-> the correction is recorded in §9.
 
 ---
 
@@ -40,8 +35,8 @@ them:
 
 The gate is the design. Nothing writes a Platform Key until the image the
 firmware will be asked to boot has been shown to verify against the `db`
-certificate that write depends on — and PK is written **last**, so every failure
-mode before it leaves a node that still boots unsigned.
+certificate that write depends on. On live firmware PK is written **last**, so
+every failure before it leaves a node that still boots unsigned.
 
 A fifth piece, `pkg/modulesign`, hangs off the same trust idea one layer down:
 the kernel's own keyring, which is a **separate trust root** from UEFI Secure
@@ -59,9 +54,11 @@ what the firmware is:
   the `efivarfs` pseudo-filesystem. Writes are time-based authenticated
   variables (`pkg/uefi/efivars_enroll.go`).
 
-They share the ESL encoder (`pkg/uefi/esl.go`), the GUID table
-(`pkg/uefi/guid.go`) and the `db → KEK → PK` ordering. They do **not** share a
-code path, because the failure modes are not the same: a corrupt NVRAM file is
+They share the ESL encoder (`pkg/uefi/esl.go`) and the GUID table
+(`pkg/uefi/guid.go`). The write order `db → KEK → PK` matters only on live
+firmware, where each variable is a separate write; the NVRAM path changes all
+three in memory and saves the file once. The two do **not** share a code path,
+because the failure modes are not the same: a corrupt NVRAM file is
 recoverable by deleting a file, a corrupt live variable store is a service call.
 
 ## 3. Alternatives rejected
@@ -69,8 +66,8 @@ recoverable by deleting a file, a corrupt live variable store is a service call.
 | Alternative | Why it was rejected |
 |---|---|
 | **Shell out to `sbsign`, `sbverify`, `efitools`, `virt-fw-vars`** | The signer has to run inside an installer initramfs and inside a container-built ISO, where none of those tools are guaranteed present. Worse, an external binary takes a *file* private key — it cannot drive a hardware- or KMS-resident signer. `pkg/authenticode` signs through a `crypto.Signer` so the key can stay in a TPM or in the control-plane KMS. |
-| **Write `SetupMode` and `SecureBoot` into the OVMF variable store** | They are firmware-**derived**, not persisted policy: EDK2 recomputes both from PK presence at every boot. Persisting them was worse than redundant — they carry no `TIME_BASED_AUTHENTICATED_WRITE_ACCESS`, so they serialised with a 32-byte header inside an authenticated store and faulted the EDK2 variable driver with `#UD` on the next boot. `EnrollKeys` writes `db`, `KEK`, `PK` and nothing else. |
-| **Enroll PK first** (it is the root, so enroll the root first) | Writing PK is precisely what takes the firmware out of Setup Mode and arms enforcement. Enrolling it first means a later `db` failure produces a node that enforces Secure Boot against an empty signature database. The order is `db → KEK → PK`, PK last, in both enrollment paths. |
+| **Write `SetupMode` and `SecureBoot` into the OVMF variable store** | They are firmware-**derived**, not persisted policy: EDK2 recomputes both from PK presence at every boot. Persisting them was worse than redundant — they carry no `TIME_BASED_AUTHENTICATED_WRITE_ACCESS`, so they serialised with a 32-byte header inside an authenticated store and faulted the EDK2 variable driver with `#UD` on the next boot. `EnrollKeys` writes `PK`, `KEK` and `db` and nothing else. |
+| **Enroll PK first** (it is the root, so enroll the root first) | Writing PK is precisely what takes the firmware out of Setup Mode and arms enforcement. Enrolling it first means a later `db` failure produces a node that enforces Secure Boot against an empty signature database. `EnrollKeysToEfivars` writes `db → KEK → PK`, PK last. |
 | **Enforce first, verify the image afterwards** | That is the brick. `uefi.VerifySignedUKI` runs *before* any variable is written and requires two things: the UKI's Authenticode signature is valid, **and** its embedded certificate is byte-identical to the `db` certificate about to be enrolled. Passing that gate is what makes enrollment provably non-stranding. |
 | **Ship the DB private key to each node** | A private key that traverses the network is a private key you no longer control. `resign-mode: remote` keeps it in the control-plane KMS and round-trips only the digest (`secureboot.NewKMSSigner`, `installer.RemoteSignerResolver`); `XKMSConfig.ResignMode == ResignModeRemote` forces `ExportKeys = false` so the export path cannot be re-enabled by accident. |
 | **Generate a fresh DB key when the kernel is updated** | The new key would not be in the firmware's `db`, so the freshly signed UKI would be refused and the node would not boot. `installer.resolveRebuildSigner` returns a typed error and the rebuild aborts, leaving the working UKI in place, rather than falling back to generation. |
@@ -79,7 +76,6 @@ recoverable by deleting a file, a corrupt live variable store is a service call.
 | **Sign compressed modules in place, without decompressing** | The kernel decompresses a `.ko.gz`/`.ko.zst` *before* checking the appended signature, so a signature over the compressed bytes verifies against nothing. `pkg/modulesign` decompresses, signs the decompressed image, and recompresses with the same codec. `.ko.xz` returns `ErrUnsupportedCompressionCodec` rather than silently producing an unloadable module — there is no pure-Go xz codec in the module graph and an installer signer cannot shell out. |
 | **Implement key storage in this repository** | go-xkms owns all hardware and cloud crypto. Every key operation here goes through `go-quicbaas/sdk/go/xkms` — `KeyProvider`, `KeyAttributes`, `ServiceKey`, `ServiceSaveCertificate`. This repo assembles envelopes (Authenticode PKCS#7, kernel CMS) around signatures produced elsewhere. |
 | **Expose Secure Boot enrollment as a daemon RPC** | An RPC that writes a Platform Key writes it into *the firmware of the machine running the daemon*. Exposed remotely, that is a one-call brick primitive with no physical-presence requirement. Enrollment stays a local CLI verb with a dry-run default; only the half that is genuinely a service — signing a digest with the control-plane DB key — is on the transports (see [api.md](api.md)). |
-| **A single `pkg/firmware` module covering AVR, Raspberry Pi and Android** | Not rejected — **not built**. See §8. |
 
 ## 4. Component boundaries
 
@@ -115,11 +111,11 @@ go-quicbaas SDK. `backendToStoreType` maps an unknown backend type to
 `StoreSoftware` without an error; only `createXKMSBackend` refuses an
 unsupported type.
 
-One honest exception, marked `DEFERRED` in the code: `XKMSManager` keeps a
+There is one exception: `XKMSManager` keeps a
 `rawBackend *xkmssdk.SoftwareBackend` so it can export an RSA private key to
-`<keys-dir>/DB.key` when `ExportKeys` is set. That exists because the installer's
-offline/`local` path needs a file key on the media. It is disabled outright in
-`ResignModeRemote`. It is a boundary concession, not the model.
+`<keys-dir>/DB.key` when `ExportKeys` is set, because the installer's
+offline/`local` path needs a file key on the media. `ResignModeRemote` forces
+`ExportKeys` off.
 
 ## 5. Data flow
 
@@ -129,7 +125,7 @@ offline/`local` path needs a file key on the media. It is disabled outright in
 kernel + initramfs + cmdline
         │
         ▼  uki.NewBuilder / NewObjcopyBuilder
-   systemd-stub (base PE)
+   base PE: systemd-stub (NewBuilder) or the kernel (NewObjcopyBuilder)
         │  + .osrel .cmdline .ucode .splash .linux .initrd .dtb .sbat
         ▼
    unsigned UKI (PE/COFF)
@@ -147,7 +143,7 @@ kernel + initramfs + cmdline
    PKCS#7 SignedData embedded in the PE certificate table
         │
         ▼
-   signed UKI at /boot/efi/EFI/BOOT/BOOTX64.EFI
+   signed UKI at /boot/efi/EFI/BOOT/BOOTX64.EFI  (BOOTAA64.EFI on aarch64)
 ```
 
 Only the digest crosses the key boundary. That is what makes the same code path
@@ -201,7 +197,7 @@ work, minus the writes.
 | PK/KEK/DB certificates (and DB key in `local` mode) | `<install-dir>/secure-boot/` — default `/etc/trusted-platform/secure-boot/` — or `<iso-root>/secure-boot-keys/` on install media |
 | Keys and certificates inside the KMS | go-xkms storage (file, TPM, HSM, cloud) — not this repo |
 | Enrolled `PK`/`KEK`/`db`/`dbx` | firmware NVRAM: an `OVMF_VARS.fd` file for VMs, live efivarfs on bare metal |
-| Signed UKI | `/boot/efi/EFI/BOOT/BOOTX64.EFI`; previous image kept as `BOOTX64.EFI.prev` across a rebuild |
+| Signed UKI | `/boot/efi/EFI/BOOT/` under the host architecture's boot file name (`BOOTX64.EFI`, `BOOTAA64.EFI`, …); a rebuild keeps the previous image beside it with the suffix `.prev` |
 | Module-signing key | an operator path outside the repository, default `$HOME/.trusted-platform/secure-boot/module-signing-key.pem`, mode `0600` |
 | `TRUSTED_PLATFORM` marker variable | firmware NVRAM under a platform-private vendor GUID |
 
@@ -234,10 +230,10 @@ what it is.
    certificate). A node that has not enrolled cannot obtain a signature, and a
    replayed request fails on the nonce.
 5. **PCR measurement.** Firmware measures itself and its configuration into
-   PCRs 0–7 (Secure Boot state lands in PCR 7); the kernel command line, which is
-   *inside* the UKI and therefore covered by the same signature, lands in PCR 9.
-   Those PCRs are what [`docs/attestation/`](../attestation/) quotes and what
-   LUKS keys are sealed against. This feature does not read or quote them — it
+   PCRs 0–7 (Secure Boot state lands in PCR 7). The kernel command line is
+   *inside* the UKI and therefore covered by the same signature. PCRs are what
+   [`docs/attestation/`](../attestation/) quotes and what LUKS keys are sealed
+   against (`installer.DefaultSealPCRs`: 7 and 11). This feature does not read or quote them — it
    determines what gets measured.
 6. **IMA policy.** PCR 10 continues the chain into userspace runtime. The IMA
    policy that decides *what* is measured is itself installed by the same
@@ -259,7 +255,7 @@ what it is.
    not trust verification.** `Verify` extracts the certificate embedded in the
    PKCS#7 blob and checks the signature under it. It builds no chain and consults
    no trust anchor. The binding to a trust anchor is `uefi.VerifySignedUKI`, or
-   the firmware itself. See §9.
+   the firmware itself.
 
 ## 7. Failure posture
 
@@ -280,51 +276,23 @@ what it is.
 - **It does not issue certificates.** The PK/KEK/DB certificates generated by
   `secureboot.XKMSManager` are **self-signed**, one per role, `IsCA: false`. The
   platform CA is a separate feature.
-- **It does not validate certificate chains.** See §6.9 and §9.
+- **It does not validate certificate chains.** See §6.9.
 - **It does not measure or quote.** [`docs/attestation/`](../attestation/) and
   [`docs/ima/`](../ima/) do.
 - **It does not decide when to enforce.** `secure-boot.enforce` is operator
   policy; this feature only refuses to act on it when acting would be unsafe.
 - **It does not offer a remote enrollment RPC.** By design — see §3.
 - **It does not sign modules anywhere in the production path.** `pkg/modulesign`
-  is complete and proven against OpenSSL and a real FIPS kernel, but the only
-  callers today are the tests; in-tree modules are signed by the
-  kernel build itself. Out-of-tree module signing is a library capability with
-  no CLI verb. **PLANNED** surface.
-- **It does not support embedded or mobile firmware.** No AVR, no Raspberry Pi
-  OTP boot, no Android/AVB, no OTA, no ISP flashing, no `platformctl firmware`
-  command group. `pkg/ota`, `pkg/avr`, `pkg/rpi` and `pkg/android` **do not
-  exist**; `pkg/firmware` holds only `pkg/firmware/avr/attestation`, the AVR
-  evidence verifier described in [avr-attestation.md](avr-attestation.md), with
-  no sign, flash or OTA path. Everything in this
-  folder's `README.md`, `rpi.md`, `android.md` and `configuration.md`
-  describing those platforms is **PLANNED**, not shipped — see §9.
+  has no caller outside the tests, which check it against OpenSSL and a FIPS
+  kernel. In-tree modules are signed by the kernel build itself. Out-of-tree
+  module signing is a library capability with no CLI verb.
+- **It does not sign, flash or update device firmware.** There is no AVR,
+  Raspberry Pi or Android firmware support and no `platformctl firmware` command
+  group. `pkg/firmware` holds only `pkg/firmware/avr/attestation`, which verifies
+  the attestation evidence of an AVR device; see
+  [avr-attestation.md](avr-attestation.md).
 
-## 9. Where the code contradicts the legacy documents
-
-The legacy files in this folder predate the conversion. Where they disagree with
-the code, the code is right.
-
-| Legacy claim | Reality in code |
-|---|---|
-| `architecture.md` (previous revision): "Firmware support is integrated into go-trusted-platform as `pkg/firmware`" with `pkg/firmware/{avr,rpi,android,signing,trust,encryption,testing}` and `pkg/ota/{avr,rpi,android}.go` | **None of those packages exist.** The shipped firmware surface is the six packages in this document's scope line, plus `pkg/firmware/avr/attestation` (AVR attestation evidence only; see [avr-attestation.md](avr-attestation.md)). |
-| `README.md`: `platformctl firmware sign\|flash\|attest\|test`, `platformctl firmware android …`, `platformctl firmware ota configure`, `platformctl ota update\|status\|rollback`, `platformctl vtpm install-swtpm\|create-bundle\|deploy-bundle` | **No such verbs.** There is no `firmware` or `ota` command group; the real `platformctl vtpm` verbs are in [`docs/vtpm/cli.md`](../vtpm/cli.md). |
-| `README.md`, `configuration.md`: a top-level `firmware:` config section | Does not exist. The legacy files already flag this as PROPOSED in places; treat the whole section as PLANNED. |
-| `secure-boot.md`: `uefi.ReadVariable(...)` / `uefi.WriteVariable(...)` | Those functions are in **`pkg/uefi/firmware`**, not `pkg/uefi`, and their signatures differ: `firmware.ReadVariable(name, guid) ([]byte, uint32, error)`, `firmware.WriteVariable(name, guid, attrs, data) error`. |
-| `secure-boot.md`, `uki.md`: `authenticode.NewSigner(&authenticode.SignerOptions{...})` | The constructor takes a context first: `authenticode.NewSigner(ctx, opts)`. |
-| `secure-boot.md`: `signer.SignFile(ukiPath)` | `SignFile(inputPath, outputPath string)` — two arguments; signing in place is `SignFile(ukiPath, ukiPath)`. The output is written to a temporary file beside it and renamed over it, so a failed signing leaves the existing file untouched. The installer signs to `<uki>.signed` and renames. |
-| `uki.md`: "Uses kernel's built-in EFI stub (CONFIG_EFI_STUB)"; "When `Stub` is nil, the builder uses the kernel itself as the base PE" | The opposite for the native builder. `builder.loadStub` reads the host architecture's systemd stub (`uki.StubPath(uki.HostArchitecture())`, i.e. `uki.DefaultStubPath` = `/usr/lib/systemd/boot/efi/linuxx64.efi.stub` on x86_64) when `UKI.Stub` is nil, precisely because the kernel's own EFI stub does not read PE sections. The kernel goes into the `.linux` section. (One log line in `builder.go` still says "Kernel loaded as base PE"; the log string is stale, the behaviour is not.) |
-| `uki.md`: per-architecture EFI stub paths for aarch64/arm/riscv64 | `uki.StubPath` knows the x86_64, aarch64, arm and riscv64 stubs, and the native builder picks the **host** architecture's stub when constructed. `SetArchitecture` records the target architecture and nothing else, so a cross-architecture build needs an explicit `UKI.Stub`. The objcopy builder never reads a stub at all: the kernel is its base PE, it always records `x86_64`, and it ignores `UKI.Stub`. |
-| `uki.md`: `logging.NewLogger(logging.INFO)` | `logging.NewLogger(level slog.Level, ...)`. |
-| `uki.md`: `types.KeyAttributes` | `xkmssdk.KeyAttributes`, from `go-quicbaas/sdk/go/xkms`. |
-| Legacy files cite absolute workstation paths and an internal IP | Removed here. This folder is publication-bound; use `<install-dir>`, `$HOME`, `example.com`. |
-
-Two code-level defects recorded here earlier are fixed (2026-09-23): verification
-no longer needs a key or a certificate (`authenticode.NewVerifier`), and
-`platformctl authenticode verify --cert` now requires the embedded signer to be
-exactly that certificate — the same binding `uefi.VerifySignedUKI` enforces.
-
-## 10. Related
+## 9. Related
 
 - [engineering.md](engineering.md) — exported surface, invariants, errors, tests
 - [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
@@ -333,9 +301,6 @@ exactly that certificate — the same binding `uefi.VerifySignedUKI` enforces.
 - [`docs/daemon/api.md`](../daemon/api.md) — the transport model and the
   canonical QUIC opcode table
 - [`docs/vtpm/`](../vtpm/) — Secure Boot key enrollment for guest VMs
-- Legacy notes retained in this folder: [secure-boot.md](secure-boot.md),
-  [uefi.md](uefi.md), [uefi-secure-boot.md](uefi-secure-boot.md),
-  [uki.md](uki.md), [authenticode.md](authenticode.md), [bios.md](bios.md),
-  and the PLANNED device notes [rpi.md](rpi.md), [android.md](android.md),
-  plus [avr-attestation.md](avr-attestation.md) for `pkg/firmware/avr/attestation`.
-  The legacy ROADMAP.md and avr.md are deleted.
+- [secure-boot.md](secure-boot.md) — Secure Boot configuration and the hardware
+  tests
+- [avr-attestation.md](avr-attestation.md) — `pkg/firmware/avr/attestation`
