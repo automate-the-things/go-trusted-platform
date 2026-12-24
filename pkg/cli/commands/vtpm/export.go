@@ -288,14 +288,19 @@ func (s *exportSink) replace() error {
 }
 
 // writeInPlace writes the closed archive into the file at dest, which keeps
-// its owner, group and mode. Unlike a rename it is not atomic: a failed write
-// leaves a partial archive.
+// its owner, group and mode. The closed archive is opened first, so one that
+// cannot be read leaves the file at dest as it was. Unlike a rename it is not
+// atomic: a failed write leaves a partial archive.
 func (s *exportSink) writeInPlace() error {
-	dst, err := os.OpenFile(s.dest, os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0)
+	src, err := os.Open(s.file.Name())
 	if err != nil {
 		return err
 	}
-	return s.copyInto(dst)
+	dst, err := os.OpenFile(s.dest, os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return errors.Join(err, src.Close())
+	}
+	return copyAndClose(dst, src)
 }
 
 // publishNew puts the closed archive at dest only when nothing is there: a
@@ -318,23 +323,23 @@ func (s *exportSink) publishNew() error {
 // copyToNew copies the closed archive into a new file at dest, and removes
 // that file when the copy fails.
 func (s *exportSink) copyToNew() error {
-	dst, err := os.OpenFile(s.dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	src, err := os.Open(s.file.Name())
 	if err != nil {
 		return err
 	}
-	if err := s.copyInto(dst); err != nil {
+	dst, err := os.OpenFile(s.dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return errors.Join(err, src.Close())
+	}
+	if err := copyAndClose(dst, src); err != nil {
 		return errors.Join(err, os.Remove(s.dest))
 	}
 	return nil
 }
 
-// copyInto copies the closed archive into dst and closes dst.
-func (s *exportSink) copyInto(dst *os.File) error {
-	src, err := os.Open(s.file.Name())
-	if err != nil {
-		return errors.Join(err, dst.Close())
-	}
-	_, err = io.Copy(dst, src)
+// copyAndClose copies src into dst and closes both.
+func copyAndClose(dst, src *os.File) error {
+	_, err := io.Copy(dst, src)
 	return errors.Join(err, src.Close(), dst.Close())
 }
 
