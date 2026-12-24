@@ -81,6 +81,15 @@ func (r *DeviceRouter) requireScope(scope string, handler http.HandlerFunc) http
 	return r.scopeAuthorizer.RequireScope(scope)(handler)
 }
 
+// requireReadAndWriteScope is requireScope for a route that needs both
+// device:read and device:write.
+func (r *DeviceRouter) requireReadAndWriteScope(handler http.HandlerFunc) http.Handler {
+	if r.scopeAuthorizer == nil {
+		return handler
+	}
+	return r.scopeAuthorizer.RequireScope(deviceReadScope)(r.requireScope(deviceWriteScope, handler))
+}
+
 // SetAttestCertHandler supplies the handler for
 // POST /devices/{id}/attest-cert/record. Like the attestation verifier it
 // is operator work on the admin gate: it rewrites the trust anchor every
@@ -390,8 +399,7 @@ func (r *DeviceRouter) registerTemplateCRUD(router *mux.Router) {
 	// POST /api/v1/device/templates/{id}/create-profile - Create profile from template
 	// It reads the template, BMC settings included, so it takes device:read too.
 	router.Handle("/device/templates/{id:[0-9]+}/create-profile",
-		r.requireScope(deviceReadScope,
-			r.requireScope(deviceWriteScope, r.templateHandler.CreateProfileFromTemplate).ServeHTTP)).Methods("POST")
+		r.requireReadAndWriteScope(r.templateHandler.CreateProfileFromTemplate)).Methods("POST")
 }
 
 // registerConfigDeliveryRoutes registers config delivery endpoints for profile
