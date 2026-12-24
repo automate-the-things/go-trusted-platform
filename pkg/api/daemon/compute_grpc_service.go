@@ -1526,10 +1526,22 @@ func (s *ComputeGRPCService) instanceToContainerProto(instance *compute.Instance
 		CreatedAt: timestamppb.New(instance.CreatedAt),
 	}
 
-	// Container doesn't have a Name field directly, it's in Config
-	if instance.Name != "" {
+	if !instance.StartedAt.IsZero() {
+		container.StartedAt = timestamppb.New(instance.StartedAt)
+	}
+
+	// Name, image and labels are not fields of Container, they're in Config.
+	// The container runtime records the image in the instance metadata.
+	image := instance.Metadata["image"]
+	var labels map[string]string
+	if instance.Config != nil {
+		labels = instance.Config.Labels
+	}
+	if instance.Name != "" || image != "" || len(labels) > 0 {
 		container.Config = &platformv1.ContainerConfig{
-			Name: instance.Name,
+			Name:   instance.Name,
+			Image:  image,
+			Labels: labels,
 		}
 	}
 
