@@ -52,6 +52,19 @@ system-tenant rule and is then refused with `FailedPrecondition`, since there is
 `by-name` is a separate route because tenant IDs and tenant names are different
 keys; `{id}` will not match a name.
 
+**Isolation class.** Every reply that carries a tenant shows the tenant's
+isolation class, `shared-network` or `dedicated-cluster`, when it has one:
+
+| Transport | Field | Values | Tenant with no class |
+|---|---|---|---|
+| gRPC / Unix, QUIC | `Tenant.isolation_class` (field 17) | `TENANT_ISOLATION_CLASS_SHARED_NETWORK`, `TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER` | `TENANT_ISOLATION_CLASS_UNSPECIFIED` |
+| REST, daemon server (`pkg/api/rest/tenant_handlers.go`) | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
+| REST, web service (`pkg/webservice/v1/rest/tenant`) | `isolationClass` | the gRPC enum names | `TENANT_ISOLATION_CLASS_UNSPECIFIED` |
+| MCP | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
+
+The class is read-only: no create or update request takes it, and no tenant is
+given one yet.
+
 ---
 
 ## 3. Quotas and usage
