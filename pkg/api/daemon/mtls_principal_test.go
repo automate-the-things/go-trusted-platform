@@ -300,6 +300,101 @@ func TestIAMCertificatePrincipals_RefusesWhatIAMCannotResolve(t *testing.T) {
 	}
 }
 
+// A CN shaped like an email address is a username, never an email: a
+// certificate whose CN is another account's email resolves no principal, and
+// only an email SAN names that account.
+func TestIAMCertificatePrincipals_AnEmailShapedCNIsAUsername(t *testing.T) {
+	t.Parallel()
+	e := iamusertest.NewEmbedded(t)
+	const name = "ops@example.com"
+	byEmail := e.AddUser(t, "tenant-a", name, "ops-admin", quiciam.LifecycleActive)
+	resolver, err := newIAMCertificatePrincipals(e.Client.User(), e.Client.Role(), allowAllPEP())
+	require.NoError(t, err)
+
+	principal, err := resolver.ResolveCertificatePrincipal(context.Background(),
+		&auth.Identity{ID: name, TenantID: "tenant-a"})
+	require.Error(t, err)
+	assert.Nil(t, principal, "the CN is not resolved to the account that has it as its email")
+
+	principal, err = resolver.ResolveCertificatePrincipal(context.Background(),
+		&auth.Identity{ID: name, Email: name, TenantID: "tenant-a"})
+	require.NoError(t, err)
+	assert.Equal(t, byEmail, principal.Subject, "the email SAN names the account with that email")
+
+	// On a transport that looks users up itself, the CN goes to the username
+	// lookup and names the account with that username.
+	users, roles := newCertPrincipalDirectory()
+	users.users["tenant-a/"+name] = &sdkiam.User{ID: "u-named", TenantID: "tenant-a", Username: name, Lifecycle: "active"}
+	principal, err = newTestIAMCertificatePrincipals(t, users, roles, allowAllPEP()).ResolveCertificatePrincipal(
+		context.Background(), &auth.Identity{ID: name, TenantID: "tenant-a"})
+	require.NoError(t, err)
+	assert.Equal(t, "u-named", principal.Subject)
+	assert.Equal(t, 1, users.byUsername)
+}
+
+// The user IAM returns must be of the tenant the certificate verified: one of
+// another tenant, or with none, is refused before any role is read.
+func TestIAMCertificatePrincipals_RefusesAUserOfAnotherTenant(t *testing.T) {
+	t.Parallel()
+	for name, tenant := range map[string]string{"another tenant": "tenant-b", "no tenant": ""} {
+		for lookup, identity := range map[string]*auth.Identity{
+			"by username": {ID: "device-01", TenantID: "tenant-a"},
+			"by user id":  {ID: "device-01", UserID: "u-device", TenantID: "tenant-a"},
+		} {
+			t.Run(name+" "+lookup, func(t *testing.T) {
+				t.Parallel()
+				users, roles := newCertPrincipalDirectory()
+				stray := &sdkiam.User{ID: "u-device", TenantID: tenant, Username: "device-01",
+					Lifecycle: "active", Roles: []string{"device"}}
+				users.users["tenant-a/device-01"], users.users["tenant-a/u-device"] = stray, stray
+				roles.err = errors.New("no role may be read")
+				resolver := newTestIAMCertificatePrincipals(t, users, roles, allowAllPEP())
+
+				principal, err := resolver.ResolveCertificatePrincipal(context.Background(), identity)
+
+				assert.Nil(t, principal)
+				var unresolved ErrCertificatePrincipalUnresolved
+				require.ErrorAs(t, err, &unresolved)
+				assert.Contains(t, unresolved.Reason, "tenant")
+				assert.NoError(t, unresolved.Cause, "refused on the tenant, not on a role read")
+			})
+		}
+	}
+}
+
+// The PEP decides on the user's groups and attributes too: a role grant that
+// a group-based deny overrides is no scope.
+func TestIAMCertificatePrincipals_AGroupDenyOverridesARoleGrant(t *testing.T) {
+	t.Parallel()
+	users, roles := newCertPrincipalDirectory()
+	users.users["tenant-a/device-02"] = &sdkiam.User{ID: "u-quarantined", TenantID: "tenant-a", Username: "device-02",
+		Lifecycle: "active", Roles: []string{"device"}, Groups: []string{"quarantine"},
+		Metadata: map[string]string{"site": "lab"}}
+	var subjects []sdkiam.CheckSubject
+	pep := &mockSDKPEPClient{checkFunc: func(_ context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+		subjects = append(subjects, req.Subject)
+		denied := slices.Contains(req.Subject.Groups, "quarantine") && req.Resource == "device"
+		return &sdkiam.CheckResponse{Allowed: slices.Contains(req.Subject.Roles, "device") && !denied}, nil
+	}}
+	resolver := newTestIAMCertificatePrincipals(t, users, roles, pep)
+	resolver.catalog = []string{"device:read", "tenant:read"}
+
+	free, err := resolver.ResolveCertificatePrincipal(context.Background(), &auth.Identity{ID: "device-01", TenantID: "tenant-a"})
+	require.NoError(t, err)
+	assert.Contains(t, free.Scopes, "device:read", "the role grants it")
+
+	subjects = nil
+	denied, err := resolver.ResolveCertificatePrincipal(context.Background(), &auth.Identity{ID: "device-02", TenantID: "tenant-a"})
+	require.NoError(t, err)
+	assert.NotContains(t, denied.Scopes, "device:read", "the group deny overrides the role grant")
+	assert.Contains(t, denied.Scopes, "tenant:read")
+	require.NotEmpty(t, subjects)
+	for _, subject := range subjects {
+		assert.Equal(t, []string{"quarantine"}, subject.Groups)
+		assert.Equal(t, map[string]interface{}{"site": "lab"}, subject.Attributes)
+	}
+}
+
 func TestNewIAMCertificatePrincipals_RequiresBothClients(t *testing.T) {
 	t.Parallel()
 	users, roles := newCertPrincipalDirectory()
