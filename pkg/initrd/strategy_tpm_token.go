@@ -136,7 +136,9 @@ type tpmTokenSlot struct {
 	token *luks.Token
 }
 
-// tokenSlots lists the keyslots systemd-tpm2 tokens name, in token order.
+// tokenSlots lists the keyslots systemd-tpm2 tokens name, in token order. A
+// keyslot two tokens name is listed once for each, so a stale token does not
+// hide the one that still unseals.
 func (s *TPMTokenStrategy) tokenSlots(ctx context.Context, volume *luks.VolumeConfig) []tpmTokenSlot {
 	if s.platform == nil || s.platform.LUKS == nil {
 		return nil
@@ -156,12 +158,12 @@ func (s *TPMTokenStrategy) tokenSlots(ctx context.Context, volume *luks.VolumeCo
 	}
 	sort.Ints(ids)
 	var out []tpmTokenSlot
-	seen := map[int]bool{}
 	for _, id := range ids {
 		token := list[id]
 		if token == nil || token.Type != tpmTokenType || token.TPM2Blob == "" {
 			continue
 		}
+		seen := map[int]bool{}
 		for _, ks := range token.Keyslots {
 			idx, err := strconv.Atoi(ks)
 			if err != nil || idx < 0 || seen[idx] {
