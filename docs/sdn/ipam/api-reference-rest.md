@@ -1,27 +1,27 @@
 # IPAM REST API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The IPAM REST routes of the webservice and of platformd.
 
 IPAM endpoints are served by two stacks with the same paths and object
 shapes: the webservice (`pkg/webservice/v1/rest/gateway/ipam.go`, always
 mounted when the gateway service exists — this is the surface the WebUI
 uses) and the daemon's standalone REST server
-(`pkg/api/rest/gateway_handlers.go:536`, when `EnableREST` is set — the
-default). The
-webservice wraps each response body shown below in the standard platform
+(`GatewayHandlers` in `pkg/api/rest/gateway_handlers.go`, when `EnableREST`
+is set — the default). The webservice wraps each response body shown below in the standard platform
 envelope (`{code, error, success, payload}`); the daemon stack returns it
 bare.
 
 On the webservice the whole surface is admin-gated: pool create, update
 and delete are operator controls over the address plan, so every endpoint
 below requires an authenticated caller holding `admin` and answers 401 or
-403 otherwise (`pkg/webservice/v1/router.go:749`).
+403 otherwise (`gatewayRoutes` in `pkg/webservice/v1/router.go` mounts it
+behind `gated(common.ROLE_ADMIN)`).
 
 The webservice also keeps an older, smaller IPAM surface under
-`/api/v1/gateway/ipam/` (`pkg/webservice/v1/rest/gateway/router.go:70`): list
+`/api/v1/gateway/ipam/` (`GatewayRouter` in `pkg/webservice/v1/rest/gateway/router.go`): list
 pools, list, allocate and release allocations, with release as
-`DELETE /api/v1/gateway/ipam/allocations`. It carries the same admin gate.
+`DELETE /api/v1/gateway/ipam/allocations?ip=`. It carries the same admin gate.
 
 ## Pool Endpoints
 
@@ -101,7 +101,7 @@ already allocated, deleting a pool that still has allocations), 429 (pool
 exhausted), 503 (gateway service not available).
 
 The daemon stack maps errors itself (`writeGatewayError`,
-`pkg/api/rest/gateway_handlers.go:1103`) and differs in one place: an
+`pkg/api/rest/gateway_handlers.go`) and differs in one place: an
 exhausted pool is **503**.
 
 ## See Also

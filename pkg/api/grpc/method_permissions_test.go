@@ -182,6 +182,36 @@ func TestSplitScope_RefusesAnIncompleteScope(t *testing.T) {
 	}
 }
 
+// TestAuthorizeLegacyToken_RefusesAnIncompleteScope verifies a scope missing
+// its resource or action is refused before the checker is asked, even by a
+// checker that would grant it.
+func TestAuthorizeLegacyToken_RefusesAnIncompleteScope(t *testing.T) {
+	const method = "/platform.v1.DNSService/AddRecord"
+	cases := []struct {
+		name  string
+		scope string
+	}{
+		{name: "empty action", scope: "dns:"},
+		{name: "empty resource", scope: ":write"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checker := &mockAuthorizationChecker{allowed: true}
+			err := authorizeLegacyToken(context.Background(), checker, method, tc.scope, "tok")
+			if got := status.Code(err); got != codes.PermissionDenied {
+				t.Errorf("status code = %v, want PermissionDenied", got)
+			}
+			want := ErrMethodNotClassified{Method: method}.Error()
+			if got := status.Convert(err).Message(); got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+			if checker.calls != 0 {
+				t.Errorf("checker called %d times for scope %q, want 0", checker.calls, tc.scope)
+			}
+		})
+	}
+}
+
 func TestIsPreAuthMethod_Exported(t *testing.T) {
 	for method := range preAuthMethods {
 		if !IsPreAuthMethod(method) {

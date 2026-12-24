@@ -224,6 +224,19 @@ func TestCoverage964_ServiceRegistry(t *testing.T) {
 	require.NotNil(t, a.KMS())
 }
 
+// The registry's device services use the DAOs the storage factory chooses:
+// the factory builds each DAO once, so the service must hold the same one.
+func TestServiceRegistry_DeviceServicesUseFactoryDAOs(t *testing.T) {
+	a := newStoresHarness(t)
+	reg, err := a.ServiceRegistry()
+	require.NoError(t, err)
+	factory, ok := a.daoFactory.(*quicbaas.Factory)
+	require.True(t, ok)
+	want, err := factory.DeviceProfileDAO()
+	require.NoError(t, err)
+	require.Same(t, want, reg.ProfileService().DAO())
+}
+
 func TestCoverage964_LoadOrInitCA(t *testing.T) {
 	ctx := context.Background()
 	params := &AppInitParams{SOPin: []byte(harnessSOPIN), Pin: []byte("123456"), PlatformCA: 1}

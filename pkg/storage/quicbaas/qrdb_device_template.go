@@ -23,23 +23,11 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 )
 
-// ErrDuplicateTemplateName is returned by QRDBDeviceTemplateDAO.Save when the
-// tenant already has another template with the same name.
-type ErrDuplicateTemplateName struct {
-	TenantID string
-	Name     string
-	ID       uint64 // the template that holds the name
-}
-
-func (e ErrDuplicateTemplateName) Error() string {
-	return fmt.Sprintf("device template %q already exists in tenant %q (id %d)", e.Name, e.TenantID, e.ID)
-}
-
-// QRDBDeviceTemplateDAO serves device templates from the qrdb facade. A
-// template name is unique within its tenant. The index tag has no compound
-// form and the SDK exports no compound index, so the name is not indexed:
-// lookups and the uniqueness check read the tenant's templates through the
-// TenantID index and compare the name.
+// QRDBDeviceTemplateDAO serves device templates from the qrdb facade. Names
+// need not be unique: a tenant may hold several templates of one name
+// (docs/device/api.md). The index tag has no compound form and the SDK
+// exports no compound index, so the name is not indexed: FindByName reads the
+// tenant's templates through the TenantID index and compares the name.
 type QRDBDeviceTemplateDAO struct {
 	*QRDBGenericDAO[*entities.DeviceTemplate]
 }
@@ -55,26 +43,18 @@ func NewQRDBDeviceTemplateDAO(store quicbaassdk.QRDBKVStore) (*QRDBDeviceTemplat
 	return &QRDBDeviceTemplateDAO{QRDBGenericDAO: dao}, nil
 }
 
-// Save persists a template. It refuses, with ErrDuplicateTemplateName, a
-// template whose tenant already has another template of the same name;
-// saving the same ID again is an update. The check is a read before the
-// write, not a constraint of the store: two saves of the same name at the
-// same moment can both pass it.
+// Save persists a template. A nil template is an error: the generic Save
+// would panic on it.
 func (d *QRDBDeviceTemplateDAO) Save(ctx context.Context, template *entities.DeviceTemplate) error {
 	if template == nil {
 		return fmt.Errorf("qrdb device template dao: save: nil template")
 	}
-	existing, err := d.findInTenant(ctx, template.TenantID, template.Name)
-	if err != nil {
-		return err
-	}
-	if existing != nil && existing.ID != template.ID {
-		return ErrDuplicateTemplateName{TenantID: template.TenantID, Name: template.Name, ID: existing.ID}
-	}
 	return d.QRDBGenericDAO.Save(ctx, template)
 }
 
-// FindByName returns tenantID's template with the given name.
+// FindByName returns tenantID's template with the given name. When several
+// share the name it answers the one with the lowest ID, the first that
+// DeviceTemplateDAO.FindByName meets in its ascending-ID list.
 func (d *QRDBDeviceTemplateDAO) FindByName(ctx context.Context, tenantID, name string) (*entities.DeviceTemplate, error) {
 	if name == "" {
 		return nil, templateNotFoundByName(name)
@@ -90,7 +70,7 @@ func (d *QRDBDeviceTemplateDAO) FindByName(ctx context.Context, tenantID, name s
 }
 
 // findInTenant reads tenantID's templates through the TenantID index and
-// returns the one named name, or nil when there is none.
+// returns the one named name with the lowest ID, or nil when there is none.
 func (d *QRDBDeviceTemplateDAO) findInTenant(ctx context.Context, tenantID, name string) (*entities.DeviceTemplate, error) {
 	templates, err := d.dao.QueryByIndex(ctx, "TenantID", tenantID)
 	if err != nil {
@@ -99,12 +79,13 @@ func (d *QRDBDeviceTemplateDAO) findInTenant(ctx context.Context, tenantID, name
 		}
 		return nil, fmt.Errorf("qrdb device template dao: read tenant %q: %w", tenantID, err)
 	}
+	var found *entities.DeviceTemplate
 	for _, template := range templates {
-		if template.Name == name {
-			return template, nil
+		if template.Name == name && (found == nil || template.ID < found.ID) {
+			found = template
 		}
 	}
-	return nil, nil
+	return found, nil
 }
 
 func templateNotFoundByName(name string) error {
