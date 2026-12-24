@@ -126,7 +126,7 @@ func TestActiveRefusesEveryStateButActive(t *testing.T) {
 
 func TestFindUsesTheTransportLookupWhenItHasOne(t *testing.T) {
 	t.Parallel()
-	want := &sdkiam.User{ID: "u1"}
+	want := &sdkiam.User{ID: "u1", Email: "a@example.com"}
 	listed := false
 	list := func(context.Context, *sdkiam.ListUsersRequest) (*sdkiam.ListUsersResponse, error) {
 		listed = true
@@ -182,6 +182,61 @@ func TestFindListingFallback(t *testing.T) {
 			"p2": page("p2", "c@example.com"),
 		}), iamuser.ByEmail("b@example.com"))
 		assert.ErrorIs(t, err, iamuser.ErrTruncated)
+	})
+	t.Run("an unfinished listing is truncated even with a match seen", func(t *testing.T) {
+		hasMore := page("", "b@example.com")
+		hasMore.Pagination.HasMore = true
+		short := page("", "b@example.com")
+		short.Pagination.TotalCount = 2
+		for name, listing := range map[string]map[string]*sdkiam.ListUsersResponse{
+			"repeated token":        {"": page("p2", "b@example.com"), "p2": page("p2", "c@example.com")},
+			"missing page":          {"": page("p2", "b@example.com")},
+			"more users, no token":  {"": hasMore},
+			"total above the users": {"": short},
+		} {
+			user, err := iamuser.Find(context.Background(), unimplemented, pages(listing), iamuser.ByEmail("b@example.com"))
+			assert.ErrorIs(t, err, iamuser.ErrTruncated, name)
+			assert.Nil(t, user, name)
+		}
+
+		calls := 0
+		_, err := iamuser.Find(context.Background(), unimplemented, func(context.Context, *sdkiam.ListUsersRequest) (*sdkiam.ListUsersResponse, error) {
+			calls++
+			if calls == 1 {
+				return page("p1", "b@example.com"), nil
+			}
+			return page(fmt.Sprintf("p%d", calls)), nil
+		}, iamuser.ByEmail("b@example.com"))
+		assert.ErrorIs(t, err, iamuser.ErrTruncated, "page limit")
+	})
+	t.Run("a total the pages add up to is a finished listing", func(t *testing.T) {
+		first, last := page("p2", "a@example.com"), page("", "b@example.com")
+		first.Pagination.TotalCount, first.Pagination.HasMore = 2, true
+		last.Pagination.TotalCount = 2
+		user, err := iamuser.Find(context.Background(), unimplemented, pages(map[string]*sdkiam.ListUsersResponse{
+			"": first, "p2": last,
+		}), iamuser.ByEmail("b@example.com"))
+		require.NoError(t, err)
+		assert.Equal(t, "b@example.com", user.ID)
+	})
+	t.Run("a lookup that answers without the user falls back to the listing", func(t *testing.T) {
+		for name, answer := range map[string]*sdkiam.User{
+			"an empty user": {},
+			"no user":       nil,
+			"another user":  {ID: "c", Email: "c@example.com"},
+		} {
+			lookup := func(context.Context) (*sdkiam.User, error) { return answer, nil }
+			user, err := iamuser.Find(context.Background(), lookup, pages(map[string]*sdkiam.ListUsersResponse{
+				"": page("", "a@example.com", "b@example.com"),
+			}), iamuser.ByEmail("b@example.com"))
+			require.NoError(t, err, name)
+			assert.Equal(t, "b@example.com", user.ID, name)
+
+			_, err = iamuser.Find(context.Background(), lookup, pages(map[string]*sdkiam.ListUsersResponse{
+				"": page("", "a@example.com"),
+			}), iamuser.ByEmail("b@example.com"))
+			assert.True(t, sdkerrors.IsNotFound(err), "%s: %v", name, err)
+		}
 	})
 	t.Run("a full page with no token is a truncated listing, not not-found", func(t *testing.T) {
 		emails := make([]string, iamuser.ListPageSize)
