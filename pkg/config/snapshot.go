@@ -152,6 +152,9 @@ func ReloadFromDisk(target interface{}) ([]string, error) {
 // reloadFromDisk is ReloadFromDisk without the lock; the caller holds
 // configFileMu.
 func reloadFromDisk(target interface{}) ([]string, error) {
+	if err := probeConfigFile(target); err != nil {
+		return nil, ErrReloadFailed{Cause: err}
+	}
 	if err := viper.ReadInConfig(); err != nil {
 		return nil, ErrReloadFailed{Cause: err}
 	}
@@ -161,6 +164,24 @@ func reloadFromDisk(target interface{}) ([]string, error) {
 		}
 	}
 	return sortedTopLevelSections(), nil
+}
+
+// probeConfigFile decodes the active config file into a fresh value of
+// target's type, so a file that does not decode is refused before Viper's
+// live state holds it. There is nothing to probe without a config file or a
+// pointer target.
+func probeConfigFile(target interface{}) error {
+	rt := reflect.TypeOf(target)
+	if rt == nil || rt.Kind() != reflect.Ptr || viper.ConfigFileUsed() == "" {
+		return nil
+	}
+	fv := viper.New()
+	fv.SetConfigFile(viper.ConfigFileUsed())
+	fv.SetConfigType(viperFormat())
+	if err := fv.ReadInConfig(); err != nil {
+		return err
+	}
+	return fv.Unmarshal(reflect.New(rt.Elem()).Interface(), DecodeHook())
 }
 
 // unmarshalWithHooks runs viper.Unmarshal against target with DecodeHook, the
