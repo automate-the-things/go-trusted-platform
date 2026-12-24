@@ -1,6 +1,6 @@
 # go-quicbaas pin move: measured against v0.16.2-alpha
 
-Issue #3354. SPEC row: maintenance (ruling 1979 dependency currency).
+Issue #3354. SPEC row: maintenance (dependency currency).
 
 This note is read-only. `go.mod` on main still pins
 `github.com/jeremyhahn/go-quicbaas` and `.../sdk/go` at `v0.12.0-alpha`, and
@@ -140,17 +140,17 @@ non-test code and 530 in tests.
 
 ### Size
 
-- Mechanical, about 1–2 lane-days: causes 2 and 3, and most of 6 and 7.
+- Mechanical, about 1–2 days of work: causes 2 and 3, and most of 6 and 7.
   These are mostly test mocks gaining methods.
-- Careful, about 2–3 lane-days: cause 4 (secret type and new error paths in
-  TPM provisioning code), and the non-test parts of 6 and 7.
+- Careful, about 2–3 days of work: cause 4 (secret type and new error paths
+  in TPM provisioning code), and the non-test parts of 6 and 7.
 - Needs a decision before code: causes 1 (IAM groups) and 5 (platform and
   seal policy). Together they are about 290 of the 721 errors, and neither
   has a like-for-like replacement at this tag.
 
-Altogether this is one Complex row, about 5–7 lane-days and several slices.
-It is not a pin bump. It also changes public behaviour (the IAM group
-endpoints), so it needs SPEC and docs updates.
+Altogether this is one Complex row, about 5–7 days of work and several
+slices. It is not a pin bump. It also changes public behaviour (the IAM
+group endpoints), so it needs SPEC and docs updates.
 
 ## Intermediate move or one move after go-quicbaas #3027?
 
@@ -172,7 +172,7 @@ the first go-quicbaas release after go-quicbaas #3027.**
 - A step pays off only if the release candidate needs something that exists
   in `v0.16.2-alpha` and cannot wait for the post-#3027 release (for
   example, the HMAC key fix go-quicbaas#1782 that `docs/ui/coverage-matrix.md`
-  waits on, if that tag carries it). This lane did not confirm which of
+  waits on, if that tag carries it). This note does not confirm which of
   those fixes `v0.16.2-alpha` contains.
 - Work that is cheap either way and does not need the new pin can start now
   on main: settle the two decision items with the owner, and fold the
