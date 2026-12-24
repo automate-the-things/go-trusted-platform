@@ -490,7 +490,8 @@ func (s *Service) register(
 	matchesPublicZone := s.params.Config.PublicServer != nil &&
 		zoneName == s.params.Config.PublicServer.Zone.Name
 
-	if matchesInternalZone || matchesPublicZone {
+	configured := matchesInternalZone || matchesPublicZone
+	if configured {
 
 		// Zone matches the internal or public server zone -
 		// add a new record to the existing zone
@@ -514,11 +515,6 @@ func (s *Service) register(
 	} else {
 
 		// DEFERRED: Domain ownership verification not yet implemented. Blocked by: IAM domain ownership model.
-		existingZone, err := s.zoneDAO.Get(ctx, id)
-		if err == nil && existingZone != nil {
-			return nil, ErrZoneAlreadyExists
-		}
-
 		// Create new zone file with a minimal set of records
 		zone = &entities.Zone{
 			ID:          id,
@@ -563,15 +559,27 @@ func (s *Service) register(
 	// Sign before saving, as Save does, so a registration into a signed
 	// zone leaves no stale RRSIG or denial records behind. Save itself is
 	// not called: its tenant check refuses the server's own zones.
-	if s.dnssecSvc != nil && s.dnssecSvc.IsEnabled() {
-		if err := s.dnssecSvc.SignZone(zone); err != nil {
-			return nil, &WrappedError{Msg: "failed to sign zone", Err: err}
+	save := func() error {
+		if s.dnssecSvc != nil && s.dnssecSvc.IsEnabled() {
+			if err := s.dnssecSvc.SignZone(zone); err != nil {
+				return &WrappedError{Msg: "failed to sign zone", Err: err}
+			}
 		}
+		if err := s.zoneDAO.Save(ctx, zone); err != nil {
+			return &WrappedError{Msg: "failed to save zone", Err: err}
+		}
+		return nil
 	}
 
-	// Save the zone to the datastore
-	if err := s.zoneDAO.Save(ctx, zone); err != nil {
-		return nil, &WrappedError{Msg: "failed to save zone", Err: err}
+	// A new zone is created as CreateZoneFrom creates one, so that neither
+	// overwrites the other's.
+	if configured {
+		err = save()
+	} else {
+		err = s.createClaimed(ctx, zoneName, id, save)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	return nil, nil
@@ -1189,7 +1197,8 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 // the create releases its claim when it ends, and from then on the stored
 // zone refuses the name. A store that cannot be read, or a zone row that
 // cannot be decoded, is an error and nothing is saved; a store without a
-// guarded create creates no zone. Save, UpdateZone and the record calls still overwrite.
+// guarded create creates no zone. Register creates a zone in the same way.
+// Save, UpdateZone and the record calls still overwrite.
 func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
 	if zone == nil {
 		return errors.New("zone is required")
@@ -1204,11 +1213,21 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 	}
 
 	name := absoluteZoneName(zone.Name)
+	id := util.NewID([]byte(name))
+	return s.createClaimed(ctx, name, id, func() error {
+		zone.ID = id
+		return s.Save(ctx, zone)
+	})
+}
+
+// createClaimed runs save, which stores a new zone called name under id, the
+// name-derived ID, while it holds the claim to the name and only if no zone
+// of that name is stored.
+func (s *Service) createClaimed(ctx context.Context, name string, id uint64, save func() error) error {
 	key, err := zoneNameKey(name)
 	if err != nil {
 		return err
 	}
-	id := util.NewID([]byte(name))
 
 	// The claim comes before the look-up: whoever holds it is the only
 	// caller, in any process sharing the store, that may save this name.
@@ -1224,7 +1243,7 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 	}
 	// Only this call releases the claim it took: a delete that did so could
 	// free the name under another create.
-	err = s.saveClaimedZone(ctx, zone, key, id)
+	err = s.saveUnlessStored(ctx, key, id, save)
 	relErr := s.releaseZoneClaim(ctx, key)
 	if relErr == nil {
 		return err
@@ -1239,9 +1258,9 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 	return nil
 }
 
-// saveClaimedZone saves zone under id, the name-derived ID, unless its name
-// is stored already: the claim tells only of creates in progress.
-func (s *Service) saveClaimedZone(ctx context.Context, zone *entities.Zone, key string, id uint64) error {
+// saveUnlessStored runs save unless the zone name is stored already: the
+// claim tells only of creates in progress.
+func (s *Service) saveUnlessStored(ctx context.Context, key string, id uint64, save func() error) error {
 	stored, err := s.zoneNameStored(ctx, key, id)
 	if err != nil {
 		return &WrappedError{Msg: "failed to look up zone", Err: err}
@@ -1249,8 +1268,7 @@ func (s *Service) saveClaimedZone(ctx context.Context, zone *entities.Zone, key 
 	if stored {
 		return ErrZoneAlreadyExists
 	}
-	zone.ID = id
-	return s.Save(ctx, zone)
+	return save()
 }
 
 // zoneClaimKey is the store key a create makes, once, to claim the zone name

@@ -213,7 +213,9 @@ that resolve to nothing.
    (`zoneClaimKey`) is removed from the store. `Service.CreateZone`, the gRPC
    `CreateZone` (`pkg/api/daemon/dns_grpc_service.go`) and every transport
    that calls it answer `ErrZoneAlreadyExists` and leave the stored zone as it
-   was. The service's tenant and the zone's are checked before the name is
+   was. A `Register` that creates a zone looks up and claims the name the
+   same way (`Service.createClaimed`); one that adds a record to a configured
+   zone takes no claim. The service's tenant and the zone's are checked before the name is
    looked up, so a caller that may not create the zone learns nothing of the
    name. A store that cannot be read, a missing shard included, and a zone
    row that does not decode (`ZoneDAO.ForEach`) are errors, not a free name. `Save`, `UpdateZone` and the record calls still overwrite.

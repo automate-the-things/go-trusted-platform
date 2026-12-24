@@ -1324,7 +1324,8 @@ func TestService_Register_ZoneAlreadyExists(t *testing.T) {
 				AllowExternalRegistration: true,
 			},
 		},
-		zoneDAO: mockDAO,
+		zoneDAO:    mockDAO,
+		zoneClaims: startedStorage(t),
 	}
 
 	ctx := context.Background()
@@ -1348,7 +1349,8 @@ func TestService_Register_Success_NewZone(t *testing.T) {
 				Logger:                    logging.DefaultLogger(),
 			},
 		},
-		zoneDAO: mockDAO,
+		zoneDAO:    mockDAO,
+		zoneClaims: startedStorage(t),
 	}
 
 	ctx := context.Background()
@@ -1574,7 +1576,8 @@ func TestService_Register_SaveError(t *testing.T) {
 				Logger:                    logging.DefaultLogger(),
 			},
 		},
-		zoneDAO: mockDAO,
+		zoneDAO:    mockDAO,
+		zoneClaims: startedStorage(t),
 	}
 
 	ctx := context.Background()
@@ -1654,7 +1657,8 @@ func TestService_Register_ZoneAlreadyExistsInRegister(t *testing.T) {
 				Logger:                    logging.DefaultLogger(),
 			},
 		},
-		zoneDAO: mockDAO,
+		zoneDAO:    mockDAO,
+		zoneClaims: startedStorage(t),
 	}
 
 	ctx := context.Background()
@@ -1678,7 +1682,8 @@ func TestService_Register_WithSubdomains(t *testing.T) {
 				Logger:                    logging.DefaultLogger(),
 			},
 		},
-		zoneDAO: mockDAO,
+		zoneDAO:    mockDAO,
+		zoneClaims: startedStorage(t),
 	}
 
 	ctx := context.Background()
@@ -2267,6 +2272,14 @@ func TestService_TenantIsolation_MultipleZones(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUnauthorizedZoneAccess)
 }
 
+// startedStorage is an empty store with a guarded create.
+func startedStorage(t *testing.T) *quicbaas.MockStorage {
+	t.Helper()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	return storage
+}
+
 func newCreateTestService(t *testing.T, ds *Datastore, tenant string) *Service {
 	t.Helper()
 	svc, err := NewService(&Params{TenantID: tenant, Config: &Config{}, Datastore: ds})
@@ -2752,4 +2765,94 @@ func TestService_CreateZoneFrom_UnguardedStore(t *testing.T) {
 	count, err := svc.zoneDAO.Count(ctx)
 	require.NoError(t, err)
 	assert.Zero(t, count)
+}
+
+// newRegisterTestService is a service that takes registrations, over storage.
+func newRegisterTestService(t *testing.T, storage *quicbaas.MockStorage) *Service {
+	t.Helper()
+	require.NoError(t, LoadTLDs(nil, []byte("com\norg\nnet\n")))
+	svc := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "tenant-b")
+	svc.params.Config.AllowRegistration = true
+	svc.params.Config.AllowExternalRegistration = true
+	return svc
+}
+
+// TestService_Register_DuringCreate: a registration that would create the
+// zone another daemon has found free, and has not saved, is refused, and the
+// created zone is the one stored.
+func TestService_Register_DuringCreate(t *testing.T) {
+	ctx := context.Background()
+	storage := startedStorage(t)
+	creator := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "tenant-a")
+	registrar := newRegisterTestService(t, storage)
+
+	var registerErr error
+	creator.zoneDAO = &savingZoneDAO{ZoneDAO: creator.zoneDAO, beforeSave: func() error {
+		_, registerErr = registrar.Register(ctx, "host.example.com", "8.8.8.8")
+		return nil
+	}}
+	require.NoError(t, creator.CreateZone(ctx, "example.com"))
+	require.ErrorIs(t, registerErr, ErrZoneAlreadyExists)
+
+	zone, err := registrar.zoneDAO.Get(ctx, util.NewID([]byte("example.com.")))
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-a", zone.TenantID)
+}
+
+// TestService_CreateZoneFrom_DuringRegister: a create of the name a
+// registration is saving is refused, and the registered records stay.
+func TestService_CreateZoneFrom_DuringRegister(t *testing.T) {
+	ctx := context.Background()
+	storage := startedStorage(t)
+	creator := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "tenant-a")
+	registrar := newRegisterTestService(t, storage)
+
+	var createErr error
+	registrar.zoneDAO = &savingZoneDAO{ZoneDAO: registrar.zoneDAO, beforeSave: func() error {
+		createErr = creator.CreateZone(ctx, "example.com")
+		return nil
+	}}
+	_, err := registrar.Register(ctx, "host.example.com", "8.8.8.8")
+	require.NoError(t, err)
+	require.ErrorIs(t, createErr, ErrZoneAlreadyExists)
+	require.ErrorIs(t, creator.CreateZone(ctx, "example.com"), ErrZoneAlreadyExists)
+
+	zone, err := creator.zoneDAO.Get(ctx, util.NewID([]byte("example.com.")))
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-b", zone.TenantID)
+	assert.Len(t, zone.RecordSet.ARecords, 3)
+}
+
+// TestService_Register_NameUnderAnotherID: a registration does not create a
+// second zone of a name stored under an explicit ID.
+func TestService_Register_NameUnderAnotherID(t *testing.T) {
+	ctx := context.Background()
+	storage := startedStorage(t)
+	registrar := newRegisterTestService(t, storage)
+	require.NoError(t, registrar.zoneDAO.Save(ctx, &entities.Zone{ID: 7, Name: "example.com.", TenantID: "tenant-a"}))
+
+	_, err := registrar.Register(ctx, "host.example.com", "8.8.8.8")
+	require.ErrorIs(t, err, ErrZoneAlreadyExists)
+	_, err = registrar.zoneDAO.Get(ctx, util.NewID([]byte("example.com.")))
+	require.Error(t, err)
+}
+
+// TestService_Register_ConfiguredZoneTakesNoClaim: a registration into a
+// configured zone adds its record, whoever holds the claim to the name.
+func TestService_Register_ConfiguredZoneTakesNoClaim(t *testing.T) {
+	ctx := context.Background()
+	storage := startedStorage(t)
+	registrar := newRegisterTestService(t, storage)
+	registrar.params.Config.PublicServer = &PublicServer{Zone: entities.Zone{Name: "example.com."}}
+	id := util.NewID([]byte("example.com."))
+	require.NoError(t, registrar.zoneDAO.Save(ctx, &entities.Zone{ID: id, Name: "example.com."}))
+	claimed, err := storage.PutIfAbsent(ctx, zoneClaimKey(nameKey(t, "example.com")), []byte("1"))
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	_, err = registrar.Register(ctx, "host.example.com", "8.8.8.8")
+	require.NoError(t, err)
+	zone, err := registrar.zoneDAO.Get(ctx, id)
+	require.NoError(t, err)
+	assert.Len(t, zone.RecordSet.ARecords, 1)
 }
