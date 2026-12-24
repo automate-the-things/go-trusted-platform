@@ -197,6 +197,9 @@ type InstanceConfig struct {
 	// only)
 	GPUs []string `json:"gpus,omitempty" yaml:"gpus,omitempty"`
 
+	// SNP launches the VM as an AMD SEV-SNP guest (VMs only)
+	SNP *SNPConfig `json:"snp,omitempty" yaml:"snp,omitempty"`
+
 	// Environment variables for the instance
 	Environment map[string]string `json:"environment,omitempty" yaml:"environment,omitempty"`
 

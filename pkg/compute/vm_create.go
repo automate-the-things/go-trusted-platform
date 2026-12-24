@@ -78,6 +78,10 @@ type VMSpec struct {
 	// and report. A GPU not listed is not visible to the VM.
 	GPUs []string
 
+	// SNP launches the VM as an AMD SEV-SNP guest. It needs DisableTPM:
+	// the host swtpm is outside an SNP guest's trust boundary.
+	SNP *SNPConfig
+
 	// Description, Labels and Metadata are the caller's own; the
 	// orchestrator stores and reports them.
 	Description string
@@ -91,7 +95,7 @@ func (spec VMSpec) IsDefault() bool {
 		spec.DiskBus == "" && !spec.SecureBoot && !spec.DisableTPM &&
 		spec.BootMode == "" && spec.MACAddress == "" && spec.Bridge == "" &&
 		spec.Description == "" && len(spec.Labels) == 0 && len(spec.Metadata) == 0 &&
-		len(spec.GPUs) == 0
+		len(spec.GPUs) == 0 && spec.SNP == nil
 }
 
 // Validate refuses a value no orchestrator can honour: a negative size, an

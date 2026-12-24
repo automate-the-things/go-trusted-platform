@@ -85,6 +85,7 @@ another feature.
 | `ovmf_code` | UEFI firmware code: OVMF on x86_64, AAVMF on aarch64 |
 | `ovmf_code_secure` | UEFI firmware code for a Secure Boot VM |
 | `ovmf_vars` | UEFI vars template, copied once per instance |
+| `ovmf_snp` | OVMF built for AMD SEV-SNP guests, booted with `-bios`; no default |
 
 An unset `arch` follows the host: `amd64` runs `x86_64` guests and `arm64` runs
 `aarch64` guests. On any other host, `ApplyLocalQEMUDefaults` returns
@@ -128,6 +129,46 @@ drive cannot hold an internal snapshot, and a raw pflash cannot.
 the host for tests; empty means the build host. An aarch64 `qemu.Config` with a
 `Firmware` image instead boots U-Boot with `-bios`. That is the
 `pkg/diskimage/qemuvirt` path, and compute never takes it.
+
+**AMD SEV-SNP guests (row `sev-snp`, slice 3).** Untried on an SNP host:
+the arguments follow QEMU's `sev-snp-guest` object, and a launched guest
+proves nothing until its attestation report is appraised (later slices).
+
+A `VMSpec.SNP` block (`InstanceConfig.snp`: `policy`, optional 32-byte
+`host_data`) launches the VM as an SNP guest. It boots `ovmf_snp`, which has
+no default, with `-bios`: no pflash and no NVRAM. `pkg/qemu` builds:
+
+- `-machine q35,confidential-guest-support=snp0,memory-backend=ram1`, with
+  no `smm`;
+- `-object memory-backend-memfd,id=ram1,size=<MB>M,share=true`;
+- `-object sev-snp-guest,id=snp0,cbitpos=..,reduced-phys-bits=..,policy=0x..`,
+  plus `host-data=<base64>` when it is set. The C-bit position and the address
+  reduction come from the host probe (`qemu.ProbeSNPHost`, CPUID through
+  `klauspost/cpuid`);
+- `iommu_platform=on,disable-legacy=on` on every virtio-pci device;
+- no host TPM device.
+
+The host probe needs the `kvm_amd` parameter `sev_snp` on, `/dev/sev` opening
+read-write, and the CPU reporting memory encryption. A host without SNP, or
+without usable KVM, gets `qemu.ErrSNPUnavailable`. The guest never falls back
+to TCG or to a plain guest. Tests inject the probe (`qemu.Config.SNPProbe`).
+
+`checkVMSpec` refuses these with `ErrInvalidVMSpec` before anything is
+provisioned:
+
+- a non-x86_64 guest;
+- `enable_kvm` off;
+- no `ovmf_snp`;
+- a vTPM (the spec must set `DisableTPM`: the host swtpm is outside an SNP
+  guest's trust boundary);
+- Secure Boot, which needs SMM;
+- GPUs;
+- a policy with the debug bit (19), or without the must-be-one bit (17);
+- host data that is not 32 bytes;
+- no SNP on the host (`qemu.ErrSNPUnavailable` is the cause).
+
+`MigrateVM`, snapshots, suspend and resume refuse an SNP guest with
+`ErrSNPGuestUnsupported` before any QMP command is sent.
 
 **Networking:**
 

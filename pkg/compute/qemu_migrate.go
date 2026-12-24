@@ -177,6 +177,9 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 	if !exists {
 		return nil, ErrInstanceNotFound
 	}
+	if err := refuseSNPGuest(inst, "migrate"); err != nil {
+		return nil, err
+	}
 
 	// Migration requires a running guest with a live QMP monitor.
 	state, err := o.lifecycle.GetState(instanceID)

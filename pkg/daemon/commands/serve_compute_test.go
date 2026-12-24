@@ -38,6 +38,7 @@ func TestApplyLocalQEMUSettings_ConfiguredValuesWin(t *testing.T) {
 	dst := localQEMUConfig(t, &compute.OrchestratorConfig{
 		Arch:                   qemu.ArchX86_64,
 		QEMUBinary:             "/opt/qemu/bin/qemu-system-x86_64",
+		OVMFSNP:                "/opt/edk2/OVMF.snp.fd",
 		WorkDir:                "/srv/compute",
 		NetworkBridge:          "br-vm",
 		EnableKVM:              true,
@@ -49,6 +50,7 @@ func TestApplyLocalQEMUSettings_ConfiguredValuesWin(t *testing.T) {
 
 	assert.Equal(t, qemu.ArchX86_64, dst.Arch)
 	assert.Equal(t, "/opt/qemu/bin/qemu-system-x86_64", dst.QEMUBinary)
+	assert.Equal(t, "/opt/edk2/OVMF.snp.fd", dst.OVMFSNP, "compute.ovmf_snp has no default and must reach the orchestrator")
 	assert.Equal(t, "/srv/compute", dst.WorkDir)
 	assert.Equal(t, "br-vm", dst.NetworkBridge)
 	assert.True(t, dst.EnableKVM)

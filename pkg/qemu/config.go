@@ -60,6 +60,15 @@ type Config struct {
 	// read-write; tests inject one so they never touch the host.
 	KVMProbe func() error `yaml:"-" json:"-" mapstructure:"-"`
 
+	// SNP, when set, launches the guest as an AMD SEV-SNP guest (x86_64
+	// under KVM only). A host that cannot launch one is refused with
+	// ErrSNPUnavailable; the guest is never started plain instead.
+	SNP *SNPConfig `yaml:"snp,omitempty" json:"snp,omitempty" mapstructure:"snp"`
+
+	// SNPProbe reports the host's SNP parameters, or why it cannot launch
+	// an SNP guest. Nil means ProbeSNPHost; tests inject one.
+	SNPProbe func() (SNPHost, error) `yaml:"-" json:"-" mapstructure:"-"`
+
 	// Firmware is the firmware image for architectures that take one as
 	// -bios (aarch64: u-boot.bin). x86_64 uses the OVMF fields instead,
 	// and so does aarch64 when Firmware is empty and OVMFCode is set: it
@@ -510,6 +519,10 @@ func (c *Config) Validate() error {
 	}
 
 	if err := validateVFIODevices(c.VFIODevices); err != nil {
+		return err
+	}
+
+	if err := c.validateSNP(); err != nil {
 		return err
 	}
 
