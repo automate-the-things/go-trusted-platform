@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -198,13 +199,28 @@ var kmsRESTRouteCalls = []struct{ method, path string }{
 	{http.MethodDelete, "/api/v1/kms/secrets/s1"},
 }
 
+// kmsRESTAliasCalls is one request per route only the platform KMS handlers
+// serve (pkg/api/rest/kms_handlers.go RegisterAliasRoutes).
+var kmsRESTAliasCalls = []struct{ method, path string }{
+	{http.MethodGet, "/api/v1/kms/keys/k1/export"},
+	{http.MethodPost, "/api/v1/kms/encrypt"},
+	{http.MethodPost, "/api/v1/kms/decrypt"},
+	{http.MethodPost, "/api/v1/kms/batch-encrypt"},
+	{http.MethodPost, "/api/v1/kms/batch-decrypt"},
+	{http.MethodPost, "/api/v1/kms/rewrap"},
+	{http.MethodPost, "/api/v1/kms/sign"},
+	{http.MethodPost, "/api/v1/kms/verify"},
+	{http.MethodPost, "/api/v1/kms/hmac"},
+	{http.MethodGet, "/api/v1/kms/status"},
+}
+
 // TestRESTRouteClaims_KMSRoutesNeedTheirCatalogScope pins that every KMS
 // REST route runs behind the catalog scope guard: no credential answers
 // 401, a credential without the route's scope answers 403.
 func TestRESTRouteClaims_KMSRoutesNeedTheirCatalogScope(t *testing.T) {
 	guard := restapi.NewScopeGuard(scopedTokenValidator{scopes: []string{"ca:read"}}, nil, nil)
 	s, _ := daemonRouteTableWithKMS(t, guard, nil)
-	for _, c := range kmsRESTRouteCalls {
+	for _, c := range slices.Concat(kmsRESTRouteCalls, kmsRESTAliasCalls) {
 		t.Run(c.method+" "+c.path, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			s.Router().ServeHTTP(w, httptest.NewRequest(c.method, c.path, strings.NewReader("{}")))

@@ -505,25 +505,46 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/kms/keys/{id}", h.handleGetKey).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}", h.handleDeleteKey).Methods(http.MethodDelete)
 	router.HandleFunc("/api/v1/kms/keys/{id}/rotate", h.handleRotateKey).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/kms/keys/{id}/export", h.handleExportKey).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.handleGetKeyVersions).Methods(http.MethodGet)
 
-	// Cryptographic operations
-	router.HandleFunc("/api/v1/kms/encrypt", h.handleEncrypt).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/kms/decrypt", h.handleDecrypt).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/kms/batch-encrypt", h.handleBatchEncrypt).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/kms/batch-decrypt", h.handleBatchDecrypt).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/kms/rewrap", h.handleRewrap).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/kms/sign", h.handleSign).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/kms/verify", h.handleVerify).Methods(http.MethodPost)
+	// Keyless operations
 	router.HandleFunc("/api/v1/kms/hash", h.handleHash).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/kms/hmac", h.handleHMAC).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/random", h.handleRandom).Methods(http.MethodPost)
 
-	// Backend status
-	router.HandleFunc("/api/v1/kms/status", h.handleBackendStatus).Methods(http.MethodGet)
+	h.RegisterAliasRoutes(router.PathPrefix("/api/v1").Subrouter())
 
 	h.logger.Info("KMS REST routes registered")
+}
+
+// RegisterAliasRoutes registers, on a router rooted at /api/v1, the routes
+// the webservice KMS router (pkg/webservice/v1/rest/kms) does not serve: key
+// export, the crypto operations that name the key in the body, and backend
+// status. The caller guards the router.
+func (h *KMSHandlers) RegisterAliasRoutes(router *mux.Router) {
+	router.HandleFunc("/kms/keys/{id}/export", h.handleExportKey).Methods(http.MethodGet)
+
+	router.HandleFunc("/kms/encrypt", h.handleEncrypt).Methods(http.MethodPost)
+	router.HandleFunc("/kms/decrypt", h.handleDecrypt).Methods(http.MethodPost)
+	router.HandleFunc("/kms/batch-encrypt", h.handleBatchEncrypt).Methods(http.MethodPost)
+	router.HandleFunc("/kms/batch-decrypt", h.handleBatchDecrypt).Methods(http.MethodPost)
+	router.HandleFunc("/kms/rewrap", h.handleRewrap).Methods(http.MethodPost)
+	router.HandleFunc("/kms/sign", h.handleSign).Methods(http.MethodPost)
+	router.HandleFunc("/kms/verify", h.handleVerify).Methods(http.MethodPost)
+	router.HandleFunc("/kms/hmac", h.handleHMAC).Methods(http.MethodPost)
+
+	router.HandleFunc("/kms/status", h.handleBackendStatus).Methods(http.MethodGet)
+}
+
+// GenerateKey answers a generate request in the platform contract: a
+// key_spec in the body, the key handle and its recorded metadata in the reply.
+func (h *KMSHandlers) GenerateKey(w http.ResponseWriter, r *http.Request) {
+	h.handleGenerateKey(w, r)
+}
+
+// ImportKey answers an import request in the platform contract, as
+// GenerateKey does.
+func (h *KMSHandlers) ImportKey(w http.ResponseWriter, r *http.Request) {
+	h.handleImportKey(w, r)
 }
 
 // =============================================================================

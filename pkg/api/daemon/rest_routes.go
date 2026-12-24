@@ -215,7 +215,7 @@ func mountRESTCoreRoutes(server *RESTServer, c *RESTCoreRoutes, guard *restapi.S
 		server.SetKMSRouter(k.KMS, k.Crypto, k.DEKs, k.Secrets, guard)
 	}
 	if c.KMS != nil {
-		server.SetKMSHandlers(c.KMS)
+		server.SetKMSHandlers(c.KMS, guard)
 	}
 
 	if c.IAM != nil {

@@ -112,6 +112,10 @@ type RESTServer struct {
 	// authFactorUsers looks up the account a certificate is issued to
 	// (SetAuthFactorUsers), guarded by authFactorMu.
 	authFactorUsers restapi.AuthFactorUsers
+	// kmsHandlers serves the platform KMS contract (SetKMSHandlers): the
+	// routes the KMS router does not have, and its generate and import
+	// routes when the body carries a key_spec.
+	kmsHandlers *restapi.KMSHandlers
 	// registryMaxPushBytes overrides the image push body cap when non-zero.
 	registryMaxPushBytes int64
 }
@@ -471,36 +475,45 @@ func (s *RESTServer) SetTenantHandlers(manager restapi.TenantManagerInterface, g
 	s.logger.Info("Tenant REST routes registered")
 }
 
-// SetKMSHandlers wires the KMS REST handlers onto the daemon's REST router so
-// /api/v1/kms/* endpoints are served. The service delegates to the same
+// SetKMSHandlers mounts the platform KMS handlers' own routes: the bare-path
+// crypto routes that name the key in the body, export, batch, rewrap and
+// status (KMSHandlers.RegisterAliasRoutes). The service delegates to the same
 // QuicBaaS SDK KMS and Crypto clients used by the gRPC, QUIC, MCP, and
 // embedded transports, so keys created via REST are visible everywhere else
-// and vice-versa. Mirrors SetDeviceHandlers / SetTenantHandlers.
-func (s *RESTServer) SetKMSHandlers(service restapi.KMSService) {
+// and vice-versa.
+//
+// Each route runs behind the guard of the KMS router (SetKMSRouter), with the
+// scope of the operation it names and the caller's tenant bound: an alias is
+// never a way around the permission its {name} form needs.
+//
+// The handlers also answer the KMS router's generate and import routes for a
+// body that carries a key_spec (serveKMSKeySpec).
+func (s *RESTServer) SetKMSHandlers(service restapi.KMSService, guard *restapi.ScopeGuard) {
 	if service == nil {
 		return
 	}
-	handlers := restapi.NewKMSHandlers(service, s.logger)
-	handlers.RegisterRoutes(s.router)
-	s.logger.Info("KMS REST routes registered")
+	s.kmsHandlers = restapi.NewKMSHandlers(service, s.logger)
+	s.kmsHandlers.RegisterAliasRoutes(s.tenantBoundCatalogAPI(guard, s.kmsPlatformTenantGate))
+	s.logger.Info("KMS REST alias routes registered")
 }
 
 // SetKMSRouter mounts the KMS routes of docs/kms/api.md, the contract the SDK
 // REST transport and the integration REST adapter speak: the key name in the
 // path of the crypto routes (POST /api/v1/kms/sign/{name}), the stored DEKs
 // under /deks and the secrets under /secrets. It is the webservice listener's
-// KMS router, so both REST listeners answer one contract. Call it before
-// SetKMSHandlers: a path this router does not serve (the bare-path crypto
-// routes, export, batch, rewrap, status) falls through to those handlers. A
-// nil client answers its routes 503, never 404.
+// KMS router, so both REST listeners answer one contract. A path this router
+// does not serve (the bare-path crypto routes, export, batch, rewrap, status)
+// is SetKMSHandlers'. A nil client answers its routes 503, never 404.
 //
 // Every route runs behind guard and needs the scope the gRPC catalog gives
 // the method it serves (catalogRouteRPCs): with no credential it answers 401,
 // without the scope 403, and a route with no mapping fails closed.
 func (s *RESTServer) SetKMSRouter(kms kmsclient.Client, crypto cryptoclient.Client, dek dekclient.Client, secrets secretsclient.Client, guard *restapi.ScopeGuard) {
 	logger := logging.NewFromSlog(s.logger)
+	api := s.tenantBoundCatalogAPI(guard, s.kmsPlatformTenantGate)
+	api.Use(s.serveKMSKeySpec)
 	restkms.NewKMSRouter(logger, kms, crypto, dek, secrets, response.NewResponseWriter(logger, nil)).
-		RegisterRoutes(s.tenantBoundCatalogAPI(guard, s.kmsDEKPlatformTenantGate))
+		RegisterRoutes(api)
 	s.logger.Info("KMS REST routes registered (docs/kms/api.md contract)")
 }
 
@@ -514,12 +527,12 @@ var kmsPlatformTenantOnlyRoutes = map[string]bool{
 	restBasePath + "/kms/keys/{name}/metadata": true,
 }
 
-// kmsDEKPlatformTenantGate refuses the DEK routes and the key policy and
+// kmsPlatformTenantGate refuses the DEK routes and the key policy and
 // metadata routes to every tenant but the platform's. The embedded go-quicbaas
 // DEK store is keyed by path alone and ignores the tenant, so binding the
 // caller's tenant does not isolate DEKs; the key policy and metadata routes
 // are refused for the reason kmsPlatformTenantOnlyRoutes gives.
-func (s *RESTServer) kmsDEKPlatformTenantGate(callerTenantID, route string) error {
+func (s *RESTServer) kmsPlatformTenantGate(callerTenantID, route string) error {
 	dek := strings.HasPrefix(route, restBasePath+"/kms/deks")
 	if !dek && !kmsPlatformTenantOnlyRoutes[route] {
 		return nil
