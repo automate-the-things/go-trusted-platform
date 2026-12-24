@@ -215,8 +215,8 @@ that resolve to nothing.
    that calls it answer `ErrZoneAlreadyExists` and leave the stored zone as it
    was. The service's tenant and the zone's are checked before the name is
    looked up, so a caller that may not create the zone learns nothing of the
-   name. A store that cannot be read, a missing shard included, is an error,
-   not a free name. `Save`, `UpdateZone` and the record calls still overwrite.
+   name. A store that cannot be read, a missing shard included, and a zone
+   row that does not decode (`ZoneDAO.ForEach`) are errors, not a free name. `Save`, `UpdateZone` and the record calls still overwrite.
 8. **A record answers the name it owns, and no other.** `ownerMatchesQuery`
    (`owner.go`) compares the WHOLE query name against the record's owner,
    resolved from the relative or fully qualified stored form, case- and

@@ -23,4 +23,8 @@ import (
 type ZoneDAO interface {
 	datastore.GenericDAO[*entities.Zone]
 	GetByName(ctx context.Context, name string) (*entities.Zone, error)
+	// ForEach calls fn with every stored zone and leaves none out: a zone
+	// that does not decode is an error, and a zone deleted meanwhile hides
+	// no other. datastore.ErrStopIteration from fn ends it without an error.
+	ForEach(ctx context.Context, fn func(*entities.Zone) error) error
 }

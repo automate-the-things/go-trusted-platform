@@ -85,6 +85,15 @@ func (m *memoryZoneDAO) ForEachPage(_ context.Context, _ datastore.PageQuery, _ 
 	return nil
 }
 
+func (m *memoryZoneDAO) ForEach(_ context.Context, fn func(*entities.Zone) error) error {
+	for _, zone := range m.zones {
+		if err := fn(zone); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // TestUint16Ptr verifies the uint16 pointer helper function.
 func TestUint16Ptr(t *testing.T) {
 	tests := []struct {

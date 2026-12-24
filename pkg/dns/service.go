@@ -1181,16 +1181,15 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 // whichever tenant holds it, is refused with ErrZoneAlreadyExists and the
 // stored zone is left as it was, under whatever ID it is stored. The name is
 // compared by its labels, so with and without its trailing dot, in any ASCII
-// letter case and with any octet escaped, and a name that has no labels to
-// compare is ErrParsingDomainName. An
-// ID the caller set is replaced by the name-derived one, so neither gets
-// round the check. The service's tenant and the zone's are checked before the
-// name is looked up. The name is claimed with a guarded create in the shared
+// letter case and with any octet escaped; one that does not parse is
+// ErrParsingDomainName. An ID the caller set is replaced by the name-derived
+// one. The service's tenant and the zone's are checked before the name is
+// looked up. The name is claimed with a guarded create in the shared
 // store, so of parallel creates in any number of processes one succeeds;
 // the create releases its claim when it ends, and from then on the stored
-// zone refuses the name. A store that cannot be read is an error and nothing
-// is saved; one without a guarded create creates no zone. Save,
-// UpdateZone and the record calls still overwrite.
+// zone refuses the name. A store that cannot be read, or a zone row that
+// cannot be decoded, is an error and nothing is saved; a store without a
+// guarded create creates no zone. Save, UpdateZone and the record calls still overwrite.
 func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
 	if zone == nil {
 		return errors.New("zone is required")
@@ -1310,9 +1309,6 @@ func isConfirmedMiss(err error) bool {
 	return errors.As(err, &notFound)
 }
 
-// zoneScanPageSize is the page size of the name scan in zoneNameStored.
-const zoneScanPageSize = 1000
-
 // zoneNameStored reports whether the zone table holds a zone of the name key
 // is the zoneNameKey of, under id, the name-derived ID, or any other: a configured
 // zone keeps the explicit ID its configuration gives it. It reads the table,
@@ -1327,19 +1323,17 @@ func (s *Service) zoneNameStored(ctx context.Context, key string, id uint64) (bo
 
 	// The read above is not proof that the name is free: the store client
 	// answers a missing shard or route as a missing row. A list reports
-	// both as errors, so only a list that succeeds frees the name.
+	// both as errors, so only a list that succeeds frees the name. ForEach
+	// leaves out no row it cannot decode, which may be this very zone.
 	stored := false
-	err := s.zoneDAO.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: zoneScanPageSize},
-		func(page datastore.PageResult[*entities.Zone]) error {
-			for _, zone := range page.Entities {
-				// A stored name that does not parse is no DNS name, so not this one.
-				if zoneKey, err := zoneNameKey(zone.Name); err == nil && zoneKey == key {
-					stored = true
-					return datastore.ErrStopIteration
-				}
-			}
-			return nil
-		})
+	err := s.zoneDAO.ForEach(ctx, func(zone *entities.Zone) error {
+		// A stored name that does not parse is no DNS name, so not this one.
+		if zoneKey, err := zoneNameKey(zone.Name); err == nil && zoneKey == key {
+			stored = true
+			return datastore.ErrStopIteration
+		}
+		return nil
+	})
 	return stored, err
 }
 

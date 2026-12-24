@@ -177,6 +177,19 @@ func (m *MockZoneDAO) ForEachPage(ctx context.Context, query datastore.PageQuery
 	return nil
 }
 
+// ForEach implements ZoneDAO
+func (m *MockZoneDAO) ForEach(ctx context.Context, fn func(*entities.Zone) error) error {
+	return m.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: 1000},
+		func(page datastore.PageResult[*entities.Zone]) error {
+			for _, zone := range page.Entities {
+				if err := fn(zone); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+}
+
 // GetByName implements ZoneDAO
 func (m *MockZoneDAO) GetByName(ctx context.Context, name string) (*entities.Zone, error) {
 	if m.getByNameErr != nil {

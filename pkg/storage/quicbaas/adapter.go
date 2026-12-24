@@ -16,6 +16,7 @@ package quicbaas
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync/atomic"
 	"time"
 
@@ -350,6 +351,43 @@ func (d *GenericDAO[E]) ForEachPage(ctx context.Context, pageQuery datastore.Pag
 	}
 
 	return nil
+}
+
+// ForEach calls fn with every stored entity, in one pass. Unlike Page and
+// ForEachPage it never leaves a row out: one that does not decode ends the
+// pass with ErrDeserializationFailed, and since it continues from the last ID
+// it read, not from an offset, a row deleted meanwhile hides no other.
+// ErrStopIteration from fn ends the pass without an error; any other error
+// from fn is returned.
+func (d *GenericDAO[E]) ForEach(ctx context.Context, fn func(E) error) error {
+	pageToken := ""
+	for {
+		if err := d.checkContext(ctx, "ForEach"); err != nil {
+			return err
+		}
+		listCtx, cancel := context.WithTimeout(ctx, d.requestTimeout)
+		rows, nextToken, err := d.storage.List(listCtx, d.entityType, 1000, pageToken, d.shardID)
+		cancel()
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			entity := d.newEntity()
+			if err := datastore.DecodeEntity(row.Data, entity); err != nil {
+				return ErrDeserializationFailed{EntityType: d.entityType, Cause: err}
+			}
+			if err := fn(entity); err != nil {
+				if errors.Is(err, datastore.ErrStopIteration) {
+					return nil
+				}
+				return err
+			}
+		}
+		if nextToken == "" {
+			return nil
+		}
+		pageToken = nextToken
+	}
 }
 
 // EntityType returns the entity type name used for this DAO.

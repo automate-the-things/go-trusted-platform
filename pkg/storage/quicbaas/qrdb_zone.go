@@ -15,12 +15,15 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	dnsdao "github.com/jeremyhahn/go-trusted-platform/pkg/dns/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
 // QRDBZoneDAO serves DNS zones from the qrdb facade. Zone names are unique
@@ -41,6 +44,25 @@ func NewQRDBZoneDAO(store quicbaassdk.QRDBKVStore) (*QRDBZoneDAO, error) {
 		return nil, err
 	}
 	return &QRDBZoneDAO{QRDBGenericDAO: dao}, nil
+}
+
+// ForEach calls fn with every stored zone, read as one snapshot. A zone that
+// does not decode is an error, not a zone left out. ErrStopIteration from fn
+// ends the pass without an error; any other error from fn is returned.
+func (d *QRDBZoneDAO) ForEach(ctx context.Context, fn func(*entities.Zone) error) error {
+	all, err := d.Page(ctx, datastore.PageQuery{Page: 1, PageSize: math.MaxInt})
+	if err != nil {
+		return err
+	}
+	for _, zone := range all.Entities {
+		if err := fn(zone); err != nil {
+			if errors.Is(err, datastore.ErrStopIteration) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // GetByName returns the zone with the given name, compared case-insensitively.

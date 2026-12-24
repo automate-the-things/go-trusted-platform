@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
 // startRealQRDBStore starts an embedded factory and returns its qrdb data
@@ -113,6 +114,30 @@ func TestQRDBZoneDAO_GetByName_CaseInsensitive(t *testing.T) {
 
 	if _, err := dao.GetByName(ctx, "missing.example.com."); !zoneQRDBIsNotFound(err) {
 		t.Fatalf("GetByName of a missing zone = %v, want ErrNotFoundByIndex", err)
+	}
+}
+
+// ForEach calls back with every zone, and stops when told to.
+func TestQRDBZoneDAO_ForEach(t *testing.T) {
+	ctx := context.Background()
+	dao := zoneQRDBDAO(t)
+	zoneQRDBSave(t, dao, 4251, "a.example.com.", "tenant-a")
+	zoneQRDBSave(t, dao, 4252, "b.example.com.", "tenant-b")
+
+	stopErr := errors.New("callback failed")
+	for name, tc := range map[string]struct {
+		answer, want error
+		seen         int
+	}{
+		"all":   {nil, nil, 2},
+		"stop":  {datastore.ErrStopIteration, nil, 1},
+		"error": {stopErr, stopErr, 1},
+	} {
+		seen := 0
+		err := dao.ForEach(ctx, func(*entities.Zone) error { seen++; return tc.answer })
+		if !errors.Is(err, tc.want) || seen != tc.seen {
+			t.Fatalf("%s: ForEach = %v after %d zones, want %v after %d", name, err, seen, tc.want, tc.seen)
+		}
 	}
 }
 

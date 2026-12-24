@@ -190,6 +190,19 @@ func (m *MockZoneDAO) ForEachPage(ctx context.Context, query datastore.PageQuery
 	return nil
 }
 
+// ForEach calls fn with every zone, through ForEachPage and its hooks.
+func (m *MockZoneDAO) ForEach(ctx context.Context, fn func(*entities.Zone) error) error {
+	return m.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: 1000},
+		func(page datastore.PageResult[*entities.Zone]) error {
+			for _, zone := range page.Entities {
+				if err := fn(zone); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+}
+
 // AddZone adds a zone to the mock store for testing setup.
 func (m *MockZoneDAO) AddZone(zone *entities.Zone) {
 	m.mu.Lock()

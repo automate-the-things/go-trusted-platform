@@ -16,6 +16,7 @@ package quicbaas
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -120,4 +121,42 @@ func TestGenericDAO_Get_TrailingDataIsDeserializationFailure(t *testing.T) {
 	var failed ErrDeserializationFailed
 	require.ErrorAs(t, err, &failed)
 	assert.ErrorIs(t, failed, datastore.ErrTrailingData{})
+}
+
+// ForEach reads every page, stops when told to, and reports a row that does
+// not decode, a failing list and the callback's own error.
+func TestGenericDAO_ForEach(t *testing.T) {
+	dao, mock := setupMockDeviceProfileDAO(t)
+	defer mock.Stop(context.Background())
+	ctx := context.Background()
+	const rows = 1001
+	for id := uint64(1); id <= rows; id++ {
+		require.NoError(t, mock.Put(ctx, entityTypeDeviceProfile, id, []byte(`{}`), 0))
+	}
+
+	seen := 0
+	count := func(*entities.DeviceProfile) error { seen++; return nil }
+	require.NoError(t, dao.ForEach(ctx, count))
+	assert.Equal(t, rows, seen)
+
+	seen = 0
+	require.NoError(t, dao.ForEach(ctx, func(*entities.DeviceProfile) error {
+		seen++
+		return datastore.ErrStopIteration
+	}))
+	assert.Equal(t, 1, seen)
+
+	fnErr := errors.New("callback failed")
+	require.ErrorIs(t, dao.ForEach(ctx, func(*entities.DeviceProfile) error { return fnErr }), fnErr)
+
+	require.NoError(t, mock.Put(ctx, entityTypeDeviceProfile, rows, []byte(`{"id":"x"`), 0))
+	var failed ErrDeserializationFailed
+	require.ErrorAs(t, dao.ForEach(ctx, count), &failed)
+
+	mock.ListError = errors.New("shard not found")
+	require.ErrorIs(t, dao.ForEach(ctx, count), mock.ListError)
+
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, dao.ForEach(ended, count), context.Canceled)
 }

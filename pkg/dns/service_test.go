@@ -2448,6 +2448,26 @@ func TestService_CreateZoneFrom_BackendNotFoundSavesNothing(t *testing.T) {
 	}
 }
 
+// TestService_CreateZoneFrom_UndecodableRowSavesNothing: a zone row that does
+// not decode, under an ID of its own, may be the zone of the name, so no zone
+// is created past it.
+func TestService_CreateZoneFrom_UndecodableRowSavesNothing(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	svc := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "platform")
+	require.NoError(t, storage.Put(ctx, "Zone", 42, []byte(`{"id":42,"name":"example.com.","ttl":"one hour"}`), 0))
+
+	err := svc.CreateZone(ctx, "example.com")
+	var undecodable quicbaas.ErrDeserializationFailed
+	require.ErrorAs(t, err, &undecodable)
+	assert.NotErrorIs(t, err, ErrZoneAlreadyExists)
+	rows, _, err := storage.List(ctx, "Zone", 0, "", 0)
+	require.NoError(t, err)
+	assert.Len(t, rows, 1, "nothing is saved")
+	assert.False(t, storage.HasGuarded(zoneClaimKey(nameKey(t, "example.com"))))
+}
+
 func TestService_CreateZoneFrom_Concurrent(t *testing.T) {
 	ctx := context.Background()
 	svc := newCreateTestService(t, createTestDatastore(t), "platform")
