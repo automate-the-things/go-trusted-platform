@@ -446,6 +446,7 @@ func (o *ComputeOrchestrator) refreshInstance(ctx context.Context, managed *mana
 	}
 	managed.instance.State = mapEngineState(engineContainer.State)
 	managed.instance.PID = engineContainer.Pid
+	managed.instance.StartedAt = engineContainer.StartedAt
 }
 
 // Start starts a stopped container instance.
