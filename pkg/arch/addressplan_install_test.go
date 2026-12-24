@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -11,29 +12,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// webInstallAddressDirs are the install, boot, provisioning and web service
-// packages whose test files must take their example addresses from the
-// documentation ranges. Only the test files directly in each directory are
-// scanned; a subpackage is scanned only when it is listed itself.
-var webInstallAddressDirs = []string{
+// webInstallAddressRoots are the install, boot, provisioning and web service
+// package trees whose test files must take their example addresses from the
+// documentation ranges. Each tree is walked recursively, so a new subpackage
+// is scanned without being listed. pkg/ipxe is absent:
+// TestIPXECarriesNoPrivateAddresses scans it.
+var webInstallAddressRoots = []string{
 	"pkg/initrd",
 	"pkg/installer",
-	"pkg/ipxe",
 	"pkg/iso",
 	"pkg/provisioning",
-	"pkg/provisioning/baremetal",
 	"pkg/webservice",
-	"pkg/webservice/v1",
-	"pkg/webservice/v1/bmc",
-	"pkg/webservice/v1/rest/ca",
-	"pkg/webservice/v1/rest/gateway",
-	"pkg/webservice/v1/rest/iam",
-	"pkg/webservice/v1/rest/overlay",
-	"pkg/webservice/v1/rest/proxy",
-	"pkg/webservice/v1/rest/pxe",
-	"pkg/webservice/v1/rest/sdn",
-	"pkg/webservice/v1/router",
 }
+
+// webInstallCoveredPaths are the directories and files below the roots that
+// TestDeviceProfileAndInstallerExamplesCarryNoPrivateAddresses already scans.
+var webInstallCoveredPaths = append([]string{deviceProfileAddressDir}, installerExampleAddressFiles...)
 
 // netplanBaseReason exempts a test whose addresses come from a netplan
 // plan: the plan derives every zone subnet from an IPv4 /8 base
@@ -53,25 +47,30 @@ var webInstallAddressExempt = map[string]string{
 	"pkg/installer/network_role_test.go":                      netplanBaseReason,
 }
 
-// webInstallTestFiles walks each directory and returns the repository
-// relative names of the *_test.go files directly in it, sorted.
-func webInstallTestFiles(t *testing.T, root string, dirs []string) []string {
+// webInstallTestFiles walks each root recursively and returns the repository
+// relative names of its *_test.go files, sorted, leaving out every covered
+// directory or file.
+func webInstallTestFiles(t *testing.T, root string, dirs, covered []string) []string {
 	t.Helper()
 	var names []string
 	for _, dir := range dirs {
-		base := filepath.Join(root, filepath.FromSlash(dir))
-		err := filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+		err := filepath.WalkDir(filepath.Join(root, filepath.FromSlash(dir)), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() {
-				if path != base {
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			name := filepath.ToSlash(rel)
+			if slices.Contains(covered, name) {
+				if d.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if strings.HasSuffix(d.Name(), "_test.go") {
-				names = append(names, dir+"/"+d.Name())
+			if !d.IsDir() && strings.HasSuffix(name, "_test.go") {
+				names = append(names, name)
 			}
 			return nil
 		})
@@ -94,12 +93,7 @@ func webInstallFindings(files []string, read func(string) (string, error), exemp
 			findings = append(findings, name+": "+err.Error())
 			continue
 		}
-		var found []string
-		if strings.HasPrefix(name, "pkg/ipxe/") {
-			found = ipxeFindings(name, data, ipxeRefusalSubjects)
-		} else {
-			found = privateAddressFindings(name, data)
-		}
+		found := privateAddressFindings(name, data)
 		if reason, ok := exempt[name]; ok {
 			if len(found) == 0 {
 				findings = append(findings, name+": exempt ("+reason+") but carries no private address; remove the exemption")
@@ -123,7 +117,7 @@ func webInstallFindings(files []string, read func(string) (string, error), exemp
 // ranges or the RFC 2544 benchmark range: the repository is public (#2350).
 func TestWebAndInstallFixturesCarryNoPrivateAddresses(t *testing.T) {
 	root := repoRoot(t)
-	files := webInstallTestFiles(t, root, webInstallAddressDirs)
+	files := webInstallTestFiles(t, root, webInstallAddressRoots, webInstallCoveredPaths)
 	require.NotEmpty(t, files, "no test files to scan")
 	read := func(name string) (string, error) {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
@@ -131,6 +125,32 @@ func TestWebAndInstallFixturesCarryNoPrivateAddresses(t *testing.T) {
 	}
 	findings := webInstallFindings(files, read, webInstallAddressExempt)
 	require.Empty(t, findings, "install and web service test fixtures must use RFC 5737 or RFC 2544 addresses, not RFC 1918:\n%s", strings.Join(findings, "\n"))
+}
+
+// TestWebInstallTestFiles_FindsNestedPackages proves the walk reaches a
+// subpackage nobody listed, and leaves out only what another guard covers.
+func TestWebInstallTestFiles_FindsNestedPackages(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{
+		"pkg/a/top_test.go",
+		"pkg/a/top.go",
+		"pkg/a/held_test.go",
+		"pkg/a/rest/dns/nested_test.go",
+		"pkg/a/device/covered_test.go",
+		"pkg/a/device/sub/covered_test.go",
+		"pkg/a/devices/sibling_test.go",
+		"pkg/b/outside_test.go",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("package fixture\n"), 0o600))
+	}
+
+	require.Equal(t, []string{
+		"pkg/a/devices/sibling_test.go",
+		"pkg/a/rest/dns/nested_test.go",
+		"pkg/a/top_test.go",
+	}, webInstallTestFiles(t, root, []string{"pkg/a"}, []string{"pkg/a/device", "pkg/a/held_test.go"}))
 }
 
 // TestWebInstallFindings_ExemptionsAreChecked proves an exemption hides only
