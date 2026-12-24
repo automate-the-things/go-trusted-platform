@@ -13,6 +13,7 @@ import (
 	platforminitrd "github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/securewipe"
+	storageluks "github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -642,6 +643,24 @@ func TestRunRecovery_Seams(t *testing.T) {
 		assert.Equal(t, 1, m.closed)
 		assert.Equal(t, platforminitrd.ModeRecovery, (*config).Mode)
 		assert.FileExists(t, filepath.Join(platformLogDir, "recovery.log"))
+	})
+
+	t.Run("recovery offers FIDO2 and the password", func(t *testing.T) {
+		withRecoverySeams(t)
+		setFlag(t, &recoveryFIDO2, true)
+		config := withFakeManager(t, &fakeManager{}, nil)
+
+		require.NoError(t, runRecovery(context.Background()))
+		assert.Equal(t, []storageluks.UnlockMethod{storageluks.UnlockFIDO2, storageluks.UnlockPassword}, (*config).FallbackMethods)
+	})
+
+	t.Run("recovery without FIDO2 offers the password", func(t *testing.T) {
+		withRecoverySeams(t)
+		setFlag(t, &recoveryFIDO2, false)
+		config := withFakeManager(t, &fakeManager{}, nil)
+
+		require.NoError(t, runRecovery(context.Background()))
+		assert.Equal(t, []storageluks.UnlockMethod{storageluks.UnlockPassword}, (*config).FallbackMethods)
 	})
 
 	t.Run("interactive recovery runs the menu", func(t *testing.T) {
