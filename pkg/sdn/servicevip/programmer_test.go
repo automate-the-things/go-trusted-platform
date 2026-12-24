@@ -140,6 +140,9 @@ func (f *fakeBridge) AddGroup(ctx context.Context, _ string, g *openflow.GroupMo
 	if f.addGroupErr != nil {
 		return f.addGroupErr
 	}
+	if _, err := g.MarshalBinary(); err != nil {
+		return err
+	}
 	if _, exists := f.groups[g.GroupID]; exists {
 		return fmt.Errorf("group %d exists", g.GroupID)
 	}
@@ -187,7 +190,7 @@ func (f *fakeBridge) forward(t *testing.T, addr string, port uint16) []string {
 	t.Helper()
 	for _, r := range f.flows {
 		if !strings.Contains(r.Match, "ct_state=+new+trk") ||
-			!strings.HasSuffix(r.Match, fmt.Sprintf("nw_dst=%s,tp_dst=%d", addr, port)) {
+			!strings.HasSuffix(r.Match, fmt.Sprintf("_dst=%s,tp_dst=%d", addr, port)) {
 			continue
 		}
 		id, err := strconv.ParseUint(strings.TrimPrefix(r.Actions, "group:"), 10, 32)
@@ -198,7 +201,12 @@ func (f *fakeBridge) forward(t *testing.T, addr string, port uint16) []string {
 		for _, bucket := range group.Buckets {
 			action, ok := bucket.Actions[0].(*openflow.ActionCT)
 			require.True(t, ok)
-			out = append(out, bucketNAT(t, bucket, action.Zone, testConfig().Tables.Hairpin).IPv4Min.String())
+			nat := bucketNAT(t, bucket, action.Zone, testConfig().Tables.Hairpin)
+			if nat.IPv6Min.IsValid() {
+				out = append(out, nat.IPv6Min.String())
+			} else {
+				out = append(out, nat.IPv4Min.String())
+			}
 		}
 		return out
 	}
@@ -322,8 +330,24 @@ func TestProgrammer_SyncConverges(t *testing.T) {
 	assert.Empty(t, bridge.groups)
 }
 
+// TestProgrammer_InstallsIPv6 programs an IPv6 service next to an IPv4 one
+// and takes it away again.
+func TestProgrammer_InstallsIPv6(t *testing.T) {
+	ctx := context.Background()
+	bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
+	p := newTestProgrammer(t, bridge, allocator)
+	v4 := bound("web", "198.51.100.10", "192.0.2.11")
+	v6 := bound("web6", "2001:db8::10", "2001:db8:1::11", "2001:db8:1::12")
+	require.NoError(t, p.Sync(ctx, []Bound{v4, v6}))
+	bridge.requireSame(t, allocator, v4, v6)
+	assert.Equal(t, []string{"2001:db8:1::11", "2001:db8:1::12"}, bridge.forward(t, "2001:db8::10", 80))
+	require.NoError(t, p.Sync(ctx, []Bound{v4}))
+	bridge.requireSame(t, allocator, v4)
+}
+
 // TestProgrammer_LeavesOthersAlone keeps flows, groups and zones of other
 // owners through a Sync, a removal and a Stop.
+
 func TestProgrammer_LeavesOthersAlone(t *testing.T) {
 	ctx := context.Background()
 	bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
@@ -393,9 +417,6 @@ func TestProgrammer_FailedInstallRollsBack(t *testing.T) {
 	ctx := context.Background()
 	bad := bound("bad", "198.51.100.11", "192.0.2.12")
 	bad.VRF = testVRF + 1
-	v6 := bad
-	v6.Service.Address = netip.MustParseAddr("2001:db8::10")
-	v6.Service.Endpoints = []Endpoint{{Instance: "v6", Address: netip.MustParseAddr("2001:db8:1::1")}}
 	sctp := bad
 	sctp.Service.Ports = []Port{{Name: "s", Protocol: "sctp", Port: 1, TargetPort: 1}}
 	good := bound("web", "198.51.100.10", "192.0.2.11")
@@ -410,7 +431,6 @@ func TestProgrammer_FailedInstallRollsBack(t *testing.T) {
 		wantErr error
 	}{
 		{"flow refused half way", bad, func(b *fakeBridge) { b.failFlow = isBad }, errSwitch},
-		{"IPv6 is refused by the switch path", v6, func(*fakeBridge) {}, nil},
 		{"unsupported protocol", sctp, func(*fakeBridge) {}, ErrProtocol},
 	}
 	for _, tt := range tests {

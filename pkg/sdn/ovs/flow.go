@@ -1572,6 +1572,8 @@ var setFieldParsers = map[string]setFieldParser{
 	"nw_dst":   ipv4SetField(openflow.OFPXMTOFBIPv4Dst),
 	"ipv4_src": ipv4SetField(openflow.OFPXMTOFBIPv4Src),
 	"ipv4_dst": ipv4SetField(openflow.OFPXMTOFBIPv4Dst),
+	"ipv6_src": ipv6SetField(openflow.OFPXMTOFBIPv6Src),
+	"ipv6_dst": ipv6SetField(openflow.OFPXMTOFBIPv6Dst),
 }
 
 // macSetField parses a MAC for an Ethernet address field.
@@ -1593,6 +1595,18 @@ func ipv4SetField(field uint8) setFieldParser {
 			return 0, nil, &MessageError{Msg: fmt.Sprintf("invalid IPv4 address: %s", value)}
 		}
 		b := addr.As4()
+		return field, b[:], nil
+	}
+}
+
+// ipv6SetField parses an IPv6 address value for an address field.
+func ipv6SetField(field uint8) setFieldParser {
+	return func(value string) (uint8, []byte, error) {
+		addr, err := netip.ParseAddr(value)
+		if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
+			return 0, nil, &MessageError{Msg: fmt.Sprintf("invalid IPv6 address: %s", value)}
+		}
+		b := addr.As16()
 		return field, b[:], nil
 	}
 }

@@ -133,6 +133,22 @@ func TestActionNAT_GoldenBytes(t *testing.T) {
 			expected: "ffff0018000023200024000000020011" + "c633640a" + "1f90" + "0000",
 		},
 		{
+			name:   "destination NAT single IPv6 address and port",
+			action: NewActionNATDst(netip.MustParseAddr("2001:db8::10"), 8080),
+			// range_present = ipv6 min | proto min = 0x0014, 16+18 = 34, pad to 40
+			expected: "ffff0028000023200024000000020014" +
+				"20010db8000000000000000000000010" + "1f90" + "000000000000",
+		},
+		{
+			name: "source NAT IPv6 address range with port range",
+			action: NewActionNATSrc(netip.MustParseAddr("2001:db8::1"),
+				netip.MustParseAddr("2001:db8::9"), 1024, 65535),
+			// range_present = ipv6 min | ipv6 max | proto min | proto max = 0x003c, 16+36 = 52, pad to 56
+			expected: "ffff003800002320002400000001003c" +
+				"20010db8000000000000000000000001" + "20010db8000000000000000000000009" +
+				"0400" + "ffff" + "00000000",
+		},
+		{
 			name:   "bare NAT with no ranges",
 			action: &ActionNAT{Flags: NXNATFSrc},
 			// fixed part only, already 8-aligned
@@ -220,15 +236,25 @@ func TestActionNAT_Invalid(t *testing.T) {
 		action *ActionNAT
 	}{
 		{
-			name:   "IPv6 range bits set",
+			name:   "IPv6 min bit without an address",
 			action: &ActionNAT{Flags: NXNATFSrc, RangePresent: NXNATRangeIPv6Min},
 		},
 		{
-			name:   "IPv4 min bit with IPv6 address",
-			action: NewActionNATSrc(netip.MustParseAddr("2001:db8::1"), netip.Addr{}, 0, 0),
+			name: "IPv6 max bit without a minimum",
+			action: &ActionNAT{Flags: NXNATFSrc, RangePresent: NXNATRangeIPv6Max,
+				IPv6Max: netip.MustParseAddr("2001:db8::1")},
 		},
 		{
-			name: "IPv4 max bit with IPv6 address",
+			name: "IPv4 min bit with IPv6 address",
+			action: &ActionNAT{Flags: NXNATFSrc, RangePresent: NXNATRangeIPv4Min,
+				IPv4Min: netip.MustParseAddr("2001:db8::1")},
+		},
+		{
+			name:   "IPv4-mapped IPv6 address",
+			action: NewActionNATDst(netip.MustParseAddr("::ffff:192.0.2.1"), 80),
+		},
+		{
+			name: "range over both families",
 			action: NewActionNATSrc(netip.MustParseAddr("192.0.2.1"),
 				netip.MustParseAddr("2001:db8::2"), 0, 0),
 		},

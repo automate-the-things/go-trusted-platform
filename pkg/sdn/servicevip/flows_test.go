@@ -310,6 +310,7 @@ func TestRules_IPv6(t *testing.T) {
 	rules, groups, err := Rules(cfg, testVRF, svc, testZone, testGroup)
 	require.NoError(t, err)
 	requireNoConflicts(t, rules)
+	requireInstallable(t, rules)
 	for _, r := range rules {
 		assert.NotContains(t, r.Match, "0x0800")
 		assert.NotContains(t, r.Match, "nw_src")
@@ -328,8 +329,12 @@ func TestRules_IPv6(t *testing.T) {
 	require.Len(t, groups, len(svc.Ports))
 	for j, ep := range svc.Endpoints {
 		nat := bucketNAT(t, groups[0].Buckets[j], testZone, cfg.Tables.Hairpin)
-		assert.Equal(t, ep.Address, nat.IPv4Min)
+		assert.Equal(t, ep.Address, nat.IPv6Min)
 		assert.Equal(t, uint16(8080), nat.ProtoMin)
+	}
+	for _, group := range groups {
+		_, err := group.MarshalBinary()
+		require.NoError(t, err)
 	}
 }
 
