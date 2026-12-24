@@ -5,6 +5,7 @@ package device
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -794,12 +795,12 @@ func issueChallengeForAttest(t *testing.T, ctx context.Context, adapter DeviceCo
 // ============================================================================
 // Attestation Tests
 //
-// These assert the NEGATIVE case on purpose. A positive case would need the
-// private attestation key the device enrolled, which the suite does not
-// hold; but "evidence that must be refused" needs no key and is the
-// assertion a stub verifier cannot satisfy. Before #403 the REST and QUIC
-// attest handlers returned true for any input and this suite reported them
-// passing.
+// These assert the NEGATIVE case on purpose: "evidence that must be refused"
+// is the assertion a stub verifier cannot satisfy. Before #403 the REST and
+// QUIC attest handlers returned true for any input and this suite reported
+// them passing. ForgedSignatureIsRefused also checks a genuine signature, by a
+// software key the platform CA certified, so its refusal is known to be for
+// the signature.
 // ============================================================================
 
 // forgedQuoteEvidence is evidence in the shape the verifier consumes whose
@@ -913,36 +914,47 @@ func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 			ChallengeID: challenge.ChallengeID,
 		})
 
-		// An adapter with no attestation surface says so. That is a
-		// reported gap, not a pass: it must never be mistaken for a
-		// verdict, and it must not be skipped away.
-		var unavailable ErrAttestationTransportUnavailable
-		if errors.As(err, &unavailable) {
-			t.Logf("%s: %v", adapter.Name(), unavailable)
-			return
+		// Every transport must answer with a verdict. The device has no
+		// attestation certificate, which alone makes the verdict negative,
+		// so the reason must name the quote.
+		requireRefusedVerdict(t, adapter, attestResult, err, "quote is not a TPMS_ATTEST")
+	})
+
+	t.Run("ForgedSignatureIsRefused", func(t *testing.T) {
+		// The platform CA certifies the device's attestation key, and the
+		// quote is well formed, so the verdict rests on the signature.
+		enrolled := newAttestationKey(t)
+		deviceID := registerDeviceWithTrustedKey(t, ctx, adapter, tenantID, testID, enrolled)
+
+		attest := func(signer *rsa.PrivateKey) (*AttestDeviceResult, error) {
+			challenge := issueChallengeForAttest(t, ctx, adapter, IssueAttestationChallengeOptions{
+				TenantID: tenantID,
+				DeviceID: deviceID,
+			})
+			return adapter.AttestDevice(ctx, AttestDeviceOptions{
+				TenantID:    tenantID,
+				DeviceID:    deviceID,
+				Evidence:    signedQuoteEvidence(t, signer, challenge.Nonce),
+				ChallengeID: challenge.ChallengeID,
+			})
 		}
 
-		// The platform may refuse to evaluate the request at all (an
-		// unusable device, a missing dependency). That is also acceptable:
-		// what is NOT acceptable is a verdict of verified.
+		// Control: the device's own key signs, and the signature is valid.
+		// The overall verdict is not asserted, because it also needs a
+		// device profile with a PCR baseline.
+		genuine, err := attest(enrolled)
 		if err != nil {
-			t.Logf("%s refused to evaluate forged evidence: %v", adapter.Name(), err)
-			return
+			t.Fatalf("%s AttestDevice with the enrolled key: %v", adapter.Name(), err)
+		}
+		if genuine == nil || !genuine.AKCertificateVerified || !genuine.SignatureValid || !genuine.NonceValid {
+			t.Fatalf("%s must accept the certificate, signature and nonce of the enrolled key, got %+v", adapter.Name(), genuine)
 		}
 
-		if attestResult == nil {
-			t.Fatal("AttestDevice returned neither a verdict nor an error")
-		}
-		if attestResult.Verified {
-			t.Fatalf("%s reported verified=true for a quote that is not a TPM quote: %+v",
-				adapter.Name(), attestResult)
-		}
-		if attestResult.SignatureValid {
-			t.Errorf("%s reported signature_valid=true for a signature over nothing: %+v",
-				adapter.Name(), attestResult)
-		}
-		if attestResult.Message == "" && attestResult.AttestationStatus == "" {
-			t.Error("a refused verdict must say why it was refused")
+		// The same evidence signed by another key fails only the signature.
+		forged, err := attest(newAttestationKey(t))
+		requireRefusedVerdict(t, adapter, forged, err, "quote signature does not verify")
+		if !forged.AKCertificateVerified || !forged.NonceValid {
+			t.Errorf("%s must refuse the signature alone, not the certificate or the nonce: %+v", adapter.Name(), forged)
 		}
 	})
 
