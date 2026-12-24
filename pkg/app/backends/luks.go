@@ -699,6 +699,12 @@ func (b *LUKSBackend) EnrollTPM(ctx context.Context, req *daemon.LUKSEnrollTPMRe
 	}
 	passphrase, tokenJSON, err := b.tpm.Seal(ctx, req.Handle, req.PCRs)
 	if err != nil {
+		// A TPM that cannot be opened is missing or inaccessible hardware,
+		// not an internal failure. Keep the transport error in the chain so
+		// the cause is still available to callers.
+		if errors.Is(err, ErrLUKSTPMNoTransport) {
+			return nil, errors.Join(ErrLUKSHardwareUnavailable, err)
+		}
 		return nil, err
 	}
 	defer clearBytes(passphrase)
