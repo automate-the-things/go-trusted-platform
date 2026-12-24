@@ -41,7 +41,7 @@ const (
 	NodeTypeCompute
 
 	// NodeTypeEdge represents an edge node for IoT device onboarding.
-	// Edge nodes handle device provisioning and P2P services.
+	// Edge nodes handle device provisioning.
 	NodeTypeEdge
 
 	// NodeTypeMockISP represents a mock ISP router for BGP transit testing.

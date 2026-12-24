@@ -424,7 +424,7 @@ platformctl sdn gateway mode set --modes <MODES>
 
 Modes (comma-separated):
   overlay       VXLAN overlay mode
-  edge          IoT/P2P edge gateway mode
+  edge          IoT device onboarding mode
   transit       BGP transit mode
 
 Examples:

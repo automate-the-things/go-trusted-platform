@@ -295,7 +295,6 @@ func (pm *PoolManager) NextAvailableIP(cidr netip.Prefix, allocated map[netip.Ad
 }
 
 // RandomIPInCIDR generates a random IP within a CIDR.
-// This is useful for DHT-based backends to distribute allocations.
 // It avoids network and broadcast addresses for IPv4.
 func RandomIPInCIDR(cidr netip.Prefix) (netip.Addr, error) {
 	if !cidr.IsValid() {

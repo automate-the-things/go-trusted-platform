@@ -227,7 +227,7 @@ type OverlayGatewayState struct {
 
 // EdgeGatewayState holds state specific to the edge service.
 type EdgeGatewayState struct {
-	// ConnectedDevices is the number of connected IoT/P2P devices.
+	// ConnectedDevices is the number of connected IoT devices.
 	ConnectedDevices int
 
 	// ActiveServices is the number of active edge services.
@@ -269,7 +269,7 @@ type GatewayNode struct {
 	// ID is a unique identifier for the gateway node.
 	ID string
 
-	// NodeID is the DHT node identifier.
+	// NodeID is the numeric identifier of the gateway node.
 	NodeID uint64
 
 	// Tier is the BGP speaker tier (backbone, datacenter, coordinator).
@@ -752,9 +752,6 @@ type EdgeConfig struct {
 
 	// ServiceDiscoveryEnabled enables service discovery.
 	ServiceDiscoveryEnabled bool `yaml:"service-discovery" json:"service_discovery" mapstructure:"service-discovery"`
-
-	// P2PEnabled enables peer-to-peer connectivity.
-	P2PEnabled bool `yaml:"p2p" json:"p2p" mapstructure:"p2p"`
 }
 
 // Validate checks if the edge configuration is valid.
@@ -768,9 +765,9 @@ func (c *EdgeConfig) Validate() error {
 	if c.MaxServices <= 0 {
 		return ErrConfigurationInvalid
 	}
-	// Peer-to-peer connectivity and service discovery are design only: a
-	// section that asks for them is refused rather than run without them.
-	if c.P2PEnabled || c.ServiceDiscoveryEnabled {
+	// Service discovery is design only: a section that asks for it is refused
+	// rather than run without it.
+	if c.ServiceDiscoveryEnabled {
 		return ErrConfigurationInvalid
 	}
 	_, port, err := net.SplitHostPort(c.Listen)
@@ -1401,7 +1398,7 @@ type GatewayConfig struct {
 	// ID is the gateway identifier.
 	ID string `yaml:"id" json:"id" mapstructure:"id"`
 
-	// NodeID is the DHT node identifier.
+	// NodeID is the numeric identifier of the gateway node.
 	NodeID uint64 `yaml:"node-id,omitempty" json:"node_id,omitempty" mapstructure:"node-id"`
 
 	// Tier is the BGP speaker tier name.
@@ -1424,7 +1421,7 @@ type GatewayConfig struct {
 	// Overlay is the overlay (VXLAN/EVPN) service configuration.
 	Overlay *OverlayServiceConfig `yaml:"overlay,omitempty" json:"overlay,omitempty" mapstructure:"overlay"`
 
-	// Edge is the edge (IoT/P2P) service configuration.
+	// Edge is the edge (IoT onboarding) service configuration.
 	Edge *EdgeConfig `yaml:"edge,omitempty" json:"edge,omitempty" mapstructure:"edge"`
 
 	// Firewall is the stateful firewall service configuration.
