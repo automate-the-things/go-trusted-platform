@@ -2115,7 +2115,7 @@ endif
 endif
 
 .PHONY: integration-test-webservice
-integration-test-webservice: docker-builder-load
+integration-test-webservice: docker-builder-load-amd64
 	@echo "Running webservice integration tests in docker container..."
 	docker run --rm --privileged \
 		-v $(PWD):/workspace \
@@ -4044,12 +4044,15 @@ docker-builder-load-ci:
 	$(MAKE) docker-builder-load-amd64
 
 # Docker :: Trusted Platform Builder :: Local
+# The timed recipes here and in the push and platform targets below are one
+# shell each: every build ends in `|| exit $$?`, or the timing line after it
+# would turn a failed build into a passed target.
 .PHONY: docker-builder-load
 docker-builder-load:
 	@start_time=$$(date +%s); \
 		$(MAKE) \
 			docker-builder-load-debian \
-			docker-builder-load-alpine; \
+			docker-builder-load-alpine || exit $$?; \
 	end_time=$$(date +%s); \
 	elapsed_time=$$((end_time - start_time)); \
 	hours=$$((elapsed_time/3600)); \
@@ -4061,7 +4064,7 @@ docker-builder-load-alpine:
 	@start_time=$$(date +%s); \
 		$(MAKE) \
 			docker-builder-load-amd64 \
-			docker-builder-load-aarch64; \
+			docker-builder-load-aarch64 || exit $$?; \
 	end_time=$$(date +%s); \
 	elapsed_time=$$((end_time - start_time)); \
 	hours=$$((elapsed_time/3600)); \
@@ -4073,7 +4076,7 @@ docker-builder-load-debian:
 	@start_time=$$(date +%s); \
 		DOCKER_BUILDER_BASE=debian $(MAKE) \
 			docker-builder-load-amd64 \
-			docker-builder-load-aarch64; \
+			docker-builder-load-aarch64 || exit $$?; \
 	end_time=$$(date +%s); \
 	elapsed_time=$$((end_time - start_time)); \
 	hours=$$((elapsed_time/3600)); \
@@ -4334,7 +4337,7 @@ docker-builder-push:
 			$(IMAGE_CACHE_SECRETS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:$(APP_VERSION) \
-			-f build/docker/$(APPNAME)-builder/Dockerfile-alpine .; \
+			-f build/docker/$(APPNAME)-builder/Dockerfile-alpine . || exit $$?; \
 		docker buildx build --push \
 			--memory=16g \
 			--platform=linux/amd64,linux/arm64 \
@@ -4342,7 +4345,7 @@ docker-builder-push:
 			$(IMAGE_CACHE_SECRETS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:$(APP_VERSION) \
-			-f build/docker/$(APPNAME)-builder/Dockerfile-debian .; \
+			-f build/docker/$(APPNAME)-builder/Dockerfile-debian . || exit $$?; \
 	end_time=$$(date +%s); \
 	elapsed_time=$$((end_time - start_time)); \
 	hours=$$((elapsed_time/3600)); \
@@ -4354,7 +4357,7 @@ docker-builder-push:
 .PHONY: docker-platform-load
 docker-platform-load: 
 	@start_time=$$(date +%s); \
-		cd build/docker/$(APPNAME) && make -j20; \
+		cd build/docker/$(APPNAME) && make -j20 || exit $$?; \
 	end_time=$$(date +%s); \
 	elapsed_time=$$((end_time - start_time)); \
 	hours=$$((elapsed_time/3600)); \
