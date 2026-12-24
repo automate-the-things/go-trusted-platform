@@ -695,6 +695,24 @@ template id is assigned by the server, as on REST. A daemon started without the
 template or the profile service answers `Unavailable` on every transport (REST
 `503`).
 
+**Creating a profile from a template is held to the caller's tenant.** The rules
+are the same on every transport, except the seeder's plural route (§4.3):
+
+- The call reads the template, so it needs `device:read` as well as
+  `device:write`. A caller that lacks either is refused before the template is
+  read.
+- A caller of one tenant uses only that tenant's templates. Another tenant's
+  template gets the answer of a template that does not exist: `NotFound`, REST
+  `404`.
+- The new profile belongs to `overrides.tenant_id`, or to the template's tenant
+  when that is not set. If it is not the caller's tenant the answer is
+  `PermissionDenied`, and nothing is stored. The REST body has no `tenant_id`.
+- A caller of the platform's operating tenant, and a local caller that is bound
+  to no tenant (the Unix socket operator), may use any template and create in
+  any tenant.
+- The profile gets its own copy of the template's BMC settings. The reply leaves
+  out the BMC password; the stored profile keeps it.
+
 | Operation | REST | gRPC / Unix | QUIC | MCP | Embedded | Go SDK |
 |---|---|---|---|---|---|---|
 | CreateTemplate | yes | yes | yes | yes | yes | `device.Client.CreateTemplate` |
@@ -1341,7 +1359,7 @@ and every tool in them is dispatched and scope-checked.
 |---|---|---|---|
 | `device_register`, `device_get`, `device_find_by_serial`, `device_list`, `device_delete`, `device_update`, `device_attest`, `device_record_attest_cert`, `device_provision`, `device_disable`, `device_enable` | `registerDeviceTools` (`tools.go:557`) | `ExecuteTool` (`tools.go:1325`) | **yes** — `device:write` / `device:read` / `device:delete` |
 | `profile_create`, `profile_get_by_id`, `profile_list_all`, `profile_update_by_id`, `profile_delete_by_id`, `profile_find_matching`, `profile_find_by_mac`, `profile_find_by_serial`, `profile_assign_to_device`, `profile_unassign_from_device` | `registerDeviceToolsV2` (`device_tools.go:99`) | `deviceProfileToolDispatch` | **yes** — all ten mapped to `device:*` |
-| `device_template_create`, `device_template_get`, `device_template_list`, `device_template_update`, `device_template_delete`, `profile_create_from_template` (§4) | `registerDeviceTemplateTools` (`device_template_tools.go:157`) | `deviceProfileToolDispatch` | **yes** — create, update and create-from-template `device:write`; get and list `device:read`; delete `device:delete` |
+| `device_template_create`, `device_template_get`, `device_template_list`, `device_template_update`, `device_template_delete`, `profile_create_from_template` (§4) | `registerDeviceTemplateTools` (`device_template_tools.go:157`) | `deviceProfileToolDispatch` | **yes** — create and update `device:write`; create-from-template `device:read` and `device:write`; get and list `device:read`; delete `device:delete` |
 
 The template tools are not the `vtpm_*_template_*` tools, which create
 vTPM templates. A template tool called on a daemon without the template or
@@ -1405,7 +1423,7 @@ opcode tables are in [`api-reference-quic.md`](api-reference-quic.md).
 
 | Action | RPCs |
 |---|---|
-| `device:read` | `GetDevice`, `ListDevices`, `CountDevices`, `FindDeviceBySerial`, `GetProfile`, `ListProfiles`, `CountProfiles`, `FindMatchingProfile`, `FindProfileByMACAddress`, `FindProfileBySerial`, `FindConfigForDevice`, `GetTemplate`, `ListTemplates` |
+| `device:read` | `GetDevice`, `ListDevices`, `CountDevices`, `FindDeviceBySerial`, `GetProfile`, `ListProfiles`, `CountProfiles`, `FindMatchingProfile`, `FindProfileByMACAddress`, `FindProfileBySerial`, `FindConfigForDevice`, `GetTemplate`, `ListTemplates`; also `CreateProfileFromTemplate`, with `device:write` |
 | `device:write` | `CreateDevice`, `UpdateDevice`, `ActivateDevice`, `AssignProfileToDevice`, `UnassignProfileFromDevice`, `CreateProfile`, `CreateProfileFromTemplate`, `CreateTemplate`, `UpdateTemplate`, `UpdateProfile`, `AttestDevice`, `RecordAttestationCertificate`, `DisableDevice`, `EnableDevice` |
 | `device:delete` | `DeleteDevice`, `DeleteProfile`, `DeleteTemplate` |
 
@@ -1447,7 +1465,8 @@ only the mTLS client certificate and no scope.
 | `device:read` | `GET /device/profiles`, `GET /device/profiles/count`, `POST /device/profiles/match`, `GET /device/profiles/serial/{serial}`, `GET /device/profiles/mac/{mac}`, `GET /device/profiles/{id}`, `GET /device/profiles/find-config` | `ListProfiles`, `CountProfiles`, `FindMatchingProfile`, `FindProfileBySerial`, `FindProfileByMACAddress`, `GetProfile`, `FindConfigForDevice` |
 | `device:write` | `POST /devices`, `PUT /devices/{id}`, `POST /device/activate-json` | `CreateDevice`, `UpdateDevice`, `ActivateDevice` |
 | `device:write` | `POST /device/profiles`, `PUT /device/profiles/{id}`, `POST /device/profiles/{id}/assign`, `POST /device/profiles/{id}/unassign` | `CreateProfile`, `UpdateProfile`, `AssignProfileToDevice`, `UnassignProfileFromDevice` |
-| `device:write` | `POST /device/templates`, `POST /device/templates/{id}/create-profile` | `CreateTemplate`, `CreateProfileFromTemplate` |
+| `device:write` | `POST /device/templates` | `CreateTemplate` |
+| `device:read` and `device:write` | `POST /device/templates/{id}/create-profile` | `CreateProfileFromTemplate` |
 | `device:write` | `POST /devices/{id}/attest`, `POST /devices/{id}/attest-cert/record`, `POST /devices/{id}/disable`, `POST /devices/{id}/enable` | `AttestDevice`, `RecordAttestationCertificate`, `DisableDevice`, `EnableDevice` |
 | `device:delete` | `DELETE /devices/{id}`, `DELETE /device/profiles/{id}` | `DeleteDevice`, `DeleteProfile` |
 | `provisioning:read` | `GET /provisioning/sessions`, `GET /provisioning/sessions/{sessionID}` | `ConfigDeliveryService/ListSessions`, `GetSession` |
