@@ -45,6 +45,7 @@ var webInstallAddressExempt = map[string]string{
 	"pkg/webservice/v1/rest/iam/permission_check_sdk_test.go": "edited by an open pull request; fixed in a later slice of #2350",
 	"pkg/webservice/v1/router_authz_test.go":                  "edited by an open pull request; fixed in a later slice of #2350",
 	"pkg/installer/network_role_test.go":                      netplanBaseReason,
+	"pkg/webservice/webserver_plaintext_test.go":              "proves a plaintext listener refuses a private LAN bind host; the private address is its subject",
 }
 
 // webInstallTestFiles walks each root recursively and returns the repository
