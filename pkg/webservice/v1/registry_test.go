@@ -29,6 +29,7 @@ import (
 	"time"
 
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	deviceentities "github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	dnsentities "github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
@@ -478,13 +479,16 @@ func TestTLSARegistrar_InterfaceCompliance(t *testing.T) {
 
 // TestNewDNSRegistrationHook_RegistrationDisabled proves an enrollment
 // completes when the operator left dns.allow-registration off: the DNS hook
-// publishes nothing, returns no error, and the hooks after it still run.
+// publishes nothing, returns no error, and the hooks after it still run. The
+// device's profile has a network zone, whose registration the DNS service does
+// not refuse itself, so the hook must not ask for it.
 func TestNewDNSRegistrationHook_RegistrationDisabled(t *testing.T) {
-	registrar := &mockDNSRegistrar{registerErr: dns.ErrRegistrationDisabled}
+	registrar := &sequenceDNSRegistrar{registerErrs: []error{dns.ErrRegistrationDisabled}}
+	profiles := &mockZoneProfileResolver{profile: &deviceentities.DeviceProfile{Zone: "control-plane"}}
 	laterHookRan := false
 
 	hooks := trustedca.NewACMEOrderFinalizeHookRegistry()
-	hooks.Register(NewDNSRegistrationHook(registrar, "example.internal.", slog.Default(), nil))
+	hooks.Register(NewDNSRegistrationHook(registrar, "example.internal.", slog.Default(), profiles))
 	hooks.Register(func(*trustedca.ACMEOrderFinalizeHookContext) error {
 		laterHookRan = true
 		return nil
@@ -502,8 +506,11 @@ func TestNewDNSRegistrationHook_RegistrationDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enrollment must complete with DNS registration off, got: %v", err)
 	}
-	if !registrar.registerCalled {
-		t.Error("expected the hook to ask the DNS service")
+	if len(registrar.fqdns) != 1 {
+		t.Errorf("expected the hook to ask the DNS service once, got %v", registrar.fqdns)
+	}
+	if len(registrar.zoneHosts) != 0 {
+		t.Errorf("expected no zone-qualified registration, got %v", registrar.zoneHosts)
 	}
 	if !laterHookRan {
 		t.Error("expected the hooks after the DNS hook to run")
