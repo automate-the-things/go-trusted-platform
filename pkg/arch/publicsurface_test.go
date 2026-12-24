@@ -1770,6 +1770,55 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 				t.Fatal("no command runs a package under testdata")
 			}
 		})
+		t.Run("a go.mod between the discovery root and the guard", func(t *testing.T) {
+			for name, tc := range map[string]struct {
+				gomod string // the directory with the extra go.mod
+				dir   string // the directory with the guard
+				runs  bool
+			}{
+				"the package itself below pkg":    {gomod: "pkg/a", dir: "pkg/a"},
+				"a parent below pkg":              {gomod: "pkg/a", dir: "pkg/a/b/c"},
+				"pkg itself":                      {gomod: "pkg", dir: "pkg/a"},
+				"the package itself below cmd":    {gomod: "cmd/a", dir: "cmd/a"},
+				"a parent below cmd":              {gomod: "cmd/a", dir: "cmd/a/b"},
+				"the package itself below sdk/go": {gomod: "sdk/go/a", dir: "sdk/go/a"},
+				"a parent below sdk/go":           {gomod: "sdk/go/a", dir: "sdk/go/a/b"},
+				"the SDK module, its root":        {gomod: "sdk/go", dir: "sdk/go", runs: true},
+				"the SDK module, a package":       {gomod: "sdk/go", dir: "sdk/go/a/b", runs: true},
+				"a sibling of the package":        {gomod: "pkg/b", dir: "pkg/a", runs: true},
+			} {
+				t.Run(name, func(t *testing.T) {
+					files := map[string]string{
+						"go.mod":                gomod,
+						"Makefile":              "TEST_SKIP := TestOther\nTEST_EXCLUDE := test/integration\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/unit/\n",
+						"sdk/go/go.mod":         "module example.com/x/sdk/go\n\ngo 1.22\n",
+						tc.dir + "/a.go":        "package a\n",
+						tc.dir + "/a_test.go":   guarded,
+						tc.gomod + "/go.mod":    "module example.com/nested\n\ngo 1.22\n",
+						tc.gomod + "/nested.go": "package a\n",
+					}
+					root := writeFixture(t, files)
+					ci, err := loadCITestFilter(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					markers, problems, err := findGuardMarkers(root, ci)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.runs {
+						if len(problems) != 0 || strings.Join(markers["g"], ",") != tc.dir+".TestA_Golden" {
+							t.Fatalf("markers %v, problems %q", markers, problems)
+						}
+						return
+					}
+					if len(markers) != 0 {
+						t.Fatalf("a guard in a nested module was taken as a guard: %v", markers)
+					}
+					requireProblem(t, problems, "make test does not run example.com/x/"+tc.dir+": it is outside go list")
+				})
+			}
+		})
 		t.Run("TEST_SKIP with subtest patterns", func(t *testing.T) {
 			const format = "TestFormat_UnknownVersionIsTypedError"
 			for name, tc := range map[string]struct {
