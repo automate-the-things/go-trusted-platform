@@ -324,7 +324,6 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
 }
 
-// TestNewOrchestrator tests orchestrator creation.
 // A looked-up container keeps its values while Start, Stop and Wait run: run
 // with -race, this fails when one of them changes the shared container.
 func TestOrchestrator_LookupsBesideStateChanges(t *testing.T) {
@@ -398,6 +397,75 @@ func TestOrchestrator_UpdateContainerDoesNotRestoreRemoved(t *testing.T) {
 	}
 }
 
+// startTimeBackend reports a chosen start time for every container.
+type startTimeBackend struct {
+	*MockPodmanBackend
+	startedAt *time.Time
+}
+
+func (b *startTimeBackend) InspectContainer(ctx context.Context, id string) (*PodmanContainer, error) {
+	inspected, err := b.MockPodmanBackend.InspectContainer(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	reported := *inspected
+	reported.StartedAt = b.startedAt
+	return &reported, nil
+}
+
+// Start records the start time the runtime reports, and the current time when
+// the runtime reports none.
+func TestOrchestrator_StartRecordsRuntimeStartTime(t *testing.T) {
+	fixed := time.Date(2025, time.March, 4, 5, 6, 7, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		reported   *time.Time
+		inspectErr error
+		want       time.Time // zero means the current time
+	}{
+		{name: "reported", reported: &fixed, want: fixed},
+		{name: "absent"},
+		{name: "zero", reported: &time.Time{}},
+		{name: "inspect fails", reported: &fixed, inspectErr: errors.New("inspect failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			backend := &startTimeBackend{MockPodmanBackend: NewMockPodmanBackend(), startedAt: tc.reported}
+			o, err := NewOrchestrator(OrchestratorConfig{Logger: testLogger()}, WithPodmanBackend(backend))
+			if err != nil {
+				t.Fatalf("NewOrchestrator: %v", err)
+			}
+			created, err := o.Create(ctx, &OrchestratorContainerSpec{Name: "web", Image: "alpine:latest"})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			backend.inspectError = tc.inspectErr
+
+			before := time.Now()
+			if err := o.Start(ctx, created.ID); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			after := time.Now()
+
+			cached, ok := o.containers.Load(created.ID)
+			if !ok {
+				t.Fatal("the started container is not cached")
+			}
+			got := cached.(*Container).StartedAt
+			if !tc.want.IsZero() {
+				if !got.Equal(tc.want) {
+					t.Errorf("StartedAt = %v, want %v", got, tc.want)
+				}
+				return
+			}
+			if got.Before(before) || got.After(after) {
+				t.Errorf("StartedAt = %v, want the time of the start, %v to %v", got, before, after)
+			}
+		})
+	}
+}
+
+// TestNewOrchestrator tests orchestrator creation.
 func TestNewOrchestrator(t *testing.T) {
 	t.Run("valid config", func(t *testing.T) {
 		config := OrchestratorConfig{
