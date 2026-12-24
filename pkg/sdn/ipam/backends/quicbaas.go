@@ -70,11 +70,12 @@ type QuicBaaSBackend struct {
 	maxRetries int
 	closed     atomic.Bool
 
-	// poolMu serializes CreatePool, UpdatePool and DeletePool on this
-	// backend instance, so each one's conflict check and its index and pool
-	// writes are atomic with respect to the others: an index row whose pool
-	// record is missing is never an in-progress write, and a clean-up never
-	// races a recreate. The store has no compare-and-swap yet, so this
+	// poolMu serializes every call of this backend instance that writes a
+	// pool or an allocation, so each one's checks and its index, pool and
+	// allocation writes are atomic with respect to the others: an index row
+	// whose pool record is missing is never an in-progress write, a clean-up
+	// never races a recreate, and no allocation is written for a pool that
+	// was deleted after it was read. The store has no compare-and-swap yet, so this
 	// backend is single-writer: two instances on one store may still race
 	// (qrdb CAS, #2735, lifts that).
 	poolMu sync.Mutex
@@ -371,6 +372,11 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 	d.poolMu.Lock()
 	defer d.poolMu.Unlock()
 
+	return d.updatePool(ctx, pool)
+}
+
+// updatePool is UpdatePool for a caller that holds poolMu.
+func (d *QuicBaaSBackend) updatePool(ctx context.Context, pool *ipam.Pool) error {
 	if pool == nil || pool.ID == "" {
 		return ipam.ErrInvalidPoolID
 	}
@@ -581,6 +587,9 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		return nil, err
 	}
 
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
+
 	// Get pool
 	pool, err := d.GetPool(ctx, req.PoolID)
 	if err != nil {
@@ -653,7 +662,7 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 
 	// The pool write goes first so that a failed one leaves no allocation
 	// holding the address.
-	if err := d.UpdatePool(ctx, pool); err != nil {
+	if err := d.updatePool(ctx, pool); err != nil {
 		return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
 	}
 
@@ -687,6 +696,9 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 	if !req.RequestedIP.IsValid() {
 		return nil, ipam.ErrInvalidIP
 	}
+
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
 
 	// Get pool
 	pool, err := d.GetPool(ctx, req.PoolID)
@@ -736,7 +748,7 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 
 	// The pool write goes first so that a failed one leaves no allocation
 	// holding the address.
-	if err := d.UpdatePool(ctx, pool); err != nil {
+	if err := d.updatePool(ctx, pool); err != nil {
 		return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
 	}
 
@@ -765,10 +777,14 @@ func (d *QuicBaaSBackend) Release(ctx context.Context, ip netip.Addr) error {
 		return ipam.ErrInvalidIP
 	}
 
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
+
 	return d.release(ctx, "", ip)
 }
 
-// release releases the allocation of an address in one VRF.
+// release releases the allocation of an address in one VRF. The caller holds
+// poolMu.
 func (d *QuicBaaSBackend) release(ctx context.Context, vrf string, ip netip.Addr) error {
 	// Get allocation
 	alloc, err := d.getAllocation(ctx, vrf, ip)
@@ -797,7 +813,7 @@ func (d *QuicBaaSBackend) release(ctx context.Context, vrf string, ip netip.Addr
 
 	// The pool write goes first so that a failed one leaves the
 	// allocation active.
-	if err := d.UpdatePool(ctx, pool); err != nil {
+	if err := d.updatePool(ctx, pool); err != nil {
 		return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "release", Cause: err}
 	}
 
@@ -823,6 +839,9 @@ func (d *QuicBaaSBackend) ReleaseByDeviceID(ctx context.Context, deviceID string
 	if deviceID == "" {
 		return 0, ipam.ErrDeviceIDRequired
 	}
+
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
 
 	allocations, err := d.GetAllocationsByDevice(ctx, deviceID)
 	if err != nil {
@@ -858,6 +877,9 @@ func (d *QuicBaaSBackend) Renew(ctx context.Context, ip netip.Addr) error {
 	if !ip.IsValid() {
 		return ipam.ErrInvalidIP
 	}
+
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
 
 	alloc, err := d.GetAllocation(ctx, ip)
 	if err != nil {
@@ -1014,6 +1036,9 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 		return nil, ipam.ErrBackendUnavailable
 	}
 
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
+
 	pool, err := d.GetPool(ctx, poolID)
 	if err != nil {
 		return nil, err
@@ -1062,7 +1087,7 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 		pool.AllocatedIPs -= uint64(expiredCount)
 		pool.AvailableIPs += uint64(expiredCount)
 		pool.UpdatedAt = now
-		d.UpdatePool(ctx, pool)
+		d.updatePool(ctx, pool)
 	}
 
 	return expired, nil

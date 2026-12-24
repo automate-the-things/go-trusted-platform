@@ -40,6 +40,8 @@ import (
 type storeClient struct {
 	mu   sync.Mutex
 	rows map[string]map[uint64][]byte
+	// onPut, when set, runs before a row is written.
+	onPut func(entityType string)
 }
 
 var _ backends.QuicBaaSClient = (*storeClient)(nil)
@@ -47,6 +49,9 @@ var _ backends.QuicBaaSClient = (*storeClient)(nil)
 func (c *storeClient) IsStarted() bool { return true }
 
 func (c *storeClient) Put(_ context.Context, entityType string, id uint64, data []byte) error {
+	if c.onPut != nil {
+		c.onPut(entityType)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.rows == nil {
@@ -641,4 +646,37 @@ func TestRelease_RefusedWhileAllocated(t *testing.T) {
 		}
 		require.NoError(t, r.Release(ctx, "tenant-a", "c1"))
 	})
+}
+
+// TestRelease_DuringAllocation_QuicBaaS releases a cluster while an
+// allocation of its Pod range stands between its pool write and its own: the
+// address is handed out, so the ranges must stay.
+func TestRelease_DuringAllocation_QuicBaaS(t *testing.T) {
+	ctx := context.Background()
+	client := &storeClient{}
+	alloc, err := backends.NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	r := newReserver(t, alloc)
+	ranges, err := r.Reserve(ctx, Request{VRF: "tenant-a", Cluster: "c1", PodBits: 20, ServiceBits: 23})
+	require.NoError(t, err)
+
+	released := make(chan error, 1)
+	client.onPut = func(entityType string) {
+		if entityType != "ipam_allocation" {
+			return
+		}
+		go func() { released <- r.Release(ctx, "tenant-a", "c1") }()
+		// Release finishes here when nothing keeps it out.
+		select {
+		case err := <-released:
+			released <- err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	_, err = alloc.Allocate(ctx, &ipam.AllocationRequest{PoolID: ranges.PodPoolID, DeviceID: "pod"})
+	require.NoError(t, err)
+	require.ErrorIs(t, <-released, ErrRangeInUse{VRF: "tenant-a", Cluster: "c1", PoolID: ranges.PodPoolID})
+	got, err := r.Get(ctx, "tenant-a", "c1")
+	require.NoError(t, err)
+	assert.Equal(t, ranges, got)
 }
