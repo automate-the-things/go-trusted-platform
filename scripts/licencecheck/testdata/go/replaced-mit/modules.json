@@ -1,0 +1,2 @@
+{"Path": "example.com/app", "Main": true}
+{"Path": "example.com/fork", "Version": "v1.0.0", "Replace": {"Path": "../fork", "Dir": "testdata/licences/mit"}}

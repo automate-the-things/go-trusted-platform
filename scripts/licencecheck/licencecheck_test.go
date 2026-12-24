@@ -238,6 +238,39 @@ func TestGoCommand_ModulesNotBuilt(t *testing.T) {
 	})
 }
 
+// One name and version found with two licences is two entries: each licence is
+// decided on.
+func TestLicenceCheck_ConflictingLicencesAreEachChecked(t *testing.T) {
+	t.Run("npm copies", func(t *testing.T) {
+		code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-npm", "testdata/npm/conflict/package-lock.json")
+
+		assert.Equal(t, exitProblems, code)
+		assert.Contains(t, stderr, "licence-check: foo 1.0.0: licence GPL-3.0-only is not allowed, from testdata/npm/conflict/package-lock.json (node_modules/parent/node_modules/foo), shipped\n")
+		assert.Contains(t, stderr, "FAILED: 1 dependency licence problem(s)")
+	})
+	t.Run("Go replacements", func(t *testing.T) {
+		const mit, gpl = "testdata/go/replaced-mit", "testdata/go/replaced-gpl"
+		for name, dirs := range map[string][2]string{"allowed first": {mit, gpl}, "allowed last": {gpl, mit}} {
+			t.Run(name, func(t *testing.T) {
+				code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", dirs[0], "-shipped", dirs[1])
+
+				assert.Equal(t, exitProblems, code)
+				assert.Contains(t, stderr, "licence-check: example.com/fork v1.0.0: licence GPL-3.0 is not allowed, from testdata/licences/gpl3/COPYING, shipped\n")
+				assert.Contains(t, stderr, "FAILED: 1 dependency licence problem(s)")
+			})
+		}
+	})
+	t.Run("same licence is one entry", func(t *testing.T) {
+		deps, errs := collect(fixtureSource{}, options{npm: dirList{"testdata/npm/conflict/package-lock.json"}})
+
+		require.Empty(t, errs)
+		require.Len(t, deps, 2)
+		assert.Equal(t, "MIT", deps[0].Licence)
+		assert.Equal(t, useShipped, deps[0].Use)
+		assert.Equal(t, "GPL-3.0-only", deps[1].Licence)
+	})
+}
+
 func TestLicenceCheck_ExceptionNeedsEveryField(t *testing.T) {
 	full := map[string]string{
 		"dependency": `"argparse"`, "licence": `"Python-2.0"`,

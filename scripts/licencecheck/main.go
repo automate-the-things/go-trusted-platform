@@ -125,16 +125,21 @@ func withOutput(code int, w *reportWriter) int {
 	return code
 }
 
-// collect gathers the dependencies of every source, one entry per name and
-// version, with its strongest use: one both shipped and build only is shipped.
+// collect gathers the dependencies of every source, one entry per name,
+// version and licence: copies of one version that carry different licences are
+// each decided on. Of an entry seen more than once the one with the strongest
+// use is kept: a dependency both shipped and build only is shipped.
 func collect(src moduleSource, o options) ([]dependency, []error) {
 	var deps []dependency
 	var errs []error
-	index := make(map[string]int)
+	type entry struct{ name, version, licence string }
+	index := make(map[entry]int)
 	add := func(d dependency) {
-		key := d.Name + "@" + d.Version
+		key := entry{d.Name, d.Version, d.Licence}
 		if i, ok := index[key]; ok {
-			deps[i].Use = min(deps[i].Use, d.Use)
+			if d.Use < deps[i].Use {
+				deps[i] = d
+			}
 			return
 		}
 		index[key] = len(deps)
