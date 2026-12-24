@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -140,13 +141,25 @@ func restoreResultToProto(r *app.BMCRestoreResult) *platformv1.BMCRestoreRespons
 // Error mapping
 // =============================================================================
 
-// toRestoreGRPCError maps a missing cert restorer, which only the restore
-// ceremony reports, and leaves every other error to toGRPCError, so a restore
-// answers the same codes as an enroll.
+// toRestoreGRPCError maps the refusals only the restore ceremony reports, a
+// missing cert restorer and a BMC without the restore operation, and leaves
+// every other error to toGRPCError, so a restore answers the same codes as an
+// enroll.
 func (s *BMCGRPCService) toRestoreGRPCError(err error) error {
 	var noCertRestorer app.ErrBMCRestoreNoCertRestorer
 	if errors.As(err, &noCertRestorer) {
 		return status.Error(codes.FailedPrecondition, noCertRestorer.Error())
+	}
+	var unsupported bmc.ErrFactoryRestoreUnsupported
+	if errors.As(err, &unsupported) {
+		return status.Error(codes.Unimplemented, unsupported.Error())
+	}
+	// A Redfish service that cannot delete its HTTPS certificate answers the
+	// DELETE with 405 or 501; it has no other way to restore the default one.
+	var refused bmc.ErrRedfishRequest
+	if errors.As(err, &refused) && refused.Method == http.MethodDelete &&
+		(refused.StatusCode == http.StatusMethodNotAllowed || refused.StatusCode == http.StatusNotImplemented) {
+		return status.Error(codes.Unimplemented, refused.Error())
 	}
 	return s.toGRPCError("restore_factory_cert", err)
 }
