@@ -841,6 +841,97 @@ func TestPrepareISOContents_GlobError(t *testing.T) {
 	}
 }
 
+// An optional input that is a dangling link is present but cannot be examined:
+// it fails the build instead of counting as absent.
+func TestPrepareISOContents_DanglingInput(t *testing.T) {
+	for _, tc := range []struct{ name, dir, file, destDir string }{
+		{"FIPS", "fips-kernel", "vmlinuz-fips", ".fips-data"},
+		{"UKI", "host-uki", "BOOTX64.EFI", ".signed-uki"},
+	} {
+		newConfig := func(t *testing.T) (config *ISOConfig, srcDir string) {
+			config = &ISOConfig{ISODir: t.TempDir(), WorkDir: t.TempDir()}
+			return config, filepath.Join(config.WorkDir, tc.dir)
+		}
+		requireNamed := func(t *testing.T, config *ISOConfig) {
+			t.Helper()
+			err := NewBuilder(nil).prepareISOContents(config)
+			var wrapped *WrappedError
+			require.ErrorAs(t, err, &wrapped)
+			assert.Contains(t, wrapped.Msg, tc.file)
+			assert.ErrorIs(t, err, os.ErrNotExist)
+		}
+		requireSkipped := func(t *testing.T, config *ISOConfig) {
+			t.Helper()
+			require.NoError(t, NewBuilder(nil).prepareISOContents(config))
+			assert.NoDirExists(t, filepath.Join(config.ISODir, tc.destDir))
+		}
+
+		t.Run(tc.name+" file is a dangling link", func(t *testing.T) {
+			config, srcDir := newConfig(t)
+			require.NoError(t, os.Mkdir(srcDir, 0755))
+			require.NoError(t, os.Symlink("missing-target", filepath.Join(srcDir, tc.file)))
+			requireNamed(t, config)
+		})
+		t.Run(tc.name+" folder is a dangling link", func(t *testing.T) {
+			config, srcDir := newConfig(t)
+			require.NoError(t, os.Symlink("missing-target", srcDir))
+			requireNamed(t, config)
+		})
+		t.Run(tc.name+" file is absent", func(t *testing.T) {
+			config, srcDir := newConfig(t)
+			require.NoError(t, os.Mkdir(srcDir, 0755))
+			requireSkipped(t, config)
+		})
+		t.Run(tc.name+" folder is absent", func(t *testing.T) {
+			config, _ := newConfig(t)
+			requireSkipped(t, config)
+		})
+		t.Run(tc.name+" folder is a regular file", func(t *testing.T) {
+			config, srcDir := newConfig(t)
+			require.NoError(t, os.WriteFile(srcDir, []byte("file"), 0644))
+			requireSkipped(t, config)
+		})
+	}
+}
+
+func TestBuildISO_UnusableKeysDir(t *testing.T) {
+	build := func(t *testing.T, keysDir string) (ran bool, err error) {
+		output := filepath.Join(t.TempDir(), "out.iso")
+		err = fakeXorrisoBuilder(output, nil, func() { ran = true }).BuildISO(context.Background(),
+			&ISOConfig{ISODir: t.TempDir(), KeysDir: keysDir, OutputISO: output})
+		return ran, err
+	}
+
+	// With a trailing separator, Lstat would follow the link.
+	for _, suffix := range []string{"", string(filepath.Separator)} {
+		t.Run("dangling link"+suffix, func(t *testing.T) {
+			keysDir := filepath.Join(t.TempDir(), "keys")
+			require.NoError(t, os.Symlink("missing-target", keysDir))
+
+			ran, err := build(t, keysDir+suffix)
+			var wrapped *WrappedError
+			require.ErrorAs(t, err, &wrapped)
+			assert.Contains(t, wrapped.Msg, "KeysDir")
+			require.ErrorIs(t, err, os.ErrNotExist)
+			assert.False(t, ran, "xorriso must not pack an image without the keys")
+		})
+	}
+
+	t.Run("absent", func(t *testing.T) {
+		ran, err := build(t, filepath.Join(t.TempDir(), "keys"))
+		require.NoError(t, err)
+		assert.True(t, ran)
+	})
+
+	t.Run("regular file", func(t *testing.T) {
+		keysDir := filepath.Join(t.TempDir(), "keys")
+		require.NoError(t, os.WriteFile(keysDir, []byte("file"), 0644))
+		ran, err := build(t, keysDir)
+		require.NoError(t, err)
+		assert.True(t, ran)
+	})
+}
+
 func TestBuildISO_SecureBootKeyCopyError(t *testing.T) {
 	const wantMsg = "failed to copy secure boot keys"
 
