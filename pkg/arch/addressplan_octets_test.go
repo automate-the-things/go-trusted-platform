@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,17 +20,23 @@ import (
 // block: an IPv4(a, b, c, d) call, or a net.IP, byte slice or byte array
 // literal of 4 octets (or 16, IPv4-mapped). privateAddressFindings sees only
 // dotted quads, so it misses these. An octet that is not a constant expression
-// of literals may hold any value: the address is a finding when the constant
-// octets alone place it in a block.
-func octetAddressFindings(name, src string) ([]string, error) {
+// may hold any value: the address is a finding when the constant octets alone
+// place it in a block. Constants declared in src resolve, and so do the
+// package-level ones of siblings, the sources of the other files in its
+// directory; an imported constant does not.
+func octetAddressFindings(name, src string, siblings ...string) ([]string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
+	consts, err := newConstantScope(fset, file, siblings)
+	if err != nil {
+		return nil, err
+	}
 	var findings []string
 	report := func(n ast.Expr, octets []ast.Expr) {
-		if privateOctets(octets) {
+		if consts.privateOctets(octets) {
 			findings = append(findings, fmt.Sprintf("%s:%d: %s", name, fset.Position(n.Pos()).Line, octetsString(octets)))
 		}
 	}
@@ -48,7 +55,7 @@ func octetAddressFindings(name, src string) ([]string, error) {
 				typ = elided[n]
 			}
 			elideElementTypes(elided, typ, n)
-			if octets, ok := literalOctets(typ, n); ok {
+			if octets, ok := consts.literalOctets(typ, n); ok {
 				report(n, octets)
 			}
 		}
@@ -85,13 +92,19 @@ func elideElementTypes(elided map[*ast.CompositeLit]ast.Expr, typ ast.Expr, lit 
 
 // literalOctets returns the 4 or 16 octets of lit when typ is net.IP or a
 // slice or array of bytes. An octet the literal leaves out is nil.
-func literalOctets(typ ast.Expr, lit *ast.CompositeLit) ([]ast.Expr, bool) {
+func (c constantScope) literalOctets(typ ast.Expr, lit *ast.CompositeLit) ([]ast.Expr, bool) {
 	size := 0
 	if array, ok := typ.(*ast.ArrayType); ok {
 		if elt := baseName(array.Elt); elt != "byte" && elt != "uint8" {
 			return nil, false
 		}
-		if n, ok := constantValue(array.Len); ok && n <= 16 {
+		// An array of a stated length is an address only when that length is
+		// known to be 4 or 16, however few of its elements are written out.
+		if _, inferred := array.Len.(*ast.Ellipsis); array.Len != nil && !inferred {
+			n, ok := c.value(array.Len)
+			if !ok || (n != 4 && n != 16) {
+				return nil, false
+			}
 			size = int(n)
 		}
 	} else if typ == nil || baseName(typ) != "IP" {
@@ -101,7 +114,7 @@ func literalOctets(typ ast.Expr, lit *ast.CompositeLit) ([]ast.Expr, bool) {
 	next := 0
 	for _, elt := range lit.Elts {
 		if kv, ok := elt.(*ast.KeyValueExpr); ok {
-			i, ok := constantValue(kv.Key)
+			i, ok := c.value(kv.Key)
 			if !ok || i >= 16 {
 				return nil, false
 			}
@@ -119,13 +132,13 @@ func literalOctets(typ ast.Expr, lit *ast.CompositeLit) ([]ast.Expr, bool) {
 
 // privateOctets reports whether the constant octets place the address in an
 // RFC 1918 block whatever the other octets hold.
-func privateOctets(octets []ast.Expr) bool {
+func (c constantScope) privateOctets(octets []ast.Expr) bool {
 	low, high := make([]byte, len(octets)), make([]byte, len(octets))
 	for i, e := range octets {
 		if e == nil {
 			continue
 		}
-		v, ok := constantValue(e)
+		v, ok := c.value(e)
 		switch {
 		case !ok:
 			high[i] = 0xff
@@ -148,13 +161,42 @@ func privateOctets(octets []ast.Expr) bool {
 	return false
 }
 
-// constantValue evaluates e when it is a non-negative integer constant built
-// from literals and predeclared types only, such as 10, 0x0a or byte(10).
-func constantValue(e ast.Expr) (uint64, bool) {
+// constantScope evaluates the constant expressions of one parsed file.
+type constantScope struct {
+	fset *token.FileSet
+	pkg  *types.Package
+}
+
+// newConstantScope type-checks file with the package-level constants and types
+// of siblings. Imports stay unresolved and type errors are ignored: only the
+// constants matter, and one that does not resolve has no value.
+func newConstantScope(fset *token.FileSet, file *ast.File, siblings []string) (constantScope, error) {
+	// The checker takes the package name of the first file and skips the
+	// files of any other package, such as x beside x_test.
+	files := []*ast.File{file}
+	for i, src := range siblings {
+		sibling, err := parser.ParseFile(fset, fmt.Sprintf("sibling%d.go", i), src, parser.SkipObjectResolution)
+		if err != nil {
+			return constantScope{}, err
+		}
+		sibling.Decls = slices.DeleteFunc(sibling.Decls, func(d ast.Decl) bool {
+			gen, ok := d.(*ast.GenDecl)
+			return !ok || (gen.Tok != token.CONST && gen.Tok != token.TYPE)
+		})
+		files = append(files, sibling)
+	}
+	conf := types.Config{Error: func(error) {}}
+	pkg, _ := conf.Check(file.Name.Name, fset, files, nil)
+	return constantScope{fset: fset, pkg: pkg}, nil
+}
+
+// value evaluates e, an expression of the file, when it is a non-negative
+// integer constant where it stands, such as 10, byte(0x0a) or a named constant.
+func (c constantScope) value(e ast.Expr) (uint64, bool) {
 	if e == nil {
 		return 0, false
 	}
-	tv, err := types.Eval(token.NewFileSet(), nil, token.NoPos, types.ExprString(e))
+	tv, err := types.Eval(c.fset, c.pkg, e.Pos(), types.ExprString(e))
 	if err != nil || tv.Value == nil {
 		return 0, false
 	}
@@ -215,6 +257,11 @@ func TestOctetAddressFindings(t *testing.T) {
 		"bytes that are no address":                {"[]byte{10, 0, 0, 1, 2}", 0},
 		"16 bytes that are no IPv4-mapped address": {"[16]byte{10, 0, 0, 1}", 0},
 		"more than 16 bytes":                       {"[]byte{10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}", 0},
+		"larger array with 4 octets set":           {"[32]byte{10, 0, 0, 1}", 0},
+		"larger array with keyed octets":           {"[32]byte{0: 192, 1: 168, 3: 1}", 0},
+		"larger array with 16 octets set":          {"[20]byte{10: 0xff, 11: 0xff, 12: 10, 15: 1}", 0},
+		"array of 5 to 15 bytes":                   {"[6]byte{10, 0, 0, 1}", 0},
+		"array of unknown length":                  {"[sha256.Size]byte{10, 0, 0, 1}", 0},
 		"integers that are no bytes":               {"[]int{10, 0, 0, 1}", 0},
 	}
 	for name, tc := range tests {
@@ -228,5 +275,66 @@ func TestOctetAddressFindings(t *testing.T) {
 		})
 	}
 	_, err := octetAddressFindings("x_test.go", "not Go")
+	require.Error(t, err)
+}
+
+// TestOctetAddressFindingsResolvesNamedConstants pins which named constants
+// the scanner resolves: those in scope where the address stands.
+func TestOctetAddressFindingsResolvesNamedConstants(t *testing.T) {
+	tests := map[string]struct {
+		src      string
+		siblings []string
+		want     []string
+	}{
+		"package constant in a call": {
+			src:  "package x\nimport \"net\"\nconst prefix = 10\nvar v = net.IPv4(prefix, 4, 200, 1)\n",
+			want: []string{"x_test.go:4: octets prefix, 4, 200, 1"},
+		},
+		"typed and derived constants declared later": {
+			src:  "package x\nvar v = [4]byte{a, b + 1, 0, 1}\nconst (\na byte = 172\nb = 15\n)\n",
+			want: []string{"x_test.go:2: octets a, b + 1, 0, 1"},
+		},
+		"iota": {
+			src:  "package x\nconst (\n_ = iota + 9\nten\n)\nvar v = []byte{ten, 0, 0, 1}\n",
+			want: []string{"x_test.go:6: octets ten, 0, 0, 1"},
+		},
+		"local constant": {
+			src:  "package x\nfunc f() {\nconst prefix = 10\n_ = net.IP{prefix, 0, 0, 1}\n}\n",
+			want: []string{"x_test.go:4: octets prefix, 0, 0, 1"},
+		},
+		"named length and key": {
+			src:  "package x\nconst size, first = 4, 0\nvar v = [size]byte{first: 10}\n",
+			want: []string{"x_test.go:3: octets 10, 0, 0, 0"},
+		},
+		"named length of a larger array": {
+			src: "package x\nconst size = 32\nvar v = [size]byte{10, 0, 0, 1}\n",
+		},
+		"constant of a public prefix": {
+			src: "package x\nconst prefix = 198\nvar v = net.IPv4(prefix, 18, 0, 1)\n",
+		},
+		"variable shadowing the constant": {
+			src: "package x\nconst prefix = 10\nfunc f(prefix byte) { _ = net.IPv4(prefix, 0, 0, 1) }\n",
+		},
+		"imported constant": {
+			src: "package x\nimport \"example.com/y\"\nvar v = net.IPv4(y.Prefix, 0, 0, 1)\n",
+		},
+		"constant of a sibling file": {
+			src:      "package x\nvar v = net.IPv4(prefix, 0, 0, 1)\n",
+			siblings: []string{"package x\ntype octet byte\nconst prefix octet = 10\nfunc f() {}\n"},
+			want:     []string{"x_test.go:2: octets prefix, 0, 0, 1"},
+		},
+		"constant of another package in the directory": {
+			src:      "package x_test\nvar v = net.IPv4(prefix, 0, 0, 1)\n",
+			siblings: []string{"package x\nconst prefix = 10\n"},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := octetAddressFindings("x_test.go", tc.src, tc.siblings...)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+	_, err := octetAddressFindings("x_test.go", "package x", "not Go")
 	require.Error(t, err)
 }
