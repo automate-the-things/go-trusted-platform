@@ -78,7 +78,7 @@ fails startup: the services already started are stopped again
 The EVPN `overlay` service is required, not optional. Gatewayd now builds it from `ServiceOverlay` when the host runtime
 injects OVS/OpenFlow, IPAM fabric reservations, platform device lookup and the
 attestation verdict reader. Lighting a public address block still depends on it
-plus gateway HA (#596, #710).
+plus gateway HA (#598, #712).
 
 `HostRuntime` (`runtime.go`, `GatewayConfig.Host`, never from YAML) carries what
 the builders need beyond OVS:
@@ -883,7 +883,7 @@ section (`GatewayConfig.FHRP`, validated with the rest of the gateway config,
 to `fhrp.NewRawTransport()` and `fhrp.NewNetlinkProgrammer()`. It runs in the
 `datapath` process, the one that keeps `CAP_NET_RAW` and `CAP_NET_ADMIN`.
 The service is healthy while started with no group's last actuation failed.
-Stateless NAT failover is tracked in #596; conntrack/NAT state sync is #710.
+Stateless NAT failover is tracked in #598; conntrack/NAT state sync is #712.
 
 ### The process model — `pkg/sdn/gateway/process`
 
