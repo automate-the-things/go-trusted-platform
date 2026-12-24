@@ -56,7 +56,7 @@ func TestGatewayRouterErrors_Bodies(t *testing.T) {
 		{"vip port", http.MethodPost, "/sdn/gateway/lb/vips",
 			map[string]any{"address": "198.51.100.5", "port": 0, "protocol": "tcp"}, "port must be 1-65535"},
 		{"backend port", http.MethodPut, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443/backends",
-			map[string]any{"backends": []map[string]any{{"address": "10.0.0.1", "port": 0}}}, "backend port must be 1-65535"},
+			map[string]any{"backends": []map[string]any{{"address": "198.51.100.10", "port": 0}}}, "backend port must be 1-65535"},
 		{"zone", http.MethodGet, "/sdn/gateway/perf/conntrack?zone=abc", nil, `zone must be 0-65535, got \"abc\"`},
 	}
 	for _, tc := range cases {
