@@ -295,7 +295,7 @@ media is in [`docs/installer/cli.md`](../installer/cli.md).
    trusts that the proxy did its job, which is why the auth chain fails closed.
 4. **BGP peer → gateway.** A BGP session accepts routes from an external
    speaker. Prefix filtering is the control, and it is configuration.
-   No route is signed; route signing is a design (epic #553, ruling R11).
+   No route is signed; route signing is a design (epic #553).
 5. **Management VPN.** (Design for the attested remote-access service: [`docs/vpn/`](../vpn/).) `ManagementVPNConfig` exists so administrators
    reach management endpoints through an authenticated tunnel rather than being
    dual-homed onto a data zone. Gateways should expose it by default. It is
@@ -365,8 +365,7 @@ names a reference fails closed rather than running unauthenticated.
 ## The supervisor seam: a section can be a handler for a child process
 
 > This section describes the code today, where `gatewayd serve` is the
-> supervisor. The target is [supervisor.md](supervisor.md) (#1191, ruling 240
-> item 4): one process per service under `platformd` as the single supervisor,
+> supervisor. The target is [supervisor.md](supervisor.md) (#1191): one process per service under `platformd` as the single supervisor,
 > with a zebra-role process owning the kernel routes. It supersedes #557's open
 > questions about the supervisor (systemd template units).
 
@@ -548,8 +547,7 @@ reconcile the supervised process model brings (#557). See
 ## High availability
 
 A site's hosts point at one first-hop address per segment, and a gateway pair
-must be able to hold it. The mechanism depends on the segment (epic #553,
-ruling R7; the handbook's doc 00 amendment is jeremyhahn/handbook#39; wiring
+must be able to hold it. The mechanism depends on the segment (epic #553; the handbook's doc 00 amendment is jeremyhahn/handbook#39; wiring
 into gatewayd is #596):
 
 - **Plain L2 segments** (the environment VLANs the gateway serves, plus
@@ -581,7 +579,7 @@ shared (`arp.WithSharedAddress`) so the peer's virtual MAC answering for the
 virtual address is not a conflict; any other MAC still is.
 
 **Not implemented:** NAT/conntrack state replication between the pair
-(ruling R8: stateless NAT failover comes first, with #596 — sessions
+(stateless NAT failover comes first, with #596 — sessions
 re-establish; stateful conntrack sync is #710) and any
 Raft-coordinated VIP takeover. `pkg/sdn/cluster/gateway_partitions.go` still
 declares partition keys for such a design; it is referenced by nothing and is

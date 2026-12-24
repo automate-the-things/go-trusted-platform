@@ -448,7 +448,7 @@ booting and holds no credential, so the boundary is where it is served
   ([`docs/provisioning/engineering.md`](../provisioning/engineering.md) §3,
   Planned).
 
-The ruling and the route's shapes are in [`api.md`](api.md) §6; the trust
+The decision and the route's shapes are in [`api.md`](api.md) §6; the trust
 boundary is in [`docs/device/architecture.md`](../device/architecture.md)
 §4.2.
 

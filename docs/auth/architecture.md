@@ -842,7 +842,7 @@ gated. In every case the giveaway was reading the **handler**, not the prefix.
 | `/gateway` | `/gateway/telemetry`, `/gateway/desired-config/{id}`, `/gateway/vpn-leases/**` | A **verified mTLS client certificate**, bound to `gateway_id` |
 | `/provisioning` | `/provisioning/{config,config/nonce,sign}` | **EAB**, plus the EK for the signing route |
 | `/invitations` | `/invitations/{accept,token/{token}}` | The **invitation token itself** — an invitee has no session by construction |
-| `/pxe` | `/pxe/webhook/complete` | An **HMAC-SHA256 of the body** under `pxe.ServiceConfig.WebhookSecret` (#240) **and** a verified mTLS device client certificate whose SHA-256 is the IDevID fingerprint recorded for the reported MAC's device (ruling 673); see [`docs/ipxe/api.md`](../ipxe/api.md) §4 |
+| `/pxe` | `/pxe/webhook/complete` | An **HMAC-SHA256 of the body** under `pxe.ServiceConfig.WebhookSecret` (#240) **and** a verified mTLS device client certificate whose SHA-256 is the IDevID fingerprint recorded for the reported MAC's device; see [`docs/ipxe/api.md`](../ipxe/api.md) §4 |
 
 **Two of these would have caused an outage** had the prefix been gated:
 `/gateway` stops every gateway in the fleet reporting, and `/invitations`
@@ -1109,7 +1109,7 @@ Two of these are worth stating plainly.
 one, which decides what configuration that machine boots with. It is now
 `admin`.
 
-**The PXE webhook authenticates its caller with a shared secret (#240) and the device's certificate (ruling 673).** Its
+**The PXE webhook authenticates its caller with a shared secret (#240) and the device's certificate.** Its
 caller is a booting node, so it cannot take a role gate. It was left open by
 this campaign — the device identified by a MAC from the body, and the
 `WebhookSecret` that `pkg/compute/pxe/config.go` required read by nothing.
@@ -1151,7 +1151,7 @@ from this section's earlier prose, which had gone stale twice: **six routes
 answer a request carrying no credential**, whether or not the optional routes
 are mounted (seven until #240 put an HMAC on the PXE webhook, eight until #177
 took `GET /devices/config` off the table). Every
-one is either blocked on a decision that is not a lane's or authenticated in
+one is either blocked on an owner decision or authenticated in
 its handler by design.
 
 | Routes | Why they are open | Blocker / mechanism |

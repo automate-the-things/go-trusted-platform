@@ -201,7 +201,7 @@ copies them from other sections before the store starts:
 ## Public addresses
 
 platformd sends no request to an outside service to learn its public address
-unless `public-ip-lookup` is true (ruling 378 (a), #2572). The public
+unless `public-ip-lookup` is true (#2572). The public
 addresses are top-level keys:
 
 | Key | Type | Default | Meaning |

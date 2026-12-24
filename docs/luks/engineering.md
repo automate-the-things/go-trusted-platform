@@ -355,7 +355,7 @@ atomically, swap; after the first unlock on the new image, a live update of
 | Verify the Secure Boot signature | Done | `StagedUpgrade.VerifyStagedImage`, `ErrStagedImageRejected` |
 | Swap the verified copy in | Done | `StagedUpgrade.SwapStagedImage`: copy to a temporary file beside the boot image, verify that copy, rename, sync the directory |
 | `.tpmpolicy` record I/O | Done, opaque bytes | `WriteTPMPolicyRecord` / `ReadTPMPolicyRecord` in `pkg/app/backends/luks_upgrade.go` (the plan placed them in `pkg/installer`); temporary file, sync, rename, directory sync; empty record refused |
-| Branch `next` update and record contents | Blocked | Needs the go-quicbaas tag that re-exports the go-xkms policy branch, reference-value, epoch and record-codec calls, a go.mod move (module-bump lane), installer row #1695, and owner questions 1-3 of `docs/plans/1692.md` |
+| Branch `next` update and record contents | Blocked | Needs the go-quicbaas tag that re-exports the go-xkms policy branch, reference-value, epoch and record-codec calls, a go.mod move, installer row #1695, and owner questions 1-3 of `docs/plans/1692.md` |
 | Confirmation and new epoch | Blocked | Same as above (plan slice 10) |
 | Entry point | Blocked | Owner question 1: no production caller of `StagedUpgrade` yet |
 

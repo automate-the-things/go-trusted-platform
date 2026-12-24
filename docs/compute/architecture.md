@@ -821,7 +821,7 @@ Containers can run in two service modes:
 - Lower overhead, simpler management
 
 **Standalone Mode:**
-- Container starts through the go-quicbaas node agent (ruling 1917);
+- Container starts through the go-quicbaas node agent;
   platformd generates no systemd unit or OpenRC script
 - Container survives platformd restarts
 

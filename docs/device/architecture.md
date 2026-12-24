@@ -442,7 +442,7 @@ Disable(id, reason)                     Enable(id)
 
 The SDN half is `PortEnforcer`, implemented by `policy.QuarantineManager`
 (`OperatorSuspend`, `OperatorReadmit`); the device package only orchestrates.
-Three rulings shape it:
+Three rules shape it:
 
 1. **Disable is enforced or refused.** It reuses the severe-violation path:
    the port is blocked and the device recorded `suspended`. On a control plane

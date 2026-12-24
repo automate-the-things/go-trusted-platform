@@ -76,7 +76,7 @@ sessions this procedure establishes are the thing they will later improve.
    the gateway (`edge-01`) holds node address `10.4.6.2` on the control-plane
    zone (VLAN 406), takes its tunnel `/31`s from the tunnel point-to-point range
    `10.4.128.0/22`, and uses `203.0.113.4` as its public identity until the
-   cutover (ruling R2, #553); any existing routers' addresses stay untouched.
+   cutover (#553); any existing routers' addresses stay untouched.
 
 ---
 
@@ -168,7 +168,7 @@ step safe, and all three are visible in the template:
 > defect rather than fixing it.
 
 Authentication: sessions use the TCP-MD5 compatibility path, which is what the
-relays speak today. TCP-AO is the platform standard (ruling R1) and the keychain
+relays speak today. TCP-AO is the platform standard and the keychain
 is already in the template, but GoBGP 4.9 has no field binding a keychain to a
 session, so a peer asking for `tcp-ao` is refused at start rather than run
 unauthenticated. **A FIPS build refuses `md5`** — bring-up therefore runs a

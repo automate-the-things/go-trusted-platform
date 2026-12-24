@@ -110,7 +110,7 @@ Key wiring facts:
   manager carry no TPM default of their own, so there is no way to hand a
   container the host TPM outside its measured configuration.
 - platformd generates no systemd unit or OpenRC script. Containers start
-  through the go-quicbaas node agent (ruling 1917).
+  through the go-quicbaas node agent.
 - OVS networking activates only when the OVS socket is detected (same
   gating as the SDN service); port authentication additionally requires
   `PortAuthEnabled` plus a policy engine.
@@ -731,7 +731,7 @@ containers: nothing would honour its restart policy or limits.
 
 platformd generates no systemd unit or OpenRC script for a container.
 Supervision belongs to the go-quicbaas node agent: containers start through
-the node agent (ruling 1917).
+the node agent.
 
 ## Package Structure
 

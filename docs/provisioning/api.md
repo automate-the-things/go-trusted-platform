@@ -91,7 +91,7 @@ is registered only when `pxe.ServiceConfig.WebhookEnabled` is true (default
 false), and then admits only a report HMAC-signed with
 `pxe.ServiceConfig.WebhookSecret` (#240) and sent over a verified mTLS device
 client certificate whose SHA-256 is the IDevID fingerprint recorded for the
-reported MAC's device (ruling 673) — see [`docs/ipxe/api.md`](../ipxe/api.md)
+reported MAC's device — see [`docs/ipxe/api.md`](../ipxe/api.md)
 §4 for both checks and their refusals.
 
 ---

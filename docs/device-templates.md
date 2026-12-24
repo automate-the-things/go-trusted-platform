@@ -533,8 +533,8 @@ ntp:
 An NTS client is a TLS client. chronyd verifies the NTS-KE server's
 certificate against **the name written in its own `server` directive**, so
 with `nts: true` the upstream address must be a DNS name the served
-certificate carries. Platform certificates are DNS-only by standing
-ruling, so an IP address there can never validate: chronyd retries the
+certificate carries. Platform certificates are DNS-only by
+rule, so an IP address there can never validate: chronyd retries the
 handshake forever, the node never synchronises, and every boot burns the
 full startup gate. That is the failure #509 measured on the fleet.
 

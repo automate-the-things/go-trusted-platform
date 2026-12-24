@@ -161,7 +161,7 @@ platformctl proxy route add ──▶ ProxyService (any of 5 transports)
 - **platformd being down at boot is not fatal.** The client is lazily dialled;
   gatewayd serves its static configuration and the sync loop keeps retrying.
 
-**Persistence and the base layer (#570, ruling R4).** `ProxyStore` is still the
+**Persistence and the base layer (#570).** `ProxyStore` is still the
 in-process, mutex-guarded working set that validates every mutation through
 `proxy.Config.Validate`; what changed is what stands behind it. `buildProxyStore`
 (`pkg/api/daemon/proxy_store_wiring.go`) builds it over `ProxyPersistence` when the

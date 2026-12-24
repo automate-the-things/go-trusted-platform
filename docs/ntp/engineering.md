@@ -285,7 +285,7 @@ that actually serves NTS, and nothing otherwise.
 
 RFC 8915 key establishment is a TLS handshake, and a chronyd client verifies
 the NTS-KE certificate against **the name in its own `server` directive**.
-Platform certificates are DNS-only by standing ruling, so:
+Platform certificates are DNS-only by rule, so:
 
 - a consuming node's `ntp.consume.upstream[].address` with `nts: true` must
   be a DNS name the served certificate carries. An IP address there can
