@@ -68,10 +68,16 @@ type iamCertificatePrincipals struct {
 	catalog []string
 }
 
+// restOnlyScopes are the scopes a daemon REST route requires that no gRPC,
+// QUIC or MCP operation names and that are no method action on one of their
+// resources.
+var restOnlyScopes = []string{authFactorEnrollScope}
+
 // concretePermissionCatalog returns every concrete resource:action the
 // platform's transports require: the gRPC, QUIC and MCP scope catalogs,
 // plus the REST method actions (read, write, delete) for each of their
-// resources, since REST route scopes are computed rather than tabled.
+// resources, since REST route scopes are computed rather than tabled, and
+// the scopes only a REST route requires (restOnlyScopes).
 // The result is sorted and distinct and holds no wildcard.
 func concretePermissionCatalog() []string {
 	var union []string
@@ -89,6 +95,7 @@ func concretePermissionCatalog() []string {
 			union = append(union, resource+":"+action)
 		}
 	}
+	union = append(union, restOnlyScopes...)
 	catalog := make([]string, 0, len(union))
 	for _, permission := range union {
 		if permission != "" && !strings.Contains(permission, "*") {
@@ -141,6 +148,11 @@ func (p *iamCertificatePrincipals) ResolveCertificatePrincipal(ctx context.Conte
 	}
 	if user == nil || user.ID == "" {
 		return nil, ErrCertificatePrincipalUnresolved{Reason: "IAM holds no principal for the certificate"}
+	}
+	if user.TenantID != tenantID {
+		// The roles below are read, and the PEP asked, in the verified
+		// tenant: an account of another tenant, or of none, never gets them.
+		return nil, ErrCertificatePrincipalUnresolved{Reason: "the principal IAM returned is not of the certificate's tenant"}
 	}
 	if !iamuser.Active(user) {
 		return nil, ErrCertificatePrincipalUnresolved{Reason: "the certificate's principal is not active"}
@@ -201,7 +213,16 @@ func (p *iamCertificatePrincipals) ResolveCertificatePrincipal(ctx context.Conte
 		}
 	}
 
-	subject := &tokenPrincipal{Subject: user.ID, TenantID: tenantID, Roles: user.Roles}
+	// The groups and attributes go with the roles, as CheckPeerPermission
+	// sends them: a policy that denies a group or an attribute must decide
+	// here too, or its scope would be granted for the whole session.
+	subject := &tokenPrincipal{
+		Subject:    user.ID,
+		TenantID:   tenantID,
+		Roles:      user.Roles,
+		Groups:     user.Groups,
+		Attributes: certificateUserAttributes(user),
+	}
 	scopes := make([]string, 0, len(concrete))
 	for _, permission := range concrete {
 		resource, action, _ := strings.Cut(permission, ":")
@@ -226,7 +247,8 @@ func (p *iamCertificatePrincipals) ResolveCertificatePrincipal(ctx context.Conte
 }
 
 // findPrincipal looks the certificate's principal up by email when the
-// certificate names it by an email SAN, else by username, through
+// certificate names it by an email SAN (certificateSubjectIsEmail), else by
+// username, through
 // iamuser.Find: the transport's own lookup first and, where the transport
 // does not register it (the pinned embedded transport has no User/GetByEmail
 // or User/FindByUsername), the tenant's User/List.
@@ -235,7 +257,9 @@ func (p *iamCertificatePrincipals) findPrincipal(ctx context.Context, tenantID s
 	list := func(ctx context.Context, req *sdkiam.ListUsersRequest) (*sdkiam.ListUsersResponse, error) {
 		return p.users.List(ctx, tenantID, req)
 	}
-	if strings.Contains(id, "@") || (identity.Email != "" && strings.EqualFold(id, strings.TrimSpace(identity.Email))) {
+	// A CN that holds an '@' is a username: looked up by email, it could
+	// name another account whose email it equals.
+	if certificateSubjectIsEmail(identity) {
 		return iamuser.Find(ctx, func(ctx context.Context) (*sdkiam.User, error) {
 			return p.users.GetByEmail(ctx, tenantID, id)
 		}, list, iamuser.ByEmail(id))

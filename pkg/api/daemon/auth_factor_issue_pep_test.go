@@ -17,18 +17,23 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	quiciam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth/iamuser/iamusertest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
 
 // issueCertStatus serves POST /api/v1/users/alice/factors/mtls/issue-cert
@@ -86,4 +91,48 @@ func TestIssueCert_ThePolicyEngineDecidesOverTheEmbeddedTransport(t *testing.T) 
 // no Check, so every caller is refused.
 func TestIssueCert_WithoutAPolicyEngineTheEmbeddedSDKPEPFailsClosed(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, issueCertStatus(t, stubPlainService{}, "operator"))
+}
+
+// TestIssueCert_AClientCertificatePrincipalEnrolls: authfactor:enroll is a
+// scope only this REST route names. A client certificate whose IAM principal
+// the policy decision point grants it passes the mounted scope guard; one it
+// does not is refused.
+func TestIssueCert_AClientCertificatePrincipalEnrolls(t *testing.T) {
+	bundle := testutil.GenerateTestTLSBundle(t)
+	leaf := leafOf(t, bundle.ClientCert)
+	tenant := leaf.Subject.OrganizationalUnit[0]
+	for name, tc := range map[string]struct {
+		role string
+		want int
+	}{
+		"granted":     {role: "enroller", want: http.StatusBadRequest}, // past the guard, at the body check
+		"not granted": {role: "reader", want: http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			embedded := iamusertest.NewEmbedded(t)
+			embedded.AddRole(t, tenant, tc.role)
+			embedded.AddUser(t, tenant, "client@example.com", leaf.Subject.CommonName, quiciam.LifecycleActive, tc.role)
+			pep := &mockSDKPEPClient{checkFunc: func(_ context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+				granted := slices.Contains(req.Subject.Roles, "enroller") && req.Resource+":"+req.Action == authFactorEnrollScope
+				return &sdkiam.CheckResponse{Allowed: granted}, nil
+			}}
+			principals, err := newIAMCertificatePrincipals(embedded.Client.User(), embedded.Client.Role(), pep)
+			require.NoError(t, err)
+
+			config := DefaultConfig()
+			service, err := NewService(config)
+			require.NoError(t, err)
+			server, err := NewRESTServer(config, service, slog.Default())
+			require.NoError(t, err)
+			server.SetAuthFactorPEP(pep)
+			server.SetCAHandlers(&fakeRESTCA{}, restapi.NewScopeGuard(nil,
+				newTestMTLSPeerAuthenticatorWith(t, bundle.CAPool, principals), nil))
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", strings.NewReader(`{"csr_pem":`))
+			req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{leaf, bundle.CACert}}}
+			w := httptest.NewRecorder()
+			server.router.ServeHTTP(w, req)
+			assert.Equal(t, tc.want, w.Code, w.Body.String())
+		})
+	}
 }
