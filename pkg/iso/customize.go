@@ -3115,30 +3115,66 @@ const nbdInstallTargetFunction = nbdNodeShell + `nbd_install_target() {
     echo /dev/nbd0
 }`
 
-// configuredDiskFunction is the autoinstall's configured_disk CONFIG: it
-// prints the disk.device of the installer configuration file CONFIG and
-// returns 0; it prints nothing and returns 1 when the file, the section or
-// the value is missing, and the local-disk scan runs then. Only a direct
-// child of the top-level disk section counts, never a device key nested
-// below it or in another section.
-const configuredDiskFunction = `configured_disk() {
-    [ -f "$1" ] || return 1
-    _disk=$(awk '
-        /^[^ #]/ { in_disk = ($0 ~ /^disk: *(#.*)?$/); next }
-        !in_disk || /^ *(#.*)?$/ { next }
-        { match($0, /^ */); if (!indent) indent = RLENGTH }
-        RLENGTH == indent && $1 == "device:" {
-            sub(/^ *device: */, "")
-            sub(/(^| )#.*$/, "")
-            gsub(/["'"'"' ]/, "")
-            print
-            exit
-        }' "$1")
-    case "$_disk" in
-        ""|null|"~") return 1 ;;
-    esac
-    echo "$_disk"
-}`
+// installDiskSelection is the part of the autoinstall that sets INSTALL_DISK,
+// the disk the installer wipes. A diskless-nbd node installs onto its NBD
+// export, never a local disk (nbd_install_target). Any other node installs
+// onto the disk.device of its configuration, which platformctl reads as
+// "install system" does, so the script and the installer cannot disagree. A
+// configuration that cannot be read ends the install; the scan chooses a disk
+// only when there is no configuration or it names none.
+const installDiskSelection = nbdInstallTargetFunction + `
+if INSTALL_DISK=$(nbd_install_target /proc/cmdline); then
+    log "diskless-nbd node: installing onto its NBD export $INSTALL_DISK; no local disk is chosen"
+else
+    INSTALL_DISK=""
+    if [ -n "$INSTALLER_CONFIG" ]; then
+        if ! INSTALL_DISK=$("$PLATFORM_BIN" install configured-disk --config "$INSTALLER_CONFIG"); then
+            error "Cannot read the installation disk from $INSTALLER_CONFIG"
+        fi
+    fi
+    if [ -n "$INSTALL_DISK" ]; then
+        # Never fall back to another disk: the installer wipes the one it gets.
+        if [ ! -b "$INSTALL_DISK" ]; then
+            error "Configured installation disk $INSTALL_DISK is not a block device"
+        fi
+        # A /dev/disk/by-* link: the steps below need the kernel name.
+        INSTALL_DISK=$(readlink -f "$INSTALL_DISK")
+        log "Using the configured installation disk: $INSTALL_DISK"
+    else
+        # Skip removable devices (BMC virtual CD-ROM) and small devices (< 8GB)
+        log "Auto-detecting installation disk..."
+        lsblk -d -o NAME,SIZE,TYPE,TRAN,RO,RM 2>/dev/null | while read line; do log "  $line"; done
+
+        for disk in /dev/sda /dev/sdb /dev/sdc /dev/nvme0n1 /dev/vda; do
+            [ -b "$disk" ] || continue
+            DEVNAME=$(basename $disk)
+            REMOVABLE=$(cat /sys/block/$DEVNAME/removable 2>/dev/null || echo "1")
+            if [ "$REMOVABLE" = "1" ]; then
+                log "  Skipping $disk (removable - likely virtual CD)"
+                continue
+            fi
+            READONLY=$(cat /sys/block/$DEVNAME/ro 2>/dev/null || echo "1")
+            if [ "$READONLY" = "1" ]; then
+                log "  Skipping $disk (read-only)"
+                continue
+            fi
+            SIZE_SECTORS=$(cat /sys/block/$DEVNAME/size 2>/dev/null || echo "0")
+            SIZE_GB=$((SIZE_SECTORS * 512 / 1024 / 1024 / 1024))
+            if [ "$SIZE_GB" -lt 8 ]; then
+                log "  Skipping $disk (${SIZE_GB}GB - too small)"
+                continue
+            fi
+            INSTALL_DISK="$disk"
+            log "Found installation target: $INSTALL_DISK (${SIZE_GB}GB)"
+            break
+        done
+
+        if [ -z "$INSTALL_DISK" ]; then
+            error "No suitable installation disk found (need non-removable disk >= 8GB)"
+        fi
+    fi
+fi
+`
 
 // buildAutoinstallScript generates the autoinstall script content
 func (c *Customizer) buildAutoinstallScript() string {
@@ -4189,57 +4225,8 @@ if [ -z "$INSTALLER_CONFIG" ]; then
     log "No installer configuration found, using defaults"
 fi
 
-# Detect target installation disk. A diskless-nbd node installs onto its NBD
-# export, never a local disk (nbd_install_target). Any other node installs
-# onto the disk.device of its configuration (configured_disk); the scan
-# chooses a disk only when the configuration names none.
-` + nbdInstallTargetFunction + `
-` + configuredDiskFunction + `
-if INSTALL_DISK=$(nbd_install_target /proc/cmdline); then
-    log "diskless-nbd node: installing onto its NBD export $INSTALL_DISK; no local disk is chosen"
-elif INSTALL_DISK=$(configured_disk "$INSTALLER_CONFIG"); then
-    # Never fall back to another disk: the installer wipes the one it gets.
-    if [ ! -b "$INSTALL_DISK" ]; then
-        error "Configured installation disk $INSTALL_DISK is not a block device"
-    fi
-    # A /dev/disk/by-* link: the steps below need the kernel name.
-    INSTALL_DISK=$(readlink -f "$INSTALL_DISK")
-    log "Using the configured installation disk: $INSTALL_DISK"
-else
-    # Skip removable devices (BMC virtual CD-ROM) and small devices (< 8GB)
-    INSTALL_DISK=""
-    log "Auto-detecting installation disk..."
-    lsblk -d -o NAME,SIZE,TYPE,TRAN,RO,RM 2>/dev/null | while read line; do log "  $line"; done
-
-    for disk in /dev/sda /dev/sdb /dev/sdc /dev/nvme0n1 /dev/vda; do
-        [ -b "$disk" ] || continue
-        DEVNAME=$(basename $disk)
-        REMOVABLE=$(cat /sys/block/$DEVNAME/removable 2>/dev/null || echo "1")
-        if [ "$REMOVABLE" = "1" ]; then
-            log "  Skipping $disk (removable - likely virtual CD)"
-            continue
-        fi
-        READONLY=$(cat /sys/block/$DEVNAME/ro 2>/dev/null || echo "1")
-        if [ "$READONLY" = "1" ]; then
-            log "  Skipping $disk (read-only)"
-            continue
-        fi
-        SIZE_SECTORS=$(cat /sys/block/$DEVNAME/size 2>/dev/null || echo "0")
-        SIZE_GB=$((SIZE_SECTORS * 512 / 1024 / 1024 / 1024))
-        if [ "$SIZE_GB" -lt 8 ]; then
-            log "  Skipping $disk (${SIZE_GB}GB - too small)"
-            continue
-        fi
-        INSTALL_DISK="$disk"
-        log "Found installation target: $INSTALL_DISK (${SIZE_GB}GB)"
-        break
-    done
-
-    if [ -z "$INSTALL_DISK" ]; then
-        error "No suitable installation disk found (need non-removable disk >= 8GB)"
-    fi
-fi
-
+# Choose the target installation disk (installDiskSelection).
+` + installDiskSelection + `
 log "Installing Alpine Linux with TPM-based disk encryption"
 log "Target disk: $INSTALL_DISK"
 
