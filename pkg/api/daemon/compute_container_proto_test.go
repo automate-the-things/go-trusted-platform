@@ -16,13 +16,17 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // The container view carries what the instance holds: the image from the
@@ -63,4 +67,31 @@ func TestInstanceToContainerProto_UnstartedUnnamedContainer(t *testing.T) {
 	require.NotNil(t, container.GetConfig())
 	assert.Empty(t, container.GetConfig().GetName())
 	assert.Equal(t, "registry.example.test/job:2", container.GetConfig().GetImage())
+}
+
+// A container lookup answers only containers: the ID of a VM, or of an
+// instance of no known type, gets the answer a missing container gets.
+func TestGetContainer_OtherInstanceTypesAreNotFound(t *testing.T) {
+	for _, computeType := range []compute.ComputeType{compute.ComputeTypeVM, ""} {
+		t.Run("type "+string(computeType), func(t *testing.T) {
+			provider, service, orchestrator := newComputeParityPair()
+			orchestrator.instances["vm-1"] = &compute.Instance{
+				ID:        "vm-1",
+				Name:      "db",
+				Type:      computeType,
+				State:     compute.StateRunning,
+				StartedAt: time.Now(),
+				Config:    &compute.InstanceConfig{Labels: map[string]string{"tier": "secret"}},
+			}
+
+			response, err := service.GetContainer(context.Background(), &platformv1.GetContainerRequest{Id: "vm-1"})
+			assert.Nil(t, response)
+			assert.Equal(t, codes.NotFound, status.Code(err))
+			assert.Equal(t, "container not found: vm-1", status.Convert(err).Message())
+
+			result, err := provider.ContainerGet(context.Background(), "vm-1")
+			assert.Nil(t, result)
+			assert.Equal(t, ErrContainerNotFound{ContainerID: "vm-1"}, err)
+		})
+	}
 }

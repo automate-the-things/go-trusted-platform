@@ -2702,6 +2702,9 @@ func (m *MCPServiceProvider) ContainerGet(ctx context.Context, id string) (inter
 		m.logger.Error("failed to get container", "container_id", id, "error", err)
 		return nil, ErrContainerNotFound{ContainerID: id}
 	}
+	if !isContainerInstance(instance) {
+		return nil, ErrContainerNotFound{ContainerID: id}
+	}
 
 	return m.instanceToContainerResponse(instance), nil
 }
