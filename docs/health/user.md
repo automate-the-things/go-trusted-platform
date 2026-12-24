@@ -1,6 +1,6 @@
 # Component Health — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -22,7 +22,8 @@ Every subsystem reports one of four states:
 
 The platform's overall state is the worst thing it found, with one exception:
 **a mix of `unknown` and `healthy` reports `healthy`.** One slow probe does not
-condemn a node whose other components answered.
+condemn a node whose other components answered. When nothing answered in time the
+overall state is `unknown`.
 
 ---
 
@@ -69,14 +70,17 @@ quic       HEALTHY   QUIC server is healthy
 rest       HEALTHY   REST server is healthy
 ```
 
+**Component names need the Unix, gRPC or embedded transport.** With
+`--transport rest`, `quic` or `mcp` the command prints the overall state only.
+
 ---
 
 ## Getting the detail behind a message
 
 `--detailed` shows the message. It does **not** show the diagnostic fields —
 stratum, certificate expiry date, listen address, connection counts. Checkers
-record them in `Details`, but no transport carries `Details` today
-([api.md](api.md) §5); the message is the most any endpoint returns.
+record them, but no transport carries them ([api.md](api.md) §5); the message is
+the most any endpoint returns.
 
 The HTTP endpoints return the same per-component messages. On the daemon's
 own listener:
@@ -85,8 +89,9 @@ own listener:
 curl -s https://platform.example.com/api/v1/health | jq .
 ```
 
-or, if you are talking to the web/dashboard listener — **which requires an
-authenticated `admin`** since #165 gated `/api/v1/platform/**`:
+With `--enable-mtls` that listener requires a client certificate: add `--cert`
+and `--key`. On the web/dashboard listener the breakdown **requires a token whose
+user holds the role `admin`**:
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" \
@@ -98,11 +103,9 @@ The two return **different shapes**. `/api/v1/health` gives you
 `{health: {healthy, status, message, services[]}}`. Both are current; pick one
 and stay with it.
 
-**Which one is unauthenticated matters and is not symmetric.** The
-component-by-component breakdown tells a reader which subsystem is degraded,
-which is useful to somebody choosing where to push, so the dashboard listener's
-copy is gated. The daemon listener's `/api/v1/health` is not, and the
-load-balancer probes below carry no component at all — see
+Both always answer HTTP `200`: read the state from the body, not from the status
+code. `/api/v1/health` checks no permission. The load-balancer probes below
+name no component at all — see
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c for the full public
 set and the reason attached to each entry.
 
@@ -116,16 +119,15 @@ subsystem is wired.
 | Component | Goes degraded when | Goes unhealthy when |
 |---|---|---|
 | `ca` | Configured but not fully initialised; root certificate expires within 30 days or is not yet valid; the trusted root cannot be read | Not initialised at all; root or intermediate certificate has expired |
-| `ntp` | The clock is not synchronised, or a large correction was seen after first boot | chronyd's control socket cannot be reached |
-| `sdn` | — | The OVS client is not initialised |
+| `ntp` | The clock is not synchronised, a large correction was seen, or an advertised NTS server name cannot be used | The time service's status cannot be read |
+| `sdn` | The OVS client is not initialised | — |
 | `sdn-addressing` | A configured bridge address was refused because another host already answers for it, or was assigned without a duplicate-address probe | — |
-| `kms`, `iam`, `tenant` | A custom health check reported a problem | The service is not running |
+| `kms`, `iam`, `tenant` | — | The service is not running |
 | `quic`, `rest`, `mcp` | — | The server is not running |
 
 The two worth setting an alert on are **`ca` degraded** and **`ntp` degraded**.
-Both are advance warnings of a hard failure: a CA whose root expires in 29 days
-will stop issuing in 29 days, and a node whose clock is wrong will fail
-attestation, ACME issuance and token validation without any of those failures
+Both are advance warnings: certificates under an expired root no longer verify,
+and certificate and token checks on a node with a wrong clock can fail without
 naming the clock. See [`docs/ntp/user.md`](../ntp/user.md).
 
 ---
@@ -186,8 +188,9 @@ failed. A failed registration is logged at warn with
 `Failed to register <name> health checker`; the daemon does not abort for it.
 
 **Everything says healthy and the component list is empty.**
-The health registry is not wired into the surface you queried. That path reports
-healthy by construction — it is not evidence of anything. Confirm the component
+First check the transport: REST `/health`, QUIC and MCP never name components.
+On the others the list should not be empty. If it is, the health registry is not
+wired into the surface you queried. That path reports healthy by construction — it is not evidence of anything. Confirm the component
 list is non-empty before trusting a green answer. Two surfaces differ: gRPC
 `GetHealth` (and so `platformctl health`) falls back to listing the daemon's
 managed services by state, and the MCP health tools return a "service not
@@ -206,11 +209,11 @@ attestation freshness and token expiry all depend on it.
 
 **`ca` is degraded with "Root certificate expires soon".**
 Fewer than 30 days remain on the CA root. Plan the rotation now; the component
-goes `unhealthy` the moment it actually expires, and issuance stops.
+goes `unhealthy` the moment it actually expires.
 
-**A component is `unhealthy` with "... service reference is nil".**
-The checker was registered but its underlying service was never wired. That is a
-daemon configuration problem, not a fault in the subsystem.
+**`sdn` is degraded with "OVS client not initialized".**
+SDN connects to Open vSwitch on first use, so this node has not connected yet.
+See [`docs/sdn/`](../sdn/).
 
 **A gRPC load balancer says the node is not serving, but `platformctl health`
 says healthy.**

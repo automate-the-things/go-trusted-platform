@@ -1,10 +1,8 @@
 # Installer — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/installer/`, `pkg/initrd/`, `pkg/iso/`, `pkg/qemu/`, `cmd/platform-initrd` · Last verified: 2026-09-16
+> **Status: NORMATIVE** · Scope: `pkg/installer/`, `pkg/initrd/`, `pkg/iso/`, `pkg/qemu/`, `cmd/platform-initrd` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every identifier below was read out of the named file on 2026-08-18.
 
 ---
 
@@ -33,13 +31,14 @@
 | `hwoffload.go` | `CheckHWOffloadSupport` |
 | `postinstall.go` | `PostInstallExecutor` |
 | `diskless.go`, `nbd_target.go` | `checkBootModel`, the diskless root parameters; the `diskless-nbd` target (`useNBDTarget`, `checkNBDAttached`, `nbdCmdlineParams`, `espFstabSource`) |
-| `nbd_enrol.go` | The `diskless-nbd` IDevID enrolment seam (§8) |
+| `enroller.go`, `nbd_enrol.go` | The `diskless-nbd` IDevID enrolment seam (§8): `IdentityEnroller` and `WithIdentityEnroller`; `enrollNBDIdentity` |
+| `nbd_overlay.go`, `nbd_off.go` | `WithNBDOverlaySteps` and `attachNBDExport`; the build without the `nbd` tag, which refuses `diskless-nbd` with `disklessroot.ErrNBDNotBuilt` |
 | `release.go`, `completion.go` | Image-target release (`closeInstalledLUKS`); final UKI sync on the ESP, unmount and buffer flush |
 | `mediakernel.go` | `installMediaKernel` — a platform-built kernel from the install medium |
 | `network_role.go`, `alpine_hostnet.go`, `firstboot_network.go` | `HostRole` → zones (`roleZones`), forwarding sysctl, host firewall, platform VRF and bond VLAN config; the first-boot static address |
 | `gatewayd.go` | Copies the `gatewayd` binary from the medium onto a gateway-role target (`ErrGatewaydBinaryMissing`) |
 | `luks_algorithms.go` | `resolveLUKSAlgorithms` — the LUKS KDF and hash under the installer's FIPS policy |
-| `errors.go`, `uki_rebuild_errors.go` | Typed errors |
+| `errors.go` | Typed errors |
 
 `pkg/initrd/` — the boot-time unlock engine: `types.go`, `config.go`,
 `initrd.go`, `strategy.go`, `strategy_keyfile.go`, `strategy_tpm_pcr.go`,
@@ -47,12 +46,15 @@
 `strategy_tpm_upgrade.go`, `strategy_tpm_nopcr.go`, `strategy_fido2.go`,
 `strategy_password.go`, `boot.go`, `install.go`, `recovery.go`, `partition.go`,
 `multidrive.go`, `tpm_detect.go`, `diskless_root.go` (`MountDisklessRoot`:
-fetch, dm-verity and overlay for an image-backed diskless root), `errors.go`.
+fetch, dm-verity and overlay for an image-backed diskless root),
+`nbd_overlay*.go` (the `diskless-nbd` attach, §8), `errors.go`.
 
-`pkg/iso/` — media production: `config.go`, `types.go`, `download.go`,
-`extract.go`, `customize.go`, `customize_profile.go`, `build.go`,
-`inject_modules.go`, `prefetch.go`, `profile_network.go`, `errors.go`, plus the
-embedded `autoinstall.sh`. `PlatformISOConfig` carries the target
+`pkg/iso/` — media production: `config.go`, `build_config.go`, `types.go`,
+`download.go`, `extract.go`, `customize.go` (which also generates
+`autoinstall.sh`, `buildAutoinstallScript`), `customize_profile.go`,
+`build.go`, `iso_uki.go`, `secureboot_material.go`, `dracut_network.go`,
+`dracut_diskless.go`, `inject_modules.go`, `prefetch.go`, `platform_apk.go`,
+`apk_checksum.go`, `gatewayd.go`, `profile_network.go`, `errors.go`. `PlatformISOConfig` carries the target
 architecture (`alpine.architecture`, canonicalised by `SetDefaults`, rejected
 by `Validate` with `UnsupportedArchitectureError` / `FIPSUnsupportedArchitectureError`)
 and an `installer:` override block (`device`, `partition_table` gpt|mbr,
@@ -65,7 +67,9 @@ Every bundled binary passes `validateTargetBinary`, which requires the ELF
 machine of the configured architecture (`BinaryArchMismatchError`).
 
 `pkg/qemu/` — the test harness: `config.go`, `types.go`, `qemu.go`,
-`secureboot.go`, `monitor.go`, `snapshot.go`, `migration.go`, `ovs_network.go`.
+`arch.go`, `secureboot.go`, `monitor.go`, `monitor_blockdev.go`, `sockets.go`,
+`snapshot.go`, `migration.go`, `incoming.go`, `vfio.go`, `ovs_network.go`, and
+`harness/` for tests that drive a guest's console.
 
 `pkg/partition/` — the one place that knows how the kernel names partitions
 (`Path(disk, n)`: `sda`→`sda2`, `nvme0n1`→`nvme0n1p2`, `mmcblk0`→`mmcblk0p2`,
@@ -76,7 +80,7 @@ root device (`FindESP`: the disk's first partition, then
 `FirstbootSealStrategy`, `TPMPCRStrategy` and `TPMUpgradeStrategy` all go
 through it; there is no other probe list.
 
-`cmd/platform-initrd` is a four-line `main` over `pkg/boot/commands`.
+`cmd/platform-initrd` is a small `main` over `pkg/boot/commands`.
 
 ## 2. Exported surface — `pkg/installer`
 
@@ -141,9 +145,7 @@ Network (host addressing by role, §7): `NetworkConfig.Validate(*netplan.Plan)`,
 `BondVLANConfig.Zone`; typed errors `ErrInvalidHostRole`,
 `ErrForwardingNotAllowed`, `ErrNetworkPlanRequired`, `ErrAddressNotPermitted`,
 `ErrDHCPNotPermitted`, `ErrFabricAddressRequired`, `ErrBondZoneVLAN`,
-`ErrInvalidPlatformVRF`. `SubnetConfig`, `SubnetScope`, `SubnetRole`,
-`DHCPScopeConfig` and the `NetworkConfig` subnet helpers are gone: numbering
-comes from the plan only.
+`ErrInvalidPlatformVRF`. Numbering comes from the plan only.
 
 dnsmasq (§7): `BuildDNSMasqConf(*DNSMasqConfig) string` renders the
 `/etc/dnsmasq.conf` the installer writes; it is exported for the installer
@@ -196,8 +198,8 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
    installer escalates to `ForceClear` (UEFI PPI) and calls `HardReset()`.
 3. **The boot firmware is a seam, and the install target gates host-only steps.**
    After the UKI is signed, `Install` dispatches through `bootFirmwares`
-   (`pkg/installer/boot_firmware.go`): `uefi` keeps `configureUEFIBoot` and
-   `enforceSecureBoot` exactly as before, `uboot` writes the provisioned
+   (`pkg/installer/boot_firmware.go`): `uefi` runs `configureUEFIBoot` and
+   `enforceSecureBoot`, `uboot` writes the provisioned
    sentinel, copies the staged firmware tree onto the ESP root and enrols
    nothing (the PK/KEK/db are preseeded into U-Boot). A U-Boot staging
    failure is fatal, because there is no firmware fallback path that finds
@@ -213,7 +215,7 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
    for a stale `BOOTX64.EFI`. The ESP line in `/etc/fstab` is `LABEL=EFI
    /boot/efi vfat defaults 0 2` — the label `disk.go` writes with `mkfs.vfat
    -n EFI` — so the entry stays valid whatever device name the partition gets
-   on the booted node (2026-09-16; it used to bake the installer's `/dev/sdX1`).
+   on the booted node.
 5. **Ordering inside `Install` is load-bearing.** The FIPS kernel must be
    installed *before* the UKI is built; `platform-initrd` must be in the dracut
    module *before* the UKI is built; the UKI must be signed *before* FIPS
@@ -229,9 +231,9 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
 7. **Strategy priority is ascending — lower runs first.**
    `StrategyChain.sort()` orders by `Priority()` ascending and `Execute` takes
    the first strategy whose `CanUnlock` is true and whose `Unlock` succeeds.
-   **The doc comment on `KeyfileStrategy.Priority()` says "higher = tried
-   first" and is wrong**; 80 is tried *after* TPM2-Token (0), TPM-PCR (1), TPM-Upgrade (2) and
-   FIDO2 (3), and before Password (100). The effective order is in §5.
+   `KeyfileStrategy` at 80 is tried *after* TPM2-Token (0), TPM-PCR (1),
+   TPM-Upgrade (2) and FIDO2 (3), and before Password (100). The effective
+   order is in §5.
 8. **`Add` and `RegisterStrategy` ignore nil** so a minimal build can omit a
    strategy without a branch at the call site.
 9. **`ExecuteInstall` is fail-fast**, unlike `Execute`: the first strategy whose
@@ -247,7 +249,7 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
    loudly rather than sealing against a wrong-but-plausible default.
 12. **LUKS keyslots are fixed.** Slot 0 = installer passphrase, slot 1 = TPM
     key, slot 2 = recovery passphrase. `pkg/firstboot/strategy.go` defines
-    `luksSlotTPMKey = 1` and `luksSlotRecovery = 2`; code that adds or removes
+    `luksSlotInstaller = 0`, `luksSlotTPMKey = 1` and `luksSlotRecovery = 2`; code that adds or removes
     slots must use them.
 13. **`installer.luks` is wiped only once the seal is proven.** First boot
     never wipes it: the seal it just wrote has not unsealed anything yet.
@@ -283,7 +285,7 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
     release never replaces it. A live install keeps its mounts because the
     operator is on the node and the reboot clears them; an image build has
     no reboot, and a mapping or loop device left open on the build host
-    blocks the next build until someone finds it by hand (2026-09-20).
+    blocks the next build until someone finds it by hand.
 17. **The kernel inside the UKI is signed when the boot firmware verifies
     it.** `bootFirmware.VerifiesEmbeddedKernel` is false for `uefi` and true
     for `uboot`; `buildUKI` calls `signEmbeddedKernel` before the PE builder
@@ -292,15 +294,12 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
     that kernel to `LoadImage`; EDK2 firmware lets the stub install a
     Security-Arch override that trusts an image the stub already verified,
     U-Boot has no such protocol and authenticates the inner image against
-    `db` (measured 2026-09-20: the UKI verified, the inner kernel did not,
-    and the stub failed in `linux_exec` with a Security violation). The x86
-    UKI keeps its unsigned inner kernel, so its bytes do not change.
+    `db`, so an unsigned inner kernel stops the boot there. The x86 UKI keeps
+    its unsigned inner kernel.
 18. **`WIN_CERTIFICATE.dwLength` is header + DER; the 8-byte padding is
     outside it.** `pkg/authenticode.embedSignature` writes what `sbsign`
-    writes. A `dwLength` that covered the padding verified under OVMF and
-    was rejected by U-Boot's mbedTLS PKCS#7 parser (length mismatch), whose
-    untranslated error then crashed the firmware; the U-Boot builder
-    carries a patch for the crash, the signer carries the convention.
+    writes. A `dwLength` that covers the padding verifies under OVMF but is
+    rejected by U-Boot's mbedTLS PKCS#7 parser (length mismatch).
 19. **A platform-built kernel comes from the media and is verified first.**
     `OSConfig.KernelArtifactsDir` (YAML `os.kernel-artifacts-dir`) names a
     directory on the install media in the `virt-kernel-builder` layout
@@ -316,7 +315,7 @@ Strategy constructors: `NewKeyfileStrategy`, `NewTPMPCRStrategy`,
     Raspberry Pi image is the consumer ([factory-image architecture.md](../factory-image/architecture.md) §2).
 20. **A successful install closes the root LUKS mapping, retrying only while
     it is busy.** `closeInstalledLUKS` (`pkg/installer/release.go`) calls
-    `luks2.Lock` up to three times. go-luks2 v0.2.0's `Lock` retries a busy
+    `luks2.Lock` up to three times. go-luks2's `Lock` retries a busy
     target for about 3s itself before it returns `luks2.ErrMappingBusy`, so
     only that error earns another attempt, after a 1s and then a 2s backoff
     that a cancelled install interrupts. A name nothing has open
@@ -354,33 +353,33 @@ PCR, as `TPM-PCR` does. `Install` is refused: enrolment runs through the LUKS
 service.
 
 **`TPM-Upgrade` has a reader and no production writer.** It is registered by
-default (`pkg/initrd/initrd.go:195-196`) and runs every boot: `CanUnlock`
-mounts the ESP, finds no `tpm2/seal-upgrade.pub` / `.priv`, logs
+default (`registerDefaultStrategies`, `pkg/initrd/initrd.go`) and runs every
+boot: `TPMUpgradeStrategy.CanUnlock` mounts the ESP, finds no
+`tpm2/seal-upgrade.pub` / `.priv`, logs
 *"TPM-Upgrade: No upgrade seal files found"* and declines
-(`pkg/initrd/strategy_tpm_upgrade.go:108-118`). `Install` creates nothing but the `tpm2` directory
-(`strategy_tpm_upgrade.go:264-289`), and `CreateUpgradeSeal`
-(`strategy_tpm_upgrade.go:304`) is called only from its test. The firstboot
-writer, `writeUpgradeSealedObjects` (`pkg/firstboot/executor.go:763-774`), is
-reached only from `Executor.Run` (`executor.go:357`), which nothing calls:
-`platformctl firstboot` builds an executor
-(`pkg/cli/commands/firstboot/firstboot.go:156`) but unlocks through
-`FirstbootSealStrategy` (`firstboot.go:171-189`), whose seal path writes the
-platform seal only and deletes any upgrade seal
-(`deleteUpgradeSeals`, `pkg/firstboot/strategy.go:1423`). Neither the kernel-update hook
+(`pkg/initrd/strategy_tpm_upgrade.go`). Its `Install` creates nothing but the
+`tpm2` directory, and `CreateUpgradeSeal` in the same file is called only from
+its test. The firstboot writer, `writeUpgradeSealedObjects`
+(`pkg/firstboot/executor.go`), is reached only from `Executor.Run` in the same
+file, which nothing calls outside tests: `platformctl firstboot` builds an
+executor (`runFirstboot`, `pkg/cli/commands/firstboot/firstboot.go`) but
+unlocks through `FirstbootSealStrategy` (`pkg/firstboot/strategy.go`), whose
+seal path writes the platform seal only and deletes any upgrade seal
+(`deleteUpgradeSeals`). Neither the kernel-update hook
 (`pkg/installer/kernel_hook.go`, `uki_rebuild.go`) nor the
-`tpm-firstboot-seal` OpenRC service re-seals: the service tests for
-`seal-upgrade.*` (`pkg/installer/installer.go:3268`) that never exist, and the
-`platformctl firstboot` it runs (`installer.go:3355`) declines once
-`seal-platform.pub` exists (`FirstbootSealStrategy.CanUnlock`,
-`pkg/firstboot/strategy.go:140-181`). So a kernel
-or firmware change that moves the bound PCRs goes: `TPM2-Token`, if a token is
-enrolled, fails to unseal, `TPM-PCR` fails under the
-platform policy (`unsealPlatformKeyStore`, `strategy_tpm_pcr.go:249-296`), `TPM-Upgrade` declines,
-`FIDO2` runs only if registered, `Keyfile` finds no `installer.luks`, and
-`Password` prompts. After the passphrase, platformd detects the Platform SRK
-policy drift (`pkg/app/app.go:1931-1936`) beside a present seal and returns
-`ErrTPMSealPolicyDrift` (`pkg/app/tpm_seal_guard.go:214`,
-`pkg/app/app.go:1979-1982`). The planned upgrade path is
+`tpm-firstboot-seal` OpenRC service re-seals: the service
+(`tpmFirstbootSealService`, `pkg/installer/installer.go`) tests for
+`seal-upgrade.*` files that never exist, and the `platformctl firstboot` it
+runs declines once `seal-platform.pub` exists
+(`FirstbootSealStrategy.CanUnlock`). So a kernel or firmware change that moves
+the bound PCRs goes: `TPM2-Token`, if a token is enrolled, fails to unseal,
+`TPM-PCR` fails under the platform policy
+(`unsealPlatformKeyStore`, `pkg/initrd/strategy_tpm_pcr.go`), `TPM-Upgrade`
+declines, `FIDO2` runs only if registered, `Keyfile` finds no `installer.luks`
+once a `TPM-PCR` unlock has wiped it, and `Password` prompts. After the
+passphrase, platformd detects the Platform SRK policy drift beside a present
+seal and returns `ErrTPMSealPolicyDrift` (`resolveTPMRecovery`,
+`pkg/app/tpm_seal_guard.go`, called from `App.InitTPM`, `pkg/app/app.go`). See
 [architecture.md](architecture.md) trust boundary 4.
 
 **`TPMNoPCRStrategy` is constructible but unreachable through
@@ -393,8 +392,7 @@ directly.
 **The first-boot strategy does not live in `pkg/initrd`.** `FirstbootSealStrategy`
 (`Name() == "Firstboot-Seal"`, `Priority() == 0`) is defined in
 `pkg/firstboot/strategy.go` and constructed with
-`NewFirstbootSealStrategy(executor, luksHandler, logger)`. There is no
-`pkg/initrd/strategy_firstboot_seal.go` — see §10.
+`NewFirstbootSealStrategy(executor, luksHandler, logger)`.
 
 ## 6. Error semantics
 
@@ -405,9 +403,11 @@ type InstallerError struct { Type ErrorType; Message string; Cause error }
 ```
 
 `ErrorType` is one of `invalid_config`, `disk_operation`, `encryption`,
-`os_install`, `uki_build`, `secure_boot`, `tpm`. Constructors:
+`os_install`, `uki_build`, `secure_boot`, `tpm`, `completion`, `disk_release`,
+`boot_model`, `nbd_target`, `enrollment`. Constructors:
 `ErrInvalidConfig(msg)`, `ErrDiskOperation(msg, cause)`, `ErrEncryption`,
-`ErrOSInstall`, `ErrUKIBuild`, `ErrSecureBoot`, `ErrTPM`. `Unwrap` is
+`ErrOSInstall`, `ErrUKIBuild`, `ErrSecureBoot`, `ErrTPM`, `ErrCompletion`,
+`ErrDiskRelease`, `ErrBootModel`, `ErrNBDTarget`, `ErrEnrollment`. `Unwrap` is
 implemented, so `errors.As(err, &installerErr)` and `errors.Is` on the cause
 both work.
 
@@ -448,7 +448,7 @@ either way.
 | `initrd.Config.Validate` | Empty `PCRSelection` is `ErrInvalidConfig`. No default PCR set is ever assumed. |
 | `StrategyChain.Execute` | Returns `ErrUnlockFailed` rather than falling through to an unencrypted boot. |
 | `ExecuteInstall` | Aborts on the first strategy install failure. |
-| `ConfigureNetwork` on a platform host | **Install aborts** when `network.role` is set: a platform host must not boot with its forwarding, host firewall or zone addressing in an unknown state. A host with no role keeps the old behaviour (network failure logged, install continues). |
+| `ConfigureNetwork` on a platform host | **Install aborts** when `network.role` is set: a platform host must not boot with its forwarding, host firewall or zone addressing in an unknown state. On a host with no role the failure is logged and the install continues. |
 
 ## 7. Configuration
 
@@ -475,8 +475,8 @@ re-applies only the flags cobra reports as `Changed`.
 | `disk.encryption.mapped-name` | string | `cryptroot` — `Validate` checks it with `luks2.ValidateMappingName` (`[A-Za-z0-9]` first, then `[A-Za-z0-9_.+-]`, at most 127 bytes) and refuses a bad name as `ErrorTypeInvalidConfig` before the disk is formatted, since `Unlock` would refuse it only after the wipe |
 | `disk.encryption.password` / `passphrase` | string, `secret:"true"` | — |
 | `disk.encryption.tpm.enabled` | bool | — |
-| `disk.encryption.tpm.handle` | uint32 | `DefaultLUKSTPMHandle` = `0x81000001` (SSRK) |
-| `disk.encryption.tpm.seal-pcrs` | []uint | falls back to top-level `pcrs`, then to `installer.DefaultSealPCRs` = PCRs 7 and 11 (`pkg/installer/types.go`; the generator, profiles, config loader and `pkg/iso` all use it); recorded in `pcr-banks` only and never applied to the seal, which uses the platform policy (`sealKeyToTPM`, `pkg/firstboot/strategy.go:1261-1412`) |
+| `disk.encryption.tpm.handle` | uint32 | unset: firstboot seals under the Platform KeyStore SRK (`srk-handle` under `tpm.keystore`), else `0x81000002` (`getLUKSSealParentHandle`, `pkg/firstboot/strategy.go`) |
+| `disk.encryption.tpm.seal-pcrs` | []uint | falls back to top-level `pcrs`, then to `installer.DefaultSealPCRs` = PCRs 7 and 11 (`pkg/installer/types.go`; the generator, profiles, config loader and `pkg/iso` all use it); recorded in `pcr-banks`; the seal uses the platform policy (`sealKeyToTPM`, `pkg/firstboot/strategy.go`) |
 | `disk.encryption.tpm.pcr-banks` | []string | falls back to the TPM config value |
 | `disk.encryption.tpm.platform-policy` | bool | should be `false` — the initrd unseals before platformd creates the platform policy |
 | `disk.encryption.tpm.factory-reset-on-firstboot` | bool | `false` in Go, `true` in reference templates |
@@ -493,7 +493,7 @@ re-applies only the flags cobra reports as `Changed`.
 | `os.hostname` | string | `trusted-platform` |
 | `os.fips` | bool | `false` |
 | `os.lockdown` / `os.lockdown-mode` | bool / `integrity`\|`confidentiality` | `true` / `confidentiality` |
-| `os.tpm-auto-upgrade-seal` | bool | `true` — written to `/etc/alpine-tpm.conf` as `TPM_AUTO_UPGRADE_SEAL` (`pkg/installer/alpine.go:601`), which nothing reads; no upgrade seal is created either way (§5) |
+| `os.tpm-auto-upgrade-seal` | bool | `true` — written to `/etc/alpine-tpm.conf` as `TPM_AUTO_UPGRADE_SEAL` (`pkg/installer/alpine.go`), which nothing reads; no upgrade seal is created either way (§5) |
 | `os.enable-fido2` | bool | `false` |
 | `os.kernel-modules` | []string | — (needed on bare metal for `igb`, `ixgbe`, …) |
 | `os.ima.*` | `IMAConfig` | policy `tcb`\|`appraise_tcb`\|`secure_boot`\|`critical_data`; appraise `off`\|`log`\|`enforce`\|`fix` |
@@ -503,6 +503,13 @@ re-applies only the flags cobra reports as `Changed`.
 | `enable-tpm-sealing` | bool | `true` |
 | `pcrs` | []uint | — |
 | `enable-fido2-enrollment`, `fido2.*` | bool, `FIDO2Config` | `fido2.keyslot` documented default 3 |
+| `fido2.relying-party-id` | string | `luks-alpine` |
+| `os.filesystem-type` | `lvm` \| `ext4` | `disk.root-filesystem`, then `lvm`; it decides which packages are installed |
+| `os.post-install-script` | string | — a path or HTTP URL of a script to run after the install; a URL needs a `.sha256` file beside it |
+| `os.webui-install-path` | string | `/var/lib/trusted-platform/public_html` |
+| `uki.microcode-path` | string | — CPU microcode to put in the boot image (`dracut --early-microcode`) |
+| `network.interfaces[]` / `bridges[]` / `bonds[]` `.ipv4-netmask`, `.ipv4-gateway` | string | — the netmask is used only when `ipv4-address` has no prefix length |
+| `network.bridges[].stp` / `.forward-delay` | bool / int (seconds) | `false` / unset; for a `linux` bridge |
 | `environment` | string | `dev`\|`preprod`\|`prod`\|`test`; `test` makes platformd skip external checks |
 | `hardware-manufacturer`, `hardware-model`, `hardware-part-number` | string | drive `quirks.ResolveIdentity` — the same identity the BMC clients match on, so the installed OS resolves the same entry |
 
@@ -526,8 +533,7 @@ installer never sees, however faithfully the orchestrator wrote it.
 
 ### Host addressing by role (`network.role`)
 
-The reference network (`docs/architecture/reference-network.md`, handbook
-`infra/network/docs/15`) gives each host an address only on the zones it uses,
+The reference network ([reference-network.md](../architecture/reference-network.md)) gives each host an address only on the zones it uses,
 forbids forwarding on everything but a gateway, and puts the host's one
 platform-VRF address in a Linux VRF. `NetworkConfig.Validate(plan)` enforces
 it; `plan` is the `netplan.Plan` of the node's environment, derived from the
@@ -542,7 +548,7 @@ platform config's `sdn.environment` and handed to the installer as
 | `network.platform-vrf.name` / `.table` | string / int | VRF device and routing table; default `vrf-platform` / `1000`. |
 | `network.vlans[].zone` | zone name | A VLAN interface on a zone: the ID comes from the plan (`id` must be 0; both set is `ErrVLANZone`), the address must be inside the zone's subnet, and the role rules apply. A literal `id` without `zone` is allowed only on a host with no role (`ErrLiteralVLANWithRole`). Generation writes `vlan-raw-device` and `vlan-id`. |
 | `network.bonds[].interfaces` | list of interface names | The bond's members: at least two. Exactly one is a trunk port, accepted only with `type: ovs` set explicitly and `bridge` naming an `ovs` bridge in `network.bridges`; any other one-member bond is refused ("at least two member interfaces are required"). |
-| `network.bonds[].vlans[].zone` | zone name | The zone a bond address lives on. The VLAN ID comes from the plan; the address must be inside the zone's subnet (`ErrBondZoneVLAN`). Replaces the deleted `network.subnets` / `vlans[].subnet` indirection. |
+| `network.bonds[].vlans[].zone` | zone name | The zone a bond address lives on. The VLAN ID comes from the plan; the address must be inside the zone's subnet (`ErrBondZoneVLAN`). |
 
 The role → zones table (`roleZones`, `pkg/installer/network_role.go`):
 
@@ -572,7 +578,7 @@ Realisation (`alpine_hostnet.go`), all under the installed root:
 | `/etc/sysctl.d/60-platform-forwarding.conf` | any role | `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding` = `1` for a gateway, `0` otherwise |
 | `/etc/nftables.d/60-platform-hostfw.nft` | `control-plane`, `compute` | `table inet platform_hostfw` with a `forward` hook chain, `policy drop`: the host never forwards between its interfaces. The `nftables` package is installed and `/etc/runlevels/default/nftables` linked. A gateway gets no file: gatewayd's host filter owns it. |
 | `/etc/network/interfaces` | no `network.interfaces` | The default `auto eth0` / `inet dhcp` stanza is written **only for a host with no role**: on a control-plane or compute node it would put a DHCP address on provisioning, and a gateway's eth0 is a WAN uplink gatewayd owns. |
-| `/etc/network/interfaces` | `platform-vrf` set | `iface vrf-platform` with `vrf-table 1000`, and dummy `pvrf0` (`link-type dummy`, `vrf-member vrf-platform`) holding the `/32`. The platform overlay attaches to this VRF when the overlay service lands (#709). |
+| `/etc/network/interfaces` | `platform-vrf` set | `iface vrf-platform` with `vrf-table 1000`, and dummy `pvrf0` (`link-type dummy`, `vrf-member vrf-platform`) holding the `/32`. |
 | `/etc/network/interfaces` | Linux bond with zone VLANs | `bond<N>.<VLAN>` stanzas with the plan's VLAN, and no per-zone `gateway` line: a host has one default route, not one per zone. OVS bonds still emit no Linux VLAN stanzas. |
 
 ### dnsmasq (`network.dnsmasq`)
@@ -596,10 +602,9 @@ Wherever any route governs the zone, `local=` is omitted so the zone is
 FORWARDED — including on the control plane, whose route targets its own
 platformd zone at `127.0.0.1#9053`. `local=/<domain>/` makes dnsmasq
 authoritative for the domain (answers from `/etc/hosts` only, never
-forwarded — not even to a loopback upstream); emitting it unconditionally
-blackholed the internal zone on every node forwarding to a remote control
-plane — NXDOMAIN for `cp.<domain>` and a platformd FATAL at ACME
-registration (issue #128). The forwarding shape needs no substitute
+forwarded — not even to a loopback upstream); on a node that forwards to a
+remote control plane it would answer NXDOMAIN for `cp.<domain>`, and
+platformd's ACME registration would fail. The forwarding shape needs no substitute
 directive: the `server=` lines already route every zone, and templates that
 pin the internal zone to a specific upstream use the domain-scoped
 `/example.com/ip#port` entry form — a form `local=` defeats.
@@ -637,7 +642,7 @@ The installer packages read **no environment variables of their own**. The
 ## 8. Persistence and on-disk layout
 
 Gateway-role nodes (`gateway.enabled: true` in the platform config) additionally
-carry, laid down by the installer and firstboot (#66):
+carry, laid down by the installer and firstboot:
 
 | Path | Written by | Purpose |
 |---|---|---|
@@ -645,10 +650,10 @@ carry, laid down by the installer and firstboot (#66):
 | `/etc/init.d/gatewayd` | firstboot (`installGatewaydService`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
 | apk `jool-modules-lts` (`jool-modules-rpi` on `linux-rpi`), `jool-tools`, `jool-tools-openrc` | installer (`InstallPackages`, from `os.packages`: the gateway templates list them, and a gateway-role medium on `linux-lts` or `linux-rpi` adds them to its baked `configs/installer.yaml`) | the NAT64 translator gatewayd's `nat64:` section drives |
 | `/etc/gatewayd/config.yaml` (0600) | firstboot (`renderGatewaydConfig`) | the `gateway:`, `proxy:`, `trust:`, `sdn:`, `control-plane:` sections of the platform config |
-| `/etc/gatewayd/{client.pem,client-key.pem,cp-ca.pem}` | **operator** (not produced by the repo yet — #149, #431) | control-plane reporter mTLS identity; absent ⇒ reporter rendered disabled |
+| `/etc/gatewayd/{client.pem,client-key.pem,cp-ca.pem}` | **operator** (nothing in this repository produces them) | control-plane reporter mTLS identity; absent ⇒ reporter rendered disabled |
 
-The Jool package list is `tpconfig.GatewaydPackages` (`pkg/config/gateway_role.go`,
-#603); the shipped gateway templates carry it. A gateway-role ISO prefetches
+The Jool package list is `tpconfig.GatewaydPackages` (`pkg/config/gateway_role.go`);
+the shipped gateway templates carry it. A gateway-role ISO prefetches
 `tpconfig.GatewaydPackagesFor` its kernel package: the module built for that
 kernel (`jool-modules-lts` for `linux-lts`, `jool-modules-rpi` for
 `linux-rpi`) plus the tools, and nothing in a FIPS or kernel-less ISO or
@@ -666,7 +671,7 @@ script warns, and gatewayd refuses its `nat64:` section
 (`ErrNAT64ModuleUnavailable`).
 
 Nodes installed from media built with `--platform-apk-dir` carry the overlay's
-IPsec packages (#709). `EnableServices` adds every service of its list whose
+IPsec packages. `EnableServices` adds every service of its list whose
 `/etc/init.d` script is installed (`openRCServices`, `pkg/installer/alpine.go`),
 so on these nodes `xkms-p11-kit` and `charon` join the default runlevel and the
 VICI socket exists after every boot. Both generated platformd scripts start
@@ -701,10 +706,9 @@ ESP layout, with the constants that name each file (`pkg/firstboot/types.go`,
 | `/boot/efi/tpm2/installer.luks` | `EFIInstallerFile`, `strategyInstallerContainerFile` | first boot, then until the **first `TPM-PCR` unlock**, which securely wipes it |
 | `/boot/efi/tpm2/seal-platform.pub` | `EFISealPlatformPub`, `strategySealPub` | permanent |
 | `/boot/efi/tpm2/seal-platform.priv` | `EFISealPlatformPriv`, `strategySealPriv` | permanent |
-| `/boot/efi/tpm2/seal-upgrade.pub` / `.priv` | `EFISealUpgradePub` / `Priv` | never written in production (§5); `TPM-Upgrade` would keep them after use (`pkg/initrd/strategy_tpm_upgrade.go:236-252`), and the first-boot seal and a `TPM-PCR` unlock delete them (`deleteUpgradeSeals`, `pkg/firstboot/strategy.go:1423`; `deleteInsecureUpgradeSeals`, `pkg/initrd/strategy_tpm_pcr.go:313`) |
+| `/boot/efi/tpm2/seal-upgrade.pub` / `.priv` | `EFISealUpgradePub` / `Priv` | never written in production (§5); `TPM-Upgrade` would keep them after use (`pkg/initrd/strategy_tpm_upgrade.go`), and the first-boot seal and a `TPM-PCR` unlock delete them (`deleteUpgradeSeals`, `pkg/firstboot/strategy.go`; `deleteInsecureUpgradeSeals`, `pkg/initrd/strategy_tpm_pcr.go`) |
 | `/boot/efi/tpm2/pcr-banks` | `EFIPCRBanks` | written minimally at install, overwritten authoritatively by firstboot |
-| `/boot/efi/tpm2/pcr-seal-values.txt` | `EFIPCRValues` | permanent |
-| `/boot/efi/tpm2/swtpm-state` | `EFISwtpmStateDir` | swtpm deployments only |
+| `/boot/efi/tpm2/pcr-seal-values.txt`, `/boot/efi/tpm2/swtpm-state` | `EFIPCRValues`, `EFISwtpmStateDir` | not written: their only writers (`savePCRValues`, `copySwtpmState`) are reached from `Executor.Run` (§5) |
 | `/boot/efi/tpm2/ppi-clear-attempted` | — | loop guard for `force-clear-via-ppi` |
 | `/boot/efi/tpm2/network.conf` | — | written by `writeFirstbootNetworkConfig` at install; parsed (never sourced) by the dracut hook on first boot and by the firstboot service |
 
@@ -763,10 +767,10 @@ override the per-node `network.conf`. After mounting the overlay, and before
 interface (static or DHCP) and resolver into the tmpfs upper layer, replacing
 any symlink; the shared root is never written.
 
-**`diskless-nbd` node side — install, overlay attach and boot of the installed UKI built; device configuration source at boot open (#689, row #1695).** The NBD export server is built
+**`diskless-nbd` node side — install, overlay attach and boot of the installed UKI built; device configuration source at boot open.** The NBD export server is built
 (`pkg/bootstrap/nbd`, [bootstrap engineering](../bootstrap/engineering.md#nbd-export-server-pkgbootstrapnbd));
-its listener still speaks TLS inside NBD, and serving plain NBD on the overlay
-address is the bootstrap row's. The node half: the `platform_nbd_server`
+its listener speaks TLS inside NBD, and it does not serve plain NBD on the
+overlay address yet. The node half: the `platform_nbd_server`
 reader `nbd.ServerFromCmdline`
 ([kernel-cmdline §4](../reference/kernel-cmdline.md#nbd-root-parameter)), the
 overlay attach `initrd.AttachNBDOverlay` ([below](#the-overlay-attach)), and
@@ -774,15 +778,17 @@ the installer target `nbd` ([below](#the-installer-target-nbd)). After the
 install, the boot server hands the node the UKI from its export instead of the
 installer
 ([bootstrap engineering](../bootstrap/engineering.md#the-diskless-nbd-runtime-path)).
-The bootstrap package's TLS client (`nbd.Attach`, `nbd.NewClientConfig`) stays
-in the tree for the bootstrap row; nothing in the node's attach calls it. The
+The node's attach does not use the bootstrap package's TLS client
+(`nbd.Attach`, `nbd.NewClientConfig`). The
 node half's contract:
 
 - The boot server's NBD address comes from the **signed** UKI `.cmdline`,
-  under the same rule as the diskless root parameters: nothing on the live
-  command line can name the root. Built: the installer copies no live-line
-  parameter into the UKI but the debug sink (`hostUKICmdlineParams`), so a
-  live `platform_nbd_server` never reaches it.
+  as the diskless root parameters do. Built: the installer takes the one
+  `platform_nbd_server` its boot server put on the live command line, checks
+  its form and signs it into the UKI it builds (`disklessCmdlineParams`,
+  `pkg/installer/diskless.go`). A debug install (`debug: true`) also signs
+  `platform_debug=1` and the live line's `platform_debug_sink`
+  (`hostUKICmdlineParams`).
 - The root runs as plain kernel NBD inside the kernel WireGuard overlay. The
   tunnel, not TLS, protects it on the wire, so no NBD byte leaves before the
   tunnel is up and the server's address is routed through it.
@@ -821,8 +827,7 @@ follows a failed overlay. A step left nil is refused before the first one runs.
 A FIPS build offers no WireGuard (`pkg/sdn/tunnel`), and there
 `AttachNBDOverlay` returns `ErrNBDOverlayUnavailable`
 (`pkg/initrd/nbd_overlay_fips.go`) before any step: it never attaches NBD
-outside a tunnel. A FIPS data plane for this model is out of the row and goes
-to the owner.
+outside a tunnel.
 
 `platform-initrd` runs the attach on `platform_boot_model=diskless-nbd`
 before the unlock chain (`pkg/boot/commands/boot.go`, `disklessNBDSteps`).
@@ -871,12 +876,12 @@ re-install therefore keeps whatever else the TPM holds.
 The UKI's root parameters come from `nbdCmdlineParams`:
 `platform_boot_model=diskless-nbd` and the signed `platform_nbd_server`, and
 nothing else. `ukiRootCmdlineParams` returns them as they are, so the UKI
-carries no `root=`, `rd.luks.*` or `rd.lvm.*`; the only live-line parameter
-that reaches it is the debug sink (`hostUKICmdlineParams`).
+carries no `root=`, `rd.luks.*` or `rd.lvm.*`. The server address and, in a
+debug install, the debug sink are the live-line values that reach it.
 
 ### Enrolling before the attach
 
-The installer enrols, then attaches (#883 Q2). The device configuration that
+The installer enrols, then attaches. The device configuration that
 carries the overlay keys is delivered only to an enrolled node's IDevID, so a
 `diskless-nbd` node holds one before its first attach.
 Every node except the first enrols the same way, on every architecture and
@@ -993,19 +998,8 @@ the preseeded keys ([factory image](../factory-image/architecture.md#3-rejected-
 [`pxe-client --secure-boot`](../ipxe/cli.md)). On x86 Secure Boot is the
 firmware's setting.
 
-Two gaps remain, and neither is closed in code:
-
-1. **Without Secure Boot** systemd-stub takes the load options over `.cmdline`,
-   and anyone who can change the device script or the served UKI chooses the
-   server and the boot model. Nothing refuses a `diskless-nbd` boot with
-   Secure Boot off, and no document requires a check, so none is added here.
-   The TLS handshake still authenticates the export server, and the sealed key
-   still unseals only under the PCR policy.
-2. **The live line is unsigned.** The installer copies `platform_nbd_server`
-   from the live command line into the UKI it builds
-   (`disklessCmdlineParams`, `pkg/installer/diskless.go`). The signature says
-   who built the UKI; it does not prove the address was right. The attach's
-   TLS server authentication is what proves that.
+The signed command line holds only under Secure Boot, so enable it on an x86
+`diskless-nbd` node.
 
 ### The NBD metadata area
 
@@ -1018,7 +1012,7 @@ files works unchanged:
 |---|---|
 | Location | `/dev/nbd0p1`: GPT partition 1, from 1 MiB (`diskManager.CreateEFIPartition`, `pkg/installer/disk.go`) |
 | Size | `disk.efi-partition-size` MiB, default 538; the LUKS2 root (`/dev/nbd0p2`) takes the rest |
-| Format | FAT32 (`vfat`, label `EFI`), the [ESP layout](#8-persistence-and-on-disk-layout) above: the UKI under `EFI/BOOT/`, and `tpm2/pcr-banks`, `tpm2/installer.luks` (first boot), `tpm2/seal-platform.pub` / `.priv`, `tpm2/pcr-seal-values.txt` (no `tpm2/seal-upgrade.*` — nothing writes it, §5) |
+| Format | FAT32 (`vfat`, label `EFI`), the [ESP layout](#8-persistence-and-on-disk-layout) above: the UKI under `EFI/BOOT/`, and `tpm2/pcr-banks`, `tpm2/installer.luks` (first boot), `tpm2/seal-platform.pub` / `.priv` (no `tpm2/seal-upgrade.*` — nothing writes it, §5) |
 | Mounted at | `/mnt/boot/efi` during Phase A; `/boot/efi` on the node, from fstab **by path** (`espFstabSource`), never `LABEL=EFI`, so a stray local partition with that label cannot receive the seal |
 
 Writers: Phase A writes `tpm2/pcr-banks` and `tpm2/installer.luks` under
@@ -1080,7 +1074,7 @@ to every already-installed machine and needs a migration path in the same PR.
 | Unit | `pkg/iso/*_test.go` | Config defaults, customise steps, extract, prefetch, module injection, profile network generation |
 | Unit | `pkg/qemu/*_test.go` | Argument construction, Secure Boot enrolment, monitor, snapshot, migration |
 | Integration | `test/integration/ipxe/` and the `platformctl iso test` verbs | Real QEMU + real swtpm + real OVMF |
-| Integration | `test/integration/installer/` (`make integration-test-installer`) | A real dnsmasq on the `BuildDNSMasqConf` output, for the control-plane (loopback upstream) and worker (remote upstream) shapes, forwards a query for a name in the internal zone to a stub upstream; the same config with `local=/<domain>/` added answers NXDOMAIN and never forwards it (the #128 blackhole, #131) |
+| Integration | `test/integration/installer/` (`make integration-test-installer`) | A real dnsmasq on the `BuildDNSMasqConf` output, for the control-plane (loopback upstream) and worker (remote upstream) shapes, forwards a query for a name in the internal zone to a stub upstream; the same config with `local=/<domain>/` added answers NXDOMAIN and never forwards it |
 
 **Seams for fault injection**, all package-level `var`s or interfaces so a test
 can substitute them without touching the host:
@@ -1096,56 +1090,32 @@ can substitute them without touching the host:
 - `PasswordStrategy.reader` is created lazily so constructing the chain never
   blocks on stdin.
 
-**Parity gap.** `conventions/feature-docs.md` §4 requires every `cli.md` verb to
-have a matching `CommandDefinition` in the integration parity suite. **No
-`CommandDefinition` type exists in this repository** (grepped repo-wide,
-2026-08-18), so the requirement is unmet repo-wide, not only here.
+## 10. Behaviour to know
 
-## 10. Corrections against the pre-convention documents
-
-The code wins. Each row is a defect in an older file, recorded rather than
-silently fixed. SECURITY_MODEL.md, UNLOCK_STRATEGIES.md, initrd-overview.md,
-initrd-architecture.md and README.md have since been deleted
-([architecture.md §8](architecture.md#8-related)); their rows stay as the
-record of what they claimed.
-
-| Claim | Where | Reality in code |
-|---|---|---|
-| `pkg/initrd/strategy_firstboot_seal.go` implements a "Firstboot-Seal" strategy | UNLOCK_STRATEGIES.md, README.md, initrd-architecture.md, and a stale comment in `pkg/installer/installer.go` | **No such file.** `FirstbootSealStrategy` lives in `pkg/firstboot/strategy.go`. |
-| Installer container password is `installer` | SECURITY_MODEL.md | `installer.InstallerPassword` = `"forensic-protection-only"`. factory-reset.md is right. |
-| Seal files are `seal.pub` / `seal.priv` | SECURITY_MODEL.md, UNLOCK_STRATEGIES.md | `seal-platform.pub` / `seal-platform.priv`. |
-| FIDO2 strategy priority is 4 | UNLOCK_STRATEGIES.md | `3` (`strategy_fido2.go`). |
-| The strategy set is Firstboot / TPM-PCR / TPM-Upgrade / FIDO2 / Password, and `TPM-Upgrade` carries a kernel upgrade across | the pre-convention unlock-strategy notes | `Keyfile` (80) and `TPMNoPCR` (5) also exist; `Keyfile` is the strategy that actually carries the first boot inside `pkg/initrd`. `TPM-Upgrade` has no production writer and declines every boot ([§5](#5-unlock-strategy-table--as-the-code-registers-it)). |
-| "Write plain key to EFI partition" during install | README.md §System Overview | Superseded. The key is only ever inside `installer.luks`; the same README says so five sections later. |
-| Platform SRK policy is "PCR + PIN"; there are "PIN seals" | README.md, initrd-architecture.md | No PIN seal path exists in `pkg/initrd`. SECURITY_MODEL.md's "PCR policy" description is the accurate one. |
-| `pkg/luks`, `pkg/fido2`, `pkg/initrd/strategies/` | initrd-architecture.md | The real paths are `pkg/storage/luks`, the `go-quicbaas/sdk/go/xkms/fido2` re-export, and `pkg/initrd/strategy_*.go`. `initrd-architecture.md` is an **aspirational design note that predates the implementation** — read it for intent, never for identifiers. |
-| `--debug-sink` is an `iso create` CLI flag | (former) doc comment on `iso.PlatformConfig.DebugSink` | **The flag does not exist.** `DebugSink` is settable only through the ISO build config; the doc comment now says so. |
-
-**Two things worth raising with the owner rather than documenting as settled:**
-
-1. `pkg/iso/customize.go` unconditionally sets `platform_debug=1` on every
-   ISO's kernel command line, so a published ISO ships with debug mode on.
-   `platform_debug_sink=` is baked only when `Platform.DebugSink` is set;
-   otherwise the install script derives the sink from the DHCP server. (The
-   hard-coded fallback address it used to bake was removed in v0.2.0-alpha.)
-2. `initrd.LoadConfig` / `SaveConfig` are stubs that neither read nor write.
-   They are exported and look functional.
+1. `pkg/iso/customize.go` sets `platform_debug=1` on the kernel command line
+   of every ISO. `platform_debug_sink=` is added only when
+   `PlatformConfig.DebugSink` is set (`debug_sink` in the ISO build
+   configuration); otherwise the install script derives the sink from the DHCP
+   server.
+2. `initrd.LoadConfig` and `initrd.SaveConfig` neither read nor write a file:
+   `LoadConfig` returns `DefaultConfig()` and `SaveConfig` only validates.
 
 ## 11. Observability
 
 - **`/run/platform-initrd-boot.log`** is the boot breadcrumb file. `runBoot`
-  writes numbered steps (`step01` … `step05`, `step04a`, `step04b`) to both
+  writes numbered steps (`step01` … `step08`, with `step01a`, `step04a` and
+  `step04b`) to both
   stderr and this tmpfs file, so a pre-pivot hang can be located exactly. It is
   the first thing to read after a failed unlock.
-- **Kernel console → serial.** `pkg/installer/installer.go` puts
-  `earlyprintk=efi,keep`, `earlycon=…` and `console=tty0 console=ttyS0,…
-  console=ttyS1,…` on the cmdline, so everything dracut and `platform-initrd`
+- **Kernel console → serial.** `buildUKI` (`pkg/installer/installer.go`) puts
+  the console and earlycon parameters of the node's hardware quirk
+  (`Quirk.KernelCmdline`, `pkg/quirks`) on the cmdline, so everything dracut and `platform-initrd`
   write to fd 1/2 reaches the BMC serial console. **Do not add a userspace
   tee** — see [architecture.md](architecture.md) §3.
 - **Audit log.** `initrd.Config.EnableAuditLog` / `AuditLogPath` and the
   `AuditLog` / `UnlockAttempt` types record per-strategy outcome and duration.
-  `pkg/boot/commands` sets the path to `/var/log/platformd/audit.log`;
-  `initrd.DefaultConfig` uses `/var/log/initrd-unlock.log`.
+  `saveAuditLog` (`pkg/initrd/boot.go`) writes the summary to the logger; it
+  does not write the file `AuditLogPath` names.
 - **Install log.** The autoinstall script uploads `/tmp/install.log` on every
   exit path to the forensic sink named by `platform_debug_sink=` on the kernel
   command line; the receiving end is the iPXE HTTP server's
