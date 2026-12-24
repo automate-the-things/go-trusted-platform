@@ -2,7 +2,7 @@
 
 ## Rows
 
-Slices of four rows of `docs/SPEC.md`, under company rulings 2131, 2132 and 2133: `attestation` (slice `standing-from-go-xkms`), `sdn` (the hold on quarantine), `tpm` (slices `ldevid-attested` and `tpm-auto-in-templates`) and `device-enrollment` (the fleet seam). The requirements are in the rows; this plan says what exists and orders the work. Every lower project is reached through the go-quicbaas SDK.
+Slices of four rows of `docs/SPEC.md`: `attestation` (slice `standing-from-go-xkms`), `sdn` (the hold on quarantine), `tpm` (slices `ldevid-attested` and `tpm-auto-in-templates`) and `device-enrollment` (the fleet seam). The requirements are in the rows; this plan says what exists and orders the work. Every lower project is reached through the go-quicbaas SDK.
 
 ## Goal
 

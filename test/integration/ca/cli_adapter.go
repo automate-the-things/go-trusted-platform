@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -401,14 +402,37 @@ func (c *CLIAdapter) Init(ctx context.Context, opts InitOptions) (*InitResult, e
 		return nil, ErrCallFailed{Protocol: "CLI", Method: "ca init", Err: err}
 	}
 
-	// CLI prints *casvc.CAInfo on success; treat any valid JSON as success.
-	var raw json.RawMessage
-	if jsonErr := json.Unmarshal(output, &raw); jsonErr != nil {
-		// Non-JSON but command succeeded → treat as success
-		return &InitResult{Success: true}, nil
-	}
+	return parseCLIInitResult(output)
+}
 
-	return &InitResult{Success: true}, nil
+// decodeCLIObject decodes the JSON object a platformctl command printed.
+// Output that is not one JSON object, "null" included, is an error: the
+// command reported nothing a test could check.
+func decodeCLIObject[T any](output []byte, method string) (*T, error) {
+	var result *T
+	if err := json.Unmarshal(output, &result); err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: method, Err: err}
+	}
+	if result == nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: method, Err: errCLINullOutput}
+	}
+	return result, nil
+}
+
+// errCLINullOutput reports a command that printed the JSON null.
+var errCLINullOutput = errors.New("command printed null, not a JSON object")
+
+// parseCLIInitResult decodes 'ca init' output. The command prints
+// *casvc.CAInfo directly and not the daemon's status message, so Message
+// stays empty.
+func parseCLIInitResult(output []byte) (*InitResult, error) {
+	info, err := decodeCLIObject[struct {
+		IsInitialized bool `json:"is_initialized"`
+	}](output, "ca init")
+	if err != nil {
+		return nil, err
+	}
+	return &InitResult{Success: true, IsInitialized: info.IsInitialized}, nil
 }
 
 // =============================================================================
@@ -947,12 +971,27 @@ func (c *CLIAdapter) InstallCACertificates(ctx context.Context) (*InstallCACerti
 		return nil, ErrCallFailed{Protocol: "CLI", Method: "ca install-ca-certificates", Err: err}
 	}
 
-	var raw json.RawMessage
-	if jsonErr := json.Unmarshal(output, &raw); jsonErr != nil {
-		return &InstallCACertificatesResult{Success: true}, nil
-	}
+	return parseCLIInstallResult(output)
+}
 
-	return &InstallCACertificatesResult{Success: true}, nil
+// parseCLIInstallResult decodes 'ca install-ca-certificates' output. The
+// command prints *casvc.InstallResult, which has no json tags, so the keys
+// are its Go field names.
+func parseCLIInstallResult(output []byte) (*InstallCACertificatesResult, error) {
+	resp, err := decodeCLIObject[struct {
+		CertificatesInstalled int32
+		InstallPath           string
+		Message               string
+	}](output, "ca install-ca-certificates")
+	if err != nil {
+		return nil, err
+	}
+	return &InstallCACertificatesResult{
+		Success:               true,
+		CertificatesInstalled: resp.CertificatesInstalled,
+		InstallPath:           resp.InstallPath,
+		Message:               resp.Message,
+	}, nil
 }
 
 // UninstallCACertificates uninstalls CA certificates via CLI.
@@ -962,12 +1001,25 @@ func (c *CLIAdapter) UninstallCACertificates(ctx context.Context) (*UninstallCAC
 		return nil, ErrCallFailed{Protocol: "CLI", Method: "ca uninstall-ca-certificates", Err: err}
 	}
 
-	var raw json.RawMessage
-	if jsonErr := json.Unmarshal(output, &raw); jsonErr != nil {
-		return &UninstallCACertificatesResult{Success: true}, nil
-	}
+	return parseCLIUninstallResult(output)
+}
 
-	return &UninstallCACertificatesResult{Success: true}, nil
+// parseCLIUninstallResult decodes 'ca uninstall-ca-certificates' output. The
+// command prints *casvc.UninstallResult, which has no json tags, so the keys
+// are its Go field names.
+func parseCLIUninstallResult(output []byte) (*UninstallCACertificatesResult, error) {
+	resp, err := decodeCLIObject[struct {
+		CertificatesRemoved int32
+		Message             string
+	}](output, "ca uninstall-ca-certificates")
+	if err != nil {
+		return nil, err
+	}
+	return &UninstallCACertificatesResult{
+		Success:             true,
+		CertificatesRemoved: resp.CertificatesRemoved,
+		Message:             resp.Message,
+	}, nil
 }
 
 // =============================================================================

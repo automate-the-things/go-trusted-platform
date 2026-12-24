@@ -1,12 +1,8 @@
 # Firmware Trust — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl secure-boot`, `platformctl authenticode`, `platformctl install uki`, `platformctl install uki-rebuild`, `platformctl iso module-signing-key` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl secure-boot`, `platformctl authenticode`, `platformctl install uki`, `platformctl install uki-rebuild`, `platformctl iso module-signing-key` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every verb and every flag below was read out of `pkg/cli/commands/secureboot/`,
-> `pkg/cli/commands/authenticode/`, `pkg/cli/commands/install/` and
-> `pkg/cli/commands/iso/` on 2026-08-18.
 
 ---
 
@@ -20,11 +16,6 @@ platformctl install uki            Build a Unified Kernel Image
 platformctl install uki-rebuild    Rebuild and re-sign the UKI after a kernel update
 platformctl iso module-signing-key Generate the stable kernel module-signing key
 ```
-
-There is **no `platformctl firmware` command group** and **no `platformctl ota`
-command group** (grepped 2026-08-18). Everything the legacy
-[README.md](README.md) shows under those names is PLANNED — see
-[architecture.md](architecture.md) §9.
 
 **Every verb here runs locally.** None of them talks to a daemon on a chosen
 transport, with one exception: `install uki-rebuild` opens a platform SDK client
@@ -100,7 +91,7 @@ Enroll the platform PK, KEK and DB certificates into the running firmware.
 | `--pk-cert` | string | `""` | no | Explicit PK certificate path; overrides `--keys-dir` |
 | `--kek-cert` | string | `""` | no | Explicit KEK certificate path; overrides `--keys-dir` |
 | `--db-cert` | string | `""` | no | Explicit DB certificate path; overrides `--keys-dir` |
-| `--uki` | string | `/boot/efi/EFI/BOOT/BOOTX64.EFI` | no | Path to the signed unified kernel image |
+| `--uki` | string | `/boot/efi/EFI/BOOT/BOOTX64.EFI` | no | Path to the signed unified kernel image. The default is the x86_64 loader on every architecture; on aarch64 pass `/boot/efi/EFI/BOOT/BOOTAA64.EFI` |
 | `--commit` | bool | `false` | no | **Actually write the variables.** Default is dry-run |
 
 Four gates run on **both** the dry run and the commit:
@@ -164,6 +155,7 @@ platformctl secure-boot enforce --commit
 | Delete or roll back an enrolled PK | **Firmware setup menu only** (physical or BMC access). Deliberately not a CLI verb |
 | Read or write an arbitrary EFI variable | Go API only (`pkg/uefi/firmware`) |
 | Set or read `TRUSTED_PLATFORM` | Go API only |
+| Sign a kernel module | Go API only (`pkg/modulesign`) |
 
 ---
 
@@ -369,36 +361,10 @@ produces the same human text. Treat its output as human-only.
 
 ---
 
-## 7. Verbs that do not exist
-
-Listed because the legacy documents in this folder show them and an agent will
-otherwise go looking.
-
-| Legacy verb | Status |
-|---|---|
-| `platformctl firmware sign\|flash\|attest\|test` | Does not exist — PLANNED |
-| `platformctl firmware android build-grapheneos\|flash-grapheneos` | Does not exist — PLANNED |
-| `platformctl firmware ota configure`, `platformctl ota update\|status\|rollback` | Does not exist — PLANNED |
-| `platformctl firmware rpi test-qemu` | Does not exist — PLANNED |
-| `platformctl vtpm install-swtpm\|create-bundle\|deploy-bundle` | Does not exist; the real vTPM verbs are in [`docs/vtpm/cli.md`](../vtpm/cli.md) |
-| A CLI verb that signs an out-of-tree kernel module | Does not exist. `pkg/modulesign` is a library; its only callers today are the integration tests |
-
----
-
-## 8. Exit codes and output
+## 7. Exit codes and output
 
 All verbs follow the `platformctl` convention: `0` on success, non-zero on
 failure, with the structured error rendered in the selected `--output` format.
 `--output json` is the form to parse; the `table` renderer is for humans and its
 columns are not a stable interface. The exception is
 `iso module-signing-key` (§6), which does not honour `--output` at all.
-
----
-
-## 9. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines no
-`CommandDefinition` type** (grepped repo-wide, 2026-08-18), so the requirement is
-unmet repo-wide, not only for this feature. It is raised as an owner question
-rather than quietly marked satisfied.

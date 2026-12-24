@@ -1,14 +1,13 @@
 # Stateful Firewall
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The OVS-native stateful firewall and NAT of the SDN gateway.
 
 OVS-native stateful firewall and NAT for the trusted-platform SDN gateway.
 All enforcement happens in the OVS kernel datapath using connection
-tracking (`ct()` / `ct_state`) flows — there is no userspace packet path.
-The former Go userspace firewall engine (`pkg/sdn/firewall`) has been
-deleted; `pkg/sdn/gateway/services/firewall` compiles policy into flows and
-manages their lifecycle, nothing more.
+tracking (`ct()` / `ct_state`) flows; there is no userspace packet path.
+`pkg/sdn/gateway/services/firewall` compiles policy into flows and manages
+their lifecycle.
 
 ## How It Works
 
@@ -17,12 +16,12 @@ source of truth for inter-zone policy. The firewall service compiles it
 into conntrack flows in two dedicated tables of the gateway's base OpenFlow
 pipeline (`pkg/sdn/gateway/pipeline.go`). The firewall, NAT and load
 balancer are refused beside an enabled overlay
-(`ErrOverlayServiceConflict`, `pkg/sdn/gateway/types.go:1421`).
+(`ErrOverlayServiceConflict`).
 
 | Table | Role |
 |-------|------|
-| 10 | Base pipeline ingress; its default continues to table 30. The firewall installs a priority-2 diversion flow here; the base pipeline is untouched |
-| 20 | Conntrack gate — per-zone `ip` flows send traffic through `ct(zone=Z)` |
+| 10 | Base pipeline ingress; its default continues to table 30. The firewall installs a priority-2 diversion flow here and leaves the default in place |
+| 20 | Conntrack gate — per-zone `ip` and `ipv6` flows send traffic through `ct(zone=Z)` |
 | 21 | Conntrack verdict — `+est`/`+rel` fast-path, `+inv` drop, `+new` consults the zone matrix |
 | 25 | NAT — `ct(commit, nat(...))` SNAT/DNAT commits (NAT service) |
 | 30 | MAC learning — traffic re-enters the base pipeline here |
@@ -55,22 +54,24 @@ gateway:
     max-sessions: 65536
 ```
 
-When `firewall.enabled` is false, nothing changes: the firewall installs
-zero flows and the base pipeline is byte-identical to a build without
-the feature.
+When `firewall.enabled` is false the firewall installs no flows, and the base
+pipeline sends traffic from table 10 to table 30.
 
 ## Behavior Guarantees
 
 - **No userspace data path.** Once flows are installed, packets never
   leave the kernel (or the NIC, with hardware offload).
-- **Additive activation.** The service diverts table 10 into the ct
-  pipeline with a single flow it owns; stopping the service removes the
-  diversion first, then sweeps its flows by cookie. The base pipeline is
-  never edited.
+- **Additive activation.** The firewall diverts table 10 into the ct
+  pipeline with a single flow it owns; stopping it removes the diversion
+  first, then sweeps its flows by cookie. The base pipeline is never edited.
 - **Deterministic teardown.** Every firewall flow carries cookie
   `0xF1BE0001…`, every NAT flow `0xF1BE0002…`; teardown is one
   cookie-masked `OFPFC_DELETE`.
-- **Hot reconcile.** Zone changes are converged by installing
+- **No stale rules after a restart.** The low half of the cookie is a
+  generation, fresh on every start. A start replaces the flows a process
+  that exited without stopping left behind and then sweeps the older
+  generations.
+- **Hot reconcile.** `Reconcile` converges on the current zones by installing
   changed/missing flows first and strict-deleting stale ones after, so the
   pipeline is never empty mid-update.
 
@@ -80,5 +81,5 @@ the feature.
   conntrack zone allocation
 - [Configuration](./configuration.md) — config reference and NAT rule
   management
-- [Performance](./performance.md) — datapath performance characteristics
+- [Performance](architecture.md#performance) — datapath performance characteristics
   and tuning

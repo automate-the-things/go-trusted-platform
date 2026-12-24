@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -1620,6 +1621,41 @@ func TestHandleServiceError(t *testing.T) {
 
 			assert.Equal(t, tt.status, writer.lastStatus)
 		})
+	}
+}
+
+// TestVTPMRoutes_UnsupportedManifestVersionIs400 sends the requests through
+// the v1 routes: a bundle manifest of a version this build does not read is
+// a 400 that names the version, however the error is wrapped.
+func TestVTPMRoutes_UnsupportedManifestVersionIs400(t *testing.T) {
+	refusal := vtpm.ErrUnsupportedManifestVersion{Found: "99", Want: vtpm.ManifestVersion}
+	causes := map[string]error{
+		"bare":              refusal,
+		"wrapped":           vtpm.ErrArchiveOperationFailed{Operation: "import", Cause: refusal},
+		"misleading prefix": fmt.Errorf("bundle not found in cache: %w", refusal),
+	}
+	routes := []struct{ name, method, path string }{
+		{"get", http.MethodGet, "/api/v1/vtpm/bundles/b1"},
+		{"export", http.MethodGet, "/api/v1/vtpm/bundles/b1/export"},
+		{"import", http.MethodPost, "/api/v1/vtpm/bundles/import"},
+	}
+	for causeName, cause := range causes {
+		service := &mockVTPMService{
+			getBundleFn:    func(context.Context, string) (*vtpm.Bundle, error) { return nil, cause },
+			exportBundleFn: func(context.Context, string, io.Writer) error { return cause },
+			importBundleFn: func(context.Context, io.Reader) (*vtpm.Bundle, error) { return nil, cause },
+		}
+		root := mux.NewRouter()
+		NewVTPMRouter(newTestLogger(), service, &mockHttpWriter{}).RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
+		for _, rt := range routes {
+			t.Run(causeName+"/"+rt.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				root.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, nil))
+				require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+				assert.Contains(t, rec.Body.String(), "unsupported manifest version")
+				assert.Contains(t, rec.Body.String(), "99")
+			})
+		}
 	}
 }
 
