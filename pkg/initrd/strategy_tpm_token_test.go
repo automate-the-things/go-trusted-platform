@@ -79,6 +79,52 @@ func TestTPMTokenStrategy_UnsealsTheTokenSlot(t *testing.T) {
 	m.AssertExpectations(t)
 }
 
+// blobTokenUnsealer returns the passphrase recorded for a token's blob, and an
+// error for any other blob.
+type blobTokenUnsealer map[string]string
+
+func (b blobTokenUnsealer) Unseal(_ context.Context, token *luks.Token) ([]byte, error) {
+	pass, ok := b[token.TPM2Blob]
+	if !ok {
+		return nil, errors.New("pcr policy mismatch")
+	}
+	return []byte(pass), nil
+}
+
+// A stale token must not hide a later token on the same keyslot.
+func TestTPMTokenStrategy_TriesEveryTokenOfAKeyslot(t *testing.T) {
+	tests := []struct {
+		name     string
+		unsealer blobTokenUnsealer
+	}{
+		{"stale token does not unseal", blobTokenUnsealer{"Y3VycmVudA==": "current-pass"}},
+		{"stale passphrase does not open", blobTokenUnsealer{"c3RhbGU=": "stale-pass", "Y3VycmVudA==": "current-pass"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			platform, m := tpmTokenPlatform(map[int]*luks.Token{
+				1: {Type: tpmTokenType, Keyslots: []string{"4", "4"}, TPM2Blob: "c3RhbGU="},
+				2: {Type: tpmTokenType, Keyslots: []string{"4"}, TPM2Blob: "Y3VycmVudA=="},
+			})
+			slot4 := mock.MatchedBy(func(o *luks.OpenOptions) bool { return o != nil && o.KeySlot != nil && *o.KeySlot == 4 })
+			m.On("Open", mock.Anything, "/dev/sda2", "cryptroot", []byte("stale-pass"), slot4).
+				Return(errors.New("no key available with this passphrase")).Maybe()
+			m.On("Open", mock.Anything, "/dev/sda2", "cryptroot", []byte("current-pass"), slot4).Return(nil).Once()
+
+			s := NewTPMTokenStrategy(platform, logging.DefaultLogger())
+			s.unsealer = tt.unsealer
+			s.extendPCR = nil
+			if got := len(s.tokenSlots(context.Background(), tpmTokenVolume())); got != 2 {
+				t.Errorf("tokenSlots listed %d entries, want one for each token", got)
+			}
+			if err := s.Unlock(context.Background(), tpmTokenVolume()); err != nil {
+				t.Fatalf("Unlock: %v", err)
+			}
+			m.AssertExpectations(t)
+		})
+	}
+}
+
 // failingTokenListLUKS is a token area whose header cannot be read.
 type failingTokenListLUKS struct{ *fido2TokenLUKS }
 
