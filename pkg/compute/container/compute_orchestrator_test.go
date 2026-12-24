@@ -868,6 +868,121 @@ func TestBuildContainerSpec_TPMAccess(t *testing.T) {
 	})
 }
 
+// Get and List are safe beside Wait and ActivateInstance, which write the
+// instance's metadata: run with -race, this fails when they share it.
+func TestComputeOrchestrator_LookupsBesideUpdates(t *testing.T) {
+	ctx := context.Background()
+	config := newTestComputeConfig()
+	config.PortAuthEnabled = true
+	config.PolicyEngine = newMockPolicyEngine()
+	orchestrator, _ := newTestComputeOrchestrator(t, config, false, WithComputeOVSClient(&ovs.Client{}))
+	defer orchestrator.Close()
+
+	created, err := orchestrator.Create(ctx, testProfile())
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	if err := orchestrator.AttachNetwork(ctx, created.ID, "veth0"); err != nil {
+		t.Fatalf("attach failed: %v", err)
+	}
+	if err := orchestrator.Start(ctx, created.ID); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+
+	read := func(instance *compute.Instance) {
+		for key, value := range instance.Metadata {
+			_, _ = key, value
+		}
+		_, _, _, _ = instance.State, instance.PID, instance.StartedAt, instance.UpdatedAt
+	}
+	calls := []func() error{
+		func() error {
+			instance, err := orchestrator.Get(ctx, created.ID)
+			if err == nil {
+				read(instance)
+			}
+			return err
+		},
+		func() error {
+			state := compute.StateStopped
+			instances, err := orchestrator.List(ctx, &compute.InstanceFilter{State: &state})
+			for _, instance := range instances {
+				if instance.State != state {
+					return errors.New("list answered an instance its filter excludes")
+				}
+				read(instance)
+			}
+			return err
+		},
+		func() error { return orchestrator.Wait(ctx, created.ID) },
+		func() error { return orchestrator.ActivateInstance(ctx, created.ID, &policy.PortPolicy{VLAN: 100}) },
+		func() error { _, err := orchestrator.GetState(ctx, created.ID); return err },
+	}
+	var group sync.WaitGroup
+	for _, call := range calls {
+		for range 2 {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				for range 200 {
+					if err := call(); err != nil {
+						t.Errorf("concurrent call failed: %v", err)
+						return
+					}
+				}
+			}()
+		}
+	}
+	group.Wait()
+}
+
+// A caller may change what Create, Get and List return without changing the
+// orchestrator's own instance.
+func TestComputeOrchestrator_ReturnsSnapshots(t *testing.T) {
+	ctx := context.Background()
+	orchestrator, _ := newTestComputeOrchestrator(t, newTestComputeConfig(), false)
+	defer orchestrator.Close()
+
+	created, err := orchestrator.Create(ctx, testProfile())
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	got, err := orchestrator.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("get failed: %v", err)
+	}
+	listed, err := orchestrator.List(ctx, nil)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("list = %d instances, %v; want 1", len(listed), err)
+	}
+	for _, instance := range []*compute.Instance{created, got, listed[0]} {
+		instance.State = compute.StateError
+		instance.Metadata["image"] = "changed"
+	}
+
+	after, err := orchestrator.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("get failed: %v", err)
+	}
+	if after.State != compute.StateStopped || after.Metadata["image"] != "docker.io/library/busybox:latest" {
+		t.Errorf("the stored instance changed: state %s, image %s", after.State, after.Metadata["image"])
+	}
+}
+
+// A lookup that read the engine before an update does not undo the update.
+func TestManagedInstance_StaleRefreshKeepsUpdate(t *testing.T) {
+	managed := &managedInstance{instance: &compute.Instance{State: compute.StateStopped}}
+	revision := managed.currentRevision()
+	managed.update(func(instance *compute.Instance) { instance.State = compute.StateRunning })
+
+	if got := managed.refresh(&Container{State: StateCreated}, revision).State; got != compute.StateRunning {
+		t.Errorf("state after a stale refresh = %s, want %s", got, compute.StateRunning)
+	}
+	if got := managed.refresh(&Container{State: StateExited}, managed.currentRevision()).State; got != compute.StateStopped {
+		t.Errorf("state after a current refresh = %s, want %s", got, compute.StateStopped)
+	}
+}
+
 func TestComputeOrchestrator_StateAndErrorMapping(t *testing.T) {
 	t.Run("engine state mapping", func(t *testing.T) {
 		cases := map[ContainerState]compute.InstanceState{
