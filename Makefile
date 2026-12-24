@@ -2766,13 +2766,19 @@ devcontainer-compose-shell: devcontainer-compose-up
 
 .PHONY: integration-test-compose-full
 ## integration-test-compose-full: Run full test suite using docker-compose environment
+# One shell: the environment is taken down after a failed suite too, and the
+# suite's status is the target's. The down command is devcontainer-compose-down's,
+# written out because make runs a line that names $(MAKE) under -n as well.
 integration-test-compose-full: devcontainer-compose-up
 	@echo "Running full integration test suite in compose environment..."
-	@docker exec -e CGO_ENABLED=0 -w /workspace $(DEVCONTAINER_NAME) \
+	@rc=0; \
+	docker exec -e CGO_ENABLED=0 -w /workspace $(DEVCONTAINER_NAME) \
 		go test -v $(TEST_BUILD_TAGS_ARG) -count=1 -parallel 1 -timeout 30m \
 		./test/integration/sdn/... \
-		./test/integration/vtpm/...
-	@$(MAKE) devcontainer-compose-down
+		./test/integration/vtpm/... || rc=$$?; \
+	echo "Stopping integration test environment..."; \
+	docker compose -f $(DEVCONTAINER_DEV_COMPOSE) down -v || { down=$$?; [ $$rc -ne 0 ] || rc=$$down; }; \
+	exit $$rc
 
 # =============================================================================
 # Development Container with Full Capabilities
@@ -4362,15 +4368,6 @@ docker-platform-load:
 	seconds=$$((elapsed_time % 60)); \
 	printf "Build execution time: %02d:%02d:%02d\n" $$hours $$minutes $$seconds
 
-.PHONY: docker-platform-load-amd64
-docker-platform-load-amd64:
-	docker buildx build --load \
-		--platform=linux/arm64 \
-		--build-arg APPNAME=$(PLATFORMD) \
-		-t $(APPNAME) \
-		-f build/docker/$(APPNAME)/Dockerfile .
-
-
 # Docker :: Trusted Platform :: Remote
 .PHONY: docker-platform-push
 docker-platform-push:
@@ -4386,39 +4383,6 @@ docker-platform-push:
 		-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-debian:latest \
 		-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-debian:$(APP_VERSION) \
 		-f build/docker/$(APPNAME)/Dockerfile-alpine .
-
-
-# Docker run targets. docker-run itself runs a command in the toolchain image
-# (Development Container section); this is the interactive builder shell.
-.PHONY: docker-run-debug
-docker-run-debug: build-debug
-	docker run -it --privileged \
-	-v .:/mnt \
-	-v /dev/bus/usb:/dev/bus/usb \
-	trusted-platform-builder bash
-
-.PHONY: docker-run-builder-with-usb
-docker-run-builder-with-usb:
-	docker run -it --rm --privileged \
-		-v /dev/bus/usb:/dev/bus/usb \
-		# -v /sys/devices/:/sys/devices/ \
-		# -v /dev/hidraw4:/dev/hidraw4 \
-		$(APPNAME)-builder \
-		bash
-		# /usr/local/bin/yubico-piv-tool -astatus
-
-.PHONY: docker-run-yubico-piv-tool
-docker-run-yubico-piv-tool:
-	docker run -ti --rm \
-		-v /dev/bus/usb:/dev/bus/usb \
-		-v /sys/bus/usb/:/sys/bus/usb/ \
-		-v /sys/devices/:/sys/devices/ \
-		-v /dev/hidraw4:/dev/hidraw4 \
-		--device /dev/usb:/dev/usb \
-		--device /dev/bus/usb:/dev/bus/usb \
-		--privileged \
-		$(APPNAME)-builder \
-		/usr/local/bin/yubico-piv-tool -astatus
 
 
 # ISO
