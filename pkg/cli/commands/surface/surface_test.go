@@ -57,6 +57,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,6 +81,7 @@ const (
 	jsonGoldenDir       = "testdata/output"
 	goldenTagsPrefix    = "# build tags: "
 	cliPrinterPrint     = "(*" + surfaceModulePath + "/pkg/cli.Printer).Print"
+	cliBaseOutput       = "(*" + surfaceModulePath + "/pkg/cli.BaseCommand).Output"
 	cliTableData        = surfaceModulePath + "/pkg/cli.TableData"
 	jsonEncoderEncode   = "(*encoding/json.Encoder).Encode"
 	jsonNewEncoder      = "encoding/json.NewEncoder"
@@ -104,11 +106,66 @@ var machineDependentFlags = map[string]string{
 // Public surface guard: cli-command-golden.
 func TestCommandTree_MatchesGolden(t *testing.T) {
 	tags := surfaceTagGate(t, commandsGoldenPath)
+	if os.Getenv(commandTreeChildEnv) == "" {
+		runCommandTreeChild(t)
+		return
+	}
 	got, err := commandTreeText(commandtree.Root, tags)
 	if err != nil {
 		t.Fatal(err)
 	}
 	compareGolden(t, commandsGoldenPath, got)
+}
+
+// commandTreeChildEnv marks the child process of the test binary that
+// compares the command tree.
+const commandTreeChildEnv = "SURFACE_COMMAND_TREE_CHILD"
+
+// runCommandTreeChild runs TestCommandTree_MatchesGolden in a child process
+// of the test binary without any PLATFORMCTL_* variable or NO_COLOR:
+// pkg/cli/commands reads them for flag defaults in its init, before a test
+// could clear them, so the parent's tree depends on the environment.
+func runCommandTreeChild(t *testing.T) {
+	t.Helper()
+	args := []string{"-test.run=^TestCommandTree_MatchesGolden$", "-test.count=1", "-test.v=true"}
+	if *updateSurface {
+		args = append(args, "-update")
+	}
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(surfaceChildEnv(os.Environ()), commandTreeChildEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the command tree comparison, run without PLATFORMCTL_* and NO_COLOR, failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestCommandTree_MatchesGolden") {
+		t.Fatalf("the command tree comparison did not run in the child process:\n%s", out)
+	}
+}
+
+// surfaceChildEnv is env without the variables that change platformctl's
+// flag defaults.
+func surfaceChildEnv(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "PLATFORMCTL_") || name == "NO_COLOR" || name == commandTreeChildEnv {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// TestCommandTree_IgnoresEnvironment: the comparison passes with an
+// environment that changes a flag default.
+func TestCommandTree_IgnoresEnvironment(t *testing.T) {
+	surfaceTagGate(t, commandsGoldenPath)
+	if *updateSurface {
+		t.Skip("the goldens are being rewritten")
+	}
+	t.Setenv("PLATFORMCTL_OUTPUT", "json")
+	t.Setenv("NO_COLOR", "1")
+	runCommandTreeChild(t)
 }
 
 // TestJSONOutput_MatchesGolden compares the JSON field names and types of
@@ -479,8 +536,9 @@ func machinePlaceholders(f *pflag.Flag, def string) string {
 // The JSON output.
 //
 // A printed result is the argument of (*cli.Printer).Print, of a Print
-// method of a local printer interface, or of (*json.Encoder).Encode on an
-// encoder of os.Stdout, in the non-test code of pkg/cli/commands/... . When
+// method of a local printer interface, of (*cli.BaseCommand).Output, or of
+// (*json.Encoder).Encode on an encoder of os.Stdout (or of a writer
+// parameter whose caller passes os.Stdout), in the non-test code of pkg/cli/commands/... . When
 // that argument is an interface parameter of the enclosing function, that
 // function prints too, and its callers' arguments are followed; when it is
 // an interface variable, its assignments are. The packages are type-checked
@@ -498,13 +556,18 @@ type printedResult struct {
 }
 
 type mapLiteral struct {
-	keys  []string
-	types []types.Type
+	keys     []string
+	types    []types.Type
+	optional []bool // a key set only under a condition
+	from     string // the function that returns the map, if not a literal
 }
 
 type jsonSurface struct {
 	byFile     map[string]map[string]printedResult
 	unresolved []string
+	// marshalers maps a type of a scanned package whose MarshalJSON
+	// returns json.Marshal(v) to the static type of v.
+	marshalers map[string]types.Type
 }
 
 type checkedPackage struct {
@@ -637,16 +700,68 @@ func funcDisplay(fn *types.Func) string {
 	return fn.Name()
 }
 
+// marshalerOf reads a MarshalJSON method declared in a scanned package. It
+// returns the receiver type's name and, when the body is
+// "return json.Marshal(v)", the static type of v; any other body gives a
+// reason the JSON cannot be described. A declaration that is not a
+// MarshalJSON method gives an empty name.
+func marshalerOf(d *ast.FuncDecl, fn *types.Func, info *types.Info) (string, types.Type, string) {
+	sig, _ := fn.Type().(*types.Signature)
+	if d.Name.Name != "MarshalJSON" || sig == nil || sig.Recv() == nil {
+		return "", nil, ""
+	}
+	recv := sig.Recv().Type()
+	if p, ok := recv.(*types.Pointer); ok {
+		recv = p.Elem()
+	}
+	n := namedOf(recv)
+	if n == nil {
+		return "", nil, ""
+	}
+	name := surfaceTypeString(n)
+	if len(d.Body.List) != 1 {
+		return name, nil, "the body is not return json.Marshal(v)"
+	}
+	ret, ok := d.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return name, nil, "the body is not return json.Marshal(v)"
+	}
+	call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return name, nil, "the body is not return json.Marshal(v)"
+	}
+	m, ok := calledObject(call, info).(*types.Func)
+	if !ok || m.Pkg() == nil || m.Pkg().Path() != "encoding/json" || m.Name() != "Marshal" {
+		return name, nil, "the body is not return json.Marshal(v)"
+	}
+	t := info.TypeOf(call.Args[0])
+	if t == nil {
+		return name, nil, "the type of the marshalled value is unknown"
+	}
+	return name, t, ""
+}
+
 func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	defs := map[*types.Var][]ast.Expr{}
 	tuples := map[*types.Var]tupleDef{}
+	sets := map[*types.Var][]mapSet{}
+	funcs := map[string]funcSource{}
+	marshalers := map[string]types.Type{}
+	var badMarshalers []string
 	var calls []callSite
 	for _, p := range pkgs {
 		info := p.info
 		for _, f := range p.files {
+			var stack []ast.Node
 			ast.Inspect(f, func(n ast.Node) bool {
+				if n == nil {
+					stack = stack[:len(stack)-1]
+					return true
+				}
+				stack = append(stack, n)
 				switch n := n.(type) {
 				case *ast.AssignStmt:
+					recordMapSets(info, n, stack, sets)
 					if len(n.Lhs) == len(n.Rhs) {
 						for i, l := range n.Lhs {
 							if id, ok := l.(*ast.Ident); ok {
@@ -681,6 +796,12 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 				switch d := decl.(type) {
 				case *ast.FuncDecl:
 					if fn, _ := info.Defs[d.Name].(*types.Func); fn != nil && d.Body != nil {
+						funcs[funcKey(fn)] = funcSource{decl: d, info: info}
+						if name, t, fail := marshalerOf(d, fn, info); fail != "" {
+							badMarshalers = append(badMarshalers, fmt.Sprintf("%s (MarshalJSON of %s: %s)", relPosition(fset.Position(d.Pos())), name, fail))
+						} else if t != nil {
+							marshalers[name] = t
+						}
 						calls = walkCalls(p, fn, funcDisplay(fn), d.Body, calls)
 					}
 				case *ast.GenDecl:
@@ -702,11 +823,14 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	}
 
 	r := &printResolver{
-		fset:    fset,
-		defs:    defs,
-		tuples:  tuples,
-		sinks:   map[string]map[int]string{cliPrinterPrint: {0: ""}},
-		results: map[string]map[[2]int]string{},
+		fset:       fset,
+		defs:       defs,
+		maps:       &mapSources{defs: defs, sets: sets, funcs: funcs},
+		tuples:     tuples,
+		sinks:      map[string]map[int]string{cliPrinterPrint: {0: ""}, cliBaseOutput: {0: ""}},
+		results:    map[string]map[[2]int]string{},
+		writers:    map[string]map[int][]writerUse{},
+		writerSeen: map[string]bool{},
 	}
 	for changed := true; changed; {
 		r.changed = false
@@ -717,8 +841,27 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 			if c.sig != "" {
 				idx = r.sinks[c.sig]
 			}
-			if c.sinkIf || (c.callee == jsonEncoderEncode && isStdoutEncoder(c, defs)) {
+			if c.sinkIf {
 				idx = map[int]string{0: ""}
+			}
+			if c.callee == jsonEncoderEncode && len(c.call.Args) == 1 {
+				for _, w := range encoderWriters(c, defs) {
+					r.writeTo(c, w, writerUse{site: c, arg: c.call.Args[0]})
+				}
+			}
+			// A function that writes JSON to one of its parameters:
+			// what it writes is printed where the caller passes os.Stdout.
+			var writes []func()
+			for wi, uses := range r.writers[c.callee] {
+				if wi >= len(c.call.Args) {
+					continue
+				}
+				for _, u := range uses {
+					writes = append(writes, func() { r.writeTo(c, c.call.Args[wi], r.substitute(c, u)) })
+				}
+			}
+			for _, w := range writes {
+				w()
 			}
 			for i, kind := range idx {
 				if i < len(c.call.Args) {
@@ -748,6 +891,8 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 		changed = r.changed
 	}
 	a := r.out
+	a.marshalers = marshalers
+	a.unresolved = append(a.unresolved, badMarshalers...)
 	sort.Strings(a.unresolved)
 	a.unresolved = uniqueStrings(a.unresolved)
 	return a
@@ -799,14 +944,17 @@ type tupleDef struct {
 // printResolver follows a printed expression to the concrete types it can
 // hold, marking the functions that forward it to a printer.
 type printResolver struct {
-	fset     *token.FileSet
-	defs     map[*types.Var][]ast.Expr
-	tuples   map[*types.Var]tupleDef
-	sinks    map[string]map[int]string    // function (or function value) -> printed parameter -> kind
-	results  map[string]map[[2]int]string // function -> (function parameter, result) printed -> kind
-	changed  bool
-	out      *jsonSurface
-	litCount map[string]int
+	fset       *token.FileSet
+	defs       map[*types.Var][]ast.Expr
+	maps       *mapSources
+	tuples     map[*types.Var]tupleDef
+	sinks      map[string]map[int]string      // function (or function value) -> printed parameter -> kind
+	results    map[string]map[[2]int]string   // function -> (function parameter, result) printed -> kind
+	writers    map[string]map[int][]writerUse // function -> writer parameter -> the values written to it as JSON
+	writerSeen map[string]bool
+	changed    bool
+	out        *jsonSurface
+	litCount   map[string]int
 }
 
 func (r *printResolver) mark(key string, i int, kind string) {
@@ -830,7 +978,7 @@ func (r *printResolver) resolve(c callSite, e ast.Expr, depth int, kind string) 
 		return
 	}
 	if !types.IsInterface(t) {
-		r.out.add(r.fset, c, e, t, r.defs, r.litCount, kind)
+		r.out.add(r.fset, c, e, t, r.maps, r.litCount, kind)
 		return
 	}
 	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok && depth < 8 {
@@ -987,40 +1135,114 @@ func isInterfacePrint(fn *types.Func) bool {
 	return sig.Params().Len() == 1 && types.IsInterface(sig.Params().At(0).Type())
 }
 
-func isStdoutEncoder(c callSite, defs map[*types.Var][]ast.Expr) bool {
+// encoderWriters returns the writers the encoder of an Encode call was
+// made for by json.NewEncoder, directly or through a variable.
+func encoderWriters(c callSite, defs map[*types.Var][]ast.Expr) []ast.Expr {
 	sel, ok := ast.Unparen(c.call.Fun).(*ast.SelectorExpr)
 	if !ok {
-		return false
+		return nil
 	}
 	info := c.pkg.info
-	var check func(e ast.Expr, depth int) bool
-	check = func(e ast.Expr, depth int) bool {
+	var out []ast.Expr
+	var walk func(e ast.Expr, depth int)
+	walk = func(e ast.Expr, depth int) {
 		switch e := ast.Unparen(e).(type) {
 		case *ast.CallExpr:
 			var obj types.Object
 			if s, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr); ok {
 				obj = info.Uses[s.Sel]
 			}
-			fn, ok := obj.(*types.Func)
-			if !ok || funcKey(fn) != jsonNewEncoder || len(e.Args) != 1 {
-				return false
-			}
-			if s, ok := ast.Unparen(e.Args[0]).(*ast.SelectorExpr); ok {
-				v, ok := info.Uses[s.Sel].(*types.Var)
-				return ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stdout"
+			if fn, ok := obj.(*types.Func); ok && funcKey(fn) == jsonNewEncoder && len(e.Args) == 1 {
+				out = append(out, e.Args[0])
 			}
 		case *ast.Ident:
 			if v, ok := info.Uses[e].(*types.Var); ok && depth < 8 {
 				for _, x := range defs[v] {
-					if check(x, depth+1) {
-						return true
-					}
+					walk(x, depth+1)
 				}
 			}
 		}
-		return false
 	}
-	return check(sel.X, 0)
+	walk(sel.X, 0)
+	return out
+}
+
+// isOsStdout reports whether e is os.Stdout, directly or through a
+// variable assigned it.
+func isOsStdout(info *types.Info, defs map[*types.Var][]ast.Expr, e ast.Expr, depth int) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.SelectorExpr:
+		v, ok := info.Uses[e.Sel].(*types.Var)
+		return ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stdout"
+	case *ast.Ident:
+		if v, ok := info.Uses[e].(*types.Var); ok && depth < 8 {
+			for _, x := range defs[v] {
+				if isOsStdout(info, defs, x, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// writerUse is a value written as JSON to a writer: arg, evaluated in the
+// function of site.
+type writerUse struct {
+	site callSite
+	arg  ast.Expr
+}
+
+// writeTo records that use is written to the writer w, an argument of the
+// call c: printed when w is os.Stdout, and written to the writer
+// parameter of c's function when w is one, which its callers decide.
+func (r *printResolver) writeTo(c callSite, w ast.Expr, use writerUse) {
+	info := c.pkg.info
+	if isOsStdout(info, r.defs, w, 0) {
+		r.resolve(use.site, use.arg, 0, "")
+		return
+	}
+	id, ok := ast.Unparen(w).(*ast.Ident)
+	if !ok || c.fn == nil {
+		return
+	}
+	v, ok := info.Uses[id].(*types.Var)
+	if !ok || (c.lit != nil && litParamIndex(c.lit, info, v) >= 0) {
+		return
+	}
+	wi := paramIndex(c.fn, v)
+	if wi < 0 {
+		return
+	}
+	key := funcKey(c.fn)
+	seen := fmt.Sprintf("%s %d %d", key, wi, use.arg.Pos())
+	if r.writerSeen[seen] {
+		return
+	}
+	r.writerSeen[seen] = true
+	if r.writers[key] == nil {
+		r.writers[key] = map[int][]writerUse{}
+	}
+	r.writers[key][wi] = append(r.writers[key][wi], use)
+	r.changed = true
+}
+
+// substitute rewrites a use recorded in a callee for the call c: a value
+// that is a parameter of the callee is c's argument for it.
+func (r *printResolver) substitute(c callSite, u writerUse) writerUse {
+	id, ok := ast.Unparen(u.arg).(*ast.Ident)
+	if !ok {
+		return u
+	}
+	info := u.site.pkg.info
+	v, ok := info.Uses[id].(*types.Var)
+	if !ok || (u.site.lit != nil && litParamIndex(u.site.lit, info, v) >= 0) {
+		return u
+	}
+	if vi := paramIndex(u.site.fn, v); vi >= 0 && vi < len(c.call.Args) {
+		return writerUse{site: c, arg: c.call.Args[vi]}
+	}
+	return u
 }
 
 func paramIndex(fn *types.Func, v *types.Var) int {
@@ -1039,7 +1261,7 @@ func paramIndex(fn *types.Func, v *types.Var) int {
 	return -1
 }
 
-func (a *jsonSurface) add(fset *token.FileSet, c callSite, e ast.Expr, t types.Type, defs map[*types.Var][]ast.Expr, litCount map[string]int, kind string) {
+func (a *jsonSurface) add(fset *token.FileSet, c callSite, e ast.Expr, t types.Type, maps *mapSources, litCount map[string]int, kind string) {
 	if p, ok := t.(*types.Pointer); ok {
 		t = p.Elem()
 	}
@@ -1055,45 +1277,243 @@ func (a *jsonSurface) add(fset *token.FileSet, c callSite, e ast.Expr, t types.T
 	if kind == kindProto {
 		name = "proto3 JSON of " + name
 		r.proto = true
-	} else if lit := mapLiteralOf(e, c.pkg.info, defs); lit != nil {
+	} else if lit, fail := mapLiteralOf(e, c.pkg.info, maps); lit != nil {
 		key := c.pkg.path + " " + c.fnName
-		litCount[key]++
 		name = "map literal in " + c.fnName
+		if lit.from != "" {
+			key += " " + lit.from
+			name = "map from " + lit.from + " in " + c.fnName
+		}
+		litCount[key]++
 		if n := litCount[key]; n > 1 {
 			name += " #" + strconv.Itoa(n)
 		}
 		r.lit = lit
+	} else if fail != "" {
+		a.unresolved = append(a.unresolved, fmt.Sprintf("%s (%s in %s: %s)", r.pos, types.ExprString(e), c.fnName, fail))
+		return
 	}
 	if _, ok := a.byFile[file][name]; !ok {
 		a.byFile[file][name] = r
 	}
 }
 
-// mapLiteralOf returns the keys of a map composite literal with constant
-// string keys, printed directly or through a variable assigned only it.
-func mapLiteralOf(e ast.Expr, info *types.Info, defs map[*types.Var][]ast.Expr) *mapLiteral {
+// mapLiteralOf returns the keys of a printed map with constant string
+// keys (see mapSources.mapOf), or why a map it follows has other keys.
+func mapLiteralOf(e ast.Expr, info *types.Info, m *mapSources) (*mapLiteral, string) {
+	return m.mapOf(e, info, 0)
+}
+
+// mapSet is an assignment m[key] = value to a map variable.
+type mapSet struct {
+	key      string
+	dynamic  bool // the key is not a constant
+	typ      types.Type
+	optional bool // under an if, switch or loop the map's declaration is not in
+}
+
+// funcSource is the declaration of a function of a scanned package.
+type funcSource struct {
+	decl *ast.FuncDecl
+	info *types.Info
+}
+
+// mapSources is what mapLiteralOf follows: the assignments of variables,
+// the constant-key assignments to map variables, and the declared
+// functions of the scanned packages.
+type mapSources struct {
+	defs  map[*types.Var][]ast.Expr
+	sets  map[*types.Var][]mapSet
+	funcs map[string]funcSource
+}
+
+// recordMapSets records the assignments to an element of a map variable.
+func recordMapSets(info *types.Info, n *ast.AssignStmt, stack []ast.Node, sets map[*types.Var][]mapSet) {
+	if n.Tok != token.ASSIGN || len(n.Lhs) != len(n.Rhs) {
+		return
+	}
+	for i, l := range n.Lhs {
+		ix, ok := ast.Unparen(l).(*ast.IndexExpr)
+		if !ok {
+			continue
+		}
+		id, ok := ast.Unparen(ix.X).(*ast.Ident)
+		if !ok {
+			continue
+		}
+		v, ok := info.Uses[id].(*types.Var)
+		if !ok {
+			continue
+		}
+		if _, ok := v.Type().Underlying().(*types.Map); !ok {
+			continue
+		}
+		set := mapSet{typ: info.TypeOf(n.Rhs[i])}
+		if tv := info.Types[ix.Index]; tv.Value != nil && tv.Value.Kind() == constant.String {
+			set.key = constant.StringVal(tv.Value)
+		} else {
+			set.dynamic = true
+		}
+		for _, s := range stack {
+			switch s.(type) {
+			case *ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.ForStmt, *ast.RangeStmt:
+				if s.Pos() > v.Pos() {
+					set.optional = true
+				}
+			}
+		}
+		sets[v] = append(sets[v], set)
+	}
+}
+
+// mapOf returns the keys of a map with string keys that e evaluates to: a
+// composite literal, a variable assigned once a literal, a make or a call,
+// with the constant-key assignments to it, or the result of a function of
+// a scanned package. It returns a reason when it follows a map whose keys
+// it cannot name, and neither when e is no map it follows.
+func (m *mapSources) mapOf(e ast.Expr, info *types.Info, depth int) (*mapLiteral, string) {
+	if depth > 8 {
+		return nil, "nested too deep"
+	}
 	e = ast.Unparen(e)
 	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
 		e = ast.Unparen(u.X)
 	}
-	if id, ok := e.(*ast.Ident); ok {
-		v, ok := info.Uses[id].(*types.Var)
-		if !ok || len(defs[v]) != 1 {
-			return nil
+	if t := info.TypeOf(e); t == nil || !stringKeyedMap(t) {
+		return nil, ""
+	}
+	switch x := e.(type) {
+	case *ast.CompositeLit:
+		return compositeKeys(x, info), ""
+	case *ast.Ident:
+		v, ok := info.Uses[x].(*types.Var)
+		if !ok || len(m.defs[v]) != 1 {
+			return nil, ""
 		}
-		e = ast.Unparen(defs[v][0])
+		var lit *mapLiteral
+		var fail string
+		switch d := ast.Unparen(m.defs[v][0]).(type) {
+		case *ast.CompositeLit:
+			lit = compositeKeys(d, info)
+		case *ast.CallExpr:
+			if b, ok := calledObject(d, info).(*types.Builtin); ok && b.Name() == "make" {
+				lit = &mapLiteral{}
+			} else {
+				lit, fail = m.mapOf(d, info, depth+1)
+			}
+		}
+		if lit == nil {
+			return nil, fail
+		}
+		return m.withSets(lit, v)
+	case *ast.CallExpr:
+		fn, ok := calledObject(x, info).(*types.Func)
+		if !ok {
+			return nil, ""
+		}
+		src, ok := m.funcs[funcKey(fn)]
+		if !ok {
+			return nil, ""
+		}
+		if sig, _ := fn.Type().(*types.Signature); sig == nil || sig.Results().Len() != 1 {
+			return nil, ""
+		}
+		lit, fail := m.returned(src, depth+1)
+		if lit == nil {
+			return nil, "the map " + funcDisplay(fn) + " returns: " + fail
+		}
+		lit.from = funcDisplay(fn)
+		return lit, ""
 	}
-	cl, ok := e.(*ast.CompositeLit)
+	return nil, ""
+}
+
+// withSets adds to lit the keys assigned to the map variable v.
+func (m *mapSources) withSets(lit *mapLiteral, v *types.Var) (*mapLiteral, string) {
+	for _, s := range m.sets[v] {
+		if s.dynamic {
+			return nil, "an element of " + v.Name() + " is set with a key that is not a constant"
+		}
+		if i := slices.Index(lit.keys, s.key); i >= 0 {
+			lit.optional[i] = lit.optional[i] && s.optional
+			continue
+		}
+		lit.keys = append(lit.keys, s.key)
+		lit.types = append(lit.types, s.typ)
+		lit.optional = append(lit.optional, s.optional)
+	}
+	return lit, ""
+}
+
+// returned merges the maps the return statements of src return: a key
+// is optional unless every return sets it unconditionally.
+func (m *mapSources) returned(src funcSource, depth int) (*mapLiteral, string) {
+	var rets []*ast.ReturnStmt
+	ast.Inspect(src.decl.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			rets = append(rets, n)
+		}
+		return true
+	})
+	var lits []*mapLiteral
+	for _, ret := range rets {
+		if len(ret.Results) != 1 {
+			return nil, "a return without its value"
+		}
+		if id, ok := ast.Unparen(ret.Results[0]).(*ast.Ident); ok {
+			if _, ok := src.info.Uses[id].(*types.Nil); ok {
+				continue
+			}
+		}
+		lit, fail := m.mapOf(ret.Results[0], src.info, depth)
+		if lit == nil {
+			if fail == "" {
+				fail = "a returned map that is no literal, make or local variable assigned once"
+			}
+			return nil, fail
+		}
+		lits = append(lits, lit)
+	}
+	if len(lits) == 0 {
+		return nil, "no returned map"
+	}
+	out := &mapLiteral{}
+	for _, lit := range lits {
+		for i, k := range lit.keys {
+			if j := slices.Index(out.keys, k); j >= 0 {
+				out.optional[j] = out.optional[j] || lit.optional[i]
+				continue
+			}
+			out.keys = append(out.keys, k)
+			out.types = append(out.types, lit.types[i])
+			out.optional = append(out.optional, lit.optional[i])
+		}
+	}
+	for j, k := range out.keys {
+		for _, lit := range lits {
+			if !slices.Contains(lit.keys, k) {
+				out.optional[j] = true
+			}
+		}
+	}
+	return out, ""
+}
+
+func stringKeyedMap(t types.Type) bool {
+	mt, ok := t.Underlying().(*types.Map)
 	if !ok {
-		return nil
+		return false
 	}
-	m, ok := info.TypeOf(cl).Underlying().(*types.Map)
-	if !ok {
-		return nil
-	}
-	if b, ok := m.Key().Underlying().(*types.Basic); !ok || b.Info()&types.IsString == 0 {
-		return nil
-	}
+	b, ok := mt.Key().Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
+}
+
+// compositeKeys returns the keys of a map composite literal, or nil when
+// a key is not a constant string.
+func compositeKeys(cl *ast.CompositeLit, info *types.Info) *mapLiteral {
 	lit := &mapLiteral{}
 	for _, el := range cl.Elts {
 		kv, ok := el.(*ast.KeyValueExpr)
@@ -1106,8 +1526,20 @@ func mapLiteralOf(e ast.Expr, info *types.Info, defs map[*types.Var][]ast.Expr) 
 		}
 		lit.keys = append(lit.keys, constant.StringVal(tv.Value))
 		lit.types = append(lit.types, info.TypeOf(kv.Value))
+		lit.optional = append(lit.optional, false)
 	}
 	return lit
+}
+
+// calledObject is the function or builtin a call names.
+func calledObject(call *ast.CallExpr, info *types.Info) types.Object {
+	switch fun := ast.Unparen(call.Fun).(type) {
+	case *ast.SelectorExpr:
+		return info.Uses[fun.Sel]
+	case *ast.Ident:
+		return info.Uses[fun]
+	}
+	return nil
 }
 
 func relPosition(p token.Position) string {
@@ -1139,9 +1571,11 @@ func surfaceTypeString(t types.Type) string {
 // jsonShaper describes the JSON encoding/json writes for a Go type: named
 // struct types by name, each expanded once in the file's type section.
 type jsonShaper struct {
-	structs map[string]*types.Struct
-	queue   []string
-	inline  map[*types.Named]bool
+	marshalers map[string]types.Type // see jsonSurface.marshalers
+	marshaling map[string]bool       // the marshalers being shaped
+	structs    map[string]*types.Struct
+	queue      []string
+	inline     map[*types.Named]bool
 }
 
 func (s *jsonShaper) shape(t types.Type) string {
@@ -1152,6 +1586,11 @@ func (s *jsonShaper) shape(t types.Type) string {
 			return "string(time)"
 		}
 		if hasMethod(n, "MarshalJSON") {
+			if mt, ok := s.marshalers[name]; ok && !s.marshaling[name] {
+				s.marshaling[name] = true
+				defer delete(s.marshaling, name)
+				return s.shape(mt)
+			}
 			return "json(" + name + ")"
 		}
 		if hasMethod(n, "MarshalText") {
@@ -1292,7 +1731,7 @@ func (a *jsonSurface) render(file string, listed []string, tags []string) string
 		b.WriteString("print " + name + "\n")
 	}
 	b.WriteString("\n")
-	s := &jsonShaper{structs: map[string]*types.Struct{}, inline: map[*types.Named]bool{}}
+	s := &jsonShaper{marshalers: a.marshalers, marshaling: map[string]bool{}, structs: map[string]*types.Struct{}, inline: map[*types.Named]bool{}}
 	printed := a.byFile[file]
 	for _, name := range listed {
 		r, ok := printed[name]
@@ -1307,6 +1746,9 @@ func (a *jsonSurface) render(file string, listed []string, tags []string) string
 			parts := make([]string, len(r.lit.keys))
 			for i, k := range r.lit.keys {
 				parts[i] = k + " " + s.shape(r.lit.types[i])
+				if r.lit.optional[i] {
+					parts[i] += " optional"
+				}
 			}
 			b.WriteString("result " + name + ": {" + strings.Join(parts, ", ") + "}\n")
 			continue
@@ -1430,4 +1872,230 @@ func uniqueStrings(in []string) []string {
 		}
 	}
 	return out
+}
+
+// fixtureFakes are stand-ins for the standard library and pkg/cli, enough
+// for the analyzer to recognise os.Stdout, encoding/json and the printers.
+var fixtureFakes = []fixtureSource{
+	{"io", `package io
+type Writer interface{ Write(p []byte) (int, error) }`},
+	{"os", `package os
+type File struct{}
+func (*File) Write(p []byte) (int, error) { return len(p), nil }
+var Stdout, Stderr = &File{}, &File{}`},
+	{"encoding/json", `package json
+import "io"
+type Encoder struct{ w io.Writer }
+func NewEncoder(w io.Writer) *Encoder { return &Encoder{w: w} }
+func (*Encoder) SetIndent(prefix, indent string) {}
+func (*Encoder) Encode(v any) error { return nil }
+func Marshal(v any) ([]byte, error) { return nil, nil }`},
+	{surfaceModulePath + "/pkg/cli", `package cli
+type Printer struct{}
+func (*Printer) Print(v any) error { return nil }
+type BaseCommand struct{ printer *Printer }
+func (b *BaseCommand) Output(v any) error { return b.printer.Print(v) }`},
+}
+
+type fixtureSource struct {
+	path, src string
+}
+
+// fixtureSurface type-checks the fake packages, then the command packages
+// given (paths below pkg/cli/commands), and runs collectPrints on the
+// command packages alone, as analyzeJSONSurface does.
+func fixtureSurface(t *testing.T, cmds ...fixtureSource) *jsonSurface {
+	t.Helper()
+	fset := token.NewFileSet()
+	checked := map[string]*types.Package{}
+	imp := importerFunc(func(path string) (*types.Package, error) {
+		if p, ok := checked[path]; ok {
+			return p, nil
+		}
+		return nil, fmt.Errorf("fixture has no package %s", path)
+	})
+	var out []*checkedPackage
+	check := func(s fixtureSource) *checkedPackage {
+		f, err := parser.ParseFile(fset, s.path+"/fixture.go", s.src, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp := &checkedPackage{path: s.path, files: []*ast.File{f}, info: &types.Info{
+			Types: map[ast.Expr]types.TypeAndValue{},
+			Defs:  map[*ast.Ident]types.Object{},
+			Uses:  map[*ast.Ident]types.Object{},
+		}}
+		conf := types.Config{Importer: imp}
+		p, err := conf.Check(s.path, fset, cp.files, cp.info)
+		if err != nil {
+			t.Fatalf("type-check fixture %s: %v", s.path, err)
+		}
+		checked[s.path] = p
+		return cp
+	}
+	for _, s := range fixtureFakes {
+		check(s)
+	}
+	for _, s := range cmds {
+		s.path = surfaceCLIPackage + "/" + s.path
+		out = append(out, check(s))
+	}
+	return collectPrints(fset, out)
+}
+
+type importerFunc func(path string) (*types.Package, error)
+
+func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
+
+// fixtureRender renders the golden of fixture package pkg with every
+// printed result listed, without the header.
+func fixtureRender(a *jsonSurface, pkg string) string {
+	file := pkg + ".golden"
+	return shapeSection(a.render(file, sortedKeys(a.byFile[file]), nil))
+}
+
+// TestCollectPrints_BaseCommandOutput: a value passed to
+// (*cli.BaseCommand).Output is printed.
+func TestCollectPrints_BaseCommandOutput(t *testing.T) {
+	a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import "` + surfaceModulePath + `/pkg/cli"
+type result struct {
+	Name string ` + "`json:\"name\"`" + `
+}
+func run(b *cli.BaseCommand) error { return b.Output(result{}) }`})
+	if len(a.unresolved) > 0 {
+		t.Fatalf("unresolved: %v", a.unresolved)
+	}
+	got := fixtureRender(a, "fx")
+	want := "result pkg/cli/commands/fx.result: pkg/cli/commands/fx.result"
+	if !strings.Contains(got, want) || !strings.Contains(got, "name string") {
+		t.Fatalf("the value given to BaseCommand.Output is not listed:\n%s", got)
+	}
+}
+
+// TestCollectPrints_WriterParameter: JSON written to a writer parameter is
+// printed where a caller passes os.Stdout, and only there.
+func TestCollectPrints_WriterParameter(t *testing.T) {
+	a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import (
+	"encoding/json"
+	"io"
+	"os"
+)
+type shown struct{ A string ` + "`json:\"a\"`" + ` }
+type hidden struct{ B string ` + "`json:\"b\"`" + ` }
+type deep struct{ C string ` + "`json:\"c\"`" + ` }
+type direct struct{ D string ` + "`json:\"d\"`" + ` }
+func encodeJSON(w io.Writer, v interface{}) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+func writeDirect(w io.Writer) error { return json.NewEncoder(w).Encode(direct{}) }
+func through(w io.Writer, v any) error { return encodeJSON(w, v) }
+func show() error { return encodeJSON(os.Stdout, shown{}) }
+func log() error { return encodeJSON(os.Stderr, hidden{}) }
+func showDeep() error {
+	out := os.Stdout
+	return through(out, deep{})
+}
+func showDirect() error { return writeDirect(os.Stdout) }`})
+	if len(a.unresolved) > 0 {
+		t.Fatalf("unresolved: %v", a.unresolved)
+	}
+	got := sortedKeys(a.byFile["fx.golden"])
+	want := []string{"pkg/cli/commands/fx.deep", "pkg/cli/commands/fx.direct", "pkg/cli/commands/fx.shown"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("printed results through a writer parameter:\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// TestShape_ReturnedMap: a printed map built by a function is followed into
+// it; keys set under an if are optional, and a map with a key that is not a
+// constant is reported as unresolved.
+func TestShape_ReturnedMap(t *testing.T) {
+	a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import "` + surfaceModulePath + `/pkg/cli"
+type detail struct {
+	ID   int
+	Cert string
+	Tags []string
+}
+func buildOutput(d *detail) map[string]interface{} {
+	output := map[string]interface{}{
+		"id": d.ID,
+	}
+	if d.Cert != "" {
+		output["cert"] = d.Cert
+	}
+	output["tags"] = d.Tags
+	return output
+}
+func buildDynamic(d *detail) map[string]interface{} {
+	output := map[string]interface{}{"id": d.ID}
+	for _, tag := range d.Tags {
+		output[tag] = true
+	}
+	return output
+}
+func runGet(b *cli.BaseCommand, d *detail) error {
+	output := buildOutput(d)
+	return b.Output(output)
+}
+func runDynamic(b *cli.BaseCommand, d *detail) error { return b.Output(buildDynamic(d)) }`})
+	got := fixtureRender(a, "fx")
+	want := "result map from buildOutput in runGet: {id number, cert string optional, tags array of string}"
+	if !strings.Contains(got, want) {
+		t.Fatalf("the map buildOutput returns is not followed; want %q in:\n%s", want, got)
+	}
+	if strings.Contains(got, "runDynamic") {
+		t.Fatalf("a map with a dynamic key is listed:\n%s", got)
+	}
+	if len(a.unresolved) != 1 || !strings.Contains(a.unresolved[0], "buildDynamic") {
+		t.Fatalf("unresolved = %q, want the map buildDynamic returns", a.unresolved)
+	}
+}
+
+// TestShape_Marshaler: a MarshalJSON of a scanned package that returns
+// json.Marshal(v) is shaped as the static type of v; any other MarshalJSON
+// there is reported as unresolved.
+func TestShape_Marshaler(t *testing.T) {
+	a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import (
+	"encoding/json"
+	"` + surfaceModulePath + `/pkg/cli"
+)
+type document struct {
+	State string ` + "`json:\"state\"`" + `
+}
+type Result struct{ state string }
+func (r *Result) document() document { return document{State: r.state} }
+func (r *Result) MarshalJSON() ([]byte, error) { return json.Marshal(r.document()) }
+type seconds int64
+func (s seconds) text() string { return "" }
+func (s seconds) MarshalJSON() ([]byte, error) { return json.Marshal(s.text()) }
+type opaque struct{}
+func (opaque) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(1)
+	return b, err
+}
+type item struct {
+	At    seconds ` + "`json:\"at\"`" + `
+	Other opaque  ` + "`json:\"other\"`" + `
+}
+func runStatus(b *cli.BaseCommand) error { return b.Output(&Result{}) }
+func runItem(b *cli.BaseCommand) error { return b.Output(item{}) }`})
+	got := fixtureRender(a, "fx")
+	for _, want := range []string{
+		"result pkg/cli/commands/fx.Result: pkg/cli/commands/fx.document",
+		"  state string",
+		"  at string",
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Fatalf("want %q in:\n%s", want, got)
+		}
+	}
+	if len(a.unresolved) != 1 || !strings.Contains(a.unresolved[0], "MarshalJSON of pkg/cli/commands/fx.opaque") {
+		t.Fatalf("unresolved = %q, want the MarshalJSON of opaque", a.unresolved)
+	}
 }
