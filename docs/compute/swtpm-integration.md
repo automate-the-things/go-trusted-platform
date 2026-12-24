@@ -22,16 +22,17 @@ The QEMU orchestrator now automatically provisions and manages software TPM (swt
 `Create` sources the swtpm in `provisionVTPM` (`pkg/compute/qemu.go`):
 
 - **vTPM generator configured**: the VM gets the profile's `pkg/vtpm` bundle
-  (looked up, or generated on first use), with a CA-issued EK. State lives in
+  (looked up, or generated on first use), with a CA-issued EK when the vTPM
+  service has a CA. State lives in
   `{bundle StoragePath}/tpm/` and the socket is the bundle's `SocketPath`.
-- **No generator**: the VM gets an anonymous swtpm in `{workDir}/tpm/` with no
-  EK identity, and a warning is logged. A profile that carries `EKCert` or
-  `EKSerial` fails with `ErrVTPMIdentityRequired` instead.
+- **No generator**: `Create` fails with `ErrVTPMIdentityRequired` and starts no
+  process. There is no swtpm without a bundle. A VM created with its TPM
+  disabled needs no generator.
 
 ### Lifecycle Flow
 
 ```
-Create VM → Initialize swtpm → Create TPM State
+Create VM → Look up or generate the vTPM bundle → Open its swtpm
                 ↓
 Start VM → Start swtpm → Wait for Socket → Start QEMU
                 ↓
@@ -39,31 +40,31 @@ VM Running → swtpm Running
                 ↓
 Stop VM → VM Exits → Auto-stop swtpm
                 ↓
-Delete VM → Cleanup swtpm → Remove TPM State
+Delete VM → Stop swtpm → Remove VM work directory (bundle is kept)
 ```
 
 ## Features
 
 ### Automatic TPM Provisioning
 
-- **Unique TPM per VM**: Each VM instance gets its own isolated swtpm instance
+- **One TPM per profile**: Each device profile has its own vTPM bundle. VMs of the same profile share that bundle, its state and its socket
 - **Persistent State**: TPM state is preserved across VM restarts
-- **Automatic Initialization**: First boot initializes TPM state with `swtpm_setup`
-- **State Reuse**: Subsequent boots reuse existing TPM state
+- **Automatic Initialization**: Generating the bundle initializes TPM state with `swtpm_setup`
+- **State Reuse**: Later VMs and boots of the profile reuse the bundle's TPM state
 
 ### TPM Configuration
 
-Default swtpm configuration (anonymous swtpm; a vTPM bundle uses its own paths):
+swtpm configuration (`{bundle}` is the bundle's `StoragePath`):
 - **TPM Version**: TPM 2.0
 - **PCR Banks**: SHA-256 (default)
 - **Socket Mode**: QEMU mode (--ctrl socket)
-- **State Directory**: `{workDir}/tpm/`
-- **Socket Path**: `{workDir}/tpm/swtpm.sock`
+- **State Directory**: `{bundle}/tpm/`
+- **Socket Path**: `{bundle}/tpm/swtpm.sock`
 
 ### Lifecycle Management
 
 #### Creation
-- Creates TPM state directory
+- Looks up the profile's vTPM bundle, or generates it
 - Initializes TPM state if not present
 - Configures QEMU to use TPM socket
 
@@ -79,8 +80,8 @@ Default swtpm configuration (anonymous swtpm; a vTPM bundle uses its own paths):
 
 #### Deletion
 - Ensures swtpm is stopped
-- Removes TPM state directory
-- Cleans up all VM resources
+- Removes the VM's work directory
+- Keeps the profile's vTPM bundle and its TPM state
 
 ## Usage
 
@@ -91,12 +92,18 @@ Default swtpm configuration (anonymous swtpm; a vTPM bundle uses its own paths):
 config := DefaultOrchestratorConfig(ComputeTypeVM)
 orch, err := NewQEMUOrchestrator(config, logger)
 
+// A VM with a TPM needs a vTPM generator; ca issues the EK certificates
+service, err := vtpm.NewService(vtpmConfig, logger, ca)
+generator, err := vtpm.NewGenerator(nil, service, logger)
+orch.SetVTPMGenerator(generator)
+
 // Create VM with automatic TPM
 profile := &entities.DeviceProfile{
+    ID:   1,
     Name: "my-vm",
 }
 instance, err := orch.Create(ctx, profile)
-// TPM is automatically created and initialized
+// The profile's vTPM bundle is generated on first use
 
 // Start VM - swtpm starts automatically
 err = orch.Start(ctx, instance.ID)
@@ -105,7 +112,7 @@ err = orch.Start(ctx, instance.ID)
 // Stop VM - swtpm stops automatically
 err = orch.Stop(ctx, instance.ID)
 
-// Delete VM - TPM state is cleaned up
+// Delete VM - the vTPM bundle is kept
 err = orch.Delete(ctx, instance.ID)
 ```
 
@@ -125,23 +132,18 @@ which the daemon sets from a CreateVM request carrying `tpm.enabled: false`
 (`platformctl compute create --tpm=false`). `CreateWithSpec` sets
 `TPMEnabled: !spec.DisableTPM` and, when it is enabled, provisions the TPM
 before it returns; plain `Create` is `CreateWithSpec` with an empty `VMSpec`,
-so it always gets a TPM. `Start` launches swtpm whenever the
+so it always asks for a TPM and is refused without a vTPM generator. `Start` launches swtpm whenever the
 instance holds one, so setting `instance.Config.TPMEnabled = false` after
 `Create` has no effect.
 
 ## Implementation Details
 
-### createSWTPM Helper
+### provisionVTPM
 
-```go
-func (o *QEMUOrchestrator) createSWTPM(ctx context.Context, instanceID, workDir string) (tpmEmulator, error)
-```
-
-Creates and initializes an swtpm instance:
-1. Creates `{workDir}/tpm/` directory
-2. Configures swtpm with QEMU mode enabled
-3. Initializes TPM state using `swtpm_setup`
-4. Returns configured swtpm instance
+`provisionVTPM` (`pkg/compute/qemu.go`) gives an instance its swtpm:
+1. Refuses with `ErrVTPMIdentityRequired` when no vTPM generator is configured
+2. Looks up the profile's bundle, or generates it
+3. Opens an swtpm on the bundle's state with QEMU mode enabled
 
 ### Start Sequence
 
@@ -176,12 +178,8 @@ Background goroutine that monitors VM exit:
 with in-memory fakes through the orchestrator's `emulatorFor` and
 `createDisk` seams, so the tests need none of the binaries and never skip:
 
-- `TestQEMUOrchestrator_SWTPM_Create`: TPM state, socket metadata, disk, Delete
 - `TestQEMUOrchestrator_SWTPM_DeleteStopsRunningSWTPM`: Delete stops swtpm
-- `TestQEMUOrchestrator_SWTPM_CreateHelper`: state reuse without re-initializing
-- `TestQEMUOrchestrator_SWTPM_CreateHelperErrors`: open, setup and directory failures
-- `TestQEMUOrchestrator_SWTPM_MultipleInstances`: one socket and state directory per VM
-- `TestQEMUOrchestrator_SWTPM_StatePermissions`: owner rwx on the state directory
+- `TestQEMUOrchestrator_SWTPM_MultipleInstances`: one socket and state directory per profile
 - `TestQEMUOrchestrator_SWTPM_CleanupOnError`: no instance kept after a failure
 - `TestQEMUOrchestrator_SWTPM_Bundle`: a VM boots against its profile's vTPM bundle
 
@@ -192,7 +190,7 @@ make test-pkg PKG=./pkg/compute/ TESTFLAGS=-run=TestQEMUOrchestrator_SWTPM
 ### Integration Tests
 
 `test/integration/vtpm/qemu_swtpm_test.go` creates and deletes a VM with
-the real swtpm_setup, qemu-img and OVMF firmware. It runs in the
+a vTPM generator and the real swtpm_setup, qemu-img and OVMF firmware. It runs in the
 devcontainer, and a missing binary fails it:
 
 ```bash
@@ -242,7 +240,7 @@ This creates a TPM 2.0 device at `/dev/tpm0` inside the guest VM.
 
 ### State Files
 
-TPM state is stored in `{workDir}/tpm/`:
+TPM state is stored in the bundle, in `{bundle}/tpm/`:
 - `tpm2-00.permall` - Permanent state
 - `.lock` - Lock file
 - `swtpm.sock` - Unix socket (ephemeral)
@@ -271,13 +269,13 @@ path in the QEMU config and in `Metadata["tpm_socket"]`.
 ## Security Considerations
 
 ### Isolation
-- Each VM has isolated TPM state
-- Unique socket per instance
-- State directory permissions: 0755 (world-readable, owner-writable)
+- Each device profile has isolated TPM state
+- Unique socket per profile
+- State directory permissions: 0700 (owner only)
 
 ### State Protection
 - TPM state survives VM restarts
-- State is deleted only on explicit VM deletion
+- TPM state survives VM deletion: it belongs to the profile's vTPM bundle
 - Lock files prevent concurrent access
 
 ### QEMU Mode
@@ -289,7 +287,7 @@ path in the QEMU config and in `Metadata["tpm_socket"]`.
 
 ### swtpm not starting
 - Check if swtpm is installed: `which swtpm`
-- Check logs: `swtpm.log` beside the socket (`$TMPDIR/swtpm-*/` when relocated, else `{workDir}/tpm/`)
+- Check logs: `swtpm.log` beside the socket (`$TMPDIR/swtpm-*/` when relocated, else `{bundle}/tpm/`)
 - Verify state directory permissions
 
 ### Socket not ready

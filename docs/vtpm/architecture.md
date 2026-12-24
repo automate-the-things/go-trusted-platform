@@ -360,18 +360,11 @@ enabled for the instance:
 - **Generator present** — always route through it (`GetByProfile` →
   `GenerateForProfile`). This yields a profile-bound bundle in every case, and
   a CA-issued EK certificate whenever the vTPM service was constructed with a
-  CA. This is strictly better than the previous anonymous swtpm.
-- **Generator absent, and the profile requires a hardware-rooted identity** —
-  the orchestrator fails closed with the typed
-  `compute.ErrVTPMIdentityRequired`. A profile is treated as requiring a
-  CA-issued identity when Secure Boot is enabled for the instance, or the
-  profile carries a prestaged `EKCert` / `EKSerial`. The VM is **not** booted
-  with an anonymous swtpm — silently degrading a profile's attestation contract
-  is forbidden.
-- **Generator absent, and the profile does not require an identity** — the
-  orchestrator falls back to a local, identity-less swtpm so dev/test VMs stay
-  bootable, and logs a loud warning that the VM has no CA-issued EK identity.
-  This fallback is explicit and logged, never silent.
+  CA.
+- **Generator absent** — the orchestrator fails closed with the typed
+  `compute.ErrVTPMIdentityRequired`, whatever the profile carries, and starts no
+  process. There is no identity-less swtpm to fall back to: a VM without a vTPM
+  must ask for that, with `VMSpec.DisableTPM`.
 
 ## Export Archive Format
 
