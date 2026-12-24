@@ -100,6 +100,7 @@ func TestCreateProfileFromTemplate_CallerTenant_GRPC(t *testing.T) {
 			require.Equal(t, tt.want, status.Code(err), "%v", err)
 			if err == nil {
 				require.NotNil(t, resp.GetProfile().GetBmc())
+				assert.Equal(t, "bmc.example.com", resp.GetProfile().GetBmc().GetAddress())
 				assert.Empty(t, resp.GetProfile().GetBmc().GetPassword())
 			}
 			tt.assertStored(t, svcs, resp.GetProfile().GetId())
