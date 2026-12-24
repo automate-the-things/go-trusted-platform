@@ -40,8 +40,15 @@ func newTestTemplateHandler() (*TemplateHandler, *mockProfileService) {
 		logger:         logging.DefaultLogger(),
 		responseWriter: &mockResponseWriter{},
 		profileService: profileSvc,
+		caller:         anyTenantCaller,
 	}
 	return handler, profileSvc
+}
+
+// anyTenantCaller resolves every request to a caller that may use any
+// tenant's templates, for the tests that are not about the caller.
+func anyTenantCaller(context.Context) device.TemplateCaller {
+	return device.TemplateCaller{Unrestricted: true}
 }
 
 // assignRequest performs a POST against the assignment handler with the

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
@@ -71,6 +72,35 @@ func TestTemplateHandler_CreateProfileFromTemplate_CallerTenant(t *testing.T) {
 				return
 			}
 			assert.Equal(t, 1, count)
+		})
+	}
+}
+
+// TestTemplateHandler_CreateProfileFromTemplate_NoCaller verifies a request
+// that carries no token and no session, and a handler with no resolver, use no
+// template and store nothing.
+func TestTemplateHandler_CreateProfileFromTemplate_NoCaller(t *testing.T) {
+	resolvers := map[string]func(context.Context) device.TemplateCaller{
+		"no token or session":                   SessionTemplateCaller("tenant-system"),
+		"no token, session or operating tenant": SessionTemplateCaller(""),
+		"no resolver":                           nil,
+	}
+	for name, resolver := range resolvers {
+		t.Run(name, func(t *testing.T) {
+			h, templates, profiles := newServiceTemplateHandler(t)
+			h.caller = resolver
+			ctx := context.Background()
+			require.NoError(t, templates.Save(ctx, &entities.DeviceTemplate{
+				ID: 7302, TenantID: "tenant-a", Name: "bare-metal", Role: entities.DeviceRoleWorker,
+			}))
+
+			rec := serveTemplateRoute(h.CreateProfileFromTemplate, http.MethodPost,
+				"/t/{id}/create-profile", "/t/7302/create-profile", `{}`)
+
+			assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			count, err := profiles.Count(ctx)
+			require.NoError(t, err)
+			assert.Zero(t, count, "a refused create stores nothing")
 		})
 	}
 }
