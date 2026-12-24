@@ -173,6 +173,46 @@ func TestExportSink_OverwriteKeepsTheOwner(t *testing.T) {
 	}
 }
 
+// TestExportSink_RefusedACLWritesInPlace shows that the old file itself is
+// written, and so keeps its ACL, where the ACL cannot be copied, and that the
+// new archive is still closed to others at that point.
+func TestExportSink_RefusedACLWritesInPlace(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "out.tar.gz")
+	require.NoError(t, os.WriteFile(output, []byte("old-archive"), 0o600))
+	require.NoError(t, os.Chmod(output, 0o640))
+	before, err := os.Stat(output)
+	require.NoError(t, err)
+	sink, err := openSinkAt(output, true)
+	require.NoError(t, err)
+	calls := 0
+	sink.copyACL = func(from, to string) error {
+		calls++
+		assert.Equal(t, sink.dest, from)
+		assert.Equal(t, sink.file.Name(), to)
+		info, err := os.Stat(to)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "opened before the ACL was set")
+		return &os.PathError{Op: "set ACL", Path: to, Err: syscall.EPERM}
+	}
+	_, err = sink.file.WriteString("new")
+	require.NoError(t, err)
+
+	size, err := sink.commit()
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), size)
+	assert.Equal(t, 1, calls)
+	data, err := os.ReadFile(output)
+	require.NoError(t, err)
+	assert.Equal(t, "new", string(data))
+	after, err := os.Stat(output)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o640), after.Mode().Perm())
+	assert.True(t, os.SameFile(before, after), "the old file was replaced")
+	requireOnlyEntry(t, dir, "out.tar.gz")
+}
+
 // TestExportSink_UnreadableArchiveKeepsTheOldOne shows that the old archive
 // keeps its bytes when it has to be written in place and the new archive
 // cannot be opened for reading.
