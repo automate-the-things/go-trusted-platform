@@ -836,6 +836,37 @@ func TestGeneralErrors_ExplicitCodeDecidesBeforeText(t *testing.T) {
 			}
 		}
 	}
+	// An explicit code decides before the embedded-type and Unimplemented
+	// checks and before any text; an explicit Unknown or Internal is 500
+	// whatever its text reads (#3508).
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"sdk unavailable wrapping grpc unimplemented": {
+			sdkerrors.Wrap(status.Error(codes.Unimplemented, "no such verb"), sdkerrors.CodeUnavailable, "iam.user", "down"),
+			http.StatusServiceUnavailable,
+		},
+		"grpc unknown with a not found text":  {status.Error(codes.Unknown, "leader not found"), http.StatusInternalServerError},
+		"sdk unknown with a not found text":   {sdkerrors.New(sdkerrors.CodeUnknown, "iam.user", "leader not found"), http.StatusInternalServerError},
+		"store internal with an invalid text": {quicbaassdk.NewDatabaseError(quicbaassdk.ErrInternal, "iam.kv.get", "invalid shard map"), http.StatusInternalServerError},
+		"grpc already exists":                 {status.Error(codes.AlreadyExists, "user already exists"), http.StatusConflict},
+		"store conflict":                      {quicbaassdk.NewDatabaseError(quicbaassdk.ErrConflict, "iam.kv.put", "already exists"), http.StatusConflict},
+		"grpc permission denied":              {status.Error(codes.PermissionDenied, "permission denied"), http.StatusForbidden},
+		"grpc unauthenticated":                {status.Error(codes.Unauthenticated, "unauthenticated"), http.StatusUnauthorized},
+	} {
+		for writerName, write := range writers {
+			t.Run(name+" through "+writerName, func(t *testing.T) {
+				handlers := NewIAMHandlers(newTestLogger(), nil, &mockPEPClient{}, response.NewResponseWriter(newTestLogger(), nil))
+				rec := httptest.NewRecorder()
+				write(handlers, rec, httptest.NewRequest(http.MethodGet, "/api/v1/iam/tenants/tenant-a/users/u1", nil), tc.err)
+				assert.Equal(t, tc.status, rec.Code)
+				var body restwire.WebServiceResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				assert.Equal(t, tc.status, body.Code)
+			})
+		}
+	}
 }
 
 // TestAppErrors_StoreErrorClassified: a bare store error of the embedded

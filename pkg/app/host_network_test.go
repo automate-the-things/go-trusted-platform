@@ -15,6 +15,7 @@ package app
 
 import (
 	"errors"
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,26 +34,26 @@ func computeHost() *installer.NetworkConfig {
 		Bonds: []installer.BondConfig{{
 			Name: "bond0", Type: installer.BondTypeOVS, Mode: "balance-tcp", Interfaces: []string{"eth6", "eth7"},
 			VLANs: []installer.BondVLANConfig{
-				{Zone: "fabric", IPv4Address: "10.4.1.20/24"},
-				{Zone: "hypervisor", IPv4Address: "10.4.3.20/24"},
+				{Zone: "fabric", IPv4Address: "198.18.1.20/24"},
+				{Zone: "hypervisor", IPv4Address: "198.18.3.20/24"},
 			},
 		}},
 	}
 }
 
-func sdnEnv4() *sdn.Config {
-	return &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4}}
+func sdnEnv18() *sdn.Config {
+	return &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 18, Base: netip.MustParsePrefix("198.0.0.0/8")}}
 }
 
 // TestApp_NetworkPlan derives the plan from sdn.environment, and none when
 // SDN is absent or disabled.
 func TestApp_NetworkPlan(t *testing.T) {
-	plan, err := (&App{SDNConfig: sdnEnv4()}).NetworkPlan()
+	plan, err := (&App{SDNConfig: sdnEnv18()}).NetworkPlan()
 	require.NoError(t, err)
 	require.NotNil(t, plan)
 	fabric, ok := plan.Zone("fabric")
 	require.True(t, ok)
-	assert.Equal(t, uint16(401), fabric.VLAN)
+	assert.Equal(t, uint16(1801), fabric.VLAN)
 
 	plan, err = (&App{}).NetworkPlan()
 	require.NoError(t, err)
@@ -75,7 +76,7 @@ func TestApp_NetworkPlan_InvalidSDN(t *testing.T) {
 // TestApp_ValidateHostNetwork accepts a reference compute node and a node
 // with no network section.
 func TestApp_ValidateHostNetwork(t *testing.T) {
-	require.NoError(t, (&App{SDNConfig: sdnEnv4(), NetworkConfig: computeHost()}).validateHostNetwork())
+	require.NoError(t, (&App{SDNConfig: sdnEnv18(), NetworkConfig: computeHost()}).validateHostNetwork())
 	require.NoError(t, (&App{}).validateHostNetwork())
 }
 
@@ -84,7 +85,7 @@ func TestApp_ValidateHostNetwork(t *testing.T) {
 func TestApp_ValidateHostNetwork_Errors(t *testing.T) {
 	forwarding := computeHost()
 	forwarding.IPForward = true
-	err := (&App{SDNConfig: sdnEnv4(), NetworkConfig: forwarding}).validateHostNetwork()
+	err := (&App{SDNConfig: sdnEnv18(), NetworkConfig: forwarding}).validateHostNetwork()
 	var hostErr ErrHostNetworkValidation
 	require.True(t, errors.As(err, &hostErr), "got %v", err)
 	var fwdErr *installer.ErrForwardingNotAllowed
@@ -103,7 +104,7 @@ func TestApp_ValidateHostNetwork_Errors(t *testing.T) {
 // TestApp_GetInstallerConfig_CarriesPlan hands the installer the plan, and
 // fails when the SDN section is invalid.
 func TestApp_GetInstallerConfig_CarriesPlan(t *testing.T) {
-	cfg, err := (&App{SDNConfig: sdnEnv4(), NetworkConfig: computeHost()}).GetInstallerConfig()
+	cfg, err := (&App{SDNConfig: sdnEnv18(), NetworkConfig: computeHost()}).GetInstallerConfig()
 	require.NoError(t, err)
 	require.NotNil(t, cfg.Plan)
 	require.NoError(t, cfg.Network.Validate(cfg.Plan))

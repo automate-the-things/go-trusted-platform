@@ -306,7 +306,7 @@ func (a *MCPAdapter) FindBySerial(ctx context.Context, opts FindBySerialOptions)
 
 // CreateProfile creates a new device profile through profile_create.
 func (a *MCPAdapter) CreateProfile(ctx context.Context, opts CreateProfileOptions) (*CreateProfileResult, error) {
-	args := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
+	args := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.DeviceClass, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
 	profile, err := a.callProfileTool(ctx, "CreateProfile", "profile_create", args)
 	if err != nil {
 		return nil, err
@@ -326,7 +326,7 @@ func (a *MCPAdapter) GetProfile(ctx context.Context, opts GetProfileOptions) (*G
 
 // UpdateProfile updates an existing profile through profile_update_by_id.
 func (a *MCPAdapter) UpdateProfile(ctx context.Context, opts UpdateProfileOptions) (*UpdateProfileResult, error) {
-	args := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
+	args := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.DeviceClass, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
 	args["id"] = opts.ProfileID
 	profile, err := a.callProfileTool(ctx, "UpdateProfile", "profile_update_by_id", args)
 	if err != nil {
@@ -442,11 +442,14 @@ func (a *MCPAdapter) callProfileTool(ctx context.Context, operation, tool string
 // arguments. The tools take match rules only as a match_rules object, so the
 // options' top-level prefixes are folded into one, as the gRPC adapter does;
 // explicit MatchRules win.
-func profileToolArgs(name, model string, role entities.DeviceRole, macPrefix, serialPrefix string, rules *entities.ProfileMatchRules) map[string]interface{} {
+func profileToolArgs(name, model string, role entities.DeviceRole, class entities.DeviceClass, macPrefix, serialPrefix string, rules *entities.ProfileMatchRules) map[string]interface{} {
 	args := map[string]interface{}{
 		"name":  name,
 		"model": model,
 		"role":  string(role),
+	}
+	if class != "" {
+		args["device_class"] = string(class)
 	}
 	if rules == nil && (macPrefix != "" || serialPrefix != "") {
 		rules = &entities.ProfileMatchRules{MACPrefix: macPrefix, SerialPrefix: serialPrefix}

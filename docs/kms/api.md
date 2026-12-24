@@ -92,7 +92,8 @@ Key **revocation, metadata, policy and the algorithm list** have no RPC on the
 platform `KeyManagementService`; gRPC serves them through
 `quicbaas.kms.v1.KeyManagement`.
 
-`GenerateKey` on every transport: the request's `name` is the key ID.
+`GenerateKey` on every transport, except the web service route below: the
+request's `name` is the key ID.
 `key_spec.exportable` and `key_spec.deletion_protection` are set at generation;
 a delete of a deletion-protected key is refused with FailedPrecondition.
 `description` and `tags` are recorded as key metadata right after the generate,
@@ -107,7 +108,11 @@ fails the request with the metadata error's class; the key itself exists.
 (`AES-256-GCM`, `CHACHA20-POLY1305`, `RSA-2048`, `RSA-4096`, `ECDSA-P256`,
 `ECDSA-P384`, `ED25519`; underscores are accepted for dashes) and `usage` as
 names (`ENCRYPT`, `DECRYPT`, `SIGN`, `VERIFY`, `WRAP`, `UNWRAP`). It answers
-`key_id`, `version` and `algorithm` under the same names. The SDK REST client
+`key_id`, `version` and `algorithm` under the same names. It refuses
+`description`, `tags` and `owner` with 400 naming the field and makes no key,
+because the SDK generate call cannot store them: set `description` and `tags`
+after the generate with `PUT /api/v1/kms/keys/{name}/metadata`; this route
+cannot set `owner`. An empty value is not refused. The SDK REST client
 (`sdk/go/transport/rest/kms_keys.go`) flattens the gRPC `key_spec` onto those
 fields and decodes the reply into `key` and `metadata`. It refuses an algorithm
 or usage outside those lists as InvalidArgument before sending, because the
@@ -143,7 +148,7 @@ have no REST name. The replies carry `algorithm` and `usage` as the
 `platform.v1` numbers, never as names.
 
 **The SDK REST client serves import, key status, key versions and backend
-status** (`sdk/go/transport/rest/kms_keys.go`, `kms.go`, #1948), on the
+status** (`sdk/go/transport/rest/kms_keys.go`, `kms.go`), on the
 webservice routes in the table above. Import sends `key_material`, `name`, and
 when set `wrapping_key_id`, `description`, `tags` and the `key_spec` algorithm
 and usage as the names `POST /api/v1/kms/keys` takes. It refuses
@@ -172,7 +177,7 @@ reply.
 | Sign | `POST /api/v1/kms/sign/{name}` | `Sign` | as above | `kms_sign` (`kms:write`) | ✅ |
 | Verify | `POST /api/v1/kms/verify/{name}` | `Verify` | as above | `kms_verify` (`kms:read`) | ✅ |
 | Hash | `POST /api/v1/kms/hash` | `Hash` | as above | `kms_hash` (`kms:read`) | ✅ |
-| HMAC | `POST /api/v1/kms/hmac/{name}` | `HMAC` | as above | `kms_hmac` (`kms:write`) | ✅ |
+| HMAC | `POST /api/v1/kms/hmac/{name}`; `POST /api/v1/kms/hmac` (daemon), with `key_id`, `message` (base64) and an optional `hash_algorithm` in the body | `HMAC` | as above | `kms_hmac` (`kms:write`) | ✅ |
 | Verify HMAC | `POST /api/v1/kms/hmac/{name}/verify` | `VerifyHMAC` | as above | `kms_verify_hmac` (`kms:read`) | ✅ |
 | Generate random | `POST /api/v1/kms/random` | `GenerateRandom` | as above | `kms_random` (`kms:read`) | ✅ |
 
@@ -369,18 +374,18 @@ Note the ordering: `/deks/{path}/status` and `/deks/{path}/rotate` are registere
 
 ---
 
-## 5. AEAD safety limits have no surface at all
+## 5. AEAD safety limits
 
-AEAD safety limits have **no gRPC RPC, no REST route, no QUIC opcode and no MCP
-tool** (grepped 2026-08-18). The CLI's `kms key safety` group is compiled only
-under a build tag the shipped binary does not use, and does not compile under it
-([cli.md](cli.md) §10).
+These limits guard against AES-GCM nonce reuse under a single key.
 
-These limits guard against AES-GCM nonce reuse under a single key — a
-catastrophic rather than gradual failure. There is currently **no programmatic
-way to check whether a fleet's keys are approaching their invocation limit**;
-no shipped CLI can do it either. Raised as an owner
-question in the migration report.
+- **Named DEKs have them.** `SetDEKSafety` and `ClearDEKSafety` of
+  `quicbaas.kms.v1.DEKManagement` (`kms:write`) set and clear the limits on gRPC,
+  Unix and QUIC (`OpKMSExtendedCategory` sub-opcodes `0x0F` and `0x10`); the CLI
+  verbs are `platformctl kms dek set-safety` and `clear-safety`. `GetDEKStatus`
+  returns `usage_percent`, the share of the limit already used.
+- **Key-encryption keys have none.** No RPC, REST route, QUIC opcode or MCP tool
+  sets or reads a limit on them, and the `kms key safety` group is in no build
+  ([cli.md](cli.md) §10).
 
 ---
 
@@ -390,7 +395,7 @@ question in the migration report.
 mapped — resource `kms`, actions `read`/`write`/`delete`. Complete coverage.
 
 **Every `kms_*`, `secret_*` and `dek_*` MCP tool carries the scope of the gRPC
-method it mirrors (#304)**, shown beside each tool in the tables above. The
+method it mirrors**, shown beside each tool in the tables above. The
 `kms_*` scopes are those of `KeyManagementService` and the `quicbaas.kms.v1`
 `KeyManagement` and `Crypto` services; the `secret_*` scopes are those of
 `quicbaas.kms.v1.SecretsManagement` and the `dek_*` scopes those of
@@ -403,20 +408,20 @@ handler runs.
 holder of its scope.
 No handler logs the material.
 
-### REST is gated on the `admin` role (#165)
+### REST is gated on the `admin` role
 
 `/api/v1/kms/**` — keys, DEKs, data keys, secrets, and the crypto operations
 that use them (`encrypt`, `decrypt`, `sign`, `hmac`) — requires an authenticated
 caller holding `admin`. Reads are gated with the writes: a key's metadata,
 policy and version list, and the secret inventory, are all disclosure.
 
-Until #165 the whole surface answered callers with no token at all. The gate
-is `v1Router.gated(common.ROLE_ADMIN)` in `pkg/webservice/v1/router.go`;
+The gate is
+`v1Router.gated(common.ROLE_ADMIN)` in `pkg/webservice/v1/router.go`;
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c has the mechanism
-and [`docs/api/rest-routers.md`](../api/rest-routers.md) the router-level
+and [`docs/api/engineering.md`](../web/engineering.md#rest-router-layer-apiv1) the router-level
 picture. The gRPC and MCP positions are the scope catalogs above.
 
-### REST also requires system-tenant membership (#2057)
+### REST also requires system-tenant membership
 
 The KMS clients behind `/api/v1/kms/**` are the daemon's, bound to the
 platform's own key namespace. On the webservice listener (the console and
@@ -452,7 +457,7 @@ listener.
 ## 7. Status and error mapping
 
 Every transport answers an error with its **class**, a gRPC status code named
-by one shared classifier, `pkg/api/errclass` (#304). It reads the error's type,
+by one shared classifier, `pkg/api/errclass`. It reads the error's type,
 never its message, and tries in order: a gRPC status anywhere in the chain
 (including typed errors with a `GRPCStatus` method), then the QuicBaaS SDK
 error code (`sdkerrors.Code`), then a database error's own `HTTPStatus`. An
@@ -498,7 +503,7 @@ operations and large ciphertexts.
 | DEK (`DEKManagement`, DEK routes) | gRPC: `InvalidArgument` for a missing path; create, list, rotate and delete failures `Internal`, get and status failures `NotFound`, whatever the cause; the REST 400/404 rules are in §4 |
 | Rotation policy | Update failures `Internal`, get failures `NotFound`, whatever the cause |
 
-### MCP answers in the gRPC classes (#304)
+### MCP answers in the gRPC classes
 
 An MCP tool fails with the gRPC code its gRPC method would answer for the same
 input. `pkg/api/daemon/kms_mcp_grpc_parity_test.go` holds both transports to

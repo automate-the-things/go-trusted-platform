@@ -252,6 +252,18 @@ func servingGoroutines() []string {
 	return serving
 }
 
+func TestAdmissionListener_NoSessionTickets(t *testing.T) {
+	h := newHarness(t, testConfig())
+	pki := newListenerPKI(t)
+	l := newTestListener(t, h, pki, staticCAs{pool: pki.pool})
+
+	assert.True(t, l.tlsConfig().SessionTicketsDisabled, "outer config issues session tickets")
+	cfg, err := l.handshakeConfig(&tls.ClientHelloInfo{})
+	require.NoError(t, err)
+	assert.Equal(t, tls.RequireAndVerifyClientCert, cfg.ClientAuth)
+	assert.True(t, cfg.SessionTicketsDisabled, "a listener that checks client certificates issues session tickets")
+}
+
 func TestNewAdmissionListener(t *testing.T) {
 	h := newHarness(t, testConfig())
 	pki := newListenerPKI(t)

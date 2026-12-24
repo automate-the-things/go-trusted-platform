@@ -638,6 +638,16 @@ func (h *IAMHandlers) mapError(w http.ResponseWriter, r *http.Request, err error
 		h.respWriter.Error500(w, r, err)
 		return
 	}
+	// An explicit gRPC or SDK code decides the status before any type or
+	// text is read, so an SDK Unavailable that wraps a gRPC Unimplemented
+	// stays a 503, and an Unavailable or DeadlineExceeded whose message holds
+	// "invalid", "required", "not found" or "permission denied" stays a 503
+	// or a 504 (#3408). An explicit Unknown is a 500: its text is never read.
+	// A bare embedded error carries no code, so the checks below decide it.
+	if code, ok := explicitCodeOf(err); ok {
+		h.writeExplicitCode(w, r, err, code)
+		return
+	}
 	var notConfigured *embedded.ServiceNotConfiguredError
 	if errors.As(err, &notConfigured) {
 		protorest.WriteError(w, r, h.respWriter, &protorest.ErrServiceUnavailable{Service: notConfigured.Service})
@@ -659,33 +669,15 @@ func (h *IAMHandlers) mapError(w http.ResponseWriter, r *http.Request, err error
 		protorest.WriteError(w, r, h.respWriter, err)
 		return
 	}
-	// An explicit gRPC or SDK code decides the status before any text is
-	// read, so an Unavailable or DeadlineExceeded whose message holds
-	// "invalid", "required", "not found" or "permission denied" stays a 503
-	// or a 504 (#3408). Only an error with no explicit code, or an explicit
-	// Unknown, is read by its text.
-	// A go-quicbaas ErrForbidden (a cross-tenant refusal from tenantctx,
-	// "FORBIDDEN: <op>: ...") is the caller's fault: 403, never 500. By its
-	// code it is written here, not by writeExplicitCode; the prefix is read
-	// below only from an error with no code.
-	if code, ok := explicitCodeOf(err); ok && code != codes.Unknown {
-		if code == codes.PermissionDenied {
-			h.respWriter.Error403(w, r, err, nil)
-			return
-		}
-		h.writeExplicitCode(w, r, err, code)
-		return
-	}
 	if code, ok := storeCodeOf(err); ok {
-		if code == codes.PermissionDenied {
-			h.respWriter.Error403(w, r, err, nil)
-			return
-		}
 		h.writeExplicitCode(w, r, status.Error(code, err.Error()), code)
 		return
 	}
 	errStr := err.Error()
 	switch {
+	// A go-quicbaas ErrForbidden with no code (a cross-tenant refusal from
+	// tenantctx, "FORBIDDEN: <op>: ...") is the caller's fault: 403, never
+	// 500. One that carries its code is written 403 above.
 	case strings.HasPrefix(errStr, "FORBIDDEN:"):
 		h.respWriter.Error403(w, r, err, nil)
 	case strings.Contains(errStr, "not found"):
@@ -722,8 +714,8 @@ func (h *IAMHandlers) handleGRPCError(w http.ResponseWriter, r *http.Request, er
 // storeCodeOf classifies a bare store error of the embedded backend, the
 // SDK's *DatabaseError, by its database code through errclass, the
 // classifier every transport shares (#3435): ErrUnavailable is Unavailable,
-// ErrTimeout DeadlineExceeded. ok is false for any other error, for a code
-// errclass reads as Internal, and for the store's missing record
+// ErrTimeout DeadlineExceeded, ErrInternal Internal (a 500 whose text is never
+// read). ok is false for any other error and for the store's missing record
 // (ErrNotFound), which the caller decides: on an application route it is
 // the adapter's unconfirmed miss (docs/plans/3336.md rows 6 and 8), never a
 // 404 by its code alone.
@@ -733,7 +725,7 @@ func storeCodeOf(err error) (code codes.Code, ok bool) {
 		return codes.Unknown, false
 	}
 	code = errclass.Code(dbErr)
-	return code, code != codes.Internal
+	return code, true
 }
 
 // explicitCodeOf returns the code err carries explicitly: an SDK error's
@@ -752,21 +744,22 @@ func explicitCodeOf(err error) (code codes.Code, ok bool) {
 
 // writeExplicitCode writes err by code, the code it carries explicitly
 // (explicitCodeOf); its text never chooses the status (#3408). NotFound is
-// 404, InvalidArgument, AlreadyExists and OutOfRange 400, PermissionDenied
-// and Unauthenticated 401 (mapError writes PermissionDenied as 403 itself);
-// every other code is written by protorest.WriteError, so Unavailable is 503
-// (with the SERVICE_NOT_CONFIGURED discriminator when the backend sent it),
-// DeadlineExceeded 504, ResourceExhausted 429, FailedPrecondition and Aborted
-// 409, Unimplemented 501, and the rest 500.
+// 404, InvalidArgument and OutOfRange 400, Unauthenticated 401; every other
+// code is written by protorest.WriteError, as docs/iam/api.md section 9
+// documents: PermissionDenied is 403, Unavailable 503 (with the
+// SERVICE_NOT_CONFIGURED discriminator when the backend sent it),
+// DeadlineExceeded 504, ResourceExhausted 429, AlreadyExists,
+// FailedPrecondition and Aborted 409, Unimplemented 501, and the rest
+// (Unknown and Internal among them) 500.
 func (h *IAMHandlers) writeExplicitCode(w http.ResponseWriter, r *http.Request, err error, code codes.Code) {
 	switch code {
 	case codes.NotFound:
 		h.respWriter.Error404(w, r, err)
 		return
-	case codes.InvalidArgument, codes.AlreadyExists, codes.OutOfRange:
+	case codes.InvalidArgument, codes.OutOfRange:
 		h.respWriter.Error400(w, r, err)
 		return
-	case codes.PermissionDenied, codes.Unauthenticated:
+	case codes.Unauthenticated:
 		h.respWriter.Error401(w, r, err)
 		return
 	}

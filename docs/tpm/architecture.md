@@ -1,6 +1,6 @@
 # Physical TPM 2.0 — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/app/` (TPM lifecycle), `pkg/vtpm/target.go`, `pkg/api/daemon/tpm_grpc_service.go`, `pkg/api/quic/tpm_handlers.go`, `pkg/api/tpmnv/`, `pkg/webservice/v1/rest/tpm/`, `pkg/api/mcp/tpm_tools*.go`, `pkg/cli/commands/tpm/`, `sdk/go/services/tpm/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/app/` (TPM lifecycle), `pkg/vtpm/target.go`, `pkg/api/daemon/tpm_grpc_service.go`, `pkg/api/quic/tpm_handlers.go`, `pkg/api/tpmnv/`, `pkg/webservice/v1/rest/tpm/`, `pkg/api/mcp/tpm_tools*.go`, `pkg/cli/commands/tpm/`, `sdk/go/services/tpm/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -34,8 +34,9 @@ of trust than the one it asked for.**
 - **Fail closed on the root of trust.** A configuration that names a hardware
   device never silently degrades to software, and a configuration that names a
   swtpm socket never silently opens a hardware device.
-- **One NV implementation.** The upstream `TrustedPlatformModule` interface
-  does not expose NV operations, so `pkg/api/tpmnv` constructs the NV commands
+- **One NV implementation.** The NV methods of the upstream
+  `TrustedPlatformModule` interface work on key attributes, not on a caller's
+  index, so `pkg/api/tpmnv` constructs the NV commands
   once, over the module's raw transport, for every protocol to share.
 - **The platform PCR is the platform's own.** The platform extends a dedicated
   PCR (`tpm.platform-pcr`, `23` in the shipped single-node template) with a
@@ -43,7 +44,7 @@ of trust than the one it asked for.**
   boot because PCRs are volatile. Platform-owned keys are sealed to *that* PCR,
   not to firmware PCRs directly.
 
-There is **no `pkg/tpm/` package in this repository** (grepped 2026-08-18). The
+There is **no `pkg/tpm/` package in this repository**. The
 feature is a lifecycle, a resolver, six transport adapters, an SDK client and a
 CLI — nothing more.
 
@@ -72,7 +73,7 @@ CLI — nothing more.
 | QUIC TPM2 category handler (`0x99`) | `pkg/api/quic/tpm_handlers.go` | this repo |
 | REST routes under `/api/v1/tpm` | `pkg/webservice/v1/rest/tpm/` | this repo |
 | MCP `platform_tpm_*` tools | `pkg/api/mcp/tpm_tools.go`, `tpm_tools_exec.go` | this repo |
-| NV command construction (shared by gRPC and QUIC) | `pkg/api/tpmnv/` | this repo |
+| NV command construction (shared by gRPC, QUIC and MCP) | `pkg/api/tpmnv/` | this repo |
 | Device identity — IDevID / IAK / LDevID | `pkg/api/daemon/idevid_grpc_service.go`, `idevid_ldevid.go`, `pkg/webservice/v1/rest/idevid/`, `pkg/api/mcp/idevid_tools.go` | this repo |
 | SDK client | `sdk/go/services/tpm/`, `sdk/go/services/idevid/` | this repo |
 | CLI | `pkg/cli/commands/tpm/` | this repo |
@@ -81,11 +82,6 @@ CLI — nothing more.
 | **PKCS#11, cloud KMS, WebAuthn/FIDO2/PIV** | go-xkms | **not this repo** |
 | Virtual TPM bundles for VMs | `pkg/vtpm/`, `pkg/swtpm/` — [`docs/vtpm/`](../vtpm/) | this repo, separate feature |
 | Quote verification against policy, manifests, IMA | `pkg/attestation/`, `pkg/ima/` — [`docs/attestation/`](../attestation/) | this repo, separate feature |
-
-The §R capability row is the attestation row — *"TPM attestation of nodes and
-workloads"*, Tier 1 — reached through `services/tpm` alongside
-`services/attestation` and `services/vtpm`. The **hardware-crypto** row is
-go-xkms's, and this feature is a consumer of it, never a second owner.
 
 ### The SDK edge, precisely
 
@@ -99,8 +95,10 @@ The types that cross it and are used here: `TrustedPlatformModule`, `TPMConfig`,
 `DefaultTPMConfig`, `TPMParams`, `NewTPM2`, `TPMKeyBackend`,
 `TPMCertificateStorer`, `EKConfig`, `SRKConfig`, `Password`,
 `ErrTPMNotInitialized`, `NewTPM2BackendWithTPM`, `TPM2BackendExternalConfig`.
-Nothing in `pkg/` constructs a TPM command directly except `pkg/api/tpmnv`,
-which does so over the transport handed out by `TrustedPlatformModule`.
+Only `pkg/api/tpmnv` (NV commands), `pkg/tpmowner` (hierarchy state and the owner
+auth check) and `pkg/app/tpm_ek_cert_placement.go` (NV limits) build commands for
+the platform TPM directly, over the transport handed out by
+`TrustedPlatformModule`.
 
 ## 4. Data flow
 
@@ -110,16 +108,19 @@ which does so over the transport handed out by `TrustedPlatformModule`.
    populated; `DefaultTPMConfig` supplies the base.
 2. **PIN resolution first.** The Security Officer PIN is resolved *before* the
    TPM is touched, and `assertNoUnresolvedKMSURI` refuses to proceed with an
-   unresolved `kms://` reference in `TPMConfig.SSRK.HierarchyAuth` or
-   `TPMConfig.EK.HierarchyAuth`. An unresolved URI would be submitted verbatim
-   as a hierarchy auth value and rejected by the TPM as an oversized buffer.
+   unresolved `kms://` reference in the SO PIN or the user PIN. An unresolved URI
+   would be submitted verbatim as a hierarchy auth value and rejected by the TPM
+   as an oversized buffer. `TPMConfig.SSRK.HierarchyAuth` and
+   `TPMConfig.EK.HierarchyAuth` are set from the TPM's own record, never from the
+   configuration ([engineering.md](engineering.md) §4 item 5).
 3. **Target resolution.** `vtpm.ResolveTPMTarget` returns
    `TPMTargetHardware`, `TPMTargetSwtpm` or `TPMTargetSimulator` plus a concrete
    device path. An `auto` sentinel is rewritten to the detected path so
    downstream consumers see something real.
 4. **Open.** `xkms.NewTPM2` is given a key backend, a blob store, a certificate
    store, the config, the platform FQDN and a logger. The result is `App.TPM`.
-   When `tpm.entropy` is set, `App.Random` becomes the TPM.
+   With `TPMConfig.UseEntropy` set, `App.Random` becomes the TPM. The
+   configuration loader does not read a `tpm.entropy` key.
 5. **Platform policy restore.** `IsPlatformPCRExtended` is checked on every
    boot; if the platform PCR is clear, `CreatePlatformPolicy` re-extends it with
    the golden measurement. **PCR values are volatile — this must happen every
@@ -153,9 +154,8 @@ resolved target: /dev/tpmrm0 | swtpm .sock | in-process simulator
 Nothing is persisted by this feature. Sealed objects, NV contents and key
 handles live in the TPM; the EK certificate falls back to the platform
 certificate store when NVRAM cannot hold it (`App.TPMCertStore`). The IAK and
-IDevID certificates currently go to that same store unconditionally — their
-configured NV handles are ignored while the #81 interim stands (see
-[engineering.md](engineering.md) item 9).
+IDevID certificates always go to that store: their configured NV handles are
+ignored ([engineering.md](engineering.md) §4 item 9).
 
 ### 4c. Recovery — the one destructive path
 
@@ -183,7 +183,7 @@ seal-preservation gate.
 
 ### 4d. Diskless node — the identity lives in the TPM
 
-A diskless node (#690) boots a verified read-only root under a tmpfs overlay,
+A diskless node boots a verified read-only root under a tmpfs overlay,
 so none of §4c's evidence outlives a boot: no ESP to probe, no PPI-clear
 sentinel, no identity certificates. `InitTPM` reads the boot model from
 `/proc/cmdline` (`bootsDiskless`; an unreadable or ambiguous command line is
@@ -233,7 +233,7 @@ the TPM alone (`pkg/app/tpm_diskless.go`):
    `pkg/app/tpm_diskless_boot.go`), after `InitCA` brings up the key store
    that signs with the IDevID and the certificate store the chain lands in:
    1. The control plane is the ACME directory's origin
-      (`acme.client.directory-url`), the identity is the node's EK-derived
+      (`acme.client.directory`), the identity is the node's EK-derived
       name (step 5 below) — the name the IDevID was enrolled under. The node trusts the OS store plus the image's
       `ca-bundle.pem` (the well-known bundle paths `InitACMEClient` reads).
    2. `POST /api/v1/device/boot/certificate` returns the IDevID chain
@@ -253,7 +253,7 @@ the TPM alone (`pkg/app/tpm_diskless.go`):
    4. The control plane refuses unless the presented leaf is the recorded
       IDevID, it chains to the platform CA with the client-auth usage, the
       quote's nonce is the connection's, and the device quote verifier — the
-      one `POST /api/v1/device/attest` runs — returns a verified verdict for
+      one `POST /api/v1/devices/{id}/attest` runs — returns a verified verdict for
       that device. Revoked and suspended devices are refused; a quarantined one
       may boot (quarantine is enforced on its port). It then returns that
       device's IDevID chain, IAK certificate, the platform CA bundle and its
@@ -288,12 +288,10 @@ the TPM alone (`pkg/app/tpm_diskless.go`):
    one bound to its TPM's EK. An EK the node cannot read is
    `ErrDisklessIdentityUnavailable`.
 
-**Open:** the verdict reports `pcr_baseline_source`. Until a signed baseline is
-published for a device, the first delivery captures a trust-on-first-use
-baseline, so that boot's quote proves freshness and IAK possession, not that
-the boot state is the expected one; the node logs which applied. Where a
-stateless node's PIN material lives across boots is an open owner decision
-(the SO PIN is never stored — #681).
+The verdict reports `pcr_baseline_source`. Until a signed baseline is published
+for a device, the first delivery captures a trust-on-first-use baseline, so that
+boot's quote proves freshness and IAK possession, not that the boot state is the
+expected one; the node logs which applied.
 
 ## 5. Trust boundaries
 
@@ -314,15 +312,13 @@ stateless node's PIN material lives across boots is an open owner decision
 4. **Transport → device.** Every transport reaches the *same* TPM with the
    *same* authority. There is no per-caller TPM identity, so transport
    authorization is the only thing standing between a token holder and
-   `Clear`. See §6 and [api.md](api.md) §6 — today that check is weaker than it
-   should be, and it is recorded as a defect rather than described as a design.
+   `Clear`. The scopes each transport checks are in [api.md](api.md).
 5. **Identity certificate storage.** When the EK certificate exceeds what
    NVRAM will hold, it is stored in the platform certificate store instead. A
    verifier trusting an EK certificate must know which of the two it read.
-   The IAK and IDevID certificates are in the store unconditionally today —
-   the #81 interim ignores their NV handles because go-xkms authorizes the
-   NV write with an empty owner password, so a verifier must not assume an
-   identity certificate is in NVRAM merely because a handle is configured.
+   The IAK and IDevID certificates are always in the store, so a verifier must
+   not assume an identity certificate is in NVRAM because a handle is
+   configured.
 
 ## 6. What this feature deliberately does not do
 
@@ -342,26 +338,377 @@ stateless node's PIN material lives across boots is an open owner decision
 - **It does not authorize.** The platform is a broker-token validator: it
   enforces `scp` claims offline where a catalog entry exists. There is no
   TPM-specific policy engine.
-- **It does not expose a `platformctl tpm quote` or `pcr read` verb.** No CLI
-  verb quotes the physical TPM at all — the only attest verb in `platformctl` is
-  `container attest` ([`docs/attestation/cli.md`](../attestation/cli.md) §1).
-  Quoting and physical PCR access are API-only. See [cli.md](cli.md) §8.
+- **It does not expose a `platformctl tpm quote` or `pcr read` verb.** Quoting
+  the platform TPM and reading its PCRs are API-only. `platformctl vtpm quote`
+  and `vtpm pcr read` act on a vTPM bundle. See [cli.md](cli.md) §8.
 
-## 7. Corrections against the pre-migration documents
+---
 
-The legacy files in this folder are retained for mining and are **not
-authoritative**. Where they disagree with the code, the code won:
+## Device identity: IDevID, IAK and LDevID
 
-| Legacy claim | Reality in code |
-|---|---|
-| `architecture.md` (old): "Shared SRK (SSRK) Handle: 0x81000002" | The shipped template sets `tpm.ssrk.handle: 0x81000001`. `0x81000002` is `tpm.platform-srk.srk-handle`, a **different key**. The old document conflated SSRK and PlatformSRK. |
-| `architecture.md` (old): a `tpm.pcr_policy:` config block with `indices`/`bank`/`description` entries | No such key exists. The real keys are `tpm.platform-pcr`, `tpm.platform-pcr-bank` and `tpm.golden-pcrs`. |
-| `architecture.md` (old): "Performance Considerations" latency table | Not measured in this repository and not derivable from it. Treat as folklore. |
-| `architecture.md` (old): NV index table listing `0x01C00012` "Platform Certificate" | The platform does not define or read that index anywhere in `pkg/`. The EK, IAK and IDevID each have their own `cert-handle` field; `tpm.idevid.cert-handle` is the IDevID's, not the EK's. Both `tpm.iak.cert-handle` and `tpm.idevid.cert-handle` are ignored today (interim, [engineering.md](engineering.md) item 9). |
-| Several legacy files: "go-xkms" imported directly | The import is `go-quicbaas/sdk/go/xkms`. |
-| Various: a `pkg/tpm/` package | Does not exist. |
+Design notes for IDevID, IAK and LDevID. The contract is [api.md](api.md) §8.
 
-## 8. Related
+### Overview
+
+This section describes the architecture and implementation of TPM-based Device Identity using IDevID (Initial Device Identifier) and IAK (Initial Attestation Key) certificates per TCG specifications, plus the CA-issued LDevID (Local Device Identifier) per IEEE 802.1AR. Device identity provides an identity bound to the TPM for secure device authentication and attestation.
+
+### Architecture Overview
+
+```
++------------------------------------------------------------------+
+|                        Device Identity Flow                        |
++------------------------------------------------------------------+
+|                                                                    |
+|  +-------------+     +----------------+     +------------------+  |
+|  |   Device    |     |   IDevID/IAK   |     |       CA         |  |
+|  |   (TPM)     |     |   Service      |     |   (go-xkms CA)   |  |
+|  +------+------+     +-------+--------+     +---------+--------+  |
+|         |                    |                        |           |
+|         |  1. Generate Keys  |                        |           |
+|         |<-------------------|                        |           |
+|         |                    |                        |           |
+|         |  2. Create CSR     |                        |           |
+|         |<-------------------|                        |           |
+|         |    (TCG Profile)   |                        |           |
+|         |                    |                        |           |
+|         |                    |  3. Submit CSR         |           |
+|         |                    |----------------------->|           |
+|         |                    |                        |           |
+|         |                    |  4. Verify TPM         |           |
+|         |                    |<-----------------------|           |
+|         |                    |  (ActivateCredential)  |           |
+|         |                    |                        |           |
+|         |  5. Decrypt Secret |                        |           |
+|         |<-------------------|                        |           |
+|         |                    |                        |           |
+|         |                    |  6. Return Secret      |           |
+|         |                    |----------------------->|           |
+|         |                    |                        |           |
+|         |                    |  7. Issue Certificate  |           |
+|         |                    |<-----------------------|           |
+|         |                    |                        |           |
+|         |  8. Install Cert   |                        |           |
+|         |<-------------------|                        |           |
+|         |                    |                        |           |
++------------------------------------------------------------------+
+```
+
+> **Note**: The CA above is the go-xkms CA/ACME engine, consumed by
+> go-trusted-platform through the go-quicbaas SDK (`Security().ACME()` /
+> `Security().Certificate()`).
+
+### Key Types and Hierarchy
+
+#### TPM Key Hierarchy
+
+The TCG device identity model places the keys as follows:
+
+```
+Endorsement Hierarchy (EH)
+|
++-- EK (Endorsement Key)
+|   +-- Restricted, decrypt-only
+|   +-- Unique to each TPM
+|   +-- Certified by TPM manufacturer
+|
++-- IDevID (Initial Device Identifier)
+|   +-- Sign-only, non-restricted
+|   +-- Used for device authentication
+|
++-- IAK (Initial Attestation Key)
+    +-- Restricted signing key
+    +-- Used for TPM quotes/attestation
+
+Owner Hierarchy (OH)
+|
++-- SSRK / Platform SRK
+    +-- Parents for sealed objects and application keys
+```
+
+The keys are created by the go-xkms TPM backend, reached through the
+go-quicbaas SDK re-exports; the platform supplies the configuration.
+
+#### Shipped Key Configuration
+
+From `configs/platform/templates/single-node/default.yaml` (`tpm:`):
+
+| Key | Config | Handle | Algorithm | Signature |
+|-----|--------|--------|-----------|-----------|
+| IAK | `tpm.iak` | `0x81010002` | RSA-2048 | SHA256-RSA |
+| IDevID | `tpm.idevid` | `0x81020000` | RSA-2048 | SHA256-RSA |
+| LDevID | request field | `0x81010102` (default) | ECDSA-P256 (default) | - |
+
+The IDevID config also carries the `model` and `serial` used in the device
+identity (`control-plane`, `tp-cp-01` in the shipped file). The LDevID default
+handle is `defaultLDevIDHandle` in `pkg/api/daemon/idevid_ldevid.go`.
+
+### Key Generation and CSRs
+
+`IDevIDService` (`pkg/api/daemon/idevid_grpc_service.go`) exposes the device
+identity operations:
+
+| RPC | CLI |
+|-----|-----|
+| `GenerateIDevID`, `GenerateIAK` | `platformctl tpm idevid generate`, `platformctl tpm iak generate` |
+| `GetIDevIDInfo`, `GetIAKInfo` | `platformctl tpm idevid info`, `platformctl tpm iak info` |
+| `CreateIDevIDCSR`, `CreateIAKCSR` | `platformctl tpm idevid csr`, `platformctl tpm iak csr` |
+| `InstallIDevIDCertificate`, `InstallIAKCertificate` | `platformctl tpm idevid install`, `platformctl tpm iak install` |
+| `GetIDevIDCertificate`, `GetIAKCertificate` | `platformctl tpm idevid certificate`, `platformctl tpm iak certificate` |
+| `DeleteIDevID`, `DeleteIAK` | `platformctl tpm idevid delete`, `platformctl tpm iak delete` (refused: the key is not evicted) |
+| `GetDeviceAttributes` | `platformctl tpm device attributes` |
+| `HasIDevID`, `HasIAK` | - |
+| `DeleteIDevIDCertificate`, `DeleteIAKCertificate` | - |
+| `CreateLDevID` | `platformctl tpm idevid ldevid create` |
+| `FlushTransientContexts` | `platformctl tpm flush` |
+| `ActivateCredential` | - |
+
+The generate and CSR RPCs read no request field: the keys come from the
+`tpm.idevid` and `tpm.iak` configuration, and the CSR from the device's own keys
+and EK certificate. `GenerateIDevID` creates the IAK first. `GenerateIAK` answers
+`AlreadyExists` when the daemon already holds an IAK.
+
+The TCG-CSR-IDEVID itself (IAK and IDevID public areas, certify information, EK
+certificate) is built in go-xkms; see [Attestation](attestation.md#tcg-csr-idevid-structure).
+
+### Certificate Installation
+
+`InstallIDevIDCertificate` parses the PEM and hands the certificate to the TPM
+backend (`ProvisionIDevIDCert`); empty or malformed PEM is `InvalidArgument`.
+The shipped `tpm.idevid.cert-handle` (`0x01C90000`) and `tpm.iak.cert-handle`
+are not used: both are cleared at startup
+(`applyCertHandleNVInterim`, `pkg/app/tpm_cert_nv.go`); see
+[Configuration](engineering.md#configuration-reference).
+
+### Integration with the CA
+
+Device identity certificates are issued by the go-xkms CA/ACME engine through
+the go-quicbaas SDK (see the note under Architecture Overview). The platform
+defines no CA interface of its own for device identity; the TPM binding check
+(credential activation) is part of the enroll-01 challenge.
+
+### LDevID (IEEE 802.1AR Local Device Identifier)
+
+#### IDevID vs LDevID
+
+IDevID and LDevID are the two halves of the IEEE 802.1AR device identity model:
+
+| Property | IDevID (birth identity) | LDevID (operational identity) |
+|----------|-------------------------|-------------------------------|
+| Lifetime | Permanent, created once | Rotatable, many over device life |
+| Issued by | Manufacturer / enrollment CA via the TCG-CSR ceremony (endorse-01 / enroll-01) | The **platform CA** the device already trusts |
+| Wire format | TCG-CSR (TPM-attested) | Standard PKCS#10 CSR |
+| TPM key | IDevID key at `0x81020000` (+ IAK `0x81010002`) | Dedicated LDevID key at `0x81010102`, distinct from the IDevID and IAK |
+| Cardinality | Exactly one | Zero-or-more |
+| Precondition | EK attestation | An installed, currently valid IDevID certificate |
+
+The IDevID is the device's permanent identity; an LDevID is a
+locally significant, CA-issued, rotatable identity layered on top of it (for
+example, a per-deployment or per-tenant operational certificate).
+
+#### CreateLDevID Flow
+
+`IDevIDService.CreateLDevID` provisions an LDevID in a single call:
+
+1. **Check the IDevID certificate.** The service refuses issuance
+   (`FailedPrecondition`, `ErrIDevIDNotEnrolled`) unless an IDevID certificate
+   is installed and inside its validity window. It does not repeat the
+   attestation that led to the certificate. A missing platform CA or platform
+   key store is `FailedPrecondition` too.
+2. **Create the LDevID key.** A dedicated TPM-resident signing key is created as
+   a child of the platform key store SRK, using the existing TPM key management
+   (`LDevIDAttributesFromConfig` + `CreateECDSA` / `CreateRSA`). It works
+   identically on a hardware TPM and swtpm via the `TrustedPlatformModule`
+   abstraction. The key is distinct from the IDevID and IAK birth keys.
+3. **Build a PKCS#10 CSR.** A standard `x509.CertificateRequest` is signed by the
+   TPM-resident LDevID key (the private key never leaves the TPM).
+4. **Issue from the platform CA.** The CSR is signed by the same platform CA seam
+   used elsewhere (`config.CAService.SignCSR`, reached through the quicbaas SDK),
+   honoring the requested profile and validity.
+
+The response carries the PKCS#10 CSR, the issued certificate (PEM), and parsed
+certificate metadata (`KeyType = "LDevID"`, TPM handle `0x81010102`).
+
+`CreateLDevIDRequest` fields: `template` (subject / SANs), `algorithm`
+(default ECDSA P-256), `handle` (default `0x81010102`), `profile`,
+`validity_days`, and `overwrite`.
+
+#### Multi-Protocol Surface
+
+`CreateLDevID` is exposed over **every** platform transport. All of them are thin
+wire adapters that delegate to the one shared `IDevIDGRPCService.CreateLDevID`
+built by the daemon (TPM key + IDevID certificate check + CSR + platform-CA
+issuance live there exactly once — no transport re-implements the LDevID flow):
+
+| Transport | Entry point | Wiring |
+|-----------|-------------|--------|
+| gRPC / Unix | `platform.v1.IDevIDService/CreateLDevID` | `IDevIDGRPCService` registered on both servers |
+| Embedded | dispatch table method | in-process call into `IDevIDGRPCService` |
+| REST | `POST /api/v1/idevid/ldevid` | `RESTServer.handleLDevIDCreate` → shared service |
+| QUIC | `OpTPM2Category` (0x99), sub-opcode `SubOpTPM2LDevIDCSR` (0x1D) | `handleTPM2Category` intercepts the LDevID sub-opcode → `handleLDevIDCreate` → shared service |
+| MCP | tool `idevid_create_ldevid` | `MCPServiceProvider.CreateLDevID` → shared service |
+| CLI | `platformctl tpm idevid ldevid create` | Go SDK `idevid.Client.CreateLDevID` over any transport |
+
+Wire contract:
+
+- **REST** bodies are the JSON encodings of the pb `CreateLDevIDRequest` /
+  `CreateLDevIDResponse` messages (snake_case fields; `csr_pem` /
+  `certificate_pem` are base64 per pb `bytes`), so a REST-transport SDK client
+  and the daemon handler are byte-symmetric.
+- **QUIC** reuses the physical-TPM category opcode because the single-byte QUIC
+  opcode namespace is fully allocated; the LDevID request/response are the pb
+  messages encoded by the protocol codec **by their Go field names**, framed as
+  `payload = [0x1D] + codec(CreateLDevIDRequest)`.
+- **MCP** arguments mirror the pb field names (`template`, `algorithm`,
+  `handle`, `profile`, `validity_days`, `overwrite`); the tool returns the pb
+  response as JSON.
+
+The `gRPC → transport` routing tables live in the SDK adapters
+(`sdk/go/transport/{rest,quic,mcp}`), so `idevid.Client.CreateLDevID` works
+unchanged across every protocol.
+
+CLI (`platformctl tpm idevid ldevid create`) flags:
+`--common-name` / `--organization` / `--organizational-unit` / `--country` /
+`--state` / `--locality` (subject template), `--algorithm`, `--handle`,
+`--profile`, `--validity-days`, `--overwrite`, and `--out` (writes the issued
+certificate PEM to the path and the CSR to `<out>.csr`).
+
+### ACME enroll-01 Challenge Flow
+
+The device runs enroll-01 through `App.EnrollIdentity`
+(`pkg/app/enroll_identity.go`); `platformctl tpm enroll` always returns an
+error. The daemon registers the `enroll-01` verifier in
+`pkg/daemon/commands/serve.go`. The flow, the TCG-CSR-IDEVID structure and
+credential activation are described in
+[Attestation](attestation.md#idevid-attestation-via-acme-enroll-01).
+
+### Security Considerations
+
+#### Key Protection
+
+1. IDevID and IAK keys are generated inside TPM
+2. Private keys never leave the TPM
+3. Keys are bound to specific TPM instance via FixedTPM attribute
+4. Keys are protected by TPM hierarchy authorization
+
+#### Certificate Validation
+
+1. The CA verifies the TPM binding through credential activation (enroll-01)
+2. The installed IDevID certificate is checked for its validity window before
+   an LDevID is issued
+
+#### Storage Security
+
+1. Certificates are installed through the TPM backend; the NV cert handles are
+   not used (see Certificate Installation)
+2. The installed certificate is not a secret; the private key stays in the TPM
+
+### Code Locations
+
+```
+pkg/api/daemon/idevid_grpc_service.go   - IDevIDService (IDevID, IAK, CSRs, certificates)
+pkg/api/daemon/idevid_ldevid.go         - CreateLDevID
+pkg/api/daemon/rest_idevid_ldevid.go    - REST POST /api/v1/idevid/ldevid
+pkg/api/daemon/quic_idevid_ldevid.go    - QUIC LDevID sub-opcode
+pkg/api/mcp/ldevid_tools.go             - MCP idevid_create_ldevid
+pkg/cli/commands/tpm/idevid.go          - platformctl tpm idevid
+pkg/cli/commands/tpm/iak.go             - platformctl tpm iak
+pkg/cli/commands/tpm/ldevid.go          - platformctl tpm idevid ldevid
+pkg/app/enroll_identity.go              - EnrollIdentity (enroll-01 / endorse-01 client)
+```
+
+### Standards and references
+
+- RFC 8995 - Bootstrapping Remote Secure Key Infrastructure (BRSKI)
+
+---
+
+## Background reading
+
+Links to background on the TPM, tools and tutorials.
+
+Links to what a TPM is, with tools, tutorials and examples on how to work with it.
+
+[A Practical Guide to TPM 2.0](https://link.springer.com/book/10.1007/978-1-4302-6584-9)
+
+### What is a TPM?
+
+1. https://www.infineon.com/cms/de/product/security-smart-card-solutions/optiga-embedded-security-solutions/optiga-tpm/
+
+2. https://community.infineon.com/t5/Blogs/What-is-a-TPM-What-is-it-used-for/ba-p/396224
+
+3. https://community.infineon.com/t5/Blogs/Securely-store-your-credentials-and-cryptographic-keys-in-TPM2-0/ba-p/408020
+
+4. https://community.infineon.com/t5/Blogs/Storing-and-reporting-system-measurements-with-TPM/ba-p/443590
+
+5. https://community.infineon.com/t5/Blogs/TPM-remote-attestation-How-can-I-trust-you/ba-p/452729
+
+https://en.wikipedia.org/wiki/Trusted_Platform_Module
+
+https://uefi.org/sites/default/files/resources/UEFI_Plugfest_Advanced_TPM_Usage_Fall_2018.pdf
+
+1. https://dev.to/nandhithakamal/tpm-part-1-4emf
+
+2. https://dev.to/nandhithakamal/how-to-tpm-part-2-55ao
+
+3. https://github.com/tpm2dev/tpm.dev.tutorials/blob/master/Intro/README.md
+
+### Tutorials
+
+https://tpm2-software.github.io/tutorials/
+
+https://tpm2-software.github.io/2020/06/12/Remote-Attestation-With-tpm2-tools.html
+
+https://joholl.github.io/tpm2-tools/tutorial/2019/10/09/Tools-Tutorial.html
+
+### Libraries
+
+Developer community for those implementing APIs and infrastructure from the TCG TSS2 specifications.
+
+https://github.com/tpm2-software
+
+Go-TPM is a Go library that communicates directly with a TPM device on Linux or Windows machines.
+
+https://github.com/google/go-tpm
+
+Go-Attestation abstracts remote attestation operations across a variety of platforms and TPMs, enabling remote validation of machine identity and state. This project attempts to provide high level primitives for both client and server logic.
+
+https://github.com/google/go-attestation
+
+Attest the trustworthiness of a device against a human using time-based one-time passwords
+
+https://github.com/tpm2-software/tpm2-totp
+
+### Tools
+
+The source repository for the Trusted Platform Module (TPM2.0) tools.
+
+https://github.com/tpm2-software/tpm2-tools
+
+The go-tpm-tools module is a TPM 2.0 support library designed to complement Go-TPM.
+
+https://github.com/google/go-tpm-tools
+
+Use a TPM to store a TOTP token in order to attest boot state to another device
+
+https://github.com/mjg59/tpmtotp
+
+### Examples
+
+https://github.com/salrashid123/tpm2
+
+https://github.com/salrashid123/signer/blob/master/tpm/tpm.go
+
+https://github.com/salrashid123/go_tpm_https_embed
+
+https://blog.salrashid.dev/articles/2022/golang-jwt-signer/
+
+### Endorsement Keys
+
+* [TCG EK Credential Profile](https://trustedcomputinggroup.org/wp-content/uploads/TCG_IWG_Credential_Profile_EK_V2.1_R13.pdf)
+
+---
+
+## 7. Related
 
 - [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
 - [`docs/vtpm/`](../vtpm/) — virtual TPMs for VMs

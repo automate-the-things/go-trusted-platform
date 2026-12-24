@@ -57,6 +57,9 @@ func TestTrustCallerAnchors_AddsPolicyAnchorsToClientCAs(t *testing.T) {
 	if cfg.ClientAuth != tls.VerifyClientCertIfGiven {
 		t.Fatalf("ClientAuth = %v, want VerifyClientCertIfGiven", cfg.ClientAuth)
 	}
+	if !cfg.SessionTicketsDisabled {
+		t.Fatal("a listener that checks client certificates issues session tickets")
+	}
 	if !poolHas(cfg.ClientCAs, anchor) || !poolHas(cfg.ClientCAs, own) {
 		t.Fatalf("ClientCAs must hold the node's own CA and the caller anchors")
 	}

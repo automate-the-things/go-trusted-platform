@@ -1,8 +1,7 @@
 # Key Management — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-10-11
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Working with keys, secrets and cryptographic operations on the platform.
-> Internals are in [engineering.md](engineering.md).
 
 ---
 
@@ -12,9 +11,6 @@ The platform's key-management surface: generate and rotate keys, encrypt,
 decrypt, sign, verify, mint data-encryption keys, and store secrets — all
 against whatever backend the deployment uses (hardware TPM, PKCS#11, a cloud
 KMS, or software).
-
-**The platform does not implement key management.** It re-exports the stack's,
-which is why a missing capability is almost never fixable here.
 
 ---
 
@@ -29,14 +25,13 @@ error:
   implemented ([cli.md](cli.md) §8).
 - **`kms secrets watch`** is an SDK gap ([cli.md](cli.md) §7).
 
-The rest of `kms key`, `kms crypto`, `kms dek` and `kms secrets` works;
-[cli.md](cli.md) §2 has the full tree.
+The rest of `kms key`, `kms crypto` and `kms dek` works. Some `kms secrets` verbs
+depend on the server ([Secrets](#secrets)). [cli.md](cli.md) §2 has the full tree.
 
 ### 2. Which backend are you on?
 
 ```bash
-platformctl kms key list
-curl -s https://platform.example.com/api/v1/kms/backend/status
+platformctl kms status
 ```
 
 Backend status tells you whether keys are in hardware, in a cloud KMS, or in
@@ -85,33 +80,35 @@ authenticates nothing — and it will look like it works.
 
 ---
 
-## AEAD safety limits — you cannot check these yet
+## AEAD safety limits
 
 AES-GCM has a limit on how many times one key may be used before nonce reuse
 becomes probable. Crossing it is not a slow degradation — it is a break in the
 encryption's guarantees.
 
-**No shipped `platformctl` has AEAD safety commands, and no API exposes them**
-([cli.md](cli.md) §10). Until that changes, rotate high-volume keys on a
-schedule rather than waiting to see a limit approach. If a crypto operation
-starts returning 429, that may be the limit rather than backpressure — rotate
-the key.
+**For a data-encryption key** you can set the limits and watch the use:
+
+```bash
+platformctl kms dek set-safety /tenant/myapp/default --max-operations 1000000 --warn-percent 80
+platformctl kms dek status /tenant/myapp/default
+```
+
+**For a KMS key there is no such command and no API** ([cli.md](cli.md) §10).
+Rotate high-volume keys on a schedule rather than waiting to see a limit
+approach.
 
 ---
 
-## Secrets — use REST
+## Secrets
 
 `platformctl kms secrets` ([cli.md](cli.md) §7) and the API serve them:
 
 ```bash
-curl -s -X POST https://platform.example.com/api/v1/kms/secrets \
-     -d '{"name":"api-token","value":"..."}'
-
-curl -s        https://platform.example.com/api/v1/kms/secrets
-curl -s        https://platform.example.com/api/v1/kms/secrets/api-token
-curl -s -X POST https://platform.example.com/api/v1/kms/secrets/api-token/rotate
-curl -s -X PUT  https://platform.example.com/api/v1/kms/secrets/api-token/policy -d '{...}'
-curl -s -X DELETE https://platform.example.com/api/v1/kms/secrets/api-token
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+     https://platform.example.com/api/v1/kms/secrets \
+     -d '{"name":"api-token","value":"s3cret"}'
+curl -s -H "Authorization: Bearer $TOKEN" \
+     https://platform.example.com/api/v1/kms/secrets/api-token
 ```
 
 Versions, rollback and rotation policy are all there, on every transport,
@@ -133,58 +130,76 @@ platformctl kms secrets policy set db-password --interval 24h --retain-versions 
 
 ---
 
-## Data encryption keys — also REST
+## Data encryption keys
 
 ```bash
-curl -s -X POST   https://platform.example.com/api/v1/kms/deks
-curl -s           https://platform.example.com/api/v1/kms/deks
-curl -s           https://platform.example.com/api/v1/kms/deks/<path>/status
-curl -s -X POST   https://platform.example.com/api/v1/kms/deks/<path>/rotate
-curl -s -X DELETE https://platform.example.com/api/v1/kms/deks/<path>
+platformctl kms dek create /tenant/myapp/default
+platformctl kms dek list --prefix /tenant/myapp --recursive
+platformctl kms dek status /tenant/myapp/default
+platformctl kms dek rotate /tenant/myapp/default
+platformctl kms dek delete /tenant/myapp/default
 ```
 
-DEKs are what per-tenant and per-image encryption are built on — see
-[`docs/tenant/`](../tenant/) and [`docs/registry/`](../registry/).
+Each tenant's encryption is built on a DEK — see [`docs/tenant/`](../tenant/).
+
+---
+
+## YubiKey factory defaults
+
+Change all three before a key goes into service.
+
+| Credential | Factory value |
+|---|---|
+| PIN | `123456` |
+| PUK | `12345678` |
+| Management key | `010203040506070801020304050607080102030405060708` (Triple-DES up to firmware 5.6, AES-192 from 5.7) |
+
+The PIV slots:
+
+| Slot | Holds |
+|---|---|
+| 9A | PIV authentication: user login |
+| 9C | Digital signature: email, files, executables |
+| 9D | Key management: decryption |
+| 9E | Card authentication: building access |
+| 82–95 | Twenty retired key-management slots, for decrypting older data (firmware 4.0 and later) |
+| F9 | Attestation: proves that a key in 9A, 9C, 9D or 9E was generated on the device (firmware 4.3 and later) |
+
+Yubico documents the
+[PIN, PUK and management key](https://docs.yubico.com/yesdk/users-manual/application-piv/pin-puk-mgmt-key.html),
+the [OTP protocol](https://developers.yubico.com/OTP/OTP_Walk-Through.html), the
+[API key](https://upgrade.yubico.com/getapikey/) its OTP validation service
+needs, and
+[how many accounts one key can hold](https://support.yubico.com/hc/en-us/articles/360013790319-How-many-accounts-can-I-register-my-YubiKey-with).
 
 ---
 
 ## Troubleshooting
 
 **A verb says "not yet implemented".**
-It is one of the stubs. Check [cli.md](cli.md) §8 for the list and whether REST
-has it.
+It is one of the four in [cli.md](cli.md) §8.
 
-**A `kms key` verb dies with `panic: unable to redefine 'v' shorthand`.**
-A known defect in `key get`, `key export`, `key policy set` and `key status
-enable|disable` ([cli.md](cli.md) §9). Use `kms key metadata get` to read a key.
+**A `kms secrets` verb says `unknown method`.**
+The platformd you are calling runs its embedded KMS, which does not serve that
+verb. See [Secrets](#secrets).
 
-**Everything returns 503.**
-The KMS is not wired into the daemon.
-
-**A crypto operation returns 429.**
-Not necessarily backpressure. It can be the key's AEAD safety limit, which
-nothing on the platform reports today; rotate the key.
+**Everything on REST returns 503.**
+The KMS is not configured on that server.
 
 **A decrypt fails after a rotation.**
-It should not — rotation rewraps rather than re-encrypting. If it does, check
-whether the key was *revoked* rather than rotated; those are different
-operations.
-
-**Secrets work over REST and not from the CLI.**
-Expected. The CLI subtree is a stub.
-
-**Something is missing from the whole KMS surface.**
-It is almost certainly missing upstream, in the stack's key management, not
-here. This repository is service and transport code with no `pkg/kms` at all.
+It should not: rotation keeps the old version unless you pass
+`--retain-old=false`, and existing ciphertext still needs that version until you
+run `kms crypto rewrap` over it. Check whether the key was *revoked* or disabled
+rather than rotated.
 
 ---
 
-## One thing to be aware of
+## Permissions
 
-Every `KeyManagementService` gRPC method requires a `kms` scope, and every
-`kms_*`, `secret_*` and `dek_*` MCP tool requires the scope of the gRPC method
-it mirrors. A token without that scope is refused with `PermissionDenied`, on
-MCP as on gRPC. The scope of each tool is in [api.md](api.md) §2–§4 and §6.
+Over gRPC and MCP, key and DEK operations require a `kms` scope and secret
+operations a `secrets` scope. A token without it is refused with
+`PermissionDenied`. The scope of each operation is in [api.md](api.md) §2–§4 and
+§6.
 
 ---
 
@@ -192,6 +207,5 @@ MCP as on gRPC. The scope of each tool is in [api.md](api.md) §2–§4 and §6.
 
 - [cli.md](cli.md) — what works, what does not
 - [api.md](api.md) — every capability on every transport, and the gaps
-- [architecture.md](architecture.md) — what this repository owns (very little)
 - [`docs/ca/`](../ca/) · [`docs/tenant/`](../tenant/) ·
   [`docs/registry/`](../registry/) · [`docs/secrets/`](../secrets/)
