@@ -1,6 +1,6 @@
 # DNS — CLI
 
-> **Status: NORMATIVE** · Scope: DNS verbs in `platformctl` · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: DNS verbs in `platformctl` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -21,7 +21,19 @@ platformctl dns
 └── register <fqdn> <ip>
 ```
 
-Global flags apply as usual: `--config`, `--transport`, and `-o table|json|yaml`.
+Every verb runs with a 30-second deadline and takes the global flags:
+
+| Flag | Type | Default | Environment variable |
+|---|---|---|---|
+| `--config`, `-c` | string | the user's `platformctl` config file | `PLATFORMCTL_CONFIG` |
+| `--context` | string | the current context | `PLATFORMCTL_CONTEXT` |
+| `--transport` | string: `unix`, `grpc`, `rest`, `quic`, `mcp`, `embedded` | the context's transport | `PLATFORMCTL_TRANSPORT` |
+| `--server` | string | the context's server | `PLATFORMCTL_SERVER` |
+| `--server-name` | string | empty | `PLATFORMCTL_SERVER_NAME` |
+| `--output`, `-o` | string: `table`, `json`, `yaml` | `table` | `PLATFORMCTL_OUTPUT` |
+| `--verbose`, `-v` | bool | `false` | — |
+| `--no-color` | bool | `false` | `NO_COLOR` |
+
 `table` is a human summary. `json` and `yaml` print the RPC's response
 message in protojson form with proto field names (`zone_name`, `soa`,
 `ds_records`). The REST and gRPC references therefore describe the same
@@ -39,7 +51,24 @@ document ([api.md](api.md)).
 | `zone delete <zone>` | `DeleteZone` | — |
 | `zone list` | `ListZones` | `--internal-only` \| `--public-only`, `--page`, `--page-size` |
 
-`zone create` sends an SOA only when `--soa-mname` or `--soa-rname` is set.
+| Flag | Verb | Type | Default |
+|---|---|---|---|
+| `--ttl` | `create` | uint32, seconds | 3600 |
+| `--ttl` | `update` | uint32, seconds | 0 |
+| `--description` | `create`, `update` | string | empty |
+| `--internal` | `create` | bool | `false` |
+| `--ns` | `create` | string list | empty |
+| `--soa-mname`, `--soa-rname` | `create` | string | empty |
+| `--soa-serial` | `create` | uint32 | 1 |
+| `--soa-refresh` | `create` | uint32, seconds | 86400 |
+| `--soa-retry` | `create` | uint32, seconds | 7200 |
+| `--soa-expire` | `create` | uint32, seconds | 86400 |
+| `--soa-minimum-ttl` | `create` | uint32, seconds | 3600 |
+| `--internal-only`, `--public-only` | `list` | bool | `false` |
+| `--page`, `--page-size` | `list` | uint32 | 0 |
+
+`zone update` leaves the TTL unchanged at 0 and the description unchanged when
+empty. `zone create` sends an SOA only when `--soa-mname` or `--soa-rname` is set.
 Without either, the server writes its own SOA. `--internal-only` and
 `--public-only` cannot be combined. Pagination is sent only when `--page` or
 `--page-size` is greater than zero.
@@ -47,7 +76,10 @@ Without either, the server writes its own SOA. `--internal-only` and
 ```sh
 platformctl dns zone create example.test. --soa-mname ns1.example.test. \
     --soa-rname hostmaster.example.test. --ns ns1.example.test.
+platformctl dns zone get example.test.
+platformctl dns zone update example.test. --ttl 7200 --description "Test zone"
 platformctl dns zone list --internal-only -o json
+platformctl dns zone delete example.test.
 ```
 
 ---
@@ -61,6 +93,18 @@ platformctl dns zone list --internal-only -o json
 | `record delete <zone>` | `DeleteRecord` | `--type`, `--name` |
 | `record list <zone>` | `ListRecords` | `--type`, `--page`, `--page-size` |
 | `record get <zone>` | `ListRecords` | `--type`, `--name` |
+
+| Flag | Verb | Type | Default |
+|---|---|---|---|
+| `--type` | all | string | none; required except on `list` |
+| `--name` | `add`, `update`, `delete`, `get` | string | none; required |
+| `--value` | `add`, `update` | string | empty |
+| `--ttl` | `add`, `update` | uint32, seconds | 3600 |
+| `--priority`, `--weight`, `--port` | `add`, `update` | uint32 | 0 |
+| `--flags` | `add`, `update` | uint32 | 0 |
+| `--tag` | `add`, `update` | string: `issue`, `issuewild`, `iodef` | empty |
+| `--usage`, `--selector`, `--matching-type` | `add`, `update` | uint32 | 0 |
+| `--page`, `--page-size` | `list` | uint32 | 0 |
 
 `--type` is case-insensitive. The writable types and the fields each one
 takes:
@@ -80,14 +124,17 @@ creation and `dnssec sign`). Writing one returns `ErrRecordTypeNotWritable`.
 These types can still be read with `record list --type`.
 
 The proto has no single-record read, so `record get` lists the zone's records
-of `--type` and keeps the ones named `--name`. If none match, it returns
+of `--type` and keeps the ones whose stored name is exactly `--name`. If none match, it returns
 `ErrRecordNotFound`.
 
 ```sh
 platformctl dns record add example.test. --type a --name www --value 192.0.2.10
 platformctl dns record add example.test. --type srv --name _sip._tcp \
     --value sip.example.test. --priority 10 --weight 5 --port 5060
+platformctl dns record update example.test. --type a --name www --value 192.0.2.11
+platformctl dns record list example.test. --type a
 platformctl dns record get example.test. --type a --name www -o yaml
+platformctl dns record delete example.test. --type a --name www
 ```
 
 ---
@@ -101,6 +148,16 @@ platformctl dns record get example.test. --type a --name www -o yaml
 | `resolve <fqdn> [--type]` | `Resolve` | matching records. Without `--type`, every type is returned |
 | `register <fqdn> <ip>` | `Register` | the zone the address was registered in |
 
+`resolve --type` is a string, empty by default. The other three verbs have no
+flags of their own.
+
+```sh
+platformctl dns dnssec sign example.test.
+platformctl dns dnssec status example.test.
+platformctl dns resolve www.example.test. --type a
+platformctl dns register host.example.test 192.0.2.20
+```
+
 `dnssec status` is where the parent-zone DS records come from
 ([dnssec.md](dnssec.md)).
 
@@ -113,7 +170,7 @@ does not carry its RPC, and the transport returns the error ([api.md](api.md) §
 
 | Verb | Not carried by |
 |---|---|
-| `zone get`, `record update`, `dnssec sign`, `dnssec status`, `register` | QUIC (the SDK QUIC adapter maps only add, delete and list record, resolve, and zone create, update, delete and list: `sdk/go/transport/quic/adapter.go:879-886`) |
+| `zone get`, `record update`, `dnssec sign`, `dnssec status`, `register` | QUIC (the SDK QUIC adapter maps only add, delete and list record, resolve, and zone create, update, delete and list: `grpcMethodToOpcodeMap` in `sdk/go/transport/quic/adapter.go`) |
 
 Every other verb works on all transports. REST carries every verb.
 
@@ -123,15 +180,16 @@ Every other verb works on all transports. REST carries every verb.
 
 Flag and argument errors come back as typed errors before any RPC is sent:
 `ErrUnknownRecordType`, `ErrRecordTypeNotWritable`, `ErrFlagRequired`. A failed
-RPC is wrapped in `WrappedError` together with the operation and zone. A
+RPC is wrapped in `WrappedError`, whose message names what failed. A
 failure to encode the `-o json|yaml` output is `ErrRenderFailed`.
 
 ---
 
 ## Adjacent CLI that touches DNS
 
-- **ACME DNS-01 challenges**: `platformctl acme` ([`docs/ca/`](../ca/)) answers
-  challenges with DNS records; see [acme-integration.md](acme-integration.md).
+- **ACME DNS-01 challenges**: `platformctl acme renew --challenge dns-01`
+  requests a certificate with a DNS challenge ([ca/acme.md](../ca/acme.md)); see
+  [acme-integration.md](acme-integration.md).
 - **DANE**: TLSA records are published with `record add --type tlsa` or by the
   platform itself; see [dane.md](dane.md).
 

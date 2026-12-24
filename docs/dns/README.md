@@ -1,13 +1,11 @@
 # Trusted Platform DNS
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Overview of the authoritative DNS subsystem in `pkg/dns/` and its documents.
-
-Enterprise-grade DNS subsystem integrated with the Trusted Platform.
 
 ## Overview
 
-Trusted Platform DNS provides a fully integrated DNS service built on CoreDNS with dual-zone architecture for internal and public domains. It leverages the platform datastore for zone persistence and supports dynamic record management with hardware-backed security through TPM integration.
+platformd serves authoritative DNS with CoreDNS from two listeners, one for internal and one for public zones. Zones are kept in the platform datastore, can be signed with DNSSEC, and are managed through the platform API and `platformctl dns`.
 
 ## Key Features
 
@@ -15,29 +13,22 @@ Trusted Platform DNS provides a fully integrated DNS service built on CoreDNS wi
 |---------|-------------|
 | **Dual-Zone Architecture** | Separate internal and public DNS servers with zone isolation |
 | **CoreDNS-Based** | Built on CoreDNS with custom TrustedPlatform plugin |
-| **Zone Persistence** | Zone data stored in platform datastore (local or distributed) |
-| **Dynamic Registration** | Automatic zone and record creation for platform devices |
+| **Zone Persistence** | Zone data stored in the platform's go-quicbaas datastore |
+| **Registration** | A host registers its name and address; off by default |
 | **Macro Expansion** | Configuration macros for dynamic IP and hostname resolution |
-| **Query Validation** | RFC-compliant query validation with injection protection |
+| **Query Validation** | Query names checked for length and characters (RFC 1035) |
 | **Security Logging** | Security events logged for internal zone query violations |
-| **Forwarding Support** | Configurable upstream DNS forwarders per zone |
+| **Forwarding Support** | Configurable upstream DNS forwarders per listener |
 
-## Architecture Decision
-
-**Integrated DNS module within Trusted Platform** - NOT a separate project.
+## Where it runs
 
 | Aspect | Decision |
 |--------|----------|
-| Architecture | DNS built into platformd as optional module |
 | Binary | Built into `platformd`; there is no separate DNS binary |
-| Activation | Configure `dns` section in platform config |
+| Activation | Configure an `internal` or `public` server in the `dns` section of the platform config |
 | Implementation | CoreDNS with custom TrustedPlatform plugin |
 
-**Rationale:**
-- Single binary simplifies deployment and maintenance
-- Zone data benefits from platform datastore guarantees
-- Shared security infrastructure with platform components
-- Unified configuration model
+The reasons for this design are in [architecture.md](architecture.md).
 
 ## Quick Start
 
@@ -52,16 +43,6 @@ dns:
   default-ttl: 3600
   private-ipv4: "192.0.2.100"
   public-ipv4: "203.0.113.50"
-
-  # QuicBaaS storage configuration
-  quicbaas:
-    storage-backend: pebble
-    data-dir: trusted-data/quicbaas
-    wal-dir: trusted-data/quicbaas/wal
-    node-id: 1
-    cache-size: 67108864
-    log-level: warn
-    consistency-level: linearizable
 
   internal:
     port: 9053
@@ -133,7 +114,7 @@ dns:
 
 ```bash
 # Query internal zone
-dig @localhost -p 9053 myhost.example.internal A
+dig @localhost -p 9053 ns1.example.internal A
 
 # Query public zone
 dig @localhost -p 8053 www.example.com A
@@ -145,10 +126,12 @@ dig @localhost -p 9053 example.internal SOA
 ### Register a Device
 
 Devices register with `platformctl dns register <fqdn> <ip>` ([cli.md](cli.md))
-or through the REST API:
+or through the REST API, with a bearer token that has the permission
+([api.md](api.md)):
 
 ```bash
 curl -X POST https://localhost:8443/api/v1/dns/register \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"fqdn": "newhost.example.internal", "ip": "192.0.2.50"}'
 ```
@@ -175,7 +158,7 @@ The DNS subsystem is built around three core components:
 
 **DNS Service Layer**: Manages zone operations, device registration, and record management through the ZoneDAO abstraction.
 
-**Datastore Persistence**: Zones are persisted using the platform datastore with support for local and distributed backends.
+**Datastore Persistence**: Zones are persisted in the platform's go-quicbaas datastore.
 
 For detailed architecture information, see [architecture.md](architecture.md).
 
@@ -196,6 +179,13 @@ For detailed architecture information, see [architecture.md](architecture.md).
 | **DNSKEY** | DNSSEC public key |
 | **DS** | Delegation signer |
 | **RRSIG** | Resource record signature |
+| **NSEC** | Authenticated denial of existence |
+| **NSEC3** | Hashed authenticated denial of existence |
+| **NSEC3PARAM** | NSEC3 parameters of the zone |
+
+The server answers all of these. The API writes A, AAAA, CNAME, MX, TXT, NS,
+SRV, CAA and TLSA records; signing writes the DNSSEC records
+([records.md](records.md)).
 
 ## Configuration Macros
 
@@ -205,8 +195,8 @@ The DNS subsystem supports dynamic macro expansion in zone configurations:
 |-------|-------------|
 | `${PUBLIC_IPv4}` | Public IPv4 address from config |
 | `${PUBLIC_IPv6}` | Public IPv6 address from config |
-| `${PRIVATE_IPv4}` | Private IPv4 address from config |
-| `${PRIVATE_IPv6}` | Private IPv6 address from config |
+| `${PRIVATE_IPv4}` | Private IPv4 address from config, or the detected one |
+| `${PRIVATE_IPv6}` | Private IPv6 address from config, or the detected one |
 | `${HOSTNAME}` | Local system hostname |
 | `${PUBLIC_DOMAIN}` | Public zone name |
 | `${PRIVATE_DOMAIN}` | Private zone name |
@@ -219,6 +209,8 @@ The DNS subsystem supports dynamic macro expansion in zone configurations:
 | Document | Description |
 |----------|-------------|
 | [Architecture](architecture.md) | System architecture and component design |
+| [Engineering](engineering.md) | Package layout, invariants and tests |
+| [User guide](user.md) | Using the DNS service: zones, records, DNSSEC, DNS64 |
 | [Zones](zones.md) | Zone management and configuration |
 | [Records](records.md) | DNS record types and management |
 | [Resolution](resolution.md) | Query resolution and forwarding |
@@ -233,7 +225,8 @@ The DNS subsystem supports dynamic macro expansion in zone configurations:
 | [CLI](cli.md) | `platformctl dns` verbs and flags |
 | [Security](security.md) | Security model and best practices |
 | [Operations](operations.md) | Operations, monitoring, and capacity planning |
-| [API Reference](api-reference.md) | REST and gRPC API documentation |
+| [API](api.md) | Every operation on every transport |
+| [API Reference](api-reference.md) | Requests and responses for REST, gRPC, MCP, QUIC and the Unix socket |
 | [Troubleshooting](troubleshooting.md) | Common issues and solutions |
 
 ## Integration with Platform Components
@@ -242,7 +235,7 @@ The DNS subsystem supports dynamic macro expansion in zone configurations:
 |-----------|-------------|
 | **KMS** | DNSSEC keys in the go-quicbaas KMS software store ([security.md](security.md)) |
 | **ACME** | dns-01 TXT records for BMC certificates; dns-01 verification in the ACME server ([acme-integration.md](acme-integration.md)) |
-| **IAM/ABAC** | Access control for zone and record management |
+| **IAM** | Permissions on the zone, record and registration operations ([api.md](api.md)) |
 | **Datastore** | Persistent storage for zones and records |
 
 ## Security Model
@@ -250,13 +243,12 @@ The DNS subsystem supports dynamic macro expansion in zone configurations:
 ### Zone Isolation
 
 - **Internal zones** are only accessible via the internal DNS server
-- **Public queries** for internal zones are silently dropped
-- Security violations are logged with full audit trail
+- **Public queries** for internal zones are never answered from the zone; they go to the public server's forwarders
+- Each such query is logged as a security event
 
 ### Query Validation
 
 - RFC 1035 compliant query validation
-- Protection against DNS injection attacks
 - Maximum domain length enforcement (253 characters)
 - Label length validation (63 characters max)
 - Invalid character rejection
@@ -264,19 +256,11 @@ The DNS subsystem supports dynamic macro expansion in zone configurations:
 ### Access Control
 
 - Zone registration can be enabled/disabled globally
-- Separate controls for internal and external zone registration
-- IP address validation ensures internal zones use private IPs
-- Public zones require public IP addresses
+- Separate switches for names under public (IANA) TLDs and all other names
+- A name registered in the internal server's zone needs a private IP address
+- A name registered in the public server's zone needs a public IP address
 
-### Audit Logging
-
-Security events include:
-- Internal zone queries from public server
-- Registration attempts
-- Zone modifications
-- Configuration changes
-
-## Planned Features
+## Feature status
 
 | Feature | Status | Description |
 |---------|--------|-------------|
@@ -284,11 +268,10 @@ Security events include:
 | Dynamic DNS (RFC 2136) | Not implemented | No UPDATE server or client ([dynamic-dns.md](dynamic-dns.md)) |
 | DNS-01 ACME Challenges | Implemented | TXT records for BMC certificates; verification in the ACME server ([acme-integration.md](acme-integration.md)) |
 | Key Rollover Automation | Not implemented | No scheduler, API route or CLI verb ([dnssec-rollover.md](dnssec-rollover.md)) |
-| Multi-Backend KMS | Implemented | Software, TPM2, PKCS#11, Cloud KMS |
-| DANE/TLSA | Implemented | Certificate pinning with auto-generation |
+| DANE/TLSA | Implemented | TLSA records for platform certificates ([dane.md](dane.md)) |
 | CAA Records | Implemented | Certificate Authority Authorization |
 | Zone Transfer (AXFR) | Implemented | Outbound AXFR to TSIG-authenticated secondaries; IXFR is answered as a full AXFR ([zone-transfer.md](zone-transfer.md)) |
-| Response Rate Limiting | Planned | DDoS mitigation |
+| Response Rate Limiting | Not implemented | |
 | DNS-over-TLS | Planned | Encrypted DNS transport ([spec](dot-doh.md)) |
 | DNS-over-HTTPS | Planned | DoH endpoint support ([spec](dot-doh.md)) |
 

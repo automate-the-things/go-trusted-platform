@@ -1,6 +1,6 @@
 # DNS gRPC API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `DNSService` gRPC surface as declared in
 > `pkg/api/grpc/proto/platform_dns.proto`. The cross-transport matrix is
 > [api.md](api.md).
@@ -128,9 +128,12 @@ _, err = client.AddRecord(ctx, &platformv1.AddRecordRequest{
 
 Status codes follow [api.md](api.md) §5: `NOT_FOUND` for an unknown zone or
 record (including a zone of another tenant), `INVALID_ARGUMENT` for a malformed request or unsupported record type,
-`PERMISSION_DENIED` for a missing `dns:*` scope. No RPC answers
-`ALREADY_EXISTS`: `CreateZone` on a taken name saves over the existing zone,
-and `Register` on a taken name answers `INTERNAL` (`dns_grpc_service.go:521`).
+`PERMISSION_DENIED` for a missing `dns:*` scope. `Register` answers
+`ALREADY_EXISTS` for a zone name that is taken, `FAILED_PRECONDITION` when the
+configuration does not allow the registration, and `INVALID_ARGUMENT` for a
+malformed FQDN or IP or one that does not fit the zone (`registerStatus`).
+`CreateZone` never answers `ALREADY_EXISTS`: a taken name replaces the existing
+zone.
 
 With no `dns:` section the answer is `UNAVAILABLE` with an `ErrorInfo` detail,
 reason `SERVICE_NOT_CONFIGURED` and metadata `service=dns`. Every method checks

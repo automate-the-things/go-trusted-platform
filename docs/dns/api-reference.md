@@ -1,6 +1,6 @@
 # DNS API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of the DNS service's per-protocol references. The capability matrix,
 > authorization and error mapping are normative in [api.md](api.md).
 
@@ -66,7 +66,7 @@ not-configured error before it reads its input:
 | Transport | Answer |
 |-----------|--------|
 | gRPC, Unix, embedded | `UNAVAILABLE`, `ErrorInfo` reason `SERVICE_NOT_CONFIGURED`, metadata `service=dns` |
-| REST | `503`, code `SERVICE_NOT_CONFIGURED` |
+| REST | `503`, `reason` `SERVICE_NOT_CONFIGURED`, `service` `dns` |
 | QUIC | `StatusUnavailable` (`0x0A`) |
 | MCP | `Unavailable`, both tool families |
 

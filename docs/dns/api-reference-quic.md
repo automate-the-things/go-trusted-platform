@@ -1,6 +1,6 @@
 # DNS QUIC API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The DNS opcodes of the platform QUIC protocol, as handled by
 > `pkg/api/daemon/quic_dns.go` and `quic_dns_delegate.go`. Frame constants and
 > status bytes are [daemon/api.md](../daemon/api.md) §4; the cross-transport
@@ -59,7 +59,9 @@ register.
 
 - **Daemon-native opcodes** (`0x22`, `0x23`, `0x27`, `0x2A`, `0x2C`) carry the
   flat snake_case fields in the table. `0x22` deletes the record and adds it
-  again with `value`; `ttl` defaults to 3600.
+  again with `value`; `ttl` defaults to 3600, and `priority` is not read. In
+  `0x22` and `0x23` `name` is the record's FQDN: `zone` is required, but the
+  record is looked up by `name` alone.
 - `0x2A` answers an empty `internal_domain` or `public_domain` when that
   server is not configured (`dns.internal` / `dns.public` absent).
 
