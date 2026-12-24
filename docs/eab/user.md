@@ -155,7 +155,7 @@ platformctl provision interactive \
     --output /tmp/platform-config.yaml --timeout 600
 ```
 
-which shows a QR code for the operator and polls every 5 seconds.
+which prints an approval address for the operator to open and polls every 5 seconds.
 
 ---
 
