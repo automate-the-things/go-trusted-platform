@@ -63,7 +63,7 @@ type overlayStartHarness struct {
 	sec     *fakeOverlayIPsec
 	ctrl    *overlay.Controller
 	ctlErr  error
-	addrs   interfaceAddrsFunc // the node's interfaces: bond0 carries 10.20.0.11
+	addrs   interfaceAddrsFunc // the node's interfaces: bond0 carries 198.19.20.11
 	gotVTEP overlayVTEP        // the VTEP the controller was started with
 	logger  *logging.Logger
 }
@@ -71,7 +71,7 @@ type overlayStartHarness struct {
 func newOverlayStartHarness(t *testing.T) *overlayStartHarness {
 	t.Helper()
 	h := &overlayStartHarness{
-		addrs:  fabricAddrs("10.20.0.11"),
+		addrs:  fabricAddrs("198.19.20.11"),
 		logger: logging.NewLoggerWithFormat(slog.LevelError, logging.FormatJSON, io.Discard),
 	}
 	h.sec = &fakeOverlayIPsec{steps: &h.steps, running: make(chan struct{}), ended: make(chan struct{})}
@@ -112,7 +112,7 @@ func overlayWithIPsec() *sdn.OverlayConfig {
 		IPsec: &ipsecconfig.Config{
 			Enabled:         true,
 			FabricInterface: "bond0",
-			LocalAddress:    "10.20.0.11",
+			LocalAddress:    "198.19.20.11",
 			Token:           ipsecconfig.TokenConfig{Handle: "6970736563"},
 			CertificateFile: "/etc/platform/ipsec/tunnel.pem",
 		},
@@ -131,7 +131,7 @@ func TestStartOverlay_InstallsTheIPsecFloorBeforeTheVTEP(t *testing.T) {
 	if sec != h.sec || ctrl != h.ctrl {
 		t.Fatal("startOverlay did not return what it started")
 	}
-	if want := (overlayVTEP{addr: netip.MustParseAddr("10.20.0.11"), iface: "bond0"}); h.gotVTEP != want {
+	if want := (overlayVTEP{addr: netip.MustParseAddr("198.19.20.11"), iface: "bond0"}); h.gotVTEP != want {
 		t.Fatalf("controller started with VTEP %+v, want the IPsec endpoint %+v", h.gotVTEP, want)
 	}
 }
@@ -152,14 +152,14 @@ func TestStartOverlay_TheVTEPIsTheIPsecEndpoint(t *testing.T) {
 		t.Fatalf("startOverlay = %v, %v; want a controller", ctrl, err)
 	}
 	t.Cleanup(func() { _ = ctrl.Stop(context.Background()) })
-	if cfg := ctrl.GetConfig(); cfg.VTEPIP != netip.MustParseAddr("10.20.0.11") || cfg.UnderlayInterface != "bond0" {
-		t.Fatalf("controller VTEP %s on %s, want the IPsec endpoint 10.20.0.11 on bond0", cfg.VTEPIP, cfg.UnderlayInterface)
+	if cfg := ctrl.GetConfig(); cfg.VTEPIP != netip.MustParseAddr("198.19.20.11") || cfg.UnderlayInterface != "bond0" {
+		t.Fatalf("controller VTEP %s on %s, want the IPsec endpoint 198.19.20.11 on bond0", cfg.VTEPIP, cfg.UnderlayInterface)
 	}
 }
 
 func TestStartOverlay_RefusesAVTEPTheFloorDoesNotProtect(t *testing.T) {
 	h := newOverlayStartHarness(t)
-	h.addrs = fabricAddrs("10.20.0.12")
+	h.addrs = fabricAddrs("198.19.20.12")
 	sec, ctrl, err := h.start(overlayWithIPsec())
 	var vtepErr *OverlayVTEPError
 	if !errors.As(err, &vtepErr) || !errors.Is(err, ErrVTEPNotOnFabric) {

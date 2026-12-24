@@ -31,6 +31,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,7 @@ func testKMSProtocol(t *testing.T, ctx context.Context, cmd KMSCommands) {
 
 	t.Run("KeyManagement", func(t *testing.T) {
 		testKeyGenerate(t, ctx, cmd, prefix)
+		testKeyGenerateMetadata(t, ctx, cmd, prefix)
 		testKeyGet(t, ctx, cmd, prefix)
 		testKeyList(t, ctx, cmd, prefix)
 		testKeyRotate(t, ctx, cmd, prefix)
@@ -136,11 +138,10 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	t.Run("GenerateAES256GCMKey", func(t *testing.T) {
 		keyID := prefix + "-keygen-aes256"
 		opts := KeyGenerateOptions{
-			KeyID:       keyID,
-			Algorithm:   "AES-256-GCM",
-			Purpose:     "encrypt",
-			Name:        "Test AES-256-GCM Key",
-			Description: "Multi-protocol test key for encryption",
+			KeyID:     keyID,
+			Algorithm: "AES-256-GCM",
+			Purpose:   "encrypt",
+			Name:      "Test AES-256-GCM Key",
 		}
 
 		result, err := cmd.KeyGenerate(testCtx, opts)
@@ -154,11 +155,10 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	t.Run("GenerateECDSAP256Key", func(t *testing.T) {
 		keyID := prefix + "-keygen-ecdsa"
 		opts := KeyGenerateOptions{
-			KeyID:       keyID,
-			Algorithm:   "ECDSA-P256",
-			Purpose:     "sign",
-			Name:        "Test ECDSA P-256 Key",
-			Description: "Multi-protocol test key for signing",
+			KeyID:     keyID,
+			Algorithm: "ECDSA-P256",
+			Purpose:   "sign",
+			Name:      "Test ECDSA P-256 Key",
 		}
 
 		result, err := cmd.KeyGenerate(testCtx, opts)
@@ -170,11 +170,10 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	t.Run("GenerateRSA2048Key", func(t *testing.T) {
 		keyID := prefix + "-keygen-rsa"
 		opts := KeyGenerateOptions{
-			KeyID:       keyID,
-			Algorithm:   "RSA-2048",
-			Purpose:     "sign",
-			Name:        "Test RSA-2048 Key",
-			Description: "Multi-protocol test key for RSA signing",
+			KeyID:     keyID,
+			Algorithm: "RSA-2048",
+			Purpose:   "sign",
+			Name:      "Test RSA-2048 Key",
 		}
 
 		result, err := cmd.KeyGenerate(testCtx, opts)
@@ -210,6 +209,54 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	})
 }
 
+// testKeyGenerateMetadata checks what a caller gets for a description or an
+// owner sent in the generate request, reading the key back before any
+// metadata update. The web service route refuses both and makes no key
+// (docs/kms/api.md); every other transport records the description.
+func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands, prefix string) {
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	if _, ok := cmd.(*RESTAdapter); ok {
+		refused := map[string]KeyGenerateOptions{
+			"description": {Description: "refused description"},
+			"owner":       {Owner: "refused-owner"},
+		}
+		for field, opts := range refused {
+			t.Run("GenerateRefuses_"+field, func(t *testing.T) {
+				opts.KeyID = prefix + "-keygen-refused-" + field
+				opts.Algorithm = "AES-256-GCM"
+				opts.Purpose = "encrypt"
+
+				_, err := cmd.KeyGenerate(testCtx, opts)
+				var apiErr ErrRESTAPIError
+				require.ErrorAs(t, err, &apiErr)
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				assert.Contains(t, apiErr.Message, field, "the answer names the refused field")
+
+				_, err = cmd.KeyGet(testCtx, opts.KeyID, 0)
+				require.Error(t, err, "a refused generate leaves no key")
+			})
+		}
+		return
+	}
+
+	t.Run("GenerateRecordsDescription", func(t *testing.T) {
+		keyID := prefix + "-keygen-described"
+		_, err := cmd.KeyGenerate(testCtx, KeyGenerateOptions{
+			KeyID:       keyID,
+			Algorithm:   "AES-256-GCM",
+			Purpose:     "encrypt",
+			Description: "recorded by the generate",
+		})
+		require.NoError(t, err)
+
+		metadata, err := cmd.KeyMetadata(testCtx, keyID)
+		require.NoError(t, err)
+		assert.Equal(t, "recorded by the generate", metadata.Description)
+	})
+}
+
 func testKeyGet(t *testing.T, ctx context.Context, cmd KMSCommands, prefix string) {
 	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -217,11 +264,10 @@ func testKeyGet(t *testing.T, ctx context.Context, cmd KMSCommands, prefix strin
 	// Create a key first
 	keyID := prefix + "-keyget-test"
 	genOpts := KeyGenerateOptions{
-		KeyID:       keyID,
-		Algorithm:   "AES-256-GCM",
-		Purpose:     "encrypt",
-		Name:        "KeyGet Test Key",
-		Description: "Key for testing KeyGet operation",
+		KeyID:     keyID,
+		Algorithm: "AES-256-GCM",
+		Purpose:   "encrypt",
+		Name:      "KeyGet Test Key",
 	}
 	_, err := cmd.KeyGenerate(testCtx, genOpts)
 	require.NoError(t, err, "Setup: KeyGenerate should succeed")
@@ -462,14 +508,18 @@ func testKeyMetadata(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	// Create a key for metadata testing
 	keyID := prefix + "-keymetadata-test"
 	genOpts := KeyGenerateOptions{
-		KeyID:       keyID,
-		Algorithm:   "AES-256-GCM",
-		Purpose:     "encrypt",
-		Name:        "Original Metadata Name",
-		Description: "Original metadata description",
+		KeyID:     keyID,
+		Algorithm: "AES-256-GCM",
+		Purpose:   "encrypt",
+		Name:      "Original Metadata Name",
 	}
 	_, err := cmd.KeyGenerate(testCtx, genOpts)
 	require.NoError(t, err, "Setup: KeyGenerate should succeed")
+	_, err = cmd.KeyMetadataUpdate(testCtx, keyID, KeyMetadataUpdateOptions{
+		Name:        genOpts.Name,
+		Description: "Original metadata description",
+	})
+	require.NoError(t, err, "Setup: KeyMetadataUpdate should succeed")
 
 	t.Run("GetKeyMetadata", func(t *testing.T) {
 		result, err := cmd.KeyMetadata(testCtx, keyID)

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 
+	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -806,10 +807,12 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	if err != nil {
 		a.noteUnsupported(opUpdatePolicy, err)
 		// The pinned embedded transport does not dispatch policy update:
-		// refuse it as 501, never 500. Only a typed unknown-method or
-		// Unimplemented error maps to 501; the error text is never matched,
-		// so a not-found naming a policy "unimplemented" keeps its 404.
-		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+		// refuse it as 501, never 500. Only a refusal of the verb by its
+		// code or type maps to 501 (verbRefused): an SDK Unavailable that
+		// wraps an Unimplemented status stays the outage it is, and the
+		// error text is never matched, so a not-found naming a policy
+		// "unimplemented" keeps its 404.
+		if verbRefused(err) {
 			return nil, status.Errorf(codes.Unimplemented, "policy update is not implemented by the pinned IAM service: %v", err)
 		}
 		return nil, err
@@ -835,7 +838,7 @@ func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specY
 		a.noteUnsupported(opValidatePolicy, err)
 		// The pinned embedded transport does not dispatch validation:
 		// refuse it as 501, never 500 (typed errors only, as in update).
-		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+		if verbRefused(err) {
 			return nil, status.Errorf(codes.Unimplemented, "policy validation is not implemented by the pinned IAM service: %v", err)
 		}
 		return nil, err
@@ -986,15 +989,15 @@ func (a *QuicBaaSIAMAdapter) abandonRegisteredApp(ctx context.Context, tenantID,
 
 // GetApp answers the tenant's application clientID (docs/plans/3336.md).
 // The tenant's list is read to its end (readTenantApps) and decides ownership
-// alone (rules 1 and 2): a failed list answers the list's own failure (rows
-// 3 to 6); an ID the list does not hold answers ErrAppNotFound when the list
-// is complete (rows 1 and 2) and errAppLookupIncomplete when it is not (row
-// 7), with no Get, so a foreign and an absent ID answer alike and no lookup
-// touches another tenant's records. Get runs only for a held ID, and an
+// (rules 1 and 2): a failed list answers the list's own failure (rows 3 to
+// 6); an ID the list does not hold answers errAppLookupIncomplete when the
+// list is not complete (row 7), and otherwise ErrAppNotFound (rows 1 and 2),
+// except an ID that itself names this tenant, which getUnlistedApp reads
+// (row 13). Get runs for no other unlisted ID, so a foreign and an absent ID
+// answer alike and no lookup touches another tenant's records. An
 // application whose record names another tenant, or none at all, is still
 // ErrAppNotFound (row 2's second guard). A held ID whose Get answers a miss
-// is decided by appMissError (row 8). The pinned List skips a record it
-// cannot read, so such an ID answers as absent (#3416).
+// is decided by appMissError (row 8).
 func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
 	listing, err := a.readTenantApps(ctx, tenantID, clientID)
 	if err != nil {
@@ -1007,7 +1010,7 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 		if !listing.complete {
 			return nil, errAppLookupIncomplete{}
 		}
-		return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		return a.getUnlistedApp(ctx, tenantID, clientID)
 	}
 	app, err := a.client.App().Get(iamTenantContext(ctx, tenantID), tenantID, clientID)
 	if err != nil {
@@ -1018,6 +1021,43 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 	}
 	if app == nil || app.TenantID != tenantID {
 		return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+	}
+	return app, nil
+}
+
+// getUnlistedApp answers an ID the tenant's complete list does not hold
+// (docs/plans/3336.md rows 1, 2 and 13). The pinned List skips a record it
+// cannot read and counts only what it returned, so the omission alone does
+// not prove the application absent (#3435). A client ID the backend mints
+// names its tenant (app_<tenant>_<suffix>): one that names this tenant is
+// read directly, and only a miss of the record itself is ErrAppNotFound. A
+// record the read answers is served, a missing shard is
+// errAppLookupIncomplete, and any other failure is the lookup's own. An ID
+// that names another tenant, or none, is ErrAppNotFound with no Get: its
+// owner is unknown, and a failed read must not tell it from an absent one.
+func (a *QuicBaaSIAMAdapter) getUnlistedApp(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
+	miss := ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+	if tenantID == "" || qbiam.TenantFromClientID(clientID) != tenantID {
+		return nil, miss
+	}
+	app, err := a.client.App().Get(iamTenantContext(ctx, tenantID), tenantID, clientID)
+	if err != nil {
+		if notFound, explicit := explicitNotFound(err); explicit {
+			if notFound {
+				return nil, miss
+			}
+			return nil, err
+		}
+		if storeMissIsDeletion(err) {
+			return nil, miss
+		}
+		if isStoreRecordMiss(err) {
+			return nil, errAppLookupIncomplete{}
+		}
+		return nil, err
+	}
+	if app == nil || app.TenantID != tenantID {
+		return nil, miss
 	}
 	return app, nil
 }
@@ -1053,9 +1093,9 @@ func (a *QuicBaaSIAMAdapter) readTenantApps(ctx context.Context, tenantID, clien
 // tenantAppListing is what the tenant's list, read to its end, says of an
 // ID: held, that the answer holds it as the tenant's; complete, that the
 // answer returned at least as many applications as its TotalCount. A complete list
-// that does not hold the ID answers it absent; the pinned List skips a
-// record it cannot read and counts only what it returned, so such a record
-// answers absent too (#3416, older than this row).
+// that does not hold the ID is no proof that it is absent: the pinned List
+// skips a record it cannot read and counts only what it returned, so
+// getUnlistedApp decides it (#3435).
 type tenantAppListing struct {
 	held     bool
 	complete bool
@@ -1177,6 +1217,16 @@ func explicitNotFound(err error) (notFound, ok bool) {
 func isStoreRecordMiss(err error) bool {
 	var dbErr *quicbaassdk.DatabaseError
 	return errors.As(err, &dbErr) && dbErr.Code == quicbaassdk.ErrNotFound
+}
+
+// storeMissIsDeletion reports whether err is the embedded store's answer for
+// a record it does not hold: its *DatabaseError with code ErrNotFound and no
+// cause beneath it. The store answers a missing shard with the same code over
+// the shard's error, which confirmStoreMiss reads as indeterminate: that is a
+// storage fault, never proof of a deletion.
+func storeMissIsDeletion(err error) bool {
+	var dbErr *quicbaassdk.DatabaseError
+	return errors.As(err, &dbErr) && dbErr != nil && dbErr.Code == quicbaassdk.ErrNotFound && dbErr.Err == nil
 }
 
 // errAppListRecordMissing replaces the embedded store's missing-record

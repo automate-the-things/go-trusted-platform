@@ -1,688 +1,335 @@
 # DHCP Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
-> The DHCP server's CoreDHCP plugin architecture.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> The DHCP server's components, message handling and Go interface.
 
 ## Overview
 
-The DHCP engine implements a plugin-based architecture built on CoreDHCP, providing IP allocation integrated with the platform IPAM system. No daemon runs it today (see the [README](README.md)).
+`pkg/sdn/dhcp` is a DHCPv4 server built on the CoreDHCP `server4` library. It
+takes every address from an `ipam.Allocator`. gatewayd runs it for its `dhcp:`
+section (see [Configuration](configuration.md)), with an allocator that asks
+platformd for each address.
 
-## Component Architecture
-
-### High-Level Design
+## Components
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                              DHCP Service                                     │
-├──────────────────────────────────────────────────────────────────────────────┤
-│                                                                               │
-│  ┌─────────────────────────────────────────────────────────────────────────┐ │
-│  │                        CoreDHCPServer                                    │ │
-│  │                                                                          │ │
-│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐│ │
-│  │  │  server4[0]  │  │  server4[1]  │  │  server4[2]  │  │  server4[N]  ││ │
-│  │  │   (eth0)     │  │   (eth1)     │  │   (br0)      │  │   (ifN)      ││ │
-│  │  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘│ │
-│  │         │                 │                 │                 │         │ │
-│  │         └─────────────────┼─────────────────┼─────────────────┘         │ │
-│  │                           │                 │                           │ │
-│  │                    ┌──────▼──────┐   ┌──────▼──────┐                    │ │
-│  │                    │ IPAM Plugin │   │ PXE Plugin  │                    │ │
-│  │                    │ (per-iface) │   │ (optional)  │                    │ │
-│  │                    └──────┬──────┘   └─────────────┘                    │ │
-│  │                           │                                             │ │
-│  │                    ┌──────▼──────┐                                      │ │
-│  │                    │ Lease Store │                                      │ │
-│  │                    │ (sync.Map)  │                                      │ │
-│  │                    └──────┬──────┘                                      │ │
-│  │                           │                                             │ │
-│  └───────────────────────────┼─────────────────────────────────────────────┘ │
-│                              │                                               │
-│                       ┌──────▼──────┐                                        │
-│                       │   Platform  │                                        │
-│                       │    IPAM     │                                        │
-│                       │  Allocator  │                                        │
-│                       └─────────────┘                                        │
-│                                                                               │
-└──────────────────────────────────────────────────────────────────────────────┘
+                     CoreDHCPServer
+┌──────────────────────────────────────────────────────┐
+│   eth0                 eth1                 br0      │
+│ server4 socket      server4 socket      server4 ...  │
+│      │                   │                   │       │
+│  IPAMPlugin          IPAMPlugin          IPAMPlugin  │
+│  (pool "mgmt")       (pool "tenant")     (...)       │
+│      │                   │                   │       │
+│  PXEPlugin (only on an interface with PXE options)   │
+│                                                      │
+│  shared: LeaseStore, statsCollector                  │
+└──────────────────────────┬───────────────────────────┘
+                           │
+                     ipam.Allocator
 ```
 
-### Core Components
+| Component | File | Role |
+|-----------|------|------|
+| `CoreDHCPServer` | `coredhcp.go` | Starts and stops one socket per interface, sends the replies, counts them |
+| `IPAMPlugin` | `plugin_ipam.go` | Answers DHCP messages and allocates from one IPAM pool |
+| `PXEPlugin` | `plugin_pxe.go` | Adds network-boot options to an offer or acknowledgement |
+| `LeaseStore` | `lease_manager.go` | Leases in memory, by IP and by MAC |
+| `statsCollector` | `server.go` | Atomic counters behind `Stats()` |
 
-#### CoreDHCPServer
+Every interface has its own pool, options and plugins. The lease store and the
+counters are shared.
 
-The main server implementation wrapping CoreDHCP with platform integration.
+## Server lifecycle
+
+`NewCoreDHCPServer(config, allocator, opts...)` validates the configuration
+and refuses a nil allocator (`ErrNilIPAMAllocator`).
+`WithCoreDHCPLogger` and `WithCoreDHCPLeaseStore` are its options.
+
+`Start` does this for each interface:
+
+1. Fill in the default lease, T1 and T2 times.
+2. Create the `IPAMPlugin`, and the `PXEPlugin` when the interface has `PXE`
+   options.
+3. Open a UDP socket on `0.0.0.0:67`, scoped to the interface with
+   `SO_BINDTODEVICE`. A socket bound to a unicast address would not receive
+   the broadcast of a client that has no address yet.
+4. Serve in a goroutine.
+
+If one interface fails, those already started are stopped and `Start` returns
+an `ErrInterfaceOperation`. `Stop` closes the sockets and the plugins. Closing
+a plugin also closes the shared lease store.
+
+## Message handling
+
+```
+UDP packet on the interface
+   │
+   ▼
+createHandlerFunc: count the packet, build a reply skeleton
+   │
+   ▼
+IPAMPlugin.Handler4(): dispatch by message type
+   │
+   ├─ no reply (nil) ──► nothing is sent
+   ▼
+PXEPlugin.Handler4(): only for an OFFER or ACK, only with PXE options
+   │
+   ▼
+set the server identifier (option 54) to the interface's Address
+   │
+   ▼
+send, count, update the active lease count
+```
+
+Every reply the IPAM plugin builds is sent: OFFER, ACK and NAK.
+A RELEASE, a DECLINE and a failed allocation on DISCOVER get none.
+
+`replyDestination` picks where the reply goes. A request that came from an
+address is answered there. A request from `0.0.0.0` is answered at the relay
+(`giaddr`, port 67) if it names one, else at the client's address (`ciaddr`,
+port 68), else by broadcast on port 68.
+
+## IPAM plugin
+
+| Message | What the plugin does | Reply |
+|---------|----------------------|-------|
+| DISCOVER | Renews the client's active lease, or allocates an address and records a lease | OFFER; none if the allocation fails |
+| REQUEST | Renews the client's lease for the requested address, or allocates that specific address | ACK, or NAK |
+| RELEASE | Checks that the lease belongs to the MAC, releases the address and removes the lease | none |
+| DECLINE | Removes the lease and releases the address | none |
+| INFORM | Returns the options without lease times to a client that has its own address | ACK; none without a client address |
+
+A REQUEST is refused with a NAK when it names no address, when the address is
+leased to another MAC, when the renewal fails, or when the specific address
+cannot be allocated. The requested address is option 50, else `ciaddr`.
+
+The allocator is called with the MAC address as the device ID. Under gatewayd
+a specific address is granted only when the control plane already holds it for
+the same device, and a renewal only while it still does.
+
+### Options sent
+
+| Option | Field of `DHCPOptions` |
+|--------|------------------------|
+| 1 Subnet mask | `SubnetMask` |
+| 3 Router | `Router` |
+| 6 DNS servers | `DNS` |
+| 12 Hostname | `Hostname` |
+| 15 Domain name | `DomainName` |
+| 26 Interface MTU | `MTU` |
+| 42 NTP servers | `NTPServers` |
+| 51 Lease time | `LeaseTime` (not for INFORM) |
+| 58 Renewal time, T1 | `RenewalTime` (not for INFORM) |
+| 59 Rebinding time, T2 | `RebindTime` (not for INFORM) |
+
+An empty field sends no option. A NAK carries none of these.
+`UpdateInterfaceOptions` replaces an interface's options while the server runs.
+
+## Network boot
+
+`PXEPlugin` acts on a request whose vendor class (option 60) starts with
+`PXEClient` or that carries a client architecture (option 93). It returns
+every other reply unchanged.
+
+The boot file is chosen in this order:
+
+1. `IPXEScript`, for a client that already runs iPXE (user class, option 77,
+   is `iPXE`). Without it such a client would load the firmware again.
+2. The entry of `ArchitectureFilters` for the client's architecture. A client
+   without option 93 counts as x86 BIOS (0).
+3. `BootFileName`.
+
+The plugin sets `siaddr` and option 66 to `NextServer`, and the `file` field
+and option 67 to the boot file.
+
+gatewayd fills these in when its `pxe:` section serves the same interface: the
+next server is the interface's address, the filters are the iPXE firmware
+names by architecture, and the script is the boot server's `/boot.ipxe`.
+
+| Code | Constant | Architecture |
+|------|----------|--------------|
+| 0 | `PXEArchIntelX86` | Intel x86 BIOS |
+| 1 | `PXEArchNECPC98` | NEC/PC98 |
+| 2 | `PXEArchEFIItanium` | EFI Itanium |
+| 3 | `PXEArchDECAlpha` | DEC Alpha |
+| 4 | `PXEArchArcX86` | Arc x86 |
+| 5 | `PXEArchIntelLeanClient` | Intel Lean Client |
+| 6 | `PXEArchEFIIA32` | EFI IA32 |
+| 7 | `PXEArchEFIX8664` | EFI x86-64 |
+| 8 | `PXEArchEFIXscale` | EFI Xscale |
+| 9 | `PXEArchEFIBC` | EFI Byte Code |
+| 10 | `PXEArchARMUEFI32` | ARM 32-bit UEFI |
+| 11 | `PXEArchARMUEFI64` | ARM 64-bit UEFI |
+| 12 | `PXEArchPowerPCOpenFirmware` | PowerPC Open Firmware |
+| 13 | `PXEArchPowerPCePAPR` | PowerPC ePAPR |
+| 14 | `PXEArchPowerPCOPAL` | POWER OPAL v3 |
+| 15 | `PXEArchX8664HTTP` | x86-64 UEFI HTTP |
+| 16 | `PXEArchX8632HTTP` | x86 UEFI HTTP |
+| 25 | `PXEArchRISCVUEFI32` | RISC-V 32-bit UEFI |
+| 27 | `PXEArchRISCVUEFI64` | RISC-V 64-bit UEFI |
+| 29 | `PXEArchRISCVUEFI128` | RISC-V 128-bit UEFI |
+
+An embedder sets the same values per interface:
 
 ```go
-type CoreDHCPServer struct {
-    config      *ServerConfig
-    allocator   ipam.Allocator
-    servers     map[string]*server4.Server // per-interface servers
-    plugins     map[string]*IPAMPlugin     // per-interface IPAM plugins
-    leases      *LeaseStore
-    stats       *StatsCollector
-    running     atomic.Bool
-    logger      *slog.Logger
-    mu          sync.RWMutex
-    cancelFuncs map[string]context.CancelFunc
+dhcp.InterfaceConfig{
+    // Name, Address, PoolID, Options ...
+    PXE: &dhcp.PXEOptions{
+        NextServer:   net.ParseIP("192.0.2.10"),
+        BootFileName: "undionly.kpxe",
+        ArchitectureFilters: map[uint16]string{
+            dhcp.PXEArchEFIX8664: "ipxe.efi",
+        },
+        IPXEScript: "http://192.0.2.10:8069/boot.ipxe",
+    },
 }
 ```
 
-**Responsibilities:**
-- Manage multiple interface-specific DHCP servers
-- Coordinate plugin lifecycle
-- Aggregate statistics across interfaces
-- Provide unified lease management API
+## Leases
 
-#### IPAMPlugin
+A DISCOVER records an active lease; the REQUEST that follows renews it. A
+lease is removed on RELEASE, on DECLINE and by `ReleaseLease`. `ListLeases`
+returns the leases that have not expired. An expired lease stays in the store
+until `ExpireLeases` is called or the client asks again; the server has no
+timer for it.
 
-Bridges CoreDHCP to the platform IPAM system using map-based dispatch for O(1) message routing.
+Leases live in the process's memory. After a restart a client's REQUEST goes
+to the allocator, which decides whether the client may keep the address.
+
+`LeaseState` is `LeaseStateActive`, `LeaseStateExpired`, `LeaseStateReleased`
+or `LeaseStateDeclined`.
+
+## Go interface
+
+`CoreDHCPServer` implements `Server`:
 
 ```go
-type IPAMPlugin struct {
-    allocator    ipam.Allocator
-    poolID       string
-    leaseStore   *LeaseStore
-    defaultLease time.Duration
-    options      DHCPOptions
-    handlers     map[dhcpv4.MessageType]MessageHandler  // O(1) dispatch
-    logger       *slog.Logger
-    mu           sync.RWMutex
-    closed       atomic.Bool
+type Server interface {
+    Start(ctx context.Context) error
+    Stop(ctx context.Context) error
+    Running() bool
+    GetLease(mac net.HardwareAddr) (*Lease, bool)
+    GetLeaseByIP(ip netip.Addr) (*Lease, bool)
+    ListLeases() []*Lease
+    ReleaseLease(mac net.HardwareAddr) error // ErrLeaseNotFound if none
+    Stats() ServerStats
 }
 ```
 
-**Responsibilities:**
-- Handle DHCP message types (DISCOVER, REQUEST, RELEASE, DECLINE, INFORM)
-- Allocate IPs from IPAM pools
-- Manage lease state
-- Build DHCP responses with configured options
+There is no wire API for DHCP. Pools and allocations are in the
+[IPAM API](../ipam/api-reference.md).
 
-#### LeaseStore
+`ServerStats` holds the start time, packets received and sent, a counter for
+each message type (DISCOVER, OFFER, REQUEST, ACK, NAK, RELEASE, DECLINE,
+INFORM), errors and active leases.
 
-Thread-safe lease storage with O(1) lookup by IP or MAC address.
+## Errors
 
-```go
-type LeaseStore struct {
-    leasesByIP  sync.Map // netip.Addr -> *Lease
-    leasesByMAC sync.Map // string (MAC string) -> *Lease
-    closed      atomic.Bool
-}
-```
+| Error | Meaning |
+|-------|---------|
+| `ErrNilConfig`, `ErrNoInterfacesConfigured`, `ErrInvalidInterface`, `ErrPoolIDRequired`, `ErrIPAMBackendInvalid` | The server configuration is not valid |
+| `ErrNilIPAMAllocator` | `NewCoreDHCPServer` was given no allocator |
+| `ErrServerAlreadyRunning`, `ErrServerNotRunning` | `Start` or `Stop` in the wrong state |
+| `ErrInterfaceOperation` | Starting one interface failed; carries the interface and the cause |
+| `ErrInvalidNextServer`, `ErrInvalidBootFile` | The PXE options are not valid |
+| `ErrNoPoolForZone`, `ErrAmbiguousZonePool` | `ResolvePoolForZone` found no pool, or several, for the zone |
+| `ErrLeaseNotFound`, `ErrInvalidMAC` | `ReleaseLease` has no lease, or no MAC, to work on |
+| `ErrPluginClosed` | The plugin is already closed |
 
-**Responsibilities:**
-- Store active leases
-- Provide dual-index lookup (IP and MAC)
-- Handle lease expiration
-- Support lease state transitions
+`IsLeaseError`, `IsValidationError`, `IsServerError` and `IsPoolError`
+classify an error.
 
-#### StatsCollector
+## Who runs the DHCP server
 
-Lock-free statistics collection using atomic operations.
+Overview of the DHCPv4 server that gatewayd runs.
 
-```go
-type statsCollector struct {
-    startedAt       atomic.Value // time.Time
-    packetsReceived atomic.Uint64
-    packetsSent     atomic.Uint64
-    discoverCount   atomic.Uint64
-    offerCount      atomic.Uint64
-    requestCount    atomic.Uint64
-    ackCount        atomic.Uint64
-    nakCount        atomic.Uint64
-    releaseCount    atomic.Uint64
-    declineCount    atomic.Uint64
-    informCount     atomic.Uint64
-    errorCount      atomic.Uint64
-    activeLeases    atomic.Int64
-}
-```
+`pkg/sdn/dhcp` is a DHCPv4 server built on the CoreDHCP `server4` library. It
+leases addresses from the platform IPAM system and can add network-boot
+options to its replies.
 
-**Responsibilities:**
-- Track DHCP message counts
-- Monitor packet statistics
-- Report active lease counts
-- Provide zero-lock reads via atomic operations
+### Who runs it
 
-#### PXEPlugin
+**gatewayd serves DHCP.** With `gateway: dhcp:` enabled, `buildDHCP`
+(`pkg/sdn/gateway`) starts a `CoreDHCPServer` on the configured interface. The
+addresses come from the control plane: platformd holds every allocation and
+gatewayd asks it for each one, so two gateways never lease the same address.
 
-Adds PXE boot capabilities with architecture-aware boot file selection.
+**platformd does not serve DHCP.** Its `sdn.dhcp` section only logs the zones
+whose policy lists the `dhcp` service and in which the host holds an address.
 
-```go
-type PXEPlugin struct {
-    nextServer    net.IP
-    bootFileName  string
-    tftpRoot      string
-    archFilters   map[uint16]string  // Architecture -> boot file
-    logger        *slog.Logger
-    mu            sync.RWMutex
-    closed        atomic.Bool
-}
-```
+Both sections are described in [Configuration](configuration.md).
 
-**Responsibilities:**
-- Detect PXE clients via vendor class
-- Extract client architecture (option 93)
-- Configure boot options (options 66, 67)
-- Support BIOS and UEFI boot modes
+### What it does
 
-## CoreDHCP Integration
+| Area | Behaviour |
+|------|-----------|
+| Protocol | DHCPv4: DISCOVER, REQUEST, RELEASE, DECLINE and INFORM. There is no DHCPv6 server |
+| Interfaces | One UDP 67 socket per interface, each with its own pool and options |
+| Addresses | Allocated, renewed and released through an `ipam.Allocator` |
+| Leases | In memory, looked up by IP or MAC (`LeaseStore`) |
+| Network boot | Next-server and boot file by client architecture, and an iPXE script for a client that already runs iPXE |
+| Statistics | Message and lease counters (`ServerStats`) |
 
-### Server Initialization
+### Message flow
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                        Server Initialization Flow                             │
-├──────────────────────────────────────────────────────────────────────────────┤
-│                                                                               │
-│  1. NewCoreDHCPServer(config, allocator)                                     │
-│     │                                                                         │
-│     ├─► Validate configuration                                               │
-│     ├─► Initialize LeaseStore                                                │
-│     ├─► Initialize StatsCollector                                            │
-│     └─► Apply options (logger, custom lease store)                           │
-│                                                                               │
-│  2. server.Start(ctx)                                                        │
-│     │                                                                         │
-│     ├─► For each interface in config:                                        │
-│     │   │                                                                     │
-│     │   ├─► Create IPAMPlugin for interface                                  │
-│     │   │   └─► Configure with pool ID, DHCP options                         │
-│     │   │                                                                     │
-│     │   ├─► Create handler function wrapping plugin                          │
-│     │   │   └─► Add statistics collection                                    │
-│     │   │                                                                     │
-│     │   ├─► Create server4.Server on interface                               │
-│     │   │   └─► Bind to interface:67 (UDP)                                   │
-│     │   │                                                                     │
-│     │   └─► Start server goroutine with cancellable context                  │
-│     │                                                                         │
-│     ├─► Mark server as running                                               │
-│     └─► Start statistics collection                                          │
-│                                                                               │
-│  3. server.Stop(ctx)                                                         │
-│     │                                                                         │
-│     ├─► Cancel all server contexts                                           │
-│     ├─► Close all server4.Server instances                                   │
-│     ├─► Close all IPAMPlugin instances                                       │
-│     └─► Mark server as stopped                                               │
-│                                                                               │
-└──────────────────────────────────────────────────────────────────────────────┘
+Client                          Server
+   │                              │
+   │──────── DHCPDISCOVER ───────►│
+   │                              │ allocate an address from IPAM
+   │◄─────── DHCPOFFER ───────────│
+   │                              │
+   │──────── DHCPREQUEST ────────►│
+   │                              │ renew the allocation in IPAM
+   │◄─────── DHCPACK ─────────────│
+   │                              │
+   │──────── DHCPREQUEST ────────►│ (renewal, from T1)
+   │◄─────── DHCPACK ─────────────│
+   │                              │
+   │──────── DHCPRELEASE ────────►│ (optional)
+   │                              │ release the address to IPAM
 ```
 
-### Message Handling Pipeline
+A REQUEST that IPAM does not confirm gets a DHCPNAK, and the client starts
+again with a DISCOVER.
+
+### Package structure
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                        DHCP Message Handling Pipeline                         │
-├──────────────────────────────────────────────────────────────────────────────┤
-│                                                                               │
-│  UDP Packet Received on Interface                                            │
-│         │                                                                     │
-│         ▼                                                                     │
-│  ┌─────────────────────────────────────────────────────────────────────────┐ │
-│  │ server4.Server (CoreDHCP)                                                │ │
-│  │ - Parse DHCPv4 packet                                                    │ │
-│  │ - Extract message type                                                   │ │
-│  │ - Call registered handler                                                │ │
-│  └─────────────────────────────────────────────────────────────────────────┘ │
-│         │                                                                     │
-│         ▼                                                                     │
-│  ┌─────────────────────────────────────────────────────────────────────────┐ │
-│  │ Handler Wrapper (createHandlerFunc)                                      │ │
-│  │ - Increment packetsReceived                                              │ │
-│  │ - Record message type stats                                              │ │
-│  │ - Create response skeleton                                               │ │
-│  └─────────────────────────────────────────────────────────────────────────┘ │
-│         │                                                                     │
-│         ▼                                                                     │
-│  ┌─────────────────────────────────────────────────────────────────────────┐ │
-│  │ IPAMPlugin.Handler4()                                                    │ │
-│  │ - Map-based dispatch to message handler (O(1))                           │ │
-│  │ - Process message (DISCOVER, REQUEST, RELEASE, etc.)                     │ │
-│  │ - Interact with IPAM allocator                                           │ │
-│  │ - Update lease store                                                     │ │
-│  │ - Build response                                                         │ │
-│  └─────────────────────────────────────────────────────────────────────────┘ │
-│         │                                                                     │
-│         ▼                                                                     │
-│  ┌─────────────────────────────────────────────────────────────────────────┐ │
-│  │ Response Transmission                                                    │ │
-│  │ - Sent whenever the plugin returns a reply (stop only ends the chain)    │ │
-│  │ - Increment packetsSent                                                  │ │
-│  │ - Record response type stats (OFFER, ACK, NAK)                           │ │
-│  │ - Update active lease count                                              │ │
-│  │ - Send UDP response                                                      │ │
-│  └─────────────────────────────────────────────────────────────────────────┘ │
-│                                                                               │
-└──────────────────────────────────────────────────────────────────────────────┘
+pkg/sdn/dhcp/
+├── types.go            # ServerConfig, InterfaceConfig, DHCPOptions, PXEOptions, Lease
+├── errors.go           # Error values and types
+├── server.go           # Server interface and statistics
+├── coredhcp.go         # CoreDHCPServer: one server4 socket per interface
+├── lease_manager.go    # LeaseStore
+├── plugin_ipam.go      # IPAMPlugin: message handlers and address allocation
+├── plugin_pxe.go       # PXEPlugin: network-boot options
+└── zone_pool.go        # ResolvePoolForZone
 ```
 
-`createHandlerFunc` (`pkg/sdn/dhcp/coredhcp.go:243`) calls only the IPAM
-plugin; the PXE plugin is not in this pipeline (see
-[PXE Plugin Chain](#pxe-plugin-chain)).
+### Inspecting pools and leases
 
-The IPAM plugin is the last handler, so its `stop` flag only ends the chain:
-the wrapper sends whenever the plugin returns a reply (every OFFER, ACK and
-NAK it builds) and sends nothing when it returns `nil` (RELEASE, DECLINE, a
-failed allocation).
+There is no `platformctl sdn dhcp` command group and no DHCP endpoint. Because
+the control plane holds the allocations behind the leases, the IPAM commands
+show them:
 
-## Plugin Architecture
-
-### IPAM Plugin Message Dispatch
-
-The IPAM plugin uses map-based dispatch for O(1) constant-time message routing:
-
-```go
-// Initialize message handlers using map-based dispatch
-p.handlers = map[dhcpv4.MessageType]MessageHandler{
-    dhcpv4.MessageTypeDiscover: p.handleDiscover,
-    dhcpv4.MessageTypeRequest:  p.handleRequest,
-    dhcpv4.MessageTypeRelease:  p.handleRelease,
-    dhcpv4.MessageTypeDecline:  p.handleDecline,
-    dhcpv4.MessageTypeInform:   p.handleInform,
-}
-
-// Handler dispatch
-func (p *IPAMPlugin) Handler4() handler.Handler4 {
-    return func(req, resp *dhcpv4.DHCPv4) (*dhcpv4.DHCPv4, bool) {
-        // O(1) lookup
-        if handler, ok := p.handlers[req.MessageType()]; ok {
-            return handler(ctx, req, resp)
-        }
-        return resp, false  // Continue chain for unknown types
-    }
-}
+```bash
+platformctl sdn ipam pool list
+platformctl sdn ipam allocations
 ```
 
-### Message Handler Flow
+More in [CLI Usage](cli-usage.md).
 
-#### DHCPDISCOVER
+### Standards and references
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     handleDiscover Flow                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  1. Extract client MAC address                                  │
-│                                                                  │
-│  2. Check existing lease                                        │
-│     │                                                            │
-│     ├─► If active lease exists:                                 │
-│     │   ├─► Renew in IPAM                                       │
-│     │   └─► Return OFFER with existing IP                       │
-│     │                                                            │
-│     └─► If no lease or renewal failed:                          │
-│         └─► Continue to step 3                                  │
-│                                                                  │
-│  3. Allocate from IPAM                                          │
-│     │                                                            │
-│     ├─► Create AllocationRequest with:                          │
-│     │   - PoolID                                                │
-│     │   - DeviceID (MAC)                                        │
-│     │   - Hostname                                              │
-│     │   - LeaseDuration                                         │
-│     │                                                            │
-│     ├─► Call allocator.Allocate()                               │
-│     │                                                            │
-│     └─► On failure: return nil (no response)                    │
-│                                                                  │
-│  4. Create lease record                                         │
-│     │                                                            │
-│     ├─► Set IP, MAC, Hostname, PoolID                           │
-│     ├─► Set LeasedAt, ExpiresAt                                 │
-│     ├─► Set State = LeaseStateActive                            │
-│     └─► Add to LeaseStore                                       │
-│                                                                  │
-│  5. Build DHCPOFFER response                                    │
-│     │                                                            │
-│     ├─► Set MessageType = OFFER                                 │
-│     ├─► Set YourIPAddr                                          │
-│     ├─► Add common options (subnet, router, DNS)                │
-│     └─► Add lease options (T1, T2, lease time)                  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-#### DHCPREQUEST
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     handleRequest Flow                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  1. Extract client MAC and requested IP                         │
-│     │                                                            │
-│     └─► If no requested IP: return NAK                          │
-│                                                                  │
-│  2. Check existing lease for this MAC                           │
-│     │                                                            │
-│     ├─► If lease exists with matching IP:                       │
-│     │   ├─► Renew in IPAM                                       │
-│     │   ├─► Update LeaseStore                                   │
-│     │   └─► Return ACK                                          │
-│     │                                                            │
-│     └─► If no matching lease: continue                          │
-│                                                                  │
-│  3. Check IP availability                                       │
-│     │                                                            │
-│     └─► If IP leased to different MAC: return NAK               │
-│                                                                  │
-│  4. Allocate specific IP                                        │
-│     │                                                            │
-│     ├─► Call allocator.AllocateSpecific()                       │
-│     │                                                            │
-│     └─► On failure: return NAK                                  │
-│                                                                  │
-│  5. Create lease record and store                               │
-│                                                                  │
-│  6. Build DHCPACK response                                      │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### PXE Plugin Chain
-
-The PXE plugin is designed to run in a handler chain after IPAM.
-`CoreDHCPServer` does not build that chain; an embedder that wants PXE
-options must chain `PXEPlugin.Handler4()` itself:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                       PXE Plugin Flow                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  1. Check if PXE client                                         │
-│     │                                                            │
-│     ├─► Check option 60 (Vendor Class Identifier)               │
-│     │   └─► Must start with "PXEClient"                         │
-│     │                                                            │
-│     └─► Check option 93 (Client System Architecture)            │
-│                                                                  │
-│  2. If not PXE client: return response unchanged                │
-│                                                                  │
-│  3. Extract client architecture                                 │
-│     │                                                            │
-│     ├─► Parse option 93 (2 bytes, big-endian)                   │
-│     │                                                            │
-│     └─► Common values:                                          │
-│         ├─► 0: Intel x86 (BIOS)                                 │
-│         ├─► 6: EFI IA32                                         │
-│         ├─► 7: EFI x86-64 (UEFI)                                │
-│         └─► 11: ARM 64-bit UEFI                                 │
-│                                                                  │
-│  4. Select boot file                                            │
-│     │                                                            │
-│     ├─► Check archFilters map                                   │
-│     │   └─► If architecture found: use specific boot file       │
-│     │                                                            │
-│     └─► Fall back to default boot file                          │
-│                                                                  │
-│  5. Add PXE options to response                                 │
-│     │                                                            │
-│     ├─► Set ServerIPAddr (next-server)                          │
-│     ├─► Set BootFileName                                        │
-│     ├─► Add option 66 (TFTP Server Name)                        │
-│     └─► Add option 67 (Boot File Name)                          │
-│                                                                  │
-│  6. Return response (continue chain)                            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-## Lease Management
-
-### LeaseStore Operations
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    LeaseStore Architecture                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│                    ┌─────────────────┐                          │
-│                    │   LeaseStore    │                          │
-│                    └────────┬────────┘                          │
-│                             │                                    │
-│         ┌───────────────────┼───────────────────┐               │
-│         │                   │                   │               │
-│  ┌──────▼──────┐     ┌──────▼──────┐     ┌──────▼──────┐       │
-│  │ leasesByIP  │     │ leasesByMAC │     │   closed    │       │
-│  │  (sync.Map) │     │  (sync.Map) │     │(atomic.Bool)│       │
-│  └──────┬──────┘     └──────┬──────┘     └─────────────┘       │
-│         │                   │                                    │
-│         │    ┌──────────────┴──────────────┐                    │
-│         │    │                             │                    │
-│  Key: netip.Addr              Key: string (MAC.String())        │
-│  Value: *Lease                Value: *Lease                     │
-│                                                                  │
-│  Operations:                                                    │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │ Add(lease)      - Store by both IP and MAC                  ││
-│  │ GetByIP(ip)     - O(1) lookup by IP                         ││
-│  │ GetByMAC(mac)   - O(1) lookup by MAC                        ││
-│  │ Remove(ip)      - Remove from both maps                     ││
-│  │ RemoveByMAC(mac)- Remove from both maps                     ││
-│  │ Renew(ip, dur)  - Extend lease expiration                   ││
-│  │ SetState(ip, s) - Update lease state                        ││
-│  │ ExpireOld()     - Remove expired leases                     ││
-│  │ All()           - Return all leases                         ││
-│  │ AllActive()     - Return non-expired leases                 ││
-│  │ Count()         - Total lease count                         ││
-│  │ CountActive()   - Active lease count                        ││
-│  └─────────────────────────────────────────────────────────────┘│
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Lease State Machine
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     Lease State Machine                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│                    ┌─────────────┐                              │
-│       ┌────────────│   (none)    │                              │
-│       │            └──────┬──────┘                              │
-│       │                   │ DHCPDISCOVER                        │
-│       │                   ▼                                      │
-│       │            ┌─────────────┐                              │
-│       │            │   Active    │◄──────────────┐              │
-│       │            └──────┬──────┘               │              │
-│       │                   │                      │              │
-│       │    ┌──────────────┼──────────────┐       │              │
-│       │    │              │              │       │              │
-│       │    │ DHCPRELEASE  │ Expiration   │ DHCPREQUEST         │
-│       │    │              │              │ (Renewal)            │
-│       │    ▼              ▼              │       │              │
-│       │ ┌─────────┐ ┌─────────────┐      │       │              │
-│       │ │Released │ │  Expired    │──────┘       │              │
-│       │ └────┬────┘ └─────────────┘               │              │
-│       │      │                                    │              │
-│       │      │         ┌─────────────┐           │              │
-│       │      └────────►│  (removed)  │◄──────────┘              │
-│       │                └─────────────┘                          │
-│       │                                                          │
-│       │    DHCPDECLINE                                          │
-│       │         │                                                │
-│       │         ▼                                                │
-│       │  ┌─────────────┐                                        │
-│       └─►│  Declined   │                                        │
-│          └─────────────┘                                        │
-│                                                                  │
-│  States:                                                        │
-│  - Active:   Lease in use, not expired                          │
-│  - Released: Client explicitly released                         │
-│  - Expired:  Lease duration exceeded                            │
-│  - Declined: Client reported address conflict                   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-## Multi-Interface Support
-
-### Per-Interface Isolation
-
-Each network interface operates independently with its own:
-
-- IPAM pool assignment
-- DHCP options configuration
-- Server4 instance
-- IPAMPlugin instance
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    Multi-Interface Design                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │                     CoreDHCPServer                          ││
-│  │                                                              ││
-│  │  config.Interfaces: [                                        ││
-│  │    {Name: "eth0", PoolID: "mgmt",   Options: {...}},        ││
-│  │    {Name: "eth1", PoolID: "tenant", Options: {...}},        ││
-│  │    {Name: "br0",  PoolID: "guests", Options: {...}},        ││
-│  │  ]                                                           ││
-│  │                                                              ││
-│  │  servers: map[string]*server4.Server {                       ││
-│  │    "eth0": server4@192.0.2.1:67,                             ││
-│  │    "eth1": server4@198.18.0.1:67,                            ││
-│  │    "br0":  server4@192.0.2.1:67,                             ││
-│  │  }                                                           ││
-│  │                                                              ││
-│  │  plugins: map[string]*IPAMPlugin {                           ││
-│  │    "eth0": IPAMPlugin{poolID: "mgmt"},                      ││
-│  │    "eth1": IPAMPlugin{poolID: "tenant"},                    ││
-│  │    "br0":  IPAMPlugin{poolID: "guests"},                    ││
-│  │  }                                                           ││
-│  │                                                              ││
-│  │  leases: *LeaseStore (shared across interfaces)              ││
-│  │  stats:  *StatsCollector (aggregated)                        ││
-│  │                                                              ││
-│  └─────────────────────────────────────────────────────────────┘│
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Network Types
-
-| Type | Constant | Use Case |
-|------|----------|----------|
-| Public | `NetworkPublic` | Internet-facing networks |
-| Private | `NetworkPrivate` | Internal/management networks |
-
-## Statistics Collection
-
-### Lock-Free Design
-
-Statistics use atomic operations for zero-lock reads:
-
-```go
-// Increment operations (writers)
-func (s *statsCollector) incPacketsReceived() {
-    s.packetsReceived.Add(1)
-}
-
-// Snapshot operation (readers)
-func (s *statsCollector) snapshot() ServerStats {
-    return ServerStats{
-        StartedAt:       s.startedAt.Load().(time.Time),
-        PacketsReceived: s.packetsReceived.Load(),
-        PacketsSent:     s.packetsSent.Load(),
-        // ... other fields
-    }
-}
-```
-
-### Tracked Metrics
-
-| Metric | Description |
-|--------|-------------|
-| `packetsReceived` | Total DHCP packets received |
-| `packetsSent` | Total DHCP packets sent |
-| `discoverCount` | DHCPDISCOVER messages received |
-| `offerCount` | DHCPOFFER messages sent |
-| `requestCount` | DHCPREQUEST messages received |
-| `ackCount` | DHCPACK messages sent |
-| `nakCount` | DHCPNAK messages sent |
-| `releaseCount` | DHCPRELEASE messages received |
-| `declineCount` | DHCPDECLINE messages received |
-| `informCount` | DHCPINFORM messages received |
-| `errorCount` | Total errors encountered |
-| `activeLeases` | Current active lease count |
-
-## IPAM Integration
-
-### Allocator Interface
-
-The DHCP service uses the platform IPAM allocator interface:
-
-```go
-type Allocator interface {
-    Allocate(ctx context.Context, req *AllocationRequest) (*Allocation, error)
-    AllocateSpecific(ctx context.Context, req *AllocationRequest) (*Allocation, error)
-    Release(ctx context.Context, ip netip.Addr) error
-    Renew(ctx context.Context, ip netip.Addr) error
-}
-```
-
-### Backend Support
-
-| Backend | Constant | Description |
-|---------|----------|-------------|
-| Memory | `IPAMBackendMemory` | In-memory storage (single instance) |
-| QuicBaaS | `IPAMBackendQuicBaaS` | Distributed storage (HA) |
-| DHT | `IPAMBackendDHT` | P2P distributed storage |
-
-## Error Handling
-
-### Error Types
-
-The package defines typed errors for precise error handling:
-
-```go
-// Sentinel errors
-var (
-    ErrPluginClosed          = errors.New("plugin closed")
-    ErrAllocatorRequired     = errors.New("allocator required")
-    ErrPoolIDRequired        = errors.New("pool ID required")
-    ErrLeaseNotFound         = errors.New("lease not found")
-    ErrInvalidMAC            = errors.New("invalid MAC address")
-    ErrServerAlreadyRunning  = errors.New("server already running")
-    // ...
-)
-
-// Structured errors
-type ErrLeaseConflict struct {
-    IP           netip.Addr
-    ExistingMAC  net.HardwareAddr
-    RequestedMAC net.HardwareAddr
-}
-
-type ErrPoolExhausted struct {
-    PoolID string
-}
-
-type ErrInterfaceOperation struct {
-    Interface string
-    Operation string
-    Cause     error
-}
-```
-
-### Error Classification
-
-```go
-// Check error categories
-IsLeaseError(err)      // Lease-related errors
-IsValidationError(err) // Input validation errors
-IsServerError(err)     // Server operation errors
-IsPoolError(err)       // Pool-related errors
-```
+- [RFC 2131 - DHCP](https://datatracker.ietf.org/doc/html/rfc2131)
+- [RFC 2132 - DHCP Options](https://datatracker.ietf.org/doc/html/rfc2132)
+- [RFC 4578 - DHCP PXE Options](https://datatracker.ietf.org/doc/html/rfc4578)
+- [CoreDHCP Project](https://github.com/coredhcp/coredhcp)
 
 ## See Also
 
-- [README](README.md) - Package overview
-- [Configuration](configuration.md) - Configuration reference
-- [Plugins](plugins.md) - Plugin documentation
-- [API Reference](api-reference.md) - API overview
+- [README](#who-runs-the-dhcp-server) — Service overview
+- [Configuration](configuration.md) — Configuration reference
+- [CLI Usage](cli-usage.md) — Reading pools and allocations
