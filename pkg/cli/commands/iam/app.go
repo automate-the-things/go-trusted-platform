@@ -386,7 +386,9 @@ func runAppDelete(flags *cli.CommonFlags, tenantID, clientID string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
@@ -394,11 +396,12 @@ func runAppDelete(flags *cli.CommonFlags, tenantID, clientID string) error {
 		} else {
 			printer.PrintWarning(fmt.Sprintf("Application deletion may not have completed: %s", clientID))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus("failed to delete application", status)
 }
 
 // runAppRotateSecret executes the app rotate-secret command
