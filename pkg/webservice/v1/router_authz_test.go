@@ -1870,6 +1870,14 @@ func TestGatewayLBRoutes_WithoutAScopeAuthorizerRefuseEveryRoute(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path), tc.name)
 	}
 	assert.Zero(t, gw.calls, "a request reached the backend with no scope authorizer")
+
+	caps := getCapabilities(t, router)
+	for _, tc := range gatewayLBProbes {
+		c, found := caps[tc.route]
+		require.Truef(t, found, "%s is missing from the capabilities", tc.route)
+		assert.Falsef(t, c.Enabled, "%s is listed enabled although it refuses every caller", tc.route)
+		assert.Equal(t, "not-configured: platform-token", c.Reason, tc.route)
+	}
 }
 
 // gatewayBackendOf names the backend behind each gatewayLBProbes route.
