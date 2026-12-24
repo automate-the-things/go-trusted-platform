@@ -1,10 +1,15 @@
-# Remote deploy over QUIC
+# Bootstrap — Remote deploy over QUIC
+
+> **Status: NORMATIVE** · Scope: the deployer's remote transports, the `deploy-agent` binary and its `deployer.*` keys in `bootstrap.yaml` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
 The deployer stages ISO images, container tarballs and config files on a
-deploy target and runs commands there. Until now it did that only over SSH
-(`deployer.SSHClient`). The QUIC deploy agent
-(`pkg/bootstrap/deployer/quicagent`) is the FIPS-native transport that
-replaces it (`docs/SPEC.md`, row `remote-deploy`).
+deploy target and runs commands there. It does that over one of two
+transports, which `deployer.transport` selects: SSH (`deployer.SSHClient`),
+the default, or QUIC to the deploy agent
+(`pkg/bootstrap/deployer/quicagent`), the default in a FIPS process and the
+only transport allowed there.
 
 ## The seam
 
@@ -174,13 +179,10 @@ the mode `make test-fips` runs), the deployer deploys over QUIC:
   since SSH is not a FIPS 140-3 transport here;
 - `DeployConfig.ApplyDefaults` applies the same rule.
 
-Outside FIPS nothing changes: empty still means `ssh`. The suite check
+Outside FIPS an empty `deployer.transport` means `ssh`. The suite check
 above holds in every build.
 
 ## Out of scope
 
 - Certificate renewal and revocation for the agent and the deployer.
-- Installing the agent over the network, baking it into an OS image, or a
-  package (deb, apk).
-- The wire format, the three operations and the ALPN, which this row does
-  not change.
+- Installing the agent over the network, baking it into an OS image, or a package (deb, apk).

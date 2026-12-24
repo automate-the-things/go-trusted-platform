@@ -1,11 +1,11 @@
 # BMC — API
 
-> **Status: NORMATIVE** · Scope: BMC routes on every transport · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Scope: BMC routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
 > One row per capability across all six transports. A transport that does not
-> carry a capability is written `MISSING — docs/13 G<n>`, never omitted.
+> carry a capability is written `MISSING`, never omitted.
 
 ---
 
@@ -19,12 +19,12 @@ opcode table, the platform authorization model — is
 
 | Transport | BMC surface | Defined in |
 |---|---|---|
-| **gRPC** | `platform.v1.BMCService`, **23 RPCs** | `pkg/api/grpc/proto/bmc.proto`; registered in `pkg/api/daemon/daemon.go` |
-| **Unix** | **The same 23 RPCs.** Unix is gRPC over a UDS; `BMCService` is registered on both `grpcServer` and `grpcUDSServer` | same |
-| **REST** | base path `/api/v1/bmc/{profileID}`, **20 route registrations over 13 paths** | `pkg/api/daemon/rest_service.go`; handlers in `pkg/webservice/v1/bmc/` |
-| **QUIC** | `OpBMCCategory` = `0x9F`, **23 sub-opcodes** `0x01`–`0x17`, one per gRPC RPC | `sdk/go/wire/quicwire/phase35_opcodes.go`; handler `pkg/api/daemon/quic_bmc.go` |
-| **MCP** | **23 tools**, all named `platform_bmc_*`, one per gRPC RPC | `pkg/api/mcp/bmc_tools.go`; servicer wired in `pkg/api/daemon/daemon.go` |
-| **Embedded** | **The same 23 RPCs**, through `ServiceRegistry.BMC` | `sdk/go/transport/embedded/dispatch.go`; registry built in `pkg/api/daemon/embedded_host.go` |
+| **gRPC** | `platform.v1.BMCService`, **25 RPCs** | `pkg/api/grpc/proto/bmc.proto`; registered in `pkg/api/daemon/daemon.go` |
+| **Unix** | **The same 25 RPCs.** Unix is gRPC over a UDS; `BMCService` is registered on both `grpcServer` and `grpcUDSServer` | same |
+| **REST** | base path `/api/v1/bmc/{profileID}`, **22 routes over 15 paths** | `RegisterRoutes` in `pkg/webservice/v1/bmc/routes.go`; mounted by `RESTServer.SetBMCHandler` in `pkg/api/daemon/rest_service.go` |
+| **QUIC** | `OpBMCCategory` = `0x9F`, **25 sub-opcodes** `0x01`–`0x19`, one per gRPC RPC | `sdk/go/wire/quicwire/phase35_opcodes.go`; handler `pkg/api/daemon/quic_bmc.go` |
+| **MCP** | **25 tools**, all named `platform_bmc_*`, one per gRPC RPC | `pkg/api/mcp/bmc_tools.go`; servicer wired in `pkg/api/daemon/daemon.go` |
+| **Embedded** | **The same 25 RPCs**, through `ServiceRegistry.BMC` | `sdk/go/transport/embedded/dispatch.go`; registry built in `pkg/api/daemon/embedded_host.go` |
 
 Each QUIC sub-opcode, each MCP tool and each embedded handler calls the same
 `BMCService` servicer gRPC registers, so a call on any of them returns the
@@ -37,8 +37,8 @@ fields base64. An argument the request message does not declare is refused as
 `InvalidArgument` before the servicer runs. A tool therefore succeeds and
 refuses with the gRPC status its RPC gives the same caller.
 
-A backend the node does not have — no BMC service, no profile store, no
-enroller, no restorer, no baremetal orchestrator — is *service not
+A backend the node does not have — no BMC service, no enroller, no restorer,
+no baremetal orchestrator — is *service not
 configured*, answered as `Unavailable` everywhere: gRPC `Unavailable` with the
 `SERVICE_NOT_CONFIGURED` reason (`bmcNotConfigured`,
 `pkg/api/daemon/bmc_grpc_service.go`), REST `503`, QUIC `StatusUnavailable`,
@@ -51,7 +51,7 @@ reach of the embedded transport, and its `BMC` field carries the
 `BMCService` servicer. `Daemon.embeddedServices`
 (`pkg/api/daemon/embedded_host.go`) sets it whenever the daemon wires a BMC
 service, and `registerBMCHandlers` (`sdk/go/transport/embedded/dispatch.go`)
-binds all 23 `platform.v1.BMCService` methods to it. An SDK client on
+binds all 25 `platform.v1.BMCService` methods to it. An SDK client on
 `ProtocolEmbedded` therefore reaches every RPC gRPC carries.
 
 A daemon with no BMC service leaves the field `nil`; every BMC method is then
@@ -66,8 +66,7 @@ different thing: direct hardware access with no audit log and no persistence.
 
 The "Embedded Go call" column below is the `pkg/bmc` in-process API, distinct
 from the "Embedded transport" column. A capability that is reachable in-process
-and absent from every transport is implemented but unexported — which is
-exactly the shape of debt `docs/13` exists to track.
+and absent from every transport is implemented but not exported.
 
 ---
 
@@ -82,9 +81,11 @@ exactly the shape of debt `docs/13` exists to track.
 | Power status | `Service.PowerStatus` | `PowerStatus` | `PowerStatus` | `GET .../power` | `PowerStatus` | `0x9F` / `BMCSubPowerStatus` `0x07` | `platform_bmc_power_status` |
 
 **All four power mutators share one REST path and method.** The action comes
-from the body, so a REST client cannot be constrained to "may reset, may not
-power off" by path-based authorization. Missing or unrecognized `action` is
-`400` (`ErrMissingAction`, `ErrInvalidAction`).
+from the body, and the route takes the required scope from it: `on` needs
+`bmc:write`; `off`, `reset` and `cycle` need `bmc:power`, as on every other
+transport (§8). A missing or unrecognized `action` is `400`
+(`ErrMissingAction`, `ErrInvalidAction`). The body is one JSON object of at
+most 64 KiB; a larger one is `413`, and more than one JSON value is `400`.
 
 Request/response shapes: gRPC `BMCPowerRequest{profile_id}` →
 `BMCPowerResponse` (the SDK's `PowerResponse` exposes `PreviousState` and
@@ -105,9 +106,9 @@ the MCP result is the gRPC response, e.g.
 | Mount ISO | `Service.MountISO(ctx, id, isoURL)` | `MountISO` | `MountISO` | `POST .../virtual-media` | `MountISO` | `0x9F` / `BMCSubMountISO` `0x0A` | `platform_bmc_mount_iso` |
 | Unmount ISO | `Service.UnmountISO` | `UnmountISO` | `UnmountISO` | `DELETE .../virtual-media` | `UnmountISO` | `0x9F` / `BMCSubUnmountISO` `0x0B` | `platform_bmc_unmount_iso` |
 | Virtual media status | `Service.VirtualMediaStatus` | `VirtualMediaStatus` | `VirtualMediaStatus` | `GET .../virtual-media` | `VirtualMediaStatus` | `0x9F` / `BMCSubVirtualMediaStatus` `0x0C` | `platform_bmc_virtual_media_status` |
-| **Mount arbitrary media (`MediaSpec`)** | `Client.MountVirtualMedia(ctx, *MediaSpec)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Unmount arbitrary media** | `Client.UnmountVirtualMedia(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Clear UEFI boot entries** | `Client.ClearUEFIBootEntries(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| **Mount arbitrary media (`MediaSpec`)** | `Client.MountVirtualMedia(ctx, *MediaSpec)` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
+| **Unmount arbitrary media** | `Client.UnmountVirtualMedia(ctx)` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
+| **Clear UEFI boot entries** | `Client.ClearUEFIBootEntries(ctx)` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
 
 `BMCSetBootDeviceRequest{profile_id, device, persistent}`; REST body
 `{"device": "...", "persistent": bool}`. Missing device is `400`
@@ -116,16 +117,16 @@ the MCP result is the gRPC response, e.g.
 
 `BootDevice` on the wire is `PXE` / `DISK` / `CDROM` / `VIRTUAL_MEDIA` / `NONE`
 / `UNSPECIFIED`; in `pkg/bmc` it is `pxe` / `disk` / `cdrom` / `virtual_media` /
-`none`. **The CLI accepts a third, different set** — see [cli.md](cli.md) §4.
+`none`. **The CLI's daemon mode accepts a different set** — see [cli.md](cli.md) §4.
 
 **Three `Client` methods have no transport at all.** `MountVirtualMedia`,
 `UnmountVirtualMedia` and `ClearUEFIBootEntries` exist on the interface and are
 implemented on both clients, and nothing outside the process can call them.
-`ClearUEFIBootEntries` is the documented remedy for the X10 reflash trap — the
-one operation an operator most wants remotely when a node keeps booting the
-wrong thing — and it is in-process only.
+`ClearUEFIBootEntries` is the remedy when stale UEFI boot entries win over a
+boot override, and it is in-process only.
 
-Mount body `{"iso_url": "..."}`; missing URL is `400` (`ErrMissingISOURL`).
+Mount body `{"iso_url": "..."}`; a missing URL is `400`
+(`ErrMissingISOURL`), and so is an unusable one (`ErrInvalidISOURL`).
 Virtual media is Redfish-only; on an IPMI client the call is delegated to a
 lazily-created Redfish sub-client on port 443.
 
@@ -140,9 +141,9 @@ lazily-created Redfish sub-client on port 443.
 | **Hardware identity (quirk-matching)** | `bmc.Client.HardwareIdentity` | in-process only | in-process only | in-process only | in-process only | in-process only | in-process only |
 | Provision | — (`baremetal` service) | `Provision` | `Provision` | `POST .../provision` | `Provision` | `0x9F` / `BMCSubProvision` `0x0F` | `platform_bmc_provision` |
 | Provision status | — (`baremetal` service) | `ProvisionStatus` | `ProvisionStatus` | `GET .../provision` | `ProvisionStatus` | `0x9F` / `BMCSubProvisionStatus` `0x10` | `platform_bmc_provision_status` |
-| **Host MAC discovery** | `bmc.DiscoverMAC` / `bmc.DiscoverMACs` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Protocol detection** | `bmc.DetectProtocol` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Vendor probe** | `VendorProbe.Detect` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| **Host MAC discovery** | `bmc.DiscoverMAC` / `bmc.DiscoverMACs` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
+| **Protocol detection** | `bmc.DetectProtocol` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
+| **Vendor probe** | `VendorProbe.Detect` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
 
 `HardwareIdentity` is deliberately in-process only rather than `MISSING`:
 it exists so the bootstrap orchestrator can hand the installer the identity
@@ -152,9 +153,6 @@ different fields, so an identity rebuilt from `SystemInfo` selects a
 different registry entry (see
 [`architecture.md`](architecture.md) and
 [`../architecture/vendor-quirks.md`](../architecture/vendor-quirks.md)).
-Exposing it on a transport would mean a `SystemInfo.PartNumber` change
-across all six plus the proto and `sdk/go`; that is a separate decision and
-is not made here.
 
 **Provision and ProvisionStatus are registered and non-functional on a stock
 daemon.** `pkg/api/daemon/daemon.go` passes `nil` for the baremetal
@@ -182,13 +180,17 @@ orchestrator *is* wired: `409` `ErrProvisionInProgress`, `400`
 | Delete user | `Service.DeleteUser` | `DeleteUser` | `DeleteUser` | `DELETE .../users/{slot}` | `DeleteUser` | `0x9F` / `BMCSubDeleteUser` `0x15` | `platform_bmc_delete_user` |
 | Set user password | `Service.SetUserPassword` | `SetUserPassword` | `SetUserPassword` | `PUT .../users/{slot}/password` | `SetUserPassword` | `0x9F` / `BMCSubSetUserPassword` `0x16` | `platform_bmc_set_user_password` |
 | Set user privilege | `Service.SetUserPrivilege` | `SetUserPrivilege` | `SetUserPrivilege` | `PUT .../users/{slot}/privilege` | `SetUserPrivilege` | `0x9F` / `BMCSubSetUserPrivilege` `0x17` | `platform_bmc_set_user_privilege` |
+| Enable user | `Service.SetUserEnabled(ctx, id, slot, true)` | `EnableUser` | `EnableUser` | `POST .../users/{slot}/enable` | `EnableUser` | `0x9F` / `BMCSubEnableUser` `0x18` | `platform_bmc_enable_user` |
+| Disable user | `Service.SetUserEnabled(ctx, id, slot, false)` | `DisableUser` | `DisableUser` | `POST .../users/{slot}/disable` | `DisableUser` | `0x9F` / `BMCSubDisableUser` `0x19` | `platform_bmc_disable_user` |
 | **Enrollment ceremony** | `App.EnrollBMC(ctx, deviceID, cfg, opts)` | `EnrollBMC` | `EnrollBMC` | `POST .../enroll` | `EnrollBMC` | `0x9F` / `BMCSubEnroll` `0x01` | `platform_bmc_enroll` |
 | **Factory-cert restore** | `App.RestoreBMC(ctx, deviceID, cfg)` | `RestoreFactoryCert` | `RestoreFactoryCert` | `POST .../cert/restore` | `RestoreFactoryCert` | `0x9F` / `BMCSubRestore` `0x02` | `platform_bmc_cert_restore` |
-| **Password rotation** | `RotationEngine.RotateOnce` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Credential store CRUD** | `CredentialStore` (`Get`/`Put`/`Delete`/`List`/`History`) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| **Password rotation** | `RotationEngine.RotateOnce` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
+| **Credential store CRUD** | `CredentialStore` (`Get`/`Put`/`Delete`/`List`/`History`) | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
 
-QUIC, MCP and the embedded transport carry every certificate, user and
-ceremony operation gRPC carries; only REST's SDK client falls short (§9).
+`EnableUser` and `DisableUser` have no CLI verb: `platformctl bmc user` has
+`list`, `create`, `delete`, `update-password` and `update-access` only.
+Disabling the account the profile itself connects with is refused
+(`ErrConnectionAccount`): `409` on REST, `FailedPrecondition` on gRPC.
 
 MCP carries every certificate and user operation gRPC carries, under the same
 `bmc:admin` scope (§8). Their arguments hold secrets exactly as the gRPC
@@ -205,9 +207,16 @@ REST request/response detail:
 - `POST .../users` requires `username`, `password` and `privilege`; each missing
   field is its own `400` (`ErrMissingUsername`, `ErrMissingPassword`,
   `ErrMissingPrivilege`).
+  The answer is `201`. `privilege` here and on `PUT .../users/{slot}/privilege`
+  is `no-access`, `callback`, `user`, `operator` or `administrator`; any other
+  value is `400` (`ErrInvalidPrivilege`).
+- `{slot}` is 1 to 255; `0` or a larger value is `400` (`ErrInvalidUserSlot`).
 - `POST .../enroll` body is `EnrollRequest` — four **optional** booleans
-  `replace_certificate`, `rotate_password`, `dns_register`, `dane_publish`. An
-  absent field keeps the profile's stored default; `{}` is a valid body. The
+  `replace_certificate`, `rotate_password`, `dns_register`, `dane_publish`, and
+  an optional `device_id` (a decimal string). An absent boolean keeps the
+  profile's stored default. An absent `device_id` means the device already
+  enrolled at the profile's BMC host; with none enrolled the call is `409`.
+  `{}` is a valid body, an empty body is `400`. The
   response is `EnrollResponse`, whose `steps[]` is `{name, ok, detail}` per
   step. `503` `ErrBMCEnrollerNotAvailable` when the enroller is not wired;
   `400` `ErrInvalidRequestBody` on malformed JSON.
@@ -225,8 +234,13 @@ field keeps the profile's stored default.
 A servicer refusal comes back as the QUIC status its gRPC code maps to
 (`grpcDelegateCodeToQUICStatus` in `pkg/api/daemon/quic_grpc_delegates.go`):
 `InvalidArgument` is `StatusInvalidArgument`, `NotFound` is `StatusNotFound`,
-`PermissionDenied` is `StatusPermissionDenied`, `FailedPrecondition` is
-`StatusInvalidRequest`, `Unavailable` is `StatusUnavailable`. The handler
+`PermissionDenied` is `StatusPermissionDenied`, `Unauthenticated` is
+`StatusUnauthorized`, `AlreadyExists` is `StatusAlreadyExists`,
+`DeadlineExceeded` is `StatusTimeout`, `Unimplemented` is
+`StatusNotImplemented`, `Unavailable` is `StatusUnavailable` and `Internal` is
+`StatusInternalError`. `FailedPrecondition` is `StatusInvalidRequest`, except
+for `EnableUser` and `DisableUser`, which answer `StatusFailedPrecondition`
+(`bmcQUICPreconditionCall`). The handler
 refuses three cases itself: a daemon with no BMC service is
 `StatusUnavailable` (`ErrQUICServiceUnavailable{Service: "bmc"}`), an empty
 payload (no sub-opcode) is `StatusInvalidRequest`, and an unknown sub-opcode
@@ -243,15 +257,23 @@ a certificate, not a key.
 Status bytes and their REST equivalents are the platform-wide table in
 [`docs/daemon/api.md`](../daemon/api.md) §4. BMC-specific causes:
 
-| REST | QUIC | BMC cause |
+| REST | gRPC | BMC cause |
 |---|---|---|
-| 200 | `StatusOK` | — |
-| 400 | `StatusInvalidRequest` / `StatusInvalidArgument` | `ErrMissingAction`, `ErrInvalidAction`, `ErrMissingBootDevice`, `ErrInvalidBootDevice`, `ErrMissingISOURL`, `ErrMissingCertPEM`, `ErrMissingKeyPEM`, `ErrMissingUsername`, `ErrMissingPassword`, `ErrMissingPrivilege`, `ErrInvalidRequestBody`, `bmc.ErrInvalidConfig`, `baremetal.ErrInvalidProvisionRequest`, `baremetal.ErrProfileNoBMC` |
-| 404 | `StatusNotFound` | `bmc.ErrProfileNotFound` (profile absent, **or has no BMC block, or no `ProfileStore` is wired** — all three are indistinguishable), `baremetal.ErrProvisionNotFound` |
-| 409 | `StatusAlreadyExists` | `baremetal.ErrProvisionInProgress` |
-| 500 | `StatusInternalError` | `ErrServiceError{Operation, Cause}` wrapping any `pkg/bmc` failure — `ErrConnectionFailed`, `ErrPowerOperation`, `ErrBootDevice`, `ErrVirtualMedia`, `ErrSensorRead`, `ErrInventory`, `ErrAutoCert*`, `ErrRotation*` |
-| 503 | `StatusUnavailable` | service not configured: no BMC service (QUIC, MCP, gRPC), no profile store, enroller, restorer or baremetal orchestrator (`ErrBMCEnrollerNotAvailable`, `ErrBMCRestorerNotAvailable`, `ErrBaremetalServiceNotAvailable` on REST) |
-| 501 | `StatusNotImplemented` | QUIC only: unknown sub-opcode under `0x9F` |
+| 200 | `OK` | success; `201` for `Provision` and `CreateUser` |
+| 400 | `InvalidArgument` | `ErrMissingAction`, `ErrInvalidAction`, `ErrMissingBootDevice`, `ErrInvalidBootDevice`, `ErrMissingISOURL`, `ErrInvalidISOURL`, `ErrMissingCertPEM`, `ErrMissingKeyPEM`, `ErrMissingUsername`, `ErrMissingPassword`, `ErrMissingPrivilege`, `ErrInvalidPrivilege`, `ErrInvalidUserSlot`, `ErrInvalidRequestBody`, `bmc.ErrInvalidConfig`, `bmc.ErrInvalidCertificatePEM`, `baremetal.ErrInvalidProvisionRequest`; `baremetal.ErrProfileNoBMC` (`FailedPrecondition` on gRPC) |
+| 403 | `PermissionDenied` | the caller lacks the scope or does not belong to the system tenant (§8) |
+| 404 | `NotFound` | `bmc.ErrProfileNotFound` (profile absent, **or has no BMC block, or no `ProfileStore` is wired** — all three are indistinguishable), an unknown BMC device, `baremetal.ErrProvisionNotFound` |
+| 409 | `AlreadyExists` | `baremetal.ErrProvisionInProgress`, `bmc.ErrSlotOccupied` |
+| 409 | `FailedPrecondition` | `bmc.ErrConnectionAccount`, `ErrEnrollDeviceHostMismatch`, `ErrBMCEnrollNoDevice`, `ErrBMCRestoreNoEnrolledDevice`, `ErrCertTrustTransitionUnavailable` |
+| 413 | — | a power body over 64 KiB |
+| 500 | `Internal` | `ErrServiceError{Operation, Cause}` wrapping any other `pkg/bmc` failure — `ErrPowerOperation`, `ErrBootDevice`, `ErrVirtualMedia`, `ErrSensorRead`, `ErrInventory`, and `ErrConnectionFailed`, which gRPC answers `Unavailable` |
+| 502 | `Unavailable` | `ErrCertTrustTransition` |
+| 503 | `Unavailable` | service not configured: no BMC service, enroller, restorer or baremetal orchestrator (`ErrBMCEnrollerNotAvailable`, `ErrBMCRestorerNotAvailable`, `ErrBaremetalServiceNotAvailable` on REST) |
+| 504 | `DeadlineExceeded` | `ErrRedfishPending` |
+
+`bmc.ErrUnsupportedOperation` is `Unimplemented` on gRPC. QUIC answers the
+status its gRPC code maps to (§6), and `StatusNotImplemented` for an unknown
+sub-opcode under `0x9F`.
 
 REST bodies are the platform envelope:
 
@@ -259,19 +281,18 @@ REST bodies are the platform envelope:
 {"code": 400, "success": false, "error": "bmc: invalid action: destroy", "payload": null}
 ```
 
-**`writeBMCError` collapses everything that is not `ErrProfileNotFound` into a
-`500`.** A BMC that is powered off, unreachable, or refusing the credential all
-surface identically as "internal error" with the cause in the message string.
-Clients cannot distinguish "the platform broke" from "the BMC is not answering"
-by status code; read the `error` string.
+**A BMC that is powered off, unreachable, or refusing the credential is a REST
+`500`** with the cause in the message string. REST clients cannot tell "the
+platform broke" from "the BMC is not answering" by status code; read the
+`error` string.
 
 ---
 
 ## 8. Authorization
 
 The gRPC, MCP and QUIC catalogs are **default-deny** ([`docs/auth/architecture.md`](../auth/architecture.md)),
-and every BMC entry point on them carries a required scope. One vocabulary
-serves all three:
+and every BMC entry point on them and on REST carries a required scope. One
+vocabulary serves all four:
 
 | Permission | Meaning | gRPC `BMCService` RPCs | MCP `platform_bmc_*` tools |
 |---|---|---|---|
@@ -279,7 +300,7 @@ serves all three:
 | `bmc:write` | recoverable state change | `PowerOn`, `SetBootDevice` | `power_on`, `set_boot_device` |
 | `bmc:power` | interrupts a running node | `PowerOff`, `PowerReset`, `PowerCycle` | `power_off`, `power_reset`, `power_cycle` |
 | `bmc:media` | chooses what the machine boots | `MountISO`, `UnmountISO` | `mount_iso`, `unmount_iso` |
-| `bmc:admin` | changes which credentials the BMC trusts | `EnrollBMC`, `RestoreFactoryCert`, `ReplaceWebCertificate`, `CreateUser`, `DeleteUser`, `SetUserPassword`, `SetUserPrivilege`, `Provision` | `enroll`, `cert_restore`, `replace_web_certificate`, `create_user`, `delete_user`, `set_user_password`, `set_user_privilege`, `provision` |
+| `bmc:admin` | changes which credentials the BMC trusts | `EnrollBMC`, `RestoreFactoryCert`, `ReplaceWebCertificate`, `CreateUser`, `DeleteUser`, `SetUserPassword`, `SetUserPrivilege`, `EnableUser`, `DisableUser`, `Provision` | `enroll`, `cert_restore`, `replace_web_certificate`, `create_user`, `delete_user`, `set_user_password`, `set_user_privilege`, `enable_user`, `disable_user`, `provision` |
 
 Each MCP tool's scope is held on its `bmcTools` entry in
 `pkg/api/mcp/bmc_tools.go`, and a unit test holds it equal to its RPC's scope
@@ -288,7 +309,7 @@ in `pkg/api/grpc/method_permissions.go`.
 Each QUIC sub-opcode under `OpBMCCategory` (`0x9F`) requires the scope of its
 RPC, held in `pkg/api/quic/opcode_permissions.go`;
 `pkg/api/daemon/bmc_quic_sdk_test.go` calls every sub-opcode holding only its
-RPC's gRPC scope. A sub-opcode the table does not classify is refused (#767). The
+RPC's gRPC scope. A sub-opcode the table does not classify is refused. The
 embedded transport checks no scope (§2).
 
 `Provision` takes `bmc:admin` because it composes boot device, virtual media and
@@ -296,42 +317,39 @@ power in one call: neither `bmc:media` nor `bmc:power` alone may confer the
 whole sequence. A caller without the scope is refused with `PermissionDenied`
 (gRPC) or `AuthErrorPermissionDenied` (MCP).
 
-The catalogs do not cover REST. Consequences, stated plainly because
-they are not obvious from the code:
-
-- **On REST, any principal with a valid platform token can power off
-  any node**, set its boot device, mount an installer ISO, replace or restore
-  its BMC certificate, and create a BMC administrator account. No `scp` claim
-  is checked on that path.
-- Because all four power mutators share `POST .../power` with the verb in the
-  body, even a path-based gateway policy in front of REST cannot separate
-  "status" from "power off" beyond method.
+Each REST route requires the scope of its RPC, set where `RegisterRoutes`
+declares the route; the power route reads it from the action in the body (§3).
+The daemon's guard is `bmcRESTGuard` (`pkg/api/daemon/bmc_rest_guard.go`). A
+caller with a bearer token must hold the scope and belong to the system
+tenant. A caller with a verified client certificate must belong to the system
+tenant when one is configured. A refusal is `403`. With no guard wired, every
+route refuses.
 
 [`docs/daemon/api.md`](../daemon/api.md) §5 records the platform-wide picture
 and the catalog totals.
 
-## 9. SDK mapping: every transport reaches all 23 methods
+## 9. SDK mapping: every transport reaches all 25 methods
 
 The `sdk/go` BMC client (`services/bmc`) issues gRPC method strings; each
 transport adapter maps them onto its own wire:
 
 | Transport | SDK mapping | Methods mapped |
 |---|---|---|
-| gRPC, Unix | the generated `BMCServiceClient` | 23 of 23 |
-| QUIC | `sdk/go/transport/quic/aab_bmc.go` (`bmcSubOpcodes`): method → `0x9F` sub-opcode | 23 of 23 |
-| MCP | `sdk/go/transport/mcp/bmc.go`: method → `platform_bmc_*` tool | 23 of 23 |
-| Embedded | `sdk/go/transport/embedded/dispatch.go` (`registerBMCHandlers`): method → `ServiceRegistry.BMC` | 23 of 23 |
-| REST | `sdk/go/transport/rest/adapter.go`, `bmc_cert.go`, `bmc_users.go`: method → route template | 23 of 23 |
+| gRPC, Unix | the generated `BMCServiceClient` | 25 of 25 |
+| QUIC | `sdk/go/transport/quic/aab_bmc.go` (`bmcSubOpcodes`): method → `0x9F` sub-opcode | 25 of 25 |
+| MCP | `sdk/go/transport/mcp/bmc.go`: method → `platform_bmc_*` tool | 25 of 25 |
+| Embedded | `sdk/go/transport/embedded/dispatch.go` (`registerBMCHandlers`): method → `ServiceRegistry.BMC` | 25 of 25 |
+| REST | `sdk/go/transport/rest/adapter.go`, `bmc_cert.go`, `bmc_users.go`: method → route template | 25 of 25 |
 
 A client on any of them gets the reply and the refusal code its
 gRPC call gives.
 
 `sdk/go/transport/rest/adapter.go` templates gRPC method strings onto REST
-routes. It defines **all 23 `platform.v1.BMCService` methods**: the five
+routes. It defines **all 25 `platform.v1.BMCService` methods**: the five
 power RPCs, both boot-device RPCs, three virtual-media RPCs, sensors, system
-info, both provisioning RPCs, `GetWebCertificate`, `DeleteUser` and
-`SetUserPassword` (the last two carry `profile_id` and `slot` in the path),
-`ReplaceWebCertificate`, the `EnrollBMC` and `RestoreFactoryCert`
+info, both provisioning RPCs, `GetWebCertificate`, `DeleteUser`,
+`SetUserPassword`, `EnableUser` and `DisableUser` (the last four carry
+`profile_id` and `slot` in the path), `ReplaceWebCertificate`, the `EnrollBMC` and `RestoreFactoryCert`
 ceremonies, and `ListUsers`, `CreateUser` and `SetUserPrivilege`.
 
 The certificate RPCs and the ceremonies are templated in
@@ -342,28 +360,25 @@ RFC 3339. The user RPCs are templated in `sdk/go/transport/rest/bmc_users.go`:
 the privilege goes out by the server's name, and the bare user array and the
 created user come back as the proto replies.
 
-The `platformctl bmc cert` / `enroll` / `user` verbs use the gRPC path rather
-than the raw-HTTP path the other verbs use, although the SDK's REST transport
-now reaches all of those RPCs.
+The `platformctl bmc cert` / `enroll` / `user` verbs use the gRPC path; the
+other daemon-mode verbs send plain HTTP requests.
 
+## 10. One REST route table
 
-
-## 10. One REST route registry
-
-BMC routes are registered only in `pkg/api/daemon/rest_service.go`: 20
-registrations on 13 paths, including `POST /bmc/{profileID}/enroll` and
-`POST /bmc/{profileID}/cert/restore`. A second registry in the webservice
-router package had no caller and was deleted under ruling 133 (#239). The
-bootstrap orchestrator hardcodes `"/api/v1/bmc/%d/enroll"`, so it depends on
-the daemon registrar.
+`RegisterRoutes` in `pkg/webservice/v1/bmc/routes.go` is the only place BMC
+routes are declared: 22 routes on 15 paths. The daemon's REST listener
+(`RESTServer.SetBMCHandler`) and the web console's router
+(`pkg/webservice/v1/router.go`) both mount it. The bootstrap orchestrator
+builds the enroll path itself (`bmcEnrollPath` in
+`pkg/bootstrap/orchestrator.go`), so a change to that route must change both.
 
 ## 11. Versioning and deprecation
 
 REST under `/api/v1`; gRPC package `platform.v1`; QUIC `ProtocolVersion`
 `0x01`. Nothing in the BMC surface is deprecated.
 
-`OpBMCCategory` is `0x9F`. Sub-opcodes `0x01`–`0x17` are the whole namespace
-today, one per `BMCService` RPC. Adding one for a new RPC is a constant in
+`OpBMCCategory` is `0x9F`. Sub-opcodes `0x01`–`0x19` are the whole namespace,
+one per `BMCService` RPC. Adding one for a new RPC is a constant in
 `sdk/go/wire/quicwire/phase35_opcodes.go`, an entry in `bmcQUICHandlers`
 (`pkg/api/daemon/quic_bmc.go`), an entry in the SDK's `bmcSubOpcodes`
 (`sdk/go/transport/quic/aab_bmc.go`), and its scope in
@@ -372,13 +387,10 @@ Remember that sub-opcode values are only unique **within** the `0x9F`
 category — `0x01` at top level is `OpLiveness`. The rule and the full opcode
 table are in [`docs/daemon/api.md`](../daemon/api.md) §4.
 
-## 12. Summary of tracked gaps
+## 12. Capabilities with no transport
 
 | Gap | Rows affected |
 |---|---|
 | `MountVirtualMedia`, `UnmountVirtualMedia`, `ClearUEFIBootEntries` have no transport | 3 |
 | MAC discovery, protocol detection, vendor probe have no transport | 3 |
 | Password rotation and credential-store CRUD have no transport | 2 |
-| REST carries no BMC scope check (§8) | every REST route |
-
-All are recorded as `docs/13 G7` debt, not as design.
