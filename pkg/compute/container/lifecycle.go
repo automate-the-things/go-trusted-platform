@@ -581,11 +581,16 @@ func (o *Orchestrator) Start(ctx context.Context, id string) error {
 
 	// Update container state
 	o.updateContainer(container.ID, func(c *Container) {
+		// The runtime's start time is the container's; the current time stands
+		// in only when the runtime does not report one.
+		c.StartedAt = time.Now()
 		if inspectErr == nil && inspected != nil {
 			c.Pid = inspected.PID
+			if inspected.StartedAt != nil && !inspected.StartedAt.IsZero() {
+				c.StartedAt = *inspected.StartedAt
+			}
 		}
 		c.State = StateRunning
-		c.StartedAt = time.Now()
 	})
 
 	o.logger.Info("started container", "id", id, "name", container.Name)
