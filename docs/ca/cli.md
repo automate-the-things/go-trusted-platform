@@ -197,6 +197,9 @@ the certificate, deleting removes the key.
 The chain to this CA is always checked, and an expired certificate fails that
 check even with `--expiry=false`.
 
+The command exits 0 when the check ran, also for an invalid certificate. A
+script reads the result from `--output json`.
+
 ```bash
 platformctl ca verify ./web-01.pem
 platformctl ca verify ./web-01.pem --crl=false
@@ -223,6 +226,10 @@ certificate is revoked.
 |---|---|---|---|---|
 | `--output` | `-o` | string | | Write the PEM bundle to this file instead of stdout |
 | `--intermediates` | | bool | `true` | Include the intermediate certificates |
+
+`--output` here is a file path and hides the global format flag, so no flag
+selects JSON or YAML. With a file, the command prints the path and the number of
+certificates.
 
 ### `ca crl`
 
@@ -346,3 +353,26 @@ platformctl acme rotate-key
 |---|---|
 | Get the bootstrap bundle, or the root or intermediate summary | REST `/api/v1/ca/bootstrap`, `/api/v1/ca/root`, `/api/v1/ca/intermediate` |
 | Record a revocation reason in the CRL | REST `DELETE /api/v1/ca/certificates/{serial}` |
+
+---
+
+## Errors
+
+Certificate Authority operations. The commands talk to `platformd` over the
+selected transport (`unix`, `grpc`, `rest`, `quic`, `mcp` or `embedded`). See
+[daemon/cli.md](../daemon/cli.md) §2 for the global flags and how to select a
+transport, and [ca/cli.md](cli.md) for the CA rules behind each verb.
+
+### Errors
+
+The typed errors are in `pkg/cli/commands/ca/errors.go`. Of note for
+`ca bundle`:
+
+| Type | Meaning |
+|------|---------|
+| `ErrDaemonConnectionRequired` | The CLI could not connect to `platformd`. Check `--server` or `--context` and that the daemon is running. |
+| `ErrCANotInitialized` | The connection offers no CA service. |
+| `ErrCABundleFailed` | The bundle could not be retrieved or written. The reason is in the message. |
+| `ErrBundleEmpty` | The CA returned an empty bundle. |
+
+---

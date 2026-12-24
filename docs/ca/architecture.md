@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md) ·
-> [configuration.md](configuration.md) · [acme.md](acme.md).
+> [Configuration](engineering.md#configuration) · [acme.md](acme.md).
 
 ## The problem
 
@@ -108,7 +108,7 @@ The `certificate-authority.identity` list in the configuration file is the
 hierarchy: the root first, then the intermediate it signs. `selected-ca` names
 the identity that issues; when more than one identity is configured and
 `selected-ca` is 0, the platform uses the first intermediate. Every key, with
-its type and default, is in [configuration.md](configuration.md).
+its type and default, is in [Configuration](engineering.md#configuration).
 
 ```
 identity[0]  root CA            self-signed
@@ -130,7 +130,7 @@ ca.<ca common name>.<key common name>.<rsa|ecdsa|ed25519>
 
 To sign, the key store sends the digest and the key ID to the KMS and gets a
 signature back. Which KMS backend holds the key, and where a software key is
-kept on disk, is in [configuration.md](configuration.md).
+kept on disk, is in [Configuration](engineering.md#configuration).
 
 ## Issuance
 
@@ -169,7 +169,7 @@ table.
 
 - [User guide](user.md) - issuing, renewing and revoking
 - [ACME](acme.md) - ACME server, challenges and client
-- [Configuration](configuration.md) - configuration reference
+- [Configuration](engineering.md#configuration) - configuration reference
 - [API Reference](api.md) - every operation on every transport
 - [TPM Architecture](../tpm/architecture.md) - TPM key storage
 - [KMS Architecture](../kms/architecture.md) - key management service

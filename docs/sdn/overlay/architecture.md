@@ -118,7 +118,7 @@ ARP suppression and symmetric IRB are specified in
 ## Overlay Controller
 
 `overlay.Controller` is the overlay surface of the multi-protocol API
-(see [api-reference.md](api-reference.md)). It keeps VNIs, VTEPs, tunnel
+(see [Operations and data types](api.md#operations-and-data-types)). It keeps VNIs, VTEPs, tunnel
 records and remote MACs in an in-memory `overlay.StateManager`, expires
 learned remote MACs after `MACExpiration`, and checks the OVS and OpenFlow
 clients and the VTEP manager it was given on every `HealthCheckInterval`,

@@ -81,5 +81,5 @@ pipeline sends traffic from table 10 to table 30.
   conntrack zone allocation
 - [Configuration](./configuration.md) — config reference and NAT rule
   management
-- [Performance](./performance.md) — datapath performance characteristics
+- [Performance](architecture.md#performance) — datapath performance characteristics
   and tuning

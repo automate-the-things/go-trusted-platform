@@ -286,5 +286,5 @@ platformctl sdn gateway overlay vteps
 
 - [Architecture](architecture.md) - VXLAN overlay architecture
 - [Configuration](configuration.md) - Configuration reference
-- [API Reference](api-reference.md) - REST/gRPC API documentation
+- [API Reference](api.md#operations-and-data-types) - REST/gRPC API documentation
 - [CLI Usage](../cli-usage.md) - Complete CLI reference

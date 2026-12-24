@@ -23,6 +23,116 @@ RPC.
 
 ---
 
+## First configuration
+
+### Quick Start
+
+#### Enable DNS
+
+```yaml
+# config.yaml
+dns:
+  allow-registration: true
+  allow-external-registration: false
+  allow-internal-registration: true
+  default-ttl: 3600
+  private-ipv4: "192.0.2.100"
+  public-ipv4: "203.0.113.50"
+
+  internal:
+    port: 9053
+    forwarders:
+      - "192.0.2.1"
+    zone:
+      name: "example.internal."
+      ttl: 3600
+      description: "Internal zone"
+      internal: true
+      records:
+        soa:
+          name: "example.internal."
+          mname: "ns1.example.internal."
+          rname: "hostmaster.example.internal."
+          serial: 1
+          refresh: 86400
+          retry: 7200
+          expire: 86400
+          min_ttl: 3600
+          ttl: 3600
+        ns:
+          - name: "example.internal."
+            value: "ns1.example.internal."
+            ttl: 3600
+        a:
+          - name: "ns1"
+            value: "${PRIVATE_IPv4}"
+            ttl: 3600
+          - name: "${HOSTNAME}"
+            value: "${PRIVATE_IPv4}"
+            ttl: 3600
+
+  public:
+    port: 8053
+    forwarders:
+      - "8.8.8.8"
+      - "8.8.4.4"
+    zone:
+      name: "example.com."
+      ttl: 3600
+      description: "Public zone"
+      internal: false
+      records:
+        soa:
+          name: "example.com."
+          mname: "ns1.example.com."
+          rname: "hostmaster.example.com."
+          serial: 1
+          refresh: 86400
+          retry: 7200
+          expire: 86400
+          min_ttl: 3600
+          ttl: 3600
+        ns:
+          - name: "example.com."
+            value: "ns1.example.com."
+            ttl: 3600
+        a:
+          - name: "ns1"
+            value: "${PUBLIC_IPv4}"
+            ttl: 3600
+          - name: "www"
+            value: "${PUBLIC_IPv4}"
+            ttl: 3600
+```
+
+#### Query the DNS Server
+
+```bash
+# Query internal zone
+dig @localhost -p 9053 ns1.example.internal A
+
+# Query public zone
+dig @localhost -p 8053 www.example.com A
+
+# Query SOA record
+dig @localhost -p 9053 example.internal SOA
+```
+
+#### Register a Device
+
+Devices register with `platformctl dns register <fqdn> <ip>` ([cli.md](cli.md))
+or through the REST API, with a bearer token that has the permission
+([api.md](api.md)):
+
+```bash
+curl -X POST https://localhost:8443/api/v1/dns/register \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"fqdn": "newhost.example.internal", "ip": "192.0.2.50"}'
+```
+
+---
+
 ## Decide whether hosts may register
 
 A host can register its own name and address with the `Register` call. Three
@@ -77,8 +187,8 @@ You can write nine record types: A, AAAA, CNAME, MX, NS, SRV, TXT, CAA and
 TLSA. The SOA is written when the zone is created, and the DNSSEC records when
 it is signed.
 
-Creating a zone under a name that exists replaces that zone and its records.
-List the zones first, and use update to change a zone's TTL or description.
+Creating a zone under a name that exists is refused, and the stored zone is
+unchanged. Use update to change a zone's TTL or description.
 
 ---
 
@@ -120,7 +230,7 @@ There are two tool families for the same operations: `dns_create_zone` and
 The `dns_zone_*` and `dns_record_*` family, with `dns_lookup` and
 `dns_register`, takes the same messages as gRPC and is the only one that can
 update, sign and register. The other family takes a record's full name instead
-of a zone and a relative name. [api-reference-mcp.md](api-reference-mcp.md)
+of a zone and a relative name. [MCP reference](api.md#mcp-reference)
 lists every tool with its scope and arguments.
 
 ---
@@ -214,10 +324,175 @@ forwarder configuration instead.
 
 ---
 
+## Operating the DNS service
+
+What an operator can observe and maintain in the platform's DNS server (`pkg/dns`) today. Every task below goes through `platformctl dns` ([cli.md](cli.md)), the [DNS API](api.md) or `dig`.
+
+### What runs
+
+Each listener is one CoreDNS server block built by `corefileBlock`
+(`pkg/dns/corefile.go`). It loads only these plugins:
+
+| Plugin | Effect |
+|--------|--------|
+| `trustedPlatform` | Answers from the platform's zones and serves AXFR/IXFR ([resolution.md](resolution.md), [Zone transfer (AXFR)](engineering.md#zone-transfer-axfr)) |
+| `log` | One stdout line per query |
+| `chaos` | Answers CHAOS-class `version.bind`-style queries |
+| `dns64` | Only when `dns64` is configured ([configuration.md](configuration.md#dns64)) |
+| `forward` | Only when forwarders are set |
+
+The public listener defaults to port 8053 and the internal one to 9053
+(`DefaultPublicPort`, `DefaultInternalPort`, `pkg/dns/config.go`).
+
+### Monitoring
+
+There is no DNS health endpoint and no Prometheus metric: neither the
+`health` nor the `prometheus` CoreDNS plugin is loaded, and no `dns:` key
+configures one.
+
+| Check | How |
+|-------|-----|
+| Listener answers | `dig @<host> -p 8053 <zone> SOA` (internal zones: `-p 9053`) |
+| Zone is signed | `dig @<host> -p 8053 <zone> DNSKEY`, or the DNSSEC status call ([api.md](api.md#2-capability-matrix)) |
+| Zone and record counts | QUIC `OpDNSGetMetrics` (`handleDNSGetMetrics`, `pkg/api/daemon/quic_dns.go`) |
+
+`OpDNSGetMetrics` sets only `zone_count` and `total_records`. Its other
+fields (`queries_total`, `cache_hits`, `cache_misses`, `dnssec_validated`,
+`forwarded_queries`) are always zero.
+
+### Logging
+
+DNS logs go to the daemon's logger (`Configuration.Logger`); there is no
+DNS-specific logging key.
+
+- `ServeDNS` (`pkg/dns/plugin.go`) logs every query and every answer at
+  info level, the answer with its records, on top of the `log` plugin's line.
+- A public-listener query for an internal zone is logged as a high-severity
+  security event and passed to the next plugin instead of answered from the
+  zone.
+
+### Routine task: re-sign before signatures expire
+
+RRSIGs are valid for `dnssec.signature-expiry` (default 30 days). A zone is
+signed when it is saved and, when the key store is set at startup, only if it
+has no signatures (`SignUnsignedZones` and `needsDNSSECSigning`,
+`pkg/dns/plugin.go`). Nothing re-signs on a schedule, so the stored signatures of
+a zone untouched for that long expire. Re-sign each
+signed zone well inside the window with the sign call
+([api.md](api.md#2-capability-matrix), [DNSSEC signing](engineering.md#dnssec-signing)).
+
+### Backup and recovery
+
+Zones are stored through go-quicbaas (`dns.quicbaas`,
+[configuration.md](configuration.md#top-level-keys)), and DNSSEC private keys in the
+go-quicbaas KMS ([DNSSEC signing](engineering.md#dnssec-signing)). They are backed up with that
+storage; the DNS service has no export, import or backup verb.
+
+Two ways to copy a zone's contents:
+
+- Read it through the API (get zone, list records) and re-create it with
+  create zone and add record.
+- Pull it over AXFR to a TSIG-authenticated secondary
+  ([Zone transfer (AXFR)](engineering.md#zone-transfer-axfr)).
+
+A zone restored without its keys is signed with new keys, so a DS at the parent
+no longer matches ([DNSSEC key rollover](engineering.md#dnssec-key-rollover)).
+
+### Not available
+
+Maintenance mode, a DNS cache to size or flush, performance keys
+(`dns.performance`, `dns.cache`), scheduled backups, and DNS cluster
+commands do not exist.
+
+---
+
+## Symptoms and log messages
+
+Symptoms of the platform's DNS server (`pkg/dns`) and what causes them in the code. Checks use `dig`, `platformctl dns` ([cli.md](cli.md)) and the [DNS API](api.md).
+
+### Quick checks
+
+The public listener defaults to port 8053 and the internal one to 9053
+([What runs](#what-runs)).
+
+```bash
+dig @127.0.0.1 -p 8053 example.com. SOA            # public zone
+dig @127.0.0.1 -p 9053 example.internal. SOA       # internal zone
+dig @127.0.0.1 -p 8053 example.com. DNSKEY         # signed?
+```
+
+### Symptoms
+
+| Symptom | Cause in the code | Fix |
+|---------|-------------------|-----|
+| A name in an internal zone does not resolve on 8053 | The public listener does not serve internal zones (`ServeDNS`) | Query port 9053 |
+| A name in no platform zone gets an upstream answer or SERVFAIL | No zone found: the query goes to `forward` if forwarders are set (`ServeDNS`) | Expected; add the zone if it should be local |
+| A malformed name is not answered from a zone | `validateQuery` (`pkg/dns/parser.go`) failed; logged as `Invalid query` | Fix the query name |
+| Editing a zone in the configuration file changes nothing | `processZone` (`pkg/dns/plugin.go`) saves a configured zone only when it is not already stored | Change the stored zone through the API |
+| AXFR or IXFR gets REFUSED | Transfer disabled, or no matching TSIG key ([Zone transfer (AXFR)](engineering.md#zone-transfer-axfr)) | Read the `Refusing zone transfer` reason |
+| Validating resolvers return SERVFAIL for a zone with a DS at its parent | Answers carry no signatures ([Signatures in answers](engineering.md#signatures-in-answers)) | Remove the DS at the parent |
+| A query for RRSIG returns expired signatures | Nothing re-signs on a schedule | Re-sign the zone ([Routine task: re-sign before signatures expire](#routine-task-re-sign-before-signatures-expire)) |
+| `nsupdate` has no effect | DNS UPDATE is not implemented ([Dynamic updates](engineering.md#dynamic-updates)) | Change records through the API |
+| A DNS API call answers Unavailable or 503 | The daemon has no `dns:` section ([api.md](api.md#5-status-and-error-mapping)) | Configure `dns:` |
+| A REST DNS call answers 403 | `/api/v1/dns/**` needs the `admin` role ([api.md](api.md#4-authorization)) | Use an admin token |
+| A zone call fails with `ErrUnauthorizedZoneAccess` | The zone's tenant is not the DNS service's ([Tenant check](engineering.md#tenant-check)) | Use the owning tenant's daemon |
+
+#### Owner names in stored zones
+
+A record answers its own name only ([resolution.md](resolution.md#name-matching)).
+`processZone` seeds a zone once and then leaves it alone, so editing the
+configuration file does not repair a zone that is already stored.
+
+| Stored shape | Symptom | Repair |
+|---|---|---|
+| An apex record stored under a non-apex owner: `ns:` with `name: cp.example.com.` in an `example.com.` zone | `NS example.com.` answers nothing | Set the owner to `@` |
+| A non-apex NS record whose owner holds nothing else in the zone | The name and everything below it is referred to the child nameservers with `AA=0` instead of answered | Set the owner to `@` if it was meant as the zone's own NS; keep it only if a real child zone is delegated there |
+
+A non-apex NS owner that also holds an address, alias, MX, TXT, SRV, CAA or
+TLSA record in the same zone is not read as a delegation (RFC 2181 §6.1: a cut
+carries no other data at its owner).
+
+Check what a zone stores, not what its configuration file says:
+
+```bash
+dig @127.0.0.1 -p 8053 example.com. NS +norecurse
+dig @127.0.0.1 -p 8053 cp.example.com. A +norecurse
+```
+
+An `AA=0` reply with NS records in the authority section is a referral, not an
+answer.
+
+### Log messages
+
+DNS logs go to the daemon's logger. `platformd --debug`
+(`pkg/daemon/commands/root.go`) adds the debug-level lines.
+
+| Message | Level | Code |
+|---------|-------|------|
+| `Inbound DNS query` | Info | `pkg/dns/plugin.go` |
+| `Query response` | Info | `pkg/dns/plugin.go` |
+| `Invalid query` | Warn | `pkg/dns/plugin.go` |
+| `no zone found for query` | Debug | `pkg/dns/plugin.go` |
+| `received public query for internal zone`, plus a high-severity security event | Error | `pkg/dns/plugin.go` |
+| `Served zone transfer` | Info | `pkg/dns/axfr.go` |
+| `Refusing zone transfer`, plus a medium-severity security event | Warn | `pkg/dns/axfr.go` |
+| `unauthorized zone access` | Warn | `pkg/dns/service.go` |
+| `SetDNSSECKeyStore returned an error on startup` | Warn | `pkg/dns/service.go` |
+
+There are no DNS-specific logging keys and no separate DNS log file.
+
+### Not available
+
+No zone export or import, cache to flush,
+signature-expiry monitor, emergency key rollover or key revocation, rate
+limits, or performance keys exist.
+
+---
+
 ## Where to go next
 
 - [api.md](api.md) — every capability on every transport, and the gaps
 - [engineering.md](engineering.md) — how the service is built
 - [architecture.md](architecture.md) — how zones, DNSSEC and the resolver compose
-- [dnssec.md](dnssec.md), [dnssec-rollover.md](dnssec-rollover.md),
-  [dane.md](dane.md), [dot-doh.md](dot-doh.md) — deep dives
+- [DNSSEC signing](engineering.md#dnssec-signing), [DNSSEC key rollover](engineering.md#dnssec-key-rollover),
+  [DANE and TLSA records](engineering.md#dane-and-tlsa-records), [Encrypted DNS (DoT and DoH)](engineering.md#encrypted-dns-dot-and-doh) — deep dives

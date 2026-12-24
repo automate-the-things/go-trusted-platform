@@ -5,7 +5,7 @@
 
 The `sdn.fabric` section describes the physical switches, their peer links and LAGs, and the port class
 of every platform port. It carries no VLAN numbers: VLANs, allowed lists and native VLANs are derived
-from `sdn.environment` by the network plan ([README](README.md)).
+from `sdn.environment` by the network plan ([README](architecture.md#the-switch-fabric-manager)).
 
 The types carry matching `yaml` and `mapstructure` tags, so `yaml.v3` and viper with the platform
 decode hook (platformd) accept the same YAML. `sdn.Config.Validate` runs `FabricConfig.Validate`.

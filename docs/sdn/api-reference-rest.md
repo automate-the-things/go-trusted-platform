@@ -6,7 +6,7 @@ Base URL: `https://localhost:8443/api/v1/sdn`
 
 Two REST stacks serve `/api/v1/sdn`, and which one runs depends on how
 platformd starts (the overlay has the same split, see
-[overlay/api-reference-rest.md](overlay/api-reference-rest.md)):
+[REST reference](overlay/api.md#rest-reference)):
 
 | Property | Webservice | Daemon-only REST (`serve --enable-rest`) |
 |----------|------------|------------------------------------------|

@@ -177,7 +177,7 @@ reply.
 | Sign | `POST /api/v1/kms/sign/{name}` | `Sign` | as above | `kms_sign` (`kms:write`) | ✅ |
 | Verify | `POST /api/v1/kms/verify/{name}` | `Verify` | as above | `kms_verify` (`kms:read`) | ✅ |
 | Hash | `POST /api/v1/kms/hash` | `Hash` | as above | `kms_hash` (`kms:read`) | ✅ |
-| HMAC | `POST /api/v1/kms/hmac/{name}` | `HMAC` | as above | `kms_hmac` (`kms:write`) | ✅ |
+| HMAC | `POST /api/v1/kms/hmac/{name}`; `POST /api/v1/kms/hmac` (daemon), with `key_id`, `message` (base64) and an optional `hash_algorithm` in the body | `HMAC` | as above | `kms_hmac` (`kms:write`) | ✅ |
 | Verify HMAC | `POST /api/v1/kms/hmac/{name}/verify` | `VerifyHMAC` | as above | `kms_verify_hmac` (`kms:read`) | ✅ |
 | Generate random | `POST /api/v1/kms/random` | `GenerateRandom` | as above | `kms_random` (`kms:read`) | ✅ |
 
@@ -423,7 +423,7 @@ policy and version list, and the secret inventory, are all disclosure.
 The gate is
 `v1Router.gated(common.ROLE_ADMIN)` in `pkg/webservice/v1/router.go`;
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c has the mechanism
-and [`docs/api/rest-routers.md`](../api/rest-routers.md) the router-level
+and [`docs/api/engineering.md`](../web/engineering.md#rest-router-layer-apiv1) the router-level
 picture. The gRPC and MCP positions are the scope catalogs above.
 
 ### REST also requires system-tenant membership

@@ -58,7 +58,7 @@ succeeds is the container securely wiped.
 ### 3. Trust establishment — several independent channels, none of them implicit
 
 `pkg/trust` (documented under [`docs/ca/`](../ca/) and
-[`docs/dns/dane.md`](../dns/dane.md) for the DANE half) resolves an **ordered
+[`docs/dns/engineering.md`](../dns/engineering.md#dane-and-tlsa-records) for the DANE half) resolves an **ordered
 strategy chain** per trust class. Bootstrap owns the platform-side publication
 and serving of that material: TLSA records (`bootstrap.DANEPublisher`), the
 Noise_NK listener (`pkg/api/noise`, fed by `bootstrap.CABundleAdapter`), and the

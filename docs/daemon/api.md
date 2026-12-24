@@ -37,9 +37,9 @@ them with a typed error; none drops them silently:
 | Unix | Refuses all three with `ErrUnsupportedOption`; the daemon authenticates by `SO_PEERCRED`. |
 | Embedded | Refuses all three with `ErrUnsupportedOption`; calls never leave the process. |
 
-The SDK's floor is `Options.ClientTLSConfig`. The daemon's REST and gRPC
-listeners accept TLS 1.2 and later (`newServerTLSConfig`); its QUIC and MCP
-listeners accept TLS 1.3 only.
+The SDK's floor is `Options.ClientTLSConfig`. Every TCP listener
+of the daemon (REST, gRPC and MCP, `newServerTLSConfig`) and its QUIC listener
+accept TLS 1.3 only.
 
 Connecting also proves the endpoint answers: REST probes `GET /health/live` and
 MCP runs `initialize`. REST probes liveness, not the aggregate `/health`, because
@@ -192,7 +192,7 @@ MCP: the `platform_health`, `platform_liveness`, `platform_readiness` and
 | Readiness | `GET /health/ready`; `GET /api/v1/platform/readiness` | `Readiness` | `OpReadiness` (`0x02`) | `platform_readiness` | ✅ |
 | Version | `GET /api/v1/platform/version` | `GetVersion` | `OpDaemonVersion` (`0x8A`) | `platform_daemon_version` | ✅ |
 | System info | `GET /api/v1/platform/system` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| **Shutdown** | `POST /api/v1/platform/shutdown` (202; `graceful: false` or a non-zero `timeoutSeconds` is 400 in `serve`) | `Shutdown` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| **Shutdown** | `POST /api/v1/platform/shutdown` (202; `graceful: false` or a non-zero `timeoutSeconds` is 400 in `serve`) | `Shutdown` (`InvalidArgument` for the same options in `serve`) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Get config | `GET /api/v1/platform/config` | `GetConfig` | `MISSING — docs/13 G7` | `platform_daemon_get_config` | ✅ |
 | Update config | `PUT /api/v1/platform/config/sections/{section}` | `UpdateConfig` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Reload config | `POST /api/v1/platform/config/reload` | `ReloadConfig` | `MISSING — docs/13 G7` | `platform_daemon_reload_config` | ✅ |
@@ -205,8 +205,12 @@ MCP: the `platform_health`, `platform_liveness`, `platform_readiness` and
 | List log services | `GET /api/v1/platform/logs/services` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | Stream logs | `GET /api/v1/platform/logs/stream` | `StreamLogs` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Stream events | `MISSING — docs/13 G7` | `StreamEvents` (stream) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
-| List entity types | `MISSING — docs/13 G7` | `ListEntityTypes` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| List entity types | `GET /api/v1/platform/entity-types` | `ListEntityTypes` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Dump entity type | `MISSING — docs/13 G7` | `DumpEntityType` (stream) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+
+The full list of REST routes is generated from the built servers:
+`pkg/webservice/v1/testdata/routes.golden` for the web service and
+`pkg/api/daemon/testdata/daemon_routes.golden` for the daemon REST server.
 
 **QUIC carries eight daemon opcodes**: the probes at `0x00`–`0x02`, status,
 version, the service list and get at `0x89`–`0x8C`, and list protocols at
@@ -214,10 +218,19 @@ version, the service list and get at `0x89`–`0x8C`, and list protocols at
 gRPC, MCP or embedded.
 
 **`POST /api/v1/platform/shutdown` answers 202 before the stop starts.** The
-body is an optional `ShutdownRequest`; an empty body is a graceful stop. In
-`serve` the route signals the serve loop, which always stops gracefully with
-its own timeout, so `graceful: false` and a non-zero `timeoutSeconds` are
-refused with 400 before any 202, and no stop starts. The route answers 503,
+body is an optional `ShutdownRequest`; an empty body, or an object with no
+`graceful` key (`{}`, `{"timeoutSeconds":0}`) or `graceful: null`, is a
+graceful stop. In `serve` the route signals the serve loop, which always
+stops gracefully with its own timeout, so `graceful: false` and a non-zero
+`timeoutSeconds` are refused with 400 before any 202, and no stop starts.
+The gRPC `PlatformDaemon/Shutdown` in `serve` follows the same policy: it
+needs `graceful: true` (proto3 has no default, so an unset `graceful` is
+false), answers `InvalidArgument` for `graceful: false` or a non-zero
+`timeoutSeconds` with the node still running, and on success signals the
+serve loop, so the process stops as on the REST route. The gRPC call needs a
+token with `platform:admin`, or a root peer on the Unix socket: a non-root
+local peer and a caller authenticated only by its mTLS client certificate
+both get `PermissionDenied`, and no stop starts. The REST route answers 503,
 and the capabilities listing shows it as `platform-shutdown`, when no daemon
 is wired; `POST /api/v1/platform/config/reload` does the same as
 `platform-config-reload` when no config reloader is wired.
@@ -338,15 +351,15 @@ routes them to a dedicated handler (`pkg/api/daemon/quic_service.go`):
 | `0x53` | `OpCacheCategory` | Cache through the composed go-quicbaas SDK; sub-opcodes `CacheSub*` `0x01`–`0x04`, scopes `cache:read`/`cache:write`/`cache:delete` ([docs/sdk/api.md](../sdk/api.md) §3.5) |
 | `0x54` | `OpSchedulerCategory` | Scheduler through the composed go-quicbaas SDK; sub-opcodes `SchedulerSub*` `0x01`–`0x0B`, scopes `scheduler:read`/`scheduler:write`/`scheduler:delete` ([docs/sdk/api.md](../sdk/api.md) §3.5) |
 | `0x55` | `OpMessagingCategory` | Messaging through the composed go-quicbaas SDK; sub-opcodes `MessagingSub*` `0x01`–`0x08`, scopes `messaging:read`/`messaging:write`/`messaging:delete` ([docs/sdk/api.md](../sdk/api.md) §3.5) |
-| `0x60` | `OpObjectStorageCategory` | Object storage through the composed go-quicbaas SDK; sub-opcodes `ObjectStorageSub*` `0x01`–`0x08`, scopes `objectstorage:read`/`objectstorage:write`/`objectstorage:delete` ([docs/objectstorage/api-reference-quic.md](../objectstorage/api-reference-quic.md)) |
+| `0x60` | `OpObjectStorageCategory` | Object storage through the composed go-quicbaas SDK; sub-opcodes `ObjectStorageSub*` `0x01`–`0x08`, scopes `objectstorage:read`/`objectstorage:write`/`objectstorage:delete` ([docs/objectstorage/api.md](../objectstorage/api.md)) |
 | `0x61` | `OpDNSCategory` | DNS sub-operations ([`docs/dns/api.md`](../dns/api.md)) |
 | `0x69` | `OpVMExtendedCategory` | VM verbs (create, delete, start, stop, get, list `0x60`–`0x65`; reboot, suspend, resume `0xB6`–`0xB8`), snapshot get, create, restore, delete, list (`0xBA`–`0xBE`), attest and verify attestation (`0xB9`, `0xBF`) and operational sub-opcodes (`0xCC`–`0xD2`, including the destination-side prepare and finalize migration `0xD1`, `0xD2`), each answered by `ComputeService` ([`docs/compute/api.md`](../compute/api.md) §2, §3, §5, §6). `0x66`/`0x67` are the attestation manifest list/delete opcodes; the top-level bytes `0x62`–`0x65`, `0x68` and `0x6A` are unassigned and refused as unclassified |
 | `0x90` | `OpClusterCategory` | Cluster; sub-opcodes `ClusterSub*` `0x01`–`0x05`, one per `ClusterService` RPC, scopes `cluster:read`/`cluster:write` ([`docs/cluster/api.md`](../cluster/api.md)) |
 | `0x99` | `OpTPM2Category` | Physical TPM |
-| `0x9A` | `OpCeremonyCategory` | Bootstrap ceremony; per-sub-opcode scopes in [`docs/cli/ceremony.md`](../cli/ceremony.md) |
-| `0x9B` | `OpPIVCategory` | PIV smartcards; scopes in [`docs/cli/piv.md`](../cli/piv.md) |
+| `0x9A` | `OpCeremonyCategory` | Bootstrap ceremony; per-sub-opcode scopes in [`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony) |
+| `0x9B` | `OpPIVCategory` | PIV smartcards; scopes in [`docs/cli/cli.md`](../auth/cli.md#platformctl-piv) |
 | `0x9C` | `OpLUKSCategory` | LUKS volumes |
-| `0x9D` | `OpFIDO2Category` | FIDO2 tokens; scopes in [`docs/cli/fido2.md`](../cli/fido2.md) |
+| `0x9D` | `OpFIDO2Category` | FIDO2 tokens; scopes in [`docs/cli/cli.md`](../auth/cli.md#platformctl-fido2) |
 | `0x9E` | `OpTenantBarrierCategory` | Per-tenant barrier |
 | `0x9F` | `OpBMCCategory` | BMC; sub-opcodes `0x01`–`0x17`, one per `BMCService` RPC ([`docs/bmc/api.md`](../bmc/api.md)) |
 | `0xCC` | `OpSwitchCategory` | Physical switch; sub-opcodes `SwitchSub*` `0x01`–`0x05` |

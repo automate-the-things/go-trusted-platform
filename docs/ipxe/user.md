@@ -337,7 +337,7 @@ SIGNED_BOOT=1
 ```
 
 The `bootstrap.yaml` node is the one from step 2; the media in
-`netboot_media_dir` now carries `http-boot/`. From any host on the
+`netboot_media_dir` carries `http-boot/`. From any host on the
 provisioning segment, with the key and hash from the board's provisioning
 record, not from the server
 ([probe rpi-http](../bootstrap/cli.md#6a-1-platformctl-bootstrap-probe-rpi-http)):

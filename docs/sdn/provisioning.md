@@ -351,7 +351,7 @@ const (
 ### State Machine
 
 The provisioning path (`pkg/sdn/policy/state.go`; the 802.1X states are in
-[802.1x.md](802.1x.md)):
+[802.1X port authentication in the policy engine](engineering.md#8021x-port-authentication-in-the-policy-engine)):
 
 ```
                  device_connect

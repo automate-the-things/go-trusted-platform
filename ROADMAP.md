@@ -27,15 +27,11 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **ntp** — trustworthy node time — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **policy-engines** — access questions to go-qrdb ABAC and evidence questions to OPA, the switch-port decision included; Rego in the datastore with the embedded set as the floor; OPA behind one build tag — [docs/security/](docs/security/) — done
 - **proxy** — an attestation-aware reverse proxy — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **sdn** — the switch port enforces the zone the device's IDevID decides — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **secrets** — secret URIs resolved in configuration — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **security** — rate limiters, input validators and the embedded OPA engine — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **switch** — switch ports moved between restricted and production networks over SSH — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **tpm** — one TPM 2.0 surface on six transports — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **trust** — the platform anchor and the `trust.bootstrap` and `trust.bmc` resolver — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **vtpm** — one swtpm instance per attestable VM, run by the platform's own package — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **web** — the control panel served by `platformd` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **avr-attestation** — the AVR attestation provider — [PR #700](../../pulls/700) — done
 - **sdk-javascript** — the TypeScript SDK for web applications — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **remote-deploy** — remote agent deploy over QUIC, replacing SSH — [#2613](../../issues/2613) — done
 - **objectstorage** — objects put, read, listed and copied over the go-quicbaas data plane on every transport — [docs/objectstorage/](docs/objectstorage/api-reference.md) — done
@@ -45,35 +41,31 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **p2p-legacy-removal** — the unwired libp2p code, the `platform_p2p` tag and `WITH_P2P`, the DHT IPAM backend and its `dht` name, and the gateway's self-reported reputation, age and uptime gate removed — [docs/p2p/](docs/p2p/README.md) — done
 
 ## Now
-- **ipxe** — beyond the shipped network boot: Raspberry Pi network boot and bootstrap on real hardware — [#685](../../issues/685) — open
-- **gateway** — beyond the shipped service sections: the network edge replaces the edge routers — [#553](../../issues/553) — open
-- **factory-image** — the Raspberry Pi factory image — [#667](../../issues/667) — open
-- **firmware** — AVR support on trusted-firmware — [#771](../../issues/771) — open
-- **device-enrollment** — AVR enrollment, device registry and gateway relay — [#696](../../issues/696) — open
-- **sdk** — the go-quicbaas services in the re-export manifest re-exported, the manifest enforced by an architecture test — [#1690](../../issues/1690) — open
-- **vpn** — the attested remote-access VPN: multi-protocol surface, CLI and client agent — [#584](../../issues/584) — open
-- **installer** — a booting node authenticates to the control-plane API with its IDevID over mTLS, the install-completion webhook included — [#238](../../issues/238) — open
-- **provisioning** — a bare machine becomes a trusted node with no login; PXE state in the deployment datastore — [#2028](../../issues/2028) — open
+- **factory-image** — the Raspberry Pi factory image — [#669](../../issues/669) — open
+- **firmware** — AVR support on trusted-firmware — [#773](../../issues/773) — open
+- **device-enrollment** — AVR enrollment, device registry and gateway relay — [#1095](../../issues/1095) — open
+- **sdk** — the go-quicbaas services in the re-export manifest re-exported, the manifest enforced by an architecture test — [#1948](../../issues/1948) — open
+- **vpn** — the attested remote-access VPN: multi-protocol surface, CLI and client agent — [#2421](../../issues/2421) — open
+- **installer** — a booting node authenticates to the control-plane API with its IDevID over mTLS, the install-completion webhook included — [SPEC Features](docs/SPEC.md#features) — open
+- **provisioning** — a bare machine becomes a trusted node with no login; PXE state in the deployment datastore — [SPEC Features](docs/SPEC.md#features) — open
 - **release-readiness** — every test package in a CI stage, each behaviour tested once at the uppermost layer that reaches it — [#2350](../../issues/2350) — open
 - **maintenance** — standing row for dependency updates and CI configuration — [#2376](../../issues/2376) — open
 - **docs-match-main** — the SPEC statuses, the `docs/<feature>/` folders, the README, the API and SDK reference and the operator guides describe what main does today — [#3485](../../issues/3485) — open
 
 ## Next
-- **attestation** — the SDK peer verifier replaces the VM verifier and the DevID validator — [#666](../../issues/666) — open
-- **auth** — users held in go-quicbaas IAM, no user store of the platform's own; the daemon REST plane authenticates and authorises only through the go-quicbaas SDK (IAM, JWT, WebAuthn, PIV, mTLS, RBAC/ABAC), with no auth model, route guard or token format of its own — [#644](../../issues/644) — open
-- **bootstrap** — beyond the shipped bootstrap: the FIPS Noise listener accepts the approved P-256 suite — [#518](../../issues/518) — open
-- **daemon** — MCP refuses anonymous enumeration and every tool has a permission — [#412](../../issues/412) — open
-- **daemon** — the platform's API served as a module of the unified node, so one front door authenticates, authorizes and audits platform and plugin surfaces — DC: [SPEC Features](docs/SPEC.md#features) — open
-- **installer** — root seal on `luks-root` and offline unseal from the `.tpmpolicy` binding record — [#720](../../issues/720) — blocked: waits on the go-quicbaas tag that carries go-xkms#1443 step 3
-- **registry** — the daemon starts the registry with TLS and the attestation gate on and no registry key on disk; the copy is removed when go-quicbaas `oci-registry` lands — [SPEC Features](docs/SPEC.md#features) — open
-- **luks** — the LUKS service on a real backend — [#647](../../issues/647) — open
-- **tenant** — tenant VRFs and the platform-services VRF — [#721](../../issues/721) — blocked: waits on #709
-- **device-enrollment** — enrollment from pre-defined device configurations through enroll-01 and endorse-01, continuously attested — [#883](../../issues/883) — open
+- **attestation** — the SDK peer verifier replaces the VM verifier and the DevID validator — [SPEC Features](docs/SPEC.md#features) — open
+- **auth** — users held in go-quicbaas IAM, no user store of the platform's own; the daemon REST plane authenticates and authorises only through the go-quicbaas SDK (IAM, JWT, WebAuthn, PIV, mTLS, RBAC/ABAC), with no auth model, route guard or token format of its own — [#646](../../issues/646) — open
+- **daemon** — the platform's API served as a module of the unified node, so one front door authenticates, authorizes and audits platform and plugin surfaces — [#3329](../../issues/3329) — open
+- **installer** — root seal on `luks-root` and offline unseal from the `.tpmpolicy` binding record — [#1695](../../issues/1695) — blocked: waits on the go-quicbaas tag that carries go-xkms#1443 step 3
+- **registry** — an attestation-gated OCI registry with no registry key on the daemon's disk; the copy is removed when go-quicbaas `oci-registry` lands — [#3188](../../issues/3188) — open
+- **luks** — the LUKS service on a real backend — [#1692](../../issues/1692) — open
+- **tenant** — tenant VRFs and the platform-services VRF — [#301](../../issues/301) — open
+- **device-enrollment** — enrollment from pre-defined device configurations through enroll-01 and endorse-01, continuously attested — [#1095](../../issues/1095) — open
 - **authfactor-enroll-grant** — a user enrolls its own client-auth certificate, an administrator one for any user of its tenant — [#3333](../../issues/3333) — open
 - **iam-app-lifecycle** — OAuth2 application registration, update and secret rotation through the go-quicbaas SDK — [#3336](../../issues/3336) — open
 - **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring — [#92](../../issues/92) — open
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [Raspberry Pi templates](configs/platform/templates/dedicated/raspberrypi/README.md) — open
-- **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 release-candidate freeze; the platform's extension contracts listed at level preview — [SPEC Features](docs/SPEC.md#features) — open
+- **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 release-candidate freeze; the platform's extension contracts listed at level preview — [#2993](../../issues/2993) — open
 - **vtpm** — each attestable VM's vTPM run by the go-xkms supervisor through the go-quicbaas SDK, encrypted state, a 0700 bundle root, no plaintext private key; gtp's own swtpm package removed — [#3073](../../issues/3073) — blocked: waits on the go-xkms `vtpm-instances` and `vtpm-state-package` tags re-exported by go-quicbaas `vtpm-reexport`
 - **attestation** — a device's standing from go-xkms: the daemon answers go-xkms's challenges with its keeper, a device that runs nothing of ours is asked by go-xkms's engine, and the platform's own re-attestation loop and per-port interval go (slice `standing-from-go-xkms`) — [docs/plans/device-standing-and-tpm-auto.md](docs/plans/device-standing-and-tpm-auto.md) — blocked: waits on the go-quicbaas re-export of go-xkms `attestation-keeper` and `identity-standing`
 - **sdn** — the quarantine manager places a hold on a device it quarantines or blocks, as the source `platform`, and lifts it on restore — [docs/plans/device-standing-and-tpm-auto.md](docs/plans/device-standing-and-tpm-auto.md) — blocked: waits on the go-quicbaas re-export of go-xkms `identity-standing`
@@ -81,15 +73,22 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **tpm** — `auto: true` on each key block of the configuration templates, no simulator setting or build switch, the console's end-to-end server on swtpm (slice `tpm-auto-in-templates`) — [docs/plans/device-standing-and-tpm-auto.md](docs/plans/device-standing-and-tpm-auto.md) — blocked: waits on go-xkms `tpm-auto-configuration` in the go-quicbaas pin
 - **sdk-attestation-appraisal** — the go-xkms Verifier appraisal, attestation results and verifier registry through `sdk/go` — [#3011](../../issues/3011) — open
 - **sdk-quic-transport** — a QUIC listener and dialer constructor in `sdk/go`, its TLS configuration from the stack's one constructor — [SPEC Features](docs/SPEC.md#features) — open
+- **avr-attestation** — the AVR devices reached through the go-quicbaas SDK, with no trusted-firmware module imported by the platform; the provider itself is built — [#773](../../issues/773) — open
+- **gateway-supervisor** — the gateway services as one process each, process-class units under the go-quicbaas node agent, the zebra-role route owner and BGP graceful restart — [#2610](../../issues/2610) — open
+- **kubernetes-commands** — the `platformctl kube cluster` command group behind the `kubernetes` tag, with no Kubernetes module linked into `platformctl` — DC: [docs/kubernetes-commands/](docs/kubernetes-commands/README.md) — open
+- **reproducible-builds** — two builds of one commit are byte-identical; CI builds each release target twice and compares — [#3451](../../issues/3451) — open
+- **dns** — the platform's names as records in the system tenant's trusted domains, written through go-quicbaas; no DNS server in the platform once `quicbaas.coredns` passes the platform's DNS tests, and the DNS shipped in v0.1.0-alpha stays until then — [docs/dns/](docs/dns/architecture.md) — blocked: waits on go-quicbaas `trusted-domains`, `dns` and `plugin-ingress`
+- **gpu-assignment** — a GPU assigned to a confidential or trusted VM unit, its firmware inventory and report in the unit's manifest — [SPEC Features](docs/SPEC.md#features) — open
+- **tenant-traffic-metering** — traffic metered per tenant at the gateway and at each node's unit ports — [#3022](../../issues/3022) — open
+- **plugin-host-for-agent** — a system-tenant plugin unit served through a listener the go-quicbaas host holds — [#3008](../../issues/3008) — open
 
 ## Later
-- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3458](../../issues/3458) — planned
-- **gateway-supervisor** — the gateway services as one process each, process-class units under the go-quicbaas node agent, the zebra-role route owner and BGP graceful restart — [#1191](../../issues/1191) — open
-- **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam; not started — [SPEC Features](docs/SPEC.md#features) — open
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` — [#3458](../../issues/3458) — open
+- **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam; not started — [#2617](../../issues/2617) — open
 - **unified-login** — the platform's own tokens, login, WebAuthn code, user store and IAM mirror deleted; go-quicbaas SDK identities, sessions and token guard used directly; sign-up admission with payment, quotas and entitlements — [#3437](../../issues/3437) — blocked: waits on #3436 and the go-quicbaas unified login release
-- **sev-snp** — SEV-SNP guest attestation reports appraised as RFC 9334 Evidence, the report and AMD chain verified by go-xkms through the go-quicbaas SDK; accepted on a confidential VM of the class, which may be a cloud instance; not started — [SPEC Features](docs/SPEC.md#features) — open
-- **sev-snp** — SEV-SNP guests through the compute orchestrator, on a local QEMU/KVM host or as a cloud confidential VM, with the guest's vTPM bound to its SNP report; not started — [SPEC Features](docs/SPEC.md#features) — open
-- **sev-snp** — the SEV-SNP suites on a dedicated SEV-SNP host as a CI runner, after they pass on a confidential VM of the class; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for a dedicated SEV-SNP host
+- **sev-snp** — SEV-SNP guest attestation reports appraised as RFC 9334 Evidence, the report and AMD chain verified by go-xkms through the go-quicbaas SDK; accepted on a confidential VM of the class, which may be a cloud instance; not started — [#2616](../../issues/2616) — open
+- **sev-snp** — SEV-SNP guests through the compute orchestrator, on a local QEMU/KVM host or as a cloud confidential VM, with the guest's vTPM bound to its SNP report; not started — [#2616](../../issues/2616) — open
+- **sev-snp** — the SEV-SNP suites on a dedicated SEV-SNP host as a CI runner, after they pass on a confidential VM of the class; not started — [#2616](../../issues/2616) — blocked: waits for a dedicated SEV-SNP host
 - **service-vip** — a stable, balanced address and DNS name per service in the tenant's VRF — DC: [docs/service-vip/](docs/service-vip/README.md) — open
 - **service-ingress** — HTTP routes declared per service, through gatewayd's reverse proxy with ACME certificates — DC: [docs/service-ingress/](docs/service-ingress/README.md) — open
 - **workload-network-policy** — selector policy at each instance's port, default deny, ports admitted on attestation — DC: [docs/workload-network-policy/](docs/workload-network-policy/README.md) — open
@@ -106,7 +105,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **platform-iac-contract** — every platform object kind meets the infrastructure-as-code contract on every transport and in the SDK — DC: [docs/platform-iac-contract/](docs/platform-iac-contract/README.md) — open
 - **platform-provider-seam** — the SDK surface the platform's OpenTofu provider consumes — DC: [docs/platform-provider-seam/](docs/platform-provider-seam/README.md) — open
 - **tenant-isolation-class** — two tenant isolation classes: confined to a serving set on the shared network, or a dedicated cluster — DC: [docs/tenant-isolation-class/](docs/tenant-isolation-class/README.md) — open
-- **kubernetes-commands** — the `platformctl kube cluster` command group behind the `kubernetes` tag, with no Kubernetes module linked into `platformctl` — DC: [docs/kubernetes-commands/](docs/kubernetes-commands/README.md) — open
 - **kubernetes-assess** — the assess command of plugin `quicbaas.kube` shown in platformctl: per-object classification and an image report — DC: [docs/kubernetes-assess/](docs/kubernetes-assess/README.md) — open
 - **kubernetes-import** — the import command of plugin `quicbaas.kube` shown in platformctl: documented kinds to unsigned native descriptors — DC: [docs/kubernetes-import/](docs/kubernetes-import/README.md) — open
 - **kubernetes-network** — Pod and service ranges from the tenant's IPAM, routed by the SDN with no CNI plugin or kube-proxy — DC: [docs/kubernetes-network/](docs/kubernetes-network/README.md) — open
@@ -129,10 +127,8 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **in-guest-vtpm** — SEV-SNP guests from one measured IGVM image with the SVSM vTPM, ephemeral state; recorded evidence first, then an SNP host — [#3076](../../issues/3076) — blocked: waits on go-xkms `confidential-vm-appraisal`, KVM planes upstream, and SNP hardware for live acceptance
 - **single-descriptor-services** — every service this project owns is served from its descriptor through the go-qrdb module seam, with no per-transport handler, route table, tool table or permission table here — [#3441](../../issues/3441) — blocked: waits on go-qrdb `module-single-descriptor`, `module-shared-request-policy` and `module-transport-coverage-assert`, on go-quicbaas `single-descriptor-services`, and on row `daemon`
 - **single-descriptor-clients** — the SDK and the CLI call every service through its generated client over go-qrdb's connections, with no per-transport client here — [#3442](../../issues/3442) — blocked: waits on go-qrdb `module-client-connections` and `module-embedded-derivation`, on go-quicbaas `single-descriptor-clients`, and on row `daemon`
-- **reproducible-builds** — two builds of one commit are byte-identical; CI builds each release target twice and compares — [#3451](../../issues/3451) — open
 - **tls13-only** — TLS 1.3 only on every link, from the stack's one constructor through the go-quicbaas SDK; no version setting, no early data, no resumption where a client certificate is checked; the scanner's TLS check back on — [#3471](../../issues/3471), [docs/plans/3471.md](docs/plans/3471.md) — blocked: slices 1 to 3 are open; the rest waits on go-quicbaas `tls13-only`
 - **plugin-unit-isolation** — isolation classes `vm` and `confidential-vm` for a plugin unit, supplied to the go-quicbaas plugin manager — [#3452](../../issues/3452) — blocked: waits on `confidential-node` and `platform-extension-points`, on go-quicbaas `plugin-host` and `plugin-admission`
-- **dns** — the platform's names as records in the system tenant's trusted domains, written through go-quicbaas; no DNS server in the platform once `quicbaas.coredns` passes the platform's DNS tests, and the DNS shipped in v0.1.0-alpha stays until then — [docs/dns/](docs/dns/README.md) — blocked: waits on go-quicbaas `trusted-domains`, `dns` and `plugin-ingress`
 - **platform-configuration** — one configuration system: the platform's keys declared once on its struct, node keys from the file, cluster keys seeded once and then held in the store with their history and rollback; no loader or snapshot store here — [#3455](../../issues/3455) — blocked: waits on go-quicbaas `product-configuration` and go-qrdb `stored-configuration`
 - **sdk-trust-roots** — the go-xkms trust-root store verbs through `sdk/go` — [#3012](../../issues/3012) — open
 - **sdk-verifiable-log** — go-qrdb's per-tenant verifiable log through `sdk/go` — [#3013](../../issues/3013) — open
@@ -140,20 +136,17 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-key-release** — go-xkms attested key release with a manifest policy through `sdk/go` — [#3015](../../issues/3015) — open
 - **sdk-secure-storage** — the go-quicbaas secure storage service through `sdk/go` and `platformctl secure-storage` — [#3018](../../issues/3018) — open
 - **plugin-listener-rate-limit** — the stack's pre-authentication rate limit on a plugin unit's granted port, in the go-quicbaas host's listener — [#3017](../../issues/3017) — open
-- **gpu-assignment** — a GPU assigned to a confidential or trusted VM unit, its firmware inventory and report in the unit's manifest — [SPEC Features](docs/SPEC.md#features) — open
 - **sdk-replication** — go-objstore replication and go-blockstore's replicated provider through `sdk/go` — [#3020](../../issues/3020) — open
 - **sdk-placement** — placement with node labels, spread and anti-affinity keys through `sdk/go` — [#3021](../../issues/3021) — open
-- **tenant-traffic-metering** — traffic metered per tenant at the gateway and at each node's unit ports — [#3022](../../issues/3022) — open
 - **sdk-signed-envelopes** — go-xkms COSE_Sign1 and COSE_Sign envelopes through `sdk/go` — [#3005](../../issues/3005) — open
 - **sdk-transparency-log** — the go-xkms transparency-log verbs through `sdk/go` — [#3006](../../issues/3006) — open
-- **plugin-host-for-agent** — a system-tenant plugin unit served through a listener the go-quicbaas host holds — [#3008](../../issues/3008) — open
 - **sdk-capabilities** — a `sdk/go` client for the server's capability list, used by the desktop external account binding view — [#2050](../../issues/2050) — open
 - **iam-policy-read-back** — a policy read returns the YAML document the policy was created with — [#3334](../../issues/3334) — open
 - **iam-policy-test** — `TestPolicy` answers the decision of the stack's policy engine — [#3335](../../issues/3335) — open
 - **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
 
 ## Future
-- **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — [#2577](../../issues/2577) — open
+- **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — [docs/p2p/](docs/p2p/README.md) — open
 - **p2p-mode** — a tenant's control plane in a cell hosted by network nodes; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **hybrid-mode** — a deployment on its own cluster that publishes records, takes network-facing certificates from the network CA and logs effects; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **network-admission** — accounts with a hardware-authenticator administrator, operator onboarding, node admission on a hardware root; design only — [docs/p2p/](docs/p2p/README.md) — open
@@ -166,11 +159,11 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **content-distribution** — content distribution over the network; no design — [docs/p2p/](docs/p2p/README.md) — open
 - **android-ota** — Android and secure OTA updates; design only — [docs/firmware/android.md](docs/firmware/android.md) — open
 - **hosted-control-plane** — hosted control plane; not started — [SPEC Features](docs/SPEC.md#features) — open
-- **hsm-device-lifecycle** — provisioning and attestation of HSM devices, the NXP FRDM-IMX95-PRO first; not started — [#884](../../issues/884) — open
+- **hsm-device-lifecycle** — provisioning and attestation of HSM devices, the NXP FRDM-IMX95-PRO first; not started — [#886](../../issues/886) — open
 - **jetson-orin-node** — the NVIDIA Jetson Orin as a robotics compute node; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for a borrowed unit
 
 ## Dependencies
-- Upstream go-quicbaas: pinned v0.12.0-alpha; needed the tag that carries [go-xkms#1443](../../../go-xkms/issues/1443) step 3, [go-xkms#1442](../../../go-xkms/issues/1442) and the [go-quicbaas#1171](../../../go-quicbaas/issues/1171) re-exports (#720, #682, #688), [go-quicbaas#1150](../../../go-quicbaas/issues/1150) (#175, #232, #412), and the release that composes trusted-firmware's `xkms` adapter after [trusted-firmware#28](../../../trusted-firmware/issues/28) phases B and C (#771, #772).
+- Upstream go-quicbaas: pinned v0.12.0-alpha; needed the tag that carries go-xkms#1443 step 3, go-xkms#1442 and the go-quicbaas#1171 re-exports (#720, #682, #688), go-quicbaas#1150 (#175, #232, #412), and the release that composes trusted-firmware's `xkms` adapter after trusted-firmware#28 phases B and C (#771, #772).
 - Upstream go-qrdb: an arm64 release, reached through go-quicbaas, for Pi control-plane nodes.
 - Upstream go-luks2: pinned v0.2.0-alpha; needed v1.0.0-rc.4 (#746).
 - Standards watch: draft-ietf-rats-corim-11, pinned at revision -11, implemented in `pkg/attestation/`; a new revision or its RFC updates [docs/reference/rats/](docs/reference/rats/) and the code.

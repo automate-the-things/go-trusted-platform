@@ -102,20 +102,20 @@ The stdlib-only property covers those two packages, not the whole SDN subsystem.
 ### Core SDN
 - [Architecture](architecture.md) - Design and component overview
 - [Configuration](configuration.md) - Configuration reference
-- [802.1X Authentication](802.1x.md) - Port-based authentication
+- [802.1X Authentication](engineering.md#8021x-port-authentication-in-the-policy-engine) - Port-based authentication
 - [Provisioning](provisioning.md) - Device provisioning flow
 - [API](api.md) - Every operation on every transport
 - [CLI](cli.md) - Verbs and flags
 - [CLI Usage](cli-usage.md) - CLI examples by task
 - [Engineering](engineering.md) - Internals and design decisions
-- [Testing](testing.md) - Testing strategy and guidelines
+- [Testing](engineering.md#test-layers-and-targets) - Testing strategy and guidelines
 
 ### Multi-Host Networking
 - [BGP](../bgp/architecture.md) - BGP speaker (EVPN + Transit)
 - [Gateway](../gateway/architecture.md) - Multi-mode gateway nodes
 - [Overlay](overlay/README.md) - VXLAN overlay controller
 - [IPAM](ipam/README.md) - IP Address Management
-- [DHCP](dhcp/README.md) - DHCP server backed by IPAM pools
+- [DHCP](dhcp/architecture.md#who-runs-the-dhcp-server) - DHCP server backed by IPAM pools
 
 ## Quick Start
 
@@ -277,7 +277,7 @@ The allowed transitions (`pkg/sdn/policy/state.go`). Every state except
 ## Integration with Compute
 
 A program that embeds `pkg/compute` can put its virtual machines behind the
-SDN's port access control. platformd does not enable it. See [802.1X Network Attachment](../compute/802.1X-network-attachment.md).
+SDN's port access control. platformd does not enable it. See [802.1X Network Attachment](../compute/engineering.md#8021x-network-attachment).
 
 ## References
 

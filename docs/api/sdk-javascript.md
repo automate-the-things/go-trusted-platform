@@ -551,6 +551,17 @@ function SemanticSearch() {
 
 ## Service Client Usage
 
+`PlatformClient` has one property per service
+(`sdk/javascript/src/client/platform-client.ts`):
+
+| Group | Properties |
+|---|---|
+| Platform | `platform`, `capabilities`, `attestation`, `ca`, `tpm`, `vtpm`, `idevid`, `kms`, `eab`, `invitation`, `iam`, `tenant` |
+| Infrastructure | `compute`, `device`, `bmc`, `pxe`, `dns`, `ntp`, `sdn`, `switches`, `gateway`, `overlay`, `vpn`, `proxy` |
+| Data | `kv`, `transaction`, `query`, `cache`, `scheduler`, `parameterStore`, `quicBaaSTimeSeries`, `quicBaaSBackup`, `quicBaaSObjectStorage`, `quicBaaSObjectStorageAdmin`, `objectTransfer`, `vector`, `embedding`, `ollama` |
+| Data security | `auth`, `dataKms`, `dataIam`, `secrets`, `dynamicSecrets`, `crypto`, `certificate`, `seal`, `rbac`, `clusterDek` |
+| Data cluster | `cluster`, `health`, `operations` |
+
 ### Platform Service
 
 ```typescript

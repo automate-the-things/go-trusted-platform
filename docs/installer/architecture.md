@@ -360,7 +360,7 @@ boot after the first, `platformd` recovers the identity certificates the
 tmpfs lost from the control plane, over an mTLS connection authenticated by
 the TPM-resident IDevID and an IAK quote bound to that connection
 ([docs/tpm/architecture.md §4d](../tpm/architecture.md)). The image therefore
-carries the control plane's address (`acme.client.directory-url`) and, unless
+carries the control plane's address (`acme.client.directory`) and, unless
 the OS trust store already anchors it, its CA as `ca-bundle.pem`.
 
 A `diskless-nbd` node takes the disk path once its export is attached. Before

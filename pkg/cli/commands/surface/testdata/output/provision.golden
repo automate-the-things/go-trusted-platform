@@ -1,0 +1,24 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/provision.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print map literal in runSessionList
+print map[string]interface{}
+print map[string]string
+print pkg/cli/commands/provision.sessionInfo
+
+result map literal in runSessionList: {total number, sessions array of pkg/cli/commands/provision.sessionInfo}
+result map[string]interface{}: object of any
+result map[string]string: object of string
+result pkg/cli/commands/provision.sessionInfo: pkg/cli/commands/provision.sessionInfo
+
+type pkg/cli/commands/provision.sessionInfo
+  id string
+  ek_serial string omitempty
+  mac_address string omitempty
+  tenant_id string omitempty
+  profile_id number string
+  fulfilled bool
+  created_at string omitempty
+  expires_at string omitempty

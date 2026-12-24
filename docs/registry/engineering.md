@@ -198,7 +198,8 @@ they are the contract, not the Go field names.
 | `tls.enabled` | bool | TLS on the registry listener |
 | `tls.cert_file`, `tls.key_file`, `tls.ca_file` | path | Server cert, key, and the CA used to verify clients |
 | `tls.client_auth` | `tls.ClientAuthType` | Client-certificate policy |
-| `tls.min_version`, `tls.cipher_suites` | uint16 / []uint16 | Constrained by FIPS mode when enabled |
+| `tls.cipher_suites` | []uint16 | Constrained by FIPS mode when enabled; empty by default, since the registry speaks TLS 1.3 only and TLS 1.3 has its own suites |
+| `tls.min_version` | removed | The registry speaks TLS 1.3 only and has no version setting. A file that still names the key is refused with `ErrInvalidConfig` naming `tls.min_version` |
 | `attestation.require_attestation` | bool | **The gate.** False disables the feature's whole premise; only ever set it false in a development sandbox |
 | `attestation.required_pcrs` | map[int][]byte | Golden PCR policy a client must match |
 | `attestation.allowed_aiks` | []string | Enrolled AIKs, each the hex SHA-256 of its canonical PKIX public key, derived from the trusted public key with `openssl pkey -pubin -in aik.pem -outform DER \| sha256sum`; a quote verifies only under an enrolled AIK, so empty refuses every client. An entry that is not 64 hex characters (such as the earlier 32-character prefix) fails registry construction: re-enroll it from the trusted public key. The HTTP auth handler's `WithAllowedAIKs` takes the same form and refuses the same entries |

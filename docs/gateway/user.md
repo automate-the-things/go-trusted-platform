@@ -751,7 +751,7 @@ gateway:
 ```
 
 A reference is `kms://<path>`. `<path>` is the secret's path as
-`platformctl secrets` shows it. Two options refine it: `?enc=base64` (or
+`platformctl kms secrets` shows it. Two options refine it: `?enc=base64` (or
 `?enc=hex`) decodes the stored text into bytes, which is what a 36-byte ESP key
 or a 32-byte WireGuard key needs, and `#<field>` picks one field out of a secret
 that holds several. Without `#<field>` the secret must hold exactly one.
@@ -759,7 +759,7 @@ that holds several. Without `#<field>` the secret must hold exactly one.
 `kms://` is the only scheme. A reference with another scheme, and a bare value,
 is refused at service start, and the error names the reference.
 
-Store a key with `platformctl secrets`. To mint one, generate it there — the
+Store a key with `platformctl kms secrets`. To mint one, generate it there — the
 gateway only reads.
 
 Everything about this fails closed, on purpose:

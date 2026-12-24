@@ -490,6 +490,13 @@ re-applies only the flags cobra reports as `Changed`.
 | `enable-tpm-sealing` | bool | `true` |
 | `pcrs` | []uint | — |
 | `enable-fido2-enrollment`, `fido2.*` | bool, `FIDO2Config` | `fido2.keyslot` documented default 3 |
+| `fido2.relying-party-id` | string | `luks-alpine` |
+| `os.filesystem-type` | `lvm` \| `ext4` | `disk.root-filesystem`, then `lvm`; it decides which packages are installed |
+| `os.post-install-script` | string | — a path or HTTP URL of a script to run after the install; a URL needs a `.sha256` file beside it |
+| `os.webui-install-path` | string | `/var/lib/trusted-platform/public_html` |
+| `uki.microcode-path` | string | — CPU microcode to put in the boot image (`dracut --early-microcode`) |
+| `network.interfaces[]` / `bridges[]` / `bonds[]` `.ipv4-netmask`, `.ipv4-gateway` | string | — the netmask is used only when `ipv4-address` has no prefix length |
+| `network.bridges[].stp` / `.forward-delay` | bool / int (seconds) | `false` / unset; for a `linux` bridge |
 | `environment` | string | `dev`\|`preprod`\|`prod`\|`test`; `test` makes platformd skip external checks |
 | `hardware-manufacturer`, `hardware-model`, `hardware-part-number` | string | drive `quirks.ResolveIdentity` — the same identity the BMC clients match on, so the installed OS resolves the same entry |
 

@@ -98,7 +98,7 @@ out, so set all three. A public server without a `port` is not started.
 | `zone` | map | `example.com.` / `example.internal.` | The server's zone, below |
 
 The internal server answers internal zones. The public server does not answer
-from them: it logs a security event ([security.md](security.md)) and passes the
+from them: it logs a security event ([Security controls](engineering.md#security-controls)) and passes the
 query on to its forwarders. Resolution and
 forwarding are in [resolution.md](resolution.md).
 
@@ -138,9 +138,9 @@ dns:
           - {name: "${HOSTNAME}", value: "${PRIVATE_IPv4}", ttl: 3600}
 ```
 
-Each record type's fields are in [records.md](records.md); owner names (`@`,
-relative and fully qualified) are in [records.md](records.md#owner-names). The
-zone model is in [zones.md](zones.md).
+Each record type's fields are in [Record types](engineering.md#record-types); owner names (`@`,
+relative and fully qualified) are in [Owner names](engineering.md#owner-names). The
+zone model is in [Zones](engineering.md#zones).
 
 ## Macros
 
@@ -169,7 +169,7 @@ from the zone and restored once the address is configured.
 `dnssec:` has `enabled`, `default-key` (the platform `KeyConfig`), `ksk` and
 `zsk` (`key`, `lifetime`, `ttl`), `signature-expiry`, `nsec-mode`,
 `nsec3-iterations` and `nsec3-salt`. Every key, its default and what reads it
-is in [dnssec.md](dnssec.md#configuration). Two rules from the code:
+is in [Configuration](engineering.md#configuration). Two rules from the code:
 
 - With `enabled`, every zone save re-signs the zone.
 - Under FIPS mode, `nsec-mode: nsec3` stops startup with
@@ -178,7 +178,7 @@ is in [dnssec.md](dnssec.md#configuration). Two rules from the code:
 `ksk.lifetime` and `zsk.lifetime` are validated but not acted on: with
 `enabled`, a lifetime that is not a positive duration (`365d`, `720h`) stops
 startup with `ErrInvalidKeyLifetime`, and there is no automatic rollover
-([dnssec-rollover.md](dnssec-rollover.md)).
+([DNSSEC key rollover](engineering.md#dnssec-key-rollover)).
 
 ## DANE
 
@@ -198,7 +198,7 @@ startup with `ErrInvalidKeyLifetime`, and there is no automatic rollover
 The ACME hook (`NewTLSAGenerationHook`, `pkg/webservice/v1/registry.go`) always
 hashes the public key with SHA-256, so leave `default-selector` and
 `default-matching-type` at 1 when the ACME server is in use. See
-[dane.md](dane.md).
+[DANE and TLSA records](engineering.md#dane-and-tlsa-records).
 
 ## Zone transfer
 
@@ -211,7 +211,7 @@ dns:
 ```
 
 AXFR to TSIG-authenticated secondaries; absent or disabled refuses every
-transfer. See [zone-transfer.md](zone-transfer.md).
+transfer. See [Zone transfer (AXFR)](engineering.md#zone-transfer-axfr).
 
 ## DNS64
 
@@ -261,6 +261,6 @@ Setting it has no effect.
 
 ## See Also
 
-- [Zones](zones.md) · [Records](records.md) · [Resolution](resolution.md)
-- [DNSSEC](dnssec.md) · [DNSSEC rollover](dnssec-rollover.md) · [DANE](dane.md)
-- [Zone transfer](zone-transfer.md) · [Security](security.md)
+- [Zones](engineering.md#zones) · [Records](engineering.md#record-types) · [Resolution](resolution.md)
+- [DNSSEC](engineering.md#dnssec-signing) · [DNSSEC rollover](engineering.md#dnssec-key-rollover) · [DANE](engineering.md#dane-and-tlsa-records)
+- [Zone transfer](engineering.md#zone-transfer-axfr) · [Security](engineering.md#security-controls)

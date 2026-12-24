@@ -188,7 +188,7 @@ defer server.Stop(ctx)
 
 ## See Also
 
-- [README](README.md) — Service overview
+- [README](architecture.md#who-runs-the-dhcp-server) — Service overview
 - [Architecture](architecture.md) — Component design
 - [IPAM Configuration](../ipam/configuration.md) — Pool definitions
 - [Gateway user guide](../../gateway/user.md) — The other `gateway:` sections

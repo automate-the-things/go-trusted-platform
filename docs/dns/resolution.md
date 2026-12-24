@@ -17,7 +17,7 @@ DNS resolution is handled by `TrustedPlatformPlugin`, a CoreDNS plugin. It valid
 5. **NAT64 discovery**: `ipv4only.arpa` (RFC 7050 prefix discovery) is answered before the zone lookup when DNS64 is active
 6. **Zone Lookup**: `findZoneForQuery()` tries each suffix of the qname, longest first, and the first stored zone is authoritative; no zone sends the query to the next plugin
 7. **Security Check**: If the query arrives on the public port for an internal zone, the plugin logs a security event and passes the query on without answering from the zone
-8. **Zone transfer**: AXFR and IXFR go to the transfer responder ([zone-transfer.md](zone-transfer.md))
+8. **Zone transfer**: AXFR and IXFR go to the transfer responder ([Zone transfer (AXFR)](engineering.md#zone-transfer-axfr))
 9. **Record Parsing**: `parseQueriedRecord()` dispatches to the appropriate parser function based on query type, which selects the records whose owner name IS the queried name (see [Name matching](#name-matching))
 10. **Response**: `buildResponse()` assembles the reply — matching records as an authoritative answer, or a negative answer distinguishing NXDOMAIN from NODATA (see [Negative answers](#negative-answers))
 
@@ -108,7 +108,7 @@ name `*.example.com.`; there is no RFC 4592 synthesis.
 An apex record must be stored under `@`, an empty name or the zone's own name. A
 record stored as `name: cp.example.com.` in an `example.com.` zone answers for
 `cp.example.com.` only. A stored zone is not re-seeded from the configuration
-file; see [troubleshooting.md](troubleshooting.md#owner-names-in-stored-zones).
+file; see [Owner names in stored zones](user.md#owner-names-in-stored-zones).
 
 ## Negative answers
 
@@ -326,7 +326,7 @@ the local host, which answers internal and public zones and forwards the rest.
 
 ## DNSSEC
 
-Zone signing is implemented ([dnssec.md](dnssec.md)): a signed zone's DNSKEY,
+Zone signing is implemented ([DNSSEC signing](engineering.md#dnssec-signing)): a signed zone's DNSKEY,
 DS, RRSIG, NSEC, NSEC3 and NSEC3PARAM records are served when queried by type,
 as in the table above. Two things are not implemented:
 
@@ -338,6 +338,6 @@ as in the table above. Two things are not implemented:
 ## See Also
 
 - [Architecture](architecture.md) - DNS subsystem design
-- [Zones](zones.md) - Zone management
-- [Records](records.md) - Record types and management
-- [Security](security.md) - Security model
+- [Zones](engineering.md#zones) - Zone management
+- [Records](engineering.md#record-types) - Record types and management
+- [Security](engineering.md#security-controls) - Security model

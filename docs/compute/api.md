@@ -153,9 +153,9 @@ before anything is created. A field left at its zero value is never refused.
 | `firmware` | `UEFI` (or unset) boots UEFI; `UEFI_SECURE_BOOT` turns on Secure Boot |
 | `secure_boot` | turns on Secure Boot, as `UEFI_SECURE_BOOT` does |
 | `boot_device` | `DISK` (or unset) boots the disk; `NETWORK` PXE-boots |
-| `cpu.cores` | the vCPU count; unset is the orchestrator's `default_cpus` |
-| `memory.size_mb` | the memory; unset is the orchestrator's `default_memory` |
-| `disks[0].size_gb` | the boot disk size; unset is the orchestrator's `default_disk_size` |
+| `cpu.cores` | the vCPU count; unset is the orchestrator's `defaultcpus` |
+| `memory.size_mb` | the memory; unset is the orchestrator's `defaultmemory` |
+| `disks[0].size_gb` | the boot disk size; unset is the orchestrator's default, which `platformd` fixes at 10 GB |
 | `disks[0].type` | `QCOW2` (or unset) |
 | `disks[0].bus` | the architecture's bus (or unset): `SATA` on x86_64, `VIRTIO` on aarch64 |
 | `disks[0].bootable` | accepted; the one disk is always the boot disk |
@@ -183,7 +183,7 @@ before anything is created. A field left at its zero value is never refused.
 
 Three checks depend on the orchestrator's configuration and are made by it
 (`checkVMSpec`, `pkg/compute/qemu_create.go`), also as InvalidArgument: Secure
-Boot when `ovmf_code_secure` is not configured, a `disks[0].bus` the
+Boot when `ovmfcodesecure` is not configured, a `disks[0].bus` the
 architecture does not use, and a `networks[0].bridge` other than its own. A
 malformed `mac_address` is InvalidArgument too. An orchestrator other than
 `local-qemu` builds only its default VM: a config that sets any field in the
@@ -699,7 +699,7 @@ permission of the RPC it calls (`computeRouteScopes`,
 | `0x01` | `StatusInvalidRequest` | 400 | Empty or undecodable request |
 | `0x02` | `StatusNotFound` | 404 | Unknown VM, container, disk, snapshot or migration receiver |
 | `0x03` | `StatusUnauthorized` | 401 | Token missing or invalid |
-| `0x04` | `StatusInternalError` | 500 | QEMU or Podman failure; the orchestrator's `max_instances` reached; any orchestrator failure of a container create, start, stop, delete, list or attest |
+| `0x04` | `StatusInternalError` | 500 | QEMU or Podman failure; the orchestrator's instance limit (100 under `platformd`) reached; any orchestrator failure of a container create, start, stop, delete, list or attest |
 | `0x05` | `StatusTimeout` | 504 | The call's deadline passed |
 | `0x06` | `StatusAlreadyExists` | 409 | A disk with that id is already attached |
 | `0x07` | `StatusPermissionDenied` | 403 | The caller's token lacks the scope (§7) |

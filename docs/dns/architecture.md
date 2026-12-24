@@ -467,8 +467,8 @@ the go-quicbaas KMS:
 |---------|-------------|
 | Key hierarchy | One KSK and one ZSK per zone. The KSK signs the DNSKEY RRset, the ZSK signs every other RRset |
 | Signing | The KMS makes each signature; the DNS service receives the public key and the signature |
-| Algorithm | ECDSA P-256 (13) by default; the `dnssec` key configs or a zone's own `ksk` / `zsk` select another ([dnssec.md](dnssec.md)) |
-| Rollover | Not automated, and no route or command starts one ([dnssec-rollover.md](dnssec-rollover.md)) |
+| Algorithm | ECDSA P-256 (13) by default; the `dnssec` key configs or a zone's own `ksk` / `zsk` select another ([DNSSEC signing](engineering.md#dnssec-signing)) |
+| Rollover | Not automated, and no route or command starts one ([DNSSEC key rollover](engineering.md#dnssec-key-rollover)) |
 
 ## Security Architecture
 

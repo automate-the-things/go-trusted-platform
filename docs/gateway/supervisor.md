@@ -1,6 +1,6 @@
 # Gateway services supervisor model
 
-> **Status: DRAFT** · Scope: `pkg/sdn/gateway/process/`, `pkg/sdn/gateway/ipc/`, `pkg/sdn/gateway/commands/`, `cmd/gatewayd` · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: `pkg/sdn/gateway/process/`, `pkg/sdn/gateway/ipc/`, `pkg/sdn/gateway/commands/`, `cmd/gatewayd` · Last verified: 2026-12-23
 > Part of the gateway feature folder: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
 `gatewayd` is one build artifact that runs the network services as one OS

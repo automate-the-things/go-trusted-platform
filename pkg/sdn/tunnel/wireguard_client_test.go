@@ -36,10 +36,10 @@ func clientConfig(t *testing.T) WireGuardClientConfig {
 	return WireGuardClientConfig{
 		Name:          "vpn-wg0",
 		PrivateKey:    priv,
-		Address:       netip.MustParsePrefix("10.8.0.2/32"),
+		Address:       netip.MustParsePrefix("203.0.113.2/32"),
 		PeerPublicKey: peerPub(t),
 		PeerEndpoint:  netip.MustParseAddrPort("198.51.100.7:51820"),
-		Routes:        []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16"), netip.MustParsePrefix("fd00:20::/48")},
+		Routes:        []netip.Prefix{netip.MustParsePrefix("198.18.0.0/16"), netip.MustParsePrefix("2001:db8:20::/48")},
 	}
 }
 
@@ -111,17 +111,17 @@ func TestWireGuardClient_UpKeysAddressesAndRoutes(t *testing.T) {
 		*p.PersistentKeepaliveInterval != DefaultWireGuardKeepalive || !p.ReplaceAllowedIPs {
 		t.Fatalf("peer = %+v", p)
 	}
-	if len(p.AllowedIPs) != 2 || p.AllowedIPs[0].String() != "10.20.0.0/16" || p.AllowedIPs[1].String() != "fd00:20::/48" {
+	if len(p.AllowedIPs) != 2 || p.AllowedIPs[0].String() != "198.18.0.0/16" || p.AllowedIPs[1].String() != "2001:db8:20::/48" {
 		t.Fatalf("allowed = %v", p.AllowedIPs)
 	}
 	link, ok := nl.links["vpn-wg0"]
 	if !ok || link.Type() != wireGuardLinkType || link.Attrs().MTU != DefaultMTU || link.Attrs().OperState != vnl.OperUp {
 		t.Fatalf("link = %+v", link)
 	}
-	if len(nl.addrs["vpn-wg0"]) != 1 || nl.addrs["vpn-wg0"][0].IPNet.String() != "10.8.0.2/32" {
+	if len(nl.addrs["vpn-wg0"]) != 1 || nl.addrs["vpn-wg0"][0].IPNet.String() != "203.0.113.2/32" {
 		t.Fatalf("addresses = %v", nl.addrs["vpn-wg0"])
 	}
-	if len(nl.routes) != 2 || nl.routes[0].Dst.String() != "10.20.0.0/16" || nl.routes[1].Dst.String() != "fd00:20::/48" {
+	if len(nl.routes) != 2 || nl.routes[0].Dst.String() != "198.18.0.0/16" || nl.routes[1].Dst.String() != "2001:db8:20::/48" {
 		t.Fatalf("routes = %v", nl.routes)
 	}
 }
@@ -260,7 +260,7 @@ func TestWireGuardClient_DownRemovesRoutesAndDevice(t *testing.T) {
 	if err := c.Down("vpn-wg0"); err != nil {
 		t.Fatalf("Down: %v", err)
 	}
-	if len(deleted) != 2 || deleted[0] != "10.20.0.0/16" || deleted[1] != "fd00:20::/48" {
+	if len(deleted) != 2 || deleted[0] != "198.18.0.0/16" || deleted[1] != "2001:db8:20::/48" {
 		t.Fatalf("routes deleted = %v", deleted)
 	}
 	if _, ok := nl.links["vpn-wg0"]; ok {

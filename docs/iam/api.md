@@ -25,6 +25,12 @@ MCP: 28 `iam_*` tools; 24 answer through `IAMGRPCService`, `iam_verify_token`
 through `IAMTokenService`, and 3 refuse — `iam_authenticate`,
 `iam_create_token` and `iam_revoke_token` (§6).
 
+Where a table below marks an RPC ✅ without its name, the name is the operation
+and the noun: `GetUser`, `UpdateUser`; `CreateRole`, `GetRole`, `UpdateRole`,
+`DeleteRole`; `CreateGroup`, `GetGroup`, `UpdateGroup`, `DeleteGroup`;
+`UpdatePolicy`, `TestPolicy`; `RegisterApp`, `GetApp`, `UpdateApp`, `DeleteApp`,
+`RotateAppSecret`; `VerifyToken`.
+
 ---
 
 ## 2. Every REST route exists twice
@@ -59,9 +65,7 @@ the target is explicit — the CLI takes the same position by making
 The Go SDK's REST transport sends the item operations — Get, Update, Delete,
 AssignRole, RevokeRole, AddGroupMember, RemoveGroupMember on users, roles and
 groups — to the tenant-scoped form, so the request's `tenant_id` reaches the
-guard exactly as it does on gRPC (#401). Update is the `PUT` on the item; the
-SDK previously had no route for it and posted to an unserved
-`/api/v1/platformiam/update*`. An empty `tenant_id` is refused with
+guard exactly as it does on gRPC (#401). Update is the `PUT` on the item. An empty `tenant_id` is refused with
 `InvalidArgument` before anything is sent. The REST handlers answer a single
 user, role, group or tenant as the bare resource; the SDK places it in the
 reply's resource field (`IAMUserResponse.user`, ...), so Create, Get and Update
@@ -74,8 +78,7 @@ The status-only operations — Delete on users, roles, groups, tenants, policies
 and apps, AssignRole, RevokeRole, AddGroupMember and RemoveGroupMember — answer
 their proto reply as the envelope payload, `{"status": {"success": true,
 "message": "..."}, "timestamp": "..."}`, the shape the gRPC service returns and
-the SDK decodes (#445). They previously answered a bare `{"success", "message"}`
-that the SDK decoded as an empty status.
+the SDK decodes.
 
 The six list operations — ListUsers, ListGroups, ListRoles, ListTenants,
 ListPolicies and ListApps — answer their proto reply (`ListIAMUsersResponse`,
@@ -94,8 +97,7 @@ build both from the same converters (`pkg/webservice/v1/rest/iam/proto.go`).
 `page` is the page `?offset=` falls on, `pageSize` the applied `?limit=`
 (default 50, at most 1000), `totalPages` and `totalItems` the totals;
 `total` repeats `totalItems` as a protojson int64 string, and protojson omits
-a zero field. They previously answered `{"total", "limit", "offset"}` with
-snake_case items, a shape the SDK's generated replies do not carry. The Go SDK's REST
+a zero field. The Go SDK's REST
 transport routes ListUsers, ListGroups, ListRoles and ListTenants with no
 query parameters, so it reads page 1 of 50. No policy or application RPC has
 an SDK REST route. The web console reads the list replies typed as the
@@ -226,7 +228,7 @@ SDN and `0xF0`–`0xF5` are reserved `OpDEK*` bytes the daemon does not serve
 | List / get / update / delete tenant | `/api/v1/iam/tenants[/{tenant}]` | ✅ | `0x51` subs `0x03` / `0x02` / `0x04` / `0x05` | `iam_list_tenants` `iam:read`, `iam_get_tenant` `iam:read`, `iam_delete_tenant` `iam:delete`; update `MISSING` | ✅ |
 | Authenticate | `MISSING — docs/13 G7` | `MISSING` — no RPC | `0xF8`, daemon-native | `iam_authenticate`, open, refused, `Unimplemented` | ✅ |
 | Create token | refused by the SDK: `ErrNoRESTRoute` | refused, `Unimplemented` | `0xF9`, refused, `StatusNotImplemented` | `iam_create_token`, `iam:write`, refused | refused |
-| Verify token | refused by the SDK: `ErrNoRESTRoute` | ✅ | `0xFB` | `iam_verify_token`, `iam:read` | ✅ |
+| Verify token | `POST /api/v1/iam/tokens/verify`; refused by the Go SDK's REST transport: `ErrNoRESTRoute` | ✅ | `0xFB` | `iam_verify_token`, `iam:read` | ✅ |
 | Revoke token | refused by the SDK: `ErrNoRESTRoute` | refused, `Unimplemented` | `0xFA`, refused, `StatusNotImplemented` | `iam_revoke_token`, `iam:write`, refused | refused |
 | Check permission | `POST /api/v1/iam/permissions/check`, `/tenants/{tenant}/permissions/check` | ✅ | `0xF7` | `iam_check_permission`, `iam:read` | ✅ |
 
@@ -235,12 +237,12 @@ SDN and `0xF0`–`0xF5` are reserved `OpDEK*` bytes the daemon does not serve
 service holds no credentials to check. Users sign in through the broker's OIDC
 flows, which issue the platform token.
 
-**Token issuance, verification and revocation have no REST route** under
+**Token issuance and revocation have no REST route** under
 `/api/v1/iam`. Login and refresh are served by a separate authentication
 router (`pkg/webservice/v1/router/authentication.go` — `login`, `refreshToken`),
 and WebAuthn by `pkg/webservice/v1/router/webauthn.go`. Create and revoke token
 are OIDC flows, refused on every transport (below); verify token is served on
-gRPC, QUIC, MCP and the embedded transport, not REST. The Go SDK's REST
+every transport. The Go SDK's REST
 transport refuses the three methods before any request is sent, returning
 `ErrNoRESTRoute`, whose gRPC status is `Unimplemented` (`restRefusedMethods`,
 `sdk/go/transport/rest/iam.go`).
@@ -254,13 +256,15 @@ A daemon with no PEP wired gets `503`. Through the Go SDK the same refusals
 surface as `PermissionDenied`, `InvalidArgument` and `Unavailable`.
 
 **Verify token checks the token for real, through one service function.**
-gRPC (TCP and Unix), QUIC, MCP and the embedded transport all call
+REST, gRPC (TCP and Unix), QUIC, MCP and the embedded transport all call
 `IAMTokenService.Verify` (`pkg/api/daemon/iam_token_service.go`). It uses the
 validator the daemon authenticates requests with: the broker platform-token
 validator when platform tokens are enabled (signature against the issuer JWKS,
 issuer, audience, expiry, and revocation through the liveness authority in
 online and hybrid authz modes), otherwise the local gRPC/QUIC validator
 (platform JWT verifiers, then QuicBaaS).
+
+Over REST the body carries `token`, required, and an optional `tenant_id`.
 
 - A valid token answers `valid: true` with `user_id`, `tenant_id`, `scopes`
   and `expires_at`.
@@ -405,17 +409,16 @@ Through the Go SDK's REST transport, an item operation reaches the scoped form
 mapped** — the largest entry in the catalog, resource `iam`, actions
 `read`/`write`/`delete`.
 
-**QUIC carries the same `iam` pairs (#767).** IAM tenant records travel under
+**QUIC carries the same `iam` pairs.** IAM tenant records travel under
 their own category, `OpIAMCategory` (`0x51`): sub-opcodes `IAMSubTenantCreate`
 `0x01` and `IAMSubTenantUpdate` `0x04` need `iam:write`, `IAMSubTenantGet`
 `0x02` and `IAMSubTenantList` `0x03` need `iam:read`, `IAMSubTenantDelete`
 `0x05` needs `iam:delete`, `IAMSubGroupUpdate` `0x06` and `IAMSubRoleUpdate` `0x07` need `iam:write`. The daemon delegates them to `IAMGRPCService`
-(`pkg/api/daemon/quic_iam_category.go`). Before #767 the SDK sent these calls
-on the `OpTenant*` bytes, which dispatch to the platform `TenantService`
-([`docs/tenant/`](../tenant/)): an IAM tenant call reached the wrong service,
-and the catalog could not give one byte both meanings' scopes.
+(`pkg/api/daemon/quic_iam_category.go`). The
+`OpTenant*` bytes are a different service: they dispatch to the platform
+`TenantService` ([`docs/tenant/`](../tenant/)).
 
-**All 28 `iam_*` MCP tools are in the MCP authorization map (#304)**: 27
+**All 28 `iam_*` MCP tools are in the MCP authorization map**: 27
 carry the `resource:action` of the `PlatformIAMService` method they answer
 through, and `iam_authenticate` is open (below) (`pkg/api/grpc/method_permissions.go`;
 `toolPermissionCatalog`, `pkg/api/mcp/authz.go`):
@@ -436,22 +439,19 @@ error; `upstreamErrorCode` classifies it by its code name into the same
 categories, so a role with a malformed permission is `InvalidArgument` on
 gRPC, Unix, QUIC and MCP alike.
 
-Since #300 `AuthorizeTool` **denies** a tool absent from the map
-(`AuthErrorToolNotClassified`, `-32603` on the wire) rather than allowing it.
+`AuthorizeTool` **denies** a tool absent from the map
+(`AuthErrorToolNotClassified`, `-32603` on the wire).
 Every one of the 525 registered tools is in the map: 513 carry a
 `resource:action` permission and 12 are classified open (`""`) (measured from
 `NewToolRegistry(...).ListTools()` against `toolPermissionCatalog`;
 `TestEveryRegisteredToolIsClassified` fails if a registered tool has no entry).
-Since #304 the classified tools include 32 VM and container tools
+The classified tools include 32 VM and container tools
 ([`docs/compute/api.md`](../compute/api.md) §7). `iam_create_token` and
 `iam_revoke_token` carry `iam:write`, the scope of gRPC `CreateToken` and
 `RevokeToken`; like their twins they refuse every caller (§6).
 `iam_authenticate` is open: it is the credential exchange that would issue a
 token, so it cannot require one, and QUIC lists its twin `0xF8` in
-`preAuthOpcodes` for the same reason. It too refuses (§6). The escalation this
-section once described — any valid token minting credentials through
-`iam_create_token` — was closed by #300, and since #304 that tool no longer
-pretends to mint anything (#412).
+`preAuthOpcodes` for the same reason. It too refuses (§6).
 
 `iam_create_tenant` and `iam_list_tenants` are not tenant-bound (above): an
 `iam:write` or `iam:read` caller of any tenant can create or list tenant
@@ -461,7 +461,7 @@ The platform tenant tools (`tenant_*`, `platform_tenant_barrier_*`) are
 classified, with the tenant binding behind them
 ([`docs/tenant/api.md`](../tenant/api.md) §7).
 
-**The TPM and vTPM tools are #304's first tranche.** Each classified tool
+**The TPM and vTPM tools carry their gRPC scopes.** Each classified tool
 carries the scope of its gRPC method, and its errors carry the same gRPC class
 (`mapTPMError`, `mapVTPMError` in `pkg/api/daemon/`):
 
@@ -478,13 +478,13 @@ carries the scope of its gRPC method, and its errors carry the same gRPC class
 
 `platform_tpm_{capabilities,platform,nv_list,certify}` (`tpm:read`) and
 `platform_tpm_pcr_extend` (`tpm:write`) take their QUIC or gRPC twin's scope;
-[`docs/tpm/api-reference-mcp.md`](../tpm/api-reference-mcp.md) is the full
+[`docs/tpm/api.md`](../tpm/api.md#mcp-reference) is the full
 list. `platform_tpm_ek_delete` and `platform_tpm_srk_delete` flush a persistent
 handle, which deletes nothing, as gRPC `DeleteEK`/`DeleteSRK` do.
 `platform_tpm_iak_delete` refuses with `FailedPrecondition`, as `iak_delete`
-and gRPC `DeleteAK` do (#704).
+and gRPC `DeleteAK` do.
 
-**The KMS, secret and DEK MCP tools are classified (#304).** Each of the 29
+**The KMS, secret and DEK MCP tools are classified.** Each of the 29
 `kms_*`, 11 `secret_*` and 6 `dek_*` tools carries the scope of the gRPC method it mirrors
 (`pkg/api/grpc/method_permissions.go`), so it answers a caller holding that
 scope and refuses everyone else with `PermissionDenied` before the handler
@@ -505,19 +505,17 @@ material, so they reach only a holder of their scope; no handler logs it. The
 `kms:*` and `secrets:*` scopes are advertised in the MCP OAuth metadata, which
 lists the scopes the authorization map consults.
 
-#304's attestation tranche classified the five manifest tools with their gRPC
-methods' scopes: `attestation_get_manifest`, `attestation_list_manifests` and
+The attestation tools carry their gRPC methods' scopes
+([`docs/attestation/api.md`](../attestation/api.md) §5):
+`attestation_get_manifest`, `attestation_list_manifests` and
 `attestation_verify_manifest` need `attestation:read`,
 `attestation_create_manifest` needs `attestation:write`, and
-`attestation_delete_manifest` needs `attestation:delete`. The ten other
-attestation tools had no backend and were deleted
-([`docs/attestation/api.md`](../attestation/api.md) §5). #704 bound five
-more to `AttestationService`, each with its gRPC method's scope:
-`attestation_get_quote` and `attestation_verify_quote` need `attestation:read`;
+`attestation_delete_manifest` needs `attestation:delete`. Of the
+`AttestationService` evidence tools, `attestation_get_quote` and `attestation_verify_quote` need `attestation:read`;
 `attestation_collect_host`, `attestation_collect_vm` and
 `attestation_collect_container` need `attestation:write`.
 
-**#304 DNS tranche: the DNS tools bound to `DNSService` require their gRPC
+**The DNS tools bound to `DNSService` require their gRPC
 method's scope.** Each tool calls the gRPC servicer over the daemon's DNS
 service (`dnsTools`, `pkg/api/mcp/dns_tools.go`), so it answers and fails as
 gRPC does; [`docs/dns/api.md`](../dns/api.md) §3 has the detail.
@@ -568,7 +566,7 @@ EAB carries no caller-tenant binding on any transport: gRPC and MCP serve the
 `tenant_id` the request names, so `eab:*` is store-wide. Details:
 [`docs/eab/api.md` §5](../eab/api.md).
 
-**SDN tranche of #304: eleven SDN tools carry their gRPC scope.** Each has the
+**Eleven SDN tools carry their gRPC scope.** Each has the
 `resource:action` of its `SDNService` twin in
 `pkg/api/grpc/method_permissions.go`, beside the bridge, port, port-state and
 policy tools that already had one:
@@ -588,9 +586,9 @@ policy tools that already had one:
 | `sdn_revoke_port_auth` | `sdn:write` | `RevokePortAuth` |
 
 `FlushFlows` takes `sdn:write`, not the `delete` the verb rule would give it:
-where gRPC and the verb rule differ, gRPC wins. `sdn_authenticate_port` and
-`sdn_revoke_port_auth` were classified by #304. A caller holding
-`sdn:write` gets the refusal gRPC gives: both tools, like the service, return
+where gRPC and the verb rule differ, gRPC wins. A caller holding
+`sdn:write` gets the refusal gRPC gives from `sdn_authenticate_port` and
+`sdn_revoke_port_auth`: both tools, like the service, return
 `policy.ErrPortAuthNotEnforced` (`FailedPrecondition`), because nothing
 enforces port authentication on the switch
 ([`docs/sdn/api.md`](../sdn/api.md) §4). A caller without the scope is denied
@@ -612,7 +610,7 @@ answers as gRPC does: whether the keyslot exists, with no key tried
 ([`docs/luks/api.md`](../luks/api.md) §5). LUKS carries no tenant on any
 transport.
 
-**The IDevID and IAK tools are #304's device-identity tranche.** All 17 are
+**The IDevID and IAK tools carry their gRPC scopes.** All 17 are
 served by the daemon's shared `IDevIDGRPCService`, so each answers with its
 gRPC method's message and error class, under that method's scope from
 `pkg/api/grpc/method_permissions.go`. The IAK tools take the `idevid` resource,
@@ -625,9 +623,8 @@ as their gRPC methods do:
 | `idevid_{delete,delete_cert}`, `iak_{delete,delete_cert}` | `idevid:delete` |
 
 `idevid_delete` and `iak_delete` refuse with `FailedPrecondition`
-(`ErrDeviceIdentityKeyNotDeletable`) and change nothing. Before #304 they, and
-gRPC `DeleteIDevID`/`DeleteIAK`, reported a deletion while the key stayed in the
-TPM. `*_delete_cert` removes the certificate. Device identities belong to the
+(`ErrDeviceIdentityKeyNotDeletable`) and change nothing, as do
+gRPC `DeleteIDevID`/`DeleteIAK`. `*_delete_cert` removes the certificate. Device identities belong to the
 node's TPM and carry no tenant on any transport. `device_attributes` takes
 `idevid:read` and `activate_credential` takes `idevid:write`, the scopes of
 gRPC `GetDeviceAttributes` and `ActivateCredential`, whose TPM calls they make.
@@ -721,12 +718,16 @@ read as a miss, whatever its text. A failed application list takes no
 application: an explicit NotFound is the unknown tenant (404), and the
 embedded store's missing-record error is a missing index record (500).
 
-On every IAM REST route an explicit code decides the status before any text
-is read: a gRPC or SDK Unavailable is 503, DeadlineExceeded or Timeout 504,
-ResourceExhausted 429, whatever words (`invalid`, `required`, `not found`,
-`permission denied`) the backend's message holds. The embedded store's bare
-error is classified by its database code the same way: unavailable is 503,
-timed out 504. Only an error with no code is read by its text.
+On every IAM REST route an explicit code decides the status before the
+message text, and before the type of any error it wraps: a gRPC or SDK
+Unavailable is 503 (even when it wraps an Unimplemented), DeadlineExceeded or
+Timeout 504, ResourceExhausted 429, AlreadyExists 409, PermissionDenied 403,
+Unauthenticated 401, whatever words (`invalid`, `required`, `not found`,
+`permission denied`) the backend's message holds. An explicit Unknown or
+Internal is 500, and its text is never read. The embedded store's bare error
+is classified by its database code the same way: unavailable is 503, timed
+out 504, a conflict 409, an internal error 500. Only an error with no code
+is read by its text.
 
 `ValidatePolicy` returning a rejection is a **200 with a negative result**, not a
 400 — validation is the operation, and "this policy is invalid" is its answer.
