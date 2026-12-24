@@ -1,6 +1,6 @@
 # Daemon Configuration
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `daemon:` listen-address keys, the `platformd serve` flags and environment, and the keys required at load.
 
 Configuration reference for the Trusted Platform daemon (`platformd serve`).
@@ -34,12 +34,11 @@ timeout, REST server timeouts and CORS, MCP server name and limits, the
 per-service table — is its `DefaultConfig()` value or is derived at startup;
 none of it is configurable from the file, the flags or the environment.
 
-## Listen addresses — bind hosts and ports (#552, #93)
+## Listen addresses — bind hosts and ports
 
-Where each transport binds is configuration, never a literal in code
-(handbook `conventions/configuration.md` §3). The
-one defaults layer is **loopback on the canonical ports**; a transport reaches
-an interface only because an operator named one. `platformd serve` resolves
+Where each transport binds is configuration, never a literal in code. The
+defaults are **loopback on the canonical ports**; a transport reaches another
+interface only when an operator names one. `platformd serve` resolves
 exactly the keys above through viper and the listeners consume the resolved
 value.
 
@@ -79,45 +78,44 @@ listener on its own `webservices[].bind-host`, documented in
 | `--raft-address` | empty | Raft address advertised to peers (`quicbaas.raft-address`) |
 | `--raft-listen-address` | empty | Raft transport bind address; empty binds the advertised address (`quicbaas.raft-listen-address`) |
 
-In webservices mode (the platform YAML lists at least one `webservices[]`
-entry) the webservice
-serves REST and the daemon's own REST listener stays off, so `--enable-rest`
-and `daemon.rest` apply only in daemon-only mode. The Unix socket is created
-with mode `0660` and no group change.
+In webservices mode (the platform YAML has a `webservices` list with at least one
+entry, or a single `webservice` section) the webservice serves REST and the
+daemon's own REST listener stays off, so `--enable-rest` and `daemon.rest` apply
+only in daemon-only mode. The Unix socket is created with mode `0660`; its group
+is not changed.
 
 ### gRPC TCP needs mTLS or platform tokens under embedded quicbaas
 
-A token without scope claims is authorized on gRPC TCP by the IAM policy
-enforcement point (`IAMService.PEP().Check`). The embedded quicbaas SDK does
-not implement that check — every call answers `ServiceNotConfigured` — so such
-a daemon would serve gRPC and fail every scoped call with `Unavailable`.
-`daemon.New` refuses the combination at startup instead, with
-`ErrEmbeddedPEPUnavailable`:
+The same rule holds for the QUIC listener. A token without scope claims is
+authorized on gRPC TCP and QUIC by the IAM policy enforcement point
+(`IAMService.PEP().Check`). The embedded quicbaas SDK does not implement that
+check — every call answers `ServiceNotConfigured` — so such a daemon would
+listen and then fail every scoped call. `daemon.New` refuses the combination at
+startup instead, with `ErrEmbeddedPEPUnavailable`:
 
 | Condition | Refused when all hold |
 |---|---|
-| `--enable-grpc` | `true` (the default) |
+| `--enable-grpc` or `--enable-quic` | at least one is `true` (both are by default) |
 | `--enable-mtls` | `false` (the default) |
 | Platform tokens | off: no webservice `jwt.platform-token.enabled: true` |
 | `--skip-iam-validation` | `false` |
 | `quicbaas.transport` | `embedded`, unset, or no `quicbaas:` section |
 
-Any one of these makes the daemon start:
+Any one of these removes the refusal:
 
-- `--enable-mtls`: gRPC authorizes by client certificate. Every shipped
+- `--enable-mtls`: both transports authorize by client certificate. Every shipped
   launcher (systemd and OpenRC units, the installer, the compose files and the
   devcontainer) passes it.
 - `jwt.platform-token.enabled: true` on the primary webservice: platform tokens
   carry their own scope claims. This applies only in webservices mode; daemon-only
   mode bridges no platform-token config, so there mTLS is the only option.
-- `--enable-grpc=false`: no gRPC TCP listener (gRPC still serves the Unix
-  socket).
+- `--enable-grpc=false --enable-quic=false`, both together: neither listener
+  runs (gRPC still serves the Unix socket).
 - A remote `quicbaas.transport` (`unix`, `grpc`, `rest`, `quic`): the remote
   SDK answers the check.
 
-The gap is upstream, in go-quicbaas `sdk/go/transport/embedded/handlers_iam.go`
-`handleIAMPEPCheck`. The platform builds no local policy engine to replace it
-and never falls back to allow. See [auth architecture](../auth/architecture.md).
+The platform builds no local policy engine to replace the check and never falls
+back to allow. See [auth architecture](../auth/architecture.md).
 
 ## TLS
 
@@ -127,7 +125,7 @@ mandatory: when the identity cannot be provisioned the daemon refuses to start
 instead of serving plaintext — REST with `ErrRESTServerStartFailed`, gRPC TCP
 and MCP with `ErrTLSConfigFailed`, QUIC with `ErrQUICServerStartFailed` (or
 `ErrTransportConstructionFailed` from `New` when the QUIC config carries no
-TLS at all, #444). MCP serves HTTPS, TLS 1.3 only, under the same
+TLS at all). MCP serves HTTPS, TLS 1.3 only, under the same
 client-certificate policy as REST and gRPC; see [`api.md`](api.md) §5. The
 Unix-domain-socket transport is the single sanctioned non-TLS carve-out — it
 is filesystem-permission-scoped, not network-exposed.
@@ -184,8 +182,8 @@ bad cluster config stops platformd before the store opens.
 | `quicbaas.raft-address` | Routable: not loopback, unspecified or empty. |
 | `quicbaas.raft-tls-cert-file`, `raft-tls-key-file`, `raft-tls-ca-file` | All three set. Raft between peers is always mutual TLS; a clustered config without the files is refused, never run in plaintext. |
 
-TPM-held Raft keys are out of scope until the issuer of peer certificates is
-ruled on. The [cluster user guide](../cluster/user.md#configuring-a-cluster)
+Raft keys are read from these files; TPM-held Raft keys are not supported. The
+[cluster user guide](../cluster/user.md#configuring-a-cluster)
 has the full example.
 
 ### Values platformd copies into the embedded server
@@ -195,14 +193,13 @@ copies them from other sections before the store starts:
 
 | Source | Embedded server setting | Rule |
 |--------|-------------------------|------|
-| `tpm.device` | `seal.tpm2.device` | Copied when `tpm.simulator` is off and the device is a concrete path, not empty and not `auto`. go-quicbaas's hardware probe and its tpm2 seal strategy then open the platform's TPM. Without the copy, they open the default `/dev/tpmrm0` while the store starts, even when the platform's TPM is a swtpm socket. On a shared CI runner, that is the runner's own TPM. |
+| `tpm.device` | `seal.tpm2.device` | Copied when `tpm.simulator` is off and the device is a concrete path, not empty and not `auto`. go-quicbaas's hardware probe and its tpm2 seal strategy then open the platform's TPM. When it is not copied, they open go-quicbaas's default device, `/dev/tpmrm0`. |
 | `barrier.seal_strategy: shamir` | `seal.strategy` and the shamir threshold and share count | The quorum is copied so the embedded barrier enforces it. |
 
 ## Public addresses
 
 platformd sends no request to an outside service to learn its public address
-unless `public-ip-lookup` is true (#2572). The public
-addresses are top-level keys:
+unless `public-ip-lookup` is true. The public addresses are top-level keys:
 
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
@@ -213,18 +210,21 @@ addresses are top-level keys:
 The public address is read by:
 
 - `dns.public-ipv4` / `dns.public-ipv6`, when they are unset;
-- `sdn.overlay.vtep-address`, when it is unset.
+- `sdn.overlay.vtep-address`, when it is unset and overlay IPsec is off. Only the
+  IPv4 address is used.
 
-With no public address known, both stay unset: the DNS service omits the
-records that need one, and the overlay controller refuses a VTEP with no
-address, naming `sdn.overlay.vtep-address`. There is no cloud metadata source yet.
+With no public address known, the DNS service omits the records that need one.
+An enabled overlay without IPsec and without a VTEP address stops `platformd`
+with `OverlayVTEPSettingError`, naming `sdn.overlay.vtep-address`. The address is
+never read from a cloud metadata service.
 
 ## Example Configurations
 
 ### Development (loopback, the defaults)
 
 No `daemon:` section is needed; every transport binds `127.0.0.1` on its
-canonical port. gRPC TCP still needs mTLS under embedded quicbaas (see above):
+canonical port. gRPC TCP and QUIC still need mTLS under embedded quicbaas (see
+above):
 
 ```sh
 platformd serve --enable-mtls

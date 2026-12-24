@@ -1,16 +1,13 @@
 # Daemon Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/api/daemon/`, `pkg/api/{grpc,rest,quic,mcp,noise,tpmnv}/`, `cmd/*` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/api/daemon/`, `pkg/api/{grpc,rest,quic,mcp,noise,tpmnv}/`, `cmd/*` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
-> [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
+> [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md) ·
+> [configuration.md](configuration.md).
 >
 > [api.md](api.md) carries the **canonical QUIC category-opcode table** and the
 > platform-wide authorization picture. Other feature folders link there.
->
-> **Verification scope.** Binary set, package layout, RPC lists, route
-> registration, transport constants and both authorization catalogs were checked
-> against code on 2026-08-18. The diagrams below predate the migration.
 
 ## The problem
 
@@ -29,26 +26,28 @@ rule for its own area: handlers *"decode the platform.v1 pb request and delegate
 to the shared `*ComputeGRPCService`… the same business path the gRPC transport
 uses."*
 
-Roles are **configuration**: `platformd` is control-plane or worker by config,
-`gatewayd` is the edge. Six binaries, three roles.
+Roles are **configuration**: every node runs `platformd` with the subsystems its
+configuration enables, and `gatewayd` runs the edge gateway. There is no
+separate binary per node role. The binaries are listed under
+[Component boundaries](#component-boundaries).
 
 ### Alternatives rejected
 
 | Alternative | Why it was rejected |
 |---|---|
-| **A binary per node role** | Three binaries to build, sign, attest and keep in step, differing only in configuration. Roles are config; the binary set does not grow with the role set. |
+| **A binary per node role** | More binaries to build, sign, attest and keep in step, differing only in configuration. Roles are config; the binary set does not grow with the role set. |
 | **A transport per daemon** | Six daemons sharing state, or six copies of the logic. Either way the answers drift and there is no single place to fix one. |
 | **Business logic in the handlers** | Logic in a REST handler exists on REST only. Every transport is an adapter over a shared service, which is what makes six-transport parity even checkable. |
-| **404 for a disabled capability** | Indistinguishable from "does not exist". An unwired service answers **503** with a structured envelope, so an operator can tell configuration from a bug. The `*_service_stub.go` files are the mechanism. |
+| **404 for a disabled capability** | Indistinguishable from "does not exist". An unwired service answers **503** with a structured envelope, so an operator can tell configuration from a bug. On gRPC a stub service (`cluster_service_stub.go`, `iam_service_stub.go`) answers with an error for a service that is not wired. |
 | **Letting a panicking handler drop the connection** | The client sees a bare EOF and cannot tell a crash from a network fault. Both QUIC and gRPC recover a panic into an internal-error response and log the stack. |
 | **A separate GUI binary** | The GUI would drift from the CLI by construction. One binary, one bindings layer, GUI compiled out by default — so a service change that skips `bindings_*.go` is a visible omission rather than a separate product. |
-| **A flat QUIC opcode space** | 319 opcodes do not fit in one byte. Category opcodes multiplex a sub-opcode from the payload, which is why values legitimately repeat across namespaces ([api.md](api.md) §4). |
+| **A flat QUIC opcode space** | The operations do not fit in one byte. Category opcodes multiplex a sub-opcode from the payload, which is why values legitimately repeat across namespaces ([api.md](api.md) §4). |
 
 ## Component boundaries
 
 | Piece | Location |
 |---|---|
-| Composition, shared services, transport wiring | `pkg/api/daemon/` (~130 non-test files) |
+| Composition, shared services, transport wiring | `pkg/api/daemon/` |
 | gRPC server, interceptors, scope catalog | `pkg/api/grpc/` |
 | REST servers | `pkg/api/rest/`, `pkg/webservice/v1/` |
 | QUIC server and protocol | `pkg/api/quic/` |
@@ -56,11 +55,8 @@ Roles are **configuration**: `platformd` is control-plane or worker by config,
 | Noise protocol surface | `pkg/api/noise/` |
 | TPM NV access surface | `pkg/api/tpmnv/` |
 | SDK transports | `sdk/go/transport/{embedded,unix,grpc,rest,quic,mcp}/` |
-| Binaries | `cmd/{platformd,gatewayd,platformctl,pxeboot,platform-initrd,deployer-pin}/` |
+| Binaries | `cmd/{platformd,gatewayd,platformctl,pxeboot,platform-initrd,deployer-pin,deploy-agent}/` ([cli.md](cli.md) §7) |
 | **Architecture guards** | `pkg/arch/layerguard_test.go`, `pkg/arch/gatewayguard_test.go` |
-
-The §R capability row is *"Platform cluster, node state, daemon operations"*,
-Tier 1, reached through `services/cluster` and `services/daemon`.
 
 **Two guard tests are normative.** `layerguard_test.go` forbids direct imports of
 the four lower-layer modules, `_test.go` files included;
@@ -69,13 +65,13 @@ terminating untrusted traffic does not acquire the whole platform's dependency
 tree. A guard failure is an architecture violation, not a flaky test.
 
 **Two run paths, one wiring.** `platformd serve` composes `daemon.Config` on
-one of two paths: `runWithWebservices` when a `webservices:` section exists,
+one of two paths: `runWithWebservices` when a `webservices:` or `webservice:`
+section exists,
 `runDaemonOnly` otherwise (`pkg/daemon/commands/serve.go`). Both serve gRPC,
 Unix and MCP, so every service those transports register is built by a helper
 **both** paths call — never inline in one of them. A service the daemon-only
 path skips is registered as its stub and answers every RPC with an error on a
-node that is otherwise configured for it (#544: attestation and the OCI
-registry). Only REST-only consumers belong to `runWithWebservices` alone.
+node that is otherwise configured for it. Only REST-only consumers belong to `runWithWebservices` alone.
 
 ## Trust boundaries
 
@@ -84,9 +80,9 @@ registry). Only REST-only consumers belong to `runWithWebservices` alone.
    peer credentials (`pkg/util/peercred`) depending on transport.
 2. **Token → authorization.** The platform **validates** tokens; it does not run
    a token-authorization engine. RBAC decisions belong to the stack.
-3. **Scope enforcement.** Per operation on gRPC, QUIC and MCP — and **both
-   catalogs default to deny**: an unclassified gRPC method or MCP tool is
-   refused ([api.md](api.md) §5).
+3. **Scope enforcement.** Per operation on gRPC, QUIC and MCP — and **all
+   three catalogs default to deny**: an unclassified gRPC method, QUIC opcode or
+   MCP tool is refused ([api.md](api.md) §5).
 4. **Embedded mode has no transport boundary at all.** In-process callers are
    inside the trust boundary by construction; that is what makes embedded mode
    fast and what makes it unsuitable for anything untrusted.
@@ -114,7 +110,7 @@ registry). Only REST-only consumers belong to `runWithWebservices` alone.
 |  |  +-----------+  +----------+  +---------+  +---------+  +---------------+   |  |
 |  |  |   REST    |  |   gRPC   |  |  QUIC   |  |   MCP   |  |  Unix Socket  |   |  |
 |  |  | HTTP/TLS  |  |   TCP    |  |   UDP   |  |  HTTP/  |  | /run/platformd|   |  |
-|  |  | Port 8443 |  | Port 9443|  |Port 9444|  |  stdio  |  |    .sock      |   |  |
+|  |  | Port 8443 |  | Port10443|  |Port 9444|  |  stdio  |  |    .sock      |   |  |
 |  |  +-----------+  +----------+  +---------+  +---------+  +---------------+   |  |
 |  |       |              |             |            |              |            |  |
 |  +-------|--------------|-------------|------------|--------------|------------+  |
@@ -187,8 +183,8 @@ verify run on the daemon's `TPMService` ([`docs/tpm/api.md`](../tpm/api.md)
 **Middleware Stack:**
 - Request ID generation
 - Request logging
-- CORS handling (optional)
-- Gzip compression (optional)
+- CORS handling (off by default)
+- Gzip compression (on by default)
 
 #### gRPC Server
 
@@ -197,34 +193,22 @@ Two gRPC servers are available:
 | Server | Transport | Purpose |
 |--------|-----------|---------|
 | Unix Socket | /run/platformd.sock | Local CLI communication |
-| TCP | Port 9443 | Remote service-to-service |
+| TCP | Port 10443 | Remote service-to-service |
 
 Both expose the `PlatformDaemon` service with registered subsystem services (CA, vTPM, Device, etc.).
 
 #### QUIC Server
 
-The QUIC server (`quic_service.go`) provides low-latency UDP transport:
+The QUIC server (`quic_service.go`) provides low-latency UDP transport.
 
-| Opcode Range | Service |
-|--------------|---------|
-| 0x00-0x02 | Health operations |
-| 0x10-0x1F | vTPM operations |
-| 0x20-0x2F | DNS operations |
-| 0x30-0x3D | Device operations (0x3C retired) |
-| 0x80-0x8F | Certificate operations |
-| 0xA0-0xAF | CA operations |
+The opcode ranges, the category opcodes and the sub-opcodes behind them are in
+[api.md](api.md) §4.
 
 #### MCP Server
 
-The MCP server (`mcp_service.go`) enables AI/LLM integration via the Model Context Protocol:
+The MCP server (`mcp_service.go`) enables AI/LLM integration via the Model Context Protocol.
 
-**Supported Tool Categories:**
-- vTPM operations (create, delete, list, start, stop)
-- CA operations (issue, revoke, renew, verify)
-- Device operations (register, get, list, delete)
-- SDN operations (bridges, ports, VLANs, flows)
-- DNS operations (zones, records)
-- Health operations (health, liveness, readiness)
+The tool families and their scopes are in [api.md](api.md) §2 and §5.
 
 ## Startup Sequence
 
@@ -234,58 +218,57 @@ The MCP server (`mcp_service.go`) enables AI/LLM integration via the Model Conte
    +-- Load or issue the server identity in the CA keystore
    +-- Write the public CA bundle to <platform-dir>/tls
 
-1. Create()
+1. New(config, opts...)
    |
-   +-- Validate configuration
+   +-- Validate configuration, and that gRPC TCP and QUIC have an
+   |   authentication backend
+   +-- Create the IAM service (skipped with SkipIAMValidation) and the
+   |   platform-token validator
+   +-- Refuse REST without mTLS
    +-- Create daemon service
+   +-- Create gRPC TCP server (if enabled)
+   +-- Create Unix socket gRPC server
+   +-- Create the zone and SDN services
    +-- If sdn.overlay.ipsec enabled:
    |   +-- Build ipsec.Service, install the fail-closed floor
    |   +-- Refuse to start if either fails (ConfigError / FloorError)
    +-- If sdn.overlay enabled:
    |   +-- Start the overlay controller (registers the VTEP; a failure is logged)
-   +-- Create Unix socket server
-   +-- Register platform daemon service
-   |
-   +-- If gRPC TCP enabled:
-   |   +-- Create gRPC server
-   |   +-- Register services
-   |
-   +-- If QUIC enabled:
-   |   +-- Create QUIC handler
-   |   +-- Create QUIC server
-   |
-   +-- If REST enabled:
-   |   +-- Create REST server
-   |
-   +-- If MCP enabled:
-   |   +-- Create MCP service provider
-   |   +-- Create MCP server
-   |
+   +-- Register the subsystem services (gateway, proxy, CA, KMS, ...)
    +-- Create health registry
+   +-- Create QUIC handler and server (if enabled)
+   +-- Create REST server (if enabled)
+   +-- Create MCP server (if enabled)
    +-- Register health checkers
-   +-- Wire health registry to service
+   +-- Wire health registry to the daemon service and grpc.health.v1
 
 2. Start()
    |
-   +-- Connect SDN service (if available)
-   +-- Start KMS service (if available)
-   +-- Start IAM service (if available)
-   +-- Start Tenant service (if available)
+   +-- Check the TLS material of every enabled network transport
+   +-- Start KMS, IAM and Tenant services (if available; a failure is logged)
    +-- Start REST server (if enabled)
    +-- Start MCP server (if enabled)
-   +-- Start Unix socket server
    +-- Start gRPC TCP server (if enabled)
+   +-- Start Unix socket server
    +-- Start QUIC server (if enabled)
+   +-- Start the PXE backend and the device challenge sweeper
    +-- Run overlay IPsec: charon runner, fabric watch, CRL feed (if enabled)
-   +-- Auto-start configured services
+   +-- Register the configured services; auto-start runs in a goroutine
    +-- Mark daemon ready
 ```
+
+The SDN service is not connected at start; it connects on first use. When a
+transport fails to start, `Start` stops what it already started
+(`rollbackPartialStart`) and returns the error. After a gRPC server has served,
+that `Daemon` value cannot be started again: a later `Start` returns
+`ErrDaemonRetryUnsafe`.
 
 ## Shutdown Sequence
 
 ```
 Stop()
    |
+   +-- Shut down the gRPC health service and the device challenge sweeper
    +-- Close health registry
    +-- Stop QUIC server
    +-- Stop REST server
@@ -294,13 +277,16 @@ Stop()
    +-- Stop IAM service
    +-- Stop KMS service
    +-- Stop overlay IPsec (the fail-closed floor stays installed)
+   +-- Close the gateway IPC
    +-- Disconnect SDN service
-   +-- GracefulStop gRPC server
-   +-- Close gRPC listener
+   +-- GracefulStop Unix socket gRPC server
+   +-- GracefulStop gRPC TCP server, close its listener
+   +-- Stop the PXE backend
    +-- Shutdown via service
 ```
 
-`ForceStop()` follows the same order without waiting for in-flight work.
+`ForceStop()` follows the same order without waiting for in-flight work. It also
+makes a graceful `Stop` that is still waiting give way.
 
 ### Lifecycle guarantees
 
@@ -319,13 +305,16 @@ Stop()
 
 ## Health Checking
 
-The daemon maintains a centralized health registry with checkers for all enabled components:
+The daemon keeps one health registry. A checker is registered for each of these
+components that is wired (`registerHealthCheckers`):
 
 ```
 Health Registry
     |
     +-- CA Service Health Checker
     +-- SDN Service Health Checker
+    +-- SDN Addressing Health Checker
+    +-- NTP Service Health Checker
     +-- KMS Service Health Checker
     +-- IAM Service Health Checker
     +-- Tenant Service Health Checker
@@ -361,30 +350,34 @@ Client          REST/gRPC/QUIC          Health Registry         Checkers
 ```
      +----------+
      | Stopped  |
-     | (0)      |
+     | (1)      |
      +----+-----+
           |
           | Start()
           v
      +----------+
      | Starting |
-     | (1)      |
+     | (2)      |
      +----+-----+
           |
           | Success
           v
      +----------+       Stop()       +----------+
      | Running  |-------------------->| Stopping |
-     | (2)      |                     | (3)      |
+     | (3)      |                     | (4)      |
      +----+-----+                     +----+-----+
           |                                |
           | Error                          | Success
           v                                v
      +----------+                    +----------+
      | Error    |                    | Stopped  |
-     | (4)      |                    | (0)      |
+     | (5)      |                    | (1)      |
      +----------+                    +----------+
 ```
+
+The numbers are the `ServiceStatus` values in `daemon.proto`; 0 is
+`SERVICE_STATUS_UNSPECIFIED`. A reported status is `RUNNING` exactly when the
+service's `IsRunning` is true (`observedStatus`).
 
 ### ManagedService Interface
 
@@ -396,31 +389,30 @@ type ManagedService interface {
     Start(ctx context.Context) error
     Stop(ctx context.Context) error
     IsRunning() bool
-    Health(ctx context.Context) (health.ComponentHealth, error)
 }
 ```
 
 The services configured under `services:` are owned by the process, not by
 this state machine: they are registered as `subsystemService`, whose
 `IsRunning` reads the subsystem itself. No transport offers a start, stop or
-restart of them (row daemon, #3329; [api.md](api.md) §2).
+restart of them ([api.md](api.md) §2).
 
 ## Protocol Feature Matrix
 
 | Feature | REST | gRPC | QUIC | MCP | Unix |
 |---------|------|------|------|-----|------|
 | Health Check | Yes | Yes | Yes | Yes | Yes |
-| Service Management | Yes | Yes | No | Yes | Yes |
+| Service Listing and Status | Yes | Yes | Yes | Yes | Yes |
 | CA Operations | Partial | Yes | Yes | Yes | Yes |
-| vTPM Operations | No | Yes | Yes | Yes | Yes |
-| Device Operations | No | Yes | Yes | Yes | Yes |
-| SDN Operations | No | Yes | No | Yes | Yes |
-| TLS Support | Required | Required | Required | No (loopback) | N/A (UDS carve-out) |
-| Streaming | No | Yes | No | No | Yes |
+| vTPM Operations | Yes | Yes | Yes | Yes | Yes |
+| Device Operations | Yes | Yes | Yes | Yes | Yes |
+| SDN Operations | Yes | Yes | Yes | Yes | Yes |
+| TLS Support | Required | Required | Required | Required over HTTP; none on stdio | N/A (UDS carve-out) |
+| Streaming | Logs only | Yes | No | No | Yes |
 | Binary Protocol | No | Yes | Yes | No | Yes |
 
 **An enabled transport that cannot be constructed or started stops the
-daemon (#444).** There is no degraded mode: `New` returns
+daemon.** There is no degraded mode: `New` returns
 `ErrTransportConstructionFailed` (naming the transport and wrapping the
 cause) when the QUIC, REST or MCP server cannot be built, `Start` returns the
 transport's typed start error (`ErrQUICServerStartFailed`,
@@ -430,12 +422,13 @@ the same rule through their own errors. A transport that is not enabled is
 never constructed and never fails the daemon; a `With*Server` replacement
 stands in for the built-in server it replaces.
 
-Network transports fail closed (#32): absent TLS material, REST, gRPC TCP
+Network transports fail closed: absent TLS material, REST, gRPC TCP
 and QUIC refuse to start with a typed error and bind no listener; QUIC
 without TLS material cannot even be constructed, and MCP over HTTP without
-the daemon's certificate is refused by `New` (#844). The
+the daemon's certificate is refused by `New`. The
 Unix-domain-socket transport is the single sanctioned non-TLS carve-out
-(filesystem-permission-scoped); MCP binds loopback only. With no
+(filesystem-permission-scoped); MCP binds loopback by default
+(`daemon.mcp.bind-host`). With no
 TLS-terminating transport enabled (UDS-only mode), startup proceeds without provisioning a TLS identity.
 
 The server key and certificate live in the platform CA keystore; the only
@@ -451,7 +444,7 @@ refuses to start (`ErrTLSIdentityRequiresPlatformDir`). Provisioning issues
 **no** admin client certificate: the one-shot `/init` bundle is the platform's
 only admin credential ([`../bootstrap/cli.md`](../bootstrap/cli.md) §1a).
 
-Network transports also fail closed on **authentication** (#550, #312). With
+Network transports also fail closed on **authentication**. With
 `SkipIAMValidation` off, gRPC TCP and QUIC refuse to be constructed — `New`
 returns `ErrTransportAuthRequired` naming the transport — whenever no
 authentication backend exists: neither the shared platform-token validator,
@@ -469,15 +462,13 @@ take a `Bearer` token or the client certificate
 `EnableREST` without `EnableMTLS` is refused by both `New` and
 `RESTServer.Start`; in daemon-only mode `platformd serve --enable-rest`
 therefore requires `--enable-mtls`. `SkipIAMValidation` (testing only) is the
-single explicit opt-out, mirroring MCP (#440); before #550 the interceptors
-were installed with `WithRequireAuth(tokenValidator != nil)` and the whole
-daemon API was served anonymously in that state. The Unix-domain-socket
+single explicit opt-out, on these transports and on MCP. The Unix-domain-socket
 transport is unaffected: peer-credential authentication is unconditional.
 
-### Daemon TLS identity and key custody (#33)
+### Daemon TLS identity and key custody
 
 `platformd serve` provisions the daemon identity in `applyDaemonTLSIdentity`
-(`pkg/daemon/commands/serve.go`), before `Create()`. The work is done by
+(`pkg/daemon/commands/serve.go`), before `New`. The work is done by
 `provisionDaemonIdentity` (`pkg/daemon/commands/provision_identity.go`).
 
 | Material | Where it lives | Notes |
@@ -495,9 +486,8 @@ when it chains to the CA, covers the required DNS SANs and is outside the
 the other slot, under their own key ID. Only after that identity is loaded is
 the old slot retired: its certificate is looked up on its own (`CA.Certificate`,
 which does not need the key), revoked, and its key and certificate deleted. The
-certificate lookup is what lets an installation upgrade from the pre-#33
-PEM-backed identity, whose certificate is in the CA store but whose key never
-was in the keystore ([engineering.md](engineering.md) §7).
+certificate lookup is what lets the daemon retire a certificate that is in the CA
+store while its key is not in the keystore ([engineering.md](engineering.md) §7).
 
 **No admin key on disk.** The daemon mints no admin client certificate. The
 operator's first credential is the one-shot `/init` reply
@@ -514,7 +504,7 @@ for the devcontainer harness (`harnessAdminBundle`).
 In both cases no TLS material is installed in the daemon config, so no TLS
 listener starts.
 
-### Daemon TLS identity renewal while running (#36)
+### Daemon TLS identity renewal while running
 
 The boot-time check above renews an identity only when the daemon restarts.
 A long-running daemon renews it in the platform certificate-renewal sweep
@@ -524,9 +514,9 @@ daemon does not run a sweep of its own.
 **When it renews.** `applyDaemonTLSIdentity` registers a cert target named
 `daemon.platformd`, of kind `daemon` (`daemonIdentityCertTarget`,
 `pkg/daemon/commands/daemon_identity_renewal.go`). The node's
-`platform.cert-renewal.<nodeID>` job runs daily at 02:00 on the embedded
-deployment; a node backed by a remote go-quicbaas registers no renewal job, so
-its identity runs to expiry (#1173). The sweep reissues the
+`platform.cert-renewal.<nodeID>` job runs daily at 02:00. A node with
+no scheduler engine or no hostname registers no renewal job and logs a warning;
+its identity is then renewed only by the check at the next restart. The sweep reissues the
 target once the served certificate is within 30 days of `NotAfter`.
 Reissue takes the same keystore path as boot (`issueDaemonServerIdentity`):
 
@@ -599,7 +589,8 @@ The daemon uses several synchronization mechanisms:
 
 ## Error Handling
 
-All daemon errors are defined as typed errors:
+Daemon errors are typed (`pkg/api/daemon/errors.go`). The ones an embedder meets
+first:
 
 | Error | Description |
 |-------|-------------|
@@ -607,8 +598,11 @@ All daemon errors are defined as typed errors:
 | `ErrDaemonNotRunning` | Daemon stop when not running |
 | `ErrInvalidConfig` | Configuration validation failed |
 | `ErrServiceNotFound` | Unknown service name |
-| `ErrServiceAlreadyRunning` | Service start when running |
+| `ErrServiceAlreadyRunning` | `RegisterService` with a name that is already registered |
 | `ErrServiceNotRunning` | Service stop when not running |
+| `ErrTransportConstructionFailed` | An enabled transport cannot be built |
+| `ErrTransportAuthRequired` | A network transport has no authentication backend |
+| `ErrDaemonRetryUnsafe` | `Start` again after a gRPC server served |
 | `ErrRESTServerStartFailed` | REST server startup failure |
 | `ErrQUICServerStartFailed` | QUIC server startup failure |
 | `ErrHealthRegistryNotConfigured` | Health check without registry |
