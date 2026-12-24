@@ -18,10 +18,11 @@ package mcp
 // The platform_ceremony_*, platform_piv_*, platform_fido2_* and
 // platform_luks_* tools (pkg/api/mcp/phase35_tools.go) take snake_case
 // arguments and carry enums as strings, so the four requests with an enum
-// field build their arguments explicitly. The generic pb round trip is
-// correct for every other request: the PIV payload and the ceremony share
-// signature are bytes, which both sides carry as base64, and no LUKS request
-// carries an enum.
+// field build their arguments explicitly. So do the three LUKS requests that
+// name a keyslot: the pb JSON tags omit a zero slot, and keyslot 0 is a real
+// one the tools must be told. The generic pb round trip is correct for every
+// other request: the PIV payload and the ceremony share signature are bytes,
+// which both sides carry as base64.
 //
 // Replies that carry a state, a time or a domain struct with Go-named keys
 // go through the canonical wire decoders in sdk/go/services/{ceremony,piv,
@@ -75,7 +76,7 @@ var phase35ToolMap = map[string]string{
 }
 
 // phase35ArgBuilders holds the requests whose enum field must reach the tool
-// as its wire string.
+// as its wire string, and those whose keyslot must reach it even when it is 0.
 var phase35ArgBuilders = map[string]mcpArgBuilder{
 	platformv1.CeremonyService_ClaimCertBegin_FullMethodName: argBuilder(platformv1.CeremonyService_ClaimCertBegin_FullMethodName,
 		func(r *platformv1.CeremonyClaimCertBeginRequest) (map[string]interface{}, error) {
@@ -127,6 +128,30 @@ var phase35ArgBuilders = map[string]mcpArgBuilder{
 				"require_pin": r.GetRequirePin(),
 				"require_uv":  r.GetRequireUv(),
 				"rp_id":       r.GetRpId(),
+			}, nil
+		}),
+	platformv1.LUKSService_RemoveKey_FullMethodName: argBuilder(platformv1.LUKSService_RemoveKey_FullMethodName,
+		func(r *platformv1.LUKSRemoveKeyRequest) (map[string]interface{}, error) {
+			return map[string]interface{}{
+				"device":  r.GetDevice(),
+				"slot":    r.GetSlot(),
+				"confirm": r.GetConfirm(),
+			}, nil
+		}),
+	platformv1.LUKSService_TestUnlock_FullMethodName: argBuilder(platformv1.LUKSService_TestUnlock_FullMethodName,
+		func(r *platformv1.LUKSTestUnlockRequest) (map[string]interface{}, error) {
+			return map[string]interface{}{
+				"device": r.GetDevice(),
+				"slot":   r.GetSlot(),
+			}, nil
+		}),
+	platformv1.LUKSService_ChangePassphrase_FullMethodName: argBuilder(platformv1.LUKSService_ChangePassphrase_FullMethodName,
+		func(r *platformv1.LUKSChangePassphraseRequest) (map[string]interface{}, error) {
+			return map[string]interface{}{
+				"device":         r.GetDevice(),
+				"slot":           r.GetSlot(),
+				"old_passphrase": r.GetOldPassphrase(),
+				"new_passphrase": r.GetNewPassphrase(),
 			}, nil
 		}),
 }

@@ -206,3 +206,34 @@ func TestLUKSMCP_SlotArgument(t *testing.T) {
 		t.Errorf("explicit slot 0: %d removes, unlock %v, change %v, want each backend call once", n, backend.unlock != nil, backend.change != nil)
 	}
 }
+
+// TestLUKSMCP_SDKSlotZero names keyslot 0 through the SDK's MCP client and
+// the MCP server: each call reaches the backend for that slot.
+func TestLUKSMCP_SDKSlotZero(t *testing.T) {
+	ctx := context.Background()
+	backend := newRemoveCountBackend()
+	a := newPhase35MCPClient(t, Phase35Services{LUKS: NewLUKSService(logging.DefaultLogger(), backend, rootYes())})
+	client := platformv1.NewLUKSServiceClient(a.Connection())
+
+	if _, err := client.RemoveKey(ctx, &platformv1.LUKSRemoveKeyRequest{Device: "/dev/sda", Slot: 0, Confirm: true}); err != nil {
+		t.Errorf("RemoveKey: %v", err)
+	}
+	if _, err := client.TestUnlock(ctx, &platformv1.LUKSTestUnlockRequest{Device: "/dev/sda", Slot: 0}); err != nil {
+		t.Errorf("TestUnlock: %v", err)
+	}
+	if _, err := client.ChangePassphrase(ctx, &platformv1.LUKSChangePassphraseRequest{
+		Device: "/dev/sda", Slot: 0, OldPassphrase: "old", NewPassphrase: "new",
+	}); err != nil {
+		t.Errorf("ChangePassphrase: %v", err)
+	}
+
+	if n := backend.calls(); n != 1 || backend.removes[0].Slot != 0 {
+		t.Errorf("removes = %+v, want one of slot 0", backend.removes)
+	}
+	if backend.unlock == nil || backend.unlock.Slot != 0 {
+		t.Errorf("unlock = %+v, want slot 0", backend.unlock)
+	}
+	if backend.change == nil || backend.change.Slot != 0 {
+		t.Errorf("change = %+v, want slot 0", backend.change)
+	}
+}
