@@ -58,11 +58,11 @@ func TestBuilder_Build_DuplicateNetworkNames(t *testing.T) {
 		SetName("test-topology").
 		AddNetwork(Network{
 			Name:   "test-net",
-			Subnet: "10.0.0.0/24",
+			Subnet: "198.18.10.0/24",
 		}).
 		AddNetwork(Network{
 			Name:   "test-net",
-			Subnet: "10.1.0.0/24",
+			Subnet: "198.18.11.0/24",
 		}).
 		AddNode(Node{
 			Name:     "node-1",
@@ -81,7 +81,7 @@ func TestBuilder_Build_UnknownNetwork(t *testing.T) {
 		SetName("test-topology").
 		AddNetwork(Network{
 			Name:   "test-net",
-			Subnet: "10.0.0.0/24",
+			Subnet: "198.18.10.0/24",
 		}).
 		AddNode(Node{
 			Name:     "node-1",
@@ -100,7 +100,7 @@ func TestBuilder_Build_SelfDependency(t *testing.T) {
 		SetName("test-topology").
 		AddNetwork(Network{
 			Name:   "test-net",
-			Subnet: "10.0.0.0/24",
+			Subnet: "198.18.10.0/24",
 		}).
 		AddNode(Node{
 			Name:      "node-1",
@@ -120,7 +120,7 @@ func TestBuilder_Build_UnknownDependency(t *testing.T) {
 		SetName("test-topology").
 		AddNetwork(Network{
 			Name:   "test-net",
-			Subnet: "10.0.0.0/24",
+			Subnet: "198.18.10.0/24",
 		}).
 		AddNode(Node{
 			Name:      "node-1",
@@ -220,11 +220,11 @@ func TestNodeBuilder_Build(t *testing.T) {
 func TestNetworkBuilder_Build(t *testing.T) {
 	network := NewNetworkBuilder().
 		SetName("test-network").
-		SetSubnet("10.0.0.0/24").
-		SetGateway("10.0.0.1").
+		SetSubnet("198.18.10.0/24").
+		SetGateway("198.18.10.1").
 		SetDriver(NetworkDriverOverlay).
 		SetVNI(100).
-		SetIPRange("10.0.0.10/28").
+		SetIPRange("198.18.10.10/28").
 		SetOption("encrypted", "true").
 		SetInternal(true).
 		SetEnableIPv6(true).
@@ -236,12 +236,12 @@ func TestNetworkBuilder_Build(t *testing.T) {
 		t.Errorf("expected name 'test-network', got %q", network.Name)
 	}
 
-	if network.Subnet != "10.0.0.0/24" {
-		t.Errorf("expected subnet '10.0.0.0/24', got %q", network.Subnet)
+	if network.Subnet != "198.18.10.0/24" {
+		t.Errorf("expected subnet '198.18.10.0/24', got %q", network.Subnet)
 	}
 
-	if network.Gateway != "10.0.0.1" {
-		t.Errorf("expected gateway '10.0.0.1', got %q", network.Gateway)
+	if network.Gateway != "198.18.10.1" {
+		t.Errorf("expected gateway '198.18.10.1', got %q", network.Gateway)
 	}
 
 	if network.Driver != NetworkDriverOverlay {
@@ -252,8 +252,8 @@ func TestNetworkBuilder_Build(t *testing.T) {
 		t.Errorf("expected VNI 100, got %d", network.VNI)
 	}
 
-	if network.IPRange != "10.0.0.10/28" {
-		t.Errorf("expected IP range '10.0.0.10/28', got %q", network.IPRange)
+	if network.IPRange != "198.18.10.10/28" {
+		t.Errorf("expected IP range '198.18.10.10/28', got %q", network.IPRange)
 	}
 
 	if network.Options["encrypted"] != "true" {
@@ -286,15 +286,15 @@ func TestBGPPeerBuilder_Build(t *testing.T) {
 		SetName("test-peer").
 		SetLocalASN(64512).
 		SetRemoteASN(64513).
-		SetLocalAddress(netip.MustParseAddr("10.0.0.1")).
-		SetRemoteAddress(netip.MustParseAddr("10.0.0.2")).
+		SetLocalAddress(netip.MustParseAddr("198.18.10.1")).
+		SetRemoteAddress(netip.MustParseAddr("198.18.10.2")).
 		SetLocalNodeName("gateway-1").
 		SetRemoteNodeName("gateway-2").
 		SetEnableEVPN(true).
 		SetEnableIPv4(true).
 		SetEnableIPv6(false).
-		AddPrefix("10.100.0.0/24").
-		AddPrefix("192.168.0.0/16").
+		AddPrefix("198.18.100.0/24").
+		AddPrefix("198.19.0.0/16").
 		SetHoldTime(180).
 		SetKeepaliveInterval(60).
 		SetDescription("Test BGP peering").
@@ -1012,7 +1012,7 @@ func TestRegisterPresetTopology(t *testing.T) {
 			SetDescription("Custom test preset").
 			AddNetwork(Network{
 				Name:   "custom-net",
-				Subnet: "10.99.0.0/24",
+				Subnet: "198.18.99.0/24",
 			}).
 			AddNode(Node{
 				Name:     "custom-node",
