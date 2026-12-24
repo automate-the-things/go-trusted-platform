@@ -711,7 +711,8 @@ are the same on every transport, except the seeder's plural route (§4.3):
   to no tenant (the Unix socket operator), may use any template and create in
   any tenant.
 - The profile gets its own copy of the template's BMC settings. The reply leaves
-  out the BMC password; the stored profile keeps it.
+  out the BMC password; the stored profile keeps it. The REST reply carries no
+  BMC settings at all.
 
 | Operation | REST | gRPC / Unix | QUIC | MCP | Embedded | Go SDK |
 |---|---|---|---|---|---|---|
