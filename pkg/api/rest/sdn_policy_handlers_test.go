@@ -27,7 +27,7 @@ const fullPolicyBody = `{
 	"enabled": true,
 	"rules": [{
 		"rule_id": "r1", "priority": 10,
-		"source_ip": "10.0.0.0/24", "destination_ip": "10.0.1.5",
+		"source_ip": "192.0.2.0/24", "destination_ip": "198.51.100.5",
 		"source_port": 1024, "destination_port": 443,
 		"protocol": "tcp", "direction": "ingress", "interface": "eth0",
 		"vlan_id": 100, "dscp": 46, "application": "https",
@@ -62,7 +62,7 @@ func testPolicyConfig() *platformv1.PolicyConfig {
 			RuleId:   "r1",
 			Priority: 10,
 			Match: &platformv1.PolicyRuleMatch{
-				SourceIp: "10.0.0.0/24", DestinationIp: "10.0.1.5",
+				SourceIp: "192.0.2.0/24", DestinationIp: "198.51.100.5",
 				SourcePort: 1024, DestinationPort: 443,
 				Protocol: "tcp", Direction: "ingress", Interface: "eth0",
 				VlanId: 100, Dscp: 46, Application: "https",
@@ -93,7 +93,7 @@ func testPolicyResponse() PolicyResponse {
 		Status:      "active",
 		Rules: []PolicyRule{{
 			RuleID: "r1", Priority: 10,
-			SourceIP: "10.0.0.0/24", DestinationIP: "10.0.1.5",
+			SourceIP: "192.0.2.0/24", DestinationIP: "198.51.100.5",
 			SourcePort: 1024, DestinationPort: 443,
 			Protocol: "tcp", Direction: "ingress", Interface: "eth0",
 			VLANID: 100, DSCP: 46, Application: "https",

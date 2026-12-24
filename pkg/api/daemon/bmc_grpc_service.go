@@ -280,6 +280,10 @@ type BMCGRPCService struct {
 	profileSvc device.DeviceProfileService
 	// restorer is wired via SetRestorer for the RestoreFactoryCert RPC.
 	restorer BMCRestorer
+	// credStore, wired via SetCredentialStore, holds the stored BMC
+	// accounts enrollment and restore use over the profile's own; nil
+	// keeps the profile's account.
+	credStore bmc.CredentialStore
 	// systemTenantID is the platform's operating tenant: BMC profiles are
 	// system resources, so a platform-token caller of any other tenant may
 	// not change BMC accounts (EnableUser, DisableUser).

@@ -1,8 +1,8 @@
 # Virtual TPM — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl vtpm` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl vtpm` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Read out of `pkg/cli/commands/vtpm/` on 2026-08-18.
+> The commands are in `pkg/cli/commands/vtpm/`.
 
 ---
 
@@ -52,8 +52,8 @@ refused dial — after the fixed text, and unwraps to it (`errors.Is` / `As`).
 
 | Verb | Argument | Purpose |
 |---|---|---|
-| `create` | `--hostname` | Create a **pre-assigned** vTPM bundle |
-| `clone` | `--template` | Clone a bundle from a template |
+| `create` | — | Create a **pre-assigned** vTPM bundle |
+| `clone` | — | Clone a bundle from a template |
 | `list` | — | List bundles |
 | `info` | `[bundle-id]` | Bundle information |
 | `delete` | `[bundle-id]` | Delete a bundle |
@@ -68,7 +68,7 @@ refused dial — after the fixed text, and unwraps to it (`errors.Is` / `As`).
 | `--hostname` | string | | Hostname for the VM (**required**) |
 | `--secure-boot` | bool | **`true`** | Generate and enroll Secure Boot keys |
 | `--ek-algorithm` | string | `RSA` | `RSA` or `ECC`, any case; anything else is rejected |
-| `--template-id` | string | | Template to use as a base |
+| `--template-id` | string | | Accepted; the bundle is not based on the template. Use `clone` |
 | `--label` | string array | | `key=value`, repeatable |
 
 **`--secure-boot` defaults to `true`** here — unlike `compute create`, where
@@ -78,33 +78,79 @@ generation and is part of the vTPM's initial state; it is not applied later.
 **`--hostname` is required** because a bundle is bound to a host — that is what
 "pre-assigned" means.
 
-**`clone`**: `--template` (required), `--hostname` (required), `--label`.
+**`clone`**
 
-**`list`**: `--mode` filters by `template` or `pre-assigned`; `--limit`
-(default `0`, no limit) and `--offset` (default `0`) page the result.
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--template` | string | | Template to clone (**required**) |
+| `--hostname` | string | | Hostname for the VM (**required**) |
+| `--label` | string array | | `key=value`, repeatable |
 
-**`delete`**: `--force` / `-f` skips the confirmation prompt.
+**`list`**
 
-**`export`**: `--output` / `-o` (default `bundle-{id}.vtpm.tar.gz`),
-`--overwrite`.
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--mode` | string | | `template` or `pre-assigned` |
+| `--limit` | int32 | `0` | Maximum number of bundles; `0` is no limit |
+| `--offset` | int32 | `0` | Number of bundles to skip |
+
+**`info`** and **`import`** have no flags of their own.
+
+**`delete`**
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--force`, `-f` | bool | `false` | Skip the confirmation prompt |
+
+A running bundle is stopped before it is deleted.
+
+**`export`**
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--output`, `-o` | string | `bundle-{id}.vtpm.tar.gz` | Archive to write |
+| `--overwrite` | bool | `false` | Replace an existing file |
+
+**`start`**, **`stop`**, **`is-running`**
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--bundle-id` | string | | Bundle to act on (**required**) |
 
 ```bash
 platformctl vtpm create --hostname web-01 --ek-algorithm ECC   # prints the id; below it is web-01-tpm
+platformctl vtpm clone --template uefi-sb-ecc --hostname web-02 --label env=prod
 platformctl vtpm list --mode pre-assigned
+platformctl vtpm info web-01-tpm
 platformctl vtpm start --bundle-id web-01-tpm
 platformctl vtpm is-running --bundle-id web-01-tpm
+platformctl vtpm stop --bundle-id web-01-tpm
 platformctl vtpm export web-01-tpm --output ./web-01-tpm.tar.gz
+platformctl vtpm delete web-01-tpm --force
+platformctl vtpm import ./web-01-tpm.tar.gz
 ```
 
 ---
 
 ## 3. `platformctl vtpm template`
 
-| Verb | Argument | Flags |
+| Verb | Argument | Purpose |
 |---|---|---|
-| `create` | — | `--id` (required), `--description`, `--secure-boot` (default **`true`**), `--ek-algorithm` (default `RSA`) |
-| `list` | — | — |
-| `delete` | `[template-id]` | `--force` / `-f` |
+| `create` | — | Create a template |
+| `list` | — | List templates |
+| `delete` | `[template-id]` | Delete a template |
+
+**`template create`**
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--id` | string | | Template id, a single path element (**required**) |
+| `--description` | string | | Free text |
+| `--secure-boot` | bool | **`true`** | Generate and enroll Secure Boot keys |
+| `--ek-algorithm` | string | `RSA` | `RSA` or `ECC`, any case |
+
+**`template delete`**: `--force` / `-f` (bool, default `false`) skips the
+confirmation prompt. `template list` has no flags of its own.
 
 A template is a specification; a bundle is an instance. `vtpm clone --template`
 turns one into the other.
@@ -112,20 +158,29 @@ turns one into the other.
 ```bash
 platformctl vtpm template create --id uefi-sb-ecc \
     --description "UEFI Secure Boot, ECC EK" --ek-algorithm ECC
-platformctl vtpm clone --template uefi-sb-ecc --hostname web-02
+platformctl vtpm template list
+platformctl vtpm template delete uefi-sb-ecc --force
 ```
 
 ---
 
 ## 4. Runtime operations
 
-| Verb | Flags |
-|---|---|
-| `quote` | `--bundle-id` (required), `--nonce` hex (**required**), `--pcrs` comma-separated (**required**) |
-| `seal` | `--bundle-id` (required), `--data` base64 (required), `--pcrs`, `--auth-value` |
-| `unseal` | `--bundle-id` (required), `--sealed-data` base64 (required), `--auth-value` |
-| `pcr extend` | `--bundle-id` (required), `--pcr-index` 0-23 (required), `--data` hex (required) |
-| `pcr read` | `--bundle-id` (required), `--pcr-index` 0-23 (required) |
+| Verb | Flag | Type | Required | Meaning |
+|---|---|---|---|---|
+| all | `--bundle-id` | string | yes | Bundle to act on; it must be started |
+| `quote` | `--nonce` | string | yes | Hex, 1 to 64 bytes |
+| `quote` | `--pcrs` | string | yes | Comma-separated, 0-23 |
+| `seal` | `--data` | string | yes | Base64 |
+| `seal` | `--pcrs` | string | no | Bind the blob to these PCRs |
+| `seal` | `--auth-value` | string | no | Password for the blob |
+| `unseal` | `--sealed-data` | string | yes | Base64, as `seal` printed it |
+| `unseal` | `--auth-value` | string | no | The password given to `seal` |
+| `pcr extend` | `--pcr-index` | int32 | yes | 0-23 |
+| `pcr extend` | `--data` | string | yes | Hex |
+| `pcr read` | `--pcr-index` | int32 | yes | 0-23 |
+
+A quote, a PCR read, a PCR extend and a seal to PCRs all use the SHA-256 bank.
 
 **`quote --nonce` is required and not generated.** Unlike
 `platformctl container attest`, which generates one, `vtpm quote` makes you
@@ -147,6 +202,8 @@ warning about shell history applies.
 platformctl vtpm quote --bundle-id web-01-tpm \
     --nonce 9f86d081884c7d659a2feaa0c55ad015 --pcrs 0,1,7
 platformctl vtpm seal --bundle-id web-01-tpm --data "$(base64 -w0 secret.bin)" --pcrs 0,7
+platformctl vtpm unseal --bundle-id web-01-tpm --sealed-data "$SEALED"
+platformctl vtpm pcr extend --bundle-id web-01-tpm --pcr-index 16 --data deadbeef
 platformctl vtpm pcr read --bundle-id web-01-tpm --pcr-index 7
 ```
 
@@ -158,15 +215,5 @@ platformctl vtpm pcr read --bundle-id web-01-tpm --pcr-index 7
 |---|---|
 | Validate a bundle | REST, gRPC, QUIC, MCP |
 | Bundle path / TPM socket path / NVRAM path | REST, gRPC, QUIC, MCP |
-| Verify a quote | **QUIC only** |
-| Get vTPM state, EK, AK; create AK; get random | **QUIC only** |
-| Get or clone a template by id | REST, gRPC, QUIC, MCP (`template get` is not a CLI verb) |
-
----
-
-## 6. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a
-`CommandDefinition` in the integration parity suite. **No `CommandDefinition`
-type exists in this repository** (grepped 2026-08-18), so the requirement is
-unmet repo-wide. Raised as an owner question in the migration report.
+| Get vTPM state | QUIC |
+| Get a template by id | REST, gRPC, QUIC, MCP |

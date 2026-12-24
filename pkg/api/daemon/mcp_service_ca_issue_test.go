@@ -43,7 +43,7 @@ func TestMCPServiceProvider_CAIssue_NilService_AllFields(t *testing.T) {
 		Province:           "California",
 		Locality:           "San Francisco",
 		DNSNames:           []string{"www.example.com", "api.example.com"},
-		IPAddresses:        []string{"192.168.1.1", "10.0.0.1"},
+		IPAddresses:        []string{"192.0.2.1", "198.18.0.1"},
 		EmailAddresses:     []string{"admin@example.com"},
 		URIs:               []string{"spiffe://cluster.local/ns/default/sa/service"},
 		ValidDays:          365,
