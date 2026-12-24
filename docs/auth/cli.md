@@ -1,26 +1,19 @@
 # Platform Authentication — CLI
 
-> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every verb and flag below was read out of `pkg/cli/commands/canonical_auth.go`
-> on 2026-08-18.
+> Code: `pkg/cli/commands/canonical_auth.go` (`auth`, `credential`) and `pkg/cli/commands/admin/` (`admin`).
 
 ---
 
-## 1. Two command groups
+## 1. Three command groups
 
 ```
 platformctl auth          User authentication and N-factor management
 platformctl credential    Post-init credential operations (submit, list, rotate)
 platformctl admin         System administrator identity claim (see §3b)
 ```
-
-Both are part of the portfolio's **locked CLI surface**, which fixes them as
-`auth login | factor list|add|remove|rotate|relabel` and
-`credential submit | list | rotate | retrieve | versions | delete | gc`.
-`auth` matches. `credential` does not — see §5.
 
 `pkg/auth` itself has **no CLI**: it is a library called by the daemon and the
 proxy, not a command.
@@ -41,26 +34,29 @@ is **flag > environment > config file > built-in default**.
 | `--verbose` | `-v` | `false` | | Verbose output |
 | `--no-color` | | `false` | `NO_COLOR` | Disable coloured output |
 
-**`--output` does not apply to `auth`.** These handlers print tab-separated or
-key-value text to stdout directly; they do not route through the `platformctl`
-printer. Verified 2026-08-18.
+**`--output` does not change the output of these groups.** An invalid value is
+refused, but the handlers print tab-separated or key-value text to stdout
+whatever the format.
 
 ### Which verbs work without a server
 
-**None.** Every `auth` verb dials **go-quicbaas**, not platformd. The address is
+**None** of the `auth` verbs. Each dials **go-quicbaas**, not platformd. The address is
 resolved as:
 
-1. `PLATFORMCTL_QUICBAAS_ADDR` if set — highest precedence.
+1. `PLATFORMCTL_QUICBAAS_ADDR` if set.
 2. Otherwise from the active CLI context:
-   - **local** → `/run/quicbaas.sock` over Unix
-   - **remote** → the context's configured server (REST when it starts
-     `http://` or `https://`, gRPC otherwise). A remote context with no server
-     is an error.
-   - **embedded** → an error: *"auth: embedded context cannot dial quicbaas
+   - **local** — `/run/quicbaas.sock`.
+   - **remote** — the context's configured server. A remote context with no
+     server is an error.
+   - **embedded** — an error: *"auth: embedded context cannot dial quicbaas
      (set PLATFORMCTL_QUICBAAS_ADDR)"*
 
-That is not the usual `--transport embedded` story. `auth` has no in-process
-path.
+The transport follows from the address, not from `--transport`: an address that
+ends in `.sock` uses the Unix socket, one that starts with `http://` or
+`https://` uses REST, and any other uses gRPC.
+
+`auth` has no in-process path. The `credential` verbs contact no server (§4).
+The `admin` verbs call platformd over REST (§3b).
 
 ---
 
@@ -73,41 +69,53 @@ Takes no positional arguments (`cobra.NoArgs`).
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--method` | string | `""` (auto-discover) | `mtls`, `fido2`, or `piv` |
-| `--factor` | string | `""` | Pin the login to a specific enrolled factor id |
-| `--username` | string | `""` | Username (subject) for login |
-| `--client-cert` | string | `""` (env `PLATFORMCTL_CLIENT_CERT`) | Client certificate PEM path (`--method mtls`) |
-| `--device` | string | `""` | FIDO2 device id (`--method fido2`) |
-| `--rp-id` | string | `""` | WebAuthn relying-party id (`--method fido2`) |
-| `--reader` | string | `""` | PC/SC reader name (`--method piv`) |
+| `--factor` | string | `""` | Accepted and not used: the login does not send it, so it does not pin a factor |
+| `--username` | string | `""` | Username sent as a hint, and shown when the server returns no identity |
+| `--client-cert` | string | `""` (env `PLATFORMCTL_CLIENT_CERT`) | Client certificate PEM path (`--method mtls`); see the search order below |
+| `--device` | string | `""` | Path of the local FIDO2 authenticator (`--method fido2`); required when more than one is connected |
+| `--rp-id` | string | `""` | Accepted and not used: the server's login options name the relying party |
+| `--reader` | string | `""` (`software`) | Name of the PIV **backend** on the server (`--method piv`), not a PC/SC reader |
 | `--slot` | string | `9a` | PIV slot id (`--method piv`) |
-| `--pin` | string | `""` (env `PLATFORMCTL_USER_PIN`) | PIV User PIN |
+| `--pin` | string | `""` (env `PLATFORMCTL_USER_PIN`) | PIV User PIN (`--method piv`) |
 | `--save-token` | bool | `false` | Persist the issued token to `--token-path` |
 | `--token-path` | string | `""` (env `PLATFORMCTL_TOKEN_PATH`) | Where to write the token; defaults to `~/.platformctl/session.token` |
 
-Auto-discovery order when `--method` is omitted: a client certificate at the
-default path, then attached FIDO2 devices, then PC/SC readers.
+When `--method` is omitted the CLI looks for a method:
+
+1. a client certificate — `--client-cert`, else `PLATFORMCTL_CLIENT_CERT`,
+   `XKMSCTL_CLIENT_CERT`, `QUICBAAS_CLIENT_CERT`, `QRDB_CLIENT_CERT`, else
+   `~/.platformctl/admin.pem`, else `~/.config/platformctl/admin.pem`. The first
+   file that exists selects `mtls`;
+2. otherwise an attached FIDO2 authenticator, and a certificate in the PIV slot.
+   One of the two is selected. When both are present the login fails and asks
+   for `--method`; when neither is, it fails with *"no auth method available"*.
+
+`--method mtls` searches for its certificate in the same order.
 
 ```bash
 # mTLS with an explicit certificate
 platformctl auth login --method mtls --client-cert ./client.pem --save-token
 
-# FIDO2, pinned to one enrolled factor
-platformctl auth login --method fido2 --factor 01HQ8RJ4 --rp-id platform.example.com
+# FIDO2, naming one of several connected authenticators
+platformctl auth login --method fido2 --device /dev/hidraw3
 
 # PIV, PIN from the environment rather than the command line
 PLATFORMCTL_USER_PIN=REPLACE_WITH_PIN \
-  platformctl auth login --method piv --reader "Example Reader 00 00" --slot 9a
+  platformctl auth login --method piv --reader pkcs11 --slot 9a
 ```
 
 Output (stdout, plain text):
 
 ```
-User:       alice (01HQ8RJ4XYZ)
+User:       alice (alice)
 Token:      <session token>
-Issued At:  2026-08-18T12:00:00Z
-Expires At: 2026-08-18T20:00:00Z
+Issued At:  2026-12-23T12:00:00Z
+Expires At: 2026-12-23T20:00:00Z
 Token saved to /home/<user>/.platformctl/session.token
 ```
+
+Both names on the `User` line are the subject that the server returned. The
+token file is written with mode 0600; a directory made for it has mode 0700.
 
 **The token is printed to stdout.** Redirect it, or use `--save-token` and read
 the file — do not leave it in a scrollback buffer on a shared terminal.
@@ -122,7 +130,7 @@ a Nitrokey, TouchID, Windows Hello, and any other CTAP2 / PIV-compliant device.
 
 ## 3. `platformctl auth factor`
 
-N-factor management. Five verbs.
+Manages the factors enrolled for a user.
 
 ### `auth factor list`
 
@@ -144,23 +152,38 @@ un-revoked factor shows `-`. With no enrolments it prints
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--type` | string | `""` | `mtls`, `fido2`, or `piv` |
+| `--type` | string | `""` | `mtls` or `piv` (**required**). `fido2` is refused, see below |
 | `--label` | string | `""` | Human-readable label (**required**) |
-| `--user` | string | `""` | Subject/user; defaults to the current authenticated user |
+| `--user` | string | `""` | Username or subject. A name is resolved to the user's id; empty leaves the user to the server |
 | `--tenant` | string | `""` | Tenant ID (optional) |
-| `--cert` | string | `""` | Certificate PEM path (`--type mtls`) |
-| `--device` | string | `""` | FIDO2 device id (`--type fido2`); defaults to the first connected |
-| `--reader` | string | `""` | PC/SC reader name (`--type piv`) |
+| `--cert` | string | `""` | Certificate PEM path (`--type mtls`, **required** there) |
+| `--device` | string | `""` | Accepted and not used, because `fido2` is refused |
+| `--reader` | string | `""` (`software`) | Name of the PIV backend on the server (`--type piv`) |
 | `--slot` | string | `9a` | PIV slot id (`--type piv`) |
 
 ```bash
-platformctl auth factor add --type fido2 --label "yubikey-5c-desk"
-platformctl auth factor add --type mtls  --label "laptop-cert" --cert ./client.pem
-platformctl auth factor add --type piv   --label "piv-badge" --reader "Example Reader 00 00" --slot 9a
+platformctl auth factor add --type mtls --label "laptop-cert" --cert ./client.pem
+platformctl auth factor add --type piv  --label "piv-badge" --reader pkcs11 --slot 9a
 ```
 
-`--label` is required by the service, not by cobra: omitting it fails at the
-server with an SDK error rather than at flag parsing.
+```
+Enrollment ID: 01HQ9ABCDEF
+Type:          mtls
+User:          alice
+Tenant:        platform
+Enrolled At:   2026-12-23T12:00:00Z
+Label:         laptop-cert
+```
+
+The `Tenant` line is left out when the server returns none.
+
+`--type`, `--label` and `--cert` are checked before anything is sent: an unknown
+type, an empty label and a missing certificate path each fail with their own
+error.
+
+**A FIDO2 factor is not enrolled here.** The WebAuthn registration ceremony
+enrolls it, so `--type fido2` returns *"FIDO2 factors are enrolled by the
+WebAuthn registration ceremony; use the platform WebAuthn registration flow"*.
 
 ### `auth factor remove <factor-id>`
 
@@ -175,15 +198,15 @@ platformctl auth factor remove 01HQ8RJ4XYZ
 Prints `OK`. Omitting the positional id returns
 `authsvc.ErrMissingFactorID{Op: "auth factor remove"}`.
 
-**Removing your last factor locks you out.** That is why `--force` exists and
-why it is not the default.
+**Removing your last factor locks you out**, so it needs `--force`.
 
 ### `auth factor rotate <factor-id>`
 
-Takes the same flag set as `add` — the flags describe the **new** factor.
+Takes the same flags as `add`, with the same checks. They describe the **new**
+factor, so a rotation to `fido2` is refused in the same way.
 
 ```bash
-platformctl auth factor rotate 01HQ8RJ4XYZ --type fido2 --label "yubikey-5c-desk-v2"
+platformctl auth factor rotate 01HQ8RJ4XYZ --type mtls --label "laptop-cert-v2" --cert ./client-v2.pem
 ```
 
 Output names both ids:
@@ -191,17 +214,16 @@ Output names both ids:
 ```
 Old factor revoked: 01HQ8RJ4XYZ
 New enrollment ID:  01HQ9ABCDEF
-Type:               fido2
+Type:               mtls
 ```
 
-Rotation revokes the old factor. If the new enrolment fails after the
-revocation, you are down one factor.
+The server replaces the old factor in one transaction.
 
 ### `auth factor relabel <factor-id>`
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--label` | string | `""` | New human-readable label |
+| `--label` | string | `""` | New human-readable label (**required**) |
 
 ```bash
 platformctl auth factor relabel 01HQ8RJ4XYZ --label "yubikey-5c-drawer"
@@ -213,8 +235,7 @@ Prints `OK`.
 
 ## 3b. `platformctl admin`
 
-> Code: `pkg/cli/commands/admin/` · Architecture:
-> [architecture.md §6b](architecture.md) · API: [api.md §2b](api.md).
+> Architecture: [architecture.md §6b](architecture.md) · API: [api.md §2b](api.md).
 
 Unlike `auth`, this group dials **platformd's REST API**, not go-quicbaas: the
 claim ceremony is a platform-owned trust boundary (architecture.md §6b.4).
@@ -227,14 +248,17 @@ platformctl admin claim-status   Report whether this node's admin identity is cl
 
 ### Flags (both verbs)
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `--api` | active context's server, else `https://127.0.0.1:8443` | Platform REST endpoint serving the ceremony |
-| `--bundle` | `/var/lib/trusted-platform/quicbaas/admin` | Directory holding `admin.crt` and `admin.key` |
-| `--ca` | active context's CA, else the host trust store | PEM bundle the platform's TLS certificate must chain to |
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--api` | string | active context's server, else `https://127.0.0.1:8443` | Platform REST endpoint serving the ceremony |
+| `--bundle` | string | `/var/lib/trusted-platform/quicbaas/admin` | Directory holding `admin.crt` and `admin.key` |
+| `--ca` | string | active context's CA, else the host trust store | PEM bundle the platform's TLS certificate must chain to |
 
-`claim` additionally takes `--console <url>` to control the URL printed in the
-finish instructions; it defaults to `--api`.
+`claim` takes one more:
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--console` | string | the resolved `--api` | Console base URL printed in the finish instructions |
 
 **The endpoint and its TLS settings come from the active context when the
 flags are unset**, so `platformctl admin claim` reaches the node every other
@@ -258,12 +282,9 @@ or https:// endpoint, and the claim ceremony is REST-only; pass --api with
 the node's REST endpoint
 ```
 
-This is the common shape rather than an exotic one — remote contexts default
-to gRPC, and `Context.ResolveProtocol` treats any server that does not begin
-`http://` or `https://` as gRPC. Bolting a scheme and an assumed REST port
-onto such an address could reach a *different service* on that host, and the
-ceremony hands a claim token to whatever answers. That is the same reason
-there is no `--insecure`. Pass `--api` explicitly; the context still supplies
+A server that does not begin with `http://` or `https://` is a gRPC address.
+Adding a scheme and an assumed REST port to it could reach a *different service*
+on that host, and the ceremony hands a claim token to whatever answers. Pass `--api` explicitly; the context still supplies
 the CA and server-name settings it holds.
 
 There is deliberately **no `--insecure`**. The ceremony hands a claim token to
@@ -307,10 +328,11 @@ state:          unclaimed
 
 | Condition | Error |
 |---|---|
-| `admin.crt` / `admin.key` missing or unparseable | `admin: cannot read "<path>"` |
-| Platform API unreachable | `admin: cannot reach the platform API at <endpoint>` |
-| Proof rejected, or ceremony already closed | `admin: the platform refused the claim (HTTP 403)` |
-| Node already claimed | `admin: "admin" has already been claimed; recovering it requires removing the enrolled factor through an authenticated admin session` |
+| `admin.crt` / `admin.key` missing | `admin: cannot read "<path>": <cause>` |
+| `admin.crt` / `admin.key` not usable | `admin: "<path>" is not usable credential material` |
+| Platform API unreachable | `admin: cannot reach the platform API at <endpoint>: <cause>` |
+| Proof rejected, or ceremony already closed | `admin: the platform refused the claim (HTTP 403): <reason>` |
+| Node already claimed | `admin: "admin" has already been claimed; to re-run the ceremony (for example after losing the enrolled authenticator) remove its remaining auth factor through an authenticated admin session first` |
 
 ---
 
@@ -322,8 +344,8 @@ platformctl credential list
 platformctl credential rotate
 ```
 
-**All three are unimplemented stubs.** Each accepts arbitrary arguments and
-returns `PendingCredentialBackendError`:
+**All three are unimplemented stubs.** Each takes no flags, accepts any
+arguments and returns `PendingCredentialBackendError`:
 
 ```
 <verb> is not yet wired to the SDK CredentialService
@@ -331,8 +353,7 @@ returns `PendingCredentialBackendError`:
 
 for example `credential submit is not yet wired to the SDK CredentialService`.
 
-They exist so the command tree matches the locked surface and so an operator
-gets a clear refusal instead of `unknown command`. Verified 2026-08-18.
+There is no `retrieve`, `versions`, `delete` or `gc` verb.
 
 ---
 
@@ -341,37 +362,15 @@ gets a clear refusal instead of `unknown command`. Verified 2026-08-18.
 | Situation | Behaviour |
 |---|---|
 | Success | Exit `0`, plain text on stdout |
-| Any handler error | Exit non-zero, cobra renders the error; `SilenceUsage` is **not** set on these commands, so usage is printed too |
-| Missing positional factor id | `authsvc.ErrMissingFactorID` |
+| Any error | Non-zero exit; `Error: <message>` on stderr, with no usage text |
+| Missing positional factor id | `ErrMissingFactorID`, before anything is dialled |
 | Unimplemented `credential` verb | `PendingCredentialBackendError` |
 
-`--output json` / `--output yaml` are accepted as persistent flags and **ignored
-by every verb in this group** — the handlers write directly to `os.Stdout`.
-Scripts must parse the text, or use the SDK.
+Scripts must parse the text, or use the [SDK](engineering.md).
 
 ---
 
-## 6. Divergences from the locked surface
-
-Both are defects raised against the locked-surface document, per
-`conventions/feature-docs.md` §4 — recorded, not resolved by writing the local
-variant down as the standard.
-
-1. **`credential` is missing four verbs.** The locked surface defines
-   `submit | list | rotate | retrieve | versions | delete | gc`; the code
-   registers only `submit | list | rotate`, and all three are stubs.
-
-2. **CLI parity suite.** Every verb here should have a matching
-   `CommandDefinition`. **This repository defines no `CommandDefinition` type**
-   (grepped repo-wide, 2026-08-18), so the requirement is unmet repo-wide, not
-   only for `auth`.
-
-Not a divergence, worth stating: `auth` matches the locked surface exactly
-(`login`, `factor list|add|remove|rotate|relabel`).
-
----
-
-## 7. Related
+## 6. Related
 
 - [architecture.md](architecture.md) · [engineering.md](engineering.md) · [api.md](api.md) · [user.md](user.md)
 - [`docs/daemon/cli.md`](../daemon/cli.md) §2 — the persistent flag set
