@@ -72,6 +72,11 @@ type DeviceResponse struct {
 	// arrived from (#226). Read-only: the server records it from the
 	// connection, never from a body, so DeviceRequest has no such field.
 	LastHeartbeatAddr string `json:"last_heartbeat_addr,omitempty"`
+	// Hostname is the name the server holds for the device. Read-only: a
+	// device request does not carry it.
+	Hostname string `json:"hostname,omitempty"`
+	// NetworkPortID is the network port the device is attached to.
+	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
 // DeviceListResponse represents a paginated list of devices
