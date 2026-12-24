@@ -1,6 +1,6 @@
 # BMC — Using It
 
-> **Status: NORMATIVE** · Scope: operator tasks for `platformctl bmc` and the BMC REST surface · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: operator tasks for `platformctl bmc` and the BMC REST surface · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -49,15 +49,21 @@ defaults and putting them under the platform's control.
 |---|---|---|
 | Selected by | `--server-url` + `--profile-id`, or the `platformctl` context | `--bmc-host` |
 | Credentials from | The device profile | `--bmc-user` + `--bmc-pass-file` |
-| Audit log | Yes | **No** |
+| Access check | `bmc:*` scopes on your platform identity | The BMC's own account only |
 | Persistence | Yes | **No** |
 | Use it for | Everyday operations | Bootstrap, one-off recovery, hardware you have not enrolled yet |
 
-**You cannot mix them.** Passing both flag sets is rejected outright, and so is
-passing neither. Nothing is inferred.
+**Do not mix them.** The power, boot-device, virtual-media, sensor and
+system-info commands reject both flag sets together, and reject neither. The
+`cert` and `user` commands run standalone whenever `--bmc-host` is set.
 
-Two commands are standalone-only: `bmc console` and `bmc mac`. One is
-daemon-only: `bmc provision`, plus `bmc enroll` and `bmc cert restore`.
+Two commands are standalone-only: `bmc console` and `bmc mac`. Three are
+daemon-only: `bmc provision`, `bmc enroll` and `bmc cert restore`.
+
+The commands that take `--server-url` identify you by a client certificate:
+pass `--client-cert`, `--client-key` and `--ca-cert`, or set
+`PLATFORM_CLIENT_CERT`, `PLATFORM_CLIENT_KEY` and `PLATFORM_CA_CERT`. The
+examples below assume the environment variables are set.
 
 ---
 
@@ -79,8 +85,8 @@ it:
 BMC TLS certificate at bmc.example.com:443:
   Subject:    CN=...
   Issuer:     CN=...
-  Not After:  2027-01-15T10:30:00Z
-  SPKI pin:   3f2a...c91d
+  Not After:  <expiry>
+  SPKI pin:   <spki-sha256-hex>
 
 Do you trust this certificate? [yes/no]:
 ```
@@ -93,7 +99,7 @@ it:
 platformctl bmc power-status \
     --bmc-host bmc.example.com --bmc-user ADMIN \
     --bmc-pass-file "$XDG_CONFIG_HOME/platform/bmc.pass" \
-    --bmc-pin 3f2a...c91d
+    --bmc-pin <spki-sha256-hex>
 ```
 
 The same command with no terminal and no pin fails rather than trusting
@@ -103,7 +109,7 @@ Learn what the machine is:
 
 ```bash
 platformctl bmc system-info --bmc-host bmc.example.com --bmc-user ADMIN \
-    --bmc-pass-file "$XDG_CONFIG_HOME/platform/bmc.pass" --bmc-pin 3f2a...c91d
+    --bmc-pass-file "$XDG_CONFIG_HOME/platform/bmc.pass" --bmc-pin <spki-sha256-hex>
 
 platformctl bmc mac --bmc-host bmc.example.com --bmc-user ADMIN \
     --bmc-pass-file "$XDG_CONFIG_HOME/platform/bmc.pass" --output json
@@ -156,13 +162,14 @@ platformctl bmc media-status --server-url https://platform.example.com:8443 --pr
 Three things people get wrong here.
 
 **`--device` takes a short list, and it is not the same list the API takes.**
-The CLI accepts `pxe`, `disk`, `cdrom` and `bios`. It will refuse
-`virtual_media` and `none`, which the API does accept. To clear a boot override
-you need REST, gRPC or MCP, not the CLI.
+Through the daemon, use `pxe`, `disk` or `cdrom`. The command also lets `bios`
+through, but the daemon refuses it, and it refuses `virtual_media` and `none`,
+which the API accepts. To clear a boot override with `none`, use standalone
+mode, REST, gRPC or MCP.
 
-**`--persistent` is advisory on some hardware.** On Supermicro boards the
-platform always requests a *continuous* override regardless of the flag, because
-that firmware erases a one-shot override before the BIOS reads it — the node
+**`--persistent` is advisory on some hardware.** On Supermicro boards and the
+VeloCloud EDGE840 the platform always requests a *continuous* override
+regardless of the flag, because that firmware erases a one-shot override before the BIOS reads it — the node
 would boot from disk and you would watch an install that never started. The
 bootstrap orchestrator clears the override explicitly when it finishes; if you
 set one by hand, clear it by hand.
@@ -184,7 +191,7 @@ platformctl bmc unmount-iso --server-url https://platform.example.com:8443 --pro
 platformctl bmc console \
     --bmc-host bmc.example.com --bmc-user ADMIN \
     --bmc-pass-file "$XDG_CONFIG_HOME/platform/bmc.pass" \
-    --bmc-protocol ipmi --bmc-pin 3f2a...c91d
+    --bmc-protocol ipmi
 ```
 
 `Ctrl+]` disconnects. Your terminal is in raw mode until then, so `Ctrl+C` goes
@@ -341,6 +348,11 @@ If a slot matters — some hardware reserves slots 1 and 2 — `create` takes
 `--slot`; `0` lets the BMC assign one. `--channel` defaults to `1`, the usual
 dedicated-NIC LAN channel.
 
+To disable an account without deleting it, use the API:
+`POST /api/v1/bmc/{profileID}/users/{slot}/disable`, and `/enable` to turn it
+on again. The platform refuses to disable the account it uses itself. There is
+no `platformctl` command for this.
+
 ---
 
 ## Adding hardware the platform has not seen before
@@ -352,8 +364,8 @@ certificate upload is rejected — the fix is usually one entry in that table
 rather than a code change. Confirm the symptom first with the per-run overrides
 (`--sol-instance`, an explicit `backend:` in config), then ask for the entry.
 
-Supermicro, Dell, HPE, Aspeed-based boards, and the VeloCloud EDGE840 already
-have entries. Anything else falls back to conservative standards-compliant
+Supermicro, Dell, HPE, Aspeed-based boards, the VeloCloud EDGE840 and Raspberry
+Pi already have entries. Anything else falls back to conservative standards-compliant
 defaults, which is correct for most modern server hardware and wrong for X10-era
 Supermicro.
 
@@ -414,10 +426,13 @@ Supply `--bmc-pin` (get it from `bmc cert get` on a terminal) or
 not read until it is.
 
 **Everything returns HTTP 500 with a message about the BMC.**
-The REST layer maps every failure that is not "profile not found" to `500`, so a
-powered-off BMC, an unreachable one, and a wrong password all look the same by
-status code. Read the `error` string in the response body — it carries the real
+A powered-off BMC, an unreachable one, and a wrong password all return `500`, so
+they look the same by status code. Read the `error` string in the response body — it carries the real
 cause.
+
+**HTTP 403 on a BMC route.**
+Your identity does not hold the scope the operation needs, or does not belong to
+the system tenant. See [api.md](api.md) §8 for the scope of each operation.
 
 **HTTP 404 on every operation for a profile that exists.**
 `404` also covers "the profile has no BMC section" and "the daemon has no device
@@ -451,11 +466,12 @@ invalidated when a profile changes. Restart `platformd`.
 
 ## Things worth knowing before you rely on them
 
-**BMC operations are not scope-checked on REST.** Any valid platform token can
-power off a node, mount an installer, replace a BMC certificate, or create a BMC
-administrator through the REST routes. gRPC, QUIC and MCP check the `bmc:*` scopes.
-Treat platform tokens that can reach the BMC REST API as equivalent to physical
-access, and restrict who holds them. Recorded in [api.md](api.md) §8.
+**Every BMC operation needs a scope.** `bmc:read` observes, `bmc:write` powers on
+and sets the boot device, `bmc:power` powers off, resets and cycles, `bmc:media`
+mounts images, and `bmc:admin` changes certificates and accounts, enrolls and
+provisions. REST, gRPC, QUIC and MCP check the same scopes. `bmc:media`,
+`bmc:power` and `bmc:admin` are close to physical access, so restrict who holds
+them. The full table is in [api.md](api.md) §8.
 
 **`--transport embedded` reaches only the SDK-path verbs** (`cert`, `enroll`,
 `user`), through a `platformd` hosted in the `platformctl` process. If you need
@@ -467,7 +483,8 @@ arguments carry the password, and `platform_bmc_replace_web_certificate`, whose
 arguments carry the private key. Grant `bmc:admin` to an AI or MCP client only
 if it should hold those.
 
-**Standalone mode leaves no trace.** No audit record, no persisted state.
+**Standalone mode leaves no trace in the platform.** No audit log, no persisted
+state.
 Use it for bootstrap and recovery, not as a habit.
 
 ---
