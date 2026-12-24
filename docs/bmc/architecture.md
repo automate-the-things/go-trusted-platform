@@ -281,6 +281,14 @@ see [engineering.md](engineering.md) §6.
      tags. Config values use `kms://` references, not literals.
    - At rest, credentials live in the QuicBaaS secrets service via
      `credentials.QuicBaaSStore` at path `bmc/<name>`, versioned.
+   - A daemon profile operation, and both enrollment entry points (REST and
+     gRPC) with restore, connect with the account stored under the profile's
+     BMC address (`bmc/<address>`, the name enrollment stores it under) when
+     there is one, and with the profile's own `username`/`password` when there
+     is none. When the secrets service cannot answer, the lookup fails
+     (`ErrProfileLookup`); it never falls back to the profile's password,
+     which can be an old one. A daemon with no secrets service uses the
+     profile's account.
    - `--bmc-pass-file` is rejected unless the file mode is `0600` or stricter
      (`ErrBMCInsecurePasswordFile`).
 2. **The BMC's TLS identity is a trust boundary.** Until enrollment runs, the

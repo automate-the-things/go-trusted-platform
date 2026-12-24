@@ -118,7 +118,7 @@ tpm:
 
 certificate-authority:
   acme-server: https://localhost:8443/api/v1
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: false
   default-validity: 365
@@ -128,6 +128,7 @@ certificate-authority:
   quantum-safe: false
   identity:
     - 
+      max-path-length: 1
       keystores:
         software:
           platform-policy: true
@@ -243,6 +244,7 @@ certificate-authority:
           - root@localhost.localdomain
 
     - # Intermediate Certificate Authority
+      max-path-length-zero: true
       keystores:
         software:
           platform-policy: true
