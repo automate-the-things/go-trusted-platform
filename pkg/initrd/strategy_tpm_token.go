@@ -28,10 +28,9 @@ const tpmTokenType = "systemd-tpm2"
 // opened for the systemd-tpm2 token.
 var ErrTPMTokenUnsealerUnavailable = errors.New("initrd: no TPM unsealer for the systemd-tpm2 token")
 
-// TokenUnsealer unseals the passphrase a systemd-tpm2 token carries. The
-// default is the go-xkms TPM sealer; SetUnsealer replaces it (tests, or a
-// caller holding its own TPM session).
-type TokenUnsealer interface {
+// tokenUnsealer unseals the passphrase a systemd-tpm2 token carries: the
+// go-xkms TPM sealer, or a fake in tests.
+type tokenUnsealer interface {
 	Unseal(ctx context.Context, token *luks.Token) ([]byte, error)
 }
 
@@ -41,7 +40,7 @@ type TokenUnsealer interface {
 type TPMTokenStrategy struct {
 	platform *Platform
 	logger   *logging.Logger
-	unsealer TokenUnsealer
+	unsealer tokenUnsealer
 	priority int
 	// sealPending reports that the firstboot seal is not yet confirmed
 	// (installer.luks still on the ESP). Only a TPM-PCR unlock confirms it
@@ -126,10 +125,6 @@ func (s *TPMTokenStrategy) Name() string { return StrategyNameTPMToken }
 
 // Priority runs the token strategy ahead of the ESP TPM strategies.
 func (s *TPMTokenStrategy) Priority() int { return s.priority }
-
-// SetUnsealer replaces the TPM unsealer. A nil unsealer makes CanUnlock
-// false, so the chain moves on to the next strategy.
-func (s *TPMTokenStrategy) SetUnsealer(u TokenUnsealer) { s.unsealer = u }
 
 type tpmTokenSlot struct {
 	slot  int
@@ -266,7 +261,7 @@ func (u *xkmsTokenUnsealer) Unseal(ctx context.Context, token *luks.Token) ([]by
 // newTokenUnsealer opens the go-xkms sealer over opener (the platform's TPM,
 // or the SDK default device when the platform has none), or returns nil
 // when it cannot be built.
-func newTokenUnsealer(logger *logging.Logger, opener xkmsluks.TPMOpener) TokenUnsealer {
+func newTokenUnsealer(logger *logging.Logger, opener xkmsluks.TPMOpener) tokenUnsealer {
 	sealer, err := xkmsluks.NewTPMSealer(logger.Slog(), opener)
 	if err != nil {
 		logger.Debugf("TPM token: sealer unavailable: %v", err)
