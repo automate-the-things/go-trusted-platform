@@ -937,8 +937,11 @@ On this model `nbd_install_target` (`nbdInstallTargetFunction`) sets
 with no local disk does not stop at "No suitable installation disk found". It
 matches only the whole word `platform_boot_model=diskless-nbd`; every other
 node installs onto the `disk.device` of its configuration
-(`configuredDiskFunction`), stops when that is not a block device, and scans
-its disks only when `disk.device` is empty. The installer validates the rest of
+(`installDiskSelection`). The script reads it with `platformctl install
+configured-disk`, which loads the file as `install system` does
+(`loadUnifiedConfig`), so both name the same disk. It stops when the
+configuration cannot be read or the disk is not a block device, and scans its
+disks only when `disk.device` is empty. The installer validates the rest of
 the line (`checkBootModel`) and checks the attachment (`useNBDTarget`).
 
 The attach itself is `initrd.AttachNBDOverlay` ([above](#the-overlay-attach)),

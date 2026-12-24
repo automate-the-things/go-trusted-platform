@@ -1788,6 +1788,10 @@ command platformctl init
 command platformctl install
   flag --help -h bool default="false"
 
+command platformctl install configured-disk
+  flag --config string default="/etc/platformd/install.yaml"
+  flag --help -h bool default="false"
+
 command platformctl install system
   flag --automated bool default="false"
   flag --ca-bundle string default=""
