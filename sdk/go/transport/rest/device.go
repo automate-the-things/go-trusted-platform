@@ -74,6 +74,7 @@ func init() {
 	restResponseDecoders[platformv1.DeviceService_ListDevices_FullMethodName] = decodeDeviceList
 	restResponseDecoders[platformv1.DeviceService_ListProfiles_FullMethodName] = decodeProfileList
 	restResponseDecoders[platformv1.DeviceService_ActivateDevice_FullMethodName] = decodeActivation
+	restResponseDecoders[platformv1.DeviceService_BootDelivery_FullMethodName] = decodeBootDelivery
 }
 
 // profileRequestOptions encodes a DeviceProfile under its proto field
@@ -317,6 +318,28 @@ func decodeActivation(raw []byte, reply interface{}) error {
 	}
 	out.Status = &platformv1.Status{Success: true}
 	return nil
+}
+
+// decodeBootDelivery decodes the boot delivery. The server names two fields
+// of a network useDHCP and staticIP, which protojson does not know.
+func decodeBootDelivery(raw []byte, reply interface{}) error {
+	out, ok := reply.(*platformv1.BootDeliveryResponse)
+	if !ok {
+		return ErrUnexpectedReplyType{Method: platformv1.DeviceService_BootDelivery_FullMethodName}
+	}
+	return decodeRewritten(raw, func(delivery map[string]any) error {
+		profile, _ := delivery["profile"].(map[string]any)
+		for _, name := range []string{"admittedNetwork", "provisioningNetwork"} {
+			network, _ := profile[name].(map[string]any)
+			for from, to := range map[string]string{"useDHCP": "use_dhcp", "staticIP": "static_ip"} {
+				if value, present := network[from]; present {
+					network[to] = value
+					delete(network, from)
+				}
+			}
+		}
+		return nil
+	}, out)
 }
 
 // decodeRewritten decodes a JSON object, applies rewrite to it and decodes
