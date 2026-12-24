@@ -460,6 +460,9 @@ issuer + serial against its keyring.
    are written, so `KeysExist()` is always false and `GenerateAll` regenerates
    every call. Per-key `generateKey` deletes any existing key of the same CN
    first, so this is a *replace*, not a duplicate.
+   With `ExportKeys: true`, an incomplete set whose `KeysDir` already holds
+   `PK.key`, `KEK.key` or `DB.key` is refused, so an existing private key is
+   never overwritten. A generation that fails removes the files it exported.
 7. **`GetSigner` never returns an exported key.** It always resolves through
    `xkmssdk.ServiceKey`, so in remote mode `Sign` round-trips only the digest.
 8. **The module-signing key is never silently regenerated.**
