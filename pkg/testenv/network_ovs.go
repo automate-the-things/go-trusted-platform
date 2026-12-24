@@ -437,7 +437,7 @@ func (n *OVSIsolatedNetwork) setupNAT() error {
 	// Also try nftables if available (some systems use nft even when iptables-legacy is present)
 	if _, err := exec.LookPath("nft"); err == nil {
 		fmt.Printf("[OVS] Adding nftables rules as fallback...\n")
-		n.setupNFTablesNAT(subnet, bridge)
+		addNFTRules("OVS", subnet, bridge)
 	}
 
 	// Verify the rules were added
@@ -454,49 +454,6 @@ func (n *OVSIsolatedNetwork) setupNAT() error {
 
 	fmt.Printf("[OVS] NAT rules setup complete\n")
 	return nil
-}
-
-// setupNFTablesNAT adds nftables rules as a fallback for systems where iptables-legacy
-// doesn't work properly (e.g., systems with nftables as the primary firewall)
-func (n *OVSIsolatedNetwork) setupNFTablesNAT(subnet, bridge string) {
-	// Create the nat table and chains if they don't exist
-	nftCmds := [][]string{
-		{"add", "table", "ip", "nat"},
-		{"add", "chain", "ip", "nat", "postrouting", "{", "type", "nat", "hook", "postrouting", "priority", "100", ";", "}"},
-		{"add", "table", "ip", "filter"},
-		{"add", "chain", "ip", "filter", "forward", "{", "type", "filter", "hook", "forward", "priority", "0", ";", "}"},
-	}
-
-	for _, args := range nftCmds {
-		cmd := exec.Command("nft", args...)
-		cmd.Run() // Ignore errors - tables/chains may already exist
-	}
-
-	// Add MASQUERADE rule
-	masqRule := fmt.Sprintf("add rule ip nat postrouting ip saddr %s oifname != %q masquerade", subnet, bridge)
-	cmd := exec.Command("nft", masqRule)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		fmt.Printf("[OVS] nft masquerade rule (may already exist): %v: %s\n", err, string(output))
-	}
-
-	// Add forward rules
-	fwdRules := []string{
-		fmt.Sprintf("add rule ip filter forward iifname %q accept", bridge),
-		fmt.Sprintf("add rule ip filter forward oifname %q ct state related,established accept", bridge),
-	}
-
-	for _, rule := range fwdRules {
-		cmd := exec.Command("nft", rule)
-		if output, err := cmd.CombinedOutput(); err != nil {
-			fmt.Printf("[OVS] nft forward rule (may already exist): %v: %s\n", err, string(output))
-		}
-	}
-
-	// Show nftables rules for verification
-	fmt.Printf("[OVS] nftables nat rules:\n")
-	if output, err := exec.Command("nft", "list", "table", "ip", "nat").CombinedOutput(); err == nil {
-		fmt.Printf("%s\n", string(output))
-	}
 }
 
 // disableTapOffload disables checksum offloading on a TAP device
@@ -532,6 +489,9 @@ func (n *OVSIsolatedNetwork) Cleanup() error {
 		"-i", bridge, "!", "-o", bridge, "-j", "ACCEPT").Run()
 	exec.Command(iptablesCmd, "-D", "FORWARD",
 		"-o", bridge, "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT").Run()
+
+	// Remove the nftables rules setupNAT added
+	removeNFTRules(bridge)
 
 	// Remove server TAP from OVS and delete
 	if n.serverTap != "" {
