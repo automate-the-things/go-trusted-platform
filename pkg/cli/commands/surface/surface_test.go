@@ -557,9 +557,19 @@ type printedResult struct {
 
 type mapLiteral struct {
 	keys     []string
-	types    []types.Type
-	optional []bool // a key set only under a condition
-	from     string // the function that returns the map, if not a literal
+	vals     [][]mapValue // the values a key can have, one per assignment that reaches the print
+	optional []bool       // a key not set on every path to the print
+	from     string       // the function that returns the map, if not a literal
+	open     bool         // filled through a pointer, by a decoder: its keys are not in the code
+}
+
+// mapValue is a value assigned to a key of a map, or an element of a list
+// that is.
+type mapValue struct {
+	pos   token.Pos
+	typ   types.Type
+	lit   *mapLiteral // the keys, when it is a map mapOf follows
+	elems []mapValue  // the elements, when it is a list elemsOf follows
 }
 
 type jsonSurface struct {
@@ -744,7 +754,8 @@ func marshalerOf(d *ast.FuncDecl, fn *types.Func, info *types.Info) (string, typ
 func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	defs := map[*types.Var][]ast.Expr{}
 	tuples := map[*types.Var]tupleDef{}
-	sets := map[*types.Var][]mapSet{}
+	elems := map[*types.Var][]ast.Expr{}
+	var bodies []ast.Node // the declared functions and the function literals
 	funcs := map[string]funcSource{}
 	marshalers := map[string]types.Type{}
 	var badMarshalers []string
@@ -752,18 +763,20 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	for _, p := range pkgs {
 		info := p.info
 		for _, f := range p.files {
-			var stack []ast.Node
 			ast.Inspect(f, func(n ast.Node) bool {
-				if n == nil {
-					stack = stack[:len(stack)-1]
-					return true
-				}
-				stack = append(stack, n)
 				switch n := n.(type) {
+				case *ast.FuncDecl, *ast.FuncLit:
+					bodies = append(bodies, n)
 				case *ast.AssignStmt:
-					recordMapSets(info, n, stack, sets)
 					if len(n.Lhs) == len(n.Rhs) {
 						for i, l := range n.Lhs {
+							if ix, ok := ast.Unparen(l).(*ast.IndexExpr); ok {
+								if id, ok := ast.Unparen(ix.X).(*ast.Ident); ok {
+									if v, ok := info.Uses[id].(*types.Var); ok {
+										elems[v] = append(elems[v], n.Rhs[i])
+									}
+								}
+							}
 							if id, ok := l.(*ast.Ident); ok {
 								if v, ok := info.ObjectOf(id).(*types.Var); ok {
 									defs[v] = append(defs[v], n.Rhs[i])
@@ -825,7 +838,7 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	r := &printResolver{
 		fset:       fset,
 		defs:       defs,
-		maps:       &mapSources{defs: defs, sets: sets, funcs: funcs},
+		maps:       &mapSources{defs: defs, elems: elems, funcs: funcs, bodies: bodies},
 		tuples:     tuples,
 		sinks:      map[string]map[int]string{cliPrinterPrint: {0: ""}, cliBaseOutput: {0: ""}},
 		results:    map[string]map[[2]int]string{},
@@ -881,7 +894,7 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 				}
 				inner := c
 				inner.lit = lit
-				for _, ret := range returnsOf(lit) {
+				for _, ret := range returnsOf(lit.Body) {
 					if pr[1] < len(ret.Results) && len(ret.Results) > 1 {
 						r.resolve(inner, ret.Results[pr[1]], 0, kind)
 					}
@@ -1106,11 +1119,11 @@ func litParamIndex(lit *ast.FuncLit, info *types.Info, v *types.Var) int {
 	return -1
 }
 
-// returnsOf lists the return statements of a function literal, not of the
+// returnsOf lists the return statements of a function body, not of the
 // literals inside it.
-func returnsOf(lit *ast.FuncLit) []*ast.ReturnStmt {
+func returnsOf(body *ast.BlockStmt) []*ast.ReturnStmt {
 	var out []*ast.ReturnStmt
-	ast.Inspect(lit.Body, func(n ast.Node) bool {
+	ast.Inspect(body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false
@@ -1167,23 +1180,42 @@ func encoderWriters(c callSite, defs map[*types.Var][]ast.Expr) []ast.Expr {
 	return out
 }
 
-// isOsStdout reports whether e is os.Stdout, directly or through a
-// variable assigned it.
-func isOsStdout(info *types.Info, defs map[*types.Var][]ast.Expr, e ast.Expr, depth int) bool {
-	switch e := ast.Unparen(e).(type) {
-	case *ast.SelectorExpr:
-		v, ok := info.Uses[e.Sel].(*types.Var)
-		return ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stdout"
-	case *ast.Ident:
-		if v, ok := info.Uses[e].(*types.Var); ok && depth < 8 {
-			for _, x := range defs[v] {
-				if isOsStdout(info, defs, x, depth+1) {
-					return true
-				}
-			}
+// isOsStdout reports whether e names os.Stdout.
+func isOsStdout(info *types.Info, e ast.Expr) bool {
+	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	v, ok := info.Uses[sel.Sel].(*types.Var)
+	return ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stdout"
+}
+
+// writerOrigins follows a writer through the variables assigned it: whether
+// it can be os.Stdout, and the variables it can come from.
+func writerOrigins(info *types.Info, defs map[*types.Var][]ast.Expr, w ast.Expr) (bool, []*types.Var) {
+	stdout := false
+	var vars []*types.Var
+	var walk func(e ast.Expr)
+	walk = func(e ast.Expr) {
+		if isOsStdout(info, e) {
+			stdout = true
+			return
+		}
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		if !ok {
+			return
+		}
+		v, ok := info.Uses[id].(*types.Var)
+		if !ok || slices.Contains(vars, v) {
+			return
+		}
+		vars = append(vars, v)
+		for _, x := range defs[v] {
+			walk(x)
 		}
 	}
-	return false
+	walk(w)
+	return stdout, vars
 }
 
 // writerUse is a value written as JSON to a writer: arg, evaluated in the
@@ -1194,26 +1226,26 @@ type writerUse struct {
 }
 
 // writeTo records that use is written to the writer w, an argument of the
-// call c: printed when w is os.Stdout, and written to the writer
-// parameter of c's function when w is one, which its callers decide.
+// call c: printed when w can be os.Stdout, and written to each writer
+// parameter of c's function w can come from, which its callers decide.
 func (r *printResolver) writeTo(c callSite, w ast.Expr, use writerUse) {
 	info := c.pkg.info
-	if isOsStdout(info, r.defs, w, 0) {
+	stdout, vars := writerOrigins(info, r.defs, w)
+	if stdout {
 		r.resolve(use.site, use.arg, 0, "")
-		return
 	}
-	id, ok := ast.Unparen(w).(*ast.Ident)
-	if !ok || c.fn == nil {
-		return
+	for _, v := range vars {
+		if c.lit != nil && litParamIndex(c.lit, info, v) >= 0 {
+			continue
+		}
+		if wi := paramIndex(c.fn, v); wi >= 0 {
+			r.writesParam(c, wi, use)
+		}
 	}
-	v, ok := info.Uses[id].(*types.Var)
-	if !ok || (c.lit != nil && litParamIndex(c.lit, info, v) >= 0) {
-		return
-	}
-	wi := paramIndex(c.fn, v)
-	if wi < 0 {
-		return
-	}
+}
+
+// writesParam records that c's function writes use to its parameter wi.
+func (r *printResolver) writesParam(c callSite, wi int, use writerUse) {
 	key := funcKey(c.fn)
 	seen := fmt.Sprintf("%s %d %d", key, wi, use.arg.Pos())
 	if r.writerSeen[seen] {
@@ -1277,7 +1309,7 @@ func (a *jsonSurface) add(fset *token.FileSet, c callSite, e ast.Expr, t types.T
 	if kind == kindProto {
 		name = "proto3 JSON of " + name
 		r.proto = true
-	} else if lit, fail := mapLiteralOf(e, c.pkg.info, maps); lit != nil {
+	} else if lit, fail := mapLiteralOf(e, c.pkg.info, maps); lit != nil && !lit.open {
 		key := c.pkg.path + " " + c.fnName
 		name = "map literal in " + c.fnName
 		if lit.from != "" {
@@ -1304,14 +1336,6 @@ func mapLiteralOf(e ast.Expr, info *types.Info, m *mapSources) (*mapLiteral, str
 	return m.mapOf(e, info, 0)
 }
 
-// mapSet is an assignment m[key] = value to a map variable.
-type mapSet struct {
-	key      string
-	dynamic  bool // the key is not a constant
-	typ      types.Type
-	optional bool // under an if, switch or loop the map's declaration is not in
-}
-
 // funcSource is the declaration of a function of a scanned package.
 type funcSource struct {
 	decl *ast.FuncDecl
@@ -1319,58 +1343,18 @@ type funcSource struct {
 }
 
 // mapSources is what mapLiteralOf follows: the assignments of variables,
-// the constant-key assignments to map variables, and the declared
-// functions of the scanned packages.
+// and the functions of the scanned packages.
 type mapSources struct {
-	defs  map[*types.Var][]ast.Expr
-	sets  map[*types.Var][]mapSet
-	funcs map[string]funcSource
-}
-
-// recordMapSets records the assignments to an element of a map variable.
-func recordMapSets(info *types.Info, n *ast.AssignStmt, stack []ast.Node, sets map[*types.Var][]mapSet) {
-	if n.Tok != token.ASSIGN || len(n.Lhs) != len(n.Rhs) {
-		return
-	}
-	for i, l := range n.Lhs {
-		ix, ok := ast.Unparen(l).(*ast.IndexExpr)
-		if !ok {
-			continue
-		}
-		id, ok := ast.Unparen(ix.X).(*ast.Ident)
-		if !ok {
-			continue
-		}
-		v, ok := info.Uses[id].(*types.Var)
-		if !ok {
-			continue
-		}
-		if _, ok := v.Type().Underlying().(*types.Map); !ok {
-			continue
-		}
-		set := mapSet{typ: info.TypeOf(n.Rhs[i])}
-		if tv := info.Types[ix.Index]; tv.Value != nil && tv.Value.Kind() == constant.String {
-			set.key = constant.StringVal(tv.Value)
-		} else {
-			set.dynamic = true
-		}
-		for _, s := range stack {
-			switch s.(type) {
-			case *ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.ForStmt, *ast.RangeStmt:
-				if s.Pos() > v.Pos() {
-					set.optional = true
-				}
-			}
-		}
-		sets[v] = append(sets[v], set)
-	}
+	defs   map[*types.Var][]ast.Expr
+	elems  map[*types.Var][]ast.Expr // the values assigned to elements of a variable
+	funcs  map[string]funcSource
+	bodies []ast.Node // *ast.FuncDecl and *ast.FuncLit
 }
 
 // mapOf returns the keys of a map with string keys that e evaluates to: a
-// composite literal, a variable assigned once a literal, a make or a call,
-// with the constant-key assignments to it, or the result of a function of
-// a scanned package. It returns a reason when it follows a map whose keys
-// it cannot name, and neither when e is no map it follows.
+// composite literal, a make, a variable (see mapFlow), or the result of a
+// function of a scanned package. It returns a reason when it follows a map
+// whose keys it cannot name, and neither when e is no map it follows.
 func (m *mapSources) mapOf(e ast.Expr, info *types.Info, depth int) (*mapLiteral, string) {
 	if depth > 8 {
 		return nil, "nested too deep"
@@ -1384,122 +1368,658 @@ func (m *mapSources) mapOf(e ast.Expr, info *types.Info, depth int) (*mapLiteral
 	}
 	switch x := e.(type) {
 	case *ast.CompositeLit:
-		return compositeKeys(x, info), ""
+		return m.compositeKeys(x, info, depth), ""
 	case *ast.Ident:
 		v, ok := info.Uses[x].(*types.Var)
-		if !ok || len(m.defs[v]) != 1 {
+		if !ok {
 			return nil, ""
 		}
-		var lit *mapLiteral
-		var fail string
-		switch d := ast.Unparen(m.defs[v][0]).(type) {
-		case *ast.CompositeLit:
-			lit = compositeKeys(d, info)
-		case *ast.CallExpr:
-			if b, ok := calledObject(d, info).(*types.Builtin); ok && b.Name() == "make" {
-				lit = &mapLiteral{}
-			} else {
-				lit, fail = m.mapOf(d, info, depth+1)
-			}
-		}
-		if lit == nil {
-			return nil, fail
-		}
-		return m.withSets(lit, v)
+		st := m.varAt(v, x, info, depth+1)
+		return st.lit, st.fail
 	case *ast.CallExpr:
-		fn, ok := calledObject(x, info).(*types.Func)
-		if !ok {
-			return nil, ""
+		if b, ok := calledObject(x, info).(*types.Builtin); ok && b.Name() == "make" {
+			return &mapLiteral{}, ""
 		}
-		src, ok := m.funcs[funcKey(fn)]
-		if !ok {
-			return nil, ""
-		}
-		if sig, _ := fn.Type().(*types.Signature); sig == nil || sig.Results().Len() != 1 {
-			return nil, ""
-		}
-		lit, fail := m.returned(src, depth+1)
-		if lit == nil {
-			return nil, "the map " + funcDisplay(fn) + " returns: " + fail
-		}
-		lit.from = funcDisplay(fn)
-		return lit, ""
+		return m.callResult(x, 0, info, depth)
 	}
 	return nil, ""
 }
 
-// withSets adds to lit the keys assigned to the map variable v.
-func (m *mapSources) withSets(lit *mapLiteral, v *types.Var) (*mapLiteral, string) {
-	for _, s := range m.sets[v] {
-		if s.dynamic {
-			return nil, "an element of " + v.Name() + " is set with a key that is not a constant"
-		}
-		if i := slices.Index(lit.keys, s.key); i >= 0 {
-			lit.optional[i] = lit.optional[i] && s.optional
-			continue
-		}
-		lit.keys = append(lit.keys, s.key)
-		lit.types = append(lit.types, s.typ)
-		lit.optional = append(lit.optional, s.optional)
+// callResult returns the keys of the map result i of a call of a function
+// of a scanned package.
+func (m *mapSources) callResult(call *ast.CallExpr, i int, info *types.Info, depth int) (*mapLiteral, string) {
+	if depth > 8 {
+		return nil, "nested too deep"
 	}
+	fn, ok := calledObject(call, info).(*types.Func)
+	if !ok {
+		return nil, ""
+	}
+	src, ok := m.funcs[funcKey(fn)]
+	if !ok {
+		return nil, ""
+	}
+	sig, _ := fn.Type().(*types.Signature)
+	if sig == nil || i >= sig.Results().Len() || !stringKeyedMap(sig.Results().At(i).Type()) {
+		return nil, ""
+	}
+	lit, fail := m.returned(src, i, sig.Results().Len(), depth+1)
+	if lit == nil {
+		return nil, "the map " + funcDisplay(fn) + " returns: " + fail
+	}
+	lit.from = funcDisplay(fn)
 	return lit, ""
 }
 
-// returned merges the maps the return statements of src return: a key
-// is optional unless every return sets it unconditionally.
-func (m *mapSources) returned(src funcSource, depth int) (*mapLiteral, string) {
-	var rets []*ast.ReturnStmt
-	ast.Inspect(src.decl.Body, func(n ast.Node) bool {
+// mapState is what a map variable holds at one point of a function. A nil
+// *mapState is a point no path reaches; a state with neither lit, fail nor
+// null is a map that is not followed, such as a parameter.
+type mapState struct {
+	lit  *mapLiteral
+	fail string
+	null bool // the nil map
+}
+
+// clone copies the lists of lit that set and mergeMaps change.
+func (lit *mapLiteral) clone() *mapLiteral {
+	c := *lit
+	c.keys = slices.Clone(lit.keys)
+	c.vals = slices.Clone(lit.vals)
+	c.optional = slices.Clone(lit.optional)
+	return &c
+}
+
+// equal reports whether two states name the same keys with the same values.
+func (st *mapState) equal(o *mapState) bool {
+	if st == nil || o == nil {
+		return st == o
+	}
+	if st.fail != o.fail || st.null != o.null || (st.lit == nil) != (o.lit == nil) {
+		return false
+	}
+	if st.lit == nil {
+		return true
+	}
+	if st.lit.open != o.lit.open || len(st.lit.keys) != len(o.lit.keys) {
+		return false
+	}
+	for i, k := range st.lit.keys {
+		j := slices.Index(o.lit.keys, k)
+		if j < 0 || st.lit.optional[i] != o.lit.optional[j] || len(st.lit.vals[i]) != len(o.lit.vals[j]) {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeMaps is the map that is a on one path and b on another: a key is
+// optional unless both set it on every path.
+func mergeMaps(a, b *mapLiteral) *mapLiteral {
+	out := a.clone()
+	out.open = a.open || b.open
+	if a.from != b.from {
+		out.from = ""
+	}
+	for i, k := range a.keys {
+		if !slices.Contains(b.keys, k) {
+			out.optional[i] = true
+		}
+	}
+	for i, k := range b.keys {
+		j := slices.Index(out.keys, k)
+		if j < 0 {
+			out.keys = append(out.keys, k)
+			out.vals = append(out.vals, b.vals[i])
+			out.optional = append(out.optional, true)
+			continue
+		}
+		out.optional[j] = out.optional[j] || b.optional[i]
+		out.vals[j] = mergeValues(out.vals[j], b.vals[i])
+	}
+	return out
+}
+
+// mergeValues is the union of two lists of values, by position.
+func mergeValues(a, b []mapValue) []mapValue {
+	out := slices.Clone(a)
+	for _, v := range b {
+		if !slices.ContainsFunc(out, func(o mapValue) bool { return o.pos == v.pos }) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func mergeStates(a, b *mapState) *mapState {
+	switch {
+	case a == nil || b != nil && a.null:
+		return b
+	case b == nil || b.null || a.fail != "":
+		return a
+	case b.fail != "":
+		return b
+	case a.lit != nil && b.lit != nil:
+		return &mapState{lit: mergeMaps(a.lit, b.lit)}
+	case a.lit != nil || b.lit != nil:
+		return &mapState{fail: "a map that is followed on one path only"}
+	}
+	return a
+}
+
+// mapFlow walks the statements of a function in execution order and tracks
+// what the map variable v holds, to know at target, the place v is read,
+// which keys every path there has set.
+type mapFlow struct {
+	m      *mapSources
+	info   *types.Info
+	v      *types.Var
+	depth  int
+	target ast.Node
+	at     *mapState // the states that reach target, merged
+	frames []*flowFrame
+	jumps  bool // a goto, whose paths are not followed
+}
+
+// flowFrame is a loop, switch, select or labeled statement being walked,
+// with the states its break and continue statements leave it in.
+type flowFrame struct {
+	label               string
+	loop, breakable     bool
+	broke, again, falls *mapState
+}
+
+// varAt returns what the map variable v holds where target, in a function
+// of the scanned packages, reads it.
+func (m *mapSources) varAt(v *types.Var, target ast.Node, info *types.Info, depth int) *mapState {
+	var fn ast.Node // the innermost function that declares v and reads it
+	for _, b := range m.bodies {
+		if within(b, v.Pos()) && within(b, target.Pos()) && (fn == nil || within(fn, b.Pos())) {
+			fn = b
+		}
+	}
+	if fn == nil { // a package-level variable
+		if len(m.defs[v]) != 1 {
+			return &mapState{}
+		}
+		lit, fail := m.mapOf(m.defs[v][0], info, depth)
+		return &mapState{lit: lit, fail: fail}
+	}
+	typ, body := funcParts(fn)
+	st := &mapState{null: true}
+	if within(typ.Params, v.Pos()) {
+		st = &mapState{}
+	}
+	f := &mapFlow{m: m, info: info, v: v, depth: depth, target: target}
+	f.stmt(body, st)
+	switch {
+	case f.jumps:
+		return &mapState{fail: "the function that sets " + v.Name() + " has a goto"}
+	case f.at == nil:
+		return &mapState{}
+	}
+	return f.at
+}
+
+func within(n ast.Node, p token.Pos) bool { return n.Pos() <= p && p < n.End() }
+
+func funcParts(fn ast.Node) (*ast.FuncType, *ast.BlockStmt) {
+	if d, ok := fn.(*ast.FuncDecl); ok {
+		return d.Type, d.Body
+	}
+	lit := fn.(*ast.FuncLit)
+	return lit.Type, lit.Body
+}
+
+func (f *mapFlow) list(stmts []ast.Stmt, st *mapState) *mapState {
+	for _, s := range stmts {
+		st = f.stmt(s, st)
+	}
+	return st
+}
+
+// stmt returns the state after s, nil when s does not complete.
+func (f *mapFlow) stmt(s ast.Stmt, st *mapState) *mapState {
+	return f.labeled(s, "", st)
+}
+
+func (f *mapFlow) labeled(s ast.Stmt, label string, st *mapState) *mapState {
+	if s == nil || st == nil {
+		return st
+	}
+	switch s := s.(type) {
+	case *ast.BlockStmt:
+		return f.list(s.List, st)
+	case *ast.LabeledStmt:
+		switch s.Stmt.(type) {
+		case *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			return f.labeled(s.Stmt, s.Label.Name, st)
+		}
+		fr := f.push(&flowFrame{label: s.Label.Name})
+		st = f.stmt(s.Stmt, st)
+		f.pop()
+		return mergeStates(st, fr.broke)
+	case *ast.IfStmt:
+		st = f.leaf(s.Cond, f.stmt(s.Init, st))
+		then := f.stmt(s.Body, st)
+		return mergeStates(then, f.stmt(s.Else, st))
+	case *ast.ForStmt:
+		st = f.stmt(s.Init, st)
+		return f.loop(label, st, s.Cond != nil, func(st *mapState) *mapState {
+			if s.Cond != nil {
+				st = f.leaf(s.Cond, st)
+			}
+			return st
+		}, s.Body, s.Post)
+	case *ast.RangeStmt:
+		st = f.leaf(s.X, st)
+		return f.loop(label, st, true, func(st *mapState) *mapState {
+			for _, e := range []ast.Expr{s.Key, s.Value} {
+				if e != nil && f.isVar(e) {
+					st = &mapState{} // an element of the ranged value
+				}
+			}
+			return st
+		}, s.Body, nil)
+	case *ast.SwitchStmt:
+		st = f.stmt(s.Init, st)
+		if s.Tag != nil {
+			st = f.leaf(s.Tag, st)
+		}
+		return f.cases(label, s.Body, st)
+	case *ast.TypeSwitchStmt:
+		return f.cases(label, s.Body, f.stmt(s.Assign, f.stmt(s.Init, st)))
+	case *ast.SelectStmt:
+		return f.cases(label, s.Body, st)
+	case *ast.BranchStmt:
+		f.branch(s, st)
+		return nil
+	case *ast.ReturnStmt:
+		f.leaf(s, st)
+		return nil
+	case *ast.ExprStmt:
+		st = f.leaf(s, st)
+		if call, ok := ast.Unparen(s.X).(*ast.CallExpr); ok && neverReturns(call, f.info) {
+			return nil
+		}
+		return st
+	}
+	return f.leaf(s, st)
+}
+
+func neverReturns(call *ast.CallExpr, info *types.Info) bool {
+	switch o := calledObject(call, info).(type) {
+	case *types.Builtin:
+		return o.Name() == "panic"
+	case *types.Func:
+		return funcKey(o) == "os.Exit"
+	}
+	return false
+}
+
+func (f *mapFlow) push(fr *flowFrame) *flowFrame {
+	f.frames = append(f.frames, fr)
+	return fr
+}
+
+func (f *mapFlow) pop() { f.frames = f.frames[:len(f.frames)-1] }
+
+// loop walks a loop until the state at its head no longer changes: each
+// round can only add keys or make them optional.
+func (f *mapFlow) loop(label string, entry *mapState, ends bool, head func(*mapState) *mapState, body *ast.BlockStmt, post ast.Stmt) *mapState {
+	in := entry
+	for {
+		fr := f.push(&flowFrame{label: label, loop: true, breakable: true})
+		top := head(in)
+		out := f.stmt(body, top)
+		f.pop()
+		next := mergeStates(in, f.stmt(post, mergeStates(out, fr.again)))
+		if next.equal(in) {
+			if ends {
+				// A range that assigns v leaves it as it was when empty.
+				return mergeStates(mergeStates(in, top), fr.broke)
+			}
+			return fr.broke
+		}
+		in = next
+	}
+}
+
+// cases walks the clauses of a switch or select. A switch without a
+// default can run none of them; a select always runs one.
+func (f *mapFlow) cases(label string, body *ast.BlockStmt, st *mapState) *mapState {
+	if st == nil {
+		return nil
+	}
+	fr := f.push(&flowFrame{label: label, breakable: true})
+	defer f.pop()
+	var out *mapState
+	exhaustive := false
+	for _, c := range body.List {
+		in := st
+		var list []ast.Stmt
+		switch c := c.(type) {
+		case *ast.CaseClause:
+			exhaustive = exhaustive || c.List == nil
+			for _, e := range c.List {
+				in = f.leaf(e, in)
+			}
+			list = c.Body
+		case *ast.CommClause:
+			exhaustive = true
+			in = f.stmt(c.Comm, in)
+			list = c.Body
+		}
+		in = mergeStates(in, fr.falls)
+		fr.falls = nil
+		out = mergeStates(out, f.list(list, in))
+	}
+	if !exhaustive {
+		out = mergeStates(out, st)
+	}
+	return mergeStates(out, fr.broke)
+}
+
+// branch hands st to the statement a break, continue or fallthrough ends.
+func (f *mapFlow) branch(s *ast.BranchStmt, st *mapState) {
+	if s.Tok == token.GOTO {
+		f.jumps = true
+		return
+	}
+	for i := len(f.frames) - 1; i >= 0; i-- {
+		fr := f.frames[i]
+		if s.Label != nil && s.Label.Name != fr.label {
+			continue
+		}
+		switch {
+		case s.Tok == token.CONTINUE && fr.loop:
+			fr.again = mergeStates(fr.again, st)
+			return
+		case s.Tok == token.BREAK && (fr.breakable || s.Label != nil):
+			fr.broke = mergeStates(fr.broke, st)
+			return
+		case s.Tok == token.FALLTHROUGH && !fr.loop:
+			fr.falls = st
+			return
+		}
+	}
+}
+
+// leaf walks a statement or expression without control flow of its own:
+// the state that reaches target when target is in it, then its
+// assignments to v and to elements of v.
+func (f *mapFlow) leaf(n ast.Node, st *mapState) *mapState {
+	if st == nil {
+		return nil
+	}
+	if within(n, f.target.Pos()) {
+		var lit *ast.FuncLit // the outermost function literal around target
+		ast.Inspect(n, func(n ast.Node) bool {
+			if l, ok := n.(*ast.FuncLit); ok && lit == nil && within(l.Body, f.target.Pos()) {
+				lit = l
+			}
+			return lit == nil
+		})
+		if lit == nil {
+			f.at = mergeStates(f.at, st)
+		} else {
+			f.closure(lit, st)
+		}
+	}
+	return f.effects(n, st)
+}
+
+// closure walks the function literal that reads v. It can run after any
+// later assignment to an element of v, so those keys are optional in it.
+func (f *mapFlow) closure(lit *ast.FuncLit, st *mapState) {
+	for _, b := range f.m.bodies {
+		if within(b, f.v.Pos()) && within(b, lit.Pos()) {
+			_, body := funcParts(b)
+			ast.Inspect(body, func(n ast.Node) bool {
+				if n == ast.Node(lit) {
+					return false
+				}
+				if a, ok := n.(*ast.AssignStmt); ok {
+					for i := range a.Lhs {
+						if ix := f.element(a.Lhs[i]); ix != nil && !within(lit, a.Pos()) {
+							st = f.set(st, ix, f.assignedValue(a, i), true)
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	outer := f.frames
+	f.frames = nil
+	f.stmt(lit.Body, st)
+	f.frames = outer
+}
+
+func (f *mapFlow) isVar(e ast.Expr) bool {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	return ok && f.info.ObjectOf(id) == f.v
+}
+
+// element returns e when it is an element of v.
+func (f *mapFlow) element(e ast.Expr) *ast.IndexExpr {
+	if ix, ok := ast.Unparen(e).(*ast.IndexExpr); ok && f.isVar(ix.X) {
+		return ix
+	}
+	return nil
+}
+
+// assignedValue is the value a gives its left side i.
+func (f *mapFlow) assignedValue(a *ast.AssignStmt, i int) mapValue {
+	if len(a.Lhs) == len(a.Rhs) && a.Tok == token.ASSIGN {
+		return f.m.valueOf(a.Rhs[i], f.info, f.depth)
+	}
+	val := mapValue{pos: a.Lhs[i].Pos(), typ: f.info.TypeOf(a.Lhs[i])}
+	if tu, ok := f.info.TypeOf(a.Rhs[0]).(*types.Tuple); ok && i < tu.Len() {
+		val.typ = tu.At(i).Type()
+	}
+	return val
+}
+
+// effects applies the assignments in n to st. Those in a function literal
+// may or may not run.
+func (f *mapFlow) effects(n ast.Node, st *mapState) *mapState {
+	var lit *ast.FuncLit // the last function literal in n not in another one
+	ast.Inspect(n, func(n ast.Node) bool {
+		if n == nil {
+			return true
+		}
+		maybe := lit != nil && within(lit, n.Pos())
+		assign := func(to *mapState) {
+			if maybe {
+				to = mergeStates(st, to)
+			}
+			st = to
+		}
 		switch n := n.(type) {
 		case *ast.FuncLit:
-			return false
-		case *ast.ReturnStmt:
-			rets = append(rets, n)
+			if !maybe {
+				lit = n
+			}
+		case *ast.AssignStmt:
+			for i, l := range n.Lhs {
+				if ix := f.element(l); ix != nil {
+					st = f.set(st, ix, f.assignedValue(n, i), maybe)
+				} else if f.isVar(l) {
+					assign(f.assigned(n.Rhs, len(n.Lhs), i))
+				}
+			}
+		case *ast.ValueSpec:
+			for i, id := range n.Names {
+				if f.info.Defs[id] != types.Object(f.v) {
+					continue
+				}
+				if len(n.Values) == 0 {
+					assign(&mapState{null: true})
+				} else {
+					assign(f.assigned(n.Values, len(n.Names), i))
+				}
+			}
+		case *ast.IncDecStmt:
+			if ix := f.element(n.X); ix != nil {
+				st = f.set(st, ix, mapValue{pos: n.Pos(), typ: f.info.TypeOf(ix)}, maybe)
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.AND && f.isVar(n.X) {
+				assign(&mapState{lit: &mapLiteral{open: true}})
+			}
+		case *ast.CallExpr:
+			if b, ok := calledObject(n, f.info).(*types.Builtin); ok && b.Name() == "delete" && f.isVar(n.Args[0]) {
+				assign(f.remove(st, n.Args[1]))
+			}
 		}
 		return true
 	})
-	var lits []*mapLiteral
-	for _, ret := range rets {
-		if len(ret.Results) != 1 {
-			return nil, "a return without its value"
+	return st
+}
+
+// assigned is the state of v after it is given the value i of n from rhs.
+func (f *mapFlow) assigned(rhs []ast.Expr, n, i int) *mapState {
+	if len(rhs) != n {
+		call, ok := ast.Unparen(rhs[0]).(*ast.CallExpr)
+		if !ok {
+			return &mapState{}
 		}
-		if id, ok := ast.Unparen(ret.Results[0]).(*ast.Ident); ok {
-			if _, ok := src.info.Uses[id].(*types.Nil); ok {
+		lit, fail := f.m.callResult(call, i, f.info, f.depth)
+		return &mapState{lit: lit, fail: fail}
+	}
+	if isNil(rhs[i], f.info) {
+		return &mapState{null: true}
+	}
+	lit, fail := f.m.mapOf(rhs[i], f.info, f.depth)
+	return &mapState{lit: lit, fail: fail}
+}
+
+func constantKey(info *types.Info, e ast.Expr) (string, bool) {
+	tv := info.Types[e]
+	if tv.Value == nil || tv.Value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(tv.Value), true
+}
+
+// set is st after the element ix of v is given val, or may be when maybe.
+func (f *mapFlow) set(st *mapState, ix *ast.IndexExpr, val mapValue, maybe bool) *mapState {
+	if st.lit == nil && !st.null || st.lit != nil && st.lit.open {
+		return st
+	}
+	key, ok := constantKey(f.info, ix.Index)
+	if !ok {
+		return &mapState{fail: "an element of " + f.v.Name() + " is set with a key that is not a constant"}
+	}
+	lit := &mapLiteral{}
+	if st.lit != nil {
+		lit = st.lit.clone()
+	}
+	i := slices.Index(lit.keys, key)
+	switch {
+	case i < 0:
+		lit.keys = append(lit.keys, key)
+		lit.vals = append(lit.vals, []mapValue{val})
+		lit.optional = append(lit.optional, maybe)
+	case maybe:
+		lit.vals[i] = mergeValues(lit.vals[i], []mapValue{val})
+	default:
+		lit.vals[i] = []mapValue{val}
+		lit.optional[i] = false
+	}
+	return &mapState{lit: lit}
+}
+
+// remove is st after delete(v, key).
+func (f *mapFlow) remove(st *mapState, key ast.Expr) *mapState {
+	if st.lit == nil {
+		return st
+	}
+	lit := st.lit.clone()
+	k, ok := constantKey(f.info, key)
+	if !ok {
+		for i := range lit.optional {
+			lit.optional[i] = true
+		}
+	} else if i := slices.Index(lit.keys, k); i >= 0 {
+		lit.keys = slices.Delete(lit.keys, i, i+1)
+		lit.vals = slices.Delete(lit.vals, i, i+1)
+		lit.optional = slices.Delete(lit.optional, i, i+1)
+	}
+	return &mapState{lit: lit}
+}
+
+// returned merges the maps the return statements of src return as result i
+// of n: a key is optional unless every return of a map sets it on every
+// path to it.
+func (m *mapSources) returned(src funcSource, i, n, depth int) (*mapLiteral, string) {
+	var out *mapLiteral
+	for _, ret := range returnsOf(src.decl.Body) {
+		var lit *mapLiteral
+		var fail string
+		switch {
+		case len(ret.Results) == n:
+			if isNil(ret.Results[i], src.info) {
 				continue
 			}
+			lit, fail = m.mapOf(ret.Results[i], src.info, depth)
+		case len(ret.Results) == 1: // return f(), of n results
+			if call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr); ok {
+				lit, fail = m.callResult(call, i, src.info, depth)
+			}
+		default: // a bare return of named results
+			v := namedResult(src, i)
+			if v == nil {
+				return nil, "a return without its value"
+			}
+			st := m.varAt(v, ret, src.info, depth)
+			if st.null {
+				continue
+			}
+			lit, fail = st.lit, st.fail
 		}
-		lit, fail := m.mapOf(ret.Results[0], src.info, depth)
 		if lit == nil {
 			if fail == "" {
-				fail = "a returned map that is no literal, make or local variable assigned once"
+				fail = "a returned map that is no literal, make or local variable set to one"
 			}
 			return nil, fail
 		}
-		lits = append(lits, lit)
+		if out == nil {
+			out = lit.clone()
+		} else {
+			out = mergeMaps(out, lit)
+		}
 	}
-	if len(lits) == 0 {
+	if out == nil {
 		return nil, "no returned map"
 	}
-	out := &mapLiteral{}
-	for _, lit := range lits {
-		for i, k := range lit.keys {
-			if j := slices.Index(out.keys, k); j >= 0 {
-				out.optional[j] = out.optional[j] || lit.optional[i]
-				continue
-			}
-			out.keys = append(out.keys, k)
-			out.types = append(out.types, lit.types[i])
-			out.optional = append(out.optional, lit.optional[i])
-		}
-	}
-	for j, k := range out.keys {
-		for _, lit := range lits {
-			if !slices.Contains(lit.keys, k) {
-				out.optional[j] = true
-			}
-		}
-	}
 	return out, ""
+}
+
+func isNil(e ast.Expr, info *types.Info) bool {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	_, ok = info.Uses[id].(*types.Nil)
+	return ok
+}
+
+// namedResult is the variable of the named result i of src, or nil.
+func namedResult(src funcSource, i int) *types.Var {
+	if src.decl.Type.Results == nil {
+		return nil
+	}
+	for _, field := range src.decl.Type.Results.List {
+		for _, name := range field.Names {
+			if i == 0 {
+				v, _ := src.info.Defs[name].(*types.Var)
+				return v
+			}
+			i--
+		}
+	}
+	return nil
 }
 
 func stringKeyedMap(t types.Type) bool {
@@ -1513,22 +2033,162 @@ func stringKeyedMap(t types.Type) bool {
 
 // compositeKeys returns the keys of a map composite literal, or nil when
 // a key is not a constant string.
-func compositeKeys(cl *ast.CompositeLit, info *types.Info) *mapLiteral {
+func (m *mapSources) compositeKeys(cl *ast.CompositeLit, info *types.Info, depth int) *mapLiteral {
 	lit := &mapLiteral{}
 	for _, el := range cl.Elts {
 		kv, ok := el.(*ast.KeyValueExpr)
 		if !ok {
 			return nil
 		}
-		tv := info.Types[kv.Key]
-		if tv.Value == nil || tv.Value.Kind() != constant.String {
+		key, ok := constantKey(info, kv.Key)
+		if !ok {
 			return nil
 		}
-		lit.keys = append(lit.keys, constant.StringVal(tv.Value))
-		lit.types = append(lit.types, info.TypeOf(kv.Value))
+		lit.keys = append(lit.keys, key)
+		lit.vals = append(lit.vals, []mapValue{m.valueOf(kv.Value, info, depth+1)})
 		lit.optional = append(lit.optional, false)
 	}
 	return lit
+}
+
+// valueOf describes the value e: the keys of a map mapOf follows, the
+// elements of a list of maps or of interfaces, and otherwise its type.
+func (m *mapSources) valueOf(e ast.Expr, info *types.Info, depth int) mapValue {
+	val := mapValue{pos: e.Pos(), typ: info.TypeOf(e)}
+	if val.typ == nil || depth > 8 {
+		return val
+	}
+	if types.IsInterface(val.typ) {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			if v, ok := info.Uses[id].(*types.Var); ok && len(m.defs[v]) == 1 && !isNil(m.defs[v][0], info) {
+				inner := m.valueOf(m.defs[v][0], info, depth+1)
+				inner.pos = val.pos
+				return inner
+			}
+		}
+		return val
+	}
+	if lit, _ := m.mapOf(e, info, depth); lit != nil && !lit.open {
+		val.lit = lit
+	} else if listOfMaps(val.typ) {
+		val.elems = m.elemsOf(e, info, depth, map[*types.Var]bool{})
+	}
+	return val
+}
+
+func listOfMaps(t types.Type) bool {
+	var elem types.Type
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		elem = u.Elem()
+	case *types.Array:
+		elem = u.Elem()
+	default:
+		return false
+	}
+	return stringKeyedMap(elem) || types.IsInterface(elem)
+}
+
+// elemsOf returns the elements the list e is built of: those of a
+// composite literal, of an append, and of a variable all its assignments
+// give it. An element it cannot see counts as one of the element type, so
+// the shape keeps "object of any" beside the shapes it can name.
+func (m *mapSources) elemsOf(e ast.Expr, info *types.Info, depth int, seen map[*types.Var]bool) []mapValue {
+	t := info.TypeOf(e)
+	if depth > 8 || t == nil || isNil(e, info) {
+		return nil
+	}
+	unseen := func() []mapValue {
+		switch u := t.Underlying().(type) {
+		case *types.Slice:
+			return []mapValue{{pos: e.Pos(), typ: u.Elem()}}
+		case *types.Array:
+			return []mapValue{{pos: e.Pos(), typ: u.Elem()}}
+		}
+		return nil
+	}
+	var out []mapValue
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CompositeLit:
+		for _, el := range x.Elts {
+			if kv, ok := el.(*ast.KeyValueExpr); ok {
+				el = kv.Value
+			}
+			out = append(out, m.valueOf(el, info, depth+1))
+		}
+		return out
+	case *ast.CallExpr:
+		b, ok := calledObject(x, info).(*types.Builtin)
+		if !ok {
+			return m.returnedElems(x, info, depth, unseen)
+		}
+		switch b.Name() {
+		case "make":
+			return nil
+		case "append":
+			out = m.elemsOf(x.Args[0], info, depth, seen)
+			for i, a := range x.Args[1:] {
+				if x.Ellipsis.IsValid() && i == len(x.Args)-2 {
+					out = mergeValues(out, m.elemsOf(a, info, depth, seen))
+				} else {
+					out = mergeValues(out, []mapValue{m.valueOf(a, info, depth+1)})
+				}
+			}
+			return out
+		}
+	case *ast.Ident:
+		v, ok := info.Uses[x].(*types.Var)
+		if !ok {
+			return unseen()
+		}
+		if seen[v] {
+			return nil
+		}
+		if m.isParam(v) || len(m.defs[v])+len(m.elems[v]) == 0 {
+			return unseen()
+		}
+		seen[v] = true
+		for _, d := range m.defs[v] {
+			out = mergeValues(out, m.elemsOf(d, info, depth, seen))
+		}
+		for _, a := range m.elems[v] {
+			out = mergeValues(out, []mapValue{m.valueOf(a, info, depth+1)})
+		}
+		return out
+	}
+	return unseen()
+}
+
+// returnedElems returns the elements of the list a function of a scanned
+// package returns as its only result.
+func (m *mapSources) returnedElems(call *ast.CallExpr, info *types.Info, depth int, unseen func() []mapValue) []mapValue {
+	fn, ok := calledObject(call, info).(*types.Func)
+	if !ok {
+		return unseen()
+	}
+	src, ok := m.funcs[funcKey(fn)]
+	if !ok {
+		return unseen()
+	}
+	var out []mapValue
+	for _, ret := range returnsOf(src.decl.Body) {
+		if len(ret.Results) != 1 {
+			return unseen()
+		}
+		out = mergeValues(out, m.elemsOf(ret.Results[0], src.info, depth+1, map[*types.Var]bool{}))
+	}
+	return out
+}
+
+// isParam reports whether v is a parameter or result of a function.
+func (m *mapSources) isParam(v *types.Var) bool {
+	for _, b := range m.bodies {
+		typ, _ := funcParts(b)
+		if within(typ, v.Pos()) {
+			return true
+		}
+	}
+	return false
 }
 
 // calledObject is the function or builtin a call names.
@@ -1644,6 +2304,42 @@ func (s *jsonShaper) shape(t types.Type) string {
 	return "unsupported(" + surfaceTypeString(t) + ")"
 }
 
+// literal describes a map by its keys.
+func (s *jsonShaper) literal(lit *mapLiteral) string {
+	parts := make([]string, len(lit.keys))
+	for i, k := range lit.keys {
+		parts[i] = k + " " + strings.Join(s.values(lit.vals[i]), " or ")
+		if lit.optional[i] {
+			parts[i] += " optional"
+		}
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+// values describes the values one key can have: each distinct shape once.
+func (s *jsonShaper) values(vals []mapValue) []string {
+	var shapes []string
+	for _, v := range vals {
+		var sh string
+		switch {
+		case v.lit != nil:
+			sh = s.literal(v.lit)
+		case len(v.elems) > 0:
+			elems := s.values(v.elems)
+			sh = "array of " + strings.Join(elems, " or ")
+			if len(elems) > 1 {
+				sh = "array of (" + strings.Join(elems, " or ") + ")"
+			}
+		default:
+			sh = s.shape(v.typ)
+		}
+		if !slices.Contains(shapes, sh) {
+			shapes = append(shapes, sh)
+		}
+	}
+	return shapes
+}
+
 // fields lists the JSON members of a struct in encoding order: exported
 // fields by their json tag name, embedded structs without a tag inlined.
 // A name seen twice keeps its first, shallowest, occurrence.
@@ -1743,14 +2439,7 @@ func (a *jsonSurface) render(file string, listed []string, tags []string) string
 			continue
 		}
 		if r.lit != nil {
-			parts := make([]string, len(r.lit.keys))
-			for i, k := range r.lit.keys {
-				parts[i] = k + " " + s.shape(r.lit.types[i])
-				if r.lit.optional[i] {
-					parts[i] += " optional"
-				}
-			}
-			b.WriteString("result " + name + ": {" + strings.Join(parts, ", ") + "}\n")
+			b.WriteString("result " + name + ": " + s.literal(r.lit) + "\n")
 			continue
 		}
 		b.WriteString("result " + name + ": " + s.shape(r.typ) + "\n")
@@ -1974,7 +2663,8 @@ func run(b *cli.BaseCommand) error { return b.Output(result{}) }`})
 }
 
 // TestCollectPrints_WriterParameter: JSON written to a writer parameter is
-// printed where a caller passes os.Stdout, and only there.
+// printed where a caller passes os.Stdout, and only there, also when the
+// function writes through a local alias of the parameter.
 func TestCollectPrints_WriterParameter(t *testing.T) {
 	a := fixtureSurface(t, fixtureSource{"fx", `package fx
 import (
@@ -1999,12 +2689,30 @@ func showDeep() error {
 	out := os.Stdout
 	return through(out, deep{})
 }
-func showDirect() error { return writeDirect(os.Stdout) }`})
+func showDirect() error { return writeDirect(os.Stdout) }
+type aliased struct{ E string ` + "`json:\"e\"`" + ` }
+type quiet struct{ F string ` + "`json:\"f\"`" + ` }
+type defaulted struct{ G string ` + "`json:\"g\"`" + ` }
+func encodeAlias(w io.Writer, v any) error {
+	var out io.Writer = w
+	dst := out
+	return json.NewEncoder(dst).Encode(v)
+}
+func showAlias() error { return encodeAlias(os.Stdout, aliased{}) }
+func logAlias() error { return encodeAlias(os.Stderr, quiet{}) }
+func encodeDefault(w io.Writer) error {
+	out := w
+	if out == nil {
+		out = os.Stdout
+	}
+	return json.NewEncoder(out).Encode(defaulted{})
+}
+func showDefault() error { return encodeDefault(nil) }`})
 	if len(a.unresolved) > 0 {
 		t.Fatalf("unresolved: %v", a.unresolved)
 	}
 	got := sortedKeys(a.byFile["fx.golden"])
-	want := []string{"pkg/cli/commands/fx.deep", "pkg/cli/commands/fx.direct", "pkg/cli/commands/fx.shown"}
+	want := []string{"pkg/cli/commands/fx.aliased", "pkg/cli/commands/fx.deep", "pkg/cli/commands/fx.defaulted", "pkg/cli/commands/fx.direct", "pkg/cli/commands/fx.shown"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("printed results through a writer parameter:\ngot  %q\nwant %q", got, want)
 	}
@@ -2053,6 +2761,172 @@ func runDynamic(b *cli.BaseCommand, d *detail) error { return b.Output(buildDyna
 	}
 	if len(a.unresolved) != 1 || !strings.Contains(a.unresolved[0], "buildDynamic") {
 		t.Fatalf("unresolved = %q, want the map buildDynamic returns", a.unresolved)
+	}
+}
+
+// TestShape_ReturnedMapWithError: a printed map that is one result of
+// several is followed into the function that returns it, and one filled by a
+// decoder keeps its generic type.
+func TestShape_ReturnedMapWithError(t *testing.T) {
+	a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import "` + surfaceModulePath + `/pkg/cli"
+func fulfill(id string) (map[string]string, error) {
+	if id == "" {
+		return nil, error(nil)
+	}
+	return map[string]string{"session_id": id, "status": "ok"}, nil
+}
+func poll(id string, done bool) (map[string]interface{}, error) {
+	if !done {
+		return map[string]interface{}{"session_id": id, "status": "pending"}, nil
+	}
+	return map[string]interface{}{"session_id": id, "status": "ok", "config": id}, nil
+}
+func through(id string) (map[string]interface{}, error) { return poll(id, true) }
+func named(id string) (n int, out map[string]any, err error) {
+	if id == "" {
+		return
+	}
+	out = map[string]any{"id": id}
+	return
+}
+func decode(into *map[string]any) error { return nil }
+func decoded() (map[string]any, error) {
+	var out map[string]any
+	if err := decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+func runFulfill(b *cli.BaseCommand) error {
+	out, err := fulfill("a")
+	if err != nil {
+		return err
+	}
+	return b.Output(out)
+}
+func runPoll(b *cli.BaseCommand) error {
+	var out map[string]interface{}
+	var err error
+	if out, err = poll("a", true); err != nil {
+		return err
+	}
+	return b.Output(out)
+}
+func runThrough(b *cli.BaseCommand) error {
+	out, _ := through("a")
+	out["extra"] = 1
+	return b.Output(out)
+}
+func runNamed(b *cli.BaseCommand) error {
+	_, out, _ := named("a")
+	return b.Output(out)
+}
+func runDecoded(b *cli.BaseCommand) error {
+	out, _ := decoded()
+	return b.Output(out)
+}`})
+	if len(a.unresolved) > 0 {
+		t.Fatalf("unresolved: %v", a.unresolved)
+	}
+	want := strings.Join([]string{
+		"result map from fulfill in runFulfill: {session_id string, status string}",
+		"result map from named in runNamed: {id string}",
+		"result map from poll in runPoll: {session_id string, status string, config string optional}",
+		"result map from through in runThrough: {session_id string, status string, config string optional, extra number}",
+		"result map[string]any: object of any",
+	}, "\n")
+	if got := fixtureRender(a, "fx"); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestShape_NestedMap: a map or a list of maps under a key of a printed map
+// is described by its own keys, and one whose keys the code does not name by
+// its type.
+func TestShape_NestedMap(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"literal", `out["n"] = map[string]any{"a": 1, "m": map[string]bool{"b": c}}`, "{n {a number, m {b bool}}}"},
+		{"set under a condition", `if c { out["n"] = map[string]any{"a": 1} }`, "{n {a number} optional}"},
+		{"variable", `n := map[string]any{"a": 1}; if c { n["b"] = "x" }; out["n"] = n`, "{n {a number, b string optional}}"},
+		{"interface variable", `var n any = map[string]any{"a": 1}; out["n"] = n`, "{n {a number}}"},
+		{"different maps", `if c { out["n"] = map[string]any{"a": 1} } else { out["n"] = map[string]any{"b": 1} }`, "{n {a number} or {b number}}"},
+		{"function", `out["n"] = item("x")`, "{n {id string}}"},
+		{"function with error", `n, _ := itemErr("x"); out["n"] = n`, "{n {id string}}"},
+		{"appended list", `var l []map[string]any; for _, id := range ids { l = append(l, item(id)) }; out["n"] = l`, "{n array of {id string}}"},
+		{"indexed list", `l := make([]map[string]any, len(ids)); for i, id := range ids { l[i] = item(id) }; out["n"] = l`, "{n array of {id string}}"},
+		{"literal list", `out["n"] = []any{map[string]any{"a": 1}, "x"}`, "{n array of ({a number} or string)}"},
+		{"returned list", `out["n"] = items(ids)`, "{n array of {id string}}"},
+		{"list of a parameter", `out["n"] = append(given, item("x"))`, "{n array of (object of any or {id string})}"},
+		{"keys set at run time", `n := map[string]string{}; for _, id := range ids { n[id] = id }; out["n"] = n`, "{n object of string}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import "` + surfaceModulePath + `/pkg/cli"
+func item(id string) map[string]any { return map[string]any{"id": id} }
+func itemErr(id string) (map[string]any, error) { return item(id), nil }
+func items(ids []string) []map[string]any {
+	out := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, item(id))
+	}
+	return out
+}
+func run(b *cli.BaseCommand, c bool, ids []string, given []map[string]any) error {
+	out := map[string]any{}
+	` + tc.body + `
+	return b.Output(out)
+}`})
+			if len(a.unresolved) > 0 {
+				t.Fatalf("unresolved: %v", a.unresolved)
+			}
+			if got, want := fixtureRender(a, "fx"), "result map literal in run: "+tc.want; got != want {
+				t.Fatalf("got  %s\nwant %s", got, want)
+			}
+		})
+	}
+}
+
+// TestShape_SetOnEveryPath: a key is required when every path to the print
+// sets it, and optional when one does not.
+func TestShape_SetOnEveryPath(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"if and else", `if c { out["k"] = "a" } else { out["k"] = "b" }`, "{id number, k string}"},
+		{"else if without else", `if c { out["k"] = "a" } else if d { out["k"] = "b" }`, "{id number, k string optional}"},
+		{"else removed", `if c { out["k"] = "a" }`, "{id number, k string optional}"},
+		{"other branch returns", `if c { out["k"] = "a" } else { return nil }`, "{id number, k string}"},
+		{"other branch panics", `if c { out["k"] = "a" } else { panic("no") }`, "{id number, k string}"},
+		{"different types", `if c { out["k"] = "a" } else { out["k"] = 1 }`, "{id number, k string or number}"},
+		{"nested branches", `if c { if d { out["k"] = "a" } else { out["k"] = "b" } } else { out["k"] = "c" }`, "{id number, k string}"},
+		{"switch with default", `switch n { case 1: out["k"] = "a"; case 2: out["k"] = "b"; default: out["k"] = "c" }`, "{id number, k string}"},
+		{"switch without default", `switch n { case 1: out["k"] = "a"; case 2: out["k"] = "b" }`, "{id number, k string optional}"},
+		{"switch with a break", `switch n { case 1: if c { break }; out["k"] = "a"; default: out["k"] = "c" }`, "{id number, k string optional}"},
+		{"switch with fallthrough", `switch n { case 1: fallthrough; default: out["k"] = "c" }`, "{id number, k string}"},
+		{"loop body", `for i := 0; i < n; i++ { out["k"] = "a" }`, "{id number, k string optional}"},
+		{"loop left by break", `for { if c { out["k"] = "a"; break } }`, "{id number, k string}"},
+		{"labeled break", `outer: for { for { if c { break outer }; out["k"] = "a" } }`, "{id number, k string optional}"},
+		{"print in the branch that sets it", `if c { out["k"] = "a"; return b.Output(out) }; return nil`, "{id number, k string}"},
+		{"set after the print", `if c { return b.Output(out) }; out["k"] = "a"; return nil`, "{id number}"},
+		{"variable set in both branches", `if c { out = map[string]any{"k": 1} } else { out = map[string]any{"k": 2, "l": 3} }`, "{k number, l number optional}"},
+		{"deleted", `out["k"] = "a"; delete(out, "id")`, "{k string}"},
+		{"set in a function literal", `func() { out["k"] = "a" }()`, "{id number, k string optional}"},
+		{"printed in a function literal", `out["k"] = "a"; show := func() error { return b.Output(out) }; out["l"] = 1; return show()`, "{id number, k string, l number optional}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import "` + surfaceModulePath + `/pkg/cli"
+func run(b *cli.BaseCommand, c, d bool, n int) error {
+	out := map[string]any{"id": 1}
+	` + tc.body + `
+	` + map[bool]string{false: "return b.Output(out)"}[strings.Contains(tc.body, "b.Output(")] + `
+}`})
+			if len(a.unresolved) > 0 {
+				t.Fatalf("unresolved: %v", a.unresolved)
+			}
+			if got, want := fixtureRender(a, "fx"), "result map literal in run: "+tc.want; got != want {
+				t.Fatalf("got  %s\nwant %s", got, want)
+			}
+		})
 	}
 }
 
