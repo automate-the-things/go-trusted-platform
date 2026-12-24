@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
@@ -58,6 +60,92 @@ func TestNewSecret_LockFailureWipesInputAndIsDead(t *testing.T) {
 	}
 }
 
+// waitDestroying returns once a Destroy of s has started.
+func waitDestroying(s *lockedSecret) {
+	for {
+		s.mu.Lock()
+		started := s.destroying
+		s.mu.Unlock()
+		if started {
+			return
+		}
+		runtime.Gosched()
+	}
+}
+
+// TestSecret_InspectInOpenWhileDestroyWaits: a function running in Open can
+// still call IsAlive, Size and Bytes while a Destroy waits for it, a new
+// Open is refused instead of blocking, and both Open and Destroy complete.
+func TestSecret_InspectInOpenWhileDestroyWaits(t *testing.T) {
+	s := NewSecretFromString("hunter2").(*lockedSecret)
+	entered := make(chan struct{})
+	opened := make(chan error, 1)
+	destroyed := make(chan struct{})
+
+	go func() {
+		opened <- s.Open(func([]byte) error {
+			close(entered)
+			waitDestroying(s)
+			if !s.IsAlive() {
+				return errors.New("IsAlive = false before the wipe")
+			}
+			if got := s.Size(); got != len("hunter2") {
+				return fmt.Errorf("Size = %d, want %d", got, len("hunter2"))
+			}
+			if got := string(s.Bytes()); got != "hunter2" {
+				return fmt.Errorf("Bytes = %q, want hunter2", got)
+			}
+			if err := s.Open(func([]byte) error { return nil }); !errors.Is(err, ErrSecretDestroyed) {
+				return fmt.Errorf("Open behind a waiting Destroy = %v, want ErrSecretDestroyed", err)
+			}
+			return nil
+		})
+	}()
+	<-entered
+	go func() {
+		s.Destroy()
+		close(destroyed)
+	}()
+
+	timeout := time.After(10 * time.Second)
+	select {
+	case err := <-opened:
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+	case <-timeout:
+		t.Fatal("Open blocked on an inspection while Destroy waited")
+	}
+	select {
+	case <-destroyed:
+	case <-timeout:
+		t.Fatal("Destroy did not complete after Open returned")
+	}
+	if s.IsAlive() || s.Size() != 0 || s.Bytes() != nil {
+		t.Fatal("the secret still exposes its plaintext after Destroy")
+	}
+}
+
+// TestSecret_DestroyAfterOpenPanics: an Open whose function panics no longer
+// counts as running, so Destroy does not wait for it.
+func TestSecret_DestroyAfterOpenPanics(t *testing.T) {
+	s := NewSecretFromString("hunter2")
+	func() {
+		defer func() { _ = recover() }()
+		_ = s.Open(func([]byte) error { panic("boom") })
+	}()
+	destroyed := make(chan struct{})
+	go func() {
+		s.Destroy()
+		close(destroyed)
+	}()
+	select {
+	case <-destroyed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Destroy waits for an Open that panicked")
+	}
+}
+
 // TestSecret_DestroyWaitsForOpen: a Destroy started while an Open runs
 // returns only after the function has returned, and the function sees
 // intact bytes until then.
@@ -84,23 +172,10 @@ func TestSecret_DestroyWaitsForOpen(t *testing.T) {
 		close(destroyed)
 	}()
 
-	// Wait until Destroy is pending on the lock: a pending writer makes
-	// TryRLock fail. Without the lock Destroy returns at once instead.
-	for {
-		select {
-		case <-destroyed:
-			close(release)
-			t.Fatal("Destroy returned while Open was running")
-		default:
-		}
-		if !s.mu.TryRLock() {
-			break
-		}
-		s.mu.RUnlock()
-		runtime.Gosched()
-	}
+	waitDestroying(s)
 	select {
 	case <-destroyed:
+		close(release)
 		t.Fatal("Destroy returned while Open was running")
 	default:
 	}
