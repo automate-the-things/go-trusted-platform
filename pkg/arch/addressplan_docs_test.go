@@ -2,6 +2,10 @@ package arch
 
 import (
 	"fmt"
+	"go/constant"
+	"go/scanner"
+	"go/token"
+	"go/types"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -77,9 +81,9 @@ var docsAddressFiles = []string{
 	"docs/vpn/api.md",
 }
 
-// ipv4Constructor matches the first two arguments of a net.IPv4 call. They
-// decide RFC 1918 membership; the later ones are often computed.
-var ipv4Constructor = regexp.MustCompile(`\bnet\.IPv4\(\s*(\w+)\s*,\s*(\w+)`)
+// ipv4Constructor matches the opening of a net.IPv4 call; leadingArgs reads the
+// arguments after it.
+var ipv4Constructor = regexp.MustCompile(`\bnet\.IPv4\(`)
 
 // isProse reports whether name is a prose document, where text may name a
 // private block by its own prefix to explain RFC 1918. Source, golden and
@@ -113,31 +117,91 @@ func privateAddressFindings(name, data string) []string {
 			}
 		}
 	}
-	for _, m := range ipv4Constructor.FindAllStringSubmatchIndex(data, -1) {
-		first, second := data[m[2]:m[3]], data[m[4]:m[5]]
-		if privateIPv4Prefix(first, second) {
-			line := 1 + strings.Count(data[:m[0]], "\n")
+	for _, loc := range ipv4Constructor.FindAllStringIndex(data, -1) {
+		first, second, ok := leadingArgs(data[loc[1]:])
+		if ok && privateIPv4Prefix(first, second) {
+			line := 1 + strings.Count(data[:loc[0]], "\n")
 			findings = append(findings, fmt.Sprintf("%s:%d: net.IPv4(%s, %s, ...)", name, line, first, second))
 		}
 	}
 	return findings
 }
 
-// privateIPv4Prefix reports whether an address whose first two octets are the Go
-// expressions first and second is inside an RFC 1918 block. A computed second
-// octet leaves only the /8 block decidable, from the first octet alone.
-func privateIPv4Prefix(first, second string) bool {
-	a, err := strconv.ParseUint(first, 0, 8)
-	if err != nil {
-		return false
-	}
-	b, err := strconv.ParseUint(second, 0, 8)
-	computed := err != nil
-	for _, block := range privateRanges {
-		if computed && block.Bits() > 8 {
+// leadingArgs returns the complete source text of the first two arguments of a
+// Go call, given the text after its opening parenthesis. They decide RFC 1918
+// membership; the later ones are often computed. ok is false when the text ends
+// before the second argument does.
+func leadingArgs(src string) (first, second string, ok bool) {
+	file := token.NewFileSet().AddFile("", -1, len(src))
+	var scan scanner.Scanner
+	scan.Init(file, []byte(src), nil, 0)
+	var args []string
+	start, depth := 0, 0
+	for {
+		pos, tok, _ := scan.Scan()
+		switch tok {
+		case token.EOF:
+			return "", "", false
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			depth++
+			continue
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			if depth > 0 {
+				depth--
+				continue
+			}
+		case token.COMMA:
+			if depth > 0 {
+				continue
+			}
+		default:
 			continue
 		}
-		if block.Contains(netip.AddrFrom4([4]byte{byte(a), byte(b), 0, 0})) {
+		end := file.Offset(pos)
+		args = append(args, strings.TrimSpace(src[start:end]))
+		start = end + 1
+		if len(args) == 2 {
+			return args[0], args[1], true
+		}
+		if tok != token.COMMA {
+			return "", "", false
+		}
+	}
+}
+
+// constantOctet returns the value of the Go expression expr when it is a
+// constant that fits an octet, such as 16, 0x10, 15+1 or byte(16). An
+// expression that names a variable or a declared constant is not decidable.
+func constantOctet(expr string) (octet byte, ok bool) {
+	tv, err := types.Eval(token.NewFileSet(), nil, token.NoPos, expr)
+	if err != nil || tv.Value == nil {
+		return 0, false
+	}
+	value := constant.ToInt(tv.Value)
+	if value.Kind() != constant.Int {
+		return 0, false
+	}
+	n, exact := constant.Uint64Val(value)
+	if !exact || n > 255 {
+		return 0, false
+	}
+	return byte(n), true
+}
+
+// privateIPv4Prefix reports whether an address whose first two octets are the Go
+// expressions first and second is inside an RFC 1918 block. A second octet that
+// is not constant leaves only the /8 block decidable, from the first octet alone.
+func privateIPv4Prefix(first, second string) bool {
+	a, ok := constantOctet(first)
+	if !ok {
+		return false
+	}
+	b, constantSecond := constantOctet(second)
+	for _, block := range privateRanges {
+		if !constantSecond && block.Bits() > 8 {
+			continue
+		}
+		if block.Contains(netip.AddrFrom4([4]byte{a, b, 0, 0})) {
 			return true
 		}
 	}
@@ -200,7 +264,8 @@ func TestPrivateAddressFindingsFlagBlocksInSource(t *testing.T) {
 
 // TestPrivateAddressFindingsFlagIPv4Constructors pins the net.IPv4 form: a
 // private address built from octets is a finding, whether or not its host
-// octets are computed (#3589).
+// octets are computed (#3589), and a constant expression counts as its value,
+// not as its first token (#3764).
 func TestPrivateAddressFindingsFlagIPv4Constructors(t *testing.T) {
 	for _, call := range []string{
 		"net.IPv4(10, 0, byte(i>>8), byte(i))",
@@ -209,6 +274,14 @@ func TestPrivateAddressFindingsFlagIPv4Constructors(t *testing.T) {
 		"net.IPv4(172, 16, 0, 1)",
 		"net.IPv4(172, 31, 0, 1)",
 		"net.IPv4(192, 168, 7, 9)",
+		"net.IPv4(172, 15+1, 0, 1)",
+		"net.IPv4(172, 32-1, 0, 1)",
+		"net.IPv4(172, byte(16), 0, 1)",
+		"net.IPv4(172, (15 + 1), 0, 1)",
+		"net.IPv4(172, 1<<4, 0, 1)",
+		"net.IPv4(192, 160+8, 0, 1)",
+		"net.IPv4(5+5, 1, 2, 3)",
+		"net.IPv4(10, f(i, 1), 2, 3)",
 		"net.IPv4(\n\t192,\n\t168,\n\t7,\n\t9,\n)",
 	} {
 		findings := privateAddressFindings("x_test.go", "package x\n\nl.allow("+call+".String())\n")
@@ -221,6 +294,12 @@ func TestPrivateAddressFindingsFlagIPv4Constructors(t *testing.T) {
 		"net.IPv4(127, 0, 0, 1)",
 		"net.IPv4(172, 15, 0, 1)",
 		"net.IPv4(172, 32, 0, 1)",
+		"net.IPv4(172, 16+16, 0, 1)",
+		"net.IPv4(172, 16-1, 0, 1)",
+		"net.IPv4(172, 16+i, 0, 1)",
+		"net.IPv4(192, 168+1, 0, 1)",
+		"net.IPv4(10+1, 0, 0, 1)",
+		"net.IPv4(172, f(16, 16), 0, 1)",
 		"net.IPv4(192, byte(i), 2, 1)",
 		"net.IPv4(a, b, c, d)",
 	} {
