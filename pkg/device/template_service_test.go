@@ -1089,6 +1089,67 @@ func TestCreateProfileFromTemplate(t *testing.T) {
 	assert.Equal(t, entities.DeviceRoleWorker, stored.Role)
 }
 
+// TestCreateProfileFromTemplate_BMCAndTLSServerName: the stored profile
+// inherits the template's BMC settings unless the caller overrides them, and
+// keeps the TLS server name the caller sent.
+func TestCreateProfileFromTemplate_BMCAndTLSServerName(t *testing.T) {
+	ds := testTemplateServiceDatastore(t)
+	ctx := context.Background()
+	templates, err := NewTemplateService(ds)
+	require.NoError(t, err)
+	profiles, err := NewProfileService(ds)
+	require.NoError(t, err)
+	templateBMC := entities.BMCConfig{
+		Address:  "bmc-default.example.com",
+		Port:     443,
+		Username: "operator",
+		Protocol: entities.BMCProtocolRedfish,
+	}
+	inherited := templateBMC
+	require.NoError(t, templates.Save(ctx, &entities.DeviceTemplate{
+		ID: 2511, Name: "bare-metal", Role: entities.DeviceRoleWorker, BMC: &inherited,
+	}))
+
+	t.Run("inherited", func(t *testing.T) {
+		profile, err := CreateProfileFromTemplate(ctx, templates, profiles, 2511, &entities.DeviceProfile{
+			Name:          "node-01",
+			TLSServerName: "node-01.example.com",
+		})
+		require.NoError(t, err)
+
+		stored, err := profiles.Get(ctx, profile.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "node-01.example.com", stored.TLSServerName)
+		require.NotNil(t, stored.BMC, "the profile inherits the template's BMC settings")
+		assert.Equal(t, templateBMC, *stored.BMC)
+	})
+
+	t.Run("overridden", func(t *testing.T) {
+		own := entities.BMCConfig{
+			Address:  "bmc-02.example.com",
+			Port:     623,
+			Username: "operator",
+			Protocol: entities.BMCProtocolIPMI,
+		}
+		profile, err := CreateProfileFromTemplate(ctx, templates, profiles, 2511, &entities.DeviceProfile{
+			Name: "node-02",
+			BMC:  &own,
+		})
+		require.NoError(t, err)
+
+		stored, err := profiles.Get(ctx, profile.ID)
+		require.NoError(t, err)
+		require.NotNil(t, stored.BMC)
+		assert.Equal(t, "bmc-02.example.com", stored.BMC.Address)
+		assert.Equal(t, entities.BMCProtocolIPMI, stored.BMC.Protocol)
+
+		template, err := templates.Get(ctx, 2511)
+		require.NoError(t, err)
+		require.NotNil(t, template.BMC)
+		assert.Equal(t, templateBMC, *template.BMC, "the template keeps its own settings")
+	})
+}
+
 // TestCreateProfileFromTemplate_Errors names the missing dependency and
 // passes the template service's typed errors through unchanged.
 func TestCreateProfileFromTemplate_Errors(t *testing.T) {

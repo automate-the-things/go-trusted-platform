@@ -242,6 +242,13 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 		profile.MatchRules = rulesCopy
 	}
 
+	// The profile inherits the template's BMC settings as its own copy, so
+	// changing the profile never changes the template.
+	if template.BMC != nil {
+		bmc := *template.BMC
+		profile.BMC = &bmc
+	}
+
 	// Apply overrides from the caller
 	if overrides != nil {
 		if overrides.ID != 0 {
@@ -284,6 +291,12 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 		}
 		if overrides.GoldenFWHash != "" {
 			profile.GoldenFWHash = overrides.GoldenFWHash
+		}
+		if overrides.TLSServerName != "" {
+			profile.TLSServerName = overrides.TLSServerName
+		}
+		if overrides.BMC != nil {
+			profile.BMC = overrides.BMC
 		}
 		if overrides.Zone != "" {
 			profile.Zone = overrides.Zone
