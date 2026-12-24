@@ -34,7 +34,7 @@ import (
 // loadBMCConfigForRestorer resolves a *bmc.Config for the given profileID using
 // the DeviceProfileService. It mirrors loadBMCConfig from bmc_enroll_grpc.go but
 // accepts a BMCRestorer instead of a BMCEnroller for the TLS provider source.
-func loadBMCConfigForRestorer(ctx context.Context, profileSvc device.DeviceProfileService, profileID uint64, restorer BMCRestorer) (*bmc.Config, error) {
+func loadBMCConfigForRestorer(ctx context.Context, profileSvc device.DeviceProfileService, profileID uint64, restorer BMCRestorer, credStore bmc.CredentialStore) (*bmc.Config, error) {
 	if profileSvc == nil {
 		return nil, ErrBMCServiceNotConfigured{}
 	}
@@ -49,7 +49,7 @@ func loadBMCConfigForRestorer(ctx context.Context, profileSvc device.DeviceProfi
 	if restorer != nil {
 		tlsProvider = restorer.BMCTLSProvider()
 	}
-	return profileBMCToConfig(profile, tlsProvider), nil
+	return profileBMCConfig(ctx, profileID, profile, tlsProvider, credStore)
 }
 
 // =============================================================================
@@ -76,7 +76,7 @@ func (s *BMCGRPCService) RestoreFactoryCert(ctx context.Context, req *platformv1
 		return nil, status.Error(codes.InvalidArgument, ErrInvalidProfileID{}.Error())
 	}
 
-	bmcCfg, err := loadBMCConfigForRestorer(ctx, s.profileSvc, req.GetProfileId(), s.restorer)
+	bmcCfg, err := loadBMCConfigForRestorer(ctx, s.profileSvc, req.GetProfileId(), s.restorer, s.credStore)
 	if err != nil {
 		return nil, s.toGRPCError("restore_factory_cert", err)
 	}
@@ -155,7 +155,9 @@ func toRestoreGRPCError(err error) error {
 		return status.Error(codes.Internal, restoreCert.Error())
 	}
 	var devLoad app.ErrBMCEnrollDeviceLoad
-	if errors.As(err, &devLoad) {
+	// Only a load that named no device is not found; a datastore fault is
+	// Internal.
+	if errors.As(err, &devLoad) && devLoad.BMCDeviceNotFound() {
 		return status.Error(codes.NotFound, devLoad.Error())
 	}
 	var devSave app.ErrBMCEnrollDeviceSave

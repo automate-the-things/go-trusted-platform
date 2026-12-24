@@ -1,11 +1,8 @@
 # Trusted Reverse Proxy — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/proxy/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/proxy/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> This is the file an implementing agent works from. Every identifier below was
-> grepped in this repository on 2026-08-18.
 
 ---
 
@@ -31,14 +28,15 @@
 | `audit.go` | `AuditEvent`, `Decision*` constants, `noopSink` (the `AuditSink` interface is in `deps.go`) |
 | `metrics.go` | `Engine.Metrics`, `MetricsSnapshot`, `RouteMetrics` |
 | `proto.go` | `RouteFromProto` / `RouteToProto`, `PoolFromProto` / `PoolToProto`, `ConfigFromProto` — conversion between the `platform.v1` messages and the engine schema |
+| `metering/meter.go` | `Meter`, `New`, `Listener`, `Conn`, `Counters` — per-tenant traffic counters of a listener that names a tenant |
 | `errors.go` | every sentinel and typed error in §5 |
 
 `pkg/sdn/gateway/proxysvc/` — the gatewayd assembly (see §8):
 `config.go`, `service.go`, `controlplane.go`, `attestation.go`, `tokenauth.go`,
 `opa.go`, `audit.go`, `errors.go`.
 
-`pkg/api/daemon/proxy_store.go`, `pkg/api/grpc/proxy_service.go` and the four
-transport adapters — the platformd side ([api.md](api.md)).
+`pkg/api/daemon/proxy_store.go`, `pkg/api/grpc/proxy_service.go` and the REST,
+QUIC and MCP adapters — the platformd side ([api.md](api.md)).
 
 ## 2. Exported surface
 
@@ -68,6 +66,7 @@ type Deps struct {
     Audit     AuditSink
     ServerTLS *tls.Config
     Logger    *slog.Logger
+    Meter     *metering.Meter // required when a listener names a tenant
 }
 
 type AuthChain interface {
@@ -147,7 +146,7 @@ chain, which validated the certificate, can set them. An external `AuthChain`
 implementation therefore produces an `X-Forwarded-Client-Cert` with a `Hash=`
 element and no `Subject=` / `URI=` elements.
 
-### 2.5 Constants worth naming
+### 2.5 Constants
 
 | Constant | Value |
 |---|---|
@@ -252,6 +251,8 @@ sink. The proxy always serves regardless of the audit plane's health.
 | `ErrNoListeners` | zero listeners — returned bare, not wrapped |
 | `ErrListenerIDRequired` / `ErrListenerAddressRequired` / `ErrDuplicateListenerID` | listener shape |
 | `ErrUnknownProtocol` | protocol other than `h1` / `h2` |
+| `ErrListenerTenantInvalid` | listener `tenant` blank or with leading or trailing spaces |
+| `ErrMeterRequired` | a listener names a `tenant` and `Deps.Meter` is nil (raised by `New`, and by `Start` if the meter is gone) |
 | `ErrRouteIDRequired` / `ErrDuplicateRouteID` | route shape |
 | `ErrInvalidPathPrefix` | prefix does not start with `/` |
 | `ErrTCPPassthroughUnsupported` | `PassthroughTCP` set |
@@ -319,8 +320,9 @@ Non-deny outcomes: **404** `{"error":"no route"}` with a `no-route` audit
 event; **500** `{"error":"authentication error"}` on a chain error; **502**
 `{"error":"bad gateway"}` from the reverse-proxy `ErrorHandler`.
 
-**OPA violation messages never reach the client.** They are logged and audited
-server-side; the client sees the bare `opa_denied`.
+**OPA violation messages never reach the client.** They are written to
+the gateway's log (`checkPolicy`); the client and the audit event carry the bare
+`opa_denied`.
 
 ## 6. The OPA input document
 
@@ -338,23 +340,19 @@ policy contract:
 The document carries **no roles**. OPA answers evidence questions — zone,
 attestation, method — and never the access question "may this principal call
 this route"; that is the IAM decision (a route's `required-scopes`), not the
-policy's (#926).
+policy's.
 
 `client.attested` reflects the attestation gate's outcome, which is why the
 gate runs before the policy.
 
-**Known mismatch with the embedded policy.** `pkg/policy/opa/policies/proxy_authz.rego`
-documents its input as `route: {id, allowed_methods}` and contains a rule
-keyed on `input.route.allowed_methods`. **`policyInput` never emits
-`allowed_methods`**, so in Rego that rule body is undefined and the
-method-allowlist violation can never fire. What `proxy_authz` actually enforces
-today is: default deny, deny when `client.zone == "quarantine"`, and require a
-non-empty `client.zone` and a non-empty `route.id` to allow. Recorded here, not
-resolved — closing it means either extending the input document or removing the
-dead rule, and that is a behavior change.
+**The embedded `proxy_authz` policy**
+(`pkg/policy/opa/policies/proxy_authz.rego`) denies by default, denies a client
+whose `client.zone` is `quarantine`, and allows only when `client.zone` and
+`route.id` are both non-empty. It also has a rule on
+`input.route.allowed_methods`. `policyInput` does not send `allowed_methods`, so
+that rule never applies: `proxy_authz` does not restrict methods.
 
-Note the consequence: because `proxy_authz` requires a non-empty
-`client.zone`, a token principal on a route with no `auth.token-zone` cannot
+Because `proxy_authz` requires a non-empty `client.zone`, a token principal on a route with no `auth.token-zone` cannot
 pass it even on a route that does not otherwise enforce zones.
 
 ## 7. Header contract
@@ -392,6 +390,7 @@ keys, parsed by viper (`LoadServeConfig`).
 | `proxy.tls.cert-file` / `key-file` | path | — | Must be set together (`ErrConfigInvalid`); required when any route is non-public (`ErrServerTLSRequired`) |
 | `proxy.tls.client-ca-file` | path | — | Wins over the platform anchor; absent, the platform anchor's CA pool (`platform-ca-file:`) is used — there is no `internal` trust class. Neither available with authenticated routes → `ErrClientCARequired` |
 | `proxy.listeners[].id` / `.address` / `.protocols` | string / string / list | protocols empty ⇒ h1+h2 | **Never synced from platformd** |
+| `proxy.listeners[].tenant` | string | empty ⇒ unmetered | Names the one tenant whose traffic the listener carries: every accepted connection is metered (bytes in and out on the wire, TLS records included; connections opened and active) in that tenant's counters at point `gateway`/`<listener id>`. Leading or trailing spaces → `ErrListenerTenantInvalid`. Read with `proxysvc.Handler.TrafficCounters(tenant)` as sdk/go `metering.TrafficCounters`; the counters equal a recorded session within `metering.ByteTolerancePerConnection` per connection and direction (the closing TLS alert) |
 | `proxy.routes[]` | list | — | Static base layer; see the route keys below |
 | `proxy.pools[]` | list | — | Static base layer |
 | `proxy.defaults.attestation-max-age` | duration | — | Applied when a route sets `require-attestation` with no max age |
@@ -433,23 +432,18 @@ Route-level: `id`, `hosts`, `path-prefix`, `pool`, `strip-prefix`,
 
 The `proxy:` section is decoded **strictly**, by gatewayd (`LoadServeConfig`)
 and by platformd's config check alike: an unknown key fails the load with
-`*config.ErrUnknownConfigKeys` naming its path. A route still carrying the
-removed `required-roles` is refused as
-`proxy.routes[N].auth.required-roles` — a route's permission is its
-`required-scopes`, and there is no role requirement (#926).
+`*config.ErrUnknownConfigKeys` naming its path, for example
+`proxy.routes[N].auth.<key>`. A route's permission is its `required-scopes`.
 
 Per-pool keys: `id`, `backends[].url`, `backends[].weight`, `balancer`,
 `tls.trust-class`, `tls.mtls-client-cert`, `max-idle-conns-per-host`,
-`idle-conn-timeout`.
+`idle-conn-timeout`. `tls.mtls-client-cert` is parsed and stored, and nothing
+reads it: the proxy presents no client certificate to a backend.
 
 **There are no environment variables for the proxy section.** Configuration is
 file-and-API only. Precedence is: static file (base) → platformd runtime
 config (wins per ID) → `AuthDefaults` merged into unset route fields at compile
 time.
-
-**Correction against the pre-migration `configuration.md`:** that document
-omits the whole `proxy.audit` section, which exists in `proxysvc.AuditConfig`
-and is validated by `Config.Validate`.
 
 ## 9. gatewayd assembly
 
@@ -466,7 +460,9 @@ and is validated by `Config.Validate`.
    VerifyClientCertIfGiven` when a pool exists.
 5. Build the audit sink (never fatal), the zone-matrix provider (only when sync
    is enabled), and the enabled collaborators.
-6. `proxy.New(staticCfg, deps)` — the fail-closed gate.
+6. `proxy.New(staticCfg, deps)` — the fail-closed gate. `deps.Meter` is a
+   `pkg/proxy/metering` meter shared with the handler, so a listener that names a
+   `tenant` is metered.
 7. `proxysvc.NewLazyControlPlaneClient` + `NewConfigSyncer` when sync is
    enabled.
 8. `proxysvc.NewHandler` and `Gateway.RegisterServiceHandler` under service
@@ -489,7 +485,7 @@ which is where a failed sync surfaces.
 **`ProxyStore` (`pkg/api/daemon/proxy_store.go`) is the working set** —
 `map[string]proxy.RouteConfig` plus `map[string]proxy.BackendPoolConfig` under a
 `sync.RWMutex`, with a monotonic `version` and an `updatedAt` — **written through
-to `ProxyPersistence`** (`proxy_persistence.go`) when the daemon has one (#570).
+to `ProxyPersistence`** (`proxy_persistence.go`) when the daemon has one.
 `NewPersistentProxyStore` loads and validates the whole set at start;
 `persistRoute` / `persistPool` / the delete paths call the backend under the
 store lock before mutating memory. The backend is `QuicBaaSProxyPersistence`
@@ -498,9 +494,11 @@ one record per ID, the entity ID being FNV-1a 64 of the route/pool string ID so
 `Save` is an upsert and `Delete` needs no lookup. **Renaming an entity type
 orphans every record** — that is the key layout. The `proxy:` section is applied
 by `SeedFromConfig` (pools before routes, existing IDs kept). `NewProxyStore()` is
-the in-memory double, used by tests and by a daemon with no DAO factory.
+the in-memory double, used by tests and by a daemon whose DAO
+factory is absent or has no live quicbaas client. The `version` is not persisted:
+a restart with a non-empty set starts at 1.
 
-Store semantics that do matter:
+Store semantics:
 
 - Every mutation validates the **whole** candidate configuration through
   `proxy.Config.Validate`, injecting a synthetic `validationListener`
@@ -533,7 +531,8 @@ Store semantics that do matter:
 **Never logged**: token values, DPoP proofs, introspection credentials. The
 chain logs the certificate *subject*, never the certificate.
 
-**Audit** — one `AuditEvent` per decision, delivered to `Deps.Audit`:
+**Audit** — one `AuditEvent` per decision, delivered to `Deps.Audit`. An allowed
+request on a `public` route writes none:
 
 ```go
 type AuditEvent struct {
@@ -561,12 +560,12 @@ Prometheus exporter in `pkg/proxy`** — the snapshot is the interface.
 
 | Layer | Location | Covers |
 |---|---|---|
-| Unit | `pkg/proxy/*_test.go` | `config_test.go` (validation matrix), `authchain_test.go` + `authchain_phase3_test.go` (chain order, deny reasons), `capabilities_test.go` (fail-closed composition), `deps_test.go`, `router_test.go` (host/prefix matching), `proto_test.go` (proto round-trip), `config_tags_test.go` (schema tags), `balancer_test.go`, `transport_test.go` (carryover), `handler_test.go` + `handler_injection_test.go` (strip/inject), `listener_test.go`, `lifecycle_test.go`, `audit_test.go`, `metrics_test.go`, `errors_test.go`, `identity_test.go`, `proxy_test.go`; `benchmark_test.go` for the hot path; `helpers_test.go` for fixtures |
+| Unit | `pkg/proxy/*_test.go` | `config_test.go` (validation matrix), `authchain_test.go` + `authchain_phase3_test.go` (chain order, deny reasons), `capabilities_test.go` (fail-closed composition), `deps_test.go`, `router_test.go` (host/prefix matching), `proto_test.go` (proto round-trip), `config_tags_test.go` (schema tags), `balancer_test.go`, `transport_test.go` (carryover), `handler_test.go` + `handler_injection_test.go` (strip/inject), `listener_test.go`, `lifecycle_test.go`, `audit_test.go`, `metrics_test.go`, `errors_test.go`, `identity_test.go`, `proxy_test.go`, `metering_test.go` and `metering/meter_test.go`; `benchmark_test.go` for the hot path; `helpers_test.go` for fixtures |
 | Unit | `pkg/sdn/gateway/proxysvc/*_test.go` | Config validation, merge semantics, sync loop, attestation gate caching, token authenticator, OPA evaluator, audit sink |
-| Unit | `pkg/api/daemon/proxy_store_test.go`, `proxy_grpc_service_test.go`, `proxy_mcp_test.go` | Store semantics and error mapping |
-| Unit | `pkg/api/rest/proxy_handlers_test.go`, `pkg/api/quic/proxy_handlers_test.go`, `pkg/api/grpc/proxy_service_test.go` | Per-transport adapters |
+| Unit | `pkg/api/daemon/proxy_store_test.go`, `proxy_persistence_test.go`, `proxy_lookup_quicbaas_test.go`, `proxy_grpc_service_test.go`, `proxy_mcp_test.go` | Store semantics, persistence and error mapping |
+| Unit | `pkg/api/rest/proxy_handlers_test.go`, `proxy_apirest_test.go`, `pkg/webservice/v1/rest/proxy/router_test.go`, `pkg/api/quic/proxy_handlers_test.go`, `pkg/api/grpc/proxy_service_test.go` | Per-transport adapters |
 | Unit | `pkg/policy/opa/proxy_authz_test.go` | The embedded `proxy_authz` policy |
-| Integration | `test/integration/proxy/` (`//go:build integration`) | `multiprotocol_test.go` — the parity suite; the real `BuildProxyHandler` mTLS traffic check is the unit test `TestBuildProxyHandler_ServesMTLSTrafficOverARealHandshake` in `pkg/sdn/gateway/commands`, and the desired-config control loop is `TestDesiredConfigReachesTheGateway` in `pkg/sdn/gateway/controlplane` |
+| Integration | `test/integration/proxy/` (`//go:build integration`) | `multiprotocol_test.go` — the parity suite; `child_test.go` and `supervisor_test.go` — the proxy as a supervised child process; the real `BuildProxyHandler` mTLS traffic check is the unit test `TestBuildProxyHandler_ServesMTLSTrafficOverARealHandshake` in `pkg/sdn/gateway/commands`, and the desired-config control loop is `TestDesiredConfigReachesTheGateway` in `pkg/sdn/gateway/controlplane` |
 
 **Fault-injection seams**: the four one-method interfaces, plus
 `proxysvc.DialFunc` / `AttestationDialFunc` / `AuditDialFunc` for connection
@@ -580,10 +579,6 @@ capabilities: route CRUD+list, pool CRUD+list, `Status`, `Reload`,
 `ZoneMatrix`. **`GetProxyConfig` is absent from `ProxyCommands`** and has no
 CLI verb, so it is the one capability with no parity coverage —
 [cli.md](cli.md) §7.
-
-Note this repository defines **no `CommandDefinition` type** (grepped
-2026-08-18); `ProxyCommands` is what the parity requirement of
-`conventions/feature-docs.md` §4 resolves to here.
 
 ## 13. Related
 

@@ -30,9 +30,15 @@ type ErrPeerDenied struct {
 	Method string
 	UID    uint32
 	PID    int32
+	// Bound is the registration the connection was bound to, under
+	// registered identity; empty under uid admission.
+	Bound string
 }
 
 func (e *ErrPeerDenied) Error() string {
+	if e.Bound != "" {
+		return fmt.Sprintf("gatewayd ipc: uid %d (pid %d), %s, is not admitted to %s", e.UID, e.PID, e.Bound, e.Method)
+	}
 	return fmt.Sprintf("gatewayd ipc: uid %d (pid %d) is not admitted to %s", e.UID, e.PID, e.Method)
 }
 

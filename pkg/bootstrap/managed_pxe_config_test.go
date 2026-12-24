@@ -30,7 +30,7 @@ import (
 // are run for otherwise identical workers and must publish the same keys.
 func TestManagedPXEProvision_StagesPerMACConfig(t *testing.T) {
 	cfg := minimalConfig()
-	managed := NodeConfig{Hostname: "w-managed", Role: RoleWorker, MACs: []string{"aa:bb:cc:dd:ee:21"}, BMCAddress: "10.0.0.21", BootMethod: BootMethodPXE}
+	managed := NodeConfig{Hostname: "w-managed", Role: RoleWorker, MACs: []string{"aa:bb:cc:dd:ee:21"}, BMCAddress: "192.0.2.21", BootMethod: BootMethodPXE}
 	unmanaged := NodeConfig{Hostname: "w-unmanaged", Role: RoleWorker, MACs: []string{"aa:bb:cc:dd:ee:22"}}
 	cfg.Nodes = append(cfg.Nodes, managed, unmanaged)
 	o, rec := newRecordingRunOrchestrator(t, OrchestratorParams{

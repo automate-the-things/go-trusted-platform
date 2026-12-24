@@ -14,6 +14,7 @@
 package testutil
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -47,12 +48,11 @@ var DaemonOnlyPrefixes = map[string]string{
 	"services": "RESTServer.registerRoutes (pkg/api/daemon/rest_service.go)",
 	"version":  "RESTServer.registerRoutes, handleVersion (pkg/api/daemon/rest_service.go)",
 
-	// The webservice router serves /sdn/gateway/ipam, so the gateway surface
-	// is listed by the sub-prefixes only the daemon serves.
-	"sdn/gateway/lb":      "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
-	"sdn/gateway/nat64":   "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
-	"sdn/gateway/overlay": "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
-	"sdn/gateway/perf":    "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
+	// The webservice router serves /sdn/gateway/ipam, lb, nat64 and the perf
+	// status reads, so the gateway surface is listed by the sub-prefixes only
+	// the daemon serves.
+	"sdn/gateway/overlay":    "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
+	"sdn/gateway/perf/flows": "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
 
 	// The webservice router serves the rest of /kms by key name in the path;
 	// export, the batch operations and rewrap are the daemon's alone. A
@@ -136,6 +136,81 @@ func WalkRoutes(t *testing.T, router *mux.Router) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// AnyMethod is the method WalkServingRoutes records for a route with no method
+// matcher: it answers every method, and the golden says so rather than
+// guessing one.
+const AnyMethod = "ANY"
+
+// WalkServingRoutes returns every "METHOD /template" of the finished table
+// that a handler serves, sorted: the walk a route golden compares.
+//
+// Unlike WalkRoutes it skips a route with no handler -- a PathPrefix that
+// only carries a subrouter -- so a prefix shared with a real route cannot
+// keep a removed handler's line in the golden, and it records a served route
+// with no method matcher as AnyMethod instead of GET, so a handler that loses
+// its method restriction changes the golden too. A served route with no
+// path template fails the test (ErrServedRouteWithoutPath).
+func WalkServingRoutes(t *testing.T, router *mux.Router) []string {
+	t.Helper()
+
+	routes, err := ServingRoutes(router)
+	if err != nil {
+		t.Fatalf("walk the route table: %v", err)
+	}
+	return routes
+}
+
+// ErrServedRouteWithoutPath is returned by ServingRoutes for a route that
+// serves a handler but has no path template (a Host, header or matcher-func
+// route): the golden has no line for it, so the walk refuses the table
+// rather than leave a served route out.
+type ErrServedRouteWithoutPath struct {
+	// Name is the route's name, empty when it has none.
+	Name string
+	// Cause is what GetPathTemplate reported.
+	Cause error
+}
+
+func (e *ErrServedRouteWithoutPath) Error() string {
+	return fmt.Sprintf("route %q serves a handler but has no path template: %v", e.Name, e.Cause)
+}
+
+func (e *ErrServedRouteWithoutPath) Unwrap() error { return e.Cause }
+
+// ServingRoutes is WalkServingRoutes without the test: it returns the
+// sorted "METHOD /template" lines, or *ErrServedRouteWithoutPath for a
+// served route the golden could not name.
+func ServingRoutes(router *mux.Router) ([]string, error) {
+	seen := map[string]bool{}
+	err := router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		if route.GetHandler() == nil {
+			return nil
+		}
+		template, err := route.GetPathTemplate()
+		if err != nil {
+			return &ErrServedRouteWithoutPath{Name: route.GetName(), Cause: err}
+		}
+		methods, err := route.GetMethods()
+		if err != nil || len(methods) == 0 {
+			methods = []string{AnyMethod}
+		}
+		for _, method := range methods {
+			seen[method+" "+template] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]string, 0, len(seen))
+	for route := range seen {
+		out = append(out, route)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // ClaimPrefix returns the first path segment under /api/v1/ — "bmc" for

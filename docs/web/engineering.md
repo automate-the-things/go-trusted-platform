@@ -1,40 +1,36 @@
-# Web Console and Web Server — Engineering Contract
+# Web Server — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/webserver/`, `pkg/webservice/`, `web/` · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: `pkg/webserver/`, `pkg/webservice/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
+> The console that this server can serve is built in its own repository, trusted-platform-console.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every identifier, config key, file path and script name below was grepped in
-> this repository on 2026-08-18.
 
 ---
 
 ## 1. Package layout
 
-### 1.1 `pkg/webserver/embed/` — three files, one decision
+### 1.1 `pkg/webserver/embed/` — one build tag, one decision
 
 | File | Build tag | Contents |
 |---|---|---|
 | `embed.go` | `!platform_web` | `var WebFS fs.FS` = nil; `IsEmbedded() bool` = false |
-| `embed_web.go` | `platform_web` | `//go:embed all:dist`; `init()` sets `WebFS = fs.Sub(webDist, "dist")`; `IsEmbedded()` = true only when `dist` holds an entry other than `.gitkeep` (#323) |
+| `embed_web.go` | `platform_web` | `//go:embed all:dist`; `init()` sets `WebFS = fs.Sub(webDist, "dist")`; `IsEmbedded()` = true only when `dist` holds an entry other than `.gitkeep` |
 | `embed_test.go`, `embed_stub_test.go`, `embed_web_test.go` | —, `!platform_web`, `platform_web` | |
 
 `init()` **panics** if `fs.Sub` fails. That is correct: a binary built with the
 tag and a broken `dist/` must not start.
 
-**Correction against the pre-migration `embedding.md`:** that document shows
-`//go:embed public_html/*` in an unnamed package. The real directive is
-`//go:embed all:dist` inside `pkg/webserver/embed`, gated on the `platform_web`
-tag and fed from `pkg/webserver/embed/dist` by the Makefile.
+The Makefile checks that `pkg/webserver/embed/dist` holds a built console before
+it builds with the tag (§8.1).
 
 ### 1.2 `pkg/webservice/` — the server
 
 | File | Holds |
 |---|---|
-| `webserver_v1.go` | `WebServerV1`, `NewWebServerV1`, `Run`, `Shutdown`, `buildRoutes`, `serveStaticFiles`, `serveEmbeddedFiles`, `serveFilesystemFiles`, `serveEmbeddedFile`, `findPlaceholderFallback`, `findPlaceholderFallbackFS`, `reverseProxyHandler`, `startHTTP`, `startHTTPS`, `plaintextHandler`, `redirectToTLS`, `servedHosts`, `debugRoutes`, `CertReloader`, `ensureDirectoryExists`, `createDefaultIndexFile`, `addAltSvcHeader` |
+| `webserver_v1.go` | `WebServerV1`, `NewWebServerV1`, `Run`, `Shutdown`, `buildRoutes`, `serveStaticFiles`, `serveEmbeddedFiles`, `serveFilesystemFiles`, `serveEmbeddedFile`, `findPlaceholderFallback`, `findPlaceholderFallbackFS`, `reverseProxyHandler`, `startHTTP`, `startHTTPS`, `plaintextHandler`, `redirectToTLS`, `servedHosts`, `debugRoutes`, `CertReloader`, `ReloadCertificate`, `ensureDirectoryExists`, `createDefaultIndexFile`, `addAltSvcHeader` |
 | `types.go` | `DefaultConfig`, `DefaultConfigRSA`, `DefaultConfigECDSA`, `DefaultConfigEd25519` |
-| `edge.go` | Surface and listener limits (#571): `resolveSurface`, `resolveLimits`, `ListenerLimits`, the `Edge*` defaults, the rate limiter, `misdirectedUnlessServed`; `ErrUnknownSurface`, `ErrEdgeSurfaceEmpty`, `ErrProvisioningSurfaceEmpty` |
-| `provisioning.go` | `ValidateProvisioningSurface` and its typed refusals (#177) |
+| `edge.go` | Surface and listener limits: `resolveSurface`, `resolveLimits`, `ListenerLimits`, the `Edge*` defaults, the rate limiter, `misdirectedUnlessServed`; `ErrUnknownSurface`, `ErrEdgeSurfaceEmpty`, `ErrProvisioningSurfaceEmpty` |
+| `provisioning.go` | `ValidateProvisioningSurface` and its typed errors |
 | `cert_reload_errors.go` | Typed errors for certificate hot-reload |
 | `loadbalancer.go` | `LoadBalancerFunc`, `RoundRobinBalancer` |
 | `mtls_client.go`, `mtls_signer.go` | mTLS client and signer helpers |
@@ -42,46 +38,10 @@ tag and fed from `pkg/webserver/embed/dist` by the Makefile.
 
 `pkg/webservice/v1/` — configuration, routing and middleware:
 `config.go`, `types.go`, `errors.go`, `authz.go`, `router.go`, `registry.go`,
-`service_registry.go`, `keycache.go`, `attestation_capture.go`,
-`router/` (per-group routers), `middleware/` (`cors.go`, `mtls.go`, `iam/`,
-`tenant/`), `jwt/`, `response/`, `rest/<service>/`, `device/`, `bmc/`,
+`service_registry.go`, `capabilities.go`, `keycache.go`, `attestation_capture.go`,
+`router/` (per-group routers), `middleware/` (`adapter.go`, `cors.go`,
+`mtls.go`, `iam/`, `tenant/`), `jwt/`, `response/`, `rest/<service>/`, `device/`, `bmc/`,
 `invitation/`, `login/`, `webauthn/`, `adminclaim/`, `system/`.
-
-### 1.3 `web/` — the console
-
-```
-web/
-├── src/
-│   ├── app/
-│   │   ├── layout.tsx, page.tsx, providers.tsx, globals.css, fonts/
-│   │   ├── auth/webauthn/, auth/login/, logout/, protected/
-│   │   ├── admin/tenant/, admin/invitations/
-│   │   ├── (auth)/                 # route group: layout.tsx only, no pages
-│   │   └── (dashboard)/            # route group: layout + AuthGuard
-│   │       ├── dashboard/ account/security/
-│   │       ├── iam/ tenant/ ca/ kms/ devices/ attestation/ tpm/
-│   │       ├── compute/ networking/ storage/ provisioning/ platform/
-│   ├── components/{ui,layout,features,security,brand}/, theme-*.tsx
-│   ├── contexts/AuthContext.tsx    # the only auth implementation
-│   ├── hooks/{index.ts,use-toast.ts,...}   # index.ts re-exports AuthContext
-│   ├── lib/{utils.ts,number-field.ts,device-*.ts,compute-state.ts,sdn-wire.ts,...}
-│   ├── test/control-plane-fetch.tsx    # shared vitest helper
-│   ├── types/*.ts
-│   └── utils/{cookie.ts,jwt.ts,session.ts,errors.ts,getBaseUrl.ts,dynamic-route.ts,auth-factors-api.ts,...}
-├── e2e/                            # Playwright E2E (mocked backend)
-├── next.config.mjs, tailwind.config.ts, playwright.config.ts,
-│   playwright.integration.config.ts, vitest.config.ts, package.json, Makefile
-```
-
-~225 `.tsx` files across roughly 90 pages. **Correction:** the pre-migration
-`architecture.md` describes six pages under a flat `src/app/` and an
-`(auth)` route group holding the auth pages. `(auth)` holds only a
-`layout.tsx`; the authenticated surface is the `(dashboard)` group and the
-legacy `admin/`, `protected/`, `logout/`, `auth/webauthn/`, `auth/login/` pages
-sit outside both. `control-panel.md`'s `src/lib/api/` layer does not exist
-either — `src/lib/` holds pure helpers (`utils.ts`, `number-field.ts`, the
-device, compute and SDN wire mappers) with their vitest files, and no API
-client.
 
 ## 2. Exported surface
 
@@ -100,11 +60,15 @@ func NewWebServerV1(
 func (server *WebServerV1) Run()
 func (server *WebServerV1) Shutdown()
 func (server *WebServerV1) CertReloader() *bootstrap.CertReloader
+func (server *WebServerV1) ReloadCertificate(ctx context.Context) error
 
 type LoadBalancerFunc func(backends []string) string
 func RoundRobinBalancer() LoadBalancerFunc
 
+func ValidateProvisioningSurface(cfg *v1.Config, plan *netplan.Plan) error
+
 var ErrLoadTlsCerts, ErrBindPort error
+var ErrCertReloaderUnavailable, ErrCertReloadFailed error
 ```
 
 **`NewWebServerV1` calls `logger.FatalError` when `_ca` is nil.** Construction
@@ -144,11 +108,12 @@ than the default 30s needs a larger `write-timeout` on that entry.
    (`TestRegisterRootRoutes_EveryRouteDeniesWithoutCredential`).
 3. **`/api/v1` route groups register in a fixed order**
    (`Router.RegisterRoutes`), and `/platform/service-registry` is mounted
-   **last** so it observes every group's outcome.
+   after every group so it observes each outcome. `GET /api/v1/capabilities`
+   is mounted after it.
 4. **A group whose dependency is nil records itself unconfigured rather than
    disappearing.** `serviceRegistry.requireService` / `markUnconfigured` mount a
-   503 stub and record the reason, so a dark surface is visible in the console
-   instead of a bare 404. `/platform/service-registry` is deliberately exempt —
+   503 stub and record the reason, so an unconfigured service answers with
+   a reason instead of a bare 404. `/platform/service-registry` is deliberately exempt —
    it would otherwise be masked by its own stub.
 5. **`isNonSPAPath` is checked before any SPA fallback**, on both the embedded
    and the filesystem path. It is `apiPathPrefixes` (`/api/`, `/v1/`, `/v2/`,
@@ -156,9 +121,7 @@ than the default 30s needs a larger `write-timeout` on that entry.
 6. **`isAPIPath` decides 404 shape**: an `apiPathPrefixes` path gets JSON,
    everything else gets `http.NotFound`.
 7. **The placeholder walk goes deepest-segment-first** and stops at the first
-   `__placeholder__/index` that exists. Its client-side counterpart is
-   `resolveDynamicId`, which trusts `useParams()` unless the value is missing or
-   equals `__placeholder__`.
+   `__placeholder__/index` that exists.
 8. **Rewrite rules are first-match-wins and then stop.** An invalid
    `regexp` pattern is logged and skipped, never fatal. On the embedded path
    the pattern is matched against `"/"+requestPath`; on the filesystem path
@@ -168,9 +131,9 @@ than the default 30s needs a larger `write-timeout` on that entry.
    `platform_web` binary the configured `home` directory is **never read**.
    `IsEmbedded()` is false for a `platform_web` build whose `dist` holds only the
    tracked `.gitkeep` (a `go build -tags platform_web` that skipped
-   `_web-embed-prepare`, #323), so such a binary serves from `home` like a
-   `!platform_web` one rather than claiming a console it does not have.
-10. **The plaintext port carries a redirect, or nothing (#535).** With
+   `_web-embed-prepare`), so such a binary serves from `home` like a
+   `!platform_web` one.
+10. **The plaintext port carries a redirect, or nothing.** With
     `tls-port > 0` the listener on `port` answers every request with a
     permanent redirect to the same path and query on the TLS port
     (`301` for GET/HEAD, `308` otherwise) and mounts no route — no API, no
@@ -189,15 +152,15 @@ than the default 30s needs a larger `write-timeout` on that entry.
     `localhost`); anything else is `ErrPlaintextExposure` at construction
     and the daemon does not start. `port: 0` opens no plaintext listener.
     HTTPS is conditional on `tls-port > 0`; both bind `bind-host`
-    (`WebServerV1.listener`, #552).
+    (`WebServerV1.listener`).
 11. **HTTP/3 shares the handler and the `tls.Config` with HTTPS** and binds the
     same port number over UDP.
 12. **Virtual-host subrouters are registered before the global catch-all**, so
     a `Host()`-matched route wins.
 13. **A virtual host with `proxy.backends` is a proxy and never serves files** —
     the two are mutually exclusive per host.
-14. **`ensureDirectoryExists` runs before every virtual host is wired** and
-    creates the directory plus a templated `index.html` when missing. A failure
+14. **`ensureDirectoryExists` runs before a virtual host that serves files is
+    wired**, never for a proxied one, and creates the directory plus a templated `index.html` when missing. A failure
     logs and `continue`s to the next virtual host rather than aborting startup.
 
 ## 4. Fail-closed and fail-fast paths
@@ -219,6 +182,7 @@ presentation**:
 | Embedded `dist/` unusable | `panic` in `init()` |
 | A service dependency is nil | 503 stub + registry entry, server starts |
 | Virtual-host directory cannot be created | logged, that host skipped, server starts |
+| Virtual host with no `hosts` | logged, that host skipped, server starts |
 | Static file missing | placeholder fallback, then SPA index, then 404 |
 | Rewrite pattern invalid | logged, rule skipped |
 
@@ -228,7 +192,7 @@ code contains no authorization decision.
 
 **The plain-HTTP listener is a redirect.** `port: 0` disables it; with a TLS
 port it serves only the HTTP→HTTPS redirect; without one it must be loopback
-(§3 item 10, #535). It is no longer a firewall question.
+(§3 item 10).
 
 ## 5. Error semantics
 
@@ -249,6 +213,8 @@ services it hosts):
 | Virtual-host proxy with no backends | 500 | `No backend servers configured` |
 | Virtual-host proxy backend URL unparseable | 500 | `Invalid backend URL` |
 | Virtual-host proxy backend unreachable | 502 | `Proxy error` |
+| Source over its request rate (`rate-limit`) | 429 | `too many requests`, with a `Retry-After` header |
+| `Host` that the redirect or an `edge` listener does not serve | 421 | `misdirected request: unknown host` |
 | Service registry with no response writer | 500 | `registry: response writer not configured` |
 
 Everything under `/api/v1` uses the `WebServiceResponse` envelope
@@ -271,14 +237,14 @@ The schema is `pkg/webservice/v1.Config`. It is bound to **two** platform keys
 | Key (per entry) | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | — | Identifies the entry |
-| `home` | path | `public_html` | Static root. **Ignored entirely when the binary embeds the UI** |
+| `home` | path | `public_html` | Static root. **Ignored entirely when the binary embeds a console** |
 | `index` | string | **empty** | Index filename. Every shipped config sets `index.html`; the built-in `DefaultConfig` does not |
-| `bind-host` | string | **empty** (every interface) | Address the HTTP, HTTPS and HTTP/3 listeners bind (#552). An IP literal pins the address family (`tcp4`/`tcp6`, `udp4`/`udp6`); a hostname or empty leaves it to the resolver. Empty is deliberate: the webservice is the platform's intended external surface |
-| `port` | int | `8080` | Plain HTTP: a redirect to `tls-port` when one is set, the router only on a loopback `bind-host` otherwise, `0` for none (#535); follows `bind-host` |
+| `bind-host` | string | **empty** (every interface) | Address the HTTP, HTTPS and HTTP/3 listeners bind. An IP literal pins the address family (`tcp4`/`tcp6`, `udp4`/`udp6`); a hostname or empty leaves it to the resolver. Empty is deliberate: the webservice is the platform's intended external surface |
+| `port` | int | `8080` | Plain HTTP: a redirect to `tls-port` when one is set, the router only on a loopback `bind-host` otherwise, `0` for none; follows `bind-host` |
 | `tls-port` | int | `8443` | `0` disables HTTPS and HTTP/3; follows `bind-host` |
 | `certificate` | `common.Identity` | `www.example.com`, 365 days, SANs `www.example.com` / `localhost` / `localhost.localdomain` / `127.0.0.1` | Server identity |
 | `certificate.acme.cross-sign.directory` | URL | — | Enables `TLSConfigWithXSigner`; must parse as an FQDN |
-| `key` | `common.KeyConfig` | per profile | `DefaultConfigRSA`: RSA-2048, SHA-256, PSS, `StoreTPM2`, platform policy. `DefaultConfigECDSA`: P-256, SHA-256, `StoreTPM2`. `DefaultConfigEd25519`: Ed25519, **software store**. A YAML entry without `key` gets none, and startup refuses it with `app.ErrWebServiceKeyRequired` unless its certificate CN equals `tpm.idevid.cn` and the TPM IDevID is provisioned |
+| `key` | `common.KeyConfig` | per profile | `DefaultConfigRSA`: RSA-2048, SHA-256, PSS, `StoreTPM2`, platform policy. `DefaultConfigECDSA`: P-256, SHA-256, `StoreTPM2`. `DefaultConfigEd25519`: Ed25519, **software store**, platform policy. The platform uses the ECDSA profile when the file configures no web service. A YAML entry without `key` gets none, and startup refuses it with `app.ErrWebServiceKeyRequired` unless its certificate CN equals `tpm.idevid.cn` and the TPM IDevID is provisioned |
 | `jwt.expiration` | int | `60` | **Minutes** (`time.Minute * Duration(Expiration)`) |
 | `jwt.issuer` | string | — | |
 | `jwt.platform-token.enabled` | bool | `false` | Broker platform-token validator |
@@ -293,27 +259,25 @@ The schema is `pkg/webservice/v1.Config`. It is bound to **two** platform keys
 | `jwt.platform-token.liveness-cache-ttl-seconds` | int | `15` | Hybrid positive cache |
 | `webauthn.display-name` / `.id` / `.origins` | string / string / list | — | Relying-party parameters |
 | `acme.enabled` / `.directory` / `.terms-of-service` / `.challenges` / `.external-account-required` | — | — | Per-webservice ACME server |
+| `acme.device-attest.allow-not-secure` | bool | `false` | Accepts a `device-attest-01` statement of a device that is not in a secure state. Needs `device-attest-01` in `acme.challenges` (`ErrAllowNotSecureWithoutDeviceAttest`) |
+| `boot-deliver-window` | duration | `60s` | Time allowed from the TLS handshake to the quote verification of a boot delivery |
 | `cors.allowed-origins` / `.allowed-methods` / `.allowed-headers` / `.allow-credentials` | lists / bool | — | Global CORS |
 | `rewrite[].pattern` / `.target` | regexp / path | — | First match wins |
-| `surface` | `full` \| `edge` \| `provisioning` | `full` | What the listener mounts (#571). `edge`: virtual hosts, ACME when an ACME server exists, the TLS redirect; nothing else; unknown Host is 421. `provisioning` (#177): `GET /api/v1/devices/config` and the TLS redirect; nothing else, and no other surface mounts that route. Startup (`webservice.ValidateProvisioningSurface`, wrapped in `app.ErrWebServiceValidation`) refuses it unless `bind-host` is an IP literal inside the provisioning zone of the node's network plan, `tls-port` is set and `virtual-hosts` is empty. Any other value refuses to start |
+| `surface` | `full` \| `edge` \| `provisioning` | `full` | What the listener mounts. `edge`: virtual hosts, ACME when an ACME server exists, the TLS redirect; nothing else; unknown Host is 421. `provisioning`: `GET /api/v1/devices/config` and the TLS redirect; nothing else, and no other surface mounts that route. Startup (`webservice.ValidateProvisioningSurface`, wrapped in `app.ErrWebServiceValidation`) refuses it unless `bind-host` is an IP literal inside the provisioning zone of the node's network plan, `tls-port` is set and `virtual-hosts` is empty. Any other value refuses to start |
 | `max-header-bytes` | int | Go default (1 MiB); `65536` on `edge` and `provisioning` | Request header cap on both listeners |
 | `read-timeout` / `write-timeout` / `idle-timeout` | duration | `5s` / `30s` / `120s` | Per-listener `http.Server` timeouts |
 | `max-connections` | int | unlimited; `4096` on `edge` and `provisioning` | Concurrent TCP connections per listener (`netutil.LimitListener`; HTTP/3 over UDP is not counted) |
 | `rate-limit.requests-per-second` / `.burst` | float / int | none; `50` / `100` on `edge` and `provisioning` | Per-source token bucket (`pkg/security/ratelimit`, idle buckets evicted after 5 min); `0` disables |
-| `virtual-hosts[].hosts` | list | — | `Host` names this virtual host owns: exact, or `*.suffix` matching exactly one extra label. Virtual hosts match before every path route (#571) |
+| `virtual-hosts[].hosts` | list | — | `Host` names this virtual host owns: exact, or `*.suffix` matching exactly one extra label. Virtual hosts match before every path route |
 | `virtual-hosts[].home` | path | — | Joined onto the top-level `home` |
 | `virtual-hosts[].index` | string | falls back to top-level `index` | |
-| `virtual-hosts[].certificate` / `.key` | — | — | Per-host identity |
+| `virtual-hosts[].certificate` | `common.Identity` | — | Its common name is registered as a DNS A record at startup (`pkg/daemon/commands/serve.go`). TLS always uses the certificate of the entry |
+| `virtual-hosts[].key` | `common.KeyConfig` | — | Parsed; nothing reads it |
 | `virtual-hosts[].cors` | `CORSConfig` | — | Per-host CORS middleware |
 | `virtual-hosts[].proxy.backends` | list | — | Turns the host into an **unauthenticated** reverse proxy |
 | `virtual-hosts[].rewrite` | list | — | Per-host rewrite rules |
 
-**There are no environment variables on the Go side of this feature.**
-Configuration is the YAML file. The frontend's `getBaseUrl()` reads
-`VERCEL_URL`, `NODE_ENV`, `HOSTNAME` and `PORT` on the server side of Next —
-which never executes in a static export, so those are effectively dead. In the
-browser it returns `window.location`'s origin, and `providers.tsx` uses the
-fixed relative base `"/api"`.
+**No environment variable configures this server.** Configuration is the YAML file.
 
 **`index` has no built-in default.** `DefaultConfig` sets `Home`, `Port`,
 `TLSPort`, `JWT.Expiration` and `Certificate`, and leaves `Index` empty. Set it
@@ -329,9 +293,11 @@ The one thing it *writes*: `createDefaultIndexFile` renders
 `defaultIndexTemplate` (`<h1>Welcome to {{.VirtualHost}}</h1>`) into a missing
 virtual-host directory. It never overwrites an existing file.
 
-Deployment layout the ISO installer produces:
-`<install-dir>/public_html/` with `dir_perms` 755, `file_perms` 644, owned by
-root. `<install-dir>` is `/var/lib/trusted-platform` in the shipped installer.
+The ISO installer copies a console found on the media to
+`/var/lib/trusted-platform/public_html` (`installWebUI`,
+`pkg/installer/alpine.go`; `WebUIInstallPath` overrides the path), with
+directories 755, files 644, owned by root. It writes a landing page when the
+copy has no `index.html`, and skips the step when the media holds no console.
 
 ## 8. Build
 
@@ -341,110 +307,55 @@ root. `<install-dir>` is `/var/lib/trusted-platform` in the shipped installer.
 make build WITH_WEB=1
 ```
 
-`WITH_WEB=1` adds the `platform_web` build tag (`Makefile:277`) and triggers
-`_web-embed-prepare`, which runs `npm install && npm run build` in
-`sdk/javascript` and then in `web/`, and copies `web/out/*` into
-`pkg/webserver/embed/dist` (`WEB_EMBED_DIR`). **`WITH_WEB` defaults to `0`** —
-the fallback path copies `public_html.tar.gz` into the ISO instead.
+`WITH_WEB=1` adds the `platform_web` build tag and runs `_web-embed-prepare`,
+which checks that `pkg/webserver/embed/dist` (`WEB_EMBED_DIR`) holds something
+besides `.gitkeep`. Build the console in the trusted-platform-console repository
+and copy its output there first; otherwise the target stops with
+`ERROR: web console assets not present in pkg/webserver/embed/dist`.
+**`WITH_WEB` defaults to `0`.**
 
 ### 8.2 On disk
 
+A binary without an embedded console serves the directory in `home`. Put the
+built console there, or give it to the ISO builder.
+
+`platformctl iso create` looks for the console in this order
+(`resolveWebUIPath`, `pkg/cli/commands/iso/iso_builder.go`):
+
+1. the path given with `--webui`, a directory or a tarball; a missing path stops
+   the build
+2. `public_html.tar.gz` in the current directory
+3. `public_html/` in the current directory, when it is not empty
+4. `make build-public-html`
+
+The Makefile of this repository has no `build-public-html` target, so step 4
+fails and stops the ISO build. Supply one of the first three.
+
+### 8.3 Make targets
+
 | Target | Does |
 |---|---|
-| `make web-build` | Builds the SDK, `npm run build` in `web/`, copies `web/out/*` to `public_html/`, tars `public_html.tar.gz` |
-| `make build-public-html` | The devcontainer path: Swagger generation + Swagger UI vendoring + `npm ci`/`npm install` + `npm run build` + copy + tar |
-| `make build-public-html-host` | The host equivalent, marked legacy in the Makefile |
-| `make web-deps` | `npm ci` + `npm run build` in `sdk/javascript`, then `npm ci` in `web/` — the reproducible install CI uses; the SDK `dist/` must exist before `tsc` or it reports hundreds of missing-module errors (#396) |
-| `make web-lint` | `npm run lint` (eslint only; typecheck split out in #396 so CI gates them independently) |
-| `make web-typecheck` | `npm run typecheck` (`tsc --noEmit`) |
-| `make web-build-check` | `npm run build` only — no copy into the tracked `public_html/` |
-| `make web-test-unit` | `npm run test:unit` — vitest over `web/src/**/*.test.ts(x)` in jsdom; the unit runner beside Playwright, mirroring `sdk/javascript` |
-| `make web-clean` | Removes `web/.next`, `web/out`, `web/node_modules`, `$(WEB_EMBED_DIR)/*` |
-
-Variables: `WEB_SRC=web`, `WEB_PUBLIC_HTML=public_html`,
-`WEB_EMBED_DIR=pkg/webserver/embed/dist`, `WEB_PACKAGE=trusted-platform-web`.
-
-**The package manager is npm.** Every Makefile path uses `npm`.
-**Correction:** the pre-migration `README.md`, `configuration.md`, `testing.md`
-and `embedding.md` all show `yarn install` / `yarn dev` / `yarn build`.
-
-### 8.3 Frontend scripts (`web/package.json`)
-
-| Script | Command |
-|---|---|
-| `dev` | `next dev --webpack` |
-| `dev:webpack` | `next dev --webpack` |
-| `dev:turbopack` | `next dev --turbopack` |
-| `build` | `next build --webpack` |
-| `start` | `next start` — unused; there is no server runtime |
-| `lint` | `eslint src` |
-| `typecheck` | `tsc --noEmit` |
-| `test:unit` | `vitest run` |
-| `test` / `test:e2e` | `playwright test` |
-| `test:e2e:ui` / `:headed` / `:debug` | `playwright test --ui` / `--headed` / `--debug` |
-
-**Webpack, not Turbopack, is the default** for `dev` and `build`, because the
-linked local SDK (`"trusted-platform-sdk": "file:../sdk/javascript"`) resolves
-more reliably under it; `next.config.mjs` carries a webpack `resolve.alias` for
-the SDK's subpath exports and `transpilePackages: ["trusted-platform-sdk"]`.
-`playwright.config.ts` explicitly starts `npm run dev:webpack` for the same
-reason. `vitest.config.ts` does the test-side equivalent: it inlines
-`trusted-platform-sdk` and dedupes `react`/`react-dom`, because the linked SDK
-carries its own dev copy of React and an externalized SDK hook (`useApi`)
-otherwise fails with "Invalid hook call".
-
-Console pages load server data through the SDK's `useApi`, never through a
-local `useState` + `useEffect` pair. The account security page
-(`account/security/page.tsx`) reads factors this way: `toApiResponse`
-(`src/utils/auth-factors-api.ts`) adapts the factor client's result to the
-SDK's `ApiResponse`, and local edits go through `useApi`'s `mutate` (#435).
-
-Form schemas declare numeric fields as `z.number()`, never `z.coerce.number()`:
-coercion makes the schema's input type `unknown`, which no longer matches the
-form values and forces an `as any` on `zodResolver`. A number field binds to
-`<Input type="number">` through `numberFieldProps(field)`
-(`src/lib/number-field.ts`), which reads the input's `valueAsNumber` and turns
-a blank into `undefined` (#451).
+| `make build WITH_WEB=1` | Builds with the console embedded |
+| `make build-no-web` | Builds without the console |
+| `make swagger` | Generates the OpenAPI document into `public_html/swagger` |
+| `make swagger-ui` | Adds the Swagger UI files |
+| `make webservice` | Builds `platformd` with debug symbols and runs `platformd --init serve --enable-mtls` |
+| `make webservice-verify-tls` | Connects to `localhost:8443` with `openssl s_client`; needs `DOMAIN` |
+| `make test-webservice`, `make test-webservice-jwt` | The signing-method tests of `pkg/webservice/v1/jwt` |
+| `make integration-test-webservice` | Runs `pkg/webservice/v1/test` in a privileged container |
+| `make coverage-webservice` | Tests `pkg/webservice/...` and writes `webservice.out` and `webservice.html` to `COVERAGE_DIR` |
 
 ## 9. Test strategy
 
 | Layer | Location | Covers |
 |---|---|---|
-| Go unit | `pkg/webserver/embed/embed_test.go` | The build-tag switch (100% of statements per the coverage log) |
-| Go unit | `pkg/webservice/*_test.go` | `types_test.go`, `util_test.go`, `loadbalancer_test.go`, `mtls_client_test.go`, `mtls_signer_test.go`, `placeholder_fallback_test.go` (the `__placeholder__` walk), `mock_ca_test.go` |
-| Go unit | `pkg/webservice/v1/*_test.go` | `config_test.go`, `router_test.go`, `router_registry_test.go`, `registry_test.go`, `handler_registry_test.go`, `hooks_test.go`, `keycache_test.go` |
+| Go unit | `pkg/webserver/embed/*_test.go` | The build-tag switch |
+| Go unit | `pkg/webservice/*_test.go` | The bind address, the plaintext redirect, canonical hosts, the three surfaces, the provisioning refusals, client certificates and caller anchors, load balancing, the mTLS helpers, and the `__placeholder__` walk (`placeholder_fallback_test.go`) |
+| Go unit | `pkg/webservice/v1/*_test.go` | Route existence against `testdata/*.golden`, route authorization (`router_authz_test.go`), the handler and service registries, capabilities, the key cache |
 | Go unit | `pkg/webservice/v1/middleware/**` | CORS, mTLS, IAM auth/authz/session/JWT/platform-token, tenant context |
 | Go unit | `pkg/webservice/v1/jwt/*_test.go` | Token issue, refresh, signing method, expiry |
-| Frontend E2E | `web/e2e/*.spec.ts` (22 files) | `auth`, `webauthn-flow`, `dashboard`, `iam`, `tenant`, `tenant-isolation`, `tenant-management`, `invitations`, `ca`, `kms`, `devices`, `compute`, `networking`, `storage`, `platform`, `tpm-attestation`, `api-routes-regression`. Backend **mocked** — `e2e/fixtures/{api-mock,dashboard-api-mocks,webauthn-mock,auth-setup}.ts` |
-| Frontend integration | `test/integration/web/*.spec.ts` (13 files) | The same surfaces against a **real** backend, driven by `web/playwright.integration.config.ts` |
 
-**The two Playwright configurations differ in ways that matter:**
-
-| | `playwright.config.ts` | `playwright.integration.config.ts` |
-|---|---|---|
-| `testDir` | `./e2e` | `../test/integration/web` |
-| Backend | Mocked | Real (`make start-backend` in a devcontainer) |
-| Projects | chromium locally; five browsers in CI | **chromium only** — the WebAuthn virtual authenticator needs CDP |
-| Workers | `1` always | 1 in CI, 2 locally |
-| `ignoreHTTPSErrors` | not set | `true` — the backend uses a platform-issued certificate |
-| Web server | `npm run dev:webpack` | `npm run dev`, skipped when `FRONTEND_URL` is remote or `NO_WEB_SERVER=1` |
-| Reporter | github (CI) / html | github/line + **json to `web/playwright.log`** + html |
-
-`web/Makefile` drives both: `test-e2e*` for the mocked suite,
-`test-integration*` for the real one, plus per-file shortcuts (`test-auth`,
-`test-dashboard`, `test-iam`, `test-tenant`, `test-ca-kms`, `test-devices`,
-`test-compute`, `test-api`) and `test-webauthn` with a `FRONTEND_URL` override.
-
-**Correction:** the pre-migration `configuration.md` reproduces a
-`playwright.config.ts` with `workers: process.env.CI ? 1 : undefined`,
-`timeout: 30000`, `expect.timeout: 5000` and five unconditional browser
-projects. The real file uses `workers: 1`, `timeout: 60000`,
-`expect.timeout: 10000`, `navigationTimeout: 60000`, and gates the extra
-browsers on `CI`.
-
-**Known defect:** `web/Makefile`'s `help` target advertises
-`make dev-standalone` and the `.PHONY` line declares it, but **no such rule
-exists**. Running it fails.
+The tests of the console are in the trusted-platform-console repository.
 
 ## 10. Observability
 
@@ -456,14 +367,16 @@ Server logs, through `pkg/logging`:
 | Info | `Listening for incoming HTTP (HTTP/1.1, HTTP/2) connections` (tcp) |
 | Info | `Listening for incoming HTTPS (HTTP/1.1, HTTP/2) connections` (tcp) |
 | Info | `Listening for incoming HTTP/3 connections` (udp) |
-| Info | `Virtual host %s configured as reverse proxy` / `... mapped to directory %s with index %s` |
+| Info | `Virtual hosts %v configured as reverse proxy` / `Virtual hosts %v mapped to directory %s with index %s` |
 | Info | `Created default index file` |
+| Info | `webservice TLS certificate reloaded on the live listener` |
 | Info | `Proxy REST routes registered` |
+| Warn | `virtual host with no hosts skipped` |
 | Warn | `Non-SPA resource not found` / `... (embedded)` |
 | Warn | `File not found`, `Embedded file not found`, `Index file already exists` |
 | Warn | `Platform router is nil - /platform routes not registered ...` |
 | Debug | `Incoming request` / `... (embedded)` — remote address, method, path |
-| Debug | `Serving static file`, `Serving directory index file`, `Serving embedded file`, `Rewrite applied`, `Fallback to SPA index file`, `Serving Next dynamic-route placeholder` |
+| Debug | `Serving static file`, `Serving directory index file`, `Serving embedded file`, `Rewrite applied`, `Fallback to SPA index file`, `Serving SPA index file`, `Proxying request to backend`, `Serving Next dynamic-route placeholder` |
 | Error | `invalid rewrite pattern`, `failed to stat embedded file`, `Proxy error: …` |
 
 **Per-request Debug logging includes the full path** — enable `debug` only
@@ -472,12 +385,248 @@ where that is acceptable.
 `debugRoutes()` (behind the `debug` flag) walks the router and logs each
 route's path template, path regexp, query templates and methods.
 
-**There are no metrics and no audit records in this feature.** The wiring
-snapshot (`GET /api/v1/platform/service-registry`) is the introspection surface;
-it is unauthenticated deliberately, so the console's Services tab can show dark
-surfaces without a token, and because it reports wire state only, never
-configuration values. The route inventory (`GET /endpoints`) was removed in
-#551; `debugRoutes()` logs it under the `debug` flag.
+**There are no metrics and no audit records in this feature.** Two routes report
+its state: `GET /api/v1/platform/service-registry`, which needs no credential and
+reports only which services are configured and never a configuration value, and
+`GET /api/v1/capabilities`, which lists every route with whether it is enabled
+and needs an authenticated caller. `debugRoutes()` logs the routes under the
+`debug` flag.
+
+---
+
+## REST router layer (`/api/v1`)
+
+How the `pkg/webservice/v1` REST routers are wired, gated and added.
+
+This section describes how the platformd REST surface is wired together,
+the conventions every router follows, and how to add a new service.
+
+### Overview
+
+```
+WebUI (sdk/javascript)  ─────►  /api/v1/<service>/<path>
+                                          │
+                                          ▼
+              pkg/webservice/v1/router.go (mounts /api/v1 subrouter)
+                                          │
+                                          ▼
+              pkg/webservice/v1/rest/<service>/router.go
+                                          │
+                                          ▼
+              pkg/webservice/v1/rest/<service>/handlers.go
+                                          │
+                                          ▼
+                  platformv1.<X>ServiceServer  (in-process gRPC impl
+                                                supplied by daemon.New())
+```
+
+The REST handlers never reach into `pkg/<service>` directly — they speak
+to the gRPC server interface (`platformv1.XServiceServer`) supplied by the
+daemon. This is the same surface that `sdk/go/services/<x>` consumes via
+`embedded.Adapter`, so the REST layer and the SDK clients share one
+contract: protobuf request/response messages, decoded from JSON with
+`protojson`.
+
+### Mounted Routes
+
+The full list of method and path pairs is generated from the built router:
+`pkg/webservice/v1/testdata/routes.golden`. This table groups them.
+
+| Service | Base path | Backing gRPC server | Gate |
+|---|---|---|---|
+| ACME | `/api/v1/acme` | `trustedca.ACMERestServicer` | public — ACME account keys / EAB |
+| Images (curated) | `/api/v1/compute/images` | `grpcapi.RegistryService` | `admin`; the `/v2` OCI surface at the host root admits a machine caller under the caller-admission policy, or an `admin` operator |
+| Attestation | `/api/v1/attestation` | `platformv1.AttestationServiceServer` | `admin`; `/attestation/{host,quote,clock}` also admit a machine caller that the node's caller-admission policy accepts |
+| BMC | `/api/v1/bmc` | the daemon's BMC REST handler | `admin`, the system tenant, then each route's `bmc:` scope |
+| CA | `/api/v1/ca` | `trustedca.CACertificateAuthority` | split — see below |
+| Cache, scheduler, messaging, object storage | `/api/v1/{cache,scheduler,messaging,object-storage}` | the daemon's application service servers | `admin`, then each route's scope |
+| Compute | `/api/v1/compute` | `platformv1.ComputeServiceServer` | `admin` |
+| Devices | `/api/v1/devices`, `/api/v1/device/*` | `device.DeviceService` + `DeviceProfileService` | `admin` for device management and the provisioning session views; `/device/{profile,activate,heartbeat}` verify mTLS instead, and `/provisioning/{config,config/nonce,sign}` authenticate by EAB (+EK) |
+| DNS | `/api/v1/dns` | `dns.DNSService` | `admin` |
+| EAB | `/api/v1/eab` | `platformv1.EABServiceServer` | `admin` |
+| Gateway | `/api/v1/gateway` | `platformv1.GatewayServiceServer` | `admin` for the operator half; `/gateway/{telemetry,desired-config/{id},vpn-leases/**}` authenticate by verified mTLS client certificate instead |
+| IAM | `/api/v1/iam` | `restiam.IAMClient` | `admin` (+ tenant guards) |
+| IDevID | `/api/v1/idevid` | `platformv1.IDevIDServiceServer` | `admin` |
+| Invitations | `/api/v1/invitations` | `platformv1.InvitationServiceServer` | `admin`; `/invitations/{accept,token/{token}}` stay open — the invitation token is the credential |
+| KMS | `/api/v1/kms` | `proto.KeyManagementClient` | `admin` |
+| NTP | `/api/v1/ntp` | `platformv1.NTPServiceServer` | `admin`; `503` when no NTP service is configured |
+| Overlay | `/api/v1/overlay` | `platformv1.OverlayServiceServer` | `admin` |
+| Platform | `/api/v1/platform` | `platform.ServicesManager` | `admin`; `/platform/service-registry` stays public |
+| Proxy | `/api/v1/proxy` | `platformv1.ProxyServiceServer` | `admin`, the system tenant, then each route's `proxy:` scope |
+| PXE | `/api/v1/pxe` | `platformv1.PXEServiceServer` | `admin`; `POST /pxe/webhook/complete` is registered only when `pxe.ServiceConfig.WebhookEnabled` is true (default false, so 404) and then sits off the gate and admits only a report whose `X-PXE-Webhook-Signature` is the HMAC-SHA256 of the body under `pxe.ServiceConfig.WebhookSecret` and that arrives over a verified mTLS device client certificate whose SHA-256 is the IDevID fingerprint recorded for the reported MAC's device; see [`docs/ipxe/api.md`](../ipxe/api.md) §4 |
+| SDN | `/api/v1/sdn` | `platformv1.SDNServiceServer` | `admin` |
+| Switches | `/api/v1/switches` | `device.SwitchServiceProvider` | `admin` |
+| Tenants | `/api/v1/tenants` | `platformv1.TenantServiceServer` | `admin`, plus a within-tenant boundary: `/{id}/**` requires the caller's own tenant **or** the system tenant; list/create/sync are system-tenant only; by-name resolves the caller's own tenant's name, or any name for the system tenant |
+| TPM | `/api/v1/tpm` | `platformv1.TPMServiceServer` | `admin` |
+| VPN | `/api/v1/vpn` | `platformv1.VPNServiceServer` | `admin`, then `vpn:read`, `vpn:write` or `vpn:admin` |
+| vTPM | `/api/v1/vtpm` | `vtpm.VTPMService` | `admin` |
+| Capabilities | `/api/v1/capabilities` | — | any authenticated caller |
+| System | `/api/v1/{status,pubkey,certificate}` | — | open |
+| System | `/api/v1/config`, `/api/v1/events/{page}` | — | any authenticated caller |
+| Login | `/api/v1/login`, `/api/v1/login/refresh` | — | open — the request carries the credential |
+| WebAuthn | `/api/v1/webauthn` | — | open — the ceremony is the credential |
+| Admin claim | `/api/v1/admin/claim` | — | open — the caller proves possession of the first administrator's certificate |
+| Placeholders | `/api/v1/quicbaas/{storage/buckets,kv,timeseries/metrics,vector/collections,vector/namespaces,backup/snapshots,backups}`, `/api/v1/users/{id}/factors` | none | `admin` |
+
+**The placeholder routes store nothing.** `GET` returns an empty list, `POST`
+returns the request body with `created_at` added, and `DELETE` returns
+`{"deleted": true}`. They are `quicbaasStubRoutes` in
+`pkg/webservice/v1/router.go`.
+
+A router registers its routes only when the backing service is non-nil.
+Daemon configurations that omit a service simply leave the route absent;
+clients receive the standard `404` envelope (`message: "the requested API
+endpoint does not exist"`) instead of a misleading `501`.
+
+### Where SDK route claims are served
+
+The Go SDK's REST adapter has one route table
+(`sdk/go/transport/rest.RouteClaims()`) for both servers on `/api/v1`: this
+router and the daemon REST server, `pkg/api/daemon.RESTServer`. These
+prefixes are served by the daemon alone; this router mounts nothing under
+them:
+
+| Prefix | Daemon setter |
+|---|---|
+| `/api/v1/ceremony` | `SetCeremonyService` |
+| `/api/v1/cluster` | `SetClusterService` |
+| `/api/v1/fido2` | `SetFIDO2Service` |
+| `/api/v1/luks` | `SetLUKSService` |
+| `/api/v1/piv` | `SetPIVService` |
+| `/api/v1/services` | `registerRoutes` |
+| `/api/v1/version` | `registerRoutes` |
+| `/api/v1/sdn/gateway/{lb,nat64,overlay,perf}` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/ipam`) |
+| `/api/v1/kms/{batch-encrypt,batch-decrypt,rewrap}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
+
+The list is `DaemonOnlyPrefixes` in `pkg/testutil/routeclaims.go`; a
+placeholder segment in an entry matches any one path segment. Two tests
+check every claim against a built table:
+
+- `TestSDKRouteClaims_ResolveAgainstBuiltRoutes` (`pkg/webservice/v1/route_coverage_test.go`) checks
+  every claim outside those prefixes against this router, and
+  `TestDaemonOnlyPrefixes_ThisRouterServesNone` fails if this router mounts
+  a route under one of them.
+- `TestDaemonRESTRouteClaims_ResolveAgainstBuiltRoutes`
+  (`pkg/api/daemon/rest_route_claims_test.go`) checks every claim under a
+  prefix the daemon serves against the daemon's table, and requires the
+  matched route to have the claim's own shape. Prefixes both servers serve
+  differ in places — IDevID under `/tpm/idevid`, KMS keys in the body, CA
+  revoke as `POST .../revoke`. Each such claim sits in that test's
+  `daemonDivergentClaims` ledger with its reason until the choice of server
+  is made.
+
+### Authorization
+
+**Scope: this section describes the `pkg/webservice/v1` router.**
+`pkg/api/daemon.RESTServer` is a separate server on the same `/api/v1`
+prefix, with its own handlers in `pkg/api/rest/` and its own authentication: a
+platform token or an mTLS client certificate, checked against the route's scope.
+Nothing here applies to it; see [`docs/daemon/api.md`](../daemon/api.md) §5.
+
+A router does not mount its own authentication. `pkg/webservice/v1/router.go`
+registers it on either the ungated `/api/v1` subrouter or on a **protected
+group** obtained from `v1Router.gated(roles...)` (`authz.go`), which is a
+matcher-less mux subrouter carrying two middlewares: `middleware.Authenticator`
+over the configured inbound seam, then `iam.SessionGuard.RequireRoles`. Groups
+are memoised per role set, and a router still registers its own `basePath`
+underneath, so nothing about path matching or registration order changes.
+
+Passing the gated group is the whole of the wiring:
+
+```go
+r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+```
+
+**The default is deny.** `TestRegisterRoutes_EveryRouteDeniesWithoutCredential`
+(`pkg/webservice/v1/router_authz_test.go`) walks the finished route table,
+issues a credential-free request against every registered route, and requires a
+refusal from each one not named in `publicRoutes` — a map from route to the
+reason it must stay open. A router mounted on the ungated parent by mistake
+fails that test. `TestRegisterRoutes_EveryDeclaredOpenRouteIsActuallyOpen`
+asserts the converse so the list cannot go stale, and `pendingRoutes` carries
+the other routes the audit excuses, each with its reason: most authenticate the
+caller in the handler, by EAB or by the ACME account key.
+
+`/api/v1/ca` is the one split surface: `CARouter.RegisterRoutes` takes the
+gated group and carries certificate issuance, revocation and the issued-
+certificate inventory, while `CARouter.RegisterPublicRoutes` takes the ungated
+router and carries the CA's own chain, the CRL and the trust-bootstrap fetch —
+the endpoints whose callers cannot yet hold a credential. See
+[`docs/auth/architecture.md`](../auth/architecture.md) §6c for the full
+justification, route by route.
+
+### Conventions
+
+1. **basePath is relative** to `/api/v1`. The mux subrouter mounted by
+   `pkg/webservice/webserver_v1.go` already carries the version prefix; routers MUST set
+   `basePath = "/<service>"`. Embedding `/api/v1` inside a router's
+   `basePath` produces a double prefix and silent 404s.
+2. **Path variables are merged into the proto request** before the call
+   so REST clients do not have to repeat the resource id in the body.
+3. **JSON ↔ protobuf marshalling** uses
+   `pkg/webservice/v1/rest/internal/protorest`:
+   - `DecodeRequest(r, msg)` — body to proto, ignoring unknown fields
+   - `WriteSuccess(w, r, writer, msg)` — proto to JSON in the standard
+     `WebServiceResponse` envelope
+   - `WriteError(w, r, writer, err)` — gRPC status code → HTTP status
+4. **Path conflicts** between numeric and word-shaped ids are resolved
+   with regex constraints (e.g. `{id:[0-9]+}` for integer-only routes).
+5. **Nil-server safety** — a router registered without its backing
+   server answers `503` with the `<service> service is not available`
+   envelope instead of dispatching. Some routers check in an `ensure` /
+   `ensure*` helper (`compute`, `dns`, `eab`, `idevid`, `invitation`, `kms`,
+   `sdn`, `tenant`, `tpm`); others return `ErrServiceUnavailable` from the
+   handler. `protorest.WriteError` maps `ErrServiceUnavailable` to `503`.
+
+### Adding a new service
+
+1. Define the `platformv1.XServiceServer` interface in
+   `sdk/go/gen/<x>_grpc.pb.go` (proto buffers).
+2. Implement the server in `pkg/api/daemon/<x>_grpc_service.go` and
+   wire it into `daemon.New()` (store on the Daemon struct + add a
+   public accessor).
+3. Add an `XServiceServer` field to
+   `pkg/webservice/v1/registry.go::RegistryParams` and
+   `RestHandlerRegistry`. Implement the accessor on
+   `*HandlerRegistry`.
+4. Create `pkg/webservice/v1/rest/<x>/router.go` and `handlers.go`
+   following the conventions above. Use protorest helpers — do NOT
+   hand-roll JSON marshalling.
+5. Wire the router into `pkg/webservice/v1/router.go::RegisterRoutes`
+   with a nil-guard, registering it on `v1Router.gated(<roles>)` rather
+   than on `v1Router.router`. A route that genuinely must answer callers
+   with no credential goes in `publicRoutes` in
+   `pkg/webservice/v1/router_authz_test.go` **with the reason** — the
+   default-deny audit fails otherwise.
+6. Plumb the daemon accessor into
+   `pkg/daemon/commands/serve.go` so production deployments populate
+   `RegistryParams.XServiceServer`.
+7. Add a `router_test.go` next to the new router that:
+   - Confirms every documented route resolves under
+     `parent.PathPrefix("/api/v1").Subrouter()`.
+   - Confirms a nil server triggers the
+     `service is not available` envelope.
+8. Add the console's concrete request to `webUIRoutes` in
+   `pkg/webservice/v1/route_smoke_test.go` so the unit suite verifies the
+   built router matches it.
+
+### Error mapping
+
+| gRPC code | HTTP status |
+|---|---|
+| `OK` | `200` |
+| `InvalidArgument`, `OutOfRange` | `400` |
+| `Unauthenticated` | `401` |
+| `PermissionDenied` | `403` |
+| `NotFound` | `404` |
+| `AlreadyExists`, `Aborted`, `FailedPrecondition` | `409` |
+| `ResourceExhausted` | `429` |
+| `Unimplemented` | `501` |
+| `Unavailable` | `503` |
+| `DeadlineExceeded` | `504` |
+| anything else | `500` |
+
+---
 
 ## 11. Related
 

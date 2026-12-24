@@ -1172,7 +1172,7 @@ func TestWriteCertificateSuccess(t *testing.T) {
 	// Verify file permissions
 	info, err := os.Stat(certPath)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0644), info.Mode().Perm())
+	assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
 }
 
 // errSignerError is an error returned by the failing signer

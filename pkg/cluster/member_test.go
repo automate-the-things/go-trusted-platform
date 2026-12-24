@@ -325,7 +325,7 @@ func TestMembershipManager_Join(t *testing.T) {
 		defer func() { _ = mm.Close() }()
 		ctx := context.Background()
 
-		err := mm.Join(ctx, []string{"192.168.1.1:7000"})
+		err := mm.Join(ctx, []string{"192.0.2.1:7000"})
 		if err != nil {
 			t.Fatalf("Join() error = %v", err)
 		}
@@ -340,9 +340,9 @@ func TestMembershipManager_Join(t *testing.T) {
 		defer func() { _ = mm.Close() }()
 		ctx := context.Background()
 
-		_ = mm.Join(ctx, []string{"192.168.1.1:7000"})
+		_ = mm.Join(ctx, []string{"192.0.2.1:7000"})
 
-		err := mm.Join(ctx, []string{"192.168.1.2:7000"})
+		err := mm.Join(ctx, []string{"192.0.2.2:7000"})
 		if err == nil {
 			t.Error("Join() should return error when already joined")
 		}
@@ -374,7 +374,7 @@ func TestMembershipManager_Join(t *testing.T) {
 		_ = mm.Close()
 		ctx := context.Background()
 
-		err := mm.Join(ctx, []string{"192.168.1.1:7000"})
+		err := mm.Join(ctx, []string{"192.0.2.1:7000"})
 		if err == nil {
 			t.Error("Join() should return error when closed")
 		}
@@ -459,7 +459,7 @@ func TestMembershipManager_AddNode(t *testing.T) {
 		_ = mm.Bootstrap(ctx)
 		raftOp.setIsLeader(true)
 
-		err := mm.AddNode(ctx, 2, "192.168.1.2:7000")
+		err := mm.AddNode(ctx, 2, "192.0.2.2:7000")
 		if err != nil {
 			t.Fatalf("AddNode() error = %v", err)
 		}
@@ -477,7 +477,7 @@ func TestMembershipManager_AddNode(t *testing.T) {
 		_ = mm.Bootstrap(ctx)
 		raftOp.setIsLeader(false)
 
-		err := mm.AddNode(ctx, 2, "192.168.1.2:7000")
+		err := mm.AddNode(ctx, 2, "192.0.2.2:7000")
 		if err == nil {
 			t.Error("AddNode() should return error when not leader")
 		}
@@ -493,7 +493,7 @@ func TestMembershipManager_AddNode(t *testing.T) {
 		defer func() { _ = mm.Close() }()
 		ctx := context.Background()
 
-		err := mm.AddNode(ctx, 2, "192.168.1.2:7000")
+		err := mm.AddNode(ctx, 2, "192.0.2.2:7000")
 		if err == nil {
 			t.Error("AddNode() should return error when not joined")
 		}
@@ -507,7 +507,7 @@ func TestMembershipManager_AddNode(t *testing.T) {
 		_ = mm.Bootstrap(ctx)
 		raftOp.setIsLeader(true)
 
-		err := mm.AddNode(ctx, 0, "192.168.1.2:7000")
+		err := mm.AddNode(ctx, 0, "192.0.2.2:7000")
 		if err == nil {
 			t.Error("AddNode() should return error for zero node ID")
 		}
@@ -535,9 +535,9 @@ func TestMembershipManager_AddNode(t *testing.T) {
 		_ = mm.Bootstrap(ctx)
 		raftOp.setIsLeader(true)
 
-		_ = mm.AddNode(ctx, 2, "192.168.1.2:7000")
+		_ = mm.AddNode(ctx, 2, "192.0.2.2:7000")
 
-		err := mm.AddNode(ctx, 2, "192.168.1.2:7000")
+		err := mm.AddNode(ctx, 2, "192.0.2.2:7000")
 		if err == nil {
 			t.Error("AddNode() should return error when node already exists")
 		}
@@ -553,7 +553,7 @@ func TestMembershipManager_AddNode(t *testing.T) {
 		_ = mm.Close()
 		ctx := context.Background()
 
-		err := mm.AddNode(ctx, 2, "192.168.1.2:7000")
+		err := mm.AddNode(ctx, 2, "192.0.2.2:7000")
 		if err == nil {
 			t.Error("AddNode() should return error when closed")
 		}
@@ -568,7 +568,7 @@ func TestMembershipManager_RemoveNode(t *testing.T) {
 
 		_ = mm.Bootstrap(ctx)
 		raftOp.setIsLeader(true)
-		_ = mm.AddNode(ctx, 2, "192.168.1.2:7000")
+		_ = mm.AddNode(ctx, 2, "192.0.2.2:7000")
 
 		err := mm.RemoveNode(ctx, 2)
 		if err != nil {

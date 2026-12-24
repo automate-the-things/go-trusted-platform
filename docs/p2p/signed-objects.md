@@ -98,7 +98,6 @@ The command, a `device-command` object:
 
 ## 3. Algorithms on small devices
 
-Whether microcontroller-class devices verify these objects, and with which
-suites, is open decision D9. The recommendation is yes, with classical
-signatures (ECDSA P-256 or Ed25519); post-quantum suites on those devices come
+Microcontroller-class devices verify these objects, with classical signature
+suites from the governed list; post-quantum suites on those devices come
 later.

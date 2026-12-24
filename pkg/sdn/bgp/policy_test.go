@@ -105,12 +105,12 @@ func TestNeighborConfig_PrefixLimit(t *testing.T) {
 }
 
 func TestNeighborConfig_ValidateDefaultsEVPNLimit(t *testing.T) {
-	n := NeighborConfig{Address: netip.MustParseAddr("10.0.0.2"), ASN: 65002, MaxPrefixes: 10}
+	n := NeighborConfig{Address: netip.MustParseAddr("198.51.100.2"), ASN: 65002, MaxPrefixes: 10}
 	require.NoError(t, n.Validate())
 	assert.Equal(t, uint32(10), n.MaxPrefixes)
 	assert.Equal(t, DefaultMaxEVPNPrefixes, n.MaxEVPNPrefixes)
 
-	bad := NeighborConfig{Address: netip.MustParseAddr("10.0.0.2"), ASN: 65002,
+	bad := NeighborConfig{Address: netip.MustParseAddr("198.51.100.2"), ASN: 65002,
 		Policy: PeerPolicyConfig{ImportRouteTargets: []string{"nope"}}}
 	var invalid ErrRouteTargetInvalid
 	require.True(t, errors.As(bad.Validate(), &invalid))
@@ -119,7 +119,7 @@ func TestNeighborConfig_ValidateDefaultsEVPNLimit(t *testing.T) {
 func TestNeighborConfigToPeer_PerFamilyPrefixLimits(t *testing.T) {
 	s := &Speaker{config: baseConfig()}
 	n := &NeighborConfig{
-		Address: netip.MustParseAddr("10.0.0.2"), ASN: 65002,
+		Address: netip.MustParseAddr("198.51.100.2"), ASN: 65002,
 		EnabledFamilies: []AddressFamily{AFamilyIPv4Unicast, AFamilyIPv6Unicast, AFamilyEVPN},
 		MaxPrefixes:     10, MaxEVPNPrefixes: 20000,
 	}
@@ -143,7 +143,7 @@ func TestNeighborConfigToPeer_PerFamilyPrefixLimits(t *testing.T) {
 // l2vpn-evpn family and only for this peer.
 func TestPolicySet_EVPNRouteTargetStatements(t *testing.T) {
 	cfg := baseConfig()
-	peer := netip.MustParseAddr("10.0.0.2")
+	peer := netip.MustParseAddr("198.51.100.2")
 	cfg.Neighbors = []NeighborConfig{{
 		Address: peer, ASN: cfg.ASN, EnabledFamilies: []AddressFamily{AFamilyEVPN},
 		Policy: PeerPolicyConfig{ImportRouteTargets: []string{"65000:100"}, ExportRouteTargets: []string{"65000:200"}},
@@ -186,8 +186,8 @@ func TestPolicySet_EVPNRouteTargetStatements(t *testing.T) {
 // statement matching only that peer.
 func TestPolicySet_DefaultAcceptIsAPeerStatement(t *testing.T) {
 	cfg := baseConfig()
-	open := netip.MustParseAddr("10.0.0.2")
-	closed := netip.MustParseAddr("10.0.0.3")
+	open := netip.MustParseAddr("198.51.100.2")
+	closed := netip.MustParseAddr("198.51.100.3")
 	cfg.Neighbors = []NeighborConfig{
 		{Address: open, ASN: 65002, Policy: PeerPolicyConfig{ImportDefaultAccept: true}},
 		{Address: closed, ASN: 65003},
@@ -212,7 +212,7 @@ func TestPolicySet_DefaultAcceptIsAPeerStatement(t *testing.T) {
 
 func TestPolicySet_RefusesAnUnvalidatedRouteTarget(t *testing.T) {
 	cfg := baseConfig()
-	cfg.Neighbors = []NeighborConfig{{Address: netip.MustParseAddr("10.0.0.2"), ASN: 65002,
+	cfg.Neighbors = []NeighborConfig{{Address: netip.MustParseAddr("198.51.100.2"), ASN: 65002,
 		Policy: PeerPolicyConfig{ExportRouteTargets: []string{"bogus"}}}}
 	_, err := (&Speaker{config: cfg}).policySet()
 	var invalid ErrRouteTargetInvalid

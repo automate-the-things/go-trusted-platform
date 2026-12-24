@@ -26,7 +26,7 @@ import (
 
 func TestGratuitousARPFrame(t *testing.T) {
 	hw := net.HardwareAddr{0x00, 0x00, 0x5e, 0x00, 0x01, 0x14}
-	frame, err := gratuitousARPFrame(hw, netip.MustParseAddr("10.4.200.1"))
+	frame, err := gratuitousARPFrame(hw, netip.MustParseAddr("192.0.2.1"))
 	require.NoError(t, err)
 	// Ethernet: broadcast destination, our source, ARP EtherType.
 	assert.Equal(t, broadcastMAC, net.HardwareAddr(frame[0:6]))
@@ -36,8 +36,8 @@ func TestGratuitousARPFrame(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint16(arp.OperationReply), pkt.Operation)
 	assert.Equal(t, hw, pkt.SenderHardwareAddr)
-	assert.True(t, pkt.SenderProtocolAddr.Equal(net.IPv4(10, 4, 200, 1)))
-	assert.True(t, pkt.TargetProtocolAddr.Equal(net.IPv4(10, 4, 200, 1)))
+	assert.True(t, pkt.SenderProtocolAddr.Equal(net.IPv4(192, 0, 2, 1)))
+	assert.True(t, pkt.TargetProtocolAddr.Equal(net.IPv4(192, 0, 2, 1)))
 
 	_, err = gratuitousARPFrame(hw, netip.MustParseAddr("2001:db8::1"))
 	require.Error(t, err)

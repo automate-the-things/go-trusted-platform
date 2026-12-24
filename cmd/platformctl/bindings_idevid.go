@@ -149,7 +149,9 @@ func (b *IDevIDBinding) HasIAK() (map[string]interface{}, error) {
 
 // DeleteIAK asks the daemon to delete the IAK. The daemon refuses with
 // FailedPrecondition on every transport and the key stays in the TPM; the
-// refusal is returned as the error.
+// refusal is returned as the error. The desktop Identity view ships no
+// control for it (a control the server cannot honour does not ship) and the
+// frontend's IDevIDBinding type omits it.
 func (b *IDevIDBinding) DeleteIAK() (map[string]interface{}, error) {
 	cl, err := b.getClient()
 	if err != nil {
@@ -219,6 +221,116 @@ func (b *IDevIDBinding) GetDeviceAttributes() (map[string]interface{}, error) {
 	}
 
 	resp, err := cl.IDevID().GetDeviceAttributes(b.conn.ctx, &platformv1.GetDeviceAttributesRequest{})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
+
+// csrTemplate returns the CSR template for a subject common name, or nil
+// when the name is empty so the daemon applies its default subject.
+func csrTemplate(commonName string) *platformv1.CSRTemplate {
+	if commonName == "" {
+		return nil
+	}
+	return &platformv1.CSRTemplate{CommonName: commonName}
+}
+
+// CreateIAKCSR creates a certificate signing request for the IAK. An empty
+// common name leaves the subject to the daemon.
+func (b *IDevIDBinding) CreateIAKCSR(commonName string) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IDevID().CreateIAKCSR(b.conn.ctx, &platformv1.CreateIAKCSRRequest{
+		Template: csrTemplate(commonName),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
+
+// InstallIAKCertificate installs an IAK certificate.
+func (b *IDevIDBinding) InstallIAKCertificate(certificatePEM []byte) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IDevID().InstallIAKCertificate(b.conn.ctx, &platformv1.InstallIAKCertificateRequest{
+		CertificatePem: certificatePEM,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
+
+// DeleteIAKCertificate removes the installed IAK certificate.
+func (b *IDevIDBinding) DeleteIAKCertificate() (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IDevID().DeleteIAKCertificate(b.conn.ctx, &platformv1.DeleteIAKCertificateRequest{})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
+
+// CreateLDevID provisions a Local Device Identifier with the given subject
+// common name; the daemon picks the algorithm, handle and CA profile.
+func (b *IDevIDBinding) CreateLDevID(commonName string) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IDevID().CreateLDevID(b.conn.ctx, &platformv1.CreateLDevIDRequest{
+		Template: csrTemplate(commonName),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
+
+// FlushTransientContexts flushes all transient TPM contexts.
+func (b *IDevIDBinding) FlushTransientContexts() (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IDevID().FlushTransientContexts(b.conn.ctx, &platformv1.FlushTransientContextsRequest{})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
+
+// ActivateCredential decrypts a credential blob with the EK and the IAK.
+func (b *IDevIDBinding) ActivateCredential(credentialBlob, secret []byte) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IDevID().ActivateCredential(b.conn.ctx, &platformv1.ActivateCredentialRequest{
+		CredentialBlob: credentialBlob,
+		Secret:         secret,
+	})
 	if err != nil {
 		return nil, err
 	}

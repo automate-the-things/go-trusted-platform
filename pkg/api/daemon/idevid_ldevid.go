@@ -192,9 +192,11 @@ func (s *IDevIDGRPCService) CreateLDevID(ctx context.Context, req *platformv1.Cr
 
 	// The LDevID key is created as a child of the platform key store SRK,
 	// reusing the same backend the platform uses for all TPM-resident keys.
+	// A TPM with no platform key store wired is a configuration
+	// precondition, not a transient outage a retry could get past.
 	pks := s.tpm2Service.PlatformKeyStore()
 	if pks == nil {
-		return nil, status.Error(codes.Unavailable, "platform key store not available for LDevID key creation")
+		return nil, status.Error(codes.FailedPrecondition, "platform key store not available for LDevID key creation")
 	}
 	attrs.Parent = pks.SRKAttributes()
 	backend := pks.Backend()

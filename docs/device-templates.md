@@ -1,6 +1,6 @@
 # Device Templates
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Device templates, overrides and secret URIs as built. Upstream SDK identifiers
 > belong to go-quicbaas.
 
@@ -25,24 +25,35 @@ deployment profile, then by vendor and hardware model:
 
 ```
 configs/platform/templates/
-  dedicated/          # 3-node: 1 CP + 1 GW + 1 compute (active)
-    README.md         ← profile architecture + operational contract
-    vendor/
-      model/
-        control-plane.yaml
-        gateway.yaml
-        compute.yaml
+  dedicated/          # 3-node: 1 CP + 1 GW + 1 compute
+    README.md         # profile architecture + operational contract
+    dell/r640/        # control-plane.yaml, gateway.yaml, compute.yaml
+    raspberrypi/
+      README.md
+      cm4/            # control-plane.yaml, desk-overrides.yaml
+      rpi4/           # control-plane.yaml, gateway.yaml, gatewayd.yaml, compute.yaml
+      rpi5/           # control-plane.yaml, compute.yaml
+    supermicro/x10/   # README.md, control-plane.yaml, gateway.yaml, gatewayd.yaml, compute.yaml
   single-node/        # All-in-one (CP + GW + compute on one box)
     README.md
     default.yaml
-  high-availability/  # HA cluster (planned)
+    standalone-cp.example.yaml
+    raspberrypi/      # README.md, rpi4/default.yaml
+  high-availability/  # HA cluster: 3 CP Raft members + compute pair (x10)
+    README.md
+    supermicro/
+      x10/
+        cp1/control-plane.yaml   # Raft members 1..3: one clustered datastore
+        cp2/control-plane.yaml
+        cp3/control-plane.yaml
+        compute1/compute.yaml
+        compute2/compute.yaml
 ```
 
 Each profile directory has its own `README.md` describing the topology,
 role responsibilities, bond/bridge layout, DNS strategy, and the
-expected override precedence. When a template shape changes, the
-profile's README is updated in the same commit so it stays the
-single source of truth for the profile's contract. See
+expected override precedence. A change to a template's shape updates the
+profile's README in the same commit. See
 [`configs/platform/templates/dedicated/README.md`](../configs/platform/templates/dedicated/README.md)
 for the current production reference.
 
@@ -52,27 +63,28 @@ for the current production reference.
 |---------|--------|--------|
 | `dedicated` | 3 dedicated nodes: 1 CP, 1 GW, 1 compute | **Active** |
 | `single-node` | CP + GW + compute colocated on one node | Active (default ISO; Raspberry Pi factory image) |
-| `high-availability` | 3 CP, 2 GW, 2 compute with Raft consensus | Planned |
+| `high-availability` | 3 CP, 2 GW, 2 compute with Raft consensus | Control plane (three Raft members) and compute pair shipped for the Supermicro X10; no gateway pair |
 
 ### Available Templates
 
 | Vendor | Model Family | Profile | Roles | Status |
 |--------|--------------|---------|-------|--------|
 | Supermicro | X10 (X10SDV-TP8F, etc.) | dedicated | control-plane, gateway, compute | Production |
-| Dell | PowerEdge R640 | dedicated | control-plane, gateway, compute | Phase 2 (UNTESTED) |
+| Supermicro | X10 (X10SDV-TP8F, etc.) | high-availability | control-plane (`cp1`..`cp3`), compute (`compute1`, `compute2`) | Templates build and validate as one three-member Raft cluster on `pebble`; no gateway pair — [its README](../configs/platform/templates/high-availability/README.md) |
+| Dell | PowerEdge R640 | dedicated | control-plane, gateway, compute | Untested on hardware |
 | Raspberry Pi | 4 Model B (`single-node/raspberrypi/rpi4`) | single-node | control-plane, gateway, compute | Factory SD-card image (`make image-rpi`, [factory-image/](factory-image/)); boots on the QEMU virt stand-in, hardware validation per its `user.md` |
-| Raspberry Pi | 4 Model B (`dedicated/raspberrypi/rpi4`) | dedicated | control-plane, gateway, compute | Factory SD-card image (`platformctl diskimage create --target rpi --model rpi4 --role compute`, `--role control-plane` or `--role gateway`); the compute node joins the x86 control plane and gateway, the control plane is standalone (QuicBaaS `file`, no Raft), the gateway trunks its zones on the built-in port and takes one WAN uplink on a USB 3 adapter — [its README](../configs/platform/templates/dedicated/raspberrypi/README.md) |
+| Raspberry Pi | 4 Model B (`dedicated/raspberrypi/rpi4`) | dedicated | control-plane, compute, gateway | Factory SD-card image (`platformctl diskimage create --target rpi --model rpi4 --role compute`, `--role control-plane` or `--role gateway`); the compute node joins the x86 control plane and gateway, the control plane is standalone (QuicBaaS `file`, no Raft), the gateway needs a second Ethernet adapter on USB 3 (the built-in port is a one-member `ovs` trunk, the adapter the one WAN uplink; no hardware run yet) — [its README](../configs/platform/templates/dedicated/raspberrypi/README.md) |
 | Raspberry Pi | Compute Module 4 (`dedicated/raspberrypi/cm4`) | dedicated | control-plane | Factory SD-card image (`--model cm4 --role control-plane`), standalone; `cm4/desk-overrides.yaml` puts it on one static address with no gateway. No hardware run yet — [its README](../configs/platform/templates/dedicated/raspberrypi/README.md#control-plane) |
-| Raspberry Pi | 5 (`dedicated/raspberrypi/rpi5`) | dedicated | control-plane, compute | **Experimental** (`--model rpi5 --role compute`, or `--role control-plane`, standalone as the Pi 4's): the images build and the templates validate, but no Pi 5 has booted them; the TPM behind the RP1 I/O chip, the serial console and the RP1 Ethernet are unvalidated — [its README](../configs/platform/templates/dedicated/raspberrypi/README.md) |
+| Raspberry Pi | 5 (`dedicated/raspberrypi/rpi5`) | dedicated | control-plane, compute | **Experimental** (`--model rpi5 --role compute`, or `--role control-plane`): the images build and the templates validate, the control plane standalone as the Pi 4's, but no Pi 5 has booted either; the TPM behind the RP1 I/O chip, the serial console and the RP1 Ethernet are unvalidated — [its README](../configs/platform/templates/dedicated/raspberrypi/README.md) |
+| Raspberry Pi | 3 Model B+ | dedicated | none | No template: the compute default VM (4096 MB) does not fit in the board's 1 GB, so `--model rpi3b+ --role compute` is refused — [its README](../configs/platform/templates/dedicated/raspberrypi/README.md#raspberry-pi-3-model-b) |
 
-**Each profile directory carries a `README.md` recording what the hardware needs
-before its templates will install** — BIOS settings, BMC behaviour, firmware quirks —
+**The `README.md` beside a hardware template records what the hardware needs
+before the template will install** — BIOS settings, BMC behaviour, firmware quirks —
 none of which a template can express. Read it before the first PXE install of a
 node and before any re-provision. The X10 one
 ([`supermicro/x10/README.md`](../configs/platform/templates/dedicated/supermicro/x10/README.md))
 documents three BIOS settings that all ship wrong by default and, absent, produce an
-install that reports success and cannot boot. A profile without a README has not been
-deployed on real hardware yet.
+install that reports success and cannot boot. The Dell R640 templates have no README.
 
 Every gateway template configures the gateway with service sections
 (`docs/gateway/architecture.md`); none uses the deprecated `modes:` key, and a new
@@ -89,7 +101,7 @@ platformctl iso create
 With no flags, `iso create` uses the single-node template at
 `configs/platform/templates/single-node/default.yaml` and bakes the
 merged config into the ISO. This matches the reference-architecture
-single-node deployment (CP + GW on one box) documented in
+single-node deployment (CP + GW + compute on one box) documented in
 `docs/architecture/deployment-reference.md` §1.
 
 ### Deploy with a specific role template (baked into ISO)
@@ -140,7 +152,7 @@ the baked config acts as a safety net.
 ### The gateway role signal
 
 `gateway.enabled: true` in a template is what makes a node a gateway to the
-installer, the ISO builder and firstboot (#66): that node gets `gatewayd`
+installer, the ISO builder and firstboot (`GatewayRoleEnabled`, `pkg/config/gateway_role.go`): that node gets `gatewayd`
 packaged and started, and its `gateway:`, `sdn:`, `trust:`, `proxy:`,
 `secret-store:` and `control-plane:` sections, plus the `platform-ca-file:` key
 (gatewayd's platform anchor), are projected into `/etc/gatewayd/config.yaml`
@@ -194,7 +206,7 @@ tpm:
 ### Merge Rules
 
 `platformctl diskimage create --overrides`, `platformctl iso create
---overrides` and device-profile overrides all merge with `pkg/config`
+--overrides` and the control plane's device-profile overrides all merge with `pkg/config`
 (`DeepMergeYAML`, `DeepMergeMaps`), which follows JSON Merge Patch
 (RFC 7386 §2) and adds keyed list merging:
 
@@ -210,6 +222,11 @@ tpm:
 To remove a template section, set it to `null`; to remove every VLAN or
 bond, set the list to `[]`. A keyed list cannot lose one entry by merge;
 give the whole file with `--platform-config` instead.
+
+The bootstrap orchestrator merges the `overrides` of a `bootstrap.yaml` node
+into the profile it seeds with `deepMergeSeeder` (`pkg/bootstrap/seeder.go`):
+maps merge key by key, every list replaces the template's list, and a `null`
+sets the key to null instead of deleting it.
 
 ### Example: a TPM Without an EK Certificate
 
@@ -284,7 +301,7 @@ static address outside the control-plane zones.
 | `hostmaster` | SOA contact email |
 | All `password:` fields | Replace placeholder credentials |
 | NIC interface names | Match actual hardware (`ip link`) |
-| `webservices[].sans` | DNS SANs for TLS certificates |
+| `webservices[].certificate.sans` | DNS SANs for TLS certificates |
 
 **Bootstrap pipeline note**: when an override file is referenced from
 `bootstrap.yaml` (`overrides_file`) or written as an inline `overrides:`
@@ -318,7 +335,24 @@ without exposing secrets.
 | Scheme | Example | Description |
 |--------|---------|-------------|
 | `kms://` | `kms://<path>?ensure=true&len=32&enc=base64` | Canonical scheme: ensure-persist-or-fetch from QuicBaaS KMS |
-| `idevid://` | `idevid://base64data` | Decrypt using the device IDevID certificate |
+| `idevid://` | `idevid://base64data` | Decrypt with the device's IDevID private key in the TPM |
+| `file://` | `file:///etc/secrets/bmc` | Raw bytes of a local file; opt-in with `secrets.file: true` |
+
+`SetupSecretResolvers` (`pkg/app/secrets.go`) builds the resolver registry
+from the `secrets:` section. It starts from the registry of the go-quicbaas
+SDK client (`kms://`, `remote-kms://`, `credential://` and `autogen`) and adds
+the platform's own:
+
+| `secrets:` key | Resolver added |
+|----------------|----------------|
+| `encrypted` | `idevid://`, when the TPM's IDevID is available |
+| `file` | `file://` |
+| `dynamic-secrets` | go-quicbaas dynamic secrets |
+| `xkms` | go-xkms secrets |
+
+Without an SDK client the registry holds only the platform's own resolvers, and
+with `local-kms` a `kms://` resolver that always fails. A reference that cannot
+be resolved stops the start (`ProcessSecrets`).
 
 ### kms:// (canonical)
 
@@ -348,18 +382,15 @@ semantics via `SecretsService.EnsureSecret` and a distributed lock:
   credential) are not TPM auth values and keep `enc=base64`. See
   [Configuration Secret Schemes](secrets/config-secret-schemes.md#tpm-authorization-values-must-use-encraw).
 - Changing `len` or `enc` for a path that already has a generated secret
-  returns `ErrSecretSpecMismatch`; delete the KMS path or redeploy onto a
-  clean secret store.
-- Paths are short-form. The tenant and node identifiers are
-  implicitly prepended at resolution time by
-  `LocalSecretsResolver.WithIdentity`, using `platform.tenant_id` and
-  the node hostname. Templates must not embed `tenants/…/nodes/…`
-  literals or `{{tenant}}` / `{{node}}` placeholders.
+  returns go-quicbaas's `ErrSecretSpecMismatch` (`pkg/secrets/spec.go` in that
+  module); delete the KMS path or redeploy onto a clean secret store.
+- The path is used exactly as written: no tenant or node name is added to it.
+  Nodes that share a secret store and use the same path share the secret.
 
 ### idevid://
 
 The `idevid://` scheme contains base64-encoded ciphertext that is
-decrypted using the device's IDevID certificate private key. This is used
+decrypted with the device's IDevID private key. This is used
 for secrets delivered to a specific device during provisioning, ensuring
 only the intended hardware can decrypt them.
 
@@ -375,12 +406,7 @@ Secrets follow a single unified lifecycle:
    returns the generated bytes.
 3. **Subsequent boots** -- Every future resolution returns the same stored
    bytes -- the URI becomes fully deterministic after first use.
-4. **Rotation** -- Delete the KMS path (or use a rotation API) to force
-   regeneration on next boot.
-
-This unified model replaces the older `autogen://` + migration pattern --
-secrets are born in the KMS and stay there, with no intermediate plaintext
-on-disk state.
+4. **Rotation** -- Delete the KMS path to force regeneration on the next boot.
 
 ## Secure Boot Configuration
 
@@ -411,7 +437,8 @@ secure-boot:
 |--------|---------|---------|
 | `kms://` | `kms://platform/secureboot/db` | **Canonical for production**: Remote KMS backend. The `store` field selects the backend (tpm2, software, etc.). |
 | `file://` | `file:///etc/secureboot/db.key` | Airgap/dev mode: key material on disk. Use only in isolated environments. |
-| `idevid:` | `idevid://base64data` | Inline secret: base64-encoded ciphertext decrypted by device IDevID cert. |
+
+`SecureBootConfig.Validate` (`pkg/installer/types.go`) refuses any other scheme.
 
 ### Default Placement
 
@@ -506,6 +533,7 @@ ntp:
 | `serve.local-stratum` | int | `10` | Orphan-mode stratum (1-15) |
 | `serve.nts.enabled` | bool | false | Run the NTS-KE server |
 | `serve.nts.cert-uri` / `key-uri` | URI | — | Platform CA-issued material; resolved by the secrets engine before chronyd starts |
+| `serve.nts.port` | int | `4460` | TCP port of the NTS-KE server |
 | `serve.nts.server-names` | []string | — | Extra DNS names the served NTS-KE certificate is issued for, on top of this node's hostname and FQDN. DNS names only; an IP address is rejected at validation |
 | `rtc.write-back` | bool | false | Run `hwclock --systohc` after confirmed sync so the next cold boot starts sane |
 
@@ -523,10 +551,10 @@ ntp:
 An NTS client is a TLS client. chronyd verifies the NTS-KE server's
 certificate against **the name written in its own `server` directive**, so
 with `nts: true` the upstream address must be a DNS name the served
-certificate carries. Platform certificates are DNS-only by standing
-ruling, so an IP address there can never validate: chronyd retries the
-handshake forever, the node never synchronises, and every boot burns the
-full startup gate. That is the failure #509 measured on the fleet.
+certificate carries. Platform certificates are DNS-only by
+rule, so an IP address there can never validate: chronyd retries the
+handshake forever, the node never synchronises, and every boot waits out the
+full startup gate.
 
 The two halves of the contract:
 
@@ -567,7 +595,7 @@ The two halves of the contract:
 
 The sync gate runs **after** network bring-up (`initSDN`) and **before**
 TPM/CA initialization, so no trust decision is ever made against an
-unverified clock. On timeout the approved default `warn-and-continue`
+unverified clock. On timeout the default `warn-and-continue`
 boots the node and flags the `ntp` health component `time-unsynced`, so
 the drift shows up in fleet monitoring instead of going unnoticed.
 `fail-startup` aborts bring-up instead.
@@ -613,19 +641,17 @@ With BMC credentials in place, the platform can:
 - Power-cycle nodes for reimaging without physical access.
 - Mount virtual media for PXE-free OS installation.
 - Monitor hardware health sensors and thermal state.
-- Trigger self-healing by automatically rebuilding failed nodes from
-  their stored deployment profile.
 
 ## BMC Trust Chain (trust.bmc)
 
-Every template that ships a `bmc:` section also ships a `trust:` section with
+Every platform template that ships a `bmc:` section also ships a `trust:` section with
 a `bmc:` class scope. The `trust.bmc` class configures the TLS trust chain used
 when the platform connects to BMC endpoints (Redfish, IPMI-over-TLS, vendor
 CGI endpoints).
 
 ### Chain ordering
 
-All shipped templates use the canonical Phase 3 BMC trust chain:
+The shipped templates use this chain:
 
 ```yaml
 trust:
@@ -633,7 +659,7 @@ trust:
     # BMC endpoint trust chain. First strategy to succeed wins.
     # tofu is first-contact only — REMOVE it once DANE TLSA records for
     # <hostname>-bmc.<internal-zone> are published (bmc enroll does this).
-    strategies: [dane, spki, ca-file, tofu]
+    strategies: [dane, spki, tofu, ca-file]
     dane:
       dns-server: "127.0.0.1:8053"   # local or CP public DNS
 ```
@@ -655,11 +681,11 @@ BMC TLSA records are published at:
 _443._tcp.<hostname>-bmc.<internal-zone>
 ```
 
-For example, if the node hostname is `node-02` and the internal zone is
+For example, if the node hostname is `compute-01` and the internal zone is
 `example.internal`, the TLSA record lives at:
 
 ```
-_443._tcp.node-02-bmc.example.internal
+_443._tcp.compute-01-bmc.example.internal
 ```
 
 The enroll ceremony and the AutoCertManager rotation hook publish this record
@@ -683,17 +709,6 @@ trust:
     strategies: [dane, spki, ca-file]
 ```
 
-### Deprecated fields
-
-The following `bmc:` fields that provided ad-hoc TLS configuration are
-deprecated and will be removed in a future release. The `trust.bmc` chain
-supersedes them:
-
-| Deprecated field | Replacement |
-|-----------------|-------------|
-| `bmc.skip-tls-verify` | Remove the field; use `trust.bmc` strategies instead. Never skip TLS verification. |
-| `bmc.ca-cert-path` | Move the path to `trust.bmc.ca-file`; add `ca-file` to the strategies chain. |
-
 ## Platform PINs
 
 Templates include `platform.so-pin` and `platform.user-pin` fields using
@@ -705,13 +720,14 @@ platform:
   user-pin: "kms://platform/user-pin?ensure=true&len=6&enc=numeric"
 ```
 
-platformd resolves these references when it starts, before it reads either
-PIN: `SecretsService.EnsureSecret` generates and persists them on first
-resolve and returns the same stable bytes on every subsequent boot. Nothing
-earlier in the boot reads them: firstboot provisions the TPM with no
-hierarchy auth, and the initramfs and installer never open these fields.
-There is no need to pass PINs on the command line or store them in override
-files.
+Firstboot reads `platform.so-pin` first, because it sets the TPM's owner
+authorization. For a `kms://` reference it generates a PIN of the requested
+length and leaves it for platformd in a root-only file on tmpfs; platformd
+stores it at the reference's path before it resolves its secrets. platformd
+resolves `platform.user-pin` when it starts: `SecretsService.EnsureSecret`
+generates and persists it on first resolve and returns the same bytes on every
+later boot. There is no need to pass PINs on the command line or store them in
+override files.
 
 No shipped template carries a literal PIN, password or key: every field the
 platform schema marks secret holds a `kms://` reference.
@@ -728,10 +744,13 @@ the first-class node fields — after the overrides merge, the seeder injects
 `network.interfaces`, overwriting any merged value:
 
 ```yaml
+templates:                 # one template per role; relative to bootstrap.yaml
+  control-plane: templates/dedicated/supermicro/x10/control-plane.yaml
+  gateway: templates/dedicated/supermicro/x10/gateway.yaml
+
 nodes:
   - hostname: cp-01
     role: control-plane
-    template: dedicated/supermicro/x10/control-plane.yaml
     interfaces:
       - name: eno1
         type: static
@@ -745,7 +764,6 @@ nodes:
 
   - hostname: edge-01
     role: gateway
-    template: dedicated/supermicro/x10/gateway.yaml
 ```
 
 Repeating the identity keys (`os.hostname`, `network.interfaces`,
@@ -757,7 +775,7 @@ Repeating the identity keys (`os.hostname`, `network.interfaces`,
 When a `bootstrap.yaml` includes a `switch:` section for physical-switch
 auto-configuration, that switch's SSH access is **host-key pinned and
 fail-closed**: set `known_hosts_path` to the directory holding the
-switch's pinned host-key envelope or Phase 1 refuses to connect (there is
+switch's pinned host-key envelope, or the switch phase refuses to connect (there is
 no trust-on-first-use). See [Switch Management](switch/user.md)
 for the field reference and the pin-provisioning workflow.
 
@@ -766,12 +784,10 @@ for the field reference and the pin-provisioning workflow.
 The platform API supports creating deployment profiles from templates
 combined with overrides. This enables:
 
-- **Self-healing** -- Nodes that fail reprovisioning can be rebuilt from
-  their stored profile without manual intervention.
 - **Fleet scaling** -- New nodes of a given role are provisioned by
   applying the role template with node-specific overrides.
 - **Audit trail** -- Every deployed configuration traces back to a
-  versioned template plus a set of overrides.
+  template plus a set of overrides.
 
 Profiles are stored in QuicBaaS and accessible via all platform protocols
 (REST, gRPC, QUIC, MCP, Unix socket).

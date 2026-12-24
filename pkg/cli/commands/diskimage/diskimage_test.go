@@ -44,7 +44,7 @@ func TestCommandTree(t *testing.T) {
 		t.Errorf("--uboot default = %s", got)
 	}
 	create, _, _ := cmd.Find([]string{"create"})
-	for _, flag := range []string{"target", "model", "size", "output", "binaries-dir", "uboot-dir", "virt-kernel-dir", "virt-kernel-builder-dir", "virt-kernel-output-dir", "virt-kernel-cache-volume", "platform-config", "overrides", "keys-dir", "pre-fetch", "skip-preflight"} {
+	for _, flag := range []string{"target", "model", "size", "output", "binaries-dir", "uboot-dir", "virt-kernel-dir", "virt-kernel-builder-dir", "virt-kernel-output-dir", "virt-kernel-cache-volume", "platform-config", "overrides", "keys-dir", "pre-fetch", "skip-preflight", "manifest-key", "manifest-cert"} {
 		if create.Flags().Lookup(flag) == nil {
 			t.Errorf("create lacks --%s", flag)
 		}
@@ -279,6 +279,7 @@ func TestBuildConfigRefusesRoleItCannotBuild(t *testing.T) {
 		"unknown model":   {target: "rpi", model: "rpi2", role: "compute", binariesDir: bins},
 		"model as a path": {target: "rpi", model: "../supermicro/x10", role: "compute", binariesDir: bins},
 		"rpi5 gateway":    {target: "rpi", model: "rpi5", role: "gateway", binariesDir: bins},
+		"rpi3b+ compute":  {target: "rpi", model: "rpi3b+", role: "compute", binariesDir: bins},
 		"overrides":       {target: "rpi", model: "cm4", role: "desk-overrides", binariesDir: bins},
 		"role as a path":  {target: "rpi", model: "rpi4", role: "../cm4/control-plane", binariesDir: bins},
 		"qemu-virt":       {target: "qemu-virt", role: "compute", binariesDir: bins},

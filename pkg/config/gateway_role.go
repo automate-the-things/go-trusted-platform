@@ -40,8 +40,10 @@ var GatewaydConfigSections = []string{
 
 // GatewaydPackages are the Alpine packages a gateway-role node needs beyond
 // the gatewayd binary: the Jool NAT64 kernel translator that the `nat64:`
-// section drives (ruling R6, #603). jool-modules-lts is built against one
-// exact linux-lts version, so the module follows the kernel package; a kernel
+// section drives (ruling R6, #603), for the stock linux-lts kernel
+// (GatewaydPackagesFor gives the list for another kernel package).
+// jool-modules-lts is built against one exact linux-lts version, so the
+// module follows the kernel package; a kernel
 // upgrade that outruns it leaves the module unloadable and gatewayd refuses
 // the section. The gateway templates list these in os.packages, and an ISO
 // whose bundled config enables the gateway role prefetches them.

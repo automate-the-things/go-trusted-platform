@@ -123,16 +123,41 @@ type ServerConfig struct {
 	// .partial + atomic rename so half-uploaded logs never appear.
 	InstallsDir string
 
+	// DeviceFacing marks a listener that booting machines on the
+	// provisioning segment reach (platformd's PXE backend, #1694). Such a
+	// listener serves no bootstrap-only route: /config/ (read or write)
+	// and the GET /installs/ index answer 403, so one machine cannot read
+	// another node's staged installer values. Its /proxy/ fetches only
+	// the boot assets BootEntries name and URLs on ProxyAllowedHosts, on
+	// the first request and on every redirect hop, so the zone's
+	// enrollment-only egress (docs/SPEC.md) is not bypassed through the
+	// daemon.
+	DeviceFacing bool
+
+	// ProxyAllowedHosts are the repository hosts (exact, case-insensitive
+	// host names or IP literals) a DeviceFacing listener's /proxy/ may
+	// fetch from beyond the configured boot asset URLs, for example the
+	// CDN a configured kernel URL redirects to. Ignored when DeviceFacing
+	// is false.
+	ProxyAllowedHosts []string
+
+	// UnauthenticatedConfigWrites keeps the bootstrap container's
+	// historical open PUT /config/mac/... (docs/ipxe/architecture.md
+	// gap 6). Only the bootstrap container sets it; platformd never does.
+	// Without it every config write answers 403, and a DeviceFacing
+	// listener refuses config writes even with it.
+	UnauthenticatedConfigWrites bool
+
 	// EnableDHCP indicates whether the DHCP server should be enabled.
 	EnableDHCP bool
 
 	// DHCPInterface is the network interface for DHCP (defaults to Interface if empty).
 	DHCPInterface string
 
-	// DHCPRangeStart is the start of the IP range (e.g., "192.168.1.100").
+	// DHCPRangeStart is the start of the IP range (e.g., "192.0.2.100").
 	DHCPRangeStart string
 
-	// DHCPRangeEnd is the end of the IP range (e.g., "192.168.1.200").
+	// DHCPRangeEnd is the end of the IP range (e.g., "192.0.2.200").
 	DHCPRangeEnd string
 
 	// DHCPSubnetMask is the subnet mask (e.g., "255.255.255.0").
@@ -208,6 +233,11 @@ type ServerConfig struct {
 	// HTTPS connections when proxying resources for iPXE clients. If nil,
 	// the system certificate pool is used.
 	ProxyCACertPool *x509.CertPool
+
+	// proxyAllowPrivateDestinations lets /proxy/ reach loopback, private,
+	// link-local and shared-address destinations. Unexported: an internal
+	// test seam, never a configuration surface (#1896).
+	proxyAllowPrivateDestinations bool
 }
 
 // Config is an alias for ServerConfig for backward compatibility.

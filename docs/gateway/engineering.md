@@ -40,20 +40,27 @@ section from neither (see *Supervised handlers* below):
 
 | Table | Type | `Start` | `IsActive` / `Health` |
 |---|---|---|---|
-| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `fhrp`, `tunnels`, `transit`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
-| `serviceRefusals` (`edge`, `dhcp`, `pxe`) | `refusedServiceHandler` | `ErrServiceUnavailable{Service, Reason}` | `false` / `ErrServiceUnavailable` |
+| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `fhrp`, `tunnels`, `transit`, `edge`, `dhcp`, `pxe`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
+| `serviceRefusals` (empty) | `refusedServiceHandler` | `ErrServiceUnavailable{Service, Reason}` | `false` / `ErrServiceUnavailable` |
 
-Every refusal reason says the service is **planned**, cites no issue number
-and names no constructor — the operator reads it in `ErrServiceUnavailable`
+The refusal table is kept, empty, for a section that has no backend yet. A
+refusal reason says the service is **planned**, cites no issue number and
+names no constructor — the operator reads it in `ErrServiceUnavailable`
 (`TestEnabledServices_EveryEntryIsBuiltOrRefused`).
 
-**No gateway path accepts a device's TPM EK, quote or IDevID.** The `edge`
-section is refused. Its former handler (`modes.NewEdgeModeHandler`) accepted
-any non-empty EK and quote and issued no real IDevID; with no production
-caller it was deleted, along with `DDOSProtection` (a `Start`/`Stop` flag),
-`PerPeerRateLimiter`, the PXE controller and `modes.TransitModeHandler`
-(#709). Device onboarding returns as a builder that verifies through the
-platform SDK — never as a local check.
+**The gateway accepts a device's TPM evidence only through the control
+plane.** The `edge` builder (`edge_service.go`) runs `services/edge`, which
+passes the device's evidence (EK, quote and IDevID, one opaque blob) against a
+control-plane challenge to `HostRuntime.EdgeVerifier` and admits the device
+only on a verified verdict; in gatewayd the verifier is platformd's device
+service over the SDK (`commands/provisioning_runtime.go`,
+`edgeRuntimeVerifier`), and any error refuses. The `dhcp` builder
+(`dhcp_service.go`) leases through `HostRuntime.DHCPAllocator` (platformd's
+IPAM in gatewayd) and the `pxe` builder (`pxe_service.go`) runs `pkg/ipxe`'s
+boot server. `wireProvisioningRuntime` dials platformd once, and sets the
+allocator and verifier only in the process that hosts those sections. The
+`edge` builder's device onboarding verifies through the platform SDK, never as
+a local check.
 
 `proxy` is registered by `gatewayd serve` assembly through
 `RegisterServiceHandler`, which appends to the same start order. Adding a
@@ -62,7 +69,7 @@ lifecycle does not already fit) — never a handler type of its own, and never a
 handler that reports active without a backend.
 
 The builder ordering is `EnabledServices()` in `types.go`: firewall, nat,
-load-balancer, nat64, hostfw, tunnels, fhrp, transit, overlay, the refused
+load-balancer, nat64, hostfw, tunnels, fhrp, transit, overlay, the provisioning
 sections (edge, dhcp, pxe), then management-vpn. Tunnels start before fhrp and
 transit so VRRP groups and BGP sessions have their interfaces. A section that fails to start, refused or not,
 fails startup: the services already started are stopped again
@@ -115,7 +122,7 @@ string, with no `#<field>` selection. When go-quicbaas exports a remote-capable
 |---|---|
 | References resolve through the stack's canonical secret-resolution SPI (`go-quicbaas/sdk/go/secret`): a `ResolverRegistry` holding one `SecretResolver`, the gateway's `kms://` resolver, which returns a `SecretValue` (`StrategyRemoteKMS`); resolver failures arrive as the SPI's `ResolutionFailedError` and unwrap to the gateway's typed cause | `NewStore`, `Store.Resolve`, `kmsResolver` |
 | A reference is `kms://<path>`, optionally `?enc=raw\|base64\|hex` and `#<field>` | `parseRef` |
-| The `secret` scheme was removed (#659): such a reference is `ErrSchemeRemoved`, which wraps the SPI's `InvalidSecretURIError` and names the `kms://` replacement; it never reaches the store | `Store.Resolve` |
+| The `secret` scheme is refused: such a reference is `ErrSchemeRemoved`, which wraps the SPI's `InvalidSecretURIError` and names the `kms://` replacement; it never reaches the store | `Store.Resolve` |
 | A bare value is not a reference and never resolves (`ErrSchemeUnsupported`) — the SPI registry's literal fallback is refused, not returned as key material; nor does any other scheme, `?ensure=` included — the gateway reads keys, it does not mint them | `Store.Resolve`, `parseRef` |
 | A secret with one field needs no `#<field>`; more than one without it is `ErrFieldAmbiguous` | `selectField` |
 | An empty secret, an empty field, or a field that decodes to no bytes is `ErrSecretEmpty` — an empty key is a fail-open in every consumer | `decode` |
@@ -192,7 +199,6 @@ new code uses service sections.
 | `pkg/sdn/gateway/controlplane` | `reporter.go`, `reconciler.go`, `config.go` | Reports state up, fetches and applies desired config down; `gatewayd serve` starts both loops when the `control-plane:` section is enabled |
 | `pkg/sdn/gateway/state` | | Local gateway state |
 | `pkg/sdn/gateway/proxysvc` | | Proxy service adapter |
-| `pkg/sdn/gateway/p2p` | | libp2p discovery, **build-tag gated `platform_p2p`** |
 
 ### Pipeline errors (`pkg/sdn/gateway/pipeline.go`)
 
@@ -315,11 +321,7 @@ Gateway-side, in `pkg/sdn/config.go`:
 | `GatewayConfig` | `enabled` | Master switch |
 | `OverlayServiceConfig` | `enabled`, `local-vtep`, `underlay-interface`, `underlay-mtu`, `access-port`, `overlay-asn`, `rr-peers`, `vxlan-port`, `vnis`, `default-vni`, `max-vnis`, `anycast-gateway-mac`, `l3vni`, `verdict-max-age`, `verdict-clock-skew`, `admission-sweep-interval` | EVPN/VXLAN VTEP settings. `overlay-asn` must be a private 2-octet ASN (64512-65534). `vnis` (at least one, at most `max-vnis`) lists each L2VNI (1-16777215) with the access-port VLAN (1-4094) that carries it; no VNI or VLAN may repeat, and `default-vni` must be one of them. A VNI with a `subnet` is routed through the anycast gateway `anycast-gateway-mac`, and `l3vni` turns on symmetric IRB between VTEPs ([In gatewayd](#in-gatewayd)). Start joins every one before the overlay counts as running, and it is healthy only while it carries all of them. The overlay's EVPN speaker is outbound-only: it dials each `rr-peers` entry from `local-vtep` and opens no listener beside the transit speaker on TCP 179, so a `passive` RR peer is refused. Peer policy is RFC 8212 reject-by-default, so an `rr-peers` entry whose `policy.import-route-targets` or `policy.export-route-targets` is empty gets, in that direction, the auto-derived route target of every configured VNI (`overlay-asn:` type 1, domain 0, VNI; RFC 8365 §5.1.2.1) and, with `l3vni`, of the L3VNI, the only route target a Type-5 route carries; an allowlist the operator wrote is kept as written, so it must name the L3VNI's route target itself for Type-5 routes to cross it. `verdict-max-age` (15m) bounds the age of the signed attestation verdict that admits a remote VTEP, `verdict-clock-skew` (30s) how far ahead of the gateway's clock that verdict may be dated, and `admission-sweep-interval` (30s) how often installed VTEPs are re-admitted; half of it bounds the platformd reads behind one sweep or one admission decision. Enabling the overlay beside the firewall, NAT or load balancer is refused ([§5a, In gatewayd](#in-gatewayd)). |
 | (transit) | none | Transit is the environment's x00 zone: its VLAN and subnet come from `sdn.environment` like every zone's, and transit point-to-point links take `/31`s from the `tunnel-p2p` IPAM range ([`../architecture/reference-network.md`](../architecture/reference-network.md)). There is no transit section |
-| `ManagementVPNConfig` | `enabled`, `type` (only `wireguard` is defined), `allow_to` | Administrators reach management endpoints through this tunnel so operator workstations are **never dual-homed onto a data zone**. Gateways should expose it by default. The section is refused today (#558, [`docs/vpn/`](../vpn/)). IPsec in FIPS builds, WireGuard only in non-FIPS builds |
-
-`ManagementVPNConfig.Type` exists for extensibility and has exactly one defined
-value today. Treat an unrecognised value as a configuration error, not as a
-plugin point.
+| `ManagementVPNServiceConfig` | `enabled` and the VPN core's `vpn.Config` inline: `listener`, `data-planes`, `pool`, `lease-ttl`, `renew-window`, `require-person-factor`, `posture-policy`, `allow-to`, `nonce-ttl`, `wireguard`, `masque` | Administrators reach management endpoints through this tunnel so operator workstations are **never dual-homed onto a data zone**. Gateways should expose it by default. An enabled section does not start: `buildManagementVPN` returns `ErrRuntimeMissing` ([`docs/vpn/`](../vpn/)). gatewayd hosts the WireGuard hub only, which FIPS builds do not have |
 
 The proxy's own configuration is `pkg/proxy/config.go` — `Config` with
 `ListenerConfig`, `RouteConfig` and `BackendPoolConfig` collections, validated
@@ -486,7 +488,8 @@ to `Gateway.Apply` (`pkg/sdn/gateway/reconcile.go`).
   not know is `ErrDesiredSectionUnsupported`, a malformed document is
   `ErrDesiredConfigMalformed`, a bad address is `ErrDesiredConfigInvalid` —
   refused before any section is touched, never narrowed silently.
-- **NAT is per uplink when `uplinks:` is set (#586).** `firewall.NATConfig`
+- **The NAT service supports one pool per uplink; gatewayd does not wire it.**
+  `firewall.NATConfig`
   validates a `natPlan` (pools as inclusive IPv4 ranges with a port range,
   destination prefixes per uplink, exactly one default, statics bound to a
   named or the default uplink; `ErrInvalidNATUplink` / `ErrInvalidStaticNAT`
@@ -494,11 +497,11 @@ to `Gateway.Apply` (`pkg/sdn/gateway/reconcile.go`).
   loaded at the table-20 divert; statics and hairpin are compiled per entry;
   `NATHealth.Uplinks` reports the pools and static counts, and its
   `PoolExhaustion` is always false because OVS has no per-pool counter (see
-  `docs/sdn/firewall/architecture.md` §Table 25). The gateway-side
-  `NATConfig.Uplinks`/`Static` YAML fields exist; `natServiceHandler`'s
-  `natDeps()` maps them into `firewall.NATConfig` — that mapping lands with
-  the `backedServiceHandler` rewrite (#568), so until then the YAML fields
-  validate but only the single-address path is wired.
+  `docs/sdn/firewall/architecture.md` §Table 25). The gateway's
+  `nat.uplinks` and `nat.static` YAML fields validate, but `buildNAT`
+  (`pkg/sdn/gateway/handlers.go`) does not pass them on, so gatewayd runs the
+  single-address path and a section without `external-ip` fails at start with
+  `ErrInvalidExternalIP`.
 - **Apply is declarative and idempotent.** `version` is the control
   plane's revision; when it is empty the gateway derives one from the
   content (`ContentVersion`), so an unchanged document is a no-op and a
@@ -514,7 +517,7 @@ to `Gateway.Apply` (`pkg/sdn/gateway/reconcile.go`).
   whether what it authored took effect.
 
 On the control plane the document comes from `DesiredConfigSource`
-(`pkg/webservice/v1/rest/gateway/control_plane.go`), which now returns the
+(`pkg/webservice/v1/rest/gateway/control_plane.go`), which returns the
 typed document; platformd's implementation reads the `gateway.desired:`
 block of its own configuration (`pkg/daemon/commands/gateway_control_init.go`)
 and validates it before serving, so a control plane authoring intent the
@@ -702,14 +705,27 @@ so the Jool packages arrive the way every other package does:
   templates list them in `os.packages` and the installer's `InstallPackages`
   installs them; a test pins the gateway templates to the list and keeps it
   off control-plane and compute templates.
-- A gateway-role ISO (`isoTargetsGatewayRole`) prefetches the same list into
-  its offline repository (`CollectRequiredPackages`, `PreFetchConfig.GatewayRole`),
-  but only beside the stock `linux-lts` kernel: `jool-modules-lts` depends on
-  one exact `linux-lts` build, so a FIPS, kernel-less or non-lts ISO would
-  otherwise drag `linux-lts` in beside the kernel it actually boots.
+- A gateway-role ISO (`isoTargetsGatewayRole`) prefetches the Jool packages
+  into its offline repository (`CollectRequiredPackages`,
+  `PreFetchConfig.GatewayRole`) with the module built for the kernel package
+  it carries: `tpconfig.GatewaydPackagesFor` gives `jool-modules-lts` beside
+  `linux-lts` and `jool-modules-rpi` beside `linux-rpi` (each depends on one
+  exact build of its kernel), and nothing beside any other kernel, or on a
+  FIPS or kernel-less ISO, where a module would drag a second kernel in beside
+  the one the medium actually boots.
+- The ISO build stops when that pair is missing or does not match
+  (`checkGatewayJool`, `pkg/iso/prefetch.go`), before anything is downloaded
+  and before the `.pre-fetch` marker is written: the kernel package, the
+  module, `jool-tools` and `jool-tools-openrc` must all be in the mirror's
+  indexes (Jool lives in community, so a missing community index stops it
+  too), and the module's exact kernel dependency on its `D:` line
+  (`linux-lts=<version>`) must equal the kernel version the index carries.
+  A module with no exact kernel dependency is refused as well, as nothing
+  then proves the pair. The error names the module, the kernel version it
+  needs and the one found. Builds with no Jool list are not checked.
 - The prefetch and the install take the list from one function,
-  `PreFetchConfig.installedPackages` (`pkg/iso/prefetch.go`), under that one
-  kernel condition. Whenever the medium prefetches the Jool packages, the
+  `PreFetchConfig.gatewayPackages` (`pkg/iso/prefetch.go`, called by
+  `installedPackages` and by the check), under that one kernel condition. Whenever the medium prefetches the Jool packages, the
   `configs/installer.yaml` it bakes lists them in `os.packages`
   (`applyInstallerOverrides`, `pkg/iso/customize.go`), once and after the
   config's own entries. A gateway-role config that does not list them is
@@ -763,16 +779,12 @@ The `hostfw` handler (`handlers.go`, #568) builds `hostfw.New` from the
 
 ### Tunnels and routing uplinks (`tunnels:`, `routing-uplinks:`)
 
-`pkg/sdn/tunnel` (#582, reachable from configuration since #606). Field
-reference: [`docs/sdn/tunnel/configuration.md`](../sdn/tunnel/configuration.md).
+`pkg/sdn/tunnel`. Field reference: [`docs/sdn/tunnel/configuration.md`](../sdn/tunnel/configuration.md).
 
-**Schema decision (#606).** `gateway.TunnelConfig` is a type alias of
+**One schema.** `gateway.TunnelConfig` is a type alias of
 `tunnel.TunnelConfig`, not a gateway-side struct mapped field by field. The
 section decodes straight into the type the manager consumes, so there is one
-schema and no copy function to fall behind: the old six-field copy silently
-dropped `uplink`, `mtu`, `ttl` and `key`, and had to be taught every new
-field by hand. The YAML/mapstructure keys of the two types were already
-identical, so nothing conflicted. The cost is that validation is the tunnel
+schema and no copy function to fall behind. Validation is therefore the tunnel
 package's (`*tunnel.ErrInvalidTunnelConfig`, `*tunnel.ErrTransportUnavailable`
 for `wireguard` under the `fips` tag) rather than `ErrConfigurationInvalid`,
 and is stricter: `tunnel-ip` and `tunnel-ipv6` must be CIDR, the name at most 15
@@ -873,13 +885,10 @@ to `fhrp.NewRawTransport()` and `fhrp.NewNetlinkProgrammer()`. It runs in the
 The service is healthy while started with no group's last actuation failed.
 Stateless NAT failover is tracked in #596; conntrack/NAT state sync is #710.
 
-### The process model — `pkg/sdn/gateway/process` (#557)
+### The process model — `pkg/sdn/gateway/process`
 
-> This section describes the code today, where `gatewayd serve` is the
-> supervisor. The target is [supervisor.md](supervisor.md) (#1191, ruling 240
-> item 4): one process per service under `platformd` as the single supervisor.
-> It supersedes #557's open questions about the supervisor (systemd template
-> units).
+`gatewayd serve` is the supervisor. [supervisor.md](supervisor.md) describes the
+model.
 
 | Type | What it is |
 |---|---|
@@ -900,9 +909,7 @@ assembly rather than placed somewhere by default.
 `TestClassTable_EveryGatewayServiceIsPlaced` checks the table against
 `GatewayConfig.EnabledServices` over a configuration that has every section
 switched on by reflection. A section added to the configuration without a
-process therefore fails the test, which is how `nat64` was caught after it
-landed (#631 review); it runs in `datapath`, the one process holding
-`CAP_NET_ADMIN`.
+process therefore fails the test.
 
 **The privilege drop is split between the parent and the child.** The parent
 sets the ambient capability set and the cgroup at clone time (`SysProcAttr`:
@@ -1287,14 +1294,12 @@ than run unfiltered. The program's logic is unit-tested in the `x/net/bpf`
 VM; the filter on a real kernel is exercised by every supervised child in
 `make integration-test-proxy`.
 
-libcap's Go bindings are the owner's ruling among the alternatives #657
+libcap's Go bindings are the owner's choice among the alternatives #657
 listed (option 2). `syscall.AllThreadsSyscall` alone returns `ENOTSUP` under
 cgo, and gatewayd is built both ways: `make build-gatewayd` builds it with
 `CGO_ENABLED=1` (`Makefile:802`), and the static build uses `CGO_ENABLED=0`
 (`Makefile:855`). Dropping before the runtime starts threads would need C that
-runs before the Go runtime, which a pure-Go build does not have. An earlier
-stand-in re-executed gatewayd from one hardened thread. `psx` replaces it, so
-the second exec stage and its `GATEWAYD_HARDENED_PARENT` marker are gone.
+runs before the Go runtime, which a pure-Go build does not have.
 
 **Dependency reading (doc 00).** `kernel.org/pub/linux/libs/security/libcap/cap`
 and `.../psx` (v1.2.78) are one new direct dependency: the Go binding of
@@ -1476,10 +1481,10 @@ reaps the child, closes its client, drops the cgroup leaf and returns
 **A start that fails releases what it claimed.** `StartService` is only
 successful when the child reports the service active, and the paths that fail
 after a launch — the child answering that the service is inactive or
-unhealthy, a readiness timeout, an unreachable socket — used to return the
-error with the child still running. The gateway's own start rollback
+unhealthy, a readiness timeout, an unreachable socket — release the child. The
+gateway's own start rollback
 (`node.go`) unwinds the handlers it already started and the failing one is not
-among them, so nothing else would have stopped it: for the kernel class, a
+among them, so nothing else would stop it: for the kernel class, that is a
 live `CAP_NET_ADMIN` child for a startup that failed. `releaseFailedStart`
 drops the service from `wanted` and stops the process when it was the last
 one; a service another caller still wants keeps its process running. The
@@ -1556,7 +1561,7 @@ the `vpn` child reads it as the service account when its lease store rebuilds
 (`projectedLeaseStore.rebuild`, `pkg/sdn/gateway/vpn_leases.go:295`, through
 `RevocationJournal.load`, `pkg/sdn/gateway/vpn_revocations.go:51`); owning
 `vpn/` is not enough to read a file in it, so the read failed with `EACCES` and
-the VPN did not start (Codex 7994). A `Definition` therefore names the
+the VPN did not start. A `Definition` therefore names the
 `StateFiles` it reads back (`vpn`: `gateway.VPNRevocationJournalFile`,
 `pkg/sdn/gateway/process/class.go:194`), and for an `Unprivileged` child
 `ensureStateDir` hands each one that exists to the child's uid and gid before
@@ -1645,11 +1650,19 @@ the child's verdict, so no snapshot section needs `ServiceSnapshot`; the
 `refused_reason` of a supervised section is empty, and its reason is in the
 service's health instead.
 
-`datapath` (`firewall`, `nat`, `load-balancer`, `nat64`, `hostfw`, `tunnels`,
-`overlay`) moved last. Every other supervised process is a parser class and
-runs unprivileged; `datapath` is the one that is not. It stays uid 0 with
+`datapath` (`firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`,
+`overlay`) is a kernel-class process. Every other supervised process but `wireguard` and
+`hostfw` is a parser class and runs unprivileged. `datapath` stays uid 0 with
 exactly `CAP_NET_ADMIN` and `CAP_NET_RAW`, because it holds the OVS runtime and
-programs the kernel (`TestSupervises_OnlyTheMovedProcessIsSupervised`). Its
+programs the kernel (`TestSupervises_OnlyTheMovedProcessIsSupervised`).
+`hostfw` runs in a kernel-class process of its own: uid 0,
+`CAP_NET_ADMIN` alone, `AF_UNIX` and `AF_NETLINK`
+(`TestClassTable_HostFWRunsAlone`). It builds its ruleset from its own
+configuration (the tunnel names and FHRP interfaces are read from the
+configuration, not from the running services) and takes no section of the
+desired document, so the supervisor's apply and snapshot pick the one
+kernel-class process with `ReconcilesDesired` as the datapath
+(`TestApply_TheHostFWProcessIsNotTheDatapath`). Its
 sections are gateway sections, so the walk relays them, and the parent builds
 no OVS runtime and dials no OVSDB
 (`TestBuildGatewaySupervisorRelaysTheDatapathWithoutDialingOVSDB`).
@@ -1765,10 +1778,11 @@ socket no longer answers is `process.ErrProcessDown`; the parent wraps it in
 configured `local_asn` and `router_id`, rather than presenting a speaker with
 no peers.
 
-With `datapath` supervised, the `firewall`, `nat`, `hostfw`, `tunnels` (with
+With `datapath` supervised, the `firewall`, `nat`, `tunnels` (with
 `uplinks`), `overlay` and `pipeline` sections come from the datapath child's
-snapshot, read once however many of its services are enabled
-(`collectSupervisedDatapath`). Those sections have no error field, so an
+snapshot, read once however many of its services are enabled, and the
+`hostfw` section from the `hostfw` child's (`collectSupervisedDatapath`
+reads each child once). Those sections have no error field, so an
 unreadable child leaves them empty and logs `ErrSupervisedSnapshot`, while the
 `services` list reports the relays unhealthy.
 
@@ -1902,20 +1916,21 @@ them.
 #### The wireguard process (#1698)
 
 The management VPN's WireGuard data plane runs in its own supervised
-`wireguard` process (ruling 942), a kernel-class row whose one service is
+`wireguard` process, a kernel-class row whose one service is
 `vpn-wireguard`. `GatewayConfig.EnabledServices` enables it with the
 management VPN when the VPN's `data-planes` offer `wireguard`; the default
 plane is MASQUE alone, and a FIPS build refuses the kind at validation, so
 neither starts the process (`TestGatewayConfig_EnabledServicesVPNWireGuard`).
 
-Part B2 (#2029) is preparatory wiring: the supervised `wireguard` process,
-the plane factory and the socket restriction are in place, but the hub plane
-refuses to start with `ErrVPNHubZoneUnenforced` until #2093 wires the hub
-through the compiled zone matrix. A configured hub therefore fails the
-process's start (no READY=1) and no WireGuard peer is admitted
-(`TestVPNDataPlanes_ProductionDefaultRefusesTheHubUntilZoneEnforcement`,
-`TestServeProcess_AnUnenforcedHubFailsTheStart`). The paragraphs below
-describe the wiring the plane runs on once #2093 lands.
+The plane factory (`vpnDataPlanes`) builds the hub only after
+`installVPNHubZoneEnforcement` has compiled the zone matrix and programmed the
+forward filter of `vpn-hub0`
+([docs/vpn/engineering.md](../vpn/engineering.md) has the rules). A configured
+hub whose enforcement cannot be installed, for example because the SDN zones do
+not declare `management-vpn`, is refused with `ErrVPNHubZoneUnenforced`: the
+process's start fails (no READY=1) and no WireGuard peer is admitted
+(`TestVPNDataPlanes_BuildsTheHubOnlyAfterTheEnforcementInstalls`,
+`TestServeProcess_AnUnenforcedHubFailsTheStart`).
 
 The process owns the hub device and is the only one that serves
 `VPNPlaneService`: its socket alone sets `ipc.Policy.VPNPlane`, admitting the
@@ -1936,8 +1951,11 @@ with its peers, before it reads its configuration or assembles the gateway
 `OnChildExit` hook removes it again whenever the `wireguard` child exits, and
 only for that row (`TestBuildSupervisor_OnChildExitRemovesHubForWireGuardOnly`).
 
-*(planned)* Operator `stop`, `start` and `restart` verbs for the process,
-lease `expires_at` enforcement and `RenewVPNPeer` (#1698 part B3), and an
+Each peer carries its lease's deadline (`expires_at_unix_nano`). The plane host
+removes a peer whose deadline has passed (`PlaneHost.ExpirePeers`), and
+`RenewVPNPeer` extends the deadline of a peer it already holds.
+
+*(planned)* Operator `stop`, `start` and `restart` verbs for the process, and an
 init-script stop hook that removes the hub when gatewayd itself is stopped.
 
 ### Supervisor IPC — `pkg/sdn/gateway/ipc` (#557)
@@ -1954,22 +1972,35 @@ in the generated headers, produces the same code.
 ```
 ProcessControlService   Status(StatusRequest) -> StatusResponse
                         Snapshot(SnapshotRequest) -> SnapshotResponse
+                        SetPeers(SetPeersRequest) -> SetPeersResponse
 DatapathService         ApplyDesired(ApplyDesiredRequest) -> ApplyDesiredResponse
-                        InstallVPNPeer(InstallVPNPeerRequest) -> InstallVPNPeerResponse
+VPNPlaneService         InstallVPNPeer(InstallVPNPeerRequest) -> InstallVPNPeerResponse
                         RemoveVPNPeer(RemoveVPNPeerRequest) -> RemoveVPNPeerResponse
+                        ReconcileVPNPeers(ReconcileVPNPeersRequest) -> ReconcileVPNPeersResponse
+                        RenewVPNPeer(RenewVPNPeerRequest) -> RenewVPNPeerResponse
 ```
 
 | Type | Purpose |
 |---|---|
 | `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)` |
-| `Client` | `Status`, `Snapshot`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `Close` |
+| `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer`, `Close` |
+| `Identity` | registered identity: the parent's pidfd (`NewIdentity`, `OpenParentIdentity`) and the peers `SetPeers` registers; binds each connection to its caller at the handshake and closes it when the caller exits or is unregistered |
 | `Node` | what the server drives: `GetState`, `ServiceReports`, `Snapshot`, `Apply`, `DesiredConfigState` — `*gateway.Gateway` satisfies it |
 | `VPNPlanes` | the VPN data plane host the peer RPCs reach: `InstallVPNPeer`, `RemoveVPNPeer` — `*vpn.PlaneHost` satisfies it |
-| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only |
+| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only. With `Identity` set: the supervisor-only methods admit the parent only, the VPN peer methods the parent or a registered peer named in `VPNPeers` |
+
+A child launched by the supervisor serves in **identity mode**
+(docs/gateway/supervisor.md (f), "Caller identity"): `gatewayd service run`
+opens its parent's pidfd before `EnterHardened`, and the server requires the
+caller's pidfd (`SO_PEERPIDFD`) on pidfs, so a caller is its process, never a
+uid or a pid a later process could hold. The supervisor registers each
+child's peers with `SetPeers` before its first `Status` and again whenever a
+child is launched or reaped. Linux 6.9 or later (pidfs) is required; on an
+older kernel `ExecLauncher` fails every launch. The paragraph below is uid
+mode, which `GatewayServicesService` uses.
 
 Authentication is `SO_PEERCRED` and nothing else, through
-`pkg/util/peercred` (moved there from `pkg/api/grpc` so both platformd's Unix
-transport and this IPC share one implementation). The transport credentials
+`pkg/util/peercred`, which platformd's Unix transport and this IPC share. The transport credentials
 require peer credentials, the required interceptor puts them in the context,
 and `Policy.unaryInterceptor` admits per method (`methodAdmissions`, keyed by
 the full gRPC method); a method the table does not name is
@@ -2294,16 +2325,12 @@ that.
 ## 5a. The overlay mode handler in `modes/`
 
 `pkg/sdn/gateway/modes` holds one handler, `OverlayModeHandler`, and gatewayd
-constructs it for the `overlay` section ([In gatewayd](#in-gatewayd)). The
-handlers named after the other deprecated modes are gone (#709):
-`EdgeModeHandler` accepted any non-empty TPM EK and quote and issued no real
-IDevID, `DDOSProtection` only flipped a running flag, and neither they, the PXE
-controller nor `TransitModeHandler` had a production caller. The `edge` and
-`pxe` sections are refused at start
+constructs it for the `overlay` section ([In gatewayd](#in-gatewayd)). The `edge` and
+`pxe` sections are built from `services/edge` and `pkg/ipxe`
 ([architecture.md](architecture.md#a-service-section-is-a-running-backend-or-a-refused-start)),
-and the `transit` section is built from the `pkg/sdn/bgp` speaker
-(`buildTransit`, `handlers.go`). The P2P trusted network the edge handler
-anticipated is planned, not implemented.
+not from `modes/`, and the `transit` section is built from the `pkg/sdn/bgp` speaker
+(`buildTransit`, `handlers.go`). The P2P trusted network is planned, not
+implemented.
 
 ### The overlay handler (`OverlayModeHandler`)
 
@@ -2353,7 +2380,7 @@ generation of the `OverlayCookie` owner (`0xF1BE000500000000`): the owner in
 the high 32 bits, a generation drawn on each `Start` in the low 32. A
 relaunch installs its generation over the flows its predecessor left and
 sweeps the older generations later (see [The process
-model](#the-process-model--pkgsdngatewayprocess-557)); `Stop` removes every
+model](#the-process-model--pkgsdngatewayprocess)); `Stop` removes every
 generation with one owner-masked delete.
 
 #### Decap authorisation
@@ -2684,7 +2711,7 @@ in EVPN) before the service counts as running. A join that fails stops the
 handler and the speaker again and fails the start with the join's error, so
 nothing is left half-running. The service is healthy only while the handler
 runs and carries every configured VNI: a running handler with no VNI forwards
-nothing, and used to report healthy anyway.
+nothing, so it is unhealthy.
 
 Symmetric IRB is configured by `vnis[].subnet`, `anycast-gateway-mac` and
 `l3vni`. Start hands the handler `AnycastGateways` (each routed VNI's
@@ -2893,7 +2920,7 @@ was recorded reads that failure, not an earlier pass, on its first admission.
 #### Overlay IPsec in gatewayd
 
 `gateway.overlay.ipsec` is the `ipsec.Config` platformd's
-`sdn.overlay.ipsec` takes ([configuration](../sdn/overlay/configuration.md#ipsec)),
+`sdn.overlay.ipsec` takes ([configuration](../sdn/overlay/configuration.md#overlay-ipsec-sdnoverlayipsec)),
 and with `enabled: true` gatewayd runs the same `pkg/sdn/ipsec` service
 (`ipsec.NewEVPNService`, built through `GatewayRuntime.OverlayIPsec`): every
 packet between this VTEP and another rides a transport-mode ESP SA, behind the
@@ -3007,8 +3034,8 @@ The proxy's ten interfaces are the fault-injection points: substitute
 `AttestationGate` to force an attestation denial, `TokenAuthenticator` to force
 a token rejection, `TrustResolver` to force `TrustResolveError`.
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
+**Known repo-wide gap:** no `CommandDefinition` type exists in this repository,
+so the CLI parity requirement in
 `conventions/feature-docs.md` §4 is unmet repo-wide.
 
 ## 8. Observability

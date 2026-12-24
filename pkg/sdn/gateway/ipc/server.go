@@ -26,6 +26,8 @@ import (
 	"syscall"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
@@ -95,14 +97,27 @@ type Server struct {
 	// chown is os.Chown; a test replaces it to stand for a process that
 	// holds neither CAP_CHOWN nor membership of the socket group.
 	chown func(name string, uid, gid int) error
+	// identity holds the services SetPeers registered: policy.Identity,
+	// which binds every connection, or under uid admission a registry
+	// with no supervisor that only records them.
+	identity *Identity
 }
 
 // NewServer builds a server for node under policy. Nothing listens until
 // Listen.
 func NewServer(node Node, policy Policy) *Server {
-	s := &Server{node: node, policy: policy, chown: os.Chown}
+	s := &Server{node: node, policy: policy, chown: os.Chown, identity: policy.Identity}
+	creds := peercred.NewUnixTransportCredentials(peercred.WithRequireCredentials(true))
+	if s.identity != nil {
+		// Registered identity: every connection carries its peer's pidfd
+		// and is bound at accept.
+		creds = newIdentityCredentials(s.identity)
+	} else {
+		// Uid admission: SetPeers is recorded and binds nothing.
+		s.identity, _ = NewIdentity(nil)
+	}
 	s.grpc = grpc.NewServer(
-		grpc.Creds(peercred.NewUnixTransportCredentials(peercred.WithRequireCredentials(true))),
+		grpc.Creds(creds),
 		grpc.ChainUnaryInterceptor(
 			peercred.UnixCredentialsUnaryInterceptorRequired(),
 			policy.unaryInterceptor(),
@@ -248,6 +263,30 @@ func (s *Server) Status(context.Context, *ipcv1.StatusRequest) (*ipcv1.StatusRes
 		resp.StartError = *text
 	}
 	return resp, nil
+}
+
+// SetPeers replaces the services this process admits by registered
+// identity. A malformed registration is refused whole with
+// InvalidArgument and the previous one stands.
+func (s *Server) SetPeers(_ context.Context, req *ipcv1.SetPeersRequest) (*ipcv1.SetPeersResponse, error) {
+	peers := make(map[string]peercred.PidfdIdentity, len(req.GetPeers()))
+	for _, p := range req.GetPeers() {
+		if _, dup := peers[p.GetName()]; dup {
+			err := &ErrInvalidPeers{Reason: "peer " + p.GetName() + " is named twice"}
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		peers[p.GetName()] = peercred.PidfdIdentity{Dev: p.GetDev(), Ino: p.GetIno()}
+	}
+	if err := s.identity.SetPeers(peers); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	return &ipcv1.SetPeersResponse{}, nil
+}
+
+// Peers returns the services SetPeers registered and whether it has been
+// called.
+func (s *Server) Peers() (map[string]peercred.PidfdIdentity, bool) {
+	return s.identity.Peers()
 }
 
 // Snapshot implements ProcessControlService.

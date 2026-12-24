@@ -60,7 +60,7 @@ func TestCoreDHCPServer_UpdateInterfaceOptions(t *testing.T) {
 
 		newOpts := DHCPOptions{
 			SubnetMask: net.IPv4Mask(255, 255, 255, 0),
-			Router:     netip.MustParseAddr("192.168.1.254"),
+			Router:     netip.MustParseAddr("192.0.2.254"),
 			LeaseTime:  time.Hour,
 		}
 
@@ -77,7 +77,7 @@ func TestCoreDHCPServer_UpdateInterfaceOptions(t *testing.T) {
 
 		newOpts := DHCPOptions{
 			SubnetMask: net.IPv4Mask(255, 255, 255, 0),
-			Router:     netip.MustParseAddr("192.168.1.254"),
+			Router:     netip.MustParseAddr("192.0.2.254"),
 			LeaseTime:  time.Hour,
 		}
 
@@ -127,7 +127,7 @@ func TestCoreDHCPServer_ConfigValidation(t *testing.T) {
 			Interfaces: []InterfaceConfig{
 				{
 					Name:    "", // Empty name is invalid
-					Address: netip.MustParseAddr("192.168.1.1"),
+					Address: netip.MustParseAddr("192.0.2.1"),
 					PoolID:  "test-pool",
 				},
 			},
@@ -145,7 +145,7 @@ func TestCoreDHCPServer_ConfigValidation(t *testing.T) {
 			Interfaces: []InterfaceConfig{
 				{
 					Name:    "eth0",
-					Address: netip.MustParseAddr("192.168.1.1"),
+					Address: netip.MustParseAddr("192.0.2.1"),
 					PoolID:  "test-pool",
 				},
 			},
@@ -170,7 +170,7 @@ func TestCoreDHCPServer_MultipleInterfaces(t *testing.T) {
 					PoolID:  "pool-1",
 					Options: DHCPOptions{
 						SubnetMask: net.IPv4Mask(255, 255, 255, 0),
-						Router:     netip.MustParseAddr("192.168.1.1"),
+						Router:     netip.MustParseAddr("192.0.2.1"),
 						LeaseTime:  24 * time.Hour,
 					},
 				},
@@ -181,7 +181,7 @@ func TestCoreDHCPServer_MultipleInterfaces(t *testing.T) {
 					PoolID:  "pool-2",
 					Options: DHCPOptions{
 						SubnetMask: net.IPv4Mask(255, 255, 255, 0),
-						Router:     netip.MustParseAddr("10.0.0.1"),
+						Router:     netip.MustParseAddr("198.51.100.1"),
 						LeaseTime:  12 * time.Hour,
 					},
 				},

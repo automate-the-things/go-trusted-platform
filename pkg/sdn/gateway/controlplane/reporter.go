@@ -164,7 +164,7 @@ func NewReporter(cfg ReporterConfig) (*Reporter, error) {
 	}
 	if cfg.HTTPClient == nil {
 		tlsCfg := &tls.Config{
-			MinVersion: tls.VersionTLS12,
+			MinVersion: tls.VersionTLS13,
 			RootCAs:    cfg.RootCAs, // nil → system roots
 		}
 		cfg.HTTPClient = &http.Client{

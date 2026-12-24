@@ -22,6 +22,7 @@ package ipxe
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -66,7 +67,7 @@ func TestStandalone_NewTFTPServer(t *testing.T) {
 		TFTPPort: 6969,
 	}
 	logger := logging.DefaultLogger()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	assert.NotNil(t, server)
 	assert.Equal(t, config, server.config)
@@ -78,7 +79,7 @@ func TestStandalone_NewTFTPServer(t *testing.T) {
 func TestStandalone_getCacheDir(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := &ServerConfig{TFTPPort: 69}
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	cacheDir := server.getCacheDir()
 
@@ -90,7 +91,7 @@ func TestStandalone_getCacheDir(t *testing.T) {
 func TestStandalone_downloadFile(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := &ServerConfig{TFTPPort: 69}
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -98,7 +99,7 @@ func TestStandalone_downloadFile(t *testing.T) {
 	}))
 	defer mockServer.Close()
 
-	data, err := server.downloadFile(mockServer.URL)
+	data, err := server.downloadFile(context.Background(), mockServer.URL)
 	assert.NoError(t, err)
 	assert.Equal(t, []byte("test firmware data"), data)
 }
@@ -106,7 +107,7 @@ func TestStandalone_downloadFile(t *testing.T) {
 func TestStandalone_loadFirmwareFile(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := &ServerConfig{TFTPPort: 69}
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	tmpDir := t.TempDir()
 	cacheData := []byte("cached firmware")
@@ -114,7 +115,7 @@ func TestStandalone_loadFirmwareFile(t *testing.T) {
 	err := os.WriteFile(cachePath, cacheData, 0644)
 	require.NoError(t, err)
 
-	err = server.loadFirmwareFile("test.efi", "", tmpDir)
+	err = server.loadFirmwareFile(context.Background(), "test.efi", "", tmpDir)
 	assert.NoError(t, err)
 
 	server.firmwareMu.RLock()
@@ -128,7 +129,7 @@ func TestStandalone_loadFirmwareFile(t *testing.T) {
 func TestStandalone_readHandler(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := &ServerConfig{TFTPPort: 69}
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	firmwareData := []byte("test firmware content")
 	server.firmwareMu.Lock()
@@ -137,7 +138,7 @@ func TestStandalone_readHandler(t *testing.T) {
 
 	mockReader := &mockReaderFromStandalone{
 		remoteAddr: &net.TCPAddr{
-			IP:   net.ParseIP("192.168.1.100"),
+			IP:   net.ParseIP("192.0.2.100"),
 			Port: 12345,
 		},
 	}
@@ -151,11 +152,11 @@ func TestStandalone_readHandler(t *testing.T) {
 func TestStandalone_readHandler_NotFound(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := &ServerConfig{TFTPPort: 69}
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	mockReader := &mockReaderFromStandalone{
 		remoteAddr: &net.TCPAddr{
-			IP:   net.ParseIP("192.168.1.100"),
+			IP:   net.ParseIP("192.0.2.100"),
 			Port: 12345,
 		},
 	}
@@ -168,7 +169,7 @@ func TestStandalone_readHandler_NotFound(t *testing.T) {
 func TestStandalone_ThreadSafety(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := &ServerConfig{TFTPPort: 69}
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	const numGoroutines = 10
 	const numOperations = 100
@@ -208,7 +209,7 @@ func TestStandalone_ThreadSafety(t *testing.T) {
 func TestStandalone_LargeFile(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := &ServerConfig{TFTPPort: 69}
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// Create a large firmware file (1MB)
 	largeFirmware := make([]byte, 1024*1024)
@@ -222,7 +223,7 @@ func TestStandalone_LargeFile(t *testing.T) {
 
 	mockReader := &mockReaderFromStandalone{
 		remoteAddr: &net.TCPAddr{
-			IP:   net.ParseIP("192.168.1.100"),
+			IP:   net.ParseIP("192.0.2.100"),
 			Port: 12345,
 		},
 	}

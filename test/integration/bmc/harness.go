@@ -46,7 +46,6 @@ import (
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -236,16 +235,16 @@ func ConfigFor(ctx context.Context, flavor VBMCFlavor) (*bmc.Config, error) {
 // issuance scenario. cn is the BMC's hostname — used as CN and as
 // the primary DNS SAN. Returns cfg for chaining.
 func WithDNSCert(cfg *bmc.Config, cn string) *bmc.Config {
-	cfg.Certificate = &common.Identity{
+	cfg.Certificate = &bmc.Identity{
 		Subject: trustedca.CASubject{CommonName: cn},
 		SANS:    &trustedca.CASubjectAlternativeNames{DNS: []string{cn}},
-		ACME: &common.ACMEIdentityConfig{
+		ACME: &bmc.ACMEConfig{
 			AuthzType:  "dns",
 			AuthzValue: cn,
 			Challenge:  "dns-01",
 		},
 	}
-	cfg.Key = &common.KeyConfig{KeyAlgorithm: "ECDSA", CN: cn}
+	cfg.Key = &bmc.KeyConfig{KeyAlgorithm: "ECDSA", CN: cn}
 	return cfg
 }
 

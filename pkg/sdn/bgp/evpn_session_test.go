@@ -113,7 +113,7 @@ func evpnFabric(t *testing.T) (rr, a, b *Speaker) {
 		ListenAddresses:  []netip.Addr{rrSession},
 		EnabledFamilies:  []AddressFamily{AFamilyEVPN},
 		IsRouteReflector: true,
-		ClusterID:        "10.255.0.1",
+		ClusterID:        "203.0.113.1",
 	}, dialPort(vtepPort))
 	for name, session := range map[string]netip.Addr{"vtep-a": vtepASession, "vtep-b": vtepBSession} {
 		require.NoError(t, rr.AddPeer(ctx, &NeighborConfig{
@@ -159,7 +159,7 @@ func TestEVPNSession_OutboundOnlyBesideTransitListener(t *testing.T) {
 		ListenAddresses:  []netip.Addr{rrSession},
 		EnabledFamilies:  []AddressFamily{AFamilyEVPN},
 		IsRouteReflector: true,
-		ClusterID:        "10.255.0.1",
+		ClusterID:        "203.0.113.1",
 	}, noOptions)
 	require.NoError(t, rr.AddPeer(ctx, &NeighborConfig{
 		Name:                 "overlay-vtep",
@@ -286,7 +286,7 @@ func TestEVPNSession_RouteReflector(t *testing.T) {
 	})
 
 	hostMAC := net.HardwareAddr{0x52, 0x54, 0x00, 0xaa, 0x00, 0x01}
-	hostIP := netip.MustParseAddr("10.1.0.10")
+	hostIP := netip.MustParseAddr("198.51.100.10")
 
 	t.Run("Type-2: symmetric IRB with both VNIs and the router MAC", func(t *testing.T) {
 		require.NoError(t, managerA.AdvertiseMACIP(ctx, &MACIPEntry{MAC: hostMAC, IP: hostIP, VNI: sessionL2VNI}))
@@ -309,7 +309,7 @@ func TestEVPNSession_RouteReflector(t *testing.T) {
 	})
 
 	t.Run("Type-5: an IP-VRF prefix with its own RD", func(t *testing.T) {
-		prefix := netip.MustParsePrefix("10.1.0.0/24")
+		prefix := netip.MustParsePrefix("198.51.100.0/24")
 		require.NoError(t, managerA.AdvertisePrefix(ctx, sessionL3VNI, prefix))
 		route := waitForImport(t, importedB, "A's Type-5 route", func(r *EVPNRouteData) bool {
 			return r.Type == EVPNTypeIPPrefix && r.PrefixData.Prefix == prefix

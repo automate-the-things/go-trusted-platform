@@ -77,7 +77,7 @@ func TestQuicBaaSBackend_CreatePool_IndexWriteFailureLeavesNoPool(t *testing.T) 
 		wantKey string
 	}{
 		{name: "name index", failKey: driftNameKey("drift"), wantKey: "name:drift"},
-		{name: "cidr index", failKey: driftCIDRKey("10.30.0.0/24"), wantKey: "cidr:10.30.0.0/24"},
+		{name: "cidr index", failKey: driftCIDRKey("198.18.30.0/24"), wantKey: "cidr:198.18.30.0/24"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,7 +88,7 @@ func TestQuicBaaSBackend_CreatePool_IndexWriteFailureLeavesNoPool(t *testing.T) 
 			err := backend.CreatePool(ctx, &ipam.Pool{
 				ID:   "p-drift",
 				Name: "drift",
-				CIDR: netip.MustParsePrefix("10.30.0.0/24"),
+				CIDR: netip.MustParsePrefix("198.18.30.0/24"),
 			})
 			require.Error(t, err)
 			var storageErr *ipam.ErrStorageOperation
@@ -100,7 +100,7 @@ func TestQuicBaaSBackend_CreatePool_IndexWriteFailureLeavesNoPool(t *testing.T) 
 			_, err = backend.GetPool(ctx, "p-drift")
 			assert.Equal(t, ipam.ErrPoolNotFound, err)
 			assertNoIndexRow(t, client, driftNameKey("drift"))
-			assertNoIndexRow(t, client, driftCIDRKey("10.30.0.0/24"))
+			assertNoIndexRow(t, client, driftCIDRKey("198.18.30.0/24"))
 		})
 	}
 }
@@ -113,7 +113,7 @@ func TestQuicBaaSBackend_CreatePool_PoolWriteFailureLeavesNoIndex(t *testing.T) 
 	err := backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-drift",
 		Name: "drift",
-		CIDR: netip.MustParsePrefix("10.31.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.31.0/24"),
 	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errPoolWrite)
@@ -121,7 +121,7 @@ func TestQuicBaaSBackend_CreatePool_PoolWriteFailureLeavesNoIndex(t *testing.T) 
 	_, err = backend.GetPool(ctx, "p-drift")
 	assert.Equal(t, ipam.ErrPoolNotFound, err)
 	assertNoIndexRow(t, client, driftNameKey("drift"))
-	assertNoIndexRow(t, client, driftCIDRKey("10.31.0.0/24"))
+	assertNoIndexRow(t, client, driftCIDRKey("198.18.31.0/24"))
 }
 
 func TestQuicBaaSBackend_GetPoolByName_StaleIndexIsNotFound(t *testing.T) {
@@ -130,7 +130,7 @@ func TestQuicBaaSBackend_GetPoolByName_StaleIndexIsNotFound(t *testing.T) {
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-live",
 		Name: "live",
-		CIDR: netip.MustParsePrefix("10.32.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.32.0/24"),
 	}))
 
 	// An index row naming a pool that does not exist.
@@ -154,18 +154,18 @@ func TestQuicBaaSBackend_GetPoolByCIDR_StaleIndexIsNotFound(t *testing.T) {
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-live",
 		Name: "live",
-		CIDR: netip.MustParsePrefix("10.33.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.33.0/24"),
 	}))
 
-	seedIndexRow(t, client, driftCIDRKey("10.34.0.0/24"), "p-missing")
-	_, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.34.0.0/24"))
+	seedIndexRow(t, client, driftCIDRKey("198.18.34.0/24"), "p-missing")
+	_, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("198.18.34.0/24"))
 	assert.Equal(t, ipam.ErrPoolNotFound, err)
 
-	seedIndexRow(t, client, driftCIDRKey("10.35.0.0/24"), "p-live")
-	_, err = backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.35.0.0/24"))
+	seedIndexRow(t, client, driftCIDRKey("198.18.35.0/24"), "p-live")
+	_, err = backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("198.18.35.0/24"))
 	assert.Equal(t, ipam.ErrPoolNotFound, err)
 
-	pool, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.33.0.0/24"))
+	pool, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("198.18.33.0/24"))
 	require.NoError(t, err)
 	assert.Equal(t, "p-live", pool.ID)
 }
@@ -176,7 +176,7 @@ func TestQuicBaaSBackend_CreatePool_StaleNameIndexIsNotAConflict(t *testing.T) {
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-live",
 		Name: "live",
-		CIDR: netip.MustParsePrefix("10.36.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.36.0/24"),
 	}))
 
 	// The pool behind the row is gone.
@@ -184,7 +184,7 @@ func TestQuicBaaSBackend_CreatePool_StaleNameIndexIsNotAConflict(t *testing.T) {
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-ghost",
 		Name: "ghost",
-		CIDR: netip.MustParsePrefix("10.37.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.37.0/24"),
 	}))
 	pool, err := backend.GetPoolByName(ctx, "ghost")
 	require.NoError(t, err)
@@ -195,7 +195,7 @@ func TestQuicBaaSBackend_CreatePool_StaleNameIndexIsNotAConflict(t *testing.T) {
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-old",
 		Name: "old-name",
-		CIDR: netip.MustParsePrefix("10.38.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.38.0/24"),
 	}))
 	pool, err = backend.GetPoolByName(ctx, "old-name")
 	require.NoError(t, err)
@@ -205,7 +205,7 @@ func TestQuicBaaSBackend_CreatePool_StaleNameIndexIsNotAConflict(t *testing.T) {
 	err = backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-dup",
 		Name: "live",
-		CIDR: netip.MustParsePrefix("10.39.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.39.0/24"),
 	})
 	assert.Equal(t, ipam.ErrPoolNameExists, err)
 }
@@ -217,7 +217,7 @@ func TestQuicBaaSBackend_GetPool_HashCollisionIsNotFound(t *testing.T) {
 	data, err := json.Marshal(&ipam.Pool{
 		ID:   "p-b",
 		Name: "b",
-		CIDR: netip.MustParsePrefix("10.40.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.40.0/24"),
 	})
 	require.NoError(t, err)
 	require.NoError(t, client.MockQuicBaaSClient.Put(ctx, entityTypePool, stringToID("p-a"), data))
@@ -232,7 +232,7 @@ func TestQuicBaaSBackend_UpdatePool_RenamePoolWriteFailureKeepsOldName(t *testin
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-ren",
 		Name: "before",
-		CIDR: netip.MustParsePrefix("10.41.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.41.0/24"),
 	}))
 
 	pool, err := backend.GetPool(ctx, "p-ren")
@@ -261,14 +261,14 @@ func TestQuicBaaSBackend_CreatePool_CommittedWriteErrorKeepsIndexes(t *testing.T
 	_ = backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-ack",
 		Name: "acked",
-		CIDR: netip.MustParsePrefix("10.42.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.42.0/24"),
 	})
 	client.lostAck.Store(false)
 
 	got, err := backend.GetPoolByName(ctx, "acked")
 	require.NoError(t, err)
 	assert.Equal(t, "p-ack", got.ID)
-	got, err = backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.42.0.0/24"))
+	got, err = backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("198.18.42.0/24"))
 	require.NoError(t, err)
 	assert.Equal(t, "p-ack", got.ID)
 }
@@ -281,7 +281,7 @@ func TestQuicBaaSBackend_UpdatePool_RenameCommittedWriteErrorKeepsNewName(t *tes
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 		ID:   "p-ack-ren",
 		Name: "before-ack",
-		CIDR: netip.MustParsePrefix("10.43.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.43.0/24"),
 	}))
 
 	pool, err := backend.GetPool(ctx, "p-ack-ren")
@@ -371,7 +371,7 @@ func TestQuicBaaSBackend_DeletePool_CleanupAfterRecreateKeepsReplacement(t *test
 	})
 	backend, err := NewQuicBaaSBackend(client, nil)
 	require.NoError(t, err)
-	cidr := netip.MustParsePrefix("10.42.0.0/24")
+	cidr := netip.MustParsePrefix("198.18.42.0/24")
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{ID: "p-old", Name: "reuse", CIDR: cidr}))
 
 	// DeletePool parks after the pool record is gone, before its index
@@ -404,10 +404,10 @@ func TestQuicBaaSBackend_CreatePool_ConcurrentSameNameOneWins(t *testing.T) {
 	// runs meanwhile.
 	errA, errB := runDuringPause(t, client,
 		func() error {
-			return backend.CreatePool(ctx, &ipam.Pool{ID: "p-a", Name: "same", CIDR: netip.MustParsePrefix("10.43.0.0/24")})
+			return backend.CreatePool(ctx, &ipam.Pool{ID: "p-a", Name: "same", CIDR: netip.MustParsePrefix("198.18.43.0/24")})
 		},
 		func() error {
-			return backend.CreatePool(ctx, &ipam.Pool{ID: "p-b", Name: "same", CIDR: netip.MustParsePrefix("10.44.0.0/24")})
+			return backend.CreatePool(ctx, &ipam.Pool{ID: "p-b", Name: "same", CIDR: netip.MustParsePrefix("198.18.44.0/24")})
 		})
 
 	wins := 0

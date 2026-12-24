@@ -33,7 +33,7 @@ func TestGatewayConfig_Validate_WireGuardRefusedUnderFIPS(t *testing.T) {
 	cfg := baseGatewayConfig("fips-wg")
 	cfg.Tunnels = []TunnelConfig{{
 		Name: "wg-a", Transport: tunnel.TransportWireGuard,
-		Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.1.1/30",
+		Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30",
 		WireGuard: &tunnel.WireGuardConfig{KeyRef: "kms://k", PeerPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", RemotePort: 51820},
 	}}
 

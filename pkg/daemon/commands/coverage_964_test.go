@@ -34,7 +34,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/reporting"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/verdict"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
@@ -105,7 +104,7 @@ func TestCollectorTLSDialer_BuildsTheClientConfig(t *testing.T) {
 	cfg, err := dial(context.Background(), reporting.Endpoint{Address: "192.0.2.5:9443", ServerName: "host-05.example.internal"})
 	require.NoError(t, err)
 	assert.Equal(t, "host-05.example.internal", cfg.ServerName)
-	assert.Equal(t, uint16(tls.VersionTLS12), cfg.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), cfg.MinVersion)
 	assert.NotNil(t, cfg.RootCAs, "the node certificate must be verified against the platform anchor")
 	require.Len(t, cfg.Certificates, 1)
 }
@@ -190,12 +189,13 @@ func TestBuildChallengeMap_FollowsTheConfiguredChallenges(t *testing.T) {
 	}{
 		{name: "none", in: nil, want: []string{}},
 		{name: "all four", in: []string{"http-01", "dns-01", "enroll-01", "endorse-01"}, want: []string{"dns-01", "endorse-01", "enroll-01", "http-01"}},
-		{name: "unknown types are ignored", in: []string{"tls-alpn-01", "dns-01"}, want: []string{"dns-01"}},
 		{name: "duplicates collapse", in: []string{"http-01", "http-01"}, want: []string{"http-01"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := buildChallengeMap(tc.in, nil)
+			got, unregistered, err := buildChallengeMap(tc.in, nil, v1.ACMEDeviceAttestConfig{})
+			require.NoError(t, err)
+			assert.Empty(t, unregistered)
 			keys := make([]string, 0, len(got))
 			for k, verify := range got {
 				assert.NotNil(t, verify, k)
@@ -338,7 +338,7 @@ func TestInitACMEClientForCertManagement_Guards(t *testing.T) {
 	// a BMC that asks for ACME on a node with no ACME client warns about it.
 	const noClient = "BMC is configured for ACME issuance but no ACME client"
 	acmeBMC := func() *bmc.Config {
-		return &bmc.Config{Certificate: &common.Identity{ACME: &common.ACMEIdentityConfig{Challenge: "http-01"}}}
+		return &bmc.Config{Certificate: &bmc.Identity{ACME: &bmc.ACMEConfig{Challenge: "http-01"}}}
 	}
 	cases := []struct {
 		name     string
@@ -348,8 +348,8 @@ func TestInitACMEClientForCertManagement_Guards(t *testing.T) {
 		{name: "nil app", app: nil},
 		{name: "no bmc", app: &app.App{}},
 		{name: "bmc without a certificate", app: &app.App{BMCConfig: &bmc.Config{}}},
-		{name: "certificate without acme", app: &app.App{BMCConfig: &bmc.Config{Certificate: &common.Identity{}}}},
-		{name: "acme without a challenge", app: &app.App{BMCConfig: &bmc.Config{Certificate: &common.Identity{ACME: &common.ACMEIdentityConfig{}}}}},
+		{name: "certificate without acme", app: &app.App{BMCConfig: &bmc.Config{Certificate: &bmc.Identity{}}}},
+		{name: "acme without a challenge", app: &app.App{BMCConfig: &bmc.Config{Certificate: &bmc.Identity{ACME: &bmc.ACMEConfig{}}}}},
 		{name: "no acme client configured", app: &app.App{BMCConfig: acmeBMC()}, wantWarn: true},
 		{name: "acme config without a client", app: &app.App{BMCConfig: acmeBMC(), ACMEConfig: &trustedca.ACMEConfig{}}, wantWarn: true},
 	}
@@ -406,6 +406,7 @@ func TestWireQuarantineObserver_FailedAttestationQuarantinesThePort(t *testing.T
 	})
 	require.NoError(t, err)
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
 		BridgeName:     "br-fabric",
 		FlowController: nullOVSPort{},
 		PortController: nullOVSPort{},
@@ -471,6 +472,7 @@ func TestInitSDNPolicy_Guards(t *testing.T) {
 
 func TestInitSDNEnrollmentHook_NeedsEveryCollaborator(t *testing.T) {
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
 		BridgeName:     "br-fabric",
 		FlowController: nullOVSPort{},
 		PortController: nullOVSPort{},

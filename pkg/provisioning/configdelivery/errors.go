@@ -193,6 +193,23 @@ func (e ErrEKCertRequired) Error() string {
 	return "configdelivery: ek certificate required for hardware-bound profile"
 }
 
+// ErrEKFirstUsePinFailed indicates the store refused to pin the first EK a
+// bootstrapped node presented, most often because another request pinned
+// one first. The request is refused; the next one is checked against the
+// pinned EK.
+type ErrEKFirstUsePinFailed struct {
+	ProfileID uint64
+	Cause     error
+}
+
+// Error returns the error message.
+func (e ErrEKFirstUsePinFailed) Error() string {
+	return fmt.Sprintf("configdelivery: pinning the first-use ek certificate on profile %d failed: %v", e.ProfileID, e.Cause)
+}
+
+// Unwrap returns the store's error.
+func (e ErrEKFirstUsePinFailed) Unwrap() error { return e.Cause }
+
 // ErrEKCertMismatch indicates the public key of the presented EK certificate
 // does not match the public key of the prestaged EK certificate.
 type ErrEKCertMismatch struct{}

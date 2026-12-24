@@ -11,7 +11,13 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 WORKDIR /trusted-platform
 
-RUN apt-get update && \
+# The apt cache (an apt-cacher-ng URL) the apt-get RUNs below go through when
+# the build passes it: each RUN reads it from the BuildKit secret aptproxy,
+# never a build argument, which image history and build metadata would record
+# (#2953), writes it to an apt.conf.d file and removes it again, so the image
+# keeps no proxy (#2859). With no secret, apt-get downloads directly.
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && \
     apt-get install -y \
         bash \
         tpm2-tools \
@@ -22,7 +28,8 @@ RUN apt-get update && \
         yubikey-manager \
         libu2f-udev \
         ca-certificates && \
-    rm -rf /var/cache/apt/*
+    rm -rf /var/cache/apt/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 RUN mkdir -p /trusted-platform/etc /trusted-platform/log /trusted-platform/data
 

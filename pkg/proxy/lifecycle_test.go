@@ -113,7 +113,7 @@ func TestCloseListenersLogsCloseError(t *testing.T) {
 // transport construction.
 func TestNewCompileError(t *testing.T) {
 	resolveErr := errors.New("trust store sealed")
-	cfg := publicConfig("https://10.0.0.1:8443")
+	cfg := publicConfig("https://192.0.2.1:8443")
 	cfg.Pools[0].TLS.TrustClass = "internal"
 	_, err := New(cfg, Deps{Trust: &fakeTrust{err: resolveErr}, Logger: testLogger()})
 	if !errors.Is(err, resolveErr) {

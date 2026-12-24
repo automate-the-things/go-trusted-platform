@@ -1,6 +1,6 @@
 # LUKS Key-Slot Management — API
 
-> **Status: NORMATIVE** · Scope: LUKS routes on every transport · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Scope: LUKS routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -10,9 +10,11 @@ authorization model are defined once in [`docs/daemon/api.md`](../daemon/api.md)
 this page lists only what is specific to LUKS. **Unix is gRPC over a Unix
 domain socket**, so gRPC and Unix share a column.
 
-Every server transport is registered, but the service behind it has no backend
-or root checker injected, so each capability answers *backend not configured*
-or *root required* today ([engineering.md](engineering.md) §6).
+Every server transport is registered on one service, and platformd's startup
+injects the go-luks2 backend and the root checker into it
+([engineering.md](engineering.md) §6). A mutating capability answers *root
+required* when platformd does not run as root; *backend not configured* is
+left for a host that skips that wiring.
 
 ---
 
@@ -87,18 +89,27 @@ Field names per transport:
 | EnrollFIDO2 | `device`, `existing_passphrase`, `credential_id`, `require_pin`, `require_uv` | first three | `slot`, `token_id` |
 | EnrollTPM | `device`, `existing_passphrase`, `pcrs` (int list), `handle` | first two | `slot`, `token_id` |
 | EnrollRecovery | `device`, `existing_passphrase` | both | `slot`, `recovery_key` |
-| RemoveKey | `device`, `slot` | both | `removed` |
+| RemoveKey | `device`, `slot`, `confirm` (bool, must be `true`) | all | `removed` |
 | TestUnlock | `device`, `slot` | both | `unlocked` |
 | ChangePassphrase | `device`, `slot`, `old_passphrase`, `new_passphrase` | all | `changed` |
 
-The server does not range-check `slot`. On REST and QUIC an omitted `slot`
-decodes as `0`.
+The service does not range-check `slot`. For RemoveKey and ChangePassphrase
+go-luks2 refuses a slot that is out of range or does not exist, which answers
+as *any other error* (§4). On REST and QUIC an omitted `slot` decodes as `0`.
+
+`key_size` is the volume key size in bits in the Info response and the keyslot
+key size in bytes in `slots[]`. `metadata_json` is the parsed header metadata
+as JSON. `type` is `passphrase`, `fido2`, `tpm` or `recovery`; a slot added by
+EnrollRecovery is reported as `passphrase`, because that operation writes no
+token ([engineering.md](engineering.md) §2.6).
+
+`handle` is the persistent handle of the TPM key to seal under (default
+`0x81000001`). An empty `pcrs` binds the keyslot to no PCR.
 
 EnrollFIDO2 with `require_pin: true` is refused with
 `ErrLUKSFIDO2PINUnsupported` before any keyslot or token is written: the SDK
 fido2 handler has no PIN support, so the slot would be guarded by user presence
-alone. The refusal stands until the SDK seam ships (#584). `require_uv` is
-honoured, and the token's `fido2-up-required` records it.
+alone. `require_uv` is honoured, and the token's `fido2-up-required` records it.
 
 ---
 
@@ -109,6 +120,7 @@ honoured, and the token's `fido2-up-required` records it.
 | `ErrLUKSNotConfigured` | 503 | `Unavailable` | `StatusUnavailable` |
 | `ErrLUKSRootRequired` | 403 | `PermissionDenied` | `StatusPermissionDenied` |
 | `ErrLUKS{Device,Passphrase,NewPassphrase,CredentialID,Slot}Required` | 400 | `InvalidArgument` | `StatusInvalidArgument` |
+| `ErrLUKSConfirmRequired` (RemoveKey without `confirm`) | 400 | `InvalidArgument` | `StatusInvalidArgument` |
 | `ErrLUKSFIDO2PINUnsupported` (EnrollFIDO2 with `require_pin`) | 400 | `InvalidArgument` | `StatusInvalidArgument`, message as payload |
 | any other error | 500 | `Internal` | `StatusInternalError` |
 | `ErrLUKSMalformedBody` (REST body that is not valid JSON) | 400 | — | — |

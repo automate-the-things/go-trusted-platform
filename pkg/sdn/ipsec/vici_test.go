@@ -125,18 +125,18 @@ func TestVICISessionRequests(t *testing.T) {
 	ctx := context.Background()
 	s, c := newFakeVICISession(t)
 
-	if err := s.LoadConn(ctx, "vtep-10.20.0.30", &Connection{Version: "2", RemoteAddrs: []string{"10.20.0.30"}}); err != nil {
+	if err := s.LoadConn(ctx, "vtep-198.51.100.30", &Connection{Version: "2", RemoteAddrs: []string{"198.51.100.30"}}); err != nil {
 		t.Fatalf("LoadConn: %v", err)
 	}
-	body := section(t, c.reqs[0], "vtep-10.20.0.30")
+	body := section(t, c.reqs[0], "vtep-198.51.100.30")
 	if body.Get("version") != "2" || body.Get("local_addrs") != nil {
 		t.Fatalf("load-conn body = %v", body)
 	}
 
-	if err := s.UnloadConn(ctx, "vtep-10.20.0.30"); err != nil {
+	if err := s.UnloadConn(ctx, "vtep-198.51.100.30"); err != nil {
 		t.Fatalf("UnloadConn: %v", err)
 	}
-	if got := c.reqs[1].Get("name"); got != "vtep-10.20.0.30" {
+	if got := c.reqs[1].Get("name"); got != "vtep-198.51.100.30" {
 		t.Fatalf("unload-conn name = %v", got)
 	}
 
@@ -162,8 +162,8 @@ func TestVICISessionRejectsRefusals(t *testing.T) {
 		cmd string
 		run func(s *viciSession) error
 	}{
-		{"load-conn", func(s *viciSession) error { return s.LoadConn(ctx, "vtep-10.20.0.30", &Connection{Version: "2"}) }},
-		{"unload-conn", func(s *viciSession) error { return s.UnloadConn(ctx, "vtep-10.20.0.30") }},
+		{"load-conn", func(s *viciSession) error { return s.LoadConn(ctx, "vtep-198.51.100.30", &Connection{Version: "2"}) }},
+		{"unload-conn", func(s *viciSession) error { return s.UnloadConn(ctx, "vtep-198.51.100.30") }},
 		{"get-conns", func(s *viciSession) error {
 			names, err := s.Conns(ctx)
 			if names != nil {
@@ -172,7 +172,7 @@ func TestVICISessionRejectsRefusals(t *testing.T) {
 			return err
 		}},
 		{"list-sas", func(s *viciSession) error {
-			held, err := s.IKESAs(ctx, "vtep-10.20.0.30")
+			held, err := s.IKESAs(ctx, "vtep-198.51.100.30")
 			if held != nil {
 				t.Errorf("list-sas returned %v from a refusal", held)
 			}
@@ -213,11 +213,11 @@ func TestVICISessionAcceptsReplies(t *testing.T) {
 	ctx := context.Background()
 	s, fake := newFakeVICISession(t)
 	fake.resp = message(t, "success", "yes")
-	if err := s.UnloadConn(ctx, "vtep-10.20.0.30"); err != nil {
+	if err := s.UnloadConn(ctx, "vtep-198.51.100.30"); err != nil {
 		t.Fatalf("success=yes: %v", err)
 	}
-	fake.resp = message(t, "conns", []string{"vtep-10.20.0.30"})
-	if names, err := s.Conns(ctx); err != nil || !slices.Equal(names, []string{"vtep-10.20.0.30"}) {
+	fake.resp = message(t, "conns", []string{"vtep-198.51.100.30"})
+	if names, err := s.Conns(ctx); err != nil || !slices.Equal(names, []string{"vtep-198.51.100.30"}) {
 		t.Fatalf("get-conns = %v, %v", names, err)
 	}
 	fake.stream = []*govici.Message{message(t, "success", message(t, "uniqueid", "3"))}
@@ -229,9 +229,9 @@ func TestVICISessionAcceptsReplies(t *testing.T) {
 func TestVICISessionConns(t *testing.T) {
 	ctx := context.Background()
 	s, c := newFakeVICISession(t)
-	c.resp = message(t, "conns", []string{"vtep-10.20.0.1", "operator-test"})
+	c.resp = message(t, "conns", []string{"vtep-198.51.100.1", "operator-test"})
 	names, err := s.Conns(ctx)
-	if err != nil || !slices.Equal(names, []string{"vtep-10.20.0.1", "operator-test"}) {
+	if err != nil || !slices.Equal(names, []string{"vtep-198.51.100.1", "operator-test"}) {
 		t.Fatalf("Conns = %v, %v", names, err)
 	}
 
@@ -251,14 +251,14 @@ func TestVICISessionIKESAs(t *testing.T) {
 	ctx := context.Background()
 	s, c := newFakeVICISession(t)
 	c.stream = []*govici.Message{
-		message(t, "vtep-10.20.0.2", message(t, "uniqueid", "7", "state", "ESTABLISHED",
-			"remote-host", "10.20.0.2", "remote-id", "10.20.0.2")),
+		message(t, "vtep-198.51.100.2", message(t, "uniqueid", "7", "state", "ESTABLISHED",
+			"remote-host", "198.51.100.2", "remote-id", "198.51.100.2")),
 		message(t, "operator-test", message(t, "uniqueid", "9")),
 		message(t, "noise", "not a section"),
 	}
 	held, err := s.IKESAs(ctx, "")
 	want := []HeldSA{
-		{Conn: "vtep-10.20.0.2", SA: IKESA{UniqueID: "7", RemoteHost: "10.20.0.2", RemoteID: "10.20.0.2"}},
+		{Conn: "vtep-198.51.100.2", SA: IKESA{UniqueID: "7", RemoteHost: "198.51.100.2", RemoteID: "198.51.100.2"}},
 		{Conn: "operator-test", SA: IKESA{UniqueID: "9"}},
 	}
 	if err != nil || !slices.Equal(held, want) {
@@ -267,13 +267,13 @@ func TestVICISessionIKESAs(t *testing.T) {
 	if c.reqs[0].Get("ike") != nil || c.reqs[0].Get("noblock") != "yes" {
 		t.Fatalf("list-sas request for every SA = %v", c.reqs[0])
 	}
-	if _, err := s.IKESAs(ctx, "vtep-10.20.0.2"); err != nil || c.reqs[1].Get("ike") != "vtep-10.20.0.2" {
+	if _, err := s.IKESAs(ctx, "vtep-198.51.100.2"); err != nil || c.reqs[1].Get("ike") != "vtep-198.51.100.2" {
 		t.Fatalf("list-sas request for one connection = %v, %v", c.reqs[1], err)
 	}
 
 	c.err = errInjected
 	var cmdErr *CommandError
-	if _, err := s.IKESAs(ctx, "vtep-10.20.0.2"); !errors.As(err, &cmdErr) || cmdErr.Command != "list-sas" {
+	if _, err := s.IKESAs(ctx, "vtep-198.51.100.2"); !errors.As(err, &cmdErr) || cmdErr.Command != "list-sas" {
 		t.Fatalf("err = %v, want a list-sas CommandError", err)
 	}
 }
@@ -422,24 +422,24 @@ func TestVICISessionDoneAndClose(t *testing.T) {
 func TestParseUpdown(t *testing.T) {
 	m := message(t,
 		"up", "yes",
-		"vtep-10.20.0.1", message(t, "uniqueid", "4", "remote-host", "10.20.0.1", "remote-id", "10.20.0.1", "state", "ESTABLISHED"),
-		"vtep-10.20.0.2", message(t, "uniqueid", "5", "remote-id", []string{"not", "a value"}),
+		"vtep-198.51.100.1", message(t, "uniqueid", "4", "remote-host", "198.51.100.1", "remote-id", "198.51.100.1", "state", "ESTABLISHED"),
+		"vtep-198.51.100.2", message(t, "uniqueid", "5", "remote-id", []string{"not", "a value"}),
 	)
 	ev := parseUpdown(m)
 	if !ev.Up {
 		t.Fatal("up=yes not read")
 	}
-	if got := ev.SAs["vtep-10.20.0.1"]; got != (IKESA{UniqueID: "4", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.1"}) {
+	if got := ev.SAs["vtep-198.51.100.1"]; got != (IKESA{UniqueID: "4", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.1"}) {
 		t.Fatalf("SA = %+v", got)
 	}
-	if got, ok := ev.SAs["vtep-10.20.0.2"]; !ok || got.RemoteID != "" {
+	if got, ok := ev.SAs["vtep-198.51.100.2"]; !ok || got.RemoteID != "" {
 		t.Fatalf("an unreadable SA = %+v, %v; want it kept with no identity", got, ok)
 	}
 	if len(ev.SAs) != 2 {
 		t.Fatalf("SAs = %v, want the sections only", ev.SAs)
 	}
 
-	if down := parseUpdown(message(t, "vtep-10.20.0.1", message(t, "uniqueid", "4"))); down.Up {
+	if down := parseUpdown(message(t, "vtep-198.51.100.1", message(t, "uniqueid", "4"))); down.Up {
 		t.Fatal("an event without up=yes read as up")
 	}
 }
@@ -459,9 +459,9 @@ func TestVICIEventsForward(t *testing.T) {
 	e := newVICIEvents(src)
 	src.in <- govici.Event{Name: "child-updown", Message: message(t, "up", "yes")}
 	src.in <- govici.Event{Name: updownEvent}
-	src.in <- govici.Event{Name: updownEvent, Message: message(t, "up", "yes", "vtep-10.20.0.1", message(t, "uniqueid", "4"))}
+	src.in <- govici.Event{Name: updownEvent, Message: message(t, "up", "yes", "vtep-198.51.100.1", message(t, "uniqueid", "4"))}
 	ev, ok := recv(t, e.Events())
-	if !ok || !ev.Up || ev.SAs["vtep-10.20.0.1"].UniqueID != "4" {
+	if !ok || !ev.Up || ev.SAs["vtep-198.51.100.1"].UniqueID != "4" {
 		t.Fatalf("event = %+v, %v; want only the ike-updown with a message", ev, ok)
 	}
 	close(src.in)
@@ -472,7 +472,7 @@ func TestVICIEventsForward(t *testing.T) {
 
 func TestVICIEventsForwardMarksLostEvents(t *testing.T) {
 	up := func(id string) govici.Event {
-		return govici.Event{Name: updownEvent, Message: message(t, "up", "yes", "vtep-10.20.0.1", message(t, "uniqueid", id))}
+		return govici.Event{Name: updownEvent, Message: message(t, "up", "yes", "vtep-198.51.100.1", message(t, "uniqueid", id))}
 	}
 	tests := []struct {
 		name  string
@@ -480,7 +480,7 @@ func TestVICIEventsForwardMarksLostEvents(t *testing.T) {
 		first IKEUpdown
 	}{
 		{"an ike-updown read from a full queue", []govici.Event{up("1"), up("2"), up("3"), up("4")},
-			IKEUpdown{Up: true, SAs: map[string]IKESA{"vtep-10.20.0.1": {UniqueID: "1"}}, Lost: true}},
+			IKEUpdown{Up: true, SAs: map[string]IKESA{"vtep-198.51.100.1": {UniqueID: "1"}}, Lost: true}},
 		{"another event read from a full queue", []govici.Event{{Name: "child-updown"}, up("2"), up("3"), up("4")},
 			IKEUpdown{Lost: true}},
 	}
@@ -501,7 +501,7 @@ func TestVICIEventsForwardMarksLostEvents(t *testing.T) {
 			}
 			// Once the queue has room again, events are whole.
 			ev, ok = recv(t, e.Events())
-			if !ok || ev.Lost || ev.SAs["vtep-10.20.0.1"].UniqueID != "2" {
+			if !ok || ev.Lost || ev.SAs["vtep-198.51.100.1"].UniqueID != "2" {
 				t.Fatalf("second event = %+v, want the next ike-updown, not lost", ev)
 			}
 			for range e.Events() {
@@ -867,13 +867,13 @@ func TestVICIDialerOverASocket(t *testing.T) {
 		t.Fatalf("Conns = %v, %v", names, err)
 	}
 
-	updown := viciPacket(pktEvent, updownEvent, keyValue("up", "yes"), sectionOf("vtep-10.20.0.1",
-		keyValue("uniqueid", "4"), keyValue("remote-host", "10.20.0.1"), keyValue("remote-id", "10.20.0.1")))
+	updown := viciPacket(pktEvent, updownEvent, keyValue("up", "yes"), sectionOf("vtep-198.51.100.1",
+		keyValue("uniqueid", "4"), keyValue("remote-host", "198.51.100.1"), keyValue("remote-id", "198.51.100.1")))
 	if _, err := evConn.Write(updown); err != nil {
 		t.Fatalf("write event: %v", err)
 	}
 	ev, ok := recv(t, events.Events())
-	if !ok || !ev.Up || ev.SAs["vtep-10.20.0.1"].RemoteID != "10.20.0.1" {
+	if !ok || !ev.Up || ev.SAs["vtep-198.51.100.1"].RemoteID != "198.51.100.1" {
 		t.Fatalf("event = %+v, %v", ev, ok)
 	}
 
@@ -920,9 +920,9 @@ func TestVICISessionRefusedOverASocket(t *testing.T) {
 		run func() error
 	}{
 		{"load-conn", func() error {
-			return sess.LoadConn(ctx, "vtep-10.20.0.30", &Connection{Version: "2", RemoteAddrs: []string{"10.20.0.30"}})
+			return sess.LoadConn(ctx, "vtep-198.51.100.30", &Connection{Version: "2", RemoteAddrs: []string{"198.51.100.30"}})
 		}},
-		{"unload-conn", func() error { return sess.UnloadConn(ctx, "vtep-10.20.0.30") }},
+		{"unload-conn", func() error { return sess.UnloadConn(ctx, "vtep-198.51.100.30") }},
 		{"get-conns", func() error {
 			names, err := sess.Conns(ctx)
 			if names != nil {
@@ -931,7 +931,7 @@ func TestVICISessionRefusedOverASocket(t *testing.T) {
 			return err
 		}},
 		{"list-sas", func() error {
-			held, err := sess.IKESAs(ctx, "vtep-10.20.0.30")
+			held, err := sess.IKESAs(ctx, "vtep-198.51.100.30")
 			if held != nil {
 				t.Errorf("list-sas returned %v from a refusal", held)
 			}

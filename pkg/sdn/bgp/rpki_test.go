@@ -302,7 +302,7 @@ func TestValidateRoute(t *testing.T) {
 		},
 		{
 			name:      "not found - no ROAs",
-			prefix:    netip.MustParsePrefix("10.0.0.0/8"),
+			prefix:    netip.MustParsePrefix("198.51.100.0/24"),
 			originASN: 65001,
 			roas:      []*ROAEntry{},
 			wantState: RPKIStateNotFound,
@@ -310,7 +310,7 @@ func TestValidateRoute(t *testing.T) {
 		},
 		{
 			name:      "not found - no covering ROAs",
-			prefix:    netip.MustParsePrefix("10.0.0.0/8"),
+			prefix:    netip.MustParsePrefix("198.51.100.0/24"),
 			originASN: 65001,
 			roas: []*ROAEntry{
 				{
@@ -840,7 +840,7 @@ func TestROAOperations(t *testing.T) {
 			t.Fatalf("failed to create validator: %v", err)
 		}
 
-		_, err = rv.GetROA(netip.MustParsePrefix("10.0.0.0/8"))
+		_, err = rv.GetROA(netip.MustParsePrefix("198.51.100.0/24"))
 		if err == nil {
 			t.Error("expected error for non-existent ROA")
 		}
@@ -914,7 +914,7 @@ func TestPruneExpiredROAs(t *testing.T) {
 
 	// Add valid ROA
 	validROA := &ROAEntry{
-		Prefix:    netip.MustParsePrefix("10.0.0.0/8"),
+		Prefix:    netip.MustParsePrefix("198.51.100.0/24"),
 		MaxLength: 24,
 		ASN:       65002,
 		ExpiresAt: time.Now().Add(time.Hour),
@@ -981,7 +981,7 @@ func TestROAEntry(t *testing.T) {
 		}
 
 		// Different prefix
-		if roa.Covers(netip.MustParsePrefix("10.0.0.0/8"), 65001) {
+		if roa.Covers(netip.MustParsePrefix("198.51.100.0/24"), 65001) {
 			t.Error("expected Covers() = false for different prefix")
 		}
 	})
@@ -1014,9 +1014,9 @@ func TestRPKIStats(t *testing.T) {
 	}
 
 	// Validate some routes
-	rv.ValidateRoute(netip.MustParsePrefix("192.0.2.0/24"), 65001) // Valid
-	rv.ValidateRoute(netip.MustParsePrefix("192.0.2.0/24"), 65002) // Invalid
-	rv.ValidateRoute(netip.MustParsePrefix("10.0.0.0/8"), 65001)   // Not found
+	rv.ValidateRoute(netip.MustParsePrefix("192.0.2.0/24"), 65001)    // Valid
+	rv.ValidateRoute(netip.MustParsePrefix("192.0.2.0/24"), 65002)    // Invalid
+	rv.ValidateRoute(netip.MustParsePrefix("198.51.100.0/24"), 65001) // Not found
 
 	stats := rv.GetValidationStats()
 	if stats.ValidCount != 1 {

@@ -95,6 +95,37 @@ func TestProfileService_DICEFields_Update(t *testing.T) {
 	assert.Equal(t, testSvcGoldenFWHash2, stored.GoldenFWHash)
 }
 
+func TestProfileService_DeviceClass(t *testing.T) {
+	ds := testProfileServiceDatastore(t)
+	ctx := context.Background()
+	service, err := NewProfileService(ds)
+	require.NoError(t, err)
+
+	err = service.Save(ctx, &entities.DeviceProfile{ID: 16995, Name: "mcu", DeviceClass: "esp32"})
+	var bad entities.ErrInvalidDeviceClass
+	require.ErrorAs(t, err, &bad)
+	_, err = service.Get(ctx, 16995)
+	assert.Error(t, err, "a refused Save must not store the profile")
+
+	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{
+		ID: 16996, Name: "mcu", DeviceClass: entities.DeviceClassRP2350, DICEDeviceID: testSvcDICEDeviceID,
+	}))
+
+	// A replacement that omits the class keeps it.
+	require.NoError(t, service.Update(ctx, &entities.DeviceProfile{ID: 16996, Name: "mcu-renamed"}))
+	stored, err := service.Get(ctx, 16996)
+	require.NoError(t, err)
+	assert.Equal(t, entities.DeviceClassRP2350, stored.DeviceClass)
+
+	// A valid replacement persists; an invalid one is refused.
+	require.NoError(t, service.Update(ctx, &entities.DeviceProfile{ID: 16996, Name: "mcu-renamed", DeviceClass: entities.DeviceClassSTM32H5}))
+	err = service.Update(ctx, &entities.DeviceProfile{ID: 16996, Name: "mcu-renamed", DeviceClass: "stm32"})
+	require.ErrorAs(t, err, &bad)
+	stored, err = service.Get(ctx, 16996)
+	require.NoError(t, err)
+	assert.Equal(t, entities.DeviceClassSTM32H5, stored.DeviceClass)
+}
+
 // TestProfileService_UnassignFromDevice_ClearsDICEDeviceID proves the DICE
 // device id is a device binding: unassigning the profile clears it, so a
 // lookup by the former id misses, while the golden FWHash (a property of
@@ -109,6 +140,7 @@ func TestProfileService_UnassignFromDevice_ClearsDICEDeviceID(t *testing.T) {
 
 	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{
 		ID: 16994, Name: "avr", DICEDeviceID: testSvcDICEDeviceID, GoldenFWHash: testSvcGoldenFWHash,
+		DeviceClass: entities.DeviceClassAVR,
 	}))
 	found, err := profiles.FindByDICEDeviceID(ctx, testSvcDICEDeviceID)
 	require.NoError(t, err)
@@ -120,6 +152,7 @@ func TestProfileService_UnassignFromDevice_ClearsDICEDeviceID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, stored.DICEDeviceID)
 	assert.Equal(t, testSvcGoldenFWHash, stored.GoldenFWHash)
+	assert.Equal(t, entities.DeviceClassAVR, stored.DeviceClass, "the board family survives unassignment")
 	_, err = profiles.FindByDICEDeviceID(ctx, testSvcDICEDeviceID)
 	assert.Error(t, err, "a lookup by the former DICE id must miss after unassignment")
 }

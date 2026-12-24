@@ -61,9 +61,13 @@ var codeReviewGateJobs = []string{"review", "gate", "norunner"}
 // no-code (REVIEWED_PATHS, CONFIG_ONLY_EXCLUDE), without which the gate fails;
 // since v5.19.0 the sensitive-path tests and the head approval
 // (SENSITIVE_REPO_SH, HEAD_APPROVAL_JQ, SENSITIVE_PATHS, SENSITIVE_WORDS,
-// SENSITIVE_PARTS, TENANT_APPROVER_ID).
+// SENSITIVE_PARTS, TENANT_APPROVER_ID); since v5.20.0 the status comment
+// (CR_NOTICE_SH, which norunner evals), since v5.20.1 the skip causes both
+// gates eval (CR_SKIP_SH) and the fallback-marker reader norunner evals
+// (CR_FALLBACK_SH).
 var codeReviewGateWorkflowEnv = []string{"NON_CODE_PATHS", "ROW_BRANCH", "FIX_BRANCH", "TRUSTED_AUTHORS", "TRUSTED_PR", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE",
-	"SENSITIVE_REPO_SH", "HEAD_APPROVAL_JQ", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS", "TENANT_APPROVER_ID"}
+	"SENSITIVE_REPO_SH", "HEAD_APPROVAL_JQ", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS", "TENANT_APPROVER_ID",
+	"CR_NOTICE_SH", "CR_SKIP_SH", "CR_FALLBACK_SH", "CR_STATUS_SH", "NOT_CODE_SH"}
 
 // codeReviewGateStepEnv is the env each gate job gives its step: the codex
 // and hosted gates read this run's scope and review results and the head
@@ -71,7 +75,7 @@ var codeReviewGateWorkflowEnv = []string{"NON_CODE_PATHS", "ROW_BRANCH", "FIX_BR
 var codeReviewGateStepEnv = map[string][]string{
 	"review":   {"HEAD_REF", "SCOPE_RESULT", "REVIEW_RESULT", "GH_API_TOKEN"},
 	"gate":     {"HEAD_REF", "SCOPE_RESULT", "REVIEW_RESULT", "GH_API_TOKEN"},
-	"norunner": {"GH_API_TOKEN", "EVENT_ACTION", "EVENT_LABEL", "DEFAULT_BRANCH"},
+	"norunner": {"GH_API_TOKEN", "EVENT_ACTION", "EVENT_LABEL", "DEFAULT_BRANCH", "ROUTE_REVIEWER", "SCOPE_RESULT", "SCOPE"},
 }
 
 // codeReviewGateMarkers is each gate job's live label read and verdict case.
@@ -272,20 +276,20 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		// v5.12.14: no code changed on a trusted PR needs no review; the
 		// same change from an untrusted author or a fork still needs the
 		// reviewer's approval of the head.
-		{"a docs-only change by a trusted author", `[]`, docsOnly, "", "", jobs{}, pr{}, `[]`, true, "no code review is required"},
+		{"a docs-only change by a trusted author", `[]`, docsOnly, "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
 		{"a CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
 		{"an approved CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, "", false, "touches a sensitive path"},
 		{"a CI-only change approved by the reviewer and the Tenant", `[]`, ciOnly, "", "", jobs{}, pr{}, tenantApproved, true, "codex approved"},
 		{"a docs-only change by an untrusted author", `[]`, docsOnly, "", "", jobs{}, pr{author: "someone"}, `[]`, false, "no codex approval"},
-		{"an approved docs-only change by an untrusted author", `[]`, docsOnly, "", "", jobs{}, pr{author: "someone"}, "", true, "untrusted author"},
+		{"an approved docs-only change by an untrusted author", `[]`, docsOnly, "", "", jobs{}, pr{author: "someone"}, "", true, "codex approved"},
 		{"a docs-only change from a fork", `[]`, docsOnly, "", "", jobs{}, pr{headRepo: "fork/r"}, `[]`, false, "no codex approval"},
 		{"a script-only change with no approval", `[]`, scriptOnly, "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
 		// v5.12.15 to v5.12.17: code is reviewed only on a SPEC row PR, a
 		// same-repository fix/ or revert/ branch, or a main-fix PR.
-		{"an approved code change on a topic branch", `[{"name":"code-review"}]`, "", "", "", jobs{}, pr{headRef: topicBranch}, "", false, "is not a SPEC row PR"},
+		{"an approved code change on a topic branch", `[{"name":"code-review"}]`, "", "", "", jobs{}, pr{headRef: topicBranch}, "", true, "codex approved"},
 		{"an approved code change on a main-fix PR", `[{"name":"main-fix"}]`, "", "", "", jobs{}, pr{headRef: topicBranch}, "", true, "codex approved"},
 		{"an approved code change on a fix branch", `[]`, "", "", "", jobs{}, pr{headRef: "fix/gate-x"}, "", true, "codex approved"},
-		{"an approved code change on a fork's fix branch", `[]`, "", "", "", jobs{}, pr{headRef: "fix/gate-x", headRepo: "fork/r"}, "", false, "is not a SPEC row PR"},
+		{"an approved code change on a fork's fix branch", `[]`, "", "", "", jobs{}, pr{headRef: "fix/gate-x", headRepo: "fork/r"}, "", true, "codex approved"},
 		// A PR retargeted while the run waited never passes on the old
 		// base's exempt diff or approval (Codex P1, #1921).
 		{"a retargeted docs-only change", `[]`, docsOnly, "release", "", jobs{}, pr{}, "", false, "retargeted from main to release"},
@@ -305,7 +309,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		{"an approval after the scope job was cancelled", `[{"name":"code-review"}]`, "", "", "", jobs{scopeResult: "cancelled"}, pr{}, "", false, "scope job ended cancelled"},
 		// v5.12.11: a hold refuses an exempt change too (DS-10102).
 		{"a docs-only change on owner hold", `[{"name":"needs-owner"}]`, docsOnly, "", "", jobs{}, pr{}, "", false, "on hold (needs-owner)"},
-		{"a docs-only change on a needs-coordinator PR", `[{"name":"needs-coordinator"}]`, docsOnly, "", "", jobs{}, pr{}, "", true, "no code review is required"},
+		{"a docs-only change on a needs-coordinator PR", `[{"name":"needs-coordinator"}]`, docsOnly, "", "", jobs{}, pr{}, "", true, "codex approved"},
 		{"a CI-only change on owner hold", `[{"name":"needs-owner"}]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "on hold (needs-owner)"},
 		{"a CI-only change on a needs-coordinator PR", `[{"name":"needs-coordinator"}]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
 	}
@@ -412,6 +416,16 @@ func TestCodeReviewNorunnerRefusesAnApprovalOnOwnerHold(t *testing.T) {
 				"EVENT_ACTION=synchronize",
 				"EVENT_LABEL=",
 				"DEFAULT_BRANCH=main",
+				// v5.20.0: the review route (the runner job's outputs) and the
+				// scope job's result and outputs: a SPEC row code change, on
+				// the Codex route.
+				"ROUTE_REVIEWER=codex",
+				"ROUTE_CLAUDE_MODEL=claude-opus-5-5",
+				"ROUTE_CLAUDE_EFFORT=",
+				"ROUTE_ACCOUNT=",
+				"SCOPE_RESULT=success",
+				`SCOPE={"skip":"false","code":"true","row":"true","trusted":"true","deps":"false","config":"false"}`,
+				"GITHUB_REPOSITORY=o/r",
 				"FAKE_REVIEWS=",
 				"FAKE_LABELS=" + tc.labels,
 				"FAKE_FILES=" + tc.files,

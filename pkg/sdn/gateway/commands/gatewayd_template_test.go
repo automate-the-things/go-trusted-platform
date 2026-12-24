@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
 
 // TestLoadServeConfig_ShippedGatewaydTemplateDecodes reads the reference
@@ -53,7 +54,7 @@ func TestLoadServeConfig_ShippedGatewaydTemplateDecodes(t *testing.T) {
 	g := cfg.Gateway
 	assert.True(t, g.Enabled)
 	assert.Equal(t, "edge-01-gateway", g.ID)
-	assert.Equal(t, "10.4.6.1", g.AnycastIP,
+	assert.Equal(t, "198.18.6.1", g.AnycastIP,
 		"the gateway answers for the control-plane zone's gateway address .1")
 
 	// Both WAN uplinks (the 1G ports), as the NAT egress selection reads them;
@@ -68,9 +69,9 @@ func TestLoadServeConfig_ShippedGatewaydTemplateDecodes(t *testing.T) {
 	assert.Equal(t, "gre-relay-ispa", g.Tunnels[0].Name)
 	assert.Equal(t, "gre", g.Tunnels[0].Type)
 	assert.Equal(t, "203.0.113.100", g.Tunnels[0].Remote, "the relay")
-	assert.Equal(t, "10.4.128.2/31", g.Tunnels[0].TunnelIP)
-	tunnelRange := netip.MustParsePrefix("10.4.128.0/22")
-	haSync := netip.MustParsePrefix("10.4.128.0/31")
+	assert.Equal(t, "198.18.128.2/31", g.Tunnels[0].TunnelIP)
+	tunnelRange := netip.MustParsePrefix("198.18.128.0/22")
+	haSync := netip.MustParsePrefix("198.18.128.0/31")
 	for _, tun := range g.Tunnels {
 		p := netip.MustParsePrefix(tun.TunnelIP)
 		assert.True(t, tunnelRange.Contains(p.Addr()), "%s: tunnel /31 from the tunnel point-to-point range", tun.Name)
@@ -156,7 +157,15 @@ func TestLoadServeConfig_ShippedGatewaydTemplateDecodes(t *testing.T) {
 	assert.Equal(t, "br-fabric", cfg.SDN.OVS.Bridge, "the gateway datapath rides the trunk bridge")
 	require.NoError(t, cfg.SDN.Validate(), "the sdn section validates and derives the plan")
 	require.NotNil(t, cfg.SDN.Plan())
-	assert.Equal(t, uint16(4), cfg.SDN.Plan().Environment().ID)
+	assert.Equal(t, uint16(18), cfg.SDN.Plan().Environment().ID, "the template's example environment")
+	// The effective base, not the literal: without `base:` netplan falls back
+	// to netplan.DefaultBase and gatewayd would derive zones beside the 198.18 settings.
+	assert.Equal(t, "198.0.0.0/8", cfg.SDN.Plan().Environment().Base.String(),
+		"the template numbers on the 198.0.0.0/8 base (RFC 2544 198.18/16)")
+	cp, ok := cfg.SDN.Plan().Zone(zone.ZoneControlPlane)
+	require.True(t, ok, "the plan derives the control-plane zone")
+	assert.Equal(t, netip.MustParsePrefix("198.18.6.0/24"), cp.Subnet4, "the derived control-plane subnet")
+	assert.Equal(t, g.AnycastIP, cp.Gateway.String(), "the anycast address is the derived control-plane gateway")
 
 	require.NotNil(t, cfg.ControlPlane, "control-plane section")
 	assert.True(t, cfg.ControlPlane.Enabled)
@@ -190,7 +199,7 @@ func TestShippedGatewaydTemplate_OverlayExampleValidates(t *testing.T) {
 	require.NotEmpty(t, overlay.RRPeers, "the overlay runs its own EVPN speaker")
 	// The symmetric IRB example decodes: a routed VNI's subnet, the anycast
 	// gateway MAC and the L3VNI.
-	require.Equal(t, netip.MustParsePrefix("10.4.192.0/24"), overlay.VNIs[0].Subnet)
+	require.Equal(t, netip.MustParsePrefix("198.18.192.0/24"), overlay.VNIs[0].Subnet)
 	require.NotEmpty(t, overlay.AnycastGatewayMAC)
 	require.NotZero(t, overlay.L3VNI)
 
@@ -255,6 +264,129 @@ func TestShippedGatewaydTemplate_NAT64ExampleValidates(t *testing.T) {
 	require.NoError(t, nat.Validate(), "the gateway accepts the section")
 	svc := nat.ServiceConfig(cfg.SDN.OVS.Bridge)
 	require.NoError(t, svc.Validate(), "nat64.Config accepts it")
+}
+
+// TestLoadServeConfig_RaspberryPiGatewaydTemplate: the Pi 4 gateway's
+// gatewayd configuration is the x10 one reduced to its one WAN uplink, the
+// USB 3 adapter (eth1); the built-in port (eth0) is the trunk on br-fabric and
+// never a WAN link. It decodes, validates and starts something, carries
+// references only, and its NAT64 example validates once uncommented.
+func TestLoadServeConfig_RaspberryPiGatewaydTemplate(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "configs", "platform", "templates",
+		"dedicated", "raspberrypi", "rpi4", "gatewayd.yaml")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err, "template must exist at %s", path)
+
+	load := func(t *testing.T, data []byte) *ServeConfig {
+		t.Helper()
+		v := viper.New()
+		v.SetConfigType("yaml")
+		require.NoError(t, v.ReadConfig(bytes.NewReader(data)))
+		cfg, err := LoadServeConfig(v)
+		require.NoError(t, err)
+		return cfg
+	}
+	cfg := load(t, raw)
+
+	require.NotNil(t, cfg.Gateway)
+	g := cfg.Gateway
+	assert.True(t, g.Enabled)
+	assert.Equal(t, "198.18.6.1", g.AnycastIP)
+
+	require.Len(t, g.Uplinks, 1, "the Pi 4 has one WAN port")
+	assert.Equal(t, "eth1", g.Uplinks[0].Name, "the USB 3 adapter; eth0 is the trunk")
+	require.Len(t, g.RoutingUplinks, 1)
+	assert.Equal(t, "eth1", g.RoutingUplinks[0].Interface)
+	require.NoError(t, g.RoutingUplinks[0].Validate())
+	require.Len(t, g.Tunnels, 1, "one tunnel per uplink")
+	assert.Equal(t, g.RoutingUplinks[0].Name, g.Tunnels[0].Uplink)
+
+	require.NotNil(t, g.BGP)
+	require.Len(t, g.BGP.Neighbors, 1, "one session per tunnel")
+	assertShippedTemplateValidateContract(t, g.BGP)
+	assert.True(t, g.HasEnabledServices())
+
+	require.NotNil(t, g.HostFW)
+	require.Len(t, g.HostFW.Peers, 1, "one allowance per WAN link")
+	assert.Equal(t, "eth1", g.HostFW.Peers[0].Interface)
+	assert.Equal(t, []string{g.Tunnels[0].Name}, g.HostFW.Tunnels)
+
+	assert.NotContains(t, string(raw), "auth-key: ", "no literal key may appear anywhere in the file")
+	for _, n := range g.BGP.Neighbors {
+		assert.Regexp(t, `^(kms|secret)://`, n.AuthKeyRef, "%s: references only", n.Name)
+	}
+
+	require.NotNil(t, cfg.SDN)
+	require.NotNil(t, cfg.SDN.OVS)
+	assert.Equal(t, "br-fabric", cfg.SDN.OVS.Bridge, "the gateway datapath rides the trunk bridge")
+	require.NoError(t, cfg.SDN.Validate())
+	cp, ok := cfg.SDN.Plan().Zone(zone.ZoneControlPlane)
+	require.True(t, ok)
+	assert.Equal(t, g.AnycastIP, cp.Gateway.String())
+
+	require.NotNil(t, cfg.ControlPlane)
+	assert.Equal(t, g.ID, cfg.ControlPlane.GatewayID)
+
+	assert.Nil(t, g.NAT64, "nat64 ships commented out")
+	enabled, uncommented := uncommentNAT64Example(raw)
+	require.Greater(t, uncommented, 1, "the template carries a commented nat64: example under gateway:")
+	nat := load(t, enabled).Gateway.NAT64
+	require.NotNil(t, nat)
+	require.NoError(t, nat.Validate())
+	svc := nat.ServiceConfig(cfg.SDN.OVS.Bridge)
+	require.NoError(t, svc.Validate())
+}
+
+// TestRaspberryPiGatewayTemplate_ProjectsTheGatewaydTemplate: firstboot
+// renders /etc/gatewayd/config.yaml from rpi4/gateway.yaml, so that projection
+// is what gatewayd runs on a Pi gateway. It must be rpi4/gatewayd.yaml's
+// gateway: and control-plane: sections value for value: the host packet
+// filter on the WAN port, BGP authentication by reference, the gateway id
+// the control plane binds the client certificate to, and the tunnel sourced
+// from the uplink's own address.
+func TestRaspberryPiGatewayTemplate_ProjectsTheGatewaydTemplate(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "..", "configs", "platform", "templates",
+		"dedicated", "raspberrypi", "rpi4")
+	projected := loadProjectedServeConfig(t, projectGatewaydSections(t, filepath.Join(dir, "gateway.yaml")))
+	raw, err := os.ReadFile(filepath.Join(dir, "gatewayd.yaml"))
+	require.NoError(t, err)
+	standalone := loadProjectedServeConfig(t, raw)
+
+	require.NotNil(t, projected.Gateway)
+	require.NotNil(t, standalone.Gateway)
+	assert.Equal(t, standalone.Gateway, projected.Gateway,
+		"gateway.yaml's gateway: block is the one gatewayd runs; it must be gatewayd.yaml's")
+	assert.Equal(t, standalone.ControlPlane, projected.ControlPlane)
+
+	g := projected.Gateway
+	require.NotNil(t, projected.ControlPlane)
+	assert.Equal(t, g.ID, projected.ControlPlane.GatewayID, "the control plane binds the client CN to the gateway id")
+
+	require.NotNil(t, g.HostFW, "the WAN port is filtered")
+	assert.True(t, g.HostFW.Enabled)
+	require.Len(t, g.HostFW.Peers, 1)
+	assert.Equal(t, "eth1", g.HostFW.Peers[0].Interface)
+	extra := map[uint16]string{}
+	for _, l := range g.HostFW.Extra {
+		extra[l.Port] = l.Interface
+	}
+	assert.Equal(t, map[uint16]string{80: "eth1", 443: "eth1"}, extra,
+		"the public webservice is the one platformd listener admitted on the WAN port")
+
+	require.NotNil(t, g.BGP)
+	require.NotEmpty(t, g.BGP.Neighbors)
+	for _, n := range g.BGP.Neighbors {
+		assert.NotEmpty(t, n.AuthType, "%s: the session is authenticated", n.Name)
+		assert.Regexp(t, `^(kms|secret)://`, n.AuthKeyRef, "%s: by reference", n.Name)
+	}
+
+	require.Len(t, g.Uplinks, 1)
+	require.Len(t, g.Uplinks[0].IPAddresses, 1)
+	require.Len(t, g.Tunnels, 1)
+	assert.Equal(t, strings.Split(g.Uplinks[0].IPAddresses[0], "/")[0], g.Tunnels[0].Local,
+		"the tunnel is sourced from the WAN uplink, not a zone address")
+
+	assert.Nil(t, projected.Trust, "no BMC, so no BMC trust policy")
 }
 
 // uncommentNAT64Example strips one comment level ("  # ") from the

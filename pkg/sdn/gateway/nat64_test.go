@@ -174,7 +174,7 @@ func TestNAT44Ranges_ReadsBothNATShapes(t *testing.T) {
 		got := nat44Ranges(&NATConfig{
 			Enabled: true, PortRangeStart: 1024, PortRangeEnd: 65535,
 			Uplinks: []NATUplinkConfig{{Name: "primary", Addresses: []string{"203.0.113.10"}}},
-			Static:  []NATStaticConfig{{Internal: "10.0.0.5", External: "203.0.113.70", Uplink: "primary"}},
+			Static:  []NATStaticConfig{{Internal: "192.0.2.5", External: "203.0.113.70", Uplink: "primary"}},
 		})
 		require.Len(t, got, 2)
 		assert.Equal(t, nat64.NAT44Range{Uplink: "primary", Addresses: "203.0.113.70", PortStart: 1, PortEnd: 65535}, got[0])
@@ -202,7 +202,7 @@ func TestBuildNAT64_RefusesAPoolNAT44AlreadyAllocates(t *testing.T) {
 	cfg.Runtime = &GatewayRuntime{Bridge: "trusted0"}
 	cfg.NAT = &NATConfig{
 		Enabled: true, PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10,
-		InternalCIDR: "10.0.0.0/24",
+		InternalCIDR: "192.0.2.0/24",
 		Uplinks:      []NATUplinkConfig{{Name: "primary", Addresses: []string{"203.0.113.64-203.0.113.79"}}},
 	}
 	cfg.NAT64 = &NAT64Config{
@@ -226,9 +226,9 @@ func TestBuildNAT64_RefusesAPoolThatTakesAStaticExternal(t *testing.T) {
 	cfg.Runtime = &GatewayRuntime{Bridge: "trusted0"}
 	cfg.NAT = &NATConfig{
 		Enabled: true, PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10,
-		InternalCIDR: "10.0.0.0/24",
+		InternalCIDR: "192.0.2.0/24",
 		Uplinks:      []NATUplinkConfig{{Name: "primary", Addresses: []string{"203.0.113.10"}}},
-		Static:       []NATStaticConfig{{Internal: "10.0.0.5", External: "203.0.113.70", Uplink: "primary"}},
+		Static:       []NATStaticConfig{{Internal: "192.0.2.5", External: "203.0.113.70", Uplink: "primary"}},
 	}
 	cfg.NAT64 = &NAT64Config{
 		Enabled: true, TranslatorPort: "nat640",
@@ -289,7 +289,7 @@ func TestBuildNAT64_AcceptsADisjointPool(t *testing.T) {
 	cfg.Runtime = newTestRuntime()
 	cfg.NAT = &NATConfig{
 		Enabled: true, PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10,
-		InternalCIDR: "10.0.0.0/24",
+		InternalCIDR: "192.0.2.0/24",
 		Uplinks:      []NATUplinkConfig{{Name: "primary", Addresses: []string{"203.0.113.10-203.0.113.20"}}},
 	}
 	cfg.NAT64 = &NAT64Config{

@@ -243,8 +243,8 @@ func TestConfig_Clone(t *testing.T) {
 		original := &Config{
 			NodeID:               42,
 			ListenAddress:        "127.0.0.1:7000",
-			AdvertiseAddress:     "192.168.1.10:7000",
-			JoinAddresses:        []string{"192.168.1.1:7000", "192.168.1.2:7000"},
+			AdvertiseAddress:     "192.0.2.10:7000",
+			JoinAddresses:        []string{"192.0.2.1:7000", "192.0.2.2:7000"},
 			DataDir:              "/var/lib/cluster",
 			HeartbeatInterval:    200 * time.Millisecond,
 			ElectionTimeout:      2 * time.Second,
@@ -372,13 +372,13 @@ func TestConfig_WithListenAddress(t *testing.T) {
 
 func TestConfig_WithAdvertiseAddress(t *testing.T) {
 	original := NewConfig()
-	modified := original.WithAdvertiseAddress("192.168.1.10:7000")
+	modified := original.WithAdvertiseAddress("192.0.2.10:7000")
 
-	if modified.AdvertiseAddress != "192.168.1.10:7000" {
-		t.Errorf("expected AdvertiseAddress=192.168.1.10:7000, got %s", modified.AdvertiseAddress)
+	if modified.AdvertiseAddress != "192.0.2.10:7000" {
+		t.Errorf("expected AdvertiseAddress=192.0.2.10:7000, got %s", modified.AdvertiseAddress)
 	}
 
-	if original.AdvertiseAddress == "192.168.1.10:7000" {
+	if original.AdvertiseAddress == "192.0.2.10:7000" {
 		t.Error("original should not be modified")
 	}
 }
@@ -502,8 +502,8 @@ func TestConfig_GetAdvertiseAddress(t *testing.T) {
 		{
 			name:             "returns AdvertiseAddress when set",
 			listenAddress:    "0.0.0.0:7000",
-			advertiseAddress: "192.168.1.10:7000",
-			want:             "192.168.1.10:7000",
+			advertiseAddress: "192.0.2.10:7000",
+			want:             "192.0.2.10:7000",
 		},
 		{
 			name:             "falls back to ListenAddress when AdvertiseAddress is empty",
@@ -546,12 +546,12 @@ func TestConfig_IsBootstrap(t *testing.T) {
 		},
 		{
 			name:          "returns false when JoinAddresses has one element",
-			joinAddresses: []string{"192.168.1.1:7000"},
+			joinAddresses: []string{"192.0.2.1:7000"},
 			want:          false,
 		},
 		{
 			name:          "returns false when JoinAddresses has multiple elements",
-			joinAddresses: []string{"192.168.1.1:7000", "192.168.1.2:7000"},
+			joinAddresses: []string{"192.0.2.1:7000", "192.0.2.2:7000"},
 			want:          false,
 		},
 	}
@@ -574,7 +574,7 @@ func TestConfig_BuilderChaining(t *testing.T) {
 	cfg := NewConfig().
 		WithNodeID(42).
 		WithListenAddress("127.0.0.1:8000").
-		WithAdvertiseAddress("192.168.1.10:8000").
+		WithAdvertiseAddress("192.0.2.10:8000").
 		WithJoinAddresses([]string{"seed1:7000", "seed2:7000"}).
 		WithDataDir("/custom/data").
 		WithHeartbeatInterval(50 * time.Millisecond).
@@ -589,8 +589,8 @@ func TestConfig_BuilderChaining(t *testing.T) {
 	if cfg.ListenAddress != "127.0.0.1:8000" {
 		t.Errorf("ListenAddress = %s, want 127.0.0.1:8000", cfg.ListenAddress)
 	}
-	if cfg.AdvertiseAddress != "192.168.1.10:8000" {
-		t.Errorf("AdvertiseAddress = %s, want 192.168.1.10:8000", cfg.AdvertiseAddress)
+	if cfg.AdvertiseAddress != "192.0.2.10:8000" {
+		t.Errorf("AdvertiseAddress = %s, want 192.0.2.10:8000", cfg.AdvertiseAddress)
 	}
 	if len(cfg.JoinAddresses) != 2 {
 		t.Errorf("len(JoinAddresses) = %d, want 2", len(cfg.JoinAddresses))

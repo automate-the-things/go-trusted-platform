@@ -40,14 +40,12 @@ import (
 // review; a package that becomes reachable — a stage runs it, or TEST_UNIT_PKGS
 // re-adds it — comes off it, and the ratchet fails until it does.
 var deliberatelyUnreached = map[string]string{
-	"pkg/api/grpc":                    "gRPC server harness; unrouted, see #34",
 	"pkg/cli":                         "needs a running platformd",
 	"pkg/cli/commands":                "needs a running platformd; the SUBpackages are reached (#319)",
 	"pkg/compute":                     "needs an OCI runtime",
 	"pkg/compute/podman":              "needs an OCI runtime",
 	"pkg/dns/dao":                     "datastore harness; unrouted, see #34",
 	"pkg/initrd":                      "static initramfs build; needs a TPM, LUKS and block devices",
-	"pkg/installer":                   "needs root and real block devices",
 	"pkg/installer/alpine":            "needs root and real block devices",
 	"pkg/ipxe":                        "needs a bound TFTP/HTTP listener",
 	"pkg/iso":                         "needs cpio/zstd/grub",
@@ -60,7 +58,6 @@ var deliberatelyUnreached = map[string]string{
 	"pkg/testenv":                     "test scaffolding, not a unit under test",
 	"pkg/uefi/firmware":               "needs a TPM",
 	"pkg/uki":                         "needs sbsign/objcopy",
-	"pkg/webservice":                  "needs a running platformd",
 	"pkg/webservice/v1/rest/platform": "needs a running platformd",
 	"pkg/webservice/v1/test":          "test scaffolding, not a unit under test",
 	"pkg/webservice/v1/webauthn":      "needs a running platformd",

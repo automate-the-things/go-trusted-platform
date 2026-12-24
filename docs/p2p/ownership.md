@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: the peer-to-peer network; SPEC row `p2p` (future) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
-> Lower-project row names marked *proposed* are not in their SPEC yet; the owner writes row text. The platform's rows are in its [SPEC](../SPEC.md). The owning project's SPEC is the source of truth for its rows.
+> Lower-project row names marked *proposed* are not in their SPEC yet; each owning project's SPEC fixes its row text. The platform's rows are in its [SPEC](../SPEC.md). The owning project's SPEC is the source of truth for its rows.
 
 ---
 
@@ -40,7 +40,7 @@ the platform's consumer row.
 | Capability | Provider row | go-quicbaas re-export | Platform consumer |
 |---|---|---|---|
 | Directory records | go-qrdb `directory-discovery` (*proposed*), over the directory routing library | `service-registry` published scope (changed, *proposed*) | `p2p-mode`, `network-search` |
-| Cells on other operators' nodes | go-qrdb `tenant-isolated-by-default`, `strict-tenant-isolation` (in progress), `tenant-log-encryption`, `placement-constraints`, `ephemeral-replica-join` (*proposed*) | placement re-export (*proposed*) | `p2p-mode` |
+| Cells on other operators' nodes | go-qrdb `tenant-isolated-by-default`, `strict-tenant-isolation` (in progress; it carries the dedicated log under the tenant's key), `serving-set-placement` (planned), `ephemeral-replica-join` (*proposed*) | placement re-export (*proposed*) | `p2p-mode` |
 | Governed activation | go-qrdb `governed-activation` (*proposed*) | activation re-export (*proposed*) | `launch-stages` |
 | Node admission | go-xkms network CA and ACME `device-attest-01`, `log-entry-kinds` (*proposed*) | admission re-export (*proposed*) | `network-admission` |
 | Threshold CA | go-xkms `threshold-ca`, `ca-suites` (*proposed*) | threshold CA re-export (*proposed*) | `p2p-mode`, `hybrid-mode` |
@@ -48,9 +48,9 @@ the platform's consumer row.
 | Governance | go-xkms `governance` (*proposed*) | governance re-export (*proposed*) | `roles-and-score`, `launch-stages` |
 | Signed device configuration | go-xkms `device-configuration` (planned; extended, see §4) | configuration re-export (*proposed*) | `signed-configuration` |
 | Signed destructive commands | go-xkms `operation-signatures` (*proposed*) | `operation-signatures` re-export (*proposed*) | `command-signatures` |
-| Network score | open decision D8 (recommended: go-xkms `network-score`, *proposed*) | score re-export (*proposed*) | `roles-and-score` |
-| Search index | open decision D8 (recommended: go-quicbaas `directory-search`, *proposed*) | (provider is go-quicbaas) | `network-search` |
-| Continuous attestation | go-xkms `continuous-attestation` (planned), `confidential-vm-verifier` (*proposed*) | `attestation` | `network-admission`, `roles-and-score` |
+| Network score | go-xkms `network-score` (*proposed*), with the log | score re-export (*proposed*) | `roles-and-score` |
+| Search index | go-quicbaas `directory-search` (*proposed*), with the registry | (provider is go-quicbaas) | `network-search` |
+| Continuous attestation | go-xkms `continuous-attestation` (planned), `confidential-vm-appraisal` (planned) | `attestation` | `network-admission`, `roles-and-score` |
 | Device-side verification on small devices | trusted-firmware `signed-object-verification` (*proposed*) | (device side, no re-export) | `signed-configuration`, `command-signatures` |
 
 ## 3. Work by project, bottom-up
@@ -58,16 +58,16 @@ the platform's consumer row.
 | Project | Exists | New or changed |
 |---|---|---|
 | go-enclave | `confiner-sev-snp` in progress; `confiner` future | Nothing new |
-| go-frost | Five RFC 9591 suites, refresh, repair, identifiable abort; its first SPEC is a draft | SPEC lands first; `dkg` (round functions from go-frostdkg), `resharing`; identifiable abort is the default for pools; memory through go-enclave (open decision D17) |
+| go-frost | Five RFC 9591 suites, refresh, repair, identifiable abort; its first SPEC is a draft | SPEC lands first; `dkg` (round functions from go-frostdkg), `resharing`; identifiable abort is the default for pools; memory through go-enclave |
 | go-frostdkg | No SPEC; no transport runs the DKG; refresh and repair duplicate go-frost | Round functions move to go-frost; duplicates removed |
 | go-quicraft | `compatibility`, `membership-changes`, `pq-key-exchange` shipped | `fault-model` (disk rollback included), `formal-model` (membership change) |
-| go-qrdb | `verifiable-log`, `rate-limit`, `attested-caller`, `cluster-verification` shipped; `strict-tenant-isolation` in progress; `rolling-upgrades`, `wire-version` planned | The network-model page first. `tenant-isolated-by-default` (every tenant in its own store; no shared store); `tenant-log-encryption`, `placement-constraints`, `ephemeral-replica-join`, `governed-activation`, `log-cosigning`, the network-wide log, `directory-discovery` |
+| go-qrdb | `verifiable-log`, `rate-limit`, `attested-caller`, `cluster-verification` shipped; `strict-tenant-isolation` in progress; `rolling-upgrades`, `wire-version` planned | The network-model page first. `tenant-isolated-by-default` (every tenant in its own store; no shared store); `serving-set-placement`, `ephemeral-replica-join`, `governed-activation`, `log-cosigning`, the network-wide log, `directory-discovery` |
 | Directory routing library (new, Layer 0) | Nothing | A repository, a layer and a registry row in the handbook; Kademlia over the stack's QUIC; knows nothing about record content |
-| go-xkms | `transparency-log`, `tpm-policies`, `attestation-verifier` in progress; `device-configuration`, `continuous-attestation` planned; `post-quantum`, `frost-threshold-signing` shipped | go-qrdb pin moves past the checkpoint signing seam. `threshold-ca`, `ca-suites`, `confidential-vm-verifier`, `log-entry-kinds`, `governance`, `custody-binding`, `cose-ml-dsa`, `operation-signatures`; `device-configuration` extended |
+| go-xkms | `transparency-log`, `tpm-policies`, `attestation-verifier` in progress; `device-configuration`, `continuous-attestation` planned; `post-quantum`, `frost-threshold-signing` shipped | go-qrdb pin moves past the checkpoint signing seam. `threshold-ca`, `ca-suites`, `confidential-vm-appraisal`, `log-entry-kinds`, `governance`, `custody-binding`, `cose-ml-dsa`, `operation-signatures`; `device-configuration` extended |
 | go-quicbaas | `service-registry` shipped (tenant-private); `transparency-log` planned; `attestation` | `service-registry` gains a published scope; re-exports for every provider row above |
-| trusted-firmware | `optee-trustzone`, `optee-vault-ta` future; the trusted application holds no keys | `signed-object-verification`; a signing command only on the owner's word (open decision D14) |
-| go-trusted-platform | `p2p` future; `p2p-legacy-removal` planned; `p2p-mode`, `hybrid-mode`, `network-admission`, `device-claims`, `signed-configuration`, `command-signatures`, `network-search`, `roles-and-score`, `anycast-ingress`, `launch-stages`, `content-distribution` future; `hosted-control-plane` future; `sev-snp` planned; old-design code (§6) | Each platform row built once its provider and re-export rows exist |
-| go-vulnscan, trusted-posture | Scanner and scoring platform | Posture evidence and scores ([roles-and-score.md](roles-and-score.md) §4); seam rows open (open decision D17) |
+| trusted-firmware | `optee-trustzone`, `optee-vault-ta` future; the trusted application holds no keys | `signed-object-verification`; a signing command serving go-xkms only, as a change to its SPEC |
+| go-trusted-platform | `p2p` future; `p2p-legacy-removal` planned; `p2p-mode`, `hybrid-mode`, `network-admission`, `device-claims`, `signed-configuration`, `command-signatures`, `roles-and-score`, `anycast-ingress`, `launch-stages`, `content-distribution` future; `network-search` planned; `hosted-control-plane` future; `sev-snp` planned; old-design code (§6) | Each platform row built once its provider and re-export rows exist |
+| go-vulnscan, trusted-posture | Scanner and scoring platform | Posture evidence and scores ([roles-and-score.md](roles-and-score.md) §4); seam rows drafted in trusted-posture and go-xkms, with findings private to the tenant |
 
 ## 4. Provider rows that change
 
@@ -98,19 +98,23 @@ the platform's consumer row.
 | Merging P2P into `hosted-control-plane` | A managed control plane run by one provider is a different trust model |
 | A browser extension; AI arbitration | Not part of the network |
 
-## 6. Old-design code on main
+## 6. Old-design code, removed
 
-| What | Where | State |
+| What | Where it was | State before removal |
 |---|---|---|
-| libp2p node and identity | `pkg/sdn/gateway/p2p/` (`platform_p2p` tag) | No daemon constructs it |
-| DHT IPAM backend | `pkg/sdn/ipam/backends/dht.go`, registered by `pkg/app/sdn_ipam_backends_p2p.go` (same tag) | The registration has no caller |
-| Build switch | `WITH_P2P` in the `Makefile`; inverse `!platform_p2p` tags on the production files | A tagged build drops the production IPAM backend |
+| libp2p node and identity | `pkg/sdn/gateway/p2p/` (`platform_p2p` tag) | No daemon constructed it |
+| DHT IPAM backend | `pkg/sdn/ipam/backends/dht.go`, registered by `pkg/app/sdn_ipam_backends_p2p.go` (same tag) | The registration had no caller |
+| Build switch | `WITH_P2P` in the `Makefile`; inverse `!platform_p2p` tags on the production files | A tagged build dropped the production IPAM backend |
 | The `dht` IPAM backend name and its error | `pkg/sdn/dhcp/types.go`, `pkg/sdn/config.go`, `pkg/app/sdn.go` | Configuration validation in the default build |
-| libp2p modules in `go.mod` | | Hold the platform's QUIC library at an older release |
-| Gateway reputation, age and uptime gate | `pkg/sdn/gateway/types.go` (`MinReputation`, `MinAgeDays`, `MinUptimePct`), `pkg/sdn/gateway/node.go`, `pkg/sdn/gateway/commands/assembly.go` | Compiled into the default gateway and served on REST, gRPC, the CLI and the SDK wire type; a node sets its own figures, so it controls nothing |
+| libp2p modules in `go.mod` | | Part of what held the platform's QUIC library |
+| Gateway reputation, age and uptime gate | `pkg/sdn/gateway/types.go` (`MinReputation`, `MinAgeDays`, `MinUptimePct`), `pkg/sdn/gateway/node.go`, `pkg/sdn/gateway/commands/assembly.go` | Compiled into the default gateway and served on REST, gRPC, the CLI and the SDK wire type; a node set its own figures, so it controlled nothing |
 
-All of it is removed by `p2p-legacy-removal` (planned), with the documents
-that describe it (in [gateway](../gateway/), [IPAM](../sdn/ipam/) and
+`p2p-legacy-removal` removed all of it, with the documents that described it
+(in [gateway](../gateway/), [IPAM](../sdn/ipam/) and
 [build tags](../configuration/build-tags.md)): nothing in the new design
-replaces it by interface. The
-timing is open decision D3.
+replaces it by interface. gRPC `GatewayStatus` reserves field 5 and the name
+`reputation`; a `dht` IPAM backend is refused as unknown; and
+`pkg/arch/p2plegacy_test.go` fails on a libp2p module or import, the
+`platform_p2p` tag or `WITH_P2P`. `make integration-test-p2p-legacy-removal`
+runs the suite that proves it on every transport. The `quic-go` pin in
+`go.mod` remains: no libp2p module needs it any more; it waits on #933.

@@ -31,7 +31,7 @@ import (
 )
 
 // provisioningListener binds a provisioning surface to the provisioning
-// zone's gateway address as sdnEnv4 numbers it.
+// zone's gateway address as sdnEnv18 numbers it.
 func provisioningListener(t *testing.T, a *App) *v1.Config {
 	t.Helper()
 	plan, err := a.NetworkPlan()
@@ -45,7 +45,7 @@ func provisioningListener(t *testing.T, a *App) *v1.Config {
 // provisioning zone beside a general one, and a node with no provisioning
 // listener and no SDN section.
 func TestApp_ValidateWebServices(t *testing.T) {
-	a := &App{SDNConfig: sdnEnv4()}
+	a := &App{SDNConfig: sdnEnv18()}
 	a.WebServices = []*v1.Config{{Name: "internal", TLSPort: 8443}, provisioningListener(t, a)}
 	require.NoError(t, a.validateWebServices())
 
@@ -57,7 +57,7 @@ func TestApp_ValidateWebServices(t *testing.T) {
 // outside the zone, one on a node with no network plan, and one whose SDN
 // section is invalid.
 func TestApp_ValidateWebServices_Errors(t *testing.T) {
-	a := &App{SDNConfig: sdnEnv4()}
+	a := &App{SDNConfig: sdnEnv18()}
 	outside := provisioningListener(t, a)
 	outside.BindHost = "192.0.2.10"
 	a.WebServices = []*v1.Config{outside}
@@ -69,7 +69,7 @@ func TestApp_ValidateWebServices_Errors(t *testing.T) {
 	assert.True(t, errors.As(err, &zoneErr), "got %v", err)
 	assert.Contains(t, err.Error(), "configuration is invalid")
 
-	noPlan := &App{WebServices: []*v1.Config{{Name: "provisioning", TLSPort: 8081, Surface: v1.SurfaceProvisioning, BindHost: "10.4.0.1"}}}
+	noPlan := &App{WebServices: []*v1.Config{{Name: "provisioning", TLSPort: 8081, Surface: v1.SurfaceProvisioning, BindHost: "198.18.0.1"}}}
 	err = noPlan.validateWebServices()
 	var planErr *webservice.ErrProvisioningNetworkPlanRequired
 	require.True(t, errors.As(err, &planErr), "got %v", err)

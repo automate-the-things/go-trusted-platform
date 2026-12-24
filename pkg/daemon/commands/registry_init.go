@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/registry"
+	platformquicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	restregistry "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/registry"
 )
 
@@ -61,7 +62,7 @@ func initRegistryServiceOnConfig(logger *logging.Logger, app *app.App, cfg *daem
 		logger.Warnf("registry: file storage unavailable, surface will be dark: %v", err)
 		return
 	}
-	storage, err := registry.NewQuicBaaSStorage(client)
+	storage, err := registryStorage(logger, client, registryMetadataStorage(app))
 	if err != nil {
 		logger.Warnf("registry: storage layer unavailable: %v", err)
 		return
@@ -79,26 +80,14 @@ func initRegistryServiceOnConfig(logger *logging.Logger, app *app.App, cfg *daem
 	cfgReg.Attestation.RequireAttestation = false
 	cfgReg.Encryption.EncryptByDefault = false
 
-	// Local KMS backs the image-encryption pipeline. Keys live under
-	// <PlatformDir>/registry/keys — operators back this directory up
-	// alongside the rest of <PlatformDir>. When the XKMS-backed
-	// KMSClient lands, this is the only swap; ImageEncryptor wires
-	// against whatever satisfies registry.KMSClient.
-	kmsRoot := filepath.Join(root, "keys")
-	kms, err := registry.NewLocalKMSClient(kmsRoot)
-	if err != nil {
-		logger.Warnf("registry: local KMS unavailable: %v", err)
-		return
-	}
-	encryptor, err := registry.NewImageEncryptor(kms)
-	if err != nil {
-		logger.Warnf("registry: encryptor unavailable: %v", err)
-		return
-	}
-
+	// The daemon holds no registry key on disk (SPEC row registry): it
+	// wires no encryptor, so a push or pull that asks the registry to
+	// encrypt or decrypt is refused with registry.ErrEncryptionNotConfigured.
+	// Images arrive already encrypted in the ocicrypt encrypted-layer
+	// format, with their layer keys only in go-xkms; the registry stores
+	// and serves those layers as they are and never decrypts them.
 	opts := []registry.RegistryOption{
 		registry.WithStorage(storage),
-		registry.WithEncryptor(encryptor),
 	}
 	signer, err := registryManifestSigner(app.QuicBaaSSDKClient())
 	if err != nil {
@@ -117,7 +106,28 @@ func initRegistryServiceOnConfig(logger *logging.Logger, app *app.App, cfg *daem
 	}
 	cfg.RegistryService = registry.NewGRPCAdapter(r)
 	registryBackends[cfg] = r
-	logger.Info("registry service wired", "root", root, "kms_root", kmsRoot)
+	logger.Info("registry service wired", "root", root)
+}
+
+// registryMetadataStorage returns the node's QuicBaaS entity storage for
+// the registry's manifest and tag metadata, or nil when the datastore is
+// not QuicBaaS.
+func registryMetadataStorage(a *app.App) platformquicbaas.Storage {
+	factory, ok := a.DAOFactory().(*platformquicbaas.Factory)
+	if !ok || factory == nil {
+		return nil
+	}
+	return factory.Storage()
+}
+
+// registryStorage builds the registry storage over the KV client. With
+// entity storage (meta non-nil) manifest and tag metadata are stored as
+// entities (#2422).
+func registryStorage(logger *logging.Logger, client registry.QuicBaaSStorageClient, meta platformquicbaas.Storage) (*registry.QuicBaaSStorage, error) {
+	if meta == nil {
+		return registry.NewQuicBaaSStorage(client)
+	}
+	return registry.NewQuicBaaSStorage(client, registry.WithMetadataDAO(meta, logger))
 }
 
 // registryManifestSigner builds the registry's manifest signer on the SDK

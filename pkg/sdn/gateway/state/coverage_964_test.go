@@ -303,7 +303,7 @@ func TestCov964MustAddr(t *testing.T) {
 		in   string
 		want netip.Addr
 	}{
-		{in: "10.0.0.1", want: netip.MustParseAddr("10.0.0.1")},
+		{in: "192.0.2.1", want: netip.MustParseAddr("192.0.2.1")},
 		{in: "fd00::1", want: netip.MustParseAddr("fd00::1")},
 		{in: "not-an-ip", want: netip.Addr{}},
 		{in: "", want: netip.Addr{}},

@@ -177,7 +177,7 @@ func TestRunnerReconnectRePushes(t *testing.T) {
 	if !first.closed || !firstStream.closed || rh.ctl.Status().Attached {
 		t.Fatal("the ended session was not closed and detached")
 	}
-	if got := first.loaded(); !slices.Equal(got, []string{"vtep-10.20.0.1", "vtep-10.20.0.2"}) {
+	if got := first.loaded(); !slices.Equal(got, []string{"vtep-198.51.100.1", "vtep-198.51.100.2"}) {
 		t.Fatalf("first charon holds %v", got)
 	}
 
@@ -186,7 +186,7 @@ func TestRunnerReconnectRePushes(t *testing.T) {
 	if err := rh.ctl.PushCRL(ctx, crl); err != nil {
 		t.Fatalf("PushCRL: %v", err)
 	}
-	if err := rh.ctl.HandleEVPNRoute(ctx, imet(100, "10.20.0.30", false)); err != nil {
+	if err := rh.ctl.HandleEVPNRoute(ctx, imet(100, "198.51.100.30", false)); err != nil {
 		t.Fatalf("route: %v", err)
 	}
 
@@ -204,7 +204,7 @@ func TestRunnerReconnectRePushes(t *testing.T) {
 	rh.next(t) // charon is back
 
 	recv(t, secondStream.watching)
-	if got := second.loaded(); !slices.Equal(got, []string{"vtep-10.20.0.1", "vtep-10.20.0.2", "vtep-10.20.0.30"}) {
+	if got := second.loaded(); !slices.Equal(got, []string{"vtep-198.51.100.1", "vtep-198.51.100.2", "vtep-198.51.100.30"}) {
 		t.Fatalf("restarted charon holds %v", got)
 	}
 	if got := second.crls(); len(got) != 1 || !bytes.Equal(got[0], crl) {
@@ -223,7 +223,7 @@ func TestRunnerReconnectRePushes(t *testing.T) {
 	}
 
 	// An SA that authenticated as another node is torn down.
-	secondStream.events <- updown(true, "vtep-10.20.0.1", IKESA{UniqueID: "4", RemoteHost: "10.20.0.1", RemoteID: "10.20.0.2"})
+	secondStream.events <- updown(true, "vtep-198.51.100.1", IKESA{UniqueID: "4", RemoteHost: "198.51.100.1", RemoteID: "198.51.100.2"})
 	close(secondStream.events) // the event connection drops
 	if d := rh.wait(t); d != MinBackoff {
 		t.Fatalf("wait after an attached session %v, want the backoff reset to %v", d, MinBackoff)
@@ -271,7 +271,7 @@ func TestRunnerRetriesFailedPeers(t *testing.T) {
 	rh.next(t)
 
 	rh.stop(t)
-	if got := sess.loaded(); !slices.Equal(got, []string{"vtep-10.20.0.1", "vtep-10.20.0.2"}) {
+	if got := sess.loaded(); !slices.Equal(got, []string{"vtep-198.51.100.1", "vtep-198.51.100.2"}) {
 		t.Fatalf("charon holds %v after the retry, want both peers", got)
 	}
 	if s := rh.ctl.Status(); len(s.Unsynced) != 0 {
@@ -282,7 +282,7 @@ func TestRunnerRetriesFailedPeers(t *testing.T) {
 func TestRunnerRetriesDropsWhileDetached(t *testing.T) {
 	rh := startRunner(t) // charon never answers
 	ctx := context.Background()
-	peer := addr("10.20.0.2")
+	peer := addr("198.51.100.2")
 	if d := rh.wait(t); d != MinBackoff {
 		t.Fatalf("first wait %v", d)
 	}

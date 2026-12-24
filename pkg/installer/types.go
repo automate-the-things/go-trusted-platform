@@ -640,7 +640,8 @@ type Config struct {
 	Boot *BootConfig `yaml:"boot,omitempty" json:"boot,omitempty"`
 
 	// Environment specifies the platform environment (dev, preprod, prod, test)
-	// When set to "test", platformd skips external service checks like public IP detection
+	// It does not gate the public address lookup: platformd asks an outside
+	// service only when the platform public-ip-lookup key is true.
 	Environment string `yaml:"environment,omitempty" json:"environment,omitempty"`
 
 	// HardwareManufacturer is the Redfish System.Manufacturer string for the
@@ -834,7 +835,7 @@ type NetworkConfig struct {
 
 // DNSConfig defines DNS resolver configuration
 type DNSConfig struct {
-	// DNS nameservers (e.g., ["8.8.8.8", "8.8.4.4"])
+	// DNS nameservers (e.g., ["192.0.2.53", "192.0.2.54"])
 	Nameservers []string `yaml:"nameservers" json:"nameservers" mapstructure:"nameservers"`
 
 	// DNS search domains (e.g., ["example.com", "internal.example.com"])
@@ -844,7 +845,7 @@ type DNSConfig struct {
 	Options []string `yaml:"options,omitempty" json:"options,omitempty" mapstructure:"options"`
 
 	// UpstreamDNS specifies a DNS server with non-standard port for dnsmasq forwarding.
-	// Format: "ip#port" (e.g., "10.99.99.2#8053")
+	// Format: "ip#port" (e.g., "192.0.2.53#8053")
 	// When set, dnsmasq is installed and configured to forward to this server,
 	// and resolv.conf points to localhost.
 	UpstreamDNS string `yaml:"upstream-dns,omitempty" json:"upstream_dns,omitempty" mapstructure:"upstream-dns"`
@@ -883,7 +884,7 @@ type InterfaceConfig struct {
 	// Interface type: dhcp, static, manual, disabled
 	Type InterfaceType `yaml:"type" json:"type" mapstructure:"type"`
 
-	// IPv4 address with CIDR notation (e.g., "192.168.1.10/24")
+	// IPv4 address with CIDR notation (e.g., "198.51.100.10/24")
 	// For backwards compatibility, can also be just IP and use Netmask
 	IPv4Address string `yaml:"ipv4-address,omitempty" json:"ipv4_address,omitempty" mapstructure:"ipv4-address"`
 
@@ -920,7 +921,7 @@ type InterfaceConfig struct {
 
 // RouteConfig defines a static route
 type RouteConfig struct {
-	// Destination network (e.g., "10.0.0.0/8")
+	// Destination network (e.g., "198.18.0.0/15")
 	Destination string `yaml:"destination" json:"destination" mapstructure:"destination"`
 
 	// Gateway address
@@ -987,7 +988,10 @@ type BondConfig struct {
 	// (kernel 802.3ad is controlled via Mode instead).
 	LACP string `yaml:"lacp,omitempty" json:"lacp,omitempty" mapstructure:"lacp"`
 
-	// Interfaces lists the member interfaces for this bond.
+	// Interfaces lists the member interfaces for this bond: at least two,
+	// or exactly one for a trunk port (Type explicitly "ovs" and Bridge
+	// naming an OVS bridge in network.bridges), which carries the bond's
+	// VLANs over a single port.
 	Interfaces []string `yaml:"interfaces" json:"interfaces" mapstructure:"interfaces"`
 
 	// VLANs defines VLAN sub-interfaces on this bond. Each entry references
@@ -1012,14 +1016,24 @@ type BondConfig struct {
 	AutoStart bool `yaml:"auto-start" json:"auto_start" mapstructure:"auto-start"`
 }
 
-// IsOVSTrunk reports whether the bond is a one-port trunk rather than a
-// bond: exactly one member interface, `type: ovs` set explicitly and a
-// named `bridge`. Such an entry is added to its bridge as a plain OVS port
-// (OVS refuses a bond of one) and carries the bond's `vlans` as zone ports,
-// which is how a one-port board such as a Raspberry Pi 4 gateway puts its
-// zones on br-fabric. An untyped or Linux bond of one stays refused.
-func (b BondConfig) IsOVSTrunk() bool {
-	return len(b.Interfaces) == 1 && b.Type == BondTypeOVS && b.Bridge != ""
+// isOneMemberTrunk reports whether bond is a one-port OVS trunk: exactly one
+// member, Type explicitly "ovs" (not the empty default) and Bridge naming a
+// bridge of type "ovs" in network.bridges. OVS refuses a bond of one, so such
+// an entry is a plain trunk port on that bridge that still carries the
+// bond's VLANs. Any other one-member bond keeps the two-member rule.
+func (nc *NetworkConfig) isOneMemberTrunk(bond BondConfig) bool {
+	if len(bond.Interfaces) != 1 || bond.Interfaces[0] == "" {
+		return false
+	}
+	if bond.Type != BondTypeOVS || bond.Bridge == "" {
+		return false
+	}
+	for _, br := range nc.Bridges {
+		if br.Name == bond.Bridge {
+			return br.Type == BridgeTypeOVS
+		}
+	}
+	return false
 }
 
 // VLANConfig defines a VLAN interface configuration
@@ -1106,7 +1120,7 @@ func (nc *NetworkConfig) Validate(plan *netplan.Plan) error {
 		if bond.Name == "" {
 			return ErrInvalidConfig(fmt.Sprintf("bond %d: name is required", i))
 		}
-		if len(bond.Interfaces) < 2 && !bond.IsOVSTrunk() {
+		if len(bond.Interfaces) < 2 && !nc.isOneMemberTrunk(bond) {
 			return ErrInvalidConfig(fmt.Sprintf("bond %s: at least two member interfaces are required", bond.Name))
 		}
 		if bond.Mode == "" {

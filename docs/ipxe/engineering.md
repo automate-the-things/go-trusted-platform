@@ -1,10 +1,8 @@
 # iPXE Network Boot — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/ipxe/`, `cmd/pxeboot` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/ipxe/`, `cmd/pxeboot` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every identifier below was read out of the named file on 2026-08-18.
 
 ---
 
@@ -17,16 +15,21 @@
 | `dhcp_server.go` | `DHCPServer`, `DHCPConfig`, `NewDHCPServer`, `DHCPServerOption`, `WithIPAllocator`, `WithPacketConnFactory`, `SetConnFactory`, `SetAllocator`, `GetAllocator`, `PacketConnFactory`, `DefaultPacketConnFactory`, `DefaultBootFilenameByArch` |
 | `dhcp_rawconn_linux.go` | `ServerRawConn` over `AF_PACKET` (build-tagged Linux) |
 | `dhcp_rawconn_stub.go` | The non-Linux `ServerRawConn` stub, same method set |
+| `dhcp_udpconn_linux.go`, `dhcp_udpconn_stub.go` | `dhcpServerSocketControl`: the options set on the DHCP UDP socket before it binds; Linux, and the stub for other systems |
 | `ipam_allocator.go` | `IPAllocator`, `InMemoryAllocator`, `IPAMAllocator`, `NewInMemoryAllocator`, `NewIPAMAllocator` |
 | `tftp_server.go` | `TFTPServer`, `NewTFTPServer`, `Start`; firmware URLs and cache resolution |
 | `http_server.go` | `HTTPServer`, `NewHTTPServer`, `SetDeviceLookup`, `Start`, `DeviceLookup` |
 | `script_generator.go` | `ScriptGenerator`, `DeviceBootInfo`, `NewScriptGenerator`, `GenerateScript`, `GenerateDefaultMenu` |
 | `iso.go` | `ExtractBootFiles` |
+| `media_status.go` | `MediaOpener`, `MediaOpen`, `MediaStatus` and the `/media/status` handler: which processes have files under `DataDir` open |
+| `media_watch.go` | `mediaWatcher`, the sampler behind `/media/status` |
+| `clock.go` | The time source of the lease tables, replaceable in tests |
 | `testenv.go` | `TestEnv`, `TestEnvConfig`, `DefaultTestEnvConfig`, `NewTestEnv`, `Setup`, `Start`, `Stop`, `Cleanup`, `TapName`, `ServerIP`, `ServerConfig`, `Network` |
-| `errors.go` | Sentinels, IPAM error types, `MessageError`, `WrappedError`, `SentinelCauseError` |
+| `errors.go` | Sentinels, structured error types, `MessageError`, `WrappedError`, `SentinelCauseError` (§5) |
 
 `cmd/pxeboot/main.go` builds a `container.ServerConfig` and calls
-`container.NewServer` — it does **not** import `pkg/ipxe`.
+`container.NewServer`, which owns the `ipxe.Server`. From `pkg/ipxe` itself it
+uses only `DefaultBindHost` and `ParseDHCPv4`.
 
 ## 2. Exported surface
 
@@ -44,8 +47,7 @@ func (s *Server) HTTPServer() *HTTPServer
 func (s *Server) RunWithSignals(ctx context.Context) error
 ```
 
-`NewServer` does four things before it constructs anything: validates the
-config, resolves the server IP through `GetServerIP`, and **mutates the config
+Before it constructs anything, `NewServer` validates the config, resolves the server IP through `GetServerIP`, and **mutates the config
 in place** to fill `ExternalURL` (`http://<ip>:<httpPort>`) and `IPXEScript`
 (`<ExternalURL>/boot.ipxe`) when either is empty. It creates the DHCP server
 only when `EnableDHCP` is set.
@@ -61,8 +63,10 @@ func DefaultBootFilenameByArch() map[uint16]string
 
 `PacketConnFactory` has one method,
 `CreateConn(iface string, serverIP net.IP, useRawSocket bool) (net.PacketConn, error)`.
-`DefaultPacketConnFactory` returns `NewServerRawConn(iface, serverIP, 67)` when
-`useRawSocket`, else a `net.ListenUDP("udp4", :67)`.
+`DefaultPacketConnFactory` has one field, `Port` (0 means 67). With
+`useRawSocket` it returns `NewServerRawConn(iface, serverIP, port)`; otherwise
+a UDP socket on the unspecified address with `SO_BROADCAST` set, bound to the
+interface.
 
 ### Allocation
 
@@ -70,7 +74,7 @@ func DefaultBootFilenameByArch() map[uint16]string
 type IPAllocator interface {
     Allocate(ctx context.Context, mac net.HardwareAddr, hostname string) (net.IP, error)
     Release(ctx context.Context, mac net.HardwareAddr) error
-    GetLease(ctx context.Context, mac net.HardwareAddr) (*lease, error)
+    GetLease(ctx context.Context, mac net.HardwareAddr) (*Lease, error)
     Renew(ctx context.Context, mac net.HardwareAddr) error
 }
 
@@ -80,11 +84,11 @@ func NewIPAMAllocator(allocator ipam.Allocator, poolID string, leaseTime time.Du
 
 `IPAMAllocator` adds `PoolID()`, `LeaseCount()` and `SyncFromIPAM(ctx)`.
 
-**`IPAllocator` cannot be implemented outside this package.** `GetLease`
-returns `*lease`, and `lease` is unexported. The interface is exported, the
-option that accepts it (`WithIPAllocator`) is exported, and no external caller
-can satisfy it. Either `lease` should be exported or `GetLease` should leave
-the interface — recorded as a defect, not resolved here.
+`GetLease` returns `*Lease`, an exported struct with the fields `IP`
+(`net.IP`), `MAC` (`net.HardwareAddr`) and `ExpiresAt` (`time.Time`). A type
+outside this package can implement `IPAllocator` and be passed to
+`WithIPAllocator`; `TestIPAllocator_ExternalImplementation` in
+`allocator_external_test.go` (package `ipxe_test`) holds that.
 
 ### HTTP
 
@@ -143,6 +147,9 @@ with colons.
 An argument containing a space becomes two arguments; an argument containing a
 newline breaks the script. Callers own the quoting.
 
+`GenerateDefaultMenu` renders a menu from a list of entries; no server route
+calls it. `/menu.ipxe` is rendered by the HTTP server.
+
 ### ISO
 
 ```go
@@ -187,7 +194,7 @@ directory holding an extracted ISO.**
 7. **Firmware is cached on disk and served from memory.** `loadFirmwareFile`
    reads the cache path first and only downloads on a read failure; the
    in-memory `firmware` map is the read path for TFTP requests, guarded by
-   `firmwareMu`. **A cached file is never revalidated.** With a
+   `firmwareMu`. `FirmwareOffline` forbids the download. With a
    `FirmwareSigner`, `storeFirmware` signs an `.efi` binary on its way into
    the map; a signing failure is `FirmwareSignError` and fails startup, since
    an unsigned binary would be rejected by the client anyway.
@@ -195,27 +202,31 @@ directory holding an extracted ISO.**
    string in the map counts as absent.
 9. **PXE detection and iPXE detection are different tests.** `isPXEClient`
    matches option 60 with a `PXEClient` or `U-Boot` prefix **or** the mere
-   presence of option 93. `isIPXEClient` matches option 77 user class equal
-   to `iPXE`.
-10. **Every PXE reply carries option 60 and option 43.** `OptClassIdentifier`
-    is set to `PXEClient`, and option 43 carries
-    `{0x06, 0x01, 0x08, 0xFF}` — `PXE_DISCOVERY_CONTROL` bit 3, then the PXE
-    option END. Removing either reintroduces the PXE-E18 loop on UEFI firmware.
+   presence of option 93. `isIPXEClient` matches option 77 user class or
+   option 60 vendor class equal to `iPXE`.
+10. **The reply depends on the client.** `addPXEOptions` gives an iPXE client
+    the script URL (`IPXEScript`) as its boot file. Every other PXE client
+    gets the boot file for its architecture, the TFTP server, its option 97
+    echoed back when it sent one, option 60 set to `PXEClient`, and option 43
+    set to `{0x06, 0x01, 0x08, 0xFF}` — `PXE_DISCOVERY_CONTROL` bit 3, then
+    the PXE option END. Without options 60 and 43, UEFI firmware loops with
+    PXE-E18. A Raspberry Pi bootloader gets option 43 with its own boot
+    string (`addRaspberryPiOptions`) and no boot file name.
 11. **`GetServerIP` has a fixed precedence**: an IP extractable from
-    `ExternalURL`, then `DHCPServerIP`, then the first non-loopback IPv4 address
-    on `Interface`, then the first non-loopback IPv4 on any up, non-loopback
-    interface. All four are IPv4-only.
+    `ExternalURL`, then `DHCPServerIP`, then a `BindHost` that names one
+    address, then the first non-loopback IPv4 address on `Interface`, then the first non-loopback IPv4 on any up, non-loopback
+    interface.
 12. **Route registration order matters.** `/boot/device/` is registered before
     `/boot/`, so a device script is not swallowed by the boot-entry handler.
 13. **The `/data/` and `/files/` routes are conditional** on `DataDir` and
     `LocalFilesDir` being non-empty. Setting `DataDir: ""` disables the endpoint
-    entirely — which is why a chainload can succeed and the subsequent
-    kernel fetch 404. The same holds for a Pi's HTTP boot: with no `DataDir` the
+    entirely, and a script that names a kernel under `/data/` then chainloads
+    and gets a 404 for the kernel. The same holds for a Pi's HTTP boot: with no `DataDir` the
     EEPROM's `boot.img` request is a 404 and the Pi boots nothing from the
     network. Both `http.Server` timeouts are 30 s, which also bounds how long a
     large `boot.img` may take to transfer.
 14. **`/config/*` returns 503 when `InstallsDir` is empty**, because values are
-    stored under it.
+    stored under it. A `DeviceFacing` listener answers 403 first.
 15. **`/boot.ipxe` has one shape per configuration.** With a `DeviceLookup`
     wired it first chains `boot/device/${mac:hexhyp}.ipxe`, so a known device
     boots what it was assigned and an unknown one (404) falls through. Then:
@@ -240,20 +251,30 @@ directory holding an extracted ISO.**
 ## 4. Configuration
 
 `ServerConfig` is a **Go struct, not a YAML surface.** `pkg/ipxe` has no
-config-file loader and reads **no environment variables**. Callers construct it:
-`pkg/bootstrap/container` from `cmd/pxeboot` flags plus a manifest,
-`pkg/compute/pxe` from platform config, `testenv.go` from
+config-file loader and no environment variable of its own; only the default
+firmware cache directory follows the environment (`XDG_CACHE_HOME`, `HOME`,
+through `os.UserCacheDir`). Callers construct it: `pkg/bootstrap/container`
+from `cmd/pxeboot` flags plus a manifest, `pkg/compute/pxe` and
+`pkg/sdn/gateway` from platform config, `testenv.go` from
 `DefaultTestEnvConfig`.
 
 | Field | Type | `DefaultServerConfig()` |
 |---|---|---|
 | `Interface` | string | `""` |
+| `BindHost` | string | `""`: HTTP and TFTP bind every interface. The DHCP socket never binds it |
 | `HTTPPort` | int | `DefaultHTTPPort` = `8080` |
 | `TFTPPort` | int | `DefaultTFTPPort` = `69` |
+| `FirmwareDir` | string | `""` → the cache directory (below) |
+| `FirmwareUpstream` | string | `https://boot.ipxe.org` |
+| `FirmwareOffline` | bool | `false`; `true` forbids downloads |
+| `TFTPDir` | string | `""`; a directory tree served over TFTP for names outside the firmware set, such as the files a Raspberry Pi bootloader fetches |
 | `ExternalURL` | string | `""` → auto-detected by `NewServer` |
 | `LocalFilesDir` | string | `/var/lib/ipxe` |
 | `InstallsDir` | string | `/data/installs` |
-| `DataDir` | string | `""` → `InstallsDir`'s parent when unset; `""` after explicit clearing disables `/data/` |
+| `DataDir` | string | `""`: `/data/` and `/media/status` serve nothing |
+| `DeviceFacing` | bool | `false`; `true` for a listener that booting machines reach: `/config/` and the `/installs/` index answer 403, and `/proxy/` fetches only the configured boot assets and `ProxyAllowedHosts` |
+| `ProxyAllowedHosts` | `[]string` | `nil`; ignored unless `DeviceFacing` |
+| `UnauthenticatedConfigWrites` | bool | `false`: `PUT /config/mac/…` answers 403. Set by the bootstrap container only |
 | `EnableDHCP` | bool | `false` |
 | `DHCPInterface` | string | `""` → falls back to `Interface` |
 | `DHCPRangeStart` / `DHCPRangeEnd` | string | `""` (**required when `EnableDHCP`**) |
@@ -261,8 +282,11 @@ config-file loader and reads **no environment variables**. Callers construct it:
 | `DHCPGateway` | string | `""` (no router option) |
 | `DHCPDNS` | `[]string` | `nil` (no option 6) |
 | `DHCPLeaseTime` | `time.Duration` | `DefaultLeaseTime` = 1 h |
+| `DHCPPort` | int | `0` → `DefaultDHCPPort` = `67` |
 | `DHCPServerIP` | string | `""` → auto-detected |
 | `DHCPRespondToAll` | bool | `false` |
+| `DHCPProxyOnly` | bool | `false`; `true` offers boot options without an address, on a segment that already has DHCP |
+| `RaspberryPiOption43` | string | `""` → the built-in boot string |
 | `TFTPServerName` | string | `""` |
 | `BootFilename` | string | `ipxe.efi` |
 | `BootFilenameByArch` | `map[uint16]string` | `nil` → `DefaultBootFilenameByArch()` at startup; an **explicit empty map** disables arch-aware selection |
@@ -272,7 +296,12 @@ config-file loader and reads **no environment variables**. Callers construct it:
 | `BootEntries` | `[]BootEntry` | `[]` (**must be non-empty to validate**) |
 | `ProxyCACertPool` | `*x509.CertPool` | `nil` → system pool |
 
-**Readiness.** `Server.Ready()` returns a channel closed once every enabled listener has bound. Each sub-server binds (`net.Listen`, `net.ListenPacket`, the DHCP conn factory) *before* it serves, so a bind failure is synchronous, is recorded, and is returned from `Server.Start` rather than swallowed — `Start` previously returned nil after the monitor stopped the server, which masked a bind failure from every caller. The bootstrap container binds its device-script listener only after `Ready()` closes, so that port answering means all four listeners are up.
+**Readiness.** `Server.Ready()` returns a channel closed once every enabled
+listener has bound. Each sub-server binds (`net.Listen`, `net.ListenPacket`,
+the DHCP conn factory) *before* it serves, so a bind failure is recorded and
+returned from `Server.Start`. The bootstrap container binds its device-script
+listener only after `Ready()` closes, so that port answering means every
+enabled listener is up.
 
 `DefaultBootFilenameByArch()`:
 
@@ -286,13 +315,10 @@ config-file loader and reads **no environment variables**. Callers construct it:
 | `0x0016` | `archUBootARM64` | `snponly-aarch64.efi` |
 
 `0x000b` is the RFC 4578 EFI AArch64 client; `0x0016` is IANA's "ARM 64
-U-Boot", which a stock U-Boot sends when its `DHCP_PXE_CLIENTARCH` was left
-at the default. The platform's own U-Boot builds send `0x000b`
+U-Boot", which a stock U-Boot sends. The platform's own U-Boot builds send `0x000b`
 (`build/docker/uboot-builder/configs/common-efi.config`). A request with no
-option 93 whose vendor class is `U-Boot.armv8` is treated as `0x000b` too:
-U-Boot's vendor class is a non-visible Kconfig symbol, so it cannot be made to
-say `PXEClient`, and `isPXEClient` accepts a `U-Boot` prefix beside
-`PXEClient`.
+option 93 whose vendor class is `U-Boot.armv8` is treated as `0x000b` too, and
+`isPXEClient` accepts a `U-Boot` prefix beside `PXEClient`.
 
 The binary behind `snponly-aarch64.efi` must be the platform's own build
 (`build/docker/ipxe-builder`, served through `FirmwareOverrides`), not the
@@ -306,13 +332,13 @@ Other constants: `readyCheckInterval` 100 ms, `defaultReadyTimeout` 10 s,
 proxy client timeout 5 min, `maxInstallLogUploadBytes` 16 MiB,
 `maxConfigValueBytes` 256 KiB.
 
-Firmware sources — `https://boot.ipxe.org/x86_64-efi/ipxe.efi`,
-`https://boot.ipxe.org/i386-efi/ipxe.efi`,
-`https://boot.ipxe.org/undionly.kpxe`,
-`https://boot.ipxe.org/arm64-efi/snponly.efi` (served as
-`snponly-aarch64.efi`) — cached under
-`<user cache dir>/go-trusted-platform/firmware/`, falling back to
-`/var/cache/go-trusted-platform/firmware/`.
+Firmware sources, relative to `FirmwareUpstream` (default
+`https://boot.ipxe.org`): `x86_64-efi/ipxe.efi`, `i386-efi/ipxe.efi`,
+`undionly.kpxe`, and `arm64-efi/snponly.efi` (served as
+`snponly-aarch64.efi`). Downloads are cached in `FirmwareDir`; when that is
+empty, in `<user cache dir>/go-trusted-platform/firmware/`, or in
+`/var/cache/go-trusted-platform/firmware/` for a process with no user cache
+directory.
 
 `DefaultTestEnvConfig()` builds an isolated bridge: `pxe-br` /
 `tap-pxe-client`, subnet `198.51.100.0/24`, server and gateway `198.51.100.1`,
@@ -320,23 +346,27 @@ DHCP range `198.51.100.100`–`198.51.100.200`, DNS `8.8.8.8`, ports 8080 and 69
 `LocalFilesDir` `/var/lib/ipxe`. `TestEnvConfig.Validate` rejects a server IP or
 either range endpoint outside the subnet, and an interface name over the
 kernel's 15 characters. The environment's DHCP server is the one `Server`
-builds — the UDP socket with `SO_BROADCAST` (#649), the per-architecture
+builds — the UDP socket with `SO_BROADCAST`, the per-architecture
 bootfile map — and answers every client (`RespondToAll`), because on its
 isolated bridge it is the only DHCP server and the booted OS's own client
-needs a lease too. `FirmwareSigner` and `FirmwareOverrides` pass through
-to the `ServerConfig`.
+needs a lease too. `FirmwareSigner`, `FirmwareOverrides`, `TFTPDir`,
+`DataDir` and `ProxyDHCP` pass through to the `ServerConfig`.
 
 ## 5. Error semantics
 
 Sentinels (`errors.go`): `ErrNoServerIP`, `ErrNoAvailableIPs`,
-`ErrInvalidConfig`, `ErrFirmwareNotFound`, `ErrInvalidInterface`,
-`ErrInvalidIPRange`, `ErrInvalidPort`, `ErrNoBootEntries`,
-`ErrInvalidBootEntry`, `ErrLeaseNotFound`, `ErrLeaseExpired`.
+`ErrInvalidConfig`, `ErrDeviceNotFound`, `ErrFirmwareNotFound`,
+`ErrInvalidInterface`, `ErrInvalidIPRange`, `ErrInvalidPort`,
+`ErrInvalidBindHost`, `ErrNoBootEntries`, `ErrInvalidBootEntry`,
+`ErrLeaseNotFound`, `ErrLeaseExpired`.
 
 Structured: `ErrIPAMAllocationFailed{PoolID, MAC, Cause}`,
 `ErrIPAMInvalidIP{IP, Reason}`, `ErrIPAMReleaseFailed{IP, MAC, Cause}`,
 `ErrIPAMRenewFailed{IP, MAC, Cause}` — the first, third and fourth implement
-`Unwrap() error`.
+`Unwrap() error` — and, one per failure they name, `SocketOptionError`,
+`DHCPAddressError`, `ErrMediaScanFailed`, `ErrMediaWatcherUnhealthy`,
+`ErrFirmwareUnavailable`, `FirmwareSignError`, `UnknownPeerError`,
+`FirmwareOverrideError` and `TFTPPathError`.
 
 Wrappers: `MessageError{Msg}`, `WrappedError{Msg, Err}` with `Unwrap() error`,
 and `SentinelCauseError{Sentinel, Cause}` with
@@ -354,22 +384,19 @@ field.
 | `Validate` with no boot entries | `ErrNoBootEntries` | **closed** |
 | `Validate` with an unresolvable `Interface` | `ErrInvalidInterface` | **closed** |
 | TFTP with `ipxe.efi` unavailable | `Start` fails | **closed** |
-| TFTP with `ipxe32.efi` / `undionly.kpxe` unavailable | Warns, starts anyway | **open** — clients on those architectures fail silently at DISCOVER |
-| TFTP request for an unknown filename | `ErrFirmwareNotFound` wrapped in `SentinelCauseError` | **closed** |
-| Cached firmware file present | Served without revalidation | **open** — see [architecture.md](architecture.md) §6.3 |
+| TFTP with `ipxe32.efi`, `undionly.kpxe` or `snponly-aarch64.efi` unavailable | Warns, starts anyway | **open** — clients of that architecture are offered a file the server does not have |
+| TFTP request for a name outside the firmware set | Served from `TFTPDir` when that is set; otherwise `ErrFirmwareNotFound` wrapped in `SentinelCauseError` | **closed** |
+| Firmware missing with `FirmwareOffline` | `ErrFirmwareUnavailable`; fatal for `ipxe.efi`, a warning for the others | **closed** for `ipxe.efi` |
 | `/proxy/…` with a non-HTTPS scheme | 400 | closed on scheme |
-| `/proxy/https/…` to any host | Fetched, TLS verified, relayed | **open** — no host allowlist |
+| `/proxy/https/…` destination | TLS verified; loopback, private, link-local and shared-address destinations are refused (`proxyDestinationBlocked`), and a `DeviceFacing` listener refuses any URL that is neither a configured boot asset nor on `ProxyAllowedHosts` | closed |
+| `/proxy/https/…` redirect chain | At most 5 hops, each `https` and dialled through the destination guard; a sixth hop is a 502 before it is fetched | closed |
 | `/config/mac/…` malformed path or `..` | 400 | closed on shape |
-| `/config/mac/…` from any client | Read or written, unauthenticated | **open** |
-| `/installs/…` upload over 16 MiB | Rejected | closed |
+| `PUT /config/mac/…` | 403, unless the listener set `UnauthenticatedConfigWrites` (bootstrap container only); reads and the install index are 403 on a `DeviceFacing` listener too | closed on platformd's PXE listener |
+| `/installs/…` upload over 16 MiB | 413 | closed |
 | `/installs/…` upload | Written via `.partial` + atomic rename | closed on partial reads |
 | DHCP request from a non-PXE client | Ignored unless `DHCPRespondToAll` | **closed by default** |
 | DHCP packet with an empty or all-zero `chaddr` | Ignored before dispatch; no lease, no reply | closed |
-| A service goroutine dies | Pushed to `errChan`; the others keep running | **open** |
-
-**The three open rows in the middle are the feature's security posture, not
-bugs to fix locally.** They are stated as trust boundaries in
-[architecture.md](architecture.md) §6 and the mitigation is network isolation.
+| A service fails | The first error stops the server, and `Start` returns it | closed |
 
 ## 6. Persistence
 
@@ -377,9 +404,9 @@ bugs to fix locally.** They are stated as trust boundaries in
 |---|---|---|
 | DHCP leases (in-memory allocator) | process memory | lost on restart |
 | DHCP leases (IPAM allocator) | the platform IPAM | `SyncFromIPAM(ctx)` rebuilds the local view |
-| Install logs | `<InstallsDir>/{hostname}/{filename}` | 16 MiB cap, `.partial` + rename |
+| Install logs | `<InstallsDir>/{hostname}/{filename}` or `<InstallsDir>/mac/{mac}/{filename}` | 16 MiB cap, `.partial` + rename |
 | Per-MAC config values | `<InstallsDir>/config/mac/{mac}/{key}` | 256 KiB cap, plain bytes, no interpretation |
-| iPXE firmware | `<cache dir>/go-trusted-platform/firmware/` | 0755 dir, 0644 files |
+| iPXE firmware | `FirmwareDir`, else `<cache dir>/go-trusted-platform/firmware/` | 0755 dir, 0644 files |
 | Extracted ISO boot files | `os.MkdirTemp("", "ipxe-iso-*")` | caller removes |
 
 **Path shape is the compatibility contract.** `{mac}` is lowercase hex with
@@ -392,7 +419,7 @@ both hard-code these shapes, so changing the regex breaks both ends at once.
 | Layer | Location | Covers |
 |---|---|---|
 | Unit | `pkg/ipxe/*_test.go` | Config validation and defaults, DHCP packet construction and option handling, arch→bootfile mapping, raw-conn framing, TFTP handler, every HTTP route, script generation, allocator behaviour, ISO extraction |
-| Integration | `test/integration/ipxe/`, `make integration-test-ipxe` (slices `-dhcp`, `-tftp`, `-http`) | The real server in process on `127.0.0.1`, no VM and no outside network: HTTP routes, TFTP downloads, and DHCP DISCOVER/OFFER and REQUEST/ACK over loopback. `TestMain` points `FirmwareUpstream` at a local fixture server (each file is compared byte for byte after TFTP) and `ProxyCACertPool` at a local TLS upstream for `/proxy/https/`. `TestIPXEDHCPToHTTPChain` follows the DHCP answer: the non-iPXE boot file over TFTP, then the iPXE URL → `boot.ipxe` → menu → entry script. The runner sets `IPXE_DHCP_ENABLED=1`, `TestMain` starts DHCP on `lo` at a free UDP port, and a DHCP test fails without it. Nothing in the suite skips; a setup failure fails the run |
+| Integration | `test/integration/ipxe/`, `make integration-test-ipxe` (`-dhcp` runs only the DHCP tests, `-local` runs without the container and needs root) | The real server in process on `127.0.0.1`, no VM and no outside network: HTTP routes, TFTP downloads, and DHCP DISCOVER/OFFER and REQUEST/ACK over loopback. `TestMain` points `FirmwareUpstream` at a local fixture server (each file is compared byte for byte after TFTP) and `ProxyCACertPool` at a local TLS upstream for `/proxy/https/`. `TestIPXEDHCPToHTTPChain` follows the DHCP answer: the non-iPXE boot file over TFTP, then the iPXE URL → `boot.ipxe` → menu → entry script. The runner sets `IPXE_DHCP_ENABLED=1`, `TestMain` starts DHCP on `lo` at a free UDP port, and a DHCP test fails without it. Nothing in the suite skips; a setup failure fails the run |
 | End to end | `platformctl iso test pxe` | Real network boot of a real ISO, **requires root** |
 | End to end, aarch64 | `test/integration/netboot/`, `make integration-test-netboot` | QEMU virt booted from the platform's U-Boot (`-bios`) on the harness bridge: DHCP arch `0x000b` → signed `snponly-aarch64.efi` → per-architecture script → signed kernel + initrd → Alpine; the stand-in for a Raspberry Pi from U-Boot onward |
 
@@ -400,18 +427,13 @@ Seams for fault injection:
 
 - `PacketConnFactory` — `WithPacketConnFactory` or `SetConnFactory` substitutes
   the DHCP socket without a network.
-- `IPAllocator` — `WithIPAllocator` or `SetAllocator`, though see §2 on the
-  unexported `lease`.
+- `IPAllocator` — `WithIPAllocator` or `SetAllocator`; `GetLease` returns the
+  exported `*Lease`, so a fake can live outside the package (§2).
 - `DeviceLookup` — a plain func, so a test supplies a table.
 - `ServerConfig.ProxyCACertPool` — point the proxy at a test CA.
 - `TestEnv` — `NewTestEnv` / `Setup` / `Start` / `Stop` / `Cleanup` builds and
   tears down the whole isolated network.
 - `dhcp_rawconn_stub.go` — the package compiles and unit-tests on non-Linux.
-
-**Parity gap.** `conventions/feature-docs.md` §4 requires every `cli.md` verb to
-have a matching `CommandDefinition` in the integration parity suite. **No
-`CommandDefinition` type exists in this repository** (grepped repo-wide,
-2026-08-18), so the requirement is unmet repo-wide.
 
 ## 8. Observability
 
@@ -419,7 +441,7 @@ have a matching `CommandDefinition` in the integration parity suite. **No
   method, path, status, duration and remote address. That log is the fastest way
   to answer "did the client actually ask for the kernel?".
 - **DHCP logs at start** with interface, server IP and range; per-request
-  decisions (PXE detected, iPXE detected, filename chosen, IP allocated) are
+  decisions (message type, client MAC, boot file chosen, address assigned) are
   logged as the request is handled.
 - **TFTP logs** the read request, the remote address and the byte count, and
   warns on an unknown filename.
@@ -434,32 +456,9 @@ have a matching `CommandDefinition` in the integration parity suite. **No
   per-node installer config can contain a LUKS passphrase, a root password and
   EAB credentials. The current handler logs only the path, which is correct.
 
-## 9. Corrections against the pre-convention documents
-
-The code wins. These are defects in the older files, recorded rather than
-silently fixed.
-
-| Claim | Where | Reality in code |
-|---|---|---|
-| `POST /install-log/<mac>/<status>` uploads the install log; `<status>` is `success` or `failed` | old `architecture.md` | **No such route.** The route is `PUT /installs/{hostname}/{filename}`, and `GET /installs/…` browses. There is no status segment and the key is a hostname, not a MAC. |
-| The file layout is `config.go`, `errors.go`, `server.go`, `dhcp_server.go`, `dhcp_rawconn_*.go`, `tftp_server.go`, `http_server.go`, `testenv.go`, `iso.go` | old `architecture.md` | Missing `script_generator.go` and `ipam_allocator.go`, which are where per-device boot and lease allocation actually live. |
-| The HTTP endpoint table | old `architecture.md` | Omitted `/boot/device/`, `/data/`, `/installs/` and the fact that `/files/` and `/data/` are conditional on config. `/proxy/https/*` is really `/proxy/` with the scheme as the first path segment. |
-| Firmware is cached in `~/.cache/go-trusted-platform/firmware/` | old `architecture.md` | `os.UserCacheDir()` first — which honours `$XDG_CACHE_HOME` — and `/var/cache/go-trusted-platform/firmware/` when the process has no per-user cache dir (root, container, system service). |
-| TFTP serves `ipxe.efi` (64-bit) and `ipxe32.efi` (32-bit) | old `architecture.md` | Three binaries: `undionly.kpxe` is also served, for legacy-BIOS ROMs, and arch selection is the whole point. |
-| `cmd/pxeboot` runs the `pkg/ipxe` server | implied throughout | It runs `pkg/bootstrap/container`, which wraps `ipxe.Server` and adds manifest-driven script generation. |
-| `/boot.ipxe` chains `/boot/device/<mac>.ipxe` when a `DeviceLookup` is wired | [architecture.md](architecture.md) §5 data flow, until 2026-09-22 | Nothing chained it: the per-device route was mounted and answered, but no script a node booted ever asked for it, so every device booted the shared entry. `/boot.ipxe` now chains it first (invariant 15). The per-device script also lacked the retry loop `/boot.ipxe` had; both now render the same block. |
-| `platformctl iso test pxe` builds `DefaultTestEnvConfig()` | [cli.md](cli.md) §3, until 2026-09-22 | It built its own copy from `testenv.DefaultNetworkConfig()`, whose bridge subnet is a `/28`, while leasing `.100`–`.200`: every unicast reply to a client (the TFTP data) left through the host's default route, and the command's `qemu.Config` had no disk, which `Validate` refuses. Neither run had ever completed. The command now uses `ipxe.NewTestEnv` — which in turn named its unused second TAP 21 characters long, over the kernel's 15 — and gives the client a disk. Fixed with the aarch64 work (#686). |
-
-**Resolved divergence:** [`docs/provisioning/api.md`](../provisioning/api.md)
-§1 recorded the PXE QUIC opcodes as `0xFC`–`0xFF`, while
-`sdk/go/wire/quicwire/protocol.go` defines eight (`0xEC`–`0xEF` too). Since #704
-that table names the opcode per method, including the seven `0xCF` subs
-`0x30`–`0x36`.
-
-## 10. Related
+## 9. Related
 
 - [architecture.md](architecture.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
-- configuration.md · testing.md · README.md — pre-convention detail, now deleted; these five files hold it
 - [`docs/provisioning/`](../provisioning/) — the PXE control plane and its transport matrix
 - [`docs/installer/`](../installer/) — what the booted kernel does next
 - [`docs/daemon/api.md`](../daemon/api.md) — the platform transport model

@@ -1,10 +1,8 @@
 # Factory Image — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/diskimage/` (`rpi`, `qemuvirt`, `uboot`, `runner`), `pkg/cli/commands/diskimage/`, `pkg/qemu` (aarch64 profile), `pkg/qemu/harness/`, `build/docker/uboot-builder/`, `build/docker/diskimage-builder/`, `test/integration/diskimage/` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: `pkg/diskimage/` (`rpi`, `qemuvirt`, `uboot`, `runner`), `pkg/cli/commands/diskimage/`, `pkg/qemu` (aarch64 profile), `pkg/qemu/harness/`, `build/docker/uboot-builder/`, `build/docker/diskimage-builder/`, `test/integration/diskimage/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every identifier below was read out of the named file on 2026-09-20.
 
 ---
 
@@ -13,10 +11,13 @@
 | File | Holds |
 |---|---|
 | `pkg/diskimage/target.go` | the `Target` interface, the `targets` dispatch map, `Targets`, `NewTarget` |
-| `pkg/diskimage/config.go` | `BuildConfig` and its defaults (`DefaultTarget`, `DefaultSizeMB`, `DefaultContainerRuntime`, `DefaultBuilderImage`, `DefaultBuilderDir`, `DefaultUBootBuilderDir`, `MediaDirName`) |
-| `pkg/diskimage/builder.go` | `Create`, `Result`, `Preflight`, the U-Boot lookup and the container invocation |
+| `pkg/diskimage/config.go` | `BuildConfig` and its defaults (`DefaultTarget`, `DefaultSizeMB`, `DefaultContainerRuntime`, `DefaultBuilderImage`, `DefaultBuilderDir`, `DefaultUBootBuilderDir`, `DefaultVirtKernelBuilderDir`, `MediaDirName`) |
+| `pkg/diskimage/builder.go` | `Create`, `Result`, `StageMedia`, `StagedMedia`, `Preflight`, the U-Boot lookup and the container invocation |
 | `pkg/diskimage/assemble.go` | `Assemble`, `AssembleOptions`, `AssembleResult` — the in-container step |
-| `pkg/diskimage/inspect.go` | `Inspect`, `Report`, `Partition`, `ParseMBR` |
+| `pkg/diskimage/inspect.go` | `Inspect`, `Report`, `Partition`, `ParseMBR`, `ExtractESP` |
+| `pkg/diskimage/measurement.go` | the predicted PCR banks of a built image; `UnmeasuredSecureBootOff`, `MeasureError`, `PreseededKeysMismatchError` |
+| `pkg/diskimage/manifest.go` | the signed measurement manifest beside the image: `ManifestSuffix` (`.corim`), `ManifestPath`, `UnsignedNoManifestKey`, `ReferenceValueRegistrar`, `ManifestKeyRefError` |
+| `pkg/diskimage/measure/` | `Predict`, `ReadImage` (the PCR prediction); `EncodeManifest`, `DecodeManifest`, `SignManifest`, `VerifyManifest` (the CoRIM); `ParseEventLog`, `ReplayEventLog`, `CheckEventLog`, `CheckManifestEventLog` |
 | `pkg/diskimage/boot.go` | `Boot`, `BootOptions`, `BootResult`, `DefaultBootWorkDir`, `DefaultBootMemory` — the emulated boot (QEMU virt + swtpm) behind `diskimage test boot` and the integration suite |
 | `pkg/diskimage/errors.go` | `UnknownTargetError`, `PreflightError`, `StageError`, `AssembleError`, `HostInstallerMissingError`, `LoopDeviceError`, `InspectError`, `BootError` |
 | `pkg/diskimage/rpi/` | `Name`, `KernelPackage`, `DefaultModel`, `Model`, `Models`, `LookupModel`, `New`, `Target`, `ConfigTxt`; `apk.go` (apk extraction); `errors.go` |
@@ -24,7 +25,7 @@
 | `pkg/diskimage/uboot/` | `Board`, `Boards`, `Manifest`, `Artifacts`, `Options`, `CacheKey`, `Build`, `ReadManifest`, `Locate`; `errors.go` |
 | `pkg/diskimage/virtkernel/` | `Manifest`, `Artifacts`, `Options`, `CacheKey`, `Build`, `ReadManifest`, `Locate`, `DefaultVersion`/`DefaultTarballSHA256`/`DefaultLocalVersion`/`DefaultFlavor`; `ManifestError`, `InputError`, `BuildError` — the stand-in's kernel builder driver |
 | `pkg/diskimage/artifacts/` | `VerifyChecksums`, `FileSHA256`, `AbsPath`, `ExtractTarGz`; `MissingError`, `ChecksumMismatchError`, `ExtractError` — what the U-Boot and kernel outputs share, and gzip-tar extraction (apks, Alpine netboot tarballs) |
-| `pkg/diskimage/netboot/` | `Stage`, `StageFromImage` (the Pi TFTP tree); `Build`, `Config`, `Set`, `RaspberryPiSet`, `Result`, `CDROMDir`/`TFTPTreeDir`/`ARM64IPXEFile` (the netboot media build, see §6); `alpine.go` (pinned Alpine netboot tarballs); `BuildError`, `PrivateKeyMaterialError`, `UnpinnedReleaseError`, `MissingFileError` |
+| `pkg/diskimage/netboot/` | `Stage`, `StageFromImage` (the Pi TFTP tree); `Build`, `Config`, `Set`, `RaspberryPiSet`, `Result`, `CDROMDir`/`TFTPTreeDir`/`ARM64IPXEFile` (the netboot media build, see §6); `alpine.go` (pinned Alpine netboot tarballs); `httpboot.go` (`StageHTTPBoot`, `VerifyHTTPBoot`); `BuildError`, `PrivateKeyMaterialError`, `UnpinnedReleaseError`, `MissingFileError` |
 | `pkg/diskimage/diskimagetest/` | `WriteELF`, `Binaries`, `UBootOutput`, `VirtKernelOutput`, `PlatformConfig` — the build inputs every image-building package's tests lay out |
 | `build/docker/virt-kernel-builder/` | `Dockerfile`, `Makefile`, `build-virt-kernel.sh`, `configs/virt.config`, `README.md` |
 | `pkg/diskimage/runner/` | `Runner`, `Exec`, `CommandError` |
@@ -36,16 +37,18 @@
 | `pkg/authenticode/pe.go` | `embedSignature`: `WIN_CERTIFICATE.dwLength` is header + DER and the 8-byte padding stays outside it (what `sbsign` writes; mbedTLS rejects the alternative, see §10) |
 | `configs/platform/templates/single-node/raspberrypi/rpi4/default.yaml` | the Raspberry Pi 4 template `create --target rpi` picks up (`raspberrypi/README.md` lists what differs from the x86 template) |
 | `configs/platform/templates/dedicated/raspberrypi/rpi4/compute.yaml` | the Raspberry Pi 4 compute node of the dedicated profile, built with `create --target rpi --role compute` (`dedicated/raspberrypi/README.md` lists what differs from the x10 compute template) |
-| `configs/platform/templates/dedicated/raspberrypi/rpi4/gateway.yaml`, `rpi4/gatewayd.yaml` | the Raspberry Pi 4 gateway of the dedicated profile (platformd and gatewayd), built with `create --target rpi --model rpi4 --role gateway`; one WAN uplink on a USB 3 adapter (`dedicated/raspberrypi/README.md`, "Gateway") |
 | `configs/platform/templates/dedicated/raspberrypi/rpi5/compute.yaml` | the same compute node on a Raspberry Pi 5, **experimental** (`create --target rpi --model rpi5 --role compute`); its header and `dedicated/raspberrypi/README.md` list what is unvalidated |
-| `test/integration/diskimage/` | `suite_test.go` (inputs from `DISKIMAGE_IMAGE`, `DISKIMAGE_RPI_IMAGE`, `DISKIMAGE_UBOOT`, `DISKIMAGE_WORK_DIR`; `MissingInputError`), `image_test.go`, `uboot_test.go`, `firstboot_test.go`; `userspace/` (the arm64 container suite) |
+| `configs/platform/templates/dedicated/raspberrypi/rpi4/gateway.yaml`, `rpi4/gatewayd.yaml` | the Raspberry Pi 4 gateway of the dedicated profile (`create --target rpi --model rpi4 --role gateway`): the built-in port is a one-member `ovs` trunk on `br-fabric`, a USB 3 adapter the one WAN uplink (`dedicated/raspberrypi/README.md` lists what differs from the x10 gateway template) |
+| `configs/platform/templates/dedicated/raspberrypi/{rpi4,cm4,rpi5}/control-plane.yaml` | the control-plane node of the dedicated profile on each board (`--role control-plane`); the `rpi5` one is **experimental** |
+| `test/integration/diskimage/` | `suite_test.go` (inputs from `DISKIMAGE_IMAGE`, `DISKIMAGE_RPI_IMAGE`, `DISKIMAGE_UBOOT`, `DISKIMAGE_WORK_DIR`; `MissingInputError`), `image_test.go`, `uboot_test.go`, `firstboot_test.go`; the `eventlog_*` files (the live event log checks); `userspace/` (the arm64 container suite) |
 | `pkg/installer/boot_firmware.go` | `InstallTarget`, `BootFirmwareType`, `BootConfig`, `bootFirmwares`, `imageTargetSkips` (contract in [installer engineering.md](../installer/engineering.md) §2, invariant 3) |
 | `pkg/iso/types.go` | `InstallerOverrides` |
 | `build/docker/uboot-builder/` | `Dockerfile`, `Makefile`, `build-uboot.sh`, `mkesl.py`, `configs/{common-efi.config,rpi_arm64-tpm.config,qemu_arm64-tpm.config,tpm-soft-spi.dts}`, `patches/0001-mbedtls-glue-return-errno-for-parse-failures.patch`, `README.md` — every file but the README is a cache-key input |
 | `build/docker/trusted-platform/Dockerfile-alpine-swtpm-arm64` | arm64 Alpine + swtpm for the userspace suite; the platform binaries are bind-mounted from `bin/aarch64` |
 | `build/docker/diskimage-builder/Dockerfile` | the Alpine assemble container (apk-tools, parted, dosfstools, e2fsprogs, lvm2, util-linux, kmod, cpio, xz, mkinitfs, squashfs-tools, cryptsetup — no platform binaries, no keys); it also runs `diskimage netboot-initfs` and `diskimage diskless-root`. One image per platform: `BuildConfig.builderImageFor(arch)` tags `<BuilderImage>:<arch>` — host arch for assemble, target arch for netboot-initfs and diskless-root — so no step can run another platform's image |
 | `pkg/diskimage/netboot_initfs.go` | `GenerateNetbootInitfs` (in-container), `StagedMedia.BuildNetbootInitfs` (host side), `NetbootInitfsOptions`, `NetbootInitfs`, `NetbootInitfsFeatures` |
-| `pkg/diskimage/diskless_root.go` | `GenerateDisklessRoot` (in-container), `StagedMedia.BuildDisklessRoot` (host side through `runner.Container`), `DisklessRootOptions`, `DisklessRoot`, `DisklessRootFSFile`, `DisklessVerityFile`, `DisklessRootHashFile` |
+| `pkg/diskimage/diskless_root.go` | `GenerateDisklessRoot` (in-container), `StagedMedia.BuildDisklessRoot` (host side through `runner.Container`), `DisklessRootOptions`, `DisklessRoot`, `DisklessRootHashFile` |
+| `pkg/disklessroot/` | what the builder and the initramfs share: the published file names `RootFSFile` (`rootfs.squashfs`) and `VerityFile` (`rootfs.verity`), the signed manifest, the `platform_*` kernel parameters |
 | `pkg/diskimage/diskless_secrets.go` | `refuseRootPrivateKeys`, the pre-`mksquashfs` walk that refuses a root carrying private key material, and its `DisklessRootPrivateKeyError` |
 | `pkg/diskimage/diskless_credentials.go` | `lockRootAccounts` (locks usable shadow hashes before packing), `refuseRootCredentials` and its `DisklessRootCredentialError` |
 | `pkg/diskimage/diskless_config.go` | `refuseRootConfigSecrets` (refuses an installed platform config holding a plaintext `secret:"true"` field, found by `bootstrap.PlaintextSecretFields` against `app.App`) and its `DisklessRootConfigSecretError` |
@@ -56,6 +59,7 @@
 ```go
 type Target interface {
     Name() string
+    ModelName() string                                                                   // "rpi4", "virt"
     Architecture() uki.Architecture
     KernelPackage() string
     ExtraPackages() []string
@@ -68,10 +72,14 @@ type Target interface {
 func Targets() []string                              // sorted: qemu-virt, rpi
 func NewTarget(name, model string) (Target, error)   // UnknownTargetError
 
+func StageMedia(ctx context.Context, cfg *BuildConfig) (*StagedMedia, error)
 func Create(ctx context.Context, cfg *BuildConfig) (*Result, error)
 func Assemble(ctx context.Context, opts AssembleOptions) (*AssembleResult, error)
 func GenerateDisklessRoot(ctx context.Context, opts DisklessRootOptions) (*DisklessRoot, error)
 func (s *StagedMedia) BuildDisklessRoot(ctx context.Context, outDir, manifestDir string, sourceDateEpoch int64, version string) (*DisklessRoot, error)
+func GenerateNetbootInitfs(ctx context.Context, opts NetbootInitfsOptions) (*NetbootInitfs, error)
+func (s *StagedMedia) BuildNetbootInitfs(ctx context.Context, outDir string) (*NetbootInitfs, error)
+func ManifestPath(image string) string               // <image>.corim
 func Inspect(ctx context.Context, path string, run runner.Runner) (*Report, error)
 func Boot(ctx context.Context, opts BootOptions) (*BootResult, error)
 func Preflight(ctx context.Context, run runnerFunc, containerRuntime, arch string) error
@@ -79,12 +87,17 @@ func ParseMBR(sector []byte) ([]Partition, error)
 ```
 
 `BuildConfig`: `ISO *iso.ISOBuildConfig` (required), `Target`, `Model`,
-`SizeMB`, `Output`, `BinariesDir`, `ContainerRuntime`, `BuilderImage`,
+`SizeMB`, `Output`, `BinariesDir`, `HostArch`, `HostInstallerBinary`
+(invariant 14), `ContainerRuntime`, `BuilderImage`,
 `BuilderDir`, `UBootBuilderDir`, `UBootOutputDir`, `UBootDir` (prebuilt;
 skips the U-Boot build), `UBootCacheVolume`, `VirtKernelBuilderDir`,
 `VirtKernelOutputDir`, `VirtKernelDir` (prebuilt), `VirtKernelCacheVolume`,
-`Runner`, `Logger`, `SkipPreflight`. `Result`: `Image`, `SHA256`,
-`SizeBytes`, `MediaDir`, `UBoot`, `Kernel` (nil for a packaged kernel). `AssembleOptions`: `Config` (required), `Output` (required),
+`KMSClients` (resolves `kms://` keys), `MeasurementBanks`, `ManifestKey`,
+`ManifestCert`, `Register`, `ReferenceValues` (the registrar `Register`
+needs), `Runner`, `Logger`, `SkipPreflight`. `Result`: `Image`, `SHA256`,
+`SizeBytes`, `MediaDir`, `UBoot`, `Kernel` (nil for a packaged kernel),
+`Measurements` or the reason there are none (`Unmeasured`), `Manifest` or the
+reason there is none (`Unsigned`), `Registered`. `AssembleOptions`: `Config` (required), `Output` (required),
 `SizeMB`, `Runner`, `Logger`. `AssembleResult`: `Image`, `SizeBytes`, `LoopDevice`.
 `BootOptions`: `Image` (required), `InPlace`, `Firmware` (required),
 `WorkDir`, `Memory`, `CPUs`, `SerialLog`, `ConsoleSocket`, `Expect` (needs
@@ -182,9 +195,7 @@ release and are held equal to `build/docker/uboot-builder/Makefile` by
    the builder files as inputs. `Build` skips the container when
    `manifest.json` carries the key, and rejects a manifest that does not
    carry it after a build (`ManifestError`). A fix to the build script or
-   the ESL writer therefore misses the cache; before this (review finding
-   on #680) it could stage an old `u-boot.bin` into a new image under a
-   manifest reporting a matching key.
+   the ESL writer therefore misses the cache.
 9. **The baked config makes the node self-describing.** `applyInstallerOverrides`
    (`pkg/iso/customize.go`) always writes `os.architecture`, and writes
    `os.kernel-package`, `disk.device`, `disk.partition-table`,
@@ -214,7 +225,7 @@ release and are held equal to `build/docker/uboot-builder/Makefile` by
     `flags:`; native builds run no probe; `/sys/module/loop` and `/sys/module/dm_crypt` exist.
 14. **The assemble container runs at the host platform** (`BuildConfig.HostArch`,
     default `runtime.GOARCH`), never the target's: qemu-user has no keyring
-    syscalls, so go-luks2 cannot open the volume under emulation (#802). A
+    syscalls, so go-luks2 cannot open the volume under emulation. A
     foreign target runs the installer from `BuildConfig.HostInstallerBinary`
     (a host-architecture `platformctl-static`, copied to `/installer`; the CLI
     takes the one beside the running `platformctl`), and `Create` fails with
@@ -226,8 +237,9 @@ release and are held equal to `build/docker/uboot-builder/Makefile` by
 
 ## 4. Error semantics
 
-All errors are typed; none is `fmt.Errorf`. Every wrapping type implements
-`Unwrap`.
+The failures below are typed, and every wrapping type implements `Unwrap`. An
+invalid `BuildConfig` and a manifest certificate that does not chain to a
+platform root are errors without an exported type.
 
 | Error | Package | Returned when |
 |---|---|---|
@@ -238,6 +250,8 @@ All errors are typed; none is `fmt.Errorf`. Every wrapping type implements
 | `HostInstallerMissingError{HostArch, TargetArch}` | `diskimage` | a foreign-architecture build has no host-architecture installer binary (invariant 14) |
 | `LoopDeviceError{Op, Err}` | `diskimage` | the loop device could not be obtained or named (invariant 10) |
 | `InspectError{Path, Reason, Err}` | `diskimage` | the image cannot be read, has no MBR, or its ESP cannot be listed |
+| `MeasureError{Step, Err}`; `PreseededKeysMismatchError` | `diskimage` | the built image could not be measured; a prebuilt U-Boot carries other Secure Boot keys than the build's |
+| `ManifestKeyRefError` | `diskimage` | `--manifest-key` is not a usable `kms://` reference |
 | `BootError{Step, Err}` | `diskimage` | a step of `Boot`, the emulated boot, failed |
 | `DisklessRootInputError{Field, Reason}`; `DisklessRootHashError{Output, Err}`; `DisklessRootContentError{Where, Path}`; `DisklessRootPrivateKeyError`; `DisklessRootCredentialError`; `DisklessRootConfigSecretError` | `diskimage` | a missing or invalid diskless-root input; `veritysetup` output without a valid root hash; a root missing `/sbin/init` or `/usr/bin/platformd` (invariant 7); private key material, a usable password hash, or a plaintext `secret:"true"` config field in the public root |
 | `ManifestError`; `InputError`; `BuildError` | `virtkernel` | the kernel builder's manifest, inputs or build, as for `uboot` |
@@ -246,7 +260,7 @@ All errors are typed; none is `fmt.Errorf`. Every wrapping type implements
 | `ArtifactMissingError{Path, Hint}`; `ChecksumMismatchError{Path, Reason}`; `ManifestError{Path, Err}` | `uboot` | `u-boot.bin`, `SHA256SUMS` or the overlay absent; a digest mismatch, a file with no entry or a malformed sums line; `manifest.json` unreadable, incomplete or carrying the wrong cache key |
 | `InputError{Path, Err}`; `BuildError{Step, Err}` | `uboot` | a fragment, overlay source or certificate unreadable; the builder image build or run failed |
 | `CommandError{Name, Args, Output, Err}` | `runner` | any external command exited non-zero; carries the combined output |
-| `ErrBuildFailed{Reason}`, `ErrConfigRequired{}`, `ErrConfigLoadFailed{Path, Err}`, `ErrBinariesNotFound{Dir}`, `ErrRoleTemplate{Target, Model, Role, Reason}` | `cli/commands/diskimage` | the CLI wrappers; `ErrBinariesNotFound` names `make rpi-binaries`; `ErrRoleTemplate` is a `--role` with no dedicated template to build |
+| `ErrBuildFailed{Reason}`, `ErrConfigRequired{}`, `ErrConfigLoadFailed{Path, Err}`, `ErrBinariesNotFound{Dir}`, `ErrRoleTemplate{Target, Model, Role, Reason}` | `cli/commands/diskimage` | the CLI wrappers (`cli.ErrPlatformTemplateMissing` is the shared one for a template absent under `$PLATFORM_CONFIG_DIR`); `ErrBinariesNotFound` names `make rpi-binaries`; `ErrRoleTemplate` is a `--role` with no dedicated template to build |
 | `ErrInvalidPortForward{Spec}`, `ErrSourceDateEpoch{Value}`, `ErrUnknownMediaSet{Name, Known}`, `ErrHTTPBootFlags{Flag}`, `ErrEEPROMHSMAlgorithm{Algorithm}`, `ErrEEPROMHSMFlag{Flag}`, `ErrEEPROMHSMSign{Step, Err}` | `cli/commands/diskimage` | a `--forward` that is not `host:guest[/tcp\|udp]`; a diskless build without a valid `SOURCE_DATE_EPOCH`; a `--sets` name the netboot build does not produce; an HTTP boot flag without `--fleet-key`; the `rpi-eeprom-hsm` wrapper asked for another algorithm, missing a flag, or failing to sign |
 | `ErrUnknownInstallTarget`, `ErrUnknownBootFirmware`, `ErrBootFirmwareStage` | `installer` | an unknown `install-target` / `boot.firmware` spelling; a failed firmware copy |
 
@@ -259,9 +273,12 @@ which fails an aarch64 image whose `BOOTAA64.EFI` is missing or empty
 
 ## 5. Configuration
 
-The build is driven by flags ([cli.md](cli.md)); there are no environment
-variables and no config file of its own. Precedence: flag > `BuildConfig`
-default > `iso.DefaultISOBuildConfig()`.
+The build is driven by flags ([cli.md](cli.md)) and has no config file of its
+own. Precedence: flag > `BuildConfig` default > `iso.DefaultISOBuildConfig()`.
+Two environment variables are read: `PLATFORM_CONFIG_DIR` (templates come from
+`$PLATFORM_CONFIG_DIR/templates/`, with no fallback when the file is absent)
+and `SOURCE_DATE_EPOCH` (the default of `diskimage netboot --source-date-epoch`
+for a diskless build).
 
 The platform config baked into the image is `--platform-config`
 (auto-detected: `configs/platform/templates/single-node/raspberrypi/<model>/default.yaml`
@@ -283,8 +300,8 @@ The hardware manufacturer/model pair selects the `pkg/quirks` entry, and the
 two differ in one thing: console order. The Pi's last `console=` is `tty1`,
 so an operator at the HDMI port sees OpenRC and the firstboot seal; the
 stand-in's is `ttyAMA0`, because it has no display and the serial transcript
-is what the integration suite reads — with `tty1` last, everything after
-`switch_root` is invisible there (measured 2026-09-21).
+is what the integration suite reads: with `tty1` last, everything after
+`switch_root` is invisible there.
 
 `os.architecture` is always `aarch64`. Both targets select the Raspberry Pi
 quirk entry (`pkg/quirks`: `console=ttyAMA0,115200 console=tty1 rootwait
@@ -308,15 +325,19 @@ and the token stack, and starts pcscd in the default runlevel. The
 installer's own service list does not name pcscd, so x86 and `qemu-virt`
 images do not start it.
 
-`seal-pcrs` comes from the template (`[0, 7, 9]` in the single-node default).
-On the Pi, PCR 0 is only U-Boot's version string, so `[0, 4, 7, 9]` — adding
-the measured UKI — is the recommended value; set it with `--overrides` until
-the Raspberry Pi template ships.
+`seal-pcrs` comes from the template: `[0, 7, 9]` in the single-node
+default, `[0, 4, 7, 9]` in every Raspberry Pi template.
+On the Pi, PCR 0 is only U-Boot's version string, so the list must include
+PCR 4, the measured UKI. A board without a template of its own (the Pi 400, `cm4`,
+`rpi3b+` and `rpi5` single-node) gets the single-node default; set `seal-pcrs`
+for it with `--overrides`.
 
 Makefile variables: `UBOOT_KEYS_DIR` (default `$HOME/.trusted-platform/secure-boot`;
 must hold `PK.crt`, `KEK.crt`, `DB.crt`), `UBOOT_OUTPUT_DIR`, `DISKIMAGE_TARGET`,
 `DISKIMAGE_MODEL`, `DISKIMAGE_SIZE_MB`, `DISKIMAGE_OUTPUT`, `DISKIMAGE_BUILDER_IMG`,
-`DISKIMAGE_FLAGS`, `RPI_SDCARD`, `RPI_SDCARD_CONFIRM`; in the U-Boot builder,
+`DISKIMAGE_HOST_ARCH`, `DISKIMAGE_MANIFEST_KEY` (passed as `--manifest-key`),
+`DISKIMAGE_FLAGS`, `VIRT_KERNEL_OUTPUT_DIR`, `NETBOOT_MEDIA_DIR`,
+`NETBOOT_MEDIA_FLAGS`, `RPI_SDCARD`, `RPI_SDCARD_CONFIRM`; in the U-Boot builder,
 `UBOOT_VERSION`, `UBOOT_SHA256`, `UBOOT_BOARDS`, `UBOOT_OWNER_GUID`, `KEYS_DIR`,
 `OUTPUT_DIR`, `CACHE_VOLUME` (mirrored by `uboot.Options`; the docker volume
 holding the upstream tarball).
@@ -326,8 +347,7 @@ holding the upstream tarball).
 A bind mount is resolved by the container daemon on **its** filesystem. When the
 build runs inside a CI job container the daemon is the host's and the checkout
 is not on it: inputs arrive as an empty directory and outputs never reach the
-checkout (this is how `make virt-kernel-build` failed with `missing builder
-input /configs/virt.config`). Every builder container is therefore run the
+checkout. Every builder container is therefore run the
 same way, with data moved by `docker cp` and no `-v <host path>`:
 
 - inputs are baked into the image (`COPY`) or copied into the created
@@ -354,6 +374,8 @@ unit tests.
   `platformd-bin/`, `configs/installer.yaml`, `boot-firmware/`, keys),
   copied into the assemble container at `/media/cdrom`; kept after the build.
 - `<work-dir>/trusted-platform-<target>.img` unless `--output` is given.
+- `<image>.corim`, the signed measurement manifest, when a manifest key is given.
+  A build that signs none leaves no manifest of an earlier build at that path.
 - `build/docker/uboot-builder/output/{rpi_arm64,qemu_arm64}/` (`u-boot.bin`,
   `u-boot.config`, `SHA256SUMS`, `overlays/tpm-soft-spi.dtbo` for rpi) and
   `output/manifest.json`.
@@ -443,8 +465,7 @@ key whose SHA-256 is in OTP.
   build. The same signer backs `platformctl diskimage rpi-eeprom-hsm`, whose
   stdout contract matches upstream `rpi-eeprom-digest -H` for signing the
   EEPROM config without exporting the private key. Signing the 2712 (Pi 5/CM5)
-  first-stage `bootcode.bin` is not this flow and is unsupported until Phase 6
-  hardware validation (#692).
+  first-stage `bootcode.bin` is not this flow and is unsupported.
 - The build reads the staged files back (`VerifyHTTPBoot`: the key against its
   hash, the digest, the signature) before it
   returns, and `container.LoadNetbootMedia` refuses an index whose `http_boot`
@@ -472,9 +493,10 @@ listed in [user.md](user.md#what-hardware-must-still-confirm).
 ## 7. Test strategy
 
 Four layers, cheapest first; each one is a `make` target and the
-`rpi-image` job in `nightly.yml` runs the first three. That workflow has no
-schedule since #852: dispatch it by hand (`workflow_dispatch`), and every
-dispatch also runs the emulated first boot.
+`rpi-image` job in `nightly.yml` builds both images and runs the emulated
+first boot (`integration-test-diskimage-only`, which includes the image-layout
+and U-Boot tests). A second job runs the arm64 userspace suite. The workflow
+runs once a night and on `workflow_dispatch`.
 
 - **Unit** (`make test-diskimage`, `test-qemu`, `coverage-diskimage`,
   `bench-diskimage`; `make test` covers the rest): every external command
@@ -529,14 +551,20 @@ dispatch also runs the emulated first boot.
   host-native swtpm and bind-mounts its socket; and the fresh-TPM seal
   guard wants a vfat ESP at `/boot/efi`, so the suite loop-mounts one.
 - **Hardware validation** on a Raspberry Pi is the operator step in
-  [user.md](user.md); it has not been performed in this phase.
+  [user.md](user.md); no `make` target or CI job covers it.
+
+`make integration-test-diskimage-only` runs the image suite against images
+already in `bin/`; `make integration-test-diskimage-eventlog` adds the live
+event log checks against the signed manifest and needs
+`DISKIMAGE_MANIFEST_KEY`; `make integration-test-netboot` boots the aarch64
+network-boot path.
 
 ## 8. Observability
 
 Log events (structured, through `logging.Logger`): `[MEDIA] Secure Boot
 keys` (`decision`, `dir`; logged by `iso.StageInstallMedia`), `[DISKIMAGE] Image attached` (`image`, `loop`,
 `size_mb`), `[DISKIMAGE] failed to detach the loop device after a failed
-install`, `[UBOOT] Copied boot firmware onto the EFI partition` (`from`,
+install or flush`, `[UBOOT] Copied boot firmware onto the EFI partition` (`from`,
 `to`), `[UBOOT] Secure Boot enforcement requested: the PK/KEK/db are
 preseeded into the U-Boot binary; nothing to enroll`, and the installer's
 `Image target: TPM sealing material will be written for the node to seal on
@@ -548,5 +576,5 @@ tool, not a daemon.
 
 `conventions/feature-docs.md` §4 requires every verb in [cli.md](cli.md) to
 have a `CommandDefinition` in the integration parity suite. **This repository
-defines no `CommandDefinition` type** (grepped repo-wide, 2026-09-16), so the
+defines no `CommandDefinition` type**, so the
 requirement is unmet repo-wide, not only here.

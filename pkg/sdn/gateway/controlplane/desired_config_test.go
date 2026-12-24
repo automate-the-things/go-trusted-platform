@@ -267,12 +267,10 @@ func TestDesiredConfigReachesTheGateway(t *testing.T) {
 
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{
 		Enabled: true, ID: gatewayID,
-		MinReputation: gateway.MinReputation, MinAgeDays: gateway.MinAgeDays, MinUptimePct: gateway.MinUptimePct,
 	})
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)
 	}
-	gw.SetNodeMetrics(0.95, time.Duration(gateway.MinAgeDays+30)*24*time.Hour, 99.0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := gw.Start(ctx); err != nil {
@@ -325,8 +323,8 @@ func TestDesiredConfigReachesTheGateway(t *testing.T) {
 	source.set(&gwstate.DesiredConfig{
 		Version: "rev-2",
 		LoadBalancer: &gwstate.DesiredLoadBalancer{VIPs: []gwstate.DesiredVIP{{
-			Address: "10.0.200.10", Port: 443, Protocol: "tcp",
-			Backends: []gwstate.DesiredBackend{{Address: "10.0.100.11", Port: 8443}},
+			Address: "198.51.100.10", Port: 443, Protocol: "tcp",
+			Backends: []gwstate.DesiredBackend{{Address: "192.0.2.11", Port: 8443}},
 		}}},
 	})
 	second := observed(func(s *gwstate.Snapshot) bool { return s.DesiredConfig.LastError != "" })

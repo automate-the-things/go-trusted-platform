@@ -226,11 +226,11 @@ func Option43Matches(option43 []byte, match string) bool {
 type PrefixMode int
 
 const (
-	// PrefixSerial is TFTP_PREFIX=0, the serial number ("9ffefdef/").
+	// PrefixSerial is TFTP_PREFIX=0, the serial number ("a1b2c3d4/").
 	PrefixSerial PrefixMode = 0
 	// PrefixString is TFTP_PREFIX=1, the TFTP_PREFIX_STR string.
 	PrefixString PrefixMode = 1
-	// PrefixMAC is TFTP_PREFIX=2, the MAC ("dc-a6-32-01-36-c2/").
+	// PrefixMAC is TFTP_PREFIX=2, the MAC ("dc-a6-32-00-53-01/").
 	PrefixMAC PrefixMode = 2
 )
 

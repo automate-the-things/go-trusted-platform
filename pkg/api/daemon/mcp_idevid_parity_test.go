@@ -258,9 +258,13 @@ func TestMCPIDevIDParity_CSRGenerateInstall(t *testing.T) {
 		{name: "idevid_generate", grpcCall: idevidGenerate, mcpCall: mcpIDevIDGenerate, wantCode: codes.OK},
 		{name: "idevid_generate EK missing", grpcCall: idevidGenerate, mcpCall: mcpIDevIDGenerate, wantCode: codes.NotFound,
 			arrange: func(t *testing.T, tpm *identityRecordingTPM) { tpm.ekAttributesErr = errors.New("EK not found") }},
-		{name: "iak_generate", grpcCall: iakGenerate, mcpCall: mcpIAKGenerate, wantCode: codes.OK},
+		{name: "iak_generate", arrange: iakAbsent, grpcCall: iakGenerate, mcpCall: mcpIAKGenerate, wantCode: codes.OK},
+		{name: "iak_generate IAK held", grpcCall: iakGenerate, mcpCall: mcpIAKGenerate, wantCode: codes.AlreadyExists},
 		{name: "iak_generate EK missing", grpcCall: iakGenerate, mcpCall: mcpIAKGenerate, wantCode: codes.NotFound,
-			arrange: func(t *testing.T, tpm *identityRecordingTPM) { tpm.ekAttributesErr = errors.New("EK not found") }},
+			arrange: func(t *testing.T, tpm *identityRecordingTPM) {
+				iakAbsent(t, tpm)
+				tpm.ekAttributesErr = errors.New("EK not found")
+			}},
 		{name: "idevid_csr", grpcCall: idevidCSR, mcpCall: mcpIDevIDCSR, wantCode: codes.OK},
 		{name: "idevid_csr IDevID absent", arrange: idevidAbsent, grpcCall: idevidCSR, mcpCall: mcpIDevIDCSR, wantCode: codes.NotFound},
 		{name: "iak_csr", grpcCall: iakCSR, mcpCall: mcpIAKCSR, wantCode: codes.OK},

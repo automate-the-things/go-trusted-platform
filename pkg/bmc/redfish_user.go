@@ -25,8 +25,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // Redfish AccountService paths.
@@ -157,7 +155,7 @@ func (m *redfishUserManager) ListUsers(ctx context.Context) ([]User, error) {
 //
 // Some BMCs require all four fields (UserName, Password, RoleId,
 // Enabled) on creation; we always send them.
-func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) error {
+func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password Secret) error {
 	if err := validateUsername(u.Username); err != nil {
 		return err
 	}
@@ -191,7 +189,7 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 }
 
 // SetUserPassword PATCHes the Password field of the given account slot.
-func (m *redfishUserManager) SetUserPassword(ctx context.Context, slot uint8, password *memguard.MemoryEnclave) error {
+func (m *redfishUserManager) SetUserPassword(ctx context.Context, slot uint8, password Secret) error {
 	if password == nil || password.Size() == 0 {
 		return ErrInvalidConfig{Field: "password", Reason: "password is required"}
 	}

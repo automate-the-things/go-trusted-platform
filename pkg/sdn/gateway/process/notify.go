@@ -55,6 +55,10 @@ type NotifyMessage struct {
 	// Unknown lists, in order, the keys the parser does not interpret.
 	// sd_notify(3) receivers ignore such keys rather than refuse the datagram.
 	Unknown []string
+	// Producers are the X_PRODUCER= reports, in order: rib's report of a
+	// producer's drop, registration or EndOfSync (supervisor.md (d)). The
+	// supervisor applies them only from rib's pid.
+	Producers []ProducerReport
 	// Pid is the sender's pid from SCM_CREDENTIALS; NotifySocket.Receive
 	// sets it, ParseNotify leaves it zero.
 	Pid int
@@ -107,6 +111,12 @@ func ParseNotify(datagram []byte) (NotifyMessage, error) {
 				return NotifyMessage{}, &ErrNotifyMalformed{Line: line, Reason: "ERRNO must be a non-negative decimal"}
 			}
 			m.Errno, m.HasErrno = n, true
+		case "X_PRODUCER":
+			rep, err := parseProducerReport(value)
+			if err != nil {
+				return NotifyMessage{}, &ErrNotifyMalformed{Line: line, Reason: err.Error()}
+			}
+			m.Producers = append(m.Producers, rep)
 		default:
 			m.Unknown = append(m.Unknown, key)
 		}

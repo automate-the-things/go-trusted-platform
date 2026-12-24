@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/anycast"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/modes"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/secrets"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/firewall"
@@ -71,6 +72,9 @@ var serviceBuilders = map[string]serviceBuilder{
 	ServiceTransit:       buildTransit,
 	ServiceManagementVPN: buildManagementVPN,
 	ServiceVPNWireGuard:  buildVPNWireGuard,
+	ServiceDHCP:          buildDHCP,
+	ServicePXE:           buildPXE,
+	ServiceEdge:          buildEdge,
 }
 
 // buildVPNWireGuard is the vpn-wireguard service of the `wireguard` process
@@ -117,14 +121,7 @@ func (b *vpnWireGuardBackend) Healthy() bool { return b.Active() }
 // between the config surface and a running service. The text is what the
 // operator reads in ErrServiceUnavailable; it names the missing piece, not
 // a promise.
-var serviceRefusals = map[string]string{
-	ServiceEdge: "the edge service is planned, not implemented: device onboarding needs TPM EK, quote and " +
-		"IDevID verification through the platform SDK, and gatewayd admits no device without it",
-	ServiceDHCP: "the DHCP service is planned, not implemented: it needs an IPAM allocator gatewayd does not " +
-		"have (GatewayRuntime carries none)",
-	ServicePXE: "the gateway PXE service is planned, not implemented; provisioning is served by platformd's " +
-		"iPXE server today",
-}
+var serviceRefusals = map[string]string{}
 
 // backedServiceHandler is the one ServiceHandler shape for every
 // config-driven service: it builds the service on Start through the
@@ -1398,9 +1395,14 @@ type transitBackend struct {
 	resolver bgp.SecretResolver
 	server   bgp.BGPServerInterface
 	logger   *slog.Logger
+	// anycast, when set, is the prefix the speaker originates through the
+	// anycast owner, gated on verdicts.
+	anycast  *AnycastConfig
+	verdicts anycast.VerdictReader
 
 	mu      sync.Mutex
 	speaker *bgp.Speaker
+	advert  *anycastRun
 }
 
 // cloneBGPConfig copies the configuration deeply enough that ResolveSecrets
@@ -1461,6 +1463,19 @@ func (b *transitBackend) Start(ctx context.Context) error {
 			return err
 		}
 	}
+	if b.anycast != nil {
+		// The anycast owner is the only originator of its prefix: it starts
+		// on the running speaker, and a speaker it cannot run on is stopped
+		// again rather than left peering without its owner.
+		advert, err := startAnycast(ctx, b.anycast, speaker, b.verdicts, b.logger)
+		if err != nil {
+			if stopErr := speaker.Stop(ctx); stopErr != nil {
+				b.logger.Warn("transit: stopping the speaker after an anycast refusal failed", slog.Any("error", stopErr))
+			}
+			return err
+		}
+		b.advert = advert
+	}
 	b.speaker = speaker
 	return nil
 }
@@ -1480,6 +1495,8 @@ func (b *transitBackend) Stop(ctx context.Context) error {
 	if b.speaker == nil {
 		return nil
 	}
+	b.advert.stop(b.logger)
+	b.advert = nil
 	err := b.speaker.Stop(ctx)
 	b.speaker = nil
 	return err
@@ -1491,7 +1508,13 @@ func (b *transitBackend) Active() bool {
 	return b.speaker != nil && b.speaker.IsStarted()
 }
 
-func (b *transitBackend) Healthy() bool { return b.Active() }
+// Healthy is false once the anycast owner has ended on its own: the prefix
+// is then withdrawn and no longer gated, so the service needs a restart.
+func (b *transitBackend) Healthy() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.speaker != nil && b.speaker.IsStarted() && b.advert.failed() == nil
+}
 
 // Speaker returns the running speaker, or nil.
 func (b *transitBackend) Speaker() *bgp.Speaker {
@@ -1509,7 +1532,13 @@ func buildTransit(g *Gateway) (backedService, error) {
 		return nil, &ErrServiceUnavailable{Service: ServiceTransit, Reason: "the transit service needs a bgp: section"}
 	}
 	host := g.config.hostRuntime()
-	return &transitBackend{config: g.config.BGP, resolver: host.SecretResolver, server: host.BGPServer, logger: host.Logger}, nil
+	if g.config.Anycast != nil && host.AnycastVerdicts == nil {
+		return nil, &ErrRuntimeMissing{Service: ServiceTransit}
+	}
+	return &transitBackend{
+		config: g.config.BGP, resolver: host.SecretResolver, server: host.BGPServer, logger: host.Logger,
+		anycast: g.config.Anycast, verdicts: host.AnycastVerdicts,
+	}, nil
 }
 
 // ProxyListenerInventory derives the host filter's listener inventory from

@@ -8,6 +8,7 @@
 import type { ApiClient } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
+import { ApiError } from '../errors/api-error.js';
 import { BaseService } from './base-service.js';
 import type {
   GenerateKeyRequest,
@@ -48,7 +49,222 @@ import type {
   GenerateDataKeyResponse,
   GenerateWrappedDataKeyResponse,
   BackendStatusResponse,
+  HashAlgorithm,
+  KMSStatus,
 } from '../types/kms.js';
+
+// The KMS REST handlers (pkg/webservice/v1/rest/kms/types.go) speak
+// snake_case and the API client does no case conversion, so the crypto
+// helpers below build the server's bodies and map its answers. Bytes fields
+// are base64 strings on the wire (Go []byte).
+// The webservice replies {hash: name, digest}; the daemon replies
+// {algorithm: proto enum number, hash: base64 digest, timestamp}.
+interface WireHashResponse {
+  hash?: string;
+  digest?: string;
+  algorithm?: number;
+  timestamp?: number;
+}
+
+// The proto HashAlgorithm numbers the daemon reads and answers.
+const WIRE_HASH_NUMBERS: Readonly<Record<string, number>> = {
+  SHA256: 2,
+  SHA384: 3,
+  SHA512: 4,
+};
+// The byte length of each digest the /hash route answers.
+const DIGEST_BYTES: Readonly<Record<string, number>> = {
+  SHA256: 32,
+  SHA384: 48,
+  SHA512: 64,
+};
+interface WireGenerateRandomResponse {
+  /** The REST listener's field (pkg/webservice/v1/rest/kms). */
+  bytes?: string;
+  /** The daemon listener's field (pkg/api/rest). */
+  random_bytes?: string;
+  timestamp?: number;
+}
+interface WireGenerateDataKeyResponse {
+  key_id?: string;
+  plaintext_key?: string;
+  encrypted_key?: string;
+}
+interface WireGenerateWrappedDataKeyResponse {
+  wrapping_key_id?: string;
+  wrapped_key?: string;
+}
+interface WireBackendStatusResponse {
+  backend_type?: string;
+  status?: string;
+  device?: string;
+  region?: string;
+  key_id?: string;
+  pcr_banks?: string[];
+  pcr_registers?: number[];
+  capabilities?: Record<string, boolean>;
+}
+
+/**
+ * The server's answers carry no operation status; a 2xx answer is a success.
+ * Each response gets its own status object: KMSStatus is writable, so a
+ * shared one would let a caller's change to one result reach every other.
+ */
+function okStatus(): KMSStatus {
+  return { success: true, message: 'ok' };
+}
+
+/** The server's answers carry no timestamp: the time the SDK received it. */
+function receivedAt(wire?: number): number {
+  // The daemon stamps its replies (Unix seconds); only a reply without a
+  // stamp (the webservice listener) is dated by its receipt here.
+  if (typeof wire === 'number' && Number.isFinite(wire) && wire > 0) {
+    return Math.floor(wire);
+  }
+  return Math.floor(Date.now() / 1000);
+}
+
+// base64ByteLength is the number of bytes a standard base64 string decodes
+// to, or undefined when it is not standard base64.
+/** The plaintext data key the /data-keys route mints is AES-256: 32 bytes. */
+const DATA_KEY_BYTES = 32;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object';
+}
+
+/** A wrapped key copy is usable only when it decodes to nonempty bytes. */
+function isWrappedKey(s: string): boolean {
+  const n = base64ByteLength(s);
+  return n !== undefined && n > 0;
+}
+
+function base64ByteLength(s: string): number | undefined {
+  if (s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) {
+    return undefined;
+  }
+  const padding = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+  return (s.length / 4) * 3 - padding;
+}
+
+/** mapAnswer maps a successful answer's data and passes a refusal through. */
+function mapAnswer<W, T>(resp: ApiResponse<W>, map: (wire: W) => T): ApiResponse<T> {
+  if (!resp.success || resp.data === undefined) {
+    return resp.error === undefined ? { success: resp.success } : { success: resp.success, error: resp.error };
+  }
+  return { success: true, data: map(resp.data) };
+}
+
+/**
+ * The hashes the server applies to /hash: its parseHashAlgorithm honours
+ * SHA384 and SHA512 and replaces every other name with SHA256.
+ */
+const DIGEST_HASHES: ReadonlySet<HashAlgorithm> = new Set<HashAlgorithm>(['SHA256', 'SHA384', 'SHA512']);
+
+/**
+ * The server answers a hash with the upstream HashAlgorithm.String spelling
+ * (SHA-256); the SDK's own spelling is also accepted.
+ */
+const WIRE_HASH_NAMES: Readonly<Record<string, HashAlgorithm>> = {
+  'SHA-256': 'SHA256',
+  SHA256: 'SHA256',
+  'SHA-384': 'SHA384',
+  SHA384: 'SHA384',
+  'SHA-512': 'SHA512',
+  SHA512: 'SHA512',
+};
+
+/**
+ * throwsOnError reports whether the client rejects failed answers. Only an
+ * ApiClient has that setting; it stays private there, so it is read
+ * structurally rather than through a new public accessor.
+ */
+function throwsOnError(client: unknown): boolean {
+  const config = (client as { config?: { throwOnError?: unknown } } | undefined)?.config;
+  return config?.throwOnError === true;
+}
+
+/**
+ * HMAC_KNOWN_BROKEN is the default of the HMAC gate. The server this SDK
+ * ships with pins go-quicbaas v0.12.0-alpha, which keys each HMAC with a
+ * fresh random data key (go-quicbaas#1782): no tag it computes ever
+ * verifies. It turns false with the pin bump that fixes it (#2735).
+ */
+const HMAC_KNOWN_BROKEN = true;
+
+/**
+ * A data-key size the caller names must be a whole number of bits: NaN and
+ * Infinity serialize as null, which the server reads as 0 (its default), so
+ * a bad size would mint a default key instead of failing. 0 and an omitted
+ * size both ask for the server's default.
+ */
+function invalidKeySize(keySize: unknown): boolean {
+  return keySize !== undefined && !(typeof keySize === 'number' && Number.isSafeInteger(keySize) && keySize >= 0);
+}
+
+const INVALID_KEY_SIZE = 'INVALID_KEY_SIZE';
+const KEY_SIZE_REFUSAL = 'keySize must be a non-negative integer number of bits; leave it unset or 0 for the server default';
+
+/** refusal is a failed answer the SDK gives without a request. */
+function refusal<T>(code: string, message: string): ApiResponse<T> {
+  return { success: false, error: { code, message } };
+}
+
+const UNSUPPORTED_CONTEXT = 'UNSUPPORTED_CONTEXT';
+const CONTEXT_REFUSAL = 'the server does not bind a data key to a context yet; leave context unset';
+
+/**
+ * A data-key context is unset only when it is undefined or the empty string
+ * (the documented unset cases). Any other value, a nonempty string or a
+ * non-string a plain JavaScript caller passes (a Uint8Array, a Buffer), is
+ * a context the server would not bind, so it is refused, never dropped.
+ */
+function hasContext(context: unknown): boolean {
+  return context !== undefined && context !== '';
+}
+
+/** HMAC answers of the webservice listener (pkg/webservice/v1/rest/kms/types.go). */
+interface WireHMACResponse {
+  key_id?: string;
+  hmac?: string;
+}
+interface WireVerifyHMACResponse {
+  valid?: unknown;
+}
+
+/**
+ * malformedBackendField names the first optional backend status field that
+ * is present with a type other than its wire type (types.go
+ * BackendStatusResponse), or undefined when every present field is well typed.
+ */
+function malformedBackendField(w: Record<string, unknown>): string | undefined {
+  for (const name of ['device', 'region', 'key_id'] as const) {
+    if (w[name] !== undefined && typeof w[name] !== 'string') {
+      return name;
+    }
+  }
+  const banks = w.pcr_banks;
+  if (banks !== undefined && !(Array.isArray(banks) && banks.every((b) => typeof b === 'string'))) {
+    return 'pcr_banks';
+  }
+  const registers = w.pcr_registers;
+  if (registers !== undefined && !(Array.isArray(registers) && registers.every((r) => Number.isInteger(r)))) {
+    return 'pcr_registers';
+  }
+  const caps = w.capabilities;
+  if (
+    caps !== undefined &&
+    !(isRecord(caps) && !Array.isArray(caps) && Object.values(caps).every((v) => typeof v === 'boolean'))
+  ) {
+    return 'capabilities';
+  }
+  return undefined;
+}
+
+/** The HMAC routes take the hash by name; unset or UNSPECIFIED is SHA256. */
+function hmacHash(alg: HashAlgorithm | undefined): HashAlgorithm {
+  return alg === undefined || alg === 'UNSPECIFIED' ? 'SHA256' : alg;
+}
 
 /**
  * Key Management Service class
@@ -82,8 +298,31 @@ export class KMSService extends BaseService {
    *
    * @param client - The API client to use for requests
    */
-  constructor(client: Transport | ApiClient) {
+  constructor(client: Transport | ApiClient, options: { hmacKnownBroken?: boolean } = {}) {
     super(client, '/v1/kms');
+    this.hmacKnownBroken = options.hmacKnownBroken ?? HMAC_KNOWN_BROKEN;
+  }
+
+  /**
+   * hmacKnownBroken gates HMAC computation on the known-broken backend: when
+   * set, hmac() refuses with HMAC_UNAVAILABLE and sends nothing. A client of
+   * a server whose go-quicbaas computes verifiable tags passes
+   * `{ hmacKnownBroken: false }`; hmac() and verifyHMAC() are then one
+   * independent request each.
+   */
+  private readonly hmacKnownBroken: boolean;
+
+  /**
+   * refuse answers a failure the SDK finds itself (a refused input or an
+   * unusable reply) under the client's error policy: an ApiClient built
+   * with throwOnError rejects with an ApiError, as it does for a failed
+   * request; any other client gets the failed answer.
+   */
+  private refuse<T>(code: string, message: string): ApiResponse<T> {
+    if (throwsOnError(this.client)) {
+      throw ApiError.fromResponse({ code, message });
+    }
+    return refusal(code, message);
   }
 
   // =========================================================================
@@ -261,28 +500,167 @@ export class KMSService extends BaseService {
    * @param request - Hash request
    * @returns Hash value
    */
-  async hash(request: HashRequest): Promise<ApiResponse<HashResponse>> {
-    return this.client.post<HashResponse>(this.buildUrl('/hash'), request);
+  async hash(input: HashRequest): Promise<ApiResponse<HashResponse>> {
+    // Both listeners resolve an unspecified algorithm to their SHA256 default
+    // (the Go REST SDK's HashUnspecifiedLeavesServerDefault), so the sentinel
+    // is sent and reported as SHA256.
+    const request: HashRequest =
+      input.algorithm === 'UNSPECIFIED' ? { ...input, algorithm: 'SHA256' } : input;
+    // The server hashes every other name with SHA256, so it is refused here.
+    if (!DIGEST_HASHES.has(request.algorithm)) {
+      return this.refuse(
+        'UNSUPPORTED_HASH_ALGORITHM',
+        `the server hashes only with SHA256, SHA384 or SHA512, not ${request.algorithm}`,
+      );
+    }
+    // Both listeners serve this route (sdk/go/transport/rest/kms_mac.go): the
+    // webservice reads the name in hash, the daemon the number in algorithm.
+    const resp = await this.client.post<WireHashResponse>(this.buildUrl('/hash'), {
+      data: request.data,
+      hash: request.algorithm,
+      algorithm: WIRE_HASH_NUMBERS[request.algorithm],
+    });
+    let algorithm: HashAlgorithm = request.algorithm;
+    let digest = '';
+    if (resp.success) {
+      // A bodyless 2xx answer reaches here as '' (or undefined): no digest
+      // is no successful hash.
+      const w = resp.data;
+      if (w === null || typeof w !== 'object') {
+        return this.refuse('MALFORMED_DIGEST', 'the server answered no hash reply');
+      }
+      let named: HashAlgorithm | undefined;
+      // A field of the wrong type (a null digest, a numeric name) is a
+      // malformed reply, never a TypeError out of the SDK.
+      if (w.digest !== undefined && typeof w.digest !== 'string') {
+        return this.refuse('MALFORMED_DIGEST', 'the server answered a digest that is not a string');
+      }
+      if (w.hash !== undefined && typeof w.hash !== 'string') {
+        return this.refuse('MALFORMED_DIGEST', 'the server answered a hash field that is not a string');
+      }
+      if (w.digest !== undefined) {
+        // A digest's length cannot tell which hash made it: a reply that
+        // does not name its algorithm is no attributable digest.
+        if (w.hash === undefined) {
+          return this.refuse('UNEXPECTED_HASH_ALGORITHM', 'the server answered a digest without naming its hash algorithm');
+        }
+        named = WIRE_HASH_NAMES[w.hash];
+        if (named === undefined) {
+          return this.refuse('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${w.hash}`);
+        }
+        digest = w.digest;
+      } else if (typeof w.algorithm === 'number') {
+        named = Object.keys(WIRE_HASH_NUMBERS).find((k) => WIRE_HASH_NUMBERS[k] === w.algorithm) as
+          | HashAlgorithm
+          | undefined;
+        if (named === undefined) {
+          return this.refuse('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${w.algorithm}`);
+        }
+        digest = w.hash ?? '';
+      } else {
+        return this.refuse('UNEXPECTED_HASH_ALGORITHM', 'the server hash reply carries neither digest nor algorithm');
+      }
+      if (named !== request.algorithm) {
+        return this.refuse(
+          'UNEXPECTED_HASH_ALGORITHM',
+          `the server answered a ${named} digest for a ${request.algorithm} request`,
+        );
+      }
+      if (base64ByteLength(digest) !== DIGEST_BYTES[named]) {
+        return this.refuse(
+          'MALFORMED_DIGEST',
+          `the server answered no base64 ${named} digest of ${DIGEST_BYTES[named]} bytes`,
+        );
+      }
+      algorithm = named;
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      algorithm,
+      hash: digest,
+      timestamp: receivedAt(w.timestamp),
+    }));
   }
 
   /**
-   * Compute HMAC
+   * Compute HMAC with a named KMS key (POST /hmac/{name})
    *
    * @param request - HMAC request
    * @returns HMAC value
    */
   async hmac(request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
-    return this.client.post<HMACResponse>(this.buildUrl('/hmac'), request);
+    const hash = hmacHash(request.hashAlgorithm);
+    // The server MACs every other name with SHA256, so it is refused here.
+    if (!DIGEST_HASHES.has(hash)) {
+      return this.refuse('UNSUPPORTED_HASH_ALGORITHM', `the server computes HMAC only with SHA256, SHA384 or SHA512, not ${hash}`);
+    }
+    // A tag the server cannot verify is no usable HMAC. The known-broken
+    // backend (go-quicbaas#1782, see HMAC_KNOWN_BROKEN) is gated here, by
+    // name, without a request; on any other backend computing a tag is one
+    // request, and verifying it is verifyHMAC's own.
+    if (this.hmacKnownBroken) {
+      return this.refuse(
+        'HMAC_UNAVAILABLE',
+        'the server keys each HMAC with a fresh data key (go-quicbaas#1782), so its tags never verify; HMAC is unavailable until the go-quicbaas pin bump (#2735)',
+      );
+    }
+    const resp = await this.client.post<WireHMACResponse>(
+      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}`),
+      { data: request.message, hash },
+    );
+    if (resp.success) {
+      const tag = isRecord(resp.data) ? resp.data.hmac : undefined;
+      if (typeof tag !== 'string' || base64ByteLength(tag) !== DIGEST_BYTES[hash]) {
+        return this.refuse('MALFORMED_HMAC', `the server answered no base64 ${hash} HMAC of ${DIGEST_BYTES[hash]} bytes`);
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: w.key_id ?? request.keyId,
+      // The route MACs with the key's current version and does not name it.
+      keyVersion: 0,
+      hmac: w.hmac ?? '',
+      hashAlgorithm: hash,
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
-   * Verify HMAC
+   * Verify HMAC with a named KMS key (POST /hmac/{name}/verify)
    *
    * @param request - HMAC verification request
    * @returns Verification result
    */
   async verifyHMAC(request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
-    return this.client.post<VerifyHMACResponse>(this.buildUrl('/hmac/verify'), request);
+    // The route verifies with the key's current version only. 0 names the
+    // current version: it is the keyVersion hmac() answers.
+    if (request.keyVersion !== undefined && request.keyVersion !== 0) {
+      return this.refuse('UNSUPPORTED_KEY_VERSION', 'the server verifies HMAC with the current key version only; leave keyVersion unset');
+    }
+    const hash = hmacHash(request.hashAlgorithm);
+    if (!DIGEST_HASHES.has(hash)) {
+      return this.refuse('UNSUPPORTED_HASH_ALGORITHM', `the server verifies HMAC only with SHA256, SHA384 or SHA512, not ${hash}`);
+    }
+    // Verification is a request of its own: a tag computed by another client
+    // (or by this one, before a key rotation) gets the server's verdict.
+    // The pinned go-quicbaas (v0.12.0-alpha, go-quicbaas#1782) keys each HMAC
+    // with a fresh random data key, so on that backend every verdict is
+    // valid=false; the web page withholds HMAC until the pin bump (#2735).
+    const resp = await this.client.post<WireVerifyHMACResponse>(
+      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
+      { data: request.message, hmac: request.hmac, hash },
+    );
+    // A reply without a boolean verdict is no verdict: never read it as valid.
+    if (resp.success && !(isRecord(resp.data) && typeof resp.data.valid === 'boolean')) {
+      return this.refuse('MALFORMED_VERIFY_RESULT', 'the server answered no HMAC verdict');
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: request.keyId,
+      keyVersion: 0,
+      valid: w.valid === true,
+      timestamp: receivedAt(),
+    }));
   }
 
   // =========================================================================
@@ -296,27 +674,146 @@ export class KMSService extends BaseService {
    * @returns Random bytes
    */
   async generateRandom(request: GenerateRandomRequest): Promise<ApiResponse<GenerateRandomResponse>> {
-    return this.client.post<GenerateRandomResponse>(this.buildUrl('/random'), request);
+    const resp = await this.client.post<WireGenerateRandomResponse>(this.buildUrl('/random'), {
+      num_bytes: request.numBytes,
+    });
+    if (resp.success) {
+      // A reply that is no object (null, '') or whose draw is no string is
+      // no draw: refused, never a TypeError out of the SDK.
+      const w: unknown = resp.data;
+      if (!isRecord(w)) {
+        return this.refuse('MISSING_RANDOM_BYTES', 'the server answered no random bytes');
+      }
+      const drawn = w.bytes ?? w.random_bytes;
+      if (drawn === undefined || drawn === null) {
+        return this.refuse('MISSING_RANDOM_BYTES', 'the server answered no random bytes');
+      }
+      if (typeof drawn !== 'string') {
+        return this.refuse('SHORT_RANDOM_BYTES', 'the server answered random bytes that are not a base64 string');
+      }
+      // A draw shorter than asked would carry less entropy than the caller
+      // counts on, so only exactly request.numBytes bytes are a success.
+      const got = base64ByteLength(drawn);
+      if (got !== request.numBytes) {
+        return this.refuse(
+          'SHORT_RANDOM_BYTES',
+          got === undefined
+            ? 'the server answered random bytes that are not base64'
+            : `the server answered ${got} random bytes for ${request.numBytes} asked`,
+        );
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      randomBytes: w.bytes ?? w.random_bytes ?? '',
+      timestamp: receivedAt(w.timestamp),
+    }));
   }
 
   /**
-   * Generate a data key (plaintext + encrypted)
+   * Generate a data key (plaintext + encrypted), POST /data-keys
    *
    * @param request - Data key generation request
    * @returns Plaintext and encrypted data key
    */
   async generateDataKey(request: GenerateDataKeyRequest): Promise<ApiResponse<GenerateDataKeyResponse>> {
-    return this.client.post<GenerateDataKeyResponse>(this.buildUrl('/datakey'), request);
+    if (hasContext(request.context)) {
+      return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
+    }
+    if (invalidKeySize(request.keySize)) {
+      return this.refuse(INVALID_KEY_SIZE, KEY_SIZE_REFUSAL);
+    }
+    const body: Record<string, unknown> = { key_id: request.keyId };
+    if (request.algorithm !== undefined) {
+      body.algorithm = request.algorithm;
+    }
+    if (request.keySize !== undefined) {
+      body.key_size = request.keySize;
+    }
+    const resp = await this.client.post<WireGenerateDataKeyResponse>(this.buildUrl('/data-keys'), body);
+    // A plaintext key without its wrapped copy cannot be recovered later,
+    // so an answer missing either key is no data key at all.
+    if (resp.success) {
+      const w: unknown = resp.data;
+      const plaintext = isRecord(w) ? w.plaintext_key : undefined;
+      const encrypted = isRecord(w) ? w.encrypted_key : undefined;
+      if (typeof plaintext !== 'string' || !plaintext || typeof encrypted !== 'string' || !encrypted) {
+        return this.refuse('MISSING_DATA_KEY', 'the server answered no plaintext or no encrypted data key');
+      }
+      // The route mints an AES-256 data key: anything else is no usable key.
+      if (base64ByteLength(plaintext) !== DATA_KEY_BYTES) {
+        return this.refuse(
+          'MALFORMED_DATA_KEY',
+          `the server answered a plaintext data key that is not ${DATA_KEY_BYTES} base64 bytes`,
+        );
+      }
+      if (!isWrappedKey(encrypted)) {
+        return this.refuse('MALFORMED_DATA_KEY', 'the server answered an encrypted data key that is not nonempty base64');
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      plaintextKey: w.plaintext_key ?? '',
+      encryptedKey: w.encrypted_key ?? '',
+      keyId: w.key_id ?? request.keyId,
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
-   * Generate a wrapped data key (encrypted only)
+   * Generate a wrapped data key (encrypted only), POST /data-keys/wrapped
+   *
+   * The server takes no wrapping algorithm: a request naming one is refused
+   * without a call, and the response reports none.
    *
    * @param request - Wrapped data key generation request
    * @returns Wrapped data key
    */
   async generateWrappedDataKey(request: GenerateWrappedDataKeyRequest): Promise<ApiResponse<GenerateWrappedDataKeyResponse>> {
-    return this.client.post<GenerateWrappedDataKeyResponse>(this.buildUrl('/datakey/wrapped'), request);
+    // UNSPECIFIED asks for the KEK's default, as an omitted field does
+    // (encodeKMSGenerateWrappedDataKey in the Go REST SDK); only a concrete
+    // override is refused.
+    if (request.wrappingAlgorithm !== undefined && request.wrappingAlgorithm !== 'UNSPECIFIED') {
+      return this.refuse(
+        'UNSUPPORTED_WRAPPING_ALGORITHM',
+        'the server takes no wrapping algorithm; leave wrappingAlgorithm unset',
+      );
+    }
+    if (hasContext(request.context)) {
+      return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
+    }
+    if (invalidKeySize(request.keySize)) {
+      return this.refuse(INVALID_KEY_SIZE, KEY_SIZE_REFUSAL);
+    }
+    const body: Record<string, unknown> = { wrapping_key_id: request.wrappingKeyId };
+    if (request.keyAlgorithm !== undefined) {
+      body.key_algorithm = request.keyAlgorithm;
+    }
+    if (request.keySize !== undefined) {
+      body.key_size = request.keySize;
+    }
+    const resp = await this.client.post<WireGenerateWrappedDataKeyResponse>(
+      this.buildUrl('/data-keys/wrapped'),
+      body,
+    );
+    if (resp.success) {
+      const w: unknown = resp.data;
+      const wrapped = isRecord(w) ? w.wrapped_key : undefined;
+      if (typeof wrapped !== 'string' || !wrapped) {
+        return this.refuse('MISSING_WRAPPED_KEY', 'the server answered no wrapped data key');
+      }
+      if (!isWrappedKey(wrapped)) {
+        return this.refuse('MALFORMED_WRAPPED_KEY', 'the server answered a wrapped data key that is not nonempty base64');
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      wrappedKey: w.wrapped_key ?? '',
+      wrappingKeyId: w.wrapping_key_id ?? request.wrappingKeyId,
+      // The route reports no wrapping algorithm: UNSPECIFIED is the KEK's default.
+      wrappingAlgorithm: 'UNSPECIFIED',
+      timestamp: receivedAt(),
+    }));
   }
 
   // =========================================================================
@@ -326,9 +823,37 @@ export class KMSService extends BaseService {
   /**
    * Get backend status
    *
-   * @returns Backend status and capabilities
+   * @returns Backend status information
    */
   async getBackendStatus(): Promise<ApiResponse<BackendStatusResponse>> {
-    return this.client.get<BackendStatusResponse>(this.buildUrl('/backend/status'));
+    const resp = await this.client.get<WireBackendStatusResponse>(this.buildUrl('/backend/status'));
+    // A status without the backend's type and state ({} or null) says
+    // nothing about the backend: it is no successful status.
+    if (resp.success) {
+      const w: unknown = resp.data;
+      const backendType = isRecord(w) ? w.backend_type : undefined;
+      const backendStatus = isRecord(w) ? w.status : undefined;
+      if (typeof backendType !== 'string' || !backendType || typeof backendStatus !== 'string' || !backendStatus) {
+        return this.refuse('MALFORMED_BACKEND_STATUS', 'the server answered no backend type or backend status');
+      }
+      // The optional fields reach callers (the Crypto Tools page renders
+      // device as text): a field of the wrong type makes the status unusable.
+      const bad = isRecord(w) ? malformedBackendField(w) : undefined;
+      if (bad !== undefined) {
+        return this.refuse('MALFORMED_BACKEND_STATUS', `the server answered a backend status whose ${bad} has the wrong type`);
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      backendType: w.backend_type ?? '',
+      backendStatus: w.status ?? '',
+      ...(w.device !== undefined && { device: w.device }),
+      ...(w.region !== undefined && { region: w.region }),
+      ...(w.key_id !== undefined && { keyId: w.key_id }),
+      ...(w.pcr_banks !== undefined && { pcrBanks: w.pcr_banks }),
+      ...(w.pcr_registers !== undefined && { pcrRegisters: w.pcr_registers }),
+      ...(w.capabilities !== undefined && { capabilities: w.capabilities }),
+      timestamp: receivedAt(),
+    }));
   }
 }

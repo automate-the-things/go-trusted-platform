@@ -182,7 +182,7 @@ func TestSecurity(t *testing.T) {
 		Description:     "Failed authentication attempt",
 		Details:         "User attempted to login with invalid credentials",
 		Source:          SourceAuthentication,
-		OffenderAddress: "192.168.1.100",
+		OffenderAddress: "203.0.113.100",
 		OffenderID:      "user123",
 	}
 
@@ -490,7 +490,7 @@ func TestSecurityAllFields(t *testing.T) {
 		Description:     "Sensitive data exposed",
 		Details:         "Customer PII accessed without authorization",
 		Source:          SourceSystem,
-		OffenderAddress: "10.0.0.50",
+		OffenderAddress: "203.0.113.50",
 		OffenderID:      "attacker-123",
 	}
 
@@ -506,7 +506,7 @@ func TestSecurityAllFields(t *testing.T) {
 	if !strings.Contains(output, "Sensitive data exposed") {
 		t.Errorf("Security() output missing description")
 	}
-	if !strings.Contains(output, "10.0.0.50") {
+	if !strings.Contains(output, "203.0.113.50") {
 		t.Errorf("Security() output missing offender address")
 	}
 	if !strings.Contains(output, "attacker-123") {

@@ -1,10 +1,10 @@
 # =============================================================================
-# Standalone Control Plane — edge-01 on VLAN 405 (example)
+# Standalone Control Plane — edge-01 on VLAN 1805 (example)
 #
 # platformd standalone on an existing host that already runs the network:
-# edge-01, the VLAN 405 boot node, serves as the control plane for the rack
-# Raspberry Pi workers (bond0.405, 192.0.2.1) until the CM4 control plane is
-# proven (configs/bootstrap/edge-01-vlan405.example.yaml).
+# edge-01, the VLAN 1805 boot node, serves as the control plane for the rack
+# Raspberry Pi workers (bond0.1805, 192.0.2.1) until the CM4 control plane is
+# proven (configs/bootstrap/pi-netboot.example.yaml).
 #
 # It is the single-node default (default.yaml) made PLAN-FREE: platformd
 # configures no host network on this box. The host's interfaces, VLANs,
@@ -34,6 +34,11 @@ domain: trusted-platform.local
 hostmaster: hostmaster@trusted-platform.local
 tenant-id: platform
 pin-seal-policy: true
+# Public addresses (docs/daemon/configuration.md#public-addresses). platformd
+# sends no outside request for them unless public-ip-lookup is true.
+# public-ipv4: 203.0.113.10
+# public-ipv6: 2001:db8::10
+# public-ip-lookup: false  # opt-in outside lookup
 
 secrets:
   enabled: true
@@ -150,7 +155,7 @@ os:
 # Network configuration
 #
 # Plan-free: only `dns` is set. platformd configures no interface, bridge,
-# bond, VLAN, VRF or forwarding on this host; bond0.405 (192.0.2.1/24) and
+# bond, VLAN, VRF or forwarding on this host; bond0.1805 (192.0.2.1/24) and
 # everything else on edge-01 belong to the gateway configuration that
 # already runs it. A role, platform-vrf, bond VLAN or VLAN zone here would
 # need a reference-network plan, which sdn.enabled: false does not build.
@@ -404,8 +409,8 @@ ntp:
   serve:
     # Explicit CIDR allow-list. NEVER 0.0.0.0/0.
     listen-networks:
-      # The environment's /16 (block 4 of the reference network).
-      - 10.4.0.0/16
+      # The environment's /16 (block 18 of the reference network).
+      - 198.18.0.0/16
     local-stratum: 10
     nts:
       enabled: true
@@ -476,7 +481,7 @@ trust:
 # =============================================================================
 
 bmc:
-  address: 198.51.100.138  # management (VLAN 402); .129 is the gateway VIP
+  address: 198.51.100.138  # management (VLAN 1802); .129 is the gateway VIP
   port: 623
   username: admin
   password: "kms://bmc/password?ensure=true&len=16&enc=base64"
@@ -604,7 +609,7 @@ tpm:
 # =============================================================================
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: false
   default-validity: 365
@@ -614,6 +619,7 @@ certificate-authority:
   quantum-safe: true
   identity:
     - # Root Certificate Authority
+      max-path-length: 1
       is-root: true
       key-algorithm: RSA
       key-size: 2048
@@ -697,6 +703,7 @@ certificate-authority:
           - hostmaster@cp.example.com
 
     - # Intermediate Certificate Authority
+      max-path-length-zero: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -803,7 +810,7 @@ webservices:
   # Public webservice - external/internet facing
   - name: public
     home: /var/lib/trusted-platform/public_html
-    # TLS only, on the VLAN 405 address: :8080 on this host is the boot
+    # TLS only, on the VLAN 1805 address: :8080 on this host is the boot
     # node's HTTP server, so there is no plaintext redirect listener.
     bind-host: 192.0.2.1
     port: 0

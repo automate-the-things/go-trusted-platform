@@ -39,15 +39,15 @@ func TestIPAMPlugin_HandleRequest_ExpiredLeaseRenewal(t *testing.T) {
 	err := allocator.CreatePool(ctx, &ipam.Pool{
 		ID:                   poolID,
 		Name:                 "test-pool",
-		CIDR:                 netip.MustParsePrefix("192.168.1.0/24"),
-		Gateway:              netip.MustParseAddr("192.168.1.1"),
+		CIDR:                 netip.MustParsePrefix("192.0.2.0/24"),
+		Gateway:              netip.MustParseAddr("192.0.2.1"),
 		DefaultLeaseDuration: 24 * time.Hour,
 	})
 	require.NoError(t, err)
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -66,7 +66,7 @@ func TestIPAMPlugin_HandleRequest_ExpiredLeaseRenewal(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
@@ -97,7 +97,7 @@ func TestIPAMPlugin_HandleRequest_ExpiredLeaseRenewal(t *testing.T) {
 			withRequestedIP(offeredIP),
 		)
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(requestReq, requestResp)
 		require.NotNil(t, result)
@@ -118,15 +118,15 @@ func TestIPAMPlugin_HandleRelease_LeaseStoreRemoveWarning(t *testing.T) {
 	err := allocator.CreatePool(ctx, &ipam.Pool{
 		ID:                   poolID,
 		Name:                 "test-pool",
-		CIDR:                 netip.MustParsePrefix("192.168.1.0/24"),
-		Gateway:              netip.MustParseAddr("192.168.1.1"),
+		CIDR:                 netip.MustParsePrefix("192.0.2.0/24"),
+		Gateway:              netip.MustParseAddr("192.0.2.1"),
 		DefaultLeaseDuration: 24 * time.Hour,
 	})
 	require.NoError(t, err)
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -146,7 +146,7 @@ func TestIPAMPlugin_HandleRelease_LeaseStoreRemoveWarning(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
@@ -197,7 +197,7 @@ func TestIPAMPlugin_HandleRelease_LeaseStoreRemoveWarning(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp2, _ := dhcpv4.NewReplyFromRequest(discoverReq2)
-		discoverResp2.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp2.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult2, _ := handler2(discoverReq2, discoverResp2)
 		require.NotNil(t, offerResult2)
@@ -223,7 +223,7 @@ func TestCoreDHCPServer_ReleaseLease_SetStateAndRemoveFailures(t *testing.T) {
 		require.NoError(t, err)
 
 		mac, _ := net.ParseMAC("00:11:22:33:DD:01")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		// Add a lease
 		lease := &Lease{
@@ -260,7 +260,7 @@ func TestCoreDHCPServer_ReleaseLease_SetStateAndRemoveFailures(t *testing.T) {
 		require.NoError(t, err)
 
 		mac, _ := net.ParseMAC("00:11:22:33:DD:02")
-		ip := netip.MustParseAddr("192.168.1.101")
+		ip := netip.MustParseAddr("192.0.2.101")
 
 		// Add a lease
 		lease := &Lease{
@@ -291,7 +291,7 @@ func TestIPAMPlugin_HandleRelease_InvalidIPBytes(t *testing.T) {
 	poolID := "test-pool"
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -362,7 +362,7 @@ func TestIPAMPlugin_HandleInform_InvalidIPBytes(t *testing.T) {
 	poolID := "test-pool"
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		DNS:        []netip.Addr{netip.MustParseAddr("8.8.8.8")},
 		LeaseTime:  time.Hour,
 	}

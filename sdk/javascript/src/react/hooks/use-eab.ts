@@ -11,6 +11,8 @@ import type { EABService } from '../../services/eab-service.js';
 import type {
   CreateEABCredentialRequest,
   CreateEABCredentialResponse,
+  GetEABCredentialResponse,
+  GetEABCredentialByKeyIdResponse,
   ListEABCredentialsRequest,
   ListEABCredentialsResponse,
   RevokeEABCredentialResponse,
@@ -19,6 +21,9 @@ import type {
   DeleteEABCredentialResponse,
   GetEABQRCodeResponse,
   GetEnrollmentURLResponse,
+  MarkEABCredentialUsedResponse,
+  CleanupExpiredEABCredentialsRequest,
+  CleanupExpiredEABCredentialsResponse,
 } from '../../types/eab.js';
 import type { ApiResponse } from '../../types/api.js';
 import { usePlatformClient } from '../context.js';
@@ -37,6 +42,12 @@ export interface UseEABResult {
   /** Mutation for creating EAB credentials */
   create: UseMutationResult<CreateEABCredentialResponse, CreateEABCredentialRequest>;
 
+  /** Mutation for getting one EAB credential by id */
+  get: UseMutationResult<GetEABCredentialResponse, number>;
+
+  /** Mutation for getting one EAB credential by its key id */
+  getByKeyId: UseMutationResult<GetEABCredentialByKeyIdResponse, string>;
+
   /** Mutation for revoking EAB credentials */
   revoke: UseMutationResult<RevokeEABCredentialResponse, number>;
 
@@ -51,6 +62,15 @@ export interface UseEABResult {
 
   /** Mutation for getting enrollment URL */
   getEnrollmentURL: UseMutationResult<GetEnrollmentURLResponse, number>;
+
+  /** Mutation for marking an EAB credential used */
+  markUsed: UseMutationResult<MarkEABCredentialUsedResponse, number>;
+
+  /** Mutation for deleting expired EAB credentials (optionally one tenant's) */
+  cleanupExpired: UseMutationResult<
+    CleanupExpiredEABCredentialsResponse,
+    CleanupExpiredEABCredentialsRequest | undefined
+  >;
 }
 
 /**
@@ -102,6 +122,15 @@ export function useEAB(): UseEABResult {
       service.create(request)
   );
 
+  const get = useMutation<GetEABCredentialResponse, number>(
+    (id: number): Promise<ApiResponse<GetEABCredentialResponse>> => service.get(id)
+  );
+
+  const getByKeyId = useMutation<GetEABCredentialByKeyIdResponse, string>(
+    (keyId: string): Promise<ApiResponse<GetEABCredentialByKeyIdResponse>> =>
+      service.getByKeyId(keyId)
+  );
+
   const revoke = useMutation<RevokeEABCredentialResponse, number>(
     (id: number): Promise<ApiResponse<RevokeEABCredentialResponse>> =>
       service.revoke(id)
@@ -127,14 +156,32 @@ export function useEAB(): UseEABResult {
       service.getEnrollmentURL(id)
   );
 
+  const markUsed = useMutation<MarkEABCredentialUsedResponse, number>(
+    (id: number): Promise<ApiResponse<MarkEABCredentialUsedResponse>> => service.markUsed(id)
+  );
+
+  const cleanupExpired = useMutation<
+    CleanupExpiredEABCredentialsResponse,
+    CleanupExpiredEABCredentialsRequest | undefined
+  >(
+    (
+      request: CleanupExpiredEABCredentialsRequest | undefined
+    ): Promise<ApiResponse<CleanupExpiredEABCredentialsResponse>> =>
+      service.cleanupExpired(request)
+  );
+
   return {
     service,
     create,
+    get,
+    getByKeyId,
     revoke,
     validate,
     deleteCredential,
     getQRCode,
     getEnrollmentURL,
+    markUsed,
+    cleanupExpired,
   };
 }
 

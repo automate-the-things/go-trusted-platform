@@ -21,8 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // --- fakes for hook tests ---
@@ -65,7 +65,7 @@ type orderTrackingDeployer struct {
 	calls int
 }
 
-func (d *orderTrackingDeployer) ReplaceWebCertificate(_ context.Context, _ []byte, _ *memguard.MemoryEnclave) error {
+func (d *orderTrackingDeployer) ReplaceWebCertificate(_ context.Context, _ []byte, _ bmc.Secret) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls++
@@ -542,11 +542,11 @@ func TestInitBMCCert_HooksPropagateThroughOptions(t *testing.T) {
 // the platform's BMC address — never another device's name.
 func TestEnrolledDNSNameForHost_MatchesCorrectDevice(t *testing.T) {
 	devices := []*entities.Device{
-		{ID: 1, BMCEnrollment: &entities.BMCEnrollment{Host: "10.4.6.102", DNSName: "node-01-bmc.internal."}},
-		{ID: 2, BMCEnrollment: &entities.BMCEnrollment{Host: "10.4.6.103", DNSName: "node-02-bmc.internal."}},
+		{ID: 1, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.102", DNSName: "node-01-bmc.internal."}},
+		{ID: 2, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.103", DNSName: "node-02-bmc.internal."}},
 		{ID: 3, BMCEnrollment: nil},
 	}
-	if got := enrolledDNSNameForHost(devices, "10.4.6.103"); got != "node-02-bmc.internal" {
+	if got := enrolledDNSNameForHost(devices, "198.18.6.103"); got != "node-02-bmc.internal" {
 		t.Errorf("enrolledDNSNameForHost = %q, want %q", got, "node-02-bmc.internal")
 	}
 }
@@ -557,16 +557,16 @@ func TestEnrolledDNSNameForHost_MatchesCorrectDevice(t *testing.T) {
 func TestEnrolledDNSNameForHost_NoMatch(t *testing.T) {
 	devices := []*entities.Device{
 		nil,
-		{ID: 1, BMCEnrollment: &entities.BMCEnrollment{Host: "10.4.6.102", DNSName: "node-01-bmc.internal."}},
-		{ID: 2, BMCEnrollment: &entities.BMCEnrollment{Host: "10.4.6.104"}},
+		{ID: 1, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.102", DNSName: "node-01-bmc.internal."}},
+		{ID: 2, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.104"}},
 	}
-	if got := enrolledDNSNameForHost(devices, "10.0.0.1"); got != "" {
+	if got := enrolledDNSNameForHost(devices, "192.0.2.1"); got != "" {
 		t.Errorf("unmatched host: got %q, want empty", got)
 	}
-	if got := enrolledDNSNameForHost(devices, "10.4.6.104"); got != "" {
+	if got := enrolledDNSNameForHost(devices, "198.18.6.104"); got != "" {
 		t.Errorf("enrollment without DNS name: got %q, want empty", got)
 	}
-	if got := enrolledDNSNameForHost(nil, "10.4.6.102"); got != "" {
+	if got := enrolledDNSNameForHost(nil, "198.18.6.102"); got != "" {
 		t.Errorf("nil devices: got %q, want empty", got)
 	}
 }

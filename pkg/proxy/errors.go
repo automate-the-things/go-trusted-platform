@@ -20,6 +20,14 @@ var (
 	// ErrDuplicateListenerID is returned when two listeners share an ID.
 	ErrDuplicateListenerID = errors.New("proxy: duplicate listener id")
 
+	// ErrListenerTenantInvalid is returned for a listener tenant that is
+	// blank or carries leading or trailing spaces.
+	ErrListenerTenantInvalid = errors.New("proxy: listener tenant is invalid")
+
+	// ErrMeterRequired is returned when a listener names a tenant and no
+	// traffic meter is wired: its traffic could not be charged to the tenant.
+	ErrMeterRequired = errors.New("proxy: listener names a tenant but no traffic meter is configured")
+
 	// ErrUnknownProtocol is returned for a listener protocol other than "h1" or "h2".
 	ErrUnknownProtocol = errors.New("proxy: unknown listener protocol")
 

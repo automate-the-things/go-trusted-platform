@@ -55,19 +55,19 @@ func TestMergedAddresses(t *testing.T) {
 	const merged = `
 network:
   interfaces:
-    - {name: eth0, type: static, ipv4-address: 10.0.0.1/24, ipv6-address: "fd00::1/64"}
+    - {name: eth0, type: static, ipv4-address: 192.0.2.1/26, ipv6-address: "fd00::1/64"}
     - {name: eth1, type: manual}
   bridges:
-    - {name: br0, ipv4-address: 10.0.1.1}
+    - {name: br0, ipv4-address: 192.0.2.65}
   bonds:
     - name: bond0
-      ipv4-address: 10.0.2.1/24
+      ipv4-address: 192.0.2.129/26
       vlans:
-        - {zone: fabric, ipv4-address: 10.0.3.1/24}
+        - {zone: fabric, ipv4-address: 198.51.100.1/26}
   vlans:
-    - {name: zone401, zone: fabric, ipv4-address: 10.0.4.1/24}
+    - {name: zone401, zone: fabric, ipv4-address: 198.51.100.65/26}
   platform-vrf:
-    address: 10.0.5.1/32
+    address: 203.0.113.1/32
 `
 	addresses, err := mergedAddresses("n1", merged)
 	require.NoError(t, err)
@@ -77,12 +77,12 @@ network:
 		got[a.where] = append(got[a.where], a.addr.String())
 	}
 	assert.Equal(t, map[string][]string{
-		"interface eth0":         {"10.0.0.1", "fd00::1"},
-		"bridge br0":             {"10.0.1.1"},
-		"bond bond0":             {"10.0.2.1"},
-		"bond bond0 zone fabric": {"10.0.3.1"},
-		"vlan zone401":           {"10.0.4.1"},
-		"platform-vrf":           {"10.0.5.1"},
+		"interface eth0":         {"192.0.2.1", "fd00::1"},
+		"bridge br0":             {"192.0.2.65"},
+		"bond bond0":             {"192.0.2.129"},
+		"bond bond0 zone fabric": {"198.51.100.1"},
+		"vlan zone401":           {"198.51.100.65"},
+		"platform-vrf":           {"203.0.113.1"},
 	}, got)
 
 	none, err := mergedAddresses("n1", "os:\n  hostname: n1\n")
@@ -124,15 +124,15 @@ func TestKeepsConfigSerial(t *testing.T) {
 }
 
 func TestParseNodeAddress(t *testing.T) {
-	addr, ok := parseNodeAddress("10.4.1.20/24")
+	addr, ok := parseNodeAddress("192.0.2.20/24")
 	require.True(t, ok)
-	assert.Equal(t, "10.4.1.20", addr.String())
+	assert.Equal(t, "192.0.2.20", addr.String())
 
-	addr, ok = parseNodeAddress("10.4.1.20")
+	addr, ok = parseNodeAddress("192.0.2.20")
 	require.True(t, ok)
-	assert.Equal(t, "10.4.1.20", addr.String())
+	assert.Equal(t, "192.0.2.20", addr.String())
 
-	for _, bad := range []string{"", "dhcp", "10.4.1/24", "10.4.1.300"} {
+	for _, bad := range []string{"", "dhcp", "192.0.2/24", "192.0.2.300"} {
 		_, ok := parseNodeAddress(bad)
 		assert.False(t, ok, bad)
 	}
