@@ -60,7 +60,7 @@ func TestClusterSubOpcodesAreDistinct(t *testing.T) {
 // TestClusterCategoryPayloadCarriesTheSubOpcode verifies the adapter prefixes
 // the encoded request with the method's sub-opcode byte.
 func TestClusterCategoryPayloadCarriesTheSubOpcode(t *testing.T) {
-	request := &platformv1.JoinClusterRequest{NodeName: "node-2", SeedAddresses: []string{"10.0.0.1:7000"}}
+	request := &platformv1.JoinClusterRequest{NodeName: "node-2", SeedAddresses: []string{"192.0.2.1:7000"}}
 	payload, err := buildCategoryPayload(quicwire.ClusterSubJoin, request)
 	if err != nil {
 		t.Fatalf("buildCategoryPayload() error = %v", err)

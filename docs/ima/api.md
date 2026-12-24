@@ -1,6 +1,6 @@
 # Linux IMA — API
 
-> **Status: NORMATIVE** · Scope: IMA capabilities on every transport · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: IMA capabilities on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -11,8 +11,7 @@
 
 ## 1. The one-line summary
 
-**IMA has no service surface. Every capability is embedded-only.** Verified
-2026-08-18: no REST route, no gRPC service or RPC, no QUIC opcode, no MCP tool,
+**IMA has no service surface. Every capability is embedded-only:** no REST route, no gRPC service or RPC, no QUIC opcode, no MCP tool,
 and no `ServiceRegistry` field mentions IMA. The one importer of `pkg/ima` is
 the VPN agent's posture report (`pkg/vpn/agent/posture.go`): it calls
 `NewReader(WithSecurityFSPath(...)).GetStatus()` and sends `available`,
@@ -23,8 +22,7 @@ service; `platformctl vpn posture` prints the three booleans.
 
 That makes every non-embedded cell in every table below `MISSING`. The tables
 exist anyway, because a capability documented on one transport tells the reader
-nothing about whether the others exist — and because a recorded gap is a tracked
-debt with an owner, while an omitted row is invisible work.
+nothing about whether the others exist.
 
 The six transports and the transport model itself are documented in
 [`docs/daemon/api.md`](../daemon/api.md); the frame constants, status-byte
@@ -44,9 +42,8 @@ vocabulary and canonical QUIC opcode table live there and are not repeated.
 `GetStatus` populates `Available`, `Enabled`, `PolicyLoaded`, `HashAlgorithm`,
 `MeasurementCount` and `ViolationCount` (which is always 0). The other seven
 `Status` fields are declared and never set —
-[engineering.md](engineering.md) §2.5. Any future service that returns `Status`
-verbatim would be publishing seven fields of misinformation; the gap must be
-closed in `GetStatus` before it is exposed on a transport.
+[engineering.md](engineering.md) §2.5. A service that returned
+`Status` verbatim would publish seven empty fields.
 
 ---
 
@@ -67,8 +64,7 @@ closed in `GetStatus` before it is exposed on a transport.
 is unbounded — tens of thousands of events, several megabytes. `ReadEventLog`
 returns the whole thing in one slice. Any transport exposure of this capability
 needs a cursor, and QUIC in particular caps payloads at `MaxPayloadSize`
-(16 MiB), which a long-running node's log can exceed. Recorded now so it is a
-design input rather than a production incident.
+(16 MiB), which a long-running node's log can exceed.
 
 ---
 
@@ -85,7 +81,7 @@ design input rather than a production incident.
 The last row is the one exception to "everything missing here is a gap". A
 policy that can be replaced at runtime over the network invalidates every
 measurement taken under it. The policy is generated at install time and its
-selection lives in the signed UKI's kernel command line
+selection lives in the UKI's kernel command line
 ([architecture.md](architecture.md) §6.2). `pkg/ima` writes nothing, and a
 policy-write RPC would be a defect, not a feature.
 
@@ -119,8 +115,7 @@ policy-write RPC would be a defect, not a feature.
 
 Allowlists are **in-memory per `Verifier` instance**. There is no persistence,
 no distribution mechanism and no golden-allowlist store — an allowlist does not
-survive the process that built it. That is the single largest thing standing
-between this library and useful fleet-wide attestation.
+survive the process that built it.
 
 ---
 
@@ -156,7 +151,7 @@ there is no IMA-shaped capability there, only "deliver this device's config".
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Change a node's IMA policy or appraise mode at runtime | `MISSING` | `MISSING` | `MISSING` | `MISSING` | **Deliberately absent** — the setting lives in the signed UKI's kernel command line and changing it means re-signing the boot image |
+| Change a node's IMA policy or appraise mode at runtime | `MISSING` | `MISSING` | `MISSING` | `MISSING` | **Deliberately absent** — the setting lives in the UKI's kernel command line; with Secure Boot enabled, changing it means re-signing the boot image |
 
 ---
 
@@ -167,9 +162,9 @@ There is nothing to authorize: no route, no RPC, no tool name, therefore no
 
 When this surface is built, the scoping question to settle first is that a
 measurement log is a **complete inventory of every binary the node has
-executed**. It is not secret, but it is high-value reconnaissance, and reading
-it should require an explicit read permission rather than falling through
-`AuthorizeTool`'s allow-if-absent default on MCP.
+executed**, so reading it should require an explicit read permission. On MCP a
+tool also needs an entry in the authorization map: `AuthorizeTool` refuses a
+tool that has none.
 
 ---
 
@@ -177,8 +172,8 @@ it should require an explicit read permission rather than falling through
 
 Nothing to version — the feature has no routes. `pkg/ima`'s exported Go surface
 is the only contract, and no part of it is deprecated. The fields marked
-"NEVER SET" in [engineering.md](engineering.md) §2.5 are latent breaking changes
-in waiting: populating them is a behaviour change for any caller that has
+"NEVER SET" in [engineering.md](engineering.md) §2.5 are a compatibility
+point: populating them is a behaviour change for any caller that has
 learned to treat them as zero.
 
 ---

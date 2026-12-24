@@ -24,44 +24,6 @@ func (e ErrServiceNotFound) Error() string {
 	return fmt.Sprintf("service not found: %s", e.ServiceName)
 }
 
-// ErrServiceAlreadyRunning is returned when attempting to start an already running service
-type ErrServiceAlreadyRunning struct {
-	ServiceName string
-}
-
-func (e ErrServiceAlreadyRunning) Error() string {
-	return fmt.Sprintf("service already running: %s", e.ServiceName)
-}
-
-// ErrServiceNotRunning is returned when attempting operations on a stopped service
-type ErrServiceNotRunning struct {
-	ServiceName string
-}
-
-func (e ErrServiceNotRunning) Error() string {
-	return fmt.Sprintf("service is not running: %s", e.ServiceName)
-}
-
-// ErrServiceStartFailed is returned when a service fails to start
-type ErrServiceStartFailed struct {
-	ServiceName string
-	Reason      string
-}
-
-func (e ErrServiceStartFailed) Error() string {
-	return fmt.Sprintf("service %s failed to start: %s", e.ServiceName, e.Reason)
-}
-
-// ErrServiceStopFailed is returned when a service fails to stop
-type ErrServiceStopFailed struct {
-	ServiceName string
-	Reason      string
-}
-
-func (e ErrServiceStopFailed) Error() string {
-	return fmt.Sprintf("service %s failed to stop: %s", e.ServiceName, e.Reason)
-}
-
 // ErrHealthRegistryNotConfigured is returned when health check operations
 // are attempted but the health registry is not configured
 type ErrHealthRegistryNotConfigured struct{}

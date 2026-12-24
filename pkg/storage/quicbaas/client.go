@@ -304,10 +304,12 @@ func (c *Client) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	// Close SDK client
+	// Close the SDK client. A close that fails leaves the client started
+	// and returns the error, so the caller keeps it and a later Stop tries
+	// the close again (#3466).
 	if c.sdk != nil {
 		if err := c.sdk.Close(); err != nil {
-			c.logger.Warn("QuicBaaS SDK close error", "error", err)
+			return fmt.Errorf("close QuicBaaS SDK client: %w", err)
 		}
 	}
 
@@ -315,6 +317,22 @@ func (c *Client) Stop(ctx context.Context) error {
 	c.closed.Store(true)
 	c.logger.Debug("QuicBaaS client stopped")
 	return nil
+}
+
+// renew opens again, in place, a client that Stop has closed: the SDK client
+// it closed, the service it wrapped and the adopted facade store are dropped,
+// so the next Start or StartWithService builds a new SDK client, and handles
+// taken from the factory stay valid. A client that is not closed is left as
+// it is. The factory calls it after a failed Start's rollback (#3556).
+func (c *Client) renew() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed.Load() {
+		return
+	}
+	c.sdk, c.service, c.facade = nil, nil, nil
+	c.started.Store(false)
+	c.closed.Store(false)
 }
 
 // Service returns the underlying QuicBaaS service for embedded mode.
@@ -573,6 +591,7 @@ func (c *Client) ListEntityTypes(ctx context.Context, pageSize int, pageToken st
 	// page token is the last name of the previous page.
 	var merged []string
 	token := ""
+	seen := map[string]struct{}{}
 	for page := 0; ; page++ {
 		if page >= maxEntityTypePages {
 			return nil, "", 0, ErrOperationFailed{
@@ -588,6 +607,15 @@ func (c *Client) ListEntityTypes(ctx context.Context, pageSize int, pageToken st
 		if resp.NextPageToken == "" {
 			break
 		}
+		// A token the upstream already returned would loop over the same
+		// pages: fail rather than answer a partial list.
+		if _, dup := seen[resp.NextPageToken]; dup {
+			return nil, "", 0, ErrOperationFailed{
+				Operation: "listEntityTypes",
+				Cause:     fmt.Errorf("upstream repeated entity type page token %q", resp.NextPageToken),
+			}
+		}
+		seen[resp.NextPageToken] = struct{}{}
 		token = resp.NextPageToken
 	}
 	present, err := c.facadeTypesPresent(ctx)

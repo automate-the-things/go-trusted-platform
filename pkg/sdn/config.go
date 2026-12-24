@@ -263,6 +263,13 @@ func (c *Config) Validate() error {
 	if !c.Enabled {
 		return nil
 	}
+	// The backend name comes first: an OVS error is runtime-deferrable to
+	// a caller, and it must not hide a removed backend (#3352).
+	if c.IPAM != nil {
+		if err := validateIPAMBackend(c.IPAM.Backend); err != nil {
+			return err
+		}
+	}
 	if c.OVS != nil {
 		if err := c.OVS.Validate(); err != nil {
 			return err
@@ -443,13 +450,8 @@ func (c *IPAMConfig) Validate() error {
 	if c == nil {
 		return nil
 	}
-	// Only the backends platformd builds are accepted. Any other name,
-	// including "dht" (removed by the p2p-legacy-removal row), is a
-	// configuration error, never a silent fall back to memory.
-	switch c.Backend {
-	case "", "memory", "quicbaas":
-	default:
-		return ErrIPAMBackendUnknown{Backend: c.Backend}
+	if err := validateIPAMBackend(c.Backend); err != nil {
+		return err
 	}
 	seen := make(map[string]struct{}, len(c.Pools))
 	for i := range c.Pools {
@@ -462,6 +464,18 @@ func (c *IPAMConfig) Validate() error {
 		seen[c.Pools[i].Name] = struct{}{}
 	}
 	return nil
+}
+
+// validateIPAMBackend accepts only the backends platformd builds. Any other
+// name, including "dht" (removed by the p2p-legacy-removal row), is a
+// configuration error, never a silent fall back to memory.
+func validateIPAMBackend(name string) error {
+	switch name {
+	case "", "memory", "quicbaas":
+		return nil
+	default:
+		return ErrIPAMBackendUnknown{Backend: name}
+	}
 }
 
 // validateAgainstPlan checks the explicit pools against the network plan:

@@ -137,6 +137,18 @@ func TestValidate_IPAM_Backend(t *testing.T) {
 	}
 }
 
+// TestValidate_IPAM_BackendBeforeOVS reports a removed backend name even
+// when the OVS section is also invalid: the backend error is not hidden
+// behind an OVS error a caller defers as runtime unavailability (#3352).
+func TestValidate_IPAM_BackendBeforeOVS(t *testing.T) {
+	c := minValidConfig()
+	c.OVS = &sdn.OVSConfig{} // no socket: ErrInvalidOVSSocket on its own
+	require.ErrorIs(t, c.Validate(), sdn.ErrInvalidOVSSocket{})
+
+	c.IPAM = &sdn.IPAMConfig{Backend: "dht"}
+	require.ErrorIs(t, c.Validate(), sdn.ErrIPAMBackendUnknown{Backend: "dht"})
+}
+
 // TestValidate_IPAM_ExplicitPools accepts a public block and an overlay
 // subnet carved from the tenant default range.
 func TestValidate_IPAM_ExplicitPools(t *testing.T) {
@@ -220,7 +232,7 @@ func TestValidate_OverlayIPsec(t *testing.T) {
 	c.Overlay = &sdn.OverlayConfig{Enabled: true, IPsec: &ipsecconfig.Config{
 		Enabled:         true,
 		FabricInterface: "bond0",
-		LocalAddress:    "10.20.0.11",
+		LocalAddress:    "192.0.2.11",
 		Token:           ipsecconfig.TokenConfig{Handle: "01"},
 	}}
 	require.NoError(t, c.Validate())
@@ -300,7 +312,7 @@ func TestErrorStrings_Config(t *testing.T) {
 		{sdn.ErrDuplicatePoolName{Name: "a"}, `"a"`},
 		{sdn.ErrEnvironmentRequired{}, "sdn.environment"},
 		{sdn.ErrPoolNameReserved{Pool: "fabric"}, `"fabric"`},
-		{sdn.ErrPoolOverlap{Pool: "x", CIDR: netip.MustParsePrefix("10.4.6.0/25"), Other: "zone"}, "10.4.6.0/25"},
+		{sdn.ErrPoolOverlap{Pool: "x", CIDR: netip.MustParsePrefix("198.18.6.0/25"), Other: "zone"}, "198.18.6.0/25"},
 		{sdn.ErrPoolZoneUndeclared{Pool: "x", Zone: "z"}, `"z"`},
 		{sdn.ErrIPAMBackendUnconfigured{Backend: "quicbaas"}, "quicbaas"},
 		{sdn.ErrIPAMBackendUnknown{Backend: "x"}, `"x"`},

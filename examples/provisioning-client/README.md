@@ -7,7 +7,12 @@ This example demonstrates how to use the provisioning client to perform device e
 The provisioning client enables devices to:
 1. Fetch their device profile from the provisioning server
 2. Signal activation readiness
-3. Transition to production network
+3. Learn the result: `activated`, when the server moved the port to the device's network, or `quarantined`, when it did not
+
+> **Loading the certificate is not implemented in this example.** `parsePEMBlock`
+> in `main.go` always returns an error, so the program exits with
+> `Failed to load certificate`. Implement it with `pem.Decode` from
+> `encoding/pem` before you run the commands below.
 
 ## Prerequisites
 
@@ -49,18 +54,6 @@ Fetch device profile without activating:
   -profile-only
 ```
 
-### Testing with Self-Signed Certificates
-
-For testing only (never use in production):
-
-```bash
-./provisioning-client \
-  -server https://localhost:8443 \
-  -cert /path/to/idevid.pem \
-  -key /path/to/idevid-key.pem \
-  -insecure
-```
-
 ### Advanced Options
 
 ```bash
@@ -81,63 +74,24 @@ For testing only (never use in production):
 | `-server` | Provisioning server URL | `https://localhost:8443` |
 | `-cert` | Path to IDevID certificate (PEM) | Required |
 | `-key` | Path to IDevID private key (PEM) | Required |
-| `-ca` | Path to CA certificate bundle (PEM) | Required (unless -insecure) |
-| `-insecure` | Skip TLS certificate verification | `false` |
+| `-ca` | Path to CA certificate bundle (PEM) | Required |
 | `-timeout` | Request timeout | `30s` |
-| `-retries` | Number of retry attempts | `3` |
-| `-retry-delay` | Delay between retries | `5s` |
+| `-retries` | Total number of attempts | `3` |
+| `-retry-delay` | Delay after the first failure; it doubles after each further failure | `5s` |
 | `-profile-only` | Fetch profile only, don't activate | `false` |
 
-## Example Output
-
-```
-time=2025-12-21T22:00:00.000Z level=INFO msg="Starting device provisioning" server=https://provisioning.example.com:8443 cert=/path/to/idevid.pem
-time=2025-12-21T22:00:00.001Z level=INFO msg="IDevID certificate loaded" subject=device-001 serial=1234567890
-time=2025-12-21T22:00:00.002Z level=INFO msg="Private key loaded"
-time=2025-12-21T22:00:00.003Z level=INFO msg="CA bundle loaded"
-time=2025-12-21T22:00:00.004Z level=INFO msg="Provisioning client created successfully"
-time=2025-12-21T22:00:00.005Z level=INFO msg="Attempting provisioning" attempt=1 max=3
-time=2025-12-21T22:00:00.100Z level=INFO msg="Fetching device profile via mTLS" url=https://provisioning.example.com:8443/api/v1/device/profile
-time=2025-12-21T22:00:00.200Z level=INFO msg="Device profile fetched successfully" serial=device-001 vlan=100 useDHCP=true
-time=2025-12-21T22:00:00.201Z level=INFO msg="Signaling device activation via mTLS" url=https://provisioning.example.com:8443/api/v1/device/activate
-time=2025-12-21T22:00:00.300Z level=INFO msg="Device activation successful" status=activated vlan=100 transitionedAt=2025-12-21T22:00:00.299Z
-time=2025-12-21T22:00:00.301Z level=INFO msg="Provisioning flow complete" serial=device-001 productionVLAN=100 activationStatus=activated
-time=2025-12-21T22:00:00.302Z level=INFO msg="========================================"
-time=2025-12-21T22:00:00.302Z level=INFO msg="DEVICE PROFILE"
-time=2025-12-21T22:00:00.302Z level=INFO msg="========================================"
-time=2025-12-21T22:00:00.302Z level=INFO msg="Serial Number" value=device-001
-time=2025-12-21T22:00:00.302Z level=INFO msg=""
-time=2025-12-21T22:00:00.302Z level=INFO msg="Production Network:"
-time=2025-12-21T22:00:00.302Z level=INFO msg="  VLAN" value=100
-time=2025-12-21T22:00:00.302Z level=INFO msg="  DHCP" value=true
-time=2025-12-21T22:00:00.302Z level=INFO msg=""
-time=2025-12-21T22:00:00.302Z level=INFO msg="Access Control Lists:"
-time=2025-12-21T22:00:00.302Z level=INFO msg="  ACL 1:"
-time=2025-12-21T22:00:00.302Z level=INFO msg="    Name" value=allow-https
-time=2025-12-21T22:00:00.302Z level=INFO msg="    Priority" value=100
-time=2025-12-21T22:00:00.302Z level=INFO msg="    Action" value=allow
-time=2025-12-21T22:00:00.302Z level=INFO msg="    Match" value=map[tcp_dst:443]
-time=2025-12-21T22:00:00.302Z level=INFO msg=""
-time=2025-12-21T22:00:00.302Z level=INFO msg="========================================"
-time=2025-12-21T22:00:00.302Z level=INFO msg="ACTIVATION RESPONSE"
-time=2025-12-21T22:00:00.302Z level=INFO msg="========================================"
-time=2025-12-21T22:00:00.302Z level=INFO msg="Status" value=activated
-time=2025-12-21T22:00:00.302Z level=INFO msg="VLAN" value=100
-time=2025-12-21T22:00:00.302Z level=INFO msg="Transitioned At" value=2025-12-21T22:00:00Z
-time=2025-12-21T22:00:00.302Z level=INFO msg=""
-time=2025-12-21T22:00:00.302Z level=INFO msg="Network transition complete!"
-time=2025-12-21T22:00:00.302Z level=INFO msg="Device is now on production VLAN" vlan=100
-time=2025-12-21T22:00:00.302Z level=INFO msg="Device provisioning completed successfully"
-```
+The client requires TLS 1.3 and always verifies the server against the `-ca` bundle. It logs JSON to standard error.
 
 ## Error Handling
 
 The example includes automatic retry logic with exponential backoff. If provisioning fails, it will:
 
 1. Log the error
-2. Wait (with exponential backoff)
-3. Retry up to the specified number of attempts
-4. Exit with error if all retries fail
+2. Wait `-retry-delay`, doubled after each further failure
+3. Try again, up to `-retries` attempts in total
+4. Exit with an error if every attempt fails
+
+`SIGINT` and `SIGTERM` stop it.
 
 ## Integration with Device Startup
 
@@ -173,6 +127,6 @@ fi
 
 ## See Also
 
-- [Provisioning Client Documentation](../../docs/PROVISIONING_CLIENT.md)
-- [ACME Enrollment](../../docs/CA-ACME.md)
+- [Provisioning Client Documentation](../../docs/provisioning/client.md)
+- [ACME Enrollment](../../docs/ca/acme.md)
 - [Device activation](../../docs/device/architecture.md#44-activation-identity-becomes-network-access)

@@ -311,10 +311,10 @@ func TestAPIMetrics_Recording(t *testing.T) {
 
 	// Test gRPC metrics
 	m.GRPCRequests.WithLabelValues("PlatformDaemon", "GetStatus", "OK").Inc()
-	m.GRPCRequests.WithLabelValues("PlatformDaemon", "StartService", "FAILED_PRECONDITION").Inc()
+	m.GRPCRequests.WithLabelValues("PlatformDaemon", "ListServices", "FAILED_PRECONDITION").Inc()
 
 	m.GRPCRequestDuration.WithLabelValues("PlatformDaemon", "GetStatus").Observe(0.010)
-	m.GRPCRequestDuration.WithLabelValues("PlatformDaemon", "StartService").Observe(0.500)
+	m.GRPCRequestDuration.WithLabelValues("PlatformDaemon", "ListServices").Observe(0.500)
 
 	m.GRPCStreamMessages.WithLabelValues("PlatformDaemon", "StreamLogs", "sent").Add(100)
 	m.GRPCStreamMessages.WithLabelValues("PlatformDaemon", "StreamLogs", "received").Add(50)
