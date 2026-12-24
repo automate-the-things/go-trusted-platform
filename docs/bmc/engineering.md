@@ -497,9 +497,11 @@ are in [api.md](api.md) §7.
 | Managed cert targets | `CertTargetRegistry`, in memory | `CertTarget` named `bmc.<nodeID>` |
 | Factory certificate backup | **client side only**, under `<backups-dir>/<hostname>/bmc/` | `factory-cert.pem`, `factory-cert.json`, `enrollment.json`; directory `0700`, files `0600` |
 
-**BMC TLS private keys are never persisted.** They are generated fresh per
-issuance and shipped to the BMC. BMC *account* passwords do persist, for audit
-and rotation. Both rules are stated in `pkg/bmc/CLAUDE.md`.
+**BMC TLS private keys are never persisted.** `generateBMCKeyPair`
+(`pkg/app/bmc_cert.go`) makes a fresh key for each issuance and each renewal. It
+stays in memory until it is shipped to the BMC, and never enters the KMS. A key
+the operator supplies to `bmc cert replace` is not stored either. BMC *account*
+passwords do persist, for audit and rotation.
 
 **Where a profile operation's account comes from.** The daemon turns a device
 profile into a `bmc.Config` in one place (`profileBMCConfig` in
@@ -683,9 +685,10 @@ The package defines `AttestationProvider`, `Evidence`, `EvidenceMetadata`,
 three backends: `dell.RedfishBackend`, `hpe.ILOBackend`,
 `supermicro.StubBackend`.
 
-**Nothing outside the package imports it.** `pkg/bmc/CLAUDE.md` records it as
-"preserved scaffolding, no real implementation until RoT-capable hardware
-available". Treat it as a design placeholder; it has no CLI, no route, and no
+**Nothing outside the package imports it.** The three backends are stubs: every
+operation returns `ErrNotImplemented` (Dell, HPE) or
+`ErrAttestationUnsupported` (Supermicro, whose tool needs a board with a
+hardware root of trust). Treat the package as a design placeholder; it has no CLI, no route, and no
 transport. Design note: [`docs/architecture/bmc-attestation.md`](../architecture/bmc-attestation.md).
 
 ## 13. Observability

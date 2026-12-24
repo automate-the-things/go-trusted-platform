@@ -14,6 +14,8 @@ The project is in alpha: every version tag so far is an `-alpha`, and interfaces
 
 The `Trusted Platform` uses a [Trusted Platform Module (TPM)](https://en.wikipedia.org/wiki/Trusted_Platform_Module), [Secure Boot](https://en.wikipedia.org/wiki/UEFI), and a provided [Certificate Authority](https://en.wikipedia.org/wiki/Certificate_authority) to establish a Platform Root of Trust for Storage & Reporting, perform Local and [Remote Attestation](https://tpm2-software.github.io/tpm2-tss/getting-started/2019/12/18/Remote-Attestation.html), encryption, signing, x509 certificate management, data integrity, intrusion detection, licensing, device provisioning and more.
 
+A device without a TPM, such as a microcontroller, identifies itself with [DICE](https://trustedcomputinggroup.org/work-groups/dice-architectures/) evidence instead. The firmware that produces the evidence is the separate [trusted-firmware](https://github.com/automate-the-things/trusted-firmware) project; enrolling such a device here is in progress. See [Supported platforms](#supported-platforms).
+
 This software is intended for use by OEM device manufacturers, enterprise administrators, platform administrators and end users, as `Platform Software`, described by the [Trusted Computing Group](https://trustedcomputinggroup.org/), the consortium focused on building specs, use cases, and frameworks for building Trusted Computing platforms.
 
 This software may be used as a program, toolkit, and/or library for building custom platforms and services based on Trusted, Confidential Computing technologies.
@@ -35,7 +37,7 @@ Each feature is specified in [docs/SPEC.md](docs/SPEC.md#features) and documente
 - **Multi-Tenancy** - Per-tenant network isolation with VLAN enforcement
 - **Secure Boot** - UEFI Secure Boot with custom key enrollment and binary signing
 - **Factory Image** (in progress) - An encrypted, signed-boot platform install on a card for devices that cannot boot an ISO, such as a Raspberry Pi; see [docs/factory-image/](docs/factory-image/)
-- **AVR Attestation** - Attestation of trusted-firmware AVR devices; see [docs/firmware/avr-attestation.md](docs/firmware/avr-attestation.md)
+- **DICE Device Attestation** (in progress) - Identity and attestation for devices without a TPM, on any architecture trusted-firmware supports: Arm Cortex-M, ESP32 (RISC-V and Xtensa) and AVR; see [docs/firmware/avr-attestation.md](docs/firmware/avr-attestation.md)
 
 ### Planned capabilities
 
@@ -43,6 +45,32 @@ These are designed but not implemented:
 
 - **P2P network (letstrust.net)** - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The plan is in [docs/p2p/](docs/p2p/README.md).
 - **Android** - Android support, GrapheneOS first, with secure OTA updates. The design is in [docs/firmware/android.md](docs/firmware/android.md).
+
+
+## Supported platforms
+
+### Hosts that run the platform
+
+| Architecture | Root of trust | Status |
+|---|---|---|
+| x86_64 | TPM 2.0 | Installed from the ISO |
+| arm64 | TPM 2.0 | The binaries build with `make build-arm64`. The Raspberry Pi [factory image](docs/factory-image/) is in progress |
+
+There is no RISC-V build of the platform itself. AMD SEV-SNP and Intel TDX confidential nodes are planned.
+
+### Devices the platform attests
+
+A device without a TPM runs [trusted-firmware](https://github.com/automate-the-things/trusted-firmware), which measures its application and signs DICE evidence. That project owns the firmware, the boards and their secure boot; its [SPEC](https://github.com/automate-the-things/trusted-firmware/blob/main/docs/SPEC.md) has the status of each board.
+
+| Architecture | Parts | Firmware status |
+|---|---|---|
+| Arm Cortex-M, with TrustZone-M on the Cortex-M33 parts | STM32H5, RP2350, nRF54L15, MCXN947, i.MX 95 (Cortex-M7) | In progress |
+| ESP32, RISC-V and Xtensa | ESP32-P4 (RISC-V) first | In progress |
+| AVR | ATmega2560; ATmega328P with a secure element; ATmega32U4, which signs its measurement but has no DICE certificate | Shipped |
+
+On the platform side, a device profile records the DICE device id, the expected firmware hash and the device class. Enrollment does not use them yet: the ACME `device-attest-01` challenge is not offered until the DICE verifier arrives with a later go-quicbaas SDK.
+
+Arm TrustZone-A (OP-TEE) is in progress in trusted-firmware and go-enclave. This repository has no TrustZone code.
 
 
 ## Multi-Protocol API
@@ -62,21 +90,6 @@ These are the defaults of `platformd serve`, overridable with `--rest-port`, `--
 When the configuration has a `webservices` section, as the single-node profile does, the web service serves REST on its own `tls-port` and `--rest-port` does not apply. A web service with no `bind-host` listens on every interface.
 
 The protocols share the same services, but some operations are not available on every protocol; [docs/daemon/cli.md](docs/daemon/cli.md) lists differences. The platform daemon starts the protocol servers that your configuration and flags enable.
-
-
-## Use Cases
-
-- Private / Public / Hybrid Cloud Service Providers
-- OEM Device Manufacturing & Provisioning
-- Automated Device Fleet Management
-- DevOps Automation Platform
-- Enterprise Network Management
-- Mobile Device Management
-- PKI-as-a-Service
-- WebAuthN / FIDO2 Integration
-- Single Sign-On & MFA
-- Secure Key, Password & Secret Store
-- Digital Rights Management
 
 
 ## Install
@@ -125,7 +138,6 @@ make isos
 
 * [Debian](https://www.debian.org/)
 * [Alpine](https://www.alpinelinux.org/)
-* more to come ...
 
 
 ## Quick start
@@ -165,6 +177,33 @@ The REST API is described in [docs/web/api.md](docs/web/api.md).
 Copy a deployment profile (single-node, dedicated, high-availability) from [`configs/platform/templates/`](configs/platform/templates/README.md) to `./config.yaml` (where you will run the `platformd` binary). Edit the configuration file according to your environment and requirements. The daemon's flags and keys are in [docs/daemon/configuration.md](docs/daemon/configuration.md).
 
 For local web console work, [`configs/platform/standalone/web-test.example.yaml`](configs/platform/standalone/web-test.example.yaml) starts platformd on a swtpm socket (`/tmp/swtpm/swtpm.sock`) with in-memory quicbaas and REST on 8443. `make config` copies it to `pkg/config.yaml`.
+
+### Build and test inputs
+
+`make` reads these inputs. Set one on the command line, for example `make integration-test IT_MEMORY=8g`, or in the environment.
+
+| Input | Default | What it sets |
+|---|---|---|
+| `WITH_*` | per feature | The optional features of a build; [docs/configuration/build-tags.md](docs/configuration/build-tags.md) lists each one with its default |
+| `GO_BUILD_TAGS` | empty | Extra Go build tags, space separated, added to the tags of the `WITH_*` inputs |
+| `APT_PROXY` | empty | The apt HTTP proxy of image builds |
+| `GO_BUILD_PROXY` | empty | The Go module proxy of the devcontainer image builds |
+| `MODULE_ENV_FILE` | `.devcontainer/.env` | A `KEY=value` file with the credentials for module downloads in image builds |
+| `IT_IMAGE` | `go-trusted-platform-it:local` | The integration test image |
+| `IT_PREBUILT` | empty | Set to `1`, `make integration-test` uses an `IT_IMAGE` that is already built |
+| `IT_PROJECT` | `go-trusted-platform-it` | The compose project of the integration tests |
+| `IT_MEMORY` | `16g` | The memory limit of the integration test container |
+| `CI_CGROUP_PARENT` | `ci.slice` | The cgroup parent of the test containers; set it empty on a host with no `ci.slice` |
+| `COVERAGE_THRESHOLD` | `80` | The coverage threshold, in percent |
+| `GOLANGCI_LINT_TIMEOUT` | `45m` | The time limit of golangci-lint |
+
+The toolchain service in [`compose.yaml`](build/docker/devcontainer/compose.yaml) reads these from the environment:
+
+| Input | Default | What it sets |
+|---|---|---|
+| `GO_TRUSTED_PLATFORM_TOOLCHAIN_TAG` | `latest` | The tag of the toolchain image |
+| `GO_TRUSTED_PLATFORM_UID`, `GO_TRUSTED_PLATFORM_GID` | `10001` | The user and group of the container |
+| `GO_TRUSTED_PLATFORM_MODCACHE_VOLUME` | `go-trusted-platform-toolchain-mod` | The volume with the Go module cache |
 
 
 ## SDK Integration
@@ -211,26 +250,11 @@ To connect via REST, gRPC, QUIC or MCP, import that transport package and use it
 For detailed SDK documentation, see [docs/sdk/](docs/sdk/architecture.md).
 
 
-## Algorithm Safety
-
-Selecting secure encryption and hash function algorithms, padding schemes, and cipher suites are critical to the final security posture of an application. Be sure to check out the [Safe Curves](https://safecurves.cr.yp.to/) website for the latest updates on EC algorithms.
-
-For general guidance:
-- **EdDSA Curve25519** provides the best security by modern standards
-- **RSA (PSS)** with 4096-bit keys is recommended for TPM 2.0 (which doesn't support Curve25519)
-- The [NitroKey 3](https://www.nitrokey.com/products/nitrokeys) provides RSA 4096-bit and EC keys including Curve25519
-
-Note that many low cost HSMs don't offer RSA 4096-bit keys or Curve25519. Check your HSM documentation closely prior to purchase.
-
-
 ## Vulnerabilities
 
-The following critical vulnerabilities have been discovered in TPM 2.0:
+[CVE-2023-1017](https://nvd.nist.gov/vuln/detail/cve-2023-1017) and [CVE-2023-1018](https://nvd.nist.gov/vuln/detail/cve-2023-1018) are in the TPM 2.0 reference implementation, so a TPM whose firmware is built from it can be affected. The fix is a firmware update from the TPM vendor.
 
-* [CVE-2023-1017](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2023-1017)
-* [CVE-2023-1018](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2023-1018)
-
-For a detailed description, see [this article](https://blog.quarkslab.com/vulnerabilities-in-the-tpm-20-reference-implementation-code.html).
+The platform does not detect either one. `platformctl tpm info` prints the TPM's manufacturer and firmware version; compare them with the vendor's advisory. [docs/tpm/security.md](docs/tpm/security.md) describes both vulnerabilities.
 
 
 ## Documentation
@@ -268,13 +292,7 @@ make test-pkg PKG=./pkg/metrics/
 
 A [Discord server](https://discord.gg/TuJex32b) has been created for community support.
 
-Please consider supporting this project for ongoing success and sustainability. I'm a passionate open source contributor making a professional living creating free, secure, scalable, robust, enterprise grade, distributed systems and cloud native solutions.
-
-I'm also available for international consulting opportunities. Please let me know how I can assist you or your organization in achieving your desired security posture and technology goals.
-
-https://github.com/sponsors/jeremyhahn
-
-https://www.linkedin.com/in/jeremyhahn
+To fund the project, use [GitHub Sponsors](https://github.com/sponsors/jeremyhahn).
 
 
 ## License

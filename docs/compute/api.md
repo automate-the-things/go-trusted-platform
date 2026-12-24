@@ -621,7 +621,7 @@ name is InvalidArgument before the service runs. `vm_create` takes
 and `states`, `vm_migration_prepare` takes `vm_id`, `vm_name`, `mode` and `spec` (the
 `VMMigrationSpec` fields), `vm_migration_finalize` takes `receiver_id` and
 `commit`, and the others take `id` plus the RPC's flags.
-[api-reference-mcp.md](api-reference-mcp.md) lists every argument.
+[§9](#9-mcp-tool-arguments) lists every argument.
 `CreateVM` applies or refuses every `config` field and acts on `start`, stop
 and reboot read `force` and `timeout_seconds`, and `ListVMs` reads `states`,
 `selector` and `pagination` (§2); delete ignores `delete_disks`. That holds on
@@ -715,7 +715,161 @@ not available and answers every compute call with FailedPrecondition.
 
 ---
 
-## 9. Versioning
+## 9. MCP tool arguments
+
+The tools are served at `https://<host>:9445/mcp`. A result is a
+`CallToolResult` whose text block holds the tool's JSON output
+([daemon api.md](../daemon/api.md) §1 "MCP tool results"). The gRPC method and
+route of each tool are in §2–§5, its scope is in §7.
+
+### VM lifecycle and migration tools
+
+Each tool takes its gRPC request as its arguments and returns its gRPC response,
+both in protojson with the proto field names (`size_mb`, `delete_disks`). Enums
+are their names. A 64-bit integer is a JSON string in a result, and a number or
+a string in an argument. `bytes` fields are base64.
+
+| Tool | gRPC method | Required | Optional |
+|---|---|---|---|
+| `vm_create` | `CreateVM` | `config` | `start` |
+| `vm_list` | `ListVMs` | — | `selector`, `pagination`, `states` |
+| `vm_get` | `GetVM` | `id` | — |
+| `vm_delete` | `DeleteVM` | `id` | `delete_disks` (no effect) |
+| `vm_start` | `StartVM` | `id` | — |
+| `vm_stop` | `StopVM` | `id` | `force`, `timeout_seconds` |
+| `vm_reboot` | `RebootVM` | `id` | `force` |
+| `vm_suspend` | `SuspendVM` | `id` | — |
+| `vm_resume` | `ResumeVM` | `id` | — |
+| `vm_migration_prepare` | `PrepareMigration` | `spec` | `vm_id`, `vm_name`, `mode` (`cold` or `live`) |
+| `vm_migration_finalize` | `FinalizeMigration` | `receiver_id` | `commit` (`true` keeps the VM, `false` discards it) |
+
+The filters of `vm_list` are objects:
+
+```json
+{
+  "selector": {"match_labels": {"tier": "web"}, "match_expressions": []},
+  "pagination": {"page": 1, "page_size": 50, "sort_by": "name", "ascending": true},
+  "states": ["VM_STATE_RUNNING"]
+}
+```
+
+A state is `VM_STATE_` followed by `UNSPECIFIED`, `STOPPED`, `STARTING`,
+`RUNNING`, `PAUSED`, `STOPPING`, `REBOOTING`, `MIGRATING` or `ERROR`.
+
+| Tool | Result |
+|---|---|
+| `vm_create` | `{"status": {...}, "vm": VM}` |
+| `vm_get` | `{"vm": VM}` |
+| `vm_list` | `{"vms": [VM], "pagination": {...}}` |
+| `vm_delete`, `vm_start`, `vm_stop`, `vm_reboot`, `vm_suspend`, `vm_resume` | `{"status": {"success": true, "message": "..."}}` |
+
+A `VM` holds `id`, `config`, `state`, `created_at`, `updated_at`, `host_id` and
+`metrics`.
+
+`config` is a `VMConfig`. §2 says which of its fields `CreateVM` applies and
+which it refuses.
+
+| Field | Type |
+|---|---|
+| `name`, `description` | string |
+| `firmware` | `FIRMWARE_TYPE_*`: `UNSPECIFIED`, `BIOS`, `UEFI`, `UEFI_SECURE_BOOT` |
+| `boot_device` | `BOOT_DEVICE_*`: `UNSPECIFIED`, `DISK`, `CDROM`, `NETWORK` |
+| `cpu` | `{"cores", "sockets", "threads", "model", "features": [string]}` |
+| `memory` | `{"size_mb", "hugepages", "shared"}` |
+| `disks` | `[{"id", "path", "type", "bus", "size_gb", "readonly", "bootable", "backing_file"}]`; `type` is `DISK_TYPE_*`, `bus` is `DISK_BUS_*` |
+| `networks` | `[{"id", "bridge", "mac_address", "model", "vlan", "bandwidth_limit_mbps"}]`; `model` is `NETWORK_MODEL_*` |
+| `graphics` | `{"type", "listen", "port", "password", "keymap"}`; `type` is `GRAPHICS_TYPE_*` |
+| `tpm` | `{"enabled", "version", "device_path", "emulated", "state_dir"}`; `version` is `TPM_VERSION_*` |
+| `secure_boot` | boolean |
+| `nvram` | base64 |
+| `labels`, `metadata` | object of strings |
+
+```json
+{
+  "config": {
+    "name": "web-1",
+    "firmware": "FIRMWARE_TYPE_UEFI",
+    "cpu": {"cores": 2},
+    "memory": {"size_mb": "2048"},
+    "disks": [{"size_gb": "20"}],
+    "tpm": {"enabled": true, "version": "TPM_VERSION_2_0"},
+    "secure_boot": true,
+    "labels": {"tier": "web"}
+  },
+  "start": true
+}
+```
+
+`spec` is a `VMMigrationSpec` that describes the guest: `memory_mb` and `cpus`
+(integers); `disk_size`, `boot_mode`, `network_mode`, `mac_address` and `arch`
+(strings); `secure_boot`, `enable_kvm` and `tpm_enabled` (booleans). The reply
+carries the `receiver_id`, `port` and `tls_hostname` that the source dials.
+
+A missing `spec` or `receiver_id` is an invalid argument, and an unknown
+receiver is not found. An orchestrator that cannot receive a VM answers failed
+precondition.
+
+### Other VM tools
+
+The arguments of the snapshot and attestation tools are in §7. The schema of
+`vm_attest` also lists `include_event_log`, which has no effect.
+
+| Tool | Required | Optional (default) |
+|---|---|---|
+| `vm_metrics` | `vm_id` | — |
+| `vm_disk_attach` | `vm_id`, `path` | `disk_id`, `bus`, `size_gb`, `readonly` (false) |
+| `vm_disk_detach` | `vm_id`, `disk_id` | — |
+| `vm_disk_resize` | `vm_id`, `disk_id`, `new_size_gb` | — |
+| `vm_logs` | `vm_id` | `tail_lines` (all lines; 0 also means all; the tool's schema names a default of 100, which the server does not apply) |
+| `vm_migrate` | `vm_id`, `destination_host` (`host:port` of the destination's gRPC endpoint) | `live` (false), `bandwidth_mbps` (0, no limit) |
+
+### Container tools
+
+| Tool | Required | Optional (default) |
+|---|---|---|
+| `container_create` | `name`, `image` | `attest_on_create` (false); no effect: `command`, `args`, `env`, `labels`, `working_dir`, `user`, `privileged`, `mounts`, `ports`, `resources` |
+| `container_start` | `id` | — |
+| `container_stop` | `id` | no effect: `timeout` |
+| `container_remove` | `id` | no effect: `force` |
+| `container_get` | `id` | — |
+| `container_list` | — | `all` (false: running containers only), `limit` (50); no effect: `filters` |
+| `container_logs` | `id` | `stdout` (true), `stderr` (true), `tail` (`"100"`), `timestamps` (false) |
+| `container_exec` | `id`, `command` | `env` (object), `working_dir`, `tty` (false) |
+| `container_metrics` | `id` | — |
+| `container_attest` | `id` | — |
+
+The arguments without effect that are objects have these shapes: `mounts` is
+`[{"source", "target", "read_only", "type"}]`, `ports` is
+`[{"container_port", "host_port", "host_ip", "protocol"}]`, and `resources` is
+`{"cpu_limit", "memory_limit", "pids_limit"}`.
+
+`container_create` returns the container's fields and a `status`
+(`{"success", "message"}`), the status gRPC `CreateContainerResponse` carries.
+An orchestrator that cannot attest refuses a create with `attest_on_create`, and
+nothing is created. A failed attestation still returns the container, with
+`status.success` false and the cause in `status.message`.
+
+### MCP errors
+
+A failed call is a JSON-RPC error. Its `code` is the one
+[daemon api.md](../daemon/api.md) §1 "Error classes on MCP" gives the gRPC
+class, and its `data` names the tool:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "error": {
+    "code": -32602,
+    "message": "the arguments are not a platform.v1.GetVMRequest: proto: (line 1:2): unknown field \"vm_id\"",
+    "data": "vm_get"
+  }
+}
+```
+
+---
+
+## 10. Versioning
 
 REST under `/api/v1`; gRPC package `platform.v1`. No compute operation is
 deprecated.

@@ -495,7 +495,7 @@ them:
 | `/api/v1/piv` | `SetPIVService` |
 | `/api/v1/services` | `registerRoutes` |
 | `/api/v1/version` | `registerRoutes` |
-| `/api/v1/sdn/gateway/{lb,nat64,overlay,perf}` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/ipam`) |
+| `/api/v1/sdn/gateway/overlay`, `/api/v1/sdn/gateway/perf/flows` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/{ipam,lb,nat64}`, `perf/conntrack` and `perf/datapath`) |
 | `/api/v1/kms/{batch-encrypt,batch-decrypt,rewrap}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
 
 The list is `DaemonOnlyPrefixes` in `pkg/testutil/routeclaims.go`; a
@@ -631,6 +631,8 @@ justification, route by route.
 ## 11. Related
 
 - [architecture.md](architecture.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
+- [`docs/api/rest-routers.md`](../api/rest-routers.md) — the former page of the
+  REST router section above; it points back here
 - [`docs/iam/`](../iam/) — WebAuthn, users, the middleware this server applies
 - [`docs/registry/`](../registry/) — the `/v2` surface mounted at the root
 - [`docs/daemon/api.md`](../daemon/api.md) — where the other five transports live

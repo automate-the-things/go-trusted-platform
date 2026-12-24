@@ -96,7 +96,7 @@ func (e ErrRESTDecodeFailed) Unwrap() error {
 // =============================================================================
 
 // RESTAdapter implements SDNCommands using REST API calls. It speaks the
-// proto/SDK wire shape the SDN routes serve (docs/sdn/api-reference-rest.md):
+// proto/SDK wire shape the SDN routes serve (docs/sdn/api.md):
 // platformv1 request and reply messages in their protojson form.
 type RESTAdapter struct {
 	baseURL   string

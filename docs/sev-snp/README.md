@@ -7,7 +7,7 @@
 
 ## Scope
 
-The first confidential-VM hardware class (`sev-snp`, [kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)), beside [Intel TDX](../tdx/README.md). The verifier side is go-xkms's, reached through the go-quicbaas SDK; the platform launches the guest, carries the evidence and the nonce, and records the result. The guest's vTPM is the `in-guest-vtpm` row's; this feature settles only how its evidence relates to the SNP report.
+The first confidential-VM hardware class (`sev-snp`, [kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)), beside [Intel TDX](../tdx/architecture.md). The verifier side is go-xkms's, reached through the go-quicbaas SDK; the platform launches the guest, carries the evidence and the nonce, and records the result. The guest's vTPM is the `in-guest-vtpm` row's; this feature settles only how its evidence relates to the SNP report.
 
 Not in scope: report signature and AMD chain verification in this repository, the cloud compute providers' own launch code, plain SEV and SEV-ES, and live migration of SNP guests (refused).
 

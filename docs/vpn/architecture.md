@@ -55,7 +55,7 @@ sweep revokes a lease that expires.
 | Alternative | Why it was rejected |
 |---|---|
 | Add posture checks to a key-file firewall VPN | The firewall authenticates a key; it has no path to the platform's attestation verdicts or device registry. Every check would be a re-implementation of what the platform already owns, in a place that cannot see the TPM. |
-| WireGuard only | Its primitives (Curve25519, ChaCha20-Poly1305, BLAKE2s) are not FIPS 140-3 approved, and the portfolio rule is that a feature depending on a non-approved algorithm is compiled out of a FIPS build, not gated at runtime. A regulated deployment would have no remote access at all. |
+| WireGuard only | Its primitives (Curve25519, ChaCha20-Poly1305, BLAKE2s) are not FIPS 140-3 approved, and the platform's rule is that a feature depending on a non-approved algorithm is compiled out of a FIPS build, not gated at runtime. A regulated deployment would have no remote access at all. |
 | IKEv2/IPsec as the FIPS data plane | Approved primitives, but it needs an IKE daemon the platform does not have and cannot own cleanly, and its client story on managed laptops is the OS's, not the platform's. It remains the natural choice for site-to-site tunnels ([docs/gateway/](../gateway/)), not for attested remote access. |
 | A TLS VPN of our own design | The IETF already standardised one: MASQUE CONNECT-IP (RFC 9484) over HTTP/3, which runs on the QUIC stack this repository already ships. Designing a private protocol would be exactly the "hand-rolled" surface the security conventions forbid. |
 | Admission inside the gatewayd main process | An admission service parses untrusted client input and talks to the TPM verifier, the SDK and OPA; running it beside the routing and firewall programmers with `CAP_NET_ADMIN` would put that input next to the privilege. It has its own supervised, unprivileged process (`vpn`) and asks the `wireguard` process to install peers. |
@@ -181,7 +181,8 @@ revoked device either.
    identity is supplied by the assembly.
 6. **FIPS.** Under the `fips` build tag the WireGuard data plane does not
    exist — not disabled, absent — and only MASQUE is offered. A configuration
-   selecting WireGuard in a FIPS build is refused at config load.
+   selecting WireGuard in a FIPS build is refused at config load. `gatewayd`
+   builds no MASQUE plane yet, so in a FIPS build it starts no VPN data plane.
 
 ## What this feature deliberately does not do
 

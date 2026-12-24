@@ -4,8 +4,9 @@
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [user.md](user.md).
 
-The row is `volume` in [docs/SPEC.md](../SPEC.md), issue #92. Its plan, with
-the open owner questions, is [docs/plans/92.md](../plans/92.md). This folder
+The row is `volume` in [docs/SPEC.md](../SPEC.md), issue
+[#92](https://github.com/jeremyhahn/go-trusted-platform/issues/92). Its plan is
+[docs/plans/92.md](../plans/92.md). This folder
 has no `cli.md` or `api.md`: the platform has no volume verb and no volume
 capability on any transport.
 
@@ -116,10 +117,10 @@ volume rule adds go-blockstore and go-objstore.
 - **NFS root.** There is no NFS root; the boot models are `sd`, `diskless`
   and `diskless-nbd`.
 
-How each of these is to be built, and the owner questions that hold them
-(which SDK tier carries volumes, whose attestation admits a mount, who
-changes a replica's role during a migration, what NFS root is), are in
-[docs/plans/92.md](../plans/92.md). This folder does not answer them.
+How each of these is to be built is in the [plan](../plans/92.md). Four points
+are undecided: which SDK tier carries volumes, whose attestation admits a mount,
+who changes a replica's role during a migration, and what NFS root is. The plan
+lists them, and this folder does not answer them.
 
 ## 5. Options not taken
 

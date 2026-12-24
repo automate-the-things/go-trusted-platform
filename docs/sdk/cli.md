@@ -25,6 +25,19 @@ proto3 JSON mapping with proto field names and every field present.
 
 A service the node does not serve fails with `UNAVAILABLE` /
 `SERVICE_NOT_CONFIGURED` ([api.md §3.5](api.md#35-application-services-on-platformd)).
+What a node serves depends on its `quicbaas.transport`:
+
+| `quicbaas.transport` | Groups that work |
+|---|---|
+| `embedded` (default) | `objectstorage` |
+| `unix`, `grpc` | none |
+| `rest`, `quic` | `messaging`, except its deduplication statistics, which always answer `INVALID_ARGUMENT` |
+
+`cache` and `scheduler` work with no setting today. The guides are
+[../cache/user.md](../cache/user.md), [../messaging/user.md](../messaging/user.md),
+[../objectstorage/user.md](../objectstorage/user.md) and
+[../scheduler/user.md](../scheduler/user.md).
+
 A malformed number, duration, time or enum value fails before any call is made;
 the service checks `--codec` and `--replication-mode`. A call has 30 seconds
 to finish.
@@ -187,7 +200,7 @@ Subscribing is not offered: the streaming RPCs are not served
 | | `--cursor` | string | none | start of the page: the previous reply's `next_cursor` |
 
 ```bash
-platformctl objectstorage put docs:report.pdf --file report.pdf --backend default --content-type application/pdf --tag env=prod --min-replicas 3
+platformctl objectstorage put docs:report.pdf --file report.pdf --backend default --content-type application/pdf --tag env=prod
 platformctl objectstorage get docs:report.pdf --metadata
 platformctl objectstorage list --prefix docs: --limit 20 -o json
 platformctl objectstorage list-by-tag env prod
@@ -197,7 +210,10 @@ platformctl objectstorage copy docs:report.pdf archive:report.pdf --backend defa
 
 Keys take the form `namespace:path`. A list prints one row per object (`KEY`,
 `SIZE`, `CONTENT TYPE`, `VERSION`, `STATUS`, `MODIFIED AT`). The table does not
-show `next_cursor`; use `-o json` or `-o yaml` to page. A put or copy without
-`--backend` fails `INVALID_ARGUMENT`: the pinned go-quicbaas object store has
-no primary backend to choose
-([../objectstorage/api-reference.md](../objectstorage/api-reference.md#limits-of-the-pinned-sdk)).
+show `next_cursor`; use `-o json` or `-o yaml` to page. On the embedded data
+plane `list` returns no cursor, so only `list-by-tag` and `list-tenant` can be
+paged, and the replication, archive and retention flags are stored but have no
+effect. A put or copy without `--backend` fails `INVALID_ARGUMENT`: the pinned
+go-quicbaas object store has no primary backend to choose
+([../objectstorage/api.md §10](../objectstorage/api.md#10-limits-of-the-pinned-sdk)).
+The user guide is [../objectstorage/user.md](../objectstorage/user.md).

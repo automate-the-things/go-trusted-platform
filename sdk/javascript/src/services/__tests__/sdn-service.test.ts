@@ -5,7 +5,7 @@
  * name (`pkg/api/rest/protorest.go` decodeProtoParams), so the client must
  * name them `pagination.page`, `pagination.pageSize` and
  * `selector.matchLabels.<key>`. The old `page`, `limit` and `label_<key>`
- * names match no field and are refused (docs/sdn/api-reference-rest.md).
+ * names match no field and are refused (docs/sdn/api.md).
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';

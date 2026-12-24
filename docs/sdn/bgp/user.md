@@ -81,7 +81,7 @@ A gateway originates one prefix: the one in its `anycast:` section, beside
 `bgp:`. It announces the prefix while its attestation verdict, announce permit
 and health checks pass. The section, its keys and when the prefix is withdrawn
 are in
-[Originating an anycast prefix](../gateway/user.md#originating-an-anycast-prefix-anycast).
+[Originating an anycast prefix](../../gateway/user.md#originating-an-anycast-prefix-anycast).
 
 - A peer must also be allowed to receive the prefix: list it in that peer's
   `export-allow`.
@@ -163,4 +163,4 @@ down; a warning is logged at 80%
   `graceful-restart: false`.
 - When the gateway runs its services as supervised processes, a crashed
   routing process is restarted with backoff, at most 5 times in 5 minutes. See
-  [gateway architecture](../gateway/architecture.md).
+  [gateway architecture](../../gateway/architecture.md).

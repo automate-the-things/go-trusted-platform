@@ -125,7 +125,7 @@ Secret flow in gatewayd's transit service (`transitBackend.Start`):
 
 The overlay speaker arms the same wipe before it resolves its secrets. One
 limit remains: GoBGP takes an MD5 password as a Go string, which cannot be
-wiped. See also [protected memory](../security/protected-memory.md).
+wiped. See also [protected memory](../../security/protected-memory.md).
 
 ## 5. Configuration
 
@@ -133,7 +133,7 @@ The transit speaker reads `gateway.bgp:`, decoded into `bgp.BGPConfig`. The
 overlay speaker is built from the overlay section's `overlay-asn` and
 `rr-peers` (`OverlayServiceConfig`), each peer a `NeighborConfig`. The
 `anycast:` section is `AnycastConfig`; its keys are in
-[Originating an anycast prefix](../gateway/user.md#originating-an-anycast-prefix-anycast).
+[Originating an anycast prefix](../../gateway/user.md#originating-an-anycast-prefix-anycast).
 
 ### `bgp:` (BGPConfig)
 
@@ -277,7 +277,7 @@ best-path watch delivers.
   handler must not call `JoinVNI`, `LeaveVNI` or `WithdrawMACIP`. The overlay
   data plane's handler is `handleEVPNRoute`
   (`pkg/sdn/gateway/modes/overlay_evpn.go`), described in
-  [the overlay handler](../gateway/engineering.md#the-overlay-handler-overlaymodehandler).
+  [the overlay handler](../../gateway/engineering.md#the-overlay-handler-overlaymodehandler).
 - **Session policy.** An `evpn` peer exchanges only the routes that carry at
   least one route target in its `import-route-targets` /
   `export-route-targets`. An empty list exchanges nothing, with one exception:
@@ -309,7 +309,7 @@ that exits:
   `ErrRestartBudgetExhausted` is raised (`DefaultRestartBudget`,
   `DefaultRestartWindow`).
 
-The design is in [gateway architecture](../gateway/architecture.md); this
+The design is in [gateway architecture](../../gateway/architecture.md); this
 folder does not repeat it.
 
 ## 9. Observability

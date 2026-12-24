@@ -41,9 +41,9 @@ For health specifically:
 | `GET /health/live` | same | `LivenessResponse{alive, timestamp}` |
 | `GET /health/ready` | same | `ReadinessResponse{ready, status, timestamp}` |
 | `GET /api/v1/health` | `RESTServer.handleHealth` (`pkg/api/daemon/rest_service.go`), daemon listener only | `HealthResponse{status, timestamp, components[]}` |
-| `GET /api/v1/platform/health` | `PlatformRouter.registerHealthRoutes` (`pkg/webservice/v1/rest/platform/router.go`) | `HealthResponse{health: {healthy, status, message, services[], timestamp}}` |
-| `GET /api/v1/platform/liveness` | same | `alive`, with the status and timestamp |
-| `GET /api/v1/platform/readiness` | same | `ready`, with the status and timestamp |
+| `GET /api/v1/platform/health` | `PlatformRouter.registerHealthRoutes` (`pkg/webservice/v1/rest/platform/router.go`) | the envelope; `payload` is `{health: {healthy, status, message, services[], timestamp}}` |
+| `GET /api/v1/platform/liveness` | same | the envelope; `payload` is `{alive, status, timestamp}` |
+| `GET /api/v1/platform/readiness` | same | the envelope; `payload` is `{ready, status, timestamp}` |
 
 **The three root routes are the probes.** They exist for load balancers,
 orchestrators and service discovery, which frequently cannot be pointed at a
@@ -57,12 +57,19 @@ does not, with the same body either way.
 verdict is in the body only. A load balancer that reads the status code must use
 the root routes.
 
+**The three `/api/v1/platform` routes answer in the webservice envelope**,
+`{code, error, success, payload}` (`restwire.WebServiceResponse`,
+`sdk/go/wire/restwire/envelope.go`); the other four routes answer the bare
+body. A refused request on the three carries the reason in `error`, with
+`success: false`.
+
 **The two breakdown shapes are different and both are current.** `/api/v1/health`
 is the daemon's own REST listener and emits `components`;
 `/api/v1/platform/health` is the webservice listener and emits
-`health.services` with an extra boolean `healthy`, shaped to match the JS SDK's
-`GetHealthResponse` so the WebUI dashboard can read `response.data.health.healthy`
-directly.
+`payload.health.services` with an extra boolean `healthy`. A caller of the
+route reads `payload.health.healthy`. The JS SDK unwraps `payload`
+(`sdk/javascript/src/client/api-client.ts`), so its callers read
+`response.data.health.healthy`.
 
 ## 3. Capabilities
 
@@ -74,7 +81,7 @@ directly.
 | **Readiness probe** | `ServiceRegistry.Daemon` → `Readiness`; in-process `health.Readiness(ctx, reg)` | `PlatformDaemon/Readiness` | `GET /health/ready`, `GET /api/v1/platform/readiness` | `PlatformDaemon/Readiness` | `OpReadiness` (`0x02`) | `platform_readiness` |
 | **Register a checker** | `Daemon.RegisterHealthChecker(c)`; `Registry.Register(c)` | `MISSING — by design` | `MISSING — by design` | `MISSING — by design` | `MISSING — by design` | `MISSING — by design` |
 | **Unregister a checker** | `Registry.Unregister(name)` (registry only; **no `Daemon` method**) | `MISSING — by design` | `MISSING — by design` | `MISSING — by design` | `MISSING — by design` | `MISSING — by design` |
-| **List / count registered checkers** | `Registry.List()`, `Registry.Count()` | `PlatformDaemon/GetHealth` → `components[]` | `GET /api/v1/health` → `components[]`; `GET /api/v1/platform/health` → `health.services[]` | `PlatformDaemon/GetHealth` → `components[]` | `MISSING — by design` | `MISSING — by design` |
+| **List / count registered checkers** | `Registry.List()`, `Registry.Count()` | `PlatformDaemon/GetHealth` → `components[]` | `GET /api/v1/health` → `components[]`; `GET /api/v1/platform/health` → `payload.health.services[]` | `PlatformDaemon/GetHealth` → `components[]` | `MISSING — by design` | `MISSING — by design` |
 
 Three observations that matter more than the table:
 
@@ -88,7 +95,7 @@ registering and unregistering one have no transport. **Listing is served by the 
 endpoint:** the aggregate response carries one `components[]` entry per
 registered checker (§5), so its names are the list and its length is the count.
 That is gRPC and Unix `PlatformDaemon/GetHealth` and REST `GET /api/v1/health`
-(`components[]`), and REST `GET /api/v1/platform/health` (`health.services[]`).
+(`components[]`), and REST `GET /api/v1/platform/health` (`payload.health.services[]`).
 QUIC `OpHealth` and MCP `platform_health` are unauthenticated probes that name
 no component (§4), so listing is absent on them by design. There is no separate list or
 count route.
@@ -187,19 +194,25 @@ REST `GET /api/v1/health` (`HealthResponse`):
 }
 ```
 
-REST `GET /api/v1/platform/health` (`HealthResponse{Health: PlatformHealth}`):
+REST `GET /api/v1/platform/health` (`HealthResponse{Health: PlatformHealth}` in
+the envelope):
 
 ```json
 {
-  "health": {
-    "healthy": false,
-    "status": "degraded",
-    "message": "one or more components are degraded",
-    "services": [
-      { "name": "ca",  "healthy": true,  "status": "healthy",  "message": "CA service is healthy", "lastCheck": "2026-01-15T09:14:22.101Z" },
-      { "name": "ntp", "healthy": false, "status": "degraded", "message": "time-unsynced",         "lastCheck": "2026-01-15T09:14:22.108Z" }
-    ],
-    "timestamp": "2026-01-15T09:14:22.113Z"
+  "code": 200,
+  "error": "",
+  "success": true,
+  "payload": {
+    "health": {
+      "healthy": false,
+      "message": "one or more components are degraded",
+      "status": "degraded",
+      "services": [
+        { "name": "ca",  "healthy": true,  "status": "healthy",  "message": "CA service is healthy", "lastCheck": "2026-01-15T09:14:22.101Z" },
+        { "name": "ntp", "healthy": false, "status": "degraded", "message": "time-unsynced",         "lastCheck": "2026-01-15T09:14:22.108Z" }
+      ],
+      "timestamp": "2026-01-15T09:14:22.113Z"
+    }
   }
 }
 ```
@@ -226,6 +239,21 @@ REST `GET /health/live` (always `200`):
 ```json
 { "alive": true, "timestamp": "2026-01-15T01:02:03Z" }
 ```
+
+REST `GET /api/v1/platform/readiness` on the same platform (`200`; the verdict is
+`payload.ready`). `status` is the plain word, not the enum name:
+
+```json
+{
+  "code": 200,
+  "error": "",
+  "success": true,
+  "payload": { "ready": false, "status": "unhealthy", "timestamp": "2026-01-15T01:02:03Z" }
+}
+```
+
+`GET /api/v1/platform/liveness` has the same form with `alive` in place of
+`ready` (`ProbeResponse`, `pkg/webservice/v1/rest/platform/probes.go`).
 
 ### Pagination
 

@@ -31,7 +31,7 @@ import (
 
 // TestLoadServeConfig_ShippedGatewaydTemplateDecodes reads the reference
 // gatewayd configuration the bring-up runbook tells an operator to copy
-// (docs/operations/gateway-bringup.md) and asserts every section it names
+// (docs/gateway/user.md) and asserts every section it names
 // actually arrives in the ServeConfig.
 //
 // A template is a promise: the runbook says "copy this and the gateway comes

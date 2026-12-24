@@ -9,7 +9,7 @@
 The BGP verbs live under `platformctl sdn gateway bgp`
 (`newGatewayBGPCommand`, `pkg/cli/commands/sdn/gateway.go`). They call the
 `platformd` gateway service over whichever transport the CLI is using. The
-global connection flags are in [the daemon API reference](../daemon/api.md).
+global connection flags are in [the daemon API reference](../../daemon/api.md).
 
 > **On `platformd` these verbs reach no speaker.** `platformd` runs no BGP
 > speaker, so every verb returns "BGP speaker not configured on this node" after its
@@ -66,4 +66,4 @@ platformctl sdn gateway snapshot --all
 The snapshot covers the transit speaker only. The overlay EVPN speaker's
 sessions are not in it.
 
-The full `sdn gateway` command tree is in [gateway CLI](../gateway/cli.md).
+The full `sdn gateway` command tree is in [gateway CLI](../../gateway/cli.md).

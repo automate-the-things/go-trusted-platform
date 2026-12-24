@@ -207,8 +207,10 @@ person factor signed over the new nonce. The body carries no `device_id`,
 peer it was admitted with, and an `AdmissionRequest` body on this route is
 refused with `invalid-request`. The response is the renewed lease, the same
 `id` with new `expires_at_unix` and `renew_at_unix`. A `renewal-not-open` or
-`nonce-unknown` refusal, or a 503, leaves the lease standing; every other
-refusal ends it.
+`nonce-unknown` refusal, or a 503 other than `posture-unavailable`, leaves the
+lease standing; every other refusal ends it. On `posture-unavailable` the
+gateway has already revoked the lease; the client keeps its copy until its next
+renewal is refused with `lease-not-found`.
 
 A refusal carries only `reason` (the class from [engineering.md](engineering.md)
 §3) and, for a posture violation, `rules` — the rule names, never the policy

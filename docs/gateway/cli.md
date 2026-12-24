@@ -122,7 +122,7 @@ its service sections, not with this verb — see
 [architecture.md](architecture.md).
 
 **`gateway bgp`** verbs and flags:
-[BGP CLI](../bgp/cli.md).
+[BGP CLI](../sdn/bgp/cli.md).
 
 **`gateway snapshot`** prints what a gateway's services actually programmed.
 `--gateway-id <id>` (string, empty by default) reads the report the control plane

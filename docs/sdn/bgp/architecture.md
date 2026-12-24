@@ -87,7 +87,7 @@ graph LR
 - The anycast gates are the device's attestation verdict, an announce permit
   (or `no-permit: true`), route origin validation when `rpki:` is set, and the
   health checks. They are described in
-  [Originating an anycast prefix](../gateway/user.md#originating-an-anycast-prefix-anycast).
+  [Originating an anycast prefix](../../gateway/user.md#originating-an-anycast-prefix-anycast).
 - `announce:` originates nothing. It is the default export allowlist for peers
   without an `export-allow` (`Speaker.policySet`).
 - `TransitManager` can announce transit prefixes, but nothing constructs it in

@@ -5,7 +5,7 @@ package platform.v1;
 option go_package = "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen;platformv1";
 
 // ObjectStorageService stores and reads objects in the object store of the
-// composed go-quicbaas data plane (docs/objectstorage/api-reference.md).
+// composed go-quicbaas data plane (docs/objectstorage/api.md).
 // platformd serves it through the SDK's ObjectStorage group; a daemon whose
 // SDK does not serve the group answers every call Unavailable. Object keys
 // take the form "namespace:path".
@@ -118,7 +118,7 @@ message PutObjectRequest {
 
   // target_backend names the backend. Required: the pinned go-quicbaas
   // object store has no primary backend to choose, so platformd refuses an
-  // empty one with InvalidArgument (docs/objectstorage/api-reference.md).
+  // empty one with InvalidArgument (docs/objectstorage/api.md).
   string target_backend = 10;
 
   // checksum is the caller's checksum of value, verified on store.
