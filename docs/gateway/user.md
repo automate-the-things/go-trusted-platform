@@ -221,8 +221,9 @@ gateway:
 - **`edge`** admits a device only when the control plane verifies its TPM
   evidence (EK, quote and IDevID) against a fresh challenge; any error refuses
   the device. The exchange is in [api.md §10a](api.md#10a-edge-onboarding-exchange).
-  `listen`, `max-devices` and `max-services` are required. `p2p: true` and
-  `service-discovery: true` are refused: they are not implemented.
+  `listen`, `max-devices` and `max-services` are required.
+  `service-discovery: true` is refused: it is not implemented. The removed
+  `p2p` key fails the load, whatever its value.
 
 The host filter opens each section's ports only in the process that runs it.
 

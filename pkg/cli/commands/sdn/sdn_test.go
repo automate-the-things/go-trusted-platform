@@ -67,9 +67,15 @@ func TestNewCommandSubcommands(t *testing.T) {
 // longer word such as "width".
 var dhtWord = regexp.MustCompile(`(?i)\bdht\b`)
 
-// TestSDNCommands_HelpNamesNoDHT checks that no help text under
-// `platformctl sdn` offers a DHT, which the platform no longer has.
-func TestSDNCommands_HelpNamesNoDHT(t *testing.T) {
+// p2pWord matches the word P2P in any letter case. The tunnel-p2p IPAM
+// range is a point-to-point link range, not a peer-to-peer role, so a name
+// ending in "-p2p" does not match.
+var p2pWord = regexp.MustCompile(`(?i)(^|[^-\w])p2p\b`)
+
+// TestSDNCommands_HelpNamesNoDHTOrP2P checks that no help text under
+// `platformctl sdn` offers a DHT, which the platform no longer has, or a
+// P2P role, which no gateway mode has.
+func TestSDNCommands_HelpNamesNoDHTOrP2P(t *testing.T) {
 	root := NewCommand(testGetFlags())
 
 	visited := map[string]bool{}
@@ -86,10 +92,16 @@ func TestSDNCommands_HelpNamesNoDHT(t *testing.T) {
 			if dhtWord.MatchString(text) {
 				t.Errorf("%s: %s names a DHT: %q", path, field, text)
 			}
+			if p2pWord.MatchString(text) {
+				t.Errorf("%s: %s names P2P: %q", path, field, text)
+			}
 		}
 		checkFlag := func(f *pflag.Flag) {
 			if dhtWord.MatchString(f.Usage) {
 				t.Errorf("%s: flag --%s usage names a DHT: %q", path, f.Name, f.Usage)
+			}
+			if p2pWord.MatchString(f.Usage) {
+				t.Errorf("%s: flag --%s usage names P2P: %q", path, f.Name, f.Usage)
 			}
 		}
 		cmd.LocalFlags().VisitAll(checkFlag)
@@ -100,7 +112,7 @@ func TestSDNCommands_HelpNamesNoDHT(t *testing.T) {
 	}
 	walk(root)
 
-	for _, want := range []string{"sdn gateway", "sdn ipam"} {
+	for _, want := range []string{"sdn gateway", "sdn gateway mode set", "sdn ipam"} {
 		if !visited[want] {
 			t.Errorf("walk did not reach %q", want)
 		}
