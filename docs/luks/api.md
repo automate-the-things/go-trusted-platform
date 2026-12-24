@@ -93,8 +93,13 @@ Field names per transport:
 | TestUnlock | `device`, `slot` | both | `unlocked` |
 | ChangePassphrase | `device`, `slot`, `old_passphrase`, `new_passphrase` | all | `changed` |
 
-The server does not range-check `slot`. On REST and QUIC an omitted `slot`
-decodes as `0`.
+The server does not range-check `slot` against the volume's keyslots. On REST
+and QUIC an omitted `slot` decodes as `0`. The MCP tools refuse a `slot` that is
+missing, not a whole number, negative or larger than an int32 with
+`ErrLUKSSlotRequired` (`InvalidArgument`): the MCP server hands them the number
+as the caller wrote it, so a fraction is never rounded to a keyslot, and a
+number written with an exponent is refused. The SDK always sends `slot`,
+keyslot `0` included.
 
 EnrollFIDO2 with `require_pin: true` is refused with
 `ErrLUKSFIDO2PINUnsupported` before any keyslot or token is written: the SDK
