@@ -391,12 +391,16 @@ func TestServiceVIP_ReconcilerFollowsSnapshots(t *testing.T) {
 }
 
 // TestServiceVIP_HairpinReachesOwnService connects from an endpoint to its
-// own service: the connections balanced back to it work like the others.
+// own services, two that share their endpoints and target port: the
+// connections balanced back to it work like the others, on either address.
 func TestServiceVIP_HairpinReachesOwnService(t *testing.T) {
 	h := newSVIPHarness(t)
-	h.sync(t, svipService("web", svipAddress, svipFirst, svipSecond))
+	h.sync(t, svipService("web", svipAddress, svipFirst, svipSecond),
+		svipService("api", svipOther, svipFirst, svipSecond))
 
-	answers := sampleSVIP(t, "svip-1", svipAddress)
-	require.Positive(t, answers[svipFirst], "no connection came back to the endpoint: %v", answers)
-	require.Positive(t, answers[svipSecond], "%v", answers)
+	for _, address := range []string{svipAddress, svipOther} {
+		answers := sampleSVIP(t, "svip-1", address)
+		require.Positive(t, answers[svipFirst], "no connection to %s came back to the endpoint: %v", address, answers)
+		require.Positive(t, answers[svipSecond], "%s: %v", address, answers)
+	}
 }

@@ -839,6 +839,13 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			}
 			match.AddCTMark(mark, mask)
 
+		case "ct_nw_dst", "ct_ipv6_dst":
+			addr, err := netip.ParseAddr(value)
+			if err != nil || addr.Is4() != (key == "ct_nw_dst") || addr.Is4In6() || addr.Zone() != "" {
+				return &MessageError{Msg: fmt.Sprintf("invalid %s: %s", key, value)}
+			}
+			match.AddCTOriginalDst(addr)
+
 		case "icmp_type", "icmp_code", "icmpv6_type", "icmpv6_code":
 			v, err := strconv.ParseUint(value, 10, 8)
 			if err != nil {
@@ -1310,6 +1317,14 @@ func formatNXMMatchField(field openflow.OXMField) string {
 				mark += fmt.Sprintf("/0x%x", openflow.ByteOrder.Uint32(field.Mask))
 			}
 			return mark
+		}
+	case openflow.NXMFieldCTNwDst:
+		if len(field.Value) == 4 {
+			return "ct_nw_dst=" + formatIPv4Field(field)
+		}
+	case openflow.NXMFieldCTIPv6Dst:
+		if len(field.Value) == 16 && !field.HasMask {
+			return "ct_ipv6_dst=" + netip.AddrFrom16([16]byte(field.Value)).String()
 		}
 	default:
 		if field.Field < openflow.NXRegCount && len(field.Value) == 4 {

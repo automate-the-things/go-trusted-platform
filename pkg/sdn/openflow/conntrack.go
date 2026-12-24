@@ -45,6 +45,14 @@ const (
 
 	// NXMFieldCTLabel is the connection tracking label field (16 bytes, maskable)
 	NXMFieldCTLabel uint8 = 108
+
+	// NXMFieldCTNwDst is the IPv4 destination of the connection before any
+	// translation (4 bytes). Its prerequisite is a ct_state match on valid
+	// tracked packets, such as +trk-inv, and an IPv4 dl_type.
+	NXMFieldCTNwDst uint8 = 121
+
+	// NXMFieldCTIPv6Dst is NXMFieldCTNwDst for IPv6 (16 bytes).
+	NXMFieldCTIPv6Dst uint8 = 123
 )
 
 // Conntrack field lengths
@@ -386,6 +394,17 @@ func (m *Match) AddCTMark(mark, mask uint32) {
 	maskBytes := make([]byte, CTMarkLength)
 	ByteOrder.PutUint32(maskBytes, mask)
 	m.AddField(OFPXMCNxm1, NXMFieldCTMark, valueBytes, maskBytes)
+}
+
+// AddCTOriginalDst matches the destination the connection had before any
+// translation. The match needs a ct_state on valid tracked packets and the
+// dl_type of the address before it.
+func (m *Match) AddCTOriginalDst(addr netip.Addr) {
+	field := NXMFieldCTIPv6Dst
+	if addr.Is4() {
+		field = NXMFieldCTNwDst
+	}
+	m.AddField(OFPXMCNxm1, field, addr.AsSlice(), nil)
 }
 
 // MatchCTState adds a masked conntrack state match

@@ -68,16 +68,21 @@ type family struct {
 	dstMatch string
 	srcField string
 	dstField string
+
+	// origDstMatch is the destination before the translation.
+	origDstMatch string
 }
 
 var (
 	ipv4 = family{
 		ethType: "0x0800", srcMatch: "nw_src", dstMatch: "nw_dst",
 		srcField: "ip_src", dstField: "ip_dst",
+		origDstMatch: "ct_nw_dst",
 	}
 	ipv6 = family{
 		ethType: "0x86dd", srcMatch: "ipv6_src", dstMatch: "ipv6_dst",
 		srcField: "ipv6_src", dstField: "ipv6_dst",
+		origDstMatch: "ct_ipv6_dst",
 	}
 )
 
@@ -102,7 +107,8 @@ func familyOf(addr netip.Addr) family {
 // Port i of the service uses group ID groupID+i, so the caller reserves
 // len(svc.Ports) IDs. An endpoint's replies are found by its address and
 // target port alone: two services of a VRF that share an endpoint and a
-// target port need one zone, and then share those flows.
+// target port need one zone, and then share those flows. The hairpin flows
+// name the service address and are not shared.
 //
 // A service with no endpoint gets a drop per port and no group. A headless
 // service gets nothing.
@@ -240,7 +246,10 @@ func (b *builder) addPortRules(port Port, groupID uint32) {
 		fmt.Sprintf("group:%d", groupID))
 }
 
-// addEndpointRules adds the reply and hairpin flows of one endpoint.
+// addEndpointRules adds the reply and hairpin flows of one endpoint. After
+// the translation the packets of two services that share the endpoint and the
+// target port are alike, so the hairpin flow tells them apart by the address
+// the connection was opened to.
 func (b *builder) addEndpointRules(port Port, endpoint netip.Addr) {
 	tables := b.cfg.Tables
 	source := fmt.Sprintf("%s,%s=%s", b.protoMatch(port), b.fam.srcMatch, endpoint)
@@ -251,8 +260,8 @@ func (b *builder) addEndpointRules(port Port, endpoint netip.Addr) {
 		fmt.Sprintf("%s,%s=%s,tp_src=%d", source, b.fam.dstMatch, b.vip, port.TargetPort),
 		fmt.Sprintf("set_field:%s->%s,%s", endpoint, b.fam.dstField, b.lookup(tables.Reply)))
 	b.add(tables.Hairpin, prioHairpin,
-		fmt.Sprintf("%s,%s,%s=%s,%s=%s,tp_dst=%d", b.zoneMatch(), b.transport(port),
-			b.fam.srcMatch, endpoint, b.fam.dstMatch, endpoint, port.TargetPort),
+		fmt.Sprintf("%s,ct_state=+trk-inv,%s,%s=%s,%s=%s,%s=%s,tp_dst=%d", b.zoneMatch(), b.transport(port),
+			b.fam.origDstMatch, b.vip, b.fam.srcMatch, endpoint, b.fam.dstMatch, endpoint, port.TargetPort),
 		fmt.Sprintf("set_field:%s->%s,goto_table:%d", b.vip, b.fam.srcField, tables.Next))
 }
 

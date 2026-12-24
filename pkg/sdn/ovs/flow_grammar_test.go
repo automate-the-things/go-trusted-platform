@@ -16,6 +16,7 @@ package ovs
 import (
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -138,11 +139,33 @@ func TestParseMatch_RefusesWhatItCannotEncode(t *testing.T) {
 		"ipv6_dst=::ffff:1.2.3.4", // IPv4-mapped is not an IPv6 destination
 		"ipv6_src=2001:db8::/129",
 		"tun_id=5", // a real ovs-ofctl field this grammar does not carry
+		"ct_nw_dst=2001:db8::1",
+		"ct_nw_dst=198.51.100.0/24", // exact addresses only
+		"ct_ipv6_dst=198.51.100.1",
+		"ct_ipv6_dst=::ffff:1.2.3.4",
 		"arpx",
 	} {
 		err := parseMatchString(openflow.NewMatch(), spec)
 		var msgErr *MessageError
 		assert.ErrorAs(t, err, &msgErr, spec)
+	}
+}
+
+// TestParseMatch_ConntrackOriginalDestination checks the field numbers and
+// values on the wire, and that ct_state and dl_type stay before the field
+// that needs them.
+func TestParseMatch_ConntrackOriginalDestination(t *testing.T) {
+	for spec, want := range map[string]string{
+		"ct_state=-inv+trk,dl_type=0x0800,ct_nw_dst=198.51.100.10":  "0001f204" + "c633640a",
+		"ct_state=-inv+trk,dl_type=0x86dd,ct_ipv6_dst=2001:db8::10": "0001f610" + "20010db8000000000000000000000010",
+	} {
+		m := openflow.NewMatch()
+		require.NoError(t, parseMatchString(m, spec))
+		assert.Equal(t, spec, formatMatchString(m))
+		data, err := m.MarshalBinary()
+		require.NoError(t, err)
+		// match header, ct_state with mask, dl_type, then the field
+		assert.True(t, strings.HasPrefix(hex.EncodeToString(data[4+12+6:]), want), "%x", data)
 	}
 }
 
