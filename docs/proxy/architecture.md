@@ -1,13 +1,8 @@
 # Trusted Reverse Proxy — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/proxy/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/proxy/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Verification scope.** Package layout, exported surface, error set, auth-chain
-> order, deny reasons, config keys, CLI flags, routes and the transport matrix
-> were read out of the code on 2026-08-18. Corrections against the pre-migration
-> documents are called out inline.
 
 ---
 
@@ -51,21 +46,21 @@ a startup error, not a runtime deny.
 
 The assembly — reading `proxy:`, `trust:` and the collaborators' config
 sections, dialling platformd, wiring the sync loop — lives one layer up in
-`pkg/sdn/gateway/proxysvc` and `pkg/sdn/gateway/commands`. That is deliberate:
-`pkg/proxy` composes against behavior, never against the quicbaas SDK's
-dependency graph.
+`pkg/sdn/gateway/proxysvc` and `pkg/sdn/gateway/commands`, so that `pkg/proxy`
+composes against interfaces and does not import the platform-token validator, the
+OPA runtime or the attestation client.
 
 ### 2.1 Where the gateway ends and this feature begins
 
-`gatewayd` is the edge node ([`docs/gateway/`](../gateway/)). Eleven
-independently enabled service sections; `ServiceProxy` (`"proxy"`) is one of
-them. The split:
+`gatewayd` is the edge node ([`docs/gateway/`](../gateway/)). It hosts
+independently enabled services; `ServiceProxy` (`"proxy"`) is one of them. The
+split:
 
 | Concern | Owner |
 |---|---|
-| The node, its eleven service sections, its lifecycle, BGP/IPAM/LB/firewall/NAT/overlay | [`docs/gateway/`](../gateway/) |
+| The node, its service sections, its lifecycle, BGP/IPAM/LB/firewall/NAT/overlay | [`docs/gateway/`](../gateway/) |
 | The reverse-proxy engine, its auth chain, routes, pools, listeners | **this folder** |
-| The platformd-side route/pool store and its five-transport API | **this folder** ([api.md](api.md)) |
+| The platformd-side route/pool store and its six-transport API | **this folder** ([api.md](api.md)) |
 | The `gatewayd` binary and its `serve` command | [`docs/gateway/cli.md`](../gateway/cli.md) |
 | `platformctl proxy` verbs | **this folder** ([cli.md](cli.md)) |
 
@@ -85,10 +80,10 @@ anything inside `pkg/proxy`.
 | **Deriving the token principal's zone from a header** | Token clients present no certificate and therefore no zone extension. Trusting a header would let the caller pick its own zone. `auth.token-zone` is an **operator** assignment per route; absent it, zone-enforcing routes deny token principals with `zone_requires_mtls`. |
 | **Warn-and-serve on a capability mismatch** | A route that demands attestation on a chain with no gate would deny every request at runtime and look like an outage. `checkRouteCapabilities` rejects it at `New`/`Reload` with a typed error, so the misconfiguration is visible before traffic arrives. |
 | **Honouring inbound `X-Forwarded-Proto` / `X-Forwarded-Host` when rebuilding the DPoP `htu`** | The proxy *is* the front door, so those headers arrive unauthenticated from the client. Honouring them would let a caller replay a DPoP proof bound to a different origin. `requestHTU` rebuilds the URI from the proxy's own TLS state and `Host`. |
-| **Forwarding the caller's `Authorization` header to the backend** | A backend could replay the caller's platform token. On every authenticated route the header is deleted before forwarding; the backend reads identity from the trusted `X-TP-*` headers and authenticates the *proxy* by its mTLS platform identity. |
+| **Forwarding the caller's `Authorization` header to the backend** | A backend could replay the caller's platform token. On every authenticated route the header is deleted before forwarding; the backend reads identity from the trusted `X-TP-*` headers. |
 | **TCP passthrough routes** | Declared in `RouteConfig.PassthroughTCP` and rejected by `Validate` with `ErrTCPPassthroughUnsupported`. The auth chain is HTTP-shaped — it needs headers, a method and a path. A passthrough route would silently bypass every control in this document. |
-| **A weighted or least-connections balancer** | `BackendConfig.Weight` is parsed and validated (non-negative) and **the round-robin balancer ignores it**. One registered balancer, `round-robin`, is what exists; more can register into `balancerRegistry` when a deployment needs one. Documenting an unimplemented policy would be worse than the gap. |
-| **Blocking the request path on the audit plane** | `SDKAuditSink` fails **open**: a dial failure logs and drops the event. An audit outage must not become a traffic outage. The authorization decisions themselves fail closed — the asymmetry is intentional and stated in §7. |
+| **A weighted or least-connections balancer** | `BackendConfig.Weight` is parsed and validated (non-negative) and **the round-robin balancer ignores it**. One registered balancer, `round-robin`, is what exists; more can register into `balancerRegistry` when a deployment needs one. |
+| **Blocking the request path on the audit plane** | `SDKAuditSink` fails **open**: a dial failure logs and drops the event. An audit outage must not become a traffic outage. The authorization decisions themselves fail closed — see §6.4. |
 
 ## 4. Component boundaries
 
@@ -106,6 +101,8 @@ anything inside `pkg/proxy`.
 | Request handling, header strip/inject | `pkg/proxy/handler.go`, `identity.go` | this repo |
 | Listeners, TLS, graceful stop | `pkg/proxy/listener.go` | this repo |
 | Audit events, counters | `pkg/proxy/audit.go`, `metrics.go` | this repo |
+| Traffic metering per listener tenant | `pkg/proxy/metering/` | this repo |
+| Conversion to and from the protobuf messages | `pkg/proxy/proto.go` | this repo |
 | Typed errors | `pkg/proxy/errors.go` | this repo |
 | gatewayd assembly, sync loop, adapters | `pkg/sdn/gateway/proxysvc/` | this repo — [`docs/gateway/`](../gateway/) hosts it |
 | `BuildProxyHandler` / `BuildGateway` | `pkg/sdn/gateway/commands/assembly.go` | this repo |
@@ -122,21 +119,19 @@ anything inside `pkg/proxy`.
 | **Platform-token validation pipeline** | quicbaas `platformtoken` SDK | **not this repo** |
 | **Broker that mints tokens; the audit chain of record** | quicbaasd | **not this repo** |
 
-The §R capability row is *"Edge gateway and trusted reverse proxy (routes,
-pools, zones)"*, Tier 1, reached through `services/proxy` alongside
-`services/gateway`. The lower layer is consumed through `go-quicbaas/sdk/go`
-only — the zone-extension parser, the token validator and the audit client all
-arrive that way.
+The lower layer is consumed through `go-quicbaas/sdk/go` only: the
+zone-extension parser, the token validator and the audit client all arrive that
+way.
 
 ## 5. Data flow
 
 ### 5.1 Configuration — platformd decides, gatewayd polls
 
 ```
-platformctl proxy route add ──▶ ProxyService (any of 5 transports)
+platformctl proxy route add ──▶ ProxyService (any of 6 transports)
                                      │
                                      ▼
-                              ProxyStore (in-process, version++)
+                              ProxyStore (version++)
                                      │  GetProxyConfig / GetZoneMatrix
                                      ▼   (gRPC over the platformd UDS by default)
                               proxysvc.ConfigSyncer  ── every proxy.sync.interval
@@ -161,18 +156,17 @@ platformctl proxy route add ──▶ ProxyService (any of 5 transports)
 - **platformd being down at boot is not fatal.** The client is lazily dialled;
   gatewayd serves its static configuration and the sync loop keeps retrying.
 
-**Persistence and the base layer (#570).** `ProxyStore` is still the
-in-process, mutex-guarded working set that validates every mutation through
-`proxy.Config.Validate`; what changed is what stands behind it. `buildProxyStore`
-(`pkg/api/daemon/proxy_store_wiring.go`) builds it over `ProxyPersistence` when the
-daemon's App carries a quicbaas DAO factory: `QuicBaaSProxyPersistence` stores one
-`ProxyRoute` / `ProxyPool` entity per ID through the platform DAO adapter (the same
-seam EAB credentials and device profiles use), every accepted mutation is written
+**Persistence and the base layer.** `ProxyStore` is an in-process, mutex-guarded
+working set that validates every mutation through `proxy.Config.Validate`.
+`buildProxyStore` (`pkg/api/daemon/proxy_store_wiring.go`) builds it over
+`ProxyPersistence` when the daemon's App carries a quicbaas DAO factory with a live
+client: `QuicBaaSProxyPersistence` stores one `ProxyRoute` / `ProxyPool` entity per
+ID through the platform DAO adapter, every accepted mutation is written
 through **before** the working set changes (a refused write leaves memory and the
 version untouched, `ErrProxyPersist`), and a restart reloads and re-validates the
 whole set (a set the engine would refuse is `ErrProxyStoreLoad` and the daemon does
-not start). A non-empty load starts at version 1 so pollers re-sync. Without a DAO
-factory the store is in-memory and says so in the log.
+not start). The version counter is not
+stored: a non-empty load starts at version 1. Otherwise the store is in-memory and says so in the log.
 
 The control plane's **`proxy:` section** (`proxy.ControlPlaneConfig`: `routes`,
 `pools`, `defaults`; no listeners) is seeded at startup as the base layer: an ID the
@@ -189,7 +183,8 @@ refuse is a startup error. Listeners remain gatewayd-local.
 2. **Inbound identity headers are stripped** — `X-Forwarded-Client-Cert` and
    every `X-TP-*`, case-insensitively, **before routing and regardless of the
    auth outcome** (`stripIdentityHeaders`).
-3. **Route match** — exact host first, then wildcard; longest path prefix wins;
+3. **Route match** — exact host first, then wildcard when no path under that
+   host matches; longest path prefix wins;
    the match is on a path-segment boundary, so `/api` matches `/api/v1` and not
    `/apiary`. No match: 404 plus a `no-route` audit event.
 4. **Public route?** The chain is never called; the request forwards.
@@ -202,19 +197,20 @@ refuse is a startup error. Listeners remain gatewayd-local.
 7. **Token path** — bearer extraction, then the platformtoken SDK pipeline
    (JWKS-by-`kid`, `iss`/`aud`/`exp`, RFC 9068 `typ: at+jwt`, DPoP proof for
    `cnf.jkt`-bound tokens, scope enforcement, per-mode liveness), then the
-   operator-assigned token zone. There is no role check on either path: a
-   route's permission is its `required-scopes` (#926).
+   operator-assigned token zone. A route's
+   permission is its `required-scopes`.
 8. **Attestation gate** (`require-attestation` routes), then **OPA policy**
    (`opa-policy` routes) — both shared by the two paths, in that order, so the
    policy input sees the attestation outcome.
-9. **Identity injection** — the caller's `Authorization` header is deleted and
+9. **Identity injection** (authenticated routes) — the caller's `Authorization` header is deleted and
    the trusted `X-TP-*` headers plus an Envoy-compatible
    `X-Forwarded-Client-Cert` are set.
 10. **Forward** through the pool's shared transport; the balancer picks a
     backend per request. Decision audited, counters incremented.
 
 Steps 5–8 fail closed; the first failing check returns **403** with a stable
-machine-readable reason and no detail beyond it.
+machine-readable reason and no detail beyond it. An error inside the chain
+returns **500**, and a backend that cannot be reached returns **502**.
 
 ## 6. Trust boundaries
 
@@ -233,7 +229,8 @@ Two further TLS legs, both outbound and both anchored by `pkg/trust`:
   and a class whose source is not configured is `ErrTrustSourceMissing` —
   never default trust. Resolution
   uses the pool's **first** backend host as the representative endpoint, so a
-  pool must be homogeneous in trust terms.
+  pool must be homogeneous in trust terms. The proxy presents no client
+  certificate to a backend; `tls.mtls-client-cert` is stored and has no effect.
 - **gatewayd → platformd.** Unix socket by default; `platformd.protocol: grpc`
   requires `platform-ca-file:`, the platform anchor
   (`ErrPlatformAnchorRequiredForGRPC`), and a client identity — a client
@@ -262,15 +259,15 @@ undefined policy result never admits. The distinction that matters: OPA decides
 **whether this authenticated caller may take this route**, using the identity
 the chain already established. It never decides whether a token is valid.
 
-`policy.go` and `GetZoneMatrix` are the other half of that join: a route's
-reachability derives from the SDN zone matrix — the same deny-by-default table
-that programs OVS flow rules — instead of being configured a second time here.
+A route's zone reachability comes from the SDN zone matrix (`GetZoneMatrix`), the
+same deny-by-default table that programs OVS flow rules. It is not configured a
+second time here.
 
 ### 6.3 Session handling
 
 **There is none, by design.** The proxy is stateless per request: no cookie, no
 session store, no sticky backend affinity. Every request re-runs the full auth
-chain. Three caches exist and none of them is a session:
+chain. The caches below hold no session:
 
 | Cache | Where | TTL | What it holds |
 |---|---|---|---|
@@ -278,8 +275,8 @@ chain. Three caches exist and none of them is a session:
 | Negative attestation result | `SDKAttestationGate` | `attestation.negative-cache-ttl`, default 5s | a failed platformd query |
 | JWKS keys by `kid` | platformtoken SDK | `token-auth.cache-ttl`, default 1h | broker signing keys |
 
-Hybrid mode additionally caches a *positive* liveness result for
-`liveness-cache-ttl` (default 15s). The verdict cache is refreshed through
+Hybrid mode also caches a *positive* liveness result for
+`token-auth.liveness-cache-ttl` (default 15s). The verdict cache is refreshed through
 singleflight, so one platformd round trip serves concurrent routes with
 different `attestation-max-age` values, and the shortest-lived deny window
 belongs to the negative cache.
@@ -288,9 +285,9 @@ belongs to the negative cache.
 
 1. **Internet / IoT → proxy.** Everything inbound is untrusted, including every
    `X-TP-*` and `X-Forwarded-Client-Cert` header — stripped before routing.
-2. **Proxy → backend.** Crossed only after an allow decision. The backend trusts
-   the `X-TP-*` values *because* the proxy stripped them on the way in; that
-   strip is the whole basis of the trust and it happens unconditionally.
+2. **Proxy → backend.** Crossed only after an allow decision. The `X-TP-*`
+   values a backend receives through the proxy are the proxy's own: any the
+   client sent were stripped first, on every request.
 3. **Attestation identity.** Manifests are keyed by the **IDevID CN**
    (`HostManifest.HostID`), so the chain passes the mTLS leaf's Common Name.
    Token principals have no device identity and are denied
@@ -329,8 +326,8 @@ belongs to the negative cache.
   concerns owned by the gateway's OVS/BGP services; the engine binds the address
   it is given ([`docs/gateway/`](../gateway/)).
 - **It does not terminate HTTP/3.** Listener protocols are `h1` and `h2` only;
-  `ListenerConfig.Protocols` documents `h3` as a later phase and
-  `ErrUnknownProtocol` rejects it today. (The *other* web server —
+  any other value, `h3` included, is
+  refused with `ErrUnknownProtocol`. (The *other* web server —
   `pkg/webservice` — does serve HTTP/3; see [`docs/web/`](../web/).)
 - **It does not weight backends.** §3.
 - **It does not run inside `platformd`'s request path.** platformd hosts the
