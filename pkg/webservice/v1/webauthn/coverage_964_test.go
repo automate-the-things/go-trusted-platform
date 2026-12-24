@@ -5,16 +5,19 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -62,7 +65,7 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 			name: "user lookup error is a 500 and no tenant is created",
 			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, _ uint64, userID uint64) {
 				h.users.On("Get", mock.Anything, userID).Return(nil, storeErr)
-				h.writer.On("Error500", w, req, storeErr).Return()
+				h.writer.On("Error500", w, req, ErrInternal).Return()
 			},
 			verify: func(t *testing.T, h *harness) {
 				h.tenants.AssertNotCalled(t, "RegisterNewUser", mock.Anything, mock.Anything)
@@ -122,7 +125,7 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 				h.tenants.On("RegisterNewUser", mock.Anything, mock.Anything).
 					Return(&service.RegisterResult{User: &entities.User{ID: userID, TenantID: "workspace-1"}, Tenant: &tenantEntity{ID: "workspace-1"}}, nil)
 				h.regs.On("Delete", mock.Anything, mock.Anything, recordID).Return(deleteErr)
-				h.writer.On("Error500", w, req, deleteErr).Return()
+				h.writer.On("Error500", w, req, ErrInternal).Return()
 			},
 			verify: func(t *testing.T, h *harness) {
 				h.tenants.AssertNotCalled(t, "IssueToken", mock.Anything, mock.Anything)
@@ -136,18 +139,18 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 					Return(&service.RegisterResult{User: &entities.User{ID: userID, TenantID: "workspace-1"}, Tenant: &tenantEntity{ID: "workspace-1"}}, nil)
 				h.regs.On("Delete", mock.Anything, mock.Anything, recordID).Return(nil)
 				h.tenants.On("IssueToken", mock.Anything, mock.Anything).Return("", issueErr)
-				h.writer.On("Error500", w, req, issueErr).Return()
+				h.writer.On("Error500", w, req, ErrInternal).Return()
 			},
 		},
 		{
-			name: "empty token is refused with ErrEmptyTenantToken",
+			name: "empty token is refused with a 500",
 			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, recordID uint64, userID uint64) {
 				h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)
 				h.tenants.On("RegisterNewUser", mock.Anything, mock.Anything).
 					Return(&service.RegisterResult{User: &entities.User{ID: userID, TenantID: "workspace-1"}, Tenant: &tenantEntity{ID: "workspace-1"}}, nil)
 				h.regs.On("Delete", mock.Anything, mock.Anything, recordID).Return(nil)
 				h.tenants.On("IssueToken", mock.Anything, mock.Anything).Return("", nil)
-				h.writer.On("Error500", w, req, ErrEmptyTenantToken).Return()
+				h.writer.On("Error500", w, req, ErrInternal).Return()
 			},
 		},
 	}
@@ -177,7 +180,7 @@ func TestRegistrationStatus_UserStoreError(t *testing.T) {
 	req.Header.Set("X-User-Id", "99")
 	w := httptest.NewRecorder()
 	h.users.On("Get", mock.Anything, uint64(99)).Return(nil, storeErr)
-	h.writer.On("Error500", w, req, storeErr).Return()
+	h.writer.On("Error500", w, req, ErrInternal).Return()
 	h.handler.RegistrationStatus(w, req)
 	h.users.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
@@ -194,7 +197,7 @@ func TestBeginRegistration_UserStoreError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/registration/begin", bytes.NewReader(body))
 	w := httptest.NewRecorder()
 	h.users.On("Get", mock.Anything, util.NewID([]byte(email))).Return(nil, storeErr)
-	h.writer.On("Error500", w, req, storeErr).Return()
+	h.writer.On("Error500", w, req, ErrInternal).Return()
 	h.handler.BeginRegistration(w, req)
 	h.users.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
@@ -212,7 +215,7 @@ func TestFinishRegistration_RegistrationStoreError(t *testing.T) {
 	req.Header.Set("X-Session-Id", "sess")
 	w := httptest.NewRecorder()
 	h.regs.On("Get", mock.Anything, mock.Anything, util.NewID(handle)).Return(nil, storeErr)
-	h.writer.On("Error500", w, req, storeErr).Return()
+	h.writer.On("Error500", w, req, ErrInternal).Return()
 	h.handler.FinishRegistration(w, req)
 	h.regs.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
@@ -221,6 +224,56 @@ func TestFinishRegistration_RegistrationStoreError(t *testing.T) {
 
 // TestRegistrationStatus_OutOfRangeHeader_BadRequest: a numeric header
 // that overflows uint64 is a malformed request, not "not_registered".
+// TestRegistrationRoutes_BackendErrorTextStaysInTheLog: the registration
+// routes are public, so a 500 carries ErrInternal and never the backend's
+// text, which the server log keeps (#3770).
+func TestRegistrationRoutes_BackendErrorTextStaysInTheLog(t *testing.T) {
+	const secret = "qrdb: decode users/4711: distinctive-backend-diagnostic"
+	backendErr := errors.New(secret)
+	cases := []struct {
+		name  string
+		serve func(t *testing.T) (*harness, *http.Request, func(http.ResponseWriter, *http.Request))
+	}{
+		{"status", func(t *testing.T) (*harness, *http.Request, func(http.ResponseWriter, *http.Request)) {
+			h := newHarness(t)
+			req := httptest.NewRequest(http.MethodGet, "/registration/status", nil)
+			req.Header.Set("X-User-Id", "99")
+			h.users.On("Get", mock.Anything, uint64(99)).Return(nil, backendErr)
+			return h, req, h.handler.RegistrationStatus
+		}},
+		{"begin", func(t *testing.T) (*harness, *http.Request, func(http.ResponseWriter, *http.Request)) {
+			h := newHarness(t)
+			req := httptest.NewRequest(http.MethodPost, "/registration/begin",
+				bytes.NewReader([]byte(`{"email":"leak@example.com"}`)))
+			h.users.On("Get", mock.Anything, util.NewID([]byte("leak@example.com"))).Return(nil, backendErr)
+			return h, req, h.handler.BeginRegistration
+		}},
+		{"finish, user scan fails after the point lookup", func(t *testing.T) (*harness, *http.Request, func(http.ResponseWriter, *http.Request)) {
+			h, _, req, _ := finishAfterAttestation(t, "leak@example.com", "")
+			h.users.On("Get", mock.Anything, util.NewID([]byte("leak@example.com"))).Return(nil, datastore.ErrRecordNotFound)
+			h.tenants.On("RegisterNewUser", mock.Anything, mock.Anything).Return(nil, backendErr)
+			return h, req, h.handler.FinishRegistration
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, req, serve := tc.serve(t)
+			var logged bytes.Buffer
+			logger := logging.NewLogger(slog.LevelDebug, &logged)
+			h.handler.logger = logger
+			h.handler.responseWriter = response.NewResponseWriter(logger, nil)
+			w := httptest.NewRecorder()
+
+			serve(w, req)
+
+			assert.Equal(t, http.StatusInternalServerError, w.Code)
+			assert.Contains(t, w.Body.String(), ErrInternal.Error())
+			assert.NotContains(t, w.Body.String(), "distinctive-backend-diagnostic")
+			assert.Contains(t, logged.String(), "distinctive-backend-diagnostic")
+		})
+	}
+}
+
 func TestRegistrationStatus_OutOfRangeHeader_BadRequest(t *testing.T) {
 	h := newHarness(t)
 	req := httptest.NewRequest(http.MethodGet, "/registration/status", nil)

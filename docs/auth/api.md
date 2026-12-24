@@ -245,6 +245,12 @@ platform persists none of it:
   issuing a session when the registered user resolves to no tenant or to
   the operating tenant (docs/auth/architecture.md, "Which tenant a login
   lands in").
+- **A failed backend is a generic 500 on the registration routes.** A store,
+  IAM or SDK error at `registration/begin`, `registration/finish` or
+  `registration/status` answers 500 with
+  `webauthn: internal server error`; the cause is only in the server log.
+  `registration/status` answers `not_registered` only for a user that is
+  absent, never for a store that could not be read.
 - **Begin** (`registration/begin`, `login/begin`) returns the parsed
   WebAuthn options object: `publicKey` at the top level, plus
   `session_id` — the ceremony session the client must echo back.
