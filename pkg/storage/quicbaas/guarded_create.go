@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -56,43 +57,99 @@ func (e *ErrGuardedCreate) Error() string {
 
 func (e *ErrGuardedCreate) Unwrap() error { return e.Err }
 
+// guardedParamStore is the part of the ParameterStore the guarded keys use.
+type guardedParamStore interface {
+	SetParameter(ctx context.Context, req *sdkparamstore.SetParameterRequest) (*sdkparamstore.SetParameterResponse, error)
+	DeleteParameter(ctx context.Context, req *sdkparamstore.DeleteParameterRequest) (*sdkparamstore.DeleteParameterResponse, error)
+	ListParameters(ctx context.Context, req *sdkparamstore.ListParametersRequest) (*sdkparamstore.ListParametersResponse, error)
+}
+
+// guardedCreateAttempts bounds the creates of a key that is reported held and
+// then found free, because its holder released it in between.
+const guardedCreateAttempts = 3
+
 // guardedCreate creates key in the QuicBaaS ParameterStore with Overwrite
 // false: the ParameterStore refuses the write server-side, with
 // AlreadyExists, when the parameter is there, so the claim holds across
 // every control-plane node sharing the cluster (the pattern of the TOFU pin
-// store, pinStoreBackend.PutIfAbsent).
-func guardedCreate(ctx context.Context, ps sdkparamstore.Client, key string, value []byte) (bool, error) {
+// store, pinStoreBackend.PutIfAbsent). The refusal counts as a held key only
+// when the store also lists the key: the error alone may be about something
+// else that exists.
+func guardedCreate(ctx context.Context, ps guardedParamStore, key string, value []byte) (bool, error) {
 	if ps == nil {
 		return false, &ErrGuardedCreate{Key: key, Err: ErrNilPinStoreBackend{}}
 	}
-	_, err := ps.SetParameter(ctx, &sdkparamstore.SetParameterRequest{
-		Path:      key,
-		Value:     value,
-		Type:      "binary",
-		Overwrite: false,
-	})
-	if err != nil {
-		if quicbaasErrors.IsAlreadyExists(err) || isPinAlreadyExistsString(err) {
+	var err error
+	for range guardedCreateAttempts {
+		_, err = ps.SetParameter(ctx, &sdkparamstore.SetParameterRequest{
+			Path:      key,
+			Value:     value,
+			Type:      "binary",
+			Overwrite: false,
+		})
+		if err == nil {
+			return true, nil
+		}
+		if !quicbaasErrors.IsAlreadyExists(err) && !isPinAlreadyExistsString(err) {
+			break
+		}
+		held, listErr := guardedKeyHeld(ctx, ps, key)
+		if listErr != nil {
+			err = errors.Join(err, listErr)
+			break
+		}
+		if held {
 			return false, nil
 		}
-		return false, &ErrGuardedCreate{Key: key, Err: err}
 	}
-	return true, nil
+	return false, &ErrGuardedCreate{Key: key, Err: err}
 }
 
 // guardedRelease deletes key from the ParameterStore; a key that is not
-// there is already released.
-func guardedRelease(ctx context.Context, ps sdkparamstore.Client, key string) error {
+// there is already released. A not-found answer counts as that only when the
+// store lists its keys without this one: a missing shard or route is reported
+// as not found too, and leaves the key held.
+func guardedRelease(ctx context.Context, ps guardedParamStore, key string) error {
 	if ps == nil {
 		return &ErrGuardedCreate{Key: key, Err: ErrNilPinStoreBackend{}}
 	}
-	if _, err := ps.DeleteParameter(ctx, &sdkparamstore.DeleteParameterRequest{Path: key}); err != nil {
-		if quicbaasErrors.IsNotFound(err) || isPinNotFoundString(err) {
+	_, err := ps.DeleteParameter(ctx, &sdkparamstore.DeleteParameterRequest{Path: key})
+	if err == nil {
+		return nil
+	}
+	if quicbaasErrors.IsNotFound(err) || isPinNotFoundString(err) {
+		held, listErr := guardedKeyHeld(ctx, ps, key)
+		if listErr == nil && !held {
 			return nil
 		}
-		return &ErrGuardedCreate{Key: key, Err: err}
+		err = errors.Join(err, listErr)
 	}
-	return nil
+	return &ErrGuardedCreate{Key: key, Err: err}
+}
+
+// guardedKeyHeld reports whether the ParameterStore lists key.
+func guardedKeyHeld(ctx context.Context, ps guardedParamStore, key string) (bool, error) {
+	cursor := ""
+	for {
+		resp, err := ps.ListParameters(ctx, &sdkparamstore.ListParametersRequest{
+			Prefix: key, Recursive: true, Cursor: cursor,
+		})
+		if err != nil {
+			return false, err
+		}
+		if resp == nil {
+			return false, ErrOperationFailed{Operation: "list", Cause: errors.New("no response")}
+		}
+		for _, p := range resp.Parameters {
+			if p != nil && p.Path == key {
+				return true, nil
+			}
+		}
+		if resp.NextCursor == "" || resp.NextCursor == cursor {
+			return false, nil
+		}
+		cursor = resp.NextCursor
+	}
 }
 
 // PutIfAbsent creates key in the cluster's ParameterStore, once.

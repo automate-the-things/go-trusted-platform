@@ -39,6 +39,7 @@ type fakeParamStore struct {
 	getErr error
 	putErr error
 	delErr error
+	lstErr error
 }
 
 func newFakeParamStore() *fakeParamStore {
@@ -146,6 +147,9 @@ func (f *fakeParamStore) ListParameters(_ context.Context, req *sdkparamstore.Li
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
+	if f.lstErr != nil {
+		return nil, f.lstErr
+	}
 	var params []*sdkparamstore.ParameterValue
 	for k, v := range f.data {
 		if req.Prefix == "" || (len(k) >= len(req.Prefix) && k[:len(req.Prefix)] == req.Prefix) {
