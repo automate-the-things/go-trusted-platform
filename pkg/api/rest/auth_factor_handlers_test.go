@@ -642,7 +642,7 @@ func TestIssueCert_BindsTheCertificateToTheTargetAccount(t *testing.T) {
 			csr:        &x509.CertificateRequest{DNSNames: []string{"api.example.com"}},
 			wantStatus: http.StatusBadRequest, wantErr: ErrCSRNotBound{Reason: "a client certificate carries no DNS, IP or URI SAN"}.Error()},
 		{name: "an IP SAN", target: "user-abc",
-			csr:        &x509.CertificateRequest{IPAddresses: []net.IP{net.ParseIP("10.0.0.1")}},
+			csr:        &x509.CertificateRequest{IPAddresses: []net.IP{net.ParseIP("192.0.2.1")}},
 			wantStatus: http.StatusBadRequest, wantErr: ErrCSRNotBound{Reason: "a client certificate carries no DNS, IP or URI SAN"}.Error()},
 		{name: "a URI SAN", target: "user-abc",
 			csr:        &x509.CertificateRequest{URIs: []*url.URL{{Scheme: "spiffe", Host: "tenant-a", Path: "/alice"}}},

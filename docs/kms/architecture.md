@@ -1,14 +1,9 @@
 # KMS Architecture
 
-> **Status: NORMATIVE** · Scope: the platform's KMS surface · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: the platform's KMS surface · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Verification scope.** Package presence, RPC list, REST routes, QUIC opcode
-> ranges, MCP tools, CLI verbs and the unimplemented set were checked against
-> code on 2026-08-18. The narrative below predates the migration and was carried
-> over.
 
 ## The problem
 
@@ -21,10 +16,10 @@ a cloud KMS, or software in a lab.
 
 **Re-export the stack's key management; implement none of it.** go-xkms owns
 hardware and cloud crypto; go-quicbaas composes it; this repository exposes it as
-the platform product's KMS surface (docs/00 L5).
+the platform product's KMS surface.
 
-The evidence is the package tree: **there is no `pkg/kms` in this repository**
-(verified 2026-08-18). What exists is service and transport code under
+The evidence is the package tree: **there is no `pkg/kms` in this repository**.
+What exists is service and transport code under
 `pkg/api/daemon/kms_*`, `pkg/api/grpc/kms_service.go`,
 `pkg/webservice/v1/rest/kms/` and `pkg/cli/commands/kms/`.
 
@@ -32,11 +27,11 @@ The evidence is the package tree: **there is no `pkg/kms` in this repository**
 
 | Alternative | Why it was rejected |
 |---|---|
-| **Implement key management in the platform** | Two key-management implementations means two sets of crypto bugs, two FIPS boundaries and two audit surfaces. The stack owns it (docs/00 L2), and the absence of `pkg/kms` is the enforcement. |
+| **Implement key management in the platform** | Two key-management implementations means two sets of crypto bugs, two FIPS boundaries and two audit surfaces. The stack owns it, and the absence of `pkg/kms` is the enforcement. |
 | **A single fixed backend** | Key custody is a deployment decision. Hardware TPM, PKCS#11, cloud KMS and software backends all have to be reachable through one surface, which is what `BackendStatus` reports. |
-| **Handling key bytes in this layer** | This repository sits above Layer 3, so it uses the stack's owned key abstractions rather than coding protected memory itself. Key bytes never enter this layer. `ExportKey`'s CLI counterpart being unimplemented is the conservative side to be wrong on. |
-| **Re-encrypting data on key rotation** | Rotation would become an outage proportional to data volume, so it would not happen. `Rewrap` re-encrypts to the latest key version and leaves plaintext alone. |
-| **Treating AEAD invocation limits as advisory** | AES-GCM nonce reuse is a break, not a degradation. Limits are tracked per key with a dedicated CLI subtree, and exceeding one surfaces as `StatusResourceExhausted` rather than being silently ignored. |
+| **Handling key bytes in this layer** | This repository uses the stack's owned key abstractions rather than coding protected memory itself. |
+| **Re-encrypting data on key rotation** | Rotation would become an outage proportional to data volume, so it would not happen. Rotation adds a key version; `Rewrap` moves one ciphertext to the latest version when the caller asks. |
+| **Treating AEAD invocation limits as advisory** | AES-GCM nonce reuse is a break, not a degradation. A DEK carries operation and byte limits that the KMS holds with the key. The same limits for key-encryption keys have no surface ([cli.md](cli.md) §10). |
 | **Shipping the CLI's secrets subtree half-working** | Every `kms secrets` verb calls the go-quicbaas SDK secrets client (`Security().Secrets()`), the same client the REST surface uses, and stores the value the way REST does, so either surface reads what the other wrote. The one verb the SDK has no call for, `watch`, refuses with the typed `ErrSecretsSDKGap` naming `SecretsClient.Watch`; it does not poll or reach go-xkms. A half-working secrets store would be worse than an absent one, because callers would trust it. The `kms dek` subtree likewise calls the SDK DEK client (`Security().DEK()`), and an option the SDK cannot serve (`dek list --cursor`) refuses with `ErrDEKSDKGap` naming the missing field ([cli.md](cli.md) §7). |
 
 ## Component boundaries
@@ -45,499 +40,117 @@ The evidence is the package tree: **there is no `pkg/kms` in this repository**
 |---|---|---|
 | **Key generation, storage, crypto operations, backends** | go-xkms via `go-quicbaas/sdk/go` | **not this repo** |
 | **Hardware backends (TPM 2.0, PKCS#11, AWS/GCP/Azure KMS, Vault)** | go-xkms | **not this repo** |
-| KMS service and lifecycle | `pkg/api/daemon/kms_service.go`, `kms_service_extended.go` | this repo |
+| KMS service and lifecycle | `pkg/api/daemon/kms_service.go`, `kms_service_extended.go`, `kms_service_secrets.go`, `kms_service_versions.go` | this repo |
 | Platform-scoped KMS service | `pkg/api/daemon/kms_platform_service.go`, `kms_platform_rest.go` | this repo |
 | gRPC `KeyManagementService` | `pkg/api/grpc/kms_service.go`, `kms_types.go` | this repo |
 | REST routes | `pkg/webservice/v1/rest/kms/` | this repo |
 | QUIC handlers | `pkg/api/daemon/quic_kms.go`, `quic_kms_extended.go` | this repo |
-| MCP key-lifecycle tools | `pkg/api/daemon/mcp_service_kms_lifecycle.go` | this repo |
+| MCP tools | `pkg/api/daemon/mcp_service_kms_lifecycle.go`, `mcp_service_kms_backend.go` | this repo |
 | CLI | `pkg/cli/commands/kms/` — **the stubs are listed in [cli.md](cli.md) §8** | this repo |
-| **AEAD safety limits** | CLI only — no API counterpart | this repo |
 | `aesgcm`, `argon2` primitives | `pkg/crypto/` — **not the KMS** | this repo |
 
-The §R row is part of *"Re-export frontage of the composed stack (CA, KMS, IAM,
-FIDO2/PIV, barrier, ceremony, LUKS, auth, data services)"*, Tier 1, reached
-through `services/kms`.
+Go programs reach the KMS through `sdk/go/services/kms`.
 
 ## Trust boundaries
 
-1. **Caller → KMS.** Crossed by a scoped platform token on gRPC. **Not crossed
-   by any scope check on MCP** — no KMS tool is in the MCP authorization map, so
-   an MCP client with a valid token can decrypt and sign with any key
-   ([api.md](api.md) §6).
-2. **Platform → backend.** Key material stays on the backend side. The platform
-   layer holds handles and ciphertext, not keys.
-3. **DEK envelope.** Per-tenant and per-image DEKs are generated by the KMS and
-   wrapped by a KMS key. A caller that generates its own DEK has left the model.
-4. **AEAD invocation budget.** A key that exceeds its safe invocation count is a
-   broken key, and the only current way to see that coming is a CLI report.
+1. **Caller → KMS.** Every gRPC method, and the MCP tool that mirrors it,
+   requires a `kms` or `secrets` scope on the caller's platform token
+   (`pkg/api/mcp/tool_permissions.go`, [api.md](api.md) §6). The web service's
+   REST routes require the `admin` role and system-tenant membership instead.
+2. **Platform → backend.** Key-encryption keys stay on the backend side. The
+   platform layer holds key IDs, ciphertext and the data keys and secrets a
+   caller asks for.
+3. **DEK budget.** A data-encryption key that exceeds its safe number of
+   invocations is a broken key. A DEK carries its own limits and counters
+   (`kms dek set-safety`, `kms dek status`); a key-encryption key has neither
+   ([cli.md](cli.md) §10).
 
-## Data flow — encrypting a tenant's data
+## Data flow — a tenant's data-encryption key
 
-1. Tenancy asks the KMS for a **DEK** (`GenerateDataKey`).
-2. The DEK is returned wrapped by a KMS key; the wrapped form is what is stored.
-3. Data is encrypted under the DEK.
-4. Rotation calls **`Rewrap`**: the DEK is re-encrypted to the latest key
-   version. Layer bytes and tenant data are untouched.
+1. Tenancy creates a DEK through the SDK's DEK client at the path
+   `tenant/<tenantID>` (`pkg/tenant/dek_client.go`).
+2. The KMS generates the DEK and keeps it. The tenant record does not carry key
+   bytes.
+3. Rotation creates a new DEK version through the same client; deletion of the
+   tenant's key deletes the DEK.
 
-That is why rotation is a routine operation rather than a migration.
+For ciphertext made directly under a KMS key, **`Rewrap`** decrypts with the old
+key version and encrypts with the latest one inside the server, so the caller
+never sees the plaintext. Rotation alone creates a new version and changes no
+existing ciphertext.
 
 ## What this feature deliberately does not do
 
 - **It does not implement key management, crypto primitives, or backends.**
-- **It does not hold key material.**
+- **It does not store key material.**
 - **It does not re-encrypt data on rotation.**
-- **It does not expose AEAD safety limits over any API** — currently a gap
-  ([api.md](api.md) §5), not a decision.
+- **It does not expose AEAD safety limits for key-encryption keys on any
+  transport** ([api.md](api.md) §5).
 - **It does not watch secrets.** `kms secrets watch` refuses until the SDK
   secrets client has a `Watch` call ([cli.md](cli.md) §7).
 
-## Overview
-
-The Trusted Platform KMS provides distributed key management through direct QuicBaaS integration. The architecture leverages QuicBaaS's native KMS service with go-xkms backends for hardware security support including TPM 2.0 and PKCS#11 HSMs.
-
-**Implementation Status:**
-- gRPC API: 100% complete
-- REST API: 100% complete (99.9% test coverage)
-- CLI Commands: 100% complete
-- Integration Tests: Framework complete, adapters implemented
-
-## Component Architecture
+## Structure
 
 ```
-+-----------------------------------------------------------------------+
-|                          Trusted Platform KMS                          |
-+-----------------------------------------------------------------------+
-|                                                                        |
-|  +------------------------------------------------------------------+  |
-|  |                     platformctl (CLI)                            |  |
-|  |         pkg/cli/commands/kms/*.go                                |  |
-|  |         key, dek, secrets, crypto, status commands               |  |
-|  +-----------------------------+------------------------------------+  |
-|                                | gRPC (Unix socket)                    |
-|                                v                                       |
-|  +------------------------------------------------------------------+  |
-|  |                     REST API Layer                               |  |
-|  |         pkg/webservice/v1/rest/kms/                              |  |
-|  |         handlers.go, router.go, types.go                         |  |
-|  +-----------------------------+------------------------------------+  |
-|                                | HTTP/HTTPS                            |
-|                                v                                       |
-|  +------------------------------------------------------------------+  |
-|  |                     platformd (daemon)                           |  |
-|  |               Listens on Unix socket for gRPC requests           |  |
-|  +-----------------------------+------------------------------------+  |
-|                                |                                       |
-|                                v                                       |
-|  +------------------------------------------------------------------+  |
-|  |                     KMSService                                   |  |
-|  |                (pkg/api/daemon/kms_service.go)                   |  |
-|  |   Wraps QuicBaaS KMS gRPC services:                              |  |
-|  |   - KeyManagement: Key lifecycle operations                      |  |
-|  |   - SecretsManagement: Secret storage/retrieval                  |  |
-|  |   - Crypto: Encryption/decryption operations                     |  |
-|  |   - DEKManagement: Data encryption key management                |  |
-|  +-----------------------------+------------------------------------+  |
-|                                |                                       |
-|                                v                                       |
-|  +------------------------------------------------------------------+  |
-|  |                  QuicBaaS KMS Service                            |  |
-|  |                (from go-quicbaas)                                |  |
-|  |   - Key generation and storage                                   |  |
-|  |   - Secret management                                            |  |
-|  |   - Cryptographic operations                                     |  |
-|  +-----------------------------+------------------------------------+  |
-|                                |                                       |
-|                                v                                       |
-|  +------------------------------------------------------------------+  |
-|  |                     go-xkms Backends                         |  |
-|  +-------------------+-------------------+---------------------------+  |
-|  |   Software        |      TPM 2.0      |         PKCS#11          |  |
-|  |   Backend         |      Backend      |         Backend          |  |
-|  +-------------------+-------------------+---------------------------+  |
-|                                                                        |
-+------------------------------------------------------------------------+
-```
-
-## Layer Details
-
-### CLI Layer (`pkg/cli/commands/kms/`)
-
-The CLI provides user-facing commands through `platformctl`:
-
-| File | Description |
-|------|-------------|
-| `kms.go` | Root KMS command |
-| `key.go` | Key management commands |
-| `dek.go` | DEK management commands |
-| `secrets.go` | Every `kms secrets` verb, over the SDK secrets client |
-| `crypto.go` | Cryptographic operations |
-| `status.go` | Backend status command |
-| `crypto_encrypt.go` | Encrypt command |
-| `crypto_decrypt.go` | Decrypt command |
-| `crypto_sign.go` | Sign command |
-| `crypto_verify.go` | Verify command |
-| `crypto_hash.go` | Hash command |
-| `crypto_hmac.go` | HMAC command |
-| `crypto_random.go` | Random bytes command |
-| `crypto_rewrap.go` | Rewrap command |
-| `crypto_batch.go` | Batch operations |
-| `crypto_datakey.go` | Data key generation |
-| `key_import.go` | Key import |
-| `key_export.go` | Key export |
-| `key_versions.go` | Version management |
-| `key_revoke.go` | Key revocation |
-| `key_status.go` | Enable/disable |
-| `key_metadata.go` | Metadata operations |
-| `key_policy.go` | Policy management |
-| `key_algorithms.go` | List algorithms |
-| `key_safety.go` | Safety limits |
-| `key_test_backend.go` | Backend testing |
-| `dek_safety.go` | DEK safety limits |
-
-### REST API Layer (`pkg/webservice/v1/rest/kms/`)
-
-The REST layer provides HTTP endpoints:
-
-| File | Description |
-|------|-------------|
-| `router.go` | Route registration |
-| `handlers.go` | Request handlers |
-| `types.go` | Request/response types |
-| `errors.go` | Error types |
-
-**Route Groups:**
-
-| Prefix | Handler Group |
-|--------|---------------|
-| `/api/v1/kms/keys` | Key management |
-| `/api/v1/kms/encrypt`, `/decrypt`, etc. | Crypto operations |
-| `/api/v1/kms/data-keys` | Data keys: minted and returned, never stored |
-| `/api/v1/kms/deks` | DEK management |
-| `/api/v1/kms/secrets` | Secrets management |
-| `/api/v1/kms/backend` | Backend operations |
-
-### gRPC Service Layer (`pkg/api/daemon/kms_service.go`)
-
-The KMSService wraps QuicBaaS's KMS gRPC services:
-
-```go
-type KMSService struct {
-    app       *app.App
-    logger    *slog.Logger
-    kmsServer *dbgrpc.KMSServer
-    running   atomic.Bool
-}
-```
-
-**Registered Services:**
-
-| Service | Description |
-|---------|-------------|
-| `KeyManagement` | Key lifecycle: generate, rotate, import, export, delete |
-| `SecretsManagement` | Secret storage and retrieval |
-| `Crypto` | Encryption and decryption operations |
-| `DEKManagement` | Data encryption key management |
-
-## Request Flow
-
-### CLI Request Flow
-
-```
-platformctl kms key generate my-key --algorithm aes-256
-    |
-    | Parse flags, create gRPC request
-    v
-cli.NewBaseCommand() -> base.Client().KMS()
-    |
-    | gRPC (Unix socket)
-    v
-platformd daemon
-    |
-    | app.KMS() accessor
-    v
-KMSService (daemon service wrapper)
-    |
-    | dbgrpc.KMSServer
-    v
-QuicBaaS KMS Service
-    |
-    | go-xkms types
-    v
-go-xkms Backend (software/tpm2/pkcs11)
-```
-
-### REST Request Flow
-
-```
-POST /api/v1/kms/keys
-    |
-    | HTTP request
-    v
-KMSRouter.RegisterRoutes() -> handlers.GenerateKey()
-    |
-    | Decode JSON, validate
-    v
-keyMgmtClient.GenerateKey() (gRPC client)
-    |
-    | gRPC call
-    v
-QuicBaaS KMS Service
-    |
-    v
-go-xkms Backend
-```
-
-## Key Hierarchy
-
-```
-+---------------------------------------------------+
-|        Root Key (TPM/HSM Primary Key)             |
-|        Hardware-bound, never exported             |
-+-------------------------+-------------------------+
-                          | seals
+platformctl kms      REST /api/v1/kms         gRPC / QUIC / MCP
+pkg/cli/commands/kms pkg/webservice/v1/       pkg/api/grpc, pkg/api/daemon
+      |              rest/kms                          |
+      |                   |                            v
+      |                   |                 KMSService (pkg/api/daemon)
+      +-------------------+----------------------------+
                           v
-+---------------------------------------------------+
-|        Storage Root Key (SRK)                     |
-|        TPM persistent handle 0x81000001           |
-+-------------------------+-------------------------+
-                          | derives/wraps
+          go-quicbaas SDK clients: Security().KMS(),
+          .Secrets(), .Crypto(), .DEK()
+                          |
                           v
-+---------------------------------------------------+
-|        Master Key (Per Backend)                   |
-|        Seals/unseals Data Encryption Keys         |
-+-------------------------+-------------------------+
-                          | seals
-                          v
-+---------------------------------------------------+
-|        Data Encryption Key (DEK)                  |
-|        Encrypts user keys and application data    |
-|        Replicated via QuicBaaS                    |
-+-------------------------+-------------------------+
-                          | encrypts
-                          v
-+---------------------------------------------------+
-|        User Keys                                  |
-|        Application-specific encryption keys       |
-+-------------------------+-------------------------+
-                          | encrypts
-                          v
-+---------------------------------------------------+
-|        Application Data                           |
-|        Secrets, credentials, sensitive data       |
-+---------------------------------------------------+
+          go-xkms backends: software, TPM 2.0, PKCS#11,
+          AWS KMS, Azure Key Vault, GCP KMS, Vault
 ```
 
-## Backend Selection
+`platformctl` opens two connections: platformd's own `KeyManagementService`, and
+the quicbaas client for the verbs that service has no RPC for ([cli.md](cli.md)
+§3).
 
-go-xkms supports multiple backends with automatic routing:
+### `KMSService`
 
-```
-+-----------------------------------------------------------------------+
-|                        Backend Selection                               |
-+-----------------------------------------------------------------------+
-|                                                                        |
-|   1. Check explicit location in key attributes                         |
-|      - KeyLocationSoftware -> Software backend                         |
-|      - KeyLocationTPM -> TPM 2.0 backend (if available)                |
-|      - KeyLocationHSM -> PKCS#11 backend (if configured)               |
-|                                                                        |
-|   2. Check algorithm compatibility                                     |
-|      - Ed25519, Ed448 -> Software only (TPM doesn't support)           |
-|      - AES-GCM, ECDSA, RSA -> TPM or Software                          |
-|                                                                        |
-|   3. Use default location from configuration                           |
-|                                                                        |
-|   4. Fallback logic                                                    |
-|      - If TPM requested but unavailable -> Fall back to software       |
-|      - Log warning for fallback                                        |
-|                                                                        |
-+-----------------------------------------------------------------------+
-```
+`KMSService` (`pkg/api/daemon/kms_service.go`) holds four gRPC server adapters,
+each a wrapper around one SDK client:
 
-## go-xkms Backends
+| Adapter | gRPC service | Capability |
+|---|---|---|
+| `KMSServerAdapter` | `quicbaas.kms.v1.KeyManagement` | key lifecycle, policy, metadata, backend status |
+| `SecretsServerAdapter` | `quicbaas.kms.v1.SecretsManagement` | secret storage, versions, rotation policy |
+| `CryptoServerAdapter` | `quicbaas.kms.v1.Crypto` | encrypt, decrypt, sign, verify, hash, HMAC, random, rewrap |
+| `DEKServerAdapter` | `quicbaas.kms.v1.DEKManagement` | data-encryption keys and their safety limits |
 
-```
-+-----------------------------------------------------------------------+
-|                   go-xkms Backend Architecture                     |
-+-----------------------------------------------------------------------+
-|                                                                        |
-|   +-------------------------+   +-------------------------+            |
-|   |    Software Backend     |   |      TPM 2.0 Backend    |            |
-|   |    (Default)            |   |    (Hardware Keys)      |            |
-|   +------------+------------+   +------------+------------+            |
-|                |                             |                         |
-|                v                             v                         |
-|   +-------------------------+   +-------------------------+            |
-|   |    QuicBaaS Storage     |   |     TPM 2.0 Device      |            |
-|   |    - Key metadata       |   |   - Sealed key handles  |            |
-|   |    - Encrypted keys     |   |   - PCR policies        |            |
-|   |    - Usage tracking     |   |   - Platform binding    |            |
-|   +-------------------------+   +-------------------------+            |
-|                                                                        |
-|   +-------------------------+                                          |
-|   |    PKCS#11 Backend      |                                          |
-|   |    (HSM Support)        |                                          |
-|   +------------+------------+                                          |
-|                |                                                       |
-|                v                                                       |
-|   +-------------------------+                                          |
-|   |    Hardware Security    |                                          |
-|   |    Module (HSM)         |                                          |
-|   +-------------------------+                                          |
-|                                                                        |
-+-----------------------------------------------------------------------+
-```
+`NewKMSService` fails when the application has no KMS client. A batch call takes
+at most 100 items (`maxBatchSize`).
 
-## Key Status State Machine
+### REST route groups
 
-```
-                      +----------------+
-                      |    Created     |
-                      +-------+--------+
-                              |
-                              v
-+-----------+         +----------------+         +------------+
-|  Disabled |<------->|    Enabled     |-------->|  Rotating  |
-+-----------+         +-------+--------+         +-----+------+
-      |                       |                        |
-      |                       |                        |
-      |                       v                        |
-      |               +----------------+               |
-      +-------------->|    Revoked     |<--------------+
-                      +-------+--------+
-                              |
-                              v
-                      +----------------+
-                      | PendingDeletion|
-                      +-------+--------+
-                              |
-                              v
-                      +----------------+
-                      |    Deleted     |
-                      +----------------+
-```
+`pkg/webservice/v1/rest/kms/router.go` registers four groups under
+`/api/v1/kms`: keys (with algorithms and backend status), crypto operations,
+DEKs and secrets. The web service mounts them behind the `admin` role and
+system-tenant membership. [api.md](api.md) lists every route.
 
-## Security Model
+## CA integration
 
-### Key Protection
+`QuicBaaSKMSAdapter` (`pkg/ca/quicbaas/kms_adapter.go`) implements
+`trustedca.CAKMSClient` over the SDK's KMS client, so a CA can hold its keys in
+the KMS:
 
-| Layer | Protection Method |
-|-------|-------------------|
-| At Rest (Software) | Encrypted with DEK in QuicBaaS |
-| At Rest (TPM) | Sealed to TPM hierarchy, PCR-bound |
-| In Transit | TLS 1.3, mTLS for internal communication |
-| In Memory | Secure zeroing after use, optional caching |
+| Method | Behaviour |
+|---|---|
+| `GenerateKey(ctx, req)` | Creates a key for the requested algorithm (RSA-2048, RSA-4096, ECDSA P-256, ECDSA P-384 or Ed25519; any other name gives ECDSA P-256) and returns its ID and version |
+| `GetKey(ctx, keyID)` | Returns the key's metadata; every SDK failure is reported as `ErrKeyNotFound` |
+| `ListKeys(ctx)` | Lists the keys |
+| `RotateKey(ctx, keyID)` | Creates a new version and returns it |
+| `DeleteKey(ctx, keyID)` | Deletes the key |
 
-### Access Control
+An empty argument gives `ErrInvalidInput`, a missing SDK client
+`ErrQuicBaaSUnavailable`, and any other failure `ErrOperationFailed`.
 
-```
-+-----------------------------------------------------------------------+
-|                         Access Control                                 |
-+-----------------------------------------------------------------------+
-|                                                                        |
-|   Key Policy:                                                          |
-|   - AllowedOperations: [encrypt, decrypt, sign, verify]                |
-|   - AllowedPrincipals: [user-1, service-2]                             |
-|   - DeniedPrincipals: [banned-user]                                    |
-|   - RequireMFA: true                                                   |
-|   - MaxUsageCount: 1000000                                             |
-|   - ExpiresAt: 2025-12-31T23:59:59Z                                    |
-|                                                                        |
-+-----------------------------------------------------------------------+
-```
+## Related
 
-### Audit Logging
-
-All key operations are logged:
-
-| Operation | Log Level | Details |
-|-----------|-----------|---------|
-| GenerateKey | INFO | Key ID, algorithm, location |
-| GetKey | DEBUG | Key ID, requester |
-| DeleteKey | WARN | Key ID, force flag, requester |
-| RotateKey | INFO | Key ID, old version, new version |
-| RevokeKey | WARN | Key ID, reason, requester |
-| Policy Change | INFO | Key ID, policy changes |
-
-## Multi-Backend Deployment
-
-Each deployment can use different backends per key:
-
-```
-+-----------------------------------------------------------------------+
-|                     Multi-Backend Deployment                           |
-+-----------------------------------------------------------------------+
-|                                                                        |
-|   Production Keys:                                                     |
-|   +-------------------+                                                |
-|   | Location: TPM     |  Hardware-bound, cannot be extracted           |
-|   | Algorithm: ECDSA  |  Used for signing, authentication              |
-|   +-------------------+                                                |
-|                                                                        |
-|   Bulk Encryption Keys:                                                |
-|   +-------------------+                                                |
-|   | Location: Software|  High throughput for data encryption           |
-|   | Algorithm: AES-GCM|  Backed by QuicBaaS storage                    |
-|   +-------------------+                                                |
-|                                                                        |
-|   FIPS Compliance Keys:                                                |
-|   +-------------------+                                                |
-|   | Location: HSM     |  PKCS#11 HSM for regulatory compliance         |
-|   | Algorithm: RSA    |  Audit trail, tamper evidence                  |
-|   +-------------------+                                                |
-|                                                                        |
-+-----------------------------------------------------------------------+
-```
-
-## CA Integration
-
-The KMS provides signing key access for the go-xkms CA component (pkg/ca, consumed via go-quicbaas SDK) through the QuicBaaSKMSAdapter (`pkg/ca/quicbaas/kms_adapter.go`).
-
-### Integration Flow
-
-```
-go-xkms CA (pkg/ca)          go-trusted-platform              go-quicbaas
-     |                               |                              |
-     | GetSigningKey(tenant,purpose) |                              |
-     |------------------------------>|                              |
-     |                               | kms.GetKey(keyID)            |
-     |                               |---------------------------->|
-     |                               |<----------------------------|
-     |                               |                              |
-     |                               | xkms.SignerByID(keyID)   |
-     |                               |---------------------------->|
-     |                               |<----------------------------|
-     |<------------------------------| crypto.Signer                |
-```
-
-### KMSAdapter Methods
-
-| Method | Description |
-|--------|-------------|
-| `CreateSigningKey` | Creates a new signing key for a tenant/purpose |
-| `GetSigningKey` | Returns crypto.Signer via xkms.SignerByID |
-| `ListSigningKeys` | Lists all signing keys for a tenant |
-| `DeleteSigningKey` | Permanently deletes a key |
-| `EnableSigningKey` | Enables a disabled key |
-| `DisableSigningKey` | Disables a key without deletion |
-
-## Recovery and Backup
-
-### Software Keys
-
-- Backed up via QuicBaaS snapshots
-- Can be exported with key wrapping
-- Replicated across cluster nodes
-
-### TPM Keys
-
-- Platform-bound, cannot be backed up directly
-- Use key escrow with authorized recovery
-- Multi-platform deployments use separate keys
-
-### HSM Keys
-
-- HSM-specific backup procedures
-- Key cloning to backup HSM
-- Recovery procedures per HSM vendor
+[engineering.md](engineering.md) · [api.md](api.md) · [cli.md](cli.md) ·
+[user.md](user.md) · [`docs/ca/`](../ca/) · [`docs/secrets/`](../secrets/)
