@@ -16,11 +16,13 @@ package dns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
@@ -2466,6 +2468,41 @@ func TestService_CreateZoneFrom_UndecodableRowSavesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, rows, 1, "nothing is saved")
 	assert.False(t, storage.HasGuarded(zoneClaimKey(nameKey(t, "example.com"))))
+}
+
+// deletingStorage deletes a zone row of the first page once a scan asks for
+// the second.
+type deletingStorage struct {
+	*quicbaas.MockStorage
+	id uint64
+}
+
+func (s deletingStorage) List(ctx context.Context, entityType string, pageSize uint64, pageToken string, shardID uint64) ([]*service.Entity, string, error) {
+	if pageToken != "" {
+		if err := s.Delete(ctx, entityType, s.id, shardID); err != nil {
+			return nil, "", err
+		}
+	}
+	return s.MockStorage.List(ctx, entityType, pageSize, pageToken, shardID)
+}
+
+// TestService_CreateZoneFrom_DeleteAtPageBoundary: a zone deleted between two
+// pages of the look-up does not hide the zone that starts the second page.
+func TestService_CreateZoneFrom_DeleteAtPageBoundary(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	const page = 1000
+	for id := uint64(1); id <= page; id++ {
+		require.NoError(t, storage.Put(ctx, "Zone", id, []byte(fmt.Sprintf(`{"id":%d,"name":"z%d.test."}`, id, id)), 0))
+	}
+	require.NoError(t, storage.Put(ctx, "Zone", page+1, []byte(`{"id":1001,"name":"example.com."}`), 0))
+	svc := newCreateTestService(t, NewDatastore(deletingStorage{MockStorage: storage, id: 1}, logging.DefaultLogger()), "platform")
+
+	require.ErrorIs(t, svc.CreateZone(ctx, "example.com"), ErrZoneAlreadyExists)
+	_, found, err := storage.Get(ctx, "Zone", 1, 0)
+	require.NoError(t, err)
+	assert.False(t, found, "the look-up ran past the page boundary")
 }
 
 func TestService_CreateZoneFrom_Concurrent(t *testing.T) {

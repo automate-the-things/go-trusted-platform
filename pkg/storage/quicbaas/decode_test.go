@@ -19,7 +19,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -159,4 +161,50 @@ func TestGenericDAO_ForEach(t *testing.T) {
 	ended, cancel := context.WithCancel(ctx)
 	cancel()
 	require.ErrorIs(t, dao.ForEach(ended, count), context.Canceled)
+}
+
+// listStorage answers List with the function it holds.
+type listStorage struct {
+	*MockStorage
+	list func(pageToken string) ([]*service.Entity, string)
+}
+
+func (s listStorage) List(_ context.Context, _ string, _ uint64, pageToken string, _ uint64) ([]*service.Entity, string, error) {
+	rows, next := s.list(pageToken)
+	return rows, next, nil
+}
+
+// ForEach takes an answer of the whole table with a token as the end, and
+// refuses pages that do not continue from the last ID.
+func TestGenericDAO_ForEach_Pages(t *testing.T) {
+	row := func(id uint64) *service.Entity { return &service.Entity{ID: id, Data: []byte(`{}`)} }
+	var whole []*service.Entity
+	for id := uint64(forEachPageSize + 1); id > 0; id-- {
+		whole = append(whole, row(id))
+	}
+	for name, tc := range map[string]struct {
+		list func(string) ([]*service.Entity, string)
+		seen int
+		ok   bool
+	}{
+		"whole table and a token": {func(string) ([]*service.Entity, string) { return whole, "1000" }, len(whole), true},
+		"token ignored":           {func(string) ([]*service.Entity, string) { return []*service.Entity{row(1), row(2)}, "2" }, 2, false},
+		"unordered page":          {func(string) ([]*service.Entity, string) { return []*service.Entity{row(2), row(1)}, "2" }, 1, false},
+		"empty page and a token":  {func(string) ([]*service.Entity, string) { return nil, "2" }, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock := NewMockStorage()
+			require.NoError(t, mock.Start(context.Background()))
+			dao := NewDeviceProfileDAO(listStorage{MockStorage: mock, list: tc.list}, logging.DefaultLogger())
+			seen := 0
+			err := dao.ForEach(context.Background(), func(*entities.DeviceProfile) error { seen++; return nil })
+			assert.Equal(t, tc.seen, seen)
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			var failed ErrOperationFailed
+			require.ErrorAs(t, err, &failed)
+		})
+	}
 }

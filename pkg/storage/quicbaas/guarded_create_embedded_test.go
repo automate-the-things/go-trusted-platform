@@ -17,10 +17,13 @@ package quicbaas
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	sdkparamstore "github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -131,4 +134,32 @@ func TestClient_GuardedCreate_LegacyKeyStaysHeld(t *testing.T) {
 	created, err = c.PutIfAbsent(ctx, key, []byte("b"))
 	require.NoError(t, err)
 	assert.True(t, created)
+}
+
+// TestZoneDAO_ForEach_Embedded: on the real service, which ignores the page
+// token, the scan ends and calls back with each zone, for a table of exactly
+// one page and for a longer one.
+func TestZoneDAO_ForEach_Embedded(t *testing.T) {
+	setup := newTestClient(t)
+	defer setup.cleanup()
+	ctx := context.Background()
+	zoneDAO := NewZoneDAO(setup.client, logging.DefaultLogger())
+
+	stored := uint64(0)
+	for _, zones := range []uint64{forEachPageSize, forEachPageSize + 1} {
+		for ; stored < zones; stored++ {
+			id := stored + 1
+			require.NoError(t, setup.client.Put(ctx, entityTypeZone, id, []byte(`{"id":`+strconv.FormatUint(id, 10)+`}`), 0))
+		}
+
+		seen := make(map[uint64]int)
+		require.NoError(t, zoneDAO.ForEach(ctx, func(zone *entities.Zone) error {
+			seen[zone.ID]++
+			return nil
+		}))
+		require.Len(t, seen, int(zones))
+		for id, n := range seen {
+			require.Equal(t, 1, n, "zone %d", id)
+		}
+	}
 }

@@ -353,25 +353,45 @@ func (d *GenericDAO[E]) ForEachPage(ctx context.Context, pageQuery datastore.Pag
 	return nil
 }
 
+// forEachPageSize is the number of rows ForEach asks the store for at once.
+const forEachPageSize = 1000
+
 // ForEach calls fn with every stored entity, in one pass. Unlike Page and
 // ForEachPage it never leaves a row out: one that does not decode ends the
-// pass with ErrDeserializationFailed, and since it continues from the last ID
-// it read, not from an offset, a row deleted meanwhile hides no other.
+// pass with ErrDeserializationFailed, and a row deleted meanwhile hides no
+// other, since the rows are one snapshot or continue from the last ID read.
 // ErrStopIteration from fn ends the pass without an error; any other error
 // from fn is returned.
+//
+// The QuicBaaS service ignores the page token: one call answers the whole
+// table, in no order, with a token all the same. More rows than were asked
+// for are therefore all of them. Pages that are not the whole table must
+// ascend by ID; a store that answers anything else is an error, not a pass
+// that may have missed rows.
 func (d *GenericDAO[E]) ForEach(ctx context.Context, fn func(E) error) error {
 	pageToken := ""
+	var last uint64
 	for {
 		if err := d.checkContext(ctx, "ForEach"); err != nil {
 			return err
 		}
 		listCtx, cancel := context.WithTimeout(ctx, d.requestTimeout)
-		rows, nextToken, err := d.storage.List(listCtx, d.entityType, 1000, pageToken, d.shardID)
+		rows, nextToken, err := d.storage.List(listCtx, d.entityType, forEachPageSize, pageToken, d.shardID)
 		cancel()
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
+		whole := pageToken == "" && (nextToken == "" || len(rows) > forEachPageSize)
+		if !whole && len(rows) == 0 && nextToken != "" {
+			return errListNotAscending(d.entityType)
+		}
+		for i, row := range rows {
+			if !whole {
+				if row.ID <= last && (i > 0 || pageToken != "") {
+					return errListNotAscending(d.entityType)
+				}
+				last = row.ID
+			}
 			entity := d.newEntity()
 			if err := datastore.DecodeEntity(row.Data, entity); err != nil {
 				return ErrDeserializationFailed{EntityType: d.entityType, Cause: err}
@@ -383,11 +403,17 @@ func (d *GenericDAO[E]) ForEach(ctx context.Context, fn func(E) error) error {
 				return err
 			}
 		}
-		if nextToken == "" {
+		if whole || nextToken == "" {
 			return nil
 		}
 		pageToken = nextToken
 	}
+}
+
+// errListNotAscending is the failure of a list whose pages do not ascend by
+// ID, so that rows may be missing from it.
+func errListNotAscending(entityType string) error {
+	return ErrOperationFailed{Operation: "list", Cause: errors.New("the pages of " + entityType + " do not ascend by id")}
 }
 
 // EntityType returns the entity type name used for this DAO.
