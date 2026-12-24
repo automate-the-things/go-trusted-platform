@@ -34,6 +34,11 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **avr-attestation** — the AVR attestation provider — [PR #700](../../pulls/700) — done
 - **sdk-javascript** — the TypeScript SDK for web applications — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **remote-deploy** — remote agent deploy over QUIC, replacing SSH — [#2613](../../issues/2613) — done
+- **objectstorage** — objects put, read, listed and copied over the go-quicbaas data plane on every transport — [docs/objectstorage/](docs/objectstorage/api-reference.md) — done
+- **fips** — a FIPS build and runtime mode in which an unapproved algorithm is refused with a typed error — [docs/fips/](docs/fips/architecture.md) — done
+- **anycast-origination** — `gatewayd` originates a configured prefix only while its health checks pass and its attestation verdict affirms — [#3010](../../issues/3010) — done
+- **ha-raft-template** — the three-node control plane — [configs/platform/templates/README.md](configs/platform/templates/README.md) — done
+- **p2p-legacy-removal** — the unwired libp2p code, the `platform_p2p` tag and `WITH_P2P`, the DHT IPAM backend and its `dht` name, and the gateway's self-reported reputation, age and uptime gate removed — [docs/p2p/](docs/p2p/README.md) — done
 
 ## Now
 - **ipxe** — Raspberry Pi network boot and bootstrap on real hardware — [#685](../../issues/685) — open
@@ -66,15 +71,19 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **tenant** — tenant VRFs and the platform-services VRF — [#721](../../issues/721) — blocked: waits on #709
 - **bootstrap** — the seed model with control-plane, gateway and compute templates, the EK policy and EK retrieval through the BMC or the device — [#883](../../issues/883) — open
 - **device-enrollment** — enrollment from pre-defined device configurations through enroll-01 and endorse-01, continuously attested — [#883](../../issues/883) — open
+- **sdk-capabilities** — a `sdk/go` client for the server's capability list, used by the desktop external account binding view — [#2050](../../issues/2050) — open
+- **authfactor-enroll-grant** — a user enrolls its own client-auth certificate, an administrator one for any user of its tenant — [#3333](../../issues/3333) — open
+- **iam-policy-read-back** — a policy read returns the YAML document the policy was created with — [#3334](../../issues/3334) — open
+- **iam-policy-test** — `TestPolicy` answers the decision of the stack's policy engine — [#3335](../../issues/3335) — open
+- **iam-app-lifecycle** — OAuth2 application registration, update and secret rotation through the go-quicbaas SDK — [#3336](../../issues/3336) — open
+- **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
 
 ## Later
 - **gateway-supervisor** — the gateway services as one process each, process-class units under the go-quicbaas node agent, the zebra-role route owner and BGP graceful restart — [#1191](../../issues/1191) — open
-- **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring — [#90](../../issues/90) — open
+- **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring — [#92](../../issues/92) — open
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [Raspberry Pi templates](configs/platform/templates/dedicated/raspberrypi/README.md) — open
-- **ha-raft-template** — the three-node control plane — [configs/platform/templates/README.md](configs/platform/templates/README.md) — open
 - **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam; not started — [SPEC Features](docs/SPEC.md#features) — open
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 release-candidate freeze; the platform's extension contracts listed at level preview — [SPEC Features](docs/SPEC.md#features) — open
-- **p2p-legacy-removal** — the unwired libp2p code, the `platform_p2p` tag and `WITH_P2P`, the DHT IPAM backend and its `dht` name, and the gateway's self-reported reputation, age and uptime gate removed — [docs/p2p/](docs/p2p/README.md) — open
 - **unified-login** — the platform's own tokens, login, WebAuthn code, user store and IAM mirror deleted; go-quicbaas SDK identities, sessions and token guard used directly; sign-up admission with payment, quotas and entitlements — [#3437](../../issues/3437) — blocked: waits on #3436 and the go-quicbaas unified login release
 - **sev-snp** — SEV-SNP guest attestation reports appraised as RFC 9334 Evidence, the report and AMD chain verified by go-xkms through the go-quicbaas SDK; accepted on a confidential VM of the class, which may be a cloud instance; not started — [SPEC Features](docs/SPEC.md#features) — open
 - **sev-snp** — SEV-SNP guests through the compute orchestrator, on a local QEMU/KVM host or as a cloud confidential VM, with the guest's vTPM bound to its SNP report; not started — [SPEC Features](docs/SPEC.md#features) — open
@@ -128,6 +137,21 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **plugin-unit-isolation** — isolation classes `vm` and `confidential-vm` for a plugin unit, supplied to the go-quicbaas plugin manager — [#3452](../../issues/3452) — blocked: waits on `confidential-node` and `platform-extension-points`, on go-quicbaas `plugin-host` and `plugin-admission`
 - **dns** — the platform's names as records in the system tenant's trusted domains, written through go-quicbaas; no DNS server in the platform once `quicbaas.coredns` passes the platform's DNS tests, and the DNS shipped in v0.1.0-alpha stays until then — [docs/dns/](docs/dns/README.md) — blocked: waits on go-quicbaas `trusted-domains`, `dns` and `plugin-ingress`
 - **platform-configuration** — one configuration system: the platform's keys declared once on its struct, node keys from the file, cluster keys seeded once and then held in the store with their history and rollback; no loader or snapshot store here — [#3455](../../issues/3455) — blocked: waits on go-quicbaas `product-configuration` and go-qrdb `stored-configuration`
+- **sdk-attestation-appraisal** — the go-xkms Verifier appraisal, attestation results and verifier registry through `sdk/go` — [#3011](../../issues/3011) — open
+- **sdk-trust-roots** — the go-xkms trust-root store verbs through `sdk/go` — [#3012](../../issues/3012) — open
+- **sdk-verifiable-log** — go-qrdb's per-tenant verifiable log through `sdk/go` — [#3013](../../issues/3013) — open
+- **sdk-manifest-policy** — the go-xkms manifest, claim registry and policy evaluator through `sdk/go` — [#3014](../../issues/3014) — open
+- **sdk-key-release** — go-xkms attested key release with a manifest policy through `sdk/go` — [#3015](../../issues/3015) — open
+- **sdk-secure-storage** — the go-quicbaas secure storage service through `sdk/go` and `platformctl secure-storage` — [#3018](../../issues/3018) — open
+- **plugin-listener-rate-limit** — the stack's pre-authentication rate limit on a plugin unit's granted port, in the go-quicbaas host's listener — [#3017](../../issues/3017) — open
+- **gpu-assignment** — a GPU assigned to a confidential or trusted VM unit, its firmware inventory and report in the unit's manifest — [SPEC Features](docs/SPEC.md#features) — open
+- **sdk-replication** — go-objstore replication and go-blockstore's replicated provider through `sdk/go` — [#3020](../../issues/3020) — open
+- **sdk-placement** — placement with node labels, spread and anti-affinity keys through `sdk/go` — [#3021](../../issues/3021) — open
+- **tenant-traffic-metering** — traffic metered per tenant at the gateway and at each node's unit ports — [#3022](../../issues/3022) — open
+- **sdk-signed-envelopes** — go-xkms COSE_Sign1 and COSE_Sign envelopes through `sdk/go` — [#3005](../../issues/3005) — open
+- **sdk-transparency-log** — the go-xkms transparency-log verbs through `sdk/go` — [#3006](../../issues/3006) — open
+- **sdk-quic-transport** — a QUIC listener and dialer constructor in `sdk/go`, its TLS configuration from the stack's one constructor — [SPEC Features](docs/SPEC.md#features) — open
+- **plugin-host-for-agent** — a system-tenant plugin unit served through a listener the go-quicbaas host holds — [#3008](../../issues/3008) — open
 
 ## Future
 - **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — [#2577](../../issues/2577) — open
