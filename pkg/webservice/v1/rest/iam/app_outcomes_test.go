@@ -169,21 +169,25 @@ var appMissText = ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}.Error()
 
 // TestAppOutcome_Rows1And2_AbsentAndForeignAreByteEqual: an ID the
 // tenant's complete list does not hold is the 404 built from the request,
-// with no Get and no mutation; another tenant's ID answers byte-equal, as
-// does a listed ID whose Get answers another tenant's app.
+// with no Get and no mutation; another tenant's ID answers byte-equal, with
+// no Get either, as does a listed ID whose Get answers another tenant's app.
 func TestAppOutcome_Rows1And2_AbsentAndForeignAreByteEqual(t *testing.T) {
 	t.Parallel()
 	for route := range appRoutes {
+		// The backend answers NotFound for an absent record and
+		// PermissionDenied for another tenant's: no Get runs for either,
+		// so neither answer can tell them apart (rules 1 and 2).
 		absent := &outcomeApps{pages: listing(ownC2), getErr: sdkerrors.NewNotFound("iam.app.get", "c1 not found")}
 		absentRec := serveApp(t, route, "c1", absent)
 		assertReply(t, absentRec, http.StatusNotFound, appMissText, route)
-		assert.Equal(t, 1, absent.gets, "%s: the Get decides an unlisted ID", route)
+		assert.Zero(t, absent.gets, "%s: no Get runs for an ID the list does not hold", route)
 		assert.Equal(t, 1, absent.lists, route)
 		assert.Zero(t, absent.muts, route)
 
-		foreign := &outcomeApps{pages: listing(ownC2, foreignC1), app: &foreignC1}
+		foreign := &outcomeApps{pages: listing(ownC2, foreignC1), app: &foreignC1, getErr: status.Error(codes.PermissionDenied, "c1 belongs to tenant-b")}
 		foreignRec := serveApp(t, route, "c1", foreign)
-		assert.Equal(t, 1, foreign.gets, route)
+		assert.Zero(t, foreign.gets, "%s: no Get runs for a foreign ID", route)
+		assert.Equal(t, 1, foreign.lists, route)
 		assert.Zero(t, foreign.muts, route)
 
 		// Second guard: the list holds c1, Get answers another tenant's.
@@ -200,25 +204,24 @@ func TestAppOutcome_Rows1And2_AbsentAndForeignAreByteEqual(t *testing.T) {
 	}
 }
 
-// TestAppOutcome_ListOmissionIsNoMiss: the pinned List skips a record it
-// cannot read and counts only what it returned, so a complete-looking list
-// without the ID is no proof of absence (#3416). The Get decides: the
-// tenant's own application is served on every route, and a Get that fails
-// otherwise than a miss answers its own failure, never a 404.
-func TestAppOutcome_ListOmissionIsNoMiss(t *testing.T) {
+// TestAppOutcome_ListOmissionAnswersAbsent: the tenant's complete list
+// alone decides ownership (rules 1 and 2), so an ID it does not hold is the
+// 404 of row 1 with no Get, whatever the backend holds or answers under
+// it. The pinned List skips a record it cannot read, so such a record
+// answers absent; that limit is older than this row (#3416).
+func TestAppOutcome_ListOmissionAnswersAbsent(t *testing.T) {
 	t.Parallel()
 	for route := range appRoutes {
-		skipped := &outcomeApps{pages: listing(ownC2)}
-		rec := serveApp(t, route, "c1", skipped)
-		assert.Equal(t, http.StatusOK, rec.Code, route)
-		assert.Equal(t, 1, skipped.gets, route)
-		if route != "get" {
-			assert.Equal(t, 1, skipped.muts, route)
+		absentRec := serveApp(t, route, "c1", &outcomeApps{pages: listing(ownC2), getErr: sdkerrors.NewNotFound("iam.app.get", "c1 not found")})
+		for name, apps := range map[string]*outcomeApps{
+			"skipped": {pages: listing(ownC2)},
+			"down":    {pages: listing(ownC2), getErr: status.Error(codes.Unavailable, "shard 7 down")},
+		} {
+			rec := serveApp(t, route, "c1", apps)
+			assertReply(t, rec, http.StatusNotFound, appMissText, "%s %s", route, name)
+			assert.Equal(t, absentRec.Body.Bytes(), rec.Body.Bytes(), "%s %s", route, name)
+			assert.Zero(t, apps.gets+apps.muts, "%s %s", route, name)
 		}
-
-		down := &outcomeApps{pages: listing(ownC2), getErr: status.Error(codes.Unavailable, "shard 7 down")}
-		assertReply(t, serveApp(t, route, "c1", down), http.StatusServiceUnavailable, appBackendUnavailableText, route)
-		assert.Zero(t, down.muts, route)
 	}
 }
 
@@ -322,24 +325,31 @@ func TestAppOutcome_Rows5And6_ListFailed(t *testing.T) {
 }
 
 // TestAppOutcome_Row7_ListReadToItsEnd: the pinned List takes no cursor,
-// so the tenant's list is read once; a list shorter than its total is no
-// proof, and a nil list is the fixed 503.
+// so the tenant's list is read once; a list shorter than its total that
+// does not hold the ID, or a nil list, is the fixed 503 with no Get.
 func TestAppOutcome_Row7_ListReadToItsEnd(t *testing.T) {
 	t.Parallel()
 	// A backend that caps its answer at a first page answers that page
-	// again on every call: the list is read once and never re-requested,
-	// and the Get decides an ID the short list does not hold (#3416).
-	capped := []outcomePage{{apps: []iamsdk.Application{ownC2}, total: 2}}
+	// again on every call: the list is read once and never re-requested.
+	// An ID the short list holds proceeds as usual; one it does not hold
+	// is the fixed 503 with no Get, whatever the backend holds (#3416).
 	for route := range appRoutes {
-		apps := &outcomeApps{pages: capped}
-		rec := serveApp(t, route, "c1", apps)
+		held := &outcomeApps{pages: []outcomePage{{apps: []iamsdk.Application{ownC1}, total: 2}}}
+		rec := serveApp(t, route, "c1", held)
 		assert.Less(t, rec.Code, 300, route)
-		assert.Equal(t, 1, apps.lists, route)
-		assert.Equal(t, 1, apps.gets, route)
+		assert.Equal(t, 1, held.lists, route)
+		assert.Equal(t, 1, held.gets, route)
+
+		capped := []outcomePage{{apps: []iamsdk.Application{ownC2}, total: 2}}
+		unheld := &outcomeApps{pages: capped}
+		assertReply(t, serveApp(t, route, "c1", unheld), http.StatusServiceUnavailable, appLookupUnconfirmedText, route)
+		assert.Equal(t, 1, unheld.lists, route)
+		assert.Zero(t, unheld.gets+unheld.muts, route)
 
 		absent := &outcomeApps{pages: capped, getErr: sdkerrors.NewNotFound("iam.app.get", "c1 not found")}
-		assertReply(t, serveApp(t, route, "c1", absent), http.StatusNotFound, appMissText, route)
+		assertReply(t, serveApp(t, route, "c1", absent), http.StatusServiceUnavailable, appLookupUnconfirmedText, route)
 		assert.Equal(t, 1, absent.lists, route)
+		assert.Zero(t, absent.gets+absent.muts, route)
 
 		// A nil list decides nothing: the fixed 503, with no Get.
 		empty := &outcomeApps{pages: []outcomePage{{isNil: true}}}
@@ -349,15 +359,16 @@ func TestAppOutcome_Row7_ListReadToItsEnd(t *testing.T) {
 }
 
 // TestAppOutcome_Row8_ConcurrentDelete: a listed ID whose Get or mutation
-// answers a miss is decided by a second list: gone from a complete one is
-// the 404 of row 1, byte-equal; still listed the fixed 500; a second list
-// that fails or is shorter than its total the fixed 503.
+// answers an explicit NotFound is decided by a second list: gone from a
+// complete one is the 404 of row 1, byte-equal; still listed the fixed 500;
+// a second list that fails or is shorter than its total the fixed 503. The
+// store's uncoded missing-record error is the fixed 503 whatever the second
+// list says: it cannot tell a deleted record from a missing shard.
 func TestAppOutcome_Row8_ConcurrentDelete(t *testing.T) {
 	t.Parallel()
 	misses := map[string]error{
 		"sdk not found":  sdkerrors.NewNotFound("iam.app", "c1 gone from shard 7"),
 		"grpc not found": status.Error(codes.NotFound, "c1 gone from shard 7"),
-		"store miss":     storeRecordMiss(),
 	}
 	absentRec := serveApp(t, "get", "c1", &outcomeApps{pages: listing(ownC2), getErr: sdkerrors.NewNotFound("iam.app.get", "c1 not found")})
 	for name, miss := range misses {
@@ -390,6 +401,27 @@ func TestAppOutcome_Row8_ConcurrentDelete(t *testing.T) {
 			short := fake([]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {apps: []iamsdk.Application{ownC2}, total: 2}})
 			assertReply(t, serveApp(t, route, "c1", short), http.StatusServiceUnavailable, appLookupUnconfirmedText, "%s %s", name, route)
 			assert.Equal(t, 2, short.lists, "%s %s", name, route)
+		}
+	}
+	// The store's uncoded missing-record error cannot tell a deleted record
+	// from a missing shard, and a shard failure makes the pinned List omit
+	// the record too: whatever a second list says, the fixed 503, never
+	// the 404 of a deleted application.
+	for route := range appRoutes {
+		for name, pages := range map[string][]outcomePage{
+			"gone":   {{apps: []iamsdk.Application{ownC1}, total: 1}, {apps: nil, total: 0}},
+			"still":  listing(ownC1),
+			"unread": {{apps: []iamsdk.Application{ownC1}, total: 1}, {err: status.Error(codes.Unavailable, "down")}},
+			"short":  {{apps: []iamsdk.Application{ownC1}, total: 1}, {apps: []iamsdk.Application{ownC2}, total: 2}},
+		} {
+			apps := &outcomeApps{pages: pages}
+			if route == "get" {
+				apps.getErr = storeRecordMiss()
+			} else {
+				apps.mutErr = storeRecordMiss()
+			}
+			assertReply(t, serveApp(t, route, "c1", apps), http.StatusServiceUnavailable, appLookupUnconfirmedText, "store miss %s %s", name, route)
+			assert.Equal(t, 1, apps.gets, "store miss %s %s: Get is reached", name, route)
 		}
 	}
 }
