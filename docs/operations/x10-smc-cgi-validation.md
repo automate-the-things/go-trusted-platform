@@ -1,15 +1,15 @@
 # X10 Supermicro CGI Cert Upload -- Hardware Validation Procedure
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> The hardware procedure that validates the Supermicro ATEN CGI cert upload (`pkg/bmc/smc`) before `allow_cgi_fallback` is enabled.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> The hardware procedure that validates the Supermicro ATEN CGI certificate upload (`pkg/bmc/smc`) against a real X10 BMC.
 
 ## Purpose
 
-Before `bmc.AutoCertManager` is allowed to select the Supermicro ATEN
-CGI backend in `auto` mode, the wire protocol implemented in
-`pkg/bmc/smc/cgi_cert.go` must be validated against a real X10 BMC.
-This document is the runbook an operator follows to perform that
-validation and flip the `allow_cgi_fallback` gate on.
+platformd replaces the web certificate of a Supermicro X10 BMC through
+the vendor's CGI endpoints (`pkg/bmc/smc/cgi_cert.go`). An operator
+follows this runbook to confirm that flow against one board and firmware
+version before relying on it, that is, before setting `backend: smc-cgi`
+for BMCs in production.
 
 ## Why the gate exists
 
@@ -21,11 +21,22 @@ byte-for-byte replica of ATEN firmware. Firmware revisions vary;
 undocumented quirks (multipart boundary handling, cookie scope,
 validate-response shape) can break the flow against specific hardware.
 
-The gate -- the per-BMC config field `allow_cgi_fallback`
-(`bmc.Config.AllowCGIFallback`, `pkg/bmc/config.go`), default
-`false` -- prevents auto-mode from resolving Supermicro detection to
-the CGI backend until this validation clears. Explicit
-`backend: smc-cgi` in config still works (operator opt-in).
+Two fields of `bmc.Config` (`pkg/bmc/config.go`) decide whether the CGI
+backend is used:
+
+- `Backend` (`backend: smc-cgi` in platformd's `bmc:` block) selects it
+  explicitly. This is the setting this procedure uses.
+- `AllowCGIFallback` (default `false`) lets `auto` mode select it when
+  the BMC is detected as Supermicro. While it is `false`, `auto` fails on
+  such a BMC with `ErrAutoCertCGIGated`. platformd's YAML loader does not
+  bind the key `allow_cgi_fallback` to this field, so select the backend
+  with `backend: smc-cgi`.
+
+A device profile carries neither field. `platformctl bmc cert replace`
+therefore always runs in `auto` mode, with `--profile-id` as well as with
+`--bmc-host`, and answers `ErrAutoCertCGIGated` for a Supermicro BMC.
+The CGI flow runs when platformd provisions or renews the BMC named in
+its own `bmc:` block.
 
 ## Hardware requirements
 
@@ -34,7 +45,9 @@ the CGI backend until this validation clears. Explicit
   - BMC firmware 3.x or 4.x (platform variations expected)
 - Network-reachable BMC over HTTPS (port 443)
 - BMC administrator credentials
-- A platform CA that issues certs the BMC will accept
+- An ACME issuer platformd can reach: the `bmc:` block requires
+  `certificate.acme.challenge: dns-01`
+- Certificates the BMC will accept
   - Standard RSA-2048 or ECDSA P-256 leaves with valid SANs
   - CN / SAN matching the BMC's hostname or IP
 
@@ -49,57 +62,59 @@ restore after testing:
 # Export the current BMC cert (will be overwritten during test)
 openssl s_client -connect <bmc-ip>:443 -showcerts </dev/null 2>/dev/null \
     | openssl x509 -outform PEM > /tmp/bmc-orig.pem
-
-# Note firmware version for the record
-curl -sk -u ADMIN:<pwd> https://<bmc-ip>/cgi/ipmi.cgi \
-    -d "GENERIC_SESSION.PROCESS=GET&GENERIC_SESSION.FLD=FWD_INFO" \
-    | tee /tmp/bmc-fwinfo.txt
 ```
 
-### 2. Verify the platform-issued cert is ready
+Note the board model and the BMC firmware version shown in the BMC web UI.
+
+### 2. Build the vBMC
 
 ```bash
-# Build the vBMC harness binary (same wire protocol as production)
-cd .
+# From the repository root: build the vBMC harness binary
 go build -o /tmp/vbmc ./test/integration/bmc/vbmc
-
-# Confirm your platform CA can issue for the BMC's hostname
-platformctl ca issue <bmc-hostname> pkcs8 ECDSA-P256 --sans-dns <bmc-hostname>
 ```
-
-`ca issue` prints the issued certificate's details; it writes no files.
-Place the PEM certificate and key at `/tmp/bmc-new.pem` and
-`/tmp/bmc-new.key` for the steps below.
 
 ### 3. Dry-run against the vBMC first
 
 Confirm platformd's CGI path works against the well-behaved vBMC
-before pointing it at real hardware:
+before pointing it at real hardware. Start the vBMC on a local port:
 
 ```bash
-# Start vBMC on a local port, Supermicro flavor
 VBMC_HTTPS_ADDR=:28443 VBMC_VENDOR=Supermicro /tmp/vbmc &
+```
 
-# Replace through platformd, using a BMC profile for the vBMC whose
-# config sets backend: smc-cgi
-platformctl bmc cert replace --profile-id <vbmc-profile> \
-    --cert /tmp/bmc-new.pem --key /tmp/bmc-new.key
+Point the `bmc:` block of a test platformd at it, then start that
+platformd. The username and password are the ones the vBMC was started
+with (`VBMC_IPMI_USER`, `VBMC_IPMI_PASSWORD`):
 
-# Verify by re-reading the vBMC's cert
+```yaml
+bmc:
+  address: 127.0.0.1
+  port: 28443
+  username: <bmc-user>
+  password: "kms://<path>"
+  protocol: redfish
+  backend: smc-cgi
+  certificate:
+    acme:
+      challenge: dns-01
+  key:
+    algorithm: ECDSA
+```
+
+At boot platformd issues a certificate and uploads it when the BMC does
+not already carry the configured one, and logs
+`bmc-cert-init: issued initial BMC certificate`. A failure is logged as
+`bmc-cert-init: initial certificate provisioning failed` and does not
+stop platformd; the renewal sweep tries again.
+
+```bash
 curl -sk https://127.0.0.1:28443/debug/stats
 # Expect: "cert_replace": 1, "reset": 1
 
 # Confirm the vBMC now serves the new cert
 openssl s_client -connect 127.0.0.1:28443 -showcerts </dev/null 2>/dev/null \
-    | openssl x509 -subject -noout
-# Expect: subject= CN = <bmc-hostname>
+    | openssl x509 -subject -issuer -noout
 ```
-
-The standalone form (`--bmc-host`, `--bmc-port`, `--bmc-user`,
-`--bmc-pass`) has no backend flag and always runs in `auto` mode with
-the gate off, so against a Supermicro BMC it fails with
-`ErrAutoCertCGIGated`. The explicit `smc-cgi` backend is reachable only
-through a platformd BMC profile.
 
 If this fails against the vBMC, **stop** -- fix the platform code
 before touching hardware.
@@ -107,53 +122,47 @@ before touching hardware.
 ### 4. Capture a HAR trace of the platform's CGI flow
 
 Record the exact wire bytes platformd sends so you can diff against
-real-hardware behavior:
+real-hardware behavior. Restart the vBMC, put a reverse proxy in front of
+it, set `port: 28444` in the `bmc:` block and restart platformd:
 
 ```bash
-# Run platformctl against the vBMC again but through mitmproxy
-mitmproxy --mode transparent -p 8080 --ssl-insecure &
-# Redirect traffic via iptables or a socat bridge, then:
-platformctl bmc cert replace --profile-id <vbmc-profile> ...
-
-# Export the captured flow for reference
-mitmproxy --set dumper_filter="~u cgi" --save-flow /tmp/vbmc-baseline.har
+mitmdump --mode reverse:https://127.0.0.1:28443 -p 28444 --ssl-insecure \
+    --set hardump=/tmp/vbmc-baseline.har
 ```
 
-Save `/tmp/vbmc-baseline.har` as the reference platform behavior.
+platformd must trust the certificate the proxy presents. Save
+`/tmp/vbmc-baseline.har` as the reference platform behavior. The trace
+holds the BMC password and the uploaded private key: use test
+credentials, and store it accordingly.
 
 ### 5. Run against the real X10
 
-With BMC creds in hand and a fresh cert queued:
-
-```bash
-# Profile with explicit backend: smc-cgi -- bypasses the allow_cgi_fallback gate
-platformctl bmc cert replace --profile-id <real-bmc-profile> \
-    --cert /tmp/bmc-new.pem --key /tmp/bmc-new.key \
-    --verbose 2>&1 | tee /tmp/real-run.log
-```
+Set `address`, `port: 443` and the credentials of the real BMC in the
+`bmc:` block, keep `backend: smc-cgi`, and restart platformd. Keep its log
+for the record.
 
 ### 6. Verify success
 
 Expected outcomes:
 
-- [ ] `platformctl` returned 0 exit code
-- [ ] BMC web UI responds on HTTPS after the reset (may take 30-60s)
+- [ ] platformd logged `bmc-cert-init: issued initial BMC certificate`
+- [ ] BMC web UI responds on HTTPS after the reset (platformd polls
+      for up to 5 minutes)
 - [ ] New cert is served on next TLS handshake:
 
       ```bash
       openssl s_client -connect <bmc-ip>:443 -showcerts </dev/null 2>/dev/null \
           | openssl x509 -subject -issuer -noout
-      # Expect: subject= CN = <bmc-hostname>
-      #         issuer=  CN = <platform CA CN>
+      # Expect: the BMC's subject and your ACME CA as the issuer
       ```
 
 - [ ] Browser to `https://<bmc-ip>/` shows a valid cert chain
-      anchored at the platform CA
+      anchored at your ACME CA
 - [ ] IPMI over LAN still works (the cert swap must not have
       disrupted IPMI users):
 
       ```bash
-      ipmitool -H <bmc-ip> -U ADMIN -P <new-pwd> chassis status
+      ipmitool -H <bmc-ip> -U ADMIN -P <pwd> chassis status
       ```
 
 If any check fails, capture the HAR trace of the real interaction
@@ -163,8 +172,7 @@ handle in `pkg/bmc/smc/cgi_cert.go`.
 
 ### 7. Record the firmware variant
 
-Update `docs/operations/x10-smc-cgi-validation-results.md`
-(create if absent) with:
+In your own change record, note:
 
 - Board model
 - Firmware version
@@ -173,25 +181,18 @@ Update `docs/operations/x10-smc-cgi-validation-results.md`
   tolerated -- document them so regressions are detectable)
 - HAR diff attached or linked if there were any
 
-### 8. Flip the gate
+### 8. Enable it for the validated firmware
 
-Once at least one firmware variant passes all checks, enable
-auto-mode CGI selection by setting the field in the config of each
-BMC running a validated firmware:
+Once a firmware version passes all checks, set `backend: smc-cgi` in the
+`bmc:` block of each node whose BMC runs it:
 
 ```yaml
-# per-BMC config (bmc.Config)
-allow_cgi_fallback: true  # only set after validation per
-                          # docs/operations/x10-smc-cgi-validation.md
+bmc:
+  backend: smc-cgi
 ```
 
-In code, set `bmc.Config.AllowCGIFallback`. There is no
-package-level switch; `pkg/bmc/auto_cert.go` reads the field at each
-backend resolution.
-
-This is a one-way operator decision -- revert to `false` is safe but
-will cause `auto` mode to start erroring with
-`ErrAutoCertCGIGated` on Supermicro detection until re-flipped.
+Removing the setting returns the node to `auto` mode, which fails with
+`ErrAutoCertCGIGated` on a Supermicro BMC.
 
 ## Failure taxonomy
 
@@ -204,30 +205,19 @@ will cause `auto` mode to start erroring with
 | New cert served but chain is broken | BMC stripped intermediates during validation | Send leaf-only; have platformd pre-chain at a trusted anchor the BMC already knows |
 | IPMI stops working after cert swap | Firmware regenerates IPMI auth keys on cert change | Re-run `platformctl bmc user update-password` to restore known credentials |
 
-## Revocation procedure if validation invalidates the code
+## If validation fails
 
-If validation uncovers a protocol bug that can't be worked around
-quickly:
-
-1. Open an issue documenting the exact firmware variant + HAR
-   diff
-2. Do NOT flip `allow_cgi_fallback: true`
-3. Document the affected firmware in
-   `docs/operations/x10-smc-cgi-validation-results.md` as a
-   known-broken combination
-4. Fix the code, re-run the full procedure from step 3
-5. Only flip the gate once the validation passes clean
+1. Open an issue with the exact firmware version and the HAR diff,
+   with credentials and the private key removed
+2. Do not set `backend: smc-cgi` for BMCs on that firmware
+3. After a code fix, repeat the procedure from step 3
 
 ## Non-goals
 
-- This procedure does NOT cover IPMI user-management cert
-  validation (different surface -- see `pkg/bmc/ipmi_user.go`)
-- Does NOT cover CMM, Dell iDRAC, or HPE iLO -- those use
-  Redfish `CertificateService` which has its own validation
-  path (far less risky because the schema is standardized)
-- Does NOT remove the `allow_cgi_fallback` gate -- the gate stays
-  as a permanent safety net; the validation just flips it for
-  the first time for validated firmware revisions
+- This procedure does not cover IPMI user management
+  (`pkg/bmc/ipmi_user.go`)
+- It does not cover other vendors' BMCs, which use the Redfish
+  `CertificateService`
 
 ## References
 
@@ -235,4 +225,4 @@ quickly:
 - Gate: `bmc.Config.AllowCGIFallback` (`pkg/bmc/config.go`), checked in `pkg/bmc/auto_cert.go`
 - Test harness: `test/integration/bmc/harness.go`
 - vBMC reference implementation: `test/integration/bmc/vbmc/main.go`
-- Architecture overview: `docs/architecture/bmc-tls.md`
+- Architecture overview: [BMC TLS](../architecture/bmc-tls.md)
