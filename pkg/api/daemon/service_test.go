@@ -1119,7 +1119,7 @@ func TestService_UpdateConfig_RefusesKeysStartupRefuses(t *testing.T) {
 		value   string
 		want    codes.Code
 	}{
-		{"misspelt key", "network", "ip-foward", value, codes.InvalidArgument},
+		{"misspelt key", "network", "ip-forwarding", value, codes.InvalidArgument},
 		{"key inside a list element", "network", "bridges.0.name", value, codes.InvalidArgument},
 		{"retired key", "certificate-authority", "platform-ca", value, codes.InvalidArgument},
 		{"value of the wrong type", "network", "ip-forward", value, codes.InvalidArgument},
