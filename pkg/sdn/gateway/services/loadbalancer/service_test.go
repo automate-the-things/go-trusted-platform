@@ -755,7 +755,7 @@ func TestAddVIPValidation(t *testing.T) {
 	tooMany := testVIP()
 	for i := 0; i < 20; i++ {
 		tooMany.Backends = append(tooMany.Backends, Backend{
-			Address: netip.MustParseAddr(fmt.Sprintf("10.9.0.%d", i+1)), Port: 80,
+			Address: netip.MustParseAddr(fmt.Sprintf("198.18.3.%d", i+1)), Port: 80,
 		})
 	}
 	if err := svc.AddVIP(context.Background(), tooMany); !errors.Is(err, ErrTooManyBackends) {
