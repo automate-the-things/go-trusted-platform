@@ -370,10 +370,10 @@ func TestReconciler_RetriesUntilApplied(t *testing.T) {
 		// The delay doubles up to its limit.
 		for delay := retryMin; delay < 4*retryMax; delay *= 2 {
 			wait := min(delay, retryMax)
-			time.Sleep(wait - 1)
+			time.Sleep(wait - time.Nanosecond)
 			synctest.Wait()
 			require.Empty(t, w.take(), "retried before %s", wait)
-			time.Sleep(1)
+			time.Sleep(time.Nanosecond)
 			synctest.Wait()
 			require.Len(t, w.take(), 1, "no retry after %s", wait)
 		}
