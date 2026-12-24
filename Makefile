@@ -1333,15 +1333,16 @@ test-noopa:
 	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
 
 .PHONY: test-nokubernetes
-## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` stub (SPEC row kubernetes-commands)
+## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` and node image stubs (SPEC rows kubernetes-commands, kubernetes-node-image)
 #
 # BUILD_TAGS carries kubernetes (WITH_KUBERNETES=1), so `make test` never
-# compiles kube_stub.go. This runs the group and the root command with the tag
-# dropped: the stub's ErrNotBuilt and the linkage test (no k8s.io module in
-# platformctl or platformd in either tag state). `make test` runs it once
-# (shard 0), like test-noopa.
+# compiles kube_stub.go or pkg/nodeimage/stub.go. This runs the group, the root
+# command and the node image recipes with the tag dropped: the stubs'
+# ErrNotBuilt and the linkage test (no k8s.io module in platformctl or
+# platformd in either tag state). `make test` runs it once (shard 0), like
+# test-noopa.
 NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
-NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/
+NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/nodeimage/...
 test-nokubernetes:
 	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
 
