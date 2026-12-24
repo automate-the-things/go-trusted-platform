@@ -86,6 +86,18 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 		return ErrBundleNotFound{ID: bundleID}
 	}
 
+	// A manifest of a version this build does not read is refused before
+	// anything is written to w; one that does not parse is exported as stored.
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return ErrArchiveOperationFailed{Operation: "export", Cause: err}
+	}
+	var stored Manifest
+	var unsupported ErrUnsupportedManifestVersion
+	if err := decodeManifest(raw, &stored, ""); errors.As(err, &unsupported) {
+		return err
+	}
+
 	a.logger.Info("Exporting bundle", "id", bundleID)
 
 	// Create gzip writer
@@ -99,7 +111,7 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 	// Walk the bundle directory and add files
 	archivePrefix := fmt.Sprintf("vtpm-bundle-%s", bundleID)
 
-	err := filepath.Walk(bundlePath, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(bundlePath, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -131,11 +143,9 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 		}
 
 		// The archived manifest carries checksums of the files as exported.
+		// It is made from the bytes the version check read: a file changed
+		// since then must not reach the archive unchecked.
 		if relPath == "manifest.json" {
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
 			data := exportManifest(bundlePath, raw)
 			header.Size = int64(len(data))
 			if err := tw.WriteHeader(header); err != nil {
@@ -284,8 +294,8 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 			}
 
 			manifest = &Manifest{}
-			if err := json.Unmarshal(data, manifest); err != nil {
-				return nil, ErrInvalidManifest{Reason: err.Error()}
+			if err := decodeManifest(data, manifest, ""); err != nil {
+				return nil, err
 			}
 
 			archivePrefix = path.Dir(cleanArchiveName(header.Name))
@@ -440,8 +450,8 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	// The staged manifest is the one published: validate it, not only the
 	// one the first pass read (#2021 Codex round 5).
 	staged := &Manifest{}
-	if err := json.Unmarshal(stagedData, staged); err != nil {
-		return nil, ErrInvalidManifest{Reason: err.Error()}
+	if err := decodeManifest(stagedData, staged, ""); err != nil {
+		return nil, err
 	}
 	if staged.ID != id {
 		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("staged manifest ID %q differs from the validated ID %q", staged.ID, id)}
@@ -562,7 +572,9 @@ func verifyStagedChecksums(stagePath string, checksums map[string]string) error 
 // returned unchanged when it does not parse.
 func exportManifest(bundlePath string, raw []byte) []byte {
 	var m Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := decodeManifest(raw, &m, ""); err != nil {
+		// A manifest this build cannot parse is exported as stored rather
+		// than re-encoded; Export refuses one of another version first.
 		return raw
 	}
 	for key := range m.Checksums {
@@ -575,6 +587,29 @@ func exportManifest(bundlePath string, raw []byte) []byte {
 		return raw
 	}
 	return data
+}
+
+// decodeManifest parses data into m and checks its format version: every
+// reader of a stored or imported manifest goes through it, so a manifest of a
+// version this build does not read is refused by ErrUnsupportedManifestVersion
+// rather than read as the current one. A parse failure is ErrInvalidManifest,
+// its reason prefixed with parseReason.
+func decodeManifest(data []byte, m *Manifest, parseReason string) error {
+	// The version is read on its own first, so a manifest of another version
+	// whose fields have a different shape is still refused by its version.
+	var head struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return ErrInvalidManifest{Reason: parseReason + err.Error()}
+	}
+	if head.Version != ManifestVersion {
+		return ErrUnsupportedManifestVersion{Found: head.Version, Want: ManifestVersion}
+	}
+	if err := json.Unmarshal(data, m); err != nil {
+		return ErrInvalidManifest{Reason: parseReason + err.Error()}
+	}
+	return nil
 }
 
 // ValidateArchive checks archive integrity without extracting.
@@ -608,8 +643,8 @@ func (a *Archiver) ValidateArchive(ctx context.Context, r io.Reader) (*Manifest,
 			}
 
 			manifest = &Manifest{}
-			if err := json.Unmarshal(data, manifest); err != nil {
-				return nil, ErrInvalidManifest{Reason: err.Error()}
+			if err := decodeManifest(data, manifest, ""); err != nil {
+				return nil, err
 			}
 			break
 		}

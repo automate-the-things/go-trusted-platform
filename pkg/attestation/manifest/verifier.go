@@ -151,6 +151,12 @@ func (v *manifestVerifier) Verify(ctx context.Context, manifest *HostManifest, p
 		return nil, ErrInvalidManifest{Reason: "manifest cannot be nil"}
 	}
 
+	// A manifest of a format version this build does not read is refused,
+	// not verified against the schema of another version.
+	if err := manifest.CheckVersion(); err != nil {
+		return nil, err
+	}
+
 	result := &VerificationResult{
 		Status:          VerificationStatusPending,
 		VerifiedAt:      time.Now().UTC(),

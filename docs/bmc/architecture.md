@@ -3,12 +3,6 @@
 > **Status: NORMATIVE** · Scope: `pkg/bmc/`, `pkg/quirks/`, `pkg/bmc/smc/`, `pkg/bmc/credentials/`, `pkg/bmc/attestation/` · Last verified: 2026-08-18
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Verification scope.** Every package, type, constant, route, opcode and flag
-> below was read out of the tree on 2026-08-18. The legacy files this folder held
-> (`README.md`, `configuration.md`, `operations.md`, `sdk.md`, `testing.md`) are
-> deleted; these five files hold their content. Where they disagreed with the
-> code, the correction is stated in §9.
 
 ---
 
@@ -73,7 +67,7 @@ paths.**
 | **Redfish only** | X10-era ATEN firmware advertises a Redfish service root whose `EthernetInterfaces` collection is empty, whose `CertificateService` rejects uploads, and whose `VirtualMedia.EjectMedia` returns 404. Redfish-only would have stranded the hardware the platform is developed on. |
 | **IPMI only** | IPMI has no virtual media, no certificate management, and no structured inventory. The `ipmiClient` therefore lazily constructs an embedded Redfish sub-client (`ensureRedfishClient`, port 443, same credentials and `TLSProvider`) for exactly those operations. |
 | **`if vendor == VendorSupermicro` branches inside the control paths** | This is what the code used to do for cert-backend fallback; the comment in `AutoCertManager.wireFallbackBackend` calls the quirk chain "the data-driven replacement for the previous inline `vendor == VendorSupermicro` branch". Adding a board must be a data-only change, or every new board is a new code review of the boot path. |
-| **`InsecureSkipVerify` for BMC HTTPS** | It makes the enrollment ceremony meaningless: you cannot pin an identity you never verified. `BuildTLSConfig` returns system roots with TLS 1.2+ when no `TLSProvider` is injected — which *fails* against a self-signed BMC, and the doc comment says that is "the correct secure default". The single permitted `InsecureSkipVerify` in the tree is the capture-only dial in `captureAndConfirmSPKI`, which exchanges no application data and is followed by a pinned reconnect. |
+| **`InsecureSkipVerify` for BMC HTTPS** | It makes the enrollment ceremony meaningless: you cannot pin an identity you never verified. `BuildTLSConfig` returns system roots with TLS 1.3 only when no `TLSProvider` is injected — which *fails* against a self-signed BMC, and the doc comment says that is "the correct secure default". The single permitted `InsecureSkipVerify` in the tree is the capture-only dial in `captureAndConfirmSPKI`, which offers TLS 1.3 only, exchanges no application data and is followed by a pinned reconnect. A controller without TLS 1.3 is refused with `bmc.ErrTLS13Required` on every path. |
 | **Re-upload the backed-up factory certificate on restore** | The platform never holds the factory certificate's private key, so it *cannot*. Restore instructs the BMC firmware to regenerate its own default self-signed certificate; the backup is identity evidence only. |
 | **Trust `http-01` for BMC certificate issuance** | BMCs live on isolated management VLANs that ACME servers cannot reach, so `http-01` validation can never succeed. `Config.validateCertBlock` rejects any challenge other than `dns-01` **at config-load time**, so the mistake surfaces as an operator error at boot rather than as a mysterious failure at first renewal. |
 | **Enable the Supermicro CGI backend automatically** | The CGI wire protocol was implemented against the SMCIPMITool manual and `httptest` fakes, not against firmware. Auto-mode selection of `smc-cgi` is gated behind `AllowCGIFallback` and returns `ErrAutoCertCGIGated` until an operator clears it. Explicitly pinning `backend: smc-cgi` bypasses the gate — the gate is against *silent* selection, not against use. |
@@ -107,7 +101,7 @@ paths.**
 | **Protected memory for passwords and keys** | `pkg/memguard` wrapper over the stack's abstraction | this repo's wrapper; primitive is the stack's |
 | **Certificate issuance (ACME `dns-01`, local CA)** | reached through the stack — see [`docs/ca/`](../ca/) | **not this feature** |
 | **The DNS zone A and TLSA records are written into** | [`docs/dns/`](../dns/) | this repo, separate feature |
-| **TLS trust strategies (`dane`, `spki`, `ca-file`)** | `pkg/trust` — see [`docs/architecture/bmc-tls.md`](../architecture/bmc-tls.md) | this repo, separate feature |
+| **TLS trust strategies (`dane`, `spki`, `ca-file`)** | `pkg/trust` — see [docs/bmc/architecture.md](#bmc-tls-certificates) | this repo, separate feature |
 | **Device profiles that carry BMC connection settings** | `pkg/device/entities` — [`docs/device/`](../device/) | this repo, separate feature |
 | **The bootstrap orchestrator that calls enrollment at phase 5a** | `pkg/bootstrap/orchestrator.go` — [`docs/bootstrap/`](../bootstrap/) | this repo, separate feature |
 
@@ -242,8 +236,7 @@ callers that legitimately accept a local-CA certificate are unaffected.
 Both boot paths call `initACMEClientForCertManagement` explicitly, before cert
 management runs. Relying on `issueWebServiceCertificate`'s side effect is not
 enough even on the webservices path: an ordinary restart finds the certificate
-already in the CA and jumps to `certLoaded`, skipping issuance — the same restart
-path that used to leave the cert-target registry empty also leaves
+already in the CA and jumps to `certLoaded`, skipping issuance, which would leave
 `App.ACMEClient` nil.
 
 The issuer is additionally resolved **lazily**, at issuance time, via
@@ -281,6 +274,14 @@ see [engineering.md](engineering.md) §6.
      tags. Config values use `kms://` references, not literals.
    - At rest, credentials live in the QuicBaaS secrets service via
      `credentials.QuicBaaSStore` at path `bmc/<name>`, versioned.
+   - A daemon profile operation, and both enrollment entry points (REST and
+     gRPC) with restore, connect with the account stored under the profile's
+     BMC address (`bmc/<address>`, the name enrollment stores it under) when
+     there is one, and with the profile's own `username`/`password` when there
+     is none. When the secrets service cannot answer, the lookup fails
+     (`ErrProfileLookup`); it never falls back to the profile's password,
+     which can be an old one. A daemon with no secrets service uses the
+     profile's account.
    - `--bmc-pass-file` is rejected unless the file mode is `0600` or stricter
      (`ErrBMCInsecurePasswordFile`).
 2. **The BMC's TLS identity is a trust boundary.** Until enrollment runs, the
@@ -321,8 +322,7 @@ see [engineering.md](engineering.md) §6.
   `platformd` endpoint and no plan recorded in code for one.
 - **It does not schedule password rotation.** `RotationEngine.RotateOnce`
   rotates once. `DefaultRotationInterval` is a constant the caller may use; no
-  code in the tree registers a recurring BMC-password job. The legacy README's
-  "automatic 90-day password rotation" overstates what is wired — see §9.
+  code in the tree registers a recurring BMC-password job.
 - **It does not implement BMC hardware attestation.** `pkg/bmc/attestation`
   defines `AttestationProvider`, `Evidence`, `Policy`, `Verifier`, a vendor
   dispatch registry and three backends — and **nothing in the platform imports
@@ -410,7 +410,7 @@ Registered entries (`pkg/quirks/registry.go`), with what each actually changes:
 | Key | Matched by | What the entry exists for |
 |---|---|---|
 | `supermicro` (manufacturer-wide) | `Manufacturer` | SMB1 (`NT1`) and unencrypted SMB for virtual media; `CD/DVD` BIOS alias and `UefiUsbCd` UEFI alias; `["redfish","smc-cgi"]` cert fallback chain; `VmediaRedfishOEMFallback`; `BootOverrideContinuous`; `BootOverrideStrategy: "smc-oem-ipmi"` |
-| `supermicro/x10sdv` | `Model` contains `x10sdv`, or `PartNumber` starts with `SYS-5018D-FN` (SYS-5018D-FN8T = X10SDV-TP8F, SYS-5018D-FN4T = X10SDV-TLN4F; the rest of the 5018D family is X10SLM-F and stays manufacturer-wide) | Everything above; SOL is on COM1 like the manufacturer-wide entry (`SOLPort: "ttyS0"`, `SOLPayloadInstance: 0x01`, `earlycon` at `0x3f8`, `console=ttyS0` last). Measured 2026-08-29 on node-02 (`SYS-5018D-FN8T-AS001`, ATEN FW 4.00): kernel printk, autoinstall, platform-initrd and OpenRC output all appeared on payload instance 1, instance 2 activated and stayed silent; the entry previously claimed COM2 / instance 2 / `0x2f8`, which was wrong for this board. BIOS POST is not redirected to SOL. The entry exists for the part-number identity match (above), the VeloCloud alias, and the X10 boot-override trap. `BootOverrideStrategy: "smc-oem-ipmi"` is the only registered strategy |
+| `supermicro/x10sdv` | `Model` contains `x10sdv`, or `PartNumber` starts with `SYS-5018D-FN` (SYS-5018D-FN8T = X10SDV-TP8F, SYS-5018D-FN4T = X10SDV-TLN4F; the rest of the 5018D family is X10SLM-F and stays manufacturer-wide) | Everything above; SOL is on COM1 like the manufacturer-wide entry (`SOLPort: "ttyS0"`, `SOLPayloadInstance: 0x01`, `earlycon` at `0x3f8`, `console=ttyS0` last). On `SYS-5018D-FN8T-AS001` with ATEN firmware 4.00, kernel printk, autoinstall, platform-initrd and OpenRC output all appear on payload instance 1; instance 2 activates and stays silent. BIOS POST is not redirected to SOL. The entry exists for the part-number identity match (above), the VeloCloud alias, and the X10 boot-override trap. `BootOverrideStrategy: "smc-oem-ipmi"` is the only registered strategy |
 | `velocloud networks, inc.` | `Manufacturer` | A Supermicro X10SDV board under an OEM SMBIOS skin. Without this entry `Resolve` returns `Default()` and the X10 boot-override trap applies |
 | `aspeed` | `Manufacturer` | `8250_aspeed_vuart` kernel module and SOL on `ttyS4` |
 | `dell inc.` | `Manufacturer` | COM1 SOL, SMB2, encryption required, no cert fallback chain |
@@ -431,11 +431,11 @@ note because they encode failure modes that are invisible without them:
   the CD/virtual-media candidates accordingly: `UEFI` → the UEFI group first
   (vendor `UEFICDAlias`, then DMTF `UefiCd`), then the Legacy group (vendor
   `CDDVDAlias`, then `Cd`); `Legacy` → the Legacy group first; no or unknown
-  mode → the historical order (vendor UEFI alias, vendor Legacy alias, DMTF
+  mode → the default order (vendor UEFI alias, vendor Legacy alias, DMTF
   `UefiCd`, `Cd`). USB-CD fallbacks stay last in every mode, and non-CD
   targets are unaffected. Without this a UEFI-only board advertising `UefiCd`
-  but not `UefiUsbCd` was PATCHed to the Legacy `CD/DVD` alias, which its
-  firmware ignores, and the node booted from disk.
+  but not `UefiUsbCd` would be PATCHed to the Legacy `CD/DVD` alias, which its
+  firmware ignores, and the node would boot from disk.
 - **`BootOverrideContinuous`.** X10 ATEN firmware erases a `Once` boot override
   before BIOS POST reads it, so the node falls through to the on-disk UEFI entry
   and the install never starts. `Continuous` is the only mode that survives the
@@ -447,8 +447,8 @@ note because they encode failure modes that are invisible without them:
   quirk's Continuous forcing does not apply to it. When the vendor strategy is
   `smc-oem-ipmi`, the OEM disable (`0x30/0x70/0x0c/0x01/0x00`) is sent first
   and the clear then *continues* to the PATCH instead of returning, on both the
-  Redfish and the IPMI dispatch path. Measured on node-02 (ATEN FW 4.00, BIOS
-  2.6): the OEM disable alone leaves `Continuous UefiUsbCd` armed in the Redfish
+  Redfish and the IPMI dispatch path. On ATEN firmware 4.00 with BIOS
+  2.6 the OEM disable alone leaves `Continuous UefiUsbCd` armed in the Redfish
   view and "Force Boot from remotely connected CD/DVD" in the IPMI view; the
   PATCH clears both. Because the PATCH is the step that disarms the override,
   a clear is never best-effort: an OEM-disable failure (or, on the IPMI path,
@@ -470,32 +470,243 @@ These two config paths carry **different field sets**, and conflating them is
 the most common mistake this document exists to prevent — see
 [engineering.md](engineering.md) §3.
 
-## 9. Corrections to the legacy documents in this folder
+---
 
-The legacy files stay in place; these are the points where they contradict the
-code as of 2026-08-18.
+## BMC TLS certificates
 
-| Legacy claim | Location | What the code does |
+Automated BMC TLS certificate issuance and renewal; [../bmc/](./) is normative.
+
+Each platformd instance issues, deploys and renews the TLS certificate of its
+own node's baseboard management controller (BMC). The embedded go-quicbaas
+scheduler runs the renewal job, and the job is bound to the node that created
+it.
+
+### Components at a glance
+
+```
+ platform config, bmc: section
+        |
+        v
+ App.InitCertManagement          called once at boot
+        |
+        +--> CertTargetRegistry      holds the certificates to renew
+        |
+        +--> RegisterCertRenewal     registers the handler and the job
+        |         |
+        |         v
+        |    scheduler: "0 2 * * *", NodeAffinity = this node
+        |         |
+        |         v
+        |    for each target that is due: reissue
+        |                                   |
+        +--> first issue, when needed ------+
+                                            v
+                       generate key pair, build CSR,
+                       ACME dns-01, deploy through AutoCertManager
+                                            |
+                                            v
+                          BMC, over Redfish or Supermicro CGI
+```
+
+ACME is the only issuer. Without an ACME client, issuance fails with
+`ErrBMCACMEIssuerUnavailable`.
+
+### Why dns-01, not http-01
+
+BMCs sit on isolated management VLANs unreachable from ACME servers.
+http-01 requires the validator to reach the authorizing host on
+TCP/80, which is not possible here. dns-01 places a TXT
+record at `_acme-challenge.<fqdn>` that the ACME server queries
+instead, which works because the platform DNS is authoritative for
+the internal zone.
+
+Enforcement:
+- `pkg/bmc/config.go` `Config.Validate` rejects any
+  `certificate.acme.challenge` other than `dns-01`.
+- `pkg/app/bmc_cert.go` `buildBMCACMERequest` checks it again.
+
+### DNS-01 challenge handling
+
+`buildBMCACMERequest` in `pkg/app/bmc_cert.go` gives the ACME client two
+functions, one that creates the `_acme-challenge` TXT record through the
+platform DNS service (`pkg/dns`) and one that removes it. The record name uses
+`authz-value`, or the certificate CN when that is empty. Without a DNS
+updater, issuance fails with `ErrMissingDNSUpdater`.
+
+The ACME client comes from the go-quicbaas SDK (`sdk/go/xkms/acme/client`). It
+passes the key authorization in its HTTP-01 form, so the setup function
+computes the record value itself, as RFC 8555 section 8.4 requires:
+`base64url(SHA-256(keyAuth))`.
+
+### Backend selection
+
+`pkg/bmc/auto_cert.go` `AutoCertManager` dispatches to a backend
+based on vendor probe + config:
+
+| Backend setting | Dispatch |
+|---|---|
+| `""` / `auto` | Probe the vendor, then use `RecommendCertBackend`: the Supermicro CGI for Supermicro, Redfish CertificateService for the others. |
+| `redfish` | Always use Redfish CertificateService. |
+| `smc-cgi` | Always use the Supermicro CGI. `allowcgifallback` does not apply. |
+
+`pkg/bmc` holds the interface and the factory registry. The Supermicro
+backend in `pkg/bmc/smc` registers itself in its `init` function;
+`pkg/app/bmc_cert.go` imports it.
+
+#### Supermicro CGI gate
+
+`allowcgifallback` (default `false`) decides whether automatic selection may
+use the Supermicro CGI. On a Supermicro BMC:
+
+- `false`: deployment stops with `ErrAutoCertCGIGated`. Nothing is uploaded,
+  and Redfish is not tried.
+- `true`: the CGI is used, with Redfish as the fallback when the BMC does not
+  support the CGI operation.
+
+To use a backend without the gate, set `backend` to `redfish` or `smc-cgi`. A
+backend that is set explicitly has no fallback.
+
+### Cluster scheduling
+
+The renewal job is created with `NodeAffinity: <nodeID>`. The scheduler engine
+in go-quicbaas decides for each job whether this node runs it:
+
+| Job `NodeAffinity` | Engine | Decision |
 |---|---|---|
-| "CLI commands under `pkg/cli/commands/bmc` use this SDK exclusively" | `sdk.md` | Only `bmc cert get/status/replace`, `bmc enroll` and `bmc cert restore` use the SDK. `power-*`, `set-boot-device`, `get-boot-device`, `mount-iso`, `unmount-iso`, `media-status`, `sensors`, `system-info`, `provision` build a raw `*http.Client` and call `/api/v1/bmc/...` directly (`pkg/cli/commands/bmc/helpers.go`) |
-| "Clients are created on demand using the `ClientFactory`" (implying protocol dispatch) | `README.md` | The daemon constructs the service with `bmc.NewIPMIClientFactory` (`pkg/api/daemon/daemon.go`), whose `NewClient` **ignores `Config.Protocol`** and always returns an IPMI client. `NewDefaultClientFactory` — which does dispatch on protocol — is used by the standalone CLI path, not the daemon |
-| `password: "vault://bmc/..."` | `configuration.md` | `vault://` appears nowhere in `pkg/`. The secret-reference scheme is `kms://`, e.g. `kms://bmc/password?ensure=true&len=16&enc=base64` |
-| `enrollment:`, `certificate:`, `key:`, `backend:`, `allow_cgi_fallback` shown as **device-profile** fields | `configuration.md` | `entities.BMCConfig` has exactly five fields: `address`, `port`, `username`, `password`, `protocol`. Those other keys belong to `bmc.Config`, which is populated from the top-level `bmc:` block of the platformd YAML — not from a device profile |
-| `acme.request.authz_type` / `challenge_type` | `configuration.md` | The validated field is `Certificate.ACME.Challenge`; `validateCertBlock` requires it to equal `dns-01` |
-| REST endpoint table lists 13 routes, omitting cert and user routes | `operations.md` | The daemon registers 20 route entries covering 13 distinct paths, including `GET/PUT /bmc/{profileID}/cert` and five `/users` routes |
-| "All five transports expose the enrollment operation" | `operations.md` | Five were listed — REST, gRPC, Unix (gRPC over UDS), QUIC, MCP — but there are six: embedded carries enrollment too, through `ServiceRegistry.BMC` ([api.md](api.md) §2) |
-| "automatic 90-day password rotation" as a shipped capability | `README.md` | `DefaultRotationInterval` is defined and `RotationEngine.RotateOnce` works, but no scheduler job registers rotation. Only *certificate* renewal is scheduled (`RegisterCertRenewal`) |
-| `--output-format json` | `operations.md` | The global output flag is `--output` / `-o`; `platformctl` uses `cli.CommonFlags.OutputFormat` behind it |
-| `platformctl bmc cert restore --profile-id 7 --factory` documented under "Factory Certificate Restore" only | `operations.md` | Correct, and worth keeping: `--factory` is a required explicit flag with no default, present solely to make accidental invocation impossible |
-| Example hosts use routable-looking internal addresses | `operations.md`, `configuration.md` | This folder ships to GitHub. Use `bmc.example.com`, `platform.example.com`, `<install-dir>` |
+| set | has a node ID | run only when the two are equal; leadership is not considered |
+| set | has no node ID | treated as a job without affinity |
+| empty | has a `LeaderChecker` | run only on the leader |
+| empty | has no `LeaderChecker` | run |
 
-## 10. Related
+Affinity fits BMC renewal because only one node can reach the BMC. Jobs that
+must run once in the cluster use leadership instead.
+
+### Keys and credentials
+
+Each issue generates a new key pair in memory: ECDSA P-256 by default, or the
+algorithm and size that `key` names. The key is not stored in the platform.
+It is uploaded to the BMC with the certificate and then discarded.
+
+Private keys and passwords are held in `*memguard.MemoryEnclave` (locked
+memory) inside the services. Configuration, CLI prompts and credential records
+hold a plain string before that. PEM data in an HTTP request body is also
+plain, and is scrubbed after the request. See
+[protected memory](../security/protected-memory.md).
+
+### Node ownership model
+
+Each platformd has its own BMC config:
+
+```yaml
+bmc:
+  address: bmc-node-17.internal
+  port: 443
+  protocol: redfish
+  username: admin
+  password: "<password>"
+  certificate:
+    subject: { cn: bmc-node-17.internal }
+    sans: { dns: [bmc-node-17.internal] }
+    acme:
+      challenge: dns-01
+      authz-type: dns
+      authz-value: bmc-node-17.internal
+  key:
+    algorithm: ECDSA
+    cn: bmc-node-17.internal
+  backend: auto
+  allowcgifallback: false
+```
+
+`certificate` and `key` must be set together. `backend` is only valid with
+them. Without them, the platform does not manage the BMC certificate.
+
+Each node registers a target named `bmc.<deviceID>` in its own
+`CertTargetRegistry`. The device ID is the certificate CN, or the BMC address
+and port, or the node ID. The registry can also hold the node's web service,
+NTS and daemon certificates, and the same job renews them.
+
+The job is named `platform.cert-renewal.<nodeID>`. The scheduler store is
+replicated on the platform shard, so a cluster of three nodes has three jobs,
+and each runs only on its own node.
+
+### Renewal
+
+The job runs at 02:00 every day (`0 2 * * *`) with a 30-minute timeout and 3
+retries. A certificate is reissued when it expires within 30 days. A BMC
+certificate is also reissued when it does not match the configured names or
+cannot be read. No configuration key changes these values. An existing job
+with other values is kept, and the difference is logged.
+
+One target that fails does not stop the others. The result of each target is
+in `JobResult.Output`, a JSON array of `renewalResult`. A sweep that is
+cancelled returns `ErrCertRenewalSweepIncomplete`.
+
+After an issue the platform publishes the DANE TLSA record for the new
+certificate before deployment, and updates the TOFU pin and the record after
+it. A failure in these steps is logged and does not stop the deployment. The
+DANE steps are skipped when DANE is disabled.
+
+### Boot
+
+`App.InitCertManagement(ctx, scheduler, nodeID)` in
+`pkg/app/bmc_cert_init.go` runs at boot from
+`pkg/daemon/commands/cert_renewal_wiring.go`. It does this in order:
+
+1. Register the BMC target, when `bmc.certificate` is configured.
+2. Register the renewal handler and the job.
+3. Issue a certificate, unless the BMC already has one that chains to the
+   trusted roots and matches the configured names.
+
+A failed first issue is logged and does not stop the boot. The next run of the
+job tries again.
+
+### Integration testing
+
+`test/integration/bmc/vbmc` is a responder that serves the Redfish and
+Supermicro CGI endpoints that platformd uses. It has two flavors,
+`vbmc-supermicro` and `vbmc-dell`, one for each branch of the vendor probe.
+
+`test/integration/bmc/harness.go` (build tag `integration`) provides:
+
+- `ConfigFor(ctx, flavor)`: a `*bmc.Config` whose `TLSProvider` pins the
+  public key (SPKI) that the responder presented when it was captured
+- `WithDNSCert(cfg, cn)`: adds the dns-01 certificate block
+- `WaitForReady(ctx, flavor)`: waits until the responder is up
+- `GetStats(ctx, flavor)`: reads the counters at `/debug/stats`
+
+See [`../bmc/engineering.md`](engineering.md) §11 for the test strategy.
+
+### File map
+
+| Path | Purpose |
+|---|---|
+| `pkg/bmc/config.go` | `Config` and its validation |
+| `pkg/bmc/identity.go` | The `certificate` and `key` blocks |
+| `pkg/bmc/cert.go`, `pkg/bmc/redfish_cert.go` | Certificate interface and Redfish backend |
+| `pkg/bmc/smc/cgi_cert.go` | Supermicro CGI backend |
+| `pkg/bmc/auto_cert.go` | `AutoCertManager` |
+| `pkg/bmc/user.go`, `pkg/bmc/ipmi_user.go`, `pkg/bmc/redfish_user.go` | BMC user management |
+| `pkg/bmc/credentials.go` | `CredentialStore` interface and `MemoryStore` |
+| `pkg/bmc/credentials/quicbaas_store.go` | QuicBaaS credential store |
+| `pkg/bmc/rotation.go` | Password rotation |
+| `pkg/app/bmc_cert.go` | Issuance and the dns-01 functions |
+| `pkg/app/cert_targets.go` | `CertTargetRegistry` |
+| `pkg/app/cert_renewal_handler.go` | Renewal handler and job registration |
+| `pkg/app/bmc_cert_init.go` | `App.InitCertManagement` |
+| `pkg/daemon/commands/cert_renewal_wiring.go` | The call at boot |
+| `pkg/memguard/memory_enclave.go` | `MemoryEnclave` |
+| `test/integration/bmc/vbmc/`, `test/integration/bmc/harness.go` | Integration test responder and helpers |
+
+---
+
+## 9. Related
 
 - [engineering.md](engineering.md) — exported surface, invariants, errors, config, tests
 - [cli.md](cli.md) — every verb and flag
 - [api.md](api.md) — every capability on all six transports
 - [user.md](user.md) — task-oriented usage
-- [`docs/architecture/bmc-tls.md`](../architecture/bmc-tls.md) — the certificate lifecycle in full
+- [docs/bmc/architecture.md](#bmc-tls-certificates) — the certificate lifecycle in full
 - [`docs/architecture/vendor-quirks.md`](../architecture/vendor-quirks.md) — the quirk registry's own design note
 - [`docs/architecture/bmc-attestation.md`](../architecture/bmc-attestation.md) — the unwired attestation scaffolding
 - [`docs/daemon/api.md`](../daemon/api.md) — transports, QUIC opcodes, status bytes, authorization

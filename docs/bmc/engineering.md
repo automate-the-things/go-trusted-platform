@@ -4,8 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
-> Every identifier below was grepped in the tree on 2026-08-18. Design and
-> boundaries: [architecture.md](architecture.md). Transport matrix:
+> Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
 
 ---
@@ -96,8 +95,8 @@ Constructors:
 
 | Constructor | Returns | Notes |
 |---|---|---|
-| `NewDefaultClientFactory(*slog.Logger) *DefaultClientFactory` | dispatches on `Config.Protocol` via `protocolFactories` | used by the **standalone CLI** path |
-| `NewIPMIClientFactory(*slog.Logger) *IPMIClientFactory` | always an IPMI client | **used by the daemon** — see §4 |
+| `NewDefaultClientFactory(*slog.Logger) *DefaultClientFactory` | dispatches on `Config.Protocol` via `protocolFactories`; an unsupported protocol is `ErrInvalidConfig` | **used by the daemon** (`newDaemonBMCService`, `pkg/api/daemon/bmc_service.go`) and the standalone CLI path — see §4 |
+| `NewIPMIClientFactory(*slog.Logger) *IPMIClientFactory` | always an IPMI client | used by `pkg/bmc` and its tests |
 | `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | |
 | `NewService(ServiceParams) (*Service, error)` | profile-facing service | `Factory` required; `Profiles` optional |
 | `NewVendorProbe(*Config, *slog.Logger) (*VendorProbe, error)` | one unauthenticated `GET /redfish/v1/` | no session, no caching |
@@ -173,12 +172,12 @@ Bound to `App.BMCConfig` (`pkg/app/app.go`, tag `yaml:"bmc,omitempty" mapstructu
 | `username` | `Username` | string | — | |
 | `password` | `Password` | string, `secret:"true"` | — | Use a `kms://` reference |
 | `protocol` | `Protocol` | `Protocol` | `ipmi` | `ipmi` or `redfish` |
-| `encryption-key` | `EncryptionKey` | string, `secret:"true"` | — | Hex KG key for IPMI 2.0 RAKP |
-| `sol-payload-instance` | `SOLPayloadInstance` | byte | `0` | `0` = consult the quirk registry, fall back to `0x01`. Permitted `0x01`–`0x0F` |
+| `encryptionkey` | `EncryptionKey` | string, `secret:"true"` | — | Hex KG key for IPMI 2.0 RAKP |
+| `solpayloadinstance` | `SOLPayloadInstance` | byte | `0` | `0` = consult the quirk registry, fall back to `0x01`. Permitted `0x01`–`0x0F` |
 | `certificate` | `Certificate` | `*common.Identity` | nil | nil disables BMC TLS management |
 | `key` | `Key` | `*common.KeyConfig` | nil | |
 | `backend` | `Backend` | `CertBackend` | `""` → treated as `auto` | |
-| `allow_cgi_fallback` | `AllowCGIFallback` | bool | `false` | Permits auto-mode to select `smc-cgi` |
+| `allowcgifallback` | `AllowCGIFallback` | bool | `false` | Permits auto-mode to select `smc-cgi` |
 | `enrollment` | `Enrollment` | `*EnrollmentConfig` | nil → `DefaultEnrollmentConfig()` | |
 | — | `TLS` | `TLSProvider` | nil | `yaml:"-" json:"-"` — injected by the daemon, never serialized |
 
@@ -203,7 +202,7 @@ bmc:
   password: "kms://bmc/password?ensure=true&len=16&enc=base64"
   protocol: redfish
   backend: auto
-  allow_cgi_fallback: false
+  allowcgifallback: false
   certificate:                   # common.Identity — acme / sans / subject / valid
     acme:
       challenge: dns-01          # ENFORCED: any other value fails config load
@@ -279,18 +278,21 @@ Precedence on the CLI: **flag > environment > built-in default.**
    indistinguishable to the caller.
 4. **`Config.Validate()` runs inside every `NewClient`.** Invalid config never
    reaches a transport.
-5. **The daemon's factory ignores `Config.Protocol`.**
-   `pkg/api/daemon/daemon.go` constructs the service with
-   `bmc.NewIPMIClientFactory`, and `IPMIClientFactory.NewClient` returns an IPMI
-   client unconditionally. A device profile with `protocol: redfish` still gets
-   an IPMI client on the daemon path. This is verified behavior, not a
-   simplification.
+5. **The profile's protocol selects the daemon's client.**
+   `pkg/api/daemon/daemon.go` builds the service through `newDaemonBMCService`
+   (`pkg/api/daemon/bmc_service.go`) with `bmc.NewDefaultClientFactory`: a
+   device profile with `protocol: redfish` gets a Redfish client over HTTPS, one
+   with `protocol: ipmi` an IPMI client, and any other protocol is refused with
+   `ErrInvalidConfig`. `TestDaemonBMCService_ProtocolDispatch` proves each case.
+   The factory covers the cached power, boot and media client only: user
+   management (`userManagerFor`) still opens an IPMI session for every profile,
+   except that `SetUserEnabled` has a Redfish path (see 7).
 6. **The IPMI client borrows a Redfish client lazily.** `ensureRedfishClient`
    builds one on port `443` with the same address, credentials and `TLSProvider`,
    and `MountISO`, `UnmountISO`, `MountVirtualMedia`, `UnmountVirtualMedia`,
-   `VirtualMediaStatus` and `ClearUEFIBootEntries` delegate to it. Consequence
-   of (5): virtual media works from a `protocol: ipmi` profile, and requires
-   HTTPS reachability on 443.
+   `VirtualMediaStatus` and `ClearUEFIBootEntries` delegate to it. Consequence:
+   a `protocol: ipmi` profile (an IPMI client under (5)) can still use virtual
+   media, and then requires HTTPS reachability on 443.
 7. **Cert and user managers are per call, never cached.** `certManagerFor` and
    `userManagerFor` build a fresh manager each time and the `Service` methods
    `defer mgr.Close()`. Cert managers hold short-lived TLS state; user managers
@@ -333,11 +335,12 @@ Precedence on the CLI: **flag > environment > built-in default.**
 
 | Path | Behavior |
 |---|---|
-| No `TLSProvider` on a Redfish/HTTPS connection | `BuildTLSConfig` returns system roots at TLS 1.2+ — which **fails** against a self-signed BMC. The doc comment names this "the correct secure default" |
+| No `TLSProvider` on a Redfish/HTTPS connection | `BuildTLSConfig` returns system roots at TLS 1.3 only — which **fails** against a self-signed BMC. The doc comment names this "the correct secure default" |
+| Management controller without TLS 1.3 | Every BMC connection offers TLS 1.3 only: the Redfish client and vendor probe, the Supermicro CGI certificate manager, discovery, every `platformctl bmc` verb (standalone and through platformd) and the capture dial. A controller that answers with TLS 1.2 or less is refused with `bmc.ErrTLS13Required`, which names its address and says it does not speak TLS 1.3; callers test for it with `errors.As`. No request is sent. Discovery counts the refusal as Redfish present and does not fall back to IPMI |
 | `certificate` set, `challenge != dns-01` | Config load fails. The node does not start with a BMC cert policy that cannot succeed |
 | `certificate` set without `key` (or the reverse) | Config load fails |
 | `backend` set with no `certificate`/`key` | Config load fails |
-| Auto mode resolves to `smc-cgi` with `allow_cgi_fallback: false` | `ErrAutoCertCGIGated`. No upload is attempted |
+| Auto mode resolves to `smc-cgi` with `allowcgifallback: false` | `ErrAutoCertCGIGated`. No upload is attempted |
 | Standalone Redfish with neither `--bmc-pin` nor `--bmc-ca-file`, non-interactive | `ErrBMCNoPinOrCAFile`. Interactive sessions get capture-then-confirm instead |
 | `--bmc-pass-file` mode looser than `0600` | `ErrBMCInsecurePasswordFile`. The file is not read |
 | `--bmc-host` given together with `--server-url`/`--profile-id` | `ErrBMCFlagConflict`. Neither mode is guessed |
@@ -347,13 +350,12 @@ Precedence on the CLI: **flag > environment > built-in default.**
 | Rotation apply or verify fails | Rollback is attempted; the outcome is encoded in the error type (§6) |
 | IPMI password (or KG key) shorter than 14 bytes, **under FIPS activation** | `ErrFIPSKeyTooShort` at session open. See below |
 
-**The FIPS credential floor (#209).** IPMI 2.0 derives its RMCP+ session keys
+**The FIPS credential floor.** IPMI 2.0 derives its RMCP+ session keys
 directly from the BMC password, and FIPS 140-3 requires at least 112 bits of
 keying material for an HMAC key. `crypto/hmac.New` enforces that by **panicking**
-rather than returning an error, so before #209 a FIPS-activated daemon opening a
-session against a controller with a short password took the whole process down
-mid-handshake. `rmcpValidateSessionSecret` now refuses at session open, before a
-socket is dialled, with a typed error.
+rather than returning an error, which would take the whole process down
+mid-handshake. `rmcpValidateSessionSecret` therefore refuses a short password at
+session open, before a socket is dialled, with a typed error.
 
 Two properties of that check are deliberate and easy to get wrong:
 
@@ -368,7 +370,7 @@ Two properties of that check are deliberate and easy to get wrong:
 The operational consequence, stated rather than softened: under FIPS activation
 a controller whose password is shorter than 14 bytes is **unreachable over
 RMCP+**. Redfish over TLS is unaffected and remains available for it. This is
-doc 04 ruling 7 applied to an interop surface — restrict to approved options, or
+The security model's FIPS rule applied to an interop surface — restrict to approved options, or
 disable with a clear typed error — and the error says the mode is the constraint
 so it does not read as a broken controller or a wrong password.
 
@@ -478,10 +480,6 @@ the power, media, cert and user variants also carry `Action`.
 `NewClient` returns `common.ErrNilConnection` for a nil adapter or nil
 underlying connection.
 
-*(The legacy `sdk.md` lists eight error types and describes the nil-connection
-error as `bmc.ErrNilConnection`. There are ten, and the symbol is
-`common.ErrNilConnection`.)*
-
 ### Transport mapping
 
 REST responses use the platform envelope
@@ -502,6 +500,18 @@ are in [api.md](api.md) §7.
 **BMC TLS private keys are never persisted.** They are generated fresh per
 issuance and shipped to the BMC. BMC *account* passwords do persist, for audit
 and rotation. Both rules are stated in `pkg/bmc/CLAUDE.md`.
+
+**Where a profile operation's account comes from.** The daemon turns a device
+profile into a `bmc.Config` in one place (`profileBMCConfig` in
+`pkg/api/daemon/bmc_profile_store.go`), used by every profile operation and by
+REST and gRPC enrollment and restore. It looks up the record named by the
+profile's BMC address in the store `App.BMCCredentialStore` builds from the
+secrets service. A record replaces the profile's `username` and `password`;
+`ErrCredentialsNotFound` keeps the profile's own account; any other store error
+fails the lookup with `ErrProfileLookup{ProfileID, Cause}` and never falls back
+to the profile's password. Neither error carries a password. With no App or no
+secrets service the store is nil and the profile's account is used. A BMC
+client already cached by `Service` keeps the account it was built with.
 
 Compatibility: `credentialRecord` is the on-disk contract for stored
 credentials; changing its field names breaks every stored credential.
@@ -671,8 +681,8 @@ substitute for hardware validation.
 
 **Parity gap.** `conventions/feature-docs.md` §4 requires every `cli.md` verb to
 have a `CommandDefinition` in the integration parity suite. **No
-`CommandDefinition` type exists anywhere in this repository** (grepped
-2026-08-18 — it appears only in documentation). The requirement is unmet
+`CommandDefinition` type exists anywhere in this repository**; the
+name appears only in documentation. The requirement is unmet
 repo-wide, not specifically for BMC.
 
 ## 12. `pkg/bmc/attestation` — scaffolding, not a capability
@@ -725,12 +735,234 @@ containing secret material.
 **Never log:** BMC passwords, `MediaSpec.Password`, TLS private key PEM,
 `memguard.MemoryEnclave` contents, or the marshalled `credentialRecord`.
 
+---
+
+## Validating the X10 certificate upload on hardware
+
+The hardware procedure that validates the Supermicro ATEN CGI certificate upload (`pkg/bmc/smc`) against a real X10 BMC.
+
+### Purpose
+
+platformd replaces the web certificate of a Supermicro X10 BMC through
+the vendor's CGI endpoints (`pkg/bmc/smc/cgi_cert.go`). An operator
+follows this runbook to confirm that flow against one board and firmware
+version before relying on it, that is, before setting `backend: smc-cgi`
+for BMCs in production.
+
+### Why the gate exists
+
+`pkg/bmc/smc/` implements the five-step ATEN CGI cert upload flow
+(login -> upload_ssl -> SSL_VALIDATE -> BMC_reset -> logout) based on
+publicly documented behavior. The devcontainer vBMC responder
+(`test/integration/bmc/vbmc`) stubs the same endpoints but is **not** a
+byte-for-byte replica of ATEN firmware. Firmware revisions vary;
+undocumented quirks (multipart boundary handling, cookie scope,
+validate-response shape) can break the flow against specific hardware.
+
+Two fields of `bmc.Config` (`pkg/bmc/config.go`) decide whether the CGI
+backend is used:
+
+- `Backend` (`backend: smc-cgi` in platformd's `bmc:` block) selects it
+  explicitly. This is the setting this procedure uses.
+- `AllowCGIFallback` (default `false`) lets `auto` mode select it when
+  the BMC is detected as Supermicro. While it is `false`, `auto` fails on
+  such a BMC with `ErrAutoCertCGIGated`. In platformd's `bmc:` block the key is
+  `allowcgifallback`; the loader ignores the spelling `allow_cgi_fallback`.
+
+A device profile carries neither field. `platformctl bmc cert replace`
+therefore always runs in `auto` mode, with `--profile-id` as well as with
+`--bmc-host`, and answers `ErrAutoCertCGIGated` for a Supermicro BMC.
+The CGI flow runs when platformd provisions or renews the BMC named in
+its own `bmc:` block.
+
+### Hardware requirements
+
+- Supermicro X10 generation board with ATEN BMC firmware
+  - X10SDV-TP8F, X10SDV-4C-7TP4F, or similar
+  - BMC firmware 3.x or 4.x (platform variations expected)
+- Network-reachable BMC over HTTPS (port 443)
+- BMC administrator credentials
+- An ACME issuer platformd can reach: the `bmc:` block requires
+  `certificate.acme.challenge: dns-01`
+- Certificates the BMC will accept
+  - Standard RSA-2048 or ECDSA P-256 leaves with valid SANs
+  - CN / SAN matching the BMC's hostname or IP
+
+### Validation procedure
+
+#### 1. Capture the baseline
+
+Before touching anything, record the BMC's current state so you can
+restore after testing:
+
+```bash
+# Export the current BMC cert (will be overwritten during test)
+openssl s_client -connect <bmc-ip>:443 -showcerts </dev/null 2>/dev/null \
+    | openssl x509 -outform PEM > /tmp/bmc-orig.pem
+```
+
+Note the board model and the BMC firmware version shown in the BMC web UI.
+
+#### 2. Build the vBMC
+
+```bash
+# From the repository root: build the vBMC harness binary
+go build -o /tmp/vbmc ./test/integration/bmc/vbmc
+```
+
+#### 3. Dry-run against the vBMC first
+
+Confirm platformd's CGI path works against the well-behaved vBMC
+before pointing it at real hardware. Start the vBMC on a local port:
+
+```bash
+VBMC_HTTPS_ADDR=:28443 VBMC_VENDOR=Supermicro /tmp/vbmc &
+```
+
+Point the `bmc:` block of a test platformd at it, then start that
+platformd. The username and password are the ones the vBMC was started
+with (`VBMC_IPMI_USER`, `VBMC_IPMI_PASSWORD`):
+
+```yaml
+bmc:
+  address: 127.0.0.1
+  port: 28443
+  username: <bmc-user>
+  password: "kms://<path>"
+  protocol: redfish
+  backend: smc-cgi
+  certificate:
+    acme:
+      challenge: dns-01
+  key:
+    algorithm: ECDSA
+```
+
+At boot platformd issues a certificate and uploads it when the BMC does
+not already carry the configured one, and logs
+`bmc-cert-init: issued initial BMC certificate`. A failure is logged as
+`bmc-cert-init: initial certificate provisioning failed` and does not
+stop platformd; the renewal sweep tries again.
+
+```bash
+curl -sk https://127.0.0.1:28443/debug/stats
+# Expect: "cert_replace": 1, "reset": 1
+
+# Confirm the vBMC now serves the new cert
+openssl s_client -connect 127.0.0.1:28443 -showcerts </dev/null 2>/dev/null \
+    | openssl x509 -subject -issuer -noout
+```
+
+If this fails against the vBMC, **stop** -- fix the platform code
+before touching hardware.
+
+#### 4. Capture a HAR trace of the platform's CGI flow
+
+Record the exact wire bytes platformd sends so you can diff against
+real-hardware behavior. Restart the vBMC, put a reverse proxy in front of
+it, set `port: 28444` in the `bmc:` block and restart platformd:
+
+```bash
+mitmdump --mode reverse:https://127.0.0.1:28443 -p 28444 --ssl-insecure \
+    --set hardump=/tmp/vbmc-baseline.har
+```
+
+platformd must trust the certificate the proxy presents. Save
+`/tmp/vbmc-baseline.har` as the reference platform behavior. The trace
+holds the BMC password and the uploaded private key: use test
+credentials, and store it accordingly.
+
+#### 5. Run against the real X10
+
+Set `address`, `port: 443` and the credentials of the real BMC in the
+`bmc:` block, keep `backend: smc-cgi`, and restart platformd. Keep its log
+for the record.
+
+#### 6. Verify success
+
+Expected outcomes:
+
+- [ ] platformd logged `bmc-cert-init: issued initial BMC certificate`
+- [ ] BMC web UI responds on HTTPS after the reset (platformd polls
+      for up to 5 minutes)
+- [ ] New cert is served on next TLS handshake:
+
+      ```bash
+      openssl s_client -connect <bmc-ip>:443 -showcerts </dev/null 2>/dev/null \
+          | openssl x509 -subject -issuer -noout
+      # Expect: the BMC's subject and your ACME CA as the issuer
+      ```
+
+- [ ] Browser to `https://<bmc-ip>/` shows a valid cert chain
+      anchored at your ACME CA
+- [ ] IPMI over LAN still works (the cert swap must not have
+      disrupted IPMI users):
+
+      ```bash
+      ipmitool -H <bmc-ip> -U ADMIN -P <pwd> chassis status
+      ```
+
+If any check fails, capture the HAR trace of the real interaction
+(via mitmproxy on the platformd host) and diff against the vBMC
+baseline from step 4. The diff identifies the firmware quirk to
+handle in `pkg/bmc/smc/cgi_cert.go`.
+
+#### 7. Record the firmware variant
+
+In your own change record, note:
+
+- Board model
+- Firmware version
+- Validation date + operator
+- Any deviations from the platform's canonical flow (even if
+  tolerated -- document them so regressions are detectable)
+- HAR diff attached or linked if there were any
+
+#### 8. Enable it for the validated firmware
+
+Once a firmware version passes all checks, set `backend: smc-cgi` in the
+`bmc:` block of each node whose BMC runs it:
+
+```yaml
+bmc:
+  backend: smc-cgi
+```
+
+Removing the setting returns the node to `auto` mode, which fails with
+`ErrAutoCertCGIGated` on a Supermicro BMC.
+
+### Failure taxonomy
+
+| Symptom | Likely cause | Next step |
+|---|---|---|
+| login.cgi returns 401 with a valid SID cookie anyway | Some ATEN firmware issues SID eagerly; check if upload_ssl still works | Fix is a successful-despite-401 tolerance in `smc/cgi_cert.go:login` |
+| upload_ssl.cgi returns 500 or HTML error page | Firmware rejected the PEM format (expects DER? expects specific newline encoding?) | Capture HAR; compare multipart body byte-for-byte to vBMC baseline |
+| SSL_VALIDATE returns 404 | Firmware doesn't implement this op -- already handled with tolerance in code (`ErrValidateFailed` with 404 status is swallowed) | Verify the tolerance is firing; if not, the response shape differs |
+| BMC_reset.cgi returns 200 but BMC doesn't actually reset | Firmware requires a different CGI endpoint or a full IPMI cold-reset | Add a fallback via IPMI cold-reset when CGI reset doesn't produce a TLS disconnect within N seconds |
+| New cert served but chain is broken | BMC stripped intermediates during validation | Send leaf-only; have platformd pre-chain at a trusted anchor the BMC already knows |
+| IPMI stops working after cert swap | Firmware regenerates IPMI auth keys on cert change | Re-run `platformctl bmc user update-password` to restore known credentials |
+
+### If validation fails
+
+1. Open an issue with the exact firmware version and the HAR diff,
+   with credentials and the private key removed
+2. Do not set `backend: smc-cgi` for BMCs on that firmware
+3. After a code fix, repeat the procedure from step 3
+
+### Non-goals
+
+- This procedure does not cover IPMI user management
+  (`pkg/bmc/ipmi_user.go`)
+- It does not cover other vendors' BMCs, which use the Redfish
+  `CertificateService`
+
+---
+
 ## 14. Related
 
 - [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
 - [`docs/daemon/api.md`](../daemon/api.md) — transports, QUIC opcodes, status bytes, authorization
-- [`docs/architecture/bmc-tls.md`](../architecture/bmc-tls.md) — the certificate lifecycle
+- [`docs/bmc/architecture.md`](architecture.md#bmc-tls-certificates) — the certificate lifecycle
 - [`docs/architecture/vendor-quirks.md`](../architecture/vendor-quirks.md) — the quirk registry design note
 - [`docs/device/`](../device/) — device templates and profiles
 - [`docs/bootstrap/`](../bootstrap/) — the orchestrator that enrolls at phase 5a
-- Legacy, deleted; these five files hold their content: `README.md`, `configuration.md`, `operations.md`, `sdk.md`, `testing.md`. Corrections are listed in [architecture.md](architecture.md) §9.
