@@ -572,9 +572,6 @@ func (r *serviceRun) deps() serviceDeps {
 			if err != nil {
 				return nil, err
 			}
-			// Admit the node at its own minimums, as BuildGateway does.
-			gwCfg = gw.GetConfig()
-			gw.SetNodeMetrics(gwCfg.MinReputation, time.Duration(gwCfg.MinAgeDays)*24*time.Hour, gwCfg.MinUptimePct)
 			if r.gatewayConfig != nil {
 				return gw, nil
 			}
@@ -884,11 +881,8 @@ func vpnGatewayConfig(t *testing.T) *gateway.GatewayConfig {
 
 	bundle := testutil.GenerateTestTLSBundle(t)
 	return &gateway.GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-vpn-test",
-		MinReputation: gateway.MinReputation,
-		MinAgeDays:    gateway.MinAgeDays,
-		MinUptimePct:  gateway.MinUptimePct,
+		Enabled: true,
+		ID:      "gw-vpn-test",
 		ManagementVPN: &gateway.ManagementVPNServiceConfig{Enabled: true, Config: vpn.Config{
 			Pool:     "remote-access",
 			AllowTo:  []string{"management"},

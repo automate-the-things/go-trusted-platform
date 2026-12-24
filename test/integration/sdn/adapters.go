@@ -84,7 +84,7 @@ type SDNTestAdapter interface {
 	// =========================================================================
 
 	// GetGatewayStatus returns the current gateway node status.
-	// Status includes enabled modes, health, reputation, and uptime.
+	// Status includes enabled modes, health, and uptime.
 	GetGatewayStatus(ctx context.Context) (*GatewayStatusResponse, error)
 
 	// SetGatewayMode configures the gateway operational mode(s).
@@ -334,9 +334,6 @@ type GatewayStatusResponse struct {
 
 	// Healthy indicates if the gateway is healthy.
 	Healthy bool
-
-	// Reputation is the node reputation score (0.0 to 1.0).
-	Reputation float64
 
 	// Age is how long this node has been a gateway.
 	Age time.Duration

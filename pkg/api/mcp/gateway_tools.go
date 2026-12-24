@@ -163,7 +163,7 @@ func (r *ToolRegistry) registerGatewayTools() {
 	// Gateway status and mode operations
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "gateway_status",
-		Description: "Get the current status of the gateway including ID, node ID, active modes, tier, reputation, and health status",
+		Description: "Get the current status of the gateway including ID, node ID, active modes, tier, uptime, and health status",
 		InputSchema: map[string]interface{}{
 			"type":       "object",
 			"properties": map[string]interface{}{},

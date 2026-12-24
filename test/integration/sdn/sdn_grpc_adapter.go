@@ -258,12 +258,11 @@ func (g *SDNGRPCAdapter) GetGatewayStatus(ctx context.Context) (*GatewayStatusRe
 	modes := GatewayMode(status.Modes)
 
 	return &GatewayStatusResponse{
-		NodeID:     status.NodeId,
-		Modes:      modes,
-		Tier:       status.Tier,
-		Healthy:    status.Healthy,
-		Reputation: status.Reputation,
-		Age:        time.Duration(status.UptimeSeconds) * time.Second,
+		NodeID:  status.NodeId,
+		Modes:   modes,
+		Tier:    status.Tier,
+		Healthy: status.Healthy,
+		Age:     time.Duration(status.UptimeSeconds) * time.Second,
 	}, nil
 }
 

@@ -134,7 +134,6 @@ func protoGatewayStatusToREST(s *platformv1.GatewayStatus) *rest.GatewayStatusRe
 		NodeID:        s.GetNodeId(),
 		Modes:         s.GetModes(),
 		Tier:          s.GetTier(),
-		Reputation:    s.GetReputation(),
 		UptimeSeconds: s.GetUptimeSeconds(),
 		Healthy:       s.GetHealthy(),
 		Timestamp:     time.Now(),

@@ -588,9 +588,6 @@ gateway:
   id: gateway-standalone
   node-id: 1
   tier: datacenter
-  min-reputation: 0.85
-  min-age-days: 175
-  min-uptime-pct: 95.0
   # The control-plane zone's gateway address (.1); a second gateway (#596)
   # makes it a VRRP address shared by the pair.
   anycast-ip: "10.4.6.1"

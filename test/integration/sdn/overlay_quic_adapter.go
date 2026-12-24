@@ -423,7 +423,6 @@ type gatewayStatusResponse struct {
 	Modes          uint32  `codec:"modes"`
 	Tier           string  `codec:"tier"`
 	Healthy        bool    `codec:"healthy"`
-	Reputation     float64 `codec:"reputation"`
 	AgeNanos       int64   `codec:"age_nanos"`
 	UptimePct      float64 `codec:"uptime_pct"`
 	IPv6Pool       string  `codec:"ipv6_pool"`
@@ -1201,7 +1200,6 @@ func (q *OverlayQUICAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusR
 		Modes:          quicGatewayModeNames(wireResp.Modes),
 		Tier:           wireResp.Tier,
 		Healthy:        wireResp.Healthy,
-		Reputation:     wireResp.Reputation,
 		Age:            time.Duration(wireResp.AgeNanos),
 		UptimePct:      wireResp.UptimePct,
 		IPv6Pool:       wireResp.IPv6Pool,

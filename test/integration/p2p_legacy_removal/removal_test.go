@@ -1,0 +1,147 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build integration
+
+// Package p2p_legacy_removal is the integration suite of SPEC row
+// p2p-legacy-removal: the DHT IPAM backend and the gateway's self-reported
+// reputation, age and uptime gate are gone, on every transport.
+package p2p_legacy_removal
+
+import (
+	"context"
+	"encoding/json"
+	"net/netip"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/dhcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	gen "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
+)
+
+// removedGateNames are the names the gate went by: the Go fields, and the
+// json, yaml and codec keys on the wire and in config.
+var removedGateNames = []string{
+	"reputation", "minreputation", "min-reputation", "min_reputation",
+	"minagedays", "min-age-days", "min_age_days",
+	"minuptimepct", "min-uptime-pct", "min_uptime_pct",
+}
+
+// gateFieldsIn walks t's struct fields, nested structs included, and returns
+// every field whose Go name or json, yaml or codec key is a removed gate name.
+func gateFieldsIn(t reflect.Type, seen map[reflect.Type]bool) []string {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Map {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct || seen[t] {
+		return nil
+	}
+	seen[t] = true
+	var found []string
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		names := []string{strings.ToLower(f.Name)}
+		for _, key := range []string{"json", "yaml", "codec", "protobuf"} {
+			tag := f.Tag.Get(key)
+			for _, part := range strings.Split(tag, ",") {
+				part = strings.TrimPrefix(part, "name=")
+				names = append(names, strings.ToLower(part))
+			}
+		}
+		for _, n := range names {
+			for _, gone := range removedGateNames {
+				if n == gone {
+					found = append(found, t.Name()+"."+f.Name)
+				}
+			}
+		}
+		if f.IsExported() {
+			found = append(found, gateFieldsIn(f.Type, seen)...)
+		}
+	}
+	return found
+}
+
+// TestGatewayStatusCarriesNoReputationOnAnyTransport: the status a gateway
+// reports has no self-reported reputation on gRPC (the generated message and
+// its descriptor), REST, the QUIC and MCP wire type, or the gateway's own
+// types, and the gateway config has no reputation, age or uptime gate.
+func TestGatewayStatusCarriesNoReputationOnAnyTransport(t *testing.T) {
+	desc := (&gen.GatewayStatus{}).ProtoReflect().Descriptor()
+	assert.Nil(t, desc.Fields().ByName("reputation"), "gRPC GatewayStatus still has a reputation field")
+	assert.True(t, desc.ReservedNames().Has("reputation"), "the reputation name is reserved so it is never reused")
+	assert.True(t, desc.ReservedRanges().Has(5), "field number 5 is reserved so it is never reused")
+
+	for name, typ := range map[string]reflect.Type{
+		"gRPC gen.GatewayStatus":               reflect.TypeOf(gen.GatewayStatus{}),
+		"REST rest.GatewayStatusResponse":      reflect.TypeOf(rest.GatewayStatusResponse{}),
+		"QUIC/MCP quicwire.GatewayStatusInfo":  reflect.TypeOf(quicwire.GatewayStatusInfo{}),
+		"QUIC/MCP quicwire.GatewayStatusReply": reflect.TypeOf(quicwire.GatewayStatusResponse{}),
+		"gateway.GatewayStatus":                reflect.TypeOf(gateway.GatewayStatus{}),
+		"gateway.GatewayNode":                  reflect.TypeOf(gateway.GatewayNode{}),
+		"gateway.GatewayConfig":                reflect.TypeOf(gateway.GatewayConfig{}),
+	} {
+		assert.Empty(t, gateFieldsIn(typ, map[reflect.Type]bool{}), "%s still carries the removed gate", name)
+	}
+
+	raw, err := json.Marshal(rest.GatewayStatusResponse{ID: "gw-1", UptimeSeconds: 42, Healthy: true})
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	assert.Contains(t, fields, "uptime_seconds")
+	assert.NotContains(t, fields, "reputation")
+}
+
+// TestGatewayStartsWithoutSelfReportedMetrics: a gateway starts with no
+// reputation, age or uptime set, and a config that still names the old gate
+// keys loads without it (the keys no longer map to anything).
+func TestGatewayStartsWithoutSelfReportedMetrics(t *testing.T) {
+	var cfg gateway.GatewayConfig
+	require.NoError(t, yaml.Unmarshal([]byte(
+		"enabled: true\nid: gw-legacy\nnode-id: 7\nmin-reputation: 0.85\nmin-age-days: 180\nmin-uptime-pct: 95\n"), &cfg))
+	assert.Empty(t, gateFieldsIn(reflect.TypeOf(cfg), map[reflect.Type]bool{}))
+
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-1", NodeID: 7})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, gw.Start(ctx), "a fresh gateway starts: no age or uptime gate holds it back")
+	t.Cleanup(func() { _ = gw.Stop(context.Background()) })
+	assert.True(t, gw.IsRunning())
+}
+
+// TestDHTIPAMBackendRefused: the dht IPAM backend name is gone; a DHCP server
+// config naming it is refused as an invalid backend, while the two backends
+// that remain validate.
+func TestDHTIPAMBackendRefused(t *testing.T) {
+	cfg := func(backend string) *dhcp.ServerConfig {
+		return &dhcp.ServerConfig{
+			Interfaces: []dhcp.InterfaceConfig{{
+				Name: "eth0", Address: netip.MustParseAddr("192.0.2.1"), PoolID: "pool-1",
+			}},
+			IPAMBackend: backend,
+		}
+	}
+	require.ErrorIs(t, cfg("dht").Validate(), dhcp.ErrIPAMBackendInvalid)
+	require.NoError(t, cfg(dhcp.IPAMBackendMemory).Validate())
+	require.NoError(t, cfg(dhcp.IPAMBackendQuicBaaS).Validate())
+}

@@ -730,7 +730,6 @@ func (m *OverlayMCPAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusRe
 		Modes          []string `json:"modes"`
 		Tier           string   `json:"tier"`
 		Healthy        bool     `json:"healthy"`
-		Reputation     float64  `json:"reputation"`
 		AgeSeconds     int64    `json:"age_seconds"`
 		UptimePct      float64  `json:"uptime_pct"`
 		IPv6Pool       string   `json:"ipv6_pool"`
@@ -749,7 +748,6 @@ func (m *OverlayMCPAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusRe
 		Modes:          response.Modes,
 		Tier:           response.Tier,
 		Healthy:        response.Healthy,
-		Reputation:     response.Reputation,
 		Age:            time.Duration(response.AgeSeconds) * time.Second,
 		UptimePct:      response.UptimePct,
 		IPv6Pool:       response.IPv6Pool,

@@ -223,12 +223,6 @@ func (g *Gateway) Start(ctx context.Context) error {
 		return &ErrInvalidState{Expected: GatewayStateStopped, Actual: currentState}
 	}
 
-	// Check requirements
-	if err := g.MeetsRequirements(); err != nil {
-		g.state.Store(uint32(GatewayStateStopped))
-		return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "requirements-check", Cause: err}
-	}
-
 	// VIPs a crashed predecessor left for FHRP groups since removed go
 	// before any service starts, so neither ARP/ND nor the host firewall
 	// ever sees an address no runner owns. Only the process that owns the
@@ -509,63 +503,6 @@ func (g *Gateway) GetStatus() *GatewayStatus {
 	return status
 }
 
-// MeetsRequirements checks if the node meets all gateway requirements.
-func (g *Gateway) MeetsRequirements() error {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	var checks []RequirementCheck
-
-	// Check reputation
-	minRep := g.config.MinReputation
-	if minRep == 0 {
-		minRep = MinReputation
-	}
-	if g.node.Reputation < minRep {
-		checks = append(checks, RequirementCheck{
-			Name:     "reputation",
-			Required: formatFloat(minRep),
-			Actual:   formatFloat(g.node.Reputation),
-			Passed:   false,
-		})
-	}
-
-	// Check age
-	minAgeDays := g.config.MinAgeDays
-	if minAgeDays == 0 {
-		minAgeDays = MinAgeDays
-	}
-	minAge := time.Duration(minAgeDays) * 24 * time.Hour
-	actualDays := int(g.node.Age.Hours() / 24)
-	if g.node.Age < minAge {
-		checks = append(checks, RequirementCheck{
-			Name:     "age",
-			Required: formatDays(minAgeDays),
-			Actual:   formatDays(actualDays),
-			Passed:   false,
-		})
-	}
-
-	// Check uptime
-	minUptime := g.config.MinUptimePct
-	if minUptime == 0 {
-		minUptime = MinUptimePct
-	}
-	if g.node.Uptime < minUptime {
-		checks = append(checks, RequirementCheck{
-			Name:     "uptime",
-			Required: formatPercent(minUptime),
-			Actual:   formatPercent(g.node.Uptime),
-			Passed:   false,
-		})
-	}
-
-	if len(checks) > 0 {
-		return &ErrRequirementsNotMet{GatewayID: g.config.ID, Checks: checks}
-	}
-	return nil
-}
-
 // IsRunning returns true if the gateway is running.
 func (g *Gateway) IsRunning() bool {
 	state := GatewayState(g.state.Load())
@@ -623,16 +560,6 @@ func (g *Gateway) ActiveServices() []string {
 	return result
 }
 
-// SetNodeMetrics updates the node metrics used for requirement checks.
-func (g *Gateway) SetNodeMetrics(reputation float64, age time.Duration, uptime float64) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.node.Reputation = reputation
-	g.node.Age = age
-	g.node.Uptime = uptime
-	g.node.UpdatedAt = time.Now()
-}
-
 // Uptime returns how long the gateway has been running.
 func (g *Gateway) Uptime() time.Duration {
 	g.mu.RLock()
@@ -641,35 +568,6 @@ func (g *Gateway) Uptime() time.Duration {
 		return 0
 	}
 	return time.Since(g.startedAt)
-}
-
-// formatFloat formats a float64 with 2 decimal places.
-func formatFloat(v float64) string {
-	return formatPercent(v * 100)[0 : len(formatPercent(v*100))-1]
-}
-
-// formatDays formats days as a string.
-func formatDays(days int) string {
-	return string(rune('0'+days/100)) + string(rune('0'+(days%100)/10)) + string(rune('0'+days%10)) + " days"
-}
-
-// formatPercent formats a percentage.
-func formatPercent(pct float64) string {
-	whole := int(pct)
-	frac := int((pct - float64(whole)) * 10)
-	if frac < 0 {
-		frac = -frac
-	}
-	result := ""
-	if whole == 0 {
-		result = "0"
-	} else {
-		for whole > 0 {
-			result = string(rune('0'+whole%10)) + result
-			whole /= 10
-		}
-	}
-	return result + "." + string(rune('0'+frac)) + "%"
 }
 
 // FirewallHealth returns the firewall service health snapshot, or false
