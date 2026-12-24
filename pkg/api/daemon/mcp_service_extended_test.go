@@ -26,8 +26,11 @@ import (
 	deviceentities "github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	dnsentities "github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // =============================================================================
@@ -286,6 +289,14 @@ func (m *mcpMockDNSService) IsDNSSECEnabled() bool {
 
 func (m *mcpMockDNSService) CreateZone(ctx context.Context, zoneName string) error {
 	m.zones[zoneName] = &dnsentities.Zone{Name: zoneName}
+	return nil
+}
+
+func (m *mcpMockDNSService) CreateZoneFrom(ctx context.Context, zone *dnsentities.Zone) error {
+	if _, ok := m.zones[zone.Name]; ok {
+		return dns.ErrZoneAlreadyExists
+	}
+	m.zones[zone.Name] = zone
 	return nil
 }
 
@@ -1142,6 +1153,23 @@ func TestMCPServiceProvider_DNSCreateZone_Success(t *testing.T) {
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
+}
+
+func TestMCPServiceProvider_DNSCreateZone_RefusesExisting(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	svc := newTenantDNSService(t, storage, "tenant-a")
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{DNSService: svc})
+
+	require.NoError(t, provider.DNSCreateZone(ctx, "example.com"))
+	require.NoError(t, svc.AddRecord(ctx, "www.example.com", "A", "192.0.2.10", 300))
+
+	err := provider.DNSCreateZone(ctx, "example.com.")
+	assert.ErrorIs(t, err, dns.ErrZoneAlreadyExists)
+	zone, err := svc.Zone(ctx, "example.com")
+	require.NoError(t, err)
+	assert.Len(t, zone.RecordSet.ARecords, 1)
 }
 
 func TestMCPServiceProvider_DNSCreateZone_EmptyZone(t *testing.T) {

@@ -506,6 +506,18 @@ are in [api.md](api.md) §7.
 issuance and shipped to the BMC. BMC *account* passwords do persist, for audit
 and rotation. Both rules are stated in `pkg/bmc/CLAUDE.md`.
 
+**Where a profile operation's account comes from.** The daemon turns a device
+profile into a `bmc.Config` in one place (`profileBMCConfig` in
+`pkg/api/daemon/bmc_profile_store.go`), used by every profile operation and by
+REST and gRPC enrollment and restore. It looks up the record named by the
+profile's BMC address in the store `App.BMCCredentialStore` builds from the
+secrets service. A record replaces the profile's `username` and `password`;
+`ErrCredentialsNotFound` keeps the profile's own account; any other store error
+fails the lookup with `ErrProfileLookup{ProfileID, Cause}` and never falls back
+to the profile's password. Neither error carries a password. With no App or no
+secrets service the store is nil and the profile's account is used. A BMC
+client already cached by `Service` keeps the account it was built with.
+
 Compatibility: `credentialRecord` is the on-disk contract for stored
 credentials; changing its field names breaks every stored credential.
 `MarshalCredentials` returns plaintext bytes that **the caller must zero** after
