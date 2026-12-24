@@ -79,7 +79,8 @@ Both operations are refused on every transport with
 | Operation | Description |
 |-----------|-------------|
 | ApplyPolicy | Apply a network policy to a bridge |
-| GetPolicy | Get a policy by ID |
+| CreatePolicy | Create a policy; an ID already in use is refused |
+| GetPolicy | Get a policy by ID or name |
 | ListPolicies | List all policies |
 | DeletePolicy | Delete a policy |
 
@@ -106,30 +107,12 @@ full message set.
 
 ## Error Codes
 
-The MCP tools fail with these codes (`pkg/api/mcp/sdn_tools.go`); gRPC
-answers status codes and REST HTTP statuses (see the protocol pages).
-
-| Code | Description |
-|------|-------------|
-| SDN_SERVICE_UNAVAILABLE | SDN service is not available |
-| SDN_BRIDGE_NOT_FOUND | Bridge does not exist |
-| SDN_PORT_NOT_FOUND | Port does not exist |
-| SDN_FLOW_NOT_FOUND | Flow does not exist |
-| SDN_POLICY_NOT_FOUND | Policy does not exist |
-| SDN_BRIDGE_NAME_REQUIRED | Bridge name/ID missing from request |
-| SDN_PORT_NAME_REQUIRED | Port name missing from request |
-| SDN_FLOW_ID_REQUIRED | Flow ID missing from request |
-| SDN_POLICY_NAME_REQUIRED, SDN_POLICY_ID_REQUIRED, SDN_POLICY_RULES_REQUIRED | Policy name, ID or rules missing |
-| SDN_FLOW_MATCH_REQUIRED | Flow match criteria missing |
-| SDN_FLOW_ACTIONS_REQUIRED | Flow actions missing |
+[api.md](api.md) §10 has the status mapping. The MCP tools answer with the status
+code of the gRPC method they call.
 
 ## Authentication
 
-The TCP transports require mTLS: clients present a certificate signed by
-the platform CA. The Unix socket authenticates the caller by its peer
-credentials (SO_PEERCRED). The webservice REST stack takes a platform
-session with the `admin` role.
-
+The scopes each transport needs are in [api.md](api.md) §9.
 
 ## Network Zone Management
 
@@ -149,7 +132,6 @@ embedded and CLI:
 MCP tools: `gateway_zone_list`, `gateway_zone_create`, `gateway_zone_update`,
 `gateway_zone_delete`.
 
-There is no assign operation: networks are zones (one per zone, derived by
-netplan). The rules every mutation must satisfy are in [api.md](api.md) §5.
+Networks are zones: netplan derives one network per zone. The rules every mutation must satisfy are in [api.md](api.md) §5.
 
 See the protocol-specific reference docs for full request/response schemas.
