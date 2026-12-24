@@ -24,6 +24,10 @@
 // module imports awnumar/memguard directly — pkg/memguard.MemoryEnclave is
 // the platform-side API and it holds an SDK secure.Buffer.
 //
+// It governs TD quotes too: go-xkms appraises them and the platform asks for
+// the appraisal through the SDK, so no file in this module imports the
+// verify or validate package of google/go-tdx-guest.
+//
 // The layer boundary cannot be expressed in the type system, so this guard
 // walks every .go file in the module (production AND _test.go) and fails
 // with a file:line listing when a forbidden upstream module is imported
@@ -93,6 +97,18 @@ var layerRules = []layerRule{
 		name:   "go-xkms",
 		prefix: "github.com/jeremyhahn/go-xkms",
 		remedy: "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/...",
+	},
+	{
+		// A TD quote is appraised by go-xkms, reached through the SDK. The
+		// platform never verifies one itself.
+		name:   "go-tdx-guest/verify",
+		prefix: "github.com/google/go-tdx-guest/verify",
+		remedy: "github.com/jeremyhahn/go-quicbaas/sdk/go/... (evidence appraisal)",
+	},
+	{
+		name:   "go-tdx-guest/validate",
+		prefix: "github.com/google/go-tdx-guest/validate",
+		remedy: "github.com/jeremyhahn/go-quicbaas/sdk/go/... (evidence appraisal)",
 	},
 	{
 		name:   "go-qrdb",
@@ -212,7 +228,8 @@ func collectImports(t *testing.T, root string) []ForbiddenImportError {
 
 // TestLayerBoundary_NoForbiddenUpstreamImports asserts that no Go file in the
 // module — production or test — imports go-xkms, go-qrdb, go-quicraft,
-// go-truststrap, or awnumar/memguard directly. The go-quicbaas SDK
+// go-truststrap, awnumar/memguard, or the go-tdx-guest quote verification
+// packages directly. The go-quicbaas SDK
 // (including its sdk/go/xkms/* re-exports) is the only sanctioned upstream
 // path, and locked memory is reached through pkg/memguard.MemoryEnclave,
 // which is itself backed by that SDK.
@@ -289,6 +306,8 @@ func TestLayerBoundary_DetectsSyntheticViolations(t *testing.T) {
 		{"quicbaas sdk root", "github.com/jeremyhahn/go-quicbaas/sdk/go", false},
 		{"platform package", "github.com/jeremyhahn/go-trusted-platform/pkg/app", false},
 		{"stdlib", "crypto/x509", false},
+		{"td quote verification", "github.com/google/go-tdx-guest/verify", true},
+		{"td quote validation", "github.com/google/go-tdx-guest/validate", true},
 	}
 
 	for _, tc := range testCases {
