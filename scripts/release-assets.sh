@@ -253,6 +253,7 @@ check_server_archive() {
     find "$tmp/tree/$n/bin" -mindepth 1 -maxdepth 1 -printf '%P\0' 2>/dev/null \
       | LC_ALL=C sort -z > "$tmp/members" || die "$asset: cannot list the files in bin/"
     while IFS= read -r -d '' m; do
+      [[ $m != *[[:cntrl:]]* ]] || die "$asset: a file name in bin/ holds a control character"
       [ -f "$tmp/tree/$n/bin/$m" ] && [ ! -L "$tmp/tree/$n/bin/$m" ] \
         || die "$asset: bin/$m is not a regular file"
       check_go_binary "$tmp/tree/$n/bin/$m" "$asset: bin/$m"
