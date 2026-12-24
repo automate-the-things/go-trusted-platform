@@ -32,7 +32,7 @@ func policyResult() map[string]interface{} {
 		"enabled": true,
 		"status":  "active",
 		"rules": []interface{}{map[string]interface{}{
-			"rule_id": "r1", "source_ip": "10.0.0.0/8", "destination_port": 443,
+			"rule_id": "r1", "source_ip": "198.18.0.0/15", "destination_port": 443,
 			"action": "rate-limit", "action_value": "1mbit",
 		}},
 		"targets":    []interface{}{map[string]interface{}{"type": "port", "id": "eth1"}},
@@ -52,7 +52,7 @@ func requirePolicy(t *testing.T, policy *platformv1.Policy) {
 		policy.GetStatus() != platformv1.PolicyStatus_POLICY_STATUS_ACTIVE || policy.GetHitCount() != 3 {
 		t.Errorf("policy = %+v", policy)
 	}
-	if rule.GetRuleId() != "r1" || rule.GetMatch().GetSourceIp() != "10.0.0.0/8" ||
+	if rule.GetRuleId() != "r1" || rule.GetMatch().GetSourceIp() != "198.18.0.0/15" ||
 		rule.GetMatch().GetDestinationPort() != 443 ||
 		rule.GetAction() != platformv1.PolicyRuleAction_POLICY_RULE_ACTION_RATE_LIMIT || rule.GetActionValue() != "1mbit" {
 		t.Errorf("rule = %+v", rule)
@@ -77,7 +77,7 @@ func TestSDNMCP_ApplyPolicy_RoundTrip(t *testing.T) {
 				Name: "web", Type: platformv1.PolicyType_POLICY_TYPE_ACL, Enabled: true,
 				Rules: []*platformv1.PolicyRule{{
 					RuleId: "r1",
-					Match:  &platformv1.PolicyRuleMatch{SourceIp: "10.0.0.0/8", DestinationPort: 443},
+					Match:  &platformv1.PolicyRuleMatch{SourceIp: "198.18.0.0/15", DestinationPort: 443},
 					Action: platformv1.PolicyRuleAction_POLICY_RULE_ACTION_RATE_LIMIT, ActionValue: "1mbit",
 				}},
 				Targets:  []*platformv1.PolicyTarget{{Type: platformv1.PolicyTargetType_POLICY_TARGET_TYPE_PORT, Id: "eth1"}},
@@ -93,7 +93,7 @@ func TestSDNMCP_ApplyPolicy_RoundTrip(t *testing.T) {
 		t.Errorf("policy args = %+v", args)
 	}
 	rule := args["rules"].([]interface{})[0].(map[string]interface{})
-	if rule["source_ip"] != "10.0.0.0/8" || rule["destination_port"] != float64(443) || rule["action"] != "rate-limit" {
+	if rule["source_ip"] != "198.18.0.0/15" || rule["destination_port"] != float64(443) || rule["action"] != "rate-limit" {
 		t.Errorf("rule args = %+v", rule)
 	}
 	if target := args["targets"].([]interface{})[0].(map[string]interface{}); target["type"] != "port" || target["id"] != "eth1" {
