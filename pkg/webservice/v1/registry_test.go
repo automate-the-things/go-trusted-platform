@@ -475,3 +475,37 @@ func TestTLSARegistrar_InterfaceCompliance(t *testing.T) {
 	// Verify mockTLSARegistrar satisfies TLSARegistrar interface
 	var _ TLSARegistrar = (*mockTLSARegistrar)(nil)
 }
+
+// TestNewDNSRegistrationHook_RegistrationDisabled proves an enrollment
+// completes when the operator left dns.allow-registration off: the DNS hook
+// publishes nothing, returns no error, and the hooks after it still run.
+func TestNewDNSRegistrationHook_RegistrationDisabled(t *testing.T) {
+	registrar := &mockDNSRegistrar{registerErr: dns.ErrRegistrationDisabled}
+	laterHookRan := false
+
+	hooks := trustedca.NewACMEOrderFinalizeHookRegistry()
+	hooks.Register(NewDNSRegistrationHook(registrar, "example.internal.", slog.Default(), nil))
+	hooks.Register(func(*trustedca.ACMEOrderFinalizeHookContext) error {
+		laterHookRan = true
+		return nil
+	})
+
+	err := hooks.Execute(&trustedca.ACMEOrderFinalizeHookContext{
+		Context:  context.Background(),
+		IsTCGCSR: true,
+		ClientIP: "192.0.2.10",
+		TCGData: &trustedca.ACMETCGEnrollmentData{
+			ProductModel:  "edge",
+			ProductSerial: "0001",
+		},
+	})
+	if err != nil {
+		t.Fatalf("enrollment must complete with DNS registration off, got: %v", err)
+	}
+	if !registrar.registerCalled {
+		t.Error("expected the hook to ask the DNS service")
+	}
+	if !laterHookRan {
+		t.Error("expected the hooks after the DNS hook to run")
+	}
+}

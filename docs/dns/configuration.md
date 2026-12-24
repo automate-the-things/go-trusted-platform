@@ -33,7 +33,7 @@ are ([docs/daemon/configuration.md](../daemon/configuration.md)).
 
 | Key | Type | Default | Read by |
 |-----|------|---------|---------|
-| `allow-registration` | bool | `false` | Master switch for the `Register` route (`pkg/dns/service.go:380`) |
+| `allow-registration` | bool | `false` | Master switch for the `Register` route (`pkg/dns/service.go:380`). When it is off, a device enrollment completes without a DNS record |
 | `allow-external-registration` | bool | `false` | `Register` into a public zone (`service.go:436`) |
 | `allow-internal-registration` | bool | `false` | `Register` into an internal zone (`service.go:440`) |
 | `default-ttl` | int | `0` | TTL of every record and zone the service creates without one: `Register`, the network sub-zone records, `CreateZone`, and an `AddRecord` with TTL 0 (`Config.RecordTTL`, `pkg/dns/config.go`). `0` means 3600. `dns.Run` refuses a value outside 0 to 2147483647 (RFC 2181 §8) with `ErrInvalidTTL` |
