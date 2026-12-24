@@ -57,12 +57,12 @@ var (
 	ErrDNSNotRunning                = errors.New("DNS server is not running")
 	ErrMissingTenantContext         = errors.New("missing tenant context")
 	ErrUnauthorizedZoneAccess       = errors.New("unauthorized: caller tenant does not own this zone")
-
-	errZoneCreateUnguarded = errors.New("dns: the zone store has no create-if-absent, so no zone can be created")
 	ErrInvalidRecordValue           = errors.New("dns: invalid record value")
 	ErrRecordNotFound               = errors.New("dns: record not found")
 	ErrInvalidTTL                   = errors.New("dns: TTL must be 0 to 2147483647 (RFC 2181 §8)")
 	ErrCNOutsideZones               = errors.New("dns: CN does not match any configured zone")
+
+	errZoneCreateUnguarded = errors.New("dns: the zone store has no create-if-absent, so no zone can be created")
 
 	// caddyInstance holds the running Caddy/CoreDNS instance for shutdown
 	caddyInstance *caddy.Instance

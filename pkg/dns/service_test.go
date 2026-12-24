@@ -2520,12 +2520,26 @@ func TestService_CreateZoneFrom_TwoServicesOneStore(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
-// TestService_CreateZoneFrom_FreesTheName: a create that saved nothing, and
-// a delete, leave the name free for the next create.
+// ctxGuard is a guarded create whose release fails once its context has
+// ended, as a store reached over the network does.
+type ctxGuard struct {
+	quicbaas.GuardedCreator
+}
+
+func (g ctxGuard) ReleaseGuarded(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return g.GuardedCreator.ReleaseGuarded(ctx, key)
+}
+
+// TestService_CreateZoneFrom_FreesTheName: a create that saved nothing, its
+// request cancelled, and a delete leave the name free for the next create.
 func TestService_CreateZoneFrom_FreesTheName(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	svc := newCreateTestService(t, createTestDatastore(t), "platform")
+	svc.zoneClaims = ctxGuard{svc.zoneClaims}
 	zones := svc.zoneDAO
 
 	saveErr := errors.New("store unavailable")
