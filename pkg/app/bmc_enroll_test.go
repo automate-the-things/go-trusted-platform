@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	bmccredentials "github.com/jeremyhahn/go-trusted-platform/pkg/bmc/credentials"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -259,11 +261,7 @@ func TestEnrollBMC_StoresProfileAccountInPlatformSecrets(t *testing.T) {
 	}
 	assertNoPassword(t, result, err, enrollTestPassword)
 
-	reader, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := reader.Get(ctx, host)
+	got, err := a.BMCCredentialStore().Get(ctx, host)
 	if err != nil {
 		t.Fatalf("read back: %v", err)
 	}
@@ -273,6 +271,53 @@ func TestEnrollBMC_StoresProfileAccountInPlatformSecrets(t *testing.T) {
 	}
 	if string(got.Password.Bytes()) != enrollTestPassword {
 		t.Error("stored password is not the profile's")
+	}
+}
+
+// TestBMCCredentialStore_UsesSystemTenant guards the keyspace of BMC accounts:
+// an account written under a caller's tenant is stored in the system tenant,
+// is read by a caller of no tenant, and is absent from the caller's tenant.
+func TestBMCCredentialStore_UsesSystemTenant(t *testing.T) {
+	const name = "bmc-system-tenant"
+	tenantCtx := tenantbind.Tenant(context.Background(), "tenant-b")
+	a := newStoresHarness(t)
+	store := a.BMCCredentialStore()
+	if store == nil {
+		t.Fatal("the stores harness has no BMC credential store")
+	}
+	creds := bmc.NewCredentials(enrollTestUser, []byte(enrollTestPassword))
+	if err := store.Put(tenantCtx, name, creds); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	got, err := store.Get(context.Background(), name)
+	if err != nil {
+		t.Fatalf("Get with no tenant bound: %v", err)
+	}
+	defer got.Destroy()
+	if got.Username != enrollTestUser {
+		t.Errorf("username = %q, want %q", got.Username, enrollTestUser)
+	}
+	names, err := store.List(tenantCtx)
+	if err != nil || !slices.Contains(names, name) {
+		t.Errorf("List = %v, %v; want %q in it", names, err, name)
+	}
+	if versions, err := store.History(tenantCtx, name); err != nil || len(versions) == 0 {
+		t.Errorf("History = %v, %v; want a version", versions, err)
+	}
+	direct, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaked, err := direct.Get(tenantCtx, name); err == nil {
+		leaked.Destroy()
+		t.Error("the account is in the caller's tenant, want the system tenant only")
+	}
+	if err := store.Delete(tenantCtx, name); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if left, err := store.Get(context.Background(), name); err == nil {
+		left.Destroy()
+		t.Error("the account is still read after Delete")
 	}
 }
 

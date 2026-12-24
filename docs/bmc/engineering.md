@@ -492,7 +492,7 @@ are in [api.md](api.md) §7.
 | What | Where | Shape |
 |---|---|---|
 | BMC connection settings | Device profile entity | `entities.BMCConfig`, five fields |
-| BMC account credentials | QuicBaaS secrets service | key `bmc/<name>` (`CredentialPath`); value is `credentialRecord` JSON (`{"username","password"}`); **versioned**, `Put` creates a new version, `Delete` is a soft delete preserving history, `History` returns newest-first |
+| BMC account credentials | QuicBaaS secrets service, system tenant whoever the caller is | key `bmc/<name>` (`CredentialPath`); value is `credentialRecord` JSON (`{"username","password"}`); **versioned**, `Put` creates a new version, `Delete` is a soft delete preserving history, `History` returns newest-first |
 | Enrollment outcome | `Device.BMCEnrollment` (`entities.BMCEnrollment`) | `Host`, `DNSName`, SPKI pin, `FactoryCertSHA256`, TLSA state |
 | Managed cert targets | `CertTargetRegistry`, in memory | `CertTarget` named `bmc.<nodeID>` |
 | Factory certificate backup | **client side only**, under `<backups-dir>/<hostname>/bmc/` | `factory-cert.pem`, `factory-cert.json`, `enrollment.json`; directory `0700`, files `0600` |
