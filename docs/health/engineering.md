@@ -1,11 +1,8 @@
 # Component Health — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
-
-Every identifier below was read out of `pkg/health/` and `pkg/api/daemon/` on
-2026-08-18.
 
 ---
 
@@ -51,8 +48,9 @@ usable `SystemHealth` — see §4.
 |---|---|---|
 | `WithMaxCheckers(max int)` | `RegistryConfig.MaxCheckers` | `100` |
 | `WithDefaultTimeout(timeout time.Duration)` | `RegistryConfig.DefaultTimeout` | `30 * time.Second` |
+| `WithLogger(logger *slog.Logger)` | The logger for components that are not healthy (§11); `nil` is ignored | `slog.Default()` |
 
-`DefaultRegistryConfig() RegistryConfig` returns those two defaults.
+`DefaultRegistryConfig() RegistryConfig` returns the first two defaults.
 **`MaxCheckers: 0` means unlimited**, and the cap is only enforced when it is
 greater than zero.
 
@@ -157,8 +155,8 @@ configured"`) when `Daemon.healthRegistry` is nil. Mapping is in
 ## 4. Invariants
 
 1. **`Check` never returns an error and never blocks past the timeout.** With no
-   checkers registered it returns `StatusHealthy` with an empty `Components`
-   slice; on a closed registry it returns `StatusUnhealthy`. In both cases
+   checkers registered it returns `StatusHealthy`; on a closed registry it
+   returns `StatusUnhealthy`. In both cases `Components` is nil and
    `TotalDuration` is set.
 2. **Checkers run in parallel, each with its own deadline.** `Check` derives
    `context.WithTimeout(ctx, DefaultTimeout)` per checker, not once for the
@@ -170,7 +168,7 @@ configured"`) when `Daemon.healthRegistry` is nil. Mapping is in
    whether an answer arrived. `checkOutcome(checker, answer, ctx.Err())` — one
    call, one decision — reports that answer only while `ctx.Err()` is nil, and
    otherwise records the timeout. A checker cannot be relied on to honour its
-   own context; enforcing the deadline is the registry's job (issue #221).
+   own context; enforcing the deadline is the registry's job.
 3. **The registry lock is not held while checkers run.** `Check` snapshots the
    map under `RLock`, releases it, then fans out. A checker may therefore call
    back into the registry without deadlocking.
@@ -235,8 +233,8 @@ func (c *myChecker) Check(ctx context.Context) health.ComponentHealth {
 
 Rules the existing checkers all follow, and a new one must:
 
-- **Return, never panic.** A panicking checker takes down the goroutine, not
-  the sweep, but the result is lost and the component silently disappears.
+- **Return, never panic.** Report every failure as a `ComponentHealth`; the
+  registry handles a slow checker, not a panicking one.
 - **Honour `ctx`.** The registry will time you out at 30 s by default and report
   `unknown`; a probe with its own bound should be shorter.
   `NTPServiceHealthChecker` sets `ntpHealthTimeout = 5 * time.Second` internally
@@ -256,15 +254,17 @@ Rules the existing checkers all follow, and a new one must:
 ## 6. The registered components
 
 `Daemon.registerHealthCheckers` (`pkg/api/daemon/daemon.go`) registers each
-checker only when its service is non-nil, so the component set varies by
-deployment.
+checker only when its subsystem is wired, so the component set varies by
+deployment. `ca` also needs a certificate authority or an init CA, `ntp` a
+backend, and `quic` the concrete `*quic.Server`. `sdn-addressing` is registered
+whenever the daemon has its `App`.
 
 | Name | Constructor | Reports |
 |---|---|---|
-| `ca` | `NewCAServiceHealthChecker(*CAGRPCService)` | initialised, identity, root/intermediate subject and validity window; **degraded within 30 days of root expiry**, unhealthy after; degraded while the root is not yet valid (`"Root certificate not yet valid"`); unhealthy once the intermediate has expired (`"Intermediate certificate has expired"`) |
-| `sdn` | `NewSDNServiceHealthChecker(*SDNService)` | OVS client wired; bridge and port counts |
+| `ca` | `NewCAServiceHealthChecker(*CAGRPCService)` | initialised, identity, root/intermediate subject and validity window; **degraded within 30 days of root expiry**, unhealthy after; degraded while the root is not yet valid (`"Root certificate not yet valid"`); unhealthy once the intermediate has expired (`"Intermediate certificate has expired"`); degraded when the CA is configured but not fully initialised or the root cannot be read, unhealthy when it is not initialised |
+| `sdn` | `NewSDNServiceHealthChecker(*SDNService)` | bridge and port counts; **degraded** while the OVS client is not initialised (`"OVS client not initialized"`) |
 | `sdn-addressing` | `NewSDNAddressingHealthChecker(BridgeAddressReporter)` (`sdn_address_health_checker.go`) | `conflict_count`, `probe_unavailable_count`; degraded while any bridge address was refused for a conflict or assigned unprobed, healthy otherwise |
-| `ntp` | `NewNTPServiceHealthChecker(NTPBackend)` | synced, stratum, leap status, offset, dispersion, reachable/total sources, anomaly — see [`docs/ntp/`](../ntp/) |
+| `ntp` | `NewNTPServiceHealthChecker(NTPBackend)` | synced, stratum, leap status, offset, dispersion, reachable/total sources, anomaly, NTS server-name findings; degraded when the clock is not synchronised or a server name is not usable, unhealthy when the backend status cannot be read — see [`docs/ntp/`](../ntp/) |
 | `kms` | `NewKMSServiceHealthChecker(*KMSService)` | running; `kms_server_ready` |
 | `iam` | `NewIAMServiceHealthChecker(*IAMService)` | running |
 | `tenant` | `NewTenantServiceHealthChecker(*TenantService)` | running |
@@ -273,7 +273,8 @@ deployment.
 | `mcp` | `NewMCPServiceHealthChecker(*mcp.Server)` | running |
 
 Plus the generic `NewServiceHealthChecker(ManagedService)`, which names itself
-from `ManagedService.Name()` and consults `HealthCheckable` when implemented.
+from `ManagedService.Name()` and consults `HealthCheckable` when implemented. It
+is the only checker that does; `registerHealthCheckers` does not register one.
 
 **A registration failure is logged and swallowed** — `registerHealthCheckers`
 calls `d.logger.Warn("Failed to register X health checker", ...)` and moves on.
@@ -296,7 +297,7 @@ The registry is injected into the surfaces that publish it:
 `Service.SetHealthRegistry` (gRPC), `PlatformRouter.SetHealthRegistry` (REST),
 `WithQUICHealthRegistry` (QUIC). **The REST and QUIC call sites nil-check the
 registry and fall back to a static healthy answer**, which is why an unwired
-daemon reports healthy rather than erroring — recorded in [api.md](api.md) §6.
+daemon reports healthy rather than erroring ([api.md](api.md) §6).
 gRPC `GetHealth` (`pkg/api/daemon/service.go`) falls back to the service list
 instead: each managed service's observed state becomes a component, and any
 non-healthy one makes the overall status degraded. The MCP health, liveness and
@@ -311,9 +312,9 @@ health service is wired (`mcp_service.go`).
 config key.** `RegistryConfig` is set programmatically through
 `RegistryOption`s.
 
-`Daemon` constructs the registry with `health.NewRegistry()` — **no options** —
-so the shipped defaults are always `MaxCheckers: 100` and
-`DefaultTimeout: 30s`. There is no way to change them from a config file today.
+`Daemon` constructs the registry with `health.WithLogger` as its only option, so
+`MaxCheckers` is always `100` and `DefaultTimeout` always `30s`. No
+configuration key changes them.
 
 ## 9. Persistence
 
@@ -324,12 +325,14 @@ call and discarded.
 
 | Layer | Location | Covers |
 |---|---|---|
-| Unit | `pkg/health/registry_test.go`, `types_test.go`, `errors_test.go` | Registration rules, capacity, close semantics, parallel sweep, timeout → `unknown`, aggregation, sorting |
-| Unit | `pkg/api/daemon/health_checker*_test.go`, `iam_health_checker*_test.go`, `ntp_health_checker_test.go` | Each concrete checker, including nil-service and degraded paths |
-| Unit | `pkg/webservice/v1/rest/platform/handlers_test.go`, `router_test.go` | REST projection of `SystemHealth` |
+| Unit | `pkg/health/registry_test.go`, `types_test.go`, `errors_test.go`, `coverage_964_test.go` | Registration rules, capacity, close semantics, parallel sweep, timeout → `unknown`, aggregation, sorting, the log lines |
+| Unit | `pkg/health/probe_test.go` | The three verdicts, including a hung checker, a closed registry and a nil one |
+| Unit | `pkg/api/daemon/health_checker*_test.go`, `iam_health_checker_stub_test.go`, `ntp_health_checker_test.go`, `sdn_address_health_checker_test.go` | Each concrete checker, including nil-service and degraded paths |
+| Unit | `pkg/api/daemon/health_probe_test.go`, `health_grpc_service_test.go`, `health_grpc_wiring_test.go`, `pkg/api/healthprobe/healthprobe_test.go` | The probes on each transport and `grpc.health.v1` |
+| Unit | `pkg/webservice/v1/rest/platform/handlers_test.go`, `probes_test.go`, `router_test.go` | REST projection of `SystemHealth` |
 
-`pkg/health` has no external dependency and no build tag, so `go test
-./pkg/health/...` runs anywhere.
+`pkg/health` imports only the standard library and `go-quicbaas/sdk/go`, and has
+no build tag: `go test ./pkg/health/...` needs no running service.
 
 **Fault-injection seams.** The interface is the seam: a fake `HealthChecker`
 that returns each status exercises aggregation, and `WithMaxCheckers(1)`
@@ -340,17 +343,16 @@ it and deliberately ignores its context — what a checker that does not honour
 its own deadline looks like from the registry. Nothing races two durations, so the deadline is
 the only thing that can end the wait and a loaded host only makes the test
 slower. The precedence rule itself is pinned by `TestCheckOutcome`, a table over
-answer × deadline with no clock in it at all; that is the regression guard for
-#221, because the branch executeCheck's select takes is chosen at random and
-cannot be driven from a test.
-
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide, not only here.
+answer × deadline with no clock in it, because the branch the `executeCheck`
+select takes is chosen at random and cannot be driven from a test.
 
 ## 11. Observability
 
-- **Log events.** This package logs nothing — it has no logger. The daemon logs
+- **Log events.** When a sweep's overall status is not healthy, `Registry.Check`
+  logs `"health component not healthy"` at warn for each component that is not
+  healthy, with the fields `component`, `status`, `message` and `overall`. That
+  is one line per such component on every sweep, so frequent probes repeat it.
+  The daemon logs
   `"Failed to register <X> health checker"` at warn on each registration
   failure and `"Health checkers registered"` with a `count` field at info once
   registration completes.
@@ -358,8 +360,7 @@ cannot be driven from a test.
   surfaced through `GET /api/v1/platform/metrics`, which projects the same
   `SystemHealth` into the dashboard's service tiles
   ([`docs/daemon/api.md`](../daemon/api.md)).
-- **Audit records.** None. Health probes are not audited, which is a
-  consequence of their being unauthenticated.
+- **Audit records.** None.
 - **The debugging entry point** is `ComponentHealth.Details`. Every shipped
   checker except `sdn-addressing` sets `response_time_ms` on its healthy path,
   so a slow component is visible without extra instrumentation;

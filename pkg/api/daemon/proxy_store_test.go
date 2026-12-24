@@ -26,7 +26,7 @@ func testPool(id string) proxy.BackendPoolConfig {
 	return proxy.BackendPoolConfig{
 		ID: id,
 		Backends: []proxy.BackendConfig{
-			{URL: "https://10.0.0.10:8443", Weight: 1},
+			{URL: "https://198.18.0.10:8443", Weight: 1},
 		},
 	}
 }
@@ -282,7 +282,7 @@ func TestProxyStore_Pool_GetUpdateDelete(t *testing.T) {
 	}
 
 	updated := testPool("pool-1")
-	updated.Backends = append(updated.Backends, proxy.BackendConfig{URL: "https://10.0.0.11:8443"})
+	updated.Backends = append(updated.Backends, proxy.BackendConfig{URL: "https://198.18.0.11:8443"})
 	stored, version, err := store.UpdatePool(ctx, updated)
 	if err != nil {
 		t.Fatalf("UpdatePool: %v", err)

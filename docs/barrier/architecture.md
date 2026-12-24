@@ -1,6 +1,6 @@
 # Barrier Architecture
 
-> **Status: NORMATIVE** · Scope: the platform barrier (`pkg/barrier/`, the barrier gate, `platform.v1.BarrierService`, `platformctl barrier`) and the per-tenant barrier frontage · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: the platform barrier (`pkg/barrier/`, the barrier gate, `platform.v1.BarrierService`, `platformctl barrier`) and the per-tenant barrier frontage · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -76,8 +76,10 @@ flowchart LR
    and `BarrierService` call the manager, which calls the quicbaas SDK client the
    daemon was built with.
 
-Both paths end at the same barrier. The manager learns about changes made on
-the other path only when `SyncStatus` runs.
+The two paths reach the same barrier only when `quicbaas.transport` connects
+platformd to that same quicbaasd. With the default, `embedded`, platformd holds
+the store in its own process. The manager learns about changes made elsewhere
+only when `SyncStatus` runs.
 
 ## Lifecycle
 
@@ -88,37 +90,41 @@ stateDiagram-v2
   sealed --> unsealing: share submitted, quorum not met
   unsealing --> unsealing: further share
   unsealing --> unsealed: quorum met
-  sealed --> unsealed: secret accepted
+  sealed --> unsealed: secret or recovery quorum accepted
   unsealed --> sealed: seal
   unsealed --> unsealed: rekey
 ```
 
 | Step | Meaning |
 |---|---|
-| **init** | Creates the barrier key under a seal strategy. Single-secret strategies take a passphrase; Shamir splits the key M-of-N. |
+| **init** | Creates the root key under a seal strategy. Single-secret strategies take a passphrase; the Shamir strategy splits the key M-of-N. |
 | **unseal** | Supplies the secret, or Shamir shares until the threshold is met. The barrier becomes readable. |
 | **seal** | Locks the barrier. Every data-plane read and write fails until the next unseal. |
-| **rekey** | Replaces the barrier key and, for Shamir, regenerates the share set at a new M-of-N. |
-| **recovery** | A separate M-of-N recovery share set, used to recover when the primary unseal material is lost. Reachable from `platformctl barrier recovery`; platformd exposes no recovery RPC. |
+| **rekey** | Shamir only, and only while unsealed. Wraps the root key under a new unseal key and splits that key into a new share set at the given M-of-N. Every earlier share stops working. The root key does not change and no stored data is re-encrypted. |
+| **recovery** | A separate M-of-N recovery share set, used to unseal a sealed barrier when the primary unseal material is lost. Reachable from `platformctl barrier recovery`; platformd exposes no recovery RPC. |
 
 The gate reports `unsealing` from the manager's cached flags. The flag is set
 when a Shamir share is accepted and the quorum is not yet met. It is cleared by
-an unseal, a seal, or a status sync that finds the barrier unsealed. Upstream
+the share that completes the quorum, a seal, or a status sync that finds the
+barrier unsealed. Upstream
 status carries no share progress, so a node that has not taken a share itself
 reports `sealed`. See [engineering.md §4](engineering.md#4-the-barrier-gate).
 
 ### Seal strategies
 
-The `barrier.seal_strategy` configuration key names the strategy:
+The `barrier.seal_strategy` configuration key takes one of these values:
 
-| Value | Meaning |
+| Value | What platformd does with it |
 |---|---|
-| `none` | No encryption; the barrier is always open |
-| `passphrase` | Key derived from an operator passphrase |
-| `software` | Alias of `passphrase`; **the default** |
+| `software` | **The default.** Alias of `passphrase` |
+| `passphrase` | `/init` initializes the barrier with the user PIN as its secret |
 | `shamir` | M-of-N secret sharing with an officer ceremony |
-| `tpm2` | Barrier key sealed to a TPM 2.0 |
-| `pkcs11` | Barrier key protected by a PKCS#11 token |
+| `tpm2`, `pkcs11` | The same `/init` call as `passphrase`; the node seals with the strategy it has registered |
+| `none` | Passes configuration validation, but `/init` refuses it with 500 |
+
+**Only `shamir` changes how the embedded store seals the barrier.** platformd
+passes that value, and its M-of-N, to the embedded server. It passes no other
+value, so `tpm2` and `pkcs11` do not by themselves select a hardware seal.
 
 `platformctl barrier init` accepts only `none`, `passphrase` and `shamir`.
 
@@ -127,8 +133,8 @@ The `barrier.seal_strategy` configuration key names the strategy:
 **Share material never crosses the wire on init, rekey or recovery generation.**
 Shares are sealed to enrolled Security Officers, and each officer claims a share
 through the ceremony's challenge–response claim flow. `BarrierService` reserves
-the former `unseal_keys` fields in its init and rekey responses so they cannot
-return. Shares do travel on unseal and recover, because that is when an officer
+the `unseal_keys` fields in its init and rekey responses, so neither response
+can carry shares. Shares do travel on unseal and recover, because that is when an officer
 presents one.
 
 ## The barrier gate
