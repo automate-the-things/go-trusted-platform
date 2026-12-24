@@ -16,6 +16,8 @@ package jsonfile
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -266,5 +268,46 @@ func TestHandler_WithAttrs_Propagates(t *testing.T) {
 	}
 	if e.Attrs["tenant"] != "default" {
 		t.Errorf("attrs.tenant = %v, want default", e.Attrs["tenant"])
+	}
+}
+
+// TestHandler_WritesTheTextOfErrorAttrs proves an error attribute reaches the
+// file and the live subscribers as its message. encoding/json writes most
+// error values as {}, which hides the cause of a failure.
+func TestHandler_WritesTheTextOfErrorAttrs(t *testing.T) {
+	h, dir := newTestHandler(t, Options{Service: "errs"})
+	ch, unsub := h.Subscribe()
+	defer unsub()
+
+	cause := errors.New("disk full")
+	slog.New(h).With("base", cause).Warn("write failed",
+		"error", fmt.Errorf("flush: %w", cause),
+		"io", ErrIO{Op: "open", Path: "/x", Err: cause},
+		slog.Group("g", slog.Any("error", cause)),
+	)
+
+	data, err := os.ReadFile(filepath.Join(dir, "errs.jsonl"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	for name, line := range map[string][]byte{"file": data, "subscriber": <-ch} {
+		var e Entry
+		if err := json.Unmarshal(line, &e); err != nil {
+			t.Fatalf("%s: unmarshal: %v\nline: %s", name, err, line)
+		}
+		want := map[string]string{
+			"base":  "disk full",
+			"error": "flush: disk full",
+			"io":    ErrIO{Op: "open", Path: "/x", Err: cause}.Error(),
+		}
+		for key, text := range want {
+			if e.Attrs[key] != text {
+				t.Errorf("%s: attrs.%s = %v, want %q", name, key, e.Attrs[key], text)
+			}
+		}
+		group, ok := e.Attrs["g"].(map[string]any)
+		if !ok || group["g.error"] != "disk full" {
+			t.Errorf("%s: attrs.g = %v, want g.error = %q", name, e.Attrs["g"], "disk full")
+		}
 	}
 }
