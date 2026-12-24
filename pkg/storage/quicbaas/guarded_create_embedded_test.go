@@ -19,6 +19,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	sdkparamstore "github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -46,4 +48,87 @@ func TestClient_GuardedCreate_Embedded(t *testing.T) {
 
 		require.NoError(t, c.ReleaseGuarded(ctx, key))
 	}
+}
+
+// remoteParamStore is what a remote client of the embedded service sees: the
+// service's ParameterStore.
+type remoteParamStore struct {
+	sdkparamstore.Client
+	ps embeddedParamStore
+}
+
+func (r remoteParamStore) SetParameter(ctx context.Context, req *sdkparamstore.SetParameterRequest) (*sdkparamstore.SetParameterResponse, error) {
+	return r.ps.SetParameter(ctx, req)
+}
+
+func (r remoteParamStore) DeleteParameter(ctx context.Context, req *sdkparamstore.DeleteParameterRequest) (*sdkparamstore.DeleteParameterResponse, error) {
+	return r.ps.DeleteParameter(ctx, req)
+}
+
+func (r remoteParamStore) ListParameters(ctx context.Context, req *sdkparamstore.ListParametersRequest) (*sdkparamstore.ListParametersResponse, error) {
+	return r.ps.ListParameters(ctx, req)
+}
+
+// TestClient_GuardedCreate_EmbeddedAndRemote: a daemon that embeds the
+// service and one connected to it remotely claim one key, not one each.
+func TestClient_GuardedCreate_EmbeddedAndRemote(t *testing.T) {
+	setup := newTestClient(t)
+	defer setup.cleanup()
+	ctx := context.Background()
+	remote := &Client{config: &Config{}, sdk: paramStoreOnlySDK{ps: remoteParamStore{
+		ps: embeddedParamStore{ps: setup.client.Service().ParameterStoreService()},
+	}}}
+	remote.started.Store(true)
+	const key = "/gtp/dns/zones/42/name-claim"
+
+	for name, pair := range map[string][2]*Client{
+		"embedded first": {setup.client, remote},
+		"remote first":   {remote, setup.client},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, second := pair[0], pair[1]
+			created, err := first.PutIfAbsent(ctx, key, []byte("a"))
+			require.NoError(t, err)
+			require.True(t, created)
+
+			created, err = second.PutIfAbsent(ctx, key, []byte("b"))
+			require.NoError(t, err)
+			assert.False(t, created, "the key is held in the other mode")
+
+			require.NoError(t, first.ReleaseGuarded(ctx, key))
+			created, err = second.PutIfAbsent(ctx, key, []byte("b"))
+			require.NoError(t, err)
+			assert.True(t, created)
+			require.NoError(t, second.ReleaseGuarded(ctx, key))
+		})
+	}
+}
+
+// TestClient_GuardedCreate_LegacyKeyStaysHeld: a key an earlier version
+// claimed in the KV store of its embedded service is still held, until it is
+// released.
+func TestClient_GuardedCreate_LegacyKeyStaysHeld(t *testing.T) {
+	setup := newTestClient(t)
+	defer setup.cleanup()
+	ctx := context.Background()
+	c := setup.client
+	const key = "/gtp/device/profiles/7110/ek-first-use"
+	_, err := c.Service().Transaction(ctx, &service.TransactionRequest{
+		Success: []*service.TransactionOp{{
+			OpType:     service.TransactionOpTypePut,
+			EntityType: legacyGuardedEntityType,
+			ID:         legacyGuardedEntityID(key),
+			Data:       []byte("a"),
+		}},
+	})
+	require.NoError(t, err)
+
+	created, err := c.PutIfAbsent(ctx, key, []byte("b"))
+	require.NoError(t, err)
+	assert.False(t, created)
+
+	require.NoError(t, c.ReleaseGuarded(ctx, key))
+	created, err = c.PutIfAbsent(ctx, key, []byte("b"))
+	require.NoError(t, err)
+	assert.True(t, created)
 }

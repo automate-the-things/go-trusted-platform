@@ -107,9 +107,9 @@ certificate on profile <id> failed: …`); its cause is
 first. Pins are ordered across the
 cluster, not per process: before the save, the pin creates the profile's
 first-use key (`/gtp/device/profiles/<id>/ek-first-use`) in the QuicBaaS
-ParameterStore with `Overwrite: false` (on an embedded QuicBaaS service, whose
-transport serves no ParameterStore, a KV transaction that writes the key only
-if it does not exist), which the store grants to one caller only, so of two control-plane nodes racing one profile exactly one pins. A
+ParameterStore with `Overwrite: false`, which the store grants to one caller
+only, so of two control-plane nodes racing one profile exactly one pins. An
+embedded QuicBaaS service and its remote clients use the same key. A
 pin whose save fails gives the key back.
 
 The flag exists for nodes the admin brings up with `platformctl bootstrap`,

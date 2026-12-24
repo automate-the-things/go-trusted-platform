@@ -18,6 +18,7 @@ import (
 	"errors"
 	"hash/fnv"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	sdkparamstore "github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -152,40 +153,108 @@ func guardedKeyHeld(ctx context.Context, ps guardedParamStore, key string) (bool
 	}
 }
 
-// PutIfAbsent creates key in the cluster's ParameterStore, once.
-func (c *Client) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+// guardedParams is the ParameterStore the client's guarded keys are in. It is
+// the cluster's own in both connection modes, so a daemon that embeds the
+// service and one connected to it remotely claim the same key.
+func (c *Client) guardedParams() (guardedParamStore, error) {
 	// An embedded service is called directly: its transport serves no
 	// ParameterStore.
 	if svc := c.Service(); svc != nil {
-		return embeddedGuardedCreate(c.ensureDeadline(ctx), svc, key, value)
+		if ps := svc.ParameterStoreService(); ps != nil {
+			return embeddedParamStore{ps: ps}, nil
+		}
+		return nil, ErrNilPinStoreBackend{}
 	}
 	sdk := c.SDK()
 	if sdk == nil {
-		return false, ErrServerNotStarted{}
+		return nil, ErrServerNotStarted{}
 	}
-	return guardedCreate(c.ensureDeadline(ctx), sdk.ParameterStore(), key, value)
+	if ps := sdk.ParameterStore(); ps != nil {
+		return ps, nil
+	}
+	return nil, ErrNilPinStoreBackend{}
+}
+
+// PutIfAbsent creates key in the cluster's ParameterStore, once.
+func (c *Client) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	ctx = c.ensureDeadline(ctx)
+	if svc := c.Service(); svc != nil {
+		held, err := legacyGuardedHeld(ctx, svc, key)
+		if err != nil {
+			return false, &ErrGuardedCreate{Key: key, Err: err}
+		}
+		if held {
+			return false, nil
+		}
+	}
+	ps, err := c.guardedParams()
+	if err != nil {
+		return false, &ErrGuardedCreate{Key: key, Err: err}
+	}
+	return guardedCreate(ctx, ps, key, value)
 }
 
 // ReleaseGuarded removes a key PutIfAbsent created.
 func (c *Client) ReleaseGuarded(ctx context.Context, key string) error {
-	// An embedded service is called directly: its transport serves no
-	// ParameterStore.
+	ctx = c.ensureDeadline(ctx)
 	if svc := c.Service(); svc != nil {
-		return embeddedGuardedRelease(c.ensureDeadline(ctx), svc, key)
+		if err := legacyGuardedRelease(ctx, svc, key); err != nil {
+			return err
+		}
 	}
-	sdk := c.SDK()
-	if sdk == nil {
-		return ErrServerNotStarted{}
+	ps, err := c.guardedParams()
+	if err != nil {
+		return &ErrGuardedCreate{Key: key, Err: err}
 	}
-	return guardedRelease(c.ensureDeadline(ctx), sdk.ParameterStore(), key)
+	return guardedRelease(ctx, ps, key)
 }
 
-// guardedEntityType is the KV entity type that holds guarded keys on an
-// embedded service, whose transport serves no ParameterStore.
-const guardedEntityType = "gtp_guarded_keys"
+// embeddedParamStore serves the guarded keys from the ParameterStore of an
+// embedded service, the one the service's remote clients reach.
+type embeddedParamStore struct {
+	ps service.ParameterStoreService
+}
 
-// guardedEntityID maps a guarded key to its KV entity ID (FNV-1a, never 0).
-func guardedEntityID(key string) uint64 {
+func (e embeddedParamStore) SetParameter(ctx context.Context, req *sdkparamstore.SetParameterRequest) (*sdkparamstore.SetParameterResponse, error) {
+	if _, err := e.ps.SetParameter(ctx, &interfaces.SetParameterRequest{
+		Path: req.Path, Value: req.Value, Type: req.Type, Overwrite: req.Overwrite,
+	}); err != nil {
+		return nil, err
+	}
+	return &sdkparamstore.SetParameterResponse{Path: req.Path}, nil
+}
+
+func (e embeddedParamStore) DeleteParameter(ctx context.Context, req *sdkparamstore.DeleteParameterRequest) (*sdkparamstore.DeleteParameterResponse, error) {
+	if _, err := e.ps.DeleteParameter(ctx, &interfaces.DeleteParameterRequest{Path: req.Path}); err != nil {
+		return nil, err
+	}
+	return &sdkparamstore.DeleteParameterResponse{Path: req.Path}, nil
+}
+
+func (e embeddedParamStore) ListParameters(ctx context.Context, req *sdkparamstore.ListParametersRequest) (*sdkparamstore.ListParametersResponse, error) {
+	resp, err := e.ps.ListParameters(ctx, &interfaces.ListParametersRequest{
+		Prefix: req.Prefix, Recursive: req.Recursive, Cursor: req.Cursor,
+	})
+	if err != nil || resp == nil {
+		return nil, err
+	}
+	out := &sdkparamstore.ListParametersResponse{NextCursor: resp.NextCursor, HasMore: resp.HasMore}
+	for _, p := range resp.Parameters {
+		if p != nil {
+			out.Parameters = append(out.Parameters, &sdkparamstore.ParameterValue{Path: p.Path})
+		}
+	}
+	return out, nil
+}
+
+// legacyGuardedEntityType is the KV entity type in which an embedded service
+// held its guarded keys before they moved to the ParameterStore. Nothing is
+// created there any more, but a key it holds stays held: a first-use EK pin
+// taken by an earlier version must not be taken again.
+const legacyGuardedEntityType = "gtp_guarded_keys"
+
+// legacyGuardedEntityID maps a guarded key to its KV entity ID (FNV-1a, never 0).
+func legacyGuardedEntityID(key string) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(key))
 	if id := h.Sum64(); id != 0 {
@@ -194,39 +263,34 @@ func guardedEntityID(key string) uint64 {
 	return 1
 }
 
-// embeddedGuardedCreate is the guarded create on an embedded service: one
-// compare-and-swap transaction that writes the key's entity only when it does
-// not exist (an Exists compare with NotEqual holds for an absent key).
-func embeddedGuardedCreate(ctx context.Context, svc service.QuicBaaS, key string, value []byte) (bool, error) {
-	id := guardedEntityID(key)
+// legacyGuardedHeld reports whether an earlier version holds key: the
+// transaction writes nothing and succeeds only when the entity does not exist (an Exists compare with
+// NotEqual holds for an absent key).
+func legacyGuardedHeld(ctx context.Context, svc service.QuicBaaS, key string) (bool, error) {
 	resp, err := svc.Transaction(ctx, &service.TransactionRequest{
 		Compare: []*service.CompareCondition{{
-			EntityType: guardedEntityType,
-			ID:         id,
+			EntityType: legacyGuardedEntityType,
+			ID:         legacyGuardedEntityID(key),
 			Target:     service.CompareTargetExists,
 			Operator:   service.CompareOperatorNotEqual,
 		}},
-		Success: []*service.TransactionOp{{
-			OpType:     service.TransactionOpTypePut,
-			EntityType: guardedEntityType,
-			ID:         id,
-			Data:       value,
-		}},
 	})
 	if err != nil {
-		return false, &ErrGuardedCreate{Key: key, Err: err}
+		return false, err
 	}
-	return resp != nil && resp.Succeeded, nil
+	if resp == nil {
+		return false, ErrOperationFailed{Operation: "transaction", Cause: errors.New("no response")}
+	}
+	return !resp.Succeeded, nil
 }
 
-// embeddedGuardedRelease deletes the key's entity on an embedded service in
-// a transaction; deleting an absent entity is not an error.
-func embeddedGuardedRelease(ctx context.Context, svc service.QuicBaaS, key string) error {
+// legacyGuardedRelease deletes the key's entity in a transaction; deleting an absent entity is not an error.
+func legacyGuardedRelease(ctx context.Context, svc service.QuicBaaS, key string) error {
 	_, err := svc.Transaction(ctx, &service.TransactionRequest{
 		Success: []*service.TransactionOp{{
 			OpType:     service.TransactionOpTypeDelete,
-			EntityType: guardedEntityType,
-			ID:         guardedEntityID(key),
+			EntityType: legacyGuardedEntityType,
+			ID:         legacyGuardedEntityID(key),
 		}},
 	})
 	if err != nil && !IsNotFound(err) && !isNotFoundString(err) {
