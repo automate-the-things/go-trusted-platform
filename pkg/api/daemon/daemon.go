@@ -1585,7 +1585,21 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		daemon.restGuard = restGuard
 
-		core := &RESTCoreRoutes{
+		// /api/v1/iam is the webservice IAM router authorized by the
+		// platform ScopeGuard (#997).
+		var iamREST restiam.IAMClient
+		var iamRESTPEP restiam.PEPClient
+		if iamService == nil {
+			logger.Warn("IAM REST routes not registered: the IAM service is disabled")
+		} else {
+			if sdkPEP := iamService.PEP(); sdkPEP != nil {
+				iamRESTPEP = restiam.NewQuicBaaSPEPAdapter(sdkPEP)
+			}
+			iamREST = NewIAMRESTAdapter(iamService)
+		}
+		// newRESTCoreRoutes sets a gated group only from a non-nil source;
+		// the route golden builds its groups through the same call.
+		core := newRESTCoreRoutes(restCoreSources{
 			Logger:          logger,
 			VPN:             vpnGRPCService,
 			AppServices:     appServices.restServers(),
@@ -1594,8 +1608,6 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			DeviceService:   config.DeviceService,
 			DeviceProfiles:  config.DeviceProfileService,
 			DeviceTemplates: config.DeviceTemplateService,
-			Devices:         config.DeviceService,
-			Profiles:        config.DeviceProfileService,
 			DNS:             dnsGRPCService,
 			PXE:             pxeGRPCService,
 			CA:              caHolder,
@@ -1606,74 +1618,24 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			Gateway:         daemon.gatewayGRPCService,
 			VTPM:            config.VTPMService,
 			Cluster:         clusterGRPCService,
-		}
-		// A gated group's field is set only from a non-nil service: a nil
-		// pointer in an interface field would mount the group.
-		if ntpGRPCService != nil {
-			core.NTP = ntpGRPCService
-		}
-		if computeService != nil {
-			core.Compute = computeService
-		}
-		if config.AttestationReporting != nil {
-			core.Reporting = *config.AttestationReporting
-		}
-		// deviceService is the in-process DeviceService gRPC implementation
-		// built above; it carries the DeviceQuoteVerifier that every other
-		// transport attests through. A nil deviceService (no DeviceService
-		// configured) leaves the attest route unmounted rather than mounted
-		// and unverifying.
-		if deviceService != nil {
-			core.DeviceAttest = deviceService
-		}
-		// Auth-factor certificate issuance is decided by the IAM PEP
-		// (#1987); without one it is refused.
-		if iamPEP != nil {
-			core.AuthFactorPEP = iamPEP
-		}
-		if kmsPlatformBackend != nil {
-			core.KMS = NewPlatformKMSRESTFacade(kmsPlatformBackend)
-		}
-		// /api/v1/iam is the webservice IAM router authorized by the
-		// platform ScopeGuard (#997).
-		if iamService == nil {
-			logger.Warn("IAM REST routes not registered: the IAM service is disabled")
-		} else {
-			if sdkPEP := iamService.PEP(); sdkPEP != nil {
-				core.IAMPEP = restiam.NewQuicBaaSPEPAdapter(sdkPEP)
-			}
-			core.IAMTokens = iamTokenService
-			core.IAM = NewIAMRESTAdapter(iamService)
-		}
-		// The tenant routes share the manager every transport uses. The
-		// owner-invitation route runs the tenant gRPC server's RPC, so REST
-		// shares its system-tenant check and inviter identity; the tenant
-		// server exists without a gRPC listener, so REST-only daemons serve
-		// owner invitations too.
-		if config.PlatformTenantManager != nil {
-			core.TenantManager = config.PlatformTenantManager
-			if tenantServer := daemon.TenantGRPCServer(); tenantServer != nil {
-				core.TenantOptions = append(core.TenantOptions, restapi.WithTenantInitialAdmin(newTenantRESTInitialAdmin(tenantServer)))
-			}
-		}
-		if overlayCtrl != nil {
-			core.Overlay = newOverlayControllerRESTAdapter(overlayCtrl)
-		}
-		if daemon.proxyGRPCService != nil {
-			core.Proxy = daemon.proxyGRPCService
-		}
-		if daemon.ceremonyService != nil {
-			core.Ceremony = daemon.ceremonyService.service
-		}
-		if daemon.pivService != nil {
-			core.PIV = daemon.pivService.service
-		}
-		if daemon.luksService != nil {
-			core.LUKS = daemon.luksService.service
-		}
-		if daemon.fido2Service != nil {
-			core.FIDO2 = daemon.fido2Service.service
-		}
+			NTP:             ntpGRPCService,
+			Compute:         computeService,
+			Reporting:       config.AttestationReporting,
+			DeviceAttest:    deviceService,
+			AuthFactorPEP:   iamPEP,
+			KMS:             kmsPlatformBackend,
+			IAM:             iamREST,
+			IAMPEP:          iamRESTPEP,
+			IAMTokens:       iamTokenService,
+			TenantManager:   config.PlatformTenantManager,
+			TenantServer:    daemon.TenantGRPCServer(),
+			Overlay:         overlayCtrl,
+			Proxy:           daemon.proxyGRPCService,
+			Ceremony:        daemon.ceremonyService,
+			PIV:             daemon.pivService,
+			LUKS:            daemon.luksService,
+			FIDO2:           daemon.fido2Service,
+		})
 		routes := RESTRoutes{SystemTenantID: config.PlatformTenantID, Core: core}
 		if err := MountRESTRoutes(daemon.concreteRestServer, routes, restGuard); err != nil {
 			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
@@ -1817,9 +1779,15 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// store is nil; callers that require profile-backed config (enrollment)
 	// will return ErrProfileNotFound. The TLS provider is injected so every
 	// profile-resolved config routes through the trust resolver.
+	// The credential store (nil without App or a secrets service) gives
+	// every profile path the account stored for the profile's BMC address.
+	var bmcCredStore bmc.CredentialStore
+	if config.App != nil {
+		bmcCredStore = config.App.BMCCredentialStore()
+	}
 	var bmcProfileStore bmc.ProfileStore
 	if config.DeviceProfileService != nil {
-		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider)
+		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider, bmcCredStore)
 	}
 
 	// The web certificate trust transition moves the pin, the TLSA record
@@ -1850,6 +1818,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			logger.Info("BMC gRPC enroller wired")
 			bmcGRPCService.SetRestorer(config.App, config.DeviceProfileService)
 			logger.Info("BMC gRPC restorer wired")
+			bmcGRPCService.SetCredentialStore(bmcCredStore)
 		}
 
 		if grpcServer != nil {
@@ -1876,7 +1845,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				// Wire the BMCEnrollerServicer adapter so the REST enroll
 				// endpoint delegates to the real App enrollment ceremony.
 				if config.App != nil && config.DeviceProfileService != nil {
-					lookup := &profileLookupAdapter{profileSvc: config.DeviceProfileService}
+					lookup := &profileLookupAdapter{profileSvc: config.DeviceProfileService, credStore: bmcCredStore}
 					bmcHandler.SetEnroller(
 						newRESTBMCEnrollerAdapter(config.App),
 						lookup,
