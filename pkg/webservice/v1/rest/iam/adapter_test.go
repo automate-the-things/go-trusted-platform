@@ -38,32 +38,58 @@ func TestStoreRecordMiss_TypeDecidesNotText(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, storeMissText, storeRecordMiss().Error(), "the typed miss and the untyped text must read the same")
 	for _, miss := range []error{storeRecordMiss(), fmt.Errorf("get app: %w", storeRecordMiss())} {
-		assert.True(t, isAppMiss(miss), "%v", miss)
+		assert.True(t, confirmedAppMiss(miss), "%v", miss)
 		assert.Equal(t, errAppListRecordMissing{}, listAppsError("tenant-a", miss), "%v", miss)
 	}
 	for _, untyped := range []error{errors.New(storeMissText), fmt.Errorf("get app: %w", errors.New(storeMissText))} {
-		assert.False(t, isAppMiss(untyped), "%v", untyped)
+		assert.False(t, confirmedAppMiss(untyped), "%v", untyped)
 		assert.Same(t, untyped, listAppsError("tenant-a", untyped), "%v", untyped)
 	}
 	// The store's not-found constructor carries a message-only cause: still a
-	// record miss.
+	// miss once the tenant's list confirms it.
 	plainMiss := quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "iam.kv.get", "application not found")
-	assert.True(t, isAppMiss(plainMiss))
+	assert.True(t, confirmedAppMiss(plainMiss))
 	// Another typed store failure is no miss.
 	unavailable := &quicbaassdk.DatabaseError{Code: quicbaassdk.ErrUnavailable, Op: "iam.kv.get"}
-	assert.False(t, isAppMiss(unavailable))
+	assert.False(t, confirmedAppMiss(unavailable))
 	assert.Same(t, error(unavailable), listAppsError("tenant-a", unavailable))
 }
 
 // failingGetApps answers every read with err.
 type failingGetApps struct {
 	iamsdk.AppClient
-	err error
+	err     error
+	listed  []iamsdk.Application
+	listErr error
 }
 
 func (f failingGetApps) Get(context.Context, string, string) (*iamsdk.Application, error) {
 	return nil, f.err
 }
+
+// List answers the tenant's applications the adapter lists to confirm a
+// store miss: listErr when set, else listed (none by default, a confirmed
+// miss).
+func (f failingGetApps) List(context.Context, string) (*iamsdk.ListAppsResponse, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return &iamsdk.ListAppsResponse{Applications: f.listed, TotalCount: len(f.listed)}, nil
+}
+
+// appMissWith reports whether the adapter reads err on tenant-a's c1 as an
+// application miss when the tenant's list answers listed or listErr.
+func appMissWith(err error, listed []iamsdk.Application, listErr error) bool {
+	adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{
+		cov964Client: cov964NewClient(),
+		apps:         failingGetApps{err: err, listed: listed, listErr: listErr},
+	})
+	return adapter.isAppMiss(context.Background(), "tenant-a", "c1", err)
+}
+
+// confirmedAppMiss reports whether the adapter reads err as an application
+// miss when the tenant's list succeeds and holds no c1.
+func confirmedAppMiss(err error) bool { return appMissWith(err, nil, nil) }
 
 // failingGetAppsClient is the cov964 upstream client with failingGetApps as
 // its app client.
@@ -116,10 +142,11 @@ func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 	}
 }
 
-// TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss proves the pinned go-qrdb's
+// TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss proves the pinned store's
 // missing-shard answer, which carries the same ErrNotFound code as a missing
-// record, is no application miss: read by its cause's type, bare or
-// wrapped, it passes through GetApp as it is and the handler answers 500.
+// record, is no application miss while the tenant's list still holds the
+// application or fails, whatever its cause: bare or wrapped, it passes
+// through GetApp as it is and the handler answers 500.
 // testShardNotFound has the shape of the pinned store's missing-shard cause.
 type testShardNotFound struct{ ShardID uint64 }
 
@@ -144,32 +171,69 @@ func storeShardMiss(cause error) error {
 
 func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
 	t.Parallel()
+	// The pinned SDK exposes no type that tells a missing shard from an
+	// absent record: a shard miss with no cause or a plain cause reads
+	// exactly as the store's record miss, so only the tenant's list decides.
 	for name, shardMiss := range map[string]error{
-		"shard miss":                 storeShardMiss(&testShardNotFound{ShardID: 7}),
-		"wrapped shard miss":         fmt.Errorf("replica sync: %w", storeShardMiss(&testShardNotFound{ShardID: 7})),
-		"shard miss in mode":         storeShardMiss(&testShardNotFoundInMode{ShardID: 7, Mode: "standalone"}),
-		"wrapped shard miss in mode": fmt.Errorf("replica sync: %w", storeShardMiss(&testShardNotFoundInMode{ShardID: 7, Mode: "standalone"})),
+		"shard miss":                  storeShardMiss(&testShardNotFound{ShardID: 7}),
+		"wrapped shard miss":          fmt.Errorf("replica sync: %w", storeShardMiss(&testShardNotFound{ShardID: 7})),
+		"shard miss in mode":          storeShardMiss(&testShardNotFoundInMode{ShardID: 7, Mode: "standalone"}),
+		"wrapped shard miss in mode":  fmt.Errorf("replica sync: %w", storeShardMiss(&testShardNotFoundInMode{ShardID: 7, Mode: "standalone"})),
+		"shard miss with no cause":    storeShardMiss(nil),
+		"shard miss with plain cause": storeShardMiss(errors.New("shard 7 not found")),
 	} {
 		var dbErr *quicbaassdk.DatabaseError
 		require.ErrorAs(t, shardMiss, &dbErr, name)
 		require.Equal(t, quicbaassdk.ErrNotFound, dbErr.Code, "%s: the shard miss must carry the record-miss code", name)
-		assert.False(t, isAppMiss(shardMiss), name)
-		assert.Same(t, shardMiss, listAppsError("tenant-a", shardMiss), name)
+		// A list's store miss is a server fault, never the store's text.
+		assert.Equal(t, errAppListRecordMissing{}, listAppsError("tenant-a", shardMiss), name)
 
+		for listName, list := range map[string]failingGetApps{
+			"the list still holds the app": {listed: []iamsdk.Application{{ClientID: "c1", TenantID: "tenant-a", Name: "docs"}}},
+			"the list fails":               {listErr: status.Error(codes.Unavailable, "shard down")},
+		} {
+			list.err = shardMiss
+			assert.False(t, appMissWith(shardMiss, list.listed, list.listErr), "%s, %s", name, listName)
+			adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{cov964Client: cov964NewClient(), apps: list})
+			_, err := adapter.GetApp(context.Background(), "tenant-a", "c1")
+			var appMiss ErrAppNotFound
+			assert.False(t, errors.As(err, &appMiss), "%s, %s", name, listName)
+			assert.Same(t, shardMiss, err, "%s, %s", name, listName)
+
+			writer := &mockHttpWriter{}
+			handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer)
+			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps/c1", nil, map[string]string{"tenant": "tenant-a", "id": "c1"})
+			handlers.GetApp(httptest.NewRecorder(), req)
+			assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, "%s, %s", name, listName)
+		}
+	}
+}
+
+// TestQuicBaaSIAMAdapter_ConfirmedStoreMissIs404 proves a store miss with
+// no cause or a plain cause is an application miss once the tenant's list
+// succeeds and holds no application with the client ID: GetApp answers
+// ErrAppNotFound and the handler a 404 with the fixed body.
+func TestQuicBaaSIAMAdapter_ConfirmedStoreMissIs404(t *testing.T) {
+	t.Parallel()
+	for name, miss := range map[string]error{
+		"no cause":    storeShardMiss(nil),
+		"plain cause": storeShardMiss(errors.New("application not found")),
+	} {
 		adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{
 			cov964Client: cov964NewClient(),
-			apps:         failingGetApps{err: shardMiss},
+			apps:         failingGetApps{err: miss, listed: []iamsdk.Application{{ClientID: "c2", TenantID: "tenant-a"}}},
 		})
 		_, err := adapter.GetApp(context.Background(), "tenant-a", "c1")
-		var appMiss ErrAppNotFound
-		assert.False(t, errors.As(err, &appMiss), name)
-		assert.Same(t, shardMiss, err, name)
+		assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, err, name)
 
 		writer := &mockHttpWriter{}
 		handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer)
 		req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps/c1", nil, map[string]string{"tenant": "tenant-a", "id": "c1"})
-		handlers.GetApp(httptest.NewRecorder(), req)
-		assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, name)
+		rec := httptest.NewRecorder()
+		handlers.GetApp(rec, req)
+		assert.Equal(t, http.StatusNotFound, writer.lastStatus, name)
+		assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, writer.lastError, name)
+		assert.NotContains(t, rec.Body.String(), "iam.kv.get", name)
 	}
 }
 
@@ -269,6 +333,12 @@ func (v vanishingApps) Delete(context.Context, string, string) error {
 	return v.err
 }
 
+// List answers no application: the store miss of a vanished application
+// is confirmed.
+func (v vanishingApps) List(context.Context, string) (*iamsdk.ListAppsResponse, error) {
+	return &iamsdk.ListAppsResponse{}, nil
+}
+
 func (v vanishingApps) RotateSecret(context.Context, string, string) (*iamsdk.RotateSecretResponse, error) {
 	return nil, v.err
 }
@@ -326,7 +396,7 @@ func TestQuicBaaSIAMAdapter_SDKUnknownIsNeverAMiss(t *testing.T) {
 		"sdk unknown of a grpc not found": sdkerrors.Wrap(status.Error(codes.NotFound, storeMissText), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
 		"sdk unknown of an sdk not found": sdkerrors.Wrap(sdkerrors.NewNotFound("iam.kv.get", "not_found"), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
 	} {
-		assert.False(t, isAppMiss(unknown), name)
+		assert.False(t, confirmedAppMiss(unknown), name)
 		adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{
 			cov964Client: cov964NewClient(),
 			apps:         failingGetApps{err: unknown},
