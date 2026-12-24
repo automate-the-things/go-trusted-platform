@@ -1,6 +1,6 @@
 # Device Identity, Profiles and Inventory — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/device/`, `pkg/device/entities/`, `pkg/device/dao/`, `pkg/storage/quicbaas/device*.go` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/device/`, `pkg/device/entities/`, `pkg/device/dao/`, `pkg/storage/quicbaas/device*.go` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -44,7 +44,7 @@ profile to one nailed to a specific hardware identity. Enrollment creates the
 
 **Identity resolution is priority-ordered, not best-effort.**
 `DeviceProfileDAO.FindConfigForDevice` tries, in order: exact EK serial, exact
-MAC address, then prefix match rules. The order is the security property — the
+MAC address, then the MAC prefix rules. The order is the security property — the
 unforgeable identifier is consulted first, and the guessable ones only after
 it misses.
 
@@ -57,8 +57,8 @@ it misses.
 | **Store only the EK serial, not the certificate** | A serial number is a string; comparing strings proves nothing about the key. `DeviceProfile.EKCert` holds the PEM certificate so pre-enrollment config delivery can compare the presented EK's public key against a prestaged certificate. Prestaging is optional and its absence degrades to serial/MAC matching — see the scope fence in §7. |
 | **One combined "device record" covering pre-boot and post-boot** | The two records have different authors and different trust levels. A profile is operator-authored and may exist for a machine that never boots; a device is enrollment-authored and only exists because a machine presented keys. Collapsing them would let enrollment data overwrite operator intent. |
 | **Free-form device status strings** | Lifecycle transitions gate network placement — quarantine and suspension are enforcement actions. `DeviceState` is a closed set with an explicit transition table (`allowedTransitions`) and `ErrInvalidTransition`, so "revoked → activated" cannot happen by assigning a string. |
-| **A pluggable storage backend abstraction** | `Datastore` wraps `quicbaas.Storage` and nothing else; its doc comment states *"QuicBaaS is the implicit and only supported backend."* A second backend would mean a second correctness surface for records that gate network access. **This corrects the legacy `architecture.md`, which listed LOCAL and MEMORY backends — no such selection exists in the code.** |
-| **Snowflake IDs for devices** | `device.NewID()` deliberately composes a 21-bit time prefix with a 32-bit process counter so every id fits inside JavaScript's 2^53 safe-integer range. A 64-bit snowflake would round-trip incorrectly through the WebUI's `JSON.parse` and break subsequent GET/PUT/DELETE by id. |
+| **A pluggable storage backend abstraction** | `Datastore` wraps `quicbaas.Storage` and nothing else; its doc comment states *"QuicBaaS is the implicit and only supported backend."* A second backend would mean a second correctness surface for records that gate network access. |
+| **Snowflake IDs for devices** | `device.NewID()` deliberately composes a 21-bit time prefix with a 32-bit process counter so every id fits inside JavaScript's 2^53 safe-integer range. A 64-bit snowflake would round-trip incorrectly through a JavaScript client's `JSON.parse` and break subsequent GET/PUT/DELETE by id. |
 | **An index for profile lookup** | Every `Find*` on `DeviceProfileDAO` pages the whole entity set and filters in Go (`pkg/storage/quicbaas/device_profile.go`). This is O(n) per lookup and is documented as such in [engineering.md](engineering.md) §6 rather than hidden — the profile count is operator-scale, not machine-scale. |
 
 ## 3. Component boundaries
@@ -72,13 +72,13 @@ it misses.
 | DAO interfaces | `pkg/device/dao/types.go` | this repo |
 | DAO implementations | `pkg/storage/quicbaas/device*.go` | this repo |
 | Datastore factory | `pkg/device/datastore.go` | this repo |
-| ID minting | `pkg/device/id.go` | this repo — `NewID()`, called by `Service.Create` and `Register`, not by transport adapters |
+| ID minting | `pkg/device/id.go` | this repo — `NewID()`. Device ids are minted only by `Service.Create` and `Register`; profile and template ids are minted by `CreateProfileFromTemplate` and by the transports' create handlers |
 | SDN callback contract (`SDNIntegration`) | `pkg/device/sdn_integration.go` | this repo — **interface only, see §7** |
 | REST CRUD + mTLS profile/activate handlers | `pkg/webservice/v1/device/`, `pkg/webservice/v1/router/device.go` | this repo |
 | Bootstrap-seeder REST handlers | `pkg/webservice/v1/rest/device/` | this repo |
 | gRPC `DeviceService` | `pkg/api/grpc/proto/device.proto` | this repo |
-| QUIC device opcodes and handlers | `sdk/go/wire/quicwire/protocol.go`, `pkg/api/daemon/quic_device_handlers.go` | this repo |
-| MCP device and profile tools | `pkg/api/mcp/device_tools.go`, `device_profile_tools.go`, `tools.go` | this repo |
+| QUIC device opcodes and handlers | `sdk/go/wire/quicwire/protocol.go`, `sdk/go/wire/quicwire/device_profile_opcodes.go`, `pkg/api/daemon/quic_device_handlers.go` | this repo |
+| MCP device, profile and template tools | `pkg/api/mcp/device_tools.go`, `device_profile_tools.go`, `device_template_tools.go`, `tools.go` | this repo |
 | SDK client | `sdk/go/services/device/client.go` | this repo |
 | **The storage engine underneath** | `quicbaas.Storage` | **go-quicbaas** — consumed through its SDK |
 | **Bridges, ports, flows, VLAN programming, port authentication** | `pkg/sdn/` — [`docs/sdn/`](../sdn/) | this repo, **separate feature** |
@@ -87,11 +87,6 @@ it misses.
 | **Pre-enrollment config delivery, nonces, remote Secure Boot signing** | `pkg/provisioning/configdelivery/` | this repo, separate feature |
 | **vTPM bundles bound to a profile** | `pkg/vtpm/` — [`docs/vtpm/`](../vtpm/) | this repo, separate feature |
 | **BMC enrollment ceremony** | `pkg/bmc/` — [`docs/bmc/`](../bmc/) | this repo, separate feature (its outcome is stamped onto `Device.BMCEnrollment`) |
-
-The `docs/00 §R` capability row is *"Device enrollment, templates/profiles,
-IDevID/LDevID, EAB, invitations"*, **Tier 1**, reached through
-`services/device` alongside `services/idevid`, `services/eab` and
-`services/invitation`.
 
 Transport mechanics — the six-transport model, the QUIC category-opcode table,
 status-byte vocabulary and the authorization catalogs — live in
@@ -123,24 +118,25 @@ booting machine ──▶ provisioning listener (bind-host in the provisioning z
   on the           GET /api/v1/devices/config?mac=…  or  ?serial=…
   provisioning        │
   VLAN                └─ HandleGetConfig
-                           1. FindByMACAddress
-                           2. FindBySerial
-                           3. FindMatchingProfile (prefix / model rules)
+                           1. FindByMACAddress (MAC prefix rules)
+                           2. FindBySerial (serial prefix rules)
+                           3. FindMatchingProfile (every match rule)
                            └─ hit ⇒ the profile's config as YAML; miss ⇒ 404;
                               neither mac nor serial ⇒ 400 ErrMissingDeviceIdentifier
 ```
 
-The operator's query for the same answer is `FindConfigForDevice`
+The boot fetch uses match rules only: it does not consult a profile's own EK
+serial or MAC address. The operator's query by identity is `FindConfigForDevice`
 (`DeviceService.FindConfigForDevice` on gRPC/QUIC/MCP/Unix/embedded,
 `GET /api/v1/device/profiles/find-config` on REST): scope-gated
-`device:read`, EK serial first, then exact MAC, then the prefix rules. Both
+`device:read`, EK serial first, then exact MAC, then the MAC prefix rules. Both
 resolvers search **across all tenants** — a machine at boot does not know its
 tenant, which is stated in the `FindConfigForDevice` doc comment. That is a
 deliberate widening and it is why EK-serial precedence matters in the operator
 query: the first lookup is the one that cannot be spoofed.
 
 **The boot fetch is unauthenticated by design, and its listener is its trust
-boundary (#177).** Its caller is a machine still booting, with no credential
+boundary.** Its caller is a machine still booting, with no credential
 yet. So the route is mounted only on a webservice whose `surface` is
 `provisioning` — never on the `full` or `edge` surface, and on no other
 transport. A general listener answers it with the same 404 as a route that
@@ -150,12 +146,10 @@ does not exist. The provisioning listener refuses to start unless its
 machines that can reach it are on the isolated provisioning VLAN, where the
 provisioning-zone flows admit them. Binding an address is not by itself
 isolation — Linux answers for a local address on any interface — so the
-zone's flows are the other half of the boundary. Whoever is on that VLAN can
-still read any profile's config by MAC or serial; binding the fetch to the
-caller's EK with a challenge is planned
-([`docs/provisioning/engineering.md`](../provisioning/engineering.md) §3,
-*Planned*), not shipped. The listener's configuration is in
-[`docs/web/user.md`](../web/user.md).
+zone's flows are the other half of the boundary. The route answers by MAC or
+serial; the delivery path that authenticates its caller is in
+[`docs/provisioning/engineering.md`](../provisioning/engineering.md) §3. The
+listener's configuration is in [`docs/web/user.md`](../web/user.md).
 
 ### 4.3 Enrollment: the device record appears
 
@@ -189,11 +183,12 @@ guess.
 Liveness is orthogonal to the lifecycle: enrolled nodes report a periodic
 heartbeat (`POST /api/v1/device/heartbeat`, mTLS with the node's IDevID
 identity — see [api.md](api.md) §Device heartbeat) that stamps
-`Device.LastHeartbeatAt` and nothing else. The state machine never moves on
+`Device.LastHeartbeatAt` and `UpdatedAt`, and `LastHeartbeatAddr` when the
+peer address is known (`Service.RecordHeartbeat`). The state machine never moves on
 a heartbeat, and a silent node keeps its state — staleness is a UI/alerting
 signal, not an enforcement action.
 
-### 4.3.1 The control plane is a device too (#472)
+### 4.3.1 The control plane is a device too
 
 The control plane writes its **own** device record, from its own TPM, through
 the same `device.Register` the ACME finalize hook uses. Everything else in this
@@ -207,8 +202,9 @@ Two facts make that possible without a second code path:
   completion, so `ControlPlaneRegistrar` reads them rather than driving ACME at
   a listener that is not up yet.
 - Registration is find-or-create by product serial, so it runs on every start
-  as a reconcile. A control plane provisioned before this existed acquires its
-  record on the next restart; one that already has it is untouched.
+  as a reconcile. A control plane with no record gets one; an existing record
+  is updated from what the TPM and the CA hold now, its state is set to
+  `registered`, and an empty value never erases a recorded one.
 
 The record's author is therefore the machine itself, which is a weaker claim
 than an enrollment the CA witnessed — and it is the correct one here, because
@@ -227,9 +223,10 @@ from the client certificate, never from the body.
 gRPC also declares `DeviceGRPCService.ActivateDevice`
 (`pkg/api/daemon/device_grpc_service.go`). It takes the serial from the
 request, looks up the device and its matching profile, and returns the
-profile's production VLAN with `activation_status: activated`. It does not
-run the activation described below: no state transition, no SDN or switch-port
-move.
+VLAN of the profile's post-enrollment network with `activation_status:
+activated`. A revoked or suspended device is refused with
+`FailedPrecondition`. It does not run the activation described below: no state
+transition, no SDN or switch-port move.
 
 The device side is platformd's `FetchProfileAndActivate`: it presents the
 node's IDevID certificate and signs the TLS 1.3 handshake with the IDevID key
@@ -238,10 +235,8 @@ inside the TPM — the same client the heartbeat uses (`App.newIDevIDClient`,
 platformd calls it once enrollment has stored the IDevID certificate in the
 TPM (`pkg/app/app.go`, the ACME enrollment path), trusting the control plane
 through the platform anchor. It is the only activation an installed image
-performs: the ISO's `trusted-platform-network` script, which repeated it with
-curl and a PEM IDevID key file nothing writes, was removed (#149), and
-`TestImageConfigsLeaveDeviceIdentityToPlatformd` (`pkg/arch`) fails if a
-`configs/os` file calls the activation or heartbeat endpoint again.
+performs: `TestImageConfigsLeaveDeviceIdentityToPlatformd` (`pkg/arch`) fails
+if a `configs/os` file calls the activation or heartbeat endpoint.
 
 `TestDeviceActivation_IDevIDOverMTLS` drives a simulator IDevID through this
 whole chain and asserts the port moves from enrolled to authorized.
@@ -296,7 +291,9 @@ opened only after the SDN policy is applied and enforced, so no fail-open
 interval exists. The hook's typed errors map to HTTP statuses — no pending
 activation and a still-unregistered port return 404 at the precheck, with
 nothing changed anywhere (the client retries after attaching to the
-fabric); a plan carrying a zone mismatch means quarantine — the physical
+fabric); a certificate that names no tenant is refused with 403
+(`policy.ErrMissingTenantID`); a daemon with no SDN enrollment hook answers
+500 (`ErrActivationNotConfigured`); a plan carrying a zone mismatch means quarantine — the physical
 port is never moved to the admitted VLAN and the response reports
 `"status":"quarantined"`; a superseded plan is a 500 with the switch never
 touched (the device re-enrolled mid-request; a retry prechecks the current
@@ -318,8 +315,9 @@ above) — never `200 quarantined` with the OVS port open.
 
 The response reports only what happened: `ActivateDevice` returns a typed
 `ActivationResult` (status, port, VLAN, zone read from the policy the engine
-applied), and the handler builds the response from it — so a quarantined
-response carries the quarantine VLAN, never the trusted one. If the
+applied), and the handler builds the response (`status`, `vlan`,
+`transitionedAt`) from it — so a quarantined
+response carries the quarantine VLAN, never the admitted one. If the
 quarantine policy was applied but the port could not be marked
 `quarantined` in the state machine, the outcome is
 `ErrQuarantineStateIndeterminate` (500, pending activation retained, the
@@ -329,7 +327,7 @@ quarantine.
 The physical-switch failure contract is honest about SSH: the manager's
 command sequences are not atomic, so a failed `SetPortVLAN` may still have
 changed the VLAN. Fail-closed has exactly one meaning here — the
-**provisioning VLAN** (`profile.provisioningNetwork.vlan`; a profile
+**provisioning VLAN** (the VLAN of the profile's enrollment network; a profile
 without one refuses the physical move outright, and a profile whose
 provisioning and admitted VLANs are equal is rejected at create/update on
 every transport — HTTP 400 — and refused at activation — HTTP 500 —
@@ -355,11 +353,10 @@ consumption. The plan's atomic consume (`ErrPendingActivationSuperseded`)
 backstops the lock: even a caller that skips `LockSerial` can never
 activate a pending-activation version it did not validate.
 
-Two details the legacy documentation had wrong and that matter operationally:
+Two details matter operationally:
 
-- The response field is **`admittedNetwork`**, not `production_network`. There
-  are no `ProvisioningNetwork` / `ProductionNetwork` / `QuarantineNetwork`
-  fields on `DeviceProfile`. The entity carries a
+- `GET /api/v1/device/profile` reports the post-enrollment network as
+  **`admittedNetwork`**. The `DeviceProfile` entity carries a
   `Networks map[string]*NetworkPhaseConfig` plus three name pointers —
   `EnrollmentNetwork` (default `"provisioning"`), `PostEnrollmentNetwork`
   (default `"admitted"`) and `FailureNetwork` (default `"quarantine"`).
@@ -367,15 +364,17 @@ Two details the legacy documentation had wrong and that matter operationally:
   **request context**, not from the profile. `Device.SwitchName` and
   `Device.SwitchPort` exist on the device entity, but the activation handler
   does not read them from there. When either context value is absent the VLAN
-  move is a deliberate no-op.
+  move is a no-op, and platformd sets neither value: its activation applies
+  the SDN policy and moves no physical switch port. The switch steps above
+  apply to a caller that puts both values in the context.
 
-**Persistence.** Everything is stored through `quicbaas.Storage` under the
-partition named by `device.DatastorePartition` (`"devices"`), sharded by
-`Config.ShardID`. Nothing in this feature writes to the local filesystem.
+**Persistence.** Everything is stored through `quicbaas.Storage` as the entity
+types `Device`, `DeviceProfile` and `DeviceTemplate`. Nothing in this feature
+writes to the local filesystem.
 
-### 4.5 Diskless boot: a proof is made on the connection that carries it (#690)
+### 4.5 Diskless boot: a proof is made on the connection that carries it
 
-A diskless node proves two things on every boot ([api.md §4.6](api.md#46-diskless-boot-delivery-690)):
+A diskless node proves two things on every boot ([api.md §4.6](api.md#46-diskless-boot-delivery)):
 that it holds its IDevID key (`BootCertificate`) and that its TPM quote is
 fresh (`BootDelivery`). Both proofs cover the TLS 1.3 exporter of the
 connection they travel on (`provisioning.BootChannelNonce`), so a proof
@@ -393,11 +392,11 @@ that each adapter honours or refuses.
 
 | Transport | How the binding is the carrying connection's | Without a channel |
 |---|---|---|
-| REST | The bound call dials a dedicated TLS 1.3 connection (HTTP/1.1, no keep-alive), reads its exporter, and sends exactly one request on it. A second dial of that connection is refused (`ErrBoundConnectionReused`), so the request cannot leave on a pooled connection. | Not https: the SDK refuses. The daemon answers `409` (`FailedPrecondition`, #665). |
+| REST | The bound call dials a dedicated TLS 1.3 connection (HTTP/1.1, no keep-alive), reads its exporter, and sends exactly one request on it. A second dial of that connection is refused (`ErrBoundConnectionReused`), so the request cannot leave on a pooled connection. | Not https: the SDK refuses. The daemon answers `409` (`FailedPrecondition`). |
 | gRPC (TCP) | The adapter's credentials record each completed handshake; the binding interceptor waits until the client connection is `Ready` and binds to that handshake. If gRPC reconnects between binding and send, the daemon sees a different exporter and refuses the proof — the race fails closed (`PermissionDenied`), never open. | The daemon answers `FailedPrecondition`. |
 | QUIC | One QUIC connection per client: the bound request is sent on it after its exporter is read. | The daemon answers `StatusInvalidRequest`. |
 | Unix socket | No TLS. The SDK refuses with `*transport.ErrChannelBindingUnavailable` before anything is sent. | The daemon recognises the `unix` peer and answers `FailedPrecondition`. |
-| MCP | Served over plain HTTP or stdio, so there is no TLS. The SDK refuses the same way. | Both MCP service providers answer `ErrBootChannelRequired` without calling the boot service. |
+| MCP | Served over HTTPS or stdio; the tools hand the boot service no TLS channel. The SDK refuses the same way. | Both MCP service providers answer `ErrBootChannelRequired` without calling the boot service. |
 | Embedded | In-process, so there is no TLS. The SDK refuses the same way. | — |
 
 On the daemon, every transport derives the nonce with
@@ -413,11 +412,11 @@ Rejected alternatives:
 
 | Alternative | Why it was rejected |
 |---|---|
-| **Accept proof bytes from the caller** (`--signature`, `--evidence`) | Bytes computed before the call cannot cover the exporter of a connection that did not exist yet, so the daemon could only refuse them. The flags were removed; the CLI takes a key (`--key`) and a quote program (`--quote-command`) and the transport runs them once connected. |
+| **Accept proof bytes from the caller** (`--signature`, `--evidence`) | Bytes computed before the call cannot cover the exporter of a connection that did not exist yet, so the daemon could only refuse them. The CLI takes a key (`--key`) and a quote program (`--quote-command`) and the transport runs them once connected. |
 | **A nonce endpoint** | It adds a round trip, and the nonce still has to be tied to one connection; the exporter already is, with no server state to keep. |
-| **Serving boot over Unix or MCP with some other nonce** | Neither transport has a TLS session, so there is nothing to bind to. Refusing explicitly, with a typed error on both sides, is preferable to a weaker binding that looks equivalent. |
+| **Serving boot over Unix or MCP with some other nonce** | A Unix socket has no TLS session, and an MCP tool call reaches the boot service without one, so there is nothing to bind to. Refusing explicitly, with a typed error on both sides, is preferable to a weaker binding that looks equivalent. |
 
-### 4.6 Operator Disable and Enable (#250)
+### 4.6 Operator Disable and Enable
 
 An operator can cut a machine off and let it back on, but only through two
 dedicated verbs — never by writing `state` through the generic update, which
@@ -459,8 +458,7 @@ Three rules shape it:
    re-attests the machine.
 3. **An operator disable shares `suspended`** with a severe violation. There is
    no separate `disabled` state; the `operator: ` prefix on `StateReason` is
-   what tells the two apart, and the console's *Disabled* badge reads the
-   state, not the prefix.
+   what tells the two apart.
 
 The daemon configures the service only when the attestation quarantine
 observer runs on SDN-OVS (`wireDeviceLifecycle`,
@@ -507,13 +505,13 @@ any other control plane every transport answers `ErrLifecycleUnenforced`.
    same router and an operator reading firewall rules will see them adjacent to
    device routes. The device feature's own unauthenticated route,
    `GET /api/v1/devices/config`, is not on that router at all: only the
-   provisioning listener serves it (§4.2, #177), and its only authentication
+   provisioning listener serves it (§4.2), and its only authentication
    is where that listener is reachable from.
 6. **BMC credentials live inside the profile.** `DeviceProfile.BMC` carries
    `Username` and `Password`; the password field is tagged `secret:"true"` and
    the config-snapshot redactor (`pkg/config/snapshot.go`) hides keys
-   containing `password`. Anyone who can read a profile in full can read a BMC
-   credential — profile read access is BMC access.
+   containing `password`. Grant `device:read` only to principals trusted with
+   the platform's management credentials.
 7. **Violation severity drives enforcement.** `ViolationSeveritySevere` puts a
    port admin-down and the device in `suspended`; `ViolationSeverityWarning`
    moves it to the quarantine zone in `quarantined`. `ViolationEvent.Validate`
@@ -550,7 +548,7 @@ any other control plane every transport answers `ErrLifecycleUnenforced`.
   the `SDNIntegration` interface, `NetworkEvent`, `NetworkPhase` and
   `NetworkEventContext` — the *contract* by which device lifecycle events reach
   a network controller. The device package contains **no implementation** of
-  that interface. Bridges, ports, flows, VLANs and 802.1X port authentication
+  that interface; `DeviceSDNAdapter` (`pkg/sdn/policy/adapter/`) implements it. Bridges, ports, flows, VLANs and 802.1X port authentication
   are [`docs/sdn/`](../sdn/); physical switch ports are
   [`docs/switch/`](../switch/). The operator lifecycle (§4.6) reaches the
   network only through the `PortEnforcer` interface the SDN policy package

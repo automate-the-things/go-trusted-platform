@@ -1,6 +1,6 @@
 # ACME External Account Binding — CLI
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -8,15 +8,13 @@
 
 ## 1. There is no `platformctl eab` command group
 
-Verified against `pkg/cli/commands/root.go` on 2026-08-18: the 42 command
-groups registered there do not include `eab`. **EAB credentials cannot be
-created, listed, revoked, validated, exported or cleaned up from the CLI.**
+No command in `pkg/cli/commands/root.go` is named `eab`. **EAB credentials
+cannot be created, listed, revoked, validated or cleaned up from the CLI.**
+Use the API, which carries all eleven operations on every transport
+([api.md](api.md)), or the desktop GUI. §6 records the gap.
 
-That is a gap, not a design decision — the API carries all eleven capabilities
-on five transports ([api.md](api.md)). It is recorded in §4.
-
-What the CLI *does* have is the **consuming** side: three verbs take an
-already-issued credential as flags.
+What the CLI has is the **consuming** side: three verbs take an already-issued
+credential as flags.
 
 ---
 
@@ -28,8 +26,8 @@ during ISO boot by `autoinstall.sh`.
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `--server-url` | string | `""` | yes | Provisioning server URL |
-| `--ek-serial` | string | `""` | one of `--ek-serial` / `--mac` | Device EK serial number |
-| `--mac` | string | `""` | one of `--ek-serial` / `--mac` | Device MAC address |
+| `--ek-serial` | string | `""` | yes | Device EK serial number |
+| `--mac` | string | `""` | yes | Device MAC address |
 | `--eab-kid` | string | `""` | **yes** | EAB key ID |
 | `--eab-hmac` | string | `""` | **yes** | EAB HMAC key, `base64url` without padding |
 | `--output` | string | `""` | yes | Path to write the config YAML |
@@ -49,8 +47,8 @@ platformctl provision fetch-config \
 | Code | Meaning |
 |---|---|
 | `0` | Config fetched and written to `--output` |
-| `1` | Error — including EAB validation failure |
-| `2` | Server returned `pending`: the device awaits approval, try `provision interactive` |
+| `1` | Error — including a refused EAB credential |
+| `2` | Server returned `pending`: the device waits for approval, run `provision interactive` |
 
 Exit code `2` is the contract with `autoinstall.sh`. Do not treat it as failure.
 
@@ -66,7 +64,7 @@ shared machine.
 QR-code-driven provisioning for a device the server has not yet approved. Run
 after `fetch-config` exits `2`.
 
-Same flags as `fetch-config`, plus:
+Same flags as `fetch-config`, with the same defaults and all required, plus:
 
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
@@ -84,24 +82,32 @@ platformctl provision interactive \
 ```
 
 Polls every 5 seconds (`pollIntervalSeconds`) until the operator approves the
-device or the timeout expires. `--timeout 0` or negative is rejected with
-`ErrInvalidTimeout`.
+device or the timeout expires (`ErrPollTimeout`). `--timeout 0` or negative is
+rejected with `ErrInvalidTimeout`.
 
 ---
 
 ## 4. `platformctl install system`
 
-Installs the platform onto local disk. Two of its flags carry an EAB credential,
-used only when the installer needs the control plane to sign a Secure Boot DB
-digest remotely (`--resign-mode remote` plus a provisioning server URL).
+Installs the platform onto local disk. The EAB pair is used only when the control
+plane signs a Secure Boot DB digest for the installer. That needs all three of:
+Secure Boot enabled, `resign-mode: remote` under `secure-boot` in the
+configuration file, and `--provision-server-url`.
 
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
-| `--eab-kid` | string | `""` | for remote signing | EAB key ID for remote provisioning auth |
-| `--eab-hmac` | string | `""` | for remote signing | EAB HMAC for remote provisioning auth |
+| `--provision-server-url` | string | `""` | for remote signing | Provisioning server URL |
+| `--eab-kid` | string | `""` | for remote signing | EAB key ID |
+| `--eab-hmac` | string | `""` | for remote signing | EAB HMAC key, `base64url` without padding |
+
+The other flags of this verb are in [`docs/installer/cli.md`](../installer/cli.md).
 
 ```bash
 platformctl install system \
+    --config /etc/platformd/install.yaml \
+    --provision-server-url https://platform.example.com:8443 \
+    --ek-serial ABC123 \
+    --mac 00:11:22:33:44:55 \
     --eab-kid REPLACE_WITH_KEY_ID \
     --eab-hmac REPLACE_WITH_BASE64URL_HMAC
 ```
@@ -118,28 +124,21 @@ plus the device's EK identity. See [`docs/provisioning/`](../provisioning/).
 |---|---|---|
 | `ErrEABKIDRequired` | `provision: --eab-kid is required` | `--eab-kid` empty |
 | `ErrEABHMACRequired` | `provision: --eab-hmac is required` | `--eab-hmac` empty |
-| `ErrInvalidTimeout` | — | `--timeout <= 0` on `provision interactive` |
-
-A server-side EAB rejection surfaces as `ErrEABValidationFailed` wrapping the
-`pkg/eab` error, rendered as a non-zero exit with the server's message.
+| `ErrInvalidTimeout` | `provision: invalid timeout value: <n> (must be > 0)` | `--timeout <= 0` on `provision interactive` |
+| `ErrUnexpectedStatus` | `provision: unexpected HTTP status <code>: <body>` | The server refused the request: 401 for an EAB pair that does not validate, 403 for a credential issued for another profile |
 
 ---
 
 ## 6. Recorded gaps
 
-1. **No `platformctl eab` group.** Eleven capabilities exist on gRPC, Unix,
-   REST, QUIC, MCP and embedded, and none on the CLI. An operator issuing a
-   credential today uses `curl`, the Go SDK (`sdk/go/services/eab`), the
-   JavaScript SDK (`sdk/javascript/src/services/eab-service.ts`), or an MCP
-   client. Raised for the owner; not resolved here.
+**No `platformctl eab` group.** An operator issues a credential with the REST
+API, the Go SDK (`sdk/go/services/eab`), the JavaScript SDK
+(`sdk/javascript/src/services/eab-service.ts`), an MCP client or the desktop GUI
+(`cmd/platformctl/bindings_eab.go`).
 
-2. **CLI parity suite.** `conventions/feature-docs.md` §4 requires every verb
-   here to have a matching `CommandDefinition`. **This repository defines no
-   `CommandDefinition` type** (grepped repo-wide, 2026-08-18), so the
-   requirement is unmet repo-wide. The three verbs above belong to
-   [`docs/provisioning/`](../provisioning/) and
-   [`docs/installer/`](../installer/) respectively; they are documented here
-   because their EAB flags are this feature's only CLI presence.
+The three verbs above belong to [`docs/provisioning/`](../provisioning/) and
+[`docs/installer/`](../installer/). They are documented here because their EAB
+flags are this feature's only presence in the CLI.
 
 ---
 
