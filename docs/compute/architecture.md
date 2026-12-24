@@ -504,6 +504,7 @@ type OrchestratorConfig struct {
     OVMFCode        string        // UEFI firmware
     OVMFCodeSecure  string        // Secure Boot firmware
     OVMFVars        string        // NVRAM template
+    OVMFSNP         string        // SEV-SNP firmware (-bios), no default
 
     // Port authentication
     PortAuthEnabled bool
@@ -527,6 +528,7 @@ type InstanceConfig struct {
     MACAddress  string            // Network MAC
     BootMode    string            // install, boot, pxe
     ISOPath     string            // Installation ISO
+    SNP         *SNPConfig        // AMD SEV-SNP guest
 }
 ```
 
