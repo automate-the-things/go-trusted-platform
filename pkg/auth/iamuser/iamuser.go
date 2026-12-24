@@ -17,10 +17,12 @@
 //
 // The pinned SDK's embedded transport registers only User/Get and User/List
 // for users: User/GetByEmail and User/FindByUsername answer "unknown method"
-// there. Find asks the transport's own lookup first and, only when the
-// transport does not implement it, lists the tenant's users and picks the
-// one that matches. Every other failure is returned as it is, so a lookup
-// that IAM refused or could not answer is never mistaken for "no such user".
+// there. The REST and HTTP3 transports answer them with an empty user and no
+// error. Find asks the transport's own lookup first and, when the transport
+// does not implement it or answers without the user asked for, lists the
+// tenant's users and picks the one that matches. Every other failure is
+// returned as it is, so a lookup that IAM refused or could not answer is
+// never mistaken for "no such user".
 package iamuser
 
 import (
@@ -58,29 +60,37 @@ var ErrAmbiguous = errors.New("iamuser: more than one IAM user matches")
 // it, as on the pinned embedded transport, whose List wrapper drops it).
 const ListPageSize = 100
 
-// ErrTruncated is returned when the listing fallback did not find the user
-// and the listing may be incomplete: a page came back full with no
-// NextPageToken, so users past it may exist that the transport never
-// showed. The lookup fails closed rather than report "no such user".
-var ErrTruncated = errors.New("iamuser: the IAM user listing may be truncated (a full page with no next page token)")
+// ErrTruncated is returned when the listing fallback did not read every user
+// of the tenant, or cannot tell that it did. The lookup fails closed rather
+// than report "no such user", or return a match that a user it never saw
+// could make ambiguous.
+var ErrTruncated = errors.New("iamuser: the IAM user listing is or may be incomplete")
 
 // Find returns the user lookup names. When the transport does not implement
-// lookup, Find pages through list and returns the single user match accepts,
-// or a NotFound error when none does.
+// lookup, or answers it with no user or one match does not accept, Find pages
+// through list and returns the single user match accepts, or a NotFound error
+// when none does.
 //
-// The pinned embedded transport answers User/List with the store's first
-// page only, with no NextPageToken. When the user is not on the pages seen
-// and the last page was full (ListPageSize users or more) with no token,
-// Find returns ErrTruncated, never NotFound: the caller refuses, and says
-// why.
+// A listing that ends unfinished is ErrTruncated whether or not a match was
+// seen: a repeated page token, more than maxListPages pages, a missing page,
+// or no next page token while HasMore or TotalCount says there are more
+// users.
+//
+// The pinned embedded transport answers User/List with no pagination at all.
+// A full page (ListPageSize users or more) with none is no proof that users
+// are missing, so a match on it is returned, but none on it is ErrTruncated,
+// never NotFound.
 func Find(ctx context.Context, lookup Lookup, list Lister, match Matcher) (*sdkiam.User, error) {
 	user, err := lookup(ctx)
-	if err == nil || !Unimplemented(err) {
-		return user, err
+	if err != nil && !Unimplemented(err) {
+		return nil, err
+	}
+	if err == nil && match(user) {
+		return user, nil
 	}
 
 	var found *sdkiam.User
-	truncated := false
+	read := 0
 	seen := map[string]struct{}{}
 	token := ""
 	for page := 0; page < maxListPages; page++ {
@@ -89,8 +99,9 @@ func Find(ctx context.Context, lookup Lookup, list Lister, match Matcher) (*sdki
 			return nil, listErr
 		}
 		if resp == nil {
-			break
+			return nil, ErrTruncated
 		}
+		read += len(resp.Users)
 		for i := range resp.Users {
 			if !match(&resp.Users[i]) {
 				continue
@@ -103,26 +114,24 @@ func Find(ctx context.Context, lookup Lookup, list Lister, match Matcher) (*sdki
 		}
 		next := resp.Pagination.NextPageToken
 		if next == "" {
-			truncated = len(resp.Users) >= ListPageSize
-			break
+			if resp.Pagination.HasMore || resp.Pagination.TotalCount > read {
+				return nil, ErrTruncated
+			}
+			if found != nil {
+				return found, nil
+			}
+			if len(resp.Users) >= ListPageSize {
+				return nil, ErrTruncated
+			}
+			return nil, sdkerrors.NewNotFound("iamuser.Find", "user not found")
 		}
 		if _, again := seen[next]; again {
-			truncated = true
-			break
+			return nil, ErrTruncated
 		}
 		seen[next] = struct{}{}
 		token = next
-		if page == maxListPages-1 {
-			truncated = true
-		}
 	}
-	if found == nil && truncated {
-		return nil, ErrTruncated
-	}
-	if found == nil {
-		return nil, sdkerrors.NewNotFound("iamuser.Find", "user not found")
-	}
-	return found, nil
+	return nil, ErrTruncated
 }
 
 // ByEmail matches the user whose email is email, ignoring case and
