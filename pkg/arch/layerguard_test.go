@@ -45,6 +45,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -226,6 +227,24 @@ func collectImports(t *testing.T, root string) []ForbiddenImportError {
 	return imports
 }
 
+// ruleViolations returns the imports that rule forbids, each carrying the
+// rule's name and remedy.
+func ruleViolations(rule layerRule, imports []ForbiddenImportError) []ForbiddenImportError {
+	var violations []ForbiddenImportError
+	for _, imp := range imports {
+		if strings.HasPrefix(imp.Import, allowedPrefix) {
+			continue
+		}
+		if !strings.HasPrefix(imp.Import, rule.prefix) {
+			continue
+		}
+		imp.Rule = rule.name
+		imp.Remedy = rule.remedy
+		violations = append(violations, imp)
+	}
+	return violations
+}
+
 // TestLayerBoundary_NoForbiddenUpstreamImports asserts that no Go file in the
 // module — production or test — imports go-xkms, go-qrdb, go-quicraft,
 // go-truststrap, awnumar/memguard, or the go-tdx-guest quote verification
@@ -242,18 +261,7 @@ func TestLayerBoundary_NoForbiddenUpstreamImports(t *testing.T) {
 
 	for _, rule := range layerRules {
 		t.Run(rule.name, func(t *testing.T) {
-			var violations []ForbiddenImportError
-			for _, imp := range imports {
-				if strings.HasPrefix(imp.Import, allowedPrefix) {
-					continue
-				}
-				if !strings.HasPrefix(imp.Import, rule.prefix) {
-					continue
-				}
-				imp.Rule = rule.name
-				imp.Remedy = rule.remedy
-				violations = append(violations, imp)
-			}
+			violations := ruleViolations(rule, imports)
 			if len(violations) == 0 {
 				return
 			}
@@ -286,43 +294,75 @@ func TestLayerBoundary_RulesAreWellFormed(t *testing.T) {
 	}
 }
 
-// TestLayerBoundary_DetectsSyntheticViolations exercises the matcher itself
-// with inputs that must and must not trip each rule, so a regression in the
-// prefix/allow-list logic cannot silently disable the sweep.
+// TestLayerBoundary_DetectsSyntheticViolations runs the module guard's own
+// scan and violation collector over temporary Go files whose imports must and
+// must not trip a rule, so a regression in either cannot silently disable the
+// sweep.
 func TestLayerBoundary_DetectsSyntheticViolations(t *testing.T) {
 	testCases := []struct {
 		name       string
 		importPath string
-		forbidden  bool
+		// rule is the rule that reports the import; empty when it is legal.
+		rule string
 	}{
-		{"xkms internal package", "github.com/jeremyhahn/go-xkms/pkg/ca", true},
-		{"xkms sdk", "github.com/jeremyhahn/go-xkms/sdk/go", true},
-		{"qrdb sdk", "github.com/jeremyhahn/go-qrdb/sdk/go/secret", true},
-		{"quicraft", "github.com/jeremyhahn/go-quicraft/pkg/raft", true},
-		{"truststrap", "github.com/jeremyhahn/go-truststrap/pkg/dane", true},
-		{"raw memguard", "github.com/awnumar/memguard", true},
-		{"platform enclave", "github.com/jeremyhahn/go-trusted-platform/pkg/memguard", false},
-		{"quicbaas xkms re-export", "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca", false},
-		{"quicbaas sdk root", "github.com/jeremyhahn/go-quicbaas/sdk/go", false},
-		{"platform package", "github.com/jeremyhahn/go-trusted-platform/pkg/app", false},
-		{"stdlib", "crypto/x509", false},
-		{"td quote verification", "github.com/google/go-tdx-guest/verify", true},
-		{"td quote validation", "github.com/google/go-tdx-guest/validate", true},
+		{"xkms internal package", "github.com/jeremyhahn/go-xkms/pkg/ca", "go-xkms"},
+		{"xkms sdk", "github.com/jeremyhahn/go-xkms/sdk/go", "go-xkms"},
+		{"qrdb sdk", "github.com/jeremyhahn/go-qrdb/sdk/go/secret", "go-qrdb"},
+		{"quicraft", "github.com/jeremyhahn/go-quicraft/pkg/raft", "go-quicraft"},
+		{"truststrap", "github.com/jeremyhahn/go-truststrap/pkg/dane", "go-truststrap"},
+		{"raw memguard", "github.com/awnumar/memguard", "awnumar/memguard"},
+		{"platform enclave", "github.com/jeremyhahn/go-trusted-platform/pkg/memguard", ""},
+		{"quicbaas xkms re-export", "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca", ""},
+		{"quicbaas sdk root", "github.com/jeremyhahn/go-quicbaas/sdk/go", ""},
+		{"platform package", "github.com/jeremyhahn/go-trusted-platform/pkg/app", ""},
+		{"stdlib", "crypto/x509", ""},
+		{"td quote verification", "github.com/google/go-tdx-guest/verify", "go-tdx-guest/verify"},
+		{"td quote validation", "github.com/google/go-tdx-guest/validate", "go-tdx-guest/validate"},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			var matched bool
-			for _, rule := range layerRules {
-				if strings.HasPrefix(tc.importPath, allowedPrefix) {
-					continue
-				}
-				if strings.HasPrefix(tc.importPath, rule.prefix) {
-					matched = true
+			root := t.TempDir()
+			files := []string{
+				filepath.Join("pkg", "synthetic", "synthetic.go"),
+				filepath.Join("pkg", "synthetic", "synthetic_test.go"),
+			}
+			if err := os.MkdirAll(filepath.Join(root, "pkg", "synthetic"), 0o750); err != nil {
+				t.Fatalf("create synthetic package: %v", err)
+			}
+			source := "package synthetic\n\nimport _ " + strconv.Quote(tc.importPath) + "\n"
+			for _, file := range files {
+				if err := os.WriteFile(filepath.Join(root, file), []byte(source), 0o600); err != nil {
+					t.Fatalf("write %s: %v", file, err)
 				}
 			}
-			if matched != tc.forbidden {
-				t.Fatalf("import %q: forbidden=%v, want %v", tc.importPath, matched, tc.forbidden)
+
+			imports := collectImports(t, root)
+			if len(imports) != len(files) {
+				t.Fatalf("scan collected %d imports, want %d: %+v", len(imports), len(files), imports)
+			}
+
+			var got, want []ForbiddenImportError
+			for _, rule := range layerRules {
+				got = append(got, ruleViolations(rule, imports)...)
+				if rule.name != tc.rule {
+					continue
+				}
+				for _, file := range files {
+					want = append(want, ForbiddenImportError{
+						File:   file,
+						Line:   3,
+						Import: tc.importPath,
+						Rule:   rule.name,
+						Remedy: rule.remedy,
+					})
+				}
+			}
+			if tc.rule != "" && len(want) == 0 {
+				t.Fatalf("no layer rule is named %q", tc.rule)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("import %q: violations = %+v, want %+v", tc.importPath, got, want)
 			}
 		})
 	}
