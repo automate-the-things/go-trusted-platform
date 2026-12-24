@@ -282,6 +282,35 @@ func TestComputeOrchestrator_Create(t *testing.T) {
 func TestComputeOrchestrator_Lifecycle(t *testing.T) {
 	ctx := context.Background()
 
+	t.Run("get reports the start time", func(t *testing.T) {
+		orchestrator, _ := newTestComputeOrchestrator(t, newTestComputeConfig(), false)
+		defer orchestrator.Close()
+
+		created, err := orchestrator.Create(ctx, testProfile())
+		if err != nil {
+			t.Fatalf("create failed: %v", err)
+		}
+
+		instance, err := orchestrator.Get(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("get before start failed: %v", err)
+		}
+		if !instance.StartedAt.IsZero() {
+			t.Fatalf("expected no start time before start, got %s", instance.StartedAt)
+		}
+
+		if err := orchestrator.Start(ctx, created.ID); err != nil {
+			t.Fatalf("start failed: %v", err)
+		}
+		instance, err = orchestrator.Get(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("get after start failed: %v", err)
+		}
+		if instance.StartedAt.IsZero() {
+			t.Fatal("expected a start time after start")
+		}
+	})
+
 	t.Run("start stop delete lifecycle", func(t *testing.T) {
 		orchestrator, _ := newTestComputeOrchestrator(t, newTestComputeConfig(), false)
 		defer orchestrator.Close()
