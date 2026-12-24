@@ -33,7 +33,7 @@ import (
 
 func TestOverlayRESTAdapter_GetOverlayStatus(t *testing.T) {
 	t.Run("happy path returns populated status", func(t *testing.T) {
-		vtepIP := netip.MustParseAddr("10.0.0.1")
+		vtepIP := netip.MustParseAddr("198.18.0.1")
 		ctrl := &stubOverlayController{
 			running: true,
 			cfg: &overlay.Config{
@@ -56,8 +56,8 @@ func TestOverlayRESTAdapter_GetOverlayStatus(t *testing.T) {
 		if status.NodeID != "test-node" {
 			t.Errorf("expected NodeID=test-node, got %q", status.NodeID)
 		}
-		if status.VTEPIP != "10.0.0.1" {
-			t.Errorf("expected VTEPIP=10.0.0.1, got %q", status.VTEPIP)
+		if status.VTEPIP != "198.18.0.1" {
+			t.Errorf("expected VTEPIP=198.18.0.1, got %q", status.VTEPIP)
 		}
 		if !status.Healthy {
 			t.Error("expected Healthy=true")
@@ -95,8 +95,8 @@ func TestOverlayRESTAdapter_ListVTEPs(t *testing.T) {
 		ctrl := &stubOverlayController{
 			running: true,
 			vteps: []overlay.VTEPInfo{
-				{NodeID: "n1", IP: netip.MustParseAddr("10.1.0.1"), Healthy: true, TunnelCount: 3},
-				{NodeID: "n2", IP: netip.MustParseAddr("10.1.0.2"), Healthy: false, TunnelCount: 0},
+				{NodeID: "n1", IP: netip.MustParseAddr("198.19.1.1"), Healthy: true, TunnelCount: 3},
+				{NodeID: "n2", IP: netip.MustParseAddr("198.19.1.2"), Healthy: false, TunnelCount: 0},
 			},
 		}
 		a := newOverlayControllerRESTAdapter(ctrl)
@@ -142,8 +142,8 @@ func TestOverlayRESTAdapter_GetVTEP(t *testing.T) {
 		ctrl := &stubOverlayController{
 			running: true,
 			vteps: []overlay.VTEPInfo{
-				{NodeID: "alpha", IP: netip.MustParseAddr("10.0.0.1"), Healthy: false},
-				{NodeID: "beta", IP: netip.MustParseAddr("10.0.0.2"), Healthy: true},
+				{NodeID: "alpha", IP: netip.MustParseAddr("198.18.0.1"), Healthy: false},
+				{NodeID: "beta", IP: netip.MustParseAddr("198.18.0.2"), Healthy: true},
 			},
 		}
 		a := newOverlayControllerRESTAdapter(ctrl)
@@ -154,8 +154,8 @@ func TestOverlayRESTAdapter_GetVTEP(t *testing.T) {
 		if v.NodeID != "beta" {
 			t.Errorf("expected NodeID=beta, got %q", v.NodeID)
 		}
-		if v.IP != "10.0.0.2" {
-			t.Errorf("expected IP=10.0.0.2, got %q", v.IP)
+		if v.IP != "198.18.0.2" {
+			t.Errorf("expected IP=198.18.0.2, got %q", v.IP)
 		}
 	})
 
@@ -364,8 +364,8 @@ func TestOverlayRESTAdapter_ListTunnels(t *testing.T) {
 				Tunnels: []overlay.TunnelInfo{
 					{
 						ID:         "tun-1",
-						LocalVTEP:  netip.MustParseAddr("10.0.0.1"),
-						RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+						LocalVTEP:  netip.MustParseAddr("198.18.0.1"),
+						RemoteVTEP: netip.MustParseAddr("198.18.0.2"),
 						VNI:        100,
 						BytesTx:    8192,
 						BytesRx:    4096,
@@ -444,7 +444,7 @@ func TestOverlayRESTAdapter_ListRemoteMACs(t *testing.T) {
 			macs: []overlay.RemoteMACEntry{
 				{
 					VNI:        100,
-					RemoteVTEP: netip.MustParseAddr("10.0.0.5"),
+					RemoteVTEP: netip.MustParseAddr("198.18.0.5"),
 					LearnedAt:  time.Now(),
 				},
 			},

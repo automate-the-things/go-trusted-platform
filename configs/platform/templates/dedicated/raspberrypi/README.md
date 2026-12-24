@@ -28,12 +28,12 @@ prerequisites (SLB9670 TPM HAT, serial console) are those of
 
 | Role | Template | Status |
 |---|---|---|
-| compute | `rpi4/compute.yaml` | Builds; loads and validates against the reference network; no hardware run yet |
-| compute | `rpi5/compute.yaml` | **Experimental**: builds, loads and validates; TPM, console and Ethernet unvalidated on a Pi 5 ([below](#raspberry-pi-5-experimental)) |
-| control-plane | `cm4/control-plane.yaml` | Builds; loads and validates against the reference network; standalone, no hardware run yet ([below](#control-plane)) |
+| compute | `rpi4/compute.yaml` | Loads and validates against the reference network; not validated on hardware |
+| compute | `rpi5/compute.yaml` | **Experimental**: loads and validates; TPM, console and Ethernet unvalidated on a Pi 5 ([below](#raspberry-pi-5-experimental)) |
+| control-plane | `cm4/control-plane.yaml` | Loads and validates against the reference network; standalone; not validated on hardware ([below](#control-plane)) |
 | control-plane | `rpi4/control-plane.yaml` | As `cm4`, for a Pi 4 Model B |
-| control-plane | `rpi5/control-plane.yaml` | **Experimental**: as `rpi4`, for a Pi 5; builds, loads and validates; TPM, console and Ethernet unvalidated on a Pi 5 ([below](#raspberry-pi-5-experimental)) |
-| gateway | `rpi4/gateway.yaml` (+ `rpi4/gatewayd.yaml`) | Builds; loads and validates against the reference network; one WAN uplink; NAT64 ships commented out as on the x10; no hardware run yet ([below](#gateway)) |
+| control-plane | `rpi5/control-plane.yaml` | **Experimental**: as `rpi4`, for a Pi 5; loads and validates; TPM, console and Ethernet unvalidated on a Pi 5 ([below](#raspberry-pi-5-experimental)) |
+| gateway | `rpi4/gateway.yaml` (+ `rpi4/gatewayd.yaml`) | Loads and validates against the reference network; one WAN uplink; NAT64 ships commented out as on the x10; not validated on hardware ([below](#gateway)) |
 
 The Pi 3 Model B+ has no template: `--model rpi3b+ --role compute` is refused,
 because the compute default VM does not fit in its 1 GB
@@ -169,15 +169,15 @@ defaults to `aarch64`, so the template needs no compute keys for it. Each VM:
 
 Every default can be overridden under `compute:`. The keys and defaults are in
 [docs/compute/engineering.md §4](../../../../../docs/compute/engineering.md#4-configuration).
-The package names have not yet been checked against an Alpine 3.22 APKINDEX.
 
 ## Raspberry Pi 5 (experimental)
 
 `rpi5/compute.yaml` is `rpi4/compute.yaml` with the Pi 5's name in
 `hardware-model` and `tpm.idevid.model`, the serial `rpi5-compute-01`, and
 comments on what is unvalidated. It does not carry the compute VM packages.
-Every other row of the x10 table above is the same. The image builder knows the board (`pkg/diskimage/rpi`, model `rpi5`:
-`bcm2712-rpi-5-b.dtb`, `Experimental`).
+Every other row of the x10 table above is the same. The image builder knows the
+board (`pkg/diskimage/rpi`, model `rpi5`: `bcm2712-rpi-5-b.dtb`,
+`Experimental`).
 
 `rpi5/control-plane.yaml` is `rpi4/control-plane.yaml` with the same board
 changes: `hardware-model` and `tpm.idevid.model` `Raspberry Pi 5`, the serial
@@ -202,9 +202,7 @@ What is unvalidated — no Pi 5 has booted the image:
   `configs/tpm-soft-spi.dts`), and its README states the Pi 5 is unvalidated
   there. If U-Boot cannot reach the TPM it measures nothing into PCRs 0, 4
   and 7, and the EFI stub's PCR 9 goes through U-Boot's TCG2 too, so
-  `seal-pcrs: [0, 4, 7, 9]` cannot seal. Making it work is a U-Boot change
-  (an RP1 GPIO path, or another TPM transport) and a hardware run; the
-  template does not paper over it.
+  `seal-pcrs: [0, 4, 7, 9]` cannot seal.
 - **The serial console.** The Pi 5 firmware and U-Boot log to the dedicated
   debug-UART connector, and GPIO 14/15 is an RP1 UART. The `pkg/quirks`
   Raspberry Pi entry (`console=ttyAMA0,115200 console=tty1`) is the Pi 4's;
@@ -216,35 +214,36 @@ What is unvalidated — no Pi 5 has booted the image:
 
 ## Raspberry Pi 3 Model B+
 
-The 3B+ would be a standalone compute node only if its 1 GB proves enough.
-It does not: a compute node must hold at least one VM of the compute default
-size, `default_memory` 4096 MB
+The 3B+ has 1 GB of RAM, which is not enough for a compute node: it must hold
+at least one VM of the compute default
+size, `defaultmemory` 4096 MB
 ([docs/compute/engineering.md §4](../../../../../docs/compute/engineering.md#4-configuration)),
 and a 3B+ template would be `rpi4/compute.yaml` with the 3B+'s names, which
 sets no VM size of its own. 4096 MB is four times the board's whole RAM,
-before the kernel, platformd, the vTPM and QEMU take any of it, so no boot
-measurement can change the answer and none was run. No `rpi3b+/compute.yaml`
+before the kernel, platformd, the vTPM and QEMU take any of it. No `rpi3b+/compute.yaml`
 ships, and `platformctl diskimage create --target rpi --model rpi3b+ --role
 compute` is refused (`ErrRoleTemplate`). The image builder still knows the
 `rpi3b+` model for the single-node image.
 
-`TestRaspberryPi3BPlus_NoComputeTemplate` (`pkg/app`) holds the decision: it
+`TestRaspberryPi3BPlus_NoComputeTemplate` (`pkg/app`) guards this: it
 fails when the default VM fits in 1 GB, when `rpi4/compute.yaml` sets its own
-`default_memory`, or when a 3B+ compute template is added while the default
-does not fit. A 3B+ compute template with a smaller VM size of its own is a
-new decision, not this one.
+`defaultmemory`, or when a 3B+ compute template is added while the default
+does not fit.
 
-## Boot and where diskless-nbd slots in
+## Boot, and the diskless-nbd root
 
 The node boots from its SD card: Pi firmware → U-Boot → signed UKI →
-`platform-initrd` → LUKS root sealed to the TPM. It does not depend on the
-diskless NBD root (#689). When the installer target `nbd` lands, a diskless
-Pi compute node keeps this template's role, network and identity and changes
-only its root: `boot_model: diskless-nbd` in `bootstrap.yaml`, the export on
-the provisioning segment (VLAN 1805), LUKS + TPM on the NBD device instead of
-`/dev/mmcblk0`. That model is specified in
+`platform-initrd` → LUKS root sealed to the TPM.
+
+A Pi compute node can also keep this template's role, network and identity and
+change only its root: `boot_model: diskless-nbd` in `bootstrap.yaml` puts LUKS
+and the TPM seal on an NBD device exported by the boot server instead of
+`/dev/mmcblk0`. The node side is built (the `nbd` build tag, on by default):
+installing onto the export, attaching it over the WireGuard overlay and booting
+the installed UKI. The boot server's listener does not serve plain NBD on the
+overlay address yet. The model is described in
 [docs/installer/architecture.md, "Diskless over NBD"](../../../../../docs/installer/architecture.md)
-and its node-side status in
+and the node side in
 [docs/installer/engineering.md](../../../../../docs/installer/engineering.md)
 (`diskless-nbd` node side).
 
@@ -282,7 +281,7 @@ the x10 file's `nat64:` example commented out. Enabling it is the operator step
 described in [docs/gateway/user.md](../../../../../docs/gateway/user.md).
 Everything else (`network.role: gateway`, the zone addresses `.2`, the
 `platform-vrf` address, the SDN, ACME and control-plane reporter sections) is
-the x10 gateway unchanged. There has been no hardware run yet.
+the x10 gateway unchanged.
 
 Reflashing: the image sets `factory-reset-on-firstboot: true`, and on an SD
 card image the trigger is the image, not the board. Flashing it onto a Pi that
@@ -304,7 +303,7 @@ for a Pi 4 Model B, and `rpi5/control-plane.yaml` for a Pi 5
 | zone addresses | `198.18.1.10/24` fabric, `198.18.6.10/24` control-plane on the bond | the same two as 802.1Q interfaces `zone1801`, `zone1806` on `eth0` |
 | `uki` paths, `install-target`, `boot.firmware` | `-lts`, ISO install, UEFI | `-rpi`, `image`, `uboot` |
 | `hardware-manufacturer` / `hardware-model` | unset | `Raspberry Pi` / `Raspberry Pi Compute Module 4` or `Raspberry Pi 4 Model B` |
-| `seal-pcrs` | `[7, 9]` | `[0, 4, 7, 9]` |
+| `seal-pcrs` | `[0, 7, 9]` | `[0, 4, 7, 9]` |
 | `tpm.device` | `/dev/tpmrm0` | `/dev/tpmrm0`, the SLB9670 on SPI0 CE1; fails closed if absent |
 | `tpm.idevid` model / serial | `SuperMicro X10` / `sm-cp-01` | the board name / `cm4-cp-01`, `rpi4-cp-01` or `rpi5-cp-01`; override with `/proc/cpuinfo`'s serial |
 
@@ -322,9 +321,8 @@ Prerequisites:
   The IDevID, the CA's TPM keys and the LUKS seal live in it, and
   `tpm.device: /dev/tpmrm0` names the hardware TPM explicitly, which never
   falls back to a software TPM.
-- **Memory.** The templates are sized for **8 GB of RAM**. That is the owner's
-  stated figure, not a measurement: confirm it from `/proc/meminfo` at the
-  first ssh.
+- **Memory.** The templates are sized for **8 GB of RAM**. That figure is not
+  measured.
 - **A CM4 that boots its SD slot**: a CM4 Lite, on a carrier with an SD slot.
   An eMMC CM4 boots its eMMC. The SD image steps are in
   [docs/factory-image/user.md, "CM4 SD card"](../../../../../docs/factory-image/user.md#cm4-sd-card).
@@ -349,26 +347,26 @@ never builds it. It sets `network.role: null`, deletes `platform-vrf`, empties
 `vlans`, makes `eth0` static and points `dns.nameservers` at `192.0.2.10`.
 `role: null` is needed because a control-plane role permits addresses in the
 fabric, hypervisor, storage and control-plane zones only and requires a fabric
-address (`pkg/installer/network_role.go`); `192.0.2.10` is in provisioning. The
-role rule is unchanged. A null role costs the host hardening described for the
+address (`pkg/installer/network_role.go`); `192.0.2.10` is in provisioning. A null role costs the host hardening described for the
 [flat DHCP override](#a-pi-on-a-flat-dhcp-network): no forward-drop nftables,
 no forwarding sysctl, and a non-fatal network failure at install.
 `pkg/cli/commands/diskimage/desk_overrides_test.go` loads the merged result
 through the host-network check platformd runs at startup and renders it.
 
-What the desk control plane does without a gateway (lines of
+What the desk control plane does without a gateway (keys of
 `cm4/control-plane.yaml`):
 
-- **Its own, and unaffected:** the CA (`certificate-authority`, :905) and its
-  ACME server (internal webservice, :1188; the client directory
-  `cp.example.internal:9443`, :594); internal DNS on port 9053 (:426); NTP
-  serving, which allows `192.0.2.0/24` (:537) under the NTS name
-  `cp.example.internal` (:581); the QuicBaaS store (:690).
-- **Lost — the route out:** the public DNS forwarders `1.1.1.1` and `8.8.8.8`
-  (:363-364) and the resolver fallback (:314-315); the preferred NTP upstream
-  `198.18.6.1` (:510), which is the gateway's control-plane address and is not on
-  the desk; `pool.ntp.org` (:516); the BMC at `198.51.100.148` (:677).
-- **NTP warns and carries on:** the startup gate blocks for 120 s (:523-524),
-  then `on-timeout: warn-and-continue` (:528) boots the node flagged
-  time-unsynced in health; `orphan-fallback: true` (:531) keeps it serving its
-  own clock to the desk.
+- **Its own, and unaffected:** the CA (`certificate-authority`) and its ACME
+  server (the `internal` webservice; `acme.client.directory` points at
+  `cp.example.internal:9443`); internal DNS on port 9053 (`dns.internal.port`);
+  NTP serving, which allows `192.0.2.0/24` (`ntp.serve.listen-networks`) under
+  the NTS name `cp.example.internal` (`ntp.serve.nts.server-names`); the
+  QuicBaaS store (`quicbaas`).
+- **Lost, because there is no route out:** the public DNS forwarders `1.1.1.1`
+  and `8.8.8.8` and the resolver fallback (`dns.resolver.fallback`); the
+  preferred NTP upstream `198.18.6.1`, which is the gateway's control-plane
+  address, and `pool.ntp.org` (`ntp.consume.upstream`); the BMC address
+  `198.51.100.148` (`bmc.address`).
+- **NTP warns and carries on:** the startup gate blocks for 120 s, then
+  `on-timeout: warn-and-continue` boots the node flagged time-unsynced in
+  health; `orphan-fallback: true` keeps it serving its own clock to the desk.
