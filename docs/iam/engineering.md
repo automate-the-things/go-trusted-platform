@@ -1,169 +1,184 @@
 # IAM (re-export frontage) — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/webservice/v1/rest/iam/`, `pkg/api/daemon/iam_*`, `pkg/cli/commands/iam/`, `pkg/auth/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/webservice/v1/rest/iam/`, `pkg/api/daemon/iam_*`, `pkg/api/grpc/proto/iam.proto`, `pkg/api/quic/iam_handlers.go`, `pkg/api/mcp/iam_tools.go`, `pkg/cli/commands/iam/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
-> [api.md](api.md).
+> [api.md](api.md). Settings: [configuration.md](configuration.md).
 
 ---
 
 ## 1. There is no `pkg/iam` in this repository
 
-Verified 2026-08-18. Identity and access management belongs to the stack —
-go-qrdb owns the identity model and the single RBAC decision point, go-quicbaas
-composes IAM/OIDC — and this repository re-exports it as the platform product's
-IAM surface (docs/00 L5).
-
-`pkg/webservice/v1/rest/iam/doc.go` states the design in its own words: the
-package *"serves as a protocol adapter that translates REST requests to gRPC
-calls against the underlying QuicBaaS IAM service."*
+go-qrdb owns the identity model and the single RBAC decision point; go-quicbaas
+composes IAM and OIDC. This repository re-exports them as the platform's IAM
+surface, through the go-quicbaas SDK's IAM client (`sdk/go/client/iam`).
 
 What is local:
 
 | Location | Role |
 |---|---|
-| `pkg/webservice/v1/rest/iam/` | REST adapter — `handlers.go`, `router.go`, `types.go`, `errors.go`, `adapter.go`, `adapter_helpers.go`, `mirror.go` |
-| `pkg/api/daemon/iam_service.go`, `iam_grpc_service.go` | Service and gRPC wiring |
-| `pkg/api/daemon/iam_service_stub.go` | The stub used when IAM is not wired |
+| `pkg/webservice/v1/rest/iam/` | REST: `router.go` (routes), `handlers.go`, `types.go`, `errors.go`; `adapter.go`, `adapter_helpers.go`, `adapter_support.go` and `adapter_unimplemented.go` (SDK adapter and the backend operations it reports as refused); `role_ids.go` (role references); `workspace_roles.go`; `proto.go`; `mirror.go` (user mirror) |
+| `pkg/api/daemon/iam_service.go`, `iam_grpc_service.go`, `iam_token_service.go`, `iam_tenant_authz.go` | IAM service, `PlatformIAMService` implementation, token verification, tenant binding |
+| `pkg/api/daemon/iam_rest.go`, `iam_rest_adapter.go` | Wiring of the REST routes in the daemon |
+| `pkg/api/daemon/iam_service_stub.go` | Stands in for `iam_service.go` in a build without the `iam` tag |
 | `pkg/api/daemon/iam_health_checker.go` | Health |
-| `pkg/api/grpc/iam_service.go`, `iam_types.go` | gRPC `PlatformIAMService` |
-| `pkg/api/quic/iam_handlers.go`, `pkg/api/daemon/quic_iam.go` | QUIC |
+| `pkg/api/grpc/iam_service.go`, `iam_types.go`, `pkg/api/grpc/proto/iam.proto` | gRPC contract |
+| `pkg/api/quic/iam_handlers.go`, `pkg/api/daemon/quic_iam.go`, `quic_iam_category.go`, `quic_iam_authorizer.go` | QUIC |
+| `pkg/api/mcp/iam_tools.go` | MCP tools |
 | `pkg/cli/commands/iam/` | CLI |
-| `pkg/auth/` | **Not IAM** — `mtls.go`, `validator.go`, `interface.go`: transport-level authentication |
+| `pkg/platform/service/tenant_user.go`, `iam_user_reconcile.go` | Registration mirror and startup repair |
 
-**`pkg/auth/` is authentication at the transport, not IAM.** mTLS and token
-validation. Do not extend it into an authorization engine — the platform is a
-broker-token *validator*, not a token-authorization decision point.
+`pkg/auth/` is transport authentication, not IAM. Do not extend it into an
+authorization engine: the platform validates broker tokens and decides nothing
+([auth engineering](../auth/engineering.md)).
 
 ## 2. The user mirror — where two identity stores meet
 
-`pkg/webservice/v1/rest/iam/mirror.go` defines `QuicBaaSUserMirror`, and its doc
-comment is the clearest statement of a real structural fact:
+`QuicBaaSUserMirror` (`pkg/webservice/v1/rest/iam/mirror.go`) copies a platform
+user into the stack's IAM tenant, so that `/api/v1/iam/users` shows it.
 
-> *"Used by the WebAuthn registration flow to mirror a newly-created platform
-> user into the QuicBaaS IAM tenant so `/api/v1/iam/users` surfaces them."*
+- `NewQuicBaaSUserMirror(client IAMClient)` must get the same `IAMClient` as the
+  REST IAM router. With different clients the two surfaces diverge and nothing
+  detects it.
+- The `IAMUserMirror` interface lives in `pkg/platform/service` and its
+  implementation in the REST package, so the service layer does not import the
+  REST layer.
 
-So a platform user created through WebAuthn registration is **copied** into the
-stack's IAM tenant. That is a synchronisation point, and synchronisation points
-drift:
-
-- `NewQuicBaaSUserMirror(client IAMClient)` — its doc says *"Pass the same
-  IAMClient the REST IAM router uses so both surfaces speak to the same tenant
-  store."* If they are given different clients, the two surfaces diverge and
-  nothing detects it.
-- The `IAMUserMirror` interface lives in the **service** package while the
-  implementation lives in the **REST** package, deliberately, so the service
-  layer does not import the REST layer.
-
-**A user that exists in one store and not the other is the failure mode to look
-for** when "the user was created but does not appear in `/api/v1/iam/users`".
-
-What keeps the two stores in step (#641; the why is in
-[architecture.md](architecture.md) §"What keeps the mirror working"):
+What keeps the two stores in step (the reasons are in
+[architecture.md](architecture.md#what-keeps-the-mirror-working)):
 
 | Guarantee | Where | Typed error |
 |---|---|---|
 | A new IAM tenant carries the built-in roles the mirror names | `tenant.Manager.CreateTenant` → `EnsureDefaultRoles` → SDK `iam.RoleClient.Reconcile` (`pkg/tenant/manager.go`) | `tenant.ErrDefaultRolesFailed`; the IAM tenant is rolled back |
-| A role named on a user (`admin`) is sent to the SDK as that role's ID, which the SDK requires | `restiam.ResolveRoleIDs` / `ResolveRoleID` (`pkg/webservice/v1/rest/iam/role_ids.go`), called by `CreateUser`, `AssignRole` and `RevokeRole` on `QuicBaaSIAMAdapter` (REST and the mirror) and on `IAMGRPCService` (CLI, Unix, gRPC, QUIC, MCP) | `restiam.ErrRoleNotFound` (gRPC `NotFound`, REST 404), `restiam.ErrRoleListFailed`, `restiam.ErrMissingRole`; nothing is written |
-| `update --roles` replaces the user's roles (the SDK update carries none) | `restiam.SetUserRoles`, called before the field update by `IAMHandlers.UpdateUser` (through `QuicBaaSIAMAdapter.SetUserRoles`) and `IAMGRPCService.UpdateUser` | resolution errors as above, nothing written; `restiam.ErrUserRolesSyncFailed` for a failed assign or revoke, roles assigned first |
-| A registered tenant owner is in the IAM tenant | `TenantUserService.RegisterNewUser` (`pkg/platform/service/tenant_user.go`) mirrors the owner with `iamMirrorRoles` (`admin`) | `service.ErrIAMMirrorFailed`; the platform user and the tenant are deleted |
-| A platform user missing from its IAM tenant is mirrored once | `service.IAMUserReconciler.Reconcile` (`pkg/platform/service/iam_user_reconcile.go`), started in the background by `HandlerRegistry.startIAMUserReconcile` (`pkg/webservice/v1/registry.go`); membership is read through `QuicBaaSUserMirror.MirroredEmails` and compared by lower-cased email | `service.ErrIAMReconcileFailed` only when the platform user store cannot be read; per-user and per-tenant failures are logged with `user_id` and counted in `IAMUserReconcileReport.Failed` |
+| A role named on a user is sent to the SDK as that role's ID | `restiam.ResolveRoleIDs` / `ResolveRoleID` (`role_ids.go`), called by `CreateUser`, `AssignRole` and `RevokeRole` on `QuicBaaSIAMAdapter` and on `IAMGRPCService` | `restiam.ErrRoleNotFound` (gRPC `NotFound`, REST 404), `restiam.ErrRoleListFailed`, `restiam.ErrMissingRole`; nothing is written |
+| A user update that names roles replaces the user's roles | `restiam.SetUserRoles`, called before the field update by `IAMHandlers.UpdateUser` (through `QuicBaaSIAMAdapter.SetUserRoles`) and `IAMGRPCService.UpdateUser` | resolution errors as above, nothing written; `restiam.ErrUserRolesSyncFailed` for a failed assign or revoke, roles assigned first |
+| A registered tenant owner is in the IAM tenant | `TenantUserService.RegisterNewUser` mirrors the owner with `iamMirrorRoles` (`admin`) | `service.ErrIAMMirrorFailed`; the platform user and the tenant are deleted |
+| A platform user missing from its IAM tenant is mirrored at startup | `service.IAMUserReconciler.Reconcile`, started in the background by `HandlerRegistry.startIAMUserReconcile` (`pkg/webservice/v1/registry.go`); membership is read through `QuicBaaSUserMirror.MirroredEmails` and compared by lower-cased email | `service.ErrIAMReconcileFailed` only when the platform user store cannot be read; per-user and per-tenant failures are logged with `user_id` and counted in `IAMUserReconcileReport.Failed` |
 
 `tenant.NewManager` refuses a config without `IAMRoleClient`
 (`ErrInvalidRequest`), so no wiring can create a tenant that cannot hold users.
 
 ## 3. Two tenant route trees
 
-`pkg/webservice/v1/rest/iam/router.go` registers a **complete second copy** of
-the user, group, role, policy and application surface under a tenant path:
+`pkg/webservice/v1/rest/iam/router.go` registers each tenant-bound capability
+twice, and both forms call the same handler:
 
-```
-/api/v1/iam/users                       /api/v1/iam/tenants/{tenant}/users
-/api/v1/iam/groups                      /api/v1/iam/tenants/{tenant}/groups
-/api/v1/iam/roles                       /api/v1/iam/tenants/{tenant}/roles
-/api/v1/iam/policies                    /api/v1/iam/tenants/{tenant}/policies
-/api/v1/iam/apps                        /api/v1/iam/tenants/{tenant}/apps
-```
+| Capability | Tenant from the session | Tenant in the path |
+|---|---|---|
+| Users | `/api/v1/iam/users` | `/api/v1/iam/tenants/{tenant}/users` |
+| Groups | `/api/v1/iam/groups` | `/api/v1/iam/tenants/{tenant}/groups` |
+| Roles | `/api/v1/iam/roles` | `/api/v1/iam/tenants/{tenant}/roles` |
+| Policies | `/api/v1/iam/policies` | `/api/v1/iam/tenants/{tenant}/policies` |
+| Applications | `/api/v1/iam/apps` | `/api/v1/iam/tenants/{tenant}/apps` |
+| Permission check | `/api/v1/iam/permissions/check` | `/api/v1/iam/tenants/{tenant}/permissions/check` |
 
-Both trees dispatch to the **same handler functions** (`r.handlers.CreateUser`
-and so on). The tenant-scoped form carries the tenant in the path; the
-unscoped form gets it from somewhere else — context, token, or a default.
+The routes with their methods are in [api.md](api.md) §2 to §6.
 
-**Which tenant an unscoped call operates on is not visible from the route.** For
-anything multi-tenant, use the `/tenants/{tenant}/...` form so the target is
-explicit.
+An unscoped route works on the tenant of the verified session. It may name that
+tenant in the `tenant_id` query; `RequireOwnTenant` refuses any other tenant
+with 403, in the query and in the path. Use the path form when the target
+should be visible in the request.
 
-Separately, `/api/v1/iam/tenants` **creates a tenant** — and that is not the
-same operation as `POST /api/v1/tenants`, which allocates a VLAN, a bridge, a
-keyspace and a DEK ([`docs/tenant/`](../tenant/)). Two routes, one word, two
-meanings. Raised as an owner question.
+`/api/v1/iam/tenants` and `/api/v1/iam/tenants/{tenant}` manage the IAM tenant
+records and are open to the system tenant only. They are not
+`POST /api/v1/tenants`, which creates a platform tenant with its VLAN, bridge,
+keyspace and data encryption key ([`docs/tenant/`](../tenant/)).
 
 ## 4. Exported surface
 
-- **gRPC** `PlatformIAMService` — **41 RPCs**, the largest service in the
-  platform (`pkg/api/grpc/proto/iam.proto`).
-- **REST** — the two trees above, ~44 routes.
-- **QUIC** — user `0xA9`–`0xAD`, role `0xB5`–`0xBA`, group `0xBB`–`0xBF`,
-  extended `0xF6`–`0xFB`.
-- **MCP** — 25 `iam_*` tools.
-- **CLI** — `platformctl iam` with `user`, `group`, `role`, `policy`, `app`.
-- **SDK** — `sdk/go/services/iam`.
+| Surface | What it carries |
+|---|---|
+| gRPC | `PlatformIAMService`, 41 RPCs (`pkg/api/grpc/proto/iam.proto`) |
+| REST | the two route trees of §3 and the tenant records |
+| QUIC | users `0xA9`–`0xAD`, roles `0xB5`–`0xBA`, groups `0xBB`–`0xBF`, `0xF6`–`0xFB`, and the category `OpIAMCategory` `0x51` for tenant records, group update and role update ([api.md](api.md) §5a) |
+| MCP | 28 `iam_*` tools; `iam_authenticate`, `iam_create_token` and `iam_revoke_token` refuse every caller |
+| CLI | `platformctl iam` with `user`, `group`, `role`, `tenant`, `policy`, `app` |
+| SDK | `sdk/go/services/iam` |
 
-## 5. Two unimplemented CLI verbs
+Policies and applications have no QUIC opcode and no MCP tool.
 
-`pkg/cli/commands/iam/group*.go` marks two verbs "(not yet implemented)":
+## 5. Operations that are accepted and refused
 
-- `platformctl iam group add-member <tenant-id> <group-id> <user-id>`
-- `platformctl iam group remove-member <tenant-id> <group-id> <user-id>`
+**Two CLI stubs.** `iam group add-member` and `iam group remove-member` return
+`ErrGroupMembershipNotImplemented` without calling the daemon.
 
-**Group membership cannot be changed from the CLI.** The REST routes exist
-(`POST`/`DELETE /api/v1/iam/groups/{id}/members/{user}` and the tenant-scoped
-form), as do `iam_add_group_member` and `iam_remove_group_member` on MCP. Use
-those.
+**Policy creation and policy test over gRPC.** The SDK requires a policy's rules
+as structured values and a policy test's policy name.
+`IAMGRPCService.CreatePolicy` sends only the YAML document and
+`IAMGRPCService.TestPolicy` sends no policy name, so the SDK refuses both as
+invalid input. That covers gRPC, Unix and the CLI. The REST adapter sends both:
+it parses the rules (`parsePolicyRulesFromYAML`) and takes `policy_name`.
 
-Every other IAM CLI verb is implemented.
+**The embedded backend.** Its SDK transport registers no handler for these
+operations, so they are refused on every transport. The web REST API answers
+501. gRPC answers `Internal` with the backend's text
+(`UNIMPLEMENTED: embedded: unknown method: ...`), because `wrapError` does not
+classify `embedded.UnknownMethodError`.
+
+| Object | Refused on the embedded backend |
+|---|---|
+| User | assign role, revoke role, an update that changes roles |
+| Group | add member, remove member, list members |
+| Policy | update, validate, test |
+| Application | update, rotate secret |
+| Permission | check: the embedded transport has no policy enforcement point. It refuses the call and never answers allow |
+
+The REST routes report the support of the backend
+(`IAMRouter.backendOp`, `adapter_support.go`).
+
+**Fields without effect.** `IAMGRPCService.UpdateUser` does not read `groups`.
+`CreateTenant` and `UpdateTenant` do not forward `max_users`, and the embedded
+backend stores no tenant settings, so `mfa_required` is lost there too. The
+embedded backend also ignores `attributes` in a user update.
+`RegisterApp` and `UpdateApp` do not forward `resource_prefix`.
 
 ## 6. Invariants
 
 1. **The platform validates tokens; it does not decide authorization.** RBAC
    decisions belong to go-qrdb through the stack. `pkg/auth` validates; it does
    not adjudicate.
-2. **Policy validation is a separate operation from policy creation.**
-   `ValidatePolicy` and `TestPolicy` exist as their own routes and CLI verbs so
-   a policy can be checked before it is applied — and `TestPolicy` evaluates it
-   against a concrete request.
-3. **Application secrets are rotated, not read.** `RotateAppSecret` /
-   `rotate-secret` exists; there is no "get secret".
-4. **CLI verbs are tenant-explicit.** `iam user get <tenant-id> <user-id>` takes
-   the tenant as a positional argument. That is the CLI making the ambiguity in
-   §3 impossible.
+2. **Validation, test and creation of a policy are separate operations.**
+   `ValidatePolicy` checks a document and stores nothing. `TestPolicy`
+   evaluates one request against a stored policy, not against a draft.
+3. **Application secrets are never read.** A backend returns a secret at
+   registration or rotation; there is no "get secret".
+4. **CLI verbs are tenant-explicit.** Every tenant-bound verb takes the tenant
+   as a positional argument or as `--tenant`.
+5. **No emulation.** An operation the backend refuses is refused to the caller.
 
-## 7. Test strategy
+## 7. Errors
+
+| Error | Meaning |
+|---|---|
+| `ErrIAMServiceNotAvailable` | The daemon has no IAM client. gRPC and MCP answer `FailedPrecondition`, QUIC `StatusUnavailable` |
+| `ErrIAMMissingParameter` | A required request field is empty (`InvalidArgument`) |
+| `ErrIAMTenantForbidden` | The caller is bound to a different tenant |
+| `restiam.ErrRoleNotFound`, `ErrRoleListFailed`, `ErrUserRolesSyncFailed` | Role references (§2) |
+| `restiam.ErrInvalidPolicySpec` | The REST adapter cannot carry the policy document |
+| `restiam.ErrPEPClientMissing` | REST permission check without a policy enforcement point (503) |
+
+`IAMGRPCService.wrapError` maps the SDK's error codes to gRPC codes; an error
+without a known code is `Internal`. The REST
+status table is in [api.md](api.md) §9.
+
+## 8. Test strategy
 
 | Layer | Location | Covers |
 |---|---|---|
-| Unit | `pkg/webservice/v1/rest/iam/*_test.go`, `pkg/api/daemon/iam_*_test.go`, `pkg/cli/commands/iam/*_test.go` | Adapter translation, route registration, handler behaviour; `TestSDKQUIC_IAMGetUnknownUser` sends a GetUser through the SDK's QUIC transport to a loopback server, across the ALPN handshake and the framing, and gets NotFound on the response frame |
-| Integration | `test/integration/iam/` | Against a running daemon and a real IAM backend |
+| Unit | `pkg/webservice/v1/rest/iam/*_test.go`, `pkg/api/daemon/iam_*_test.go`, `pkg/cli/commands/iam/*_test.go` | Adapter translation, route registration, handler behaviour. `TestSDKQUIC_IAMGetUnknownUser` sends a GetUser through the SDK's QUIC transport to a loopback server and gets NotFound |
+| Integration | `test/integration/iam/` | A running daemon with a real IAM backend |
 
-`iam_service_stub.go` is what the daemon uses when IAM is not wired — the
-fixture that lets other subsystems be tested without an IAM backend.
+## 9. Observability
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide.
+`IAMServiceHealthChecker` registers in the daemon's health registry as `iam` and
+reports unhealthy when the service is not running. Failed operations are logged
+by `IAMGRPCService` with the tenant ID. Never log tokens, passwords or
+application secrets; the output of `rotate-secret` is a credential.
 
-## 8. Observability
+## 10. Related
 
-`iam_health_checker.go` reports IAM health. Authentication and authorization
-outcomes are audit events; **tokens, secrets and application client secrets must
-never be logged**, and `rotate-secret` output in particular is a credential.
-
-## 9. Related
-
-- [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
-- [`docs/tenant/`](../tenant/) — platform tenancy, which is a different thing
-  from IAM's tenant scoping
-- [`docs/ca/`](../ca/) · [`docs/kms/`](../kms/) — the other stack re-export
-  frontages
-- Deep dives carried over and not re-verified in this pass:
-  [`docs/auth/`](../auth/) — invitation flow, OAuth2 architecture, quicbaas IAM
+- [architecture.md](architecture.md) · [api.md](api.md) ·
+  [configuration.md](configuration.md) · [cli.md](cli.md) · [user.md](user.md)
+- [`docs/tenant/`](../tenant/) — platform tenancy
+- [`docs/auth/`](../auth/) — transport authentication, login and sessions
+- [`docs/ca/`](../ca/) · [`docs/kms/`](../kms/) — the other stack re-exports
