@@ -154,6 +154,9 @@ type exportSink struct {
 	// chown is os.Chown, a field so a test can stand in for a caller that may
 	// not give the archive the owner of the file it replaces.
 	chown func(name string, uid, gid int) error
+	// copyACL is copyAccessACL, a field so a test can stand in for an ACL
+	// that cannot be read or set.
+	copyACL func(from, to string) error
 }
 
 // exportTarget is where an export goes, as findExportTarget found it.
@@ -204,7 +207,14 @@ func openExportSink(target exportTarget, overwrite bool) (*exportSink, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &exportSink{file: file, dest: target.path, overwrite: overwrite, link: os.Link, chown: os.Chown}, nil
+	return &exportSink{
+		file:      file,
+		dest:      target.path,
+		overwrite: overwrite,
+		link:      os.Link,
+		chown:     os.Chown,
+		copyACL:   copyAccessACL,
+	}, nil
 }
 
 // resolveDir returns the directory of path with its symbolic links followed,
@@ -286,10 +296,12 @@ func (s *exportSink) commit() (int64, error) {
 }
 
 // replace puts the closed archive at dest, over any file there. The archive
-// takes the owner, group and permission bits of the regular file it replaces;
-// a new archive keeps mode 0600. The owner and group come first, so the
-// permission bits never open the archive to another group. Where the caller
-// may not set them, the archive is written into the existing file instead.
+// takes the owner, group, access ACL and permission bits of the regular file
+// it replaces; a new archive keeps mode 0600. The owner and group come first,
+// so the permission bits never open the archive to another group, and the ACL
+// comes before the permission bits, which would bring back the users that the
+// temporary file inherited from its directory. Where the owner, group or ACL
+// cannot be set, the archive is written into the existing file instead.
 func (s *exportSink) replace() error {
 	old, err := os.Lstat(s.dest)
 	if errors.Is(err, os.ErrNotExist) {
@@ -311,6 +323,9 @@ func (s *exportSink) replace() error {
 	}
 	if err != nil {
 		return err
+	}
+	if err := s.copyACL(s.dest, s.file.Name()); err != nil {
+		return s.writeInPlace()
 	}
 	if err := os.Chmod(s.file.Name(), old.Mode().Perm()); err != nil {
 		return err
