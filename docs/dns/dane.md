@@ -1,6 +1,6 @@
 # DANE/TLSA Records
 
-> **Status: REFERENCE** · Last verified: 2026-10-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > TLSA records the platform publishes for its own certificates (RFC 6698, RFC 7671), and the `dns.dane` keys that drive them.
 
 ## Overview
@@ -43,59 +43,67 @@ Every key and its type is in [configuration.md](configuration.md#dane).
 
 ## What publishes TLSA records
 
-An operator can add a TLSA record through the API (`Service.AddRecord` takes the
-RDATA `usage selector matching-type data`, RFC 6698 §2.2). An operator adds
-one with `platformctl dns record add --type tlsa` ([cli.md](cli.md)). The platform's own TLSA
-records come from a zone's configured `tlsa:` list or from one of these paths,
-all gated on `dane.enabled`:
+An operator can add a TLSA record with
+`platformctl dns record add --type tlsa` ([cli.md](cli.md)) or through the API
+(`Service.AddRecord` takes the RDATA `usage selector matching-type data`,
+RFC 6698 §2.2). The platform's own TLSA records come from a zone's configured
+`tlsa:` list or from one of these paths, all gated on `dane.enabled`:
 
 | Trigger | Code | Records |
 |---------|------|---------|
-| Webservice certificate issued, with `auto-generate` | `publishDANETLSA`, `pkg/app/app.go:4286` | DANE-TA (usage 2) from the platform intermediate CA, or the root when there is no intermediate; plus DANE-EE (usage 3) from the leaf when `publish-dane-ee` is set |
-| Certificate issued by the platform ACME server, with `auto-generate` | `NewTLSAGenerationHook`, `pkg/webservice/v1/registry.go:678` | One record from the configured usage/selector/matching type |
-| BMC enrolled | `pkg/app/bmc_enroll.go:356` | As for a webservice certificate |
-| BMC certificate renewed | `buildBMCRenewalHooks`, `pkg/app/bmc_cert_init.go:387` | On issue: a DANE-EE record for the new certificate at `rollover-ttl` (pre-publish); once deployed: the DANE-TA (and optional DANE-EE) set, port 443, internal zone |
-| BMC removed | `pkg/app/bmc_restore.go:140` | The host's TLSA records deleted |
-| go-quicbaas SDK publisher | `pkg/storage/quicbaas/dane_publisher_adapter.go` | Records the SDK asks to publish, written through the same publisher |
+| Webservice certificate issued, with `auto-generate` | `publishDANETLSA` (`pkg/app/app.go`) | DANE-TA (usage 2) from the platform intermediate CA, or the root when there is no intermediate; plus DANE-EE (usage 3) from the leaf when `publish-dane-ee` is set |
+| Certificate issued by the platform ACME server, with `auto-generate` | `NewTLSAGenerationHook` (`pkg/webservice/v1/registry.go`) | One record for the leaf, with the configured usage |
+| BMC enrolled, when the enrollment asks for DANE publication | `App.EnrollBMC` (`pkg/app/bmc_enroll.go`) | As for a webservice certificate |
+| BMC certificate renewed | `buildBMCRenewalHooks` (`pkg/app/bmc_cert_init.go`) | On issue: a DANE-EE record for the new certificate at `rollover-ttl` (pre-publish); once deployed: the DANE-TA (and optional DANE-EE) set, port 443, internal zone |
+| Web certificate of an enrolled BMC replaced by an uploaded one | `bmcCertTrust.BeforeReplace` (`pkg/app/bmc_cert_trust.go`) | A DANE-EE record for the new certificate at `rollover-ttl`, port 443, internal zone; the replacement is aborted if this fails |
+| BMC factory certificate restored | `App.RestoreBMC` (`pkg/app/bmc_restore.go`) | The host's TLSA records deleted |
+| go-quicbaas SDK publisher | `DANEPublisherAdapter` (`pkg/storage/quicbaas/dane_publisher_adapter.go`) | Records the SDK asks to publish, written through the same publisher |
 
 The `DANEPublisher` paths (`pkg/bootstrap/dane_publisher.go`) name the record
 `_<port>._tcp.<hostname>.` with the port from `default-port` (443 when 0) and
 the hostname from the certificate CN. For webservice certificates the zone is
 the configured internal or public zone the hostname falls under, else the
 hostname's parent when such a zone exists (`resolveDANEZone`,
-`pkg/app/app.go:4370`); BMC paths use the internal zone. Selector and matching
+`pkg/app/app.go`); BMC paths use the internal zone. Selector and matching
 type come from `default-selector` and `default-matching-type`. They write
-through `Service.AddTLSARecord`, then re-sign the zone with `SaveAndSign`. Their TTL is `ttl` as configured, so `ttl: 0` publishes records
-with TTL 0.
+through `Service.AddTLSARecord`, which signs the zone when DNSSEC is enabled.
+Their TTL is `ttl` as configured, so `ttl: 0` publishes records with TTL 0.
 
-The ACME hook differs: it writes to the internal zone (the public zone when
-there is none) whatever the hostname, falls back to the first DNS SAN when the
-CN is empty, defaults `ttl` to 3600, does not re-sign, and never fails
-issuance — an error is logged and the certificate is still returned.
+The ACME hook differs. It writes to the internal zone (the public zone when
+there is none) whatever the hostname, and falls back to the first DNS SAN when
+the CN is empty. A 0 in the configuration becomes usage 3, selector 1, matching
+type 1, port 443 or TTL 3600. It always hashes the certificate's
+SubjectPublicKeyInfo with SHA-256, so keep `default-selector: 1` and
+`default-matching-type: 1` when it is in use. It never fails issuance: an error
+is logged and the certificate is still returned.
 
 ## Rollover
 
 With DANE-TA (usage 2), renewing a leaf under the same CA leaves the record
-valid; only a CA change needs a new record. For DANE-EE, the BMC renewal path
-pre-publishes the new record before the certificate is deployed, so both
-records are served for one `rollover-ttl` (RFC 7671 §8.1). Other paths have no
-pre-publish step.
+valid; only a CA change needs a new record. For DANE-EE, a BMC renewal or an
+uploaded BMC certificate publishes the new record before the certificate is
+deployed (RFC 7671 §8.1), at `rollover-ttl`, or 2 x `ttl` when that is 0. The
+webservice and ACME paths publish after issuance and have no pre-publish step.
+
+The earlier DANE-EE record is not removed when the certificate is replaced. It
+stays in the zone until it is deleted
+(`platformctl dns record`, [cli.md](cli.md)) or the BMC's factory certificate
+is restored.
 
 ## Checking a record
 
 ```bash
-# The record and its signature
-dig TLSA _443._tcp.www.example.com @127.0.0.1 -p 8053 +dnssec
+# The record
+dig TLSA _443._tcp.www.example.com @127.0.0.1 -p 8053
 
 # SHA-256 of the certificate's SPKI (selector 1, matching type 1)
 openssl x509 -in cert.pem -pubkey -noout | \
   openssl pkey -pubin -outform DER | openssl sha256
-
-# End to end against a DANE-capable client
-openssl s_client -connect www.example.com:443 -dane_tlsa_domain www.example.com
 ```
 
-The zone's TLSA records are also listed by
+The server does not attach signatures to a TLSA answer; see
+[Signatures in answers](dnssec.md#signatures-in-answers). The zone's TLSA
+records are also listed by
 `GET /api/v1/dns/zones/{zone}/records?type=TLSA` ([api.md](api.md)).
 
 ## Related Documentation
