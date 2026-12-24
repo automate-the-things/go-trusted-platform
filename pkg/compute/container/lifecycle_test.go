@@ -325,6 +325,79 @@ func testLogger() *slog.Logger {
 }
 
 // TestNewOrchestrator tests orchestrator creation.
+// A looked-up container keeps its values while Start, Stop and Wait run: run
+// with -race, this fails when one of them changes the shared container.
+func TestOrchestrator_LookupsBesideStateChanges(t *testing.T) {
+	ctx := context.Background()
+	o, err := NewOrchestrator(OrchestratorConfig{Logger: testLogger()}, WithPodmanBackend(NewMockPodmanBackend()))
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	created, err := o.Create(ctx, &OrchestratorContainerSpec{Name: "web", Image: "alpine:latest"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				found, getErr := o.Get(ctx, created.ID)
+				if getErr != nil {
+					t.Errorf("Get: %v", getErr)
+					return
+				}
+				if found.State == StateRunning && found.StartedAt.IsZero() {
+					t.Error("a running container has no start time")
+					return
+				}
+				_, _, _ = found.Pid, found.ExitCode, found.FinishedAt
+			}
+		}()
+	}
+
+	for range 100 {
+		if err := o.Start(ctx, created.ID); err != nil {
+			t.Errorf("Start: %v", err)
+			break
+		}
+		if err := o.Stop(ctx, created.ID, time.Second); err != nil {
+			t.Errorf("Stop: %v", err)
+			break
+		}
+		if _, err := o.Wait(ctx, created.ID); err != nil {
+			t.Errorf("Wait: %v", err)
+			break
+		}
+	}
+	close(done)
+	readers.Wait()
+
+	if created.State != StateCreated || !created.StartedAt.IsZero() {
+		t.Errorf("the container Create returned changed: state %s, started %s", created.State, created.StartedAt)
+	}
+}
+
+// A container that was removed while a Wait was pending stays removed.
+func TestOrchestrator_UpdateContainerDoesNotRestoreRemoved(t *testing.T) {
+	o, err := NewOrchestrator(OrchestratorConfig{Logger: testLogger()}, WithPodmanBackend(NewMockPodmanBackend()))
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	o.updateContainer("gone", func(c *Container) { c.State = StateExited })
+	if count := o.ContainerCount(); count != 0 {
+		t.Errorf("ContainerCount = %d, want 0", count)
+	}
+}
+
 func TestNewOrchestrator(t *testing.T) {
 	t.Run("valid config", func(t *testing.T) {
 		config := OrchestratorConfig{
