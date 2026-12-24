@@ -90,25 +90,31 @@ func NewTPMTokenStrategy(platform *Platform, logger *logging.Logger) *TPMTokenSt
 // the ESP or mounted: the firstboot seal has not been proven by a TPM-PCR
 // unlock yet.
 func firstbootSealPending() bool {
-	for _, p := range []string{
+	return anyMayExist(
 		filepath.Join(pcrEfiMountPoint, "tpm2", "installer.luks"),
 		"/mnt/installer/luks-key.bin",
-	} {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
-	}
-	return false
+	)
 }
 
 // upgradeSealsOnESP reports whether the insecure upgrade seals are still on
 // the mounted ESP.
 func upgradeSealsOnESP() bool { return upgradeSealsUnder(pcrEfiMountPoint) }
 
-// upgradeSealsUnder reports whether either upgrade seal file exists under root.
+// upgradeSealsUnder reports whether either upgrade seal file may exist under
+// root.
 func upgradeSealsUnder(root string) bool {
-	for _, name := range []string{pcrUpgradePublicFile, pcrUpgradePrivateFile} {
-		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+	return anyMayExist(
+		filepath.Join(root, pcrUpgradePublicFile),
+		filepath.Join(root, pcrUpgradePrivateFile),
+	)
+}
+
+// anyMayExist is false only when every path is known to be absent. A path
+// that cannot be read counts as present, so an unreadable ESP leaves the
+// unlock to TPM-PCR instead of skipping its confirmation and cleanup.
+func anyMayExist(paths ...string) bool {
+	for _, p := range paths {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			return true
 		}
 	}

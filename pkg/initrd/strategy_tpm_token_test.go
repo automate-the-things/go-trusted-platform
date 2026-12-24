@@ -376,6 +376,21 @@ func TestUpgradeSealsUnder(t *testing.T) {
 	}
 }
 
+// A seal file whose state cannot be read counts as present, so the token
+// strategy stands aside rather than skip TPM-PCR's cleanup.
+func TestUpgradeSealsUnder_UnreadableCountsAsPresent(t *testing.T) {
+	root := t.TempDir()
+	// A symlink loop makes Stat fail with an error other than "not exist",
+	// for root too.
+	loop := filepath.Join(root, "tpm2")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	if !upgradeSealsUnder(root) {
+		t.Fatal("upgradeSealsUnder = false although the seal directory is unreadable")
+	}
+}
+
 // pcrGatedUnsealer unseals only once the platform PCR carries the golden
 // measurement, as a token sealed against the runtime PCR 23 does.
 type pcrGatedUnsealer struct {
