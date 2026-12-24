@@ -1180,7 +1180,9 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 // CreateZoneFrom stores zone as a new zone. A name that is already a zone,
 // whichever tenant holds it, is refused with ErrZoneAlreadyExists and the
 // stored zone is left as it was, under whatever ID it is stored. The name is
-// compared with and without its trailing dot and in any letter case, and an
+// compared by its labels, so with and without its trailing dot, in any ASCII
+// letter case and with any octet escaped, and a name that has no labels to
+// compare is ErrParsingDomainName. An
 // ID the caller set is replaced by the name-derived one, so neither gets
 // round the check. The service's tenant and the zone's are checked before the
 // name is looked up. The name is claimed with a guarded create in the shared
@@ -1203,6 +1205,10 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 	}
 
 	name := absoluteZoneName(zone.Name)
+	key, err := zoneNameKey(name)
+	if err != nil {
+		return err
+	}
 	id := util.NewID([]byte(name))
 
 	// The claim comes before the look-up: whoever holds it is the only
@@ -1210,7 +1216,7 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 	if s.zoneClaims == nil {
 		return errZoneCreateUnguarded
 	}
-	claimed, err := s.zoneClaims.PutIfAbsent(ctx, zoneClaimKey(name), []byte(strconv.FormatUint(id, 10)))
+	claimed, err := s.zoneClaims.PutIfAbsent(ctx, zoneClaimKey(key), []byte(strconv.FormatUint(id, 10)))
 	if err != nil {
 		return &WrappedError{Msg: "failed to claim the zone name", Err: err}
 	}
@@ -1219,8 +1225,8 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 	}
 	// Only this call releases the claim it took: a delete that did so could
 	// free the name under another create.
-	err = s.saveClaimedZone(ctx, zone, name, id)
-	relErr := s.releaseZoneClaim(ctx, name)
+	err = s.saveClaimedZone(ctx, zone, key, id)
+	relErr := s.releaseZoneClaim(ctx, key)
 	if relErr == nil {
 		return err
 	}
@@ -1236,8 +1242,8 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 
 // saveClaimedZone saves zone under id, the name-derived ID, unless its name
 // is stored already: the claim tells only of creates in progress.
-func (s *Service) saveClaimedZone(ctx context.Context, zone *entities.Zone, name string, id uint64) error {
-	stored, err := s.zoneNameStored(ctx, name, id)
+func (s *Service) saveClaimedZone(ctx context.Context, zone *entities.Zone, key string, id uint64) error {
+	stored, err := s.zoneNameStored(ctx, key, id)
 	if err != nil {
 		return &WrappedError{Msg: "failed to look up zone", Err: err}
 	}
@@ -1248,10 +1254,10 @@ func (s *Service) saveClaimedZone(ctx context.Context, zone *entities.Zone, name
 	return s.Save(ctx, zone)
 }
 
-// zoneClaimKey is the store key CreateZoneFrom creates, once, to claim a
-// zone name. It is one key for every letter case of the name.
-func zoneClaimKey(name string) string {
-	return "/gtp/dns/zones/" + strconv.FormatUint(util.NewID([]byte(zoneNameKey(name))), 10) + "/name-claim"
+// zoneClaimKey is the store key a create makes, once, to claim the zone name
+// whose zoneNameKey is key.
+func zoneClaimKey(key string) string {
+	return "/gtp/dns/zones/" + strconv.FormatUint(util.NewID([]byte(key)), 10) + "/name-claim"
 }
 
 // zoneClaimReleaseTimeout bounds the release of a zone name's claim.
@@ -1259,10 +1265,10 @@ const zoneClaimReleaseTimeout = 10 * time.Second
 
 // releaseZoneClaim frees a zone name for the next create. It runs even when
 // ctx has ended, or an abandoned request would leave the name claimed.
-func (s *Service) releaseZoneClaim(ctx context.Context, name string) error {
+func (s *Service) releaseZoneClaim(ctx context.Context, key string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), zoneClaimReleaseTimeout)
 	defer cancel()
-	if err := s.zoneClaims.ReleaseGuarded(ctx, zoneClaimKey(name)); err != nil {
+	if err := s.zoneClaims.ReleaseGuarded(ctx, zoneClaimKey(key)); err != nil {
 		return &WrappedError{Msg: "failed to release the zone name", Err: err}
 	}
 	return nil
@@ -1270,16 +1276,30 @@ func (s *Service) releaseZoneClaim(ctx context.Context, name string) error {
 
 // absoluteZoneName is name with its trailing dot.
 func absoluteZoneName(name string) string {
-	if !strings.HasSuffix(name, ".") {
-		name += "."
-	}
-	return name
+	return dns.Fqdn(name)
 }
 
-// zoneNameKey is the form in which two names of one zone are equal: absolute
-// and lower case, since DNS names compare without regard to case (RFC 4343).
-func zoneNameKey(name string) string {
-	return strings.ToLower(absoluteZoneName(name))
+// maxWireName is the longest DNS name on the wire (RFC 1035 §3.1).
+const maxWireName = 255
+
+// zoneNameKey is the form in which two names of one zone are equal: the
+// absolute name's labels on the wire, where an escaped octet is the octet
+// itself, with the ASCII letters in lower case. Other octets are distinct
+// (RFC 4343 §3). A name with no such form is ErrParsingDomainName.
+func zoneNameKey(name string) (string, error) {
+	wire := make([]byte, maxWireName)
+	n, err := dns.PackDomainName(absoluteZoneName(name), wire, 0, nil, false)
+	if err != nil {
+		return "", errors.Join(ErrParsingDomainName, err)
+	}
+	wire = wire[:n]
+	for i, b := range wire {
+		// A length octet is at most 63, below every letter.
+		if 'A' <= b && b <= 'Z' {
+			wire[i] = b + 'a' - 'A'
+		}
+	}
+	return string(wire), nil
 }
 
 // isConfirmedMiss reports whether err is the store's own answer that it holds
@@ -1293,12 +1313,12 @@ func isConfirmedMiss(err error) bool {
 // zoneScanPageSize is the page size of the name scan in zoneNameStored.
 const zoneScanPageSize = 1000
 
-// zoneNameStored reports whether the zone table holds a zone of this name, in
-// any letter case, under id, the name-derived ID, or any other: a configured
+// zoneNameStored reports whether the zone table holds a zone of the name key
+// is the zoneNameKey of, under id, the name-derived ID, or any other: a configured
 // zone keeps the explicit ID its configuration gives it. It reads the table,
 // not Service.Zone: Zone checks the tenant, and another tenant's zone must be
 // refused, not missed.
-func (s *Service) zoneNameStored(ctx context.Context, name string, id uint64) (bool, error) {
+func (s *Service) zoneNameStored(ctx context.Context, key string, id uint64) (bool, error) {
 	if _, err := s.zoneDAO.Get(ctx, id); err == nil {
 		return true, nil
 	} else if !isConfirmedMiss(err) {
@@ -1308,12 +1328,12 @@ func (s *Service) zoneNameStored(ctx context.Context, name string, id uint64) (b
 	// The read above is not proof that the name is free: the store client
 	// answers a missing shard or route as a missing row. A list reports
 	// both as errors, so only a list that succeeds frees the name.
-	key := zoneNameKey(name)
 	stored := false
 	err := s.zoneDAO.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: zoneScanPageSize},
 		func(page datastore.PageResult[*entities.Zone]) error {
 			for _, zone := range page.Entities {
-				if zoneNameKey(zone.Name) == key {
+				// A stored name that does not parse is no DNS name, so not this one.
+				if zoneKey, err := zoneNameKey(zone.Name); err == nil && zoneKey == key {
 					stored = true
 					return datastore.ErrStopIteration
 				}

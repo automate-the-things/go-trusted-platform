@@ -2587,6 +2587,60 @@ func TestService_Delete_KeepsTheClaimOfACreate(t *testing.T) {
 	assert.Equal(t, "tenant-a", zone.TenantID)
 }
 
+// nameKey is the zoneNameKey of a name that has one.
+func nameKey(t *testing.T, name string) string {
+	t.Helper()
+	key, err := zoneNameKey(name)
+	require.NoError(t, err)
+	return key
+}
+
+// TestZoneNameKey: names compare by their label octets, ASCII letters in any
+// case and nothing else folded.
+func TestZoneNameKey(t *testing.T) {
+	want := nameKey(t, "example.com")
+	for _, same := range []string{"example.com.", "EXAMPLE.Com", `\101xample.com`, `\069xample.com.`, `e\xample.com`} {
+		assert.Equal(t, want, nameKey(t, same), same)
+	}
+	for _, other := range []string{`example\.com`, `example.com\.`, "example.org"} {
+		assert.NotEqual(t, want, nameKey(t, other), other)
+	}
+	assert.NotEqual(t, nameKey(t, "É.com"), nameKey(t, "é.com"), "octets outside ASCII are not folded")
+	assert.Equal(t, nameKey(t, "é.com"), nameKey(t, `\195\169.com`))
+
+	for _, bad := range []string{"a..com", strings.Repeat("a", 64) + ".com", strings.Repeat("a.", 128)} {
+		_, err := zoneNameKey(bad)
+		assert.ErrorIs(t, err, ErrParsingDomainName, bad)
+	}
+}
+
+// TestService_CreateZoneFrom_EscapedSpelling: an escaped spelling of a name
+// is the same name, to a stored zone and to a create in progress; a name that
+// differs outside ASCII is another.
+func TestService_CreateZoneFrom_EscapedSpelling(t *testing.T) {
+	ctx := context.Background()
+	const escaped = `\101xample.com`
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	first := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "tenant-a")
+	second := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "tenant-b")
+
+	zones := first.zoneDAO
+	var inProgress error
+	first.zoneDAO = &savingZoneDAO{ZoneDAO: zones, beforeSave: func() error {
+		inProgress = second.CreateZone(ctx, escaped)
+		return nil
+	}}
+	require.NoError(t, first.CreateZone(ctx, "example.com"))
+	assert.ErrorIs(t, inProgress, ErrZoneAlreadyExists)
+	first.zoneDAO = zones
+	assert.ErrorIs(t, second.CreateZone(ctx, escaped), ErrZoneAlreadyExists)
+
+	require.NoError(t, first.CreateZone(ctx, "É.com"))
+	require.NoError(t, first.CreateZone(ctx, "é.com"))
+	assert.ErrorIs(t, first.CreateZone(ctx, "a..com"), ErrParsingDomainName)
+}
+
 // TestService_CreateZoneFrom_ReleasesTheClaim: the claim lasts as long as the
 // create; after it the stored zone refuses the name. A claim that cannot be
 // released does not turn a stored zone into a failed create.
@@ -2597,14 +2651,14 @@ func TestService_CreateZoneFrom_ReleasesTheClaim(t *testing.T) {
 	svc := newCreateTestService(t, NewDatastore(storage, logging.DefaultLogger()), "platform")
 
 	require.NoError(t, svc.CreateZone(ctx, "example.com"))
-	assert.False(t, storage.HasGuarded(zoneClaimKey("example.com")))
+	assert.False(t, storage.HasGuarded(zoneClaimKey(nameKey(t, "example.com"))))
 	assert.ErrorIs(t, svc.CreateZone(ctx, "example.com"), ErrZoneAlreadyExists)
-	assert.False(t, storage.HasGuarded(zoneClaimKey("example.com")), "after a refused create")
+	assert.False(t, storage.HasGuarded(zoneClaimKey(nameKey(t, "example.com"))), "after a refused create")
 
 	storage.DeleteError = errors.New("store unavailable")
 	require.NoError(t, svc.CreateZone(ctx, "example.org"))
 	storage.DeleteError = nil
-	assert.True(t, storage.HasGuarded(zoneClaimKey("example.org")))
+	assert.True(t, storage.HasGuarded(zoneClaimKey(nameKey(t, "example.org"))))
 	_, err := svc.Zone(ctx, "example.org")
 	require.NoError(t, err)
 }

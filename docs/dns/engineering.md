@@ -200,7 +200,8 @@ that resolve to nothing.
    of a taken name is `ErrZoneAlreadyExists`, not a no-op update. Create zone
    refuses a stored name the same way, whichever tenant holds it:
    `Service.CreateZoneFrom` looks the name up in every row of the zone
-   table, in any letter case (RFC 4343), since a configured zone keeps an
+   table by its label octets, an escaped octet as the octet it stands for
+   and ASCII letters in any case (RFC 4343), since a configured zone keeps an
    explicit ID, and saves under a claim on the name, a guarded create
    (`quicbaas.GuardedCreator`) in the shared store, so of parallel creates of
    a name, in one daemon or several, one succeeds. The create that took the
