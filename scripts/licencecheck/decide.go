@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -194,6 +195,29 @@ type dependency struct {
 	Source     string
 	Use        use
 	FirstParty bool
+	// Terms are the texts in its licence files that may be terms nobody
+	// identified.
+	Terms []string
+}
+
+// maxTermsShown is how many characters of each unidentified text a report
+// line quotes.
+const maxTermsShown = 100
+
+// unidentified is the end of a report line that quotes the unidentified terms,
+// empty when there are none.
+func (d dependency) unidentified() string {
+	if len(d.Terms) == 0 {
+		return ""
+	}
+	quoted := make([]string, 0, len(d.Terms))
+	for _, t := range d.Terms {
+		if r := []rune(t); len(r) > maxTermsShown {
+			t = string(r[:maxTermsShown]) + "..."
+		}
+		quoted = append(quoted, strconv.Quote(t))
+	}
+	return ", unidentified terms: " + strings.Join(quoted, ", ")
 }
 
 // use is what a dependency is used for, the strongest use first.

@@ -32,12 +32,25 @@ var (
 		// The OpenBSD wording drops "and/or": match from "distribute".
 		"distribute this software for any purpose with or without fee is hereby granted",
 	}}
+	// The name of the Apache-2.0 or the MPL-2.0 alone may be a reference to
+	// the licence of something else: the marker is what grants its terms, the
+	// licence's own text or the notice that puts a work under it.
 	markerApache2 = marker{id: "Apache-2.0", sentences: []string{
-		"apache license version 2 0",
+		"apache license version 2 0 january 2004",
+		"each contributor hereby grants to you a perpetual worldwide non exclusive no charge royalty free irrevocable copyright license",
+	}}
+	markerApache2Notice = marker{id: "Apache-2.0", sentences: []string{
+		"licensed under the apache license version 2 0 the license",
+		"except in compliance with the license",
 	}}
 	markerMPL2 = marker{id: "MPL-2.0", sentences: []string{
 		"mozilla public license version 2 0",
+		"each contributor hereby grants you a world wide royalty free non exclusive license",
 	}}
+	markerMPL2Notice = marker{id: "MPL-2.0", sentences: []string{
+		"subject to the terms of the mozilla public license v 2 0",
+	}}
+	allowedMarkers = []marker{markerMIT, markerISC, markerApache2, markerApache2Notice, markerMPL2, markerMPL2Notice}
 	// restrictiveMarkers are the names of licences that restrict use. Their
 	// texts name or wrap a permissive licence (a change licence, the licence
 	// a condition is added to), so each name adds an id of its own, which is
@@ -126,32 +139,53 @@ func isCopyrightLine(lower string) bool {
 	return rest != "" && rest[0] >= '0' && rest[0] <= '9'
 }
 
-// detect returns every licence the text of one licence file names, sorted,
-// or [licenceUnknown] when it matches none.
-func detect(text string) []string {
+// detect returns every licence the text of one licence file grants, sorted, or
+// [licenceUnknown] when it matches none. When it matches only allowed licences
+// and has other text that may be terms, [licenceUnknown] is one of them, and
+// the second result is that text.
+func detect(text string) ([]string, []string, error) {
 	n := normalise(text)
 	var found []string
-	for _, m := range append([]marker{markerMIT, markerISC, markerApache2, markerMPL2}, restrictiveMarkers...) {
-		if m.in(n) {
+	for _, m := range allowedMarkers {
+		if m.in(n) && !slices.Contains(found, m.id) {
 			found = append(found, m.id)
 		}
 	}
+	var refused []string
 	if (marker{sentences: bsdBody}).in(n) {
 		switch {
 		case strings.Contains(n, bsdAdvertising):
-			found = append(found, "BSD-4-Clause")
+			refused = append(refused, "BSD-4-Clause")
 		case strings.Contains(n, bsdThirdClause):
 			found = append(found, "BSD-3-Clause")
 		default:
 			found = append(found, "BSD-2-Clause")
 		}
 	}
-	found = append(found, detectGNU(n, found)...)
+	refused = append(refused, detectGNU(n, found)...)
+	for _, m := range restrictiveMarkers {
+		if m.in(n) {
+			refused = append(refused, m.id)
+		}
+	}
+	found = append(found, refused...)
 	if len(found) == 0 {
-		return []string{licenceUnknown}
+		return []string{licenceUnknown}, nil, nil
+	}
+	// A licence that is refused names its own terms: say which it is, and not
+	// that its text is unknown.
+	var terms []string
+	if len(refused) == 0 {
+		var err error
+		if terms, err = unidentifiedTerms(text); err != nil {
+			return nil, nil, err
+		}
+		if len(terms) > 0 {
+			found = append(found, licenceUnknown)
+		}
 	}
 	sort.Strings(found)
-	return found
+	return found, terms, nil
 }
 
 // detectGNU finds the GNU licences. The MPL-2.0 text names the GPL, LGPL and
@@ -238,39 +272,47 @@ func isLicenceFile(name string) bool {
 	return false
 }
 
-// moduleLicence reads the licence files at the top of a module directory and
-// returns the licences they name, sorted and without repeats, and the files
-// read. A directory with no licence file gives [licenceUnknown].
-func moduleLicence(dir string) ([]string, []string, error) {
+// moduleLicences is what the licence files of a module directory say.
+type moduleLicences struct {
+	// IDs are the licences the files grant, sorted and without repeats.
+	IDs []string
+	// Files are the files read.
+	Files []string
+	// Terms are the texts in them that may be terms nobody identified.
+	Terms []string
+}
+
+// moduleLicence reads the licence files at the top of a module directory. A
+// directory with no licence file gives [licenceUnknown].
+func moduleLicence(dir string) (moduleLicences, error) {
+	var out moduleLicences
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, nil, &LicenceFileError{Path: dir, Err: err}
+		return out, &LicenceFileError{Path: dir, Err: err}
 	}
-	seen := make(map[string]bool)
-	var files []string
 	for _, e := range entries {
 		if e.IsDir() || !isLicenceFile(e.Name()) {
 			continue
 		}
-		path := filepath.Join(dir, e.Name())
-		data, err := os.ReadFile(path) //#nosec G304 -- a licence file in a module directory the go command names
+		file := filepath.Join(dir, e.Name())
+		data, err := os.ReadFile(file) //#nosec G304 -- a licence file in a module directory the go command names
 		if err != nil {
-			return nil, nil, &LicenceFileError{Path: path, Err: err}
+			return out, &LicenceFileError{Path: file, Err: err}
 		}
-		files = append(files, path)
-		for _, id := range detect(string(data)) {
-			seen[id] = true
+		ids, terms, err := detect(string(data))
+		if err != nil {
+			return out, &LicenceFileError{Path: file, Err: err}
 		}
+		out.Files = append(out.Files, file)
+		out.Terms = append(out.Terms, terms...)
+		// A known licence in one file and no match in another (a NOTICE-like
+		// COPYING, say) is still a file nobody identified: keep the unknown.
+		out.IDs = append(out.IDs, ids...)
 	}
-	if len(seen) == 0 {
-		return []string{licenceUnknown}, files, nil
+	if len(out.IDs) == 0 {
+		out.IDs = []string{licenceUnknown}
 	}
-	// A known licence in one file and no match in another (a NOTICE-like
-	// COPYING, say) is still a file nobody identified: keep the unknown.
-	ids := make([]string, 0, len(seen))
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids, files, nil
+	sort.Strings(out.IDs)
+	out.IDs = slices.Compact(out.IDs)
+	return out, nil
 }

@@ -1,0 +1,3 @@
+{"Path": "example.com/app", "Main": true}
+{"Path": "example.com/mention", "Version": "v1.0.0", "Dir": "testdata/licences/mention"}
+{"Path": "example.com/mentiontext", "Version": "v1.0.0", "Dir": "testdata/licences/mentiontext"}

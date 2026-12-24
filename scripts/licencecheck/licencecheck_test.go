@@ -136,6 +136,15 @@ func TestLicenceCheck_UnknownLicenceFails(t *testing.T) {
 
 // TestGoCommand_Packages runs the real go command, offline and with an empty
 // module cache.
+// A restrictive grant that mentions the Apache-2.0 for a part of the module is
+// not allowed, with or without the text of the Apache-2.0 after it.
+func TestLicenceCheck_MentionOfAllowedLicenceFails(t *testing.T) {
+	code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", "testdata/go/mention")
+	assert.Equal(t, exitProblems, code)
+	assert.Contains(t, stderr, "example.com/mention v1.0.0: licence unknown, from testdata/licences/mention/LICENSE, shipped")
+	assert.Contains(t, stderr, "example.com/mentiontext v1.0.0: licence Apache-2.0 AND unknown is not allowed, from testdata/licences/mentiontext/LICENSE, shipped, unidentified terms: \"example software terms you may install the software")
+}
+
 func TestGoCommand_Packages(t *testing.T) {
 	check := func(t *testing.T, goMod, source string) (int, string) {
 		t.Helper()
@@ -370,6 +379,13 @@ Exhibit A - Source Code Form License Notice
   file, You can obtain one at http://mozilla.org/MPL/2.0/.
 `
 
+// ownGrant is a restrictive grant that names no licence.
+const ownGrant = `Example Software Terms
+
+You may install the Software for internal evaluation only. You may not offer
+the Software to third parties, and production use requires a paid subscription.
+`
+
 func TestDetect(t *testing.T) {
 	read := func(file string) string {
 		data, err := os.ReadFile(file) //#nosec G304 -- a test fixture
@@ -386,7 +402,7 @@ func TestDetect(t *testing.T) {
 		"BSD-4 advertising":   {read("testdata/licences/bsd3/LICENSE") + "\nAll advertising materials mentioning features or use of this software must display", []string{"BSD-4-Clause"}},
 		"Apache-2.0":          {read("testdata/licences/apache/LICENSE.txt"), []string{"Apache-2.0"}},
 		"ISC":                 {"ISC License\n\nPermission to use, copy, modify, and/or distribute this software for any\npurpose with or without fee is hereby granted", []string{"ISC"}},
-		"MPL-2.0 names the GNU licences as secondary": {"Mozilla Public License Version 2.0\n1.12. \"Secondary License\" means either the GNU General Public License, Version 2.0, the GNU Lesser General Public License, Version 2.1, the GNU Affero General Public License", []string{"MPL-2.0"}},
+		"MPL-2.0 names the GNU licences as secondary": {read("texts/mpl-2.0.txt"), []string{"MPL-2.0"}},
 		"GPL-3.0":                       {read("testdata/licences/gpl3/COPYING"), []string{"GPL-3.0"}},
 		"GPL-2.0":                       {"GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991", []string{"GPL-2.0"}},
 		"LGPL-2.1 names the GPL":        {"GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999\n... the GNU General Public License ...", []string{"LGPL-2.1"}},
@@ -399,11 +415,11 @@ func TestDetect(t *testing.T) {
 		"BSD-3 or GPL-2.0 reports both": {"BSD 3-clause:\nRedistribution and use in source and binary forms of libx, with\nor without modification, are permitted provided that the following\nconditions are met:\n1. Redistributions of source code must retain any existing copyright\nnotice.\n3. The name of any author may not be used to endorse or promote\nproducts derived from this software.\n\nGNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\nthe GNU Lesser General Public License, version 2.1", []string{"BSD-3-Clause", "GPL-2.0"}},
 		"GPL v2.0 short form":           {"distributed under the terms of the\nGNU General Public License (v2.0 - see below)", []string{"GPL-2.0"}},
 		// A restrictive licence that names an allowed one is not the allowed one.
-		"BUSL names its change licence":     {"Business Source License 1.1\n\nParameters\n\nChange Date: 2030-01-01\nChange License: Apache License, Version 2.0\n", []string{"Apache-2.0", "BUSL-1.1"}},
+		"BUSL names its change licence":     {"Business Source License 1.1\n\nParameters\n\nChange Date: 2030-01-01\nChange License: Apache License, Version 2.0\n", []string{"BUSL-1.1"}},
 		"Commons Clause before MIT":         {"\"Commons Clause\" License Condition v1.0\n\nThe grant of rights under the License will not include the right to Sell the Software.\n\n" + read("testdata/licences/mit/LICENSE"), []string{"Commons-Clause", "MIT"}},
 		"Commons Clause before Apache-2.0":  {"\"Commons Clause\" License Condition v1.0\n\n" + read("testdata/licences/apache/LICENSE.txt"), []string{"Apache-2.0", "Commons-Clause"}},
 		"SSPL":                              {"Server Side Public License\nVERSION 1, OCTOBER 16, 2018", []string{"SSPL-1.0"}},
-		"Elastic License beside Apache-2.0": {"Source code is under the Elastic License 2.0, parts under the\nApache License, Version 2.0", []string{"Apache-2.0", "Elastic-2.0"}},
+		"Elastic License beside Apache-2.0": {"Source code is under the Elastic License 2.0, parts under the\nApache License, Version 2.0", []string{"Elastic-2.0"}},
 		// The plain MPL-2.0 text names the GNU licences and is MPL-2.0 only; a
 		// GNU text that follows it is a licence of the file.
 		"MPL-2.0 plain text":         {mplText, []string{"MPL-2.0"}},
@@ -411,24 +427,37 @@ func TestDetect(t *testing.T) {
 		"MPL-2.0 then GPL-2.0":       {mplText + "\n\t\tGNU GENERAL PUBLIC LICENSE\n\t\t   Version 2, June 1991\n", []string{"GPL-2.0", "MPL-2.0"}},
 		"MPL-2.0 then LGPL-2.1":      {mplText + "\nGNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999\n", []string{"LGPL-2.1", "MPL-2.0"}},
 		"MPL-2.0 then two GNU texts": {mplText + "\nGNU LESSER GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n\nGNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n", []string{"GPL-3.0", "LGPL-3.0", "MPL-2.0"}},
-		"no match is unknown":        {"All rights reserved. Do not copy.", []string{licenceUnknown}},
-		"empty file is unknown":      {"", []string{licenceUnknown}},
-		"copyright line not text":    {"Copyright 2021 Apache License Version 2.0 Holders Inc.", []string{licenceUnknown}},
+		// A grant that only mentions an allowed licence is not that licence, and
+		// one beside its full text or notice is still a grant nobody identified.
+		"own grant mentions Apache-2.0":     {ownGrant + "\nBundled components are under the Apache License, Version 2.0, January 2004.\n", []string{licenceUnknown}},
+		"own grant mentions MPL-2.0":        {ownGrant + "\nBundled components are under the Mozilla Public License Version 2.0.\n", []string{licenceUnknown}},
+		"own grant before Apache-2.0":       {ownGrant + "\n" + read("texts/apache-2.0.txt"), []string{"Apache-2.0", licenceUnknown}},
+		"own grant after Apache-2.0":        {read("texts/apache-2.0.txt") + "\n" + ownGrant, []string{"Apache-2.0", licenceUnknown}},
+		"own grant before an Apache notice": {ownGrant + "\nThe parser is licensed under the Apache License, Version 2.0 (the \"License\"); you may not use this file except in compliance with the License.\n", []string{"Apache-2.0", licenceUnknown}},
+		"own grant before MPL-2.0":          {ownGrant + "\n" + read("texts/mpl-2.0.txt"), []string{"MPL-2.0", licenceUnknown}},
+		"own grant before MIT":              {ownGrant + "\n" + read("testdata/licences/mit/LICENSE"), []string{"MIT", licenceUnknown}},
+		"short condition after Apache-2.0":  {read("texts/apache-2.0.txt") + "\nCommercial use is prohibited.\n", []string{"Apache-2.0", licenceUnknown}},
+		"condition on a copyright line":     {"Copyright (c) 2024 Example Inc. Commercial use is prohibited.\n" + read("texts/apache-2.0.txt"), []string{"Apache-2.0", licenceUnknown}},
+		"copyright holder is no condition":  {"Copyright (c) 2024 Example Inc. All rights reserved.\n" + read("texts/apache-2.0.txt"), []string{"Apache-2.0"}},
+		"no match is unknown":               {"All rights reserved. Do not copy.", []string{licenceUnknown}},
+		"empty file is unknown":             {"", []string{licenceUnknown}},
+		"copyright line not text":           {"Copyright 2021 Apache License Version 2.0 Holders Inc.", []string{licenceUnknown}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, detect(tc.text))
+			got, _, err := detect(tc.text)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
 
 func TestModuleLicence(t *testing.T) {
-	ids, files, err := moduleLicence("testdata/licences/none")
+	lic, err := moduleLicence("testdata/licences/none")
 	require.NoError(t, err)
-	assert.Equal(t, []string{licenceUnknown}, ids)
-	assert.Empty(t, files)
+	assert.Equal(t, moduleLicences{IDs: []string{licenceUnknown}}, lic)
 
-	_, _, err = moduleLicence("testdata/licences/absent")
+	_, err = moduleLicence("testdata/licences/absent")
 	var le *LicenceFileError
 	require.ErrorAs(t, err, &le)
 

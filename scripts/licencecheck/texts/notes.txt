@@ -1,0 +1,45 @@
+All rights reserved.
+License
+Licenses
+The MIT License
+The MIT License (MIT)
+MIT License (Expat)
+http://www.opensource.org/licenses/mit-license.php
+Simplified BSD License
+BSD-like license
+
+The views and conclusions contained in the software and documentation are those of the authors and should not be interpreted as representing official policies, either expressed or implied, of the FreeBSD Project.
+either expressed or implied, of Richard Crowley.
+
+Some files carry the following license, noted at the top of each file:
+This project is covered by two different licenses: MIT and Apache.
+The following files were ported to Go from C files of libyaml, and thus are still covered by their original MIT license, with the additional copyright staring in 2011 when the project was ported over: apic.go emitterc.go parserc.go readerc.go scannerc.go writerc.go yamlh.go yamlprivateh.go
+The following files were ported to Go from C files of libyaml, and thus are still covered by their original copyright and license: apic.go emitterc.go
+All the remaining project files are covered by the Apache license:
+The forked go-yaml.v3 library under this project is covered by two different licenses (MIT and Apache):
+The forked go-yaml.v2 library under the project is covered by an Apache license:
+Files other than internal/golang/* licensed under:
+internal/golang/* files licensed under:
+Parts of this package were made by covering the Go language and all attended core libraries. That license follows:
+Use of this implementation of XGB
+This license applies to the non-Windows portions of this library. The Windows portion maintains its own Apache 2.0 license.
+This package was forked from https://github.com/golang/go/tree/master/src/go/ast. Original license:
+Protocol Buffers for Go with Gadgets. Go support for Protocol Buffers - Google's data interchange format
+The lexer and parser borrow heavily from github.com/pelletier/go-toml. The license for that project is copied below.
+Files: s2/cmd/internal/readahead/*
+Files: snappy/* Files: internal/snapref/*
+Files: s2/cmd/internal/filepathx/*
+The bulk of github.com/pelletier/go-toml is distributed under the MIT license (see below), with the exception of localtime.go and localtime.test.go. Those two files have been copied over from Google's civil library at revision ed46f5086358513cf8c25f8e3f022cb838a49d66, and are distributed under the Apache 2.0 license (see below). github.com/pelletier/go-toml:
+localtime.go, localtime_test.go: Originals: https://raw.githubusercontent.com/googleapis/google-cloud-go/ed46f5086358513cf8c25f8e3f022cb838a49d66/civil/civil.go https://raw.githubusercontent.com/googleapis/google-cloud-go/ed46f5086358513cf8c25f8e3f022cb838a49d66/civil/civil_test.go Changes: * Renamed files from civil* to localtime*. * Package changed from civil to toml. * 'Local' prefix added to all structs.
+https://raw.githubusercontent.com/googleapis/google-cloud-go/ed46f5086358513cf8c25f8e3f022cb838a49d66/LICENSE
+Portions Copyright (c) 2009 The Go Authors (license at http://golang.org) where indicated
+Copyright (c) 2015-present Aliaksandr Valialkin, VertaMedia, Kirill Danshin, Erik Dubbelboer, FastHTTP Authors
+Authors. All rights reserved.
+Staticcheck and its related tools make use of third party projects, either by reusing their code, or by statically linking them into resulting binaries. These projects are: * The Go Programming Language - https://golang.org/ golang.org/x/mod - https://github.com/golang/mod golang.org/x/tools - https://github.com/golang/tools golang.org/x/sys - https://github.com/golang/sys golang.org/x/xerrors - https://github.com/golang/xerrors
+TinyGo Bluetooth includes data files from the Nordic Semiconductor bluetooth-numbers-database: https://github.com/NordicSemiconductor/bluetooth-numbers-database
+This work is dual-licensed under Apache 2.0 or BSD3. You may select, at your option, one of the above-listed licenses. SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
+Portions of runcontainer.go are from the Go standard library, which is licensed under:
+Blackfriday is distributed under the Simplified BSD License:
+gopsutil is distributed under BSD license reproduced below.
+internal/common/binary.go in the gopsutil is copied and modified from golang/encoding/binary.go.
+## COPYING ## `SPDX-License-Identifier: BSD-3-Clause AND MPL-2.0` This project is made up of code licensed under different licenses. Which code you use will have an impact on whether only one or both licenses apply to your usage of this library. Note that **each file** in this project individually has a code comment at the start describing the license of that particular file -- this is the most accurate license information of this project; in case there is any conflict between this document and the comment at the start of a file, the comment shall take precedence. The only purpose of this document is to work around [a known technical limitation of pkg.go.dev's license checking tool when dealing with non-trivial project licenses][go75067]. [go75067]: https://go.dev/issue/75067 ### `BSD-3-Clause` ### At time of writing, the following files and directories are licensed under the BSD-3-Clause license: * `doc.go` * `join*.go` * `vfs.go` * `internal/consts/*.go` * `pathrs-lite/internal/gocompat/*.go` * `pathrs-lite/internal/kernelversion/*.go` The text of the BSD-3-Clause license used by this project is the following (the text is also available from the [`LICENSE.BSD`](./LICENSE.BSD) file): ### `MPL-2.0` ### All other files (unless otherwise marked) are licensed under the Mozilla Public License (version 2.0). The text of the Mozilla Public License (version 2.0) is the following (the text is also available from the [`LICENSE.MPL-2.0`](./LICENSE.MPL-2.0) file):

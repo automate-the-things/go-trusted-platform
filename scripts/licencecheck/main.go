@@ -188,7 +188,7 @@ func goDependencies(src moduleSource, dir, firstParty string, built use) ([]depe
 	errs := missing
 	deps := make([]dependency, 0, len(mods))
 	for _, m := range mods {
-		ids, files, err := moduleLicence(m.Dir)
+		lic, err := moduleLicence(m.Dir)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -198,12 +198,12 @@ func goDependencies(src moduleSource, dir, firstParty string, built use) ([]depe
 			used = useNotBuilt
 		}
 		source := m.Dir
-		if len(files) > 0 {
-			source = strings.Join(files, ", ")
+		if len(lic.Files) > 0 {
+			source = strings.Join(lic.Files, ", ")
 		}
 		deps = append(deps, dependency{
-			Name: m.Path, Version: m.Version, Licence: strings.Join(ids, " AND "),
-			Source: filepath.Clean(source), Use: used,
+			Name: m.Path, Version: m.Version, Licence: strings.Join(lic.IDs, " AND "),
+			Source: filepath.Clean(source), Use: used, Terms: lic.Terms,
 			FirstParty: firstParty != "" && strings.HasPrefix(m.Path, firstParty),
 		})
 	}
@@ -240,7 +240,7 @@ func writeReport(deps []dependency, sourceErrs []error, list allowlist, out, err
 			errOut.printf("licence-check: %s %s: licence unknown, from %s, %s\n", d.Name, d.Version, d.Source, d.Use)
 			problems++
 		case verdictNotAllowed:
-			errOut.printf("licence-check: %s %s: licence %s is not allowed, from %s, %s\n", d.Name, d.Version, d.Licence, d.Source, d.Use)
+			errOut.printf("licence-check: %s %s: licence %s is not allowed, from %s, %s%s\n", d.Name, d.Version, d.Licence, d.Source, d.Use, d.unidentified())
 			problems++
 		}
 	}
