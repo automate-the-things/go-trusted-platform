@@ -1,0 +1,2 @@
+{"ImportPath": "example.com/mit", "Module": {"Path": "example.com/mit", "Version": "v1.2.0"}}
+{"ImportPath": "example.com/app", "Module": {"Path": "example.com/app", "Main": true}}

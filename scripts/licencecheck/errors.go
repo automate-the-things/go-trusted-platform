@@ -46,18 +46,36 @@ func (e *ListOutputError) Error() string {
 
 func (e *ListOutputError) Unwrap() error { return e.Err }
 
-// ModuleNotDownloadedError reports a module that gives a package to the
-// build but whose source is not in the module cache, so its licence file
+// ModuleNotDownloadedError reports a module of the build list whose source is
+// not in the module cache and could not be downloaded, so its licence file
 // cannot be read. It is never a pass.
 type ModuleNotDownloadedError struct {
 	ModuleDir string
 	Module    string
 	Version   string
+	// Reason is the go command's error text, empty when it gave none.
+	Reason string
 }
 
 func (e *ModuleNotDownloadedError) Error() string {
-	return fmt.Sprintf("licencecheck: %s %s is needed by the build of %s but has no source directory; run `go mod download` in %s", e.Module, e.Version, e.ModuleDir, e.ModuleDir)
+	reason := strings.Join(strings.Fields(e.Reason), " ")
+	if reason == "" {
+		reason = "the go command names none"
+	}
+	return fmt.Sprintf("licencecheck: %s %s is in the build list of %s but has no source directory: %s", e.Module, e.Version, e.ModuleDir, reason)
 }
+
+// DownloadDirError reports that the empty directory modules are downloaded
+// from could not be made.
+type DownloadDirError struct {
+	Err error
+}
+
+func (e *DownloadDirError) Error() string {
+	return fmt.Sprintf("licencecheck: making a directory to download modules from: %v", e.Err)
+}
+
+func (e *DownloadDirError) Unwrap() error { return e.Err }
 
 // PackageNotLoadedError reports a package the build needs that the go
 // command could not load, so the module it belongs to, and with it the

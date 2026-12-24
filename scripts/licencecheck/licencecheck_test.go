@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"errors"
 	"os"
@@ -63,8 +64,24 @@ func TestLicenceCheck_AllowedPasses(t *testing.T) {
 	// The first-party module is listed with the licence found and does not
 	// fail, though AGPL is not allowed.
 	assert.Contains(t, stdout, "first-party: github.com/jeremyhahn/go-first v0.1.0-alpha: licence AGPL-3.0, from testdata/licences/first/LICENSE, shipped: not checked")
-	// A module no package is built from and with no directory is not checked.
-	assert.NotContains(t, stdout+stderr, "example.com/testonly")
+}
+
+func TestLicenceCheck_NotBuiltModuleIsChecked(t *testing.T) {
+	t.Run("unlisted licence fails", func(t *testing.T) {
+		code, stdout, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", "testdata/go/notbuilt")
+
+		assert.Equal(t, exitProblems, code)
+		assert.Contains(t, stderr, "licence-check: example.com/gpl v3.1.4: licence GPL-3.0 is not allowed, from testdata/licences/gpl3/COPYING, resolved but not built\n")
+		assert.Contains(t, stderr, "FAILED: 1 dependency licence problem(s)")
+		assert.NotContains(t, stdout, "every dependency licence is allowed")
+	})
+	t.Run("built in another module wins", func(t *testing.T) {
+		code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", "testdata/go/notbuilt", "-build", "testdata/go/tools")
+
+		assert.Equal(t, exitProblems, code)
+		assert.Contains(t, stderr, "example.com/gpl v3.1.4: licence GPL-3.0 is not allowed, from testdata/licences/gpl3/COPYING, build only\n")
+		assert.NotContains(t, stderr, "not built")
+	})
 }
 
 func TestLicenceCheck_UnlistedLicenceFails(t *testing.T) {
@@ -96,7 +113,7 @@ func TestLicenceCheck_UnknownLicenceFails(t *testing.T) {
 		code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", "testdata/go/missing")
 
 		assert.Equal(t, exitSource, code)
-		assert.Contains(t, stderr, "example.com/notdownloaded v1.0.0 is needed by the build of testdata/go/missing but has no source directory; run `go mod download` in testdata/go/missing")
+		assert.Contains(t, stderr, "licencecheck: example.com/notdownloaded v1.0.0 is in the build list of testdata/go/missing but has no source directory: the go command names none\n")
 		assert.NotContains(t, stderr, "every dependency")
 	})
 	t.Run("package that could not be loaded is a source error", func(t *testing.T) {
@@ -104,7 +121,9 @@ func TestLicenceCheck_UnknownLicenceFails(t *testing.T) {
 
 		assert.Equal(t, exitSource, code)
 		assert.Contains(t, stderr, "licencecheck: package example.com/unloaded/sub is needed by the build of testdata/go/unloaded but could not be loaded: module lookup disabled by GOPROXY=off\n")
-		assert.Contains(t, stderr, "FAILED: 1 source(s) could not be read")
+		// The module is in the build list, and is not downloaded either.
+		assert.Contains(t, stderr, "licencecheck: example.com/unloaded v1.0.0 is in the build list of testdata/go/unloaded")
+		assert.Contains(t, stderr, "FAILED: 2 source(s) could not be read")
 		assert.NotContains(t, stdout+stderr, "every dependency")
 	})
 	t.Run("unreadable lockfile is a source error", func(t *testing.T) {
@@ -144,6 +163,78 @@ func TestGoCommand_Packages(t *testing.T) {
 
 		assert.Equal(t, exitOK, code, stderr)
 		assert.Empty(t, stderr)
+	})
+}
+
+// TestGoCommand_ModulesNotBuilt runs the real go command against a file proxy:
+// a requirement no package is built from is downloaded, its licence is read,
+// and go.sum is left as it was.
+func TestGoCommand_ModulesNotBuilt(t *testing.T) {
+	const goMod = "module example.com/app\n\ngo 1.21\n\nrequire example.com/dep v1.0.0\n"
+	setup := func(t *testing.T) (proxy, dir string) {
+		t.Helper()
+		proxy, dir = t.TempDir(), t.TempDir()
+		versions := filepath.Join(proxy, "example.com", "dep", "@v")
+		require.NoError(t, os.MkdirAll(versions, 0o700))
+		gpl, err := os.ReadFile("testdata/licences/gpl3/COPYING")
+		require.NoError(t, err)
+		var archive bytes.Buffer
+		zw := zip.NewWriter(&archive)
+		for name, body := range map[string]string{"go.mod": "module example.com/dep\n", "COPYING": string(gpl)} {
+			w, err := zw.Create("example.com/dep@v1.0.0/" + name)
+			require.NoError(t, err)
+			_, err = w.Write([]byte(body))
+			require.NoError(t, err)
+		}
+		require.NoError(t, zw.Close())
+		for name, body := range map[string][]byte{
+			"list": []byte("v1.0.0\n"), "v1.0.0.info": []byte(`{"Version": "v1.0.0"}`),
+			"v1.0.0.mod": []byte("module example.com/dep\n"), "v1.0.0.zip": archive.Bytes(),
+		} {
+			require.NoError(t, os.WriteFile(filepath.Join(versions, name), body, 0o600))
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.go"), []byte("package app\n"), 0o600))
+		t.Setenv("GOPROXY", "file://"+filepath.ToSlash(proxy))
+		t.Setenv("GOMODCACHE", t.TempDir())
+		t.Setenv("GOSUMDB", "off")
+		// -modcacherw lets the test remove its module cache.
+		t.Setenv("GOFLAGS", "-modcacherw -mod=mod")
+		// The go command writes the go.mod hash of the requirement to go.sum,
+		// and not the hash of its source, which no package needs.
+		_, err = goCommand{path: "go"}.run(dir, "list", "-m", "all")
+		require.NoError(t, err)
+		t.Setenv("GOFLAGS", "-modcacherw -mod=readonly")
+		return proxy, dir
+	}
+	check := func(dir string) (int, string) {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"-allowlist", realAllowlist, "-shipped", dir}, goCommand{}, &stdout, &stderr)
+		return code, stderr.String()
+	}
+	t.Run("is downloaded and checked", func(t *testing.T) {
+		_, dir := setup(t)
+		before, err := os.ReadFile(filepath.Join(dir, "go.sum")) //#nosec G304 -- the test's own module
+		require.NoError(t, err)
+
+		code, stderr := check(dir)
+
+		assert.Equal(t, exitProblems, code, stderr)
+		assert.Contains(t, stderr, "licence-check: example.com/dep v1.0.0: licence GPL-3.0 is not allowed, from ")
+		assert.Contains(t, stderr, ", resolved but not built\n")
+		after, err := os.ReadFile(filepath.Join(dir, "go.sum")) //#nosec G304 -- the test's own module
+		require.NoError(t, err)
+		assert.Equal(t, string(before), string(after))
+	})
+	t.Run("that cannot be downloaded is a source error", func(t *testing.T) {
+		proxy, dir := setup(t)
+		require.NoError(t, os.Remove(filepath.Join(proxy, "example.com", "dep", "@v", "v1.0.0.zip")))
+
+		code, stderr := check(dir)
+
+		assert.Equal(t, exitSource, code, stderr)
+		assert.Contains(t, stderr, "licencecheck: example.com/dep v1.0.0 is in the build list of "+dir+" but has no source directory: ")
+		assert.Contains(t, stderr, "v1.0.0.zip")
 	})
 }
 
