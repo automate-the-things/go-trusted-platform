@@ -34,7 +34,6 @@ import (
 	vpncore "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
@@ -46,9 +45,6 @@ const (
 	maxPolicyNameLength = 64
 	// maxModuleBytes bounds a posture policy module.
 	maxModuleBytes = 64 << 10
-	// listPageSize is the page size a list first reads the store with, and
-	// the room it leaves for new records when it has to read again.
-	listPageSize = 1000
 )
 
 // GatewayStatus is one gateway's last reported VPN session state.
@@ -473,30 +469,23 @@ func getRecord[E entities.KeyValueEntity](ctx context.Context, dao *quicbaas.Gen
 	return stored, nil
 }
 
-// listAll reads every record keep accepts, all from one scan of the type.
-// Each GenericDAO.Page call scans the type afresh and cuts its page by
-// offset, so pages of two scans that differ in order, or with a write in
-// between, repeat some records and miss others. listAll therefore never
-// joins pages: when the type holds more than the page, it reads again with a
-// page that holds the whole count, until one page is the whole type.
+// listAll reads every record keep accepts, all from one scan of the type. It
+// never joins pages: GenericDAO.Page scans the type afresh on each call, so
+// pages of two scans that differ in order, or with a write in between, repeat
+// some records and miss others. One scan is also all it takes however fast
+// the type grows.
 func listAll[E entities.KeyValueEntity](ctx context.Context, dao *quicbaas.GenericDAO[E], keep func(E) bool) ([]E, error) {
-	for size := listPageSize; ; {
-		page, err := dao.Page(ctx, datastore.PageQuery{Page: 1, PageSize: size})
-		if err != nil {
-			return nil, &ErrStoreUnavailable{Op: "list", Cause: err}
-		}
-		if page.HasMore {
-			size = page.Total + listPageSize
-			continue
-		}
-		var out []E
-		for _, e := range page.Entities {
-			if keep(e) {
-				out = append(out, e)
-			}
-		}
-		return out, nil
+	all, err := dao.All(ctx)
+	if err != nil {
+		return nil, &ErrStoreUnavailable{Op: "list", Cause: err}
 	}
+	var out []E
+	for _, e := range all {
+		if keep(e) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 // gatewayStatus is a snapshot's VPN view.

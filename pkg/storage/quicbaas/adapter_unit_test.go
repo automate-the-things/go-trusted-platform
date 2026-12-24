@@ -351,6 +351,48 @@ func TestGenericDAO_Page_BeyondLastPage_Mock(t *testing.T) {
 	assert.False(t, result.HasMore)
 }
 
+func TestGenericDAO_All_ReturnsEveryEntityOnce_Mock(t *testing.T) {
+	dao, mock := setupMockDAO(t)
+	defer mock.Stop(context.Background())
+	ctx := context.Background()
+
+	empty, err := dao.All(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+
+	const total = 2500 // more than two fetches of 1,000
+	for i := 1; i <= total; i++ {
+		require.NoError(t, dao.Save(ctx, &TestRole{ID: uint64(i), Name: "role"}))
+	}
+	require.NoError(t, mock.Put(ctx, "TestRole", total+1, []byte("not json"), 0))
+
+	all, err := dao.All(ctx)
+	require.NoError(t, err)
+	seen := make(map[uint64]bool, len(all))
+	for _, r := range all {
+		seen[r.ID] = true
+	}
+	assert.Len(t, all, total)
+	assert.Len(t, seen, total)
+}
+
+func TestGenericDAO_All_ReportsFailures_Mock(t *testing.T) {
+	dao, mock := setupMockDAO(t)
+	defer mock.Stop(context.Background())
+	mock.ListError = errors.New("timeout")
+
+	all, err := dao.All(context.Background())
+	require.ErrorIs(t, err, mock.ListError)
+	assert.Nil(t, all)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = dao.All(ctx)
+	var cancelled ErrContextCancelled
+	require.ErrorAs(t, err, &cancelled)
+	assert.Equal(t, "All", cancelled.Operation)
+}
+
 func TestGenericDAO_Page_StorageError_Mock(t *testing.T) {
 	dao, mock := setupMockDAO(t)
 	defer mock.Stop(context.Background())
