@@ -1,6 +1,6 @@
 # Compute — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Running VMs and containers on the platform, in the order you do it. Internals
 > are in [engineering.md](engineering.md).
 
@@ -8,32 +8,35 @@
 
 ## What this is
 
-VMs (QEMU/KVM) and containers (podman) on platform nodes, with two things an
-ordinary hypervisor does not do:
+VMs (QEMU/KVM) and containers (Podman) on platform nodes. A VM has a virtual
+TPM, so it can be attested separately from the host it runs on.
 
-- **A VM can have its own virtual TPM**, so it can be attested independently of
-  the host.
-- **A workload's network port authenticates**, through the same
-  IDevID-certificate state machine a physical device goes through.
-
-Cloud providers (AWS, Azure, GCP) exist but are compiled out by default.
+A node runs one compute backend. Without a `compute:` section it runs
+containers; with `provider: local-qemu` it runs VMs. AWS, Azure and GCP backends
+exist but are compiled out by default.
 
 ---
 
 ## Prerequisites
 
-1. A worker node with compute enabled and `enable_kvm` on if you want
-   acceleration.
-2. **A bridge to attach to** — `network_bridge` in configuration, or
-   `--network-bridge` per VM. See [`docs/sdn/`](../sdn/).
-3. **A tenant with quota**, if you are running under tenancy. Creation is
-   refused when the quota has no room ([`docs/tenant/`](../tenant/)).
-4. For attested VMs: the **host must have attested first**. VM attestation is
-   bound to host attestation and the ordering is enforced.
+1. **For VMs: a node whose daemon configuration selects the VM backend.** Set
+   `enable_kvm` for hardware acceleration.
+
+   ```yaml
+   compute:
+     provider: local-qemu
+     enable_kvm: true
+   ```
+
+2. **For VMs: a bridge to attach to.** It is the daemon's `network_bridge`,
+   `br-int` unless configured. See [`docs/sdn/`](../sdn/).
+3. **For containers on a host with a TPM: `docker` or `podman` installed.**
+   Without one the daemon refuses to start any container, because it could not
+   measure it.
 
 ---
 
-## Creating a VM you can actually trust
+## Creating a VM you can attest
 
 ```bash
 platformctl compute create --name web-01 \
@@ -42,30 +45,31 @@ platformctl compute create --name web-01 \
     --start
 ```
 
-Two settings carry the weight:
+Two settings matter most:
 
-**The vTPM.** On by default (`--tpm`). Without a virtual TPM the VM cannot
-produce a quote, so it can never be attested. `--tpm=false` leaves it off, and
-you cannot retrofit it into a running VM's identity.
+**The virtual TPM.** On by default (`--tpm`). Without one the VM cannot produce
+a quote, so it can never be attested. `--tpm=false` leaves it off, and no
+command adds one later.
 
-**`--firmware uefi-secure-boot`.** `--firmware` defaults to `uefi` and
-`--secure-boot` defaults to off; the combined firmware value states Secure Boot
-once. The daemon refuses `--firmware bios`: VMs boot UEFI firmware.
+**`--firmware uefi-secure-boot`.** `--firmware` defaults to `uefi`, without
+Secure Boot; `uefi-secure-boot` turns both on. The daemon refuses
+`--firmware bios`: VMs boot UEFI firmware.
 
 **A create the daemon cannot honour is refused, not approximated.** A BIOS VM,
-a CD-ROM boot or a bridge other than the orchestrator's fails with
+a CD-ROM boot or a bridge other than the daemon's own fails with
 `code = InvalidArgument` naming the field, and nothing is created. If `--start`
 cannot start the new VM, the daemon deletes it and reports why.
 
-Then confirm it:
+Then confirm it. `create` prints the VM's ID; every later command takes that ID,
+not the name:
 
 ```bash
 platformctl compute list --all
-platformctl compute get web-01
+platformctl compute get "$VM_ID"
 ```
 
 **`list` shows only running VMs unless you pass `--all`.** A VM created without
-`--start` is invisible by default, which reads as "creation failed".
+`--start` does not show by default.
 
 ---
 
@@ -73,144 +77,146 @@ platformctl compute get web-01
 
 ```bash
 platformctl container create --name api \
-    --image registry.example.com/apps/api:1.4.2 \
-    --env LOG_LEVEL=info \
-    --port 8443:8443 \
-    --memory 1g --cpu 2 \
-    --network-mode bridge \
-    --start
+    --image registry.example.com/apps/api:1.4.2
 
-platformctl container list --all
-platformctl container logs api --follow --timestamps
+platformctl container start "$CONTAINER_ID"
+platformctl container list
+platformctl container logs "$CONTAINER_ID" --follow --timestamps
 ```
 
-Images come from the platform's attestation-gated registry
-([`docs/registry/`](../registry/)) — an unattested node cannot pull, so a
-container that will not start on one node and starts on another is often an
-attestation difference, not an image problem.
+**`create` applies the name, the image and `--attest`, and leaves the container
+stopped.** The other `create` flags (`--env`, `--port`, `--mount`, `--memory`,
+`--cpu`, `--privileged`, `--tpm-access`, `--start` and the rest) are accepted
+but have no effect. Put the settings a container needs in its image, and start
+it with `container start`.
 
-### Two flags to think hard about
-
-**`--privileged`** removes container isolation. Everything the platform does to
-contain a workload stops applying.
-
-**`--tpm-access`** mounts the **host's** TPM device into the container — not a
-virtual one. The workload can then perform operations against the host's root of
-trust. That is occasionally what you want (a workload that measures the host)
-and usually not.
-
-Neither belongs in a default deployment. If a container needs one of them, that
-is a decision worth writing down.
+An image reference may name any registry the node can reach. Pulls from the
+platform's own registry can also require the node to be attested; see
+[`docs/registry/`](../registry/).
 
 ---
 
 ## Attesting a workload
 
-```bash
-platformctl container attest 7f3a9c21b804 --output json
-```
-
-This is the only attestation verb in the CLI. VM attestation is API-only:
+VM attestation is on the API, not in the CLI. The VM must be running and have a
+virtual TPM:
 
 ```bash
-curl -s -X POST https://platform.example.com/api/v1/compute/vms/<id>/attest
-curl -s -X POST https://platform.example.com/api/v1/compute/vms/<id>/attest/verify
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+    https://platform.example.com/api/v1/compute/vms/$VM_ID/attest \
+    -d "{\"nonce\": \"$(openssl rand -base64 32)\"}"
 ```
 
-The host must have attested first. "Host not attested" is an ordering error, not
-a failure of the VM.
+The reply carries the quote, its signature, the nonce, the PCR values and the
+`signature_algorithm`. Send those back to
+`POST /api/v1/compute/vms/<id>/attest/verify` to check them, with the algorithm
+unchanged.
 
-SDK clients of the embedded server can call
-`Security().Attestation().AttestContainer`, which checks the host against the
-golden PCRs of its device profile. A mismatch quarantines the host and triggers
-a fresh attestation, so the host shows as `quarantined` in
-`platformctl device` until it passes again. The call is answered only on a node
-that has the following:
-
-- attestation reporting enabled;
-- a host TPM;
-- a container runtime.
-
-On any other node it returns "container attestor not available".
+For a container, `POST /api/v1/compute/containers/<id>/attest` returns a quote
+from the **host's** TPM, because containers have no virtual TPM.
+`platformctl container attest <id>` shows the container's identity record.
 
 ---
 
 ## Snapshots and disks — API only
 
-The CLI has no snapshot or disk verbs. Use REST:
+The CLI has no snapshot or disk verbs. Use REST. Snapshots and disk attachment
+need a running VM:
 
 ```bash
-curl -s -X POST   https://platform.example.com/api/v1/compute/vms/<id>/snapshots
-curl -s           https://platform.example.com/api/v1/compute/vms/<id>/snapshots
-curl -s -X POST   https://platform.example.com/api/v1/compute/vms/<id>/snapshots/<snap>/restore
-curl -s -X DELETE https://platform.example.com/api/v1/compute/vms/<id>/snapshots/<snap>
+API=https://platform.example.com/api/v1/compute/vms/$VM_ID
+AUTH="Authorization: Bearer $TOKEN"
 
-curl -s -X POST   https://platform.example.com/api/v1/compute/vms/<id>/disks
-curl -s -X PATCH  https://platform.example.com/api/v1/compute/vms/<id>/disks/<disk>   # resize
-curl -s -X DELETE https://platform.example.com/api/v1/compute/vms/<id>/disks/<disk>
+curl -s -H "$AUTH" -X POST   $API/snapshots \
+    -d '{"config": {"name": "before-upgrade", "memorySnapshot": true, "diskSnapshot": true}}'
+curl -s -H "$AUTH"           $API/snapshots
+curl -s -H "$AUTH" -X POST   $API/snapshots/before-upgrade/restore
+curl -s -H "$AUTH" -X DELETE $API/snapshots/before-upgrade
+
+curl -s -H "$AUTH" -X POST   $API/disks \
+    -d '{"disk": {"path": "/var/lib/platformd/compute/data-01.qcow2", "sizeGb": 50}}'
+curl -s -H "$AUTH" -X PATCH  $API/disks/$DISK_ID -d '{"newSizeGb": 80}'
+curl -s -H "$AUTH" -X DELETE $API/disks/$DISK_ID
 ```
+
+`path` is on the node and is required. If no file is there, the daemon creates a
+qcow2 image of `sizeGb`.
+
+A snapshot always covers memory and disk together; asking for one without the
+other is refused.
 
 ---
 
 ## Migrating a VM
 
 ```bash
-platformctl compute migrate web-01 --destination worker-02.example.com:9443 --live
+platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443 --live
 ```
 
 `--destination` is the **destination daemon's mTLS gRPC endpoint**, not a
-hostname — migration is daemon-to-daemon.
+hostname: migration is daemon-to-daemon.
 
-**`--live` requires shared storage.** Without it the destination has no way to
-reach the disk. For a staged migration with a confirmation point, use the
-two-phase pair (`PrepareMigration`, `FinalizeMigration`, on REST, gRPC, QUIC
-and MCP) rather than the one-shot CLI verb.
+**Only a running VM without a virtual TPM can migrate.** VMs have one by
+default, so plan for this at creation with `--tpm=false`.
+
+**`--live` requires shared storage**, declared in the source daemon's
+configuration (`shared_storage`). Without `--live` the VM is paused while its
+memory and disk are copied. To control each step yourself, use the staged pair
+`PrepareMigration` and `FinalizeMigration` on the API; see
+[migration.md](migration.md).
 
 ---
 
 ## Deleting things
 
 ```bash
-platformctl compute delete web-01 --force --delete-disks
-platformctl container remove api --force --volumes
+platformctl compute delete "$VM_ID"
+platformctl container remove "$CONTAINER_ID"
 ```
 
-**Disks and volumes survive deletion unless you ask for them to go.** That is
-the safe default and it is also why storage fills up. Decide which you want
-each time rather than adopting one habit.
+**Deleting a VM removes its boot disk for good.** It also stops the VM first if
+it is running. `--force` and `--delete-disks` change none of this. Back up what
+you need first. Disks you attached from another directory stay, and so does a
+virtual TPM the platform's vTPM service issued.
+
+Removing a container stops it if it is running. `--force` and `--volumes` have
+no effect.
 
 ---
 
 ## Troubleshooting
 
 **"compute: provider <name> is not compiled into this build …"**
-The `compute:` config names a cloud provider and the binary was built without
-`awscompute` / `azurecompute` / `gcpcompute`. A build fact, not a runtime
-failure — a default build genuinely cannot create a cloud instance. The daemon
-hits it at start-up, logs *"Compute orchestrator not available (container
-operations will fail)"* with this message as the reason, and runs without a
-compute orchestrator.
+The `compute:` configuration names a cloud provider and the binary was built
+without its build tag (`awscompute`, `azurecompute`, `gcpcompute`). The daemon
+logs *"Compute orchestrator not available (container operations will fail)"*
+with this message as the reason, and runs without compute.
 
-**VM creation is refused with a resource error.**
-Tenant quota, or `max_instances`. Check
-`platformctl tenant usage <tenant>`.
+**Every VM command answers FailedPrecondition.**
+The node runs the container backend. Set `provider: local-qemu`.
 
-**VM creation is refused and the error mentions a network zone.**
-Placement found no network in the requested zone. That is a gap in the zone
-graph, not a capacity problem — see [`docs/sdn/`](../sdn/).
+**VM creation is refused because the maximum number of instances is reached.**
+A daemon holds at most 100 VMs. Delete the ones you no longer need.
 
-**The VM starts but has no network.**
-If `port_auth_enabled` is on, the VM's virtual port goes through the same
-authentication state machine as a physical device. Check the port state
-(`platformctl sdn port state ...`) before suspecting the VM.
+**A Secure Boot VM is refused because no vTPM generator is configured.**
+Such a VM needs a virtual TPM issued by the platform's vTPM service, and that
+service did not start. The daemon's log says why. See
+[`docs/vtpm/`](../vtpm/).
 
 **A VM cannot be attested.**
-Either it was created with `--tpm=false` — in which case it has no virtual TPM
-and never will — or the host has not attested.
+It is not running, or it was created with `--tpm=false`.
 
-**A container will not pull its image on one node but will on another.**
-Registry access is attestation-gated. The difference is usually the node's
-attestation state, not the image.
+**A VM will not migrate.**
+It has a virtual TPM, it is not running, or `--live` was asked for without
+shared storage. The error says which.
+
+**A container will not start on a host with a TPM.**
+The host has neither `docker` nor `podman`, so the launch could not be measured
+and is refused. Install one and restart the daemon.
+
+**A container ignores its environment, ports or limits.**
+`container create` accepts those flags but does not apply them. See
+[Running a container](#running-a-container).
 
 **`--stdout` on `container logs` seems to do nothing.**
 It already defaults to true, as does `--stderr`. To suppress one, pass
@@ -223,19 +229,19 @@ It already defaults to true, as does `--stderr`. To suppress one, pass
 
 ## One thing to be aware of
 
-**`ExecContainer` runs an arbitrary command inside a workload.** On gRPC and
-Unix it needs `container:write`; treat that grant as shell access on every
-container the caller can name. Over MCP each `vm_*` and `container_*` tool
-takes its gRPC twin's scope, so `container_exec` needs `container:write` too.
-See [api.md](api.md) §7.
+**`ExecContainer` runs an arbitrary command inside a workload.** It needs
+`container:write`; treat that grant as shell access on every container the
+caller can name. The MCP tool `container_exec` needs `container:write` too. On
+the web service every compute request needs the `admin` role. See
+[api.md §7](api.md#7-authorization).
 
 ---
 
 ## Where to go next
 
 - [cli.md](cli.md) — every verb and flag
-- [api.md](api.md) — every capability on every transport, and the gaps
-- [architecture.md](architecture.md) — orchestration, placement, port auth
+- [api.md](api.md) — every capability on every transport
+- [migration.md](migration.md) — live and cold VM migration
+- [architecture.md](architecture.md) — how compute is put together
 - [`docs/vtpm/`](../vtpm/) · [`docs/attestation/`](../attestation/) ·
-  [`docs/sdn/`](../sdn/) · [`docs/tenant/`](../tenant/) ·
-  [`docs/registry/`](../registry/)
+  [`docs/sdn/`](../sdn/) · [`docs/registry/`](../registry/)

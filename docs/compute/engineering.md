@@ -1,6 +1,6 @@
 # Compute — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/compute/`, `pkg/qemu/`, `pkg/swtpm/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/compute/`, `pkg/qemu/`, `pkg/swtpm/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -12,15 +12,16 @@
 | Piece | Files / dirs |
 |---|---|
 | Orchestration | `orchestrator.go`, `provider.go`, `provider_vm.go`, `lifecycle.go` |
-| Placement | `placement.go` |
+| Placement (library; nothing calls it) | `placement.go` |
 | Port authentication | `port_auth.go` |
-| QEMU/KVM VM backend | `qemu.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
-| VM operations | `vm_capabilities.go`, `vm_ops_capabilities.go`, `vm_migrate.go`, `vm_receive.go`, `vm_ops_errors.go` |
+| QEMU/KVM VM backend | `qemu.go`, `qemu_create.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_suspend.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
+| GPU assignment and measurement | `gpu.go`, `gpu_spdm.go`, `launch_register.go` |
+| VM operations | `vm_create.go`, `vm_stop.go`, `reboot.go`, `vm_capabilities.go`, `vm_ops_capabilities.go`, `vm_migrate.go`, `vm_receive.go`, `vm_ops_errors.go` |
 | Containers | `container/`, `podman/` |
-| Networking | `network/` |
+| Certificate port authentication (library; see [§9](#9-certificate-port-authentication-library)) | `network/` |
 | Network boot | `pxe/` |
 | Cloud providers | `aws/`, `azure/`, `gcp/` — **all build-tag gated** |
-| Configuration | `config.go`, `types.go` |
+| Configuration, types and errors | `config.go`, `types.go`, `errors.go` |
 
 ## 2. Exported surface
 
@@ -41,8 +42,7 @@ in tests.
 ## 3. Cloud providers are compiled out by default
 
 AWS, Azure and GCP support is behind build tags: `awscompute`, `azurecompute`,
-`gcpcompute`, each with a `!tag` stub file. Roughly ten files per provider are
-tagged in, one tagged out.
+`gcpcompute`, each with a `!tag` stub file (`stub.go`).
 
 `ErrComputeProviderNotCompiled` is what a caller gets when it asks for a
 provider the binary was not built with. **This is a first-class error, not a
@@ -59,9 +59,19 @@ cause of "the AWS provider does nothing" is a binary built without
 
 ## 4. Configuration
 
-`pkg/compute/config.go`. Keys use **snake_case with underscores**, unlike
-attestation and SDN which use hyphens. Do not carry a hyphenated key over from
-another feature.
+`OrchestratorConfig` in `pkg/compute/config.go`; `platformd` reads it from the
+`compute` block. Keys use **snake_case with underscores**. Do not carry a
+hyphenated key over from another feature.
+
+`platformd` does not apply every key. `newComputeOrchestrator` starts from fixed
+values and `applyLocalQEMUSettings` (`pkg/daemon/commands/serve.go`) copies the
+rest:
+
+| Applied | Keys |
+|---|---|
+| For every provider | `provider`, `work_dir`, `aws`, `gcp`, `azure` |
+| For the local VM provider only | `arch`, `qemu_binary`, `ovmf_code`, `ovmf_code_secure`, `ovmf_vars`, `network_bridge`, `enable_kvm` (only `true` has an effect), `default_memory`, `default_cpus`, `migration_listen_address`, `shared_storage` |
+| Not applied by `platformd` | `type`, `default_disk_size` (fixed at `10G`), `max_instances` (fixed at 100), `ovs_socket_path` (detected), `port_auth_enabled`, `auto_cleanup`, `debug` |
 
 **Local virtualization:**
 
@@ -73,7 +83,7 @@ another feature.
 | `enable_kvm` | Hardware acceleration |
 | `default_cpus`, `default_memory`, `default_disk_size` | Defaults for a new VM |
 | `max_instances` | Ceiling on instances |
-| `auto_cleanup` | Reap stopped instances |
+| `auto_cleanup` | No code reads it |
 | `debug` | Verbose backend logging |
 
 **Guest architecture and firmware (local QEMU):**
@@ -135,12 +145,12 @@ the host for tests; empty means the build host. An aarch64 `qemu.Config` with a
 |---|---|
 | `network_bridge` | Bridge new VNICs attach to |
 | `ovs_socket_path` | OVS control socket |
-| `port_auth_enabled` | **Whether a VM's port must authenticate** |
+| `port_auth_enabled` | Whether a port attached with `AttachNetwork` must authenticate |
 
-**`port_auth_enabled` is the setting that ties compute to port authentication.**
-With it on, a VM's virtual port goes through the same IDevID port-authentication
-state machine as a physical device ([`docs/sdn/`](../sdn/)). With it off, VMs get
-network access without proving anything.
+With `port_auth_enabled` on, a port attached with `AttachNetwork` goes through
+the SDN policy engine ([`docs/sdn/`](../sdn/)), and `Validate` requires a
+`PolicyEngine`. With it off, which is the default and what `platformd` runs, VMs
+get network access without proving anything.
 
 **Cloud (only meaningful with the matching build tag):** `ami_id`,
 `instance_type`, `region` (AWS); `vm_size`, `resource_group`, `location`,
@@ -152,19 +162,17 @@ different concepts, one key name.
 
 ## 5. Invariants
 
-1. **A VM with a vTPM gets its own virtual TPM instance.** Create provisions
-   one through `pkg/vtpm` / `pkg/swtpm` ([`docs/vtpm/`](../vtpm/)) unless
-   `config.tpm.enabled` is false (`--tpm=false`); it is not shared with the
-   host TPM.
+1. **A VM with a vTPM never uses the host TPM.** Create provisions a virtual
+   TPM through `pkg/vtpm` / `pkg/swtpm` ([`docs/vtpm/`](../vtpm/)) unless
+   `config.tpm.enabled` is false (`--tpm=false`).
 2. **VMs boot UEFI firmware.** CreateVM refuses `bios`; Secure Boot
    (`uefi-secure-boot` or `secure_boot`) also needs `ovmf_code_secure`.
 3. **CreateVM honours its config or refuses it.** Every `VMConfig` field is
    applied or refused with InvalidArgument naming it, before anything is
    created ([api.md §2](api.md#2-vm-lifecycle)); a failed `start` deletes the
    VM it created.
-4. **Attestation of a VM requires the host to have attested first.** The
-   ordering is enforced in `pkg/attestation` — see
-   [`docs/attestation/`](../attestation/).
+4. **A guest with a vTPM cannot migrate.** `MigrateVM` refuses it with
+   `ErrMigrationVTPMUnsupported`, live or cold.
 5. **Migration is two-phase.** `PrepareMigration` and `FinalizeMigration` exist
    alongside `MigrateVM` precisely so a migration can be staged and confirmed;
    `vm_receive.go` is the receiving side. The receiver binds
@@ -177,10 +185,10 @@ different concepts, one key name.
    reaches the orchestrator through `applyLocalQEMUSettings`
    (`pkg/daemon/commands/serve.go`).
 7. **Placement decides where, port auth decides whether.** `placement.go` picks
-   a host; `port_auth.go` decides whether the resulting VNIC is allowed on the
-   network. Both must succeed.
-8. **`ErrNoNetworkInZone`** means placement found no network in the requested
-   zone — a configuration gap in the zone graph, not a capacity problem.
+   the network of a VNIC from the zone plan; `port_auth.go` decides whether the
+   VNIC is allowed on it. Placement is a library: no orchestrator calls it.
+8. **`ErrNoNetworkInZone`** means the network plan holds no zone of the
+   requested name — a configuration gap, not a capacity problem.
 9. **The fleet container attestor fails closed.** `container.FleetContainerAttestor`
    (`fleet_attestor.go`) serves the go-quicbaas `WithContainerAttestor` seam.
    - **Before any quote, it refuses:**
@@ -225,7 +233,7 @@ different concepts, one key name.
 
    Without them, `AttestContainer` returns
    `ErrContainerAttestorNotAvailable`.
-9. **A VM quote is verified under the scheme it declares.** `AttestVM` stamps
+10. **A VM quote is verified under the scheme it declares.** `AttestVM` stamps
    `VMAttestationReport.SignatureAlgorithm` from the vTPM AK's key attributes
    (`VMAttestorDevice.GetAIKSignatureAlgorithm`); `VerifyVMAttestation` passes
    `VMAttestationEvidence.SignatureAlgorithm` to
@@ -260,16 +268,12 @@ REST or MCP, and will not be — it is not a gap to close by adding a route.
 | Unit | `pkg/compute/*_test.go` | Config validation, placement, port auth, lifecycle, QEMU argument construction |
 | Example | `example_swtpm_test.go` | Documented swtpm wiring |
 | Bench | `pkg/compute/container/lifecycle_bench_test.go` | Container orchestrator create, lifecycle, get, list and attest; `make bench-compute` |
-| Integration | `test/integration/compute/`, `test/integration/container/`, `test/integration/compute-aws/` | Real VMs and containers |
+| Integration | `test/integration/compute/`, `test/integration/container/`, `test/integration/vtpm/` | The compute and container APIs over each transport; VMs with a vTPM |
 
 `pkg/compute/podman` is one of the package trees `make test` excludes because it
 needs a container runtime; it is covered by `make integration-test`.
 
 Cloud integration tests need both `cloud_integration` and the provider tag.
-
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide.
 
 ## 8. Observability
 
@@ -280,19 +284,40 @@ implementations.
 VM attestation results are observable through the attestation feature's event
 surface, not through compute.
 
-## 9. Related
+## 9. Certificate port authentication (library)
+
+`pkg/compute/network` authenticates a network port from an x509 client
+certificate and moves it between VLANs. **Nothing in the daemon imports it**; the
+port authentication the platform runs is SDN's ([`docs/sdn/`](../sdn/)).
+
+`NewNetworkAuthService` takes a policy extractor, an OPA evaluator, a flow
+manager and an attestation verifier. `Authenticate`:
+
+1. checks the certificate against `AuthConfig.TrustedCAs` and `RequiredOIDs`;
+2. verifies TPM attestation when `RequireAttestation` is set;
+3. asks an external OPA server when `RequirePolicyEvaluation` is set: it POSTs
+   the input to `<OPAEndpoint>/v1/data/<OPAPolicyPath>` and reads `allow` and
+   `assigned_vlan`. A missing result is a deny;
+4. installs the production flow rules, or the quarantine rules again when that
+   fails.
+
+A port is `quarantine`, `enrolling`, `authorized` or `revoked`;
+`AuthState.CanTransitionTo` holds the allowed changes. A revoked port can only
+go back to `quarantine`. With `ReattestConfig.QuarantineOnFailure`, a port moves
+to `quarantine` after `MaxFailures` failed re-attestations. The policy OIDs that
+grant access belong to the deployment; the package defines none.
+
+## 10. Related
 
 - [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
 - [`docs/vtpm/`](../vtpm/) — the virtual TPM a `--tpm` VM gets
 - [`docs/attestation/`](../attestation/) — VM and container attestation
-- [`docs/sdn/`](../sdn/) — the port authentication a VNIC goes through
-- [`docs/tenant/`](../tenant/) — the quota a VM is admitted against
+- [`docs/sdn/`](../sdn/) — port authentication and the datapath
 - [`docs/registry/`](../registry/) — where container images come from
-- Deep dives, checked against the code 2026-10-13 (the ARCHIVE pxe-provisioning.md is deleted):
+- Deep dives:
   [container-orchestrator.md](container-orchestrator.md),
   [embedded-podman.md](embedded-podman.md),
   [swtpm-integration.md](swtpm-integration.md),
   [cloud-providers.md](cloud-providers.md), [migration.md](migration.md),
-  [network-auth.md](network-auth.md),
   [802.1X-network-attachment.md](802.1X-network-attachment.md),
   [testing.md](testing.md)

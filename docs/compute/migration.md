@@ -1,6 +1,6 @@
 # VM Migration
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Deep dive on cold and live VM migration: modes, transport security and the inter-daemon handshake.
 
 Live and cold VM migration move a running guest from one `platformd` (the
@@ -14,12 +14,33 @@ providers reject the operation with a typed capability error.
 | Mode | Shared storage | What streams | Guest downtime |
 |------|----------------|--------------|----------------|
 | **Cold** (default) | Not required | Guest RAM **and** block devices | Guest is paused for the transfer |
-| **Live** | **Required** | Guest RAM only (disks are already reachable) | Near-zero |
+| **Live** | **Required** | Guest RAM only (disks are already reachable) | Guest keeps running during the transfer |
 
-Cold migration always works because QEMU copies the disks alongside RAM. Live
-migration only streams RAM, so it is gated on an explicit shared-storage
-declaration; requesting it without shared storage fails with a typed error
-rather than silently degrading:
+Cold migration copies the disks alongside RAM. Live migration streams only RAM,
+so it needs the guest's disk on storage that both hosts reach, and a request
+without it fails with a typed error instead of falling back to cold.
+
+## Requirements
+
+Both modes need:
+
+- a running guest (`ErrInstanceNotRunning` otherwise);
+- a guest without a TPM. A VM has one by default, so create a VM that is to
+  migrate with `platformctl compute create --tpm=false`. A guest with a vTPM is
+  refused with `ErrMigrationVTPMUnsupported`;
+- the same guest architecture on both hosts;
+- a certificate from the same platform CA on both daemons.
+
+Live migration also needs:
+
+- `compute.shared_storage.enabled: true` on the source and the destination;
+- the guest's disk at `<work dir>/<instance id>/disk.qcow2` on the source
+  (`ErrLiveMigrationDiskLayout` otherwise). The disk of a guest that arrived by
+  cold migration is stored elsewhere, so that guest can migrate again only cold;
+- on the destination, a compute work directory inside
+  `compute.shared_storage.mount_path`, with the same layout as on the source.
+  The receiver refuses an empty mount path, a disk outside the mount and a
+  missing disk image.
 
 ```yaml
 compute:
@@ -27,18 +48,16 @@ compute:
   shared_storage:
     enabled: true          # gates live migration
     backend: nfs           # informational
-    mount_path: /vms       # informational
+    mount_path: /vms       # the receiver opens the disk only below this path
 ```
 
-- `shared_storage.enabled: false` (or omitted) → only cold migration is
-  offered; a live request returns `FAILED_PRECONDITION`
-  (`live migration requires shared storage to be configured`).
+With `shared_storage.enabled: false` (or omitted), a live request returns
+`FAILED_PRECONDITION`.
 
 ## Transport security
 
 Every migration stream is TLS-encrypted and mutually authenticated against the
-**shared platform CA** — there is no plaintext path and `InsecureSkipVerify` is
-never used anywhere in the flow. Two distinct trust legs are involved:
+**shared platform CA**; there is no plaintext path. Two trust legs are involved:
 
 1. **Control plane (inter-daemon handshake)** — the source dials the
    destination daemon's gRPC endpoint using an mTLS client certificate issued
@@ -139,6 +158,10 @@ MigrateVM(vm, dest:port, {live?})
   └── quit source QEMU, drop local bookkeeping
 ```
 
+After a successful migration the VM belongs to the destination under a new
+instance ID. The source removes the VM's work directory; after a live migration
+it keeps the shared disk.
+
 The source names its guest's architecture in `spec.arch` (`compute.arch`, the
 guest every VM on that host runs). The destination builds its receiver from its
 own `compute.arch`, and QEMU cannot load an x86_64 guest into an aarch64
@@ -146,11 +169,17 @@ machine or the reverse, so a destination of another architecture refuses the
 spec before it issues credentials or starts a receiver. An empty `arch` is
 `x86_64`, the guest a configuration without an arch builds.
 
-On any failure the source calls `FinalizeMigration{commit=false}`, the
-destination tears the idle receiver down and releases its TLS material, and the
-source rolls back (cancel migration, resume a cold-paused guest). The receiver
-token correlates the two calls; it is retained by the source coordinator keyed
-by `(destination, source-instance)` and never leaks into the orchestrator.
+If a step fails before the stream starts, the source calls
+`FinalizeMigration{commit=false}`. If the stream fails, the source first rolls
+back (cancels the migration and resumes a cold-paused guest) and then makes the
+same call. The destination stops the receiver and removes its TLS material. If
+the committing `FinalizeMigration` itself fails, the source returns
+`ErrMigrationFailed` and does not roll back; check both hosts before you start
+the guest again.
+
+A destination also stops a receiver that has had no transfer in progress for 30
+minutes (`receiverLifetime`). The source's migration coordinator keeps the
+receiver token between the two calls.
 
 ## Triggering a migration
 
@@ -179,21 +208,35 @@ needs one ([Configuration](engineering.md#4-configuration)).
 
 ## Error semantics
 
+`MigrateVM`, on the source:
+
 | Condition | gRPC status |
 |-----------|-------------|
-| Live migration without shared storage | `FAILED_PRECONDITION` |
-| Migration coordinator / TLS provider not wired (no CA) | `FAILED_PRECONDITION` |
-| Source guest arch differs from the destination's (`MigrationArchMismatchError`) | `FAILED_PRECONDITION` |
-| Empty destination / VM id / receiver id / spec | `INVALID_ARGUMENT` |
+| Empty destination or VM id | `INVALID_ARGUMENT` |
+| Unknown VM | `NOT_FOUND` |
+| VM not running | `FAILED_PRECONDITION` |
+| Guest has a vTPM | `FAILED_PRECONDITION` |
+| Live migration without shared storage, or with the disk outside its work directory | `FAILED_PRECONDITION` |
+| Migration coordinator or TLS provider not configured (no CA) | `FAILED_PRECONDITION` |
 | Orchestrator does not support VM migration | `FAILED_PRECONDITION` |
-| Unknown receiver on finalize | `NOT_FOUND` |
-| Receiver launch / stream failure | `INTERNAL` |
-| Destination `compute.migration_listen_address` unset or not an `IP:port` (`MigrationListenAddressError`) | `FAILED_PRECONDITION` |
+| The destination refused the guest, or the stream failed (`ErrMigrationFailed`) | `INTERNAL` |
 
-When the platform CA is available (the daemon has provisioned its TLS identity)
-the migration coordinator and TLS provider are wired automatically for the
-`local-qemu` provider; no additional operator configuration is required beyond
-the optional `shared_storage` block and `migration_listen_address`.
+`PrepareMigration` and `FinalizeMigration`, on the destination:
+
+| Condition | gRPC status |
+|-----------|-------------|
+| Missing spec or receiver id | `INVALID_ARGUMENT` |
+| Unknown receiver on finalize | `NOT_FOUND` |
+| TLS provider not configured (no CA) | `FAILED_PRECONDITION` |
+| Live migration without shared storage | `FAILED_PRECONDITION` |
+| Guest has a vTPM | `FAILED_PRECONDITION` |
+| Source guest arch differs from the destination's (`MigrationArchMismatchError`) | `FAILED_PRECONDITION` |
+| `compute.migration_listen_address` unset or not an `IP:port` (`MigrationListenAddressError`) | `FAILED_PRECONDITION` |
+| Receiver launch or stream failure | `INTERNAL` |
+
+`platformd` wires the migration coordinator and TLS provider for the
+`local-qemu` provider when it has the platform CA. The operator sets only the
+optional `shared_storage` block and `migration_listen_address`.
 
 ## See Also
 

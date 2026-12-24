@@ -1,11 +1,11 @@
 # Network Authentication Service
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Deep dive on `pkg/compute/network`: certificate port authentication, OPA evaluation and VLAN flow rules.
 
 ## Overview
 
-The network authentication service (`pkg/compute/network`) provides x509 certificate-based port authentication with VLAN transitions, TPM attestation integration, and OPA policy evaluation. It enables devices to securely transition from quarantine networks to production environments based on cryptographic identity and platform integrity.
+The network authentication service (`pkg/compute/network`) is a library for x509 certificate-based port authentication with VLAN transitions, TPM attestation and OPA policy evaluation. Nothing in the daemon imports it; a program that embeds the platform builds the service itself.
 
 ## Architecture
 
@@ -49,7 +49,7 @@ The network authentication service (`pkg/compute/network`) provides x509 certifi
 ```go
 config := &network.AuthConfig{
     QuarantineVLAN:          6,           // VLAN for compromised/untrusted devices
-    ProductionVLAN:          11,          // Default production VLAN (OFFICE)
+    ProductionVLAN:          11,          // Default production VLAN
     BridgeName:              "br0",       // OVS bridge name
     ControllerAddress:       "tcp:127.0.0.1:6653",
     OPAEndpoint:             "http://localhost:8181",
@@ -65,7 +65,7 @@ config := &network.AuthConfig{
     Reattest: &network.ReattestConfig{
         Enabled:             true,
         Interval:            6 * time.Hour,
-        GracePeriod:         30 * time.Minute,
+        GracePeriod:         30 * time.Minute,   // checked, not applied
         MaxFailures:         3,
         QuarantineOnFailure: true,
         AttestationTimeout:  30 * time.Second,
@@ -127,9 +127,10 @@ type AuthResult struct {
     PolicyEvaluated     bool
     PolicyDecision      bool
     FlowRulesInstalled  bool
+    Timestamp           time.Time
+    ExpiresAt           time.Time
     SessionID           string
     DeviceID            string
-    ExpiresAt           time.Time
     Errors              []string
 }
 ```
@@ -189,6 +190,7 @@ type PolicyInfo struct {
     KeyUsage             x509.KeyUsage
     IsCA                 bool
     DeviceID             string
+    ExtractedAt          time.Time
 }
 ```
 
@@ -209,7 +211,8 @@ POSTs `{"input": ...}` to `<OPAEndpoint>/v1/data/<OPAPolicyPath>` and reads
   "certificate_issuer": "CN=Device CA,O=Example",
   "attestation_verified": true,
   "requested_vlan": 100,
-  "timestamp": "2025-01-09T10:30:00Z"
+  "additional_claims": {},
+  "timestamp": "2030-01-01T00:00:00Z"
 }
 ```
 

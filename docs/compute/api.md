@@ -1,6 +1,6 @@
 # Compute — API
 
-> **Status: NORMATIVE** · Scope: VM and container routes on every transport · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Scope: VM and container routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -97,11 +97,9 @@ The daemon listener has no console or logs route: they are streams (§5).
 | Reboot VM | `POST /api/v1/compute/vms/{id}/reboot` | `RebootVM` | `OpVMRestart` (`0xB6`) | `vm_reboot` | ✅ |
 | Suspend VM | `POST /api/v1/compute/vms/{id}/suspend` | `SuspendVM` | `OpVMSuspend` (`0xB7`) | `vm_suspend` | ✅ |
 | Resume VM | `POST /api/v1/compute/vms/{id}/resume` | `ResumeVM` | `OpVMResume` (`0xB8`) | `vm_resume` | ✅ |
-| Update VM | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | Get VM state | (via `GET /api/v1/compute/vms/{id}`) | (via `GetVM`) | (via `OpVMGet`) | (via `vm_get`) | (via `GetVM`) |
-| Activate VM | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 
-**Suspend pauses a running VM in memory; resume continues it** (#704). The
+**Suspend pauses a running VM in memory; resume continues it.** The
 QEMU orchestrator sends QMP `stop` and `cont` (`pkg/compute/qemu_suspend.go`)
 and records the VM as `suspended`, which `GetVM` reports as `VM_STATE_PAUSED`,
 `GetContainer` and `ListContainers` as `CONTAINER_STATE_PAUSED`, and the
@@ -128,19 +126,18 @@ these messages:
 The proto enums have no value for `unknown` or `deleting`, and `VMState` none
 for `creating`.
 
-**A VM is recorded `stopped` only when stop asked for it.** When the QEMU
-process exits, the orchestrator (`recordExit`, `pkg/compute/qemu.go`) moves a
-`stopping` VM to `stopped`. The lifecycle has no transition into `stopped` from
-any other state, so a VM whose guest powers off or crashes while `running` or
-`suspended` keeps that state, with its PID cleared and a warning logged. An
-`error` VM stays `error`, and a VM already deleted or migrated away is not
-recreated.
+**A VM whose QEMU process exits is recorded `stopped`.** The orchestrator
+(`recordExit`, `pkg/compute/qemu.go`) clears the VM's PID and moves a
+`stopping`, `running` or `suspended` VM to `stopped`. An exit nobody asked for,
+such as a guest that powers off or crashes, is logged as a warning. A VM in any
+other state, `error` included, keeps it, and a VM already deleted or migrated
+away is not recreated.
 
 **Reboot is stop then start** on every transport (`compute.RebootWithOptions`,
 `pkg/compute/reboot.go`), so a stopped VM refuses a reboot with
 FailedPrecondition.
 
-**Create honours its config, or refuses it** (#704; `ComputeService.CreateVM`,
+**Create honours its config, or refuses it** (`ComputeService.CreateVM`,
 `pkg/api/daemon/compute_vm_create.go`, and `compute.VMSpec`,
 `pkg/compute/vm_create.go`). The `local-qemu` backend builds one shape of VM:
 UEFI firmware, one qcow2 boot disk, one virtio-net NIC on the orchestrator's
@@ -175,9 +172,10 @@ before anything is created. A field left at its zero value is never refused.
 | `boot_device` `CDROM` | CD-ROM boot needs an installation ISO, which CreateVM cannot carry |
 | `cpu.sockets` or `cpu.threads` over 1, `cpu.model`, `cpu.features` | vCPUs are single-thread cores on one socket of the default model |
 | `memory.hugepages`, `memory.shared` | not available |
+| `memory.size_mb` or `disks[0].size_gb` over 2147483647 | out of range |
 | more than one `disks` entry | attach more with `AttachDisk` |
 | `disks[0].id`, `.path`, `.readonly`, `.backing_file`; another `.type` | the orchestrator creates a fresh writable qcow2 disk and names it |
-| more than one `networks` entry | attach more with `AttachNetwork` |
+| more than one `networks` entry | a VM is created with one NIC, and no API operation adds another |
 | `networks[0].id`, `.vlan`, `.bandwidth_limit_mbps`; another `.model` | NIC ids are assigned, VLANs come from the network policy, no bandwidth limits |
 | `graphics` (any type but `NONE`, or any listen, port, password or keymap) | VMs have no display; use the serial console |
 | `tpm.version` other than `2_0`, `tpm.device_path`, `tpm.state_dir` | the vTPM is an emulated TPM 2.0 kept in the VM's work directory |
@@ -291,7 +289,7 @@ Every adapter returns the client's typed error (`ErrStartVMFailed`, ...,
 `sdk/go/services/compute/errors.go`) wrapping the transport status: an unknown VM
 is NotFound everywhere. A VM in the wrong state is FailedPrecondition, except
 over REST on any method but `DELETE`, where it is AlreadyExists: both REST
-servers render FailedPrecondition as HTTP 409 Conflict (#665), and the SDK
+servers render FailedPrecondition as HTTP 409 Conflict, and the SDK
 reads a 409 as AlreadyExists unless the request was a `DELETE` (a snapshot
 delete stays FailedPrecondition). `TestVMLifecycleSDKParity_*`
 (`pkg/api/daemon/compute_sdk_parity_test.go`) holds this over REST, MCP, QUIC,
@@ -314,7 +312,7 @@ transport's wrong-state class:
 | Transport | Wrong-state answer |
 |---|---|
 | gRPC, Unix, QUIC, MCP | FailedPrecondition (over MCP, the SDK turns the JSON-RPC code of that class back into it) |
-| REST | HTTP 400 |
+| REST | HTTP 409 Conflict |
 | CLI | non-zero exit, with `code = FailedPrecondition` in the output |
 
 `TestComputeMultiProtocol/<transport>/VMCreateRefusesUnsupportedField` asks
@@ -396,7 +394,7 @@ to the `vm_snapshot_*` tools with the arguments in §7
 (`sdk/go/transport/mcp/compute_vm.go`). Its QUIC adapter maps them to their
 sub-opcodes (`sdk/go/transport/quic/adapter.go`). As with the lifecycle verbs
 (§2), a VM in the wrong state is FailedPrecondition except over REST, where it
-is InvalidArgument. `TestVMSnapshotSDKParity_*` and
+is AlreadyExists on every method but `DELETE`. `TestVMSnapshotSDKParity_*` and
 `TestVMSnapshotAttestSDKParity_MissingVMID`
 (`pkg/api/daemon/compute_sdk_snapshot_parity_test.go`) hold this over REST,
 QUIC, MCP, gRPC, Unix and embedded; `TestVMSnapshotSDKParity_GetUnknownSnapshot`
@@ -413,7 +411,8 @@ and the Unix socket and exist so a migration can be staged and confirmed;
 the two-phase contract. Every transport calls the same `ComputeService`
 methods, so a missing `spec` or `receiver_id` is InvalidArgument, an unknown
 receiver is NotFound, and an orchestrator that cannot receive a migration is
-FailedPrecondition except over REST, where it is InvalidArgument (§2). The Go SDK client carries the pair as
+FailedPrecondition except over REST, where the SDK reports it as AlreadyExists
+(§2). The Go SDK client carries the pair as
 `Client.PrepareMigration` and `Client.FinalizeMigration`, failing with
 `ErrPrepareMigrationFailed` and `ErrFinalizeMigrationFailed` around the
 transport status. `TestVMMigrationSDKParity_*`
@@ -429,7 +428,10 @@ a running daemon.
 
 ## 4. Containers
 
-| Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
+QUIC serves these as **sub-opcodes under `OpVMExtendedCategory` (`0x69`)** — see
+§6 before using the byte values.
+
+| Capability | REST | gRPC / Unix | QUIC (under `0x69`) | MCP | Embedded |
 |---|---|---|---|---|---|
 | Create container | `POST /api/v1/compute/containers` | `CreateContainer` | `OpContainerCreate` (`0xFC`) | `container_create` | ✅ |
 | List containers | `GET /api/v1/compute/containers` | `ListContainers` | `OpContainerList` (`0xAE`) | `container_list` | ✅ |
@@ -442,7 +444,21 @@ a running daemon.
 | Container logs | `MISSING` — streaming, §5 | `GetContainerLogs` (server stream) | `OpContainerLogs` (`0xAF`) | `container_logs` | ✅ |
 | Attach to container | `MISSING` — streaming, §5 | `AttachContainer` (server stream) | `MISSING` — streaming | `MISSING` | ✅ |
 
-Containers are the most evenly covered capability set in this feature.
+**The daemon reads part of each container request**
+(`pkg/api/daemon/compute_grpc_service.go`, `pkg/api/daemon/container_create.go`).
+A field outside this table is accepted and has no effect:
+
+| RPC | Fields read | What the daemon does |
+|---|---|---|
+| `CreateContainer` | `config.name`, `config.image`, `attest_on_create` | creates the container and leaves it stopped, whatever `start` says; environment, labels, ports, mounts, command, network, resource limits, `privileged` and `tpm_access` are not applied |
+| `ListContainers` | `name_filter` | lists every container, or those whose name equals the filter, in one page and in every state |
+| `StopContainer` | `id` | stops with the container service's configured timeout |
+| `DeleteContainer` | `id` | removes the container, stopping it first when it runs |
+| `AttestContainer` | `id`, `pcr_bank` | quotes with a nonce the attestation runtime generates |
+
+`CreateContainer` without an image is InvalidArgument. A create whose
+attestation fails still returns the container, with `status.success` false and
+the reason in `status.message`.
 
 ---
 
@@ -472,7 +488,7 @@ transport status. Its REST adapter maps them to the two routes above with the
 VM id in the path; its MCP adapter maps them to `vm_attest` and
 `vm_attest_verify` and refuses a PCR bank other than SHA-256 (§7); its QUIC
 adapter maps them to their sub-opcodes. A VM in the wrong state is
-FailedPrecondition except over REST, where it is InvalidArgument (§2).
+FailedPrecondition except over REST, where it is AlreadyExists (§2).
 `TestVMAttestSDKParity_*` (`pkg/api/daemon/compute_sdk_attest_parity_test.go`)
 and `TestVMSnapshotAttestSDKParity_MissingVMID` hold this over REST, QUIC and
 MCP. Against a running daemon, `TestComputeAttestationMultiProtocol`
@@ -541,19 +557,14 @@ A verb's failure keeps its class: a missing id or VM config is
 in the wrong state `StatusFailedPrecondition`.
 
 The top-level bytes `0x62`–`0x65`, `0x68` and `0x6A` are unassigned; `0x66`/`0x67`
-are the attestation manifest list/delete opcodes (#1686), `0x61` is the DNS
-category, and `0x60` is object storage's category (#704). The flat VM
-handler that once answered them was never wired into platformd and has been
-removed. `0x60`–`0x65` survive only as sub-opcodes under `0x69`. Of the
-sub-opcodes `0xB9`–`0xBF` that went with it, `0xBA`–`0xBE` now carry the
-snapshot verbs and `0xB9` and `0xBF` the attestation verbs through
-`ComputeService`. `0xBA` was the flat handler's console verb; it now means
-`GetSnapshot`.
+are the attestation manifest list/delete opcodes, `0x61` is the DNS category,
+and `0x60` is object storage's category. `0x60`–`0x65` are VM verbs only as
+sub-opcodes under `0x69`. The container sub-opcodes (§4) are answered under
+`0x69` too.
 
 The permission guard (`AuthMiddleware.GuardRequest`, `pkg/api/quic/auth.go`)
 runs before dispatch. It answers `StatusPermissionDenied` to an authenticated
-request for a byte or sub-opcode it has no permission for, which now includes
-the retired ones, and `StatusInvalidRequest` to `0x69` with an empty payload.
+request for a byte or sub-opcode it has no permission for, and `StatusInvalidRequest` to `0x69` with an empty payload.
 A classified sub-opcode that no handler answers gets `StatusNotImplemented`
 from `handleVMServiceOperation` (`pkg/api/daemon/quic_vm.go`).
 
@@ -584,8 +595,8 @@ under two resources:
 `ExecContainer` is arbitrary command execution inside a workload, so
 `container:write` is the scope to guard.
 
-**The MCP tools answer under the scope of their gRPC twin** (#304). The MCP
-permission map (`pkg/api/mcp/authz.go`) holds each tool that reaches a real
+**The MCP tools answer under the scope of their gRPC twin.** The MCP
+permission map (`pkg/api/mcp/tool_permissions.go`) holds each tool that reaches a real
 backend:
 
 | Permission | MCP tools |
@@ -618,12 +629,11 @@ every transport.
 
 The snapshot and attestation tools answer through their RPC the same way
 (`pkg/api/daemon/mcp_vm.go`), so each reply is the RPC's response in the
-proto's field names. Since #704 this replaces the tools' earlier hand-built
-maps: `vm_snapshot_list` returns `ListSnapshotsResponse` with no `count`,
+proto's field names: `vm_snapshot_list` returns `ListSnapshotsResponse`,
 `vm_snapshot_get` returns `GetSnapshotResponse`, whose `snapshot` holds the
-entry it once returned bare, and `vm_attest` returns `AttestVMResponse`, whose `pcr_values` is a list of
-`{index, bank, value}` entries with base64 values rather than a map of index
-to hex. The arguments map onto the request:
+entry, and `vm_attest` returns `AttestVMResponse`, whose `pcr_values` is a list
+of `{index, bank, value}` entries with base64 values. The arguments map onto the
+request:
 
 | Tool | Arguments | RPC request |
 |---|---|---|
@@ -648,22 +658,21 @@ one) is FailedPrecondition. `CreateVM`, `StartVM`, `StopVM`, `RebootVM`,
 disk RPCs do, so an unknown VM is NotFound there too; any other failure
 stays Internal.
 
-`vm_snapshot_get`'s twin is `GetSnapshot` (#704), which reads one entry of
-what `ListSnapshots` returns and takes the same `vm:read`. #304 deleted
-`vm_update`, which had no twin and no executor behind it; #704 brought
-`vm_suspend` and `vm_resume` back with `SuspendVM` and `ResumeVM` as their twins.
+`vm_snapshot_get`'s twin is `GetSnapshot`, which reads one entry of what
+`ListSnapshots` returns and takes the same `vm:read`. The twins of `vm_suspend`
+and `vm_resume` are `SuspendVM` and `ResumeVM`.
 
 No transport scopes a VM or container to a tenant. `compute.Instance` has no
 tenant field, and neither `ComputeService` nor the MCP tools filter by tenant.
 A caller holding `vm:read` reads every VM on the node.
 
-### The web-service REST surface is gated on the `admin` role (#165)
+### The web-service REST surface is gated on the `admin` role
 
 On the web service, `/api/v1/compute/**` requires an authenticated caller holding `admin`. That
 covers VM create/delete/start/stop/reboot/migrate, snapshot create and restore,
 disk attach/detach/resize, and container create/delete/start/stop — including
 `POST /compute/containers/{id}/exec`, which is arbitrary command execution
-inside a workload and previously answered a caller with no token at all.
+inside a workload.
 
 Reads are gated with the writes: the VM and container inventory is the map of
 what runs on this node and for whom.
@@ -687,27 +696,26 @@ permission of the RPC it calls (`computeRouteScopes`,
 | QUIC byte | Name | REST | Compute cause |
 |---|---|---|---|
 | `0x00` | `StatusOK` | 200 | — |
-| `0x01` | `StatusInvalidRequest` | 400 | Malformed VM or container spec |
-| `0x02` | `StatusNotFound` | 404 | Unknown VM, container, disk or snapshot |
-| `0x03` | `StatusUnauthorized` | 401 | Token invalid |
-| `0x04` | `StatusInternalError` | 500 | QEMU or podman failure |
-| `0x06` | `StatusAlreadyExists` | 409 | Name already in use |
-| `0x07` | `StatusPermissionDenied` | 403 | Port authentication refused the VNIC |
-| `0x08` | `StatusResourceExhausted` | 429 | Tenant quota, or `max_instances` |
-| `0x09` | `StatusInvalidArgument` | 400 | `ErrNoNetworkInZone` |
+| `0x01` | `StatusInvalidRequest` | 400 | Empty or undecodable request |
+| `0x02` | `StatusNotFound` | 404 | Unknown VM, container, disk, snapshot or migration receiver |
+| `0x03` | `StatusUnauthorized` | 401 | Token missing or invalid |
+| `0x04` | `StatusInternalError` | 500 | QEMU or Podman failure; the orchestrator's `max_instances` reached; any orchestrator failure of a container create, start, stop, delete, list or attest |
+| `0x05` | `StatusTimeout` | 504 | The call's deadline passed |
+| `0x06` | `StatusAlreadyExists` | 409 | A disk with that id is already attached |
+| `0x07` | `StatusPermissionDenied` | 403 | The caller's token lacks the scope (§7) |
+| `0x09` | `StatusInvalidArgument` | 400 | A missing id, or a VM config field `CreateVM` refuses (§2) |
 | `0x0A` | `StatusUnavailable` | 503 | Compute not wired into the daemon |
-| `0x0B` | `StatusNotImplemented` | 501 | `ErrComputeProviderNotCompiled` |
-| `0x0C` | `StatusFailedPrecondition` | 409 | VM in the wrong state for the verb |
+| `0x0B` | `StatusNotImplemented` | 501 | A container capability the orchestrator does not have |
+| `0x0C` | `StatusFailedPrecondition` | 409 | VM in the wrong state for the verb, no orchestrator, or an orchestrator without the VM capability |
 
-**501 means the binary was built without the provider's build tag** (`awscompute`,
-`azurecompute`, `gcpcompute`) — not that the feature is unfinished.
-
-Quota rejection comes from tenancy ([`docs/tenant/`](../tenant/)), which checks
-capacity before allocation.
+A daemon whose compute orchestrator cannot be built, for instance because its
+binary lacks the provider's build tag (`awscompute`, `azurecompute`,
+`gcpcompute`; `ErrComputeProviderNotCompiled`), logs that the orchestrator is
+not available and answers every compute call with FailedPrecondition.
 
 ---
 
 ## 9. Versioning
 
-REST under `/api/v1`; gRPC package `platform.v1`. Nothing deprecated in the
-compute surface as of 2026-08-18.
+REST under `/api/v1`; gRPC package `platform.v1`. No compute operation is
+deprecated.

@@ -1,9 +1,8 @@
 # Compute — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl compute`, `platformctl container` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl compute`, `platformctl container` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Read out of `pkg/cli/commands/compute/` and `pkg/cli/commands/container/` on
-> 2026-08-18.
+> The verbs are in `pkg/cli/commands/compute/` and `pkg/cli/commands/container/`.
 
 ---
 
@@ -15,12 +14,11 @@ platformctl container    Container orchestration operations
 ```
 
 **The VM group is called `compute`, not `vm`.** Its `Short` string is "Virtual
-machine operations" — the group name and what it does do not match, which is
-the first thing that costs someone a minute.
+machine operations".
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:135-157`), precedence
+The persistent flags of the root command (`pkg/cli/commands/root.go`), precedence
 **flag > environment > config file > default**:
 
 | Flag | Short | Default | Environment |
@@ -35,7 +33,9 @@ the first thing that costs someone a minute.
 | `--no-color` | | `false` | `NO_COLOR` |
 
 **Short-flag shadowing.** `compute list` and `container list` bind `-f` to
-`--filter`, and `compute delete` and `container remove` bind `-f` to `--force`.
+`--filter` and `-l` to `--limit`, while the `create` verbs bind `-l` to
+`--label`. `compute delete` and `container remove` bind `-f` to `--force`, and
+`container logs` binds it to `--follow`.
 `container remove --volumes` has no short form: `-v` is the global
 `--verbose`. **Use long forms in scripts.**
 
@@ -55,6 +55,10 @@ the first thing that costs someone a minute.
 | `resume` | `<vm-id>` | Continue a suspended VM |
 | `delete` | `<vm-id>` | Delete a VM |
 | `migrate` | `<vm-id> --destination <host:port>` | Migrate to another host |
+
+`list` is also `ls`; `get` is also `inspect` and `describe`; `delete` is also
+`rm` and `remove`. **`<vm-id>` is the ID that `create` and `list` print, not the
+VM's name.**
 
 ### `compute create`
 
@@ -87,8 +91,7 @@ daemon's compute configuration.
 
 **`--tpm` is what makes a VM attestable.** Without a virtual TPM the VM cannot
 produce a quote, so there is nothing to attest. (`compute` has no `attest`
-verb; `container attest` is the compute-side attestation verb.) It is on by
-default; `--tpm=false` is the way to leave it off.
+verb; see §4.) It is on by default; `--tpm=false` is the way to leave it off.
 
 ```bash
 platformctl compute create --name web-01 \
@@ -102,20 +105,40 @@ platformctl compute create --name web-01 \
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
 | `--all` | `-a` | bool | `false` | Show all VMs; **default shows only running** |
-| `--filter` | `-f` | string array | | Filter (`key=value`), repeatable |
+| `--filter` | `-f` | string array | | `state=<state>` or `label=<key>=<value>`, repeatable |
+| `--limit` | `-l` | int32 | `100` | Maximum number of VMs to list |
 
 `list` without `--all` hides stopped VMs. A VM you created but did not start is
-invisible by default.
+invisible by default. A `state` filter replaces that default, and any other
+filter key is refused.
+
+```bash
+platformctl compute list --filter state=stopped --filter label=role=web
+```
+
+### `compute get` and `compute start`
+
+No flags beyond the global ones.
+
+```bash
+platformctl compute start "$VM_ID"
+platformctl compute get "$VM_ID" --output json
+```
 
 ### `compute delete`
 
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
-| `--force` | `-f` | bool | `false` | Force delete a running VM |
-| `--delete-disks` | | bool | `false` | Delete the associated disk images |
+| `--force` | `-f` | bool | `false` | Accepted; has no effect |
+| `--delete-disks` | | bool | `false` | Accepted; has no effect |
 
-**Disks survive VM deletion unless you say otherwise.** That is the safe
-default, and it is also how storage fills up.
+**With the `local-qemu` provider, delete stops a running or suspended VM and
+removes its work directory, which holds the boot disk.**
+Neither flag changes that. Back up what you need before you delete.
+
+```bash
+platformctl compute delete "$VM_ID"
+```
 
 ### `compute stop`
 
@@ -127,10 +150,19 @@ default, and it is also how storage fills up.
 `--force` and `--timeout` together are refused with InvalidArgument: a forced
 stop does not wait.
 
+```bash
+platformctl compute stop "$VM_ID" --timeout 120
+```
+
 ### `compute reboot`
 
-`--force` turns the VM off immediately instead of shutting it down cleanly;
-the VM then starts again.
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--force` | | bool | `false` | Turn the VM off at once instead of shutting it down cleanly; the VM then starts again |
+
+```bash
+platformctl compute reboot "$VM_ID"
+```
 
 ### `compute suspend` and `compute resume`
 
@@ -138,26 +170,32 @@ No flags. `suspend` needs a running VM and `resume` a suspended one; a VM in
 the wrong state fails with the daemon's error (FailedPrecondition over gRPC,
 QUIC and MCP; HTTP 409, read back as AlreadyExists, over REST).
 
+```bash
+platformctl compute suspend "$VM_ID"
+platformctl compute resume "$VM_ID"
+```
+
 ### Transports
 
 Every VM verb above reaches the daemon over `grpc`, `unix`, `rest`, `quic` and
-`mcp`, each with its full request (`force`, `timeout_seconds` and
-`delete_disks` included). Over `mcp` the `vm_*` tools take the RPC's full
-request, so `--force`, `--timeout` and `--delete-disks` reach the daemon as
-they do over gRPC.
+`mcp`, with the same request on each.
 
 ### `compute migrate`
 
-| Flag | Short | Type | Meaning |
-|---|---|---|---|
-| `--destination` | `-d` | string | Destination daemon **mTLS gRPC endpoint** (`host:port`) — required |
-| `--live` | | bool | Live migration; **requires shared storage** |
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--destination` | `-d` | string | | Destination daemon **mTLS gRPC endpoint** (`host:port`) — **required** |
+| `--live` | | bool | `false` | Live migration; **requires shared storage**. Without it the guest is paused while its memory and disks are copied |
+| `--bandwidth` | | uint64 | `0` | Transfer limit in Mbps; `0` is unlimited |
 
 The destination is a daemon endpoint, not a hostname: migration goes
-daemon-to-daemon over mTLS gRPC.
+daemon-to-daemon over mTLS gRPC. The VM must be running, and **a VM with a
+virtual TPM cannot migrate**, so it must have been created with `--tpm=false`.
+`--live` also needs `shared_storage` enabled in the source daemon's compute
+configuration.
 
 ```bash
-platformctl compute migrate web-01 --destination worker-02.example.com:9443 --live
+platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443 --live
 ```
 
 ---
@@ -173,7 +211,12 @@ platformctl compute migrate web-01 --destination worker-02.example.com:9443 --li
 | `stop` | `<container-id>` | Stop |
 | `remove` | `<container-id>` | Remove |
 | `logs` | `<container-id>` | Get logs |
-| `attest` | `<container-id>` | **Attest container integrity** |
+| `attest` | `<container-id>` | Show a container's identity record |
+
+`list` is also `ls` and `ps`; `get` is also `inspect` and `describe`; `remove`
+is also `rm` and `delete`. `get` and `start` have no flags beyond the global
+ones. **`<container-id>` is the ID that `create` and `list` print, not the
+container's name.** The daemon names a container `<name>-<suffix>` in Podman.
 
 ### `container create`
 
@@ -195,27 +238,42 @@ platformctl compute migrate web-01 --destination worker-02.example.com:9443 --li
 | `--attest` | | bool | `false` | Measure the container into the TPM event log on create |
 | `--start` | | bool | `false` | Start immediately after creation |
 
-**`--privileged` and `--tpm-access` are the two to think about.** `--privileged`
-removes container isolation. `--tpm-access` gives the workload the *host's* TPM
-device — not a virtual one — so it can perform operations with the host's root
-of trust. Neither belongs in a default deployment.
+**The daemon applies `--name`, `--image` and `--attest`.** The command checks
+and sends the other flags, and the daemon accepts them without effect: the
+container has no extra environment, labels, ports, mounts, limits, privileges or
+TPM device, and it stays stopped whatever `--start` says. Start it with
+`container start`. A container gets the host TPM only through the daemon's own
+Podman setting ([embedded-podman.md](embedded-podman.md)). `--attest` measures
+and verifies the container on create; if that fails, the command fails and names
+the container it left behind.
 
 ```bash
-platformctl container create --name api --image registry.example.com/apps/api:1.4.2 \
-    --env LOG_LEVEL=info --port 8443:8443 --memory 1g --cpu 2 \
-    --network-mode bridge --start
+platformctl container create --name api --image registry.example.com/apps/api:1.4.2 --attest
+platformctl container start "$CONTAINER_ID"
 ```
 
 ### `container list`
 
-`--all` / `-a` shows all containers; the default shows only running.
-`--filter` / `-f` is repeatable.
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--all` | `-a` | bool | `false` | Ask for containers in every state |
+| `--filter` | `-f` | string array | | `state=`, `label=`, `name=` or `image=`, repeatable; another key is refused |
+| `--limit` | `-l` | int32 | `100` | Maximum number of containers to ask for |
+
+**The daemon lists every container it manages, in every state.** It accepts the
+state, label and limit it is sent without applying them, so the three flags do
+not change the list.
+
+```bash
+platformctl container list --output json
+```
 
 ### `container logs`
 
 | Flag | Short | Type | Default |
 |---|---|---|---|
 | `--follow` | `-f` | bool | `false` |
+| `--tail` | `-n` | uint32 | `0` (all lines) |
 | `--timestamps` | `-t` | bool | `false` |
 | `--stdout` | | bool | **`true`** |
 | `--stderr` | | bool | **`true`** |
@@ -223,16 +281,47 @@ platformctl container create --name api --image registry.example.com/apps/api:1.
 `--stdout` and `--stderr` both default to **true** — pass `--stdout=false` to
 suppress one; passing `--stdout` alone changes nothing.
 
+```bash
+platformctl container logs "$CONTAINER_ID" --tail 100 --follow
+```
+
+### `container stop`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--timeout` | `-t` | uint32 | `10` | Accepted; the daemon stops with its own configured timeout |
+
+```bash
+platformctl container stop "$CONTAINER_ID"
+```
+
 ### `container remove`
 
-`--force` / `-f` removes a running container; `--volumes` removes associated
-volumes.
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--force` | `-f` | bool | `false` | Accepted; a running container is always stopped and removed |
+| `--volumes` | | bool | `false` | Accepted; has no effect |
+
+```bash
+platformctl container remove "$CONTAINER_ID"
+```
 
 ### `container attest`
 
-`--nonce` (hex, generated when omitted) and `--pcrs` (comma-separated indices).
-This is the **only attestation verb in the entire CLI** — see
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--nonce` | | string | generated | Hex-encoded nonce |
+| `--pcrs` | | string | | Comma-separated PCR indices, 0 to 23 |
+
+Prints the container's ID, name, image, image digest, state and the nonce and
+PCR indices given. The TPM quote and the PCR values come from the
+`AttestContainer` operation ([api.md §5](api.md#5-attestation-of-workloads)).
+The platform's other attestation verbs are in
 [`docs/attestation/cli.md`](../attestation/cli.md).
+
+```bash
+platformctl container attest "$CONTAINER_ID" --pcrs 0,7
+```
 
 ---
 
@@ -240,11 +329,13 @@ This is the **only attestation verb in the entire CLI** — see
 
 | Capability | Reach it with |
 |---|---|
-| VM snapshots (create, list, delete, restore) | REST, gRPC, QUIC, MCP |
+| VM snapshots (create, list, get, delete, restore) | REST, gRPC, QUIC, MCP |
 | Disk attach / detach / resize | REST, gRPC, QUIC, MCP |
 | VM metrics, container metrics | REST, gRPC, QUIC, MCP |
+| VM logs | gRPC, MCP |
 | Exec in a container | REST, gRPC, QUIC, MCP |
-| Attest a VM | REST, gRPC, QUIC, MCP |
+| Attest a VM, and verify the evidence | REST, gRPC, QUIC, MCP |
+| Attest a container (quote and PCR values) | REST, gRPC, QUIC, MCP |
 | Console attach | gRPC streaming only |
 | Two-phase migration (`Prepare` / `Finalize`) | REST, gRPC, QUIC, MCP |
 
@@ -258,12 +349,3 @@ to build its orchestrator at start-up with *"compute: provider <name> is not
 compiled into this build …"*, logs *"Compute orchestrator not available
 (container operations will fail)"*, and runs without one. That is a build fact,
 not a runtime failure.
-
----
-
-## 6. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a
-`CommandDefinition` in the integration parity suite. **No `CommandDefinition`
-type exists in this repository** (grepped 2026-08-18), so the requirement is
-unmet repo-wide. Raised as an owner question in the migration report.
