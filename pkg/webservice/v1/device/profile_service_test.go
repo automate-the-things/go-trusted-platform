@@ -130,15 +130,15 @@ func TestProfileFromDeviceProfile_FullProfile(t *testing.T) {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     200,
 				DHCP:     true,
-				StaticIP: "10.100.1.50",
-				Gateway:  "10.100.1.1",
-				DNS:      []string{"10.100.1.2", "8.8.8.8"},
+				StaticIP: "198.51.100.50",
+				Gateway:  "198.51.100.1",
+				DNS:      []string{"198.51.100.2", "8.8.8.8"},
 				ACLs: []entities.ACLConfig{
 					{
 						Priority: 100,
 						Protocol: "tcp",
-						SrcIP:    "10.0.0.0/8",
-						DstIP:    "10.100.1.50",
+						SrcIP:    "198.18.0.0/15",
+						DstIP:    "198.51.100.50",
 						SrcPort:  0,
 						DstPort:  443,
 						Action:   "allow",
@@ -161,9 +161,9 @@ func TestProfileFromDeviceProfile_FullProfile(t *testing.T) {
 	assert.Equal(t, "DEVICE-001", result.SerialNumber)
 	assert.Equal(t, uint16(200), result.AdmittedNetwork.VLAN)
 	assert.True(t, result.AdmittedNetwork.UseDHCP)
-	assert.Equal(t, "10.100.1.50", result.AdmittedNetwork.StaticIP)
-	assert.Equal(t, "10.100.1.1", result.AdmittedNetwork.Gateway)
-	assert.Equal(t, []string{"10.100.1.2", "8.8.8.8"}, result.AdmittedNetwork.DNS)
+	assert.Equal(t, "198.51.100.50", result.AdmittedNetwork.StaticIP)
+	assert.Equal(t, "198.51.100.1", result.AdmittedNetwork.Gateway)
+	assert.Equal(t, []string{"198.51.100.2", "8.8.8.8"}, result.AdmittedNetwork.DNS)
 
 	// Verify ACLs
 	require.Len(t, result.ACLs, 2)
@@ -173,8 +173,8 @@ func TestProfileFromDeviceProfile_FullProfile(t *testing.T) {
 	assert.Equal(t, 100, result.ACLs[0].Priority)
 	assert.Equal(t, "allow", result.ACLs[0].Action)
 	assert.Equal(t, "tcp", result.ACLs[0].Match["protocol"])
-	assert.Equal(t, "10.0.0.0/8", result.ACLs[0].Match["src_ip"])
-	assert.Equal(t, "10.100.1.50", result.ACLs[0].Match["dst_ip"])
+	assert.Equal(t, "198.18.0.0/15", result.ACLs[0].Match["src_ip"])
+	assert.Equal(t, "198.51.100.50", result.ACLs[0].Match["dst_ip"])
 	assert.Equal(t, "443", result.ACLs[0].Match["dst_port"])
 
 	// Second ACL
@@ -275,7 +275,7 @@ func TestProfileFromDeviceProfile_ACLWithOnlySourceIP(t *testing.T) {
 					{
 						Priority: 60,
 						Protocol: "icmp",
-						SrcIP:    "192.168.1.0/24",
+						SrcIP:    "203.0.113.0/24",
 						Action:   "allow",
 					},
 				},
@@ -288,7 +288,7 @@ func TestProfileFromDeviceProfile_ACLWithOnlySourceIP(t *testing.T) {
 	require.Len(t, result.ACLs, 1)
 
 	assert.Equal(t, "icmp", result.ACLs[0].Match["protocol"])
-	assert.Equal(t, "192.168.1.0/24", result.ACLs[0].Match["src_ip"])
+	assert.Equal(t, "203.0.113.0/24", result.ACLs[0].Match["src_ip"])
 	_, hasDstIP := result.ACLs[0].Match["dst_ip"]
 	assert.False(t, hasDstIP)
 }

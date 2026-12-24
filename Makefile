@@ -1282,6 +1282,34 @@ test-fips:
 	fi; \
 	exit $$status
 
+.PHONY: test-fips-touched
+## test-fips-touched: The FIPS unit tier on the packages a commit range touches (BASE, TIP): a lane's gate before it pushes
+#
+# The same build tags, environment and baseline verdict as test-fips, on the
+# packages scripts/touched-packages.sh names for BASE..TIP (the changed
+# packages and their direct importers). A range that touches no Go package
+# runs nothing; one that touches the whole module (go.mod, the Makefile) is
+# left to CI's four FIPS shards and says so.
+test-fips-touched: SHELL := /bin/bash
+test-fips-touched:
+	@set -o pipefail; \
+	[ -n "$(BASE)" ] && [ -n "$(TIP)" ] || { echo "$@: BASE and TIP are required" >&2; exit 2; }; \
+	dirs="$$(scripts/touched-packages.sh "$(BASE)" "$(TIP)")" || { echo "$@: scripts/touched-packages.sh failed" >&2; exit 1; }; \
+	if [ -z "$$dirs" ]; then echo "$@: the range touches no Go package; nothing to run"; exit 0; fi; \
+	if printf '%s\n' "$$dirs" | grep -qxF './...'; then echo "$@: the range touches the whole module; the full FIPS suite is CI's (make test-fips)"; exit 0; fi; \
+	tags="$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)"; \
+	pkgs="$$(go list -e -tags "$$tags" -f '{{if or .GoFiles .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $$dirs | grep -v -E "$(TEST_EXCLUDE)" || true)"; \
+	if [ -z "$$pkgs" ]; then echo "$@: no unit-test package among the touched directories under the fips tags"; exit 0; fi; \
+	status=0; \
+	GOFIPS140=latest GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	if [ $$status -ne 0 ]; then \
+		echo "FIPS unit tests of the touched packages failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
+		status=0; \
+		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
+	fi; \
+	exit $$status
+
 .PHONY: test-noopa
 ## test-noopa: Unit tests of the !opa build: the OPA engine packages and their consumers with opa dropped from BUILD_TAGS (#1691)
 #
