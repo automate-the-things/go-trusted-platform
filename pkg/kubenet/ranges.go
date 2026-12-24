@@ -76,8 +76,55 @@ type Reserver struct {
 	tenant netip.Prefix
 
 	// mu keeps the calls of this Reserver from interleaving. Between
-	// Reservers the IPAM's refusal of an overlapping pool decides.
+	// Reservers lockCluster keeps the calls for one cluster apart, and for
+	// two clusters the IPAM's refusal of an overlapping pool decides.
 	mu sync.Mutex
+}
+
+// clusterLock is held by the one call that reads and writes a cluster's
+// pools; users counts the holder and the waiters.
+type clusterLock struct {
+	held  chan struct{}
+	users int
+}
+
+// clusterLocks are the locks in use, by VRF and cluster. They are shared by
+// every Reserver of the process, because a cluster's pools have fixed IDs: a
+// call that rolls back, or drops a left pool, must not meet the pools another
+// call has just returned. Processes need no lock between them, as the stored
+// IPAM backend has a single writer.
+var (
+	clusterLocksMu sync.Mutex
+	clusterLocks   = map[[2]string]*clusterLock{}
+)
+
+// lockCluster waits until no other call works on the cluster's pools, or
+// until ctx ends. The returned function gives the lock back.
+func lockCluster(ctx context.Context, vrf, cluster string) (func(), error) {
+	key := [2]string{vrf, cluster}
+	clusterLocksMu.Lock()
+	lock := clusterLocks[key]
+	if lock == nil {
+		lock = &clusterLock{held: make(chan struct{}, 1)}
+		clusterLocks[key] = lock
+	}
+	lock.users++
+	clusterLocksMu.Unlock()
+
+	leave := func() {
+		clusterLocksMu.Lock()
+		defer clusterLocksMu.Unlock()
+		if lock.users--; lock.users == 0 {
+			delete(clusterLocks, key)
+		}
+	}
+	select {
+	case lock.held <- struct{}{}:
+		return func() { <-lock.held; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
 }
 
 // NewReserver returns a Reserver that takes ranges from alloc inside the
@@ -111,6 +158,11 @@ func (r *Reserver) Reserve(ctx context.Context, req Request) (Ranges, error) {
 		return Ranges{}, err
 	}
 
+	unlock, err := lockCluster(ctx, req.VRF, req.Cluster)
+	if err != nil {
+		return Ranges{}, err
+	}
+	defer unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -178,6 +230,11 @@ func (r *Reserver) Release(ctx context.Context, vrf, cluster string) error {
 		return err
 	}
 
+	unlock, err := lockCluster(ctx, vrf, cluster)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

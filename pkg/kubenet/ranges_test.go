@@ -23,6 +23,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/stretchr/testify/assert"
@@ -466,6 +467,91 @@ func TestReserve_ServicePoolFails_PodPoolRolledBack(t *testing.T) {
 		require.ErrorIs(t, err, errStore)
 		require.ErrorIs(t, err, errDelete)
 	})
+}
+
+// TestReserve_SameClusterTwoReservers_CancelledCallKeepsOthersPools pauses
+// one Reserver after its first pool while a second one, on the same
+// allocator, asks for the same cluster, and then ends the first call's
+// context: its roll-back must not touch what the second call returns.
+func TestReserve_SameClusterTwoReservers_CancelledCallKeepsOthersPools(t *testing.T) {
+	req := Request{VRF: "tenant-a", Cluster: "c1", PodBits: 20, ServiceBits: 23}
+	for _, tc := range []struct {
+		name string
+		// other is what the second caller asks; another length makes it drop
+		// a pool that it finds alone.
+		other Request
+	}{
+		{"same lengths", req},
+		{"other lengths", Request{VRF: "tenant-a", Cluster: "c1", PodBits: 21, ServiceBits: 24}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forEachBackend(t, func(t *testing.T, alloc ipam.Allocator) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				paused, resume := make(chan struct{}), make(chan struct{})
+				calls := 0
+				first := newReserver(t, &faultyAllocator{Allocator: alloc, onCreate: func(*ipam.Pool) error {
+					if calls++; calls == 2 {
+						close(paused)
+						<-resume
+						return ctx.Err()
+					}
+					return nil
+				}})
+				second := newReserver(t, alloc)
+
+				firstErr := make(chan error, 1)
+				go func() {
+					_, err := first.Reserve(ctx, req)
+					firstErr <- err
+				}()
+				<-paused
+
+				// A caller that waits for the cluster still obeys its context.
+				ended, end := context.WithCancel(context.Background())
+				end()
+				_, err := second.Reserve(ended, req)
+				require.ErrorIs(t, err, context.Canceled)
+				require.ErrorIs(t, second.Release(ended, "tenant-a", "c1"), context.Canceled)
+
+				type result struct {
+					ranges Ranges
+					err    error
+				}
+				secondDone := make(chan result, 1)
+				go func() {
+					ranges, err := second.Reserve(context.Background(), tc.other)
+					secondDone <- result{ranges, err}
+				}()
+				// The second call must not finish while the first one owns the
+				// cluster; without the lock it returns here.
+				var got result
+				returned := false
+				select {
+				case got = <-secondDone:
+					returned = true
+				case <-time.After(50 * time.Millisecond):
+				}
+				cancel()
+				close(resume)
+				require.ErrorIs(t, <-firstErr, context.Canceled)
+				if !returned {
+					got = <-secondDone
+				}
+				require.NoError(t, got.err)
+
+				held, err := second.Get(context.Background(), "tenant-a", "c1")
+				require.NoError(t, err, "the second caller's ranges are complete")
+				assert.Equal(t, got.ranges, held)
+				assert.Equal(t, tc.other.PodBits, held.Pod.Bits())
+				assert.False(t, returned, "the second call ran inside the first one")
+			})
+		})
+	}
+
+	clusterLocksMu.Lock()
+	defer clusterLocksMu.Unlock()
+	assert.Empty(t, clusterLocks, "no lock outlives its calls")
 }
 
 func TestRelease_FreesBoth(t *testing.T) {
