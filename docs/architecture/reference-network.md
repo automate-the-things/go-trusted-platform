@@ -1,16 +1,16 @@
 # Reference Network Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> The approved reference network: zones, VLANs, subnets, port classes and overlays (#708).
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> The reference network: zones, VLANs, subnets, port classes and overlays.
 
 This is the reference network for go-trusted-platform: how a deployment lays out its VLANs, subnets,
 switch ports and overlays. The same model applies to every topology, from a single box to an HA
 cluster.
 
-> **Implementation.** The zone model, the addressing, the port classes and host addressing by role are implemented (#708): every number
-> below is derived by `pkg/sdn/netplan`. The EVPN overlay service is #709, tenant VRFs and the
-> platform VRF's overlay attachment follow it, and gateway HA is #596 and #710. Where a section
-> depends on one of those, it says so.
+> **Implementation.** `pkg/sdn/netplan` derives every number below, and the installer enforces host
+> addressing by role. The EVPN overlay runs in gatewayd. Three parts of the reference are not
+> implemented: tenant VRFs, the platform VRF's attachment to the overlay, and NAT/conntrack state
+> replication between a gateway pair. Each section that depends on one of them says so.
 
 > **Scope.** This covers the platform tier only. Any site, office or home network beside it is out
 > of scope and stays separate. Every number here is a default, and the address base is
@@ -22,9 +22,8 @@ cluster.
    per environment: transit, fabric, management, storage and so on. Workloads, public services and
    tenants live on **overlay networks** (EVPN/VXLAN) that the SDN creates. They never live on switch
    VLANs.
-2. **Trust comes from identity, not from a segment.** There is no "trusted" zone. OVS and the
-   overlay admit only a node that presents a valid IDevID, so every SDN-created network is trusted
-   by construction. `public` is simply an overlay that the gateway exposes to the internet.
+2. **Trust comes from identity, not from a segment.** There is no "trusted" zone. The
+   overlay admits only a VTEP whose device holds a passing attestation verdict. `public` is simply an overlay that the gateway exposes to the internet.
 3. **The switch is pure L2.** It has no SVIs, no routing and no ACLs. The switch only moves frames
    on the VLANs each port class is allowed to carry.
 4. **Routing lives in VRFs.** Routing inside a VRF is distributed (symmetric IRB, RFC 9135): every
@@ -75,9 +74,8 @@ its offset, its port classes or its lifecycle role. `fabric`, `provisioning`, `q
 `control-plane` cannot be omitted; the others can, when a deployment has no use for them.
 
 `public`, tenant networks and every workload network are **overlays**, not zones (see
-[Overlay networks](#overlay-networks)). `platform`, `tenant`, `public` and the retired `trusted`
-cannot name a zone. The old tenant VLAN range (1000+) no longer exists, and **tenants never create
-zones**.
+[Overlay networks](#overlay-networks)). The names `platform`, `tenant`, `public` and `trusted` are
+reserved and cannot name a zone. **Tenants never create zones.**
 
 ### Owner-defined zones
 
@@ -115,8 +113,8 @@ The default between zones is **deny**. These are the built-in policies; an opera
 | `quarantine` | By the gateway | DHCP inside the zone; the control plane's DNS, authentication and remediation endpoints only |
 | `provisioning` | By the gateway | DHCP inside the zone; the control plane's TFTP, HTTP, DNS and ACME enrollment services only |
 | `control-plane` | By the gateway | Traffic between control-plane nodes. Control-plane APIs reach enrolled nodes over the platform VRF, not through another zone |
-| `storage` | No | Storage protocols between storage clients and targets (TLS) |
-| `backup` | By the gateway, to declared backup targets only | Backup streams, encrypted at source |
+| `storage` | No | Storage protocols between storage clients and targets |
+| `backup` | By the gateway, to declared backup targets only | Backup streams |
 
 ## Addressing
 
@@ -139,7 +137,7 @@ The IPAM pool is split into fixed ranges:
 | Tunnel point-to-point | `10.E.128.0/22` | `/31` links of tunnels and transit peerings (512) |
 | Loopbacks | `10.E.132.0/22` | Router and VTEP loopback `/32`s (1024) |
 | Platform service VIPs | `10.E.136.0/21` | Platform service VIPs (2048) |
-| Platform-VRF hosts | `10.E.144.0/20` | One platform-VRF address per attested host (4096) |
+| Platform-VRF hosts | `10.E.144.0/20` | One platform-VRF address per attested host (4094) |
 | Growth | `10.E.160.0/19` | Unallocated |
 | Tenant default pools | `10.E.192.0/18` | Tenant overlay subnets are carved from it (64 `/24`s) |
 
@@ -207,6 +205,10 @@ the link-local space or the host-services `/64` all fail validation.
 
 ### Worked example: environment 4
 
+Two zones in this example have a subnet override that puts them in a documentation range:
+`management` (derived: `10.4.2.0/24`) and `provisioning` (derived: `10.4.5.0/24`). Every other
+subnet is the derived one.
+
 | VLAN | Zone | IPv4 | IPv6 |
 |-----:|------|------|------|
 | 400 | transit | 10.4.0.0/24 | fd12:3456:789a:400::/64 |
@@ -239,8 +241,9 @@ A host holds an address **only on the zones it uses**. There is no multi-homing 
   its interfaces.
 - **Platform VRF**: each attested host has exactly one platform-VRF address,
   from the platform-VRF hosts range, held in a Linux VRF on the host rather than on an underlay
-  interface. Platform services reach hosts there, so hosts stay single-homed on the underlay. The
-  VRF reaches the network through the fabric VTEP once the platform overlay lands (#709).
+  interface, so hosts stay single-homed on the underlay. The installer creates the VRF device
+  (`vrf-platform`, table 1000 by default) with the address on the dummy interface `pvrf0`. Nothing
+  attaches the VRF to the overlay yet, so the address is not reachable from other hosts.
 
 The installer enforces this: `network.role` selects the rules, and an address outside the role's
 zones, a DHCP interface on a non-gateway host, or `ip-forward` on a non-gateway host fails
@@ -253,8 +256,8 @@ tenant networks and workload networks.
 
 - **Transport.** VTEPs sit on the gateways and hypervisors, on the environment's `fabric` VLAN.
   EVPN runs over BGP between them.
-- **Admission.** A VTEP joins only after it has attested with a valid IDevID. That identity is what
-  makes an overlay trusted, so there is no separate trusted segment.
+- **Admission.** gatewayd admits a VTEP only when the device behind it has a fresh, passing
+  attestation verdict signed by the control plane. There is no separate trusted segment.
 - **Addressing.** An overlay's IPv4 comes from the environment's IPAM pool, or from a public block
   for `public`. Its IPv6 comes from the deployment's ULA `/48` or the public allocation.
 - **First hop.** Every VTEP provides the first-hop address as an EVPN distributed anycast gateway
@@ -264,8 +267,7 @@ tenant networks and workload networks.
 - **One public network.** All of the platform's internet exposure collapses into a single `public`
   overlay that the gateways announce over BGP. Only the platform exposes services to the internet,
   and only through `public`: an internal or site network beside the platform runs no DMZ of its
-  own. Lighting it needs the overlay service (#709) and gateway HA (#596,
-  #710).
+  own.
 
 On a host, the physical trunk rides the OVS bridge **`br-fabric`**, which also holds the host's own
 zone addresses as internal ports. Workload ports sit on a separate integration bridge, **`br-int`**,
@@ -273,13 +275,13 @@ which never carries the trunk.
 
 ### Overlay threat model
 
-| Threat | Control | Status |
-|--------|---------|--------|
-| A rogue host joins the fabric VLAN and injects VXLAN or BGP | VTEP admission requires an attested IDevID; overlay traffic is IPsec-protected between VTEPs | Admission and VTEP-to-VTEP IPsec implemented (platformd and gatewayd); IPsec certificates derived from the IDevID are #709 |
-| A compromised workload sends tagged or spoofed frames into the underlay | Workload ports are on `br-int`, which never carries the trunk | Implemented (#708); per-port tag and source hygiene on `br-int` is #709 |
-| A tenant reaches another tenant with overlapping addresses | Each tenant is its own VRF; only the gateway routes between VRFs | Tenant VRFs follow #709 |
-| A host is used as a router between zones | Forwarding is off and the host firewall drops inter-interface traffic on every non-gateway host | Implemented (#708) |
-| A zone is opened into the control plane by configuration | Paths into `control-plane` or `management` beyond the reference need an audited `privileged_access` override | Implemented (#708) |
+| Threat | Control |
+|--------|---------|
+| A rogue host joins the fabric VLAN and injects VXLAN or BGP | gatewayd drops tunnelled frames from a VTEP it has not admitted. With [overlay IPsec](../sdn/overlay/configuration.md#overlay-ipsec-sdnoverlayipsec) enabled, VTEP-to-VTEP traffic is encrypted and authenticated by certificates the operator supplies |
+| A compromised workload sends tagged or spoofed frames into the underlay | Workload ports are on `br-int`, which never carries the trunk |
+| A tenant reaches another tenant with overlapping addresses | Each tenant is its own VRF; only the gateway routes between VRFs. `pkg/sdn/netplan` reserves the L3VNI numbers; tenant VRFs themselves are not implemented |
+| A host is used as a router between zones | Forwarding is off and the host firewall drops inter-interface traffic on every non-gateway host |
+| A zone is opened into the control plane by configuration | Paths into `control-plane` or `management` beyond the reference need an audited `privileged_access` override |
 
 ## Switch port model
 
@@ -321,29 +323,24 @@ all, not even ARP.
 
 ### Flow templates (OVS/OpenFlow)
 
-The lifecycle zones are enforced per port from templates. OVS applies a port's
-VLAN configuration only in its `NORMAL` action, so the flow tables see each
-frame as received: an access port's frames, and a trunk's native-VLAN frames,
-carry no VLAN header and are matched as untagged (`vlan_tci=0x0000/0x1fff`);
-a trunk's tagged zones are matched with `dl_vlan=<vlan>`. Below, `<ingress>` is
-one or the other.
+`pkg/sdn/policy/zoneflows` enforces the lifecycle zones per port. A port in `quarantine` or
+`provisioning` gets permits for the services in the table and a default drop for everything else.
 
-```bash
-# quarantine: authentication and remediation only
-ovs-ofctl add-flow br-fabric "priority=900,in_port=<port>,<ingress>,dl_type=0x0806,actions=normal"
-ovs-ofctl add-flow br-fabric "priority=850,in_port=<port>,<ingress>,udp,tp_src=68,tp_dst=67,actions=normal"
-ovs-ofctl add-flow br-fabric "priority=800,in_port=<port>,<ingress>,udp,nw_dst=<dns_ip>,tp_dst=53,actions=normal"
-ovs-ofctl add-flow br-fabric "priority=700,in_port=<port>,<ingress>,tcp,nw_dst=<remediation_ip>,tp_dst=443,actions=normal"
-ovs-ofctl add-flow br-fabric "priority=100,in_port=<port>,<ingress>,actions=drop"
+| Priority | `quarantine` | `provisioning` |
+|---------:|--------------|----------------|
+| 1900 | ARP | ARP |
+| 1850 | DHCP | DHCP |
+| 1800 | DNS | DNS, to the declared DNS servers |
+| 1750 | | TFTP and network boot, to the declared boot servers |
+| 1700 | Scanning servers | ACME, to the declared ACME servers |
+| 1650 | Remediation servers | Package repositories |
+| 1600 | Notification portal | ICMP, when allowed |
+| 1100 | Default drop | |
+| 900 | | Default drop |
 
-# provisioning (native on a hypervisor trunk: <ingress> = vlan_tci=0x0000/0x1fff)
-ovs-ofctl add-flow br-fabric "priority=900,in_port=<port>,<ingress>,dl_type=0x0806,actions=normal"
-ovs-ofctl add-flow br-fabric "priority=850,in_port=<port>,<ingress>,udp,tp_src=68,tp_dst=67,actions=normal"
-ovs-ofctl add-flow br-fabric "priority=800,in_port=<port>,<ingress>,udp,tp_dst=53,actions=normal"
-ovs-ofctl add-flow br-fabric "priority=750,in_port=<port>,<ingress>,udp,tp_dst=69,actions=normal"
-ovs-ofctl add-flow br-fabric "priority=700,in_port=<port>,<ingress>,tcp,nw_dst=<acme_ip>,tp_dst=443,actions=normal"
-ovs-ofctl add-flow br-fabric "priority=50,in_port=<port>,<ingress>,actions=drop"
-```
+The exact matches, the IPv6 neighbour discovery rules and how a port's tagged and untagged frames
+are told apart are in
+[SDN configuration](../sdn/configuration.md#per-zone-openflow-templates).
 
 ## Management access
 
@@ -352,8 +349,9 @@ ovs-ofctl add-flow br-fabric "priority=50,in_port=<port>,<ingress>,actions=drop"
   admin networks and the admin VPN.
 - **Admin VPN.** Administrators reach the control plane through an authenticated VPN on the
   gateway, into an admin network that policy limits to management endpoints. Workstations are never
-  dual-homed onto a platform zone. The VPN uses **IPsec in FIPS builds**; WireGuard is available
-  **only in non-FIPS builds**.
+  dual-homed onto a platform zone. The VPN service defines two data planes: MASQUE
+  CONNECT-IP and, **only in non-FIPS builds**, WireGuard. gatewayd hosts only the WireGuard plane
+  today, so a FIPS build hosts none; see [VPN](../vpn/architecture.md).
 
 ## Compliance
 
@@ -361,9 +359,9 @@ This section targets deployments that must meet FedRAMP, PCI DSS or HIPAA.
 
 | Control | How the reference meets it |
 |---------|----------------------------|
-| Encryption in transit on the overlay | **IPsec on the OVS VXLAN tunnels**, keyed from the IDevID-derived certificates, using FIPS-validated cryptography (#709) |
-| Encryption in transit on the underlay | Per protocol: libvirt live migration over TLS (`hypervisor`), NVMe/TCP with TLS (`storage`), QUIC for control-plane traffic (`control-plane`), and backups encrypted at source (`backup`) |
-| Administrative access | IPsec admin VPN in FIPS builds. BMCs reachable only through the management firewall |
+| Encryption in transit on the overlay | **IPsec between VTEPs** (IKEv2, transport-mode ESP with AES-256-GCM), when `sdn.overlay.ipsec` (platformd) or `gateway.overlay.ipsec` (gatewayd) is enabled. The operator supplies the tunnel certificate |
+| Encryption in transit on the underlay | Per protocol: live migration over mutually authenticated TLS (`hypervisor`) and QUIC for control-plane traffic (`control-plane`). The deployment must encrypt its own `storage` and `backup` protocols |
+| Administrative access | Admin VPN on the gateway. BMCs reachable only through the management firewall |
 | Boundary protection (NIST SC-7, AC-4) | Default-deny between zones and overlays. The gateway is the only router between VRFs and to the outside. Paths into the control plane beyond the reference are audited |
 | Separation of the platform from other networks | **Compliant deployments use dedicated platform switches.** A switch shared with another network puts that network in audit scope |
 
@@ -401,7 +399,7 @@ For hardware, bootstrap and checklists per topology, see
 See [SDN configuration](../sdn/configuration.md) for every key, and the profile templates under
 `configs/platform/templates/` for complete examples. They number on environment 18 over the
 `198.0.0.0/8` base (`198.18.0.0/16`, VLANs 1800-1899), a documentation example in the RFC 2544
-range; a deployment's own plan comes from its `PLATFORM_CONFIG_DIR` checkout.
+range. A deployment sets its own plan in its own configuration files.
 
 ## Related documentation
 
