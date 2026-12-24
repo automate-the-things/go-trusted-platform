@@ -1,6 +1,6 @@
 # VXLAN Overlay API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of the overlay's transports.
 
 ## Overview
@@ -30,14 +30,13 @@ VTEP list holds this node alone, the tunnel and MAC lists are empty, and
 VTEPs and MACs EVPN delivers are the gateway's, read with
 `platformctl sdn gateway overlay vteps` and `platformctl sdn gateway snapshot`.
 
-
 | Operation | Description |
 |-----------|-------------|
 | GetOverlayStatus | Node ID, VTEP IP, VTEP/VNI/tunnel/MAC counts, health |
 | ListVTEPs | List all known VTEPs |
 | GetVTEP | Get VTEP details by node ID |
 | ListVNIs | List all configured VNIs |
-| CreateVNI | Create a VNI with VLAN mapping |
+| CreateVNI | Create a VNI with VLAN mapping; the VNI must lie in this environment's block (E·100000+1 to E·100000+99999) |
 | DeleteVNI | Delete a VNI |
 | ListTunnels | List VXLAN tunnels (optional VNI filter) |
 | GetTunnelStats | Get tunnel counters for a remote VTEP + VNI |

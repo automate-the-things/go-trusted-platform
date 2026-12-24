@@ -1,6 +1,6 @@
 # VXLAN Overlay MCP API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The overlay tools of the platform MCP server.
 
 ## Overview
@@ -15,7 +15,7 @@ The overlay MCP tools mirror the overlay CLI/gRPC surface. Every tool answers
 from the overlay controller the gRPC, REST and QUIC overlay services use
 (`pkg/api/daemon/overlay_mcp_bindings.go`).
 
-Each tool requires the scope its gRPC twin requires (`pkg/api/mcp/authz.go`):
+Each tool requires the scope its gRPC twin requires (`pkg/api/mcp/tool_permissions.go`):
 `sdn:read` for the status, list, get and `overlay_tunnel_stats` tools,
 `sdn:write` for `overlay_vni_create` and `overlay_mac_forget`, and
 `sdn:delete` for `overlay_vni_delete`.
@@ -58,7 +58,7 @@ Create a new VNI for overlay network segmentation.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| vni | integer | yes | The VNI number (1-16777215) |
+| vni | integer | yes | The VNI number (1-16777215, and inside the environment's block) |
 | vlan | integer | no | The VLAN ID to map to this VNI (0-4094) |
 | name | string | no | Accepted but not stored: the overlay keeps no VNI name (gRPC drops it too) |
 
@@ -107,8 +107,9 @@ Remove a learned MAC address from the forwarding table.
 
 ## Errors
 
-Tool failures return typed overlay errors; the controller's own errors are
-mapped onto them, so an MCP caller sees the class a gRPC caller sees:
+Tool failures return typed overlay errors, and these errors of the controller
+are mapped onto them. Any other controller error, such as
+`overlay.ErrVNIOutsideEnvironment`, passes through as it is:
 
 | Code | Class | Cause |
 |------|-------|-------|

@@ -1,6 +1,6 @@
 # VXLAN Overlay Operations Guide
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Day-to-day overlay operations.
 
 ## Overview
@@ -38,7 +38,7 @@ platformctl sdn overlay status -o json
 ```
 
 Shows the node ID and VTEP IP, the number of known VTEPs, VNIs,
-tunnels, and remote MACs, and the overall health status.
+tunnels, and remote MACs, and whether the controller is healthy.
 
 ## VTEP Management
 
@@ -64,7 +64,7 @@ ovs-vsctl show
 **2. Start the Overlay Service**
 
 ```bash
-# Start platformd with the overlay enabled; the VTEP registers itself
+# Start platformd with the overlay enabled; it registers the local VTEP
 systemctl start platformd
 
 # Verify the local VTEP is registered
@@ -90,8 +90,8 @@ ovs-vsctl list interface vxlan-evpn
 ```bash
 # 1. Migrate or stop workloads on the host first
 
-# 2. Stop the overlay service on the host
-systemctl stop platformd
+# 2. Stop the services on the host; the EVPN routes are gatewayd's
+systemctl stop gatewayd platformd
 
 # 3. From a gateway, verify the VTEP is gone once its routes are withdrawn
 platformctl sdn gateway overlay vteps
@@ -115,7 +115,8 @@ watch platformctl sdn gateway overlay vteps
 ### Creating a Virtual Network
 
 ```bash
-# Create VNI mapped to VLAN 100 (--name is accepted and not stored)
+# Create VNI mapped to VLAN 100 (--name is accepted and not stored).
+# The VNI must lie in the environment's block: E*100000+n, here E = 10
 platformctl sdn overlay vni create --vni 1000100 --vlan 100
 
 # Verify the VNI is registered
@@ -123,7 +124,8 @@ platformctl sdn overlay vni list
 platformctl sdn overlay vni list -o yaml
 
 # Where the overlay mode handler runs, verify its decap flows: one
-# tun_id/tun_src flow per remote VTEP on the VNI (docs/gateway/engineering.md §5a)
+# tun_id/tun_src flow per remote VTEP on the VNI (docs/gateway/engineering.md,
+# "The overlay mode handler")
 ovs-ofctl -O OpenFlow13 dump-flows br-int table=10
 ```
 
@@ -141,8 +143,10 @@ platformctl sdn overlay vni list | grep 1000100
 # Should return no results
 ```
 
-**Warning:** Deleting a VNI with active ports will disrupt connectivity
-for those devices.
+This removes platformd's record of the VNI and changes no flow. The VNIs a
+gateway forwards are the `vnis` of its own `gateway.overlay` section
+([configuration.md](configuration.md#gateway-configuration-gatewayd)); taking
+one out of that section is what disconnects its devices.
 
 ## Tunnel Monitoring
 
@@ -241,10 +245,11 @@ backup/restore step for overlay state.
 ### Task: Add New Tenant VLAN
 
 ```bash
-# 1. Create VNI for the new VLAN
+# 1. On each host, record the VNI for the new VLAN (each platformd keeps its
+#    own records) and add it to gateway.overlay.vnis of the host's gatewayd
 platformctl sdn overlay vni create --vni 1000400 --vlan 400
 
-# 2. Verify on all hosts
+# 2. Verify on each host
 platformctl sdn overlay vni list | grep 1000400
 ```
 
@@ -276,7 +281,6 @@ systemctl start platformd
 platformctl sdn overlay status
 platformctl sdn gateway overlay vteps
 ```
-
 
 ## See Also
 
