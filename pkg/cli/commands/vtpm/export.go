@@ -81,11 +81,14 @@ func runExport(flags *cli.CommonFlags, bundleID string, output string, overwrite
 		output = fmt.Sprintf("bundle-%s.vtpm.tar.gz", bundleID)
 	}
 
-	// Check if output file exists
-	if !overwrite {
-		if _, err := os.Stat(output); err == nil {
-			return ErrOutputFileExists{Path: output}
-		}
+	// The only look at the output path: a symbolic link that appears there
+	// later is not followed.
+	target, err := findExportTarget(output, overwrite)
+	if errors.As(err, &ErrOutputFileExists{}) {
+		return err
+	}
+	if err != nil {
+		return ErrCreateOutputFileFailed{Path: output, Reason: err.Error()}
 	}
 
 	base, err := cli.NewBaseCommand(flags)
@@ -98,10 +101,7 @@ func runExport(flags *cli.CommonFlags, bundleID string, output string, overwrite
 
 	printer := base.Printer()
 
-	sink, err := openExportSink(output, overwrite)
-	if errors.As(err, &ErrOutputFileExists{}) {
-		return err
-	}
+	sink, err := openExportSink(target, overwrite)
 	if err != nil {
 		return ErrCreateOutputFileFailed{Path: output, Reason: err.Error()}
 	}
@@ -156,34 +156,71 @@ type exportSink struct {
 	chown func(name string, uid, gid int) error
 }
 
-// openExportSink opens the sink for output: a temporary file (mode 0600) in
-// the destination's directory, or output itself when it exists and is not a
-// regular file. A symbolic link is followed, so the file it names is created
-// or replaced, and not the link. Without overwrite an output that exists is
+// exportTarget is where an export goes, as findExportTarget found it.
+type exportTarget struct {
+	path string
+	// direct is set for a path that exists and is not a regular file (a
+	// device or a pipe): the archive is written to it, and not put there.
+	direct bool
+}
+
+// findExportTarget looks at output and returns the file an export to it
+// writes. A symbolic link that is there is followed, so the file it names is
+// created or replaced, and not the link; where nothing is there, only the
+// directory of output is resolved. Without overwrite an output that exists is
 // ErrOutputFileExists.
-func openExportSink(output string, overwrite bool) (*exportSink, error) {
+func findExportTarget(output string, overwrite bool) (exportTarget, error) {
+	if _, err := os.Lstat(output); errors.Is(err, os.ErrNotExist) {
+		_, path, err := resolveDir(output)
+		return exportTarget{path: path}, err
+	} else if err != nil {
+		return exportTarget{}, err
+	}
 	info, err := os.Stat(output)
 	switch {
 	case err == nil && !overwrite:
-		return nil, ErrOutputFileExists{Path: output}
+		return exportTarget{}, ErrOutputFileExists{Path: output}
 	case err == nil && !info.Mode().IsRegular():
-		file, err := os.OpenFile(output, os.O_WRONLY, 0)
+		return exportTarget{path: output, direct: true}, nil
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return exportTarget{}, err
+	}
+	path, err := resolveOutput(output)
+	return exportTarget{path: path}, err
+}
+
+// openExportSink opens the sink for target: the target itself when it is
+// written directly, or a temporary file (mode 0600) in its directory. It
+// follows no symbolic link at a target that is not written directly.
+func openExportSink(target exportTarget, overwrite bool) (*exportSink, error) {
+	if target.direct {
+		file, err := os.OpenFile(target.path, os.O_WRONLY, 0)
 		if err != nil {
 			return nil, err
 		}
 		return &exportSink{file: file}, nil
-	case err != nil && !errors.Is(err, os.ErrNotExist):
-		return nil, err
 	}
-	dest, err := resolveOutput(output)
+	file, err := os.CreateTemp(filepath.Dir(target.path), "."+filepath.Base(target.path)+".*")
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.CreateTemp(filepath.Dir(dest), "."+filepath.Base(dest)+".*")
-	if err != nil {
-		return nil, err
+	return &exportSink{file: file, dest: target.path, overwrite: overwrite, link: os.Link, chown: os.Chown}, nil
+}
+
+// resolveDir returns the directory of path with its symbolic links followed,
+// and path in that directory; it does not look at path itself.
+func resolveDir(path string) (dir, resolved string, err error) {
+	// Split, unlike Dir, keeps a ".." after a linked directory for
+	// EvalSymlinks to resolve.
+	dir, base := filepath.Split(path)
+	if dir == "" {
+		dir = "."
 	}
-	return &exportSink{file: file, dest: dest, overwrite: overwrite, link: os.Link, chown: os.Chown}, nil
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", "", err
+	}
+	return dir, filepath.Join(dir, base), nil
 }
 
 // maxOutputLinks bounds the symbolic links resolveOutput follows, as the
@@ -196,17 +233,11 @@ const maxOutputLinks = 40
 func resolveOutput(output string) (string, error) {
 	path := output
 	for range maxOutputLinks {
-		// Split, unlike Dir, keeps a ".." after a linked directory for
-		// EvalSymlinks to resolve.
-		dir, base := filepath.Split(path)
-		if dir == "" {
-			dir = "."
-		}
-		dir, err := filepath.EvalSymlinks(dir)
+		dir, resolved, err := resolveDir(path)
 		if err != nil {
 			return "", err
 		}
-		path = filepath.Join(dir, base)
+		path = resolved
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return path, nil
