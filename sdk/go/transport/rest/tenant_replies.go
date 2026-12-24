@@ -19,25 +19,34 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// The daemon answers the tenant reads with its domain JSON: the by-name
-// lookup is a bare tenant, the list is {"tenants":[...],"total":n}, and a
-// tenant's state is the domain word ("active"), not the enum name. Decoded
-// straight into the pb reply, the bare tenant lands as an empty one and the
-// state word fails the whole reply.
+// The daemon answers the tenant calls with its domain JSON: a get, a create
+// and an update are a bare tenant, the list is {"tenants":[...],"total":n},
+// and a tenant's state is the domain word ("active"), not the enum name.
+// Decoded straight into the pb reply, the bare tenant is lost and the state
+// word fails the whole reply.
 func init() {
+	restResponseDecoders[platformv1.TenantService_GetTenant_FullMethodName] = decodeTenantByID
 	restResponseDecoders[platformv1.TenantService_GetTenantByName_FullMethodName] = decodeTenantByName
+	restResponseDecoders[platformv1.TenantService_CreateTenant_FullMethodName] = decodeTenantCreate
+	restResponseDecoders[platformv1.TenantService_UpdateTenant_FullMethodName] = decodeTenantUpdate
 	restResponseDecoders[platformv1.TenantService_ListTenants_FullMethodName] = decodeTenantList
 }
 
-// decodeTenantByName accepts the reply wrapped ({"tenant":{...}}) or bare.
+func decodeTenantByID(raw []byte, reply interface{}) error {
+	_, tenant, err := decodeTenantReply(raw)
+	if err != nil {
+		return err
+	}
+	resp, ok := reply.(*platformv1.GetTenantResponse)
+	if !ok {
+		return ErrUnexpectedReplyType{Method: platformv1.TenantService_GetTenant_FullMethodName}
+	}
+	resp.Tenant = tenant
+	return nil
+}
+
 func decodeTenantByName(raw []byte, reply interface{}) error {
-	var wrapped struct {
-		Tenant json.RawMessage `json:"tenant"`
-	}
-	if err := json.Unmarshal(raw, &wrapped); err == nil && len(wrapped.Tenant) > 0 && string(wrapped.Tenant) != "null" {
-		raw = wrapped.Tenant
-	}
-	tenant, err := decodeTenant(raw)
+	_, tenant, err := decodeTenantReply(raw)
 	if err != nil {
 		return err
 	}
@@ -47,6 +56,63 @@ func decodeTenantByName(raw []byte, reply interface{}) error {
 	}
 	resp.Tenant = tenant
 	return nil
+}
+
+func decodeTenantCreate(raw []byte, reply interface{}) error {
+	status, tenant, err := decodeTenantReply(raw)
+	if err != nil {
+		return err
+	}
+	resp, ok := reply.(*platformv1.CreateTenantResponse)
+	if !ok {
+		return ErrUnexpectedReplyType{Method: platformv1.TenantService_CreateTenant_FullMethodName}
+	}
+	resp.Status, resp.Tenant = status, tenant
+	return nil
+}
+
+func decodeTenantUpdate(raw []byte, reply interface{}) error {
+	status, tenant, err := decodeTenantReply(raw)
+	if err != nil {
+		return err
+	}
+	resp, ok := reply.(*platformv1.UpdateTenantResponse)
+	if !ok {
+		return ErrUnexpectedReplyType{Method: platformv1.TenantService_UpdateTenant_FullMethodName}
+	}
+	resp.Status, resp.Tenant = status, tenant
+	return nil
+}
+
+// decodeTenantReply reads a reply that carries one tenant, wrapped
+// ({"status":{...},"tenant":{...}}) or bare. The status is nil when the reply
+// has none, and the tenant is nil when the reply is neither form.
+func decodeTenantReply(raw []byte) (*platformv1.Status, *platformv1.Tenant, error) {
+	var wrapped struct {
+		ID     json.RawMessage `json:"id"`
+		Status json.RawMessage `json:"status"`
+		Tenant json.RawMessage `json:"tenant"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err != nil {
+		return nil, nil, ErrUnmarshalFailed{Err: err}
+	}
+	var status *platformv1.Status
+	if len(wrapped.Status) > 0 && string(wrapped.Status) != "null" {
+		status = &platformv1.Status{}
+		if err := reportJSON.Unmarshal(wrapped.Status, status); err != nil {
+			return nil, nil, ErrUnmarshalFailed{Err: err}
+		}
+	}
+	if len(wrapped.Tenant) > 0 && string(wrapped.Tenant) != "null" {
+		raw = wrapped.Tenant
+	} else if len(wrapped.ID) == 0 {
+		return status, nil, nil
+	}
+	tenant, err := decodeTenant(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return status, tenant, nil
 }
 
 func decodeTenantList(raw []byte, reply interface{}) error {
