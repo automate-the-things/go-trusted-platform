@@ -34,6 +34,11 @@ import type {
   GetTenantDEKStatusResponse,
   Tenant,
   TenantIsolationClass,
+  InitTenantBarrierRequest,
+  InitTenantBarrierResponse,
+  UnsealTenantBarrierRequest,
+  UnsealTenantBarrierResponse,
+  SealTenantBarrierResponse,
 } from '../types/tenant.js';
 
 /**
@@ -302,7 +307,7 @@ export class TenantService extends BaseService {
    */
   async checkQuota(request: CheckQuotaRequest): Promise<ApiResponse<CheckQuotaResponse>> {
     return this.client.post<CheckQuotaResponse>(
-      this.buildUrl(`/${this.encodePathSegment(request.tenantId)}/quotas/check`),
+      this.buildUrl(`/${this.encodePathSegment(request.tenantId)}/quota-check`),
       { resource: request.resource, amount: request.amount }
     );
   }
@@ -332,7 +337,60 @@ export class TenantService extends BaseService {
    */
   async getDEKStatus(tenantId: string): Promise<ApiResponse<GetTenantDEKStatusResponse>> {
     return this.client.get<GetTenantDEKStatusResponse>(
-      this.buildUrl(`/${this.encodePathSegment(tenantId)}/dek/status`)
+      this.buildUrl(`/${this.encodePathSegment(tenantId)}/dek`)
+    );
+  }
+
+  // =========================================================================
+  // Barrier Operations
+  // =========================================================================
+
+  /**
+   * Initialise the tenant's barrier.
+   *
+   * A daemon with no barrier refuses the call; the refusal reaches the caller.
+   *
+   * @param tenantId - Tenant ID
+   * @param request - Key share threshold and count
+   * @returns Operation status (the server answers 201)
+   */
+  async initBarrier(
+    tenantId: string,
+    request: InitTenantBarrierRequest
+  ): Promise<ApiResponse<InitTenantBarrierResponse>> {
+    return this.client.post<InitTenantBarrierResponse>(
+      this.buildUrl(`/${this.encodePathSegment(tenantId)}/barrier/init`),
+      { threshold: request.threshold, shares: request.shares }
+    );
+  }
+
+  /**
+   * Unseal the tenant's barrier.
+   *
+   * @param tenantId - Tenant ID
+   * @param request - The base64 unseal key; it is sent, never logged
+   * @returns Operation status
+   */
+  async unsealBarrier(
+    tenantId: string,
+    request: UnsealTenantBarrierRequest
+  ): Promise<ApiResponse<UnsealTenantBarrierResponse>> {
+    return this.client.post<UnsealTenantBarrierResponse>(
+      this.buildUrl(`/${this.encodePathSegment(tenantId)}/barrier/unseal`),
+      { key: request.key }
+    );
+  }
+
+  /**
+   * Seal the tenant's barrier. Reads and writes in the tenant's namespace
+   * fail until it is unsealed again.
+   *
+   * @param tenantId - Tenant ID
+   * @returns Operation status
+   */
+  async sealBarrier(tenantId: string): Promise<ApiResponse<SealTenantBarrierResponse>> {
+    return this.client.post<SealTenantBarrierResponse>(
+      this.buildUrl(`/${this.encodePathSegment(tenantId)}/barrier/seal`)
     );
   }
 
