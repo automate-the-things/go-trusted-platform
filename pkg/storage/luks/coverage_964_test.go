@@ -721,3 +721,61 @@ func TestCoverage964_MakeFilesystemPassesMappingAndWrapsErrors(t *testing.T) {
 		t.Errorf("MakeFilesystem = %v, want WrappedError wrapping the mkfs error", err)
 	}
 }
+
+// Open reports the options it cannot apply. Every case uses a wrong
+// passphrase, so nothing is ever mapped: an ignored option shows up as the
+// go-luks2 passphrase error instead of the wanted one.
+func TestCryptsetupHandlerOpenHonoursOptions(t *testing.T) {
+	h, path, _ := newVolumeFile(t)
+	present, absent := 0, 7
+	tests := []struct {
+		name string
+		opts *OpenOptions
+		want string // "" means the options are accepted
+	}{
+		{"read only", &OpenOptions{ReadOnly: true}, "read-only open not yet implemented"},
+		{"no read workqueue", &OpenOptions{NoReadWorkqueue: true}, "workqueue bypass not yet implemented"},
+		{"no write workqueue", &OpenOptions{NoWriteWorkqueue: true}, "workqueue bypass not yet implemented"},
+		{"submit from crypt CPUs", &OpenOptions{SubmitFromCryptCPUs: true}, "submit from crypt CPUs not yet implemented"},
+		{"absent keyslot", &OpenOptions{KeySlot: &absent}, "keyslot 7 not found"},
+		{"boot options", &OpenOptions{AllowDiscards: true, Timeout: 30, KeySlot: &present}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := h.Open(context.Background(), path, "gtp-open-options", []byte("not-the-passphrase"), tt.opts)
+			if err == nil {
+				t.Fatal("Open = nil with a wrong passphrase")
+			}
+			var refused *MessageError
+			if tt.want == "" {
+				if errors.As(err, &refused) {
+					t.Fatalf("Open refused the options: %v", err)
+				}
+				return
+			}
+			if !errors.As(err, &refused) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Open error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCryptsetupHandlerOpenKeySlotUnreadableHeader(t *testing.T) {
+	h, _, _ := newVolumeFile(t)
+	slot := 0
+	err := h.Open(context.Background(), filepath.Join(t.TempDir(), "absent.img"), "gtp-open-options",
+		[]byte("not-the-passphrase"), &OpenOptions{KeySlot: &slot})
+	if err == nil || !strings.Contains(err.Error(), "failed to list keyslots") {
+		t.Fatalf("Open error = %v, want the keyslot listing failure", err)
+	}
+}
+
+func TestCryptsetupHandlerOpenCancelledContext(t *testing.T) {
+	h, path, _ := newVolumeFile(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := h.Open(ctx, path, "gtp-open-options", []byte("not-the-passphrase"), nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Open error = %v, want context.Canceled", err)
+	}
+}
