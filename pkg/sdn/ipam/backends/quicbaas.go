@@ -711,9 +711,18 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 		return nil, err
 	}
 
-	// Check if already allocated
+	// The write below replaces the address's record, so go on only when
+	// there is none or it is known to have given the address back. A record
+	// that cannot be read may hold the address.
 	existing, err := d.getAllocation(ctx, pool.VRF, req.RequestedIP)
-	if err == nil && existing != nil && existing.Status == ipam.AllocationStatusActive {
+	switch {
+	case errors.Is(err, ipam.ErrAllocationNotFound):
+	case err != nil:
+		return nil, err
+	case existing.Status == ipam.AllocationStatusReleased, existing.Status == ipam.AllocationStatusExpired:
+	case existing.Status == ipam.AllocationStatusReserved:
+		return nil, ipam.ErrIPAlreadyAllocated
+	default:
 		return nil, &ipam.ErrIPConflict{IP: req.RequestedIP, DeviceID: existing.DeviceID}
 	}
 
