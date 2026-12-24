@@ -20,10 +20,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	qbservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -32,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -120,6 +123,54 @@ func TestSelectGRPCTCPAuth_MTLSWithoutCAService_ReturnsTypedError(t *testing.T) 
 	require.True(t, errors.As(err, &want), "error is %T", err)
 	assert.Equal(t, transportGRPCTCP, want.Transport)
 	assert.Contains(t, want.Reason, "mTLS")
+}
+
+// TestSelectGRPCTCPAuth_MTLS_RefusesShutdown serves the daemon service over a
+// real mTLS connection: the client certificate authenticates the caller for
+// other methods, but Shutdown answers PermissionDenied and never reaches the
+// serve loop. A caller with no certificate stays Unauthenticated.
+func TestSelectGRPCTCPAuth_MTLS_RefusesShutdown(t *testing.T) {
+	t.Parallel()
+	pki := newGatePKI(t)
+	config := failClosedConfig()
+	config.EnableMTLS = true
+	config.TLSCertificate = &pki.server
+	config.MTLSClientCAPool = pki.pool
+	config.CAService = lifecycleCA(t)
+
+	sel, err := selectGRPCTCPAuth(config, nil, nil, logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	opts, err := grpcTCPServerTLS(config, logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+
+	svc, sig := shutdownSignalService(t)
+	srv := grpc.NewServer(append(opts, sel.options()...)...)
+	platformv1.RegisterPlatformDaemonServer(srv, svc)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	dial := func(certs ...tls.Certificate) platformv1.PlatformDaemonClient {
+		conn, dialErr := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(credentials.NewTLS(
+			&tls.Config{RootCAs: pki.pool, Certificates: certs, MinVersion: tls.VersionTLS13})))
+		require.NoError(t, dialErr)
+		t.Cleanup(func() { _ = conn.Close() })
+		return platformv1.NewPlatformDaemonClient(conn)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	authed := dial(pki.client)
+	_, err = authed.GetVersion(ctx, &platformv1.GetVersionRequest{})
+	require.NoError(t, err, "the certificate must authenticate the caller")
+	_, err = authed.Shutdown(ctx, &platformv1.ShutdownRequest{Graceful: true})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "err = %v", err)
+	assert.Contains(t, status.Convert(err).Message(), ErrMTLSShutdownRefused{}.Error())
+
+	_, err = dial().Shutdown(ctx, &platformv1.ShutdownRequest{Graceful: true})
+	assert.Equal(t, codes.Unauthenticated, status.Code(err), "err = %v", err)
+	assert.Empty(t, sig, "a refused caller must not signal the serve loop")
 }
 
 func TestSelectGRPCTCPAuth_JWTVerifier_BuildsRequiredAuth(t *testing.T) {

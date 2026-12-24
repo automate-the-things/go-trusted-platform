@@ -468,7 +468,7 @@ func readResponse(r io.Reader) (*quicResponse, error) {
 
 // KeyGenerate creates a key on OpKMSGenerateKey. The request's name is the
 // key ID (docs/kms/api.md §2), its usages follow the test's purpose, and the
-// display name and description are applied as metadata afterwards.
+// display name is applied as metadata afterwards.
 func (q *QUICAdapter) KeyGenerate(ctx context.Context, opts KeyGenerateOptions) (*KeyGenerateResult, error) {
 	algorithm, err := quicKeyAlgorithm(opts.Algorithm)
 	if err != nil {

@@ -41,19 +41,19 @@ const (
 	ovlRLNS     = "tpovlrl"
 	ovlRLVNI    = 10557
 	ovlRLVLAN   = 557
-	ovlRLCIDR   = "10.55.7.2/24"
+	ovlRLCIDR   = "198.18.55.2/24"
 
 	// ovlRLForeignCookie is a firewall generation sharing the bridge.
 	ovlRLForeignCookie uint64 = 0xF1BE000100000557
 )
 
 var (
-	ovlRLLocalIP     = netip.MustParseAddr("10.55.7.1")
+	ovlRLLocalIP     = netip.MustParseAddr("198.18.55.1")
 	ovlRLKeptMAC     = net.HardwareAddr{0x02, 0x05, 0x57, 0x00, 0x00, 0x10}
-	ovlRLKeptIP      = netip.MustParseAddr("10.55.7.10")
+	ovlRLKeptIP      = netip.MustParseAddr("198.18.55.10")
 	ovlRLStaleMAC    = net.HardwareAddr{0x02, 0x05, 0x57, 0x00, 0x00, 0x20}
-	ovlRLStaleIP     = netip.MustParseAddr("10.55.7.20")
-	ovlRLUnknownVTEP = netip.MustParseAddr("10.55.7.200")
+	ovlRLStaleIP     = netip.MustParseAddr("198.18.55.20")
+	ovlRLUnknownVTEP = netip.MustParseAddr("198.18.55.200")
 )
 
 // TestOverlay_RelaunchReconcilesByGeneration starts an overlay that learns
