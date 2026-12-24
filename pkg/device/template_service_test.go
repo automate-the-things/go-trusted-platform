@@ -1079,7 +1079,7 @@ func TestCreateProfileFromTemplate(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, templates.Save(ctx, &entities.DeviceTemplate{ID: 2510, Name: "edge", Role: entities.DeviceRoleWorker}))
 
-	profile, err := CreateProfileFromTemplate(ctx, templates, profiles, 2510, &entities.DeviceProfile{Name: "edge-01"})
+	profile, err := CreateProfileFromTemplate(ctx, TemplateCaller{Unrestricted: true}, templates, profiles, 2510, &entities.DeviceProfile{Name: "edge-01"})
 	require.NoError(t, err)
 	require.NotZero(t, profile.ID)
 
@@ -1111,7 +1111,7 @@ func TestCreateProfileFromTemplate_BMCAndTLSServerName(t *testing.T) {
 	}))
 
 	t.Run("inherited", func(t *testing.T) {
-		profile, err := CreateProfileFromTemplate(ctx, templates, profiles, 2511, &entities.DeviceProfile{
+		profile, err := CreateProfileFromTemplate(ctx, TemplateCaller{Unrestricted: true}, templates, profiles, 2511, &entities.DeviceProfile{
 			Name:          "node-01",
 			TLSServerName: "node-01.example.com",
 		})
@@ -1131,7 +1131,7 @@ func TestCreateProfileFromTemplate_BMCAndTLSServerName(t *testing.T) {
 			Username: "operator",
 			Protocol: entities.BMCProtocolIPMI,
 		}
-		profile, err := CreateProfileFromTemplate(ctx, templates, profiles, 2511, &entities.DeviceProfile{
+		profile, err := CreateProfileFromTemplate(ctx, TemplateCaller{Unrestricted: true}, templates, profiles, 2511, &entities.DeviceProfile{
 			Name: "node-02",
 			BMC:  &own,
 		})
@@ -1160,13 +1160,13 @@ func TestCreateProfileFromTemplate_Errors(t *testing.T) {
 	profiles, err := NewProfileService(ds)
 	require.NoError(t, err)
 
-	_, err = CreateProfileFromTemplate(ctx, nil, profiles, 2510, nil)
+	_, err = CreateProfileFromTemplate(ctx, TemplateCaller{Unrestricted: true}, nil, profiles, 2510, nil)
 	assert.ErrorIs(t, err, ErrTemplateProfileDependency{Name: "template service"})
-	_, err = CreateProfileFromTemplate(ctx, templates, nil, 2510, nil)
+	_, err = CreateProfileFromTemplate(ctx, TemplateCaller{Unrestricted: true}, templates, nil, 2510, nil)
 	assert.ErrorIs(t, err, ErrTemplateProfileDependency{Name: "profile service"})
-	_, err = CreateProfileFromTemplate(ctx, templates, profiles, 0, nil)
+	_, err = CreateProfileFromTemplate(ctx, TemplateCaller{Unrestricted: true}, templates, profiles, 0, nil)
 	assert.ErrorAs(t, err, &ErrInvalidTemplateID{})
-	_, err = CreateProfileFromTemplate(ctx, templates, profiles, 404, nil)
+	_, err = CreateProfileFromTemplate(ctx, TemplateCaller{Unrestricted: true}, templates, profiles, 404, nil)
 	assert.Error(t, err, "an unknown template")
 
 	count, err := profiles.Count(ctx)

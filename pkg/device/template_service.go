@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
@@ -351,12 +352,79 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 	return profile, nil
 }
 
+// TemplateCaller is who asks CreateProfileFromTemplate for a profile. The zero
+// value may use no template.
+type TemplateCaller struct {
+	// TenantID is the tenant the caller is bound to.
+	TenantID string
+	// Unrestricted is set for a caller that may use any tenant's templates and
+	// create in any tenant.
+	Unrestricted bool
+}
+
+// NewTemplateCaller classifies a caller. bound reports whether the transport
+// authenticated a tenant for it: a local caller bound to none and a caller of
+// systemTenantID, the platform's operating tenant, are unrestricted; any other
+// caller is held to tenantID.
+func NewTemplateCaller(tenantID string, bound bool, systemTenantID string) TemplateCaller {
+	return TemplateCaller{
+		TenantID:     tenantID,
+		Unrestricted: !bound || tenant.IsSystemTenant(systemTenantID, tenantID),
+	}
+}
+
+// authorize refuses a caller that may not create a profile from the template,
+// before anything is copied. Another tenant's template gets the answer a
+// missing one gets, so the answer does not say which templates exist. A
+// destination tenant other than the caller's is tenant.ErrTenantForbidden.
+func (c TemplateCaller) authorize(
+	ctx context.Context,
+	templates DeviceTemplateService,
+	templateID uint64,
+	overrides *entities.DeviceProfile,
+) error {
+	if c.Unrestricted {
+		return nil
+	}
+	template, err := templates.Get(ctx, templateID)
+	if err != nil {
+		if isLookupMiss(err) || isNotFoundByIndex(err) {
+			return ErrTemplateNotFound{ID: templateID}
+		}
+		return err
+	}
+	if tenant.AuthorizeTenantAccess(c.TenantID, false, template.TenantID) != nil {
+		return ErrTemplateNotFound{ID: templateID}
+	}
+	destination := template.TenantID
+	if overrides != nil && overrides.TenantID != "" {
+		destination = overrides.TenantID
+	}
+	return tenant.AuthorizeTenantAccess(c.TenantID, false, destination)
+}
+
+// withoutBMCPassword returns profile with the BMC password left out. It
+// changes a copy, never the profile the store may hold.
+func withoutBMCPassword(profile *entities.DeviceProfile) *entities.DeviceProfile {
+	if profile.BMC == nil {
+		return profile
+	}
+	reply := *profile
+	bmc := *profile.BMC
+	bmc.Password = ""
+	reply.BMC = &bmc
+	return &reply
+}
+
 // CreateProfileFromTemplate builds a profile from a template and stores it.
-// It is the create-from-template path every transport uses: ToProfile copies
+// It is the create-from-template path every transport uses: caller's tenant is
+// checked against the template's and the new profile's, ToProfile copies
 // the template and applies the overrides, an ID is minted unless the
-// overrides name one, and the profile service saves the result.
+// overrides name one, and the profile service saves the result. The returned
+// profile leaves out the BMC password; the stored one keeps it.
 func CreateProfileFromTemplate(
 	ctx context.Context,
+	caller TemplateCaller,
 	templates DeviceTemplateService,
 	profiles DeviceProfileService,
 	templateID uint64,
@@ -372,6 +440,10 @@ func CreateProfileFromTemplate(
 		return nil, ErrInvalidTemplateID{}
 	}
 
+	if err := caller.authorize(ctx, templates, templateID, overrides); err != nil {
+		return nil, err
+	}
+
 	profile, err := templates.ToProfile(ctx, templateID, overrides)
 	if err != nil {
 		return nil, err
@@ -384,7 +456,7 @@ func CreateProfileFromTemplate(
 	if err := profiles.Save(ctx, profile); err != nil {
 		return nil, err
 	}
-	return profile, nil
+	return withoutBMCPassword(profile), nil
 }
 
 // deepCopyMatchRules creates a deep copy of ProfileMatchRules using YAML marshal/unmarshal.

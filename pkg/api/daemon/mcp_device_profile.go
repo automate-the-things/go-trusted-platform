@@ -261,7 +261,9 @@ func (p *MCPServiceProvider) DeviceTemplateDelete(ctx context.Context, id uint64
 }
 
 // DeviceProfileFromTemplate builds a profile from a stored template plus
-// the overrides and saves it, assigning a profile ID when absent.
+// the overrides and saves it, assigning a profile ID when absent. It shares
+// device.CreateProfileFromTemplate with the other transports: the caller's
+// tenant is checked there and the reply carries no BMC password.
 func (p *MCPServiceProvider) DeviceProfileFromTemplate(ctx context.Context, templateID uint64, overrides *deviceentities.DeviceProfile) (*deviceentities.DeviceProfile, error) {
 	if p.deviceTemplateService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_template"}
@@ -269,15 +271,10 @@ func (p *MCPServiceProvider) DeviceProfileFromTemplate(ctx context.Context, temp
 	if p.deviceProfileService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_profile"}
 	}
-	profile, err := p.deviceTemplateService.ToProfile(ctx, templateID, overrides)
+	profile, err := device.CreateProfileFromTemplate(ctx, templateCaller(ctx, p.iam.systemTenantID),
+		p.deviceTemplateService, p.deviceProfileService, templateID, overrides)
 	if err != nil {
-		return nil, err
-	}
-	if profile.ID == 0 {
-		profile.ID = device.NewID()
-	}
-	if err := p.deviceProfileService.Save(ctx, profile); err != nil {
-		return nil, err
+		return nil, deviceStatusError(err)
 	}
 	return profile, nil
 }

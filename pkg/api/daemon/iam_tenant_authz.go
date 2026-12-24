@@ -9,6 +9,7 @@ import (
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -102,6 +103,17 @@ func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown boo
 		return session.TenantID(), true, true
 	}
 	return "", false, false
+}
+
+// templateCaller classifies the caller for device.CreateProfileFromTemplate.
+// A token whose tenant was not verified is bound to no tenant's templates, not
+// taken for a local caller.
+func templateCaller(ctx context.Context, systemTenantID string) device.TemplateCaller {
+	if tenantID, isToken, _ := tokenCaller(ctx); isToken {
+		return device.NewTemplateCaller(tenantID, true, systemTenantID)
+	}
+	tenantID, bound := callerTenant(ctx)
+	return device.NewTemplateCaller(tenantID, bound, systemTenantID)
 }
 
 // admitUnboundCaller decides a caller with no tenant-bound identity. It is

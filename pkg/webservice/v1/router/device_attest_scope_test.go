@@ -190,6 +190,12 @@ var scopedOperatorRoutes = []struct {
 	{http.MethodGet, "/provisioning/sessions/s1", "provisioning:read", ""},
 }
 
+// additionalRouteScopes are the scopes a route needs besides its scope in
+// scopedOperatorRoutes: creating a profile from a template reads the template.
+var additionalRouteScopes = map[string][]string{
+	"/device/templates/7/create-profile": {"device:read"},
+}
+
 // allScopesBut returns every device and provisioning scope except scope, so a
 // refusal proves the route needs exactly that scope and no neighbour of it.
 func allScopesBut(scope string) []string {
@@ -225,7 +231,8 @@ func TestDeviceRouter_OperatorRoutes_AllowTheirScope(t *testing.T) {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			crud := &MockDeviceCRUDHandler{}
 			expectCRUDCall(crud, route.crud)
-			handler := newScopedDeviceMux(t, crud, route.scope)
+			scopes := append([]string{route.scope}, additionalRouteScopes[route.path]...)
+			handler := newScopedDeviceMux(t, crud, scopes...)
 
 			code := serveDeviceRoute(handler, route.method, route.path)
 			assert.True(t, code == http.StatusOK || code == http.StatusCreated,

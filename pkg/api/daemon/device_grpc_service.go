@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -42,6 +43,9 @@ type DeviceGRPCService struct {
 	// templateService backs CreateTemplate and CreateProfileFromTemplate;
 	// nil answers Unavailable.
 	templateService device.DeviceTemplateService
+	// systemTenantID is the platform's operating tenant
+	// (WithDeviceSystemTenant).
+	systemTenantID string
 	// configFinder backs FindConfigForDevice. It is the profile service when
 	// that implements device.ConfigForDeviceFinder; nil answers
 	// FailedPrecondition.
@@ -1122,6 +1126,10 @@ func deviceStatusError(err error) error {
 	var noConfig device.ErrNoMatchingConfig
 	if errors.As(err, &noConfig) {
 		return status.Error(codes.NotFound, errStr)
+	}
+	var foreignTenant tenant.ErrTenantForbidden
+	if errors.As(err, &foreignTenant) {
+		return status.Error(codes.PermissionDenied, errStr)
 	}
 	var serialTaken device.ErrDeviceSerialExists
 	if errors.As(err, &serialTaken) {
