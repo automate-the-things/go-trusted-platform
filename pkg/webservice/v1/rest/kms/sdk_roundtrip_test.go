@@ -88,8 +88,8 @@ func kmsOverSDK(t *testing.T, kms kmsclient.Client, crypto cryptoclient.Client) 
 	logger := logging.DefaultLogger()
 	root := mux.NewRouter()
 	root.HandleFunc("/health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	NewKMSRouter(logger, kms, crypto, nil, nil, response.NewResponseWriter(logger, nil)).
-		RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
+	kr := NewKMSRouter(logger, kms, crypto, nil, nil, response.NewResponseWriter(logger, nil))
+	kr.RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
 
 	server := httptest.NewTLSServer(root)
 	t.Cleanup(server.Close)

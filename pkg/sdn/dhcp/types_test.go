@@ -145,7 +145,7 @@ func TestServerConfig_Validate(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	t.Run("valid config with dht backend", func(t *testing.T) {
+	t.Run("the removed dht backend is refused", func(t *testing.T) {
 		cfg := &ServerConfig{
 			Interfaces: []InterfaceConfig{
 				{
@@ -154,10 +154,10 @@ func TestServerConfig_Validate(t *testing.T) {
 					PoolID:  "pool-1",
 				},
 			},
-			IPAMBackend: IPAMBackendDHT,
+			IPAMBackend: "dht",
 		}
 		err := cfg.Validate()
-		assert.NoError(t, err)
+		assert.ErrorIs(t, err, ErrIPAMBackendInvalid)
 	})
 
 	t.Run("valid config without backend", func(t *testing.T) {

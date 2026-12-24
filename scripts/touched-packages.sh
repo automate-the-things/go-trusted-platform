@@ -9,14 +9,19 @@
 # directory with its own go.mod are skipped. A changed non-Go file selects the
 # package that embeds it (go list EmbedFiles), else the nearest package
 # directory above it (testdata, fixtures); one with no owning package (the
-# Makefile, scripts, workflows, web/) prints `./...`. A go.mod or go.sum
+# Makefile, scripts, workflows) prints `./...`. A go.mod or go.sum
 # change, or a failure to read the diff or list the packages (fail closed),
 # prints `./...`. A docs-only range (*.md, docs/) prints nothing. A rename
 # counts as a deletion of its source plus an addition of its destination.
 #
+# The packages are listed under `make -s print-build-tags`, or under
+# TOUCHED_TAGS when it is set (even empty): the scoped `make lint LINT_BASE=`
+# and `make vet VET_BASE=` pass the tag set their full gate uses, so a
+# package only that tag set builds is listed, with its importers under it.
+#
 # Run it from a checkout of <tip>.
 #
-#   usage: scripts/touched-packages.sh <base> <tip>
+#   usage: [TOUCHED_TAGS=<tags>] scripts/touched-packages.sh <base> <tip>
 set -euo pipefail
 
 [ "$#" = 2 ] || {
@@ -67,7 +72,11 @@ done <<<"$diff"
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
-tags=$(make -s print-build-tags) || everything
+if [ -n "${TOUCHED_TAGS+set}" ]; then
+	tags=$TOUCHED_TAGS
+else
+	tags=$(make -s print-build-tags) || everything
+fi
 # -e reports a package error (a syntax error), a dependency error (a
 # missing import, in DepsErrors with Error unset) or an incomplete package
 # in the listing and exits 0; any of them marks the line !, a failure to

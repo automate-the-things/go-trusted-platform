@@ -269,7 +269,7 @@ func (q *QUICAdapter) RemoveKey(ctx context.Context, req *lukssdk.RemoveKeyReque
 	if req == nil {
 		req = &lukssdk.RemoveKeyRequest{}
 	}
-	in := &quicwire.LUKSRemoveKeyReq{Device: req.Device, Slot: req.Slot}
+	in := &quicwire.LUKSRemoveKeyReq{Device: req.Device, Slot: req.Slot, Confirm: req.Confirm}
 	var wire quicwire.LUKSRemoveKeyResp
 	if err := q.sendSub(ctx, quicwire.LUKSSubRemoveKey, in, &wire); err != nil {
 		return nil, ErrCallFailed{Protocol: "QUIC", Method: "LUKSRemoveKey", Err: err}

@@ -31,7 +31,7 @@ exposure-gaps register, which lives in the handbook, not in this repository:
 **The folder is the requirements contract**, not commentary. Read it before the
 code, and change it in the same PR as the behavior.
 
-### Converted — every feature (38)
+### Converted — every feature (41)
 
 | Feature | What it covers |
 |---|---|
@@ -72,9 +72,10 @@ code, and change it in the same PR as the behavior.
 | [tenant/](tenant/) | Platform tenancy |
 | [tpm/](tpm/) | This repo's use of TPM 2.0 (the hardware crypto itself is owned below) |
 | [trust/](trust/) | Platform trust anchor (the platform CA) and the `trust.bootstrap` / `trust.bmc` resolver |
+| [volume/](volume/) | **PARTLY BUILT** — storage classes and the provider seam (`pkg/storage/volume`), used by the diskless-NBD bootstrap; no block store provider, no platformd section |
 | [vpn/](vpn/) | **DESIGN** — attested remote-access VPN (identity, attestation, posture, MFA gate; WireGuard / MASQUE), not implemented |
 | [vtpm/](vtpm/) | Virtual TPM bundles and templates |
-| [web/](web/) | The web server, embedded assets and the control panel |
+| [web/](web/) | The web server and embedded assets; the control panel's sources live in trusted-platform-console |
 
 **[daemon/api.md](daemon/api.md) is the cross-cutting reference**: the six
 transports, the QUIC category-opcode table, and the platform-wide authorization
@@ -202,7 +203,7 @@ platformctl compute get test-vm
 | [API Reference](api/) | Multi-protocol API docs: REST, gRPC, QUIC, MCP, Unix Socket |
 | [CLI Reference](daemon/cli.md) | `platformctl` global flags and command tree; the six binaries; each command group's `cli.md` |
 | [Operations](operations/) | Monitoring, troubleshooting, and maintenance |
-| [Web UI](web/) | Platform management dashboard and admin interface |
+| [Web UI](web/) | The web server that serves the dashboard; its sources live in trusted-platform-console |
 
 ### Deployment
 

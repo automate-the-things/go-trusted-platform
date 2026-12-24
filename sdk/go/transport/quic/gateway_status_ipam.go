@@ -320,7 +320,6 @@ func gatewayStatusFromWire(s *quicwire.GatewayStatusInfo) *platformv1.GatewaySta
 		NodeId:        s.NodeID,
 		Modes:         s.Modes,
 		Tier:          s.Tier,
-		Reputation:    s.Reputation,
 		UptimeSeconds: s.UptimeSeconds,
 		Healthy:       s.Healthy,
 		StartedAt:     unixTimestamp(s.StartedAt),

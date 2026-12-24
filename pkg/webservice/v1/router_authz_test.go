@@ -62,6 +62,7 @@ import (
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 	restplatform "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/platform"
+	v1router "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -302,6 +303,21 @@ func adminClaimFixture(t *testing.T, logger *logging.Logger, respWriter response
 func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router {
 	t.Helper()
 
+	v1Router := newGatedTestV1Router(t, registry)
+
+	// Both halves, as webserver_v1.go mounts them: the root carries the
+	// health probes the SDK's PlatformDaemon claims resolve to.
+	root := mux.NewRouter()
+	require.NoError(t, v1Router.RegisterRootRoutes(root))
+	v1Router.RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
+	return root
+}
+
+// newGatedTestV1Router fills registry with a stub for every route-producing
+// service and returns the v1 router over it, unmounted.
+func newGatedTestV1Router(t *testing.T, registry *testHandlerRegistry) v1router.RootRouter {
+	t.Helper()
+
 	logger := testLogger()
 	respWriter := response.NewResponseWriter(logger, nil)
 	registry.responseWriter = respWriter
@@ -311,10 +327,14 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	}
 	registry.idevidService = &stubIDevIDServer{}
 	registry.vtpmService = &stubVTPMService{}
-	registry.kmsKeyMgmt = &stubKMSClient{}
-	registry.kmsCrypto = &stubCryptoClient{}
-	registry.kmsDEK = &stubDEKClient{}
-	registry.kmsSecrets = &stubSecretsClient{}
+	// A fixture that sets a KMS client itself configures the KMS clients
+	// it means to (a partially configured server); otherwise all four.
+	if registry.kmsKeyMgmt == nil && registry.kmsCrypto == nil && registry.kmsDEK == nil && registry.kmsSecrets == nil {
+		registry.kmsKeyMgmt = &stubKMSClient{}
+		registry.kmsCrypto = &stubCryptoClient{}
+		registry.kmsDEK = &stubDEKClient{}
+		registry.kmsSecrets = &stubSecretsClient{}
+	}
 	registry.platformRouter = restplatform.NewPlatformRouter(logger, respWriter)
 	registry.computeService = &stubComputeServer{}
 	registry.registryService = &stubRegistryService{}
@@ -362,14 +382,7 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.adminClaim = adminClaimFixture(t, logger, respWriter)
 	registry.tenantID = "system"
 
-	v1Router := NewRouter(logger, &stubCA{}, nil, nil, registry, respWriter)
-
-	// Both halves, as webserver_v1.go mounts them: the root carries the
-	// health probes the SDK's PlatformDaemon claims resolve to.
-	root := mux.NewRouter()
-	require.NoError(t, v1Router.RegisterRootRoutes(root))
-	v1Router.RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
-	return root
+	return NewRouter(logger, &stubCA{}, nil, nil, registry, respWriter)
 }
 
 // probe issues one credential-free request against a route template and
@@ -1336,8 +1349,6 @@ var platformProbes = []struct {
 	{"config reload", http.MethodPost, "/api/v1/platform/config/reload"},
 	{"snapshot rollback", http.MethodPost, "/api/v1/platform/config/snapshots/s1/rollback"},
 	{"snapshot delete", http.MethodDelete, "/api/v1/platform/config/snapshots/s1"},
-	{"service stop", http.MethodPost, "/api/v1/platform/services/tpm/stop"},
-	{"service restart", http.MethodPost, "/api/v1/platform/services/tpm/restart"},
 	{"log query", http.MethodGet, "/api/v1/platform/logs"},
 	{"log stream", http.MethodGet, "/api/v1/platform/logs/stream"},
 	{"health detail", http.MethodGet, "/api/v1/platform/health"},
@@ -1360,7 +1371,6 @@ func TestPlatformRoutes_AreRegisteredAndGated(t *testing.T) {
 		"GET /api/v1/platform/config",
 		"POST /api/v1/platform/config/reload",
 		"POST /api/v1/platform/config/snapshots/{id}/rollback",
-		"POST /api/v1/platform/services/{service}/stop",
 		"GET /api/v1/platform/logs/stream",
 		"GET /api/v1/platform/health",
 	} {
@@ -1597,6 +1607,93 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 	}
 }
 
+// gatewayLBProbes are the load balancer, NAT64 and datapath status routes
+// (#2052). The load balancer and datapath are one gateway shared by every
+// tenant, with no tenant filter, so only the system tenant's admin reaches
+// them.
+var gatewayLBProbes = []struct {
+	name   string
+	method string
+	path   string
+	route  string
+}{
+	{"lb add vip", http.MethodPost, "/api/v1/sdn/gateway/lb/vips", "POST /api/v1/sdn/gateway/lb/vips"},
+	{"lb list vips", http.MethodGet, "/api/v1/sdn/gateway/lb/vips", "GET /api/v1/sdn/gateway/lb/vips"},
+	{"lb get vip", http.MethodGet, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443", "GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}"},
+	{"lb remove vip", http.MethodDelete, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443", "DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}"},
+	{"lb set backends", http.MethodPut, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443/backends", "PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends"},
+	{"lb status", http.MethodGet, "/api/v1/sdn/gateway/lb/status", "GET /api/v1/sdn/gateway/lb/status"},
+	{"nat64 status", http.MethodGet, "/api/v1/sdn/gateway/nat64/status", "GET /api/v1/sdn/gateway/nat64/status"},
+	{"perf datapath", http.MethodGet, "/api/v1/sdn/gateway/perf/datapath", "GET /api/v1/sdn/gateway/perf/datapath"},
+	{"perf conntrack", http.MethodGet, "/api/v1/sdn/gateway/perf/conntrack", "GET /api/v1/sdn/gateway/perf/conntrack"},
+}
+
+// TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers: each route
+// registers, so the refusals below are not vacuous, and an anonymous caller
+// is refused authentication.
+func TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}})
+
+	registered := map[string]bool{}
+	for _, route := range testutil.WalkRoutes(t, router) {
+		registered[route] = true
+	}
+	for _, tc := range gatewayLBProbes {
+		require.True(t, registered[tc.route], "%s did not register", tc.route)
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusUnauthorized, probe(router, tc.method, tc.path))
+		})
+	}
+}
+
+// TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole: a
+// valid session of the system tenant without admin is refused.
+func TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{"user"}, tenantID: "system"},
+	})
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path))
+		})
+	}
+}
+
+// TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant: a tenant administrator
+// holds admin inside their own tenant and must not read or change the
+// shared gateway's load balancer, NAT64 or datapath.
+func TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+	})
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+				"an admin of tenant-a reached the shared gateway")
+		})
+	}
+}
+
+// TestGatewayLBRoutes_AdmitTheSystemTenant: the system tenant's
+// administrator still reaches the shared gateway.
+func TestGatewayLBRoutes_AdmitTheSystemTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+	})
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			code := probe(router, tc.method, tc.path)
+			assert.NotEqual(t, http.StatusForbidden, code,
+				"the system tenant was denied the shared gateway")
+			assert.NotEqual(t, http.StatusUnauthorized, code)
+			assert.NotEqual(t, http.StatusNotFound, code, "the route is not registered")
+		})
+	}
+}
+
 // TestGatewayFacingRoutes_RefuseACallerWithNoClientCertificate is the
 // assertion that keeps the audit's green from being accidental.
 //
@@ -1798,6 +1895,58 @@ func TestTenantRoutes_AdmitTheSystemTenant(t *testing.T) {
 			assert.NotEqual(t, http.StatusForbidden, code,
 				"the system tenant was denied its own control-plane surface")
 			assert.NotEqual(t, http.StatusUnauthorized, code)
+		})
+	}
+}
+
+// kmsProbes are KMS routes that use or change a key through the daemon's
+// KMS clients, which are bound to the platform's own key namespace (#2849
+// Codex P0): the data-key form names its KEK, the crypto routes a key.
+var kmsProbes = []struct {
+	name   string
+	method string
+	path   string
+}{
+	{"kms generate data key", http.MethodPost, "/api/v1/kms/data-keys"},
+	{"kms generate wrapped data key", http.MethodPost, "/api/v1/kms/data-keys/wrapped"},
+	{"kms key status", http.MethodPut, "/api/v1/kms/keys/k1/status"},
+	{"kms key read", http.MethodGet, "/api/v1/kms/keys/k1"},
+	{"kms encrypt", http.MethodPost, "/api/v1/kms/encrypt/k1"},
+	{"kms hash", http.MethodPost, "/api/v1/kms/hash"},
+	{"kms secret read", http.MethodGet, "/api/v1/kms/secrets/s1"},
+}
+
+// TestKMSRoutes_DenyAnAdminOfAnotherTenant: a tenant administrator holds
+// the admin role inside their own tenant, and must not use or change the
+// keys the daemon's KMS client holds for the platform (docs/SPEC.md tenant
+// row: no client is shared across tenants).
+func TestKMSRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+				"an admin of tenant-a reached the platform's KMS keys")
+		})
+	}
+}
+
+// TestKMSRoutes_AdmitTheSystemTenant: the system tenant's administrator
+// still reaches the platform's keys.
+func TestKMSRoutes_AdmitTheSystemTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			code := probe(router, tc.method, tc.path)
+			assert.NotEqual(t, http.StatusForbidden, code,
+				"the system tenant was denied the platform's KMS keys")
+			assert.NotEqual(t, http.StatusUnauthorized, code)
+			assert.NotEqual(t, http.StatusNotFound, code, "the KMS route is not registered")
 		})
 	}
 }

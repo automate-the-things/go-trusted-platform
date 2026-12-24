@@ -281,6 +281,13 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 	}
 	args = append(args, fido2Args...)
 
+	// Host PCI devices passed through to the guest (vfio-pci)
+	vfio, err := vfioArgs(c.VFIODevices)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, vfio...)
+
 	// Random number generator
 	args = append(args,
 		"-object", "rng-random,filename=/dev/urandom,id=rng0",

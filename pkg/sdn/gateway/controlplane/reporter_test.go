@@ -120,8 +120,8 @@ func TestNewReporter_DefaultHTTPClientUsesRootCAs(t *testing.T) {
 	if tr.TLSClientConfig.RootCAs != pool {
 		t.Error("TLSClientConfig.RootCAs does not match the provided pool")
 	}
-	if tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
-		t.Error("expected TLS 1.2 minimum version")
+	if tr.TLSClientConfig.MinVersion != tls.VersionTLS13 {
+		t.Error("expected TLS 1.3 minimum version")
 	}
 }
 

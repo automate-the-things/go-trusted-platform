@@ -251,6 +251,10 @@ const (
 	AuthFactorEnrollAction = "enroll"
 
 	authFactorPEPTimeout = 5 * time.Second
+
+	// authFactorSelfRole is go-qrdb's built-in user role: it carries
+	// authfactor:enroll for the caller's own user id only.
+	authFactorSelfRole = "user"
 )
 
 // AuthFactorPEP is the IAM decision point the auth-factor handlers ask
@@ -630,11 +634,15 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 
 // callerAuthorized returns the request's authenticated principal when the
 // IAM PEP grants it action AuthFactorEnrollAction on resource
-// AuthFactorResource for the enrolment of userID's certificate. The decision
-// names the target account and tenant, so a policy can tell adding a factor
-// to one's own account from adding it to another's. A request with no
-// principal, a principal without a subject or tenant, no PEP wired, a PEP
-// error or a denial is refused; client-certificate names grant nothing.
+// AuthFactorResource for the enrolment of userID's certificate. For the
+// caller's own user id the PEP decides on all its roles; for any other user
+// id it decides on its roles without authFactorSelfRole, so a caller that
+// holds the permission through that role alone is refused (an administrator
+// holds it through admin or so). The decision names the target account and
+// tenant, so a policy can tell the two apart as well. A request with no
+// principal, a principal without a subject or tenant, no user id, no PEP
+// wired, a PEP error or a denial is refused; client-certificate names grant
+// nothing.
 func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) (AuthFactorPrincipal, bool) {
 	h.authMu.RLock()
 	pep, resolve := h.pep, h.principal
@@ -643,8 +651,19 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) (A
 		return AuthFactorPrincipal{}, false
 	}
 	principal, ok := resolve(r)
-	if !ok || principal.Subject == "" || principal.TenantID == "" {
+	if !ok || principal.Subject == "" || principal.TenantID == "" || userID == "" {
 		return AuthFactorPrincipal{}, false
+	}
+	roles := principal.Roles
+	if userID != principal.Subject {
+		// Another user's factor: the grant must come through a role other
+		// than user, which carries the permission for the caller alone.
+		roles = withoutRole(principal.Roles, authFactorSelfRole)
+		if len(roles) == 0 {
+			h.logger.Warn("auth-factor enrolment for another user refused: the caller holds no role but user",
+				"user_id", userID, "subject", principal.Subject)
+			return AuthFactorPrincipal{}, false
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), authFactorPEPTimeout)
 	defer cancel()
@@ -652,7 +671,7 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) (A
 		Subject: sdkiam.CheckSubject{
 			ID:       principal.Subject,
 			TenantID: principal.TenantID,
-			Roles:    principal.Roles,
+			Roles:    roles,
 		},
 		Action:   AuthFactorEnrollAction,
 		Resource: AuthFactorResource,
@@ -756,6 +775,18 @@ func certBoundTo(cert *x509.Certificate, user *sdkiam.User, tenantID string) err
 		return ErrCSRNotBound{Reason: "issued certificate carries a DNS, IP or URI SAN"}
 	}
 	return nil
+}
+
+// withoutRole returns roles with every entry equal to role, and every empty
+// entry, removed; roles itself is not changed.
+func withoutRole(roles []string, role string) []string {
+	out := make([]string, 0, len(roles))
+	for _, r := range roles {
+		if r != "" && r != role {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // =============================================================================

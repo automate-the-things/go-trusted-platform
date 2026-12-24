@@ -32,6 +32,7 @@ import (
 const (
 	entityTypeAttestationManifest = "AttestationManifest"
 	entityTypeAttestationEvent    = "AttestationEvent"
+	entityTypeAttestationReport   = "AttestationReport"
 )
 
 // daoStorePageSize bounds one storage List call; the whole set is walked
@@ -98,6 +99,7 @@ type DAOStore struct {
 	logger    *logging.Logger
 	manifests *quicbaas.GenericDAO[*AttestationManifestEntity]
 	events    *quicbaas.GenericDAO[*AttestationEventEntity]
+	reports   *quicbaas.GenericDAO[*AttestationReportEntity]
 }
 
 var _ Store = (*DAOStore)(nil)
@@ -111,11 +113,14 @@ func NewDAOStore(storage quicbaas.Storage, logger *logging.Logger, opts ...quicb
 		func() *AttestationManifestEntity { return &AttestationManifestEntity{} }, logger, opts...)
 	events := quicbaas.NewGenericDAO[*AttestationEventEntity](storage, entityTypeAttestationEvent,
 		func() *AttestationEventEntity { return &AttestationEventEntity{} }, logger, opts...)
+	reports := quicbaas.NewGenericDAO[*AttestationReportEntity](storage, entityTypeAttestationReport,
+		func() *AttestationReportEntity { return &AttestationReportEntity{} }, logger, opts...)
 	return &DAOStore{
 		storage:   storage,
 		logger:    logger,
 		manifests: manifests,
 		events:    events,
+		reports:   reports,
 	}, nil
 }
 
@@ -155,6 +160,9 @@ func (s *DAOStore) GetManifest(id string) (*manifest.HostManifest, error) {
 	// A hash collision or an empty record is not this manifest.
 	if e == nil || e.Manifest == nil || e.ManifestID != id {
 		return nil, ErrManifestNotFound{ID: id}
+	}
+	if err := e.Manifest.CheckVersion(); err != nil {
+		return nil, err
 	}
 	return e.Manifest, nil
 }
@@ -212,7 +220,19 @@ func (s *DAOStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, e
 	ctx := context.Background()
 	var out []*manifest.HostManifest
 	add := func(e *AttestationManifestEntity) {
-		if e == nil || e.Manifest == nil || !matchesManifest(filter, e.Manifest) {
+		if e == nil || e.Manifest == nil {
+			return
+		}
+		// A manifest of a version this build does not read is skipped like
+		// an undecodable entity; GetManifest of its ID names the version.
+		if err := e.Manifest.CheckVersion(); err != nil {
+			if s.logger != nil {
+				s.logger.Warn("attestation store: skipping manifest of an unsupported version",
+					"id", e.ManifestID, "error", err)
+			}
+			return
+		}
+		if !matchesManifest(filter, e.Manifest) {
 			return
 		}
 		out = append(out, e.Manifest)
@@ -307,49 +327,4 @@ func daoSnapshot[E any](ctx context.Context, s *DAOStore, entityType string, sha
 		}
 		token = next
 	}
-}
-
-// ImportResult counts the records ImportFileStore copied.
-type ImportResult struct {
-	Manifests int
-	Events    int
-}
-
-// ImportFileStore copies every manifest and event of src into dst,
-// keeping IDs and timestamps. Entity IDs derive from the string IDs, so a
-// second run rewrites the same records: the import is idempotent.
-func ImportFileStore(ctx context.Context, src *FileStore, dst *DAOStore) (ImportResult, error) {
-	var res ImportResult
-	if src == nil {
-		return res, errInvalidStoreConfig{Field: "source", Reason: "nil"}
-	}
-	if dst == nil {
-		return res, errInvalidStoreConfig{Field: "destination", Reason: "nil"}
-	}
-	// Strict readers: an unreadable or malformed source file fails the
-	// import with its path instead of being skipped.
-	manifests, err := src.readAllManifestsStrict()
-	if err != nil {
-		return res, err
-	}
-	for _, m := range manifests {
-		if err := ctx.Err(); err != nil {
-			return res, err
-		}
-		if err := dst.PutManifest(m); err != nil {
-			return res, &WrappedError{Msg: fmt.Sprintf("attestation/store: import manifest %s", m.ID), Err: err}
-		}
-		res.Manifests++
-	}
-	events, err := src.readAllEventsStrict()
-	if err != nil {
-		return res, err
-	}
-	for _, e := range events {
-		if err := dst.PutEventContext(ctx, e); err != nil {
-			return res, &WrappedError{Msg: fmt.Sprintf("attestation/store: import event %s", e.ID), Err: err}
-		}
-		res.Events++
-	}
-	return res, nil
 }

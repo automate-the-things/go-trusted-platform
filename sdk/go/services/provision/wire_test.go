@@ -184,7 +184,7 @@ const sessionFixtureJSON = `{
 			"inline": {"listen": ":8443"}
 		},
 		"match_rules": {"mac_prefix": "aa:bb:cc"},
-		"bmc": {"address": "10.4.6.103", "port": 443, "protocol": "redfish"}
+		"bmc": {"address": "198.18.6.103", "port": 443, "protocol": "redfish"}
 	}
 }`
 
@@ -330,7 +330,7 @@ func assertSessionFixture(t *testing.T, s *platformv1.ProvisioningSession) {
 	if profile.GetMatchRules().GetMacPrefix() != "aa:bb:cc" {
 		t.Errorf("match_rules.mac_prefix = %q", profile.GetMatchRules().GetMacPrefix())
 	}
-	if profile.GetBmc().GetAddress() != "10.4.6.103" {
+	if profile.GetBmc().GetAddress() != "198.18.6.103" {
 		t.Errorf("bmc.address = %q", profile.GetBmc().GetAddress())
 	}
 	if profile.GetBmc().GetProtocol() != "redfish" {

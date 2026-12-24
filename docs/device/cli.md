@@ -155,15 +155,17 @@ text warns that the operation is irreversible; the command does not ask.
 platformctl device delete 4398046511105
 ```
 
-### 2.6 `device attest <id> --evidence-file <path>`
+### 2.6 `device attest <id> --evidence-file <path> --challenge-id <challenge_id>`
 
 Verifies TPM quote evidence the caller supplies against a registered device
 (`AttestDevice`, [api.md](api.md)). It does not ask the device for a fresh
 quote. `--evidence-file` is the JSON `DeviceQuoteEvidence` document
 (`quote`, `signature`, `nonce`, `pcrs`, base64 values) every transport carries.
+`--challenge-id` is required: it names a server-issued challenge (§2.6.1), and
+the evidence's `nonce` must be that challenge's nonce.
 
 ```bash
-platformctl device attest 123 --evidence-file quote.json --output json
+platformctl device attest 123 --evidence-file quote.json --challenge-id <challenge_id> --output json
 ```
 
 **A failed verification is not an error**: the command exits 0 and prints
@@ -171,18 +173,13 @@ platformctl device attest 123 --evidence-file quote.json --output json
 `pcrs_valid`, `ak_certificate_verified`), `attestation_status` and `message`.
 Checked before connecting: a non-numeric or zero id, `device attest:
 --evidence-file is required`, an unreadable file (`device attest: failed to
-read evidence file <path>: <reason>`) and an empty one (`device attest:
-evidence file <path> is empty`). An unknown device fails with the `NOT_FOUND`
+read evidence file <path>: <reason>`), an empty one (`device attest:
+evidence file <path> is empty`) and a missing `--challenge-id` (`attest device
+<id>: a challenge ID is required: issue an attestation challenge and quote its
+nonce`). An unknown device fails with the `NOT_FOUND`
 error of §2; evidence that cannot be evaluated fails with `device attest:
 failed to attest device <id>: <reason>`.
 
-`--challenge-id <challenge_id>` sends a server-issued challenge (§2.6.1): the
-evidence's `nonce` must be that challenge's nonce. Without it no challenge is
-sent.
-
-```bash
-platformctl device attest 123 --evidence-file quote.json --challenge-id <challenge_id>
-```
 
 #### 2.6.1 `device attest-challenge <id>`
 
@@ -472,6 +469,7 @@ failed to find config: <reason>`.
 | `--clear-tls-server-name` | bool | `false` | **`update` only.** Clears the stored TLS server name, so the collector verifies nodes against their own FQDN again (§3.3). Mutually exclusive with `--tls-server-name` |
 | `--dice-device-id` | string | | Hex DICE device identifier (1 to 64 bytes) the registry resolves this profile by (`docs/firmware/avr-attestation.md`); lookups match it case-insensitively. An update that omits it keeps the stored value |
 | `--golden-fw-hash` | string | | Hex golden firmware hash (`FWHash`, exactly 32 bytes) the device is expected to measure. An update that omits it keeps the stored value |
+| `--device-class` | string | | MCU device class the profile enrolls as: `avr`, `rp2350`, `esp32-c6`, `nrf54l15` or `stm32h5` (exact, lower case); empty means the profile is not an MCU device. Any other value is refused (`InvalidArgument`). An update that omits it keeps the stored value, and unassigning the DICE device id keeps the class |
 | `--match-mac-prefix` | string | | Match rule: MAC address prefix (e.g. `52:54:00`) |
 | `--match-serial-prefix` | string | | Match rule: serial number prefix |
 | `--match-model` | string | | Match rule: exact device model |

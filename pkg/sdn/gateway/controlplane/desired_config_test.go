@@ -267,12 +267,10 @@ func TestDesiredConfigReachesTheGateway(t *testing.T) {
 
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{
 		Enabled: true, ID: gatewayID,
-		MinReputation: gateway.MinReputation, MinAgeDays: gateway.MinAgeDays, MinUptimePct: gateway.MinUptimePct,
 	})
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)
 	}
-	gw.SetNodeMetrics(0.95, time.Duration(gateway.MinAgeDays+30)*24*time.Hour, 99.0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := gw.Start(ctx); err != nil {

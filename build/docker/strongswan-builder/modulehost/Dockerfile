@@ -26,11 +26,18 @@
 # a tarball the apk build takes as its input.
 FROM ubuntu:26.04
 
-RUN apt-get update \
+# The apt cache (an apt-cacher-ng URL) the apt-get RUNs below go through when
+# the build passes it: each RUN reads it from the BuildKit secret aptproxy,
+# never a build argument, which image history and build metadata would record
+# (#2953), writes it to an apt.conf.d file and removes it again, so the image
+# keeps no proxy (#2859). With no secret, apt-get downloads directly.
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update \
     && apt-get install -y --no-install-recommends p11-kit opensc util-linux \
     && rm -rf /var/lib/apt/lists/* /usr/share/man /usr/share/info \
     && test -x /usr/bin/setpriv \
-    && test -x /usr/bin/pkcs11-tool
+    && test -x /usr/bin/pkcs11-tool \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 RUN version="$(dpkg-query -W -f='${Version}' p11-kit)" \
     && dpkg --compare-versions "${version}" ge 0.26 \

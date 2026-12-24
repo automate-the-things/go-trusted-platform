@@ -127,6 +127,10 @@ type ProfileRequest struct {
 	// DICEDeviceID is the hex DICE device identifier the registry resolves
 	// this profile by (#1699); same JSON name as the protobuf field.
 	DICEDeviceID string `json:"dice_device_id,omitempty"`
+	// DeviceClass is the MCU board family the device enrolls as (avr,
+	// rp2350, esp32-c6, nrf54l15, stm32h5; #1095); empty on update keeps
+	// the stored class. Same JSON name as the protobuf field.
+	DeviceClass string `json:"device_class,omitempty"`
 	// GoldenFWHash is the hex expected firmware measurement (FWHash) of the
 	// device bound to this profile; same JSON name as the protobuf field.
 	GoldenFWHash string `json:"golden_fw_hash,omitempty"`
@@ -240,6 +244,7 @@ type ProfileFullResponse struct {
 	// verifies a node of this profile against (#430).
 	TLSServerName string `json:"tls_server_name,omitempty"`
 	DICEDeviceID  string `json:"dice_device_id,omitempty"`
+	DeviceClass   string `json:"device_class,omitempty"`
 	GoldenFWHash  string `json:"golden_fw_hash,omitempty"`
 }
 

@@ -77,7 +77,7 @@ Overwrite:
 		},
 	}
 
-	cmd.Flags().BoolVarP(&encrypt, "encrypt", "e", false, "encrypt image layers before storage")
+	cmd.Flags().BoolVarP(&encrypt, "encrypt", "e", false, "ask the registry to encrypt image layers (the daemon holds no layer key and refuses it; push ocicrypt-encrypted images instead)")
 	cmd.Flags().StringVarP(&keyID, "key-id", "k", "", "encryption key ID (required with --encrypt)")
 	cmd.Flags().BoolVarP(&sign, "sign", "s", false, "sign the image manifest")
 	cmd.Flags().StringVar(&signingKeyID, "signing-key-id", "", "key ID to use for manifest signing (defaults to tenant signer)")

@@ -30,9 +30,11 @@ const (
 	// Shares TPM/attestation context with platformd.
 	ServiceModeEmbedded ContainerServiceMode = "embedded"
 
-	// ServiceModeStandalone means the container runs as an independent systemd/rc service.
-	// platformd generates and manages the service file.
-	// Container survives platformd restarts.
+	// ServiceModeStandalone is reserved for containers that run independently
+	// of platformd and survive its restarts. It is refused by
+	// ServiceConfig.Validate (ErrStandaloneModeUnsupported): platformd
+	// generates no init-system unit, and the go-quicbaas node agent launch
+	// path that will supervise such containers is not wired yet.
 	ServiceModeStandalone ContainerServiceMode = "standalone"
 )
 
@@ -201,12 +203,10 @@ type ServiceConfig struct {
 }
 
 // StandaloneConfig contains configuration for standalone service mode.
+// None of its fields are honoured: nothing generates a unit from them and no
+// launch path reads them, so ServiceConfig.Validate refuses any non-nil
+// value with ErrStandaloneModeUnsupported.
 type StandaloneConfig struct {
-	// InitSystemOverride overrides the auto-detected init system.
-	// Values: "systemd", "rc", "runit"
-	// If empty, the init system is auto-detected from the OS.
-	InitSystemOverride string `json:"init_system,omitempty" yaml:"init_system,omitempty"`
-
 	// ServicePath is the path where the service file is written.
 	// If empty, a default path is used based on the init system.
 	ServicePath string `json:"service_path,omitempty" yaml:"service_path,omitempty"`
@@ -595,6 +595,14 @@ func (c *ContainerConfig) Validate() error {
 
 // Validate validates the ServiceConfig.
 func (c *ServiceConfig) Validate() error {
+	// Standalone mode is refused until the node agent launches containers:
+	// platformd generates no init-system unit, so a standalone spec would
+	// run as embedded with its restart policy and limits silently ignored.
+	// A standalone block is refused under any mode for the same reason.
+	if c.Mode == ServiceModeStandalone || c.Standalone != nil {
+		return ErrStandaloneModeUnsupported
+	}
+
 	// Empty mode defaults to embedded
 	if c.Mode == "" {
 		return nil
@@ -604,13 +612,6 @@ func (c *ServiceConfig) Validate() error {
 		return ErrInvalidServiceMode
 	}
 
-	// Standalone config validation
-	if c.Mode == ServiceModeStandalone && c.Standalone != nil {
-		if err := c.Standalone.Validate(); err != nil {
-			return err
-		}
-	}
-
 	return nil
 }
 
@@ -618,18 +619,6 @@ func (c *ServiceConfig) Validate() error {
 func (c *StandaloneConfig) Validate() error {
 	if c == nil {
 		return nil
-	}
-
-	// Validate init system override if specified
-	if c.InitSystemOverride != "" {
-		validInitSystems := map[string]bool{
-			"systemd": true,
-			"rc":      true,
-			"runit":   true,
-		}
-		if !validInitSystems[c.InitSystemOverride] {
-			return ErrUnsupportedInitSystem
-		}
 	}
 
 	// Validate restart policy if specified
@@ -876,8 +865,7 @@ func (c *ContainerConfig) ToOrchestratorContainerSpec() *OrchestratorContainerSp
 // Resource limits are the one field carried on the launch configuration and
 // deliberately left out of the digest: they bound what a workload may consume,
 // which cannot change what it runs or what it can reach. They are applied by
-// every launch path — the podman backend and a generated systemd unit or rc
-// script alike — so no supervisor runs a differently constrained container.
+// the podman backend.
 //
 // Every field that changes what the container can do maps to a real SDK field
 // and is hashed: Privileged to ContainerSpec.Privileged, Capabilities.Add and

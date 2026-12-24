@@ -708,6 +708,24 @@ clean-up rows in [SPEC.md §Interfaces](../SPEC.md#interfaces) move to go-qrdb.
 | `0x09` | `StatusInvalidArgument` | 400 | Policy failed validation |
 | `0x0A` | `StatusUnavailable` | 503 | IAM not wired into the daemon (`iam_service_stub.go`) |
 
+Applications: an absent application and another tenant's answer the same 404
+and text on get, update, rotate and delete, whatever the backend answers for
+the miss. A backend error with an explicit code other than NotFound is never
+read as a miss, whatever its text. A failed application list takes no
+application: an explicit NotFound is the unknown tenant (404), and the
+embedded store's missing-record error is a missing index record (500).
+
+On every IAM REST route an explicit code decides the status before the
+message text, and before the type of any error it wraps: a gRPC or SDK
+Unavailable is 503 (even when it wraps an Unimplemented), DeadlineExceeded or
+Timeout 504, ResourceExhausted 429, AlreadyExists 409, PermissionDenied 403,
+Unauthenticated 401, whatever words (`invalid`, `required`, `not found`,
+`permission denied`) the backend's message holds. An explicit Unknown or
+Internal is 500, and its text is never read. The embedded store's bare error
+is classified by its database code the same way: unavailable is 503, timed
+out 504, a conflict 409, an internal error 500. Only an error with no code
+is read by its text.
+
 `ValidatePolicy` returning a rejection is a **200 with a negative result**, not a
 400 — validation is the operation, and "this policy is invalid" is its answer.
 Distinguish that from a 400 for a malformed request body.

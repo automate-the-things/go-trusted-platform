@@ -58,6 +58,46 @@ describe('PXEService device routes', () => {
     });
   });
 
+  describe('listDevices', () => {
+    it('sends the query names the server reads: state, mac_address, vlan, limit, offset', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { devices: [] } });
+
+      await service.listDevices({
+        filter: { state: 'DISCOVERED', macAddress: '02:00:00:00:00:01', vlan: 10, limit: 20, offset: 40 },
+      });
+
+      expect(mockClient.get).toHaveBeenCalledTimes(1);
+      const url = vi.mocked(mockClient.get).mock.calls[0]?.[0] ?? '';
+      const [path, query = ''] = url.split('?');
+      expect(path).toBe('/v1/pxe/devices');
+      const params = new URLSearchParams(query);
+      expect(Object.fromEntries(params.entries())).toEqual({
+        state: 'DISCOVERED',
+        mac_address: '02:00:00:00:00:01',
+        vlan: '10',
+        limit: '20',
+        offset: '40',
+      });
+      expect(params.has('page')).toBe(false);
+      expect(params.has('macAddress')).toBe(false);
+    });
+
+    // The server's MAC strings are lowercase (net.HardwareAddr.String());
+    // a mixed-case full address or prefix still has to find the device.
+    it.each([
+      ['AA:BB:CC:DD:EE:0F', 'aa:bb:cc:dd:ee:0f'],
+      ['Aa:bB:Cc', 'aa:bb:cc'],
+    ])('sends the MAC filter %s lower-cased', async (given, sent) => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { devices: [] } });
+
+      await service.listDevices({ filter: { macAddress: given } });
+
+      const url = vi.mocked(mockClient.get).mock.calls[0]?.[0] ?? '';
+      const params = new URLSearchParams(url.split('?')[1] ?? '');
+      expect(params.get('mac_address')).toBe(sent);
+    });
+  });
+
   describe('updateState', () => {
     const request: UpdatePXEStateRequest = {
       deviceId: 'node-3',
@@ -65,7 +105,21 @@ describe('PXEService device routes', () => {
       reason: 'operator retry',
     };
 
-    it('PUTs the state update — the server registers PUT, and a POST would 404', async () => {
+    it('sends a full proto enum name unchanged (a plain JS caller may already pass one)', async () => {
+      vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { device: { id: 'node-3' } } });
+
+      await service.updateState({
+        ...request,
+        state: 'PROVISIONING_STATE_FAILED' as unknown as UpdatePXEStateRequest['state'],
+      });
+
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/pxe/devices/node-3/state', {
+        state: 'PROVISIONING_STATE_FAILED',
+        reason: 'operator retry',
+      });
+    });
+
+    it('PUTs the short state as the proto enum name — the server registers PUT, and a POST would 404', async () => {
       vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { device: { id: 'node-3' } } });
 
       const result = await service.updateState(request);
@@ -73,7 +127,7 @@ describe('PXEService device routes', () => {
       expect(result.success).toBe(true);
       expect(mockClient.put).toHaveBeenCalledTimes(1);
       expect(mockClient.put).toHaveBeenCalledWith('/v1/pxe/devices/node-3/state', {
-        state: 'INSTALLING',
+        state: 'PROVISIONING_STATE_INSTALLING',
         reason: 'operator retry',
       });
       expect(mockClient.post).not.toHaveBeenCalled();

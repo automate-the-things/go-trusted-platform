@@ -34,8 +34,6 @@ export interface GatewayStatus {
   modes: number;
   /** Tier (backbone, datacenter, coordinator) */
   tier?: string;
-  /** Reputation score */
-  reputation: number;
   /** Uptime in seconds */
   uptimeSeconds: number;
   /** Whether healthy */

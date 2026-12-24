@@ -39,6 +39,57 @@ func TestWalkRoutes_EmptyRouter(t *testing.T) {
 	require.Empty(t, WalkRoutes(t, mux.NewRouter()))
 }
 
+// registryImagesFixture mounts the shape SetRegistryHandlers builds: a
+// subrouter at /api/v1/compute/images and, when withGET is set, a real GET
+// handler at the same path.
+func registryImagesFixture(withGET bool) *mux.Router {
+	router := mux.NewRouter()
+	images := router.PathPrefix("/api/v1/compute/images").Subrouter()
+	images.HandleFunc("/{name}", noopHandler).Methods(http.MethodDelete)
+	if withGET {
+		router.HandleFunc("/api/v1/compute/images", noopHandler).Methods(http.MethodGet)
+	}
+	router.PathPrefix("/").HandlerFunc(noopHandler)
+	return router
+}
+
+// TestWalkServingRoutes_RemovedHandlerUnderKeptSubrouter is the #3419 case:
+// removing the GET handler while its subrouter prefix stays must drop the
+// line. WalkRoutes cannot see it, since the bare prefix lists as the same GET.
+func TestWalkServingRoutes_RemovedHandlerUnderKeptSubrouter(t *testing.T) {
+	with := WalkServingRoutes(t, registryImagesFixture(true))
+	without := WalkServingRoutes(t, registryImagesFixture(false))
+
+	require.Equal(t, []string{
+		"ANY /",
+		"DELETE /api/v1/compute/images/{name}",
+		"GET /api/v1/compute/images",
+	}, with, "a served route with no method matcher is listed as ANY")
+	require.Equal(t, []string{
+		"ANY /",
+		"DELETE /api/v1/compute/images/{name}",
+	}, without, "the subrouter prefix alone serves nothing and is not listed")
+
+	require.Equal(t, WalkRoutes(t, registryImagesFixture(true)), WalkRoutes(t, registryImagesFixture(false)),
+		"the fixture reproduces the defect: WalkRoutes keeps the removed GET through the prefix")
+}
+
+// TestWalkServingRoutes_HandlerWithoutPathRefused: a route that serves a
+// handler on a Host matcher alone has no path template, so the golden walk
+// refuses the table with *ErrServedRouteWithoutPath instead of dropping the
+// route.
+func TestWalkServingRoutes_HandlerWithoutPathRefused(t *testing.T) {
+	router := mux.NewRouter()
+	router.HandleFunc("/api/v1/compute/images", noopHandler).Methods(http.MethodGet)
+	router.Host("app.example.com").Name("vhost").HandlerFunc(noopHandler)
+
+	routes, err := ServingRoutes(router)
+	var refused *ErrServedRouteWithoutPath
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "vhost", refused.Name)
+	require.Nil(t, routes)
+}
+
 func TestClaimPrefix(t *testing.T) {
 	require.Equal(t, "bmc", ClaimPrefix("/api/v1/bmc/{profileID}/power"))
 	require.Equal(t, "version", ClaimPrefix("/api/v1/version"))
@@ -52,7 +103,7 @@ func TestDaemonOnlyPrefixOf(t *testing.T) {
 	}{
 		{"bare prefix", "/api/v1/version", "version", true},
 		{"under a prefix", "/api/v1/ceremony/sessions", "ceremony", true},
-		{"multi-segment prefix", "/api/v1/sdn/gateway/nat64/status", "sdn/gateway/nat64", true},
+		{"multi-segment prefix", "/api/v1/sdn/gateway/overlay/status", "sdn/gateway/overlay", true},
 		{"sibling of a multi-segment prefix", "/api/v1/sdn/gateway/ipam/pools", "", false},
 		{"prefix is only a word prefix", "/api/v1/versions", "", false},
 		{"shared prefix", "/api/v1/tpm/info", "", false},

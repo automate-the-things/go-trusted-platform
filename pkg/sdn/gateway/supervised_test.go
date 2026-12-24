@@ -115,14 +115,13 @@ func (f *fakeSupervisor) Apply(_ context.Context, desired *gwstate.DesiredConfig
 	return f.applyState, f.applyErr
 }
 
-// newSupervisedGateway builds a supervised gateway that already meets its
-// admission gates, the way gatewayd's assembly does with SetNodeMetrics.
+// newSupervisedGateway builds a supervised gateway the way gatewayd's
+// assembly does.
 func newSupervisedGateway(t *testing.T, sup ServiceSupervisor) *Gateway {
 	t.Helper()
 	cfg := supervisedConfig(sup)
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(cfg.MinReputation, time.Duration(cfg.MinAgeDays)*24*time.Hour, cfg.MinUptimePct)
 	return gw
 }
 
@@ -429,7 +428,6 @@ func TestSupervisedStart_SweepsRecordedVIPsWhenNoDatapathChildStarts(t *testing.
 			cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
 			gw, err := NewGateway(cfg)
 			require.NoError(t, err)
-			gw.SetNodeMetrics(cfg.MinReputation, time.Duration(cfg.MinAgeDays)*24*time.Hour, cfg.MinUptimePct)
 
 			require.NoError(t, gw.Start(context.Background()))
 			t.Cleanup(func() { _ = gw.Stop(context.Background()) })

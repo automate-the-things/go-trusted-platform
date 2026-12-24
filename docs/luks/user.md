@@ -7,11 +7,8 @@
 
 ## Before you start
 
-- **The verbs below do not work yet.** `platformctl luks` validates its input
-  and reaches platformd over the active transport, but platformd has no LUKS
-  backend wired, so every verb ends with a *backend not configured* or *root
-  required* error. The tasks show the intended use. [cli.md](cli.md) §1 has the
-  details.
+- platformd must run as root for a verb that changes a keyslot; otherwise it
+  refuses with a *root required* error. [cli.md](cli.md) §1 has the details.
 - Run as root, on the host that holds the volume. The CLI checks root and
   auto-detects the device on the host it runs on.
 - Pass `--device /dev/<device>` explicitly unless the volume is on one of the
@@ -79,7 +76,7 @@ volume and another slot must be used.
 
 ```
 platformctl luks enroll-recovery --device /dev/<device> \
-    --existing-passphrase '<existing>' --output ./recovery.key
+    --existing-passphrase '<existing>' --key-file ./recovery.key
 ```
 
 The key is written to `./recovery.key` with mode `0600` **and also printed to
@@ -103,7 +100,7 @@ platformctl luks change-passphrase --device /dev/<device> --slot 0 \
 
 ```
 platformctl luks test-unlock --device /dev/<device> --slot 3
-platformctl luks remove-key  --device /dev/<device> --slot 3
+platformctl luks remove-key  --device /dev/<device> --slot 3 --confirm
 ```
 
 `remove-key` wipes the slot and cannot be undone. Make sure another slot you

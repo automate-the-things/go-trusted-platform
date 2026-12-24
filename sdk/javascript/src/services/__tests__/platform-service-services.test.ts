@@ -78,31 +78,9 @@ describe('PlatformService daemon services', () => {
     expect(mockClient.get).toHaveBeenCalledWith('/v1/platform/services/a%20b%2Fc');
   });
 
-  it.each([
-    ['start', (s: PlatformService) => s.startService('dns')],
-    ['stop', (s: PlatformService) => s.stopService('dns')],
-    ['restart', (s: PlatformService) => s.restartService('dns')],
-  ] as const)('%sService POSTs /v1/platform/services/dns/%s with {}', async (verb, call) => {
-    vi.mocked(mockClient.post).mockResolvedValue({
-      success: true,
-      data: { service: 'dns', action: verb, success: true, message: 'ok' },
-    });
-
-    const res = await call(service);
-
-    expect(mockClient.post).toHaveBeenCalledWith(`/v1/platform/services/dns/${verb}`, {});
-    expect(res.data?.action).toBe(verb);
-  });
-
-  it('passes a refused start through unchanged', async () => {
-    const refused = {
-      success: false,
-      error: { code: 'FAILED_PRECONDITION', message: 'already running', status: 409 },
-    };
-    vi.mocked(mockClient.post).mockResolvedValue(refused);
-
-    const res = await service.startService('dns');
-
-    expect(res).toEqual(refused);
+  it('offers no start, stop or restart (row daemon, #3329)', () => {
+    for (const verb of ['startService', 'stopService', 'restartService']) {
+      expect(verb in service).toBe(false);
+    }
   });
 });

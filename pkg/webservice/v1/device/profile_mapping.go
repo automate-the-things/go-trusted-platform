@@ -59,6 +59,7 @@ func profileRequestToEntity(req *ProfileRequest) (*entities.DeviceProfile, error
 		profile.TLSServerName = *req.TLSServerName
 	}
 	profile.DICEDeviceID = req.DICEDeviceID
+	profile.DeviceClass = entities.DeviceClass(req.DeviceClass)
 	profile.GoldenFWHash = req.GoldenFWHash
 
 	profile.Zone = req.Zone
@@ -160,6 +161,7 @@ func profileToResponse(p *entities.DeviceProfile) *ProfileFullResponse {
 		AssignedAt:    p.AssignedAt,
 		TLSServerName: p.TLSServerName,
 		DICEDeviceID:  p.DICEDeviceID,
+		DeviceClass:   string(p.DeviceClass),
 		GoldenFWHash:  p.GoldenFWHash,
 	}
 

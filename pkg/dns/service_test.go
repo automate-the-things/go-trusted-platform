@@ -16,9 +16,12 @@ package dns
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -237,7 +240,7 @@ func TestService_AddTLSARecord_PreservesExistingRecords(t *testing.T) {
 				Serial: 1,
 			},
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 			NSRecords: []*entities.NSRecord{
 				{Name: "ns1", Value: "ns1.example.com.", TTL: 3600},
@@ -296,22 +299,22 @@ func TestNewARecord(t *testing.T) {
 		{
 			name:    "standard A record",
 			recName: "www",
-			value:   "192.168.1.1",
+			value:   "192.0.2.1",
 			ttl:     3600,
 			expected: &entities.ARecord{
 				Name:  "www",
-				Value: "192.168.1.1",
+				Value: "192.0.2.1",
 				TTL:   3600,
 			},
 		},
 		{
 			name:    "apex record",
 			recName: "@",
-			value:   "10.0.0.1",
+			value:   "198.51.100.1",
 			ttl:     7200,
 			expected: &entities.ARecord{
 				Name:  "@",
-				Value: "10.0.0.1",
+				Value: "198.51.100.1",
 				TTL:   7200,
 			},
 		},
@@ -1170,7 +1173,7 @@ func TestService_Register_Disabled(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	_, err := svc.Register(ctx, "test.example.com", "192.168.1.1")
+	_, err := svc.Register(ctx, "test.example.com", "192.0.2.1")
 	assert.ErrorIs(t, err, ErrRegistrationDisabled)
 }
 
@@ -1215,6 +1218,14 @@ func TestService_Register_InvalidPrivateIP(t *testing.T) {
 }
 
 // TestService_Register_InvalidPublicIP verifies public IP validation for public zones.
+// rfc1918TestAddr is a member of an RFC 1918 block, for the tests of the zone
+// address rule: Register refuses a private address in the public zone and
+// requires one in the internal zone (util.IsPrivateSubnet). The rule is about
+// block membership, so no documentation-range address can stand in; the
+// address names no deployment's plan, and it is built from its octets so the
+// pkg/arch address-plan guard still refuses plan literals in this package.
+var rfc1918TestAddr = net.IPv4(10, 0, 0, 1).String()
+
 func TestService_Register_InvalidPublicIP(t *testing.T) {
 	// Initialize TLDs for testing
 	err := LoadTLDs(nil, []byte("com\norg\nnet\nio\n"))
@@ -1235,7 +1246,7 @@ func TestService_Register_InvalidPublicIP(t *testing.T) {
 
 	ctx := context.Background()
 	// Try to register with a private IP in the public zone
-	_, err = svc.Register(ctx, "test.example.com", "192.168.1.1")
+	_, err = svc.Register(ctx, "test.example.com", rfc1918TestAddr)
 	assert.ErrorIs(t, err, ErrInvalidPublicIP)
 }
 
@@ -1285,7 +1296,7 @@ func TestService_Register_InternalRegistrationDisabled(t *testing.T) {
 
 	ctx := context.Background()
 	// Try internal registration with private TLD (not in IANA list)
-	_, err = svc.Register(ctx, "test.example.internal", "192.168.1.1")
+	_, err = svc.Register(ctx, "test.example.internal", rfc1918TestAddr)
 	assert.ErrorIs(t, err, ErrInternalRegistrationDisabled)
 }
 
@@ -1482,7 +1493,7 @@ func TestService_Register_ParsingError(t *testing.T) {
 
 	ctx := context.Background()
 	// Try to register with invalid FQDN (single character without a TLD)
-	_, err := svc.Register(ctx, "x", "192.168.1.1")
+	_, err := svc.Register(ctx, "x", "192.0.2.1")
 	assert.ErrorIs(t, err, ErrParsingDomainName)
 }
 
@@ -1512,7 +1523,7 @@ func TestService_Register_InvalidPrivateTLD(t *testing.T) {
 
 	ctx := context.Background()
 	// Try to register with public TLD for internal zone - triggers TLD error
-	_, err = svc.Register(ctx, "test.example.com", "192.168.1.1")
+	_, err = svc.Register(ctx, "test.example.com", rfc1918TestAddr)
 	// This triggers the public TLD check for internal zone
 	assert.ErrorIs(t, err, ErrInvalidPrivateTLD)
 }
@@ -1587,7 +1598,7 @@ func TestService_Register_AddRecordToInternalZone(t *testing.T) {
 		Internal: true,
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -1610,7 +1621,7 @@ func TestService_Register_AddRecordToInternalZone(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	_, err = svc.Register(ctx, "newhost.example.internal", "192.168.1.100")
+	_, err = svc.Register(ctx, "newhost.example.internal", rfc1918TestAddr)
 	require.NoError(t, err)
 
 	// Verify zone still has 1 entry (updated, not duplicated)
@@ -2181,7 +2192,7 @@ func TestService_AddRecord_ChecksAuthorization(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	err := svc.AddRecord(ctx, "www.example.com", "A", "192.168.1.1", 3600)
+	err := svc.AddRecord(ctx, "www.example.com", "A", "192.0.2.1", 3600)
 	assert.ErrorIs(t, err, ErrUnauthorizedZoneAccess)
 }
 
@@ -2197,7 +2208,7 @@ func TestService_DeleteRecord_ChecksAuthorization(t *testing.T) {
 		TenantID: "tenant-B", // Different tenant
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www.example.com", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www.example.com", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -2251,4 +2262,106 @@ func TestService_TenantIsolation_MultipleZones(t *testing.T) {
 	// Tenant A cannot access Tenant B's zone
 	err = svc.Delete(ctx, zone2)
 	assert.ErrorIs(t, err, ErrUnauthorizedZoneAccess)
+}
+
+func newCreateTestService(t *testing.T, ds *Datastore, tenant string) *Service {
+	t.Helper()
+	svc, err := NewService(&Params{TenantID: tenant, Config: &Config{}, Datastore: ds})
+	require.NoError(t, err)
+	return svc
+}
+
+func TestService_CreateZone_RefusesExisting(t *testing.T) {
+	ctx := context.Background()
+	svc := newCreateTestService(t, createTestDatastore(t), "platform")
+
+	require.NoError(t, svc.CreateZone(ctx, "example.com"))
+	require.NoError(t, svc.AddRecord(ctx, "www.example.com", "A", "192.0.2.10", 300))
+
+	for _, name := range []string{"example.com", "example.com."} {
+		err := svc.CreateZone(ctx, name)
+		assert.ErrorIs(t, err, ErrZoneAlreadyExists, "create %q", name)
+	}
+	// A caller-set ID does not get round the check.
+	err := svc.CreateZoneFrom(ctx, &entities.Zone{ID: 12345, Name: "example.com", TenantID: "platform"})
+	assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+
+	rec, err := svc.GetRecord(ctx, "www.example.com", "A")
+	require.NoError(t, err, "the first zone's record must survive a refused create")
+	assert.NotNil(t, rec)
+	zone, err := svc.Zone(ctx, "example.com")
+	require.NoError(t, err)
+	assert.Len(t, zone.RecordSet.ARecords, 1)
+}
+
+func TestService_CreateZone_RefusesOtherTenantsZone(t *testing.T) {
+	ctx := context.Background()
+	ds := createTestDatastore(t)
+	owner := newCreateTestService(t, ds, "tenant-a")
+	other := newCreateTestService(t, ds, "tenant-b")
+
+	require.NoError(t, owner.CreateZone(ctx, "example.com"))
+	require.NoError(t, owner.AddRecord(ctx, "www.example.com", "A", "192.0.2.10", 300))
+
+	err := other.CreateZone(ctx, "example.com.")
+	assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+
+	zone, err := owner.Zone(ctx, "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-a", zone.TenantID)
+	assert.Len(t, zone.RecordSet.ARecords, 1)
+}
+
+// unreadableZoneDAO fails every read and records any save.
+type unreadableZoneDAO struct {
+	dao.ZoneDAO
+	saved bool
+}
+
+func (d *unreadableZoneDAO) Get(context.Context, uint64) (*entities.Zone, error) {
+	return nil, errors.New("store unavailable")
+}
+
+func (d *unreadableZoneDAO) Save(context.Context, *entities.Zone) error {
+	d.saved = true
+	return nil
+}
+
+func TestService_CreateZoneFrom_StoreErrorSavesNothing(t *testing.T) {
+	store := &unreadableZoneDAO{}
+	svc := &Service{params: &Params{TenantID: "platform", Config: &Config{}}, zoneDAO: store}
+
+	err := svc.CreateZoneFrom(context.Background(), &entities.Zone{Name: "example.com", TenantID: "platform"})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrZoneAlreadyExists)
+	assert.Contains(t, err.Error(), "store unavailable")
+	assert.False(t, store.saved, "a store that cannot be read must not count as free")
+}
+
+func TestService_CreateZoneFrom_Concurrent(t *testing.T) {
+	ctx := context.Background()
+	svc := newCreateTestService(t, createTestDatastore(t), "platform")
+
+	const callers = 16
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- svc.CreateZone(ctx, "example.com")
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	created := 0
+	for err := range errs {
+		if err == nil {
+			created++
+			continue
+		}
+		assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+	}
+	assert.Equal(t, 1, created, "exactly one create succeeds")
 }

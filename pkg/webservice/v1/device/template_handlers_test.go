@@ -316,7 +316,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_OverridesRoundTrip(t *testing
 		"name":"lab-worker","role":"worker","zone":"lab",
 		"networks":{
 			"provisioning":{"vlan":998,"dhcp":true},
-			"lab-dmz":{"vlan":42,"static_ip":"10.42.0.7","gateway":"10.42.0.1","dns":["10.42.0.1"],
+			"lab-dmz":{"vlan":42,"static_ip":"192.0.2.7","gateway":"192.0.2.1","dns":["192.0.2.1"],
 			           "auth_method":"802.1x","acls":[{"priority":100,"protocol":"tcp","dst_port":443,"action":"allow"}]}
 		},
 		"enrollment_network":"provisioning","post_enrollment_network":"lab-dmz","failure_network":"quarantine",
@@ -338,7 +338,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_OverridesRoundTrip(t *testing
 	require.Len(t, got.Networks, 2)
 	require.NotNil(t, got.Networks["lab-dmz"])
 	assert.Equal(t, uint16(42), got.Networks["lab-dmz"].VLAN)
-	assert.Equal(t, "10.42.0.7", got.Networks["lab-dmz"].StaticIP)
+	assert.Equal(t, "192.0.2.7", got.Networks["lab-dmz"].StaticIP)
 	assert.Equal(t, entities.AuthMethod802_1X, got.Networks["lab-dmz"].AuthMethod)
 	require.Len(t, got.Networks["lab-dmz"].ACLs, 1)
 	assert.Equal(t, uint16(443), got.Networks["lab-dmz"].ACLs[0].DstPort)
@@ -357,7 +357,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_OverridesRoundTrip(t *testing
 	assert.Equal(t, "52:54:00:aa:bb:cc", resp.MACAddress)
 	assert.Equal(t, "lab-dmz", resp.PostEnrollmentNetwork)
 	require.NotNil(t, resp.Networks["lab-dmz"])
-	assert.Equal(t, "10.42.0.7", resp.Networks["lab-dmz"].StaticIP)
+	assert.Equal(t, "192.0.2.7", resp.Networks["lab-dmz"].StaticIP)
 	assert.Equal(t, "802.1x", resp.Networks["lab-dmz"].AuthMethod)
 	require.NotNil(t, resp.PlatformdConfig)
 	assert.Equal(t, "reference", resp.PlatformdConfig.ConfigType)
