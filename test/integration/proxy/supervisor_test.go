@@ -92,11 +92,11 @@ const supervisedConfig = `gateway:
     health-check-timeout: 1s
     max-backends: 8
     vips:
-      - address: 10.100.0.20
+      - address: 198.18.100.20
         port: 80
         protocol: tcp
         backends:
-          - address: 10.0.1.7
+          - address: 198.19.1.7
             port: 8080
 proxy:
   enabled: true
@@ -842,14 +842,14 @@ func createSupervisedBridge(t *testing.T) {
 func TestParseBridgeComparesProgrammingNotGenerations(t *testing.T) {
 	const header = "OFPST_FLOW reply (OF1.3) (xid=0x2):\n"
 	first, err := parseBridge(header+
-		" cookie=0xf1be000300000001, duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=100,tcp,nw_dst=10.100.0.20,tp_dst=80 actions=group:1\n"+
+		" cookie=0xf1be000300000001, duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=100,tcp,nw_dst=198.18.100.20,tp_dst=80 actions=group:1\n"+
 		" cookie=0x0, duration=1.5s, table=0, n_packets=0, n_bytes=0, priority=0 actions=NORMAL\n",
 		"OFPST_GROUP_DESC reply (OF1.3) (xid=0x2):\n group_id=1,type=select,bucket=actions=output:7\n")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	second, err := parseBridge(header+
-		" cookie=0xf1be000300000002, duration=9.1s, table=0, n_packets=0, n_bytes=0, priority=100,tcp,nw_dst=10.100.0.20,tp_dst=80 actions=group:1\n"+
+		" cookie=0xf1be000300000002, duration=9.1s, table=0, n_packets=0, n_bytes=0, priority=100,tcp,nw_dst=198.18.100.20,tp_dst=80 actions=group:1\n"+
 		" cookie=0x0, duration=9.1s, table=0, n_packets=7, n_bytes=420, priority=0 actions=NORMAL\n",
 		" group_id=1,type=select,bucket=actions=output:7\n")
 	if err != nil {
@@ -873,7 +873,7 @@ func TestProgrammedSinceRefusesAPredecessorsLeftovers(t *testing.T) {
 	const (
 		header = "OFPST_FLOW reply (OF1.3) (xid=0x2):\n"
 		group  = " group_id=1,type=select,bucket=actions=output:7\n"
-		flow   = ", duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=100,tcp,nw_dst=10.100.0.20,tp_dst=80 actions=group:1\n"
+		flow   = ", duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=100,tcp,nw_dst=198.18.100.20,tp_dst=80 actions=group:1\n"
 	)
 	parse := func(t *testing.T, flows, groups string) bridgeState {
 		t.Helper()
@@ -928,7 +928,7 @@ func TestParseBridgeLeavesFixedCookiesOutOfTheGenerations(t *testing.T) {
 	state, err := parseBridge(header+
 		" cookie=0xf1be000000000000, duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=0 actions=resubmit(,10)\n"+
 		" cookie=0xf1be000600000000, duration=1.5s, table=0, n_packets=0, n_bytes=0, priority=200,icmp6,icmp_type=135 actions=CONTROLLER:65535\n"+
-		" cookie=0xf1be000300000007, duration=1.5s, table=0, n_packets=0, n_bytes=0, priority=100,tcp,nw_dst=10.100.0.20,tp_dst=80 actions=group:1\n",
+		" cookie=0xf1be000300000007, duration=1.5s, table=0, n_packets=0, n_bytes=0, priority=100,tcp,nw_dst=198.18.100.20,tp_dst=80 actions=group:1\n",
 		"")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
