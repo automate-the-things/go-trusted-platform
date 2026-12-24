@@ -1,0 +1,84 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/proxy.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print map literal in runPoolAdd
+print map literal in runPoolDelete
+print map literal in runPoolList
+print map literal in runPoolUpdate
+print map literal in runReload
+print map literal in runRouteAdd
+print map literal in runRouteDelete
+print map literal in runRouteList
+print map literal in runRouteUpdate
+print sdk/go/gen.GetProxyStatusResponse
+print sdk/go/gen.GetProxyZoneMatrixResponse
+print sdk/go/gen.ProxyPool
+print sdk/go/gen.ProxyRoute
+
+result map literal in runPoolAdd: {pool sdk/go/gen.ProxyPool, version number}
+result map literal in runPoolDelete: {deleted string, version number}
+result map literal in runPoolList: {pools array of sdk/go/gen.ProxyPool, version number}
+result map literal in runPoolUpdate: {pool sdk/go/gen.ProxyPool, version number}
+result map literal in runReload: {version number}
+result map literal in runRouteAdd: {route sdk/go/gen.ProxyRoute, version number}
+result map literal in runRouteDelete: {deleted string, version number}
+result map literal in runRouteList: {routes array of sdk/go/gen.ProxyRoute, version number}
+result map literal in runRouteUpdate: {route sdk/go/gen.ProxyRoute, version number}
+result sdk/go/gen.GetProxyStatusResponse: sdk/go/gen.GetProxyStatusResponse
+result sdk/go/gen.GetProxyZoneMatrixResponse: sdk/go/gen.GetProxyZoneMatrixResponse
+result sdk/go/gen.ProxyPool: sdk/go/gen.ProxyPool
+result sdk/go/gen.ProxyRoute: sdk/go/gen.ProxyRoute
+
+type sdk/go/gen.GetProxyStatusResponse
+  version number omitempty
+  route_count number omitempty
+  pool_count number omitempty
+  updated_at number omitempty
+
+type sdk/go/gen.GetProxyZoneMatrixResponse
+  zones array of string omitempty
+  pairs array of sdk/go/gen.ProxyZonePair omitempty
+
+type sdk/go/gen.ProxyAuthRequirements
+  mode string omitempty
+  require_idevid bool omitempty
+  allowed_zones array of string omitempty
+  backend_zone string omitempty
+  require_attestation bool omitempty
+  attestation_max_age_nanos number omitempty
+  required_scopes array of string omitempty
+  opa_policy string omitempty
+  token_zone string omitempty
+
+type sdk/go/gen.ProxyBackend
+  url string omitempty
+  weight number omitempty
+
+type sdk/go/gen.ProxyBackendTLS
+  trust_class string omitempty
+  mtls_client_cert bool omitempty
+
+type sdk/go/gen.ProxyPool
+  id string omitempty
+  backends array of sdk/go/gen.ProxyBackend omitempty
+  balancer string omitempty
+  tls sdk/go/gen.ProxyBackendTLS omitempty
+  max_idle_conns_per_host number omitempty
+  idle_conn_timeout_nanos number omitempty
+
+type sdk/go/gen.ProxyRoute
+  id string omitempty
+  hosts array of string omitempty
+  path_prefix string omitempty
+  pool_id string omitempty
+  auth sdk/go/gen.ProxyAuthRequirements omitempty
+  strip_prefix bool omitempty
+  preserve_host bool omitempty
+  passthrough_tcp bool omitempty
+
+type sdk/go/gen.ProxyZonePair
+  from string omitempty
+  to string omitempty
+  services array of string omitempty
