@@ -46,7 +46,7 @@ tag and fed from `pkg/webserver/embed/dist` by the Makefile.
 `service_registry.go`, `keycache.go`, `attestation_capture.go`,
 `router/` (per-group routers), `middleware/` (`cors.go`, `mtls.go`, `iam/`,
 `tenant/`), `jwt/`, `response/`, `rest/<service>/`, `device/`, `bmc/`,
-`invitation/`, `login/`, `webauthn/`, `adminclaim/`, `system/`.
+`login/`, `webauthn/`, `adminclaim/`, `system/`.
 
 ### 1.3 `web/` — the console
 
