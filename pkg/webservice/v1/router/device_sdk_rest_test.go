@@ -131,7 +131,7 @@ func sdkProfile() *platformv1.DeviceProfile {
 			"admitted": {
 				Vlan:       100,
 				AuthMethod: platformv1.AuthMethod_AUTH_METHOD_802_1X,
-				Dns:        []string{"10.0.0.53"},
+				Dns:        []string{"192.0.2.53"},
 				Acls:       []*platformv1.ACLConfig{{Priority: 10, Protocol: "tcp", DstPort: 443, Action: "allow"}},
 			},
 		},
@@ -169,7 +169,7 @@ func assertStoredProfile(t *testing.T, stored *entities.DeviceProfile, name stri
 	admitted := stored.Networks["admitted"]
 	assert.Equal(t, uint16(100), admitted.VLAN)
 	assert.Equal(t, entities.AuthMethod802_1X, admitted.AuthMethod)
-	assert.Equal(t, []string{"10.0.0.53"}, admitted.DNS)
+	assert.Equal(t, []string{"192.0.2.53"}, admitted.DNS)
 	assert.Equal(t, []entities.ACLConfig{{Priority: 10, Protocol: "tcp", DstPort: 443, Action: "allow"}}, admitted.ACLs)
 }
 

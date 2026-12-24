@@ -1,6 +1,6 @@
 # Trusted Registry — API
 
-> **Status: NORMATIVE** · Scope: registry routes on every transport · Last verified: 2026-10-16
+> **Status: NORMATIVE** · Scope: registry routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability, showing its form on each of the six transports. A
 > transport that does not carry a capability is written `MISSING`, never
@@ -26,7 +26,7 @@ socket instead of a TCP port, so any RPC in the gRPC column is available on Unix
 with the same name and message types. Rows below therefore give gRPC and Unix
 one column.
 
-`ServiceRegistry.Registry` (`sdk/go/transport/embedded/adapter.go:50`) holds a
+`ServiceRegistry.Registry` (`sdk/go/transport/embedded/adapter.go`) holds a
 `platformv1.RegistryServiceServer`, so the embedded transport carries the whole
 gRPC service.
 
@@ -34,16 +34,18 @@ gRPC service.
 
 ## 2. Capability matrix
 
-`RegistryService` is defined in `pkg/api/grpc/proto/registry.proto`. REST routes
-are registered in `pkg/webservice/v1/rest/registry/router.go`; MCP tools in
-`pkg/api/mcp/registry_tools.go`.
+`RegistryService` is defined in `pkg/api/grpc/proto/registry.proto`; MCP tools in
+`pkg/api/mcp/registry_tools.go`. Two REST servers serve the same six routes with
+the same handlers (`pkg/webservice/v1/rest/registry/handlers.go`): the web
+service (`Router.RegisterRoutes` in `router.go` of that package) and the daemon
+REST server (`SetRegistryHandlers` in `pkg/api/daemon/rest_service.go`).
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
 | List images | `GET /api/v1/compute/images` | `RegistryService.List` | `MISSING — docs/13 G7` | `platform_registry_list` | `ServiceRegistry.Registry` |
-| Inspect image | `GET /api/v1/compute/images/{repository}` (`Accept: application/json`) | `RegistryService.Inspect` | `MISSING — docs/13 G7` | `platform_registry_inspect` | `ServiceRegistry.Registry` |
-| Pull image | `GET /api/v1/compute/images/{repository}` (`Accept: application/vnd.oci.image.layer.v1.tar` or `application/x-trusted-platform-image`) | `RegistryService.Pull` (server stream) | `MISSING — docs/13 G7` | **deliberately absent** (§4) | `ServiceRegistry.Registry` |
-| Push image | `POST /api/v1/compute/images` (JSON envelope) | `RegistryService.Push` (client stream) | `MISSING — docs/13 G7` | **deliberately absent** (§4) | `ServiceRegistry.Registry` |
+| Inspect image | `GET /api/v1/compute/images/{repository}` (any other `Accept`) | `RegistryService.Inspect` | `MISSING — docs/13 G7` | `platform_registry_inspect` | `ServiceRegistry.Registry` |
+| Pull image | `GET /api/v1/compute/images/{repository}` (`Accept: application/x-trusted-platform-image`) | `RegistryService.Pull` (server stream) | `MISSING — docs/13 G7` | **deliberately absent** (§4) | `ServiceRegistry.Registry` |
+| Push image | `POST /api/v1/compute/images` | `RegistryService.Push` (client stream) | `MISSING — docs/13 G7` | **deliberately absent** (§4) | `ServiceRegistry.Registry` |
 | Delete image | `DELETE /api/v1/compute/images/{repository}` | `RegistryService.Delete` | `MISSING — docs/13 G7` | `platform_registry_delete` | `ServiceRegistry.Registry` |
 | Registry status | `GET /api/v1/compute/images/status` | `RegistryService.Status` | `MISSING — docs/13 G7` | `platform_registry_status` | `ServiceRegistry.Registry` |
 
@@ -51,25 +53,40 @@ are registered in `pkg/webservice/v1/rest/registry/router.go`; MCP tools in
 slashes (`registry.example.com/library/alpine:3.20`). The matched segment
 includes any trailing `:tag`; the handler splits it.
 
-`ListImages` and `PushImage` are each registered on both `""` and `"/"` so a
-trailing slash does not 404.
+The list and push routes answer with and without a trailing slash.
 
-**The SDK REST client (#1970, #1971).** `RegistryService.List`, `Status`,
-`Inspect` and `Delete` over the SDK REST transport reach these routes
-(`sdk/go/transport/rest/registry_reads.go`, `registry_delete.go`). `List`
-sends `repository`, `limit` and `offset` as query parameters and reads
-`images` and `total`; there is no cursor, `has_more` or other pagination over
-REST. `Inspect` and `Delete` need both `repository` and `reference` and send
-`{repository}:{reference}` in the path; an empty one is refused with
-`InvalidArgument` before the wire, so a digest-only `Inspect` is not carried
-over REST. `Inspect` decodes the artifact and its tags only, never signatures
-or scan results. The daemon serves none of these routes
-(`pkg/api/daemon/rest_route_claims_test.go` `registryImagesOnWebservice`).
+**List.** `repository`, `limit` (default 200) and `offset` are query parameters.
+The answer carries `images` and `total`.
 
-**QUIC carries no registry opcode.** Grepped `pkg/api/quic/` on 2026-08-18: no
-`Op*Registry*` or `Op*Image*` constant exists. Registry is a Tier 1 platform
-capability, so this is a real six-transport hole and belongs in the gap register
-as G7 (the platform re-export gap), not in a backlog nobody reads.
+**Push.** The body is the image document: a JSON object with `manifest`,
+`config` and `layers`, as the gRPC `Pull` stream and `platformctl registry pull`
+write it. The options are headers; the ones that switch something on take the
+value `true`:
+
+| Header | Meaning |
+|---|---|
+| `X-Trusted-Platform-Repository` | Repository; the query parameter `repository` is the other form. Required |
+| `X-Trusted-Platform-Tag` | Tag; with the `repository` query parameter, `tag` is a query parameter too. Default `latest` |
+| `X-Trusted-Platform-Sign` | Sign the manifest |
+| `X-Trusted-Platform-Signing-Key-ID` | KMS key to sign with. Default `registry-default` |
+| `X-Trusted-Platform-Encrypt` | Ask the registry to encrypt the layers; the daemon refuses it |
+| `X-Trusted-Platform-Encrypt-Key-ID` | Key for that encryption |
+| `X-Trusted-Platform-Overwrite` | Replace an existing tag |
+
+A body over 4 GiB answers `413`.
+
+**Pull.** The answer is that same image document, with the content type
+`application/x-trusted-platform-image`.
+
+**The SDK REST client.** `List`, `Status`, `Inspect` and `Delete` over the SDK
+REST transport use these routes (`sdk/go/transport/rest/registry_reads.go`,
+`registry_delete.go`). `Inspect` and `Delete` need both `repository` and
+`reference` and send `{repository}:{reference}` in the path; an empty one is
+refused with `InvalidArgument` before a request is sent, so an `Inspect` by
+digest alone is not carried over REST. `Inspect` decodes the artifact and its
+tags only. The transport carries no `Push` and no `Pull`.
+
+**QUIC carries no registry opcode**: `sdk/go/wire/quicwire` defines none.
 
 ---
 
@@ -100,11 +117,10 @@ specification, not a gap. Registered in
 upload-cancel route (`DELETE /v2/{name}/blobs/uploads/{uuid}`) is also served,
 so a client can release a session it abandons.
 
-### Who may call `/v2` (#549)
+### Who may call `/v2`
 
-Every `/v2` route is mounted behind a gate; nothing at the host root is public.
-Two principals are admitted, the same two the attestation quote routes take
-(`Router.RegisterRootRoutes`, `pkg/webservice/v1/router.go`):
+Every `/v2` route is mounted behind a gate. Two principals are admitted, the
+same two the attestation quote routes take (`Router.RegisterRootRoutes`, `pkg/webservice/v1/router.go`):
 
 - **A machine caller** presenting an mTLS identity chained to the platform
   anchors and admitted by the node's caller-admission policy
@@ -116,11 +132,14 @@ Two principals are admitted, the same two the attestation quote routes take
 
 Reads (version check, catalog, tags, manifest and blob `GET`/`HEAD`) and writes
 (manifest `PUT`/`DELETE`, uploads and cancels) are gated separately
-(`OCIDistGates`), so the read policy can widen without widening writes. Today
-both take the same principals.
+(`OCIDistGates`). Both take the same principals.
 
-`GET /v2/` answering `401` to an anonymous client is the spec's own signal that
-the registry requires authentication; `docker login` and `crane auth` expect it.
+A machine caller whose issuer is not trusted, or whose certificate carries no
+identity, gets `401`; any other refusal gets `403`. When the daemon has no
+registry, no `/v2` route is mounted.
+
+`PUT` takes OCI manifests and indexes and Docker v2 manifests and manifest
+lists. Another media type answers `400` with `MANIFEST_INVALID`.
 
 ### Upload bounds
 
@@ -129,8 +148,9 @@ Uploads are buffered in memory until committed, so they are capped
 chunk 256 MiB, one blob 4 GiB, 8 GiB in flight across all sessions, and a
 15-minute idle window after which a session is evicted and its bytes released.
 A body over its cap answers `413`; a table at its in-flight cap answers `429`
-with the spec's `TOOMANYREQUESTS` code; a digest mismatch on commit releases the
-session, so a client restarts rather than keeping a rejected buffer pinned.
+with the spec's `TOOMANYREQUESTS` code. A digest mismatch on commit answers `400`
+with `DIGEST_INVALID` and releases the session, so the client starts the upload
+again. An unknown session answers `404` with `BLOB_UPLOAD_UNKNOWN`.
 
 ---
 
@@ -138,7 +158,7 @@ session, so a client restarts rather than keeping a rejected buffer pinned.
 
 `Push` and `Pull` are **not** exposed as MCP tools, and that is a decision, not
 an oversight (`pkg/api/mcp/registry_tools.go`): binary blob transfer over
-JSON-RPC is a poor fit, and both are already served by gRPC and REST. An LLM
+JSON-RPC is a poor fit, and both are served by gRPC and REST. An LLM
 client that needs image bytes calls those transports. Do not "complete" the MCP
 surface by adding them. The SDK MCP transport follows suit: it maps the four
 unary methods onto the four tools and no tool for `Push` or `Pull`
@@ -148,122 +168,76 @@ unary methods onto the four tools and no tool for `Push` or `Pull`
 
 ## 5. Authorization
 
-Platform tokens carry an `scp` claim in the qrdb-canonical
-`"<resource>:<action>"` form (e.g. `dns:write`), minted by the broker from the
-subject's resolved permissions. Each transport enforces it per operation: gRPC
-through the interceptor's `RequireScope`, QUIC through `AuthorizeRequest`, MCP
-through `AuthorizeTool`.
+| Operation | Scope | gRPC, Unix | MCP | REST |
+|---|---|---|---|---|
+| List | `registry:read` | scope | scope | scope on the daemon server; `admin` role on both |
+| Inspect | `registry:read` | scope | scope | as List |
+| Status | `registry:read` | scope | scope | as List |
+| Pull | `registry:read` | scope | not served | as List |
+| Push | `registry:write` | scope | not served | as List |
+| Delete | `registry:delete` | scope | scope | as List |
 
-Both catalogs are **default-deny**
-([`docs/auth/architecture.md`](../auth/architecture.md)). **Every
-`RegistryService` RPC carries a required scope** in the gRPC catalog
-(`pkg/api/grpc/method_permissions.go`): `Inspect`, `List`, `Status` and `Pull`
-need `registry:read`, `Push` needs `registry:write`, and `Delete` needs
-`registry:delete`. The four `platform_registry_*` MCP tools carry their gRPC
-twin's scope (#304, `pkg/api/mcp/authz.go`): `platform_registry_status`,
-`platform_registry_list` and `platform_registry_inspect` need `registry:read`,
-`platform_registry_delete` needs `registry:delete`. A caller without the scope
-gets `PermissionDenied` (`-32003`) and the tool never runs. Registry artifacts
-are platform-level: no transport scopes them to a tenant.
+The gRPC scopes are in `pkg/api/grpc/method_permissions.go` and the MCP ones in
+`pkg/api/mcp/tool_permissions.go`. Both catalogs deny an operation they do not
+list ([`docs/auth/architecture.md`](../auth/architecture.md)). A caller without
+the scope gets `PermissionDenied` (`-32003` on MCP) and the operation does not
+run.
 
-`VerifyClient` ([engineering.md](engineering.md) §2) is the platform-curated
-API's attestation control. It does **not** run on the `/v2` path: the
-distribution backend (`pkg/registry/ocidist_backend.go`) is storage plus state
-checks, and until #549 nothing on that path verified anything — the earlier
-revision of this section, which said `/v2` "authenticates by TPM attestation",
-was wrong. Scope-based authorization and attestation are different controls,
-and a reader must not assume the `scp` claim constrains what an attested client
-may do to the registry.
+The web service requires the `admin` role on every `/api/v1/compute/images`
+route. The daemon REST server requires the scope and the `admin` role. The
+operator certificate the platform issues at initialization is an admin there and
+needs no token.
 
-### The two surfaces are gated differently, and deliberately (#165, #549)
+`/v2` takes the caller gate of §3 and no registry scope: `/compute/images` is
+the management view of the registry, `/v2` is the machine protocol.
 
-`/api/v1/compute/images/**` — the platform-curated image surface: list, push,
-delete and status — requires an authenticated caller holding `admin`. It is a
-console surface and had no authentication at all before #165.
-
-`/v2` — the machine protocol — takes the caller gate described in §3: an
-attested machine identity, or an operator through the admin chain. It was
-mounted bare on the root router until #549 on the false premise above.
-
-The distinction to hold on to: `/compute/images` is a human-operated management
-view of the registry, `/v2` is the machine protocol. They share a backend and
-nothing else. The paragraph above about the `scp` catalog is unchanged by this
-and remains an open question for the owner.
+Registry artifacts are platform-level: no transport scopes them to a tenant.
 
 ---
 
 ## 6. Status and error mapping
 
-QUIC status bytes (`sdk/go/wire/quicwire/protocol.go`) are the platform's canonical
-status vocabulary and the other transports map onto the same set:
-
-| Byte | Name | REST | Registry cause |
+| Cause | gRPC, Unix and embedded | MCP | REST `/compute/images` |
 |---|---|---|---|
-| `0x00` | `StatusOK` | 200 | — |
-| `0x01` | `StatusInvalidRequest` | 400 | `ErrInvalidImageRef`, `ErrInvalidManifest` |
-| `0x02` | `StatusNotFound` | 404 | `ErrImageNotFound`, `ErrManifestNotFound`, `ErrBlobNotFound` |
-| `0x03` | `StatusUnauthorized` | 401 | `ErrAttestationRequired`, `ErrInvalidSession` |
-| `0x04` | `StatusInternalError` | 500 | Unclassified failure |
-| `0x05` | `StatusTimeout` | 504 | `ErrOperationTimeout` |
-| `0x06` | `StatusAlreadyExists` | 409 | `ErrImageExists` |
-| `0x07` | `StatusPermissionDenied` | 403 | `ErrAccessDenied`, `ErrPCRMismatch`, `ErrAIKNotAllowed` |
-| `0x08` | `StatusResourceExhausted` | 429 | Concurrency limits exceeded |
-| `0x09` | `StatusInvalidArgument` | 400 | `ErrInvalidDigest` |
-| `0x0A` | `StatusUnavailable` | 503 | Registry service not wired into the daemon |
-| `0x0B` | `StatusNotImplemented` | 501 | — |
+| Unknown image | `NotFound` | `NotFound` | 404 |
+| Missing repository or reference | `InvalidArgument` | `InvalidArgument` | 400 |
+| Reference outside the OCI name grammar, for example an uppercase repository (`grpcapi.ErrInvalidArtifactReference`) | `InvalidArgument` | `InvalidArgument` | 400 |
+| Tag exists and overwrite is not set (`grpcapi.ErrArtifactAlreadyExists`) | `AlreadyExists` | not served | 400 |
+| Signing or encryption asked for but not configured (`grpcapi.ErrRegistryNotConfigured`) | `FailedPrecondition` | not served | 500 |
+| Body over the push limit | not produced | not served | 413 |
+| No registry in the daemon | `FailedPrecondition` | `Unavailable` | 503 from the web service; the daemon REST server mounts no route and answers 404 |
+| No credential | `Unauthenticated` | refused | 401 |
+| Scope or role missing | `PermissionDenied` | `PermissionDenied` | 403 |
+| Any other failure | `Internal` | `Internal` | 500 |
 
-Payloads are capped at `MaxPayloadSize` (16 MiB) and auth tokens at
-`MaxTokenSize` (8 KiB) on QUIC.
+The gRPC column is `RegistryErrorStatus` (`pkg/api/grpc/registry_service.go`);
+MCP takes the same codes through `ErrRegistryServiceFailed`
+(`pkg/api/daemon/mcp_registry.go`). The REST column is `writeServiceError` in
+`pkg/webservice/v1/rest/registry/handlers.go`. On list and status that handler
+answers every failure with 500.
 
-**503 is meaningful.** When the daemon starts without a registry service, every
-REST route returns 503 with a structured "not configured" envelope rather than
-404 or 500, so an operator can distinguish a disabled feature from a broken one.
+A push that asks for signing or encryption the daemon does not have stores
+nothing, and the error message names what is missing.
 
-**MCP answers with the REST and QUIC classes** (`pkg/api/daemon/mcp_registry.go`,
-#304): an unwired registry is `Unavailable` (`ErrRegistryNotConfigured`; gRPC
-says `FailedPrecondition`), a missing `repository` or `reference` is
-`InvalidArgument`, and a service error, wrapped in `ErrRegistryServiceFailed`,
-takes the code `grpcapi.RegistryErrorStatus` gives it on gRPC — an unknown
-artifact is `NotFound`, and a reference outside the OCI distribution-spec name
-grammar (`ErrInvalidImageRef`, e.g. an uppercase repository, carried as
-`grpcapi.ErrInvalidArtifactReference`) is `InvalidArgument` on gRPC, Unix and
-MCP (JSON-RPC invalid params) and 400 on REST: the caller's error, never
-`Internal`.
-
-**A push that asks for a capability the registry was built without is
-`FailedPrecondition` on gRPC.** `sign` with no signer is
-`ErrSigningNotConfigured`, and `encrypt` with no encryptor is
-`ErrEncryptionNotConfigured`. The gRPC adapter (`mapRegistryError`) carries
-both as `grpcapi.ErrRegistryNotConfigured`, and `RegistryErrorStatus` maps
-that to `FailedPrecondition` with the reason as its message. The code is never
-`Internal`: the server is healthy, and the caller has to configure it or drop
-the flag.
-
-**A `/v2` path no route claims returns a JSON 404, not the web console.** The
-SPA catch-all declines the whole `/v2/` namespace along with the other API
-namespaces (`webserver_v1.go` `apiPathPrefixes`; see
+**A `/v2` path no route claims answers a JSON 404, not the web console**
+(`apiPathPrefixes` in `pkg/webservice/webserver_v1.go`; see
 [`docs/bootstrap/api.md`](../bootstrap/api.md) §2). The body is the platform's
-`{error, path, message}` envelope rather than the OCI `errors` array — a
-spec-shaped registry 404 for unmounted paths would be a separate change.
+`{error, path, message}` envelope rather than the OCI `errors` array.
 
 ---
 
-## 7. Pagination
+## 7. Listing and paging
 
-`List` is the only unbounded result set. It is cursor-paginated: the SDK client
-signature is
-`List(ctx, repository string, limit int32, cursor, sortBy string, ascending bool)`
-(`sdk/go/services/registry/client.go:64`), and the CLI surfaces the same
-parameters as `--repository`, `--cursor`, `--sort-by` and `--sort-desc`.
+The registry applies three inputs of a list request: `repository`, `limit` and
+`offset`. The request message and the MCP tool also carry `artifact_type`,
+`cursor`, `sort_by`, `ascending` and a label selector (`match_labels`,
+`match_expressions` on MCP); the registry does not apply them. The answer's total
+is the number of images returned, `has_more` is false and there is no next
+cursor. To page, raise `offset` by `limit` until fewer images than `limit` come
+back.
 
-`platform_registry_list` carries the whole `ListArtifactsRequest`:
-`repository`, `artifact_type`, `limit`, `offset`, `cursor`, `sort_by`,
-`ascending`, and the label selector as `match_labels` (object) and
-`match_expressions` (array). The SDK MCP transport sends each of them, so a
-cursor page over MCP is the same page as over gRPC.
-
-The OCI `_catalog` and `tags/list` routes follow the distribution spec's own
-`n`/`last` pagination, which is a different scheme; do not conflate them.
+The OCI `_catalog` and `tags/list` routes return the whole list: `n` and `last`
+are not applied.
 
 ---
 
@@ -271,15 +245,13 @@ The OCI `_catalog` and `tags/list` routes follow the distribution spec's own
 
 Platform routes are under `/api/v1` and the gRPC package is `platform.v1`. The
 OCI routes are under `/v2`, which is the **distribution specification's**
-version, unrelated to the platform's. Nothing in the registry surface is
-deprecated as of 2026-08-18.
+version, unrelated to the platform's.
 
 ---
 
 ## 9. SDK client
 
-`sdk/go/services/registry` exposes `Status`, `List`, `Inspect` and `Delete`
-directly, plus `GRPCClient()` for the generated client. `Push` and `Pull` are
-reachable only through `GRPCClient()` because they are streaming RPCs — a
-convenience wrapper for streaming has not been written. That is a smaller,
-separate gap from the QUIC hole in §2 and should not be conflated with it.
+`sdk/go/services/registry` has `Status`, `List`, `Inspect` and `Delete`, the
+same four with SDK types (`StatusDomain`, `ListDomain`, `InspectDomain`,
+`DeleteDomain`), `Push` and `Pull`, which return the gRPC streams, and
+`GRPCClient()` for the generated client.

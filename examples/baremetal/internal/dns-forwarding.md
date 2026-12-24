@@ -1,6 +1,6 @@
 # DNS Forwarding Setup
 
-This guide shows how to forward DNS queries from standard port 53 to go-trusted-platform DNS on port 8053.
+This guide shows how to forward DNS queries from standard port 53 to go-trusted-platform DNS on port 8054.
 
 ## Option 1: systemd-resolved (Recommended for modern Linux)
 
@@ -14,7 +14,7 @@ sudo resolvectl default-route <interface> no
 sudo mkdir -p /etc/systemd/resolved.conf.d/
 sudo tee /etc/systemd/resolved.conf.d/internal.conf << EOF
 [Resolve]
-DNS=182.168.xxx.xxx:8053
+DNS=182.168.xxx.xxx:8054
 Domains=~internal
 EOF
 
@@ -30,7 +30,7 @@ sudo apt-get install dnsmasq
 # Configure forwarding for .internal
 sudo tee /etc/dnsmasq.d/internal.conf << EOF
 # Forward .internal queries to go-trusted-platform
-server=/internal/182.168.xxx.xxx#8053
+server=/internal/182.168.xxx.xxx#8054
 
 # Optionally, disable DHCP
 no-dhcp-interface=
@@ -53,7 +53,7 @@ sudo tee /etc/bind/named.conf.local << EOF
 zone "internal" {
     type forward;
     forward only;
-    forwarders { 182.168.xxx.xxx port 8053; };
+    forwarders { 182.168.xxx.xxx port 8054; };
 };
 EOF
 
@@ -63,17 +63,17 @@ sudo systemctl restart bind9
 ## Option 4: iptables NAT (Port redirect)
 
 ```bash
-# Redirect local DNS queries to port 8053
+# Redirect local DNS queries to port 8054
 sudo iptables -t nat -A OUTPUT -p udp --dport 53 -d 182.168.xxx.xxx \
-    -j REDIRECT --to-port 8053
+    -j REDIRECT --to-port 8054
 sudo iptables -t nat -A OUTPUT -p tcp --dport 53 -d 182.168.xxx.xxx \
-    -j REDIRECT --to-port 8053
+    -j REDIRECT --to-port 8054
 
 # For external clients
 sudo iptables -t nat -A PREROUTING -p udp --dport 53 \
-    -j REDIRECT --to-port 8053
+    -j REDIRECT --to-port 8054
 sudo iptables -t nat -A PREROUTING -p tcp --dport 53 \
-    -j REDIRECT --to-port 8053
+    -j REDIRECT --to-port 8054
 
 # Make persistent
 sudo apt-get install iptables-persistent
@@ -94,7 +94,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/socat UDP4-LISTEN:53,fork,reuseaddr UDP4:182.168.xxx.xxx:8053
+ExecStart=/usr/bin/socat UDP4-LISTEN:53,fork,reuseaddr UDP4:182.168.xxx.xxx:8054
 Restart=always
 User=root
 
