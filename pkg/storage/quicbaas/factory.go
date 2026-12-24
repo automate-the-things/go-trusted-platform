@@ -169,9 +169,13 @@ func (f *Factory) Start(ctx context.Context) error {
 	// whose start-up cleanup failed and whose shutdown here succeeded. The
 	// factory stays open, so a fresh embedded server is put in its place and
 	// the next Start builds a new one, rather than answering
-	// ErrServerClosed for ever (#3481).
+	// ErrServerClosed for ever (#3481). The same holds for a client the
+	// rollback stopped: a start that failed after the client came up (#3556).
 	if f.embeddedServer != nil {
 		f.embeddedServer.renew()
+	}
+	if f.client != nil {
+		f.client.renew()
 	}
 	return err
 }
@@ -227,11 +231,17 @@ func (f *Factory) startParts(ctx context.Context) (clientUp, serverUp bool, err 
 
 	// Adopt the qrdb data store: the user, registration and WebAuthn types
 	// are served from it. Fail closed on error.
-	store, err := f.sdkClient.Client().DataStore()
+	store, err := openDataStore(f.sdkClient.Client())
 	if err == nil {
 		err = f.adoptQRDBStore(ctx, store)
 	}
 	return clientUp, serverUp, err
+}
+
+// openDataStore obtains the qrdb data store from the SDK client. Tests
+// replace it to make a start fail after the client came up.
+var openDataStore = func(client quicbaas.Client) (quicbaas.QRDBKVStore, error) {
+	return client.DataStore()
 }
 
 // adoptQRDBStore makes the qrdb data store the factory's store for the user,

@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime"
 	"slices"
 	"strconv"
@@ -941,9 +942,15 @@ func (s *RESTServer) handleVersion(w http.ResponseWriter, r *http.Request) {
 // query parameters (repeated or comma-separated service names, "tpm", and
 // lower-case status names, "running") filter the list the way the QUIC and
 // MCP handlers' filters do; a value naming no service type or status is
-// 400 (#3429).
+// 400 (#3429), and so is a query string that does not parse: r.URL.Query
+// drops what it cannot parse, which widened ?types=%ZZ to every service
+// (#3463).
 func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, errServiceListQuery{err: err})
+		return
+	}
 	filter, err := newServiceListFilter(&platformv1.ListServicesRequest{
 		Types:    serviceTypesFromNames(restListFilterNames(query["types"])),
 		Statuses: serviceStatusesFromNames(restListFilterNames(query["statuses"])),
@@ -994,6 +1001,20 @@ func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) 
 // restListFilterNames splits a list filter's query values, each repeated or
 // comma-separated, into names. An empty name is kept: it names no service
 // type or status, so the filter refuses it rather than widening the list.
+// errServiceListQuery is a GET /api/v1/services query string that does not
+// parse.
+type errServiceListQuery struct {
+	err error
+}
+
+// Error implements the error interface.
+func (e errServiceListQuery) Error() string {
+	return "list services: query: " + e.err.Error()
+}
+
+// Unwrap returns the parse error.
+func (e errServiceListQuery) Unwrap() error { return e.err }
+
 func restListFilterNames(values []string) []string {
 	var names []string
 	for _, v := range values {

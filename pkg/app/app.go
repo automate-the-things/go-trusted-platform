@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -164,6 +165,7 @@ func (app *App) initXKMSService(caRoot string, soPIN, userPIN xkmssdk.Password) 
 		ks, err := xkmssdk.ServiceGetBackend("software")
 		if err == nil {
 			app.Logger.Debug("XKMS already initialized, using existing software backend")
+			app.reattachXKMSTPM2Backend()
 			return ks, nil
 		}
 		app.Logger.Warn("XKMS initialized but software backend not found, re-initializing",
@@ -214,26 +216,13 @@ func (app *App) initXKMSService(caRoot string, soPIN, userPIN xkmssdk.Password) 
 
 	// If TPM is available, create and register a TPM2 backend
 	if app.TPM != nil && app.PlatformKS != nil {
-		tpm2Back, err := xkmssdk.NewTPM2BackendWithTPM(&xkmssdk.TPM2BackendExternalConfig{
-			TPM:        app.TPM,
-			KeyBackend: app.PlatformKS.Backend(),
-			// Logger: nil - uses go-xkms's default logger
-		})
+		tpm2KS, err := app.newXKMSTPM2Backend(certStorageBackend)
 		if err != nil {
 			// Log warning but continue - tpm2 backend is optional
 			app.Logger.Warn("Failed to create TPM2 backend for XKMS service", "error", err)
 		} else {
-			// Create TPM2 keystore with same cert storage as software backend
-			tpm2KS, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
-				Backend:     tpm2Back,
-				CertStorage: certStorageBackend,
-			})
-			if err != nil {
-				app.Logger.Warn("Failed to create TPM2 keystore for XKMS service", "error", err)
-			} else {
-				backends["tpm2"] = tpm2KS
-				app.Logger.Debug("TPM2 backend registered with XKMS service")
-			}
+			backends["tpm2"] = tpm2KS
+			app.Logger.Debug("TPM2 backend registered with XKMS service")
 		}
 	}
 
@@ -246,6 +235,216 @@ func (app *App) initXKMSService(caRoot string, soPIN, userPIN xkmssdk.Password) 
 
 	app.Logger.Debug("XKMS service initialized", "backends", len(backends))
 	return softwareKS, nil
+}
+
+// newXKMSTPM2Backend builds the key service's "tpm2" backend on the attached
+// TPM and platform keystore, with its certificates in certStorage.
+func (app *App) newXKMSTPM2Backend(certStorage xkmssdk.StorageBackend) (*xkmsTPM2Backend, error) {
+	b := &xkmsTPM2Backend{certStorage: certStorage}
+	if err := b.attach(app.TPM, app.PlatformKS); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// reattachXKMSTPM2Backend puts the key service's "tpm2" backend on the TPM and
+// platform keystore attached now, when it was built on another TPM: the one a
+// refused Init attempt or a detached factory closed. The service itself, its
+// software backend and their storage stay as they are, because the embedded
+// server uses them (#3556). A service without this backend is left alone.
+func (app *App) reattachXKMSTPM2Backend() {
+	if app.TPM == nil || app.PlatformKS == nil {
+		return
+	}
+	registered, err := xkmssdk.ServiceGetBackend("tpm2")
+	if err != nil {
+		return
+	}
+	b, ok := registered.(*xkmsTPM2Backend)
+	if !ok || b.attached.Load().tpm == app.TPM {
+		return
+	}
+	if err := b.attach(app.TPM, app.PlatformKS); err != nil {
+		// As when the service is built: the tpm2 backend is optional. It
+		// stays on the closed TPM, which refuses every operation.
+		app.Logger.Warn("Failed to reopen TPM2 backend of XKMS service", "error", err)
+		return
+	}
+	app.Logger.Debug("TPM2 backend of XKMS service reopened on the attached TPM")
+}
+
+// xkmsTPM2Backend is the "tpm2" backend registered with the process-wide key
+// service. The service offers no call to replace one backend while it runs,
+// so this one passes every call to a backend that attach can replace.
+type xkmsTPM2Backend struct {
+	certStorage xkmssdk.StorageBackend
+	attached    atomic.Pointer[xkmsTPM2Attachment]
+}
+
+// xkmsTPM2Attachment is a TPM and the backend built on it.
+type xkmsTPM2Attachment struct {
+	xkmssdk.ServiceBackend
+	tpm xkmssdk.TrustedPlatformModule
+}
+
+var _ xkmssdk.ServiceBackend = (*xkmsTPM2Backend)(nil)
+
+// attach builds a backend on tpm and ks and passes every later call to it.
+// The backend it replaces is not closed: that would close the certificate
+// storage, which the software backend shares, and it holds nothing else.
+func (b *xkmsTPM2Backend) attach(tpm xkmssdk.TrustedPlatformModule, ks xkmssdk.PlatformKeyStorer) error {
+	keys, err := xkmssdk.NewTPM2BackendWithTPM(&xkmssdk.TPM2BackendExternalConfig{
+		TPM:        tpm,
+		KeyBackend: ks.Backend(),
+		// Logger: nil - uses go-xkms's default logger
+	})
+	if err != nil {
+		return &WrappedError{Msg: "failed to create TPM2 backend", Err: err}
+	}
+	backend, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
+		Backend:     keys,
+		CertStorage: b.certStorage,
+	})
+	if err != nil {
+		return &WrappedError{Msg: "failed to create TPM2 keystore", Err: err}
+	}
+	b.attached.Store(&xkmsTPM2Attachment{ServiceBackend: backend, tpm: tpm})
+	return nil
+}
+
+// GenerateRSA implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GenerateRSA(ctx context.Context, attrs *xkmssdk.KeyAttributes) (crypto.PrivateKey, error) {
+	return b.attached.Load().GenerateRSA(ctx, attrs)
+}
+
+// GenerateECDSA implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GenerateECDSA(ctx context.Context, attrs *xkmssdk.KeyAttributes) (crypto.PrivateKey, error) {
+	return b.attached.Load().GenerateECDSA(ctx, attrs)
+}
+
+// GenerateEd25519 implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GenerateEd25519(ctx context.Context, attrs *xkmssdk.KeyAttributes) (crypto.PrivateKey, error) {
+	return b.attached.Load().GenerateEd25519(ctx, attrs)
+}
+
+// GetKey implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GetKey(ctx context.Context, attrs *xkmssdk.KeyAttributes) (crypto.PrivateKey, error) {
+	return b.attached.Load().GetKey(ctx, attrs)
+}
+
+// DeleteKey implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) DeleteKey(ctx context.Context, attrs *xkmssdk.KeyAttributes) error {
+	return b.attached.Load().DeleteKey(ctx, attrs)
+}
+
+// ListKeys implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) ListKeys(ctx context.Context) ([]*xkmssdk.KeyAttributes, error) {
+	return b.attached.Load().ListKeys(ctx)
+}
+
+// RotateKey implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) RotateKey(ctx context.Context, attrs *xkmssdk.KeyAttributes) (crypto.PrivateKey, error) {
+	return b.attached.Load().RotateKey(ctx, attrs)
+}
+
+// Signer implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) Signer(ctx context.Context, attrs *xkmssdk.KeyAttributes) (crypto.Signer, error) {
+	return b.attached.Load().Signer(ctx, attrs)
+}
+
+// Decrypter implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) Decrypter(ctx context.Context, attrs *xkmssdk.KeyAttributes) (crypto.Decrypter, error) {
+	return b.attached.Load().Decrypter(ctx, attrs)
+}
+
+// SaveCert implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) SaveCert(ctx context.Context, keyID string, cert *x509.Certificate) error {
+	return b.attached.Load().SaveCert(ctx, keyID, cert)
+}
+
+// GetCert implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GetCert(ctx context.Context, keyID string) (*x509.Certificate, error) {
+	return b.attached.Load().GetCert(ctx, keyID)
+}
+
+// DeleteCert implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) DeleteCert(ctx context.Context, keyID string) error {
+	return b.attached.Load().DeleteCert(ctx, keyID)
+}
+
+// SaveCertChain implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) SaveCertChain(ctx context.Context, keyID string, chain []*x509.Certificate) error {
+	return b.attached.Load().SaveCertChain(ctx, keyID, chain)
+}
+
+// GetCertChain implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GetCertChain(ctx context.Context, keyID string) ([]*x509.Certificate, error) {
+	return b.attached.Load().GetCertChain(ctx, keyID)
+}
+
+// ListCerts implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) ListCerts(ctx context.Context) ([]string, error) {
+	return b.attached.Load().ListCerts(ctx)
+}
+
+// CertExists implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) CertExists(ctx context.Context, keyID string) (bool, error) {
+	return b.attached.Load().CertExists(ctx, keyID)
+}
+
+// GetTLSCertificate implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GetTLSCertificate(ctx context.Context, keyID string, attrs *xkmssdk.KeyAttributes) (tls.Certificate, error) {
+	return b.attached.Load().GetTLSCertificate(ctx, keyID, attrs)
+}
+
+// GetKeyByID implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GetKeyByID(ctx context.Context, keyID string) (crypto.PrivateKey, error) {
+	return b.attached.Load().GetKeyByID(ctx, keyID)
+}
+
+// GetSignerByID implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GetSignerByID(ctx context.Context, keyID string) (crypto.Signer, error) {
+	return b.attached.Load().GetSignerByID(ctx, keyID)
+}
+
+// GetDecrypterByID implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) GetDecrypterByID(ctx context.Context, keyID string) (crypto.Decrypter, error) {
+	return b.attached.Load().GetDecrypterByID(ctx, keyID)
+}
+
+// Seal implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) Seal(ctx context.Context, data []byte, opts *xkmssdk.SealOptions) (*xkmssdk.SealedData, error) {
+	return b.attached.Load().Seal(ctx, data, opts)
+}
+
+// Unseal implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) Unseal(ctx context.Context, sealed *xkmssdk.SealedData, opts *xkmssdk.UnsealOptions) ([]byte, error) {
+	return b.attached.Load().Unseal(ctx, sealed, opts)
+}
+
+// CanSeal implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) CanSeal() bool {
+	return b.attached.Load().CanSeal()
+}
+
+// Type implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) Type() xkmssdk.StoreType {
+	return b.attached.Load().Type()
+}
+
+// KeyProvider implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) KeyProvider() xkmssdk.KeyProvider {
+	return b.attached.Load().KeyProvider()
+}
+
+// CertStorage implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) CertStorage() xkmssdk.CertificateStorageAdapter {
+	return b.attached.Load().CertStorage()
+}
+
+// Close implements xkmssdk.ServiceBackend on the attached backend.
+func (b *xkmsTPM2Backend) Close() error {
+	return b.attached.Load().Close()
 }
 
 var DefaultConfig = App{
@@ -1266,6 +1465,13 @@ func (app *App) Close(ctx context.Context) error {
 
 	if err := app.stopDAOFactory(ctx); err != nil {
 		errs = append(errs, err)
+	} else if app.heldStores.tpm && !app.heldStores.factory {
+		// A TPM a detach could not close is held with no factory left to
+		// stop: Close tries it again, as the next Init attempt would, and
+		// reports its error until it closes (#3556).
+		if err := app.abandonStores(ctx, false, false, true); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
 	// KMS cleanup is handled by QuicBaaS lifecycle - no separate close needed
@@ -1351,6 +1557,11 @@ func (app *App) detachFactory(withStorage bool) error {
 	app.daoFactory = nil
 	app.serviceRegistry = nil
 	app.DNSService = nil
+	// The cached DANE publisher writes through the DNS service it was built
+	// on: dropped with it, so the next publish, and the embedded server's
+	// adapter, whose backend asks ensureDANEPublisher on every call, write
+	// through the next Init's DNS service (#3556).
+	app.danePublisher = nil
 	app.tenantAdopted = false
 	app.ObjectStore = nil
 	app.ManagedCertStore = nil
@@ -1362,17 +1573,35 @@ func (app *App) detachFactory(withStorage bool) error {
 	if !app.tpmOnStorage {
 		return nil
 	}
-	if app.TPM != nil {
-		if err := app.TPM.Close(); err != nil {
-			app.heldStores.tpm = true
-			return &WrappedError{Msg: "close TPM built on the detached storage", Err: err}
-		}
-		app.TPM = nil
-		app.Random = nil
-		app.reopenTPM = true
+	if err := app.closeTPM(); err != nil {
+		app.heldStores.tpm = true
+		return &WrappedError{Msg: "close TPM built on the detached storage", Err: err}
 	}
 	app.TPMCertStore = nil
 	app.tpmOnStorage = false
+	return nil
+}
+
+// closeTPM closes the attached TPM and, once it closed, detaches it with
+// everything built on it: its certificate store, the random source and the
+// platform keystore, whose SRK and sealed passwords go through that TPM.
+// InitPlatformKeyStore and its callers build a keystore only when none is
+// attached, so the next Init attempt builds one on the TPM it reopens
+// instead of keeping the closed one (#3556). A TPM whose Close fails stays
+// attached with its keystore, and the error is returned. The platform
+// keystore has no Close of its own: the TPM it uses is closed here.
+func (app *App) closeTPM() error {
+	if app.TPM == nil {
+		return nil
+	}
+	if err := app.TPM.Close(); err != nil {
+		return err
+	}
+	app.TPM = nil
+	app.TPMCertStore = nil
+	app.Random = nil
+	app.PlatformKS = nil
+	app.reopenTPM = true
 	return nil
 }
 
@@ -1411,14 +1640,9 @@ func (app *App) abandonStores(ctx context.Context, newFactory, newStorage, newTP
 		// The TPM's blob and certificate stores sit on this attempt's
 		// storage: a retry must open its own (#3385). A TPM that did not
 		// close stays attached, so the retry does not open another.
-		if closeErr := app.TPM.Close(); closeErr != nil {
+		if closeErr := app.closeTPM(); closeErr != nil {
 			err = &WrappedError{Msg: "close TPM", Err: closeErr}
 			held.tpm = true
-		} else {
-			app.TPM = nil
-			app.TPMCertStore = nil
-			app.Random = nil
-			app.reopenTPM = true
 		}
 	}
 	if newFactory {
