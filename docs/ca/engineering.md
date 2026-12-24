@@ -1,6 +1,6 @@
 # Certificate Authority (re-export frontage) — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/ca/`, `pkg/acme/`, the CA transport layer · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/ca/`, `pkg/acme/`, the CA transport layer · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -10,13 +10,15 @@
 ## 1. This repository does not implement a CA
 
 That is the first thing to know, and the package tree says it plainly.
-`pkg/ca/` contains exactly four things (verified 2026-10-12):
+`pkg/ca/` holds two packages:
 
 ```
 pkg/ca/
-    AGENTS.md          (symlinked mirror of CLAUDE.md)
-    CLAUDE.md
-    issuance/          (Sign CSR policy, see the gap below)
+    issuance/          (store names, Sign CSR policy, renewal order)
+        errors.go
+        issuance.go
+        renew.go
+        issuancetest/  (test support)
     quicbaas/
         errors.go
         keystore_adapter.go
@@ -25,108 +27,80 @@ pkg/ca/
 
 `pkg/acme/` contains one directory: `storage/quicbaas/`.
 
-There is no CA implementation, no ACME server, no certificate issuance logic. The
-whole feature is **adapters plus transport frontage**: the CA and ACME
-implementation is go-xkms's `TrustedCA`, consumed through
-`go-quicbaas/sdk/go`, and this repo re-exports it as the platform product's
-CA surface (docs/00 L5).
-
-**One gap, not a decision: Sign CSR's checks in `pkg/ca/issuance`.** Sign CSR
-certifies a KMS key for code signing. Before `issuance.SignCSR` calls the CA's
-`SignCSR`, it parses the CSR and verifies its self-signature (`parseCSR`),
-refuses any subject attribute but the common name and any subject alternative
-name (`checkNamesOnlyTheKey`), and requires the CSR's key to be the KMS key the
-common name names (`checkKMSKey`). The parse is CSR processing, which belongs
-to the CA. It stays here only because the pinned stack has no seam for the
-policy: go-xkms v0.17.0-alpha (behind go-quicbaas `sdk/go` v0.12.0-alpha)
-copies the CSR's subject and names into the template and has no
-`TemplateValidator`, and go-quicbaas v0.12.0-alpha re-exports no profile type
-or registry, so the platform cannot give its CA a profile. go-xkms v0.49.0-alpha has that hook, the profile
-`TemplateValidator`, which `Issuer.Template` calls last on every issuance path
-with `template.PublicKey` set. go-quicbaas `sdk/go` v0.14.0-alpha re-exports
-it with `ProfileProvider`, `ProfileRegistry` and `NewDefaultProfileRegistry`.
-Once the platform is on that SDK (#720), the CA factory registers a
-code-signing profile in `Params.Profiles`, and that profile's
-`ValidateTemplate` refuses extra names and any key that is not the named KMS
-key. `issuance.SignCSR` then only calls `SignCSR` with the profile, and
-`parseCSR` is deleted. The KMS lookup stays in the platform, because the KMS
-key names are the platform's. `CallerSANProfile` does not fit this case: it
-requires caller-supplied names (`ErrCallerSANsRequired`), and this
-certificate carries none.
-
-The two adapters are the whole local surface:
+The CA and ACME implementation is go-xkms's `TrustedCA`, consumed through
+`go-quicbaas/sdk/go`. This repository supplies **adapters, request rules and
+transport frontage** and serves the result as the platform's CA surface.
 
 | File | Role |
 |---|---|
-| `pkg/ca/quicbaas/keystore_adapter.go` | Adapts the stack's keystore to the CA's expectations |
-| `pkg/ca/quicbaas/kms_adapter.go` | Adapts the stack's KMS |
+| `pkg/ca/quicbaas/keystore_adapter.go` | `QuicBaaSKeyStore`: the key store the CA signs through, over the stack's KMS and crypto clients |
+| `pkg/ca/quicbaas/kms_adapter.go` | `QuicBaaSKMSAdapter`: the CA's KMS client interface (`trustedca.CAKMSClient`) over the stack's KMS client |
 | `pkg/acme/storage/quicbaas/` | ACME storage over the stack |
+| `pkg/store/certstore/adapter.go` | Certificate store |
+| `pkg/store/object/objstore_adapter.go` | Object store |
 
-`pkg/store/certstore/adapter.go` and `pkg/store/object/objstore_adapter.go` are
-the other two adapter sites.
+`App.LoadCA` and `App.InitCA` build the CA. `CAStoreFactory`
+(`pkg/app/ca_factory.go`) gives each CA identity its own key store
+(`QuicBaaSKeyStore`), certificate store and object store.
+
+### Sign CSR's checks
+
+Sign CSR certifies a KMS key for code signing. Before `issuance.SignCSR` calls
+the CA's `SignCSR`, it:
+
+- parses the CSR and verifies its self-signature (`parseCSR`);
+- refuses any subject attribute but the common name and any subject alternative
+  name (`checkNamesOnlyTheKey`);
+- requires the CSR's key to be the KMS key the common name names
+  (`checkKMSKey`).
+
+These are the only checks on a CSR in this repository. The KMS lookup belongs
+here because the KMS key names are the platform's.
 
 **Never add certificate logic here.** If something is missing, it is missing in
-go-xkms or in the quicbaas SDK, and the fix belongs there — that is docs/00 L8,
-and the local `pkg/ca/CLAUDE.md` says the same thing in stronger terms.
+go-xkms or in the quicbaas SDK, and the fix belongs there.
 
-## 2. A stale instruction file — read before trusting `pkg/ca/CLAUDE.md`
-
-`pkg/ca/CLAUDE.md` carries a responsibility table naming **`go-trusted-ca`** as
-the owner of "all CA operations, ACME server/client, certificate management".
-
-**`go-trusted-ca` was decommissioned on 2026-08-19** — the standalone CA was
-rolled into go-xkms (`TrustedCA` + ACME), and its repository archived. An agent
-following that table would go looking for a repository that is no longer a live
-dependency.
-
-The identifier `go-trusted-ca` still appears in 24 tracked files outside `docs/`
-and `web/` (`git grep -l go-trusted-ca -- ':!docs' ':!web'` lists them): code
-comments across `pkg/api/`, `pkg/app/`, `pkg/ca/quicbaas/`, `pkg/store/` and
-`pkg/webservice/v1/registry.go`, `internal/ca/adapter.go`, the `Makefile`, three
-docker-compose files, an integration-test README, and `pkg/ca/CLAUDE.md`.
-
-That file is an **agent instruction file with an `AGENTS.md` mirror**, not
-feature documentation, so it is reported here rather than edited in a
-documentation migration. It needs its own change: the responsibility table
-retargeted at go-xkms, and the mirror updated in the same commit.
-
-## 3. Exported surface
+## 2. Exported surface
 
 There is no CA type exported from this repository. The surface is:
 
-- **gRPC** `CAService` — 13 RPCs (`pkg/api/grpc/proto/ca.proto`), implemented by
-  `pkg/api/grpc/ca_service.go` and `pkg/api/daemon/ca_grpc_service.go`.
-- **REST** — `pkg/webservice/v1/rest/ca/` plus the ACME router
-  `pkg/webservice/v1/router/acme.go`.
+- **gRPC** `CAService` — 13 RPCs (`pkg/api/grpc/proto/ca.proto`). platformd
+  serves the implementation in `pkg/api/daemon/ca_grpc_service.go` and
+  `ca_grpc_lifecycle.go`.
+- **REST** — `pkg/webservice/v1/rest/ca/` on the web service, `CAHandlers` in
+  `pkg/api/rest/ca_handlers.go` on the daemon's REST listener, and the ACME
+  router `pkg/webservice/v1/router/acme.go`.
 - **QUIC** — nine opcodes, `0xA0`–`0xA8`, plus Sign CSR at `0xCD`/`0x07`.
 - **MCP** — ten `ca_*` tools.
+- **SDK** — `sdk/go/services/ca`.
 
 Sign CSR's policy and its `ca:sign-csr` check live once, in
 `pkg/ca/issuance` (`SignCSR`, `AuthorizeSignCSR`); every transport's handler
 calls them rather than restating them. gRPC adds the one transport-specific
 grant, root on the Unix socket (`grpc.AuthorizeSignCSR`).
-- **SDK** — `sdk/go/services/ca`.
 
-## 4. ACME is a protocol server, not a management API
+## 3. ACME is a protocol server, not a management API
 
-`pkg/webservice/v1/router/acme.go` implements RFC 8555 endpoint-for-endpoint:
-directory, new-nonce, new-account, new-order, list-orders, get-order,
-finalize-order, authorization, challenge, certificate, revoke-cert, key-change,
-plus a `bundle` route.
+`pkg/webservice/v1/router/acme.go` (`ACMERouter.RegisterRoutes`) mounts the
+RFC 8555 endpoints under `/acme`: directory, new-nonce, new-account, account,
+new-order, orders, order, finalize, authz, challenge, cert, revoke-cert and
+key-change, plus a `ca-bundle` route. [api.md](api.md) §3 lists each one with
+its limit.
 
 Two structural facts:
 
-1. **Every ACME route is rate-limited.** The router threads a
-   `*trustedca.ACMERateLimiter` through each registration function, and
-   `newAccount` gets its own separate limiter. That is not incidental — an
-   unlimited ACME endpoint is an unlimited certificate-issuance endpoint.
-2. **`bundle` is the one route with no rate limiter** — it publishes the CA
+1. **Every protocol route is rate-limited** through a
+   `*trustedca.ACMERateLimiter`. new-account, account and key-change share one
+   limiter; every other route has its own. An unlimited ACME endpoint is an
+   unlimited certificate-issuance endpoint. The limits are constants in
+   `RegisterRoutes`; no configuration key changes them.
+2. **`ca-bundle` is the one route with no rate limiter** — it publishes the CA
    bundle, which is public information by design.
 
-`trustedca` is the go-xkms type; the platform hosts the server and does not
-implement the protocol.
+`trustedca` is the go-xkms ACME package, imported through the quicbaas SDK. The
+platform hosts the server and does not implement the protocol.
 
-## 5. Certificate lifecycle asymmetry
+## 4. Certificate lifecycle
 
 The 13 gRPC RPCs are `GetCAInfo`, `InitCA`, `InstallCACertificates`,
 `UninstallCACertificates`, `IssueCertificate`, `SignCSR`, `GetCertificate`,
@@ -138,25 +112,30 @@ The 13 gRPC RPCs are `GetCAInfo`, `InitCA`, `InstallCACertificates`,
 `UninstallCACertificates` is `POST /api/v1/ca/trust/uninstall` (both scope
 `trust:write`); `RenewCertificate` is
 `POST /api/v1/ca/certificates/{serial}/renew` and `VerifyCertificate` is
-`POST /api/v1/ca/certificates/verify` — see [api.md](api.md). Revocation over REST is
-`DELETE /api/v1/ca/certificates/{serial}`, not a `POST .../revoke`.
+`POST /api/v1/ca/certificates/verify` — see [api.md](api.md). Revocation is
+`DELETE /api/v1/ca/certificates/{serial}` on the web service and
+`POST /api/v1/ca/certificates/{serial}/revoke` on the daemon's REST listener.
 
-## 6. Known defect
+## 5. The request fields REST maps itself
 
-`pkg/webservice/v1/rest/ca/handlers.go:762` carries a `TODO` recording that the
-proto `IssueCertificateRequest` **has no explicit field** for something the REST
-handler needs. Until that is resolved, the REST issuance path and the gRPC
-message are not fully aligned. Verify against the code before assuming a field
-exists.
+The web service's issue route reads the key algorithm from the gRPC message and
+turns it into the CA's key parameters (`CAHandlers.IssueCertificate`,
+`protoKeyParameters` in `pkg/webservice/v1/rest/ca/handlers.go`). `is_ca` and
+`max_path_len` are fields of the message and reach the CA from there.
 
-## 7. Invariants
+## 6. Invariants
 
-1. **The CA's keys live in the stack's KMS, not here.** The adapters exist so
-   that stays true.
-2. **`InitCA` is not idempotent in the useful sense** — initialising an already
-   initialised CA is an error, not a re-key.
-3. **`GetCABundle` is public.** It is the route a client uses to establish trust
-   before it has any; it must remain reachable without credentials.
+1. **CA keys are created in the CA's key store, never handed to a transport.**
+   They are KMS keys named
+   `ca.<ca common name>.<key common name>.<rsa|ecdsa|ed25519>`
+   (`QuicBaaSKeyStore.keyIDFromAttrs`). Where the KMS keeps a software key on
+   disk, and how to back it up, is in [configuration.md](configuration.md).
+2. **`InitCA` never re-keys.** On an initialised CA it answers "CA already
+   initialised" with the CA's information; with `force` it is refused with
+   `FailedPrecondition`.
+3. **The web service's bundle and bootstrap routes are public.** A client uses
+   them to establish trust before it has any; they must remain reachable
+   without credentials. The gRPC, QUIC and MCP forms need `ca:read`.
 4. **Revocation is durable and one-way.** There is no unrevoke RPC.
 5. **ACME rate limiting is a security control**, not a courtesy.
 6. **Every transport renews through `issuance.Renew`** (`pkg/ca/issuance/renew.go`):
@@ -165,7 +144,7 @@ exists.
    the name reserved in the SDK KMS, and the issue then fails with
    `already_exists`.
 
-## 8. Test strategy
+## 7. Test strategy
 
 | Layer | Location | Covers |
 |---|---|---|
@@ -174,23 +153,20 @@ exists.
 | Device activation | `pkg/app/idevid_activation_test.go` | An enrolled device fetches its profile and activates over mTLS with its IDevID against the real enrollment hook, policy engine and device router; a second activation is a 404 and the port stays authorized |
 | Transport parity | `pkg/api/daemon/ca_transport_parity_test.go` | Issue and get through the SDK on every transport return the gRPC service's certificate and send the CA the same request ([api.md](api.md) §2) |
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide.
+## 8. Observability
 
-## 9. Observability
+Private key material must never reach a log. The adapters pass key IDs and
+signatures between the CA and the KMS, not private keys.
 
-Certificate issuance and revocation are audit events by nature. Private key
-material must never reach a log; the adapters exist so that the platform layer
-never holds it.
-
-## 10. Related
+## 9. Related
 
 - [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
 - [`docs/kms/`](../kms/) — the other half of the stack re-export frontage
 - [`docs/device/`](../device/) — IDevID enrollment, which consumes issuance
 - [`docs/eab/`](../eab/) — ACME External Account Binding credentials
 - [`docs/dns/`](../dns/) — DNS-01 challenge records
-- Deep dives carried over and not re-verified in this pass:
-  [acme.md](acme.md), [asn1.md](asn1.md), [configuration.md](configuration.md).
-  The legacy overview.md is deleted; these five files hold its content.
+- [acme.md](acme.md) — the ACME server, its challenges and its client
+- [configuration.md](configuration.md) — every CA configuration key
+- Certificates, CSRs and CRLs are DER on the wire and PEM in files. DER is the
+  canonical variant of ASN.1's Basic Encoding Rules; for background see
+  [A Warm Welcome to ASN.1 and DER](https://letsencrypt.org/docs/a-warm-welcome-to-asn1-and-der/).
