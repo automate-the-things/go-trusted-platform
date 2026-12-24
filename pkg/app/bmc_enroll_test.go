@@ -308,6 +308,38 @@ func TestEnrollBMC_StoresProfileAccountInPlatformSecrets(t *testing.T) {
 // enrollments of one BMC, each with its own account and its own
 // QuicBaaSStore over one shared service. Exactly one reports "stored",
 // the others "already stored", and the stored account is the winner's.
+// The embedded secrets service's own answers for a missing record count
+// as absence for Get, Create and the rotate that Put tries first.
+func TestBMCCredentialStore_PlatformSecretsAbsence(t *testing.T) {
+	ctx := context.Background()
+	a := newStoresHarness(t)
+	store, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missing bmc.ErrCredentialsNotFound
+	if _, err := store.Get(ctx, "absent"); !errors.As(err, &missing) {
+		t.Fatalf("Get of a missing record = %v, want ErrCredentialsNotFound", err)
+	}
+	if err := store.Create(ctx, "created", bmc.NewCredentialsFromStrings("operator", "pw-0")); err != nil {
+		t.Fatalf("Create of a missing record: %v", err)
+	}
+	// The first Put stores the first version, the second one rotates it.
+	for _, pw := range []string{"pw-1", "pw-2"} {
+		if err := store.Put(ctx, "put", bmc.NewCredentialsFromStrings("operator", pw)); err != nil {
+			t.Fatalf("Put %s: %v", pw, err)
+		}
+		got, err := store.Get(ctx, "put")
+		if err != nil {
+			t.Fatalf("read back %s: %v", pw, err)
+		}
+		if string(got.Password.Bytes()) != pw {
+			t.Errorf("stored password is not %s", pw)
+		}
+		got.Destroy()
+	}
+}
+
 func TestRunEnrollCore_ConcurrentEnrollmentsStoreOneAccount(t *testing.T) {
 	const n = 8
 	svc := newRacingSecrets(n)
