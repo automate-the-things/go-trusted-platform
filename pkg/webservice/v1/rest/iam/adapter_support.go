@@ -22,8 +22,6 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/internal/iamtransport"
 )
@@ -162,14 +160,15 @@ func (a *QuicBaaSIAMAdapter) supportsOperation(_ context.Context, op string) boo
 }
 
 // noteUnsupported records op as unsupported, for every tenant, only when
-// err is the backend's typed refusal of the method: the embedded
-// transport's unknown-method error or an Unimplemented status (the SDK's
-// typed code or a gRPC status). An error that merely mentions such a word
-// (a policy named "unimplemented" that was not found) is no refusal and is
+// err is the backend's typed refusal of the method (verbRefused): the SDK's
+// Unimplemented code, a gRPC Unimplemented status or the embedded
+// transport's unknown-method error. An SDK error of another code that wraps
+// one (an Unavailable outage), or an error that merely mentions such a word
+// (a policy named "unimplemented" that was not found), is no refusal and is
 // not cached. The capabilities then report op disabled instead of offering
 // a control that fails again when submitted.
 func (a *QuicBaaSIAMAdapter) noteUnsupported(op string, err error) {
-	if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+	if verbRefused(err) {
 		a.refused.Store(op, true)
 	}
 }

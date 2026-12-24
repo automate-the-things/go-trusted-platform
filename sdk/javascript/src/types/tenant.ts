@@ -366,6 +366,27 @@ export interface GetTenantDEKStatusRequest {
   tenantId: string;
 }
 
+/**
+ * Initialise a tenant's barrier (POST /api/v1/tenants/{id}/barrier/init).
+ */
+export interface InitTenantBarrierRequest {
+  /** Number of key shares needed to unseal */
+  threshold: number;
+  /** Number of key shares to create */
+  shares: number;
+}
+
+/**
+ * Unseal a tenant's barrier (POST /api/v1/tenants/{id}/barrier/unseal).
+ */
+export interface UnsealTenantBarrierRequest {
+  /**
+   * Unseal key, base64 encoded (the wire form of the proto bytes field).
+   * The SDK never logs it.
+   */
+  key: string;
+}
+
 // =============================================================================
 // Response Types
 // =============================================================================
@@ -554,4 +575,28 @@ export interface RotateTenantDEKResponse {
 export interface GetTenantDEKStatusResponse {
   /** DEK status */
   dekStatus: TenantDEKStatus;
+}
+
+/**
+ * Answer to initBarrier (201).
+ */
+export interface InitTenantBarrierResponse {
+  /** Operation status */
+  status: TenantStatus;
+}
+
+/**
+ * Answer to unsealBarrier.
+ */
+export interface UnsealTenantBarrierResponse {
+  /** Operation status */
+  status: TenantStatus;
+}
+
+/**
+ * Answer to sealBarrier.
+ */
+export interface SealTenantBarrierResponse {
+  /** Operation status */
+  status: TenantStatus;
 }
