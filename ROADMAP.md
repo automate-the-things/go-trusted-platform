@@ -83,6 +83,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-quic-transport** — a QUIC listener and dialer constructor in `sdk/go`, its TLS configuration from the stack's one constructor — [SPEC Features](docs/SPEC.md#features) — open
 
 ## Later
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3458](../../issues/3458) — planned
 - **gateway-supervisor** — the gateway services as one process each, process-class units under the go-quicbaas node agent, the zebra-role route owner and BGP graceful restart — [#1191](../../issues/1191) — open
 - **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam; not started — [SPEC Features](docs/SPEC.md#features) — open
 - **unified-login** — the platform's own tokens, login, WebAuthn code, user store and IAM mirror deleted; go-quicbaas SDK identities, sessions and token guard used directly; sign-up admission with payment, quotas and entitlements — [#3437](../../issues/3437) — blocked: waits on #3436 and the go-quicbaas unified login release
