@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -147,6 +148,10 @@ This command should only be run during initial system installation from live med
 func runSystemInstall(cmd *cobra.Command, _ *cli.CommonFlags, cmdFlags *systemFlags) error {
 	// Initialize logger
 	logger := getInstallLogger(cmdFlags.verbose, cmdFlags.debug)
+
+	if err := validateChoiceFlags(cmd, cmdFlags); err != nil {
+		return err
+	}
 
 	logger.Info("Starting system installation")
 
@@ -308,6 +313,35 @@ func identityEnroller(platform *app.App) installer.IdentityEnroller {
 		return nil
 	}
 	return platform
+}
+
+// validateChoiceFlags refuses a named flag whose value is not one of its
+// choices. Without it a misspelt value would install the default, or the value
+// of the config file, over the target disk.
+func validateChoiceFlags(cmd *cobra.Command, cmdFlags *systemFlags) error {
+	choices := []struct {
+		flag    string
+		value   string
+		allowed []string
+	}{
+		{"os", cmdFlags.os, []string{
+			string(installer.OSAlpine), string(installer.OSDebian),
+			string(installer.OSFedora), string(installer.OSUbuntu),
+		}},
+		{"partition-table", cmdFlags.partitionTable, []string{
+			string(installer.PartitionTableGPT), string(installer.PartitionTableMBR),
+		}},
+		{"filesystem", cmdFlags.filesystem, []string{
+			string(installer.FilesystemLVM), string(installer.FilesystemExt4),
+		}},
+		{"lockdown-mode", cmdFlags.lockdownMode, []string{"integrity", "confidentiality"}},
+	}
+	for _, c := range choices {
+		if cmd.Flags().Changed(c.flag) && !slices.Contains(c.allowed, c.value) {
+			return flagChoiceError{flag: c.flag, value: c.value, allowed: c.allowed}
+		}
+	}
+	return nil
 }
 
 // createConfigFromFlags builds a config from current flag values
