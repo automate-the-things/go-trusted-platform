@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -67,6 +68,39 @@ func TestInstanceToContainerProto_UnstartedUnnamedContainer(t *testing.T) {
 	require.NotNil(t, container.GetConfig())
 	assert.Empty(t, container.GetConfig().GetName())
 	assert.Equal(t, "registry.example.test/job:2", container.GetConfig().GetImage())
+}
+
+// The SDK reads the same container from the container_get tool as from the
+// gRPC service. The tool's times have whole seconds, so the instance's do too.
+func TestContainerView_MCPMatchesGRPC(t *testing.T) {
+	created := time.Date(2025, time.March, 4, 5, 6, 0, 0, time.UTC)
+	for name, instance := range map[string]*compute.Instance{
+		"running": {
+			Name: "web", State: compute.StateRunning, StartedAt: created.Add(7 * time.Second),
+			Metadata: map[string]string{"image": "registry.example.test/web:1.2"},
+			Config:   &compute.InstanceConfig{Labels: map[string]string{"tier": "front"}},
+		},
+		"never started": {
+			Name: "job", State: compute.StateStopped,
+			Metadata: map[string]string{"image": "registry.example.test/job:2"},
+		},
+		"image only":  {State: compute.StateStopped, Metadata: map[string]string{"image": "registry.example.test/job:2"}},
+		"labels only": {State: compute.StateStopped, Config: &compute.InstanceConfig{Labels: map[string]string{"tier": "front"}}},
+		"bare":        {State: compute.StateStopped},
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider, service, orchestrator := newComputeParityPair()
+			instance.ID, instance.Type = "ctr-1", compute.ComputeTypeContainer
+			instance.CreatedAt, instance.UpdatedAt = created, created
+			orchestrator.instances[instance.ID] = instance
+
+			viaMCP, err := dialComputeMCP(t, provider, service).GetContainer(context.Background(), instance.ID)
+			require.NoError(t, err)
+
+			viaGRPC := service.instanceToContainerProto(instance)
+			assert.True(t, proto.Equal(viaGRPC, viaMCP), "gRPC: %v\nMCP:  %v", viaGRPC, viaMCP)
+		})
+	}
 }
 
 // A container lookup answers only containers: the ID of a VM, or of an
