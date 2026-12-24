@@ -204,7 +204,7 @@ func TestSignCSR_RefusesSubjectAlternativeNames(t *testing.T) {
 	kms := issuancetest.NewKMS(t, "rpi/fleet", &key.PublicKey)
 	cases := map[string]*x509.CertificateRequest{
 		"DNS":   {DNSNames: []string{"api.example.com"}},
-		"IP":    {IPAddresses: []net.IP{net.ParseIP("10.0.0.1")}},
+		"IP":    {IPAddresses: []net.IP{net.ParseIP("192.0.2.1")}},
 		"URI":   {URIs: []*url.URL{{Scheme: "spiffe", Host: "example.org", Path: "/admin"}}},
 		"email": {EmailAddresses: []string{"admin@example.com"}},
 	}

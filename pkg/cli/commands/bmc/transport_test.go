@@ -105,7 +105,8 @@ func TestNewBMCHTTPClient_ClientCertFromEnvWithoutCA(t *testing.T) {
 	require.True(t, ok, "transport %T", client.Transport)
 	require.Len(t, tr.TLSClientConfig.Certificates, 1)
 	assert.Nil(t, tr.TLSClientConfig.RootCAs, "system roots stay in use without a CA bundle")
-	assert.Equal(t, uint16(tls.VersionTLS12), tr.TLSClientConfig.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), tr.TLSClientConfig.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), tr.TLSClientConfig.MaxVersion)
 }
 
 func TestNewBMCHTTPClient_ClientCertLoadFailed(t *testing.T) {
@@ -128,7 +129,15 @@ func TestNewBMCHTTPClient_ClientCertWithoutKeyIgnored(t *testing.T) {
 
 	client, err := newBMCHTTPClient(&bmcFlags{clientCert: certPath})
 	require.NoError(t, err)
-	assert.Nil(t, client.Transport, "a certificate without a key presents no client identity")
+	// The transport always exists now (it offers TLS 1.3 only); what
+	// matters is that it carries no client identity.
+	transport, ok := client.Transport.(*http.Transport)
+	require.True(t, ok, "transport is %T", client.Transport)
+	require.NotNil(t, transport.TLSClientConfig)
+	assert.Empty(t, transport.TLSClientConfig.Certificates, "a certificate without a key presents no client identity")
+	assert.Nil(t, transport.TLSClientConfig.GetClientCertificate, "a certificate without a key presents no client identity")
+	assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MaxVersion)
 }
 
 func TestDecodeResponse(t *testing.T) {

@@ -228,6 +228,11 @@ func (s *FileStore) PutManifest(m *manifest.HostManifest) error {
 	if m.ID == "" {
 		return errInvalidStoreConfig{Field: "manifest.id", Reason: "empty"}
 	}
+	// A manifest of a version this build does not read is never written:
+	// the stored record it would replace stays readable.
+	if err := m.CheckVersion(); err != nil {
+		return err
+	}
 	body, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
@@ -260,12 +265,45 @@ func (s *FileStore) GetManifest(id string) (*manifest.HostManifest, error) {
 		}
 		return nil, err
 	}
+	m, err := decodeManifestFile(id, data)
+	if undecodable := (errUndecodableManifest{}); errors.As(err, &undecodable) {
+		return nil, undecodable.err
+	}
+	return m, err
+}
+
+// errUndecodableManifest marks a stored manifest file that is not JSON or
+// does not match the schema of its version.
+type errUndecodableManifest struct{ err error }
+
+func (e errUndecodableManifest) Error() string { return e.err.Error() }
+
+func (e errUndecodableManifest) Unwrap() error { return e.err }
+
+// errNullManifest is the reason a stored file that holds JSON null is not a
+// manifest: null decodes into any struct without an error.
+type errNullManifest struct{}
+
+func (errNullManifest) Error() string { return "the file holds JSON null" }
+
+// decodeManifestFile decodes a stored manifest file. It reads the Version
+// field first, so a manifest of a version this build does not read is
+// ErrUnsupportedManifestVersion whatever shape its other fields have, and
+// then the full schema of the current version.
+func decodeManifestFile(id string, data []byte) (*manifest.HostManifest, error) {
+	var head *struct{ Version string }
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}}
+	}
+	if head == nil {
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: errNullManifest{}}}
+	}
+	if err := (&manifest.HostManifest{Version: head.Version}).CheckVersion(); err != nil {
+		return nil, err
+	}
 	var m manifest.HostManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}
-	}
-	if err := m.CheckVersion(); err != nil {
-		return nil, err
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}}
 	}
 	return &m, nil
 }
@@ -292,19 +330,22 @@ func (s *FileStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, 
 		if err != nil {
 			continue
 		}
-		var m manifest.HostManifest
-		if err := json.Unmarshal(data, &m); err != nil {
+		// A file that does not decode is skipped; a manifest of a version
+		// this build does not read fails the listing with
+		// ErrUnsupportedManifestVersion rather than vanish from it.
+		id := strings.TrimSuffix(e.Name(), ".json")
+		m, err := decodeManifestFile(id, data)
+		if err != nil {
+			var undecodable errUndecodableManifest
+			if errors.As(err, &undecodable) {
+				continue
+			}
+			return nil, &WrappedError{Msg: "attestation/store: list manifests: manifest " + id, Err: err}
+		}
+		if !matchesManifest(filter, m) {
 			continue
 		}
-		// A manifest of a version this build does not read is skipped like
-		// one it cannot decode; GetManifest of its ID names the version.
-		if m.CheckVersion() != nil {
-			continue
-		}
-		if !matchesManifest(filter, &m) {
-			continue
-		}
-		out = append(out, &m)
+		out = append(out, m)
 	}
 	return sortLimitManifests(out, filter.Limit), nil
 }
