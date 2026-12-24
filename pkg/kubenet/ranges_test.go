@@ -211,6 +211,18 @@ func TestReserve_AvoidsEveryPoolOfTheVRF(t *testing.T) {
 		assert.Equal(t, "10.4.224.0/20", got.Pod.String(), "the first /20 no pool of the VRF touches")
 		assert.Equal(t, "10.4.193.0/24", got.Service.String(), "the first /24 no pool of the VRF touches")
 		assertNoOverlapPerVRF(t, alloc)
+
+		// One /20 and one /24 are free: a narrow Pod range does not break up
+		// the only block the service range fits.
+		for i, cidr := range []string{
+			"10.4.208.0/20", "10.4.224.0/20", "10.4.240.0/21", "10.4.248.0/22", "10.4.252.0/23", "10.4.254.0/24",
+		} {
+			require.NoError(t, alloc.CreatePool(ctx, foreignPool(fmt.Sprintf("full-%d", i), "tenant-c", cidr)))
+		}
+		got, err = newReserver(t, alloc).Reserve(ctx, Request{VRF: "tenant-c", Cluster: "c1", PodBits: 24, ServiceBits: 20})
+		require.NoError(t, err)
+		assert.Equal(t, "10.4.255.0/24", got.Pod.String())
+		assert.Equal(t, "10.4.192.0/20", got.Service.String())
 	})
 }
 
@@ -513,6 +525,10 @@ func TestRelease_RefusedWhileAllocated(t *testing.T) {
 				}
 
 				take()
+				faulty.onDelete = func(id string) error {
+					assert.Failf(t, "pool deleted", "%s, although an address is held", id)
+					return nil
+				}
 				require.ErrorIs(t, r.Release(ctx, "tenant-a", "c1"), want)
 				got, err := r.Get(ctx, "tenant-a", "c1")
 				require.NoError(t, err)
