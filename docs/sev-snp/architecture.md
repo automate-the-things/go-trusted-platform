@@ -105,6 +105,6 @@ SEV-SNP guests launch through the compute orchestrator: on a local host through 
 
 ## 8. Related
 
-- [docs/attestation/vm-attestation.md](../attestation/vm-attestation.md): the existing VM (vTPM) appraisal the layered binding sits on.
+- [docs/attestation/architecture.md](../attestation/architecture.md): the existing VM (vTPM) appraisal the layered binding sits on.
 - [docs/compute/architecture.md](../compute/architecture.md): the compute orchestrator.
 - [docs/tdx/README.md](../tdx/README.md): the second confidential class.
