@@ -35,6 +35,10 @@ prerequisites (SLB9670 TPM HAT, serial console) are those of
 | control-plane | `rpi5/control-plane.yaml` | **Experimental**: as `rpi4`, for a Pi 5; builds, loads and validates; TPM, console and Ethernet unvalidated on a Pi 5 ([below](#raspberry-pi-5-experimental)) |
 | gateway | `rpi4/gateway.yaml` (+ `rpi4/gatewayd.yaml`) | Builds; loads and validates against the reference network; one WAN uplink; NAT64 ships commented out as on the x10; no hardware run yet ([below](#gateway)) |
 
+The Pi 3 Model B+ has no template: `--model rpi3b+ --role compute` is refused,
+because the compute default VM does not fit in its 1 GB
+([below](#raspberry-pi-3-model-b)).
+
 ## What `rpi4/compute.yaml` changes against `supermicro/x10/compute.yaml`
 
 | Key | x10 | rpi4 | Why |
@@ -209,6 +213,26 @@ What is unvalidated — no Pi 5 has booted the image:
   GENET; that Alpine `linux-rpi` brings it up as `eth0` is unverified.
 - **Signed boot.** The Pi 5 OTP burn and secure boot are UNSUPPORTED until
   hardware validation ([docs/factory-image/user.md](../../../../../docs/factory-image/user.md)).
+
+## Raspberry Pi 3 Model B+
+
+The 3B+ would be a standalone compute node only if its 1 GB proves enough.
+It does not: a compute node must hold at least one VM of the compute default
+size, `default_memory` 4096 MB
+([docs/compute/engineering.md §4](../../../../../docs/compute/engineering.md#4-configuration)),
+and a 3B+ template would be `rpi4/compute.yaml` with the 3B+'s names, which
+sets no VM size of its own. 4096 MB is four times the board's whole RAM,
+before the kernel, platformd, the vTPM and QEMU take any of it, so no boot
+measurement can change the answer and none was run. No `rpi3b+/compute.yaml`
+ships, and `platformctl diskimage create --target rpi --model rpi3b+ --role
+compute` is refused (`ErrRoleTemplate`). The image builder still knows the
+`rpi3b+` model for the single-node image.
+
+`TestRaspberryPi3BPlus_NoComputeTemplate` (`pkg/app`) holds the decision: it
+fails when the default VM fits in 1 GB, when `rpi4/compute.yaml` sets its own
+`default_memory`, or when a 3B+ compute template is added while the default
+does not fit. A 3B+ compute template with a smaller VM size of its own is a
+new decision, not this one.
 
 ## Boot and where diskless-nbd slots in
 

@@ -180,18 +180,49 @@ var netmaskFieldNames = map[string]bool{
 	"ipv4_netmask": true,
 	"subnetmask":   true,
 	"subnet_mask":  true,
+	// pkg/ipxe DefaultSubnetMask, the PXE server's default mask (#3325).
+	"defaultsubnetmask": true,
 }
 
 // netmaskValueAt reports whether the IPv4 literal at line[start:end] is the
 // whole value of a netmask field: the identifier before it is a netmask
 // name, and a quoted value closes with its own quote right after the dotted
-// quad, so "254.0.0.0/32" stays a host (#3275).
+// quad, so "254.0.0.0/32" stays a host (#3275); an unquoted value ends at a
+// value boundary (unquotedValueEnds), so netmask 128.0.0.0/24 stays a CIDR
+// (#3332).
 func netmaskValueAt(line string, start, end int) bool {
 	m := netmaskFieldValue.FindStringSubmatch(line[:start])
 	if len(m) < 3 || !netmaskFieldNames[strings.ToLower(m[1])] {
 		return false
 	}
-	return m[2] == "" || strings.HasPrefix(line[end:], m[2])
+	if m[2] != "" {
+		return strings.HasPrefix(line[end:], m[2])
+	}
+	return unquotedValueEnds(line[end:])
+}
+
+// unquotedValueEnds reports whether an unquoted dotted quad ends its value
+// where rest begins: at the end of the line, or at a character that cannot
+// continue an address, so "netmask 128.0.0.0/24" stays a CIDR and a host,
+// while "netmask 255.255.255.0." or "netmask 255.255.0.0, gateway" is a mask
+// (#3332).
+func unquotedValueEnds(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	if continuesValue(rest[0]) {
+		return false
+	}
+	if (rest[0] == '.' || rest[0] == ':' || rest[0] == '-') && len(rest) > 1 && continuesValue(rest[1]) {
+		return false
+	}
+	return true
+}
+
+// continuesValue reports whether c continues an address value: a letter, a
+// digit, an underscore or a CIDR's "/".
+func continuesValue(c byte) bool {
+	return c == '/' || c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
 // deviceExampleFindings is the device and installer example rule: the IPAM

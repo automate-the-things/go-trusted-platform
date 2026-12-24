@@ -771,7 +771,9 @@ func (h *Handlers) Decrypt(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &DecryptResponse{Plaintext: resp.Plaintext})
+	// Decrypt recovers key material as often as data: a data key unwrapped
+	// here must stay out of the debug log, as it does when it is minted.
+	h.success200(w, r, keymaterial.Wrap(&DecryptResponse{Plaintext: resp.Plaintext}))
 }
 
 // Sign handles POST /api/v1/kms/sign/{name}.

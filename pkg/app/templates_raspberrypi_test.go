@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -106,6 +107,37 @@ func TestRaspberryPiComputeTemplates_OneMemberBondRefused(t *testing.T) {
 	require.True(t, errors.As(err, &cfgErr), "got %v", err)
 	assert.Equal(t, installer.ErrorTypeInvalidConfig, cfgErr.Type)
 	assert.Contains(t, cfgErr.Message, "at least two member interfaces")
+}
+
+// raspberryPi3BPlusMemoryMB is the whole RAM of a Raspberry Pi 3 Model B+
+// (docs/firmware/rpi.md), before the kernel, platformd and QEMU take any.
+const raspberryPi3BPlusMemoryMB = 1024
+
+// TestRaspberryPi3BPlus_NoComputeTemplate holds the 1 GB decision of row
+// #2614 (plan slice 6): a compute node must hold one VM of the compute
+// default size, and a 3B+ compute template would be rpi4/compute.yaml with
+// the 3B+'s names, which leaves that size at the compute default. The
+// default is more than the 3B+'s whole RAM, so no 3B+ compute template
+// ships and `--model rpi3b+ --role compute` is refused. The test fails when
+// the decision is out of date: when the default VM fits in 1 GB, when
+// rpi4/compute.yaml sets its own VM size, or when a 3B+ compute template is
+// added while the default does not fit.
+func TestRaspberryPi3BPlus_NoComputeTemplate(t *testing.T) {
+	vm := compute.DefaultOrchestratorConfig(compute.ComputeTypeVM)
+	require.Greater(t, vm.DefaultMemory, raspberryPi3BPlusMemoryMB,
+		"the default compute VM (%d MB) fits in a 3B+'s 1 GB: row #2614 slice 6 is to be decided again", vm.DefaultMemory)
+
+	raw, err := os.ReadFile(raspberryPiTemplate{"rpi4", "compute"}.path())
+	require.NoError(t, err)
+	var tmpl struct {
+		Compute map[string]any `yaml:"compute"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &tmpl), "rpi4/compute.yaml")
+	assert.NotContains(t, tmpl.Compute, "default_memory",
+		"rpi4/compute.yaml sets its own VM size: the 3B+ decision of row #2614 slice 6 is to be decided again")
+
+	_, err = os.Stat(raspberryPiTemplate{"rpi3b+", "compute"}.path())
+	assert.ErrorIs(t, err, os.ErrNotExist, "a 3B+ compute template ships though the default compute VM does not fit in its 1 GB")
 }
 
 // The Pi 4 gateway's trunk is its one built-in port, a one-member OVS bond on
