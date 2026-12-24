@@ -2,8 +2,10 @@ package device
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,7 +25,8 @@ import (
 
 // TestTemplateHandler_CreateProfileFromTemplate_CallerTenant verifies the REST
 // answers to a caller of another tenant, and that no reply holds the BMC
-// password. The REST body names no destination tenant.
+// password while the stored profile keeps it. The REST body names no
+// destination tenant, and the REST reply carries no BMC settings.
 func TestTemplateHandler_CreateProfileFromTemplate_CallerTenant(t *testing.T) {
 	const (
 		own      = "tenant-a"
@@ -72,6 +75,17 @@ func TestTemplateHandler_CreateProfileFromTemplate_CallerTenant(t *testing.T) {
 				return
 			}
 			assert.Equal(t, 1, count)
+
+			var reply struct {
+				ID string `json:"id"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply), rec.Body.String())
+			id, err := strconv.ParseUint(reply.ID, 10, 64)
+			require.NoError(t, err, rec.Body.String())
+			stored, err := profiles.Get(ctx, id)
+			require.NoError(t, err)
+			require.NotNil(t, stored.BMC)
+			assert.Equal(t, password, stored.BMC.Password)
 		})
 	}
 }
