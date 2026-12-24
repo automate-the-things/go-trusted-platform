@@ -176,7 +176,11 @@ func (f *Factory) startParts(ctx context.Context) (clientUp, serverUp bool, err 
 		// For embedded mode, start the embedded server first, then the
 		// client on the embedded service.
 		if err := f.embeddedServer.Start(ctx); err != nil {
-			return false, false, err
+			// A server whose failed start could not shut it down
+			// still owns its resources: it is reported up, so the
+			// failed Start shuts it down again and keeps it if that
+			// fails too (#3466).
+			return false, f.embeddedServer.HoldsServer(), err
 		}
 		serverUp = true
 		if err := f.client.StartWithService(ctx, f.embeddedServer.Service()); err != nil {
