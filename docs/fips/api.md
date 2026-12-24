@@ -1,6 +1,6 @@
 # FIPS Mode — API
 
-> **Status: NORMATIVE** · Scope: API surface of FIPS mode · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Scope: API surface of FIPS mode · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 

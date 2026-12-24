@@ -156,8 +156,13 @@ func (m *HostManifest) CheckVersion() error {
 	return nil
 }
 
-// Validate validates the HostManifest fields.
+// Validate validates the HostManifest fields. A manifest of a format
+// version this build does not read is ErrUnsupportedManifestVersion before
+// any field is looked at.
 func (m *HostManifest) Validate() error {
+	if err := m.CheckVersion(); err != nil {
+		return err
+	}
 	if m.ID == "" {
 		return ErrInvalidManifest{Field: "ID", Reason: "manifest ID cannot be empty"}
 	}
