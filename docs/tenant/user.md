@@ -53,6 +53,11 @@ platformctl tenant usage tenant-a      # quota accounting
 # DEK status is API-only: GET /api/v1/tenants/{id}/dek
 ```
 
+`list` and `show` print the tenant's isolation class: `shared-network` (the
+provider's cluster, confined to the tenant's own serving set) or
+`dedicated-cluster` (a cluster engine of its own). No tenant is given a class
+yet, so both print `none`.
+
 CLI verbs take the tenant **name**. The API is keyed by **ID**, with a separate
 `by-name` lookup. That difference will bite when you script against both.
 Signed in as a tenant, you can name only your own tenant; any other name is

@@ -82,6 +82,12 @@ any call. Quotas are not changed here: use `quotas set`.
 Re-running `suspend` on a suspended tenant succeeds — same-state transitions are
 allowed so retried calls do not fail.
 
+**`show` and `list` print the isolation class.** The table output of `show` has
+an `Isolation Class` line and that of `list` an `ISOLATION CLASS` column:
+`shared-network`, `dedicated-cluster`, or `none` for a tenant that shows no
+class. The JSON and YAML output does not carry it. No tenant is given a class
+yet, so every tenant prints `none` ([api.md](api.md) §2).
+
 ### `invite-owner`
 
 | Verb | Positional | Flags |
