@@ -64,8 +64,8 @@ type Factory struct {
 	registrationDAO  datastore.RegistrationDAO
 	invitationDAO    *InvitationDAO
 	webAuthnDAO      datastore.WebAuthnDAO
-	deviceDAO        *DeviceDAO
-	deviceProfileDAO *DeviceProfileDAO
+	deviceDAO        devicedao.DeviceDAO
+	deviceProfileDAO devicedao.DeviceProfileDAO
 	zoneDAO          dnsdao.ZoneDAO
 
 	mu     sync.RWMutex
@@ -164,6 +164,15 @@ func (f *Factory) Start(ctx context.Context) error {
 	}
 	f.storage, f.kvStore, f.sdkClient = nil, nil, nil
 	f.storageDown, f.sdkClientDown, f.clientDown, f.serverDown = false, false, false, false
+	// The rollback may have stopped the embedded server, which closes it
+	// for good: a start that failed after the server came up, or a server
+	// whose start-up cleanup failed and whose shutdown here succeeded. The
+	// factory stays open, so a fresh embedded server is put in its place and
+	// the next Start builds a new one, rather than answering
+	// ErrServerClosed for ever (#3481).
+	if f.embeddedServer != nil {
+		f.embeddedServer.renew()
+	}
 	return err
 }
 
@@ -180,7 +189,7 @@ func (f *Factory) startParts(ctx context.Context) (clientUp, serverUp bool, err 
 			// still owns its resources: it is reported up, so the
 			// failed Start shuts it down again and keeps it if that
 			// fails too (#3466).
-			return false, f.embeddedServer.HoldsServer(), err
+			return false, f.embeddedServer.holdsServer(), err
 		}
 		serverUp = true
 		if err := f.client.StartWithService(ctx, f.embeddedServer.Service()); err != nil {
@@ -422,7 +431,18 @@ func (f *Factory) DeviceDAO() (devicedao.DeviceDAO, error) {
 	}
 
 	if f.deviceDAO == nil {
-		f.deviceDAO = NewDeviceDAO(f.storage, f.logger)
+		if !deviceQRDBIndexesServed {
+			f.deviceDAO = NewDeviceDAO(f.storage, f.logger)
+			return f.deviceDAO, nil
+		}
+		if f.kvStore == nil {
+			return nil, ErrStorageNotStarted{}
+		}
+		dao, err := NewQRDBDeviceDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.deviceDAO = dao
 	}
 	return f.deviceDAO, nil
 }
@@ -441,10 +461,29 @@ func (f *Factory) DeviceProfileDAO() (devicedao.DeviceProfileDAO, error) {
 	}
 
 	if f.deviceProfileDAO == nil {
-		f.deviceProfileDAO = NewDeviceProfileDAO(f.storage, f.logger)
+		if !deviceQRDBIndexesServed {
+			f.deviceProfileDAO = NewDeviceProfileDAO(f.storage, f.logger)
+			return f.deviceProfileDAO, nil
+		}
+		if f.kvStore == nil {
+			return nil, ErrStorageNotStarted{}
+		}
+		dao, err := NewQRDBDeviceProfileDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.deviceProfileDAO = dao
 	}
 	return f.deviceProfileDAO, nil
 }
+
+// deviceQRDBIndexesServed selects the device and device profile DAOs. While
+// false, the getters serve the raw-key DAOs and the client facade does not
+// list the device types: the embedded qrdb store has no index service yet, so
+// the indexed DAOs cannot be built on it ("IndexServicer must not be nil").
+// Flip it with the store that serves indexes, in the same change that adds
+// the device types to facadeEntityTypes.
+const deviceQRDBIndexesServed = false
 
 // ZoneDAO returns the zone DAO, creating it lazily if needed.
 func (f *Factory) ZoneDAO() (dnsdao.ZoneDAO, error) {
