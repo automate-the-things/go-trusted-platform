@@ -3115,6 +3115,31 @@ const nbdInstallTargetFunction = nbdNodeShell + `nbd_install_target() {
     echo /dev/nbd0
 }`
 
+// configuredDiskFunction is the autoinstall's configured_disk CONFIG: it
+// prints the disk.device of the installer configuration file CONFIG and
+// returns 0; it prints nothing and returns 1 when the file, the section or
+// the value is missing, and the local-disk scan runs then. Only a direct
+// child of the top-level disk section counts, never a device key nested
+// below it or in another section.
+const configuredDiskFunction = `configured_disk() {
+    [ -f "$1" ] || return 1
+    _disk=$(awk '
+        /^[^ #]/ { in_disk = ($0 ~ /^disk: *(#.*)?$/); next }
+        !in_disk || /^ *(#.*)?$/ { next }
+        { match($0, /^ */); if (!indent) indent = RLENGTH }
+        RLENGTH == indent && $1 == "device:" {
+            sub(/^ *device: */, "")
+            sub(/(^| )#.*$/, "")
+            gsub(/["'"'"' ]/, "")
+            print
+            exit
+        }' "$1")
+    case "$_disk" in
+        ""|null|"~") return 1 ;;
+    esac
+    echo "$_disk"
+}`
+
 // buildAutoinstallScript generates the autoinstall script content
 func (c *Customizer) buildAutoinstallScript() string {
 	var sb strings.Builder
@@ -4165,10 +4190,21 @@ if [ -z "$INSTALLER_CONFIG" ]; then
 fi
 
 # Detect target installation disk. A diskless-nbd node installs onto its NBD
-# export, never a local disk (nbd_install_target).
+# export, never a local disk (nbd_install_target). Any other node installs
+# onto the disk.device of its configuration (configured_disk); the scan
+# chooses a disk only when the configuration names none.
 ` + nbdInstallTargetFunction + `
+` + configuredDiskFunction + `
 if INSTALL_DISK=$(nbd_install_target /proc/cmdline); then
     log "diskless-nbd node: installing onto its NBD export $INSTALL_DISK; no local disk is chosen"
+elif INSTALL_DISK=$(configured_disk "$INSTALLER_CONFIG"); then
+    # Never fall back to another disk: the installer wipes the one it gets.
+    if [ ! -b "$INSTALL_DISK" ]; then
+        error "Configured installation disk $INSTALL_DISK is not a block device"
+    fi
+    # A /dev/disk/by-* link: the steps below need the kernel name.
+    INSTALL_DISK=$(readlink -f "$INSTALL_DISK")
+    log "Using the configured installation disk: $INSTALL_DISK"
 else
     # Skip removable devices (BMC virtual CD-ROM) and small devices (< 8GB)
     INSTALL_DISK=""
