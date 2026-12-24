@@ -159,7 +159,7 @@ platformctl dns register host.example.test 192.0.2.20
 ```
 
 `dnssec status` is where the parent-zone DS records come from
-([dnssec.md](dnssec.md)).
+([DNSSEC signing](engineering.md#dnssec-signing)).
 
 ---
 
@@ -189,9 +189,9 @@ failure to encode the `-o json|yaml` output is `ErrRenderFailed`.
 
 - **ACME DNS-01 challenges**: `platformctl acme renew --challenge dns-01`
   requests a certificate with a DNS challenge ([ca/acme.md](../ca/acme.md)); see
-  [acme-integration.md](acme-integration.md).
+  [ACME dns-01 challenges](engineering.md#acme-dns-01-challenges).
 - **DANE**: TLSA records are published with `record add --type tlsa` or by the
-  platform itself; see [dane.md](dane.md).
+  platform itself; see [DANE and TLSA records](engineering.md#dane-and-tlsa-records).
 
 ---
 

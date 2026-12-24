@@ -155,7 +155,7 @@ change set:
    webservice router, `TestDaemonRESTRouteClaims_ResolveAgainstBuiltRoutes`
    (`pkg/api/daemon/rest_route_claims_test.go`) for the daemon REST server.
    The prefixes only the daemon serves are `DaemonOnlyPrefixes` in
-   `pkg/testutil/routeclaims.go`; [../api/rest-routers.md](../api/rest-routers.md)
+   `pkg/testutil/routeclaims.go`; [REST router layer (/api/v1)](../web/engineering.md#rest-router-layer-apiv1)
    §"Where SDK route claims are served" lists them.
 4. **QUIC.** Add the method to `grpcMethodToOpcodeMap`. For a method in a
    category opcode, also add it to `categorySubOpcodeMap`. A missing

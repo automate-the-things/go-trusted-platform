@@ -292,8 +292,8 @@ An aarch64 guest, the default on an arm64 host such as the Raspberry Pi 4, runs
 - the same two pflash drives, carrying AAVMF;
 - `-device tpm-tis-device` for the vTPM.
 
-KVM runs only when `enable_kvm` is set, the guest architecture matches the
-host's, and `/dev/kvm` opens read-write. When `enable_kvm` is set but
+KVM runs only when `enablekvm` is set, the guest architecture matches the
+host's, and `/dev/kvm` opens read-write. When `enablekvm` is set but
 `/dev/kvm` is missing or not accessible (a CI runner or container without
 the device), the VM runs TCG instead of failing to start: no `-enable-kvm`,
 `-cpu max` for x86_64 (TCG cannot take `-cpu host`), and `virt,gic-version=3`
@@ -325,7 +325,7 @@ Delete VM ──▶ stop swtpm  ──▶ remove the work directory
 
 An anonymous vTPM keeps its state in `<WorkDir>/tpm`, which the delete removes. A
 bundle from the vTPM service lives in that service's storage and stays.
-[swtpm-integration.md](swtpm-integration.md) holds the state files, the socket
+[swtpm integration](engineering.md#swtpm-integration) holds the state files, the socket
 path rules and the swtpm configuration.
 
 ## Network Integration
@@ -357,8 +357,8 @@ With `PortAuthEnabled`, `compute` drives the SDN policy engine at three points:
 
 `PolicyEngine` is required when `PortAuthEnabled` is set. The states, VLANs and
 flows belong to SDN: see
-[802.1X-network-attachment.md](802.1X-network-attachment.md) and
-[`docs/sdn/802.1x.md`](../sdn/802.1x.md).
+[802.1X network attachment](engineering.md#8021x-network-attachment) and
+[`docs/sdn/engineering.md`](../sdn/engineering.md#8021x-port-authentication-in-the-policy-engine).
 
 ## Instance Configuration
 
@@ -472,7 +472,7 @@ var (
 ```
 
 Migration, disk and spec errors are in [api.md](api.md) and
-[migration.md](migration.md).
+[VM migration](engineering.md#vm-migration).
 
 ### Rollback on Failure
 
@@ -523,7 +523,7 @@ capability-not-supported errors.
 
 Containers run through `pkg/compute/podman.PodmanManager`, inside the daemon: no
 Podman service and no Podman socket sits between the platform and the container.
-See [Embedded Podman Runtime](embedded-podman.md).
+See [Embedded Podman Runtime](engineering.md#embedded-podman-runtime).
 
 ### Event-Log Based Attestation
 

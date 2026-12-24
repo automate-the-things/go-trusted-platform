@@ -498,7 +498,7 @@ Profile-level configuration knobs worth knowing:
   (`datastore.ErrTrailingData`). A number in an `any`-typed field, such as
   `DeviceProfile.Config` or `Blob.Entity`, therefore
   reads back as `json.Number`, not `float64`, and an integer above 2^53
-  round-trips exactly. Consumers that re-encode a config as YAML use
+  round-trips exactly (#125). Consumers that re-encode a config as YAML use
   `entities.MarshalConfigYAML`, which emits each `json.Number` as a plain YAML
   int or float with its digits unchanged; `yaml.Marshal` alone would quote it.
   JSON re-encodes need nothing: `json.Number` marshals as the number. The

@@ -135,7 +135,7 @@ platformctl init --so-pin "$SO_PIN" --user-pin "$USER_PIN" \
 ```
 
 `platformctl ceremony init` does nothing but fail with an error that names this
-command ([`docs/cli/ceremony.md`](../cli/ceremony.md)).
+command ([`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony)).
 
 ---
 
@@ -668,15 +668,19 @@ platform-initrd recovery   Diagnose a failed unlock
 platform-initrd version    Print version information
 ```
 
+The binary exits 0 on success and 1 on any error. `make platform-initrd` builds
+it static and stripped, `make platform-initrd-debug` keeps the symbols, and
+`make platform-initrd-arm64` cross-compiles it for arm64.
+
 **`boot`**
 
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
-| `--device` | `-d` | string | | LUKS device path (**required** unless `--diskless`) |
-| `--diskless` | | bool | `false` | Mount the diskless dm-verity root described by the signed kernel command line instead of unlocking `--device` |
+| `--device` | `-d` | string | | LUKS device path (**required** unless `--diskless` is set or the kernel command line selects `platform_boot_model=diskless-nbd`) |
+| `--diskless` | | bool | `false` | Mount the diskless dm-verity root described by the signed kernel command line instead of unlocking `--device`. Needs `platform_boot_model=diskless` there, and excludes `--device` |
 | `--root-mount` | | string | `/sysroot` | Where the diskless root is mounted |
 | `--diskless-work-dir` | | string | `/run/platform/diskless-root` | tmpfs work directory for the diskless root |
-| `--name` | `-n` | string | `cryptroot` | LUKS mapping name |
+| `--name` | `-n` | string | `cryptroot` | Only logged; the mapping is always `cryptroot` |
 | `--timeout` | | int | `30` | Unlock timeout, seconds |
 | `--pcrs` | | uint slice | `nil` | Expected PCR banks; read from the `pcr-banks` file when unset |
 | `--fallback` | | bool | **`true`** | Enable fallback unlock methods |
@@ -685,8 +689,12 @@ platform-initrd version    Print version information
 | `--efi-path` | | string | `/boot/efi` | EFI partition mount point |
 | `--xkms-dir` | | string | `/etc/trusted-platform/xkms` | Key-management storage directory |
 | `--verbose` | `-v` | bool | `false` | Verbose logging |
-| `--debug` | | bool | `false` | Debug logging |
+| `--debug` | | bool | `false` | Debug logging; implies `--verbose` |
 | `--fips` | | bool | `false` | Recorded but not read; the kernel's FIPS mode selects the keyslot KDF ([FIPS mode](../fips/cli.md)) |
+
+With `platform_boot_model=diskless-nbd` and no `--device`, `boot` first attaches
+the root over the overlay network. The enrollment client that step needs is not
+wired, so the attach fails.
 
 **`recovery`** takes the same connection flags (`--device`, `--name`,
 `--tpm-path`, `--efi-path`, `--xkms-dir`, `--verbose`, `--debug`, `--fips`) plus:
@@ -712,6 +720,9 @@ in `pkg/initrd/initrd.go`).
 **`recovery` has no password or FIDO2 unlock.** `platform-initrd boot` has the
 fallback unlock methods (`--fallback`). The `--interactive` menu of `recovery`
 offers TPM diagnostics, a PCR comparison, an emergency shell and a reboot.
+`recovery` registers one unlock method, the first-boot key file
+`/mnt/installer/luks-key.bin`, so the password entry of the menu answers
+`password strategy not available`. Its log is `/var/log/platformd/recovery.log`.
 
 **`recovery` never reseals.** The initrd cannot store a new seal, so a fallback
 unlock leaves the TPM-PCR key as it was and the next boot falls back again until
@@ -722,6 +733,18 @@ for the same reason (`ResealStoreError`).
 PCR resolution order for `boot`: `--pcrs`, then `<efi-path>/tpm2/pcr-banks`, then
 `seal-pcrs` in a configuration file found inside the mounted installer container
 or on the root filesystem.
+
+**Order of a boot:**
+
+```
+platform-initrd boot       unlocks the root (first boot: with the installer's key file)
+        │
+switch_root
+        │
+tpm-firstboot-seal         OpenRC service; runs `platformctl firstboot` unless the
+        │                  LUKS key is already sealed to the TPM
+platformd                  normal operation
+```
 
 ---
 

@@ -146,6 +146,20 @@ the environment.
 | `PLATFORMD_QUICBAAS_RAFT_ADDRESS` | `quicbaas.raft-address` | Raft advertised address |
 | `PLATFORMD_QUICBAAS_RAFT_LISTEN_ADDRESS` | `quicbaas.raft-listen-address` | Raft bind address |
 
+## Logging and the administrator email
+
+These keys are at the top level of the platform YAML, not under `daemon:`.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `debug` | `false` | `true` logs at debug level. Otherwise only errors are logged. The `--debug` flag does the same. |
+| `log-format` | `json` | `json` or `text`. Any other value is read as `json`. |
+| `debug-secrets` | `false` | `true` writes generated PINs to the debug log. Never set it in production. The `--debug-secrets` flag does the same. |
+| `admin-email` | none | The email of the first administrator, whose passkey is enrolled during the [admin claim](../auth/architecture.md). Without it the admin-claim routes are not registered. |
+
+The keys of each web listener (`webservices[]`) are in
+[web engineering](../web/engineering.md).
+
 ## Required keys at load
 
 These keys are in the platform YAML's `quicbaas:` section, not `daemon:`.

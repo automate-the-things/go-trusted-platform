@@ -157,4 +157,4 @@ hardware.
 
 This page publishes none: throughput, latency and connection rate depend on the
 NIC generation, its firmware and the kernel. Measure your own hardware with
-[x10-lab-validation.md](./x10-lab-validation.md).
+[Validating hardware offload](../engineering.md#validating-hardware-offload).

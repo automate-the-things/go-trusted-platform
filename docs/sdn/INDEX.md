@@ -12,34 +12,34 @@
 | Look up a command or flag | [cli.md](./cli.md), examples in [cli-usage.md](./cli-usage.md) |
 | Look up an API operation on any transport | [api.md](./api.md) |
 | Understand the design | [architecture.md](./architecture.md) |
-| Change the code | [engineering.md](./engineering.md), [README.md](./README.md), [testing.md](./testing.md) |
+| Change the code | [engineering.md](./engineering.md), [README.md](./README.md), [Test layers and targets](engineering.md#test-layers-and-targets) |
 
 ## By component
 
 | Component | Purpose | Documentation |
 |-----------|---------|-----------------|
-| **Physical fabric** | Port classes and VLANs on the physical switches | [fabric/README.md](./fabric/README.md) |
+| **Physical fabric** | Port classes and VLANs on the physical switches | [The switch fabric manager](fabric/architecture.md#the-switch-fabric-manager) |
 | **Firewall** | Stateful zone firewall and NAT in Open vSwitch | [firewall/README.md](./firewall/README.md) |
 | **Gateway node** | gatewayd: overlay, edge and transit services | [docs/gateway/](../gateway/architecture.md) |
 | **BGP** | The gateway's BGP speaker (EVPN overlay, transit peering) | [docs/bgp/](../bgp/architecture.md) |
-| **DHCP** | The gateway's DHCP server | [dhcp/README.md](./dhcp/README.md) |
+| **DHCP** | The gateway's DHCP server | [Who runs the DHCP server](dhcp/architecture.md#who-runs-the-dhcp-server) |
 | **IPAM** | IP address pools and allocations | [ipam/README.md](./ipam/README.md) |
 | **Tunnels** | The gateway's tunnels to the transit relays | [tunnel/README.md](./tunnel/README.md) |
 | **Overlay** | VXLAN/EVPN networks across hosts | [overlay/README.md](./overlay/README.md) |
-| **Port access** | Certificate-based port authentication | [802.1x.md](./802.1x.md) |
+| **Port access** | Certificate-based port authentication | [802.1X port authentication in the policy engine](engineering.md#8021x-port-authentication-in-the-policy-engine) |
 | **Provisioning** | The network a new device boots in | [provisioning.md](./provisioning.md) |
 
 ## By use case
 
-**Physical switches.** [fabric/README.md](./fabric/README.md) for the port
+**Physical switches.** [The switch fabric manager](fabric/architecture.md#the-switch-fabric-manager) for the port
 classes, [fabric/configuration.md](./fabric/configuration.md) for the schema,
-[fabric/api-reference.md](./fabric/api-reference.md) for the Go interfaces,
-[fabric/adding-drivers.md](./fabric/adding-drivers.md) for another vendor.
+[Go interface](fabric/engineering.md#go-interface) for the Go interfaces,
+[Adding a switch driver](fabric/engineering.md#adding-a-switch-driver) for another vendor.
 
 **Firewall.** [firewall/README.md](./firewall/README.md) for the concepts,
 [firewall/configuration.md](./firewall/configuration.md) for the keys,
 [firewall/architecture.md](./firewall/architecture.md) for the packet pipeline,
-[firewall/performance.md](./firewall/performance.md) for tuning.
+[Performance](firewall/architecture.md#performance) for tuning.
 
 **Overlay networks.** [overlay/README.md](./overlay/README.md) for the
 concepts, [overlay/configuration.md](./overlay/configuration.md) for the keys,
@@ -51,7 +51,7 @@ concepts, [overlay/configuration.md](./overlay/configuration.md) for the keys,
 [ipam/architecture.md](./ipam/architecture.md) for the pools;
 [dhcp/configuration.md](./dhcp/configuration.md),
 [dhcp/architecture.md](./dhcp/architecture.md),
-[dhcp/plugins.md](./dhcp/plugins.md) and
+[Plugins](dhcp/engineering.md#plugins) and
 [dhcp/cli-usage.md](./dhcp/cli-usage.md) for DHCP.
 
 **Tunnels.** [tunnel/README.md](./tunnel/README.md) and
@@ -63,7 +63,7 @@ concepts, [overlay/configuration.md](./overlay/configuration.md) for the keys,
 
 **Fast NICs.** [performance/hw-offload.md](./performance/hw-offload.md) for
 Open vSwitch hardware offload,
-[performance/x10-lab-validation.md](./performance/x10-lab-validation.md) for
+[Validating hardware offload](engineering.md#validating-hardware-offload) for
 the validation runbook.
 
 ## Configuration examples
@@ -129,16 +129,16 @@ See [gateway/user.md — Configuring the daemon](../gateway/user.md#configuring-
 | Service | REST | gRPC | QUIC | MCP | Unix |
 |---------|------|------|------|-----|------|
 | SDN core | [ref](./api-reference-rest.md) | [ref](./api.md) | [ref](./api.md) | [ref](./api-reference-mcp.md) | [ref](./api.md#1-the-six-transports) |
-| Overlay | [ref](./overlay/api-reference-rest.md) | [ref](./overlay/api-reference-grpc.md) | [ref](./overlay/api-reference-quic.md) | [ref](./overlay/api-reference-mcp.md) | [ref](./overlay/api-reference-unix.md) |
+| Overlay | [ref](overlay/api.md#rest-reference) | [ref](overlay/api.md#grpc-reference) | [ref](overlay/api.md#quic-reference) | [ref](overlay/api.md#mcp-reference) | [ref](overlay/api.md#unix-socket-reference) |
 | IPAM | [ref](./ipam/api-reference-rest.md) | [ref](./ipam/api-reference-grpc.md) | [ref](./ipam/api-reference-quic.md) | [ref](./ipam/api-reference-mcp.md) | [ref](./ipam/api-reference-unix.md) |
 | Gateway | [ref](../gateway/api.md) | [ref](../gateway/api.md) | [ref](../gateway/api.md) | [ref](../gateway/api.md) | [ref](../gateway/api.md#1-the-six-transports) |
 | BGP | [ref](../bgp/api.md) | [ref](../bgp/api.md) | [ref](../bgp/api.md) | [ref](../bgp/api.md) | [ref](../bgp/api.md#1-the-six-transports) |
-| DHCP | No ([Go API only](./dhcp/api-reference.md)) | No | No | No | No |
-| Fabric | No ([Go API only](./fabric/api-reference.md)) | No | No | No | No |
+| DHCP | No ([Go API only](dhcp/engineering.md#go-service-interface)) | No | No | No | No |
+| Fabric | No ([Go API only](fabric/engineering.md#go-interface)) | No | No | No | No |
 | Firewall | No | No | No | No | No |
 
 [ipam/api-reference.md](./ipam/api-reference.md) and
-[overlay/api-reference.md](./overlay/api-reference.md) are the overviews of
+[Operations and data types](overlay/api.md#operations-and-data-types) are the overviews of
 those two services.
 
 ## CLI
@@ -167,7 +167,7 @@ DHCP has no command group of its own: see
 
 | Issue | Read |
 |-------|------|
-| VLAN not created on a switch | [fabric/README.md](./fabric/README.md) |
+| VLAN not created on a switch | [The switch fabric manager](fabric/architecture.md#the-switch-fabric-manager) |
 | Packets dropped between zones | [firewall/README.md](./firewall/README.md) |
 | BGP neighbours not coming up | [bgp/user.md](../bgp/user.md#7-when-it-does-not-start) |
 | Devices get no DHCP address | [dhcp/configuration.md](./dhcp/configuration.md) |
@@ -185,7 +185,7 @@ make integration-test-sdn                   # SDN integration suite, in the devc
 make integration-test-sdn-full              # Full SDN suite, privileged devcontainer
 ```
 
-See [testing.md](./testing.md).
+See [Test layers and targets](engineering.md#test-layers-and-targets).
 
 ## Related documentation
 
@@ -193,4 +193,4 @@ See [testing.md](./testing.md).
 - [Security architecture](../security/architecture.md)
 - [Secret schemes](../secrets/config-secret-schemes.md) — `kms://`, `idevid://` and `file://` values
 - [Bootstrap](../bootstrap/architecture.md) — how a node initialises
-- [Device identity](../tpm/device-identity-design.md) — the IDevID that identifies a port's device
+- [Device identity](../tpm/architecture.md#device-identity-idevid-iak-and-ldevid) — the IDevID that identifies a port's device

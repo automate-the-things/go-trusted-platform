@@ -508,7 +508,7 @@ listener starts.
 
 The boot-time check above renews an identity only when the daemon restarts.
 A long-running daemon renews it in the platform certificate-renewal sweep
-([`../operations/cert-lifecycle.md`](../operations/cert-lifecycle.md)). The
+([`Managed TLS certificates: issue, renew, rotate`](../ca/user.md#managed-tls-certificates-issue-renew-rotate)). The
 daemon does not run a sweep of its own.
 
 **When it renews.** `applyDaemonTLSIdentity` registers a cert target named

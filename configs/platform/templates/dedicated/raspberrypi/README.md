@@ -216,7 +216,7 @@ What is unvalidated — no Pi 5 has booted the image:
 
 The 3B+ has 1 GB of RAM, which is not enough for a compute node: it must hold
 at least one VM of the compute default
-size, `default_memory` 4096 MB
+size, `defaultmemory` 4096 MB
 ([docs/compute/engineering.md §4](../../../../../docs/compute/engineering.md#4-configuration)),
 and a 3B+ template would be `rpi4/compute.yaml` with the 3B+'s names, which
 sets no VM size of its own. 4096 MB is four times the board's whole RAM,
@@ -227,7 +227,7 @@ compute` is refused (`ErrRoleTemplate`). The image builder still knows the
 
 `TestRaspberryPi3BPlus_NoComputeTemplate` (`pkg/app`) guards this: it
 fails when the default VM fits in 1 GB, when `rpi4/compute.yaml` sets its own
-`default_memory`, or when a 3B+ compute template is added while the default
+`defaultmemory`, or when a 3B+ compute template is added while the default
 does not fit.
 
 ## Boot, and the diskless-nbd root

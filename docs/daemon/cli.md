@@ -176,6 +176,9 @@ when given, else `~/.platformctl/config.yaml` — see §4.6.
 below. `pkcs11` is present only in a build with the `pkcs11` tag
 (`root_pkcs11.go`). `help` is Cobra's own.
 
+`pkg/cli/commands/surface/testdata/commands.golden` is the full generated list
+of every visible command and flag, with types and defaults.
+
 ### 3.1 Root verbs — documented here (§4)
 
 `status`, `health`, `version`, `service`, `config`, `context`, `init`, `auth`,
@@ -193,12 +196,12 @@ below. `pkcs11` is present only in a build with the `pkcs11` tag
 | `bmc` | [`bmc/cli.md`](../bmc/cli.md) |
 | `bootstrap`, `firstboot` | [`bootstrap/cli.md`](../bootstrap/cli.md) |
 | `cache`, `messaging`, `scheduler` | [`sdk/cli.md`](../sdk/cli.md) |
-| `ceremony` | [`cli/ceremony.md`](../cli/ceremony.md) |
+| `ceremony` | [`platformctl ceremony`](../barrier/cli.md#platformctl-ceremony) |
 | `compute`, `container` | [`compute/cli.md`](../compute/cli.md) |
 | `db` | this document, §5 |
 | `device`, `profile` | [`device/cli.md`](../device/cli.md) |
 | `diskimage` | [`factory-image/cli.md`](../factory-image/cli.md) |
-| `fido2` | [`cli/fido2.md`](../cli/fido2.md) |
+| `fido2` | [`platformctl fido2`](../auth/cli.md#platformctl-fido2) |
 | `iam` | [`iam/cli.md`](../iam/cli.md) |
 | `install`, `iso` | [`installer/cli.md`](../installer/cli.md) |
 | `kms` | [`kms/cli.md`](../kms/cli.md) |
@@ -206,7 +209,7 @@ below. `pkcs11` is present only in a build with the `pkcs11` tag
 | `luks` | [`luks/cli.md`](../luks/cli.md) |
 | `ntp` | [`ntp/cli.md`](../ntp/cli.md) |
 | `objectstorage` | [`objectstorage/api-reference.md`](../objectstorage/api-reference.md) |
-| `piv` | [`cli/piv.md`](../cli/piv.md) |
+| `piv` | [`platformctl piv`](../auth/cli.md#platformctl-piv) |
 | `provision` | [`provisioning/cli.md`](../provisioning/cli.md) |
 | `proxy` | [`proxy/cli.md`](../proxy/cli.md) |
 | `pxe` | [`provisioning/cli.md`](../provisioning/cli.md) §5 |

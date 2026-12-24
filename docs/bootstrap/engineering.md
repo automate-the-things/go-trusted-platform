@@ -1105,7 +1105,7 @@ Trust configuration (`trust.bootstrap` / `trust.bmc`, and the unconfigured
 platform anchor) and DANE
 publication (`dns.dane.*`) are owned elsewhere — see
 [`docs/trust/engineering.md`](../trust/engineering.md#4-configuration) for the full key list and
-[`docs/dns/dane.md`](../dns/dane.md) for the record semantics. The keys this
+[`docs/dns/engineering.md`](../dns/engineering.md#dane-and-tlsa-records) for the record semantics. The keys this
 feature depends on are `strategies`, `server-url`, `hostname`, `bundle-path`,
 `per-method-timeout`, `install-to-system-trust`, and the `dane`/`noise`/`spki`
 sub-blocks.
@@ -1423,6 +1423,6 @@ never reconfigured underneath a probe.
 - [`docs/provisioning/`](../provisioning/) — the ISO, the iPXE server and the installer this feature drives
 - [`docs/bmc/`](../bmc/) — the `BoardController` implementation and the enrollment ceremony
 - [`docs/ca/`](../ca/) — CA issuance and the authenticated bundle route
-- [`docs/dns/dane.md`](../dns/dane.md) — TLSA record semantics
+- [`docs/dns/engineering.md`](../dns/engineering.md#dane-and-tlsa-records) — TLSA record semantics
 - [`docs/daemon/api.md`](../daemon/api.md) — transports, opcodes, status bytes, authorization
 - [`docs/barrier/`](../barrier/) — the barrier lifecycle, the gate and `platformctl barrier`

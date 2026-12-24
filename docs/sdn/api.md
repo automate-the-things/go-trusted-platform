@@ -334,7 +334,7 @@ The overlay is served on every transport: every capability is present on all
 six, each answering from the one overlay controller. The routes above are the
 webservice's. The daemon's standalone REST server has its overlay routes under
 `/api/v1/sdn/overlay`; see
-[overlay/api-reference-rest.md](overlay/api-reference-rest.md).
+[REST reference](overlay/api.md#rest-reference).
 
 `{vni:[0-9]+}` is numerically constrained in the route; a non-numeric VNI 404s
 rather than reaching the handler.

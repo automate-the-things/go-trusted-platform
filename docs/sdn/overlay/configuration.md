@@ -348,5 +348,5 @@ builds the controller:
 ## See Also
 
 - [Architecture](architecture.md)
-- [API Reference](api-reference.md)
+- [API Reference](api.md#operations-and-data-types)
 - [SDN Configuration](../configuration.md)

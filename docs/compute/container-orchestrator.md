@@ -699,7 +699,7 @@ var (
 ## See Also
 
 - [Architecture](architecture.md) - Compute orchestrator architecture
-- [Embedded Podman Runtime](embedded-podman.md) - Direct OCI runtime package documentation
+- [Embedded Podman Runtime](engineering.md#embedded-podman-runtime) - Direct OCI runtime package documentation
 - [Engineering](engineering.md) - Configuration and invariants
 - [API](api.md) - API documentation
 - [SDN Architecture](../sdn/architecture.md) - SDN/OVS/OpenFlow details

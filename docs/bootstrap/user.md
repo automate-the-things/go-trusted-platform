@@ -541,5 +541,5 @@ live with one.
 - [architecture.md](architecture.md) — the design, the alternatives rejected, the trust boundaries
 - [`docs/provisioning/`](../provisioning/) — the ISO, the network boot server and the installer this drives
 - [`docs/bmc/`](../bmc/) — management controllers and enrollment
-- [`docs/ca/`](../ca/) · [`docs/dns/dane.md`](../dns/dane.md) — where the trust material comes from
+- [`docs/ca/`](../ca/) · [`docs/dns/engineering.md`](../dns/engineering.md#dane-and-tlsa-records) — where the trust material comes from
 - [engineering.md](engineering.md) §5 — the `bootstrap.yaml` reference

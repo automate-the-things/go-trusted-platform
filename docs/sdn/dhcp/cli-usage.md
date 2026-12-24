@@ -30,6 +30,6 @@ starts again with a DISCOVER.
 
 ## See Also
 
-- [README](README.md) — Service overview
+- [README](architecture.md#who-runs-the-dhcp-server) — Service overview
 - [Configuration](configuration.md) — The `dhcp:` sections
 - [SDN CLI Usage](../cli-usage.md) — Full SDN CLI reference

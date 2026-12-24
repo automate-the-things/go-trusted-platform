@@ -130,4 +130,4 @@ Firewall flows carry cookie `0xf1be0001…`, NAT flows `0xf1be0002…`.
 
 - [README](./README.md) — overview
 - [Architecture](./architecture.md) — table and flow design
-- [Performance](./performance.md) — tuning
+- [Performance](architecture.md#performance) — tuning

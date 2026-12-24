@@ -44,10 +44,10 @@ type VIPConfigSeed struct{}
 
 func (VIPConfigSeed) vip() (loadbalancer.VIP, error) {
 	cfg := &rest.LBVIPRequest{
-		Address:  "10.100.0.10",
+		Address:  "198.19.100.10",
 		Port:     443,
 		Protocol: "tcp",
-		Backends: []rest.LBBackend{{Address: "10.0.1.5", Port: 8443, Weight: 2}},
+		Backends: []rest.LBBackend{{Address: "198.18.1.5", Port: 8443, Weight: 2}},
 	}
 	backends, err := restLBBackends(cfg.Backends)
 	if err != nil {
@@ -75,10 +75,10 @@ func TestRESTGatewayLBAdapter(t *testing.T) {
 	ctx := context.Background()
 
 	vip, err := svc.AddVIP(ctx, &rest.LBVIPRequest{
-		Address:  "10.100.0.10",
+		Address:  "198.19.100.10",
 		Port:     443,
 		Protocol: "tcp",
-		Backends: []rest.LBBackend{{Address: "10.0.1.5", Port: 8443, Weight: 2}},
+		Backends: []rest.LBBackend{{Address: "198.18.1.5", Port: 8443, Weight: 2}},
 	})
 	if err != nil {
 		t.Fatalf("AddVIP: %v", err)
@@ -87,7 +87,7 @@ func TestRESTGatewayLBAdapter(t *testing.T) {
 		t.Errorf("vip = %+v", vip)
 	}
 
-	got, err := svc.GetVIP(ctx, "tcp", "10.100.0.10", 443)
+	got, err := svc.GetVIP(ctx, "tcp", "198.19.100.10", 443)
 	if err != nil {
 		t.Fatalf("GetVIP: %v", err)
 	}
@@ -100,8 +100,8 @@ func TestRESTGatewayLBAdapter(t *testing.T) {
 		t.Fatalf("ListVIPs = %v (%v)", vips, err)
 	}
 
-	updated, err := svc.SetVIPBackends(ctx, "tcp", "10.100.0.10", 443, []rest.LBBackend{
-		{Address: "10.0.1.9", Port: 9000},
+	updated, err := svc.SetVIPBackends(ctx, "tcp", "198.19.100.10", 443, []rest.LBBackend{
+		{Address: "198.18.1.9", Port: 9000},
 	})
 	if err != nil {
 		t.Fatalf("SetVIPBackends: %v", err)
@@ -118,7 +118,7 @@ func TestRESTGatewayLBAdapter(t *testing.T) {
 		t.Errorf("status = %+v", lbStatus)
 	}
 
-	if err := svc.RemoveVIP(ctx, "tcp", "10.100.0.10", 443); err != nil {
+	if err := svc.RemoveVIP(ctx, "tcp", "198.19.100.10", 443); err != nil {
 		t.Fatalf("RemoveVIP: %v", err)
 	}
 }
@@ -140,7 +140,7 @@ func TestRESTGatewayLBAdapterErrors(t *testing.T) {
 		svc := newGatewayRESTService(nil, slog.Default())
 		svc.backends = NewGatewayService(WithLoadBalancer(newFakeGatewayLB()))
 
-		if _, err := svc.GetVIP(ctx, "tcp", "10.9.9.9", 1); !errors.Is(err, rest.ErrLBVIPNotFound{}) {
+		if _, err := svc.GetVIP(ctx, "tcp", "198.19.99.9", 1); !errors.Is(err, rest.ErrLBVIPNotFound{}) {
 			t.Errorf("GetVIP unknown = %v", err)
 		}
 		if _, err := svc.GetVIP(ctx, "tcp", "bogus", 1); !errors.Is(err, rest.ErrLBInvalidVIP{Reason: "invalid address"}) {
@@ -149,7 +149,7 @@ func TestRESTGatewayLBAdapterErrors(t *testing.T) {
 		if _, err := svc.AddVIP(ctx, nil); err == nil {
 			t.Error("AddVIP(nil) succeeded")
 		}
-		if _, err := svc.AddVIP(ctx, &rest.LBVIPRequest{Address: "10.0.0.1", Protocol: "tcp"}); err == nil {
+		if _, err := svc.AddVIP(ctx, &rest.LBVIPRequest{Address: "198.18.0.1", Protocol: "tcp"}); err == nil {
 			t.Error("AddVIP zero port succeeded")
 		}
 	})
@@ -175,10 +175,10 @@ func TestQUICGatewayLBAdapter(t *testing.T) {
 	ctx := context.Background()
 
 	vip, err := adapter.AddVIP(ctx, &quic.LBVIPSpec{
-		Address:  "10.100.0.10",
+		Address:  "198.19.100.10",
 		Port:     443,
 		Protocol: "tcp",
-		Backends: []*quic.LBBackendSpec{{Address: "10.0.1.5", Port: 8443, Weight: 2}},
+		Backends: []*quic.LBBackendSpec{{Address: "198.18.1.5", Port: 8443, Weight: 2}},
 	})
 	if err != nil {
 		t.Fatalf("AddVIP: %v", err)
@@ -187,7 +187,7 @@ func TestQUICGatewayLBAdapter(t *testing.T) {
 		t.Errorf("vip = %+v", vip)
 	}
 
-	got, err := adapter.GetVIP(ctx, "tcp", "10.100.0.10", 443)
+	got, err := adapter.GetVIP(ctx, "tcp", "198.19.100.10", 443)
 	if err != nil || got.CTZone != 9 {
 		t.Fatalf("GetVIP = %+v (%v)", got, err)
 	}
@@ -197,8 +197,8 @@ func TestQUICGatewayLBAdapter(t *testing.T) {
 		t.Fatalf("ListVIPs = %v (%v)", vips, err)
 	}
 
-	updated, err := adapter.SetVIPBackends(ctx, "tcp", "10.100.0.10", 443,
-		[]*quic.LBBackendSpec{{Address: "10.0.1.9", Port: 9000}})
+	updated, err := adapter.SetVIPBackends(ctx, "tcp", "198.19.100.10", 443,
+		[]*quic.LBBackendSpec{{Address: "198.18.1.9", Port: 9000}})
 	if err != nil || len(updated.Backends) != 1 {
 		t.Fatalf("SetVIPBackends = %+v (%v)", updated, err)
 	}
@@ -208,7 +208,7 @@ func TestQUICGatewayLBAdapter(t *testing.T) {
 		t.Fatalf("LBStatus = %+v (%v)", lbStatus, err)
 	}
 
-	if err := adapter.RemoveVIP(ctx, "tcp", "10.100.0.10", 443); err != nil {
+	if err := adapter.RemoveVIP(ctx, "tcp", "198.19.100.10", 443); err != nil {
 		t.Fatalf("RemoveVIP: %v", err)
 	}
 }
@@ -227,7 +227,7 @@ func TestQUICGatewayLBAdapterErrors(t *testing.T) {
 		adapter := newFullGatewayQUICAdapter(nil, nil, nil, nil, nil, nil)
 		adapter.backends = NewGatewayService(WithLoadBalancer(newFakeGatewayLB()))
 
-		if _, err := adapter.GetVIP(ctx, "tcp", "10.9.9.9", 1); !errors.Is(err, quic.ErrGatewayVIPNotFound) {
+		if _, err := adapter.GetVIP(ctx, "tcp", "198.19.99.9", 1); !errors.Is(err, quic.ErrGatewayVIPNotFound) {
 			t.Errorf("GetVIP unknown = %v", err)
 		}
 		if _, err := adapter.GetVIP(ctx, "tcp", "bogus", 1); !errors.Is(err, quic.ErrGatewayMissingVIPTarget) {
@@ -237,7 +237,7 @@ func TestQUICGatewayLBAdapterErrors(t *testing.T) {
 			t.Errorf("AddVIP nil = %v", err)
 		}
 		if _, err := adapter.AddVIP(ctx, &quic.LBVIPSpec{
-			Address: "10.100.0.10", Port: 443, Protocol: "tcp",
+			Address: "198.19.100.10", Port: 443, Protocol: "tcp",
 			Backends: []*quic.LBBackendSpec{{Address: "bogus", Port: 1}},
 		}); !errors.Is(err, quic.ErrGatewayInvalidVIP) {
 			t.Errorf("AddVIP bad backend = %v", err)
@@ -249,16 +249,16 @@ func TestQUICGatewayLBAdapterErrors(t *testing.T) {
 		if _, err := adapter.AddVIP(ctx, nil); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
 			t.Errorf("AddVIP = %v", err)
 		}
-		if err := adapter.RemoveVIP(ctx, "tcp", "10.0.0.1", 1); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
+		if err := adapter.RemoveVIP(ctx, "tcp", "198.18.0.1", 1); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
 			t.Errorf("RemoveVIP = %v", err)
 		}
-		if _, err := adapter.GetVIP(ctx, "tcp", "10.0.0.1", 1); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
+		if _, err := adapter.GetVIP(ctx, "tcp", "198.18.0.1", 1); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
 			t.Errorf("GetVIP = %v", err)
 		}
 		if _, err := adapter.ListVIPs(ctx); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
 			t.Errorf("ListVIPs = %v", err)
 		}
-		if _, err := adapter.SetVIPBackends(ctx, "tcp", "10.0.0.1", 1, nil); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
+		if _, err := adapter.SetVIPBackends(ctx, "tcp", "198.18.0.1", 1, nil); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
 			t.Errorf("SetVIPBackends = %v", err)
 		}
 		if _, err := adapter.LBStatus(ctx); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
@@ -277,7 +277,7 @@ func TestMCPGatewayLBProvider(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	got, err := provider.GatewayLBVIPGet(ctx, "tcp", "10.100.0.10", 443)
+	got, err := provider.GatewayLBVIPGet(ctx, "tcp", "198.19.100.10", 443)
 	if err != nil {
 		t.Fatalf("GatewayLBVIPGet: %v", err)
 	}
@@ -291,17 +291,17 @@ func TestMCPGatewayLBProvider(t *testing.T) {
 	}
 
 	added, err := provider.GatewayLBVIPAdd(ctx, &mcp.LBVIPAddRequest{
-		Address:  "10.100.0.11",
+		Address:  "198.19.100.11",
 		Port:     80,
 		Protocol: "tcp",
-		Backends: []*mcp.LBBackendRequest{{Address: "10.0.1.7", Port: 8080}},
+		Backends: []*mcp.LBBackendRequest{{Address: "198.18.1.7", Port: 8080}},
 	})
 	if err != nil || added == nil {
 		t.Fatalf("GatewayLBVIPAdd = %v (%v)", added, err)
 	}
 
-	updated, err := provider.GatewayLBVIPSetBackends(ctx, "tcp", "10.100.0.11", 80,
-		[]*mcp.LBBackendRequest{{Address: "10.0.1.8", Port: 8080, Weight: 3}})
+	updated, err := provider.GatewayLBVIPSetBackends(ctx, "tcp", "198.19.100.11", 80,
+		[]*mcp.LBBackendRequest{{Address: "198.18.1.8", Port: 8080, Weight: 3}})
 	if err != nil || updated == nil {
 		t.Fatalf("GatewayLBVIPSetBackends = %v (%v)", updated, err)
 	}
@@ -314,7 +314,7 @@ func TestMCPGatewayLBProvider(t *testing.T) {
 		t.Errorf("status = %+v", lbStatus)
 	}
 
-	if err := provider.GatewayLBVIPRemove(ctx, "tcp", "10.100.0.11", 80); err != nil {
+	if err := provider.GatewayLBVIPRemove(ctx, "tcp", "198.19.100.11", 80); err != nil {
 		t.Fatalf("GatewayLBVIPRemove: %v", err)
 	}
 }
@@ -328,7 +328,7 @@ func TestMCPGatewayLBProviderErrors(t *testing.T) {
 		if _, err := provider.GatewayLBStatus(ctx); !errors.As(err, &unavailable) {
 			t.Errorf("GatewayLBStatus = %v", err)
 		}
-		if err := provider.GatewayLBVIPRemove(ctx, "tcp", "10.0.0.1", 1); !errors.As(err, &unavailable) {
+		if err := provider.GatewayLBVIPRemove(ctx, "tcp", "198.18.0.1", 1); !errors.As(err, &unavailable) {
 			t.Errorf("GatewayLBVIPRemove = %v", err)
 		}
 	})
@@ -344,7 +344,7 @@ func TestMCPGatewayLBProviderErrors(t *testing.T) {
 			t.Errorf("GatewayLBVIPAdd nil = %v", err)
 		}
 		if _, err := provider.GatewayLBVIPAdd(ctx, &mcp.LBVIPAddRequest{
-			Address: "10.100.0.10", Port: 443, Protocol: "tcp",
+			Address: "198.19.100.10", Port: 443, Protocol: "tcp",
 			Backends: []*mcp.LBBackendRequest{{Address: "bogus", Port: 1}},
 		}); !errors.Is(err, mcp.ErrLBBackendsRequired) {
 			t.Errorf("GatewayLBVIPAdd bad backend = %v", err)

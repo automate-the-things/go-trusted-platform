@@ -674,9 +674,9 @@ does not serve SecretsClient.<Method>: <refusal>`. Every verb maps its failure
 in one place (`secretOperationError`).
 
 **Server coverage.** The pinned go-quicbaas embedded transport serves
-`Store`, `Get`, `List`, `Delete` and `Ensure` only. Against an embedded platformd,
+`Store`, `Get`, `List` and `Delete` only. Against an embedded platformd,
 `rotate`, `version`, `versions`, `rollback`, `status` and `policy` exit 1 with
-`embedded: unknown method: quicbaas.Secrets/<Method>`.
+`embedded: unknown method: quicbaas.Secrets.*` until go-quicbaas #1619 lands.
 The SDK gRPC transport has no `SecretsManagement` proto method for
 `GetVersion`, `GetRotationPolicy` or `SetRotationPolicy`: over it, `version`,
 `policy get` and `policy set` exit 1 with `ErrSecretsSDKGap` wrapping

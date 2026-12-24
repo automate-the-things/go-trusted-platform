@@ -301,7 +301,7 @@ static address outside the control-plane zones.
 | `hostmaster` | SOA contact email |
 | All `password:` fields | Replace placeholder credentials |
 | NIC interface names | Match actual hardware (`ip link`) |
-| `webservices[].sans` | DNS SANs for TLS certificates |
+| `webservices[].certificate.sans` | DNS SANs for TLS certificates |
 
 **Bootstrap pipeline note**: when an override file is referenced from
 `bootstrap.yaml` (`overrides_file`) or written as an inline `overrides:`
