@@ -117,6 +117,16 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **cloud-load-balancer** — a pass-through layer-4 load balancer and public address, local and on each cloud; never ends TLS — DC: [#3853](../../issues/3853) — blocked: see issue
 - **cloud-placement-labels** — provider, region, zone and instance family from the provider-signed document, shown apart from attested attributes — DC: [#3854](../../issues/3854) — blocked: see issue
 - **cloud-confidential-ci** — scheduled jobs that prove each confidential class on each provider; nothing starts before the accounts and the ceiling are named — DC: [#3855](../../issues/3855) — blocked: see issue
+- **boot-chain-collection** — the firmware event log, IMA list and Secure Boot state added to the node's round of continual attestation — DC: [#3864](../../issues/3864) — blocked: see issue
+- **node-image-reference-values** — signed reference values, provenance and SBOM for every node image release — DC: [#3865](../../issues/3865) — blocked: see issue
+- **device-firmware-inventory** — device firmware revisions recorded in the launch register — DC: [#3866](../../issues/3866) — blocked: see issue
+- **host-guest-linkage** — the host's layers under a confidential guest — DC: [#3867](../../issues/3867) — blocked: see issue
+- **manifest-endpoint** — the reverse proxy mounts go-xkms's handler: a service's manifest at the well-known path, with fresh challenges — DC: [#3868](../../issues/3868) — blocked: see issue
+- **manifest-call-enforcement** — connections refused when the peer's manifest fails the caller's policy — DC: [#3869](../../issues/3869) — blocked: see issue
+- **manifest-console** — the manifest, its history and a filter over the deployment's own services in the web console — DC: [#3870](../../issues/3870) — blocked: see issue
+- **manifest-commands** — `platformctl manifest` get, verify, history, diff, watch, list and policy test — DC: [#3871](../../issues/3871) — blocked: see issue
+- **kubernetes-manifest** — a Pod's manifest and manifest policy — DC: [#3872](../../issues/3872) — blocked: see issue
+- **declared-claim-schemas** — the first declared-claim schemas; a tenant registers its own under a trusted domain — DC: [#3873](../../issues/3873) — blocked: see issue
 - **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — DC: [docs/p2p/](docs/p2p/README.md) — open
 - **network-admission** — accounts with a hardware-authenticator administrator, operator onboarding, node admission on a hardware root; design only — DC: [docs/p2p/](docs/p2p/README.md) — open
 - **anycast-ingress** — the anycast prefix originated by gatewayd only while healthy and attested; design only — DC: [docs/p2p/](docs/p2p/README.md) — open
