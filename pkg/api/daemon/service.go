@@ -542,6 +542,11 @@ func (s *Service) UpdateConfig(ctx context.Context, req *platformv1.UpdateConfig
 	if section == nil || section.GetSection() == "" {
 		return nil, status.Error(codes.InvalidArgument, "section is required")
 	}
+	// A key the next start would refuse is refused here, before it can be
+	// written to the config file.
+	if err := checkUpdateKeys(section.GetSection(), section.GetValues()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 
 	// Capture a pre-change snapshot for audit / rollback when a store
 	// is configured. Snapshot failures are non-fatal — they must not
