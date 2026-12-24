@@ -200,7 +200,7 @@ func TestOverlayToolExecution(t *testing.T) {
 		registry := NewToolRegistry(svc, log)
 
 		result, err := registry.ExecuteTool(ctx, "overlay_tunnel_stats", map[string]interface{}{
-			"remote_vtep": "10.0.0.2",
+			"remote_vtep": "192.0.2.2",
 			"vni":         float64(100),
 		})
 		if err != nil {
@@ -214,7 +214,7 @@ func TestOverlayToolExecution(t *testing.T) {
 		if !ok {
 			t.Fatalf("result should carry the tunnel under 'tunnel', got %#v", resultMap)
 		}
-		if tunnel["remote_vtep"] != "10.0.0.2" || tunnel["vni"] != uint32(100) {
+		if tunnel["remote_vtep"] != "192.0.2.2" || tunnel["vni"] != uint32(100) {
 			t.Errorf("the tool must pass remote_vtep and vni through, got %#v", tunnel)
 		}
 	})
@@ -228,7 +228,7 @@ func TestOverlayToolExecution(t *testing.T) {
 		}{
 			{"remote_vtep missing", map[string]interface{}{"vni": float64(100)}, ErrOverlayRemoteVTEPRequired},
 			{"remote_vtep empty", map[string]interface{}{"remote_vtep": ""}, ErrOverlayRemoteVTEPRequired},
-			{"vni negative", map[string]interface{}{"remote_vtep": "10.0.0.2", "vni": float64(-1)}, ErrOverlayInvalidVNI},
+			{"vni negative", map[string]interface{}{"remote_vtep": "192.0.2.2", "vni": float64(-1)}, ErrOverlayInvalidVNI},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
