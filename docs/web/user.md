@@ -1,6 +1,6 @@
 # Web Console — Using It
 
-> **Status: REFERENCE** · Scope: `pkg/webserver/`, `pkg/webservice/`, `web/` · Last verified: 2026-10-27
+> **Status: REFERENCE** · Scope: `pkg/webserver/`, `pkg/webservice/` · Last verified: 2026-10-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -22,7 +22,7 @@ You get it one of two ways:
 
 | | **Embedded** | **On disk** |
 |---|---|---|
-| Built with | `make build WITH_WEB=1` | `make web-build` or `make build-public-html` |
+| Built with | the console output copied to `pkg/webserver/embed/dist`, then `make build WITH_WEB=1` | the build of the trusted-platform-console repository |
 | Lives in | the platform binary | `<install-dir>/public_html` |
 | Updating the UI | rebuild and redeploy the binary | copy files; no restart |
 | Best for | air-gapped, immutable, single-artifact installs | development, and fixing a UI bug without a platform release |
@@ -225,12 +225,15 @@ reports which service surfaces are actually wired.
 
 **On disk**, no restart needed:
 
+Build the console in the trusted-platform-console repository, then copy its
+output to the server:
+
 ```bash
-make web-build
 rsync -a public_html/ <user>@console.example.com:<install-dir>/public_html/
 ```
 
-**Embedded**, a full redeploy:
+**Embedded**, a full redeploy. Copy the console output to
+`pkg/webserver/embed/dist` first; without it the build stops:
 
 ```bash
 make build WITH_WEB=1
@@ -240,56 +243,21 @@ make build WITH_WEB=1
 **In an ISO**:
 
 ```bash
-make web-build
 platformctl iso create --config iso.yaml --webui ./public_html.tar.gz
 ```
 
 If you leave `--webui` off, the builder looks for `public_html.tar.gz` then
-`public_html/` in the working directory, and failing both runs
-`make build-public-html` itself. If it still finds nothing it builds an ISO
-**with no console** and only says so in the log.
+a `public_html/` that is not empty in the working directory. If it finds neither,
+it runs `make build-public-html`. This repository has no such target, so the ISO
+build stops with `failed to auto-build WebUI`. Supply the console yourself.
 
 ---
 
 ## Developing on it
 
-```bash
-cd web
-make dev        # backend in a container, frontend on the host at :3000
-make status     # what is running
-make stop-all   # tear it down
-```
-
-The frontend runs on `http://localhost:3000` and the backend on
-`https://localhost:8443` inside the container.
-
-```bash
-make web-deps        # npm ci in sdk/javascript + web/, builds the SDK dist/ (once, from the repo root)
-make web-lint        # eslint
-make web-typecheck   # tsc --noEmit — needs the SDK dist/ from web-deps
-```
-
-Two test suites, and they are not interchangeable:
-
-```bash
-cd web
-make test-e2e          # ./e2e — backend fully mocked, fast
-make test-integration  # ../test/integration/web — real backend, chromium only
-make test-webauthn FRONTEND_URL=https://console.example.com:8443
-```
-
-Integration runs are chromium-only because the WebAuthn virtual authenticator
-needs Chrome DevTools Protocol, and they write a JSON result log to
-`web/playwright.log` (`make test-log`, `make test-failures`).
-
-Two things that catch people:
-
-- **Use `npm`, not `yarn`.** Every Makefile path does.
-- **`dev` and `build` use webpack, not Turbopack.** The linked local SDK
-  resolves more reliably under it. `npm run dev:turbopack` exists if you want
-  it.
-- **`make dev-standalone` is advertised in `web/Makefile`'s help and does not
-  exist.** It will fail.
+The console, its development server and its tests are in the
+trusted-platform-console repository. The targets of this repository that build,
+run and test the server are in [engineering.md](engineering.md) §8.3.
 
 ---
 
