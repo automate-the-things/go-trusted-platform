@@ -509,3 +509,56 @@ func TestNewDNSRegistrationHook_RegistrationDisabled(t *testing.T) {
 		t.Error("expected the hooks after the DNS hook to run")
 	}
 }
+
+// sequenceDNSRegistrar answers each Register call with the next error of
+// registerErrs and records the names of both kinds of registration.
+type sequenceDNSRegistrar struct {
+	registerErrs []error
+	fqdns        []string
+	zoneHosts    []string
+}
+
+func (r *sequenceDNSRegistrar) Register(_ context.Context, fqdn, _ string) (*dnsentities.Zone, error) {
+	call := len(r.fqdns)
+	r.fqdns = append(r.fqdns, fqdn)
+	if call < len(r.registerErrs) && r.registerErrs[call] != nil {
+		return nil, r.registerErrs[call]
+	}
+	return &dnsentities.Zone{}, nil
+}
+
+func (r *sequenceDNSRegistrar) RegisterWithNetworkZone(_ context.Context, host, _, _ string) error {
+	r.zoneHosts = append(r.zoneHosts, host)
+	return nil
+}
+
+// TestNewDNSRegistrationHook_DisabledKeepsEarlierError proves a refusal for
+// the second name does not hide the storage error of the first.
+func TestNewDNSRegistrationHook_DisabledKeepsEarlierError(t *testing.T) {
+	errStorage := errors.New("storage unavailable")
+	registrar := &sequenceDNSRegistrar{
+		registerErrs: []error{errStorage, dns.ErrRegistrationDisabled},
+	}
+	cert, err := createTestCertificate("", []string{"gw.example.internal"})
+	if err != nil {
+		t.Fatalf("failed to create test certificate: %v", err)
+	}
+
+	hook := NewDNSRegistrationHook(registrar, "example.internal.", slog.Default(), nil)
+	err = hook(&trustedca.ACMEOrderFinalizeHookContext{
+		Context:     context.Background(),
+		IsTCGCSR:    true,
+		ClientIP:    "192.0.2.10",
+		Certificate: cert,
+		TCGData: &trustedca.ACMETCGEnrollmentData{
+			ProductModel:  "edge",
+			ProductSerial: "0001",
+		},
+	})
+	if !errors.Is(err, errStorage) {
+		t.Errorf("expected the storage error of the first name, got: %v", err)
+	}
+	if len(registrar.fqdns) != 2 {
+		t.Errorf("expected 2 registrations, got %v", registrar.fqdns)
+	}
+}
