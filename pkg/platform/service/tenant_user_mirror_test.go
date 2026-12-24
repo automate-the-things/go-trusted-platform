@@ -135,6 +135,50 @@ func TestRegisterNewUser_MirrorFailureRollsBackRegistration(t *testing.T) {
 	tenantManager.AssertCalled(t, "DeleteTenant", ctx, "tenant-1")
 }
 
+// TestRegistration_UserScanFailureWritesNothing: only ErrUserNotFound means
+// the email is free. Both registration paths return any other user-scan error
+// before they create a tenant, save a user, mirror it or accept an invitation
+// (#3770).
+func TestRegistration_UserScanFailureWritesNothing(t *testing.T) {
+	scanErr := errors.New("user scan failed")
+	cases := []struct {
+		name     string
+		register func(ctx context.Context, svc TenantUserServicer, user *entities.User) (*RegisterResult, error)
+	}{
+		{"self-registration", func(ctx context.Context, svc TenantUserServicer, user *entities.User) (*RegisterResult, error) {
+			return svc.RegisterNewUser(ctx, user)
+		}},
+		{"invited registration", func(ctx context.Context, svc TenantUserServicer, user *entities.User) (*RegisterResult, error) {
+			return svc.RegisterInvitedUser(ctx, user, "inv-3770")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The mocks prime only the scan: any later call panics.
+			ctx := context.Background()
+			user := newTestUser("scan@example.com")
+			userService := new(MockUserServicer)
+			userService.On("GetByEmail", ctx, user.Email).Return(nil, scanErr).Once()
+			mirror := &fakeIAMMirror{}
+			svc := NewTenantUserService(&TenantUserServiceConfig{
+				Logger:            newTestLogger(),
+				UserService:       userService,
+				InvitationService: new(MockInvitationServicer),
+				TenantManager:     new(MockTenantManager),
+				TokenIssuer:       new(MockTokenIssuer),
+				IAMMirror:         mirror,
+			})
+
+			result, err := tc.register(ctx, svc, user)
+
+			require.ErrorIs(t, err, scanErr)
+			assert.Nil(t, result)
+			userService.AssertExpectations(t)
+			assert.Empty(t, mirror.calls)
+		})
+	}
+}
+
 func TestRegisterNewUser_MirrorFailureCleanupErrorsKeepTypedError(t *testing.T) {
 	ctx := context.Background()
 	user := newTestUser("owner@example.com")
