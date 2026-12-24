@@ -2377,6 +2377,54 @@ func TestGatewayHandleReleaseIP(t *testing.T) {
 // Test: handleListAllocations
 // =============================================================================
 
+func TestGatewayIPAMListsWithoutALimitAreWhole(t *testing.T) {
+	t.Parallel()
+
+	const stored = int(gatewayMaxLimit) + 1
+	handler, service := createTestGatewayHandler()
+	service.ipamPoolsResp = make([]*IPAMPoolInfo, stored)
+	service.allocationsResp = make([]*IPAllocationInfo, stored)
+	for i := range stored {
+		service.ipamPoolsResp[i] = &IPAMPoolInfo{ID: "pool"}
+		service.allocationsResp[i] = &IPAllocationInfo{PoolID: "pool"}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		limit int32
+		want  int
+	}{
+		{name: "no limit", limit: 0, want: stored},
+		{name: "a limit", limit: 7, want: 7},
+		{name: "a limit above the most", limit: gatewayMaxLimit + 1, want: int(gatewayMaxLimit)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pools GatewayListIPAMPoolsResponse
+			listGatewayIPAM(t, handler, quicwire.OpGatewayListIPAMPools,
+				&GatewayListIPAMPoolsRequest{Limit: tc.limit}, &pools)
+			assert.Len(t, pools.Pools, tc.want)
+			assert.Equal(t, int32(tc.want), pools.Count)
+
+			var allocations GatewayListAllocationsResponse
+			listGatewayIPAM(t, handler, quicwire.OpGatewayListAllocations,
+				&GatewayListAllocationsRequest{Limit: tc.limit}, &allocations)
+			assert.Len(t, allocations.Allocations, tc.want)
+			assert.Equal(t, int32(tc.want), allocations.Count)
+		})
+	}
+}
+
+// listGatewayIPAM sends one IPAM list request and decodes its reply.
+func listGatewayIPAM(t *testing.T, handler *GatewayHandler, opcode byte, req, reply any) {
+	t.Helper()
+
+	payload, err := quicwire.EncodePayload(req)
+	require.NoError(t, err)
+	resp := handler.HandleRequest(context.Background(), &quicwire.Request{Opcode: opcode, Payload: payload})
+	require.Equal(t, quicwire.StatusOK, resp.Status)
+	require.NoError(t, quicwire.DecodePayload(resp.Payload, reply))
+}
+
 func TestGatewayHandleListAllocations(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
