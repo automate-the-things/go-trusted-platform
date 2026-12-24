@@ -888,6 +888,9 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 	}
 	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
 	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+	admit := func(next http.Handler) http.Handler {
+		return systemTenant(sdnMethodScope(scoped, next))
+	}
 
 	// Each backend's status RPC answers SERVICE_NOT_CONFIGURED before any
 	// backend work when the backend is absent on this node, and the daemon
@@ -900,7 +903,6 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 		absent bool
 		routes interface {
 			SetSystemTenantGuard(func(http.Handler) http.Handler)
-			SetScopeAuthorizer(middleware.ScopeAuthorizer)
 			RegisterRoutes(*mux.Router)
 		}
 	}{
@@ -921,10 +923,7 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 		},
 	}
 	for _, r := range routers {
-		r.routes.SetSystemTenantGuard(systemTenant)
-		if hasScopes {
-			r.routes.SetScopeAuthorizer(scoped)
-		}
+		r.routes.SetSystemTenantGuard(admit)
 		group := v1Router.gated(common.ROLE_ADMIN)
 		routes := recordNewRoutes(group, func() { r.routes.RegisterRoutes(group) })
 		if v1Router.serviceRegistry == nil {
@@ -941,6 +940,34 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 			}
 		}
 	}
+}
+
+// sdnMethodScope admits to next a caller holding the sdn scope of the
+// request's method, as the gateway RPC behind each load balancer, NAT64 and
+// perf route needs on gRPC: sdn:read to read, sdn:write to add or replace,
+// sdn:delete to remove. With no authorizer (the legacy JWT handler, whose
+// role-only session carries no scopes), and for any other method, it fails
+// closed with 403.
+func sdnMethodScope(authorizer middleware.ScopeAuthorizer, next http.Handler) http.Handler {
+	forbidden := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+	})
+	if authorizer == nil {
+		return forbidden
+	}
+	byMethod := map[string]http.Handler{
+		http.MethodGet:    authorizer.RequireScope("sdn:read")(next),
+		http.MethodPost:   authorizer.RequireScope("sdn:write")(next),
+		http.MethodPut:    authorizer.RequireScope("sdn:write")(next),
+		http.MethodDelete: authorizer.RequireScope("sdn:delete")(next),
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if h, ok := byMethod[req.Method]; ok {
+			h.ServeHTTP(w, req)
+			return
+		}
+		forbidden.ServeHTTP(w, req)
+	})
 }
 
 // The gateway backends the capabilities listing names when one is absent
