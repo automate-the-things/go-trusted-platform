@@ -204,6 +204,9 @@ func (r *Reserver) Reserve(ctx context.Context, req Request) (Ranges, error) {
 			conflict = err
 			break
 		}
+		if conflict == nil {
+			return held.with(req, missing).ranges(req.VRF, req.Cluster), nil
+		}
 	}
 	return fail(conflict)
 }
@@ -281,6 +284,19 @@ func (h heldPools) complete() bool { return h.pod != nil && h.service != nil }
 
 func (h heldPools) pools() []*ipam.Pool {
 	return slices.DeleteFunc([]*ipam.Pool{h.pod, h.service}, func(p *ipam.Pool) bool { return p == nil })
+}
+
+// with adds the created pools that choose returned for the missing ones, in
+// either order.
+func (h heldPools) with(req Request, created []*ipam.Pool) heldPools {
+	for _, pool := range created {
+		if pool.ID == poolID(req.VRF, req.Cluster, rangePod) {
+			h.pod = pool
+		} else {
+			h.service = pool
+		}
+	}
+	return h
 }
 
 func (h heldPools) ranges(vrf, cluster string) Ranges {

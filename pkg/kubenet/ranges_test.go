@@ -474,6 +474,45 @@ func TestReserve_ServicePoolFails_PodPoolRolledBack(t *testing.T) {
 	})
 }
 
+// TestReserve_ConflictsUpToTheLastAttempt lets the service pool conflict on
+// every attempt but the last, and then on the last one too.
+func TestReserve_ConflictsUpToTheLastAttempt(t *testing.T) {
+	req := Request{VRF: "tenant-a", Cluster: "c1", PodBits: 20, ServiceBits: 23}
+	serviceID := poolID(req.VRF, req.Cluster, rangeService)
+	for _, tc := range []struct {
+		name      string
+		conflicts int
+		want      error
+	}{
+		{"the last attempt succeeds", maxReserveAttempts - 1, nil},
+		{"every attempt conflicts", maxReserveAttempts, ipam.ErrPoolCIDROverlaps},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forEachBackend(t, func(t *testing.T, alloc ipam.Allocator) {
+				seen := 0
+				r := newReserver(t, &faultyAllocator{Allocator: alloc, onCreate: func(pool *ipam.Pool) error {
+					if pool.ID == serviceID && seen < tc.conflicts {
+						seen++
+						return ipam.ErrPoolCIDROverlaps
+					}
+					return nil
+				}})
+				got, err := r.Reserve(context.Background(), req)
+				assert.Equal(t, tc.conflicts, seen)
+				if tc.want != nil {
+					require.ErrorIs(t, err, tc.want)
+					assert.Empty(t, poolIDs(t, alloc), "a failed reservation leaves nothing")
+					return
+				}
+				require.NoError(t, err)
+				held, err := r.Get(context.Background(), req.VRF, req.Cluster)
+				require.NoError(t, err)
+				assert.Equal(t, held, got)
+			})
+		})
+	}
+}
+
 // TestReserve_SameClusterTwoReservers_CancelledCallKeepsOthersPools pauses
 // one Reserver after its first pool while a second one, on the same
 // allocator, asks for the same cluster, and then ends the first call's
