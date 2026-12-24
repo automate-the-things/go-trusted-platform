@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -125,6 +126,21 @@ func TestTPMTokenStrategy_TriesEveryTokenOfAKeyslot(t *testing.T) {
 	}
 }
 
+// The unsealer is a seam for this package's tests, not public API.
+func TestTPMTokenStrategy_UnsealerIsNotPublic(t *testing.T) {
+	typ := reflect.TypeOf(&TPMTokenStrategy{})
+	if _, ok := typ.MethodByName("SetUnsealer"); ok {
+		t.Error("TPMTokenStrategy exports SetUnsealer")
+	}
+	field, ok := typ.Elem().FieldByName("unsealer")
+	if !ok {
+		t.Fatal("TPMTokenStrategy has no unsealer field")
+	}
+	if got := field.Type.Name(); got != "tokenUnsealer" {
+		t.Errorf("unsealer type = %s, want the unexported tokenUnsealer", got)
+	}
+}
+
 // failingTokenListLUKS is a token area whose header cannot be read.
 type failingTokenListLUKS struct{ *fido2TokenLUKS }
 
@@ -145,7 +161,7 @@ func TestTPMTokenStrategy_RefusesWithoutAUsableToken(t *testing.T) {
 		{"no unsealer", func() *TPMTokenStrategy {
 			p, _ := tpmTokenPlatform(usable)
 			s := NewTPMTokenStrategy(p, logging.DefaultLogger())
-			s.SetUnsealer(nil)
+			s.unsealer = nil
 			return s
 		}, ErrTPMTokenUnsealerUnavailable},
 		{"handler without tokens", func() *TPMTokenStrategy {
