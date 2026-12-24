@@ -8,13 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
 )
@@ -55,6 +60,9 @@ func TestDeviceMultiProtocol(t *testing.T) {
 			})
 			t.Run("ProfileCRUD", func(t *testing.T) {
 				testProfileCRUD(t, ctx, adapter)
+			})
+			t.Run("ProfileDeviceClass", func(t *testing.T) {
+				testProfileDeviceClass(t, ctx, adapter)
 			})
 			t.Run("ProfileLookups", func(t *testing.T) {
 				testProfileLookups(t, ctx, adapter)
@@ -602,6 +610,138 @@ func testProfileCRUD(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 			t.Error("ListProfiles returned no profiles")
 		}
 	})
+}
+
+// deviceClassRefusal starts the text every transport answers for a device
+// class outside entities.ValidDeviceClasses. It is asserted instead of the
+// bare field name because a missing route, tool or CLI flag also names what
+// it did not find.
+const deviceClassRefusal = "invalid device class"
+
+// testProfileDeviceClass drives the MCU device class through the profile
+// verbs of this transport. Every write is read back, so the class is asserted
+// as the server stored it and not as the write's answer echoed it.
+func testProfileDeviceClass(t *testing.T, ctx context.Context, adapter DeviceCommands) {
+	tenantID := DefaultTenantID()
+	testID := uuid.New().String()[:8]
+
+	created, err := adapter.CreateProfile(ctx, CreateProfileOptions{
+		TenantID:    tenantID,
+		Name:        GenerateTestProfileName(testID + "-class"),
+		Model:       "test-model-class",
+		Role:        entities.DeviceRoleIoT,
+		DeviceClass: entities.DeviceClassESP32C6,
+	})
+	if err != nil {
+		surface.RequireImplemented(t, err)
+		t.Fatalf("CreateProfile failed: %v", err)
+	}
+	if created.Profile == nil {
+		t.Fatal("CreateProfile returned nil profile")
+	}
+	if created.Profile.DeviceClass != entities.DeviceClassESP32C6 {
+		t.Errorf("CreateProfile answered device class %q, want %q", created.Profile.DeviceClass, entities.DeviceClassESP32C6)
+	}
+	profileID := fmt.Sprintf("%d", created.Profile.ID)
+
+	requireStored := func(after string, want entities.DeviceClass) {
+		t.Helper()
+		got, err := adapter.GetProfile(ctx, GetProfileOptions{TenantID: tenantID, ProfileID: profileID})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("GetProfile after %s failed: %v", after, err)
+		}
+		if got.Profile == nil {
+			t.Fatalf("GetProfile after %s returned nil profile", after)
+		}
+		if got.Profile.DeviceClass != want {
+			t.Fatalf("device class after %s is %q, want %q", after, got.Profile.DeviceClass, want)
+		}
+	}
+	update := func(name string, class entities.DeviceClass) {
+		t.Helper()
+		updated, err := adapter.UpdateProfile(ctx, UpdateProfileOptions{
+			TenantID:    tenantID,
+			ProfileID:   profileID,
+			Name:        name,
+			Model:       "test-model-class",
+			Role:        entities.DeviceRoleIoT,
+			DeviceClass: class,
+		})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("UpdateProfile with device class %q failed: %v", class, err)
+		}
+		if updated.Profile == nil {
+			t.Fatalf("UpdateProfile with device class %q returned nil profile", class)
+		}
+		// The new name shows that the update was applied, so a class that is
+		// kept was kept by an update that ran.
+		if updated.Profile.Name != name {
+			t.Fatalf("UpdateProfile answered name %q, want %q", updated.Profile.Name, name)
+		}
+	}
+
+	requireStored("create", entities.DeviceClassESP32C6)
+
+	update(GenerateTestProfileName(testID+"-class-kept"), "")
+	requireStored("an update that leaves the class out", entities.DeviceClassESP32C6)
+
+	update(GenerateTestProfileName(testID+"-class-replaced"), entities.DeviceClassNRF54L15)
+	requireStored("an update that sets the class", entities.DeviceClassNRF54L15)
+
+	refused, err := adapter.CreateProfile(ctx, CreateProfileOptions{
+		TenantID:    tenantID,
+		Name:        GenerateTestProfileName(testID + "-class-unknown"),
+		Model:       "test-model-class",
+		Role:        entities.DeviceRoleIoT,
+		DeviceClass: "esp32",
+	})
+	if err == nil {
+		t.Fatalf("CreateProfile accepted the unknown device class esp32: %+v", refused.Profile)
+	}
+	surface.RequireImplemented(t, err)
+	if !strings.Contains(err.Error(), deviceClassRefusal) {
+		t.Fatalf("CreateProfile failed without refusing the device class: %v", err)
+	}
+	requireInvalidRequest(t, adapter, err)
+}
+
+// requireInvalidRequest checks that a refusal is the caller's error and not an
+// internal error with the same text. The CLI adapter answers text without a
+// class, so for it the caller's text check stands alone.
+func requireInvalidRequest(t *testing.T, adapter DeviceCommands, err error) {
+	t.Helper()
+	switch adapter.(type) {
+	case *RESTAdapter:
+		var restErr *RESTAdapterError
+		if !errors.As(err, &restErr) {
+			t.Fatalf("%s refusal is a %T, want a *RESTAdapterError: %v", adapter.Name(), err, err)
+		}
+		if restErr.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s refusal has status %d, want %d: %v", adapter.Name(), restErr.StatusCode, http.StatusBadRequest, err)
+		}
+	case *GRPCAdapter, *UnixAdapter:
+		if got := status.Code(err); got != codes.InvalidArgument {
+			t.Fatalf("%s refusal has code %s, want %s: %v", adapter.Name(), got, codes.InvalidArgument, err)
+		}
+	case *QUICAdapter:
+		var quicErr ErrQUICStatus
+		if !errors.As(err, &quicErr) {
+			t.Fatalf("%s refusal is a %T, want an ErrQUICStatus: %v", adapter.Name(), err, err)
+		}
+		if quicErr.Status != quicwire.StatusInvalidArgument {
+			t.Fatalf("%s refusal has status %#x, want %#x: %v", adapter.Name(), quicErr.Status, quicwire.StatusInvalidArgument, err)
+		}
+	case *MCPAdapter:
+		var mcpErr *MCPAdapterError
+		if !errors.As(err, &mcpErr) {
+			t.Fatalf("%s refusal is a %T, want a *MCPAdapterError: %v", adapter.Name(), err, err)
+		}
+		if mcpErr.Code != mcpwire.InvalidParams {
+			t.Fatalf("%s refusal has code %d, want %d: %v", adapter.Name(), mcpErr.Code, mcpwire.InvalidParams, err)
+		}
+	}
 }
 
 // ============================================================================

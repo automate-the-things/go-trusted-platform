@@ -1,11 +1,9 @@
 # Kubernetes assess: engineering
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-17
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Feature: [README](README.md). Design: [architecture](../kubernetes/architecture.md#7-kubernetes-to-native-mapping). Plan: [#2966](../plans/2966.md).
-
-Ownership: the report, the rule table and the cluster reader below are plugin `quicbaas.kube`'s, a sandboxed plugin of go-quicbaas in its own repository. They are in this repository until the plugin serves the assess command, are not extended here, and this page moves with them (`kubernetes-assess`, `kubernetes-commands`).
+Feature: [README](README.md). Design: [architecture](../kubernetes/architecture.md#7-kubernetes-to-native-mapping).
 
 ## The report
 
@@ -15,11 +13,11 @@ Ownership: the report, the rule table and the cluster reader below are plugin `q
 - **A List is flattened**: each item is an object of its own, with the List's source and document number. A List is known by its exact API identity only: the generic `v1` `List`, a typed list a built-in API version serves (a version-aware catalog, `ServiceCIDRList` and removed versions included), or the `listKind` a CustomResourceDefinition in the manifest set declares for that group and version. Any other kind ending in `List` (an `AllowList` whose items are `Allow` objects) is the custom resource it is. A live cluster read applies the built-in identities only: the reader emits each resource on its own.
 - **An object another object made is not counted twice.** An object whose chain of controller owners (`metadata.ownerReferences` with `controller: true`) ends at an object of the same input is listed under that owner's `owned`, with its own class and findings, and is not counted in the summary or by `--fail-on`: import creates only the owner. The owner is matched by uid, kind and namespace: the same namespace, or none on an owner of a kind known to be cluster-scoped (an omitted namespace on a namespaced or unknown kind proves nothing); an owner that is absent, a namespace that does not match, a uid two objects share, a reference without a uid, or a chain that loops leaves the object listed and counted itself.
 - **`--fail-on <class>`** (`native`, `api-front`, `full-kubernetes`, `unsupported`) prints the report, then exits non-zero with a `FailOnError` when a listed object is of that class or worse. Without it the exit code is zero when the report is complete. An unknown class is refused before any input is read.
-- **The JSON and YAML report has a version** (`version: kube-assess/v1`); row `public-surface-stability` guards it.
+- **The JSON and YAML report has a version** (`version: kube-assess/v1`; `reportVersion` in `report.go`).
 
 ## The rule table
 
-`pkg/kubemap` is the one table of how a Kubernetes kind or field maps to the platform. `platformctl kube assess` classifies with it; `platformctl kube import` (`kubernetes-import`) accepts only what it calls native, so the two cannot disagree. It reads generic documents and links no Kubernetes module; it is pure standard library and carries no build tag, so its tests run under the default tag set.
+`pkg/kubemap` is the one table of how a Kubernetes kind or field maps to the platform. `platformctl kube assess` classifies with it. `platformctl kube import` is not implemented: it reads its input and then returns a `NotShippedError`. The table reads generic documents and links no Kubernetes module; it is pure standard library and carries no build tag, so its tests run under the default tag set.
 
 - **Classes**, from best to worst: `native` (the kind and every field have a native concept, §7), `api-front` (an unmodified API server and ordinary Pods serve it; import refuses it), `full-kubernetes` (it needs a kubelet node or host access), `unsupported` (no path serves it).
 - **An object's class is the worst class of its findings.** Every finding is reported, not only the deciding one: the kind's, then each field that has a rule of its own, a note, or no rule at all.
