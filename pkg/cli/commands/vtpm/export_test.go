@@ -38,6 +38,15 @@ func requireOnlyEntry(t *testing.T, dir, name string) {
 	require.Equal(t, []string{name}, names)
 }
 
+// openSinkAt opens the sink for output as runExport does.
+func openSinkAt(output string, overwrite bool) (*exportSink, error) {
+	target, err := findExportTarget(output, overwrite)
+	if err != nil {
+		return nil, err
+	}
+	return openExportSink(target, overwrite)
+}
+
 // TestRunExport_OverwriteReplacesOnlyOnSuccess shows that a refused export
 // with --overwrite keeps the archive already at the destination, and that a
 // successful one replaces it; neither leaves a temporary file.
@@ -129,7 +138,7 @@ func TestExportSink_OverwriteKeepsTheOwner(t *testing.T) {
 			require.NoError(t, err)
 			owner, ok := before.Sys().(*syscall.Stat_t)
 			require.True(t, ok)
-			sink, err := openExportSink(output, true)
+			sink, err := openSinkAt(output, true)
 			require.NoError(t, err)
 			calls := 0
 			sink.chown = func(name string, uid, gid int) error {
@@ -185,7 +194,7 @@ func TestExportSink_UnreadableArchiveKeepsTheOldOne(t *testing.T) {
 			dir := t.TempDir()
 			output := filepath.Join(dir, "out.tar.gz")
 			require.NoError(t, os.WriteFile(output, []byte("old-archive"), 0o600))
-			sink, err := openExportSink(output, true)
+			sink, err := openSinkAt(output, true)
 			require.NoError(t, err)
 			sink.chown = func(name string, _, _ int) error {
 				require.NoError(t, tc.spoil(name))
@@ -209,7 +218,7 @@ func TestExportSink_UnreadableArchiveKeepsTheOldOne(t *testing.T) {
 // a new destination when the archive has to be copied and cannot be opened.
 func TestExportSink_UnreadableArchiveCreatesNoFile(t *testing.T) {
 	dir := t.TempDir()
-	sink, err := openExportSink(filepath.Join(dir, "out.tar.gz"), false)
+	sink, err := openSinkAt(filepath.Join(dir, "out.tar.gz"), false)
 	require.NoError(t, err)
 	sink.link = func(oldname, newname string) error {
 		require.NoError(t, os.Remove(oldname))
@@ -269,7 +278,7 @@ func TestExportSink_WithoutHardLinks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			output := filepath.Join(dir, "out.tar.gz")
-			sink, err := openExportSink(output, false)
+			sink, err := openSinkAt(output, false)
 			require.NoError(t, err)
 			sink.link = func(oldname, newname string) error {
 				return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EPERM}
@@ -372,6 +381,59 @@ func TestRunExport_CreatesTheTargetOfADanglingSymlink(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(dir, "data", "target"))
 			require.NoError(t, err)
 			assert.Equal(t, "new", string(data))
+		})
+	}
+}
+
+// TestExportSink_DoesNotFollowALaterSymlink shows that a symbolic link created
+// at the output path after the export looked at it is not followed: it stays
+// without --overwrite, is replaced with it, and what it names is untouched.
+func TestExportSink_DoesNotFollowALaterSymlink(t *testing.T) {
+	for name, tc := range map[string]struct {
+		overwrite  bool
+		linkTarget bool // whether what the link names exists
+	}{
+		"dangling link":                    {},
+		"link to a file":                   {linkTarget: true},
+		"dangling link, with --overwrite":  {overwrite: true},
+		"link to a file, with --overwrite": {overwrite: true, linkTarget: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "out.tar.gz")
+			victim := filepath.Join(t.TempDir(), "victim")
+			if tc.linkTarget {
+				require.NoError(t, os.WriteFile(victim, []byte("victim"), 0o600))
+			}
+			target, err := findExportTarget(output, tc.overwrite)
+			require.NoError(t, err)
+			require.NoError(t, os.Symlink(victim, output))
+			sink, err := openExportSink(target, tc.overwrite)
+			require.NoError(t, err)
+			_, err = sink.file.WriteString("new")
+			require.NoError(t, err)
+
+			_, err = sink.commit()
+
+			info, statErr := os.Lstat(output)
+			require.NoError(t, statErr)
+			if tc.overwrite {
+				require.NoError(t, err)
+				assert.True(t, info.Mode().IsRegular(), "the link was not replaced")
+			} else {
+				var exists ErrOutputFileExists
+				require.ErrorAs(t, err, &exists)
+				assert.NotZero(t, info.Mode()&os.ModeSymlink, "the link was replaced")
+			}
+			if tc.linkTarget {
+				data, err := os.ReadFile(victim)
+				require.NoError(t, err)
+				assert.Equal(t, "victim", string(data))
+			} else {
+				_, err := os.Lstat(victim)
+				assert.ErrorIs(t, err, os.ErrNotExist, "the target of the link was created")
+			}
+			requireOnlyEntry(t, dir, "out.tar.gz")
 		})
 	}
 }
