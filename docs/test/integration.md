@@ -655,23 +655,26 @@ private to the container and two runs on one host never share a port.
 and most of them run in the toolchain image through
 `scripts/in-toolchain-image.sh`, so a developer and CI run the same thing. It
 runs on a pull request to `main`, on the merge queue, on a push to `main`, on a
-manual dispatch and on a weekly schedule.
+manual dispatch and on a weekly schedule. A pull request runs a short gate; the merge
+queue runs everything else before the change reaches `main` (see
+[Which event runs which job](#which-event-runs-which-job)).
 
 | Job | Tier | What it runs |
 |-----|------|--------------|
 | `preflight` | PR | Lists the changed files, sets the scope of the run and runs the architecture gates |
 | `toolchain` | PR | Builds the toolchain image and hands it to the jobs |
 | `lint` | PR | `make fmt-check` and `make lint`; `make vuln` when a `go.mod` or `go.sum` changed |
-| `vet` | PR | `make vet` |
-| `lint-gates` | PR | `make lint-gates`, the repository's grep gates |
+| `unit` | pull | `make test GO_TEST_PKGS=...` on the packages the pull request touches |
+| `vet` | queue | `make vet` |
+| `lint-gates` | queue | `make lint-gates`, the repository's grep gates |
 | `signatures` | PR | Checks the commit signatures |
 | `gitleaks` | PR | Scans the pull request's diff for secrets |
-| `image` | docs | `make build build-no-web rpi-binaries` |
+| `image` | queue | `make build build-no-web rpi-binaries` |
 | `build-go` | docs | `go build ./...`, the `sdk/go` build, `make sdk-consumer-check` and `make test-sdk-go` |
-| `sdkjs` | docs | `make test-sdk-js lint-sdk-js typecheck-sdk-js` |
-| `race` | docs | `make test-race SHARD=n SHARDS=4`, in 4 shards |
-| `coverage` | docs | `make coverage-report`, which fails under 80% |
-| `template-harness` | docs | Tests of the workflow itself |
+| `sdkjs` | queue | `make test-sdk-js lint-sdk-js typecheck-sdk-js` |
+| `race` | queue | `make test-race SHARD=n SHARDS=4`, in 4 shards |
+| `coverage` | queue | `make coverage-report`, which fails under 80% |
+| `template-harness` | queue | Tests of the workflow itself |
 | `integration-image` | full | Provides the integration image, built with `make docker-build-it` when no image of the same content exists |
 | `integration-distribute` | full | Hands that image to the legs |
 | `integration` | full | One job per leg: `make integration-test-leg LEG=<n> IT_PREBUILT=1 IT_FOREIGN_BASELINE=1` (see [Legs](#legs)) |
@@ -684,9 +687,42 @@ The tiers:
 - **docs**: every pull request except one that changes only documentation (`.md`
   files and `docs/`). A change under `docs/daemon/` or `docs/web/`, which tests
   read, is not documentation-only.
+- **pull**: a pull request only, except one that changes only documentation.
+- **queue**: every event except a pull request without the `ci:full` label. With
+  the label, a pull request that changes only documentation still runs them.
 - **full**: the merge queue, `main`, the schedule and a dispatch on `main`, and
-  a pull request with the `ci:full` label. Adding the label starts no run; it
-  acts on the next push.
+  a pull request with the `ci:full` label.
+
+#### Which event runs which job
+
+| Event | Jobs |
+|-------|------|
+| Pull request | `preflight`, `toolchain`, `lint`, `unit`, `build-go`, `signatures`, `gitleaks` |
+| Pull request with `ci:full` | The same, and `vet`, `image`, `lint-gates`, `sdkjs`, `race`, `coverage`, `template-harness`, and the integration jobs when the diff touches an integration path |
+| Merge queue | Every job except `unit` and `soak` |
+| Push to `main` | Every job except `unit`, `gitleaks` and `soak`; most are skipped when a green merge queue run tested the same commit |
+| Schedule, dispatch on `main` | Every job except `unit` and `gitleaks` |
+
+A pull request that changes only `web/` files no Go file names skips its Go jobs.
+In the merge queue a job is skipped when a green pull request run of the same
+tree already ran it in full. `toolchain` is skipped when the image exists.
+
+Add the `ci:full` label to run the merge queue's jobs before the queue, for
+example for a change to the integration suite. The label starts no run; it acts
+on the next push.
+
+`unit` tests the changed packages, the packages that depend on them and the
+packages whose tests import them, as `scripts/ci-affected.py` selects them. A
+change it cannot place, such as one to `go.mod`, the `Makefile` or `.github/`,
+selects every package. To test selected packages the same way:
+
+```bash
+make test GO_TEST_PKGS="./pkg/dns/... ./pkg/arch"
+```
+
+A package outside the unit suite is left out, and a package that does not exist
+fails the target. The passes with other build tags (`test-noopa` and the like)
+run only without `GO_TEST_PKGS`.
 
 `CI Gate` (the `ci-gate` job) is the one required check. It reads the results of
 the jobs above and passes a skipped job only when the tier allows the skip or a
