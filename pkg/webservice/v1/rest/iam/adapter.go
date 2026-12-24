@@ -888,14 +888,16 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 
 // isAppMiss reports whether err is the backend's confirmed answer that no
 // application has the client ID: the SDK's own not-found error first, then
-// a gRPC NotFound, then the embedded store's missing-record error (the
-// whole message, nothing that merely ends in it), read only when the error
-// carries no explicit code. Any other failure is passed through as it is.
+// a gRPC NotFound, then the embedded store's typed missing-record error,
+// read only when the error carries no explicit code. No error text decides:
+// an untyped error whose message is the store's is another failure, so a
+// caller can never tell an application's existence from a message. Any
+// other failure is passed through as it is.
 func isAppMiss(err error) bool {
 	if notFound, ok := explicitNotFound(err); ok {
 		return notFound
 	}
-	return err.Error() == storeRecordNotFound
+	return isStoreRecordMiss(err)
 }
 
 // explicitNotFound reads the explicit code err carries, the SDK's own
@@ -916,13 +918,16 @@ func explicitNotFound(err error) (notFound, ok bool) {
 	return false, false
 }
 
-// storeRecordNotFound is the error text the embedded IAM store answers for
-// an absent record (e.g. the read of a deleted application). The pinned
-// embedded backend answers it as a bare store error (*errors.QRDBError,
-// wrapping nothing), never inside an SDK error: it carries no typed
-// not-found error, so only this exact text, on an error with no SDK or gRPC
-// code, is read as a miss, never any "not_found" in a message.
-const storeRecordNotFound = "iam.kv.get: not_found"
+// isStoreRecordMiss reports whether err carries the embedded IAM store's
+// typed answer for an absent record (e.g. the read of a deleted
+// application): the pinned SDK's *DatabaseError with code ErrNotFound, as
+// pkg/storage/quicbaas reads an entity miss. The embedded backend answers it
+// as a bare store error, never inside an SDK error. Only the type and its
+// code decide, never any "not_found" in a message.
+func isStoreRecordMiss(err error) bool {
+	var dbErr *quicbaassdk.DatabaseError
+	return errors.As(err, &dbErr) && dbErr.Code == quicbaassdk.ErrNotFound
+}
 
 // errAppListRecordMissing replaces the embedded store's missing-record
 // diagnostic on a list: a record the tenant's index names is gone, which is
@@ -945,7 +950,7 @@ func listAppsError(tenantID string, err error) error {
 		}
 		return err
 	}
-	if msg := err.Error(); msg == storeRecordNotFound || strings.HasSuffix(msg, ": "+storeRecordNotFound) {
+	if isStoreRecordMiss(err) {
 		return errAppListRecordMissing{}
 	}
 	return err
