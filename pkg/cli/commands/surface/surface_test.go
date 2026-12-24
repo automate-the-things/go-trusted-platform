@@ -560,7 +560,8 @@ type mapLiteral struct {
 	vals     [][]mapValue // the values a key can have, one per assignment that reaches the print
 	optional []bool       // a key not set on every path to the print
 	from     string       // the function that returns the map, if not a literal
-	open     bool         // filled through a pointer, by a decoder: its keys are not in the code
+	open     bool         // also filled through a pointer, by a decoder: it has more keys than the code names
+	rest     types.Type   // the type of the values of those other keys, when open
 }
 
 // mapValue is a value assigned to a key of a map, or an element of a list
@@ -1309,7 +1310,7 @@ func (a *jsonSurface) add(fset *token.FileSet, c callSite, e ast.Expr, t types.T
 	if kind == kindProto {
 		name = "proto3 JSON of " + name
 		r.proto = true
-	} else if lit, fail := mapLiteralOf(e, c.pkg.info, maps); lit != nil && !lit.open {
+	} else if lit, fail := mapLiteralOf(e, c.pkg.info, maps); lit.named() {
 		key := c.pkg.path + " " + c.fnName
 		name = "map literal in " + c.fnName
 		if lit.from != "" {
@@ -1420,6 +1421,12 @@ type mapState struct {
 	null bool // the nil map
 }
 
+// named reports whether the code names keys of lit. A map only a decoder
+// fills is described by its type.
+func (lit *mapLiteral) named() bool {
+	return lit != nil && (!lit.open || len(lit.keys) > 0)
+}
+
 // clone copies the lists of lit that set and mergeMaps change.
 func (lit *mapLiteral) clone() *mapLiteral {
 	c := *lit
@@ -1456,7 +1463,9 @@ func (st *mapState) equal(o *mapState) bool {
 // optional unless both set it on every path.
 func mergeMaps(a, b *mapLiteral) *mapLiteral {
 	out := a.clone()
-	out.open = a.open || b.open
+	if b.open {
+		out.open, out.rest = true, b.rest
+	}
 	if a.from != b.from {
 		out.from = ""
 	}
@@ -1865,7 +1874,7 @@ func (f *mapFlow) effects(n ast.Node, st *mapState) *mapState {
 			}
 		case *ast.UnaryExpr:
 			if n.Op == token.AND && f.isVar(n.X) {
-				assign(&mapState{lit: &mapLiteral{open: true}})
+				assign(f.opened(st, n.Pos()))
 			}
 		case *ast.CallExpr:
 			if b, ok := calledObject(n, f.info).(*types.Builtin); ok && b.Name() == "delete" && f.isVar(n.Args[0]) {
@@ -1902,12 +1911,37 @@ func constantKey(info *types.Info, e ast.Expr) (string, bool) {
 	return constant.StringVal(tv.Value), true
 }
 
+// opened is st after the address of v is taken at pos: a decoder can add
+// keys the code does not name, and can replace the value of a key set before
+// or drop it.
+func (f *mapFlow) opened(st *mapState, pos token.Pos) *mapState {
+	if st.fail != "" {
+		return st
+	}
+	lit := &mapLiteral{}
+	if st.lit != nil {
+		lit = st.lit.clone()
+	}
+	lit.open = true
+	if mt, ok := f.v.Type().Underlying().(*types.Map); ok {
+		lit.rest = mt.Elem()
+	}
+	for i := range lit.keys {
+		lit.vals[i] = mergeValues(lit.vals[i], []mapValue{{pos: pos, typ: lit.rest}})
+		lit.optional[i] = true
+	}
+	return &mapState{lit: lit}
+}
+
 // set is st after the element ix of v is given val, or may be when maybe.
 func (f *mapFlow) set(st *mapState, ix *ast.IndexExpr, val mapValue, maybe bool) *mapState {
-	if st.lit == nil && !st.null || st.lit != nil && st.lit.open {
+	if st.lit == nil && !st.null {
 		return st
 	}
 	key, ok := constantKey(f.info, ix.Index)
+	if !ok && st.lit != nil && st.lit.open {
+		return st // one more key the code does not name
+	}
 	if !ok {
 		return &mapState{fail: "an element of " + f.v.Name() + " is set with a key that is not a constant"}
 	}
@@ -2068,7 +2102,7 @@ func (m *mapSources) valueOf(e ast.Expr, info *types.Info, depth int) mapValue {
 		}
 		return val
 	}
-	if lit, _ := m.mapOf(e, info, depth); lit != nil && !lit.open {
+	if lit, _ := m.mapOf(e, info, depth); lit.named() {
 		val.lit = lit
 	} else if listOfMaps(val.typ) {
 		val.elems = m.elemsOf(e, info, depth, map[*types.Var]bool{})
@@ -2304,7 +2338,8 @@ func (s *jsonShaper) shape(t types.Type) string {
 	return "unsupported(" + surfaceTypeString(t) + ")"
 }
 
-// literal describes a map by its keys.
+// literal describes a map by its keys, and with "... type" the values of
+// the keys an open one has besides.
 func (s *jsonShaper) literal(lit *mapLiteral) string {
 	parts := make([]string, len(lit.keys))
 	for i, k := range lit.keys {
@@ -2312,6 +2347,9 @@ func (s *jsonShaper) literal(lit *mapLiteral) string {
 		if lit.optional[i] {
 			parts[i] += " optional"
 		}
+	}
+	if lit.open {
+		parts = append(parts, "... "+s.shape(lit.rest))
 	}
 	return "{" + strings.Join(parts, ", ") + "}"
 }
@@ -2838,6 +2876,48 @@ func runDecoded(b *cli.BaseCommand) error {
 	}, "\n")
 	if got := fixtureRender(a, "fx"); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestShape_DecodedMap: a key the code sets on a map a decoder also fills is
+// named beside the keys only the decoder knows.
+func TestShape_DecodedMap(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"set after", `out := map[string]any{}; decode(&out); out["status"] = s`, "map literal in run: {status string, ... any}"},
+		{"set before and after", `out := map[string]any{"id": 1}; decode(&out); out["status"] = s`, "map literal in run: {id number or any optional, status string, ... any}"},
+		{"set again", `out := map[string]any{"id": 1}; decode(&out); out["id"] = s`, "map literal in run: {id string, ... any}"},
+		{"set under a condition", `var out map[string]any; decode(&out); if c { out["status"] = s }`, "map literal in run: {status string optional, ... any}"},
+		{"decoded on one path", `out := map[string]any{"id": 1}; if c { decode(&out); out["status"] = s }`, "map literal in run: {id number or any optional, status string optional, ... any}"},
+		{"decoded in a loop", `out := map[string]any{}; for c { decode(&out); out["status"] = s }`, "map literal in run: {status string optional, ... any}"},
+		{"key set at run time", `var out map[string]any; decode(&out); out[s] = 1; out["status"] = s`, "map literal in run: {status string, ... any}"},
+		{"typed values", `var out map[string]string; decodeText(&out); out["status"] = s`, "map literal in run: {status string, ... string}"},
+		{"nested", `var n map[string]any; decode(&n); n["status"] = s; out := map[string]any{"n": n}`, "map literal in run: {n {status string, ... any}}"},
+		{"returned", `out := decoded(s)`, "map from decoded in run: {status string, ... any}"},
+		{"deleted", `out := map[string]any{}; decode(&out); out["status"] = s; delete(out, "status")`, "map[string]any: object of any"},
+		{"only decoded", `var out map[string]any; decode(&out)`, "map[string]any: object of any"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fixtureSurface(t, fixtureSource{"fx", `package fx
+import "` + surfaceModulePath + `/pkg/cli"
+func decode(into *map[string]any) {}
+func decodeText(into *map[string]string) {}
+func decoded(s string) map[string]any {
+	var out map[string]any
+	decode(&out)
+	out["status"] = s
+	return out
+}
+func run(b *cli.BaseCommand, c bool, s string) error {
+	` + tc.body + `
+	return b.Output(out)
+}`})
+			if len(a.unresolved) > 0 {
+				t.Fatalf("unresolved: %v", a.unresolved)
+			}
+			if got, want := fixtureRender(a, "fx"), "result "+tc.want; got != want {
+				t.Fatalf("got  %s\nwant %s", got, want)
+			}
+		})
 	}
 }
 
