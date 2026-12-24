@@ -163,9 +163,24 @@ func TestRenderKubeletConfig_NoKubeletCertificateBootstrap(t *testing.T) {
 		{"ServingKeyFile", func(p *KubeletParams) { p.ServingKeyFile = "" }},
 		{"ClusterCAFile", func(p *KubeletParams) { p.ClusterCAFile = "" }},
 		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "cluster..example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "cluster example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "cluster_1.example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = ".cluster.example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "cluster-.example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = strings.Repeat("c", 64) + ".example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = strings.Repeat("c.", 126) + "cc" }},
 		{"ClusterDNS", func(p *KubeletParams) { p.ClusterDNS = nil }},
 		{"ClusterDNS", func(p *KubeletParams) { p.ClusterDNS = []string{"10.96.0.10", ""} }},
 	}, func(p KubeletParams) error { _, err := RenderKubeletConfig(p); return err })
+
+	for _, domain := range []string{"local", strings.Repeat("c", 63) + ".example", strings.Repeat("c.", 126) + "c"} {
+		p := testParams()
+		p.ClusterDomain = domain
+		if _, err := RenderKubeletConfig(p); err != nil {
+			t.Errorf("cluster domain %q: %v", domain, err)
+		}
+	}
 }
 
 func TestKubeletArgs_NoBootstrapKubeconfig(t *testing.T) {

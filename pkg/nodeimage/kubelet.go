@@ -106,6 +106,9 @@ func RenderKubeletConfig(p KubeletParams) ([]byte, error) {
 	if p.ClusterDomain == "" {
 		return nil, &ParamError{Field: "ClusterDomain", Reason: "is empty"}
 	}
+	if !isDNSSubdomain(p.ClusterDomain) {
+		return nil, &ParamError{Field: "ClusterDomain", Reason: fmt.Sprintf("%q is not a lower-case DNS subdomain", p.ClusterDomain)}
+	}
 	if len(p.ClusterDNS) == 0 {
 		return nil, &ParamError{Field: "ClusterDNS", Reason: "is empty"}
 	}
