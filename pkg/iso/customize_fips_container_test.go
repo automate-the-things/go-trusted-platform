@@ -16,8 +16,12 @@ package iso
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
 var errFIPSBuilder = errors.New("exit status 1")
@@ -79,5 +83,77 @@ func TestRunBuilderContainerReportsTheBuildHint(t *testing.T) {
 	}
 	if last := rec.calls[len(rec.calls)-1]; !strings.Contains(last, " rm -f -v ") {
 		t.Errorf("failed build left its container behind; last call %q", last)
+	}
+}
+
+// fakeFIPSRuntime is a container runtime whose `cp` writes the builder outputs
+// to the host directory, as `cp <container>:/output/. <host directory>` does.
+const fakeFIPSRuntime = `#!/bin/sh
+set -e
+[ "$1" = cp ] || exit 0
+case "$3" in
+*/openssl-output)
+	mkdir -p "$3/usr/bin" "$3/usr/lib/ossl-modules"
+	echo new > "$3/usr/bin/openssl"
+	echo new > "$3/usr/lib/libssl.so.3"
+	echo new > "$3/usr/lib/libcrypto.so.3"
+	echo new > "$3/usr/lib/ossl-modules/fips.so"
+	;;
+*/kernel-output)
+	echo new > "$3/vmlinuz-fips"
+	echo new > "$3/modules-fips-6.12.1.tar.gz"
+	;;
+esac
+`
+
+// TestCopyFIPSArtifactsIgnoresAnEarlierBuild pins that a second build in the
+// same work directory packages the modules of its own kernel: the tarball name
+// carries the kernel version, so the earlier one is still there and sorts first.
+func TestCopyFIPSArtifactsIgnoresAnEarlierBuild(t *testing.T) {
+	dir := t.TempDir()
+	runtime := filepath.Join(dir, "runtime")
+	if err := os.WriteFile(runtime, []byte(fakeFIPSRuntime), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := &PlatformISOConfig{
+		Directories: DirectoryConfig{
+			Work: filepath.Join(dir, "work"),
+			ISO:  filepath.Join(dir, "iso"),
+		},
+		Security: SecurityConfig{FIPSConfig: FIPSConfig{
+			ContainerRuntime: runtime,
+			OpenSSLContainer: "openssl-img:1",
+			KernelContainer:  "kernel-img:1",
+		}},
+	}
+	stale := []string{
+		filepath.Join(config.Directories.Work, "fips-artifacts", "kernel-output", "modules-fips-6.1.9.tar.gz"),
+		filepath.Join(config.Directories.Work, "fips-artifacts", "openssl-output", "usr", "lib", "stale.so"),
+	}
+	for _, path := range stale {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("stale\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := NewCustomizer(config, logging.DefaultLogger()).CopyFIPSArtifacts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	artifacts := filepath.Join(config.Directories.ISO, "fips-artifacts")
+	for _, name := range []string{"vmlinuz-fips", "modules-fips.tar.gz"} {
+		got, err := os.ReadFile(filepath.Join(artifacts, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "new\n" {
+			t.Errorf("%s = %q, want this build's output", name, got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(artifacts, "usr", "lib", "stale.so")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a library of the earlier build is on the ISO (stat error %v)", err)
 	}
 }
