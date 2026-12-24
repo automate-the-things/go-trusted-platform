@@ -40,7 +40,7 @@ type VMIdentity struct {
 }
 ```
 
-`VMID` is the instance ID the caller sets in `AttestorConfig.VMID`. It is not taken from the EK certificate, whose subject may be anything.
+`VMID` is the instance ID the caller sets in `AttestorConfig.VMID`. It is not taken from the EK certificate, whose subject may be anything. `GetIdentity` and `GetAttestation` return `ErrInvalidVMIdentity` when it is not set; `GenerateQuote` does not need it.
 
 ### VMQuote
 

@@ -372,8 +372,8 @@ func (r *VerifyRequest) Validate() error {
 // AttestorConfig contains configuration for the VMAttestor.
 type AttestorConfig struct {
 	// VMID is the caller's instance ID of the VM, which GetIdentity and
-	// GetAttestation report. A caller that only generates quotes may leave it
-	// empty; an identity without it does not pass VMIdentity.Validate.
+	// GetAttestation report and refuse to run without. A caller that only
+	// generates quotes may leave it empty.
 	VMID string
 
 	// VTPMDevicePath is the path to the vTPM device.
