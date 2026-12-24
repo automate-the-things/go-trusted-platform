@@ -1,6 +1,6 @@
 # TPM Unix Socket API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How to reach the TPM service over the local socket. The cross-transport
 > contract is [api.md](api.md).
 
@@ -23,7 +23,7 @@ import (
     platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-conn, err := grpc.Dial(
+conn, err := grpc.NewClient(
     "unix:///run/platformd.sock",
     grpc.WithTransportCredentials(insecure.NewCredentials()),
 )
@@ -168,7 +168,7 @@ fmt.Printf("Signature length: %d bytes\n", len(resp.Signature))
 ```
 
 A request that did not arrive over TLS is refused (the quote is bound to the
-TLS connection, #482), so over the Unix socket `Quote` fails; quote over gRPC
+TLS connection), so over the Unix socket `Quote` fails; quote over gRPC
 TCP. See [Attestation](attestation.md#quote-request-example).
 
 ### Read PCRs
@@ -345,10 +345,9 @@ ls -la /run/platformd.sock
 All errors follow standard gRPC status codes.
 
 The socket serves the same `IDevIDService` as gRPC, so `DeleteIDevID` and
-`DeleteIAK` are refused with `FailedPrecondition` until the owner rules on
-eviction: the key stays in the TPM and nothing is changed — no key, no
-certificate, no state (#304). `TPMService.DeleteAK` names the same IAK and
-is refused the same way (#704). `DeleteIDevIDCertificate` and
+`DeleteIAK` are refused with `FailedPrecondition`: the key stays in the TPM
+and nothing is changed — no key, no certificate, no state.
+`TPMService.DeleteAK` names the same IAK and is refused the same way. `DeleteIDevIDCertificate` and
 `DeleteIAKCertificate` delete the certificates.
 
 ```go
@@ -374,7 +373,7 @@ For applications making many concurrent requests, consider reusing the connectio
 
 ```go
 // Single connection, reused for all operations
-conn, err := grpc.Dial(
+conn, err := grpc.NewClient(
     "unix:///run/platformd.sock",
     grpc.WithTransportCredentials(insecure.NewCredentials()),
 )

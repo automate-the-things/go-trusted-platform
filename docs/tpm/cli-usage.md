@@ -1,6 +1,6 @@
 # TPM CLI Usage
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `platformctl tpm` commands, by example. The command tree is
 > [cli.md](cli.md).
 
@@ -25,12 +25,14 @@ Commands:
   unseal      Unseal data from the TPM
   eventlog    Get the TPM event log
   nvram       NVRAM operations (define, write, read, delete)
-  enroll      Enroll the device using the ACME enroll-01 challenge
   certify     Certify a persistent key with the attestation key
+  device      Device attributes (attributes)
+  flush       Flush transient contexts from the TPM
 ```
 
-`install`, `destroy`, `policy`, `extend`, `xkms`, `flush` and `device` are also
-registered (`pkg/cli/commands/tpm/tpm.go`); see [cli.md](cli.md).
+`install`, `destroy`, `policy`, `extend`, `enroll` and `xkms` are also
+registered (`pkg/cli/commands/tpm/tpm.go`) but always return an error; see
+[cli.md](cli.md).
 
 ## TPM Information
 
@@ -54,8 +56,8 @@ platformctl tpm status
 # Create the EK, SRK and AK
 platformctl tpm provision
 
-# With hierarchy passwords
-platformctl tpm provision --owner-password "$OWNER_PW" --endorsement-password "$EH_PW"
+# With the owner hierarchy password
+platformctl tpm provision --owner-password "$OWNER_PW"
 ```
 
 | Option                   | Description                    | Default |
@@ -65,6 +67,8 @@ platformctl tpm provision --owner-password "$OWNER_PW" --endorsement-password "$
 | `--create-ak`            | Create the AK                  | true    |
 | `--owner-password`       | Owner hierarchy password       | (empty) |
 | `--endorsement-password` | Endorsement hierarchy password | (empty) |
+
+The daemon acts on `--owner-password` only: it always creates all three keys.
 
 ## Endorsement Key Operations
 
@@ -76,9 +80,12 @@ platformctl tpm ek info
 platformctl tpm ek certificate
 platformctl tpm ek certificate -o json
 
-# Create an EK: RSA-2048 (default), RSA-3072, ECDSA-P256 or ECDSA-P384
-platformctl tpm ek create --algorithm ECDSA-P384
+# Create the EK
+platformctl tpm ek create
 ```
+
+The daemon builds the EK the `tpm.ek` section configures; `--algorithm` and
+`--persistent` do not change it.
 
 ## Storage Root Key Operations
 
@@ -87,9 +94,12 @@ platformctl tpm ek create --algorithm ECDSA-P384
 platformctl tpm srk info
 platformctl tpm srk info -o json
 
-# Create an SRK under the EK at 0x81010001
-platformctl tpm srk create --algorithm RSA-2048
+# Create the SSRK
+platformctl tpm srk create
 ```
+
+The daemon builds the SSRK the `tpm.ssrk` section configures, a primary key of
+the owner hierarchy; the `srk create` flags do not change it.
 
 ## Seal and Unseal
 
@@ -113,7 +123,8 @@ platformctl tpm unseal --cn my-secret --password "$PW"
 
 The options are in [Sealing](sealing.md#seal-options). The daemon always seals
 under the SSRK and does not act on `--parent`, `--parent-password` or
-`--overwrite`. There is no `seal list` command.
+`--overwrite`; `unseal` also ignores `--pcrs` and `--pcr-bank` and uses the PCRs
+recorded when the object was sealed. There is no `seal list` command.
 
 ## Event Log
 
@@ -121,16 +132,19 @@ under the SSRK and does not act on `--parent`, `--parent-password` or
 # Text (default)
 platformctl tpm eventlog
 
-# JSON or raw binary
+# JSON
 platformctl tpm eventlog --format json
-platformctl tpm eventlog --format binary > binary_bios_measurements
+
+# The raw log: the command prints it as hex
+platformctl tpm eventlog --format binary -o json | jq -r .event_log | xxd -r -p > binary_bios_measurements
 ```
 
 ## Clear TPM
 
 ```bash
-# Clear the TPM (requires owner authorization; --confirm is required)
-platformctl tpm clear --owner-password "$OWNER_PW" --confirm
+# Clear the TPM (--owner-password takes the lockout authorization;
+# --confirm is required)
+platformctl tpm clear --owner-password "$LOCKOUT_PW" --confirm
 
 # Clear through UEFI PPI (bypasses DA lockout, reboots)
 platformctl tpm clear --force --confirm
@@ -201,15 +215,15 @@ measurements behind them.
 | "TPM service not available" | Daemon has no TPM   | Check `tpm.device` and the device node |
 | Authorization failure  | Wrong password           | Correct credentials          |
 | Policy failure         | PCR state changed        | Re-seal after update         |
-| Lockout                | Too many auth failures   | Wait or clear lockout        |
+| Lockout                | Too many auth failures   | Wait, or clear the TPM (erases all keys) |
 
 ## Related Documentation
 
 - [README](README.md) - TPM module overview
-- [Architecture](architecture.md) - TPM key hierarchy
+- [Architecture](architecture.md) - TPM integration architecture
 - [Sealing](sealing.md) - Detailed sealing documentation
 - [Attestation](attestation.md) - Quote operations
-- [API Reference](api-reference.md) - gRPC API
+- [API Reference](api-reference.md) - index of transports and RPCs
 
 ## See Also
 

@@ -1,6 +1,6 @@
 # TPM REST API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `/api/v1/tpm` routes of platformd's REST listener. The cross-transport
 > contract is [api.md](api.md).
 
@@ -10,9 +10,10 @@ These are the routes platformd's own REST listener serves through
 `restapi.TPMHandlers` (`pkg/api/rest/tpm_handlers.go`). The web service's
 `/api/v1/tpm` router is described in [api.md](api.md) §3–§8.
 
-Every route needs the mTLS client certificate the listener asks for **and** a
-platform bearer token (`Authorization: Bearer <token>`) granting the route's
-scope ([api.md](api.md) §9):
+Every `TPMHandlers` route checks a scope. A platform bearer token
+(`Authorization: Bearer <token>`) must grant it; a request without a token is
+accepted when it carries a verified operator client certificate
+([api.md](api.md) §9):
 
 | Scope | Routes |
 |-------|--------|
@@ -21,14 +22,13 @@ scope ([api.md](api.md) §9):
 | `tpm:delete` | `POST clear`, every `DELETE` |
 
 `GET`/`DELETE /iak`, `GET`/`DELETE /idevid` and `GET /device/attributes` are
-the listener's device-identity routes (`pkg/api/daemon/rest_idevid.go`); they
-take no token and are not described here, except for one rule: `DELETE /idevid`
-and `DELETE /iak` are refused until the owner rules on eviction. They answer
-`409 Conflict` — the platform's status for the gRPC class
-`FailedPrecondition` (#665), the class every other transport returns — and change
-nothing: no key, no certificate, no state (#304). The certificates have their
+the listener's device-identity routes (`pkg/api/daemon/rest_idevid.go`),
+described in [api.md](api.md) §8. `DELETE /idevid` and `DELETE /iak` are
+refused with `409 Conflict` — the platform's status for the gRPC class
+`FailedPrecondition`, the class every other transport returns — and change
+nothing: no key, no certificate, no state. The certificates have their
 own `DELETE /idevid/cert` and `DELETE /iak/cert`, which do delete and answer
-in gRPC's classes (#704): no TPM is `409`, a missing certificate `404`, any
+in gRPC's classes: no TPM is `409`, a missing certificate `404`, any
 other TPM failure `500` (api.md §8). The web
 service serves the same two `DELETE` paths, behind its admin role gate, with
 the same `409` and the same error message
@@ -109,7 +109,7 @@ fields in the body — the web service serves only that form.
 `DELETE /ak` and `DELETE /ak/{handle}` are refused: `DeleteAK` names the IAK,
 which is not evicted, so it answers `FailedPrecondition` as `DELETE
 /api/v1/tpm/iak` does, and both REST servers send it as `409` with the typed
-error's message through the shared mapping (#704, #665). The TPM is not touched.
+error's message through the shared mapping. The TPM is not touched.
 
 ### Info
 
@@ -120,8 +120,8 @@ could not be read; the text report in `properties.info` is still returned.
 ```json
 {
   "version": "TPM_VERSION_2_0",
-  "manufacturer": { "name": "Infineon", "id": 1229346816, "model": "SLB9670", "firmwareVersion": "7.85" },
-  "capabilities": [{ "name": "SHA256", "supported": true, "value": "supported" }],
+  "manufacturer": { "name": "Infineon", "id": 0, "model": "SLB9670", "firmwareVersion": "7.85" },
+  "capabilities": [{ "name": "maxRSAKeyBits", "supported": true, "value": "2048" }],
   "pcrBanks": ["PCR_BANK_SHA256"],
   "maxNvramSize": 2048,
   "isSimulator": false,

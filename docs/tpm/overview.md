@@ -1,13 +1,9 @@
 # Trusted Platform Module
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
-> Background on the TPM, with tools and tutorials.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> Links to background on the TPM, tools and tutorials.
 
-This document provides information on what a TPM is along with tools, tutorials,
-and examples on how to work with it.
-
-
-   Using the Trusted Platform Module in the New Age of Security
+Links to what a TPM is, with tools, tutorials and examples on how to work with it.
 
 [A Practical Guide to TPM 2.0](https://link.springer.com/book/10.1007/978-1-4302-6584-9)
 
@@ -114,7 +110,7 @@ https://pkg.go.dev/crypto/rsa#PrivateKey.Decrypt
 
 ## Endorsement Keys
 
-* [TCG EK Credential Profile] https://trustedcomputinggroup.org/wp-content/uploads/TCG_IWG_Credential_Profile_EK_V2.1_R13.pdf
+* [TCG EK Credential Profile](https://trustedcomputinggroup.org/wp-content/uploads/TCG_IWG_Credential_Profile_EK_V2.1_R13.pdf)
 
 
 

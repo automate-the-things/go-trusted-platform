@@ -1,6 +1,6 @@
 # TPM2 Module
 
-> **Status: REFERENCE** · Last verified: 2026-10-27
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Overview of the TPM 2.0 integration. The API contract is [api.md](api.md).
 
 The Trusted Platform Module (TPM) 2.0 integration provides hardware-backed security
@@ -20,7 +20,7 @@ operations for the go-trusted-platform.
 │                                 │                                 │
 │                    ┌────────────┴────────────┐                    │
 │                    │      TPM Interface      │                    │
-│                    │ (go-xkms TPM2 pkg)  │                    │
+│                    │  (go-xkms TPM2 pkg)     │                    │
 │                    └────────────┬────────────┘                    │
 │                                 │                                 │
 └───────────────────────────────────────────────────────────────────┘
@@ -35,14 +35,14 @@ operations for the go-trusted-platform.
 
 | Capability               | Description                                      |
 |--------------------------|--------------------------------------------------|
-| Key Generation           | RSA, ECDSA, Ed25519 key generation in hardware   |
+| Key Generation           | RSA and ECDSA key generation in hardware         |
 | Key Storage              | Secure persistent storage in TPM NVRAM           |
 | Attestation              | Quote generation and verification                |
 | Sealing/Unsealing        | Data protection bound to PCR state               |
 | Random Number Generation | Hardware-based cryptographic RNG                 |
 | PCR Operations           | Read, extend, and policy-based access            |
 | NVRAM Storage            | Define, read, write secure storage areas         |
-| FIPS 140-2 Support       | Compliant cryptographic operations               |
+| FIPS Mode                | Reports whether the TPM runs in FIPS mode        |
 
 ## Platform Integration
 
@@ -69,7 +69,7 @@ platformctl tpm info
 ### 2. Provision TPM
 
 ```bash
-# Create the EK, SRK and attestation key (each on by default)
+# Create the EK, SRK and attestation key
 platformctl tpm provision
 ```
 
@@ -90,66 +90,43 @@ platformctl tpm srk info
 platformctl tpm seal --cn my-secret --data "sensitive data" --pcrs 7
 
 # Unseal the secret (requires matching PCR state)
-platformctl tpm unseal --cn my-secret --pcrs 7
+platformctl tpm unseal --cn my-secret
 ```
 
 ## Key Hierarchy
 
-The TPM key hierarchy follows TCG recommended guidance:
+The keys sit in two TPM hierarchies. The handles are the shipped defaults.
 
 ```
-┌───────────────────────────────────────────────────────────────────┐
-│                        TPM 2.0 Key Hierarchy                      │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│  ┌────────────────────────┐  Primary Seed (PS)                    │
-│  │   Endorsement Seed     │  Hardware-rooted, unique per TPM      │
-│  └──────────┬─────────────┘                                       │
-│             │                                                     │
-│             ▼                                                     │
-│  ┌──────────┴─────────────┐  Endorsement Key (EK)                 │
-│  │         EK             │  Handle: 0x81010001                   │
-│  │   (RSA-2048/ECC-384)   │  Certified by manufacturer            │
-│  └──────────┬─────────────┘                                       │
-│             │                                                     │
-│             ▼                                                     │
-│  ┌──────────┴─────────────┐  Storage Root Key (SRK)               │
-│  │        SSRK            │  Handle: 0x81000001                   │
-│  │   (Shared Storage)     │  Protects all storage hierarchy keys  │
-│  └──────────┬─────────────┘                                       │
-│             │                                                     │
-│    ┌────────┴────────┐                                            │
-│    │                 │                                            │
-│    ▼                 ▼                                            │
-│  ┌────┐         ┌────┴────┐                                       │
-│  │ AK │         │ IDevID  │  Attestation Key / Device Identity    │
-│  └────┘         └─────────┘  Handle: 0x81010002 / 0x81020000      │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
+Endorsement hierarchy
+  EK            0x81010001   Endorsement Key
+  IAK           0x81010002   Initial Attestation Key
+  IDevID        0x81020000   Initial Device ID
+
+Owner hierarchy
+  SSRK          0x81000001   Shared Storage Root Key
+  Platform SRK  0x81000002   Parent of the platform's application keys
 ```
 
 ## Supported Algorithms
 
 | Algorithm    | Key Sizes/Curves | Use Cases                       |
 |--------------|------------------|---------------------------------|
-| RSA          | 2048, 3072, 4096 | EK, SRK, signing, encryption    |
+| RSA          | 2048, 3072       | EK, SRK, signing, encryption    |
 | ECDSA        | P-256, P-384     | EK, AK, signing                 |
-| Ed25519      | 256-bit          | Signing (via software)          |
 | AES          | 128, 256         | Symmetric encryption            |
 | SHA          | 256, 384, 512    | PCR banks, hashing              |
 
 ## Configuration
 
-TPM configuration is specified in the platform configuration file (the shipped
-block is in `configs/platform/templates/single-node/default.yaml`; the keys below
-are the ones the TPM configuration actually reads):
+TPM configuration is the `tpm:` section of the platform configuration file. The
+shipped block is in `configs/platform/templates/single-node/default.yaml`:
 
 ```yaml
 tpm:
   device: /dev/tpmrm0           # TPM device path (use /dev/tpm0 for exclusive access)
-  simulator: false              # Use software TPM (swtpm) instead of hardware
+  simulator: false              # In-process TPM simulator (development only)
   encrypt-sessions: false       # Encrypt TPM command sessions
-  entropy: false                # Use TPM as entropy source
   hash: SHA-256                 # Default hash algorithm
 
   # Endorsement Key (EK) - manufacturer-certified identity key
@@ -175,7 +152,7 @@ tpm:
   # Initial Device ID (IDevID) - device identity certificate
   idevid:
     handle: 0x81020000
-    cert-handle: 0x01C90000   # currently IGNORED (see configuration.md)
+    cert-handle: 0x01C90000   # ignored (see configuration.md)
     model: control-plane
     serial: tp-cp-01
     hash: SHA-256
@@ -186,7 +163,7 @@ tpm:
   # PCR configuration
   platform-pcr: 23              # PCR for platform measurements
   platform-pcr-bank: sha256     # PCR bank to use
-  golden-pcrs: [7, 9]           # PCRs for sealing (Secure Boot + kernel cmdline)
+  golden-pcrs: [7, 9]           # PCRs measured into platform-pcr
 
   # PlatformSRK: a different key from the SSRK
   platform-srk:
@@ -199,13 +176,13 @@ See [configuration.md](configuration.md) for complete TPM configuration options.
 
 ## Related Documentation
 
-- [Overview](overview.md) - TPM introduction, tools, tutorials, and examples
+- [Overview](overview.md) - Links to TPM background, tools and tutorials
 - [Architecture](architecture.md) - TPM integration architecture
 - [Attestation](attestation.md) - Remote attestation operations
 - [Sealing](sealing.md) - Data sealing and unsealing
 - [PCRs](pcrs.md) - Platform Configuration Register reference
 - [Security](security.md) - Security considerations and CVEs
-- [API Reference](api-reference.md) - gRPC API documentation
+- [API Reference](api-reference.md) - index of transports and RPCs
 - [CLI Usage](cli-usage.md) - Command-line reference
 - [Configuration](configuration.md) - TPM configuration options
 

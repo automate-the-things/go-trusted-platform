@@ -1,6 +1,6 @@
 # TPM MCP API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The TPM tools of the platform MCP server. The cross-transport contract is
 > [api.md](api.md).
 
@@ -14,8 +14,9 @@ The MCP interface exposes TPM operations as tools for AI/LLM integration. All to
 ## Authorization
 
 Each tool needs the scope of its gRPC twin, and fails with that method's error
-class (#304). A tool absent from `pkg/api/mcp/authz.go` is refused for every
-caller.
+class. A tool with no entry in `pkg/api/mcp/tool_permissions.go` is refused for
+every caller. A name that is not a tool answers `-32601` with
+`unknown tool: <name>`.
 
 | Tools | Scope |
 |---|---|
@@ -33,7 +34,7 @@ gRPC `GetCapabilities` and `GetPlatformAttributes` and of their QUIC twins
 and `DeleteSRK` do. `iak_delete` takes the scope of its twins, gRPC
 `TPMService/DeleteAK` and QUIC's `SubOpTPM2DeleteIAK` (`0x99` · `0x0E`), and
 refuses as they do: `FailedPrecondition` (`ErrDeviceIdentityKeyNotDeletable`),
-the answer of the IDevID tool `iak_delete`, with nothing flushed (#704).
+the answer of the IDevID tool `iak_delete`, with nothing flushed.
 
 ## Available Tools
 
@@ -119,9 +120,8 @@ gRPC twin's scope; the IAK tools use the `idevid` resource too.
 | `iak_delete` | `DeleteIAK` | `idevid:delete` |
 | `iak_delete_cert` | `DeleteIAKCertificate` | `idevid:delete` |
 
-`idevid_delete` and `iak_delete` refuse with `FailedPrecondition` until the
-owner rules on eviction, and change nothing: the key stays in the TPM, as on
-every other transport (#304). Info, CSR and get-cert answer `NotFound` for
+`idevid_delete` and `iak_delete` refuse with `FailedPrecondition` and change
+nothing: the key stays in the TPM, as on every other transport. Info, CSR and get-cert answer `NotFound` for
 a missing key or certificate, while exists answers `false`. An empty or
 malformed certificate PEM is `InvalidArgument`.
 
@@ -168,6 +168,10 @@ Get TPM device information and capabilities.
   "vendor_id": "...",
   "fips_mode": true,
   "max_nvram_size": 2048,
+  "lockout_counter": 0,
+  "max_auth_fail": 31,
+  "platform_srk_handle": "0x81000002",
+  "ssrk_handle": "0x81000001",
   "is_simulator": false
 }
 ```
@@ -179,7 +183,8 @@ are examples.
 
 ### platform_tpm_provision
 
-Provision the TPM with owner authorization and create required keys.
+Provision the TPM with owner authorization and create required keys. The result
+is `{"success": true, "message": "TPM provisioned successfully"}`.
 
 **Input Schema:**
 ```json
@@ -196,7 +201,9 @@ Provision the TPM with owner authorization and create required keys.
 
 ### platform_tpm_clear
 
-Clear the TPM, removing all keys and resetting owner authorization.
+Clear the TPM, removing all keys and resetting owner authorization. The
+password is presented as the lockout authorization. The result is
+`{"success": true, "message": "TPM cleared successfully"}`.
 
 **Input Schema:**
 ```json
@@ -213,7 +220,8 @@ Clear the TPM, removing all keys and resetting owner authorization.
 
 ### platform_tpm_ek
 
-Get the Endorsement Key (EK) public key and handle.
+Get the Endorsement Key (EK) public key and handle. The result is `{"handle",
+"public_key", "algorithm"}` with `public_key` base64-encoded.
 
 **Input Schema:**
 ```json
@@ -226,6 +234,7 @@ Get the Endorsement Key (EK) public key and handle.
 ### platform_tpm_ek_cert
 
 Get the Endorsement Key (EK) certificate in DER format (base64-encoded).
+The result is `{"certificate", "subject", "issuer", "not_before", "not_after"}`.
 
 **Input Schema:**
 ```json
@@ -237,7 +246,8 @@ Get the Endorsement Key (EK) certificate in DER format (base64-encoded).
 
 ### platform_tpm_ek_import_cert
 
-Import an EK certificate into the TPM NV storage.
+Import an EK certificate into the TPM NV storage. The result is
+`{"success": true, "message": "EK certificate imported successfully"}`.
 
 **Input Schema:**
 ```json
@@ -255,7 +265,8 @@ Import an EK certificate into the TPM NV storage.
 
 ### platform_tpm_ek_create
 
-Create an Endorsement Key (EK) using the platform's configured algorithm.
+Create an Endorsement Key (EK) using the platform's configured algorithm. The
+result is `{"success": true, "message": "EK created successfully", "handle": <handle>}`.
 
 **Input Schema:**
 ```json
@@ -289,7 +300,7 @@ or none, is `InvalidArgument` and evicts nothing. An empty handle is
 ### platform_tpm_srk
 
 Get a Storage Root Key (SRK) public key and handle: the SSRK by default, or
-the PlatformSRK.
+the PlatformSRK. The result is `{"handle", "public_key", "algorithm"}`.
 
 **Input Schema:**
 ```json
@@ -306,7 +317,8 @@ the PlatformSRK.
 
 ### platform_tpm_srk_create
 
-Create a Storage Root Key (SRK) under the Endorsement Key.
+Create the Shared SRK using the platform's configured algorithm. The result is
+`{"success": true, "message": "SRK created successfully", "handle": <handle>}`.
 
 **Input Schema:**
 ```json
@@ -339,7 +351,9 @@ handle, or none, is `InvalidArgument` and evicts nothing. An empty handle is
 
 ### platform_tpm_iak
 
-Get the Initial Attestation Key (IAK) public key and handle.
+Get the Initial Attestation Key (IAK) public key and handle. The result is
+`{"handle", "public_key", "algorithm", "name"}`; `name` is the key's TPM name,
+base64-encoded.
 
 **Input Schema:**
 ```json
@@ -352,6 +366,7 @@ Get the Initial Attestation Key (IAK) public key and handle.
 ### platform_tpm_iak_create
 
 Create an Initial Attestation Key (IAK) under the Endorsement Key hierarchy.
+The result is `{"success": true, "message": "IAK created successfully", "handle": <handle>}`.
 
 **Input Schema:**
 ```json
@@ -400,7 +415,7 @@ Generate a TPM quote for remote attestation, signed by the attestation key.
 ```
 
 The TPM quotes SHA-256(nonce || channel_binding), where `channel_binding` is
-the TLS exporter of the connection and is returned with the quote (#482).
+the TLS exporter of the connection and is returned with the quote.
 
 ### platform_tpm_verify_quote
 
@@ -479,7 +494,9 @@ handle, or a nonce over 64 bytes, is refused before the TPM is called
 
 ### platform_tpm_pcrs
 
-Read Platform Configuration Register (PCR) values from the TPM.
+Read Platform Configuration Register (PCR) values from the TPM. The result is
+`{"banks": [{"algorithm", "pcrs": [{"index", "value"}]}]}` with each `value`
+base64-encoded.
 
 **Input Schema:**
 ```json
@@ -501,6 +518,7 @@ Extend a PCR with measurement data (hash is computed by the TPM).
 
 Scope `tpm:write`, the scope of gRPC `ExtendPCR` and QUIC's
 `SubOpTPM2ExtendPCR`. The tool calls `pkg/api/tpmpcr`, the validator both run.
+Empty `data` is `InvalidArgument`.
 
 **Input Schema:**
 ```json
@@ -563,9 +581,81 @@ properties (manufacturer, model, firmware, FIPS mode, ...) are in
 }
 ```
 
+### platform_tpm_platform
+
+Describe the TPM device. The result has `available`, `device`, `is_fips`,
+`pcr_extended`, `can_seal`, `is_simulator` and `manufacturer`, and for each key
+that is provisioned `ek_handle` and `ek_algorithm`, `srk_handle` and
+`srk_algorithm`, `iak_handle` and `iak_algorithm`. Needs `tpm:read`.
+
+**Input Schema:**
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+### platform_tpm_make_credential
+
+Create a TPM2_MakeCredential challenge. With `ek_cert` and `iak_pub` the
+challenge is made for that EK (verifier path); otherwise the local TPM's EK and
+`ak_name` are used. The result is `{"credential_blob", "encrypted_secret",
+"secret"}`, base64-encoded. Needs `tpm:read`.
+
+**Input Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "ak_name": {
+      "type": "string",
+      "description": "Base64-encoded AK name (local-EK path)"
+    },
+    "secret": {
+      "type": "string",
+      "description": "Base64-encoded secret to wrap (optional; random if omitted)"
+    },
+    "ek_cert": {
+      "type": "string",
+      "description": "Base64-encoded DER EK certificate (verifier path)"
+    },
+    "iak_pub": {
+      "type": "string",
+      "description": "Base64-encoded IAK public area (verifier path)"
+    }
+  }
+}
+```
+
+### platform_tpm_activate_credential
+
+Activate a TPM2_MakeCredential challenge and recover the wrapped secret. The
+result is `{"secret"}`, base64-encoded. Needs `tpm:write`.
+
+**Input Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "credential_blob": {
+      "type": "string",
+      "description": "Base64-encoded credential blob"
+    },
+    "encrypted_secret": {
+      "type": "string",
+      "description": "Base64-encoded encrypted secret"
+    }
+  },
+  "required": ["credential_blob", "encrypted_secret"]
+}
+```
+
 ### platform_tpm_random
 
-Generate cryptographically secure random bytes from the TPM hardware RNG.
+Generate cryptographically secure random bytes from the TPM hardware RNG. The
+result is `{"random_bytes", "num_bytes"}` with `random_bytes` base64-encoded.
+More than 1024 bytes is refused.
 
 **Input Schema:**
 ```json
@@ -612,7 +702,7 @@ Seal data to the TPM, optionally binding to PCR state.
 }
 ```
 
-Runs gRPC `Seal` and returns its `sealed_data`. A PCR index outside 0-23 is
+Runs gRPC `Seal` and returns `{"sealed_data"}`, base64-encoded. A PCR index outside 0-23 is
 `-32602` (invalid params).
 
 ### platform_tpm_unseal
@@ -637,7 +727,7 @@ Unseal TPM-sealed data.
 }
 ```
 
-Runs gRPC `Unseal`: an unknown `cn` is not-found, an empty one invalid
+Runs gRPC `Unseal` and returns `{"data"}`, base64-encoded: an unknown `cn` is not-found, an empty one invalid
 params. Requires `tpm:write`, where gRPC `Unseal` takes `tpm:read`.
 
 ### platform_tpm_nv_list
@@ -920,6 +1010,7 @@ Common error codes and messages:
 | `-32005` | Not found | `NotFound` |
 | `-32006` | Already exists | `AlreadyExists` |
 | `-32007` | Failed precondition | `FailedPrecondition` |
+| `-32008` | Deadline exceeded | `DeadlineExceeded` |
 
 A tool error's code is its class (`mcpwire.CodeForClass`,
 `sdk/go/wire/mcpwire/errorcodes.go`); the message is the error text.

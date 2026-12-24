@@ -1,6 +1,6 @@
 # TPM Security Considerations
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > TPM CVEs, mitigations and deployment practice.
 
 This document provides security guidance for TPM 2.0 implementations, including known vulnerabilities (CVEs), mitigation strategies, and security best practices.
@@ -210,8 +210,8 @@ When operating in FIPS mode:
 ### TPM Lockout Recovery
 
 ```bash
-# Clear the TPM with the owner/lockout hierarchy password
-platformctl tpm clear --owner-password <password> --confirm
+# Clear the TPM with the lockout authorization (erases all keys)
+platformctl tpm clear --owner-password <lockout-password> --confirm
 
 # Clear via the UEFI Physical Presence Interface (bypasses DA lockout, reboots)
 platformctl tpm clear --force --confirm
@@ -240,7 +240,7 @@ Without `--confirm`, `tpm clear` prints a warning and does nothing
 - [README](README.md) - TPM module overview
 - [Configuration](configuration.md) - Security configuration options
 - [Attestation](attestation.md) - Secure attestation practices
-- [Architecture](architecture.md) - Security architecture
+- [Architecture](architecture.md) - TPM integration architecture
 
 ## References
 

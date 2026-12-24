@@ -1,6 +1,6 @@
 # TPM Platform Configuration Registers (PCRs)
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > PCR allocation and measurement sources, by platform.
 
 This document provides a comprehensive reference for TPM Platform Configuration Registers (PCRs), including their allocation, measurement sources, and usage across different platforms.
@@ -12,7 +12,8 @@ Platform Configuration Registers are special TPM registers that store cryptograp
 Key characteristics:
 - PCRs can only be extended, not directly written
 - Extension: `PCR[i] = Hash(PCR[i] || measurement)`
-- PCRs are reset only on platform reset
+- PCRs 0-15 are reset only on platform reset; PCRs 16 and 23 can also be reset at
+  runtime
 - Multiple hash algorithms (banks) may be supported (SHA-1, SHA-256, SHA-384)
 
 ## Linux PCR Assignments
@@ -89,27 +90,6 @@ For verifying firmware and secure boot state:
 | Kernel Integrity | 7, 8, 9 | Secure Boot + kernel + initrd |
 | UKI Integrity | 7, 11 | Unified Kernel Image |
 | Full Integrity | 0-3, 7-9, 11 | Complete boot chain verification |
-
-### Sealing Policies
-
-Recommended PCR combinations for different security levels:
-
-```yaml
-# Standard security - kernel and secure boot
-standard:
-  pcrs: [7, 8, 9]
-  description: "Secure Boot state and kernel configuration"
-
-# High security - full boot chain
-high_security:
-  pcrs: [0, 1, 2, 3, 7, 8, 9, 11]
-  description: "Complete boot chain from firmware to UKI"
-
-# LUKS encryption - minimal but effective
-luks:
-  pcrs: [7, 11]
-  description: "Secure Boot and UKI for disk encryption"
-```
 
 ## Reading PCR Values
 

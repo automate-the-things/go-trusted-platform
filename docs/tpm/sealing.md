@@ -1,6 +1,6 @@
 # TPM Sealing Operations
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Sealing and unsealing data to platform state.
 
 This document describes the TPM sealing and unsealing capabilities for protecting
@@ -22,7 +22,7 @@ specific state, typically defined by PCR values. This binds secrets to boot inte
 │  │   Secret Data          Current PCR State                    │  │
 │  │   ┌─────────┐          ┌────────────────┐                   │  │
 │  │   │ "pass"  │          │ PCR[7] = 0x... │                   │  │
-│  │   └─────────┘          │ PCR[8] = 0x... │                   │  │
+│  │   └─────────┘          │ PCR[9] = 0x... │                   │  │
 │  │        │               └───────┬────────┘                   │  │
 │  │        │                       │                            │  │
 │  │        ▼                       ▼                            │  │
@@ -40,7 +40,7 @@ specific state, typically defined by PCR values. This binds secrets to boot inte
 │  │   └──────────────┬─────────────────┘                        │  │
 │  │                  │                                          │  │
 │  │                  ▼                                          │  │
-│  │        Store to Key Store                                   │  │
+│  │        Kept in TPM keystore                                 │  │
 │  │                                                             │  │
 │  └────────────────────────────────────────────────────────────┘  │
 │                                                                   │
@@ -50,7 +50,7 @@ specific state, typically defined by PCR values. This binds secrets to boot inte
 │  │   Sealed Blob          Current PCR State                    │  │
 │  │   ┌─────────┐          ┌────────────────┐                   │  │
 │  │   │ [enc]   │          │ PCR[7] = 0x... │                   │  │
-│  │   └─────────┘          │ PCR[8] = 0x... │                   │  │
+│  │   └─────────┘          │ PCR[9] = 0x... │                   │  │
 │  │        │               └───────┬────────┘                   │  │
 │  │        │                       │                            │  │
 │  │        ▼                       ▼                            │  │
@@ -86,7 +86,6 @@ platformctl tpm seal --cn my-secret --data "sensitive-data" --password "$PW"
 
 # Seal to PCRs 7 and 9 of the sha256 bank
 platformctl tpm seal --cn my-secret --data "sensitive-data" --pcrs 7,9
-
 ```
 
 ### Seal Options
@@ -178,7 +177,7 @@ does configure are:
 | Key | Shipped value | Used for |
 |-----|---------------|----------|
 | `seal-pcrs` | `[0, 7, 9]` | LUKS key sealing by the installer and initrd |
-| `tpm.golden-pcrs` | `[7, 9]` | Platform policy |
+| `tpm.golden-pcrs` | `[7, 9]` | The golden measurement extended into `tpm.platform-pcr` |
 
 (Values from `configs/platform/templates/single-node/default.yaml`.)
 
@@ -256,7 +255,7 @@ rm /run/my-secret
 - [PCRs](pcrs.md) - Platform Configuration Register reference
 - [Security](security.md) - Security considerations and CVEs
 - [Configuration](configuration.md) - TPM configuration options
-- [API Reference](api-reference.md) - gRPC seal/unseal API
+- [API Reference](api-reference.md) - index of transports and RPCs
 - [CLI Usage](cli-usage.md) - Command-line examples
 
 ## References

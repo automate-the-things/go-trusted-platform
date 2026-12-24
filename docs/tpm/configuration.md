@@ -1,6 +1,6 @@
 # TPM Configuration
 
-> **Status: REFERENCE** · Last verified: 2026-10-27
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `tpm:` configuration section and its flags.
 
 This document describes the configuration options for the TPM 2.0 integration in go-trusted-platform.
@@ -36,9 +36,6 @@ tpm:
   # Encrypt TPM command sessions
   encrypt-sessions: false
 
-  # Use TPM as entropy source
-  entropy: false
-
   # Default hash algorithm
   hash: SHA-256
 ```
@@ -72,7 +69,7 @@ tpm:
   # Initial Device ID (IDevID) - device identity certificate
   idevid:
     handle: 0x81020000
-    cert-handle: 0x01C90000   # currently IGNORED - see "Certificate handles" below
+    cert-handle: 0x01C90000   # ignored - see "Certificate handles"
     model: control-plane
     serial: tp-cp-01
     hash: SHA-256
@@ -87,7 +84,8 @@ tpm:
 the index the TPM manufacturer wrote the certificate to: `0x01C00002` for an
 RSA 2048 EK, `0x01C0000A` for an ECC P256 EK (the Low Range of the TCG EK
 Credential Profile v2.1 §2.2.1.4). go-xkms reads the configured index first,
-then those two. Left unset (`0`), the EK certificate is looked up only in the
+then those two, then the platform certificate store; for an RSA EK it then tries
+to download the certificate from the manufacturer's service. Left unset (`0`), the EK certificate is looked up only in the
 platform certificate store and NV is never read, so a manufacturer certificate
 in NV is not found.
 
@@ -100,24 +98,21 @@ write limit counts because go-xkms writes the certificate in one
 (`EKCertNVWriteError`); it is never moved to the store. With `ek.cert-handle`
 unset, the certificate goes to the store.
 
-**`iak.cert-handle` and `idevid.cert-handle` are currently IGNORED.** Both are
+**`iak.cert-handle` and `idevid.cert-handle` are ignored.** Both are
 cleared at startup (`applyCertHandleNVInterim`, `pkg/app/tpm_cert_nv.go`), and the IAK and IDevID certificates are kept in the platform
 certificate store instead of TPM NVRAM. A warning naming the ignored handle is
 logged at boot.
 
-This is temporary. go-xkms authorizes the identity NV write on the owner
-hierarchy with an empty password, so after platformd sets the owner auth the
-TPM rejects it with `TPM_RC_BAD_AUTH` and the daemon does not start — tracked
-as issue #81 and documented in [engineering.md](engineering.md) item 9.
-Setting either field is harmless; it simply has no effect until that is fixed.
+go-xkms authorizes the identity NV write on the owner hierarchy with an empty
+password. A TPM whose owner authorization platformd has set refuses that write
+with `TPM_RC_BAD_AUTH`, so the handles are cleared before the certificate is
+stored (item 9 of [engineering.md](engineering.md) section 4). Setting either
+field has no effect:
 
-Two consequences worth knowing while this stands:
-
-- A verifier must **not** assume an identity certificate is in NVRAM merely
-  because a handle is configured.
-- The certificate store has no `TPM_PT_NV_INDEX_MAX` ceiling (2048 bytes on the
-  reference simulator), so certificates too large for an NV index persist fine
-  today.
+- A verifier must **not** assume an identity certificate is in NVRAM because a
+  handle is configured.
+- The certificate store has no `TPM_PT_NV_INDEX_MAX` limit, so a certificate
+  too large for an NV index can be stored.
 
 ### PCR Configuration
 
@@ -129,7 +124,7 @@ tpm:
   # PCR bank to use
   platform-pcr-bank: sha256
 
-  # PCRs for sealing (Secure Boot + kernel cmdline)
+  # PCRs combined into the golden measurement extended into platform-pcr
   golden-pcrs: [7, 9]
 ```
 
@@ -154,7 +149,6 @@ tpm:
   device: /dev/tpmrm0
   simulator: false
   encrypt-sessions: false
-  entropy: false
   hash: SHA-256
 
   # Endorsement Key (EK) - manufacturer-certified identity key
@@ -180,7 +174,7 @@ tpm:
   # Initial Device ID (IDevID) - device identity certificate
   idevid:
     handle: 0x81020000
-    cert-handle: 0x01C90000   # currently IGNORED - see "Certificate handles" below
+    cert-handle: 0x01C90000   # ignored - see "Certificate handles"
     model: control-plane
     serial: tp-cp-01
     hash: SHA-256
@@ -210,12 +204,11 @@ go-xkms `pkg/tpm2`). A key not in this list is ignored without a warning.
 | `device` | string | See "Basic TPM Configuration" |
 | `simulator` | bool | In-process simulator; wins over `device` |
 | `encrypt-sessions` | bool | Encrypt TPM command sessions |
-| `entropy` | bool | Use the TPM as an entropy source |
 | `hash` | string | Default hash algorithm, e.g. `SHA-256` |
 | `lockout-auth` | string | Lockout hierarchy authorization |
 | `identity-provisioning` | string | go-xkms setting; no shipped template sets it |
 | `file-integrity` | list of strings | go-xkms setting; the first-boot, boot-command and VPN-agent TPM openers clear it |
-| `golden-pcrs` | list of ints | PCRs bound by the platform policy |
+| `golden-pcrs` | list of ints | PCRs combined into the golden measurement that is extended into `platform-pcr` |
 | `platform-pcr` | int | PCR extended with platform measurements |
 | `platform-pcr-bank` | string | PCR bank of `platform-pcr`, e.g. `sha256` |
 | `command-address`, `platform-address`, `device-string` | string | go-xkms transport settings; no shipped template sets them |
@@ -227,7 +220,8 @@ go-xkms `pkg/tpm2`). A key not in this list is ignored without a warning.
 | `platform-srk.srk-handle`, `platform-srk.srk-auth`, `platform-srk.platform-policy`, `platform-srk.cn` | | Platform SRK |
 
 The RSA key size key is `rsa.keysize`, not `rsa.size`, and `ek` and `ssrk` have
-no `hash` or (for `ssrk`) `platform-policy` key.
+no `hash` or (for `ssrk`) `platform-policy` key. `entropy` is not read either:
+setting it does not make the TPM the entropy source.
 
 ## Command-Line Flags
 
@@ -243,6 +237,9 @@ From `pkg/cli/commands/tpm/`.
 | `--owner-password` | Owner hierarchy password | - |
 | `--endorsement-password` | Endorsement hierarchy password | - |
 
+The daemon acts on `--owner-password` only. It always creates the EK, the SRK
+and the attestation key; the other flags are accepted and ignored.
+
 ### `tpm ek create` / `tpm srk create`
 
 | Flag | Description | Default |
@@ -251,6 +248,9 @@ From `pkg/cli/commands/tpm/`.
 | `--persistent` | Make the key persistent at the configured `tpm.ek.handle` / `tpm.ssrk.handle` | `true` |
 | `--parent` | (`srk create` only) parent handle | `0x81010001` |
 | `--parent-password` | (`srk create` only) parent password | - |
+
+The daemon ignores these flags. It builds the key the `tpm.ek` or `tpm.ssrk`
+section configures and makes it persistent at that section's `handle`.
 
 ### `tpm seal` / `tpm unseal`
 
@@ -265,11 +265,15 @@ From `pkg/cli/commands/tpm/`.
 | `--pcr-bank` | `sha1`, `sha256`, `sha384` or `sha512` | `sha256` |
 | `--overwrite` | (`seal` only) overwrite existing sealed data | `false` |
 
+The daemon ignores `--parent`, `--parent-password` and `--overwrite`, and
+`unseal` also ignores `--pcrs` and `--pcr-bank`: the policy stored with the
+sealed object decides which PCRs must match.
+
 ### `tpm clear`
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--owner-password` | Owner (lockout) authorization | - |
+| `--owner-password` | Lockout hierarchy authorization | - |
 | `--confirm` | Required; without it the command only warns | `false` |
 | `--force` | Clear through UEFI PPI (bypasses DA lockout, reboots) | `false` |
 | `--device` | TPM device path | `/dev/tpm0` |
@@ -308,7 +312,7 @@ From `pkg/cli/commands/tpm/`.
 
 ## Handle Allocation
 
-### TCG Recommended Handles
+### Default Handles
 
 | Handle | Key Type | Description |
 |--------|----------|-------------|
@@ -317,15 +321,7 @@ From `pkg/cli/commands/tpm/`.
 | 0x81000001 | SSRK | Shared Storage Root Key (`tpm.ssrk.handle`) |
 | 0x81000002 | Platform SRK | Application key parent (`tpm.platform-srk.srk-handle`) |
 | 0x81020000 | IDevID | Device Identity Key |
-| 0x81000100+ | App Keys | Application keys |
-
-### Handle Ranges
-
-| Range | Purpose |
-|-------|---------|
-| 0x81000000-0x8100FFFF | Owner hierarchy persistent |
-| 0x81010000-0x8101FFFF | Endorsement hierarchy persistent |
-| 0x81020000-0x8102FFFF | Platform hierarchy persistent |
+| 0x81010102 | LDevID | Default handle of a Local Device ID, a child of the Platform SRK |
 
 ## Software TPM Configuration
 
@@ -347,13 +343,12 @@ The platform connects to the swtpm **server** (command) socket.
 # Create state directory
 mkdir -p /tmp/swtpm
 
-# Start swtpm (as build/docker/devcontainer/entrypoint.sh does)
-swtpm socket \
+# Start swtpm
+swtpm socket --tpm2 \
   --tpmstate dir=/tmp/swtpm \
   --server type=unixio,path=/tmp/swtpm/swtpm.sock \
   --ctrl type=unixio,path=/tmp/swtpm/swtpm.sock.ctrl \
-  --tpm2 \
-  --log level=3
+  --flags startup-clear,not-need-init
 ```
 
 ### QEMU Integration
@@ -378,10 +373,10 @@ qemu-system-x86_64 \
 
 | Issue | Cause | Solution |
 |-------|-------|----------|
-| "TPM not found" | No TPM device | Check /dev/tpmrm0 exists |
-| "Permission denied" | Insufficient permissions | Add user to tss group |
-| "TPM in lockout" | Too many auth failures | Wait or clear lockout |
-| "Handle exists" | Key already provisioned | Use `--overwrite` (seal, iak, idevid, ldevid) or a different handle |
+| The TPM is not found | No TPM device | Check /dev/tpmrm0 exists |
+| Permission denied on the device | Insufficient permissions | Add user to tss group |
+| The TPM is in lockout | Too many authorization failures | Wait for the lockout to end, or clear the TPM (erases all keys) |
+| `IAK already exists` | The daemon creates an IAK at start-up | Read it with `platformctl tpm iak info` |
 
 ### Verify TPM Access
 
@@ -396,13 +391,15 @@ groups $(whoami)
 sudo usermod -aG tss $(whoami)
 ```
 
-### Reset TPM Lockout
+### Clear the TPM
+
+Clearing erases every key and sealed object in the TPM.
 
 ```bash
-# Clear the TPM (requires owner authorization)
-platformctl tpm clear --owner-password <password> --confirm
+# Clear the TPM (requires the lockout authorization)
+platformctl tpm clear --owner-password <lockout-password> --confirm
 
-# Force UEFI clear (requires reboot)
+# Clear through the UEFI Physical Presence Interface (reboots)
 platformctl tpm clear --force --confirm
 ```
 
@@ -419,13 +416,10 @@ tpm:
   # Encrypt TPM command sessions
   encrypt-sessions: true
 
-  # Use TPM as entropy source
-  entropy: true
-
-  # PCR configuration - bind to Secure Boot and kernel
+  # PCR configuration
   platform-pcr: 23
   platform-pcr-bank: sha256
-  golden-pcrs: [0, 1, 2, 3, 7, 8, 9, 11]
+  golden-pcrs: [7, 9]
 
   # Platform SRK with platform policy
   platform-srk:
@@ -438,33 +432,13 @@ tpm:
 
 - Store EK and SRK as persistent keys
 - Use PCR policies for sealed objects
-- Rotate application keys periodically
-- Back up TPM-sealed recovery keys
 
 ### Access Control
 
 - Restrict /dev/tpmrm0 access via udev rules
 - Use hierarchy passwords
-- Implement lockout policies
-- Audit TPM operations
 
 ## Provisioning
-
-This section describes the provisioning approach used by the Trusted Platform.
-
-### Authorization Implementation
-
-The Trusted Platform uses the "less complex" implementation mentioned in Section 7.2.2 - Implementation Options - from the TCG TPM 2.0 Keys for Device Identity and Attestation specification.
-
-This approach provides a balance between security and operational complexity suitable for most deployments.
-
-### Alternative Implementations
-
-**Most Complex Implementation:**
-An enterprise may safely configure the TPM per the "most complex" implementation option using a Delegation Policy following provisioning. This can be done using the TSS command line tools.
-
-**Simplest Implementation:**
-The "simplest implementation" may also be safely implemented by the Platform Administrator or Owner following provisioning using the same TSS command line tools.
 
 ### Provisioning Steps
 
