@@ -22,7 +22,7 @@
     "received_prefixes": 118,
     "peers": [
       {
-        "address": "10.255.0.2",
+        "address": "198.18.255.2",
         "asn": 64512,
         "description": "POP",
         "state": "Established",
@@ -31,7 +31,7 @@
         "prefixes_sent": 2,
         "messages_received": 40,
         "messages_sent": 41,
-        "local_address": "10.255.0.1",
+        "local_address": "198.18.255.1",
         "remote_router_id": "203.0.113.1",
         "hold_time_seconds": 30,
         "families": [
@@ -100,7 +100,7 @@
       "state": "up",
       "local_ip": "198.51.100.4",
       "remote_ip": "192.0.2.100",
-      "tunnel_ip": "10.255.0.5/30",
+      "tunnel_ip": "198.18.255.5/30",
       "last_rekey": "0001-01-01T00:00:00Z"
     },
     {
@@ -112,7 +112,7 @@
       "bound": true,
       "local_ip": "198.51.100.4",
       "remote_ip": "198.51.100.100",
-      "tunnel_ip": "10.255.0.1/30",
+      "tunnel_ip": "198.18.255.1/30",
       "rx_bytes": 4096,
       "tx_bytes": 2048,
       "rx_packets": 32,

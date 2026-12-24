@@ -336,7 +336,8 @@ Precedence on the CLI: **flag > environment > built-in default.**
 
 | Path | Behavior |
 |---|---|
-| No `TLSProvider` on a Redfish/HTTPS connection | `BuildTLSConfig` returns system roots at TLS 1.2+ — which **fails** against a self-signed BMC. The doc comment names this "the correct secure default" |
+| No `TLSProvider` on a Redfish/HTTPS connection | `BuildTLSConfig` returns system roots at TLS 1.3 only — which **fails** against a self-signed BMC. The doc comment names this "the correct secure default" |
+| Management controller without TLS 1.3 | Every BMC connection offers TLS 1.3 only: the Redfish client and vendor probe, the Supermicro CGI certificate manager, discovery, every `platformctl bmc` verb (standalone and through platformd) and the capture dial. A controller that answers with TLS 1.2 or less is refused with `bmc.ErrTLS13Required`, which names its address and says it does not speak TLS 1.3; callers test for it with `errors.As`. No request is sent. Discovery counts the refusal as Redfish present and does not fall back to IPMI |
 | `certificate` set, `challenge != dns-01` | Config load fails. The node does not start with a BMC cert policy that cannot succeed |
 | `certificate` set without `key` (or the reverse) | Config load fails |
 | `backend` set with no `certificate`/`key` | Config load fails |
@@ -505,6 +506,18 @@ are in [api.md](api.md) §7.
 **BMC TLS private keys are never persisted.** They are generated fresh per
 issuance and shipped to the BMC. BMC *account* passwords do persist, for audit
 and rotation. Both rules are stated in `pkg/bmc/CLAUDE.md`.
+
+**Where a profile operation's account comes from.** The daemon turns a device
+profile into a `bmc.Config` in one place (`profileBMCConfig` in
+`pkg/api/daemon/bmc_profile_store.go`), used by every profile operation and by
+REST and gRPC enrollment and restore. It looks up the record named by the
+profile's BMC address in the store `App.BMCCredentialStore` builds from the
+secrets service. A record replaces the profile's `username` and `password`;
+`ErrCredentialsNotFound` keeps the profile's own account; any other store error
+fails the lookup with `ErrProfileLookup{ProfileID, Cause}` and never falls back
+to the profile's password. Neither error carries a password. With no App or no
+secrets service the store is nil and the profile's account is used. A BMC
+client already cached by `Service` keeps the account it was built with.
 
 Compatibility: `credentialRecord` is the on-disk contract for stored
 credentials; changing its field names breaks every stored credential.
