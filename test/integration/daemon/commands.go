@@ -41,9 +41,6 @@ type DaemonCommands interface {
 	// Service management
 	ListServices(ctx context.Context) (*ListServicesResult, error)
 	GetService(ctx context.Context, serviceName string) (*ServiceInfoResult, error)
-	StartService(ctx context.Context, serviceName string) (*ServiceActionResult, error)
-	StopService(ctx context.Context, serviceName string) (*ServiceActionResult, error)
-	RestartService(ctx context.Context, serviceName string) (*ServiceActionResult, error)
 
 	// Protocol listing
 	ListProtocols(ctx context.Context) (*ListProtocolsResult, error)
@@ -128,13 +125,6 @@ type ServiceInfoResult struct {
 }
 
 // ServiceActionResult contains the result of a service action.
-type ServiceActionResult struct {
-	Service string
-	Action  string
-	Success bool
-	Message string
-}
-
 // =============================================================================
 // Protocol Types
 // =============================================================================

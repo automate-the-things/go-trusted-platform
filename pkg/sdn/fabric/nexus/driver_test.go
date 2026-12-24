@@ -76,7 +76,7 @@ func testSwitchConfig() fabric.SwitchConfig {
 	return fabric.SwitchConfig{
 		ID:     "nexus-01",
 		Vendor: vendorName,
-		MgmtIP: "10.0.0.1",
+		MgmtIP: "198.51.100.1",
 	}
 }
 
@@ -344,7 +344,7 @@ func TestDriverRegistration(t *testing.T) {
 	cfg := fabric.SwitchConfig{
 		ID:     "test-sw",
 		Vendor: vendorName,
-		MgmtIP: "10.0.0.1",
+		MgmtIP: "198.51.100.1",
 	}
 	drv, err := fabric.DriverFor(cfg, testLogger())
 	if err != nil {
@@ -359,7 +359,7 @@ func TestDriverRegistration_UnknownVendor(t *testing.T) {
 	cfg := fabric.SwitchConfig{
 		ID:     "test-sw",
 		Vendor: "unknown-vendor",
-		MgmtIP: "10.0.0.1",
+		MgmtIP: "198.51.100.1",
 	}
 	_, err := fabric.DriverFor(cfg, testLogger())
 	if err == nil {

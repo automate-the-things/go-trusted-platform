@@ -1,0 +1,143 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/vpn.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print []*sdk/go/gen.VPNGatewayStatus
+print []*sdk/go/gen.VPNPeer
+print []*sdk/go/gen.VPNPosturePolicy
+print map literal in runDeletePosturePolicy
+print map literal in runRevokePeer
+print pkg/sdn/gateway/services/vpn.PostureReport
+print pkg/vpn/agent.State
+print sdk/go/gen.VPNPeer
+print sdk/go/gen.VPNPosturePolicy
+
+result []*sdk/go/gen.VPNGatewayStatus: array of sdk/go/gen.VPNGatewayStatus
+result []*sdk/go/gen.VPNPeer: array of sdk/go/gen.VPNPeer
+result []*sdk/go/gen.VPNPosturePolicy: array of sdk/go/gen.VPNPosturePolicy
+result map literal in runDeletePosturePolicy: {tenant_id string, name string, deleted string}
+result map literal in runRevokePeer: {tenant_id string, device_id string, revoked string}
+result pkg/sdn/gateway/services/vpn.PostureReport: pkg/sdn/gateway/services/vpn.PostureReport
+result pkg/vpn/agent.State: pkg/vpn/agent.State
+result sdk/go/gen.VPNPeer: sdk/go/gen.VPNPeer
+result sdk/go/gen.VPNPosturePolicy: sdk/go/gen.VPNPosturePolicy
+
+type pkg/sdn/gateway/services/vpn.EndpointWire
+  wireguard pkg/sdn/gateway/services/vpn.WireGuardEndpointWire omitempty
+  masque pkg/sdn/gateway/services/vpn.MASQUEEndpointWire omitempty
+
+type pkg/sdn/gateway/services/vpn.FDEPosture
+  root_encrypted bool
+
+type pkg/sdn/gateway/services/vpn.IMAPosture
+  available bool
+  enabled bool
+  policy_loaded bool
+  log_digest string omitempty
+
+type pkg/sdn/gateway/services/vpn.LeaseWire
+  id string
+  device_id string
+  tenant_id string
+  address string
+  zones array of string
+  data_plane string
+  issued_at_unix number
+  expires_at_unix number
+  renew_at_unix number
+  renewals number
+  verdict pkg/sdn/gateway/services/vpn.VerdictSummary
+  endpoint pkg/sdn/gateway/services/vpn.EndpointWire
+
+type pkg/sdn/gateway/services/vpn.MASQUEEndpointWire
+  template string
+  routes array of string
+
+type pkg/sdn/gateway/services/vpn.PostureReport
+  secure_boot pkg/sdn/gateway/services/vpn.SecureBootPosture
+  ima pkg/sdn/gateway/services/vpn.IMAPosture
+  fde pkg/sdn/gateway/services/vpn.FDEPosture
+  agent_version string
+  os_release string
+  kernel_release string
+  collected_at string(time)
+
+type pkg/sdn/gateway/services/vpn.SecureBootPosture
+  enabled bool
+  setup_mode bool
+  available bool
+
+type pkg/sdn/gateway/services/vpn.VerdictSummary
+  passed bool
+  cryptographic bool
+  profile_id number
+
+type pkg/sdn/gateway/services/vpn.WireGuardEndpointWire
+  public_key string(base64)
+  endpoint string
+  routes array of string
+
+type pkg/vpn/agent.Session
+  interface string
+
+type pkg/vpn/agent.State
+  gateway string
+  lease pkg/sdn/gateway/services/vpn.LeaseWire
+  session pkg/vpn/agent.Session
+  factor string omitempty
+  connected_at string(time)
+
+type sdk/go/gen.VPNDurationHistogram
+  count number omitempty
+  sum_seconds number omitempty
+  buckets array of sdk/go/gen.VPNHistogramBucket omitempty
+
+type sdk/go/gen.VPNGatewayStatus
+  gateway_id string omitempty
+  reported_at_unix number omitempty
+  reporting bool omitempty
+  running bool omitempty
+  admissions number omitempty
+  refusals number omitempty
+  last_refusal string omitempty
+  enrolled_peers number omitempty
+  leases_by_data_plane object of number omitempty
+  leases array of sdk/go/gen.VPNLease omitempty
+  posture_policy_errors array of string omitempty
+  rejected_peers array of sdk/go/gen.VPNRejectedPeer omitempty
+  revocations object of number omitempty
+  posture_violations object of number omitempty
+  reattest sdk/go/gen.VPNDurationHistogram omitempty
+
+type sdk/go/gen.VPNHistogramBucket
+  upper_bound_seconds number omitempty
+  count number omitempty
+
+type sdk/go/gen.VPNLease
+  id string omitempty
+  tenant_id string omitempty
+  device_id string omitempty
+  address string omitempty
+  data_plane string omitempty
+  zones array of string omitempty
+  issued_at_unix number omitempty
+  expires_at_unix number omitempty
+  renewals number omitempty
+
+type sdk/go/gen.VPNPeer
+  tenant_id string omitempty
+  device_id string omitempty
+  zones array of string omitempty
+  enrolled_at_unix number omitempty
+
+type sdk/go/gen.VPNPosturePolicy
+  tenant_id string omitempty
+  name string omitempty
+  module string omitempty
+  updated_at_unix number omitempty
+
+type sdk/go/gen.VPNRejectedPeer
+  tenant_id string omitempty
+  device_id string omitempty
+  reason string omitempty

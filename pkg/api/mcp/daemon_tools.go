@@ -55,52 +55,25 @@ func (r *ToolRegistry) registerDaemonTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_daemon_list_services",
-		Description: "List all managed services",
+		Description: "List the managed services, optionally only those of the given types and statuses",
 		InputSchema: map[string]interface{}{
-			"type":       "object",
-			"properties": map[string]interface{}{},
+			"type": "object",
+			"properties": map[string]interface{}{
+				"types": map[string]interface{}{
+					"type": "array", "items": map[string]interface{}{"type": "string"},
+					"description": "Service names to list (tpm, sdn, compute, dns, acme, webservice, attestation); empty lists every type",
+				},
+				"statuses": map[string]interface{}{
+					"type": "array", "items": map[string]interface{}{"type": "string"},
+					"description": "Statuses to list (stopped, starting, running, stopping, error); empty lists every status",
+				},
+			},
 		},
 	})
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_daemon_get_service",
 		Description: "Get status of a specific service",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"name": map[string]interface{}{"type": "string", "description": "Service name"},
-			},
-			"required": []string{"name"},
-		},
-	})
-
-	r.addTool(mcpwire.ToolDefinition{
-		Name:        "platform_daemon_start_service",
-		Description: "Start a managed service",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"name": map[string]interface{}{"type": "string", "description": "Service name"},
-			},
-			"required": []string{"name"},
-		},
-	})
-
-	r.addTool(mcpwire.ToolDefinition{
-		Name:        "platform_daemon_stop_service",
-		Description: "Stop a managed service",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"name": map[string]interface{}{"type": "string", "description": "Service name"},
-			},
-			"required": []string{"name"},
-		},
-	})
-
-	r.addTool(mcpwire.ToolDefinition{
-		Name:        "platform_daemon_restart_service",
-		Description: "Restart a managed service",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -160,11 +133,105 @@ func (r *ToolRegistry) executeDaemonVersion(ctx context.Context, args map[string
 
 // executeDaemonListServices lists all managed services.
 func (r *ToolRegistry) executeDaemonListServices(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	result, err := r.service.DaemonListServices(ctx)
+	types, err := daemonListFilterArg(args, "types")
+	if err != nil {
+		return nil, err
+	}
+	statuses, err := daemonListFilterArg(args, "statuses")
+	if err != nil {
+		return nil, err
+	}
+	var result interface{}
+	if len(types) == 0 && len(statuses) == 0 {
+		result, err = r.service.DaemonListServices(ctx)
+	} else if filterer, ok := r.service.(daemonServiceListFilterer); ok {
+		result, err = filterer.DaemonListServicesFiltered(ctx, types, statuses)
+	} else {
+		// A provider that cannot filter refuses the filter rather than
+		// listing every service.
+		return nil, errDaemonListFilterUnsupported{}
+	}
 	if err != nil {
 		return nil, &mcpwire.WrappedError{Msg: "daemon list services", Err: err}
 	}
 	return marshalResult(result)
+}
+
+// errDaemonListFilterArg is a list_services `types` or `statuses` argument
+// that is not an array of non-empty strings. It is refused as
+// InvalidArgument rather than dropped, so a malformed filter never widens
+// the list to every service.
+// daemonServiceListFilterer is the optional ServiceProvider extension that
+// serves a filtered list_services. ServiceProvider keeps
+// DaemonListServices(ctx), so a provider written before the filter still
+// implements it; one that does not implement this interface answers a
+// filtered call errDaemonListFilterUnsupported (#3463).
+type daemonServiceListFilterer interface {
+	// DaemonListServicesFiltered lists the managed services of the given
+	// service names ("tpm") and lower-case status names ("running"); an
+	// empty filter lists every type or status.
+	DaemonListServicesFiltered(ctx context.Context, types, statuses []string) (interface{}, error)
+}
+
+// errDaemonListFilterUnsupported is a filtered list_services call to a
+// provider that cannot filter. It is refused as Unimplemented rather than
+// answered with every service.
+type errDaemonListFilterUnsupported struct{}
+
+// Error implements the error interface.
+func (errDaemonListFilterUnsupported) Error() string {
+	return "list services: this service provider cannot filter by types or statuses"
+}
+
+// GRPCStatus classifies the error as Unimplemented.
+func (e errDaemonListFilterUnsupported) GRPCStatus() *status.Status {
+	return status.New(codes.Unimplemented, e.Error())
+}
+
+type errDaemonListFilterArg struct {
+	key string
+}
+
+// Error implements the error interface.
+func (e errDaemonListFilterArg) Error() string {
+	return "list services: " + e.key + " must be an array of non-empty strings"
+}
+
+// GRPCStatus classifies the error as InvalidArgument.
+func (e errDaemonListFilterArg) GRPCStatus() *status.Status {
+	return status.New(codes.InvalidArgument, e.Error())
+}
+
+// daemonListFilterArg reads a list_services filter argument. An absent
+// argument is no filter; anything other than an array of non-empty strings,
+// a present null included (the schema says array), is
+// errDaemonListFilterArg (#3463).
+func daemonListFilterArg(args map[string]interface{}, key string) ([]string, error) {
+	raw, ok := args[key]
+	if !ok {
+		return nil, nil
+	}
+	var items []interface{}
+	switch v := raw.(type) {
+	case []string:
+		items = make([]interface{}, len(v))
+		for i, s := range v {
+			items[i] = s
+		}
+	case []interface{}:
+		items = v
+	default:
+		return nil, errDaemonListFilterArg{key: key}
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok || s == "" {
+			return nil, errDaemonListFilterArg{key: key}
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 // executeDaemonGetService returns the status of a specific service.
@@ -176,45 +243,6 @@ func (r *ToolRegistry) executeDaemonGetService(ctx context.Context, args map[str
 	result, err := r.service.DaemonGetService(ctx, name)
 	if err != nil {
 		return nil, &mcpwire.WrappedError{Msg: "daemon get service", Err: err}
-	}
-	return marshalResult(result)
-}
-
-// executeDaemonStartService starts a managed service.
-func (r *ToolRegistry) executeDaemonStartService(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	name := getString(args, "name")
-	if name == "" {
-		return nil, ErrDaemonServiceNameRequired{}
-	}
-	result, err := r.service.DaemonStartService(ctx, name)
-	if err != nil {
-		return nil, &mcpwire.WrappedError{Msg: "daemon start service", Err: err}
-	}
-	return marshalResult(result)
-}
-
-// executeDaemonStopService stops a managed service.
-func (r *ToolRegistry) executeDaemonStopService(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	name := getString(args, "name")
-	if name == "" {
-		return nil, ErrDaemonServiceNameRequired{}
-	}
-	result, err := r.service.DaemonStopService(ctx, name)
-	if err != nil {
-		return nil, &mcpwire.WrappedError{Msg: "daemon stop service", Err: err}
-	}
-	return marshalResult(result)
-}
-
-// executeDaemonRestartService restarts a managed service.
-func (r *ToolRegistry) executeDaemonRestartService(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	name := getString(args, "name")
-	if name == "" {
-		return nil, ErrDaemonServiceNameRequired{}
-	}
-	result, err := r.service.DaemonRestartService(ctx, name)
-	if err != nil {
-		return nil, &mcpwire.WrappedError{Msg: "daemon restart service", Err: err}
 	}
 	return marshalResult(result)
 }

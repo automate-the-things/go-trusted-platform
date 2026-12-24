@@ -136,12 +136,12 @@ func newLBGatewayService() (*GatewayService, *fakeGatewayLB) {
 // testVIPProto builds a valid proto VIP config.
 func testVIPProto() *platformv1.VIPConfig {
 	return &platformv1.VIPConfig{
-		Address:  "10.100.0.10",
+		Address:  "198.19.100.10",
 		Port:     443,
 		Protocol: "tcp",
 		Backends: []*platformv1.VIPBackend{
-			{Address: "10.0.1.5", Port: 8443, Weight: 2},
-			{Address: "10.0.1.6", Port: 8443},
+			{Address: "198.18.1.5", Port: 8443, Weight: 2},
+			{Address: "198.18.1.6", Port: 8443},
 		},
 	}
 }
@@ -169,7 +169,7 @@ func TestGRPCAddVIP(t *testing.T) {
 	if !resp.GetStatus().GetSuccess() {
 		t.Error("Success = false")
 	}
-	if resp.GetVip().GetVip().GetAddress() != "10.100.0.10" {
+	if resp.GetVip().GetVip().GetAddress() != "198.19.100.10" {
 		t.Errorf("vip = %+v", resp.GetVip())
 	}
 	if len(lb.vips) != 1 {
@@ -227,7 +227,7 @@ func TestGRPCRemoveVIP(t *testing.T) {
 		t.Fatalf("AddVIP: %v", err)
 	}
 	resp, err := svc.RemoveVIP(ctx, &platformv1.RemoveVIPRequest{
-		Protocol: "tcp", Address: "10.100.0.10", Port: 443,
+		Protocol: "tcp", Address: "198.19.100.10", Port: 443,
 	})
 	if err != nil {
 		t.Fatalf("RemoveVIP: %v", err)
@@ -237,7 +237,7 @@ func TestGRPCRemoveVIP(t *testing.T) {
 	}
 
 	_, err = svc.RemoveVIP(ctx, &platformv1.RemoveVIPRequest{
-		Protocol: "tcp", Address: "10.100.0.10", Port: 443,
+		Protocol: "tcp", Address: "198.19.100.10", Port: 443,
 	})
 	wantCode(t, err, codes.NotFound)
 
@@ -254,7 +254,7 @@ func TestGRPCGetVIPAndList(t *testing.T) {
 	}
 
 	get, err := svc.GetVIP(ctx, &platformv1.GetVIPRequest{
-		Protocol: "tcp", Address: "10.100.0.10", Port: 443,
+		Protocol: "tcp", Address: "198.19.100.10", Port: 443,
 	})
 	if err != nil {
 		t.Fatalf("GetVIP: %v", err)
@@ -275,7 +275,7 @@ func TestGRPCGetVIPAndList(t *testing.T) {
 	}
 
 	_, err = svc.GetVIP(ctx, &platformv1.GetVIPRequest{
-		Protocol: "tcp", Address: "10.9.9.9", Port: 1,
+		Protocol: "tcp", Address: "198.19.99.9", Port: 1,
 	})
 	wantCode(t, err, codes.NotFound)
 }
@@ -289,8 +289,8 @@ func TestGRPCSetVIPBackends(t *testing.T) {
 	}
 
 	resp, err := svc.SetVIPBackends(ctx, &platformv1.SetVIPBackendsRequest{
-		Protocol: "tcp", Address: "10.100.0.10", Port: 443,
-		Backends: []*platformv1.VIPBackend{{Address: "10.0.1.9", Port: 9000, Weight: 3}},
+		Protocol: "tcp", Address: "198.19.100.10", Port: 443,
+		Backends: []*platformv1.VIPBackend{{Address: "198.18.1.9", Port: 9000, Weight: 3}},
 	})
 	if err != nil {
 		t.Fatalf("SetVIPBackends: %v", err)
@@ -300,14 +300,14 @@ func TestGRPCSetVIPBackends(t *testing.T) {
 	}
 
 	_, err = svc.SetVIPBackends(ctx, &platformv1.SetVIPBackendsRequest{
-		Protocol: "tcp", Address: "10.100.0.10", Port: 443,
+		Protocol: "tcp", Address: "198.19.100.10", Port: 443,
 		Backends: []*platformv1.VIPBackend{{Address: "bogus", Port: 9000}},
 	})
 	wantCode(t, err, codes.InvalidArgument)
 
 	_, err = svc.SetVIPBackends(ctx, &platformv1.SetVIPBackendsRequest{
-		Protocol: "tcp", Address: "10.9.9.9", Port: 1,
-		Backends: []*platformv1.VIPBackend{{Address: "10.0.1.9", Port: 9000}},
+		Protocol: "tcp", Address: "198.19.99.9", Port: 1,
+		Backends: []*platformv1.VIPBackend{{Address: "198.18.1.9", Port: 9000}},
 	})
 	wantCode(t, err, codes.NotFound)
 }

@@ -1,6 +1,6 @@
 # Platform Tenancy — API
 
-> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -16,10 +16,14 @@ over a Unix domain socket**, so gRPC and Unix share a column.
 
 gRPC: `TenantService`, 20 RPCs (`pkg/api/grpc/proto/tenant.proto`).
 REST: base path `/api/v1/tenants` (`pkg/webservice/v1/rest/tenant/router.go`).
-QUIC: tenant management opcodes in the `0xDB`–`0xEB` range, plus a **tenant
-barrier category opcode `0x9E`** that multiplexes the per-tenant barrier
-sub-operations.
-MCP: 20 tools in two naming families — see §5.
+QUIC: 15 tenant opcodes in the `0xDB`–`0xEB` range
+(`sdk/go/wire/quicwire/protocol.go`), and five sub-operations under the
+**tenant barrier category opcode `0x9E`** (`OpTenantBarrierCategory`): the
+per-tenant barrier and the owner invitation. `0xE7` and `0xE8` are
+reserved and answer `StatusNotImplemented`.
+MCP: 20 tools in two naming families — see §5. Arguments and results are in §11.
+
+The daemon has a second REST server with its own tenant routes; §7 lists them.
 
 ---
 
@@ -27,21 +31,31 @@ MCP: 20 tools in two naming families — see §5.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| List tenants | `GET /api/v1/tenants` | `ListTenants` | `0xDB`–`0xEB` range | `tenant_list` | ✅ |
-| Create tenant | `POST /api/v1/tenants` | `CreateTenant` | as above | `tenant_create` | ✅ |
-| Get tenant | `GET /api/v1/tenants/{id}` | `GetTenant` | as above | `tenant_get` | ✅ |
-| Get tenant by name | `GET /api/v1/tenants/by-name/{name}` | `GetTenantByName` | as above | `tenant_get_by_name` | ✅ |
-| Update tenant | `PUT /api/v1/tenants/{id}` | `UpdateTenant` | as above | `tenant_update` | ✅ |
-| Delete tenant | `DELETE /api/v1/tenants/{id}` | `DeleteTenant` | as above | `tenant_delete` | ✅ |
-| Suspend tenant | `POST /api/v1/tenants/{id}/suspend` | `SuspendTenant` | as above | `tenant_suspend` | ✅ |
-| Resume tenant | `POST /api/v1/tenants/{id}/resume` | `ResumeTenant` | as above | `tenant_resume` | ✅ |
-| Sync tenants | `POST /api/v1/tenants/sync` | `Sync` | as above | `tenant_sync` | ✅ |
-| Create initial admin invitation | `POST /api/v1/tenants/{id}/initial-admin-invitation` | `CreateInitialAdminInvitation` | not carried yet (opcode allocation pending) | `tenant_create_initial_admin_invitation` | ✅ |
+| List tenants | `GET /api/v1/tenants` | `ListTenants` | `0xDB` | `tenant_list` | ✅ |
+| Create tenant | `POST /api/v1/tenants` | `CreateTenant` | `0xDE` | `tenant_create` | ✅ |
+| Get tenant | `GET /api/v1/tenants/{id}` | `GetTenant` | `0xDC` | `tenant_get` | ✅ |
+| Get tenant by name | `GET /api/v1/tenants/by-name/{name}` | `GetTenantByName` | `0xDD` | `tenant_get_by_name` | ✅ |
+| Update tenant | `PUT /api/v1/tenants/{id}` | `UpdateTenant` | `0xDF` | `tenant_update` | ✅ |
+| Delete tenant | `DELETE /api/v1/tenants/{id}` | `DeleteTenant` | `0xE0` | `tenant_delete` | ✅ |
+| Suspend tenant | `POST /api/v1/tenants/{id}/suspend` | `SuspendTenant` | `0xE1` | `tenant_suspend` | ✅ |
+| Resume tenant | `POST /api/v1/tenants/{id}/resume` | `ResumeTenant` | `0xE2` | `tenant_resume` | ✅ |
+| Sync tenants | `POST /api/v1/tenants/sync` | `Sync` | `0xE9` | `tenant_sync` | ✅ |
+| Create initial admin invitation | `POST /api/v1/tenants/{id}/initial-admin-invitation` | `CreateInitialAdminInvitation` | `0x9E` sub `0x05` (tenant barrier category) | `tenant_create_initial_admin_invitation` | ✅ |
 
 `CreateInitialAdminInvitation` is system-tenant only: an admin of any other
 tenant, its own tenant included, gets 403. It is how a new tenant gets its
 first owner: the system tenant mints the owner invitation for `{id}`, and the
-invitee who redeems it becomes the tenant's initial admin.
+invitee who redeems it becomes the tenant's initial admin. The CLI verb is
+`platformctl tenant invite-owner <tenant-name> --email <address>`
+([cli.md](cli.md) §2).
+
+The server records the caller's IAM user as the inviter and asks the IAM
+decision point whether that user holds `tenant:write`; without it the call is
+`PermissionDenied`. A caller with no IAM user — the Unix-socket operator,
+admitted with no identity — passes the system-tenant rule and is then refused
+with `FailedPrecondition`, since there is no user to record. A tenant that has
+an owner is `AlreadyExists`. Inviting again before the invitation is redeemed
+replaces it.
 
 `by-name` is a separate route because tenant IDs and tenant names are different
 keys; `{id}` will not match a name.
@@ -52,16 +66,16 @@ keys; `{id}` will not match a name.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Get quotas | `GET /api/v1/tenants/{id}/quotas` | `GetQuotas` | `0xDB`–`0xEB` | `tenant_get_quotas` | ✅ |
-| Update quotas | `PUT /api/v1/tenants/{id}/quotas` | `UpdateQuotas` | as above | `tenant_update_quotas` | ✅ |
-| Get usage | `GET /api/v1/tenants/{id}/usage` | `GetUsage` | as above | `tenant_get_usage` | ✅ |
-| Check quota | `POST /api/v1/tenants/{id}/quota-check` | `CheckQuota` | as above | `tenant_check_quota` | ✅ |
+| Get quotas | `GET /api/v1/tenants/{id}/quotas` | `GetQuotas` | `0xE3` | `tenant_get_quotas` | ✅ |
+| Update quotas | `PUT /api/v1/tenants/{id}/quotas` | `UpdateQuotas` | `0xE4` | `tenant_update_quotas` | ✅ |
+| Get usage | `GET /api/v1/tenants/{id}/usage` | `GetUsage` | `0xE5` | `tenant_get_usage` | ✅ |
+| Check quota | `POST /api/v1/tenants/{id}/quota-check` | `CheckQuota` | `0xE6` | `tenant_check_quota` | ✅ |
 
 `quota-check` is a `POST` because it carries a prospective allocation in the
 body: it answers "would this fit", not "what is the current usage". That is
 `usage`.
 
-**An update changes limits, never usage (#304).** `UpdateQuotas` starts from
+**An update changes limits, never usage.** `UpdateQuotas` starts from
 the tenant's current quotas and overwrites only the sections the request
 carries; a section left out keeps its limits. The manager takes only limits
 from any request, so the usage counters survive every update. The gRPC
@@ -69,44 +83,36 @@ from any request, so the usage counters survive every update. The gRPC
 the stored `MaxDiskGB`, and only the daemon REST server
 (`pkg/api/rest/tenant_handlers.go`, `max_disk_gb`) sets it.
 
+**A create replaces whole sections.** A quota section the `CreateTenant`
+request carries replaces the whole default section, so a limit left out of it is
+`0`, no capacity. A section left out gets the defaults
+([engineering.md](engineering.md) §9).
+
+**platformd tracks no usage.** It runs without a usage tracker and without a
+quota enforcer ([engineering.md](engineering.md) §9): `GetUsage` reports zero
+for every resource, `CheckQuota` compares the amount with the limit alone and
+refuses `volumes` with `InvalidArgument`, and `Sync` has nothing to do.
+
 ---
 
 ## 4. Key material
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Rotate tenant DEK | `POST /api/v1/tenants/{id}/dek/rotate` | `RotateTenantDEK` | `0xDB`–`0xEB` | `tenant_rotate_dek` | ✅ |
-| Tenant DEK status | `GET /api/v1/tenants/{id}/dek` | `GetTenantDEKStatus` | as above | `tenant_get_dek_status` | ✅ |
+| Rotate tenant DEK | `POST /api/v1/tenants/{id}/dek/rotate` | `RotateTenantDEK` | `0xEA` | `tenant_rotate_dek` | ✅ |
+| Tenant DEK status | `GET /api/v1/tenants/{id}/dek` | `GetTenantDEKStatus` | `0xEB` | `tenant_get_dek_status` | ✅ |
 
 The rotate body is optional: `{"background": true}` asks for a background
 rotation, the same `background` field the gRPC `RotateTenantDEKRequest`
 carries, and an empty body rotates in the foreground. The tenant always comes
-from the path (#304).
+from the path.
 
-**On platformd both calls fail today.** The daemon builds the tenant manager
-with `EnableDEKIsolation` off ([configuration.md](configuration.md)), and the
-manager then refuses both with `ErrInvalidRequest` *"DEK isolation is not
-enabled"*, which gRPC returns as `InvalidArgument` (`toGRPCError`,
+**On platformd both calls fail.** The daemon builds the tenant manager with
+`EnableDEKIsolation` off ([engineering.md](engineering.md) §9), and the manager
+then refuses both with `ErrInvalidRequest` *"DEK isolation is not enabled"*,
+which gRPC returns as `InvalidArgument` (`toGRPCError`,
 `pkg/api/daemon/tenant_grpc_server.go`) and QUIC and MCP pass through. The ✅ marks
 mean the route exists, not that it succeeds on platformd.
-
-QUIC opcodes: rotate `0xEA` (`OpTenantRotateDEK`), status `0xEB`
-(`OpTenantGetDEKStatus`). The §2–3 operations, which do not follow the table order:
-List `0xDB`, Get `0xDC`, GetByName `0xDD`, Create `0xDE`, Update `0xDF`,
-Delete `0xE0`, Suspend `0xE1`, Resume `0xE2`, GetQuotas `0xE3`,
-UpdateQuotas `0xE4`, GetUsage `0xE5`, CheckQuota `0xE6` and Sync `0xE9`
-(`sdk/go/wire/quicwire/protocol.go`).
-
-**Retired by #708.** The per-tenant VLAN range and OVS bridge are gone, and
-with them `ValidateVLAN` / `GetBridgeName` on every transport: the REST routes
-`POST /api/v1/tenants/{id}/vlan/validate` and `GET /api/v1/tenants/{id}/bridge`
-(and their `validate-vlan` / `bridge` twins on the daemon REST server), the
-gRPC methods, the MCP tools `tenant_validate_vlan` and `tenant_get_bridge`, and
-QUIC opcodes `0xE7` and `0xE8`, which stay reserved and answer
-`StatusNotImplemented`. `Tenant` no longer carries `ovs_bridge`, `vlan_start`
-or `vlan_end` (proto fields 5–7 reserved), and `CreateTenantRequest` no longer
-takes `vlan_range_start` / `vlan_range_end` (fields 3–4 reserved). A tenant's
-network identity becomes a VRF ([architecture.md](architecture.md)).
 
 ---
 
@@ -114,27 +120,31 @@ network identity becomes a VRF ([architecture.md](architecture.md)).
 
 QUIC reaches these through the **tenant barrier category opcode `0x9E`**, which
 multiplexes the per-tenant barrier sub-operations
-(`pkg/api/daemon/quic_service.go:748`). The barrier model — lifecycle, seal
+(`handleTenantBarrierCategory`, `pkg/api/daemon/quic_tenant.go`). The barrier model — lifecycle, seal
 strategies, and how a tenant barrier differs from the platform barrier — is in
 [`docs/barrier/`](../barrier/architecture.md#two-barriers).
 
 | Capability | REST | gRPC / Unix | QUIC (under `0x9E`) | MCP | Embedded |
 |---|---|---|---|---|---|
-| Init barrier | `POST /api/v1/tenants/{id}/barrier/init` | `InitTenantBarrier` | ✅ | `platform_tenant_barrier_init` | ✅ |
-| Unseal barrier | `POST /api/v1/tenants/{id}/barrier/unseal` | `UnsealTenantBarrier` | ✅ | `platform_tenant_barrier_unseal` | ✅ |
-| Seal barrier | `POST /api/v1/tenants/{id}/barrier/seal` | `SealTenantBarrier` | ✅ | `platform_tenant_barrier_seal` | ✅ |
-| Barrier status | `GET /api/v1/tenants/{id}/barrier` (daemon REST server: `.../barrier/status`) | `GetTenantBarrierStatus` | ✅ | `platform_tenant_barrier_status` | ✅ |
+| Init barrier | `POST /api/v1/tenants/{id}/barrier/init` | `InitTenantBarrier` | sub `0x01` | `platform_tenant_barrier_init` | ✅ |
+| Unseal barrier | `POST /api/v1/tenants/{id}/barrier/unseal` | `UnsealTenantBarrier` | sub `0x02` | `platform_tenant_barrier_unseal` | ✅ |
+| Seal barrier | `POST /api/v1/tenants/{id}/barrier/seal` | `SealTenantBarrier` | sub `0x03` | `platform_tenant_barrier_seal` | ✅ |
+| Barrier status | `GET /api/v1/tenants/{id}/barrier` (daemon REST server: `.../barrier/status`) | `GetTenantBarrierStatus` | sub `0x04` | `platform_tenant_barrier_status` | ✅ |
 
-**The MCP naming is inconsistent within this one feature.** Fifteen tools use
-a bare `tenant_*` prefix; the four barrier tools use `platform_tenant_barrier_*`.
-Both conventions exist repo-wide — 119 of the 447 declared tool names carry the
-`platform_` prefix and 328 do not (counted before the other #708 changes) — but tenancy is where the split lands inside a
-single capability. A client enumerating `tenant_*` will not find the barrier
-tools.
+**The MCP names have two prefixes.** Sixteen tools use `tenant_*`; the four
+barrier tools use `platform_tenant_barrier_*`. A client that enumerates
+`tenant_*` does not find the barrier tools.
 
-**Barrier operations may be unsupported.** `ErrBarrierNotSupported` exists
-because per-tenant barriers are not available in every configuration. Handle the
-capability being absent; do not assume a barrier.
+**On platformd all four calls fail.** The daemon configures no tenant barrier
+client, so init and unseal are refused with `InvalidArgument` (*"tenant barrier
+client is not configured"*), and seal and status fail with
+`ErrBarrierNotSupported` (§8). Handle the capability being absent; do not assume
+a barrier.
+
+`InitTenantBarrier` refuses a non-zero `threshold` or `shares` with
+`InvalidArgument` (`ErrTenantBarrierShamirUnsupported`): the barrier is
+initialized with the deterministic init credential and returns no shares.
+`UnsealTenantBarrier` refuses an empty key.
 
 ---
 
@@ -159,9 +169,7 @@ groups, roles, policies and applications to a tenant. Creating a tenant at
 `POST /api/v1/tenants`, which creates the platform tenant with its quotas, DEK
 and per-tenant barrier.
 
-**Two routes create something called a tenant.** Which is authoritative, and
-whether the IAM tree should defer to the platform one, is raised as an owner
-question in the migration report. See [`docs/iam/`](../iam/).
+See [`docs/iam/`](../iam/).
 
 ---
 
@@ -177,14 +185,14 @@ Both catalogs are **default-deny**
 | Permission | RPCs |
 |---|---|
 | `tenant:read` | `GetTenant`, `GetTenantByName`, `ListTenants`, `GetQuotas`, `CheckQuota`, `GetUsage`, `GetTenantBarrierStatus`, `GetTenantDEKStatus` |
-| `tenant:write` | `CreateTenant`, `UpdateTenant`, `UpdateQuotas`, `SuspendTenant`, `ResumeTenant`, `Sync`, `InitTenantBarrier`, `SealTenantBarrier`, `UnsealTenantBarrier`, `RotateTenantDEK` |
+| `tenant:write` | `CreateTenant`, `UpdateTenant`, `UpdateQuotas`, `SuspendTenant`, `ResumeTenant`, `Sync`, `CreateInitialAdminInvitation`, `InitTenantBarrier`, `SealTenantBarrier`, `UnsealTenantBarrier`, `RotateTenantDEK` |
 | `tenant:delete` | `DeleteTenant` |
 
 The barrier and DEK calls are key-custody operations, so `tenant:write` is the
 grant to guard.
 
-**MCP carries the same scopes (#304).** Each tenant tool requires the scope of
-its `TenantService` method (`toolPermissionCatalog`, `pkg/api/mcp/authz.go`):
+**MCP carries the same scopes.** Each tenant tool requires the scope of its
+`TenantService` method (`platformToolTable`, `pkg/api/mcp/tool_permissions.go`):
 
 | Permission | Tools |
 |---|---|
@@ -198,7 +206,7 @@ refuses a caller whose token carried no tenant binding — the legacy
 bool-validation auth path — with `PermissionDenied`
 (`ErrTenantCallerUnbound`), before the server is reached.
 
-### The tenant binding (#304)
+### The tenant binding
 
 The scope is necessary, not sufficient. `TenantService` keeps a tenant-bound
 caller to its own tenant (`pkg/api/daemon/tenant_grpc_authz.go`), on gRPC, QUIC
@@ -207,10 +215,10 @@ and MCP alike — the rule the REST guards apply:
 | Request | Admitted | Otherwise |
 |---|---|---|
 | names a tenant (get, update, delete, quotas, usage, suspend, resume, DEK, barrier) | the caller's own tenant, or the system tenant | `PermissionDenied`, `ErrTenantForbidden` |
-| acts across tenants (`ListTenants`, `CreateTenant`, `Sync`) | the system tenant | `PermissionDenied`, `ErrTenantSystemOnly` |
+| acts across tenants (`ListTenants`, `CreateTenant`, `Sync`), or mints a tenant's owner invitation (`CreateInitialAdminInvitation`) | the system tenant | `PermissionDenied`, `ErrTenantSystemOnly` |
 | looks a tenant up by name (`GetTenantByName`) | the caller's own tenant, or the system tenant for any name | `PermissionDenied`, `tenant.ErrNameLookupDenied` |
 
-**Lookup by name resolves first, then decides (#304).** The CLI is
+**Lookup by name resolves first, then decides.** The CLI is
 name-keyed, so every verb starts with `GetTenantByName`; a tenant acting on
 itself must be able to resolve its own name. The server resolves the name, then
 applies one rule, `tenant.AuthorizeNameLookup` (`pkg/tenant/access.go`), to the
@@ -229,11 +237,11 @@ resolves the name through `TenantGRPCServer.GetTenantByName`, and calls
 `tenant.AuthorizeNameLookup`. A tenant resolves its own name; the system
 tenant resolves any name without the extra lookup. Another tenant's name and an
 unknown name both get `403` with the `tenant.ErrNameLookupDenied` message, so
-the two answers are identical. The shared server check never reads the REST
-session: behind the guard, the REST caller reads as unbound to
-`TenantGRPCServer`. This guard and `tenant.AuthorizeNameLookup` are the
-platform's own tenant-scope check, which moves to go-qrdb under the IAM
-clean-up row for tenant scope in [SPEC.md §Interfaces](../SPEC.md#interfaces).
+the two answers are identical. Behind the guard, `TenantGRPCServer` reads the
+caller's tenant from the REST token or session (`callerTenant`,
+`pkg/api/daemon/iam_tenant_authz.go`) and applies its own check too. This guard and `tenant.AuthorizeNameLookup` are the
+platform's own tenant-scope check; [SPEC.md §Interfaces](../SPEC.md#interfaces)
+has the row on tenant scope.
 
 The SDK REST transport (`sdk/go/transport/rest/adapter.go`) carries
 `GetTenantByName`, `GetQuotas`, `UpdateQuotas` and `GetUsage` on the routes in
@@ -255,16 +263,13 @@ current limit, so MCP cannot lower a limit to 0.
 The caller's tenant is the token's `tenant_id` claim, or the mTLS certificate.
 The system tenant is the platform's operating tenant (`App.TenantID`); with none
 set, no tenant-bound caller acts across tenants. A caller with no tenant-bound
-identity — the Unix-socket operator, or a daemon run with `SkipIAMValidation` —
-is served. The check runs after `tenant_id` is validated and before the manager
+identity is served only with Unix peer credentials of root or of the daemon's own
+user (`admitUnboundCaller`): the Unix-socket operator and the embedded host. Any
+other caller with none, on a daemon run with `SkipIAMValidation` included, is
+`PermissionDenied`. The check runs after `tenant_id` is validated and before the manager
 is called, so a refused request touches no DEK and no barrier.
 
-`InitTenantBarrier` refuses a non-zero `threshold` or `shares` with
-`InvalidArgument` (`ErrTenantBarrierShamirUnsupported`). The barrier is
-initialized with the deterministic init credential and returns no shares, so a
-Shamir request was previously ignored while the call reported success.
-
-### QUIC requires the tenant scopes (#767)
+### QUIC requires the tenant scopes
 
 The QUIC guard authorizes every frame against
 `pkg/api/quic/opcode_permissions.go` before dispatch
@@ -274,30 +279,33 @@ The QUIC guard authorizes every frame against
 | Action | Opcodes |
 |---|---|
 | `tenant:read` | `OpTenantList`, `OpTenantGet`, `OpTenantGetByName`, `OpTenantGetQuotas`, `OpTenantGetUsage`, `OpTenantCheckQuota`, `OpTenantGetDEKStatus`; barrier category `0x9E` sub `TenantBarrierSubStatus` |
-| `tenant:write` | `OpTenantCreate`, `OpTenantUpdate`, `OpTenantSuspend`, `OpTenantResume`, `OpTenantUpdateQuotas`, `OpTenantSync`, `OpTenantRotateDEK`; barrier subs `Init`, `Unseal`, `Seal` |
+| `tenant:write` | `OpTenantCreate`, `OpTenantUpdate`, `OpTenantSuspend`, `OpTenantResume`, `OpTenantUpdateQuotas`, `OpTenantSync`, `OpTenantRotateDEK`; barrier subs `TenantBarrierSubInit`, `TenantBarrierSubUnseal`, `TenantBarrierSubSeal`, `TenantBarrierSubInitialAdminInvitation` |
 | `tenant:delete` | `OpTenantDelete` |
 
 The `iam` scopes do not open these opcodes. IAM tenant *records*
 (`PlatformIAMService` tenant methods) have their own QUIC category,
 `OpIAMCategory` (`0x51`), under the `iam` scopes —
-[`docs/iam/api.md`](../iam/api.md) §8. Before #767 the SDK sent those IAM calls
-on the `OpTenant*` bytes, so the catalog checked `iam:*` for platform tenancy
-operations and an IAM tenant call reached `TenantService`.
+[`docs/iam/api.md`](../iam/api.md) §8.
 
-### REST is gated on the `admin` role (#165)
+### REST is gated on the `admin` role
 
-`/api/v1/tenants/**` requires an authenticated caller holding `admin`. That
-covers tenant create, delete, suspend and resume, quota updates, `POST
-/{id}/dek/rotate`, and `POST /{id}/barrier/{init,unseal,seal}`.
+On the webservice, `/api/v1/tenants/**` requires an authenticated caller holding
+`admin`, on every route of §2–5. Behind the gate a guard applies the tenant
+binding: list, create, sync and the owner invitation are for the system tenant
+only, the by-name route admits a tenant's own name, and a route with `{id}`
+admits that tenant or the system tenant.
 
 The REST gate is role-based; the gRPC, QUIC and MCP positions are the scope
 catalogs above, with the tenant binding behind them.
 
-### The daemon REST server checks the scope and the binding (#304)
+`GET /api/v1/tenants` takes `limit` and `offset` as query parameters, both
+non-negative; a page is 100 tenants when `limit` is absent or `0`. Create,
+barrier init and the owner invitation answer `201`.
+
+### The daemon REST server checks the scope and the binding
 
 The daemon listener serves the tenant routes too (`pkg/api/rest/tenant_handlers.go`,
-wired by `RESTServer.SetTenantHandlers`). Before #304 they had no guard, so any
-caller past the mTLS handshake reached every tenant. Each route now runs through
+wired by `RESTServer.SetTenantHandlers`). Each route runs through
 `restapi.ScopeGuard` (`pkg/api/rest/route_scope.go`), which authenticates the
 caller with a `Bearer` platform token and its `DPoP` proof, or else with the
 verified client certificate, admitted as an operator of the certificate's tenant
@@ -310,22 +318,23 @@ caller, never to a request field:
 | `GET /api/v1/tenants` | `tenant:read` | the system tenant |
 | `POST /api/v1/tenants` | `tenant:write` | the system tenant |
 | `POST /api/v1/tenants/sync` | `tenant:write` | the system tenant |
-| `GET /api/v1/tenants/name/{name}` | `tenant:read` | the tenant of that name, or the system tenant for any name |
-| `GET /api/v1/tenants/{id}`, `.../quotas`, `.../usage`, `.../dek/status`, `.../barrier/status`; `POST .../check-quota` | `tenant:read` | tenant `{id}`, or the system tenant |
+| `GET /api/v1/tenants/name/{name}`, `GET /api/v1/tenants/by-name/{name}` | `tenant:read` | the tenant of that name, or the system tenant for any name |
+| `GET /api/v1/tenants/{id}`, `.../quotas`, `.../usage`, `.../dek`, `.../dek/status`, `.../barrier/status`; `POST .../check-quota` | `tenant:read` | tenant `{id}`, or the system tenant |
 | `PUT /api/v1/tenants/{id}`, `PUT .../quotas`; `POST .../suspend`, `.../resume`, `.../dek/rotate`, `.../barrier/init`, `.../barrier/unseal`, `.../barrier/seal` | `tenant:write` | tenant `{id}`, or the system tenant |
+| `POST /api/v1/tenants/{id}/initial-admin-invitation` | `tenant:write` | the system tenant |
 | `DELETE /api/v1/tenants/{id}` | `tenant:delete` | tenant `{id}`, or the system tenant |
 
 An invalid `Bearer` token is `401`; a connection with no client certificate is
 refused at the TLS handshake, which requires one (`EnableREST` requires
-`EnableMTLS`), so it never reaches a route. A missing scope is `403`. A refusal by
+`EnableMTLS`, unless the daemon runs with `SkipIAMValidation`), so it never
+reaches a route. A missing scope is `403`. A refusal by
 the binding is `403`, and its `error` text is the message gRPC returns with
 `PermissionDenied`: `ErrTenantForbidden`, `ErrTenantSystemOnly` or
 `tenant.ErrNameLookupDenied`. The by-name route resolves the name first, then
 calls `tenant.AuthorizeNameLookup`. Another tenant's name and an unknown name
 therefore get the same `403`, and only the system tenant sees `404`. The
-certificate operator's `*:*` grant is the platform's own, and the IAM clean-up
-row for transport checks in [SPEC.md §Interfaces](../SPEC.md#interfaces) moves
-it to the go-qrdb decision point.
+certificate operator's `*:*` grant is the platform's own;
+[SPEC.md §Interfaces](../SPEC.md#interfaces) has the row on transport checks.
 
 The system tenant is `App.TenantID`, the same one the gRPC server uses. Every
 caller on this listener is authenticated, so the unbound caller that gRPC
@@ -337,38 +346,48 @@ transports for every route.
 
 Note the two tenant surfaces are different things. `/api/v1/tenants` is the
 tenancy data plane gated here; `/api/v1/iam/tenants` is the tenant *record*
-control plane, which #159 additionally restricts to the system tenant. See
+control plane, which only the system tenant can use. See
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c.
 
 ---
 
 ## 8. Status and error mapping
 
-| QUIC byte | Name | REST | Tenant cause |
-|---|---|---|---|
-| `0x00` | `StatusOK` | 200 | — |
-| `0x01` | `StatusInvalidRequest` | 400 | `ErrInvalidRequest`, `ErrInvalidID` |
-| `0x02` | `StatusNotFound` | 404 | `ErrTenantNotFound` |
-| `0x03` | `StatusUnauthorized` | 401 | Token invalid |
-| `0x04` | `StatusInternalError` | 500 | `ErrStorageFailed`, `ErrDEKOperationFailed`, `ErrBarrierOperationFailed` |
-| `0x06` | `StatusAlreadyExists` | 409 | `ErrTenantExists` |
-| `0x08` | `StatusResourceExhausted` | 429 | `ErrQuotaExceeded`, `ErrResourceLimitReached` |
-| `0x09` | `StatusInvalidArgument` | 400 | `ErrConfigValidation` |
-| `0x0A` | `StatusUnavailable` | 503 | Tenant service not wired in |
-| `0x0B` | `StatusNotImplemented` | 501 | `ErrBarrierNotSupported` |
+`toGRPCError` (`pkg/api/daemon/tenant_grpc_server.go`) turns a tenant error into
+a gRPC code. QUIC (`grpcDelegateCodeToQUICStatus`) and the webservice
+(`protorest.WriteError`) translate that code. The daemon REST server maps the
+error itself (`writeTenantError`, `pkg/api/rest/tenant_handlers.go`), so its
+status differs for four causes.
 
-`ErrInvalidState` and `ErrInvalidTransition` map to 409: the request is
-well-formed and the tenant is in a state that does not permit it. Same-state
-transitions succeed (idempotency), so "suspend an already-suspended tenant"
-returns 200, not 409.
+| Cause | gRPC, Unix, MCP | QUIC | Webservice REST | Daemon REST |
+|---|---|---|---|---|
+| `ErrTenantNotFound` | `NotFound` | `0x02` | 404 | 404 |
+| `ErrTenantExists` | `AlreadyExists` | `0x06` | 409 | 409 |
+| `ErrInvalidRequest` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrConfigValidation` | `InvalidArgument` | `0x09` | 400 | 500 |
+| `ErrInvalidState` | `FailedPrecondition` | `0x01` | 409 | 400 |
+| `ErrInvalidTransition` | `FailedPrecondition` | `0x01` | 409 | 409 |
+| `ErrQuotaExceeded` | `ResourceExhausted` | `0x08` | 429 | 403 |
+| `ErrStorageFailed`, `ErrDEKOperationFailed`, `ErrBarrierOperationFailed` | `Internal` | `0x04` | 500 | 500 |
+| `ErrBarrierNotSupported` | `Internal` | `0x04` | 500 | 501 |
+| The scope or the tenant binding refuses | `PermissionDenied` | `0x07` | 403 | 403 |
+| Credentials missing or invalid | `Unauthenticated` | `0x03` | 401 | 401 |
+
+A QUIC payload that does not decode is `0x01` (`StatusInvalidRequest`), and a
+QUIC call to a daemon with no tenant manager is `0x0A` (`StatusUnavailable`).
+
+The daemon REST route for the owner invitation maps the gRPC code instead:
+`FailedPrecondition` is `412`, and `503` means the route is not wired.
+
+Same-state transitions succeed (idempotency), so "suspend an already-suspended
+tenant" succeeds.
 
 ---
 
 ## 9. Versioning
 
-REST under `/api/v1`; gRPC package `platform.v1`. Nothing deprecated. The two
-parallel tenant route trees in §6 are a duplication awaiting an owner ruling,
-not a deprecation.
+REST under `/api/v1`; gRPC package `platform.v1`. In the `Tenant` message
+`dek_handle` is deprecated; `dek_path` carries the value.
 
 ---
 
@@ -378,7 +397,7 @@ not a deprecation.
 invitation model — redemption, initial-admin invitations, time — is in
 [architecture.md](architecture.md). QUIC and MCP call the daemon's gRPC
 servicer (`pkg/api/daemon/invitation_grpc_service.go`), so a call gets the
-answer and the error code gRPC gives for the same input (#704). REST is served
+answer and the error code gRPC gives for the same input. REST is served
 by `pkg/webservice/v1/rest/invitation`.
 
 | Capability | REST | gRPC / Unix | QUIC (under `0x51`) | MCP | Scope |
@@ -400,8 +419,8 @@ REST gates the operator half on the `admin` role; gRPC, QUIC and MCP require
 the scope in the table.
 
 **QUIC shares `OpIAMCategory` (`0x51`) with the IAM tenant records** (`0x01`–
-`0x05`, IAM group update `0x06` and IAM role update `0x07`, [`docs/iam/api.md`](../iam/api.md) §5a): no free opcode byte remained,
-so the invitation sub-opcodes start at `0x10` (`InvitationSub*`,
+`0x05`, IAM group update `0x06` and IAM role update `0x07`,
+[`docs/iam/api.md`](../iam/api.md) §5a). The invitation sub-opcodes start at `0x10` (`InvitationSub*`,
 `sdk/go/wire/quicwire/invitation_opcodes.go`). The daemon dispatches them
 through a map to the servicer (`pkg/api/daemon/quic_invitation.go`).
 
@@ -417,9 +436,83 @@ not have is refused. `platform_invitation_list` takes `status_filter` and
 `ErrEmailAlreadyRegistered` is `AlreadyExists`, and an expired, accepted or
 revoked invitation, or a wrong status, is `FailedPrecondition`. Anything else is
 `Internal` and logged. A daemon with no invitation service answers
-`Unimplemented` on all three. Before #704 every gRPC error was `Unknown`.
+`Unimplemented`. MCP answers `Unavailable` when its service provider serves no
+invitation service (`ErrInvitationNotConfigured`).
 
 **The Go SDK** reaches the service through `Invitation()` (and `EAB()` for
 `EABService`). Its QUIC adapter maps every method in
 `sdk/go/transport/quic/aab_invitation.go` and its MCP adapter in
 `sdk/go/transport/mcp/invitation.go`.
+
+---
+
+## 11. MCP tool arguments and results
+
+The tools are in `pkg/api/mcp/tenant_tools.go`. The result is one JSON object in
+the `CallToolResult` text. A failure is a tool error (`isError: true`) whose text
+is the error. The SDK MCP transport (`sdk/go/transport/mcp/tenant.go`) consumes
+exactly these shapes. An integer argument may be a decimal string.
+
+Shared shapes:
+
+- **tenant** — `{id, name, display_name, state, created_at, updated_at,
+  compute_quota, network_quota, storage_quota}`, plus `dek_path`, `labels` and
+  `annotations` when set. `state` is one of `created`, `active`, `suspended`,
+  `deleting`, `deleted`. Times are RFC 3339.
+- **compute** — `{max_vms, max_containers, max_vcpus, max_memory_mb}`.
+- **network** — `{max_bridges, max_ports, max_bandwidth_mbps}`.
+- **storage** — `{max_volumes_gb, max_snapshots}`.
+- **status** — `{success, message}`, merged into the result of a mutating tool.
+
+### Lifecycle tools
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `tenant_list` | `limit` (0 or less means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
+| `tenant_get` | `tenant_id` | tenant |
+| `tenant_get_by_name` | `name` | tenant |
+| `tenant_create` | `name` (required), `display_name`, `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |
+| `tenant_update` | `tenant_id` (required), `display_name`, `labels`, `annotations` | status + `{tenant}` |
+| `tenant_delete` | `tenant_id` | status + `{tenant_id}` |
+| `tenant_suspend` | `tenant_id` | status + `{tenant_id}` |
+| `tenant_resume` | `tenant_id` | status + `{tenant_id}` |
+| `tenant_create_initial_admin_invitation` | `tenant_id`, `email` (both required), and `expires_in_seconds` (0 keeps the service default) | `{invitation}` as protojson |
+
+`tenant_create` and `tenant_update` wrap the tenant in a `tenant` field; the
+read tools return the tenant itself.
+
+### Quota and usage tools
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `tenant_get_quotas` | `tenant_id` | `{tenant_id, compute, network, storage}` |
+| `tenant_update_quotas` | `tenant_id` (required), `max_vms`, `max_containers`, `max_vcpus`, `max_memory_mb`, `max_bridges`, `max_ports`, `max_bandwidth_mbps`, `max_volumes_gb`, `max_snapshots` | status + `{tenant_id, compute, network, storage}` (the limits sent) |
+| `tenant_get_usage` | `tenant_id` | `{tenant_id, usage: {vms, containers, vcpus, memory_mb, disk_gb, bridges, ports, bandwidth_mbps, volumes, snapshots}, timestamp}` |
+| `tenant_check_quota` | `tenant_id`, `resource_type`, `amount` (positive) | `{tenant_id, resource_type, amount, available, message}` |
+| `tenant_sync` | — | status |
+
+Quota limits are **flat arguments**, not nested `compute` / `network` /
+`storage` objects. On `tenant_create` any limit of a section replaces the whole
+default section (§3). On `tenant_update_quotas` a limit left out, or sent as
+`0`, keeps the current limit, so MCP cannot lower a limit to `0`.
+
+`resource_type` is one of `vms`, `containers`, `vcpus`, `memory` (MB), `disk`
+(GB), `bridges`, `ports`, `bandwidth` (Mbps), `volumes`, `snapshots`.
+`tenant_check_quota` answers an exceeded quota with `available: false` and the
+reason in `message`. Any other failure, an unknown tenant included, is a tool
+error.
+
+### DEK and barrier tools
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `tenant_rotate_dek` | `tenant_id`, `background` | `{success, tenant_id, old_version, new_version, timestamp, message}` |
+| `tenant_get_dek_status` | `tenant_id` | `{tenant_id, path, version, algorithm, status, is_default, usage_count, bytes_used, max_usage_count, max_bytes_used, warning_percent, usage_percent, needs_rotation, created_at, rotated_at}`, plus `reencrypt_progress` while a re-encryption is reported |
+| `platform_tenant_barrier_init` | `tenant_id`, `threshold`, `shares` (both `0`) | status + `{tenant_id}` |
+| `platform_tenant_barrier_unseal` | `tenant_id`, `key` (base64) | status + `{tenant_id}` |
+| `platform_tenant_barrier_seal` | `tenant_id` | status + `{tenant_id}` |
+| `platform_tenant_barrier_status` | `tenant_id` | `{tenant_id, sealed, initialized, strategy, hardware_backed}` |
+
+`reencrypt_progress` is `{in_progress, total_keys, processed_keys, failed_keys,
+started_at, estimated_completion}`. On platformd the DEK and barrier tools return
+tool errors (§4, §5).
