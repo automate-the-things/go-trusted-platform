@@ -443,6 +443,11 @@ func mergeAttr(dst map[string]any, a slog.Attr, group string) {
 		}
 		dst[key] = inner
 	default:
-		dst[key] = v.Any()
+		val := v.Any()
+		// encoding/json writes most error values as {}, so keep the text.
+		if err, ok := val.(error); ok {
+			val = err.Error()
+		}
+		dst[key] = val
 	}
 }
