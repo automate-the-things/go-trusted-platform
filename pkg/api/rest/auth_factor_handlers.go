@@ -289,12 +289,13 @@ type AuthFactorHandlers struct {
 	policyMu sync.RWMutex
 	policies map[string]mfaPolicy
 
-	// authorization of certificate issuance: the IAM PEP and the
-	// resolver of the request's authenticated principal (SetAuthorization).
+	// authMu guards what certificate issuance is authorized with, all of
+	// which can be replaced while requests are served: the IAM PEP and the
+	// resolver of the request's authenticated principal (SetAuthorization),
+	// and the user directory (WithUsers).
 	authMu    sync.RWMutex
 	pep       AuthFactorPEP
 	principal AuthFactorPrincipalResolver
-
 	// users looks up the account a certificate is issued to, in the
 	// caller's tenant; nil refuses certificate issuance.
 	users AuthFactorUsers
@@ -312,6 +313,8 @@ type AuthFactorUsers interface {
 // account is issued a certificate. Without it the issuance route refuses
 // every request.
 func (h *AuthFactorHandlers) WithUsers(users AuthFactorUsers) *AuthFactorHandlers {
+	h.authMu.Lock()
+	defer h.authMu.Unlock()
 	h.users = users
 	return h
 }
@@ -697,12 +700,15 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) (A
 // account of another tenant, none, or one that is not active is refused as
 // forbidden, so the route does not tell them apart or reveal a lifecycle.
 func (h *AuthFactorHandlers) issueTarget(ctx context.Context, tenantID, userID string) (*sdkiam.User, int, error) {
-	if h.users == nil {
+	h.authMu.RLock()
+	users := h.users
+	h.authMu.RUnlock()
+	if users == nil {
 		return nil, http.StatusServiceUnavailable, ErrAuthServiceNotAvailable{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, authFactorPEPTimeout)
 	defer cancel()
-	user, err := h.users.Get(ctx, tenantID, userID)
+	user, err := users.Get(ctx, tenantID, userID)
 	switch {
 	case err != nil && sdkerrors.IsNotFound(err):
 		return nil, http.StatusForbidden, ErrForbiddenUserID{}

@@ -521,6 +521,47 @@ func newTenantAUsers() *fakeAuthFactorUsers {
 	}}
 }
 
+// The user directory can be replaced while certificates are issued: each
+// request reads one directory, and the race detector sees no unguarded access.
+func TestIssueCert_TheUserDirectoryIsReplacedDuringIssuance(t *testing.T) {
+	h := newHandlerWithCA(newAuthTestCA(t)).
+		WithAuthorization(NewScopeGuard(aliceTokens{}, nil, nil), allowingPEP{}).
+		WithUsers(newTenantAUsers())
+	router := registerRoutes(h)
+	body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: generateAuthTestCSRPEM(t)})
+	require.NoError(t, err)
+
+	stop := make(chan struct{})
+	replaced := make(chan struct{})
+	go func() {
+		defer close(replaced)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				h.WithUsers(newTenantAUsers())
+			}
+		}
+	}()
+	for range 16 {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer alice-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusCreated, rec.Code)
+	}
+	close(stop)
+	<-replaced
+}
+
+// allowingPEP allows every check and keeps no state, so requests can share it.
+type allowingPEP struct{}
+
+func (allowingPEP) Check(context.Context, *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	return &sdkiam.CheckResponse{Allowed: true}, nil
+}
+
 // adminCertificateTLS is a TLS state presenting a client certificate whose
 // CN and OU are both "admin": the bypass the CN/OU checks used to grant.
 func adminCertificateTLS(t *testing.T) *tls.ConnectionState {
