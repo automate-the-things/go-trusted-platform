@@ -22,7 +22,9 @@ A gRPC cell written `Service.Method` names one of those.
 REST: base path `/api/v1/kms`. The webservice router
 (`pkg/webservice/v1/rest/kms/router.go`) serves the routes keyed by name; the
 daemon REST server (`RESTServer.SetKMSHandlers`, `pkg/api/daemon/rest_service.go`,
-mounting the handlers in `pkg/api/rest/kms_handlers.go`) serves export, the batch operations and rewrap.
+mounting the handlers in `pkg/api/rest/kms_handlers.go`) serves the flat SDK routes keyed by
+key ID and the aliases the older clients use: export, the batch operations,
+rewrap and `hmac`. Both forms are behind the same scope guard (section 6).
 QUIC: key management `0xC0`–`0xCF`, crypto `0xD0`–`0xDA`, plus a **KMS
 extended category opcode `0xCD`** whose subs `0x08`–`0x10` are the DEK calls.
 The `OpDEK*` bytes `0xF0`–`0xF5` are reserved and unserved.
@@ -119,7 +121,9 @@ or usage outside those lists as InvalidArgument before sending, because the
 route would answer 400.
 
 The daemon REST server's generate (`POST /api/v1/kms/keys`) and import
-(`POST /api/v1/kms/keys/import`) read `key_spec.algorithm` and `key_spec.usage`
+(`POST /api/v1/kms/keys/import`) take two body forms. A body without `key_spec`
+is the flat SDK form. A body with `key_spec` keeps the platform contract: the
+routes read `key_spec.algorithm` and `key_spec.usage`
 as names and send the KMS their `platform.v1` numbers
 (`pkg/api/rest/kms_handlers.go` `kmsAlgorithmNumbers`, `kmsUsageNumbers`):
 
@@ -446,16 +450,16 @@ another tenant: sign in with a system-tenant account. When the RBAC guard
 cannot be built at startup, the KMS routes refuse every request (fail closed)
 and the daemon logs `KMS routes refuse every request`.
 
-**Scope.** This guarantee, and the `admin` gate above, does not cover the
-daemon REST listener. The daemon's own REST server mounts a separate KMS
-facade (`SetKMSHandlers` in `pkg/api/daemon/rest_service.go`, handlers in
-`pkg/api/rest/kms_handlers.go`) behind no role, scope or tenant guard: it
-relies on the listener's mTLS handshake alone, and
-`pkg/api/daemon/rest_scope_test.go` lists it among the mTLS-only routes until
-its guard ships. Any client certificate that listener accepts reaches the
-platform's keys there, whatever its tenant. Expose that listener only to
-system-tenant operators, and give tenant administrators the webservice
-listener.
+**Scope.** The `admin` gate and the system-tenant rule above cover the
+webservice listener; this guarantee does not cover the daemon REST listener,
+which has its own guard. The daemon's REST server mounts a separate KMS facade
+(`SetKMSHandlers` in `pkg/api/daemon/rest_service.go`, handlers in
+`pkg/api/rest/kms_handlers.go`). Every route
+there, in both forms, needs a bearer or a client certificate that holds the
+scope the gRPC catalog names for the same operation (`catalogRouteRPCs` in
+`pkg/api/daemon/rest_scope.go`), and acts in the caller's own tenant: a key ID
+in the path or body names a key of that tenant, so a caller never reaches
+another tenant's key by its ID.
 
 ---
 

@@ -148,13 +148,20 @@ func newRESTCoreRoutes(src restCoreSources) *RESTCoreRoutes {
 		core.AuthFactorUsers = src.AuthFactorUsers
 	}
 	if src.KMS != nil {
+		// Every REST KMS route binds its caller's tenant, so REST names keys
+		// in that tenant's namespace on both route forms.
+		tenantKMS := NewPlatformKMSBackend(
+			newTenantKMSClient(src.KMS.kmsClient),
+			newTenantCryptoClient(src.KMS.cryptoClient),
+			src.KMS.logger,
+		)
 		core.KMSClients = &RESTKMSClients{
-			KMS:     src.KMS.kmsClient,
-			Crypto:  src.KMS.cryptoClient,
+			KMS:     tenantKMS.kmsClient,
+			Crypto:  tenantKMS.cryptoClient,
 			DEKs:    src.KMSDEKs,
 			Secrets: src.KMSSecrets,
 		}
-		core.KMS = NewPlatformKMSRESTFacade(src.KMS)
+		core.KMS = NewPlatformKMSRESTFacade(tenantKMS)
 	}
 	// /api/v1/iam is the webservice IAM router authorized by the platform
 	// ScopeGuard (#997).

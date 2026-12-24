@@ -31,7 +31,6 @@ DELETE /api/v1/iam/tenants/{tenant}/users/{id}/roles/{role}
 DELETE /api/v1/iam/users/{id}
 DELETE /api/v1/iam/users/{id}/roles/{role}
 DELETE /api/v1/kms/deks/{path:.+}
-DELETE /api/v1/kms/keys/{id}
 DELETE /api/v1/kms/keys/{name}
 DELETE /api/v1/kms/secrets/{name}
 DELETE /api/v1/messaging/channels/{name}
@@ -162,9 +161,7 @@ GET /api/v1/kms/deks
 GET /api/v1/kms/deks/{path:.+}
 GET /api/v1/kms/deks/{path:.+}/status
 GET /api/v1/kms/keys
-GET /api/v1/kms/keys/{id}
 GET /api/v1/kms/keys/{id}/export
-GET /api/v1/kms/keys/{id}/versions
 GET /api/v1/kms/keys/{name}
 GET /api/v1/kms/keys/{name}/metadata
 GET /api/v1/kms/keys/{name}/policy
@@ -417,7 +414,6 @@ POST /api/v1/kms/hmac/{name}
 POST /api/v1/kms/hmac/{name}/verify
 POST /api/v1/kms/keys
 POST /api/v1/kms/keys/import
-POST /api/v1/kms/keys/{id}/rotate
 POST /api/v1/kms/keys/{name}/revoke
 POST /api/v1/kms/keys/{name}/rotate
 POST /api/v1/kms/random
