@@ -236,7 +236,7 @@ func (g *Gateway) Start(ctx context.Context) error {
 	// construction does not count: only a config validated as enabled starts.
 	if !g.config.Enabled || !g.validatedEnabled {
 		g.state.Store(uint32(GatewayStateStopped))
-		return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "enabled-check", Cause: ErrGatewayNotEnabled}
+		return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "enabled-check", Cause: ErrConfigurationInvalid}
 	}
 
 	// VIPs a crashed predecessor left for FHRP groups since removed go
