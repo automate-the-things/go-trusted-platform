@@ -40,7 +40,7 @@ func zoneAdapter(t *testing.T, status int, reply string) (*Adapter, *zoneCall) {
 	return a, call
 }
 
-const flatZoneReply = `{"success":true,"code":200,"payload":{"name":"lab","offset":12,"port_classes":["hypervisor"],"isolate":true,"allow_to":[{"zone":"edge","services":["dns"]}],"numbering":{"vlan":112,"subnet4":"10.0.12.0/24","gateway":"10.0.12.1"},"restart_required":true,"created_at":"2026-11-16T10:00:00Z","updated_at":"2026-11-16T11:00:00Z"}}`
+const flatZoneReply = `{"success":true,"code":200,"payload":{"name":"lab","offset":12,"port_classes":["hypervisor"],"isolate":true,"allow_to":[{"zone":"edge","services":["dns"]}],"numbering":{"vlan":112,"subnet4":"192.0.2.0/24","gateway":"192.0.2.1"},"restart_required":true,"created_at":"2026-11-16T10:00:00Z","updated_at":"2026-11-16T11:00:00Z"}}`
 
 func TestSDNZoneRoutes_ResolveToTheServedRoutes(t *testing.T) {
 	cases := []struct {
@@ -160,7 +160,7 @@ func TestSDNZoneDecode_FoldsTheFlatZoneIntoConfig(t *testing.T) {
 	if got := zone.GetConfig().GetAllowTo(); len(got) != 1 || got[0].GetZone() != "edge" {
 		t.Errorf("allow_to = %v", got)
 	}
-	if zone.GetNumbering().GetVlan() != 112 || zone.GetNumbering().GetGateway() != "10.0.12.1" {
+	if zone.GetNumbering().GetVlan() != 112 || zone.GetNumbering().GetGateway() != "192.0.2.1" {
 		t.Errorf("numbering = %v", zone.GetNumbering())
 	}
 	if !zone.GetRestartRequired() || zone.GetCreatedAt() == nil || zone.GetUpdatedAt() == nil {

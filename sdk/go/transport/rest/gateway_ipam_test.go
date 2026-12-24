@@ -30,15 +30,15 @@ import (
 
 // samplePoolJSON is a pool as pkg/webservice/v1/rest/gateway/ipam.go
 // writes it (IPAMPoolResponse).
-const samplePoolJSON = `{"id":"p1","name":"cp","cidr":"10.0.0.0/24","gateway":"10.0.0.1",` +
+const samplePoolJSON = `{"id":"p1","name":"cp","cidr":"192.0.2.0/24","gateway":"192.0.2.1",` +
 	`"zone":"control-plane","total":253,"allocated":1,"available":252,` +
-	`"default_lease_duration_nanos":3600000000000,"reserved":["10.0.0.0/28"],` +
-	`"range_start":"10.0.0.100","range_end":"10.0.0.200",` +
+	`"default_lease_duration_nanos":3600000000000,"reserved":["192.0.2.0/28"],` +
+	`"range_start":"192.0.2.100","range_end":"192.0.2.200",` +
 	`"created_at":"2026-10-13T12:00:00Z","updated_at":"2026-10-13T12:30:00.5Z"}`
 
 // sampleAllocationJSON is an allocation as ipam.go writes it
 // (IPAllocationResponse).
-const sampleAllocationJSON = `{"ip":"10.0.0.100","pool_id":"p1","device_id":"dev-1",` +
+const sampleAllocationJSON = `{"ip":"192.0.2.100","pool_id":"p1","device_id":"dev-1",` +
 	`"hostname":"node1","allocated_at":"2026-10-13T12:00:00Z","expires_at":"2026-10-13T13:00:00Z"}`
 
 // sampleActionJSON is ipam.go's IPAMActionResponse.
@@ -113,7 +113,7 @@ func TestGatewayIPAMREST_ListPools(t *testing.T) {
 			assert.Equal(t, "p1", pool.GetId())
 			assert.Equal(t, uint64(253), pool.GetTotal())
 			assert.Equal(t, int64(3600000000000), pool.GetDefaultLeaseDurationNanos())
-			assert.Equal(t, []string{"10.0.0.0/28"}, pool.GetReserved())
+			assert.Equal(t, []string{"192.0.2.0/28"}, pool.GetReserved())
 			assert.Equal(t, int64(500000000), int64(pool.GetUpdatedAt().GetNanos()))
 		})
 	}
@@ -130,7 +130,7 @@ func TestGatewayIPAMREST_GetPool(t *testing.T) {
 	assert.Equal(t, http.MethodGet, c.method)
 	assert.Equal(t, "/api/v1/sdn/gateway/ipam/pools/p1", c.path)
 	assert.Equal(t, "control-plane", reply.GetPool().GetZone())
-	assert.Equal(t, "10.0.0.100", reply.GetPool().GetRangeStart())
+	assert.Equal(t, "192.0.2.100", reply.GetPool().GetRangeStart())
 	assert.Equal(t, 2026, reply.GetPool().GetCreatedAt().AsTime().Year())
 }
 
@@ -162,22 +162,22 @@ func TestGatewayIPAMREST_CreatePool(t *testing.T) {
 		&platformv1.CreateIPAMPoolRequest{
 			Id:                        "p1",
 			Name:                      "cp",
-			Cidr:                      "10.0.0.0/24",
+			Cidr:                      "192.0.2.0/24",
 			DefaultLeaseDurationNanos: 3600000000000,
 			InactivityTimeoutNanos:    600000000000,
-			Reserved:                  []string{"10.0.0.0/28"},
-			RangeStart:                "10.0.0.100",
-			RangeEnd:                  "10.0.0.200",
+			Reserved:                  []string{"192.0.2.0/28"},
+			RangeStart:                "192.0.2.100",
+			RangeEnd:                  "192.0.2.200",
 		}, reply))
 
 	assert.Equal(t, http.MethodPost, c.method)
 	assert.Equal(t, "/api/v1/sdn/gateway/ipam/pools", c.path)
 	assert.Equal(t, "p1", c.body["id"])
-	assert.Equal(t, "10.0.0.0/24", c.body["cidr"])
+	assert.Equal(t, "192.0.2.0/24", c.body["cidr"])
 	assert.InDelta(t, 3600000000000, c.body["default_lease_duration_nanos"], 0)
 	assert.InDelta(t, 600000000000, c.body["inactivity_timeout_nanos"], 0)
-	assert.Equal(t, []interface{}{"10.0.0.0/28"}, c.body["reserved"])
-	assert.Equal(t, "10.0.0.100", c.body["range_start"])
+	assert.Equal(t, []interface{}{"192.0.2.0/28"}, c.body["reserved"])
+	assert.Equal(t, "192.0.2.100", c.body["range_start"])
 	assert.True(t, reply.GetStatus().GetSuccess())
 	assert.Equal(t, "p1", reply.GetPool().GetId())
 }
@@ -278,7 +278,7 @@ func TestGatewayIPAMREST_AllocateIP(t *testing.T) {
 	assert.Equal(t, "/api/v1/sdn/gateway/ipam/allocations", c.path)
 	assert.Equal(t, map[string]interface{}{"pool_id": "p1", "device_id": "dev-1", "hostname": "node1"}, c.body)
 	assert.True(t, reply.GetStatus().GetSuccess())
-	assert.Equal(t, "10.0.0.100", reply.GetAllocation().GetIp())
+	assert.Equal(t, "192.0.2.100", reply.GetAllocation().GetIp())
 	assert.Equal(t, 13, reply.GetAllocation().GetExpiresAt().AsTime().Hour())
 }
 
@@ -304,8 +304,8 @@ func TestGatewayIPAMREST_ReleaseIP(t *testing.T) {
 		ip       string
 		wantPath string
 	}{
-		{name: "IPv4", ip: "10.0.0.100", wantPath: "/api/v1/sdn/gateway/ipam/allocations/10.0.0.100"},
-		{name: "IPv6", ip: "fd00::64", wantPath: "/api/v1/sdn/gateway/ipam/allocations/fd00::64"},
+		{name: "IPv4", ip: "192.0.2.100", wantPath: "/api/v1/sdn/gateway/ipam/allocations/192.0.2.100"},
+		{name: "IPv6", ip: "2001:db8::64", wantPath: "/api/v1/sdn/gateway/ipam/allocations/2001:db8::64"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

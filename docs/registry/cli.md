@@ -1,9 +1,8 @@
 # Trusted Registry — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl registry` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl registry` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Every verb and every flag below was read out of `pkg/cli/commands/registry/`
-> on 2026-08-18.
+> The verbs are in `pkg/cli/commands/registry/`.
 
 ---
 
@@ -17,8 +16,8 @@ Six verbs: `list`, `push`, `pull`, `inspect`, `delete` and `status`.
 
 ### Global flags
 
-These are `platformctl` persistent flags (`pkg/cli/commands/root.go:135`) and
-apply to every verb below. Precedence is **flag > environment > config file >
+These are `platformctl` persistent flags (`init` in
+`pkg/cli/commands/root.go`) and apply to every verb below. Precedence is **flag > environment > config file >
 built-in default**.
 
 | Flag | Short | Default | Environment | Meaning |
@@ -37,7 +36,8 @@ Prefer the long forms in scripts.
 
 **Which verbs work without a server.** All six are client verbs: they need a
 reachable `platformd` on the selected transport. `--transport embedded` runs the
-services in-process and is the only way to use them with no daemon listening.
+services in-process. QUIC carries no registry operation, and REST and MCP carry
+no `push` and no `pull` ([api.md](api.md) §2).
 
 ---
 
@@ -48,39 +48,47 @@ List images in the registry.
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
 | `--repository` | `-r` | string | `""` | Filter by repository name |
-| `--prefix` | `-p` | string | `""` | Filter by repository or tag prefix |
 | `--limit` | `-l` | int | `50` | Maximum number of images to return |
-| `--cursor` | | string | `""` | Pagination cursor for the next page |
-| `--sort-by` | | string | `name` | Sort field: `name`, `size`, `created`, `pushed` |
-| `--sort-desc` | | bool | `false` | Reverse sort order |
-| `--show-encrypted` | | bool | `true` | Include encrypted images in the result set |
+| `--prefix` | `-p` | string | `""` | Accepted; has no effect |
+| `--show-encrypted` | | bool | `true` | Accepted; has no effect |
+| `--cursor` | | string | `""` | Sent; the registry does not apply it |
+| `--sort-by` | | string | `name` | Sent; the registry does not apply it |
+| `--sort-desc` | | bool | `false` | Sent; the registry does not apply it |
 
 ```bash
-platformctl registry list --repository library/alpine --sort-by pushed --sort-desc
+platformctl registry list --repository library/alpine --limit 20
 ```
+
+The table has the columns `REFERENCE`, `DIGEST`, `SIZE`, `ENCRYPTED`, `SIGNED`
+and `PUSHED AT`. With `--output json` or `yaml` the document has `images`,
+`total_count`, `has_more` and `next_cursor`. The `signed` field of an image is
+not filled in: `registry inspect` shows a signature in the annotations.
 
 ---
 
 ## 3. `platformctl registry push <image-reference>`
 
-Push an image to the registry. Reads the image from `--input` or stdin.
+Push an image to the registry. Reads the image document from `--input` or stdin:
+a JSON object with `manifest`, `config` and `layers`, the document
+`registry pull` writes. A tar archive is refused.
 
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
 | `--encrypt` | `-e` | bool | `false` | Ask the registry to encrypt image layers; the daemon holds no layer key and refuses it, storing nothing. Push images already encrypted in the ocicrypt encrypted-layer format |
-| `--key-id` | `-k` | string | `""` | Encryption key ID — **required with `--encrypt`** |
+| `--key-id` | `-k` | string | `""` | Encryption key ID, **required with `--encrypt`** |
 | `--sign` | `-s` | bool | `false` | Sign the image manifest |
-| `--signing-key-id` | | string | `""` | SDK KMS key used for manifest signing; defaults to `registry-default`. The key must already exist (ECDSA P-256 or P-384); the registry never creates it |
+| `--signing-key-id` | | string | `""` | KMS key used for manifest signing; the registry uses `registry-default` when empty. The key must already exist (ECDSA P-256 or P-384); the registry never creates it |
 | `--overwrite` | | bool | `false` | Replace an existing tag with the same name |
 | `--input` | `-i` | string | `""` | Input file path; reads stdin when unset |
 
 ```bash
 platformctl registry push registry.example.com/apps/api:1.4.2 \
-    --input ./api-1.4.2.tar --sign
+    --input ./api-1.4.2.json --sign
 ```
 
-Without `--overwrite`, pushing over an existing tag fails with
-`ErrImageExists` / HTTP 409.
+Without `--overwrite`, pushing over an existing tag fails and stores nothing.
+The result has `reference`, `digest`, `size`, `encrypted`, `key_id`, `signed` and
+`timestamp`.
 
 ---
 
@@ -90,42 +98,42 @@ Pull an image. Writes to `--output-file` or stdout.
 
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
-| `--decrypt` | `-d` | bool | `false` | Decrypt encrypted image layers |
-| `--verify` | | bool | `false` | Verify the image signature |
-| `--platform` | `-p` | string | `""` | Target platform, e.g. `linux/amd64` |
 | `--output-file` | | string | `""` | Output file path; writes stdout when unset |
+| `--decrypt` | `-d` | bool | `false` | Copied to `decrypted` in the summary; not sent to the registry |
+| `--verify` | | bool | `false` | Copied to `verified` in the summary; not sent to the registry |
+| `--platform` | `-p` | string | `""` | Copied to `platform` in the summary when the image names no platform; not sent to the registry |
 
 ```bash
 platformctl registry pull registry.example.com/apps/api:1.4.2 \
-    --decrypt --verify --platform linux/amd64 --output-file ./api.tar
+    --output-file ./api-1.4.2.json
 ```
 
 The file flag is not `--output`: that is the global format flag, and pull
 honours it. Without `--output-file`, stdout carries the image document the
-registry streams (`application/x-trusted-platform-image`, a JSON object with
-`manifest`, `config` and `layers`) and nothing else, in every format. With
-`--output-file`, the image goes to the file and stdout carries the pull
-summary: `reference`, `digest`, `size`, `decrypted`, `verified`, `platform`
-and `timestamp` with `--output json` or `yaml`, the table otherwise.
+registry streams (a JSON object with `manifest`, `config` and `layers`) and
+nothing else, in every format. With `--output-file`, the image goes to the file
+and stdout carries the pull summary: `reference`, `digest`, `size`, `decrypted`,
+`verified`, `platform` and `timestamp` with `--output json` or `yaml`, the table
+otherwise. `timestamp` is `0`.
 
-`--verify` is opt-in, not the default. In an environment where image
-provenance matters, pass it — or pull through tooling that always does.
+An image that was pushed encrypted comes back encrypted: its recipient holds the
+layer keys.
 
 ---
 
 ## 5. `platformctl registry inspect <image-reference>`
 
-Inspect an image manifest.
+Inspect an image manifest. Aliases: `describe`, `show`.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--layers` | bool | `false` | Show detailed layer information |
-| `--signature` | bool | `false` | Show signature details |
-| `--encryption` | bool | `false` | Show encryption details |
-| `--raw` | bool | `false` | Print the unmodified manifest JSON document |
+| `--layers` | bool | `false` | Add the layer table to the table output |
+| `--signature` | bool | `false` | Add the signature section to the table output |
+| `--encryption` | bool | `false` | Add the encryption section to the table output |
+| `--raw` | bool | `false` | Accepted; has no effect |
 
 ```bash
-platformctl registry inspect registry.example.com/apps/api:1.4.2 --layers --encryption
+platformctl registry inspect registry.example.com/apps/api:1.4.2 --layers
 ```
 
 With `--output json` the document is `{"manifest": {...}}`, snake_case
@@ -134,69 +142,72 @@ throughout: `reference`, `digest`, `media_type`, `schema_version`, `os`,
 `created_at` and `pushed_at` (RFC 3339). `os` and `architecture` are the
 image's platform and are omitted when the registry has none recorded.
 
-`--raw` bypasses the rendering path entirely — use it when you need the exact
-bytes the registry stored, for example to compare digests by hand.
+The daemon fills in no `signature` and no `encryption` object, so those two
+sections do not appear. A manifest the registry signed carries the annotations
+`org.letstrust.registry.signed`, `org.letstrust.registry.signing-key-id`,
+`org.letstrust.registry.signature-algorithm` and
+`org.letstrust.registry.signature`.
 
 ---
 
 ## 6. `platformctl registry delete <image-reference>`
 
-Delete an image from the registry.
+Delete an image from the registry, together with every layer no other image
+uses. Aliases: `rm`, `remove`.
 
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
 | `--force` | `-f` | bool | `false` | Skip the confirmation prompt |
-| `--dry-run` | | bool | `false` | Show what would be deleted without deleting |
-| `--keep-untagged` | | bool | `false` | Remove the tag but retain the underlying image manifest |
+| `--dry-run` | | bool | `false` | Print the result document without calling the registry |
+| `--keep-untagged` | | bool | `false` | Accepted; has no effect. The manifest is deleted with the tag |
 
 ```bash
 platformctl registry delete registry.example.com/apps/api:1.4.1 --dry-run
-platformctl registry delete registry.example.com/apps/api:1.4.1 --force --keep-untagged
+platformctl registry delete registry.example.com/apps/api:1.4.1 --force
 ```
 
 With `--output json` or `yaml` the document is `reference`, `digest`,
 `deleted`, `message` and `bytes_freed` (when set), and `timestamp`: the
 deletion time in Unix seconds, the same field the other transports return.
-A dry run reports `deleted: false` and `timestamp: 0`.
-
-Run `--dry-run` first on anything shared. `--keep-untagged` is the safe form:
-it detaches the tag and leaves the manifest addressable by digest.
+A dry run reports `deleted: false` and `timestamp: 0`. It does not check that the
+image exists.
 
 ---
 
 ## 7. `platformctl registry status`
 
-Show registry status.
+Show registry status. Aliases: `health`, `info`.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--metrics` | bool | `false` | Show performance metrics |
-| `--storage` | bool | `false` | Show detailed storage information |
-| `--attestation` | bool | `false` | Show attestation configuration |
-| `--encryption` | bool | `false` | Show encryption configuration |
+| `--metrics` | bool | `false` | Add performance metrics to the table |
+| `--storage` | bool | `false` | Add storage information to the table |
+| `--attestation` | bool | `false` | Add attestation information to the table |
+| `--encryption` | bool | `false` | Add encryption information to the table |
 
 ```bash
-platformctl registry status --attestation --encryption
+platformctl registry status --storage
 ```
+
+The flags choose the sections of the table output. With none of them, every
+section except metrics is on. A section the registry reports nothing for is left
+out, and the daemon reports storage only.
 
 With `--output json` or `yaml` the document is flat, snake_case: `healthy`,
 `status` (`running` when healthy, else `degraded`), `version`, `endpoint`,
-`uptime_seconds`, `image_count`, `total_size` (bytes used), `storage_backend`
-(the backend the registry's storage component reports), and, when present,
-the `storage`, `attestation`, `encryption` and `metrics` objects.
+`uptime_seconds`, `image_count`, `total_size`, `storage_backend` (the backend
+the registry's storage component reports), and, when present, the `storage`,
+`attestation`, `encryption` and `metrics` objects. The daemon counts images only:
+`total_size` and the byte, layer and blob counts are `0`, and `endpoint` is left
+out.
 
-`--attestation` is the fastest way to confirm that a deployed registry actually
-has its gate on — it prints the effective `require_attestation`, the golden PCR
-set, the AIK allowlist and the quote freshness bound.
-
-The storage backend comes from the service's `storage` component (`api.md`
-§6) and is printed twice, as `storage_backend` and inside `storage`:
+The storage backend is printed twice, as `storage_backend` and inside `storage`:
 
 ```json
-{"healthy": true, "status": "running", "version": "…", "uptime_seconds": 60,
-  "image_count": 3, "total_size": 2048, "storage_backend": "quicbaas",
-  "storage": {"backend": "quicbaas", "healthy": true, "used_bytes": 2048, "image_count": 3, …},
-  "attestation": {…}, "encryption": {…}}
+{"healthy": true, "status": "running", "version": "1.2.3", "uptime_seconds": 60,
+  "image_count": 3, "total_size": 0, "storage_backend": "quicbaas",
+  "storage": {"backend": "quicbaas", "healthy": true, "used_bytes": 0,
+    "image_count": 3, "layer_count": 0, "blob_count": 0}}
 ```
 
 ---
@@ -207,13 +218,3 @@ Verbs follow the `platformctl` conventions: `0` on success, non-zero on
 failure, with the structured error rendered in the selected `--output` format.
 `--output json` is the form to parse; the `table` renderer is for humans and its
 columns are not a stable interface.
-
----
-
-## 9. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines
-no `CommandDefinition` type** (grepped repo-wide, 2026-08-18), so that
-requirement is unmet — repo-wide, not only for the registry. It is raised as an
-owner question in the migration report rather than quietly marked satisfied.
