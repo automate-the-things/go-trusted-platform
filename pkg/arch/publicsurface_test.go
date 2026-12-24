@@ -945,8 +945,9 @@ func findGuardMarkers(root string, ci ciTestFilter) (map[string][]string, []stri
 // ciTestFilter is what `make test` leaves out of the CI unit run, read from
 // the root Makefile the way citiers_test.go reads ci.yml: go test -skip
 // "$(TEST_SKIP)" over `go list ./pkg/... ./cmd/... ./internal/...` with the
-// TEST_EXCLUDE packages dropped, plus the TEST_UNIT_PKGS packages. The zero
-// filter leaves nothing out.
+// TEST_EXCLUDE packages dropped, plus the TEST_UNIT_PKGS packages. `make
+// test-race` runs the same set and drops the RACE_EXCLUDE packages from the go
+// list part too. The zero filter leaves nothing out.
 type ciTestFilter struct {
 	// module is the module path the excluded import paths start with.
 	module string
@@ -955,6 +956,8 @@ type ciTestFilter struct {
 	// exclude is TEST_EXCLUDE, which grep -v -E matches against each
 	// import path.
 	exclude *regexp.Regexp
+	// raceExclude is RACE_EXCLUDE, matched like exclude.
+	raceExclude *regexp.Regexp
 	// unitPkgs holds the TEST_UNIT_PKGS directories, slash-separated and
 	// relative to the module root.
 	unitPkgs map[string]bool
@@ -974,8 +977,8 @@ func (e *ErrMakefileTestFilter) Error() string {
 // makefileAssign is one simple assignment line of a Makefile.
 var makefileAssign = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*(\+=|:=|::=|\?=|=)\s*(.*)$`)
 
-// loadCITestFilter reads TEST_SKIP, TEST_EXCLUDE and TEST_UNIT_PKGS from
-// root's Makefile and the module path from its go.mod.
+// loadCITestFilter reads TEST_SKIP, TEST_EXCLUDE, RACE_EXCLUDE and
+// TEST_UNIT_PKGS from root's Makefile and the module path from its go.mod.
 func loadCITestFilter(root string) (ciTestFilter, error) {
 	gomod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil {
@@ -996,7 +999,7 @@ func loadCITestFilter(root string) (ciTestFilter, error) {
 // must be assigned once, on one line, without a reference to another make
 // variable: the check does not expand make.
 func parseCITestFilter(module string, makefile []byte) (ciTestFilter, error) {
-	values := map[string]string{"TEST_SKIP": "", "TEST_EXCLUDE": "", "TEST_UNIT_PKGS": ""}
+	values := map[string]string{"TEST_SKIP": "", "TEST_EXCLUDE": "", "RACE_EXCLUDE": "", "TEST_UNIT_PKGS": ""}
 	assigned := map[string]bool{}
 	for _, line := range strings.Split(string(makefile), "\n") {
 		m := makefileAssign.FindStringSubmatch(strings.TrimRight(line, " \t\r"))
@@ -1043,14 +1046,21 @@ func parseCITestFilter(module string, makefile []byte) (ciTestFilter, error) {
 		return ciTestFilter{}, &ErrMakefileTestFilter{Variable: "TEST_EXCLUDE", Reason: err.Error()}
 	}
 	filter.exclude = re
+	re, err = regexp.Compile(values["RACE_EXCLUDE"])
+	if err != nil {
+		return ciTestFilter{}, &ErrMakefileTestFilter{Variable: "RACE_EXCLUDE", Reason: err.Error()}
+	}
+	filter.raceExclude = re
 	for _, pkg := range strings.Fields(values["TEST_UNIT_PKGS"]) {
 		filter.unitPkgs[strings.Trim(strings.TrimPrefix(path.Clean(pkg), "./"), "/")] = true
 	}
 	return filter, nil
 }
 
-// skipped says why `make test` never runs test in the package at rel (a
-// slash-separated directory under the module root), or "" when it runs it.
+// skipped says why `make test` or `make test-race` never runs test in the
+// package at rel (a slash-separated directory under the module root), or ""
+// when both run it. A package of the sdk/go module is in neither set: `make
+// test-sdk-go` runs that whole module, without the package filters.
 func (f ciTestFilter) skipped(rel, test string) string {
 	if f.skip != nil && f.skip.MatchString(test) {
 		return fmt.Sprintf("make test runs go test -skip \"$(TEST_SKIP)\", which matches %s", test)
@@ -1058,23 +1068,45 @@ func (f ciTestFilter) skipped(rel, test string) string {
 	if f.exclude == nil || f.unitPkgs[rel] {
 		return ""
 	}
-	top, _, _ := strings.Cut(rel, "/")
-	listed := top == "pkg" || top == "cmd" || top == "internal"
-	if importPath := f.module + "/" + rel; listed && f.exclude.MatchString(importPath) {
+	if discovered(rel, "sdk/go") {
+		return ""
+	}
+	importPath := f.module + "/" + rel
+	switch {
+	case !discovered(rel, "pkg") && !discovered(rel, "cmd") && !discovered(rel, "internal"):
+		return fmt.Sprintf("make test does not run %s: it is outside go list ./pkg/... ./cmd/... ./internal/... and TEST_UNIT_PKGS does not list it", importPath)
+	case f.exclude.MatchString(importPath):
 		return fmt.Sprintf("make test drops %s: TEST_EXCLUDE matches it and TEST_UNIT_PKGS does not list it", importPath)
+	case f.raceExclude.MatchString(importPath):
+		return fmt.Sprintf("make test-race drops %s: RACE_EXCLUDE matches it and TEST_UNIT_PKGS does not list it", importPath)
 	}
 	return ""
 }
 
 // TestCITestFilterCoversInternal: a package under internal/ that TEST_EXCLUDE
-// drops is reported, as one under pkg/ or cmd/ is.
+// drops is reported, as one under pkg/ or cmd/ is, and so is a package outside
+// the three trees.
 func TestCITestFilterCoversInternal(t *testing.T) {
-	filter := ciTestFilter{module: "example.com/x", exclude: regexp.MustCompile(`/d$`)}
-	for rel, dropped := range map[string]bool{"pkg/d": true, "cmd/d": true, "internal/d": true, "internal/e": false, "scripts/d": false} {
+	filter := ciTestFilter{module: "example.com/x", exclude: regexp.MustCompile(`/d$`), raceExclude: regexp.MustCompile(`^$`)}
+	for rel, dropped := range map[string]bool{"pkg/d": true, "cmd/d": true, "internal/d": true, "internal/e": false, "scripts/d": true} {
 		if why := filter.skipped(rel, "TestA"); (why != "") != dropped {
 			t.Errorf("skipped(%q) = %q, want a reason: %v", rel, why, dropped)
 		}
 	}
+}
+
+// discovered reports whether the go package pattern ./<tree>/... finds a
+// package at rel: under tree, with no path element that ... leaves out.
+func discovered(rel, tree string) bool {
+	if rel != tree && !strings.HasPrefix(rel, tree+"/") {
+		return false
+	}
+	for _, e := range strings.Split(rel, "/") {
+		if e == "testdata" || strings.HasPrefix(e, "_") || strings.HasPrefix(e, ".") {
+			return false
+		}
+	}
+	return true
 }
 
 // checkGuardsListed compares the guard markers found in the tests with the
@@ -1613,12 +1645,16 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 			want     string
 		}{
 			"TEST_SKIP names the test": {
-				makefile: "TEST_SKIP := TestOther|TestA_Golden\nTEST_EXCLUDE := test/integration\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				makefile: "TEST_SKIP := TestOther|TestA_Golden\nTEST_EXCLUDE := test/integration\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
 				want:     "pkg/a.TestA_Golden carries \"Public surface guard:\" lines, but CI never runs it (make test runs go test -skip",
 			},
 			"TEST_EXCLUDE drops the package": {
-				makefile: "TEST_SKIP := TestOther\nTEST_EXCLUDE := test/integration|pkg/a$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				makefile: "TEST_SKIP := TestOther\nTEST_EXCLUDE := test/integration|pkg/a$$\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
 				want:     "make test drops example.com/x/pkg/a: TEST_EXCLUDE matches it",
+			},
+			"RACE_EXCLUDE drops the package": {
+				makefile: "TEST_SKIP := TestOther\nTEST_EXCLUDE := test/integration\nRACE_EXCLUDE := pkg/a$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				want:     "make test-race drops example.com/x/pkg/a: RACE_EXCLUDE matches it",
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -1640,7 +1676,7 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 		t.Run("TEST_UNIT_PKGS adds an excluded package back", func(t *testing.T) {
 			root := writeFixture(t, map[string]string{
 				"go.mod":          gomod,
-				"Makefile":        "TEST_SKIP := TestOther\nTEST_EXCLUDE := pkg/a$$\nTEST_UNIT_PKGS := ./pkg/b/ ./pkg/a/\n",
+				"Makefile":        "TEST_SKIP := TestOther\nTEST_EXCLUDE := pkg/a$$\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/ ./pkg/a/\n",
 				"pkg/a/a.go":      "package a\n",
 				"pkg/a/a_test.go": guarded,
 			})
@@ -1656,14 +1692,28 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 				t.Fatalf("markers %v, problems %q", markers, problems)
 			}
 		})
+		t.Run("a package of the sdk/go module runs in test-sdk-go", func(t *testing.T) {
+			ci, err := parseCITestFilter("example.com/x", []byte("TEST_SKIP := TestOther\nTEST_EXCLUDE := sdk/go/gen\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if why := ci.skipped("sdk/go/internal/a", "TestA"); why != "" {
+				t.Fatalf("sdk/go/internal/a: %s", why)
+			}
+			if why := ci.skipped("sdk/go/testdata/a", "TestA"); why == "" {
+				t.Fatal("no command runs a package under testdata")
+			}
+		})
 		t.Run("a Makefile filter the check cannot read", func(t *testing.T) {
 			for name, makefile := range map[string]string{
-				"no TEST_SKIP":         "TEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/\n",
-				"assigned twice":       "TEST_SKIP := A\nTEST_SKIP := B\nTEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/\n",
-				"appended to":          "TEST_SKIP := A\nTEST_SKIP += B\nTEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/\n",
-				"a make variable":      "TEST_SKIP := A\nTEST_EXCLUDE := $(OTHER)\nTEST_UNIT_PKGS := ./pkg/b/\n",
-				"a continued line":     "TEST_SKIP := A\nTEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/ \\\n\t./pkg/a/\n",
-				"an invalid TEST_SKIP": "TEST_SKIP := (\nTEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"no TEST_SKIP":            "TEST_EXCLUDE := x\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"assigned twice":          "TEST_SKIP := A\nTEST_SKIP := B\nTEST_EXCLUDE := x\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"appended to":             "TEST_SKIP := A\nTEST_SKIP += B\nTEST_EXCLUDE := x\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"a make variable":         "TEST_SKIP := A\nTEST_EXCLUDE := $(OTHER)\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"a continued line":        "TEST_SKIP := A\nTEST_EXCLUDE := x\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/ \\\n\t./pkg/a/\n",
+				"no RACE_EXCLUDE":         "TEST_SKIP := A\nTEST_EXCLUDE := x\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"an invalid RACE_EXCLUDE": "TEST_SKIP := A\nTEST_EXCLUDE := x\nRACE_EXCLUDE := (\nTEST_UNIT_PKGS := ./pkg/b/\n",
+				"an invalid TEST_SKIP":    "TEST_SKIP := (\nTEST_EXCLUDE := x\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n",
 			} {
 				t.Run(name, func(t *testing.T) {
 					_, err := loadCITestFilter(writeFixture(t, map[string]string{"go.mod": gomod, "Makefile": makefile}))

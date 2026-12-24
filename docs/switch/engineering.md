@@ -1,11 +1,10 @@
 # Managed Switch Provisioning — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
-This is the file an implementing agent works from. Every identifier below was
-read out of the source on 2026-10-27.
+This page is the working reference for changing the feature.
 
 ---
 
@@ -22,11 +21,13 @@ directory is `pkg/switch/`. Importers alias it:
 | `service.go` | `Service`, `NewService`, `Service.Manager`, `Service.Close` |
 | `factory.go` | `ConfiguratorFactory`, `configuratorRegistry`, `NewConfigurator` |
 | `manager_factory.go` | `ManagerFactory`, `managerRegistry`, `NewManager` |
-| `ssh_manager.go` | `sshManager`, `newSSHManager`, `newSSHManagerWithExecutor`, `buildConfigCommands`, `validateSSHManagerConfig`, all output parsers |
+| `ssh_manager.go` | `sshManager`, `newSSHManager`, `newSSHManagerWithExecutor`, `newSSHManagerWithDialer`, `buildConfigCommands`, `batchCommands`, `validateSSHManagerConfig`, all output parsers |
 | `ssh.go` | `sshExecutor`, `NewSSHExecutor`, `loadSSHKey`, `newKnownHostsStore`, `hostKeyOwner`, `hostKeyScope` |
 | `cisco_nexus.go` | `ciscoNexusConfigurator`, `GenerateVLANCommands`, `GeneratePortCommands`, `ExpandPortRange`, `validateConfig`, `ValidateVLANConfig`, `ValidatePortConfig`, `containsError`, `joinInts` |
 | `noop.go` | `NewNoopConfigurator` |
 | `noop_manager.go` | `NewNoopManager` |
+| `memory_manager.go` | `NewMemoryManager`, the in-memory driver |
+| `port_name.go` | `ValidatePortName` |
 | `errors.go` | 16 typed errors |
 
 ## 2. Exported surface
@@ -67,10 +68,10 @@ type SSHExecutor interface {
 | `NewConfigurator` | `(*Config, *slog.Logger) (Configurator, error)` | **A nil config returns `NewNoopConfigurator()`, not an error.** |
 | `NewSSHExecutor` | `(context.Context, *Config) (SSHExecutor, error)` | Dials; see §3 |
 | `NewNoopManager` | `() Manager` | Every method returns nil / zero values |
+| `NewMemoryManager` | `(*Config) (Manager, error)` | Ports seeded from `Config.Ports` |
 | `NewNoopConfigurator` | `() Configurator` | Every method returns nil |
 
-No functional options exist in this package (grepped 2026-10-27). Everything
-is configured through `Config`.
+No functional options exist in this package. Everything is configured through `Config`.
 
 `Service.Manager(name)` returns `ErrManagerNotFound{Name}` for an unknown name.
 `Service.Close()` closes every manager and returns the **first** error while
@@ -86,17 +87,14 @@ still attempting the rest.
 | `ValidateVLANConfig` | `(VLANConfig) error` | **no — test-only** |
 | `ValidatePortConfig` | `(PortConfig) error` | yes — `GeneratePortCommands`, for every port |
 
-`ValidateVLANConfig` is exported and has **no non-test caller** (grepped
-2026-10-27). Nothing in the construction or configuration path enforces the
+`ValidateVLANConfig` is exported and has **no non-test caller**. Nothing in the construction or configuration path enforces the
 1–4094 VLAN-id range it implements; `GenerateVLANCommands` emits whatever ids it
 is given. If you want that check, call it; do not assume the framework does.
 `ValidatePortConfig` *is* enforced: `GeneratePortCommands` calls it for every
 port before generating any command and returns `ErrPortConfigFailed{Port}` on
 the first failure, so the trunk-needs-VLANs, access-needs-a-VLAN, native-VLAN
 and MTU rules (§9) hold on the bootstrap path. It checks `access_vlan >= 1` but
-not the 4094 upper bound. This corrects the legacy
-`configuration.md`, which presented VLAN-range validation as happening at
-startup.
+not the 4094 upper bound.
 
 ### 2.4 Types
 
@@ -120,8 +118,7 @@ type Config struct {
 `Trunking Native Mode VLAN:`), `Enabled`, `LinkUp`, `Description`. Every
 transport carries `native_vlan` (gRPC/QUIC/Unix `SwitchPortStatus.native_vlan`
 field 8, REST and the Go SDK through the JSON struct, MCP `switch_port_status`). `ConfigureResult` (`VLANsCreated`, `PortsConfigured`,
-`Warnings`) is declared and **never constructed or returned** by any method —
-it is vocabulary for a future batching API.
+`Warnings`) is declared and **never constructed or returned** by any method.
 
 Vendors: `VendorCiscoNexus = "cisco-nexus"`, `VendorNoop = "noop"`,
 `VendorMemory = "memory"` (port state in memory, seeded from the config's
@@ -156,9 +153,9 @@ Four facts that are easy to get wrong:
    every error path the caller calls `key.Destroy()`. If you add a failure
    branch, destroy the key.
 4. **Host-key pins are addressed by `scope.Service` and owned by
-   `Name`-or-`Host`** — the same convention `pkg/sdn/fabric/nexus` uses, *"so a
-   switch's pin is addressed the same way across both code paths."* Changing
-   `Config.Name` changes the pin owner and invalidates the pin.
+   `Name`-or-`Host`.** `pkg/sdn/fabric/nexus` uses the same scope with the
+   fabric switch's `ID` as the owner, so the two share a pin only when the
+   names are equal. Changing `Config.Name` changes the pin owner and invalidates the pin.
 
 ## 4. The password/key validation contradiction
 
@@ -178,10 +175,8 @@ operation with `ssh connection failed to <host>: switchmgmt: invalid config:
 field ssh_key: must be set`. Neither validator checks `KnownHostsPath` at all,
 so a key-only config also constructs and fails at first use.
 
-This is a real defect in failure timing, not in safety — the operation still
-fails closed. It is documented rather than smoothed over because it turns a
-config error into a runtime error at the worst moment: the first device
-activation.
+The operation still fails closed, but the config error shows up only at the
+first port operation, not at startup.
 
 ## 5. Invariants
 
@@ -192,16 +187,21 @@ activation.
    queued call whose context ends before it runs sends nothing. `Close` takes
    and closes the live connection **before** it waits for the slot, so an
    operation stalled on the switch returns an error instead of holding the slot
-   forever; the next call dials again. Callers do not serialise per switch.
+   forever. `Close` also cancels a dial in flight, and it is final: every later
+   call fails and nothing dials again. A command that fails outside `Close`
+   drops the connection; the next call dials a new one, and the failed command
+   is never replayed. Callers do not serialise per switch.
 2. **`Manager` methods are single-operation.** No retries, no backoff, no
    polling loops.
 3. **Runtime commands do not persist.** `buildConfigCommands` wraps interface
-   commands with `configure terminal` … `end` and nothing else.
+   commands with `configure terminal` … `end` and nothing else, and
+   `batchCommands` joins them with ` ; ` into one SSH command.
    **Bootstrap** commands (`GenerateVLANCommands`, `GeneratePortCommands`) end
    with `exit` then `copy running-config startup-config` and **do** persist.
-4. **Every command's output is checked.** `SetPortVLAN`, `EnablePort`,
-   `DisablePort`, `ConfigureVLANs` and `ConfigurePorts` call `containsError`
-   on each response and abort the sequence on the first hit. `GetPortVLAN`,
+4. **The output of every configuration command is checked.** `SetPortVLAN`,
+   `EnablePort` and `DisablePort` send one batch and call `containsError` once
+   on its combined output. `ConfigureVLANs` and `ConfigurePorts` send one
+   command at a time, check each response and stop at the first hit. `GetPortVLAN`,
    `GetPortStatus` and `ListPorts` do not — they parse instead.
 5. **`Configure` is not transactional.** VLANs are applied fully before ports
    begin; a failure leaves the switch partially configured with no rollback.
@@ -238,19 +238,19 @@ activation.
 | Error | Fields | Returned when |
 |---|---|---|
 | `ErrNilConfig` | — | `NewSSHExecutor` or `Configure`/`Verify` got a nil config |
-| `ErrInvalidConfig` | `Field`, `Reason` | Config validation, in both validators |
+| `ErrInvalidConfig` | `Field`, `Reason` | Config validation in both validators; a malformed port name (`ValidatePortName`); a missing or duplicate switch identity (`NewService`); a bad mode, a duplicate port or a VLAN out of range in the `memory` driver |
 | `ErrSSHConnectionFailed` | `Host`, `Cause` | Dial, key load, or known-hosts store construction failed. `Unwrap` → cause |
 | `ErrSwitchConnectionFailed` | `Host`, `Cause` | Declared; **no non-test caller** |
 | `ErrCommandFailed` | `Command`, `Output`, `Cause` | `sshExecutor.Execute` non-zero exit; `Output` carries stderr |
 | `ErrSSHCommandFailed` | `Command`, `Output`, `Cause` | `Manager` command failure, and the wrapped cause inside `ErrPortVLANSetFailed` |
-| `ErrSSHParseOutputFailed` | `Command`, `Output`, `Reason` | Any parser failure; **carries the raw switch output** |
+| `ErrSSHParseOutputFailed` | `Command`, `Output`, `Reason` | Any parser failure. `Output` holds the raw switch output, but `Error()` prints only the command and the reason |
 | `ErrPortVLANSetFailed` | `Port`, `VLANID`, `Cause` | `SetPortVLAN` |
 | `ErrVLANConfigFailed` | `VLANID`, `Cause` | `ConfigureVLANs` — note `VLANID` is always `0` here, the code does not attribute the failing VLAN |
 | `ErrPortConfigFailed` | `Port`, `Cause` | `ConfigurePorts` command failure — `Port` is `""` there for the same reason; `GeneratePortCommands` validation failure — `Port` is the failing port spec |
 | `ErrUnsupportedVendor` | `Vendor` | Vendor absent from either registry |
 | `ErrVerificationFailed` | `Details` | `Verify` could not find a VLAN or interface in switch output |
 | `ErrInvalidPortRange` | `Port`, `Reason` | `ExpandPortRange` — empty spec, unparseable bound, or start > end |
-| `ErrPortNotFound` | `Port` | Declared; **never returned by the SSH driver** — see §8 |
+| `ErrPortNotFound` | `Port` | The `memory` driver, for a port not in its config; **never returned by the SSH driver** — see §8 |
 | `ErrVLANNotFound` | `VLANID` | Declared; **no non-test caller** |
 | `ErrManagerNotFound` | `Name` | `Service.Manager` on an unregistered name |
 
@@ -261,8 +261,8 @@ reach the underlying failure.
 
 | Layer | Not found | Invalid input | Service absent | Other failure |
 |---|---|---|---|---|
-| REST (`pkg/webservice/v1/rest/switch/`) | 404 `ErrSwitchNotFound`; `ErrPortOperationFailed` via `handlePortError` on every port operation, matching `ErrPortNotFound` through wrapping | 400 `ErrMissingSwitchName`, `ErrMissingPortName`, `ErrInvalidRequestBody`, `ErrMissingVLANID`, `ErrInvalidVLANID` | 503 from `requireService` catch-all | 500 `ErrPortOperationFailed`, `ErrListPortsFailed` |
-| gRPC (`switch_grpc_service.go`) | `codes.NotFound` via `mapSwitchError` / `mapPortError` | `codes.InvalidArgument` `"switch_name is required"` / `"port_name is required"` | `codes.Unavailable`, reason `SERVICE_NOT_CONFIGURED` (`switchNotConfigured`) | `codes.Internal` |
+| REST (`pkg/webservice/v1/rest/switch/`) | 404 `ErrSwitchNotFound`; `ErrPortOperationFailed` via `handlePortError` on every port operation, matching `ErrPortNotFound` through wrapping | 400 `ErrMissingSwitchName`, `ErrMissingPortName`, `ErrInvalidRequestBody`, `ErrMissingVLANID`, `ErrInvalidVLANID`; `ErrInvalidConfig` for a malformed port name | 503 from the `requireService` catch-all on the web listener; 404 on the daemon listener, which mounts no switch routes | 500 `ErrPortOperationFailed`, `ErrListPortsFailed` |
+| gRPC (`switch_grpc_service.go`) | `codes.NotFound` via `mapSwitchError` / `mapPortError` | `codes.InvalidArgument` `"switch_name is required"` / `"port_name is required"`, a malformed port name, `vlan_id` zero or above 4094 | `codes.Unavailable`, reason `SERVICE_NOT_CONFIGURED` (`switchNotConfigured`) | `codes.Internal` |
 | QUIC (`quic_switch.go`) | the gRPC servicer's code, mapped by `grpcDelegateCodeToQUICStatus` (`StatusNotFound`), in `ErrQUICOperationFailed` | the servicer's code (`StatusInvalidArgument`); `StatusInvalidRequest` on decode failure or an empty payload | the servicer's `Unavailable` (`StatusUnavailable`); a handler with no servicer set answers `ErrQUICServiceUnavailable{Service:"switch"}`, also `StatusUnavailable` | the servicer's code (`StatusInternalError`), in `ErrQUICOperationFailed` |
 | MCP (`switch_tools.go`) and embedded (`dispatch.go`) | the gRPC servicer's code, passed through | the gRPC servicer's code; MCP also refuses an argument the request does not declare as `InvalidArgument` | the servicer's `Unavailable`; an MCP provider with no servicer answers `ErrSwitchNotConfigured`, also `Unavailable`; an embedded registry with no servicer leaves the methods unregistered (`Unimplemented`) | the gRPC servicer's code |
 | SDK `Client.Switch()` | the transport's gRPC code | same | same | same |
@@ -280,9 +280,9 @@ constructs the handlers at all.
 | Missing SSH key | Refuse to dial. |
 | Unknown vendor | `ErrUnsupportedVendor`; `NewService` aborts and closes what it built. |
 | Unregistered switch name | `ErrManagerNotFound` → 404 / `codes.NotFound` / `StatusNotFound`. |
-| VLAN out of range | Rejected at all four transports before reaching the driver. |
-| Any command output matching `containsError` | The command sequence aborts; remaining commands are not sent. |
-| Service not wired | 503 / `Unavailable` / `StatusUnavailable` / MCP and embedded `Unavailable` (the gRPC servicer's), plus a startup warning and a `Configured: false` entry on `GET /api/v1/platform/service-registry`. |
+| VLAN out of range | Rejected on every transport before reaching the driver. |
+| Any command output matching `containsError` | The operation returns an error. Bootstrap stops there and sends no further command; a runtime batch has already been sent whole. |
+| Service not wired | 503 (404 on the daemon REST listener) / `Unavailable` / `StatusUnavailable` / MCP and embedded `Unavailable` (the gRPC servicer's), plus a startup warning and a `Configured: false` entry on `GET /api/v1/platform/service-registry`. |
 
 **One path fails open**: `NewManager(nil, …)` and `NewConfigurator(nil, …)`
 return no-op implementations that silently succeed. That is intentional for
@@ -302,6 +302,7 @@ var managerRegistry = map[SwitchVendor]ManagerFactory{
     VendorCiscoNexus: newSSHManager,
     VendorAristaEOS:  newAristaEOSManager,
     VendorNoop:       newNoopManagerFactory,
+    VendorMemory:     newMemoryManagerFactory,
 }
 ```
 
@@ -321,22 +322,21 @@ Rules:
 4. **Take an injectable executor for tests.** Follow
    `newSSHManagerWithExecutor` / `newCiscoNexusWithExecutor`.
 5. **Emit your own parse errors as `ErrSSHParseOutputFailed`** with the raw
-   output attached — that field is the only debugging tool an operator has for
-   a dialect mismatch.
-6. **Populate `LinkUp` and `Description` in `GetPortStatus`** if your dialect
-   exposes them. The Cisco path does not, and that gap is documented in
-   [architecture.md](architecture.md) §6 rather than repeated per driver.
-7. **Return `ErrPortNotFound` when the port does not exist.** The REST and gRPC
-   layers already map it to 404; the Cisco driver never produces it, so that
-   mapping is currently dead code that your driver can bring to life.
+   output in `Output`, and a `Reason` that names what was not found: the message
+   an operator sees has the command and the reason only.
+6. **Populate `Description` in `GetPortStatus`** if your dialect exposes it. The
+   Cisco path does not ([architecture.md](architecture.md) §6).
+7. **Return `ErrPortNotFound` when the port does not exist.** REST maps it to
+   404 on every port operation, and gRPC maps it to `NotFound` in
+   `GetPortStatus`. The Cisco driver never returns it; the `memory` driver does.
 
 ## 8. Output parsing contract
 
 | Parser | Input command | Extracts |
 |---|---|---|
 | `parseAccessVLANFromSwitchport` | `show interfaces <port> switchport` | Access VLAN, via `(?i)access\s+mode\s+vlan:\s*(\d+)` |
-| `parseSwitchportOutput` | same | `Mode` (operational mode preferred, administrative as fallback), `AccessVLAN`, `TrunkVLANs`, `NativeVLAN` (from `Trunking Native Mode VLAN:`), `Enabled` (from the literal `switchport: enabled`) |
-| `parseInterfaceStatusTable` | `show interfaces status` | Per-port `Port`, `Enabled`, `LinkUp`, `Mode`, `AccessVLAN`, `Description` |
+| `parseSwitchportOutput` | same | `Mode` (operational mode preferred, administrative as fallback), `AccessVLAN`, `TrunkVLANs`, `NativeVLAN` (from `Trunking Native Mode VLAN:`), `Enabled` (from the literal `switchport: enabled`; `GetPortStatus` overwrites it) |
+| `parseInterfaceStatusTable` | `show interfaces status`, `show interfaces <port> status` | Per-port `Port`, `Enabled`, `LinkUp`, `Mode`, `AccessVLAN`, `Description` |
 | `parseTrunkVLANList` | — | Comma-separated VLAN list; unparseable entries are silently dropped |
 
 `parseInterfaceStatusTable` finds the header by searching for a line containing
@@ -349,13 +349,16 @@ recognised: `connected` (enabled + link up), `notconnect` / `not connect`
 `Enabled: true`**. A VLAN column reading `trunk` or `routed` sets
 `PortModeTrunk`.
 
-`parseSwitchportOutput` **never returns an error** — it returns whatever it
-could extract. That is why `ErrPortNotFound` is unreachable from
-`GetPortStatus`.
+`parseSwitchportOutput` **never returns an error**: it returns whatever it
+could extract. `GetPortStatus` therefore takes `Enabled` and `LinkUp` from a
+second command, `show interfaces <port> status`, and matches the row by port
+name across the long and short forms (`Ethernet1/3` and `Eth1/3`,
+`port-channel10` and `Po10`). A port with no row is
+`ErrSSHParseOutputFailed`, not `ErrPortNotFound`.
 
 ## 9. Configuration
 
-Platform config, `pkg/app/app.go:371`:
+Platform config, `App.SwitchConfigs` in `pkg/app/app.go`:
 
 ```yaml
 switches:
@@ -388,15 +391,20 @@ switches:
 | Key | Type | Required | Default | Notes |
 |---|---|---|---|---|
 | `name` | string | no | falls back to `host` | Registry key **and** host-key pin owner |
-| `vendor` | string | yes | — | `cisco-nexus` or `noop` |
+| `vendor` | string | yes | — | `cisco-nexus`, `noop` or `memory` |
 | `host` | string | yes (SSH vendors) | — | |
-| `port` | int | no | — | Passed to `session.Dial` as-is; **`pkg/switch` supplies no default of 22** |
+| `port` | int | no | `22` | Passed to `session.Dial`, which uses 22 when it is zero |
 | `user` | string | yes (SSH vendors) | — | |
 | `ssh_key` | string | **yes in practice** | — | `validateSSHManagerConfig` will accept `password` instead; `NewSSHExecutor` will not (§4) |
 | `known_hosts_path` | string | **yes in practice** | — | Not checked by either validator; enforced at dial time |
 | `password` | string | no | — | Tagged `secret:"true"`; **not used for authentication** |
-| `vlans[]` | list | no | — | Bootstrap only |
-| `ports[]` | list | no | — | Bootstrap only |
+| `vlans[]` | list | no | — | No driver built from this block reads it |
+| `ports[]` | list | no | — | Read only by the `memory` vendor, which seeds its ports from it |
+
+The bootstrap phase does not read this block. It builds its own `Config` from
+the bootstrap configuration's `switch:` block and the network plan
+(`buildSwitchConfig` in `pkg/bootstrap/network_plan.go`), so `vlans` and
+`ports` here create nothing on a `cisco-nexus` switch.
 
 `vlans[].id`, `.name`, `.subnet`, `.description`; `ports[].port`, `.mode`
 (`access` \| `trunk`), `.vlans`, `.access_vlan`, `.native_vlan`, `.mtu`,
@@ -404,50 +412,44 @@ switches:
 every port) requires a trunk's native VLAN to be in its allowed list, refuses a
 native VLAN on an access port, and bounds the MTU to 1500–9216.
 
-**There are no switch-specific environment variables** (grepped 2026-10-27).
+**There are no switch-specific environment variables.**
 
-**The `secret:"true"` tag is declarative here.** `pkg/bootstrap.SecretStructTag`
-names it, and its only reader is the diskless image build, which refuses a
-platform config holding the field as plaintext
-(`bootstrap.PlaintextSecretFields`); nothing resolves it, so the secret-URI schemes
-(`kms://`, `xkms://`, `env://`, `file://`, `idevid://`, `dynamic://`,
-`remote-kms://`) are **not resolved for this field** by anything in this
-feature. The legacy `configuration.md` described `kms://` password resolution as
-working, and also cited a `platformctl secrets set` command — **no `secrets`
-command group exists** on `platformctl` (`pkg/cli/commands/root.go`). Both
-corrections are recorded here.
+**Nothing resolves the `secret:"true"` tag on `password`.**
+`bootstrap.SecretStructTag` names the tag, and its only reader is the diskless
+image build, which refuses a platform config that holds the field as plaintext
+(`bootstrap.PlaintextSecretFields`). A secret URI in this field stays a literal
+string.
 
-What *is* real: `pkg/config/snapshot.go` redacts any config key whose name
-contains `password` (among other hints) to `••••` in the config snapshot
-returned to the WebUI and to non-privileged callers.
+`pkg/config/snapshot.go` redacts any config key whose name contains `password`
+(among other hints) to `••••` in the config snapshot returned to the WebUI and
+to non-privileged callers.
 
 ## 10. Test strategy
 
 | Layer | Location | Covers |
 |---|---|---|
 | Unit — SSH driver | `pkg/switch/ssh_manager_test.go` | Every `Manager` method against a mocked `SSHExecutor` |
+| Unit — SSH connection life cycle | `pkg/switch/ssh_manager_{cancel,close_dial,concurrency,reconnect,session}_test.go` | Cancellation, `Close` during a dial, serialisation, reconnect after a failure |
+| Unit — memory driver and names | `pkg/switch/memory_manager_test.go`, `port_name_test.go`, `service_identity_port_alias_test.go` | Port state, port-name allow-list, switch identity, port-name aliases |
 | Unit — SSH session | `pkg/switch/ssh_test.go` | Key loading, known-hosts store, fail-closed guards |
 | Unit — Cisco configurator | `pkg/switch/cisco_nexus_test.go` | Command generation, range expansion, `Verify`, `ValidateVLANConfig`/`ValidatePortConfig` |
 | Unit — registries | `pkg/switch/factory_test.go`, `manager_test.go` | Vendor dispatch, nil-config no-op behaviour |
 | Unit — no-op | `pkg/switch/noop_test.go` | No-op driver |
 | Unit — errors and types | `pkg/switch/errors_test.go`, `types_test.go` | Error formatting, validation |
-| Transport | `pkg/webservice/v1/rest/switch/{handlers,router}_test.go`, `pkg/webservice/v1/device/handler_switch_test.go`, `pkg/cli/commands/switch/switch_test.go`, `sdk/go/services/switch/client_test.go` | Routing, encoded port names, device-activation integration, CLI, SDK |
+| Transport | `pkg/webservice/v1/rest/switch/{handlers,router}_test.go`, `pkg/webservice/v1/device/handler_switch_test.go`, `pkg/cli/commands/switch/switch_test.go`, `sdk/go/services/switch/client_test.go`, `pkg/api/daemon/switch_rest_daemon_test.go` | Routing, encoded port names, device-activation integration, CLI, SDK |
 
-**Fault-injection seam:** `SSHExecutor`. `newSSHManagerWithExecutor` and
-`newCiscoNexusWithExecutor` exist for exactly this and are the only supported
-way to test a driver without hardware. Above the driver, `Manager` itself is
+**Fault-injection seam:** `SSHExecutor`. `newSSHManagerWithExecutor`,
+`newSSHManagerWithDialer` and `newCiscoNexusWithExecutor` inject it, so a
+driver can be tested without hardware. Above the driver, `Manager` itself is
 the seam — `NewNoopManager()` satisfies it.
 
 There is no integration suite against real switch hardware in this repository.
-
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-10-27), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide, not only here.
 
 ## 11. Observability
 
 - **Logging.** Every command is logged at **Debug** with the full command
   string (`"ssh set port vlan"`, `"ssh get port vlan"`, `"ssh get port status"`,
+  `"ssh get port interface status"`,
   `"ssh enable port"`, `"ssh disable port"`, `"ssh list ports"`, `"executing vlan command"`, `"executing port command"`).
   Failures are logged at **Error** by the REST layer and by the gRPC servicer,
   which QUIC, MCP and embedded call, with switch, port and error. No transport
