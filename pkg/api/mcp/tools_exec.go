@@ -17,7 +17,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math"
+	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 )
@@ -1311,10 +1313,15 @@ func (r *ToolRegistry) executeKMSSign(ctx context.Context, args map[string]inter
 		return nil, ErrInvalidArgument{Msg: "message must be base64 encoded", Cause: err}
 	}
 
+	hashAlgorithm, err := signHashAlgorithmName(args)
+	if err != nil {
+		return nil, err
+	}
+
 	req := &KMSSignRequest{
 		KeyID:         getString(args, "key_id"),
 		Message:       message,
-		HashAlgorithm: signHashAlgorithmName(args),
+		HashAlgorithm: hashAlgorithm,
 		PreHashed:     getBool(args, "pre_hashed"),
 	}
 
@@ -1329,22 +1336,46 @@ func (r *ToolRegistry) executeKMSSign(ctx context.Context, args map[string]inter
 	return marshalResult(result)
 }
 
-// signHashAlgorithmName normalizes the kms_sign hash_algorithm argument to a
-// canonical algorithm name. String values pass through verbatim; numeric
-// values use the platform.v1 HashAlgorithm enum numbering, which is what the
-// SDK MCP transport adapter emits when it JSON-encodes a proto SignRequest.
-func signHashAlgorithmName(args map[string]interface{}) string {
-	if s := getString(args, "hash_algorithm"); s != "" {
-		return s
+// signHashNames maps the accepted hash_algorithm names, upper-cased, to the
+// name the service takes. An empty name selects the default.
+var signHashNames = map[string]string{
+	"":        "SHA256",
+	"SHA256":  "SHA256",
+	"SHA-256": "SHA256",
+	"SHA384":  "SHA384",
+	"SHA-384": "SHA384",
+	"SHA512":  "SHA512",
+	"SHA-512": "SHA512",
+}
+
+// signHashNumbers maps the platform.v1 HashAlgorithm numbers a signature can
+// use to the name the service takes. Zero, the unspecified value, selects the
+// default. SHA-1 (1) and SHA-3 (5 to 7) are absent: gRPC refuses them too.
+var signHashNumbers = map[uint64]string{
+	0: "SHA256",
+	2: "SHA256",
+	3: "SHA384",
+	4: "SHA512",
+}
+
+// signHashAlgorithmName resolves the hash_algorithm argument of kms_sign and
+// kms_verify to a canonical algorithm name. Numbers use the platform.v1
+// HashAlgorithm enum, which is what the SDK MCP transport adapter emits when
+// it JSON-encodes a proto SignRequest. Any other value is ErrInvalidArgument,
+// so a caller never gets a signature over a hash it did not ask for.
+func signHashAlgorithmName(args map[string]interface{}) (string, error) {
+	if s, ok := args["hash_algorithm"].(string); ok {
+		if name, known := signHashNames[strings.ToUpper(strings.TrimSpace(s))]; known {
+			return name, nil
+		}
 	}
-	switch getInt(args, "hash_algorithm") {
-	case 3:
-		return "SHA384"
-	case 4:
-		return "SHA512"
-	default:
-		return "SHA256"
+	if n, err := optionalUint64Arg(args, "hash_algorithm"); err == nil {
+		if name, known := signHashNumbers[n]; known {
+			return name, nil
+		}
 	}
+	return "", ErrInvalidArgument{Msg: fmt.Sprintf(
+		"unsupported hash_algorithm %v: want SHA256, SHA384 or SHA512", args["hash_algorithm"])}
 }
 
 func (r *ToolRegistry) executeKMSGenerateDataKey(ctx context.Context, args map[string]interface{}) (interface{}, error) {
