@@ -15,6 +15,8 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -164,11 +166,25 @@ func (r *LBRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
 // transport admits while bounding what the decoder reads.
 const maxLBRequestBody = 8 << 20
 
-// decode reads a JSON body of at most maxLBRequestBody bytes into v. A body
-// that is malformed or too large answers 400, as the other bounded bodies of
-// this server do, and reports false.
+// errTrailingBody refuses a body that carries more than one JSON value.
+var errTrailingBody = errors.New("unexpected data after the JSON value")
+
+// decode reads a JSON body of at most maxLBRequestBody bytes into v. The
+// body must end after its one JSON value: the decoder stops at the end of
+// that value, so without reading to EOF the cap would not see what follows.
+// A body that is malformed or too large answers 400, as the other bounded
+// bodies of this server do, and reports false.
 func (r *LBRouter) decode(w http.ResponseWriter, req *http.Request, v any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxLBRequestBody)).Decode(v); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxLBRequestBody))
+	err := dec.Decode(v)
+	if err == nil {
+		if _, err = dec.Token(); err == nil {
+			err = errTrailingBody
+		} else if errors.Is(err, io.EOF) {
+			err = nil
+		}
+	}
+	if err != nil {
 		r.respWriter.Error400(w, req, &protorest.ErrInvalidJSON{Cause: err})
 		return false
 	}

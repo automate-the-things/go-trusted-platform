@@ -470,6 +470,51 @@ func TestLBRouter_RefusesOversizedBody(t *testing.T) {
 	}
 }
 
+// TestLBRouter_RefusesDataAfterTheBody: a complete, valid first JSON value
+// does not admit what follows it. A stream of unknown length that runs past
+// maxLBRequestBody after that value, and one that carries a second value,
+// both answer 400 with no backend call; trailing white space within the cap
+// is still accepted.
+func TestLBRouter_RefusesDataAfterTheBody(t *testing.T) {
+	const valid = `{"address":"198.51.100.5","port":443,"protocol":"tcp",` +
+		`"backends":[{"address":"192.0.2.10","port":8080,"weight":1}]}`
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodPost, "/sdn/gateway/lb/vips"},
+		{http.MethodPut, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443/backends"},
+	} {
+		for _, tc := range []struct {
+			name, trailer string
+			refused       bool
+		}{
+			{"past the cap", strings.Repeat(" ", maxLBRequestBody), true},
+			{"second value", valid, true},
+			{"white space", "\n", false},
+		} {
+			t.Run(rt.method+" "+tc.name, func(t *testing.T) {
+				svc := &mockLBGatewayService{}
+				// A MultiReader hides the length, as a chunked body does.
+				req := httptest.NewRequest(rt.method, rt.path,
+					io.MultiReader(strings.NewReader(valid), strings.NewReader(tc.trailer)))
+				if req.ContentLength != -1 {
+					t.Fatalf("ContentLength = %d, want unknown", req.ContentLength)
+				}
+				rec := httptest.NewRecorder()
+				newGatewayStatusTestRouter(t, svc, admitAll).ServeHTTP(rec, req)
+				if refused := rec.Code == http.StatusBadRequest; refused != tc.refused {
+					t.Fatalf("status = %d, want refused = %v (body=%s)", rec.Code, tc.refused, rec.Body.String())
+				}
+				wantCalls := 1
+				if tc.refused {
+					wantCalls = 0
+				}
+				if svc.calls != wantCalls {
+					t.Fatalf("backend called %d times, want %d", svc.calls, wantCalls)
+				}
+			})
+		}
+	}
+}
+
 func TestLBRouter_ErrorCodes(t *testing.T) {
 	cases := []struct {
 		code codes.Code
