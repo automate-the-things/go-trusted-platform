@@ -66,7 +66,7 @@ The present pattern for TPM evidence, which the SNP path reuses:
 
 So the value to carry is 32 bytes. **How those 32 bytes fill the 64-byte field is a proposal, to be fixed with the upstream verifier**, which compares REPORT_DATA:
 
-- Proposed: bytes 0 to 31 hold SHA-256(nonce || binding), as `channelbind` computes it; bytes 32 to 63 are zero, or hold the vTPM key digest if slice 4 rules candidate (b) ([§6](#6-vtpm)).
+- Proposed: bytes 0 to 31 hold SHA-256(nonce || binding), as `channelbind` computes it; bytes 32 to 63 are zero, or hold the vTPM key digest if slice 4 chooses candidate (b) ([§6](#6-vtpm)).
 - The layout is go-xkms's to compare, so it is recorded in go-xkms `confidential-vm-appraisal` and quoted here; the platform does not compare report data on its own.
 
 ## 5. Fail closed
@@ -93,7 +93,7 @@ A host swtpm (the `vtpm` feature's bundle, [vtpm architecture](../vtpm/architect
 
 The `in-guest-vtpm` row of [docs/SPEC.md](../SPEC.md) says: SEV-SNP guests launch from one measured IGVM image with the SVSM vTPM once KVM planes are upstream, with ephemeral state; a host swtpm is refused for the class. Acceptance there is on recorded evidence first, then on an SNP host; it is hardware-blocked until then.
 
-How an SNP guest's vTPM evidence is bound to its SNP report is slice 4 and needs an owner ruling. The candidates, from the plan; this document chooses none:
+How an SNP guest's vTPM evidence is bound to its SNP report is slice 4. No binding is chosen or built, and until one is, vTPM evidence does not count for an SNP guest. The candidates are:
 
 - (a) an in-guest vTPM at a privileged VMPL (SVSM), its endorsement key bound in the SNP report;
 - (b) the host swtpm bundle kept, with a digest of its attestation key in the SNP report data, accepting only quotes from that key;
@@ -105,6 +105,7 @@ SEV-SNP guests launch through the compute orchestrator: on a local host through 
 
 ## 8. Related
 
-- [docs/attestation/architecture.md](../attestation/architecture.md): the existing VM (vTPM) appraisal the layered binding sits on.
+- [docs/vtpm/architecture.md](../vtpm/architecture.md): the vTPM of a VM and the quotes it signs.
+- [docs/attestation/architecture.md](../attestation/architecture.md): how a quote is verified.
 - [docs/compute/architecture.md](../compute/architecture.md): the compute orchestrator.
-- [docs/tdx/README.md](../tdx/README.md): the second confidential class.
+- [docs/tdx/architecture.md](../tdx/architecture.md): the second confidential class.

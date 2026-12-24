@@ -66,7 +66,7 @@ paths.**
 | **Shell out to `ipmitool` / `racadm` / `smcipmitool`** | Every vendor tool is a separate binary with a separate packaging story, and none of them exist inside a minimal container image. `pkg/bmc` implements IPMI 2.0 RMCP+ (RAKP handshake, HMAC-SHA1/SHA256 authentication, HMAC-SHA1-96/SHA256-128 integrity, AES-CBC-128 confidentiality) in pure Go with no CGO and no external binaries — stated in `pkg/bmc/doc.go`. |
 | **Redfish only** | X10-era ATEN firmware advertises a Redfish service root whose `EthernetInterfaces` collection is empty, whose `CertificateService` rejects uploads, and whose `VirtualMedia.EjectMedia` returns 404. Redfish-only would have stranded the hardware the platform is developed on. |
 | **IPMI only** | IPMI has no virtual media, no certificate management, and no structured inventory. The `ipmiClient` therefore lazily constructs an embedded Redfish sub-client (`ensureRedfishClient`, port 443, same credentials and `TLSProvider`) for exactly those operations. |
-| **`if vendor == VendorSupermicro` branches inside the control paths** | This is what the code used to do for cert-backend fallback; the comment in `AutoCertManager.wireFallbackBackend` calls the quirk chain "the data-driven replacement for the previous inline `vendor == VendorSupermicro` branch". Adding a board must be a data-only change, or every new board is a new code review of the boot path. |
+| **`if vendor == VendorSupermicro` branches inside the control paths** | The cert-backend fallback comes from the quirk's `CertBackendFallback` chain (`AutoCertManager.wireFallbackBackend`), not from a vendor test. Adding a board must be a data-only change, or every new board is a new code review of the boot path. |
 | **`InsecureSkipVerify` for BMC HTTPS** | It makes the enrollment ceremony meaningless: you cannot pin an identity you never verified. `BuildTLSConfig` returns system roots with TLS 1.3 only when no `TLSProvider` is injected — which *fails* against a self-signed BMC, and the doc comment says that is "the correct secure default". The single permitted `InsecureSkipVerify` in the tree is the capture-only dial in `captureAndConfirmSPKI`, which offers TLS 1.3 only, exchanges no application data and is followed by a pinned reconnect. A controller without TLS 1.3 is refused with `bmc.ErrTLS13Required` on every path. |
 | **Re-upload the backed-up factory certificate on restore** | The platform never holds the factory certificate's private key, so it *cannot*. Restore instructs the BMC firmware to regenerate its own default self-signed certificate; the backup is identity evidence only. |
 | **Trust `http-01` for BMC certificate issuance** | BMCs live on isolated management VLANs that ACME servers cannot reach, so `http-01` validation can never succeed. `Config.validateCertBlock` rejects any challenge other than `dns-01` **at config-load time**, so the mistake surfaces as an operator error at boot rather than as a mysterious failure at first renewal. |
@@ -326,8 +326,8 @@ see [engineering.md](engineering.md) §6.
 - **It does not implement BMC hardware attestation.** `pkg/bmc/attestation`
   defines `AttestationProvider`, `Evidence`, `Policy`, `Verifier`, a vendor
   dispatch registry and three backends — and **nothing in the platform imports
-  it**. `pkg/bmc/CLAUDE.md` calls it "preserved scaffolding, no real
-  implementation until RoT-capable hardware available".
+  it**. The backends are stubs: every operation returns
+  `ErrNotImplemented` (Dell, HPE) or `ErrAttestationUnsupported` (Supermicro).
 
 ## 7. Vendor quirks — how a board gets supported
 

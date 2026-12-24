@@ -346,9 +346,9 @@ troubleshooting.
 
 ### Kernel upgrades
 
-An upgrade changes the measurements, which invalidates the seal. The installer
-puts a hook in place so an ordinary `apk upgrade linux-lts` rebuilds and
-re-signs the UKI. If the hook failed to install, do it by hand:
+An upgrade changes the measurements, which invalidates the seal. On a node
+installed with Secure Boot, the installer puts a hook in place so an ordinary
+`apk upgrade linux-lts` rebuilds and re-signs the UKI. If the hook failed to install, do it by hand:
 
 ```bash
 platformctl install uki-rebuild

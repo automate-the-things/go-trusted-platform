@@ -1,7 +1,15 @@
 # SDN Documentation Index
 
 > **Status: REFERENCE** · Last verified: 2026-12-23
-> Index of the SDN documents.
+> Overview and index of the SDN documents.
+
+The SDN packages (`pkg/sdn/`) are pure Go. The SDN drives Open vSwitch over its
+native protocols, places each port in a zone VLAN derived from
+`sdn.environment`, and connects hosts with a VXLAN/EVPN overlay.
+
+The policy engine can authorise a port from a device certificate, but no API
+transport reaches that code: every port-authentication call is refused
+([api.md](api.md#4-port-authentication-and-policy)).
 
 ## Start here
 
@@ -12,7 +20,7 @@
 | Look up a command or flag | [cli.md](./cli.md), examples in [cli-usage.md](./cli-usage.md) |
 | Look up an API operation on any transport | [api.md](./api.md) |
 | Understand the design | [architecture.md](./architecture.md) |
-| Change the code | [engineering.md](./engineering.md), [README.md](./README.md), [Test layers and targets](engineering.md#test-layers-and-targets) |
+| Change the code | [engineering.md](./engineering.md) (packages, design rules, Go examples), [Test layers and targets](engineering.md#test-layers-and-targets) |
 
 ## By component
 
@@ -21,7 +29,7 @@
 | **Physical fabric** | Port classes and VLANs on the physical switches | [The switch fabric manager](fabric/architecture.md#the-switch-fabric-manager) |
 | **Firewall** | Stateful zone firewall and NAT in Open vSwitch | [firewall/README.md](./firewall/README.md) |
 | **Gateway node** | gatewayd: overlay, edge and transit services | [docs/gateway/](../gateway/architecture.md) |
-| **BGP** | The gateway's BGP speaker (EVPN overlay, transit peering) | [docs/bgp/](../bgp/architecture.md) |
+| **BGP** | The gateway's BGP speaker (EVPN overlay, transit peering) | [docs/sdn/bgp/](bgp/architecture.md) |
 | **DHCP** | The gateway's DHCP server | [Who runs the DHCP server](dhcp/architecture.md#who-runs-the-dhcp-server) |
 | **IPAM** | IP address pools and allocations | [ipam/README.md](./ipam/README.md) |
 | **Tunnels** | The gateway's tunnels to the transit relays | [tunnel/README.md](./tunnel/README.md) |
@@ -57,8 +65,8 @@ concepts, [overlay/configuration.md](./overlay/configuration.md) for the keys,
 **Tunnels.** [tunnel/README.md](./tunnel/README.md) and
 [tunnel/configuration.md](./tunnel/configuration.md).
 
-**BGP and the gateway.** Each has its own folder:
-[docs/bgp/user.md](../bgp/user.md) to configure peers,
+**BGP and the gateway.**
+[docs/sdn/bgp/user.md](bgp/user.md) to configure peers,
 [docs/gateway/user.md](../gateway/user.md) to configure gatewayd's sections.
 
 **Fast NICs.** [performance/hw-offload.md](./performance/hw-offload.md) for
@@ -128,11 +136,11 @@ See [gateway/user.md — Configuring the daemon](../gateway/user.md#configuring-
 
 | Service | REST | gRPC | QUIC | MCP | Unix |
 |---------|------|------|------|-----|------|
-| SDN core | [ref](./api-reference-rest.md) | [ref](./api.md) | [ref](./api.md) | [ref](./api-reference-mcp.md) | [ref](./api.md#1-the-six-transports) |
+| SDN core | [ref](./api.md#12-rest-reference) | [ref](./api.md) | [ref](./api.md) | [ref](./api.md#13-mcp-reference) | [ref](./api.md#1-the-six-transports) |
 | Overlay | [ref](overlay/api.md#rest-reference) | [ref](overlay/api.md#grpc-reference) | [ref](overlay/api.md#quic-reference) | [ref](overlay/api.md#mcp-reference) | [ref](overlay/api.md#unix-socket-reference) |
-| IPAM | [ref](./ipam/api-reference-rest.md) | [ref](./ipam/api-reference-grpc.md) | [ref](./ipam/api-reference-quic.md) | [ref](./ipam/api-reference-mcp.md) | [ref](./ipam/api-reference-unix.md) |
+| IPAM | [ref](./ipam/api-reference-rest.md) | [ref](./ipam/api-reference-grpc.md) | [ref](./ipam/api-reference.md#quic) | [ref](./ipam/api-reference.md#mcp) | [ref](./ipam/api-reference-unix.md) |
 | Gateway | [ref](../gateway/api.md) | [ref](../gateway/api.md) | [ref](../gateway/api.md) | [ref](../gateway/api.md) | [ref](../gateway/api.md#1-the-six-transports) |
-| BGP | [ref](../bgp/api.md) | [ref](../bgp/api.md) | [ref](../bgp/api.md) | [ref](../bgp/api.md) | [ref](../bgp/api.md#1-the-six-transports) |
+| BGP | [ref](bgp/api.md) | [ref](bgp/api.md) | [ref](bgp/api.md) | [ref](bgp/api.md) | [ref](bgp/api.md#1-the-six-transports) |
 | DHCP | No ([Go API only](dhcp/engineering.md#go-service-interface)) | No | No | No | No |
 | Fabric | No ([Go API only](fabric/engineering.md#go-interface)) | No | No | No | No |
 | Firewall | No | No | No | No | No |
@@ -169,7 +177,7 @@ DHCP has no command group of its own: see
 |-------|------|
 | VLAN not created on a switch | [The switch fabric manager](fabric/architecture.md#the-switch-fabric-manager) |
 | Packets dropped between zones | [firewall/README.md](./firewall/README.md) |
-| BGP neighbours not coming up | [bgp/user.md](../bgp/user.md#7-when-it-does-not-start) |
+| BGP neighbours not coming up | [bgp/user.md](bgp/user.md#7-when-it-does-not-start) |
 | Devices get no DHCP address | [dhcp/configuration.md](./dhcp/configuration.md) |
 | Overlay segments isolated | [overlay/operations.md](./overlay/operations.md) |
 | Anything else in the SDN | [user.md](./user.md#troubleshooting) |
@@ -194,3 +202,11 @@ See [Test layers and targets](engineering.md#test-layers-and-targets).
 - [Secret schemes](../secrets/config-secret-schemes.md) — `kms://`, `idevid://` and `file://` values
 - [Bootstrap](../bootstrap/architecture.md) — how a node initialises
 - [Device identity](../tpm/architecture.md#device-identity-idevid-iak-and-ldevid) — the IDevID that identifies a port's device
+- [802.1X network attachment](../compute/engineering.md#8021x-network-attachment) — a program that embeds `pkg/compute` can put its virtual machines behind the SDN's port access control; platformd does not enable it
+
+## References
+
+- [RFC 7047 - OVSDB Protocol](https://datatracker.ietf.org/doc/html/rfc7047)
+- [OpenFlow 1.3 Specification](https://www.opennetworking.org/software-defined-standards/specifications/)
+- [IEEE 802.1X-2010](https://standards.ieee.org/standard/802_1X-2010.html)
+- [RFC 8555 - ACME Protocol](https://datatracker.ietf.org/doc/html/rfc8555)

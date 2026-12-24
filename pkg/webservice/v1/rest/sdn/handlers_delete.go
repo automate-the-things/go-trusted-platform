@@ -58,7 +58,7 @@ func (h *SDNHandlers) DeletePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	id := pathVars(r)["id"]
 	// Without match=id the segment is a policy ID or name, the documented
-	// contract (docs/sdn/api-reference-rest.md); the console's row delete
+	// contract (docs/sdn/api.md); the console's row delete
 	// sends match=id so a policy named after a missing ID is never removed.
 	switch r.URL.Query().Get("match") {
 	case "":

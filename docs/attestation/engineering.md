@@ -272,7 +272,7 @@ over a given connection.
 | container `Attest(ctx, id)`, PIV `Attest(slot)`, MCP `platform_tpm_certify` | Take no caller qualifying data. |
 | daemon REST `/api/v1/tpm/certify` | Bound when a nonce is given (invariant 11). Its output is a `TPM_ST_ATTEST_CERTIFY` structure, which every quote verifier, `quotebind.QuotedData` and the JS `quotedData` refuse. |
 | diskless boot quote (`app.disklessBootQuote` → `hostquote.Collect`) | Quotes the binding the node derived from the connection it dialled itself; the caller never supplies it. |
-| AVR firmware `Backend.AttestCert` | Signs a device-attest-01 enrolment challenge (SHA-256 of the ACME key authorization) with the device's DICE alias key, not a TPM; no platformd endpoint exposes it. |
+| trusted-firmware device `Backend.AttestCert` (`pkg/firmware/avr/attestation`) | Signs a device-attest-01 enrolment challenge (SHA-256 of the ACME key authorization) with the device's DICE alias key, not a TPM; no platformd endpoint exposes it. |
 | `HostTPMProvider.Quote`, podman `GetContainerQuote`, NV certify | No production caller passes caller qualifying data; NV certify does not exist in production code. |
 
 A new path that signs caller data with the node's TPM joins invariant 11 or

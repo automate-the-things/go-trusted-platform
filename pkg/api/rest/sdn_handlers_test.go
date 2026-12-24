@@ -319,7 +319,7 @@ func TestSDNHandlers_DeletePolicyMatchIDUsesExactID(t *testing.T) {
 }
 
 // Without match=id the route keeps its documented contract: the segment is
-// a policy ID or name (docs/sdn/api-reference-rest.md), so DeletePolicy.
+// a policy ID or name (docs/sdn/api.md), so DeletePolicy.
 func TestSDNHandlers_DeletePolicyByNameKeepsContract(t *testing.T) {
 	t.Parallel()
 	svc := &exactDeleteSDN{}

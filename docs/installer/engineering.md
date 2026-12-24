@@ -518,6 +518,22 @@ duplication: every on-disk config reaches the installer through
 `App.GetInstallerConfig()`. A field `App` does not carry is a field the
 installer never sees, however faithfully the orchestrator wrote it.
 
+### IPv6 addresses and bond link monitoring
+
+`pkg/installer/alpine.go` reads these keys when it writes the installed host's
+`/etc/network/interfaces`. An interface with `type: disabled` gets none of the
+IPv6 lines.
+
+| Key | Type | Default | Effect | Read by |
+|---|---|---|---|---|
+| `network.interfaces[].ipv6-address` | string | none | Writes an `inet6 static` stanza with this address. It also counts as a host address for the `network.role` rules below | `generateInterfaceConfig` (`alpine.go`), `staticAddresses` (`network_role.go`) |
+| `network.interfaces[].ipv6-gateway` | string | none | The `gateway` line of that stanza; used only with `ipv6-address` | `generateInterfaceConfig` |
+| `network.interfaces[].ipv6-autoconf` | bool | `false` | Writes an `inet6 auto` stanza; used only when `ipv6-address` is empty | `generateInterfaceConfig` |
+| `network.bonds[].miimon` | int (milliseconds) | `0`: no line is written | The `bond-miimon` line of a bond with `type: linux`. An `ovs` bond, the default type, does not use it | `generateBondConfig` (`alpine.go`) |
+
+For an interface with only an IPv6 address, set `type: manual`: `type: static`
+always writes an IPv4 stanza too.
+
 ### Host addressing by role (`network.role`)
 
 The reference network ([reference-network.md](../architecture/reference-network.md)) gives each host an address only on the zones it uses,

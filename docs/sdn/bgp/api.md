@@ -10,7 +10,7 @@
 
 The transport model, the QUIC frame format, the status bytes and the
 platform-wide authorization picture are in
-[`docs/daemon/api.md`](../daemon/api.md). They are not repeated here. Unix is
+[`docs/daemon/api.md`](../../daemon/api.md). They are not repeated here. Unix is
 gRPC over a Unix domain socket, and the embedded transport calls the same
 method in process, so the three share a column.
 
@@ -41,7 +41,7 @@ Where each column is defined:
 - **MCP:** the tools are in `pkg/api/mcp/gateway_tools.go`, permissions in
   `pkg/api/mcp/tool_permissions.go`.
 - **REST authorization:** the `/gateway/bgp/**` routes are gated to `admin`
-  ([auth architecture](../auth/architecture.md)).
+  ([auth architecture](../../auth/architecture.md)).
 
 Request fields:
 

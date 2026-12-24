@@ -314,8 +314,8 @@ one: the overlay allocates nothing from IPAM today.
 | [API Reference](api-reference.md) | API overview and protocol links |
 | [REST API](api-reference-rest.md) | REST endpoint documentation |
 | [gRPC API](api-reference-grpc.md) | gRPC service methods |
-| [QUIC API](api-reference-quic.md) | QUIC opcodes and payloads |
-| [MCP API](api-reference-mcp.md) | MCP tools |
+| [QUIC API](api-reference.md#quic) | QUIC opcodes and payloads |
+| [MCP API](api-reference.md#mcp) | MCP tools |
 | [Unix Socket API](api-reference-unix.md) | gRPC over the local socket |
 
 ## CLI Usage
@@ -345,7 +345,7 @@ platformctl sdn ipam allocations --pool-id prod-v4
 - [SDN Architecture](../architecture.md) - SDN subsystem overview
 - [Gateway](../../gateway/architecture.md) - the edge gateway and its IPAM surface
 - [Overlay Networking](../overlay/README.md) - VXLAN overlay addressing
-- [BGP](../../bgp/architecture.md) - the BGP speaker behind the gateway verbs that announce, withdraw and list prefixes
+- [BGP](../bgp/architecture.md) - the BGP speaker behind the gateway verbs that announce, withdraw and list prefixes
 
 ## References
 

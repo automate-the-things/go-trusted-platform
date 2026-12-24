@@ -394,8 +394,8 @@ identity). Profile IDs are captured for Phase 6.
 Templates for the three node roles ship for every dedicated server board
 (`configs/platform/templates/dedicated/<vendor>/<board>/control-plane.yaml`,
 `gateway.yaml`, `compute.yaml`; `TestShippedTemplates_EveryRoleEveryServerBoard`
-holds it). The Raspberry Pi boards ship control-plane and compute only; the
-reference architecture has no Pi gateway.
+holds it). Of the Raspberry Pi boards, `rpi4` ships all three roles and `rpi5`
+ships control-plane and compute.
 
 **EKs on the seed.** The seeder creates each profile through the admin-gated
 `POST /api/v1/device/templates/{id}/create-profile` (`device:write`), with
@@ -489,7 +489,8 @@ platform is first drawn here.
    chain lists it, else `bmc_spki_pin`, a fingerprint the operator supplies out
    of band. In a `platformctl bootstrap` run a tofu pin lives in memory for the
    run only. Nothing is persisted, so a later run starts from the same place —
-   that is a deliberate limitation, not an oversight.
+   that is a deliberate limitation, not an oversight. Set `bmc_spki_pin` to have
+   every run check the same certificate key.
 
 2. **Operator workstation → deployer host and switch.** Fail-closed SSH host-key
    pinning, no TOFU. An unpinned host is a hard error at client construction.
@@ -603,7 +604,8 @@ platform is first drawn here.
   holds BMC credentials and drives power. It runs from an operator's CLI. See
   [api.md](api.md) §5.
 - **It does not persist BMC trust pins**, so it cannot detect a BMC certificate
-  change *between* runs. Publishing BMC TLSA records is the intended answer.
+  change *between* runs. Publishing BMC TLSA records is the intended answer; a
+  `bmc_spki_pin` also makes every run check the same key.
 - **It does not wipe the installer container before the seal is proved.**
   Only seal confirmation wipes `installer.luks`: a later boot that unlocks the
   root with `TPM-PCR` (Phase 3a). Until then the container is preserved rather

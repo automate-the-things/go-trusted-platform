@@ -147,7 +147,7 @@ func decodeContainerListResult(result interface{}, reply interface{}) error {
 
 // buildContainerCreateArgs flattens a CreateContainerRequest into the
 // container_create tool's arguments. The tool takes the container's fields at
-// the top level (docs/compute/api-reference-mcp.md, "Container tools"); the
+// the top level (docs/compute/api.md, "Container tools"); the
 // generic JSON round-trip would nest them under "config" and the daemon would
 // refuse every create with CONTAINER_NAME_REQUIRED.
 func buildContainerCreateArgs(args interface{}) (map[string]interface{}, error) {

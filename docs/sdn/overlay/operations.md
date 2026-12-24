@@ -255,9 +255,15 @@ platformctl sdn overlay vni list | grep 1000400
 
 ### Task: Migrate VM to Another Host
 
+The VM must be running and must have no virtual TPM (created with
+`--tpm=false`). The VM is paused while it is copied. With `--live` it
+keeps running, but both hosts then need `compute.shared_storage` enabled and the
+VM's disk on the shared mount. The destination is the other daemon's gRPC
+endpoint. See
+[Migrating a VM](../../compute/user.md#migrating-a-vm).
+
 ```bash
-# Perform VM migration (hypervisor-specific)
-# ...
+platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443
 
 # The new host advertises the MAC with a higher MAC Mobility sequence;
 # the gateway's flows follow the newest route. Check the counters:
@@ -266,16 +272,25 @@ platformctl sdn gateway snapshot -o json
 
 ### Task: Upgrade Overlay Software
 
+Stopping `gatewayd` ends its tunnels and BGP sessions, so do one host at a
+time. [Upgrading a node](../../operations/upgrade.md) has the whole procedure,
+with the backup and the way back.
+
 ```bash
 # 1. Verify current version
 platformctl version
+platformd version
+gatewayd version
 
 # 2. Migrate or stop workloads on this host
 
-# 3. Perform upgrade
-systemctl stop platformd
-# ... upgrade steps ...
-systemctl start platformd
+# 3. Stop the services, install the new binaries, start the services.
+#    These are the commands for a gateway made by the installer.
+rc-service gatewayd stop
+rc-service platformd stop
+install -m 0755 ./platformd ./platformctl ./gatewayd /usr/bin/
+rc-service platformd start
+rc-service gatewayd start
 
 # 4. Verify health
 platformctl sdn overlay status

@@ -239,7 +239,7 @@ func unescapedPathVars(next http.Handler) http.Handler {
 
 // PolicyMatchParam is the query parameter of DELETE
 // /api/v1/sdn/policies/{policy_id} that selects the lookup: absent, the
-// segment is a policy ID or name (docs/sdn/api-reference-rest.md); "id",
+// segment is a policy ID or name (docs/sdn/api.md); "id",
 // it is an exact ID, as the console's row delete asks.
 const PolicyMatchParam = "match"
 

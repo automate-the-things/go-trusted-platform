@@ -150,7 +150,7 @@ other is refused.
 ## Migrating a VM
 
 ```bash
-platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443 --live
+platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443
 ```
 
 `--destination` is the **destination daemon's mTLS gRPC endpoint**, not a
@@ -159,9 +159,12 @@ hostname: migration is daemon-to-daemon.
 **Only a running VM without a virtual TPM can migrate.** VMs have one by
 default, so plan for this at creation with `--tpm=false`.
 
-**`--live` requires shared storage**, declared in the source daemon's
-configuration (`shared_storage`). Without `--live` the VM is paused while its
-memory and disk are copied. To control each step yourself, use the staged pair
+The VM is paused while its memory and disk are copied. With `--live` it keeps
+running, and only its memory is copied. **`--live` requires shared storage**:
+`compute.shared_storage` enabled on the source and the destination, with the
+VM's disk on the shared mount
+([requirements](engineering.md#requirements)). To control each step yourself,
+use the staged pair
 `PrepareMigration` and `FinalizeMigration` on the API; see
 [VM migration](engineering.md#vm-migration).
 

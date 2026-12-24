@@ -28,9 +28,9 @@ What exists is service and transport code under
 | Alternative | Why it was rejected |
 |---|---|
 | **Implement key management in the platform** | Two key-management implementations means two sets of crypto bugs, two FIPS boundaries and two audit surfaces. The stack owns it, and the absence of `pkg/kms` is the enforcement. |
-| **A single fixed backend** | Key custody is a deployment decision. Hardware TPM, PKCS#11, cloud KMS and software backends all have to be reachable through one surface, which is what `BackendStatus` reports. |
+| **A surface tied to one backend** | Key custody is a deployment decision. The API is the same whatever backend holds the keys, and `BackendStatus` reports the one in use. |
 | **Handling key bytes in this layer** | This repository uses the stack's owned key abstractions rather than coding protected memory itself. |
-| **Re-encrypting data on key rotation** | Rotation would become an outage proportional to data volume, so it would not happen. Rotation adds a key version; `Rewrap` moves one ciphertext to the latest version when the caller asks. |
+| **Re-encrypting data when a KMS key rotates** | Rotation would become an outage proportional to data volume, so it would not happen. Rotation adds a key version; `Rewrap` moves one ciphertext to the latest version when the caller asks. |
 | **Treating AEAD invocation limits as advisory** | AES-GCM nonce reuse is a break, not a degradation. A DEK carries operation and byte limits that the KMS holds with the key. The same limits for key-encryption keys have no surface ([cli.md](cli.md) §10). |
 | **Shipping the CLI's secrets subtree half-working** | Every `kms secrets` verb calls the go-quicbaas SDK secrets client (`Security().Secrets()`), the same client the REST surface uses, and stores the value the way REST does, so either surface reads what the other wrote. The one verb the SDK has no call for, `watch`, refuses with the typed `ErrSecretsSDKGap` naming `SecretsClient.Watch`; it does not poll or reach go-xkms. A half-working secrets store would be worse than an absent one, because callers would trust it. The `kms dek` subtree likewise calls the SDK DEK client (`Security().DEK()`), and an option the SDK cannot serve (`dek list --cursor`) refuses with `ErrDEKSDKGap` naming the missing field ([cli.md](cli.md) §7). |
 
@@ -39,7 +39,7 @@ What exists is service and transport code under
 | Piece | Location | Owner |
 |---|---|---|
 | **Key generation, storage, crypto operations, backends** | go-xkms via `go-quicbaas/sdk/go` | **not this repo** |
-| **Hardware backends (TPM 2.0, PKCS#11, AWS/GCP/Azure KMS, Vault)** | go-xkms | **not this repo** |
+| **Key backends** | go-xkms, chosen by the quicbaas server's configuration ([Which backend holds the keys](#which-backend-holds-the-keys)) | **not this repo** |
 | KMS service and lifecycle | `pkg/api/daemon/kms_service.go`, `kms_service_extended.go`, `kms_service_secrets.go`, `kms_service_versions.go` | this repo |
 | Platform-scoped KMS service | `pkg/api/daemon/kms_platform_service.go`, `kms_platform_rest.go` | this repo |
 | gRPC `KeyManagementService` | `pkg/api/grpc/kms_service.go`, `kms_types.go` | this repo |
@@ -50,6 +50,19 @@ What exists is service and transport code under
 | `aesgcm`, `argon2` primitives | `pkg/crypto/` — **not the KMS** | this repo |
 
 Go programs reach the KMS through `sdk/go/services/kms`.
+
+### Which backend holds the keys
+
+- **Embedded data plane** (`quicbaas.transport: embedded`, the default).
+  `platformd` configures the KMS with the software backend
+  (`ToQuicBaaSConfig`, `pkg/storage/quicbaas/config.go`). No platform setting
+  selects another one.
+- **Remote quicbaas server.** That server's own configuration decides.
+
+Two neighbours of the KMS are configured separately. The platform's XKMS service
+registers a `software` backend, and a `tpm2` backend when the node has a TPM and
+a platform key store (`pkg/app/app.go`). The barrier has its own seal
+strategies ([docs/barrier/](../barrier/)).
 
 ## Trust boundaries
 
@@ -71,7 +84,9 @@ Go programs reach the KMS through `sdk/go/services/kms`.
    `tenant/<tenantID>` (`pkg/tenant/dek_client.go`).
 2. The KMS generates the DEK and keeps it. The tenant record does not carry key
    bytes.
-3. Rotation creates a new DEK version through the same client; deletion of the
+3. Rotation creates a new DEK version through the same client, and can ask the
+   store to re-encrypt the tenant's data in the background
+   (`AutoStartReencryption`, `pkg/tenant/dek_client.go`). Deletion of the
    tenant's key deletes the DEK.
 
 For ciphertext made directly under a KMS key, **`Rewrap`** decrypts with the old
@@ -83,7 +98,8 @@ existing ciphertext.
 
 - **It does not implement key management, crypto primitives, or backends.**
 - **It does not store key material.**
-- **It does not re-encrypt data on rotation.**
+- **It does not re-encrypt data when a KMS key rotates.** Only a DEK rotation can
+  start a background re-encryption.
 - **It does not expose AEAD safety limits for key-encryption keys on any
   transport** ([api.md](api.md) §5).
 - **It does not watch secrets.** `kms secrets watch` refuses until the SDK
@@ -103,8 +119,8 @@ pkg/cli/commands/kms pkg/webservice/v1/       pkg/api/grpc, pkg/api/daemon
           .Secrets(), .Crypto(), .DEK()
                           |
                           v
-          go-xkms backends: software, TPM 2.0, PKCS#11,
-          AWS KMS, Azure Key Vault, GCP KMS, Vault
+          the quicbaas server's KMS and its key backend
+          (embedded data plane: software)
 ```
 
 `platformctl` opens two connections: platformd's own `KeyManagementService`, and
@@ -136,8 +152,8 @@ system-tenant membership. [api.md](api.md) lists every route.
 ## CA integration
 
 `QuicBaaSKMSAdapter` (`pkg/ca/quicbaas/kms_adapter.go`) implements
-`trustedca.CAKMSClient` over the SDK's KMS client, so a CA can hold its keys in
-the KMS:
+`trustedca.CAKMSClient` over the SDK's KMS client. The daemon does not wire it
+into its CA today; it is an adapter for a CA that holds its keys in the KMS:
 
 | Method | Behaviour |
 |---|---|

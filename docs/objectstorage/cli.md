@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: `platformctl objectstorage` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> The feature folder is: [api.md](api.md) · [cli.md](cli.md).
+> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
 ---
 
@@ -49,6 +49,10 @@ neither is also an error.
 The command sends a replication, archive or retention policy only when you set
 one of that policy's flags.
 
+The service stores the replication, archive and retention settings, but on the
+embedded data plane none of these flags has an effect
+([user.md](user.md#settings-that-are-stored-but-do-nothing)).
+
 ```bash
 platformctl objectstorage put docs:notes/a.txt "hello" --backend default
 platformctl objectstorage put docs:reports/a.pdf --file ./a.pdf \
@@ -89,12 +93,16 @@ platformctl objectstorage delete docs:notes/a.txt
 | `--prefix` | string | none | List only keys with this prefix |
 | `--tenant` | string | none | Tenant that owns the objects |
 | `--tags` | bool | `false` | Include tags |
-| `--limit` | int32 | `0` (the store's default) | Largest number of objects |
-| `--cursor` | string | none | Continue from this cursor |
+| `--limit` | int32 | `0` (100 on the embedded data plane) | Largest number of objects, at most 1000 |
+| `--cursor` | string | none | Continue from this cursor; ignored on the embedded data plane |
 
 ```bash
 platformctl objectstorage list --prefix docs:notes/ --limit 50
 ```
+
+On the embedded data plane the reply sets `has_more` when there are more
+objects, but `next_cursor` stays empty. Use a narrower `--prefix` to see the
+rest.
 
 ## 6. `copy`
 
@@ -113,19 +121,21 @@ platformctl objectstorage copy docs:notes/a.txt docs:archive/a.txt --backend def
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--tenant` | string | none | Tenant that owns the objects |
-| `--limit` | int32 | `0` (the store's default) | Largest number of objects |
+| `--limit` | int32 | `0` (100 on the embedded data plane) | Largest number of objects, at most 1000 |
 | `--cursor` | string | none | Continue from this cursor |
 
 ```bash
 platformctl objectstorage list-by-tag team ops --limit 50
 ```
 
+The reply does not carry the tags of the objects. Use `head` to read them.
+
 ## 8. `list-tenant`
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--tags` | bool | `false` | Include tags |
-| `--limit` | int32 | `0` (the store's default) | Largest number of objects |
+| `--limit` | int32 | `0` (100 on the embedded data plane) | Largest number of objects, at most 1000 |
 | `--cursor` | string | none | Continue from this cursor |
 
 ```bash
@@ -160,7 +170,8 @@ platformctl objectstorage list --transport grpc --server platform.example.com:10
 - **`json`, `yaml`**: the reply message with its proto field names, unset fields
   included. 64-bit integers are strings.
 
-The table does not show `next_cursor`. Use `-o json` or `-o yaml` to page.
+The table does not show `next_cursor`. Use `-o json` or `-o yaml` to page
+through `list-by-tag` and `list-tenant`.
 
 The command exits with 0 on success and 1 on an error. The errors are in
 [api.md §4](api.md#4-errors).

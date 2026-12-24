@@ -14,11 +14,11 @@ credential works from anywhere; a TPM quote does not.
 
 ## The shape chosen
 
-The registry authenticates its clients by TPM attestation: `VerifyClient`
-checks the evidence of a client against the enrolled attestation keys, the
-required PCR values and a nonce the registry issued. Images are encrypted in
-the ocicrypt encrypted-layer format before they are pushed, with their layer
-keys in go-xkms, and no registry decrypts them.
+The transport authenticates a caller. The registry core also has a check for
+TPM attestation evidence, `VerifyClient`: it compares a client's evidence with
+the enrolled attestation keys, the required PCR values and a nonce the registry
+issued. Images are encrypted in the ocicrypt encrypted-layer format before they
+are pushed, with their layer keys in go-xkms, and no registry decrypts them.
 
 The parts the daemon runs, and the parts it does not:
 
@@ -97,12 +97,24 @@ example `platformctl kms key generate registry-default --algorithm ecdsa-p256
 signer, and a signed push is refused with `ErrSigningNotConfigured`.
 
 The signature, its algorithm and its key ID are stored as manifest annotations
-under `org.letstrust.registry.`. Annotations of that kind sent by the caller are
+under `org.letstrust.registry.`. Signature annotations sent by the caller are
 removed first, so a pushed image cannot bring its own.
 
 Signing with key files on the daemon's disk was rejected: a push that names a
 managed KMS key would be signed with other material, outside that key's
 policies, and the platform would keep a second key store.
+
+## Trust boundaries
+
+1. **Client → registry.** Crossed by the transport's authentication: scopes and
+   roles on the platform API, the caller gate on `/v2`.
+2. **Registry → KMS.** Crossed by a SHA-256 digest to sign and the signature
+   that comes back. The registry never holds a private key.
+3. **Registry → blob storage.** Storage is outside the trust boundary. The
+   registry stores the bytes it receives, so an image that was encrypted before
+   the push is ciphertext here too.
+4. **Session cache.** A client that `VerifyClient` accepts is remembered for
+   `CacheSessionDuration`.
 
 ## Attestation evidence
 

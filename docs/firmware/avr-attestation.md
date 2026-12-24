@@ -1,17 +1,36 @@
-# AVR Attestation Provider
+# trusted-firmware Device Attestation Provider
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> The AVR attestation provider in `pkg/firmware/avr/attestation`.
+> **Status: REFERENCE** · Last verified: 2026-12-24
+> The attestation provider for trusted-firmware devices, in
+> `pkg/firmware/avr/attestation`.
 
-The platform-side attestation provider for trusted-firmware AVR devices. It
+The platform-side attestation provider for devices that run
+[trusted-firmware](https://github.com/automate-the-things/trusted-firmware):
+microcontrollers that have no TPM and prove their identity with DICE. It
 collects device-signed evidence, parses it, and appraises it against a policy,
 using the same vendor-neutral contract the BMC attestation subsystem defines
 (`pkg/bmc/attestation`).
 
+## Which devices
+
+The package is named after AVR, the first architecture trusted-firmware ran on,
+but nothing in it depends on the architecture. trusted-firmware has ports for
+AVR, Arm Cortex-M and ESP32 (RISC-V and Xtensa), and all of them speak the
+wire protocol this package uses. Its Cortex-M and ESP32 ports are still in
+progress; its
+[SPEC](https://github.com/automate-the-things/trusted-firmware/blob/main/docs/SPEC.md)
+has the status of each board. Not every board supports both flows below: the
+ATmega32U4 answers `ATTEST` but not `ATTEST_CERT`, and the ATtiny85 answers
+neither. This package's tests use a simulated link and no
+board.
+
+The device class in a device profile is one of `avr`, `rp2350`, `esp32-c6`,
+`nrf54l15` or `stm32h5`. The ESP32-P4, MCXN947 and i.MX 95 have no class yet.
+
 ## Goals
 
-- Implement `bmcattestation.AttestationProvider` for an AVR device reached
-  over a serial link, so a microcontroller and a server BMC appraise through
+- Implement `bmcattestation.AttestationProvider` for a trusted-firmware
+  device reached over an `io.ReadWriter` link, such as a serial port, so a microcontroller and a server BMC appraise through
   one set of types.
 - Relay device-signed evidence **verbatim**, so a compromised gateway cannot
   lie about what a device measured.
@@ -29,7 +48,7 @@ using the same vendor-neutral contract the BMC attestation subsystem defines
   not report them as done.
 - **Not** enrolment, the device registry, gateway wiring, or CLI surface. None
   of these uses this package: no gateway schedules collection, and no
-  `platformctl` verb collects or appraises AVR evidence.
+  `platformctl` verb collects or appraises this evidence.
 
 ## The two flows
 
@@ -57,7 +76,7 @@ leave every other backend with a method it must refuse.
 [UptimeMs:4][AlgID:1][Signature:64][Reserved:26]
 ```
 
-`UptimeMs` is **not a timestamp**. No part in this family has an RTC. It is
+`UptimeMs` is **not a timestamp**. It counts from the last boot. It is
 recorded as the attribute `uptime_millis`, named so it cannot be read as a
 time, and nothing compares it against a clock.
 
@@ -88,9 +107,9 @@ is.
 
 ## Contract mapping
 
-| Contract member | AVR meaning |
+| Contract member | Meaning here |
 |---|---|
-| `Vendor` | `"trusted-firmware"`. Not registered with the BMC dispatcher: an AVR part has no manufacturer string to sniff, so routing is the caller's decision from the transport. |
+| `Vendor` | `"trusted-firmware"`. Not registered with the BMC dispatcher: a microcontroller has no manufacturer string to sniff, so routing is the caller's decision from the transport. |
 | `Dump` | `ATTEST`, 16-byte nonce. |
 | `List` / `Download` / `Delete` | `ErrAttestationUnsupported`, terminal. The device regenerates evidence per nonce and caches none — which is also why both attestation commands page. |
 | `GetInfo` | **The single parse point.** Nothing else in the package reads `Evidence.Raw`; `Compare` and `Verify` both come through here. |
@@ -157,7 +176,7 @@ than worked around.
    `DetectVendor` can never return it and `NewProvider` routes from a Redfish
    manufacturer string. This backend is therefore not registered.
 3. **`Target` describes a network BMC** — address, port, username, password.
-   An AVR device is an `io.ReadWriter` with no credentials, so this package
+   A trusted-firmware device is an `io.ReadWriter` with no credentials, so this package
    declares its own `Config`.
 4. **The `Action` set has no enrolment verb**, because a BMC has no enrolment
    ceremony. `ActionAttestCert` extends it.

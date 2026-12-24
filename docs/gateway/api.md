@@ -1,6 +1,6 @@
 # Edge Gateway — API
 
-> **Status: NORMATIVE** · Scope: gateway and proxy routes on every transport · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: gateway and proxy routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -71,10 +71,10 @@ single-VTEP record into `GetGatewayAdmittedVTEPResponse.vtep`.
 When the daemon has no snapshot reader wired, the snapshot and admitted-VTEP
 reads answer "not configured", never "not implemented": `StatusUnavailable`
 on QUIC, 503 on the two admitted-VTEP REST routes, and "service not
-available: gateway" from MCP, which carries the `Unavailable` class (#65).
+available: gateway" from MCP, which carries the `Unavailable` class.
 
-**Every transport answers status and mode from the one gateway gRPC service
-(#65).** QUIC, MCP and the daemon REST routes `GET /api/v1/sdn/gateway/status`
+**Every transport answers status and mode from the one gateway gRPC
+service.** QUIC, MCP and the daemon REST routes `GET /api/v1/sdn/gateway/status`
 and `PUT /api/v1/sdn/gateway/mode` (`pkg/api/rest/gateway_handlers.go`; note
 the method: the webservice's `/api/v1/gateway/mode` is `POST`) bind to it in
 `pkg/api/daemon/gateway_status_bindings.go`; gRPC, Unix and the
@@ -114,7 +114,7 @@ The daemon REST stack (`pkg/api/rest/gateway_handlers.go`) also serves the BGP
 verbs, under `/api/v1/sdn/gateway/bgp/*`, and its withdraw carries the
 prefix in the path, decoded with `url.PathUnescape`
 (`DELETE /api/v1/sdn/gateway/bgp/prefixes/203.0.113.0%2F24`). The
-per-transport table and the validation order are in [BGP API](../bgp/api.md).
+per-transport table and the validation order are in [BGP API](../sdn/bgp/api.md).
 
 ---
 
@@ -137,7 +137,7 @@ category opcode `0x3F`**.
 | Delete pool | `DELETE /api/v1/sdn/gateway/ipam/pools/{id}` | `DeleteIPAMPool` | `OpGatewayDeleteIPAMPool` (`0x0D`) | `gateway_ipam_pool_delete` | ✅ |
 | List allocations | `GET /api/v1/sdn/gateway/ipam/allocations` (`?pool_id=`); also `GET /api/v1/gateway/ipam/allocations` | `ListAllocations` | `OpGatewayListAllocations` (`0x0B`) | `gateway_ipam_allocations` | ✅ |
 | Allocate IP | `POST /api/v1/sdn/gateway/ipam/allocations`; also `POST /api/v1/gateway/ipam/allocations` | `AllocateIP` | `OpGatewayAllocateIP` (`0x09`) | `gateway_ipam_allocate` | ✅ |
-| Release IP | `DELETE /api/v1/sdn/gateway/ipam/allocations/{ip}`; also `DELETE /api/v1/gateway/ipam/allocations` | `ReleaseIP` | `OpGatewayReleaseIP` (`0x0A`) | `gateway_ipam_release` | ✅ |
+| Release IP | `DELETE /api/v1/sdn/gateway/ipam/allocations/{ip}`; also `DELETE /api/v1/gateway/ipam/allocations?ip=<ip>` | `ReleaseIP` | `OpGatewayReleaseIP` (`0x0A`) | `gateway_ipam_release` | ✅ |
 
 The `/sdn/gateway/ipam` surface wraps the documented snake_case objects in
 the standard platform response envelope (`{code, error, success, payload}`);
@@ -189,19 +189,20 @@ An empty zone or description is kept on those three transports, not cleared.
 | Remove VIP | `DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}` | `RemoveVIP` | `OpGatewayLBRemoveVIP` (`0x31`) | `gateway_lb_vip_remove` | ✅ |
 | Set VIP backends | `PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends` | `SetVIPBackends` | `OpGatewayLBSetVIPBackends` (`0x34`) | `gateway_lb_vip_set_backends` | ✅ |
 
-The REST routes are registered by `GatewayHandlers.registerLBRoutes`
-(`pkg/api/rest/gateway_lb_handlers.go`); QUIC sub-opcodes are in
+On the daemon's REST server the routes are registered by
+`GatewayHandlers.registerLBRoutes` (`pkg/api/rest/gateway_lb_handlers.go`). QUIC sub-opcodes are in
 `pkg/api/quic/gateway_lb_handlers.go`. A VIP is keyed by protocol, address
 and port on every transport. The add body is
 `{address, port, protocol, algorithm?, backends: [{address, port, weight?}]}`;
 set-backends takes `{backends: [...]}` and replaces the whole set. A VIP read
 returns its `ct_zone`, `group_id` and per-backend `healthy` flag.
 
-The web service serves the same six paths, with the same JSON, through
-`NewLBRouter` (`pkg/webservice/v1/rest/gateway/lb.go`) (#2052). Only an
-administrator of the system tenant reaches them there: the load balancer is
-one gateway that every tenant shares, with no tenant filter. A path or body
-port outside 1-65535 is answered 400 and never reaches the service.
+The webservice serves the same six paths through `NewLBRouter`
+(`pkg/webservice/v1/rest/gateway/lb.go`), with the same JSON in the `payload`
+field of its response envelope. Only an administrator of the system tenant
+reaches them there: the load balancer is one gateway that every tenant shares.
+A path or body port outside 1-65535 is answered 400 and never reaches the
+service.
 
 On a live platform these verbs reach the load balancer in `gatewayd` over
 live IPC (see §5a); without a datapath socket they answer "not configured".
@@ -214,10 +215,10 @@ live IPC (see §5a); without a datapath socket they answer "not configured".
 |---|---|---|---|---|---|
 | NAT64 status | `GET /api/v1/sdn/gateway/nat64/status` | `GetNAT64Status` | `0x39` (`sdk/go/wire/quicwire/gateway_nat64.go`) | `gateway_nat64_status` | ✅ |
 
-The web service serves the status path too, admin of the system tenant only
-(`pkg/webservice/v1/rest/gateway/nat64.go`, #2052).
+The webservice serves the status path too, to an administrator of the system
+tenant only (`pkg/webservice/v1/rest/gateway/nat64.go`).
 
-> **Production status: served over live IPC (#660).** The translator, the
+> **Production status: served over live IPC.** The translator, the
 > load balancer (§5) and perf (§6) run in `gatewayd`'s datapath child.
 > `platformd` reaches them by dialling that child's control socket directly,
 > `sdn.gateway.datapath-socket` in platformd's configuration (normally
@@ -269,7 +270,8 @@ function per transport family so the transports cannot drift:
 | `last_reconcile` | When the translator and flows were last converged |
 | `last_error` | The last reconcile failure, absent when the last succeeded |
 
-On the wire, REST and MCP carry the bare status object above. QUIC carries
+On the wire, the daemon's REST server and MCP carry the bare status object
+above; the webservice carries it in its envelope's `payload`. QUIC carries
 it under `status`, with `last_reconcile` in Unix seconds. gRPC wraps it in
 `GetNAT64StatusResponse.status`. The Go SDK's REST, MCP and QUIC adapters
 each decode their transport's shape into that reply: REST and MCP through
@@ -287,9 +289,8 @@ Error mapping, the same on every transport:
 | Kernel cannot carry the translator (no retry helps until someone loads the module) | `FailedPrecondition` | 409 | `StatusInvalidRequest` | the error, with the kernel's reason |
 | Anything else | `Internal` | 500 | `StatusInternalError` | the error |
 
-QUIC has no failed-precondition byte. It carries this case as
-`StatusInvalidRequest`, which is how every QUIC delegate bridges
-`FailedPrecondition`. The Go SDK reads that byte as `InvalidArgument`. The
+The gateway's QUIC handlers carry `FailedPrecondition` as
+`StatusInvalidRequest`, not as `StatusFailedPrecondition` (`0x0C`). The Go SDK reads that byte as `InvalidArgument`. The
 kernel's reason is in the message on every transport.
 
 ---
@@ -307,13 +308,13 @@ dedicated perf table 250 under cookie `0xF1BE00FF00000000`, times the install,
 and removes them with one cookie-scoped delete
 (`pkg/sdn/gateway/services/perf/service.go`). That is why it is a REST `POST`
 and why its MCP tool needs `sdn:write` while the two read verbs need
-`sdn:read` (`pkg/api/mcp/authz.go`).
+`sdn:read` (`pkg/api/mcp/tool_permissions.go`).
 
-The web service serves the two read paths, `perf/datapath` (`?bridge=`) and
+The webservice serves the two read paths, `perf/datapath` (`?bridge=`) and
 `perf/conntrack` (`?zone=`, an unsigned 16-bit zone; absent means every zone,
-any other value is 400), admin of the system tenant only
-(`pkg/webservice/v1/rest/gateway/perf.go`, #2052). The flow measurement stays
-on the daemon's REST server alone.
+any other value is 400), to an administrator of the system tenant only
+(`pkg/webservice/v1/rest/gateway/perf.go`). The flow measurement is on the
+daemon's REST server alone.
 
 The perf sub-opcodes are served by the same shared perf service as the other
 transports; when the perf backend is not wired, they return
@@ -336,8 +337,8 @@ tools are gateway-scoped:
 | Update zone | `PUT /api/v1/sdn/zones/{name}` | `SDNService.UpdateNetworkZone` | `OpGatewayUpdateNetworkZone` (`0x12`) | `gateway_zone_update` | ✅ |
 | Delete zone | `DELETE /api/v1/sdn/zones/{name}` | `SDNService.DeleteNetworkZone` | `OpGatewayDeleteNetworkZone` (`0x13`) | `gateway_zone_delete` | ✅ |
 
-There is no assign-network-to-zone operation (networks are zones since
-#708); `0x14` is retired. The zone object and its rules are in
+There is no assign-network-to-zone operation, because a network is a zone;
+`0x14` is retired. The zone object and its rules are in
 [SDN api.md](../sdn/api.md) §5.
 
 Zones are split across two gRPC services and two MCP prefixes. That is worth
@@ -354,9 +355,9 @@ consumed by gateways:
 
 | Method | Path | Purpose | Authorization |
 |---|---|---|---|
-| GET | `/api/v1/gateway/state` | List reported gateway state | operator surface (see below) |
-| GET | `/api/v1/gateway/state/{id}` | One gateway's state | operator surface (see below) |
-| DELETE | `/api/v1/gateway/state/{id}` | Forget a gateway's state | operator surface (see below) |
+| GET | `/api/v1/gateway/state` | List reported gateway state | authenticated `admin` ([§10](#10-authorization)) |
+| GET | `/api/v1/gateway/state/{id}` | One gateway's state | authenticated `admin` ([§10](#10-authorization)) |
+| DELETE | `/api/v1/gateway/state/{id}` | Forget a gateway's state | authenticated `admin` ([§10](#10-authorization)) |
 | POST | `/api/v1/gateway/telemetry` | Gateway pushes telemetry | body `gateway_id` **must equal** the client certificate CN |
 | GET | `/api/v1/gateway/desired-config/{id}` | Gateway fetches its desired configuration | `{id}` **must equal** the client certificate CN |
 | PUT | `/api/v1/gateway/vpn-leases/{id}` | Gateway records a management VPN lease it admitted or renewed ([docs/vpn/api.md](../vpn/api.md) §6) | `{id}` **must equal** the client certificate CN |
@@ -376,10 +377,14 @@ both.
 
 `desired-config` is the direction of authority made explicit: the control plane
 decides, the gateway fetches. A gateway does not author its own configuration.
+The control plane reads the document from the `gateway.desired:` block of its
+own configuration (`version`, `load-balancer`, `nat`) and serves the same block
+to every gateway; the `vpn` section comes from the VPN service
+(`pkg/daemon/commands/gateway_control_init.go`).
 
 The response payload is `{"gateway_id": …, "config": <DesiredConfig>}`, where
 `config` is the typed wire contract `gwstate.DesiredConfig`
-(`pkg/sdn/gateway/state/desired.go`, #555):
+(`pkg/sdn/gateway/state/desired.go`):
 
 ```json
 {
@@ -400,7 +405,7 @@ derives a content revision when it is absent. The gateway's telemetry
 `last_error`) reports what happened to the last document. See
 [`engineering.md`](engineering.md) §5.
 
-**A gateway reaches only its own record.** On the two gatewayd-facing routes the
+**A gateway reaches only its own record.** On the four gatewayd-facing routes the
 control plane derives the caller's identity from the Subject Common Name of the
 verified mTLS client certificate and compares it to the `gateway_id` the request
 names — exactly, case-sensitively, verbatim (a CN with leading or
@@ -416,33 +421,34 @@ that present no certificate, such as the WebUI, are unaffected on the shared
 listener. Rationale and the field choice:
 [`docs/gateway/engineering.md`](engineering.md) §5.
 
-The three `state` routes are the WebUI's fleet-wide read and admin surface, so
-they are not bound to a gateway certificate; choosing the operator authorization
-they carry is tracked separately.
+The three `state` routes are the WebUI's fleet-wide read and admin surface. They
+are not bound to a gateway certificate; they require an authenticated `admin`
+([§10](#10-authorization)).
 
 ---
 
 ## 9. Trusted reverse proxy
 
-REST is served through `pkg/api/daemon/proxy_rest.go`; QUIC through sub-opcodes
+Both REST servers serve the routes (`pkg/api/rest/proxy_handlers.go` and
+`pkg/webservice/v1/rest/proxy/router.go`); QUIC through sub-opcodes
 `0x20`–`0x2D` **multiplexed under the gateway category `0x2F`**.
 
-| Capability | gRPC / Unix | QUIC | MCP | Embedded |
-|---|---|---|---|---|
-| Create route | `CreateRoute` | ✅ | `proxy_route_create` | ✅ |
-| Get route | `GetRoute` | ✅ | `proxy_route_get` | ✅ |
-| Update route | `UpdateRoute` | ✅ | `proxy_route_update` | ✅ |
-| Delete route | `DeleteRoute` | ✅ | `proxy_route_delete` | ✅ |
-| List routes | `ListRoutes` | ✅ | `proxy_route_list` | ✅ |
-| Create pool | `CreatePool` | ✅ | `proxy_pool_create` | ✅ |
-| Get pool | `GetPool` | ✅ | `proxy_pool_get` | ✅ |
-| Update pool | `UpdatePool` | ✅ | `proxy_pool_update` | ✅ |
-| Delete pool | `DeletePool` | ✅ | `proxy_pool_delete` | ✅ |
-| List pools | `ListPools` | ✅ | `proxy_pool_list` | ✅ |
-| Get proxy config | `GetProxyConfig` | ✅ | `proxy_config` | ✅ |
-| Get proxy status | `GetProxyStatus` | ✅ | `proxy_status` | ✅ |
-| Reload proxy config | `ReloadProxyConfig` | ✅ | `proxy_config_reload` | ✅ |
-| Get zone matrix | `GetZoneMatrix` | ✅ | `proxy_zone_matrix` | ✅ |
+| Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
+|---|---|---|---|---|---|
+| Create route | `POST /api/v1/proxy/routes` | `CreateRoute` | ✅ | `proxy_route_create` | ✅ |
+| Get route | `GET /api/v1/proxy/routes/{id}` | `GetRoute` | ✅ | `proxy_route_get` | ✅ |
+| Update route | `PUT /api/v1/proxy/routes/{id}` | `UpdateRoute` | ✅ | `proxy_route_update` | ✅ |
+| Delete route | `DELETE /api/v1/proxy/routes/{id}` | `DeleteRoute` | ✅ | `proxy_route_delete` | ✅ |
+| List routes | `GET /api/v1/proxy/routes` | `ListRoutes` | ✅ | `proxy_route_list` | ✅ |
+| Create pool | `POST /api/v1/proxy/pools` | `CreatePool` | ✅ | `proxy_pool_create` | ✅ |
+| Get pool | `GET /api/v1/proxy/pools/{id}` | `GetPool` | ✅ | `proxy_pool_get` | ✅ |
+| Update pool | `PUT /api/v1/proxy/pools/{id}` | `UpdatePool` | ✅ | `proxy_pool_update` | ✅ |
+| Delete pool | `DELETE /api/v1/proxy/pools/{id}` | `DeletePool` | ✅ | `proxy_pool_delete` | ✅ |
+| List pools | `GET /api/v1/proxy/pools` | `ListPools` | ✅ | `proxy_pool_list` | ✅ |
+| Get proxy config | `GET /api/v1/proxy/config` | `GetProxyConfig` | ✅ | `proxy_config` | ✅ |
+| Get proxy status | `GET /api/v1/proxy/status` | `GetProxyStatus` | ✅ | `proxy_status` | ✅ |
+| Reload proxy config | `POST /api/v1/proxy/reload` | `ReloadProxyConfig` | ✅ | `proxy_config_reload` | ✅ |
+| Get zone matrix | `GET /api/v1/proxy/zone-matrix` | `GetZoneMatrix` | ✅ | `proxy_zone_matrix` | ✅ |
 
 `GetZoneMatrix` is the join between proxy routing and SDN zoning: it reports
 which zones may reach which, so a route's reachability is derived rather than
@@ -466,11 +472,11 @@ On MCP, the `gateway_ipam_*`, `gateway_lb_*`, `gateway_nat64_status`,
 `gateway_zone_*`, `gateway_snapshot*`, `gateway_perf_*`, `gateway_status` and
 `gateway_mode_set` tools carry the same `sdn:*` permissions as their gRPC twins:
 `gateway_status` needs `sdn:read` like `GetGatewayStatus`, and
-`gateway_mode_set` needs `sdn:write` like `SetGatewayMode` (#65). The
+`gateway_mode_set` needs `sdn:write` like `SetGatewayMode`. The
 `gateway_bgp_*` tools do the same: `gateway_bgp_status`, `gateway_bgp_peers`
 and `gateway_bgp_prefixes` need `sdn:read`, and `gateway_bgp_announce` and
 `gateway_bgp_withdraw` need `sdn:write`, because changing what the fabric
-advertises is a write (#65).
+advertises is a write.
 
 `TestGRPCMethodCatalog_CoversEveryRegisteredMethod` enumerates `GatewayService`
 from its registered descriptor, so an RPC added to `gateway.proto` without a
@@ -481,10 +487,10 @@ and the `gateway_admitted_vtep(s)` MCP tools) require `sdn:read`, the same
 scope as the snapshot they are read from. Each entry names the admitted
 device's ID, serial and hostname. `sdn:read` is a role permission that a tenant
 role can carry, and no transport except REST can yet require a system-tenant
-caller (#299), so a tenant granted `sdn:read` sees the fabric's device
+caller, so a tenant granted `sdn:read` sees the fabric's device
 identities.
 
-### REST is split by principal, and only the operator half is role-gated (#165)
+### REST is split by principal, and only the operator half is role-gated
 
 **Operator half — requires an authenticated `admin`:** the `GatewayService`
 surface (`/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`,
@@ -503,17 +509,13 @@ credential is a certificate rather than a bearer token, so a role guard in
 front of them would break every gateway in the fleet.
 
 The correct reading of that half is **not** "unauthenticated" but
-"authenticates differently" — exactly the determination #165 scope item 2 asks
-for on each machine-facing surface. The division is by principal, not by verb,
+"authenticates differently". The division is by principal, not by verb,
 and it is enforced by `ControlPlane.RegisterRoutes` versus
 `ControlPlane.RegisterGatewayFacingRoutes`, asserted exactly and for
 disjointness in that package's tests.
 
 The `/gateway/state` routes carry the same RBAC role guard as the rest of the
-API (#159, #165).
-
-This changes the REST position only. The gRPC, Unix, MCP and embedded
-positions described above are unchanged. See
+API. The role guard is REST's only; the other transports use the scopes above. See
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c.
 
 ---
@@ -565,13 +567,14 @@ Steps 1 to 4 share one deadline (30 s); a device that is slower is dropped.
 | QUIC byte | Name | REST | Gateway cause |
 |---|---|---|---|
 | `0x00` | `StatusOK` | 200 | — |
-| `0x01` | `StatusInvalidRequest` | 400 | Malformed prefix, pool, VIP or route; on REST a host precondition is 409 instead (the NAT64 module, §5a) |
+| `0x01` | `StatusInvalidRequest` | 400 | Payload that does not decode; also a failed precondition, which is 409 on REST (the NAT64 module, §5a) |
 | `0x02` | `StatusNotFound` | 404 | Unknown pool, VIP, route or gateway ID |
-| `0x03` | `StatusUnauthorized` | 401 | Proxy auth chain rejected the request |
-| `0x04` | `StatusInternalError` | 500 | BGP speaker or datapath failure |
+| `0x03` | `StatusUnauthorized` | 401 | Missing or invalid platform token |
+| `0x04` | `StatusInternalError` | 500 | Any other failure |
 | `0x06` | `StatusAlreadyExists` | 409 | Duplicate pool, VIP or route |
-| `0x07` | `StatusPermissionDenied` | 403 | Missing scope; proxy policy denied |
-| `0x08` | `StatusResourceExhausted` | 429 | IPAM pool exhausted |
+| `0x07` | `StatusPermissionDenied` | 403 | Missing scope |
+| `0x08` | `StatusResourceExhausted` | 429 on the webservice, 503 on the daemon's REST server | IPAM pool exhausted |
+| `0x09` | `StatusInvalidArgument` | 400 | Missing or malformed mode, prefix, pool, address, VIP or route |
 | `0x0A` | `StatusUnavailable` | 503 | A service section not enabled or its backend not wired |
 
 **`StatusUnavailable` is the normal answer for a disabled service section.** A

@@ -95,12 +95,13 @@ user holds the role `admin`**:
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" \
-  https://platform.example.com/api/v1/platform/health | jq .health
+  https://platform.example.com/api/v1/platform/health | jq .payload.health
 ```
 
 The two return **different shapes**. `/api/v1/health` gives you
 `{status, components[]}`; `/api/v1/platform/health` gives you
-`{health: {healthy, status, message, services[]}}`. Both are current; pick one
+`{code, error, success, payload}`, with
+`{health: {healthy, status, message, services[]}}` as the payload. Both are current; pick one
 and stay with it.
 
 Both always answer HTTP `200`: read the state from the body, not from the status
@@ -174,7 +175,8 @@ matching REST probe does:
 ## Troubleshooting
 
 **`platformctl health` exits 0 but the platform is unhealthy.**
-It always exits 0. Parse the output instead:
+The exit code does not tell you the state; the command fails only when it cannot
+reach the node. Parse the output instead:
 
 ```bash
 test "$(platformctl --output json health | jq -r .status)" = "HEALTHY"

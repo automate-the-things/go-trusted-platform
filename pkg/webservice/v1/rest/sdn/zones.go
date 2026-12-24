@@ -100,7 +100,7 @@ type NetworkZoneListResponse struct {
 
 // NetworkZoneDeleteResponse is the payload for a zone deletion,
 // matching the documented daemon REST shape
-// (docs/sdn/api-reference-rest.md).
+// (docs/sdn/api.md).
 type NetworkZoneDeleteResponse struct {
 	Deleted         bool `json:"deleted"`
 	RestartRequired bool `json:"restart_required"`

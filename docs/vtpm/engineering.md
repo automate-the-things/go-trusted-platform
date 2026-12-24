@@ -209,10 +209,29 @@ EK certificate persistence across a restart, and the QEMU paths.
 
 `IsVTPMRunning` is the liveness check. Bundle paths are the debugging entry
 point: if a quote fails, confirm the socket path exists and is a socket before
-looking at anything else. swtpm writes its log to the state directory.
+looking at anything else. swtpm writes its log to `swtpm.log` beside the socket.
 
 **Sealed data and unseal results must not be logged.** `SealVTPM` and
 `UnsealVTPM` carry secrets by definition.
+
+## swtpm process wrapper
+
+`pkg/swtpm` runs one `swtpm` process per TPM. Socket path limits, file
+permissions and symlink refusal are in
+[compute engineering](../compute/engineering.md#swtpm-integration).
+
+| Behaviour | Detail |
+|-----------|--------|
+| Socket mode | `Config.QEMUMode` true opens a control socket (`--ctrl`) for QEMU; false opens a command socket (`--server`) for a TPM client such as go-tpm |
+| Defaults | `SocketPath` is `{StateDir}/swtpm.sock`, `PCRBanks` is `sha256`, `LogLevel` is 20; a nil logger means the default logger |
+| `Initialize(ctx)` | Runs `swtpm_setup` in a private directory (mode 0700) beside the state directory. `IsInitialized()` looks for `tpm2-00.permall` |
+| `Start(ctx)` | Runs swtpm in the foreground, in its own process group. The process outlives the start context: end it with `Stop` |
+| `WaitForSocket(timeout)` | Waits until the socket file exists while the process is alive, then sets it to mode 0600. It does not connect, because swtpm serves one client |
+| `SendStartup()` | Sends `TPM2_Startup`; a TPM that is already initialized is not an error. It needs a command socket |
+| `Stop()` | Sends SIGTERM, then kills the process after 5 seconds |
+| `StopExisting(stateDir)` | Stops a leftover swtpm that uses the state directory, matched by command line (`pkill -f`) |
+
+The typed errors are in `pkg/swtpm/errors.go`.
 
 ## 10. Related
 

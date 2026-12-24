@@ -34,7 +34,7 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // ObjectStorageService stores and reads objects in the object store of the
-// composed go-quicbaas data plane (docs/objectstorage/api-reference.md).
+// composed go-quicbaas data plane (docs/objectstorage/api.md).
 // platformd serves it through the SDK's ObjectStorage group; a daemon whose
 // SDK does not serve the group answers every call Unavailable. Object keys
 // take the form "namespace:path".
@@ -154,7 +154,7 @@ func (c *objectStorageServiceClient) ListTenantObjects(ctx context.Context, in *
 // for forward compatibility.
 //
 // ObjectStorageService stores and reads objects in the object store of the
-// composed go-quicbaas data plane (docs/objectstorage/api-reference.md).
+// composed go-quicbaas data plane (docs/objectstorage/api.md).
 // platformd serves it through the SDK's ObjectStorage group; a daemon whose
 // SDK does not serve the group answers every call Unavailable. Object keys
 // take the form "namespace:path".

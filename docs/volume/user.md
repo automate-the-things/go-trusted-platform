@@ -43,6 +43,5 @@ The settings, the errors and the rest of the NBD configuration are in
   declaration described in [compute/user.md](../compute/user.md#migrating-a-vm).
 - **NFS root.**
 
-There is no `platformctl` verb for volumes. The plan for the rest, and the
-questions still open with the owner, are in
-[docs/plans/92.md](../plans/92.md).
+There is no `platformctl` verb for volumes. How each of these is to be built
+is in the [plan](../plans/92.md).
