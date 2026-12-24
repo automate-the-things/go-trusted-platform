@@ -76,6 +76,10 @@ func (m *mockTPM2RESTService) EKAttributes() (*xkmssdk.KeyAttributes, error) {
 	}, nil
 }
 
+func (m *mockTPM2RESTService) EKCertificate() (*x509.Certificate, error) {
+	return &x509.Certificate{}, nil
+}
+
 func (m *mockTPM2RESTService) CreateIAK(ekAttrs *xkmssdk.KeyAttributes, qualifyingData []byte) (*xkmssdk.KeyAttributes, error) {
 	if m.createIAKErr != nil {
 		return nil, m.createIAKErr
@@ -91,6 +95,9 @@ func (m *mockTPM2RESTService) CreateIAK(ekAttrs *xkmssdk.KeyAttributes, qualifyi
 func (m *mockTPM2RESTService) CreateIDevID(akAttrs *xkmssdk.KeyAttributes, ekCert *x509.Certificate, qualifyingData []byte) (*xkmssdk.KeyAttributes, *xkmssdk.TCG_CSR_IDEVID, error) {
 	if m.createIDevIDErr != nil {
 		return nil, nil, m.createIDevIDErr
+	}
+	if ekCert == nil {
+		return nil, nil, errors.New("CreateIDevID was given no EK certificate")
 	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{

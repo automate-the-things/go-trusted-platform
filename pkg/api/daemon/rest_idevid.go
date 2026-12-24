@@ -347,6 +347,15 @@ func (s *RESTServer) handleIDevIDGenerate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// The TCG CSR of the IDevID embeds the EK certificate. Read it before any
+	// key is created, so a TPM without one is refused unchanged.
+	ekCert, err := s.tpm2Service.EKCertificate()
+	if err != nil {
+		s.logger.Error("Failed to read EK certificate", "error", err)
+		s.writeError(w, http.StatusInternalServerError, ErrTPM2OperationFailed{Operation: "EKCertificate", Cause: err})
+		return
+	}
+
 	// Create IAK first (required for IDevID creation)
 	iakAttrs, err := s.tpm2Service.CreateIAK(ekAttrs, nil)
 	if err != nil {
@@ -356,7 +365,7 @@ func (s *RESTServer) handleIDevIDGenerate(w http.ResponseWriter, r *http.Request
 	}
 
 	// Create IDevID using IAK
-	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, nil, nil)
+	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		s.logger.Error("Failed to create IDevID", "error", err)
 		s.writeError(w, http.StatusInternalServerError, ErrTPM2OperationFailed{Operation: "CreateIDevID", Cause: err})

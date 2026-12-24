@@ -357,6 +357,14 @@ func (h *QUICServiceHandler) handleIDevIDGenerate(ctx context.Context, req *quic
 		return h.mapTPM2Error(err)
 	}
 
+	// The TCG CSR of the IDevID embeds the EK certificate. Read it before any
+	// key is created, so a TPM without one is refused unchanged.
+	ekCert, err := h.tpm2Service.EKCertificate()
+	if err != nil {
+		h.logger.Error(err, "failed to read EK certificate")
+		return h.mapTPM2Error(err)
+	}
+
 	// Create IAK first (required for IDevID creation)
 	iakAttrs, err := h.tpm2Service.CreateIAK(ekAttrs, nil)
 	if err != nil {
@@ -365,7 +373,7 @@ func (h *QUICServiceHandler) handleIDevIDGenerate(ctx context.Context, req *quic
 	}
 
 	// Create IDevID using IAK
-	idevidAttrs, _, err := h.tpm2Service.CreateIDevID(iakAttrs, nil, nil)
+	idevidAttrs, _, err := h.tpm2Service.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		h.logger.Error(err, "failed to create IDevID")
 		return h.mapTPM2Error(err)

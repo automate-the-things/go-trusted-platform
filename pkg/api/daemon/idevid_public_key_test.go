@@ -76,7 +76,6 @@ func parsePublicKeyBlock(t *testing.T, text string) crypto.PublicKey {
 func newKeyedIDevIDTestTPM(t *testing.T) (tpm *idevIDTestTPM, idevid, iak *ecdsa.PublicKey) {
 	t.Helper()
 	tpm = newIDevIDTestTPM()
-	tpm.ekCertResult = &x509.Certificate{}
 	idevid, idevidArea := newECCPublicArea(t)
 	iak, iakArea := newECCPublicArea(t)
 	tpm.idevidAttributesResult.TPMAttributes.Public = idevidArea
@@ -118,6 +117,43 @@ func TestEncodePublicKeyPEM_PublicAreas(t *testing.T) {
 		require.Error(t, err)
 		assert.Empty(t, text)
 	})
+}
+
+// Generating an IDevID needs the EK certificate. When it cannot be read every
+// transport refuses before it creates the IAK, so the TPM is left unchanged.
+func TestIDevIDGenerate_ReadsEKCertificateBeforeCreatingKeys(t *testing.T) {
+	transports := map[string]func(t *testing.T, tpm *idevIDTestTPM) (ok bool){
+		"gRPC": func(t *testing.T, tpm *idevIDTestTPM) bool {
+			svc := createIDevIDTestService(t)
+			svc.SetTPM2Service(tpm)
+			_, err := svc.GenerateIDevID(context.Background(), &platformv1.GenerateIDevIDRequest{})
+			return err == nil
+		},
+		"QUIC": func(t *testing.T, tpm *idevIDTestTPM) bool {
+			handler := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICTPM2Service(tpm))
+			resp := handler.HandleRequest(context.Background(), &quicwire.Request{Opcode: quicwire.OpIDevIDGenerate})
+			return resp.Status == quicwire.StatusOK
+		},
+		"REST": func(t *testing.T, tpm *idevIDTestTPM) bool {
+			server := createTestRESTServer(t, nil)
+			server.SetTPM2Service(tpm)
+			rr := executeRESTRequest(t, server, http.MethodPost, "/api/v1/tpm/idevid/generate", IDevIDGenerateRESTRequest{})
+			return rr.Code == http.StatusOK
+		},
+	}
+	for name, generate := range transports {
+		t.Run(name, func(t *testing.T) {
+			tpm, _, _ := newKeyedIDevIDTestTPM(t)
+			// The fake refuses any certificate but the TPM's own.
+			assert.True(t, generate(t, tpm), "the EK certificate is passed to CreateIDevID")
+			assert.Equal(t, 1, tpm.createIAKCalls)
+
+			tpm, _, _ = newKeyedIDevIDTestTPM(t)
+			tpm.ekCertErr = errors.New("EK certificate not found")
+			assert.False(t, generate(t, tpm), "generation succeeded without an EK certificate")
+			assert.Zero(t, tpm.createIAKCalls, "the IAK was created before the EK certificate was read")
+		})
+	}
 }
 
 func TestIDevIDGRPCService_InfoCarriesPublicKey(t *testing.T) {
