@@ -271,6 +271,29 @@ func TestBMCSensorFromProto_Populated(t *testing.T) {
 	}
 }
 
+// TestBMCSensorFromProto_Status proves that the lower-case status values the
+// server sends match the constants, and that other values are not lost.
+func TestBMCSensorFromProto_Status(t *testing.T) {
+	cases := []struct {
+		in   string
+		want SensorStatus
+	}{
+		{"ok", SensorStatusOK},
+		{"warning", SensorStatusWarning},
+		{"critical", SensorStatusCritical},
+		{"OK", SensorStatusOK},
+		{"Critical", SensorStatusCritical},
+		{"absent", "absent"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		got := sensorFromProto(&platformv1.BMCSensorReading{Name: "cpu", Status: tc.in})
+		if got.Status != tc.want {
+			t.Errorf("status %q = %q, want %q", tc.in, got.Status, tc.want)
+		}
+	}
+}
+
 func TestBMCSensorsFromProto_Empty(t *testing.T) {
 	if got := sensorsFromProto(nil); got != nil {
 		t.Errorf("sensorsFromProto(nil) = %v, want nil", got)
