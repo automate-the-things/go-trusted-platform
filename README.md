@@ -32,7 +32,7 @@ Key capabilities include:
 
 These are designed but not yet implemented. They are documented here so the design is discoverable, not because the code ships today:
 
-- **P2P network (letstrust.net)** (design) - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The plan lives in [docs/p2p/](docs/p2p/README.md). There is no P2P code today: the unwired libp2p peer discovery and its `platform_p2p` build tag were removed by the `p2p-legacy-removal` row.
+- **P2P network (letstrust.net)** (design) - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The network is its own project; its design lives in the letstrust.net repository ([docs/p2p/](docs/p2p/README.md)). There is no P2P code today: the unwired libp2p peer discovery and its `platform_p2p` build tag were removed by the `p2p-legacy-removal` row.
 - **Firmware Support** (roadmap) - AVR, Raspberry Pi, and Android with secure OTA updates. See [docs/firmware/](docs/firmware/) and [ROADMAP.md](ROADMAP.md); it is at Phase 0 - Planned. There is no `pkg/firmware`.
 
 For what is complete and what remains, see [ROADMAP.md](ROADMAP.md).

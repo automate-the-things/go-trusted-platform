@@ -1,6 +1,6 @@
 # P2P network — Ownership and seams
 
-> **Status: NORMATIVE** · Scope: the peer-to-peer network; SPEC row `p2p` (future) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: SPEC rows `p2p-legacy-removal`, `device-claims`, `signed-configuration` and `command-signatures` · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Lower-project row names marked *proposed* are not in their SPEC yet; each owning project's SPEC fixes its row text. The platform's rows are in its [SPEC](../SPEC.md). The owning project's SPEC is the source of truth for its rows.
 
@@ -9,10 +9,10 @@
 ## 1. What go-trusted-platform owns
 
 - The **modes**: Local, Hybrid and P2P, and the moves between them
-  ([modes.md](modes.md)).
+  ([letstrust.net `docs/modes.md`](README.md)).
 - The **account, operator and node flows**: the screens, API routes and
   gateway steps that create an account, onboard an operator and admit a node
-  ([admission.md](admission.md)). Identities, keys and certificates are the
+  ([letstrust.net `docs/admission.md`](README.md)). Identities, keys and certificates are the
   lower layers'.
 - The **device flow** in every mode: pre-registration, claim, first contact,
   enrolment, the outbound session ([claims.md](claims.md)).
@@ -22,11 +22,11 @@
 - **Role decisions** taken on attested capability and the score, and the
   enrolment and access gates on posture ([roles-and-score.md](roles-and-score.md)).
 - **Search** presentation: screens, the API route, attested attributes shown
-  apart from a provider's statements ([search.md](search.md)).
+  apart from a provider's statements ([letstrust.net `docs/posture-search.md`](README.md)).
 - **Anycast ingress** in `gatewayd`: origination, health withdraw, the move to
-  site addresses, address validation on its listeners ([ingress.md](ingress.md)).
+  site addresses, address validation on its listeners ([letstrust.net `docs/ingress.md`](README.md)).
 - **Launch stages** as the platform presents them; each capability's owner
-  enforces its own gate ([launch-stages.md](launch-stages.md)).
+  enforces its own gate ([letstrust.net `docs/launch-stages.md`](README.md)).
 
 The platform never builds the directory, a cell engine, a CA, a log, a
 governance store, a key registry or a search index of its own. Each is a

@@ -614,9 +614,9 @@ an unreadable section is **omitted and logged** rather than guessed — are in
 - **It does not decide token authorization.** It validates broker tokens offline.
 - **It does not implement the P2P trusted network.** The
   unwired libp2p peer discovery the gateway once carried was removed by the
-  `p2p-legacy-removal` row. The network plan is
-  [docs/p2p/](../p2p/README.md), with no implementation yet; its anycast
-  ingress is the `anycast-ingress` row.
+  `p2p-legacy-removal` row. The network is the letstrust.net project
+  ([docs/p2p/](../p2p/README.md)); its anycast ingress is letstrust.net's
+  `anycast-ingress` row.
 - **It does not own the port authentication state machine.** That is SDN —
   [`docs/sdn/`](../sdn/).
 - **It is not configured by `GatewayMode`.** See above.

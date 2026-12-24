@@ -8,7 +8,7 @@
 
 ## 1. The flow
 
-1. An administrator has an account ([admission.md](admission.md) §1).
+1. An administrator has an account ([letstrust.net `docs/admission.md`](README.md)).
 2. They pre-register devices with the existing templates and profiles
    ([device](../device/architecture.md), [provisioning](../provisioning/architecture.md)).
    go-xkms appends a **claim** for each ([§3](#3-the-claim)).

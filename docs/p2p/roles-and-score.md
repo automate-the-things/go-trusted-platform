@@ -1,6 +1,6 @@
 # P2P network — Roles, score and posture
 
-> **Status: NORMATIVE** · Scope: row `roles-and-score` (`future`) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: posture (§4); roles and the score are letstrust.net rows `roles`, `pool-selection`, `reputation-score` and `reputation-gates` · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. The score function lives with the log in go-xkms; decisions and presentation are the platform's.
 
@@ -28,11 +28,11 @@
 - **Revocation.** A rule role lapses as soon as its node stops meeting the
   rule: a failed or stale verdict, a score below the floor, a retired
   measurement. A seat is removed by a vote, or lapses with the node's
-  admission ([admission.md](admission.md) §3).
+  admission ([letstrust.net `docs/admission.md`](README.md)).
 - **Enforcement.** The capability's owner refuses a node without the role:
   go-qrdb placement for cell hosts, go-quicbaas placement for workload hosts,
   go-xkms for co-signers, issuers and log nodes, `gatewayd` for gateways
-  ([launch-stages.md](launch-stages.md) §4).
+  ([letstrust.net `docs/launch-stages.md`](README.md)).
 - **Workload hosts.** The rule's hardware class is a confidential class
   (among the shipped evidence formats, `sev-snp` or `tdx`), read with the node-image measurement from the node's
   capability record ([contract.md](contract.md) §12). A node without
@@ -53,7 +53,7 @@ recomputes it; no node reports its own.
 | Many nodes, one party | The operator score is computed over all of its nodes, so running more nodes does not raise it |
 
 Uses: the minimum score in role rules (§1); ranking in search
-([search.md](search.md)); placement preference among qualifying hosts. An
+([letstrust.net `docs/posture-search.md`](README.md)); placement preference among qualifying hosts. An
 operator hosts for paid hosting settled outside the network, evidenced by
 usage records ([contract.md](contract.md) §13); the network carries no coin
 or payment.
