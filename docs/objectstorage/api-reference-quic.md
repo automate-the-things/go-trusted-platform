@@ -49,7 +49,7 @@ The gRPC code of a failed call becomes a status byte
 | `ALREADY_EXISTS` | `StatusAlreadyExists` |
 | `PERMISSION_DENIED` | `StatusPermissionDenied` |
 | `UNAUTHENTICATED` | `StatusUnauthorized` |
-| `FAILED_PRECONDITION` | `StatusInvalidRequest` |
+| `FAILED_PRECONDITION` | `StatusFailedPrecondition` |
 | `RESOURCE_EXHAUSTED` | `StatusResourceExhausted` |
 | `UNAVAILABLE` | `StatusUnavailable` |
 | `UNIMPLEMENTED` | `StatusNotImplemented` |

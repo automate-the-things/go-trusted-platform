@@ -226,7 +226,7 @@ A servicer refusal comes back as the QUIC status its gRPC code maps to
 (`grpcDelegateCodeToQUICStatus` in `pkg/api/daemon/quic_grpc_delegates.go`):
 `InvalidArgument` is `StatusInvalidArgument`, `NotFound` is `StatusNotFound`,
 `PermissionDenied` is `StatusPermissionDenied`, `FailedPrecondition` is
-`StatusInvalidRequest`, `Unavailable` is `StatusUnavailable`. The handler
+`StatusFailedPrecondition`, `Unavailable` is `StatusUnavailable`. The handler
 refuses three cases itself: a daemon with no BMC service is
 `StatusUnavailable` (`ErrQUICServiceUnavailable{Service: "bmc"}`), an empty
 payload (no sub-opcode) is `StatusInvalidRequest`, and an unknown sub-opcode
