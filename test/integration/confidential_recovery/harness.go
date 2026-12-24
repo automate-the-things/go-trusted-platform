@@ -614,10 +614,16 @@ func poll(ctx context.Context, timeout time.Duration, what string, p *process, c
 
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	var last error
 	for {
-		last := check(ctx)
-		if last == nil {
+		err := check(ctx)
+		if err == nil {
 			return nil
+		}
+		// A check cut off by the deadline says nothing about the node: keep
+		// the reason the check before it gave.
+		if last == nil || ctx.Err() == nil {
+			last = err
 		}
 		if err := p.exited(); err != nil {
 			return err
@@ -645,7 +651,10 @@ func refused(ctx context.Context, addr string) error {
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return nil
 	}
-	return errors.Join(&ErrListenerBound{Addr: addr}, err)
+	if err != nil {
+		return err
+	}
+	return &ErrListenerBound{Addr: addr}
 }
 
 // freePort returns a TCP port no process listens on.
@@ -722,7 +731,7 @@ quicbaas:
   consistency-level: linearizable
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: false
   default-validity: 365
@@ -730,7 +739,8 @@ certificate-authority:
   sans-include-localhost: true
   require-password: true
   identity:
-    - is-root: true
+    - max-path-length: 1
+      is-root: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
