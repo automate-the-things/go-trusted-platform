@@ -1,42 +1,24 @@
 # SDN (Software-Defined Networking) Package
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Overview of the SDN packages under `pkg/sdn/`.
 
 Pure Go implementation of SDN components for the Trusted Platform.
 
-## Features
+The SDN drives Open vSwitch over its native protocols, places each port in a
+zone VLAN derived from `sdn.environment`, and connects hosts with a VXLAN/EVPN
+overlay.
 
-### Single-Host Features (Complete)
+| You want to | Read |
+|---|---|
+| Turn the SDN on and use it | [user.md](user.md) |
+| See every configuration key | [configuration.md](configuration.md) |
+| See every API operation and transport | [api.md](api.md) |
+| Run the commands | [cli.md](cli.md) |
 
-| Feature | Description | Status |
-|---------|-------------|--------|
-| OVSDB JSON-RPC | RFC 7047 compliant client | Complete |
-| OpenFlow 1.3 | Native binary protocol | Complete |
-| Port Policy | Certificate-based port authorisation engine (not 802.1X; the API refuses port authentication today, see [user.md](user.md)) | Engine only |
-| Zone VLANs | Provisioning (zone offset 05), production zones, quarantine (offset 04), all numbered from `sdn.environment` | Complete |
-| ARP Table | Pure Go /proc/net/arp reader | Complete |
-| TAP Devices | Netlink-based TAP management | Complete |
-| Certificate Policies | X.509 policy extraction | Complete |
-| Flow Generation | Dynamic OpenFlow rule creation | Complete |
-| State Machine | Port lifecycle management | Complete |
-| Enrollment Hook | ACME enrollment integration | Complete |
-
-### Multi-Host Features (Complete)
-
-| Feature | Description | Status |
-|---------|-------------|--------|
-| VXLAN Overlay | East-west VM/container traffic across hosts | Complete |
-| BGP EVPN | MAC/IP learning via EVPN Type-2/3/5 routes | Complete |
-| BGP Transit | Platform IP block announcements (IPv4/IPv6) | Complete |
-| Unified Gateway | Multi-mode gateway (overlay, edge, transit) | Complete |
-| IoT Onboarding | ACME endorse-01/enroll-01 for device enrollment | Complete |
-| IPv6 Allocation | Address assignment from 2001:db8::/36 pool | Complete |
-| DHT Bootstrap | Entry point for Kademlia DHT network | Complete |
-| IPAM | IP Address Management with pool-based allocation | Complete |
-| DHCP | Integrated DHCP server for overlay networks | Complete |
-
-See [ROADMAP.md](../../ROADMAP.md) for full implementation details.
+The policy engine can authorise a port from a device certificate, but no API
+transport reaches that code: every port-authentication call is refused
+([api.md](api.md#4-port-authentication-and-policy)).
 
 ## Package Structure
 
@@ -60,15 +42,14 @@ pkg/sdn/
 ├── gateway/     # gatewayd: overlay, edge and transit gateway node
 │   ├── commands/ # gatewayd CLI commands (serve, version)
 │   ├── modes/    # The EVPN overlay mode handler
-│   ├── services/ # firewall, hostfw, loadbalancer, nat64, perf, vpn
-│   └── p2p/      # P2P gateway functionality
+│   └── services/ # edge, firewall, hostfw, loadbalancer, nat64, perf, vpn
 ├── overlay/     # Multi-host overlay controller
 ├── ipam/        # IP Address Management (pool-based allocation)
-│   └── backends/ # Storage backends (memory, quicbaas, dht)
-└── dhcp/        # DHCP server for overlay networks
+│   └── backends/ # Storage backends (memory, quicbaas)
+└── dhcp/        # DHCP server backed by IPAM pools
 ```
 
-`gateway/` also holds `controlplane/`, `ipc/`, `process/`, `proxysvc/`,
+`gateway/` also holds `anycast/`, `controlplane/`, `ipc/`, `process/`, `proxysvc/`,
 `sdkclient/`, `secrets/` and `state/`; see [docs/gateway/](../gateway/).
 
 ## Architecture Overview
@@ -106,14 +87,14 @@ pkg/sdn/
    CLI (`gateway/services/nat64/driver.go`)
 2. **Native Protocols** - Direct OVSDB JSON-RPC and OpenFlow binary protocols
 3. **RFC Compliant** - OVSDB (RFC 7047), OpenFlow 1.3, ACME (RFC 8555)
-4. **Hand-rolled core protocol clients** - `pkg/sdn/ovs` (OVSDB JSON-RPC) and `pkg/sdn/openflow` (OpenFlow 1.3 binary) are written against the stdlib alone, with no protocol library behind them
+4. **Hand-rolled core protocol clients** - `pkg/sdn/ovs` (OVSDB JSON-RPC) and `pkg/sdn/openflow` (OpenFlow 1.3 binary) use the standard library only (`ovs` also imports `openflow`), with no protocol library behind them
 
 The stdlib-only property covers those two packages, not the whole SDN subsystem. Elsewhere it uses established libraries rather than reimplementing them:
 
 | Package | Dependency | Why |
 |---------|------------|-----|
 | `pkg/sdn/bgp` | `osrg/gobgp/v4` | BGP speaker (EVPN + Transit); GoBGP provides the session state machine and route handling — see [docs/bgp/](../bgp/architecture.md) |
-| `pkg/sdn/netlink` | `vishvananda/netlink` | Kernel netlink socket operations |
+| `pkg/sdn/netlink`, `ipsec`, `tunnel`, `fhrp`, `gateway/process` | `vishvananda/netlink` | Kernel netlink socket operations |
 | `test/integration/sdn` | `ovn-org/libovsdb` | Independent OVSDB client used as a test oracle against a real switch, so the hand-rolled client is checked against a second implementation rather than against itself |
 
 ## Documentation
@@ -121,19 +102,20 @@ The stdlib-only property covers those two packages, not the whole SDN subsystem.
 ### Core SDN
 - [Architecture](architecture.md) - Design and component overview
 - [Configuration](configuration.md) - Configuration reference
-- [802.1X Authentication](802.1x.md) - Port-based authentication
+- [802.1X Authentication](engineering.md#8021x-port-authentication-in-the-policy-engine) - Port-based authentication
 - [Provisioning](provisioning.md) - Device provisioning flow
-- [API Reference](api-reference.md) - gRPC API documentation
-- [CLI Usage](cli-usage.md) - CLI commands reference
-- [Testing](testing.md) - Testing strategy and guidelines
+- [API](api.md) - Every operation on every transport
+- [CLI](cli.md) - Verbs and flags
+- [CLI Usage](cli-usage.md) - CLI examples by task
+- [Engineering](engineering.md) - Internals and design decisions
+- [Testing](engineering.md#test-layers-and-targets) - Testing strategy and guidelines
 
 ### Multi-Host Networking
 - [BGP](../bgp/architecture.md) - BGP speaker (EVPN + Transit)
 - [Gateway](../gateway/architecture.md) - Multi-mode gateway nodes
 - [Overlay](overlay/README.md) - VXLAN overlay controller
 - [IPAM](ipam/README.md) - IP Address Management
-- [DHCP](dhcp/README.md) - DHCP server for overlay networks
-- [Multi-Host Roadmap](../../ROADMAP.md) - Implementation roadmap
+- [DHCP](dhcp/architecture.md#who-runs-the-dhcp-server) - DHCP server backed by IPAM pools
 
 ## Quick Start
 
@@ -223,11 +205,18 @@ fmt.Printf("MAC: %s\n", mac.String())
 ```go
 import "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 
+// client is the connected *ovs.Client from above
+controller, err := policy.NewOVSFlowController(client)
+if err != nil {
+    return err
+}
+
 // Create policy engine
 config := policy.Config{
     BridgeName:     "br0",
-    FlowController: ovsClient, // OVS client implements FlowController
-    PortController: ovsClient, // OVS client implements OVSPortController
+    Decider:        decider, // required: policy.PortDecider
+    FlowController: controller,
+    PortController: controller,
 }
 
 engine, err := policy.NewEngine(config)
@@ -245,7 +234,7 @@ prodPolicy := &policy.PortPolicy{
     ACLs: []policy.ACLRule{
         {
             Priority: 1000,
-            Match:    policy.FlowMatch{IPProto: 6, TCPDst: 443},
+            Match:    policy.FlowMatch{EthType: 0x0800, IPProto: 6, TCPDst: 443},
             Action:   policy.FlowAction{Type: policy.FlowActionAllow},
         },
     },
@@ -287,8 +276,8 @@ The allowed transitions (`pkg/sdn/policy/state.go`). Every state except
 
 ## Integration with Compute
 
-The SDN package integrates with the compute orchestrator to provide 802.1X network
-access control for virtual machines. See [802.1X Network Attachment](../compute/802.1X-network-attachment.md).
+A program that embeds `pkg/compute` can put its virtual machines behind the
+SDN's port access control. platformd does not enable it. See [802.1X Network Attachment](../compute/engineering.md#8021x-network-attachment).
 
 ## References
 

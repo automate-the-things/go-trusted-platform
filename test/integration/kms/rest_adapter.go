@@ -1423,12 +1423,14 @@ func (r *RESTAdapter) purposeToKeyUsage(purpose string) []service.KeyUsage {
 // convertToGenerateKeyRequest maps the domain generate request onto the
 // REST wire contract, including the generate-time protection flags now
 // carried end-to-end by the QuicBaaS SDK kms client. Description, tags and
-// owner are not sent: the route refuses them with 400 because the generate
-// call cannot store them. applyKeyDisplay records the description through
-// the metadata call after the generate.
+// owner are sent as requested, like the Go REST SDK sends them, so the
+// adapter returns the route's own answer to them.
 func (r *RESTAdapter) convertToGenerateKeyRequest(req *service.GenerateKeyRequest) *resttypes.GenerateKeyRequest {
 	restReq := &resttypes.GenerateKeyRequest{
 		Name:               req.Name,
+		Description:        req.Description,
+		Tags:               req.Tags,
+		Owner:              req.Owner,
 		Usage:              r.keyUsageToStrings(req.Usage),
 		Exportable:         req.Exportable,
 		DeletionProtection: req.DeletionProtection,

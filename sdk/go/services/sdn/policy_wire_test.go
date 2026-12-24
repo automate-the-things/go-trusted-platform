@@ -23,7 +23,7 @@ import (
 // daemonPolicyJSON is a policy as pkg/api/rest PolicyToResponse writes it.
 const daemonPolicyJSON = `{
 	"id": "p1", "name": "web", "type": "qos", "priority": 5, "enabled": true,
-	"rules": [{"rule_id": "r1", "source_ip": "10.0.0.0/8", "destination_port": 443,
+	"rules": [{"rule_id": "r1", "source_ip": "198.18.0.0/15", "destination_port": 443,
 		"vlan_id": 20, "action": "rate-limit", "action_value": "1mbit"}],
 	"targets": [{"type": "port", "id": "eth1", "zone": "dmz"}],
 	"schedule": {"days": ["mon"], "enabled": true},
@@ -38,7 +38,7 @@ func TestEncodeApplyPolicyRequest_FlattensTheConfig(t *testing.T) {
 			Name: "web", Type: platformv1.PolicyType_POLICY_TYPE_QOS, Priority: 5, Enabled: true,
 			Rules: []*platformv1.PolicyRule{{
 				RuleId: "r1",
-				Match:  &platformv1.PolicyRuleMatch{SourceIp: "10.0.0.0/8", DestinationPort: 443, VlanId: 20},
+				Match:  &platformv1.PolicyRuleMatch{SourceIp: "198.18.0.0/15", DestinationPort: 443, VlanId: 20},
 				Action: platformv1.PolicyRuleAction_POLICY_RULE_ACTION_RATE_LIMIT, ActionValue: "1mbit",
 			}},
 			Targets:  []*platformv1.PolicyTarget{{Type: platformv1.PolicyTargetType_POLICY_TARGET_TYPE_PORT, Id: "eth1"}},
@@ -57,7 +57,7 @@ func TestEncodeApplyPolicyRequest_FlattensTheConfig(t *testing.T) {
 		t.Error("the config must be flattened, not nested")
 	}
 	rule := body["rules"].([]interface{})[0].(map[string]interface{})
-	if rule["source_ip"] != "10.0.0.0/8" || rule["destination_port"] != float64(443) ||
+	if rule["source_ip"] != "198.18.0.0/15" || rule["destination_port"] != float64(443) ||
 		rule["vlan_id"] != float64(20) || rule["action"] != "rate-limit" || rule["action_value"] != "1mbit" {
 		t.Errorf("rule = %+v", rule)
 	}

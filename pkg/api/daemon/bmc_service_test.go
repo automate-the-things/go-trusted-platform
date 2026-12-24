@@ -148,7 +148,7 @@ func TestDaemonBMCService_ProtocolDispatch(t *testing.T) {
 		Protocol: entities.BMCProtocol("snmp"),
 	}}
 
-	svc, err := newDaemonBMCService(newDeviceProfileStore(profiles, serverTrust{roots: roots}), nil, slog.Default())
+	svc, err := newDaemonBMCService(newDeviceProfileStore(profiles, serverTrust{roots: roots}, nil), nil, slog.Default())
 	if err != nil {
 		t.Fatalf("newDaemonBMCService: %v", err)
 	}
