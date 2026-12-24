@@ -940,8 +940,9 @@ func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 		}
 
 		// Control: the device's own key signs, and the signature is valid.
-		// The overall verdict is not asserted, because it also needs a
-		// device profile with a PCR baseline.
+		// The overall verdict is not asserted, because it also rests on
+		// the PCR baseline. This quote seeds that baseline with synthetic
+		// values, on the fixture's own profile and on no shared one.
 		genuine, err := attest(enrolled)
 		if err != nil {
 			t.Fatalf("%s AttestDevice with the enrolled key: %v", adapter.Name(), err)
