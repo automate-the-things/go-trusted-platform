@@ -224,23 +224,27 @@ func (o *QEMUOrchestrator) SetVTPMGenerator(gen vtpm.Generator) {
 	o.vtpmGenerator = gen
 }
 
+// requireVTPMGenerator returns ErrVTPMIdentityRequired when no vTPM generator
+// is wired, whatever the profile carries: no VM boots with an anonymous swtpm.
+func (o *QEMUOrchestrator) requireVTPMGenerator(profile *entities.DeviceProfile) error {
+	if o.vtpmGenerator != nil {
+		return nil
+	}
+	return &SentinelCauseError{
+		Sentinel: ErrVTPMIdentityRequired,
+		Cause:    &MessageError{Msg: fmt.Sprintf("device profile %d (%s)", profile.ID, profile.Name)},
+	}
+}
+
 // provisionVTPM sources the VM's swtpm through the vTPM Generator facade,
 // returning the swtpm handle, its socket path, and the bundle ID.
 //
 // With a generator wired it resolves an existing profile-bound bundle
 // (prestaged via `platformctl vtpm create` / config-delivery EK prestaging)
 // or mints one for the profile (CA-issued EK when a CA is configured, plus
-// Secure Boot enrollment when requested). Without a generator it returns
-// ErrVTPMIdentityRequired for every profile: no VM boots with an anonymous
-// swtpm.
+// Secure Boot enrollment when requested). CreateWithSpec has already refused
+// a TPM VM without a generator (requireVTPMGenerator).
 func (o *QEMUOrchestrator) provisionVTPM(ctx context.Context, profile *entities.DeviceProfile, cfg *InstanceConfig) (tpmEmulator, string, string, error) {
-	if o.vtpmGenerator == nil {
-		return nil, "", "", &SentinelCauseError{
-			Sentinel: ErrVTPMIdentityRequired,
-			Cause:    &MessageError{Msg: fmt.Sprintf("device profile %d (%s)", profile.ID, profile.Name)},
-		}
-	}
-
 	inst, err := o.vtpmGenerator.GetByProfile(ctx, profile.ID)
 	if err != nil {
 		if _, ok := err.(vtpm.ErrProfileNotAssociated); !ok {
@@ -326,6 +330,15 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, ErrResourceExhausted
 	}
 
+	// Refuse a TPM VM without a vTPM generator before anything is allocated:
+	// the caller gets no instance ID, so it could not delete what a later
+	// refusal leaves behind.
+	if !spec.DisableTPM {
+		if err := o.requireVTPMGenerator(profile); err != nil {
+			return nil, err
+		}
+	}
+
 	// Generate unique instance ID
 	instanceID := generateInstanceID()
 
@@ -380,8 +393,8 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	}
 
 	// Source the swtpm through the vTPM Generator facade so the VM boots
-	// against a profile-bound bundle; without a generator it is refused. Only WHERE the swtpm comes from changes here; the socket/NVRAM
-	// plumbing that boots the VM below is unchanged.
+	// against a profile-bound bundle. Only WHERE the swtpm comes from changes
+	// here; the socket/NVRAM plumbing that boots the VM below is unchanged.
 	var tpm tpmEmulator
 	var tpmSocket string
 	var bundleID string

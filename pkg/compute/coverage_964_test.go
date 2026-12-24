@@ -15,6 +15,8 @@ package compute
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -163,6 +165,18 @@ func cov964WrappedMsg(t *testing.T, err error, msg string) {
 	assert.Equal(t, msg, wrapped.Msg)
 }
 
+// cov964NothingProvisioned asserts that a refused create left no lifecycle
+// record and nothing in the orchestrator's work directory.
+func cov964NothingProvisioned(t *testing.T, orch *QEMUOrchestrator) {
+	t.Helper()
+	assert.Empty(t, orch.lifecycle.ListInstances(), "a refused VM leaves no lifecycle record")
+	entries, err := os.ReadDir(orch.config.WorkDir)
+	if !errors.Is(err, fs.ErrNotExist) {
+		require.NoError(t, err)
+	}
+	assert.Empty(t, entries, "a refused VM leaves nothing in the work directory")
+}
+
 func TestCov964_ProvisionVTPM(t *testing.T) {
 	ctx := context.Background()
 	profile := &entities.DeviceProfile{ID: 9, Name: "cov964-profile"}
@@ -183,13 +197,31 @@ func TestCov964_ProvisionVTPM(t *testing.T) {
 			orch := newSWTPMTestOrchestrator(t, host)
 			orch.SetVTPMGenerator(nil)
 
-			_, err := orch.CreateWithSpec(ctx, tt.profile, tt.spec)
+			for range 3 { // a retry must not accumulate anything either
+				inst, err := orch.CreateWithSpec(ctx, tt.profile, tt.spec)
+				assert.Nil(t, inst)
+				assert.ErrorIs(t, err, ErrVTPMIdentityRequired)
+			}
 
-			assert.ErrorIs(t, err, ErrVTPMIdentityRequired)
 			assert.Empty(t, orch.instances)
 			assert.Empty(t, host.opened())
+			cov964NothingProvisioned(t, orch)
 		})
 	}
+
+	t.Run("GPU VM without a generator is refused before its GPUs are measured", func(t *testing.T) {
+		orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
+		register := &failingLaunchRegister{memoryLaunchRegister: newMemoryLaunchRegister()}
+		orch.launchRegister = register
+		orch.SetVTPMGenerator(nil)
+
+		inst, err := orch.CreateWithSpec(ctx, profile, VMSpec{GPUs: []string{"01:00.0"}})
+
+		assert.Nil(t, inst)
+		assert.ErrorIs(t, err, ErrVTPMIdentityRequired)
+		assert.Empty(t, register.released, "the launch register is not reached")
+		cov964NothingProvisioned(t, orch)
+	})
 
 	t.Run("VM without a TPM needs no generator", func(t *testing.T) {
 		host := &fakeHost{}

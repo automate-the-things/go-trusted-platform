@@ -25,9 +25,10 @@ The QEMU orchestrator now automatically provisions and manages software TPM (swt
   (looked up, or generated on first use), with a CA-issued EK when the vTPM
   service has a CA. State lives in
   `{bundle StoragePath}/tpm/` and the socket is the bundle's `SocketPath`.
-- **No generator**: `Create` fails with `ErrVTPMIdentityRequired` and starts no
-  process. There is no swtpm without a bundle. A VM created with its TPM
-  disabled needs no generator.
+- **No generator**: `Create` fails with `ErrVTPMIdentityRequired` before it
+  allocates anything: no process, no work directory and no lifecycle record.
+  There is no swtpm without a bundle. A VM created with its TPM disabled needs
+  no generator.
 
 ### Lifecycle Flow
 
@@ -141,9 +142,11 @@ instance holds one, so setting `instance.Config.TPMEnabled = false` after
 ### provisionVTPM
 
 `provisionVTPM` (`pkg/compute/qemu.go`) gives an instance its swtpm:
-1. Refuses with `ErrVTPMIdentityRequired` when no vTPM generator is configured
-2. Looks up the profile's bundle, or generates it
-3. Opens an swtpm on the bundle's state with QEMU mode enabled
+1. Looks up the profile's bundle, or generates it
+2. Opens an swtpm on the bundle's state with QEMU mode enabled
+
+`CreateWithSpec` refuses a TPM VM without a vTPM generator
+(`requireVTPMGenerator`) before it gets this far.
 
 ### Start Sequence
 

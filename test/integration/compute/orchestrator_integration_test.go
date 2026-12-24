@@ -18,7 +18,6 @@ package compute_test
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -753,13 +752,10 @@ func TestQEMUOrchestratorWithTPMNoGeneratorRefused(t *testing.T) {
 		assert.NotContains(t, string(cmdline), workDir, "no process should be started")
 	}
 
-	require.NoError(t, filepath.WalkDir(workDir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		assert.False(t, entry.IsDir() && entry.Name() == "tpm", "unexpected TPM state directory %s", path)
-		return nil
-	}))
+	// The caller got no instance ID to delete, so nothing may be left behind
+	entries, err := os.ReadDir(workDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "a refused VM should leave the work directory empty")
 }
 
 // Helper functions for OVS operations
