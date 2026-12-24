@@ -951,8 +951,12 @@ func findGuardMarkers(root string, ci ciTestFilter) (map[string][]string, []stri
 type ciTestFilter struct {
 	// module is the module path the excluded import paths start with.
 	module string
-	// skip is TEST_SKIP, nil when it is empty (go test -skip "" skips none).
-	skip *regexp.Regexp
+	// root is the module root, where nested modules are looked for; empty
+	// for a filter read from a Makefile's text alone, which finds none.
+	root string
+	// skip holds the top-level part of each alternative of TEST_SKIP, none
+	// when it is empty (go test -skip "" skips none).
+	skip []*regexp.Regexp
 	// exclude is TEST_EXCLUDE, which grep -v -E matches against each
 	// import path.
 	exclude *regexp.Regexp
@@ -992,7 +996,12 @@ func loadCITestFilter(root string) (ciTestFilter, error) {
 	if err != nil {
 		return ciTestFilter{}, fmt.Errorf("read Makefile: %w", err)
 	}
-	return parseCITestFilter(module, makefile)
+	filter, err := parseCITestFilter(module, makefile)
+	if err != nil {
+		return ciTestFilter{}, err
+	}
+	filter.root = root
+	return filter, nil
 }
 
 // parseCITestFilter reads the filter from a Makefile's text. Each variable
@@ -1032,14 +1041,13 @@ func parseCITestFilter(module string, makefile []byte) (ciTestFilter, error) {
 	}
 	filter := ciTestFilter{module: module, unitPkgs: map[string]bool{}}
 	if skip := values["TEST_SKIP"]; skip != "" {
-		// go test applies the part of a -skip pattern before its first
-		// slash to the top-level test name.
-		top, _, _ := strings.Cut(skip, "/")
-		re, err := regexp.Compile(top)
-		if err != nil {
-			return ciTestFilter{}, &ErrMakefileTestFilter{Variable: "TEST_SKIP", Reason: err.Error()}
+		for _, top := range skipTopLevel(skip) {
+			re, err := regexp.Compile(top)
+			if err != nil {
+				return ciTestFilter{}, &ErrMakefileTestFilter{Variable: "TEST_SKIP", Reason: err.Error()}
+			}
+			filter.skip = append(filter.skip, re)
 		}
-		filter.skip = re
 	}
 	re, err := regexp.Compile(values["TEST_EXCLUDE"])
 	if err != nil {
@@ -1057,23 +1065,65 @@ func parseCITestFilter(module string, makefile []byte) (ciTestFilter, error) {
 	return filter, nil
 }
 
+// skipTopLevel returns the part of each alternative of a go test -skip
+// pattern that go test matches against the top-level test name: the text
+// before the alternative's first slash. Like go test it splits at a bar or a
+// slash only outside brackets and parentheses. go test runs a test when an
+// alternative skips only its subtests; the check counts that test as skipped
+// too, because part of its guard does not run.
+func skipTopLevel(pattern string) []string {
+	var tops []string
+	start, brackets, parens, inTop := 0, 0, 0, true
+	for i := 0; i < len(pattern); i++ {
+		switch c := pattern[i]; {
+		case c == '\\':
+			i++
+		case c == '[':
+			brackets++
+		case c == ']':
+			// An unmatched ] is legal.
+			brackets = max(brackets-1, 0)
+		case brackets > 0:
+		case c == '(':
+			parens++
+		case c == ')':
+			parens--
+		case parens != 0:
+		case c == '/' && inTop:
+			tops = append(tops, pattern[start:i])
+			inTop = false
+		case c == '|':
+			if inTop {
+				tops = append(tops, pattern[start:i])
+			}
+			start, inTop = i+1, true
+		}
+	}
+	if inTop {
+		tops = append(tops, pattern[start:])
+	}
+	return tops
+}
+
 // skipped says why `make test` or `make test-race` never runs test in the
 // package at rel (a slash-separated directory under the module root), or ""
 // when both run it. A package of the sdk/go module is in neither set: `make
 // test-sdk-go` runs that whole module, without the package filters.
 func (f ciTestFilter) skipped(rel, test string) string {
-	if f.skip != nil && f.skip.MatchString(test) {
-		return fmt.Sprintf("make test runs go test -skip \"$(TEST_SKIP)\", which matches %s", test)
+	for _, re := range f.skip {
+		if re.MatchString(test) {
+			return fmt.Sprintf("make test runs go test -skip \"$(TEST_SKIP)\", which matches %s", test)
+		}
 	}
 	if f.exclude == nil || f.unitPkgs[rel] {
 		return ""
 	}
-	if discovered(rel, "sdk/go") {
+	if f.discovered(rel, "sdk/go") {
 		return ""
 	}
 	importPath := f.module + "/" + rel
 	switch {
-	case !discovered(rel, "pkg") && !discovered(rel, "cmd"):
+	case !f.discovered(rel, "pkg") && !f.discovered(rel, "cmd"):
 		return fmt.Sprintf("make test does not run %s: it is outside go list ./pkg/... ./cmd/... and TEST_UNIT_PKGS does not list it", importPath)
 	case f.exclude.MatchString(importPath):
 		return fmt.Sprintf("make test drops %s: TEST_EXCLUDE matches it and TEST_UNIT_PKGS does not list it", importPath)
@@ -1084,17 +1134,45 @@ func (f ciTestFilter) skipped(rel, test string) string {
 }
 
 // discovered reports whether the go package pattern ./<tree>/... finds a
-// package at rel: under tree, with no path element that ... leaves out.
-func discovered(rel, tree string) bool {
+// package at rel: under tree, with no path element that ... leaves out, not
+// vendored, and in the same module as tree. The sdk/go tree is a module of
+// its own.
+func (f ciTestFilter) discovered(rel, tree string) bool {
 	if rel != tree && !strings.HasPrefix(rel, tree+"/") {
 		return false
 	}
-	for _, e := range strings.Split(rel, "/") {
+	elems := strings.Split(rel, "/")
+	for i, e := range elems {
 		if e == "testdata" || strings.HasPrefix(e, "_") || strings.HasPrefix(e, ".") {
 			return false
 		}
+		// A directory named vendor may hold a package itself; the ones
+		// below it are vendored.
+		if e == "vendor" && i < len(elems)-1 {
+			return false
+		}
 	}
-	return true
+	return !f.inNestedModule(rel, tree)
+}
+
+// inNestedModule reports whether a go.mod between tree and rel puts the
+// package at rel in another module than the one ./<tree>/... is listed in.
+func (f ciTestFilter) inNestedModule(rel, tree string) bool {
+	if f.root == "" {
+		return false
+	}
+	for dir := rel; ; dir = path.Dir(dir) {
+		if dir == tree && tree == "sdk/go" {
+			return false
+		}
+		info, err := os.Stat(filepath.Join(f.root, filepath.FromSlash(dir), "go.mod"))
+		if err == nil && !info.IsDir() {
+			return true
+		}
+		if dir == tree {
+			return false
+		}
+	}
 }
 
 // checkGuardsListed compares the guard markers found in the tests with the
@@ -1690,6 +1768,35 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 			}
 			if why := ci.skipped("sdk/go/testdata/a", "TestA"); why == "" {
 				t.Fatal("no command runs a package under testdata")
+			}
+		})
+		t.Run("TEST_SKIP with subtest patterns", func(t *testing.T) {
+			const format = "TestFormat_UnknownVersionIsTypedError"
+			for name, tc := range map[string]struct {
+				skip    string
+				test    string
+				skipped bool
+			}{
+				"alternative after a subtest pattern": {skip: "TestOther/subcase|" + format, test: format, skipped: true},
+				"alternative before one":              {skip: format + "|TestOther/subcase", test: format, skipped: true},
+				"subtest part is no top-level name":   {skip: "TestOther/" + format, test: format},
+				"second slash of an alternative":      {skip: "TestOther/a/" + format + "|TestLast", test: format},
+				"subtests of the test itself":         {skip: "TestOther|" + format + "/subcase", test: format, skipped: true},
+				"slash and bar in brackets":           {skip: "TestOther[/|]x|" + format, test: format, skipped: true},
+				"bar in parentheses":                  {skip: "Test(Other|Format)_Unknown", test: format, skipped: true},
+				"slash in parentheses":                {skip: "Test(Other/a|Format)_Unknown", test: format, skipped: true},
+				"escaped bracket":                     {skip: "TestOther\\[/a|" + format, test: format, skipped: true},
+				"no alternative matches":              {skip: "TestOther/subcase|TestLast", test: format},
+			} {
+				t.Run(name, func(t *testing.T) {
+					ci, err := parseCITestFilter("example.com/x", []byte("TEST_SKIP := "+tc.skip+"\nTEST_EXCLUDE := test/integration\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if why := ci.skipped("pkg/a", tc.test); (why != "") != tc.skipped {
+						t.Fatalf("TEST_SKIP %q: skipped(%s) = %q, want skipped %t", tc.skip, tc.test, why, tc.skipped)
+					}
+				})
 			}
 		})
 		t.Run("a Makefile filter the check cannot read", func(t *testing.T) {

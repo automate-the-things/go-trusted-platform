@@ -77,6 +77,171 @@ func TestRunExport_OverwriteReplacesOnlyOnSuccess(t *testing.T) {
 	}
 }
 
+// TestRunExport_OverwriteKeepsTheMode shows that an archive written with
+// --overwrite has the permission bits of the file it replaces, and that a new
+// one is readable by its owner only.
+func TestRunExport_OverwriteKeepsTheMode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		existing os.FileMode // 0: no file there
+		want     os.FileMode
+	}{
+		"group-readable file": {existing: 0o640, want: 0o640},
+		"world-readable file": {existing: 0o644, want: 0o644},
+		"no file":             {want: 0o600},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sock := startVTPMServer(t, &fakeVTPMServer{chunks: [][]byte{[]byte("new")}})
+			dir := t.TempDir()
+			output := filepath.Join(dir, "out.tar.gz")
+			if tc.existing != 0 {
+				require.NoError(t, os.WriteFile(output, []byte("old-archive"), 0o600))
+				// Chmod, unlike WriteFile, is not subject to the umask.
+				require.NoError(t, os.Chmod(output, tc.existing))
+			}
+
+			_, err := captureStdout(t, func() error {
+				return runExport(socketFlags(sock, cli.OutputFormatTable), "b-1", output, true)
+			})
+
+			require.NoError(t, err)
+			data, err := os.ReadFile(output)
+			require.NoError(t, err)
+			assert.Equal(t, "new", string(data))
+			info, err := os.Stat(output)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, info.Mode().Perm())
+			requireOnlyEntry(t, dir, "out.tar.gz")
+		})
+	}
+}
+
+// TestExportSink_OverwriteKeepsTheOwner shows that a replaced archive is given
+// the owner and group of the old file while only its owner can read it, and
+// that the old file itself is written where that is not permitted.
+func TestExportSink_OverwriteKeepsTheOwner(t *testing.T) {
+	for name, refused := range map[string]bool{"owner set": false, "owner refused": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "out.tar.gz")
+			require.NoError(t, os.WriteFile(output, []byte("old-archive"), 0o600))
+			require.NoError(t, os.Chmod(output, 0o640))
+			before, err := os.Stat(output)
+			require.NoError(t, err)
+			owner, ok := before.Sys().(*syscall.Stat_t)
+			require.True(t, ok)
+			sink, err := openExportSink(output, true)
+			require.NoError(t, err)
+			calls := 0
+			sink.chown = func(name string, uid, gid int) error {
+				calls++
+				assert.Equal(t, int(owner.Uid), uid)
+				assert.Equal(t, int(owner.Gid), gid)
+				info, err := os.Stat(name)
+				require.NoError(t, err)
+				assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "opened before the owner was set")
+				if refused {
+					return &os.PathError{Op: "chown", Path: name, Err: syscall.EPERM}
+				}
+				return os.Chown(name, uid, gid)
+			}
+			_, err = sink.file.WriteString("new")
+			require.NoError(t, err)
+
+			size, err := sink.commit()
+
+			require.NoError(t, err)
+			assert.Equal(t, int64(3), size)
+			assert.Equal(t, 1, calls)
+			data, err := os.ReadFile(output)
+			require.NoError(t, err)
+			assert.Equal(t, "new", string(data))
+			after, err := os.Stat(output)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o640), after.Mode().Perm())
+			assert.Equal(t, refused, os.SameFile(before, after), "the old file is written only when the owner is refused")
+			requireOnlyEntry(t, dir, "out.tar.gz")
+		})
+	}
+}
+
+// TestRunExport_KeepsAFileCreatedDuringTheTransfer shows that an export
+// without --overwrite refuses to replace a file that appeared at the
+// destination after the stream started, and that --overwrite replaces it.
+func TestRunExport_KeepsAFileCreatedDuringTheTransfer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		overwrite bool
+		want      string
+	}{
+		"without --overwrite": {want: "other-archive"},
+		"with --overwrite":    {overwrite: true, want: "new"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "out.tar.gz")
+			sock := startVTPMServer(t, &fakeVTPMServer{
+				chunks:      [][]byte{[]byte("new")},
+				afterChunks: func() error { return os.WriteFile(output, []byte("other-archive"), 0o600) },
+			})
+
+			_, err := captureStdout(t, func() error {
+				return runExport(socketFlags(sock, cli.OutputFormatTable), "b-1", output, tc.overwrite)
+			})
+
+			if tc.overwrite {
+				require.NoError(t, err)
+			} else {
+				var exists ErrOutputFileExists
+				require.ErrorAs(t, err, &exists)
+				assert.Equal(t, output, exists.Path)
+			}
+			data, err := os.ReadFile(output)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(data))
+			requireOnlyEntry(t, dir, "out.tar.gz")
+		})
+	}
+}
+
+// TestExportSink_WithoutHardLinks shows that a new archive is still published,
+// and an existing file still kept, where the filesystem has no hard links.
+func TestExportSink_WithoutHardLinks(t *testing.T) {
+	for name, exists := range map[string]bool{"new file": false, "file created meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "out.tar.gz")
+			sink, err := openExportSink(output, false)
+			require.NoError(t, err)
+			sink.link = func(oldname, newname string) error {
+				return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EPERM}
+			}
+			_, err = sink.file.WriteString("new")
+			require.NoError(t, err)
+			want := "new"
+			if exists {
+				want = "other-archive"
+				require.NoError(t, os.WriteFile(output, []byte(want), 0o600))
+			}
+
+			size, err := sink.commit()
+
+			if exists {
+				var existsErr ErrOutputFileExists
+				require.ErrorAs(t, err, &existsErr)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, int64(3), size)
+			}
+			data, err := os.ReadFile(output)
+			require.NoError(t, err)
+			assert.Equal(t, want, string(data))
+			info, err := os.Stat(output)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+			requireOnlyEntry(t, dir, "out.tar.gz")
+		})
+	}
+}
+
 // TestRunExport_FollowsASymlink shows that an export to a symbolic link
 // replaces the file it names and keeps the link.
 func TestRunExport_FollowsASymlink(t *testing.T) {
@@ -97,6 +262,58 @@ func TestRunExport_FollowsASymlink(t *testing.T) {
 	data, err := os.ReadFile(target)
 	require.NoError(t, err)
 	assert.Equal(t, "new", string(data))
+}
+
+// TestRunExport_CreatesTheTargetOfADanglingSymlink shows that an export to a
+// symbolic link whose target does not exist creates the target and keeps the
+// link, with and without --overwrite.
+func TestRunExport_CreatesTheTargetOfADanglingSymlink(t *testing.T) {
+	for name, tc := range map[string]struct {
+		links     func(dir string) map[string]string // link name to its target
+		overwrite bool
+	}{
+		"absolute target": {
+			links: func(dir string) map[string]string {
+				return map[string]string{"link": filepath.Join(dir, "data", "target")}
+			},
+		},
+		"relative target": {
+			links:     func(string) map[string]string { return map[string]string{"link": "data/target"} },
+			overwrite: true,
+		},
+		"link to a link": {
+			links: func(string) map[string]string {
+				return map[string]string{"link": "data/next", "data/next": "target"}
+			},
+		},
+		"parent of a linked directory": {
+			links: func(string) map[string]string {
+				return map[string]string{"link": "sub/../target", "sub": "data/inner"}
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sock := startVTPMServer(t, &fakeVTPMServer{chunks: [][]byte{[]byte("new")}})
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "data", "inner"), 0o700))
+			for link, target := range tc.links(dir) {
+				require.NoError(t, os.Symlink(target, filepath.Join(dir, link)))
+			}
+			link := filepath.Join(dir, "link")
+
+			_, err := captureStdout(t, func() error {
+				return runExport(socketFlags(sock, cli.OutputFormatTable), "b-1", link, tc.overwrite)
+			})
+
+			require.NoError(t, err)
+			info, err := os.Lstat(link)
+			require.NoError(t, err)
+			assert.NotZero(t, info.Mode()&os.ModeSymlink, "the link was replaced")
+			data, err := os.ReadFile(filepath.Join(dir, "data", "target"))
+			require.NoError(t, err)
+			assert.Equal(t, "new", string(data))
+		})
+	}
 }
 
 // TestRunExport_WritesAPipeDirectly shows that a destination that is not a
