@@ -73,7 +73,8 @@ func WithTemplateCaller(caller func(context.Context) device.TemplateCaller) Temp
 
 // SessionTemplateCaller resolves the caller from the platform token or IAM
 // session the webservice middleware stored. systemTenantID is the platform's
-// operating tenant, whose callers may use any tenant's templates.
+// operating tenant, whose callers may use any tenant's templates. A request
+// that carries neither token nor session may use no template.
 func SessionTemplateCaller(systemTenantID string) func(context.Context) device.TemplateCaller {
 	return func(ctx context.Context) device.TemplateCaller {
 		if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
@@ -82,8 +83,17 @@ func SessionTemplateCaller(systemTenantID string) func(context.Context) device.T
 		if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
 			return device.NewTemplateCaller(session.TenantID(), true, systemTenantID)
 		}
-		return device.NewTemplateCaller("", false, systemTenantID)
+		return device.TemplateCaller{}
 	}
+}
+
+// templateCaller resolves the caller of the request. A handler with no
+// resolver answers the caller that may use no template.
+func (h *TemplateHandler) templateCaller(ctx context.Context) device.TemplateCaller {
+	if h.caller == nil {
+		return device.TemplateCaller{}
+	}
+	return h.caller(ctx)
 }
 
 // NewTemplateHandler creates a new TemplateHandler. deviceService may be nil
@@ -319,7 +329,8 @@ func (h *TemplateHandler) CreateProfileFromTemplate(w http.ResponseWriter, r *ht
 		}
 	}
 
-	profile, err := device.CreateProfileFromTemplate(r.Context(), h.caller(r.Context()), h.templateService, h.profileService, templateID, overrides)
+	profile, err := device.CreateProfileFromTemplate(r.Context(), h.templateCaller(r.Context()),
+		h.templateService, h.profileService, templateID, overrides)
 	if err != nil {
 		h.logger.Errorf("failed to create profile from template: template_id=%d error=%v", templateID, err)
 		handleServiceErr(h.responseWriter, w, r, err)

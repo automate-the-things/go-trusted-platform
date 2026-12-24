@@ -359,9 +359,10 @@ func (r *DeviceRouter) registerProfileCRUD(router *mux.Router) {
 func (r *DeviceRouter) registerTemplateCRUD(router *mux.Router) {
 	// Template CRUD operations. Create and create-profile take device:write,
 	// as CreateTemplate and CreateProfileFromTemplate do on gRPC, QUIC and
-	// MCP (#873); create-profile takes device:read too. Get, update, delete and list are REST-only; they take the
-	// device resource's read, write and delete scopes so that a token which
-	// cannot create a template cannot rewrite or remove one either (#484).
+	// MCP (#873); create-profile takes device:read too. Get, update, delete
+	// and list are REST-only; they take the device resource's read, write and
+	// delete scopes so that a token which cannot create a template cannot
+	// rewrite or remove one either (#484).
 	// POST /api/v1/device/templates - Create template
 	router.Handle("/device/templates",
 		r.requireScope(deviceWriteScope, r.templateHandler.CreateTemplate)).Methods("POST")
