@@ -164,6 +164,66 @@ func TestExportSink_OverwriteKeepsTheOwner(t *testing.T) {
 	}
 }
 
+// TestExportSink_UnreadableArchiveKeepsTheOldOne shows that the old archive
+// keeps its bytes when it has to be written in place and the new archive
+// cannot be opened for reading.
+func TestExportSink_UnreadableArchiveKeepsTheOldOne(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spoil     func(name string) error
+		rootReads bool // root opens the spoiled file all the same
+	}{
+		"mode without read": {
+			spoil:     func(name string) error { return os.Chmod(name, 0o200) },
+			rootReads: true,
+		},
+		"name removed": {spoil: os.Remove},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.rootReads && os.Geteuid() == 0 {
+				t.Skip("root ignores the mode; the removed name covers it")
+			}
+			dir := t.TempDir()
+			output := filepath.Join(dir, "out.tar.gz")
+			require.NoError(t, os.WriteFile(output, []byte("old-archive"), 0o600))
+			sink, err := openExportSink(output, true)
+			require.NoError(t, err)
+			sink.chown = func(name string, _, _ int) error {
+				require.NoError(t, tc.spoil(name))
+				return &os.PathError{Op: "chown", Path: name, Err: syscall.EPERM}
+			}
+			_, err = sink.file.WriteString("new")
+			require.NoError(t, err)
+
+			_, err = sink.commit()
+
+			require.Error(t, err)
+			data, err := os.ReadFile(output)
+			require.NoError(t, err)
+			assert.Equal(t, "old-archive", string(data))
+			requireOnlyEntry(t, dir, "out.tar.gz")
+		})
+	}
+}
+
+// TestExportSink_UnreadableArchiveCreatesNoFile shows that nothing is left at
+// a new destination when the archive has to be copied and cannot be opened.
+func TestExportSink_UnreadableArchiveCreatesNoFile(t *testing.T) {
+	dir := t.TempDir()
+	sink, err := openExportSink(filepath.Join(dir, "out.tar.gz"), false)
+	require.NoError(t, err)
+	sink.link = func(oldname, newname string) error {
+		require.NoError(t, os.Remove(oldname))
+		return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EPERM}
+	}
+
+	_, err = sink.commit()
+
+	require.ErrorIs(t, err, os.ErrNotExist)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
 // TestRunExport_KeepsAFileCreatedDuringTheTransfer shows that an export
 // without --overwrite refuses to replace a file that appeared at the
 // destination after the stream started, and that --overwrite replaces it.
