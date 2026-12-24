@@ -1,6 +1,6 @@
 # Platform Authentication — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -12,7 +12,7 @@
 
 | File | Holds |
 |---|---|
-| `doc.go` | Package documentation (partly stale — [architecture.md](architecture.md) §8) |
+| `doc.go` | Package documentation |
 | `interface.go` | `IdentityField`, `Identity`, `Authenticator`, `MTLSConfig`, `MTLSOption`, the seven options, `DefaultMTLSConfig` |
 | `mtls.go` | `MTLSAdapter` and its two constructors |
 | `validator.go` | Free-function X.509 and TCG validators |
@@ -34,6 +34,7 @@ const (
     IdentityFieldSerialNumber                // "serial_number"
     IdentityFieldSubjectDN                   // "subject_dn"
     IdentityFieldOrganization                // "organization"
+    IdentityFieldOrganizationalUnit          // "organizational_unit"
 )
 
 func (f IdentityField) String() string // unlisted values render as "unknown"
@@ -41,7 +42,7 @@ func (f IdentityField) String() string // unlisted values render as "unknown"
 
 `extractFromField` maps them to, respectively: first email SAN,
 `Subject.CommonName`, `Subject.SerialNumber`, `Subject.String()`, first
-`Subject.Organization`.
+`Subject.Organization`, first `Subject.OrganizationalUnit`.
 
 ### Identity
 
@@ -83,7 +84,7 @@ type Authenticator interface {
 ```
 
 `*MTLSAdapter` is the only implementation in this repository.
-`pkg/proxy.MTLSAuthenticator` is a narrower one-method seam over the same type
+`MTLSAuthenticator` in `pkg/proxy/authchain.go` is a narrower one-method seam over the same type
 (`var _ MTLSAuthenticator = (*auth.MTLSAdapter)(nil)`).
 
 ### Configuration and options
@@ -114,12 +115,14 @@ func DefaultMTLSConfig() *MTLSConfig
 ```
 
 `DefaultMTLSConfig` returns `IdentityField: IdentityFieldEmail`,
-`TenantField: IdentityFieldOrganization`, `RequireClientAuth: true`, and zero
+`TenantField: IdentityFieldOrganizationalUnit`, `RequireClientAuth: true`, and zero
 values for everything else — **notably `TrustedRoots: nil` and
 `RequireRevocation: false`**.
 
-`MTLSConfig.RequireClientAuth` and `MTLSConfig.RevocationEndpoint` are stored
-and never read inside `pkg/auth`. `RequireClientAuth` is advisory for the caller
+`TenantField`, `DefaultTenant`, `RequireClientAuth` and `RevocationEndpoint` are
+stored and never read inside `pkg/auth`. The tenant is always the first subject
+OU, so `WithTenantField` and `WithDefaultTenant` have no effect.
+`RequireClientAuth` is advisory for the caller
 building its `tls.Config`; `RevocationEndpoint` is recorded but the revocation
 check goes through the CA, not that URL.
 
@@ -154,7 +157,8 @@ func (m *MTLSAdapter) String() string
 - `NewMTLSAdapter` requires a non-nil logger (`ErrNilLogger`) **and** a non-nil
   CA (`ErrNilCA`). When no `WithTrustedRoots` was supplied it calls
   `ca.CABundleCertPool()`; **on error it logs a warning and leaves the pool
-  nil** — it does not fail.
+  nil** — it does not fail. Such an adapter refuses every certificate with
+  `ErrMissingTrustedRoots` until roots are set.
 - `NewMTLSAdapterFromRoots` requires a non-nil logger and a non-nil pool
   (`ErrMissingTrustedRoots`), sets `TrustedRoots` **after** applying options
   (so `WithTrustedRoots` is overridden), leaves `ca` nil, and rejects
@@ -203,7 +207,7 @@ needing the strict form must inspect `cert.Extensions` itself.
 ## 3. Invariants
 
 1. **`Authenticate` order is fixed**: nil check → `NotBefore` → `NotAfter` →
-   chain (only if `TrustedRoots != nil`) → revocation (only if
+   chain (a nil `TrustedRoots` is `ErrMissingTrustedRoots`) → revocation (only if
    `RequireRevocation`) → IDevID (advisory) → identity → tenant. Reordering
    changes which error a caller sees for a doubly-invalid certificate.
 2. **Chain verification requires `ExtKeyUsageClientAuth`.** Both
@@ -217,8 +221,9 @@ needing the strict form must inspect `cert.Extensions` itself.
 4. **`ExtractIdentity` never returns a nil identity with a nil error.** If the
    configured field is empty it falls back (email → CN → `Subject.SerialNumber`
    → first DNS SAN) and returns `ErrIdentityNotFound` when all are empty.
-5. **`ExtractTenant` falls back to `Subject.Organization[0]`** regardless of
-   `TenantField`, then returns `ErrTenantNotFound`.
+5. **`ExtractTenant` returns `Subject.OrganizationalUnit[0]`** regardless of
+   `TenantField` and `DefaultTenant`. Without one it returns
+   `ErrTenantNotFound`.
 6. **`Authenticate` sets `Identity.TenantID`; `ExtractIdentity` does not.**
    Calling `ExtractIdentity` directly yields an identity with an empty tenant.
 7. **`Identity.UserID` is never populated by this package.** It exists for the
@@ -239,15 +244,16 @@ needing the strict form must inspect `cert.Extensions` itself.
 |---|---|
 | `pkg/webservice/v1/adminclaim/service.go` | `Service` — the ceremony's business logic; `FIDO2Ceremony`, `FactorLister`, `TokenIssuer` seams; `PeerCertificates` |
 | `pkg/webservice/v1/adminclaim/proof.go` | `LoadTrustAnchor`, `verifyAdminCertificate`, `verifyChallengeSignature` |
+| `pkg/webservice/v1/adminclaim/anchor.go` | `WriteTrustAnchor` — writes the claim trust anchor from the CA chain when the embedded server has not, after it proves that the chain issued the admin certificate (`ErrAnchorChainRejected` otherwise) |
 | `pkg/webservice/v1/adminclaim/store.go` | `secretStore` — single-use, TTL'd, capped nonce/claim-token store |
 | `pkg/webservice/v1/adminclaim/handler.go` | `RestHandler` — HTTP binding only, plus `RegisterRoutes` |
 | `pkg/webservice/v1/adminclaim/errors.go` | Typed errors |
-| `pkg/webservice/v1/middleware/iam/guard.go` | `SessionGuard` — `RequireRoles`, `RequireAllRoles`, `RequireTenant` |
+| `pkg/webservice/v1/middleware/iam/guard.go` | `SessionGuard` — `RequireRoles`, `RequireAllRoles`, `RequireTenant`, `RequireOwnTenant`, `RequireOwnTenantOrSystem`, `RequireOwnTenantNameOrSystem` |
 | `pkg/webservice/v1/middleware/adapter.go` | `Authenticator` — `AuthMiddleware` → `func(http.Handler) http.Handler` |
-| `pkg/cli/commands/admin/` | `platformctl admin claim` / `claim-status`; the encoded key is held in `secure.Buffer` (memguard, mlocked) via the sanctioned `quicbaas/sdk/go/xkms/secure` re-export and destroyed on return |
+| `pkg/cli/commands/admin/` | `platformctl admin claim` / `claim-status`; the encoded key is held in `secure.Buffer` (memguard, mlocked) through the `xkms/secure` package of the quicbaas SDK and destroyed on return |
 
 The handler holds **no** ceremony logic and the service holds **no** HTTP —
-the layering the repo requires between a public interface and business logic.
+the boundary between a public interface and business logic.
 
 ### SDK consumption
 
@@ -280,21 +286,14 @@ It also returns `nil` — **before** looking at any dependency — when
 `JWT.PlatformToken.Enabled` makes the broker validator the inbound seam.
 The ceremony completes by minting a platform-local JWT, and that seam accepts
 only broker-issued bearers, so a completed claim would hand the operator a
-session every protected route rejects. Refusing to publish the flow is the
-fail-closed answer; converging the two token types is
-#202, which retires the local issuer rather than
-teaching the seam to accept both. `HandlerRegistry.brokerTokenSeamEnabled()`
-answers from configuration alone, so asking which seam is in force never
-builds the validator or its JWKS client as a side effect.
+session every protected route rejects.
+`HandlerRegistry.brokerTokenSeamEnabled()` answers from configuration alone, so
+asking which seam is in force never builds the validator or its JWKS client.
 
 `Router.authMiddleware()` resolves the one inbound auth seam: the broker
 platform-token middleware when `JWT.PlatformToken.Enabled`, else the platform
-JWT handler. **The WebAuthn handler is no longer a candidate** — its `Verify`
-is a pass-through that authenticates nothing, so preferring it silently
-disabled the first link of the system-route chain. (The chain's second link
-was the JWT handler, so `/config` and `/events` stayed verified; the effect
-was redundancy, not exposure. Removing it matters because §6c mounts that same
-seam alone.)
+JWT handler. The WebAuthn handler is never a candidate: its `Verify` is a
+pass-through that authenticates nothing.
 
 ### Invariants
 
@@ -314,12 +313,9 @@ seam alone.)
 3. **Verification happens once.** `jwt.RestHandler.Verify` publishes the
    session; guards never re-parse a token. `jwt.Service.requestToken` is the
    single extraction point and accepts `Authorization: Bearer` (header wins,
-   scheme REQUIRED) or the `jwt` / `token` cookie the console sends. It uses
-   `TrimPrefix` rather than a slice — an `Authorization` header shorter than
-   `"Bearer "` used to panic.
+   scheme REQUIRED) or the `jwt` / `token` cookie the console sends.
 3b. **Resource handlers resolve identity from the session, not a token.**
-   `IAMHandlers.getTenantID` reads `iam.GetSessionFromContext`; it no longer
-   base64-decodes an unverified payload or reads a cookie. Anything that
+   `IAMHandlers.getTenantID` reads `iam.GetSessionFromContext`. Anything that
    re-derives identity from raw request material can desync from the guard
    that authorised the request.
 4. **`NewIAMRouter` returns an error** without a complete `Authorization`
@@ -339,8 +335,9 @@ seam alone.)
    so another tenant's `admin` cannot claim the system identity.
 6e. **`FinishPasskey` holds `completing` across redeem → claimed-check →
    enrol → materialise**, and orders every fallible step BEFORE the
-   irreversible SDK enrolment. The lock is process-local; a cross-instance
-   guarantee needs a conditional enrolment primitive upstream.
+   irreversible SDK enrolment. The store's completion lease does the same
+   between processes, but cannot fence a late enrolment, so a multi-instance
+   deployment refuses the ceremony (`ErrMultiInstanceUnsupported`).
 6f. **`secretStore` is keyed by SHA-256 of the secret**, never the secret,
    so a claim token is not recoverable from the daemon's heap.
 7. **`passkey/begin` peeks, `passkey/finish` redeems.** Begin must not spend
@@ -349,9 +346,9 @@ seam alone.)
    the admin — checked at every step, not only at the start. `Claimed()` is a
    statement about LIVE state, not history: removing the last factor
    re-opens the ceremony, which is the recovery path for a lost
-   authenticator. Deliberate trade-off, recorded in
+   authenticator. See
    [architecture.md §6b.5](architecture.md).
-8a. **A re-claim is never silent (#169).** The listing that refuses a claimed
+8a. **A re-claim is never silent.** The listing that refuses a claimed
    identity in `FinishPasskey` is also the history the audit record is
    decided by, read once, before the enrolment adds the new passkey. Exactly
    one record is written per completed claim:
@@ -375,12 +372,8 @@ seam alone.)
    [daemon engineering §9](../daemon/engineering.md)).
 9. **`RefreshToken` re-reads the user and mints from the store**, not from
    the presented token. `GenerateToken` derives `tenant_id`, `email` and
-   `roles` from the user it is handed, so both shortcuts are wrong: a bare
-   `{ID}` stub drops the caller's roles (a lockout under the new gating),
-   and copying the old claims forward lets a revoked admin roll the
-   privilege forward indefinitely by refreshing before expiry. Reading the
-   store means a refresh observes a revocation, and fails closed when the
-   user is gone.
+   `roles` from the user it is handed. A refresh therefore observes a
+   revocation, and fails closed when the user is gone.
 10. **The claim materialises the platform-local admin** with `common.ROLE_ADMIN`
    and the operating tenant. The platform user store is separate from the
    QuicBaaS IAM store and the console's `roles` claim is derived from the
@@ -391,31 +384,27 @@ seam alone.)
 
 | Layer | Location | Covers |
 |---|---|---|
-| Ceremony | `pkg/webservice/v1/adminclaim/service_test.go` | Both proof paths, leaf-only mTLS acceptance, read-error fail-closed, non-stranding ordering, and completion serialisation (all mutation-verified), nine rejection cases (foreign CA, wrong CN, wrong SPIFFE user, wrong key, no signature, expired, self-signed, garbage PEM, foreign peer cert), replay, already-claimed at every step, role materialisation, token spent on failure, the claim audit record (first claim routine, re-claim `High` with the replaced factor, unknown history `High`, unreadable history refuses before enrolment) |
-| Proof primitives | `.../proof_test.go` | Anchor loading, EKU rejection, the mandatory SPIFFE identity (11 shapes incl. a suffix smuggled into the tenant segment), ECDSA/RSA/Ed25519 verification, unsupported key type, every typed error |
-| Store | `.../store_test.go` | Single use, expiry via injected clock, capacity refusal, sweep reclaim, 32-way redemption race with exactly one winner, and a 256-way issue burst that must not exceed the cap (both races mutation-verified against the buggy implementations) |
+| Ceremony | `pkg/webservice/v1/adminclaim/service_test.go` | Both proof paths, leaf-only mTLS acceptance, read-error fail-closed, non-stranding ordering, and completion serialisation, the rejection cases (foreign CA, wrong CN, wrong SPIFFE user, wrong key, no signature, expired, self-signed, garbage PEM, foreign peer cert), replay, already-claimed at every step, role materialisation, token spent on failure, the claim audit record (first claim routine, re-claim `High` with the replaced factor, unknown history `High`, unreadable history refuses before enrolment) |
+| Proof primitives | `.../proof_test.go` | Anchor loading, EKU rejection, the mandatory SPIFFE identity (including a suffix smuggled into the tenant segment), ECDSA/RSA/Ed25519 verification, unsupported key type, every typed error |
+| Store | `.../store_test.go` | Single use, expiry via injected clock, capacity refusal, sweep reclaim, 32-way redemption race with exactly one winner, and a 256-way issue burst that must not exceed the cap |
 | REST | `.../handler_test.go` | Real router + real response writer; status fails closed, rejection is uninformative, mTLS peer path, rate limit |
 | Guards | `pkg/webservice/v1/middleware/iam/guard_test.go` | Fail-closed without a session, exact role matching, the tenant boundary, promotion through `AuthMiddleware` |
-| Route gating | `pkg/webservice/v1/rest/iam/router_test.go` | Every route authenticates and requires `admin`; tenant records demand the system tenant; tenant-scoped collections demand the caller's own tenant. `TestRegisterRoutes_RealGuardsDenyEndToEnd` uses the real guard and asserts the wire response; `TestRegisterRoutes_EveryTenantScopedRouteIsGuarded` walks the route table so a new route cannot skip the guard (mutation-verified: dropping one guard fails it) |
-| Session publish | `pkg/webservice/v1/jwt/handler_test.go` | `Verify` publishes roles/tenant, publishes none for an unprivileged token, and a refresh preserves the tenant/roles a guard acts on (mutation-verified) |
+| Route gating | `pkg/webservice/v1/rest/iam/router_test.go` | Every route authenticates and requires `admin`; tenant records demand the system tenant; tenant-scoped collections demand the caller's own tenant. `TestRegisterRoutes_RealGuardsDenyEndToEnd` uses the real guard and asserts the wire response; `TestRegisterRoutes_EveryTenantScopedRouteIsGuarded` walks the route table so a new route cannot skip the guard |
+| Session publish | `pkg/webservice/v1/jwt/handler_test.go` | `Verify` publishes roles/tenant, publishes none for an unprivileged token, and a refresh preserves the tenant/roles a guard acts on |
 | Login ceremony | `pkg/webservice/v1/login/driver_test.go` | The one driver every login route runs on: the fido2 challenge is usernameless and tenant-scoped; the credential id is submitted as the lookup key and the assertion as the proof; a single-shot factor completes in one request with no signature; the mtls binder declines both verbs and reaches no backbone (403); an error-free ceremony with no bearer is refused 401; a bearer naming nobody is refused 401 and mints nothing; a failed mint is a 500, not a rejected login; the backbone's bearer and refresh never reach the client; a missing backbone refuses 403; an unregistered factor is a 500; a browser login is minted into the principal's workspace, not the ceremony's operating tenant, without mutating the backbone's identity (`TestDriverLandsABrowserLoginInThePrincipalsWorkspace`); a principal whose workspace cannot be resolved, is empty, or is the operating tenant is refused 403 and nothing is minted (`TestDriverRefusesABrowserLoginWithNoWorkspace`); a workspace session carries the roles the resolver reports for the workspace and the subject, never the backbone's (`TestDriverGivesAWorkspaceSessionTheWorkspaceRolesOnly`), none without a resolver (`TestDriverGivesAWorkspaceSessionNoRolesWithoutAResolver`), and a failed role lookup is a 500 that mints nothing (`TestDriverRefusesAWorkspaceSessionWhoseRolesCannotBeResolved`). Fixtures come from `login/logintest` |
 | Workspace roles | `pkg/webservice/v1/rest/iam/workspace_roles_test.go` | The resolver reads the workspace's IAM user by email and returns its roles; a user the workspace does not hold (`NotFound`) has no roles and no error; any other lookup failure is returned; a nil IAM client is refused with `ErrRoleResolverClientMissing` |
 | Workspace resolution | `pkg/platform/service/tenant_user_test.go` | `TestTenantUserService_Workspace_ReturnsTheUsersOwnTenant`: the user's own tenant, confirmed through the tenant manager. `TestTenantUserService_Workspace_RefusesAPrincipalWithNoWorkspace`: no email, an unknown user, a user in no tenant and a deleted workspace each fail with a typed error, never a fallback tenant |
 | Session issuance | `pkg/webservice/v1/jwt/session_issuer_test.go` | Which claims a backbone-issued session carries and which it deliberately omits (`uid`); an incomplete identity is refused rather than minted weaker; a signing failure returns no credential; a credential from a foreign signer is rejected by the seam (the control that makes the acceptance test mean something) |
-| User-id claim exactness (#642) | `pkg/webservice/v1/jwt/service_test.go`, `.../handler_test.go`, `pkg/webservice/v1/middleware/tenant/context_test.go` | A user id above 2^53 survives the real issuer and the real validator exactly; a schemaless (`jwt.MapClaims`) decode sees `uid`/`user_id`/`sub` as the exact decimal string, not a float64 (fails on the numeric claim); `PlatformUserID` and the tenant middleware refuse a missing, numeric, non-decimal or overflowing `uid`; refresh (401) and session creation (400) refuse a backbone session whose numeric subject would otherwise name a platform user |
+| User-id claim exactness | `pkg/webservice/v1/jwt/service_test.go`, `.../handler_test.go`, `pkg/webservice/v1/middleware/tenant/context_test.go` | A user id above 2^53 survives the real issuer and the real validator exactly; a schemaless (`jwt.MapClaims`) decode sees `uid`/`user_id`/`sub` as the exact decimal string, not a float64 (fails on the numeric claim); `PlatformUserID` and the tenant middleware refuse a missing, numeric, non-decimal or overflowing `uid`; refresh and session creation read a backbone session's principal from IAM and refuse it (401) when IAM does not hold it as active, so its numeric subject never names a platform user |
 | Login seam gate | `pkg/webservice/v1/registry_tenant_wiring_test.go` | The login driver (and the WebAuthn routes with it) is declined under the broker seam, which does not accept a platform-minted session, and declined with no signer; built on the default seam. Same refusal `AdminClaimRestHandler` makes. The fido2 factor is offered only with a workspace resolver (a tenant manager behind the tenant user service) and withheld without one |
-| Login → seam, end to end | `pkg/webservice/v1/jwt/handler_test.go` | `TestLoginSessionIsAcceptedByTheDefaultProtectedRouteSeam`: log in over the real driver and the real signer, then present what the login returned to the seam every protected route runs. It must reach the handler with the backbone's identity published as the session, scoped to the principal's workspace with the roles it holds there. This is the property whose absence made a login return a token the same server rejected (#646). `TestLoginWorkspaceSessionOfAnOperatingAdminIsRefusedByTheAdminGuard`: an operating-tenant admin who is a plain workspace member logs in to a session with only `member`, which the IAM router's admin guard refuses 403 (#662) |
-| Login delegation | `pkg/webservice/v1/webauthn/webauthn_test.go` | The WebAuthn login verbs reach the backbone **without** consulting the platform user store — the lookup whose failure was #640 |
-
-**What the login tests cannot tell you.** Every test above fakes the SDK
-`AuthService`, so none of them reaches go-xkms's WebAuthn verifier. A green suite
-therefore says the platform's half is right and says nothing about whether the
-ceremony completes upstream — and against the pinned `go-xkms v0.9.4-alpha` it
-does not (jeremyhahn/go-xkms#558; see `architecture.md` §A browser
-authenticating with WebAuthn). Treat a real-authenticator run as a separate
-gate, not a formality, and do not add a fake-client test that appears to cover
-it.
+| Login → seam, end to end | `pkg/webservice/v1/jwt/handler_test.go` | `TestLoginSessionIsAcceptedByTheDefaultProtectedRouteSeam`: log in over the real driver and the real signer, then present what the login returned to the seam every protected route runs. It must reach the handler with the backbone's identity published as the session, scoped to the principal's workspace with the roles it holds there. `TestLoginWorkspaceSessionOfAnOperatingAdminIsRefusedByTheAdminGuard`: an operating-tenant admin who is a plain workspace member logs in to a session with only `member`, which the IAM router's admin guard refuses 403 |
+| Login delegation | `pkg/webservice/v1/webauthn/webauthn_test.go` | The WebAuthn login verbs reach the backbone **without** consulting the platform user store |
 | CLI | `pkg/cli/commands/admin/claim_test.go` | Full flow against a fake daemon, signature verified against the bundle, every failure mode, Ed25519 signing |
+
+**What the login tests do not cover.** Every login test above fakes the SDK
+`AuthService`, so none of them reaches the WebAuthn verifier in go-xkms. They
+prove the platform's half of the ceremony only. Test a complete ceremony with a
+real authenticator separately.
 
 Fault-injection seams: `FIDO2Ceremony`, `FactorLister`, `TokenIssuer` and
 `service.UserServicer` are all narrow interfaces; `secretStore.now` is an
@@ -431,32 +420,31 @@ match with `errors.As` on the value type.
 | `ErrAuthenticationFailed` | `Reason` | Declared; not returned anywhere inside `pkg/auth` |
 | `ErrCertificateInvalid` | `Reason` | `"certificate not yet valid"`; `"empty certificate chain"` |
 | `ErrCertificateExpired` | — | `now.After(cert.NotAfter)` |
-| `ErrCertificateRevoked` | — | CA verify error containing `"revoked"` |
+| `ErrCertificateRevoked` | — | The CA reports the serial number as revoked (`IsRevoked`) |
 | `ErrChainValidationFailed` | `Cause` (unwraps) | `cert.Verify` / `leaf.Verify` failed |
 | `ErrIdentityNotFound` | — | No identity field and no fallback yielded a value |
-| `ErrTenantNotFound` | — | No tenant field and no Organization |
+| `ErrTenantNotFound` | — | The certificate subject has no OU |
 | `ErrTPMAttestationFailed` | `Reason` | Certificate carries neither IDevID/IAK nor TPM OIDs |
 | `ErrNilCertificate` | — | nil `*x509.Certificate` |
 | `ErrNilLogger` | — | nil logger at construction |
 | `ErrNilCA` | — | nil CA in `NewMTLSAdapter` |
-| `ErrMissingTrustedRoots` | — | nil pool in `NewMTLSAdapterFromRoots` / `ValidateCertificate` |
-| `ErrRevocationCheckFailed` | `Reason` | Declared; not returned anywhere inside `pkg/auth` |
+| `ErrMissingTrustedRoots` | — | nil pool in `Authenticate`, `NewMTLSAdapterFromRoots` or `ValidateCertificate` |
+| `ErrRevocationCheckFailed` | `Reason`, `Err` (unwraps) | The CA's revocation lookup failed, so the status is unknown |
 | `ErrInvalidKeyUsage` | `Expected`, `Actual` | Missing `DigitalSignature` on IDevID/IAK |
 | `ErrInvalidExtKeyUsage` | `Expected` | `RequireExtKeyUsage` failed |
 | `ErrRevocationRequiresCA` | — | `WithRequireRevocation` on `NewMTLSAdapterFromRoots` |
 
-**`ErrAuthenticationFailed` and `ErrRevocationCheckFailed` are declared and
-unused** inside the package. They are part of the exported
-vocabulary for callers; do not assume `Authenticate` produces them.
+**`ErrAuthenticationFailed` is declared and unused** inside the package. It is
+part of the exported vocabulary for callers; `Authenticate` does not produce it.
 
 ### Fail-closed paths
 
 - Nil certificate → `ErrNilCertificate`, always.
 - Expired or not-yet-valid → refused before anything else.
-- Chain verification failure → refused (**when a root pool is configured**).
-- Revocation detected → refused.
+- No root pool, or a chain that does not verify → refused.
+- Revocation check on: a revoked certificate, or a lookup that fails → refused.
 - No extractable identity → refused.
-- No extractable tenant **and** no `DefaultTenant` → refused.
+- No subject OU, so no tenant → refused.
 - `NewMTLSAdapterFromRoots` + `WithRequireRevocation` → refused **at
   construction**, so a misconfiguration cannot degrade into an unchecked
   request path.
@@ -464,34 +452,17 @@ vocabulary for callers; do not assume `Authenticate` produces them.
   `codes.Unauthenticated`.
 - `jwt.RestHandler.Verify`: a request carrying no token, or one this signer
   did not produce, → **401 with an error envelope**. `jwt.Service.ParseToken`
-  reports to its caller and writes nothing; it no longer takes an
-  `http.ResponseWriter` it never used, because `Verify` had read that
-  parameter as "the response is already sent" and returned silently — the
-  protected handler was correctly skipped, but the client received an empty
-  `200 OK`.
+  reports to its caller and writes nothing.
 
-### Fail-open paths — know these
+### Checks that do not refuse
 
-1. **Nil `TrustedRoots` fails closed.** `Authenticate` returns
-   `ErrMissingTrustedRoots` when `m.config.TrustedRoots` is nil, rather than
-   skipping the chain check. `NewMTLSAdapter` can still produce that state when
-   `ca.CABundleCertPool()` fails (it logs a warning and proceeds), but every
-   authentication through such an adapter is refused until roots are set.
-2. **Non-revocation CA errors fail closed.** `checkRevocation` maps errors
-   whose text contains `"revoked"` to `ErrCertificateRevoked`; any other `Verify`
-   error is returned as `ErrRevocationCheckFailed`, whose `Err` field (and
-   `Unwrap`) carries the CA error. An unknown revocation status never admits
-   the certificate.
-3. **`checkRevocation` returns nil immediately when `m.ca == nil`.** Reachable
-   only via `NewMTLSAdapterFromRoots`, which already rejects
-   `RequireRevocation` — so this is defence in depth rather than a live hole.
-4. **`ValidateIDevID` failure inside `Authenticate` does not fail
-   authentication.** Deliberate (not every client certificate is a device
-   certificate) and consequential: enforce it yourself where it matters.
-5. **The scope catalogs are default-deny**: an RPC or MCP tool absent from its
-   scope catalog is refused whatever the token holds — gRPC `PermissionDenied`,
-   MCP `AuthErrorToolNotClassified` ([`docs/daemon/api.md`](../daemon/api.md)
-   §5). The QUIC opcode catalog is narrower and is tracked separately.
+1. **A `ValidateIDevID` failure inside `Authenticate` does not fail
+   authentication**, because not every client certificate is a device
+   certificate. Call `ValidateIDevID` or `ValidateIAK` yourself where a device
+   certificate is required.
+2. **`checkRevocation` returns nil when the adapter has no CA.** That happens
+   only with `NewMTLSAdapterFromRoots`, which rejects `RequireRevocation` at
+   construction.
 
 ## 5. Transport-layer contracts
 
@@ -517,8 +488,8 @@ type ErrMTLSNoTLSInfo struct{}
 type ErrMTLSNoCertificates struct{}
 ```
 
-Wired in `pkg/api/daemon/daemon.go` when `config.EnableMTLS && config.CAService
-!= nil`, with `WithTrustedRoots(config.MTLSClientCAPool)` when that pool is set.
+Wired by `selectGRPCTCPAuth` in `pkg/api/daemon/transport_auth.go` when mTLS is
+enabled, with `WithTrustedRoots(config.MTLSClientCAPool)` when that pool is set.
 
 ### gRPC platform token (`pkg/api/grpc/oidc_interceptor.go`)
 
@@ -552,27 +523,24 @@ so the interceptor asks the `AuthorizationChecker` with the method's
 (`ErrScopeDenied`). An invalid token is `Unauthenticated` before the checker is
 asked. With platform tokens off the daemon's `selectGRPCTCPAuth` installs its
 local validator with `iamTokenAuthorizer`, the IAM-PEP checker QUIC uses, and
-refuses the transport without a PEP (#768).
+refuses the transport without a PEP.
 
 Both `AuthorizationChecker` implementations in `pkg/api/daemon` refuse an
-empty resource or action with `ErrEmptyPermission` before the PEP is asked
-(#926). `iamTokenAuthorizer` sends the token principal to
+empty resource or action with `ErrEmptyPermission` before the PEP is asked.
+`iamTokenAuthorizer` sends the token principal to
 `IAMPEPClient.Check`; the shared platform-token validator's `CheckPermission`
 first requires the `resource:action` scope in the token, then asks the same
 PEP for the token's subject and tenant. A PEP error is
 `ErrIAMPermissionCheckFailed`, a missing PEP `ErrPEPClientNotAvailable`; both
 deny.
 
-Under embedded quicbaas that PEP exists but cannot decide: `handleIAMPEPCheck`
-in go-quicbaas `sdk/go/transport/embedded/handlers_iam.go` returns
-`ServiceNotConfigured` for every request (sdk/go v0.12.0-alpha), and
-`handleIAMAdminCheckPermission` answers a different question — whether an admin
-holds an admin-role permission, not whether a token may perform a
-resource/action. `daemon.New` therefore runs `Config.validateGRPCAuthorization`
-and returns `ErrEmbeddedPEPUnavailable` (`pkg/api/daemon/errors.go`) when gRPC
-TCP is on, mTLS is off, platform tokens are off, IAM validation is on and
-quicbaas is embedded or unset (#770). `NewService` does not run the check: it
-serves no listener.
+Under embedded quicbaas that PEP exists but cannot decide: the embedded
+transport of the SDK answers every `Check` with `ServiceNotConfigured`.
+`daemon.New` therefore runs `Config.validateGRPCAuthorization` and
+`Config.validateQUICAuthorization` and returns `ErrEmbeddedPEPUnavailable`
+(`pkg/api/daemon/errors.go`) when the listener is on, mTLS is off, platform
+tokens are off, IAM validation is on and quicbaas is embedded or unset.
+`NewService` does not run the checks: it serves no listener.
 
 ### Unix `SO_PEERCRED` (`pkg/util/peercred/peercred.go`)
 
@@ -625,7 +593,7 @@ func LookupOperationPermission(opcode byte, payload []byte) (perm OpcodePermissi
 ```
 
 `GuardRequest` is what the daemon's `QUICServiceHandler.HandleRequest` runs on
-every frame before dispatch (#767). Frames on the pre-auth list pass with no
+every frame before dispatch. Frames on the pre-auth list pass with no
 credential. Every other frame is first authenticated, then classified by
 `LookupOperationPermission`, then authorized by `AuthorizeRequest`.
 Classification keys on the opcode, or for a category opcode on the sub-opcode
@@ -644,9 +612,12 @@ bearer token.
 
 The pre-auth list (`preAuthOpcodes`) is `OpHealth`, `OpLiveness`,
 `OpReadiness` and `OpIAMAuthenticate`; the sub-operation list
-(`preAuthSubOpcodes`) is the diskless boot pair `DeviceSubBootCertificate` and
-`DeviceSubBootDelivery` under `OpProvisioningCategory`, which the boot service
-authenticates against the node's own TLS channel. Each entry carries its
+(`preAuthSubOpcodes`) holds, under `OpProvisioningCategory`, the diskless boot
+pair `DeviceSubBootCertificate` and `DeviceSubBootDelivery` and the
+pre-enrollment calls `ProvisioningSubGetNonce`, `ProvisioningSubFetchConfig`,
+`ProvisioningSubSignDigest` and `ProvisioningSubPollSession`; and, under
+`OpIAMCategory`, `InvitationSubGetByToken` and `InvitationSubAccept`. The
+service behind each one authenticates the request itself. Each entry carries its
 reason; nothing else is exempt. Under mTLS (`WithQUICPeerAuthenticated`) a tokenless frame is
 authenticated by the verified peer certificate, and a presented token is
 still validated.
@@ -671,10 +642,14 @@ func WWWAuthenticateChallenge(realm, scope, errorCode, errorDescription string) 
 func SetWWWAuthenticateHeader(w http.ResponseWriter, scope, errorCode, errorDescription string)
 ```
 
-`AuthorizeTool` short-circuits with success when **both** `authService` and
-`authManager` are nil (test mode / standalone), when the tool is absent from
-`toolPermissions`, and when its mapped permission is the empty string
-(`platform_health`, `platform_liveness`, `platform_readiness`).
+`AuthorizeTool` refuses a tool that has no entry in `toolPermissions` with
+`AuthErrorToolNotClassified`. It admits a tool whose entry is the empty string
+without a credential: the health probes, `iam_authenticate`, the two diskless
+boot tools, the four pre-enrollment `provision_*` tools and the two invitee
+tools, `platform_invitation_get_by_token` and `platform_invitation_accept`. A
+tool marked `PermissionIdentityGated` needs an authenticated caller, and its
+handler decides the rest. Every other tool needs its scope or an allow from the
+policy enforcement point; without an authorization backend it is refused.
 
 ## 6. Configuration
 
@@ -720,21 +695,15 @@ Fault-injection seams:
   swap in an in-process auth service.
 - `TokenValidator` / `AuthorizationChecker` on gRPC and QUIC.
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository,
-so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide, including for the `auth`
-and `credential` verbs in [cli.md](cli.md).
-
 ## 9. Observability
 
-`pkg/auth` logs at **debug only**, through `*logging.Logger`:
+`pkg/auth` logs at debug, plus one warning at construction, through `*logging.Logger`:
 
 | Event | Level | Message shape |
 |---|---|---|
 | CA bundle pool fetch failed at construction | warn | `auth: failed to get CA bundle cert pool: %v` |
 | IDevID validation failed (non-fatal) | debug | `auth: IDevID validation failed: %v` |
-| Certificate verification during revocation check | debug | `auth: certificate verification during revocation check: %v` |
-| Successful authentication | debug | `auth: authenticated %s for tenant %s` |
+| Successful authentication | debug | `auth: authenticated identity %s for tenant %s` |
 
 The mTLS interceptor logs the same class of events at debug when a logger is
 configured (`mtls: no peer info in context`, `mtls: peer auth info is not TLS`,
@@ -743,8 +712,7 @@ configured (`mtls: no peer info in context`, `mtls: peer auth info is not TLS`,
 
 **There are no metrics and no audit records for authentication outcomes** in
 `pkg/auth` or the mTLS interceptor. Repeated failed client-certificate
-authentication is visible only at debug log level. That is a gap worth knowing
-about before an incident, not after.
+authentication is visible only at debug log level.
 
 **Never log**: a bearer token, a session token, a PIN, or a private key. The
 certificate fingerprint (`Identity.CertFingerprint`) is the correct thing to log

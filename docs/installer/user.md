@@ -1,6 +1,6 @@
 # Installer — Using It
 
-> **Status: REFERENCE** · Scope: installing a Trusted Platform node · Last verified: 2026-08-18
+> **Status: REFERENCE** · Scope: installing a Trusted Platform node · Last verified: 2026-12-23
 > Task-oriented, in the order you do things. Internals are in
 > [engineering.md](engineering.md); the design is in
 > [architecture.md](architecture.md).
@@ -15,15 +15,17 @@ encrypted, whose boot chain is signed, and whose disk encryption key is sealed
 to that machine's TPM so it only unlocks when the machine boots the way you
 expect.
 
-Three things surprise people, so read them before you start:
+Two things surprise people, so read them before you start:
 
 1. **Nothing is sealed to the TPM during installation.** The install finishes,
    the machine reboots, and *the first production boot* is what provisions the
    TPM and seals the key. An install that "completed" is not a finished node.
 2. **Between install and first boot, the EFI partition holds your disk
    encryption key** inside a container whose password is a published constant.
-   That is a deliberate trade for forensic protection, not a secret. Don't
-   leave a machine in that state, and don't image the disk in that state.
+   That is a deliberate trade for forensic protection, not a secret. The
+   container is wiped by the first boot that unlocks from the TPM, which is
+   normally the *second* boot. Don't leave a machine in that state, and don't
+   image the disk in that state.
 
 ---
 
@@ -56,8 +58,10 @@ platformctl iso create
 ```
 
 That downloads Alpine, extracts it, generates Secure Boot keys, copies the
-running `platformd` binary into the image, and builds a bootable hybrid
-BIOS/UEFI ISO named `trusted-<os>-<version>-<arch>.iso`.
+`platformd` binary into the image, and builds a UEFI-only ISO named
+`trusted-alpine-<version>-<arch>.iso` (`-fips` before `.iso` with `--fips`).
+The same file boots from USB. The `platformd` it carries is the one the
+`--config` file names, else the one beside `platformctl`.
 
 Common variations:
 
@@ -112,7 +116,22 @@ OVMF NVRAM so the firmware rediscovers the CD-ROM. `firstboot` and `boot` reuse
 the disk and preserve the TPM state, which is what makes the sealed key
 unsealable on the second boot — that is the point of running them in order.
 
-Network boot:
+### On a host that is itself a VM
+
+The tests give the guest a disk in `writethrough` mode, so every guest write
+waits for the host's storage. When the host is itself a virtual machine, a
+write can take longer than the guest's 30-second SCSI timeout, and the install
+fails with `I/O error`. Let QEMU ignore the guest's flushes:
+
+```bash
+platformctl iso test install --iso trusted-alpine-1.0.0-x86_64.iso \
+    --disk-cache unsafe
+```
+
+`unsafe` can lose the test disk if the host crashes, which costs only a rerun.
+`writeback` is the more careful choice.
+
+### Network boot
 
 ```bash
 sudo platformctl iso test pxe --iso trusted-alpine-1.0.0-x86_64.iso
@@ -157,23 +176,24 @@ os:
   lockdown-mode: confidentiality
   kernel-modules: [igb, ixgbe]
 enable-tpm-sealing: true
-pcrs: [0, 7, 9]
+pcrs: [7, 11]
 ```
 
-Four decisions worth making deliberately:
+Decisions worth making deliberately:
 
-**`factory-reset-on-firstboot`.** `true` wipes the TPM's owner, endorsement and
-lockout hierarchies before provisioning. Set it for fresh hardware and for
-retrying after a failed install. Clear it when you are re-imaging a node whose
-TPM state you want to keep, or when something else owns a hierarchy auth. The
-Go default is `false`; the reference templates set it `true`. Full detail:
+**`factory-reset-on-firstboot`.** `true` makes the first boot wipe the TPM's
+owner, endorsement and lockout hierarchies before provisioning. Set it for
+fresh hardware and for retrying after a failed install. The default is `false`;
+most reference templates set it `true`. The setting governs the first boot only:
+the installer itself also tries to clear the TPM, whatever the setting says, so
+`false` does not keep existing TPM state through a reinstall. Full detail:
 [factory-reset.md](factory-reset.md).
 
 **`allow-missing-ek-certificate`.** By default firstboot refuses a TPM that
 carries no EK certificate, before it changes anything on the TPM, and the node
 does not serve. Set it `true` only for a TPM that cannot have one (swtpm, a
 vTPM, a part shipped without one): firstboot then provisions the TPM without an
-IDevID and logs a warning that names the setting. The Go default and every
+IDevID and logs a warning that names the setting. The default and every
 reference template leave it `false`. Full detail:
 [architecture.md](architecture.md), "First provision, the EK and recovery".
 
@@ -259,10 +279,10 @@ before it starts, or it stops before it clears the TPM or formats anything:
 
 - The node enrols first, through the same `enroll-01` or `endorse-01` client
   every node uses, because the export admits only its IDevID. The live
-  environment does not supply that client yet (**Planned**), so today every
-  `diskless-nbd` install stops here.
-- `/dev/nbd0` is attached to the export. The installer checks and never
-  attaches it itself (the attach is **Planned** with `platform-initrd`).
+  environment does not open the TPM for that client, so every `diskless-nbd`
+  install stops here with `an open TPM is missing`.
+- `/dev/nbd0` is attached to the export. `platformctl install system` checks
+  that and does not attach it.
 - `disk.encryption` is set. The export is always LUKS2; the boot server only
   ever holds ciphertext.
 
@@ -297,10 +317,12 @@ fleet.
 
 ## 5. First boot
 
-Nothing to type. The initramfs opens the installer container, provisions the
-TPM, seals the LUKS key to the PCR values this machine actually measures,
-unlocks the root, copies platform state onto it, applies your
-`recovery-key-strategy`, and securely wipes the container.
+Nothing to type. The initramfs opens the installer container and unlocks the
+root with the key inside it. A boot service, `tpm-firstboot-seal`, then
+provisions the TPM, seals the LUKS key to the PCR values this machine actually
+measures, removes the install-time passphrase, copies platform state onto the
+root and applies your `recovery-key-strategy`. If it fails, the boot continues
+and the service runs again at the next boot.
 
 Afterwards the EFI partition should contain `tpm2/seal-platform.pub`,
 `tpm2/seal-platform.priv` and `tpm2/pcr-banks`. `tpm2/installer.luks` is
@@ -333,16 +355,33 @@ platformctl install uki-rebuild
 platformctl install uki-rebuild --kver 6.12.8-lts
 ```
 
-Then plan the reseal. A new UKI produces new PCR values, and anything sealed to
-the old ones — the LUKS key, vTPM secrets, golden-PCR attestation policy — needs
-updating in the same maintenance window. Nothing re-seals automatically —
-the hook rebuilds and re-signs only — so expect the next boot to stop at the
-passphrase prompt ([architecture.md](architecture.md) trust boundary 4).
+A new UKI produces new PCR values, and the LUKS key is sealed to the old ones.
+Nothing re-seals it: the hook rebuilds and re-signs only, and there is no reseal
+command. Expect the next boot to stop at the passphrase prompt
+([architecture.md](architecture.md) trust boundary 4), so have the recovery
+passphrase at hand before you reboot.
+
+### After the measurements change
+
+Enter the recovery passphrase to unlock the root. `platformd` then refuses to
+start, because its TPM keys are bound to the old measurements too. You have two
+ways out:
+
+- **Go back.** Restore the previous kernel, firmware or Secure Boot state. The
+  seal matches again and the node boots unattended.
+- **Go forward.** Remove `tpm2/seal-platform.pub` and `tpm2/seal-platform.priv`
+  from the EFI partition and restart `platformd`. That authorizes it to clear
+  and re-provision the TPM. The disk key is not sealed again, so the node asks
+  for the passphrase at every boot until you reinstall it.
+
+With `recovery-key-strategy: destroy` there is no passphrase to enter: go back,
+or reinstall.
 
 ### Firmware updates
 
-Same problem, less warning. A BIOS update changes PCR 0 and the TPM-PCR unlock
-stops working. Boot with the passphrase, then reseal.
+Same problem, less warning. A firmware update that moves a PCR the seal is bound
+to stops the TPM unlock. See
+[After the measurements change](#after-the-measurements-change).
 
 ### Retrieving the recovery passphrase
 
@@ -362,10 +401,6 @@ controller already remapped; the TRIM is what releases them.
 ---
 
 ## Troubleshooting
-
-**"daemon connection required for 'iso build' command".**
-Not a connection problem. Five `iso` verbs are unimplemented stubs. Use
-`platformctl iso create`, which runs the whole pipeline.
 
 **The install aborted on the post-install script.**
 Intentional. Fix the script — it configures how you reach the machine. If a
@@ -388,12 +423,11 @@ firstboot.
 **The machine reboots once during install and the TPM clear is mentioned.**
 Expected when the software `TPM2_Clear` hits dictionary-attack lockout. The
 installer schedules a PPI ForceClear and warm-resets so the firmware services it
-at the next POST. It is loop-guarded by a marker on the EFI partition, so it
-happens at most once.
+at the next POST. Then boot the installer again.
 
 **Boot hangs with no output.**
 Read `/run/platform-initrd-boot.log` from an emergency shell. It records
-numbered steps (`step01` … `step05`), so you can see exactly where it stopped.
+numbered steps (`step01` … `step08`), so you can see exactly where it stopped.
 The same lines go to the serial console.
 
 **"initrd: unlock failed", or it drops to a passphrase prompt.**
@@ -401,7 +435,8 @@ Every unlock strategy declined or failed. Common causes, in order of
 likelihood: PCR values changed (firmware or kernel update); the PCR selection
 could not be resolved (no `--pcrs`, no `pcr-banks` file, no reachable
 `config.yaml`); no TPM device; the installer container is gone but sealing never
-completed. Enter the LUKS passphrase, boot, and reseal.
+completed. Enter the LUKS passphrase, then see
+[After the measurements change](#after-the-measurements-change).
 
 **`installer.luks` still on the ESP after the second boot.**
 The second boot did not unlock with `TPM-PCR` (sealing failed, or the PCRs
@@ -422,8 +457,8 @@ A `diskless-nbd` node did not enrol, so it holds no IDevID to attach its export
 with: no enrollment client is configured, enrollment failed (the client's own
 error follows), or it returned no certificate. Nothing was touched. An install
 configured by flags alone has no enrollment client; one configured from the
-platform configuration enrols through `acme.client.enrollment`. Until the live
-environment opens the TPM for enrollment, the client's error is
+platform configuration enrols through `acme.client.enrollment`. The live
+environment does not open the TPM for enrollment, so the client's error is
 `an open TPM is missing`.
 
 **No TPM detected.**
@@ -442,16 +477,19 @@ and reinstall, or enrol the keys manually.
 **A node came up with no network.**
 Almost always a missing NIC driver. Add it to `os.kernel-modules` and reinstall.
 
-**`iso test install` "failed" but the disk looks right.**
-The autoinstall script reboots at the end, QEMU exits non-zero, and the harness
-treats that as success when the disk exists and is over 100 MB. If you see a
-real failure, the disk will be missing or tiny.
+**`iso test install` fails although QEMU exited cleanly.**
+The guest powers off whether the install passed or failed, so the test looks at
+the disk instead: it passes only when the disk exists and is over 100 MB. A
+smaller disk means that nothing was installed. Read the console output for the
+installer's error; on a nested host, see
+[On a host that is itself a VM](#on-a-host-that-is-itself-a-vm).
 
 **Recovery's "Attempt to reseal TPM keys" refuses.**
 Expected. The initrd cannot store a new seal (the ESP seal files are written
 only by first boot), so `platform-initrd recovery` does not reseal, and its menu
 option says *"the resealed data cannot be stored"* instead of reporting success.
-Unlock, boot, and reseal from the running system.
+Unlock with the passphrase, then see
+[After the measurements change](#after-the-measurements-change).
 
 ---
 
