@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: `pkg/diskimage/` (`rpi`, `qemuvirt`, `uboot`, `runner`), `pkg/cli/commands/diskimage/`, `pkg/qemu` (aarch64 profile), `pkg/qemu/harness/`, `build/docker/uboot-builder/`, `build/docker/diskimage-builder/`, `test/integration/diskimage/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
+> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md) · [hardware-validation.md](hardware-validation.md).
 
 ---
 
@@ -551,7 +551,8 @@ runs once a night and on `workflow_dispatch`.
   host-native swtpm and bind-mounts its socket; and the fresh-TPM seal
   guard wants a vfat ESP at `/boot/efi`, so the suite loop-mounts one.
 - **Hardware validation** on a Raspberry Pi is the operator step in
-  [user.md](user.md); no `make` target or CI job covers it.
+  [hardware-validation.md](hardware-validation.md); no `make` target or CI job
+  covers it.
 
 `make integration-test-diskimage-only` runs the image suite against images
 already in `bin/`; `make integration-test-diskimage-eventlog` adds the live

@@ -4,7 +4,7 @@
 > Task-oriented, in the order you do things. Internals are in
 > [engineering.md](engineering.md); the design is in
 > [architecture.md](architecture.md).
-> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
+> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md) · [hardware-validation.md](hardware-validation.md).
 
 ---
 
@@ -27,6 +27,7 @@ Three things to know before you start:
    serial console: nothing else tells you whether it worked.
 3. **Hardware validation is your step.** The pipeline is exercised under
    emulation; booting a real Pi with a real TPM is the verification below.
+   [hardware-validation.md](hardware-validation.md) lists every hardware step.
 
 ## The measurement manifest
 
