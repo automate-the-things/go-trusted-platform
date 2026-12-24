@@ -1,6 +1,6 @@
 # go-trusted-platform roadmap
 
-> **Status: REFERENCE** · Last verified: 2026-11-22
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The one roadmap of this repository. [docs/SPEC.md](docs/SPEC.md) specifies the features; this file orders them and names each by its SPEC table name. The issue tracker is the backlog.
 
 ## Mission
@@ -34,7 +34,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **web** — the control panel served by `platformd` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **sdk-javascript** — the TypeScript SDK for web applications — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **remote-deploy** — remote agent deploy over QUIC, replacing SSH — [#2613](../../issues/2613) — done
-- **objectstorage** — objects put, read, listed and copied over the go-quicbaas data plane on every transport — [docs/objectstorage/](docs/objectstorage/api-reference.md) — done
+- **objectstorage** — objects put, read, listed and copied over the go-quicbaas data plane on every transport — [docs/objectstorage/](docs/objectstorage/user.md) — done
 - **fips** — a FIPS build and runtime mode in which an unapproved algorithm is refused with a typed error — [docs/fips/](docs/fips/architecture.md) — done
 - **anycast-origination** — `gatewayd` originates a configured prefix only while its health checks pass and its attestation verdict affirms — [#3010](../../issues/3010) — done
 - **ha-raft-template** — the three-node control plane — [configs/platform/templates/README.md](configs/platform/templates/README.md) — done
@@ -44,7 +44,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **factory-image** — the Raspberry Pi factory image — [#669](../../issues/669) — open
 - **firmware** — AVR support on trusted-firmware — [#773](../../issues/773) — open
 - **device-enrollment** — AVR enrollment, device registry and gateway relay — [#1095](../../issues/1095) — open
-- **sdk** — the go-quicbaas services in the re-export manifest re-exported, the manifest enforced by an architecture test — [#1948](../../issues/1948) — open
+- **sdk** — the go-quicbaas services in the re-export manifest re-exported, the manifest enforced by an architecture test — [#1958](../../issues/1958) — open
 - **vpn** — the attested remote-access VPN: multi-protocol surface, CLI and client agent — [#2421](../../issues/2421) — open
 - **installer** — a booting node authenticates to the control-plane API with its IDevID over mTLS, the install-completion webhook included — [SPEC Features](docs/SPEC.md#features) — open
 - **provisioning** — a bare machine becomes a trusted node with no login; PXE state in the deployment datastore — [SPEC Features](docs/SPEC.md#features) — open
@@ -75,7 +75,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-quic-transport** — a QUIC listener and dialer constructor in `sdk/go`, its TLS configuration from the stack's one constructor — [SPEC Features](docs/SPEC.md#features) — open
 - **avr-attestation** — the AVR devices reached through the go-quicbaas SDK, with no trusted-firmware module imported by the platform; the provider itself is built — [#773](../../issues/773) — open
 - **gateway-supervisor** — the gateway services as one process each, process-class units under the go-quicbaas node agent, the zebra-role route owner and BGP graceful restart — [#2610](../../issues/2610) — open
-- **kubernetes-commands** — the `platformctl kube cluster` command group behind the `kubernetes` tag, with no Kubernetes module linked into `platformctl` — DC: [docs/kubernetes-commands/](docs/kubernetes-commands/README.md) — open
+- **kubernetes-commands** — the `platformctl kube cluster` command group behind the `kubernetes` tag, with no Kubernetes module linked into `platformctl` — [docs/kubernetes-commands/](docs/kubernetes-commands/architecture.md) — open
 - **reproducible-builds** — two builds of one commit are byte-identical; CI builds each release target twice and compares — [#3451](../../issues/3451) — open
 - **dns** — the platform's names as records in the system tenant's trusted domains, written through go-quicbaas; no DNS server in the platform once `quicbaas.coredns` passes the platform's DNS tests, and the DNS shipped in v0.1.0-alpha stays until then — [docs/dns/](docs/dns/architecture.md) — blocked: waits on go-quicbaas `trusted-domains`, `dns` and `plugin-ingress`
 - **gpu-assignment** — a GPU assigned to a confidential or trusted VM unit, its firmware inventory and report in the unit's manifest — [SPEC Features](docs/SPEC.md#features) — open
@@ -89,39 +89,39 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sev-snp** — SEV-SNP guest attestation reports appraised as RFC 9334 Evidence, the report and AMD chain verified by go-xkms through the go-quicbaas SDK; accepted on a confidential VM of the class, which may be a cloud instance; not started — [#2616](../../issues/2616) — open
 - **sev-snp** — SEV-SNP guests through the compute orchestrator, on a local QEMU/KVM host or as a cloud confidential VM, with the guest's vTPM bound to its SNP report; not started — [#2616](../../issues/2616) — open
 - **sev-snp** — the SEV-SNP suites on a dedicated SEV-SNP host as a CI runner, after they pass on a confidential VM of the class; not started — [#2616](../../issues/2616) — blocked: waits for a dedicated SEV-SNP host
-- **service-vip** — a stable, balanced address and DNS name per service in the tenant's VRF — DC: [docs/service-vip/](docs/service-vip/README.md) — open
-- **service-ingress** — HTTP routes declared per service, through gatewayd's reverse proxy with ACME certificates — DC: [docs/service-ingress/](docs/service-ingress/README.md) — open
-- **workload-network-policy** — selector policy at each instance's port, default deny, ports admitted on attestation — DC: [docs/workload-network-policy/](docs/workload-network-policy/README.md) — open
-- **confidential-node** — a platform node as a tenant-dedicated confidential VM with everything that touches tenant data inside the guest — DC: [docs/confidential-node/](docs/confidential-node/README.md) — open
-- **tdx** — Intel TDX confidential guests with the same node lifecycle as sev-snp, accepted on a confidential VM of the class — DC: [docs/tdx/](docs/tdx/README.md) — open
-- **confidential-recovery** — tenant state recovered by attestation alone, upgrades widened only by logged signed measurements, cold start by custodian quorum — DC: [docs/confidential-recovery/](docs/confidential-recovery/README.md) — open
-- **attestation-api** — the auditor bundle: evidence, reference values, verdict and log proofs, checked offline — DC: [docs/attestation-api/](docs/attestation-api/README.md) — open
-- **descriptor-apply** — the go-quicbaas descriptor command (apply, diff, get, delete, prune) mounted in platformctl — DC: [docs/descriptor-apply/](docs/descriptor-apply/README.md) — open
-- **platform-services** — every platform service outside the core as a system-tenant unit that restarts on its own, with a plugin manifest and only its grant — DC: [docs/platform-services/](docs/platform-services/README.md) — open
-- **deployment-modes** — one configuration selects all-in-one, split or units for a node — DC: [docs/deployment-modes/](docs/deployment-modes/README.md) — open
-- **seed-bootstrap** — platformctl bootstrap hydrates the control plane with the stack's one signed seed kind — DC: [docs/seed-bootstrap/](docs/seed-bootstrap/README.md) — open
-- **seed-trust-measurement** — the seed trust key in the measured boot configuration and the reference values — DC: [docs/seed-trust-measurement/](docs/seed-trust-measurement/README.md) — open
-- **platform-writer-class** — every platform object records one writer class and refuses a change from another — DC: [docs/platform-writer-class/](docs/platform-writer-class/README.md) — open
-- **platform-iac-contract** — every platform object kind meets the infrastructure-as-code contract on every transport and in the SDK — DC: [docs/platform-iac-contract/](docs/platform-iac-contract/README.md) — open
-- **platform-provider-seam** — the SDK surface the platform's OpenTofu provider consumes — DC: [docs/platform-provider-seam/](docs/platform-provider-seam/README.md) — open
-- **tenant-isolation-class** — two tenant isolation classes: confined to a serving set on the shared network, or a dedicated cluster — DC: [docs/tenant-isolation-class/](docs/tenant-isolation-class/README.md) — open
-- **kubernetes-assess** — the assess command of plugin `quicbaas.kube` shown in platformctl: per-object classification and an image report — DC: [docs/kubernetes-assess/](docs/kubernetes-assess/README.md) — open
-- **kubernetes-import** — the import command of plugin `quicbaas.kube` shown in platformctl: documented kinds to unsigned native descriptors — DC: [docs/kubernetes-import/](docs/kubernetes-import/README.md) — open
-- **kubernetes-network** — Pod and service ranges from the tenant's IPAM, routed by the SDN with no CNI plugin or kube-proxy — DC: [docs/kubernetes-network/](docs/kubernetes-network/README.md) — open
-- **kubernetes-dns** — the cluster zone served by the platform DNS — DC: [docs/kubernetes-dns/](docs/kubernetes-dns/README.md) — open
-- **kubernetes-api** — the platform's side of the API front that plugin `quicbaas.kube` runs: the tenant's control nodes, its database's placement and its VRF — DC: [docs/kubernetes-api/](docs/kubernetes-api/README.md) — open
-- **kubernetes-controllers** — the controllers of plugin `quicbaas.kube` write native documents; the platform's own rows enforce them — DC: [docs/kubernetes-controllers/](docs/kubernetes-controllers/README.md) — open
-- **kubernetes-compatibility** — the kind matrix, chart corpus result and end-to-end pass list of plugin `quicbaas.kube`, run on the platform's network — DC: [docs/kubernetes-compatibility/](docs/kubernetes-compatibility/README.md) — open
-- **kubernetes-node-image** — a signed node image per supported minor, with attested join and no bootstrap token — DC: [docs/kubernetes-node-image/](docs/kubernetes-node-image/README.md) — open
-- **kubernetes-cluster** — create, scale and delete a tenant's cluster on its own control nodes — DC: [docs/kubernetes-cluster/](docs/kubernetes-cluster/README.md) — open
-- **kubernetes-csi** — a CSI facade over platform volumes, opened as LUKS2 inside the guest — DC: [docs/kubernetes-csi/](docs/kubernetes-csi/README.md) — open
-- **kubernetes-upgrade** — control-plane upgrades as releases, nodes replaced, version skew refused — DC: [docs/kubernetes-upgrade/](docs/kubernetes-upgrade/README.md) — open
-- **kubernetes-conformance** — the upstream Kubernetes conformance suite run per supported minor in a scheduled job, results published as evidence — DC: [docs/kubernetes-conformance/](docs/kubernetes-conformance/README.md) — open
-- **platform-extension-points** — the platform's extension points registered with the go-quicbaas extension host; no loader, registry or grant store of its own — DC: [docs/platform-extension-points/](docs/platform-extension-points/README.md) — open
-- **platform-kinds** — the platform's object kinds served through the kind registry — DC: [docs/platform-kinds/](docs/platform-kinds/README.md) — open
-- **network-function-units** — a plugin unit as a port in a policy-declared service chain, seeing only the traffic steered to it — DC: [docs/network-function-units/](docs/network-function-units/README.md) — open
-- **plugin-console** — a plugin's own front end in a sandboxed frame in the platform console, on the go-quicbaas `plugin-ui` bridge — DC: [docs/plugin-console/](docs/plugin-console/README.md) — open
-- **plugin-commands** — plugin command tables rendered in `platformctl` — DC: [docs/plugin-commands/](docs/plugin-commands/README.md) — open
+- **service-vip** — a stable, balanced address and DNS name per service in the tenant's VRF — [docs/service-vip/](docs/service-vip/architecture.md) — open
+- **service-ingress** — HTTP routes declared per service, through gatewayd's reverse proxy with ACME certificates — [docs/service-ingress/](docs/service-ingress/architecture.md) — open
+- **workload-network-policy** — selector policy at each instance's port, default deny, ports admitted on attestation — [docs/workload-network-policy/](docs/workload-network-policy/architecture.md) — open
+- **confidential-node** — a platform node as a tenant-dedicated confidential VM with everything that touches tenant data inside the guest — [docs/confidential-node/](docs/confidential-node/architecture.md) — open
+- **tdx** — Intel TDX confidential guests with the same node lifecycle as sev-snp, accepted on a confidential VM of the class — [docs/tdx/](docs/tdx/architecture.md) — open
+- **confidential-recovery** — tenant state recovered by attestation alone, upgrades widened only by logged signed measurements, cold start by custodian quorum — [docs/confidential-recovery/](docs/confidential-recovery/architecture.md) — open
+- **attestation-api** — the auditor bundle: evidence, reference values, verdict and log proofs, checked offline — [docs/attestation-api/](docs/attestation-api/architecture.md) — open
+- **descriptor-apply** — the go-quicbaas descriptor command (apply, diff, get, delete, prune) mounted in platformctl — [docs/descriptor-apply/](docs/descriptor-apply/architecture.md) — open
+- **platform-services** — every platform service outside the core as a system-tenant unit that restarts on its own, with a plugin manifest and only its grant — [docs/platform-services/](docs/platform-services/architecture.md) — open
+- **deployment-modes** — one configuration selects all-in-one, split or units for a node — [docs/deployment-modes/](docs/deployment-modes/architecture.md) — open
+- **seed-bootstrap** — platformctl bootstrap hydrates the control plane with the stack's one signed seed kind — [docs/seed-bootstrap/](docs/seed-bootstrap/architecture.md) — open
+- **seed-trust-measurement** — the seed trust key in the measured boot configuration and the reference values — [docs/seed-trust-measurement/](docs/seed-trust-measurement/architecture.md) — open
+- **platform-writer-class** — every platform object records one writer class and refuses a change from another — [docs/platform-writer-class/](docs/platform-writer-class/architecture.md) — open
+- **platform-iac-contract** — every platform object kind meets the infrastructure-as-code contract on every transport and in the SDK — [docs/platform-iac-contract/](docs/platform-iac-contract/architecture.md) — open
+- **platform-provider-seam** — the SDK surface the platform's OpenTofu provider consumes — [docs/platform-provider-seam/](docs/platform-provider-seam/architecture.md) — open
+- **tenant-isolation-class** — two tenant isolation classes: confined to a serving set on the shared network, or a dedicated cluster — [docs/tenant-isolation-class/](docs/tenant-isolation-class/architecture.md) — open
+- **kubernetes-assess** — the assess command of plugin `quicbaas.kube` shown in platformctl: per-object classification and an image report — [docs/kubernetes-assess/](docs/kubernetes-assess/README.md) — open
+- **kubernetes-import** — the import command of plugin `quicbaas.kube` shown in platformctl: documented kinds to unsigned native descriptors — [docs/kubernetes-import/](docs/kubernetes-import/architecture.md) — open
+- **kubernetes-network** — Pod and service ranges from the tenant's IPAM, routed by the SDN with no CNI plugin or kube-proxy — [docs/kubernetes-network/](docs/kubernetes-network/architecture.md) — open
+- **kubernetes-dns** — the cluster zone served by the platform DNS — [docs/kubernetes-dns/](docs/kubernetes-dns/architecture.md) — open
+- **kubernetes-api** — the platform's side of the API front that plugin `quicbaas.kube` runs: the tenant's control nodes, its database's placement and its VRF — [docs/kubernetes-api/](docs/kubernetes-api/architecture.md) — open
+- **kubernetes-controllers** — the controllers of plugin `quicbaas.kube` write native documents; the platform's own rows enforce them — [docs/kubernetes-controllers/](docs/kubernetes-controllers/architecture.md) — open
+- **kubernetes-compatibility** — the kind matrix, chart corpus result and end-to-end pass list of plugin `quicbaas.kube`, run on the platform's network — [docs/kubernetes-compatibility/](docs/kubernetes-compatibility/architecture.md) — open
+- **kubernetes-node-image** — a signed node image per supported minor, with attested join and no bootstrap token — [docs/kubernetes-node-image/](docs/kubernetes-node-image/architecture.md) — open
+- **kubernetes-cluster** — create, scale and delete a tenant's cluster on its own control nodes — [docs/kubernetes-cluster/](docs/kubernetes-cluster/architecture.md) — open
+- **kubernetes-csi** — a CSI facade over platform volumes, opened as LUKS2 inside the guest — [docs/kubernetes-csi/](docs/kubernetes-csi/architecture.md) — open
+- **kubernetes-upgrade** — control-plane upgrades as releases, nodes replaced, version skew refused — [docs/kubernetes-upgrade/](docs/kubernetes-upgrade/architecture.md) — open
+- **kubernetes-conformance** — the upstream Kubernetes conformance suite run per supported minor in a scheduled job, results published as evidence — [docs/kubernetes-conformance/](docs/kubernetes-conformance/architecture.md) — open
+- **platform-extension-points** — the platform's extension points registered with the go-quicbaas extension host; no loader, registry or grant store of its own — [docs/platform-extension-points/](docs/platform-extension-points/architecture.md) — open
+- **platform-kinds** — the platform's object kinds served through the kind registry — [docs/platform-kinds/](docs/platform-kinds/architecture.md) — open
+- **network-function-units** — a plugin unit as a port in a policy-declared service chain, seeing only the traffic steered to it — [docs/network-function-units/](docs/network-function-units/architecture.md) — open
+- **plugin-console** — a plugin's own front end in a sandboxed frame in the platform console, on the go-quicbaas `plugin-ui` bridge — [docs/plugin-console/](docs/plugin-console/architecture.md) — open
+- **plugin-commands** — plugin command tables rendered in `platformctl` — [docs/plugin-commands/](docs/plugin-commands/architecture.md) — open
 - **vtpm-host-binding** — every VM quote returned with the host's binding quote; vTPM EK certificates only through go-xkms `vtpm-ek-issuance` — [#3074](../../issues/3074) — blocked: waits on the go-xkms `vtpm-ek-issuance` and `virtual-tpm-appraisal` tags
 - **vtpm-migration** — a vTPM guest migrates only to a destination go-xkms appraised at an equal or higher class; the source destroys its state and the EK certificate is reissued — [#3075](../../issues/3075) — blocked: waits on the go-xkms `vtpm-state-package` tag and on vtpm-host-binding
 - **in-guest-vtpm** — SEV-SNP guests from one measured IGVM image with the SVSM vTPM, ephemeral state; recorded evidence first, then an SNP host — [#3076](../../issues/3076) — blocked: waits on go-xkms `confidential-vm-appraisal`, KVM planes upstream, and SNP hardware for live acceptance
@@ -163,9 +163,9 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **jetson-orin-node** — the NVIDIA Jetson Orin as a robotics compute node; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for a borrowed unit
 
 ## Dependencies
-- Upstream go-quicbaas: pinned v0.12.0-alpha; needed the tag that carries go-xkms#1443 step 3, go-xkms#1442 and the go-quicbaas#1171 re-exports (#720, #682, #688), go-quicbaas#1150 (#175, #232, #412), and the release that composes trusted-firmware's `xkms` adapter after trusted-firmware#28 phases B and C (#771, #772).
+- Upstream go-quicbaas: pinned v0.12.0-alpha; needed the tag that carries go-xkms#1443 step 3, go-xkms#1442 and the go-quicbaas#1171 re-exports (#722, #684, #690), go-quicbaas#1150 (#177, #234, #414), and the release that composes trusted-firmware's `xkms` adapter after trusted-firmware#28 phases B and C (#773, #774).
 - Upstream go-qrdb: an arm64 release, reached through go-quicbaas, for Pi control-plane nodes.
-- Upstream go-luks2: pinned v0.2.0-alpha; needed v1.0.0-rc.4 (#746).
+- Upstream go-luks2: pinned v0.2.0-alpha; needed v1.0.0-rc.4 (#748).
 - Standards watch: draft-ietf-rats-corim-11, pinned at revision -11, implemented in `pkg/attestation/`; a new revision or its RFC updates [docs/reference/rats/](docs/reference/rats/) and the code.
 - Standards watch: draft-ietf-lamps-csr-attestation-30, pinned at revision -30, implemented in `pkg/attestation/` and the enrollment paths (`pkg/device/`, `pkg/webservice/v1/device/`, `pkg/api/daemon/`, `pkg/installer/`, `pkg/firstboot/`); a new revision or its RFC updates [docs/reference/rats/](docs/reference/rats/) and the code.
 - Downstream: the go-recountly deployment, the automatethethings.com launch and the P1 staging run wait on Dev complete.
