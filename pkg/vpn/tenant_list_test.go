@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/stretchr/testify/assert"
@@ -86,7 +87,7 @@ func TestLists_ReturnEveryRecordOnceWhenTheScanOrderChanges(t *testing.T) {
 	svc, err := NewService(storage, logging.DefaultLogger())
 	require.NoError(t, err)
 
-	const perTenant = listPageSize + listPageSize/2
+	const perTenant = 1500 // both tenants together pass the DAO's 1,000-record fetch
 	want := map[string][]string{}
 	for i := range perTenant {
 		device := "d-" + strconv.Itoa(10000+i)
@@ -121,6 +122,46 @@ func TestLists_ReturnEveryRecordOnceWhenTheScanOrderChanges(t *testing.T) {
 		}
 		assert.True(t, slices.Equal(want["tenant-b"], devices), "a tenant's list holds every peer exactly once, got %d of %d", len(devices), len(want["tenant-b"]))
 	}
+}
+
+// growingStorage gains more than 1,000 records of the type before every scan.
+type growingStorage struct {
+	*quicbaas.MockStorage
+	scans  int
+	nextID uint64
+}
+
+func (s *growingStorage) List(ctx context.Context, entityType string, _ uint64, _ string, shardID uint64) ([]*service.Entity, string, error) {
+	s.scans++
+	for range 1001 {
+		s.nextID++
+		record := `{"tenant_id":"tenant-new"}`
+		if err := s.Put(ctx, entityType, s.nextID, []byte(record), shardID); err != nil {
+			return nil, "", err
+		}
+	}
+	return s.MockStorage.List(ctx, entityType, 0, "", shardID)
+}
+
+// A list completes in one scan even when every scan finds over 1,000 new
+// records, so a gateway's configuration never waits for the writes to stop.
+func TestDesiredVPN_CompletesWhileTheTypeKeepsGrowing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	storage := &growingStorage{MockStorage: quicbaas.NewMockStorage(), nextID: 1_000_000}
+	require.NoError(t, storage.Start(ctx))
+	svc, err := NewService(storage, logging.DefaultLogger())
+	require.NoError(t, err)
+	require.NoError(t, svc.peers.Save(ctx, &Peer{ID: 1, TenantID: "tenant-a", DeviceID: "d-1"}))
+
+	section, err := svc.DesiredVPN(ctx, "gw-1")
+	require.NoError(t, err)
+	assert.Equal(t, 4, storage.scans, "one scan each for the lease sweep, the leases, the peers and the posture policies")
+	enrolled := false
+	for _, p := range section.Peers {
+		enrolled = enrolled || p.DeviceID == "d-1"
+	}
+	assert.True(t, enrolled, "the enrolled peer is in the gateway's configuration")
 }
 
 func TestListTenant_ReportsStoreFailures(t *testing.T) {
