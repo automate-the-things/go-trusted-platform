@@ -146,15 +146,6 @@ func (e ErrIPAMBackendUnknown) Error() string {
 	return fmt.Sprintf("sdn: unknown ipam backend %q", e.Backend)
 }
 
-// ErrIPAMBackendP2PRequired indicates the "dht" backend was requested but the
-// binary was not compiled with the platform_p2p build tag.
-type ErrIPAMBackendP2PRequired struct{}
-
-// Error implements the error interface.
-func (ErrIPAMBackendP2PRequired) Error() string {
-	return "sdn: ipam backend \"dht\" requires build tag platform_p2p"
-}
-
 // ErrManagementVPNUnknownZone indicates the management VPN allow_to list
 // references a zone that is not declared in the resolved zone set.
 type ErrManagementVPNUnknownZone struct {
@@ -430,10 +421,9 @@ func (c *OVSConfig) Validate() error {
 
 // IPAMConfig configures IP address management.
 type IPAMConfig struct {
-	// Backend is the IPAM storage backend ("memory", "quicbaas", "dht").
+	// Backend is the IPAM storage backend ("memory" or "quicbaas").
 	// Defaults to "memory" when empty.
 	// "quicbaas" requires the platform QuicBaaS SDK client to be configured.
-	// "dht" requires the platform_p2p build tag.
 	Backend string `yaml:"backend" json:"backend" mapstructure:"backend"`
 
 	// ASN is the Autonomous System Number for this platform. Used by BGP

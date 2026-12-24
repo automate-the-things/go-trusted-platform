@@ -1,5 +1,3 @@
-//go:build !platform_p2p
-
 // Copyright (c) 2025 Jeremy Hahn
 // Copyright (c) 2025 Automate The Things, LLC
 //
@@ -111,12 +109,13 @@ func TestInitIPAMPools_UnknownBackend(t *testing.T) {
 	}
 }
 
-func TestInitIPAMPools_DHTBackendWithoutP2P(t *testing.T) {
+func TestInitIPAMPools_DHTBackendRemoved(t *testing.T) {
 	t.Parallel()
 
 	app := newSDNTestApp(t, &sdn.IPAMConfig{Backend: "dht"})
-	if err := app.initIPAMPools(context.Background()); !errors.As(err, new(sdn.ErrIPAMBackendP2PRequired)) {
-		t.Fatalf("want ErrIPAMBackendP2PRequired, got %v", err)
+	var target sdn.ErrIPAMBackendUnknown
+	if err := app.initIPAMPools(context.Background()); !errors.As(err, &target) || target.Backend != "dht" {
+		t.Fatalf("want ErrIPAMBackendUnknown{dht}, got %v", err)
 	}
 }
 
