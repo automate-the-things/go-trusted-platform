@@ -44,7 +44,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_UsesVerifiedMAC(t *testing.T) {
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.100.50",
+		ClientIP:      "192.0.2.50",
 		IsTCGCSR:      true,
 		ProductSerial: "SRV-99999",
 		VerifiedMAC:   verified,
@@ -97,7 +97,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_EKBoundProfileWins(t *testing.T)
 	event := &EnrollmentEvent{
 		Context:           context.Background(),
 		Certificate:       createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:          "192.168.100.51",
+		ClientIP:          "192.0.2.51",
 		IsTCGCSR:          true,
 		ProductSerial:     "SRV-12345",
 		VerifiedMAC:       verified,

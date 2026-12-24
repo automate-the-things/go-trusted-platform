@@ -1,81 +1,60 @@
 # Trusted Platform Internal DNS Example
 
-This example demonstrates running Trusted Platform using only internal DNS names (no public domains).
+A server and a client that find each other by internal DNS names only, with no public domain.
 
-## Prerequisites
+> **This example does not run with the current code.** Its Makefile calls
+> `platformd config gen` and `platformd webservice`, neither of which
+> `platformd` has (its commands are `serve` and `version`), looks for `platformd` in the repository root
+> although `make build` writes `bin/platformd`, and needs the target
+> `build-public-html`, which the root Makefile does not have. `make all` stops
+> with an error. To start a platform, follow the
+> [Quick Start](../../../README.md#quick-start), or start from
+> [`web-test.example.yaml`](../../../configs/platform/standalone/web-test.example.yaml)
+> to use a software TPM.
 
-The server runs DNS on two ports:
-- Public DNS: port 8053 (for external domains)
-- Internal DNS: port 8054 (for .internal domains)
+The rest of this page describes what the Makefile sets up.
 
-**Important**: These must be different ports to avoid conflicts.
+## Names and Ports
 
-To use standard DNS resolution:
+| Setting | Make variable | Default |
+|---------|---------------|---------|
+| Internal domain | `INTERNAL_DOMAIN` | `internal` |
+| Server | `SERVER_HOSTNAME`, `SERVER_PORT` | `server.internal:8443` |
+| Client | `CLIENT_HOSTNAME`, `CLIENT_TLS_PORT` | `client-001.internal:9443` |
+| Client HTTP port | `CLIENT_PORT` | `8081` |
+| Public DNS port on the server | `DNS_PUBLIC_PORT` | `8053` |
+| Internal DNS port on the server, for `.internal` names | `DNS_INTERNAL_PORT` | `8054` |
 
-```bash
-# Option 1: Use the dns-forward helper
-make dns-forward  # Shows DNS forwarding options
+The two DNS ports must be different.
 
-# Option 2: Configure systemd-resolved (recommended)
-sudo resolvectl dns <interface> <server-ip>
-sudo resolvectl domain <interface> '~internal'
+## Resolving the Names
 
-# Option 3: Quick test with port forwarding (use internal DNS port)
-sudo socat UDP4-LISTEN:53,fork,reuseaddr UDP4:<server-ip>:8054
-```
+Use one of these on each machine:
 
-See `dns-forwarding.md` for detailed setup options.
+- Forward port 53 to the internal DNS port:
 
-### Running DNS on Port 53
+  ```bash
+  sudo socat UDP4-LISTEN:53,fork,reuseaddr UDP4:<server-ip>:8054
+  ```
 
-To run DNS on standard port 53 without root:
+- Add the names to `/etc/hosts`:
 
-```bash
-# 1. Enable port 53 binding capability
-make setcap
+  ```
+  <server-ip>  server.internal
+  <client-ip>  client-001.internal
+  ```
 
-# 2. Edit server/config.yaml to change DNS ports:
-#    dns:
-#      public:
-#        port: 53
-#      internal:
-#        port: 53
+`make dns-forward` prints the forwarding options.
 
-# 3. Run server normally
-make run-server
-```
+## Commands
 
-**Note**: As of v0.0.7-alpha.1, the `config gen` command supports custom DNS ports via `--dns-public-port` and `--dns-internal-port` flags.
-
-## Quick Start
-
-```bash
-# Setup
-make all
-
-# Run (in separate terminals)
-make run-server     # Terminal 1 - Starts DNS on ports 8053/8054
-make run-client     # Terminal 2 - Connects to server
-
-# Test WebAuthn
-make firefox        # Opens https://client-001.internal:9443
-```
-
-## Important Notes
-
-1. The server uses hostname `server` and client uses `client-001`
-2. If using `/etc/hosts`, add:
-   ```
-   127.0.0.1    localhost server.internal
-   <client-ip>  client-001.internal
-   ```
-3. Or use the DNS service which automatically resolves these hostnames
-
-## Configuration
-
-- Internal domain: `internal`
-- Server: `server.internal:8443`
-- Client: `client-001.internal:9443`
-- DNS: Port 8053 on server
-
-The server's DNS service automatically serves records for all `.internal` domains.
+| Command | Description |
+|---------|-------------|
+| `make help` | Show the targets and the settings in use |
+| `make all` | Clean, build and set up the server and the client |
+| `make run-server`, `make run-client` | Run each one in its own terminal |
+| `make status`, `make logs` | Show status and logs |
+| `make test-dns` | Test DNS resolution |
+| `make setcap` | Allow `platformd` to bind port 53 without root |
+| `make firefox` | Open the client in Firefox |
+| `make stop-all`, `make clean` | Stop the services; remove the generated files |
