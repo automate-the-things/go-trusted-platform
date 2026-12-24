@@ -569,6 +569,38 @@ func TestGateway_DisabledGatewayNeverStarts(t *testing.T) {
 	require.ErrorIs(t, gw.Start(context.Background()), ErrGatewayNotEnabled)
 }
 
+// Enabled set true on the config after a disabled construction does not
+// let the gateway start: its sections, and here its empty ID, were never
+// validated, which NewGateway would refuse for an enabled gateway.
+func TestGateway_EnabledAfterConstructionNeverStarts(t *testing.T) {
+	recorded := netip.MustParsePrefix("198.51.100.1/24")
+	path := filepath.Join(t.TempDir(), FHRPStateDir, FHRPInventoryFile)
+	require.NoError(t, fhrp.NewInventory(path).Record("trusted1", 20, recorded))
+	programmer := &fakeFHRPProgrammer{present: map[netip.Prefix]bool{recorded: true}}
+
+	cfg := baseGatewayConfig("")
+	cfg.Enabled = true
+	_, err := NewGateway(cfg)
+	require.Error(t, err, "an enabled gateway with an empty ID fails validation")
+
+	cfg = baseGatewayConfig("")
+	cfg.Enabled = false
+	cfg.FHRP = ownerFHRPConfig()
+	cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
+	gw, err := NewGateway(cfg)
+	require.NoError(t, err)
+
+	gw.GetConfig().Enabled = true
+	err = gw.Start(context.Background())
+	var startup *ErrStartupFailed
+	require.ErrorAs(t, err, &startup)
+	assert.Equal(t, "enabled-check", startup.Phase)
+	assert.Equal(t, GatewayStateStopped, gw.GetState())
+	assert.False(t, gw.IsRunning())
+	assert.Empty(t, gw.ActiveServices())
+	assert.Empty(t, programmer.Deleted(), "an unvalidated gateway never sweeps FHRP addresses")
+}
+
 // TestServiceHandler_RefusedSections replaces the three stub-handler tests
 // (#568): overlay, edge, dhcp and pxe are enabled sections the gateway
 // cannot run, and their handlers say so with a typed error instead of

@@ -63,7 +63,13 @@ const (
 // Gateway manages the lifecycle and operations of a gateway node.
 type Gateway struct {
 	config *GatewayConfig
-	node   *GatewayNode
+
+	// validatedEnabled records whether config passed NewGateway's
+	// validation with Enabled true. GetConfig hands out the same pointer,
+	// so Enabled set afterwards must not let a gateway whose sections were
+	// never validated start.
+	validatedEnabled bool
+	node             *GatewayNode
 
 	// Service handlers keyed by service name
 	serviceHandlers map[string]ServiceHandler
@@ -166,10 +172,11 @@ func NewGateway(config *GatewayConfig) (*Gateway, error) {
 	}
 
 	g := &Gateway{
-		config:          config,
-		node:            node,
-		serviceHandlers: make(map[string]ServiceHandler),
-		stopCh:          make(chan struct{}),
+		config:           config,
+		validatedEnabled: config.Enabled,
+		node:             node,
+		serviceHandlers:  make(map[string]ServiceHandler),
+		stopCh:           make(chan struct{}),
 	}
 
 	// Register one handler per enabled config section: a real, backed
@@ -225,8 +232,9 @@ func (g *Gateway) Start(ctx context.Context) error {
 
 	// A disabled gateway skipped validation of every section, so it does
 	// nothing: no sweep, no pipeline, no handler. BuildGateway refuses it
-	// too; this guards direct callers of NewGateway.
-	if !g.config.Enabled {
+	// too; this guards direct callers of NewGateway. Enabled set true after
+	// construction does not count: only a config validated as enabled starts.
+	if !g.config.Enabled || !g.validatedEnabled {
 		g.state.Store(uint32(GatewayStateStopped))
 		return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "enabled-check", Cause: ErrGatewayNotEnabled}
 	}
