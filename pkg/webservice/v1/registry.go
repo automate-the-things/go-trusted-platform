@@ -637,6 +637,10 @@ func (e ErrIssuedChainInvalid) Unwrap() error { return e.Cause }
 // subdomain (<host>.<networkZone>.<domain>) IN ADDITION to the standard
 // <host>.<domain> record. BMC names are never zone-qualified. This is a
 // reflect-only DNS operation; no SDN policy is affected.
+//
+// When the DNS service refuses with dns.ErrRegistrationDisabled the hook
+// publishes nothing and returns nil, so the enrollment completes. Any other
+// registration error is returned.
 func NewDNSRegistrationHook(
 	dnsService DNSRegistrar,
 	internalDomain string,
@@ -693,6 +697,14 @@ func NewDNSRegistrationHook(
 
 			// Register the DNS record using go-trusted-platform's DNS service
 			if _, err := dnsService.Register(context.Background(), fqdn, ctx.ClientIP); err != nil {
+				// The operator turned registration off (dns.allow-registration):
+				// there is no record to publish, and an error here would end
+				// the order without a certificate.
+				if errors.Is(err, dns.ErrRegistrationDisabled) {
+					logger.Info("Skipping DNS registration - allow-registration is off",
+						slog.String("client_ip", ctx.ClientIP))
+					return nil
+				}
 				logger.Error("DNS registration failed",
 					slog.String("fqdn", fqdn),
 					slog.String("error", err.Error()))
