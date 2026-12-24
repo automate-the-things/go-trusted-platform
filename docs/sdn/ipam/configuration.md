@@ -82,7 +82,7 @@ layout and budgets.
 | `dns` | []address | No | Parsed; IPAM does not read it today |
 | `range-start`, `range-end` | address | No | Dynamic allocation window; set both or neither |
 | `lease-duration` | duration | No | Default lease duration (0 = never expires) |
-| `dhcp` | bool | No | Parsed; IPAM does not read it today (no daemon serves DHCP, see [DHCP](../dhcp/README.md)) |
+| `dhcp` | bool | No | Parsed; IPAM does not read it. gatewayd serves DHCP from its own `dhcp:` section, which picks the pool ([DHCP](../dhcp/configuration.md)) |
 
 A pool's ID is its name, for derived and explicit pools alike
 (`ipamSeedPools` in `pkg/app/sdn.go`).

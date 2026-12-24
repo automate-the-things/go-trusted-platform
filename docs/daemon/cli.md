@@ -202,7 +202,7 @@ below. `pkcs11` is present only in a build with the `pkcs11` tag
 | `iam` | [`iam/cli.md`](../iam/cli.md) |
 | `install`, `iso` | [`installer/cli.md`](../installer/cli.md) |
 | `kms` | [`kms/cli.md`](../kms/cli.md) |
-| `kube` | [`kubernetes-assess/README.md`](../kubernetes-assess/README.md), [`kubernetes-import/README.md`](../kubernetes-import/README.md), [`kubernetes-cluster/README.md`](../kubernetes-cluster/README.md). Without the `kubernetes` build tag every verb fails with `ErrNotBuilt` |
+| `kube` | [`kubernetes-commands/README.md`](../kubernetes-commands/README.md), [`kubernetes-assess/README.md`](../kubernetes-assess/README.md), [`kubernetes-import/README.md`](../kubernetes-import/README.md), [`kubernetes-cluster/README.md`](../kubernetes-cluster/README.md). Without the `kubernetes` build tag every verb fails with `ErrNotBuilt` |
 | `luks` | [`luks/cli.md`](../luks/cli.md) |
 | `ntp` | [`ntp/cli.md`](../ntp/cli.md) |
 | `objectstorage` | [`objectstorage/api-reference.md`](../objectstorage/api-reference.md) |
@@ -712,7 +712,7 @@ provisions all three pin stores, which differ only in `--owner`:
 |---------|-----------|-------|
 | deployer | omitted (defaults to `--host`) | [`bootstrap/user.md`](../bootstrap/user.md) |
 | physical switch | the switch `name` (omit when it has none) | [`switch/user.md`](../switch/user.md) |
-| EVPN fabric (Nexus) | the fabric switch `id` | [`sdn/fabric/configuration.md`](../sdn/fabric/configuration.md#provisioning-the-host-key-pin) |
+| Physical switch fabric (Nexus) | the fabric switch `id` | [`sdn/fabric/configuration.md`](../sdn/fabric/configuration.md#provisioning-the-host-key-pin) |
 
 ```
 deployer-pin --host <ip> --dir <known_hosts_dir> \

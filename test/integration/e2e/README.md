@@ -432,10 +432,10 @@ ClientBootTimeout = 30 * time.Minute
 ## Related Documentation
 
 - [QEMU Package](../../../pkg/qemu/README.md)
-- [SDN Package](../../../pkg/sdn/README.md)
-- [ISO Builder](../../../pkg/iso/README.md)
-- [vTPM Package](../../../pkg/vtpm/README.md)
-- [Policy Engine](../../../pkg/sdn/policy/README.md)
+- [SDN](../../../docs/sdn/README.md)
+- [ISO Builder](../../../docs/installer/iso-building.md)
+- [vTPM](../../../docs/vtpm/engineering.md)
+- [SDN Engineering](../../../docs/sdn/engineering.md)
 
 ## License
 

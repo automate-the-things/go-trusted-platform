@@ -325,11 +325,7 @@ Gateway-side, in `pkg/sdn/config.go`:
 | `GatewayConfig` | `enabled` | Master switch |
 | `OverlayServiceConfig` | `enabled`, `local-vtep`, `underlay-interface`, `underlay-mtu`, `access-port`, `overlay-asn`, `rr-peers`, `vxlan-port`, `vnis`, `default-vni`, `max-vnis`, `anycast-gateway-mac`, `l3vni`, `verdict-max-age`, `verdict-clock-skew`, `admission-sweep-interval` | EVPN/VXLAN VTEP settings. `overlay-asn` must be a private 2-octet ASN (64512-65534). `vnis` (at least one, at most `max-vnis`) lists each L2VNI (1-16777215) with the access-port VLAN (1-4094) that carries it; no VNI or VLAN may repeat, and `default-vni` must be one of them. A VNI with a `subnet` is routed through the anycast gateway `anycast-gateway-mac`, and `l3vni` turns on symmetric IRB between VTEPs ([In gatewayd](#in-gatewayd)). Start joins every one before the overlay counts as running, and it is healthy only while it carries all of them. The overlay's EVPN speaker is outbound-only: it dials each `rr-peers` entry from `local-vtep` and opens no listener beside the transit speaker on TCP 179, so a `passive` RR peer is refused. Peer policy is RFC 8212 reject-by-default, so an `rr-peers` entry whose `policy.import-route-targets` or `policy.export-route-targets` is empty gets, in that direction, the auto-derived route target of every configured VNI (`overlay-asn:` type 1, domain 0, VNI; RFC 8365 §5.1.2.1) and, with `l3vni`, of the L3VNI, the only route target a Type-5 route carries; an allowlist the operator wrote is kept as written, so it must name the L3VNI's route target itself for Type-5 routes to cross it. `verdict-max-age` (15m) bounds the age of the signed attestation verdict that admits a remote VTEP, `verdict-clock-skew` (30s) how far ahead of the gateway's clock that verdict may be dated, and `admission-sweep-interval` (30s) how often installed VTEPs are re-admitted; half of it bounds the platformd reads behind one sweep or one admission decision. Enabling the overlay beside the firewall, NAT or load balancer is refused ([§5a, In gatewayd](#in-gatewayd)). |
 | (transit) | none | Transit is the environment's x00 zone: its VLAN and subnet come from `sdn.environment` like every zone's, and transit point-to-point links take `/31`s from the `tunnel-p2p` IPAM range ([`../architecture/reference-network.md`](../architecture/reference-network.md)). There is no transit section |
-| `ManagementVPNConfig` | `enabled`, `type` (only `wireguard` is defined), `allow_to` | Administrators reach management endpoints through this tunnel so operator workstations are **never dual-homed onto a data zone**. Gateways should expose it by default. The section is refused today (#558, [`docs/vpn/`](../vpn/)). IPsec in FIPS builds, WireGuard only in non-FIPS builds |
-
-`ManagementVPNConfig.Type` exists for extensibility and has exactly one defined
-value today. Treat an unrecognised value as a configuration error, not as a
-plugin point.
+| `ManagementVPNServiceConfig` | `enabled` and the VPN core's `vpn.Config` inline: `listener`, `data-planes`, `pool`, `lease-ttl`, `renew-window`, `require-person-factor`, `posture-policy`, `allow-to`, `nonce-ttl`, `wireguard`, `masque` | Administrators reach management endpoints through this tunnel so operator workstations are **never dual-homed onto a data zone**. Gateways should expose it by default. An enabled section does not start: `buildManagementVPN` returns `ErrRuntimeMissing` ([`docs/vpn/`](../vpn/)). gatewayd hosts the WireGuard hub only, which FIPS builds do not have |
 
 The proxy's own configuration is `pkg/proxy/config.go` — `Config` with
 `ListenerConfig`, `RouteConfig` and `BackendPoolConfig` collections, validated
@@ -496,7 +492,8 @@ to `Gateway.Apply` (`pkg/sdn/gateway/reconcile.go`).
   not know is `ErrDesiredSectionUnsupported`, a malformed document is
   `ErrDesiredConfigMalformed`, a bad address is `ErrDesiredConfigInvalid` —
   refused before any section is touched, never narrowed silently.
-- **NAT is per uplink when `uplinks:` is set (#586).** `firewall.NATConfig`
+- **The NAT service supports one pool per uplink; gatewayd does not wire it.**
+  `firewall.NATConfig`
   validates a `natPlan` (pools as inclusive IPv4 ranges with a port range,
   destination prefixes per uplink, exactly one default, statics bound to a
   named or the default uplink; `ErrInvalidNATUplink` / `ErrInvalidStaticNAT`
@@ -504,11 +501,11 @@ to `Gateway.Apply` (`pkg/sdn/gateway/reconcile.go`).
   loaded at the table-20 divert; statics and hairpin are compiled per entry;
   `NATHealth.Uplinks` reports the pools and static counts, and its
   `PoolExhaustion` is always false because OVS has no per-pool counter (see
-  `docs/sdn/firewall/architecture.md` §Table 25). The gateway-side
-  `NATConfig.Uplinks`/`Static` YAML fields exist; `natServiceHandler`'s
-  `natDeps()` maps them into `firewall.NATConfig` — that mapping lands with
-  the `backedServiceHandler` rewrite (#568), so until then the YAML fields
-  validate but only the single-address path is wired.
+  `docs/sdn/firewall/architecture.md` §Table 25). The gateway's
+  `nat.uplinks` and `nat.static` YAML fields validate, but `buildNAT`
+  (`pkg/sdn/gateway/handlers.go`) does not pass them on, so gatewayd runs the
+  single-address path and a section without `external-ip` fails at start with
+  `ErrInvalidExternalIP`.
 - **Apply is declarative and idempotent.** `version` is the control
   plane's revision; when it is empty the gateway derives one from the
   content (`ContentVersion`), so an unchanged document is a no-op and a
@@ -886,12 +883,10 @@ to `fhrp.NewRawTransport()` and `fhrp.NewNetlinkProgrammer()`. It runs in the
 The service is healthy while started with no group's last actuation failed.
 Stateless NAT failover is tracked in #596; conntrack/NAT state sync is #710.
 
-### The process model — `pkg/sdn/gateway/process` (#557)
+### The process model — `pkg/sdn/gateway/process`
 
-> This section describes the code today, where `gatewayd serve` is the
-> supervisor. The target is [supervisor.md](supervisor.md) (#1191): one process per service under `platformd` as the single supervisor.
-> It supersedes #557's open questions about the supervisor (systemd template
-> units).
+`gatewayd serve` is the supervisor. [supervisor.md](supervisor.md) describes the
+model.
 
 | Type | What it is |
 |---|---|
@@ -1997,7 +1992,7 @@ uid or a pid a later process could hold. The supervisor registers each
 child's peers with `SetPeers` before its first `Status` and again whenever a
 child is launched or reaped. Linux 6.9 or later (pidfs) is required; on an
 older kernel `ExecLauncher` fails every launch. The paragraph below is uid
-mode, which `GatewayServicesService` keeps until platformd is the supervisor.
+mode, which `GatewayServicesService` uses.
 
 Authentication is `SO_PEERCRED` and nothing else, through
 `pkg/util/peercred` (moved there from `pkg/api/grpc` so both platformd's Unix
@@ -2385,7 +2380,7 @@ generation of the `OverlayCookie` owner (`0xF1BE000500000000`): the owner in
 the high 32 bits, a generation drawn on each `Start` in the low 32. A
 relaunch installs its generation over the flows its predecessor left and
 sweeps the older generations later (see [The process
-model](#the-process-model--pkgsdngatewayprocess-557)); `Stop` removes every
+model](#the-process-model--pkgsdngatewayprocess)); `Stop` removes every
 generation with one owner-masked delete.
 
 #### Decap authorisation
@@ -2925,7 +2920,7 @@ was recorded reads that failure, not an earlier pass, on its first admission.
 #### Overlay IPsec in gatewayd
 
 `gateway.overlay.ipsec` is the `ipsec.Config` platformd's
-`sdn.overlay.ipsec` takes ([configuration](../sdn/overlay/configuration.md#ipsec)),
+`sdn.overlay.ipsec` takes ([configuration](../sdn/overlay/configuration.md#overlay-ipsec-sdnoverlayipsec)),
 and with `enabled: true` gatewayd runs the same `pkg/sdn/ipsec` service
 (`ipsec.NewEVPNService`, built through `GatewayRuntime.OverlayIPsec`): every
 packet between this VTEP and another rides a transport-mode ESP SA, behind the

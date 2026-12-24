@@ -259,11 +259,6 @@ See [resolution.md](resolution.md).
 code reads it: the `pkg/dns/attestation` package is not wired into any route.
 Setting it has no effect.
 
-## Planned
-
-DNS-over-TLS and DNS-over-HTTPS have no configuration yet; their proposed keys
-are in [dot-doh.md](dot-doh.md).
-
 ## See Also
 
 - [Zones](zones.md) · [Records](records.md) · [Resolution](resolution.md)

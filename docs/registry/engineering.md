@@ -10,13 +10,9 @@
 
 ## 1. Exported surface
 
-Every identifier below was grepped in this repository before it was written
-down. Where a previous document named something that does not exist, the
-correction is noted inline.
-
 ### The interface
 
-`pkg/registry/registry.go:31` — `TrustedRegistry`:
+`pkg/registry/registry.go` — `TrustedRegistry`:
 
 ```go
 type TrustedRegistry interface {
@@ -27,24 +23,17 @@ type TrustedRegistry interface {
 	VerifyClient(ctx context.Context, attestation *AttestationEvidence) error
 	EncryptImage(ctx context.Context, ref string, keyID string) error
 	DecryptImage(ctx context.Context, ref string) (*Image, error)
+	Close() error
 }
 ```
 
-> **Correction.** An earlier draft of `architecture.md` gave
-> `List(ctx, opts ListOptions) ([]ImageManifest, error)` and passed `image
-> Image` by value. Both are wrong: the option type is **`RegistryListOptions`**,
-> not `ListOptions` (which is a different type belonging to other packages), and
-> images cross the boundary as **pointers**. An agent that built against the old
-> signature would not compile.
+`*Registry` (`pkg/registry/registry.go`) is the single implementation. Its session
+methods are not part of the interface:
 
-`*Registry` (`pkg/registry/registry.go`) is the single implementation and adds
-three methods beyond the interface:
-
-| Method | Line | Purpose |
-|---|---|---|
-| `Close() error` | `registry.go:758` | Releases storage and KMS handles |
-| `GetSession(clientID string) (*RegistrySessionView, bool)` | `registry.go:796` | Read-only view of a cached attestation session |
-| `InvalidateSession(clientID string)` | `registry.go:812` | Forces the next request from that client to re-attest |
+| Method | Purpose |
+|---|---|
+| `GetSession(clientID string) (*RegistrySessionView, bool)` | Read-only view of a cached attestation session |
+| `InvalidateSession(clientID string)` | Forces the next request from that client to re-attest |
 
 `GetSession` returns a **`*RegistrySessionView`**, not the `*RegistrySession`
 the session manager holds. The view exists so callers cannot mutate live
@@ -60,7 +49,7 @@ session state; do not widen it to return the session itself.
 | `NewImageEncryptor(kms KMSClient, opts ...EncryptorOption) (*ImageEncryptor, error)` | `encryption.go` | Per-layer DEK envelope encryption |
 | `NewQuicBaaSStorage(client QuicBaaSStorageClient, opts ...StorageOption) (*QuicBaaSStorage, error)` | `storage.go` | The production blob backend |
 | `NewFileStorageClient(root string) (*FileStorageClient, error)` | `file_storage.go` | Local filesystem backend for development and tests |
-| `NewLocalKMSClient(root string) (*LocalKMSClient, error)` | `local_kms.go` | Single-node KMS for layer encryption only, in tests. **Not wired by the daemon**, which holds no registry key on disk (row `registry`) |
+| `NewLocalKMSClient(root string) (*LocalKMSClient, error)` | `local_kms.go` | Single-node KMS for layer encryption only, in tests. **Not wired by the daemon**, which holds no registry key on disk |
 | `NewSDKSigner(keys SDKKeyReader, crypto SDKSignClient) (*SDKSigner, error)` | `sdk_signer.go` | Manifest signer on the SDK KMS (`Security().KMS()`, `Security().Crypto()`); never creates a key |
 | `NewGRPCAdapter(r *Registry) *GRPCAdapter` | `grpc_adapter.go` | Bridges `*Registry` to the generated `RegistryService` server |
 
@@ -189,7 +178,8 @@ deny.
 codes; REST maps them to the structured error envelope in
 `pkg/webservice/v1/response`. A registry service that is not wired into the
 daemon returns **HTTP 503 with a structured "not configured" envelope** on
-every route — that is deliberate (`pkg/webservice/v1/rest/registry/router.go:44`),
+every route — that is deliberate (`requireService` in `computeImagesRoutes`,
+`pkg/webservice/v1/router.go`),
 so an operator can tell "disabled" from "broken". MCP tools return
 `ErrRegistryNotConfigured` for the same case rather than "unknown tool".
 
@@ -197,7 +187,7 @@ so an operator can tell "disabled" from "broken". MCP tools return
 
 ## 4. Configuration
 
-`RegistryConfig` (`pkg/registry/config.go:22`). YAML keys are the struct tags;
+`RegistryConfig` (`pkg/registry/config.go`). YAML keys are the struct tags;
 they are the contract, not the Go field names.
 
 | Key | Type | Meaning |
@@ -234,68 +224,29 @@ they are the contract, not the Go field names.
 `FileStorageClient` and `LocalKMSClient` are not a supported production
 *configuration* and must not be documented as one.
 
-### FIPS: both AES-GCM call sites, and an envelope that never shipped (#209)
+### FIPS: AES-GCM framing
 
-`pkg/registry` seals bytes in two places. `cipher.NewGCM` — the explicit-nonce
-constructor — is refused outright under `GODEBUG=fips140=only`, so both moved to
-`cipher.NewGCMWithRandomNonce`, which generates the nonce itself and carries it
-inside the ciphertext. Both now produce the same framing:
+`encryptContent`/`decryptContent` (`encryption.go`) and
+`LocalKMSClient.Encrypt`/`Decrypt` (`local_kms.go`) hold no cipher of their own.
+They call `Seal` and `Open` of `pkg/crypto/aesgcm`, which work under
+`GODEBUG=fips140=only`. Both write the same framing:
 
 ```
 nonce (12) || ciphertext || tag (16)
 ```
 
-| site | before | after |
-|---|---|---|
-| `local_kms.go` `Encrypt`/`Decrypt` | `nonce \|\| ciphertext \|\| tag`, assembled by hand | identical bytes, assembled by the cipher |
-| `encryption.go` `encryptContent`/`decryptContent` | nonce in a separate `nonce` field of the envelope | nonce inside the ciphertext; envelope **v2** |
+`registry.NonceSize` and `TagSize` are the package's constants. A blob shorter
+than nonce + tag is refused with `aesgcm.ErrCiphertextTooShort` (inside
+`ErrDecryptionFailed` on the layer path) before any decryption is attempted.
+`TestLocalKMS_WireFormatUnchanged` holds the framing to a checked-in vector.
 
-`LocalKMSClient` already prepended a 12-byte nonce, which is exactly what
-`NewGCMWithRandomNonce` emits, so **the swap changed no stored bytes**. That is
-asserted by a checked-in vector in `TestLocalKMS_WireFormatUnchanged` rather
-than argued from the standard library's documentation — the vector is a literal
-because recomputing it would need the very API a FIPS build refuses, which would
-have forced the test to skip in exactly the build whose compatibility it exists
-to prove.
+`encryptedLayerEnvelopeVersion` is `2`. `decodeEncryptedLayer` refuses any other
+version by name (`TestDecodeEncryptedLayer_RejectsRetiredVersion`).
 
-**Both sites call `pkg/crypto/aesgcm` since #248.** `encryptContent`,
-`decryptContent` and `LocalKMSClient.Encrypt`/`Decrypt` hold no cipher of their
-own: they call `aesgcm.Seal`/`Open`, which produce the same framing, so no stored
-byte changed — `TestLocalKMS_WireFormatUnchanged` now opens its pre-#209 vector
-through `aesgcm.Open`. `registry.NonceSize` and `TagSize` are the package's
-constants. A blob shorter than nonce + tag is refused with
-`aesgcm.ErrCiphertextTooShort` (inside `ErrDecryptionFailed` on the layer path)
-before any decryption is attempted.
-
-**The envelope changed format, and there is deliberately no migration.** The
-nonce field is gone and `encryptedLayerEnvelopeVersion` is `2`; there is no v1
-decoder and no refusal path beyond the version check that already existed.
-
-**No registry had been deployed when the format changed**, so no v1 envelope
-has ever existed outside a test. "A FIPS build cannot read v1" is therefore not a compatibility
-risk that was accepted — it is a property of a format that never shipped.
-
-The version was bumped rather than v1 being redefined in place, for one
-concrete reason: `decodeEncryptedLayer` already rejected unknown versions, so
-the bump cost one constant and added **no new branch**. Had v1 kept its number,
-a v1 blob meeting the v2 reader would have had its first 12 bytes of ciphertext
-mistaken for a nonce and surfaced as a decryption failure — which reads as key
-trouble or corruption. It now names the version instead.
-`TestDecodeEncryptedLayer_RejectsRetiredVersion` pins that, and is a diagnosis
-path rather than a migration.
-
-**The daemon no longer reaches it (row `registry`).** `LocalKMSClient` was
-wired by `pkg/daemon/commands/registry_init.go`, with keys under
-`<PlatformDir>/registry/keys`. The daemon now wires no `LocalKMSClient` and no
-encryptor, so it keeps no registry key on disk; a push or pull that asks the
-registry to encrypt or decrypt is refused with `ErrEncryptionNotConfigured`.
-Layer keys live only in go-xkms, and images arrive encrypted in the ocicrypt
-encrypted-layer format.
-
-When the daemon still wired it, a defect in `LocalKMSClient` was one an
-operator could hit, not a test-only concern — #209 found its AES-GCM broken under
-`GODEBUG=fips140=only` with **no test covering it at all**, so the FIPS nightly
-showed five red packages while this one failed silently.
+The daemon wires no `LocalKMSClient` and no encryptor, so it keeps no registry
+key on disk; a push or pull that asks the registry to encrypt or decrypt is
+refused with `ErrEncryptionNotConfigured`. Layer keys live only in go-xkms, and
+images arrive encrypted in the ocicrypt encrypted-layer format.
 
 ---
 
@@ -319,13 +270,6 @@ showed five red packages while this one failed silently.
 | Unit | `pkg/registry/*_test.go` | Digest handling, envelope encryption, session expiry, error mapping |
 | Integration | `test/integration/registry/` | End-to-end push/pull against a running daemon |
 | Transport parity | see [api.md](api.md) | REST, gRPC, MCP, Unix, embedded |
-
-**Known gap — record, do not paper over.** This repository has **no
-`CommandDefinition` type**, so the parity
-requirement in `conventions/feature-docs.md` §4 — every `cli.md` verb has a
-`CommandDefinition` in the integration parity suite — is **unmet repo-wide**,
-not only here. It is listed as an owner question in the migration report rather
-than silently satisfied.
 
 Fault-injection seams are the three interfaces in §1: substitute `Attestor` to
 force `ErrAttestationFailed`, `KMSClient` to force `ErrKeyUnwrapFailed`, and the
@@ -352,5 +296,4 @@ storage client to force `ErrBlobNotFound` and `ErrOperationTimeout`.
 - [api.md](api.md) — the capability × transport matrix
 - [cli.md](cli.md) — `platformctl registry`
 - [user.md](user.md) — task-oriented usage
-- The pre-migration configuration.md is deleted; §4 holds the configuration
-  reference
+- §4 holds the configuration reference

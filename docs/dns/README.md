@@ -218,7 +218,7 @@ The DNS subsystem supports dynamic macro expansion in zone configurations:
 | [DNSSEC Rollover](dnssec-rollover.md) | Key rollover: not implemented; what the code does with zone keys |
 | [DANE/TLSA](dane.md) | DANE certificate pinning and TLSA records |
 | [Dynamic DNS](dynamic-dns.md) | RFC 2136 UPDATE: not implemented; how records change today |
-| [DoT/DoH](dot-doh.md) | DNS over TLS/HTTPS (planned) |
+| [DoT/DoH](dot-doh.md) | DNS over TLS/HTTPS: not implemented |
 | [Zone Transfer](zone-transfer.md) | Outbound AXFR to TSIG-authenticated secondaries |
 | [ACME Integration](acme-integration.md) | DNS-01 challenge support |
 | [Configuration](configuration.md) | Complete configuration reference |
@@ -272,8 +272,8 @@ The DNS subsystem supports dynamic macro expansion in zone configurations:
 | CAA Records | Implemented | Certificate Authority Authorization |
 | Zone Transfer (AXFR) | Implemented | Outbound AXFR to TSIG-authenticated secondaries; IXFR is answered as a full AXFR ([zone-transfer.md](zone-transfer.md)) |
 | Response Rate Limiting | Not implemented | |
-| DNS-over-TLS | Planned | Encrypted DNS transport ([spec](dot-doh.md)) |
-| DNS-over-HTTPS | Planned | DoH endpoint support ([spec](dot-doh.md)) |
+| DNS-over-TLS | Not implemented | No DoT listener ([dot-doh.md](dot-doh.md)) |
+| DNS-over-HTTPS | Not implemented | No DoH endpoint ([dot-doh.md](dot-doh.md)) |
 
 ## See Also
 

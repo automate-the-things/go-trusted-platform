@@ -460,7 +460,7 @@ is the only LDevID verb.
 
 | Capability | Reach it with |
 |---|---|
-| Quote the physical TPM | **No CLI verb anywhere.** There is no `platformctl attestation` group; the only attest verb is `platformctl container attest`, which quotes a container's measurement ([`docs/attestation/cli.md`](../attestation/cli.md) §1). Direct quoting is gRPC `Quote`, REST `POST /api/v1/tpm/quote`, QUIC `0x0F`, MCP `platform_tpm_quote` — over TLS only, bound to the connection ([api.md](api.md) §5) |
+| Quote the physical TPM | **No CLI verb anywhere.** `platformctl attestation` reads the control plane's stored reports, verdicts and manifests and never quotes a device; `platformctl container attest` quotes a container's measurement ([`docs/attestation/cli.md`](../attestation/cli.md) §1). Direct quoting is gRPC `Quote`, REST `POST /api/v1/tpm/quote`, QUIC `0x0F`, MCP `platform_tpm_quote` — over TLS only, bound to the connection ([api.md](api.md) §5) |
 | Verify a quote | gRPC `VerifyQuote`, REST `POST /api/v1/tpm/quote/verify`, QUIC `0x10`, MCP `platform_tpm_verify_quote` |
 | Read or extend physical PCRs | Read: gRPC `GetPCRs`, REST `GET`/`POST /api/v1/tpm/pcrs`. Extend: gRPC `ExtendPCR`, REST `POST /api/v1/tpm/pcrs/extend`, QUIC `0x12`, MCP `platform_tpm_pcr_extend` |
 | Attestation key (AK/IAK) create, get on the *TPMService* surface (delete is refused, [api.md](api.md) §8) | gRPC `CreateAK`/`GetAK`/`DeleteAK`, REST `/api/v1/tpm/ak`, QUIC `0x0C`–`0x0E` (named IAK), MCP `platform_tpm_iak*` |

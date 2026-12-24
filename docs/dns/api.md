@@ -58,7 +58,7 @@ MCP: **two parallel tool families** — see §3.
 
 (†) The daemon serves the opcode on its flat wire (`pkg/api/daemon/quic_dns.go`),
 but the SDK QUIC adapter does not map `GetZone` or `UpdateRecord`
-(`sdk/go/transport/quic/adapter.go:879-886`), so an SDK or `platformctl` call
+(`sdk/go/transport/quic/adapter.go`), so an SDK or `platformctl` call
 over QUIC fails. The same is true of get record, which has no SDK method at all.
 
 Three shapes stand out:
@@ -206,7 +206,7 @@ positions described above are unchanged. See
 | `0x02` | `StatusNotFound` | 404 | Unknown zone or record |
 | `0x03` | `StatusUnauthorized` | 401 | Token invalid |
 | `0x04` | `StatusInternalError` | 500 | Resolver or key-store failure |
-| `0x06` | `StatusAlreadyExists` | — | Not answered by any DNS call: create zone saves over an existing zone on every transport (`dns_grpc_service.go:60`, `service.go:1145`), and `Register` maps `ErrZoneAlreadyExists` to gRPC `INTERNAL` / REST 500 (`dns_grpc_service.go:521`) |
+| `0x06` | `StatusAlreadyExists` | 409 | `Register` of a taken name: `ErrZoneAlreadyExists` is gRPC `ALREADY_EXISTS` and REST 409 (`registerStatus`, `pkg/api/daemon/dns_grpc_service.go`). QUIC has no register opcode, so no QUIC call answers `0x06`. Create zone saves over an existing zone on every transport |
 | `0x07` | `StatusPermissionDenied` | 403 | Missing `dns:*` scope |
 | `0x09` | `StatusInvalidArgument` | 400 | `ErrRecordTypeNotSupported`, `ErrInvalidResolverAddress`, `ErrInvalidResolverPort` |
 | `0x0A` | `StatusUnavailable` | 503 | No DNS backend: the daemon has no `dns:` section |
@@ -215,7 +215,7 @@ With no backend, every DNS call answers the not-configured error before it
 reads its input, so an empty request is `Unavailable`, not `InvalidArgument`.
 gRPC, Unix and embedded answer `Unavailable` with an `ErrorInfo` reason
 `SERVICE_NOT_CONFIGURED`, metadata `service=dns` (`ErrDNSServiceNotAvailable`,
-`pkg/api/daemon/errors.go`); REST answers 503 with code
+`pkg/api/daemon/errors.go`); REST answers 503 with `reason`
 `SERVICE_NOT_CONFIGURED`; QUIC answers `0x0A`; MCP answers `Unavailable`.
 
 Records are checked the same way on every transport before the zone changes

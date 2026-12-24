@@ -21,7 +21,9 @@ credential as flags.
 ## 2. `platformctl provision fetch-config`
 
 Fetch this device's platform configuration from a provisioning server. Used
-during ISO boot by `autoinstall.sh`.
+by hand or by an unattended script. `autoinstall.sh` does not call it. Its limits
+against a default server are in
+[the provisioning CLI](../provisioning/cli.md).
 
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
@@ -50,18 +52,18 @@ platformctl provision fetch-config \
 | `1` | Error — including a refused EAB credential |
 | `2` | Server returned `pending`: the device waits for approval, run `provision interactive` |
 
-Exit code `2` is the contract with `autoinstall.sh`. Do not treat it as failure.
+Exit code `2` is not a failure: the server has the request and waits for approval.
 
 **`--eab-hmac` is a secret on the command line.** It appears in the process
-table and, on an interactive shell, in history. It is acceptable inside an
-installer's non-interactive boot script; it is not acceptable typed by hand on a
+table and, on an interactive shell, in history. It is acceptable inside a
+non-interactive script; it is not acceptable typed by hand on a
 shared machine.
 
 ---
 
 ## 3. `platformctl provision interactive`
 
-QR-code-driven provisioning for a device the server has not yet approved. Run
+Browser-approved provisioning for a device the server has not yet approved. Run
 after `fetch-config` exits `2`.
 
 Same flags as `fetch-config`, with the same defaults and all required, plus:
