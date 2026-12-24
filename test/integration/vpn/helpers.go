@@ -34,12 +34,15 @@ func platformCTLPath() string {
 	return "platformctl"
 }
 
+// noControlPlaneMarker is the message of a node that runs no vpn control plane.
+const noControlPlaneMarker = "vpn control plane is not configured"
+
 // notConfiguredMarkers are the substrings every transport surfaces when the
 // devcontainer's platformd has no vpn control plane. The suite treats that as
 // a valid contract outcome only when every operation reports it — a node that
 // fails closed on some calls and answers others is a regression.
 var notConfiguredMarkers = []string{
-	"vpn control plane is not configured",
+	noControlPlaneMarker,
 	"service not available: vpn",
 	"quic service unavailable: vpn",
 	"unavailable",
@@ -67,6 +70,11 @@ var invalidMarkers = []string{
 
 // IsNotConfigured reports whether err is the "no vpn control plane" surface.
 func IsNotConfigured(err error) bool { return matches(err, notConfiguredMarkers) }
+
+// IsNoControlPlane reports whether err says the node runs no vpn control
+// plane. Unlike IsNotConfigured it does not match a bare "unavailable", which a
+// configured node answers when its store or policy engine fails.
+func IsNoControlPlane(err error) bool { return matches(err, []string{noControlPlaneMarker}) }
 
 // IsNotFound reports whether err is the unknown-peer or unknown-policy surface.
 func IsNotFound(err error) bool { return matches(err, notFoundMarkers) }
