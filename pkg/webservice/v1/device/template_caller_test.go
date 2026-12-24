@@ -1,0 +1,85 @@
+package device
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gorilla/mux"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+)
+
+// TestTemplateHandler_CreateProfileFromTemplate_CallerTenant verifies the REST
+// answers to a caller of another tenant, and that no reply holds the BMC
+// password. The REST body names no destination tenant.
+func TestTemplateHandler_CreateProfileFromTemplate_CallerTenant(t *testing.T) {
+	const (
+		own      = "tenant-a"
+		other    = "tenant-b"
+		system   = "tenant-system"
+		password = "bmc-test-value"
+	)
+	tests := map[string]struct {
+		caller         string
+		templateTenant string
+		want           int
+	}{
+		"own template":              {own, own, http.StatusCreated},
+		"another tenant's template": {own, other, http.StatusNotFound},
+		"system tenant":             {system, own, http.StatusCreated},
+		"token without a tenant":    {"", "", http.StatusNotFound},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			h, templates, profiles := newServiceTemplateHandler(t)
+			WithTemplateCaller(SessionTemplateCaller(system))(h)
+			ctx := context.Background()
+			require.NoError(t, templates.Save(ctx, &entities.DeviceTemplate{
+				ID: 7301, TenantID: tt.templateTenant, Name: "bare-metal", Role: entities.DeviceRoleWorker,
+				BMC: &entities.BMCConfig{
+					Address: "bmc.example.com", Port: 443, Username: "operator", Password: password,
+					Protocol: entities.BMCProtocolRedfish,
+				},
+			}))
+
+			req := httptest.NewRequest(http.MethodPost, "/t/7301/create-profile",
+				strings.NewReader(`{"overrides":{"name":"node-01"}}`))
+			req = req.WithContext(webiam.SetAuthorizedContext(req.Context(),
+				&platformtoken.AuthorizedContext{TenantID: tt.caller}))
+			router := mux.NewRouter()
+			router.HandleFunc("/t/{id}/create-profile", h.CreateProfileFromTemplate)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, tt.want, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), password)
+			count, err := profiles.Count(ctx)
+			require.NoError(t, err)
+			if tt.want != http.StatusCreated {
+				assert.Zero(t, count, "a refused create stores nothing")
+				return
+			}
+			assert.Equal(t, 1, count)
+		})
+	}
+}
+
+// TestHandleServiceErr_ForeignTenantIs403 verifies a refused destination
+// tenant is a permission error, not a server fault.
+func TestHandleServiceErr_ForeignTenantIs403(t *testing.T) {
+	rec := httptest.NewRecorder()
+	handleServiceErr(response.NewResponseWriter(logging.DefaultLogger(), nil), rec,
+		httptest.NewRequest(http.MethodPost, "/", nil), tenant.ErrTenantForbidden{Requested: "tenant-b"})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
