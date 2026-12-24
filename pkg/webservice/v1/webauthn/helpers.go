@@ -176,7 +176,9 @@ func (h *WebAuthnRestHandler) writeInvitationStatusError(w http.ResponseWriter, 
 	}
 }
 
-// writeRegistrationError maps tenant orchestration errors to HTTP codes.
+// writeRegistrationError maps tenant orchestration errors to HTTP codes. A
+// registration of the same email still running, invited or not, is a
+// retryable 409.
 func (h *WebAuthnRestHandler) writeRegistrationError(w http.ResponseWriter, r *http.Request, err error) {
 	switch err.(type) {
 	case service.ErrUserAlreadyExists,

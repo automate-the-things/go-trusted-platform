@@ -108,6 +108,20 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 			},
 		},
 		{
+			name: "a self-registration of an email already being registered is a 409",
+			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, _ uint64, userID uint64) {
+				h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)
+				h.tenants.On("RegisterNewUser", mock.Anything, mock.Anything).Return(nil, inProgressErr)
+				h.writer.On("Write", w, req, http.StatusConflict, mock.MatchedBy(func(resp restwire.WebServiceResponse) bool {
+					return resp.Code == http.StatusConflict && resp.Error == inProgressErr.Error() && !resp.Success
+				})).Return()
+			},
+			verify: func(t *testing.T, h *harness) {
+				h.regs.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything, mock.Anything)
+				h.tenants.AssertNotCalled(t, "IssueToken", mock.Anything, mock.Anything)
+			},
+		},
+		{
 			name:            "invited user carries the verified credential ID into the redemption",
 			invitationToken: "inv-964",
 			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, _ uint64, userID uint64) {

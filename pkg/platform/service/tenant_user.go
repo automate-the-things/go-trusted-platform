@@ -942,7 +942,9 @@ func (e ErrInvitationRequired) Error() string {
 
 // ErrInvitationRedemptionInProgress is returned when another registration or
 // invitation redemption of the same email is still running; the caller may
-// retry once it finishes.
+// retry once it finishes. The conflict is on the email, not the invitation:
+// two self-registrations, or two invitations for one email, conflict too,
+// since each writes the same email-derived user (#3770).
 type ErrInvitationRedemptionInProgress struct {
 	Email string
 }
