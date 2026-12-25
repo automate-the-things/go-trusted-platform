@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -957,10 +958,16 @@ func stripVersionConstraint(dep string) string {
 	return dep
 }
 
-// resolveAllDependencies resolves all dependencies for the given packages.
+// resolveAllDependencies resolves all dependencies for the given packages. It
+// returns the names of the packages themselves, never a name one provides, so
+// what is downloaded is exactly what was resolved.
 func (b *PreFetchBuilder) resolveAllDependencies(packages []string) ([]string, error) {
 	resolved := make(map[string]bool)
 	visited := make(map[string]bool)
+	requested := make(map[string]bool, len(packages))
+	for _, name := range packages {
+		requested[name] = true
+	}
 
 	var resolve func(pkgName string) error
 	resolve = func(pkgName string) error {
@@ -975,7 +982,7 @@ func (b *PreFetchBuilder) resolveAllDependencies(packages []string) ([]string, e
 		visited[pkgName] = true
 
 		// Find package in index
-		pkg := b.findPackage(pkgName)
+		pkg := b.findProvider(pkgName, requested)
 		if pkg == nil {
 			b.logger.Warn("[PREFETCH] Package not found in index, skipping",
 				"package", pkgName)
@@ -989,7 +996,7 @@ func (b *PreFetchBuilder) resolveAllDependencies(packages []string) ([]string, e
 			}
 		}
 
-		resolved[pkgName] = true
+		resolved[pkg.Name] = true
 		return nil
 	}
 
@@ -1012,21 +1019,34 @@ func (b *PreFetchBuilder) resolveAllDependencies(packages []string) ([]string, e
 
 // findPackage finds a package by name, checking direct name and provides.
 func (b *PreFetchBuilder) findPackage(name string) *apkPackageEntry {
-	// Direct lookup
+	return b.findProvider(name, nil)
+}
+
+// findProvider finds the package of that name, or else one that provides it:
+// a requested package first, then the first by name, so that two builds from
+// one index carry the same packages.
+func (b *PreFetchBuilder) findProvider(name string, requested map[string]bool) *apkPackageEntry {
 	if pkg, ok := b.packageIndex[name]; ok {
 		return pkg
 	}
 
-	// Check provides
+	var best *apkPackageEntry
 	for _, pkg := range b.packageIndex {
-		for _, provides := range pkg.Provides {
-			if provides == name {
-				return pkg
+		if !slices.Contains(pkg.Provides, name) {
+			continue
+		}
+		switch {
+		case best == nil:
+			best = pkg
+		case requested[pkg.Name] != requested[best.Name]:
+			if requested[pkg.Name] {
+				best = pkg
 			}
+		case pkg.Name < best.Name:
+			best = pkg
 		}
 	}
-
-	return nil
+	return best
 }
 
 // downloadPackages downloads all packages to the specified directory.
