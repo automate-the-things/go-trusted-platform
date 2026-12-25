@@ -83,7 +83,11 @@ func serviceStatusToString(rawStatus int32) string {
 
 // RESTServer wraps the http.Server with daemon-specific functionality
 type RESTServer struct {
+	// lifecycleMu guards server and listener: Start replaces both, and holds
+	// it throughout, so a Stop during a Start stops the server Start made.
+	lifecycleMu           sync.Mutex
 	server                *http.Server
+	listener              net.Listener
 	router                *mux.Router
 	service               *Service
 	logger                *slog.Logger
@@ -148,6 +152,9 @@ func NewRESTServer(config *Config, service *Service, logger *slog.Logger) (*REST
 
 // Start starts the REST server
 func (s *RESTServer) Start() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	if s.running.Load() {
 		return ErrRESTServerAlreadyRunning{}
 	}
@@ -194,8 +201,6 @@ func (s *RESTServer) Start() error {
 			s.logger.Info("REST server mTLS enabled", "addr", s.config.RESTListenAddr)
 		}
 
-		s.server.TLSConfig = tlsConfig
-
 		// Bind synchronously so listener failures (address in use, bad
 		// address) surface as the typed startup error instead of being
 		// logged from a goroutine after Start has already reported
@@ -207,11 +212,25 @@ func (s *RESTServer) Start() error {
 			return ErrRESTServerStartFailed{Reason: "failed to bind " + s.config.RESTListenAddr + ": " + lnErr.Error()}
 		}
 
+		// An http.Server never serves again after Shutdown, so a Start that
+		// follows a Stop or a rolled-back daemon start needs a new one.
+		server := &http.Server{
+			Addr:           s.server.Addr,
+			Handler:        s.server.Handler,
+			TLSConfig:      tlsConfig,
+			ReadTimeout:    s.server.ReadTimeout,
+			WriteTimeout:   s.server.WriteTimeout,
+			IdleTimeout:    s.server.IdleTimeout,
+			MaxHeaderBytes: s.server.MaxHeaderBytes,
+		}
+		s.server = server
+		s.listener = listener
+
 		s.logger.Info("REST server starting with TLS", "addr", s.config.RESTListenAddr)
 		go func() {
-			if err := s.server.ServeTLS(listener, "", ""); err != nil && err != http.ErrServerClosed {
+			if err := server.ServeTLS(listener, "", ""); err != nil && err != http.ErrServerClosed {
 				s.logger.Error("REST server error", "error", err)
-				s.running.Store(false)
+				s.markStopped(server)
 			}
 		}()
 	} else {
@@ -230,34 +249,65 @@ func (s *RESTServer) Start() error {
 
 // Stop gracefully stops the REST server
 func (s *RESTServer) Stop(ctx context.Context) error {
-	if !s.running.Load() {
-		return ErrRESTServerNotRunning{}
+	server, err := s.runningServer()
+	if err != nil {
+		return err
 	}
 
 	s.logger.Info("Stopping REST server...")
-	if err := s.server.Shutdown(ctx); err != nil {
+	if err := server.Shutdown(ctx); err != nil {
 		s.logger.Error("REST server shutdown error", "error", err)
 		return ErrRESTServerStopFailed{Reason: err.Error()}
 	}
 
-	s.running.Store(false)
+	s.markStopped(server)
 	s.logger.Info("REST server stopped")
 	return nil
 }
 
 // ForceStop immediately stops the REST server
 func (s *RESTServer) ForceStop() error {
-	if !s.running.Load() {
-		return ErrRESTServerNotRunning{}
+	server, err := s.runningServer()
+	if err != nil {
+		return err
 	}
 
 	s.logger.Info("Force stopping REST server...")
-	if err := s.server.Close(); err != nil {
+	if err := server.Close(); err != nil {
 		return ErrRESTServerStopFailed{Reason: err.Error()}
 	}
 
-	s.running.Store(false)
+	s.markStopped(server)
 	return nil
+}
+
+// runningServer returns the http.Server of the current run. It waits for a
+// Start in flight. The lock is not held while the server drains, so ForceStop
+// can end a Stop that waits for its connections.
+func (s *RESTServer) runningServer() (*http.Server, error) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if !s.running.Load() {
+		return nil, ErrRESTServerNotRunning{}
+	}
+	return s.server, nil
+}
+
+// markStopped records that server no longer serves, unless a later Start
+// already replaced it. It closes the listener too: a server stopped before
+// its goroutine reached Serve does not know the listener, and the address
+// must be free for the next Start.
+func (s *RESTServer) markStopped(server *http.Server) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.server != server {
+		return
+	}
+	if s.listener != nil {
+		_ = s.listener.Close()
+		s.listener = nil
+	}
+	s.running.Store(false)
 }
 
 // IsRunning returns whether the REST server is running
