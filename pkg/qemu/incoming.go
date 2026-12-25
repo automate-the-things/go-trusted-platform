@@ -14,6 +14,7 @@
 package qemu
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -83,12 +84,12 @@ func (vm *VM) StartIncoming(ctx context.Context, tlsCredsDir string) (credsID st
 	cmd.Args = append(cmd.Args, "-incoming", "defer")
 
 	vm.cmd = cmd
-	vm.stdoutBuf.Reset()
-	vm.stderrBuf.Reset()
+	vm.stdoutBuf = new(bytes.Buffer)
+	vm.stderrBuf = new(bytes.Buffer)
 	// The receiver is always non-interactive; capture stdout/stderr for error
 	// reporting rather than binding the parent TTY.
-	vm.cmd.Stdout = &vm.stdoutBuf
-	vm.cmd.Stderr = &vm.stderrBuf
+	vm.cmd.Stdout = vm.stdoutBuf
+	vm.cmd.Stderr = vm.stderrBuf
 
 	vm.logger.Infof("Starting migration receiver (incoming defer, tls=%t)", tlsCredsDir != "")
 

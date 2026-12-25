@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -366,9 +367,13 @@ func (sm *SnapshotManager) parseSnapshotList(resp []byte) ([]SnapshotInfo, error
 // parseSnapshotLine parses a single line of snapshot info output.
 // Format: ID TAG VM_SIZE DATE TIME VM_CLOCK
 // Example: 1 snap1 256M 2024-01-15 10:30:00 00:05:30.123456789
+// QEMU also prints the size as two words: 1 snap1 256 MiB 2024-01-15 ...
 func (sm *SnapshotManager) parseSnapshotLine(line string) (SnapshotInfo, error) {
 	// Split on whitespace, but handle the date/time fields specially
 	fields := strings.Fields(line)
+	if len(fields) > 3 && isSizeUnit(fields[3]) {
+		fields = slices.Concat(fields[:2], []string{fields[2] + fields[3]}, fields[4:])
+	}
 	if len(fields) < 5 {
 		return SnapshotInfo{}, ErrSnapshotParseError{Line: line}
 	}
@@ -411,6 +416,15 @@ func (sm *SnapshotManager) parseSnapshotLine(line string) (SnapshotInfo, error) 
 	return snap, nil
 }
 
+// isSizeUnit reports whether s is a size unit QEMU prints as its own word.
+func isSizeUnit(s string) bool {
+	switch s {
+	case "B", "KiB", "MiB", "GiB", "TiB":
+		return true
+	}
+	return false
+}
+
 // parseSize parses a human-readable size string (e.g., "256M") to bytes.
 func parseSize(s string) uint64 {
 	s = strings.TrimSpace(s)
@@ -437,13 +451,13 @@ func parseSize(s string) uint64 {
 
 	multiplier := uint64(1)
 	switch strings.ToUpper(strings.TrimSpace(suffix)) {
-	case "K", "KB":
+	case "K", "KB", "KIB":
 		multiplier = 1024
-	case "M", "MB":
+	case "M", "MB", "MIB":
 		multiplier = 1024 * 1024
-	case "G", "GB":
+	case "G", "GB", "GIB":
 		multiplier = 1024 * 1024 * 1024
-	case "T", "TB":
+	case "T", "TB", "TIB":
 		multiplier = 1024 * 1024 * 1024 * 1024
 	}
 
