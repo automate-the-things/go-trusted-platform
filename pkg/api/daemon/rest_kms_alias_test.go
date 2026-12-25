@@ -37,9 +37,7 @@ func kmsAliasServer(t *testing.T, kmsClient quicbaas.KMSClient, cryptoClient qui
 	s := daemonRouteServer(t)
 	src := daemonRESTCoreSources(t)
 	src.KMS = newTestPlatformKMSBackend(kmsClient, cryptoClient)
-	routes := daemonRESTRoutes(t)
-	routes.Core = newRESTCoreRoutes(src)
-	require.NoError(t, MountRESTRoutes(s, routes, guard))
+	require.NoError(t, MountRESTRoutes(s, daemonRESTRoutes(src), guard))
 	return s
 }
 
