@@ -16,6 +16,7 @@ package dns
 import (
 	"context"
 	"crypto"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net"
@@ -785,6 +786,11 @@ func (s *DNSSECService) generateNSECChain(zone *entities.Zone, zskPair *DNSSECKe
 	return nil
 }
 
+// nsec3SHA1HashLength is the length in octets of an NSEC3 hash. SHA-1 is the
+// only hash RFC 5155 defines. The Hash Length field counts these octets, not
+// the 32 base32hex characters that present them.
+const nsec3SHA1HashLength = 20
+
 // generateNSEC3Chain generates and signs NSEC3 records for the zone.
 func (s *DNSSECService) generateNSEC3Chain(zone *entities.Zone, zskPair *DNSSECKeyPair, inception, expiration time.Time) error {
 	zoneName := dns.Fqdn(zone.Name)
@@ -796,7 +802,14 @@ func (s *DNSSECService) generateNSEC3Chain(zone *entities.Zone, zskPair *DNSSECK
 	}
 
 	salt := s.config.NSEC3Salt
-	saltBytes := []byte(salt)
+	saltBytes, err := hex.DecodeString(salt)
+	if err != nil {
+		return &DNSSECError{
+			Op:   "generateNSEC3Chain",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "nsec3-salt is not hexadecimal", Err: err},
+		}
+	}
 
 	nsec3param := &dns.NSEC3PARAM{
 		Hdr: dns.RR_Header{
@@ -868,7 +881,7 @@ func (s *DNSSECService) generateNSEC3Chain(zone *entities.Zone, zskPair *DNSSECK
 			Iterations: iterations,
 			SaltLength: uint8(len(saltBytes)),
 			Salt:       salt,
-			HashLength: uint8(len(nextHash)),
+			HashLength: nsec3SHA1HashLength,
 			NextDomain: nextHash,
 			TypeBitMap: hn.typeBits,
 		}
