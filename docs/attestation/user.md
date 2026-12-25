@@ -1,6 +1,6 @@
 # Attestation — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > What an operator does with attestation, in the order they do it. Package names
 > and internals are in [engineering.md](engineering.md).
 
@@ -12,148 +12,113 @@ Attestation is how the platform answers "is this machine still the machine we
 enrolled, running what we expect?" — with evidence from a TPM rather than with
 an assertion from the machine itself.
 
-Three things get attested, in a strict order:
+Three things can be attested:
 
-1. **The host.** Its measured boot chain, captured as a *host manifest*.
+1. **The host.** Its measured boot, quoted by its TPM and compared with the
+   baseline in its device profile.
 2. **VMs on that host**, each against its own virtual TPM.
-3. **Containers on that host**, measured into a platform PCR as they start.
+3. **Containers on that host**, measured into a platform PCR before they start.
 
-The ordering is enforced, not conventional: a host that has not attested cannot
-vouch for anything running on it.
-
-The result is used elsewhere — it is the only way to authenticate to the
-container registry, and it gates whether a workload is admitted at all.
+A container or VM is only as trustworthy as the host below it, so read the
+host's report first.
 
 ---
 
 ## Prerequisites
 
-1. **A TPM, provisioned.** `platformctl tpm status` should report a present,
-   provisioned device. Without one there is nothing to attest with.
-2. **Attestation configured and enabled** in the platform config. The keys are
-   listed in [engineering.md](engineering.md) §5; the two that decide whether
-   anything happens are `attestation.workload.enabled` and
-   `attestation.policy.policy-dir`.
-3. **A policy directory.** If `attestation.policy.engine` is set but
-   `policy-dir` is empty, the platform refuses to start — deliberately, because
-   a policy engine with no policies would evaluate everything against nothing.
-4. **Synchronised time.** Quotes expire. Clock drift shows up as attestation
-   failures that look like tampering.
+1. **A TPM, provisioned**, on every machine that is to be attested.
+   `platformctl tpm status` shows its state. Without one there is nothing to
+   attest with.
+2. **Attestation reporting enabled on the control plane**:
+   `attestation.reporting.enabled: true`. Without it, reports answer `503`. Every
+   key, with its default, is in [engineering.md](engineering.md) §5.
+3. **A device profile for every device.** The profile holds the PCR baseline. A
+   device with no profile cannot be verified and is denied.
+4. **Synchronized time.** Certificate checks and report ages depend on the clock.
 
 ---
 
-## Understanding the default posture
+## Checking what a node enforces
 
-Before trusting a deployment, confirm three settings:
+Two settings decide how a deployment behaves. Check both before you rely on it:
 
-- **`attestation.policy.default-action`** should be `deny`. That is the built-in
-  default and it is what makes the system fail closed. If it reads `allow`,
-  every workload that no policy matches is admitted.
-- **`attestation.allow-open-enrollment`** should be `false`. True means devices
-  can enroll without prior authorisation.
-- **`attestation.allow-attestor-self-ca`** should be `false`. True lets an
-  attestor vouch for its own identity, which removes the point of an external
-  CA.
+- **Whether evidence is collected.** `platformctl attestation reports list` on
+  the control plane shows one row per device with its verdict and age.
+- **Who may ask a node for a quote.** `platformctl attestation callers` on the
+  node shows the policy it applies ([below](#who-may-ask-this-node-for-a-quote)).
 
-All three default to the safe value. Any of them flipped is a deliberate choice
-someone made, and worth understanding before you rely on the deployment.
+The `attestation` keys outside `attestation.reporting` are read and checked when
+the platform starts, but they do not change what it does.
+`attestation.policy.engine` with an empty `attestation.policy.policy-dir` is
+still refused at start.
 
 ---
 
 ## Attesting a container
 
-The one thing you can do from a shell:
-
 ```bash
 platformctl container attest 7f3a9c21b804 --output json
 ```
 
-The CLI generates a fresh nonce each time. Supply `--nonce` only when a remote
-verifier issued one and expects it echoed back:
-
-```bash
-platformctl container attest 7f3a9c21b804 \
-    --nonce 9f86d081884c7d659a2feaa0c55ad015 \
-    --pcrs 0,1,7,14
-```
-
-Everything else — host manifests, quotes, VM attestation, policies, reports —
-is API-only today. [cli.md](cli.md) §5 lists which transport carries what.
+This prints the container's record beside the nonce and the PCR list you asked
+for. It does not take a quote and does not verify anything, so do not read its
+output as proof. The commands that show verified results are
+`platformctl attestation reports` for hosts, below. What has no command is listed
+in [cli.md](cli.md) §6.
 
 ---
 
-## Working with manifests over the API
+## Working with manifests
 
-A host manifest is the record of what a host measured. The daemon stores the
-manifests the enrollment hook imports; it cannot build one itself yet.
-`POST /api/v1/attestation/manifests/build` answers `ErrTPMSessionNotConfigured`
-on every transport ([engineering](engineering.md) §3a). The cycle over a stored
-manifest:
+A host manifest is the record of what a host measured. The platform stores the
+manifests that arrive at enrollment. It cannot build one: a build request
+answers that the TPM session is not configured.
 
-1. **List** what is stored: `GET /api/v1/attestation/manifests`
-2. **Fetch** one: `GET /api/v1/attestation/manifests/{id}`
-3. **Verify** it: `POST /api/v1/attestation/manifests/verify`
+```bash
+platformctl attestation manifests list
+platformctl attestation manifests get <manifest-id>
+platformctl attestation manifests delete <manifest-id>
+```
 
-Manifests can be pushed to remote verifiers on a schedule rather than pulled.
-That is `attestation.manifest.push-enabled`, with `push-interval` and
-`push-targets`. Use it when verifiers should learn about drift without polling
-every host.
+Verifying a manifest is an API operation:
+`POST /api/v1/attestation/manifests/verify` ([api.md](api.md) §2).
 
 ---
 
 ## Reading an attestation failure
 
-The error tells you which control tripped. Work through them in this order:
+Start with the device's report. Its fields say which check failed:
 
-**"PCR mismatch", with indices and values.**
-A measurement changed. Something in the boot chain or the workload is not what
-policy expects. The failure carries the expected and actual value **per PCR
-index** — read which index moved before doing anything else. A firmware update,
-a kernel change or a bootloader change moves early PCRs legitimately; a changed
-workload moves the workload PCR (default **14**).
+| Field | When it is false | What to do |
+|---|---|---|
+| `pcrs_valid` | A measurement differs from the baseline | Find out what changed on the machine. A firmware, bootloader or kernel update moves the early PCRs legitimately. Do not accept a change you cannot explain. |
+| `signature_valid` | The quote was not signed by the device's attestation key | Treat it as an incident. |
+| `nonce_valid` | The quote does not answer this challenge on this connection | Treat it as an incident: the quote is old, or it came from another machine. |
+| `ak_certificate_verified` | The attestation key's certificate is missing or not acceptable | See [Recording a device's attestation certificate](#recording-a-devices-attestation-certificate). |
 
-Do not widen the policy to make the error go away until you know which of those
-happened. Widening a golden-PCR policy to accommodate an unexplained change is
-how attestation stops meaning anything.
+`cryptographic_failure` says which kind of failure it is:
 
-**"Quote expired" or "nonce mismatch".**
-Freshness, not integrity. Almost always clock drift, occasionally a nonce being
-reused across calls. Check time synchronisation first.
+- **`true`** — a check ran and failed. The device is denied and, when SDN manages
+  its port, quarantined at the first such failure. The next passing verdict
+  releases it.
+- **`false`** — a check could not run, for example because the device has no
+  certificate or no profile. The device is denied and never quarantined.
 
-**"Host not attested".**
-You tried to attest a VM or container before its host attested. Attest the host
-first.
+A field can be false because an earlier check stopped the verification, so read
+the message too.
 
-**"Merkle root mismatch".**
-The workload measurement chain does not hash to the recorded root. This is the
-serious one: it means the log was modified, not that a measurement is
-unexpected. Treat it as an incident, not a configuration problem.
+**"Merkle root mismatch"** on a manifest means that its content changed after it
+was made. Treat it as an incident.
 
-**"Chain not initialised".**
-Workload attestation was enabled but the chain was never started — usually a
-daemon that came up before workload attestation was configured. Restart with the
-configuration in place.
-
-**"AK not found" / "AIK not found".**
-No attestation identity key. The node was never enrolled, or it was
-re-provisioned and lost its key. Both spellings appear, for the same concept.
-
-**Everything returns 503.**
-The attestation service is not wired into the daemon. Configuration, not a
-crash.
+**Every report answers 503.** Attestation reporting is not enabled on this node.
 
 ---
 
-## IMA, and the two PCRs
+## The two PCRs
 
-Linux IMA measures files as the kernel opens them, extending **PCR 10**. The
-platform reads and verifies that log separately from its own workload
-measurements, which extend a **configurable** PCR (default **14**).
-
-These get confused constantly. If you are reading kernel file measurements, that
-is PCR 10 and it is fixed. If you are reading platform workload measurements,
-that is `attestation.workload.pcr` and you can change it. Changing the workload
-PCR invalidates every golden policy that named the old one.
+Linux IMA measures files as the kernel opens them, into **PCR 10**. The platform
+measures containers into **PCR 14**. A change in PCR 10 is about files on the
+host; a change in PCR 14 is about containers.
 
 ---
 
@@ -174,7 +139,7 @@ Both verbs sit on `GET /api/v1/attestation/reports[/{device_id}]` and the
 matching gRPC/Unix and MCP routes ([api.md](api.md) §5.3); `-o json` prints
 the wire shape unchanged.
 
-Read three things together, never one alone — the table prints them on one
+Read four things together, never one alone — the table prints them on one
 line for exactly that reason (`Verdict: verified (fresh, age 42s)`):
 
 - **`verified`** — the verdict, with `signature_valid`, `nonce_valid`,
@@ -185,7 +150,8 @@ line for exactly that reason (`Verdict: verified (fresh, age 42s)`):
   TTL is kept and served as `stale`; expiry means the evidence is old, not that
   the device has none.
 - **`pcr_baseline_source`** — `signed` or `tofu`. A TOFU pass is a weaker
-  claim than a signed-manifest pass and must not be read the same way.
+  claim than a signed-baseline pass and must not be read the same way. A
+  baseline is taken from the first quote that passes every other check.
 - **`time_synced`** — whether that node can place itself in time. A verified
   quote from a node whose clock is wrong is still a weaker statement than the
   same quote from a node whose clock is right: the node's own certificate
@@ -215,57 +181,17 @@ quote. Read the report again for the new verdict and its age. Repeated
 refreshes coalesce into one collection per device, so pressing the button
 twice cannot put two quote requests on one TPM.
 
-### In the console
+### In the web console
 
-The Devices page shows every device's verdict **beside its age** in an
-Attestation column — `Verified`, `Failed` (a check ran and failed) or
-`Not verified` (a check could not run), with `stale` marked when the evidence
-is past the collector TTL. A device the collector has never reached shows
-`Never collected`, which is neither green nor red; a node without the
-reporting service says `Reporting not configured` instead of showing every
-device as never collected. The row menu's **Refresh attestation** is the
-`POST …/refresh` above: it enqueues, the console re-reads the fleet, and the
-age moves when the collector has been.
-
-The device detail page carries the full report: the four checks, whether a
-failure was cryptographic or a check that could not run, the baseline source
-(`Signed baseline` and `TOFU baseline` render differently) with its age, the
-verifier's and collector's timestamps, and the same Refresh control. It also
-shows **Last heartbeat from** — the `last_heartbeat_addr` the collector will
-dial when platform DNS has no record for the device. The JS SDK exposes the
-routes as `AttestationService.listDeviceReports / getDeviceReport /
-refreshDeviceReport / describeCallers`, and `classifyDeviceReport()` turns a
-report response into the four states above so no page decides on its own
-what a 404 means.
-
-The **Attestation** page summarises the same reports for the fleet: devices
-reporting, `Verified`, `Failed`, `Not verified`, and how many are stale. It
-counts the verifier's verdicts, never manifests. When the fleet needs action it
-shows an **Attestation needs attention** banner naming each state:
-
-| Banner line | Means | Look at |
-|---|---|---|
-| No device has an attestation verdict | the collector has reported on no device | `attestation.reporting.enabled` on the control plane, and whether its devices are dialable |
-| N devices past the collector TTL | the collector has not re-attested on schedule — the over-threshold signal; the threshold is the collector TTL | the collector's log on the control plane |
-| N devices reached no verdict | a check could not run (no AK certificate, CA or PCR baseline) | the device detail page for which check |
-| N devices failed attestation | a check ran and failed | the device detail page |
-| Attestation reporting is not configured on this node | the reports route answered `503` | `attestation.reporting` on this node |
-
-A verification pipeline that has stopped therefore no longer looks like one
-with nothing to do. The manifests and quotes listed under the summary are
-evidence, labelled `Signed` or `Unsigned`; a signature on a manifest is not a
-verdict, and no manifest is shown as verified, failed or pending.
+The console shows the same reports, with the verdict beside its age. Its pages
+are described in the [web console guide](../web/user.md).
 
 ## The control plane appears in its own fleet
 
 The control plane registers itself as a device in its own registry on every
-start where `attestation.reporting.enabled` is true (#472), reading its own
-EK, IAK and IDevID material out of its own TPM. It then appears in
-`platformctl device list`, in the console's Devices page, and in
-`attestation reports list` exactly like a node — same columns, same verdict,
-same age. There is no separate "control plane health" view, deliberately: a
-verdict the control plane produced about itself through a different code path
-would be a different claim.
+start where `attestation.reporting.enabled` is true, with the keys and
+certificates from its own TPM. It then appears in `platformctl device list` and in
+`attestation reports list` like any node, with the same columns, verdict and age.
 
 Find it by the hostname its IDevID certificate carries:
 
@@ -296,47 +222,35 @@ control plane's certificate carries a role name rather than its FQDN:
 platformctl device profile assign <profile-id> --device <control-plane-device-id>
 ```
 
-Nodes do **not** yet verify the control plane in return. That is the mutual
-half of the design and lands with the channel-bound attested-peer primitive
-(#482); until then a node takes the control plane's identity on its
-certificate and its state on nothing.
+A node takes the control plane's identity on its certificate and does not check
+its measured state.
 
-## After the CA upgrade: record the certificate, then read the next verdict
+## Recording a device's attestation certificate
 
-A device enrolled before the control plane recorded attestation certificates
-at enrollment has no `attest_cert` on its record. Its report says
-`ak_certificate_verified: false` with `cryptographic_failure: false` — the
-check could not run — and the console shows **no AK certificate**. The device
-is denied, not quarantined, and nothing changes on its own.
+A device with no `attest_cert` on its record cannot be verified. Its report says
+`ak_certificate_verified: false` with `cryptographic_failure: false`: the check
+could not run. The device is denied, not quarantined, and nothing changes on its
+own.
 
-The certificates the fleet's CA issued at enrollment (2026-08-31) chain to
-the CA but do **not** carry `tcg-cap-verifiedTPMRestricted`
-(2.23.133.11.1.3). Do not try to backfill one of those by hand: the verifier
-classifies a chained certificate without the attribute as a *cryptographic*
-failure, which quarantines. The control plane refuses to record such a
-certificate for exactly that reason.
+The certificate must chain to the platform CA and carry
+`tcg-cap-verifiedTPMRestricted` (2.23.133.11.1.3). The control plane refuses to
+record a certificate without it, because the verifier would treat that
+certificate as a cryptographic failure, which quarantines.
 
-Once the platform CA stamps the attribute (go-xkms ≥ 0.9.3 reached through
-go-quicbaas), record each device's certificate without re-enrolling it:
+Record the certificate without re-enrolling the device:
 
 ```bash
 # record what the CA holds for the device; refused unless it chains, carries
-# .3 and certifies the device's enrolled attestation key
+# the attribute and certifies the device's enrolled attestation key
 platformctl device attest-cert record <device-id>
 
-# the CA lost the enrollment-time IAK record (go-xkms#371): let it issue a
-# fresh certificate over the device's enrolled attestation public key
+# the CA holds no usable certificate: let it issue a fresh one over the
+# device's enrolled attestation public key
 platformctl device attest-cert record <device-id> --reissue
 ```
 
-In the web console the same verb is **Record certificate** on the device
-detail page's Attestation Certificate card, which says when no certificate is
-recorded. The dialog records without re-issuing unless you tick **Re-issue
-from the platform CA**; a refusal is shown in the dialog with the control
-plane's reason for every candidate.
-
-A device that already holds a certificate without `.3` (for example, one
-recorded before the preflight existed) is quarantined by every quote. If no
+A device whose record holds a certificate without the attribute fails every
+quote cryptographically and is quarantined. If no
 compliant certificate can be recorded yet, clear the refused one:
 
 ```bash
@@ -349,7 +263,6 @@ platformctl device attest-cert record <device-id> --clear-on-refusal
 The flag is off by default, never clears a compliant certificate, and clears
 nothing on any other error. Record a compliant certificate later the usual
 way.
-The console has no counterpart to `--clear-on-refusal`; clear from the CLI.
 
 Then either wait for the collector's next sweep or enqueue one with
 `platformctl attestation reports refresh <device-id>`, and read the report
@@ -362,27 +275,25 @@ attestation event log; it is never a verdict, so it never quarantines or
 releases a device by itself. After a clear, the collector's next sweep
 reports the device as having no certificate (denied) instead of a
 cryptographic failure. Full semantics and the transport surface:
-[device/api.md §4.5](../device/api.md#45-recording-the-attestation-certificate-without-re-enrolling-473).
+[device/api.md §4.5](../device/api.md#45-recording-the-attestation-certificate-without-re-enrolling).
 
 ## Naming the certificate the collector verifies
 
 The collector verifies each node's webservice certificate against the
-device's own FQDN (`<hostname>.<internal zone>`). Fleets built from the
-shipped templates serve a **role** name instead — every worker presents
-`CN=compute.<domain>.internal` — so the collector cannot match and refuses
-to dial:
+device's own FQDN (`<hostname>.<internal zone>`). When a node's certificate
+carries a **role** name instead, such as `compute.example.internal`, the names do
+not match and the TLS connection fails. A device with neither a hostname nor a
+name in its profile is not dialled at all:
 
 ```
 device has no hostname and its profile sets no tls-server-name; there is no name to verify the node's certificate against
 ```
 
-Put the name the nodes actually serve on the device **profile**, and make
-sure the collector can find that profile from the device. The collector and
-the quote verifier share one resolver (`FindProfileForDevice`): the profile
-**bound** to the device's EK identity first, else a profile whose **match
-rules** cover the device's serial and model, else nothing — and nothing means
-no server name and no PCR baseline. Installer-created profiles carry no match
-rules and no binding, so bind each enrolled device to its profile explicitly.
+Put the name the nodes serve on the device **profile**, and make sure the profile
+is found from the device. The profile **bound** to the device's EK identity comes
+first, then a profile whose **match rules** cover the device's serial and model.
+With neither, there is no server name and no PCR baseline. Bind each device to its
+profile when the profile has no match rules.
 From the control plane over the Unix socket:
 
 ```bash
@@ -393,9 +304,9 @@ platformctl --transport unix --server /run/platformd.sock device list
 # bind each enrolled device to its profile: the control plane derives the EK
 # serial from the device's stored EK certificate and prestages it
 platformctl --transport unix --server /run/platformd.sock \
-    device profile assign <compute-profile-id> --device <node-05-device-id>
+    device profile assign <compute-profile-id> --device <compute-device-id>
 platformctl --transport unix --server /run/platformd.sock \
-    device profile assign <gateway-profile-id> --device <edge-01-device-id>
+    device profile assign <gateway-profile-id> --device <gateway-device-id>
 
 platformctl --transport unix --server /run/platformd.sock \
     device profile update <compute-profile-id> \
@@ -464,5 +375,4 @@ peer proved its identity and was refused on its measured state.
 - [cli.md](cli.md) — what the CLI can and cannot do
 - [api.md](api.md) — every capability on every transport, including the gaps
 - [architecture.md](architecture.md) — how host, VM and container attestation compose
-- [`docs/registry/`](../registry/) — the feature that consumes attestation as authentication
-- [`docs/tpm/`](../tpm/), [`docs/vtpm/`](../vtpm/), [`docs/ima/`](../ima/)
+- [TPM](../tpm/user.md), [virtual TPM](../vtpm/user.md) and [IMA](../ima/user.md) guides

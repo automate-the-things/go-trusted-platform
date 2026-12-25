@@ -215,10 +215,10 @@ Run the tests with:
 
 ```bash
 # Unit tests
-make test-swtpm
+make test-pkg PKG=./pkg/swtpm/
 
 # With coverage
-make coverage-swtpm
+make test-pkg PKG=./pkg/swtpm/ TESTFLAGS='-cover'
 
 # With verbose output
 go test -v ./pkg/swtpm/...

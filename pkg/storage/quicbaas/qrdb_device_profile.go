@@ -62,6 +62,9 @@ func (d *QRDBDeviceProfileDAO) GetByModel(ctx context.Context, model string) (*e
 		}
 		return nil, fmt.Errorf("qrdb device profile dao: get by model: %w", err)
 	}
+	if profiles, err = d.exact(ctx, profiles); err != nil {
+		return nil, fmt.Errorf("qrdb device profile dao: get by model: %w", err)
+	}
 	if len(profiles) == 0 {
 		return nil, profileNotFoundBy("Model", model)
 	}
@@ -69,10 +72,15 @@ func (d *QRDBDeviceProfileDAO) GetByModel(ctx context.Context, model string) (*e
 }
 
 // ListByTenant returns one page of tenantID's profiles, in storage-key order.
+// Like GetByModel it re-reads the profiles it found so numbers in Config are
+// exact.
 func (d *QRDBDeviceProfileDAO) ListByTenant(ctx context.Context, tenantID string, query quicbaassdk.QRDBPageQuery) (quicbaassdk.QRDBPageResult[*entities.DeviceProfile], error) {
 	res, err := d.dao.PageByIndex(ctx, "TenantID", tenantID, query)
 	if err != nil {
 		return res, fmt.Errorf("qrdb device profile dao: list by tenant: %w", err)
+	}
+	if res.Entities, err = d.exact(ctx, res.Entities); err != nil {
+		return quicbaassdk.QRDBPageResult[*entities.DeviceProfile]{}, fmt.Errorf("qrdb device profile dao: list by tenant: %w", err)
 	}
 	return res, nil
 }
