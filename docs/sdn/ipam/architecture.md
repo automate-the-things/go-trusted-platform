@@ -526,14 +526,19 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *AllocationRequest) 
 }
 ```
 
-- Two allocators that read the same pool state can pick the same address.
-  Both writes succeed and the last one wins; neither caller sees an error.
+- One backend instance holds a lock over each call that writes a pool or an
+  allocation, so its callers never race with each other.
+- Two instances on one store that read the same pool state can pick the same
+  address. Both writes succeed and the last one wins; neither caller sees an
+  error.
 - A pool write that fails is returned as `ErrPoolOperationFailed` and no
   allocation is stored (on `Release`, the allocation stays active).
+  `ExpireInactive` stores the allocations first: it returns them and logs the
+  failed pool write as a warning.
 - `MaxRetries`, `ErrCASConflict` and `ErrMaxRetriesExceeded` exist, but nothing
   in the backend uses them.
 
-Allocation is not atomic: the backend's client interface
+Allocation is not atomic between instances: the backend's client interface
 (`backends.QuicBaaSClient`) has no conditional put, that is, no write that
 succeeds only if the stored version is unchanged.
 

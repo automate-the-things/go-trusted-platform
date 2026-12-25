@@ -1,16 +1,20 @@
 package backends
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"sync/atomic"
 	"testing"
+	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
 
 var errPoolWrite = errors.New("pool write refused")
@@ -189,4 +193,39 @@ func TestQuicBaaSBackend_Release_PoolWriteFailure(t *testing.T) {
 	got, err := backend.GetAllocation(ctx, alloc.IP)
 	require.NoError(t, err)
 	assert.Equal(t, ipam.AllocationStatusActive, got.Status, "a failed release must leave the allocation active")
+}
+
+// TestQuicBaaSBackend_ExpireInactive_PoolWriteFailure verifies that the
+// caller gets the allocations that were stored as expired, and that the
+// failed pool write is logged.
+func TestQuicBaaSBackend_ExpireInactive_PoolWriteFailure(t *testing.T) {
+	ctx := context.Background()
+	var logs bytes.Buffer
+	client := &poolWriteFailClient{MockQuicBaaSClient: NewMockQuicBaaSClient()}
+	backend, err := NewQuicBaaSBackend(client, &QuicBaaSBackendConfig{
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	})
+	require.NoError(t, err)
+	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+		ID:                "pool-write",
+		Name:              "pool-write",
+		CIDR:              netip.MustParsePrefix("198.51.100.0/24"),
+		InactivityTimeout: time.Nanosecond,
+	}))
+	alloc, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-write", DeviceID: "dev-1"})
+	require.NoError(t, err)
+	require.Empty(t, logs.String())
+	client.failPool.Store(true)
+
+	expired, err := backend.ExpireInactive(ctx, "pool-write")
+
+	require.NoError(t, err)
+	require.Len(t, expired, 1)
+	assert.Equal(t, alloc.IP, expired[0].IP)
+	got, err := backend.GetAllocation(ctx, alloc.IP)
+	require.NoError(t, err)
+	assert.Equal(t, ipam.AllocationStatusExpired, got.Status)
+	assert.Contains(t, logs.String(), "level=WARN")
+	assert.Contains(t, logs.String(), "allocations expired but the pool was not updated")
+	assert.Contains(t, logs.String(), "id=pool-write")
 }

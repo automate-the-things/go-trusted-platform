@@ -1096,7 +1096,12 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 		pool.AllocatedIPs -= uint64(expiredCount)
 		pool.AvailableIPs += uint64(expiredCount)
 		pool.UpdatedAt = now
-		d.updatePool(ctx, pool)
+		// The allocations are already stored as expired, so the caller still
+		// gets them.
+		if err := d.updatePool(ctx, pool); err != nil {
+			d.logger.Warn("allocations expired but the pool was not updated",
+				slog.String("id", pool.ID), slog.String("error", err.Error()))
+		}
 	}
 
 	return expired, nil
