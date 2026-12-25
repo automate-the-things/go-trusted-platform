@@ -215,8 +215,8 @@ func TestNewClient_RefusesAnHTTPClientItCannotHoldToTLS13(t *testing.T) {
 }
 
 // TestNewClient_LeavesTheSuppliedHTTPClientUnchanged: the floor goes on a copy
-// that keeps the caller's other settings, and the copy does not reach HTTP/2
-// connections the supplied transport already holds below TLS 1.3.
+// that keeps the caller's other settings, and the copy does not reuse a
+// connection the supplied transport already holds below TLS 1.3.
 func TestNewClient_LeavesTheSuppliedHTTPClientUnchanged(t *testing.T) {
 	peer := newTLSPeer(t, tls.VersionTLS12)
 	transport := &http.Transport{
@@ -244,6 +244,31 @@ func TestNewClient_LeavesTheSuppliedHTTPClientUnchanged(t *testing.T) {
 
 	require.Same(t, transport, supplied.Transport)
 	require.Equal(t, uint16(tls.VersionTLS12), transport.TLSClientConfig.MinVersion)
+}
+
+// TestNewClient_DropsTheSuppliedHTTP2Upgrade: an upgrade function in the
+// supplied transport may hand a request to a connection that transport already
+// holds below TLS 1.3, so the copy does not call it and sets up its own HTTP/2.
+func TestNewClient_DropsTheSuppliedHTTP2Upgrade(t *testing.T) {
+	peer := newTLSPeer(t, tls.VersionTLS13)
+	var upgraded atomic.Bool
+	client, err := NewClient(DefaultClientConfig(), WithHTTPClient(&http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: peer.roots(), NextProtos: []string{"h2", "http/1.1"}},
+		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{
+			"h2": func(string, *tls.Conn) http.RoundTripper {
+				upgraded.Store(true)
+				return roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, net.ErrClosed })
+			},
+		},
+	}}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	resp, err := client.httpClient.Get(peer.server.URL)
+	require.False(t, upgraded.Load(), "the supplied transport's upgrade function was called")
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, 2, resp.ProtoMajor)
+	require.Equal(t, uint16(tls.VersionTLS13), resp.TLS.Version)
 }
 
 // TestNewClient_SuppliedHTTPClientKeepsHTTP2Off: an empty TLSNextProto map is
