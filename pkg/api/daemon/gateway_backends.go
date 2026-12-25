@@ -21,7 +21,9 @@ import (
 // perf backends (#660). With a datapath socket configured, all three are the
 // gatewayd datapath child, reached over live IPC on the #557 supervisor seam:
 // every API read and control action goes to the process that owns the
-// state, and a child that is not running reports unavailable. The IPC perf
+// state. A child that is not running reports unavailable; one that runs
+// without a service (perf, with no OVS runtime) says so, and that service's
+// verbs answer SERVICE_NOT_CONFIGURED. The IPC perf
 // replaces localPerf. Without a socket only localPerf (OVS on this host, may
 // be nil) is wired, and the load-balancer and NAT64 verbs stay unavailable.
 //

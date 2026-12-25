@@ -14,12 +14,14 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
@@ -78,4 +80,20 @@ func (e ErrServiceNotConfigured) GRPCStatus() *status.Status {
 // backend is absent on this node.
 func serviceNotConfigured(service, detail string) error {
 	return ErrServiceNotConfigured{Service: service, Detail: detail}.GRPCStatus().Err()
+}
+
+// The operator-facing details of a gateway backend this node lacks: none is
+// wired, or the gatewayd datapath child answers that it has none.
+const (
+	lbNotConfiguredDetail    = "load balancer not configured on this node"
+	nat64NotConfiguredDetail = "nat64 translator not configured on this node"
+	perfNotConfiguredDetail  = "gateway perf service not configured on this node"
+)
+
+// gatewayBackendAbsent reports whether err is a gateway backend saying the
+// node does not have the service, as a datapath child running without an OVS
+// runtime does for perf. A child that is stopped or unreachable does not.
+func gatewayBackendAbsent(err error) bool {
+	var notActive *gateway.ErrServiceNotActive
+	return errors.As(err, &notActive) && notActive.NotConfigured
 }

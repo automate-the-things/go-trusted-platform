@@ -56,7 +56,7 @@ func (s *GatewayService) Perf() GatewayPerfInterface {
 // (the daemon has no OVS access).
 func (s *GatewayService) requirePerf() error {
 	if s.perf == nil {
-		return serviceNotConfigured("gateway", "gateway perf service not configured on this node")
+		return serviceNotConfigured("gateway", perfNotConfiguredDetail)
 	}
 	return nil
 }
@@ -70,6 +70,8 @@ func perfErrToGRPC(err error) error {
 	var bridgeErr *perf.ErrBridgeUnavailable
 	var notActive *gateway.ErrServiceNotActive
 	switch {
+	case gatewayBackendAbsent(err):
+		return serviceNotConfigured("gateway", perfNotConfiguredDetail)
 	case errors.As(err, &notActive):
 		return status.Error(codes.Unavailable, err.Error())
 	case errors.As(err, &countErr):
