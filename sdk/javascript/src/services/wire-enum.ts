@@ -35,6 +35,19 @@ export function encodeEnum<K extends string, W extends string>(
   throw new InvalidEnumValueError(field, value);
 }
 
+/**
+ * Decodes an enum value of an answer to its public short name. A value the
+ * map does not know, as a newer server may send, decodes as `fallback`.
+ */
+export function decodeEnum<K extends string>(
+  names: Readonly<Record<K, string>>,
+  value: unknown,
+  fallback: K,
+): K {
+  const known = Object.keys(names) as K[];
+  return known.find((name) => names[name] === value || name === value) ?? fallback;
+}
+
 /** encodeEnum for an optional field: undefined stays undefined. */
 export function encodeOptionalEnum<K extends string, W extends string>(
   field: string,

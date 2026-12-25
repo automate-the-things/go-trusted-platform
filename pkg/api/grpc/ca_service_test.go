@@ -1303,6 +1303,38 @@ func TestVerifyCertificate_WithTrustedRoots(t *testing.T) {
 	}
 }
 
+// revocationOutageCA cannot answer whether a serial is revoked.
+type revocationOutageCA struct{ configurableMockCA }
+
+func (*revocationOutageCA) IsRevoked(*big.Int) (bool, error) {
+	return false, errors.New("revocation list unreachable")
+}
+
+// A failed revocation lookup is an error when the check was asked for, and
+// is not consulted when it was not.
+func TestVerifyCertificate_RevocationLookupFails(t *testing.T) {
+	t.Parallel()
+
+	rootCA := createTestCAWithKey(t, "Revocation Root CA")
+	leafCert := createCertSignedByCA(t, "test.example.com", rootCA)
+	svc := NewCAGRPCService(createTestLogger(), &revocationOutageCA{}, nil)
+	req := &platformv1.VerifyCertificateRequest{
+		CertificateDer:   leafCert.Raw,
+		TrustedRoots:     [][]byte{rootCA.cert.Raw},
+		VerifyRevocation: true,
+	}
+
+	_, err := svc.VerifyCertificate(context.Background(), req)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("expected Unavailable, got %v", err)
+	}
+
+	req.VerifyRevocation = false
+	if _, err := svc.VerifyCertificate(context.Background(), req); err != nil {
+		t.Fatalf("unrequested revocation check: %v", err)
+	}
+}
+
 func TestGetCRL_NilCA(t *testing.T) {
 	t.Parallel()
 

@@ -360,12 +360,15 @@ export interface GetTenantDEKStatusRequest {
 
 /**
  * Initialise a tenant's barrier (POST /api/v1/tenants/{id}/barrier/init).
+ *
+ * The barrier has no key shares: leave both fields out, or 0. The server
+ * refuses any other value with 400 INVALID_ARGUMENT.
  */
 export interface InitTenantBarrierRequest {
-  /** Number of key shares needed to unseal */
-  threshold: number;
-  /** Number of key shares to create */
-  shares: number;
+  /** Key shares needed to unseal; only 0, the default, is supported */
+  threshold?: number;
+  /** Key shares to create; only 0, the default, is supported */
+  shares?: number;
 }
 
 /**
