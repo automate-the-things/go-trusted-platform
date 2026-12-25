@@ -85,6 +85,7 @@ func EncodeTemplateJSON(template *platformv1.DeviceTemplate) (map[string]any, er
 func EncodeProfileOverridesJSON(overrides *platformv1.DeviceProfile) (map[string]any, error) {
 	for field, set := range map[string]bool{
 		"tenant_id":        overrides.GetTenantId() != "",
+		"bmc":              overrides.GetBmc() != nil,
 		"networks":         len(overrides.GetNetworks()) > 0,
 		"platformd_config": overrides.GetPlatformdConfig() != nil,
 	} {
