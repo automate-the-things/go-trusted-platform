@@ -433,6 +433,18 @@ func (f *Factory) WebAuthnDAO() (datastore.WebAuthnDAO, error) {
 	return f.webAuthnDAO, nil
 }
 
+// rawDeviceStorage is the storage of the raw-key device, device profile and
+// device template DAOs: the factory's storage at the configured consistency
+// level (quicbaas.consistency-level). The other raw-key DAOs stay
+// linearizable, whatever the configuration says. f.mu is held.
+func (f *Factory) rawDeviceStorage() Storage {
+	sdk, ok := f.storage.(*SDKStorage)
+	if !ok {
+		return f.storage
+	}
+	return consistentStorage{SDKStorage: sdk, level: f.client.toSDKConsistency(f.config.ConsistencyLevel)}
+}
+
 // DeviceDAO returns the device DAO, creating it lazily if needed.
 func (f *Factory) DeviceDAO() (devicedao.DeviceDAO, error) {
 	f.mu.Lock()
@@ -448,7 +460,7 @@ func (f *Factory) DeviceDAO() (devicedao.DeviceDAO, error) {
 
 	if f.deviceDAO == nil {
 		if !f.deviceIndexes {
-			f.deviceDAO = NewDeviceDAO(f.storage, f.logger)
+			f.deviceDAO = NewDeviceDAO(f.rawDeviceStorage(), f.logger)
 			return f.deviceDAO, nil
 		}
 		if f.kvStore == nil {
@@ -478,7 +490,7 @@ func (f *Factory) DeviceProfileDAO() (devicedao.DeviceProfileDAO, error) {
 
 	if f.deviceProfileDAO == nil {
 		if !f.deviceIndexes {
-			f.deviceProfileDAO = NewDeviceProfileDAO(f.storage, f.logger)
+			f.deviceProfileDAO = NewDeviceProfileDAO(f.rawDeviceStorage(), f.logger)
 			return f.deviceProfileDAO, nil
 		}
 		if f.kvStore == nil {
@@ -510,7 +522,7 @@ func (f *Factory) DeviceTemplateDAO() (devicedao.DeviceTemplateDAO, error) {
 
 	if f.templateDAO == nil {
 		if !f.deviceIndexes {
-			f.templateDAO = NewDeviceTemplateDAO(f.storage, f.logger)
+			f.templateDAO = NewDeviceTemplateDAO(f.rawDeviceStorage(), f.logger)
 			return f.templateDAO, nil
 		}
 		if f.kvStore == nil {
