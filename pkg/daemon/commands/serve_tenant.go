@@ -160,9 +160,12 @@ func vrfError(err error) error {
 	return err
 }
 
-// vrfKVClient serves vrf.Client from the platform's SDK client. Reads and
-// writes are linearizable: the allocator picks a free number from what it
-// lists, so a stale list could give one number to two tenants.
+// vrfKVClient serves vrf.Client from the platform's SDK client. The
+// allocator's own lock serialises attach and detach inside one daemon, and
+// linearizable reads and writes let the next attach see the last write. That
+// does not cover two daemons over one store: until the store has a
+// conditional write, both can list the same records and pick the same free
+// number.
 type vrfKVClient struct {
 	sdk          quicbaassdk.Client
 	systemTenant string
