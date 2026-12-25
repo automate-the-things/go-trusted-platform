@@ -120,8 +120,12 @@ IMA: `Event`, `EventLog`, `EventFilter`, `Status`. The attestation store has an
 `HostAttestation`, `VMAttestation` and `ContainerAttestation` name fields of a
 manifest; `vm.VMAttestation` is a different type, an identity with its quote.
 
-The VM verifier does not read the subject of a vTPM's EK certificate.
-`VMIdentity.VMID` is the ID the attestor was configured with.
+The VM verifier does not read the subject of a vTPM's EK certificate. The
+certificate must chain to a trusted root and carry tcg-kp-EKCertificate
+(2.23.133.8.1), as an extended key usage or as an extension.
+`VMIdentity.VMID` is the ID the attestor was configured with. It is required,
+and the verifier does not vouch for it: do not select a policy, a baseline or a
+credential by it.
 
 ### Library defaults
 
