@@ -1950,7 +1950,8 @@ removes a peer whose deadline has passed (`PlaneHost.ExpirePeers`), and
 `RenewVPNPeer` extends the deadline of a peer it already holds.
 
 *(planned)* Operator `stop`, `start` and `restart` verbs for the process, and an
-init-script stop hook that removes the hub when gatewayd itself is stopped.
+init-script stop hook that removes the hub when gatewayd is killed. On SIGINT or
+SIGTERM gatewayd already removes it.
 
 ### Supervisor IPC — `pkg/sdn/gateway/ipc` (#559)
 

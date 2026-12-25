@@ -207,7 +207,7 @@ Three targets run the unit tests of a build without one default tag.
 | Target | Tag dropped | Tests |
 |---|---|---|
 | `make test-noopa` | `opa` | The OPA engine packages and their consumers |
-| `make test-nokubernetes` | `kubernetes` | The `platformctl kube` stub |
+| `make test-nokubernetes` | `kubernetes` | The stubs of `platformctl kube` and of the node image packages (`./pkg/nodeimage/...`) |
 | `make test-nonbd` | `nbd` | The packages that split on the tag; it also compiles `platformctl`, `pxeboot`, `platformd` and `deploy-agent` without it |
 
 ## Test-Only Tags

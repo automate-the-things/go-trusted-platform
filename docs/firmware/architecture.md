@@ -151,7 +151,8 @@ work for a file key, a TPM key, and a key that lives on another machine.
 
 ### 5.2 Remote signing — the only part that crosses a host boundary
 
-For `resign-mode: remote` the node holds no DB private key at all:
+For `resign-mode: remote`, with a remote signer configured and reachable at
+install, the DB key stays in the KMS:
 
 1. The node computes the Authenticode digest locally.
 2. It sends `{ek_serial, mac_address, eab_key_id, eab_hmac, nonce, ek_cert, digest, key_ref}`

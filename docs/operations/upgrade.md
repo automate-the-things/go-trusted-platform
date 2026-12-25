@@ -14,8 +14,9 @@ on.
 What stops during the upgrade:
 
 - `platformd`: the API, and every service it serves.
-- `gatewayd`: its tunnels and BGP sessions. Traffic through this gateway stops
-  unless another gateway takes over.
+- `gatewayd`: its tunnels, overlay, VPN, NAT, load balancer addresses and BGP
+  sessions. Traffic that needs one of them stops unless another gateway takes
+  over.
 
 ---
 

@@ -135,7 +135,7 @@ platformctl init --so-pin "$SO_PIN" --user-pin "$USER_PIN" \
 ```
 
 `platformctl ceremony init` does nothing but fail with an error that names this
-command ([`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony)).
+command ([`docs/barrier/cli.md`](../barrier/cli.md#platformctl-ceremony)).
 
 ---
 
