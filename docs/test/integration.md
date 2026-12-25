@@ -1133,11 +1133,10 @@ before its success path. When a pin bump carries the fix, the assertion fails
 with the issue's name; deleting the gap check restores the success path. The
 declared gaps are the variables in `declaredgap.go`.
 
-`helpers.KnownGap` (`knowngap.go`) does the same for a fixed table of methods,
-`helpers.KnownGaps`, that the embedded transport does not route. It applies only
-to the adapters that reach that transport, and a listed call that succeeds fails
-the test, so the row is deleted. It recognises the gap by the transport's
-`unknown method: <method>` text for a listed method.
+go-quicbaas has no IAM groups. The group tests in `test/integration/iam` do not
+skip: on every transport they assert the refusal
+(`restiam.ErrGroupsNotSupported`) and, where the transport answers with a
+status, 501 or `Unimplemented`.
 
 The `TestFactory_SDKClient_*` unit tests in `pkg/storage/quicbaas` drive the
 platform SDK client over the factory's embedded SDK, and `checkUnserved` and
