@@ -2115,7 +2115,8 @@ func (ai *alpineInstaller) configureDNSWithDnsmasq(ctx context.Context, rootPath
 	if ai.hasPreFetchedPackages() {
 		dnsmasqArgs = append(dnsmasqArgs, "--allow-untrusted")
 	}
-	dnsmasqArgs = append(dnsmasqArgs, "dnsmasq")
+	// dnsmasq-openrc carries the init script rc-update enables below.
+	dnsmasqArgs = append(dnsmasqArgs, "dnsmasq", "dnsmasq-openrc")
 	cmd := exec.CommandContext(ctx, "chroot", dnsmasqArgs...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		ai.logger.Errorf("[ALPINE] Failed to install dnsmasq: output=%s, error=%v", string(output), err)
