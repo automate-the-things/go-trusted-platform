@@ -29,8 +29,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -1601,7 +1603,8 @@ func (h *DeviceHandlers) writeError(w http.ResponseWriter, status int, err error
 	})
 }
 
-// writeDeviceError maps device errors to appropriate HTTP status codes.
+// writeDeviceError maps device errors to appropriate HTTP status codes. The
+// error's type decides the status, never its text.
 func (h *DeviceHandlers) writeDeviceError(w http.ResponseWriter, operation string, err error) {
 	var status int
 
@@ -1622,18 +1625,13 @@ func (h *DeviceHandlers) writeDeviceError(w http.ResponseWriter, operation strin
 	})
 }
 
-// writeProfileError maps profile errors to appropriate HTTP status codes.
+// writeProfileError maps profile errors to appropriate HTTP status codes. The
+// error's type decides the status, never its text.
 func (h *DeviceHandlers) writeProfileError(w http.ResponseWriter, operation string, err error) {
 	var status int
 
-	var (
-		vlans       device.ErrProfileVLANsNotDistinct
-		deviceClass entities.ErrInvalidDeviceClass
-	)
-
 	switch {
-	// Typed validation failures from the service layer are client errors.
-	case errors.As(err, &vlans), errors.As(err, &deviceClass):
+	case isProfileValidationError(err):
 		status = http.StatusBadRequest
 	case isNotFoundError(err):
 		status = http.StatusNotFound
@@ -1720,35 +1718,50 @@ func calculateTotalPages(total, pageSize int) int {
 	return pages
 }
 
-// isNotFoundError checks if an error indicates a resource was not found.
+// isNotFoundError reports whether err is a typed miss: the DAO's own, the
+// datastore's, or the store's.
 func isNotFoundError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	return contains(errStr, "not found") || contains(errStr, "record not found")
+	var (
+		byID    quicbaas.ErrNotFound
+		byIndex quicbaas.ErrNotFoundByIndex
+	)
+	return errors.As(err, &byID) ||
+		errors.As(err, &byIndex) ||
+		errors.Is(err, datastore.ErrRecordNotFound) ||
+		errclass.Code(err) == codes.NotFound
 }
 
-// isAlreadyExistsError checks if an error indicates a resource already exists.
+// isAlreadyExistsError reports whether err is a taken device serial or a
+// typed refusal of the store to write over what it holds.
 func isAlreadyExistsError(err error) bool {
-	if err == nil {
-		return false
-	}
 	var serialTaken device.ErrDeviceSerialExists
-	if errors.As(err, &serialTaken) {
-		return true
-	}
-	errStr := err.Error()
-	return contains(errStr, "already exists") || contains(errStr, "duplicate")
+	return errors.As(err, &serialTaken) || errclass.Code(err) == codes.AlreadyExists
 }
 
-// isInvalidIDError checks if an error indicates an invalid ID.
+// isInvalidIDError reports whether err is the device or the profile service's
+// refusal of an unusable ID.
 func isInvalidIDError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	return contains(errStr, "invalid") && contains(errStr, "ID")
+	var profileID device.ErrInvalidProfileID
+	return errors.Is(err, device.ErrInvalidDeviceID) || errors.As(err, &profileID)
+}
+
+// isProfileValidationError reports whether err is one of the typed refusals
+// the profile service returns for a profile the caller must correct.
+func isProfileValidationError(err error) bool {
+	var (
+		vlans       device.ErrProfileVLANsNotDistinct
+		retired     device.ErrRetiredNetworkKey
+		tlsName     device.ErrTLSServerNameClearConflict
+		diceID      entities.ErrInvalidDICEDeviceID
+		fwHash      entities.ErrInvalidGoldenFWHash
+		deviceClass entities.ErrInvalidDeviceClass
+	)
+	return errors.As(err, &vlans) ||
+		errors.As(err, &retired) ||
+		errors.As(err, &tlsName) ||
+		errors.As(err, &diceID) ||
+		errors.As(err, &fwHash) ||
+		errors.As(err, &deviceClass)
 }
 
 // contains checks if a string contains a substring (case-insensitive).

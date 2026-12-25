@@ -18,7 +18,8 @@ type Allocator interface {
 	// CreatePool creates a new IP address pool.
 	// Returns ErrPoolAlreadyExists if a pool with the same ID exists.
 	// Returns ErrPoolNameExists if a pool with the same name exists.
-	// Returns ErrPoolCIDROverlaps if the CIDR overlaps with an existing pool.
+	// Returns ErrPoolCIDROverlaps if the CIDR overlaps with an existing pool
+	// of the same VRF.
 	CreatePool(ctx context.Context, pool *Pool) error
 
 	// GetPool retrieves a pool by its ID.
@@ -29,7 +30,7 @@ type Allocator interface {
 	// Returns ErrPoolNotFound if no pool with that name exists.
 	GetPoolByName(ctx context.Context, name string) (*Pool, error)
 
-	// GetPoolByCIDR retrieves a pool by its CIDR.
+	// GetPoolByCIDR retrieves the pool of the empty VRF with this CIDR.
 	// Returns ErrPoolNotFound if no pool with that CIDR exists.
 	GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) (*Pool, error)
 
@@ -42,6 +43,8 @@ type Allocator interface {
 
 	// UpdatePool updates an existing pool's configuration.
 	// Returns ErrPoolNotFound if the pool does not exist.
+	// Returns ErrPoolCIDROverlaps if a new VRF holds an overlapping pool, and
+	// ErrPoolHasAllocations if the VRF changes while addresses are held.
 	// Note: CIDR cannot be changed after pool creation.
 	UpdatePool(ctx context.Context, pool *Pool) error
 
@@ -55,6 +58,10 @@ type Allocator interface {
 	GetPoolStats(ctx context.Context, poolID string) (*PoolStats, error)
 
 	// Allocation operations
+	//
+	// An address alone (Release, Renew, GetAllocation) names an allocation
+	// of a pool of the empty VRF. Allocations of a pool with a VRF are
+	// reached by pool or by device.
 
 	// Allocate allocates the next available IP from the specified pool.
 	// Returns ErrPoolNotFound if the pool does not exist.
