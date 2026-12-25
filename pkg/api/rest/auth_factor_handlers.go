@@ -95,8 +95,9 @@ type ErrCertIssueFailed struct{ Reason string }
 func (e ErrCertIssueFailed) Error() string { return "certificate issuance failed: " + e.Reason }
 
 // ErrCSRSubjectInvalid is returned when the certificate request does not
-// name exactly the path user: one common name equal to the user id and no
-// subject alternative name.
+// name exactly the path user in the caller's tenant: one common name equal to
+// the user id, one organizational unit equal to the caller's tenant, no other
+// subject attribute and no subject alternative name.
 type ErrCSRSubjectInvalid struct{ Reason string }
 
 func (e ErrCSRSubjectInvalid) Error() string { return "invalid csr subject: " + e.Reason }
@@ -258,6 +259,10 @@ const (
 	// handlers follow; a longer listing is a fault and refuses.
 	authFactorMaxRolePages = 100
 
+	// authFactorRolePageSize is the page size a role listing asks for: a
+	// last page that holds fewer roles proves the listing complete.
+	authFactorRolePageSize = 100
+
 	// authFactorSelfRole is go-qrdb's built-in user role: it carries
 	// authfactor:enroll for the caller's own user id only.
 	authFactorSelfRole = "user"
@@ -277,6 +282,16 @@ type AuthFactorPEP interface {
 type AuthFactorDirectory interface {
 	GetUser(ctx context.Context, tenantID, userID string) (*sdkiam.User, error)
 	ListRoles(ctx context.Context, tenantID string, req *sdkiam.ListRolesRequest) (*sdkiam.ListRolesResponse, error)
+}
+
+// AuthFactorRoleFinder is an optional capability of an AuthFactorDirectory:
+// it looks the roles of a tenant up directly, so a role value is resolved
+// without a listing that a backend may cut short. FindRoles returns every
+// role of tenantID, system roles included, whose id or name equals value
+// (none, with a nil error, when no role matches); any other failure is an
+// error. A directory without it is read through ListRoles.
+type AuthFactorRoleFinder interface {
+	FindRoles(ctx context.Context, tenantID, value string) ([]sdkiam.Role, error)
 }
 
 // authFactorReservedRoleNames are the names of the built-in roles that carry
@@ -698,15 +713,31 @@ func (h *AuthFactorHandlers) targetInCallerTenant(ctx context.Context, dir AuthF
 // but carries a reserved built-in name (authFactorReservedRoleNames). It is
 // false, logged, on a listing fault or when no value is left.
 func (h *AuthFactorHandlers) otherUserEnrollRoles(ctx context.Context, dir AuthFactorDirectory, principal AuthFactorPrincipal, values []string, userID string) ([]string, bool) {
-	known, err := listAllRoles(ctx, dir, principal.TenantID)
-	if err != nil {
+	refuse := func(err error) ([]string, bool) {
 		h.logger.Warn("auth-factor enrolment for another user refused: the role lookup failed",
 			"user_id", userID, "subject", principal.Subject, "tenant_id", principal.TenantID, "error", err)
 		return nil, false
 	}
+	// A direct lookup when the directory has one; otherwise the listing,
+	// read only when it is provably complete.
+	finder, direct := dir.(AuthFactorRoleFinder)
+	var known []sdkiam.Role
+	if !direct {
+		var err error
+		if known, err = listAllRoles(ctx, dir, principal.TenantID); err != nil {
+			return refuse(err)
+		}
+	}
 	out := make([]string, 0, len(values))
 	for _, v := range values {
-		if enrollRoleUsable(v, known) {
+		matches := known
+		if direct {
+			var err error
+			if matches, err = finder.FindRoles(ctx, principal.TenantID, v); err != nil {
+				return refuse(err)
+			}
+		}
+		if enrollRoleUsable(v, matches) {
 			out = append(out, v)
 		}
 	}
@@ -740,15 +771,23 @@ func enrollRoleUsable(value string, roles []sdkiam.Role) bool {
 }
 
 // listAllRoles lists every role of tenantID, system roles included, following
-// every page. A listing error, a nil page, a repeated page token, a page that
-// says more follow with no token, or more than authFactorMaxRolePages pages
-// is an error.
+// every page. A last page (no next page token) ends the listing only when it
+// holds fewer roles than authFactorRolePageSize or the total count equals the
+// roles collected: a backend that cuts its listing short answers a full page
+// with no token, and a role past it must not read as absent. A listing error,
+// a nil page, a repeated page token, a page that says more follow with no
+// token, a last page that does not prove the listing complete, or more than
+// authFactorMaxRolePages pages is an error.
 func listAllRoles(ctx context.Context, dir AuthFactorDirectory, tenantID string) ([]sdkiam.Role, error) {
 	var all []sdkiam.Role
 	token := ""
 	seen := map[string]bool{}
 	for page := 0; page < authFactorMaxRolePages; page++ {
-		resp, err := dir.ListRoles(ctx, tenantID, &sdkiam.ListRolesRequest{PageToken: token, IncludeSystem: true})
+		resp, err := dir.ListRoles(ctx, tenantID, &sdkiam.ListRolesRequest{
+			PageSize:      authFactorRolePageSize,
+			PageToken:     token,
+			IncludeSystem: true,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -761,7 +800,10 @@ func listAllRoles(ctx context.Context, dir AuthFactorDirectory, tenantID string)
 			if resp.Pagination.HasMore {
 				return nil, ErrAuthFactorRoleListing{Reason: "more pages with no next page token"}
 			}
-			return all, nil
+			if len(resp.Roles) < authFactorRolePageSize || resp.Pagination.TotalCount == len(all) {
+				return all, nil
+			}
+			return nil, ErrAuthFactorRoleListing{Reason: "a full last page with no next page token and no matching total: the listing may be cut short"}
 		}
 		if seen[next] {
 			return nil, ErrAuthFactorRoleListing{Reason: "the page token " + next + " repeated"}

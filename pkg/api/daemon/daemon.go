@@ -1646,8 +1646,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			iamAdapter := NewIAMRESTAdapter(iamService)
 			core.IAM = iamAdapter
 			// Auth-factor issuance for another user is checked against
-			// the same IAM directory (#3333).
-			core.AuthFactorDirectory = iamAdapter
+			// the same IAM directory (#3333), with a direct role lookup
+			// on the embedded identity store when there is one.
+			core.AuthFactorDirectory = authFactorDirectory(iamAdapter, embeddedIdentityStores(config.App))
 		}
 		// The tenant routes share the manager every transport uses. The
 		// owner-invitation route runs the tenant gRPC server's RPC, so REST
