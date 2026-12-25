@@ -57,8 +57,8 @@ func TestToggleRoutes_NonNumericSlotIs400(t *testing.T) {
 				if calls != 0 {
 					t.Fatalf("service called %d times, want 0", calls)
 				}
-				if len(guard.scopes) != 1 || guard.scopes[0] != ScopeAdmin {
-					t.Fatalf("guard scopes = %v, want [%s]", guard.scopes, ScopeAdmin)
+				if len(guard.recorded()) != 1 || guard.recorded()[0] != ScopeAdmin {
+					t.Fatalf("guard scopes = %v, want [%s]", guard.recorded(), ScopeAdmin)
 				}
 			})
 		}

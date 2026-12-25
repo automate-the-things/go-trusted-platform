@@ -17,7 +17,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,15 +27,45 @@ import (
 )
 
 // recordingGuard records the scope a request was checked against, then
-// lets it through.
+// lets it through. It is safe for concurrent requests.
 type recordingGuard struct {
+	mu     sync.Mutex
 	scopes []string
+}
+
+// recorded returns a copy of the scopes checked so far.
+func (g *recordingGuard) recorded() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.scopes)
 }
 
 func (g *recordingGuard) Require(scope string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
 		g.scopes = append(g.scopes, scope)
+		g.mu.Unlock()
 		next(w, r)
+	}
+}
+
+// TestRecordingGuard_ConcurrentRequests: a real server runs handlers in
+// parallel, so the guard must record every scope without a data race.
+func TestRecordingGuard_ConcurrentRequests(t *testing.T) {
+	const requests = 64
+	guard := &recordingGuard{}
+	handler := guard.Require(ScopePower, func(http.ResponseWriter, *http.Request) {})
+
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Go(func() {
+			handler(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/bmc/7/power", http.NoBody))
+		})
+	}
+	wg.Wait()
+
+	if got := len(guard.recorded()); got != requests {
+		t.Fatalf("recorded scopes = %d, want %d", got, requests)
 	}
 }
 
@@ -76,8 +108,8 @@ func TestRegisterRoutes_PowerScopes(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200", rec.Code)
 			}
-			if len(guard.scopes) != 1 || guard.scopes[0] != want {
-				t.Fatalf("scopes = %v, want [%s]", guard.scopes, want)
+			if len(guard.recorded()) != 1 || guard.recorded()[0] != want {
+				t.Fatalf("scopes = %v, want [%s]", guard.recorded(), want)
 			}
 			if stub.calls != 1 {
 				t.Fatalf("PowerAction calls = %d, want 1", stub.calls)
@@ -152,8 +184,8 @@ func TestRegisterRoutes_PowerBodyOverLimit(t *testing.T) {
 		if stub.calls != 0 {
 			t.Fatalf("PowerAction calls = %d, want 0", stub.calls)
 		}
-		if len(guard.scopes) != 0 {
-			t.Fatalf("scopes = %v, want none", guard.scopes)
+		if len(guard.recorded()) != 0 {
+			t.Fatalf("scopes = %v, want none", guard.recorded())
 		}
 	})
 
@@ -169,8 +201,8 @@ func TestRegisterRoutes_PowerBodyOverLimit(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
-		if len(guard.scopes) != 1 || guard.scopes[0] != ScopePower {
-			t.Fatalf("scopes = %v, want [%s]", guard.scopes, ScopePower)
+		if len(guard.recorded()) != 1 || guard.recorded()[0] != ScopePower {
+			t.Fatalf("scopes = %v, want [%s]", guard.recorded(), ScopePower)
 		}
 		if stub.calls != 1 {
 			t.Fatalf("PowerAction calls = %d, want 1", stub.calls)
