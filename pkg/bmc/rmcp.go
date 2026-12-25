@@ -371,18 +371,33 @@ func (s *rmcpSession) Close() error {
 
 // Send sends an IPMI command over the encrypted RMCP+ session and returns
 // the response data (excluding the completion code, which is checked).
+//
+// The session is checked under exchangeMu: a command that waited while the
+// one before it lost the session is refused with errSessionLost, unsent,
+// because the late answer to that one could be read as its own.
 func (s *rmcpSession) Send(netfn, cmd byte, data []byte) ([]byte, error) {
+	s.exchangeMu.Lock()
+	defer s.exchangeMu.Unlock()
 	if s.closed.Load() {
 		return nil, ErrSessionClosed{}
 	}
-	return s.send(netfn, cmd, data)
+	if s.lost.Load() {
+		return nil, errSessionLost{}
+	}
+	return s.exchange(netfn, cmd, data)
 }
 
-// send is Send without the closed check, for Close's own Close Session.
+// send is Send without the closed and lost checks, for the commands that
+// release what the BMC holds: Close Session and Deactivate Payload.
 func (s *rmcpSession) send(netfn, cmd byte, data []byte) ([]byte, error) {
 	s.exchangeMu.Lock()
 	defer s.exchangeMu.Unlock()
+	return s.exchange(netfn, cmd, data)
+}
 
+// exchange sends one command and reads its answer. The caller holds
+// exchangeMu.
+func (s *rmcpSession) exchange(netfn, cmd byte, data []byte) ([]byte, error) {
 	// Build IPMI message body (inside the session wrapper).
 	// rsAddr=0x20 (BMC), netFn/rsLUN, checksum, rqAddr=0x81, rqSeq/rqLUN, cmd, data, checksum
 	ipmiMsg := buildIPMIMessage(netfn, cmd, data)

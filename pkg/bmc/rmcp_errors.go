@@ -43,6 +43,15 @@ func (e ErrSessionClosed) Error() string {
 	return "bmc: RMCP+ session is closed"
 }
 
+// errSessionLost indicates that a command was not sent, because an earlier
+// command on the RMCP+ session ended without a valid answer. The BMC has not
+// seen the command, so it is safe to send it on a new session.
+type errSessionLost struct{}
+
+func (e errSessionLost) Error() string {
+	return "bmc: command not sent: RMCP+ session lost its last answer"
+}
+
 // ErrPacketTooShort indicates a received RMCP packet was too short.
 type ErrPacketTooShort struct {
 	Expected int
