@@ -327,7 +327,7 @@ func TestServiceErrorPaths(t *testing.T) {
 		{"overlay_vni_create error", "overlay_vni_create", map[string]interface{}{"vni": float64(100)}, "OverlayVNICreate"},
 		{"overlay_vni_delete error", "overlay_vni_delete", map[string]interface{}{"vni": float64(100)}, "OverlayVNIDelete"},
 		{"overlay_tunnel_list error", "overlay_tunnel_list", map[string]interface{}{"vni": float64(100)}, "OverlayTunnelList"},
-		{"overlay_tunnel_stats error", "overlay_tunnel_stats", map[string]interface{}{"remote_vtep": "10.0.0.2"}, "OverlayTunnelStats"},
+		{"overlay_tunnel_stats error", "overlay_tunnel_stats", map[string]interface{}{"remote_vtep": "192.0.2.2"}, "OverlayTunnelStats"},
 		{"overlay_mac_list error", "overlay_mac_list", map[string]interface{}{"vni": float64(100)}, "OverlayMACList"},
 		{"overlay_mac_forget error", "overlay_mac_forget", map[string]interface{}{"mac": "aa:bb:cc:dd:ee:ff", "vni": float64(100)}, "OverlayMACForget"},
 
@@ -338,12 +338,12 @@ func TestServiceErrorPaths(t *testing.T) {
 		{"gateway_mode_set error", "gateway_mode_set", map[string]interface{}{"modes": []interface{}{"router"}}, "GatewayModeSet"},
 		{"gateway_bgp_status error", "gateway_bgp_status", map[string]interface{}{}, "GatewayBGPStatus"},
 		{"gateway_bgp_peers error", "gateway_bgp_peers", map[string]interface{}{}, "GatewayBGPPeers"},
-		{"gateway_bgp_announce error", "gateway_bgp_announce", map[string]interface{}{"prefix": "10.0.0.0/24"}, "GatewayBGPAnnounce"},
-		{"gateway_bgp_withdraw error", "gateway_bgp_withdraw", map[string]interface{}{"prefix": "10.0.0.0/24"}, "GatewayBGPWithdraw"},
+		{"gateway_bgp_announce error", "gateway_bgp_announce", map[string]interface{}{"prefix": "192.0.2.0/24"}, "GatewayBGPAnnounce"},
+		{"gateway_bgp_withdraw error", "gateway_bgp_withdraw", map[string]interface{}{"prefix": "192.0.2.0/24"}, "GatewayBGPWithdraw"},
 		{"gateway_bgp_prefixes error", "gateway_bgp_prefixes", map[string]interface{}{}, "GatewayBGPPrefixes"},
 		{"gateway_ipam_pools error", "gateway_ipam_pools", map[string]interface{}{}, "GatewayIPAMPools"},
 		{"gateway_ipam_pool_delete error", "gateway_ipam_pool_delete", map[string]interface{}{"pool_id": "p1"}, "GatewayIPAMPoolDelete"},
-		{"gateway_ipam_release error", "gateway_ipam_release", map[string]interface{}{"ip": "10.0.0.5"}, "GatewayIPAMRelease"},
+		{"gateway_ipam_release error", "gateway_ipam_release", map[string]interface{}{"ip": "192.0.2.5"}, "GatewayIPAMRelease"},
 		{"gateway_ipam_allocations error", "gateway_ipam_allocations", map[string]interface{}{"pool_id": "p1"}, "GatewayIPAMAllocations"},
 
 		// TPM errors

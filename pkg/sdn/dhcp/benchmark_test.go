@@ -31,7 +31,7 @@ func BenchmarkLeaseStore_Add(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256%256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256%256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, byte(i >> 16), byte(i >> 8), byte(i)},
 			Hostname:  fmt.Sprintf("host-%d", i),
 			PoolID:    "pool-1",
@@ -51,7 +51,7 @@ func BenchmarkLeaseStore_GetByIP(b *testing.B) {
 	leases := make([]*Lease, 1000)
 	for i := 0; i < 1000; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, byte(i >> 8), byte(i)},
 			Hostname:  fmt.Sprintf("host-%d", i),
 			PoolID:    "pool-1",
@@ -79,7 +79,7 @@ func BenchmarkLeaseStore_GetByMAC(b *testing.B) {
 	leases := make([]*Lease, 1000)
 	for i := 0; i < 1000; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, byte(i >> 8), byte(i)},
 			Hostname:  fmt.Sprintf("host-%d", i),
 			PoolID:    "pool-1",
@@ -157,7 +157,7 @@ func BenchmarkLeaseStore_Count(b *testing.B) {
 	// Pre-populate store
 	for i := 0; i < 1000; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, byte(i >> 8), byte(i)},
 			PoolID:    "pool-1",
 			Interface: "eth0",
@@ -181,7 +181,7 @@ func BenchmarkLeaseStore_CountActive(b *testing.B) {
 	// Pre-populate store with mixed active/expired leases
 	for i := 0; i < 1000; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, byte(i >> 8), byte(i)},
 			PoolID:    "pool-1",
 			Interface: "eth0",
@@ -211,7 +211,7 @@ func BenchmarkLeaseStore_All(b *testing.B) {
 	// Pre-populate store
 	for i := 0; i < 1000; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, byte(i >> 8), byte(i)},
 			PoolID:    "pool-1",
 			Interface: "eth0",
@@ -235,7 +235,7 @@ func BenchmarkLeaseStore_AllActive(b *testing.B) {
 	// Pre-populate store with mixed active/expired leases
 	for i := 0; i < 1000; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, byte(i >> 8), byte(i)},
 			PoolID:    "pool-1",
 			Interface: "eth0",
@@ -613,7 +613,7 @@ func BenchmarkLeaseStore_GetByIP_Parallel(b *testing.B) {
 	leases := make([]*Lease, 1000)
 	for i := 0; i < 1000; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, byte(i >> 8), byte(i)},
 			PoolID:    "pool-1",
 			Interface: "eth0",
@@ -644,7 +644,7 @@ func BenchmarkLeaseStore_GetByMAC_Parallel(b *testing.B) {
 	leases := make([]*Lease, 1000)
 	for i := 0; i < 1000; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, byte(i >> 8), byte(i)},
 			PoolID:    "pool-1",
 			Interface: "eth0",
@@ -677,7 +677,8 @@ func BenchmarkLeaseStore_Add_Parallel(b *testing.B) {
 		i := 0
 		for pb.Next() {
 			lease := &Lease{
-				IP:        netip.MustParseAddr(fmt.Sprintf("10.%d.%d.%d", (i>>16)%256, (i>>8)%256, i%256)),
+				// 198.18.0.0/15 holds 131072 addresses; the index wraps there.
+				IP:        netip.MustParseAddr(fmt.Sprintf("198.%d.%d.%d", 18+(i>>16)%2, (i>>8)%256, i%256)),
 				MAC:       net.HardwareAddr{0x52, 0x54, byte(i >> 24), byte(i >> 16), byte(i >> 8), byte(i)},
 				PoolID:    "pool-1",
 				Interface: "eth0",
@@ -698,7 +699,7 @@ func BenchmarkLeaseStore_Renew_Parallel(b *testing.B) {
 	leases := make([]*Lease, 1000)
 	for i := 0; i < 1000; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.18.%d.%d", i/256, i%256)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, byte(i >> 8), byte(i)},
 			PoolID:    "pool-1",
 			Interface: "eth0",

@@ -27,7 +27,24 @@ import (
 )
 
 func storedManifest() *manifest.HostManifest {
-	return &manifest.HostManifest{ID: "m-1", HostID: "host-a", Timestamp: time.Now().UTC(), Nonce: []byte{1, 2, 3}, MerkleRoot: []byte{9}}
+	return &manifest.HostManifest{ID: "m-1", HostID: "host-a", Timestamp: time.Now().UTC(), Nonce: []byte{1, 2, 3}, MerkleRoot: []byte{9}, Version: manifest.HostManifestVersion}
+}
+
+// A manifest of a format version this build does not read is refused with
+// the typed error before any check: no result and no event, neither a
+// verification nor a rejection.
+func TestVerifyManifest_RefusesAnUnsupportedVersion(t *testing.T) {
+	svc, _ := newVerdictService(t)
+	m := storedManifest()
+	m.Version = "99"
+
+	result, err := svc.VerifyManifest(context.Background(), m, nil, []byte{1, 2, 3}, nil, nil)
+
+	var verr manifest.ErrUnsupportedManifestVersion
+	require.ErrorAs(t, err, &verr)
+	assert.Equal(t, "99", verr.Found)
+	assert.Nil(t, result)
+	assert.Empty(t, eventKinds(t, svc, "host-a"))
 }
 
 // A supplied public key cannot be checked against the manifest, so the

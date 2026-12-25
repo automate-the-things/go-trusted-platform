@@ -52,7 +52,7 @@ func TestPlaintextHandler_RedirectsWhenTLSIsConfigured(t *testing.T) {
 		Port: 9080, TLSPort: 9443,
 		Certificate: v1.Identity{SANS: &ca.CASubjectAlternativeNames{
 			DNS: []string{"cp.example.internal"},
-			IPs: []string{"fd00::10"},
+			IPs: []string{"2001:db8::10"},
 		}},
 	})
 	handler, err := server.plaintextHandler()
@@ -68,7 +68,7 @@ func TestPlaintextHandler_RedirectsWhenTLSIsConfigured(t *testing.T) {
 		"console":               {http.MethodGet, "http://cp.example.internal:9080/", http.StatusMovedPermanently, "https://cp.example.internal:9443/"},
 		"head":                  {http.MethodHead, "http://cp.example.internal:9080/login", http.StatusMovedPermanently, "https://cp.example.internal:9443/login"},
 		"post keeps its method": {http.MethodPost, "http://cp.example.internal:9080/api/v1/auth/login", http.StatusPermanentRedirect, "https://cp.example.internal:9443/api/v1/auth/login"},
-		"ipv6 host":             {http.MethodGet, "http://[fd00::10]:9080/x", http.StatusMovedPermanently, "https://[fd00::10]:9443/x"},
+		"ipv6 host":             {http.MethodGet, "http://[2001:db8::10]:9080/x", http.StatusMovedPermanently, "https://[2001:db8::10]:9443/x"},
 		"bare host":             {http.MethodGet, "http://cp.example.internal/x", http.StatusMovedPermanently, "https://cp.example.internal:9443/x"},
 	}
 	for name, c := range cases {
@@ -140,7 +140,7 @@ func TestIsLoopbackHost(t *testing.T) {
 	assert.False(t, isLoopbackHost(""))
 	assert.False(t, isLoopbackHost("0.0.0.0"))
 	assert.False(t, isLoopbackHost("::"))
-	assert.False(t, isLoopbackHost("10.0.0.1"))
+	assert.False(t, isLoopbackHost("192.0.2.1"))
 	assert.False(t, isLoopbackHost("cp.example.internal"))
 }
 

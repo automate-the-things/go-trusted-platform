@@ -1,6 +1,6 @@
 # Linux IMA — Using It
 
-> **Status: REFERENCE** · Scope: operator tasks for runtime file integrity measurement · Last verified: 2026-08-18
+> **Status: REFERENCE** · Scope: operator tasks for runtime file integrity measurement · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -33,7 +33,9 @@ measurement only, and that is the right default.
 ## Prerequisites
 
 1. **A kernel with IMA compiled in.** `grep CONFIG_IMA= /boot/config-$(uname -r)`
-   should show `CONFIG_IMA=y`. The platform's own kernel has it.
+   should show `CONFIG_IMA=y`. The kernels the platform builds for FIPS and for
+   virtual machines have it; a default installation uses the distribution's
+   kernel, so check that one.
 2. **securityfs mounted** at `/sys/kernel/security`. Normally automatic;
    otherwise `mount -t securityfs securityfs /sys/kernel/security`.
 3. **A TPM**, if you want PCR 10 to mean anything. Without one, measurements are
@@ -68,13 +70,12 @@ Install (or reinstall) with that config. At install time the platform:
 - appends `ima=on ima_policy=… ima_hash=…` (and `ima_audit=1`,
   `ima_appraise=…`, `evm=fix` as configured) to the kernel command line.
 
-**Note that `ima:` goes under `os:`, not at the top level of the config.** Older
-documents in this folder show a top-level `ima:` block; that key is ignored.
+**Note that `ima:` goes under `os:`, not at the top level of the config.**
 
 ### Why it is not a runtime switch
 
-Those kernel parameters live inside the Unified Kernel Image, and the UKI is
-signed with the Secure Boot DB key. That is deliberate: if IMA could be turned
+Those kernel parameters live inside the Unified Kernel Image, and with Secure
+Boot enabled the UKI is signed with the Secure Boot DB key. That is deliberate: if IMA could be turned
 off, or `ima_appraise=enforce` downgraded to `log`, by editing a file on disk,
 then every measurement it produced would be worth nothing. Changing IMA
 configuration means producing a new boot image and getting it signed.
@@ -86,11 +87,12 @@ configuration means producing a new boot image and getting it signed.
 | `policy` | Measures | Use when |
 |---|---|---|
 | `tcb` | Every executable, every library mapped for execution, kernel modules, firmware, kexec images | The default. Start here |
-| `appraise_tcb` | The same, with `ima-sig` templates, **plus appraisal rules** requiring valid signatures on root-owned executables and modules | You have signed your binaries and want enforcement |
+| `appraise_tcb` | Every executable, every library mapped for execution and kernel modules, with `ima-sig` templates, **plus appraisal rules** requiring valid signatures on root-owned executables and modules | You have signed your binaries and want enforcement |
 | `secure_boot` | kexec kernel, kexec initramfs, kernel modules only | Very low measurement volume; you care about the boot path and nothing else |
 | `critical_data` | Critical kernel data via `CRITICAL_DATA` | Specialised |
 
-Anything else falls through to a three-rule TCB subset.
+Any other value writes a three-rule policy: executables, libraries mapped for
+execution, and kernel modules.
 
 Every generated policy ends with `dont_measure` rules for procfs, sysfs,
 debugfs, tmpfs, ramfs and securityfs, which is what keeps the log from filling
@@ -98,16 +100,15 @@ with pseudo-filesystem noise.
 
 ### About `monitor-paths`
 
-`os.ima.monitor-paths` is meant to add extra directories. **Do not rely on it
-today.** The generator emits `obj_type=<path>` for each entry, and IMA's
-`obj_type` matches an SELinux object type, not a filesystem path — IMA has no
-path-prefix matcher. On a system without matching SELinux labels the rules match
-nothing, and a strict kernel parser will reject the whole policy. This is
-recorded as a defect in [architecture.md](architecture.md) §9.
+Each entry of `os.ima.monitor-paths` adds one rule to the generated policy:
 
-Related: an older document in this folder lists forty "default monitor paths"
-that are supposedly measured automatically. They are not — the function that
-returns that list is never called. What you configure is what you get.
+```
+measure func=FILE_CHECK mask=MAY_READ uid=0 pcr=10 obj_type=<path>
+```
+
+No path is monitored by default: what you configure is what you get. After the
+first boot, read `/sys/kernel/security/ima/policy` to confirm that the kernel
+accepted the rules.
 
 ---
 
@@ -115,7 +116,7 @@ returns that list is never called. What you configure is what you get.
 
 | Mode | Behaviour |
 |---|---|
-| `off` | No appraisal. Measurement only. **The platform default** |
+| `off` | No appraisal. Measurement only. Leaving the key empty does the same |
 | `log` | Appraisal failures are logged; execution proceeds |
 | `enforce` | Appraisal failures **block execution** |
 | `fix` | Writes missing/invalid signatures as files are accessed. A provisioning mode |
@@ -127,9 +128,9 @@ produces a machine where nothing runs, including the tools you would use to fix
 it. `enforce` also needs the signing public key loaded into the kernel `.ima`
 keyring; the boot script loads `/etc/ima/ima-public-key.pem` if it is present.
 
-**Note:** `os.ima.signing-key-path` and `os.ima.public-key-path` are recorded in
-the config but the installer does not consume them — the boot script loads a
-hard-coded `/etc/ima/ima-public-key.pem` regardless. Put your key there.
+**Note:** the installer does not read `os.ima.signing-key-path` or
+`os.ima.public-key-path`. The boot script always loads
+`/etc/ima/ima-public-key.pem`. Put your key there.
 
 ---
 
@@ -198,31 +199,17 @@ cat /sys/class/tpm/tpm0/pcr-sha256/10
 ls /sys/class/tpm/tpm0/ | grep '^pcr-'
 ```
 
-`platformctl tpm eventlog` shows the **TCG firmware** event log — PCRs 0 to 7,
-the boot path. It is a different log about different things. Do not use one to
+`platformctl tpm eventlog` shows the **firmware boot** event log. It is a
+different log about different things. Do not use one to
 answer a question about the other.
 
 ---
 
-## Task: verify measurements from Go
+## Task: verify measurements
 
-There is no CLI. `pkg/ima` is the interface:
-
-```go
-reader := ima.NewReader()
-verifier := ima.NewVerifier()
-
-log, err := reader.ReadEventLog()
-if err != nil {
-    return err
-}
-
-// Replay the log into an expected PCR 10 and compare with the TPM
-if err := verifier.VerifyPCR10AgainstTPM(log, ima.PCRBankSHA256); err != nil {
-    // See the warning below before concluding anything
-    return err
-}
-```
+There is no command for this. The Go library that replays the log into an
+expected PCR 10 and compares it with the TPM is described in
+[engineering.md](engineering.md) §2.3 and §2.4.
 
 **Read this before acting on a mismatch.** The replay extends the template hash
 exactly as it appears in the ASCII log. A TPM 2.0 extends each PCR bank with a
@@ -242,8 +229,7 @@ explanation in [architecture.md](architecture.md) §7.
 that order changes. This is normal and expected.
 
 **Never seal a LUKS key to PCR 10.** It will unseal exactly once and then never
-again. Seal to PCRs 0, 7 and 9 — firmware, Secure Boot state, and kernel command
-line. PCR 10 is for attestation, and for secrets sealed *after* boot
+again. The installer seals to PCRs 7 and 11 by default. PCR 10 is for attestation, and for secrets sealed *after* boot
 measurement has settled.
 
 **IMA state cannot be reset without a reboot.** A PCR can be extended, never
@@ -254,8 +240,8 @@ lowered. If you want a clean log and a clean PCR 10, reboot.
 Time-of-Use conditions — a file being written while it is open for execution.
 Investigate the file, not the intruder, first.
 
-**An allowlist built on this machine attests this machine.**
-`BuildAllowlistFromLog` records whatever was running when you ran it. If the
+**An allowlist built on this machine attests this machine.** It records whatever
+was running when you built it. If the
 machine was already compromised, you have just written down the compromise as
 "expected". Build allowlists from a known-good reference in a controlled
 environment.
@@ -283,8 +269,8 @@ cat /etc/ima/ima-policy > /sys/kernel/security/ima/policy
 dmesg | tail -20
 ```
 
-`dmesg` will name the offending rule if the parser rejected one. The
-`obj_type=` defect above is the most likely culprit if you set `monitor-paths`.
+Look in `dmesg` for a rejected rule. If you set `monitor-paths`, check the rules
+it added first.
 
 **`PCR value mismatch`**
 Check the bank first (see the warning above). Then check that the log has not
@@ -307,30 +293,20 @@ excludes procfs, sysfs, debugfs, tmpfs, ramfs and securityfs.
 firmware. If the directory exists but the PCR file does not, the bank you asked
 for is not allocated on this TPM.
 
-**A verification helper returns nothing at all**
-Several helpers depend on fields the ASCII log does not carry.
-`DetectMeasurementGaps` always returns nil (no timestamps);
-`Statistics.FilesByAction` is always empty (no action field);
-`VerificationResult.UnexpectedFiles` is always empty. These are known gaps, not
-your usage — [engineering.md](engineering.md) §2.5.
-
 ---
 
 ## What is not here
 
-- **No `platformctl ima` command.** Older documents in this folder show
-  `ima status`, `ima verify`, `ima export` and `ima policy generate`. None of
-  them exist.
-- **No `platformctl tpm pcr read`.** Also shown in older documents; also does
-  not exist. Use `cat /sys/class/tpm/tpm0/pcr-sha256/10`.
+- **No `platformctl ima` command,** and no `platformctl` verb that reads a PCR.
+  Use `cat /sys/class/tpm/tpm0/pcr-sha256/10`.
 - **No REST, gRPC, QUIC or MCP surface.** A control plane cannot currently ask a
   node for its measurement log over any transport. See [api.md](api.md).
-- **No attestation integration yet.** PCR 10 is not in the host manifest and
-  nothing in the platform consumes `pkg/ima`. Remote attestation over IMA
+- **No attestation integration yet.** PCR 10 is not in the host manifest. The
+  one consumer is the VPN agent, whose posture report carries the IMA flags;
+  `platformctl vpn posture` prints them. Remote attestation over IMA
   measurements is PLANNED — [architecture.md](architecture.md) §8.
-- **No real signature verification.** `VerifySignature` checks that a signature
-  is present and long enough. It does not verify it. Use `evmctl` for that until
-  the implementation lands.
+- **No signature verification by the platform's library.** Use `evmctl` to verify
+  a file's IMA signature.
 
 ---
 
