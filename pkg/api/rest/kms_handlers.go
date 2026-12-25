@@ -511,6 +511,8 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/kms/hash", h.handleHash).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/random", h.handleRandom).Methods(http.MethodPost)
 
+	router.HandleFunc("/api/v1/kms/rewrap", h.handleRewrap).Methods(http.MethodPost)
+
 	h.RegisterAliasRoutes(router.PathPrefix("/api/v1").Subrouter())
 
 	h.logger.Info("KMS REST routes registered")
@@ -527,7 +529,6 @@ func (h *KMSHandlers) RegisterAliasRoutes(router *mux.Router) {
 	router.HandleFunc("/kms/decrypt", h.handleDecrypt).Methods(http.MethodPost)
 	router.HandleFunc("/kms/batch-encrypt", h.handleBatchEncrypt).Methods(http.MethodPost)
 	router.HandleFunc("/kms/batch-decrypt", h.handleBatchDecrypt).Methods(http.MethodPost)
-	router.HandleFunc("/kms/rewrap", h.handleRewrap).Methods(http.MethodPost)
 	router.HandleFunc("/kms/sign", h.handleSign).Methods(http.MethodPost)
 	router.HandleFunc("/kms/verify", h.handleVerify).Methods(http.MethodPost)
 	router.HandleFunc("/kms/hmac", h.handleHMAC).Methods(http.MethodPost)
@@ -545,6 +546,12 @@ func (h *KMSHandlers) GenerateKey(w http.ResponseWriter, r *http.Request) {
 // GenerateKey does.
 func (h *KMSHandlers) ImportKey(w http.ResponseWriter, r *http.Request) {
 	h.handleImportKey(w, r)
+}
+
+// Rewrap answers a rewrap request in the platform contract, which also moves
+// a ciphertext from the source key to another destination key.
+func (h *KMSHandlers) Rewrap(w http.ResponseWriter, r *http.Request) {
+	h.handleRewrap(w, r)
 }
 
 // =============================================================================
