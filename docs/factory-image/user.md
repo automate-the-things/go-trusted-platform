@@ -172,8 +172,8 @@ with `dd ... conv=fsync`; wait for it to return before pulling the card.
 ## First boot
 
 Connect the serial console and an HDMI display, insert the card, power on.
-The serial line carries the firmware, U-Boot and the kernel log; the kernel
-command line ends in `console=tty1`, so `platform-initrd`, firstboot and
+The serial line carries the firmware, U-Boot and the kernel log; the last
+`console=` on the kernel command line is `tty1`, so `platform-initrd`, firstboot and
 `platformd` print to HDMI
 ([kernel-cmdline.md §5](../reference/kernel-cmdline.md#5-hardware-specific-parameters)).
 In order:

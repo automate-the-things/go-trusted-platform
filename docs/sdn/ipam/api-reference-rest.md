@@ -101,8 +101,9 @@ already allocated, deleting a pool that still has allocations), 429 (pool
 exhausted), 503 (gateway service not available).
 
 The daemon stack maps errors itself (`writeGatewayError`,
-`pkg/api/rest/gateway_handlers.go`) and differs in one place: an
-exhausted pool is **503**.
+`pkg/api/rest/gateway_handlers.go`) and differs for some of them: an exhausted
+pool is **503**; an overlapping CIDR, a CIDR, gateway or address that does not
+parse, and an address with no allocation are **500**.
 
 ## See Also
 

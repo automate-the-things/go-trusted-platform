@@ -8,8 +8,9 @@
 ## What the barrier is
 
 The barrier is the encryption layer over the platform's stored secrets. While it
-is **sealed**, nothing behind it can be read, and `platformd` serves only three
-gate routes. Once it is **unsealed**, `platformd` starts its normal transports.
+is **sealed**, nothing behind it can be read. If it is sealed when `platformd`
+starts, `platformd` serves only three gate routes. Once it is **unsealed**,
+`platformd` starts its normal transports.
 You unseal it after every restart of the store, and you can seal it again at any
 time.
 
@@ -73,7 +74,9 @@ PINs.
 
 ## Unsealing after a restart
 
-The gate opens again, in state `sealed`.
+If the store is sealed, the gate opens again, in state `sealed`. If a separate
+quicbaasd stayed unsealed, `platformd` starts its normal transports without a
+new unseal.
 
 With a single secret:
 

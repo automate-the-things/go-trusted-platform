@@ -429,9 +429,9 @@ life. Six boundaries, in the order they are crossed.
    then PK, in that order and only when the signed UKI provably verifies
    against the db certificate and the firmware is in Setup Mode. **PK is
    written last on purpose**: writing PK first closes Setup Mode and a failure
-   after that point strands the node. Under `resign-mode: remote` the DB
-   private key never reaches the node at all — only a digest leaves and only a
-   signature returns.
+   after that point strands the node. Under `resign-mode: remote`, with a
+   remote signer configured and reachable at install, the DB key stays in the
+   KMS — only a digest leaves and only a signature returns.
 3. **The installer container.** `installer.luks` holds the LUKS
    key, the recovery passphrase, and the platform config, behind a password
    that is a compiled-in constant. **Treat the ESP of a machine as holding the

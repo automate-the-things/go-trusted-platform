@@ -125,7 +125,7 @@ platformctl sdn overlay vni list -o yaml
 
 # Where the overlay mode handler runs, verify its decap flows: one
 # tun_id/tun_src flow per remote VTEP on the VNI (docs/gateway/engineering.md,
-# "The overlay mode handler")
+# "5a. The overlay mode handler in modes/")
 ovs-ofctl -O OpenFlow13 dump-flows br-int table=10
 ```
 
