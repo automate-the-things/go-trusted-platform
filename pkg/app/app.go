@@ -886,6 +886,12 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 		return nil, err
 	}
 
+	// The issuing CA names the directory initStores keeps the CA keys in,
+	// so an index that selects no usable identity is refused before it too.
+	if err := app.preflightSelectedCA(initParams); err != nil {
+		return nil, err
+	}
+
 	// A clustered datastore's Raft transport binds an address that the SDN
 	// link bring-up assigns, so the links come up first (#1702).
 	// Initialize the platform datastores. The QuicBaaS SecretsService comes
@@ -1299,7 +1305,7 @@ func (app *App) ServiceRegistry() (*service.Registry, error) {
 	if !ok {
 		return nil, &MessageError{Msg: fmt.Sprintf("device service requires QuicBaaS factory, got %T", app.daoFactory)}
 	}
-	deviceDatastore := device.NewDatastore(dbFactory.Client(), app.Logger)
+	deviceDatastore := device.NewDatastoreWithDAOs(dbFactory.Client(), dbFactory, app.Logger)
 	deviceService, err := device.NewService(deviceDatastore)
 	if err != nil {
 		return nil, err
@@ -2256,9 +2262,9 @@ func (app *App) initStores() error {
 	// QuicBaaS's second Initialize() call becomes a no-op, and all KMS
 	// operations use persistent filesystem storage that survives reboots.
 	if app.CAConfig != nil && len(app.CAConfig.Identity) > 0 {
-		selectedCA := app.CAConfig.SelectedCA
-		if selectedCA == 0 && len(app.CAConfig.Identity) > 1 {
-			selectedCA = 1
+		selectedCA, err := resolveSelectedCA(app.CAConfig, 0)
+		if err != nil {
+			return err
 		}
 		issuingIdentity := app.CAConfig.Identity[selectedCA]
 		caRoot := fmt.Sprintf("%s/ca/%s", app.PlatformDir, issuingIdentity.Subject.CommonName)
@@ -4145,10 +4151,29 @@ func (e *ErrSelectedCAOutOfRange) Error() string {
 	return fmt.Sprintf("certificate-authority: selected CA index %d is outside the %d configured identities", e.Index, e.Identities)
 }
 
+// maxSelectedCA is the highest identity index that can issue: the SDK's NewCA
+// builds the root from identity 0 and one intermediate from identity 1, and
+// reads no further identity.
+const maxSelectedCA = 1
+
+// ErrSelectedCAUnsupported is returned when the issuing CA index names a
+// configured identity the SDK builds no CA from (an index above 1).
+type ErrSelectedCAUnsupported struct {
+	// Index is the selected index.
+	Index int
+}
+
+// Error implements the error interface.
+func (e *ErrSelectedCAUnsupported) Error() string {
+	return fmt.Sprintf("certificate-authority: selected CA index %d cannot issue: only identity 0 (the root) and identity %d (its intermediate) are built", e.Index, maxSelectedCA)
+}
+
 // resolveSelectedCA returns the index of the issuing CA identity: flag when
 // it is above 0 (the --intermediate flag), else certificate-authority's
 // selected-ca. Index 0 with more than one identity is 1, the intermediate.
-// An index outside the identities is *ErrSelectedCAOutOfRange.
+// An index outside the identities is *ErrSelectedCAOutOfRange, and one above
+// maxSelectedCA is *ErrSelectedCAUnsupported: no CA is built from it, so
+// identity 1 would issue in its name.
 func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
 	selected := cfg.SelectedCA
 	if flag > 0 {
@@ -4160,7 +4185,31 @@ func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
 	if selected < 0 || selected >= len(cfg.Identity) {
 		return 0, &ErrSelectedCAOutOfRange{Index: selected, Identities: len(cfg.Identity)}
 	}
+	if selected > maxSelectedCA {
+		return 0, &ErrSelectedCAUnsupported{Index: selected}
+	}
 	return selected, nil
+}
+
+// preflightSelectedCA settles the issuing CA index before the datastores
+// start: it writes the effective index (see resolveSelectedCA) to
+// CAConfig.SelectedCA, so the stores and the CA constructors use the same
+// identity. A configuration without CA identities is left to the CA
+// constructors, which report it.
+func (app *App) preflightSelectedCA(initParams *AppInitParams) error {
+	if app.CAConfig == nil || len(app.CAConfig.Identity) == 0 {
+		return nil
+	}
+	flag := 0
+	if initParams != nil {
+		flag = initParams.PlatformCA
+	}
+	selected, err := resolveSelectedCA(app.CAConfig, flag)
+	if err != nil {
+		return err
+	}
+	app.CAConfig.SelectedCA = selected
+	return nil
 }
 
 // mustTCGCA narrows a TrustedCA to its TCGCA interface. The native pkg/ca

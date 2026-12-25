@@ -55,12 +55,11 @@ var DaemonOnlyPrefixes = map[string]string{
 	"sdn/gateway/perf/flows": "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
 
 	// The webservice router serves the rest of /kms by key name in the path;
-	// export, the batch operations and rewrap are the daemon's alone. A
+	// export and the batch operations are the daemon's alone. A
 	// placeholder segment matches any one segment, whatever its name.
 	"kms/batch-decrypt":    "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
 	"kms/batch-encrypt":    "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
 	"kms/keys/{id}/export": "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
-	"kms/rewrap":           "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
 }
 
 // DaemonOnlyPrefixOf returns the DaemonOnlyPrefixes entry path falls under.
