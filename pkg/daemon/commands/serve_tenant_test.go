@@ -300,3 +300,19 @@ func TestPlatformTenantManager_NoPlatformTenant(t *testing.T) {
 	assert.Nil(t, network)
 	assert.NotNil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, "", nil))
 }
+
+func TestTenantNetworkPlan_RefusesZonesThatDoNotValidate(t *testing.T) {
+	// The zones resolve, and only their validation finds the zone that
+	// nothing declares.
+	zones := []zone.ZoneConfig{{Name: zone.ZoneStorage, IsolateFrom: []zone.Zone{"no-such-zone"}}}
+	resolved, err := zone.Resolve(zones)
+	require.NoError(t, err)
+	_, err = netplan.New(netplan.Environment{ID: 4}, resolved)
+	require.NoError(t, err)
+
+	plan, err := tenantNetworkPlan(&sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4}, Zones: zones})
+	var unknown zone.ErrUnknownZoneRef
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, zone.Zone("no-such-zone"), unknown.Target)
+	assert.Nil(t, plan)
+}

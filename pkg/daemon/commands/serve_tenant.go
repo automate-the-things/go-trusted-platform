@@ -127,6 +127,9 @@ func tenantNetworkPlan(cfg *sdn.Config) (*netplan.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := zone.Validate(zones); err != nil {
+		return nil, err
+	}
 	return netplan.New(*cfg.Environment, zones)
 }
 
