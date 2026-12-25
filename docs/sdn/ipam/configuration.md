@@ -156,7 +156,7 @@ stored pool that has no `vrf`. No configuration key or API field sets it.
   `GetAllocation`, `Renew`, `Release`, `Unreserve`)
   answer for the platform's scope. Reach an allocation of another VRF by pool
   or by device (`GetAllocationsByPool`, `GetAllocationsByDevice`,
-  `ReleaseByDeviceID`).
+  `ReleaseByDeviceID`), and remove a reservation there with `UnreserveInPool`.
 - `UpdatePool` may move a pool to another VRF where nothing overlaps it, and
   only while none of its addresses is allocated or reserved
   (`ipam.ErrPoolHasAllocations` otherwise). The move drops the records of its
