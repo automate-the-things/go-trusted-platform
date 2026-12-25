@@ -1,3 +1,5 @@
+//go:build iam && codec_msgpack
+
 package daemon
 
 import (
