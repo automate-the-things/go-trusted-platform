@@ -840,7 +840,7 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	r := &printResolver{
 		fset:       fset,
 		defs:       defs,
-		maps:       &mapSources{defs: defs, elems: elems, funcs: funcs, bodies: bodies, inner: otherWrites(pkgs, funcs)},
+		maps:       &mapSources{defs: defs, elems: elems, funcs: funcs, bodies: bodies, inner: otherWrites(pkgs, funcs), reset: reassigned(pkgs)},
 		tuples:     tuples,
 		sinks:      map[string]map[int]string{cliPrinterPrint: {0: ""}, cliBaseOutput: {0: ""}},
 		results:    map[string]map[[2]int]string{},
@@ -1356,6 +1356,7 @@ type mapSources struct {
 	funcs  map[string]funcSource
 	bodies []ast.Node            // *ast.FuncDecl and *ast.FuncLit
 	inner  map[*types.Var]string // see otherWrites
+	reset  map[*types.Var]bool   // see reassigned
 }
 
 // mapOf returns the keys of a map with string keys that e evaluates to: a
@@ -2226,7 +2227,7 @@ func (m *mapSources) valueOf(e ast.Expr, info *types.Info, until ast.Node, depth
 	}
 	if types.IsInterface(val.typ) {
 		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
-			if v, ok := info.Uses[id].(*types.Var); ok && len(m.defs[v]) == 1 && !isNil(m.defs[v][0], info) {
+			if v, ok := info.Uses[id].(*types.Var); ok && !m.reset[v] && len(m.defs[v]) == 1 && !isNil(m.defs[v][0], info) {
 				inner := m.valueOf(m.defs[v][0], info, until, depth+1)
 				inner.pos = val.pos
 				if why := m.inner[v]; why != "" {
@@ -2245,6 +2246,44 @@ func (m *mapSources) valueOf(e ast.Expr, info *types.Info, until ast.Node, depth
 		val.elems = m.elemsOf(e, info, until, depth, map[*types.Var]bool{})
 	}
 	return val
+}
+
+// reassigned finds the variables that can hold another value than the one
+// they are declared with: those assigned after their declaration, and those
+// whose address is taken.
+func reassigned(pkgs []*checkedPackage) map[*types.Var]bool {
+	out := map[*types.Var]bool{}
+	for _, p := range pkgs {
+		mark := func(exprs ...ast.Expr) {
+			for _, e := range exprs {
+				if e == nil {
+					continue
+				}
+				// A declared variable is in Defs, not in Uses.
+				if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+					if v, ok := p.info.Uses[id].(*types.Var); ok {
+						out[v] = true
+					}
+				}
+			}
+		}
+		for _, f := range p.files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.AssignStmt:
+					mark(n.Lhs...)
+				case *ast.RangeStmt:
+					mark(n.Key, n.Value)
+				case *ast.UnaryExpr:
+					if n.Op == token.AND {
+						mark(n.X)
+					}
+				}
+				return true
+			})
+		}
+	}
+	return out
 }
 
 // alsoWritten is in every reason otherWrites gives.
@@ -2327,7 +2366,7 @@ func otherWrites(pkgs []*checkedPackage, funcs map[string]funcSource) map[*types
 							give(l, n.Rhs[i])
 						}
 					}
-					if len(n.Lhs) == 2 && len(n.Rhs) == 1 { // v, ok := x.(T)
+					if len(n.Lhs) == 2 && len(n.Rhs) == 1 { // the two results of a type assertion
 						give(n.Lhs[0], n.Rhs[0])
 					}
 				case *ast.ValueSpec:
@@ -3229,6 +3268,11 @@ func TestShape_NestedMap(t *testing.T) {
 		{"set under a condition", `if c { out["n"] = map[string]any{"a": 1} }`, "{n {a number} optional}"},
 		{"variable", `n := map[string]any{"a": 1}; if c { n["b"] = "x" }; out["n"] = n`, "{n {a number, b string optional}}"},
 		{"interface variable", `var n any = map[string]any{"a": 1}; out["n"] = n`, "{n {a number}}"},
+		{"interface parameter", `if c { v = map[string]any{"a": 1} }; out["n"] = v`, "{n any}"},
+		{"interface assigned later", `var n any; if c { n = map[string]any{"a": 1} }; out["n"] = n`, "{n any}"},
+		{"interface assigned by a call", `var n any = map[string]any{"a": 1}; if c { n, _ = anyErr("x") }; out["n"] = n`, "{n any}"},
+		{"interface assigned by a range", `var n any = map[string]any{"a": 1}; for _, n = range []any{"x"} {}; out["n"] = n`, "{n any}"},
+		{"interface filled by a decoder", `var n any = map[string]any{"a": 1}; decode(&n); out["n"] = n`, "{n any}"},
 		{"different maps", `if c { out["n"] = map[string]any{"a": 1} } else { out["n"] = map[string]any{"b": 1} }`, "{n {a number} or {b number}}"},
 		{"function", `out["n"] = item("x")`, "{n {id string}}"},
 		{"function with error", `n, _ := itemErr("x"); out["n"] = n`, "{n {id string}}"},
@@ -3244,6 +3288,8 @@ func TestShape_NestedMap(t *testing.T) {
 import "` + surfaceModulePath + `/pkg/cli"
 func item(id string) map[string]any { return map[string]any{"id": id} }
 func itemErr(id string) (map[string]any, error) { return item(id), nil }
+func anyErr(id string) (any, error) { return id, nil }
+func decode(into *any) {}
 func items(ids []string) []map[string]any {
 	out := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
@@ -3251,7 +3297,7 @@ func items(ids []string) []map[string]any {
 	}
 	return out
 }
-func run(b *cli.BaseCommand, c bool, ids []string, given []map[string]any) error {
+func run(b *cli.BaseCommand, c bool, ids []string, given []map[string]any, v any) error {
 	out := map[string]any{}
 	` + tc.body + `
 	return b.Output(out)
