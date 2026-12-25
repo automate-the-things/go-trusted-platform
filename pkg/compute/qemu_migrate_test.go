@@ -300,7 +300,7 @@ func TestMigrateVM_RefusesAVTPMGuest(t *testing.T) {
 
 		_, err := orch.MigrateVM(context.Background(), "vm1", "dest.example:10443", MigrateOptions{})
 		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrMigrationVTPMUnsupported)
+		assert.ErrorIs(t, err, ErrMigrationDestinationNotAppraised)
 		assert.False(t, coord.prepared, "the destination must never be contacted for a vTPM guest")
 	})
 
@@ -310,7 +310,7 @@ func TestMigrateVM_RefusesAVTPMGuest(t *testing.T) {
 
 		_, err := orch.MigrateVM(context.Background(), "vm1", "dest.example:10443", MigrateOptions{})
 		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrMigrationVTPMUnsupported)
+		assert.ErrorIs(t, err, ErrMigrationDestinationNotAppraised)
 		assert.False(t, coord.prepared, "the destination must never be contacted for a vTPM guest")
 	})
 
