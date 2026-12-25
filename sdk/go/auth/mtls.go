@@ -245,15 +245,39 @@ func (p *MTLSProvider) loadClientCertificate() (tls.Certificate, error) {
 		return tls.Certificate{}, ErrNoPrivateKey
 	}
 
-	// Load from files
-	cert, err := tls.LoadX509KeyPair(*certFilePtr, *keyFilePtr)
-	if err != nil {
-		return tls.Certificate{}, ErrCertificateLoadFailed{
-			Path: *certFilePtr,
-			Err:  err,
+	if hasCertFile && hasKeyFile {
+		cert, err := tls.LoadX509KeyPair(*certFilePtr, *keyFilePtr)
+		if err != nil {
+			return tls.Certificate{}, ErrCertificateLoadFailed{
+				Path: *certFilePtr,
+				Err:  err,
+			}
 		}
+		return cert, nil
 	}
 
+	// One half is in memory and the other in a file.
+	if hasCertPEM {
+		return loadKeyPairHalf(*keyFilePtr, func(keyPEM []byte) (tls.Certificate, error) {
+			return tls.X509KeyPair(*certPEMPtr, keyPEM)
+		})
+	}
+	return loadKeyPairHalf(*certFilePtr, func(certPEM []byte) (tls.Certificate, error) {
+		return tls.X509KeyPair(certPEM, *keyPEMPtr)
+	})
+}
+
+// loadKeyPairHalf reads the half of a key pair kept in path and pairs it with
+// the half in memory.
+func loadKeyPairHalf(path string, pair func([]byte) (tls.Certificate, error)) (tls.Certificate, error) {
+	half, err := os.ReadFile(path)
+	if err != nil {
+		return tls.Certificate{}, ErrCertificateLoadFailed{Path: path, Err: err}
+	}
+	cert, err := pair(half)
+	if err != nil {
+		return tls.Certificate{}, ErrCertificateLoadFailed{Path: path, Err: err}
+	}
 	return cert, nil
 }
 
