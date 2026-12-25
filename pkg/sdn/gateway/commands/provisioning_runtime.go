@@ -464,6 +464,11 @@ func (a *dhcpRuntimeAllocator) UpdatePool(context.Context, *ipam.Pool) error {
 	return &ErrDHCPIPAMUnsupported{Verb: "UpdatePool"}
 }
 
+// ModifyPool is pool administration, which stays with the control plane.
+func (a *dhcpRuntimeAllocator) ModifyPool(context.Context, string, func(*ipam.Pool) error) (*ipam.Pool, error) {
+	return nil, &ErrDHCPIPAMUnsupported{Verb: "ModifyPool"}
+}
+
 // DeletePool is pool administration, which stays with the control plane.
 func (a *dhcpRuntimeAllocator) DeletePool(context.Context, string) error {
 	return &ErrDHCPIPAMUnsupported{Verb: "DeletePool"}

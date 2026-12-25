@@ -1,0 +1,208 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package backends
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
+)
+
+func modifyPoolBackends(t *testing.T) map[string]ipam.Allocator {
+	t.Helper()
+	quicbaas, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), nil)
+	require.NoError(t, err)
+	return map[string]ipam.Allocator{"memory": NewMemoryBackend(), "quicbaas": quicbaas}
+}
+
+// TestModifyPool_ConcurrentChangesAllHold runs many changes at once, each
+// building on the value it is given; none may be lost.
+func TestModifyPool_ConcurrentChangesAllHold(t *testing.T) {
+	const writers = 50
+	for name, backend := range modifyPoolBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+				ID: "p1", Name: "fabric", CIDR: netip.MustParsePrefix("198.18.1.0/24"),
+			}))
+
+			var wg sync.WaitGroup
+			errs := make(chan error, writers)
+			for range writers {
+				wg.Go(func() {
+					_, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
+						p.Description += "x"
+						return nil
+					})
+					errs <- err
+				})
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				require.NoError(t, err)
+			}
+
+			got, err := backend.GetPool(ctx, "p1")
+			require.NoError(t, err)
+			assert.Len(t, got.Description, writers)
+		})
+	}
+}
+
+// TestModifyPool_Refusals verifies a failed change stores nothing and comes
+// back as it is, and that validation and a missing pool are refused.
+func TestModifyPool_Refusals(t *testing.T) {
+	errChange := errors.New("change refused")
+	for name, backend := range modifyPoolBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+				ID: "p1", Name: "fabric", CIDR: netip.MustParsePrefix("198.18.1.0/24"),
+			}))
+
+			_, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
+				p.Description = "half done"
+				return errChange
+			})
+			assert.Equal(t, errChange, err)
+
+			_, err = backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
+				p.Description = "half done"
+				p.CIDR = netip.MustParsePrefix("198.18.2.0/24")
+				return nil
+			})
+			assert.ErrorIs(t, err, ipam.ErrInvalidCIDR)
+
+			got, err := backend.GetPool(ctx, "p1")
+			require.NoError(t, err)
+			assert.Empty(t, got.Description, "a refused change must store nothing")
+
+			_, err = backend.ModifyPool(ctx, "missing", func(*ipam.Pool) error {
+				t.Error("change called for a missing pool")
+				return nil
+			})
+			assert.ErrorIs(t, err, ipam.ErrPoolNotFound)
+
+			require.NoError(t, backend.Close())
+			_, err = backend.ModifyPool(ctx, "p1", func(*ipam.Pool) error { return nil })
+			assert.Error(t, err)
+		})
+	}
+}
+
+// TestModifyPool_ReturnsStoredPool verifies the returned pool is the stored
+// one, renamed and with the backend's own counters.
+func TestModifyPool_ReturnsStoredPool(t *testing.T) {
+	for name, backend := range modifyPoolBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+				ID: "p1", Name: "fabric", CIDR: netip.MustParsePrefix("198.18.1.0/24"),
+			}))
+			before, err := backend.GetPool(ctx, "p1")
+			require.NoError(t, err)
+
+			got, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
+				p.ID = "other"
+				p.Name = "renamed"
+				p.TotalIPs = 1
+				return nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "p1", got.ID, "the ID is not the caller's to change")
+			assert.Equal(t, before.TotalIPs, got.TotalIPs)
+
+			stored, err := backend.GetPoolByName(ctx, "renamed")
+			require.NoError(t, err)
+			assert.Equal(t, got.ID, stored.ID)
+			_, err = backend.GetPoolByName(ctx, "fabric")
+			assert.ErrorIs(t, err, ipam.ErrPoolNotFound)
+		})
+	}
+}
+
+// poolReadHookClient runs hook once, right after a pool record is read.
+type poolReadHookClient struct {
+	*MockQuicBaaSClient
+	hook func()
+}
+
+func (c *poolReadHookClient) Get(ctx context.Context, entityType string, id uint64) ([]byte, bool, error) {
+	data, found, err := c.MockQuicBaaSClient.Get(ctx, entityType, id)
+	if hook := c.hook; entityType == entityTypePool && hook != nil {
+		c.hook = nil
+		hook()
+	}
+	return data, found, err
+}
+
+// TestQuicBaaSBackend_AllocationKeepsConcurrentPoolUpdate updates the pool
+// between an allocation call's read of it and its write; the update holds.
+func TestQuicBaaSBackend_AllocationKeepsConcurrentPoolUpdate(t *testing.T) {
+	ctx := context.Background()
+	client := &poolReadHookClient{MockQuicBaaSClient: NewMockQuicBaaSClient()}
+	backend, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+		ID: "p1", Name: "fabric", CIDR: netip.MustParsePrefix("198.18.1.0/24"),
+		InactivityTimeout: time.Nanosecond,
+	}))
+	specific := netip.MustParseAddr("198.18.1.77")
+
+	for i, step := range []struct {
+		name string
+		call func() error
+	}{
+		{"Allocate", func() error {
+			_, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "p1", DeviceID: "dev-1"})
+			return err
+		}},
+		{"AllocateSpecific", func() error {
+			_, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "p1", DeviceID: "dev-2", RequestedIP: specific})
+			return err
+		}},
+		{"Release", func() error { return backend.Release(ctx, specific) }},
+		{"ExpireInactive", func() error {
+			expired, err := backend.ExpireInactive(ctx, "p1")
+			assert.NotEmpty(t, expired)
+			return err
+		}},
+	} {
+		want := fmt.Sprintf("update %d", i)
+		ran := false
+		client.hook = func() {
+			ran = true
+			_, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
+				p.Description = want
+				return nil
+			})
+			assert.NoError(t, err)
+		}
+		require.NoError(t, step.call(), step.name)
+		require.True(t, ran, "%s never read the pool", step.name)
+		got, err := backend.GetPool(ctx, "p1")
+		require.NoError(t, err)
+		assert.Equal(t, want, got.Description, "%s undid a concurrent update", step.name)
+	}
+}

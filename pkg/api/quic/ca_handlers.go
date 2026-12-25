@@ -20,7 +20,6 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -784,13 +783,10 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 	// Check CRL revocation status if requested
 	var revoked bool
 	if verifyReq.CheckRevoked {
-		revoked, _ = h.ca.IsRevoked(cert.SerialNumber)
-		// Workaround: go-trusted-ca's IsRevoked() delegates to go-xkms's
-		// in-memory map which is not updated by Revoke(). Check the object store
-		// directly using the same key pattern that Revoke() uses to persist
-		// revocation information.
-		if !revoked {
-			revoked = h.checkRevocationViaObjectStore(cert)
+		var revErr error
+		revoked, revErr = issuance.IsRevoked(context.Background(), h.ca, h.objStorage, cert.SerialNumber)
+		if revErr != nil {
+			return h.errorResponse(quicwire.StatusUnavailable, revErr)
 		}
 		if revoked {
 			certStatus = "REVOKED"
@@ -1021,22 +1017,6 @@ func (h *CAHandler) findCertByIdentifier(identifier string) *x509.Certificate {
 	}
 
 	return nil
-}
-
-// =============================================================================
-// Revocation Helpers
-// =============================================================================
-
-// checkRevocationViaObjectStore checks if a certificate has been revoked by
-// querying the QuicBaaS ObjectStorage directly. Revocation records are written
-// by go-xkms CA at "revocations/<serial-decimal>.json".
-func (h *CAHandler) checkRevocationViaObjectStore(cert *x509.Certificate) bool {
-	if h.objStorage == nil {
-		return false
-	}
-	key := fmt.Sprintf("revocations/%s.json", cert.SerialNumber.Text(10))
-	_, err := h.objStorage.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: key})
-	return err == nil
 }
 
 // =============================================================================

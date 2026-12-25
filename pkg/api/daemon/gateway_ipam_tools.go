@@ -164,36 +164,32 @@ func (t gatewayIPAMTools) GatewayIPAMPoolUpdate(ctx context.Context, poolID stri
 	if err := t.requireIPAM(); err != nil {
 		return nil, err
 	}
-	pool, err := t.ipam.GetPool(ctx, poolID)
+	pool, err := t.ipam.ModifyPool(ctx, poolID, func(pool *ipam.Pool) error {
+		if req.Name != "" {
+			pool.Name = req.Name
+		}
+		if req.Zone != "" {
+			pool.Zone = req.Zone
+		}
+		if req.Description != "" {
+			pool.Description = req.Description
+		}
+		if req.Gateway != "" {
+			gw, parseErr := netip.ParseAddr(req.Gateway)
+			if parseErr != nil {
+				return &WrappedError{Msg: fmt.Sprintf("invalid gateway %q", req.Gateway), Err: parseErr}
+			}
+			pool.Gateway = gw
+		}
+		if req.LeaseDurationSeconds > 0 {
+			pool.DefaultLeaseDuration = time.Duration(req.LeaseDurationSeconds) * time.Second
+		}
+		return pool.ApplyWindowUpdate(req.Reserved, req.RangeStart, req.RangeEnd)
+	})
 	if err != nil {
 		return nil, err
 	}
-	if req.Name != "" {
-		pool.Name = req.Name
-	}
-	if req.Zone != "" {
-		pool.Zone = req.Zone
-	}
-	if req.Description != "" {
-		pool.Description = req.Description
-	}
-	if req.Gateway != "" {
-		gw, parseErr := netip.ParseAddr(req.Gateway)
-		if parseErr != nil {
-			return nil, &WrappedError{Msg: fmt.Sprintf("invalid gateway %q", req.Gateway), Err: parseErr}
-		}
-		pool.Gateway = gw
-	}
-	if req.LeaseDurationSeconds > 0 {
-		pool.DefaultLeaseDuration = time.Duration(req.LeaseDurationSeconds) * time.Second
-	}
-	if err := pool.ApplyWindowUpdate(req.Reserved, req.RangeStart, req.RangeEnd); err != nil {
-		return nil, err
-	}
-	if err := t.ipam.UpdatePool(ctx, pool); err != nil {
-		return nil, err
-	}
-	return t.ipam.GetPool(ctx, poolID)
+	return pool, nil
 }
 
 // GatewayIPAMPoolDelete deletes an IPAM pool.

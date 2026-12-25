@@ -233,6 +233,7 @@ export {
   getErrorCodeFromStatus,
   SERVICE_NOT_CONFIGURED,
   isServiceNotConfigured,
+  UnsafeIntegerError,
 } from './errors/index.js';
 
 // =============================================================================
@@ -886,7 +887,8 @@ export type {
 // Gateway IPAM pool CRUD types (/api/v1/sdn/gateway/ipam/pools).
 export type {
   IPAMPoolRecord,
-  IPAMPoolWriteRequest,
+  IPAMPoolCreateRequest,
+  IPAMPoolUpdateRequest,
   IPAMPoolActionResponse,
 } from './types/gateway.js';
 

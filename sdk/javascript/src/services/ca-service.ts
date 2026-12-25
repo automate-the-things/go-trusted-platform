@@ -29,11 +29,13 @@ import type {
   GetCABundleResponse,
 } from '../types/ca.js';
 import {
+  CERTIFICATE_STATUS_PROTO_NAMES,
   CERTIFICATE_TYPE_PROTO_NAMES,
   KEY_ALGORITHM_PROTO_NAMES,
   REVOCATION_REASON_PROTO_NAMES,
 } from '../types/ca.js';
-import { encodeEnum } from './wire-enum.js';
+import { decodeTextBytes, encodeTextBytes } from './wire-bytes.js';
+import { decodeEnum, encodeEnum } from './wire-enum.js';
 
 /**
  * The protojson body of a platform.v1.CertificateRequest. The REST decoder
@@ -53,6 +55,30 @@ function toWireCertificateRequest(request: CertificateRequest): Record<string, u
     wire.isCa = isCA;
   }
   return wire;
+}
+
+/** A platform.v1.Certificate as protojson writes it. */
+type WireCertificate = Omit<Certificate, 'status' | 'keyAlgorithm' | 'isCA' | 'pem'> & {
+  status: string;
+  keyAlgorithm: string;
+  isCa: boolean;
+  /** base64 of the PEM text: the proto field is bytes */
+  pem?: string;
+};
+
+/** Maps a wire certificate to the SDK record. */
+function fromWireCertificate(wire: WireCertificate): Certificate {
+  const { status, keyAlgorithm, isCa, pem, ...rest } = wire;
+  const certificate: Certificate = {
+    ...rest,
+    status: decodeEnum(CERTIFICATE_STATUS_PROTO_NAMES, status, 'UNSPECIFIED'),
+    keyAlgorithm: decodeEnum(KEY_ALGORITHM_PROTO_NAMES, keyAlgorithm, 'UNSPECIFIED'),
+    isCA: isCa,
+  };
+  if (pem) {
+    certificate.pem = decodeTextBytes(pem);
+  }
+  return certificate;
 }
 
 /**
@@ -145,17 +171,30 @@ export class CAService extends BaseService {
    * (POST /v1/ca/sign-csr; the server answers 201).
    *
    * Needs a platform token with the `ca:sign-csr` scope; without it the
-   * server answers 403, which is returned as it is.
+   * server answers 403, which is returned as it is. The request is never
+   * retried: after a lost answer, look the certificate up before signing again.
    *
    * @param request - The PEM CSR and the validity in days
-   * @returns The issued certificate, as issueCertificate answers it
+   * @returns The issued certificate, in the Certificate shape
    */
   async signCSR(request: SignCSRRequest): Promise<ApiResponse<SignCSRResponse>> {
     const body: { csrPem: string; validDays?: number } = { csrPem: request.csrPem };
     if (request.validDays !== undefined) {
       body.validDays = request.validDays;
     }
-    return this.client.post<SignCSRResponse>(this.buildUrl('/sign-csr'), body);
+    // Signing is not idempotent: when the answer is lost after the CA signed, a
+    // replayed POST would issue a second certificate, so this never retries.
+    const response = await this.client.post<Omit<SignCSRResponse, 'certificate'> & { certificate?: WireCertificate }>(
+      this.buildUrl('/sign-csr'),
+      body,
+      { retry: { enabled: false } }
+    );
+    const { data, ...outcome } = response;
+    if (!data) {
+      return outcome;
+    }
+    const { certificate, ...reply } = data;
+    return { ...outcome, data: certificate ? { ...reply, certificate: fromWireCertificate(certificate) } : reply };
   }
 
   /**
@@ -191,10 +230,24 @@ export class CAService extends BaseService {
    * Verify a certificate
    *
    * @param request - Verification request with certificate and options
-   * @returns Verification result
+   * @returns Verification result; `revoked` is set only when verifyRevocation was
    */
   async verifyCertificate(request: VerifyCertificateRequest): Promise<ApiResponse<VerifyCertificateResponse>> {
-    return this.client.post<VerifyCertificateResponse>(this.buildUrl('/certificates/verify'), request);
+    // certificate_pem is a bytes field, which protojson reads as base64.
+    const body: VerifyCertificateRequest = { ...request };
+    if (request.certificatePem !== undefined) {
+      body.certificatePem = encodeTextBytes(request.certificatePem);
+    }
+    const response = await this.client.post<VerifyCertificateResponse>(this.buildUrl('/certificates/verify'), body);
+    if (!response.data) {
+      return response;
+    }
+    // The wire field is a plain bool: false also when nothing was checked.
+    const { revoked, ...verdict } = response.data;
+    return {
+      ...response,
+      data: request.verifyRevocation ? { ...verdict, revoked: revoked ?? false } : verdict,
+    };
   }
 
   /**

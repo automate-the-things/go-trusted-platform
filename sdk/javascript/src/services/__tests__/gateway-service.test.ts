@@ -7,8 +7,9 @@
  * end checks that a transport rejection reaches the caller for every method.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, expectTypeOf, vi, beforeEach } from 'vitest';
 import { GatewayService } from '../gateway-service.js';
+import type { IPAMPoolCreateRequest, IPAMPoolUpdateRequest } from '../../types/gateway.js';
 import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
@@ -343,6 +344,23 @@ describe('GatewayService', () => {
       await service.updateIPAMPool('pool-1', {});
 
       expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool-1', {});
+    });
+
+    it('createIPAMPool needs a name and a CIDR, by type', () => {
+      expectTypeOf<{ name: string; cidr: string }>().toExtend<IPAMPoolCreateRequest>();
+      expectTypeOf<{ name: string }>().not.toExtend<IPAMPoolCreateRequest>();
+      expectTypeOf<{ cidr: string }>().not.toExtend<IPAMPoolCreateRequest>();
+    });
+
+    it('updateIPAMPool refuses the fields fixed at creation, by type, and never sends them', async () => {
+      expectTypeOf<{ name: string }>().toExtend<IPAMPoolUpdateRequest>();
+      expectTypeOf<{ id: string }>().not.toExtend<IPAMPoolUpdateRequest>();
+      expectTypeOf<{ cidr: string }>().not.toExtend<IPAMPoolUpdateRequest>();
+
+      const untyped = { name: 'renamed', id: 'other', cidr: '203.0.113.0/24' } as unknown;
+      await service.updateIPAMPool('pool-1', untyped as IPAMPoolUpdateRequest);
+
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool-1', { name: 'renamed' });
     });
 
     it('deleteIPAMPool DELETEs /v1/sdn/gateway/ipam/pools/{id} and maps the action answer', async () => {

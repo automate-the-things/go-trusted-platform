@@ -30,7 +30,8 @@ import type {
   ListGatewayStateResponse,
   GetNAT64StatusResponse,
   IPAMPoolRecord,
-  IPAMPoolWriteRequest,
+  IPAMPoolCreateRequest,
+  IPAMPoolUpdateRequest,
   IPAMPoolActionResponse,
 } from '../types/gateway.js';
 
@@ -71,16 +72,12 @@ interface WireIPAMAction {
  * field is left out, so an update keeps the pool's value; an empty
  * `reserved` list or an empty range bound is sent, and clears it.
  */
-function toWireIPAMPool(request: IPAMPoolWriteRequest): Record<string, unknown> {
+function toWireIPAMPoolUpdate(
+  request: IPAMPoolCreateRequest | IPAMPoolUpdateRequest
+): Record<string, unknown> {
   const body: Record<string, unknown> = {};
-  if (request.id !== undefined) {
-    body.id = request.id;
-  }
   if (request.name !== undefined) {
     body.name = request.name;
-  }
-  if (request.cidr !== undefined) {
-    body.cidr = request.cidr;
   }
   if (request.gateway !== undefined) {
     body.gateway = request.gateway;
@@ -105,6 +102,16 @@ function toWireIPAMPool(request: IPAMPoolWriteRequest): Record<string, unknown> 
   }
   if (request.rangeEnd !== undefined) {
     body.range_end = request.rangeEnd;
+  }
+  return body;
+}
+
+/** Builds the pool-create body: the update fields plus the two fixed at creation. */
+function toWireIPAMPoolCreate(request: IPAMPoolCreateRequest): Record<string, unknown> {
+  const body = toWireIPAMPoolUpdate(request);
+  body.cidr = request.cidr;
+  if (request.id !== undefined) {
+    body.id = request.id;
   }
   return body;
 }
@@ -435,13 +442,13 @@ export class GatewayService extends BaseService {
   /**
    * Create an IPAM pool (the server answers 201).
    *
-   * @param request - The pool; name and cidr are required by the server
+   * @param request - The pool; name and cidr are required
    * @returns The created pool
    */
-  async createIPAMPool(request: IPAMPoolWriteRequest): Promise<ApiResponse<IPAMPoolRecord>> {
+  async createIPAMPool(request: IPAMPoolCreateRequest): Promise<ApiResponse<IPAMPoolRecord>> {
     const response = await this.client.post<WireIPAMPool>(
       this.buildUrlUnder(SDN_GATEWAY_BASE, '/ipam/pools'),
-      toWireIPAMPool(request)
+      toWireIPAMPoolCreate(request)
     );
     return mapPoolResponse(response);
   }
@@ -468,10 +475,10 @@ export class GatewayService extends BaseService {
    * @param request - The fields to change
    * @returns The updated pool
    */
-  async updateIPAMPool(id: string, request: IPAMPoolWriteRequest): Promise<ApiResponse<IPAMPoolRecord>> {
+  async updateIPAMPool(id: string, request: IPAMPoolUpdateRequest): Promise<ApiResponse<IPAMPoolRecord>> {
     const response = await this.client.put<WireIPAMPool>(
       this.buildUrlUnder(SDN_GATEWAY_BASE, `/ipam/pools/${this.encodePathSegment(id)}`),
-      toWireIPAMPool(request)
+      toWireIPAMPoolUpdate(request)
     );
     return mapPoolResponse(response);
   }

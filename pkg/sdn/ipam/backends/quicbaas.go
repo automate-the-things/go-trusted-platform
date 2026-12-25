@@ -70,8 +70,8 @@ type QuicBaaSBackend struct {
 	maxRetries int
 	closed     atomic.Bool
 
-	// poolMu serializes CreatePool, UpdatePool and DeletePool on this
-	// backend instance, so each one's conflict check and its index and pool
+	// poolMu serializes CreatePool, UpdatePool, ModifyPool and DeletePool on
+	// this backend instance, so each one's conflict check and its index and pool
 	// writes are atomic with respect to the others: an index row whose pool
 	// record is missing is never an in-progress write, and a clean-up never
 	// races a recreate. The store has no compare-and-swap yet, so this
@@ -131,8 +131,8 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 		return ipam.ErrInvalidPoolID
 	}
 
-	if pool.ID == "" {
-		return ipam.ErrInvalidPoolID
+	if err := ipam.ValidateNewPoolID(pool.ID); err != nil {
+		return err
 	}
 
 	if pool.Name == "" {
@@ -377,7 +377,44 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 	if err != nil {
 		return err
 	}
+	return d.updatePoolLocked(ctx, existing, pool)
+}
 
+// ModifyPool applies change to a pool under this instance's pool lock.
+func (d *QuicBaaSBackend) ModifyPool(ctx context.Context, poolID string, change func(*ipam.Pool) error) (*ipam.Pool, error) {
+	if d.closed.Load() {
+		return nil, ipam.ErrBackendUnavailable
+	}
+
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
+
+	existing, err := d.GetPool(ctx, poolID)
+	if err != nil {
+		return nil, err
+	}
+	pool := existing.Clone()
+	if err := change(pool); err != nil {
+		return nil, err
+	}
+	pool.ID = poolID
+	if err := d.updatePoolLocked(ctx, existing, pool); err != nil {
+		return nil, err
+	}
+	return pool, nil
+}
+
+// touchPool rewrites a pool's record as it stands, with a new update time.
+// The allocation paths use it rather than UpdatePool with the pool they read
+// earlier, which would undo a concurrent update.
+func (d *QuicBaaSBackend) touchPool(ctx context.Context, poolID string) error {
+	_, err := d.ModifyPool(ctx, poolID, func(*ipam.Pool) error { return nil })
+	return err
+}
+
+// updatePoolLocked stores pool over existing, the record with its ID. The
+// caller holds d.poolMu.
+func (d *QuicBaaSBackend) updatePoolLocked(ctx context.Context, existing, pool *ipam.Pool) error {
 	if pool.CIDR != existing.CIDR {
 		return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "update", Cause: ipam.ErrInvalidCIDR}
 	}
@@ -632,7 +669,7 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 
 	// The pool write goes first so that a failed one leaves no allocation
 	// holding the address.
-	if err := d.UpdatePool(ctx, pool); err != nil {
+	if err := d.touchPool(ctx, pool.ID); err != nil {
 		return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
 	}
 
@@ -715,7 +752,7 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 
 	// The pool write goes first so that a failed one leaves no allocation
 	// holding the address.
-	if err := d.UpdatePool(ctx, pool); err != nil {
+	if err := d.touchPool(ctx, pool.ID); err != nil {
 		return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
 	}
 
@@ -769,7 +806,7 @@ func (d *QuicBaaSBackend) Release(ctx context.Context, ip netip.Addr) error {
 
 	// The pool write goes first so that a failed one leaves the
 	// allocation active.
-	if err := d.UpdatePool(ctx, pool); err != nil {
+	if err := d.touchPool(ctx, pool.ID); err != nil {
 		return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "release", Cause: err}
 	}
 
@@ -994,7 +1031,6 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 
 	now := time.Now()
 	var expired []*ipam.Allocation
-	expiredCount := 0
 
 	for _, alloc := range allocations {
 		if alloc.Status != ipam.AllocationStatusActive {
@@ -1016,16 +1052,14 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 			}
 
 			expired = append(expired, alloc)
-			expiredCount++
 		}
 	}
 
-	// Update pool stats
-	if expiredCount > 0 {
-		pool.AllocatedIPs -= uint64(expiredCount)
-		pool.AvailableIPs += uint64(expiredCount)
-		pool.UpdatedAt = now
-		d.UpdatePool(ctx, pool)
+	if len(expired) > 0 {
+		if err := d.touchPool(ctx, poolID); err != nil {
+			d.logger.Warn("pool update after expiry failed",
+				slog.String("pool", poolID), slog.String("error", err.Error()))
+		}
 	}
 
 	return expired, nil
