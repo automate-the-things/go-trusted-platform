@@ -59,18 +59,18 @@ func dnsOverREST(t *testing.T, payload string) (platformv1.DNSServiceClient, *dn
 // dnsZoneJSON is a Zone as the server's protojson writes it.
 const dnsZoneJSON = `{"id":7,"name":"example.com.","ttl":3600,"description":"","internal":true,"records":{` +
 	`"soa":{"name":"@","mname":"ns1.example.com.","rname":"admin.example.com.","serial":2026101401,"ttl":3600},` +
-	`"aRecords":[{"name":"www","value":"10.0.0.1","ttl":300}],` +
+	`"aRecords":[{"name":"www","value":"192.0.2.1","ttl":300}],` +
 	`"mxRecords":[{"name":"@","value":"mail.example.com.","priority":10,"ttl":300}]}}`
 
 // dnsRecordsJSON is a records reply as the server's protojson writes it.
 const dnsRecordsJSON = `{"records":[` +
-	`{"type":"RECORD_TYPE_A","a":{"name":"www","value":"10.0.0.1","ttl":300}},` +
+	`{"type":"RECORD_TYPE_A","a":{"name":"www","value":"192.0.2.1","ttl":300}},` +
 	`{"type":"RECORD_TYPE_MX","mx":{"name":"@","value":"mail.example.com.","priority":10,"ttl":300}}],` +
 	`"authoritative":true}`
 
 var dnsTestRecord = &platformv1.Record{
 	Type:   platformv1.RecordType_RECORD_TYPE_A,
-	Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "10.0.0.1", Ttl: 300}},
+	Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1", Ttl: 300}},
 }
 
 // TestDNS_SDKOverREST_EveryCallReachesItsRoute: each DNS call reaches the
@@ -140,7 +140,7 @@ func TestDNS_SDKOverREST_EveryCallReachesItsRoute(t *testing.T) {
 			method: http.MethodPost, path: "/api/v1/dns/zones/example.com./records",
 			body: map[string]interface{}{"record": map[string]interface{}{
 				"type": "RECORD_TYPE_A",
-				"a":    map[string]interface{}{"name": "www", "value": "10.0.0.1", "ttl": float64(300)},
+				"a":    map[string]interface{}{"name": "www", "value": "192.0.2.1", "ttl": float64(300)},
 			}},
 		},
 		{
@@ -152,7 +152,7 @@ func TestDNS_SDKOverREST_EveryCallReachesItsRoute(t *testing.T) {
 			method: http.MethodPut, path: "/api/v1/dns/zones/example.com./records",
 			body: map[string]interface{}{"newRecord": map[string]interface{}{
 				"type": "RECORD_TYPE_A",
-				"a":    map[string]interface{}{"name": "www", "value": "10.0.0.1", "ttl": float64(300)},
+				"a":    map[string]interface{}{"name": "www", "value": "192.0.2.1", "ttl": float64(300)},
 			}},
 		},
 		{
@@ -209,11 +209,11 @@ func TestDNS_SDKOverREST_EveryCallReachesItsRoute(t *testing.T) {
 		{
 			name: "Register", payload: `{"status":{"success":true},"zone":` + dnsZoneJSON + `}`,
 			call: func(c platformv1.DNSServiceClient) error {
-				_, err := c.Register(ctx, &platformv1.RegisterRequest{Fqdn: "host.example.com.", Ip: "10.0.0.9"})
+				_, err := c.Register(ctx, &platformv1.RegisterRequest{Fqdn: "host.example.com.", Ip: "192.0.2.9"})
 				return err
 			},
 			method: http.MethodPost, path: "/api/v1/dns/register",
-			body: map[string]interface{}{"fqdn": "host.example.com.", "ip": "10.0.0.9"},
+			body: map[string]interface{}{"fqdn": "host.example.com.", "ip": "192.0.2.9"},
 		},
 	}
 	for _, tc := range cases {

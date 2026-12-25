@@ -31,7 +31,7 @@ import (
 // points at the ipsec transport.
 func TestWireGuard_RefusedUnderFIPS(t *testing.T) {
 	assert.False(t, wireGuardAvailable)
-	cfg := TunnelConfig{Name: "wg", Transport: TransportWireGuard, Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.1.1/30",
+	cfg := TunnelConfig{Name: "wg", Transport: TransportWireGuard, Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "198.19.1.1/30",
 		WireGuard: &WireGuardConfig{KeyRef: "kms://k", PeerPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", RemotePort: 51820}}
 	err := cfg.Validate()
 	var unavailable *ErrTransportUnavailable

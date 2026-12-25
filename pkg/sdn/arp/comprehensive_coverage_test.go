@@ -30,7 +30,7 @@ func TestGetMACForIP_Comprehensive(t *testing.T) {
 	})
 
 	t.Run("non-existent IP returns empty string", func(t *testing.T) {
-		result := GetMACForIP("192.168.99.99")
+		result := GetMACForIP("203.0.113.99")
 		if result != "" {
 			t.Errorf("expected empty string for non-existent IP, got %s", result)
 		}
@@ -53,7 +53,7 @@ func TestTable_Entries_ScannerError(t *testing.T) {
 
 	// Create a normal ARP table first
 	content := `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         52:54:00:12:34:56     *        eth0
+192.0.2.1        0x1         0x2         52:54:00:12:34:56     *        eth0
 `
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatalf("failed to create test ARP file: %v", err)
@@ -80,8 +80,8 @@ func TestTable_Entries_MalformedLines(t *testing.T) {
 		{
 			name: "line with invalid MAC format",
 			content: `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         INVALID-MAC-FORMAT    *        eth0
-192.168.1.2      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
+192.0.2.1        0x1         0x2         INVALID-MAC-FORMAT    *        eth0
+192.0.2.2        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
 `,
 			expectedCount: 2, // Both entries are parsed, but invalid MAC is set to nil
 			description:   "Invalid MAC format should be handled gracefully",
@@ -89,8 +89,8 @@ func TestTable_Entries_MalformedLines(t *testing.T) {
 		{
 			name: "line with incomplete MAC",
 			content: `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         52:54:00              *        eth0
-192.168.1.2      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
+192.0.2.1        0x1         0x2         52:54:00              *        eth0
+192.0.2.2        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
 `,
 			expectedCount: 2, // Both entries parsed, incomplete MAC set to nil
 			description:   "Incomplete MAC should be handled",
@@ -105,11 +105,11 @@ func TestTable_Entries_MalformedLines(t *testing.T) {
 		{
 			name: "mixed valid and malformed entries",
 			content: `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         52:54:00:12:34:56     *        eth0
+192.0.2.1        0x1         0x2         52:54:00:12:34:56     *        eth0
 invalid
-192.168.1.2      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
+192.0.2.2        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
 bad entry with not enough fields
-10.0.0.1         0x1         0x2         00:11:22:33:44:55     *        br0
+198.51.100.1     0x1         0x2         00:11:22:33:44:55     *        br0
 `,
 			expectedCount: 3, // Only valid entries are included
 			description:   "Malformed lines should be skipped",
@@ -117,8 +117,8 @@ bad entry with not enough fields
 		{
 			name: "entry with whitespace variations",
 			content: `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1		0x1		0x2		52:54:00:12:34:56	*	eth0
-192.168.1.2      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
+192.0.2.1		0x1		0x2		52:54:00:12:34:56	*	eth0
+192.0.2.2        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
 `,
 			expectedCount: 2,
 			description:   "Tabs and spaces should both work",
@@ -150,8 +150,8 @@ bad entry with not enough fields
 func TestTable_LookupMAC_EdgeCases(t *testing.T) {
 	t.Run("multiple entries with same IP - returns first valid MAC", func(t *testing.T) {
 		content := `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         52:54:00:12:34:56     *        eth0
-192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth1
+192.0.2.1        0x1         0x2         52:54:00:12:34:56     *        eth0
+192.0.2.1        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth1
 `
 		tmpDir := t.TempDir()
 		path := filepath.Join(tmpDir, "arp")
@@ -160,7 +160,7 @@ func TestTable_LookupMAC_EdgeCases(t *testing.T) {
 		}
 
 		table := NewTable(WithPath(path))
-		mac, err := table.LookupMAC("192.168.1.1")
+		mac, err := table.LookupMAC("192.0.2.1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -172,8 +172,8 @@ func TestTable_LookupMAC_EdgeCases(t *testing.T) {
 
 	t.Run("IP with nil MAC address", func(t *testing.T) {
 		content := `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         INVALID               *        eth0
-192.168.1.2      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
+192.0.2.1        0x1         0x2         INVALID               *        eth0
+192.0.2.2        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
 `
 		tmpDir := t.TempDir()
 		path := filepath.Join(tmpDir, "arp")
@@ -182,7 +182,7 @@ func TestTable_LookupMAC_EdgeCases(t *testing.T) {
 		}
 
 		table := NewTable(WithPath(path))
-		_, err := table.LookupMAC("192.168.1.1")
+		_, err := table.LookupMAC("192.0.2.1")
 		if err != ErrNotFound {
 			t.Errorf("expected ErrNotFound for nil MAC, got %v", err)
 		}
@@ -218,7 +218,7 @@ fe80::1          0x1         0x2         52:54:00:12:34:56     *        eth0
 
 	t.Run("error reading entries propagates", func(t *testing.T) {
 		table := NewTable(WithPath("/nonexistent/file"))
-		_, err := table.LookupMAC("192.168.1.1")
+		_, err := table.LookupMAC("192.0.2.1")
 		if err == nil {
 			t.Error("expected error when ARP table can't be read")
 		}
@@ -262,7 +262,7 @@ func TestTable_LookupIP_EdgeCases(t *testing.T) {
 
 	t.Run("all zeros MAC is found in table", func(t *testing.T) {
 		content := `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.50     0x1         0x0         00:00:00:00:00:00     *        eth0
+192.0.2.50       0x1         0x0         00:00:00:00:00:00     *        eth0
 `
 		tmpDir := t.TempDir()
 		path := filepath.Join(tmpDir, "arp")
@@ -275,8 +275,8 @@ func TestTable_LookupIP_EdgeCases(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if ip.String() != "192.168.1.50" {
-			t.Errorf("expected IP 192.168.1.50, got %s", ip.String())
+		if ip.String() != "192.0.2.50" {
+			t.Errorf("expected IP 192.0.2.50, got %s", ip.String())
 		}
 	})
 }
@@ -291,11 +291,11 @@ func TestParseLine_EdgeCases(t *testing.T) {
 	}{
 		{
 			name:        "exactly 6 fields",
-			line:        "192.168.1.1 0x1 0x2 52:54:00:12:34:56 * eth0",
+			line:        "192.0.2.1 0x1 0x2 52:54:00:12:34:56 * eth0",
 			expectError: nil,
 			checkEntry: func(t *testing.T, entry Entry) {
-				if entry.IPAddress.String() != "192.168.1.1" {
-					t.Errorf("expected IP 192.168.1.1, got %s", entry.IPAddress.String())
+				if entry.IPAddress.String() != "192.0.2.1" {
+					t.Errorf("expected IP 192.0.2.1, got %s", entry.IPAddress.String())
 				}
 				if entry.MACAddress.String() != "52:54:00:12:34:56" {
 					t.Errorf("expected MAC 52:54:00:12:34:56, got %s", entry.MACAddress.String())
@@ -304,11 +304,11 @@ func TestParseLine_EdgeCases(t *testing.T) {
 		},
 		{
 			name:        "more than 6 fields",
-			line:        "192.168.1.1 0x1 0x2 52:54:00:12:34:56 * eth0 extra field",
+			line:        "192.0.2.1 0x1 0x2 52:54:00:12:34:56 * eth0 extra field",
 			expectError: nil,
 			checkEntry: func(t *testing.T, entry Entry) {
-				if entry.IPAddress.String() != "192.168.1.1" {
-					t.Errorf("expected IP 192.168.1.1, got %s", entry.IPAddress.String())
+				if entry.IPAddress.String() != "192.0.2.1" {
+					t.Errorf("expected IP 192.0.2.1, got %s", entry.IPAddress.String())
 				}
 				if entry.Device != "eth0" {
 					t.Errorf("expected device eth0, got %s", entry.Device)
@@ -317,7 +317,7 @@ func TestParseLine_EdgeCases(t *testing.T) {
 		},
 		{
 			name:        "5 fields - malformed",
-			line:        "192.168.1.1 0x1 0x2 52:54:00:12:34:56 *",
+			line:        "192.0.2.1 0x1 0x2 52:54:00:12:34:56 *",
 			expectError: ErrMalformedEntry,
 		},
 		{
@@ -337,11 +337,11 @@ func TestParseLine_EdgeCases(t *testing.T) {
 		},
 		{
 			name:        "invalid MAC but entry still created",
-			line:        "192.168.1.1 0x1 0x2 XX:XX:XX:XX:XX:XX * eth0",
+			line:        "192.0.2.1 0x1 0x2 XX:XX:XX:XX:XX:XX * eth0",
 			expectError: nil,
 			checkEntry: func(t *testing.T, entry Entry) {
-				if entry.IPAddress.String() != "192.168.1.1" {
-					t.Errorf("expected IP 192.168.1.1, got %s", entry.IPAddress.String())
+				if entry.IPAddress.String() != "192.0.2.1" {
+					t.Errorf("expected IP 192.0.2.1, got %s", entry.IPAddress.String())
 				}
 				if entry.MACAddress != nil {
 					t.Errorf("expected nil MAC for invalid format, got %s", entry.MACAddress.String())
@@ -350,7 +350,7 @@ func TestParseLine_EdgeCases(t *testing.T) {
 		},
 		{
 			name:        "all zeros MAC",
-			line:        "192.168.1.1 0x1 0x2 00:00:00:00:00:00 * eth0",
+			line:        "192.0.2.1 0x1 0x2 00:00:00:00:00:00 * eth0",
 			expectError: nil,
 			checkEntry: func(t *testing.T, entry Entry) {
 				if entry.MACAddress.String() != "00:00:00:00:00:00" {

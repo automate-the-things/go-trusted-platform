@@ -159,7 +159,7 @@ func TestQUICIAMWireCompatPermissionAndToken(t *testing.T) {
 			Groups:     []string{"group-ops"},
 			Action:     "read",
 			Resource:   "document:123",
-			Context:    map[string]string{"ip": "10.0.0.1"},
+			Context:    map[string]string{"ip": "198.18.0.1"},
 			Attributes: map[string]string{"mfa": "true"},
 		},
 		&platformv1.CheckIAMPermissionRequest{})

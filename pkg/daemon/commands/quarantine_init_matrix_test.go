@@ -351,12 +351,12 @@ func TestSharedZoneFlowManagerProvisioningFollowsPXEConfig(t *testing.T) {
 
 	t.Run("configured services replace the defaults", func(t *testing.T) {
 		got := permits(t, &pxe.ServiceConfig{
-			IPXEConfig:   &ipxe.ServerConfig{BindHost: "10.9.0.5", HTTPPort: 9090},
-			DNSServerIPs: []net.IP{net.ParseIP("10.9.0.6")},
+			IPXEConfig:   &ipxe.ServerConfig{BindHost: "192.0.2.5", HTTPPort: 9090},
+			DNSServerIPs: []net.IP{net.ParseIP("192.0.2.6")},
 		})
-		require.Equal(t, []string{"nw_dst=10.9.0.5"}, got["nw_proto=6,tp_dst=9090"])
-		require.Equal(t, []string{"nw_dst=10.9.0.5"}, got["nw_proto=17,tp_dst=69"])
-		require.Equal(t, []string{"nw_dst=10.9.0.6"}, got["nw_proto=17,tp_dst=53"])
+		require.Equal(t, []string{"nw_dst=192.0.2.5"}, got["nw_proto=6,tp_dst=9090"])
+		require.Equal(t, []string{"nw_dst=192.0.2.5"}, got["nw_proto=17,tp_dst=69"])
+		require.Equal(t, []string{"nw_dst=192.0.2.6"}, got["nw_proto=17,tp_dst=53"])
 		require.NotContains(t, got, "nw_proto=6,tp_dst=8080")
 		require.NotContains(t, got, "nw_proto=6,tp_dst=8081")
 		for _, dsts := range got {
@@ -369,12 +369,12 @@ func TestSharedZoneFlowManagerProvisioningFollowsPXEConfig(t *testing.T) {
 	// advertises (ipxe.ServerConfig.GetServerIP), not the gateway alone.
 	t.Run("an advertised address other than the gateway is the boot server", func(t *testing.T) {
 		for name, ipxeCfg := range map[string]*ipxe.ServerConfig{
-			"DHCP server IP": {DHCPServerIP: "10.9.0.7"},
-			"external URL":   {ExternalURL: "http://10.9.0.7:8080"},
+			"DHCP server IP": {DHCPServerIP: "192.0.2.7"},
+			"external URL":   {ExternalURL: "http://192.0.2.7:8080"},
 		} {
 			got := permits(t, &pxe.ServiceConfig{IPXEConfig: ipxeCfg})
 			for _, svc := range []string{"nw_proto=6,tp_dst=8080", "nw_proto=6,tp_dst=8081", "nw_proto=6,tp_dst=10809", "nw_proto=17,tp_dst=69"} {
-				require.Equal(t, []string{"nw_dst=10.9.0.7"}, got[svc], "%s: %s", name, svc)
+				require.Equal(t, []string{"nw_dst=192.0.2.7"}, got[svc], "%s: %s", name, svc)
 			}
 		}
 	})

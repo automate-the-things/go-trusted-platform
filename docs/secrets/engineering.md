@@ -1,6 +1,6 @@
 # Configuration Secret Resolution — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/config/secrets/`, `pkg/bootstrap/`, `pkg/app/secrets*.go` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/config/secrets/`, `pkg/bootstrap/`, `pkg/app/secrets*.go` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -21,10 +21,9 @@
 | `pkg/app/secrets_errors.go` | Twenty-four typed errors |
 | `pkg/cli/commands/bootstrap/secrets*.go` | The four CLI verbs and their helpers |
 
-**`pkg/bootstrap` is not a resolution engine.** Its package comment states the
-contract: *"Package bootstrap provides secret-URI scheme constants and path
-utilities used during platform bootstrap. Secret resolution and config walking
-are delegated to the unified qrdb-SDK ResolverRegistry / ConfigProcessor."*
+**`pkg/bootstrap` is not a resolution engine.** It holds the scheme constants,
+path helpers and the config-file writer. Resolution and the config walk belong to
+the go-qrdb registry and processor that go-quicbaas exports.
 
 ## 2. The SPI
 
@@ -46,10 +45,10 @@ Supporting types used by this repository:
 | `quicbaassecret.SecretValue` | Resolver return value |
 | `quicbaassecret.NewSecretValue(uri, data, strategy)` | Constructing one |
 | `quicbaassecret.StrategyLiteral` | The strategy every local resolver reports |
-| `quicbaassecret.ResolverRegistry`, `NewResolverRegistry()`, `.Register(r)` | The scheme→resolver map |
+| `quicbaassecret.ResolverRegistry`, `NewResolverRegistry()`, `.Register(r)` | The resolver list; the first resolver whose `CanResolve` is true handles the URI |
 | `quicbaassecret.NewConfigProcessor(registry, opts...)`, `.Process(ctx, v)` | The reflective config walk |
 | `quicbaassecret.WithFailClosed()` | Always applied |
-| `quicbaassecret.ProcessResult{Resolved int; Unresolved []string; Errors []error}` | Walk outcome |
+| `quicbaassecret.ProcessResult` | Walk outcome: `Resolved` (count), `Unresolved`, `ProtectedUnresolved` and `PlaintextSkipped` (path lists), `Errors` |
 
 Every local resolver carries a compile-time assertion, e.g.
 `var _ quicbaassecret.SecretResolver = (*FileResolver)(nil)`.
@@ -84,22 +83,20 @@ func IsSecretURI(s string) bool
 func ExpandShortKMSPath(path, tenantID, nodeID string) string
 ```
 
-Two things to note:
-
-- **`IsSecretURI` covers all nine schemes**, including `credential://` and
-  `autogen://`, which only the go-quicbaas registry resolves. Its consumer,
-  `PlaintextSecretFields`, treats any of them as a reference, not a literal.
-- **`ExpandShortKMSPath` returns the path unchanged when `tenantID` or `nodeID`
-  is empty**, rather than erroring. A short path resolved with an empty tenant
-  therefore reaches the store un-namespaced.
+- **`IsSecretURI` covers all nine schemes**, including `credential://`, which
+  only the go-quicbaas registry resolves, and `env://` and `autogen://`, which
+  no resolver in `platformd` handles. Its consumer, `PlaintextSecretFields`,
+  treats any of them as a reference, not a literal.
+- **`ExpandShortKMSPath` has no caller.** A `kms://` path reaches the store as
+  written in the config.
 
 Note also that the resolver packages define their own scheme constants with
 *different values*: `secrets.SchemeIDevID == "idevid"` (no `://`) alongside
 `secrets.SchemeURIPrefix == "idevid://"` and `secrets.SchemePrefix == "idevid:"`;
 `secrets.SchemeFile == "file"` alongside `secrets.SchemeFileURIPrefix ==
-"file://"`; and `bootstrap` CLI helper `SchemeFile == "file://"`. **Three
-symbols named `SchemeFile`/`SchemeIDevID` in three packages with two different
-value conventions.** Grep the package before using one.
+"file://"`; and `bootstrap` CLI helper `SchemeFile == "file://"`. **The
+same constant name has two value conventions**, so check the package before using
+one.
 
 ## 4. Resolvers implemented here
 
@@ -130,6 +127,12 @@ The decrypter in production is `app.tpmDecrypter`, which calls
 `Public()` returns `tpm.IDevID()`, and `Decrypt` **ignores the `rand` and
 `opts` arguments** — the TPM supplies randomness and the padding is always
 RSA-OAEP/SHA-256.
+
+`getIDevIDDecrypter` needs `App.TPM` and `TPMConfig.IDevID` at the time of the
+walk. `ProcessSecrets` runs before `InitTPM`, so the TPM is open only when an
+earlier step opened it: `ConsumeSOPINHandoff` checking a staged SO PIN, or
+`reopenRefusedAttemptTPM` on a retry. On any other start it returns
+`ErrTPMNotAvailable` and the resolver is not registered.
 
 ### `FileResolver` — `pkg/config/secrets/file_resolver.go`
 
@@ -189,8 +192,7 @@ func NewXKMSSecretsResolver(client XKMSClient, logger *slog.Logger) *XKMSSecrets
 **The adapter wired in production makes this resolver inert.**
 `xkmsKMSClientAdapter` (`pkg/app/secrets.go`) has `CanSeal` returning
 `{CanSeal: false}`, and `Unseal` and `GetKey` both returning
-`ErrXKMSNotAvailable`. Its only field is `kms interface{}`. Treat `xkms://` as
-not yet functional ([architecture.md](architecture.md) §7).
+`ErrXKMSNotAvailable`. `xkms://` therefore does not work ([architecture.md](architecture.md) §7).
 
 ### `kmsNotAvailableResolver` — `pkg/app/secrets.go`
 
@@ -198,6 +200,12 @@ Unexported, registered only in standalone mode when `cfg.LocalKMS` is set.
 `Scheme() == "kms"`, `CanResolve` matches `kms://` case-insensitively, and
 `Resolve` **always** returns `ErrSecretsServiceNotAvailableButKMSRequired{URICount: 1}`.
 It exists so a `kms://` URI cannot fall through to a literal.
+
+### Resolvers from go-quicbaas
+
+`sdkClient.Security().SecretResolver()` returns a registry with three resolvers:
+`credential://`, `kms://` and `remote-kms://`. The `remote-kms://` one is built
+with no client, so every such URI fails.
 
 ## 5. Registry and processing
 
@@ -232,19 +240,23 @@ datastore backend is not QuicBaaS or the sub-service is disabled.
 
 ## 6. Invariants
 
-1. **Resolution is fail-closed, always.** `WithFailClosed()` is not
-   configurable. A URI with no resolver, or whose resolver errors, aborts
-   startup.
+1. **Resolution is fail-closed.** `WithFailClosed()` is not
+   configurable. A URI that a registered resolver claims and cannot resolve
+   aborts startup.
 2. **Resolution happens once, at bootstrap, before services start.** After
    `ProcessSecrets` the config struct holds plaintext. Nothing re-resolves.
-3. **Ordering is load-bearing**: `initStores()` → `ProvisionSecureBootKeys()` →
-   `ProcessSecrets()` → barrier / SDN / `ParsePINs()` / `InitTPM()` / CA init.
-   Secure Boot key material is provisioned first because its `kms://` refs carry
-   no `?ensure=true` and nothing else creates them.
+3. **The order matters**: `initNetworkAndStores()` → `ProvisionSecureBootKeys()`
+   → `ProvisionNTSKeys()` → `ConsumeSOPINHandoff()` → `ProcessSecrets()` →
+   `validateSDNBackend()` → barrier / SDN / DNS / NTP → `ParsePINs()` →
+   `InitTPM()` → `InitPlatformKeyStore()`. Secure Boot and NTS key material is
+   provisioned first because its `kms://` refs carry no `?ensure=true` and
+   nothing else creates them.
 4. **`cfg.Enabled == false` leaves URIs in place as literal strings.** That is a
    valid configuration only if nothing downstream consumes them as credentials.
-5. **A skipped resolver is not a permissive resolver.** Warnings at registry
-   assembly become hard failures at walk time.
+5. **A skipped resolver does not fail the walk.** The processor treats a string
+   as a secret URI only when a registered resolver claims it (or it starts with
+   `literal://`). With the resolver off or skipped, the URI stays in the field.
+   The registry-assembly warning is the only signal.
 6. **`file://` bytes are verbatim.** Byte-for-byte, including any trailing
    newline.
 7. **`idevid://` cannot be rotated.** The blob is bound to a `FixedTPM` key.
@@ -272,32 +284,31 @@ Reached as `App.SecretsConfig`, YAML key `secrets` (`omitempty`), mapstructure
 | Key | Type | `DefaultSecretsConfig()` | Enables |
 |---|---|---|---|
 | `enabled` | bool | **`false`** | The whole walk |
-| `local-kms` | bool | `true` | `kms://` (or the fail-closed stub in standalone mode) |
-| `remote-kms` | bool | `false` | `remote-kms://` |
+| `local-kms` | bool | `true` | The fail-closed `kms://` stub in standalone mode. With a QuicBaaS client `kms://` resolves whatever this key says |
+| `remote-kms` | bool | `false` | Nothing: no code reads it |
 | `encrypted` | bool | `true` | `idevid://` |
 | `file` | bool | `false` | `file://` |
 | `dynamic-secrets` | bool | `false` | `dynamic://` |
-| `xkms` | bool | `false` | `xkms://` (see §4 — inert today) |
+| `xkms` | bool | `false` | `xkms://` (cannot resolve, see §4) |
 
 **Precedence:** these are plain config-file values; there is no environment
-override and no CLI flag for any of them. Verified 2026-08-18.
+override and no CLI flag for any of them.
 
-**Keys that do not exist**, despite appearing in shipped config templates and
-in the legacy README: `auto-generate`, `migrate-to-kms`, `update-config-file`.
-They are ignored. Generation is per-URI (`?ensure=true`); migration is the
-`platformctl bootstrap secrets migrate` verb; config rewriting is that verb's
-step 4.
+**Keys that do not exist**, although some shipped config templates carry them:
+`auto-generate`, `migrate-to-kms`, `update-config-file`. Generation is per-URI
+(`?ensure=true`); config rewriting is the `platformctl bootstrap secrets migrate`
+verb.
 
 ### Query parameters on `kms://`
 
 `?ensure=true&len=N&enc=base64|hex|numeric|raw` are interpreted by the
-go-quicbaas resolver's `EnsureSecret`, **not by code in this repository**
-(grepped 2026-08-18: no `ensure=` parsing here). Their documented semantics:
+go-quicbaas resolver, **not by code in this repository**:
 `ensure=true` opts into generate-on-first-boot / stable-thereafter; `len` is
 bytes for `base64`/`hex`/`raw` and digits for `numeric`; `base64` is
 `RawURLEncoding`, so `len=32` yields a **43-character** value and `hex` yields
-64. Changing `len` or `enc` on an already-generated secret returns
-`ErrSecretSpecMismatch` rather than regenerating.
+64. The defaults are `len=32` and `enc=base64`. Changing `len` or `enc` on an
+already-generated secret returns go-quicbaas's `ErrSecretSpecMismatch`
+(`pkg/secrets/spec.go` in that module) rather than regenerating.
 
 **Use `enc=raw` for anything that becomes a TPM authorization value** —
 `webservice(s)[*].key.password`, `acme.client.account.key.password`,
@@ -341,7 +352,8 @@ bytes for `base64`/`hex`/`raw` and digits for `numeric`; `base64` is
 `ErrResolverNotAvailable{Scheme}`, `ErrKMSClientRequired`,
 `ErrSecretsNotImplemented`, `ErrEnvVarNotSet{Name}`,
 `ErrFileReadFailed{Path, Err}`, `ErrAlreadyKMSManaged{Path}`,
-`ErrKMSStoreFailed{Path, ...}`.
+`ErrKMSStoreFailed{Path, Err}`, `ErrKMSEncryptFailed{KeyID, Err}`,
+`ErrConfigParseFailed{Path, Err}`, `ErrNoSecretsFound{Path}`.
 
 ### Fail-closed paths
 
@@ -349,7 +361,8 @@ bytes for `base64`/`hex`/`raw` and digits for `numeric`; `base64` is
 - `kms://` with no reachable secrets service
   (`ErrSecretsServiceNotAvailableButKMSRequired`).
 - `file://` on an empty or unreadable file.
-- `idevid://` with no decrypter, bad base64, or failed decryption.
+- `idevid://` with bad base64 or failed decryption, once its resolver is
+  registered.
 - `dynamic://` with a nil client, empty role, or unparsable/non-positive TTL.
 - `xkms://` with a nil client or a malformed URI.
 - Startup: `app.go` returns a `WrappedError{Msg: "bootstrap secret resolution"}`
@@ -360,8 +373,9 @@ bytes for `base64`/`hex`/`raw` and digits for `numeric`; `base64` is
 
 - **`cfg.Enabled == false`** — URIs stay as literal strings. This is the
   default (`DefaultSecretsConfig`).
-- **`ExpandShortKMSPath` with an empty tenant or node id** returns the path
-  unchanged instead of erroring.
+- **A scheme with no registered resolver** is not resolved and not refused (§6,
+  invariant 5). `assertNoUnresolvedKMSURI` still refuses SO and user PINs left as
+  `kms://` URIs.
 - **`xkms://` fallback to `GetKey`** returns metadata JSON as if it were a
   secret. A field assigned that value gets a document, not a credential.
 
@@ -379,14 +393,15 @@ This feature persists nothing of its own. Two files it touches:
 
 Migration maps a dotted config path to a KMS path as
 `config/<path with '.'→'/', '['→'/', ']' removed>`, e.g.
-`kms.backends.tpm2.srk-auth` → `config/kms/backends/tpm2/srk-auth`.
+`bmc.password` → `config/bmc/password`. It does not write a secret at that path
+([cli.md](cli.md) §5).
 
 ## 10. Test strategy
 
 | Layer | Location | Covers |
 |---|---|---|
 | Unit — resolvers | `pkg/config/secrets/{idevid,file}_resolver_test.go` | Both URI forms, both base64 alphabets, context cancellation, empty/unreadable files, nil decrypter |
-| Unit — errors | `pkg/config/secrets/errors_test.go` | Every message and unwrap |
+| Unit — errors | `pkg/config/secrets/coverage_964_test.go`, `TestErrors` in `idevid_resolver_test.go` | Error messages, `ErrFileReadFailed` with and without a cause, context checks |
 | Unit — registry | `pkg/app/secrets_test.go`, `secrets_resolvers_test.go`, `app_test.go` | `DefaultSecretsConfig`, nil-config guards, per-flag registration, `dynamic://` and `xkms://` paths, `ProcessSecrets` enabled/disabled |
 | Unit — writer | `pkg/bootstrap/config_writer_test.go` | Backup, restore, dry run, atomic write, path navigation |
 | CLI | `pkg/cli/commands/bootstrap/secrets_cmd_test.go` | The four runners (`status` table and JSON, `verify` dry run and `env://` resolution, `resolve`, `migrate` with and without backup, dry run, nothing-to-migrate, failures) against a fake KMS server; `resolveSecretValue`, `resolveSecretByScheme`, `isResolverAvailable` and the error messages |
@@ -397,11 +412,6 @@ Fault-injection seams:
 - `XKMSClient` — three methods, trivial to fake; this is the seam the production
   adapter currently stubs out.
 - `quicbaassdk.DynamicSecretsClient` — for `dynamic://`.
-
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide, including the four
-`bootstrap secrets` verbs.
 
 ## 11. Observability
 
@@ -430,9 +440,5 @@ There are **no metrics** for resolution counts, latency or failures.
 ## 12. Related
 
 - [architecture.md](architecture.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
-- Legacy in this folder, still useful:
-  `config-secret-schemes.md` (scheme reference, accurate). The legacy
-  `bootstrap-secrets.md`, `provisioning-secrets.md` and `README.md` are
-  deleted; these five files hold their content, and
-  [architecture.md](architecture.md) §8 lists what they got wrong.
+- [config-secret-schemes.md](config-secret-schemes.md) — the `kms://`, `idevid://` and `file://` reference
 - [`docs/kms/`](../kms/) · [`docs/tpm/`](../tpm/) · [`docs/provisioning/`](../provisioning/) · [`docs/bootstrap/`](../bootstrap/)

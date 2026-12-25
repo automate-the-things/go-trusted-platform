@@ -51,8 +51,8 @@ func TestBMCDeviceRefusal_HTTPStatus(t *testing.T) {
 		err  error
 		want int
 	}{
-		{"enroll_no_device", stubPreconditionErr{"bmc enroll: no device is enrolled at BMC host 10.0.0.5"}, http.StatusConflict},
-		{"restore_no_enrolled_device", fmt.Errorf("restore: %w", stubPreconditionErr{"bmc restore: no device enrolled at 10.0.0.5"}), http.StatusConflict},
+		{"enroll_no_device", stubPreconditionErr{"bmc enroll: no device is enrolled at BMC host 192.0.2.5"}, http.StatusConflict},
+		{"restore_no_enrolled_device", fmt.Errorf("restore: %w", stubPreconditionErr{"bmc restore: no device enrolled at 192.0.2.5"}), http.StatusConflict},
 		{"device_load", stubDeviceNotFoundErr{cause: fmt.Errorf("device 9 not found")}, http.StatusNotFound},
 		// A load that failed on a datastore fault is the server's error.
 		{"device_load_store_fault", stubDeviceNotFoundErr{cause: fmt.Errorf("datastore unavailable"), fault: true}, http.StatusInternalServerError},
