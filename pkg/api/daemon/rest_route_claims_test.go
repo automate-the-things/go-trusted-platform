@@ -155,6 +155,7 @@ func daemonRESTCoreSources(t *testing.T) restCoreSources {
 // kmsRESTRouteCalls is one request per route the KMS REST router mounts
 // (pkg/webservice/v1/rest/kms/router.go RegisterRoutes).
 var kmsRESTRouteCalls = []struct{ method, path string }{
+	{http.MethodPost, "/api/v1/kms/rewrap"},
 	{http.MethodPost, "/api/v1/kms/keys/import"},
 	{http.MethodPost, "/api/v1/kms/keys"},
 	{http.MethodGet, "/api/v1/kms/keys"},
@@ -207,7 +208,6 @@ var kmsRESTAliasCalls = []struct{ method, path string }{
 	{http.MethodPost, "/api/v1/kms/decrypt"},
 	{http.MethodPost, "/api/v1/kms/batch-encrypt"},
 	{http.MethodPost, "/api/v1/kms/batch-decrypt"},
-	{http.MethodPost, "/api/v1/kms/rewrap"},
 	{http.MethodPost, "/api/v1/kms/sign"},
 	{http.MethodPost, "/api/v1/kms/verify"},
 	{http.MethodPost, "/api/v1/kms/hmac"},

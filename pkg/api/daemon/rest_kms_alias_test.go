@@ -188,6 +188,27 @@ func TestKMSAliases_BatchRewrapAndExportStayInTheCallersTenant(t *testing.T) {
 // TestKMSKeys_BothRequestFormsAnswerOnTheMountedRouter: generate and import
 // take the documented key_spec contract and the SDK REST client's flat form on
 // one route, each with its own reply shape (docs/kms/api.md).
+// TestKMSRewrap_MovesACiphertextToAnotherKeyOnTheDaemon: the daemon answers
+// rewrap in its own contract, not the shared KMS router's one-key form, on the
+// caller's tenant's keys and only with kms:write.
+func TestKMSRewrap_MovesACiphertextToAnotherKeyOnTheDaemon(t *testing.T) {
+	const path = "/api/v1/kms/rewrap"
+	const body = `{"source_key_id":"k1","destination_key_id":"k2","ciphertext":"cA=="}`
+	var ids []string
+	s := kmsAliasServer(t, &platformMockKMSClient{}, keyRecordingCrypto(&ids), restapi.NewScopeGuard(tenantTokenValidator{}, nil, nil))
+	w := kmsAliasCall(s, http.MethodPost, path, "tenant-a", body)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"tenant/tenant-a/k1", "tenant/tenant-a/k2"}, ids, "decrypt under the source, encrypt under the destination")
+	require.NotContains(t, w.Body.String(), "tenant/tenant-a", "the reply names the stored ID")
+
+	ids = nil
+	s = kmsAliasServer(t, &platformMockKMSClient{}, keyRecordingCrypto(&ids),
+		restapi.NewScopeGuard(scopedTokenValidator{scopes: []string{"kms:read"}, tenant: "tenant-a"}, nil, nil))
+	require.Equal(t, http.StatusUnauthorized, kmsAliasCall(s, http.MethodPost, path, "", body).Code)
+	require.Equal(t, http.StatusForbidden, kmsAliasCall(s, http.MethodPost, path, "t", body).Code)
+	require.Empty(t, ids, "a refused caller reached the KMS")
+}
+
 func TestKMSKeys_BothRequestFormsAnswerOnTheMountedRouter(t *testing.T) {
 	var generated []*kms.GenerateKeyRequest
 	var imported []*kms.ImportKeyRequest

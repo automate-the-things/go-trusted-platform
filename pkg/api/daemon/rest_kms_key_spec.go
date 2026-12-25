@@ -76,6 +76,21 @@ func (s *RESTServer) kmsKeySpecHandler(r *http.Request) http.HandlerFunc {
 
 // hasKMSKeySpec reports whether body is a JSON object with a key_spec member.
 // A body that is not one is left to the router, which answers its 400.
+// serveKMSRewrap answers the KMS router's rewrap route with the platform KMS
+// handlers when they are mounted. The router's own handler rewraps under one
+// key only; the daemon also moves a ciphertext to another key
+// (docs/kms/api.md). Like serveKMSKeySpec it runs behind the router's scope
+// guard.
+func (s *RESTServer) serveKMSRewrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.kmsHandlers != nil && r.Method == http.MethodPost && restRouteTemplate(r) == restBasePath+"/kms/rewrap" {
+			s.kmsHandlers.Rewrap(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func hasKMSKeySpec(body []byte) bool {
 	var form struct {
 		KeySpec json.RawMessage `json:"key_spec"`
