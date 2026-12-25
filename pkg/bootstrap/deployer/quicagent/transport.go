@@ -15,9 +15,16 @@ package quicagent
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -115,6 +122,85 @@ func ListenAndServe(ctx context.Context, addr string, tlsConf *tls.Config, deplo
 		logger.Info("deploy agent listening", slog.String("addr", pc.LocalAddr().String()))
 	}
 	return srv.Serve(ctx, pc)
+}
+
+// WriteCSR writes a PEM PKCS#10 certificate request to csrPath for the key
+// at keyPath, naming names as DNS SANs (the first is also the subject CN).
+// When keyPath does not exist it is created first with a fresh ECDSA P-256
+// key, mode 0600; an existing key is kept and used, never overwritten, so a
+// renewal request carries the key the host already holds. The agent sends
+// the request for its own certificate (names: the host name the deployer
+// dials) and a deployer for its client certificate (names: the deployer
+// name the agent is started with -deployer).
+func WriteCSR(keyPath, csrPath string, names []string) error {
+	if len(names) == 0 {
+		return ErrInvalidTLSConfig{Reason: "a certificate request needs at least one DNS name"}
+	}
+	if keyPath == "" || csrPath == "" {
+		return ErrInvalidTLSConfig{Reason: "a certificate request needs a key path and an output path"}
+	}
+	key, err := loadOrCreateKey(keyPath)
+	if err != nil {
+		return err
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:            pkix.Name{CommonName: names[0]},
+		DNSNames:           names,
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+	}, key)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(csrPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), 0o644)
+}
+
+// loadOrCreateKey returns the ECDSA key at path, creating a P-256 key there
+// (mode 0600, exclusive create) when the file does not exist.
+func loadOrCreateKey(path string) (*ecdsa.PrivateKey, error) {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		block, _ := pem.Decode(data)
+		if block == nil {
+			return nil, ErrLoadTLS{What: "key", Path: path, Cause: errors.New("no PEM block")}
+		}
+		if key, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
+			return key, nil
+		}
+		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return nil, ErrLoadTLS{What: "key", Path: path, Cause: err}
+		}
+		key, ok := parsed.(*ecdsa.PrivateKey)
+		if !ok {
+			return nil, ErrLoadTLS{What: "key", Path: path, Cause: fmt.Errorf("%T is not an ECDSA key", parsed)}
+		}
+		return key, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrLoadTLS{What: "key", Path: path, Cause: err}
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, ErrLoadTLS{What: "key", Path: path, Cause: err}
+	}
+	if err := pem.Encode(f, &pem.Block{Type: "EC PRIVATE KEY", Bytes: der}); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, ErrLoadTLS{What: "key", Path: path, Cause: err}
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return nil, ErrLoadTLS{What: "key", Path: path, Cause: err}
+	}
+	return key, nil
 }
 
 func loadKeyPair(certPath, keyPath string) (tls.Certificate, error) {

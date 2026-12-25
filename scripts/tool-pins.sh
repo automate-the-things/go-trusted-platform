@@ -12,7 +12,7 @@
 # place its version lives (the Makefile reads it with tools-module-version). The
 # toolchain image downloads those modules, so `make lint` and `make gosec`
 # build them offline from the same pins. swag is the OpenAPI generator `make
-# build-public-html` runs in the integration image; its module raises swag's
+# swagger` runs in the integration image; its module raises swag's
 # stale dependencies to patched versions, which `go install swag@version`
 # cannot (#933).
 #
@@ -22,21 +22,15 @@
 # The Go toolchain: the version go.mod names, on Debian bookworm (glibc). The
 # integration suite needs Debian's swtpm, Open vSwitch, qemu and tpm2-tss
 # packages, which Alpine does not carry (devops.md §9a).
-GO_IMAGE=golang:1.27.4-bookworm
+GO_IMAGE=golang:1.27.5-bookworm
 
 GOVULNCHECK_VERSION=v1.8.0
 
-# trivy: a release archive, checked against these digests (upstream's
-# trivy_<version>_checksums.txt) before it is unpacked.
+# trivy: built from source with GO_IMAGE's Go and golang.org/x/net
+# XNET_VERSION, not downloaded: the v0.77.0 release binary (Go 1.27.4, x/net
+# v0.62.0) fails trivy's own image gate and no fixed release exists (#3312).
+# The module proxy's checksums (go.sum, sum.golang.org) cover the source.
 TRIVY_VERSION=v0.77.0
-TRIVY_SHA256_LINUX_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
-TRIVY_SHA256_LINUX_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
-
-# Node.js for the integration image (`make build-public-html`, the web
-# Playwright suite): the official linux tar.xz, checked against these digests
-# (upstream's SHASUMS256.txt) before it is unpacked. Node 24 LTS because the
-# npm it bundles (11.19.1) carries the fewest known-vulnerable dependencies
-# the trivy image gate reports (#933).
-NODE_VERSION=v24.22.0
-NODE_SHA256_LINUX_AMD64=cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008
-NODE_SHA256_LINUX_ARM64=fef00bb4d36e1c50104a9775a10359beee98f162b4104dd12472c75065c6a143
+# x/net raised in the trivy build: v0.64.0+ fixes the HIGH findings trivy's
+# gate reported against the release binary.
+XNET_VERSION=v0.65.0

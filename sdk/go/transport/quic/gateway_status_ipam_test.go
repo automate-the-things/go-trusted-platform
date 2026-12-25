@@ -74,7 +74,7 @@ func TestInvoke_GatewayStatus_SendsNoBodyAndDecodesTheServedStatus(t *testing.T)
 		&platformv1.GetGatewayStatusRequest{}, reply,
 		&quicwire.GatewayStatusResponse{Status: &quicwire.GatewayStatusInfo{
 			ID: "gw-1", NodeID: "node-1", Modes: quicwire.GatewayModeEdge, Tier: "edge",
-			Reputation: 0.9, UptimeSeconds: 42, Healthy: true, StartedAt: started.Unix(),
+			UptimeSeconds: 42, Healthy: true, StartedAt: started.Unix(),
 		}})
 
 	if len(sender.rawPayload) != 1 || sender.rawPayload[0] != quicwire.OpGatewayStatus {
@@ -82,7 +82,7 @@ func TestInvoke_GatewayStatus_SendsNoBodyAndDecodesTheServedStatus(t *testing.T)
 	}
 	s := reply.GetStatus()
 	if s.GetId() != "gw-1" || s.GetNodeId() != "node-1" || s.GetModes() != quicwire.GatewayModeEdge ||
-		s.GetTier() != "edge" || s.GetReputation() != 0.9 || s.GetUptimeSeconds() != 42 || !s.GetHealthy() {
+		s.GetTier() != "edge" || s.GetUptimeSeconds() != 42 || !s.GetHealthy() {
 		t.Fatalf("status = %+v, want the served values", s)
 	}
 	if !s.GetStartedAt().AsTime().Equal(started) {
@@ -112,19 +112,19 @@ func TestInvoke_SetGatewayMode_SendsTheBitmaskAndReportsTheResult(t *testing.T) 
 func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 	created := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	wirePool := &quicwire.IPAMPoolInfo{
-		ID: "pool-1", Name: "lan", CIDR: "10.0.0.0/24", Gateway: "10.0.0.1", Zone: "lan",
+		ID: "pool-1", Name: "lan", CIDR: "192.0.2.0/24", Gateway: "192.0.2.1", Zone: "lan",
 		Description: "office", TotalIPs: 254, AllocatedIPs: 4, AvailableIPs: 250,
 		LeaseDuration: int64(time.Hour), InactivityTimeout: int64(time.Minute),
-		CreatedAt: created.Unix(), Reserved: []string{"10.0.0.0/28"},
-		RangeStart: "10.0.0.100", RangeEnd: "10.0.0.200",
+		CreatedAt: created.Unix(), Reserved: []string{"192.0.2.0/28"},
+		RangeStart: "192.0.2.100", RangeEnd: "192.0.2.200",
 	}
 	assertPool := func(t *testing.T, p *platformv1.IPAMPool) {
 		t.Helper()
-		if p.GetId() != "pool-1" || p.GetCidr() != "10.0.0.0/24" || p.GetGateway() != "10.0.0.1" ||
+		if p.GetId() != "pool-1" || p.GetCidr() != "192.0.2.0/24" || p.GetGateway() != "192.0.2.1" ||
 			p.GetZone() != "lan" || p.GetDescription() != "office" ||
 			p.GetTotal() != 254 || p.GetAllocated() != 4 || p.GetAvailable() != 250 ||
 			p.GetDefaultLeaseDurationNanos() != int64(time.Hour) || p.GetInactivityTimeoutNanos() != int64(time.Minute) ||
-			p.GetRangeStart() != "10.0.0.100" || p.GetRangeEnd() != "10.0.0.200" || len(p.GetReserved()) != 1 {
+			p.GetRangeStart() != "192.0.2.100" || p.GetRangeEnd() != "192.0.2.200" || len(p.GetReserved()) != 1 {
 			t.Fatalf("pool = %+v, want the served pool", p)
 		}
 		if !p.GetCreatedAt().AsTime().Equal(created) || p.GetUpdatedAt() != nil {
@@ -165,18 +165,18 @@ func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 		reply := &platformv1.CreateIPAMPoolResponse{}
 		sender := gatewayCallRecorder(t, platformv1.GatewayService_CreateIPAMPool_FullMethodName,
 			&platformv1.CreateIPAMPoolRequest{
-				Id: "pool-1", Name: "lan", Cidr: "10.0.0.0/24", Gateway: "10.0.0.1", Zone: "lan",
+				Id: "pool-1", Name: "lan", Cidr: "192.0.2.0/24", Gateway: "192.0.2.1", Zone: "lan",
 				Description: "office", DefaultLeaseDurationNanos: int64(time.Hour),
-				InactivityTimeoutNanos: int64(time.Minute), Reserved: []string{"10.0.0.0/28"},
-				RangeStart: "10.0.0.100", RangeEnd: "10.0.0.200",
+				InactivityTimeoutNanos: int64(time.Minute), Reserved: []string{"192.0.2.0/28"},
+				RangeStart: "192.0.2.100", RangeEnd: "192.0.2.200",
 			}, reply,
 			&quicwire.GatewayCreateIPAMPoolResponse{Pool: wirePool})
 		var sent quicwire.GatewayCreateIPAMPoolRequest
 		decodeSent(t, sender, quicwire.OpGatewayCreateIPAMPool, &sent)
-		if sent.ID != "pool-1" || sent.Name != "lan" || sent.CIDR != "10.0.0.0/24" || sent.Gateway != "10.0.0.1" ||
+		if sent.ID != "pool-1" || sent.Name != "lan" || sent.CIDR != "192.0.2.0/24" || sent.Gateway != "192.0.2.1" ||
 			sent.Zone != "lan" || sent.Description != "office" || sent.LeaseDuration != int64(time.Hour) ||
 			sent.InactivityTimeout != int64(time.Minute) || len(sent.Reserved) != 1 ||
-			sent.RangeStart != "10.0.0.100" || sent.RangeEnd != "10.0.0.200" {
+			sent.RangeStart != "192.0.2.100" || sent.RangeEnd != "192.0.2.200" {
 			t.Fatalf("sent = %+v, want every create field", sent)
 		}
 		if !reply.GetStatus().GetSuccess() {
@@ -191,7 +191,7 @@ func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 			&platformv1.UpdateIPAMPoolRequest{
 				Id: "pool-1", Zone: "dmz", DefaultLeaseDurationNanos: keepDuration,
 				InactivityTimeoutNanos: int64(time.Minute), UpdateWindow: true,
-				RangeStart: "10.0.0.50", RangeEnd: "10.0.0.60",
+				RangeStart: "192.0.2.50", RangeEnd: "192.0.2.60",
 			}, reply,
 			&quicwire.GatewayUpdateIPAMPoolResponse{Pool: wirePool})
 		var sent quicwire.GatewayUpdateIPAMPoolRequest
@@ -199,7 +199,7 @@ func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 		// -1 (keep) becomes the QUIC wire's zero, which the server keeps.
 		if sent.PoolID != "pool-1" || sent.Zone != "dmz" || sent.LeaseDuration != 0 ||
 			sent.InactivityTimeout != int64(time.Minute) || !sent.UpdateWindow ||
-			sent.RangeStart != "10.0.0.50" || sent.RangeEnd != "10.0.0.60" {
+			sent.RangeStart != "192.0.2.50" || sent.RangeEnd != "192.0.2.60" {
 			t.Fatalf("sent = %+v, want the update with the lease kept", sent)
 		}
 		if !reply.GetStatus().GetSuccess() {
@@ -227,12 +227,12 @@ func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 func TestInvoke_IPAllocationVerbs_ReachTheServerShape(t *testing.T) {
 	allocated := time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC)
 	wireAlloc := &quicwire.IPAllocationInfo{
-		PoolID: "pool-1", IPAddress: "10.0.0.100", Owner: "dev-1", Hostname: "host-1",
+		PoolID: "pool-1", IPAddress: "192.0.2.100", Owner: "dev-1", Hostname: "host-1",
 		CreatedAt: allocated.Unix(),
 	}
 	assertAlloc := func(t *testing.T, a *platformv1.IPAllocation) {
 		t.Helper()
-		if a.GetIp() != "10.0.0.100" || a.GetPoolId() != "pool-1" || a.GetDeviceId() != "dev-1" || a.GetHostname() != "host-1" {
+		if a.GetIp() != "192.0.2.100" || a.GetPoolId() != "pool-1" || a.GetDeviceId() != "dev-1" || a.GetHostname() != "host-1" {
 			t.Fatalf("allocation = %+v, want the served allocation", a)
 		}
 		if !a.GetAllocatedAt().AsTime().Equal(allocated) || a.GetExpiresAt() != nil {
@@ -259,12 +259,12 @@ func TestInvoke_IPAllocationVerbs_ReachTheServerShape(t *testing.T) {
 	t.Run("Release", func(t *testing.T) {
 		reply := &platformv1.ReleaseIPResponse{}
 		sender := gatewayCallRecorder(t, platformv1.GatewayService_ReleaseIP_FullMethodName,
-			&platformv1.ReleaseIPRequest{Ip: "10.0.0.100"}, reply,
-			&quicwire.GatewayReleaseIPResponse{IPAddress: "10.0.0.100", Success: true})
+			&platformv1.ReleaseIPRequest{Ip: "192.0.2.100"}, reply,
+			&quicwire.GatewayReleaseIPResponse{IPAddress: "192.0.2.100", Success: true})
 		var sent quicwire.GatewayReleaseIPRequest
 		decodeSent(t, sender, quicwire.OpGatewayReleaseIP, &sent)
-		if sent.IPAddress != "10.0.0.100" {
-			t.Fatalf("sent ip_address = %q, want 10.0.0.100", sent.IPAddress)
+		if sent.IPAddress != "192.0.2.100" {
+			t.Fatalf("sent ip_address = %q, want 192.0.2.100", sent.IPAddress)
 		}
 		if !reply.GetStatus().GetSuccess() {
 			t.Fatal("release reply status is not success")

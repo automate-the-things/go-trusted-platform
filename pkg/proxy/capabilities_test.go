@@ -41,7 +41,7 @@ func TestChainCapabilitiesResolution(t *testing.T) {
 func TestCheckFailClosedCapabilities(t *testing.T) {
 	serverTLS := &tls.Config{MinVersion: tls.VersionTLS13}
 	base := func(mutate func(*Config)) *Config {
-		cfg := authConfig("http://10.0.0.1:8080")
+		cfg := authConfig("http://192.0.2.1:8080")
 		mutate(&cfg)
 		return &cfg
 	}

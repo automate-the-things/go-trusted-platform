@@ -39,7 +39,7 @@ func TestNewConfigurator_CiscoNexus(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		Port:   22,
 		User:   "admin",
 		SSHKey: "/tmp/test-key",
@@ -73,7 +73,7 @@ func TestNewConfigurator_UnsupportedVendor(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	config := &Config{
 		Vendor: SwitchVendor("juniper"),
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}

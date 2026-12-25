@@ -88,6 +88,7 @@ type ZoneFlowManager struct {
 	terminal       zoneflows.Terminal
 	matrix         zone.Matrix
 	zones          []zone.ZoneConfig
+	decider        PortDecider               // makes the admission-zone decision (#2612)
 	returnCTZone   uint16                    // conntrack zone of the matrix's service-scoped pairs
 	portZoneMap    map[string]zone.Zone      // portID → current zone (access ports)
 	portClassMap   map[string]zone.PortClass // portID → current class (trunk ports)

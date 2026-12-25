@@ -15,7 +15,7 @@ vBMC exposes three protocol surfaces:
   `upload_ssl.cgi`, `op.cgi` (SSL_VALIDATE), `BMC_reset.cgi`,
   `logout.cgi`.
 - **IPMI 2.0 RMCP+** on UDP port 6230 -- backed by the reusable
-  simulator in [`test/integration/bmc/rmcpsim`](../rmcpsim/simulator.go).
+  simulator in [`pkg/bmc/rmcpsim`](../../../../pkg/bmc/rmcpsim/simulator.go).
   Handles RAKP handshake (HMAC-SHA1 / HMAC-SHA256), AES-CBC-128
   confidentiality, and canned responses for Chassis Status, Chassis
   Control, Get/Set System Boot Options, Get Device ID, Set Session

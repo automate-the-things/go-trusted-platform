@@ -59,7 +59,7 @@ func TestTypedErrors_MessageAndCause(t *testing.T) {
 		{"tofu dir unusable", &ErrTOFUPinDirUnusable{Dir: "/var/tofu", Cause: cause}, []string{"/var/tofu", "root cause"}, cause},
 		{"overlay record missing", &ErrOverlayPlatformRecordMissing{Record: "device 42", Cause: cause}, []string{"no device 42", "root cause"}, cause},
 		{"ipam with cause", &ErrOverlayIPAMAllocation{IP: "10.0.0.x", Reason: "unparsable", Cause: cause}, []string{`"10.0.0.x"`, "unparsable", "root cause"}, cause},
-		{"ipam without cause", &ErrOverlayIPAMAllocation{IP: "10.0.0.1", Reason: "outside the fabric"}, []string{`"10.0.0.1"`, "outside the fabric"}, nil},
+		{"ipam without cause", &ErrOverlayIPAMAllocation{IP: "192.0.2.1", Reason: "outside the fabric"}, []string{`"192.0.2.1"`, "outside the fabric"}, nil},
 		{"config unreadable", &ErrServiceConfigUnreadable{Process: "proxy", Cause: cause}, []string{"service proxy", "root cause"}, cause},
 		{"stale sweep", &ErrStaleTunnelSweep{Cause: cause}, []string{"stale tunnel state", "root cause"}, cause},
 		{"tunnels record", &ErrTunnelsRecord{Path: "/var/rec", Cause: cause}, []string{"record /var/rec", "root cause"}, cause},

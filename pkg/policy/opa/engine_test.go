@@ -1241,7 +1241,7 @@ func TestValidatePolicyName(t *testing.T) {
 			"a",
 		}
 		for _, name := range validNames {
-			err := validatePolicyName(name)
+			err := ValidatePolicyName(name)
 			assert.NoError(t, err, "name %q should be valid", name)
 		}
 	})
@@ -1257,14 +1257,14 @@ func TestValidatePolicyName(t *testing.T) {
 			"policy/name",
 		}
 		for _, name := range invalidNames {
-			err := validatePolicyName(name)
+			err := ValidatePolicyName(name)
 			assert.Error(t, err, "name %q should be invalid", name)
 		}
 	})
 
 	t.Run("name too long", func(t *testing.T) {
 		longName := strings.Repeat("a", maxPolicyNameLength+1)
-		err := validatePolicyName(longName)
+		err := ValidatePolicyName(longName)
 		assert.Error(t, err)
 	})
 }

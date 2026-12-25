@@ -7,17 +7,20 @@ rule (model-usage.md §4, Review tiers).
   L. DEEP_REVIEW_PATHS parses: every entry is `<repository> <path>`, and
      every repository and path prefix security-review.md §1 names in its
      table is on it.
-  T. REVIEW_TIER (the workflow env's jq): a model: or effort: label beats
-     the automatic tier; model:<deep model> alone is deep; an unread or
-     empty file list fails closed to deep; a changed or previous path on
-     the list (per repository, `*` for every one, `**` for every path) is
-     deep; REVIEW_LARGE_FILES files or more is complex; else default; a
+  T. REVIEW_TIER (the workflow env's jq), as v5.21.0 has it (ruling 2029:
+     the callers pass the code files only): a code file on the list (per
+     repository, `*` for every one, `**` for every path; a changed or
+     previous path) is deep whatever the labels say; a model: or effort:
+     label beats the rest, and model:<deep model> off the list is only
+     labelled; an unread file list is complex; an empty one default;
+     REVIEW_LARGE_FILES files or more is complex; else default; a
      malformed entry is an error; a hostile path is reduced in the rule.
-  G. The guard's tier step, run under bash against a fake forge: label
-     beats automatic; a security path runs CODEX_DEEP_MODEL at high; no
-     match runs the routed model at medium; 300 files runs it at high; an
-     unreadable or over-long file list runs the deep tier, never the
-     default; agent:opencode's own model: label does not count as codex's;
+  G. The guard's tier step, run under bash against a fake forge: a
+     security path runs CODEX_DEEP_MODEL at high under any label; no match
+     runs the routed model at medium; 300 files runs it at high; an
+     unreadable or over-long file list runs the default model at high;
+     CODEX_DEEP_MODEL asked for off the list runs the default model, with
+     a notice; agent:opencode's own model: label does not count as codex's;
      the tier and its rule are step outputs.
   P. The posted review states the tier and its rule.
 
@@ -35,6 +38,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 SECURITY_REVIEW = HERE.parent.parent.parent / "conventions" / "security-review.md"
 FAILS = []
 DEEP = "gpt-6.2-astra"
@@ -93,15 +100,8 @@ def guard_tier_block(src):
 def section_v(src):
     m = re.match(r"# code-review-template: v5\.(14\.(\d+)|(1[5-9]|[2-9]\d)\.\d+) ", src)
     check(m is not None and (m.group(2) is None or int(m.group(2)) >= 6), "V1 line 1 is v5.14.6 or later")
-    head = src.split("\njobs:\n", 1)[0]
-    # v5.19.0 moved the v5.14.6 entry to README.md's code-review.yml changelog.
-    _readme = HERE.parent / "README.md"
-    head += _readme.read_text().partition("\n## code-review.yml changelog\n")[2] if _readme.is_file() else ""
-    # LOCAL (go-trusted-platform): the README.md beside these suites is the
-    # repository's own, without the template's code-review.yml changelog; the
-    # entry is in the handbook's README.
-    if _readme.is_file() and "\n## code-review.yml changelog\n" in _readme.read_text():
-        check("\n# v5.14.6 (" in head and "code-review-v5146-tests.py" in head, "V2 the header has the v5.14.6 changelog entry")
+    head = src.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
+    check("\n# v5.14.6 (" in head and "code-review-v5146-tests.py" in head, "V2 the header has the v5.14.6 changelog entry")
     # v5.14.8: v5.14.7 shipped first, so this change ships as v5.14.8, never
     # under a version another file already carries.
     check(m is not None and (m.group(2) is None or int(m.group(2)) >= 8), "V3 line 1 is v5.14.8 or later")
@@ -166,22 +166,26 @@ def files(*names):
 
 def section_t(env):
     t = tier(env, [], files("pkg/acme/issuance/x.go"))
-    check(t.get("tier") == "deep" and "pkg/acme/issuance/x.go" in t["rule"] and "go-xkms pkg/acme/" in t["rule"],
+    check(t.get("tier") == "deep" and "pkg/acme/issuance/x.go" in t["rule"] and "go-xkms?pkg/acme/" in t["rule"],
           f"T1 a security path is deep, and the rule names it and its entry ({t})")
+    # v5.20.0 (#232): no label outranks a security path or an unread file list.
     t = tier(env, ["effort:medium"], files("pkg/acme/x.go"))
-    check(t.get("tier") == "labelled", f"T2 an effort: label beats the automatic tier ({t})")
+    check(t.get("tier") == "deep" and "pkg/acme/x.go" in t["rule"], f"T2 a security path stays deep under an effort: label ({t})")
     t = tier(env, [f"model:{SOL}"], None)
-    check(t.get("tier") == "labelled", f"T3 a model: label beats an unread file list ({t})")
+    # v5.21.0 (ruling 2029 (c)): an unread list is complex (high effort), never the deep model.
+    check(t.get("tier") == "complex" and "could not be read" in t["rule"], f"T3 an unread file list stays complex under a model: label ({t})")
+    t = tier(env, ["effort:low"], files("cmd/main.go"))
+    check(t.get("tier") == "labelled", f"T3b off a security path an effort: label decides ({t})")
     t = tier(env, [f"model:{DEEP}"], files("README.go"))
-    check(t.get("tier") == "deep" and "high" in t["rule"], f"T4 model:{DEEP} with no effort: label is deep ({t})")
+    check(t.get("tier") == "labelled", f"T4 ruling 2029 (d): model:{DEEP} off DEEP_REVIEW_PATHS is labelled, not deep ({t})")
     t = tier(env, [f"model:{DEEP}", "effort:medium"], files("README.go"))
     check(t.get("tier") == "labelled", f"T5 model:{DEEP} with effort:medium runs as labelled ({t})")
     t = tier(env, ["code-review", "task:ready", "agent:codex", "priority:high"], files("cmd/main.go"))
     check(t.get("tier") == "default", f"T6 no model: or effort: label and no security path is default ({t})")
     t = tier(env, [], None)
-    check(t.get("tier") == "deep" and "fails closed" in t["rule"], f"T7 an unread file list fails closed to deep ({t})")
+    check(t.get("tier") == "complex" and "could not be read" in t["rule"], f"T7 an unread file list is complex ({t})")
     t = tier(env, [], [])
-    check(t.get("tier") == "deep", f"T8 an empty file list fails closed to deep ({t})")
+    check(t.get("tier") == "default", f"T8 an empty code-file list is default: a head with no code file gets no round ({t})")
     t = tier(env, [], files(*[f"f{i}.go" for i in range(300)]))
     check(t.get("tier") == "complex" and "300" in t["rule"], f"T9 300 changed files is complex ({t})")
     t = tier(env, [], files(*[f"f{i}.go" for i in range(299)]))
@@ -259,7 +263,10 @@ def run_guard(env, block, labels, names, mode="ok", agent="codex", model=SOL, ef
                  HDR=str(d / "hdr"), FORGE="github", REPO_API="https://api.github.test/repos/o/r", PR_NUM="7",
                  GITHUB_REPOSITORY=repo, GITHUB_OUTPUT=str(d / "out"),
                  DEEP_REVIEW_PATHS=env["DEEP_REVIEW_PATHS"], REVIEW_TIER=env["REVIEW_TIER"],
-                 CODEX_DEEP_MODEL=env["CODEX_DEEP_MODEL"], REVIEW_LARGE_FILES=env["REVIEW_LARGE_FILES"])
+                 CODEX_DEEP_MODEL=env["CODEX_DEEP_MODEL"], REVIEW_LARGE_FILES=env["REVIEW_LARGE_FILES"],
+                 # v5.21.0: the code/not-code split (ruling 2029) and the model pin (guard 4) run in the block.
+                 NOT_CODE_SH=env["NOT_CODE_SH"], NON_CODE_PATHS=env["NON_CODE_PATHS"], CODEX_MODELS=env["CODEX_MODELS"],
+                 CODEX_DEFAULT_MODEL=env["CODEX_DEFAULT_MODEL"], BASE_SHA="")
         p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=e)
         calls = (d / "calls").read_text().split("\n") if (d / "calls").exists() else []
         outputs = dict(l.split("=", 1) for l in (d / "out").read_text().split("\n") if "=" in l)
@@ -270,9 +277,10 @@ def run_guard(env, block, labels, names, mode="ok", agent="codex", model=SOL, ef
 
 def section_g(env, src):
     block = guard_tier_block(src)
+    # v5.20.0 (#232): the file list is always read, and a security path stays deep under any label.
     r = run_guard(env, block, ["effort:low"], ["pkg/seal/x.go"])
-    check(r["rc"] == 0 and (r["model"], r["effort"]) == (SOL, "medium") and r["calls"] == [] and r["out"].get("tier") == "labelled",
-          f"G1 a label beats the automatic tier, and no file list is read ({r['model']} {r['effort']} {r['out']})")
+    check(r["rc"] == 0 and (r["model"], r["effort"]) == (DEEP, "high") and r["calls"] != [] and r["out"].get("tier") == "deep",
+          f"G1 effort:low on a security path still runs {DEEP} at high, the file list read ({r['model']} {r['effort']} {r['out']})")
     r = run_guard(env, block, ["code-review", "task:ready"], ["cmd/a.go", "pkg/acme/b.go"])
     check(r["rc"] == 0 and (r["model"], r["effort"]) == (DEEP, "high") and r["out"].get("tier") == "deep"
           and "pkg/acme/b.go" in r["out"].get("tier_rule", ""),
@@ -287,20 +295,20 @@ def section_g(env, src):
           f"G5 the file list is read page by page to its end ({len(r['calls'])} calls)")
     for mode in ("500", "down", "notlist"):
         r = run_guard(env, block, [], ["cmd/a.go"], mode=mode)
-        check(r["rc"] == 0 and (r["model"], r["effort"]) == (DEEP, "high") and "fails closed" in r["out"].get("tier_rule", ""),
-              f"G6 an unreadable file list ({mode}) fails closed to the deep tier ({r['model']} {r['effort']} {r['out']} {r['stderr'][-200:]})")
+        check(r["rc"] == 0 and (r["model"], r["effort"]) == (SOL, "high") and "could not be read" in r["out"].get("tier_rule", ""),
+              f"G6 an unreadable file list ({mode}) is complex: {SOL} at high ({r['model']} {r['effort']} {r['out']} {r['stderr'][-200:]})")
     r = run_guard(env, block, [], [f"f{i}.go" for i in range(3000)])
-    check(r["rc"] == 0 and (r["model"], r["effort"]) == (DEEP, "high"),
-          f"G7 a list as long as the forge lists (3000) is unread: deep ({r['model']} {r['effort']})")
+    check(r["rc"] == 0 and (r["model"], r["effort"]) == (SOL, "high"),
+          f"G7 a list as long as the forge lists (3000) is unread: complex ({r['model']} {r['effort']})")
     r = run_guard(env, block, ["agent:opencode", "model:review-q8"], ["pkg/seal/a.go"], agent="opencode")
     check(r["rc"] == 0 and (r["model"], r["effort"]) == (DEEP, "high"),
           f"G8 agent:opencode's model: label is not codex's: the automatic tier applies ({r['model']} {r['effort']})")
     r = run_guard(env, block, [f"model:{DEEP}"], ["cmd/a.go"], model=DEEP)
-    check(r["rc"] == 0 and (r["model"], r["effort"]) == (DEEP, "high"),
-          f"G9 model:{DEEP} alone runs at high ({r['model']} {r['effort']})")
+    check(r["rc"] == 0 and (r["model"], r["effort"]) == (SOL, "medium") and f"{DEEP} reviews only a code file" in r["stdout"],
+          f"G9 ruling 2029 (d): model:{DEEP} off DEEP_REVIEW_PATHS runs {SOL}, with a notice ({r['model']} {r['effort']})")
     r = run_guard(env, block, [f"model:{DEEP}", "effort:medium"], ["cmd/a.go"], model=DEEP)
-    check(r["rc"] == 0 and (r["model"], r["effort"]) == (DEEP, "medium"),
-          f"G10 model:{DEEP} with effort:medium runs at medium ({r['model']} {r['effort']})")
+    check(r["rc"] == 0 and (r["model"], r["effort"]) == (SOL, "medium"),
+          f"G10 model:{DEEP} with effort:medium off DEEP_REVIEW_PATHS runs {SOL} at medium ({r['model']} {r['effort']})")
     check("Review tier: " in r["stdout"], "G11 the job log states the tier")
     bad = dict(env, DEEP_REVIEW_PATHS="go-xkms\n")
     r = run_guard(bad, block, [], ["cmd/a.go"])
@@ -322,7 +330,8 @@ def section_p(src):
 def main():
     src = WORKFLOW.read_text(encoding="utf-8")
     env = env_block(src)
-    for k in ("DEEP_REVIEW_PATHS", "REVIEW_TIER", "CODEX_DEEP_MODEL", "REVIEW_LARGE_FILES"):
+    for k in ("DEEP_REVIEW_PATHS", "REVIEW_TIER", "CODEX_DEEP_MODEL", "REVIEW_LARGE_FILES", "NOT_CODE_SH", "NON_CODE_PATHS",
+              "CODEX_MODELS", "CODEX_DEFAULT_MODEL"):
         if k not in env:
             fatal(f"the workflow env has no {k}")
     check(env["CODEX_DEEP_MODEL"] == DEEP and env["REVIEW_LARGE_FILES"] == "300", "E1 the deep model and the large-head count")

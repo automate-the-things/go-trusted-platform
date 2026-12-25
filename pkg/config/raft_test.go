@@ -35,8 +35,8 @@ type raftSection struct {
 
 const raftFile = `
 quicbaas:
-  raft-address: 10.0.0.1:63000
-  raft-listen-address: 10.0.0.1:63001
+  raft-address: 192.0.2.1:63000
+  raft-listen-address: 192.0.2.1:63001
 `
 
 func newRaftViper(t *testing.T, file string) (*viper.Viper, *pflag.FlagSet) {
@@ -71,26 +71,26 @@ func TestBindRaftAddressFlags_DefaultsEmpty(t *testing.T) {
 func TestBindRaftAddressFlags_FileWhenFlagUnset(t *testing.T) {
 	v, _ := newRaftViper(t, raftFile)
 	s := decodeRaft(t, v)
-	assert.Equal(t, "10.0.0.1:63000", s.QuicBaaS.RaftAddress)
-	assert.Equal(t, "10.0.0.1:63001", s.QuicBaaS.RaftListenAddress)
+	assert.Equal(t, "192.0.2.1:63000", s.QuicBaaS.RaftAddress)
+	assert.Equal(t, "192.0.2.1:63001", s.QuicBaaS.RaftListenAddress)
 }
 
 func TestBindRaftAddressFlags_EnvOverridesFile(t *testing.T) {
-	t.Setenv("PLATFORMD_QUICBAAS_RAFT_ADDRESS", "10.0.0.2:63000")
+	t.Setenv("PLATFORMD_QUICBAAS_RAFT_ADDRESS", "192.0.2.2:63000")
 	t.Setenv("PLATFORMD_QUICBAAS_RAFT_LISTEN_ADDRESS", "0.0.0.0:63000")
 	v, _ := newRaftViper(t, raftFile)
 	s := decodeRaft(t, v)
-	assert.Equal(t, "10.0.0.2:63000", s.QuicBaaS.RaftAddress)
+	assert.Equal(t, "192.0.2.2:63000", s.QuicBaaS.RaftAddress)
 	assert.Equal(t, "0.0.0.0:63000", s.QuicBaaS.RaftListenAddress)
 }
 
 func TestBindRaftAddressFlags_FlagOverridesEnv(t *testing.T) {
-	t.Setenv("PLATFORMD_QUICBAAS_RAFT_ADDRESS", "10.0.0.2:63000")
+	t.Setenv("PLATFORMD_QUICBAAS_RAFT_ADDRESS", "192.0.2.2:63000")
 	v, flags := newRaftViper(t, raftFile)
-	require.NoError(t, flags.Parse([]string{"--raft-address", "10.0.0.3:63000"}))
+	require.NoError(t, flags.Parse([]string{"--raft-address", "192.0.2.3:63000"}))
 	s := decodeRaft(t, v)
-	assert.Equal(t, "10.0.0.3:63000", s.QuicBaaS.RaftAddress)
-	assert.Equal(t, "10.0.0.1:63001", s.QuicBaaS.RaftListenAddress, "an unset flag must not shadow the file")
+	assert.Equal(t, "192.0.2.3:63000", s.QuicBaaS.RaftAddress)
+	assert.Equal(t, "192.0.2.1:63001", s.QuicBaaS.RaftListenAddress, "an unset flag must not shadow the file")
 }
 
 func TestBindRaftAddressFlags_RefusesDuplicateRegistration(t *testing.T) {

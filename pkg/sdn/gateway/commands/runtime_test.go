@@ -225,7 +225,7 @@ func supervisedDatapathConfig(t *testing.T) *ServeConfig {
 				PortRangeStart: 1024,
 				PortRangeEnd:   65535,
 				MaxSessions:    1000,
-				InternalCIDR:   "10.0.100.0/24",
+				InternalCIDR:   "192.0.2.0/24",
 			},
 			LoadBalancer: &gateway.LoadBalancerConfig{
 				Enabled:             true,
@@ -323,7 +323,7 @@ func overlaySharedConfig(t *testing.T, hosted ...string) *ServeConfig {
 			HostedServices: hosted,
 			Overlay: &gateway.OverlayServiceConfig{
 				Enabled:           true,
-				LocalVTEP:         netip.MustParseAddr("10.4.100.20"),
+				LocalVTEP:         netip.MustParseAddr("198.51.100.20"),
 				UnderlayInterface: "vtep0",
 				UnderlayMTU:       9216,
 				AccessPort:        "patch-workloads",
@@ -394,7 +394,7 @@ func TestNewOverlayIPsec_RefusesBeforeOpeningAnything(t *testing.T) {
 	cfg := &ipsecconfig.Config{
 		Enabled:         true,
 		FabricInterface: "vtep0",
-		LocalAddress:    "10.4.100.20",
+		LocalAddress:    "198.51.100.20",
 		Token:           ipsecconfig.TokenConfig{Handle: "6970736563"},
 	}
 	logger := slog.New(slog.DiscardHandler)

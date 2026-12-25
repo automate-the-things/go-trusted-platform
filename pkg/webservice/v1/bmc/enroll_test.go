@@ -63,7 +63,7 @@ func (f *fakeProfileLookup) BMCConfig(_ context.Context, _ uint64, _ bmcpkg.TLSP
 func goodRESTEnrollResult() *EnrollResult {
 	return &EnrollResult{
 		DeviceID:      99,
-		Endpoint:      "10.0.0.1:443",
+		Endpoint:      "192.0.2.1:443",
 		Hostname:      "bmc.example.com",
 		PinSPKISHA256: "sha256/xyz",
 		FactoryCertMeta: FactoryCertMeta{
@@ -128,7 +128,7 @@ func TestEnrollBMC_NoEnrollerReturns503(t *testing.T) {
 func TestEnrollBMC_InvalidProfileIDReturns400(t *testing.T) {
 	h, rw, err := newEnrollTestHandler(
 		&fakeRESTEnroller{result: goodRESTEnrollResult()},
-		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "10.0.0.1"}},
+		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "192.0.2.1"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +149,7 @@ func TestEnrollBMC_InvalidProfileIDReturns400(t *testing.T) {
 func TestEnrollBMC_InvalidJSONBodyReturns400(t *testing.T) {
 	h, rw, err := newEnrollTestHandler(
 		&fakeRESTEnroller{result: goodRESTEnrollResult()},
-		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "10.0.0.1"}},
+		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "192.0.2.1"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func TestEnrollBMC_ProfileLookupErrorReturns(t *testing.T) {
 func TestEnrollBMC_EnrollerErrorReturns(t *testing.T) {
 	h, rw, err := newEnrollTestHandler(
 		&fakeRESTEnroller{err: errors.New("enrollment failed")},
-		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "10.0.0.1"}},
+		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "192.0.2.1"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +205,7 @@ func TestEnrollBMC_EnrollerErrorReturns(t *testing.T) {
 
 func TestEnrollBMC_HappyPathReturns200(t *testing.T) {
 	want := goodRESTEnrollResult()
-	cfg := &bmcpkg.Config{Address: "10.0.0.1"}
+	cfg := &bmcpkg.Config{Address: "192.0.2.1"}
 	enroller := &fakeRESTEnroller{result: want}
 	h, rw, err := newEnrollTestHandler(enroller, &fakeProfileLookup{cfg: cfg})
 	if err != nil {
@@ -240,7 +240,7 @@ func TestEnrollBMC_OptionalFlagsForwarded(t *testing.T) {
 	enroller := &fakeRESTEnroller{result: want}
 	h, rw, err := newEnrollTestHandler(
 		enroller,
-		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "10.0.0.1"}},
+		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "192.0.2.1"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -264,6 +264,41 @@ func TestEnrollBMC_OptionalFlagsForwarded(t *testing.T) {
 	}
 	if enroller.lastOpts.RotatePassword != nil {
 		t.Error("expected RotatePassword to be nil (not set)")
+	}
+}
+
+// The path carries the BMC profile ID; the device the enrollment is
+// stamped on travels as device_id in the body (a decimal string, as the
+// response's device_id is) and reaches the enroller unchanged.
+func TestEnrollBMC_DeviceIDForwarded(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want uint64
+	}{
+		{"named device", `{"device_id":"20"}`, 20},
+		{"no device", `{}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enroller := &fakeRESTEnroller{result: goodRESTEnrollResult()}
+			h, rw, err := newEnrollTestHandler(
+				enroller,
+				&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "192.0.2.1"}},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/bmc/5/enroll", bytes.NewReader([]byte(tc.body)))
+			rec := httptest.NewRecorder()
+			newTestRouter("POST", "/bmc/{profileID}/enroll", h.EnrollBMC).ServeHTTP(rec, req)
+
+			if rw.lastStatus != http.StatusOK {
+				t.Fatalf("expected 200, got %d", rw.lastStatus)
+			}
+			if enroller.lastOpts == nil || enroller.lastOpts.DeviceID != tc.want {
+				t.Fatalf("lastOpts = %+v, want DeviceID %d", enroller.lastOpts, tc.want)
+			}
+		})
 	}
 }
 

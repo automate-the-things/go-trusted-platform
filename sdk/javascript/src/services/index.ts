@@ -43,6 +43,12 @@ export type {
   BMCSensorReading,
   BMCSystemInfo,
   BMCWebCertificate,
+  BMCReplaceWebCertificateRequest,
+  BMCFactoryCertMeta,
+  BMCCeremonyStep,
+  BMCRestoreFactoryCertResponse,
+  BMCEnrollRequest,
+  BMCEnrollResponse,
   BMCUser,
   BMCCreateUserRequest,
   BMCPrivilegeName,
@@ -50,7 +56,13 @@ export type {
   BMCProvisionResult,
 } from './bmc-service.js';
 export { GatewayService } from './gateway-service.js';
-export { IAMService } from './iam-service.js';
+export {
+  IAMService,
+  decodeIAMPolicySpec,
+  MALFORMED_POLICY_VALIDATION,
+  MISSING_POLICY_DECISION,
+  MISSING_ROTATED_SECRET,
+} from './iam-service.js';
 export { IDevIDService } from './idevid-service.js';
 export { KMSService } from './kms-service.js';
 export { OverlayService } from './overlay-service.js';

@@ -316,7 +316,7 @@ func TestDiscoverMAC_NilConfig(t *testing.T) {
 
 func TestDiscoverMAC_InvalidProtocol(t *testing.T) {
 	config := &Config{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     443,
 		Protocol: Protocol("invalid"),
 	}
@@ -562,13 +562,13 @@ func TestDiscoveryErrors_ErrorStrings(t *testing.T) {
 	}{
 		{
 			name:     "ErrMACNotFound",
-			err:      ErrMACNotFound{Address: "10.0.0.1"},
-			contains: "10.0.0.1",
+			err:      ErrMACNotFound{Address: "198.51.100.1"},
+			contains: "198.51.100.1",
 		},
 		{
 			name:     "ErrProtocolDetectionFailed",
-			err:      ErrProtocolDetectionFailed{Address: "10.0.0.2"},
-			contains: "10.0.0.2",
+			err:      ErrProtocolDetectionFailed{Address: "198.51.100.2"},
+			contains: "198.51.100.2",
 		},
 		{
 			name:     "ErrMACDiscoveryUnsupported",

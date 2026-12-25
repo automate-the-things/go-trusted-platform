@@ -13,7 +13,8 @@
 #                runs the suites in ALL_TARGETS on one shared platformd; every
 #                other key runs one suite. `leg-<n>` runs leg n of
 #                INTEGRATION_LEGS the way `all` runs everything, and `legs`
-#                prints the legs and exits.
+#                prints the legs and exits. `outside-legs` prints the
+#                targets no leg runs, with the reason, and exits (#3098).
 #                If the first argument is not a known target, it is treated
 #                as BUILD_TAGS (backward-compatible with the prior 1-arg form).
 #                Default: all
@@ -32,6 +33,7 @@
 #   run-integration-tests.sh all
 #   run-integration-tests.sh leg-2
 #   run-integration-tests.sh legs
+#   run-integration-tests.sh outside-legs
 #   run-integration-tests.sh ceremony
 #   run-integration-tests.sh luks "integration $(make -s print-build-tags)"
 #   run-integration-tests.sh "integration $(make -s print-build-tags)"  # legacy form
@@ -57,6 +59,7 @@ declare -A TARGET_PACKAGES=(
     [ca]="./test/integration/ca/..."
     [ceremony]="./test/integration/ceremony/..."
     [piv]="./test/integration/piv/..."
+    [p2p-legacy-removal]="./test/integration/p2p_legacy_removal/..."
     [luks]="./test/integration/luks/..."
     [fido2]="./test/integration/fido2/..."
     [provision]="./test/integration/provision/..."
@@ -86,6 +89,8 @@ declare -A TARGET_PACKAGES=(
     [authenticode]="./test/integration/authenticode/..."
     [cli]="./test/integration/cli/..."
     [compute]="./test/integration/compute/..."
+    [compute-vm]="./test/integration/compute/..."
+    [compute-vm-power]="./test/integration/compute/..."
     [container]="./test/integration/container/..."
     [daemon]="./test/integration/daemon/..."
     [dns]="./test/integration/dns/..."
@@ -131,12 +136,16 @@ declare -A TARGET_RUN=(
     [testenv-enrollment]='^TestEnrollmentIntegration$'
     [ipxe-dhcp]='.*DHCP.*'
     [iso-vm]='^TestISOVMTests$'
+    [compute-vm]='^TestQEMUOrchestrator'
+    [compute-vm-power]='^TestQEMUOrchestrator(Start|Stop|SuspendResumeReboot)$'
 )
 
 # Per-target go test -skip: the tests a target leaves to a slice of its own.
 # iso leaves TestISOVMTests to iso-vm.
 declare -A TARGET_SKIP=(
     [iso]='^TestISOVMTests$'
+    [compute]='^TestQEMUOrchestrator'
+    [compute-vm]='^TestQEMUOrchestrator(Start|Stop|SuspendResumeReboot)$'
 )
 
 # Per-target environment, NAME=value words passed to `env` before go test.
@@ -187,13 +196,17 @@ declare -A TARGET_TIMEOUTS=(
     [testenv-enrollment]="40m"
     [e2e]="50m"
     [compute]="30m"
+    [compute-vm]="30m"
+    [compute-vm-power]="30m"
+    [pxe]="15m"
 )
 
 # Targets that run without the shared platformd. Each suite needs no daemon:
 # lb drives OVS directly; installer runs a real dnsmasq against a stub
 # upstream it starts; the ipxe suites start their own iPXE server on
 # 127.0.0.1; testenv-enrollment and e2e boot their own QEMU guests;
-# helpers tests the shared harness library in-process. The
+# helpers tests the shared harness library in-process; p2p-legacy-removal
+# checks types, the dht refusal and a fresh gateway start in-process. The
 # targets that do more than skip the daemon -- cold-start, barrier-gate, bmc
 # and the host-built-input suites -- have their own branch in Main.
 declare -A TARGET_NO_DAEMON=(
@@ -204,6 +217,7 @@ declare -A TARGET_NO_DAEMON=(
     [helpers]=1
     [ipxe]=1
     [ipxe-dhcp]=1
+    [p2p-legacy-removal]=1
 )
 
 # The suites `all` runs on the one shared platformd: the daemon-free suites
@@ -213,9 +227,13 @@ declare -A TARGET_NO_DAEMON=(
 # daemon NOT running; bmc needs platformd started against the vBMC config;
 # diskimage, netboot, nat64 and ipsec need inputs only their make targets
 # build on the host; lb, testenv-enrollment and ipxe-* are slices of
-# packages already listed (sdn, root, ipxe). pxe stays runnable by name but
-# is out of the default set: platformd builds its PXE service with no
-# backend, so every PXE call answers SERVICE_NOT_CONFIGURED.
+# packages already listed (sdn, root, ipxe).
+# pxe is in the list (leg 3) but not on the shared daemon: it needs its own
+# daemon config (the pxe: overlay, see prepare_pxe_config), which the shared
+# platformd does not carry, so it is a TARGET_OWN_DAEMON suite and runs after
+# the shared-daemon suites on a fresh swtpm and a platformd restarted with the
+# overlay, its iPXE HTTP server on its own port (http-port 18089), apart from
+# the ipxe suite's 8080 (#1896).
 # secureboot stays runnable by name but is out of the default set as well: its
 # FIPS-kernel test needs a prebuilt kernel, modules and signing key that only
 # the caller supplies (FIPS_KERNEL_IMAGE, FIPS_MODULES_TAR,
@@ -229,16 +247,26 @@ declare -A TARGET_NO_DAEMON=(
 # container orchestrator the container suite needs (one orchestrator serves
 # both), so it answers every VM spec "not supported" (#949). `all` ends with
 # it, after tpm, on a fresh swtpm and a platformd started on the local QEMU
-# provider, as the compute target does.
+# provider, as the compute target does. compute-vm and compute-vm-power, the
+# compute package's TestQEMUOrchestrator tests, are in the list: they drive the
+# orchestrator directly, not platformd, and compute skips them.
 # sdn-stress needs no daemon but is not in TARGET_NO_DAEMON: the daemon-free
 # suites run all at once, and its generators would starve them the way they
 # starved sdn. In the daemon-backed list it runs alone, after sdn.
 ALL_TARGETS=(
-    helpers ipxe installer e2e
+    helpers ipxe installer e2e p2p-legacy-removal
     root acme attestation authenticode ca ceremony cli
-    container daemon device dns fido2 iam iso iso-vm kms luks
+    container compute-vm compute-vm-power daemon device dns fido2 iam iso
+    iso-vm kms luks
     ntp objectstorage piv provision proxy registry sdn
-    sdn-stress secrets tenant vpn vtpm tpm
+    sdn-stress secrets tenant vpn vtpm tpm pxe
+)
+
+# The ALL_TARGETS suites `all` and `leg-<n>` run on a platformd of their own,
+# restarted after the shared-daemon suites, not on the shared one: pxe needs
+# the pxe: overlay (prepare_pxe_config, RUN_PXE).
+declare -A TARGET_OWN_DAEMON=(
+    [pxe]=1
 )
 
 # The legs CI runs as parallel jobs, one container and one shared platformd
@@ -246,20 +274,61 @@ ALL_TARGETS=(
 # (pkg/arch/integration_legs_test.go). `leg-<n>` runs leg n the way `all` runs
 # everything: its daemon-free suites at once, then its daemon-backed ones in
 # ALL_TARGETS order, so tpm stays last on its daemon, and compute after them on
-# a restarted one. The legs are balanced by CI's measured job times
-# (docs/test/integration.md, "Legs"); iso and sdn, the two longest, are apart,
-# and iso-vm, the iso suite's VM tests, runs in leg 4, apart from both.
-# There are seven legs (CI audit item 4): the old leg 5 (piv to compute) took
-# 13.7 to 21.3 min, so vtpm, tpm and compute have their own leg 6, and iso,
-# the longest single suite, has leg 7 to itself.
+# a restarted one. The legs are balanced by the suites' measured times
+# (docs/test/integration.md, "Legs"): each leg's suites take 2.5 to 3.5
+# minutes, about 7 minutes a job with the image load and the bring-up. The two
+# longest suites, iso-vm and compute (its multi-protocol tests), have a leg
+# each; compute's QEMU orchestrator tests run apart from it as compute-vm and
+# compute-vm-power. iso and sdn are apart, and pxe is never with tpm.
 INTEGRATION_LEGS=(
-    "acme authenticode ca"
-    "ceremony cli container sdn"
-    "daemon device dns sdn-stress"
-    "helpers ipxe installer e2e root attestation fido2 iam iso-vm kms luks ntp objectstorage"
-    "piv provision proxy registry secrets tenant vpn"
-    "vtpm tpm compute"
-    "iso"
+    "iso-vm"
+    "compute"
+    "acme authenticode ca compute-vm"
+    "compute-vm-power daemon device dns pxe"
+    "ceremony cli container sdn vtpm tpm"
+    "iso piv provision proxy registry secrets tenant vpn"
+    "helpers ipxe installer e2e p2p-legacy-removal root attestation fido2 iam kms luks ntp objectstorage sdn-stress"
+)
+
+# The targets no leg runs, each with the reason (#3098: tests that run in no
+# CI job). `outside-legs` prints them and exits; it fails when a
+# TARGET_PACKAGES key outside `all`'s set is not here, or a key here is in a
+# leg or is no target, so a suite cannot drop out of CI unrecorded. lb and
+# ipxe-dhcp are not here: they are -run slices of packages a leg runs whole
+# (sdn, ipxe), with the same environment (TARGET_SLICES). testenv-enrollment
+# is: leg 7 runs its root package, but without the two prebuilt ISOs
+# (TARGET_CALLER_INPUTS) TestEnrollmentIntegration returns before its full
+# run, and no leg passes them into the container.
+declare -A OUTSIDE_LEGS=(
+    [testenv-enrollment]="its full run needs prebuilt ISOs in INTEGRATION_TEST_SERVER_ISO and INTEGRATION_TEST_CLIENT_ISO, which no leg passes; leg 7's root run returns before it"
+    [bmc]="needs platformd started against the vBMC config"
+    [secureboot]="needs a prebuilt FIPS kernel, modules and signing key"
+    [cold-start]="needs the shared platformd not running"
+    [barrier-gate]="needs the shared platformd not running"
+    [diskimage]="needs inputs only its make target builds on the host"
+    [diskimage-userspace]="runs through its own make target"
+    [netboot]="needs inputs only its make target builds on the host"
+    [nat64]="needs inputs only its make target builds on the host"
+    [ipsec]="needs inputs only its make target builds on the host"
+    [sdn-topology]="runs through its own make target"
+)
+
+# TARGET_SLICES maps each -run slice of a package to the target that runs the
+# whole package. `outside-legs` counts a slice as run by its parent's leg only
+# when that run exercises what the slice does: the parent is in a leg, runs
+# the slice's packages, sets the slice's TARGET_ENV, and the slice needs no
+# TARGET_CALLER_INPUTS. Any other slice is outside every leg, and OUTSIDE_LEGS
+# records why.
+declare -A TARGET_SLICES=(
+    [lb]=sdn
+    [testenv-enrollment]=root
+    [ipxe-dhcp]=ipxe
+)
+
+# The inputs a target's full run needs that only the caller supplies: its make
+# target passes them into the container, and no leg does.
+declare -A TARGET_CALLER_INPUTS=(
+    [testenv-enrollment]="INTEGRATION_TEST_SERVER_ISO INTEGRATION_TEST_CLIENT_ISO"
 )
 
 RUN_TARGET="all"
@@ -301,10 +370,64 @@ if [ "$ARG1" = "legs" ]; then
     exit 0
 fi
 
+# `outside-legs` prints each OUTSIDE_LEGS target and its reason, one per line
+# in key order, and exits before anything starts. It exits 1 when a target
+# outside every leg is not in OUTSIDE_LEGS, or an OUTSIDE_LEGS key is in a leg
+# or is no TARGET_PACKAGES key.
+if [ "$ARG1" = "outside-legs" ]; then
+    declare -A IN_A_LEG=([all]=1)
+    for leg in "${INTEGRATION_LEGS[@]}"; do
+        for target in $leg; do
+            IN_A_LEG[$target]=1
+        done
+    done
+    # A slice is in its parent's leg only when the parent's run covers it.
+    for target in "${!TARGET_SLICES[@]}"; do
+        parent="${TARGET_SLICES[$target]}"
+        [ -n "${IN_A_LEG[$parent]:-}" ] || continue
+        [ "${TARGET_ENV[$target]:-}" = "${TARGET_ENV[$parent]:-}" ] || continue
+        [ -z "${TARGET_CALLER_INPUTS[$target]:-}" ] || continue
+        covered=1
+        for pkg in ${TARGET_PACKAGES[$target]}; do
+            case " ${TARGET_PACKAGES[$parent]} " in
+                *" ${pkg} "*) ;;
+                *) covered=0 ;;
+            esac
+        done
+        if [ "$covered" -eq 1 ]; then
+            IN_A_LEG[$target]=1
+        fi
+    done
+    outside_rc=0
+    for target in "${!TARGET_PACKAGES[@]}"; do
+        if [ -z "${IN_A_LEG[$target]:-}" ] && [ -z "${OUTSIDE_LEGS[$target]+set}" ]; then
+            echo "FATAL: ${target} is in no leg and not in OUTSIDE_LEGS; add it to a leg or record why in OUTSIDE_LEGS" >&2
+            outside_rc=1
+        fi
+    done
+    for target in "${!OUTSIDE_LEGS[@]}"; do
+        if [ -z "${TARGET_PACKAGES[$target]+set}" ]; then
+            echo "FATAL: OUTSIDE_LEGS names ${target}, which is no TARGET_PACKAGES key" >&2
+            outside_rc=1
+        elif [ -n "${IN_A_LEG[$target]:-}" ]; then
+            echo "FATAL: OUTSIDE_LEGS names ${target}, which a leg runs; drop it from OUTSIDE_LEGS" >&2
+            outside_rc=1
+        fi
+    done
+    if [ "$outside_rc" -ne 0 ]; then
+        exit "$outside_rc"
+    fi
+    for target in $(printf '%s\n' "${!OUTSIDE_LEGS[@]}" | LC_ALL=C sort); do
+        echo "${target} ${OUTSIDE_LEGS[$target]}"
+    done
+    exit 0
+fi
+
 # The suites this run takes: every ALL_TARGETS entry and compute for `all`,
 # one leg's share of them for `leg-<n>`.
 SELECTED_TARGETS=("${ALL_TARGETS[@]}")
 RUN_COMPUTE=true
+RUN_PXE=true
 RUN_LEG=""
 if [[ "$ARG1" =~ ^leg-([0-9]+)$ ]]; then
     RUN_LEG="${BASH_REMATCH[1]}"
@@ -324,6 +447,9 @@ if [[ "$ARG1" =~ ^leg-([0-9]+)$ ]]; then
     done
     if [ -z "${LEG_MEMBERS[compute]:-}" ]; then
         RUN_COMPUTE=false
+    fi
+    if [ -z "${LEG_MEMBERS[pxe]:-}" ]; then
+        RUN_PXE=false
     fi
     ARG1="all"
 fi
@@ -703,38 +829,47 @@ choose_platformd_ports() {
     echo "platformd ports: REST ${PLATFORMD_REST_PORT}, gRPC ${PLATFORMD_GRPC_PORT}, QUIC ${PLATFORMD_QUIC_PORT}/udp, MCP ${PLATFORMD_MCP_PORT}; OVSDB ${OVSDB_TCP_PORT}"
 }
 
-build_binaries() {
-    echo "=== Building platformd and platformctl ==="
-
-    # Detect a Go workspace setup: when /sources/go.work exists
-    # the host has mounted a multi-repo go workspace into the container, and
-    # the build must run from the in-workspace path of go-trusted-platform
-    # so the `use ./go-trusted-platform` directive resolves. Otherwise fall
-    # back to the legacy /workspace cwd. This keeps the legacy single-mount
-    # path working unchanged while supporting the barrier-gate / cold-start
-    # targets that need local source replaces for go-xkms, go-quicbaas etc.
+# Detect a Go workspace setup: when /sources/go.work exists
+# the host has mounted a multi-repo go workspace into the container, and
+# the build must run from the in-workspace path of go-trusted-platform
+# so the `use ./go-trusted-platform` directive resolves. Otherwise fall
+# back to the legacy /workspace cwd. This keeps the legacy single-mount
+# path working unchanged while supporting the barrier-gate / cold-start
+# targets that need local source replaces for go-xkms, go-quicbaas etc.
+select_platform_build_dir() {
     PLATFORM_BUILD_DIR="/workspace"
     if [ -f /sources/go.work ] && [ -d /sources/go-trusted-platform ]; then
         PLATFORM_BUILD_DIR="/sources/go-trusted-platform"
         export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
         echo "Detected go workspace; building from $PLATFORM_BUILD_DIR (GOTOOLCHAIN=$GOTOOLCHAIN)"
     fi
-    cd "$PLATFORM_BUILD_DIR" || exit 1
+}
 
-    # Pre-download ALL module dependencies before building or testing.
-    # This prevents stalls during 'go test' when large deps (libovsdb,
-    # coredhcp) are fetched on-demand with a test timeout running.
+# ldflags to inject version and name into the daemon binaries. warm_daemons
+# passes the same ones: a main package's compile is keyed on them.
+LDFLAGS="-X github.com/jeremyhahn/go-trusted-platform/pkg/app.Version=0.0.0-test -X github.com/jeremyhahn/go-trusted-platform/pkg/app.Name=trusted-platform"
+
+# download_modules pre-downloads ALL module dependencies before building or
+# testing. This prevents stalls during 'go test' when large deps (libovsdb,
+# coredhcp) are fetched on-demand with a test timeout running.
+download_modules() {
     echo "Downloading module dependencies..."
     if ! go mod download -x 2>&1 | tail -5; then
         echo "WARNING: go mod download had errors (continuing anyway)"
     fi
     echo "Module dependencies downloaded"
+}
+
+build_binaries() {
+    echo "=== Building platformd and platformctl ==="
+
+    select_platform_build_dir
+    cd "$PLATFORM_BUILD_DIR" || exit 1
+
+    download_modules
 
     # No whole-tree pre-compile of ./test/integration/... here: compile_check
     # vets each selected target's package on its own (CA m639).
-
-    # ldflags to inject version and name into binaries
-    LDFLAGS="-X github.com/jeremyhahn/go-trusted-platform/pkg/app.Version=0.0.0-test -X github.com/jeremyhahn/go-trusted-platform/pkg/app.Name=trusted-platform"
 
     # Build platformd. -buildvcs=false because the bind-mounted /workspace
     # has a .git directory the container's git can read but with permission
@@ -871,8 +1006,9 @@ prepare_gatewayd_supervision() {
 }
 
 # warm_build_cache compiles into the build cache everything a run compiles:
-# platformd, platformctl, gatewayd, platform-initrd, and the vet check and test
-# binary of every package of every ALL_TARGETS key and compute. It starts
+# platformd, platformctl, gatewayd, platform-initrd, and the vet check and the
+# test binary's compiles and vet of every package of every ALL_TARGETS key and
+# compute. It starts
 # nothing. The integration-legs stage of the devcontainer Dockerfile runs it
 # (#1119), so a leg links and runs against a warm /gocache instead of compiling
 # the tree from an empty one.
@@ -888,6 +1024,122 @@ prepare_gatewayd_supervision() {
 # A test package that does not compile is reported and left out: its suite
 # fails with the file:line in the leg that runs it, as it would without the warm
 # cache.
+#
+# The warm run links nothing (#3155). A leg's `go test` links its test binary
+# itself, and the go command caches no link, so a test binary the warm run
+# linked was thrown away: with a seed that already held every compile, linking
+# the suites' test binaries was most of the 6.5 minutes the seeded stage took. A
+# leg's `go test` asks the cache for three things: each package compiled, the
+# test variants compiled (`go list -test -export` compiles both, and links
+# nothing), and go test's vet of the package and of every dependency.
+#
+# WARM_VET_FLAGS is go test's vet analyzer set, exactly as the go command passes
+# it to the vet tool (`go test -c -x` prints it; `go help test` leaves out
+# slog). The vet cache key holds the flags, so `go vet` with this set caches
+# the vet actions a leg's `go test` runs, and any other set caches none of
+# them. pkg/arch TestIntegrationWarmVetFlags fails when the go command's set
+# differs from this one.
+WARM_VET_FLAGS=(-atomic -bools -buildtag -directive -errorsas -ifaceassert -nilfunc -printf -slog -stdversion -stringintconv -tests)
+
+# warm_packages <pkg>...: compile the packages and their test variants into the
+# build cache and run go test's vet on them, linking nothing. It fails when a
+# package, a test variant or its vet fails, as `go test` would.
+warm_packages() {
+    local errs
+    errs=$(go list -e -test -export -tags "${BUILD_TAGS}" \
+        -f '{{if .Error}}{{.ImportPath}}: {{.Error}}{{"\n"}}{{end}}' "$@") || return 1
+    if [ -n "${errs}" ]; then
+        printf '%s\n' "${errs}" >&2
+        return 1
+    fi
+    go vet -tags "${BUILD_TAGS}" "${WARM_VET_FLAGS[@]}" "$@"
+}
+
+# warm_target <target>: warm the build cache for the target's test binaries
+# (warm_packages). One go command takes every package of the target, so the
+# package graph compiles in parallel. When it fails, the per-package loop names
+# each package whose test binary does not compile.
+warm_target() {
+    local target="$1" pkg pkgs=()
+    compile_check "$target" || return 0
+    read -r -a pkgs <<< "${TARGET_PACKAGES[$target]}"
+    mapfile -t pkgs < <(go list -tags "${BUILD_TAGS}" "${pkgs[@]}")
+    [ "${#pkgs[@]}" -gt 0 ] || return 0
+    warm_packages "${pkgs[@]}" && return 0
+    for pkg in "${pkgs[@]}"; do
+        if ! warm_packages "$pkg"; then
+            echo "WARNING: the test binary of $pkg ($target) does not compile"
+        fi
+    done
+}
+
+# warm_test_binaries <out-root>: warm_target every target, IT_WARM_JOBS
+# (default 1) at a time, each into its own log under <out-root>, which
+# prints when the target finishes. One go command already uses every CPU: on a
+# 4-CPU hosted runner, 4 targets at once beside the daemon build took the
+# warm stage from 17.3 to 19.9 minutes, so more is for larger hosts only.
+warm_test_binaries() {
+    local out_root="$1" max="${IT_WARM_JOBS:-1}" target pid running=0
+    local -A log_of=()
+    for target in "${ALL_TARGETS[@]}" compute; do
+        while [ "$running" -ge "$max" ]; do
+            pid=""
+            wait -n -p pid "${!log_of[@]}"
+            [ -n "$pid" ] || continue
+            cat "${log_of[$pid]}"
+            unset "log_of[$pid]"
+            running=$((running - 1))
+        done
+        warm_target "$target" > "${out_root}/${target}.log" 2>&1 &
+        log_of[$!]="${out_root}/${target}.log"
+        running=$((running + 1))
+    done
+    for pid in "${!log_of[@]}"; do
+        wait "$pid"
+        cat "${log_of[$pid]}"
+    done
+}
+
+# warm_compile compiles the given main packages and everything they import
+# into the build cache under one tag set, with the flags the run's `go build`
+# passes, and links nothing (#3155): the run links its own binaries, and a
+# link is never cached, so a warm link was paid twice. CGO_ENABLED comes from
+# the caller's environment, as it does for the build.
+warm_compile() {
+    local tags="$1" errs
+    shift
+    errs=$(go list -e -export -buildvcs=false -tags "${tags}" -ldflags "${LDFLAGS}" \
+        -f '{{if .Error}}{{.ImportPath}}: {{.Error}}{{"\n"}}{{end}}' "$@") || return 1
+    if [ -n "${errs}" ]; then
+        printf '%s\n' "${errs}" >&2
+        return 1
+    fi
+}
+
+# warm_daemons warms what build_binaries and prepare_iso_customize build:
+# platformd, platformctl and gatewayd under the run's tags, platformctl-static
+# CGO_ENABLED=0 under the static tags, and platform-initrd from its own make
+# target, which owns its tags and flags.
+warm_daemons() {
+    echo "=== Compiling the daemons ==="
+    select_platform_build_dir
+    cd "$PLATFORM_BUILD_DIR" || exit 1
+    download_modules
+    if ! warm_compile "${BUILD_TAGS}" ./cmd/platformd/ ./cmd/platformctl/ ./cmd/gatewayd/; then
+        echo "FATAL: the daemons do not compile"
+        exit 1
+    fi
+    if ! CGO_ENABLED=0 warm_compile "osusergo netgo ${BUILD_TAGS}" ./cmd/platformctl/; then
+        echo "FATAL: platformctl-static does not compile"
+        exit 1
+    fi
+    if ! GOFLAGS="${GOFLAGS:+${GOFLAGS} }-buildvcs=false" make -s -C "${PLATFORM_BUILD_DIR}" \
+        platform-initrd PLATFORM_INITRD=/tmp/platform-initrd; then
+        echo "FATAL: platform-initrd build failed"
+        exit 1
+    fi
+}
+
 warm_build_cache() {
     local image_cache="${GOCACHE:-$(go env GOCACHE)}"
     local stamp=""
@@ -898,23 +1150,17 @@ warm_build_cache() {
         export GOCACHE="${WARM_CACHE_DIR}"
     fi
     echo "=== Warming the build cache (${GOCACHE}) ==="
-    build_binaries
-    prepare_iso_customize
-
-    local test_bin target pkg pkgs=()
-    test_bin="$(mktemp -u)"
-    for target in "${ALL_TARGETS[@]}" compute; do
-        compile_check "$target" || continue
-        read -r -a pkgs <<< "${TARGET_PACKAGES[$target]}"
-        for pkg in $(go list -tags "${BUILD_TAGS}" "${pkgs[@]}"); do
-            if ! go test -c -tags "${BUILD_TAGS}" -o "${test_bin}" "$pkg"; then
-                echo "WARNING: the test binary of $pkg ($target) does not compile"
-            fi
-            rm -f "${test_bin}"
-        done
-    done
-    # The binaries are rebuilt from the cache by each run, into its own /tmp.
-    rm -f /tmp/platformd /tmp/platformctl /tmp/gatewayd /tmp/platform-initrd
+    # The daemons' compiles, then the test binaries from the build directory
+    # warm_daemons picked.
+    warm_daemons
+    select_platform_build_dir
+    cd "$PLATFORM_BUILD_DIR" || exit 1
+    local out_root
+    out_root="$(mktemp -d)"
+    warm_test_binaries "${out_root}"
+    rm -rf "${out_root}"
+    # Each run links its binaries from the cache, into its own /tmp.
+    rm -f /tmp/platform-initrd
 
     if [ -n "${stamp}" ]; then
         find "${WARM_CACHE_DIR}" -mindepth 2 -type f ! -newer "${stamp}" -delete
@@ -952,6 +1198,20 @@ compute:
   provider: local-qemu
 COMPUTEEOF
     echo "Compute platformd config: ${COMPUTE_PLATFORMD_CONFIG}"
+}
+
+# prepare_pxe_config writes the pxe target's platformd config: the shared
+# integration config plus the pxe: overlay test/integration/pxe ships, so
+# platformd builds its PXE backend on the integration bridge (#1896).
+prepare_pxe_config() {
+    PXE_PLATFORMD_CONFIG="/tmp/platformd-pxe-config.yaml"
+    mkdir -p /tmp/platformd-pxe/files /tmp/platformd-pxe/installs
+    {
+        cat "${PLATFORM_BUILD_DIR}/test/integration/config.yaml"
+        echo
+        cat "${PLATFORM_BUILD_DIR}/test/integration/pxe/platformd-pxe.yaml"
+    } > "${PXE_PLATFORMD_CONFIG}"
+    echo "PXE platformd config: ${PXE_PLATFORMD_CONFIG}"
 }
 
 # start_vbmc builds and starts the virtual BMC responder, exports the harness
@@ -1137,6 +1397,28 @@ platformd_socket_or_gone() {
     [ -S "${PLATFORMD_SOCK_PATH}" ] || process_gone "${PLATFORMD_PID}"
 }
 
+# PLATFORMD_STATUS_CONFIG is the platformctl config platformd_reports_ready
+# dials the daemon's Unix socket with.
+PLATFORMD_STATUS_CONFIG="/tmp/platformd-status-platformctl.yaml"
+
+# platformd_reports_ready succeeds once DaemonService.GetStatus answers
+# SYSTEM_STATUS_READY (`platformctl status` prints it as READY; a service is
+# never READY, so only the system status matches): the daemon calls MarkReady only after Daemon.Start has
+# started every service, so a suite never meets a service still starting
+# (the PXE backend once still held its lifecycle lock here, #3130).
+platformd_reports_ready() {
+    /tmp/platformctl --output json --config "${PLATFORMD_STATUS_CONFIG}" \
+        --context integration-test status 2> /dev/null |
+        grep -Eq '"status": *"READY"'
+}
+
+# platformd_ready_or_gone ends start_platformd's readiness wait: the daemon
+# reports ready, or it has exited and never will.
+# shellcheck disable=SC2329 # wait_for invokes it by name
+platformd_ready_or_gone() {
+    platformd_reports_ready || process_gone "${PLATFORMD_PID}"
+}
+
 # platformd_tls_ready reports whether platformd has written the admin client
 # bundle and the CA bundle the suites dial with.
 platformd_tls_ready() {
@@ -1208,6 +1490,25 @@ start_platformd() {
         if wait_for 10 "platformd mTLS certificates" platformd_tls_ready; then
             echo "mTLS certificates ready"
         fi
+
+        # The socket and the certificates come early in startup; Daemon.Start
+        # is still starting services after them. Wait for the daemon itself
+        # to report SYSTEM_STATUS_READY (#3130).
+        cat > "${PLATFORMD_STATUS_CONFIG}" << EOF
+current_context: integration-test
+contexts:
+  - name: integration-test
+    type: local
+    local:
+      socket_path: ${PLATFORMD_SOCK_PATH}
+EOF
+        if ! wait_for 120 "platformd SYSTEM_STATUS_READY" platformd_ready_or_gone ||
+            ! platformd_reports_ready; then
+            echo "FATAL: platformd never reported SYSTEM_STATUS_READY"
+            report_platformd_startup_failure
+            return 1
+        fi
+        echo "platformd reports SYSTEM_STATUS_READY"
 
         start_chronyd
 
@@ -1442,6 +1743,11 @@ elif [ "$RUN_TARGET" = "compute" ]; then
     # tools and RPCs reach a VM orchestrator.
     prepare_compute_config
     start_platformd "${COMPUTE_PLATFORMD_CONFIG}" || abort_no_daemon
+elif [ "$RUN_TARGET" = "pxe" ]; then
+    # PXE target: platformd with the pxe: overlay, so the PXE backend is
+    # built and the PXE RPCs and CLI do not answer SERVICE_NOT_CONFIGURED.
+    prepare_pxe_config
+    start_platformd "${PXE_PLATFORMD_CONFIG}" || abort_no_daemon
 elif [ "$RUN_TARGET" = "proxy" ]; then
     # The proxy suite talks to the shared platformd and also runs gatewayd
     # itself, supervised, to kill its children under load.
@@ -1623,6 +1929,9 @@ if [ "$RUN_TARGET" = "all" ]; then
     DAEMON_FREE_TARGETS=()
     DAEMON_TARGETS=()
     for target in "${SELECTED_TARGETS[@]}"; do
+        if [ -n "${TARGET_OWN_DAEMON[$target]:-}" ]; then
+            continue
+        fi
         if [ -n "${TARGET_NO_DAEMON[$target]:-}" ]; then
             DAEMON_FREE_TARGETS+=("$target")
         else
@@ -1636,6 +1945,21 @@ if [ "$RUN_TARGET" = "all" ]; then
         run_test "$target"
         record_result "$target" "$?"
     done
+
+    # pxe next, on its own daemon: a fresh swtpm (tpm cleared the shared one)
+    # and platformd with the pxe: overlay, its iPXE HTTP server on its own
+    # port (#1896).
+    if [ "$RUN_PXE" = true ]; then
+        echo "=== pxe: restarting platformd with the pxe: overlay ==="
+        stop_platformd
+        if start_swtpm && prepare_pxe_config && start_platformd "${PXE_PLATFORMD_CONFIG}"; then
+            run_test pxe
+            record_result pxe "$?"
+        else
+            echo "--- FAIL: pxe (platformd did not start with the pxe: overlay) ---"
+            record_result pxe 1
+        fi
+    fi
 
     # compute last, on its own daemon: a fresh swtpm (tpm cleared the shared
     # one) and platformd on the local QEMU provider.

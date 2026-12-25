@@ -13,7 +13,10 @@
 
 package quicagent
 
-import "fmt"
+import (
+	"crypto/tls"
+	"fmt"
+)
 
 // ErrInvalidTLSConfig is returned by NewClient and NewServer when the TLS
 // configuration cannot give a mutually authenticated session.
@@ -38,6 +41,17 @@ func (e ErrDeployerNotAllowed) Error() string {
 		return "quicagent: deployer not allowed: the client certificate names no deployer"
 	}
 	return fmt.Sprintf("quicagent: deployer not allowed: %q is not a deployer this agent serves", e.Names)
+}
+
+// ErrCipherSuite is returned when the handshake negotiated a TLS 1.3 suite
+// other than TLS_AES_128_GCM_SHA256 or TLS_AES_256_GCM_SHA384. Both the
+// agent and the client close such a connection before any stream.
+type ErrCipherSuite struct {
+	Suite uint16
+}
+
+func (e ErrCipherSuite) Error() string {
+	return fmt.Sprintf("quicagent: cipher suite %s is not approved; want TLS_AES_128_GCM_SHA256 or TLS_AES_256_GCM_SHA384", tls.CipherSuiteName(e.Suite))
 }
 
 // ErrConnect is returned when the client cannot reach or authenticate to

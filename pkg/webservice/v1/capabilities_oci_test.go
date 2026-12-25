@@ -4,6 +4,7 @@
 package v1
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func TestCapabilities_ListsRecordedRootRoutes(t *testing.T) {
 		root.HandleFunc("/v2/{name:.+}/manifests/{reference}", ok).Methods(http.MethodDelete)
 	})
 
-	got := buildCapabilities(mux.NewRouter(), "", nil, nil, nil, rootRoutes)
+	got := buildCapabilities(context.Background(), mux.NewRouter(), "", nil, nil, nil, rootRoutes)
 
 	require.Len(t, got.Capabilities, 1)
 	c := got.Capabilities[0]
@@ -58,7 +59,7 @@ func TestRegisterRootRoutes_CapabilitiesListTheOCIRoutes(t *testing.T) {
 	root := mux.NewRouter()
 	require.NoError(t, v1Router.RegisterRootRoutes(root))
 
-	got := buildCapabilities(mux.NewRouter(), "", nil, nil, nil, v1Router.rootRoutes)
+	got := buildCapabilities(context.Background(), mux.NewRouter(), "", nil, nil, nil, v1Router.rootRoutes)
 
 	byOp := map[string]Capability{}
 	for _, c := range got.Capabilities {

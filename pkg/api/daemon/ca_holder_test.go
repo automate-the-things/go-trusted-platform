@@ -27,6 +27,8 @@ import (
 	"sync"
 	"testing"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	restdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -162,8 +164,35 @@ func TestCAHolder_AuthFactorRoutesFollowTheHolder(t *testing.T) {
 
 	assert.Equal(t, http.StatusServiceUnavailable, issue())
 
+	// With a CA the IAM PEP decides (#1987): no guard puts no principal on
+	// the request, so issuance is refused even once a PEP allows.
 	holder.Set(lifecycleCA(t))
-	assert.Equal(t, http.StatusBadRequest, issue())
+	assert.Equal(t, http.StatusForbidden, issue())
+	server.SetAuthFactorPEP(allowingAuthFactorPEP{})
+	assert.Equal(t, http.StatusForbidden, issue())
+}
+
+// allowingAuthFactorPEP is an IAM PEP that allows every check.
+type allowingAuthFactorPEP struct{}
+
+func (allowingAuthFactorPEP) Check(context.Context, *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	return &sdkiam.CheckResponse{Allowed: true}, nil
+}
+
+// TestAuthFactorPrincipal_ReadsTheGuardCaller pins the resolver the daemon
+// hands the auth-factor handlers: it returns the caller restScopeAuthorization
+// put on the request, and nothing without one.
+func TestAuthFactorPrincipal_ReadsTheGuardCaller(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	_, ok := authFactorPrincipal(req)
+	assert.False(t, ok, "no caller, no principal")
+
+	caller := &platformtoken.AuthorizedContext{Subject: "alice", TenantID: "t1", Roles: []string{"user"}}
+	req = req.WithContext(context.WithValue(req.Context(), restCallerKey{}, caller))
+	principal, ok := authFactorPrincipal(req)
+	require.True(t, ok)
+	assert.Equal(t, restapi.AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"user"}}, principal)
+	assert.Equal(t, "authfactor:enroll", authFactorEnrollScope)
 }
 
 func TestCAHolder_ServiceWithoutHolderKeepsItsCA(t *testing.T) {

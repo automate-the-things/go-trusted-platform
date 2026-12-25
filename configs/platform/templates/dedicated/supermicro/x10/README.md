@@ -2,22 +2,22 @@
 
 Templates in this directory target Supermicro X10-generation boards
 (X10SDV / X10SRi / X10DRi class). This file records what the **hardware**
-needs before any of them will install — settings that live in BIOS setup
+needs before any of them will install: settings that live in BIOS setup
 and cannot be expressed in a template. Read it before the first PXE install
 of a node, and again before a re-provision.
 
-Every item below was measured on the X10 reference nodes on 2026-09-13, not
-taken from a manual. Each one cost at least one install cycle to discover.
+What this page says about the board's BIOS and BMC was observed on X10SDV
+nodes. Another board or firmware release can differ.
 
 ## BIOS settings required for UEFI PXE install
 
 The Trusted Platform installer is **UEFI-only** (`docs/installer/user.md`).
 It lays down a signed UKI at `EFI/BOOT/BOOTX64.EFI` on a GPT disk and
-registers a UEFI NVRAM entry for it. Under legacy BIOS the install
-*reports success* and produces a machine that cannot boot (#648 item 4), so
-the ROM mode is not optional.
+registers a UEFI NVRAM entry for it. Booted under legacy BIOS, the install
+fails at the boot-entry step (`/sys/firmware/efi not present`). By then the
+disk is already partitioned and written, so set the ROM mode first.
 
-Three settings, all three required. X10 defaults ship with all three wrong.
+Three settings, all three required.
 
 | Setting | Where | Required value | Default |
 |---|---|---|---|
@@ -32,43 +32,35 @@ port is cabled for management, set that port's Option ROM instead.
 
 - **Option ROM = `Legacy`.** The NIC PXE-boots with the legacy ROM. The boot
   server sees `arch 0x0000` and serves `undionly.kpxe`. The installer runs
-  under legacy BIOS and produces an unbootable install. This is the state
-  to catch *before* the installer runs — see "Verifying" below.
+  under legacy BIOS, writes the disk and then fails. This is the state
+  to catch *before* the installer runs; see
+  [Verifying](#verifying-before-the-installer-touches-the-disk) below.
 - **Option ROM = `EFI`, Network Stack = `Disabled`.** Switching the ROM
   removes the legacy "Network Card" boot entry from NVRAM, but the firmware
   does **not** create a UEFI network entry until the Network Stack is
   enabled. With no network entry at all, boot order falls straight through
-  to the disk and the node silently boots its old OS. Zero DHCP traffic.
+  to the disk and the node boots its old OS. No DHCP traffic appears.
 - **All three set.** The firmware enumerates a `UEFI: IP4 …` boot entry,
   the NIC announces `arch 0x0007`, and the boot server serves `ipxe.efi`.
 
 The UEFI network entry may not appear until the **second** reboot after
 enabling the stack; Supermicro enumerates it late.
 
-## UEFI PXE does not complete on this firmware
+## If UEFI PXE does not complete
 
-**Set the LAN Option ROM to `Legacy` for a PXE install on these boards.** The
-UEFI path gets an address and then stops:
+On some of these boards the UEFI PXE client gets its address and then never
+starts the TFTP download:
 
 ```
 arch 0x0007  →  Discover → Offer → Request → ACK   (Your-IP, siaddr, file ipxe.efi)
-             →  zero TFTP packets, ever
+             →  no TFTP request
 ```
 
-Measured repeatedly on 2026-09-13 against a server whose DHCP and TFTP are both
-known good (the same server, same boot, serves the legacy ROM a complete
-install; `ipxe.efi` fetches correctly with a TFTP client). Ruled out by
-experiment: DHCP options 66/67 present or absent, options 60/43 present or
-absent, one network boot entry or eight, Secure Boot (disabled — `SetupMode=1`,
-no PK). The console reports `no media presence`, which suggests the UEFI PXE
-attempt aborts on link state before TFTP and the DHCP exchange observed is the
-UEFI network stack configuring itself afterwards.
-
-The legacy ROM completes TFTP and installs reliably on the same NIC, port and
-cable. Until the UEFI path is understood, legacy is the supported PXE mode here.
-Note the trade-off: a legacy install cannot register a UEFI NVRAM entry (see
-"NVRAM BootOrder" below), so the node needs `UefiHdd` / `Continuous` set on the
-BMC afterwards to boot its installed UKI.
+Do not switch the Option ROM to `Legacy` to get past this: TFTP then completes,
+but the installer is UEFI-only and fails after it has written the disk. Install
+the node over BMC virtual media instead, with `boot_method: virtual-media` in
+its `bootstrap.yaml` entry
+([docs/bootstrap/user.md](../../../../../../docs/bootstrap/user.md)).
 
 Changing the Option ROM mode **adds and removes boot entries**: setting it to
 `EFI` deletes the legacy `Network Card` entry and (once the Network Stack is
@@ -77,7 +69,7 @@ reverses that. Re-check the boot order after either change.
 
 ## What the BMC can and cannot do on this firmware
 
-Measured against the X10 BMC (Redfish `ComputerSystem.v1_3_0`, IPMI 2.0):
+On the X10 BMC (Redfish `ComputerSystem.v1_3_0`, IPMI 2.0):
 
 - **`BootSourceOverrideTarget` offers `Pxe` but not `UefiPxe`**, and there
   is no `BootSourceOverrideMode`. A `Pxe` override fires the **legacy** ROM
@@ -86,8 +78,8 @@ Measured against the X10 BMC (Redfish `ComputerSystem.v1_3_0`, IPMI 2.0):
 - **IPMI `chassis bootdev pxe options=efiboot` does not switch the ROM
   mode** either. The `efiboot` option is accepted and ignored for network.
 - **`chassis bootparam get 5` reports `BIOS PC Compatible (legacy) boot`
-  on a node that is verifiably UEFI-booted** (`/sys/firmware/efi` present).
-  That line is not a boot-mode signal; do not read it as one.
+  on a node that booted under UEFI** (`/sys/firmware/efi` present).
+  That line is not a boot-mode signal.
 - `UefiHdd` **is** offered and works. It is the recovery path for a node
   that installed correctly but whose firmware falls through to PXE: set
   `UefiHdd` / `Continuous` and the installed UKI boots on every reset.
@@ -97,12 +89,14 @@ The only way to get a UEFI PXE boot on this firmware is the NVRAM
 
 ## NVRAM BootOrder and the installer
 
-The installer deliberately writes its `Trusted Platform` UKI entry **first**
-in BootOrder (`pkg/installer/installer.go`, `[UEFI] Creating NVRAM boot
-entry`). That is a workaround for the X10 *legacy* PXE bug `PXE-E79: NBP is
+The installer deletes any earlier `Trusted Platform` boot entry and creates a
+new one for the UKI, which `efibootmgr --create` puts **first** in BootOrder
+(`configureUEFIBoot`, `pkg/installer/installer.go`). If the entry cannot be
+created, the installer logs a warning and carries on. Being first works around
+the X10 *legacy* PXE failure `PXE-E79: NBP is
 too big to fit in free base memory`, which otherwise halts the firmware at
 "Reboot and Select proper Boot device" instead of falling through to the
-disk. It assumes re-installs arrive through a BMC `Cd` override.
+disk. A re-install through a BMC `Cd` override is not affected by it.
 
 Consequence: after one successful install, a UEFI network entry that the
 BIOS boot-order screen shows *above* "Hard Disk" is still **below**
@@ -110,22 +104,19 @@ BIOS boot-order screen shows *above* "Hard Disk" is still **below**
 outside the device-class grouping the screen displays. A plain reset boots
 the UKI; the node never netboots. To re-provision over PXE, move the UEFI
 network entry ahead of it (from the running OS via `efivars`, or in BIOS
-setup), then reset. With the OPROM set to `EFI` the `PXE-E79` bug does not
-apply and network-first is safe.
+setup), then reset. With the Option ROM set to `EFI` the `PXE-E79` failure does
+not apply.
 
 ## Verifying before the installer touches the disk
 
 The boot server logs the client architecture on the first DHCP Discover.
-Check it **before** autoinstall starts — the installer does not refuse a
-legacy boot (#648):
+Check it **before** autoinstall starts, because the installer refuses a legacy
+boot only after it has written the disk:
 
 ```
-"arch":"0x0000"  boot_file undionly.kpxe   → legacy ROM: power the node off NOW
-"arch":"0x0007"  boot_file ipxe.efi        → UEFI: let the install run
+arch 0x0000, undionly.kpxe   → legacy ROM: power the node off
+arch 0x0007, ipxe.efi        → UEFI: let the install run
 ```
-
-The Discover arrives ~60–90 s after power-on; autoinstall does not start
-partitioning until ~2 min after that, so there is time to abort.
 
 ## Certificate identity: which CA issues what
 
@@ -145,7 +136,7 @@ certificate:
 
 Without it, `issueWebServiceCertificate` falls to its local-CA branch and the
 node serves a certificate issued by its OWN CA (`ca01.gw…`, `ca01.compute…`).
-Two things then fail, both silently:
+Two things then fail:
 
 - The reporting collector verifies a node against the platform anchor — the
   control-plane CA, and nothing else.
@@ -156,15 +147,14 @@ Two things then fail, both silently:
 
 `device-attest-01` makes the node prove the enrolment it already holds and
 take its operational certificate from the control-plane CA, per
-`docs/architecture/deployment-reference.md` — *"auto-enroll with
-control-plane CA via custom ACME extensions (enroll-01, device-attest-01)"*.
+[docs/architecture/deployment-reference.md](../../../../../../docs/architecture/deployment-reference.md).
 
 **The control plane itself is the exception** and deliberately has no
 `acme.challenge` on its listener: it is the CA, so it issues its own.
 
 `control-plane.yaml` also carries the `attestation.reporting` block that
 starts the collector. That key is also the gate on the control plane
-registering itself as a device in its own registry (#472), so a control plane
+registering itself as a device in its own registry, so a control plane
 without it is absent from its own fleet view.
 
 ## Gateway node: the NAT64 translator packages
@@ -193,10 +183,8 @@ IPv6-only traffic untranslated. See `docs/gateway/user.md`, "IPv6-only clients".
   templates put the console on `ttyS1,115200n8`, but the SOL session shows
   only *new* output — a static screen (BIOS setup, an idle prompt) reads as
   empty. Send a key to refresh.
-- The **SEL fills and stops logging**. One control-plane BMC held 512 entries of
-  `Correctable ECC @DIMMB1(CPU1)` from 2024 and had disabled logging on
-  "Log full". Clear it (`ipmitool sel clear`) after commissioning or the
-  event log is useless when you need it.
+- The BMC's **system event log (SEL) can fill and stop logging**. Clear it
+  (`ipmitool sel clear`) after commissioning.
 - A successful install **powers the node off** rather than rebooting
   ("Remove the installation media and reboot"). A powered-off node after
   an install is the success case, not a failure.
@@ -206,7 +194,26 @@ IPv6-only traffic untranslated. See `docs/gateway/user.md`, "IPv6-only clients".
   earlier in the boot reads them. Put no literal PIN or password in an
   override ([docs/device-templates.md](../../../../../../docs/device-templates.md#platform-pins)).
 
-
 ### Gateway overlay fields
 
-`gatewayd.yaml` includes a disabled `gateway.overlay:` example for #709. Fill `local-vtep` with the gateway's fabric VLAN address, `access-port` with the OVS port that carries workload VLANs into the overlay, and `rr-peers` with the control-plane route reflectors. The overlay's EVPN speaker dials those reflectors from `local-vtep` and opens no listener (the transit speaker already holds TCP 179), so each reflector must accept the session from that address, and no RR peer may be `passive`. `vnis` lists the L2VNIs the overlay joins at start, each with the access-port VLAN that carries it (VLAN 401 carries VNI 40100 here); `default-vni` must be one of them, and the overlay reports healthy only while it carries all of them. A VNI with a `subnet` (an IPv4 network from the tenant pool `10.E.192.0/18`; 10.4.192.0/24 here) is routed: every VTEP answers for the subnet's first host address with `anycast-gateway-mac`, which is required with any subnet, must be unicast and non-zero, and must stay out of `02:00:xx:xx:xx:xx` (the VTEPs' router MACs, derived from `local-vtep`). Subnets may not overlap. `l3vni` (40999 here) routes between VTEPs; it must be a 24-bit VNI that is not in `vnis` and needs a routed VNI and `rr-peers`. Leave all three out and the overlay bridges only. `verdict-max-age` defaults to 15m and is the maximum age of a signed attestation verdict accepted for remote VTEP admission. `verdict-clock-skew` (30s) bounds how far ahead of the gateway's clock that verdict may be dated, and `admission-sweep-interval` (30s) is how often installed VTEPs are re-admitted. `overlay-asn` must be a private 2-octet ASN (64512-65534). The overlay cannot be enabled beside the firewall, NAT or load balancer, so enabling it on this profile means disabling `gateway.firewall`.
+`gatewayd.yaml` includes a disabled `gateway.overlay:` example. The overlay
+cannot be enabled beside the firewall, NAT or load balancer
+(`ErrOverlayServiceConflict`), so enabling it on this profile means disabling
+`gateway.firewall`.
+
+| Field | Value and rules |
+|---|---|
+| `local-vtep` | The gateway's fabric VLAN address |
+| `access-port` | The OVS port that carries workload VLANs into the overlay |
+| `rr-peers` | The control-plane route reflectors. None may be `passive`: the overlay's EVPN speaker dials them from `local-vtep` and opens no listener, because the transit speaker already holds TCP 179. Each reflector must accept the session from that address |
+| `overlay-asn` | A private 2-octet ASN, 64512-65534 |
+| `vnis` | The L2VNIs the overlay joins at start, each with the access-port VLAN that carries it (VLAN 1801 carries VNI 40100 here). The overlay reports healthy only while it carries all of them |
+| `default-vni` | One of `vnis` |
+| `subnet` (of a VNI) | An IPv4 network from the tenant pool `10.E.192.0/18` (198.18.192.0/24 here). It makes the VNI routed: every VTEP answers for the subnet's first host address. Subnets may not overlap |
+| `anycast-gateway-mac` | Required with any `subnet`. Unicast and non-zero, and outside `02:00:xx:xx:xx:xx`, the range of the VTEPs' router MACs (derived from `local-vtep`) |
+| `l3vni` | Routes between VTEPs (40999 here). A 24-bit VNI that is not in `vnis`; needs a routed VNI and `rr-peers` |
+| `verdict-max-age` | Maximum age of a signed attestation verdict accepted when a remote VTEP is admitted. Default 15m |
+| `verdict-clock-skew` | How far ahead of the gateway's clock that verdict may be dated. Default 30s |
+| `admission-sweep-interval` | How often installed VTEPs are re-admitted. Default 30s |
+
+Without `subnet`, `anycast-gateway-mac` and `l3vni` the overlay bridges only.

@@ -27,7 +27,7 @@ func TestDefaultClientFactory_IPMI(t *testing.T) {
 
 	t.Run("creates IPMI client", func(t *testing.T) {
 		cfg := &Config{
-			Address:  "192.168.1.100",
+			Address:  "192.0.2.100",
 			Port:     623,
 			Username: "admin",
 			Password: "secret",
@@ -86,7 +86,7 @@ func TestDefaultClientFactory_Redfish(t *testing.T) {
 
 	t.Run("creates Redfish client", func(t *testing.T) {
 		cfg := &Config{
-			Address:  "192.168.1.100",
+			Address:  "192.0.2.100",
 			Port:     443,
 			Username: "admin",
 			Password: "secret",
@@ -110,7 +110,7 @@ func TestDefaultClientFactory_Redfish(t *testing.T) {
 
 	t.Run("default protocol defaults to IPMI", func(t *testing.T) {
 		cfg := &Config{
-			Address:  "192.168.1.100",
+			Address:  "192.0.2.100",
 			Port:     623,
 			Username: "admin",
 			Password: "secret",
@@ -134,7 +134,7 @@ func TestRedfishClientFactory_NewClient(t *testing.T) {
 
 	t.Run("valid config", func(t *testing.T) {
 		cfg := &Config{
-			Address:  "192.168.1.100",
+			Address:  "192.0.2.100",
 			Port:     443,
 			Username: "admin",
 			Password: "secret",

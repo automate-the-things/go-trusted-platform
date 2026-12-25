@@ -258,57 +258,6 @@ func (g *GRPCAdapter) GetService(ctx context.Context, serviceName string) (*Serv
 	return result, nil
 }
 
-// StartService starts a service via gRPC.
-func (g *GRPCAdapter) StartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	resp, err := g.daemon.StartService(ctx, &pb.StartServiceRequest{
-		Service: serviceNameToType(serviceName),
-	})
-	if err != nil {
-		return nil, ErrGRPCCallFailed{Method: "StartService", Err: err}
-	}
-
-	return &ServiceActionResult{
-		Service: serviceName,
-		Action:  "start",
-		Success: resp.Status != nil && resp.Status.Success,
-		Message: getStatusMessage(resp.Status),
-	}, nil
-}
-
-// StopService stops a service via gRPC.
-func (g *GRPCAdapter) StopService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	resp, err := g.daemon.StopService(ctx, &pb.StopServiceRequest{
-		Service: serviceNameToType(serviceName),
-	})
-	if err != nil {
-		return nil, ErrGRPCCallFailed{Method: "StopService", Err: err}
-	}
-
-	return &ServiceActionResult{
-		Service: serviceName,
-		Action:  "stop",
-		Success: resp.Status != nil && resp.Status.Success,
-		Message: getStatusMessage(resp.Status),
-	}, nil
-}
-
-// RestartService restarts a service via gRPC.
-func (g *GRPCAdapter) RestartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	resp, err := g.daemon.RestartService(ctx, &pb.RestartServiceRequest{
-		Service: serviceNameToType(serviceName),
-	})
-	if err != nil {
-		return nil, ErrGRPCCallFailed{Method: "RestartService", Err: err}
-	}
-
-	return &ServiceActionResult{
-		Service: serviceName,
-		Action:  "restart",
-		Success: resp.Status != nil && resp.Status.Success,
-		Message: getStatusMessage(resp.Status),
-	}, nil
-}
-
 // =============================================================================
 // Protocol Operations
 // =============================================================================

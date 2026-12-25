@@ -34,7 +34,7 @@ func TestCoreDHCPServer_ReleaseLease_IPAMReleaseError(t *testing.T) {
 		require.NoError(t, err)
 
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 		lease := &Lease{
 			IP:     ip,
 			MAC:    mac,
@@ -64,7 +64,7 @@ func TestCoreDHCPServer_ReleaseLease_IPAMReleaseError(t *testing.T) {
 		require.NoError(t, err)
 
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 		lease := &Lease{
 			IP:     ip,
 			MAC:    mac,
@@ -94,7 +94,7 @@ func TestCoreDHCPServer_ReleaseLease_LeaseStoreClosedReturnsNotFound(t *testing.
 		require.NoError(t, err)
 
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 		lease := &Lease{
 			IP:     ip,
 			MAC:    mac,
@@ -126,7 +126,7 @@ func TestCoreDHCPServer_UpdateInterfaceOptions_WithPlugin(t *testing.T) {
 		// This is a workaround since we can't actually start the server
 		opts := DHCPOptions{
 			SubnetMask: net.IPv4Mask(255, 255, 255, 0),
-			Router:     netip.MustParseAddr("192.168.1.1"),
+			Router:     netip.MustParseAddr("192.0.2.1"),
 			LeaseTime:  DefaultLeaseDuration,
 		}
 
@@ -141,7 +141,7 @@ func TestCoreDHCPServer_UpdateInterfaceOptions_WithPlugin(t *testing.T) {
 		// Now try to update options
 		newOpts := DHCPOptions{
 			SubnetMask: net.IPv4Mask(255, 255, 255, 0),
-			Router:     netip.MustParseAddr("192.168.1.254"),
+			Router:     netip.MustParseAddr("192.0.2.254"),
 			LeaseTime:  DefaultLeaseDuration,
 		}
 
@@ -152,6 +152,6 @@ func TestCoreDHCPServer_UpdateInterfaceOptions_WithPlugin(t *testing.T) {
 		updatedPlugin, ok := srv.GetInterfacePlugin("lo")
 		require.True(t, ok)
 		retrievedOpts := updatedPlugin.GetOptions()
-		assert.Equal(t, netip.MustParseAddr("192.168.1.254"), retrievedOpts.Router)
+		assert.Equal(t, netip.MustParseAddr("192.0.2.254"), retrievedOpts.Router)
 	})
 }

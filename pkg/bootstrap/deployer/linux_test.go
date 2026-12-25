@@ -710,14 +710,14 @@ func TestBootstrapEnvFlags_NoRouter(t *testing.T) {
 // arm64 iPXE, and proxy DHCP, reach the container — and that nothing is
 // said when they are not configured, so the entrypoint's defaults hold.
 func TestBootstrapEnvFlags_Netboot(t *testing.T) {
-	quiet := bootstrapEnvFlags(&DeployConfig{BootstrapServerIP: "10.0.0.1"})
+	quiet := bootstrapEnvFlags(&DeployConfig{BootstrapServerIP: "203.0.113.1"})
 	for _, name := range []string{"BOOTSTRAP_TFTP_DIR", "BOOTSTRAP_ARM64_IPXE", "BOOTSTRAP_PROXY_DHCP"} {
 		if strings.Contains(quiet, name) {
 			t.Fatalf("env flags = %q, must not mention %s when unset", quiet, name)
 		}
 	}
 	got := bootstrapEnvFlags(&DeployConfig{
-		BootstrapServerIP:  "10.0.0.1",
+		BootstrapServerIP:  "203.0.113.1",
 		BootstrapProxyDHCP: true,
 		netboot:            netbootMediaPaths{tftpDir: "/data/rpi-tftp", arm64IPXE: "/data/firmware/snponly-aarch64.efi"},
 	})

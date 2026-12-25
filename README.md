@@ -1,9 +1,16 @@
+# go-trusted-platform
+
 ![Trusted Platform Logo](assets/logo.svg)
+
+The `Trusted Platform` is _platform software_ and tooling with a "batteries included" approach to building trusted, confidential computing platforms and networks.
+
+
+## Status
+
+The project is in alpha: every version tag so far is an `-alpha`, and interfaces and configuration can still change between them. [ROADMAP.md](ROADMAP.md) lists what is complete and what remains; [docs/SPEC.md](docs/SPEC.md) gives the status of each feature.
 
 
 ## Overview
-
-The `Trusted Platform` is _platform software_ and tooling with a "batteries included" approach to building trusted, confidential computing platforms and networks.
 
 The `Trusted Platform` uses a [Trusted Platform Module (TPM)](https://en.wikipedia.org/wiki/Trusted_Platform_Module), [Secure Boot](https://en.wikipedia.org/wiki/UEFI), and a provided [Certificate Authority](https://en.wikipedia.org/wiki/Certificate_authority) to establish a Platform Root of Trust for Storage & Reporting, perform Local and [Remote Attestation](https://tpm2-software.github.io/tpm2-tss/getting-started/2019/12/18/Remote-Attestation.html), encryption, signing, x509 certificate management, data integrity, intrusion detection, licensing, device provisioning and more.
 
@@ -11,31 +18,31 @@ This software is intended for use by OEM device manufacturers, enterprise admini
 
 This software may be used as a program, toolkit, and/or library for building custom platforms and services based on Trusted, Confidential Computing technologies.
 
+The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore), or reaches each as a dedicated cluster over a remote transport through the same client, so key storage and the datastore can scale apart from the platform. The workload model and the Kubernetes entry paths are in [docs/kubernetes/architecture.md](docs/kubernetes/architecture.md).
+
 
 ## Features
 
-Key capabilities include:
+Each feature is specified in [docs/SPEC.md](docs/SPEC.md#features) and documented in [docs/](docs/README.md).
 
-- **Certificate Authority** - Full X.509 PKI with ACME server/client, CRL management, and cross-signing
-- **Key Management** - PKCS #8, PKCS #11, TPM 2.0 and Cloud KMS/HSM key storage
-- **TPM 2.0** - Hardware-backed security with attestation, sealing, and device identity
+- **Certificate Authority** - X.509 PKI with ACME server and client, CRL management and cross-signing
+- **Key Management** - PKCS #8, PKCS #11, TPM 2.0 and cloud KMS/HSM key storage (PKCS #8 and TPM 2.0 are in the default build; [build options](docs/configuration/build-tags.md) add the others)
+- **TPM 2.0** - Hardware-backed keys, attestation, sealing and device identity
 - **Web Services** - HTTP/1-3, TLS 1.3, REST API, WebAuthn/FIDO2, and OAuth2/OIDC/JWT authentication
-- **SDN Controller** - OVS/OpenFlow with 802.1X certificate-based network access
-- **DNS Server** - Authoritative DNS with auto-configured DNSSEC and DANE
-- **Compute Orchestration** - QEMU/KVM VMs with automatic vTPM provisioning
+- **SDN Controller** - OVS/OpenFlow; a switch port is opened to a network zone on the device's certificate (IDevID)
+- **DNS Server** - Authoritative DNS with DNSSEC signing and DANE (TLSA) records, set in the configuration
+- **Compute Orchestration** - QEMU/KVM VMs with automatic vTPM provisioning, podman containers, and optional AWS, Azure and GCP providers
 - **Multi-Tenancy** - Per-tenant network isolation with VLAN enforcement
 - **Secure Boot** - UEFI Secure Boot with custom key enrollment and binary signing
+- **Factory Image** (in progress) - An encrypted, signed-boot platform install on a card for devices that cannot boot an ISO, such as a Raspberry Pi; see [docs/factory-image/](docs/factory-image/)
+- **AVR Attestation** - Attestation of trusted-firmware AVR devices; see [docs/firmware/avr-attestation.md](docs/firmware/avr-attestation.md)
 
-### Planned Capabilities
+### Planned capabilities
 
-These are designed but not yet implemented. They are documented here so the design is discoverable, not because the code ships today:
+These are designed but not implemented:
 
-- **P2P network (letstrust.net)** (design) - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The plan lives in [docs/p2p/](docs/p2p/README.md). The only P2P code today is unwired libp2p peer discovery in `pkg/sdn/gateway/p2p/`, compiled only under the `platform_p2p` build tag, which the `p2p-legacy-removal` row removes.
-- **Firmware Support** (roadmap) - AVR, Raspberry Pi, and Android with secure OTA updates. See [docs/firmware/](docs/firmware/) and [ROADMAP.md](ROADMAP.md); it is at Phase 0 - Planned. There is no `pkg/firmware`.
-
-For what is complete and what remains, see [ROADMAP.md](ROADMAP.md).
-
-Feature documentation is in [docs/](docs/README.md).
+- **P2P network (letstrust.net)** - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The plan is in [docs/p2p/](docs/p2p/README.md).
+- **Android** - Android support, GrapheneOS first, with secure OTA updates. The design is in [docs/firmware/android.md](docs/firmware/android.md).
 
 
 ## Multi-Protocol API
@@ -50,9 +57,11 @@ All platform services are exposed via multiple protocols for seamless integratio
 | MCP | HTTP | 9445 | AI/LLM tool integration |
 | Unix | Socket | /run/platformd.sock | Local IPC, CLI |
 
-These are the defaults of `platformd serve`, overridable with `--rest-port`, `--grpc-port`, `--quic-port`, and `--mcp-port`. Every listener binds `127.0.0.1` unless its `--<transport>-bind-host` flag or `daemon.<transport>.bind-host` key names another address (see [docs/daemon/cli.md](docs/daemon/cli.md)).
+These are the defaults of `platformd serve`, overridable with `--rest-port`, `--grpc-port`, `--quic-port`, and `--mcp-port`. Each of these listeners binds `127.0.0.1` unless its `--<transport>-bind-host` flag or `daemon.<transport>.bind-host` key names another address (see [docs/daemon/cli.md](docs/daemon/cli.md)).
 
-Each protocol provides full feature parity with the others, allowing you to choose the best fit for your integration. The platform daemon starts all protocol servers automatically based on your configuration.
+When the configuration has a `webservices` section, as the single-node profile does, the web service serves REST on its own `tls-port` and `--rest-port` does not apply. A web service with no `bind-host` listens on every interface.
+
+The protocols share the same services, but some operations are not available on every protocol; [docs/daemon/cli.md](docs/daemon/cli.md) lists differences. The platform daemon starts the protocol servers that your configuration and flags enable.
 
 
 ## Use Cases
@@ -70,36 +79,30 @@ Each protocol provides full feature parity with the others, allowing you to choo
 - Digital Rights Management
 
 
-## Documentation
+## Install
 
-For detailed documentation on architecture and components, see:
+The platform is installed from an ISO that you build from a clone of this repository, on a 64-bit x86 Debian based operating system. The installer includes the platform software and automates custom Secure Boot key enrollment, binary signing, TPM 2.0 provisioning and LUKS full disk encryption.
 
-- [Documentation Hub](docs/README.md) - Complete documentation index
-- [Architecture](docs/architecture/) - System design and security model
-- [Roadmap](ROADMAP.md) - Complete vs remaining to the release candidate
+Install Go first (the version is in [go.mod](go.mod)), then run these commands in the root of the repository:
 
+```bash
+# Install the packages the build needs (uses sudo and apt)
+make init
 
-## Build
+# Build the static platform binaries into bin/
+make build
+```
 
-The included [Makefile](Makefile) provides automated builds on 64-bit x86 Debian based operating systems.
+The ISO includes the web console, which is built in the `trusted-platform-console` repository. Put its bundle, `public_html.tar.gz` or a `public_html/` directory, in the root of this repository, then build the ISO:
 
-    # Initialize the build environment
-    make init
+```bash
+# Build the installer ISO bin/trusted-platform.iso with bin/platformctl
+make isos
+```
 
-    # Build platform binaries and web ui
-    make build build-public-html
+[docs/installer/iso-building.md](docs/installer/iso-building.md) describes the ISO options, and the [Reference Architecture](docs/architecture/reference.md) describes the components and how they are configured.
 
-    # Build static binaries and web ui
-    make build-static build-public-html
-
-    # Build platform binaries, docker images, and ISOs
-    make release-local
-
-    # Cut an internal alpha from main: signed, annotated vX.Y.Z-alpha and
-    # sdk/go/vX.Y.Z-alpha tags (docs/sdk/engineering.md §1)
-    make release-alpha VERSION=v0.2.0-alpha
-
-#### Core Dependencies
+### Core dependencies
 
 * [Linux](https://www.debian.org/)
 * [Make](https://www.gnu.org/software/make/)
@@ -108,7 +111,7 @@ The included [Makefile](Makefile) provides automated builds on 64-bit x86 Debian
 * [Docker](https://www.docker.com/get-started/)
 * [Buildkit](https://docs.docker.com/build/buildkit/)
 
-#### Optional dependencies:
+### Optional dependencies
 
 * [SoftHSM](https://www.opendnssec.org/softhsm/)
 * [NitroKey](https://www.nitrokey.com/products/nitrokeys)
@@ -118,67 +121,92 @@ The included [Makefile](Makefile) provides automated builds on 64-bit x86 Debian
 
 > For FIPS compliance, a FIPS certified token is required.
 
-Supported Operating Systems:
+### Supported operating systems
 
 * [Debian](https://www.debian.org/)
 * [Alpine](https://www.alpinelinux.org/)
 * more to come ...
 
-## Install
 
-The easiest way to install the Trusted Platform is to use the ISO installer or docker container, as they include the platform software with automation capabilities that facilitate the installation and configuration for custom secure boot key enrollment, binary signing, TPM 2.0, LUKS full disk encryption, and support tooling.
+## Quick start
 
-See the [Reference Architecture](docs/architecture/reference.md) for details on the various components and how they're configured.
-
-#### Configuration
-
-Copy a deployment profile (single-node, dedicated, high-availability) from [`configs/platform/templates/`](configs/platform/templates/README.md) to `./config.yaml` (where you will run the `platformd` binary). Edit the configuration file according to your environment and requirements.
-
-For local web console work, [`configs/platform/standalone/web-test.example.yaml`](configs/platform/standalone/web-test.example.yaml) starts platformd on a swtpm socket (`/tmp/swtpm/swtpm.sock`) with in-memory quicbaas and REST on 8443. `make config` copies it to `pkg/config.yaml`.
-
-#### Quick Start
-
-Copy a configuration and start the platform:
+Run these commands in the root of the repository after `make build`. The single-node profile is for a dedicated host with a TPM 2.0 at `/dev/tpmrm0`: it configures the network of the host and writes to `/var/lib/trusted-platform`, `/etc/trusted-platform` and `/var/log/trusted-platform`.
 
 ```bash
-# Copy the single-node profile
+# Copy the single-node profile, then edit it for your host: the header of
+# the file lists the values to change (domain, hostname, network interface, ...)
 cp configs/platform/templates/single-node/default.yaml config.yaml
 
-# Initialize the platform and start the daemon (all protocol servers auto-start)
-sudo ./platformd --config config.yaml --init serve --enable-mtls
+# Initialize the platform and start the daemon; it stays in the foreground
+sudo ./bin/platformd --config config.yaml --init serve --enable-mtls
 
-# Use the CLI to manage the platform
-platformctl daemon status
-platformctl ca info
-platformctl tpm info
-
-# Browse REST API documentation
-xdg-open https://localhost:8443/swagger/
+# In a second terminal, use the CLI to manage the platform. The daemon runs as
+# root, so only root can open its socket (/run/platformd.sock)
+sudo ./bin/platformctl status
+sudo ./bin/platformctl ca info
+sudo ./bin/platformctl tpm info
 ```
+
+If you add a `barrier` section to the configuration, the daemon waits at its first start until you initialize it:
+
+```bash
+# Both PINs are required. The bundle holds the administrator's certificate and
+# private key, and is returned only once
+sudo ./bin/platformctl init --so-pin <so-pin> --user-pin <user-pin> --admin-bundle admin.pem
+```
+
+Keep the user PIN: with the default barrier strategy you unseal with it after each restart, as described in [docs/barrier/user.md](docs/barrier/user.md#unsealing-after-a-restart).
+
+The REST API is described in [docs/web/api.md](docs/web/api.md).
+
+
+## Configuration
+
+Copy a deployment profile (single-node, dedicated, high-availability) from [`configs/platform/templates/`](configs/platform/templates/README.md) to `./config.yaml` (where you will run the `platformd` binary). Edit the configuration file according to your environment and requirements. The daemon's flags and keys are in [docs/daemon/configuration.md](docs/daemon/configuration.md).
+
+For local web console work, [`configs/platform/standalone/web-test.example.yaml`](configs/platform/standalone/web-test.example.yaml) starts platformd on a swtpm socket (`/tmp/swtpm/swtpm.sock`) with in-memory quicbaas and REST on 8443. `make config` copies it to `pkg/config.yaml`.
 
 
 ## SDK Integration
 
-Use the Go SDK to integrate platform services into your applications:
+Use the Go SDK to integrate platform services into your applications. This program connects to the daemon's Unix socket, so run it as the user of the daemon (root):
 
 ```go
-import platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+package main
 
-// Connect via Unix socket for local IPC
-client, err := platform.NewClient("unix:///run/platformd.sock")
-if err != nil {
-    return err
-}
+import (
+	"context"
+	"fmt"
+	"log"
 
-// Or connect via REST, gRPC, QUIC, or other protocols
-// client, err := platform.NewClient("https://localhost:8443")
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
-// Interact with platform services
-status, err := client.Daemon.Status(ctx)
-if err != nil {
-    return err
+	// Each protocol is registered by importing its transport package
+	_ "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/unix"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client, err := platform.NewClient(ctx,
+		platform.WithUnixSocket("/run/platformd.sock"),
+		platform.WithOnlyProtocol(platform.ProtocolUnix))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	status, err := client.Daemon().GetStatus(ctx, &platformv1.GetStatusRequest{})
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	fmt.Println(status.GetStatus())
 }
 ```
+
+To connect via REST, gRPC, QUIC or MCP, import that transport package and use its options, for example `platform.WithGRPCAddr("localhost:10443")` with `platform.WithTLSConfig(tlsConfig)`.
 
 For detailed SDK documentation, see [docs/sdk/](docs/sdk/architecture.md).
 
@@ -205,6 +233,30 @@ The following critical vulnerabilities have been discovered in TPM 2.0:
 For a detailed description, see [this article](https://blog.quarkslab.com/vulnerabilities-in-the-tpm-20-reference-implementation-code.html).
 
 
+## Documentation
+
+- [Documentation Hub](docs/README.md) - Complete documentation index
+- [Specification](docs/SPEC.md) - What the platform does, feature by feature
+- [Roadmap](ROADMAP.md) - Complete vs remaining to the release candidate
+- [Architecture](docs/architecture/) - System design and security model
+- [Reference standards](docs/reference/README.md) - The standards the platform follows, with the packages that implement them
+
+
+## Development
+
+The [Makefile](Makefile) builds and tests the project; [docs/configuration/build.md](docs/configuration/build.md) describes its targets and build options.
+
+```bash
+# Format, lint and run the unit tests
+make fmt
+make lint
+make test
+
+# Run the tests of one package
+make test-pkg PKG=./pkg/metrics/
+```
+
+
 ## Sponsors
 
 |  |  |
@@ -223,3 +275,8 @@ I'm also available for international consulting opportunities. Please let me kno
 https://github.com/sponsors/jeremyhahn
 
 https://www.linkedin.com/in/jeremyhahn
+
+
+## License
+
+The Trusted Platform is dual-licensed: under the [GNU Affero General Public License v3.0](LICENSE), or under a [commercial license](LICENSE-COMMERCIAL.md).

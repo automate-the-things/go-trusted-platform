@@ -106,7 +106,7 @@ func TestNewMockBGPPeer(t *testing.T) {
 				ListenAddr: ":10180",
 				Neighbors: []MockNeighborConfig{
 					{
-						Address: "192.168.1.1",
+						Address: "198.19.1.1",
 						ASN:     65002,
 					},
 				},
@@ -170,8 +170,8 @@ func TestRouteStore(t *testing.T) {
 	// Add routes
 	route1 := &ReceivedRoute{
 		Family:     AFamilyIPv4Unicast,
-		Prefix:     netip.MustParsePrefix("10.0.0.0/24"),
-		NextHop:    netip.MustParseAddr("192.168.1.1"),
+		Prefix:     netip.MustParsePrefix("198.18.10.0/24"),
+		NextHop:    netip.MustParseAddr("198.19.1.1"),
 		ReceivedAt: time.Now(),
 	}
 
@@ -312,9 +312,9 @@ func TestEVPNRouteBuilder(t *testing.T) {
 			WithRouteDistinguisher("65001:100").
 			WithEthernetTag(0).
 			WithMAC("00:11:22:33:44:55").
-			WithIP("192.168.1.100").
+			WithIP("198.19.1.100").
 			WithVNI(10000).
-			WithNextHop("10.0.0.1").
+			WithNextHop("198.18.10.1").
 			WithASPath(65001, 65002).
 			WithOrigin(0).
 			Build()
@@ -328,8 +328,8 @@ func TestEVPNRouteBuilder(t *testing.T) {
 		if route.EVPNRoute.VNI != 10000 {
 			t.Errorf("expected VNI 10000, got %d", route.EVPNRoute.VNI)
 		}
-		if route.NextHop.String() != "10.0.0.1" {
-			t.Errorf("expected next-hop 10.0.0.1, got %s", route.NextHop)
+		if route.NextHop.String() != "198.18.10.1" {
+			t.Errorf("expected next-hop 198.18.10.1, got %s", route.NextHop)
 		}
 	})
 
@@ -337,16 +337,16 @@ func TestEVPNRouteBuilder(t *testing.T) {
 		route := NewType3RouteBuilder().
 			WithRouteDistinguisher("65001:100").
 			WithEthernetTag(0).
-			WithOriginatingIP("10.0.0.1").
+			WithOriginatingIP("198.18.10.1").
 			WithVNI(10000).
-			WithNextHop("10.0.0.1").
+			WithNextHop("198.18.10.1").
 			Build()
 
 		if route.EVPNRoute.Type != EVPNTypeMulticast {
 			t.Errorf("expected type Multicast, got %s", route.EVPNRoute.Type)
 		}
-		if route.EVPNRoute.OriginatingIP.String() != "10.0.0.1" {
-			t.Errorf("expected originating IP 10.0.0.1, got %s",
+		if route.EVPNRoute.OriginatingIP.String() != "198.18.10.1" {
+			t.Errorf("expected originating IP 198.18.10.1, got %s",
 				route.EVPNRoute.OriginatingIP)
 		}
 	})
@@ -355,17 +355,17 @@ func TestEVPNRouteBuilder(t *testing.T) {
 		route := NewType5RouteBuilder().
 			WithRouteDistinguisher("65001:100").
 			WithEthernetTag(0).
-			WithPrefix("10.0.0.0/24").
-			WithGatewayIP("10.0.0.1").
+			WithPrefix("198.18.10.0/24").
+			WithGatewayIP("198.18.10.1").
 			WithVNI(10000).
-			WithNextHop("10.0.0.1").
+			WithNextHop("198.18.10.1").
 			Build()
 
 		if route.EVPNRoute.Type != EVPNTypeIPPrefix {
 			t.Errorf("expected type IP Prefix, got %s", route.EVPNRoute.Type)
 		}
-		if route.EVPNRoute.IPPrefix.String() != "10.0.0.0/24" {
-			t.Errorf("expected prefix 10.0.0.0/24, got %s",
+		if route.EVPNRoute.IPPrefix.String() != "198.18.10.0/24" {
+			t.Errorf("expected prefix 198.18.10.0/24, got %s",
 				route.EVPNRoute.IPPrefix)
 		}
 	})
@@ -383,7 +383,7 @@ func TestEVPNRouteStore(t *testing.T) {
 		EVPNRoute: &EVPNRouteData{
 			Type: EVPNTypeMACIP,
 			MAC:  mac,
-			IP:   netip.MustParseAddr("192.168.1.100"),
+			IP:   netip.MustParseAddr("198.19.1.100"),
 			VNI:  10000,
 		},
 	}
@@ -394,7 +394,7 @@ func TestEVPNRouteStore(t *testing.T) {
 		Family: AFamilyEVPN,
 		EVPNRoute: &EVPNRouteData{
 			Type:          EVPNTypeMulticast,
-			OriginatingIP: netip.MustParseAddr("10.0.0.1"),
+			OriginatingIP: netip.MustParseAddr("198.18.10.1"),
 			VNI:           10000,
 		},
 	}
@@ -405,7 +405,7 @@ func TestEVPNRouteStore(t *testing.T) {
 		Family: AFamilyEVPN,
 		EVPNRoute: &EVPNRouteData{
 			Type:     EVPNTypeIPPrefix,
-			IPPrefix: netip.MustParsePrefix("192.168.0.0/16"),
+			IPPrefix: netip.MustParsePrefix("198.19.0.0/16"),
 			VNI:      10000,
 		},
 	}
@@ -429,7 +429,7 @@ func TestEVPNRouteStore(t *testing.T) {
 	}
 
 	// Test retrieval
-	retrieved, ok := store.GetMACIPRoute(10000, mac, netip.MustParseAddr("192.168.1.100"))
+	retrieved, ok := store.GetMACIPRoute(10000, mac, netip.MustParseAddr("198.19.1.100"))
 	if !ok {
 		t.Error("expected MAC/IP route to be found")
 	}
@@ -437,12 +437,12 @@ func TestEVPNRouteStore(t *testing.T) {
 		t.Error("MAC mismatch")
 	}
 
-	retrieved, ok = store.GetMulticastRoute(10000, netip.MustParseAddr("10.0.0.1"))
+	retrieved, ok = store.GetMulticastRoute(10000, netip.MustParseAddr("198.18.10.1"))
 	if !ok {
 		t.Error("expected multicast route to be found")
 	}
 
-	retrieved, ok = store.GetPrefixRoute(10000, netip.MustParsePrefix("192.168.0.0/16"))
+	retrieved, ok = store.GetPrefixRoute(10000, netip.MustParsePrefix("198.19.0.0/16"))
 	if !ok {
 		t.Error("expected prefix route to be found")
 	}
@@ -471,7 +471,7 @@ func TestEVPNRouteStore(t *testing.T) {
 func TestBuildEVPNNLRI(t *testing.T) {
 	t.Run("Type2 NLRI", func(t *testing.T) {
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("198.19.1.100")
 
 		nlri := BuildType2NLRI(10000, mac, ip, 65001, 100)
 
@@ -507,7 +507,7 @@ func TestBuildEVPNNLRI(t *testing.T) {
 	})
 
 	t.Run("Type3 NLRI", func(t *testing.T) {
-		vtep := netip.MustParseAddr("10.0.0.1")
+		vtep := netip.MustParseAddr("198.18.10.1")
 
 		nlri := BuildType3NLRI(10000, vtep, 65001, 100)
 
@@ -531,8 +531,8 @@ func TestBuildEVPNNLRI(t *testing.T) {
 	})
 
 	t.Run("Type5 NLRI", func(t *testing.T) {
-		prefix := netip.MustParsePrefix("192.168.0.0/16")
-		gateway := netip.MustParseAddr("192.168.1.1")
+		prefix := netip.MustParsePrefix("198.19.0.0/16")
+		gateway := netip.MustParseAddr("198.19.1.1")
 
 		nlri := BuildType5NLRI(10000, prefix, gateway, 65001, 100)
 
@@ -699,7 +699,7 @@ func TestMockBGPServerRouteInjection(t *testing.T) {
 	// Test route injection
 	route := &RouteInjection{
 		Family:    AFamilyIPv4Unicast,
-		Prefix:    netip.MustParsePrefix("10.0.0.0/24"),
+		Prefix:    netip.MustParsePrefix("198.18.10.0/24"),
 		NextHop:   netip.MustParseAddr("1.1.1.1"),
 		ASPath:    []uint32{65001},
 		LocalPref: 100,
@@ -727,8 +727,8 @@ func TestValidateRouteInjection(t *testing.T) {
 			name: "valid IPv4 route",
 			route: &RouteInjection{
 				Family:  AFamilyIPv4Unicast,
-				Prefix:  netip.MustParsePrefix("10.0.0.0/24"),
-				NextHop: netip.MustParseAddr("192.168.1.1"),
+				Prefix:  netip.MustParsePrefix("198.18.10.0/24"),
+				NextHop: netip.MustParseAddr("198.19.1.1"),
 			},
 			expectErr: false,
 		},
@@ -746,7 +746,7 @@ func TestValidateRouteInjection(t *testing.T) {
 			route: &RouteInjection{
 				Family:  AFamilyIPv4Unicast,
 				Prefix:  netip.Prefix{},
-				NextHop: netip.MustParseAddr("192.168.1.1"),
+				NextHop: netip.MustParseAddr("198.19.1.1"),
 			},
 			expectErr: true,
 		},
@@ -754,7 +754,7 @@ func TestValidateRouteInjection(t *testing.T) {
 			name: "invalid next-hop",
 			route: &RouteInjection{
 				Family:  AFamilyIPv4Unicast,
-				Prefix:  netip.MustParsePrefix("10.0.0.0/24"),
+				Prefix:  netip.MustParsePrefix("198.18.10.0/24"),
 				NextHop: netip.Addr{},
 			},
 			expectErr: true,
@@ -792,9 +792,9 @@ func TestHelperFunctions(t *testing.T) {
 			host string
 			port string
 		}{
-			{"192.168.1.1:179", "192.168.1.1", "179"},
+			{"198.19.1.1:179", "198.19.1.1", "179"},
 			{":179", "", "179"},
-			{"192.168.1.1", "192.168.1.1", ""},
+			{"198.19.1.1", "198.19.1.1", ""},
 		}
 
 		for _, tc := range tests {
@@ -933,7 +933,7 @@ func TestErrors(t *testing.T) {
 		cause := ErrNeighborNotFound
 		err := &ErrPeerOperationFailed{
 			Operation:   "add",
-			PeerAddress: netip.MustParseAddr("192.168.1.1"),
+			PeerAddress: netip.MustParseAddr("198.19.1.1"),
 			Cause:       cause,
 		}
 
@@ -949,7 +949,7 @@ func TestErrors(t *testing.T) {
 		cause := ErrInvalidPrefix
 		err := &ErrRouteOperationFailed{
 			Operation: "inject",
-			Prefix:    netip.MustParsePrefix("10.0.0.0/24"),
+			Prefix:    netip.MustParsePrefix("198.18.10.0/24"),
 			Cause:     cause,
 		}
 

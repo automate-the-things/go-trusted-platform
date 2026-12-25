@@ -1,6 +1,6 @@
 # Trusted Platform ISO
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Building the installer ISO with `platformctl iso create`; the full flag reference is [cli.md](cli.md) §3.
 
 The Trusted Platform ISO is built using the `platformctl iso` command, which provides a complete CLI for downloading, customizing, and building bootable Alpine Linux ISO images with platform-specific components.
@@ -17,7 +17,7 @@ The `platformctl iso create` command performs all build steps in sequence:
 1. Download Alpine Linux ISO with SHA256 verification
 2. Extract ISO contents for customization
 3. Generate Secure Boot keys (if enabled)
-4. Customize with platform components (platformd copies itself into the ISO).
+4. Customize with platform components (the `platformd` binary goes into the ISO).
    This step has two halves: `Customizer.StageMedia` lays down everything the
    installer reads from the media root (installer/initrd configuration, the
    pre-fetched apk repository for the target architecture, the platform
@@ -25,6 +25,12 @@ The `platformctl iso create` command performs all build steps in sequence:
    keys, FIPS artifacts, web UI), and the live-ISO half rewrites Alpine's
    initramfs and GRUB so the ISO boots straight into the autoinstaller. A disk
    image builder reuses `StageMedia` alone and supplies its own boot chain.
+   Each name in the build config's `installer.extra_packages` must be in the
+   mirror's APKINDEX, either as a package's own name or as a name a package
+   provides (`cmd:<command>`, `so:<library>`, `pc:<module>`), as `apk add`
+   accepts; the providing package is carried in the pre-fetched repository.
+   A name the index neither has nor provides fails the build, since the node
+   installs from that repository with no network.
 5. Build final bootable ISO
 
 The resulting install is an Alpine Linux operating system configured for Secure and Measured Boot using custom keys. The kernel is built with [EFI Stub](https://docs.kernel.org/admin-guide/efi-stub.html) which supports being booted directly from your system's UEFI.
@@ -51,16 +57,37 @@ platformctl iso create --secure-boot=false
 
 ### Secure Boot on the installer media
 
-**What is signed.** With `--secure-boot` and media signing, the ISO's EFI
-bootloader (`efi/boot/bootx64.efi`, and the copy inside the El Torito
-`efi.img` that firmware actually loads) is signed with the staged DB key. This
-is what lets firmware in enforcing mode boot the installer at all.
+**What is signed.** With `--secure-boot` and media signing, UEFI does not boot
+GRUB. The build turns the first entry of the ISO's `boot/grub/grub.cfg` (its
+`linux` kernel and command line, and its `initrd` files, joined in order when
+there are several) into a unified kernel image. It signs that image with the
+staged DB key and installs it as `efi/boot/bootx64.efi` and as the copy inside
+the El Torito `efi.img` that firmware loads. The kernel, the initrd and the
+command line are sections of that one signed image, so firmware in enforcing
+mode verifies all three before the installer runs, and refuses that image if
+it was changed after signing. The systemd stub, which is signed with the DB
+key too, comes from the build host only: the file its package manager
+installed and checked (`/usr/lib/systemd/boot/efi/linuxx64.efi.stub`, or
+`linuxaa64.efi.stub` for arm64; `systemd-efistub` on Alpine). It is never
+taken from the media's prefetched `apks-prefetch/<arch>/` packages, whose only
+check is an APKINDEX from the same mirror. A build host without the stub fails
+the build with `UKIStubMissingError`, which names the missing file.
 
-**What is not.** The kernel and initrd on the ISO are **not** signed, and there
-is no shim in the chain, so nothing verifies them once GRUB is running.
-Firmware verifies the loader, not the system. Tracked in
-issue #354 — do not read a successful enforcing boot of the
-installer as end-to-end verification of the installer's payload.
+The entry made into the image is the one the menu boots: the entry the last
+top-level `set default=N` (or bare `default=N`) names, wherever in `grub.cfg`
+it is set, else the first. A default that is not an entry number of the menu
+(a title, `saved`, a variable), or a `submenu`, is refused. Lines are read the
+way GRUB reads them: quotes and backslash escapes are removed, and a `#` that
+starts a word starts a comment. A command-line argument that still holds
+whitespace, a quote or a backslash after that, which GRUB would pass
+re-quoted, is refused, as is a GRUB variable (`$name`), which nothing expands
+in a UKI.
+
+**What is not.** Only the boot chain is verified. The modloop, the apk
+repository and the overlay the installer reads from the media after boot are
+not covered by the firmware's check. The UEFI boot has no menu: the other
+`grub.cfg` entries are not reachable, and the command line cannot be edited at
+boot. A build without media signing keeps the unsigned GRUB loader.
 
 **Failure is fatal, deliberately.** A media-signing build whose bootloader
 cannot be signed fails the build. Emitting the ISO instead would produce media
@@ -90,19 +117,19 @@ Selected flags; [cli.md](cli.md) §3.1 lists them all.
 | `--mirror` | http://mirror.cs.odu.edu/alpine | Alpine Linux mirror URL |
 | `--arch` | x86_64 | Target architecture, `x86_64` or `aarch64` (GOARCH aliases accepted). Selects the Alpine ISO and apk repository, the minirootfs, and the ELF machine every bundled binary must have — an `x86_64` `platformd` next to an `aarch64` build fails with `BinaryArchMismatchError`. FIPS builds are x86_64 only (the FIPS kernel and OpenSSL provider are container-built for that architecture). |
 | `--platform-type` | server | Platform type: 'server' or 'client' |
-| `--platform-config` | single-node/default | Path to platformd.yaml template (baked into ISO). Default: `$PLATFORM_CONFIG_DIR/templates/single-node/default.yaml`; with `PLATFORM_CONFIG_DIR` unset, the in-tree public template `configs/platform/templates/single-node/default.yaml` |
+| `--platform-config` | (none) | Path to platformd.yaml template (baked into ISO). When it and `--config-server` are both unset: `$PLATFORM_CONFIG_DIR/templates/single-node/default.yaml`; with `PLATFORM_CONFIG_DIR` unset, the in-tree public template `configs/platform/templates/single-node/default.yaml` |
 | `--overrides` | (none) | Path to override YAML (deep-merged onto `--platform-config` template before baking) |
 | `--config-server` | (none) | Base URL for dynamic config fetch at install time. Bakes `platform_config=<URL>` into kernel cmdline. See §Config Delivery Modes below |
-| `--secure-boot` | true | Enable Secure Boot support. SINGLE SOURCE OF TRUTH for the baked config: the customize step forces `secure-boot.enabled` in the baked platform config to match this flag (adding a media-staged DB signing reference when the config carries none — an existing `db` ref and `resign-mode`, e.g. remote/KMS signing, are preserved untouched), so the ISO can never generate-and-enroll keys while shipping an unsigned UKI, or the reverse. A baked `secure-boot.enforce: true` additionally makes the build fail-closed on enrollment material: the staged media must carry the PK/KEK enrollment certificates the installer will enroll (validated as X.509, named by the baked `pk`/`kek` media cert-uris or the `PK.crt`/`KEK.crt` convention) — the installer warns past their absence at install time, so the build is the only gate against an enforce-requested node without enforcement. The override pass also mirrors `SecureBootConfig.Validate` for enforcing configs — `pk`/`kek` `key-uri` present with a `kms://` or `file://` scheme — so a config the target would deterministically reject fails the build instead; staged enrollment certificates may be PEM or DER (the installer parses both). Staging always REPLACES the ISO's `secure-boot-keys` directory (a stale private key from a previous build can never survive a switch to remote signing; a `--keys-dir` overlapping the staging directory is rejected before anything is removed), a media-signing build validates the staged DB pair as usable signing material — parseable key + certificate with matching public keys (`authenticode.LoadSigningPair`, the same loader the installer uses), not merely present files — and a remote/KMS-signing build never runs local key generation — neither in staging nor in the `iso create` Step-3 orchestration, which classifies the platform config's db reference first (`SecureBootRemoteSigning`): no local private signing key is needed or produced. A media-signing build also **signs the ISO's own EFI bootloader** with the staged DB key, so firmware already enforcing Secure Boot will load the installer instead of refusing it with `Access Denied` — see *Secure Boot on the installer media* below |
+| `--secure-boot` | true | Enable Secure Boot support. SINGLE SOURCE OF TRUTH for the baked config: the customize step forces `secure-boot.enabled` in the baked platform config to match this flag (adding a media-staged DB signing reference when the config carries none — an existing `db` ref and `resign-mode`, e.g. remote/KMS signing, are preserved untouched), so the ISO can never generate-and-enroll keys while shipping an unsigned UKI, or the reverse. A baked `secure-boot.enforce: true` additionally makes the build fail-closed on enrollment material: the staged media must carry the PK/KEK enrollment certificates the installer will enroll (validated as X.509, named by the baked `pk`/`kek` media cert-uris or the `PK.crt`/`KEK.crt` convention) — the installer warns past their absence at install time, so the build is the only gate against an enforce-requested node without enforcement. The override pass also mirrors `SecureBootConfig.Validate` for enforcing configs — `pk`/`kek` `key-uri` present with a `kms://` or `file://` scheme — so a config the target would deterministically reject fails the build instead; staged enrollment certificates may be PEM or DER (the installer parses both). Staging always REPLACES the ISO's `secure-boot-keys` directory (a stale private key from a previous build can never survive a switch to remote signing; a `--keys-dir` overlapping the staging directory is rejected before anything is removed), a media-signing build validates the staged DB pair as usable signing material — parseable key + certificate with matching public keys (`authenticode.LoadSigningPair`, the same loader the installer uses), not merely present files — and a remote/KMS-signing build never runs local key generation — neither in staging nor in the `iso create` Step-3 orchestration, which classifies the platform config's db reference first (`SecureBootRemoteSigning`): no local private signing key is needed or produced. A media-signing build also **boots UEFI into a signed unified kernel image** built from the ISO's first GRUB entry and signed with the staged DB key, so firmware already enforcing Secure Boot loads the installer (instead of refusing it with `Access Denied`) and verifies its kernel, initrd and command line — see *Secure Boot on the installer media* above |
 | `--tpm-unseal` | true | Enable TPM auto-unseal |
 | `--luks` | true | Enable LUKS encryption |
 | `--fips` | false | Enable FIPS mode |
 | `--fido2` | false | Enable FIDO2 security key support |
-| `--keys-dir` | work/secure-boot-keys | Secure Boot keys directory |
+| `--keys-dir` | (none) | Secure Boot keys directory; unset means `secure-boot-keys` in the work directory |
 | `--generate-keys` | true | Generate Secure Boot keys if they don't exist |
 | `--key-backend` | file | Key backend: file, software, pkcs11, tpm2, awskms, azurekv, gcpkms, vault |
 | `--output` | auto-generated | Output ISO filename |
-| `--webui` | auto-detected | Path to WebUI directory or tarball |
+| `--webui` | (none) | Path to WebUI directory or tarball; unset means `public_html.tar.gz`, else a non-empty `public_html/`, in the current directory |
 | `--work-dir` | work | Working directory for ISO operations |
 | `--force` | false | Force rebuild even if files exist |
 | `--debug` | false | Enable debug output |
@@ -241,7 +268,7 @@ platformctl iso test all --iso trusted-alpine-1.0.0-x86_64.iso
 
 ### UEFI / OVMF
 
-Secure Boot keys are enrolled into the OVMF_VARS UEFI NVRAM file using native Go code in the `pkg/uefi` and `pkg/qemu` packages. This replaces external tools and provides a pure Go implementation.
+Secure Boot keys are enrolled into the OVMF_VARS UEFI NVRAM file using native Go code in the `pkg/uefi` and `pkg/qemu` packages.
 
 
 ## Booting the OS
@@ -286,7 +313,7 @@ Inputs:
 
 | Variable | Purpose | Default | Required | Source |
 |---|---|---|---|---|
-| `PLATFORM_CONFIG_DIR` | Platform config root whose `templates/` tree supplies the default and role templates (`iso create`, `diskimage create`) | `configs/platform` (public example values) | No; a set value must hold the template | The private platform-configs repo checkout |
+| `PLATFORM_CONFIG_DIR` | Platform config root whose `templates/` tree supplies the default and role templates (`iso create`, `diskimage create`) | `configs/platform` (public example values) | No; a set value must hold the template | The operator's own configuration tree |
 
 ### 2. Custom baked
 
@@ -323,30 +350,33 @@ platformctl iso create \
 ```
 
 Both mechanisms enabled. Install-time PRIO 1 tries dynamic fetch
-first; any failure falls through to PRIO 2 and uses the baked config.
+first; if no source answers, PRIO 2 uses the baked config.
 
 ### Install-time priority chain
 
 ```
 Kernel cmdline has platform_config=<URL>?
-  yes → PRIO 1: GET <URL>/<mac>/installer.yaml
-         200 → use fetched config
-         fail → fall through to PRIO 2
+  yes → PRIO 1: GET <URL>/<mac>/installer.yaml, then <URL>?mac=<mac>
+         usable body → use fetched config
+         otherwise → fall through
   no  → skip PRIO 1
 
+No config yet, and the cmdline has platform_debug_sink=<sink>?
+  yes → PRIO 1b: GET http://<sink>/config/mac/<mac>/installer.yaml
+
 PRIO 2: /media/cdrom/configs/installer.yaml exists? → use it
-PRIO 3: Fatal, drop to /bin/sh
+PRIO 3: no config → install with the built-in defaults (tests only)
 ```
 
-See `docs/installer/autoinstall.md` for implementation detail.
+See [autoinstall.md](autoinstall.md) §2 for the detail.
 
 ---
 
 ## Network Zone Identity
 
-**No build path calls this today.** `Customizer.EmbedDeviceProfileNetworkConfig`
-has no caller outside its tests, so neither `iso create` nor the `iso
-customize` stub writes the artifacts below. When it is called with a device
+**No build path calls this.** `Customizer.EmbedDeviceProfileNetworkConfig`
+has no caller outside its tests, so neither `iso create` nor `iso
+customize` writes the artifacts below. When it is called with a device
 profile, the ISO customizer bakes the SDN zone name into every
 network artifact so the installed OS knows its zone at firstboot without
 querying an external API.
@@ -381,10 +411,7 @@ correct vehicle).
 `TP_NETWORK_ZONE` is set to the admitted phase's zone name in
 `/etc/platformd/network/network.env`. The value is the SDN zone
 the device operates in after successful enrollment (e.g. `"control-plane"`).
-Nothing on the image reads the file today: its one reader,
-`configs/os/trusted-platform-network.sh`, was removed with #149, because it
-repeated platformd's post-enrollment activation with a PEM IDevID key file
-nothing writes. platformd fetches the profile and activates with the
+Nothing on the image reads the file: platformd fetches the profile and activates with the
 TPM-resident IDevID ([device architecture §4.4](../device/architecture.md#44-activation-identity-becomes-network-access)).
 
 `TP_NETWORK_ZONE` is NOT a kernel cmdline parameter — it does not appear

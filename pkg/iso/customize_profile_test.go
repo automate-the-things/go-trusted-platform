@@ -41,27 +41,27 @@ func TestCustomizer_EmbedDeviceProfileNetworkConfig(t *testing.T) {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:    100,
 				Zone:    "provisioning",
-				Gateway: "10.0.100.1",
-				DNS:     []string{"10.0.100.2", "10.0.100.3"},
+				Gateway: "192.0.2.1",
+				DNS:     []string{"192.0.2.2", "192.0.2.3"},
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "10.0.100.0/24",
-					RangeStart: "10.0.100.10",
-					RangeEnd:   "10.0.100.250",
+					Network:    "192.0.2.0/24",
+					RangeStart: "192.0.2.10",
+					RangeEnd:   "192.0.2.250",
 					LeaseTime:  3600,
 				},
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     200,
 				Zone:     "control-plane",
-				StaticIP: "10.0.200.50/24",
-				Gateway:  "10.0.200.1",
-				DNS:      []string{"10.0.200.2"},
+				StaticIP: "198.51.100.50/24",
+				Gateway:  "198.51.100.1",
+				DNS:      []string{"198.51.100.2"},
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN:    300,
 				Zone:    "quarantine",
-				Gateway: "10.0.300.1",
-				DNS:     []string{"10.0.300.2"},
+				Gateway: "203.0.113.1",
+				DNS:     []string{"203.0.113.2"},
 			},
 		},
 	}
@@ -109,10 +109,10 @@ func TestCustomizer_EmbedDeviceProfileNetworkConfig(t *testing.T) {
 
 		assert.Equal(t, uint16(100), config.VLAN)
 		assert.Equal(t, "provisioning", config.Zone)
-		assert.Equal(t, "10.0.100.1", config.Gateway)
+		assert.Equal(t, "192.0.2.1", config.Gateway)
 		assert.Len(t, config.DNS, 2)
 		require.NotNil(t, config.DHCPPool)
-		assert.Equal(t, "10.0.100.0/24", config.DHCPPool.Network)
+		assert.Equal(t, "192.0.2.0/24", config.DHCPPool.Network)
 	})
 
 	t.Run("Verify admitted config content includes zone", func(t *testing.T) {
@@ -126,7 +126,7 @@ func TestCustomizer_EmbedDeviceProfileNetworkConfig(t *testing.T) {
 
 		assert.Equal(t, uint16(200), config.VLAN)
 		assert.Equal(t, "control-plane", config.Zone)
-		assert.Equal(t, "10.0.200.50/24", config.StaticIP)
+		assert.Equal(t, "198.51.100.50/24", config.StaticIP)
 	})
 
 	t.Run("Verify network env file contains TP_NETWORK_ZONE", func(t *testing.T) {
@@ -171,7 +171,7 @@ func TestCustomizer_EmbedDeviceProfileNetworkConfig(t *testing.T) {
 		content, err := os.ReadFile(dnsmasqPath)
 		require.NoError(t, err)
 
-		assert.Contains(t, string(content), "dhcp-range=10.0.100.10,10.0.100.250,3600")
+		assert.Contains(t, string(content), "dhcp-range=192.0.2.10,192.0.2.250,3600")
 	})
 
 	t.Run("Nil profile does not error", func(t *testing.T) {
@@ -194,7 +194,7 @@ func TestCustomizer_EmbedDeviceProfile_ProfileLevelZoneFallback(t *testing.T) {
 		Networks: map[string]*entities.NetworkPhaseConfig{
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     210,
-				StaticIP: "10.0.210.5/24",
+				StaticIP: "198.51.100.5/24",
 				// Zone intentionally empty — should fall back to profile.Zone
 			},
 		},
@@ -310,9 +310,9 @@ func TestCustomizer_EmbedNetworkPhaseConfig(t *testing.T) {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:     100,
 				Zone:     "provisioning",
-				StaticIP: "10.0.100.10/24",
-				Gateway:  "10.0.100.1",
-				DNS:      []string{"10.0.100.2"},
+				StaticIP: "192.0.2.10/24",
+				Gateway:  "192.0.2.1",
+				DNS:      []string{"192.0.2.2"},
 			},
 		},
 	}
@@ -355,7 +355,7 @@ func TestCustomizer_EmbedNetworkPhaseConfig(t *testing.T) {
 
 		assert.Equal(t, uint16(100), config.VLAN)
 		assert.Equal(t, "provisioning", config.Zone)
-		assert.Equal(t, "10.0.100.10/24", config.StaticIP)
+		assert.Equal(t, "192.0.2.10/24", config.StaticIP)
 	})
 
 	t.Run("Nil config does not error", func(t *testing.T) {
@@ -384,9 +384,9 @@ func TestCustomizer_EmbedSystemdNetworkdConfig(t *testing.T) {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     200,
 				Zone:     "control-plane",
-				StaticIP: "10.0.200.50/24",
-				Gateway:  "10.0.200.1",
-				DNS:      []string{"10.0.200.2"},
+				StaticIP: "198.51.100.50/24",
+				Gateway:  "198.51.100.1",
+				DNS:      []string{"198.51.100.2"},
 			},
 		},
 	}
@@ -422,9 +422,9 @@ func TestCustomizer_EmbedSystemdNetworkdConfig(t *testing.T) {
 		assert.Contains(t, string(content), "# trusted-platform-zone: control-plane")
 		assert.Contains(t, string(content), "[Match]")
 		assert.Contains(t, string(content), "Name=eth0")
-		assert.Contains(t, string(content), "Address=10.0.200.50/24")
-		assert.Contains(t, string(content), "Gateway=10.0.200.1")
-		assert.Contains(t, string(content), "DNS=10.0.200.2")
+		assert.Contains(t, string(content), "Address=198.51.100.50/24")
+		assert.Contains(t, string(content), "Gateway=198.51.100.1")
+		assert.Contains(t, string(content), "DNS=198.51.100.2")
 		assert.Contains(t, string(content), "Id=200")
 	})
 
@@ -445,13 +445,13 @@ func TestCustomizer_EmbedDnsmasqConfig(t *testing.T) {
 				VLAN: 100,
 				Zone: "provisioning",
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "10.0.100.0/24",
-					RangeStart: "10.0.100.10",
-					RangeEnd:   "10.0.100.250",
+					Network:    "192.0.2.0/24",
+					RangeStart: "192.0.2.10",
+					RangeEnd:   "192.0.2.250",
 					LeaseTime:  3600,
 				},
-				Gateway: "10.0.100.1",
-				DNS:     []string{"10.0.100.2", "10.0.100.3"},
+				Gateway: "192.0.2.1",
+				DNS:     []string{"192.0.2.2", "192.0.2.3"},
 			},
 		},
 	}
@@ -486,15 +486,15 @@ func TestCustomizer_EmbedDnsmasqConfig(t *testing.T) {
 
 		contentStr := string(content)
 		assert.Contains(t, contentStr, "interface=eth0")
-		assert.Contains(t, contentStr, "dhcp-range=10.0.100.10,10.0.100.250,3600")
-		assert.Contains(t, contentStr, "dhcp-option=option:router,10.0.100.1")
-		assert.Contains(t, contentStr, "dhcp-option=option:dns-server,10.0.100.2")
+		assert.Contains(t, contentStr, "dhcp-range=192.0.2.10,192.0.2.250,3600")
+		assert.Contains(t, contentStr, "dhcp-option=option:router,192.0.2.1")
+		assert.Contains(t, contentStr, "dhcp-option=option:dns-server,192.0.2.2")
 	})
 
 	t.Run("Config without DHCP pool does not create file", func(t *testing.T) {
 		configNoDHCP := &entities.NetworkPhaseConfig{
 			VLAN:    200,
-			Gateway: "10.0.200.1",
+			Gateway: "198.51.100.1",
 		}
 		err := customizer.embedDnsmasqConfig(writer, configNoDHCP, "admitted")
 		require.NoError(t, err)
@@ -599,27 +599,27 @@ func TestCustomizer_MultiPhaseNetworkConfig(t *testing.T) {
 				Zone: "provisioning",
 				DHCP: true,
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "10.0.100.0/24",
-					RangeStart: "10.0.100.10",
-					RangeEnd:   "10.0.100.250",
+					Network:    "192.0.2.0/24",
+					RangeStart: "192.0.2.10",
+					RangeEnd:   "192.0.2.250",
 					LeaseTime:  3600,
 				},
-				Gateway: "10.0.100.1",
-				DNS:     []string{"10.0.100.2"},
+				Gateway: "192.0.2.1",
+				DNS:     []string{"192.0.2.2"},
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     200,
 				Zone:     "control-plane",
-				StaticIP: "10.0.200.50/24",
-				Gateway:  "10.0.200.1",
-				DNS:      []string{"10.0.200.2", "10.0.200.3"},
+				StaticIP: "198.51.100.50/24",
+				Gateway:  "198.51.100.1",
+				DNS:      []string{"198.51.100.2", "198.51.100.3"},
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN:    300,
 				Zone:    "quarantine",
 				DHCP:    true,
-				Gateway: "10.0.300.1",
-				DNS:     []string{"10.0.300.2"},
+				Gateway: "203.0.113.1",
+				DNS:     []string{"203.0.113.2"},
 			},
 		},
 	}
@@ -673,8 +673,8 @@ func TestCustomizer_PartialProfileConfig(t *testing.T) {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:    100,
 				Zone:    "provisioning",
-				Gateway: "10.0.100.1",
-				DNS:     []string{"10.0.100.2"},
+				Gateway: "192.0.2.1",
+				DNS:     []string{"192.0.2.2"},
 			},
 		},
 		// No admitted or quarantine networks

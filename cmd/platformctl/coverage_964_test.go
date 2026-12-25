@@ -172,9 +172,9 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"CA.GetCRL", func() error { return cov964Err(s.ca.GetCRL()) }},
 		{"CA.GetCABundle", func() error { return cov964Err(s.ca.GetCABundle()) }},
 		// Cluster.
-		{"Cluster.Bootstrap", func() error { return cov964Err(s.cluster.Bootstrap("c", "n", "0.0.0.0", 7000, "10.0.0.1", 7000)) }},
+		{"Cluster.Bootstrap", func() error { return cov964Err(s.cluster.Bootstrap("c", "n", "0.0.0.0", 7000, "192.0.2.1", 7000)) }},
 		{"Cluster.Join", func() error {
-			return cov964Err(s.cluster.Join("n", "0.0.0.0", 7000, "10.0.0.2", 7000, []string{"10.0.0.1:7000"}))
+			return cov964Err(s.cluster.Join("n", "0.0.0.0", 7000, "192.0.2.2", 7000, []string{"192.0.2.1:7000"}))
 		}},
 		{"Cluster.Leave", func() error { return cov964Err(s.cluster.Leave("n", false)) }},
 		{"Cluster.GetStatus", func() error { return cov964Err(s.cluster.GetStatus()) }},
@@ -205,9 +205,6 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"Daemon.GetStatus", func() error { return cov964Err(s.daemon.GetStatus()) }},
 		{"Daemon.GetHealth", func() error { return cov964Err(s.daemon.GetHealth(true)) }},
 		{"Daemon.ListServices", func() error { _, err := s.daemon.ListServices(); return err }},
-		{"Daemon.StartService", func() error { return s.daemon.StartService("tpm") }},
-		{"Daemon.StopService", func() error { return s.daemon.StopService("tpm") }},
-		{"Daemon.RestartService", func() error { return s.daemon.RestartService("tpm") }},
 		{"Daemon.GetServiceStatus", func() error { return cov964Err(s.daemon.GetServiceStatus("tpm")) }},
 		// Device.
 		{"Device.CreateDevice", func() error {
@@ -242,24 +239,24 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"DNS.GetZone", func() error { return cov964Err(s.dns.GetZone("example.")) }},
 		{"DNS.DeleteZone", func() error { return cov964Err(s.dns.DeleteZone("example.")) }},
 		{"DNS.ListZones", func() error { return cov964Err(s.dns.ListZones(true, false)) }},
-		{"DNS.AddRecord", func() error { return cov964Err(s.dns.AddRecord("example.", "www", "A", "10.0.0.1", 300)) }},
+		{"DNS.AddRecord", func() error { return cov964Err(s.dns.AddRecord("example.", "www", "A", "192.0.2.1", 300)) }},
 		{"DNS.DeleteRecord", func() error { return cov964Err(s.dns.DeleteRecord("example.", "A", "www")) }},
 		{"DNS.ListRecords", func() error { return cov964Err(s.dns.ListRecords("example.", "A")) }},
 		{"DNS.Resolve", func() error { return cov964Err(s.dns.Resolve("www.example.", "A")) }},
 		{"DNS.GetDNSSECStatus", func() error { return cov964Err(s.dns.GetDNSSECStatus("example.")) }},
 		{"DNS.SignZone", func() error { return cov964Err(s.dns.SignZone("example.")) }},
-		{"DNS.Register", func() error { return cov964Err(s.dns.Register("www.example.", "10.0.0.1")) }},
+		{"DNS.Register", func() error { return cov964Err(s.dns.Register("www.example.", "192.0.2.1")) }},
 		// Gateway.
 		{"Gateway.GetGatewayStatus", func() error { return cov964Err(s.gateway.GetGatewayStatus()) }},
 		{"Gateway.SetGatewayMode", func() error { return cov964Err(s.gateway.SetGatewayMode(1)) }},
 		{"Gateway.GetBGPStatus", func() error { return cov964Err(s.gateway.GetBGPStatus()) }},
 		{"Gateway.ListBGPPeers", func() error { return cov964Err(s.gateway.ListBGPPeers()) }},
-		{"Gateway.AnnouncePrefix", func() error { return cov964Err(s.gateway.AnnouncePrefix("10.0.0.0/24", "10.0.0.1")) }},
-		{"Gateway.WithdrawPrefix", func() error { return cov964Err(s.gateway.WithdrawPrefix("10.0.0.0/24")) }},
+		{"Gateway.AnnouncePrefix", func() error { return cov964Err(s.gateway.AnnouncePrefix("192.0.2.0/24", "192.0.2.1")) }},
+		{"Gateway.WithdrawPrefix", func() error { return cov964Err(s.gateway.WithdrawPrefix("192.0.2.0/24")) }},
 		{"Gateway.ListAnnouncedPrefixes", func() error { return cov964Err(s.gateway.ListAnnouncedPrefixes()) }},
 		{"Gateway.ListIPAMPools", func() error { return cov964Err(s.gateway.ListIPAMPools()) }},
 		{"Gateway.AllocateIP", func() error { return cov964Err(s.gateway.AllocateIP("pool", "dev", "host")) }},
-		{"Gateway.ReleaseIP", func() error { return cov964Err(s.gateway.ReleaseIP("10.0.0.5")) }},
+		{"Gateway.ReleaseIP", func() error { return cov964Err(s.gateway.ReleaseIP("192.0.2.5")) }},
 		{"Gateway.ListAllocations", func() error { return cov964Err(s.gateway.ListAllocations("pool")) }},
 		// IAM.
 		{"IAM.CreateUser", func() error { return cov964Err(s.iam.CreateUser("t", "a@example.com", "A", nil, nil)) }},
@@ -288,6 +285,12 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"IDevID.InstallIDevIDCertificate", func() error { return cov964Err(s.idevid.InstallIDevIDCertificate([]byte("pem"))) }},
 		{"IDevID.GetIDevIDCertificate", func() error { return cov964Err(s.idevid.GetIDevIDCertificate()) }},
 		{"IDevID.GetDeviceAttributes", func() error { return cov964Err(s.idevid.GetDeviceAttributes()) }},
+		{"IDevID.CreateIAKCSR", func() error { return cov964Err(s.idevid.CreateIAKCSR("cn")) }},
+		{"IDevID.InstallIAKCertificate", func() error { return cov964Err(s.idevid.InstallIAKCertificate([]byte("pem"))) }},
+		{"IDevID.DeleteIAKCertificate", func() error { return cov964Err(s.idevid.DeleteIAKCertificate()) }},
+		{"IDevID.CreateLDevID", func() error { return cov964Err(s.idevid.CreateLDevID("cn")) }},
+		{"IDevID.FlushTransientContexts", func() error { return cov964Err(s.idevid.FlushTransientContexts()) }},
+		{"IDevID.ActivateCredential", func() error { return cov964Err(s.idevid.ActivateCredential([]byte("b"), []byte("s"))) }},
 		// KMS.
 		{"KMS.GenerateKey", func() error { return cov964Err(s.kms.GenerateKey("rsa_2048", "k", "d", 2048)) }},
 		{"KMS.GetKey", func() error { return cov964Err(s.kms.GetKey("k1")) }},
@@ -311,7 +314,7 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"Overlay.DeleteVNI", func() error { return cov964Err(s.overlay.DeleteVNI(100)) }},
 		{"Overlay.ListVNIs", func() error { return cov964Err(s.overlay.ListVNIs()) }},
 		{"Overlay.ListTunnels", func() error { return cov964Err(s.overlay.ListTunnels(100)) }},
-		{"Overlay.GetTunnelStats", func() error { return cov964Err(s.overlay.GetTunnelStats("10.0.0.2", 100)) }},
+		{"Overlay.GetTunnelStats", func() error { return cov964Err(s.overlay.GetTunnelStats("192.0.2.2", 100)) }},
 		{"Overlay.ListRemoteMACs", func() error { return cov964Err(s.overlay.ListRemoteMACs(100)) }},
 		{"Overlay.ForgetMAC", func() error { return cov964Err(s.overlay.ForgetMAC("aa:bb:cc:dd:ee:ff", 100)) }},
 		{"Overlay.GetOverlayStatus", func() error { return cov964Err(s.overlay.GetOverlayStatus()) }},
@@ -646,9 +649,6 @@ func TestCov964_BadInputIsRefusedBeforeTheCall(t *testing.T) {
 		{"KMS.Verify data", func() error { return cov964Err(s.kms.Verify("k", "!!", "aGk=", "sha256")) }, field("data")},
 		{"KMS.Verify signature", func() error { return cov964Err(s.kms.Verify("k", "aGk=", "!!", "sha256")) }, field("signature")},
 		{"KMS.Verify hash", func() error { return cov964Err(s.kms.Verify("k", "aGk=", "aGk=", "md4")) }, field("hashAlgorithm")},
-		{"Daemon.StartService", func() error { return s.daemon.StartService("bogus") }, isService},
-		{"Daemon.StopService", func() error { return s.daemon.StopService("bogus") }, isService},
-		{"Daemon.RestartService", func() error { return s.daemon.RestartService("bogus") }, isService},
 		{"Daemon.GetServiceStatus", func() error { return cov964Err(s.daemon.GetServiceStatus("bogus")) }, isService},
 		{"DNS.AddRecord type", func() error { return cov964Err(s.dns.AddRecord("z.", "w", "ZZZ", "v", 1)) }, isRecord},
 		{"DNS.AddRecord unspecified", func() error {
@@ -1502,18 +1502,6 @@ func (f *cov964DaemonServer) ListServices(_ context.Context, r *platformv1.ListS
 	f.got = r
 	return &platformv1.ListServicesResponse{Services: []*platformv1.ServiceInfo{f.service}}, nil
 }
-func (f *cov964DaemonServer) StartService(_ context.Context, r *platformv1.StartServiceRequest) (*platformv1.StartServiceResponse, error) {
-	f.got = r
-	return &platformv1.StartServiceResponse{}, nil
-}
-func (f *cov964DaemonServer) StopService(_ context.Context, r *platformv1.StopServiceRequest) (*platformv1.StopServiceResponse, error) {
-	f.got = r
-	return &platformv1.StopServiceResponse{}, nil
-}
-func (f *cov964DaemonServer) RestartService(_ context.Context, r *platformv1.RestartServiceRequest) (*platformv1.RestartServiceResponse, error) {
-	f.got = r
-	return &platformv1.RestartServiceResponse{}, nil
-}
 func (f *cov964DaemonServer) GetServiceStatus(_ context.Context, r *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error) {
 	f.got = r
 	if r.GetService() == platformv1.ServiceType_SERVICE_TYPE_TPM {
@@ -1620,29 +1608,4 @@ func TestCov964_DaemonMapsTheAnswer(t *testing.T) {
 		}
 		cov964SameMap(t, got, map[string]interface{}{"type": "unspecified", "status": "unknown"})
 	})
-}
-
-// Start, stop and restart name the service the caller asked for.
-func TestCov964_DaemonServiceControlNamesTheService(t *testing.T) {
-	b, fake := cov964DaemonOver(t)
-	tpm := platformv1.ServiceType_SERVICE_TYPE_TPM
-	tests := []struct {
-		name string
-		call func(string) error
-		want proto.Message
-	}{
-		{"StartService", b.StartService, &platformv1.StartServiceRequest{Service: tpm}},
-		{"StopService", b.StopService, &platformv1.StopServiceRequest{Service: tpm}},
-		{"RestartService", b.RestartService, &platformv1.RestartServiceRequest{Service: tpm}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.call("tpm"); err != nil {
-				t.Fatal(err)
-			}
-			if !proto.Equal(fake.got, tc.want) {
-				t.Fatalf("request = %v, want %v", fake.got, tc.want)
-			}
-		})
-	}
 }

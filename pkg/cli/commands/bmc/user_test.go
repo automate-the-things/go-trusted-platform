@@ -27,7 +27,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
 )
@@ -55,7 +54,7 @@ func (f *fakeUserManager) ListUsers(context.Context) ([]bmc.User, error) {
 	return f.users, f.listErr
 }
 
-func (f *fakeUserManager) CreateUser(_ context.Context, u bmc.User, pw *memguard.MemoryEnclave) error {
+func (f *fakeUserManager) CreateUser(_ context.Context, u bmc.User, pw bmc.Secret) error {
 	if f.createErr != nil {
 		return f.createErr
 	}
@@ -64,7 +63,7 @@ func (f *fakeUserManager) CreateUser(_ context.Context, u bmc.User, pw *memguard
 	return nil
 }
 
-func (f *fakeUserManager) SetUserPassword(_ context.Context, slot uint8, pw *memguard.MemoryEnclave) error {
+func (f *fakeUserManager) SetUserPassword(_ context.Context, slot uint8, pw bmc.Secret) error {
 	if f.passwordErr != nil {
 		return f.passwordErr
 	}

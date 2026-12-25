@@ -27,7 +27,7 @@ import (
 func TestLease_NilMAC(t *testing.T) {
 	t.Run("clone handles nil MAC", func(t *testing.T) {
 		l := &Lease{
-			IP:        netip.MustParseAddr("192.168.1.100"),
+			IP:        netip.MustParseAddr("192.0.2.100"),
 			State:     LeaseStateActive,
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
@@ -69,7 +69,7 @@ func TestDHCPOptions_NilSlices(t *testing.T) {
 	t.Run("clone handles nil DNS slice", func(t *testing.T) {
 		opts := &DHCPOptions{
 			SubnetMask: net.CIDRMask(24, 32),
-			Router:     netip.MustParseAddr("192.168.1.1"),
+			Router:     netip.MustParseAddr("192.0.2.1"),
 			LeaseTime:  time.Hour,
 		}
 
@@ -81,7 +81,7 @@ func TestDHCPOptions_NilSlices(t *testing.T) {
 	t.Run("clone handles nil NTP servers slice", func(t *testing.T) {
 		opts := &DHCPOptions{
 			SubnetMask: net.CIDRMask(24, 32),
-			Router:     netip.MustParseAddr("192.168.1.1"),
+			Router:     netip.MustParseAddr("192.0.2.1"),
 			DNS:        []netip.Addr{netip.MustParseAddr("8.8.8.8")},
 			LeaseTime:  time.Hour,
 		}
@@ -93,7 +93,7 @@ func TestDHCPOptions_NilSlices(t *testing.T) {
 
 	t.Run("clone handles nil subnet mask", func(t *testing.T) {
 		opts := &DHCPOptions{
-			Router:    netip.MustParseAddr("192.168.1.1"),
+			Router:    netip.MustParseAddr("192.0.2.1"),
 			LeaseTime: time.Hour,
 		}
 
@@ -105,7 +105,7 @@ func TestDHCPOptions_NilSlices(t *testing.T) {
 	t.Run("clone handles nil next server", func(t *testing.T) {
 		opts := &DHCPOptions{
 			SubnetMask: net.CIDRMask(24, 32),
-			Router:     netip.MustParseAddr("192.168.1.1"),
+			Router:     netip.MustParseAddr("192.0.2.1"),
 			LeaseTime:  time.Hour,
 		}
 
@@ -124,12 +124,12 @@ func TestServerConfig_NilMaps(t *testing.T) {
 			Interfaces: []InterfaceConfig{
 				{
 					Name:    "eth0",
-					Address: netip.MustParseAddr("192.168.1.1"),
+					Address: netip.MustParseAddr("192.0.2.1"),
 					PoolID:  "pool-1",
 				},
 				{
 					Name:    "eth1",
-					Address: netip.MustParseAddr("10.0.0.1"),
+					Address: netip.MustParseAddr("198.51.100.1"),
 					PoolID:  "pool-2",
 				},
 			},
@@ -149,7 +149,7 @@ func TestServerConfig_NilMaps(t *testing.T) {
 func TestPXEOptions_NilMap(t *testing.T) {
 	t.Run("clone handles nil architecture filters", func(t *testing.T) {
 		opts := &PXEOptions{
-			NextServer:   net.ParseIP("192.168.1.10"),
+			NextServer:   net.ParseIP("192.0.2.10"),
 			BootFileName: "/pxelinux.0",
 		}
 
@@ -165,11 +165,11 @@ func TestInterfaceConfig_FullOptions(t *testing.T) {
 		cfg := &InterfaceConfig{
 			Name:    "eth0",
 			Network: NetworkPublic,
-			Address: netip.MustParseAddr("192.168.1.1"),
+			Address: netip.MustParseAddr("192.0.2.1"),
 			PoolID:  "pool-1",
 			Options: DHCPOptions{
 				SubnetMask:   net.CIDRMask(24, 32),
-				Router:       netip.MustParseAddr("192.168.1.1"),
+				Router:       netip.MustParseAddr("192.0.2.1"),
 				DNS:          []netip.Addr{netip.MustParseAddr("8.8.8.8")},
 				DomainName:   "example.com",
 				LeaseTime:    time.Hour,
@@ -178,7 +178,7 @@ func TestInterfaceConfig_FullOptions(t *testing.T) {
 				NTPServers:   []netip.Addr{netip.MustParseAddr("129.6.15.28")},
 				MTU:          1500,
 				Hostname:     "server1",
-				NextServer:   net.ParseIP("192.168.1.10"),
+				NextServer:   net.ParseIP("192.0.2.10"),
 				BootFileName: "/pxelinux.0",
 			},
 		}

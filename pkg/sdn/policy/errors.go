@@ -51,6 +51,14 @@ var (
 	// ErrInvalidCertificate is returned when a certificate is invalid or cannot be parsed.
 	ErrInvalidCertificate = errors.New("invalid certificate")
 
+	// ErrPortDeciderRequired is returned when a port decision is asked of a
+	// component built without a PortDecider: the port is refused (#2612).
+	ErrPortDeciderRequired = errors.New("port decider is required")
+
+	// ErrPortRefused is returned when the port policy refuses a port for a
+	// reason the caller has no typed error for.
+	ErrPortRefused = errors.New("port refused by policy")
+
 	// ErrCertificateExpired is returned when a certificate has expired.
 	ErrCertificateExpired = errors.New("certificate expired")
 

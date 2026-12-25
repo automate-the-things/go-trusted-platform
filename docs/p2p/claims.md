@@ -52,7 +52,7 @@ checkpoint.
 |---|---|
 | Network ID | In the envelope header ([contract.md](contract.md)) |
 | Tenant | The tenant reference |
-| Device identifier | A digest of the device's endorsement public key, keyed by the tenant's claim key (open decision D6). Never a serial number or MAC address |
+| Device identifier | A digest of the device's endorsement public key, keyed by the tenant's claim key. Never a serial number or MAC address |
 | Profile | The profile and template the device receives |
 | Expiry | When a pending claim lapses; a governed maximum |
 | Signer | The tenant's go-xkms claim key, under the tenant CA |

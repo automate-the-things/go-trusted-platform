@@ -40,15 +40,15 @@ func TestIPAMPlugin_HandleRelease_ConcurrentReleases(t *testing.T) {
 	err := allocator.CreatePool(ctx, &ipam.Pool{
 		ID:                   poolID,
 		Name:                 "test-pool",
-		CIDR:                 netip.MustParsePrefix("192.168.0.0/16"),
-		Gateway:              netip.MustParseAddr("192.168.1.1"),
+		CIDR:                 netip.MustParsePrefix("192.0.2.0/24"),
+		Gateway:              netip.MustParseAddr("192.0.2.1"),
 		DefaultLeaseDuration: 24 * time.Hour,
 	})
 	require.NoError(t, err)
 
 	opts := DHCPOptions{
-		SubnetMask: net.CIDRMask(16, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		SubnetMask: net.CIDRMask(24, 32),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -67,7 +67,7 @@ func TestIPAMPlugin_HandleRelease_ConcurrentReleases(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
@@ -123,7 +123,7 @@ func TestIPAMPlugin_HandleRelease_ConcurrentReleases(t *testing.T) {
 				dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 			)
 			discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-			discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+			discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 			offerResult, _ := handler(discoverReq, discoverResp)
 			if offerResult != nil {
@@ -179,7 +179,7 @@ func TestCoreDHCPServer_ReleaseLease_ConcurrentOperations(t *testing.T) {
 			require.NoError(t, err)
 
 			mac, _ := net.ParseMAC("00:11:22:33:EE:01")
-			ip := netip.MustParseAddr("192.168.1.100")
+			ip := netip.MustParseAddr("192.0.2.100")
 
 			// Add a lease
 			lease := &Lease{
@@ -228,7 +228,7 @@ func TestCoreDHCPServer_ReleaseLease_ConcurrentOperations(t *testing.T) {
 		require.NoError(t, err)
 
 		mac, _ := net.ParseMAC("00:11:22:33:BB:02")
-		ip := netip.MustParseAddr("192.168.1.101")
+		ip := netip.MustParseAddr("192.0.2.101")
 
 		// Add a lease
 		lease := &Lease{

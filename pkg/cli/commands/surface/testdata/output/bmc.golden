@@ -1,0 +1,158 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/bmc.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print []pkg/cli/commands/bmc.sensorReading
+print []sdk/go/services/bmc.User
+print pkg/cli/commands/bmc.bootDeviceResponse
+print pkg/cli/commands/bmc.certReplaceResponse
+print pkg/cli/commands/bmc.enrollJSONOutput
+print pkg/cli/commands/bmc.macResponse
+print pkg/cli/commands/bmc.mediaActionResponse
+print pkg/cli/commands/bmc.mediaStatusResponse
+print pkg/cli/commands/bmc.powerActionResponse
+print pkg/cli/commands/bmc.powerStatusResponse
+print pkg/cli/commands/bmc.provisionResponse
+print pkg/cli/commands/bmc.sensorsResponse
+print pkg/cli/commands/bmc.systemInfoResponse
+print pkg/cli/commands/bmc.userActionResponse
+print sdk/go/services/bmc.CertificateInfo
+print sdk/go/services/bmc.RestoreResult
+
+result []pkg/cli/commands/bmc.sensorReading: array of pkg/cli/commands/bmc.sensorReading
+result []sdk/go/services/bmc.User: array of sdk/go/services/bmc.User
+result pkg/cli/commands/bmc.bootDeviceResponse: pkg/cli/commands/bmc.bootDeviceResponse
+result pkg/cli/commands/bmc.certReplaceResponse: pkg/cli/commands/bmc.certReplaceResponse
+result pkg/cli/commands/bmc.enrollJSONOutput: pkg/cli/commands/bmc.enrollJSONOutput
+result pkg/cli/commands/bmc.macResponse: pkg/cli/commands/bmc.macResponse
+result pkg/cli/commands/bmc.mediaActionResponse: pkg/cli/commands/bmc.mediaActionResponse
+result pkg/cli/commands/bmc.mediaStatusResponse: pkg/cli/commands/bmc.mediaStatusResponse
+result pkg/cli/commands/bmc.powerActionResponse: pkg/cli/commands/bmc.powerActionResponse
+result pkg/cli/commands/bmc.powerStatusResponse: pkg/cli/commands/bmc.powerStatusResponse
+result pkg/cli/commands/bmc.provisionResponse: pkg/cli/commands/bmc.provisionResponse
+result pkg/cli/commands/bmc.sensorsResponse: pkg/cli/commands/bmc.sensorsResponse
+result pkg/cli/commands/bmc.systemInfoResponse: pkg/cli/commands/bmc.systemInfoResponse
+result pkg/cli/commands/bmc.userActionResponse: pkg/cli/commands/bmc.userActionResponse
+result sdk/go/services/bmc.CertificateInfo: sdk/go/services/bmc.CertificateInfo
+result sdk/go/services/bmc.RestoreResult: sdk/go/services/bmc.RestoreResult
+
+type pkg/cli/commands/bmc.bootDeviceResponse
+  profile_id string
+  device string
+  persistent bool
+
+type pkg/cli/commands/bmc.certReplaceResponse
+  profile_id string
+  status string
+  message string omitempty
+
+type pkg/cli/commands/bmc.enrollJSONOutput
+  device_id number string
+  endpoint string
+  hostname string
+  dns_name string omitempty
+  pin_spki_sha256 string
+  factory_cert_pem string omitempty
+  factory_cert_meta sdk/go/services/bmc.FactoryCertMeta
+  new_cert_pem string omitempty
+  ca_cert_pem string omitempty
+  steps array of sdk/go/services/bmc.EnrollStep
+  backup_dir string omitempty
+
+type pkg/cli/commands/bmc.macResponse
+  host string
+  macs array of string
+
+type pkg/cli/commands/bmc.mediaActionResponse
+  profile_id string
+  action string
+  status string
+  iso_url string omitempty
+
+type pkg/cli/commands/bmc.mediaStatusResponse
+  profile_id string
+  mounted bool
+  iso_url string omitempty
+
+type pkg/cli/commands/bmc.powerActionResponse
+  profile_id string
+  action string
+  status string
+
+type pkg/cli/commands/bmc.powerStatusResponse
+  profile_id string
+  power_state string
+
+type pkg/cli/commands/bmc.provisionResponse
+  profile_id string
+  status string
+  message string omitempty
+
+type pkg/cli/commands/bmc.sensorReading
+  name string
+  value number
+  units string
+  status string
+
+type pkg/cli/commands/bmc.sensorsResponse
+  profile_id string
+  sensors array of pkg/cli/commands/bmc.sensorReading
+
+type pkg/cli/commands/bmc.systemInfoResponse
+  profile_id string
+  manufacturer string
+  model string
+  serial_number string
+  bios_version string
+  bmc_version string
+  power_state string
+  health string
+
+type pkg/cli/commands/bmc.userActionResponse
+  profile_id string
+  action string
+  username string omitempty
+  slot number omitempty
+  status string
+  message string omitempty
+
+type sdk/go/services/bmc.CertificateInfo
+  subject string
+  issuer string
+  serial_number string
+  not_before string(time)
+  not_after string(time)
+  days_remaining number
+  subject_alternative_names array of string omitempty
+  fingerprint string
+
+type sdk/go/services/bmc.EnrollStep
+  name string
+  ok bool
+  detail string omitempty
+
+type sdk/go/services/bmc.FactoryCertMeta
+  subject string
+  issuer string
+  serial_number string
+  not_before string(time)
+  not_after string(time)
+  spki_sha256 string
+  sha256 string
+  captured_at string(time)
+
+type sdk/go/services/bmc.RestoreResult
+  device_id number string
+  endpoint string
+  hostname string
+  new_cert_meta sdk/go/services/bmc.FactoryCertMeta
+  new_cert_pem string omitempty
+  steps array of sdk/go/services/bmc.EnrollStep
+
+type sdk/go/services/bmc.User
+  slot number
+  username string
+  enabled bool
+  privilege string
+  channel number

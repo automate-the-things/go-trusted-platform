@@ -74,6 +74,7 @@ type PXEPlugin struct {
 	bootFileName string
 	tftpRoot     string
 	archFilters  map[uint16]string
+	ipxeScript   string
 	logger       *slog.Logger
 	mu           sync.RWMutex
 	closed       atomic.Bool
@@ -94,6 +95,21 @@ func WithTFTPRoot(root string) PXEPluginOption {
 	return func(p *PXEPlugin) {
 		p.tftpRoot = root
 	}
+}
+
+// WithIPXEScript gives a client already running iPXE (user class "iPXE")
+// the script URL as its boot file instead of the TFTP firmware, which it
+// would otherwise load again and loop on.
+func WithIPXEScript(url string) PXEPluginOption {
+	return func(p *PXEPlugin) {
+		p.ipxeScript = url
+	}
+}
+
+// isIPXEClient reports a request from iPXE itself: it sends user class
+// (option 77) "iPXE".
+func isIPXEClient(req *dhcpv4.DHCPv4) bool {
+	return string(req.Options.Get(dhcpv4.OptionUserClassInformation)) == "iPXE"
 }
 
 // WithArchitectureFilters sets architecture-specific boot files.
@@ -148,6 +164,9 @@ func (p *PXEPlugin) Handler4() handler.Handler4 {
 
 		// Determine boot file based on architecture
 		bootFile := p.getBootFileForArch(arch)
+		if p.ipxeScript != "" && isIPXEClient(req) {
+			bootFile = p.ipxeScript
+		}
 
 		// Add PXE options to response
 		p.mu.RLock()

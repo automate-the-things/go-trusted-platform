@@ -30,7 +30,7 @@ hostname: cp-01
 network:
   role: compute
   ip-forward: false
-  platform-vrf: {address: 10.4.144.20/32}
+  platform-vrf: {address: 198.18.144.20/32}
   bridges:
     - name: br-fabric
       type: ovs
@@ -41,14 +41,14 @@ network:
       mode: balance-tcp
       interfaces: [eth6, eth7]
       vlans:
-        - {zone: fabric, ipv4-address: 10.4.1.20/24, auto-start: true}
+        - {zone: fabric, ipv4-address: 198.18.1.20/24, auto-start: true}
 sdn:
   enabled: true
   environment: {id: 4, ula: fd12:3456:789a::/48}
   ovs: {socket: /var/run/openvswitch/db.sock, bridge: br-fabric}
 proxy:
   pools:
-    - {id: web, backends: [{url: "https://10.4.1.30:8443"}]}
+    - {id: web, backends: [{url: "https://198.18.1.30:8443"}]}
   routes:
     - id: web
       path-prefix: /
@@ -128,4 +128,29 @@ func TestCheckPlatformConfigViper(t *testing.T) {
 
 	err = CheckPlatformConfigViper(platformViper(t, strictRolesProxy))
 	assert.Equal(t, []string{"proxy.routes[0].auth.required-roles"}, unknownPaths(t, err))
+}
+
+// TestCheckPlatformConfig_RetiredCAKey: certificate-authority.platform-ca
+// was never read (the issuing CA is selected-ca), so both loader paths
+// refuse it by name, the YAML path with its line, and leave the section's
+// other keys alone.
+func TestCheckPlatformConfig_RetiredCAKey(t *testing.T) {
+	const retired = "hostname: cp-01\ncertificate-authority:\n  require-password: false\n  platform-ca: 1\n"
+	const current = "hostname: cp-01\ncertificate-authority:\n  require-password: false\n  selected-ca: 1\n"
+
+	t.Run("yaml", func(t *testing.T) {
+		require.NoError(t, CheckPlatformConfigYAML([]byte(current)))
+		err := CheckPlatformConfigYAML([]byte(retired))
+		assert.Equal(t, []string{"certificate-authority.platform-ca"}, unknownPaths(t, err))
+		var target *config.ErrUnknownConfigKeys
+		require.True(t, errors.As(err, &target))
+		assert.Equal(t, "certificate-authority", target.Section)
+		assert.Equal(t, 4, target.Keys[0].Line)
+	})
+
+	t.Run("viper", func(t *testing.T) {
+		require.NoError(t, CheckPlatformConfigViper(platformViper(t, current)))
+		err := CheckPlatformConfigViper(platformViper(t, retired))
+		assert.Equal(t, []string{"certificate-authority.platform-ca"}, unknownPaths(t, err))
+	})
 }

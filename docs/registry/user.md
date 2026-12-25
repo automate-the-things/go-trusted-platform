@@ -1,181 +1,175 @@
 # Trusted Registry — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Task-oriented guide for operators and developers who publish and consume
-> images from the platform's attestation-gated registry. No package names, no
-> internal architecture — those are in [architecture.md](architecture.md) and
-> [engineering.md](engineering.md).
+> images from the platform's registry. How it is built is in
+> [architecture.md](architecture.md) and [engineering.md](engineering.md).
 
 ---
 
 ## What this is
 
-An OCI container registry where **the machine, not the account, is the
-credential.** A node can pull an image only if its TPM can prove what the node
-is running. There is no password to leak and no token to copy onto an untrusted
-laptop: if the host's measurements do not match the policy, the pull fails.
+A container image registry that runs inside `platformd`. You store images in it,
+sign them with a key the platform's key management holds, and pull them again
+with `platformctl` or with standard container tooling.
 
-On top of that, images can be stored encrypted, layer by layer, so an attacker
-who reaches the storage backend gets ciphertext.
+If the content of an image is confidential, encrypt it in the ocicrypt
+encrypted-layer format before you push it. The registry stores the encrypted
+layers as they are, holds no layer key and never decrypts.
 
 ---
 
-## Prerequisites
+## Before you start
 
-1. **A running `platformd` with the registry service enabled.** If it is
-   disabled, every registry call returns HTTP 503 with a "not configured"
-   message — that is the deliberate signal that the feature is off, not broken.
+1. **A running `platformd`.** The registry starts with it; there is no switch to
+   turn it on.
 2. **A `platformctl` context** pointing at that daemon. Check with
-   `platformctl context` and `platformctl status`.
-3. **For pulls from a real node: a provisioned TPM.** The node must have gone
-   through platform enrollment so it has an attestation key the registry will
-   accept.
-4. **Synchronised time.** Quotes expire and sessions expire; a node whose clock
-   has drifted will be refused with what looks like an attestation failure.
+   `platformctl context current`.
+3. **Permission.** You need `registry:read` to list, inspect and pull,
+   `registry:write` to push and `registry:delete` to delete. Over REST you need
+   the `admin` role as well.
+4. **A gRPC or Unix connection for push and pull.** Over REST and MCP
+   `platformctl` can list, inspect, delete and show the status only.
 
 ---
 
-## First run
-
-Confirm the registry is up and see the policy it is enforcing:
+## Check that the registry is up
 
 ```bash
-platformctl registry status --attestation --encryption
-```
-
-Read three things from that output before anything else:
-
-- **`require_attestation`** — if this is false you are talking to a development
-  registry, and none of the guarantees in this document apply.
-- **the golden PCR set** — the measurements a client must match.
-- **quote max age** — how stale a TPM quote may be.
-
-Then list what is already there:
-
-```bash
+platformctl registry status
 platformctl registry list
 ```
 
+The status shows the health, the version, the uptime and the number of images.
+
 ---
 
-## Publishing an image
+## Publish an image
 
-Plain push:
+`platformctl registry push` takes an image document: a JSON file with the
+manifest, the configuration and the layers, as `platformctl registry pull` writes
+it. To push an image from a build, use standard container tooling (below).
 
 ```bash
-platformctl registry push registry.example.com/apps/api:1.4.2 --input ./api-1.4.2.tar
+platformctl registry push registry.example.com/apps/api:1.4.2 --input ./api-1.4.2.json
 ```
 
-Push encrypted and signed — the form to use for anything that matters:
+### Sign it
+
+Create the signing key once. The registry uses `registry-default` when you name
+no key, and it never creates a key itself:
+
+```bash
+platformctl kms key generate registry-default --algorithm ecdsa-p256 --purpose sign
+```
+
+Then push with `--sign`:
 
 ```bash
 platformctl registry push registry.example.com/apps/api:1.4.2 \
-    --input ./api-1.4.2.tar \
-    --encrypt --key-id apps-api-dek \
+    --input ./api-1.4.2.json \
     --sign
 ```
 
-`--key-id` is required whenever `--encrypt` is given; there is no default key,
-deliberately, so that nothing is ever encrypted under a key you did not choose.
+To sign with another key, add `--signing-key-id <key>`. The key must be ECDSA
+P-256 or P-384.
 
-Pushing over an existing tag fails unless you pass `--overwrite`. Treat a
-failure here as the system doing its job: overwriting a published tag makes
-every deployment that referenced it unreproducible.
+### Replace a tag
+
+Pushing over an existing tag fails unless you pass `--overwrite`. Publish a new
+tag instead where you can: after an overwrite, a deployment that names the tag
+gets other content than before.
 
 ---
 
-## Consuming an image
+## Pull an image
 
 ```bash
 platformctl registry pull registry.example.com/apps/api:1.4.2 \
-    --decrypt --verify --output ./api.tar
+    --output-file ./api-1.4.2.json
 ```
 
-`--verify` checks the manifest signature. It is off by default; turn it on.
+Without `--output-file` the image document goes to standard output. An encrypted
+image comes back encrypted; whoever runs it needs the layer keys.
 
-Standard container tooling also works, because the registry serves the OCI
-distribution API:
+---
+
+## Use standard container tooling
+
+The registry serves the OCI distribution API on the platform's web address:
 
 ```bash
 docker pull registry.example.com/apps/api:1.4.2
+docker push registry.example.com/apps/api:1.4.2
 ```
 
-The attestation gate still applies — an unattested host's `docker pull` is
-refused the same as `platformctl registry pull` would be.
+A machine is admitted by its client certificate, when the platform's caller
+policy accepts it. An operator is admitted by a token with the `admin` role.
+Everyone else is refused.
 
 ---
 
-## Inspecting before you trust
+## Look at an image
 
 ```bash
-platformctl registry inspect registry.example.com/apps/api:1.4.2 --layers --signature --encryption
+platformctl registry inspect registry.example.com/apps/api:1.4.2 --layers
 ```
 
-This answers, in one command: what layers are in it, who signed it, and whether
-it is encrypted and under which key. `--raw` gives you the stored manifest
-document byte for byte if you need to compare digests yourself.
+An image the registry signed has annotations that start with
+`org.letstrust.registry.`: they name the signing key and the algorithm, and hold
+the signature. Show them with `--output json`.
 
 ---
 
-## Removing an image
-
-Always dry-run first:
+## Remove an image
 
 ```bash
-platformctl registry delete registry.example.com/apps/api:1.4.1 --dry-run
+platformctl registry delete registry.example.com/apps/api:1.4.1
 ```
 
-Then remove the tag but keep the manifest, so anything pinned by digest keeps
-working:
+The command asks you to confirm; `--force` skips the question. `--dry-run` prints
+what the command would act on and changes nothing.
 
-```bash
-platformctl registry delete registry.example.com/apps/api:1.4.1 --keep-untagged --force
-```
-
-Only drop `--keep-untagged` when you genuinely intend the content to become
-unreachable.
+Deleting removes the manifest and every layer that no other image uses. It cannot
+be undone.
 
 ---
 
 ## Troubleshooting
 
-**Everything returns 503 with "not configured."**
-The daemon started without a registry service. This is configuration, not a
-crash. Enable the registry in the platform config and restart `platformd`.
+**The web address answers 503 for every image request.**
+The daemon runs without its registry, because the registry could not be built at
+start. The reason is in the log of `platformd`.
 
-**Pull is refused and the message mentions PCRs.**
-The node's measurements do not match the golden set. Either the node genuinely
-changed (kernel, firmware, boot chain) or the policy is stale. Compare the
-node's current PCRs against the set printed by
-`platformctl registry status --attestation`. Do not "fix" this by widening the
-policy until you know which of the two happened.
+**The push fails and names signing.**
+Either the key does not exist, or it is not ECDSA P-256 or P-384, or the daemon
+has no connection to key management. Create the key as shown above, or name an
+existing one with `--signing-key-id`.
 
-**Pull is refused and the message mentions the quote or the nonce.**
-Freshness, not integrity. The usual cause is clock drift on the node or on the
-registry host. Check time synchronisation before anything else.
+**The push fails and names encryption.**
+`--encrypt` asks the registry to encrypt, and the registry does not. Encrypt the
+image before the push and leave the flag out.
 
-**Pull is refused and the AIK is named.**
-The node's attestation key is not in the allowlist. Either the node was never
-enrolled, or it was re-provisioned and has a new key that nobody added.
+**The push fails because the tag exists.**
+Use a new tag, or pass `--overwrite`.
 
-**A session that worked five minutes ago now fails.**
-Sessions are cached for a configured window and then require re-attestation.
-That is expected. If it happens on every request, the cache duration is set to
-something too small for your workload.
+**The push fails and says the image is invalid.**
+The input is not an image document. A tar archive from `docker save` does not
+work here; use `docker push`.
 
-**`--decrypt` fails with a key error.**
-The image is encrypted under a key this client cannot unwrap. Confirm with
-`inspect --encryption` which key ID it needs, then check that your identity is
-permitted to use it.
+**Permission denied.**
+Your identity lacks the permission for the operation, or, over REST, the `admin`
+role.
 
-**Push succeeds but the image will not pull on other nodes.**
-Almost always encryption: it was pushed encrypted, and the pulling side is not
-passing `--decrypt`, or cannot reach the key.
+**A machine's `docker pull` is refused.**
+The answer is 401 when the platform does not trust the issuer of the client
+certificate or finds no identity in it, and 403 when the caller policy refuses
+the machine for another reason.
 
 ---
 
 ## Where to go next
 
-- [cli.md](cli.md) — every verb and flag
-- [api.md](api.md) — the same operations over REST, gRPC, QUIC, MCP and in-process
-- [architecture.md](architecture.md) — how the gate and the encryption envelope fit together
+- [cli.md](cli.md): every verb and flag
+- [api.md](api.md): the same operations over REST, gRPC, MCP and in-process
+- [architecture.md](architecture.md): how the registry is built

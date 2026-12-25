@@ -79,6 +79,36 @@ func TestEngine_NoOPABuild_ReturnsErrOPANotBuilt(t *testing.T) {
 	}
 }
 
+// noopaSource is a ModuleSource whose Modules must never be called by the
+// stub engine.
+type noopaSource struct{ called bool }
+
+func (s *noopaSource) Modules(context.Context) (map[string][]byte, error) {
+	s.called = true
+	return map[string][]byte{"p": []byte("package p")}, nil
+}
+
+// TestOPAEngine_NoOPABuild_ModuleSource proves the datastore source is behind
+// the opa build tag (#2612): the stub refuses it and never reads it.
+func TestOPAEngine_NoOPABuild_ModuleSource(t *testing.T) {
+	ctx := context.Background()
+	engine := NewOPAEngine()
+	src := &noopaSource{}
+
+	for name, err := range map[string]error{
+		"SetModuleSource": engine.SetModuleSource(src),
+		"Refresh":         engine.Refresh(ctx),
+	} {
+		var target ErrOPANotBuilt
+		if !errors.As(err, &target) {
+			t.Errorf("%s: got error %v, want ErrOPANotBuilt", name, err)
+		}
+	}
+	if src.called {
+		t.Error("the stub engine read the module source")
+	}
+}
+
 // TestErrOPANotBuilt_Message checks the error text names the build tag.
 func TestErrOPANotBuilt_Message(t *testing.T) {
 	want := "OPA policy engine not built: rebuild with the opa build tag"

@@ -1,13 +1,13 @@
 # DNS Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `dns:` section of the platform configuration (`Config`, `pkg/dns/config.go`).
 
 ## Where it is read
 
 The `dns:` section is part of the platform configuration file. platformd
 reads exactly one file: the one `--config` names, or else the first
-`config.yaml` it finds in this order (`initConfig`, `pkg/app/app.go:1545`):
+`config.yaml` it finds in this order (`initConfig`, `pkg/app/app.go`):
 
 | Location | Description |
 |----------|-------------|
@@ -21,10 +21,11 @@ Files are not merged: the first one found is the whole configuration. Only
 when no `config.yaml` exists in any of these locations does platformd look
 for `config.<env>.yaml` (`--env`, default `dev`) in the same locations.
 
-The file is decoded with `viper.Unmarshal` (`pkg/app/app.go:1581`), so the key
-names below are the structs' `mapstructure` tags. Where a `yaml` tag differs
-(SOA `min_ttl`, DS `digest_type` / `key_tag`, TLSA `matching_type`, zone
-`tenant_id`), the `mapstructure` name is the one the file must use.
+`initConfig` decodes the file with `viper.Unmarshal`, so the key names below are
+the structs' `mapstructure` tags. Where a `yaml` tag differs (SOA `min_ttl`, DS
+`key_tag`, TLSA `matching_type`, RRSIG `type_covered`, `original_ttl` and
+`key_tag`), the `mapstructure` name, spelled as here, is the one the file must
+use.
 
 No `dns.*` key is read from the environment: only the daemon listener keys
 are ([docs/daemon/configuration.md](../daemon/configuration.md)).
@@ -33,12 +34,12 @@ are ([docs/daemon/configuration.md](../daemon/configuration.md)).
 
 | Key | Type | Default | Read by |
 |-----|------|---------|---------|
-| `allow-registration` | bool | `false` | Master switch for the `Register` route (`pkg/dns/service.go:380`) |
-| `allow-external-registration` | bool | `false` | `Register` into a public zone (`service.go:436`) |
-| `allow-internal-registration` | bool | `false` | `Register` into an internal zone (`service.go:440`) |
+| `allow-registration` | bool | `false` | Master switch for the `Register` operation (`Service.Register`, `pkg/dns/service.go`) |
+| `allow-external-registration` | bool | `false` | `Register` of a name under a public (IANA) TLD that is outside both configured server zones |
+| `allow-internal-registration` | bool | `false` | `Register` of a name under any other TLD that is outside both configured server zones |
 | `default-ttl` | int | `0` | TTL of every record and zone the service creates without one: `Register`, the network sub-zone records, `CreateZone`, and an `AddRecord` with TTL 0 (`Config.RecordTTL`, `pkg/dns/config.go`). `0` means 3600. `dns.Run` refuses a value outside 0 to 2147483647 (RFC 2181 §8) with `ErrInvalidTTL` |
-| `private-ipv4`, `private-ipv6` | string | detected | `${PRIVATE_IPv4}` / `${PRIVATE_IPv6}`, and the internal-zone record each webservice registers. Empty means the host's detected address (`pkg/app/app.go:1234`) |
-| `public-ipv4`, `public-ipv6` | string | the platform `public-ipv4` / `public-ipv6` (see [daemon configuration](../daemon/configuration.md#public-addresses)); empty when neither is set | `${PUBLIC_IPv4}` / `${PUBLIC_IPv6}`, and the public-zone record each webservice registers |
+| `private-ipv4`, `private-ipv6` | string | detected | `${PRIVATE_IPv4}` / `${PRIVATE_IPv6}`, and `private-ipv4` is the internal-zone A record each webservice registers (`Service.RegisterWebservice`). Empty means the host's detected address (`App.StartDNS`, `App.newDNSService`) |
+| `public-ipv4`, `public-ipv6` | string | the platform `public-ipv4` / `public-ipv6` (see [daemon configuration](../daemon/configuration.md#public-addresses)); empty when neither is set | `${PUBLIC_IPv4}` / `${PUBLIC_IPv6}`; `public-ipv4` is also the public-zone A record each webservice registers |
 | `zone-subdomains` | bool | `false` | One internal sub-zone per SDN network zone; see [user.md](user.md) |
 | `quicbaas` | map | below | Zone storage |
 | `public`, `internal` | map | below | The two listeners and their zones |
@@ -54,9 +55,12 @@ Anything else under `dns:` is ignored. There is no `shard-id`, `partition`,
 
 ## quicbaas
 
-Zones are stored through go-quicbaas (`quicbaas.NewFactory`,
-`pkg/dns/plugin.go:505`) under the `dns/zones` partition. The keys are the
-`quicbaas.Config` struct (`pkg/storage/quicbaas/config.go`). The defaults:
+Zones are stored through go-quicbaas under the `dns/zones` partition. platformd
+keeps them in the platform's own store, the one the top-level `quicbaas:`
+section configures, and **does not read `dns.quicbaas`**. The section is used
+only when the CoreDNS plugin runs without platformd and has to open a store
+itself (`setup`, `pkg/dns/plugin.go`). Its keys are the `quicbaas.Config` struct
+(`pkg/storage/quicbaas/config.go`). `DefaultConfig` (`pkg/dns/config.go`) sets:
 
 ```yaml
 dns:
@@ -74,20 +78,28 @@ dns:
 The other keys (`transport`, `address`, `unix-socket`, `raft-address`,
 `raft-listen-address`, `join-addresses`, `deployment-id`,
 `raft-tls-cert-file` / `-key-file` / `-ca-file`, `compression`, `sync-writes`,
-`request-timeout`, `startup-timeout`) select a remote or clustered store.
+`request-timeout`, `startup-timeout`, `self-service-registration`, `vector`,
+`admin-factors`, `passkey-device`, `bootstrap-admin-csr-path`,
+`bootstrap-admin-piv-cert-path`, `webauthn-attestation-roots-file`,
+`webauthn-aaguid-allowlist-file`) belong to the same struct.
 
 ## Servers
 
-`public` and `internal` have the same three keys:
+`public` and `internal` have the same three keys. A server whose section is
+absent is not started, and with neither section platformd runs no DNS server.
+The values in the third column are those of `DefaultConfig`
+(`pkg/dns/config.go`); platformd does not fill them in for a key the file leaves
+out, so set all three. A public server without a `port` is not started.
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
+| Key | Type | `DefaultConfig` value | Description |
+|-----|------|-----------------------|-------------|
 | `port` | int | `8053` public, `9053` internal | UDP/TCP listen port |
-| `forwarders` | list | public `4.4.4.4`, `8.8.8.8`; internal `192.168.1.1`, `192.168.2.1`, `192.168.3.1` (`pkg/dns/config.go:74`, `:116`) | Upstreams for names outside the server's zones |
+| `forwarders` | list | public `4.4.4.4`, `8.8.8.8`; internal `192.0.2.1`, `192.0.2.2`, `192.0.2.3` | Upstreams for names outside the server's zones |
 | `zone` | map | `example.com.` / `example.internal.` | The server's zone, below |
 
-The internal server answers internal zones; the public server drops queries for
-them and logs a security event ([security.md](security.md)). Resolution and
+The internal server answers internal zones. The public server does not answer
+from them: it logs a security event ([Security controls](engineering.md#security-controls)) and passes the
+query on to its forwarders. Resolution and
 forwarding are in [resolution.md](resolution.md).
 
 ## Zones
@@ -96,7 +108,8 @@ A zone (`entities.Zone`) has `id`, `name`, `tenant_id`, `ttl`, `description`,
 `internal`, optional per-zone `ksk` / `zsk` key configs, and `records`.
 `records` holds one list per type: `a`, `aaaa`, `cname`, `mx`, `ns`, `srv`,
 `txt`, `caa`, `tlsa`, `ds`, `key` (DNSKEY), `rrsig`, `nsec`, `nsec3`,
-`nsec3param`, and a single `soa`.
+`nsec3param`, and a single `soa`. `created_at`, `updated_at` and
+`pending_address_records` are kept by the platform; do not set them.
 
 ```yaml
 dns:
@@ -125,14 +138,15 @@ dns:
           - {name: "${HOSTNAME}", value: "${PRIVATE_IPv4}", ttl: 3600}
 ```
 
-Each record type's fields are in [records.md](records.md); owner names (`@`,
-relative and fully qualified) are in [records.md](records.md#owner-names). The
-zone model is in [zones.md](zones.md).
+Each record type's fields are in [Record types](engineering.md#record-types); owner names (`@`,
+relative and fully qualified) are in [Owner names](engineering.md#owner-names). The
+zone model is in [Zones](engineering.md#zones).
 
 ## Macros
 
-At startup the configured zones are expanded (`Expand`, `pkg/dns/macros.go:90`,
-called from `pkg/dns/plugin.go:623`). If the local hostname cannot be read,
+At startup a configured zone that is not yet in the store is expanded (`Expand`,
+`pkg/dns/macros.go`, called by `processZone`, `pkg/dns/plugin.go`) and saved. A
+zone already in the store is not expanded again. If the local hostname cannot be read,
 startup fails with `ErrHostnameLookup`. `${NAME}` is replaced in the name and
 value of A, AAAA, CNAME, MX, NS and TXT records and in the name and target of
 SRV records. SOA, CAA, TLSA and DNSSEC records are not expanded.
@@ -147,14 +161,15 @@ SRV records. SOA, CAA, TLSA and DNSSEC records are not expanded.
 | `${PUBLIC_FQDN}`, `${PRIVATE_FQDN}` | `<hostname>.<zone name>` |
 
 Macros are not environment variables: an unknown `${NAME}` expands to the
-empty string.
+empty string. An address record whose public address macro is empty is held back
+from the zone and restored once the address is configured.
 
 ## DNSSEC
 
 `dnssec:` has `enabled`, `default-key` (the platform `KeyConfig`), `ksk` and
 `zsk` (`key`, `lifetime`, `ttl`), `signature-expiry`, `nsec-mode`,
 `nsec3-iterations` and `nsec3-salt`. Every key, its default and what reads it
-is in [dnssec.md](dnssec.md#configuration). Two rules from the code:
+is in [Configuration](engineering.md#configuration). Two rules from the code:
 
 - With `enabled`, every zone save re-signs the zone.
 - Under FIPS mode, `nsec-mode: nsec3` stops startup with
@@ -163,24 +178,27 @@ is in [dnssec.md](dnssec.md#configuration). Two rules from the code:
 `ksk.lifetime` and `zsk.lifetime` are validated but not acted on: with
 `enabled`, a lifetime that is not a positive duration (`365d`, `720h`) stops
 startup with `ErrInvalidKeyLifetime`, and there is no automatic rollover
-([dnssec-rollover.md](dnssec-rollover.md)).
+([DNSSEC key rollover](engineering.md#dnssec-key-rollover)).
 
 ## DANE
 
 | Key | Type | Read by |
 |-----|------|---------|
-| `enabled` | bool | TLSA publication for webservice certificates (`pkg/app/app.go:4287`) and BMC certificates |
-| `auto-generate` | bool | TLSA records generated on certificate issuance |
-| `default-port` | uint16 | Port label of the TLSA owner name (`_443._tcp`) |
+| `enabled` | bool | TLSA publication for webservice certificates (`publishDANETLSA`, `pkg/app/app.go`) and BMC certificates |
+| `auto-generate` | bool | With `enabled`, TLSA records for webservice certificates and for certificates the ACME server issues |
+| `default-port` | uint16 | Port label of the TLSA owner name (`_443._tcp`); 0 means 443 |
 | `ttl` | uint32 | TTL of generated TLSA records. The ACME hook defaults 0 to 3600; the other paths publish it as set |
-| `default-usage` | uint8 | TLSA usage (0 PKIX-TA, 1 PKIX-EE, 2 DANE-TA, 3 DANE-EE), ACME hook only; the publisher always writes 2, and 3 for DANE-EE |
-| `default-selector` | uint8 | 0 full certificate, 1 SPKI |
-| `default-matching-type` | uint8 | 0 full, 1 SHA-256, 2 SHA-512 |
+| `default-usage` | uint8 | TLSA usage (0 PKIX-TA, 1 PKIX-EE, 2 DANE-TA, 3 DANE-EE), read by the ACME hook only, where 0 means 3; the publisher always writes 2, and 3 for DANE-EE |
+| `default-selector` | uint8 | 0 full certificate, 1 SPKI. The ACME hook writes 1 for 0 |
+| `default-matching-type` | uint8 | 0 full, 1 SHA-256, 2 SHA-512. The ACME hook writes 1 for 0 |
 | `publish-dane-ee` | bool | Also publish a DANE-EE record from the leaf (`pkg/bootstrap/dane_publisher.go`) |
 | `rollover-ttl` | uint32 | TTL of a pre-published BMC rollover record; 0 means 2 × `ttl` |
-| `key-reuse` | bool | **Parsed, no effect**: its only reader, `RolloverManager`, is never constructed |
+| `key-reuse` | bool | **Parsed, no effect**: its only reader, `RolloverManager`, is not constructed by platformd |
 
-See [dane.md](dane.md).
+The ACME hook (`NewTLSAGenerationHook`, `pkg/webservice/v1/registry.go`) always
+hashes the public key with SHA-256, so leave `default-selector` and
+`default-matching-type` at 1 when the ACME server is in use. See
+[DANE and TLSA records](engineering.md#dane-and-tlsa-records).
 
 ## Zone transfer
 
@@ -193,7 +211,7 @@ dns:
 ```
 
 AXFR to TSIG-authenticated secondaries; absent or disabled refuses every
-transfer. See [zone-transfer.md](zone-transfer.md).
+transfer. See [Zone transfer (AXFR)](engineering.md#zone-transfer-axfr).
 
 ## DNS64
 
@@ -226,6 +244,12 @@ dns:
       cache-size: 1000
 ```
 
+platformd sends its lookups to the first `servers` entry only (`NetResolver`). It
+does not act on further `servers`, `fallback`, `search-domains` or
+`local-forwarder`. The `resolver` section, when present, must have at least one
+server with an address and a port from 1 to 65535, or the DNS server refuses to
+start.
+
 See [resolution.md](resolution.md).
 
 ## Attestation
@@ -235,13 +259,8 @@ See [resolution.md](resolution.md).
 code reads it: the `pkg/dns/attestation` package is not wired into any route.
 Setting it has no effect.
 
-## Planned
-
-DNS-over-TLS and DNS-over-HTTPS have no configuration yet; their proposed keys
-are in [dot-doh.md](dot-doh.md).
-
 ## See Also
 
-- [Zones](zones.md) · [Records](records.md) · [Resolution](resolution.md)
-- [DNSSEC](dnssec.md) · [DNSSEC rollover](dnssec-rollover.md) · [DANE](dane.md)
-- [Zone transfer](zone-transfer.md) · [Security](security.md)
+- [Zones](engineering.md#zones) · [Records](engineering.md#record-types) · [Resolution](resolution.md)
+- [DNSSEC](engineering.md#dnssec-signing) · [DNSSEC rollover](engineering.md#dnssec-key-rollover) · [DANE](engineering.md#dane-and-tlsa-records)
+- [Zone transfer](engineering.md#zone-transfer-axfr) · [Security](engineering.md#security-controls)

@@ -101,10 +101,10 @@ type ExtendedNode struct {
 	// ID is the unique identifier for this node in the cluster.
 	ID uint64
 
-	// Address is the client-facing address for this node (e.g., "192.168.1.10:8080").
+	// Address is the client-facing address for this node (e.g., "192.0.2.10:8080").
 	Address string
 
-	// RaftAddress is the Raft consensus address for this node (e.g., "192.168.1.10:9000").
+	// RaftAddress is the Raft consensus address for this node (e.g., "192.0.2.10:9000").
 	RaftAddress string
 
 	// State is the current extended health state of this node.

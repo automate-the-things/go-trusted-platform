@@ -406,9 +406,9 @@ func TestFactory_DAOSavedEntities_ListedByTypeName(t *testing.T) {
 		Description: "zone for the dump read path",
 		RecordSet: dnsEntities.RecordSet{
 			ARecords: []*dnsEntities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 300},
-				{Name: "api", Value: "192.168.1.2", TTL: 300},
-				{Name: "mail", Value: "192.168.1.3", TTL: 300},
+				{Name: "www", Value: "203.0.113.1", TTL: 300},
+				{Name: "api", Value: "203.0.113.2", TTL: 300},
+				{Name: "mail", Value: "203.0.113.3", TTL: 300},
 			},
 		},
 	}
@@ -465,7 +465,7 @@ func TestFactory_DAOSavedZone_GetRoundTrips(t *testing.T) {
 						TTL:        7200,
 					},
 					ARecords: []*dnsEntities.ARecord{
-						{Name: "test", Value: "10.0.0.1", TTL: 600},
+						{Name: "test", Value: "198.51.100.1", TTL: 600},
 					},
 				},
 			},

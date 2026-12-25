@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOperatingSystem(t *testing.T) {
@@ -443,9 +444,9 @@ func TestNetworkConfig_Validate(t *testing.T) {
 					{
 						Name:        "eth0",
 						Type:        InterfaceTypeStatic,
-						IPv4Address: "192.168.1.100",
+						IPv4Address: "192.0.2.100",
 						IPv4Netmask: "255.255.255.0",
-						IPv4Gateway: "192.168.1.1",
+						IPv4Gateway: "192.0.2.1",
 					},
 				},
 			},
@@ -503,7 +504,7 @@ func TestNetworkConfig_Validate(t *testing.T) {
 						Name:        "br0",
 						Type:        BridgeTypeLinux,
 						Interfaces:  []string{"eth0"},
-						IPv4Address: "192.168.1.1",
+						IPv4Address: "192.0.2.1",
 						IPv4Netmask: "255.255.255.0",
 					},
 				},
@@ -561,7 +562,7 @@ func TestNetworkConfig_Validate(t *testing.T) {
 						Name:        "bond0",
 						Mode:        "802.3ad",
 						Interfaces:  []string{"eth0", "eth1"},
-						IPv4Address: "192.168.1.100",
+						IPv4Address: "192.0.2.100",
 						IPv4Netmask: "255.255.255.0",
 					},
 				},
@@ -616,7 +617,7 @@ func TestNetworkConfig_Validate(t *testing.T) {
 						Name:        "eth0.100",
 						Parent:      "eth0",
 						ID:          100,
-						IPv4Address: "10.100.0.2",
+						IPv4Address: "198.19.100.2",
 						IPv4Netmask: "255.255.255.0",
 					},
 				},
@@ -635,7 +636,7 @@ func TestNetworkConfig_Validate(t *testing.T) {
 					{
 						Name:        "eth1",
 						Type:        InterfaceTypeStatic,
-						IPv4Address: "10.0.0.10",
+						IPv4Address: "198.51.100.10",
 						IPv4Netmask: "255.255.255.0",
 					},
 				},
@@ -644,7 +645,7 @@ func TestNetworkConfig_Validate(t *testing.T) {
 						Name:        "br0",
 						Type:        BridgeTypeLinux,
 						Interfaces:  []string{"eth2"},
-						IPv4Address: "192.168.100.1",
+						IPv4Address: "198.18.100.1",
 						IPv4Netmask: "255.255.255.0",
 					},
 				},
@@ -662,7 +663,7 @@ func TestNetworkConfig_Validate(t *testing.T) {
 						Name:        "bond0.100",
 						Parent:      "bond0",
 						ID:          100,
-						IPv4Address: "10.100.0.1",
+						IPv4Address: "198.19.100.1",
 						IPv4Netmask: "255.255.255.0",
 					},
 				},
@@ -709,9 +710,9 @@ func TestConfig_WithNetwork(t *testing.T) {
 				{
 					Name:        "eth0",
 					Type:        InterfaceTypeStatic,
-					IPv4Address: "192.168.1.100",
+					IPv4Address: "192.0.2.100",
 					IPv4Netmask: "255.255.255.0",
-					IPv4Gateway: "192.168.1.1",
+					IPv4Gateway: "192.0.2.1",
 				},
 			},
 		},
@@ -759,48 +760,58 @@ func TestNetworkConfig_Validate_BondInterfaces(t *testing.T) {
 	})
 }
 
-// A one-member bond is a one-port trunk only when it is explicitly an OVS
-// bond on a named bridge; every other one-member bond keeps today's refusal.
+// TestNetworkConfig_OneMemberOVSBondIsATrunk: a bond of one member is a trunk
+// port only with type ovs set explicitly and a bridge naming a declared OVS
+// bridge (row #2614 slice 2); every other one-member bond, and a bond with no
+// member, keeps the two-member refusal and its message.
 func TestNetworkConfig_OneMemberOVSBondIsATrunk(t *testing.T) {
-	trunk := BondConfig{
-		Name:       "trunk0",
-		Type:       BondTypeOVS,
-		Bridge:     "br-fabric",
-		Mode:       "active-backup",
-		Interfaces: []string{"eth0"},
+	bridges := []BridgeConfig{
+		{Name: "br-fabric", Type: BridgeTypeOVS},
+		{Name: "br-lan", Type: BridgeTypeLinux},
+	}
+	trunk := func(edit func(*BondConfig)) *NetworkConfig {
+		bond := BondConfig{
+			Name:       "bond0",
+			Type:       BondTypeOVS,
+			Bridge:     "br-fabric",
+			Mode:       "active-backup",
+			Interfaces: []string{"eth0"},
+		}
+		if edit != nil {
+			edit(&bond)
+		}
+		return &NetworkConfig{Bridges: bridges, Bonds: []BondConfig{bond}}
 	}
 
-	t.Run("accepted with type ovs and a bridge", func(t *testing.T) {
-		assert.True(t, trunk.IsOVSTrunk())
-		nc := &NetworkConfig{Bonds: []BondConfig{trunk}}
-		assert.NoError(t, nc.Validate(nil))
+	t.Run("accepted with type ovs and an ovs bridge", func(t *testing.T) {
+		assert.NoError(t, trunk(nil).Validate(nil))
 	})
 
-	refused := map[string]func(b *BondConfig){
-		"no type":          func(b *BondConfig) { b.Type = "" },
-		"linux bond type":  func(b *BondConfig) { b.Type = BondTypeLinux },
-		"no bridge":        func(b *BondConfig) { b.Bridge = "" },
-		"no member at all": func(b *BondConfig) { b.Interfaces = nil },
-		"linux, no bridge": func(b *BondConfig) { b.Type, b.Bridge = BondTypeLinux, "" },
+	refused := []struct {
+		name string
+		edit func(*BondConfig)
+	}{
+		{"no type", func(b *BondConfig) { b.Type = "" }},
+		{"linux bond type", func(b *BondConfig) { b.Type = BondTypeLinux }},
+		{"no bridge", func(b *BondConfig) { b.Bridge = "" }},
+		{"bridge not declared", func(b *BondConfig) { b.Bridge = "br-missing" }},
+		{"bridge not ovs", func(b *BondConfig) { b.Bridge = "br-lan" }},
+		{"empty member name", func(b *BondConfig) { b.Interfaces = []string{""} }},
+		{"no member", func(b *BondConfig) { b.Interfaces = nil }},
 	}
-	for name, mutate := range refused {
-		t.Run("refused with "+name, func(t *testing.T) {
-			b := trunk
-			b.Interfaces = append([]string(nil), trunk.Interfaces...)
-			mutate(&b)
-			assert.False(t, b.IsOVSTrunk())
-			err := (&NetworkConfig{Bonds: []BondConfig{b}}).Validate(nil)
-			if !assert.Error(t, err) {
-				return
-			}
-			assert.Contains(t, err.Error(), "bond trunk0: at least two member interfaces are required")
+	for _, tc := range refused {
+		t.Run("refused: "+tc.name, func(t *testing.T) {
+			err := trunk(tc.edit).Validate(nil)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "bond bond0: at least two member interfaces are required")
 		})
 	}
 
-	t.Run("two members are a bond, not a trunk", func(t *testing.T) {
-		b := trunk
-		b.Interfaces = []string{"eth0", "eth1"}
-		assert.False(t, b.IsOVSTrunk())
-		assert.NoError(t, (&NetworkConfig{Bonds: []BondConfig{b}}).Validate(nil))
+	t.Run("two members still validate without type or bridge", func(t *testing.T) {
+		nc := trunk(func(b *BondConfig) {
+			b.Type, b.Bridge = "", ""
+			b.Interfaces = []string{"eth0", "eth1"}
+		})
+		assert.NoError(t, nc.Validate(nil))
 	})
 }

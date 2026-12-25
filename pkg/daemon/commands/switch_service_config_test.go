@@ -15,7 +15,6 @@ package commands
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 
@@ -79,10 +78,25 @@ switches:
 	assert.Equal(t, 9000, c.Ports[1].MTU)
 }
 
+// switchesHarnessYAML is the `switches:` block the Web Console's real-server
+// harness served (it moved to trusted-platform-console with the console): one
+// memory switch whose first port line is a range.
+const switchesHarnessYAML = `
+switches:
+  - name: harness-1
+    vendor: memory
+    ports:
+      - port: Eth1/1-4
+        mode: access
+        access_vlan: 10
+      - port: Eth1/5
+        mode: trunk
+        vlans: [10, 20]
+        native_vlan: 1
+`
+
 func TestRealServerHarness_SwitchesBlockBuildsAMemorySwitch(t *testing.T) {
-	raw, err := os.ReadFile("../../../web/e2e/real-server/platformd.test.yaml")
-	require.NoError(t, err)
-	cfgs := decodeSwitches(t, string(raw))
+	cfgs := decodeSwitches(t, switchesHarnessYAML)
 	require.Len(t, cfgs, 1, "the real-server harness configures one switch")
 	require.Equal(t, "harness-1", cfgs[0].Name)
 	require.Equal(t, switchmgmt.VendorMemory, cfgs[0].Vendor)

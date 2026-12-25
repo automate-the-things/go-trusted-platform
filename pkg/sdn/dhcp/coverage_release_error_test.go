@@ -34,7 +34,7 @@ func TestCoreDHCPServer_ReleaseLease_RaceConditionScenarios(t *testing.T) {
 		require.NoError(t, err)
 
 		mac, _ := net.ParseMAC("00:11:22:33:BB:01")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		// Add a lease
 		lease := &Lease{
@@ -71,7 +71,7 @@ func TestCoreDHCPServer_ReleaseLease_RaceConditionScenarios(t *testing.T) {
 		require.NoError(t, err)
 
 		mac, _ := net.ParseMAC("00:11:22:33:BB:02")
-		ip := netip.MustParseAddr("192.168.1.101")
+		ip := netip.MustParseAddr("192.0.2.101")
 
 		// Add a lease
 		lease := &Lease{

@@ -124,8 +124,8 @@ func TestHostKeyOwner(t *testing.T) {
 		config *Config
 		want   string
 	}{
-		{name: "prefers the switch name", config: &Config{Name: "tor-1", Host: "10.0.0.1"}, want: "tor-1"},
-		{name: "falls back to the host", config: &Config{Host: "10.0.0.1"}, want: "10.0.0.1"},
+		{name: "prefers the switch name", config: &Config{Name: "tor-1", Host: "192.0.2.1"}, want: "tor-1"},
+		{name: "falls back to the host", config: &Config{Host: "192.0.2.1"}, want: "192.0.2.1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -167,7 +167,7 @@ func TestNewSSHExecutor_KnownHostsStoreFailure(t *testing.T) {
 		t.Fatalf("write parent file: %v", err)
 	}
 	config := &Config{
-		Host:           "10.0.0.1",
+		Host:           "192.0.2.1",
 		Port:           22,
 		User:           "admin",
 		SSHKey:         writeTestSSHKey(t),
@@ -181,8 +181,8 @@ func TestNewSSHExecutor_KnownHostsStoreFailure(t *testing.T) {
 	if !errors.As(err, &connErr) {
 		t.Fatalf("expected ErrSSHConnectionFailed, got %T %v", err, err)
 	}
-	if connErr.Host != "10.0.0.1" {
-		t.Fatalf("host = %q, want 10.0.0.1", connErr.Host)
+	if connErr.Host != "192.0.2.1" {
+		t.Fatalf("host = %q, want 192.0.2.1", connErr.Host)
 	}
 }
 
@@ -214,7 +214,7 @@ func TestNewSSHExecutor_DialFailure(t *testing.T) {
 // unconnectableConfig has no SSH key, so NewSSHExecutor rejects it before
 // any connection is attempted.
 func unconnectableConfig() *Config {
-	return &Config{Host: "10.0.0.1", Port: 22, User: "admin"}
+	return &Config{Host: "192.0.2.1", Port: 22, User: "admin"}
 }
 
 func TestEnsureConnected(t *testing.T) {

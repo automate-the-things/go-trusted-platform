@@ -153,60 +153,6 @@ func (b *DaemonBinding) ListServices() ([]map[string]interface{}, error) {
 	return services, nil
 }
 
-// StartService starts a platform service by type name.
-func (b *DaemonBinding) StartService(serviceType string) error {
-	cl, err := b.getClient()
-	if err != nil {
-		return err
-	}
-
-	svcType, err := parseServiceType(serviceType)
-	if err != nil {
-		return err
-	}
-
-	_, err = cl.Daemon().StartService(b.conn.ctx, &platformv1.StartServiceRequest{
-		Service: svcType,
-	})
-	return err
-}
-
-// StopService stops a platform service by type name.
-func (b *DaemonBinding) StopService(serviceType string) error {
-	cl, err := b.getClient()
-	if err != nil {
-		return err
-	}
-
-	svcType, err := parseServiceType(serviceType)
-	if err != nil {
-		return err
-	}
-
-	_, err = cl.Daemon().StopService(b.conn.ctx, &platformv1.StopServiceRequest{
-		Service: svcType,
-	})
-	return err
-}
-
-// RestartService restarts a platform service by type name.
-func (b *DaemonBinding) RestartService(serviceType string) error {
-	cl, err := b.getClient()
-	if err != nil {
-		return err
-	}
-
-	svcType, err := parseServiceType(serviceType)
-	if err != nil {
-		return err
-	}
-
-	_, err = cl.Daemon().RestartService(b.conn.ctx, &platformv1.RestartServiceRequest{
-		Service: svcType,
-	})
-	return err
-}
-
 // GetServiceStatus returns the status of a specific service.
 func (b *DaemonBinding) GetServiceStatus(serviceType string) (map[string]interface{}, error) {
 	cl, err := b.getClient()

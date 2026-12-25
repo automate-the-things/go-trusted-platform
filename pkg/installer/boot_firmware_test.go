@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 )
 
@@ -86,7 +85,7 @@ func TestImageTargetSkips(t *testing.T) {
 }
 
 func TestNBDTargetSkips(t *testing.T) {
-	nbdNode := &installer{config: &Config{Target: InstallTargetDisk}, bootModel: nbd.BootModel}
+	nbdNode := &installer{config: &Config{Target: InstallTargetDisk}, bootModel: disklessroot.BootModelNBD}
 	if !nbdNode.skip(stepClearTPM) {
 		t.Error("a diskless-nbd install clears the TPM that holds its IDevID")
 	}

@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"encoding/json"
 	"time"
 )
 
@@ -203,6 +204,54 @@ type UpdatePolicyRequest struct {
 	Priority    int32             `json:"priority,omitempty"`
 	SpecYAML    string            `json:"spec_yaml,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
+
+	// descriptionSet and prioritySet record that a decoded JSON body
+	// carried the key (with a non-null value): an update changes only the
+	// fields its body names, so a field another administrator changed
+	// meanwhile survives an update that did not touch it.
+	descriptionSet bool
+	prioritySet    bool
+}
+
+// UnmarshalJSON decodes the body and records which of description and
+// priority it names, so an explicit empty description or zero priority is
+// told apart from an omitted one.
+//
+// Description and priority decode into pointers of a wire struct, so their
+// presence follows the decoder's own key matching (case-insensitive, as for
+// every other field): "Priority":0 sets the priority as "priority":0 does.
+func (r *UpdatePolicyRequest) UnmarshalJSON(data []byte) error {
+	type plain UpdatePolicyRequest
+	var w struct {
+		*plain
+		Description *string `json:"description"`
+		Priority    *int32  `json:"priority"`
+	}
+	w.plain = (*plain)(r)
+	*r = UpdatePolicyRequest{}
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	r.descriptionSet, r.prioritySet = w.Description != nil, w.Priority != nil
+	if w.Description != nil {
+		r.Description = *w.Description
+	}
+	if w.Priority != nil {
+		r.Priority = *w.Priority
+	}
+	return nil
+}
+
+// updatesDescription reports whether the update changes the description:
+// a decoded body named it, or a Go caller set a non-empty one.
+func (r *UpdatePolicyRequest) updatesDescription() bool {
+	return r.descriptionSet || r.Description != ""
+}
+
+// updatesPriority reports whether the update changes the priority: a
+// decoded body named it, or a Go caller set a non-zero one.
+func (r *UpdatePolicyRequest) updatesPriority() bool {
+	return r.prioritySet || r.Priority != 0
 }
 
 // PolicyResponse is the response for policy operations
@@ -240,6 +289,9 @@ type ValidatePolicyResponse struct {
 type TestPolicyRequest struct {
 	BodyTenant
 
+	// PolicyName names the policy the pinned IAM SDK evaluates the case
+	// against.
+	PolicyName string            `json:"policy_name,omitempty"`
 	SubjectID  string            `json:"subject_id"`
 	Roles      []string          `json:"roles,omitempty"`
 	Groups     []string          `json:"groups,omitempty"`

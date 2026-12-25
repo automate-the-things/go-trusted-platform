@@ -30,9 +30,9 @@ import (
 // piDiscover builds the DISCOVER a Raspberry Pi 4 bootloader sends.
 func piDiscover(t *testing.T) *dhcpv4.DHCPv4 {
 	t.Helper()
-	mac, err := net.ParseMAC("dc:a6:32:01:36:c2")
+	mac, err := net.ParseMAC("dc:a6:32:00:53:01")
 	require.NoError(t, err)
-	id := rpinetboot.Identity{Serial: 0x9ffefdef, MAC: mac, Revision: 0x00c03111}
+	id := rpinetboot.Identity{Serial: 0xa1b2c3d4, MAC: mac, Revision: 0x00c03111}
 	model, err := rpinetboot.LookupModel("rpi4")
 	require.NoError(t, err)
 	req, err := dhcpv4.New(
@@ -57,8 +57,8 @@ func TestDHCPServer_RaspberryPi_Offer(t *testing.T) {
 	offer, err := dhcpv4.FromBytes(conn.writtenData)
 	require.NoError(t, err)
 	assert.Equal(t, dhcpv4.MessageTypeOffer, offer.MessageType())
-	assert.True(t, offer.YourIPAddr.Equal(net.ParseIP("192.168.1.100")), "a lease, as a full DHCP server")
-	assert.True(t, offer.ServerIPAddr.Equal(net.ParseIP("192.168.1.1")), "siaddr is the TFTP server")
+	assert.True(t, offer.YourIPAddr.Equal(net.ParseIP("192.0.2.100")), "a lease, as a full DHCP server")
+	assert.True(t, offer.ServerIPAddr.Equal(net.ParseIP("192.0.2.1")), "siaddr is the TFTP server")
 	assert.Equal(t, "pxeserver", offer.ServerHostName)
 	assert.Equal(t, "pxeserver", offer.TFTPServerName())
 	assert.Empty(t, offer.BootFileName, "the bootloader fetches its files by name; no bootfile is offered")
@@ -121,7 +121,7 @@ func TestDHCPServer_ProxyOnly(t *testing.T) {
 		assert.True(t, offer.YourIPAddr.IsUnspecified(), "no lease from a proxy")
 		assert.Nil(t, offer.Options.Get(dhcpv4.OptionSubnetMask), "no lease options either")
 		assert.Nil(t, offer.Options.Get(dhcpv4.OptionIPAddressLeaseTime))
-		assert.True(t, offer.ServerIPAddr.Equal(net.ParseIP("192.168.1.1")))
+		assert.True(t, offer.ServerIPAddr.Equal(net.ParseIP("192.0.2.1")))
 		assert.True(t, rpinetboot.Option43Matches(offer.Options.Get(dhcpv4.OptionVendorSpecificInformation), rpinetboot.Option43Match))
 		assert.Len(t, server.leases, 0, "nothing allocated")
 	})
@@ -145,25 +145,25 @@ func TestDHCPServer_ProxyOnly(t *testing.T) {
 
 	t.Run("a REQUEST is left to the network's DHCP server", func(t *testing.T) {
 		conn := &mockPacketConn{}
-		server.handleRequest(conn, peer, createPXERequestRequest(t, net.ParseIP("192.168.1.100")))
+		server.handleRequest(conn, peer, createPXERequestRequest(t, net.ParseIP("192.0.2.100")))
 		assert.Nil(t, conn.writtenData)
 	})
 }
 
 func TestTFTPServer_ServesTheTree(t *testing.T) {
 	tree := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(tree, "9ffefdef", "overlays"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "a1b2c3d4", "overlays"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "start4.elf"), []byte("ELF4"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(tree, "9ffefdef", "config.txt"), []byte("kernel=kernel8.img\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "a1b2c3d4", "config.txt"), []byte("kernel=kernel8.img\n"), 0o644))
 	cfg := DefaultServerConfig()
 	cfg.TFTPDir = tree
-	server := NewTFTPServer(cfg, net.ParseIP("192.168.1.1"), logging.DefaultLogger())
+	server := NewTFTPServer(cfg, net.ParseIP("192.0.2.1"), logging.DefaultLogger())
 	server.firmwareMu.Lock()
 	server.firmware["ipxe.efi"] = []byte("MZ")
 	server.firmwareMu.Unlock()
 
 	read := func(name string) (*mockReaderFrom, error) {
-		rf := &mockReaderFrom{remoteAddr: net.UDPAddr{IP: net.ParseIP("192.168.1.100"), Port: 5000}}
+		rf := &mockReaderFrom{remoteAddr: net.UDPAddr{IP: net.ParseIP("192.0.2.100"), Port: 5000}}
 		return rf, server.readHandler(name, rf)
 	}
 
@@ -172,7 +172,7 @@ func TestTFTPServer_ServesTheTree(t *testing.T) {
 	assert.Equal(t, []byte("ELF4"), rf.data)
 	assert.Equal(t, int64(4), rf.size, "tsize is set from the file")
 
-	rf, err = read("9ffefdef/config.txt")
+	rf, err = read("a1b2c3d4/config.txt")
 	require.NoError(t, err, "a per-device directory")
 	assert.Equal(t, "kernel=kernel8.img\n", string(rf.data))
 
@@ -180,7 +180,7 @@ func TestTFTPServer_ServesTheTree(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("MZ"), rf.data, "the firmware set still answers first")
 
-	_, err = read("9ffefdef/start4.elf")
+	_, err = read("a1b2c3d4/start4.elf")
 	var pathErr *TFTPPathError
 	require.ErrorAs(t, err, &pathErr, "absent in the device directory: the bootloader then asks the root")
 	assert.ErrorIs(t, err, os.ErrNotExist)
@@ -188,7 +188,7 @@ func TestTFTPServer_ServesTheTree(t *testing.T) {
 	_, err = read("../etc/passwd")
 	require.ErrorAs(t, err, &pathErr)
 	assert.ErrorIs(t, err, os.ErrNotExist, "an escape is refused as not found")
-	_, err = read("9ffefdef")
+	_, err = read("a1b2c3d4")
 	require.ErrorAs(t, err, &pathErr)
 	assert.ErrorIs(t, err, os.ErrNotExist, "a directory is not a file")
 	_, err = read("/start4.elf")
@@ -196,7 +196,7 @@ func TestTFTPServer_ServesTheTree(t *testing.T) {
 }
 
 func TestTFTPServer_NoTreeKeepsTheFirmwareOnlyBehaviour(t *testing.T) {
-	server := NewTFTPServer(DefaultServerConfig(), net.ParseIP("192.168.1.1"), logging.DefaultLogger())
+	server := NewTFTPServer(DefaultServerConfig(), net.ParseIP("192.0.2.1"), logging.DefaultLogger())
 	err := server.readHandler("start4.elf", &mockReaderFrom{})
 	assert.ErrorIs(t, err, ErrFirmwareNotFound)
 }

@@ -58,24 +58,9 @@ type daemonServicesListWire struct {
 	Services []daemonServiceInfoWire `json:"services"`
 }
 
-// daemonServiceActionWire is the daemon's bare ServiceActionResponse.
-type daemonServiceActionWire struct {
-	Service string `json:"service"`
-	Success bool   `json:"success"`
-	Message string `json:"message"`
-}
-
-// daemonAlreadyRunningPrefix is the start of the envelope error the daemon
-// writes with its 409 for a start of a running service: it mirrors the
-// Error() text of pkg/api/daemon.ErrServiceAlreadyRunning. It is the one
-// 409 the daemon's gRPC service answers with AlreadyExists.
-const daemonAlreadyRunningPrefix = "service already running: "
-
 // restConflictCodes maps a gRPC full method name to the code a 409 from its
-// REST route takes, given the envelope's error message. The daemon answers
-// 409 for refusals of the service's state (not running, owned by the
-// process), which its gRPC service reports as FailedPrecondition, so the
-// generic POST-409-is-AlreadyExists rule would break parity (docs/SPEC.md).
+// REST route takes, given the envelope's error message, where the generic
+// POST-409-is-AlreadyExists rule would break parity (docs/SPEC.md).
 // A 409 from AttestDevice is the challenge refusing (FailedPrecondition, #2136).
 // A 409 from the PXE service's start or stop is its state refusing (FailedPrecondition over gRPC).
 // A 409 from PXE Authorize is the device's state refusing it (FailedPrecondition over gRPC).
@@ -92,14 +77,6 @@ var restConflictCodes = map[string]func(message string) codes.Code{
 	platformv1.PXEService_Quarantine_FullMethodName:        alwaysFailedPrecondition,
 	platformv1.PXEService_Retry_FullMethodName:             alwaysFailedPrecondition,
 	platformv1.PXEService_SetDeviceEnrolled_FullMethodName: alwaysFailedPrecondition,
-	platformv1.PlatformDaemon_StartService_FullMethodName: func(message string) codes.Code {
-		if strings.HasPrefix(message, daemonAlreadyRunningPrefix) {
-			return codes.AlreadyExists
-		}
-		return codes.FailedPrecondition
-	},
-	platformv1.PlatformDaemon_StopService_FullMethodName:    alwaysFailedPrecondition,
-	platformv1.PlatformDaemon_RestartService_FullMethodName: alwaysFailedPrecondition,
 	// The BMC handler's 409 on a user enable or disable is the refusal to
 	// change the profile's connection account, FailedPrecondition on gRPC.
 	platformv1.BMCService_EnableUser_FullMethodName:  alwaysFailedPrecondition,
@@ -113,43 +90,27 @@ func alwaysFailedPrecondition(string) codes.Code { return codes.FailedPreconditi
 func init() {
 	serviceParam := []pathParam{{placeholder: "{service}", field: "service", encode: encodeDaemonServiceName}}
 
+	// The list filter travels as the daemon's comma-separated types and
+	// statuses query parameters, which the daemon applies as gRPC does
+	// (docs/SPEC.md, #3463).
 	templatedRouteTable[platformv1.PlatformDaemon_ListServices_FullMethodName] = templatedRoute{
 		path:   daemonServicesBasePath,
 		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "types", field: "types", encode: encodeDaemonServiceTypesQuery},
+			{name: "statuses", field: "statuses", encode: encodeDaemonServiceStatusesQuery},
+		},
 	}
 	templatedRouteTable[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = templatedRoute{
 		path:       daemonServicesBasePath + "/{service}",
 		method:     http.MethodGet,
 		pathParams: serviceParam,
 	}
-	templatedRouteTable[platformv1.PlatformDaemon_StartService_FullMethodName] = templatedRoute{
-		path:       daemonServicesBasePath + "/{service}/start",
-		method:     http.MethodPost,
-		pathParams: serviceParam,
-	}
-	templatedRouteTable[platformv1.PlatformDaemon_StopService_FullMethodName] = templatedRoute{
-		path:       daemonServicesBasePath + "/{service}/stop",
-		method:     http.MethodPost,
-		pathParams: serviceParam,
-	}
-	templatedRouteTable[platformv1.PlatformDaemon_RestartService_FullMethodName] = templatedRoute{
-		path:       daemonServicesBasePath + "/{service}/restart",
-		method:     http.MethodPost,
-		pathParams: serviceParam,
-	}
 
-	// The daemon's routes take no filter and ignore the request body, so a
-	// request that asks for either is refused rather than silently widened.
 	restRequestEncoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = encodeDaemonListServices
-	restRequestEncoders[platformv1.PlatformDaemon_StartService_FullMethodName] = encodeDaemonStartService
-	restRequestEncoders[platformv1.PlatformDaemon_StopService_FullMethodName] = encodeDaemonStopService
-	restRequestEncoders[platformv1.PlatformDaemon_RestartService_FullMethodName] = encodeDaemonRestartService
 
 	restResponseDecoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = decodeDaemonListServices
 	restResponseDecoders[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = decodeDaemonServiceStatus
-	restResponseDecoders[platformv1.PlatformDaemon_StartService_FullMethodName] = decodeDaemonStartService
-	restResponseDecoders[platformv1.PlatformDaemon_StopService_FullMethodName] = decodeDaemonStopService
-	restResponseDecoders[platformv1.PlatformDaemon_RestartService_FullMethodName] = decodeDaemonRestartService
 }
 
 // encodeDaemonServiceName renders a ServiceType as the daemon's {service}
@@ -173,47 +134,45 @@ func encodeDaemonListServices(body interface{}) (interface{}, error) {
 	if !ok {
 		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
 	}
-	if len(in.GetTypes()) > 0 || len(in.GetStatuses()) > 0 {
-		return nil, fmt.Errorf("%s: the daemon REST route takes no types or statuses filter",
-			platformv1.PlatformDaemon_ListServices_FullMethodName)
-	}
-	return body, nil
+	return in, nil
 }
 
-func encodeDaemonStartService(body interface{}) (interface{}, error) {
-	in, ok := body.(*platformv1.StartServiceRequest)
-	if !ok {
-		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_StartService_FullMethodName}
+// encodeDaemonServiceTypesQuery renders a ListServicesRequest's types as
+// the daemon's comma-separated service names. A type with no daemon name
+// renders its number, which the daemon refuses as 400 (InvalidArgument)
+// rather than widening the list.
+func encodeDaemonServiceTypesQuery(v protoreflect.Value) string {
+	list := v.List()
+	names := make([]string, 0, list.Len())
+	for i := 0; i < list.Len(); i++ {
+		t := platformv1.ServiceType(list.Get(i).Enum())
+		name, ok := daemonServiceNames[t]
+		if !ok {
+			name = strconv.FormatInt(int64(t), 10)
+		}
+		names = append(names, name)
 	}
-	if len(in.GetOptions()) > 0 {
-		return nil, fmt.Errorf("%s: the daemon REST route honours no options",
-			platformv1.PlatformDaemon_StartService_FullMethodName)
-	}
-	return body, nil
+	return strings.Join(names, ",")
 }
 
-func encodeDaemonStopService(body interface{}) (interface{}, error) {
-	in, ok := body.(*platformv1.StopServiceRequest)
-	if !ok {
-		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_StopService_FullMethodName}
+// encodeDaemonServiceStatusesQuery renders a ListServicesRequest's statuses
+// as the daemon's comma-separated lower-case status names. A status with
+// no daemon name renders its number, which the daemon refuses as 400.
+func encodeDaemonServiceStatusesQuery(v protoreflect.Value) string {
+	list := v.List()
+	names := make([]string, 0, list.Len())
+	for i := 0; i < list.Len(); i++ {
+		st := platformv1.ServiceStatus(list.Get(i).Enum())
+		name := strconv.FormatInt(int64(st), 10)
+		for n, known := range daemonServiceStatuses {
+			if known == st {
+				name = n
+				break
+			}
+		}
+		names = append(names, name)
 	}
-	if in.GetForce() || in.GetTimeoutSeconds() != 0 {
-		return nil, fmt.Errorf("%s: the daemon REST route honours neither force nor timeout_seconds",
-			platformv1.PlatformDaemon_StopService_FullMethodName)
-	}
-	return body, nil
-}
-
-func encodeDaemonRestartService(body interface{}) (interface{}, error) {
-	in, ok := body.(*platformv1.RestartServiceRequest)
-	if !ok {
-		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_RestartService_FullMethodName}
-	}
-	if in.GetTimeoutSeconds() != 0 {
-		return nil, fmt.Errorf("%s: the daemon REST route does not honour timeout_seconds",
-			platformv1.PlatformDaemon_RestartService_FullMethodName)
-	}
-	return body, nil
+	return strings.Join(names, ",")
 }
 
 // daemonServiceHealth derives a service's health from its status. It copies
@@ -312,56 +271,5 @@ func decodeDaemonServiceStatus(raw []byte, reply interface{}) error {
 		return err
 	}
 	out.Service = info
-	return nil
-}
-
-// decodeDaemonServiceAction reads a ServiceActionResponse into a Status and
-// the ServiceInfo{type, name} of the service it acted on.
-func decodeDaemonServiceAction(raw []byte) (*platformv1.Status, *platformv1.ServiceInfo, error) {
-	var wire daemonServiceActionWire
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		return nil, nil, ErrUnmarshalFailed{Err: err}
-	}
-	return &platformv1.Status{Success: wire.Success, Message: wire.Message},
-		&platformv1.ServiceInfo{Type: daemonServiceTypeOf(wire.Service), Name: wire.Service},
-		nil
-}
-
-func decodeDaemonStartService(raw []byte, reply interface{}) error {
-	out, ok := reply.(*platformv1.StartServiceResponse)
-	if !ok {
-		return ErrUnexpectedReplyType{Method: platformv1.PlatformDaemon_StartService_FullMethodName}
-	}
-	st, info, err := decodeDaemonServiceAction(raw)
-	if err != nil {
-		return err
-	}
-	out.Status, out.Service = st, info
-	return nil
-}
-
-func decodeDaemonStopService(raw []byte, reply interface{}) error {
-	out, ok := reply.(*platformv1.StopServiceResponse)
-	if !ok {
-		return ErrUnexpectedReplyType{Method: platformv1.PlatformDaemon_StopService_FullMethodName}
-	}
-	st, _, err := decodeDaemonServiceAction(raw)
-	if err != nil {
-		return err
-	}
-	out.Status = st
-	return nil
-}
-
-func decodeDaemonRestartService(raw []byte, reply interface{}) error {
-	out, ok := reply.(*platformv1.RestartServiceResponse)
-	if !ok {
-		return ErrUnexpectedReplyType{Method: platformv1.PlatformDaemon_RestartService_FullMethodName}
-	}
-	st, info, err := decodeDaemonServiceAction(raw)
-	if err != nil {
-		return err
-	}
-	out.Status, out.Service = st, info
 	return nil
 }

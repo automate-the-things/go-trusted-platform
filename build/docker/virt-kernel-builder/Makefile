@@ -26,7 +26,7 @@ DOCKER_IMAGE ?= trusted-platform-virt-kernel-builder:$(KERNEL_VERSION)
 KERNEL_CONFIG_DIR := ../kernel-config
 CONFIG_INPUTS := configs/virt.config build-virt-kernel.sh Dockerfile $(KERNEL_CONFIG_DIR)/platform-required.config $(KERNEL_CONFIG_DIR)/require-config.sh
 
-.PHONY: all build config-check image cache-key verify clean
+.PHONY: all build rebuild up-to-date config-check image cache-key verify clean
 
 all: build
 
@@ -41,7 +41,27 @@ cache-key:
 image:
 	$(DOCKER) build --build-context kernelconfig=$(KERNEL_CONFIG_DIR) -t $(DOCKER_IMAGE) .
 
-build: image
+# up-to-date succeeds when OUTPUT_DIR already holds a build of these inputs:
+# the manifest's cache_key is KERNEL_CACHE_KEY and the flavor's artifacts are
+# present and match their SHA256SUMS — the check virtkernel.Build makes
+# before it runs the builder.
+up-to-date:
+	@test -f $(OUTPUT_DIR)/manifest.json
+	@grep -Eq '"cache_key"[[:space:]]*:[[:space:]]*"$(KERNEL_CACHE_KEY)"' $(OUTPUT_DIR)/manifest.json
+	@for f in vmlinuz-$(KERNEL_FLAVOR) modules-$(KERNEL_FLAVOR).tar.gz kernel-version.txt SHA256SUMS; do test -f $(OUTPUT_DIR)/$(KERNEL_FLAVOR)/$$f || exit 1; done
+	@cd $(OUTPUT_DIR)/$(KERNEL_FLAVOR) && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1
+
+# build skips the builder (no image build, no compile) when the output is up
+# to date, e.g. restored from a CI cache; otherwise it runs rebuild.
+build:
+	@if $(MAKE) --no-print-directory -s up-to-date >/dev/null 2>&1; then \
+		echo "Virt kernel up to date in $(OUTPUT_DIR) (cache key $(KERNEL_CACHE_KEY)): nothing to build"; \
+	else \
+		$(MAKE) --no-print-directory rebuild; \
+	fi
+
+# rebuild always builds the image and runs the builder.
+rebuild: image
 	DOCKER=$(DOCKER) $(RUN_BUILDER) -o /output:$(abspath $(OUTPUT_DIR)) -- \
 		-v $(CACHE_VOLUME):/build/src \
 		-e KERNEL_VERSION=$(KERNEL_VERSION) \

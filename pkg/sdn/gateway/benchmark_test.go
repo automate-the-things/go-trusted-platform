@@ -160,67 +160,6 @@ func BenchmarkUplinkPort_Valid(b *testing.B) {
 
 // GatewayNode Benchmarks
 
-func BenchmarkGatewayNode_MeetsMinReputation(b *testing.B) {
-	nodes := []*GatewayNode{
-		{Reputation: 0.90},
-		{Reputation: 0.80},
-		{Reputation: 0.85},
-	}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		node := nodes[i%len(nodes)]
-		_ = node.MeetsMinReputation()
-	}
-}
-
-func BenchmarkGatewayNode_MeetsMinAge(b *testing.B) {
-	nodes := []*GatewayNode{
-		{Age: 180 * 24 * time.Hour},
-		{Age: 100 * 24 * time.Hour},
-		{Age: 175 * 24 * time.Hour},
-	}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		node := nodes[i%len(nodes)]
-		_ = node.MeetsMinAge()
-	}
-}
-
-func BenchmarkGatewayNode_MeetsMinUptime(b *testing.B) {
-	nodes := []*GatewayNode{
-		{Uptime: 98.0},
-		{Uptime: 90.0},
-		{Uptime: 95.0},
-	}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		node := nodes[i%len(nodes)]
-		_ = node.MeetsMinUptime()
-	}
-}
-
-func BenchmarkGatewayNode_MeetsAllRequirements(b *testing.B) {
-	nodes := []*GatewayNode{
-		{Reputation: 0.90, Age: 180 * 24 * time.Hour, Uptime: 98.0},
-		{Reputation: 0.80, Age: 180 * 24 * time.Hour, Uptime: 98.0},
-		{Reputation: 0.90, Age: 100 * 24 * time.Hour, Uptime: 98.0},
-		{Reputation: 0.90, Age: 180 * 24 * time.Hour, Uptime: 90.0},
-	}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		node := nodes[i%len(nodes)]
-		_ = node.MeetsAllRequirements()
-	}
-}
-
 // GatewayCapabilities Benchmarks
 
 func BenchmarkDefaultCapabilities(b *testing.B) {
@@ -271,13 +210,10 @@ func BenchmarkEdgeConfig_Validate(b *testing.B) {
 func BenchmarkGatewayConfig_Validate(b *testing.B) {
 	configs := []*GatewayConfig{
 		{
-			Enabled:       true,
-			ID:            "gw-1",
-			NodeID:        1,
-			MinReputation: MinReputation,
-			MinAgeDays:    MinAgeDays,
-			MinUptimePct:  MinUptimePct,
-			Overlay:       validOverlayServiceConfig(),
+			Enabled: true,
+			ID:      "gw-1",
+			NodeID:  1,
+			Overlay: validOverlayServiceConfig(),
 		},
 		{Enabled: false},
 		{Enabled: true, ID: ""}, // Invalid
@@ -351,8 +287,8 @@ func BenchmarkTransitGatewayState_Create(b *testing.B) {
 func BenchmarkUplinkPort_Create(b *testing.B) {
 	mac, _ := net.ParseMAC("52:54:00:aa:bb:cc")
 	ipAddrs := []netip.Addr{
-		netip.MustParseAddr("10.0.0.1"),
-		netip.MustParseAddr("192.168.1.1"),
+		netip.MustParseAddr("192.0.2.1"),
+		netip.MustParseAddr("198.51.100.1"),
 	}
 
 	b.ReportAllocs()
@@ -371,22 +307,3 @@ func BenchmarkUplinkPort_Create(b *testing.B) {
 }
 
 // Parallel Benchmarks
-
-func BenchmarkGatewayNode_MeetsAllRequirements_Parallel(b *testing.B) {
-	nodes := []*GatewayNode{
-		{Reputation: 0.90, Age: 180 * 24 * time.Hour, Uptime: 98.0},
-		{Reputation: 0.80, Age: 180 * 24 * time.Hour, Uptime: 98.0},
-		{Reputation: 0.90, Age: 100 * 24 * time.Hour, Uptime: 98.0},
-	}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	b.RunParallel(func(pb *testing.PB) {
-		i := 0
-		for pb.Next() {
-			node := nodes[i%len(nodes)]
-			_ = node.MeetsAllRequirements()
-			i++
-		}
-	})
-}

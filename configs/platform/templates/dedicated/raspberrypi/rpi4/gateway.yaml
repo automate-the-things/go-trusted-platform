@@ -1,8 +1,8 @@
 # =============================================================================
 # Raspberry Pi 4 - Gateway Template (dedicated profile)
 #
-# The gateway role of the dedicated profile on a Raspberry Pi 4 Model B,
-# shipped as a factory SD-card image:
+# The gateway role of the dedicated profile on a Raspberry Pi 4 Model B with
+# a second Ethernet adapter on USB 3, shipped as a factory SD-card image:
 #
 #   platformctl diskimage create --target rpi --model rpi4 --role gateway
 #
@@ -15,39 +15,35 @@
 #   Non-HA reference architecture -- QuicBaaS runs in standalone embedded
 #   mode with storage-backend=file and no Raft consensus.
 #
-# HARDWARE: a Pi 4 with a second Ethernet adapter on USB 3. The built-in
-#   port (eth0) is the switch trunk on br-fabric; the USB adapter (eth1) is
-#   the single WAN uplink (gatewayd.yaml gateway.uplinks). There is no second
-#   uplink, so the x10's two-ISP failover is absent.
-#
-# NETWORK: the trunk is a one-member ovs bond on br-fabric, a plain OVS port
-#   that carries every VLAN. The zone addresses are OVS internal ports on
-#   br-fabric (never Linux 802.1Q interfaces), so routed traffic crosses the
-#   zone-matrix and NAT64 pipelines.
-#
 # BOOT: RPi firmware -> U-Boot (TPM + TCG2 + Secure Boot preseeded) -> signed
 #   UKI -> platform-initrd -> firstboot, from the SD card.
+#
+# NETWORK: two Ethernet ports. The built-in port (eth0) is the switch trunk
+#   on br-fabric: a one-member OVS bond, which platformd adds as a plain
+#   trunk port (OVS refuses a bond of one), carrying the gateway's zone
+#   VLANs. The USB 3 adapter (eth1) is the one WAN uplink (gatewayd.yaml).
 #
 # GATEWAY SERVICES:
 #   - TLS termination and reverse proxy
 #   - Stateful firewall
 #   - BGP routing and GRE tunnels
 #   - NAT, load balancer
+#   - DHCP/PXE on the provisioning VLAN (1805)
 #   - Virtual host routing
 #
 # TRUST MODEL: The platform CA bundle (diskimage create --ca-bundle) is baked
 #   into the factory image and installed to the system trust store via
-#   update-ca-certificates during Phase A. Runtime trust bootstrap
-#   (DANE/Noise/SPKI) is intentionally absent; acme.client.system-cert-pool=true
-#   means ACME uses the system trust store established at image build time.
+#   update-ca-certificates during Phase A. Runtime trust bootstrap (DANE/Noise/SPKI) is intentionally
+#   absent; acme.client.system-cert-pool=true means ACME uses the system
+#   trust store established at image build time.
 #
 # DEPLOYER: Before using this template, update the following for your environment:
-#   - IP addresses (10.4.x.x: the block-4 example of the reference network
-#     design, 10.4.0.0/16 with VLANs 400-408; also PREFERRED_IP)
+#   - IP addresses (198.18.x.x: the block-18 example of the reference network
+#     design, 198.18.0.0/16 with VLANs 1800-1808; also PREFERRED_IP)
 #   - Domain names (gw.example.com, example.internal)
 #   - TPM serial number (idevid.serial: the Pi's serial from /proc/cpuinfo)
 #   - ACME directory URL
-#   - BGP ASN, peer IP, and GRE tunnel endpoint
+#   - BGP ASN, peer IPs, and GRE tunnel endpoints
 #   - WebAuthn origins and CORS origins
 # =============================================================================
 
@@ -109,6 +105,10 @@ disk:
       # cannot provision PIN seals against a TPM with non-empty hierarchy
       # auths. firstboot issues TPM2_Clear via LOCKOUT (empty auth)
       # BEFORE platformd starts so provisioning succeeds.
+      # On an SD-card image the trigger is the image, not the hardware:
+      # flashing this image onto a Pi that was already provisioned clears
+      # that Pi's TPM on its next first boot. Re-flash only a Pi that is
+      # meant to be wiped.
       # See: docs/installer/factory-reset.md
       factory-reset-on-firstboot: true
 
@@ -136,17 +136,16 @@ os:
     - openvswitch-openrc
     - chrony
     - chrony-openrc
-    # The NAT64 kernel translator gateway.nat64 drives (#603), built for
-    # linux-rpi (config.GatewaydPackagesFor). The module follows the
-    # kernel: a linux-rpi upgrade that outruns jool-modules-rpi leaves it
-    # unloadable, and gatewayd refuses the nat64: section.
+    # The NAT64 kernel translator gateway.nat64 drives (#603), as
+    # GatewaydPackagesFor("linux-rpi") lists it. jool-modules-rpi depends on
+    # one exact linux-rpi build: a kernel upgrade that outruns it leaves the
+    # module unloadable, and gatewayd refuses the nat64: section.
     - jool-modules-rpi
     - jool-tools
     - jool-tools-openrc
-  # eth0 is the SoC's GENET (built in); the WAN adapter on USB 3 is one of
-  # the two common USB 3 gigabit chipsets: Realtek RTL8153 (r8152) or
-  # ASIX AX88179 (ax88179_178a). No 8021q: the gateway has no Linux VLAN
-  # interface.
+  # The built-in port is the SoC's GENET (no PCIe NIC drivers). The WAN
+  # adapter on USB 3: the drivers of the adapters this template supports,
+  # Realtek RTL8153 (r8152) and ASIX AX88179 (ax88179_178a).
   kernel-modules:
     - r8152
     - ax88179_178a
@@ -176,8 +175,8 @@ network:
   dnsmasq:
     enabled: true
     upstream-servers:
-      - "/example.internal/10.4.6.10#9053"
-      - "10.4.6.10#8053"
+      - "/example.internal/198.18.6.10#9053"
+      - "198.18.6.10#8053"
     local-domain: example.internal
   # Host addressing by role (reference network, "Host addressing"): a
   # gateway routes and NATs by role, so it is exempt from the forwarding
@@ -188,11 +187,10 @@ network:
   role: gateway
   ip-forward: true
   platform-vrf:
-    address: 10.4.144.2/32
+    address: 198.18.144.2/32
   bridges:
-    # br-fabric carries the physical trunk. The host's zone addresses are
-    # OVS internal ports on it; the VLANs it only passes through to guests
-    # get no host address.
+    # br-fabric carries the physical trunk (eth0). The host's zone addresses
+    # are OVS internal ports on it, tagged with each zone's VLAN.
     - name: br-fabric
       type: ovs
       interfaces:
@@ -201,43 +199,42 @@ network:
       auto-start: true
   bonds:
     - name: bond0
-      # A one-member ovs bond is the switch trunk, not a bond: platformd
-      # adds the member to br-fabric as a plain OVS port (no tag, no trunks,
-      # so it carries every VLAN), because OVS refuses a bond of one. It is
-      # accepted only with type: ovs written out and a bridge named here.
+      # The Pi 4 has one built-in port, so this is a trunk, not a bond: a
+      # one-member OVS bond on an ovs bridge, which platformd adds to
+      # br-fabric as a plain port named eth0 (OVS refuses a bond of one),
+      # over native OVSDB. The member is brought up as a raw interface so
+      # ovs-vswitchd can claim it.
       type: ovs
       bridge: br-fabric
-      # Validation requires a mode on every bond; a trunk port of one never
-      # becomes an OVS bond, so the mode (and LACP) is not applied.
       mode: active-backup
       interfaces:
         - eth0
       # Port class gateway (reference switch port model): the switch trunk
-      # carries 400, 401, 404-406 and 408, tagged only. It is the only
-      # class that carries transit.
+      # carries 1800, 1801, 1804-1806 and 1808, tagged only, MTU 9216. It is the
+      # only class that carries transit.
       vlans:
         - zone: transit
-          ipv4-address: 10.4.0.2/24
+          ipv4-address: 198.18.0.2/24
           auto-start: true
         - zone: fabric
-          ipv4-address: 10.4.1.2/24
+          ipv4-address: 198.18.1.2/24
           auto-start: true
         - zone: quarantine
-          ipv4-address: 10.4.4.2/24
+          ipv4-address: 198.18.4.2/24
           auto-start: true
         - zone: provisioning
           ipv4-address: 192.0.2.2/24
           auto-start: true
         - zone: control-plane
-          ipv4-address: 10.4.6.2/24
+          ipv4-address: 198.18.6.2/24
           auto-start: true
         - zone: backup
-          ipv4-address: 10.4.8.2/24
+          ipv4-address: 198.18.8.2/24
           auto-start: true
       auto-start: true
-  # The USB adapter (eth1) is the WAN uplink; gatewayd owns its address
-  # (gatewayd.yaml gateway.uplinks), so the installer leaves it unconfigured
-  # here. No Linux VLAN interfaces: every zone address is on br-fabric.
+  # The USB 3 adapter (eth1) is the one WAN uplink; gatewayd owns its
+  # address (gatewayd.yaml gateway.uplinks), so the installer leaves it
+  # unconfigured here.
   vlans: []
   wait-online: true
   wait-timeout: 30
@@ -313,31 +310,18 @@ fido2:
 dns:
   resolver:
     servers:
-      - address: "10.4.6.10"
+      - address: "198.18.6.10"
         port: 8053
     search-domains:
       - example.internal
-    fallback:
-      - "1.1.1.1:53"
-      - "8.8.8.8:53"
+    # No public fallback: with the control plane's resolver down, a query for
+    # example.internal fails here rather than leaving the WAN port for a
+    # public resolver.
     local-forwarder:
       enabled: true
       listen: "127.0.0.1:53"
       cache-size: 1000
 
-
-# =============================================================================
-# TIME SYNCHRONIZATION (NTP)
-# =============================================================================
-#
-# Time is a trust primitive on this platform: TPM attestation freshness, ACME
-# (RFC 8555) issuance, DANE/DNSSEC signature windows, and JWT exp/nbf are all
-# meaningless against a wrong clock. platformd does NOT implement NTP: chrony
-# runs as a packaged OpenRC service and platformd renders chrony.conf, manages
-# the service, and reads sync state from its control socket. The Pi 4 has no
-# RTC, so the startup gate below matters more here than on the x10.
-#
-# Removing this section entirely makes platformd leave chrony alone.
 
 # Device liveness reporting: the node periodically POSTs
 # /api/v1/device/heartbeat to the control plane over mTLS, driving the
@@ -348,16 +332,56 @@ dns:
 heartbeat:
   enabled: true
   interval: 60s
+  # cert-file: /etc/trusted-platform/heartbeat/client.pem
+  # key-file: /etc/trusted-platform/heartbeat/client-key.pem
+  # ca-file: /etc/trusted-platform/heartbeat/cp-ca.pem
+
+
+# =============================================================================
+# TIME SYNCHRONIZATION (NTP)
+# =============================================================================
+#
+# Time is a trust primitive on this platform: TPM attestation freshness, ACME
+# (RFC 8555) issuance, DANE/DNSSEC signature windows, and JWT exp/nbf are all
+# meaningless against a wrong clock. platformd does NOT implement NTP: chrony
+# runs as a packaged OpenRC service and platformd renders chrony.conf, manages
+# the service, and reads sync state from its control socket.
+#
+# Removing this section entirely makes platformd leave chrony alone.
 
 ntp:
   enabled: true
-  # Nodes consume time from the control plane over NTS. The control plane
-  # by NAME, not by address (RFC 8915 key establishment verifies the
-  # NTS-KE certificate against it; see x10/gateway.yaml for the full
-  # rationale, #509).
+  # Nodes consume time from the control plane over NTS.
   mode: consume
   consume:
     upstream:
+      # The control plane by NAME, not by address. RFC 8915 key
+      # establishment is a TLS handshake: chronyd verifies the NTS-KE
+      # certificate against the name written here, and platform
+      # certificates carry DNS SANs only — an IP address here cannot
+      # validate, whatever the address is (#509).
+      #
+      # `cp.example.internal` resolves on every node through exactly the
+      # mechanism the ACME directory URL already uses: the node's local
+      # dnsmasq (127.0.0.1:53) forwards the internal zone to the control
+      # plane's internal DNS server, whose zone carries the `cp` A record.
+      # Nothing is written to /etc/hosts, and nothing here needs
+      # re-rendering when the control plane's address changes.
+      #
+      # WHICH address that record publishes is a deployment decision, and
+      # it matters twice over. The control plane must (a) list this same
+      # name in ntp.serve.nts.server-names so its NTS-KE certificate is
+      # issued with it, and (b) have a serve.listen-networks entry that
+      # COVERS the address the name resolves to. Miss (b) and the node
+      # completes the NTS-KE handshake and is then refused time — a
+      # working-looking configuration whose clock never moves. The control
+      # plane reports that mismatch on its own `ntp` health component at
+      # bring-up and at every certificate renewal (nts-name-unreachable).
+      #
+      # The platform CA that signs the certificate is already in this
+      # node's system trust store from the SD-card image
+      # (/usr/local/share/ca-certificates/), which is what makes the
+      # handshake verify without any extra anchor.
       - address: cp.example.internal
         prefer: true
         iburst: true
@@ -377,8 +401,11 @@ ntp:
 acme:
   client:
     directory: https://cp.example.internal:9443/api/v1/acme/directory
-    # Use OS system certificate pool for CA trust: the platform CA is in the
-    # system trust store from the factory image.
+    # Use OS system certificate pool for CA trust.
+    # The platform CA is installed to the system trust store in the SD-card
+    # image via /usr/local/share/ca-certificates/ and
+    # update-ca-certificates. This is more secure than insecure-bootstrap
+    # which disables TLS verification.
     system-cert-pool: true
     enrollment:
       challenge: enroll-01
@@ -388,7 +415,7 @@ acme:
       key:
         algorithm: RSA
         cn: acme-account
-        debug: true
+        debug: false
         hash: SHA-256
         password: "kms://acme/account-key/password?ensure=true&len=32&enc=raw"
         platform-policy: true
@@ -404,31 +431,33 @@ acme:
 # =============================================================================
 
 # The platform CA bundle, delivered by provisioning. Every platform service
-# gatewayd talks to presents a certificate the platform CA issued and is
-# verified against this bundle. Without it the secret store refuses to
+# gatewayd talks to -- the platform secret store behind every kms://
+# reference in this file, platformd over grpc, the proxy's mTLS
+# callers, the control-plane reporter -- presents a certificate the platform
+# CA issued and is verified against this bundle. gatewayd runs no CA of its
+# own, so this file is its whole platform trust: not a strategy choice, and
+# nothing else to configure. Without it the secret store refuses to
 # assemble (secrets.ErrTrustRequired) and gatewayd does not start.
 platform-ca-file: /etc/gatewayd/cp-ca.pem
 
 # =============================================================================
-# TRUST CONFIGURATION (BMC Trust Bootstrap)
+# NO BMC
 # =============================================================================
 
-# Verification policy for what the platform CA did NOT issue: BMC endpoints.
-# Each strategy is attempted in order; the first to succeed is used. A Pi has
-# no BMC of its own; the section is kept so gatewayd verifies the BMCs it
-# talks to the same way the x10 gateway does.
-trust:
-  bmc:
-    strategies: [dane, spki, tofu, ca-file]
-    dane:
-      dns-server: "10.4.6.10:8053"   # CP public DNS
+# A Raspberry Pi 4 has no BMC, so this file carries no bmc: section and no
+# trust.bmc verification policy: there is no endpoint to pin, and a tofu
+# first contact would pin whatever answered at the address.
 
 # =============================================================================
 # DATASTORE CONFIGURATION
 # =============================================================================
 
 # QuicBaaS runs in STANDALONE EMBEDDED MODE (non-HA reference architecture).
-# No join-addresses means Raft consensus is NOT engaged.
+# No join-addresses means Raft consensus is NOT engaged. For HA, use
+# storage-backend=pebble (there is no "raft" backend), list every member as
+# "id=host:port" in join-addresses (this node included), and set the same
+# deployment-id on every member plus raft-tls-{cert,key,ca}-file: a clustered
+# node without Raft TLS is refused (see docs/cluster/user.md).
 quicbaas:
   data-dir: /var/lib/trusted-platform/quicbaas
   storage-backend: file
@@ -451,13 +480,14 @@ sdn:
   enabled: true
   controller: false
   # The environment numbers every zone (docs/architecture/reference-network.md):
-  # the zone at offset n is VLAN E*100+n with IPv4 10.E.n.0/24 and IPv6
+  # the zone at offset n is VLAN E*100+n with IPv4 <base>.E.n.0/24 and IPv6
   # <ula>:<VLAN digits>::/64, and overlay network n is VNI E*100000+n.
-  # Block 4 is the reference example. A non-reference site overrides single
+  # Environment 18 on 198.0.0.0/8 is a documentation example (RFC 2544);
+  # a site sets its own. A site overrides single
   # zones under `overrides:` (vlan, subnet, subnet6) instead of renumbering.
   environment:
-    id: 4
-    base: 10.0.0.0/8
+    id: 18
+    base: 198.0.0.0/8
     # The deployment's RFC 4193 ULA /48. Generate your own random global
     # ID; this one is the reference document's example.
     ula: fd12:3456:789a::/48
@@ -465,9 +495,23 @@ sdn:
     overrides:
       - {zone: management, subnet: 198.51.100.0/24}
       - {zone: provisioning, subnet: 192.0.2.0/24}
+  # zones: the built-in zones (transit, fabric, management, hypervisor,
+  # quarantine, provisioning, control-plane, storage, backup) need no entry.
+  # An entry tunes a built-in's policy or declares an owner-defined zone at
+  # an offset from 09 to 99, for example:
+  #   zones:
+  #     - name: lab
+  #       offset: 9
+  #       port_classes: [hypervisor]
+  #       isolate: true
+  #       allow_to: [{zone: storage, services: [storage]}]
+  # A path into control-plane or management beyond the reference defaults
+  # also needs privileged_access: {reason: ..., approved_by: ...}, which is
+  # logged as an audit record whenever the configuration loads.
   ovs:
     socket: /var/run/openvswitch/db.sock
     # br-fabric carries the physical trunk and the host's zone addresses.
+    # Workload ports live on br-int, which never carries the trunk.
     bridge: br-fabric
     datapath: system
     protocols:
@@ -481,12 +525,12 @@ sdn:
   overlay:
     enabled: true
     vxlan-port: 4789
-    # The VTEP sits on the fabric zone (VLAN 401): its host address is the
-    # zone401 internal port platformd creates on br-fabric for the bond0
+    # The VTEP sits on the fabric zone (VLAN 1801): its host address is the
+    # zone1801 internal port platformd creates on br-fabric for the bond0
     # fabric entry above. Without IPsec both keys are required; an overlay
     # missing either refuses to start (#93).
-    underlay-interface: zone401
-    vtep-address: 10.4.1.2
+    underlay-interface: zone1801
+    vtep-address: 198.18.1.2
   gateway:
     enabled: true
 
@@ -500,21 +544,23 @@ tpm:
   # (pkg/vtpm ResolveTPMTarget). Explicit configuration always wins and a
   # hardware target NEVER silently downgrades to a software TPM:
   #   device: /dev/tpmrm0    -> REAL HARDWARE TPM (SLB9670 on SPI0 CE1; fails closed if absent)
+  #   device: /path/to.sock  -> swtpm software TPM socket (virtual hosts)
   #   device: auto           -> detect at runtime (swtpm socket, then /dev/tpmrm0, then /dev/tpm0)
+  #   simulator: true        -> in-process simulator (development only; takes precedence over device)
   device: /dev/tpmrm0
   simulator: false
   encrypt-sessions: false
   entropy: false
   hash: SHA-256
   ek:
-    debug: true
+    debug: false
     handle: 0x81010001
     hash: SHA-256
     password:
     rsa:
       size: 2048
   ssrk:
-    debug: true
+    debug: false
     handle: 0x81000001
     hierarchy-auth:
     password:
@@ -523,7 +569,7 @@ tpm:
       size: 2048
   iak:
     auth:
-    debug: true
+    debug: false
     hash: SHA-256
     handle: 0x81010002
     password:
@@ -534,7 +580,7 @@ tpm:
     model: Raspberry Pi 4 Model B
     serial: rpi4-gateway-01
     cert-handle: 0x01C90000
-    debug: true
+    debug: false
     handle: 0x81020000
     hash: SHA-256
     pad: true
@@ -558,7 +604,7 @@ tpm:
 # =============================================================================
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: true
   default-validity: 365
@@ -568,6 +614,7 @@ certificate-authority:
   quantum-safe: true
   identity:
     - # Root Certificate Authority
+      max-path-length: 1
       is-root: true
       key-algorithm: RSA
       key-size: 2048
@@ -589,7 +636,7 @@ certificate-authority:
           store: software
           password: "kms://ca/root/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
-          debug: true
+          debug: false
 
         # PKCS #8 ECDSA
         - algorithm: ECDSA
@@ -600,7 +647,7 @@ certificate-authority:
           store: software
           password: "kms://ca/root/keys/1/password?ensure=true&len=32&enc=base64"
           platform-policy: true
-          debug: true
+          debug: false
 
       valid: 50
       subject:
@@ -618,6 +665,7 @@ certificate-authority:
           - hostmaster@gw.example.com
 
     - # Intermediate Certificate Authority
+      max-path-length-zero: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -638,7 +686,7 @@ certificate-authority:
           store: software
           password: "kms://ca/issuing/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
-          debug: true
+          debug: false
 
         # PKCS #8 ECDSA
         - algorithm: ECDSA
@@ -649,7 +697,7 @@ certificate-authority:
           store: software
           password: "kms://ca/issuing/keys/1/password?ensure=true&len=32&enc=base64"
           platform-policy: true
-          debug: true
+          debug: false
       valid: 10
       subject:
         cn: ca01.gw.example.com
@@ -670,87 +718,201 @@ certificate-authority:
 # GATEWAY CONFIGURATION
 # =============================================================================
 
+# platformd does not decode this section: firstboot projects it into
+# /etc/gatewayd/config.yaml, so it is what gatewayd runs. It is
+# rpi4/gatewayd.yaml's gateway: block value for value.
 gateway:
   enabled: true
-  id: gateway-standalone
+  id: edge-01-gateway
   node-id: 1
   tier: datacenter
-  min-reputation: 0.85
-  min-age-days: 175
-  min-uptime-pct: 95.0
-  # The control-plane zone's gateway address (.1); a second gateway (#596)
-  # makes it a VRRP address shared by the pair.
-  anycast-ip: "10.4.6.1"
-  # The one WAN uplink: the USB 3 Ethernet adapter. The built-in port is the
-  # data trunk on br-fabric (network.bonds).
+
+  # The gateway address this node answers for on the control-plane zone
+  # (.1, the zone gateway). A second gateway (#596) turns it into a VRRP
+  # address shared by both nodes.
+  anycast-ip: "198.18.6.1"
+
+  # WAN interfaces as the datapath sees them (NAT egress selection reads
+  # these): the USB 3 adapter. The built-in port (eth0) is the data trunk on
+  # br-fabric (network.bonds).
   uplinks:
     - name: eth1
       mtu: 1500
+      ip-addresses: ["198.51.100.6/29"]      # ISP A
 
-  # Stateful firewall
-  firewall:
-    enabled: true
-    default-policy: deny
+  # Per-ISP routing tables (#606): each tunnel below names one through
+  # `uplink:`, which keeps its outer packets on the ISP they were sourced from
+  # so the return path is symmetric without static host routes. Not the NAT/NIC
+  # `uplinks:` above; tables are 100-252 and unique.
+  routing-uplinks:
+    - name: isp-a
+      interface: eth1
+      table: 101
+      gateway-v4: 198.51.100.1
+      addresses: ["198.51.100.6/29"]
 
-  # BGP routing (placeholder ASN and peer): one session, over the one uplink.
+  # One tunnel per uplink to the upstream relay. `type: gre` is what a relay
+  # typically speaks. A relay that terminates ESP takes `transport: ipsec` with
+  # an `ipsec:` section whose `key-ref` names the key in the platform secret
+  # store (kms://), never the key itself; see docs/gateway/user.md.
+  tunnels:
+    - name: gre-relay-ispa
+      type: gre
+      uplink: isp-a
+      local: 198.51.100.6
+      remote: 203.0.113.100
+      tunnel-ip: 198.18.128.2/31
+      tunnel-ipv6: "2001:db8:0:1::/127"
+
+  # The BGP speaker runs under the transit service; `enabledServices` starts
+  # it whenever a `bgp:` section exists (no `transit:` key is needed), and the
+  # speaker installs its policy set during Start.
   bgp:
     asn: 64512
-    router-id: 10.4.6.2
+    router-id: 203.0.113.4
     listen-port: 179
+    graceful-restart-time: 120
+
+    # TCP-AO is the platform standard (ruling R1). GoBGP stores keychains but
+    # has no field binding one to a neighbour, so a peer that asks for tcp-ao
+    # is refused at start with a typed error rather than run unauthenticated;
+    # until that lands upstream these sessions use the `!fips` MD5
+    # compatibility path. A FIPS build refuses `auth-type: md5`.
+    keychains:
+      - name: relays
+        keys:
+          - send-id: 1
+            receive-id: 1
+            algorithm: hmac-sha256-128
+            master-key-ref: kms://platform/bgp/relays-key-1
+
     peers:
       - name: relay-ispa
-        address: 10.4.128.3
+        address: 198.18.128.3
         asn: 64512
-        families:
-          - ipv4-unicast
-          - ipv6-unicast
-        # Session authentication is by reference, never by value (see
-        # x10/gateway.yaml for the TCP-AO and TCP-MD5 options).
+        description: "upstream relay over ISP A"
+        auth-type: md5
+        auth-key-ref: kms://platform/bgp/relay-ispa
+        hold-time: 30
+        keepalive-interval: 10
+        max-prefixes: 10
+        families: [ipv4-unicast, ipv6-unicast]
+        bfd:
+          enabled: true
+          desired-min-tx-interval: 300ms
+          required-min-rx-interval: 300ms
+          detection-multiplier: 3
+        policy:
+          # RFC 8212 default-deny both directions is the speaker's default;
+          # the relay sends a default route and nothing else.
+          import-allow:
+            - prefix: 0.0.0.0/0
+            - prefix: "::/0"
+          # local-pref on import: one session, so nothing to rank, but the
+          # value stays the x10 template's preferred path for when a second
+          # uplink is added.
+          import:
+            local-pref: 200
+
+    # ANNOUNCE NOTHING. `announce:` is the export allow-list: empty plus the
+    # RFC 8212 default-deny means these sessions establish, hold, and export
+    # no path. The operator adds the public prefixes here when the gateway
+    # takes over announcing them.
     announce:
       ipv4: []
       ipv6: []
 
-  # One tunnel to the transit relay (placeholder endpoints). The inner
-  # address is a /31 from the environment's tunnel point-to-point range
-  # (10.4.128.0/22; 10.4.128.0/31 is the reserved gateway HA sync link).
-  tunnels:
-    - name: gre-primary
-      type: gre
-      local: 192.0.2.1
-      remote: 198.51.100.1
-      tunnel-ip: 10.4.128.2/31
-
-  # DHCP on the provisioning zone (VLAN 405), off: gatewayd has no DHCP or
-  # PXE service builder yet (it refuses to start a section it cannot run).
-  dhcp:
-    enabled: false
-    interface: zone405
-    zone: provisioning
-
-  # PXE boot server (off for the same reason as DHCP)
-  pxe:
-    enabled: false
-    http-port: 8069
-    tftp-port: 69
-    kernel-path: /var/lib/trusted-platform/pxe/vmlinuz
-    initrd-path: /var/lib/trusted-platform/pxe/initramfs
-    config-server-url: "https://cp-provisioning.example.internal:9443/api/v1/devices/config"
-
-  # NAT gateway
-  nat:
+  # The OVS zone firewall. The base pipeline the runtime installs (#567) is
+  # what makes its verdicts reachable at all.
+  firewall:
     enabled: true
-    external-ip: 192.0.2.1
-    port-range-start: 1024
-    port-range-end: 65535
-    max-sessions: 65536
+    default-policy: deny
 
-  # Load balancer (disabled by default)
-  load-balancer:
+  # Overlay VTEP service (#709). The local VTEP is the node's address on the
+  # fabric VLAN; the access port carries local workload VLANs into the overlay.
+  # Enabling it requires disabling the firewall above (and NAT/load balancer):
+  # the overlay owns the pipeline those services program.
+  overlay:
     enabled: false
-    algorithm: round-robin
-    health-check-interval: 5s
-    health-check-timeout: 3s
-    max-backends: 10
+    local-vtep: 198.18.1.2
+    underlay-interface: vtep0
+    underlay-mtu: 9216
+    access-port: patch-workloads
+    overlay-asn: 65000
+    vxlan-port: 4789
+    # The L2VNIs joined at start, each on its own access-port VLAN. The
+    # overlay is healthy only while it carries every one of them. A VNI
+    # with a `subnet` is routed: every VTEP answers for the subnet's first
+    # host (here 198.18.192.1) as its distributed anycast gateway. A VNI
+    # without one is bridged only.
+    vnis:
+      - vni: 40100
+        vlan: 1801
+        subnet: 198.18.192.0/24
+    default-vni: 40100
+    max-vnis: 16384
+    # Symmetric IRB (RFC 9135). The anycast gateway MAC is shared by every
+    # routed VNI and every VTEP; 02:00:xx:xx:xx:xx is reserved for the
+    # router MACs, which each VTEP derives from local-vtep. Routed traffic
+    # to another VTEP crosses the L3VNI, which needs rr-peers and must not
+    # be one of vnis. Drop all three keys to bridge only.
+    anycast-gateway-mac: "02:aa:aa:00:00:01"
+    l3vni: 40999
+    verdict-max-age: 15m
+    verdict-clock-skew: 30s
+    admission-sweep-interval: 30s
+    rr-peers:
+      - name: cp-01-rr
+        address: 198.18.1.10
+        asn: 65000
+        families: [evpn]
+
+  # The host packet filter. OVS cannot filter host-addressed traffic, so
+  # this is what stands between the WAN and the daemon's own sockets.
+  # `extra`/`peers`/`tunnels` are added to the listener inventory the
+  # service derives; everything else on those interfaces is dropped.
+  hostfw:
+    enabled: true
+    base-ruleset-path: /etc/nftables.d/tp-host.nft
+    # platformd's public webservice (webservices[0], port 80 and tls-port
+    # 443) is the one platformd listener the WAN link serves: ACME http-01,
+    # its cross-sign and the edge console.
+    extra:
+      - {interface: eth1, protocol: tcp, port: 80, comment: platformd public webservice (http-01)}
+      - {interface: eth1, protocol: tcp, port: 443, comment: platformd public webservice (tls)}
+    peers:
+      # GRE (proto 47) only from the relay, only on the WAN link.
+      - interface: eth1
+        protocol: gre
+        addresses: [203.0.113.100]
+    # BGP (179) and BFD (3784) are allowed on the tunnel interface only,
+    # never on the WAN link itself.
+    tunnels: [gre-relay-ispa]
+    icmp:
+      rate: 10
+      burst: 20
+
+  # IPv6-only clients: a Jool NAT64 translator (docs/gateway/user.md). To
+  # enable it, uncomment the block below. gatewayd's init script then loads
+  # the jool kernel module, which os.packages above installs (jool-modules-rpi).
+  # The module is built for one linux-rpi release: a kernel upgrade that
+  # outruns jool-modules-rpi leaves the module unloadable, and gatewayd then
+  # refuses this section. translator-port is an OVS internal port you create
+  # on br-fabric (there is no default); pool4 is the uplink's own address on
+  # ports the host does not use. client-zones names the zones that get
+  # translation (here the `lab` zone from the sdn example below, VLAN 1809);
+  # an empty list translates for every zone.
+  # nat64:
+  #   enabled: true
+  #   prefix: "64:ff9b::/96"
+  #   translator-port: nat640
+  #   pool4:
+  #     addresses: ["198.51.100.6"]
+  #     port-range-start: 61001
+  #     port-range-end: 65535
+  #   client-zones:
+  #     - name: lab
+  #       vlan: 1809
 
 
 # =============================================================================
@@ -760,13 +922,17 @@ gateway:
 # gateway:, sdn:, trust: and proxy: sections above — into
 # /etc/gatewayd/config.yaml, which is what gatewayd reads. gateway-id MUST
 # equal gateway.id and the Common Name of the client certificate the control
-# plane issued for this gateway.
+# plane issued for this gateway; the control plane binds telemetry to that
+# CN. The identity files are not produced by the repo yet (#149, #431): when
+# they are absent at firstboot the reporter is rendered disabled and the gap
+# is logged; deliver them, set enabled: true and restart gatewayd.
 
 control-plane:
   enabled: true
   base-url: https://cp.example.internal:8443
-  gateway-id: gateway-standalone
+  gateway-id: edge-01-gateway
   interval: 30s
+  reconcile-interval: 60s
   cert-file: /etc/gatewayd/client.pem
   key-file: /etc/gatewayd/client-key.pem
   ca-file: /etc/gatewayd/cp-ca.pem
@@ -776,9 +942,23 @@ control-plane:
 # GATEWAYD SECRET STORE (#592)
 # =============================================================================
 # platformd does not decode this section; firstboot projects it into
-# /etc/gatewayd/config.yaml with the sections above. It makes every kms://
-# reference gatewayd reads resolvable. It needs platform-ca-file: and the
-# control-plane: cert-file and key-file pair (both set above).
+# /etc/gatewayd/config.yaml with the sections above. It says where the
+# platform secret store is, and it is what makes every kms://
+# reference in this file resolvable — the gateway's BGP passwords and
+# TCP-AO master keys, and its ipsec/wireguard tunnel keys. Configuration
+# carries references; the values live in the store and are fetched at
+# service start, handed to the kernel or the speaker, and wiped.
+#
+# It is NOT the `secrets:` section above: that one is platformd's resolver
+# switchboard. The session is verified against the platform anchor, so a
+# secret-store: without platform-ca-file: (set above) is refused
+# (secrets.ErrTrustRequired) and the gateway does not start; if you remove
+# platform-ca-file:, comment this section out too. The session is mutual:
+# the gateway presents its node mTLS identity, the control-plane: cert-file
+# and key-file pair (set above), and this section has no credential of its
+# own; without that pair it is refused (secrets.ErrClientIdentityRequired).
+# Without this section a service that references a secret fails closed at
+# start rather than running with a reference where a key belongs.
 
 secret-store:
   quicbaas-addr: cp.example.internal:9443
@@ -791,10 +971,14 @@ secret-store:
 # =============================================================================
 
 webservices:
-  # Public webservice - internet facing with TLS termination. An EDGE
-  # surface (#571): virtual-host reverse proxies and the HTTP->HTTPS
-  # redirect only.
+  # Public webservice - internet facing with TLS termination
   - name: public
+    # The internet-facing listener is an EDGE surface (#571): it carries the
+    # virtual-host reverse proxies below and the HTTP->HTTPS redirect, and
+    # nothing else -- no console, no /api/v1, no /v2. A request for a host
+    # not named here is answered 421. Edge defaults apply (64 KiB headers,
+    # 4096 connections per listener, 50 req/s per source, burst 100); set
+    # max-header-bytes / max-connections / rate-limit to change them.
     surface: edge
     home: /var/lib/trusted-platform/public_html
     port: 80
@@ -814,6 +998,7 @@ webservices:
       allowed-origins:
         - https://gw.example.com
         - https://cp.example.com
+        - https://custom.example.com
       allowed-methods:
         - GET
         - POST
@@ -832,10 +1017,34 @@ webservices:
       store: software
       password: "kms://webservices/0/key/password?ensure=true&len=32&enc=raw"
       platform-policy: true
-      debug: true
+      debug: false
     certificate:
-      # Issued by the internal control-plane ACME directory via http-01, then
-      # cross-signed by a public ACME directory (see x10/gateway.yaml).
+      # Public webservice TLS — issued by the internal control-plane ACME
+      # directory via http-01, then cross-signed by a public ACME directory
+      # so browsers accept the chain on the open internet.
+      #
+      # Reference flow (legacy go-trusted-platform):
+      #   1. platformd generates a CSR for cn=gw.example.com.
+      #   2. The platform ACME client (pointing at the CP ACME directory)
+      #      requests the cert via http-01 — the go-xkms ACME client stands
+      #      up its own challenge responder on port 80.
+      #   3. With the internal cert in hand, the same CSR is resubmitted
+      #      to `cross-sign.directory` (Let's Encrypt staging here; switch
+      #      to production when ready) using its own http-01 challenge.
+      #      The result is a Let's Encrypt-chained cert served alongside
+      #      the internal-signed chain.
+      #
+      # Operator prerequisites (out of platform scope, matching the
+      # reference implementation — which also assumed the node had a
+      # routable public IP):
+      #   - Public DNS resolves gw.example.com to the gateway's public IP
+      #     (managed with your external DNS provider).
+      #   - Upstream router / ISP edge device either gives the gateway a
+      #     routable public IP directly on its WAN interface, OR DNATs
+      #     public:80 + public:443 to the gateway's internal IP.
+      #   - gatewayd's host firewall (gateway.hostfw) drops everything on
+      #     eth1 it was not told about; its extra: entries admit :80 and
+      #     :443 to this webservice.
       acme:
         challenge: http-01
         authz-type: dns
@@ -855,9 +1064,12 @@ webservices:
       sans:
         dns:
           - gw.example.com
-          - "*.example.com"
         email:
           - hostmaster@gw.example.com
+    # Virtual-host reverse proxying moved to the trusted proxy (#570, ruling R4):
+    # routes and pools live in the control plane's top-level `proxy:` section
+    # and reach gatewayd through the proxy sync loop. The webservice serves
+    # only its own console, API and ACME surfaces here.
 
   # Internal webservice - internal network facing
   - name: internal
@@ -872,6 +1084,7 @@ webservices:
       allowed-origins:
         - https://gw.example.internal
         - https://cp.example.internal
+        - https://custom.example.internal
       allowed-methods:
         - GET
         - POST
@@ -890,10 +1103,24 @@ webservices:
       store: software
       password: "kms://webservices/1/key/password?ensure=true&len=32&enc=raw"
       platform-policy: true
-      debug: true
+      debug: false
     certificate:
-      # The node's CP-ISSUED identity (device-attest-01), so the reporting
-      # collector's mTLS chains to the platform anchor.
+      # The internal listener serves the node's CP-ISSUED identity, not a
+      # certificate this node's own CA minted. A gateway is enrolled by the
+      # control-plane CA (the enterprise/privacy CA) and already proves that
+      # enrolment with its IDevID, so device-attest-01 is what issues this
+      # listener's operational certificate — deployment-reference.md:173,
+      # "auto-enroll with control-plane CA via custom ACME extensions
+      # (enroll-01, device-attest-01)".
+      #
+      # This matters beyond tidiness. The reporting collector verifies a
+      # node's certificate against the platform anchor (pkg/trust Anchor),
+      # i.e. the control-plane CA and nothing else. A locally-issued
+      # certificate cannot chain there, so without this the collector's mTLS
+      # fails against every node and remote attestation produces no verdict
+      # at all. The bootstrap
+      # orchestrator's post-install health probe verifies against the same
+      # captured CP bundle and fails for the identical reason.
       acme:
         challenge: device-attest-01
       subject:
@@ -910,3 +1137,7 @@ webservices:
           - "*.example.internal"
         email:
           - hostmaster@gw.example.com
+    # Virtual-host reverse proxying moved to the trusted proxy (#570, ruling R4):
+    # routes and pools live in the control plane's top-level `proxy:` section
+    # and reach gatewayd through the proxy sync loop. The webservice serves
+    # only its own console, API and ACME surfaces here.

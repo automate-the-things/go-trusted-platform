@@ -3,7 +3,7 @@ package installer
 import (
 	"path/filepath"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uki"
 )
 
@@ -93,7 +93,7 @@ func (i *installer) bootTarget() bootTarget {
 // the initramfs carries the NBD block driver for a kernel that builds it as
 // a module.
 var bootModelDrivers = map[string]string{
-	nbd.BootModel: "nbd",
+	disklessroot.BootModelNBD: "nbd",
 }
 
 // dracutDrivers is the --add-drivers list for the initramfs this install

@@ -53,6 +53,18 @@ type PolicyEngine interface {
 	IsInitialized() bool
 }
 
+// ModuleSource supplies Rego modules held outside the binary, such as the
+// datastore's policy store (#2612). The engine reads it at Initialize and at
+// Refresh. Its modules take precedence over the policy directory, which takes
+// precedence over the embedded set; the embedded set is the floor: a source
+// module that does not parse or compile is skipped, and the module of that
+// name from the directory or the embedded set is loaded in its place.
+type ModuleSource interface {
+	// Modules returns the source's modules keyed by policy name. An error
+	// fails Initialize and Refresh.
+	Modules(ctx context.Context) (map[string][]byte, error)
+}
+
 // PolicyWatcher defines the interface for watching policy file changes.
 type PolicyWatcher interface {
 	// Start begins watching for policy file changes.

@@ -22,8 +22,8 @@ import (
 )
 
 func pi4() Identity {
-	mac, _ := net.ParseMAC("dc:a6:32:01:36:c2")
-	return Identity{Serial: 0x9ffefdef, MAC: mac, Revision: 0x00c03111}
+	mac, _ := net.ParseMAC("dc:a6:32:00:53:01")
+	return Identity{Serial: 0xa1b2c3d4, MAC: mac, Revision: 0x00c03111}
 }
 
 func TestOption97_RoundTrip(t *testing.T) {
@@ -36,12 +36,12 @@ func TestOption97_RoundTrip(t *testing.T) {
 	assert.Equal(t, byte(0), opt[0], "the type byte")
 	assert.Equal(t, "RPi4", string(opt[1:5]), "the FourCC opens the GUID")
 	assert.Equal(t, []byte{0x00, 0xc0, 0x31, 0x11}, opt[5:9], "the board revision")
-	assert.Equal(t, []byte{0x32, 0x01, 0x36, 0xc2}, opt[9:13], "the low four MAC bytes")
-	assert.Equal(t, []byte{0x9f, 0xfe, 0xfd, 0xef}, opt[13:17], "the serial")
+	assert.Equal(t, []byte{0x32, 0x00, 0x53, 0x01}, opt[9:13], "the low four MAC bytes")
+	assert.Equal(t, []byte{0xa1, 0xb2, 0xc3, 0xd4}, opt[13:17], "the serial")
 
 	parsed, ok := ParseOption97(opt)
 	require.True(t, ok)
-	assert.Equal(t, ParsedOption97{FourCC: "RPi4", Serial: 0x9ffefdef, Revision: 0x00c03111}, parsed)
+	assert.Equal(t, ParsedOption97{FourCC: "RPi4", Serial: 0xa1b2c3d4, Revision: 0x00c03111}, parsed)
 
 	pi5, err := LookupModel("rpi5")
 	require.NoError(t, err)
@@ -58,11 +58,11 @@ func TestOption97_LegacyFormatIsTheSerialFourTimes(t *testing.T) {
 	opt := id.Option97(m)
 	require.Len(t, opt, Option97Len)
 	for i := 1; i < Option97Len; i += 4 {
-		assert.Equal(t, []byte{0x9f, 0xfe, 0xfd, 0xef}, opt[i:i+4])
+		assert.Equal(t, []byte{0xa1, 0xb2, 0xc3, 0xd4}, opt[i:i+4])
 	}
 	parsed, ok := ParseOption97(opt)
 	require.True(t, ok)
-	assert.Equal(t, ParsedOption97{Serial: 0x9ffefdef}, parsed)
+	assert.Equal(t, ParsedOption97{Serial: 0xa1b2c3d4}, parsed)
 }
 
 func TestParseOption97_RejectsWhatIsNotAPi(t *testing.T) {
@@ -90,7 +90,7 @@ func TestIsBootloaderRequest(t *testing.T) {
 }
 
 func TestIsPiMAC(t *testing.T) {
-	for _, s := range []string{"b8:27:eb:00:00:01", "dc:a6:32:01:36:c2", "e4:5f:01:aa:bb:cc", "d8:3a:dd:00:00:00", "2c:cf:67:12:34:56", "28:cd:c1:00:00:00"} {
+	for _, s := range []string{"b8:27:eb:00:00:01", "dc:a6:32:00:53:01", "e4:5f:01:aa:bb:cc", "d8:3a:dd:00:00:00", "2c:cf:67:12:34:56", "28:cd:c1:00:00:00"} {
 		mac, err := net.ParseMAC(s)
 		require.NoError(t, err)
 		assert.True(t, IsPiMAC(mac), s)
@@ -115,11 +115,11 @@ func TestPrefix(t *testing.T) {
 	id := pi4()
 	p, err := id.Prefix(PrefixSerial, "")
 	require.NoError(t, err)
-	assert.Equal(t, "9ffefdef/", p)
+	assert.Equal(t, "a1b2c3d4/", p)
 
 	p, err = id.Prefix(PrefixMAC, "")
 	require.NoError(t, err)
-	assert.Equal(t, "dc-a6-32-01-36-c2/", p)
+	assert.Equal(t, "dc-a6-32-00-53-01/", p)
 
 	p, err = id.Prefix(PrefixString, "tftp_test/")
 	require.NoError(t, err)

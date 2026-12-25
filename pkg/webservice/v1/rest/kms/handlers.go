@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/keymaterial"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	kmssdk "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/kms"
@@ -233,10 +234,27 @@ func parseHashAlgorithm(s string) cryptoclient.HashAlgorithm {
 
 func (h *Handlers) ensureKMS(w http.ResponseWriter, r *http.Request) bool {
 	if h.kms == nil {
-		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: "key-management"})
+		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: serviceKeyManagement})
 		return false
 	}
 	return true
+}
+
+// refuseGenerateMetadata refuses a generate request that sets a
+// description, tags or an owner: the pinned SDK's generate call carries
+// none of them, so the route would drop them and still answer success.
+// The answer names the field and never echoes the value.
+func refuseGenerateMetadata(req *GenerateKeyRequest) error {
+	const setAfter = "not stored by key generate; set it after the generate with PUT /api/v1/kms/keys/{name}/metadata"
+	switch {
+	case req.Description != "":
+		return &ErrInvalidRequest{Field: "description", Reason: setAfter}
+	case len(req.Tags) > 0:
+		return &ErrInvalidRequest{Field: "tags", Reason: setAfter}
+	case req.Owner != "":
+		return &ErrInvalidRequest{Field: "owner", Reason: "this route cannot set a key owner"}
+	}
+	return nil
 }
 
 // GenerateKey handles POST /api/v1/kms/keys.
@@ -246,6 +264,10 @@ func (h *Handlers) GenerateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	var req GenerateKeyRequest
 	if err := h.decodeJSON(r, &req); err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	if err := refuseGenerateMetadata(&req); err != nil {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
@@ -711,7 +733,7 @@ func keyPolicyToResponse(pol *kmsclient.KeyPolicy) *KeyPolicyResponse {
 
 func (h *Handlers) ensureCrypto(w http.ResponseWriter, r *http.Request) bool {
 	if h.crypto == nil {
-		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: "crypto"})
+		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: serviceCrypto})
 		return false
 	}
 	return true
@@ -770,7 +792,9 @@ func (h *Handlers) Decrypt(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &DecryptResponse{Plaintext: resp.Plaintext})
+	// Decrypt recovers key material as often as data: a data key unwrapped
+	// here must stay out of the debug log, as it does when it is minted.
+	h.success200(w, r, keymaterial.Wrap(&DecryptResponse{Plaintext: resp.Plaintext}))
 }
 
 // Sign handles POST /api/v1/kms/sign/{name}.
@@ -910,6 +934,8 @@ func (h *Handlers) GenerateRandom(w http.ResponseWriter, r *http.Request) {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
+	// Every positive count goes to the crypto client: the console's
+	// 1..1024 limit is the console's own, not this route's contract.
 	if req.NumBytes <= 0 {
 		h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: "num_bytes", Reason: "must be > 0"})
 		return
@@ -921,7 +947,7 @@ func (h *Handlers) GenerateRandom(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &GenerateRandomResponse{Bytes: resp.RandomBytes})
+	h.success200(w, r, keymaterial.Wrap(&GenerateRandomResponse{Bytes: resp.RandomBytes}))
 }
 
 // GenerateDataKey handles POST /api/v1/kms/data-keys. It mints a data key
@@ -951,11 +977,11 @@ func (h *Handlers) GenerateDataKey(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &GenerateDataKeyResponse{
+	h.success200(w, r, keymaterial.Wrap(&GenerateDataKeyResponse{
 		KeyID:        req.KeyID,
 		PlaintextKey: resp.Plaintext,
 		EncryptedKey: resp.CiphertextBlob,
-	})
+	}))
 }
 
 // GenerateWrappedDataKey handles POST /api/v1/kms/data-keys/wrapped. It mints
@@ -985,10 +1011,10 @@ func (h *Handlers) GenerateWrappedDataKey(w http.ResponseWriter, r *http.Request
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &GenerateWrappedDataKeyResponse{
+	h.success200(w, r, keymaterial.Wrap(&GenerateWrappedDataKeyResponse{
 		WrappingKeyID: req.WrappingKeyID,
 		WrappedKey:    resp.CiphertextBlob,
-	})
+	}))
 }
 
 // validateDataKeyRequest checks the fields both data-key routes share: the
@@ -1038,7 +1064,7 @@ func parseDataKeyAlgorithm(s string) (platformv1.KMSKeyAlgorithm, error) {
 
 func (h *Handlers) ensureDEK(w http.ResponseWriter, r *http.Request) bool {
 	if h.dek == nil {
-		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: "dek"})
+		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: serviceDEK})
 		return false
 	}
 	return true
@@ -1198,7 +1224,7 @@ func (h *Handlers) GetDEKStatus(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) ensureSecrets(w http.ResponseWriter, r *http.Request) bool {
 	if h.secrets == nil {
-		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: "secrets"})
+		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: serviceSecrets})
 		return false
 	}
 	return true

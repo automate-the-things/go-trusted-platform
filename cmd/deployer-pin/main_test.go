@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -70,8 +71,8 @@ type harness struct {
 	openErr  error
 }
 
-// privateTempDir returns a fresh 0700 directory directly under the system temp
-// root (os.TempDir, sticky on any sane host), removed when the test ends.
+// privateTempDir returns a fresh 0700 directory under a temp root whose whole
+// ancestor chain the command itself accepts, removed when the test ends.
 //
 // A real pin store lives on a path no other principal can write — that is
 // precisely what checkStoreDir enforces, walking every ancestor up to / — so a
@@ -81,19 +82,44 @@ type harness struct {
 // and it is created beneath GOTMPDIR when that is set — in the
 // toolchain container the build-cache volume /gocache, which is writable by
 // every uid and not sticky (#933). os.MkdirTemp creates the directory 0700
-// whatever the umask, and the temp root above it is the only other link.
+// whatever the umask, but a 0700 leaf does not make the root safe.
+//
+// TMPDIR alone is not trusted either: CI runners put it under a work dir that
+// is mode 0777 and not sticky (/home/runner/_work, #3088), which the command
+// correctly refuses. So the candidate roots — os.TempDir(), then /tmp, then
+// /var/tmp — are probed in order with the production checkStoreAncestors, and
+// the first root it accepts is used: the root can never be one the command
+// would refuse, and a host with no acceptable root fails the test loudly.
 func privateTempDir(t *testing.T) string {
 	t.Helper()
-	base, err := os.MkdirTemp("", "deployer-pin-test-")
-	if err != nil {
-		t.Fatalf("create private temp dir: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(base); err != nil {
-			t.Errorf("remove private temp dir %s: %v", base, err)
+	var refusals []string
+	seen := map[string]bool{}
+	for _, root := range []string{os.TempDir(), "/tmp", "/var/tmp"} {
+		if seen[root] {
+			continue
 		}
-	})
-	return base
+		seen[root] = true
+		base, err := os.MkdirTemp(root, "deployer-pin-test-")
+		if err != nil {
+			refusals = append(refusals, fmt.Sprintf("%s: %v", root, err))
+			continue
+		}
+		if err := checkStoreAncestors(base, os.Getuid()); err != nil {
+			refusals = append(refusals, fmt.Sprintf("%s: %v", root, err))
+			if rerr := os.RemoveAll(base); rerr != nil {
+				t.Errorf("remove refused temp dir %s: %v", base, rerr)
+			}
+			continue
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(base); err != nil {
+				t.Errorf("remove private temp dir %s: %v", base, err)
+			}
+		})
+		return base
+	}
+	t.Fatalf("no temp root has an ancestor chain deployer-pin accepts:\n%s", strings.Join(refusals, "\n"))
+	return ""
 }
 
 // newHarness builds a harness whose store is the real file-backed store rooted
@@ -180,11 +206,11 @@ func TestRun_MatchPersistsPin(t *testing.T) {
 	pub, fp := newHostKey(t)
 	h := newHarness(t, pub)
 
-	if err := run(context.Background(), h.args("10.0.0.7", fp), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", fp), h.deps()); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 
-	pin := h.pinned(t, "10.0.0.7")
+	pin := h.pinned(t, "192.0.2.7")
 	if pin == nil {
 		t.Fatal("no pin was persisted for a key that matched the expected fingerprint")
 	}
@@ -194,13 +220,13 @@ func TestRun_MatchPersistsPin(t *testing.T) {
 	if pin.Algorithm != pub.Type() {
 		t.Errorf("pin.Algorithm = %q, want %q", pin.Algorithm, pub.Type())
 	}
-	if pin.Scope != sshscope.Service || pin.Owner != "10.0.0.7" {
-		t.Errorf("pin scope/owner = %v/%q, want service/%q", pin.Scope, pin.Owner, "10.0.0.7")
+	if pin.Scope != sshscope.Service || pin.Owner != "192.0.2.7" {
+		t.Errorf("pin scope/owner = %v/%q, want service/%q", pin.Scope, pin.Owner, "192.0.2.7")
 	}
 	if adds, removes := h.mutations(); adds != 1 || removes != 0 {
 		t.Errorf("store mutations = %d adds / %d removes, want 1/0", adds, removes)
 	}
-	if !strings.Contains(h.stdout.String(), "pinned: host=10.0.0.7") {
+	if !strings.Contains(h.stdout.String(), "pinned: host=192.0.2.7") {
 		t.Errorf("stdout = %q, want the pinned status line", h.stdout.String())
 	}
 }
@@ -214,7 +240,7 @@ func TestRun_MismatchRejectsBeforeTouchingStore(t *testing.T) {
 	_, expectedFP := newHostKey(t) // the key the operator actually verified
 	h := newHarness(t, presented)
 
-	err := run(context.Background(), h.args("10.0.0.7", expectedFP), h.deps())
+	err := run(context.Background(), h.args("192.0.2.7", expectedFP), h.deps())
 
 	var mismatch *FingerprintMismatchError
 	if !errors.As(err, &mismatch) {
@@ -246,7 +272,7 @@ func TestRun_MismatchRejectsBeforeTouchingStore(t *testing.T) {
 func TestRun_ExistingPinPreservedAfterRejection(t *testing.T) {
 	good, goodFP := newHostKey(t)
 	h := newHarness(t, good)
-	if err := run(context.Background(), h.args("10.0.0.7", goodFP), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", goodFP), h.deps()); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 	adds, removes := h.mutations()
@@ -254,7 +280,7 @@ func TestRun_ExistingPinPreservedAfterRejection(t *testing.T) {
 	// Now an impostor answers, while the operator still expects the real key.
 	impostor, _ := newHostKey(t)
 	h.presents = impostor
-	err := run(context.Background(), h.args("10.0.0.7", goodFP), h.deps())
+	err := run(context.Background(), h.args("192.0.2.7", goodFP), h.deps())
 
 	var mismatch *FingerprintMismatchError
 	if !errors.As(err, &mismatch) {
@@ -263,7 +289,7 @@ func TestRun_ExistingPinPreservedAfterRejection(t *testing.T) {
 	if newAdds, newRemoves := h.mutations(); newAdds != adds || newRemoves != removes {
 		t.Errorf("store mutated during rejection: adds %d->%d, removes %d->%d", adds, newAdds, removes, newRemoves)
 	}
-	pin := h.pinned(t, "10.0.0.7")
+	pin := h.pinned(t, "192.0.2.7")
 	if pin == nil || pin.Fingerprint != goodFP {
 		t.Fatalf("existing pin = %v, want the original %s preserved", pin, goodFP)
 	}
@@ -275,17 +301,17 @@ func TestRun_ExistingPinPreservedAfterRejection(t *testing.T) {
 func TestRun_RotatesOnlyAfterVerifiedReplacement(t *testing.T) {
 	old, oldFP := newHostKey(t)
 	h := newHarness(t, old)
-	if err := run(context.Background(), h.args("10.0.0.7", oldFP), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", oldFP), h.deps()); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 
 	replacement, replacementFP := newHostKey(t)
 	h.presents = replacement
-	if err := run(context.Background(), h.args("10.0.0.7", replacementFP), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", replacementFP), h.deps()); err != nil {
 		t.Fatalf("rotate run: %v", err)
 	}
 
-	pin := h.pinned(t, "10.0.0.7")
+	pin := h.pinned(t, "192.0.2.7")
 	if pin == nil || pin.Fingerprint != replacementFP {
 		t.Fatalf("pin = %v, want the rotated fingerprint %s", pin, replacementFP)
 	}
@@ -299,12 +325,12 @@ func TestRun_RotatesOnlyAfterVerifiedReplacement(t *testing.T) {
 func TestRun_AlreadyPinnedIsIdempotent(t *testing.T) {
 	pub, fp := newHostKey(t)
 	h := newHarness(t, pub)
-	if err := run(context.Background(), h.args("10.0.0.7", fp), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", fp), h.deps()); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 
 	h.stdout.Reset()
-	if err := run(context.Background(), h.args("10.0.0.7", fp), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", fp), h.deps()); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
 	if adds, removes := h.mutations(); adds != 1 || removes != 0 {
@@ -322,12 +348,12 @@ func TestRun_AlreadyPinnedIsIdempotent(t *testing.T) {
 func TestRun_MandatoryFlagsFailBeforeDialing(t *testing.T) {
 	_, fp := newHostKey(t)
 	for name, args := range map[string][]string{
-		"no expect-fingerprint": {"--host", "10.0.0.7", "--dir", "/store"},
+		"no expect-fingerprint": {"--host", "192.0.2.7", "--dir", "/store"},
 		"no host":               {"--dir", "/store", "--expect-fingerprint", fp},
-		"no dir":                {"--host", "10.0.0.7", "--expect-fingerprint", fp},
-		"empty expect value":    {"--host", "10.0.0.7", "--dir", "/store", "--expect-fingerprint", ""},
-		"unknown flag":          {"--host", "10.0.0.7", "--dir", "/store", "--expect-fingerprint", fp, "--trust-on-first-use"},
-		"bad port":              {"--host", "10.0.0.7", "--dir", "/store", "--expect-fingerprint", fp, "--port", "ssh"},
+		"no dir":                {"--host", "192.0.2.7", "--expect-fingerprint", fp},
+		"empty expect value":    {"--host", "192.0.2.7", "--dir", "/store", "--expect-fingerprint", ""},
+		"unknown flag":          {"--host", "192.0.2.7", "--dir", "/store", "--expect-fingerprint", fp, "--trust-on-first-use"},
+		"bad port":              {"--host", "192.0.2.7", "--dir", "/store", "--expect-fingerprint", fp, "--port", "ssh"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pub, _ := newHostKey(t)
@@ -359,7 +385,7 @@ func TestRun_MalformedFingerprintFailsBeforeDialing(t *testing.T) {
 	pub, _ := newHostKey(t)
 	h := newHarness(t, pub)
 
-	err := run(context.Background(), h.args("10.0.0.7", "SHA256:not-a-real-key"), h.deps())
+	err := run(context.Background(), h.args("192.0.2.7", "SHA256:not-a-real-key"), h.deps())
 
 	var ife *InvalidFingerprintError
 	if !errors.As(err, &ife) {
@@ -380,7 +406,7 @@ func TestRun_CaptureFailureLeavesStoreUntouched(t *testing.T) {
 	h := newHarness(t, nil)
 	h.dialErr = &NoHostKeyError{Err: errors.New("connection refused")}
 
-	err := run(context.Background(), h.args("10.0.0.7", fp), h.deps())
+	err := run(context.Background(), h.args("192.0.2.7", fp), h.deps())
 
 	var ce *CaptureError
 	if !errors.As(err, &ce) {
@@ -405,7 +431,7 @@ func TestRun_StoreOpenFailureIsReportedTyped(t *testing.T) {
 	h := newHarness(t, pub)
 	h.openErr = errors.New("permission denied")
 
-	err := run(context.Background(), h.args("10.0.0.7", fp), h.deps())
+	err := run(context.Background(), h.args("192.0.2.7", fp), h.deps())
 
 	var se *StoreError
 	if !errors.As(err, &se) {
@@ -425,7 +451,7 @@ func TestRun_StoreOpenFailureIsReportedTyped(t *testing.T) {
 func TestRun_OwnerDefaultsToHostAndIsOverridable(t *testing.T) {
 	pub, fp := newHostKey(t)
 	h := newHarness(t, pub)
-	args := []string{"--host", "10.0.0.7", "--owner", "bootstrap", "--dir", h.dir, "--expect-fingerprint", fp}
+	args := []string{"--host", "192.0.2.7", "--owner", "bootstrap", "--dir", h.dir, "--expect-fingerprint", fp}
 	if err := run(context.Background(), args, h.deps()); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -434,10 +460,10 @@ func TestRun_OwnerDefaultsToHostAndIsOverridable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	if _, gerr := store.Get(context.Background(), sshscope.Service, "bootstrap", "10.0.0.7"); gerr != nil {
+	if _, gerr := store.Get(context.Background(), sshscope.Service, "bootstrap", "192.0.2.7"); gerr != nil {
 		t.Fatalf("no pin under the explicit owner: %v", gerr)
 	}
-	if _, gerr := store.Get(context.Background(), sshscope.Service, "10.0.0.7", "10.0.0.7"); gerr == nil {
+	if _, gerr := store.Get(context.Background(), sshscope.Service, "192.0.2.7", "192.0.2.7"); gerr == nil {
 		t.Error("a pin was also written under the default owner; --owner must replace it, not add to it")
 	}
 }
@@ -551,14 +577,14 @@ func TestOpenFileStoreRejectsNonDirectory(t *testing.T) {
 // the optional flags are left off.
 func TestParseArgsDefaults(t *testing.T) {
 	_, fp := newHostKey(t)
-	cfg, err := parseArgs([]string{"--host", "10.0.0.7", "--dir", "/store", "--expect-fingerprint", fp})
+	cfg, err := parseArgs([]string{"--host", "192.0.2.7", "--dir", "/store", "--expect-fingerprint", fp})
 	if err != nil {
 		t.Fatalf("parseArgs: %v", err)
 	}
 	if cfg.port != 22 {
 		t.Errorf("cfg.port = %d, want 22", cfg.port)
 	}
-	if cfg.owner != "10.0.0.7" {
+	if cfg.owner != "192.0.2.7" {
 		t.Errorf("cfg.owner = %q, want it to default to --host", cfg.owner)
 	}
 	if !cfg.expected[fp] || len(cfg.expected) != 1 {
@@ -645,10 +671,10 @@ func TestRun_AnyExpectedFingerprintMatches(t *testing.T) {
 	_, secondFP := newHostKey(t)
 	h := newHarness(t, first)
 
-	if err := run(context.Background(), h.args("10.0.0.7", secondFP+","+firstFP), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", secondFP+","+firstFP), h.deps()); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if pin := h.pinned(t, "10.0.0.7"); pin == nil || pin.Fingerprint != firstFP {
+	if pin := h.pinned(t, "192.0.2.7"); pin == nil || pin.Fingerprint != firstFP {
 		t.Fatalf("pin = %v, want the negotiated key %s", pin, firstFP)
 	}
 }
@@ -671,7 +697,7 @@ func (s *removeFailingStore) Remove(context.Context, sshscope.Scope, string, str
 func TestRun_RotationRemoveFailureIsTyped(t *testing.T) {
 	old, oldFP := newHostKey(t)
 	h := newHarness(t, old)
-	if err := run(context.Background(), h.args("10.0.0.7", oldFP), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", oldFP), h.deps()); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 
@@ -687,7 +713,7 @@ func TestRun_RotationRemoveFailureIsTyped(t *testing.T) {
 		return &removeFailingStore{Store: inner, err: sentinel}, nil
 	}
 
-	err := run(context.Background(), h.args("10.0.0.7", replacementFP), d)
+	err := run(context.Background(), h.args("192.0.2.7", replacementFP), d)
 
 	var se *StoreError
 	if !errors.As(err, &se) {
@@ -699,7 +725,7 @@ func TestRun_RotationRemoveFailureIsTyped(t *testing.T) {
 	if !strings.Contains(se.Op, "rotate") {
 		t.Errorf("StoreError.Op = %q, want it to name the rotation step", se.Op)
 	}
-	if pin := h.pinned(t, "10.0.0.7"); pin == nil || pin.Fingerprint != oldFP {
+	if pin := h.pinned(t, "192.0.2.7"); pin == nil || pin.Fingerprint != oldFP {
 		t.Fatalf("pin = %v, want the original %s left in place by the failed rotation", pin, oldFP)
 	}
 }
@@ -775,7 +801,7 @@ func (s *listFailingStore) List(context.Context, sshscope.Scope, string) ([]*kno
 // not encode the backend's on-disk layout.
 func corruptStoredPin(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
-	const garbage = `{"host":"10.0.0.7","fingerprint":`
+	const garbage = `{"host":"192.0.2.7","fingerprint":`
 	written := make(map[string][]byte)
 	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
@@ -804,7 +830,7 @@ func corruptStoredPin(t *testing.T, dir string) map[string][]byte {
 func TestRun_CorruptExistingPinAbortsBeforeWriting(t *testing.T) {
 	pub, fp := newHostKey(t)
 	h := newHarness(t, pub)
-	if err := run(context.Background(), h.args("10.0.0.7", fp), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", fp), h.deps()); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 	adds, removes := h.mutations()
@@ -812,7 +838,7 @@ func TestRun_CorruptExistingPinAbortsBeforeWriting(t *testing.T) {
 
 	// Same host, same verified key: the only thing that changed is that the
 	// stored record is now unreadable.
-	err := run(context.Background(), h.args("10.0.0.7", fp), h.deps())
+	err := run(context.Background(), h.args("192.0.2.7", fp), h.deps())
 
 	var se *StoreError
 	if !errors.As(err, &se) {
@@ -851,7 +877,7 @@ func TestRun_ExistingPinReadFailureAbortsBeforeWriting(t *testing.T) {
 		return &countingStore{Store: &listFailingStore{Store: inner, err: sentinel}}, nil
 	}
 
-	err := run(context.Background(), h.args("10.0.0.7", fp), d)
+	err := run(context.Background(), h.args("192.0.2.7", fp), d)
 
 	var se *StoreError
 	if !errors.As(err, &se) {
@@ -860,7 +886,7 @@ func TestRun_ExistingPinReadFailureAbortsBeforeWriting(t *testing.T) {
 	if !errors.Is(err, sentinel) {
 		t.Errorf("StoreError does not unwrap to the backend failure: %v", err)
 	}
-	if pin := h.pinned(t, "10.0.0.7"); pin != nil {
+	if pin := h.pinned(t, "192.0.2.7"); pin != nil {
 		t.Errorf("a pin was written despite an unreadable store: %v", pin)
 	}
 	if exitCode(err) != 1 {
@@ -879,7 +905,7 @@ func TestRun_AbsentPinIsNotAnError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	existing, err := existingPin(context.Background(), store, "10.0.0.7", "10.0.0.7")
+	existing, err := existingPin(context.Background(), store, "192.0.2.7", "192.0.2.7")
 	if err != nil {
 		t.Fatalf("existingPin on an empty store: got error %v, want (nil, nil)", err)
 	}
@@ -887,10 +913,10 @@ func TestRun_AbsentPinIsNotAnError(t *testing.T) {
 		t.Fatalf("existingPin on an empty store returned %v, want nil", existing)
 	}
 
-	if err := run(context.Background(), h.args("10.0.0.7", fp), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", fp), h.deps()); err != nil {
 		t.Fatalf("first run against an empty store: %v", err)
 	}
-	if pin := h.pinned(t, "10.0.0.7"); pin == nil || pin.Fingerprint != fp {
+	if pin := h.pinned(t, "192.0.2.7"); pin == nil || pin.Fingerprint != fp {
 		t.Fatalf("pin = %v, want %s persisted on a clean first run", pin, fp)
 	}
 }
@@ -904,11 +930,11 @@ func TestExistingPin_IgnoresOtherHostsUnderSameOwner(t *testing.T) {
 	argsFor := func(host, expect string) []string {
 		return []string{"--host", host, "--owner", "fleet", "--dir", h.dir, "--expect-fingerprint", expect}
 	}
-	if err := run(context.Background(), argsFor("10.0.0.7", fpA), h.deps()); err != nil {
+	if err := run(context.Background(), argsFor("192.0.2.7", fpA), h.deps()); err != nil {
 		t.Fatalf("seed host A: %v", err)
 	}
 	h.presents = pubB
-	if err := run(context.Background(), argsFor("10.0.0.8", fpB), h.deps()); err != nil {
+	if err := run(context.Background(), argsFor("192.0.2.8", fpB), h.deps()); err != nil {
 		t.Fatalf("seed host B: %v", err)
 	}
 
@@ -916,7 +942,7 @@ func TestExistingPin_IgnoresOtherHostsUnderSameOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	for host, want := range map[string]string{"10.0.0.7": fpA, "10.0.0.8": fpB} {
+	for host, want := range map[string]string{"192.0.2.7": fpA, "192.0.2.8": fpB} {
 		got, gerr := existingPin(context.Background(), store, "fleet", host)
 		if gerr != nil {
 			t.Fatalf("existingPin(%s): %v", host, gerr)
@@ -925,7 +951,7 @@ func TestExistingPin_IgnoresOtherHostsUnderSameOwner(t *testing.T) {
 			t.Errorf("existingPin(%s) = %v, want fingerprint %s", host, got, want)
 		}
 	}
-	missing, gerr := existingPin(context.Background(), store, "fleet", "10.0.0.9")
+	missing, gerr := existingPin(context.Background(), store, "fleet", "192.0.2.9")
 	if gerr != nil || missing != nil {
 		t.Errorf("existingPin(unpinned host) = (%v, %v), want (nil, nil)", missing, gerr)
 	}
@@ -953,11 +979,11 @@ func TestExistingPin_NeighbourCorruptionDoesNotBlockAReadableHost(t *testing.T) 
 	argsFor := func(host, expect string) []string {
 		return []string{"--host", host, "--owner", "fleet", "--dir", h.dir, "--expect-fingerprint", expect}
 	}
-	if err := run(context.Background(), argsFor("10.0.0.7", fpA), h.deps()); err != nil {
+	if err := run(context.Background(), argsFor("192.0.2.7", fpA), h.deps()); err != nil {
 		t.Fatalf("seed host A: %v", err)
 	}
 	h.presents = pubB
-	if err := run(context.Background(), argsFor("10.0.0.8", fpB), h.deps()); err != nil {
+	if err := run(context.Background(), argsFor("192.0.2.8", fpB), h.deps()); err != nil {
 		t.Fatalf("seed host B: %v", err)
 	}
 
@@ -971,11 +997,11 @@ func TestExistingPin_NeighbourCorruptionDoesNotBlockAReadableHost(t *testing.T) 
 		if rerr != nil {
 			return rerr
 		}
-		if !strings.Contains(string(data), "10.0.0.8") {
+		if !strings.Contains(string(data), "192.0.2.8") {
 			return nil
 		}
 		corrupted++
-		return os.WriteFile(path, []byte(`{"host":"10.0.0.8","fingerprint":`), 0o600)
+		return os.WriteFile(path, []byte(`{"host":"192.0.2.8","fingerprint":`), 0o600)
 	})
 	if err != nil {
 		t.Fatalf("corrupt host B: %v", err)
@@ -989,20 +1015,20 @@ func TestExistingPin_NeighbourCorruptionDoesNotBlockAReadableHost(t *testing.T) 
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	got, gerr := existingPin(context.Background(), store, "fleet", "10.0.0.7")
+	got, gerr := existingPin(context.Background(), store, "fleet", "192.0.2.7")
 	if gerr != nil {
-		t.Fatalf("existingPin(10.0.0.7) = %v; a neighbour's corrupt record must not block a readable host", gerr)
+		t.Fatalf("existingPin(192.0.2.7) = %v; a neighbour's corrupt record must not block a readable host", gerr)
 	}
 	if got == nil || got.Fingerprint != fpA {
-		t.Fatalf("existingPin(10.0.0.7) = %v, want fingerprint %s", got, fpA)
+		t.Fatalf("existingPin(192.0.2.7) = %v, want fingerprint %s", got, fpA)
 	}
 
 	replacement, replacementFP := newHostKey(t)
 	h.presents = replacement
-	if rerr := run(context.Background(), argsFor("10.0.0.7", replacementFP), h.deps()); rerr != nil {
+	if rerr := run(context.Background(), argsFor("192.0.2.7", replacementFP), h.deps()); rerr != nil {
 		t.Fatalf("rotating a readable host next to a corrupt neighbour: %v", rerr)
 	}
-	if pin := h.pinned2(t, "fleet", "10.0.0.7"); pin == nil || pin.Fingerprint != replacementFP {
+	if pin := h.pinned2(t, "fleet", "192.0.2.7"); pin == nil || pin.Fingerprint != replacementFP {
 		t.Fatalf("pin = %v, want the rotated fingerprint %s", pin, replacementFP)
 	}
 }
@@ -1013,7 +1039,7 @@ func TestExistingPin_NeighbourCorruptionDoesNotBlockAReadableHost(t *testing.T) 
 func TestExistingPin_UnreadableRecordReportsGetsOwnError(t *testing.T) {
 	pub, fp := newHostKey(t)
 	h := newHarness(t, pub)
-	if err := run(context.Background(), h.args("10.0.0.7", fp), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", fp), h.deps()); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 
@@ -1022,7 +1048,7 @@ func TestExistingPin_UnreadableRecordReportsGetsOwnError(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	sentinel := errors.New("envelope unreadable")
-	got, gerr := existingPin(context.Background(), &getFailingStore{Store: inner, err: sentinel}, "10.0.0.7", "10.0.0.7")
+	got, gerr := existingPin(context.Background(), &getFailingStore{Store: inner, err: sentinel}, "192.0.2.7", "192.0.2.7")
 	if got != nil {
 		t.Errorf("existingPin returned a pin %v despite an unreadable record", got)
 	}
@@ -1037,7 +1063,7 @@ func TestExistingPin_UnreadableRecordReportsGetsOwnError(t *testing.T) {
 func TestExistingPin_AbsentHostWithFailingGetIsNotAnError(t *testing.T) {
 	pub, fp := newHostKey(t)
 	h := newHarness(t, pub)
-	if err := run(context.Background(), h.args("10.0.0.7", fp), h.deps()); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", fp), h.deps()); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 	inner, err := openFileStore(h.dir)
@@ -1046,7 +1072,7 @@ func TestExistingPin_AbsentHostWithFailingGetIsNotAnError(t *testing.T) {
 	}
 	// Get always fails; the requested host is one the store does not hold.
 	got, gerr := existingPin(context.Background(),
-		&getFailingStore{Store: inner, err: errors.New("not found")}, "10.0.0.7", "10.0.0.99")
+		&getFailingStore{Store: inner, err: errors.New("not found")}, "192.0.2.7", "192.0.2.99")
 	if gerr != nil || got != nil {
 		t.Fatalf("existingPin(absent host) = (%v, %v), want (nil, nil)", got, gerr)
 	}
@@ -1133,13 +1159,13 @@ func TestRun_FailedRotationRestoresThePreviousPin(t *testing.T) {
 		}
 		return wrapped, nil
 	}
-	if err := run(context.Background(), h.args("10.0.0.7", oldFP), d); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", oldFP), d); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 
 	replacement, replacementFP := newHostKey(t)
 	h.presents = replacement
-	err := run(context.Background(), h.args("10.0.0.7", replacementFP), d)
+	err := run(context.Background(), h.args("192.0.2.7", replacementFP), d)
 
 	var se *StoreError
 	if !errors.As(err, &se) {
@@ -1152,7 +1178,7 @@ func TestRun_FailedRotationRestoresThePreviousPin(t *testing.T) {
 		t.Errorf("StoreError.Op = %q, want it to say the previous pin was restored", se.Op)
 	}
 	// The point of the test: the host is still pinned, to the ORIGINAL key.
-	pin := h.pinned(t, "10.0.0.7")
+	pin := h.pinned(t, "192.0.2.7")
 	if pin == nil {
 		t.Fatal("the host was left UNPINNED by a failed rotation")
 	}
@@ -1182,20 +1208,20 @@ func TestRun_FailedRotationAndFailedRollbackIsReportedDistinctly(t *testing.T) {
 		}
 		return wrapped, nil
 	}
-	if err := run(context.Background(), h.args("10.0.0.7", oldFP), d); err != nil {
+	if err := run(context.Background(), h.args("192.0.2.7", oldFP), d); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 
 	replacement, replacementFP := newHostKey(t)
 	h.presents = replacement
-	err := run(context.Background(), h.args("10.0.0.7", replacementFP), d)
+	err := run(context.Background(), h.args("192.0.2.7", replacementFP), d)
 
 	var rre *RotationRollbackError
 	if !errors.As(err, &rre) {
 		t.Fatalf("run: got %v (%T), want *RotationRollbackError", err, err)
 	}
-	if rre.Host != "10.0.0.7" || rre.Fingerprint != oldFP {
-		t.Errorf("error carries Host=%q Fingerprint=%q, want 10.0.0.7 / %s", rre.Host, rre.Fingerprint, oldFP)
+	if rre.Host != "192.0.2.7" || rre.Fingerprint != oldFP {
+		t.Errorf("error carries Host=%q Fingerprint=%q, want 192.0.2.7 / %s", rre.Host, rre.Fingerprint, oldFP)
 	}
 	if !errors.Is(err, addErr) {
 		t.Errorf("error does not unwrap to the write failure: %v", err)
@@ -1204,7 +1230,7 @@ func TestRun_FailedRotationAndFailedRollbackIsReportedDistinctly(t *testing.T) {
 		t.Errorf("RollbackErr = %v, want the rollback failure", rre.RollbackErr)
 	}
 	msg := rre.Error()
-	for _, want := range []string{"UNPINNED", "10.0.0.7", oldFP} {
+	for _, want := range []string{"UNPINNED", "192.0.2.7", oldFP} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message %q does not mention %q — the operator must be told the host is unpinned", msg, want)
 		}
@@ -1326,7 +1352,7 @@ func TestRun_RefusesToPinIntoAPermissiveStore(t *testing.T) {
 		t.Fatalf("chmod: %v", err)
 	}
 
-	err := run(context.Background(), h.args("10.0.0.7", fp), deps{
+	err := run(context.Background(), h.args("192.0.2.7", fp), deps{
 		capture:   func(string, int) (ssh.PublicKey, error) { return pub, nil },
 		openStore: openFileStore,
 		stdout:    &h.stdout,
@@ -1468,7 +1494,7 @@ func TestRun_RefusesToPinUnderAWritableAncestor(t *testing.T) {
 
 	var out strings.Builder
 	err := run(context.Background(),
-		[]string{"--host", "10.0.0.7", "--dir", store, "--expect-fingerprint", fp},
+		[]string{"--host", "192.0.2.7", "--dir", store, "--expect-fingerprint", fp},
 		deps{
 			capture:   func(string, int) (ssh.PublicKey, error) { return pub, nil },
 			openStore: openFileStore,
@@ -1570,7 +1596,7 @@ func TestRun_PinsIntoAWorldReadableEtcStyleStore(t *testing.T) {
 
 	var out strings.Builder
 	err := run(context.Background(),
-		[]string{"--host", "10.0.0.7", "--dir", dir, "--expect-fingerprint", fp},
+		[]string{"--host", "192.0.2.7", "--dir", dir, "--expect-fingerprint", fp},
 		deps{
 			capture:   func(string, int) (ssh.PublicKey, error) { return pub, nil },
 			openStore: openFileStore,
@@ -1584,7 +1610,7 @@ func TestRun_PinsIntoAWorldReadableEtcStyleStore(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("reopen: %v", oerr)
 	}
-	pin, gerr := store.Get(context.Background(), sshscope.Service, "10.0.0.7", "10.0.0.7")
+	pin, gerr := store.Get(context.Background(), sshscope.Service, "192.0.2.7", "192.0.2.7")
 	if gerr != nil || pin == nil || pin.Fingerprint != fp {
 		t.Fatalf("pin = %v (err %v), want %s persisted", pin, gerr, fp)
 	}
@@ -1650,7 +1676,7 @@ func TestCheckStoreDirAllowsSymlinkedAncestor(t *testing.T) {
 	pub, fp := newHostKey(t)
 	var out strings.Builder
 	if rerr := run(context.Background(),
-		[]string{"--host", "10.0.0.7", "--dir", viaLink, "--expect-fingerprint", fp},
+		[]string{"--host", "192.0.2.7", "--dir", viaLink, "--expect-fingerprint", fp},
 		deps{
 			capture:   func(string, int) (ssh.PublicKey, error) { return pub, nil },
 			openStore: openFileStore,

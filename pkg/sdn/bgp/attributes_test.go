@@ -284,7 +284,7 @@ func TestNeighborConfig_ValidateAttributeDirections(t *testing.T) {
 	const localASN = uint32(64512)
 	exportLocalPref := func(peerASN uint32) *NeighborConfig {
 		return &NeighborConfig{
-			Address: netip.MustParseAddr("10.255.0.34"),
+			Address: netip.MustParseAddr("198.51.100.34"),
 			ASN:     peerASN,
 			Policy: PeerPolicyConfig{
 				Export: &PeerAttributesConfig{LocalPref: u32(200)},
@@ -300,12 +300,12 @@ func TestNeighborConfig_ValidateAttributeDirections(t *testing.T) {
 		err := exportLocalPref(64513).validateAttributeDirections(localASN)
 		require.Error(t, err)
 		assert.IsType(t, ErrAttributeDirectionInvalid{}, err)
-		assert.Contains(t, err.Error(), "10.255.0.34")
+		assert.Contains(t, err.Error(), "198.51.100.34")
 	})
 
 	t.Run("import local-pref is fine on any session", func(t *testing.T) {
 		cfg := &NeighborConfig{
-			Address: netip.MustParseAddr("10.255.0.34"),
+			Address: netip.MustParseAddr("198.51.100.34"),
 			ASN:     64513,
 			Policy:  PeerPolicyConfig{Import: &PeerAttributesConfig{LocalPref: u32(200)}},
 		}
@@ -313,7 +313,7 @@ func TestNeighborConfig_ValidateAttributeDirections(t *testing.T) {
 	})
 
 	t.Run("no attributes at all is fine", func(t *testing.T) {
-		cfg := &NeighborConfig{Address: netip.MustParseAddr("10.255.0.34"), ASN: 64513}
+		cfg := &NeighborConfig{Address: netip.MustParseAddr("198.51.100.34"), ASN: 64513}
 		require.NoError(t, cfg.validateAttributeDirections(localASN))
 	})
 }
@@ -377,7 +377,7 @@ func TestPolicySet_CarriesTrafficEngineering(t *testing.T) {
 	cfg := baseConfig()
 	cfg.Neighbors = []NeighborConfig{{
 		Name:            "pop-a-isp-a",
-		Address:         netip.MustParseAddr("10.255.0.34"),
+		Address:         netip.MustParseAddr("198.51.100.34"),
 		ASN:             64512,
 		EnabledFamilies: []AddressFamily{AFamilyIPv4Unicast},
 		Policy: PeerPolicyConfig{
@@ -439,7 +439,7 @@ func TestPolicySet_WithoutAttributesIsUnchanged(t *testing.T) {
 	cfg := baseConfig()
 	cfg.Neighbors = []NeighborConfig{{
 		Name:            "plain",
-		Address:         netip.MustParseAddr("10.255.0.38"),
+		Address:         netip.MustParseAddr("198.51.100.38"),
 		ASN:             64512,
 		EnabledFamilies: []AddressFamily{AFamilyIPv4Unicast},
 		Policy: PeerPolicyConfig{
@@ -501,7 +501,7 @@ func TestSpeaker_AddPeerRefusesUnprogrammableAttributes(t *testing.T) {
 	assert.Empty(t, s.config.Neighbors, "a refused peer must not be registered")
 
 	badCommunity := &NeighborConfig{
-		Address:         netip.MustParseAddr("10.255.0.50"),
+		Address:         netip.MustParseAddr("198.51.100.50"),
 		ASN:             64512,
 		EnabledFamilies: []AddressFamily{AFamilyIPv4Unicast},
 		Policy: PeerPolicyConfig{Export: &PeerAttributesConfig{

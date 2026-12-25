@@ -49,14 +49,14 @@ func observabilityGateway(t *testing.T, peers []*api.Peer) (*Gateway, *fakeTunne
 		statuses: map[string]tunnel.TunnelStatus{
 			"gre-pri": {
 				Transport: tunnel.TransportIPsec, Uplink: "isp-a", Bound: true,
-				LocalIP: "198.51.100.4", RemoteIP: "198.51.100.100", TunnelIP: "10.255.0.1/30",
+				LocalIP: "198.51.100.4", RemoteIP: "198.51.100.100", TunnelIP: "198.18.255.1/30",
 				RxBytes: 4096, TxBytes: 2048, RxPackets: 32, TxPackets: 16,
 				RekeyInterval: 8 * time.Hour,
 				LastRekey:     time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC),
 			},
 			"gre-alt": {
 				Transport: tunnel.TransportGRE,
-				LocalIP:   "198.51.100.4", RemoteIP: "192.0.2.100", TunnelIP: "10.255.0.5/30",
+				LocalIP:   "198.51.100.4", RemoteIP: "192.0.2.100", TunnelIP: "198.18.255.5/30",
 			},
 		},
 		uplinks: []tunnel.UplinkStatus{{
@@ -72,14 +72,14 @@ func observabilityGateway(t *testing.T, peers []*api.Peer) (*Gateway, *fakeTunne
 	cfg.Firewall = &FirewallConfig{Enabled: true, DefaultPolicy: "deny"}
 	cfg.HostFW = &hostfw.Config{Enabled: true}
 	cfg.Tunnels = []TunnelConfig{
-		{Name: "gre-pri", Type: "gre", Local: "198.51.100.4", Remote: "198.51.100.100", TunnelIP: "10.255.0.1/30"},
-		{Name: "gre-alt", Type: "gre", Local: "198.51.100.4", Remote: "192.0.2.100", TunnelIP: "10.255.0.5/30"},
+		{Name: "gre-pri", Type: "gre", Local: "198.51.100.4", Remote: "198.51.100.100", TunnelIP: "198.18.255.1/30"},
+		{Name: "gre-alt", Type: "gre", Local: "198.51.100.4", Remote: "192.0.2.100", TunnelIP: "198.18.255.5/30"},
 	}
 	cfg.BGP = &bgp.BGPConfig{
 		ASN:      64512,
 		RouterID: netip.MustParseAddr("203.0.113.4"),
 		Neighbors: []bgp.NeighborConfig{{
-			Address:         netip.MustParseAddr("10.255.0.2"),
+			Address:         netip.MustParseAddr("198.18.255.2"),
 			ASN:             64512,
 			EnabledFamilies: []bgp.AddressFamily{bgp.AFamilyIPv4Unicast},
 		}},
@@ -111,7 +111,7 @@ func establishedPeer(address string, received, accepted, sent uint64) *api.Peer 
 			},
 		},
 		Timers:    &api.Timers{State: &api.TimersState{NegotiatedHoldTime: 30}},
-		Transport: &api.Transport{LocalAddress: "10.255.0.1"},
+		Transport: &api.Transport{LocalAddress: "198.18.255.1"},
 		AfiSafis: []*api.AfiSafi{{
 			Config: &api.AfiSafiConfig{Enabled: true, Family: &api.Family{Afi: api.Family_AFI_IP, Safi: api.Family_SAFI_UNICAST}},
 			State:  &api.AfiSafiState{Received: received, Accepted: accepted, Advertised: sent},
@@ -121,8 +121,8 @@ func establishedPeer(address string, received, accepted, sent uint64) *api.Peer 
 
 func TestSnapshot_ReportsEveryDatapathSection(t *testing.T) {
 	gw, _, _ := observabilityGateway(t, []*api.Peer{
-		establishedPeer("10.255.0.6", 60, 59, 2),
-		establishedPeer("10.255.0.2", 120, 118, 2),
+		establishedPeer("198.18.255.6", 60, 59, 2),
+		establishedPeer("198.18.255.2", 120, 118, 2),
 	})
 
 	snap := gw.Snapshot()
@@ -141,7 +141,7 @@ func TestSnapshot_ReportsEveryDatapathSection(t *testing.T) {
 	// BGP: sessions come from the speaker, sorted, with prefix counters and
 	// the BFD session.
 	require.Len(t, snap.BGP.Peers, 2)
-	assert.Equal(t, "10.255.0.2", snap.BGP.Peers[0].Address, "peers are sorted by address")
+	assert.Equal(t, "198.18.255.2", snap.BGP.Peers[0].Address, "peers are sorted by address")
 	assert.Equal(t, uint32(64512), snap.BGP.LocalASN)
 	assert.Equal(t, "203.0.113.4", snap.BGP.RouterID)
 	assert.Equal(t, 2, snap.BGP.PeerCount)
@@ -200,9 +200,10 @@ func TestSnapshot_ReportsEveryDatapathSection(t *testing.T) {
 
 func TestSnapshot_ServicesNotRunningContributeNoSection(t *testing.T) {
 	// A gateway that has not started runs nothing: the sections are absent
-	// and the refused DHCP section still names its blocker.
+	// and the refused edge section still names its blocker.
+	refuseSectionForTest(t, ServiceEdge)
 	cfg := validConfig()
-	cfg.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"}
+	cfg.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
 
@@ -218,14 +219,14 @@ func TestSnapshot_ServicesNotRunningContributeNoSection(t *testing.T) {
 	// A refused section still reports itself, with the blocker.
 	var dhcp *gwstate.ServiceState
 	for i := range snap.Services {
-		if snap.Services[i].Name == ServiceDHCP {
+		if snap.Services[i].Name == ServiceEdge {
 			dhcp = &snap.Services[i]
 		}
 	}
 	require.NotNil(t, dhcp, "a refused section is reported, never dropped")
 	assert.False(t, dhcp.Active)
 	assert.False(t, dhcp.Healthy)
-	assert.Contains(t, dhcp.RefusedReason, "IPAM allocator")
+	assert.Contains(t, dhcp.RefusedReason, "planned")
 }
 
 // statusOnlyOverlay is a running overlay service that reports a fixed status
@@ -278,7 +279,7 @@ func TestSnapshot_UnreadableSectionsAreOmittedNotFabricated(t *testing.T) {
 }
 
 func TestSnapshot_GoldenJSON(t *testing.T) {
-	gw, _, _ := observabilityGateway(t, []*api.Peer{establishedPeer("10.255.0.2", 120, 118, 2)})
+	gw, _, _ := observabilityGateway(t, []*api.Peer{establishedPeer("198.18.255.2", 120, 118, 2)})
 
 	snap := gw.Snapshot()
 	// Fields that vary per host or per run are pinned so the golden file

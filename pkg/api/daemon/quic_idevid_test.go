@@ -979,6 +979,23 @@ func TestQUICIAKGenerate_EKError(t *testing.T) {
 	assert.NotEqual(t, quicwire.StatusOK, resp.Status)
 }
 
+// TestQUICIAKGenerate_HeldIAKAlreadyExists pins the QUIC path to the gRPC
+// one: Generate IAK on a TPM that already holds an IAK answers AlreadyExists.
+func TestQUICIAKGenerate_HeldIAKAlreadyExists(t *testing.T) {
+	logger := logging.DefaultLogger()
+	mockTPM := &mockTPM2IDevIDService{hasIAK: true}
+	handler := newTestQUICServiceHandler(logger, WithQUICTPM2Service(mockTPM))
+	ctx := context.Background()
+
+	req := &quicwire.Request{
+		Opcode:  quicwire.OpIAKGenerate,
+		Payload: []byte{},
+	}
+
+	resp := handler.HandleRequest(ctx, req)
+	assert.Equal(t, quicwire.StatusAlreadyExists, resp.Status)
+}
+
 func TestQUICIAKGenerate_CreateError(t *testing.T) {
 	logger := logging.DefaultLogger()
 	mockTPM := &mockTPM2IDevIDService{

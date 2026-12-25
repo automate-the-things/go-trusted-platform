@@ -17,7 +17,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -140,8 +139,9 @@ func TestGatewaydPackagesFor_KernelFlavour(t *testing.T) {
 }
 
 // TestShippedTemplates_GatewaydPackagesOnGatewaysOnly pins where the Jool
-// packages land: every shipped gateway template installs them, and no other
-// role does — the kernel translator has no business on a worker (#603).
+// packages land: every shipped gateway template installs the ones built for
+// its kernel flavour (GatewaydPackagesFor), and no other role installs any —
+// the kernel translator has no business on a worker (#603).
 func TestShippedTemplates_GatewaydPackagesOnGatewaysOnly(t *testing.T) {
 	root := filepath.Join("..", "..", "configs", "platform", "templates", "dedicated")
 	cases := map[string]bool{
@@ -169,22 +169,26 @@ func TestShippedTemplates_GatewaydPackagesOnGatewaysOnly(t *testing.T) {
 				} `yaml:"os"`
 			}
 			require.NoError(t, yaml.Unmarshal(data, &doc))
-			// A gateway lists the translator built for its own kernel
-			// flavour; the absent key is linux-lts, the installer default.
 			kernel := doc.OS.KernelPackage
 			if kernel == "" {
 				kernel = "linux-lts"
 			}
-			want := GatewaydPackagesFor(kernel)
 			if gateway {
-				require.NotEmpty(t, want, kernel)
-			}
-			for _, pkg := range append(want, GatewaydPackages...) {
-				if gateway && slices.Contains(want, pkg) {
+				want := GatewaydPackagesFor(kernel)
+				require.NotEmpty(t, want, "%s: no translator packages for kernel %s", rel, kernel)
+				for _, pkg := range want {
 					assert.Contains(t, doc.OS.Packages, pkg)
-				} else {
-					assert.NotContains(t, doc.OS.Packages, pkg)
 				}
+			}
+			if !gateway {
+				for _, flavour := range []string{"linux-lts", "linux-rpi"} {
+					for _, pkg := range GatewaydPackagesFor(flavour) {
+						assert.NotContains(t, doc.OS.Packages, pkg)
+					}
+				}
+			}
+			if gateway && kernel != "linux-lts" {
+				assert.NotContains(t, doc.OS.Packages, "jool-modules-lts", "a module built for another kernel flavour")
 			}
 		})
 	}

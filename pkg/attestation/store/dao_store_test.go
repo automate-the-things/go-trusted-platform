@@ -17,11 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -204,65 +201,6 @@ func TestDAOStore_SharedBackend(t *testing.T) {
 	}
 }
 
-func TestImportFileStore_RoundTripAndIdempotent(t *testing.T) {
-	fs := newTestStore(t)
-	for _, e := range daoTestEvents() {
-		if err := fs.PutEvent(e); err != nil {
-			t.Fatalf("PutEvent: %v", err)
-		}
-	}
-	for _, m := range daoTestManifests() {
-		if err := fs.PutManifest(m); err != nil {
-			t.Fatalf("PutManifest: %v", err)
-		}
-	}
-	mock := newDAOTestMock(t)
-	ds := newDAOTestStore(t, mock)
-
-	res, err := ImportFileStore(context.Background(), fs, ds)
-	if err != nil {
-		t.Fatalf("ImportFileStore: %v", err)
-	}
-	if res.Manifests != 5 || res.Events != 8 {
-		t.Fatalf("import counts = %+v", res)
-	}
-
-	wantManifests, _ := fs.ListManifests(ListFilter{})
-	for _, want := range wantManifests {
-		got, err := ds.GetManifest(want.ID)
-		if err != nil {
-			t.Fatalf("GetManifest %s: %v", want.ID, err)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("manifest %s differs:\n got %+v\nwant %+v", want.ID, got, want)
-		}
-	}
-	wantEvents, _ := fs.ListEvents(EventFilter{})
-	gotEvents, err := ds.ListEvents(EventFilter{})
-	if err != nil {
-		t.Fatalf("ListEvents: %v", err)
-	}
-	if !reflect.DeepEqual(gotEvents, wantEvents) {
-		t.Fatalf("events differ:\n got %+v\nwant %+v", gotEvents, wantEvents)
-	}
-
-	manSnap := mock.GetAllData(entityTypeAttestationManifest)
-	evSnap := mock.GetAllData(entityTypeAttestationEvent)
-	res2, err := ImportFileStore(context.Background(), fs, ds)
-	if err != nil {
-		t.Fatalf("second ImportFileStore: %v", err)
-	}
-	if res2 != res {
-		t.Fatalf("second import counts = %+v, want %+v", res2, res)
-	}
-	if got := mock.GetAllData(entityTypeAttestationManifest); !reflect.DeepEqual(got, manSnap) {
-		t.Fatalf("second import changed the manifest records")
-	}
-	if got := mock.GetAllData(entityTypeAttestationEvent); !reflect.DeepEqual(got, evSnap) {
-		t.Fatalf("second import changed the event records")
-	}
-}
-
 func TestDAOStore_GetDeleteMissing(t *testing.T) {
 	ds := newDAOTestStore(t, newDAOTestMock(t))
 	var nf ErrManifestNotFound
@@ -377,108 +315,6 @@ func TestDAOStore_ListByHostReturnsEveryRecordPastQueryPage(t *testing.T) {
 		if !reflect.DeepEqual(gotE, wantE) {
 			t.Fatalf("ListEvents %s: got %d events, want %d", host, len(gotE), len(wantE))
 		}
-	}
-}
-
-func TestImportFileStore_FailsOnUnreadableOrMalformedFile(t *testing.T) {
-	cases := []struct {
-		name string
-		seed func(t *testing.T, fs *FileStore) string
-	}{
-		{
-			name: "unreadable manifest",
-			seed: func(t *testing.T, fs *FileStore) string {
-				if err := os.MkdirAll(fs.manifests, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				path := filepath.Join(fs.manifests, "unreadable.json")
-				// A dangling symlink cannot be read even by root.
-				if err := os.Symlink(filepath.Join(fs.root, "missing-target"), path); err != nil {
-					t.Fatal(err)
-				}
-				return path
-			},
-		},
-		{
-			name: "malformed event",
-			seed: func(t *testing.T, fs *FileStore) string {
-				if err := os.MkdirAll(fs.events, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				path := filepath.Join(fs.events, "malformed.json")
-				if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				return path
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			fs := newTestStore(t)
-			for _, m := range daoTestManifests() {
-				if err := fs.PutManifest(m); err != nil {
-					t.Fatalf("PutManifest: %v", err)
-				}
-			}
-			for _, e := range daoTestEvents() {
-				if err := fs.PutEvent(e); err != nil {
-					t.Fatalf("PutEvent: %v", err)
-				}
-			}
-			bad := tc.seed(t, fs)
-			ds := newDAOTestStore(t, newDAOTestMock(t))
-			_, err := ImportFileStore(context.Background(), fs, ds)
-			if err == nil {
-				t.Fatalf("ImportFileStore succeeded with %s in the source", bad)
-			}
-			if !strings.Contains(err.Error(), bad) {
-				t.Fatalf("ImportFileStore error %q does not name %s", err, bad)
-			}
-		})
-	}
-}
-
-// TestImportFileStore_RejectsIncompleteEvent: a source event that decodes
-// but lacks an ID or a timestamp ({} or null, or an ID with no time) fails
-// the import with its path, and repeating the import never adds an event.
-func TestImportFileStore_RejectsIncompleteEvent(t *testing.T) {
-	cases := []struct {
-		name string
-		body string
-	}{
-		{name: "empty object", body: "{}"},
-		{name: "null", body: "null"},
-		{name: "id without timestamp", body: `{"id":"evt-no-time"}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			fs := newTestStore(t)
-			if err := os.MkdirAll(fs.events, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			bad := filepath.Join(fs.events, "incomplete.json")
-			if err := os.WriteFile(bad, []byte(tc.body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			ds := newDAOTestStore(t, newDAOTestMock(t))
-			for i := 0; i < 2; i++ {
-				_, err := ImportFileStore(context.Background(), fs, ds)
-				if err == nil {
-					t.Fatalf("import %d succeeded with incomplete event %s", i+1, tc.body)
-				}
-				if !strings.Contains(err.Error(), bad) {
-					t.Fatalf("import %d error %q does not name %s", i+1, err, bad)
-				}
-				got, err := ds.ListEvents(EventFilter{})
-				if err != nil {
-					t.Fatalf("ListEvents: %v", err)
-				}
-				if len(got) != 0 {
-					t.Fatalf("import %d stored %d events from an incomplete source", i+1, len(got))
-				}
-			}
-		})
 	}
 }
 

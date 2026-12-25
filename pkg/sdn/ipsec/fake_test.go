@@ -44,8 +44,8 @@ func validConfig() *config.Config {
 	return &config.Config{
 		Enabled:         true,
 		FabricInterface: "bond0",
-		LocalAddress:    "10.20.0.11",
-		StaticPeers:     []string{"10.20.0.1", "10.20.0.2"},
+		LocalAddress:    "198.51.100.11",
+		StaticPeers:     []string{"198.51.100.1", "198.51.100.2"},
 		Token:           config.TokenConfig{Handle: "6970736563"},
 	}
 }
@@ -211,7 +211,7 @@ func (f *fakeAnchor) Certificates(context.Context) ([]*x509.Certificate, error) 
 	return f.certs, f.err
 }
 
-// testPKI is a CA and a tunnel certificate it issued for 10.20.0.11, the
+// testPKI is a CA and a tunnel certificate it issued for 198.51.100.11, the
 // local address of validConfig. ca is a root, or, under root, an
 // intermediate.
 type testPKI struct {
@@ -257,10 +257,10 @@ func caTemplate(name string, issued time.Time) *x509.Certificate {
 func leafTemplate(issued time.Time) *x509.Certificate {
 	return &x509.Certificate{
 		SerialNumber: big.NewInt(0x2a),
-		Subject:      pkix.Name{CommonName: "10.20.0.11"},
+		Subject:      pkix.Name{CommonName: "198.51.100.11"},
 		NotBefore:    issued,
 		NotAfter:     issued.Add(72 * time.Hour),
-		IPAddresses:  []net.IP{net.ParseIP("10.20.0.11")},
+		IPAddresses:  []net.IP{net.ParseIP("198.51.100.11")},
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 	}
 }

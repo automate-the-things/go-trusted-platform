@@ -40,8 +40,8 @@ func TestPlatformdStaticCIDRShell_AppliesPrefixOnce(t *testing.T) {
 		{name: "IPV4_PREFIX wins over cidr suffix", address: "192.0.2.140/24", prefix: "28", want: "192.0.2.140/28"},
 		{name: "cidr suffix wins over netmask", address: "192.0.2.140/28", netmask: "255.255.255.0", want: "192.0.2.140/28"},
 		{name: "bare address with netmask", address: "192.0.2.140", netmask: "255.255.255.128", want: "192.0.2.140/25"},
-		{name: "bare address with wide netmask", address: "10.1.2.3", netmask: "255.255.0.0", want: "10.1.2.3/16"},
-		{name: "host route netmask", address: "10.1.2.3", netmask: "255.255.255.255", want: "10.1.2.3/32"},
+		{name: "bare address with wide netmask", address: "192.0.2.3", netmask: "255.255.0.0", want: "192.0.2.3/16"},
+		{name: "host route netmask", address: "192.0.2.3", netmask: "255.255.255.255", want: "192.0.2.3/32"},
 		{name: "bare address defaults to /24", address: "192.0.2.140", want: "192.0.2.140/24"},
 		{name: "zero prefix is valid", address: "0.0.0.0", prefix: "0", want: "0.0.0.0/0"},
 	}

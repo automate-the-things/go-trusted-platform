@@ -39,9 +39,9 @@ func dualStackConfig(defaultPolicy string) (MatrixRuleConfig, map[zone.Zone]uint
 		Matrix: zone.CompileMatrix(zones),
 		Zones:  zones,
 		NetworksByZone: map[zone.Zone]NetworkSummary{
-			zone.ZoneControlPlane: {VLAN: 100, Subnet: "10.0.100.0/24", Subnet6: "2001:db8:100::/64"},
-			zone.ZoneBackup:       {VLAN: 200, Subnet: "10.0.200.0/24", Subnet6: "2001:db8:200::/64"},
-			zone.ZoneStorage:      {VLAN: 203, Subnet: "10.0.203.0/24"},
+			zone.ZoneControlPlane: {VLAN: 100, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:100::/64"},
+			zone.ZoneBackup:       {VLAN: 200, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:200::/64"},
+			zone.ZoneStorage:      {VLAN: 203, Subnet: "203.0.113.0/24"},
 		},
 		DefaultPolicy: defaultPolicy,
 	}
@@ -105,15 +105,15 @@ func TestCompileMatrixRules_DualStackParity(t *testing.T) {
 	cfg, _ := dualStackConfig("deny")
 	flows := CompileMatrixRules(cfg)
 	assertFamilyParity(t, flows, map[string]string{
-		"10.0.100.0/24": "2001:db8:100::/64",
-		"10.0.200.0/24": "2001:db8:200::/64",
+		"192.0.2.0/24":    "2001:db8:100::/64",
+		"198.51.100.0/24": "2001:db8:200::/64",
 	})
 
 	// The IPv4-only storage network gets an IPv4 deny from backup and no
 	// IPv6 rule at all: nothing to name.
 	var storageRules []FlowRule
 	for _, f := range flows {
-		if strings.Contains(f.Match, "10.0.203.0/24") || strings.Contains(f.Match, "203::") {
+		if strings.Contains(f.Match, "203.0.113.0/24") || strings.Contains(f.Match, "203::") {
 			storageRules = append(storageRules, f)
 		}
 	}
@@ -130,14 +130,14 @@ func TestCompileMatrixRules_DualStackGolden(t *testing.T) {
 	// backup → control-plane is denied in both families; the IPv6 twin follows
 	// its IPv4 rule immediately.
 	want := []FlowRule{
-		{Table: 0, Priority: 200, Match: "dl_vlan=200,dl_type=0x0800,nw_dst=10.0.100.0/24", Actions: "drop"},
+		{Table: 0, Priority: 200, Match: "dl_vlan=200,dl_type=0x0800,nw_dst=192.0.2.0/24", Actions: "drop"},
 		{Table: 0, Priority: 200, Match: "dl_vlan=200,dl_type=0x86dd,ipv6_dst=2001:db8:100::/64", Actions: "drop"},
 	}
 	for _, w := range want {
 		assert.Contains(t, got, w)
 	}
 	// control-plane → backup dns permits exist per family and per port.
-	assert.Contains(t, got, FlowRule{Table: 0, Priority: 210, Match: "dl_vlan=100,dl_type=0x0800,nw_proto=17,nw_dst=10.0.200.0/24,tp_dst=53", Actions: "ct(commit,zone=0),normal"})
+	assert.Contains(t, got, FlowRule{Table: 0, Priority: 210, Match: "dl_vlan=100,dl_type=0x0800,nw_proto=17,nw_dst=198.51.100.0/24,tp_dst=53", Actions: "ct(commit,zone=0),normal"})
 	assert.Contains(t, got, FlowRule{Table: 0, Priority: 210, Match: "dl_vlan=100,dl_type=0x86dd,nw_proto=17,ipv6_dst=2001:db8:200::/64,tp_dst=53", Actions: "ct(commit,zone=0),normal"})
 	assert.Contains(t, got, FlowRule{Table: 0, Priority: 210, Match: "dl_vlan=100,dl_type=0x86dd,nw_proto=6,ipv6_dst=2001:db8:200::/64,tp_dst=443", Actions: "ct(commit,zone=0),normal"})
 }
@@ -146,8 +146,8 @@ func TestCompileStatefulMatrixRules_DualStack(t *testing.T) {
 	cfg, ctZones := dualStackConfig("deny")
 	flows := CompileStatefulMatrixRules(cfg, ctZones)
 	assertFamilyParity(t, flows, map[string]string{
-		"10.0.100.0/24": "2001:db8:100::/64",
-		"10.0.200.0/24": "2001:db8:200::/64",
+		"192.0.2.0/24":    "2001:db8:100::/64",
+		"198.51.100.0/24": "2001:db8:200::/64",
 	})
 
 	// Both families are gated into conntrack per zone.
@@ -176,7 +176,7 @@ func TestTemplates_DualStackParity(t *testing.T) {
 	gs := NewGeneratorSet(ZoneFlowConfig{
 		Provisioning: ProvisioningConfig{AllowICMP: true},
 	})
-	subnets := map[string]string{"10.0.100.0/24": "2001:db8:100::/64"}
+	subnets := map[string]string{"192.0.2.0/24": "2001:db8:100::/64"}
 	for _, z := range []zone.Zone{zone.ZoneQuarantine, zone.ZoneProvisioning} {
 		t.Run(string(z), func(t *testing.T) {
 			flows := gs.Generate("p1", z, Tagged(201))
@@ -214,7 +214,7 @@ func TestTemplates_ServerAddressesFollowTheirFamily(t *testing.T) {
 	gs := NewGeneratorSet(ZoneFlowConfig{
 		Quarantine: QuarantineConfig{
 			DNSServerIP:          net.ParseIP("2001:db8::53"),
-			RemediationServerIPs: []net.IP{net.ParseIP("10.0.9.9"), net.ParseIP("2001:db8::9")},
+			RemediationServerIPs: []net.IP{net.ParseIP("192.0.2.9"), net.ParseIP("2001:db8::9")},
 		},
 		Provisioning: ProvisioningConfig{
 			ACMEServerIPs: []net.IP{net.ParseIP("2001:db8::ac")},
@@ -222,7 +222,7 @@ func TestTemplates_ServerAddressesFollowTheirFamily(t *testing.T) {
 	})
 	q := gs.Generate("p1", zone.ZoneQuarantine, Tagged(202))
 	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioDNS, Match: "in_port=p1,dl_vlan=202,dl_type=0x86dd,nw_proto=17,ipv6_dst=2001:db8::53,tp_dst=53", Actions: "normal"})
-	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioRemediation, Match: "in_port=p1,dl_vlan=202,dl_type=0x0800,nw_proto=6,nw_dst=10.0.9.9,tp_dst=443", Actions: "normal"})
+	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioRemediation, Match: "in_port=p1,dl_vlan=202,dl_type=0x0800,nw_proto=6,nw_dst=192.0.2.9,tp_dst=443", Actions: "normal"})
 	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioRemediation, Match: "in_port=p1,dl_vlan=202,dl_type=0x86dd,nw_proto=6,ipv6_dst=2001:db8::9,tp_dst=443", Actions: "normal"})
 	for _, f := range q {
 		assert.False(t, strings.Contains(f.Match, "nw_dst=2001"), "an IPv6 address must never be rendered as nw_dst: %q", f.Match)
@@ -232,11 +232,11 @@ func TestTemplates_ServerAddressesFollowTheirFamily(t *testing.T) {
 }
 
 func TestNewNetworkSummary(t *testing.T) {
-	v4 := netip.MustParsePrefix("10.4.6.0/24")
+	v4 := netip.MustParsePrefix("203.0.113.0/24")
 	v6 := netip.MustParsePrefix("2001:db8:1::/64")
 
 	s := NewNetworkSummary(200, v4, v6)
-	assert.Equal(t, NetworkSummary{VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:1::/64"}, s)
+	assert.Equal(t, NetworkSummary{VLAN: 200, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:1::/64"}, s)
 
 	// An IPv6 prefix in the legacy single field is filed as IPv6.
 	s = NewNetworkSummary(200, v6)
@@ -244,28 +244,28 @@ func TestNewNetworkSummary(t *testing.T) {
 
 	// Invalid prefixes are ignored.
 	s = NewNetworkSummary(200, netip.Prefix{}, v4)
-	assert.Equal(t, NetworkSummary{VLAN: 200, Subnet: "10.4.6.0/24"}, s)
+	assert.Equal(t, NetworkSummary{VLAN: 200, Subnet: "203.0.113.0/24"}, s)
 
 	// IPv4-mapped IPv6 is IPv4.
-	s = NewNetworkSummary(200, netip.MustParsePrefix("::ffff:10.0.0.0/120"))
-	assert.Equal(t, "::ffff:10.0.0.0/120", s.Subnet)
+	s = NewNetworkSummary(200, netip.MustParsePrefix("::ffff:198.51.100.0/120"))
+	assert.Equal(t, "::ffff:198.51.100.0/120", s.Subnet)
 	assert.Empty(t, s.Subnet6)
 }
 
 func TestFamilyHelpers(t *testing.T) {
-	assert.Equal(t, ipv4, familyOf(net.ParseIP("10.1.2.3")))
+	assert.Equal(t, ipv4, familyOf(net.ParseIP("192.0.2.9")))
 	assert.Equal(t, ipv6, familyOf(net.ParseIP("2001:db8::1")))
-	assert.Equal(t, ipv4, familyOfPrefix("10.0.0.0/8"))
+	assert.Equal(t, ipv4, familyOfPrefix("198.51.100.0/24"))
 	assert.Equal(t, ipv6, familyOfPrefix("2001:db8::/32"))
 	assert.Equal(t, ipv4, familyOfPrefix("garbage"))
 	assert.Equal(t, "dl_type=0x86dd,nw_proto=17,tp_src=546,tp_dst=547", ipv6.dhcpMatch())
 	assert.Equal(t, "dl_type=0x0800,nw_proto=17,tp_src=68,tp_dst=67", ipv4.dhcpMatch())
 	assert.Equal(t, "ipv6_dst=::/0", ipv6.toDst("::/0"))
 
-	n := NetworkSummary{Subnet: "10.0.0.0/24"}
+	n := NetworkSummary{Subnet: "198.51.100.0/24"}
 	_, ok := n.subnetFor(ipv6)
 	assert.False(t, ok)
 	got, ok := n.subnetFor(ipv4)
 	assert.True(t, ok)
-	assert.Equal(t, "10.0.0.0/24", got)
+	assert.Equal(t, "198.51.100.0/24", got)
 }

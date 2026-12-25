@@ -17,9 +17,6 @@ interface WailsBindings {
       GetStatus(): Promise<Record<string, unknown>>;
       GetHealth(detailed: boolean): Promise<Record<string, unknown>>;
       ListServices(): Promise<Record<string, unknown>[]>;
-      StartService(name: string): Promise<Record<string, unknown>>;
-      StopService(name: string): Promise<Record<string, unknown>>;
-      RestartService(name: string): Promise<Record<string, unknown>>;
       GetServiceStatus(name: string): Promise<Record<string, unknown>>;
     };
   };
@@ -91,21 +88,6 @@ export class WailsPlatformClient {
   /** List services. */
   async listServices(): Promise<Record<string, unknown>[]> {
     return getBindings().DaemonBinding.ListServices();
-  }
-
-  /** Start a service by name. */
-  async startService(name: string): Promise<Record<string, unknown>> {
-    return getBindings().DaemonBinding.StartService(name);
-  }
-
-  /** Stop a service by name. */
-  async stopService(name: string): Promise<Record<string, unknown>> {
-    return getBindings().DaemonBinding.StopService(name);
-  }
-
-  /** Restart a service by name. */
-  async restartService(name: string): Promise<Record<string, unknown>> {
-    return getBindings().DaemonBinding.RestartService(name);
   }
 
   /** Get a service status by name. */

@@ -92,20 +92,20 @@ func TestGatewayErrors(t *testing.T) {
 
 	t.Run("ErrBGPPeerNotFound", func(t *testing.T) {
 		t.Parallel()
-		err := ErrBGPPeerNotFound{Address: "192.168.1.1"}
-		assert.Equal(t, "BGP peer not found: 192.168.1.1", err.Error())
+		err := ErrBGPPeerNotFound{Address: "198.51.100.1"}
+		assert.Equal(t, "BGP peer not found: 198.51.100.1", err.Error())
 	})
 
 	t.Run("ErrPrefixNotFound", func(t *testing.T) {
 		t.Parallel()
-		err := ErrPrefixNotFound{Prefix: "10.0.0.0/8"}
-		assert.Equal(t, "prefix not found: 10.0.0.0/8", err.Error())
+		err := ErrPrefixNotFound{Prefix: "198.18.0.0/15"}
+		assert.Equal(t, "prefix not found: 198.18.0.0/15", err.Error())
 	})
 
 	t.Run("ErrPrefixAlreadyAnnounced", func(t *testing.T) {
 		t.Parallel()
-		err := ErrPrefixAlreadyAnnounced{Prefix: "10.0.0.0/8"}
-		assert.Equal(t, "prefix already announced: 10.0.0.0/8", err.Error())
+		err := ErrPrefixAlreadyAnnounced{Prefix: "198.18.0.0/15"}
+		assert.Equal(t, "prefix already announced: 198.18.0.0/15", err.Error())
 	})
 
 	t.Run("ErrIPAMPoolNotFound", func(t *testing.T) {
@@ -134,14 +134,14 @@ func TestGatewayErrors(t *testing.T) {
 
 	t.Run("ErrIPAllocationNotFound", func(t *testing.T) {
 		t.Parallel()
-		err := ErrIPAllocationNotFound{IP: "10.0.0.5"}
-		assert.Equal(t, "IP allocation not found: 10.0.0.5", err.Error())
+		err := ErrIPAllocationNotFound{IP: "198.18.0.5"}
+		assert.Equal(t, "IP allocation not found: 198.18.0.5", err.Error())
 	})
 
 	t.Run("ErrIPAlreadyAllocated", func(t *testing.T) {
 		t.Parallel()
-		err := ErrIPAlreadyAllocated{IP: "10.0.0.5"}
-		assert.Equal(t, "IP already allocated: 10.0.0.5", err.Error())
+		err := ErrIPAlreadyAllocated{IP: "198.18.0.5"}
+		assert.Equal(t, "IP already allocated: 198.18.0.5", err.Error())
 	})
 
 	t.Run("ErrIPAMPoolExhausted", func(t *testing.T) {
@@ -275,7 +275,6 @@ func (m *mockGatewayService) GetGatewayStatus(ctx context.Context) (*GatewayStat
 		NodeID:        "node-1",
 		Modes:         uint32(GatewayModeOverlay),
 		Tier:          "tier1",
-		Reputation:    0.95,
 		UptimeSeconds: 3600,
 		Healthy:       true,
 		StartedAt:     time.Now().Add(-time.Hour),
@@ -309,7 +308,7 @@ func (m *mockGatewayService) GetBGPStatus(ctx context.Context) (*BGPStatusRespon
 	}
 	return &BGPStatusResponse{
 		LocalASN:          65001,
-		RouterID:          "10.0.0.1",
+		RouterID:          "198.18.0.1",
 		PeerCount:         2,
 		EstablishedPeers:  2,
 		PrefixesAnnounced: 5,
@@ -326,7 +325,7 @@ func (m *mockGatewayService) ListBGPPeers(ctx context.Context) ([]BGPPeerRespons
 	}
 	return []BGPPeerResponse{
 		{
-			Address:          "10.0.0.2",
+			Address:          "198.18.0.2",
 			ASN:              65002,
 			State:            "established",
 			Description:      "peer-1",
@@ -354,8 +353,8 @@ func (m *mockGatewayService) ListAnnouncedPrefixes(ctx context.Context) ([]Annou
 	}
 	return []AnnouncedPrefixResponse{
 		{
-			Prefix:      "10.0.0.0/8",
-			NextHop:     "10.0.0.1",
+			Prefix:      "198.18.0.0/15",
+			NextHop:     "198.18.0.1",
 			AnnouncedAt: time.Now().Add(-time.Minute),
 		},
 	}, nil
@@ -392,8 +391,8 @@ func (m *mockGatewayService) GetIPAMPool(ctx context.Context, poolID string) (*I
 	return &IPAMPoolResponse{
 		ID:        poolID,
 		Name:      "test-pool",
-		CIDR:      "10.0.0.0/24",
-		Gateway:   "10.0.0.1",
+		CIDR:      "198.18.0.0/24",
+		Gateway:   "198.18.0.1",
 		Zone:      "control-plane",
 		Total:     254,
 		Allocated: 10,
@@ -411,7 +410,7 @@ func (m *mockGatewayService) UpdateIPAMPool(ctx context.Context, poolID string, 
 	return &IPAMPoolResponse{
 		ID:        poolID,
 		Name:      req.Name,
-		CIDR:      "10.0.0.0/24",
+		CIDR:      "198.18.0.0/24",
 		Gateway:   req.Gateway,
 		Zone:      req.Zone,
 		Total:     254,
@@ -436,8 +435,8 @@ func (m *mockGatewayService) ListIPAMPools(ctx context.Context, zone string) ([]
 		{
 			ID:        "pool-1",
 			Name:      "default",
-			CIDR:      "10.0.0.0/24",
-			Gateway:   "10.0.0.1",
+			CIDR:      "198.18.0.0/24",
+			Gateway:   "198.18.0.1",
 			Total:     254,
 			Allocated: 10,
 			Available: 244,
@@ -453,7 +452,7 @@ func (m *mockGatewayService) AllocateIP(ctx context.Context, poolID, deviceID, h
 		return m.allocateIPResp, nil
 	}
 	return &IPAllocationResponse{
-		IP:          "10.0.0.10",
+		IP:          "198.18.0.10",
 		PoolID:      poolID,
 		DeviceID:    deviceID,
 		Hostname:    hostname,
@@ -474,7 +473,7 @@ func (m *mockGatewayService) ListAllocations(ctx context.Context, poolID string)
 	}
 	return []IPAllocationResponse{
 		{
-			IP:          "10.0.0.10",
+			IP:          "198.18.0.10",
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
 			Hostname:    "host-1",
@@ -617,7 +616,7 @@ func TestGatewayRegisterRoutes(t *testing.T) {
 			{http.MethodDelete, "/api/v1/sdn/gateway/ipam/pools/pool-1"},
 			// IPAM allocations
 			{http.MethodPost, "/api/v1/sdn/gateway/ipam/allocations"},
-			{http.MethodDelete, "/api/v1/sdn/gateway/ipam/allocations/10.0.0.10"},
+			{http.MethodDelete, "/api/v1/sdn/gateway/ipam/allocations/198.18.0.10"},
 			{http.MethodGet, "/api/v1/sdn/gateway/ipam/allocations"},
 		}
 
@@ -900,7 +899,7 @@ func TestHandleListBGPPeers(t *testing.T) {
 		var peersResp BGPPeerListResponse
 		decodeGatewayResponse(t, resp, &peersResp)
 		assert.Equal(t, 1, peersResp.Count)
-		assert.Equal(t, "10.0.0.2", peersResp.Peers[0].Address)
+		assert.Equal(t, "198.18.0.2", peersResp.Peers[0].Address)
 	})
 
 	t.Run("returns error when service unavailable", func(t *testing.T) {
@@ -951,8 +950,8 @@ func TestHandleAnnouncePrefix(t *testing.T) {
 		_, router := setupGatewayTestHandler(svc)
 
 		reqBody := AnnouncePrefixRequest{
-			Prefix:  "10.0.0.0/8",
-			NextHop: "10.0.0.1",
+			Prefix:  "198.18.0.0/15",
+			NextHop: "198.18.0.1",
 		}
 		body, _ := json.Marshal(reqBody)
 
@@ -970,7 +969,7 @@ func TestHandleAnnouncePrefix(t *testing.T) {
 		var actionResp GatewayActionResponse
 		decodeGatewayResponse(t, resp, &actionResp)
 		assert.True(t, actionResp.Success)
-		assert.Equal(t, "10.0.0.0/8", actionResp.ResourceID)
+		assert.Equal(t, "198.18.0.0/15", actionResp.ResourceID)
 	})
 
 	t.Run("returns error when service unavailable", func(t *testing.T) {
@@ -980,8 +979,8 @@ func TestHandleAnnouncePrefix(t *testing.T) {
 		handlers.RegisterRoutes(router)
 
 		reqBody := AnnouncePrefixRequest{
-			Prefix:  "10.0.0.0/8",
-			NextHop: "10.0.0.1",
+			Prefix:  "198.18.0.0/15",
+			NextHop: "198.18.0.1",
 		}
 		body, _ := json.Marshal(reqBody)
 
@@ -1019,7 +1018,7 @@ func TestHandleAnnouncePrefix(t *testing.T) {
 		svc := newMockGatewayService()
 		_, router := setupGatewayTestHandler(svc)
 
-		reqBody := AnnouncePrefixRequest{NextHop: "10.0.0.1"}
+		reqBody := AnnouncePrefixRequest{NextHop: "198.18.0.1"}
 		body, _ := json.Marshal(reqBody)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sdn/gateway/bgp/prefixes", bytes.NewReader(body))
@@ -1037,10 +1036,10 @@ func TestHandleAnnouncePrefix(t *testing.T) {
 	t.Run("returns error when prefix already announced", func(t *testing.T) {
 		t.Parallel()
 		svc := newMockGatewayService()
-		svc.announcePrefixErr = ErrPrefixAlreadyAnnounced{Prefix: "10.0.0.0/8"}
+		svc.announcePrefixErr = ErrPrefixAlreadyAnnounced{Prefix: "198.18.0.0/15"}
 		_, router := setupGatewayTestHandler(svc)
 
-		reqBody := AnnouncePrefixRequest{Prefix: "10.0.0.0/8"}
+		reqBody := AnnouncePrefixRequest{Prefix: "198.18.0.0/15"}
 		body, _ := json.Marshal(reqBody)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sdn/gateway/bgp/prefixes", bytes.NewReader(body))
@@ -1068,7 +1067,7 @@ func TestHandleWithdrawPrefix(t *testing.T) {
 		svc := newMockGatewayService()
 		_, router := setupGatewayTestHandler(svc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/bgp/prefixes/prefix-10.0.0.0-8", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/bgp/prefixes/prefix-198.18.0.0-15", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1081,7 +1080,7 @@ func TestHandleWithdrawPrefix(t *testing.T) {
 		var actionResp GatewayActionResponse
 		decodeGatewayResponse(t, resp, &actionResp)
 		assert.True(t, actionResp.Success)
-		assert.Equal(t, "prefix-10.0.0.0-8", actionResp.ResourceID)
+		assert.Equal(t, "prefix-198.18.0.0-15", actionResp.ResourceID)
 	})
 
 	t.Run("returns error when service unavailable", func(t *testing.T) {
@@ -1104,10 +1103,10 @@ func TestHandleWithdrawPrefix(t *testing.T) {
 	t.Run("returns error when prefix not found", func(t *testing.T) {
 		t.Parallel()
 		svc := newMockGatewayService()
-		svc.withdrawPrefixErr = ErrPrefixNotFound{Prefix: "prefix-10.0.0.0-8"}
+		svc.withdrawPrefixErr = ErrPrefixNotFound{Prefix: "prefix-198.18.0.0-15"}
 		_, router := setupGatewayTestHandler(svc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/bgp/prefixes/prefix-10.0.0.0-8", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/bgp/prefixes/prefix-198.18.0.0-15", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1144,7 +1143,7 @@ func TestHandleListAnnouncedPrefixes(t *testing.T) {
 		var prefixesResp AnnouncedPrefixListResponse
 		decodeGatewayResponse(t, resp, &prefixesResp)
 		assert.Equal(t, 1, prefixesResp.Count)
-		assert.Equal(t, "10.0.0.0/8", prefixesResp.Prefixes[0].Prefix)
+		assert.Equal(t, "198.18.0.0/15", prefixesResp.Prefixes[0].Prefix)
 	})
 
 	t.Run("returns error when service unavailable", func(t *testing.T) {
@@ -1196,8 +1195,8 @@ func TestHandleCreateIPAMPool(t *testing.T) {
 
 		reqBody := CreateIPAMPoolRequest{
 			Name:    "dev-pool",
-			CIDR:    "192.168.10.0/24",
-			Gateway: "192.168.10.1",
+			CIDR:    "203.0.113.0/24",
+			Gateway: "203.0.113.1",
 			Zone:    "dev",
 		}
 		body, _ := json.Marshal(reqBody)
@@ -1217,7 +1216,7 @@ func TestHandleCreateIPAMPool(t *testing.T) {
 		decodeGatewayResponse(t, resp, &poolResp)
 		assert.Equal(t, "pool-1", poolResp.ID)
 		assert.Equal(t, "dev-pool", poolResp.Name)
-		assert.Equal(t, "192.168.10.0/24", poolResp.CIDR)
+		assert.Equal(t, "203.0.113.0/24", poolResp.CIDR)
 	})
 
 	t.Run("returns error when service unavailable", func(t *testing.T) {
@@ -1226,7 +1225,7 @@ func TestHandleCreateIPAMPool(t *testing.T) {
 		router := mux.NewRouter()
 		handlers.RegisterRoutes(router)
 
-		reqBody := CreateIPAMPoolRequest{Name: "pool", CIDR: "10.0.0.0/24"}
+		reqBody := CreateIPAMPoolRequest{Name: "pool", CIDR: "198.18.0.0/24"}
 		body, _ := json.Marshal(reqBody)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sdn/gateway/ipam/pools", bytes.NewReader(body))
@@ -1263,7 +1262,7 @@ func TestHandleCreateIPAMPool(t *testing.T) {
 		svc := newMockGatewayService()
 		_, router := setupGatewayTestHandler(svc)
 
-		reqBody := CreateIPAMPoolRequest{CIDR: "10.0.0.0/24"}
+		reqBody := CreateIPAMPoolRequest{CIDR: "198.18.0.0/24"}
 		body, _ := json.Marshal(reqBody)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sdn/gateway/ipam/pools", bytes.NewReader(body))
@@ -1304,7 +1303,7 @@ func TestHandleCreateIPAMPool(t *testing.T) {
 		svc.createPoolErr = ErrIPAMPoolAlreadyExists{ID: "pool-1"}
 		_, router := setupGatewayTestHandler(svc)
 
-		reqBody := CreateIPAMPoolRequest{Name: "pool", CIDR: "10.0.0.0/24"}
+		reqBody := CreateIPAMPoolRequest{Name: "pool", CIDR: "198.18.0.0/24"}
 		body, _ := json.Marshal(reqBody)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sdn/gateway/ipam/pools", bytes.NewReader(body))
@@ -1342,7 +1341,7 @@ func TestHandleGetIPAMPool(t *testing.T) {
 		decodeGatewayResponse(t, resp, &poolResp)
 		assert.Equal(t, "pool-1", poolResp.ID)
 		assert.Equal(t, "test-pool", poolResp.Name)
-		assert.Equal(t, "10.0.0.0/24", poolResp.CIDR)
+		assert.Equal(t, "198.18.0.0/24", poolResp.CIDR)
 	})
 
 	t.Run("returns error when service unavailable", func(t *testing.T) {
@@ -1390,7 +1389,7 @@ func TestHandleUpdateIPAMPool(t *testing.T) {
 
 		reqBody := UpdateIPAMPoolRequest{
 			Name:    "updated-pool",
-			Gateway: "10.0.0.254",
+			Gateway: "198.18.0.254",
 			Zone:    "provisioning",
 		}
 		body, _ := json.Marshal(reqBody)
@@ -1410,8 +1409,8 @@ func TestHandleUpdateIPAMPool(t *testing.T) {
 		decodeGatewayResponse(t, resp, &poolResp)
 		assert.Equal(t, "pool-1", poolResp.ID)
 		assert.Equal(t, "updated-pool", poolResp.Name)
-		// CIDR is immutable — mock always returns 10.0.0.0/24
-		assert.Equal(t, "10.0.0.0/24", poolResp.CIDR)
+		// CIDR is immutable — mock always returns 198.18.0.0/24
+		assert.Equal(t, "198.18.0.0/24", poolResp.CIDR)
 	})
 
 	t.Run("returns error when service unavailable", func(t *testing.T) {
@@ -1603,7 +1602,7 @@ func TestHandleListIPAMPools(t *testing.T) {
 		t.Parallel()
 		svc := newMockGatewayService()
 		svc.listPoolsResp = []IPAMPoolResponse{
-			{ID: "pool-2", Name: "control-plane-pool", CIDR: "10.1.0.0/24", Zone: "control-plane"},
+			{ID: "pool-2", Name: "control-plane-pool", CIDR: "198.18.1.0/24", Zone: "control-plane"},
 		}
 		_, router := setupGatewayTestHandler(svc)
 
@@ -1690,7 +1689,7 @@ func TestHandleAllocateIP(t *testing.T) {
 
 		var allocResp IPAllocationResponse
 		decodeGatewayResponse(t, resp, &allocResp)
-		assert.Equal(t, "10.0.0.10", allocResp.IP)
+		assert.Equal(t, "198.18.0.10", allocResp.IP)
 		assert.Equal(t, "pool-1", allocResp.PoolID)
 	})
 
@@ -1827,7 +1826,7 @@ func TestHandleReleaseIP(t *testing.T) {
 		svc := newMockGatewayService()
 		_, router := setupGatewayTestHandler(svc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/ipam/allocations/10.0.0.10", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/ipam/allocations/198.18.0.10", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1848,7 +1847,7 @@ func TestHandleReleaseIP(t *testing.T) {
 		router := mux.NewRouter()
 		handlers.RegisterRoutes(router)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/ipam/allocations/10.0.0.10", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/ipam/allocations/198.18.0.10", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1862,10 +1861,10 @@ func TestHandleReleaseIP(t *testing.T) {
 	t.Run("returns error when allocation not found", func(t *testing.T) {
 		t.Parallel()
 		svc := newMockGatewayService()
-		svc.releaseIPErr = ErrIPAllocationNotFound{IP: "10.0.0.10"}
+		svc.releaseIPErr = ErrIPAllocationNotFound{IP: "198.18.0.10"}
 		_, router := setupGatewayTestHandler(svc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/ipam/allocations/10.0.0.10", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/ipam/allocations/198.18.0.10", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1902,7 +1901,7 @@ func TestHandleListAllocations(t *testing.T) {
 		var allocsResp IPAllocationListResponse
 		decodeGatewayResponse(t, resp, &allocsResp)
 		assert.Equal(t, 1, allocsResp.Count)
-		assert.Equal(t, "10.0.0.10", allocsResp.Allocations[0].IP)
+		assert.Equal(t, "198.18.0.10", allocsResp.Allocations[0].IP)
 	})
 
 	t.Run("lists allocations with pool_id filter", func(t *testing.T) {

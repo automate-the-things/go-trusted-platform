@@ -53,7 +53,7 @@ func TestAnnounceConfig_Validate_Valid(t *testing.T) {
 		{
 			name: "multiple prefixes",
 			config: AnnounceConfig{
-				IPv4Prefixes: []string{"203.0.113.0/24", "10.0.0.0/8"},
+				IPv4Prefixes: []string{"203.0.113.0/24", "198.51.100.0/24"},
 				IPv6Prefixes: []string{"2001:DB8::/36", "fd00::/48"},
 			},
 		},
@@ -144,7 +144,7 @@ func TestAnnounceConfig_HasPrefixes(t *testing.T) {
 	})
 
 	t.Run("has IPv4", func(t *testing.T) {
-		cfg := AnnounceConfig{IPv4Prefixes: []string{"10.0.0.0/8"}}
+		cfg := AnnounceConfig{IPv4Prefixes: []string{"198.51.100.0/24"}}
 		assert.True(t, cfg.HasPrefixes())
 	})
 
@@ -199,7 +199,7 @@ func TestBGPConfig_Validate_WithNeighbors(t *testing.T) {
 
 func validBGPConfigForAnnounce() BGPConfig {
 	return BGPConfig{
-		RouterID: netip.MustParseAddr("10.255.0.1"),
+		RouterID: netip.MustParseAddr("192.0.2.1"),
 		ASN:      64512,
 		Capabilities: BGPCapabilities{
 			IPv4Unicast: true,
@@ -209,7 +209,7 @@ func validBGPConfigForAnnounce() BGPConfig {
 
 func validNeighborConfigForAnnounce() NeighborConfig {
 	return NeighborConfig{
-		Address:     netip.MustParseAddr("10.255.0.2"),
+		Address:     netip.MustParseAddr("192.0.2.2"),
 		ASN:         64512,
 		IPv4Unicast: true,
 	}
