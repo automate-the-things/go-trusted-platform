@@ -2123,7 +2123,7 @@ integration-test-webservice: docker-builder-load
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
-		/bin/sh -c "CGO_ENABLED=1 go test -tags 'pkcs11 objstore integration' -v ./pkg/webservice/v1/test/..."
+		/bin/sh -c "CGO_ENABLED=1 go test -tags 'pkcs11 tpm_simulator $(strip $(TEST_BUILD_TAGS))' -v ./pkg/webservice/v1/test/..."
 
 # SDN Integration Tests (using devcontainer)
 .PHONY: integration-test-sdn
