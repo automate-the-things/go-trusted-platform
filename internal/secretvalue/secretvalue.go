@@ -58,17 +58,21 @@ func Password(sv *SecretValue) (xkmssdk.Password, error) {
 	return xkmssdk.NewPasswordFromString(sv.Raw)
 }
 
-// Empty reports whether sv carries no secret bytes.
-func Empty(sv *SecretValue) bool {
+// Empty reports whether sv carries no secret, by the rule of Password: a
+// never-resolved value (no Strategy) that holds only Raw is not empty. A value
+// that cannot be read is an error, never an empty value.
+func Empty(sv *SecretValue) (bool, error) {
 	if sv == nil {
-		return true
+		return true, nil
 	}
 	empty := true
-	_ = sv.WithBytes(func(b []byte) error {
+	if err := sv.WithBytes(func(b []byte) error {
 		empty = len(b) == 0
 		return nil
-	})
-	return empty
+	}); err != nil {
+		return false, err
+	}
+	return empty && (sv.Strategy != "" || sv.Raw == ""), nil
 }
 
 // Equal reports whether sv's plaintext is exactly want, comparing in
