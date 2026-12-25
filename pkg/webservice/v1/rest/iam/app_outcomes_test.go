@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -235,6 +236,49 @@ const (
 // record it cannot read and still counts as complete. An omitted ID that
 // names the caller's tenant is read directly, so a failed read answers its
 // own failure and only the record's own miss is the 404 (#3435).
+// tenantBoundApps is outcomeApps recording the tenant each Get's context is
+// bound to: go-quicbaas refuses a Get whose context names another tenant.
+type tenantBoundApps struct {
+	*outcomeApps
+	bound []string
+}
+
+func (b *tenantBoundApps) Get(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
+	tenant, _ := tenantctx.Lookup(ctx)
+	b.bound = append(b.bound, tenant)
+	return b.outcomeApps.Get(ctx, tenantID, clientID)
+}
+
+// tenantBoundClient is the cov964 upstream client with tenantBoundApps as
+// its app client.
+type tenantBoundClient struct {
+	*cov964Client
+	apps *tenantBoundApps
+}
+
+func (c *tenantBoundClient) App() iamsdk.AppClient { return c.apps }
+
+// TestGetApp_BindsTheTenant: the Get of a listed application, and the direct
+// one of an application the list skipped, both run bound to the request's
+// tenant, whether the caller's context carries no tenant or the system one.
+func TestGetApp_BindsTheTenant(t *testing.T) {
+	t.Parallel()
+	listed := iamsdk.Application{ClientID: ownMinted, TenantID: "tenant-a"}
+	for name, pages := range map[string][]outcomePage{"listed": listing(listed), "skipped": listing(ownC2)} {
+		for caller, ctx := range map[string]context.Context{
+			"unbound": context.Background(),
+			"system":  tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID),
+		} {
+			apps := &tenantBoundApps{outcomeApps: &outcomeApps{pages: pages}}
+			adapter := NewQuicBaaSIAMAdapter(&tenantBoundClient{cov964Client: cov964NewClient(), apps: apps})
+			app, err := adapter.GetApp(ctx, "tenant-a", ownMinted)
+			require.NoError(t, err, "%s %s", name, caller)
+			assert.Equal(t, ownMinted, app.ClientID, "%s %s", name, caller)
+			assert.Equal(t, []string{"tenant-a"}, apps.bound, "%s %s", name, caller)
+		}
+	}
+}
+
 func TestAppOutcome_Row13_SkippedRecordIsNotAbsent(t *testing.T) {
 	t.Parallel()
 	missText := ErrAppNotFound{TenantID: "tenant-a", AppID: ownMinted}.Error()
