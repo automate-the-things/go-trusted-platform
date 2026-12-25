@@ -327,11 +327,12 @@ caller needs scope `authfactor:enroll` and the IAM PEP's grant of
    by name (every match, so a custom role with a reserved name is seen),
    because the embedded role list answers only its first page. Otherwise
    (a remote backend) the role list is read page by page through every
-   distinct page token; a last page ends it only when it holds fewer roles
-   than the page size asked for or the reported total equals the roles read.
-   A list that cannot be read in full (a full last page with neither, a page
-   that says more follow with no token, a repeated token, or the 5 s request
-   deadline) is never read as complete and answers 403.
+   distinct page token. A reported total must equal the distinct roles read;
+   with no total, a last page shorter than the page size asked for ends the
+   list. A list that cannot be read in full (a total that does not match, a
+   full last page with no total, a page that says more follow with no token,
+   a repeated token, or the 5 s request deadline) is never read as complete
+   and answers 403.
 
 ---
 

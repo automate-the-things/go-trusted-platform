@@ -707,6 +707,13 @@ func TestAuthFactorAPIRest_IssueCertTruncatedRoleList(t *testing.T) {
 		{"100 roles with no token and no total refused", []string{"admin"}, cut(withFillerRoles(96)), http.StatusForbidden},
 		{"100 roles with a matching total read as complete", []string{"admin"}, func() AuthFactorDirectory { d := cut(withFillerRoles(96)); d.totalCount = 100; return d }(), http.StatusCreated},
 		{"a last page shorter than the page size is complete", []string{"admin"}, cut(withFillerRoles(90)), http.StatusCreated},
+		{"a short last page with a larger total refused", []string{"admin"}, func() AuthFactorDirectory { d := cut(withFillerRoles(46)); d.totalCount = 60; return d }(), http.StatusForbidden},
+		{"a role listed twice does not make up the total", []string{"admin"}, func() AuthFactorDirectory {
+			d := cut(withFillerRoles(46, sdkiam.Role{ID: "f-0", TenantID: "t1", Name: "filler-0"}))
+			d.totalCount = 51
+			return d
+		}(), http.StatusForbidden},
+		{"a short last page with a matching total is complete", []string{"admin"}, func() AuthFactorDirectory { d := cut(withFillerRoles(46)); d.totalCount = 50; return d }(), http.StatusCreated},
 		{"lookup: admin past the first 100 allowed", []string{"admin"}, &findingAuthFactorDirectory{stubAuthFactorDirectory: cut(withFillerRoles(150))}, http.StatusCreated},
 		{"lookup: admin by id past the first 100 allowed", []string{"r-admin"}, &findingAuthFactorDirectory{stubAuthFactorDirectory: cut(withFillerRoles(150))}, http.StatusCreated},
 		{"lookup: a custom role named admin past the first 100 refused", []string{"c-admin"}, &findingAuthFactorDirectory{stubAuthFactorDirectory: cut(withFillerRoles(150, customAdmin))}, http.StatusForbidden},

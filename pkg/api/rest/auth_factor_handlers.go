@@ -20,6 +20,7 @@ import (
 	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -255,8 +256,9 @@ const (
 
 	authFactorPEPTimeout = 5 * time.Second
 
-	// authFactorRolePageSize is the page size a role listing asks for: a
-	// last page that holds fewer roles proves the listing complete.
+	// authFactorRolePageSize is the page size a role listing asks for. A last
+	// page that holds fewer roles proves the listing complete only when the
+	// backend reports no total.
 	authFactorRolePageSize = 100
 
 	// authFactorSelfRole is go-qrdb's built-in user role: it carries
@@ -767,10 +769,10 @@ func enrollRoleUsable(value string, roles []sdkiam.Role) bool {
 }
 
 // listAllRoles lists every role of tenantID, system roles included, following
-// every page. A last page (no next page token) ends the listing only when it
-// holds fewer roles than authFactorRolePageSize or the total count equals the
-// roles collected: a backend that cuts its listing short answers a full page
-// with no token, and a role past it must not read as absent. A listing error,
+// every page. A last page (no next page token) ends the listing only when
+// the reported total equals the distinct role IDs collected or, with no total
+// reported, when it holds fewer roles than authFactorRolePageSize: a role that
+// a backend leaves out must not read as absent. A listing error,
 // a nil page, a repeated page token, a page that says more follow with no
 // token, or a last page that does not prove the listing complete is an error.
 // Distinct page tokens are followed until the listing ends: the repeated-token
@@ -779,6 +781,7 @@ func listAllRoles(ctx context.Context, dir AuthFactorDirectory, tenantID string)
 	var all []sdkiam.Role
 	token := ""
 	seen := map[string]bool{}
+	ids := map[string]bool{}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -795,15 +798,24 @@ func listAllRoles(ctx context.Context, dir AuthFactorDirectory, tenantID string)
 			return nil, errAuthFactorRoleListing{Reason: "no page returned"}
 		}
 		all = append(all, resp.Roles...)
+		for i := range resp.Roles {
+			ids[resp.Roles[i].ID] = true
+		}
 		next := resp.Pagination.NextPageToken
 		if next == "" {
 			if resp.Pagination.HasMore {
 				return nil, errAuthFactorRoleListing{Reason: "more pages with no next page token"}
 			}
-			if len(resp.Roles) < authFactorRolePageSize || resp.Pagination.TotalCount == len(all) {
+			if total := resp.Pagination.TotalCount; total > 0 {
+				if total != len(ids) {
+					return nil, errAuthFactorRoleListing{Reason: fmt.Sprintf("the reported total is %d but %d distinct roles were read", total, len(ids))}
+				}
 				return all, nil
 			}
-			return nil, errAuthFactorRoleListing{Reason: "a full last page with no next page token and no matching total: the listing may be cut short"}
+			if len(resp.Roles) < authFactorRolePageSize {
+				return all, nil
+			}
+			return nil, errAuthFactorRoleListing{Reason: "a full last page with no next page token and no total: the listing may be cut short"}
 		}
 		if seen[next] {
 			return nil, errAuthFactorRoleListing{Reason: "the page token " + next + " repeated"}
