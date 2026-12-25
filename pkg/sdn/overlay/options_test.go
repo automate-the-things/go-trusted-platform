@@ -24,7 +24,7 @@ func TestWithLogger(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -46,7 +46,7 @@ func TestWithStateManager(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -68,7 +68,7 @@ func TestWithOVSClient(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -89,7 +89,7 @@ func TestWithOpenFlowClient(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -110,7 +110,7 @@ func TestWithVTEPManager(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -131,7 +131,7 @@ func TestWithBGPSpeaker(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -152,7 +152,7 @@ func TestWithEVPNManager(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -173,7 +173,7 @@ func TestWithGateway(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -194,7 +194,7 @@ func TestWithIPAM(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}
@@ -215,7 +215,7 @@ func TestMultipleOptions(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "test-node",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 		BridgeName:        "br-test",
 	}

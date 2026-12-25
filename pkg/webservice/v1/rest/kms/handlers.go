@@ -14,6 +14,7 @@
 package kms
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -240,6 +241,23 @@ func (h *Handlers) ensureKMS(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// refuseGenerateMetadata refuses a generate request that sets a
+// description, tags or an owner: the pinned SDK's generate call carries
+// none of them, so the route would drop them and still answer success.
+// The answer names the field and never echoes the value.
+func refuseGenerateMetadata(req *GenerateKeyRequest) error {
+	const setAfter = "not stored by key generate; set it after the generate with PUT /api/v1/kms/keys/{name}/metadata"
+	switch {
+	case req.Description != "":
+		return &ErrInvalidRequest{Field: "description", Reason: setAfter}
+	case len(req.Tags) > 0:
+		return &ErrInvalidRequest{Field: "tags", Reason: setAfter}
+	case req.Owner != "":
+		return &ErrInvalidRequest{Field: "owner", Reason: "this route cannot set a key owner"}
+	}
+	return nil
+}
+
 // GenerateKey handles POST /api/v1/kms/keys.
 func (h *Handlers) GenerateKey(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureKMS(w, r) {
@@ -247,6 +265,10 @@ func (h *Handlers) GenerateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	var req GenerateKeyRequest
 	if err := h.decodeJSON(r, &req); err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	if err := refuseGenerateMetadata(&req); err != nil {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
@@ -774,6 +796,65 @@ func (h *Handlers) Decrypt(w http.ResponseWriter, r *http.Request) {
 	// Decrypt recovers key material as often as data: a data key unwrapped
 	// here must stay out of the debug log, as it does when it is minted.
 	h.success200(w, r, keymaterial.Wrap(&DecryptResponse{Plaintext: resp.Plaintext}))
+}
+
+// Rewrap handles POST /api/v1/kms/rewrap. The crypto service rewraps under one
+// key and one context, from the version the ciphertext names, so a request for
+// anything else is refused rather than served by a decrypt here.
+func (h *Handlers) Rewrap(w http.ResponseWriter, r *http.Request) {
+	if !h.ensureCrypto(w, r) {
+		return
+	}
+	var req RewrapRequest
+	if err := h.decodeJSON(r, &req); err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	if err := req.validate(); err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	ctx, cancel := h.ctx(r)
+	defer cancel()
+	resp, err := h.crypto.Rewrap(ctx, &cryptoclient.RewrapRequest{
+		KeyID:      req.SourceKeyID,
+		Ciphertext: req.Ciphertext,
+		Context:    req.SourceContext,
+		Nonce:      req.SourceNonce,
+	})
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.success200(w, r, &RewrapResponse{
+		SourceKeyID:      req.SourceKeyID,
+		DestinationKeyID: req.DestinationKeyID,
+		SourceKeyVersion: resp.OldKeyVersion,
+		DestKeyVersion:   resp.NewKeyVersion,
+		Ciphertext:       resp.Ciphertext,
+		Nonce:            resp.Nonce,
+		Timestamp:        time.Now().Unix(),
+	})
+}
+
+// validate reports the first field the crypto service's rewrap cannot honour.
+// An absent dest_context means the source context is kept.
+func (req *RewrapRequest) validate() error {
+	switch {
+	case req.SourceKeyID == "":
+		return &ErrInvalidRequest{Field: "source_key_id", Reason: "is required"}
+	case req.DestinationKeyID == "":
+		return &ErrInvalidRequest{Field: "destination_key_id", Reason: "is required"}
+	case len(req.Ciphertext) == 0:
+		return &ErrInvalidRequest{Field: "ciphertext", Reason: "is required"}
+	case req.DestinationKeyID != req.SourceKeyID:
+		return &ErrInvalidRequest{Field: "destination_key_id", Reason: "rewrap to another key is not supported"}
+	case req.DestContext != nil && !bytes.Equal(req.DestContext, req.SourceContext):
+		return &ErrInvalidRequest{Field: "dest_context", Reason: "rewrap to another context is not supported"}
+	case req.SourceKeyVersion != 0:
+		return &ErrKeyVersionUnsupported{Version: req.SourceKeyVersion}
+	}
+	return nil
 }
 
 // Sign handles POST /api/v1/kms/sign/{name}.

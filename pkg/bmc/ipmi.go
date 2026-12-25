@@ -22,6 +22,7 @@ import (
 	"math"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
 )
@@ -88,6 +89,26 @@ type ipmiSession interface {
 	Close() error
 }
 
+// replaceableSession is a session that knows when it can no longer carry
+// commands. *rmcpSession implements it; a session that does not is kept for
+// the life of the client.
+type replaceableSession interface {
+	// unusable reports that the next command would not be answered.
+	unusable() bool
+	// abandon releases the session without waiting for the BMC.
+	abandon()
+}
+
+const (
+	// sessionDrainTimeout bounds how long an operation waits for the
+	// operations in flight on an unusable session before it gives up
+	// replacing it.
+	sessionDrainTimeout = 2 * defaultIPMITimeout
+
+	// sessionDrainPoll is the interval of that wait.
+	sessionDrainPoll = 20 * time.Millisecond
+)
+
 // ipmiClient implements the Client interface using IPMI 2.0 RMCP+ transport.
 // Virtual media operations are delegated to a Redfish client since IPMI does
 // not support virtual media natively.
@@ -105,6 +126,10 @@ type ipmiClient struct {
 	// ensureRedfishClient) against concurrent first callers and Close:
 	// Service.clientFor hands one client to every caller of a profile.
 	openMu sync.Mutex
+
+	// renewMu serialises replacing an unusable session (renewSession). It
+	// is taken before opMu and openMu and never while either is held.
+	renewMu sync.Mutex
 
 	// opMu is the lifecycle lock: every operation holds it for reading
 	// from acquire/acquireRedfish until it returns, and Close holds it
@@ -168,11 +193,15 @@ func (c *ipmiClient) ensureOpen() error {
 }
 
 // acquire pins the RMCP+ session for one operation: it opens the session
-// on first use, then takes the lifecycle read lock and re-checks under it
-// that the client is still open. The returned release must be deferred
-// by the operation; c.session is stable until then.
+// on first use, or a new one when the current one is unusable, then takes
+// the lifecycle read lock and re-checks under it that the client is still
+// open. The returned release must be deferred by the operation; c.session
+// is stable until then.
 func (c *ipmiClient) acquire() (release func(), err error) {
 	if err := c.ensureOpen(); err != nil {
+		return nil, err
+	}
+	if err := c.renewSession(); err != nil {
 		return nil, err
 	}
 	c.opMu.RLock()
@@ -181,6 +210,71 @@ func (c *ipmiClient) acquire() (release func(), err error) {
 		return nil, ErrClientClosed{}
 	}
 	return c.opMu.RUnlock, nil
+}
+
+// renewSession replaces the session when it can no longer carry commands: the
+// BMC ends an idle session and forgets every session when it restarts, and the
+// client is shared by all callers of a profile, so a session kept past that
+// point would fail every later operation.
+//
+// The replacement needs the lifecycle lock for writing. New operations wait on
+// renewMu, so the operations in flight drain; an open console keeps its
+// session, and so does an operation that outlasts sessionDrainTimeout. No
+// command is sent again: the operation that lost the session has already
+// returned its error. The caller must not hold opMu.
+func (c *ipmiClient) renewSession() error {
+	c.renewMu.Lock()
+	defer c.renewMu.Unlock()
+	if c.unusableSession() == nil {
+		return nil
+	}
+	if !c.lockIdle() {
+		return nil
+	}
+	defer c.opMu.Unlock()
+	old := c.unusableSession()
+	if old == nil || c.closed.Load() {
+		return nil // Close won the race; acquire reports it
+	}
+	// Release the old session first: a BMC has few session slots.
+	old.abandon()
+	session, err := c.newSession()
+	if err != nil {
+		// The abandoned session stays in place and stays unusable, so the
+		// next operation tries again.
+		return ErrConnectionFailed{Address: c.config.Endpoint(), Cause: err}
+	}
+	c.openMu.Lock()
+	defer c.openMu.Unlock()
+	c.session = session
+	return nil
+}
+
+// unusableSession returns the current session when it must be replaced, and
+// nil when it is usable or not replaceable.
+func (c *ipmiClient) unusableSession() replaceableSession {
+	c.openMu.Lock()
+	defer c.openMu.Unlock()
+	if s, ok := c.session.(replaceableSession); ok && s.unusable() {
+		return s
+	}
+	return nil
+}
+
+// lockIdle takes opMu for writing once no operation is in flight. It reports
+// false, holding nothing, when the client is closing, when a console holds the
+// session, or when the operations do not end within sessionDrainTimeout. It
+// polls instead of blocking in Lock, because a blocked Lock would stop new
+// readers for as long as a console stays open.
+func (c *ipmiClient) lockIdle() bool {
+	deadline := time.Now().Add(sessionDrainTimeout)
+	for !c.opMu.TryLock() {
+		if c.closed.Load() || c.consoleActive() || time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(sessionDrainPoll)
+	}
+	return true
 }
 
 // acquireRedfish is acquire for the lazily created Redfish fallback
@@ -635,7 +729,7 @@ func definitiveIPMIError(err error) bool {
 // Uses the same BMC address and credentials but connects via HTTPS (port 443).
 // The TLSProvider from the parent IPMI config is carried over so all Redfish
 // connections use the same class-BMC trust resolver as the IPMI client itself.
-// When no provider is set, BuildTLSConfig falls back to system roots (TLS 1.2+)
+// When no provider is set, BuildTLSConfig falls back to system roots (TLS 1.3 only)
 // which is the secure default.
 func (c *ipmiClient) ensureRedfishClient() error {
 	c.openMu.Lock()
@@ -913,6 +1007,13 @@ func (c *ipmiClient) forgetConsole(sol *SOLSession) {
 	c.consolesMu.Lock()
 	defer c.consolesMu.Unlock()
 	delete(c.consoles, sol)
+}
+
+// consoleActive reports whether a console holds the session.
+func (c *ipmiClient) consoleActive() bool {
+	c.consolesMu.Lock()
+	defer c.consolesMu.Unlock()
+	return len(c.consoles) > 0
 }
 
 // deactivateConsoles deactivates every console still active on this
