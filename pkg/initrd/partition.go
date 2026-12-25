@@ -44,13 +44,22 @@ func NewDiskPreparer(device string, mountPoint string, logger *logging.Logger) *
 	return &DiskPreparer{
 		scheme: &PartitionScheme{
 			Device:        device,
-			EFIPartition:  device + "1",
-			RootPartition: device + "2",
+			EFIPartition:  partitionPath(device, "1"),
+			RootPartition: partitionPath(device, "2"),
 			EFISize:       "512M",
 			MountPoint:    mountPoint,
 		},
 		logger: logger,
 	}
+}
+
+// partitionPath returns the kernel's device node of a partition. A disk whose
+// name ends in a digit (nvme0n1, mmcblk0) has a "p" before the number.
+func partitionPath(device, number string) string {
+	if n := len(device); n > 0 && device[n-1] >= '0' && device[n-1] <= '9' {
+		return device + "p" + number
+	}
+	return device + number
 }
 
 // PartitionDisk creates GPT partition table with EFI and root partitions
