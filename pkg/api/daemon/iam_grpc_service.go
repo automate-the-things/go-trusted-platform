@@ -198,6 +198,9 @@ func (s *IAMGRPCService) CreateUser(ctx context.Context, req *platformv1.CreateI
 	if req.GetEmail() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "email"}.Error())
 	}
+	if len(req.GetGroups()) > 0 {
+		return nil, s.groupsRefused("CreateUser")
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
@@ -287,6 +290,10 @@ func (s *IAMGRPCService) ListUsers(ctx context.Context, req *platformv1.ListIAMU
 		return nil, err
 	}
 
+	if req.GetGroupFilter() != "" {
+		return nil, s.groupsRefused("ListUsers")
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
@@ -339,6 +346,10 @@ func (s *IAMGRPCService) UpdateUser(ctx context.Context, req *platformv1.UpdateI
 	}
 	if req.GetUserId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "user_id"}.Error())
+	}
+
+	if len(req.GetGroups()) > 0 {
+		return nil, s.groupsRefused("UpdateUser")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)

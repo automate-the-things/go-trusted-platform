@@ -805,6 +805,11 @@ func (h *IAMHandlers) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(req.Groups) > 0 {
+		h.handleError(w, r, groupsNotSupported("CreateUser"))
+		return
+	}
+
 	ctx, cancel := h.createContext()
 	defer cancel()
 
@@ -839,6 +844,11 @@ func (h *IAMHandlers) ListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.decodeListBodyTenant(w, r, tenantID) {
+		return
+	}
+
+	if r.URL.Query().Get("group") != "" {
+		h.handleError(w, r, groupsNotSupported("ListUsers"))
 		return
 	}
 
@@ -921,6 +931,11 @@ func (h *IAMHandlers) UpdateUser(w http.ResponseWriter, r *http.Request) {
 
 	var req UpdateUserRequest
 	if !h.decodeTenantBody(w, r, tenantID, &req) {
+		return
+	}
+
+	if len(req.Groups) > 0 {
+		h.handleError(w, r, groupsNotSupported("UpdateUser"))
 		return
 	}
 
