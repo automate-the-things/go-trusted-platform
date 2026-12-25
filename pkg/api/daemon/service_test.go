@@ -852,6 +852,27 @@ func TestService_Shutdown(t *testing.T) {
 		}
 	})
 
+	t.Run("a stopped service is not a shutdown error", func(t *testing.T) {
+		svc, err := NewService(DefaultConfig())
+		if err != nil {
+			t.Fatalf("NewService() error: %v", err)
+		}
+		if err := svc.RegisterService(newMockService("tpm")); err != nil {
+			t.Fatalf("RegisterService() error: %v", err)
+		}
+
+		resp, err := svc.Shutdown(context.Background(), &platformv1.ShutdownRequest{
+			Graceful:       true,
+			TimeoutSeconds: 5,
+		})
+		if err != nil {
+			t.Fatalf("Shutdown() error: %v", err)
+		}
+		if !resp.GetStatus().GetSuccess() {
+			t.Errorf("shutdown status = %v, want success", resp.GetStatus())
+		}
+	})
+
 	t.Run("shutdown stops all services", func(t *testing.T) {
 		svc, err := NewService(DefaultConfig())
 		if err != nil {
