@@ -15,9 +15,14 @@ package quicbaas
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"sync/atomic"
@@ -38,6 +43,12 @@ type ErrCeremonyCANotAvailable struct{}
 func (ErrCeremonyCANotAvailable) Error() string {
 	return "ceremony CA backend not available (platform CA has not been loaded yet)"
 }
+
+// The weakest CSR keys the ceremony CA certifies.
+const (
+	minCeremonyRSABits   = 2048
+	minCeremonyCurveBits = 256
+)
 
 // errCeremonySignCSR reports a ceremony CSR the adapter cannot certify.
 type errCeremonySignCSR struct {
@@ -125,7 +136,8 @@ func (a *CeremonyCAAdapter) resolve() (xkmssdk.TrustedCA, error) {
 // each), allows no SAN and states the exact key usages, and go-xkms
 // SignOptions cannot express a two-OU subject. The CSR contributes only its
 // public key and proof of possession; the CA contributes its certificate
-// and signing key.
+// and signing key. A key below the strength floor is refused, and the
+// certificate never outlives the CA certificate.
 func (a *CeremonyCAAdapter) SignCSR(_ context.Context, csrPEM []byte, opts *quicbaas.QRDBCeremonySignCSROptions) (*x509.Certificate, error) {
 	ca, err := a.resolve()
 	if err != nil {
@@ -149,20 +161,30 @@ func (a *CeremonyCAAdapter) SignCSR(_ context.Context, csrPEM []byte, opts *quic
 	if err := csr.CheckSignature(); err != nil {
 		return nil, errCeremonySignCSR{Reason: "CSR signature: " + err.Error()}
 	}
+	if err := checkCeremonyKeyStrength(csr.PublicKey); err != nil {
+		return nil, err
+	}
 	caCert, err := ca.CACertificate()
 	if err != nil {
 		return nil, err
+	}
+	now := time.Now()
+	notAfter := now.AddDate(0, 0, opts.ValidityDays)
+	if notAfter.After(caCert.NotAfter) {
+		notAfter = caCert.NotAfter
+	}
+	if !notAfter.After(now) {
+		return nil, errCeremonySignCSR{Reason: "the certificate would already be expired"}
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
 		RawSubject:            rawSubject,
 		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.AddDate(0, 0, opts.ValidityDays),
+		NotAfter:              notAfter,
 		KeyUsage:              opts.KeyUsage,
 		ExtKeyUsage:           opts.ExtKeyUsage,
 		BasicConstraintsValid: true,
@@ -173,6 +195,25 @@ func (a *CeremonyCAAdapter) SignCSR(_ context.Context, csrPEM []byte, opts *quic
 		return nil, err
 	}
 	return x509.ParseCertificate(certDER)
+}
+
+// checkCeremonyKeyStrength refuses a CSR key below RSA-2048 or P-256, and any
+// key type other than RSA, ECDSA and Ed25519.
+func checkCeremonyKeyStrength(pub crypto.PublicKey) error {
+	switch key := pub.(type) {
+	case *rsa.PublicKey:
+		if bits := key.N.BitLen(); bits < minCeremonyRSABits {
+			return errCeremonySignCSR{Reason: fmt.Sprintf("RSA key of %d bits is below %d", bits, minCeremonyRSABits)}
+		}
+	case *ecdsa.PublicKey:
+		if params := key.Curve.Params(); params.BitSize < minCeremonyCurveBits {
+			return errCeremonySignCSR{Reason: "curve " + params.Name + " is below P-256"}
+		}
+	case ed25519.PublicKey:
+	default:
+		return errCeremonySignCSR{Reason: fmt.Sprintf("unsupported key type %T", pub)}
+	}
+	return nil
 }
 
 // CACertificate returns the platform CA's own certificate.
