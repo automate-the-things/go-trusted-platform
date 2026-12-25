@@ -19,6 +19,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,10 @@ type ErrPackageNotFound struct {
 func (e *ErrPackageNotFound) Error() string {
 	return fmt.Sprintf("package not found: %s", e.Package)
 }
+
+// errIndexAbsent is a mirror's 404 for an APKINDEX: it does not carry the
+// repository, as opposed to failing to serve it.
+var errIndexAbsent = errors.New("the mirror has no such APKINDEX")
 
 // ErrAPKINDEXFailed indicates APKINDEX generation or retrieval failed.
 type ErrAPKINDEXFailed struct {
@@ -786,9 +791,16 @@ func (b *PreFetchBuilder) loadPackageIndex(ctx context.Context) error {
 		b.config.Mirror, b.config.Version, b.config.Architecture)
 
 	if err := b.downloadAndParseIndex(ctx, communityIndexURL); err != nil {
-		b.logger.Warn("[PREFETCH] Failed to load community repository index",
-			"error", err)
-		// Continue without community repo - not all packages may be available
+		// A mirror without a community repository is used as it is. One that
+		// fails to serve it is not: every community package would be left
+		// off the media and the build would still report success.
+		if !errors.Is(err, errIndexAbsent) {
+			return &ErrAPKINDEXFailed{
+				Repository: "community",
+				Err:        err,
+			}
+		}
+		b.logger.Warn("[PREFETCH] The mirror has no community repository", "url", communityIndexURL)
 	}
 
 	if b.config.PlatformAPKDir != "" {
@@ -815,6 +827,9 @@ func (b *PreFetchBuilder) downloadAndParseIndex(ctx context.Context, indexURL st
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return &WrappedError{Msg: "failed to download " + indexURL, Err: errIndexAbsent}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return &MessageError{Msg: fmt.Sprintf("failed to download APKINDEX: HTTP %d", resp.StatusCode)}
 	}
