@@ -82,14 +82,15 @@ func runStart(flags *cli.CommonFlags, bundleID string) error {
 		}
 
 	case cli.OutputFormatTable:
-		if refusal == "" {
+		switch {
+		case refusal == "":
 			printer.PrintSuccess(fmt.Sprintf("vTPM started for bundle: %s", resp.BundleID))
 			if resp.SocketPath != "" {
 				printer.PrintKeyValue("Socket Path", resp.SocketPath)
 			}
-		} else if resp.Status != nil && resp.Status.Message != "" {
+		case resp.Status != nil && resp.Status.Message != "":
 			printer.PrintError(fmt.Sprintf("Failed to start vTPM for bundle: %s: %s", bundleID, resp.Status.Message))
-		} else {
+		default:
 			printer.PrintError(fmt.Sprintf("Failed to start vTPM for bundle: %s", bundleID))
 		}
 

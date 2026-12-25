@@ -141,6 +141,7 @@ type sdk/go/services/vtpm.Status
 type sdk/go/services/vtpm.StopResponse
   bundle_id string
   stopped bool
+  status sdk/go/services/vtpm.Status omitempty
 
 type sdk/go/services/vtpm.TPMState
   state_dir string omitempty

@@ -211,10 +211,14 @@ func (c *Client) StopDomain(ctx context.Context, bundleID string) (*StopResponse
 	if err != nil {
 		return nil, &ErrStopFailed{BundleID: bundleID, Cause: err}
 	}
-	return &StopResponse{
+	stop := &StopResponse{
 		BundleID: resp.BundleId,
 		Stopped:  resp.Stopped,
-	}, nil
+	}
+	if status := StatusFromProto(resp.Status); status != nil && !status.Success {
+		stop.Status = status
+	}
+	return stop, nil
 }
 
 // IsRunningDomain checks if a vTPM instance is running using domain types.

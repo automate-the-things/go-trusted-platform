@@ -272,6 +272,9 @@ type StopResponse struct {
 	BundleID string `json:"bundle_id"`
 	// Stopped indicates if the vTPM was stopped.
 	Stopped bool `json:"stopped"`
+	// Status is set only when the daemon refused the stop. Stopped is the
+	// instance's state, not the stop's result.
+	Status *Status `json:"status,omitempty" yaml:"status,omitempty"`
 }
 
 // IsRunningResponse holds the running status of a vTPM.

@@ -99,33 +99,54 @@ func runRenew(flags *cli.CommonFlags, serial string, days int, force bool) error
 	}
 
 	printer := base.Printer()
-	errNoCertificate := ErrRenewCertificateFailed{Reason: "the server returned no certificate"}
+	refusal := renewRefusal(result)
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
 		if err := printer.Print(result); err != nil {
 			return err
 		}
+		if refusal != "" && result.Status == nil {
+			// The printed reply carries no refusal, so it is still to be described.
+			return ErrRenewCertificateFailed{Reason: refusal}
+		}
 
 	case cli.OutputFormatTable:
-		if result.NewCertificate != nil {
+		switch {
+		case refusal == "":
 			printer.PrintSuccess("Certificate renewed successfully")
 			fmt.Println()
 			printer.PrintKeyValue("Old Serial", serial)
 			printer.PrintKeyValue("New Serial", result.NewCertificate.Serial)
 			printCertificateDetails(printer, result.NewCertificate)
-		} else {
+		case result.Status != nil && result.Status.Message != "":
+			printer.PrintError(fmt.Sprintf("Failed to renew certificate: %s", result.Status.Message))
+		default:
 			printer.PrintError("Failed to renew certificate")
-			return &cli.RenderedError{Err: errNoCertificate}
 		}
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
 
-	// The JSON and YAML replies carry no refusal, so it is still to be described.
-	if result.NewCertificate == nil {
-		return errNoCertificate
+	if refusal != "" {
+		return &cli.RenderedError{Err: ErrRenewCertificateFailed{Reason: refusal}}
 	}
 	return nil
+}
+
+// renewRefusal returns why result is not a renewed certificate, or "" when it
+// is one. A refused status is a failure even when a certificate came back.
+func renewRefusal(result *casvc.RenewCertificateResult) string {
+	switch {
+	case result.Status != nil && !result.Status.Success:
+		if result.Status.Message != "" {
+			return result.Status.Message
+		}
+		return "the server refused the renewal"
+	case result.NewCertificate == nil:
+		return "the server returned no certificate"
+	default:
+		return ""
+	}
 }
