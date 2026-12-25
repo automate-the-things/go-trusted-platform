@@ -1061,7 +1061,7 @@ func TestGetContainerNetworkInfo(t *testing.T) {
 			SDN: &SDNConfig{
 				Bridge:    "br-test",
 				VLANID:    200,
-				IPAddress: "192.168.1.100",
+				IPAddress: "192.0.2.100",
 			},
 		}
 		nm.SetupContainerNetwork(ctx, "container-123", cfg)
@@ -1075,8 +1075,8 @@ func TestGetContainerNetworkInfo(t *testing.T) {
 			t.Errorf("VLANID = %d, want 200", info.VLANID)
 		}
 
-		if info.IPAddress != "192.168.1.100" {
-			t.Errorf("IPAddress = %s, want 192.168.1.100", info.IPAddress)
+		if info.IPAddress != "192.0.2.100" {
+			t.Errorf("IPAddress = %s, want 192.0.2.100", info.IPAddress)
 		}
 	})
 
@@ -1400,10 +1400,10 @@ func TestInternalOpenFlowMatch(t *testing.T) {
 				DLType:  EthTypeIPv4,
 				NWProto: ProtocolTCP,
 				TPDst:   443,
-				NWSrc:   "192.168.1.0/24",
+				NWSrc:   "192.0.2.0/24",
 				VLANID:  100,
 			},
-			expected: "in_port=1,dl_type=0x0800,nw_proto=6,tp_dst=443,nw_src=192.168.1.0/24,dl_vlan=100",
+			expected: "in_port=1,dl_type=0x0800,nw_proto=6,tp_dst=443,nw_src=192.0.2.0/24,dl_vlan=100",
 		},
 		{
 			name: "simple port match",
@@ -1598,7 +1598,7 @@ func TestDefaultSecurityGroupManager(t *testing.T) {
 					Direction: DirectionIngress,
 					Protocol:  "tcp",
 					Port:      22,
-					RemoteIP:  "10.0.0.0/8",
+					RemoteIP:  "198.18.0.0/15",
 					Action:    "allow",
 				},
 			},
@@ -1610,8 +1610,8 @@ func TestDefaultSecurityGroupManager(t *testing.T) {
 			t.Fatalf("SecurityGroupToFlows() returned %d flows, want 1", len(flows))
 		}
 
-		if flows[0].Match.NWSrc != "10.0.0.0/8" {
-			t.Errorf("NWSrc = %s, want 10.0.0.0/8", flows[0].Match.NWSrc)
+		if flows[0].Match.NWSrc != "198.18.0.0/15" {
+			t.Errorf("NWSrc = %s, want 198.18.0.0/15", flows[0].Match.NWSrc)
 		}
 	})
 
@@ -1897,7 +1897,7 @@ func TestBuildSecurityRuleMatch(t *testing.T) {
 			Direction: DirectionIngress,
 			Protocol:  "tcp",
 			Port:      443,
-			RemoteIP:  "10.0.0.0/8",
+			RemoteIP:  "198.18.0.0/15",
 		}
 
 		match := nm.buildSecurityRuleMatch(5, 100, rule)

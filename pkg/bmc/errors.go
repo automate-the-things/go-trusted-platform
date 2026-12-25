@@ -457,6 +457,28 @@ func (e ErrCredentialsNotFound) Error() string {
 	return fmt.Sprintf("bmc: credentials not found: %s", e.Name)
 }
 
+// ErrCredentialsExist indicates a create-only write found an account
+// already stored under the name and wrote nothing.
+type ErrCredentialsExist struct {
+	Name string
+}
+
+func (e ErrCredentialsExist) Error() string {
+	return fmt.Sprintf("bmc: credentials already stored: %s", e.Name)
+}
+
+// ErrCredentialsMalformed indicates the store holds a record under the
+// name that cannot be an account (for example, a record with no data).
+// It is a failed read, not an absence.
+type ErrCredentialsMalformed struct {
+	Name   string
+	Reason string
+}
+
+func (e ErrCredentialsMalformed) Error() string {
+	return fmt.Sprintf("bmc: stored credentials malformed: %s: %s", e.Name, e.Reason)
+}
+
 // ErrInvalidCredentials indicates a credential value or operation
 // failed validation.
 type ErrInvalidCredentials struct {

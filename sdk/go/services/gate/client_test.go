@@ -227,7 +227,7 @@ func TestClient_InitMalformedReplyIsInitFailed(t *testing.T) {
 func TestNewClient_RefusesNonLocalEndpoints(t *testing.T) {
 	// localhost is refused too: a name resolves through /etc/hosts and DNS,
 	// which need not map it to loopback.
-	for _, endpoint := range []string{"", "unix://", "10.0.0.5:9446", "platform.example.com:9446", "http://127.0.0.1:9446", "127.0.0.1", "localhost:9446"} {
+	for _, endpoint := range []string{"", "unix://", "192.0.2.5:9446", "platform.example.com:9446", "http://127.0.0.1:9446", "127.0.0.1", "localhost:9446"} {
 		t.Run(endpoint, func(t *testing.T) {
 			_, err := NewClient(endpoint)
 			var invalid *ErrInvalidEndpoint
