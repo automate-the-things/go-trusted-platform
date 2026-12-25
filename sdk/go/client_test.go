@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 
 	kmspb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport"
@@ -725,7 +726,39 @@ func TestPlatformClient_IsConnected(t *testing.T) {
 	})
 }
 
+// failingQuicBaaS is a QuicBaaS client whose Close fails. The embedded
+// interface is nil: Close is the only method these tests reach.
+type failingQuicBaaS struct {
+	quicbaassdk.Client
+	closeErr error
+}
+
+func (f *failingQuicBaaS) Close() error { return f.closeErr }
+
 func TestPlatformClient_Close(t *testing.T) {
+	t.Run("a failed QuicBaaS close still closes the adapter", func(t *testing.T) {
+		quicbaasErr := errors.New("quicbaas close failed")
+		adapterErr := errors.New("adapter close failed")
+		mock := &mockAdapter{connected: true, closeErr: adapterErr}
+		c := &platformClient{
+			adapter:  mock,
+			quicbaas: &failingQuicBaaS{closeErr: quicbaasErr},
+			services: &ServiceClients{},
+		}
+
+		err := c.Close()
+		if mock.closeCalls != 1 {
+			t.Errorf("the adapter was closed %d times, want 1", mock.closeCalls)
+		}
+		var closeFailed ErrCloseFailed
+		if !errors.As(err, &closeFailed) || !errors.Is(err, quicbaasErr) || !errors.Is(err, adapterErr) {
+			t.Errorf("Close() error = %v, want ErrCloseFailed with both causes", err)
+		}
+		if c.services != nil {
+			t.Error("services should be nil after Close()")
+		}
+	})
+
 	t.Run("nil adapter", func(t *testing.T) {
 		c := &platformClient{adapter: nil}
 		err := c.Close()
