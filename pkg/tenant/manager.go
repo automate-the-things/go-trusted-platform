@@ -159,6 +159,9 @@ type Manager struct {
 
 	// Runtime state - using sync.Map for lock-free concurrent access
 	cache sync.Map // map[string]*TenantEntity
+
+	// Tenants already logged as having no VRF, so reads do not repeat it
+	vrfWarned sync.Map // map[string]struct{}
 }
 
 // ManagerConfig holds manager dependencies.
@@ -759,6 +762,7 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 
 	// Remove from cache
 	m.cache.Delete(id)
+	m.vrfWarned.Delete(id)
 
 	// Invalidate usage tracker cache
 	if m.usageTracker != nil {

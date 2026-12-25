@@ -14,8 +14,11 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -340,6 +343,51 @@ func TestManager_VRFReadErrorIsReturned(t *testing.T) {
 
 	// An operation that does not need the VRF does not read it.
 	require.NoError(t, m.SuspendTenant(ctx, created.ID))
+}
+
+func TestManager_TenantWithoutVRF_WarnsOnce(t *testing.T) {
+	ctx := context.Background()
+	net := newFakeNetwork()
+	m, _, _ := newVRFManager(t, net)
+	var logged bytes.Buffer
+	m.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	created := createVRFTenant(t, m, "acme")
+	other := createVRFTenant(t, m, "globex")
+
+	// read gets the tenant alone and in a list.
+	read := func(wantVRF bool) {
+		t.Helper()
+		got, err := m.GetTenant(ctx, created.ID)
+		require.NoError(t, err)
+		assert.Equal(t, wantVRF, got.VRF != nil)
+		list, _, err := m.ListTenants(ctx, 10, 0)
+		require.NoError(t, err)
+		assert.Len(t, list, 2)
+	}
+	warnings := func(tenantID string) int {
+		return strings.Count(logged.String(), "tenant_id="+tenantID)
+	}
+
+	read(true)
+	assert.Empty(t, logged.String())
+
+	delete(net.vrfs, created.ID)
+	read(false)
+	read(false)
+	assert.Equal(t, 1, warnings(created.ID))
+
+	_, err := net.Attach(ctx, created.ID)
+	require.NoError(t, err)
+	read(true)
+	delete(net.vrfs, created.ID)
+	read(false)
+	assert.Equal(t, 2, warnings(created.ID))
+	assert.Zero(t, warnings(other.ID))
+
+	// A deleted tenant is not remembered.
+	require.NoError(t, m.DeleteTenant(ctx, created.ID))
+	_, remembered := m.vrfWarned.Load(created.ID)
+	assert.False(t, remembered)
 }
 
 func TestManager_NilNetwork_NoVRF(t *testing.T) {
