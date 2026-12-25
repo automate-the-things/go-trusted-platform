@@ -332,7 +332,7 @@ func TestContainerAttestorDepsFrom_CollectsWhatExists(t *testing.T) {
 	cfg := &daemon.Config{}
 	self := &controlPlaneSelfDevice{DeviceID: "42"}
 
-	deps := containerAttestorDepsFrom(&app.App{}, cfg, &attestationServices{}, self)
+	deps := containerAttestorDepsFrom(slog.New(slog.DiscardHandler), &app.App{}, cfg, &attestationServices{}, self)
 
 	// Absent dependencies must be nil interfaces, not typed nils, so the
 	// constructors name them instead of calling through a nil pointer.
