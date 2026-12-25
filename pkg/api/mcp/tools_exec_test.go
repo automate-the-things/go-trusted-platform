@@ -383,7 +383,7 @@ func TestDNSToolExecution(t *testing.T) {
 		args := map[string]interface{}{
 			"name":        "test.example.com",
 			"record_type": "A",
-			"value":       "192.168.1.1",
+			"value":       "198.51.100.1",
 		}
 
 		_, err := registry.ExecuteTool(ctx, "dns_add_record", args)
@@ -1865,7 +1865,7 @@ func TestIAMToolExecution(t *testing.T) {
 			if len(req.Roles) != 1 || req.Roles[0] != "viewer" || len(req.Groups) != 1 || req.Groups[0] != "ops" {
 				t.Errorf("roles/groups = %v/%v, want [viewer]/[ops]", req.Roles, req.Groups)
 			}
-			if req.Context["ip"] != "10.0.0.1" || req.Attributes["dept"] != "eng" {
+			if req.Context["ip"] != "192.0.2.1" || req.Attributes["dept"] != "eng" {
 				t.Errorf("context/attributes = %v/%v, want ip and dept carried", req.Context, req.Attributes)
 			}
 			return map[string]interface{}{"allowed": true}, nil
@@ -1879,7 +1879,7 @@ func TestIAMToolExecution(t *testing.T) {
 			"groups":     []interface{}{"ops"},
 			"resource":   "documents",
 			"action":     "read",
-			"context":    map[string]interface{}{"ip": "10.0.0.1"},
+			"context":    map[string]interface{}{"ip": "192.0.2.1"},
 			"attributes": map[string]interface{}{"dept": "eng"},
 		}
 

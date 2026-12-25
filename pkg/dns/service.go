@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
@@ -90,6 +91,10 @@ type Service struct {
 	params    *Params
 	zoneDAO   dao.ZoneDAO
 	dnssecSvc *DNSSECService
+
+	// createMu makes CreateZoneFrom's look-up and save one step, so two
+	// creates of the same name in this process cannot both succeed.
+	createMu sync.Mutex
 }
 
 // NewService creates a new DNSService instance.
@@ -1163,6 +1168,38 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 		TenantID: s.params.TenantID,
 		TTL:      s.params.Config.RecordTTL(),
 	}
+	return s.CreateZoneFrom(ctx, zone)
+}
+
+// CreateZoneFrom stores zone as a new zone. A name that is already a zone,
+// whichever tenant holds it, is refused with ErrZoneAlreadyExists and the
+// stored zone is left as it was. The name is compared with and without its
+// trailing dot, and an ID the caller set is replaced by the name-derived
+// one, so neither gets round the check. A store that cannot be read is an
+// error and nothing is saved. Save, UpdateZone and the record calls still
+// overwrite.
+func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
+	if zone == nil {
+		return errors.New("zone is required")
+	}
+	name := zone.Name
+	if !strings.HasSuffix(name, ".") {
+		name += "."
+	}
+	id := util.NewID([]byte(name))
+
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+
+	// Read through the zone table, not Service.Zone: Zone checks the
+	// tenant, and another tenant's zone must be refused, not missed.
+	if _, err := s.zoneDAO.Get(ctx, id); err == nil {
+		return ErrZoneAlreadyExists
+	} else if !isNotFoundError(err) {
+		return &WrappedError{Msg: "failed to look up zone", Err: err}
+	}
+
+	zone.ID = id
 	return s.Save(ctx, zone)
 }
 
