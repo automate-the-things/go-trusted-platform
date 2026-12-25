@@ -163,16 +163,40 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	// client with, not on the reply alone: a fresh string in the reply
 	// while the original secret still authenticates is no rotation.
 	appAuth, appStore := embeddedAppAuth(t, f)
+	storedSecretOf := func(id string) string {
+		t.Helper()
+		stored, err := appStore.GetApp(ctx, id)
+		require.NoError(t, err, "the store reads the application %s", id)
+		return stored.ClientSecret
+	}
 	storedSecret := func() string {
 		t.Helper()
-		stored, err := appStore.GetApp(ctx, clientID)
-		require.NoError(t, err, "the store reads the application")
-		return stored.ClientSecret
+		return storedSecretOf(clientID)
+	}
+	// authenticatesAs answers whether secret authenticates client id. A
+	// refusal counts only when it is the backend's defined one: the
+	// manager's "invalid client credentials", and, because the manager
+	// folds a store failure into that same refusal, the store's own secret
+	// check answering no match without an error. Any operational error
+	// fails the test instead of passing as a refused secret.
+	authenticatesAs := func(id, secret string) bool {
+		t.Helper()
+		ok, err := appAuth.ValidateClientCredentials(ctx, id, secret)
+		if err == nil {
+			require.True(t, ok, "a credential check without error accepts the secret")
+			return true
+		}
+		var refused *qbiam.IAMMessageError
+		require.ErrorAs(t, err, &refused, "the credential check fails only with the defined refusal: %v", err)
+		require.Equal(t, "invalid client credentials", refused.Message, "the credential check refusal")
+		match, err := appStore.ValidateClientSecret(ctx, id, secret)
+		require.NoError(t, err, "the store checks the secret of %s without an operational error", id)
+		require.False(t, match, "the store refuses the secret the manager refused")
+		return false
 	}
 	authenticates := func(secret string) bool {
 		t.Helper()
-		ok, err := appAuth.ValidateClientCredentials(ctx, clientID, secret)
-		return err == nil && ok
+		return authenticatesAs(clientID, secret)
 	}
 	secretBefore := storedSecret()
 	if !pinned {
