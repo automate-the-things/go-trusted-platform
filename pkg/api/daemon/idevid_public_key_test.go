@@ -178,11 +178,18 @@ func TestEncodePublicKeyPEM_PublicAreas(t *testing.T) {
 // A key without a public key is an encoding error on QUIC, never StatusOK with
 // an empty key.
 func TestQUICDeviceKeys_MissingPublicKeyIsAnError(t *testing.T) {
-	handler := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICTPM2Service(newIDevIDTestTPM()))
+	tpm := newIDevIDTestTPM()
+	handler := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICTPM2Service(tpm))
 	for _, opcode := range []byte{quicwire.OpIDevIDInfo, quicwire.OpIAKInfo, quicwire.OpIDevIDGenerate} {
 		resp := handler.HandleRequest(context.Background(), &quicwire.Request{Opcode: opcode})
 		assert.Equal(t, quicwire.StatusInternalError, resp.Status, "opcode %#x", opcode)
 	}
+
+	// A held IAK is refused, so generating one runs on a TPM without it.
+	tpm.iakAttributesErr = errors.New("IAK not found")
+	resp := handler.HandleRequest(context.Background(), &quicwire.Request{Opcode: quicwire.OpIAKGenerate})
+	assert.Equal(t, quicwire.StatusInternalError, resp.Status, "IAK generate")
+	assert.Equal(t, 2, tpm.createIAKCalls, "the IAK is created before its missing key is refused")
 }
 
 // Generating an IDevID needs the EK certificate. When it cannot be read every
