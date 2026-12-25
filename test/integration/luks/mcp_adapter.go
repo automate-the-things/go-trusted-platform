@@ -26,6 +26,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc/status"
+
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	lukssdk "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/luks"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
@@ -145,7 +147,9 @@ func (m *MCPAdapter) rpc(ctx context.Context, method string, params interface{},
 		return fmt.Errorf("MCP parse: %w (body=%s)", err, string(respBody))
 	}
 	if envelope.Error != nil {
-		return fmt.Errorf("MCP error %d: %s", envelope.Error.Code, envelope.Error.Message)
+		// The code carries the class of the refusal, as the SDK reads it.
+		return status.Error(mcpwire.ClassForCode(envelope.Error.Code),
+			fmt.Sprintf("MCP error %d: %s", envelope.Error.Code, envelope.Error.Message))
 	}
 	if out != nil && len(envelope.Result) > 0 {
 		return json.Unmarshal(envelope.Result, out)

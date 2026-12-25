@@ -279,9 +279,6 @@ func TestLUKSFIDO2Handler_NoAuthenticatorIsHardwareUnavailable(t *testing.T) {
 	errUnlock := errors.New("unlock failed")
 	for name, stub := range map[string]*stubXKMSFIDO2Handler{
 		"empty list": {unlockErr: errUnlock},
-		"list error": {unlockErr: errUnlock, listErr: errors.New("enumeration failed")},
-		// A failed enumeration proves no device, whatever came with it.
-		"list error with devices": {unlockErr: errUnlock, listErr: errors.New("enumeration failed"), devices: []fido2.Device{{}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
@@ -297,18 +294,27 @@ func TestLUKSFIDO2Handler_NoAuthenticatorIsHardwareUnavailable(t *testing.T) {
 }
 
 // A derivation that fails with an authenticator present (a missed touch, a
-// wrong credential) is not a hardware refusal.
+// wrong credential) is not a hardware refusal, and neither is one whose device
+// list cannot be read: that listing proves no absence.
 func TestLUKSFIDO2Handler_FailedTouchStaysDeriveFailed(t *testing.T) {
 	errUnlock := errors.New("user presence timed out")
-	stub := &stubXKMSFIDO2Handler{unlockErr: errUnlock, devices: []fido2.Device{{}}}
-	h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
-	for op, err := range luksFIDO2DeriveErrors(t, h) {
-		if !errors.Is(err, ErrLUKSFIDO2DeriveFailed) || !errors.Is(err, errUnlock) {
-			t.Errorf("%s: err = %v, want ErrLUKSFIDO2DeriveFailed with its cause", op, err)
-		}
-		if errors.Is(err, ErrLUKSHardwareUnavailable) {
-			t.Errorf("%s: err = %v, must not match ErrLUKSHardwareUnavailable", op, err)
-		}
+	errList := errors.New("enumeration failed")
+	for name, stub := range map[string]*stubXKMSFIDO2Handler{
+		"device listed":           {unlockErr: errUnlock, devices: []fido2.Device{{}}},
+		"list error":              {unlockErr: errUnlock, listErr: errList},
+		"list error with devices": {unlockErr: errUnlock, listErr: errList, devices: []fido2.Device{{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
+			for op, err := range luksFIDO2DeriveErrors(t, h) {
+				if !errors.Is(err, ErrLUKSFIDO2DeriveFailed) || !errors.Is(err, errUnlock) {
+					t.Errorf("%s: err = %v, want ErrLUKSFIDO2DeriveFailed with its cause", op, err)
+				}
+				if errors.Is(err, ErrLUKSHardwareUnavailable) {
+					t.Errorf("%s: err = %v, must not match ErrLUKSHardwareUnavailable", op, err)
+				}
+			}
+		})
 	}
 }
 
