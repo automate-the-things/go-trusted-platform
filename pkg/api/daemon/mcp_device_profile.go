@@ -201,6 +201,7 @@ func (p *MCPServiceProvider) DeviceTemplateCreate(ctx context.Context, template 
 	if template.ID == 0 {
 		template.ID = device.NewID()
 	}
+	defaultTemplateTenant(ctx, template)
 	if err := p.deviceTemplateService.Save(ctx, template); err != nil {
 		return nil, err
 	}
@@ -214,7 +215,7 @@ func (p *MCPServiceProvider) DeviceTemplateGet(ctx context.Context, id uint64) (
 	}
 	template, err := p.deviceTemplateService.Get(ctx, id)
 	if err != nil {
-		return nil, deviceStatusError(err)
+		return nil, templateStatusError(err)
 	}
 	return template, nil
 }
@@ -231,7 +232,7 @@ func (p *MCPServiceProvider) DeviceTemplateList(ctx context.Context, page, pageS
 		SortOrder: datastore.SortAscending,
 	})
 	if err != nil {
-		return nil, 0, deviceStatusError(err)
+		return nil, 0, templateStatusError(err)
 	}
 	return result.Entities, result.Total, nil
 }
@@ -243,7 +244,7 @@ func (p *MCPServiceProvider) DeviceTemplateUpdate(ctx context.Context, template 
 		return nil, ErrServiceNotAvailable{Service: "device_template"}
 	}
 	if err := p.deviceTemplateService.Update(ctx, template); err != nil {
-		return nil, deviceStatusError(err)
+		return nil, templateStatusError(err)
 	}
 	return template, nil
 }
@@ -255,9 +256,9 @@ func (p *MCPServiceProvider) DeviceTemplateDelete(ctx context.Context, id uint64
 	}
 	template, err := p.deviceTemplateService.Get(ctx, id)
 	if err != nil {
-		return deviceStatusError(err)
+		return templateStatusError(err)
 	}
-	return deviceStatusError(p.deviceTemplateService.Delete(ctx, template))
+	return templateStatusError(p.deviceTemplateService.Delete(ctx, template))
 }
 
 // DeviceProfileFromTemplate builds a profile from a stored template plus

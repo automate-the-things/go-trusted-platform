@@ -16,6 +16,9 @@ package mcp
 import (
 	"context"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -92,7 +95,24 @@ type deviceTemplateToolRequest struct {
 // deviceProfileFromTemplateToolRequest is the profile_create_from_template
 // argument shape. template_id is read separately so a string id survives.
 type deviceProfileFromTemplateToolRequest struct {
-	Overrides deviceProfileToolRequest `json:"overrides"`
+	Overrides struct {
+		deviceProfileToolRequest
+		// BMC is only read to refuse it: the tool cannot carry BMC settings.
+		BMC any `json:"bmc"`
+	} `json:"overrides"`
+}
+
+// errBMCOverride refuses BMC settings in the overrides of
+// profile_create_from_template, which would otherwise be dropped unsaid.
+type errBMCOverride struct{}
+
+func (errBMCOverride) Error() string {
+	return "overrides.bmc is not supported: the profile takes the BMC settings of its template"
+}
+
+// GRPCStatus classifies the refusal as a bad argument.
+func (e errBMCOverride) GRPCStatus() *status.Status {
+	return status.New(codes.InvalidArgument, e.Error())
 }
 
 func (r *ToolRegistry) executeDeviceTemplateCreate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -245,6 +265,9 @@ func (r *ToolRegistry) executeDeviceProfileFromTemplate(ctx context.Context, arg
 	if err != nil {
 		return nil, err
 	}
+	if req.Overrides.BMC != nil {
+		return nil, ErrDeviceProfileInvalidArgs{Cause: errBMCOverride{}}
+	}
 	overrides, err := req.Overrides.toEntity()
 	if err != nil {
 		return nil, err
@@ -332,7 +355,7 @@ func (r *ToolRegistry) registerDeviceTemplateTools() {
 				},
 				"overrides": map[string]interface{}{
 					"type":        "object",
-					"description": "Profile fields that replace the template's, using the profile_create argument names (name, ek_serial, ek_cert, mac_address, role, zone, ...)",
+					"description": "Profile fields that replace the template's, using the profile_create argument names (name, ek_serial, ek_cert, mac_address, role, zone, ...); bmc is refused",
 				},
 			},
 			"required": []string{"template_id"},
