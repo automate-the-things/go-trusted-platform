@@ -2799,12 +2799,17 @@ jobs:
           fi
 
       # Every scope but exactly `scoped`, an empty one included, tests every
-      # package.
+      # package. GO_TEST_PKGS=./... is the whole unit suite of the root module
+      # without the extra passes of the plain `make test`: the nested
+      # kubernetes module's dependencies are not in the read-only module cache.
+      # The merge group runs those passes: the race job's shard 0 runs
+      # test-noopa, and the fips job's shard 0 runs test-noopa,
+      # test-nokubernetes, test-kube-reader and test-nonbd.
       - name: make test
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope != 'scoped' }}
         env:
           IN_IMAGE_MEMORY: 16g
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test GO_TEST_PKGS=./..."
 
       # An empty selection means that no changed file reaches a Go package.
       # The Makefile derives the build tags, so the selector's are not passed.
