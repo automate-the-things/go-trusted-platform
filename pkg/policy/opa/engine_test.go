@@ -794,6 +794,30 @@ allow if {
 	})
 }
 
+// Data that the evaluation's store refuses ends the evaluation with an error,
+// never a decision, and the next evaluation of the engine is not affected.
+func TestOPAEngine_EvaluateWithData_RefusedData(t *testing.T) {
+	engine := NewOPAEngine()
+	require.NoError(t, engine.Initialize(context.Background(), &config.PolicyConfig{
+		DefaultAction: config.DefaultActionAllow,
+	}))
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	input := map[string]interface{}{"vm_id": "vm-1", "vm_name": "guest"}
+
+	result, err := engine.EvaluateWithData(context.Background(), "vm", input,
+		map[string]interface{}{"absent/child": "value"})
+	assert.Nil(t, result)
+	var failed ErrEvaluationFailed
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "vm", failed.PolicyName)
+	assert.Contains(t, failed.Reason, "/absent/child")
+	assert.Equal(t, int64(1), engine.Stats().ErrorCount)
+
+	result, err = engine.Evaluate(context.Background(), "vm", input)
+	require.NoError(t, err)
+	assert.NotNil(t, result)
+}
+
 func TestOPAEngine_ListPolicies(t *testing.T) {
 	t.Run("returns all loaded policies", func(t *testing.T) {
 		engine := NewOPAEngine()

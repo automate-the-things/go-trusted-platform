@@ -255,7 +255,7 @@ func (e *OPAEngine) EvaluateWithData(ctx context.Context, policyName string, inp
 			if err := store.Write(ctx, txn, storage.AddOp, path, value); err != nil {
 				store.Abort(ctx, txn)
 				e.errorCount.Add(1)
-				return nil, ErrEvaluationFailed{PolicyName: policyName, Reason: err.Error()}
+				return nil, ErrEvaluationFailed{PolicyName: policyName, Reason: "storing data /" + key + ": " + err.Error()}
 			}
 		}
 
