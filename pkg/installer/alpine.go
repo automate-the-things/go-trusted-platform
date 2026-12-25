@@ -1135,8 +1135,18 @@ func (ai *alpineInstaller) configureKernelModules(rootPath string) error {
 		content.WriteString("\n")
 	}
 
+	// A module is present only when a line names it: "igbvf" is not "igb", and
+	// a comment loads nothing.
+	present := make(map[string]bool)
+	for _, line := range strings.Split(existing, "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && !strings.HasPrefix(fields[0], "#") {
+			present[fields[0]] = true
+		}
+	}
+
 	for _, mod := range modules {
-		if !strings.Contains(existing, mod) {
+		if !present[mod] {
+			present[mod] = true
 			content.WriteString(mod)
 			content.WriteString("\n")
 			ai.logger.Info("[ALPINE] Added kernel module", "module", mod)

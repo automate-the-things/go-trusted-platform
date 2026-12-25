@@ -381,3 +381,21 @@ func TestGenerateInstallConfigTPMDefaults(t *testing.T) {
 		}
 	}
 }
+
+// The operator's web UI install path must reach the generated install config.
+func TestGenerateInstallConfig_KeepsWebUIInstallPath(t *testing.T) {
+	data, err := GenerateInstallConfig(&Config{
+		Disk: &DiskConfig{Device: "/dev/sda"},
+		OS:   &OSConfig{OS: OSAlpine, Version: "3.22.2", WebUIInstallPath: "/srv/web"},
+	})
+	if err != nil {
+		t.Fatalf("GenerateInstallConfig: %v", err)
+	}
+	var cfg InstallConfig
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if cfg.OS.WebUIInstallPath != "/srv/web" {
+		t.Errorf("webui_install_path = %q, want /srv/web", cfg.OS.WebUIInstallPath)
+	}
+}

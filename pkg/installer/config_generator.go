@@ -190,6 +190,7 @@ func GenerateInstallConfig(buildConfig *Config) ([]byte, error) {
 			PlatformdBinary:    buildConfig.OS.PlatformdBinary,
 			Packages:           buildConfig.OS.Packages,
 			EnableFIDO2:        buildConfig.OS.EnableFIDO2,
+			WebUIInstallPath:   buildConfig.OS.WebUIInstallPath,
 		}
 
 		// Set defaults
