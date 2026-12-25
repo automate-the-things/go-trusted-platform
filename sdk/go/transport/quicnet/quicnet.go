@@ -147,6 +147,12 @@ func listen(addr string, cfg Config, hook func(*quic.ClientInfo)) (*Listener, er
 	if err != nil {
 		return nil, err
 	}
+	return listenTLS(addr, cfg, tlsConf, hook)
+}
+
+// listenTLS is listen after cfg is checked, serving tlsConf, which
+// serverTLSConfig built from cfg. Tests give tlsConf a known ticket key.
+func listenTLS(addr string, cfg Config, tlsConf *tls.Config, hook func(*quic.ClientInfo)) (*Listener, error) {
 	udpAddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, err
