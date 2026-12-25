@@ -123,7 +123,8 @@ func reproBuild(t *testing.T, dir, name string, flags ...string) string {
 	args := append([]string{"build"}, flags...)
 	cmd := exec.Command("go", append(args, "-o", bin, ".")...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
+	// off: `make test-fips` exports a module version, and a release binary has none.
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=", "GOFIPS140=off")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "go build: %s", out)
 	return bin
