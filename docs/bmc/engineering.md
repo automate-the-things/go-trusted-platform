@@ -268,7 +268,11 @@ Precedence on the CLI: **flag > environment > built-in default.**
    Concurrent misses both construct; `LoadOrStore` picks a winner and the loser
    calls `Close()` on its own client. There is **no invalidation** — a profile
    whose BMC address or credentials change is not re-read until `Service.Close()`
-   or daemon restart.
+   or daemon restart. The cached IPMI client does replace its own RMCP+ session:
+   after an unanswered command, a mismatched answer or 45 seconds without an
+   answer, the next operation opens a new one (`renewSession`,
+   `pkg/bmc/ipmi.go`). The operation that lost the session returns its error,
+   and an open serial console keeps the session it has.
 2. **`Profiles` is optional; `Factory` is not.** `NewService` returns
    `ErrInvalidConfig{Reason: "client factory is required"}` for a nil factory.
    With a nil `Profiles`, every profile-based method returns
