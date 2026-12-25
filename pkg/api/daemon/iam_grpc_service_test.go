@@ -19,8 +19,9 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// tenantSettingsRecorder is the in-memory tenant client that also keeps the
-// settings of the last create and update.
+// tenantSettingsRecorder is the in-memory tenant client that also stores the
+// settings of a create on the tenant and keeps the settings of the last create
+// and update.
 type tenantSettingsRecorder struct {
 	*mockIAMClientForTenant
 	created map[string]string
@@ -29,7 +30,12 @@ type tenantSettingsRecorder struct {
 
 func (r *tenantSettingsRecorder) Create(ctx context.Context, req *sdkiam.CreateTenantRequest) (*sdkiam.Tenant, error) {
 	r.created = req.Settings
-	return r.mockIAMClientForTenant.Create(ctx, req)
+	tenant, err := r.mockIAMClientForTenant.Create(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	tenant.Settings = req.Settings
+	return tenant, nil
 }
 
 func (r *tenantSettingsRecorder) Update(ctx context.Context, tenantID string, req *sdkiam.UpdateTenantRequest) (*sdkiam.Tenant, error) {
@@ -85,4 +91,32 @@ func TestIAMGRPCService_TenantSettingsReachTheIAMClient(t *testing.T) {
 			assert.Equal(t, tt.want, tenants.updated, "settings of the update")
 		})
 	}
+}
+
+// platformctl reads the tenant and sends back the settings it read, so the
+// answer of the get must carry the limit for an update of another setting to
+// keep it.
+func TestIAMGRPCService_TenantUpdateOfMFAKeepsTheLimit(t *testing.T) {
+	tenants := &tenantSettingsRecorder{mockIAMClientForTenant: newMockIAMClientForTenant()}
+	svc := NewIAMGRPCService(slog.Default(), iamTenantOnlyClient{tenants: tenants}, nil)
+	ctx := operatorContext()
+
+	_, err := svc.CreateTenant(ctx, &platformv1.CreateIAMTenantRequest{
+		Id: "acme", Name: "Acme", Settings: &platformv1.IAMTenantSettings{MaxUsers: 25},
+	})
+	require.NoError(t, err)
+
+	current, err := svc.GetTenant(ctx, &platformv1.GetIAMTenantRequest{TenantId: "acme"})
+	require.NoError(t, err)
+
+	_, err = svc.UpdateTenant(ctx, &platformv1.UpdateIAMTenantRequest{
+		TenantId: "acme",
+		Name:     current.GetTenant().GetName(),
+		Settings: &platformv1.IAMTenantSettings{
+			MaxUsers:    current.GetTenant().GetSettings().GetMaxUsers(),
+			MfaRequired: true,
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"max_users": "25", "mfa_required": "true"}, tenants.updated)
 }

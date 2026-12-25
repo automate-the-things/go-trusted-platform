@@ -220,7 +220,8 @@ tenant, err := iamClient.CreateTenant(ctx, &platformv1.CreateIAMTenantRequest{
 })
 ```
 
-`IAMTenantSettings.max_users` is forwarded to the backend when it is above zero.
+`IAMTenantSettings.max_users` is forwarded to the backend when it is above zero,
+and tenant replies carry the limit the backend returns.
 The embedded backend stores no tenant settings, so `max_users` and
 `mfa_required` have no effect there. Users, groups, roles, policies and applications each belong to one
 tenant.

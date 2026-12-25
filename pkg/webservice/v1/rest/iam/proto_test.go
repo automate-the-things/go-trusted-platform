@@ -126,6 +126,32 @@ func TestTenantToProto_NoSettings(t *testing.T) {
 	assert.Nil(t, got.GetSettings())
 }
 
+func TestTenantToProto_Settings(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		settings map[string]string
+		wantMax  int32
+		wantMFA  bool
+	}{
+		{name: "limit", settings: map[string]string{"max_users": "25"}, wantMax: 25},
+		{name: "limit and MFA", settings: map[string]string{"max_users": "7", "mfa_required": "true"}, wantMax: 7, wantMFA: true},
+		{name: "no limit", settings: map[string]string{"mfa_required": "true"}, wantMFA: true},
+		{name: "empty settings", settings: map[string]string{}},
+		{name: "limit is not a number", settings: map[string]string{"max_users": "many", "mfa_required": "true"}, wantMFA: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := TenantToProto(&iamsdk.Tenant{ID: "tenant-a", Settings: tt.settings})
+
+			require.NotNil(t, got.GetSettings())
+			assert.Equal(t, tt.wantMax, got.GetSettings().GetMaxUsers())
+			assert.Equal(t, tt.wantMFA, got.GetSettings().GetMfaRequired())
+		})
+	}
+}
+
 func TestPolicyToProto_Nil(t *testing.T) {
 	t.Parallel()
 	assert.Nil(t, PolicyToProto(nil))
