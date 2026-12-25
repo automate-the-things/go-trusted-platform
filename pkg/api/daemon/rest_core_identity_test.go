@@ -91,4 +91,6 @@ func TestNew_MountsIdentityKMSAndOverlayGroups(t *testing.T) {
 	require.NotNil(t, d.iamTokenService)
 	assert.Same(t, d.iamTokenService, d.concreteRestServer.iamTokens,
 		"REST must verify tokens with the service the other transports use")
+	assert.IsType(t, authFactorRoleDirectory{}, d.concreteRestServer.authFactorDirectory,
+		"auth-factor issuance must read the IAM directory with the embedded role lookup")
 }
