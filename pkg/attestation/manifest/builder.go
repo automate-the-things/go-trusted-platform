@@ -314,6 +314,13 @@ func (b *manifestBuilder) BuildWithNonce(ctx context.Context, nonce []byte) (*Ho
 	// Generate manifest ID
 	manifestID := b.generateManifestID(nonce)
 
+	// A producer writes the format version this build reads unless the
+	// configuration names one.
+	version := b.config.Version
+	if version == "" {
+		version = HostManifestVersion
+	}
+
 	manifest := &HostManifest{
 		ID:         manifestID,
 		HostID:     b.config.HostID,
@@ -323,7 +330,7 @@ func (b *manifestBuilder) BuildWithNonce(ctx context.Context, nonce []byte) (*Ho
 		VMs:        b.vmAttestations,
 		Containers: b.containerAtts,
 		MerkleRoot: merkleRoot,
-		Version:    b.config.Version,
+		Version:    version,
 		Metadata:   make(map[string]string),
 	}
 

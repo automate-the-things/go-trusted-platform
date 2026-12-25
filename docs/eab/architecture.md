@@ -1,6 +1,6 @@
 # ACME External Account Binding — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -26,18 +26,19 @@ creation.
 ## 2. The shape chosen
 
 **One credential = one `(KeyID, HMACKey)` pair, bound to a device profile and a
-tenant, with an expiry and a four-state lifecycle.**
+tenant, with an optional expiry and a four-state lifecycle.**
 
 - `KeyID` is 16 random bytes, `base64url` without padding.
 - `HMACKey` is 32 random bytes by default (`DefaultHMACKeyLength`), never fewer
   than `MinHMACKeyLength` (32).
 - The pair is bound to `ProfileID` (a device profile) and `TenantID`.
 - The lifecycle is `StatusActive → StatusRevoked | StatusExpired | StatusUsed`.
-  Three of those four are terminal.
+  Nothing returns a credential to `StatusActive`.
 
-**The HMAC key leaves the platform exactly once**, in the `CreateCredential`
-response. Every later read path — `GetCredential`, `GetCredentialByKeyID`,
-`ListCredentials`, `ValidateCredential` — omits it.
+**The `hmac_key` field is filled exactly once**, in the `CreateCredential`
+response. `GetCredential`, `GetCredentialByKeyID`, `ListCredentials` and
+`ValidateCredential` omit it. The QR code and the enrollment URL embed the key by
+design, for as long as the credential exists.
 
 Delivery to the device is a separate concern (`pkg/eab/delivery.go`): the same
 credential can be rendered as a JSON document, a PNG QR code, or an enrollment
@@ -48,12 +49,11 @@ URL with the pair in query parameters.
 | Alternative | Why it was rejected |
 |---|---|
 | **Trust EK serial + MAC alone for pre-enrollment** | Both are readable off the wire and off the chassis. `configdelivery.validateIdentityFields` requires at least one of them *and* an EAB pair — the EK/MAC says *which* machine, the EAB pair says *that it was expected*. |
-| **A long-lived shared enrollment secret for the fleet** | One leaked value enrolls every machine forever. Credentials are per-profile, per-tenant, and default to `DefaultCredentialExpiry` (24 hours). |
-| **Make the HMAC key readable after creation** | A secret that can be re-read is a secret that ends up pasted into a runbook. `eabCredentialToPb(cred, includeHMACKey)` is called with `true` on exactly one path. Losing the key means issuing a new credential, which is the correct blast radius. |
+| **A long-lived shared enrollment secret for the fleet** | One leaked value enrolls every machine forever. Credentials are per-profile and per-tenant, and the issuer can give each one an expiry. |
+| **Return the HMAC key from the read operations** | A secret that every read returns ends up pasted into a runbook. `eabCredentialToPb(cred, includeHMACKey)` is called with `true` on exactly one path. |
 | **Delete on use** | An audit trail of *which* credential enrolled *which* machine is worth more than the storage. `MarkUsed` sets `StatusUsed` and stamps `UsedAt`; `Delete` and `CleanupExpired` are separate, explicit operations. |
 | **Compare the HMAC key with `bytes.Equal`** | Byte-by-byte comparison leaks the shared prefix length through timing. `Validate` uses `crypto/subtle.ConstantTimeCompare`. |
 | **Report validation failure as a transport error** | An enrollment client needs to distinguish "your credential is revoked" from "the network is broken". `ValidateCredential` returns `valid=false` plus `error_message` in a 200/`StatusOK` response; only infrastructure failures become transport errors. |
-| **A `platformctl eab` command group** | Not rejected — **not written**. Credentials are created through the API and consumed by `platformctl provision` / `platformctl install` flags. This is a gap, recorded in [cli.md](cli.md) §4, not a decision. |
 | **Its own QUIC top-level opcode** | The single-byte QUIC opcode space is fully allocated. EAB multiplexes as sub-opcodes `0x10`–`0x1A` under `OpProvisioningCategory` (`0xCF`), which is also semantically right: EAB exists to authenticate provisioning. |
 
 ## 3. Component boundaries
@@ -61,9 +61,10 @@ URL with the pair in query parameters.
 | Piece | Location | Owner |
 |---|---|---|
 | Credential domain model, lifecycle, validation | `pkg/eab/types.go`, `service.go` | this repo |
-| Storage entity and DAO | `pkg/eab/entity.go`, `dao.go` | this repo |
+| Storage entity and DAOs | `pkg/eab/entity.go`, `dao.go`, `qrdb_dao.go` | this repo |
 | Delivery rendering (JSON, QR, URL) | `pkg/eab/delivery.go` | this repo |
-| gRPC/REST/QUIC/MCP service implementation | `pkg/api/daemon/eab_grpc_service.go` | this repo |
+| gRPC service; REST and QUIC delegate to it | `pkg/api/daemon/eab_grpc_service.go` | this repo |
+| Tenant decision of every transport | `pkg/api/daemon/eab_tenant_authz.go` | this repo |
 | REST router | `pkg/webservice/v1/rest/eab/` | this repo |
 | QUIC sub-opcode dispatch | `pkg/api/daemon/quic_eab.go`, `sdk/go/wire/quicwire/eab_opcodes.go` | this repo |
 | MCP tools | `pkg/api/mcp/eab_tools.go`, `pkg/api/daemon/mcp_eab.go` | this repo |
@@ -74,10 +75,6 @@ URL with the pair in query parameters.
 | **The pre-enrollment flow that validates a credential** | `pkg/provisioning/configdelivery/` — [`docs/provisioning/`](../provisioning/) | this repo, separate feature |
 | **Transport, opcode and authorization model** | [`docs/daemon/api.md`](../daemon/api.md) | this repo, cross-cutting |
 
-The §R capability row this feature serves is *"Zero-touch provisioning
-(BMC/iPXE/installer)"* — EAB is the credential that gates it — with the ACME
-half owned by go-xkms and re-exported per docs/00 L5.
-
 ## 4. Data flow
 
 ### Issuing
@@ -87,8 +84,7 @@ half owned by go-xkms and re-exported per docs/00 L5.
 2. `DefaultService.Generate` reads 32 bytes of `crypto/rand` for the HMAC key and
    16 for the KeyID, and persists an `EABCredential` through the DAO into
    QuicBaaS-backed storage.
-3. The response carries the HMAC key `base64url`-encoded. **This is the only
-   response that ever does.**
+3. The response carries the HMAC key `base64url`-encoded in `hmac_key`.
 4. Optionally the operator renders the credential for the device:
    `GetCredentialQRCode` (PNG bytes) or `GetEnrollmentURL` (a URL with `kid`,
    `hmac` and `profile` query parameters).
@@ -109,18 +105,16 @@ half owned by go-xkms and re-exported per docs/00 L5.
    then does it return the configuration; the same path guards
    `POST /api/v1/provisioning/sign` (remote Secure Boot DB digest signing), so
    a credential can neither fetch nor sign on another profile's behalf.
-6. After a successful enrollment the credential is retired with
-   `MarkCredentialUsed`.
 
-**Nothing in `pkg/eab` calls `MarkUsed` automatically.** Retirement is an
-explicit call by whoever declares the enrollment complete.
+**The flow does not retire the credential.** `MarkCredentialUsed` is an explicit
+call by whoever declares the enrollment complete.
 
 ### What crosses a boundary
 
 | Crossing | What crosses |
 |---|---|
-| Operator → platform | The HMAC key, once, in a create response |
-| Platform → device | The HMAC key, in a QR code, JSON file, or URL |
+| Platform → operator | The HMAC key, in the create response, a QR code or an enrollment URL |
+| Platform → device | The HMAC key, in a QR code, a JSON file, or a URL |
 | Device → platform | The HMAC key, on every pre-enrollment request |
 | Platform → storage | The HMAC key at rest, as a `[]byte` field of `EABCredential` |
 
@@ -139,25 +133,15 @@ This feature is almost entirely trust boundary. Precisely:
    typed error and no credential. There is no "allow if the store is
    unreachable" path: a storage error propagates.
 
-3. **The service being absent is fail-closed *at the EAB surface* and
-   fail-OPEN at the provisioning surface.** When the platform is not
-   QuicBaaS-backed, `Registry.EABService()` returns nil and every EAB RPC
-   returns `codes.Unavailable` (`ErrEABNotConfigured`). But
-   `configdelivery.Service.verifyNonceAndEAB` guards its check with
-   `if s.eabService != nil` — **with no EAB service wired, pre-enrollment
-   validates the nonce and the presence of the EAB fields and accepts any
-   values.** This is a fail-open path on the *provisioning* side and is called
-   out again in [engineering.md](engineering.md) §6. It is recorded here as
-   observed behaviour, not endorsed.
+3. **An absent service is refused at the EAB surface.** When the platform is not
+   QuicBaaS-backed, `Registry.EABService()` returns nil and every EAB operation
+   returns `codes.Unavailable` (`ErrEABNotConfigured`).
 
-4. **Tenancy is a filter, not an enforced boundary, on some paths.**
-   `ListByProfile` filters by `ProfileID` only; `ListByTenant` filters by
-   `TenantID` only. The gRPC `ListCredentials` takes both and the service
-   applies whichever is set. There is no server-side check that the caller's
-   token tenant matches the requested `tenant_id` inside `pkg/eab` — that is
-   the transport authorization layer's job, and **`EABService` is absent from
-   the gRPC scope catalog** ([`docs/daemon/api.md`](../daemon/api.md) §5), so
-   today no scope is required. See [api.md](api.md) §5.
+4. **Tenancy is enforced by the transport layer, not by `pkg/eab`.**
+   `eab.Service` takes a profile or a tenant as a filter and does not know the
+   caller. `scopeEABTenant` and `eabCredentialOwned`
+   (`pkg/api/daemon/eab_tenant_authz.go`) decide, for every transport, which
+   tenant a caller may act on: its own, and no other. See [api.md](api.md) §5.
 
 5. **Timing.** HMAC comparison is constant time
    (`subtle.ConstantTimeCompare`). The lookup that precedes it is not, so the
@@ -191,8 +175,8 @@ This feature is almost entirely trust boundary. Precisely:
   explicit call.
 - **It does not expire credentials on a timer.** There is no background sweeper;
   `CleanupExpired` runs when something calls it.
-- **It does not encrypt the HMAC key at rest beyond whatever the storage layer
-  provides.** `EABCredential.HMACKey` is a `[]byte` field persisted through the
+- **It does not encrypt the HMAC key itself.** Protection at rest is the storage
+  layer's: `EABCredential.HMACKey` is a `[]byte` field persisted through the
   DAO.
 - **It has no CLI command group.** See [cli.md](cli.md).
 

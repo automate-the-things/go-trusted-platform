@@ -1159,7 +1159,7 @@ sdk/go/services/ca.ListCertificatesResult.Certificates field []*CertificateSumma
 sdk/go/services/ca.ListCertificatesResult.Page field uint32
 sdk/go/services/ca.ListCertificatesResult.TotalItems field uint64
 sdk/go/services/ca.ListCertificatesResult.TotalPages field uint32
-sdk/go/services/ca.NewACMEClient var = upstream.NewACMEClient
+sdk/go/services/ca.NewACMEClient func(*ACMEClientParams) (*ACMEClient, error)
 sdk/go/services/ca.NewClient func(transport.Adapter) (*Client, error)
 sdk/go/services/ca.NewClientFromGRPC func(platformv1.CAServiceClient) *Client
 sdk/go/services/ca.ParseCertificateStatus func(string) (CertificateStatus, bool)
