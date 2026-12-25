@@ -4522,19 +4522,23 @@ func TestAppVerbs_NotFoundTextIs500(t *testing.T) {
 	// GET: the read itself fails.
 	reads := connect(NewQuicBaaSIAMAdapter(&failingGetAppsClient{
 		cov964Client: cov964NewClient(),
-		apps:         failingGetApps{err: backendFault},
+		// The tenant lists c1, so GetApp reads it (#3404).
+		apps: failingGetApps{err: backendFault, listed: []iamsdk.Application{{ClientID: "c1", TenantID: tenant}}},
 	}))
 	_, err := reads.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: "c1"})
 	assert.Equal(t, codes.Internal, status.Code(err), "get: %v", err)
 	// PUT, DELETE and rotate: the check passes and the mutation fails.
-	mutations := connect(NewQuicBaaSIAMAdapter(&vanishingAppsClient{
-		cov964Client: cov964NewClient(),
-		apps:         vanishingApps{err: backendFault},
-	}))
-	_, err = mutations.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{TenantId: tenant, ClientId: "c1", Name: "docs-v2"})
+	// Each verb runs on its own store, which lists c1 until it mutates.
+	mutations := func() platformv1.PlatformIAMServiceClient {
+		return connect(NewQuicBaaSIAMAdapter(&vanishingAppsClient{
+			cov964Client: cov964NewClient(),
+			apps:         vanishingApps{err: backendFault},
+		}))
+	}
+	_, err = mutations().UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{TenantId: tenant, ClientId: "c1", Name: "docs-v2"})
 	assert.Equal(t, codes.Internal, status.Code(err), "update: %v", err)
-	_, err = mutations.DeleteApp(ctx, &platformv1.DeleteIAMAppRequest{TenantId: tenant, ClientId: "c1"})
+	_, err = mutations().DeleteApp(ctx, &platformv1.DeleteIAMAppRequest{TenantId: tenant, ClientId: "c1"})
 	assert.Equal(t, codes.Internal, status.Code(err), "delete: %v", err)
-	_, err = mutations.RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: "c1"})
+	_, err = mutations().RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: "c1"})
 	assert.Equal(t, codes.Internal, status.Code(err), "rotate: %v", err)
 }
