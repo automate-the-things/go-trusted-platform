@@ -17,7 +17,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -33,8 +32,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
@@ -45,13 +42,11 @@ import (
 	restdns "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/dns"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
 	sdkgrpc "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/grpc"
 	sdkmcp "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/mcp"
 	sdkrest "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/rest"
 	sdkunix "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/unix"
-	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
 
 // dnsParityFixture serves the DNS service a daemon built from one config
@@ -98,17 +93,6 @@ func newDNSParityBackend(t *testing.T) *dns.Service {
 type dnsTransport struct {
 	name string
 	open func(*testing.T) grpc.ClientConnInterface
-	// tools, when set, is the client the backend parity test drives instead
-	// of the SDK route over open (MCP: see mcpZoneTools).
-	tools func(*testing.T) dnsZoneClient
-}
-
-// zoneClient is the client the backend parity test drives on tr.
-func (tr dnsTransport) zoneClient(t *testing.T) dnsZoneClient {
-	if tr.tools != nil {
-		return tr.tools(t)
-	}
-	return platformv1.NewDNSServiceClient(tr.open(t))
 }
 
 // transports are the transports platformd serves the DNS service on. REST is
@@ -121,7 +105,7 @@ func (f *dnsParityFixture) transports(withREST bool) []dnsTransport {
 		{name: "gRPC", open: f.grpcConn},
 		{name: "Unix", open: f.unixConn},
 		{name: "QUIC", open: f.quicConn},
-		{name: "MCP", open: f.mcpConn, tools: f.mcpZoneTools},
+		{name: "MCP", open: f.mcpConn},
 		{name: "Embedded", open: f.embeddedConn},
 	}
 	if withREST {
@@ -175,68 +159,10 @@ func (f *dnsParityFixture) quicConn(t *testing.T) grpc.ClientConnInterface {
 // mcpConn wires the backend into the MCP provider the way New does
 // (MCPServiceProviderConfig.DNSService).
 func (f *dnsParityFixture) mcpConn(t *testing.T) grpc.ClientConnInterface {
-	adapter, err := f.mcpAdapter(t)
-	return connection(t, adapter, err)
-}
-
-func (f *dnsParityFixture) mcpAdapter(t *testing.T) (transport.Adapter, error) {
 	srv := httptest.NewServer(mcpToolBridge(t, newMCPDNSRegistry(f.backend)))
 	t.Cleanup(srv.Close)
-	return sdkmcp.Connect(context.Background(), platform.NewOptions(platform.WithMCPAddr(srv.URL)))
-}
-
-// mcpZoneTools drives the zone RPCs over the MCP wire through the tools bound
-// to them, dns_zone_create and dns_zone_list (docs/dns/api.md §3). The SDK's
-// MCP route for DNSService names the older tools instead, and dns_create_zone
-// reads a "zone" argument where the request carries "name".
-func (f *dnsParityFixture) mcpZoneTools(t *testing.T) dnsZoneClient {
-	adapter, err := f.mcpAdapter(t)
-	connection(t, adapter, err)
-	mcpAdapter, ok := adapter.(*sdkmcp.Adapter)
-	require.True(t, ok, "the MCP transport connected a %T", adapter)
-	return mcpZoneTools{client: mcpAdapter.Client()}
-}
-
-// dnsZoneClient is the part of DNSService the backend parity test drives.
-type dnsZoneClient interface {
-	CreateZone(ctx context.Context, in *platformv1.CreateZoneRequest, opts ...grpc.CallOption) (*platformv1.CreateZoneResponse, error)
-	ListZones(ctx context.Context, in *platformv1.ListZonesRequest, opts ...grpc.CallOption) (*platformv1.ListZonesResponse, error)
-}
-
-// mcpZoneTools sends each request as the bound tool's arguments, in the
-// request message's JSON form, and reads the tool's result as the response.
-type mcpZoneTools struct {
-	client *mcpwire.Client
-}
-
-func (m mcpZoneTools) CreateZone(ctx context.Context, in *platformv1.CreateZoneRequest, _ ...grpc.CallOption) (*platformv1.CreateZoneResponse, error) {
-	out := &platformv1.CreateZoneResponse{}
-	return out, m.call(ctx, "dns_zone_create", in, out)
-}
-
-func (m mcpZoneTools) ListZones(ctx context.Context, in *platformv1.ListZonesRequest, _ ...grpc.CallOption) (*platformv1.ListZonesResponse, error) {
-	out := &platformv1.ListZonesResponse{}
-	return out, m.call(ctx, "dns_zone_list", in, out)
-}
-
-func (m mcpZoneTools) call(ctx context.Context, tool string, in, out proto.Message) error {
-	data, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(in)
-	if err != nil {
-		return err
-	}
-	args := map[string]interface{}{}
-	if err := json.Unmarshal(data, &args); err != nil {
-		return err
-	}
-	result, err := m.client.CallTool(ctx, tool, args)
-	if err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
-	return protojson.Unmarshal(encoded, out)
+	adapter, err := sdkmcp.Connect(context.Background(), platform.NewOptions(platform.WithMCPAddr(srv.URL)))
+	return connection(t, adapter, err)
 }
 
 // embeddedConn serves the registry the daemon hands the embedded transport.
@@ -277,7 +203,7 @@ func TestDNSTransportParity_EveryTransportReachesTheSameBackend(t *testing.T) {
 
 	for _, tr := range f.transports(true) {
 		t.Run(tr.name, func(t *testing.T) {
-			client := tr.zoneClient(t)
+			client := platformv1.NewDNSServiceClient(tr.open(t))
 			zoneName := strings.ToLower(tr.name) + ".parity.internal."
 
 			_, err := client.CreateZone(ctx, &platformv1.CreateZoneRequest{Name: zoneName, Ttl: 3600, Internal: true})
@@ -309,15 +235,11 @@ func TestDNSTransportParity_CreateExistingZoneIsRefused(t *testing.T) {
 
 	for _, tr := range f.transports(true) {
 		t.Run(tr.name, func(t *testing.T) {
-			client := tr.zoneClient(t)
+			client := platformv1.NewDNSServiceClient(tr.open(t))
 			for _, name := range []string{parityZone, strings.TrimSuffix(parityZone, ".")} {
 				_, err := client.CreateZone(ctx, &platformv1.CreateZoneRequest{Name: name, Ttl: 60})
 				require.Error(t, err, "a second create of %s over %s", name, tr.name)
-				if tr.tools != nil {
-					assert.Contains(t, err.Error(), "already exists", "%s: %v", tr.name, err)
-				} else {
-					assert.Equal(t, codes.AlreadyExists, status.Code(err), "%s: %v", tr.name, err)
-				}
+				assert.Equal(t, codes.AlreadyExists, status.Code(err), "%s: %v", tr.name, err)
 			}
 
 			stored, err := backend.Zone(ctx, parityZone)
