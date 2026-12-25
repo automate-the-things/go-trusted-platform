@@ -27,3 +27,16 @@ The versions are those the platform has on record: the release of each control-p
 `CheckControlPlane` applies every rule to the control plane's move. While API servers run two minors, `no-downgrade` and `one-minor-at-a-time` together leave only the newer one as the target, so an unfinished upgrade can only be finished.
 
 `CheckNodes` applies `supported-minor` and `kubelet-skew` to the node that replaces a worker, compared with the running API servers. The replaced worker's own minor does not count, so a replacement may skip minors.
+
+## Order
+
+`Build` in `pkg/kubeupgrade/plan.go` checks the upgrade with `CheckControlPlane` and returns its steps. A refused upgrade has none.
+
+1. `release-apiserver`: every `kube-apiserver` instance moves.
+2. `release-controllers`: every `kube-controller-manager` and `kube-scheduler` instance moves. They may not be newer than an API server, so they wait for all of them.
+3. `wait-ready` for each worker that is already at the target. The record does not say whether it is Ready, and an earlier run may have stopped while waiting for it.
+4. The other workers, one at a time: `cordon`, `drain`, `remove`, `create`, `wait-ready`. The next worker is not touched until the replacement has joined and is Ready.
+
+The steps come from the recorded versions alone. What is at the target, or at a newer patch of its minor, is not moved again, so the steps for a cluster whose upgrade stopped are those that finish it. One case is not covered: a worker that was removed and not yet replaced is no longer on record, so no step replaces it.
+
+`Apply` gives the recorded cluster after a step. From every state the rules admit, the state after each step still passes `CheckControlPlane`, and `CheckNodes` passes before each worker is cordoned and before each is created.
