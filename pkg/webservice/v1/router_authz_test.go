@@ -1912,6 +1912,7 @@ var kmsProbes = []struct {
 	{"kms key status", http.MethodPut, "/api/v1/kms/keys/k1/status"},
 	{"kms key read", http.MethodGet, "/api/v1/kms/keys/k1"},
 	{"kms encrypt", http.MethodPost, "/api/v1/kms/encrypt/k1"},
+	{"kms rewrap", http.MethodPost, "/api/v1/kms/rewrap"},
 	{"kms hash", http.MethodPost, "/api/v1/kms/hash"},
 	{"kms secret read", http.MethodGet, "/api/v1/kms/secrets/s1"},
 }

@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -162,6 +163,23 @@ func (m *mockDNSService) CreateZone(ctx context.Context, zoneName string) error 
 	return nil
 }
 
+// CreateZoneFrom refuses a name already in zones, with or without its
+// trailing dot, and otherwise stores through Save, so saveErr still scripts
+// a failed create.
+func (m *mockDNSService) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	bare := strings.TrimSuffix(zone.Name, ".")
+	if _, ok := m.zones[bare]; ok {
+		return dns.ErrZoneAlreadyExists
+	}
+	if _, ok := m.zones[bare+"."]; ok {
+		return dns.ErrZoneAlreadyExists
+	}
+	return m.Save(ctx, zone)
+}
+
 func (m *mockDNSService) DeleteZone(ctx context.Context, zoneName string) error {
 	if m.deleteErr != nil {
 		return m.deleteErr
@@ -286,6 +304,27 @@ func TestDNSServiceServer_CreateZone_SaveError(t *testing.T) {
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	assert.Equal(t, codes.Internal, st.Code())
+}
+
+func TestDNSServiceServer_CreateZone_AlreadyExists(t *testing.T) {
+	mock := newMockDNSService()
+	stored := &entities.Zone{Name: "example.com.", TenantID: "tenant-a", Description: "held-by-tenant-a", TTL: 600}
+	mock.zones[stored.Name] = stored
+	server := NewDNSServiceServer(mock, testLogger())
+
+	for _, name := range []string{"example.com.", "example.com"} {
+		_, err := server.CreateZone(context.Background(), &platformv1.CreateZoneRequest{Name: name, Ttl: 60})
+
+		require.Error(t, err)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.AlreadyExists, st.Code(), "create %q", name)
+		assert.NotContains(t, st.Message(), "tenant-a")
+		assert.NotContains(t, st.Message(), "held-by-tenant-a")
+	}
+	assert.Same(t, stored, mock.zones["example.com."])
+	assert.Equal(t, uint32(600), stored.TTL)
+	assert.Len(t, mock.zones, 1)
 }
 
 func TestDNSServiceServer_GetZone_Success(t *testing.T) {

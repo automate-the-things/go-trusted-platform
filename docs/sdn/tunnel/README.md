@@ -1,12 +1,12 @@
 # Tunnel Management
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The gateway's transit-relay tunnels in `pkg/sdn/tunnel`.
 
 The `pkg/sdn/tunnel` package manages the gateway's point-to-point tunnels to
 the transit relays (the remote nodes that hold the site's eBGP) through
 Linux netlink, under a **pluggable transport**, and pins each tunnel's outer
-packets to the WAN uplink it was sourced from (#582).
+packets to the WAN uplink it was sourced from.
 
 ## Architecture
 
@@ -17,7 +17,7 @@ Two managers, both idempotent and safe for concurrent use:
   that steer traffic into it.
 
 The `Manager` is built with options: `WithKeyProvider` (required by the `ipsec`
-and `wireguard` transports; the platform implementation is the quicbaas SDK KMS)
+and `wireguard` transports; gatewayd resolves references through its `secret-store:`)
 and `WithUplinks` (required when a tunnel names an uplink). A configuration whose
 prerequisites are missing is refused before any netlink call
 (`ErrKeyProviderRequired`, `ErrUplinkUnknown`).
@@ -26,13 +26,12 @@ prerequisites are missing is refused before any netlink call
 
 | `transport` | Carrier | Protection | Builds |
 |---|---|---|---|
-| `gre` (default) | `gre` / `gre6` / `ipip` link | none — the shape most relays speak today | all |
+| `gre` (default) | `gre` / `gre6` / `ipip` link | none | all |
 | `ipsec` | the same carrier | ESP, transport mode, `rfc4106(gcm(aes))` 256-bit with 128-bit ICV, ESN, anti-replay window — programmed as XFRM states and policies selecting only the carrier protocol between the two endpoints | all (FIPS-approved primitives) |
 | `wireguard` | its own kernel interface | WireGuard (Curve25519 / ChaCha20-Poly1305 / BLAKE2s) | `!fips` only — refused with `ErrTransportUnavailable` under the `fips` build tag |
 
 Keys never appear in configuration: `ipsec.key-ref`, `ipsec.peer-key-ref` and
-`wireguard.key-ref` are references the `KeyProvider` resolves
-(`handbook/software/conventions/configuration.md` §4). Material is checked for
+`wireguard.key-ref` are references the `KeyProvider` resolves. Material is checked for
 the exact length the transport needs (36 bytes for AES-256-GCM key+salt, 32 for a
 WireGuard private key), handed to the kernel, and zeroized. An empty or short key
 is a typed error (`ErrKeyMaterial`) that names the reference and never the bytes.
@@ -43,10 +42,9 @@ ever leaves in the clear; a failure at any step unwinds what preceded it.
 Removal is the reverse. `Rekey(name)` re-resolves both references and updates the
 SAs in place (`XFRM_MSG_UPDSA`), outbound first; SPIs and policies do not change,
 so the peer rotates the same references in lockstep and traffic never stops.
-Nothing in the platform calls `Rekey` yet: `ipsec.rekey-interval` is reported in
-the tunnel status (`pkg/sdn/gateway/snapshot.go:372`) but drives no timer.
-Liveness is not this package's job: BFD on the BGP neighbor (GoBGP 4.9, #556)
-detects a dead path; vendor GRE keepalives are a non-goal.
+Nothing in the platform calls `Rekey`: `ipsec.rekey-interval` is reported in the
+tunnel status but drives no timer. Liveness is not this package's job: BFD on the
+BGP neighbor detects a dead path. GRE keepalives are not implemented.
 
 A link `EnsureTunnel` finds in the kernel without tracking it, as a killed
 datapath leaves one, is adopted instead of recreated when it is exactly the
@@ -66,10 +64,21 @@ the key compared in constant time) is deleted and re-added; a differing policy
 (action, mark, or template endpoints, mode, request id or `optional` flag, since
 an optional template would let unencrypted carrier traffic in) is replaced in place (`XFRM_MSG_UPDPOLICY`); a missing one is added. The kernel
 hands SA keys back to `CAP_NET_ADMIN`, except in lockdown confidentiality mode,
-where they come back zeroed and the SAs are therefore always replaced. An
-adoption that fails part-way removes nothing, so the next attempt finds the live
-SAs still in place; a fresh install that fails unwinds as above. SAs left under SPIs the configuration no longer names are not
-swept. Anything else that differs in a single field is deleted and recreated.
+where they come back zeroed and the SAs are therefore always replaced. An SA or
+policy at the same key that is not of the shape the manager builds belongs to
+another installer: it is never replaced, and the tunnel is refused
+(`ErrIPsecForeignSA`, `ErrIPsecForeignPolicy`). An adoption that fails part-way
+removes nothing, so the next attempt finds the live SAs still in place, except
+that a foreign policy takes the carrier down, because its protection cannot be
+proven; a fresh install that fails unwinds as above. A link that differs in a
+single field is deleted and recreated.
+
+The manager records every ESP pair it installs, with its policies and carrier,
+in `ipsec-installed.json` under gatewayd's `--data-dir`. Once every configured
+tunnel is ensured, `SweepIPsec` removes the recorded carriers, policies and SAs
+that no configured tunnel names; gatewayd also runs it when it starts with no
+tunnel configured. State the record does not hold is never touched, and without
+a data directory nothing is recorded or swept.
 
 ## Uplinks and policy routing
 
@@ -110,7 +119,7 @@ The tunnel addresses (`/31`s from the environment's tunnel point-to-point range,
 [reference network](../../architecture/reference-network.md)) are the iBGP peer addresses in
 `BGPConfig.Neighbors`. The gateway's tunnels service builds both managers from
 the `tunnels:` and `routing-uplinks:` sections of the gateway configuration
-(`pkg/sdn/gateway/handlers.go:635`). `routing-uplinks:` is distinct from the
+(`buildTunnels` in `pkg/sdn/gateway/handlers.go`). `routing-uplinks:` is distinct from the
 gateway's `uplinks:`, which are the NAT and NIC ports.
 
 See [configuration.md](configuration.md) for the field reference.

@@ -405,7 +405,7 @@ func TestToolRegistry_DNSTools(t *testing.T) {
 		args := map[string]interface{}{
 			"name":        "host.example.com",
 			"record_type": "A",
-			"value":       "192.168.1.1",
+			"value":       "198.51.100.1",
 			"ttl":         300,
 		}
 
@@ -426,7 +426,7 @@ func TestToolRegistry_DNSTools(t *testing.T) {
 		args := map[string]interface{}{
 			"name":        "host.example.com",
 			"record_type": "A",
-			"value":       "192.168.1.1",
+			"value":       "198.51.100.1",
 		}
 
 		result, err := registry.ExecuteTool(ctx, "dns_add_record", args)

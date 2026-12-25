@@ -11,15 +11,20 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// client_tls13_test.go: every configuration the push client builds itself
-// speaks TLS 1.3 only (#3471).
+// client_tls13_test.go: every configuration the push client dials with, built
+// or supplied, speaks TLS 1.3 only (#3471).
 
 package push
 
 import (
 	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -50,6 +55,123 @@ func TestClient_BuiltTLSConfigsRefuseATLS12Server(t *testing.T) {
 		require.NoError(t, err)
 		requireRefusesTLS12Server(t, cfg)
 	})
+}
+
+// TestClient_SuppliedTLSConfigsKeepTheTLS13Floor: a configuration the caller
+// supplies, with no floor or a TLS 1.2 one, pushes to a TLS 1.3 peer and never
+// completes a handshake with a peer that stops at TLS 1.2, over both
+// transports and through every way in. The caller's value is not changed.
+func TestClient_SuppliedTLSConfigsKeepTheTLS13Floor(t *testing.T) {
+	type wiring struct {
+		name       string
+		transports []TransportType
+		wire       func(cfg *tls.Config, client *ClientConfig, target *PushTarget) []ClientOption
+	}
+	both := []TransportType{TransportHTTP, TransportGRPC}
+	wirings := []wiring{
+		{"WithTLSConfig", both, func(cfg *tls.Config, _ *ClientConfig, _ *PushTarget) []ClientOption {
+			return []ClientOption{WithTLSConfig(cfg)}
+		}},
+		{"ClientConfig.TLSConfig", both, func(cfg *tls.Config, client *ClientConfig, _ *PushTarget) []ClientOption {
+			client.TLSConfig = cfg
+			return nil
+		}},
+		// The HTTP transport never reads the target's TLS configuration.
+		{"AuthConfig.TLSConfig", []TransportType{TransportGRPC}, func(cfg *tls.Config, _ *ClientConfig, target *PushTarget) []ClientOption {
+			target.Auth = &AuthConfig{TLSConfig: cfg}
+			return nil
+		}},
+	}
+
+	for _, w := range wirings {
+		for _, transport := range w.transports {
+			for floorName, floor := range map[string]uint16{"no floor": 0, "a TLS 1.2 floor": tls.VersionTLS12} {
+				t.Run(w.name+"/"+transport.String()+"/"+floorName, func(t *testing.T) {
+					push := func(peerMax uint16) (*tlsPeer, error) {
+						peer := newTLSPeer(t, peerMax)
+						supplied := &tls.Config{RootCAs: peer.roots(), MinVersion: floor}
+						config := DefaultClientConfig()
+						retry := DefaultRetryConfig()
+						retry.MaxAttempts = 1
+						config.Retry = retry
+						target := &PushTarget{
+							ID: "peer", Endpoint: peer.endpoint(transport), Transport: transport, Enabled: true,
+						}
+						client, err := NewClient(config, w.wire(supplied, config, target)...)
+						require.NoError(t, err)
+						t.Cleanup(func() { _ = client.Close() })
+						_, err = client.Push(t.Context(), target, &PushRequest{
+							Payload: []byte("{}"), ContentType: "application/json",
+						})
+						require.Equal(t, floor, supplied.MinVersion, "the caller's configuration was changed")
+						return peer, err
+					}
+
+					peer, err := push(tls.VersionTLS12)
+					require.ErrorContains(t, err, "protocol version")
+					require.Zero(t, peer.negotiated.Load(), "a handshake completed below TLS 1.3")
+
+					peer, err = push(tls.VersionTLS13)
+					require.Equal(t, uint32(tls.VersionTLS13), peer.negotiated.Load())
+					if transport == TransportHTTP {
+						require.NoError(t, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestWithTLS13Floor_KeepsAStricterFloor: the floor is only ever raised, and
+// an absent configuration stays absent.
+func TestWithTLS13Floor_KeepsAStricterFloor(t *testing.T) {
+	const stricter = tls.VersionTLS13 + 1
+	require.Equal(t, uint16(stricter), withTLS13Floor(&tls.Config{MinVersion: stricter}).MinVersion)
+	require.Nil(t, withTLS13Floor(nil))
+}
+
+// tlsPeer is a push target that records the TLS version of a completed
+// handshake.
+type tlsPeer struct {
+	server     *httptest.Server
+	negotiated atomic.Uint32
+}
+
+// newTLSPeer starts a peer that speaks TLS 1.2 up to maxVersion.
+func newTLSPeer(t *testing.T, maxVersion uint16) *tlsPeer {
+	t.Helper()
+	peer := &tlsPeer{}
+	peer.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	peer.server.EnableHTTP2 = true
+	peer.server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	peer.server.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		MaxVersion: maxVersion,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			peer.negotiated.Store(uint32(state.Version))
+			return nil
+		},
+	}
+	peer.server.StartTLS()
+	t.Cleanup(peer.server.Close)
+	return peer
+}
+
+// roots trusts the peer's certificate.
+func (p *tlsPeer) roots() *x509.CertPool {
+	pool := x509.NewCertPool()
+	pool.AddCert(p.server.Certificate())
+	return pool
+}
+
+// endpoint is the peer's address as a push target spells it.
+func (p *tlsPeer) endpoint(transport TransportType) string {
+	if transport == TransportGRPC {
+		return "passthrough://peer/" + p.server.Listener.Addr().String()
+	}
+	return p.server.URL
 }
 
 // handshakeWithTLS12Server runs the client side of cfg against a server that

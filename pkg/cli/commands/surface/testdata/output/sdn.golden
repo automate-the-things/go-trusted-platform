@@ -1,0 +1,647 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/sdn.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print []*sdk/go/gen.AnnouncedPrefix
+print []*sdk/go/gen.BGPPeer
+print []*sdk/go/gen.Bridge
+print []*sdk/go/gen.Flow
+print []*sdk/go/gen.GatewayAdmittedVTEP
+print []*sdk/go/gen.GatewaySnapshot
+print []*sdk/go/gen.IPAMPool
+print []*sdk/go/gen.IPAllocation
+print []*sdk/go/gen.NetworkZone
+print []*sdk/go/gen.Policy
+print []*sdk/go/gen.RemoteMACEntry
+print []*sdk/go/gen.TunnelInfo
+print []*sdk/go/gen.VIPStatus
+print []*sdk/go/gen.VLAN
+print []*sdk/go/gen.VNI
+print []*sdk/go/gen.VTEPInfo
+print map literal in runBridgeDelete
+print map literal in runFlowDelete
+print map literal in runIPAMPoolDelete
+print map literal in runIPAMRelease
+print map literal in runPortDelete
+print map literal in runVLANDelete
+print sdk/go/gen.BGPStatus
+print sdk/go/gen.Bridge
+print sdk/go/gen.Flow
+print sdk/go/gen.GatewayAdmittedVTEP
+print sdk/go/gen.GatewaySnapshot
+print sdk/go/gen.GatewayStatus
+print sdk/go/gen.GetPerfConntrackResponse
+print sdk/go/gen.GetPerfDatapathResponse
+print sdk/go/gen.GetPerfFlowsResponse
+print sdk/go/gen.IPAMPool
+print sdk/go/gen.IPAllocation
+print sdk/go/gen.LBStatus
+print sdk/go/gen.NAT64Status
+print sdk/go/gen.NetworkZone
+print sdk/go/gen.OverlayStatus
+print sdk/go/gen.Policy
+print sdk/go/gen.Port
+print sdk/go/gen.PortStats
+print sdk/go/gen.VIPStatus
+print sdk/go/gen.VLAN
+print sdk/go/gen.VNI
+print sdk/go/gen.VTEPInfo
+
+result []*sdk/go/gen.AnnouncedPrefix: array of sdk/go/gen.AnnouncedPrefix
+result []*sdk/go/gen.BGPPeer: array of sdk/go/gen.BGPPeer
+result []*sdk/go/gen.Bridge: array of sdk/go/gen.Bridge
+result []*sdk/go/gen.Flow: array of sdk/go/gen.Flow
+result []*sdk/go/gen.GatewayAdmittedVTEP: array of sdk/go/gen.GatewayAdmittedVTEP
+result []*sdk/go/gen.GatewaySnapshot: array of sdk/go/gen.GatewaySnapshot
+result []*sdk/go/gen.IPAMPool: array of sdk/go/gen.IPAMPool
+result []*sdk/go/gen.IPAllocation: array of sdk/go/gen.IPAllocation
+result []*sdk/go/gen.NetworkZone: array of sdk/go/gen.NetworkZone
+result []*sdk/go/gen.Policy: array of sdk/go/gen.Policy
+result []*sdk/go/gen.RemoteMACEntry: array of sdk/go/gen.RemoteMACEntry
+result []*sdk/go/gen.TunnelInfo: array of sdk/go/gen.TunnelInfo
+result []*sdk/go/gen.VIPStatus: array of sdk/go/gen.VIPStatus
+result []*sdk/go/gen.VLAN: array of sdk/go/gen.VLAN
+result []*sdk/go/gen.VNI: array of sdk/go/gen.VNI
+result []*sdk/go/gen.VTEPInfo: array of sdk/go/gen.VTEPInfo
+result map literal in runBridgeDelete: {bridge_id string, deleted bool}
+result map literal in runFlowDelete: {bridge_id string, flow_id string, deleted bool}
+result map literal in runIPAMPoolDelete: {pool_id string, deleted bool}
+result map literal in runIPAMRelease: {ip string, released bool}
+result map literal in runPortDelete: {bridge_id string, port_id string, deleted bool}
+result map literal in runVLANDelete: {vlan_id number, deleted bool}
+result sdk/go/gen.BGPStatus: sdk/go/gen.BGPStatus
+result sdk/go/gen.Bridge: sdk/go/gen.Bridge
+result sdk/go/gen.Flow: sdk/go/gen.Flow
+result sdk/go/gen.GatewayAdmittedVTEP: sdk/go/gen.GatewayAdmittedVTEP
+result sdk/go/gen.GatewaySnapshot: sdk/go/gen.GatewaySnapshot
+result sdk/go/gen.GatewayStatus: sdk/go/gen.GatewayStatus
+result sdk/go/gen.GetPerfConntrackResponse: sdk/go/gen.GetPerfConntrackResponse
+result sdk/go/gen.GetPerfDatapathResponse: sdk/go/gen.GetPerfDatapathResponse
+result sdk/go/gen.GetPerfFlowsResponse: sdk/go/gen.GetPerfFlowsResponse
+result sdk/go/gen.IPAMPool: sdk/go/gen.IPAMPool
+result sdk/go/gen.IPAllocation: sdk/go/gen.IPAllocation
+result sdk/go/gen.LBStatus: sdk/go/gen.LBStatus
+result sdk/go/gen.NAT64Status: sdk/go/gen.NAT64Status
+result sdk/go/gen.NetworkZone: sdk/go/gen.NetworkZone
+result sdk/go/gen.OverlayStatus: sdk/go/gen.OverlayStatus
+result sdk/go/gen.Policy: sdk/go/gen.Policy
+result sdk/go/gen.Port: sdk/go/gen.Port
+result sdk/go/gen.PortStats: sdk/go/gen.PortStats
+result sdk/go/gen.VIPStatus: sdk/go/gen.VIPStatus
+result sdk/go/gen.VLAN: sdk/go/gen.VLAN
+result sdk/go/gen.VNI: sdk/go/gen.VNI
+result sdk/go/gen.VTEPInfo: sdk/go/gen.VTEPInfo
+
+type google.golang.org/protobuf/types/known/timestamppb.Timestamp
+  seconds number omitempty
+  nanos number omitempty
+
+type sdk/go/gen.AnnouncedPrefix
+  prefix string omitempty
+  next_hop string omitempty
+  announced_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+
+type sdk/go/gen.BGPPeer
+  address string omitempty
+  asn number omitempty
+  state string omitempty
+  description string omitempty
+  prefixes_received number omitempty
+  prefixes_sent number omitempty
+  uptime google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+
+type sdk/go/gen.BGPStatus
+  local_asn number omitempty
+  router_id string omitempty
+  peer_count number omitempty
+  established_peers number omitempty
+  prefixes_announced number omitempty
+  running bool omitempty
+
+type sdk/go/gen.Bridge
+  id string omitempty
+  config sdk/go/gen.BridgeConfig omitempty
+  status number omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  updated_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  ports array of sdk/go/gen.Port omitempty
+  stats sdk/go/gen.BridgeStats omitempty
+
+type sdk/go/gen.BridgeConfig
+  name string omitempty
+  type number omitempty
+  datapath_id string omitempty
+  stp_enabled bool omitempty
+  mtu number omitempty
+  controllers array of string omitempty
+  options object of string omitempty
+  labels object of string omitempty
+
+type sdk/go/gen.BridgeStats
+  total_ports number omitempty
+  total_flows number omitempty
+  packets_received number omitempty
+  packets_sent number omitempty
+  bytes_received number omitempty
+  bytes_sent number omitempty
+  errors number omitempty
+
+type sdk/go/gen.Flow
+  id string omitempty
+  config sdk/go/gen.FlowConfig omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  stats sdk/go/gen.FlowStats omitempty
+
+type sdk/go/gen.FlowAction
+  type number omitempty
+  port string omitempty
+  vlan_id number omitempty
+  field string omitempty
+  value string omitempty
+  table_id number omitempty
+
+type sdk/go/gen.FlowConfig
+  bridge_id string omitempty
+  table number omitempty
+  priority number omitempty
+  match sdk/go/gen.FlowMatch omitempty
+  actions array of sdk/go/gen.FlowAction omitempty
+  idle_timeout number omitempty
+  hard_timeout number omitempty
+  metadata object of string omitempty
+
+type sdk/go/gen.FlowMatch
+  in_port string omitempty
+  vlan_id number omitempty
+  eth_src string omitempty
+  eth_dst string omitempty
+  eth_type number omitempty
+  ip_src string omitempty
+  ip_dst string omitempty
+  ip_proto number omitempty
+  tcp_src number omitempty
+  tcp_dst number omitempty
+  udp_src number omitempty
+  udp_dst number omitempty
+  metadata object of string omitempty
+
+type sdk/go/gen.FlowStats
+  packet_count number omitempty
+  byte_count number omitempty
+  duration_seconds number omitempty
+
+type sdk/go/gen.GatewayAdmittedVTEP
+  vtep string omitempty
+  device_id number omitempty
+  host_id string omitempty
+  serial string omitempty
+  hostname string omitempty
+  allocation_id string omitempty
+  baseline_source string omitempty
+  profile_id number omitempty
+  verdict_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+
+type sdk/go/gen.GatewaySnapshot
+  gateway_id string omitempty
+  hostname string omitempty
+  mode string omitempty
+  reported_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  received_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  health sdk/go/gen.SnapshotHealth omitempty
+  bgp sdk/go/gen.SnapshotBGP omitempty
+  services array of sdk/go/gen.SnapshotService omitempty
+  tunnels array of sdk/go/gen.SnapshotTunnel omitempty
+  uplinks array of sdk/go/gen.SnapshotUplink omitempty
+  host_firewall sdk/go/gen.SnapshotHostFirewall omitempty
+  firewall sdk/go/gen.SnapshotFirewall omitempty
+  nat sdk/go/gen.SnapshotNAT omitempty
+  pipeline sdk/go/gen.SnapshotPipeline omitempty
+  annotations object of string omitempty
+  overlay sdk/go/gen.SnapshotOverlay omitempty
+
+type sdk/go/gen.GatewayStatus
+  id string omitempty
+  node_id string omitempty
+  modes number omitempty
+  tier string omitempty
+  uptime_seconds number omitempty
+  healthy bool omitempty
+  started_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+
+type sdk/go/gen.GetPerfConntrackResponse
+  total_entries number omitempty
+  per_zone object of number omitempty
+
+type sdk/go/gen.GetPerfDatapathResponse
+  hits number omitempty
+  misses number omitempty
+  lost number omitempty
+  offloaded_flow_count number omitempty
+  hw_offload_enabled bool omitempty
+  datapath_type string omitempty
+  bridge string omitempty
+
+type sdk/go/gen.GetPerfFlowsResponse
+  installed number omitempty
+  duration_ns number omitempty
+  flows_per_second number omitempty
+  batched bool omitempty
+  bridge string omitempty
+
+type sdk/go/gen.IPAMPool
+  id string omitempty
+  name string omitempty
+  cidr string omitempty
+  gateway string omitempty
+  zone string omitempty
+  description string omitempty
+  total number omitempty
+  allocated number omitempty
+  available number omitempty
+  default_lease_duration_nanos number omitempty
+  inactivity_timeout_nanos number omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  updated_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  reserved array of string omitempty
+  range_start string omitempty
+  range_end string omitempty
+
+type sdk/go/gen.IPAllocation
+  ip string omitempty
+  pool_id string omitempty
+  device_id string omitempty
+  hostname string omitempty
+  allocated_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  expires_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  status string omitempty
+
+type sdk/go/gen.LBStatus
+  active bool omitempty
+  vip_count number omitempty
+  healthy_backends number omitempty
+  total_backends number omitempty
+  last_reconcile google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+
+type sdk/go/gen.NAT64Status
+  active bool omitempty
+  instance_present bool omitempty
+  prefix string omitempty
+  instance string omitempty
+  sessions number omitempty
+  pool4_used number omitempty
+  module_version string omitempty
+  flow_count number omitempty
+  last_reconcile google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  last_error string omitempty
+
+type sdk/go/gen.NetworkZone
+  config sdk/go/gen.NetworkZoneConfig omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  updated_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  restart_required bool omitempty
+  numbering sdk/go/gen.NetworkZoneNumbering omitempty
+
+type sdk/go/gen.NetworkZoneConfig
+  name string omitempty
+  internet_ingress bool omitempty
+  isolate_from array of string omitempty
+  allow_to array of sdk/go/gen.NetworkZonePath omitempty
+  services array of string omitempty
+  isolate bool omitempty
+  oob bool omitempty
+  lifecycle_role string omitempty
+  omit bool omitempty
+  offset number omitempty
+  port_classes array of string omitempty
+  privileged_access sdk/go/gen.NetworkZonePrivilegedAccess omitempty
+
+type sdk/go/gen.NetworkZoneNumbering
+  vlan number omitempty
+  subnet4 string omitempty
+  subnet6 string omitempty
+  gateway string omitempty
+
+type sdk/go/gen.NetworkZonePath
+  zone string omitempty
+  services array of string omitempty
+
+type sdk/go/gen.NetworkZonePrivilegedAccess
+  reason string omitempty
+  approved_by string omitempty
+
+type sdk/go/gen.OverlayStatus
+  node_id string omitempty
+  vtep_ip string omitempty
+  vtep_count number omitempty
+  vni_count number omitempty
+  tunnel_count number omitempty
+  remote_mac_count number omitempty
+  healthy bool omitempty
+  vxlan_port number omitempty
+  underlay_mtu number omitempty
+
+type sdk/go/gen.Policy
+  id string omitempty
+  config sdk/go/gen.PolicyConfig omitempty
+  status number omitempty
+  hit_count number omitempty
+  byte_count number omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  updated_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+
+type sdk/go/gen.PolicyConfig
+  name string omitempty
+  description string omitempty
+  type number omitempty
+  priority number omitempty
+  enabled bool omitempty
+  rules array of sdk/go/gen.PolicyRule omitempty
+  targets array of sdk/go/gen.PolicyTarget omitempty
+  schedule sdk/go/gen.PolicySchedule omitempty
+
+type sdk/go/gen.PolicyRule
+  rule_id string omitempty
+  priority number omitempty
+  match sdk/go/gen.PolicyRuleMatch omitempty
+  action number omitempty
+  action_value string omitempty
+  log bool omitempty
+  counter bool omitempty
+
+type sdk/go/gen.PolicyRuleMatch
+  source_ip string omitempty
+  destination_ip string omitempty
+  source_port number omitempty
+  destination_port number omitempty
+  protocol string omitempty
+  direction string omitempty
+  interface string omitempty
+  vlan_id number omitempty
+  dscp number omitempty
+  application string omitempty
+
+type sdk/go/gen.PolicySchedule
+  start_time string omitempty
+  end_time string omitempty
+  days array of string omitempty
+  timezone string omitempty
+  enabled bool omitempty
+
+type sdk/go/gen.PolicyTarget
+  type number omitempty
+  id string omitempty
+  direction string omitempty
+  zone string omitempty
+
+type sdk/go/gen.Port
+  id string omitempty
+  bridge_id string omitempty
+  config sdk/go/gen.PortConfig omitempty
+  status number omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  updated_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  stats sdk/go/gen.PortStats omitempty
+  auth sdk/go/gen.PortAuth omitempty
+
+type sdk/go/gen.PortAuth
+  authenticated bool omitempty
+  certificate_cn string omitempty
+  certificate string(base64) omitempty
+  authenticated_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  expires_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  authorized_vlans array of number omitempty
+
+type sdk/go/gen.PortConfig
+  name string omitempty
+  type number omitempty
+  vlan number omitempty
+  trunk_vlans array of number omitempty
+  mac_address string omitempty
+  mtu number omitempty
+  promiscuous bool omitempty
+  options object of string omitempty
+  labels object of string omitempty
+  zone string omitempty
+
+type sdk/go/gen.PortStats
+  packets_received number omitempty
+  packets_sent number omitempty
+  bytes_received number omitempty
+  bytes_sent number omitempty
+  errors number omitempty
+  dropped number omitempty
+
+type sdk/go/gen.RemoteMACEntry
+  mac string omitempty
+  vni number omitempty
+  remote_vtep string omitempty
+  learned_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+
+type sdk/go/gen.SnapshotBFD
+  state string omitempty
+  remote_state string omitempty
+  failure_transitions number omitempty
+  last_failure google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  diagnostic string omitempty
+  remote_diagnostic string omitempty
+  tx_interval_ms number omitempty
+  rx_interval_ms number omitempty
+  detection_multiplier number omitempty
+
+type sdk/go/gen.SnapshotBGP
+  local_asn number omitempty
+  router_id string omitempty
+  peer_count number omitempty
+  established_peers number omitempty
+  announced_prefixes array of string omitempty
+  received_prefixes number omitempty
+  peers array of sdk/go/gen.SnapshotBGPPeer omitempty
+
+type sdk/go/gen.SnapshotBGPPeer
+  address string omitempty
+  asn number omitempty
+  description string omitempty
+  state string omitempty
+  uptime_seconds number omitempty
+  admin_down bool omitempty
+  prefixes_received number omitempty
+  prefixes_accepted number omitempty
+  prefixes_sent number omitempty
+  messages_received number omitempty
+  messages_sent number omitempty
+  local_address string omitempty
+  remote_router_id string omitempty
+  hold_time_seconds number omitempty
+  families array of string omitempty
+  last_error string omitempty
+  bfd sdk/go/gen.SnapshotBFD omitempty
+
+type sdk/go/gen.SnapshotFirewall
+  active bool omitempty
+  flow_count number omitempty
+  last_reconcile google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  ct_zones object of number omitempty
+
+type sdk/go/gen.SnapshotHealth
+  status string omitempty
+  components object of string omitempty
+  message string omitempty
+
+type sdk/go/gen.SnapshotHostFirewall
+  active bool omitempty
+  installed bool omitempty
+  fingerprint string omitempty
+  rule_count number omitempty
+  last_reconcile google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  last_error string omitempty
+
+type sdk/go/gen.SnapshotNAT
+  active bool omitempty
+  snat_enabled bool omitempty
+  dnat_rules number omitempty
+  ct_zone number omitempty
+  uplinks array of sdk/go/gen.SnapshotNATUplink omitempty
+
+type sdk/go/gen.SnapshotNATUplink
+  name string omitempty
+  is_default bool omitempty
+  pool_addresses number omitempty
+  ports number omitempty
+  static_translations number omitempty
+
+type sdk/go/gen.SnapshotOverlay
+  running bool omitempty
+  local_vtep string omitempty
+  vni_count number omitempty
+  remote_vtep_count number omitempty
+  local_mac_count number omitempty
+  remote_mac_count number omitempty
+  prefix_count number omitempty
+  refused_bindings number omitempty
+  l3_vni number omitempty
+  arp_suppression_enabled bool omitempty
+  anycast_gateway_configured bool omitempty
+  started_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  uptime_seconds number omitempty
+  admitted_vteps array of sdk/go/gen.GatewayAdmittedVTEP omitempty
+  nd_counters sdk/go/gen.SnapshotOverlayNDCounters omitempty
+  refused_replays number omitempty
+
+type sdk/go/gen.SnapshotOverlayNDCounters
+  punted number omitempty
+  answered number omitempty
+  meter_dropped number omitempty
+  queue_dropped number omitempty
+  fell_through number omitempty
+
+type sdk/go/gen.SnapshotPipeline
+  installed bool omitempty
+  bridge string omitempty
+  owner string omitempty
+  terminal string omitempty
+  fail_mode string omitempty
+
+type sdk/go/gen.SnapshotService
+  name string omitempty
+  active bool omitempty
+  healthy bool omitempty
+  refused_reason string omitempty
+
+type sdk/go/gen.SnapshotTunnel
+  name string omitempty
+  transport string omitempty
+  type string omitempty
+  state string omitempty
+  uplink string omitempty
+  bound bool omitempty
+  local_ip string omitempty
+  remote_ip string omitempty
+  tunnel_ip string omitempty
+  rx_bytes number omitempty
+  tx_bytes number omitempty
+  rx_packets number omitempty
+  tx_packets number omitempty
+  rekey_seconds number omitempty
+  last_rekey google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+
+type sdk/go/gen.SnapshotUplink
+  name string omitempty
+  interface string omitempty
+  table number omitempty
+  gateway_v4 string omitempty
+  gateway_v6 string omitempty
+  addresses array of string omitempty
+  priority number omitempty
+  rule_count number omitempty
+  tunnels array of string omitempty
+
+type sdk/go/gen.TunnelInfo
+  local_vtep string omitempty
+  remote_vtep string omitempty
+  vni number omitempty
+  state string omitempty
+  bytes_tx number omitempty
+  bytes_rx number omitempty
+
+type sdk/go/gen.VIPBackend
+  address string omitempty
+  port number omitempty
+  weight number omitempty
+
+type sdk/go/gen.VIPBackendStatus
+  backend sdk/go/gen.VIPBackend omitempty
+  healthy bool omitempty
+
+type sdk/go/gen.VIPConfig
+  address string omitempty
+  port number omitempty
+  protocol string omitempty
+  algorithm string omitempty
+  backends array of sdk/go/gen.VIPBackend omitempty
+
+type sdk/go/gen.VIPStatus
+  vip sdk/go/gen.VIPConfig omitempty
+  ct_zone number omitempty
+  group_id number omitempty
+  backends array of sdk/go/gen.VIPBackendStatus omitempty
+
+type sdk/go/gen.VLAN
+  id string omitempty
+  config sdk/go/gen.VLANConfig omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  stats sdk/go/gen.VLANStats omitempty
+
+type sdk/go/gen.VLANConfig
+  vlan_id number omitempty
+  name string omitempty
+  bridge_id string omitempty
+  ports array of string omitempty
+  labels object of string omitempty
+
+type sdk/go/gen.VLANStats
+  port_count number omitempty
+  packets number omitempty
+  bytes number omitempty
+
+type sdk/go/gen.VNI
+  id string omitempty
+  config sdk/go/gen.VNIConfig omitempty
+  created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  mac_count number omitempty
+
+type sdk/go/gen.VNIConfig
+  vni number omitempty
+  vlan number omitempty
+  name string omitempty
+  labels object of string omitempty
+
+type sdk/go/gen.VTEPInfo
+  node_id string omitempty
+  ip string omitempty
+  healthy bool omitempty
+  last_seen google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  vnis array of number omitempty
+  mac_count number omitempty
+  bytes_sent number omitempty
+  bytes_recv number omitempty

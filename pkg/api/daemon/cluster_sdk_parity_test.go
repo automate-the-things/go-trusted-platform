@@ -86,11 +86,11 @@ func invokeClusterServer(server platformv1.ClusterServiceServer, method string, 
 func clusterSDKRequests() map[string]proto.Message {
 	return map[string]proto.Message{
 		platformv1.ClusterService_Bootstrap_FullMethodName: &platformv1.BootstrapClusterRequest{
-			ClusterName: "edge", NodeName: "node-1", BindAddress: "10.0.0.1", BindPort: 7000,
+			ClusterName: "edge", NodeName: "node-1", BindAddress: "198.18.0.1", BindPort: 7000,
 			Labels: map[string]string{"zone": "a"},
 		},
 		platformv1.ClusterService_Join_FullMethodName: &platformv1.JoinClusterRequest{
-			NodeName: "node-2", SeedAddresses: []string{"10.0.0.1:7000", "10.0.0.3:7000"},
+			NodeName: "node-2", SeedAddresses: []string{"198.18.0.1:7000", "198.18.0.3:7000"},
 		},
 		platformv1.ClusterService_Leave_FullMethodName:     &platformv1.LeaveClusterRequest{NodeId: "1", TimeoutSeconds: 30},
 		platformv1.ClusterService_GetStatus_FullMethodName: &platformv1.GetClusterStatusRequest{IncludeNodes: true},
