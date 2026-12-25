@@ -206,7 +206,7 @@ func checkCeremonyKeyStrength(pub crypto.PublicKey) error {
 			return errCeremonySignCSR{Reason: fmt.Sprintf("RSA key of %d bits is below %d", bits, minCeremonyRSABits)}
 		}
 	case *ecdsa.PublicKey:
-		if params := key.Curve.Params(); params.BitSize < minCeremonyCurveBits {
+		if params := key.Params(); params.BitSize < minCeremonyCurveBits {
 			return errCeremonySignCSR{Reason: "curve " + params.Name + " is below P-256"}
 		}
 	case ed25519.PublicKey:
