@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -42,6 +43,16 @@ func quicbaasSDKVersion(t *testing.T) string {
 	}
 	t.Fatal("github.com/jeremyhahn/go-quicbaas/sdk/go is not a dependency of the test binary")
 	return ""
+}
+
+// withoutSecret answers a copy of app with the client secret cleared: every
+// field the reply carries but the secret.
+func withoutSecret(app *platformv1.IAMApp) *platformv1.IAMApp {
+	out, _ := proto.Clone(app).(*platformv1.IAMApp)
+	if out != nil {
+		out.ClientSecret = ""
+	}
+	return out
 }
 
 // embeddedAppServer starts a real embedded QuicBaaS, creates the tenants
@@ -201,6 +212,10 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	} else {
 		assert.Equal(t, []string{"authorization_code"}, got.GetApp().GetGrantTypes(), "rotation keeps the registered grant types")
 	}
+	// Every field the reply carries but the secret is the same before and
+	// after the rotation (refused, on the pinned SDK).
+	assert.True(t, proto.Equal(withoutSecret(beforeRotate), withoutSecret(got.GetApp())),
+		"rotation keeps every public field: before %v, after %v", beforeRotate, got.GetApp())
 
 	// Another tenant's application: tenant-a's session is refused on every
 	// verb and the application is left as it was.
@@ -215,8 +230,16 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	foreignGet := status.Convert(err)
 	_, err = client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{TenantId: tenant, ClientId: theirs.ClientID, Name: "mine"})
 	assert.Equal(t, codes.NotFound, status.Code(err), "foreign update: %v", err)
+	theirsBeforeRotate, err := adapter.GetApp(ctx, other, theirs.ClientID)
+	require.NoError(t, err, "the owner reads its application before the refused rotation")
 	_, err = client.RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: theirs.ClientID})
 	assert.Equal(t, codes.NotFound, status.Code(err), "foreign rotate: %v", err)
+	theirsAfterRotate, err := adapter.GetApp(ctx, other, theirs.ClientID)
+	require.NoError(t, err, "the owner reads its application after the refused rotation")
+	// Every field the reply carries but the secret is the same before and
+	// after the refused rotation.
+	assert.Equal(t, appToSecretlessResponse(theirsBeforeRotate), appToSecretlessResponse(theirsAfterRotate),
+		"a refused foreign rotation keeps every public field")
 	_, err = client.DeleteApp(ctx, &platformv1.DeleteIAMAppRequest{TenantId: tenant, ClientId: theirs.ClientID})
 	assert.Equal(t, codes.NotFound, status.Code(err), "foreign delete: %v", err)
 	// A path naming the other tenant is refused by the tenant guard.
