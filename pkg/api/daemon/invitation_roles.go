@@ -170,7 +170,7 @@ func (d authFactorRoleDirectory) FindRoles(ctx context.Context, tenantID, value 
 	}
 	store, err := d.stores.GetIdentityStore(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open the identity store to find role %q of tenant %q: %w", value, tenantID, err)
 	}
 	if store == nil {
 		return nil, errors.New("embedded QuicBaaS IAM identity store is not available")
@@ -205,10 +205,10 @@ func (d authFactorRoleDirectory) FindRoles(ctx context.Context, tenantID, value 
 		return nil
 	}
 	if err := add(store.GetRole(ctx, tenantID, value)); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("find role %q of tenant %q by id: %w", value, tenantID, err)
 	}
 	if err := add(store.GetRoleByName(ctx, tenantID, value)); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("find role %q of tenant %q by name: %w", value, tenantID, err)
 	}
 	return out, nil
 }
