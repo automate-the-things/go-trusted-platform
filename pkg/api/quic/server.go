@@ -293,25 +293,6 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		slog.Int64("active_streams", s.activeStreams.Load()),
 	)
 
-	// Goroutine-level panic guard: write an error response before the stream
-	// closes so the client never sees a bare EOF from a panicking handler.
-	var panicResp *quicwire.Response
-	defer func() {
-		if r := recover(); r != nil {
-			s.totalErrors.Add(1)
-			s.logger.Errorf("QUIC stream handler panic: %v\n%s", r, debug.Stack())
-			panicResp = &quicwire.Response{
-				Status:  quicwire.StatusInternalError,
-				Payload: []byte(fmt.Sprintf("internal server error: %v", r)),
-			}
-			if werr := quicwire.WriteResponse(stream, panicResp); werr != nil {
-				slog.Debug("QUIC WriteResponse failed after panic recovery",
-					slog.Int64("stream_id", streamID),
-					slog.String("error", werr.Error()),
-				)
-			}
-		}
-	}()
 	defer func() {
 		// A request is one frame and nothing after it is read. Without
 		// CancelRead the client's later FIN stays unread, the stream never
@@ -323,6 +304,26 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 				slog.Int64("stream_id", streamID),
 				slog.String("error", cerr.Error()),
 			)
+		}
+	}()
+	// Goroutine-level panic guard: write an error response before the stream
+	// closes so the client never sees a bare EOF from a panicking handler.
+	// Deferred after the close above, so it runs first. The panic value goes
+	// to the log, not to the client.
+	defer func() {
+		if r := recover(); r != nil {
+			s.totalErrors.Add(1)
+			s.logger.Errorf("QUIC stream handler panic: %v\n%s", r, debug.Stack())
+			panicResp := &quicwire.Response{
+				Status:  quicwire.StatusInternalError,
+				Payload: []byte("internal server error"),
+			}
+			if werr := quicwire.WriteResponse(stream, panicResp); werr != nil {
+				slog.Debug("QUIC WriteResponse failed after panic recovery",
+					slog.Int64("stream_id", streamID),
+					slog.String("error", werr.Error()),
+				)
+			}
 		}
 	}()
 
