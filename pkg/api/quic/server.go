@@ -370,6 +370,8 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		}
 	}
 
+	resp = boundedResponse(resp)
+
 	respPayloadLen := 0
 	if resp != nil {
 		respPayloadLen = len(resp.Payload)
@@ -402,6 +404,20 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		slog.String("status", quicwire.StatusToString(resp.Status)),
 		slog.Int64("elapsed_us", elapsed.Microseconds()),
 	)
+}
+
+// boundedResponse returns resp, or a StatusResourceExhausted response in its
+// place when its payload is larger than a frame carries: WriteResponse writes
+// nothing of such a response, so the client would see the stream close with no
+// status.
+func boundedResponse(resp *quicwire.Response) *quicwire.Response {
+	if resp == nil || len(resp.Payload) <= int(quicwire.MaxPayloadSize) {
+		return resp
+	}
+	return &quicwire.Response{
+		Status:  quicwire.StatusResourceExhausted,
+		Payload: []byte(ErrResponseTooLarge{Size: len(resp.Payload)}.Error()),
+	}
 }
 
 // ctxErrString returns the context error string, or "nil" if the context has
