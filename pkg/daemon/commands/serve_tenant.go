@@ -84,14 +84,22 @@ func tenantManagerOverSDK(logger *logging.Logger, sdk quicbaassdk.Client, system
 	return mgr
 }
 
+// errPlatformTenantUnknown refuses a VRF allocator without the platform
+// tenant that keeps its records.
+var errPlatformTenantUnknown = errors.New("the platform tenant is not known, so VRF records cannot be kept")
+
 // tenantNetworkIdentity returns the VRF allocator of the configured network
 // plan, over records kept in the system tenant through sdk. With SDN off or
 // no environment configured there is no plan to number VRFs from, and it
-// returns a nil interface.
+// returns a nil interface. With a plan and no systemTenant it returns
+// errPlatformTenantUnknown: the records would have no tenant to be kept in.
 func tenantNetworkIdentity(sdk quicbaassdk.Client, systemTenant string, cfg *sdn.Config) (tenant.NetworkIdentity, error) {
 	plan, err := tenantNetworkPlan(cfg)
 	if err != nil || plan == nil {
 		return nil, err
+	}
+	if systemTenant == "" {
+		return nil, errPlatformTenantUnknown
 	}
 	store, err := vrf.NewStore(vrfKVClient{sdk: sdk, systemTenant: systemTenant})
 	if err != nil {
