@@ -1123,7 +1123,7 @@ func (server *WebServerV1) buildTLSConfig(ctx context.Context) (*tls.Config, err
 		if err != nil {
 			return nil, err
 		}
-		return requestOptionalClientCert(tlsConfig), nil
+		return requestOptionalClientCert(withTLS13Floor(tlsConfig)), nil
 	}
 	// ServerTLSConfig (not bare TLSConfig) makes the server intent explicit.
 	// Bare TLSConfig defaults IsServer:false and triggers "TLS: ServerName not
@@ -1134,7 +1134,22 @@ func (server *WebServerV1) buildTLSConfig(ctx context.Context) (*tls.Config, err
 	if err != nil {
 		return nil, err
 	}
-	return server.trustCallerAnchors(requestOptionalClientCert(tlsConfig)), nil
+	return server.trustCallerAnchors(requestOptionalClientCert(withTLS13Floor(tlsConfig))), nil
+}
+
+// withTLS13Floor returns a clone of the CA's configuration that refuses
+// anything below TLS 1.3. The CA picks its own floor, and this listener serves
+// the platform's own links (the image registry at /v2/ among them), so the
+// floor is set here and never taken from the CA. A stricter one is kept.
+func withTLS13Floor(tlsConfig *tls.Config) *tls.Config {
+	if tlsConfig == nil {
+		return nil
+	}
+	tlsConfig = tlsConfig.Clone()
+	if tlsConfig.MinVersion < tls.VersionTLS13 {
+		tlsConfig.MinVersion = tls.VersionTLS13
+	}
+	return tlsConfig
 }
 
 // trustCallerAnchors adds the attestation caller-admission anchors to the
@@ -1176,6 +1191,8 @@ func (server *WebServerV1) trustCallerAnchors(tlsConfig *tls.Config) *tls.Config
 	if tlsConfig.ClientAuth == tls.NoClientCert {
 		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
 	}
+	// A listener that checks client certificates resumes no session.
+	tlsConfig.SessionTicketsDisabled = true
 	return tlsConfig
 }
 
@@ -1200,14 +1217,26 @@ func (server *WebServerV1) trustCallerAnchors(tlsConfig *tls.Config) *tls.Config
 // verification, never from PeerCertificates. This mirrors gatewayd's own
 // front door (buildServerTLS, pkg/sdn/gateway/commands/assembly.go).
 //
-// With no ClientCAs there is nothing to verify against, so the config is
-// left alone and the cert-bound handlers fail closed on their own.
+// With no ClientCAs there is no CA of ours to verify against, so ClientAuth
+// is left as the CA set it, and with none set the cert-bound handlers fail
+// closed on their own.
+//
+// Session tickets are turned off whenever the resulting ClientAuth asks for
+// a certificate, with or without ClientCAs (crypto/tls verifies against the
+// system roots when the pool is nil), so every connection that offers a
+// certificate proves it in a full handshake.
 func requestOptionalClientCert(tlsConfig *tls.Config) *tls.Config {
-	if tlsConfig == nil || tlsConfig.ClientCAs == nil {
-		return tlsConfig
+	if tlsConfig == nil {
+		return nil
 	}
-	if tlsConfig.ClientAuth == tls.NoClientCert {
+	if tlsConfig.ClientCAs != nil && tlsConfig.ClientAuth == tls.NoClientCert {
 		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
+	}
+	// A listener that checks client certificates resumes no session: a
+	// resumed session would carry an earlier certificate without a new
+	// proof of its key.
+	if tlsConfig.ClientAuth != tls.NoClientCert {
+		tlsConfig.SessionTicketsDisabled = true
 	}
 	return tlsConfig
 }

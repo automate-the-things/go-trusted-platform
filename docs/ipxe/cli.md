@@ -1,6 +1,6 @@
 # iPXE Network Boot — CLI
 
-> **Status: NORMATIVE** · Scope: `cmd/pxeboot`, `platformctl iso test pxe` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `cmd/pxeboot`, `platformctl iso test pxe` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -58,20 +58,22 @@ short forms and no subcommands.
 | `--apk-mirror` | string | `""` | no | Install-time APK mirror base; empty uses `container.DefaultAPKMirror` (the public Alpine mirror) |
 | `--alpine-version` | string | `""` | no | Alpine version of the staged kernel/initramfs; empty uses `container.DefaultAlpineVersion` (`3.22.2`) |
 | `--data-dir` | string | `/data` | no | Directory served at `/data/`; `--media-dir` must be inside it |
-| `--media-dir` | string | `/data/media` | **yes** | The media sets served, one per subdirectory with a `media-set.yaml` (`container.MediaSet`): the netboot media build's `media/`, staged by the deployer. It must hold at least one set |
+| `--media-dir` | string | `/data/media` | no (the default satisfies the check; an empty value is refused) | The media sets served, one per subdirectory with a `media-set.yaml` (`container.MediaSet`): the netboot media build's `media/`, staged by the deployer. It must hold at least one set |
 | `--tftp-dir` | string | `""` | no | Raspberry Pi boot tree served over TFTP beside the iPXE firmware |
 | `--firmware-dir` | string | `""` | no | Directory the iPXE firmware is loaded from and cached into; empty is the user cache directory, else the system one |
-| `--firmware-override` | name=path | — | no | Serve a prebuilt firmware file in place of the upstream download; repeatable (the db-signed arm64 iPXE as `snponly-aarch64.efi`) |
+| `--firmware-override` | name=path | — | no | Serve a prebuilt firmware file in place of the upstream download; repeatable, and a malformed or repeated name is refused (the db-signed arm64 iPXE as `snponly-aarch64.efi`) |
 | `--dhcp-proxy` | bool | `false` | no | Proxy DHCP: boot options, no lease — the segment has its own DHCP server |
 | `--nbd-listen` | string | `""` | no | NBD-over-TLS export server address; empty is `--dhcp-server-ip`:10809 |
 | `--nbd-volume-dir` | string | `""` | no | One NBD root volume per `diskless-nbd` node; empty is `--data-dir`/nbd |
+| `--nbd-storage-class` | string | `""` | no | Storage class whose provider holds the NBD root volumes; empty is the volume config's default class, `general`: local files under `--nbd-volume-dir` |
 | `--nbd-volume-size` | int64 | `0` | with a `diskless-nbd` node | Bytes of a new NBD root volume, a multiple of 512 |
 | `--nbd-ca-file` | string | `""` | with a `diskless-nbd` node | Platform CA bundle that verifies NBD client IDevIDs |
 | `--nbd-cert` | string | `""` | with a `diskless-nbd` node | NBD server TLS certificate |
 | `--nbd-key` | string | `""` | with a `diskless-nbd` node | NBD server TLS private key |
 
-The `--nbd-*` flags are read only when the manifest has a `boot_model:
-diskless-nbd` entry; see [bootstrap engineering](../bootstrap/engineering.md#nbd-export-server-pkgbootstrapnbd).
+The `--nbd-*` flags exist in a `pxeboot` built with the `nbd` tag and are read
+only when the manifest has a `boot_model: diskless-nbd` entry; without the tag
+`pxeboot` refuses such a manifest at start. See [bootstrap engineering](../bootstrap/engineering.md#nbd-export-server-pkgbootstrapnbd).
 
 **Media sets.** Every installer pxeboot serves is a media set from a netboot
 media build (`platformctl diskimage netboot`, `make netboot-media`); nothing is
@@ -83,8 +85,8 @@ architecture's default. Every set carries a
 `payload.list` (`container.PayloadListName`): one line per file or tarball the
 installer lays under `/media/cdrom`, as `<sha256> <file|tar> <dest> <src>`.
 pxeboot verifies every source's digest when it starts and refuses a set whose
-list is missing, malformed, unverifiable or has no `platformd-bin/platformctl`. `/boot.ipxe` boots each architecture's default
-(`${buildarch}` dispatch); a node in the manifest boots the set its entry
+list is missing, malformed, unverifiable or has no `platformd-bin/platformctl`.
+`/boot.ipxe` boots each architecture's default (`${buildarch}` dispatch); a node in the manifest boots the set its entry
 names — or its architecture's default — through `/boot/device/<mac>.ipxe`
 with its role and hostname. A manifest entry naming a set that is not staged,
 or an architecture with no default, fails pxeboot at start.
@@ -105,7 +107,7 @@ pxeboot \
 
 **`--dhcp-gateway` and `--dhcp-dns` are checked before anything starts.**
 DHCPv4 options 3 and 6 carry IPv4 addresses only, so a value that is not one —
-a hostname, an IPv6 address, an empty entry such as `192.0.2.1,,1.1.1.1` or a
+a hostname, an IPv6 address, an empty entry such as `192.0.2.1,,192.0.2.2` or a
 trailing comma — is refused with a `FlagError` naming the flag and wrapping
 `ipxe.DHCPAddressError`, and pxeboot exits 1. Spaces around a DNS entry are
 dropped. With no `--dhcp-gateway` the offers and acks carry no router option,
@@ -113,7 +115,7 @@ which is how the bootstrap image's `BOOTSTRAP_NO_ROUTER=true` reaches the
 server ([bootstrap README](../../build/docker/bootstrap/README.md)).
 
 **Missing required flags produce one message naming all of them** —
-*"required flags not set: --manifest, --media-dir, …"* — then `flag.Usage()` and
+*"required flags not set: --manifest, --dhcp-server-ip, …"* — then `flag.Usage()` and
 exit 1. `validateRequiredFlags` collects them rather than failing on the first.
 
 **`--alpine-version` must match the staged kernel and initramfs.** The value
@@ -126,8 +128,10 @@ running.
 container, that means running as root or holding `CAP_NET_BIND_SERVICE`, plus
 `CAP_NET_RAW` if the deployment uses the raw-socket DHCP path.
 
-**Exit codes.** `0` on clean shutdown; `1` on a missing required flag, a server
-construction failure, or a server that exits with an error. `SIGINT` and
+**Exit codes.** `0` on clean shutdown; `1` on a missing required flag, an
+invalid `--dhcp-gateway` or `--dhcp-dns`, a server construction failure, or a
+server that exits with an error; `2` on a flag that does not parse, a malformed
+`--firmware-override` included. `SIGINT` and
 `SIGTERM` cancel the context and shut the services down; logging is JSON to
 stdout at info level, not configurable by flag.
 
@@ -189,7 +193,7 @@ sudo"*. Bridge and TAP creation cannot be done unprivileged.
 The isolated network it builds is `DefaultTestEnvConfig()`: bridge `pxe-br`,
 TAP `tap-pxe-client`, subnet `198.51.100.0/24`, server `198.51.100.1`, DHCP range
 `198.51.100.100`–`198.51.100.200`. Those are constants in `pkg/ipxe/testenv.go`, not
-flags — if they collide with something on your host, change the constants.
+flags: free the names and the subnet on the host before running the test.
 
 **A PXE server failure and a QEMU failure are reported together.**
 `PXEServerQEMUError` carries both causes and implements `Unwrap() []error`, so
@@ -202,18 +206,7 @@ is usually the consequence, not the cause.
 
 | Capability | Reach it with |
 |---|---|
-| Install-complete webhook | `POST` on the boot server ([api.md](api.md)) |
+| Install-complete webhook | `POST /api/v1/pxe/webhook/complete` on the platform's REST API, when the webhook is enabled ([api.md](api.md) §4) |
 | Stage a per-MAC hostname or `installer.yaml` | `PUT /config/mac/{mac}/{key}` on the boot server ([api.md](api.md) §3) |
-| Read an uploaded install log | `GET /installs/` in a browser, or the file under `<InstallsDir>` |
+| Read an uploaded install log | `GET /installs/` on the bootstrap container, or the file under `<InstallsDir>` |
 | Run a boot server outside the container | Embed `ipxe.NewServer` — [api.md](api.md) §2 |
-
----
-
-## 5. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines
-no `CommandDefinition` type** (grepped repo-wide, 2026-08-18), so the
-requirement is unmet repo-wide. It is additionally unclear whether `pxeboot` —
-a container entrypoint using Go's `flag` package rather than cobra — would be in
-scope for that suite at all.

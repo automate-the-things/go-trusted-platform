@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -89,9 +90,16 @@ func alwaysFailedPrecondition(string) codes.Code { return codes.FailedPreconditi
 func init() {
 	serviceParam := []pathParam{{placeholder: "{service}", field: "service", encode: encodeDaemonServiceName}}
 
+	// The list filter travels as the daemon's comma-separated types and
+	// statuses query parameters, which the daemon applies as gRPC does
+	// (docs/SPEC.md, #3463).
 	templatedRouteTable[platformv1.PlatformDaemon_ListServices_FullMethodName] = templatedRoute{
 		path:   daemonServicesBasePath,
 		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "types", field: "types", encode: encodeDaemonServiceTypesQuery},
+			{name: "statuses", field: "statuses", encode: encodeDaemonServiceStatusesQuery},
+		},
 	}
 	templatedRouteTable[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = templatedRoute{
 		path:       daemonServicesBasePath + "/{service}",
@@ -99,8 +107,6 @@ func init() {
 		pathParams: serviceParam,
 	}
 
-	// The daemon's list route takes no filter, so a request that asks for
-	// one is refused rather than silently widened.
 	restRequestEncoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = encodeDaemonListServices
 
 	restResponseDecoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = decodeDaemonListServices
@@ -128,11 +134,45 @@ func encodeDaemonListServices(body interface{}) (interface{}, error) {
 	if !ok {
 		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
 	}
-	if len(in.GetTypes()) > 0 || len(in.GetStatuses()) > 0 {
-		return nil, fmt.Errorf("%s: the daemon REST route takes no types or statuses filter",
-			platformv1.PlatformDaemon_ListServices_FullMethodName)
+	return in, nil
+}
+
+// encodeDaemonServiceTypesQuery renders a ListServicesRequest's types as
+// the daemon's comma-separated service names. A type with no daemon name
+// renders its number, which the daemon refuses as 400 (InvalidArgument)
+// rather than widening the list.
+func encodeDaemonServiceTypesQuery(v protoreflect.Value) string {
+	list := v.List()
+	names := make([]string, 0, list.Len())
+	for i := 0; i < list.Len(); i++ {
+		t := platformv1.ServiceType(list.Get(i).Enum())
+		name, ok := daemonServiceNames[t]
+		if !ok {
+			name = strconv.FormatInt(int64(t), 10)
+		}
+		names = append(names, name)
 	}
-	return body, nil
+	return strings.Join(names, ",")
+}
+
+// encodeDaemonServiceStatusesQuery renders a ListServicesRequest's statuses
+// as the daemon's comma-separated lower-case status names. A status with
+// no daemon name renders its number, which the daemon refuses as 400.
+func encodeDaemonServiceStatusesQuery(v protoreflect.Value) string {
+	list := v.List()
+	names := make([]string, 0, list.Len())
+	for i := 0; i < list.Len(); i++ {
+		st := platformv1.ServiceStatus(list.Get(i).Enum())
+		name := strconv.FormatInt(int64(st), 10)
+		for n, known := range daemonServiceStatuses {
+			if known == st {
+				name = n
+				break
+			}
+		}
+		names = append(names, name)
+	}
+	return strings.Join(names, ",")
 }
 
 // daemonServiceHealth derives a service's health from its status. It copies

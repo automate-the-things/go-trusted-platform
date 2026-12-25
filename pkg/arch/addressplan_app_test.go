@@ -35,8 +35,6 @@ var appFixtureExemptions = map[string]string{
 	"pkg/app/coverage_964_test.go": "an open pull request edits this file; a later slice of #2350 changes it",
 }
 
-// appFixtureFindings walks the test files directly in appFixtureDirs below
-// root and returns their private address findings, keyed by file.
 // numericPrivateAddressFindings returns one "name:line: addr" finding per RFC
 // 1918 address that the Go source data builds from four integer literals, which
 // privateAddressFindings cannot see: net.IPv4(a, b, c, d), a net.IP or [4]byte
@@ -154,6 +152,8 @@ func isByteArray(typ ast.Expr, sized bool) bool {
 	return elem == "byte" || elem == "uint8"
 }
 
+// appFixtureFindings walks the test files directly in appFixtureDirs below
+// root and returns their private address findings, keyed by file.
 func appFixtureFindings(t *testing.T, root string) map[string][]string {
 	t.Helper()
 	byFile := map[string][]string{}
@@ -265,4 +265,20 @@ func TestNumericPrivateAddressFindings(t *testing.T) {
 
 	_, err := numericPrivateAddressFindings("x_test.go", "not go")
 	require.Error(t, err)
+}
+
+// TestAppFixtureFindingsReportsNumericAddresses pins that the walk over the
+// fixture directories reports an address built from integer literals.
+func TestAppFixtureFindingsReportsNumericAddresses(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range appFixtureDirs {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0o755))
+	}
+	fixture := filepath.Join(root, "pkg", "app", "x_test.go")
+	require.NoError(t, os.WriteFile(fixture, []byte("package app\n\nvar _ = net.IPv4(10, 4, 6, 2)\n"), 0o600))
+
+	private := netip.AddrFrom4([4]byte{10, 4, 6, 2}).String()
+	require.Equal(t, map[string][]string{
+		"pkg/app/x_test.go": {"pkg/app/x_test.go:3: " + private},
+	}, appFixtureFindings(t, root))
 }

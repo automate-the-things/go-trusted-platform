@@ -85,7 +85,7 @@ func TestTunnelMatch_SetTunnelIDMasked(t *testing.T) {
 // TestTunnelMatch_SetTunSrc tests setting tunnel source IP
 func TestTunnelMatch_SetTunSrc(t *testing.T) {
 	tm := NewTunnelMatch()
-	src := netip.MustParseAddr("10.0.0.1")
+	src := netip.MustParseAddr("192.0.2.1")
 
 	result := tm.SetTunSrc(src)
 
@@ -101,7 +101,7 @@ func TestTunnelMatch_SetTunSrc(t *testing.T) {
 // TestTunnelMatch_SetTunDst tests setting tunnel destination IP
 func TestTunnelMatch_SetTunDst(t *testing.T) {
 	tm := NewTunnelMatch()
-	dst := netip.MustParseAddr("10.0.0.2")
+	dst := netip.MustParseAddr("192.0.2.2")
 
 	result := tm.SetTunDst(dst)
 
@@ -116,8 +116,8 @@ func TestTunnelMatch_SetTunDst(t *testing.T) {
 
 // TestTunnelMatch_Chaining tests fluent interface chaining
 func TestTunnelMatch_Chaining(t *testing.T) {
-	src := netip.MustParseAddr("10.0.0.1")
-	dst := netip.MustParseAddr("10.0.0.2")
+	src := netip.MustParseAddr("192.0.2.1")
+	dst := netip.MustParseAddr("192.0.2.2")
 	vni := uint64(1000)
 
 	tm := NewTunnelMatch().
@@ -211,7 +211,7 @@ func TestMatch_AddTunnelIDMasked(t *testing.T) {
 // TestMatch_AddTunIPv4Src tests adding tunnel source IPv4
 func TestMatch_AddTunIPv4Src(t *testing.T) {
 	m := NewMatch()
-	src := netip.MustParseAddr("192.168.1.100")
+	src := netip.MustParseAddr("198.51.100.100")
 
 	m.AddTunIPv4Src(src)
 
@@ -254,7 +254,7 @@ func TestMatch_AddTunIPv4Src_InvalidIP(t *testing.T) {
 // TestMatch_AddTunIPv4SrcMasked tests adding tunnel source with mask
 func TestMatch_AddTunIPv4SrcMasked(t *testing.T) {
 	m := NewMatch()
-	src := netip.MustParseAddr("192.168.1.0")
+	src := netip.MustParseAddr("198.51.100.0")
 	mask := netip.MustParseAddr("255.255.255.0")
 
 	m.AddTunIPv4SrcMasked(src, mask)
@@ -275,7 +275,7 @@ func TestMatch_AddTunIPv4SrcMasked(t *testing.T) {
 // TestMatch_AddTunIPv4SrcMasked_InvalidIP tests masked match with invalid IPs
 func TestMatch_AddTunIPv4SrcMasked_InvalidIP(t *testing.T) {
 	m := NewMatch()
-	src := netip.MustParseAddr("192.168.1.0")
+	src := netip.MustParseAddr("198.51.100.0")
 	mask := netip.MustParseAddr("::1") // IPv6 mask
 
 	m.AddTunIPv4SrcMasked(src, mask)
@@ -289,7 +289,7 @@ func TestMatch_AddTunIPv4SrcMasked_InvalidIP(t *testing.T) {
 // TestMatch_AddTunIPv4Dst tests adding tunnel destination IPv4
 func TestMatch_AddTunIPv4Dst(t *testing.T) {
 	m := NewMatch()
-	dst := netip.MustParseAddr("10.0.0.100")
+	dst := netip.MustParseAddr("192.0.2.100")
 
 	m.AddTunIPv4Dst(dst)
 
@@ -321,7 +321,7 @@ func TestMatch_AddTunIPv4Dst_InvalidIP(t *testing.T) {
 // TestMatch_AddTunIPv4DstMasked tests adding tunnel destination with mask
 func TestMatch_AddTunIPv4DstMasked(t *testing.T) {
 	m := NewMatch()
-	dst := netip.MustParseAddr("10.0.0.0")
+	dst := netip.MustParseAddr("198.18.0.0")
 	mask := netip.MustParseAddr("255.255.0.0")
 
 	m.AddTunIPv4DstMasked(dst, mask)
@@ -339,7 +339,7 @@ func TestMatch_AddTunIPv4DstMasked(t *testing.T) {
 // TestMatch_AddTunIPv4DstMasked_InvalidMask tests masked match with invalid mask
 func TestMatch_AddTunIPv4DstMasked_InvalidMask(t *testing.T) {
 	m := NewMatch()
-	dst := netip.MustParseAddr("10.0.0.0")
+	dst := netip.MustParseAddr("198.18.0.0")
 	mask := netip.MustParseAddr("fe80::1") // IPv6 mask
 
 	m.AddTunIPv4DstMasked(dst, mask)
@@ -426,7 +426,7 @@ func TestActionSetTunnelID_MarshalBinary(t *testing.T) {
 
 // TestActionSetTunDst_New tests creating a new ActionSetTunDst
 func TestActionSetTunDst_New(t *testing.T) {
-	dst := netip.MustParseAddr("10.0.0.100")
+	dst := netip.MustParseAddr("192.0.2.100")
 	action := NewActionSetTunDst(dst)
 
 	if action == nil {
@@ -439,7 +439,7 @@ func TestActionSetTunDst_New(t *testing.T) {
 
 // TestActionSetTunDst_Length tests the action length
 func TestActionSetTunDst_Length(t *testing.T) {
-	action := NewActionSetTunDst(netip.MustParseAddr("10.0.0.1"))
+	action := NewActionSetTunDst(netip.MustParseAddr("192.0.2.1"))
 
 	length := action.Length()
 	if length != 16 {
@@ -449,7 +449,7 @@ func TestActionSetTunDst_Length(t *testing.T) {
 
 // TestActionSetTunDst_MarshalBinary tests encoding the action
 func TestActionSetTunDst_MarshalBinary(t *testing.T) {
-	dst := netip.MustParseAddr("192.168.1.100")
+	dst := netip.MustParseAddr("198.51.100.100")
 	action := NewActionSetTunDst(dst)
 
 	data, err := action.MarshalBinary()
@@ -494,7 +494,7 @@ func TestActionSetTunDst_MarshalBinary_InvalidIP(t *testing.T) {
 
 // TestActionSetTunSrc_New tests creating a new ActionSetTunSrc
 func TestActionSetTunSrc_New(t *testing.T) {
-	src := netip.MustParseAddr("10.0.0.1")
+	src := netip.MustParseAddr("192.0.2.1")
 	action := NewActionSetTunSrc(src)
 
 	if action == nil {
@@ -507,7 +507,7 @@ func TestActionSetTunSrc_New(t *testing.T) {
 
 // TestActionSetTunSrc_Length tests the action length
 func TestActionSetTunSrc_Length(t *testing.T) {
-	action := NewActionSetTunSrc(netip.MustParseAddr("10.0.0.1"))
+	action := NewActionSetTunSrc(netip.MustParseAddr("192.0.2.1"))
 
 	length := action.Length()
 	if length != 16 {
@@ -517,7 +517,7 @@ func TestActionSetTunSrc_Length(t *testing.T) {
 
 // TestActionSetTunSrc_MarshalBinary tests encoding the action
 func TestActionSetTunSrc_MarshalBinary(t *testing.T) {
-	src := netip.MustParseAddr("172.16.0.1")
+	src := netip.MustParseAddr("203.0.113.1")
 	action := NewActionSetTunSrc(src)
 
 	data, err := action.MarshalBinary()
@@ -666,7 +666,7 @@ func TestFlowModBuilder_MatchTunnelIDMasked(t *testing.T) {
 
 // TestFlowModBuilder_MatchTunSrc tests matching tunnel source
 func TestFlowModBuilder_MatchTunSrc(t *testing.T) {
-	src := netip.MustParseAddr("10.0.0.1")
+	src := netip.MustParseAddr("192.0.2.1")
 	builder := NewFlowModBuilder(100).MatchTunSrc(src)
 	fm := builder.Build()
 
@@ -682,7 +682,7 @@ func TestFlowModBuilder_MatchTunSrc(t *testing.T) {
 
 // TestFlowModBuilder_MatchTunDst tests matching tunnel destination
 func TestFlowModBuilder_MatchTunDst(t *testing.T) {
-	dst := netip.MustParseAddr("10.0.0.2")
+	dst := netip.MustParseAddr("192.0.2.2")
 	builder := NewFlowModBuilder(100).MatchTunDst(dst)
 	fm := builder.Build()
 
@@ -698,7 +698,7 @@ func TestFlowModBuilder_MatchTunDst(t *testing.T) {
 
 // TestFlowModBuilder_MatchTunSrcMasked tests matching tunnel source with mask
 func TestFlowModBuilder_MatchTunSrcMasked(t *testing.T) {
-	src := netip.MustParseAddr("10.0.0.0")
+	src := netip.MustParseAddr("192.0.2.0")
 	mask := netip.MustParseAddr("255.255.255.0")
 	builder := NewFlowModBuilder(100).MatchTunSrcMasked(src, mask)
 	fm := builder.Build()
@@ -715,7 +715,7 @@ func TestFlowModBuilder_MatchTunSrcMasked(t *testing.T) {
 
 // TestFlowModBuilder_MatchTunDstMasked tests matching tunnel destination with mask
 func TestFlowModBuilder_MatchTunDstMasked(t *testing.T) {
-	dst := netip.MustParseAddr("172.16.0.0")
+	dst := netip.MustParseAddr("198.19.0.0")
 	mask := netip.MustParseAddr("255.255.0.0")
 	builder := NewFlowModBuilder(100).MatchTunDstMasked(dst, mask)
 	fm := builder.Build()
@@ -774,7 +774,7 @@ func TestFlowModBuilder_MatchVLANVid(t *testing.T) {
 
 // TestFlowModBuilder_MatchIPv4Src tests matching IPv4 source
 func TestFlowModBuilder_MatchIPv4Src(t *testing.T) {
-	src := netip.MustParseAddr("192.168.1.1")
+	src := netip.MustParseAddr("198.51.100.1")
 	builder := NewFlowModBuilder(100).MatchIPv4Src(src)
 	fm := builder.Build()
 
@@ -797,7 +797,7 @@ func TestFlowModBuilder_MatchIPv4Src_NonIPv4(t *testing.T) {
 
 // TestFlowModBuilder_MatchIPv4Dst tests matching IPv4 destination
 func TestFlowModBuilder_MatchIPv4Dst(t *testing.T) {
-	dst := netip.MustParseAddr("10.0.0.1")
+	dst := netip.MustParseAddr("192.0.2.1")
 	builder := NewFlowModBuilder(100).MatchIPv4Dst(dst)
 	fm := builder.Build()
 
@@ -846,7 +846,7 @@ func TestFlowModBuilder_ActionSetTunnelID(t *testing.T) {
 
 // TestFlowModBuilder_ActionSetTunDst tests adding set tunnel destination action
 func TestFlowModBuilder_ActionSetTunDst(t *testing.T) {
-	dst := netip.MustParseAddr("10.0.0.100")
+	dst := netip.MustParseAddr("192.0.2.100")
 	builder := NewFlowModBuilder(100).ActionSetTunDst(dst)
 	fm := builder.Build()
 
@@ -873,7 +873,7 @@ func TestFlowModBuilder_ActionSetTunDst(t *testing.T) {
 
 // TestFlowModBuilder_ActionSetTunSrc tests adding set tunnel source action
 func TestFlowModBuilder_ActionSetTunSrc(t *testing.T) {
-	src := netip.MustParseAddr("10.0.0.1")
+	src := netip.MustParseAddr("192.0.2.1")
 	builder := NewFlowModBuilder(100).ActionSetTunSrc(src)
 	fm := builder.Build()
 
@@ -1008,7 +1008,7 @@ func TestFlowModBuilder_GotoTable(t *testing.T) {
 // TestFlowModBuilder_ComplexFlow tests building a complex flow
 func TestFlowModBuilder_ComplexFlow(t *testing.T) {
 	// Build a VXLAN decap flow
-	remoteVTEP := netip.MustParseAddr("10.0.0.100")
+	remoteVTEP := netip.MustParseAddr("192.0.2.100")
 	vni := uint64(1000100)
 
 	builder := NewFlowModBuilder(100).
@@ -1043,8 +1043,8 @@ func TestFlowModBuilder_ComplexFlow(t *testing.T) {
 
 // TestFlowModBuilder_VXLANEncap tests building a VXLAN encap flow
 func TestFlowModBuilder_VXLANEncap(t *testing.T) {
-	remoteVTEP := netip.MustParseAddr("10.0.0.200")
-	localVTEP := netip.MustParseAddr("10.0.0.1")
+	remoteVTEP := netip.MustParseAddr("192.0.2.200")
+	localVTEP := netip.MustParseAddr("192.0.2.1")
 	vni := uint64(1000100)
 	remoteMac := []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
 
@@ -1144,7 +1144,7 @@ func TestEncodeTunnelIDOXM_WithMask(t *testing.T) {
 
 // TestEncodeTunnelIPv4OXM tests OXM encoding for tunnel IPv4
 func TestEncodeTunnelIPv4OXM(t *testing.T) {
-	ip := netip.MustParseAddr("192.168.1.100")
+	ip := netip.MustParseAddr("198.51.100.100")
 
 	data := encodeTunnelIPv4OXM(NXMFieldTunIPv4Dst, ip, nil)
 
@@ -1167,7 +1167,7 @@ func TestEncodeTunnelIPv4OXM(t *testing.T) {
 
 // TestEncodeTunnelIPv4OXM_WithMask tests OXM encoding for tunnel IPv4 with mask
 func TestEncodeTunnelIPv4OXM_WithMask(t *testing.T) {
-	ip := netip.MustParseAddr("192.168.1.0")
+	ip := netip.MustParseAddr("198.51.100.0")
 	mask := netip.MustParseAddr("255.255.255.0")
 
 	data := encodeTunnelIPv4OXM(NXMFieldTunIPv4Src, ip, &mask)
@@ -1255,7 +1255,7 @@ func TestDecodeTunnelIDOXM_MaskTooShort(t *testing.T) {
 
 // TestDecodeTunnelIPv4OXM tests OXM decoding for tunnel IPv4
 func TestDecodeTunnelIPv4OXM(t *testing.T) {
-	ip := netip.MustParseAddr("10.0.0.100")
+	ip := netip.MustParseAddr("192.0.2.100")
 	data := encodeTunnelIPv4OXM(NXMFieldTunIPv4Dst, ip, nil)
 
 	decodedIP, decodedMask, err := decodeTunnelIPv4OXM(data)
@@ -1273,7 +1273,7 @@ func TestDecodeTunnelIPv4OXM(t *testing.T) {
 
 // TestDecodeTunnelIPv4OXM_WithMask tests decoding with mask
 func TestDecodeTunnelIPv4OXM_WithMask(t *testing.T) {
-	ip := netip.MustParseAddr("192.168.0.0")
+	ip := netip.MustParseAddr("198.18.0.0")
 	mask := netip.MustParseAddr("255.255.0.0")
 	data := encodeTunnelIPv4OXM(NXMFieldTunIPv4Src, ip, &mask)
 
@@ -1320,7 +1320,7 @@ func TestDecodeTunnelIPv4OXM_MaskTooShort(t *testing.T) {
 func TestFlowModBuilder_MultipleActions(t *testing.T) {
 	builder := NewFlowModBuilder(100).
 		ActionSetTunnelID(1000).
-		ActionSetTunDst(netip.MustParseAddr("10.0.0.1")).
+		ActionSetTunDst(netip.MustParseAddr("192.0.2.1")).
 		ActionOutput(1)
 
 	fm := builder.Build()
@@ -1404,8 +1404,8 @@ func TestFlowModBuilder_NoActions(t *testing.T) {
 func TestMatch_MultipleTunnelFields(t *testing.T) {
 	m := NewMatch()
 	vni := uint64(1000)
-	src := netip.MustParseAddr("10.0.0.1")
-	dst := netip.MustParseAddr("10.0.0.2")
+	src := netip.MustParseAddr("192.0.2.1")
+	dst := netip.MustParseAddr("192.0.2.2")
 
 	m.AddTunnelID(vni)
 	m.AddTunIPv4Src(src)
@@ -1427,7 +1427,7 @@ func TestMatch_MultipleTunnelFields(t *testing.T) {
 func TestFlowMod_MarshalBinaryWithTunnel(t *testing.T) {
 	fm := NewFlowModBuilder(100).
 		MatchTunnelID(1000100).
-		MatchTunSrc(netip.MustParseAddr("10.0.0.1")).
+		MatchTunSrc(netip.MustParseAddr("192.0.2.1")).
 		ActionSetTunnelID(2000200).
 		ActionOutput(1).
 		Build()
@@ -1485,8 +1485,8 @@ func BenchmarkDecodeTunnelIDOXM(b *testing.B) {
 
 // BenchmarkFlowModBuilder benchmarks building a flow mod
 func BenchmarkFlowModBuilder(b *testing.B) {
-	src := netip.MustParseAddr("10.0.0.1")
-	dst := netip.MustParseAddr("10.0.0.2")
+	src := netip.MustParseAddr("192.0.2.1")
+	dst := netip.MustParseAddr("192.0.2.2")
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

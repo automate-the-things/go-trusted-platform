@@ -145,8 +145,24 @@ type HostManifest struct {
 	Metadata map[string]string
 }
 
-// Validate validates the HostManifest fields.
+// CheckVersion reports whether this build reads the format version m
+// carries: it returns ErrUnsupportedManifestVersion, naming the version
+// found, for any Version other than HostManifestVersion. Every reader of a
+// stored manifest calls it before using one.
+func (m *HostManifest) CheckVersion() error {
+	if m.Version != HostManifestVersion {
+		return ErrUnsupportedManifestVersion{Found: m.Version, Want: HostManifestVersion}
+	}
+	return nil
+}
+
+// Validate validates the HostManifest fields. A manifest of a format
+// version this build does not read is ErrUnsupportedManifestVersion before
+// any field is looked at.
 func (m *HostManifest) Validate() error {
+	if err := m.CheckVersion(); err != nil {
+		return err
+	}
 	if m.ID == "" {
 		return ErrInvalidManifest{Field: "ID", Reason: "manifest ID cannot be empty"}
 	}

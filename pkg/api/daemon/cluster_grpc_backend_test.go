@@ -117,10 +117,10 @@ func TestRegisteredClusterGRPCService_AnswersWithServicerResults(t *testing.T) {
 			assert.Equal(t, uint32(3), boot.GetCluster().GetTotalNodes())
 			assert.Equal(t, "1", boot.GetNode().GetId())
 
-			join, err := client.Join(ctx, &platformv1.JoinClusterRequest{NodeName: "node-1", SeedAddresses: []string{"10.0.0.2:7001"}})
+			join, err := client.Join(ctx, &platformv1.JoinClusterRequest{NodeName: "node-1", SeedAddresses: []string{"198.18.0.2:7001"}})
 			require.NoError(t, err)
 			assert.Equal(t, "1", join.GetCluster().GetLeaderId())
-			assert.Equal(t, []string{"10.0.0.2:7001"}, fake.joinAddresses)
+			assert.Equal(t, []string{"198.18.0.2:7001"}, fake.joinAddresses)
 
 			leave, err := client.Leave(ctx, &platformv1.LeaveClusterRequest{})
 			require.NoError(t, err)
@@ -129,7 +129,7 @@ func TestRegisteredClusterGRPCService_AnswersWithServicerResults(t *testing.T) {
 			st, err := client.GetStatus(ctx, &platformv1.GetClusterStatusRequest{IncludeNodes: true})
 			require.NoError(t, err)
 			assert.Equal(t, platformv1.ClusterState_CLUSTER_STATE_HEALTHY, st.GetCluster().GetState())
-			assert.Equal(t, "10.0.0.1:7001", st.GetCluster().GetLeaderAddress())
+			assert.Equal(t, "198.18.0.1:7001", st.GetCluster().GetLeaderAddress())
 			assert.Len(t, st.GetNodes(), 2)
 
 			list, err := client.ListNodes(ctx, &platformv1.ListClusterNodesRequest{})
@@ -161,7 +161,7 @@ func TestRegisteredClusterGRPCService_UnavailableWithoutServicer(t *testing.T) {
 					return err
 				},
 				"Join": func() error {
-					_, err := client.Join(ctx, &platformv1.JoinClusterRequest{NodeName: "node-1", SeedAddresses: []string{"10.0.0.2:7001"}})
+					_, err := client.Join(ctx, &platformv1.JoinClusterRequest{NodeName: "node-1", SeedAddresses: []string{"198.18.0.2:7001"}})
 					return err
 				},
 				"Leave": func() error {
@@ -333,9 +333,9 @@ func TestClusterGRPCBackend_Join(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeClusterServicer{statusInfo: stockStatus(), nodeID: 2}
 
-	resp, err := newTestClusterBackend(fake).Join(ctx, &grpcapi.ClusterJoinRequest{NodeName: "node-2", SeedAddresses: []string{"10.0.0.1:7001"}})
+	resp, err := newTestClusterBackend(fake).Join(ctx, &grpcapi.ClusterJoinRequest{NodeName: "node-2", SeedAddresses: []string{"198.18.0.1:7001"}})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"10.0.0.1:7001"}, fake.joinAddresses)
+	assert.Equal(t, []string{"198.18.0.1:7001"}, fake.joinAddresses)
 	assert.Equal(t, "2", resp.Node.ID)
 	assert.Equal(t, grpcapi.NodeRoleFollower, resp.Node.Role)
 
@@ -434,9 +434,9 @@ func TestClusterGRPCBackend_GetStatus(t *testing.T) {
 		resp, err := newTestClusterBackend(fake).GetStatus(ctx, &grpcapi.ClusterGetStatusRequest{IncludeNodes: true})
 		require.NoError(t, err)
 		require.Len(t, resp.Nodes, 2)
-		assert.Equal(t, "10.0.0.2", resp.LocalNode.Address)
+		assert.Equal(t, "198.18.0.2", resp.LocalNode.Address)
 		assert.Equal(t, grpcapi.NodeStateActive, resp.LocalNode.State)
-		assert.Equal(t, "10.0.0.1:7001", resp.Cluster.LeaderAddress)
+		assert.Equal(t, "198.18.0.1:7001", resp.Cluster.LeaderAddress)
 	})
 
 	t.Run("nil nodes", func(t *testing.T) {
@@ -541,7 +541,7 @@ func threeNodes() *ClusterNodesInfo {
 	nodes := stockNodes()
 	nodes.Nodes = append(nodes.Nodes, ClusterNodeInfo{
 		ID:       3,
-		Address:  "10.0.0.0:7001",
+		Address:  "198.18.0.0:7001",
 		State:    "suspect",
 		Metadata: map[string]string{"zone": "b"},
 	})
@@ -623,9 +623,9 @@ func TestClusterInfoToGRPC(t *testing.T) {
 	st := stockStatus()
 	st.State = "degraded"
 	st.ErrorMessage = "insufficient healthy nodes"
-	info := clusterInfoToGRPC("alpha", st, &ClusterNodeInfo{Address: "10.0.0.1:7001"})
+	info := clusterInfoToGRPC("alpha", st, &ClusterNodeInfo{Address: "198.18.0.1:7001"})
 	assert.Equal(t, grpcapi.ClusterStateDegraded, info.State)
-	assert.Equal(t, "10.0.0.1:7001", info.LeaderAddress)
+	assert.Equal(t, "198.18.0.1:7001", info.LeaderAddress)
 	assert.Equal(t, st.StartedAt.Unix(), info.CreatedAt)
 	assert.Equal(t, map[string]string{"error_message": "insufficient healthy nodes"}, info.Metadata)
 
@@ -641,7 +641,7 @@ func TestClusterInfoToGRPC(t *testing.T) {
 func TestClusterNodeToGRPC(t *testing.T) {
 	node := clusterNodeToGRPC(stockNodes().Nodes[0])
 	assert.Equal(t, "1", node.ID)
-	assert.Equal(t, "10.0.0.1", node.Address)
+	assert.Equal(t, "198.18.0.1", node.Address)
 	assert.Equal(t, uint32(7001), node.Port)
 	assert.Equal(t, grpcapi.NodeRoleLeader, node.Role)
 	assert.Equal(t, grpcapi.HealthStatusHealthy, node.Health)
@@ -661,11 +661,11 @@ func TestSplitClusterAddress(t *testing.T) {
 		wantHost string
 		wantPort uint32
 	}{
-		{"10.0.0.1:7001", "10.0.0.1", 7001},
-		{"[fd00::1]:7001", "fd00::1", 7001},
-		{"10.0.0.1", "10.0.0.1", 0},
-		{"10.0.0.1:http", "10.0.0.1:http", 0},
-		{"10.0.0.1:70000", "10.0.0.1:70000", 0},
+		{"198.18.0.1:7001", "198.18.0.1", 7001},
+		{"[2001:db8::1]:7001", "2001:db8::1", 7001},
+		{"198.18.0.1", "198.18.0.1", 0},
+		{"198.18.0.1:http", "198.18.0.1:http", 0},
+		{"198.18.0.1:70000", "198.18.0.1:70000", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.address, func(t *testing.T) {

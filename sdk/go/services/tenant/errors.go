@@ -163,6 +163,17 @@ func (e *ErrSyncTenantsFailed) Error() string {
 
 func (e *ErrSyncTenantsFailed) Unwrap() error { return e.Cause }
 
+// syncIncompleteError is the server's message for a sync it answered without
+// success.
+type syncIncompleteError string
+
+func (e syncIncompleteError) Error() string {
+	if e == "" {
+		return "the server did not report success"
+	}
+	return string(e)
+}
+
 // DEK Errors
 
 type ErrRotateDEKFailed struct {
