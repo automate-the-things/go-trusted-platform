@@ -1367,6 +1367,47 @@ func TestCIQueueJobsRunOutsideAnOrdinaryPullRequest(t *testing.T) {
 	require.Equal(t, []string{unitJobID}, pull)
 }
 
+// makeTestRe matches a `make test` command, not a target such as test-race;
+// its group is the rest of the line, the command's arguments.
+var makeTestRe = regexp.MustCompile(`\bmake test(?:$|[^\w-])(.*)`)
+
+// goTestPkgsRe matches a GO_TEST_PKGS argument that is not empty.
+var goTestPkgsRe = regexp.MustCompile(`GO_TEST_PKGS=\\?"?[^\s"\\]`)
+
+// plainMakeTests returns the commands of run that run `make test` without
+// GO_TEST_PKGS.
+func plainMakeTests(run string) []string {
+	var plain []string
+	for _, line := range strings.Split(run, "\n") {
+		if m := makeTestRe.FindStringSubmatch(line); len(m) == 2 && !goTestPkgsRe.MatchString(m[1]) {
+			plain = append(plain, strings.TrimSpace(line))
+		}
+	}
+	return plain
+}
+
+// TestCIUnitJobTestsTheRootModuleOnly holds every `make test` of the unit job
+// to GO_TEST_PKGS (#3857). The plain target also tests the nested kubernetes
+// module, whose dependencies the job's read-only module cache does not hold.
+func TestCIUnitJobTestsTheRootModuleOnly(t *testing.T) {
+	require.NotEmpty(t, plainMakeTests("image make test"))
+	require.NotEmpty(t, plainMakeTests(`image "make test"`))
+	require.NotEmpty(t, plainMakeTests("make test GO_TEST_PKGS="))
+	require.Empty(t, plainMakeTests("make test-race SHARD=0"))
+
+	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
+	idx := slices.IndexFunc(wf.Jobs, func(j ciJob) bool { return j.ID == unitJobID })
+	require.GreaterOrEqual(t, idx, 0, "ci.yml has no %s job", unitJobID)
+	runs := 0
+	for _, step := range wf.Jobs[idx].Steps {
+		if makeTestRe.MatchString(step.Run) {
+			runs++
+		}
+		require.Empty(t, plainMakeTests(step.Run), "%s: `make test` without GO_TEST_PKGS", unitJobID)
+	}
+	require.Equal(t, 2, runs, "the %s job tests every package in one step and the selection in another", unitJobID)
+}
+
 // TestCIGateScriptHoldsTheQueueAndPullTiers runs ci.yml's gate script over the
 // queue and pull tiers (#3857): a queue job's skip passes only on a pull
 // request without ci:full, and the unit job's only off a pull request or on a

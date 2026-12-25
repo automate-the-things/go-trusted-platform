@@ -714,15 +714,19 @@ on the next push.
 `unit` tests the changed packages, the packages that depend on them and the
 packages whose tests import them, as `scripts/ci-affected.py` selects them. A
 change it cannot place, such as one to `go.mod`, the `Makefile` or `.github/`,
-selects every package. To test selected packages the same way:
+selects every package of the root module (`GO_TEST_PKGS=./...`). To test
+selected packages the same way:
 
 ```bash
 make test GO_TEST_PKGS="./pkg/dns/... ./pkg/arch"
 ```
 
 A package outside the unit suite is left out, and a package that does not exist
-fails the target. The passes with other build tags (`test-noopa` and the like)
-run only without `GO_TEST_PKGS`.
+fails the target. The passes with other build tags (`test-noopa`,
+`test-nokubernetes`, `test-nonbd`) and the tests of the nested `kubernetes/`
+module (`test-kube-reader`) run only without `GO_TEST_PKGS`, so `unit` leaves
+them out. Shard 0 of `fips` runs all four, and shard 0 of `race` runs
+`test-noopa` too.
 
 `CI Gate` (the `ci-gate` job) is the one required check. It reads the results of
 the jobs above and passes a skipped job only when the tier allows the skip or a
