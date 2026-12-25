@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Feature: [README](README.md). Design: [architecture](../kubernetes/architecture.md#64-full-kubernetes). Plan: [#2971](../plans/2971.md).
+Feature: [node images](architecture.md). Design: [architecture](../kubernetes/architecture.md#64-full-kubernetes). Plan: [#2971](../plans/2971.md).
 
 ## The recipes
 
