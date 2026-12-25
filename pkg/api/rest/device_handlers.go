@@ -286,8 +286,8 @@ type DeviceStateResponse struct {
 	DeviceID      uint64    `json:"device_id"`
 	Serial        string    `json:"serial"`
 	State         string    `json:"state"`
-	LastAttested  time.Time `json:"last_attested,omitempty"`
-	LastHeartbeat time.Time `json:"last_heartbeat,omitempty"`
+	LastAttested  time.Time `json:"last_attested,omitzero"`
+	LastHeartbeat time.Time `json:"last_heartbeat,omitzero"`
 	Timestamp     time.Time `json:"timestamp"`
 }
 
