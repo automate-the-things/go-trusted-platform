@@ -829,21 +829,49 @@ Example:
 			App.RunBootstrapRegistration()
 		}
 
-		webservicesEnabled := App != nil && len(App.WebServices) > 0
-
-		logger.Info("Webservice mode check",
-			"app_not_nil", App != nil,
-			"webservices_count", len(App.WebServices),
-			"webservices_enabled", webservicesEnabled)
-
-		if webservicesEnabled {
-			logger.Info("Starting webservices mode")
-			return runWithWebservices(cmd, ctx, sigChan, logger, jsonlQuerier)
-		} else {
-			logger.Info("Starting daemon-only mode", "app_err", appErr)
-			return runDaemonOnly(cmd, ctx, sigChan, logger, appErr)
-		}
+		return serveAndCloseApp(cmd, ctx, sigChan, logger, jsonlQuerier, appErr)
 	},
+}
+
+// appCloseTimeout bounds the close of the initialized app when serve ends, so
+// a datastore that does not finish its work cannot hold the process forever.
+const appCloseTimeout = 30 * time.Second
+
+// serveAndCloseApp runs the platform in the mode the configuration selects and
+// closes the app once that mode has returned, on a stop and on a failed
+// startup alike. The close comes last because everything the run function
+// stops still uses the datastores: it stops the device heartbeat and shuts the
+// embedded datastore down, which lets its running jobs finish. A failed close
+// is logged and does not replace the result of the run.
+func serveAndCloseApp(cmd *cobra.Command, ctx context.Context, sigChan chan os.Signal, logger *logging.Logger, jsonlQuerier *jsonfile.Querier, appErr error) error {
+	if App != nil {
+		initialized := App
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appCloseTimeout)
+			defer cancel()
+			if err := initialized.Close(closeCtx); err != nil {
+				logger.Error(err, "Failed to close the application")
+			}
+		}()
+	}
+
+	webservicesCount := 0
+	if App != nil {
+		webservicesCount = len(App.WebServices)
+	}
+	webservicesEnabled := webservicesCount > 0
+
+	logger.Info("Webservice mode check",
+		"app_not_nil", App != nil,
+		"webservices_count", webservicesCount,
+		"webservices_enabled", webservicesEnabled)
+
+	if webservicesEnabled {
+		logger.Info("Starting webservices mode")
+		return runWithWebservices(cmd, ctx, sigChan, logger, jsonlQuerier)
+	}
+	logger.Info("Starting daemon-only mode", "app_err", appErr)
+	return runDaemonOnly(cmd, ctx, sigChan, logger, appErr)
 }
 
 // runWithWebservices starts the platform with full webservice support
