@@ -109,6 +109,11 @@ type Server struct {
 	// OAuth 2.1 metadata handler
 	oauthMetadata *OAuthMetadataHandler
 
+	// lifecycleMu is held by Start and by Stop from beginning to end, so one
+	// never meets the other's half-made shutdown channel, listener or wait
+	// group.
+	lifecycleMu sync.Mutex
+
 	// Runtime state
 	running  atomic.Bool
 	shutdown chan struct{}
@@ -191,6 +196,9 @@ func (s *Server) GetOAuthMetadataHandler() *OAuthMetadataHandler {
 
 // Start starts the MCP server with the configured transport.
 func (s *Server) Start() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	if s.running.Swap(true) {
 		return &mcpwire.MessageError{Msg: "server already running"}
 	}
@@ -214,6 +222,9 @@ func (s *Server) Start() error {
 
 // Stop gracefully shuts down the MCP server.
 func (s *Server) Stop() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	if !s.running.Swap(false) {
 		return &mcpwire.MessageError{Msg: "server not running"}
 	}
