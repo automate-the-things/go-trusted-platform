@@ -315,3 +315,55 @@ func TestIPMIPaths_GetSensorsSkipsUnusableRecords(t *testing.T) {
 		}
 	})
 }
+
+// A BMC that offers an already read record as the next one must fail the
+// read, as the SEL walk does. The walk holds the client's operation lock, so
+// looping would block every later call to this BMC.
+func TestIPMIPaths_GetSensorsRepeatedSDRRecordIsAnError(t *testing.T) {
+	const loopGuard = 10
+	tests := []struct {
+		name      string
+		chain     map[uint16]sdrEntry
+		wantReads int
+	}{
+		{
+			name: "record names itself",
+			chain: map[uint16]sdrEntry{
+				0x0000: {next: 0x0000, record: fullSDR(0x0000, 0x10, 1, 1, "CPU Temp")},
+			},
+			wantReads: 1,
+		},
+		{
+			name: "two records name each other",
+			chain: map[uint16]sdrEntry{
+				0x0000: {next: 0x0002, record: fullSDR(0x0001, 0x10, 1, 1, "CPU Temp")},
+				0x0002: {next: 0x0003, record: fullSDR(0x0002, 0x11, 1, 1, "PCH Temp")},
+				0x0003: {next: 0x0002, record: fullSDR(0x0003, 0x12, 1, 1, "VRM Temp")},
+			},
+			wantReads: 3,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := sdrSession(tt.chain, map[byte][]byte{0x10: {0x2A, 0xC0, 0x00}})
+			key := ipmiKey(netFnStorage, cmdGetSDR)
+			answer := fake.handlers[key]
+			reads := 0
+			fake.handlers[key] = func(data []byte) ([]byte, error) {
+				if reads++; reads > loopGuard {
+					return nil, errIPMIPathsTransport
+				}
+				return answer(data)
+			}
+
+			_, err := oemTestClient(fake).GetSensors(context.Background())
+			var stalled errSDRWalkStalled
+			if !errors.As(err, &stalled) {
+				t.Fatalf("GetSensors error = %v, want errSDRWalkStalled", err)
+			}
+			if reads != tt.wantReads {
+				t.Errorf("read %d records, want the walk to stop at the first repeat after %d", reads, tt.wantReads)
+			}
+		})
+	}
+}
