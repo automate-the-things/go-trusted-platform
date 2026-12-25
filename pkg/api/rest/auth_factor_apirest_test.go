@@ -774,6 +774,54 @@ func TestAuthFactorAPIRest_IssueCertFollowsEveryRolePage(t *testing.T) {
 	})
 }
 
+// fixedAuthFactorDirectory answers every lookup with the same user and role
+// page, either of which may be nil.
+type fixedAuthFactorDirectory struct {
+	user *sdkiam.User
+	page *sdkiam.ListRolesResponse
+}
+
+func (d fixedAuthFactorDirectory) GetUser(context.Context, string, string) (*sdkiam.User, error) {
+	return d.user, nil
+}
+
+func (d fixedAuthFactorDirectory) ListRoles(context.Context, string, *sdkiam.ListRolesRequest) (*sdkiam.ListRolesResponse, error) {
+	return d.page, nil
+}
+
+// A directory answer that is empty or contradicts itself refuses enrolment
+// for another user although the PEP would grant it.
+func TestAuthFactorAPIRest_IssueCertMalformedDirectoryAnswerRefused(t *testing.T) {
+	bob := &sdkiam.User{ID: "bob", TenantID: "t1"}
+	complete := &sdkiam.ListRolesResponse{Roles: []sdkiam.Role{{ID: "r-admin", Name: "admin", IsSystem: true}}}
+	more := &sdkiam.ListRolesResponse{Roles: complete.Roles}
+	more.Pagination.HasMore = true
+	cases := []struct {
+		name string
+		dir  fixedAuthFactorDirectory
+		want int
+	}{
+		{"a complete answer", fixedAuthFactorDirectory{user: bob, page: complete}, http.StatusCreated},
+		{"no user and no error", fixedAuthFactorDirectory{page: complete}, http.StatusForbidden},
+		{"no role page and no error", fixedAuthFactorDirectory{user: bob}, http.StatusForbidden},
+		{"more pages with no token", fixedAuthFactorDirectory{user: bob, page: more}, http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := asCaller(newHandlerWithCA(newAuthTestCA(t)), &stubAuthFactorPEP{allowed: true},
+				AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"admin"}})
+			h.SetDirectory(tc.dir)
+			assert.Equal(t, tc.want, issueCertFor(t, h, "bob", generateAuthTestCSRPEM(t, "bob")).Code)
+		})
+	}
+}
+
+// A certificate request block whose content is not a request is refused.
+func TestAuthFactorAPIRest_CheckCSRSubjectMalformedRequest(t *testing.T) {
+	var invalid ErrInvalidCSRPEM
+	require.ErrorAs(t, checkCSRSubject([]byte("not DER"), "alice", "t1"), &invalid)
+}
+
 func TestAuthFactorAPIRest_NewWiresCA(t *testing.T) {
 	// Only the wiring is under test; no CA method is called.
 	var ca quicbaasca.CACertificateAuthority = struct {

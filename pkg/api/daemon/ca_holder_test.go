@@ -294,6 +294,9 @@ func TestAuthFactorDirectory_EmbeddedRoleLookup(t *testing.T) {
 		failing := authFactorDirectory(&tenantDirectory{}, failingRoleStore{err: errors.New("no store")}).(restapi.AuthFactorRoleFinder)
 		_, err = failing.FindRoles(context.Background(), "t1", "ops")
 		require.Error(t, err)
+		missing := authFactorDirectory(&tenantDirectory{}, staticRoleStore{}).(restapi.AuthFactorRoleFinder)
+		_, err = missing.FindRoles(context.Background(), "t1", "ops")
+		require.ErrorContains(t, err, "identity store is not available")
 	})
 	t.Run("a custom role named admin past the first 100 is refused through the route", func(t *testing.T) {
 		config := DefaultConfig()
