@@ -490,6 +490,7 @@ func TestErrorsImplementErrorInterface(t *testing.T) {
 		ErrQuoteGenerationFailed{Reason: "test"},
 		ErrQuoteVerificationFailed{Reason: "test"},
 		ErrInvalidVMIdentity{Reason: "test"},
+		ErrVMIdentityUnverified{VMID: "vm-123", Reason: "test"},
 		ErrEKCertificateInvalid{Reason: "test"},
 		ErrPCRMismatch{PCRIndex: 0},
 		ErrNonceMismatch{},

@@ -140,6 +140,29 @@ func createTestQuote(privKey *rsa.PrivateKey, nonce []byte, pcrs []PCRValue) *VM
 	}
 }
 
+// enrolled returns a lookup that knows one VM and its EK and AIK.
+func enrolled(t *testing.T, vmID string, ek, aik func() (*rsa.PrivateKey, error)) VMEnrollmentLookup {
+	t.Helper()
+	public := func(key func() (*rsa.PrivateKey, error)) []byte {
+		priv, err := key()
+		if err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		der, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+		if err != nil {
+			t.Fatalf("MarshalPKIXPublicKey: %v", err)
+		}
+		return der
+	}
+	enrollment := &VMEnrollment{EKPublicKey: public(ek), AIKPublicKey: public(aik)}
+	return func(_ context.Context, id string) (*VMEnrollment, error) {
+		if id != vmID {
+			return nil, nil
+		}
+		return enrollment, nil
+	}
+}
+
 func TestNewVMVerifier(t *testing.T) {
 	t.Run("with defaults", func(t *testing.T) {
 		verifier := NewVMVerifier()
@@ -244,8 +267,9 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		verifier := NewVMVerifier()
 
 		config := &VerifierConfig{
-			PlatformCACert: ca.cert,
-			MaxQuoteAge:    300,
+			PlatformCACert:   ca.cert,
+			MaxQuoteAge:      300,
+			LookupEnrollment: enrolled(t, "vm-123", testRSAKey, testRSAKey),
 		}
 
 		if err := verifier.Initialize(ctx, config); err != nil {
@@ -305,6 +329,9 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		}
 		if !result.CertificateChainValid {
 			t.Error("Expected valid certificate chain")
+		}
+		if !result.IdentityValid {
+			t.Error("Expected valid identity")
 		}
 		if !result.NonceValid {
 			t.Error("Expected valid nonce")
@@ -596,7 +623,10 @@ func TestVMVerifier_VerifyQuote_AnyCommonName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			verifier := NewVMVerifier()
-			if err := verifier.Initialize(ctx, &VerifierConfig{PlatformCACert: ca.cert}); err != nil {
+			if err := verifier.Initialize(ctx, &VerifierConfig{
+				PlatformCACert:   ca.cert,
+				LookupEnrollment: enrolled(t, "vm-123", testRSAKey, testRSAKey),
+			}); err != nil {
 				t.Fatalf("Initialize failed: %v", err)
 			}
 			ekCert, _ := tt.issuer.issueEKCertificate(tt.commonName, &aikPrivKey.PublicKey)
@@ -709,6 +739,122 @@ func TestVMVerifier_EKProfile(t *testing.T) {
 	}
 }
 
+// TestVMVerifier_Identity proves that a claimed VM ID counts only with the keys
+// enrolled for it, on both entry points. In every case the signature, chain
+// and nonce are valid, so only the identity decides.
+func TestVMVerifier_Identity(t *testing.T) {
+	ctx := context.Background()
+	ca := newTestCA()
+	// Three keys of different roles: the VM's EK, its AIK, and another VM's key.
+	ekKey, aikKey, otherKey := testCARSAKey, testRSAKey, testRogueRSAKey
+	lookupErr := errors.New("store unavailable")
+
+	tests := []struct {
+		name    string
+		vmID    string
+		ek, aik func() (*rsa.PrivateKey, error)
+		lookup  VMEnrollmentLookup
+		wantOK  bool
+		cause   error
+	}{
+		{name: "enrolled keys", vmID: "vm-123", ek: ekKey, aik: aikKey, lookup: enrolled(t, "vm-123", ekKey, aikKey), wantOK: true},
+		{name: "another VM claims the ID with its own keys", vmID: "vm-123", ek: otherKey, aik: otherKey, lookup: enrolled(t, "vm-123", ekKey, aikKey)},
+		{name: "copied EK certificate, quote signed by another key", vmID: "vm-123", ek: ekKey, aik: otherKey, lookup: enrolled(t, "vm-123", ekKey, aikKey)},
+		{name: "enrolled AIK, another VM's EK certificate", vmID: "vm-123", ek: otherKey, aik: aikKey, lookup: enrolled(t, "vm-123", ekKey, aikKey)},
+		{name: "VM not enrolled", vmID: "vm-456", ek: ekKey, aik: aikKey, lookup: enrolled(t, "vm-123", ekKey, aikKey)},
+		{name: "no lookup", vmID: "vm-123", ek: ekKey, aik: aikKey},
+		{name: "lookup fails", vmID: "vm-123", ek: ekKey, aik: aikKey, cause: lookupErr, lookup: func(context.Context, string) (*VMEnrollment, error) {
+			return nil, lookupErr
+		}},
+		{name: "enrollment without keys", vmID: "vm-123", ek: ekKey, aik: aikKey, lookup: func(context.Context, string) (*VMEnrollment, error) {
+			return &VMEnrollment{}, nil
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			verifier := NewVMVerifier(WithVerifierLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			if err := verifier.Initialize(ctx, &VerifierConfig{PlatformCACert: ca.cert, LookupEnrollment: tt.lookup}); err != nil {
+				t.Fatalf("Initialize failed: %v", err)
+			}
+			ek, err := tt.ek()
+			if err != nil {
+				t.Fatalf("GenerateKey: %v", err)
+			}
+			aik, err := tt.aik()
+			if err != nil {
+				t.Fatalf("GenerateKey: %v", err)
+			}
+			ekCert, _ := ca.issueEKCertificate("guest.example.internal", &ek.PublicKey)
+			nonce := []byte{0x01, 0x02, 0x03, 0x04}
+			attestation := &VMAttestation{
+				Identity: &VMIdentity{VMID: tt.vmID, EKCertificate: ekCert},
+				Quote: createTestQuote(aik, nonce, []PCRValue{
+					{Index: 0, Value: make([]byte, 32), Algorithm: HashAlgorithmSHA256},
+				}),
+			}
+			request := &VerifyRequest{
+				Quote:          attestation.Quote,
+				Identity:       attestation.Identity,
+				ExpectedNonce:  nonce,
+				PlatformCACert: ca.cert,
+			}
+
+			fromQuote, err := verifier.VerifyQuote(ctx, request)
+			if err != nil {
+				t.Fatalf("VerifyQuote() unexpected error: %v", err)
+			}
+			fromAttestation, err := verifier.VerifyAttestation(ctx, attestation, nil, nonce)
+			if err != nil {
+				t.Fatalf("VerifyAttestation() unexpected error: %v", err)
+			}
+			for entry, result := range map[string]*VerificationResult{"VerifyQuote": fromQuote, "VerifyAttestation": fromAttestation} {
+				if !result.SignatureValid || !result.CertificateChainValid || !result.NonceValid {
+					t.Errorf("%s: signature, chain and nonce must be valid: %v", entry, result.Errors)
+				}
+				if result.IdentityValid != tt.wantOK {
+					t.Errorf("%s: IdentityValid = %t, want %t: %v", entry, result.IdentityValid, tt.wantOK, result.Errors)
+				}
+				if !tt.wantOK && result.Status != VerificationStatusFailed {
+					t.Errorf("%s: Status = %s, want failed", entry, result.Status)
+				}
+			}
+			if !tt.wantOK && (attestation.IsVerified() || bytes.Contains(logs.Bytes(), []byte("attestation verified"))) {
+				t.Errorf("a refused attestation is reported as verified: %s", logs.String())
+			}
+
+			err = verifier.(*vmVerifier).verifyIdentity(ctx, request)
+			var unverified ErrVMIdentityUnverified
+			if tt.wantOK != (err == nil) || (err != nil && !errors.As(err, &unverified)) {
+				t.Errorf("verifyIdentity() = %v, want ErrVMIdentityUnverified: %t", err, !tt.wantOK)
+			}
+			if tt.cause != nil && !errors.Is(err, tt.cause) {
+				t.Errorf("verifyIdentity() = %v, want it to wrap %v", err, tt.cause)
+			}
+		})
+	}
+
+	t.Run("empty VM ID", func(t *testing.T) {
+		verifier := NewVMVerifier()
+		if err := verifier.Initialize(ctx, &VerifierConfig{PlatformCACert: ca.cert, LookupEnrollment: enrolled(t, "", ekKey, aikKey)}); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		aik, err := aikKey()
+		if err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		nonce := []byte{0x01}
+		quote := createTestQuote(aik, nonce, []PCRValue{{Index: 0, Value: make([]byte, 32), Algorithm: HashAlgorithmSHA256}})
+		var invalid ErrInvalidVMIdentity
+		if _, err := verifier.VerifyQuote(ctx, &VerifyRequest{Quote: quote, Identity: &VMIdentity{}, ExpectedNonce: nonce, PlatformCACert: ca.cert}); !errors.As(err, &invalid) {
+			t.Errorf("VerifyQuote() = %v, want ErrInvalidVMIdentity", err)
+		}
+		if _, err := verifier.VerifyAttestation(ctx, &VMAttestation{Identity: &VMIdentity{}, Quote: quote}, nil, nonce); !errors.As(err, &invalid) {
+			t.Errorf("VerifyAttestation() = %v, want ErrInvalidVMIdentity", err)
+		}
+	})
+}
+
 func TestVMVerifier_VerifyAttestation(t *testing.T) {
 	ctx := context.Background()
 	ca := newTestCA()
@@ -717,8 +863,9 @@ func TestVMVerifier_VerifyAttestation(t *testing.T) {
 		verifier := NewVMVerifier()
 
 		config := &VerifierConfig{
-			PlatformCACert: ca.cert,
-			MaxQuoteAge:    300,
+			PlatformCACert:   ca.cert,
+			MaxQuoteAge:      300,
+			LookupEnrollment: enrolled(t, "vm-123", testRSAKey, testRSAKey),
 		}
 
 		if err := verifier.Initialize(ctx, config); err != nil {

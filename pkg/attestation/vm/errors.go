@@ -74,6 +74,26 @@ func (e ErrInvalidVMIdentity) Error() string {
 	return msg
 }
 
+// ErrVMIdentityUnverified reports that the claimed VM ID could not be tied to
+// the keys enrolled for that VM, so the evidence is not attributed to it.
+type ErrVMIdentityUnverified struct {
+	VMID   string
+	Reason string
+	Cause  error
+}
+
+func (e ErrVMIdentityUnverified) Error() string {
+	msg := fmt.Sprintf("vm: VM identity %q not verified: %s", e.VMID, e.Reason)
+	if e.Cause != nil {
+		msg = fmt.Sprintf("%s: %v", msg, e.Cause)
+	}
+	return msg
+}
+
+func (e ErrVMIdentityUnverified) Unwrap() error {
+	return e.Cause
+}
+
 // ErrEKCertificateInvalid indicates that the EK certificate is invalid.
 type ErrEKCertificateInvalid struct {
 	Reason string

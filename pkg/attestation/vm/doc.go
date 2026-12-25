@@ -29,7 +29,10 @@
 //
 // A VM is identified by the instance ID its caller gives the attestor
 // (AttestorConfig.VMID) together with its vTPM EK certificate. The certificate
-// subject is not parsed: this package does not check which host runs the VM.
+// subject is not parsed. The verifier attributes evidence to a VM ID only when
+// the quote's AIK and the EK are the keys enrolled for it, which
+// VerifierConfig.LookupEnrollment returns; without a lookup no quote is
+// verified. This package does not check which host runs the VM.
 //
 // Quote Generation Process:
 //  1. Load AIK/AK from vTPM
@@ -42,6 +45,7 @@
 //  1. Verify AIK/AK signature on quote
 //  2. Validate EK certificate (must chain to Platform CA and carry
 //     tcg-kp-EKCertificate, so another certificate of that CA is refused)
-//  3. Compare PCR values against expected state
-//  4. Verify nonce matches expected value
+//  3. Match the AIK and the EK with the keys enrolled for the VM ID
+//  4. Compare PCR values against expected state
+//  5. Verify nonce matches expected value
 package vm

@@ -21,6 +21,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync/atomic"
@@ -160,6 +161,13 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 		result.AddError("certificate chain verification failed: " + chainErr.Error())
 	}
 
+	// Verify that the claimed VM owns the keys behind the evidence
+	identityErr := v.verifyIdentity(ctx, request)
+	result.IdentityValid = identityErr == nil
+	if identityErr != nil {
+		result.AddError(identityErr.Error())
+	}
+
 	// Verify nonce
 	nonceValid := bytes.Equal(request.Quote.Nonce, request.ExpectedNonce)
 	result.NonceValid = nonceValid
@@ -190,17 +198,18 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 	}
 
 	// Determine overall status
-	if result.SignatureValid && result.CertificateChainValid && result.NonceValid &&
+	if result.SignatureValid && result.CertificateChainValid && result.IdentityValid && result.NonceValid &&
 		result.PCRsValid && result.TimestampValid {
 		result.Status = VerificationStatusVerified
 	} else {
 		result.Status = VerificationStatusFailed
 	}
 
-	v.logger.Info("quote verified",
+	v.logger.Info("quote appraised",
 		"status", result.Status,
 		"signature_valid", result.SignatureValid,
 		"chain_valid", result.CertificateChainValid,
+		"identity_valid", result.IdentityValid,
 		"nonce_valid", result.NonceValid,
 		"pcrs_valid", result.PCRsValid,
 		"timestamp_valid", result.TimestampValid,
@@ -248,10 +257,17 @@ func (v *vmVerifier) VerifyAttestation(ctx context.Context, attestation *VMAttes
 	// Update attestation with verification result
 	attestation.VerificationResult = result
 
-	v.logger.Info("attestation verified",
-		"vm_id", attestation.Identity.VMID,
-		"status", result.Status,
-	)
+	// A VM ID is logged as verified only when the evidence was; otherwise it is
+	// what the attesting side claimed.
+	if result.Status == VerificationStatusVerified {
+		v.logger.Info("attestation verified", "vm_id", attestation.Identity.VMID)
+	} else {
+		v.logger.Warn("attestation refused",
+			"claimed_vm_id", attestation.Identity.VMID,
+			"status", result.Status,
+			"errors", result.Errors,
+		)
+	}
 
 	return result, nil
 }
@@ -305,6 +321,60 @@ func (v *vmVerifier) verifySignature(ctx context.Context, quote *VMQuote) (bool,
 		return false, err
 	}
 	return true, nil
+}
+
+// verifyIdentity checks that the quote's AIK and the EK certificate's key are
+// the ones enrolled for the claimed VM ID. It covers both keys because an EK
+// certificate is public: one copied from another VM proves nothing about the
+// vTPM that signed the quote.
+func (v *vmVerifier) verifyIdentity(ctx context.Context, request *VerifyRequest) error {
+	vmID := request.Identity.VMID
+	if v.config.LookupEnrollment == nil {
+		return ErrVMIdentityUnverified{VMID: vmID, Reason: "no enrollment lookup is configured"}
+	}
+
+	enrollment, err := v.config.LookupEnrollment(ctx, vmID)
+	if err != nil {
+		return ErrVMIdentityUnverified{VMID: vmID, Reason: "enrollment lookup failed", Cause: err}
+	}
+	if enrollment == nil {
+		return ErrVMIdentityUnverified{VMID: vmID, Reason: "the VM is not enrolled"}
+	}
+
+	quoteAIK, err := parsePublicKey(request.Quote.AIKPublicKey)
+	if err != nil {
+		return ErrVMIdentityUnverified{VMID: vmID, Reason: "quote AIK", Cause: err}
+	}
+	if err := matchEnrolledKey(enrollment.AIKPublicKey, quoteAIK); err != nil {
+		return ErrVMIdentityUnverified{VMID: vmID, Reason: "enrolled AIK", Cause: err}
+	}
+
+	if request.Identity.EKCertificate == nil {
+		return ErrVMIdentityUnverified{VMID: vmID, Reason: "EK certificate is nil"}
+	}
+	if err := matchEnrolledKey(enrollment.EKPublicKey, request.Identity.EKCertificate.PublicKey); err != nil {
+		return ErrVMIdentityUnverified{VMID: vmID, Reason: "enrolled EK", Cause: err}
+	}
+
+	return nil
+}
+
+// errEnrolledKeyMismatch reports evidence made with a key other than the
+// enrolled one.
+var errEnrolledKeyMismatch = errors.New("the presented key is not the enrolled key")
+
+// matchEnrolledKey compares a presented key with an enrolled one, given in DER
+// or PEM.
+func matchEnrolledKey(enrolled []byte, presented crypto.PublicKey) error {
+	key, err := parsePublicKey(enrolled)
+	if err != nil {
+		return err
+	}
+	enrolledKey, ok := key.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !enrolledKey.Equal(presented) {
+		return errEnrolledKeyMismatch
+	}
+	return nil
 }
 
 // verifyCertificateChain verifies that the EK certificate chains to a trusted

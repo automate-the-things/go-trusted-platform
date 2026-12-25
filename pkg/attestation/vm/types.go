@@ -14,6 +14,7 @@
 package vm
 
 import (
+	"context"
 	"crypto/x509"
 	"fmt"
 	"time"
@@ -248,6 +249,11 @@ type VerificationResult struct {
 	// CertificateChainValid indicates if the EK certificate chain is valid.
 	CertificateChainValid bool
 
+	// IdentityValid indicates if the quote's AIK and the EK certificate's key
+	// are the ones enrolled for the claimed VM ID. While it is false the VM ID
+	// is only what the attesting side says it is.
+	IdentityValid bool
+
 	// PCRsValid indicates if all PCR values match expected values.
 	PCRsValid bool
 
@@ -358,6 +364,10 @@ func (r *VerifyRequest) Validate() error {
 		return ErrInvalidConfig{Field: "Identity", Reason: "identity cannot be nil"}
 	}
 
+	if err := r.Identity.Validate(); err != nil {
+		return err
+	}
+
 	if len(r.ExpectedNonce) == 0 {
 		return ErrInvalidConfig{Field: "ExpectedNonce", Reason: "expected nonce cannot be empty"}
 	}
@@ -428,8 +438,28 @@ func (c *AttestorConfig) Validate() error {
 	return nil
 }
 
+// VMEnrollment holds the vTPM keys recorded for a VM when it was enrolled. Each
+// is a public key in DER (PKIX or PKCS #1) or PEM.
+type VMEnrollment struct {
+	// EKPublicKey is the VM's endorsement key.
+	EKPublicKey []byte
+
+	// AIKPublicKey is the AIK/AK that signs the VM's quotes, recorded once it
+	// was shown to live in the same vTPM as the EK.
+	AIKPublicKey []byte
+}
+
+// VMEnrollmentLookup returns the enrollment of a VM ID from a record the
+// attesting side cannot write. It returns an error, or nil, for a VM that is
+// not enrolled.
+type VMEnrollmentLookup func(ctx context.Context, vmID string) (*VMEnrollment, error)
+
 // VerifierConfig contains configuration for the VMVerifier.
 type VerifierConfig struct {
+	// LookupEnrollment ties a claimed VM ID to its enrolled keys. Without it no
+	// quote is verified, because a VM ID is otherwise only a claim.
+	LookupEnrollment VMEnrollmentLookup
+
 	// PlatformCACert is the Platform CA certificate for chain validation.
 	PlatformCACert *x509.Certificate
 
