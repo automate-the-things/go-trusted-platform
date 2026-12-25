@@ -42,18 +42,18 @@ var ErrLUKSVolumeNotFound = errors.New("luks backend: device is not a LUKS2 volu
 // ErrLUKSFIDO2NotWired indicates FIDO2 enrollment has not been wired to a
 // live authenticator backend. Implementations must set the FIDO2 handler via
 // SetFIDO2Handler before EnrollFIDO2 is called.
-var ErrLUKSFIDO2NotWired = errors.New("luks backend: fido2 handler not configured")
+var ErrLUKSFIDO2NotWired = daemon.ErrLUKSFIDO2NotWired
 
 // ErrLUKSTPMNotWired indicates TPM enrollment is not yet wired. TPM sealing
 // is a separate story (see docs/architecture/groovy-fluttering-cloud Phase 2).
-var ErrLUKSTPMNotWired = errors.New("luks backend: tpm handler not configured")
+var ErrLUKSTPMNotWired = daemon.ErrLUKSTPMNotWired
 
 // ErrLUKSHardwareUnavailable indicates the default handler factory ran but
 // the underlying hardware (TPM device, FIDO2 authenticator) could not be
 // reached. EnrollFIDO2 and EnrollTPM return this so callers can distinguish
 // "no handler configured" (ErrLUKSFIDO2NotWired / ErrLUKSTPMNotWired) from
 // "handler configured but hardware unavailable".
-var ErrLUKSHardwareUnavailable = errors.New("luks backend: hardware unavailable")
+var ErrLUKSHardwareUnavailable = daemon.ErrLUKSHardwareUnavailable
 
 // ErrLUKSNewSlotNotFound indicates AddKey returned success but no keyslot
 // appeared that was absent before the call. The backend reports no slot rather
@@ -837,9 +837,26 @@ func (b *LUKSBackend) ChangePassphrase(ctx context.Context, req *daemon.LUKSChan
 // detectNewSlot returns the slot number that appears in the current slot list
 // but was absent in the prior snapshot, or ErrLUKSNewSlotNotFound.
 func detectNewSlot(device string, before []luks2.KeyslotInfo) (int, error) {
-	after, err := luks2.ListKeyslots(device)
+	return detectNewSlotWith(luks2.ListKeyslots, device, before)
+}
+
+// detectNewSlotWith is detectNewSlot with the slot list read through list.
+//
+// It runs after a key was added, so giving up leaves a keyslot on the volume
+// that no token names. One failed read is therefore tried again, and when the
+// second read fails too the error says that the keyslot is still there.
+func detectNewSlotWith(
+	list func(device string) ([]luks2.KeyslotInfo, error),
+	device string,
+	before []luks2.KeyslotInfo,
+) (int, error) {
+	after, err := list(device)
 	if err != nil {
-		return 0, err
+		after, err = list(device)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("luks backend: a keyslot was added but reading the keyslots back failed; "+
+			"it is still on the volume, without a token: %w", err)
 	}
 	priors := make(map[int]struct{}, len(before))
 	for _, s := range before {

@@ -301,24 +301,13 @@ func (b *objcopyBuilder) Build(uki *UKI, output io.Writer) error {
 	return nil
 }
 
-// BuildFile constructs a UKI and writes it to a file
+// BuildFile constructs a UKI and writes it to a file. An existing file is
+// replaced only by a complete UKI; a failed build leaves it as it was.
 func (b *objcopyBuilder) BuildFile(uki *UKI, outputPath string) error {
 	b.logger.Info("[UKI] Building UKI to file with objcopy", "output", outputPath)
 
-	file, err := os.Create(outputPath)
-	if err != nil {
-		return &WrappedError{Msg: "failed to create output file", Err: err}
-	}
-	defer func() { _ = file.Close() }()
-
-	if err := b.Build(uki, file); err != nil {
-		_ = os.Remove(outputPath)
+	if err := writeOutputFile(outputPath, func(w io.Writer) error { return b.Build(uki, w) }); err != nil {
 		return err
-	}
-
-	// Make executable
-	if err := os.Chmod(outputPath, 0755); err != nil {
-		return &WrappedError{Msg: "failed to set executable permissions", Err: err}
 	}
 
 	b.logger.Info("[UKI] UKI written to file", "path", outputPath)

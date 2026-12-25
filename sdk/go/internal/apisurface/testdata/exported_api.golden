@@ -1159,7 +1159,7 @@ sdk/go/services/ca.ListCertificatesResult.Certificates field []*CertificateSumma
 sdk/go/services/ca.ListCertificatesResult.Page field uint32
 sdk/go/services/ca.ListCertificatesResult.TotalItems field uint64
 sdk/go/services/ca.ListCertificatesResult.TotalPages field uint32
-sdk/go/services/ca.NewACMEClient var = upstream.NewACMEClient
+sdk/go/services/ca.NewACMEClient func(*ACMEClientParams) (*ACMEClient, error)
 sdk/go/services/ca.NewClient func(transport.Adapter) (*Client, error)
 sdk/go/services/ca.NewClientFromGRPC func(platformv1.CAServiceClient) *Client
 sdk/go/services/ca.ParseCertificateStatus func(string) (CertificateStatus, bool)
@@ -5870,6 +5870,9 @@ sdk/go/services/tenant.ErrUserClientValidation.Field field string
 sdk/go/services/tenant.ErrUserClientValidation.Reason field string
 sdk/go/services/tenant.ErrUserNotInTenant type struct
 sdk/go/services/tenant.ErrUserNotInTenant.Error method (*ErrUserNotInTenant) func() string
+sdk/go/services/tenant.IsolationClass type string
+sdk/go/services/tenant.IsolationClassDedicatedCluster const IsolationClass = "dedicated-cluster"
+sdk/go/services/tenant.IsolationClassSharedNetwork const IsolationClass = "shared-network"
 sdk/go/services/tenant.NetworkQuota type struct
 sdk/go/services/tenant.NetworkQuota.MaxBandwidthMbps field int64
 sdk/go/services/tenant.NetworkQuota.MaxBridges field int64
@@ -5894,6 +5897,7 @@ sdk/go/services/tenant.Tenant.ComputeQuota field *ComputeQuota
 sdk/go/services/tenant.Tenant.CreatedAt field time.Time
 sdk/go/services/tenant.Tenant.DisplayName field string
 sdk/go/services/tenant.Tenant.ID field string
+sdk/go/services/tenant.Tenant.IsolationClass field IsolationClass
 sdk/go/services/tenant.Tenant.Labels field map[string]string
 sdk/go/services/tenant.Tenant.Name field string
 sdk/go/services/tenant.Tenant.NetworkQuota field *NetworkQuota
