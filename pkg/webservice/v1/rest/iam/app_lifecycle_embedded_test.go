@@ -177,13 +177,16 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	require.NoError(t, err, "the foreign application survives the refusals")
 	assert.Equal(t, "theirs", still.Name)
 
-	before, err := adapter.ListApps(ctx, tenant, 0, 0)
+	// Both applications exist: tenant-a's list, read through the REST
+	// client, holds its own application and never the other tenant's.
+	before, err := client.ListApps(ctx, &platformv1.ListIAMAppsRequest{TenantId: tenant})
 	require.NoError(t, err, "list before delete")
-	listedIDs := make([]string, 0, len(before.Apps))
-	for _, a := range before.Apps {
-		listedIDs = append(listedIDs, a.ClientID)
+	listedIDs := make([]string, 0, len(before.GetApps()))
+	for _, a := range before.GetApps() {
+		listedIDs = append(listedIDs, a.GetClientId())
 	}
 	require.Contains(t, listedIDs, clientID, "the application is listed before the delete")
+	assert.NotContains(t, listedIDs, theirs.ClientID, "the tenant's list exposes another tenant's application")
 
 	_, err = client.DeleteApp(ctx, &platformv1.DeleteIAMAppRequest{TenantId: tenant, ClientId: clientID})
 	require.NoError(t, err, "delete")
