@@ -1834,12 +1834,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	if config.App != nil {
 		bmcCertTrust = config.App.BMCCertTrustTransition()
 	}
-	bmcSvc, bmcErr := bmc.NewService(bmc.ServiceParams{
-		Factory:   bmc.NewIPMIClientFactory(logger.Slog()),
-		Profiles:  bmcProfileStore,
-		Logger:    logger.Slog(),
-		CertTrust: bmcCertTrust,
-	})
+	bmcSvc, bmcErr := newDaemonBMCService(bmcProfileStore, bmcCertTrust, logger.Slog())
 	if bmcErr != nil {
 		logger.Warn("BMC service creation failed", "error", bmcErr)
 	} else {
