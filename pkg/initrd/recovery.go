@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
-	"golang.org/x/term"
 )
 
 // Recovery performs recovery mode operations
@@ -39,7 +38,7 @@ func (m *initrdManager) Recovery(ctx context.Context) error {
 	}
 
 	// Initialize platform
-	if err := m.initializePlatform(ctx); err != nil {
+	if err := m.initializeRecovery(); err != nil {
 		return &WrappedError{Msg: "failed to initialize platform", Err: err}
 	}
 
@@ -76,7 +75,7 @@ func (m *initrdManager) InteractiveRecovery(ctx context.Context) error {
 	m.logger.Info("Starting interactive recovery mode")
 
 	// Initialize platform
-	if err := m.initializePlatform(ctx); err != nil {
+	if err := m.initializeRecovery(); err != nil {
 		return &WrappedError{Msg: "failed to initialize platform", Err: err}
 	}
 
@@ -165,24 +164,9 @@ func (m *initrdManager) InteractiveRecovery(ctx context.Context) error {
 	}
 }
 
-// passwordUnlockInteractive prompts for password and attempts unlock
+// passwordUnlockInteractive prompts once for the password and unlocks with it
 func (m *initrdManager) passwordUnlockInteractive(ctx context.Context) error {
 	m.logger.Info("Starting interactive password unlock")
-
-	fmt.Println("=== Password Unlock ===")
-	fmt.Println()
-	fmt.Print("Enter LUKS passphrase: ")
-
-	// Read password from terminal (hidden input)
-	password, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Println() // New line after password input
-	if err != nil {
-		return &WrappedError{Msg: "failed to read password", Err: err}
-	}
-
-	if len(password) == 0 {
-		return &MessageError{Msg: "password cannot be empty"}
-	}
 
 	// Build volume config
 	volume, err := m.buildVolumeConfig()
@@ -203,10 +187,26 @@ func (m *initrdManager) passwordUnlockInteractive(ctx context.Context) error {
 		return &MessageError{Msg: "password strategy not available"}
 	}
 
-	// Temporarily store password and attempt unlock
-	fmt.Println("Attempting to unlock volume...")
-	err = passwordStrategy.Unlock(ctx, volume)
+	slots, err := passwordStrategy.promptSlots(volume)
 	if err != nil {
+		return &WrappedError{Msg: "unlock failed", Err: err}
+	}
+
+	fmt.Println("=== Password Unlock ===")
+	fmt.Println()
+	fmt.Print("Enter LUKS passphrase: ")
+
+	password, err := passwordStrategy.readPassword(ctx)
+	if err != nil {
+		return &WrappedError{Msg: "failed to read password", Err: err}
+	}
+
+	if len(password) == 0 {
+		return &MessageError{Msg: "password cannot be empty"}
+	}
+
+	fmt.Println("Attempting to unlock volume...")
+	if err := passwordStrategy.unlockWith(ctx, volume, slots, password); err != nil {
 		return &WrappedError{Msg: "unlock failed", Err: err}
 	}
 
@@ -216,6 +216,10 @@ func (m *initrdManager) passwordUnlockInteractive(ctx context.Context) error {
 
 // showTPMDiagnostics displays TPM status and diagnostic information
 func (m *initrdManager) showTPMDiagnostics(ctx context.Context) error {
+	if m.platform.TPM == nil {
+		return &TPMUnavailableError{Operation: "TPM diagnostics"}
+	}
+
 	m.logger.Info("Displaying TPM diagnostics")
 
 	separator := strings.Repeat("=", 60)
@@ -278,6 +282,10 @@ func (m *initrdManager) showTPMDiagnostics(ctx context.Context) error {
 
 // showPCRComparison displays current PCR values and comparison with saved values
 func (m *initrdManager) showPCRComparison(ctx context.Context) error {
+	if m.platform.TPM == nil {
+		return &TPMUnavailableError{Operation: "PCR comparison"}
+	}
+
 	m.logger.Info("Displaying PCR comparison")
 
 	separator := strings.Repeat("=", 60)
@@ -470,6 +478,10 @@ func (m *initrdManager) reorderForRecovery() {
 // that there is a slot to reseal and then refuses with ResealStoreError,
 // before it unseals anything, rather than report a reseal it did not achieve.
 func (m *initrdManager) ResealKeys(_ context.Context) error {
+	if m.platform.TPM == nil {
+		return &TPMUnavailableError{Operation: "reseal"}
+	}
+
 	m.logger.Info("Attempting to reseal TPM keys to current PCR values")
 
 	// Get current PCR values

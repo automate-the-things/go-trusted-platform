@@ -4,6 +4,7 @@
 package initrd
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -711,6 +712,52 @@ func TestCov964bRecovery(t *testing.T) {
 	})
 }
 
+// A failed TPM must not keep the operator from the unlock methods that do
+// not use it.
+func TestRecoveryWithoutTPM(t *testing.T) {
+	newManager := func(t *testing.T) *initrdManager {
+		t.Helper()
+		m := cov964bManager(t, &cov964bTPM{})
+		m.platform.TPM = nil
+		return m
+	}
+
+	t.Run("recovery unlocks", func(t *testing.T) {
+		m := newManager(t)
+		ok := &mockSuccessStrategy{mockStrategy: mockStrategy{name: "no-tpm-ok", priority: 1}}
+		m.chain.Add(ok)
+		var err error
+		captureStdout(t, func() { err = m.Recovery(context.Background()) })
+		if err != nil || !ok.unlockCalled {
+			t.Fatalf("Recovery = %v, unlockCalled %v; want an unlock", err, ok.unlockCalled)
+		}
+	})
+
+	t.Run("the interactive menu is reached", func(t *testing.T) {
+		m := newManager(t)
+		var err error
+		withStdin(t, "0\n", func() {
+			captureStdout(t, func() { err = m.InteractiveRecovery(context.Background()) })
+		})
+		if err != nil {
+			t.Fatalf("InteractiveRecovery: %v", err)
+		}
+	})
+
+	for name, call := range map[string]func(*initrdManager) error{
+		"TPM diagnostics": func(m *initrdManager) error { return m.showTPMDiagnostics(context.Background()) },
+		"PCR comparison":  func(m *initrdManager) error { return m.showPCRComparison(context.Background()) },
+		"reseal":          func(m *initrdManager) error { return m.ResealKeys(context.Background()) },
+	} {
+		t.Run(name+" is a typed error", func(t *testing.T) {
+			var unavailable *TPMUnavailableError
+			if err := call(newManager(t)); !errors.As(err, &unavailable) || unavailable.Operation != name {
+				t.Fatalf("err = %v, want TPMUnavailableError for %s", err, name)
+			}
+		})
+	}
+}
+
 func TestCov964bShowTPMDiagnostics(t *testing.T) {
 	t.Run("info fails", func(t *testing.T) {
 		m := cov964bManager(t, &cov964bTPM{infoErr: cov964bErrInfo})
@@ -858,5 +905,60 @@ func TestCov964bInteractiveRecovery(t *testing.T) {
 		if !strings.Contains(out, "INTERACTIVE RECOVERY MODE") || !strings.Contains(out, "Exiting recovery mode") {
 			t.Errorf("output lacks the menu or the exit:\n%s", out)
 		}
+	})
+}
+
+// The menu's password unlock reads one passphrase and that entry is the one
+// LUKS gets: the reader holds a single line, so a second read would fail.
+func TestInteractiveRecoveryPasswordEntry(t *testing.T) {
+	newManager := func(t *testing.T, input string) (*initrdManager, *bufio.Reader) {
+		t.Helper()
+		m := cov964bManager(t, &cov964bTPM{})
+		m.platform.TPM = nil
+		m.platform.Config.FallbackMethods = []luks.UnlockMethod{luks.UnlockPassword}
+		strategy := NewPasswordStrategy(m.platform, m.logger)
+		reader := bufio.NewReader(strings.NewReader(input))
+		strategy.SetReader(reader)
+		m.chain.Add(strategy)
+		return m, reader
+	}
+
+	t.Run("one entry reaches LUKS", func(t *testing.T) {
+		m, _ := newManager(t, "correct horse\n")
+		handler := cov964bLUKS(t, m.platform)
+		handler.On("Open", mock.Anything, m.platform.Config.RootDevice, "cryptroot", []byte("correct horse"), mock.Anything).Return(nil).Once()
+
+		var err error
+		withStdin(t, "1\n", func() {
+			captureStdout(t, func() { err = m.InteractiveRecovery(context.Background()) })
+		})
+		if err != nil {
+			t.Fatalf("InteractiveRecovery: %v", err)
+		}
+		handler.AssertExpectations(t)
+	})
+
+	t.Run("a rejected entry is not asked for again", func(t *testing.T) {
+		m, reader := newManager(t, "wrong\nnext\n")
+		handler := cov964bLUKS(t, m.platform)
+		handler.On("Open", mock.Anything, mock.Anything, mock.Anything, []byte("wrong"), mock.Anything).Return(cov964bErrOpen)
+
+		var err error
+		withStdin(t, "", func() {
+			captureStdout(t, func() { err = m.passwordUnlockInteractive(context.Background()) })
+		})
+		cov964bWrapped(t, err, "unlock failed", nil)
+		if rest, _ := reader.ReadString('\n'); rest != "next\n" {
+			t.Errorf("unread input = %q, want the second line", rest)
+		}
+	})
+
+	t.Run("an empty entry does not reach LUKS", func(t *testing.T) {
+		m, _ := newManager(t, "\n")
+		var err error
+		withStdin(t, "", func() {
+			captureStdout(t, func() { err = m.passwordUnlockInteractive(context.Background()) })
+		})
+		cov964bMessage(t, err, "password cannot be empty")
 	})
 }
