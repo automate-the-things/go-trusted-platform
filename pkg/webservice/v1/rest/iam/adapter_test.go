@@ -31,8 +31,8 @@ func storeRecordMiss() error {
 }
 
 // TestStoreRecordMiss_TypeDecidesNotText proves a typed store miss, bare or
-// wrapped, is an unconfirmable lookup (errAppLookupIncomplete, never an
-// application miss: it cannot tell a deleted record from a missing shard)
+// wrapped, is a candidate application miss a second list confirms
+// (docs/plans/3336.md row 8)
 // and a list's missing index record, while an untyped error with the
 // identical text is neither: it passes through as it is, so no message
 // tells an application's existence apart (#3336).
@@ -40,8 +40,8 @@ func TestStoreRecordMiss_TypeDecidesNotText(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, storeMissText, storeRecordMiss().Error(), "the typed miss and the untyped text must read the same")
 	for _, miss := range []error{storeRecordMiss(), fmt.Errorf("get app: %w", storeRecordMiss())} {
-		assert.False(t, confirmedAppMiss(miss), "%v", miss)
-		assert.Equal(t, errAppLookupIncomplete{}, appMissErrorOf(miss), "%v", miss)
+		assert.True(t, confirmedAppMiss(miss), "%v", miss)
+		assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, appMissErrorOf(miss), "%v", miss)
 		assert.Equal(t, errAppListRecordMissing{}, listAppsError("tenant-a", miss), "%v", miss)
 	}
 	for _, untyped := range []error{errors.New(storeMissText), fmt.Errorf("get app: %w", errors.New(storeMissText))} {
@@ -50,10 +50,10 @@ func TestStoreRecordMiss_TypeDecidesNotText(t *testing.T) {
 		assert.Same(t, untyped, listAppsError("tenant-a", untyped), "%v", untyped)
 	}
 	// The store's not-found constructor carries a message-only cause: the
-	// same unconfirmable lookup, whatever its message says.
+	// same candidate miss, whatever its message says.
 	plainMiss := quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "iam.kv.get", "application not found")
-	assert.False(t, confirmedAppMiss(plainMiss))
-	assert.Equal(t, errAppLookupIncomplete{}, appMissErrorOf(plainMiss))
+	assert.True(t, confirmedAppMiss(plainMiss))
+	assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, appMissErrorOf(plainMiss))
 	// Another typed store failure is no miss.
 	unavailable := &quicbaassdk.DatabaseError{Code: quicbaassdk.ErrUnavailable, Op: "iam.kv.get"}
 	assert.False(t, confirmedAppMiss(unavailable))
@@ -191,8 +191,8 @@ func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
 	shardDown := status.Error(codes.Unavailable, "shard down")
 	// The pinned SDK exposes no type that tells a missing shard from an
 	// absent record: a shard miss with no cause or a plain cause reads
-	// exactly as the store's record miss, so on a held ID it is the fixed
-	// 503 of a lookup no list can confirm (docs/plans/3336.md row 8).
+	// exactly as the store's record miss, so on a held ID a second list
+	// decides it (docs/plans/3336.md row 8): still listed, the fixed 500.
 	for name, shardMiss := range map[string]error{
 		"shard miss":                  storeShardMiss(&testShardNotFound{ShardID: 7}),
 		"wrapped shard miss":          fmt.Errorf("replica sync: %w", storeShardMiss(&testShardNotFound{ShardID: 7})),
@@ -214,7 +214,7 @@ func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
 		}{
 			"the list still holds the app": {
 				failingGetApps{listed: []iamsdk.Application{{ClientID: "c1", TenantID: "tenant-a", Name: "docs"}}},
-				errAppLookupIncomplete{}, http.StatusServiceUnavailable,
+				errAppLookupUnconfirmed{}, http.StatusInternalServerError,
 			},
 			// GetApp lists before it reads the ID: the failed list keeps
 			// its Unavailable code (503, docs/iam/api.md section 9) under a
@@ -427,9 +427,9 @@ func TestQuicBaaSIAMAdapter_AppDeletedBeforeMutationIsAppNotFound(t *testing.T) 
 		require.ErrorAs(t, err, &appMiss, "rotate: %s", name)
 		assert.Equal(t, want, appMiss, "rotate: %s", name)
 	}
-	// The store's uncoded missing-record error cannot tell a deleted record
-	// from a missing shard: the fixed 503 lookup, never a 404, even once the
-	// tenant's list no longer holds c1 (docs/plans/3336.md row 8).
+	// The store's uncoded missing-record error is decided as an explicit
+	// NotFound is: once the tenant's second list no longer holds c1, the
+	// same ErrAppNotFound (docs/plans/3336.md row 8).
 	storeMiss := func() *QuicBaaSIAMAdapter {
 		return NewQuicBaaSIAMAdapter(&vanishingAppsClient{
 			cov964Client: cov964NewClient(),
@@ -437,10 +437,10 @@ func TestQuicBaaSIAMAdapter_AppDeletedBeforeMutationIsAppNotFound(t *testing.T) 
 		})
 	}
 	_, err := storeMiss().UpdateApp(ctx, "tenant-a", "c1", &iamsdk.UpdateAppRequest{Name: "docs-v2"})
-	assert.Equal(t, errAppLookupIncomplete{}, err, "update: store miss")
-	assert.Equal(t, errAppLookupIncomplete{}, storeMiss().DeleteApp(ctx, "tenant-a", "c1"), "delete: store miss")
+	assert.Equal(t, want, err, "update: store miss")
+	assert.Equal(t, want, storeMiss().DeleteApp(ctx, "tenant-a", "c1"), "delete: store miss")
 	_, err = storeMiss().RotateAppSecret(ctx, "tenant-a", "c1")
-	assert.Equal(t, errAppLookupIncomplete{}, err, "rotate: store miss")
+	assert.Equal(t, want, err, "rotate: store miss")
 }
 
 // TestQuicBaaSIAMAdapter_SDKUnknownIsNeverAMiss proves an SDK error is
