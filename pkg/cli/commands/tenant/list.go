@@ -33,7 +33,7 @@ func NewListCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "List all tenants",
 		Long: `Display a list of all tenants with pagination support.
 
-The list shows each tenant's name, display name and state.
+The table shows each tenant's name, ID, isolation class and creation time.
 
 Examples:
   # List all tenants
@@ -107,11 +107,12 @@ func runTenantList(flags *cli.CommonFlags, limit, offset int32) error {
 			return nil
 		}
 
-		table := cli.NewTableData("NAME", "ID", "CREATED AT")
+		table := cli.NewTableData("NAME", "ID", "ISOLATION CLASS", "CREATED AT")
 		for _, t := range tenants {
 			table.AddRow(
 				t.Name,
 				truncateID(t.ID),
+				formatIsolationClass(t.IsolationClass),
 				formatTime(t.CreatedAt),
 			)
 		}
