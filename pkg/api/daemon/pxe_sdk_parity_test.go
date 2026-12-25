@@ -315,7 +315,7 @@ func (f *recordingPXEService) Status() *pxe.ServiceStatus {
 		Running:          f.running,
 		DeviceCount:      1,
 		StartTime:        pxeSDKNow,
-		IPXEServerAddr:   "10.40.5.1:69",
+		IPXEServerAddr:   "198.19.40.1:69",
 		QuarantineVLAN:   999,
 		ProvisioningVLAN: 405,
 	}

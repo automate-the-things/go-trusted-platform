@@ -1,11 +1,11 @@
 # Time Synchronization — API
 
-> **Status: NORMATIVE** · Scope: NTP capabilities on every transport · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: NTP capabilities on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
 > One row per capability across all six transports. A transport that does not
-> carry a capability is written `MISSING — docs/13 G7`, never omitted.
+> carry a capability is written `none`.
 
 ---
 
@@ -49,11 +49,10 @@ mapping are identical everywhere by construction, not by convention.
 Both expose `GET /api/v1/ntp/status`, `GET /api/v1/ntp/sources` and
 `POST /api/v1/ntp/step`, both call the same `NTPServiceServer`, and both encode
 the message with `protojson` under identical options
-(`UseProtoNames: false`, `EmitUnpopulated: true`). The paths match by design —
-`ntpBasePath` is hard-coded to `/api/v1/ntp` in the daemon handler
-*"so a client sees the same URLs regardless of which listener it reaches"* —
-and the status mapping is duplicated to match: `protorestHTTPStatus` in the
-daemon handler mirrors `protorest`'s switch.
+(`UseProtoNames: false`, `EmitUnpopulated: true`). The daemon handler's
+`ntpBasePath` is `/api/v1/ntp`, so a client sees the same URLs on either
+listener, and `protorestHTTPStatus` in the daemon handler maps gRPC codes to the
+same HTTP statuses as `protorest`.
 
 **The envelopes differ, and this is the one place the two listeners are not
 interchangeable.** The daemon listener writes the protojson document as the
@@ -70,17 +69,19 @@ The webservice listener wraps it in the standard `WebServiceResponse` envelope
 { "code": 200, "error": "", "success": true, "payload": { "status": { "synced": true, ... } } }
 ```
 
-A client that hard-codes one shape breaks against the other. The comment in
-`pkg/api/rest/ntp_handlers.go` claiming both listeners *"emit byte-identical
-payloads"* is true of the marshalled message and not of the response body.
+A client that hard-codes one shape breaks against the other. Errors differ the
+same way: the daemon listener answers its own `ErrorResponse`
+(`error`, `code`, `timestamp`), the webservice the envelope.
 
-When the backing server is nil, the two listeners differ. The webservice's
-`ntpRoutes` (`pkg/webservice/v1/router.go`) does not mount the routes at all,
-so the webservice answers **404**; `restntp.NTPRouter` itself would answer 503
-with `protorest.ErrServiceUnavailable{Service: "ntp"}`, but only a router built
-around a nil server reaches that branch. The daemon listener mounts the routes
-regardless and answers **503** with `ErrNTPUnavailable{}`
-(`"ntp service is not configured on this node"`).
+**On a node with no `ntp:` section both listeners answer 503.** The daemon
+always builds `NTPGRPCService`; without the section it has no backend.
+
+- The webservice's `ntpRoutes` (`pkg/webservice/v1/router.go`) mounts a
+  not-configured handler instead of the router, through
+  `ServiceRegistry.requireService`. Every path under `/api/v1/ntp` answers 503
+  and the capabilities listing does not offer the operations.
+- The daemon listener mounts the three routes and the service answers
+  `ErrNTPNotConfigured`: `ntp service is not configured on this node`.
 
 ## 3. Capabilities
 
@@ -89,12 +90,10 @@ regardless and answers **503** with `ErrNTPUnavailable{}`
 | **Get sync status** | `platform.v1.NTPService/GetStatus` via `ServiceRegistry.NTP` | `platform.v1.NTPService/GetStatus` | `GET /api/v1/ntp/status` | `platform.v1.NTPService/GetStatus` | `OpNTPCategory` `0x50` + `NTPSubGetStatus` `0x01` | `ntp_status` |
 | **List time sources** | `platform.v1.NTPService/ListSources` via `ServiceRegistry.NTP` | `platform.v1.NTPService/ListSources` | `GET /api/v1/ntp/sources` | `platform.v1.NTPService/ListSources` | `0x50` + `NTPSubListSources` `0x02` | `ntp_sources` |
 | **Step the clock** | `platform.v1.NTPService/Step` via `ServiceRegistry.NTP` | `platform.v1.NTPService/Step` | `POST /api/v1/ntp/step` | `platform.v1.NTPService/Step` | `0x50` + `NTPSubStep` `0x03` | `ntp_step` |
-| **Apply configuration** (render `chrony.conf`, enable and restart chronyd) | `ntp.Service.Apply(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Wait for the startup gate** | `ntp.Service.WaitForSync(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Read the cached last status** (no poll) | `ntp.Service.LastStatus()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| **Apply configuration** (render `chrony.conf`, enable and restart chronyd) | `ntp.Service.Apply(ctx)` | none | none | none | none | none |
+| **Wait for the startup gate** | `ntp.Service.WaitForSync(ctx)` | none | none | none | none | none |
+| **Read the cached last status** (no poll) | `ntp.Service.LastStatus()` | none | none | none | none | none |
 | **Clock trustworthiness as a health component** | via `pkg/health` | see [`docs/health/api.md`](../health/api.md) | ditto | ditto | ditto | ditto |
-
-One gap worth naming:
 
 **Configuration application has no remote surface at all.** `Apply` and
 `WaitForSync` are bring-up-only Go calls. Changing a node's time configuration
@@ -138,7 +137,7 @@ the one field clients get wrong.
 
 ### `platform.v1.NTSServeNameFinding`
 
-One advertised NTS-KE server name clients cannot usefully dial (#509). It is
+One advertised NTS-KE server name clients cannot usefully dial. It is
 a serving-side misconfiguration, **not** a statement about this node's own
 clock — `synced` can be true beside it.
 
@@ -239,9 +238,7 @@ returns `Unimplemented`, and it never panics.
 
 **409 on `step` is the documented contract for "nothing to step towards."**
 `Aborted` is chosen specifically because it maps to Conflict in both REST
-listeners. Note that `pkg/webservice/v1/rest/ntp/router.go`'s doc comment says
-`FailedPrecondition` here; that is wrong — see
-[engineering.md](engineering.md) §7. The same 409 answers a step chronyd
+listeners ([engineering.md](engineering.md) §7). The same 409 answers a step chronyd
 refuses because it does not control the clock (started with `-x`, as in the
 devcontainer, or without `CAP_SYS_TIME`): chronyd is answering, so that is not
 a 503.
@@ -257,7 +254,7 @@ a 503.
 | `/platform.v1.NTPService/ListSources` | `ntp:read` |
 | `/platform.v1.NTPService/Step` | **`ntp:write`** |
 
-**MCP coverage is likewise complete** (`pkg/api/mcp/authz.go`):
+**MCP coverage is likewise complete** (`pkg/api/mcp/tool_permissions.go`):
 
 | Tool | Scope |
 |---|---|
@@ -271,7 +268,7 @@ classification.
 
 QUIC enforcement goes through `AuthorizeRequest` on the same `scp` claims. The
 daemon REST listener checks the same scope per route through
-`restapi.ScopeGuard` (#584): `ntp:read` on status and sources, `ntp:write` on
+`restapi.ScopeGuard`: `ntp:read` on status and sources, `ntp:write` on
 step, from a platform token's `scp` or from the verified mTLS client
 certificate admitted as the operator (`*:*`). No credential is 401, a missing
 scope 403, and handlers built without a guard refuse every route
@@ -282,9 +279,9 @@ middleware chain to `/api/v1`, below.
 that mutates the system clock. The scope split is the reason `Step` is a
 separate RPC rather than a flag on `GetStatus`.
 
-### REST is gated on the `admin` role (#165)
+### The webservice listener requires the `admin` role
 
-`/api/v1/ntp/**` requires an authenticated caller holding `admin`, including
+On the webservice listener `/api/v1/ntp/**` requires an authenticated caller holding `admin`, including
 `POST /ntp/step`.
 
 The reason `step` matters more than its size suggests is stated in
@@ -294,8 +291,7 @@ clock**. An anonymous caller able to step the clock therefore has a
 denial-of-service primitive whose symptoms point everywhere except at the
 cause.
 
-This changes the REST position only. The gRPC, Unix, MCP and embedded
-positions described above are unchanged. See
+See
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c.
 
 ## 7. Versioning and deprecation
@@ -303,15 +299,13 @@ positions described above are unchanged. See
 REST under `/api/v1`; gRPC package `platform.v1`; QUIC `ProtocolVersion`
 `0x01`. Nothing in this surface is deprecated.
 
-**Opcode note.** `OpNTPCategory` = `0x50` reclaims the head of the
-never-implemented `OpProv*` range (the provisioning surface actually ships under
-`OpProvisioningCategory`, `0xCF`). `0x51` is `OpIAMCategory` (IAM tenant records, #767); `0x52` is
-`OpVPNCategory`, and `0x53`–`0x55` are the cache, scheduler and messaging
+**Opcode note.** `OpNTPCategory` is `0x50`; provisioning uses
+`OpProvisioningCategory`, `0xCF`. `0x51` is `OpIAMCategory` (IAM tenant
+records), `0x52` is `OpVPNCategory`, and `0x53`–`0x55` are the cache, scheduler and messaging
 categories ([../sdk/api.md](../sdk/api.md) §3.5). `0x60` is object storage
-([../objectstorage/api-reference-quic.md](../objectstorage/api-reference-quic.md)).
-The same reclamation precedent applies to `OpAttestCollectHost` and
-`OpVMExtendedCategory` — see [`docs/daemon/api.md`](../daemon/api.md) §4 for why
-opcode values repeat across categories.
+([../objectstorage/api.md](../objectstorage/api.md)).
+[`docs/daemon/api.md`](../daemon/api.md) §4 explains why opcode values repeat
+across categories.
 
 ## 8. Related
 
@@ -319,7 +313,3 @@ opcode values repeat across categories.
   only NTP signal that reaches an unauthenticated probe
 - [`docs/daemon/api.md`](../daemon/api.md) — transports, QUIC frame format,
   status bytes, platform-wide authorization
-- The legacy per-transport files this folder held — `api-reference.md`,
-  `api-reference-rest.md`, `api-reference-grpc.md`, `api-reference-quic.md`,
-  `api-reference-mcp.md`, `api-reference-unix.md` — are deleted. This file
-  holds their content, verified against the code.

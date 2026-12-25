@@ -16,6 +16,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
@@ -1217,6 +1218,12 @@ func (h *QUICServiceHandler) mapVTPMError(err error) *quicwire.Response {
 	}
 
 	errMsg := err.Error()
+
+	// A manifest of a version this build does not read is the client's.
+	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
+	if errors.As(err, &unsupportedVersion) {
+		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICOperationFailed{Op: "vTPM", Cause: err})
+	}
 
 	// Check for not found errors
 	if containsVTPMErrorPattern(errMsg, "not found", "does not exist", "no such") {

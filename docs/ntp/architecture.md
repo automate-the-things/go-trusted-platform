@@ -1,6 +1,6 @@
 # Time Synchronization — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/ntp/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/ntp/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -21,11 +21,6 @@ clock as the cause:
   expired ones.
 - **JWT `exp` / `nbf`.** A token that expired an hour ago still validates on a
   node running an hour slow.
-
-The observed failure that motivated this feature was a lab node that booted
-**two years slow with no time daemon running at all**. Nothing in the platform
-noticed. Every downstream trust decision on that node was being made against a
-clock that was wrong by a factor no policy anywhere accounted for.
 
 The requirement that follows: a node that cannot prove its clock is disciplined
 must **say so**, loudly, in a place fleet monitoring already reads.
@@ -71,7 +66,7 @@ because a time server was unreachable is worse than a node that boots and says
 its clock is untrusted. Making the degraded state **visible** is the control;
 refusing to boot is an option, not the default.
 
-Visible in three places, and #509 is what happens when only the first exists:
+The degraded state is visible in three places:
 
 | Surface | What it shows |
 |---|---|
@@ -85,7 +80,7 @@ Visible in three places, and #509 is what happens when only the first exists:
 |---|---|
 | **Implement NTP (or SNTP) in Go inside the platform** | Clock discipline is a control-loop problem with decades of accumulated correctness in chrony — slew rates, step thresholds, dispersion accounting, falseticker rejection, leap handling. Reimplementing it would be a large surface with subtle failure modes in the one subsystem whose failures are invisible. |
 | **Speak chrony's command protocol natively over the socket** | The protocol is chrony's private interface with no compatibility promise. `chronyc -c` (CSV) is the supported surface, is stable, and is shipped with the daemon. The platform shells out to it rather than reimplementing the wire format. |
-| **Trust the RTC and skip NTP entirely** | The motivating failure was exactly this: a node whose RTC was two years wrong and nothing to correct it. |
+| **Trust the RTC and skip NTP entirely** | An RTC drifts, can lose its setting, and can be years wrong. Nothing would correct it or report it. |
 | **Boot regardless, without a gate** | TPM and CA initialization would run against an unknown clock. The gate exists so that the ordering — network, then time, then trust — is enforced rather than hoped for. |
 | **Fail startup by default when the clock does not converge** | A transient upstream outage would take a fleet offline. Warn-and-continue plus a health component that names the condition gives operators the signal without the outage. `fail-startup` remains available for deployments that want it. |
 | **Always allow chronyd to step the clock** | A large jump *after* convergence means either a failing oscillator or a hostile time source. The rendered config allows steps for the first three updates only (`makestep 1.0 3`) so a years-wrong RTC converges immediately; a large correction after that is flagged as an **anomaly**, not silently absorbed. |
@@ -118,7 +113,7 @@ Visible in three places, and #509 is what happens when only the first exists:
 | **The NTP protocol, clock discipline, NTS-KE** | **chrony**, a packaged OpenRC service | **not this repo, not this stack** |
 | **The `ntp` health component** | `pkg/api/daemon/ntp_health_checker.go`, registered into `pkg/health` | this repo — see [`docs/health/`](../health/) |
 | The node clock state served to the attestation collector (`GET /api/v1/attestation/clock`) | `pkg/webservice/v1/rest/attestation/clock_router.go`, adapter in `pkg/daemon/commands/attestation_clock.go` | the attestation feature — see [`docs/attestation/api.md`](../attestation/api.md) §2. It is a READ-ONLY projection of `Status`; the privileged clock verbs stay on this feature's operator-gated routes |
-| **NTS certificate and key issuance** | first boot: `App.ProvisionNTSKeys` (pkg/app) generates a self-signed NTS-KE server certificate + key into the KMS before the fail-closed secret walk, because the `kms://` references are keypair material nothing else creates (#55); it also snapshots the `kms://` object paths before the secrets engine resolves the config in place, and the `nts-server` renewal target registers from that snapshot. The target's authority is the certificate chronyd actually serves on the NTS-KE port (loopback inspection dial): a self-signed served certificate is due immediately (upgraded to platform-CA-issued on the first sweep), an unreadable endpoint is due for redeploy, and expiry renews thereafter. Reissue writes the new pair to the KMS key-first, then deploys through `Service.RotateNTSMaterial` — a serialized, service-locked rotation that BORROWS the material for exactly one deployment (the shared config is never mutated at runtime, and no plaintext copy of the renewed key outlives the call — the service keeps only SHA-256 digests to verify the published store on later applies, never regressing it), publishes the pair atomically through the versioned material store (`nts.d/<version>` + `current` symlink swap), and restarts chronyd — deployment failure is renewal failure, so the sweep converges | **provisioning: pkg/app; consumption: this feature** |
+| **NTS certificate and key issuance** | first boot: `App.ProvisionNTSKeys` (pkg/app) generates a self-signed NTS-KE server certificate + key into the KMS before the fail-closed secret walk, because the `kms://` references are keypair material nothing else creates; it also snapshots the `kms://` object paths before the secrets engine resolves the config in place, and the `nts-server` renewal target registers from that snapshot. The target's authority is the certificate chronyd actually serves on the NTS-KE port (loopback inspection dial): a self-signed served certificate is due immediately (upgraded to platform-CA-issued on the first sweep), an unreadable endpoint is due for redeploy, and expiry renews thereafter. Reissue writes the new pair to the KMS key-first, then deploys through `Service.RotateNTSMaterial` — a serialized, service-locked rotation that BORROWS the material for exactly one deployment (the shared config is never mutated at runtime, and no plaintext copy of the renewed key outlives the call — the service keeps only SHA-256 digests to verify the published store on later applies, never regressing it), publishes the pair atomically through the versioned material store (`nts.d/<version>` + `current` symlink swap), and restarts chronyd — deployment failure is renewal failure, so the sweep converges | **provisioning: pkg/app; consumption: this feature** |
 
 **One backend instance serves every transport.** `NTPBackend` is held by the
 daemon and shared by the gRPC service, both REST routers, the QUIC category
@@ -144,8 +139,11 @@ App.StartNTP
     │     ├─ Render(cfg, paths) ⇒ chrony.conf text
     │     ├─ writeConfigFile    ⇒ changed? (byte comparison against the existing file)
     │     ├─ rc-update add chronyd default
-    │     └─ unchanged && running ⇒ no-op;  otherwise rc-service chronyd restart
-    │        (Apply failure is logged and bring-up continues)
+    │     └─ config and NTS material unchanged && running ⇒ no-op;
+    │        otherwise rc-service chronyd restart
+    │        (Apply failure is logged, StartNTP returns, the gate does not run)
+    │
+    ├─ App.CheckNTSServeNames(ctx)  (NTS serving only; mismatch ⇒ warning + health finding)
     │
     └─ Service.WaitForSync(ctx)   ── gate disabled ⇒ returns immediately
           ├─ poll Status every DefaultPollInterval (2 s) until GateTimeout (120 s)
@@ -156,8 +154,8 @@ App.StartNTP
 TPM / CA initialization  (now running against a clock the platform vouched for)
 ```
 
-`Apply` is **idempotent**: an unchanged configuration on a running daemon is a
-no-op, so a platformd restart never disturbs a converged clock.
+`Apply` is **idempotent**: unchanged configuration and NTS material on a running
+daemon is a no-op, so a platformd restart never disturbs a converged clock.
 
 ### A status query
 
@@ -184,7 +182,7 @@ debug log line. A failure there does not fail the status call.
 | NTS server key | `/etc/chrony/nts.d/current/nts-server.key`, mode `0600` | `Service.deployNTSMaterial` |
 | NTS-KE key cache | `/var/lib/chrony/` | chronyd |
 | Control socket | `/run/chrony/chronyd.sock` | chronyd |
-| Hardware clock | the RTC | `hwclock --systohc --utc`, only when `rtc.write-back` |
+| Hardware clock | the RTC | only when `rtc.write-back`: the kernel through chrony's `rtcsync`, and `hwclock --systohc --utc` once after the startup gate syncs |
 
 `Paths` are **not part of the YAML schema** — they are platform layout constants
 overridable only through the `WithPaths` test option.
@@ -221,12 +219,11 @@ Hand edits are overwritten on the next `Apply`.
      only. An IP address in `consume.upstream[].address` with `nts: true`
      therefore fails the handshake forever: the node never synchronises and
      spends the whole startup gate at every boot, while the configuration
-     reads as if authenticated time were in force. #509 is that state,
-     measured on the fleet. The two halves of the fix are configuration:
-     the consuming node names the control plane
-     (`cp.<internal-domain>`, resolved through the platform DNS the same way
-     the ACME directory URL already is), and the serving node lists that name
-     in `serve.nts.server-names` so its certificate is issued with it.
+     reads as if authenticated time were in force. A working configuration has
+     two halves: the consuming node names the control plane
+     (`cp.<internal-domain>`, resolved through the platform DNS), and the
+     serving node lists that name in `serve.nts.server-names` so its
+     certificate is issued with it.
 
      **A valid certificate is necessary and not sufficient.** `serve` decides
      who it answers by SOURCE ADDRESS (`serve.listen-networks`), and nothing
@@ -234,11 +231,9 @@ Hand edits are overwritten on the next `Apply`.
      can therefore hold a correct certificate for `cp.<domain>`, complete the
      handshake, and then refuse the client's NTP packets because the name
      resolves onto a segment no `allow` directive covers — a configuration
-     that looks right from every angle except the clock. That is the measured
-     fleet state: the internal zone published `cp` at the MANAGEMENT address
-     while chrony.conf allowed only the trusted and provisioning `/24`s.
-     `Service.CheckServeNames` closes it (§"Advertised names versus the allow
-     list" below).
+     that looks right from every angle except the clock.
+     `Service.CheckServeNames` reports it
+     ([Advertised names versus the allow list](#advertised-names-versus-the-allow-list)).
    - **Step limiting.** `makestep 1.0 3` confines steps to the first three
      updates. Afterwards chronyd slews, and a large correction is treated as
      evidence, not as a correction.
@@ -256,7 +251,7 @@ Hand edits are overwritten on the next `Apply`.
    (`ErrUnrestrictedListenNetwork`). Consume-only nodes render `port 0` and
    never listen.
 
-3. **NTS key material and the served identity.** The NTS-KE server key is platform-CA-issued and
+3. **NTS key material and the served identity.** The NTS-KE server key is
    referenced as a `kms://` URI resolved by the secrets engine before chronyd
    starts. If a value still looks like a secret reference (any RFC 3986
    `<scheme>://`, e.g. `kms://` or `file://`) when chronyd needs it on disk,
@@ -312,8 +307,8 @@ Hand edits are overwritten on the next `Apply`.
    a provisioning path, so this is validated rather than trusted.
 
 6. **`Step` is a privileged mutation.** It moves the system clock, and every
-   validity decision on the node moves with it. It requires `ntp:write` on every
-   transport, and refuses when no source is reachable (`ErrNoReachableSource`)
+   validity decision on the node moves with it. It requires `ntp:write` (the
+   `admin` role on the webservice listener), and refuses when no source is reachable (`ErrNoReachableSource`)
    rather than stepping toward stale data.
 
 7. **The health surface is public.** `ntp` component details — stratum, offset,
@@ -357,8 +352,7 @@ are two different claims with two different fixes:
 
 Both are findings because both leave clients unable to dial the name: nodes
 forward the internal zone through the control plane, so a name the control
-plane cannot resolve is one no node can reach either — the same silent
-failure in a different coat.
+plane cannot resolve is one no node can reach either.
 
 Three rules keep the check honest:
 
@@ -382,10 +376,11 @@ serving-side misconfiguration and reads as its own degraded reason.
 
 - **It does not implement NTP, SNTP, PTP or NTS.** chrony does. This is a
   configuration, lifecycle and observation layer.
-- **It does not manage the hardware clock beyond one call.** `rtc.write-back`
-  runs `hwclock --systohc --utc` once, after the gate confirms sync. There is
-  no RTC drift correction, no periodic write-back. A failure there is logged,
-  not fatal — the system clock is already right.
+- **It does not model RTC drift.** `rtc.write-back` does two things: it renders
+  `rtcsync`, so the kernel keeps the RTC near the system clock, and it runs
+  `hwclock --systohc --utc` once after the startup gate confirms sync. With the
+  gate disabled only `rtcsync` applies. A failed `hwclock` call is logged, not
+  fatal — the system clock is already right.
 - **It does not issue the NTS certificate.** First boot self-sign-provisions
   it (`App.ProvisionNTSKeys`, pkg/app — see the ownership table above) and
   renewal replaces it with CA-issued material; the secrets engine resolves
@@ -400,7 +395,6 @@ serving-side misconfiguration and reads as its own degraded reason.
   the correction and its magnitude and marks the node degraded.
 - **It does not gate other subsystems at runtime.** The startup gate applies to
   bring-up only. Once the node is up, an unsynchronised clock is a *health*
-  signal — it does not stop ACME issuance or attestation. Deciding whether it
-  should is an owner question, not something this feature has settled.
+  signal — it does not stop ACME issuance or attestation.
 - **It does not run outside OpenRC.** `rc-update` and `rc-service` are the
   service manager; there is no systemd path.

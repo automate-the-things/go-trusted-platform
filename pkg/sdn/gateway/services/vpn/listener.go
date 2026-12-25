@@ -169,8 +169,9 @@ func (l *AdmissionListener) serve(ctx context.Context, server *http.Server, ln n
 
 func (l *AdmissionListener) tlsConfig() *tls.Config {
 	return &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		GetConfigForClient: l.handshakeConfig,
+		MinVersion:             tls.VersionTLS13,
+		GetConfigForClient:     l.handshakeConfig,
+		SessionTicketsDisabled: true,
 	}
 }
 
@@ -190,6 +191,9 @@ func (l *AdmissionListener) handshakeConfig(hello *tls.ClientHelloInfo) (*tls.Co
 		Certificates: []tls.Certificate{l.cert},
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    pool,
+		// Every connection proves its device identity: no session is
+		// resumed.
+		SessionTicketsDisabled: true,
 	}, nil
 }
 
