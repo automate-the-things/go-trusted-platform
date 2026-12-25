@@ -92,6 +92,9 @@ func (m *mockTPM2MCPService) CreateIDevID(akAttrs *xkmssdk.KeyAttributes, ekCert
 	if m.createIDevIDErr != nil {
 		return nil, nil, m.createIDevIDErr
 	}
+	if ekCert == nil {
+		return nil, nil, errors.New("CreateIDevID was given no EK certificate")
+	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
 			Handle: 0x81030001,
