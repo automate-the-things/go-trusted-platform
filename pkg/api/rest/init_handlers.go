@@ -310,7 +310,7 @@ func NewInitHandlers(cfg InitHandlersConfig) *InitHandlers {
 
 // initRoute is one route of the minimal pre-unseal surface: its path, the
 // methods it accepts and the handler. serve enforces the methods; the handler
-// does not check them.
+// does not check them, so only serve may call it.
 type initRoute struct {
 	path    string
 	methods []string
@@ -327,14 +327,18 @@ func (route initRoute) serve(h *InitHandlers, w http.ResponseWriter, r *http.Req
 	route.handler(h, w, r)
 }
 
+// The pre-unseal routes. Register and the exported handlers both serve
+// through them, so each route has one method list however it is mounted.
+var (
+	healthzRoute  = initRoute{path: "/healthz", methods: []string{http.MethodGet, http.MethodHead}, handler: (*InitHandlers).handleHealthz}
+	ceremonyRoute = initRoute{path: "/init", methods: []string{http.MethodPost}, handler: (*InitHandlers).handleInit}
+	unsealRoute   = initRoute{path: "/unseal", methods: []string{http.MethodPost}, handler: (*InitHandlers).handleUnseal}
+)
+
 // initRoutes is the whole pre-unseal REST surface. Register binds exactly
 // these routes and methods, and InitRouteLines reports them for the route
 // golden.
-var initRoutes = []initRoute{
-	{path: "/healthz", methods: []string{http.MethodGet, http.MethodHead}, handler: (*InitHandlers).Healthz},
-	{path: "/init", methods: []string{http.MethodPost}, handler: (*InitHandlers).Init},
-	{path: "/unseal", methods: []string{http.MethodPost}, handler: (*InitHandlers).Unseal},
-}
+var initRoutes = []initRoute{healthzRoute, ceremonyRoute, unsealRoute}
 
 // InitRouteLines returns the sorted "METHOD /path" lines of the pre-unseal
 // routes Register binds, one line per accepted method.
@@ -362,8 +366,14 @@ func (h *InitHandlers) Register(mux *http.ServeMux) {
 }
 
 // Healthz reports the current platform state. It is always callable, even
-// in init-only mode, so orchestrators can probe readiness.
+// in init-only mode, so orchestrators can probe readiness. It answers 405 to
+// a method the /healthz route does not list.
 func (h *InitHandlers) Healthz(w http.ResponseWriter, r *http.Request) {
+	healthzRoute.serve(h, w, r)
+}
+
+// handleHealthz is Healthz without the method check.
+func (h *InitHandlers) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	state := h.currentState(r.Context())
 	writeInitJSON(w, http.StatusOK, &BarrierHealthResponse{
 		State: state,
@@ -374,8 +384,14 @@ func (h *InitHandlers) Healthz(w http.ResponseWriter, r *http.Request) {
 // Init performs the ceremony bootstrap. Once the barrier is initialized it
 // returns 409 Conflict, unless the init service replays the identical
 // request it already issued (see BarrierInitReplayer). Every attempt is
-// rate limited, so the PINs cannot be guessed at speed.
+// rate limited, so the PINs cannot be guessed at speed. A method the /init
+// route does not list gets 405 and does not count as an attempt.
 func (h *InitHandlers) Init(w http.ResponseWriter, r *http.Request) {
+	ceremonyRoute.serve(h, w, r)
+}
+
+// handleInit is Init without the method check.
+func (h *InitHandlers) handleInit(w http.ResponseWriter, r *http.Request) {
 	if h.initLimiter != nil && !h.initLimiter.Allow(initAttemptKey(r.Context())) {
 		writeInitJSON(w, http.StatusTooManyRequests, errorBody((&ErrInitRateLimited{}).Error()))
 		return
@@ -432,8 +448,14 @@ func (h *InitHandlers) replayOrConflict(w http.ResponseWriter, r *http.Request, 
 }
 
 // Unseal submits a secret or share toward the unseal threshold. Returns 409
-// Conflict when the barrier is not in a sealed state.
+// Conflict when the barrier is not in a sealed state, and 405 to a method the
+// /unseal route does not list.
 func (h *InitHandlers) Unseal(w http.ResponseWriter, r *http.Request) {
+	unsealRoute.serve(h, w, r)
+}
+
+// handleUnseal is Unseal without the method check.
+func (h *InitHandlers) handleUnseal(w http.ResponseWriter, r *http.Request) {
 	if h.unseal == nil {
 		writeInitJSON(w, http.StatusServiceUnavailable, errorBody((&ErrBarrierUnsealServiceUnavailable{}).Error()))
 		return
