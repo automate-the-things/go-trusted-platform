@@ -99,8 +99,10 @@ Policies and applications have no QUIC opcode and no MCP tool.
 
 ## 5. Operations that are accepted and refused
 
-**Two CLI stubs.** `iam group add-member` and `iam group remove-member` return
-`ErrGroupMembershipNotImplemented` without calling the daemon.
+**Groups.** The go-quicbaas SDK has no groups, so the daemon refuses every group
+operation with `ErrGroupsNotSupported`, on every backend: REST answers 501, gRPC
+`Unimplemented`. `iam group add-member` and `iam group remove-member` send their
+request like the other verbs and print that refusal.
 
 **Policy creation and policy test over gRPC.** The SDK requires a policy's rules
 as structured values and a policy test's policy name.
@@ -118,7 +120,7 @@ classify `embedded.UnknownMethodError`.
 | Object | Refused on the embedded backend |
 |---|---|
 | User | assign role, revoke role, an update that changes roles |
-| Group | add member, remove member, list members |
+| Group | every operation, on a remote backend too |
 | Policy | update, validate, test |
 | Application | update, rotate secret |
 | Permission | check: the embedded transport has no policy enforcement point. It refuses the call and never answers allow |
@@ -126,7 +128,7 @@ classify `embedded.UnknownMethodError`.
 The REST routes report the support of the backend
 (`IAMRouter.backendOp`, `adapter_support.go`).
 
-**Fields without effect.** `IAMGRPCService.UpdateUser` does not read `groups`.
+**Fields without effect.**
 `CreateTenant` and `UpdateTenant` do not forward `max_users`, and the embedded
 backend stores no tenant settings, so `mfa_required` is lost there too. The
 embedded backend also ignores `attributes` in a user update.
