@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -100,6 +102,7 @@ func init() {
 			{name: "types", field: "types", encode: encodeDaemonServiceTypesQuery},
 			{name: "statuses", field: "statuses", encode: encodeDaemonServiceStatusesQuery},
 		},
+		checkRequest: checkDaemonListServices,
 	}
 	templatedRouteTable[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = templatedRoute{
 		path:       daemonServicesBasePath + "/{service}",
@@ -107,10 +110,10 @@ func init() {
 		pathParams: serviceParam,
 	}
 
-	restRequestEncoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = encodeDaemonListServices
-
 	restResponseDecoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = decodeDaemonListServices
 	restResponseDecoders[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = decodeDaemonServiceStatus
+
+	restReplyCompleters[platformv1.PlatformDaemon_ListServices_FullMethodName] = completeDaemonListServices
 }
 
 // encodeDaemonServiceName renders a ServiceType as the daemon's {service}
@@ -129,48 +132,95 @@ func daemonServiceTypeOf(name string) platformv1.ServiceType {
 	return platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED
 }
 
-func encodeDaemonListServices(body interface{}) (interface{}, error) {
-	in, ok := body.(*platformv1.ListServicesRequest)
+// checkDaemonListServices refuses a request that is not a
+// ListServicesRequest before its filter is read into the query, and reads a
+// typed nil one as the empty request, which lists every service. A type or
+// status with no daemon name is refused here, as gRPC refuses it, because a
+// daemon that ignores the query would not (#3577).
+func checkDaemonListServices(args interface{}) (proto.Message, error) {
+	in, ok := args.(*platformv1.ListServicesRequest)
 	if !ok {
 		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
+	}
+	if in == nil {
+		return &platformv1.ListServicesRequest{}, nil
+	}
+	for _, t := range in.GetTypes() {
+		if _, ok := daemonServiceNames[t]; !ok {
+			return nil, errDaemonListFilterValue{field: "type", value: t.String()}
+		}
+	}
+	for _, st := range in.GetStatuses() {
+		if daemonServiceStatusName(st) == "" {
+			return nil, errDaemonListFilterValue{field: "status", value: st.String()}
+		}
 	}
 	return in, nil
 }
 
+// errDaemonListFilterValue is a ListServicesRequest filter value with no
+// daemon name. Callers receive it as codes.InvalidArgument.
+type errDaemonListFilterValue struct {
+	field string
+	value string
+}
+
+// Error implements the error interface.
+func (e errDaemonListFilterValue) Error() string {
+	return "list services: " + e.field + " filter value " + e.value + " names no daemon service " + e.field
+}
+
+// completeDaemonListServices drops the services the request's filter does
+// not match. A daemon older than the filter (v0.2.1-alpha) ignores the query
+// and answers every service, so the filter is applied to its complete list
+// here; a daemon that filters has nothing left to drop (#3577).
+func completeDaemonListServices(args, reply interface{}) {
+	in, ok := args.(*platformv1.ListServicesRequest)
+	if !ok {
+		return
+	}
+	out, ok := reply.(*platformv1.ListServicesResponse)
+	if !ok {
+		return
+	}
+	types, statuses := in.GetTypes(), in.GetStatuses()
+	out.Services = slices.DeleteFunc(out.Services, func(svc *platformv1.ServiceInfo) bool {
+		return (len(types) > 0 && !slices.Contains(types, svc.GetType())) ||
+			(len(statuses) > 0 && !slices.Contains(statuses, svc.GetStatus()))
+	})
+}
+
+// daemonServiceStatusName is the daemon's lower-case name of a status, or
+// "" for a status it has no name for.
+func daemonServiceStatusName(st platformv1.ServiceStatus) string {
+	for name, known := range daemonServiceStatuses {
+		if known == st {
+			return name
+		}
+	}
+	return ""
+}
+
 // encodeDaemonServiceTypesQuery renders a ListServicesRequest's types as
-// the daemon's comma-separated service names. A type with no daemon name
-// renders its number, which the daemon refuses as 400 (InvalidArgument)
-// rather than widening the list.
+// the daemon's comma-separated service names. checkDaemonListServices has
+// refused a type with no name.
 func encodeDaemonServiceTypesQuery(v protoreflect.Value) string {
 	list := v.List()
 	names := make([]string, 0, list.Len())
 	for i := 0; i < list.Len(); i++ {
-		t := platformv1.ServiceType(list.Get(i).Enum())
-		name, ok := daemonServiceNames[t]
-		if !ok {
-			name = strconv.FormatInt(int64(t), 10)
-		}
-		names = append(names, name)
+		names = append(names, daemonServiceNames[platformv1.ServiceType(list.Get(i).Enum())])
 	}
 	return strings.Join(names, ",")
 }
 
 // encodeDaemonServiceStatusesQuery renders a ListServicesRequest's statuses
-// as the daemon's comma-separated lower-case status names. A status with
-// no daemon name renders its number, which the daemon refuses as 400.
+// as the daemon's comma-separated lower-case status names.
+// checkDaemonListServices has refused a status with no name.
 func encodeDaemonServiceStatusesQuery(v protoreflect.Value) string {
 	list := v.List()
 	names := make([]string, 0, list.Len())
 	for i := 0; i < list.Len(); i++ {
-		st := platformv1.ServiceStatus(list.Get(i).Enum())
-		name := strconv.FormatInt(int64(st), 10)
-		for n, known := range daemonServiceStatuses {
-			if known == st {
-				name = n
-				break
-			}
-		}
-		names = append(names, name)
+		names = append(names, daemonServiceStatusName(platformv1.ServiceStatus(list.Get(i).Enum())))
 	}
 	return strings.Join(names, ",")
 }

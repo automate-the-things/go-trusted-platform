@@ -205,7 +205,8 @@ func (e errDaemonListFilterArg) GRPCStatus() *status.Status {
 // daemonListFilterArg reads a list_services filter argument. An absent
 // argument is no filter; anything other than an array of non-empty strings,
 // a present null included (the schema says array), is
-// errDaemonListFilterArg (#3463).
+// errDaemonListFilterArg (#3463). A nil slice is that null: it marshals to
+// one (#3577). An empty array lists every service.
 func daemonListFilterArg(args map[string]interface{}, key string) ([]string, error) {
 	raw, ok := args[key]
 	if !ok {
@@ -214,11 +215,17 @@ func daemonListFilterArg(args map[string]interface{}, key string) ([]string, err
 	var items []interface{}
 	switch v := raw.(type) {
 	case []string:
+		if v == nil {
+			return nil, errDaemonListFilterArg{key: key}
+		}
 		items = make([]interface{}, len(v))
 		for i, s := range v {
 			items[i] = s
 		}
 	case []interface{}:
+		if v == nil {
+			return nil, errDaemonListFilterArg{key: key}
+		}
 		items = v
 	default:
 		return nil, errDaemonListFilterArg{key: key}
