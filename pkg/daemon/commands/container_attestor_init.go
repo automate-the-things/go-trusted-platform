@@ -79,7 +79,7 @@ func wireContainerAttestor(logger *slog.Logger, a *app.App, cfg *daemon.Config, 
 		logger.Info("container attestation: no embedded QuicBaaS server on this node; the platform attestor is not installed")
 		return
 	}
-	deps := containerAttestorDepsFrom(a, cfg, svcs, self)
+	deps := containerAttestorDepsFrom(logger, a, cfg, svcs, self)
 	if err := installContainerAttestor(logger, factory.ContainerAttestor(), deps); err != nil {
 		var prerequisite ErrContainerAttestorPrerequisite
 		if errors.As(err, &prerequisite) {
@@ -93,7 +93,7 @@ func wireContainerAttestor(logger *slog.Logger, a *app.App, cfg *daemon.Config, 
 // containerAttestorDepsFrom collects the attestor's dependencies from the
 // running daemon. A missing one stays a nil interface, never a typed nil,
 // so the constructors report it by name.
-func containerAttestorDepsFrom(a *app.App, cfg *daemon.Config, svcs *attestationServices, self *controlPlaneSelfDevice) containerAttestorDeps {
+func containerAttestorDepsFrom(logger *slog.Logger, a *app.App, cfg *daemon.Config, svcs *attestationServices, self *controlPlaneSelfDevice) containerAttestorDeps {
 	deps := containerAttestorDeps{
 		Self:               self,
 		NewRuntimeAttestor: container.NewSDKContainerAttestor,
@@ -102,7 +102,9 @@ func containerAttestorDepsFrom(a *app.App, cfg *daemon.Config, svcs *attestation
 	if a != nil && a.TPM != nil {
 		deps.TPM = a.TPM
 	}
-	if appraiser, err := newHostAppraiser(a); err == nil {
+	if appraiser, err := newHostAppraiser(a); err != nil {
+		logger.Warn("container attestation: the host appraiser could not be built; no container is admitted on this node", "error", err)
+	} else {
 		deps.Appraiser = appraiser
 	}
 	if cfg != nil {
