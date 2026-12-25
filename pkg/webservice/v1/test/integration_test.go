@@ -95,7 +95,6 @@ func setup() {
 	}
 
 	initParams := &app.AppInitParams{
-		PlatformCA: 1,
 		SOPin:      []byte("123456"),
 		Pin:        []byte("123456"),
 		Initialize: true,
