@@ -17,12 +17,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 
-	qrdbapi "github.com/jeremyhahn/go-qrdb/pkg/api"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -931,13 +931,17 @@ func isStoreRecordMiss(err error) bool {
 	if !errors.As(err, &dbErr) || dbErr.Code != quicbaassdk.ErrNotFound {
 		return false
 	}
-	// The pinned go-qrdb answers a missing shard with the same ErrNotFound
-	// code: that is a store fault, never an absent record, read by the
-	// cause's type and never its text.
-	var shardMiss *qrdbapi.ShardNotFoundError
-	var shardModeMiss *qrdbapi.ShardNotFoundInModeError
-	return !errors.As(err, &shardMiss) && !errors.As(err, &shardModeMiss)
+	// The embedded store answers an absent record with no cause (its text
+	// is "iam.kv.get: not_found") or with a plain message cause. The pinned
+	// store answers a missing shard under the same ErrNotFound code with a
+	// typed cause: any typed cause is a store fault, never an absent record,
+	// read by the cause's type and never its text.
+	return dbErr.Err == nil || reflect.TypeOf(dbErr.Err) == plainErrorType
 }
+
+// plainErrorType is the type of a message-only error (errors.New), the
+// cause the store's own not-found constructors carry.
+var plainErrorType = reflect.TypeOf(errors.New(""))
 
 // errAppListRecordMissing replaces the embedded store's missing-record
 // diagnostic on a list: a record the tenant's index names is gone, which is
