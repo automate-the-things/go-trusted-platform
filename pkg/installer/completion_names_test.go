@@ -55,3 +55,27 @@ func TestDeactivateInstalledLVM_UsesTheConfiguredVolume(t *testing.T) {
 
 	assert.Equal(t, []string{"removeDM sysvg-system", "mappingExists sysvg-system"}, rec.calls)
 }
+
+// LVM doubles a hyphen inside a group or volume name. A plain join names a
+// mapping that does not exist, and the volume stays open.
+func TestLVMMappingName_DoublesHyphens(t *testing.T) {
+	assert.Equal(t, "vg0-root", lvmMappingName("vg0", "root"))
+	assert.Equal(t, "sys--vg-root--a", lvmMappingName("sys-vg", "root-a"))
+
+	info := &DiskInfo{
+		LVMVolumeGroup:   "sys-vg",
+		LVMLogicalVolume: "root-a",
+		LVMDevice:        "/dev/mapper/sys--vg-root--a",
+	}
+	want := []string{"removeDM sys--vg-root--a", "mappingExists sys--vg-root--a"}
+
+	rec := &releaseRecorder{}
+	inst := newReleaseInstaller(InstallTargetDisk, "")
+	inst.deactivateInstalledLVM(context.Background(), info, rec.ops())
+	assert.Equal(t, want, rec.calls)
+
+	rec = &releaseRecorder{}
+	info.rootNotMounted = true
+	require.NoError(t, inst.releaseDisk(context.Background(), info, rec.ops()))
+	assert.Equal(t, want, rec.calls)
+}
