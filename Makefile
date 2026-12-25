@@ -83,8 +83,7 @@ WITH_AZURE_COMPUTE      ?= 0    # Azure Trusted Launch VM orchestrator
 # Object storage backend selection
 # -----------------------------------------------------------------------------
 WITH_OBJSTORE_LOCAL     ?= 1    # Local filesystem storage (always enabled)
-WITH_OBJSTORE_S3        ?= 0    # AWS S3 storage
-WITH_OBJSTORE_MINIO     ?= 0    # MinIO storage
+WITH_OBJSTORE_S3        ?= 0    # AWS S3 storage, and any S3-compatible server through the endpoint setting
 WITH_OBJSTORE_GCS       ?= 0    # Google Cloud Storage
 WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 
@@ -292,9 +291,6 @@ endif
 ifeq ($(strip $(WITH_OBJSTORE_S3)),1)
     BUILD_TAGS += awss3
 endif
-ifeq ($(strip $(WITH_OBJSTORE_MINIO)),1)
-    BUILD_TAGS += minio
-endif
 ifeq ($(strip $(WITH_OBJSTORE_GCS)),1)
     BUILD_TAGS += gcpstorage
 endif
@@ -302,7 +298,7 @@ ifeq ($(strip $(WITH_OBJSTORE_AZURE)),1)
     BUILD_TAGS += azureblob
 endif
 # Always include objstore base tag when any backend is enabled
-ifneq ($(strip $(WITH_OBJSTORE_LOCAL)$(WITH_OBJSTORE_S3)$(WITH_OBJSTORE_MINIO)$(WITH_OBJSTORE_GCS)$(WITH_OBJSTORE_AZURE)),00000)
+ifneq ($(filter 1,$(WITH_OBJSTORE_LOCAL) $(WITH_OBJSTORE_S3) $(WITH_OBJSTORE_GCS) $(WITH_OBJSTORE_AZURE)),)
     BUILD_TAGS += objstore
 endif
 
