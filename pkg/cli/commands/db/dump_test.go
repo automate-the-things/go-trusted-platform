@@ -27,6 +27,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	dbsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/db"
 )
 
 // TestNewDumpCommand tests command creation and flag defaults
@@ -938,4 +939,73 @@ func TestFilepathJoin(t *testing.T) {
 		result := filepath.Join(entityDir, filename)
 		assert.Equal(t, "/backup/User/123.json", result)
 	})
+}
+
+// TestFormatEntity_KeepsNumbers checks that every export format writes the
+// numbers of an entity with the digits they were stored with.
+func TestFormatEntity_KeepsNumbers(t *testing.T) {
+	entry := &dbsvc.DumpEntry{
+		EntityType: "Zone",
+		EntityID:   12345678901234567891,
+		Data:       []byte(`{"id":12345678901234567891,"name":"example.com","serial":2025010101,"members":[{"id":9007199254740993}]}`),
+	}
+
+	type document struct {
+		ID      uint64 `json:"id" yaml:"id"`
+		Name    string `json:"name" yaml:"name"`
+		Serial  uint64 `json:"serial" yaml:"serial"`
+		Members []struct {
+			ID uint64 `json:"id" yaml:"id"`
+		} `json:"members" yaml:"members"`
+	}
+	check := func(t *testing.T, got document) {
+		t.Helper()
+		assert.Equal(t, uint64(12345678901234567891), got.ID)
+		assert.Equal(t, "example.com", got.Name)
+		assert.Equal(t, uint64(2025010101), got.Serial)
+		require.Len(t, got.Members, 1)
+		assert.Equal(t, uint64(9007199254740993), got.Members[0].ID)
+	}
+
+	t.Run("json", func(t *testing.T) {
+		out, err := formatEntity(entry, "json", false)
+		require.NoError(t, err)
+		assert.Equal(t, string(entry.Data), string(out))
+	})
+
+	t.Run("pretty json", func(t *testing.T) {
+		out, err := formatEntity(entry, "json", true)
+		require.NoError(t, err)
+		assert.Contains(t, string(out), "\n  \"id\": 12345678901234567891,")
+		var got document
+		require.NoError(t, json.Unmarshal(out, &got))
+		check(t, got)
+	})
+
+	t.Run("yaml", func(t *testing.T) {
+		out, err := formatEntity(entry, "yaml", false)
+		require.NoError(t, err)
+		assert.Contains(t, string(out), "id: 12345678901234567891\n")
+		assert.Contains(t, string(out), "serial: 2025010101\n")
+		var got document
+		require.NoError(t, yaml.Unmarshal(out, &got))
+		check(t, got)
+	})
+}
+
+// TestFormatEntity_NotJSON checks that data that is not JSON is exported as it
+// is in the JSON format and refused in the YAML format.
+func TestFormatEntity_NotJSON(t *testing.T) {
+	for _, data := range []string{"not json", `{"id":1} trailing`} {
+		entry := &dbsvc.DumpEntry{EntityType: "User", EntityID: 7, Data: []byte(data)}
+
+		out, err := formatEntity(entry, "json", true)
+		require.NoError(t, err)
+		assert.Equal(t, data, string(out))
+
+		_, err = formatEntity(entry, "yaml", false)
+		var failed ErrDeserializationFailed
+		require.ErrorAs(t, err, &failed)
+		assert.Equal(t, uint64(7), failed.ID)
+	}
 }
