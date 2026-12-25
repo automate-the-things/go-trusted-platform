@@ -90,3 +90,23 @@ func TestSave_NameWithoutTrailingDotIsServed(t *testing.T) {
 
 	require.NotNil(t, findZoneForQuery(context.Background(), "www.example.com.", dao))
 }
+
+// TestServerZone_NotConfigured: asking for the zone of a server that is not
+// configured, or that names no zone, is an error and not a panic.
+func TestServerZone_NotConfigured(t *testing.T) {
+	configs := map[string]*Config{
+		"no server": {},
+		"no name":   {InternalServer: &InternalServer{}, PublicServer: &PublicServer{}},
+	}
+	for name, config := range configs {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := createServiceWithMockDAO(t, "tenant-1")
+			svc.params.Config = config
+
+			_, err := svc.InternalZone(context.Background())
+			require.ErrorIs(t, err, ErrServerZoneUndefined)
+			_, err = svc.PublicZone(context.Background())
+			require.ErrorIs(t, err, ErrServerZoneUndefined)
+		})
+	}
+}

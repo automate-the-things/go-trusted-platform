@@ -349,11 +349,21 @@ func (s *Service) PublicDomain() string {
 	return s.params.Config.PublicServer.Zone.Name
 }
 
+// InternalZone returns the internal server's zone. ErrServerZoneUndefined
+// reports a configuration without one.
 func (s *Service) InternalZone(ctx context.Context) (*entities.Zone, error) {
+	if s.InternalDomain() == "" {
+		return nil, &DetailError{Err: ErrServerZoneUndefined, Detail: " (internal server)"}
+	}
 	return s.Zone(ctx, s.params.Config.InternalServer.Zone.Name)
 }
 
+// PublicZone returns the public server's zone. ErrServerZoneUndefined reports
+// a configuration without one.
 func (s *Service) PublicZone(ctx context.Context) (*entities.Zone, error) {
+	if s.PublicDomain() == "" {
+		return nil, &DetailError{Err: ErrServerZoneUndefined, Detail: " (public server)"}
+	}
 	return s.Zone(ctx, s.params.Config.PublicServer.Zone.Name)
 }
 
