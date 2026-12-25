@@ -26,6 +26,8 @@ import (
 // lock-step with the canonical Client surface in
 // go-quicbaas/sdk/go/quicbaas.go.
 type mockSDKClient struct {
+	quicbaas.Client // methods this file does not drive
+
 	closed      bool
 	closeErr    error
 	transport   quicbaas.Transport
@@ -38,7 +40,7 @@ type mockSDKClient struct {
 	sdlcClient         quicbaas.SDLCClient
 
 	ragClient quicbaas.RAGClient
-	discovery *quicbaas.DiscoveryRegistry
+	discovery quicbaas.RegistryClient
 	dataStore quicbaas.QRDBKVStore
 	qrdbErr   error
 
@@ -97,8 +99,8 @@ func (m *mockSDKClient) Cluster() quicbaas.ClusterClient         { return nil }
 func (m *mockSDKClient) Health() quicbaas.HealthClient           { return nil }
 func (m *mockSDKClient) Operations() quicbaas.OperationsClient   { return nil }
 func (m *mockSDKClient) Cache() quicbaas.CacheClient             { return m.cacheClient }
-func (m *mockSDKClient) Discovery() (*quicbaas.DiscoveryRegistry, error) {
-	return m.discovery, m.qrdbErr
+func (m *mockSDKClient) Registry() quicbaas.RegistryClient {
+	return m.discovery
 }
 func (m *mockSDKClient) IAM() quicbaas.IAMClient                               { return nil }
 func (m *mockSDKClient) Vector() quicbaas.VectorClient                         { return m.vectorClient }
@@ -239,7 +241,6 @@ type stubTenantClient struct{ quicbaas.QRDBTenantClient }
 type stubKVStore struct{ quicbaas.QRDBKVStore }
 
 func (mockSecurityService) Auth() quicbaas.AuthService                    { return nil }
-func (mockSecurityService) Seal() quicbaas.SealClient                     { return nil }
 func (mockSecurityService) KMS() quicbaas.KMSClient                       { return nil }
 func (mockSecurityService) Secrets() quicbaas.SecretsClient               { return nil }
 func (mockSecurityService) Crypto() quicbaas.CryptoClient                 { return nil }
@@ -373,7 +374,6 @@ func TestClient_ServiceAccessors(t *testing.T) {
 		{"Operations", func() interface{} { return client.Operations() }},
 		{"Cache", func() interface{} { return client.Cache() }},
 		{"Auth", func() interface{} { return client.Auth() }},
-		{"Seal", func() interface{} { return client.Seal() }},
 		{"KMS", func() interface{} { return client.KMS() }},
 		{"Secrets", func() interface{} { return client.Secrets() }},
 		{"Crypto", func() interface{} { return client.Crypto() }},
@@ -679,7 +679,7 @@ func TestClient_ManagementAccessors(t *testing.T) {
 	custodianGroup := &stubCustodianGroupClient{}
 	share := &stubShareClient{}
 	tenant := &stubTenantClient{}
-	discovery := &quicbaas.DiscoveryRegistry{}
+	discovery := &stubRegistryClient{}
 	dataStore := &stubKVStore{}
 	mockSDK := newMockSDKClient()
 	mockSDK.ragClient = rag
@@ -710,7 +710,7 @@ func TestClient_ManagementAccessors(t *testing.T) {
 	}
 	gotDiscovery, err := client.Discovery()
 	if err != nil || gotDiscovery != discovery {
-		t.Errorf("Discovery() = %v, %v; want the SDK's discovery registry", gotDiscovery, err)
+		t.Errorf("Discovery() = %v, %v; want the SDK's registry client", gotDiscovery, err)
 	}
 	gotDataStore, err := client.DataStore()
 	if err != nil || gotDataStore != dataStore {
@@ -743,13 +743,6 @@ func TestClient_ManagementAccessors_ServiceUnavailable(t *testing.T) {
 		{"custodian group", func() (interface{}, error) { return client.CustodianGroup() }},
 		{"share", func() (interface{}, error) { return client.Share() }},
 		{"tenant", func() (interface{}, error) { return client.Tenant() }},
-		{"discovery", func() (interface{}, error) {
-			registry, err := client.Discovery()
-			if registry == nil {
-				return nil, err
-			}
-			return registry, err
-		}},
 		{"data store", func() (interface{}, error) { return client.DataStore() }},
 	}
 	for _, tt := range tests {
@@ -757,6 +750,32 @@ func TestClient_ManagementAccessors_ServiceUnavailable(t *testing.T) {
 			got, err := tt.accessor()
 			assertServiceUnavailable(t, tt.service, got, err, cause)
 		})
+	}
+}
+
+// stubRegistryClient is a registry client told apart by its address.
+type stubRegistryClient struct {
+	quicbaas.RegistryClient
+	_ byte
+}
+
+// TestClient_Discovery_NotServed proves a missing registry client is a typed
+// error, never a nil client.
+func TestClient_Discovery_NotServed(t *testing.T) {
+	client, err := NewClientFromSDK(newMockSDKClient())
+	if err != nil {
+		t.Fatalf("NewClientFromSDK() error = %v", err)
+	}
+	got, err := client.Discovery()
+	if got != nil {
+		t.Errorf("Discovery() = %v, want nil", got)
+	}
+	var unavailable ErrServiceUnavailable
+	if !errors.As(err, &unavailable) || unavailable.Service != "discovery" {
+		t.Errorf("Discovery() error = %v, want ErrServiceUnavailable for discovery", err)
+	}
+	if !errors.Is(err, errRegistryNotServed) {
+		t.Errorf("Discovery() error = %v, want cause %v", err, errRegistryNotServed)
 	}
 }
 

@@ -4451,9 +4451,6 @@ sdk/go/services/orchestration.TrustPolicyAttested const = quicbaasorch.TrustPoli
 sdk/go/services/orchestration.TrustPolicyMeasured const = quicbaasorch.TrustPolicyMeasured
 sdk/go/services/orchestration.TrustPolicyOptIn const = quicbaasorch.TrustPolicyOptIn
 sdk/go/services/orchestration.TrustPolicyPinned const = quicbaasorch.TrustPolicyPinned
-sdk/go/services/orchestrator.AgentHeartbeatRequest type = upstream.AgentHeartbeatRequest
-sdk/go/services/orchestrator.AgentHeartbeatResponse type = upstream.AgentHeartbeatResponse
-sdk/go/services/orchestrator.AgentRegistration type = upstream.AgentRegistration
 sdk/go/services/orchestrator.AgentRoleSpec type = upstream.AgentRoleSpec
 sdk/go/services/orchestrator.BackendInfo type = upstream.BackendInfo
 sdk/go/services/orchestrator.BlockTaskRequest type = upstream.BlockTaskRequest
@@ -4474,12 +4471,7 @@ sdk/go/services/orchestrator.DecomposeTaskResponse type = upstream.DecomposeTask
 sdk/go/services/orchestrator.DeleteTaskRequest type = upstream.DeleteTaskRequest
 sdk/go/services/orchestrator.DeleteTaskResponse type = upstream.DeleteTaskResponse
 sdk/go/services/orchestrator.DeleteWorkflowRequest type = upstream.DeleteWorkflowRequest
-sdk/go/services/orchestrator.DisableAgentRequest type = upstream.DisableAgentRequest
-sdk/go/services/orchestrator.DisableAgentResponse type = upstream.DisableAgentResponse
 sdk/go/services/orchestrator.EmptyTurnError type = upstream.EmptyTurnError
-sdk/go/services/orchestrator.EnableAgentRequest type = upstream.EnableAgentRequest
-sdk/go/services/orchestrator.EnableAgentResponse type = upstream.EnableAgentResponse
-sdk/go/services/orchestrator.GetAgentRequest type = upstream.GetAgentRequest
 sdk/go/services/orchestrator.GetJobStatusRequest type = upstream.GetJobStatusRequest
 sdk/go/services/orchestrator.GetSessionConversationRequest type = upstream.GetSessionConversationRequest
 sdk/go/services/orchestrator.GetSessionConversationResponse type = upstream.GetSessionConversationResponse
@@ -4506,8 +4498,6 @@ sdk/go/services/orchestrator.JobStateSpec type = upstream.JobStateSpec
 sdk/go/services/orchestrator.JobStatus type = upstream.JobStatus
 sdk/go/services/orchestrator.JobSummary type = upstream.JobSummary
 sdk/go/services/orchestrator.JobVerificationResult type = upstream.JobVerificationResult
-sdk/go/services/orchestrator.ListAgentsRequest type = upstream.ListAgentsRequest
-sdk/go/services/orchestrator.ListAgentsResponse type = upstream.ListAgentsResponse
 sdk/go/services/orchestrator.ListBackendModelsRequest type = upstream.ListBackendModelsRequest
 sdk/go/services/orchestrator.ListBackendModelsResponse type = upstream.ListBackendModelsResponse
 sdk/go/services/orchestrator.ListBackendsResponse type = upstream.ListBackendsResponse
@@ -4529,10 +4519,6 @@ sdk/go/services/orchestrator.PromptSessionRequest type = upstream.PromptSessionR
 sdk/go/services/orchestrator.PromptSessionResponse type = upstream.PromptSessionResponse
 sdk/go/services/orchestrator.ReadmitTaskRequest type = upstream.ReadmitTaskRequest
 sdk/go/services/orchestrator.ReadmitTaskResponse type = upstream.ReadmitTaskResponse
-sdk/go/services/orchestrator.RegisterAgentRequest type = upstream.RegisterAgentRequest
-sdk/go/services/orchestrator.RegisterAgentResponse type = upstream.RegisterAgentResponse
-sdk/go/services/orchestrator.RemoveAgentRequest type = upstream.RemoveAgentRequest
-sdk/go/services/orchestrator.RemoveAgentResponse type = upstream.RemoveAgentResponse
 sdk/go/services/orchestrator.RotateSessionAccountRequest type = upstream.RotateSessionAccountRequest
 sdk/go/services/orchestrator.RotateSessionAccountResponse type = upstream.RotateSessionAccountResponse
 sdk/go/services/orchestrator.SandboxMode type = upstream.SandboxMode
@@ -4807,8 +4793,6 @@ sdk/go/services/project.DeleteProjectResponse type = upstream.DeleteProjectRespo
 sdk/go/services/project.GetProjectByNameRequest type = upstream.GetProjectByNameRequest
 sdk/go/services/project.GetProjectRequest type = upstream.GetProjectRequest
 sdk/go/services/project.GitAuthor type = upstream.GitAuthor
-sdk/go/services/project.GrantAgentRoleRequest type = upstream.GrantAgentRoleRequest
-sdk/go/services/project.GrantAgentRoleResponse type = upstream.GrantAgentRoleResponse
 sdk/go/services/project.KMSKeyRef type = upstream.KMSKeyRef
 sdk/go/services/project.ListProjectsRequest type = upstream.ListProjectsRequest
 sdk/go/services/project.ListProjectsResponse type = upstream.ListProjectsResponse
@@ -4822,8 +4806,6 @@ sdk/go/services/project.ProjectRoleLead const = upstream.ProjectRoleLead
 sdk/go/services/project.ProjectRoleObserver const = upstream.ProjectRoleObserver
 sdk/go/services/project.ProjectRoleWorker const = upstream.ProjectRoleWorker
 sdk/go/services/project.ProjectWorkspace type = upstream.ProjectWorkspace
-sdk/go/services/project.RevokeAgentRoleRequest type = upstream.RevokeAgentRoleRequest
-sdk/go/services/project.RevokeAgentRoleResponse type = upstream.RevokeAgentRoleResponse
 sdk/go/services/project.UpdateProjectRequest type = upstream.UpdateProjectRequest
 sdk/go/services/provision.Client type struct
 sdk/go/services/provision.Client.FetchConfig method (*Client) func(context.Context, *platformv1.FetchConfigRequest) (*platformv1.FetchConfigResponse, error)
@@ -5095,7 +5077,7 @@ sdk/go/services/quicbaas.Client.Crypto method (*Client) func() quicbaas.CryptoCl
 sdk/go/services/quicbaas.Client.CustodianGroup method (*Client) func() (quicbaas.QRDBCustodianGroupClient, error)
 sdk/go/services/quicbaas.Client.DEK method (*Client) func() quicbaas.DEKClient
 sdk/go/services/quicbaas.Client.DataStore method (*Client) func() (quicbaas.QRDBKVStore, error)
-sdk/go/services/quicbaas.Client.Discovery method (*Client) func() (*quicbaas.DiscoveryRegistry, error)
+sdk/go/services/quicbaas.Client.Discovery method (*Client) func() (quicbaas.RegistryClient, error)
 sdk/go/services/quicbaas.Client.DynamicSecrets method (*Client) func() quicbaas.DynamicSecretsClient
 sdk/go/services/quicbaas.Client.Embedding method (*Client) func() quicbaas.EmbeddingClient
 sdk/go/services/quicbaas.Client.Health method (*Client) func() quicbaas.HealthClient
@@ -5119,7 +5101,6 @@ sdk/go/services/quicbaas.Client.SDK method (*Client) func() quicbaas.Client
 sdk/go/services/quicbaas.Client.SDLC method (*Client) func() quicbaas.SDLCClient
 sdk/go/services/quicbaas.Client.SSH method (*Client) func() quicbaas.SSHService
 sdk/go/services/quicbaas.Client.Scheduler method (*Client) func() quicbaas.SchedulerClient
-sdk/go/services/quicbaas.Client.Seal method (*Client) func() quicbaas.SealClient
 sdk/go/services/quicbaas.Client.SealStore method (*Client) func() (quicbaas.QRDBSealStoreClient, error)
 sdk/go/services/quicbaas.Client.SecretResolver method (*Client) func() *secret.ResolverRegistry
 sdk/go/services/quicbaas.Client.Secrets method (*Client) func() quicbaas.SecretsClient
@@ -5330,7 +5311,6 @@ sdk/go/services/sdlc.ReviewerConfig type = upstream.ReviewerConfig
 sdk/go/services/sdlc.SupersessionRecord type = upstream.SupersessionRecord
 sdk/go/services/sdlc.UnbindRequest type = upstream.UnbindRequest
 sdk/go/services/sdlc.UnbindResponse type = upstream.UnbindResponse
-sdk/go/services/sdlc.WorkerConfig type = upstream.WorkerConfig
 sdk/go/services/sdn.BridgeConfig type struct
 sdk/go/services/sdn.BridgeConfig.DatapathID field string
 sdk/go/services/sdn.BridgeConfig.Labels field map[string]string

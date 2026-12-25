@@ -55,10 +55,6 @@ type (
 	DeleteProjectResponse   = upstream.DeleteProjectResponse
 	ListProjectsRequest     = upstream.ListProjectsRequest
 	ListProjectsResponse    = upstream.ListProjectsResponse
-	GrantAgentRoleRequest   = upstream.GrantAgentRoleRequest
-	GrantAgentRoleResponse  = upstream.GrantAgentRoleResponse
-	RevokeAgentRoleRequest  = upstream.RevokeAgentRoleRequest
-	RevokeAgentRoleResponse = upstream.RevokeAgentRoleResponse
 )
 
 // Project roles. ProjectRoleDenied explicitly prohibits access.

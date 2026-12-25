@@ -167,7 +167,11 @@ func TestTakeOwnership_OwnerOnly(t *testing.T) {
 	state := authState(t, tpm)
 	require.True(t, state.OwnerAuthSet)
 	require.False(t, state.EndorsementAuthSet, "the endorsement auth is not changed")
-	require.Equal(t, testSOPIN, m.cfg.SSRK.HierarchyAuth)
+	require.NotNil(t, m.cfg.SSRK.HierarchyAuth)
+	require.NoError(t, m.cfg.SSRK.HierarchyAuth.WithBytes(func(auth []byte) error {
+		require.Equal(t, testSOPIN, string(auth))
+		return nil
+	}))
 }
 
 func TestTakeOwnership_ChangeAuthFault(t *testing.T) {

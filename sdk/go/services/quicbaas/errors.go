@@ -13,7 +13,14 @@
 
 package quicbaas
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// errRegistryNotServed is the cause when the go-quicbaas client carries no
+// registry client.
+var errRegistryNotServed = errors.New("the SDK client serves no registry")
 
 // ErrNilSDKClient is returned when attempting to create a wrapper with a nil SDK client.
 type ErrNilSDKClient struct{}

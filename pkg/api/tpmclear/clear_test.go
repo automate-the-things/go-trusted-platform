@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicbaassecret "github.com/jeremyhahn/go-quicbaas/sdk/go/secret"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
 
@@ -44,36 +45,55 @@ func (f *fakeTPM) Clear(lockoutAuth []byte) error {
 	return f.clearErr
 }
 
-func ownedConfig() *xkmssdk.TPMConfig {
+// soPIN seals the SO PIN as the hierarchy auth an owned TPM is configured with.
+func soPIN(t *testing.T) *quicbaassecret.SecretValue {
+	t.Helper()
+	sv, err := quicbaassecret.NewSecretValue("", []byte("so-pin"), quicbaassecret.StrategyLiteral)
+	require.NoError(t, err)
+	return sv
+}
+
+// requireSOPIN fails unless sv still holds the SO PIN.
+func requireSOPIN(t *testing.T, sv *quicbaassecret.SecretValue) {
+	t.Helper()
+	require.NotNil(t, sv)
+	require.NoError(t, sv.WithBytes(func(auth []byte) error {
+		assert.Equal(t, "so-pin", string(auth))
+		return nil
+	}))
+}
+
+func ownedConfig(t *testing.T) *xkmssdk.TPMConfig {
+	t.Helper()
 	return &xkmssdk.TPMConfig{
-		SSRK:        &xkmssdk.SRKConfig{HierarchyAuth: "so-pin"},
-		EK:          &xkmssdk.EKConfig{HierarchyAuth: "so-pin"},
-		PlatformSRK: &xkmssdk.PlatformSRKConfig{SRKAuth: "platform-srk-auth"},
+		SSRK:        &xkmssdk.SRKConfig{HierarchyAuth: soPIN(t)},
+		EK:          &xkmssdk.EKConfig{HierarchyAuth: soPIN(t)},
+		PlatformSRK: &xkmssdk.PlatformSRKConfig{SRKHandle: 0x81000002, PlatformPolicy: true},
 	}
 }
 
 func TestClear_SuccessEmptiesOwnerAndEndorsementAuth(t *testing.T) {
-	tpm := &fakeTPM{cfg: ownedConfig()}
+	tpm := &fakeTPM{cfg: ownedConfig(t)}
 
 	require.NoError(t, Clear(tpm, []byte("lockout")))
 
 	assert.Equal(t, 1, tpm.clearCalls)
 	assert.Equal(t, []byte("lockout"), tpm.gotLockoutAuth)
-	assert.Empty(t, tpm.cfg.SSRK.HierarchyAuth, "owner hierarchy auth must match the cleared TPM")
-	assert.Empty(t, tpm.cfg.EK.HierarchyAuth, "endorsement hierarchy auth must match the cleared TPM")
-	assert.Equal(t, "platform-srk-auth", tpm.cfg.PlatformSRK.SRKAuth,
+	assert.Nil(t, tpm.cfg.SSRK.HierarchyAuth, "owner hierarchy auth must match the cleared TPM")
+	assert.Nil(t, tpm.cfg.EK.HierarchyAuth, "endorsement hierarchy auth must match the cleared TPM")
+	assert.Equal(t, &xkmssdk.PlatformSRKConfig{SRKHandle: 0x81000002, PlatformPolicy: true}, tpm.cfg.PlatformSRK,
 		"TPM2_Clear leaves the platform hierarchy alone")
 }
 
 func TestClear_RefusedClearKeepsAuth(t *testing.T) {
 	refused := errors.New("TPM_RC_LOCKOUT")
-	tpm := &fakeTPM{cfg: ownedConfig(), clearErr: refused}
+	tpm := &fakeTPM{cfg: ownedConfig(t), clearErr: refused}
 
 	err := Clear(tpm, []byte("wrong"))
 
 	require.ErrorIs(t, err, refused)
-	assert.Equal(t, "so-pin", tpm.cfg.SSRK.HierarchyAuth)
-	assert.Equal(t, "so-pin", tpm.cfg.EK.HierarchyAuth)
+	requireSOPIN(t, tpm.cfg.SSRK.HierarchyAuth)
+	requireSOPIN(t, tpm.cfg.EK.HierarchyAuth)
 }
 
 func TestClear_NilTPM(t *testing.T) {
@@ -86,8 +106,8 @@ func TestClear_NilTPM(t *testing.T) {
 func TestClear_ToleratesMissingConfigSections(t *testing.T) {
 	cases := map[string]*xkmssdk.TPMConfig{
 		"no config":  nil,
-		"no ssrk":    {EK: &xkmssdk.EKConfig{HierarchyAuth: "so-pin"}},
-		"no ek":      {SSRK: &xkmssdk.SRKConfig{HierarchyAuth: "so-pin"}},
+		"no ssrk":    {EK: &xkmssdk.EKConfig{HierarchyAuth: soPIN(t)}},
+		"no ek":      {SSRK: &xkmssdk.SRKConfig{HierarchyAuth: soPIN(t)}},
 		"no section": {},
 	}
 	for name, cfg := range cases {
@@ -98,10 +118,10 @@ func TestClear_ToleratesMissingConfigSections(t *testing.T) {
 
 			assert.Equal(t, 1, tpm.clearCalls)
 			if cfg != nil && cfg.SSRK != nil {
-				assert.Empty(t, cfg.SSRK.HierarchyAuth)
+				assert.Nil(t, cfg.SSRK.HierarchyAuth)
 			}
 			if cfg != nil && cfg.EK != nil {
-				assert.Empty(t, cfg.EK.HierarchyAuth)
+				assert.Nil(t, cfg.EK.HierarchyAuth)
 			}
 		})
 	}

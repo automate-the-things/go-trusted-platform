@@ -133,24 +133,6 @@ type (
 	DeleteWorkflowRequest = upstream.DeleteWorkflowRequest
 )
 
-// The agent fleet.
-type (
-	AgentRegistration      = upstream.AgentRegistration
-	RegisterAgentRequest   = upstream.RegisterAgentRequest
-	RegisterAgentResponse  = upstream.RegisterAgentResponse
-	GetAgentRequest        = upstream.GetAgentRequest
-	ListAgentsRequest      = upstream.ListAgentsRequest
-	ListAgentsResponse     = upstream.ListAgentsResponse
-	RemoveAgentRequest     = upstream.RemoveAgentRequest
-	RemoveAgentResponse    = upstream.RemoveAgentResponse
-	AgentHeartbeatRequest  = upstream.AgentHeartbeatRequest
-	AgentHeartbeatResponse = upstream.AgentHeartbeatResponse
-	DisableAgentRequest    = upstream.DisableAgentRequest
-	DisableAgentResponse   = upstream.DisableAgentResponse
-	EnableAgentRequest     = upstream.EnableAgentRequest
-	EnableAgentResponse    = upstream.EnableAgentResponse
-)
-
 // Backends, stateless inference and health.
 type (
 	BackendInfo               = upstream.BackendInfo

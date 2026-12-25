@@ -14,12 +14,14 @@
 package tpmowner
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
 	libtpm2 "github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 
+	quicbaassecret "github.com/jeremyhahn/go-quicbaas/sdk/go/secret"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
 
@@ -177,21 +179,27 @@ func VerifyOwnerAuth(tpm transport.TPM, soPIN xkmssdk.Password) error {
 // hierarchy auth at it so later owner authorizations present the SO PIN.
 // The endorsement and lockout auth are left as they are.
 func TakeOwnership(tpm Module, soPIN xkmssdk.Password) error {
+	// Seal the auth first: a failure here leaves the TPM unowned. Sealing
+	// wipes its input, so it is given a copy of the SO PIN.
+	auth, err := quicbaassecret.NewSecretValue("", bytes.Clone(soPIN.Bytes()), quicbaassecret.StrategyLiteral)
+	if err != nil {
+		return &TPMOwnershipError{Cause: fmt.Errorf("seal the owner auth: %w", err)}
+	}
 	owner := libtpm2.TPMRHOwner
 	if err := tpm.SetHierarchyAuth(nil, soPIN, &owner); err != nil {
 		return &TPMOwnershipError{Cause: err}
 	}
-	presentOwnerAuth(tpm.Config(), soPIN)
+	presentOwnerAuth(tpm.Config(), auth)
 	return nil
 }
 
 // presentOwnerAuth points the SDK TPM's owner (SSRK) hierarchy auth at the
 // SO PIN. The SDK TPM reads it through its shared config.
-func presentOwnerAuth(cfg *xkmssdk.TPMConfig, soPIN xkmssdk.Password) {
+func presentOwnerAuth(cfg *xkmssdk.TPMConfig, auth *quicbaassecret.SecretValue) {
 	if cfg.SSRK == nil {
 		cfg.SSRK = &xkmssdk.SRKConfig{}
 	}
-	cfg.SSRK.HierarchyAuth = string(soPIN.Bytes())
+	cfg.SSRK.HierarchyAuth = auth
 }
 
 // Prepare readies the owner hierarchy for a caller that creates the
