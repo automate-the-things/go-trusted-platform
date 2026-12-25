@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/barrier"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
@@ -248,7 +250,11 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 	return m, nil
 }
 
+// rollbackTimeout bounds the undo of a failed CreateTenant.
+const rollbackTimeout = 30 * time.Second
+
 // CreateTenant creates a new tenant with full resource provisioning.
+// A failed create is undone even when ctx is already cancelled or expired.
 // Steps:
 // 1. Create in QuicBaaS IAM
 // 2. Initialize quotas
@@ -279,11 +285,18 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 	tenantID := uuid.New().String()
 
 	// Track resources for rollback
-	var rollbackActions []func()
+	var rollbackActions []func(context.Context)
 	defer func() {
+		if len(rollbackActions) == 0 {
+			return
+		}
+		// The undo must not end with the request: a create cancelled after
+		// step 1 would leave its IAM tenant holding the name.
+		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
 		// Execute rollback actions in reverse order if any remain
 		for i := len(rollbackActions) - 1; i >= 0; i-- {
-			rollbackActions[i]()
+			rollbackActions[i](undoCtx)
 		}
 	}()
 
@@ -297,7 +310,7 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		return nil, ErrStorageFailed{Operation: "CreateTenant", Err: err}
 	}
 
-	rollbackActions = append(rollbackActions, func() {
+	rollbackActions = append(rollbackActions, func(ctx context.Context) {
 		m.logger.Warn("rolling back IAM tenant creation",
 			slog.String("tenant_id", tenantID),
 		)
@@ -362,7 +375,7 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 			slog.String("dek_path", dekPath),
 		)
 
-		rollbackActions = append(rollbackActions, func() {
+		rollbackActions = append(rollbackActions, func(ctx context.Context) {
 			m.logger.Warn("rolling back DEK creation",
 				slog.String("tenant_id", tenantID),
 			)
@@ -379,6 +392,21 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 	// never holds it.
 	var vrf *VRFInfo
 	if m.network != nil {
+		// The undo is registered before the attach: an attach that is cut
+		// off can fail with its record already written. Detaching a tenant
+		// without a VRF passes.
+		rollbackActions = append(rollbackActions, func(ctx context.Context) {
+			m.logger.Warn("rolling back VRF attachment",
+				slog.String("tenant_id", tenantID),
+			)
+			if detachErr := m.detachVRF(ctx, tenantID); detachErr != nil {
+				m.logger.Error("failed to rollback VRF",
+					slog.String("tenant_id", tenantID),
+					slog.Any("error", detachErr),
+				)
+			}
+		})
+
 		info, err := m.network.Attach(ctx, tenantID)
 		if err != nil {
 			m.logger.Error("failed to attach VRF",
@@ -394,18 +422,6 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 			slog.String("vrf", info.Name),
 			slog.Uint64("l3vni", uint64(info.L3VNI)),
 		)
-
-		rollbackActions = append(rollbackActions, func() {
-			m.logger.Warn("rolling back VRF attachment",
-				slog.String("tenant_id", tenantID),
-			)
-			if detachErr := m.detachVRF(ctx, tenantID); detachErr != nil {
-				m.logger.Error("failed to rollback VRF",
-					slog.String("tenant_id", tenantID),
-					slog.Any("error", detachErr),
-				)
-			}
-		})
 	}
 
 	// Step 5: Initialize per-tenant barrier (non-fatal on failure)
@@ -444,7 +460,8 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 	return created, nil
 }
 
-// GetTenant retrieves a tenant by ID, with its VRF.
+// GetTenant retrieves a tenant by ID, with its VRF. An ID that IAM does not
+// hold is ErrTenantNotFound; an IAM that cannot answer is ErrStorageFailed.
 func (m *Manager) GetTenant(ctx context.Context, id string) (*TenantEntity, error) {
 	entity, err := m.loadTenant(ctx, id)
 	if err != nil {
@@ -469,7 +486,10 @@ func (m *Manager) loadTenant(ctx context.Context, id string) (*TenantEntity, err
 	// Fetch from IAM
 	iamTenant, err := m.getFromIAM(ctx, id)
 	if err != nil {
-		return nil, ErrTenantNotFound{ID: id}
+		if isTenantAbsent(err) {
+			return nil, ErrTenantNotFound{ID: id}
+		}
+		return nil, ErrStorageFailed{Operation: "get tenant from IAM", Err: err}
 	}
 
 	entity := FromIAM(iamTenant)
@@ -1333,6 +1353,18 @@ func (m *Manager) getFromIAM(ctx context.Context, id string) (*iam.Tenant, error
 	}
 
 	return tenant, nil
+}
+
+// isTenantAbsent reports whether an IAM Get error means that no tenant has
+// the ID: IAM holds none, or the ID is malformed, so none can have it. The
+// SDK transports answer with the SDK error; the embedded transport passes the
+// server's go-quicbaas pkg/errors QBError through unchanged.
+func isTenantAbsent(err error) bool {
+	if sdkerrors.IsNotFound(err) || sdkerrors.IsInvalidInput(err) || qberrors.IsNotFound(err) {
+		return true
+	}
+	var serverErr *qberrors.QBError
+	return errors.As(err, &serverErr) && serverErr.Code == qberrors.ErrInvalidInput
 }
 
 func (m *Manager) getFromIAMByName(ctx context.Context, name string) (*iam.Tenant, error) {

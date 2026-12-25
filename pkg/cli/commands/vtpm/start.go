@@ -76,7 +76,9 @@ func runStart(flags *cli.CommonFlags, bundleID string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(resp)
+		if err := printer.Print(resp); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if resp.Running {
@@ -87,9 +89,13 @@ func runStart(flags *cli.CommonFlags, bundleID string) error {
 		} else {
 			printer.PrintError(fmt.Sprintf("Failed to start vTPM for bundle: %s", bundleID))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	if !resp.Running {
+		return ErrStartVTPMFailed{Reason: "the vTPM is not running"}
+	}
+	return nil
 }
