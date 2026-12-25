@@ -456,7 +456,7 @@ func testConfig() Config {
 		AllowTo:    []string{"management"},
 		MASQUE: MASQUESettings{
 			Template: "https://gw.example:4433/.well-known/masque/ip/",
-			Routes:   []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+			Routes:   []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")},
 		},
 	}
 }

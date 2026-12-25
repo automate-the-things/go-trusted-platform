@@ -298,7 +298,7 @@ func TestClientConfigAddressVariations(t *testing.T) {
 	}{
 		{"localhost:9444", true},
 		{"127.0.0.1:9444", true},
-		{"192.168.1.1:9444", true},
+		{"192.0.2.1:9444", true},
 		{"example.com:9444", true},
 		{"[::1]:9444", true},
 		{"", false},

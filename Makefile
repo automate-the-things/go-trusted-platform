@@ -1333,15 +1333,16 @@ test-noopa:
 	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
 
 .PHONY: test-nokubernetes
-## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` stub (SPEC row kubernetes-commands)
+## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` and node image stubs (SPEC rows kubernetes-commands, kubernetes-node-image)
 #
 # BUILD_TAGS carries kubernetes (WITH_KUBERNETES=1), so `make test` never
-# compiles kube_stub.go. This runs the group and the root command with the tag
-# dropped: the stub's ErrNotBuilt and the linkage test (no k8s.io module in
-# platformctl or platformd in either tag state). `make test` runs it once
-# (shard 0), like test-noopa.
+# compiles kube_stub.go or pkg/nodeimage/stub.go. This runs the group, the root
+# command and the node image recipes with the tag dropped: the stubs'
+# ErrNotBuilt and the linkage test (no k8s.io module in platformctl or
+# platformd in either tag state). `make test` runs it once (shard 0), like
+# test-noopa.
 NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
-NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/kubedns/
+NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/kubedns/ ./pkg/nodeimage/...
 test-nokubernetes:
 	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
 
@@ -2288,15 +2289,19 @@ APT_REFRESH ?= $(eval APT_REFRESH := $$(shell scripts/apt-refresh-key.sh))$(APT_
 APK_INDEX_SUM ?=
 
 # The WAN cache an image build goes through (#2859). APT_PROXY is an apt
-# HTTP proxy (an apt-cacher-ng URL): every Dockerfile that runs apt-get writes
-# it as Acquire::http::Proxy into an apt.conf.d file for that RUN alone. CI
-# passes the runner's DEVCACHE_APT_PROXY when the cache answers. It is passed
-# only when set, so a build without it reaches Debian's mirrors. No image runs
-# npm since the web console left this repository, so there is no npm registry
-# argument.
+# HTTP proxy (an apt-cacher-ng URL): every Dockerfile that runs apt-get reads
+# it from the BuildKit secret aptproxy and writes it as Acquire::http::Proxy
+# into an apt.conf.d file for that RUN alone. CI passes the runner's
+# DEVCACHE_APT_PROXY when the cache answers. Like GO_BUILD_PROXY below, it
+# reaches the build only as a secret read from the exported variable, never as
+# a build argument, which BuildKit records in image history and build metadata
+# (#2953). It is passed only when set, so a build without it reaches Debian's
+# mirrors. No image runs npm since the web console left this repository, so
+# there is no npm registry flag.
 APT_PROXY ?=
-APT_PROXY_BUILD_ARG = $(if $(APT_PROXY),--build-arg "APT_PROXY=$(APT_PROXY)")
-IMAGE_CACHE_BUILD_ARGS = $(APT_PROXY_BUILD_ARG)
+export APT_PROXY
+APT_PROXY_SECRET = $(if $(APT_PROXY),--secret id=aptproxy$(comma)env=APT_PROXY)
+IMAGE_CACHE_SECRETS = $(APT_PROXY_SECRET)
 
 # GO_BUILD_PROXY, when the caller sets it (CI: <DEVCACHE_GOPROXY>|https://
 # proxy.golang.org), reaches the build only as the BuildKit secret goproxy,
@@ -2312,7 +2317,7 @@ export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
 	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
-	$(APT_PROXY_BUILD_ARG) \
+	$(APT_PROXY_SECRET) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
 
@@ -2908,7 +2913,8 @@ coverage-vtpm:
 
 # Packages excluded from unit tests and coverage.
 #
-# NONE of these packages' own _test.go files run in any CI stage (#359, #34).
+# An excluded package's own _test.go files run in no CI stage (#359, #34) unless
+# TEST_UNIT_PKGS below names the package, as it does pkg/api/grpc.
 # Earlier versions of this block said "(tested via integration tests)" beside
 # most entries; measured 2026-09-05, that was false twice over: the integration
 # runner executes 24 ./test/integration/* directories and ZERO ./pkg/... paths,
@@ -2921,8 +2927,10 @@ coverage-vtpm:
 #
 # - test/integration: Integration suites; `make integration-test` runs them, no workflow invokes it (#359)
 # - sdk/go/gen: Generated protobuf code
-# - pkg/api/grpc$$: gRPC server harness — 15 test files / 596 tests that run nowhere (#34); the old
-#   "no testable code" reason was false
+# - pkg/api/grpc$$: STALE as of 2026-12-23 (#3568) — the package's own tests call
+#   the services and interceptors in-process. Re-added to the unit suite through
+#   TEST_UNIT_PKGS below; the regex entry stays because that mechanism is
+#   deliberately additive.
 # - cmd/platformctl$$, cmd/platformd$$: Entry points with main() only
 # - examples/: Example code
 # - pkg/webservice/v1/test$$: Webservice integration tests
@@ -3084,7 +3092,10 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/installer added 2026-12-07 (#2858): its own tests need no root or disk;
 # while excluded, TestNetworkConfig_Validate_RoleErrors sat red on main unseen.
 # pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+# pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
+# interceptors in-process over mocks, with no listener, platformd or TPM; about
+# 1 s with the full tag set.
+TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3384,10 +3395,10 @@ endif
 lint-gates: check-insecure-tls check-devcontainer-goproxy
 
 .PHONY: check-devcontainer-goproxy
-## check-devcontainer-goproxy: The module proxy reaches the devcontainer builds only as the BuildKit secret goproxy, never as a build arg or ENV (#2953)
+## check-devcontainer-goproxy: The module and apt proxies reach the devcontainer builds only as the BuildKit secrets goproxy and aptproxy, never as a build arg or ENV (#2953)
 check-devcontainer-goproxy:
-	@echo "$(CYAN)$(BOLD)→ Checking GO_BUILD_PROXY reaches the devcontainer builds only as a secret...$(RESET)"
-	@env -u MAKEFLAGS -u MAKELEVEL -u GO_BUILD_PROXY bash scripts/devcontainer-goproxy-test.sh
+	@echo "$(CYAN)$(BOLD)→ Checking GO_BUILD_PROXY and APT_PROXY reach the devcontainer builds only as secrets...$(RESET)"
+	@env -u MAKEFLAGS -u MAKELEVEL -u GO_BUILD_PROXY -u APT_PROXY bash scripts/devcontainer-goproxy-test.sh
 
 .PHONY: check-insecure-tls
 ## check-insecure-tls: Enforce InsecureSkipVerify allowlist (fails on unapproved use)
@@ -4083,7 +4094,7 @@ docker-builder-load-amd64:
 		--pull \
 		--progress=plain \
 	 	--platform=linux/amd64 \
-		$(IMAGE_CACHE_BUILD_ARGS) \
+		$(IMAGE_CACHE_SECRETS) \
 	-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
 		-f build/docker/$(APPNAME)-builder/$(DOCKER_BUILDER_DOCKERFILE) .
 
@@ -4276,7 +4287,7 @@ ipsec-pkcs11-module:
 ## ipsec-module-host: Export the glibc module-host root filesystems (p11-kit 0.26 server + the module) the p11-host apk packages, amd64 and arm64
 ipsec-module-host: ipsec-pkcs11-module
 	@for a in $(IPSEC_ARCHES); do \
-		docker build --platform linux/$$a --build-context module=$(abspath $(IPSEC_WORK_DIR))/$$a $(APT_PROXY_BUILD_ARG) \
+		DOCKER_BUILDKIT=1 docker build --platform linux/$$a --build-context module=$(abspath $(IPSEC_WORK_DIR))/$$a $(APT_PROXY_SECRET) \
 			-t $(IPSEC_HOST_IMAGE):$$a build/docker/strongswan-builder/modulehost || exit 1; \
 		cid=$$(docker create --platform linux/$$a $(IPSEC_HOST_IMAGE):$$a /bin/true) || exit 1; \
 		docker export -o $(IPSEC_WORK_DIR)/modulehost-$$a.tar $$cid; rc=$$?; \
@@ -4314,7 +4325,7 @@ docker-builder-load-aarch64:
 		--pull \
 		--progress=plain \
 	    --platform=linux/arm64 \
-		$(IMAGE_CACHE_BUILD_ARGS) \
+		$(IMAGE_CACHE_SECRETS) \
 	-t $(APPNAME)-builder-$(DOCKER_BUILDER_BASE):arm64 \
 		-f build/docker/$(APPNAME)-builder/$(DOCKER_BUILDER_DOCKERFILE) .
 
@@ -4327,7 +4338,7 @@ docker-builder-push:
 			--memory=16g \
 			--platform=linux/amd64,linux/arm64 \
 			--progress=plain \
-			$(IMAGE_CACHE_BUILD_ARGS) \
+			$(IMAGE_CACHE_SECRETS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-alpine:$(APP_VERSION) \
 			-f build/docker/$(APPNAME)-builder/Dockerfile-alpine .; \
@@ -4335,7 +4346,7 @@ docker-builder-push:
 			--memory=16g \
 			--platform=linux/amd64,linux/arm64 \
 			--progress=plain \
-			$(IMAGE_CACHE_BUILD_ARGS) \
+			$(IMAGE_CACHE_SECRETS) \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:latest \
 			-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-builder-debian:$(APP_VERSION) \
 			-f build/docker/$(APPNAME)-builder/Dockerfile-debian .; \
