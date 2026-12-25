@@ -33,7 +33,9 @@ type VMVerifier interface {
 	// Initialize sets up the verifier with the given configuration.
 	Initialize(ctx context.Context, config *VerifierConfig) error
 
-	// VerifyQuote verifies a TPM quote and returns the verification result.
+	// VerifyQuote verifies a TPM quote and returns the verification result. The
+	// status is never verified until the host binding can be appraised; the
+	// result's fields say which checks passed.
 	VerifyQuote(ctx context.Context, request *VerifyRequest) (*VerificationResult, error)
 
 	// VerifyAttestation verifies a complete VM attestation.
@@ -168,6 +170,13 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 		result.AddError(identityErr.Error())
 	}
 
+	// Verify that the VM runs beside the host that relays its quote
+	hostErr := v.verifyHostBinding()
+	result.HostBindingValid = hostErr == nil
+	if hostErr != nil {
+		result.AddError(hostErr.Error())
+	}
+
 	// Verify nonce
 	nonceValid := bytes.Equal(request.Quote.Nonce, request.ExpectedNonce)
 	result.NonceValid = nonceValid
@@ -198,8 +207,8 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 	}
 
 	// Determine overall status
-	if result.SignatureValid && result.CertificateChainValid && result.IdentityValid && result.NonceValid &&
-		result.PCRsValid && result.TimestampValid {
+	if result.SignatureValid && result.CertificateChainValid && result.IdentityValid &&
+		result.HostBindingValid && result.NonceValid && result.PCRsValid && result.TimestampValid {
 		result.Status = VerificationStatusVerified
 	} else {
 		result.Status = VerificationStatusFailed
@@ -210,6 +219,7 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 		"signature_valid", result.SignatureValid,
 		"chain_valid", result.CertificateChainValid,
 		"identity_valid", result.IdentityValid,
+		"host_binding_valid", result.HostBindingValid,
 		"nonce_valid", result.NonceValid,
 		"pcrs_valid", result.PCRsValid,
 		"timestamp_valid", result.TimestampValid,
@@ -321,6 +331,13 @@ func (v *vmVerifier) verifySignature(ctx context.Context, quote *VMQuote) (bool,
 		return false, err
 	}
 	return true, nil
+}
+
+// verifyHostBinding refuses every quote: a VM quote says nothing about the host
+// the VM runs beside, and the appraiser of the host's binding quote is not
+// available yet (row #3074).
+func (v *vmVerifier) verifyHostBinding() error {
+	return ErrHostBindingUnavailable{}
 }
 
 // verifyIdentity checks that the quote's AIK and the EK certificate's key are

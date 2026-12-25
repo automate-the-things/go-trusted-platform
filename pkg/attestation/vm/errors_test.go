@@ -491,6 +491,7 @@ func TestErrorsImplementErrorInterface(t *testing.T) {
 		ErrQuoteVerificationFailed{Reason: "test"},
 		ErrInvalidVMIdentity{Reason: "test"},
 		ErrVMIdentityUnverified{VMID: "vm-123", Reason: "test"},
+		ErrHostBindingUnavailable{},
 		ErrEKCertificateInvalid{Reason: "test"},
 		ErrPCRMismatch{PCRIndex: 0},
 		ErrNonceMismatch{},

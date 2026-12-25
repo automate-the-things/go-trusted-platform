@@ -254,6 +254,11 @@ type VerificationResult struct {
 	// is only what the attesting side says it is.
 	IdentityValid bool
 
+	// HostBindingValid indicates if the host's binding quote was appraised with
+	// the VM quote. It is always false for now, because this package has no
+	// appraiser for it, and so Status is never verified.
+	HostBindingValid bool
+
 	// PCRsValid indicates if all PCR values match expected values.
 	PCRsValid bool
 

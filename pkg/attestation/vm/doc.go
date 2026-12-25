@@ -32,7 +32,14 @@
 // subject is not parsed. The verifier attributes evidence to a VM ID only when
 // the quote's AIK and the EK are the keys enrolled for it, which
 // VerifierConfig.LookupEnrollment returns; without a lookup no quote is
-// verified. This package does not check which host runs the VM.
+// verified.
+//
+// Host Binding:
+//
+// A VM quote does not prove which host the VM runs beside, so one relayed
+// through another host looks the same. Until the host's binding quote can be
+// appraised with it, VerifyQuote and VerifyAttestation refuse every quote with
+// ErrHostBindingUnavailable; the result's fields say which checks passed.
 //
 // Quote Generation Process:
 //  1. Load AIK/AK from vTPM

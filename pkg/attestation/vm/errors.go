@@ -74,6 +74,15 @@ func (e ErrInvalidVMIdentity) Error() string {
 	return msg
 }
 
+// ErrHostBindingUnavailable reports that nothing appraised which host the VM
+// runs beside, so a quote relayed through another host cannot be told apart
+// and no quote is verified.
+type ErrHostBindingUnavailable struct{}
+
+func (e ErrHostBindingUnavailable) Error() string {
+	return "vm: host binding not appraised: a relayed quote cannot be ruled out"
+}
+
 // ErrVMIdentityUnverified reports that the claimed VM ID could not be tied to
 // the keys enrolled for that VM, so the evidence is not attributed to it.
 type ErrVMIdentityUnverified struct {

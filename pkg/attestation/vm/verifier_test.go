@@ -29,6 +29,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/big"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -163,6 +164,18 @@ func enrolled(t *testing.T, vmID string, ek, aik func() (*rsa.PrivateKey, error)
 	}
 }
 
+// requireOnlyHostBindingMissing fails unless every check passed but the host
+// binding, for which there is no appraiser, and the quote is refused for it.
+func requireOnlyHostBindingMissing(t *testing.T, result *VerificationResult) {
+	t.Helper()
+	if result.Status != VerificationStatusFailed || result.HostBindingValid {
+		t.Errorf("Status = %s, HostBindingValid = %t; want failed without a host binding", result.Status, result.HostBindingValid)
+	}
+	if want := []string{ErrHostBindingUnavailable{}.Error()}; !slices.Equal(result.Errors, want) {
+		t.Errorf("Errors = %q, want %q", result.Errors, want)
+	}
+}
+
 func TestNewVMVerifier(t *testing.T) {
 	t.Run("with defaults", func(t *testing.T) {
 		verifier := NewVMVerifier()
@@ -278,7 +291,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		return verifier
 	}
 
-	t.Run("successful verification", func(t *testing.T) {
+	t.Run("every check but the host binding passes", func(t *testing.T) {
 		verifier := setupVerifier()
 
 		// Create test keys and certificate
@@ -321,9 +334,7 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 			return
 		}
 
-		if result.Status != VerificationStatusVerified {
-			t.Errorf("Expected verified status, got %s", result.Status)
-		}
+		requireOnlyHostBindingMissing(t, result)
 		if !result.SignatureValid {
 			t.Error("Expected valid signature")
 		}
@@ -528,9 +539,10 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		result := verifyDeclaredScheme(t, func(q *VMQuote) {
 			q.SignatureAlgorithm = x509.SHA256WithRSAPSS.String()
 		})
-		if !result.SignatureValid || result.Status != VerificationStatusVerified {
-			t.Errorf("Expected a verified PSS quote, got %s: %v", result.Status, result.Errors)
+		if !result.SignatureValid {
+			t.Errorf("Expected a valid PSS signature: %v", result.Errors)
 		}
+		requireOnlyHostBindingMissing(t, result)
 	})
 
 	t.Run("undeclared or mismatched scheme is refused", func(t *testing.T) {
@@ -613,12 +625,12 @@ func TestVMVerifier_VerifyQuote_AnyCommonName(t *testing.T) {
 		name       string
 		issuer     *testCAKeyPair
 		commonName string
-		wantStatus VerificationStatus
+		wantChain  bool
 	}{
-		{name: "hostname", issuer: ca, commonName: "guest.example.internal", wantStatus: VerificationStatusVerified},
-		{name: "empty", issuer: ca, commonName: "", wantStatus: VerificationStatusVerified},
-		{name: "names another VM and host", issuer: ca, commonName: "vm:other@host:other", wantStatus: VerificationStatusVerified},
-		{name: "untrusted chain", issuer: rogueCA, commonName: "guest.example.internal", wantStatus: VerificationStatusFailed},
+		{name: "hostname", issuer: ca, commonName: "guest.example.internal", wantChain: true},
+		{name: "empty", issuer: ca, commonName: "", wantChain: true},
+		{name: "names another VM and host", issuer: ca, commonName: "vm:other@host:other", wantChain: true},
+		{name: "untrusted chain", issuer: rogueCA, commonName: "guest.example.internal", wantChain: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -644,11 +656,11 @@ func TestVMVerifier_VerifyQuote_AnyCommonName(t *testing.T) {
 			if err != nil {
 				t.Fatalf("VerifyQuote() unexpected error: %v", err)
 			}
-			if result.Status != tt.wantStatus {
-				t.Errorf("Status = %s, want %s: %v", result.Status, tt.wantStatus, result.Errors)
+			if tt.wantChain {
+				requireOnlyHostBindingMissing(t, result)
 			}
-			if wantChain := tt.wantStatus == VerificationStatusVerified; result.CertificateChainValid != wantChain {
-				t.Errorf("CertificateChainValid = %t, want %t: %v", result.CertificateChainValid, wantChain, result.Errors)
+			if result.Status != VerificationStatusFailed || result.CertificateChainValid != tt.wantChain {
+				t.Errorf("Status = %s, CertificateChainValid = %t, want failed, %t: %v", result.Status, result.CertificateChainValid, tt.wantChain, result.Errors)
 			}
 			if !result.SignatureValid || !result.NonceValid {
 				t.Errorf("signature and nonce must stay valid, so only the chain decides: %v", result.Errors)
@@ -815,11 +827,13 @@ func TestVMVerifier_Identity(t *testing.T) {
 				if result.IdentityValid != tt.wantOK {
 					t.Errorf("%s: IdentityValid = %t, want %t: %v", entry, result.IdentityValid, tt.wantOK, result.Errors)
 				}
-				if !tt.wantOK && result.Status != VerificationStatusFailed {
+				if tt.wantOK {
+					requireOnlyHostBindingMissing(t, result)
+				} else if result.Status != VerificationStatusFailed {
 					t.Errorf("%s: Status = %s, want failed", entry, result.Status)
 				}
 			}
-			if !tt.wantOK && (attestation.IsVerified() || bytes.Contains(logs.Bytes(), []byte("attestation verified"))) {
+			if attestation.IsVerified() || bytes.Contains(logs.Bytes(), []byte("attestation verified")) {
 				t.Errorf("a refused attestation is reported as verified: %s", logs.String())
 			}
 
@@ -874,7 +888,7 @@ func TestVMVerifier_VerifyAttestation(t *testing.T) {
 		return verifier
 	}
 
-	t.Run("successful attestation verification", func(t *testing.T) {
+	t.Run("every check but the host binding passes", func(t *testing.T) {
 		verifier := setupVerifier()
 
 		aikPrivKey, _ := testRSAKey()
@@ -913,16 +927,14 @@ func TestVMVerifier_VerifyAttestation(t *testing.T) {
 			return
 		}
 
-		if result.Status != VerificationStatusVerified {
-			t.Errorf("Expected verified status, got %s", result.Status)
-		}
+		requireOnlyHostBindingMissing(t, result)
 
 		// Check attestation was updated with result
 		if attestation.VerificationResult == nil {
 			t.Error("Expected attestation to be updated with verification result")
 		}
-		if !attestation.IsVerified() {
-			t.Error("Expected attestation.IsVerified() to return true")
+		if attestation.IsVerified() {
+			t.Error("Expected an attestation without a host binding not to be verified")
 		}
 	})
 

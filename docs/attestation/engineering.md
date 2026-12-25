@@ -243,7 +243,8 @@ strings. Grouped by what a caller should do about them:
 `ErrAttestationFailed`, `ErrQuoteVerificationFailed`, `ErrQuoteExpired`,
 `ErrNonceMismatch`, `ErrPCRMismatch`, `ErrManifestVerifyFailed`,
 `ErrMerkleRootMismatch`, `ErrCertificateChainInvalid`, `ErrEKCertificateInvalid`,
-`ErrHostNotAttested`, `ErrManifestExpired`,
+`ErrHostNotAttested`, `ErrManifestExpired`, `ErrVMIdentityUnverified`,
+`ErrHostBindingUnavailable` (every VM quote, until a host binding is appraised),
 `ErrQuoteNotBound` (a collected quote bound to another connection, §3
 invariant 10; the SDK's `quotebind.ErrQuoteNotBound` is the caller-side twin,
 invariant 11).
