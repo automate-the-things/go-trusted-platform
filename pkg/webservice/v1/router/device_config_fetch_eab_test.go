@@ -1,0 +1,133 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package router
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"log/slog"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gorilla/mux"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/eab"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+)
+
+const (
+	bootFetchEKSerial = "ek-7"
+	bootFetchMAC      = "52:54:00:12:34:56"
+	bootFetchEABKeyID = "eab-1"
+	bootFetchHMACKey  = "0123456789abcdef0123456789abcdef"
+	bootFetchProfile  = 7
+)
+
+// bootFetchProfiles resolves the one device the test provisions.
+type bootFetchProfiles struct{}
+
+func (p bootFetchProfiles) FindConfigForDevice(ctx context.Context, ekSerial, mac string) (*entities.DeviceProfile, error) {
+	if ekSerial != bootFetchEKSerial || mac != bootFetchMAC {
+		return nil, assert.AnError
+	}
+	return p.Get(ctx, bootFetchProfile)
+}
+
+func (bootFetchProfiles) Get(_ context.Context, id uint64) (*entities.DeviceProfile, error) {
+	return &entities.DeviceProfile{ID: id, Config: json.RawMessage(servedDeviceConfig)}, nil
+}
+
+// bootFetchEAB accepts the one credential issued for the profile and refuses
+// any other key id or key.
+type bootFetchEAB struct{ eab.Service }
+
+func (bootFetchEAB) Validate(_ context.Context, keyID string, hmacKey []byte) (*eab.Credential, error) {
+	if keyID != bootFetchEABKeyID || string(hmacKey) != bootFetchHMACKey {
+		return nil, eab.ErrInvalidCredential{Reason: "hmac mismatch"}
+	}
+	return &eab.Credential{ID: 1, KeyID: keyID, Status: eab.StatusActive, ProfileID: bootFetchProfile}, nil
+}
+
+// TestDeviceRouter_DisklessClientPresentsItsEABCredential runs the initrd's
+// client against the real configuration handler and service with an EAB
+// service wired: the credential the client sends is the one the service
+// decodes and validates, and a refused credential reaches the client as the
+// server's 401 with no configuration.
+func TestDeviceRouter_DisklessClientPresentsItsEABCredential(t *testing.T) {
+	logger := logging.NewLogger(slog.LevelError, nil)
+	requireEKMatch := false
+	service, err := configdelivery.NewService(configdelivery.ServiceParams{
+		ProfileService: bootFetchProfiles{},
+		EABService:     bootFetchEAB{},
+		RequireEKMatch: &requireEKMatch,
+		Logger:         logger,
+	})
+	require.NoError(t, err)
+	handler, err := configdelivery.NewHandler(configdelivery.HandlerParams{
+		Service:        service,
+		ResponseWriter: response.NewResponseWriter(logger, nil),
+		Logger:         logger,
+	})
+	require.NoError(t, err)
+	deviceRouter, err := NewDeviceRouter(&MockMTLSMiddleware{}, &MockDeviceRestHandler{},
+		&MockDeviceCRUDHandler{}, &MockTemplateCRUDHandler{}, handler, nil)
+	require.NoError(t, err)
+	root := mux.NewRouter()
+	deviceRouter.RegisterMachineFacingRoutes(root.PathPrefix("/api/v1").Subrouter())
+
+	idevid, key, clientCAs := selfSignedClientCert(t)
+	srv := httptest.NewUnstartedServer(root)
+	srv.TLS = &tls.Config{
+		ClientAuth: tls.RequireAndVerifyClientCert,
+		ClientCAs:  clientCAs,
+		MinVersion: tls.VersionTLS13,
+	}
+	srv.StartTLS()
+	defer srv.Close()
+	rootCAs := x509.NewCertPool()
+	rootCAs.AddCert(srv.Certificate())
+
+	fetch := func(keyID, hmacKey string) ([]byte, error) {
+		return (&initrd.HTTPDeviceConfigFetcher{
+			BaseURL:    srv.URL,
+			Key:        key,
+			RootCAs:    rootCAs,
+			MACAddress: bootFetchMAC,
+			EKSerial:   bootFetchEKSerial,
+			EABKeyID:   keyID,
+			EABHMAC:    base64.RawURLEncoding.EncodeToString([]byte(hmacKey)),
+		}).FetchDeviceConfig(context.Background(), idevid)
+	}
+
+	got, err := fetch(bootFetchEABKeyID, bootFetchHMACKey)
+	require.NoError(t, err)
+	assert.JSONEq(t, servedDeviceConfig, string(got))
+
+	got, err = fetch(bootFetchEABKeyID, "another key of thirty-two bytes!")
+	assert.ErrorContains(t, err, "HTTP 401", "a key that is not the credential's")
+	assert.Nil(t, got)
+
+	got, err = fetch("eab-2", bootFetchHMACKey)
+	assert.ErrorContains(t, err, "HTTP 401", "a key id that was not issued")
+	assert.Nil(t, got)
+}
