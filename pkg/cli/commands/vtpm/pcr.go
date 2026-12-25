@@ -141,7 +141,7 @@ func runPCRExtend(flags *cli.CommonFlags, bundleID string, pcrIndex int32, data 
 	}
 
 	if !resp.Extended {
-		return ErrExtendPCRFailed{Reason: "the PCR was not extended"}
+		return &cli.RenderedError{Err: ErrExtendPCRFailed{Reason: "the PCR was not extended"}}
 	}
 	return nil
 }

@@ -6748,6 +6748,7 @@ sdk/go/services/vtpm.StartResponse type struct
 sdk/go/services/vtpm.StartResponse.BundleID field string
 sdk/go/services/vtpm.StartResponse.Running field bool
 sdk/go/services/vtpm.StartResponse.SocketPath field string
+sdk/go/services/vtpm.StartResponse.Status field *Status
 sdk/go/services/vtpm.Status type struct
 sdk/go/services/vtpm.Status.Message field string
 sdk/go/services/vtpm.Status.Success field bool

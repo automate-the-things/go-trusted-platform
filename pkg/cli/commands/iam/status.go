@@ -14,19 +14,25 @@
 package iam
 
 import (
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	iamsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
 )
 
 // checkStatus returns an error when a reply does not report success, so a
 // refused operation makes the command exit non-zero in every output format.
-// msg names the failed operation.
+// msg names the failed operation. The caller has printed the reply, so a
+// refusal is not described again; a reply without a status printed no refusal
+// and is.
 func checkStatus(msg string, status *iamsvc.OperationStatus) error {
-	if status != nil && status.Success {
+	if status == nil {
+		return &WrappedError{Msg: msg, Err: &MessageError{Msg: "the server did not report success"}}
+	}
+	if status.Success {
 		return nil
 	}
-	reason := "the server did not report success"
-	if status != nil && status.Message != "" {
-		reason = status.Message
+	reason := status.Message
+	if reason == "" {
+		reason = "the server did not report success"
 	}
-	return &WrappedError{Msg: msg, Err: &MessageError{Msg: reason}}
+	return &cli.RenderedError{Err: &WrappedError{Msg: msg, Err: &MessageError{Msg: reason}}}
 }

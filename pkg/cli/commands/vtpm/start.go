@@ -73,6 +73,7 @@ func runStart(flags *cli.CommonFlags, bundleID string) error {
 	}
 
 	printer := base.Printer()
+	refusal := startRefusal(resp)
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
@@ -81,11 +82,13 @@ func runStart(flags *cli.CommonFlags, bundleID string) error {
 		}
 
 	case cli.OutputFormatTable:
-		if resp.Running {
+		if refusal == "" {
 			printer.PrintSuccess(fmt.Sprintf("vTPM started for bundle: %s", resp.BundleID))
 			if resp.SocketPath != "" {
 				printer.PrintKeyValue("Socket Path", resp.SocketPath)
 			}
+		} else if resp.Status != nil && resp.Status.Message != "" {
+			printer.PrintError(fmt.Sprintf("Failed to start vTPM for bundle: %s: %s", bundleID, resp.Status.Message))
 		} else {
 			printer.PrintError(fmt.Sprintf("Failed to start vTPM for bundle: %s", bundleID))
 		}
@@ -94,8 +97,25 @@ func runStart(flags *cli.CommonFlags, bundleID string) error {
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
 
-	if !resp.Running {
-		return ErrStartVTPMFailed{Reason: "the vTPM is not running"}
+	if refusal != "" {
+		return &cli.RenderedError{Err: ErrStartVTPMFailed{Reason: refusal}}
 	}
 	return nil
+}
+
+// startRefusal returns why resp is not a successful start, or "" when it is
+// one. A refused status is a failure even when the vTPM is running: an
+// instance started earlier can still be up.
+func startRefusal(resp *vtpmsvc.StartResponse) string {
+	switch {
+	case resp.Status != nil && !resp.Status.Success:
+		if resp.Status.Message != "" {
+			return resp.Status.Message
+		}
+		return "the daemon refused the start"
+	case !resp.Running:
+		return "the vTPM is not running"
+	default:
+		return ""
+	}
 }

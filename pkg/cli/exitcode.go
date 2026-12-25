@@ -1,6 +1,10 @@
 package cli
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+	"io"
+)
 
 // ExitGenericFailure is the process exit code of any command failure that
 // does not carry its own code.
@@ -36,4 +40,32 @@ func ExitCode(err error) int {
 		return exit.Code
 	}
 	return ExitGenericFailure
+}
+
+// RenderedError marks a failure the command has already printed as its result,
+// so the entry point exits non-zero without describing it a second time. The
+// command's typed error stays reachable through errors.As.
+type RenderedError struct {
+	Err error
+}
+
+func (e *RenderedError) Error() string {
+	if e.Err == nil {
+		return "command failed"
+	}
+	return e.Err.Error()
+}
+
+func (e *RenderedError) Unwrap() error {
+	return e.Err
+}
+
+// ReportError writes a command's error to w, unless the command has already
+// rendered it, and returns the process exit code.
+func ReportError(w io.Writer, err error) int {
+	var rendered *RenderedError
+	if err != nil && !errors.As(err, &rendered) {
+		fmt.Fprintf(w, "Error: %v\n", err)
+	}
+	return ExitCode(err)
 }
