@@ -711,6 +711,9 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 	if sdkReq.SpecYAML, err = sdkPolicySpecYAML(req.SpecYAML); err != nil {
 		return nil, err
 	}
+	if policyYAMLNamesGroup(sdkReq.SpecYAML) {
+		return nil, groupsNotSupported("CreatePolicy")
+	}
 	if len(rules) > 0 {
 		sdkReq.Rules = rules
 	} else {
@@ -790,6 +793,9 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	// callers fall through to the create+delete path or use the partial
 	// pointer-field updates the SDK does support.
 	if req.SpecYAML != "" {
+		if spec, err := sdkPolicySpecYAML(req.SpecYAML); err == nil && policyYAMLNamesGroup(spec) {
+			return nil, groupsNotSupported("UpdatePolicy")
+		}
 		return nil, errors.New("update via spec_yaml not supported by IAM SDK; delete and re-create instead")
 	}
 	// Only the fields the request names are sent: a field it leaves out
