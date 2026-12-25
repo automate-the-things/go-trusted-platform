@@ -2286,7 +2286,7 @@ func (ai *alpineInstaller) generateInterfaceConfig(iface *InterfaceConfig) strin
 // race ovs-vswitchd for the bridge name. Member interfaces still get
 // their "manual" stanzas so they come up cleanly for OVS to claim.
 //
-// For Type=linux (or unset, for legacy configs), we emit the
+// An unset Type means ovs. For Type=linux, we emit the
 // traditional bridge-utils /etc/network/interfaces stanza.
 func (ai *alpineInstaller) generateBridgeConfig(br *BridgeConfig) string {
 	var config strings.Builder
@@ -2501,8 +2501,9 @@ func (ai *alpineInstaller) generateVLANConfig(vlan *VLANConfig, plan *netplan.Pl
 	return config.String(), nil
 }
 
-// installNetworkPackages installs required packages for advanced networking
-func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath string, netConfig *NetworkConfig) error {
+// networkPackages lists, without duplicates, the packages the network
+// configuration needs on the installed system.
+func networkPackages(netConfig *NetworkConfig) []string {
 	var packages []string
 
 	// Always install ifupdown-ng. busybox's built-in /sbin/ifup cannot
@@ -2515,7 +2516,8 @@ func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath 
 	// Check if we need bridge utilities
 	if len(netConfig.Bridges) > 0 {
 		for _, br := range netConfig.Bridges {
-			if br.Type == BridgeTypeOVS {
+			// The interfaces file defaults a bridge without a type to OVS.
+			if br.Type == "" || br.Type == BridgeTypeOVS {
 				packages = append(packages, "openvswitch")
 			} else {
 				packages = append(packages, "bridge")
@@ -2541,10 +2543,6 @@ func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath 
 		packages = append(packages, "nftables")
 	}
 
-	if len(packages) == 0 {
-		return nil
-	}
-
 	// Deduplicate packages
 	seen := make(map[string]bool)
 	unique := []string{}
@@ -2554,14 +2552,19 @@ func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath 
 			unique = append(unique, pkg)
 		}
 	}
+	return unique
+}
 
-	ai.logger.Info("[ALPINE] Installing network packages", "packages", unique)
+// installNetworkPackages installs required packages for advanced networking
+func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath string, netConfig *NetworkConfig) error {
+	packages := networkPackages(netConfig)
+	ai.logger.Info("[ALPINE] Installing network packages", "packages", packages)
 
 	args := []string{rootPath, "apk", "add", "--no-cache"}
 	if ai.hasPreFetchedPackages() {
 		args = append(args, "--allow-untrusted")
 	}
-	args = append(args, unique...)
+	args = append(args, packages...)
 
 	cmd := exec.CommandContext(ctx, "chroot", args...)
 	output, err := cmd.CombinedOutput()
