@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -113,6 +114,12 @@ type Server struct {
 	shutdown chan struct{}
 	wg       sync.WaitGroup
 
+	// stdin lines, read by one goroutine that outlives Stop: a blocked read
+	// of stdin cannot be interrupted, and a second reader would take lines
+	// from the first.
+	stdinOnce  sync.Once
+	stdinLines chan []byte
+
 	// HTTP server for HTTP transport, and the listener it serves TLS on
 	httpServer   *http.Server
 	httpListener net.Listener
@@ -188,6 +195,9 @@ func (s *Server) Start() error {
 		return &mcpwire.MessageError{Msg: "server already running"}
 	}
 
+	// Stop closed the channel of the previous run.
+	s.shutdown = make(chan struct{})
+
 	s.logger.Info("Starting MCP server",
 		"transport", s.config.Transport, "server", s.config.ServerName, "version", s.config.ServerVersion)
 
@@ -247,17 +257,40 @@ func (s *Server) startStdioTransport() error {
 	return nil
 }
 
+// readStdin returns the lines of stdin. The channel closes at the end of the
+// input. The first call starts the reader; a line read while the server is
+// stopped waits for the next Start.
+func (s *Server) readStdin() <-chan []byte {
+	s.stdinOnce.Do(func() {
+		lines := make(chan []byte)
+		s.stdinLines = lines
+		scanner := bufio.NewScanner(os.Stdin)
+		go func() {
+			defer close(lines)
+			for scanner.Scan() {
+				lines <- bytes.Clone(scanner.Bytes())
+			}
+			if err := scanner.Err(); err != nil && !stderrors.Is(err, io.EOF) {
+				s.logger.Errorf("Error reading from stdin: %v", err)
+			}
+		}()
+	})
+	return s.stdinLines
+}
+
 // handleStdioRequests handles JSON-RPC requests from stdin and writes responses to stdout.
 func (s *Server) handleStdioRequests() {
-	scanner := bufio.NewScanner(os.Stdin)
+	lines := s.readStdin()
 	encoder := json.NewEncoder(os.Stdout)
 
-	for scanner.Scan() {
+	for {
 		select {
 		case <-s.shutdown:
 			return
-		default:
-			line := scanner.Bytes()
+		case line, ok := <-lines:
+			if !ok {
+				return
+			}
 			if len(line) == 0 {
 				continue
 			}
@@ -283,10 +316,6 @@ func (s *Server) handleStdioRequests() {
 				s.logger.Errorf("Failed to write response: %v", err)
 			}
 		}
-	}
-
-	if err := scanner.Err(); err != nil && !stderrors.Is(err, io.EOF) {
-		s.logger.Errorf("Error reading from stdin: %v", err)
 	}
 }
 

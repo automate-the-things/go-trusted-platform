@@ -1,0 +1,117 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package mcp
+
+import (
+	"bufio"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// swapStdio replaces the process's stdin and stdout with pipes and returns
+// the ends a client holds.
+func swapStdio(t *testing.T) (stdin *os.File, stdout *bufio.Reader) {
+	t.Helper()
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("open the stdin pipe: %v", err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("open the stdout pipe: %v", err)
+	}
+	oldIn, oldOut := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = inR, outW
+	t.Cleanup(func() {
+		os.Stdin, os.Stdout = oldIn, oldOut
+		_ = inW.Close()
+		_ = outW.Close()
+		_ = outR.Close()
+	})
+	return inW, bufio.NewReader(outR)
+}
+
+// stopWithin fails the test when Stop does not return in time.
+func stopWithin(t *testing.T, server *Server) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- server.Stop() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return while stdin was idle")
+	}
+}
+
+// A stdio server stops while its client is idle, can be started and stopped
+// again, and still answers the requests that follow.
+func TestServer_StdioStopsAndRestarts(t *testing.T) {
+	stdin, stdout := swapStdio(t)
+	config := DefaultConfig()
+	config.Transport = "stdio"
+	server := NewServer(newMockServiceProvider(), config, newTestLogger())
+
+	if err := server.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	stopWithin(t, server)
+
+	if err := server.Start(); err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	if _, err := stdin.WriteString("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n"); err != nil {
+		t.Fatalf("write the request: %v", err)
+	}
+	answer := make(chan string, 1)
+	go func() {
+		line, _ := stdout.ReadString('\n')
+		answer <- line
+	}()
+	select {
+	case line := <-answer:
+		if !strings.Contains(line, "\"id\":7") {
+			t.Fatalf("answer = %q, want the reply to request 7", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the restarted server did not answer")
+	}
+	stopWithin(t, server)
+}
+
+// Stop before Start, and a second Stop, answer an error and leave the server
+// able to start.
+func TestServer_StopWhenNotRunning(t *testing.T) {
+	swapStdio(t)
+	config := DefaultConfig()
+	config.Transport = "stdio"
+	server := NewServer(newMockServiceProvider(), config, newTestLogger())
+
+	if err := server.Stop(); err == nil {
+		t.Fatal("Stop before Start answered no error")
+	}
+	for range 2 {
+		if err := server.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		stopWithin(t, server)
+		if err := server.Stop(); err == nil {
+			t.Fatal("a second Stop answered no error")
+		}
+	}
+}
