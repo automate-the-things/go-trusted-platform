@@ -26,6 +26,8 @@ package commands
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,6 +40,8 @@ import (
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	sdkauth "github.com/jeremyhahn/go-trusted-platform/sdk/go/auth"
 	authsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/auth"
 )
 
@@ -70,13 +74,71 @@ func SetAuthClientFactory(f AuthClientFactory) func() {
 
 // defaultAuthClientFactory dials go-quicbaas using the active CLI
 // context. Address precedence: PLATFORMCTL_QUICBAAS_ADDR env, then
-// remote server URL, then local Unix socket.
+// remote server URL, then local Unix socket. The TLS files come from the
+// context: the quicbaas SDK refuses every connection without TLS, its Unix
+// transport included.
 func defaultAuthClientFactory(_ context.Context, flags *cli.CommonFlags) (authsvc.Service, error) {
 	addr, opts, err := resolveQuicBaaSAddress(flags)
 	if err != nil {
 		return nil, err
 	}
-	return authsvc.NewClient(authsvc.ClientConfig{Address: addr, Options: opts})
+	tlsConfig, err := quicbaasTLSConfig(flags)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := authsvc.NewClient(authsvc.ClientConfig{
+		Address: addr,
+		Options: append(opts, quicbaas.WithTLSConfig(tlsConfig)),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return svc, nil
+}
+
+// quicbaasTLSConfig builds the TLS configuration of the quicbaas connection
+// from the active context's TLS files: a local context's quicbaas_ca_cert,
+// quicbaas_client_cert and quicbaas_client_key, or a remote context's ca_cert,
+// client_cert and client_key. A CA alone verifies the server and presents no
+// client certificate. No file at all is ErrQuicBaaSTLSNotConfigured.
+func quicbaasTLSConfig(flags *cli.CommonFlags) (*tls.Config, error) {
+	if flags == nil || flags.GetContext == nil {
+		return nil, platform.ErrQuicBaaSTLSNotConfigured{}
+	}
+	ctx, err := flags.GetContext()
+	if err != nil {
+		return nil, err
+	}
+
+	var caFile, certFile, keyFile string
+	switch {
+	case ctx.Type == cli.ContextTypeLocal && ctx.Local != nil:
+		caFile, certFile, keyFile = ctx.Local.QuicBaaSCACert, ctx.Local.QuicBaaSClientCert, ctx.Local.QuicBaaSClientKey
+	case ctx.Type == cli.ContextTypeRemote && ctx.Remote != nil:
+		caFile, certFile, keyFile = ctx.Remote.CACert, ctx.Remote.ClientCert, ctx.Remote.ClientKey
+	}
+
+	if certFile != "" || keyFile != "" {
+		provider, err := sdkauth.NewMTLSProvider(
+			sdkauth.WithCAFile(caFile), sdkauth.WithCertFile(certFile), sdkauth.WithKeyFile(keyFile))
+		if err != nil {
+			return nil, err
+		}
+		return provider.GetTLSConfig(), nil
+	}
+	if caFile == "" {
+		return nil, platform.ErrQuicBaaSTLSNotConfigured{}
+	}
+
+	caPEM, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, cli.ErrTLSCACertLoadFailed{Path: caFile, Err: err}
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, cli.ErrTLSCACertInvalid{Path: caFile}
+	}
+	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, nil
 }
 
 // resolveQuicBaaSAddress determines the quicbaas SDK address from the
