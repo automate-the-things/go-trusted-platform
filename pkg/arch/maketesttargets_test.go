@@ -181,7 +181,7 @@ func TestMakeRaceReportsFailure(t *testing.T) {
 		wantFail bool
 	}{
 		{name: "passes", list: "echo example.com/a", test: "exit 0"},
-		{name: "discovery fails", list: "exit 1", test: "exit 0", wantFail: true},
+		{name: "discovery fails", list: "echo example.com/a; exit 1", test: "exit 0", wantFail: true},
 		{name: "tests fail", list: "echo example.com/a", test: "exit 1", wantFail: true},
 	}
 	for _, tc := range cases {
