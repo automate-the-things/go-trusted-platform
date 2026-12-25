@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -80,6 +82,12 @@ func (h *PlatformHandlers) GetService(w http.ResponseWriter, r *http.Request) {
 		Service: svcType,
 	})
 	if err != nil {
+		// A name that is no service type is the caller's error, as the
+		// daemon's InvalidArgument says on every other transport (#3429).
+		if status.Code(err) == codes.InvalidArgument {
+			h.respWriter.Error400(w, r, errUnknownServiceName{name: serviceName})
+			return
+		}
 		h.respWriter.Error404(w, r, ErrServiceNotFound{ServiceName: serviceName})
 		return
 	}
@@ -103,6 +111,16 @@ func (h *PlatformHandlers) GetService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.respWriter.Success200(w, r, svcInfo)
+}
+
+// errUnknownServiceName is a {service} that names no daemon service type.
+type errUnknownServiceName struct {
+	name string
+}
+
+// Error implements the error interface.
+func (e errUnknownServiceName) Error() string {
+	return "service " + e.name + " names no daemon service type"
 }
 
 // serviceStatusToString converts a protobuf ServiceStatus to string

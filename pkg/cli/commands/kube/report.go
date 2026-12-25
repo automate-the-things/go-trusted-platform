@@ -99,8 +99,9 @@ type Finding struct {
 
 // printReport prints the report: JSON and YAML carry every finding; the
 // table shows, per object, the findings that decide its class (for a native
-// object, its kind) and every note, then the objects it owns, then a summary
-// line written to w, the writer p prints to, whose error it returns.
+// object, its kind) and every note, then the objects it owns, then a summary.
+// The summary line goes to w, the writer p was built on, and its write error
+// is returned.
 func printReport(p *cli.Printer, w io.Writer, format cli.OutputFormat, rep Report) error {
 	if format != cli.OutputFormatTable {
 		return p.Print(rep)
@@ -174,6 +175,8 @@ func tableCell(s string) string {
 	return b.String()
 }
 
+// escapeRune reports whether tableCell escapes r: an invalid byte, a control
+// character or an invisible format character.
 func escapeRune(r rune) bool {
 	return r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }

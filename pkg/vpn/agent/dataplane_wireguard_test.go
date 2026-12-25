@@ -77,12 +77,12 @@ func gatewayKey(t *testing.T) []byte {
 func wireGuardLease(t *testing.T) *gwvpn.LeaseWire {
 	return &gwvpn.LeaseWire{
 		ID:        "l-1",
-		Address:   "10.8.0.2/32",
+		Address:   "192.0.2.2/32",
 		DataPlane: gwvpn.DataPlaneWireGuard,
 		Endpoint: gwvpn.EndpointWire{WireGuard: &gwvpn.WireGuardEndpointWire{
 			PublicKey: gatewayKey(t),
 			Endpoint:  "198.51.100.7:51820",
-			Routes:    []string{"10.20.0.0/16", "fd00:20::1/48"},
+			Routes:    []string{"198.18.0.0/16", "fd00:20::1/48"},
 		}},
 	}
 }
@@ -115,8 +115,8 @@ func TestWireGuardPlane_UpKeysTheInterfaceFromTheLease(t *testing.T) {
 	assert.Equal(t, peer.WireGuardPublicKey, derived[:], "keyed with the private half of the key the admission carried")
 	assert.Equal(t, lease.Endpoint.WireGuard.PublicKey, cfg.PeerPublicKey)
 	assert.Equal(t, netip.MustParseAddrPort("198.51.100.7:51820"), cfg.PeerEndpoint)
-	assert.Equal(t, netip.MustParsePrefix("10.8.0.2/32"), cfg.Address)
-	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16"), netip.MustParsePrefix("fd00:20::/48")}, cfg.Routes)
+	assert.Equal(t, netip.MustParsePrefix("192.0.2.2/32"), cfg.Address)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("198.18.0.0/16"), netip.MustParsePrefix("fd00:20::/48")}, cfg.Routes)
 	assert.Equal(t, make([]byte, 32), key, "the private key is zeroized once the interface is keyed")
 	assert.Nil(t, plane.pending.Load())
 }
@@ -146,9 +146,9 @@ func TestWireGuardPlane_UpRefusesALeaseItCannotUse(t *testing.T) {
 		{"endpoint port not a number", func(l *gwvpn.LeaseWire) { l.Endpoint.WireGuard.Endpoint = "198.51.100.7:wg" }},
 		{"endpoint host unresolvable", func(l *gwvpn.LeaseWire) { l.Endpoint.WireGuard.Endpoint = "nx.example:51820" }},
 		{"endpoint host without addresses", func(l *gwvpn.LeaseWire) { l.Endpoint.WireGuard.Endpoint = "empty.example:51820" }},
-		{"address not a prefix", func(l *gwvpn.LeaseWire) { l.Address = "10.8.0.2" }},
+		{"address not a prefix", func(l *gwvpn.LeaseWire) { l.Address = "192.0.2.2" }},
 		{"no routes", func(l *gwvpn.LeaseWire) { l.Endpoint.WireGuard.Routes = nil }},
-		{"route not a prefix", func(l *gwvpn.LeaseWire) { l.Endpoint.WireGuard.Routes = []string{"10.20.0.0/16", "zone-b"} }},
+		{"route not a prefix", func(l *gwvpn.LeaseWire) { l.Endpoint.WireGuard.Routes = []string{"198.18.0.0/16", "zone-b"} }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

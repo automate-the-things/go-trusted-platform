@@ -96,12 +96,17 @@ refused every call. The proto keeps a comment where they were.
 
 `ListEntityTypes` and `DumpEntityType` are a debugging surface — enumerate the
 stored entity types and stream a dump of one. `DumpEntityType` streams because a
-dump is unbounded.
+dump is unbounded. Both read every page of the entity type listing, and refuse a
+next-page token the server already returned. `ListEntityTypes` counts each type
+over all its pages; a type whose count fails on any page is `error`, is not
+counted in `activeTypes`, and the other types are still listed.
 
 **`Shutdown` is an RPC.** A caller with a valid token can stop the daemon; see
 §6.
 
 ## 4. Configuration snapshots and rollback
+
+Row `platform-configuration` in [SPEC.md](../SPEC.md) replaces the snapshots and their rollback with the history and rollback of the one configuration store, on every transport and in `platformctl`. Until that row ships, this section is what runs.
 
 REST exposes something the gRPC service does not:
 

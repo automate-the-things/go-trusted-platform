@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
@@ -62,7 +63,9 @@ const removedVerbProbeTimeout = 15 * time.Second
 // straight against the daemon over gRPC, REST, QUIC and MCP and asserts that
 // each answers it as an unknown method, never with a refusal of its own.
 // After each transport's call, assertStatusUnchanged reads the named
-// service's status and compares it with the status read before any call.
+// service's status and compares it with the status read before any call,
+// and the retained reads (service list and status) run through that
+// transport's SDK adapter and must answer as the Unix socket does.
 func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Context, verb, serviceType string,
 	assertStatusUnchanged func(t *testing.T, after string)) {
 	t.Helper()
@@ -83,6 +86,7 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 		assert.Equal(t, codes.Unimplemented, status.Code(err),
 			"%s must be an unknown method: %v", removed.grpcMethod, err)
 		assertStatusUnchanged(t, "gRPC "+removed.grpcMethod)
+		assertServiceReadsMatchUnix(t, ctx, platform.ProtocolGRPC, serviceType)
 	})
 
 	t.Run("REST", func(t *testing.T) {
@@ -99,6 +103,7 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 		assert.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, resp.StatusCode,
 			"POST %s must be an unknown route, answered %d: %s", path, resp.StatusCode, body)
 		assertStatusUnchanged(t, "REST POST "+path)
+		assertServiceReadsMatchUnix(t, ctx, platform.ProtocolREST, serviceType)
 	})
 
 	t.Run("QUIC", func(t *testing.T) {
@@ -129,6 +134,7 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 			fmt.Sprintf("QUIC operation not classified for authorization: opcode 0x%02X", removed.quicOpcode),
 			string(resp.Payload))
 		assertStatusUnchanged(t, fmt.Sprintf("QUIC opcode 0x%02X", removed.quicOpcode))
+		assertServiceReadsMatchUnix(t, ctx, platform.ProtocolQUIC, serviceType)
 	})
 
 	t.Run("MCP", func(t *testing.T) {
@@ -151,6 +157,7 @@ func assertRemovedServiceVerbUnknownOnTransports(t *testing.T, ctx context.Conte
 		assert.Equal(t, -32601, rpcErr.Code)
 		assert.Equal(t, "unknown tool: "+tool, rpcErr.Message)
 		assertStatusUnchanged(t, "MCP tools/call "+tool)
+		assertServiceReadsMatchUnix(t, ctx, platform.ProtocolMCP, serviceType)
 	})
 }
 
