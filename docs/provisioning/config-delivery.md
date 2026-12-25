@@ -1,6 +1,6 @@
 # Config Delivery (Post-Bootstrap / Production)
 
-> **Status: REFERENCE** · Last verified: 2026-10-27
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Post-bootstrap (production) config delivery: how installed devices fetch
 > config from a running control plane over authenticated HTTPS, with DANE,
 > Noise or SPKI trust bootstrap and EAB authentication.
@@ -11,13 +11,13 @@ network, keyed by MAC address) and the overview that ties both flows
 together are in
 [`docs/architecture/bootstrap-flow.md`](../architecture/bootstrap-flow.md).
 
-The config delivery system enables devices to fetch their platform configuration from a server at boot time, before ACME enrollment or IDevID issuance.
+Config delivery lets a device fetch its platform configuration from a server before ACME enrollment and IDevID issuance.
 
 ## Trust Model
 
 At boot time, the device has no TLS trust store and no client certificate. Trust is established in two steps:
 
-1. **Trust Bootstrap**: `platformctl bootstrap trust` runs the platform resolver (`pkg/trust`), whose strategy dispatch is go-xkms's, reached through the `go-quicbaas/sdk/go/xkms/trust/resolver` re-export, to verify the server via DANE (TLSA DNS records), Noise_NK, SPKI pinning or an embedded bundle (`--strategy auto|dane|noise|spki|embedded`). The platform repo does not import `go-truststrap` directly
+1. **Trust Bootstrap**: `platformctl bootstrap trust` runs the platform resolver (`pkg/trust`, built on `go-quicbaas/sdk/go/xkms/trust/resolver`) to verify the server via DANE (TLSA DNS records), Noise_NK, SPKI pinning or an embedded bundle (`--strategy auto|dane|noise|spki|embedded`)
 2. **Config Fetch**: Once CA trust is established, the device fetches its config over verified HTTPS, authenticated via EAB credentials
 
 ## Authentication
@@ -54,9 +54,9 @@ validated credential from a device that resolves to no profile at all is
 refused with the same 403; on `/provisioning/sign` no matched profile is a 409
 (see below).
 
-A pending (QR-mode) session is therefore opened only when the server holds no
-credential to bind: no profile service is wired, or no EAB service is wired
-(`ServiceParams.EABService` nil). The daemon and the webservice wire both from
+A pending session is therefore opened in two cases only: no profile service is
+wired, or no EAB service is wired (`ServiceParams.EABService` nil) and no
+profile matches the device. The daemon and the webservice wire both from
 the service registry when the registry holds them (`pkg/api/daemon/daemon.go`,
 `pkg/webservice/v1/registry.go`); with no EAB service the EAB fields are still
 required but are **not validated**.
@@ -99,7 +99,7 @@ the flag in one save (`ProfileService.PinFirstUseEK`), so every later request
 is bound to it like a prestaged one. A first-use profile whose request
 carries no EK certificate is refused as above; a second, different EK after
 the pin fails the public-key match (403). The pin happens on the first
-`POST /api/v1/provisioning/config` or `POST /api/v1/provisioning/config/sign`
+`POST /api/v1/provisioning/config` or `POST /api/v1/provisioning/sign`
 of that device. A pin the store refuses fails the request with
 `ErrEKFirstUsePinFailed` (`configdelivery: pinning the first-use ek
 certificate on profile <id> failed: …`); its cause is
@@ -168,18 +168,15 @@ With the certificate prestaged, the EK-bound delivered path
 
 ## Multi-Protocol API
 
-Config delivery is exposed with full parity on every platform transport —
-REST, gRPC, QUIC (opcode `0xCF`), MCP (`provision_*` tools), and Unix socket —
-plus the `sdk/go/services/provision` SDK client and the `platformctl
-provision` CLI. REST is the pre-identity install-time path; the other
-transports sit behind daemon transport auth for operators and services. See
-[api-reference.md](api-reference.md) for the complete per-protocol reference,
-including the shared authentication model, the delivered-vs-pending tri-state,
-and the cross-transport error mapping.
+The seven operations exist on REST, gRPC, Unix socket, QUIC (opcode `0xCF`) and
+MCP (`provision_*` tools), in the `sdk/go/services/provision` client and, except
+for signing, in the `platformctl provision` CLI. The table of operations, who can
+reach each router, the delivered and pending answers and the error mapping are in
+[api.md](api.md#3-config-delivery--pre-enrollment).
 
 ## API Endpoints (REST)
 
-All endpoints are on the standard HTTPS port. The device-facing ones (nonce, config, sign, poll) carry no role guard, because a device has no client certificate at this stage: config and sign authenticate by EAB, sign also by the EK. They are mounted on the ungated router (`registerProvisioningDeviceRoutes`, `pkg/webservice/v1/router/device.go`). The operator views (list, get, fulfill) are mounted on the admin-gated router and take the `provisioning:read` / `provisioning:write` scopes (`registerProvisioningOperatorRoutes`, same file). Every response body below is the `payload` of the standard envelope (`{code, error, success, payload}`); full details: [api-reference-rest.md](api-reference-rest.md).
+On the webservice, the device-facing endpoints (nonce, config, sign, poll) carry no role guard, because a device has no client certificate at this stage: config and sign authenticate by EAB and by the EK. They are mounted on the ungated router (`registerProvisioningDeviceRoutes`, `pkg/webservice/v1/router/device.go`). The daemon's own REST listener serves the same paths behind its mTLS, when that is enabled. The operator views (list, get, fulfill) are mounted on the admin-gated router and take the `provisioning:read` / `provisioning:write` scopes (`registerProvisioningOperatorRoutes`, same file). Every response body below is the `payload` of the standard envelope (`{code, error, success, payload}`); the envelope and the session body are in [api.md](api.md#33-bodies).
 
 ### Get Nonce
 
@@ -200,7 +197,7 @@ Request:
   "mac_address": "52:54:00:12:34:56",
   "ek_cert": "<base64-encoded DER EK certificate>",
   "eab_key_id": "kid-1234",
-  "eab_hmac": "<base64-encoded-hmac-key>",
+  "eab_hmac": "<unpadded-base64url-hmac-key>",
   "nonce": "a1b2c3d4..."
 }
 
@@ -210,10 +207,10 @@ Response (config found):
   "status": "ok"
 }
 
-Response (no match — enter QR mode):
+Response (pending session; see EAB Credential Binding for when):
 {
-  "session_id": "sess-uuid",
-  "provision_url": "https://platform:8443/api/v1/provisioning/sessions/sess-uuid",
+  "session_id": "3f0c5e0a-6a52-4b0e-9d5c-2f6f0a1b7c11",
+  "provision_url": "https://platform.example.com:8443/api/v1/provisioning/sessions/3f0c5e0a-6a52-4b0e-9d5c-2f6f0a1b7c11",
   "poll_interval_seconds": 5
 }
 ```
@@ -222,7 +219,8 @@ Both answers are 200; tell them apart by `status` versus `session_id`. The
 pending URL is `<BaseURL>/api/v1/provisioning/sessions/<id>`, where `BaseURL`
 is `https://<host>[:<port>]` (`ProvisionBaseURL`) or empty. Status codes: `400`
 missing field, missing or expired nonce, or undecodable EK certificate; `401`
-EAB validation failure; `403` EAB binding or EK binding failure
+EAB validation failure; `403` no matching profile, EAB binding or EK binding
+failure
 (`writeFetchConfigError`, `pkg/provisioning/configdelivery/handler.go`).
 
 `platformctl provision fetch-config` and `provision interactive` send no
@@ -248,7 +246,7 @@ Request:
   "mac_address": "52:54:00:12:34:56",
   "ek_cert": "<base64-encoded DER EK certificate>",
   "eab_key_id": "kid-1234",
-  "eab_hmac": "<base64-encoded-hmac-key>",
+  "eab_hmac": "<unpadded-base64url-hmac-key>",
   "nonce": "a1b2c3d4...",
   "digest": "<base64-encoded digest>",
   "key_ref": "db"
@@ -331,13 +329,13 @@ session`, which drives the `ConfigDeliveryService` over any SDK transport
 platformctl provision session list
 
 # Get a session by ID
-platformctl provision session get 6f1c2b3a
+platformctl provision session get 3f0c5e0a-6a52-4b0e-9d5c-2f6f0a1b7c11
 
 # Link device profile 42 to a pending session (uint64 ID as decimal string)
-platformctl provision session fulfill 6f1c2b3a --profile-id 42
+platformctl provision session fulfill 3f0c5e0a-6a52-4b0e-9d5c-2f6f0a1b7c11 --profile-id 42
 
 # Poll a session once; write the delivered config JSON when fulfilled
-platformctl provision session poll 6f1c2b3a --output /tmp/config.json
+platformctl provision session poll 3f0c5e0a-6a52-4b0e-9d5c-2f6f0a1b7c11 --output /tmp/config.json
 ```
 
 `session poll` prints `{"status": "pending"}` while the session is
@@ -347,8 +345,8 @@ decimal strings per the repo-wide convention.
 
 The pre-identity flows used on the booting device itself remain
 `platformctl provision fetch-config` (EAB + nonce over raw HTTPS) and
-`platformctl provision interactive` (QR mode) — see below and
-[interactive.md](interactive.md).
+`platformctl provision interactive`, which prints the session URL and waits. Their
+flags and limits are in [cli.md](cli.md#2-platformctl-provision).
 
 ## Boot-Time Flow
 
