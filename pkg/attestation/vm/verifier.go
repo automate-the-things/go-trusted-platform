@@ -18,11 +18,18 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 )
+
+// oidEKCertificate is tcg-kp-EKCertificate, which marks an endorsement key
+// certificate in the TCG EK Credential Profile.
+var oidEKCertificate = asn1.ObjectIdentifier{2, 23, 133, 8, 1}
 
 // VMVerifier provides TPM quote verification capabilities.
 type VMVerifier interface {
@@ -35,7 +42,8 @@ type VMVerifier interface {
 	// VerifyAttestation verifies a complete VM attestation.
 	VerifyAttestation(ctx context.Context, attestation *VMAttestation, expectedPCRs map[int][]byte, expectedNonce []byte) (*VerificationResult, error)
 
-	// VerifyEKCertificate verifies the EK certificate chain.
+	// VerifyEKCertificate verifies the EK certificate chain and that the
+	// certificate is marked as an EK certificate.
 	VerifyEKCertificate(ctx context.Context, identity *VMIdentity) error
 
 	// Close releases resources held by the verifier.
@@ -253,7 +261,8 @@ func (v *vmVerifier) VerifyAttestation(ctx context.Context, attestation *VMAttes
 	return result, nil
 }
 
-// VerifyEKCertificate verifies the EK certificate chain.
+// VerifyEKCertificate verifies the EK certificate chain and that the
+// certificate is marked as an EK certificate.
 func (v *vmVerifier) VerifyEKCertificate(ctx context.Context, identity *VMIdentity) error {
 	select {
 	case <-ctx.Done():
@@ -305,7 +314,8 @@ func (v *vmVerifier) verifySignature(ctx context.Context, quote *VMQuote) (bool,
 }
 
 // verifyCertificateChain verifies that the EK certificate chains to a trusted
-// root. The certificate's subject takes no part in the decision.
+// root and is marked as an EK certificate. The certificate's subject takes no
+// part in the decision.
 func (v *vmVerifier) verifyCertificateChain(ctx context.Context, identity *VMIdentity) (bool, error) {
 	if identity.EKCertificate == nil {
 		return false, ErrEKCertificateInvalid{Reason: "EK certificate is nil"}
@@ -332,7 +342,22 @@ func (v *vmVerifier) verifyCertificateChain(ctx context.Context, identity *VMIde
 		}
 	}
 
+	// The CA behind the trusted root also issues TLS certificates.
+	if !isEKCertificate(identity.EKCertificate) {
+		return false, ErrEKCertificateInvalid{Reason: "certificate is not issued for an endorsement key"}
+	}
+
 	return true, nil
+}
+
+// isEKCertificate reports whether cert carries tcg-kp-EKCertificate. The TCG
+// profile puts it in the extended key usage; the pinned platform CA writes an
+// extension with that ID instead.
+func isEKCertificate(cert *x509.Certificate) bool {
+	return slices.ContainsFunc(cert.UnknownExtKeyUsage, oidEKCertificate.Equal) ||
+		slices.ContainsFunc(cert.Extensions, func(ext pkix.Extension) bool {
+			return ext.Id.Equal(oidEKCertificate)
+		})
 }
 
 // verifyPCRs verifies PCR values match expected values.

@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"log/slog"
@@ -91,10 +92,10 @@ func (ca *testCAKeyPair) issueEKCertificate(commonName string, pubKey *rsa.Publi
 		Subject: pkix.Name{
 			CommonName: commonName,
 		},
-		NotBefore:   time.Now(),
-		NotAfter:    time.Now().Add(time.Hour * 24 * 365),
-		KeyUsage:    x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		NotBefore:          time.Now(),
+		NotAfter:           time.Now().Add(time.Hour * 24 * 365),
+		KeyUsage:           x509.KeyUsageKeyEncipherment,
+		UnknownExtKeyUsage: []asn1.ObjectIdentifier{{2, 23, 133, 8, 1}},
 	}
 
 	certBytes, _ := x509.CreateCertificate(rand.Reader, &template, ca.cert, pubKey, ca.privKey)
@@ -329,6 +330,25 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 		_, err := verifier.VerifyQuote(ctx, nil)
 		if err == nil {
 			t.Error("Expected error for nil request")
+		}
+	})
+
+	t.Run("identity without a VM ID", func(t *testing.T) {
+		verifier := setupVerifier()
+
+		aikPrivKey, _ := testRSAKey()
+		ekCert, _ := ca.issueEKCertificate("vm-123.example.internal", &aikPrivKey.PublicKey)
+		nonce := []byte{0x01, 0x02, 0x03, 0x04}
+
+		result, err := verifier.VerifyQuote(ctx, &VerifyRequest{
+			Quote:          createTestQuote(aikPrivKey, nonce, nil),
+			Identity:       &VMIdentity{EKCertificate: ekCert},
+			ExpectedNonce:  nonce,
+			PlatformCACert: ca.cert,
+		})
+		var invalid ErrInvalidVMIdentity
+		if !errors.As(err, &invalid) || result != nil {
+			t.Errorf("VerifyQuote() = %v, %v; want ErrInvalidVMIdentity", result, err)
 		}
 	})
 
@@ -822,6 +842,108 @@ func TestVMVerifier_VerifyEKCertificate(t *testing.T) {
 			t.Error("Expected error for certificate not signed by CA")
 		}
 	})
+}
+
+// TestVMVerifier_EKCertificateProfile proves a certificate of the trusted CA is
+// an EK certificate only when the CA marked it as one.
+func TestVMVerifier_EKCertificateProfile(t *testing.T) {
+	ctx := context.Background()
+	ca := newTestCA()
+	key, err := testRSAKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	ekOID := asn1.ObjectIdentifier{2, 23, 133, 8, 1}
+	tlsUsages := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+
+	tests := []struct {
+		name     string
+		template x509.Certificate
+		wantEK   bool
+	}{
+		{
+			name: "EK usage",
+			template: x509.Certificate{
+				KeyUsage:           x509.KeyUsageKeyEncipherment,
+				UnknownExtKeyUsage: []asn1.ObjectIdentifier{ekOID},
+			},
+			wantEK: true,
+		},
+		{
+			name: "EK extension beside TLS usages",
+			template: x509.Certificate{
+				KeyUsage:        x509.KeyUsageKeyEncipherment,
+				ExtKeyUsage:     tlsUsages,
+				ExtraExtensions: []pkix.Extension{{Id: ekOID, Value: []byte{}}},
+			},
+			wantEK: true,
+		},
+		{
+			name: "TLS leaf",
+			template: x509.Certificate{
+				KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+				ExtKeyUsage: tlsUsages,
+				DNSNames:    []string{"guest.example.internal"},
+			},
+		},
+		{
+			name: "attestation key certificate",
+			template: x509.Certificate{
+				KeyUsage:           x509.KeyUsageDigitalSignature,
+				UnknownExtKeyUsage: []asn1.ObjectIdentifier{{2, 23, 133, 8, 3}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			template := tt.template
+			template.SerialNumber = big.NewInt(2)
+			template.Subject = pkix.Name{CommonName: "guest.example.internal"}
+			template.NotBefore = time.Now()
+			template.NotAfter = time.Now().Add(time.Hour)
+			der, err := x509.CreateCertificate(rand.Reader, &template, ca.cert, &key.PublicKey, ca.privKey)
+			if err != nil {
+				t.Fatalf("CreateCertificate: %v", err)
+			}
+			cert, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Fatalf("ParseCertificate: %v", err)
+			}
+			verifier := NewVMVerifier()
+			if err := verifier.Initialize(ctx, &VerifierConfig{PlatformCACert: ca.cert}); err != nil {
+				t.Fatalf("Initialize failed: %v", err)
+			}
+			identity := &VMIdentity{VMID: "vm-123", EKCertificate: cert}
+
+			err = verifier.VerifyEKCertificate(ctx, identity)
+			var invalid ErrEKCertificateInvalid
+			if tt.wantEK && err != nil {
+				t.Errorf("VerifyEKCertificate() unexpected error: %v", err)
+			}
+			if !tt.wantEK && !errors.As(err, &invalid) {
+				t.Errorf("VerifyEKCertificate() = %v, want ErrEKCertificateInvalid", err)
+			}
+
+			nonce := []byte{0x01, 0x02, 0x03, 0x04}
+			result, err := verifier.VerifyQuote(ctx, &VerifyRequest{
+				Quote:          createTestQuote(key, nonce, nil),
+				Identity:       identity,
+				ExpectedNonce:  nonce,
+				PlatformCACert: ca.cert,
+			})
+			if err != nil {
+				t.Fatalf("VerifyQuote() unexpected error: %v", err)
+			}
+			wantStatus := VerificationStatusFailed
+			if tt.wantEK {
+				wantStatus = VerificationStatusVerified
+			}
+			if result.CertificateChainValid != tt.wantEK || result.Status != wantStatus {
+				t.Errorf("CertificateChainValid = %t, Status = %s; want %t, %s: %v",
+					result.CertificateChainValid, result.Status, tt.wantEK, wantStatus, result.Errors)
+			}
+		})
+	}
 }
 
 func TestVMVerifier_Close(t *testing.T) {

@@ -248,7 +248,8 @@ func (a *vmAttestor) GenerateQuote(ctx context.Context, request *QuoteRequest) (
 }
 
 // GetIdentity returns the configured VM ID with the vTPM EK certificate,
-// whatever the certificate's subject says.
+// whatever the certificate's subject says. It returns ErrInvalidVMIdentity when
+// no VM ID is configured.
 func (a *vmAttestor) GetIdentity(ctx context.Context) (*VMIdentity, error) {
 	select {
 	case <-ctx.Done():
@@ -262,6 +263,10 @@ func (a *vmAttestor) GetIdentity(ctx context.Context) (*VMIdentity, error) {
 
 	if a.closed.Load() {
 		return nil, ErrAttestorNotInitialized{}
+	}
+
+	if a.config.VMID == "" {
+		return nil, ErrInvalidVMIdentity{Reason: "AttestorConfig.VMID is not set"}
 	}
 
 	// Get EK certificate from vTPM

@@ -562,6 +562,16 @@ func TestVerifyRequest_Validate(t *testing.T) {
 			wantError: true,
 		},
 		{
+			name: "identity without a VM ID",
+			request: VerifyRequest{
+				Quote:          validQuote,
+				Identity:       &VMIdentity{},
+				ExpectedNonce:  []byte{0x01, 0x02, 0x03},
+				PlatformCACert: caCert,
+			},
+			wantError: true,
+		},
+		{
 			name: "empty expected nonce",
 			request: VerifyRequest{
 				Quote:          validQuote,

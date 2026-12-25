@@ -40,7 +40,8 @@
 //
 // Quote Verification Process:
 //  1. Verify AIK/AK signature on quote
-//  2. Validate EK certificate chain (must chain to Platform CA)
+//  2. Validate EK certificate chain (must chain to Platform CA) and that the
+//     certificate is marked as an EK certificate (tcg-kp-EKCertificate)
 //  3. Compare PCR values against expected state
 //  4. Verify nonce matches expected value
 package vm
