@@ -131,8 +131,7 @@ func (sm *SnapshotManager) Restore(ctx context.Context, name string) error {
 	// Parse the response to check for errors
 	if err := sm.parseHumanMonitorResponse(resp, "loadvm"); err != nil {
 		// Check if this is a "snapshot not found" error
-		if strings.Contains(strings.ToLower(string(resp)), "not found") ||
-			strings.Contains(strings.ToLower(string(resp)), "no snapshot") {
+		if isSnapshotNotFound(resp) {
 			return ErrSnapshotNotFound{Name: name}
 		}
 		return ErrSnapshotRestoreFailed{Name: name, Cause: err}
@@ -168,8 +167,7 @@ func (sm *SnapshotManager) Delete(ctx context.Context, name string) error {
 	// Parse the response to check for errors
 	if err := sm.parseHumanMonitorResponse(resp, "delvm"); err != nil {
 		// Check if this is a "snapshot not found" error
-		if strings.Contains(strings.ToLower(string(resp)), "not found") ||
-			strings.Contains(strings.ToLower(string(resp)), "no snapshot") {
+		if isSnapshotNotFound(resp) {
 			return ErrSnapshotNotFound{Name: name}
 		}
 		return ErrSnapshotDeleteFailed{Name: name, Cause: err}
@@ -272,6 +270,16 @@ func (sm *SnapshotManager) validateName(name string) error {
 	}
 
 	return nil
+}
+
+// isSnapshotNotFound reports whether a loadvm or delvm reply says that the
+// snapshot does not exist. QEMU words it "Snapshot 'x' does not exist in one
+// or more devices"; other versions say "not found" or "no snapshot".
+func isSnapshotNotFound(resp []byte) bool {
+	reply := strings.ToLower(string(resp))
+	return strings.Contains(reply, "does not exist") ||
+		strings.Contains(reply, "not found") ||
+		strings.Contains(reply, "no snapshot")
 }
 
 // parseHumanMonitorResponse parses the response from a human-monitor-command
