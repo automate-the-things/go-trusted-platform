@@ -121,8 +121,8 @@ func TestRegisterNewUser_MirrorFailureRollsBackRegistration(t *testing.T) {
 	mirrorErr := errors.New("iam.role: not_found")
 	mirror := &fakeIAMMirror{failFor: map[string]error{user.Email: mirrorErr}}
 	svc, userService, tenantManager := newMirroredRegistration(t, mirror, user, "tenant-1")
-	userService.On("Delete", ctx, user.ID).Return(nil)
-	tenantManager.On("DeleteTenant", ctx, "tenant-1").Return(nil)
+	userService.On("Delete", mock.Anything, user.ID).Return(nil)
+	tenantManager.On("DeleteTenant", mock.Anything, "tenant-1").Return(nil)
 
 	result, err := svc.RegisterNewUser(ctx, user)
 
@@ -131,8 +131,8 @@ func TestRegisterNewUser_MirrorFailureRollsBackRegistration(t *testing.T) {
 	require.ErrorAs(t, err, &mirrorFailed)
 	assert.Equal(t, "tenant-1", mirrorFailed.TenantID)
 	assert.ErrorIs(t, err, mirrorErr)
-	userService.AssertCalled(t, "Delete", ctx, user.ID)
-	tenantManager.AssertCalled(t, "DeleteTenant", ctx, "tenant-1")
+	userService.AssertCalled(t, "Delete", mock.Anything, user.ID)
+	tenantManager.AssertCalled(t, "DeleteTenant", mock.Anything, "tenant-1")
 }
 
 func TestRegisterNewUser_MirrorFailureCleanupErrorsKeepTypedError(t *testing.T) {
@@ -140,8 +140,8 @@ func TestRegisterNewUser_MirrorFailureCleanupErrorsKeepTypedError(t *testing.T) 
 	user := newTestUser("owner@example.com")
 	mirror := &fakeIAMMirror{failFor: map[string]error{user.Email: errors.New("iam unavailable")}}
 	svc, userService, tenantManager := newMirroredRegistration(t, mirror, user, "tenant-1")
-	userService.On("Delete", ctx, user.ID).Return(errors.New("store unavailable"))
-	tenantManager.On("DeleteTenant", ctx, "tenant-1").Return(errors.New("iam unavailable"))
+	userService.On("Delete", mock.Anything, user.ID).Return(errors.New("store unavailable"))
+	tenantManager.On("DeleteTenant", mock.Anything, "tenant-1").Return(errors.New("iam unavailable"))
 
 	_, err := svc.RegisterNewUser(ctx, user)
 
@@ -281,4 +281,72 @@ func TestErrIAMMirrorFailed(t *testing.T) {
 
 	assert.Equal(t, "failed to mirror user a@example.com into IAM tenant t1: role not found", err.Error())
 	assert.Equal(t, cause, err.Unwrap())
+}
+
+// cancelingOwnerMirror cancels the request during the owner's IAM write and
+// fails it, as a client that disconnects does.
+type cancelingOwnerMirror struct {
+	fakeIAMMirror
+	cancel context.CancelFunc
+}
+
+func (c *cancelingOwnerMirror) MirrorUser(context.Context, string, string, string, []string) error {
+	c.cancel()
+	return context.Canceled
+}
+
+// TestRegisterNewUser_RollbackSurvivesCanceledRequest checks that the cleanup
+// of a failed registration does not run on the request's canceled context,
+// which would leave the tenant and the user behind.
+func TestRegisterNewUser_RollbackSurvivesCanceledRequest(t *testing.T) {
+	for _, saveFails := range []bool{true, false} {
+		name := "mirror fails"
+		if saveFails {
+			name = "save fails"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			user := newTestUser("owner@example.com")
+			userService := new(MockUserServicer)
+			tenantManager := new(MockTenantManager)
+			svc := NewTenantUserService(&TenantUserServiceConfig{
+				Logger:            newTestLogger(),
+				UserService:       userService,
+				InvitationService: new(MockInvitationServicer),
+				TenantManager:     tenantManager,
+				TokenIssuer:       new(MockTokenIssuer),
+				IAMMirror:         &cancelingOwnerMirror{cancel: cancel},
+			})
+			userService.On("GetByEmail", mock.Anything, user.Email).
+				Return(nil, ErrUserNotFound{Email: user.Email})
+			tenantManager.On("CreateTenant", mock.Anything, mock.AnythingOfType("*tenant.CreateTenantRequest")).
+				Return(&tenant.TenantEntity{ID: "tenant-1", Name: "tenant-1"}, nil)
+			save := userService.On("Save", mock.Anything, mock.AnythingOfType("*entities.User"))
+			if saveFails {
+				save.Run(func(mock.Arguments) { cancel() }).Return(context.Canceled)
+			} else {
+				save.Return(nil)
+			}
+			cleanups := 0
+			checkContext := func(args mock.Arguments) {
+				cleanups++
+				cleanupCtx := args.Get(0).(context.Context)
+				assert.NoError(t, cleanupCtx.Err(), "the cleanup runs on a context the request's cancel does not reach")
+				_, bounded := cleanupCtx.Deadline()
+				assert.True(t, bounded, "the cleanup context is bounded")
+			}
+			userService.On("Delete", mock.Anything, user.ID).Run(checkContext).Return(nil)
+			tenantManager.On("DeleteTenant", mock.Anything, "tenant-1").Run(checkContext).Return(nil)
+
+			_, err := svc.RegisterNewUser(ctx, user)
+
+			require.Error(t, err)
+			want := 2
+			if saveFails {
+				want = 1
+			}
+			assert.Equal(t, want, cleanups)
+		})
+	}
 }

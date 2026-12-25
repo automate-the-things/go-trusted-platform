@@ -2700,6 +2700,22 @@ func TestSync_WithQuotaComponents(t *testing.T) {
 	}
 }
 
+// TestSync_ReportsUsageStoreFailure proves that Sync does not report success
+// when the usage counters were not stored.
+func TestSync_ReportsUsageStoreFailure(t *testing.T) {
+	manager, _, store := newTestManagerWithQuota(t)
+	ctx := context.Background()
+
+	if err := manager.usageTracker.LoadFromStore(ctx, "tenant-a"); err != nil {
+		t.Fatalf("load usage: %v", err)
+	}
+	store.updateUsageErr = errors.New("store unavailable")
+
+	if err := manager.Sync(ctx); !errors.Is(err, store.updateUsageErr) {
+		t.Fatalf("Sync error = %v, want it to carry %v", err, store.updateUsageErr)
+	}
+}
+
 // Tests for cache operations
 
 func TestInvalidateCache_SpecificTenant(t *testing.T) {
