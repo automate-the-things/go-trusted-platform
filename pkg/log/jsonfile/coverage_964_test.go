@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,37 @@ func TestHandler_RotationCullsByMaxAge(t *testing.T) {
 	}
 	if len(matches) != 2 {
 		t.Fatalf("rotated files = %v, want recent plus the new rotation", matches)
+	}
+}
+
+func TestHandler_RotationKeepsTheNewestMaxFiles(t *testing.T) {
+	dir := t.TempDir()
+	var history []string
+	for i := 1; i <= 4; i++ {
+		p := filepath.Join(dir, "test.jsonl.2000010"+strconv.Itoa(i)+"T000000.000000000Z")
+		writeFile(t, p, "{}\n", time.Now().Add(time.Duration(i-5)*time.Hour))
+		history = append(history, p)
+	}
+
+	h, _ := newTestHandler(t, Options{Dir: dir, MaxSize: 150, MaxFiles: 2})
+	logger := slog.New(h)
+	logger.Info("first")
+	logger.Info(strings.Repeat("y", 200))
+
+	for _, p := range history[:3] {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s is beyond MaxFiles but was kept: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(history[3]); err != nil {
+		t.Errorf("the newest earlier rotation was removed: %v", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "test.jsonl.2*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("rotated files = %v, want the newest earlier rotation plus the new one", matches)
 	}
 }
 
