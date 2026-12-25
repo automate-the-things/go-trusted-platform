@@ -40,7 +40,7 @@ type Client struct {
 	// construction: the WithTLSConfig option, else ClientConfig.TLSConfig,
 	// else nil (system roots). Both the HTTP and gRPC transports consult
 	// it, so a custom CA or client identity supplied through the public
-	// option reaches every dial.
+	// option reaches every dial. It is a clone with the TLS 1.3 floor.
 	clientTLS *tls.Config
 	closed    atomic.Bool
 }
@@ -54,7 +54,8 @@ type clientOptions struct {
 	rootCAs    *x509.CertPool
 }
 
-// WithTLSConfig sets a custom TLS configuration.
+// WithTLSConfig sets a custom TLS configuration. The client dials with a clone
+// whose floor is TLS 1.3; a stricter floor in cfg is kept.
 func WithTLSConfig(cfg *tls.Config) ClientOption {
 	return func(o *clientOptions) {
 		o.tlsConfig = cfg
@@ -99,6 +100,7 @@ func NewClient(config *ClientConfig, opts ...ClientOption) (*Client, error) {
 	if clientTLS == nil {
 		clientTLS = config.TLSConfig
 	}
+	clientTLS = withTLS13Floor(clientTLS)
 
 	var httpClient *http.Client
 	if options.httpClient != nil {
@@ -533,10 +535,26 @@ func (c *Client) grpcTransportCredentials(target *PushTarget) (credentials.Trans
 	return credentials.NewTLS(tlsConfig), nil
 }
 
+// withTLS13Floor returns a clone of a supplied configuration that refuses
+// anything below TLS 1.3, keeping a floor that is already stricter. The
+// supplied configuration is not changed. A ceiling below TLS 1.3 then leaves
+// no version to offer, so the handshake fails instead of falling back. A nil
+// configuration stays nil.
+func withTLS13Floor(cfg *tls.Config) *tls.Config {
+	if cfg == nil {
+		return nil
+	}
+	cfg = cfg.Clone()
+	if cfg.MinVersion < tls.VersionTLS13 {
+		cfg.MinVersion = tls.VersionTLS13
+	}
+	return cfg
+}
+
 // buildTLSConfig builds a TLS configuration from auth config.
 func (c *Client) buildTLSConfig(auth *AuthConfig) (*tls.Config, error) {
 	if auth.TLSConfig != nil {
-		return auth.TLSConfig, nil
+		return withTLS13Floor(auth.TLSConfig), nil
 	}
 
 	tlsConfig := &tls.Config{

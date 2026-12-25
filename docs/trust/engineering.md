@@ -1,6 +1,6 @@
 # Trust — Engineering
 
-> **Status: NORMATIVE** · Scope: `pkg/trust` implementation contract · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: `pkg/trust` implementation contract · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -32,10 +32,12 @@
 | `WithTOFUConfirmFunc(fn)` | called before a new TOFU pin is persisted; an error aborts and stores nothing |
 | `PinStore`, `TOFUPinStore`, `TOFUPin`, `Attempt`, `Strategy` | aliases of the go-xkms resolver types |
 | `InstallToSystemTrust(bundlePEM, certPath)` (`install.go`) | writes the bundle, creating parent directories; does not refresh the OS store |
+| `UninstallFromSystemTrust(certPath, written...)` (`install.go`) | removes an installed bundle; returns whether a file was removed. `ErrSystemTrustBundleMismatch` when the file is not one of the bundles in `written`; the file is left in place |
 
 Endpoint is `host:port`; empty selects the scope's `server-url`. For the
-`embedded` strategy `CABundlePEM` returns `(nil, nil)`. Successful pools are
-cached per `(class, endpoint)` by the generic resolver.
+`embedded` strategy `CABundlePEM` returns `(nil, nil)`. The generic resolver
+caches successful `CAPool` results per `(class, endpoint)`; `TLSConfig` and
+`CABundlePEM` are resolved on every call.
 
 ### Config (`pkg/trust/config.go`)
 
@@ -74,6 +76,7 @@ All errors are typed (`pkg/trust/errors.go`); none are `fmt.Errorf`.
 | `*ErrNoStrategySucceeded{Class, Endpoint, Attempts}` | every strategy failed; `Unwrap() []error` exposes each attempt |
 | `ErrTOFUPinStoreRequired` | `tofu` listed, no pin store |
 | `ErrFetchFailed`, `ErrCABundleEmpty`, `ErrCABundleParse`, `ErrWriteFailed`, `ErrPinNotFound`, `ErrCAFileRead`, `ErrEndpointInvalid` | aliases of go-xkms errors; `errors.As` works unchanged |
+| `ErrSystemTrustBundleMismatch{Path}` | the file to uninstall is not a bundle the caller wrote |
 | `ErrNilAnchorSource`, `*ErrAnchorUnavailable{Cause}`, `ErrAnchorEmpty`, `ErrAnchorFileUnset` | anchor construction and reads (see §1) |
 
 Fail-closed: every path returns an error rather than a permissive TLS config.
@@ -86,8 +89,8 @@ At transport boundaries the proxy adapter maps unknown classes to
 
 The `trust:` section is read into the `App.TrustConfig` field
 (`pkg/app/app.go`). The config decoder
-**ignores unknown keys**, so a retired `trust.default` or `trust.internal` loses
-its settings silently; `pkg/trust/shipped_templates_test.go` checks every
+**ignores unknown keys**, so settings under `trust.default` or `trust.internal`,
+which are not classes, are lost silently; `pkg/trust/shipped_templates_test.go` checks every
 shipped template for both.
 
 ```yaml
@@ -110,7 +113,7 @@ platform-ca-file: /etc/gatewayd/cp-ca.pem      # gatewayd only: the anchor's sou
 |---|---|
 | `strategies` | required per configured scope |
 | `server-url` | used by bundle-fetch strategies (`noise`, `tofu`, and the `dane`/`spki` bundle path). Not consulted when `dane`/`spki` verify a caller-supplied endpoint on the TLS path |
-| `dane.dns-server` | highest priority DANE resolver; else `dns.resolver.servers[0]`; else server IP on port 8053. See [`docs/bootstrap/engineering.md`](../bootstrap/engineering.md#5-configuration) for the `dns.*` and server-side keys |
+| `dane.dns-server` | DANE resolver. When it is empty, the bootstrap fetch at start uses the first entry of `dns.resolver.servers`; with neither, the system resolver in `/etc/resolv.conf` is used. See [`docs/bootstrap/engineering.md`](../bootstrap/engineering.md#5-configuration) for the `dns.*` and server-side keys |
 | `spki.pin` / `spki.pin-file` | pin wins; the file is read at validation. A scope with neither is valid when a `PinStore` supplies per-endpoint pins |
 | `platform-ca-file` | top-level key, **not** under `trust:`; required for gatewayd's gRPC platformd dial, secret store and `trust-class: platform` |
 
@@ -128,9 +131,7 @@ warning and returns nil, and callers must gate trust-dependent work on that nil.
 
 ## 6. Test strategy
 
-Unit only, in memory, fast: `anchor_test.go`, `config_test.go`,
-`errors_test.go`, `install_test.go`, `resolver_test.go`,
-`resolver_dane_test.go`, `shipped_templates_test.go`. Run
+Unit only, in memory, fast: `pkg/trust/*_test.go`. Run
 `make test-pkg PKG=./pkg/trust/`. Anchor consumers are covered by the
 attestation, gateway and proxy suites. There is no transport surface, so there
 is no multi-protocol integration target for this feature.

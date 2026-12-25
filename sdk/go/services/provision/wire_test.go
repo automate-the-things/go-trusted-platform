@@ -175,7 +175,7 @@ const sessionFixtureJSON = `{
 			"control-plane": {
 				"vlan": 200,
 				"auth_method": "802.1x",
-				"static_ip": "10.0.0.2",
+				"static_ip": "192.0.2.2",
 				"dhcp": false
 			}
 		},
@@ -308,7 +308,7 @@ func assertSessionFixture(t *testing.T, s *platformv1.ProvisioningSession) {
 	if networks["control-plane"].GetAuthMethod() != platformv1.AuthMethod_AUTH_METHOD_802_1X {
 		t.Errorf("trusted auth_method = %v", networks["control-plane"].GetAuthMethod())
 	}
-	if networks["control-plane"].GetStaticIp() != "10.0.0.2" {
+	if networks["control-plane"].GetStaticIp() != "192.0.2.2" {
 		t.Errorf("trusted static_ip = %q", networks["control-plane"].GetStaticIp())
 	}
 

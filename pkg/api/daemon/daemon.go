@@ -1779,9 +1779,15 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// store is nil; callers that require profile-backed config (enrollment)
 	// will return ErrProfileNotFound. The TLS provider is injected so every
 	// profile-resolved config routes through the trust resolver.
+	// The credential store (nil without App or a secrets service) gives
+	// every profile path the account stored for the profile's BMC address.
+	var bmcCredStore bmc.CredentialStore
+	if config.App != nil {
+		bmcCredStore = config.App.BMCCredentialStore()
+	}
 	var bmcProfileStore bmc.ProfileStore
 	if config.DeviceProfileService != nil {
-		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider)
+		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider, bmcCredStore)
 	}
 
 	// The web certificate trust transition moves the pin, the TLSA record
@@ -1812,6 +1818,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			logger.Info("BMC gRPC enroller wired")
 			bmcGRPCService.SetRestorer(config.App, config.DeviceProfileService)
 			logger.Info("BMC gRPC restorer wired")
+			bmcGRPCService.SetCredentialStore(bmcCredStore)
 		}
 
 		if grpcServer != nil {
@@ -1838,7 +1845,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				// Wire the BMCEnrollerServicer adapter so the REST enroll
 				// endpoint delegates to the real App enrollment ceremony.
 				if config.App != nil && config.DeviceProfileService != nil {
-					lookup := &profileLookupAdapter{profileSvc: config.DeviceProfileService}
+					lookup := &profileLookupAdapter{profileSvc: config.DeviceProfileService, credStore: bmcCredStore}
 					bmcHandler.SetEnroller(
 						newRESTBMCEnrollerAdapter(config.App),
 						lookup,
@@ -3032,6 +3039,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 		return ErrDaemonNotRunning{}
 	}
 
+	// End the service's open streams first: the drains below wait for them.
+	d.service.closeStreams()
+
 	// Close health registry
 	if d.healthRegistry != nil {
 		if err := d.healthRegistry.Close(); err != nil {
@@ -3124,7 +3134,7 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closePXEBackend("stop", 0)
 
 	// Trigger shutdown through the service
-	_, err := d.service.Shutdown(ctx, &platformv1.ShutdownRequest{
+	_, err := d.service.shutdown(ctx, &platformv1.ShutdownRequest{
 		Graceful:       true,
 		TimeoutSeconds: uint32(d.config.ShutdownTimeout.Seconds()),
 	})
@@ -3312,7 +3322,7 @@ func (d *Daemon) ForceStop() error {
 	d.closePXEBackend("force stop", forceStopTimeoutSeconds*time.Second)
 
 	// Force shutdown through the service
-	_, _ = d.service.Shutdown(context.Background(), &platformv1.ShutdownRequest{
+	_, _ = d.service.shutdown(context.Background(), &platformv1.ShutdownRequest{
 		Graceful:       false,
 		TimeoutSeconds: forceStopTimeoutSeconds,
 	})
