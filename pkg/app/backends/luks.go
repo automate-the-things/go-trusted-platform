@@ -42,18 +42,18 @@ var ErrLUKSVolumeNotFound = errors.New("luks backend: device is not a LUKS2 volu
 // ErrLUKSFIDO2NotWired indicates FIDO2 enrollment has not been wired to a
 // live authenticator backend. Implementations must set the FIDO2 handler via
 // SetFIDO2Handler before EnrollFIDO2 is called.
-var ErrLUKSFIDO2NotWired = errors.New("luks backend: fido2 handler not configured")
+var ErrLUKSFIDO2NotWired = daemon.ErrLUKSFIDO2NotWired
 
 // ErrLUKSTPMNotWired indicates TPM enrollment is not yet wired. TPM sealing
 // is a separate story (see docs/architecture/groovy-fluttering-cloud Phase 2).
-var ErrLUKSTPMNotWired = errors.New("luks backend: tpm handler not configured")
+var ErrLUKSTPMNotWired = daemon.ErrLUKSTPMNotWired
 
 // ErrLUKSHardwareUnavailable indicates the default handler factory ran but
 // the underlying hardware (TPM device, FIDO2 authenticator) could not be
 // reached. EnrollFIDO2 and EnrollTPM return this so callers can distinguish
 // "no handler configured" (ErrLUKSFIDO2NotWired / ErrLUKSTPMNotWired) from
 // "handler configured but hardware unavailable".
-var ErrLUKSHardwareUnavailable = errors.New("luks backend: hardware unavailable")
+var ErrLUKSHardwareUnavailable = daemon.ErrLUKSHardwareUnavailable
 
 // ErrLUKSNewSlotNotFound indicates AddKey returned success but no keyslot
 // appeared that was absent before the call. The backend reports no slot rather

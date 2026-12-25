@@ -1,6 +1,6 @@
 # Trusted Reverse Proxy — Using It
 
-> **Status: REFERENCE** · Scope: `pkg/proxy/` · Last verified: 2026-08-18
+> **Status: REFERENCE** · Scope: `pkg/proxy/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -16,7 +16,7 @@ system. Callers arrive with a platform-issued client certificate or a
 broker-issued access token; the proxy checks the credential, the caller's
 network zone, optionally whether the caller's machine is freshly attested, and
 optionally a policy — then forwards the request with the caller's identity in
-headers the backend can trust.
+headers for the backend.
 
 It exists so that an application which understands none of that can still sit
 behind all of it, without you configuring reachability twice.
@@ -41,19 +41,21 @@ gateway converges on its next sync tick (default 15 seconds).
    set.
 2. **`platformctl` pointed at your platformd** — `--server`, or a configured
    context.
-3. **Zones, if you plan to use them.** `allowed-zones` and `backend-zone` are
-   validated against the SDN zone matrix. `platformctl proxy zone-matrix` shows
-   you what exists.
+3. **`proxy.sync.enabled: true`** on the gateway. Without it the gateway serves
+   only the routes in its own configuration file. Zones need it too:
+   `allowed-zones` is compared with the zone in the caller's certificate, and
+   `backend-zone` is checked against the SDN zone matrix the gateway syncs.
+   `platformctl proxy zone-matrix` shows you what exists.
 4. **`token-auth:` configured on the gateway** before any `token` or
    `mtls-or-token` route — issuer and JWKS URL are required and have no
    discoverable default.
 5. **`attestation:` configured** before any `require-attestation` route, and
    **`opa:` configured** before any `opa-policy` route.
 
-Points 4 and 5 are not advisory. A gateway whose configuration demands a
-capability it was not built with **refuses to start** with a typed error. That
-is deliberate: the alternative is a gateway that starts happily and denies
-every request.
+Points 3 to 5 are requirements. A gateway whose own file has a route that needs
+something not configured **refuses to start**. When such a route arrives from
+platformd instead, the gateway does not apply that configuration: it keeps
+serving the previous one, logs the error and tries again on the next sync.
 
 ---
 
@@ -80,8 +82,8 @@ platformctl proxy route list      # your route is there
 
 Then wait one sync interval, and the gateway is serving it.
 
-**`--auth-mode` is required.** There is no default. `public` means exactly
-that — no authentication — so type it deliberately.
+**`--auth-mode` is required.** There is no default. `public` means no
+authentication.
 
 ---
 
@@ -90,12 +92,12 @@ that — no authentication — so type it deliberately.
 ```bash
 platformctl proxy pool add --id api-pool \
     --backend https://api-1.internal.example.com:8443 \
-    --trust-class platform --mtls-client-cert
+    --trust-class platform
 
 platformctl proxy route add --id api \
     --host api.example.com --path-prefix /api --pool api-pool \
     --auth-mode mtls \
-    --allowed-zone control-plane --backend-zone services \
+    --allowed-zone control-plane --backend-zone management \
     --strip-prefix
 ```
 
@@ -107,12 +109,12 @@ What each piece buys you:
   `control-plane`. A certificate with no zone extension is denied, not
   defaulted. Zones are those of the
   [reference network](../architecture/reference-network.md).
-- **`--backend-zone services`** — the zone matrix must permit
-  `control-plane → services`. This is the same table that programs the network's flow
+- **`--backend-zone management`** — the zone matrix must permit
+  `control-plane → management`. This is the same table that programs the network's flow
   rules, so route reachability and network reachability cannot drift apart.
 - **`--trust-class platform`** on the pool — the proxy verifies the
   *backend's* certificate against the platform CA (the gateway's platform
-  anchor, `platform-ca-file:`), and presents its own. A BMC backend uses
+  anchor, `platform-ca-file:`). A BMC backend uses
   `--trust-class bmc` instead, verified through the `trust: bmc:` class.
 - **`--strip-prefix`** — the backend sees `/` where the caller sent `/api`.
 
@@ -132,8 +134,7 @@ identity the machine's TPM holds, not a file someone copied.
 
 `--require-attestation` means the platform must hold a manifest for that
 machine that is younger than `--attestation-max-age` **and** that platformd
-verifies. Anything else denies. Three things to understand before you turn it
-on:
+verifies. Anything else denies. Before you turn it on:
 
 - **The age is measured on the manifest's signed collection timestamp**, not on
   when the proxy asked. A machine that stopped pushing manifests goes stale on
@@ -183,7 +184,7 @@ file, or use another transport. See [cli.md](cli.md) §2.
 ```bash
 platformctl proxy route add --id partner \
     --host partner.example.com --path-prefix / --pool partner-pool \
-    --auth-mode mtls --allowed-zone lab --opa-policy proxy_authz
+    --auth-mode mtls --allowed-zone control-plane --opa-policy proxy_authz
 ```
 
 The policy runs **after** authentication, so it decides what an already-known
@@ -200,9 +201,7 @@ route that does not otherwise enforce zones. Point `opa.policy-dir` at your own
 directory to overlay policies; a file with the same name wins.
 
 If a policy denies, the caller sees `opa_denied` and nothing else. The reasons
-are in the gateway's logs and the audit trail, deliberately — a policy that
-explains itself to the client is a policy that helps the client route around
-it.
+are in the gateway's logs; the audit trail records `opa_denied`.
 
 ---
 
@@ -246,9 +245,10 @@ After an allow, the backend receives:
 | `X-TP-Cert-Fingerprint` | SHA-256 of the client certificate |
 | `X-Forwarded-Client-Cert` | Envoy-compatible certificate summary |
 
-**Your backend can trust these** — every inbound `X-TP-*` header is stripped
-before routing, so a client cannot supply its own. It should authenticate the
-*proxy* by its mTLS platform identity and then read these values.
+Every inbound `X-TP-*` and `X-Forwarded-Client-Cert` header is stripped before
+routing, so a client cannot supply its own through the proxy. The proxy presents
+no client certificate to the backend, so make the backend reachable only from
+the gateway.
 
 **The caller's `Authorization` header is never forwarded** on an authenticated
 route. If your backend needs a credential of its own, it must obtain one
@@ -273,7 +273,7 @@ TCG IDevID. Also produced when an `mtls-or-token` route with
 `--require-idevid` is reached over the token path, because a token caller can
 never present one.
 
-**`zone_missing`** — the certificate has no `OIDTPNetworkZone` extension and
+**`zone_missing`** — the certificate has no network-zone extension and
 the route enforces zones. Reissue the certificate with a zone; the proxy will
 not guess one.
 
@@ -286,6 +286,9 @@ sync — the zero state denies everything on purpose.
 
 **`zone_requires_mtls`** — a token caller on a zone-enforcing route with no
 `auth.token-zone` assigned.
+
+**`token_auth_not_configured`** — a token caller reached a gateway without
+`token-auth:` configured.
 
 **`token_missing`** — no `Authorization: Bearer` header.
 
@@ -306,7 +309,7 @@ caller has no device identity (a token caller), or platformd could not be
 reached.
 
 **`opa_denied` / `opa_error`** — the policy said no, or failed to evaluate.
-The detail is server-side only.
+The detail is in the gateway's logs.
 
 **404 `{"error":"no route"}`** — no route matched. Remember that exact-host
 routes are tried before wildcards, that the longest path prefix wins, and that
@@ -321,23 +324,24 @@ the gateway's logs. A gateway that failed to apply a configuration keeps
 serving the previous one, logs it, and retries next tick — it does not go
 down and does not half-apply.
 
-**Everything disappeared after a platformd restart.** Not expected any more on a
-control plane with a database: routes and pools authored over `platformctl proxy`
-are persisted through the platform's DAO seam and reload on start (#570). If they
-did vanish, the daemon logged `proxy store is in-memory` at startup — it had no
-DAO factory — and the fix is the database, not the proxy. Routes you want in
-version control belong in the control plane's `proxy:` section, which seeds the
-store on every start without overwriting what the API changed.
+**Routes disappeared after a platformd restart.** Routes and pools persist when
+the control plane has a database, and reload on start. Without one, the daemon
+logs `proxy store is in-memory` at startup and they do not survive a restart:
+configure the database. Routes you want in version control belong in the control
+plane's `proxy:` section, which seeds the store on every start without
+overwriting what the API changed.
 
 ---
 
-## Things worth knowing before you design around them
+## Limits
 
 - **Backend weights are ignored.** You can set them; round-robin does not read
   them.
 - **No health checks, no retries, no circuit breaking, no rate limiting.**
 - **No HTTP/3 on the proxy listener** — `h1` and `h2` only.
 - **No TCP passthrough.**
+- **`--mtls-client-cert` has no effect.** It is stored with the pool; the proxy
+  presents no client certificate to a backend.
 - **You cannot query a running gateway's proxy state over any API** — listener
   addresses, live counters and sync health are in-process only.
 - **An audit outage does not stop traffic.** Audit emission fails open; the

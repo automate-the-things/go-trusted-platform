@@ -73,6 +73,31 @@ func TestRequestOptionalClientCert_WithoutClientCAs(t *testing.T) {
 	if cfg.ClientAuth != tls.NoClientCert {
 		t.Fatalf("ClientAuth = %v, want tls.NoClientCert with no ClientCAs", cfg.ClientAuth)
 	}
+	if cfg.SessionTicketsDisabled {
+		t.Fatal("a listener that checks no client certificate lost its session tickets")
+	}
+}
+
+// TestRequestOptionalClientCert_NoTicketsWithoutClientCAs: a configuration
+// that already asks for a certificate, verified against the system roots, gets
+// the ticket policy although it carries no pool, and keeps its ClientAuth.
+func TestRequestOptionalClientCert_NoTicketsWithoutClientCAs(t *testing.T) {
+	for _, auth := range []tls.ClientAuthType{
+		tls.RequestClientCert,
+		tls.RequireAnyClientCert,
+		tls.VerifyClientCertIfGiven,
+		tls.RequireAndVerifyClientCert,
+	} {
+		t.Run(auth.String(), func(t *testing.T) {
+			cfg := requestOptionalClientCert(&tls.Config{ClientAuth: auth})
+			if cfg.ClientAuth != auth {
+				t.Errorf("ClientAuth = %v, want %v kept", cfg.ClientAuth, auth)
+			}
+			if !cfg.SessionTicketsDisabled {
+				t.Error("a listener that checks client certificates issues session tickets")
+			}
+		})
+	}
 }
 
 // TestRequestOptionalClientCert_NilConfig covers the nil input rather

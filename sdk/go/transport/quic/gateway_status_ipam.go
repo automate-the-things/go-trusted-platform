@@ -361,6 +361,7 @@ func ipAllocationFromWire(a *quicwire.IPAllocationInfo) *platformv1.IPAllocation
 		Hostname:    a.Hostname,
 		AllocatedAt: unixTimestamp(a.CreatedAt),
 		ExpiresAt:   unixTimestamp(a.ExpiresAt),
+		Status:      a.Status,
 	}
 }
 

@@ -3,6 +3,13 @@
 # Written by the tests of pkg/cli/commands/surface with -update; review the diff.
 # build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
 
+print map from buildCertificateOutput in runIAKCertWithClient
+print map from buildCertificateOutput in runIDevIDCertWithClient
+print map from buildGenerateKeyOutput in runIAKGenerateWithClient
+print map from buildGenerateKeyOutput in runIDevIDGenerateWithClient
+print map from buildKeyInfoOutput in runIAKInfoWithClient
+print map from buildKeyInfoOutput in runIDevIDInfoWithClient
+print map from buildTPMInfoOutput in runInfoWithClient
 print map literal in runCertifyWithClient
 print map literal in runClearWithClient
 print map literal in runDeviceAttributesWithClient
@@ -28,17 +35,23 @@ print map literal in runSRKDeleteWithClient
 print map literal in runSRKInfoWithClient
 print map literal in runSealWithClient
 print map literal in runUnsealWithClient
-print map[string]interface{}
 print pkg/cli/commands/tpm.tpmStatusReport
 
+result map from buildCertificateOutput in runIAKCertWithClient: {certificate_pem string, subject string, issuer string, serial_number string, not_before number optional, not_after number optional}
+result map from buildCertificateOutput in runIDevIDCertWithClient: {certificate_pem string, subject string, issuer string, serial_number string, not_before number optional, not_after number optional}
+result map from buildGenerateKeyOutput in runIAKGenerateWithClient: {algorithm string, public_key_pem string optional, handle string optional, created_at number optional}
+result map from buildGenerateKeyOutput in runIDevIDGenerateWithClient: {algorithm string, public_key_pem string optional, handle string optional, created_at number optional}
+result map from buildKeyInfoOutput in runIAKInfoWithClient: {public_key_pem string, algorithm string, handle string, exists bool, created_at number optional, has_certificate bool, certificate_info {subject_cn string, issuer_cn string, serial_number string, fingerprint string, key_algorithm string, signature_algorithm string, key_size number, issued_at number optional, expires_at number optional} optional}
+result map from buildKeyInfoOutput in runIDevIDInfoWithClient: {public_key_pem string, algorithm string, handle string, exists bool, created_at number optional, has_certificate bool, certificate_info {subject_cn string, issuer_cn string, serial_number string, fingerprint string, key_algorithm string, signature_algorithm string, key_size number, issued_at number optional, expires_at number optional} optional}
+result map from buildTPMInfoOutput in runInfoWithClient: {info string, version string, is_simulator bool, fips_mode bool, max_nvram_size number, pcr_banks array of string, manufacturer {name string, id number, model string, firmware_version string} optional}
 result map literal in runCertifyWithClient: {key_handle string, certify_info string, signature string, signature_algorithm string, attesting_key_public string, attested_key_public string, nonce string}
 result map literal in runClearWithClient: {success bool, message string}
 result map literal in runDeviceAttributesWithClient: {manufacturer string, model string, version string}
-result map literal in runEKCertificateWithClient: {format string}
-result map literal in runEKCreateWithClient: {success bool, handle string, algorithm string}
+result map literal in runEKCertificateWithClient: {format string, certificate string optional}
+result map literal in runEKCreateWithClient: {success bool, handle string, algorithm string, public_key string optional}
 result map literal in runEKDeleteWithClient: {deleted bool, message string}
-result map literal in runEKInfoWithClient: {handle string, algorithm string}
-result map literal in runEventlogWithClient: {format string, event_count number}
+result map literal in runEKInfoWithClient: {handle string, algorithm string, public_key string optional}
+result map literal in runEventlogWithClient: {format string, event_count number, event_log string}
 result map literal in runFlushWithClient: {flushed_count number, message string}
 result map literal in runIAKCSRWithClient: {csr_pem string(base64)}
 result map literal in runIAKInstallWithClient: {installed bool, message string}
@@ -50,13 +63,12 @@ result map literal in runNVRAMDefineWithClient: {success bool, index string, siz
 result map literal in runNVRAMDeleteWithClient: {success bool, index string}
 result map literal in runNVRAMReadWithClient: {index string, size number, data string}
 result map literal in runNVRAMWriteWithClient: {success bool, index string, bytes number}
-result map literal in runProvisionWithClient: {success bool, message string}
-result map literal in runSRKCreateWithClient: {success bool, handle string, algorithm string}
+result map literal in runProvisionWithClient: {success bool, message string, ek_created bool optional, srk_created bool optional, ak_created bool optional}
+result map literal in runSRKCreateWithClient: {success bool, handle string, algorithm string, public_key string optional}
 result map literal in runSRKDeleteWithClient: {deleted bool, message string}
-result map literal in runSRKInfoWithClient: {handle string, algorithm string}
+result map literal in runSRKInfoWithClient: {handle string, algorithm string, public_key string optional}
 result map literal in runSealWithClient: {success bool, cn string, message string}
 result map literal in runUnsealWithClient: {success bool, cn string, data string}
-result map[string]interface{}: object of any
 result pkg/cli/commands/tpm.tpmStatusReport: pkg/cli/commands/tpm.tpmStatusReport
 
 type pkg/cli/commands/tpm.tpmObjectStatus
