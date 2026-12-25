@@ -1569,10 +1569,11 @@ bench-compute:
 # BMC Tests
 ## test-bmc: Run BMC package unit tests and the BMC certificate tests of pkg/app
 # Two commands: go test takes packages or .go files, never both. The second
-# names the tests of pkg/app/bmc_cert_test.go by prefix.
+# names the tests of pkg/app/bmc_cert_test.go by prefix. The simulator tests of
+# pkg/bmc wait on RMCP+ timeouts for more than two minutes in all.
 .PHONY: test-bmc
 test-bmc:
-	go test -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -count=1 -timeout 120s \
+	go test -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -count=1 -timeout 10m \
 		./pkg/bmc/... \
 		./pkg/cli/commands/bmc/...
 	go test -tags "$(BUILD_TAGS)" -count=1 -timeout 120s \
