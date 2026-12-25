@@ -17,8 +17,11 @@ package luks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"slices"
 	"testing"
@@ -28,6 +31,8 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app/backends"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
+	lukssdk "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/luks"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -70,6 +75,7 @@ func TestIsHardwareRefusal(t *testing.T) {
 	}{
 		{"nil", nil, false, false},
 		{"gRPC unavailable hardware", grpcError(codes.Unavailable, unavailable), true, true},
+		{"SDK unavailable hardware", &lukssdk.ErrEnrollTPMFailed{Cause: status.Error(codes.Unavailable, unavailable.Error())}, true, true},
 		{"gRPC internal hardware", grpcError(codes.Internal, unavailable), false, false},
 		{"gRPC unavailable without a sentinel", grpcError(codes.Unavailable, errors.New("connection refused")), false, false},
 		{"gRPC FIDO2 not wired", grpcError(codes.Unavailable, backends.ErrLUKSFIDO2NotWired), true, false},
@@ -87,6 +93,33 @@ func TestIsHardwareRefusal(t *testing.T) {
 			}
 			if got := isTPMHardwareRefusal(tc.err); got != tc.tpm {
 				t.Errorf("isTPMHardwareRefusal(%v) = %v, want %v", tc.err, got, tc.tpm)
+			}
+		})
+	}
+}
+
+// The MCP server answers a refusal as a JSON-RPC error whose code is the class
+// of the refusal, so the adapter must keep the code.
+func TestIsHardwareRefusal_MCPAnswer(t *testing.T) {
+	for class, want := range map[codes.Code]bool{codes.Unavailable: true, codes.Internal: false} {
+		t.Run(class.String(), func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if err := json.NewEncoder(w).Encode(jsonRPCResponse{JSONRPC: "2.0", ID: 1, Error: &jsonRPCError{
+					Code: mcpwire.CodeForClass(class), Message: backends.ErrLUKSHardwareUnavailable.Error(),
+				}}); err != nil {
+					t.Errorf("encode the answer: %v", err)
+				}
+			}))
+			defer srv.Close()
+			m := &MCPAdapter{endpoint: srv.URL, httpClient: srv.Client()}
+
+			_, err := m.EnrollTPM(context.Background(), &lukssdk.EnrollTPMRequest{Device: cannedDevice})
+			if got := isTPMHardwareRefusal(err); got != want {
+				t.Errorf("isTPMHardwareRefusal(%v) = %v, want %v", err, got, want)
+			}
+			_, err = m.EnrollFIDO2(context.Background(), &lukssdk.EnrollFIDO2Request{Device: cannedDevice})
+			if got := isFIDO2HardwareRefusal(err); got != want {
+				t.Errorf("isFIDO2HardwareRefusal(%v) = %v, want %v", err, got, want)
 			}
 		})
 	}
