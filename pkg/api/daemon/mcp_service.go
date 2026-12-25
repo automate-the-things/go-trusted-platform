@@ -853,24 +853,43 @@ func (p *MCPServiceProvider) DeviceGet(ctx context.Context, deviceID string) (in
 	return dev, nil
 }
 
-// DeviceList lists devices with optional filter.
+// DeviceList lists all devices. The filter key "status" keeps the devices in
+// that state. Any other filter is refused, because a device records no such
+// field and an unfiltered answer would read as a filtered one.
 func (p *MCPServiceProvider) DeviceList(ctx context.Context, filter map[string]string) ([]interface{}, error) {
 	if p.deviceService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device"}
 	}
 
-	query := datastore.NewPageQuery()
-	query.PageSize = 100
-	result, err := p.deviceService.Page(ctx, query)
-	if err != nil {
-		return nil, deviceStatusError(err)
+	state := ""
+	for key, value := range filter {
+		if value == "" {
+			continue
+		}
+		if key != "status" {
+			return nil, status.Errorf(codes.InvalidArgument, "devices cannot be filtered by %q", key)
+		}
+		state = value
 	}
 
-	devices := make([]interface{}, len(result.Entities))
-	for i, d := range result.Entities {
-		devices[i] = d
+	query := datastore.NewPageQuery()
+	query.PageSize = 100
+	devices := []interface{}{}
+	for {
+		result, err := p.deviceService.Page(ctx, query)
+		if err != nil {
+			return nil, deviceStatusError(err)
+		}
+		for _, d := range result.Entities {
+			if state == "" || strings.EqualFold(state, string(d.State)) {
+				devices = append(devices, d)
+			}
+		}
+		if !result.HasMore || len(result.Entities) == 0 {
+			return devices, nil
+		}
+		query.Page++
 	}
-	return devices, nil
 }
 
 // DeviceDelete deletes a device.
