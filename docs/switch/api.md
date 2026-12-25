@@ -1,11 +1,11 @@
 # Managed Switch Provisioning — API
 
-> **Status: NORMATIVE** · Scope: physical-switch routes on every transport · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: physical-switch routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
 > One row per capability across all six transports. A transport that does not
-> carry a capability is written `MISSING — docs/13 G7`, never omitted.
+> carry a capability is written `MISSING`, never omitted.
 
 ---
 
@@ -18,19 +18,21 @@ appears here.
 
 - **Unix is gRPC over a Unix domain socket**, so gRPC and Unix share a column.
   `platformv1.RegisterSwitchServiceServer` is called for **both** the TCP gRPC
-  server and the UDS server (`pkg/api/daemon/daemon.go:1054,1057`).
+  server and the UDS server (`pkg/api/daemon/daemon.go`).
 - gRPC: `SwitchService`, **5 RPCs** (`pkg/api/grpc/proto/switch.proto`).
 - REST: base path `/api/v1/switches`
-  (`pkg/webservice/v1/rest/switch/router.go`).
+  (`SwitchRouter.RegisterRoutes`, `pkg/webservice/v1/rest/switch/router.go`),
+  served by the web listener, or by the daemon REST listener on a node without
+  a `webservices:` block (§9).
 - QUIC: **category opcode `OpSwitchCategory` (`0xCC`)** with five sub-opcodes
   (`sdk/go/wire/quicwire/switch_opcodes.go`). `switchQUICHandlers` in
   `pkg/api/daemon/quic_switch.go` routes each sub-opcode, through the
   `appQUICCategories` table, to the same `SwitchGRPCService` servicer gRPC
-  serves, so QUIC has no second implementation either (#704).
+  serves, so QUIC has no second implementation.
 - MCP: five tools (`pkg/api/mcp/switch_tools.go`), one per RPC. Each decodes
   its arguments into the gRPC request and calls the daemon's
   `SwitchGRPCService` — the servicer gRPC serves — so MCP has no second
-  implementation (#704).
+  implementation.
 - Embedded: `ServiceRegistry.Switch` (`sdk/go/transport/embedded/adapter.go`),
   dispatched by `registerSwitchHandlers` in
   `sdk/go/transport/embedded/dispatch.go`. The daemon's embedded host fills it
@@ -40,7 +42,7 @@ appears here.
   Unix, REST, QUIC, MCP and embedded. Each adapter's mapping is listed in
   [`docs/sdk/api.md`](../sdk/api.md) §1; the MCP adapter's is
   `sdk/go/transport/mcp/switch.go`.
-- `sdk/go/services/switch` is the older **REST-only** client,
+- `sdk/go/services/switch` is a **REST-only** client,
   `NewClient(baseURL string, httpClient *http.Client)`; it speaks HTTP
   directly and cannot be pointed at another transport. `platformctl switch`
   uses it.
@@ -69,16 +71,17 @@ client that sends a raw slash will match a different route or none.
 | Set port VLAN | `POST /api/v1/switches/{switch}/ports/{port}/vlan` | `SetPortVLAN` | `SwitchSubSetPortVLAN` (`0x03`) | `switch_set_vlan` | `ServiceRegistry.Switch` |
 | Enable port | `POST /api/v1/switches/{switch}/ports/{port}/enable` | `EnablePort` | `SwitchSubEnablePort` (`0x04`) | `switch_enable_port` | `ServiceRegistry.Switch` |
 | Disable port | `POST /api/v1/switches/{switch}/ports/{port}/disable` | `DisablePort` | `SwitchSubDisablePort` (`0x05`) | `switch_disable_port` | `ServiceRegistry.Switch` |
-| Get port VLAN only | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | in-process Go only: `Manager.GetPortVLAN` |
+| Get port VLAN only | `MISSING` | `MISSING` | `MISSING` | `MISSING` | in-process Go only: `Manager.GetPortVLAN` |
 
 `Manager.GetPortVLAN` is part of the `Manager` interface, implemented by the
-SSH driver (and the no-op manager), and exposed on **no transport at all**. Its information is a strict
-subset of `GetPortStatus`, which is presumably why — but it is a real interface
-method with no route, so it is a row here rather than an omission.
+SSH driver (and the no-op manager), and exposed on **no transport**. Its information is a strict subset of
+`GetPortStatus`.
 
-The other five capabilities are **complete on all six transports**, which
-makes this one of the more uniform surfaces in the platform. The uniformity
-holds only while the service is wired — see §9.
+The other five capabilities are **complete on all six transports** while the
+service is wired (§9). A port name must be one interface identifier, such as
+`Eth1/3`, `Ethernet1/49/1` or `port-channel10` (`ValidatePortName`,
+`pkg/switch/port_name.go`); anything else is refused as an invalid argument
+before the switch is contacted.
 
 ---
 
@@ -86,15 +89,15 @@ holds only while the service is wired — see §9.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Configure VLANs | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | in-process Go only: `Configurator.ConfigureVLANs` |
-| Configure ports | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | in-process Go only: `Configurator.ConfigurePorts` |
-| Configure switch (VLANs + ports) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | in-process Go only: `Configurator.Configure` |
-| Verify switch against config | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | in-process Go only: `Configurator.Verify` |
+| Configure VLANs | `MISSING` | `MISSING` | `MISSING` | `MISSING` | in-process Go only: `Configurator.ConfigureVLANs` |
+| Configure ports | `MISSING` | `MISSING` | `MISSING` | `MISSING` | in-process Go only: `Configurator.ConfigurePorts` |
+| Configure switch (VLANs + ports) | `MISSING` | `MISSING` | `MISSING` | `MISSING` | in-process Go only: `Configurator.Configure` |
+| Verify switch against config | `MISSING` | `MISSING` | `MISSING` | `MISSING` | in-process Go only: `Configurator.Verify` |
 
 **Unlike §3, this is a decision rather than a gap.** `Service`
 (`pkg/switch/service.go`) deliberately exposes only `Manager(name)` and
 `Close()`; it holds no `Configurator`. The `Configurator`
-is reached exactly once, from `pkg/bootstrap/orchestrator.go::configureSwitch`,
+is reached exactly once, from `configureSwitch` in `pkg/bootstrap/orchestrator.go`,
 because VLAN creation writes `copy running-config startup-config` and is not
 something a runtime API should offer ([architecture.md](architecture.md) §2.1).
 
@@ -117,7 +120,7 @@ just a route.
 `ErrInvalidVLANID`. `EnablePort` and `DisablePort` take **no body**.
 
 The SDK REST transport claims exactly these routes
-(`sdk/go/transport/rest/switches.go`, #452): `switch_name` and `port_name`
+(`sdk/go/transport/rest/switches.go`): `switch_name` and `port_name`
 travel only in the path, escaped, and only `vlan_id` travels in the body. A
 request missing either name is refused with `InvalidArgument` before it is
 sent.
@@ -148,7 +151,8 @@ the sub-request. **The sub-request is the generated `platform.v1` protobuf
 message**, MessagePack-encoded — the same message gRPC uses: the SDK QUIC
 adapter encodes the generated request struct directly under the sub-opcode, and
 the daemon decodes `payload[1:]` into the same message
-(`pkg/api/daemon/quic_switch.go:25-30`, `pkg/api/daemon/quic_app_services.go`).
+(`switchQUICHandlers` in `pkg/api/daemon/quic_switch.go`,
+`pkg/api/daemon/quic_app_services.go`).
 The protobuf messages are the wire contract.
 
 An unknown category answers `StatusNotImplemented`; a category whose servicer is
@@ -223,7 +227,7 @@ list ([`docs/daemon/api.md`](../daemon/api.md) §5).
 grant as the virtual-datapath `SDNService.SetPortState` (`sdn:write`), under its
 own resource.
 
-**MCP requires the same `switch` scopes (#304).** `switch_list_ports` and
+**MCP requires the same `switch` scopes.** `switch_list_ports` and
 `switch_port_status` need `switch:read`; `switch_enable_port`,
 `switch_disable_port` and `switch_set_vlan` need `switch:write`
 (each tool's `scope` on its `switchTools` entry in
@@ -239,27 +243,25 @@ unconfigured service answers with. The daemon always wires one, so a
 classified caller there gets the servicer's answer — `Unavailable` with reason
 `SERVICE_NOT_CONFIGURED` while the backend is dark (§9).
 
-**QUIC requires the `switch` scopes (#767).** Under `OpSwitchCategory`
+**QUIC requires the `switch` scopes.** Under `OpSwitchCategory`
 (`0xCC`), `SwitchSubListPorts` and `SwitchSubGetPortStatus` need
 `switch:read`; `SwitchSubSetPortVLAN`, `SwitchSubEnablePort` and
 `SwitchSubDisablePort` need `switch:write`
 (`pkg/api/quic/opcode_permissions.go`).
 
-REST is not covered by either catalog; its protection is whatever middleware
-the daemon mounts in front of `/api/v1`.
-
-### REST is gated on the `admin` role (#165)
+### REST requires the `admin` role
 
 `/api/v1/switches/**` requires an authenticated caller holding `admin` — port
-listing and status, VLAN assignment, and port enable/disable.
+listing and status, VLAN assignment, and port enable/disable. Moving a port
+between VLANs moves a physical machine between network zones, and the
+port-to-VLAN map is the fabric's segmentation, so the reads are gated with the
+writes.
 
-Moving a port between VLANs moves a physical machine between network zones,
-which is why the read is gated with the writes: the port-to-VLAN map is the
-fabric's segmentation.
-
-The REST gate is role-based; the gRPC and MCP positions are the scope catalogs
-above. See
-[`docs/auth/architecture.md`](../auth/architecture.md) §6c.
+- The web listener mounts the routes through `Router.gated(ROLE_ADMIN)`
+  ([`docs/auth/architecture.md`](../auth/architecture.md) §6c).
+- The daemon REST listener (`RESTServer.SetSwitchHandlers`) checks the scope of
+  the matching RPC first, `switch:read` or `switch:write`, and then the `admin`
+  role. A caller without the scope or the role gets `403`.
 
 ---
 
@@ -269,10 +271,10 @@ above. See
 |---|---|---|---|---|
 | `0x00` | `StatusOK` | 200 | OK | — |
 | `0x01` | `StatusInvalidRequest` | 400 | — | Payload decode failure; empty QUIC payload (missing sub-opcode) |
-| `0x02` | `StatusNotFound` | 404 | `NotFound` | `ErrManagerNotFound` → `ErrSwitchNotFound` (REST) / `NotFound` on gRPC, QUIC, MCP and embedded; `ErrPortNotFound` → `NotFound` from `GetPortStatus` only — `SetPortVLAN`, `EnablePort` and `DisablePort` answer `Internal` for it on gRPC, QUIC, MCP and embedded alike (**REST/gRPC mapping exists but the SSH driver never produces it** — [engineering.md](engineering.md) §8) |
+| `0x02` | `StatusNotFound` | 404 | `NotFound` | `ErrManagerNotFound` → `ErrSwitchNotFound` (REST) / `NotFound` on gRPC, QUIC, MCP and embedded; `ErrPortNotFound` → `NotFound` from `GetPortStatus` only — `SetPortVLAN`, `EnablePort` and `DisablePort` answer `Internal` for it on gRPC, QUIC, MCP and embedded alike (only the `memory` vendor produces it; the SSH driver never does — [engineering.md](engineering.md) §8). REST answers 404 for it on every port route |
 | `0x03` | `StatusUnauthorized` | 401 | `Unauthenticated` | Token invalid |
 | `0x04` | `StatusInternalError` | 500 | `Internal` | `ErrSSHConnectionFailed`, `ErrSSHCommandFailed`, `ErrSSHParseOutputFailed`, `ErrPortVLANSetFailed` |
-| `0x09` | `StatusInvalidArgument` | 400 | `InvalidArgument` | Missing `switch_name` / `port_name`; `vlan_id` zero or > 4094 |
+| `0x09` | `StatusInvalidArgument` | 400 | `InvalidArgument` | Missing `switch_name` / `port_name`; malformed port name; `vlan_id` zero or > 4094 |
 | `0x0A` | `StatusUnavailable` | 503 | `Unavailable` | Switch service not wired into the daemon — §9 |
 | `0x0B` | `StatusNotImplemented` | 501 | — | Unknown sub-opcode under `0xCC` |
 
@@ -281,8 +283,9 @@ and embedded carry the `SERVICE_NOT_CONFIGURED` reason with `service: switch`
 (`switchNotConfigured`, `pkg/api/daemon/switch_grpc_service.go`).
 
 A `StatusInternalError` / 500 from these routes almost always means the SSH
-session failed or the switch's output did not parse — the `ErrSSHParseOutputFailed`
-error carries the raw switch output, which is the first thing to look at.
+session failed or the switch's output did not parse — the text of
+`ErrSSHParseOutputFailed` names the command and the reason. Run that command on
+the switch and compare its output.
 
 ---
 
@@ -297,10 +300,11 @@ and wires it into:
 | Seam | What uses it |
 |---|---|
 | `(*SwitchGRPCService).SetSwitchService` | gRPC (TCP and UDS), and through the same servicer the QUIC opcodes, the MCP tools and the embedded transport |
-| `HandlerRegistryParams.SwitchService` (REST) | the `/api/v1/switches/...` routes and the `switch` entry of the service registry |
+| `RegistryParams.SwitchService` (`pkg/webservice/v1/registry.go`) | the web listener's `/api/v1/switches/...` routes (`HandlerRegistry.SwitchService`, mounted by `Router.switchRoutes`) and the `switch` entry of the service registry |
+| `(*Daemon).MountSwitchREST` | on a node without a `webservices:` block, the same routes on the daemon REST listener |
 
-An unsupported `vendor` or an invalid connection config (for example an SSH
-block `NewService` refuses) stops startup with the `switch service` phase;
+An unsupported `vendor`, an invalid connection config, an entry with neither
+`name` nor `host`, or two entries with the same name stops startup with the `switch service` phase;
 the node does not start with a half-built switch surface. The service is
 closed at shutdown, after the daemon stops.
 
@@ -309,7 +313,8 @@ stays dark:
 
 | Transport | What a caller gets |
 |---|---|
-| REST | **503** from the `requireService` catch-all under `/api/v1/switches/`, body `{"code":503,"error":"switch service not configured by daemon — REST surface is dark","success":false,"service":"switch","reason":"SERVICE_NOT_CONFIGURED"}`; clients branch on `reason`, never on the prose; the daemon logs a startup warning |
+| REST (web listener) | **503** from the `requireService` catch-all under `/api/v1/switches/`, body `{"code":503,"error":"switch service not configured by daemon — REST surface is dark","success":false,"service":"switch","reason":"SERVICE_NOT_CONFIGURED"}`; clients branch on `reason`, never on the prose; the daemon logs a startup warning |
+| REST (daemon listener) | **404**: the routes are not mounted |
 | gRPC / Unix | `codes.Unavailable`, reason `SERVICE_NOT_CONFIGURED` — `"switch service is not configured on this node"` |
 | QUIC | `StatusUnavailable` — the gRPC servicer's answer in `ErrQUICOperationFailed`; a handler with no servicer set answers `ErrQUICServiceUnavailable{Service:"switch"}`, also `StatusUnavailable` |
 | MCP | `codes.Unavailable` — the gRPC servicer's answer, passed through |

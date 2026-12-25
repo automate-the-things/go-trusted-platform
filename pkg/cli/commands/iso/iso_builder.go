@@ -17,7 +17,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	pkgiso "github.com/jeremyhahn/go-trusted-platform/pkg/iso"
@@ -168,8 +167,8 @@ func BuildCustomISO(ctx context.Context, logger *logging.Logger, cfg *ISOBuilder
 		logger.Infof("CA bundle path: %s", cfg.CABundlePath)
 	}
 
-	// Set WebUI path - auto-detect or auto-build if not provided
-	webUIPath, err := resolveWebUIPath(ctx, logger, cfg.WebUIPath)
+	// Set WebUI path - auto-detect if not provided
+	webUIPath, err := resolveWebUIPath(logger, cfg.WebUIPath)
 	if err != nil {
 		return &WrappedError{Msg: "failed to resolve WebUI", Err: err}
 	}
@@ -276,9 +275,11 @@ func newBuilderISOBuildConfig(cfg *ISOBuilderConfig, platformdPath string) (*pkg
 // Priority:
 //  1. Explicitly provided path (--webui flag)
 //  2. public_html.tar.gz in current working directory
-//  3. public_html/ directory in current working directory
-//  4. Auto-build using `make build-public-html` if none found
-func resolveWebUIPath(ctx context.Context, logger *logging.Logger, explicitPath string) (string, error) {
+//  3. Non-empty public_html/ directory in current working directory
+//
+// With none of them it returns an error: the console is built outside this
+// repository, so nothing here can produce one.
+func resolveWebUIPath(logger *logging.Logger, explicitPath string) (string, error) {
 	logger.Info("Resolving WebUI path", "explicitPath", explicitPath)
 
 	// If explicitly provided, validate and return
@@ -314,32 +315,6 @@ func resolveWebUIPath(ctx context.Context, logger *logging.Logger, explicitPath 
 		}
 	}
 
-	// Auto-build WebUI using make build-public-html
-	logger.Info("No WebUI found, auto-building using 'make build-public-html'...")
-	logger.Info("This may take a few minutes on first run (building devcontainer and cloning web project)...")
-
-	buildCmd := exec.CommandContext(ctx, "make", "build-public-html")
-	buildCmd.Stdout = os.Stderr // build chatter is progress; stdout carries the verb's result
-	buildCmd.Stderr = os.Stderr
-
-	if err := runHostCommand(buildCmd); err != nil {
-		return "", &CommandOutputError{Msg: "failed to auto-build WebUI", Err: err, Detail: "\nRun 'make build-public-html' manually to diagnose"}
-	}
-
-	// Verify tarball was created
-	if _, err := os.Stat(tarballPath); err == nil {
-		absPath, _ := filepath.Abs(tarballPath)
-		logger.Info("WebUI auto-build successful", "path", absPath)
-		return absPath, nil
-	}
-
-	// Check for directory if tarball wasn't created
-	if info, err := os.Stat(dirPath); err == nil && info.IsDir() {
-		absPath, _ := filepath.Abs(dirPath)
-		logger.Info("WebUI auto-build successful (directory)", "path", absPath)
-		return absPath, nil
-	}
-
-	logger.Warn("WebUI auto-build completed but no output found - continuing without WebUI")
-	return "", nil
+	return "", &MessageError{Msg: "no WebUI found: pass --webui with a public_html directory or a public_html.tar.gz, " +
+		"or put one of them in the current directory"}
 }

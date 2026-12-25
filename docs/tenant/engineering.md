@@ -1,6 +1,6 @@
 # Platform Tenancy — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -14,26 +14,24 @@
 | `manager.go` | `Manager` — the service; `NewManager(cfg *ManagerConfig)` |
 | `entity.go` | The tenant entity |
 | `state.go` | The five-state lifecycle and its transition map |
-| `quotas.go`, `quota/` | Quota limits and usage accounting |
-| `keyspace.go` | Per-tenant keyspace: nodes, networks, clusters, ca, vrfs, services |
+| `access.go` | The access rules every transport shares: `AuthorizeTenantAccess`, `AuthorizeCrossTenant`, `AuthorizeNameLookup` |
+| `quotas.go` | `ComputeQuota`, `NetworkQuota`, `StorageQuota`: limits and usage |
+| `vrf_quota.go` | `VRFQuota`: VRFs, networks and services; no `TenantEntity` field and no API carries it |
+| `quota/` | `Enforcer` (checks and reservations) and `Tracker` (usage) |
+| `keyspace.go` | Key paths under `tenants/{tenant}/{kind}/{id}`; the kinds are `nodes`, `networks`, `clusters`, `ca` |
 | `dek_client.go` | Per-tenant DEK operations; `NewTenantDEKClient(dek quicbaas.DEKClient) TenantDEKClient` |
-| `config.go` | `Config`, `ManagerConfig` |
+| `config.go` | `Config` (§9) |
 | `errors.go` | Typed errors |
 
-A tenant is a **keyspace** and a **DEK**, plus a quota and, optionally, a
-per-tenant barrier. Each has its own file.
-
-A tenant has **no VLAN range and no OVS bridge**. The former `vlan/` and
-`bridge/` sub-packages were deleted by #708: under the
+A tenant is an IAM tenant record with quotas and, when the manager is configured
+for them, a DEK and a per-tenant barrier. The tenant manager allocates no network
+resource: a tenant has no VLAN range and no bridge. Under the
 [reference network](../architecture/reference-network.md) switch VLANs are
-underlay zones, tenants never create zones, and tenant networks are EVPN/VXLAN
-overlays addressed from the IPAM pool. A tenant's network identity becomes a
-VRF in the tenancy work that follows the overlay transport (#709); until then
-the tenant manager allocates no network resource.
+underlay zones and tenants never create zones.
 
 ## 2. The lifecycle
 
-`State` is a `string` type (`pkg/tenant/state.go:21`) with five values:
+`State` is a `string` type (`pkg/tenant/state.go`) with five values:
 
 | Constant | Value |
 |---|---|
@@ -43,7 +41,7 @@ the tenant manager allocates no network resource.
 | `StateDeleting` | `deleting` |
 | `StateDeleted` | `deleted` |
 
-`ValidTransitions` (`state.go:38`) is an explicit allowlist:
+`ValidTransitions` (`state.go`) is an explicit allowlist:
 
 ```
 created   -> active | deleting
@@ -59,17 +57,18 @@ Three properties that follow, and that callers depend on:
    revived; a new one is created.
 2. **`deleting` only goes forward.** Deletion cannot be cancelled once entered.
 3. **Same-state transitions are allowed for idempotency**
-   (`CanTransitionTo`, `state.go:69-73`). Suspending a suspended tenant
+   (`State.CanTransitionTo`, `state.go`). Suspending a suspended tenant
    succeeds, and resuming an active tenant succeeds without a change
-   (`Manager.ResumeTenant`) on every transport. This is deliberate — retried API calls must not fail — and it means
+   (`Manager.ResumeTenant`) on every transport. This is deliberate — retried API
+   calls must not fail — and it means
    `CanTransitionTo(s, s)` is always true, including for `deleted`.
 
-An invalid transition is `ErrInvalidTransition`; an operation against a state
-that does not permit it is `ErrInvalidState`.
+An invalid transition is `ErrInvalidTransition`; a state value outside the five
+is `ErrInvalidState`.
 
 ## 3. Quotas
 
-`ComputeQuota` (`quotas.go:17`) carries **limits and usage in the same struct**:
+`ComputeQuota` (`quotas.go`) carries **limits and usage in the same struct**:
 
 | Limit | Usage counterpart |
 |---|---|
@@ -82,18 +81,22 @@ that does not permit it is `ErrInvalidState`.
 `HasCapacity(vms, containers, vcpus, memoryMB, diskGB int64) bool` checks a
 prospective allocation against all five.
 
-**A unit mismatch to watch.** The struct field is `MaxMemoryMB` — **megabytes** —
-while the CLI flag is `--max-memory-gb` and the disk field is `MaxDiskGB`
-alongside a `--max-volumes-gb` flag. The CLI's quota flag set is also wider than
-`ComputeQuota`: it accepts `--max-bridges`, `--max-ports`,
-`--max-bandwidth-mbps`, `--max-volumes-gb` and `--max-snapshots`, which have no
-counterpart field in `ComputeQuota`. `ComputeQuotaSummary` is the reporting
-shape. Check the unit and the field before writing a quota value.
+`NetworkQuota` holds bridges, ports and bandwidth in Mbps, and `StorageQuota`
+holds volume capacity in GB and snapshots, in the same way.
+
+**A limit of `0` means no capacity.** The CLI's `usage` table prints it as
+unlimited, but the server admits nothing against it.
+
+**A unit mismatch to watch.** The memory field is `MaxMemoryMB` — **megabytes** —
+while the CLI flag is `--max-memory-gb`, which the CLI multiplies by 1024.
 
 **Partial quota updates are explicit.** `quotas set` uses
 `cmd.Flags().Changed("max-vms")` per flag, so an unset flag leaves the existing
-limit alone rather than zeroing it. Zero is a real value meaning "no capacity",
-which is why the `Changed` check is necessary.
+limit alone rather than zeroing it.
+
+**A create replaces whole sections.** `Manager.CreateTenant` takes a section
+the request carries as it is, so a limit left out of that section is `0`. A
+section left out gets the default (§9).
 
 **An update never touches usage.** `Manager.UpdateQuotas` applies each section
 through `SetLimits`, which copies the `Max*` fields and leaves the `Used*`
@@ -102,8 +105,7 @@ counters alone; usage moves only through `Reserve` and `Release`.
 limits the request carries, so an absent section keeps its limits and
 `MaxDiskGB`, which the gRPC message cannot carry, keeps its value.
 
-Exceeding a quota is `ErrQuotaExceeded`; hitting a hard resource ceiling is
-`ErrResourceLimitReached`.
+Exceeding a quota is `ErrQuotaExceeded`.
 
 ## 4. Errors
 
@@ -115,7 +117,11 @@ Typed structs, plus two sentinels:
 **Typed:** `ErrTenantExists`, `ErrTenantNotFound`, `ErrInvalidRequest`,
 `ErrInvalidState`, `ErrInvalidTransition`, `ErrStorageFailed`,
 `ErrQuotaExceeded`, `ErrResourceLimitReached`, `ErrDEKOperationFailed`,
-`ErrConfigValidation`, `ErrBarrierOperationFailed`, `ErrBarrierNotSupported`.
+`ErrDefaultRolesFailed`, `ErrConfigValidation`, `ErrBarrierOperationFailed`,
+`ErrBarrierNotSupported`, `MessageError`.
+
+**Access refusals** (`access.go`): `ErrTenantForbidden`, `ErrTenantSystemOnly`,
+`ErrNameLookupDenied`. The `quota/` package has its own errors.
 
 `ErrBarrierNotSupported` is the one to notice: **per-tenant barriers are not
 available in every configuration.** Code must handle the capability being absent
@@ -126,14 +132,13 @@ unusual; compare it with `errors.Is` like any other sentinel.
 
 ## 5. Invariants
 
-1. **A tenant's IAM record and DEK are created together.** `CreateTenant`
-   registers a rollback for each step, so a DEK failure
-   (`ErrDEKOperationFailed`) removes the IAM record rather than leaving a
-   partially constructed tenant. A per-tenant barrier that fails to initialise
-   is logged and can be initialised later.
-2. **A tenant owns no network resource.** No VLAN, no OVS bridge; suspension
-   and resumption are state changes only. Traffic enforcement for a tenant
-   arrives with its VRF.
+1. **A tenant's IAM record, default roles and DEK are created together.**
+   `CreateTenant` registers a rollback for each step, so a failure of the roles
+   (`ErrDefaultRolesFailed`) or the DEK (`ErrDEKOperationFailed`) removes the IAM
+   record rather than leaving a partially constructed tenant. A per-tenant
+   barrier that fails to initialise is logged and can be initialised later.
+2. **A tenant owns no network resource.** Suspension and resumption are state
+   changes only.
 3. **Quota checks precede allocation.** `CheckQuota` exists as its own RPC so a
    caller can ask before acting. An exceeded quota is an answer
    (`available: false` with the reason); any other failure, such as an unknown
@@ -142,30 +147,31 @@ unusual; compare it with `errors.Is` like any other sentinel.
    `CreateTenant` and `UpdateQuotas`, are the limits; `volumes` is refused
    there because the entity tracks volume capacity in GB, not a count.
    `GetUsage` likewise refuses an unknown tenant.
-4. **DEK rotation does not re-encrypt tenant data.** `RotateTenantDEK` returns
-   `DEKRotationResult`; the DEK is rewrapped, not the data.
+4. **DEK rotation makes a new key version.** `RotateTenantDEKWithOptions` returns
+   the old and the new version in a `DEKRotationResult`. With `background` set it
+   may start re-encryption of the data sealed under the old version; the DEK
+   status reports the progress.
 5. **Suspension is reversible; deletion is not.** See §2.
-6. **Key material is never handled as a raw byte slice in this package.** DEK
-   operations go through `TenantDEKClient`, which delegates to the stack's DEK
-   client. This repository is above Layer 3 and uses the stack's owned
-   abstractions rather than coding protected memory directly.
+6. **DEK bytes never pass through this package.** DEK operations go through
+   `TenantDEKClient`, which names a DEK by its path and delegates to the stack's
+   DEK client.
 
 ## 6. Persistence
 
-Tenant entities are stored through the stack; `ErrStorageFailed` wraps
-persistence failures. Per-tenant keyspaces (`keyspace.go`) are how a tenant's
-data is separated in the store — the isolation is in the key path, not in a
-filter applied at read time.
+The IAM tenant record is the only stored part of a tenant: `CreateTenant` writes
+it through `iam.TenantClient`, and `ErrStorageFailed` wraps a failure there. It
+holds the ID, the name, the display name and the timestamps.
 
 A tenant's lifecycle state, quotas, labels and annotations live only in the
-`Manager`'s in-memory cache; the IAM tenant record holds the ID, the name and
-the timestamps. The pinned go-quicbaas `sdk/go` (v0.12.0-alpha) cannot carry
-more: its embedded transport's tenant update keeps only `DisplayName`, stores
-it as the tenant's new IAM **name**, and drops status and metadata. So a
-tenant rebuilt from IAM (after a restart) starts as `created`, and a by-name
+`Manager`'s in-memory cache. A tenant rebuilt from IAM, after a restart, starts
+as `created` with no quotas, labels or annotations (`FromIAM`, `entity.go`). The
+SDK's tenant update rewrites the IAM name to the display name, so a by-name
 lookup that falls back to IAM never replaces a cached record: a name the cached
-record does not carry is `ErrTenantNotFound`, since it is the SDK's rewritten
-display name.
+record does not carry is `ErrTenantNotFound`.
+
+The `keyspace.go` helpers compose paths only. A caller stores the value under the
+path in the parameter store (`params/`) or the secret store (`secrets/`); the
+first-boot LUKS recovery escrow (`pkg/app/firstboot_handoff.go`) uses them.
 
 ## 7. Test strategy
 
@@ -185,25 +191,18 @@ through the endpoints it exports (`TENANT_*_ENDPOINT`, `TENANT_SOCKET_PATH`) and
 the mTLS trio (`PLATFORM_CLIENT_CERT`, `PLATFORM_CLIENT_KEY`,
 `PLATFORM_CA_CERT`). A test never starts a QuicBaaS node of its own: a second
 node in the container binds the ports the daemon already holds and tests nothing
-the daemon serves (#541). `pkg/arch/integration_daemon_guard_test.go` fails
+the daemon serves. `pkg/arch/integration_daemon_guard_test.go` fails
 `make test` on any reference to the SDK's `NewServer` under `test/integration/`.
 The TenantService protobuf contract and its status codes are checked in the
 unit suite (`TestTenantGRPCServer_*`, `TestSDKQUIC_Tenant*` in
 `pkg/api/daemon`); the integration suite checks the same operations end to end
 through every transport in `TestTenantMultiProtocol`.
 
-The owner-invitation tests that succeed wait for the system admin to resolve
-as an IAM user: its certificate subject `admin` is a username, and the pinned
-embedded QuicBaaS transport routes no `IAM.User/FindByUsername`. Until the
-first go-quicbaas release after go-quicbaas #3027 they, and the username
-lookup they need, are a blocked slice of `docs/plans/301.md`. Today the server
-resolves a caller only by id or by email, and a caller with no IAM identity —
-the Unix-socket operator — is refused with `ErrCallerNotSignedIn`
-(`FailedPrecondition`, `docs/plans/301.md` question 5).
-
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide.
+The integration suite tests only the refusals of the owner invitation; the
+successful call is covered in `pkg/api/daemon/tenant_initial_admin_test.go`. The
+server resolves a caller by user id or by verified email, and refuses a caller
+with no IAM identity — the Unix-socket operator — with `ErrCallerNotSignedIn`
+(`FailedPrecondition`).
 
 ## 8. Observability
 
@@ -212,12 +211,50 @@ state; `GetTenantBarrierStatus` reports barrier state. All three are read-only
 and safe to poll.
 
 Unseal keys pass through `--key-hex` / `--key-base64` on the CLI. **They must not
-be logged**, and a shell that records history will record them — prefer piping
-or an environment mechanism over typing an unseal key as an argument.
+be logged**, and a shell that records history will record them, so do not type an
+unseal key as an argument.
 
-## 9. Related
+## 9. Configuration
+
+The platform configuration file has no tenancy section. The tenant manager is
+configured in code with `tenant.Config` (`pkg/tenant/config.go`), built from
+`tenant.DefaultConfig()`.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `DefaultComputeQuota` | `ComputeQuota` | 10 VMs, 50 containers, 32 vCPUs, 65536 MB memory, 1024 GB disk | Compute quota a new tenant gets unless the request carries one |
+| `DefaultNetworkQuota` | `NetworkQuota` | 5 bridges, 100 ports, 10000 Mbps | Network quota a new tenant gets unless the request carries one |
+| `DefaultStorageQuota` | `StorageQuota` | 2048 GB volumes, 100 snapshots | Storage quota a new tenant gets unless the request carries one |
+| `EnableDEKIsolation` | `bool` | `true` | Create a per-tenant DEK at tenant creation; `NewManager` refuses to start without a DEK client when it is on |
+| `DEKAlgorithm` | `string` | `aes-256-gcm` | Empty means the backend default; otherwise one of `aes-128-gcm`, `aes-192-gcm`, `aes-256-gcm`, `chacha20-poly1305`, `xchacha20-poly1305` |
+| `DEKMaxOperations` | `uint64` | `0` (unlimited) | Operations before rotation is due |
+| `DEKMaxBytes` | `uint64` | `0` (unlimited) | Bytes encrypted before rotation is due |
+| `DEKWarningPercent` | `int32` | `80` | Usage percentage at which DEK status reports a warning |
+
+`Config.Validate` rejects negative quota limits with `ErrConfigValidation`. It
+checks the DEK fields — an unsupported `DEKAlgorithm`, a `DEKWarningPercent`
+outside 0-100 — only when `EnableDEKIsolation` is true.
+
+### How platformd builds the manager
+
+`platformd serve` builds the manager in `newIAMOnlyTenantManager`
+(`pkg/daemon/commands/serve_tenant.go`), over the quicbaas IAM tenant client,
+from `tenant.DefaultConfig()` with `EnableDEKIsolation` turned off. It passes no
+DEK client, no tenant barrier client, no quota enforcer and no usage tracker:
+
+| Operation | Result on platformd |
+|---|---|
+| Create, read, update, delete, suspend, resume, quotas | Work |
+| Rotate DEK, DEK status | `ErrInvalidRequest` *"DEK isolation is not enabled"* |
+| Barrier init, barrier unseal | `ErrInvalidRequest` *"tenant barrier client is not configured"* |
+| Barrier seal, barrier status | `ErrBarrierNotSupported` |
+| Usage | Zero for every resource |
+| Quota check | Compares the amount with the tenant's own limit; refuses `volumes` |
+| Sync | Succeeds with nothing to do |
+
+## 10. Related
 
 - [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
-- [`docs/sdn/`](../sdn/) — overlays and, with tenancy VRFs, a tenant's routing domain
+- [`docs/sdn/`](../sdn/) — overlays and routing domains
 - [`docs/compute/`](../compute/) — what consumes a tenant's compute quota
 - [`docs/iam/`](../iam/) — tenant-scoped users, groups, roles and policies

@@ -13,6 +13,7 @@ import (
 	platforminitrd "github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/securewipe"
+	storageluks "github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -39,7 +40,7 @@ func withHostSeams(t *testing.T) string {
 	setFlag(t, &pcrBanksConfigPath, filepath.Join(dir, "pcr-banks"))
 	setFlag(t, &tpmConfigPaths, []string{filepath.Join(dir, "platformd.yaml")})
 	setFlag(t, &platformLogDir, filepath.Join(dir, "log"))
-	// The LUKS logger closes its output, so it must not be the test's stdout.
+	// The LUKS logger's lines stay out of the test's stdout.
 	setFlag[io.Writer](t, &luksLogOutput, &bytes.Buffer{})
 	setFlag(t, &setupLoopDevice, func(string) (string, error) { return "", &seamError{op: "losetup"} })
 	setFlag(t, &newTPM2, func(*xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
@@ -91,7 +92,30 @@ func validInitrdConfig(t *testing.T, mode platforminitrd.BootMode) *platforminit
 	}
 }
 
+// closeRecorder is an output that records whether it was closed.
+type closeRecorder struct {
+	bytes.Buffer
+	closed bool
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed = true
+	return nil
+}
+
 func TestCreateManager_Seams(t *testing.T) {
+	t.Run("the LUKS log output stays open, because it is the process's stdout", func(t *testing.T) {
+		withHostSeams(t)
+		writeTestFile(t, pcrBanksConfigPath, testPCRBanks)
+		withFakeTPM(t)
+		out := &closeRecorder{}
+		setFlag[io.Writer](t, &luksLogOutput, out)
+
+		_, err := CreateManager(context.Background(), logging.DefaultLogger(), validInitrdConfig(t, platforminitrd.ModeBoot), "/dev/fake-tpm")
+		require.NoError(t, err)
+		assert.False(t, out.closed)
+	})
+
 	t.Run("the pcr-banks file configures the TPM and the manager is built", func(t *testing.T) {
 		withHostSeams(t)
 		writeTestFile(t, pcrBanksConfigPath, testPCRBanks)
@@ -642,6 +666,24 @@ func TestRunRecovery_Seams(t *testing.T) {
 		assert.Equal(t, 1, m.closed)
 		assert.Equal(t, platforminitrd.ModeRecovery, (*config).Mode)
 		assert.FileExists(t, filepath.Join(platformLogDir, "recovery.log"))
+	})
+
+	t.Run("recovery offers FIDO2 and the password", func(t *testing.T) {
+		withRecoverySeams(t)
+		setFlag(t, &recoveryFIDO2, true)
+		config := withFakeManager(t, &fakeManager{}, nil)
+
+		require.NoError(t, runRecovery(context.Background()))
+		assert.Equal(t, []storageluks.UnlockMethod{storageluks.UnlockFIDO2, storageluks.UnlockPassword}, (*config).FallbackMethods)
+	})
+
+	t.Run("recovery without FIDO2 offers the password", func(t *testing.T) {
+		withRecoverySeams(t)
+		setFlag(t, &recoveryFIDO2, false)
+		config := withFakeManager(t, &fakeManager{}, nil)
+
+		require.NoError(t, runRecovery(context.Background()))
+		assert.Equal(t, []storageluks.UnlockMethod{storageluks.UnlockPassword}, (*config).FallbackMethods)
 	})
 
 	t.Run("interactive recovery runs the menu", func(t *testing.T) {

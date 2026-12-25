@@ -1,12 +1,9 @@
 # Physical TPM 2.0 — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl tpm` · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: `platformctl tpm` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Every verb and every flag below was read out of `pkg/cli/commands/tpm/` on
-> 2026-08-18. Flags mentioned only in a command's help text but never registered
-> are listed in §6 as defects, not documented as if they worked.
-
-Replaces `docs/man/tpm/*.md` and `docs/man/platform/*.md`, removed in 3ddd4fa19 (`git show 3ddd4fa19^:<path>`).
+> The verbs and flags are those `pkg/cli/commands/tpm/` registers. Flags that
+> only a command's help text mentions are listed in §6.
 
 ---
 
@@ -27,13 +24,11 @@ platformctl tpm device     TPM device information
 
 Registered at `pkg/cli/commands/root.go` alongside `platformctl vtpm`.
 
-**`platformctl tpm` is not part of the locked CLI surface.** `../handbook/software/docs/11-cli-surface.md`
-defines no `tpm` group for `platformctl`, so there is no cross-binary contract
-to mirror here. Treat this document as the definition until one exists.
+This document is the definition of the `platformctl tpm` surface.
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:135`). Precedence is
+`platformctl` persistent flags (`rootCmd`, `pkg/cli/commands/root.go`). Precedence is
 **flag > environment > config file > built-in default**.
 
 | Flag | Short | Default | Environment | Meaning |
@@ -49,7 +44,7 @@ to mirror here. Treat this document as the definition until one exists.
 
 **Which verbs work without a server.** Exactly one: `tpm clear --force`. It
 opens the TPM directly through go-xkms, schedules a UEFI PPI clear and reboots
-(§5). Every other working verb is a client verb and needs a reachable
+(§3). Every other working verb is a client verb and needs a reachable
 `platformd` on the selected transport; `--transport embedded` runs the services
 in-process.
 
@@ -80,9 +75,14 @@ SSRK, PlatformSRK, IAK, IDevID), whether the persistent handle is present and
 whether a certificate is installed, plus PCR 23 in the SHA-256 bank and whether
 it has been extended. Every row is backed by the SDK call its dedicated verb
 uses — `tpm ek certificate`, `tpm srk info --handle`, `tpm iak info`,
-`tpm idevid info` — so `status` cannot disagree with them (#471).
+`tpm idevid info` — so `status` cannot disagree with them.
 
 ```
+Manufacturer: IFX
+Firmware: 7.85
+PCR23 extended: true
+PCR23 (sha256): <64 hex digits>
+
 OBJECT         HANDLE         CERTIFICATE                                NOTES
 ----------------------------------------------------------------------------------------------------
 EK             present        present (PEM)
@@ -99,7 +99,8 @@ How to read a row:
   false, or a `NotFound` from the SRK/EK lookup). Any other failure prints
   `error` with `error: <reason>` in `NOTES` — an unreachable daemon never
   looks like an unprovisioned node.
-- **`CERTIFICATE`** is `present` or `n/a`. On the IAK row it is annotated
+- **`CERTIFICATE`** is `present`, with the format in brackets when it is known
+  (`present (PEM)`), or `n/a`. On the IAK row it is annotated
   `present (cert lacks verifiedTPMRestricted)` when the certificate does not
   carry the TCG policy `2.23.133.11.1.3` (tcg-cap-verifiedTPMRestricted). The
   attestation verifier requires that policy on the attestation key, so such a
@@ -108,19 +109,25 @@ How to read a row:
   predicate (`vm.CarriesVerifiedTPMRestricted`); it is not evaluated for the
   IDevID, which is not an attestation key.
 - **`NOTES`** carries the handle, the certificate issuer CN and
-  `verifiedTPMRestricted` when present; the remedy (`tpm iak generate` …) when
+  `verifiedTPMRestricted` when present; the object's role and the remedy (`tpm iak generate` …) when
   absent.
 - **`PlatformSRK`** is probed at the handle the daemon reports in its `Info`
   properties (`platform_srk_handle`, from `tpm.platform-srk.srk-handle`); the NOTES
   say `handle from daemon config`. `--platform-srk-handle 0x8100XXXX` overrides
   it (`handle from --platform-srk-handle`). Only against a daemon that does not
   report the property does the CLI fall back to `0x81000002` and say
-  `default handle assumed`.
+  `default handle assumed (daemon did not report one); override with
+  --platform-srk-handle`.
 
-`-o json` / `-o yaml` keep the pre-#471 keys (`name`, `role`, `handle_present`,
-`cert_present`, `cert_format`, `error`) and add, when known, `handle`,
-`issuer`, `cert_policies` (every certificatePolicies OID), `note`, and on the
-IAK row `verified_tpm_restricted`.
+`-o json` and `-o yaml` print `pcr23_extended` and `objects`, and when known
+`device`, `vendor`, `firmware_version`, `manufacturer` and `pcr23_sha256`. Each
+object has `name`, `role`, `handle_present` and `cert_present`, and when known
+`cert_format`, `error`, `handle`, `issuer`, `cert_policies` (every
+certificatePolicies OID), `note`, and on the IAK row `verified_tpm_restricted`.
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--platform-srk-handle` | uint32 | `0x81000002` | PlatformSRK handle to probe instead of the one the daemon reports |
 
 **`flush` is the fix for `TPM_RC_OBJECT_MEMORY`.** Reach for it when operations
 start failing after a long-running session, not as routine hygiene.
@@ -139,16 +146,15 @@ start failing after a long-running session, not as routine hygiene.
 | `--owner-password` | string | `""` | Owner hierarchy password |
 | `--endorsement-password` | string | `""` | Endorsement hierarchy password |
 
-All three `--create-*` default to **true**, so a bare `platformctl tpm provision`
-creates all three keys. To create only one, disable the others explicitly
-(`--create-srk=false --create-ak=false`).
+The daemon acts on `--owner-password` only. It always creates all three keys;
+`--create-*` and `--endorsement-password` are accepted and ignored.
 
 **`clear`**
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--confirm` | bool | `false` | **Required.** Without it the command prints a warning and exits 0 |
-| `--owner-password` | string | `""` | Owner/lockout hierarchy password |
+| `--owner-password` | string | `""` | Lockout hierarchy authorization |
 | `--force` | bool | `false` | Clear via UEFI PPI on next boot, then reboot immediately |
 | `--device` | string | `/dev/tpm0` | TPM device path — **`--force` only** |
 
@@ -190,15 +196,18 @@ from the Trusted Computing Group.
 `--algorithm` accepts `RSA-2048`, `RSA-3072`, `ECDSA-P256`, `ECDSA-P384`. An
 unrecognised value fails locally with `ErrInvalidKeyAlgorithm` before any RPC.
 
+**The daemon ignores the `create` flags.** It builds the key the `tpm.ek`
+section configures and makes it persistent at `tpm.ek.handle`.
+
 ```bash
 platformctl tpm ek info
-platformctl tpm ek create --algorithm ECDSA-P256
+platformctl tpm ek create
 platformctl tpm ek certificate > ek.pem
 ```
 
 **`ek certificate` prints PEM, never raw DER.** The code converts before
 printing because raw DER contains bytes (`ESC`, `Shift-Out`) that corrupt a
-terminal — a real incident on a serial console. JSON and YAML output get the
+terminal. JSON and YAML output get the
 same PEM-safe string.
 
 ### `platformctl tpm srk`
@@ -209,18 +218,18 @@ same PEM-safe string.
 | `info` | `--handle` (uint32, default `0x81000001`) |
 | `delete` | `--handle` (default `0x81000001`), `--password` |
 
-**`srk create --parent` defaults to the EK handle** (`0x81010001`), and
+**The daemon ignores the `create` flags here too.** It builds the SSRK the
+`tpm.ssrk` section configures, at `tpm.ssrk.handle`. The SSRK is an owner
+hierarchy primary key and has no parent.
+
 `srk info --handle` defaults to the **SSRK** handle (`0x81000001`). The
 PlatformSRK at `0x81000002` is a different key and must be named explicitly.
 
-**`--handle` now works on every transport.** Before #475 the REST, QUIC and MCP
-handlers ignored it and answered from the SSRK, so `srk info --handle
-0x81000002` returned the *storage* key with a success status unless the CLI
-happened to be talking gRPC or the Unix socket. A handle naming neither key is
-now an error on all five rather than a silent fall-through.
+**`srk info --handle` works the same on every transport.** A handle naming
+neither key is an error.
 
 ```bash
-platformctl tpm srk create --algorithm ECDSA-P256 --parent 0x81010001
+platformctl tpm srk create
 platformctl tpm srk info --handle 0x81000002        # the PlatformSRK
 ```
 
@@ -282,6 +291,11 @@ platformctl tpm seal   --cn db-master --data "$SECRET" --pcrs 7,9 --password "$P
 platformctl tpm unseal --cn db-master --password "$PW"
 ```
 
+**Some flags are not acted on.** The daemon ignores `--parent`,
+`--parent-password` and `--overwrite`, and for `unseal` also `--pcrs` and
+`--pcr-bank`: the policy stored with the sealed object decides which PCRs must
+match.
+
 **Encoding differs from `platformctl vtpm`.** `vtpm seal --data` is base64;
 `tpm seal --data` is a raw string, passed through as `[]byte(opts.Data)`. Binary
 secrets need a shell that can pass the bytes intact.
@@ -310,10 +324,12 @@ platformctl tpm nvram read   --index 0x01000001 --hex
 platformctl tpm nvram delete --index 0x01000001
 ```
 
-`--index` is a `uint32` flag, so hex literals (`0x01000001`) work. Index ranges,
-from the command's own help: `0x01000000`–`0x01FFFFFF` owner-defined,
-`0x01400000`–`0x017FFFFF` platform, `0x01800000`–`0x01BFFFFF` endorsement,
-`0x01C00000`–`0x01FFFFFF` TCG-defined.
+`--index` is a `uint32` flag, so hex literals (`0x01000001`) work. The daemon accepts
+`0x01000000`–`0x01FFFFFF`, the whole NV handle range, and refuses any other
+index before the TPM is touched. Inside it, the command's help reserves
+`0x01400000`–`0x017FFFFF` for the platform, `0x01800000`–`0x01BFFFFF` for
+endorsement and `0x01C00000`–`0x01FFFFFF` for TCG-defined indexes such as EK
+certificates; the daemon does not enforce those three.
 
 **`eventlog`**
 
@@ -350,13 +366,13 @@ Two consequences worth stating plainly:
   `App.OpenTPM` on every boot; over the API it is gRPC `ExtendPCR`, REST
   `POST /api/v1/tpm/pcrs/extend`, QUIC `SubOpTPM2ExtendPCR` and MCP
   `platform_tpm_pcr_extend` ([api.md](api.md) §5).
-- **ACME device enrollment cannot be driven from `platformctl tpm`.** Build the
-  CSR with `tpm idevid csr` / `tpm iak csr` and complete enrollment through the
-  CA surface.
+- **ACME device enrollment cannot be driven from `platformctl tpm`.** The
+  platform enrolls the device itself (`App.EnrollIdentity`) when
+  `acme.client.enrollment` is configured
+  ([attestation.md](attestation.md#idevid-attestation-via-acme-enroll-01)).
 
-`tpm seal --policy` used to be a seventh case of the same class — registered,
-parsed, never carried by any request — and was removed in #681 rather than
-wired: PCR binding is `--pcrs`, and the sealed object's auth is `--password`.
+`tpm seal` has no `--policy` flag: PCR binding is `--pcrs`, and the sealed
+object's authorization is `--password`.
 
 ---
 
@@ -373,14 +389,17 @@ wired: PCR binding is `--pcrs`, and the sealed object's auth is `--password`.
 | `install` | `--cert-file` (**required** — `MarkFlagRequired`, PEM) |
 | `certificate` (alias `cert`) | — |
 
-**`--common-name` on `csr` is described as required in its help text but is not
-marked required by the parser.** Omitting it produces a server-side failure, not
-a usage error. `--cert-file` on `install` *is* enforced locally.
+**The `generate` and `csr` flags are not acted on.** The daemon builds the keys
+from `tpm.idevid` and `tpm.iak`, and a CSR from the device's own keys and EK
+certificate, so the subject flags do not reach it. `iak generate` answers
+`AlreadyExists` when the daemon already holds an IAK. The CSR is a binary
+TCG-CSR-IDEVID structure, not PEM. `--cert-file` on `install` is enforced
+locally.
 
-**`delete` is refused until the owner rules on eviction.** The key is
+**`delete` is refused.** The key is
 TPM-resident and the daemon does not evict it: every transport answers
-`FailedPrecondition` and changes nothing — no key, no certificate, no state
-(#304). The command prints nothing on stdout, writes
+`FailedPrecondition` and changes nothing — no key, no certificate, no state.
+The command prints nothing on stdout, writes
 `Error: IDevID key delete refused: the key is TPM-resident and is not evicted; nothing was changed`
 to stderr and exits `1`. The same holds for `tpm iak delete`.
 
@@ -396,7 +415,7 @@ Identical shape: `generate`, `info`, `delete`, `csr`, `install`,
 
 An LDevID (IEEE 802.1AR) is a locally significant, CA-issued **operational**
 identity layered on the permanent IDevID **birth** identity. Issuance is refused
-unless the device has a proven, currently valid IDevID certificate installed.
+unless the device has a currently valid IDevID certificate installed.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -407,20 +426,20 @@ unless the device has a proven, currently valid IDevID certificate installed.
 | `--state` | string | `""` | Subject ST |
 | `--locality` | string | `""` | Subject L |
 | `--algorithm` | string | `ECDSA-P256` | `ECDSA-P256`, `ECDSA-P384`, `RSA-2048`, `RSA-3072` |
-| `--handle` | string | `0x81010102` | Persistent handle; hex `0x…` or decimal |
+| `--handle` | string | `""` | Persistent handle; hex `0x…` or decimal. Empty means `0x81010102` |
 | `--profile` | string | `""` | Platform CA certificate profile used for issuance |
 | `--validity-days` | uint32 | `0` | `0` = CA/profile default |
 | `--overwrite` | bool | `false` | Replace an existing LDevID key at the handle |
 | `--out` | string | `""` | Write the issued certificate PEM here; the CSR goes to `<out>.csr` |
 
 ```bash
-platformctl tpm idevid generate --algorithm ECDSA-P256
-platformctl tpm idevid csr --common-name node-01.example.com --organization "Example Inc"
+platformctl tpm idevid generate
+platformctl tpm idevid csr
 platformctl tpm idevid install --cert-file ./node-01-idevid.pem
 platformctl tpm idevid certificate
 
 platformctl tpm iak generate
-platformctl tpm iak csr --common-name node-01.example.com
+platformctl tpm iak csr
 platformctl tpm iak install --cert-file ./node-01-iak.pem
 
 platformctl tpm idevid ldevid create \
@@ -441,7 +460,7 @@ is the only LDevID verb.
 
 | Capability | Reach it with |
 |---|---|
-| Quote the physical TPM | **No CLI verb anywhere.** There is no `platformctl attestation` group; the only attest verb is `platformctl container attest`, which quotes a container's measurement ([`docs/attestation/cli.md`](../attestation/cli.md) §1). Direct quoting is gRPC `Quote`, REST `POST /api/v1/tpm/quote`, QUIC `0x0F`, MCP `platform_tpm_quote` — over TLS only, bound to the connection ([api.md](api.md) §5) |
+| Quote the physical TPM | **No CLI verb anywhere.** `platformctl attestation` reads the control plane's stored reports, verdicts and manifests and never quotes a device; `platformctl container attest` quotes a container's measurement ([`docs/attestation/cli.md`](../attestation/cli.md) §1). Direct quoting is gRPC `Quote`, REST `POST /api/v1/tpm/quote`, QUIC `0x0F`, MCP `platform_tpm_quote` — over TLS only, bound to the connection ([api.md](api.md) §5) |
 | Verify a quote | gRPC `VerifyQuote`, REST `POST /api/v1/tpm/quote/verify`, QUIC `0x10`, MCP `platform_tpm_verify_quote` |
 | Read or extend physical PCRs | Read: gRPC `GetPCRs`, REST `GET`/`POST /api/v1/tpm/pcrs`. Extend: gRPC `ExtendPCR`, REST `POST /api/v1/tpm/pcrs/extend`, QUIC `0x12`, MCP `platform_tpm_pcr_extend` |
 | Attestation key (AK/IAK) create, get on the *TPMService* surface (delete is refused, [api.md](api.md) §8) | gRPC `CreateAK`/`GetAK`/`DeleteAK`, REST `/api/v1/tpm/ak`, QUIC `0x0C`–`0x0E` (named IAK), MCP `platform_tpm_iak*` |
@@ -456,7 +475,7 @@ is the only LDevID verb.
 
 ## 9. Exit codes and output
 
-`0` on success, non-zero on failure, with the structured error rendered in the
+`0` on success, `1` on failure (`cli.ExitCode`), with the structured error rendered in the
 selected `--output` format. `--output json` is the form to parse; the `table`
 renderer is for humans and its columns are not a stable interface. An
 unsupported `--output` value fails with `cli.ErrInvalidOutputFormat`.
@@ -468,19 +487,95 @@ exits `0` (§3).
 
 ## 10. Parity
 
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-entry in the integration parity suite. **This repository defines no
-`CommandDefinition` type** (grepped 2026-08-18). The TPM feature uses a
-different mechanism that satisfies the intent: `test/integration/tpm/commands.go`
-declares a `TPMCommands` interface implemented by six protocol adapters, and
-`TestTPMMultiProtocol` runs one suite across all of them
-(`make integration-test-tpm`).
+The parity suite is `test/integration/tpm/`, run with
+`make integration-test-tpm`.
 
-Coverage is partial. `TPMCommands` covers `Info`, `Provision`, `Clear`, EK
-create/info/certificate/delete, SRK create/info/delete, `Seal`, `Unseal` and
-`EventLog`. A second interface, `TPMAttrCommands`
-(`test/integration/tpm/attrs_commands.go`), drives `Capabilities`,
-`PlatformAttributes`, `ExtendPCR`, `MakeCredential` and `ActivateCredential`
-over the RPC transports (these have no CLI verb). **NVRAM, device identity (IDevID/IAK/LDevID), `flush`, `status` and
-`device attributes` have no parity coverage.** The naming mismatch against the
-convention, and the gap, are raised for the owner rather than marked satisfied.
+| Interface | Test | Covers |
+|---|---|---|
+| `TPMCommands` (`commands.go`) | `TestTPMMultiProtocol` | `Info`, `Provision`, `Clear`, EK create, info, certificate and delete, SRK create, info and delete, `Seal`, `Unseal`, `EventLog`, through six protocol adapters |
+| `TPMAttrCommands` (`attrs_commands.go`) | `TestTPMAttrMultiProtocol` | `Capabilities`, `PlatformAttributes`, `ExtendPCR`, `MakeCredential`, `ActivateCredential` over the RPC transports; none has a CLI verb |
+| `IdentityCommands` (`identity_commands.go`) | `TestIdentityCLI` | `status`, `device attributes`, `flush`, `iak info`, `iak csr`, `iak certificate`, `iak install`, the refused `iak delete`, `idevid certificate`, `idevid install` and `idevid ldevid create`, through `platformctl` |
+
+The suite has no test for `nvram`, `certify`, `idevid generate`, `idevid info`,
+`idevid csr`, `idevid delete` or `iak generate`.
+
+---
+
+## Worked examples and error messages
+
+The `platformctl tpm` commands, by example. The
+commands live in `pkg/cli/commands/tpm/` and call the daemon's `TPMService`.
+
+### Seal and Unseal
+
+`seal` takes the secret in `--data`; it reads no positional arguments and no
+stdin. Objects are named by `--cn`.
+
+```bash
+# Seal with a password
+platformctl tpm seal --cn my-secret --data "sensitive-data" --password "$PW"
+
+# Seal to PCRs 7 and 9 (sha256 bank)
+platformctl tpm seal --cn my-secret --data "sensitive-data" --pcrs 7,9
+
+# Seal a file's contents
+platformctl tpm seal --cn tls-private-key --data "$(cat server.key)"
+
+# Unseal: table output prints the data as is
+platformctl tpm unseal --cn my-secret > secret.txt
+platformctl tpm unseal --cn my-secret --password "$PW"
+```
+
+The options are in [Sealing](engineering.md#seal-options). The daemon always seals
+under the SSRK and does not act on `--parent`, `--parent-password` or
+`--overwrite`; `unseal` also ignores `--pcrs` and `--pcr-bank` and uses the PCRs
+recorded when the object was sealed. There is no `seal list` command.
+
+### Examples
+
+#### Provision and Seal Database Credentials
+
+```bash
+# 1. Provision TPM
+platformctl tpm provision
+
+# 2. Verify provisioning
+platformctl tpm status
+platformctl tpm ek info
+platformctl tpm srk info
+
+# 3. Seal database credentials
+platformctl tpm seal --cn db-credentials --data "postgres://user:pass@localhost/db"
+
+# 4. Unseal for use
+DB_URL=$(platformctl tpm unseal --cn db-credentials)
+```
+
+#### Seal a TLS Private Key
+
+```bash
+openssl ecparam -genkey -name prime256v1 -noout -out server.key
+platformctl tpm seal --cn tls-private-key --data "$(cat server.key)"
+
+# Later, unseal for use
+platformctl tpm unseal --cn tls-private-key > /run/secrets/server.key
+chmod 600 /run/secrets/server.key
+```
+
+#### PCR Values
+
+`platformctl tpm` has no PCR read or quote command. Read PCRs with the
+`TPMService.GetPCRs` RPC and quote with `TPMService.Quote`
+([Attestation](attestation.md)); `platformctl tpm eventlog` shows the
+measurements behind them.
+
+### Error Messages
+
+| Error                  | Cause                    | Solution                     |
+|------------------------|--------------------------|------------------------------|
+| "TPM service not available" | Daemon has no TPM   | Check `tpm.device` and the device node |
+| Authorization failure  | Wrong password           | Correct credentials          |
+| Policy failure         | PCR state changed        | Re-seal after update         |
+| Lockout                | Too many auth failures   | Wait, or clear the TPM (erases all keys) |
+
+---
