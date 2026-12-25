@@ -16,6 +16,7 @@ package device
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -88,6 +89,38 @@ func TestProfileYAMLResponse_KeepsStoredNumbers(t *testing.T) {
 			assert.Contains(t, body, "timeout: 1.5\n")
 			assert.NotContains(t, body, `"8443"`)
 			assert.NotContains(t, body, `"1.5"`)
+		})
+	}
+}
+
+// TestProfileResponse_LeavesOutBMCPassword verifies neither the get, the list
+// nor the update reply shows the BMC password of the stored profile.
+func TestProfileResponse_LeavesOutBMCPassword(t *testing.T) {
+	const password = "bmc-test-value"
+	tests := map[string]struct {
+		method, body string
+		respond      func(h *CRUDHandler, w http.ResponseWriter, r *http.Request)
+	}{
+		"get":    {http.MethodGet, "", (*CRUDHandler).GetProfileByID},
+		"list":   {http.MethodGet, "", (*CRUDHandler).ListProfiles},
+		"update": {http.MethodPut, `{"name":"compute","role":"worker"}`, (*CRUDHandler).UpdateProfile},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			handler, _, profileSvc := newTestHandler()
+			handler.responseWriter = newTestResponseWriter()
+			profile := storedProfile(t)
+			profile.BMC = &entities.BMCConfig{Address: "bmc.example.com", Username: "operator", Password: password}
+			profileSvc.profiles[1] = profile
+			req := mux.SetURLVars(httptest.NewRequest(tt.method, "/device/profiles/1", strings.NewReader(tt.body)),
+				map[string]string{"id": "1"})
+			w := httptest.NewRecorder()
+
+			tt.respond(handler, w, req)
+
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), "compute")
+			assert.NotContains(t, w.Body.String(), password)
 		})
 	}
 }
