@@ -559,7 +559,10 @@ func (h *TenantHandlers) handleListTenants(w http.ResponseWriter, r *http.Reques
 	}
 
 	limit := ParseIntParam(r, "limit", 100)
-	offset := ParseIntParam(r, "offset", 0)
+	if limit <= 0 {
+		limit = 100
+	}
+	offset := max(ParseIntParam(r, "offset", 0), 0)
 
 	tenants, total, err := h.manager.ListTenants(ctx, limit, offset)
 	if err != nil {
