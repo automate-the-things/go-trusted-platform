@@ -300,6 +300,14 @@ func newHarness(t *testing.T) *harness {
 	}
 }
 
+// captureLog sends the handler's server log to the returned buffer, so a
+// test can show that the log holds the cause a generic 500 leaves out.
+func captureLog(handler *WebAuthnRestHandler) *bytes.Buffer {
+	logged := new(bytes.Buffer)
+	handler.logger = logging.NewLogger(slog.LevelDebug, logged)
+	return logged
+}
+
 // createTestHandler is a compatibility shim retained so that
 // error_writers_test.go keeps testing the helper functions without
 // duplicating the mock setup. The middle three return values are
@@ -547,9 +555,11 @@ func TestBeginRegistration_SDKError(t *testing.T) {
 	h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)
 	h.sdk.On("BeginRegistration", mock.Anything, mock.Anything).Return(nil, sdkErr)
 	h.writer.On("Error500", w, req, ErrInternal).Return()
+	logged := captureLog(h.handler)
 	h.handler.BeginRegistration(w, req)
 	h.sdk.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
+	assert.Contains(t, logged.String(), sdkErr.Error())
 }
 
 func TestBeginRegistration_RegistrationServiceError(t *testing.T) {
@@ -565,9 +575,11 @@ func TestBeginRegistration_RegistrationServiceError(t *testing.T) {
 		Return(&quicbaassdk.FIDO2BeginRegistrationResponse{SessionID: "sess", OptionsJSON: `{"publicKey":{"rp":{"id":"x"},"user":{"id":"aGFuZGxl"},"challenge":"x"}}`}, nil)
 	h.regs.On("Create", mock.Anything, mock.Anything).Return(saveErr)
 	h.writer.On("Error500", w, req, ErrInternal).Return()
+	logged := captureLog(h.handler)
 	h.handler.BeginRegistration(w, req)
 	h.regs.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
+	assert.Contains(t, logged.String(), saveErr.Error())
 }
 
 // =============================================================================

@@ -106,9 +106,11 @@ func TestWriteInvitationError_DefaultFallback(t *testing.T) {
 
 	genericErr := service.ErrTokenIssueFailed{Cause: assert.AnError}
 	mockWriter.On("Error500", w, r, ErrInternal).Once()
+	logged := captureLog(handler)
 
 	handler.writeInvitationError(w, r, genericErr)
 	mockWriter.AssertExpectations(t)
+	assert.Contains(t, logged.String(), genericErr.Error())
 }
 
 func TestWriteInvitationStatusError_Accepted(t *testing.T) {
@@ -249,9 +251,11 @@ func TestWriteRegistrationError_TenantCreationFailed(t *testing.T) {
 
 	regErr := service.ErrTenantCreationFailed{Cause: assert.AnError}
 	mockWriter.On("Error500", w, r, ErrInternal).Once()
+	logged := captureLog(handler)
 
 	handler.writeRegistrationError(w, r, regErr)
 	mockWriter.AssertExpectations(t)
+	assert.Contains(t, logged.String(), regErr.Error())
 }
 
 func TestWriteRegistrationError_UserSaveFailed(t *testing.T) {
@@ -261,9 +265,11 @@ func TestWriteRegistrationError_UserSaveFailed(t *testing.T) {
 
 	regErr := service.ErrUserSaveFailed{Cause: assert.AnError}
 	mockWriter.On("Error500", w, r, ErrInternal).Once()
+	logged := captureLog(handler)
 
 	handler.writeRegistrationError(w, r, regErr)
 	mockWriter.AssertExpectations(t)
+	assert.Contains(t, logged.String(), regErr.Error())
 }
 
 func TestWriteRegistrationError_DefaultFallback(t *testing.T) {
@@ -273,7 +279,9 @@ func TestWriteRegistrationError_DefaultFallback(t *testing.T) {
 
 	genericErr := service.ErrTokenIssueFailed{Cause: assert.AnError}
 	mockWriter.On("Error500", w, r, ErrInternal).Once()
+	logged := captureLog(handler)
 
 	handler.writeRegistrationError(w, r, genericErr)
 	mockWriter.AssertExpectations(t)
+	assert.Contains(t, logged.String(), genericErr.Error())
 }
