@@ -368,7 +368,7 @@ var recordParserFuncs = map[uint16]RecordParserFunc{
 				Iterations: r.Iterations,
 				SaltLength: uint8(len(r.Salt) / 2),
 				Salt:       r.Salt,
-				HashLength: uint8(len(r.NextHashed)),
+				HashLength: nsec3SHA1HashLength,
 				NextDomain: r.NextHashed,
 				TypeBitMap: r.TypeBitMap,
 			})
