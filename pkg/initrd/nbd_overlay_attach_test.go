@@ -69,7 +69,7 @@ func (f *fakeKernelNBD) attacher(t *testing.T) *KernelNBDAttacher {
 	}
 }
 
-var testNBDServer = netip.MustParseAddrPort("10.200.0.1:10809")
+var testNBDServer = netip.MustParseAddrPort("203.0.113.1:10809")
 
 // TestKernelNBDAttacher_HandsNegotiatedSocketToKernel proves the NBD step
 // (row #1695: plain kernel NBD inside the overlay) dials the server's overlay
@@ -186,7 +186,7 @@ func TestNBDOverlayDialer_BindsSocketToOverlayInterface(t *testing.T) {
 	if d.Control == nil {
 		t.Fatal("NBD dialer has no Control hook: the socket would follow the routing table")
 	}
-	if err := d.Control("tcp4", "10.99.0.1:10809", fakeRawConn{fd: 42}); err != nil {
+	if err := d.Control("tcp4", "198.51.100.1:10809", fakeRawConn{fd: 42}); err != nil {
 		t.Fatalf("Control: %v", err)
 	}
 	if gotFD != 42 || gotIface != "wg-nbd0" {
@@ -194,7 +194,7 @@ func TestNBDOverlayDialer_BindsSocketToOverlayInterface(t *testing.T) {
 	}
 
 	ret = bindErr
-	if err := d.Control("tcp4", "10.99.0.1:10809", fakeRawConn{fd: 42}); !errors.Is(err, bindErr) {
+	if err := d.Control("tcp4", "198.51.100.1:10809", fakeRawConn{fd: 42}); !errors.Is(err, bindErr) {
 		t.Errorf("Control error = %v, want the bind failure", err)
 	}
 }

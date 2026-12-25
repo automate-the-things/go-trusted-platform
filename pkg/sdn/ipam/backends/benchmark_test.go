@@ -93,12 +93,12 @@ func BenchmarkMemoryBackend_AllocateParallelPools(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		n := nextPool.Add(1)
 		poolID := "pool-" + strconv.Itoa(int(n))
-		// The worker index spans two octets, so 65536 workers stay valid.
+		// Each worker takes one /28 of 198.18.0.0/15, room for 8192 workers.
 		i := n - 1
 		pool := &ipam.Pool{
 			ID:   poolID,
 			Name: poolID,
-			CIDR: netip.MustParsePrefix(fmt.Sprintf("10.%d.%d.0/24", i/256, i%256)),
+			CIDR: netip.MustParsePrefix(fmt.Sprintf("198.%d.%d.%d/28", 18+i/4096, i/16%256, i%16*16)),
 		}
 		if err := backend.CreatePool(ctx, pool); err != nil {
 			b.Errorf("create pool %s: %v", poolID, err)

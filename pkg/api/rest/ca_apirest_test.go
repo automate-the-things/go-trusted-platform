@@ -257,7 +257,7 @@ func TestCAAPIRest_RenewPreservesIPAndURISANs(t *testing.T) {
 	require.NoError(t, err)
 	leaf := newCATestCert(t, &x509.Certificate{
 		Subject:     pkix.Name{CommonName: "sans.test"},
-		IPAddresses: []net.IP{net.ParseIP("10.0.0.7")},
+		IPAddresses: []net.IP{net.ParseIP("192.0.2.7")},
 		URIs:        []*url.URL{spiffe},
 	}, nil).cert
 	ca.certStore.certs[caSerial(leaf)] = leaf
@@ -271,7 +271,7 @@ func TestCAAPIRest_RenewPreservesIPAndURISANs(t *testing.T) {
 	assert.Equal(t, issuance.RenewOptions{ValidDays: 30, PreserveSANs: true}, ca.renewals[0])
 	var resp CARenewCertificateResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, []string{"10.0.0.7"}, resp.OldCertificate.IPAddresses)
+	assert.Equal(t, []string{"192.0.2.7"}, resp.OldCertificate.IPAddresses)
 	assert.Equal(t, []string{"spiffe://platform/node"}, resp.OldCertificate.URIs)
 }
 

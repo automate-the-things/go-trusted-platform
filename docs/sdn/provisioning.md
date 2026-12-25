@@ -1,6 +1,6 @@
 # Device Provisioning Flow
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The SDN side of device provisioning.
 
 ## Overview
@@ -20,7 +20,7 @@ examples use environment 4.
 | Provisioning | provisioning zone (405) | Limited | DHCP, DNS, TFTP, network boot (TCP 8080, 8081, 10809, to the boot server), ACME enrollment |
 | Admitted | the profile's admitted network | The zones of its role | Normal operation |
 | Quarantine | quarantine zone (404) | Isolated | Zone mismatch, remediation |
-| Blocked | N/A | None | Certificate expired or revoked |
+| Blocked | N/A | None | Certificate expired or revoked, a severe policy violation, or an administrator's block |
 
 ## Provisioning Flow Diagram
 
@@ -73,72 +73,54 @@ Device                             DHCP Server
 ### Step 2: ACME Enrollment
 
 ```
-Device                             ACME Server
+Device                             ACME Server (/api/v1/acme)
    │                                     │
    │──── GET /directory ────────────────>│
    │<─── Directory URLs ─────────────────│
    │                                     │
-   │──── POST /newAccount ──────────────>│
+   │──── POST /new-account ─────────────>│
    │<─── Account URL ────────────────────│
    │                                     │
-   │──── POST /newOrder ────────────────>│
-   │     (CSR with TPM attestation)      │
-   │<─── Order URL + Challenges ─────────│
+   │──── POST /new-order ───────────────>│
+   │     (permanent-identifier)          │
+   │<─── Order URL + authorizations ─────│
    │                                     │
-   │──── POST /challenge ───────────────>│
-   │     (enroll-01 response)            │
+   │──── POST /challenge/{id} ──────────>│
+   │     (enroll-01)                     │
    │<─── Challenge validated ────────────│
    │                                     │
-   │──── POST /finalize ────────────────>│
+   │──── POST /order/{id}/finalize ─────>│
+   │     (TCG-CSR-IDEVID)                │
    │<─── Certificate URL ────────────────│
    │                                     │
-   │──── GET /certificate ──────────────>│
-   │<─── IDevID Certificate ─────────────│
+   │──── POST /cert/{id} ───────────────>│
+   │<─── IDevID certificate ─────────────│
 ```
+
+How the server validates the attestation during `enroll-01` is described in
+[docs/ca/acme.md](../ca/acme.md#enroll-01-challenge-flow).
 
 ### Step 3: Enrollment Hook
 
 The ACME order-finalize hook (`NewSDNEnrollmentHookAdapter`,
 `pkg/webservice/v1/registry.go`) calls the SDN enrollment hook for TCG CSR
-enrollments only. In outline (`pkg/sdn/policy/enrollment_hook.go`):
+enrollments only. `SDNEnrollmentHook.OnEnrollmentComplete`
+(`pkg/sdn/policy/enrollment_hook.go`) then runs, holding the lock of the
+device's serial (`LockSerial`) so that no activation of the same device
+overlaps it:
 
-```go
-func (h *SDNEnrollmentHook) OnEnrollmentComplete(event *EnrollmentEvent) error {
-    // Serialize against activation of the same serial
-    unlock := h.LockSerial(event.ProductSerial)
-    defer unlock()
-
-    // 1. Find the device profile: by serial, then by the MAC behind the
-    //    client IP (ARP)
-    profile, err := h.findProfileBySerial(event.ProductSerial)
-    if profile == nil {
-        profile, err = h.findProfileByMAC(h.macExtractor(event.ClientIP))
-    }
-
-    // 2. Get port ID from MAC. A miss is not an error: the device enrolled
-    //    before attaching to the fabric (e.g. over the management LAN).
-    macAddr := h.macExtractor(event.ClientIP)
-    portID, ok := h.GetPortByMAC(macAddr)
-    if !ok {
-        // Record the pending activation with the MAC and defer the
-        // transition; activation resolves the port once it exists.
-        h.pendingActivations.Store(event.ProductSerial, &PendingActivation{
-            MAC: macAddr, Profile: profile, Certificate: event.Certificate,
-        })
-        return nil
-    }
-
-    // 3. Transition to Enrolled state (known port only)
-    err = h.policyEngine.SetPortState(portID, PortStateEnrolled)
-
-    // 4. Store pending activation (the MAC lets a deferred port be
-    //    resolved at activation)
-    h.pendingActivations.Store(event.ProductSerial, &PendingActivation{
-        PortID: portID, MAC: macAddr, Profile: profile, Certificate: event.Certificate,
-    })
-    return nil
-}
-```
+1. **Find the profile.** A profile verified against the device's endorsement
+   key is used as is, and one that cannot be loaded is an error. Otherwise the
+   profile is looked up by product serial, then by MAC address. No profile is
+   an error.
+2. **Find the MAC address**: the one the verified profile names, else the ARP
+   entry of the client IP. No MAC address is an error.
+3. **Find the port** by that MAC address (`GetPortByMAC`). A miss is not an
+   error: a device can enroll before it attaches to the fabric. The pending
+   activation is stored with the MAC address alone, and activation resolves the
+   port once it exists.
+4. **Move a known port to Enrolled** (`SetPortState`) and store the pending
+   activation with the port, MAC address, profile and certificate.
 
 ### Step 4: Profile Retrieval
 
@@ -172,8 +154,7 @@ Device                             Platform Server
    │     - Look up pending activation    │
    │     - Build admitted policy         │
    │     - Apply policy to port          │
-   │     - Set VLAN via OVSDB            │
-   │     - Install admitted flows        │
+   │       (VLAN and flows)              │
    │                                     │
    │<─── 200 OK ─────────────────────────│
    │     {                               │
@@ -237,10 +218,10 @@ Retrieves device profile using mTLS with IDevID.
   },
   "acls": [
     {
-      "name": "allow-internal",
+      "name": "acl-0",
       "priority": 100,
-      "match": {"dst_network": "198.18.0.0/15"},
-      "action": "permit"
+      "match": {"protocol": "tcp", "dst_ip": "198.18.0.0/15", "dst_port": "443"},
+      "action": "allow"
     }
   ],
   "rateLimit": {
@@ -251,7 +232,9 @@ Retrieves device profile using mTLS with IDevID.
 ```
 
 `staticIP`, `gateway`, `dns`, `provisioningNetwork`, `acls` and `rateLimit`
-are omitted when empty.
+are omitted when empty. The `match` keys are `protocol`, `src_ip`, `dst_ip`,
+`src_port` and `dst_port`; a key the profile does not set, and the protocol
+`any`, are left out.
 
 **Errors:**
 | Code | Description |
@@ -293,19 +276,23 @@ Signals device is ready for the admitted network transition.
    recorded on the plan (`ExpectQuarantine`) — the sequence continues,
    but the physical port is not opened. Any precheck failure returns
    without changing anything anywhere
-3. Validate the physical switch move (when configured) with no side
-   effects: switch mapping, a provisioning network present with a VLAN
-   distinct from the admitted VLAN (the one fail-closed revert target),
-   and a resolvable switch manager. A profile without a provisioning
-   network — or one whose provisioning and admitted VLANs are equal —
-   refuses the activation outright before anything is committed; equal
-   VLANs are also rejected (400) when the profile is created or updated,
-   on every transport. Skipped for a quarantine plan
+3. Validate the physical switch move with no side effects. The move applies
+   only when the request context names the device's switch and switch port; no
+   server component sets them, so the move is skipped and steps 3 and 5 change
+   nothing. When it applies, the checks are: a configured switch service, a
+   provisioning network present with a VLAN distinct from the admitted VLAN
+   (the one fail-closed revert target), and a resolvable switch manager. A
+   profile without a provisioning network — or one whose provisioning and
+   admitted VLANs are equal — refuses the activation outright before
+   anything is committed; equal VLANs are also rejected (400) when the
+   profile is created or updated, on every transport. Skipped for a
+   quarantine plan
 4. `ActivateDevice(plan)`: atomically consume the plan's reserved
    pending-activation version — a version replaced since the precheck is
    refused (`ErrPendingActivationSuperseded`) with nothing applied and
    the switch never touched — then apply the plan's policy and
-   transition the port to Authorized. The plan fixes the policy, so the
+   transition the port to Authorized, or to Quarantined for a plan with a
+   zone mismatch. The plan fixes the policy, so the
    outcome never diverges from what the precheck reported. The physical
    port has not been opened yet: a slow or failed policy application
    admits no traffic
@@ -316,7 +303,8 @@ Signals device is ready for the admitted network transition.
    **provisioning VLAN** followed by a read-back verification: only a
    read-back showing the provisioning VLAN confirms the port closed
    (500, SDN authorized, physical port closed, pending activation
-   reinstated — the device retries activation without re-enrolling);
+   reinstated by `ReinstateActivation` — the device retries activation
+   without re-enrolling);
    anything else is reported as "physical port state INDETERMINATE —
    operator action required"
 6. A still-unregistered port returns 404 and retains the pending
@@ -327,17 +315,18 @@ Signals device is ready for the admitted network transition.
 |------|-------------|
 | 400 | No device serial in the request context |
 | 401 | Invalid or missing client certificate |
+| 403 | The certificate carries no tenant OU (`policy.ErrMissingTenantID`); nothing was changed |
 | 404 | No pending activation for device (including a device already activated: a successful activation consumes it) |
 | 404 | No port registered for the device MAC (not yet attached to the fabric — retry after attaching; the pending activation is retained) |
 | 500 | Activation is not configured on this server (no SDN enrollment) |
 | 500 | Failed to apply network policy |
 | 500 | Pending activation superseded by a concurrent re-enrollment — nothing was applied, the switch was never touched; a retry prechecks the current record |
-| 500 | Physical switch commit failed after SDN activation — SDN side authorized, physical port verified closed on the provisioning VLAN, pending activation reinstated (retry activation, no re-enrollment needed) |
+| 500 | Physical switch VLAN transition failed after SDN activation (`ErrSwitchVLANTransitionFailed`) — SDN side authorized, physical port verified closed on the provisioning VLAN, pending activation reinstated (retry activation, no re-enrollment needed) |
 | 500 | Certificate carries an unreadable network zone extension — invalid policy input is refused outright, never mapped to the trusted policy |
-| 500 | Physical switch VLAN transition failed (port reverted; read-back confirmed it closed) |
-| 500 | Physical port state INDETERMINATE — the revert or read-back could not confirm the port closed; operator action required |
+| 500 | The physical switch move applies but the profile has no provisioning VLAN, or it equals the admitted VLAN — refused, nothing committed |
+| 500 | Physical port state INDETERMINATE (`ErrSwitchPortIndeterminate`) — the revert or read-back could not confirm the port closed; operator action required |
 | 500 | Zone mismatch requires quarantine but the profile declares no quarantine or provisioning VLAN, or its quarantine VLAN equals the admitted VLAN — activation refused, nothing committed |
-| 500 | Zone mismatch requires quarantine but the engine has no zone flow manager to enforce it — hard failure, physical port reverted |
+| 500 | Zone mismatch requires quarantine but the engine has no zone flow manager to enforce it — refused, nothing committed |
 | 500 | Quarantine policy applied but the port state could not be marked quarantined — state INDETERMINATE, pending activation retained, operator action required |
 
 `status` is the outcome actually applied (`activated` or `quarantined`) and
@@ -362,7 +351,7 @@ const (
 ### State Machine
 
 The provisioning path (`pkg/sdn/policy/state.go`; the 802.1X states are in
-[802.1x.md](802.1x.md)):
+[802.1X port authentication in the policy engine](engineering.md#8021x-port-authentication-in-the-policy-engine)):
 
 ```
                  device_connect
@@ -386,8 +375,8 @@ Unconnected ──────────────────────�
                                            Blocked ──> Unconnected / Provisioning (admin)
 ```
 
-An expired or revoked certificate moves an Authorized port straight to
-Blocked. Any state can move to Blocked.
+`OnCertificateExpired` and `OnCertificateRevoked` move an Authorized port
+straight to Blocked.
 
 ## Provisioning Network Flows
 
@@ -439,7 +428,7 @@ on their own.
 3. **No Unauthenticated Access** - All device data requires certificate auth
 4. **Server-Side Transition** - Client cannot force VLAN change
 5. **Attestation Required** - IDevID only issued after TPM attestation
-6. **MAC Binding** - the pending activation records the device MAC seen at enrollment
+6. **MAC Binding** - the pending activation records the MAC address the verified profile names, else the ARP entry of the client IP at enrollment
 
 ## Error Recovery
 
@@ -452,10 +441,12 @@ If enrollment fails, device remains in provisioning VLAN:
 
 ### Activation Failure
 
-If activation fails:
-1. Device remains in enrolled state
-2. Can retry activation
-3. Server rolls back partial policy application
+- A failed precheck changes nothing: the port stays Enrolled and the pending
+  activation is kept.
+- When applying the policy fails, the policy is cleared from the port, the
+  port is left Unauthorized and the pending activation is restored.
+
+In both cases the device retries activation without enrolling again.
 
 ### Network Transition Failure
 

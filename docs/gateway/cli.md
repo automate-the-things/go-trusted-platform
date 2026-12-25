@@ -1,16 +1,15 @@
 # Edge Gateway — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl sdn gateway` (incl. `lb`, `nat64`, `perf`), `platformctl sdn ipam`, `platformctl proxy`, `gatewayd` · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: `platformctl sdn gateway` (incl. `lb`, `nat64`, `perf`), `platformctl sdn ipam`, `platformctl proxy`, `gatewayd` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ---
 
 ## 1. Where the gateway CLI actually lives
 
-**There is no `platformctl gateway` command group.** `pkg/cli/commands/root.go`
-registers 50 top-level commands and `gateway` is not one of them
-([`docs/daemon/cli.md`](../daemon/cli.md) §3). The gateway
-verbs are subgroups of `sdn`:
+**There is no `platformctl gateway` command group.** The gateway verbs are
+subgroups of `sdn`. The full list of top-level commands is in the
+[`platformctl` reference](../daemon/cli.md).
 
 | Path | Covers |
 |---|---|
@@ -25,52 +24,73 @@ verbs are subgroups of `sdn`:
 (`pkg/cli/commands/sdn/gateway.go`). There is no `platformctl sdn lb` and no
 `platformctl sdn perf`.
 
-`gatewayd` itself is the daemon binary (`cmd/gatewayd/main.go`), not an
-administrative CLI: its `main` calls `commands.Execute()` and it is run as a
-service, configured by file. `gatewayd serve` takes only the global persistent
-flags (`pkg/sdn/gateway/commands/root.go`): `--config` (default
-`/etc/gatewayd/config.yaml`), `--config-dir` (default `/etc/gatewayd`),
-`--data-dir` (default `/var/lib/gatewayd`), `--debug`/`-d`, `--log-format`
-(default `json`) and `--log-level` (default `info`). Every listener address and
-the BGP speaker come from the config file.
-The `--listen`, `--api-port`, `--grpc-port`, `--bgp-asn` and `--bgp-router-id`
-flags it once had configured nothing and are gone (#93).
+### `gatewayd`
 
-`gatewayd service run <process>` is the child half of the supervised process
-model (`process:` in [`user.md`](user.md), #557). `gatewayd serve` starts it;
-an operator does not. It takes `--ipc-socket`, `--socket-group`,
-`--supervisor-uid`, `--uid` and `--gid` from the supervisor, plus the global
-flags the supervisor resolved: `--config`, `--data-dir`, `--log-format` and
-`--debug` (a flag the supervisor left unset is left unset). Without
-`--data-dir` the proxy child would open the default pin store rather than the
-supervisor's and trust every `tofu` peer afresh. It drops to the process's privilege class before it reads the
-configuration, so it exits with an error if that file is unreadable by the
-service account, or if the process hosts no enabled service.
+`gatewayd` is the daemon binary (`cmd/gatewayd`), not an administrative CLI. It
+runs as a service and its configuration file sets every listener address and the
+BGP speaker.
+
+| Command | Purpose |
+|---|---|
+| `gatewayd serve` | Run the gateway services and supervise their processes |
+| `gatewayd service run <process>` | Run one process of the process model; `gatewayd serve` starts it, an operator does not |
+| `gatewayd version` | Print the version |
+
+Flags of every `gatewayd` command. None is required:
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--config` | | string | | Configuration file. Without it, `config.yaml` is searched in `/etc/gatewayd`, `$HOME/.gatewayd` and the working directory |
+| `--config-dir` | | string | `/etc/gatewayd` | Configuration directory |
+| `--data-dir` | | string | `/var/lib/gatewayd` | Data directory |
+| `--debug` | `-d` | bool | `false` | Debug logging |
+| `--log-format` | | string | `json` | Log format |
+| `--log-level` | | string | `info` | Log level |
+
+`gatewayd service run <process>` takes one argument, a process name:
+`datapath`, `hostfw`, `wireguard`, `routing`, `proxy`, `edge`, `dhcp`, `pxe` or
+`vpn`. The supervisor passes these flags, and also the `--config`, `--data-dir`,
+`--log-format` and `--debug` flags it was started with:
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--ipc-socket` | string | | Unix socket the process serves its control API on |
+| `--socket-group` | int | `-1` | Group ID that owns the socket |
+| `--supervisor-uid` | uint32 | `0` | User ID of the supervisor |
+| `--uid` | uint32 | `0` | User ID an unprivileged process drops to |
+| `--gid` | uint32 | `0` | Group ID an unprivileged process drops to |
+
+The process exits with an error if it cannot read the configuration file or if it
+hosts no enabled service. Every process except `wireguard` reads the file after it
+has dropped its privileges, so the service account must be able to read it.
 
 `gatewayd` is also a multi-call binary
-([`supervisor.md`](supervisor.md) §"(a) The multi-call binary"): run through
-a link named `gatewayd-<process>`, it is `gatewayd service run <process>`
-followed by the arguments it was given, so `ps` shows the process's own name.
-`<process>` must be a process of the class table (`datapath`, `wireguard`,
-`routing`, `proxy`, `provisioning`, `vpn`); any other `gatewayd-<name>` exits
-with an error before it reads any configuration. A binary of any other name
-parses its arguments as `gatewayd`.
+([`supervisor.md`](supervisor.md#a-the-multi-call-binary)). Run through a link
+named `gatewayd-<process>`, it is `gatewayd service run <process>` followed by the
+arguments it was given. A `gatewayd-<name>` that names no process exits with an
+error before it reads any configuration.
+
+```bash
+gatewayd serve --config /etc/gatewayd/config.yaml
+gatewayd version
+```
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:135-156`), precedence
-**flag > environment > config file > default**:
+Persistent flags of `platformctl`, with the precedence **flag > environment >
+config file > default**. Exit codes are in the
+[`platformctl` reference](../daemon/cli.md#1-exit-codes-and-output).
 
-| Flag | Short | Default | Environment |
-|---|---|---|---|
-| `--config` | `-c` | platform default | `PLATFORMCTL_CONFIG` |
-| `--context` | | current-context | `PLATFORMCTL_CONTEXT` |
-| `--transport` | | from context | `PLATFORMCTL_TRANSPORT` (`unix`, `grpc`, `rest`, `quic`, `mcp`, `embedded`) |
-| `--server` | | from context | `PLATFORMCTL_SERVER` |
-| `--server-name` | | | `PLATFORMCTL_SERVER_NAME` |
-| `--output` | `-o` | `table` | `PLATFORMCTL_OUTPUT` |
-| `--verbose` | `-v` | `false` | |
-| `--no-color` | | `false` | `NO_COLOR` |
+| Flag | Short | Type | Default | Environment |
+|---|---|---|---|---|
+| `--config` | `-c` | string | platform default | `PLATFORMCTL_CONFIG` |
+| `--context` | | string | current-context | `PLATFORMCTL_CONTEXT` |
+| `--transport` | | string | from context | `PLATFORMCTL_TRANSPORT` (`unix`, `grpc`, `rest`, `quic`, `mcp`, `embedded`) |
+| `--server` | | string | from context | `PLATFORMCTL_SERVER` |
+| `--server-name` | | string | | `PLATFORMCTL_SERVER_NAME` |
+| `--output` | `-o` | string | `table` | `PLATFORMCTL_OUTPUT` |
+| `--verbose` | `-v` | bool | `false` | |
+| `--no-color` | | bool | `false` | `NO_COLOR` |
 
 ---
 
@@ -105,8 +125,9 @@ its service sections, not with this verb — see
 [BGP CLI](../bgp/cli.md).
 
 **`gateway snapshot`** prints what a gateway's services actually programmed.
-`--gateway-id <id>` reads the report the control plane holds for that gateway;
-without it, the node's own gateway answers. `--all` lists every gateway that
+`--gateway-id <id>` (string, empty by default) reads the report the control plane
+holds for that gateway;
+without it, the node's own gateway answers. `--all` (bool, default `false`) lists every gateway that
 has reported. `--output json|yaml` emits the document instead of the rendered
 sections. Sections a gateway does not run are not printed — an absent Tunnels
 section means the service is not running, not that it runs with no tunnels. When
@@ -147,15 +168,19 @@ Pools first, then allocations from them.
 |---|---|
 | `list` | `--zone` (filter; empty returns all pools) |
 | `get` | `--id` (required) |
-| `create` | `--id` (optional, generated if omitted), `--name` (required), `--cidr` (required, **immutable**), `--gateway`, `--zone`, `--description`, `--lease-seconds` (default lease; `0` never expires) |
+| `create` | `--id` (optional, generated if omitted), `--name` (required), `--cidr` (required, **immutable**), `--gateway`, `--zone`, `--description`, `--lease-seconds` (`0`, the default, never expires), `--reserved`, `--range-start`, `--range-end` |
 | `update` | `--id` (required), `--name`, `--gateway`, `--zone`, `--description`, `--lease-seconds`, `--reserved`, `--range-start`, `--range-end` |
 | `delete` | `--id` (required) |
 
 **`update` changes only the flags you pass.** It reads the pool first and
-sends the current zone and description, and leaves the lease and inactivity
-timeout alone, for every flag it was not given. Pass a flag empty
-(`--zone ""`) or zero (`--lease-seconds 0`) to clear it. The window flags are
-the exception: passing any of them replaces the whole window.
+keeps the value of every flag it was not given. Pass `--zone ""`,
+`--description ""` or `--lease-seconds 0` to clear that value. The window flags
+are the exception: passing any of them replaces the whole window.
+
+Types: `--lease-seconds` is an int64 and `--reserved` is a list of CIDR prefixes,
+repeated or comma-separated. Every other pool flag is a string, empty by default.
+`--range-start` and `--range-end` bound the dynamic allocation window, and
+`--reserved` names prefixes that are never allocated.
 
 **`--cidr` is immutable.** `update` has no `--cidr` flag, deliberately: changing
 a pool's range under live allocations would orphan them. A pool with the wrong
@@ -163,8 +188,8 @@ CIDR is replaced, not edited.
 
 `--zone` names an underlay zone such as `control-plane` or `provisioning`
 ([`../architecture/reference-network.md`](../architecture/reference-network.md)). It
-must be a zone that exists — the SDN configuration rejects a pool declared in an
-undeclared zone (`ErrPoolZoneUndeclared`).
+must be a zone that exists. The SDN configuration file is refused when it
+declares a pool in an undeclared zone (`ErrPoolZoneUndeclared`).
 
 ### `ipam` allocations
 
@@ -172,7 +197,9 @@ undeclared zone (`ErrPoolZoneUndeclared`).
 |---|---|
 | `allocate` | `--pool-id` (required), `--device-id` (required), `--hostname` (optional) |
 | `release` | `--ip` (required) |
-| `allocations` | `--pool-id` (filter) |
+| `allocations` | `--pool-id` (filter; empty returns all allocations) |
+
+All of these flags are strings, empty by default.
 
 `--device-id` is required on allocate: an address is allocated **to a device**,
 not to nothing. That is what makes the allocation table joinable against the
@@ -255,10 +282,10 @@ There are no mutating verbs: the translator is configured declaratively in
 the `nat64:` section and reconciled, so anything set here would be undone on
 the next reconcile.
 
-Against a production `platformd` today this command fails with "nat64
-translator not configured", even while the `nat64:` section is running. The
-translator lives in `gatewayd`, and the control-plane path to it is planned
-([api.md §5a](api.md#5a-nat64-translator)).
+`platformd` reads the translator from `gatewayd` over the socket that
+`gateway.datapath-socket` names in its SDN configuration. Without that key the
+command fails with "nat64 translator not configured", and the `lb` verbs fail
+with "load balancer not configured".
 
 ---
 
@@ -266,15 +293,23 @@ translator lives in `gatewayd`, and the control-plane path to it is planned
 
 Datapath performance verification against a live OVS bridge.
 
-| Verb | Purpose | Flags |
-|---|---|---|
-| `perf flows` | Measure flow-programming throughput | `--count` (default 1000, range 1-100000), `--batch` (install all flows behind a single barrier), `--bridge` (default: the daemon's default bridge) |
-| `perf datapath` | Read live datapath counters | `--bridge` |
-| `perf conntrack` | Summarise the connection-tracking table | `--zone` (0-65535; omit for every zone) |
+| Verb | Purpose |
+|---|---|
+| `perf flows` | Measure flow-programming throughput |
+| `perf datapath` | Read live datapath counters |
+| `perf conntrack` | Summarise the connection-tracking table |
+
+| Verb | Flag | Type | Default | Meaning |
+|---|---|---|---|---|
+| `perf flows` | `--count` | uint32 | `1000` | Flows to install, 1-100000 |
+| `perf flows` | `--batch` | bool | `false` | Install all flows behind a single barrier |
+| `perf flows` | `--bridge` | string | | Target bridge; empty means the daemon's default bridge |
+| `perf datapath` | `--bridge` | string | | Bridge to inspect; empty means the daemon's default bridge |
+| `perf conntrack` | `--zone` | int32 | every zone | Conntrack zone, 0-65535 |
 
 **`perf flows` mutates the bridge** and needs `sdn:write`. It installs `--count`
 ephemeral drop flows into the dedicated perf table 250 under cookie
-`0xF1BE00FF00000000` (`pkg/sdn/gateway/services/perf/service.go`), times the
+`0xF1BE00FF00000000` (`FlowTable` and `FlowCookie`), times the
 install, then removes them with one cookie-scoped delete. Table 250 is above
 every pipeline table, so the measurement flows never match production traffic.
 
@@ -308,6 +343,40 @@ Reverse-proxy configuration management. This group **is** top-level.
 | `proxy route add\|get <id>\|update\|delete <id>\|list` | Route operations |
 | `proxy pool add\|get <id>\|update\|delete <id>\|list` | Backend pool operations |
 
+`get` and `delete` take the identifier as an argument. `add` and `update` take
+flags. `status`, `reload`, `zone-matrix` and `list` take neither.
+
+**`proxy pool add` and `proxy pool update`**:
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--id` | string | | Pool identifier (required) |
+| `--backend` | list | | Backend URL, with an optional weight as `URL=WEIGHT`; repeatable (required) |
+| `--balancer` | string | | Balancer name; empty means round-robin |
+| `--trust-class` | string | | What backend TLS is verified against: `platform` or `bmc` |
+| `--mtls-client-cert` | bool | `false` | Present a client certificate to the backends |
+| `--max-idle-conns-per-host` | int | `0` | Maximum idle connections for each backend host |
+| `--idle-conn-timeout` | duration | `0` | Idle connection timeout, for example `90s` |
+
+**`proxy route add` and `proxy route update`**:
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--id` | string | | Route identifier (required) |
+| `--pool` | string | | Backend pool identifier (required) |
+| `--auth-mode` | string | | `public`, `mtls`, `token` or `mtls-or-token` (required) |
+| `--host` | list | | Exact host to match; repeatable; empty matches any host |
+| `--path-prefix` | string | `/` | Path prefix to match; must start with `/` |
+| `--require-idevid` | bool | `false` | Require a client certificate backed by an IDevID |
+| `--allowed-zone` | list | | SDN zone that may reach this route; repeatable |
+| `--backend-zone` | string | | SDN zone of the backend pool |
+| `--require-attestation` | bool | `false` | Require fresh workload attestation |
+| `--attestation-max-age` | duration | `0` | Maximum accepted attestation age, for example `5m` |
+| `--required-scope` | list | | Token scope the caller needs; repeatable |
+| `--opa-policy` | string | | OPA policy evaluated for this route |
+| `--strip-prefix` | bool | `false` | Remove the matched path prefix before forwarding |
+| `--preserve-host` | bool | `false` | Keep the inbound `Host` header |
+
 **`proxy reload` bumps a version; it does not re-read a file.** The proxy
 configuration lives in a versioned store, and the reload verb is how consumers
 are told a new version exists.
@@ -318,8 +387,10 @@ when a route is reachable or unreachable in a way the route definition does not
 explain.
 
 ```bash
-platformctl proxy pool add   # backend pool first
-platformctl proxy route add  # then the route that references it
+platformctl proxy pool add --id web --backend https://web.example.internal:8443=2 \
+    --trust-class platform
+platformctl proxy route add --id web --host app.example.com --pool web --auth-mode mtls
+platformctl proxy route get web
 platformctl proxy reload
 platformctl proxy zone-matrix
 ```
@@ -343,12 +414,3 @@ to work:
 - A backend URL that is not http or https (`ErrInvalidBackendScheme`).
 - A pool with no backends (`ErrNoBackends`).
 - A zone extractor without a matrix, or vice versa (`ErrZoneConfigIncomplete`).
-
----
-
-## 8. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a
-`CommandDefinition` in the integration parity suite. **No `CommandDefinition`
-type exists in this repository** (grepped 2026-08-18), so the requirement is
-unmet repo-wide. Raised as an owner question in the migration report.
