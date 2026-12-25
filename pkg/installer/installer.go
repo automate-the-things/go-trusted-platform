@@ -959,9 +959,15 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 // package: the part after "linux-" (linux-lts -> lts, linux-rpi -> rpi),
 // which names /boot/vmlinuz-<flavor>. The default package is linux-lts.
 func (i *installer) kernelFlavor() string {
+	return kernelFlavorOf(i.config)
+}
+
+// kernelFlavorOf is kernelFlavor for a configuration without an installer; the
+// UKI rebuild after a kernel upgrade uses it too.
+func kernelFlavorOf(config *Config) string {
 	pkg := ""
-	if i.config != nil && i.config.OS != nil {
-		pkg = i.config.OS.KernelPackage
+	if config != nil && config.OS != nil {
+		pkg = config.OS.KernelPackage
 	}
 	if pkg == "" {
 		pkg = defaultKernelPackage

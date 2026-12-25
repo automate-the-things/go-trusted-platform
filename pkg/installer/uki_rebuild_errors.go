@@ -19,12 +19,13 @@ import "fmt"
 // requested kernel version under the boot directory.
 type ErrKernelImageNotFound struct {
 	Kver    string
+	Flavor  string // of os.kernel-package: linux-rpi -> rpi
 	BootDir string
 }
 
 func (e *ErrKernelImageNotFound) Error() string {
-	return fmt.Sprintf("uki-rebuild: kernel image for %q not found under %s (looked for vmlinuz-%s / vmlinuz-lts / vmlinuz-fips)",
-		e.Kver, e.BootDir, e.Kver)
+	return fmt.Sprintf("uki-rebuild: kernel image for %q not found under %s (looked for vmlinuz-%s / vmlinuz-%s of os.kernel-package / vmlinuz-fips in FIPS mode)",
+		e.Kver, e.BootDir, e.Kver, e.Flavor)
 }
 
 // ErrKernelCmdlineUnavailable is returned when the persisted kernel command line
