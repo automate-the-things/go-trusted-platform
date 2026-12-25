@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"testing/iotest"
@@ -126,6 +127,15 @@ func TestImportBundle_ReaderFailureEndsStream(t *testing.T) {
 
 	require.ErrorIs(t, err, readErr)
 	assert.ErrorIs(t, client.ctx.Err(), context.Canceled)
+}
+
+func TestImportBundle_WrappedEOFIsAReaderFailure(t *testing.T) {
+	readErr := fmt.Errorf("source closed early: %w", io.EOF)
+	client := NewClientFromGRPC(&streamClient{upload: &uploadStream{}})
+
+	_, err := client.ImportBundle(context.Background(), iotest.ErrReader(readErr))
+
+	require.ErrorIs(t, err, readErr, "a part of the archive is not imported as the whole")
 }
 
 func TestExportBundle_WriterFailureEndsStream(t *testing.T) {

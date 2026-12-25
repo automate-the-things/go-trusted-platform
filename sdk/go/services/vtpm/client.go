@@ -190,7 +190,7 @@ func (c *Client) ImportBundle(ctx context.Context, reader io.Reader) (*platformv
 				return nil, &ErrImportBundleFailed{Cause: err}
 			}
 		}
-		if errors.Is(readErr, io.EOF) {
+		if readErr == io.EOF { // io.Reader's end; a wrapped io.EOF is a failure
 			break
 		}
 		if readErr != nil {
