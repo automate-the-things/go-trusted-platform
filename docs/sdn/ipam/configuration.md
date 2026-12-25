@@ -116,14 +116,17 @@ backend.
 | Backend | Persistence | Consistency | Use |
 |---------|-------------|-------------|-----|
 | `memory` (default) | none | strong, single instance | development, tests |
-| `quicbaas` | Raft log and snapshots (via the quicbaas SDK) | each write replicated; allocation has no compare-and-swap, so concurrent allocators race and the last writer wins ([README](README.md#quicbaas-backend)) | production |
+| `quicbaas` | Raft log and snapshots (via the quicbaas SDK) | each write replicated; allocation has no compare-and-swap, so two backend instances on one store race and the last writer wins ([README](README.md#quicbaas-backend)) | production |
 
 `quicbaas` needs the top-level `quicbaas:` client (`sdn.ErrIPAMBackendUnconfigured`
 otherwise). Any other name is `sdn.ErrIPAMBackendUnknown`. Both backends apply the same window
 rules and hand out the lowest free address of the window.
 
-`quicbaas` writes with no condition, so two allocators racing on one pool can
-both get the same address. A failed pool write returns `ErrPoolOperationFailed`.
+One `quicbaas` backend instance runs its pool and allocation writes one at a
+time. The store has no conditional write, so two instances racing on one pool can
+both get the same address. A failed pool write returns `ErrPoolOperationFailed`,
+except in `ExpireInactive`: its allocations are already stored as expired, so it
+returns them and logs a warning.
 See [architecture.md](architecture.md#quicbaas-concurrency).
 
 ## Pool Size
