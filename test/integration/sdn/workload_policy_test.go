@@ -39,10 +39,10 @@ import (
 )
 
 const (
-	wpSubnet  = "10.232.1.0/24"
-	wpIPA     = "10.232.1.5"
-	wpIPB     = "10.232.1.6"
-	wpSpoofIP = "10.232.1.66"
+	wpSubnet  = "198.18.60.0/24"
+	wpIPA     = "198.18.60.5"
+	wpIPB     = "198.18.60.6"
+	wpSpoofIP = "198.18.60.66"
 	wpSpoof   = "02:00:5e:00:00:66"
 
 	wpPort      = 9443
