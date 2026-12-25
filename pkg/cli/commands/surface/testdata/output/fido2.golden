@@ -1,0 +1,50 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/fido2.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print sdk/go/services/fido2.AuthenticateResponse
+print sdk/go/services/fido2.InfoResponse
+print sdk/go/services/fido2.ListDevicesResponse
+print sdk/go/services/fido2.RegisterResponse
+print sdk/go/services/fido2.WaitDeviceResponse
+
+result sdk/go/services/fido2.AuthenticateResponse: sdk/go/services/fido2.AuthenticateResponse
+result sdk/go/services/fido2.InfoResponse: sdk/go/services/fido2.InfoResponse
+result sdk/go/services/fido2.ListDevicesResponse: sdk/go/services/fido2.ListDevicesResponse
+result sdk/go/services/fido2.RegisterResponse: sdk/go/services/fido2.RegisterResponse
+result sdk/go/services/fido2.WaitDeviceResponse: sdk/go/services/fido2.WaitDeviceResponse
+
+type sdk/go/services/fido2.AuthenticateResponse
+  authenticated bool
+  counter number omitempty
+
+type sdk/go/services/fido2.Device
+  id string
+  path string omitempty
+  manufacturer string omitempty
+  product string omitempty
+  product_id number omitempty
+  vendor_id number omitempty
+
+type sdk/go/services/fido2.Info
+  device sdk/go/services/fido2.Device
+  aaguid string omitempty
+  firmware_version string omitempty
+  extensions array of string omitempty
+  options object of bool omitempty
+  max_msg_size number omitempty
+
+type sdk/go/services/fido2.InfoResponse
+  info sdk/go/services/fido2.Info
+
+type sdk/go/services/fido2.ListDevicesResponse
+  devices array of sdk/go/services/fido2.Device omitempty
+
+type sdk/go/services/fido2.RegisterResponse
+  credential_id string omitempty
+  aaguid string omitempty
+  public_key_pem string omitempty
+
+type sdk/go/services/fido2.WaitDeviceResponse
+  device sdk/go/services/fido2.Device

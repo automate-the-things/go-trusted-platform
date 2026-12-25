@@ -70,6 +70,7 @@ DELETE /api/v1/sdn/bridges/{name}/ports/{port}/auth
 DELETE /api/v1/sdn/flows
 DELETE /api/v1/sdn/gateway/ipam/allocations/{ip}
 DELETE /api/v1/sdn/gateway/ipam/pools/{id}
+DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}
 DELETE /api/v1/sdn/policies/{id}
 DELETE /api/v1/sdn/vlans/{vlan_id}
 DELETE /api/v1/sdn/zones/{name}
@@ -291,6 +292,12 @@ GET /api/v1/sdn/flows
 GET /api/v1/sdn/gateway/ipam/allocations
 GET /api/v1/sdn/gateway/ipam/pools
 GET /api/v1/sdn/gateway/ipam/pools/{id}
+GET /api/v1/sdn/gateway/lb/status
+GET /api/v1/sdn/gateway/lb/vips
+GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}
+GET /api/v1/sdn/gateway/nat64/status
+GET /api/v1/sdn/gateway/perf/conntrack
+GET /api/v1/sdn/gateway/perf/datapath
 GET /api/v1/sdn/policies
 GET /api/v1/sdn/policies/{id}
 GET /api/v1/sdn/vlans
@@ -489,6 +496,7 @@ POST /api/v1/kms/keys/import
 POST /api/v1/kms/keys/{name}/revoke
 POST /api/v1/kms/keys/{name}/rotate
 POST /api/v1/kms/random
+POST /api/v1/kms/rewrap
 POST /api/v1/kms/secrets
 POST /api/v1/kms/secrets/{name}/rollback
 POST /api/v1/kms/secrets/{name}/rotate
@@ -542,6 +550,7 @@ POST /api/v1/sdn/bridges/{name}/ports/{port}/auth
 POST /api/v1/sdn/flows
 POST /api/v1/sdn/gateway/ipam/allocations
 POST /api/v1/sdn/gateway/ipam/pools
+POST /api/v1/sdn/gateway/lb/vips
 POST /api/v1/sdn/policies
 POST /api/v1/sdn/policies/create
 POST /api/v1/sdn/vlans
@@ -620,6 +629,7 @@ PUT /api/v1/proxy/routes/{id}
 PUT /api/v1/pxe/devices/{id}/state
 PUT /api/v1/sdn/bridges/{name}/ports/{port}/state
 PUT /api/v1/sdn/gateway/ipam/pools/{id}
+PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends
 PUT /api/v1/sdn/zones/{name}
 PUT /api/v1/tenants/{id}
 PUT /api/v1/tenants/{id}/quotas

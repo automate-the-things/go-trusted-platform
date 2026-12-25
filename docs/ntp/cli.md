@@ -1,10 +1,8 @@
 # Time Synchronization — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl ntp` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl ntp` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
-
-Every verb and flag below was read out of `pkg/cli/commands/ntp/` on 2026-08-18.
 
 ---
 
@@ -20,23 +18,23 @@ platformctl ntp step        Force an immediate clock correction (operator recove
 Three verbs. **None takes a positional argument, and none defines a local
 flag.** Everything is driven by the `platformctl` persistent flags.
 
-The group is registered on the `platformctl` root
-(`pkg/cli/commands/root.go:198`).
+The group is `ntp.NTPCmd` in `pkg/cli/commands/ntp/ntp.go`, registered on the
+`platformctl` root in `pkg/cli/commands/root.go`.
 
 ### Global flags
 
 Precedence is **flag > environment > config file > built-in default**.
 
-| Flag | Short | Default | Environment | Meaning |
-|---|---|---|---|---|
-| `--config` | `-c` | platform default config path | `PLATFORMCTL_CONFIG` | Config file |
-| `--context` | | current-context | `PLATFORMCTL_CONTEXT` | Named context to use |
-| `--transport` | | from context | `PLATFORMCTL_TRANSPORT` | `unix`, `grpc`, `rest`, `quic`, `mcp`, `embedded` |
-| `--server` | | from context | `PLATFORMCTL_SERVER` | Server address; implies a remote context |
-| `--server-name` | | | `PLATFORMCTL_SERVER_NAME` | TLS SNI / certificate verification hostname |
-| `--output` | `-o` | `table` | `PLATFORMCTL_OUTPUT` | `table`, `json`, `yaml` |
-| `--verbose` | `-v` | `false` | | Verbose output |
-| `--no-color` | | `false` | `NO_COLOR` | Disable coloured output |
+| Flag | Short | Type | Default | Environment | Meaning | Example |
+|---|---|---|---|---|---|---|
+| `--config` | `-c` | string | platform default config path | `PLATFORMCTL_CONFIG` | Config file | `-c ./platformctl.yaml` |
+| `--context` | | string | current-context | `PLATFORMCTL_CONTEXT` | Named context to use | `--context lab` |
+| `--transport` | | string | from context | `PLATFORMCTL_TRANSPORT` | `unix`, `grpc`, `rest`, `quic`, `mcp`, `embedded` | `--transport grpc` |
+| `--server` | | string | from context | `PLATFORMCTL_SERVER` | Server address; implies a remote context | `--server platform.example.com` |
+| `--server-name` | | string | | `PLATFORMCTL_SERVER_NAME` | TLS SNI / certificate verification hostname | `--server-name platform.example.com` |
+| `--output` | `-o` | string | `table` | `PLATFORMCTL_OUTPUT` | `table`, `json`, `yaml` | `-o json` |
+| `--verbose` | `-v` | bool | `false` | | Verbose output | `-v` |
+| `--no-color` | | bool | `false` | `NO_COLOR` | Disable coloured output | `--no-color` |
 
 **Correction to the in-code help text.** The package comment on
 `pkg/cli/commands/ntp/ntp.go` says *"the global `--protocol` flag selects REST,
@@ -80,21 +78,21 @@ leap status           Normal
 offset (s)            0.000114237
 root dispersion (s)   0.001204811
 root delay (s)        0.004327118
-last sync             2026-08-18T09:12:40Z
+last sync             2030-01-15T09:12:40Z
 mode                  both
 reference             time-a.example.com
 sources               2/3 reachable
 anomaly               false
 ```
 
-Two rendering details that matter when reading the output:
+Three rendering details that matter when reading the output:
 
 - **`last sync` prints `never`** when the timestamp is zero or negative. An
   unsynchronized node is unambiguous rather than showing an epoch date.
 - **`anomaly reason` is only printed when non-empty.** Its absence means no
   anomaly, not a truncated table.
 - **`nts name unreachable` and `nts name unresolvable` appear once per
-  advertised NTS-KE name clients cannot usefully dial** (#509). The first
+  advertised NTS-KE name clients cannot usefully dial**. The first
   names the name, the address and the allow list that refuses it; the second
   names the name and the resolver's own error. Both are serving-side
   misconfigurations, so `synced` above can be `true` beside either. Their
@@ -103,7 +101,8 @@ Two rendering details that matter when reading the output:
 Offsets are rendered with nine decimal places (nanosecond resolution).
 
 With `-o json` or `-o yaml` the raw `platform.v1.NTPStatus` message is printed
-instead of the table.
+instead of the table. JSON keys are the proto field names in snake case, and a
+field with a zero value is left out: an unsynchronized node has no `synced` key.
 
 ---
 
@@ -123,10 +122,10 @@ Table columns: `ADDRESS`, `MODE`, `STATE`, `STRATUM`, `POLL`, `REACH`,
 `LAST RX`, `OFFSET`.
 
 ```
-ADDRESS               MODE    STATE      STRATUM  POLL  REACH  LAST RX  OFFSET
-time-a.example.com    server  selected   2        64s   255    21s      0.000114237
-time-b.example.com    server  combined   2        64s   255    34s      0.000208441
-pool.example.net      server  unreachable 0       64s   0      0s       0.000000000
+ADDRESS             MODE    STATE        STRATUM  POLL  REACH  LAST RX  OFFSET
+time-a.example.com  server  selected     2        64s   255    21s      0.000114237
+time-b.example.com  server  combined     2        64s   255    34s      0.000208441
+time-c.example.com  server  unreachable  0        64s   0      0s       0.000000000
 ```
 
 Reading it:
@@ -213,13 +212,3 @@ columns are not a stable interface.
 | Write the system clock back to the RTC | Not exposed. Set `ntp.rtc.write-back` and let the gate do it |
 | Read the cached last status without polling | Embedded Go only (`Service.LastStatus()`) |
 | Add, remove or disable a time source at runtime | Not exposed, by design — [architecture.md](architecture.md) §2 |
-
----
-
-## 7. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines
-no `CommandDefinition` type** (grepped repo-wide, 2026-08-18), so that
-requirement is unmet — repo-wide, not only for NTP. The multi-protocol parity
-that does exist for this surface is `make integration-test-ntp`.
