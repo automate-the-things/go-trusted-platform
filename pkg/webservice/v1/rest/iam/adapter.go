@@ -181,9 +181,6 @@ func emptyScalar(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && (n.ShortTag() == "!!null" || strings.TrimSpace(n.Value) == "")
 }
 
-// parsePolicyRulesFromYAML extracts the rules slice from the canonical
-// IAM Policy YAML document. Returns nil when the YAML cannot be parsed;
-// callers should treat that as "no rules" and substitute a default.
 // sdkPolicySpecYAML is the spec_yaml the IAM SDK stores for a REST policy
 // document. The pinned go-quicbaas decodes spec_yaml strictly as a
 // PolicySpec (subjects, variables, rules), so a document that wraps it
@@ -240,6 +237,9 @@ func mappingValue(m *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
+// parsePolicyRulesFromYAML extracts the rules slice from the canonical
+// IAM Policy YAML document. Returns nil when the YAML cannot be parsed;
+// callers should treat that as "no rules" and substitute a default.
 func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 	if specYAML == "" {
 		return nil, nil

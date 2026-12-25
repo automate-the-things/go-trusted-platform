@@ -20,16 +20,16 @@ replace github.com/armon/go-metrics => github.com/armon/go-metrics v0.4.1 // hel
 
 require (
 	cloud.google.com/go/compute v1.64.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0
+	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
 	github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6 v6.4.0
 	github.com/GeertJohan/yubigo v0.0.0-20190917122436-175bc097e60e
 	github.com/anatol/devmapper.go v0.0.0-20260315162726-c47dfb6cf674
-	github.com/aws/aws-sdk-go-v2 v1.51.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	github.com/aws/aws-sdk-go-v2/config v1.34.1 // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	github.com/aws/aws-sdk-go-v2/credentials v1.22.1 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	github.com/aws/aws-sdk-go-v2 v1.51.0
+	github.com/aws/aws-sdk-go-v2/config v1.34.1
+	github.com/aws/aws-sdk-go-v2/credentials v1.22.1
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.200.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	github.com/aws/smithy-go v1.31.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	github.com/aws/smithy-go v1.31.0
 	github.com/boombuler/barcode v1.1.0
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/codegangsta/negroni v1.0.0
@@ -44,7 +44,7 @@ require (
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/go-tpm v0.9.8
-	github.com/google/go-tpm-tools v0.4.11 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	github.com/google/go-tpm-tools v0.4.11
 	github.com/google/logger v1.1.1 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/google/nftables v0.3.0
 	github.com/google/uuid v1.6.0
@@ -56,18 +56,18 @@ require (
 	github.com/jeremyhahn/go-quicbaas/sdk/go v0.16.8-alpha
 	github.com/jeremyhahn/go-trusted-platform/sdk/go v0.1.0-alpha
 	github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	github.com/klauspost/compress v1.21.0 // held: v1.20.3 is not in the module cache and cannot be fetched offline (m1985a: module lookup disabled by GOPROXY=off)
+	github.com/klauspost/compress v1.21.0
 	github.com/mark3labs/mcp-go v1.6.0
 	github.com/mdlayher/packet v1.1.2 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/mdobak/go-xerrors v1.0.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	github.com/miekg/dns v1.1.73 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	github.com/miekg/dns v1.1.73
 	github.com/open-policy-agent/opa v1.12.2 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/osrg/gobgp/v4 v4.9.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/ovn-org/libovsdb v0.0.0-20250702120510-8a0705fef3ad
 	github.com/pin/tftp/v3 v3.1.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	github.com/prometheus/client_golang v1.25.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	github.com/prometheus/client_golang v1.25.0
 	github.com/quic-go/connect-ip-go v0.7.0 // held: v0.7.0 is the release built on quic-go v0.65.0, the version go-quicbaas v0.16.8-alpha requires; v0.8.0 and later lift quic-go
-	github.com/quic-go/quic-go v0.65.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	github.com/quic-go/quic-go v0.65.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
@@ -83,9 +83,9 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	golang.zx2c4.com/wireguard/wgctrl v0.0.0-20241231184526-a9ab2273dd10
-	google.golang.org/api v0.319.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // held: the latest version is not in the module cache and cannot be fetched offline in #933
-	google.golang.org/grpc v1.86.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	google.golang.org/api v0.319.0
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
