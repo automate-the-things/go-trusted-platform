@@ -241,6 +241,13 @@ func (s *idRoleStorage) GetRole(ctx context.Context, tenantID, roleID string) (*
 	return nil, qbiam.ErrRoleNotFound
 }
 
+// idMissRoleStorage finds no role by id, so its err is the by-name lookup's.
+type idMissRoleStorage struct{ cappedRoleStorage }
+
+func (*idMissRoleStorage) GetRole(context.Context, string, string) (*qbiam.Role, error) {
+	return nil, qbiam.ErrRoleNotFound
+}
+
 // embeddedRoleDirectory is the auth-factor directory wired over an embedded
 // identity store holding names, of which the role list answers the first 100.
 func embeddedRoleDirectory(names []string, err error) restapi.AuthFactorDirectory {
@@ -293,6 +300,12 @@ func TestAuthFactorDirectory_EmbeddedRoleLookup(t *testing.T) {
 		_, err := faulty.FindRoles(context.Background(), "t1", "ops")
 		require.ErrorIs(t, err, unavailable)
 		require.ErrorContains(t, err, `find role "ops" of tenant "t1" by id`)
+		byName := authFactorDirectory(&tenantDirectory{}, staticRoleStore{store: qbiam.NewIdentityStore(qbiam.IdentityStoreOptions{
+			RoleStorage: &idMissRoleStorage{cappedRoleStorage{err: unavailable}},
+		})}).(restapi.AuthFactorRoleFinder)
+		_, err = byName.FindRoles(context.Background(), "t1", "ops")
+		require.ErrorIs(t, err, unavailable)
+		require.ErrorContains(t, err, `find role "ops" of tenant "t1" by name`)
 		noStore := errors.New("no store")
 		failing := authFactorDirectory(&tenantDirectory{}, failingRoleStore{err: noStore}).(restapi.AuthFactorRoleFinder)
 		_, err = failing.FindRoles(context.Background(), "t1", "ops")
