@@ -42,7 +42,9 @@ const (
 	provisionSignPath  = "/api/v1/provisioning/sign"
 )
 
-// remoteSignHTTPTimeout bounds each control-plane round trip.
+// remoteSignHTTPTimeout bounds each control-plane round trip. The control
+// plane's own response limit is the same (webservice.HTTP_SERVER_WRITE_TIMEOUT),
+// so waiting longer for a slow signer would not get an answer.
 const remoteSignHTTPTimeout = 30 * time.Second
 
 // remoteSignProbeDigestLen is the size of the throwaway digest used to retrieve
@@ -146,6 +148,7 @@ type remoteSignClient struct {
 	serverURL  string
 	rsc        *RemoteSignContext
 	logger     *logging.Logger
+	timeout    time.Duration // of one round trip, whichever HTTP client is used
 
 	cert   *x509.Certificate
 	public crypto.PublicKey
@@ -176,6 +179,7 @@ func newRemoteSignClient(rsc *RemoteSignContext, logger *logging.Logger) (*remot
 		serverURL:  strings.TrimRight(rsc.ServerURL, "/"),
 		rsc:        rsc,
 		logger:     logger,
+		timeout:    remoteSignHTTPTimeout,
 	}, nil
 }
 
@@ -305,7 +309,9 @@ func (c *remoteSignClient) postSign(ctx context.Context, nonce string, digest []
 // do executes req and returns the response body, mapping any non-200 status to a
 // typed ErrRemoteSign carrying the status and (trimmed) body for diagnostics.
 func (c *remoteSignClient) do(req *http.Request) ([]byte, error) {
-	resp, err := c.httpClient.Do(req)
+	ctx, cancel := context.WithTimeout(req.Context(), c.timeout)
+	defer cancel()
+	resp, err := c.httpClient.Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, ErrSecureBoot("remote sign: control-plane request failed", err)
 	}
