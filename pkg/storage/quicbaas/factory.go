@@ -145,6 +145,8 @@ func NewFactory(config *Config, logger *logging.Logger, ca xkmssdk.TrustedCA) (*
 //
 // All modes use SDK-based storage for DAO operations, providing a unified
 // abstraction that supports all transports (embedded, Unix, gRPC, REST, QUIC).
+//
+// Start on a running factory changes nothing and returns nil.
 func (f *Factory) Start(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -153,6 +155,14 @@ func (f *Factory) Start(ctx context.Context) error {
 	if f.closed || f.stopping {
 		return ErrFactoryClosed{}
 	}
+	// A running factory stays as it is: starting its parts again could fail,
+	// and the rollback would then stop the server its callers use (#3668).
+	if f.storage != nil && f.storage.IsStarted() && f.kvStore != nil {
+		return nil
+	}
+	// This start opens a new datastore: a DAO cached on an earlier one would
+	// keep answering from it.
+	f.dropDAOs()
 
 	clientUp, serverUp, err := f.startParts(ctx)
 	if err == nil {
@@ -184,6 +194,18 @@ func (f *Factory) Start(ctx context.Context) error {
 		f.client.renew()
 	}
 	return err
+}
+
+// dropDAOs forgets the cached DAOs, so the getters build them again on the
+// datastore attached then. The caller holds f.mu.
+func (f *Factory) dropDAOs() {
+	f.userDAO = nil
+	f.registrationDAO = nil
+	f.invitationDAO = nil
+	f.webAuthnDAO = nil
+	f.deviceDAO = nil
+	f.deviceProfileDAO = nil
+	f.zoneDAO = nil
 }
 
 // startParts brings up, in order, the embedded server (embedded mode), the
