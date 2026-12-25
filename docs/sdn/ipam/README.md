@@ -1,9 +1,9 @@
 # IPAM (IP Address Management)
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Overview of the IPAM package.
 
-IP Address Management service providing pool-based IP allocation with support for multiple storage backends, lease management, and distributed environments.
+IP Address Management service providing pool-based IP allocation with two storage backends and lease management.
 
 ## Overview
 
@@ -25,7 +25,7 @@ The IPAM package implements a complete IP address management solution for go-tru
 | Bitmap Allocation | Complete | Atomic-word bitmap; the next free bit is found by scanning words |
 | Lease Management | Complete | Expiration, renewal, inactivity timeout |
 | Memory Backend | Complete | In-memory storage for development/testing |
-| QuicBaaS Backend | Defect | Persistent in the QuicBaaS KV, but allocation has no compare-and-swap or retry (see below) |
+| QuicBaaS Backend | Complete, allocation not atomic | Persistent in the QuicBaaS KV, but allocation has no compare-and-swap or retry (see below) |
 | Batch Operations | Memory backend only | `ipam.BatchAllocator` (`AllocateBatch`, `ReleaseBatch`) |
 | Reservations | Memory backend only | `ipam.ReservationAllocator` (`Reserve`, `Unreserve`, `UnreserveInPool`, `ListReservations`) |
 
@@ -61,7 +61,7 @@ An IP pool defines an allocatable address space:
 | `Reserved` | Prefixes that are never allocatable |
 | `RangeStart`, `RangeEnd` | Dynamic allocation window (`Allocate`); unset = whole CIDR |
 | `DefaultLeaseDuration` | Default allocation lease time |
-| `InactivityTimeout` | Time before inactive allocations expire |
+| `InactivityTimeout` | Time since `LastSeen` after which `ExpireInactive` expires an allocation. 0: the memory backend expires nothing, the QuicBaaS backend uses 720h |
 
 ### Allocations
 
@@ -82,7 +82,7 @@ An allocation represents an IP address assigned to a device:
 | Status | Description |
 |--------|-------------|
 | `active` | Currently in use |
-| `expired` | Lease expired or inactive |
+| `expired` | Expired by `ExpireInactive` for inactivity |
 | `released` | Explicitly released by device |
 | `reserved` | Reserved, cannot be auto-allocated |
 
@@ -143,8 +143,9 @@ req := &ipam.AllocationRequest{
 
 alloc, err := backend.AllocateSpecific(ctx, req)
 if err != nil {
-    if errors.Is(err, ipam.ErrIPAlreadyAllocated) {
-        // IP is already in use
+    var conflict *ipam.ErrIPConflict
+    if errors.As(err, &conflict) {
+        // conflict.DeviceID already holds conflict.IP
     }
     return err
 }
@@ -221,13 +222,13 @@ backend := backends.NewMemoryBackend()
   `CalculatePoolSize`
 
 The memory backend is platformd's default (`sdn.ipam.backend` empty or
-`memory`, `pkg/app/sdn.go:480`).
+`memory`, `sdnIPAMBackend` in `pkg/app/sdn.go`).
 
 ### QuicBaaS Backend
 
 Persistent backend over the QuicBaaS KV. It takes any `backends.QuicBaaSClient`
 (`IsStarted`, `Put`, `Get`, `Delete`, `List`, `Query`); platformd adapts its
-QuicBaaS SDK client to it (`pkg/app/sdn_ipam_backends.go:36`):
+QuicBaaS SDK client to it (`pkg/app/sdn_ipam_backends.go`):
 
 ```go
 backend, err := backends.NewQuicBaaSBackend(client, &backends.QuicBaaSBackendConfig{
@@ -243,12 +244,9 @@ backend, err := backends.NewQuicBaaSBackend(client, &backends.QuicBaaSBackendCon
   same address and the last writer wins
 - A failed pool write returns `ErrPoolOperationFailed`; there is no retry
   (`MaxRetries` is accepted and has no effect)
-- Known limitation: atomic allocation needs a conditional put in the
-  go-quicbaas SDK, which it does not offer yet (see
-  [architecture.md](architecture.md#quicbaas-concurrency))
+- The write model is in [architecture.md](architecture.md#quicbaas-concurrency)
 
-The DHT backend and its `dht` name were removed by the `p2p-legacy-removal`
-row; `sdn.ipam.backend: dht` is refused as an unknown backend.
+Any other `sdn.ipam.backend` name is refused with `sdn.ErrIPAMBackendUnknown`.
 
 ## IPv4 vs IPv6 Handling
 
@@ -284,7 +282,7 @@ ipv6Pool := &ipam.Pool{
 ### SDN Gateway Integration
 
 The gateway's VPN service leases each client's tunnel address from IPAM
-(`pkg/sdn/gateway/services/vpn/admission.go:462`):
+(`(*Service).allocate` in `pkg/sdn/gateway/services/vpn/admission.go`):
 
 ```go
 alloc, err := allocator.Allocate(ctx, &ipam.AllocationRequest{
@@ -303,7 +301,7 @@ only reads: it looks up platformd's fabric-zone allocations
 
 ### Overlay Network Integration
 
-`overlay.WithIPAM` (`pkg/sdn/overlay/options.go:80`) stores an allocator on the
+`overlay.WithIPAM` (`pkg/sdn/overlay/options.go`) stores an allocator on the
 overlay controller, but the controller never reads it and no caller passes
 one: the overlay allocates nothing from IPAM today.
 
@@ -316,6 +314,9 @@ one: the overlay allocates nothing from IPAM today.
 | [API Reference](api-reference.md) | API overview and protocol links |
 | [REST API](api-reference-rest.md) | REST endpoint documentation |
 | [gRPC API](api-reference-grpc.md) | gRPC service methods |
+| [QUIC API](api-reference-quic.md) | QUIC opcodes and payloads |
+| [MCP API](api-reference-mcp.md) | MCP tools |
+| [Unix Socket API](api-reference-unix.md) | gRPC over the local socket |
 
 ## CLI Usage
 
@@ -344,7 +345,7 @@ platformctl sdn ipam allocations --pool-id prod-v4
 - [SDN Architecture](../architecture.md) - SDN subsystem overview
 - [Gateway](../../gateway/architecture.md) - the edge gateway and its IPAM surface
 - [Overlay Networking](../overlay/README.md) - VXLAN overlay addressing
-- [BGP](../../bgp/architecture.md) - the BGP speaker; prefix announcement is Planned (#553)
+- [BGP](../../bgp/architecture.md) - the BGP speaker behind the gateway verbs that announce, withdraw and list prefixes
 
 ## References
 

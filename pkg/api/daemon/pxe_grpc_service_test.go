@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -285,7 +286,7 @@ func (m *mockPXEService) Status() *pxe.ServiceStatus {
 		Running:          m.running,
 		DeviceCount:      len(m.devices),
 		StartTime:        time.Now().Add(-time.Hour),
-		IPXEServerAddr:   "192.168.1.1:69",
+		IPXEServerAddr:   "192.0.2.1:69",
 		QuarantineVLAN:   100,
 		ProvisioningVLAN: 200,
 	}
@@ -1669,19 +1670,59 @@ func TestDaemonPXEBackendRequiresFlowManager(t *testing.T) {
 	})
 }
 
-// pxeFreePort asks the OS for a loopback port nothing listens on.
-func pxeFreePort(t *testing.T, network string) int {
+// pxeHoldTCPPort takes a loopback TCP port and holds it until the test ends.
+// The holding socket is bound with SO_REUSEADDR and never listens, so the
+// kernel gives the port to nobody who asks for a free one, while net.Listen,
+// which sets SO_REUSEADDR too, can still listen on it by number (Linux).
+func pxeHoldTCPPort(t *testing.T) int {
 	t.Helper()
-	if network == "udp" {
-		c, err := net.ListenPacket("udp", "127.0.0.1:0")
-		require.NoError(t, err)
-		defer c.Close()
-		return c.LocalAddr().(*net.UDPAddr).Port
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	require.NoError(t, err)
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	syscall.CloseOnExec(fd)
+	require.NoError(t, syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1))
+	require.NoError(t, syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
+	name, err := syscall.Getsockname(fd)
+	require.NoError(t, err)
+	addr, ok := name.(*syscall.SockaddrInet4)
+	require.True(t, ok, "the held socket has no IPv4 address: %T", name)
+	return addr.Port
+}
+
+// pxeFreeUDPPort asks the OS for a loopback UDP port nothing listens on. It
+// is not held: net.ListenPacket does not share a bound UDP port.
+func pxeFreeUDPPort(t *testing.T) int {
+	t.Helper()
+	c, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).Port
+}
+
+// TestPXEInitializedBackendHoldsItsHTTPPort: the HTTP port of a backend that
+// is not started yet is taken for a socket that does not share it, and free
+// for the listener the backend opens at Start.
+func TestPXEInitializedBackendHoldsItsHTTPPort(t *testing.T) {
+	_, addr, _ := pxeInitializedBackend(t)
+
+	exclusive := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var optErr error
+		if err := c.Control(func(fd uintptr) {
+			optErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0)
+		}); err != nil {
+			return err
+		}
+		return optErr
+	}}
+	taken, err := exclusive.Listen(context.Background(), "tcp", addr)
+	if err == nil {
+		_ = taken.Close()
+	}
+	require.ErrorIs(t, err, syscall.EADDRINUSE, "the port is not held between its selection and Start")
+
+	l, err := net.Listen("tcp", addr)
+	require.NoError(t, err, "the held port refuses the backend's own listener")
+	_ = l.Close()
 }
 
 // pxeStartedBackend builds the PXEGRPCService a daemon holds around a
@@ -1712,9 +1753,9 @@ func pxeInitializedBackend(t *testing.T) (*PXEGRPCService, string, pxe.Service) 
 	require.NoError(t, err)
 	cfg, err := section.ToServiceConfig(plan)
 	require.NoError(t, err)
-	httpPort := pxeFreePort(t, "tcp")
+	httpPort := pxeHoldTCPPort(t)
 	cfg.IPXEConfig.HTTPPort = httpPort
-	cfg.IPXEConfig.TFTPPort = pxeFreePort(t, "udp")
+	cfg.IPXEConfig.TFTPPort = pxeFreeUDPPort(t)
 
 	backend := pxe.NewService(pxe.WithVLANIntegration(pxe.NewNoopVLANIntegration(plan)))
 	require.NoError(t, backend.Initialize(context.Background(), cfg))
@@ -1729,7 +1770,7 @@ func pxeInitializedBackend(t *testing.T) (*PXEGRPCService, string, pxe.Service) 
 // after a restart without an operator StartService call (#2590 review r2).
 func TestDaemonStartStartsPXEBackend(t *testing.T) {
 	svc, addr, backend := pxeInitializedBackend(t)
-	d, err := New(testConfig("/tmp/test-daemon-start-pxe.sock"))
+	d, err := New(testConfig(filepath.Join(shortSocketDir(t), "pxe.sock")))
 	require.NoError(t, err)
 	d.pxeGRPCService = svc
 	t.Cleanup(func() { _ = d.ForceStop() })
@@ -1748,7 +1789,7 @@ func TestDaemonStartFailsWhenPXEBackendCannotStart(t *testing.T) {
 	busy, err := net.Listen("tcp", addr)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = busy.Close() })
-	d, err := New(testConfig("/tmp/test-daemon-start-pxe-busy.sock"))
+	d, err := New(testConfig(filepath.Join(shortSocketDir(t), "pxe.sock")))
 	require.NoError(t, err)
 	d.pxeGRPCService = svc
 	t.Cleanup(func() { _ = d.ForceStop() })
@@ -2483,7 +2524,7 @@ func TestPXEGRPCService_StatusToProto(t *testing.T) {
 			Running:          true,
 			DeviceCount:      5,
 			StartTime:        now,
-			IPXEServerAddr:   "192.168.1.1:69",
+			IPXEServerAddr:   "192.0.2.1:69",
 			QuarantineVLAN:   100,
 			ProvisioningVLAN: 200,
 		}
@@ -2493,7 +2534,7 @@ func TestPXEGRPCService_StatusToProto(t *testing.T) {
 		require.NotNil(t, result)
 		assert.True(t, result.GetRunning())
 		assert.Equal(t, int32(5), result.GetDeviceCount())
-		assert.Equal(t, "192.168.1.1:69", result.GetIpxeServerAddr())
+		assert.Equal(t, "192.0.2.1:69", result.GetIpxeServerAddr())
 		assert.Equal(t, uint32(100), result.GetQuarantineVlan())
 		assert.Equal(t, uint32(200), result.GetProvisioningVlan())
 	})
