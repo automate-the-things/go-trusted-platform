@@ -208,14 +208,15 @@ func TestNew_MountsRESTCoreGroups(t *testing.T) {
 	}
 	// Sources this test does not check, each with the reason.
 	leftOut := map[string]string{
-		"Logger":        "not a route group",
-		"AuthFactorPEP": "sets the auth factor handlers' policy check and mounts no route",
-		"Reporting":     "its routes mount with Attestation, whatever Reporting is",
-		"Overlay":       "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
-		"KMS":           "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
-		"IAM":           "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
-		"IAMPEP":        "a nil one makes New fail when IAM is set, which TestNew_MountsIdentityKMSAndOverlayGroups would see",
-		"IAMTokens":     "gates no route; TestNew_MountsIdentityKMSAndOverlayGroups checks the instance",
+		"Logger":              "not a route group",
+		"AuthFactorPEP":       "sets the auth factor handlers' policy check and mounts no route",
+		"Reporting":           "its routes mount with Attestation, whatever Reporting is",
+		"Overlay":             "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
+		"KMS":                 "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
+		"IAM":                 "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
+		"IAMPEP":              "a nil one makes New fail when IAM is set, which TestNew_MountsIdentityKMSAndOverlayGroups would see",
+		"IAMTokens":           "gates no route; TestNew_MountsIdentityKMSAndOverlayGroups checks the instance",
+		"AuthFactorDirectory": "gates no route; TestNew_MountsIdentityKMSAndOverlayGroups checks the instance",
 	}
 	typ := reflect.TypeOf(restCoreSources{})
 	for i := range typ.NumField() {
