@@ -1,0 +1,26 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/switch.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print []*sdk/go/wire/switchwire.PortStatus
+print map literal in runDisablePort
+print map literal in runEnablePort
+print map literal in runSetVLAN
+print sdk/go/wire/switchwire.PortStatus
+
+result []*sdk/go/wire/switchwire.PortStatus: array of sdk/go/wire/switchwire.PortStatus
+result map literal in runDisablePort: {switch string, port string, action string, status string}
+result map literal in runEnablePort: {switch string, port string, action string, status string}
+result map literal in runSetVLAN: {switch string, port string, vlan_id number, status string}
+result sdk/go/wire/switchwire.PortStatus: sdk/go/wire/switchwire.PortStatus
+
+type sdk/go/wire/switchwire.PortStatus
+  port string
+  mode string
+  access_vlan number
+  trunk_vlans array of number omitempty
+  native_vlan number omitempty
+  enabled bool
+  link_up bool
+  description string omitempty

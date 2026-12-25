@@ -864,15 +864,34 @@ func (s *RESTServer) handleVersion(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, versionResp)
 }
 
-// handleListServices handles GET /api/v1/services
+// handleListServices handles GET /api/v1/services. The types and statuses
+// query parameters (repeated or comma-separated service names, "tpm", and
+// lower-case status names, "running") filter the list the way the QUIC and
+// MCP handlers' filters do; a value naming no service type or status is
+// 400 (#3429).
 func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	filter, err := newServiceListFilter(&platformv1.ListServicesRequest{
+		Types:    serviceTypesFromNames(restListFilterNames(query["types"])),
+		Statuses: serviceStatusesFromNames(restListFilterNames(query["statuses"])),
+	})
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	s.service.mu.RLock()
 	defer s.service.mu.RUnlock()
 
 	services := make([]ServiceInfoResponse, 0, len(s.service.services))
 	for name, state := range s.service.services {
 		state.mu.RLock()
-		status := serviceStatusToString(int32(state.observedStatus()))
+		observed := state.observedStatus()
+		if !filter.matches(serviceTypeFromName(name), observed) {
+			state.mu.RUnlock()
+			continue
+		}
+		status := serviceStatusToString(int32(observed))
 
 		var uptime string
 		if !state.startedAt.IsZero() {
@@ -897,6 +916,17 @@ func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) 
 		Count:     len(services),
 		Timestamp: time.Now().UTC(),
 	})
+}
+
+// restListFilterNames splits a list filter's query values, each repeated or
+// comma-separated, into names. An empty name is kept: it names no service
+// type or status, so the filter refuses it rather than widening the list.
+func restListFilterNames(values []string) []string {
+	var names []string
+	for _, v := range values {
+		names = append(names, strings.Split(v, ",")...)
+	}
+	return names
 }
 
 // handleGetService handles GET /api/v1/services/{service}
