@@ -667,6 +667,15 @@ func Run(
 	// so that the CoreDNS plugin has access to it for DNSSEC signing
 	config.Logger = logger
 
+	// A configured zone name may lack its trailing dot; everything past this
+	// point compares and stores the absolute name.
+	if config.InternalServer != nil && config.InternalServer.Zone.Name != "" {
+		config.InternalServer.Zone.Name = absoluteZoneName(config.InternalServer.Zone.Name)
+	}
+	if config.PublicServer != nil && config.PublicServer.Zone.Name != "" {
+		config.PublicServer.Zone.Name = absoluteZoneName(config.PublicServer.Zone.Name)
+	}
+
 	// Set the global DNS configuration, needed by the
 	// CoreDNS plugin
 	Configuration = config
