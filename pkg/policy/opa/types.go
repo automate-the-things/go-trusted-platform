@@ -34,7 +34,8 @@ type PolicyEngine interface {
 	// Evaluate evaluates a policy against the provided input.
 	Evaluate(ctx context.Context, policyName string, input map[string]interface{}) (*EvaluationResult, error)
 
-	// EvaluateWithData evaluates a policy with additional data context.
+	// EvaluateWithData evaluates a policy with additional data context, which
+	// belongs to this evaluation alone.
 	EvaluateWithData(ctx context.Context, policyName string, input map[string]interface{}, data map[string]interface{}) (*EvaluationResult, error)
 
 	// ListPolicies returns all loaded policies.

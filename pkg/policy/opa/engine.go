@@ -52,7 +52,6 @@ type OPAEngine struct {
 	config      *config.PolicyConfig
 	policies    map[string]*PolicyBundle
 	compiler    *ast.Compiler
-	store       storage.Store
 	source      ModuleSource // modules over the directory and embedded set (#2612)
 	initialized atomic.Bool
 	mu          sync.RWMutex
@@ -73,7 +72,6 @@ type OPAEngine struct {
 func NewOPAEngine() *OPAEngine {
 	return &OPAEngine{
 		policies: make(map[string]*PolicyBundle),
-		store:    inmem.New(),
 		now:      time.Now,
 	}
 }
@@ -200,7 +198,9 @@ func (e *OPAEngine) Evaluate(ctx context.Context, policyName string, input map[s
 	return e.EvaluateWithData(ctx, policyName, input, nil)
 }
 
-// EvaluateWithData evaluates a policy with additional data context.
+// EvaluateWithData evaluates a policy with additional data context. The data
+// belongs to this evaluation alone: no other evaluation, concurrent or later,
+// reads it.
 func (e *OPAEngine) EvaluateWithData(ctx context.Context, policyName string, input map[string]interface{}, data map[string]interface{}) (*EvaluationResult, error) {
 	startTime := e.now()
 
@@ -217,7 +217,6 @@ func (e *OPAEngine) EvaluateWithData(ctx context.Context, policyName string, inp
 	e.mu.RLock()
 	bundle, exists := e.policies[policyName]
 	compiler := e.compiler
-	store := e.store
 	defaultAction := e.config.DefaultAction
 	e.mu.RUnlock()
 
@@ -236,7 +235,9 @@ func (e *OPAEngine) EvaluateWithData(ctx context.Context, policyName string, inp
 	allowQuery := "data." + packagePath + "." + defaultAllowQuery
 	violationsQuery := "data." + packagePath + "." + defaultViolationsQuery
 
-	// Store additional data if provided
+	// The store lives for this evaluation only, so both queries read the data
+	// this call supplied and nothing of another call.
+	store := inmem.New()
 	if data != nil {
 		txn, err := store.NewTransaction(ctx, storage.WriteParams)
 		if err != nil {
@@ -252,12 +253,9 @@ func (e *OPAEngine) EvaluateWithData(ctx context.Context, policyName string, inp
 				return nil, ErrEvaluationFailed{PolicyName: policyName, Reason: "invalid storage path: /" + key}
 			}
 			if err := store.Write(ctx, txn, storage.AddOp, path, value); err != nil {
-				// Try replace if add fails
-				if err := store.Write(ctx, txn, storage.ReplaceOp, path, value); err != nil {
-					store.Abort(ctx, txn)
-					e.errorCount.Add(1)
-					return nil, ErrEvaluationFailed{PolicyName: policyName, Reason: err.Error()}
-				}
+				store.Abort(ctx, txn)
+				e.errorCount.Add(1)
+				return nil, ErrEvaluationFailed{PolicyName: policyName, Reason: err.Error()}
 			}
 		}
 

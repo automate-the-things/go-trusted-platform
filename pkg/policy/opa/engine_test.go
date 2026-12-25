@@ -85,7 +85,6 @@ func TestNewOPAEngine(t *testing.T) {
 		engine := NewOPAEngine()
 		require.NotNil(t, engine)
 		assert.NotNil(t, engine.policies)
-		assert.NotNil(t, engine.store)
 		assert.False(t, engine.IsInitialized())
 	})
 }
@@ -745,7 +744,7 @@ func TestOPAEngine_EvaluateWithData(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, result.Allowed, "editor should not be allowed with only admin role")
 
-		// Second evaluation with updated data (replace operation path)
+		// Second evaluation with different data
 		data2 := map[string]interface{}{
 			"allowed_roles": []interface{}{"admin", "editor"},
 		}

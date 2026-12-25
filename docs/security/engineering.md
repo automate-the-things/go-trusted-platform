@@ -118,8 +118,7 @@ func (e *OPAEngine) Stats() EngineStats
 ```
 
 Plus the ten `PolicyEngine` methods. `NewOPAEngine` takes no arguments and
-initialises `policies` and an `inmem.New()` store; everything else comes from
-`Initialize`.
+initialises `policies` and the clock; everything else comes from `Initialize`.
 
 ```go
 type ModuleSource interface { // types.go
@@ -268,8 +267,8 @@ with `"opa_error"`.
 10. **The `violations` query's error is discarded.** Absence of violations does
     not imply absence of a problem.
 11. **Statistics are atomics**; `Evaluate` is safe under concurrency. **`data`
-    passed to `EvaluateWithData` is written into the engine's one `inmem`
-    store**, so pass data that is the same for every evaluation.
+    passed to `EvaluateWithData` lives in an `inmem` store of that call**, and no
+    other evaluation, concurrent or later, reads it.
 12. **`ListPolicies` and `GetPolicy` return copies.**
 13. **`Checksum` is computed after load, for identification.** It is not
     verified against anything.
@@ -529,7 +528,8 @@ One thing in this section persists state: the Rego store.
   other stored modules) before it saves; a build without `opa` saves nothing
   (`ErrPolicyEngineUnavailable`). Deleting a stored module restores the
   directory or embedded module of that name at the next `Refresh`. The
-  engine's Rego data store is still `inmem.New()`.
+  engine keeps no Rego data: each evaluation has an `inmem.New()` store of its
+  own.
 - Rate-limiter state: in-process maps, evicted on idle, lost on restart.
 - Validation: stateless.
 
