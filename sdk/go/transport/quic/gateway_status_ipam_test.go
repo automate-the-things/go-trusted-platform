@@ -228,7 +228,7 @@ func TestInvoke_IPAllocationVerbs_ReachTheServerShape(t *testing.T) {
 	allocated := time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC)
 	wireAlloc := &quicwire.IPAllocationInfo{
 		PoolID: "pool-1", IPAddress: "192.0.2.100", Owner: "dev-1", Hostname: "host-1",
-		CreatedAt: allocated.Unix(),
+		CreatedAt: allocated.Unix(), Status: "expired",
 	}
 	assertAlloc := func(t *testing.T, a *platformv1.IPAllocation) {
 		t.Helper()
@@ -237,6 +237,9 @@ func TestInvoke_IPAllocationVerbs_ReachTheServerShape(t *testing.T) {
 		}
 		if !a.GetAllocatedAt().AsTime().Equal(allocated) || a.GetExpiresAt() != nil {
 			t.Fatalf("allocated_at = %v expires_at = %v, want %v and unset", a.GetAllocatedAt(), a.GetExpiresAt(), allocated)
+		}
+		if a.GetStatus() != "expired" {
+			t.Fatalf("status = %q, want the served expired", a.GetStatus())
 		}
 	}
 

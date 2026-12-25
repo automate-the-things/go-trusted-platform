@@ -3,6 +3,7 @@ package arch
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -34,16 +35,25 @@ func sdnFixtureFindings(t *testing.T, root, dir string) (findings, files []strin
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(dir)))
 	require.NoError(t, err, "SDN fixture package %s is missing", dir)
+	var names, sources []string
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), "_test.go") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
 			continue
 		}
 		name := dir + "/" + e.Name()
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		require.NoError(t, err)
+		names, sources = append(names, name), append(sources, string(data))
+	}
+	for i, name := range names {
+		if !strings.HasSuffix(name, "_test.go") {
+			continue
+		}
 		files = append(files, name)
-		findings = append(findings, privateAddressFindings(name, string(data))...)
-		octets, err := octetAddressFindings(name, string(data))
+		findings = append(findings, privateAddressFindings(name, sources[i])...)
+		// A fixture may take an octet from a constant of any file beside it.
+		siblings := slices.Delete(slices.Clone(sources), i, i+1)
+		octets, err := octetAddressFindings(name, sources[i], siblings...)
 		require.NoError(t, err)
 		findings = append(findings, octets...)
 	}
@@ -104,7 +114,8 @@ func TestSDNFixtureGuardFlagsOctetsAndStaleExemptions(t *testing.T) {
 		"array_test.go":  "package x\n\nvar ip = netip.AddrFrom4([4]byte{172, 16, byte(n >> 8), byte(n)})\n",
 		"dotted_test.go": "package x\n\nvar ip = \"" + dotted + "\"\n",
 		"clean_test.go":  "package x\n\nvar ip = net.IPv4(192, 0, 2, 1)\n",
-		"prod.go":        "package x\n\nvar ip = net.IPv4(10, 4, 200, 1)\n",
+		"named_test.go":  "package x\n\nvar ip = net.IPv4(prefix, 0, 0, 1)\n",
+		"prod.go":        "package x\n\nconst prefix = 10\n\nvar ip = net.IPv4(10, 4, 200, 1)\n",
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(root, filepath.FromSlash(dir), name), []byte(src), 0o600))
 	}
@@ -115,12 +126,14 @@ func TestSDNFixtureGuardFlagsOctetsAndStaleExemptions(t *testing.T) {
 		dir + "/array_test.go:3: octets 172, 16, byte(n >> 8), byte(n)",
 		dir + "/call_test.go:3: octets 10, 4, 200, 1",
 		dir + "/dotted_test.go:3: " + dotted,
+		dir + "/named_test.go:3: octets prefix, 0, 0, 1",
 	}, findings)
 
 	findings, stale = checkSDNFixtures(t, root, []string{dir}, map[string]string{
 		dir + "/array_test.go":  "octets keep the exemption",
 		dir + "/call_test.go":   "octets keep the exemption",
 		dir + "/dotted_test.go": "a dotted quad keeps the exemption",
+		dir + "/named_test.go":  "octets keep the exemption",
 		dir + "/clean_test.go":  "nothing private left",
 		dir + "/gone_test.go":   "no such file",
 	})

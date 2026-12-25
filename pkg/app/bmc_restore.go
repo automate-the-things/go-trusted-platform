@@ -143,9 +143,9 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 		return nil, bmc.ErrNilConfig{}
 	}
 
-	resolver := app.TrustResolver()
-	if resolver == nil {
-		return nil, ErrBMCEnrollNoTrustResolver{}
+	resolver, err := app.enrollmentTrustResolver()
+	if err != nil {
+		return nil, err
 	}
 
 	bmcCfg.TLS = &resolverTLSProvider{resolver: resolver, class: trust.ClassBMC}

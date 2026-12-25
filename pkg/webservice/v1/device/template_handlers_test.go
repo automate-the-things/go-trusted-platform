@@ -437,6 +437,44 @@ func TestTemplateHandler_CreateProfileFromTemplate_MalformedBody(t *testing.T) {
 	assert.Empty(t, profileSvc.profiles)
 }
 
+// TestTemplateHandler_CreateProfileFromTemplate_EKCertOverride verifies an EK
+// certificate override that does not parse is a 400 and stores nothing, as on
+// profile create and assign, and that one that parses reaches the profile.
+func TestTemplateHandler_CreateProfileFromTemplate_EKCertOverride(t *testing.T) {
+	valid := newEKCertPEMForWebserviceTest(t)
+	cases := []struct {
+		name   string
+		ekCert string
+		want   int
+	}{
+		{"not PEM", "not a pem certificate", http.StatusBadRequest},
+		{"PEM without a certificate", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", http.StatusBadRequest},
+		{"valid", valid, http.StatusCreated},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, profileSvc := newTestTemplateHandler()
+			templateSvc := &overridesCaptureService{}
+			handler.templateService = templateSvc
+			body, err := json.Marshal(map[string]any{
+				"overrides": map[string]any{"name": "n", "ek_cert": tc.ekCert},
+			})
+			require.NoError(t, err)
+
+			rec := createProfileFromTemplateRequest(t, handler, string(body))
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.want != http.StatusCreated {
+				assert.Nil(t, templateSvc.overrides)
+				assert.Empty(t, profileSvc.profiles)
+				return
+			}
+			require.NotNil(t, templateSvc.overrides)
+			assert.Equal(t, tc.ekCert, templateSvc.overrides.EKCert)
+			require.Len(t, profileSvc.profiles, 1)
+		})
+	}
+}
+
 // TestTemplateHandler_AssignProfileToDevice_ByDeviceID pins the live REST
 // surface of assign-by-device (#463): the EK serial and prestaged
 // certificate derive on the server from the registered device, explicit
