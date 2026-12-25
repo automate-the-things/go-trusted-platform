@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -264,6 +265,39 @@ func TestIPMIClient_ConsoleKeepsItsSession(t *testing.T) {
 	if got := second.countSends(netFnChassis, cmdChassisStatus); got != 1 {
 		t.Errorf("new session carried %d commands after the console closed, want 1", got)
 	}
+}
+
+// TestIPMIClient_LostSessionUnderConsoleRefusesCommands loses the session of
+// an open console: commands are refused at once with an error that names the
+// console, and run on a new session when the console has closed.
+func TestIPMIClient_LostSessionUnderConsoleRefusesCommands(t *testing.T) {
+	first, second := &refusingFake{renewableFake: answeringFake()}, newRenewableFake()
+	first.sendsLeft.Store(1) // Activate Payload
+	sessions := []ipmiSession{first, second}
+	c := renewClient()
+	c.openSession = func(context.Context, *Config, *slog.Logger) (ipmiSession, error) {
+		next := sessions[0]
+		sessions = sessions[1:]
+		return next, nil
+	}
+	t.Cleanup(func() { c.Close() })
+
+	sol, err := c.Console(context.Background())
+	if err != nil {
+		t.Fatalf("Console: %v", err)
+	}
+	start := time.Now()
+	_, err = c.PowerStatus(context.Background())
+	if !sessionLost(err) || !strings.Contains(err.Error(), "console") {
+		t.Errorf("error = %v, want a refused command that names the console", err)
+	}
+	if waited := time.Since(start); waited >= sessionDrainTimeout {
+		t.Errorf("operation waited %v for an open console, want no wait", waited)
+	}
+	if err := sol.Close(); err != nil {
+		t.Fatalf("console Close: %v", err)
+	}
+	mustPowerOn(t, c)
 }
 
 func TestRMCPSession_UnansweredCommandLosesSession(t *testing.T) {
