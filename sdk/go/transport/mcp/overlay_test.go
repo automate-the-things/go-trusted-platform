@@ -54,17 +54,17 @@ func TestOverlayMCP_StatusAndVTEPs(t *testing.T) {
 	var calls []toolCall
 	a := provisioningTestServer(t, map[string]interface{}{
 		"overlay_status": map[string]interface{}{
-			"node_id": "node-1", "vtep_ip": "10.0.0.1", "controller_state": "running", "healthy": true,
+			"node_id": "node-1", "vtep_ip": "192.0.2.1", "controller_state": "running", "healthy": true,
 			"underlay_mtu": float64(1500), "vxlan_port": float64(4789), "vni_count": float64(2),
 			"vtep_count": float64(3), "remote_mac_count": float64(9), "tunnel_count": float64(4),
 			"uptime_seconds": float64(60),
 		},
 		"overlay_vtep_list": map[string]interface{}{"vteps": []interface{}{
-			map[string]interface{}{"node_id": "node-2", "ip": "10.0.0.2", "healthy": true, "last_seen": gatewayTestTime},
-			map[string]interface{}{"node_id": "node-3", "ip": "10.0.0.3", "healthy": false, "last_seen": ""},
+			map[string]interface{}{"node_id": "node-2", "ip": "192.0.2.2", "healthy": true, "last_seen": gatewayTestTime},
+			map[string]interface{}{"node_id": "node-3", "ip": "192.0.2.3", "healthy": false, "last_seen": ""},
 		}},
 		"overlay_vtep_get": map[string]interface{}{
-			"node_id": "node-2", "ip": "10.0.0.2", "healthy": true, "last_seen": gatewayTestTime,
+			"node_id": "node-2", "ip": "192.0.2.2", "healthy": true, "last_seen": gatewayTestTime,
 			"vnis": []interface{}{float64(100), float64(200)}, "mac_count": float64(5),
 			"bytes_sent": float64(1024), "bytes_recv": float64(2048),
 		},
@@ -78,7 +78,7 @@ func TestOverlayMCP_StatusAndVTEPs(t *testing.T) {
 		t.Fatalf("GetOverlayStatus: %v", err)
 	}
 	s := statusResp.GetStatus()
-	if s.GetNodeId() != "node-1" || s.GetVtepIp() != "10.0.0.1" || !s.GetHealthy() || s.GetUnderlayMtu() != 1500 ||
+	if s.GetNodeId() != "node-1" || s.GetVtepIp() != "192.0.2.1" || !s.GetHealthy() || s.GetUnderlayMtu() != 1500 ||
 		s.GetVxlanPort() != 4789 || s.GetVniCount() != 2 || s.GetVtepCount() != 3 ||
 		s.GetRemoteMacCount() != 9 || s.GetTunnelCount() != 4 {
 		t.Errorf("status = %+v", s)
@@ -90,7 +90,7 @@ func TestOverlayMCP_StatusAndVTEPs(t *testing.T) {
 		t.Fatalf("ListVTEPs: %v", err)
 	}
 	vteps := listResp.GetVteps()
-	if len(vteps) != 2 || vteps[0].GetNodeId() != "node-2" || vteps[0].GetIp() != "10.0.0.2" || !vteps[0].GetHealthy() ||
+	if len(vteps) != 2 || vteps[0].GetNodeId() != "node-2" || vteps[0].GetIp() != "192.0.2.2" || !vteps[0].GetHealthy() ||
 		vteps[0].GetLastSeen().AsTime().Format(time.RFC3339) != gatewayTestTime {
 		t.Fatalf("vteps = %+v", vteps)
 	}
@@ -175,7 +175,7 @@ func TestOverlayMCP_VNILifecycle(t *testing.T) {
 func TestOverlayMCP_TunnelsAndMACs(t *testing.T) {
 	var calls []toolCall
 	tunnel := map[string]interface{}{
-		"id": "t-1", "local_vtep": "10.0.0.1", "remote_vtep": "10.0.0.2", "vni": float64(100),
+		"id": "t-1", "local_vtep": "192.0.2.1", "remote_vtep": "192.0.2.2", "vni": float64(100),
 		"port": "vxlan-1", "state": "up", "bytes_sent": float64(1024), "bytes_recv": float64(2048),
 	}
 	a := provisioningTestServer(t, map[string]interface{}{
@@ -183,7 +183,7 @@ func TestOverlayMCP_TunnelsAndMACs(t *testing.T) {
 		"overlay_tunnel_stats": map[string]interface{}{"tunnel": tunnel},
 		"overlay_mac_list": map[string]interface{}{"macs": []interface{}{
 			map[string]interface{}{
-				"mac": "aa:bb:cc:dd:ee:ff", "ip": "", "vni": float64(100), "remote_vtep": "10.0.0.2",
+				"mac": "aa:bb:cc:dd:ee:ff", "ip": "", "vni": float64(100), "remote_vtep": "192.0.2.2",
 				"source": "evpn", "learned_at": gatewayTestTime, "expires_at": "",
 			},
 		}},
@@ -199,14 +199,14 @@ func TestOverlayMCP_TunnelsAndMACs(t *testing.T) {
 	}
 	statsResp := &platformv1.GetTunnelStatsResponse{}
 	if err := conn.Invoke(ctx, platformv1.OverlayService_GetTunnelStats_FullMethodName,
-		&platformv1.GetTunnelStatsRequest{RemoteVtep: "10.0.0.2", Vni: 100}, statsResp); err != nil {
+		&platformv1.GetTunnelStatsRequest{RemoteVtep: "192.0.2.2", Vni: 100}, statsResp); err != nil {
 		t.Fatalf("GetTunnelStats: %v", err)
 	}
 	if len(listResp.GetTunnels()) != 1 {
 		t.Fatalf("tunnels = %+v, want one", listResp.GetTunnels())
 	}
 	for _, tun := range []*platformv1.TunnelInfo{listResp.GetTunnels()[0], statsResp.GetTunnel()} {
-		if tun.GetLocalVtep() != "10.0.0.1" || tun.GetRemoteVtep() != "10.0.0.2" || tun.GetVni() != 100 ||
+		if tun.GetLocalVtep() != "192.0.2.1" || tun.GetRemoteVtep() != "192.0.2.2" || tun.GetVni() != 100 ||
 			tun.GetState() != "up" || tun.GetBytesTx() != 1024 || tun.GetBytesRx() != 2048 {
 			t.Errorf("tunnel = %+v", tun)
 		}
@@ -219,7 +219,7 @@ func TestOverlayMCP_TunnelsAndMACs(t *testing.T) {
 	}
 	macs := macsResp.GetMacs()
 	if len(macs) != 1 || macs[0].GetMac() != "aa:bb:cc:dd:ee:ff" || macs[0].GetVni() != 100 ||
-		macs[0].GetRemoteVtep() != "10.0.0.2" || macs[0].GetLearnedAt().AsTime().Format(time.RFC3339) != gatewayTestTime {
+		macs[0].GetRemoteVtep() != "192.0.2.2" || macs[0].GetLearnedAt().AsTime().Format(time.RFC3339) != gatewayTestTime {
 		t.Errorf("macs = %+v", macs)
 	}
 
@@ -238,7 +238,7 @@ func TestOverlayMCP_TunnelsAndMACs(t *testing.T) {
 	if calls[0].Arguments["vni"] != float64(100) {
 		t.Errorf("tunnel list sent %v, want the VNI filter", calls[0].Arguments)
 	}
-	if calls[1].Arguments["remote_vtep"] != "10.0.0.2" || calls[1].Arguments["vni"] != float64(100) {
+	if calls[1].Arguments["remote_vtep"] != "192.0.2.2" || calls[1].Arguments["vni"] != float64(100) {
 		t.Errorf("tunnel stats sent %v, want the remote VTEP and VNI", calls[1].Arguments)
 	}
 	if calls[2].Arguments["vni"] != float64(100) {

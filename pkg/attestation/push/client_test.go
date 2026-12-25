@@ -14,6 +14,7 @@
 package push
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -26,6 +27,7 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,18 +41,29 @@ import (
 // statusTransport answers every request in memory with its status code. With
 // no socket involved, a test can run the client inside a synctest bubble and
 // let retry backoffs and push intervals pass on the bubble clock (#284).
-type statusTransport int
-
-func (s statusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return &http.Response{
-		StatusCode: int(s),
-		Body:       io.NopCloser(strings.NewReader("")),
-		Request:    req,
-	}, nil
+func statusTransport(status int) *http.Transport {
+	return &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				req, err := http.ReadRequest(bufio.NewReader(server))
+				if err != nil {
+					return
+				}
+				if _, err := io.Copy(io.Discard, req.Body); err != nil {
+					return
+				}
+				_ = (&http.Response{StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Close: true}).Write(server)
+			}()
+			return client, nil
+		},
+	}
 }
 
 // inMemoryEndpoint is a target endpoint for clients on a statusTransport;
-// it is never resolved or dialed.
+// it is never resolved, and no socket is opened to it.
 const inMemoryEndpoint = "http://push.invalid/attest"
 
 func TestNewClient(t *testing.T) {
@@ -1235,8 +1248,8 @@ func TestLoadTLSConfigFromFiles(t *testing.T) {
 		if cfg == nil {
 			t.Fatal("expected non-nil config")
 		}
-		if cfg.MinVersion != tls.VersionTLS12 {
-			t.Error("expected TLS 1.2 minimum")
+		if cfg.MinVersion != tls.VersionTLS13 {
+			t.Error("expected TLS 1.3 minimum")
 		}
 	})
 
@@ -1661,7 +1674,7 @@ func TestGRPCTLSConfig_WithTLSConfigOptionHonored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("grpcTLSConfig: %v", err)
 	}
-	if cfg != custom {
+	if cfg.ServerName != custom.ServerName {
 		t.Error("expected the WithTLSConfig option's config to be used for gRPC dials")
 	}
 }

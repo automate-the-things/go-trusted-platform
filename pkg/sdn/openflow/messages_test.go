@@ -441,8 +441,8 @@ func TestMatch_AddTypedFields(t *testing.T) {
 		{"eth type", func(m *Match) { m.AddEthType(0x0800) }, OFPXMTOFBEthType, []byte{0x08, 0x00}},
 		// The VLAN VID carries the OFPVID_PRESENT bit (0x1000).
 		{"vlan vid", func(m *Match) { m.AddVLANVid(100) }, OFPXMTOFBVlanVid, []byte{0x10, 0x64}},
-		{"ipv4 src", func(m *Match) { m.AddIPv4Src(net.ParseIP("192.168.1.100")) }, OFPXMTOFBIPv4Src, []byte{192, 168, 1, 100}},
-		{"ipv4 dst", func(m *Match) { m.AddIPv4Dst(net.ParseIP("10.0.0.1")) }, OFPXMTOFBIPv4Dst, []byte{10, 0, 0, 1}},
+		{"ipv4 src", func(m *Match) { m.AddIPv4Src(net.ParseIP("198.51.100.100")) }, OFPXMTOFBIPv4Src, []byte{198, 51, 100, 100}},
+		{"ipv4 dst", func(m *Match) { m.AddIPv4Dst(net.ParseIP("192.0.2.1")) }, OFPXMTOFBIPv4Dst, []byte{192, 0, 2, 1}},
 		{"ip proto", func(m *Match) { m.AddIPProto(6) }, OFPXMTOFBIPProto, []byte{6}},
 		{"tcp src", func(m *Match) { m.AddTCPSrc(8080) }, OFPXMTOFBTCPSrc, []byte{0x1f, 0x90}},
 		{"tcp dst", func(m *Match) { m.AddTCPDst(443) }, OFPXMTOFBTCPDst, []byte{0x01, 0xbb}},
@@ -617,7 +617,7 @@ func TestNewActionSetField(t *testing.T) {
 
 // TestActionSetField_MarshalBinary tests encoding set-field action
 func TestActionSetField_MarshalBinary(t *testing.T) {
-	value := []byte{192, 168, 1, 1}
+	value := []byte{198, 51, 100, 1}
 	action := NewActionSetField(OFPXMCOpenflowBasic, OFPXMTOFBIPv4Src, value)
 
 	data, err := action.MarshalBinary()
@@ -1192,7 +1192,7 @@ func TestParseFlowStats_TooShort(t *testing.T) {
 // TestMatch_AddField_WithMask tests adding field with mask
 func TestMatch_AddField_WithMask(t *testing.T) {
 	match := NewMatch()
-	value := []byte{192, 168, 1, 0}
+	value := []byte{198, 51, 100, 0}
 	mask := []byte{255, 255, 255, 0}
 
 	match.AddField(OFPXMCOpenflowBasic, OFPXMTOFBIPv4Src, value, mask)
