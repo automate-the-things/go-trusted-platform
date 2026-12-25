@@ -1243,7 +1243,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 .PHONY: test
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
-	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
+	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
@@ -3069,8 +3069,8 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 #
 # scripts/depscheck added 2026-10-15 (#927): `make deps-check`'s parse and
 # decision logic, tested over testdata fixtures with no network. Discovery
-# lists only ./pkg/... and ./cmd/..., so without this entry it would run in no
-# unit stage.
+# lists only ./pkg/..., ./cmd/... and ./internal/..., so without this entry it
+# would run in no unit stage.
 #
 # scripts/foreignfailures added 2026-10-22 (ruling 125): the foreign-failure
 # baseline checker the Integration job runs on a failed suite, and the test
@@ -3093,10 +3093,6 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # TEST_EXCLUDE's test/integration entry kept them out of every unit stage.
 # The rmcpsim responder moved to pkg/bmc/rmcpsim (#2994), where ./pkg/...
 # discovery runs its tests, so only vbmc stays listed here.
-# internal/quicbaas added 2026-10-29 (#1204, Codex 8287 P1): the mcp-go v1.4.0
-# compatibility tests for the pinned SDK MCP transport. It lies outside the
-# ./pkg/... ./cmd/... discovery and TEST_EXCLUDE does not drop it; it runs in
-# about 1 s under -race.
 # pkg/firstboot added 2026-10-31 (#964 step e): the tests swap every host seam
 # (commands, mounts, LUKS, TPM detection, host sync) and root file access under
 # t.TempDir(), so they need no root, TPM, device or mount.
@@ -3106,7 +3102,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
 # interceptors in-process over mocks, with no listener, platformd or TPM; about
 # 1 s with the full tag set.
-TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3127,7 +3123,7 @@ RACE_EXCLUDE := ^$$
 # gate would pass having raced only TEST_UNIT_PKGS. `-tags` matches the test
 # invocation so tag-specific package-loading failures surface here, not there.
 RACE_PKGS_DISCOVER = \
-	pkgs=$$(go list -tags "$(BUILD_TAGS)" ./pkg/... ./cmd/...); \
+	pkgs=$$(go list -tags "$(BUILD_TAGS)" ./pkg/... ./cmd/... ./internal/...); \
 	pkgs=$$(printf '%s\n' "$$pkgs" | grep -v -E "$(TEST_EXCLUDE)" | grep -v -E "$(RACE_EXCLUDE)"); \
 	[ -n "$$pkgs" ] || { echo "$@: package discovery produced no packages" >&2; exit 1; }; \
 	pkgs=$$(printf '%s\n' $$pkgs $(TEST_UNIT_PKGS) | $(SHARD_PICK)); \
@@ -3160,7 +3156,7 @@ coverage:
 	@echo "$(CYAN)$(BOLD)→ Running tests with coverage...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@{ $(GOTEST) -p 4 -tags "$(BUILD_TAGS) pkcs11 objstore" -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
-		$$(go list ./pkg/... ./cmd/... | grep -v -E "$(TEST_EXCLUDE)"); \
+		$$(go list ./pkg/... ./cmd/... ./internal/... | grep -v -E "$(TEST_EXCLUDE)"); \
 		echo $$? > $(COVERAGE_DIR)/test.status; } 2>&1 | tee $(COVERAGE_DIR)/test.log
 	@TEST_EXIT=$$(cat $(COVERAGE_DIR)/test.status); rm -f $(COVERAGE_DIR)/test.status; \
 	if [ -f $(COVERAGE_FILE) ]; then \
@@ -3204,7 +3200,7 @@ coverage-full:
 # Failures are now recorded and reported at the end (#243).
 	@echo "$(CYAN)→ Step 1: Running unit tests with coverage...$(RESET)"
 	@{ $(GOTEST) -tags "$(BUILD_TAGS) pkcs11 objstore integration" -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		$$(go list ./pkg/... ./cmd/... | grep -v -E "$(TEST_EXCLUDE)"); \
+		$$(go list ./pkg/... ./cmd/... ./internal/... | grep -v -E "$(TEST_EXCLUDE)"); \
 		echo $$? > $(COVERAGE_DIR)/unit.status; } 2>&1 | tee $(COVERAGE_DIR)/unit.log
 	@echo "$(CYAN)→ Step 2: Running QuicBaaS tests with coverage...$(RESET)"
 	@{ $(GOTEST) -tags "$(BUILD_TAGS)" -count=1 -parallel 1 -timeout 10m -coverprofile=$(COVERAGE_DIR)/quicbaas.out -covermode=atomic \
