@@ -571,9 +571,20 @@ func TestVMVerifier_VerifyQuote_AnyCommonName(t *testing.T) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 
-	// The rogue CA has the trusted CA's subject name but its own key.
-	rogueTemplate := *ca.cert
-	rogueTemplate.PublicKey = nil
+	// The rogue CA has the trusted CA's subject name but its own key and key ID.
+	rogueTemplate := x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject: pkix.Name{
+			CommonName:   ca.cert.Subject.CommonName,
+			Organization: ca.cert.Subject.Organization,
+		},
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		SubjectKeyId:          []byte("rogue CA key ID"),
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
 	rogueDER, err := x509.CreateCertificate(rand.Reader, &rogueTemplate, &rogueTemplate, &rogueKey.PublicKey, rogueKey)
 	if err != nil {
 		t.Fatalf("CreateCertificate: %v", err)
