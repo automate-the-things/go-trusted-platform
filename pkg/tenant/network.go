@@ -79,7 +79,9 @@ func (e ErrVRFOperationFailed) Unwrap() error {
 
 // withVRF sets the VRF of entity, a copy the caller owns, from the network
 // identity and returns it. A tenant without a VRF, or a manager without a
-// network identity, gives a nil VRF; any other read failure is returned.
+// network identity, gives a nil VRF; any other read failure is returned. A
+// tenant the network identity has no VRF for, such as one made before tenants
+// got VRFs, is logged once until a VRF is seen on it.
 func (m *Manager) withVRF(ctx context.Context, entity *TenantEntity) (*TenantEntity, error) {
 	entity.VRF = nil
 	if m.network == nil {
@@ -89,10 +91,17 @@ func (m *Manager) withVRF(ctx context.Context, entity *TenantEntity) (*TenantEnt
 	if err != nil {
 		var none ErrVRFNotAttached
 		if errors.As(err, &none) {
+			if _, warned := m.vrfWarned.LoadOrStore(entity.ID, struct{}{}); !warned {
+				m.logger.Warn("tenant has no VRF, so its network is not isolated",
+					slog.String("tenant_id", entity.ID),
+					slog.String("name", entity.Name),
+				)
+			}
 			return entity, nil
 		}
 		return nil, ErrVRFOperationFailed{TenantID: entity.ID, Operation: "get", Err: err}
 	}
+	m.vrfWarned.Delete(entity.ID)
 	entity.VRF = &info
 	return entity, nil
 }
