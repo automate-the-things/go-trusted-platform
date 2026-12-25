@@ -38,6 +38,17 @@ func TestPrimaryServer_Empty(t *testing.T) {
 	assert.Equal(t, "", result)
 }
 
+func TestPrimaryServer_IPv6(t *testing.T) {
+	for _, address := range []string{"2001:db8::1", "[2001:db8::1]"} {
+		t.Run(address, func(t *testing.T) {
+			cfg := &ResolverConfig{
+				Servers: []ResolverServer{{Address: address, Port: 8053}},
+			}
+			assert.Equal(t, "[2001:db8::1]:8053", cfg.PrimaryServer())
+		})
+	}
+}
+
 func TestPrimaryServerDnsmasq_Format(t *testing.T) {
 	cfg := &ResolverConfig{
 		Servers: []ResolverServer{
