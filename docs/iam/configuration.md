@@ -158,7 +158,7 @@ spec:
 
 | Key | Meaning |
 |---|---|
-| `spec.subjects` | Who the policy covers: `users`, `groups`, `roles`, `services`, `match`, `authenticated`, `any` |
+| `spec.subjects` | Who the policy covers: `users`, `roles`, `services`, `match`, `authenticated`, `any` (`groups` is refused, see below) |
 | `spec.variables` | Reusable expressions |
 | `spec.rules` | At least one rule |
 | `rules[].name` | Rule name |
@@ -182,6 +182,15 @@ the rules** of the document, from `spec.rules` or from a top-level `rules`
   refused.
 - A document without rules creates a policy with one rule that denies every
   action.
+
+### Policies that name a group
+
+IAM groups are not supported and no subject carries any, so a policy that names
+a group would never apply. Creating or updating a policy is refused with "not
+supported" (REST `501`, gRPC `Unimplemented`) when `spec.subjects.groups` is
+set, or when a condition or a variable reads `subject.groups`. With the embedded
+IAM, the daemon logs one warning at start for each stored policy that names a
+group. Replace such a policy with one that selects `users` or `roles`.
 
 ### What gRPC and the CLI do
 

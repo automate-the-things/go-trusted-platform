@@ -1287,6 +1287,9 @@ func (s *IAMGRPCService) CreatePolicy(ctx context.Context, req *platformv1.Creat
 	if len(req.GetSpecYaml()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "spec_yaml"}.Error())
 	}
+	if policyYAMLNamesGroup(req.GetSpecYaml()) {
+		return nil, s.groupsRefused("CreatePolicy")
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
@@ -1412,6 +1415,9 @@ func (s *IAMGRPCService) UpdatePolicy(ctx context.Context, req *platformv1.Updat
 	}
 	if req.GetPolicyName() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "policy_name"}.Error())
+	}
+	if policyYAMLNamesGroup(req.GetSpecYaml()) {
+		return nil, s.groupsRefused("UpdatePolicy")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)

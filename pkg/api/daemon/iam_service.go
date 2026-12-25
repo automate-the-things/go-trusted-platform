@@ -97,6 +97,7 @@ func (s *IAMService) Start(ctx context.Context) error {
 		return nil
 	}
 	s.running.Store(true)
+	warnStoredGroupPolicies(ctx, s.logger, embeddedPolicies(s.app))
 	s.logger.Info("IAM service started")
 	return nil
 }
