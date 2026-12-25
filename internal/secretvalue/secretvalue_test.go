@@ -1,6 +1,7 @@
 package secretvalue
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -15,21 +16,62 @@ func TestNewLiteral_SealsValue(t *testing.T) {
 	if Equal(v, []byte("12345")) || Equal(v, nil) || !Equal(nil, nil) {
 		t.Fatal("Equal matched the wrong plaintext")
 	}
-	if Empty(v) {
-		t.Fatal("Empty reported true for a sealed value")
+	if empty, err := Empty(v); err != nil || empty {
+		t.Fatalf("Empty(sealed value) = %v, %v; want false, nil", empty, err)
 	}
 }
 
 func TestEmpty(t *testing.T) {
-	if !Empty(nil) {
-		t.Fatal("Empty(nil) = false")
+	if empty, err := Empty(nil); err != nil || !empty {
+		t.Fatalf("Empty(nil) = %v, %v; want true, nil", empty, err)
 	}
 	v, err := NewLiteral(nil)
 	if err != nil {
 		t.Fatalf("NewLiteral(nil): %v", err)
 	}
-	if !Empty(v) {
-		t.Fatal("Empty(empty literal) = false")
+	if empty, err := Empty(v); err != nil || !empty {
+		t.Fatalf("Empty(empty literal) = %v, %v; want true, nil", empty, err)
+	}
+}
+
+// TestEmptyAgreesWithPassword: a value is empty exactly when Password returns
+// none, and one that cannot be read is an error of both.
+func TestEmptyAgreesWithPassword(t *testing.T) {
+	resolvedEmpty, err := NewLiteral(nil)
+	if err != nil {
+		t.Fatalf("NewLiteral(nil): %v", err)
+	}
+	resolvedEmpty.Raw = "credential://empty"
+	for name, v := range map[string]*SecretValue{
+		"never resolved": {Raw: "from-config"},
+		"zero":           {},
+		"resolved empty": resolvedEmpty,
+	} {
+		pw, err := Password(v)
+		if err != nil {
+			t.Fatalf("%s: Password: %v", name, err)
+		}
+		if empty, err := Empty(v); err != nil || empty != (pw == nil) {
+			t.Errorf("%s: Empty = %v, %v; Password is nil: %v", name, empty, err, pw == nil)
+		}
+	}
+
+	// A copy outlives the enclave its original cleared, so it cannot be read.
+	original, err := NewLiteral([]byte("s3cret"))
+	if err != nil {
+		t.Fatalf("NewLiteral: %v", err)
+	}
+	unreadable := *original
+	original.Clear()
+	if _, err := Password(&unreadable); err == nil {
+		t.Fatal("Password(unreadable) = nil error")
+	}
+	empty, err := Empty(&unreadable)
+	if err == nil || empty {
+		t.Fatalf("Empty(unreadable) = %v, %v; want false and an error", empty, err)
+	}
+	if strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("the error carries the secret: %v", err)
 	}
 }
 

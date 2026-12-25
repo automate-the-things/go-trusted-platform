@@ -33,9 +33,35 @@ func literalHierarchyAuth(soPIN xkmssdk.Password) (*secretvalue.SecretValue, err
 	return secretvalue.NewLiteral(soPIN.Bytes())
 }
 
-// hierarchyAuthEmpty reports whether a hierarchy auth field carries no auth.
-func hierarchyAuthEmpty(v *secretvalue.SecretValue) bool {
-	return secretvalue.Empty(v)
+// ownerAuthUnset reports whether the owner hierarchy has no auth configured,
+// so the TPM default (empty) auth applies. An auth that cannot be read is an
+// error: the default auth is never used in place of a configured one.
+func ownerAuthUnset(ssrk *xkmssdk.SRKConfig) (bool, error) {
+	if ssrk == nil {
+		return true, nil
+	}
+	unset, err := secretvalue.Empty(ssrk.HierarchyAuth)
+	if err != nil {
+		return false, &WrappedError{Msg: "failed to read the configured TPM owner hierarchy auth", Err: err}
+	}
+	return unset, nil
+}
+
+// endorsementAuth returns the endorsement hierarchy auth: the configured one,
+// else the one the EK attributes carry, else none. An auth that cannot be
+// read is an error, as in ownerAuthUnset.
+func endorsementAuth(configured *secretvalue.SecretValue, ekAttrs *xkmssdk.KeyAttributes) ([]byte, error) {
+	password, err := secretvalue.Password(configured)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to read the configured TPM endorsement hierarchy auth", Err: err}
+	}
+	if password != nil {
+		return password.Bytes(), nil
+	}
+	if ekAttrs != nil && ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth != nil {
+		return ekAttrs.TPMAttributes.HierarchyAuth.Bytes(), nil
+	}
+	return nil, nil
 }
 
 // applyTPMHierarchyAuth points TPMConfig's owner (SSRK) and endorsement (EK)

@@ -3014,7 +3014,10 @@ func (app *App) InitPlatformKeyStore(soPIN, userPIN xkmssdk.Password) error {
 				// (firstboot leaves it so, docs/installer/factory-reset.md),
 				// the SRK is created under it, and ownership is taken
 				// below.
-				useDefaults := app.TPMConfig.SSRK == nil || hierarchyAuthEmpty(app.TPMConfig.SSRK.HierarchyAuth)
+				useDefaults, err := ownerAuthUnset(app.TPMConfig.SSRK)
+				if err != nil {
+					return err
+				}
 				if useDefaults {
 					app.Logger.Info("Platform KeyStore: TPM owner hierarchy is unauthenticated (SSRK.HierarchyAuth empty), initializing with defaults")
 					if err := ks.InitializeWithDefaults(); err != nil {
@@ -3726,16 +3729,9 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 
 			// Persist the EK cert: NV when it fits, the certificate store otherwise.
 			// Get hierarchy auth from config since ekAttrs from KeyAttributes() doesn't include it
-			var hierarchyAuth []byte
-			if !hierarchyAuthEmpty(app.TPMConfig.EK.HierarchyAuth) {
-				if err := app.TPMConfig.EK.HierarchyAuth.WithBytes(func(b []byte) error {
-					hierarchyAuth = append([]byte(nil), b...)
-					return nil
-				}); err != nil {
-					return nil, err
-				}
-			} else if ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth != nil {
-				hierarchyAuth = ekAttrs.TPMAttributes.HierarchyAuth.Bytes()
+			hierarchyAuth, err := endorsementAuth(app.TPMConfig.EK.HierarchyAuth, ekAttrs)
+			if err != nil {
+				return nil, err
 			}
 
 			if err := app.provisionEKCertificate(hierarchyAuth, ekAttrs, ekCert); err != nil {
