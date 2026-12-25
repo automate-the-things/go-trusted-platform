@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coredns/caddy"
@@ -65,6 +66,8 @@ var (
 
 	// caddyInstance holds the running Caddy/CoreDNS instance for shutdown
 	caddyInstance *caddy.Instance
+	// caddyMu guards caddyInstance
+	caddyMu sync.Mutex
 )
 
 // Params holds all dependencies required to create a DNS Service.
@@ -643,6 +646,8 @@ func (s *Service) RegisterWithNetworkZone(
 	return nil
 }
 
+// Run starts the DNS server and returns once it listens, or with the error
+// that stopped it from starting.
 func Run(
 	appName, appVersion string,
 	logger *logging.Logger,
@@ -734,22 +739,21 @@ func Run(
 	}
 
 	// Start the DNS server and capture the instance for later shutdown
-	go func() {
-		instance, err := caddy.Start(caddyInput)
-		if err != nil {
-			logger.Error(&WrappedError{Msg: "failed to start DNS server", Err: err})
-			return
-		}
-		caddyInstance = instance
-		// Wait for the instance to finish (blocks until Stop() is called)
-		instance.Wait()
-	}()
+	instance, err := caddy.Start(caddyInput)
+	if err != nil {
+		return &WrappedError{Msg: "failed to start DNS server", Err: err}
+	}
+	caddyMu.Lock()
+	caddyInstance = instance
+	caddyMu.Unlock()
 
 	return nil
 }
 
 // Stop gracefully shuts down the DNS server
 func Stop() error {
+	caddyMu.Lock()
+	defer caddyMu.Unlock()
 	if caddyInstance == nil {
 		return ErrDNSNotRunning
 	}
@@ -760,6 +764,8 @@ func Stop() error {
 
 // IsRunning returns true if the DNS server is running
 func IsRunning() bool {
+	caddyMu.Lock()
+	defer caddyMu.Unlock()
 	return caddyInstance != nil
 }
 
