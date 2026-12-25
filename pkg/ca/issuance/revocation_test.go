@@ -22,7 +22,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 type fakeRevocationCA struct {
@@ -50,6 +53,20 @@ func (f fakeRevocationObjects) GetObject(_ context.Context, req *objectstorage.G
 func TestIsRevoked(t *testing.T) {
 	outage := errors.New("connection refused")
 	missing := errors.New("object not found")
+	// serviceErr is what the object storage service makes of any catalog error.
+	serviceErr := func(cause error) error {
+		return api.NewNotFoundWithCauseError("objectstorage.GetObject", "object", cause)
+	}
+	// remoteErr is the same answer after a remote transport kept only its text.
+	remoteErr := func(cause error) error {
+		return baaserrors.NewNotFound("objectstorage.GetObject", serviceErr(cause).Error())
+	}
+	noEntry := catalog.NewEntryNotFoundError("default:revocations/255.json")
+	closed := catalog.NewCatalogClosedError()
+	unreadable := catalog.NewStorageError("get", outage)
+	refused := catalog.NewKeyInvalidError("revocations/255.json", "missing separator ':'")
+	lostBlob := api.NewStorageOperationError("objectstorage.GetObject", "read from backend", errors.New("key not found: revocations/255.json"))
+	remoteClosed, remoteUnreadable, remoteRefused := remoteErr(closed), remoteErr(unreadable), remoteErr(refused)
 
 	tests := []struct {
 		name    string
@@ -69,6 +86,20 @@ func TestIsRevoked(t *testing.T) {
 		{name: "missing service is an outage", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: errServiceMissing}, wantErr: errServiceMissing},
 		{name: "CA lookup fails", ca: fakeRevocationCA{err: outage}, objects: fakeRevocationObjects{err: missing}, wantErr: outage},
 		{name: "nothing to ask", wantErr: errNoRevocationSource},
+		{name: "catalog has no entry", objects: fakeRevocationObjects{err: serviceErr(noEntry)}},
+		{name: "remote catalog has no entry", objects: fakeRevocationObjects{err: remoteErr(noEntry)}},
+		{name: "remote not found without a cause", objects: fakeRevocationObjects{err: baaserrors.NewNotFound("objectstorage.GetObject", "no such object")}},
+		{name: "adapter names the missing key", objects: fakeRevocationObjects{err: errors.New("object not found: revocations/255.json")}},
+		{name: "catalog is closed", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: serviceErr(closed)}, wantErr: closed},
+		{name: "catalog read fails", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: serviceErr(unreadable)}, wantErr: outage},
+		{name: "remote catalog is closed", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: remoteClosed}, wantErr: remoteClosed},
+		{name: "remote catalog read fails", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: remoteUnreadable}, wantErr: remoteUnreadable},
+		{name: "record is listed but its content is lost", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: lostBlob}, wantErr: lostBlob},
+		{name: "store refuses the name and CA says no", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: serviceErr(refused)}},
+		{name: "remote store refuses the name and CA says no", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: remoteRefused}},
+		{name: "store alone refuses the name", objects: fakeRevocationObjects{err: serviceErr(refused)}, wantErr: refused},
+		{name: "remote store alone refuses the name", objects: fakeRevocationObjects{err: remoteRefused}, wantErr: remoteRefused},
+		{name: "store refuses the name and the CA fails", ca: fakeRevocationCA{err: outage}, objects: fakeRevocationObjects{err: serviceErr(refused)}, wantErr: outage},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
