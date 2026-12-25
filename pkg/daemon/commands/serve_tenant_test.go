@@ -14,15 +14,24 @@
 package commands
 
 import (
+	"context"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 )
 
 // stubTenantClient satisfies iam.TenantClient. Construction never calls it;
@@ -34,13 +43,13 @@ type stubTenantClient struct{ iam.TenantClient }
 type stubRoleClient struct{ iam.RoleClient }
 
 func TestNewIAMOnlyTenantManager_BuildsWithoutOptionalSubsystems(t *testing.T) {
-	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{})
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{}, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, mgr)
 }
 
 func TestNewIAMOnlyTenantManager_RefusesMissingIAMClient(t *testing.T) {
-	mgr, err := newIAMOnlyTenantManager(nil, stubRoleClient{})
+	mgr, err := newIAMOnlyTenantManager(nil, stubRoleClient{}, nil)
 	require.Error(t, err)
 	assert.Nil(t, mgr)
 }
@@ -48,7 +57,7 @@ func TestNewIAMOnlyTenantManager_RefusesMissingIAMClient(t *testing.T) {
 func TestNewIAMOnlyTenantManager_RefusesMissingRoleClient(t *testing.T) {
 	// Without a role client a new tenant would be created with no roles,
 	// and every user mirrored into it would fail (#641).
-	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, nil)
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, nil, nil)
 	require.Error(t, err)
 	assert.Nil(t, mgr)
 }
@@ -74,4 +83,203 @@ func TestPlatformTenantID_NilAppNamesNone(t *testing.T) {
 	// No App means no system tenant, so no tenant-bound caller may act
 	// across tenants.
 	assert.Empty(t, platformTenantID(nil))
+}
+
+// vrfTestSDK is an SDK client with the IAM tenant and role calls and the KV
+// calls that tenant creation and deletion make.
+type vrfTestSDK struct {
+	quicbaassdk.Client
+	iam *vrfTestIAM
+	kv  *vrfTestKV
+}
+
+func newVRFTestSDK() *vrfTestSDK {
+	return &vrfTestSDK{
+		iam: &vrfTestIAM{tenants: vrfTestTenants{byID: map[string]*iam.Tenant{}}},
+		kv:  &vrfTestKV{byTenant: map[string]map[uint64][]byte{}},
+	}
+}
+
+func (s *vrfTestSDK) Identity() quicbaassdk.IdentityService { return s }
+func (s *vrfTestSDK) IAM() quicbaassdk.IAMClient            { return s.iam }
+func (s *vrfTestSDK) KV() quicbaassdk.KVClient              { return s.kv }
+
+type vrfTestIAM struct {
+	iam.Client
+	tenants vrfTestTenants
+}
+
+func (c *vrfTestIAM) Tenant() iam.TenantClient { return &c.tenants }
+func (c *vrfTestIAM) Role() iam.RoleClient     { return vrfTestRoles{} }
+
+type vrfTestRoles struct{ iam.RoleClient }
+
+func (vrfTestRoles) Reconcile(_ context.Context, tenantID string) (*iam.ReconcileRolesResponse, error) {
+	return &iam.ReconcileRolesResponse{TenantID: tenantID}, nil
+}
+
+type vrfTestTenants struct {
+	iam.TenantClient
+	byID map[string]*iam.Tenant
+}
+
+func (c *vrfTestTenants) Create(_ context.Context, req *iam.CreateTenantRequest) (*iam.Tenant, error) {
+	id := req.ID
+	if id == "" {
+		id = req.Name + "-id"
+	}
+	c.byID[id] = &iam.Tenant{ID: id, Name: req.Name}
+	return c.byID[id], nil
+}
+
+func (c *vrfTestTenants) Get(_ context.Context, id string) (*iam.Tenant, error) {
+	if found, ok := c.byID[id]; ok {
+		return found, nil
+	}
+	return nil, tenant.ErrTenantNotFound{ID: id}
+}
+
+func (c *vrfTestTenants) List(context.Context, *iam.ListTenantsRequest) (*iam.ListTenantsResponse, error) {
+	resp := &iam.ListTenantsResponse{}
+	for _, found := range c.byID {
+		resp.Tenants = append(resp.Tenants, *found)
+	}
+	return resp, nil
+}
+
+func (c *vrfTestTenants) Delete(_ context.Context, id string) error {
+	delete(c.byID, id)
+	return nil
+}
+
+// vrfTestKV keeps records by the tenant the call's context names, as the
+// embedded transport scopes them, and lists one record a page.
+type vrfTestKV struct {
+	quicbaassdk.KVClient
+	byTenant map[string]map[uint64][]byte
+	weak     int // calls that did not ask for linearizable consistency
+}
+
+func (k *vrfTestKV) records(ctx context.Context, level service.ConsistencyLevel) map[uint64][]byte {
+	if level != service.ConsistencyLevelLinearizable {
+		k.weak++
+	}
+	id := sdktransport.TenantFromContext(ctx)
+	if k.byTenant[id] == nil {
+		k.byTenant[id] = map[uint64][]byte{}
+	}
+	return k.byTenant[id]
+}
+
+func (k *vrfTestKV) Put(ctx context.Context, req *service.PutRequest) (*service.PutResponse, error) {
+	k.records(ctx, req.Consistency)[req.ID] = req.Data
+	return &service.PutResponse{ID: req.ID}, nil
+}
+
+func (k *vrfTestKV) Delete(ctx context.Context, req *service.DeleteRequest) (*service.DeleteResponse, error) {
+	delete(k.records(ctx, req.Consistency), req.ID)
+	return &service.DeleteResponse{}, nil
+}
+
+func (k *vrfTestKV) List(ctx context.Context, req *service.ListRequest) (*service.ListResponse, error) {
+	var after uint64
+	if req.PageToken != "" {
+		v, err := strconv.ParseUint(req.PageToken, 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		after = v
+	}
+	var next uint64
+	records := k.records(ctx, req.Consistency)
+	for id := range records {
+		if id > after && (next == 0 || id < next) {
+			next = id
+		}
+	}
+	if next == 0 {
+		return &service.ListResponse{}, nil
+	}
+	return &service.ListResponse{
+		Entities:      []*service.Entity{{ID: next, EntityType: req.EntityType, Data: records[next]}},
+		NextPageToken: strconv.FormatUint(next, 10),
+	}, nil
+}
+
+func TestPlatformTenantManager_WiresVRFAllocator(t *testing.T) {
+	validated := &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4}}
+	require.NoError(t, validated.Validate())
+	require.NotNil(t, validated.Plan())
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zone.Defaults())
+	require.NoError(t, err)
+
+	for name, cfg := range map[string]*sdn.Config{
+		"validated plan": validated,
+		// An OVS failure ends the validation before the plan is made.
+		"plan not derived": {Enabled: true, Environment: &netplan.Environment{ID: 4}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sdk := newVRFTestSDK()
+			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, "system-tenant", cfg)
+			require.NotNil(t, mgr)
+
+			// The caller's tenant does not decide where the record is kept.
+			ctx := sdktransport.ContextWithTenant(context.Background(), "caller-tenant")
+			for i, tenantName := range []string{"acme", "globex"} {
+				created, err := mgr.CreateTenant(ctx, &tenant.CreateTenantRequest{Name: tenantName})
+				require.NoError(t, err)
+				want, err := plan.TenantL3VNI(uint32(i + 1))
+				require.NoError(t, err)
+				require.NotNil(t, created.VRF)
+				assert.Equal(t, want, created.VRF.L3VNI)
+
+				mgr.InvalidateCache("")
+				got, err := mgr.GetTenant(ctx, created.ID)
+				require.NoError(t, err)
+				assert.Equal(t, created.VRF, got.VRF)
+			}
+			assert.Len(t, sdk.kv.byTenant["system-tenant"], 2)
+			assert.Len(t, sdk.kv.byTenant, 1, "records are only in the system tenant")
+			assert.Zero(t, sdk.kv.weak, "every call is linearizable")
+
+			list, _, err := mgr.ListTenants(ctx, 10, 0)
+			require.NoError(t, err)
+			require.Len(t, list, 2)
+			require.NoError(t, mgr.DeleteTenant(ctx, list[0].ID))
+			assert.Len(t, sdk.kv.byTenant["system-tenant"], 1)
+
+			// A tenant without a record reads as one without a VRF.
+			sdk.kv.byTenant["system-tenant"] = nil
+			got, err := mgr.GetTenant(ctx, list[1].ID)
+			require.NoError(t, err)
+			assert.Nil(t, got.VRF)
+		})
+	}
+}
+
+func TestPlatformTenantManager_NoNetworkPlanAttachesNoVRF(t *testing.T) {
+	for name, cfg := range map[string]*sdn.Config{
+		"no sdn section": nil,
+		"sdn off":        {Environment: &netplan.Environment{ID: 4}},
+		"no environment": {Enabled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sdk := newVRFTestSDK()
+			network, err := tenantNetworkIdentity(sdk, "system-tenant", cfg)
+			require.NoError(t, err)
+			require.True(t, network == nil, "a nil interface, not a typed nil")
+
+			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, "system-tenant", cfg)
+			require.NotNil(t, mgr)
+			created, err := mgr.CreateTenant(context.Background(), &tenant.CreateTenantRequest{Name: "acme"})
+			require.NoError(t, err)
+			assert.Nil(t, created.VRF)
+			assert.Empty(t, sdk.kv.byTenant)
+		})
+	}
+}
+
+func TestPlatformTenantManager_BadNetworkPlanServesNoTenants(t *testing.T) {
+	cfg := &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{{Zone: "no-such-zone", VLAN: 50}}}}
+	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), newVRFTestSDK(), "system-tenant", cfg))
 }

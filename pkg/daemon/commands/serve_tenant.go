@@ -14,12 +14,21 @@
 package commands
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vrf"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 )
 
@@ -34,13 +43,19 @@ import (
 // answered every call with "tenant manager not initialized", served no
 // /api/v1/tenants route and refused tenant requests on QUIC (#730).
 //
-// The manager is IAM-only: DEK isolation and the VLAN, quota and bridge
-// subsystems stay off until they are constructed at startup too (#721).
+// The manager attaches a VRF to each tenant it creates when the SDN
+// configuration gives a network plan. DEK isolation and quotas stay off
+// until they are constructed at startup too (#3330).
 func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 	if a == nil {
 		return nil
 	}
-	sdk := a.QuicBaaSSDKClient()
+	return tenantManagerOverSDK(logger, a.QuicBaaSSDKClient(), platformTenantID(a), a.SDNConfig)
+}
+
+// tenantManagerOverSDK builds the manager of platformTenantManager over the
+// platform's SDK client, system tenant and SDN configuration.
+func tenantManagerOverSDK(logger *logging.Logger, sdk quicbaassdk.Client, systemTenant string, sdnConfig *sdn.Config) *tenant.Manager {
 	if sdk == nil {
 		logger.Warn("platform tenant manager not wired: QuicBaaS SDK client unavailable")
 		return nil
@@ -50,13 +65,148 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 		logger.Warn("platform tenant manager not wired: QuicBaaS IAM client unavailable")
 		return nil
 	}
-	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role())
+	network, err := tenantNetworkIdentity(sdk, systemTenant, sdnConfig)
+	if err != nil {
+		// A tenant created without its VRF would not be isolated, so a
+		// broken network configuration serves no tenants at all.
+		logger.Warn("platform tenant manager not wired: tenant VRF allocator", "error", err)
+		return nil
+	}
+	if network == nil {
+		logger.Info("tenants get no VRF: the SDN configuration has no network plan")
+	}
+	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), network)
 	if err != nil {
 		logger.Warn("failed to construct platform tenant manager", "error", err)
 		return nil
 	}
-	logger.Info("platform tenant manager wired (IAM-only)")
+	logger.Info("platform tenant manager wired", "vrf", network != nil)
 	return mgr
+}
+
+// tenantNetworkIdentity returns the VRF allocator of the configured network
+// plan, over records kept in the system tenant through sdk. With SDN off or
+// no environment configured there is no plan to number VRFs from, and it
+// returns a nil interface.
+func tenantNetworkIdentity(sdk quicbaassdk.Client, systemTenant string, cfg *sdn.Config) (tenant.NetworkIdentity, error) {
+	plan, err := tenantNetworkPlan(cfg)
+	if err != nil || plan == nil {
+		return nil, err
+	}
+	store, err := vrf.NewStore(vrfKVClient{sdk: sdk, systemTenant: systemTenant})
+	if err != nil {
+		return nil, err
+	}
+	allocator, err := vrf.NewAllocator(plan, store)
+	if err != nil {
+		return nil, err
+	}
+	return vrfNetworkIdentity{allocator: allocator}, nil
+}
+
+// tenantNetworkPlan returns the plan the SDN configuration derived. An OVS
+// failure can end the validation before the plan is made; it is then built
+// here from the same environment and resolved zones, so tenants still get
+// their VRFs.
+func tenantNetworkPlan(cfg *sdn.Config) (*netplan.Plan, error) {
+	if cfg == nil || !cfg.Enabled || cfg.Environment == nil {
+		return nil, nil
+	}
+	if plan := cfg.Plan(); plan != nil {
+		return plan, nil
+	}
+	zones, err := zone.Resolve(cfg.Zones)
+	if err != nil {
+		return nil, err
+	}
+	return netplan.New(*cfg.Environment, zones)
+}
+
+// vrfNetworkIdentity serves tenant.NetworkIdentity from the VRF allocator.
+type vrfNetworkIdentity struct {
+	allocator *vrf.Allocator
+}
+
+// Attach implements tenant.NetworkIdentity.
+func (n vrfNetworkIdentity) Attach(ctx context.Context, tenantID string) (tenant.VRFInfo, error) {
+	return vrfInfo(n.allocator.Attach(ctx, tenantID))
+}
+
+// Detach implements tenant.NetworkIdentity.
+func (n vrfNetworkIdentity) Detach(ctx context.Context, tenantID string) error {
+	return vrfError(n.allocator.Detach(ctx, tenantID))
+}
+
+// Get implements tenant.NetworkIdentity.
+func (n vrfNetworkIdentity) Get(ctx context.Context, tenantID string) (tenant.VRFInfo, error) {
+	return vrfInfo(n.allocator.Get(ctx, tenantID))
+}
+
+// vrfInfo converts an allocator answer to the tenant manager's types.
+func vrfInfo(v vrf.VRF, err error) (tenant.VRFInfo, error) {
+	if err != nil {
+		return tenant.VRFInfo{}, vrfError(err)
+	}
+	return tenant.VRFInfo{Name: v.Name, L3VNI: v.L3VNI}, nil
+}
+
+// vrfError converts the allocator's not-found answer to the one the tenant
+// manager knows; any other error is returned as it is.
+func vrfError(err error) error {
+	var none vrf.ErrVRFNotFound
+	if errors.As(err, &none) {
+		return tenant.ErrVRFNotAttached{TenantID: none.TenantID}
+	}
+	return err
+}
+
+// vrfKVClient serves vrf.Client from the platform's SDK client. Reads and
+// writes are linearizable: the allocator picks a free number from what it
+// lists, so a stale list could give one number to two tenants.
+type vrfKVClient struct {
+	sdk          quicbaassdk.Client
+	systemTenant string
+}
+
+// scoped puts the system tenant in ctx, in place of a tenant the request
+// carries, so every VRF record is in one place.
+func (c vrfKVClient) scoped(ctx context.Context) context.Context {
+	return sdktransport.ContextWithTenant(ctx, c.systemTenant)
+}
+
+// Put implements vrf.Client.
+func (c vrfKVClient) Put(ctx context.Context, entityType string, id uint64, data []byte) error {
+	_, err := c.sdk.KV().Put(c.scoped(ctx), &service.PutRequest{
+		EntityType:  entityType,
+		ID:          id,
+		Data:        data,
+		Consistency: service.ConsistencyLevelLinearizable,
+	})
+	return err
+}
+
+// Delete implements vrf.Client.
+func (c vrfKVClient) Delete(ctx context.Context, entityType string, id uint64) error {
+	_, err := c.sdk.KV().Delete(c.scoped(ctx), &service.DeleteRequest{
+		EntityType:  entityType,
+		ID:          id,
+		Consistency: service.ConsistencyLevelLinearizable,
+	})
+	return err
+}
+
+// List implements vrf.Client.
+func (c vrfKVClient) List(ctx context.Context, entityType string, pageSize uint64, pageToken string) ([]*service.Entity, string, error) {
+	resp, err := c.sdk.KV().List(c.scoped(ctx), &service.ListRequest{
+		EntityType:  entityType,
+		Consistency: service.ConsistencyLevelLinearizable,
+		PageSize:    pageSize,
+		PageToken:   pageToken,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return resp.Entities, resp.NextPageToken, nil
 }
 
 // platformTenantID returns the platform's operating tenant — the firstboot
@@ -73,14 +223,15 @@ func platformTenantID(a *app.App) string {
 
 // newIAMOnlyTenantManager constructs a tenant.Manager over the IAM tenant
 // client with the subsystems that are not yet constructed at startup turned
-// off, so NewManager does not refuse it for a missing DEK, VLAN or bridge
-// dependency.
-func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler) (*tenant.Manager, error) {
+// off, so NewManager does not refuse it for a missing DEK dependency. A nil
+// network attaches no VRFs.
+func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler, network tenant.NetworkIdentity) (*tenant.Manager, error) {
 	cfg := tenant.DefaultConfig()
 	cfg.EnableDEKIsolation = false
 	return tenant.NewManager(&tenant.ManagerConfig{
 		IAMTenantClient: tc,
 		IAMRoleClient:   rc,
+		Network:         network,
 		Config:          cfg,
 		Logger:          slog.Default(),
 	})
