@@ -3040,6 +3040,9 @@ func (app *App) InitPlatformKeyStore(soPIN, userPIN xkmssdk.Password) error {
 
 		app.PlatformKS = ks
 	}
+	// Every Init reaches this point, also one that loads no CA and one whose
+	// CA is already published: neither calls initXKMSService (#3668).
+	app.reattachXKMSTPM2Backend()
 	return nil
 }
 
