@@ -1,0 +1,486 @@
+package iam
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+)
+
+// The tests in this file assert docs/plans/3336.md's outcome table, one case
+// per row and route, each on the whole status and body the real response
+// writer answers.
+
+// outcomePage is one answer of the fake's App().List.
+type outcomePage struct {
+	apps  []iamsdk.Application
+	total int
+	err   error
+	isNil bool
+}
+
+// outcomeApps is an application client whose List answers pages in turn
+// (the last one repeats) and whose Get and mutations answer as set. It
+// counts the Get and mutation calls, so a test proves which ran.
+type outcomeApps struct {
+	iamsdk.AppClient
+	pages  []outcomePage
+	lists  int
+	app    *iamsdk.Application
+	getErr error
+	mutErr error
+	gets   int
+	muts   int
+}
+
+func (o *outcomeApps) List(context.Context, string) (*iamsdk.ListAppsResponse, error) {
+	page := o.pages[min(o.lists, len(o.pages)-1)]
+	o.lists++
+	if page.err != nil {
+		return nil, page.err
+	}
+	if page.isNil {
+		return nil, nil
+	}
+	return &iamsdk.ListAppsResponse{Applications: page.apps, TotalCount: page.total}, nil
+}
+
+func (o *outcomeApps) Get(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
+	o.gets++
+	if o.getErr != nil {
+		return nil, o.getErr
+	}
+	if o.app != nil {
+		return o.app, nil
+	}
+	return &iamsdk.Application{ClientID: clientID, TenantID: tenantID, Name: "docs"}, nil
+}
+
+func (o *outcomeApps) Update(_ context.Context, tenantID, clientID string, req *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
+	o.muts++
+	if o.mutErr != nil {
+		return nil, o.mutErr
+	}
+	return &iamsdk.Application{ClientID: clientID, TenantID: tenantID, Name: req.Name}, nil
+}
+
+func (o *outcomeApps) Delete(context.Context, string, string) error {
+	o.muts++
+	return o.mutErr
+}
+
+func (o *outcomeApps) RotateSecret(_ context.Context, _, clientID string) (*iamsdk.RotateSecretResponse, error) {
+	o.muts++
+	if o.mutErr != nil {
+		return nil, o.mutErr
+	}
+	return &iamsdk.RotateSecretResponse{ClientID: clientID, ClientSecret: "new-secret"}, nil
+}
+
+// outcomeClient is the cov964 upstream client with outcomeApps as its app
+// client.
+type outcomeClient struct {
+	*cov964Client
+	apps *outcomeApps
+}
+
+func (c *outcomeClient) App() iamsdk.AppClient { return c.apps }
+
+// appRoutes are the four application routes and the operation name their
+// fixed failure bodies carry.
+var appRoutes = map[string]string{
+	"get":    appOpGet,
+	"update": appOpUpdate,
+	"delete": appOpDelete,
+	"rotate": appOpRotate,
+}
+
+// mutationRoutes are the routes that run a mutation after GetApp.
+var mutationRoutes = []string{"update", "delete", "rotate"}
+
+// serveApp answers route on tenant-a's clientID over apps through the
+// production adapter and the real response writer.
+func serveApp(t *testing.T, route, clientID string, apps *outcomeApps) *httptest.ResponseRecorder {
+	t.Helper()
+	adapter := NewQuicBaaSIAMAdapter(&outcomeClient{cov964Client: cov964NewClient(), apps: apps})
+	handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, response.NewResponseWriter(newTestLogger(), nil))
+	vars := map[string]string{"tenant": "tenant-a", "id": clientID}
+	path := "/api/v1/iam/tenants/tenant-a/apps/" + clientID
+	rec := httptest.NewRecorder()
+	switch route {
+	case "get":
+		handlers.GetApp(rec, createRequestWithVars(http.MethodGet, path, nil, vars))
+	case "update":
+		handlers.UpdateApp(rec, createRequestWithVars(http.MethodPut, path, map[string]any{"name": "docs-v2"}, vars))
+	case "delete":
+		handlers.DeleteApp(rec, createRequestWithVars(http.MethodDelete, path, nil, vars))
+	case "rotate":
+		handlers.RotateAppSecret(rec, createRequestWithVars(http.MethodPost, path+"/rotate", nil, vars))
+	case "list":
+		handlers.ListApps(rec, createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps", nil, map[string]string{"tenant": "tenant-a"}))
+	default:
+		t.Fatalf("unknown route %q", route)
+	}
+	return rec
+}
+
+// assertReply asserts rec's whole reply: the status and the error envelope
+// carrying exactly text, with no other field set.
+func assertReply(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int, text string, msg ...any) {
+	t.Helper()
+	require.Equal(t, wantStatus, rec.Code, msg...)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), msg...)
+	assert.Equal(t, map[string]any{
+		"code":    float64(wantStatus),
+		"error":   text,
+		"success": false,
+		"payload": nil,
+	}, body, msg...)
+}
+
+// listing answers one complete page holding apps.
+func listing(apps ...iamsdk.Application) []outcomePage {
+	return []outcomePage{{apps: apps, total: len(apps)}}
+}
+
+var (
+	ownC1     = iamsdk.Application{ClientID: "c1", TenantID: "tenant-a"}
+	ownC2     = iamsdk.Application{ClientID: "c2", TenantID: "tenant-a"}
+	foreignC1 = iamsdk.Application{ClientID: "c1", TenantID: "tenant-b", Name: "secret-name"}
+)
+
+var appMissText = ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}.Error()
+
+// TestAppOutcome_Rows1And2_AbsentAndForeignAreByteEqual: an ID the
+// tenant's complete list does not hold is the 404 built from the request,
+// with no Get and no mutation; another tenant's ID answers byte-equal, as
+// does a listed ID whose Get answers another tenant's app.
+func TestAppOutcome_Rows1And2_AbsentAndForeignAreByteEqual(t *testing.T) {
+	t.Parallel()
+	for route := range appRoutes {
+		absent := &outcomeApps{pages: listing(ownC2)}
+		absentRec := serveApp(t, route, "c1", absent)
+		assertReply(t, absentRec, http.StatusNotFound, appMissText, route)
+		assert.Zero(t, absent.gets, route)
+		assert.Zero(t, absent.muts, route)
+
+		foreign := &outcomeApps{pages: listing(ownC2, foreignC1), app: &foreignC1}
+		foreignRec := serveApp(t, route, "c1", foreign)
+		assert.Zero(t, foreign.gets, "%s: no Get runs for a foreign ID", route)
+		assert.Zero(t, foreign.muts, route)
+
+		// Second guard: the list holds c1, Get answers another tenant's.
+		guarded := &outcomeApps{pages: listing(ownC1), app: &foreignC1}
+		guardedRec := serveApp(t, route, "c1", guarded)
+		assert.Equal(t, 1, guarded.gets, route)
+		assert.Zero(t, guarded.muts, route)
+
+		for name, rec := range map[string]*httptest.ResponseRecorder{"foreign": foreignRec, "guarded": guardedRec} {
+			assert.Equal(t, absentRec.Code, rec.Code, "%s %s", route, name)
+			assert.Equal(t, absentRec.Header(), rec.Header(), "%s %s", route, name)
+			assert.Equal(t, absentRec.Body.Bytes(), rec.Body.Bytes(), "%s %s", route, name)
+		}
+	}
+}
+
+// TestAppOutcome_Row3_UnknownTenant: the list's explicit NotFound is the
+// tenant's 404 built from the request, on every route and on the list.
+func TestAppOutcome_Row3_UnknownTenant(t *testing.T) {
+	t.Parallel()
+	want := ErrTenantNotFound{TenantID: "tenant-a"}.Error()
+	for name, listErr := range map[string]error{
+		"sdk":  sdkerrors.NewNotFound("iam.app.list", "tenant gone: tenant-a-internal"),
+		"grpc": status.Error(codes.NotFound, "tenant gone: tenant-a-internal"),
+	} {
+		for _, route := range []string{"get", "update", "delete", "rotate", "list"} {
+			apps := &outcomeApps{pages: []outcomePage{{err: listErr}}}
+			assertReply(t, serveApp(t, route, "c1", apps), http.StatusNotFound, want, "%s %s", name, route)
+			assert.Zero(t, apps.gets+apps.muts, "%s %s", name, route)
+		}
+	}
+}
+
+// TestAppOutcome_Row4_StoreUnreachable: the list, Get or the mutation
+// answering the backend unavailable is the fixed 503; a backend that names
+// the service not configured keeps the SERVICE_NOT_CONFIGURED discriminator.
+func TestAppOutcome_Row4_StoreUnreachable(t *testing.T) {
+	t.Parallel()
+	unavailable := map[string]error{
+		"grpc unavailable":    status.Error(codes.Unavailable, "shard 7 down"),
+		"sdk unavailable":     sdkerrors.NewUnavailable("iam.app", "shard 7 down"),
+		"sdk sealed":          sdkerrors.New(sdkerrors.CodeSealed, "iam.app", "shard 7 down"),
+		"sdk not initialized": sdkerrors.New(sdkerrors.CodeNotInitialized, "iam.app", "shard 7 down"),
+	}
+	for name, cause := range unavailable {
+		for _, route := range []string{"get", "update", "delete", "rotate", "list"} {
+			rec := serveApp(t, route, "c1", &outcomeApps{pages: []outcomePage{{err: cause}}})
+			assertReply(t, rec, http.StatusServiceUnavailable, appBackendUnavailableText, "list %s %s", name, route)
+		}
+		get := &outcomeApps{pages: listing(ownC1), getErr: cause}
+		assertReply(t, serveApp(t, "get", "c1", get), http.StatusServiceUnavailable, appBackendUnavailableText, "get %s", name)
+		for _, route := range mutationRoutes {
+			mut := &outcomeApps{pages: listing(ownC1), mutErr: cause}
+			assertReply(t, serveApp(t, route, "c1", mut), http.StatusServiceUnavailable, appBackendUnavailableText, "%s %s", route, name)
+			assert.Equal(t, 1, mut.muts, "%s %s", route, name)
+		}
+	}
+	notConfigured := embedded.NewServiceNotConfiguredError("iam")
+	cases := map[string]*outcomeApps{
+		"list": {pages: []outcomePage{{err: notConfigured}}},
+		"get":  {pages: listing(ownC1), getErr: notConfigured},
+	}
+	for _, route := range mutationRoutes {
+		cases[route] = &outcomeApps{pages: listing(ownC1), mutErr: notConfigured}
+	}
+	for name, apps := range cases {
+		route := name
+		if name == "list" {
+			route = "get"
+		}
+		rec := serveApp(t, route, "c1", apps)
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, name)
+		var body response.ServiceUnavailableResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), name)
+		assert.Equal(t, response.NewServiceUnavailableResponse("iam", appBackendUnavailableText), body, name)
+	}
+}
+
+// TestAppOutcome_Rows5And6_ListFailed: any other explicit code on the list
+// keeps its status under the fixed list body (row 5); an uncoded failure or
+// the store's missing index record is the fixed 500 (row 6). GetApp and
+// ListApps answer alike.
+func TestAppOutcome_Rows5And6_ListFailed(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"grpc permission denied": {status.Error(codes.PermissionDenied, "raft says no"), http.StatusForbidden},
+		"sdk timeout":            {sdkerrors.New(sdkerrors.CodeTimeout, "iam.app.list", "slow shard"), http.StatusGatewayTimeout},
+		"sdk connection":         {sdkerrors.New(sdkerrors.CodeConnection, "iam.app.list", "reset"), http.StatusServiceUnavailable},
+		"grpc unimplemented":     {status.Error(codes.Unimplemented, "no list"), http.StatusNotImplemented},
+		"uncoded":                {errors.New("invalid shard map: not found"), http.StatusInternalServerError},
+		"store index record":     {&quicbaassdk.DatabaseError{Code: quicbaassdk.ErrNotFound, Op: "iam.kv.get"}, http.StatusInternalServerError},
+	} {
+		for _, route := range []string{"get", "update", "delete", "rotate", "list"} {
+			apps := &outcomeApps{pages: []outcomePage{{err: tc.err}}}
+			assertReply(t, serveApp(t, route, "c1", apps), tc.status, appListFailedText, "%s %s", name, route)
+			assert.Zero(t, apps.gets+apps.muts, "%s %s", name, route)
+		}
+	}
+}
+
+// TestAppOutcome_Row7_ListReadToItsEnd: a list that pages is read to its
+// end, so an ID on its second page is served; a page that cannot be read,
+// a page that adds nothing, or a total that changes twice in a row is the
+// fixed 503.
+func TestAppOutcome_Row7_ListReadToItsEnd(t *testing.T) {
+	t.Parallel()
+	paged := []outcomePage{
+		{apps: []iamsdk.Application{ownC2}, total: 2},
+		{apps: []iamsdk.Application{ownC1}, total: 2},
+	}
+	for route := range appRoutes {
+		apps := &outcomeApps{pages: paged}
+		rec := serveApp(t, route, "c1", apps)
+		assert.Equal(t, http.StatusOK, rec.Code, route)
+		assert.Equal(t, 2, apps.lists, route)
+		assert.Equal(t, 1, apps.gets, route)
+	}
+	// A complete paged list without the ID is the miss of row 1.
+	absent := &outcomeApps{pages: []outcomePage{
+		{apps: []iamsdk.Application{ownC2}, total: 2},
+		{apps: []iamsdk.Application{{ClientID: "c3", TenantID: "tenant-a"}}, total: 2},
+	}}
+	assertReply(t, serveApp(t, "get", "c1", absent), http.StatusNotFound, appMissText)
+
+	short := map[string][]outcomePage{
+		"second page fails": {
+			{apps: []iamsdk.Application{ownC2}, total: 2},
+			{err: status.Error(codes.Internal, "page 2 lost")},
+		},
+		"second page nil": {
+			{apps: []iamsdk.Application{ownC2}, total: 2},
+			{isNil: true},
+		},
+		"first page nil": {{isNil: true}},
+		"no progress":    {{apps: []iamsdk.Application{ownC2}, total: 5}},
+		"total changes twice": {
+			{apps: []iamsdk.Application{ownC2}, total: 3},
+			{apps: []iamsdk.Application{{ClientID: "c3", TenantID: "tenant-a"}}, total: 4},
+			{apps: []iamsdk.Application{{ClientID: "c4", TenantID: "tenant-a"}}, total: 5},
+			{apps: []iamsdk.Application{{ClientID: "c5", TenantID: "tenant-a"}}, total: 6},
+		},
+	}
+	for name, pages := range short {
+		for route := range appRoutes {
+			apps := &outcomeApps{pages: pages}
+			assertReply(t, serveApp(t, route, "c1", apps), http.StatusServiceUnavailable, appLookupUnconfirmedText, "%s %s", name, route)
+			assert.Zero(t, apps.gets+apps.muts, "%s %s", name, route)
+		}
+	}
+	// The total changing once is no short read.
+	once := &outcomeApps{pages: []outcomePage{
+		{apps: []iamsdk.Application{ownC2}, total: 2},
+		{apps: []iamsdk.Application{{ClientID: "c3", TenantID: "tenant-a"}}, total: 3},
+		{apps: []iamsdk.Application{ownC1}, total: 3},
+	}}
+	assert.Equal(t, http.StatusOK, serveApp(t, "get", "c1", once).Code)
+}
+
+// TestAppOutcome_Row8_ConcurrentDelete: a listed ID whose Get or mutation
+// answers a miss is decided by a second list read to its end: gone is the
+// 404 of row 1, byte-equal; still listed the fixed 500; a second list not
+// read to its end the fixed 503.
+func TestAppOutcome_Row8_ConcurrentDelete(t *testing.T) {
+	t.Parallel()
+	misses := map[string]error{
+		"sdk not found":  sdkerrors.NewNotFound("iam.app", "c1 gone from shard 7"),
+		"grpc not found": status.Error(codes.NotFound, "c1 gone from shard 7"),
+		"store miss":     storeRecordMiss(),
+	}
+	absentRec := serveApp(t, "get", "c1", &outcomeApps{pages: listing(ownC2)})
+	for name, miss := range misses {
+		for route := range appRoutes {
+			fake := func(pages []outcomePage) *outcomeApps {
+				apps := &outcomeApps{pages: pages}
+				if route == "get" {
+					apps.getErr = miss
+				} else {
+					apps.mutErr = miss
+				}
+				return apps
+			}
+			gone := fake([]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {apps: nil, total: 0}})
+			rec := serveApp(t, route, "c1", gone)
+			assertReply(t, rec, http.StatusNotFound, appMissText, "%s %s", name, route)
+			assert.Equal(t, absentRec.Header(), rec.Header(), "%s %s", name, route)
+			assert.Equal(t, absentRec.Body.Bytes(), rec.Body.Bytes(), "%s %s", name, route)
+			assert.Equal(t, 1, gone.gets, "%s %s: Get is reached", name, route)
+			assert.Equal(t, 2, gone.lists, "%s %s", name, route)
+
+			still := fake(listing(ownC1))
+			assertReply(t, serveApp(t, route, "c1", still), http.StatusInternalServerError, appLookupUnconfirmedText, "%s %s", name, route)
+
+			unread := fake([]outcomePage{{apps: []iamsdk.Application{ownC1}, total: 1}, {err: status.Error(codes.Unavailable, "down")}})
+			assertReply(t, serveApp(t, route, "c1", unread), http.StatusServiceUnavailable, appLookupUnconfirmedText, "%s %s", name, route)
+		}
+	}
+}
+
+// TestAppOutcome_Rows9And10_RefusedVerb: Update and RotateSecret refused by
+// type or code are the fixed 501, the same whole reply for every ID; a
+// refusal only in words is no refusal (the text match is gone).
+func TestAppOutcome_Rows9And10_RefusedVerb(t *testing.T) {
+	t.Parallel()
+	refusals := map[string]error{
+		"sdk unimplemented":  sdkerrors.New(sdkerrors.CodeUnimplemented, "iam.app", "no verb for c1"),
+		"grpc unimplemented": status.Error(codes.Unimplemented, "no verb for c1"),
+		"unknown method":     embedded.NewUnknownMethodError("iam.AppService", "RotateSecret"),
+	}
+	for name, refusal := range refusals {
+		for _, route := range []string{"update", "rotate"} {
+			want := appRoutes[route] + " is not supported by the IAM backend"
+			var first *httptest.ResponseRecorder
+			for _, id := range []string{"c1", "c9"} {
+				apps := &outcomeApps{pages: listing(iamsdk.Application{ClientID: id, TenantID: "tenant-a"}), mutErr: refusal}
+				rec := serveApp(t, route, id, apps)
+				assertReply(t, rec, http.StatusNotImplemented, want, "%s %s %s", name, route, id)
+				assert.NotContains(t, rec.Body.String(), "new-secret", "%s %s", name, route)
+				if first == nil {
+					first = rec
+					continue
+				}
+				assert.Equal(t, first.Header(), rec.Header(), "%s %s", name, route)
+				assert.Equal(t, first.Body.Bytes(), rec.Body.Bytes(), "%s %s", name, route)
+			}
+		}
+	}
+	for _, text := range []string{"unknown method", "not implemented", "unimplemented"} {
+		for _, route := range []string{"update", "rotate"} {
+			apps := &outcomeApps{pages: listing(ownC1), mutErr: errors.New(text)}
+			assertReply(t, serveApp(t, route, "c1", apps), http.StatusInternalServerError, appRoutes[route]+" failed", "%s %s", text, route)
+		}
+	}
+}
+
+// TestAppOutcome_Rows11And12_OtherFailures: any other explicit code on Get
+// or a mutation keeps its status under "<operation> failed"; an uncoded
+// failure is that body's 500.
+func TestAppOutcome_Rows11And12_OtherFailures(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"grpc permission denied": {status.Error(codes.PermissionDenied, "raft: c1 denied"), http.StatusForbidden},
+		"sdk conflict":           {sdkerrors.New(sdkerrors.CodeConflict, "iam.app", "c1 changed"), http.StatusConflict},
+		"sdk invalid input":      {sdkerrors.NewInvalidInput("iam.app", "bad c1"), http.StatusBadRequest},
+		"grpc internal":          {status.Error(codes.Internal, "c1 invalid"), http.StatusInternalServerError},
+		"uncoded":                {errors.New("permission denied: c1 invalid"), http.StatusInternalServerError},
+	} {
+		get := &outcomeApps{pages: listing(ownC1), getErr: tc.err}
+		assertReply(t, serveApp(t, "get", "c1", get), tc.status, appOpGet+" failed", "get %s", name)
+		for _, route := range mutationRoutes {
+			mut := &outcomeApps{pages: listing(ownC1), mutErr: tc.err}
+			assertReply(t, serveApp(t, route, "c1", mut), tc.status, appRoutes[route]+" failed", "%s %s", route, name)
+		}
+	}
+}
+
+// TestGRPCCodeOf_EverySDKCode asserts the SDK code table: every SDK code
+// maps to its gRPC code and is written with the table's status.
+func TestGRPCCodeOf_EverySDKCode(t *testing.T) {
+	t.Parallel()
+	table := map[sdkerrors.ErrorCode]struct {
+		code   codes.Code
+		status int
+	}{
+		sdkerrors.CodeInvalidInput: {codes.InvalidArgument, http.StatusBadRequest},
+		sdkerrors.CodeUnauthorized: {codes.Unauthenticated, http.StatusUnauthorized},
+		sdkerrors.CodeForbidden:    {codes.PermissionDenied, http.StatusForbidden},
+		// A NotFound on a listed ID is row 8's unconfirmed miss.
+		sdkerrors.CodeNotFound:           {codes.NotFound, http.StatusInternalServerError},
+		sdkerrors.CodeAlreadyExists:      {codes.AlreadyExists, http.StatusConflict},
+		sdkerrors.CodeConflict:           {codes.Aborted, http.StatusConflict},
+		sdkerrors.CodePreconditionFailed: {codes.FailedPrecondition, http.StatusConflict},
+		sdkerrors.CodeRateLimited:        {codes.ResourceExhausted, http.StatusTooManyRequests},
+		sdkerrors.CodeResourceExhausted:  {codes.ResourceExhausted, http.StatusTooManyRequests},
+		sdkerrors.CodeUnimplemented:      {codes.Unimplemented, http.StatusNotImplemented},
+		sdkerrors.CodeUnavailable:        {codes.Unavailable, http.StatusServiceUnavailable},
+		sdkerrors.CodeSealed:             {codes.Unavailable, http.StatusServiceUnavailable},
+		sdkerrors.CodeNotInitialized:     {codes.Unavailable, http.StatusServiceUnavailable},
+		sdkerrors.CodeConnection:         {codes.Unavailable, http.StatusServiceUnavailable},
+		sdkerrors.CodeTransport:          {codes.Unavailable, http.StatusServiceUnavailable},
+		sdkerrors.CodeTimeout:            {codes.DeadlineExceeded, http.StatusGatewayTimeout},
+		sdkerrors.CodeCanceled:           {codes.Canceled, http.StatusInternalServerError},
+		sdkerrors.CodeInternal:           {codes.Internal, http.StatusInternalServerError},
+		sdkerrors.CodeConfiguration:      {codes.Internal, http.StatusInternalServerError},
+		sdkerrors.CodeUnknown:            {codes.Unknown, http.StatusInternalServerError},
+	}
+	for code := sdkerrors.CodeUnknown; code <= sdkerrors.CodeTransport; code++ {
+		want, ok := table[code]
+		require.True(t, ok, "SDK code %s has no row in the table", code)
+		assert.Equal(t, want.code, grpcCodeOf(code), "%s", code)
+		// A Get failure under the code is written with the table's status.
+		apps := &outcomeApps{pages: listing(ownC1), getErr: sdkerrors.New(code, "iam.app.get", "shard 7")}
+		rec := serveApp(t, "get", "c1", apps)
+		assert.Equal(t, want.status, rec.Code, "%s", code)
+		assert.NotContains(t, rec.Body.String(), "shard 7", "%s", code)
+	}
+	assert.Len(t, table, int(sdkerrors.CodeTransport)+1)
+}
