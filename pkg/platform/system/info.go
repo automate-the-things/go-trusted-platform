@@ -328,7 +328,6 @@ func identityToKeyConfig(identity *trustedca.CAIdentity, _ ...*trustedca.CAConfi
 		ValidYears: identity.Valid,
 
 		// Backend configuration
-		StoreType: string(identity.KeystoreType),
 
 		// Parent CA (for intermediate CAs)
 		ParentCA: identity.ParentCA,
@@ -337,6 +336,7 @@ func identityToKeyConfig(identity *trustedca.CAIdentity, _ ...*trustedca.CAConfi
 	// Key configuration is sourced from the identity's primary KeyConfig.
 	if len(identity.Keys) > 0 && identity.Keys[0] != nil {
 		primary := identity.Keys[0]
+		keyConfig.StoreType = string(primary.StoreType)
 		keyConfig.KeyAlgorithm = string(primary.KeyAlgorithm)
 		keyConfig.Hash = string(primary.Hash)
 		if primary.RSAConfig != nil {

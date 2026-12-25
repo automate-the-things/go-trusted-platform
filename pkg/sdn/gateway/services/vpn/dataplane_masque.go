@@ -390,10 +390,10 @@ func (p *masquePlane) dropLocked(b *masqueBinding) {
 // that lease's address, advertises the configured routes and pumps packets
 // until either end closes.
 func (p *masquePlane) handleConnectIP(w http.ResponseWriter, r *http.Request) {
-	req, err := connectip.ParseRequest(r, p.template)
+	req, err := connectip.ParseProxyRequest(r, p.template)
 	if err != nil {
 		status := http.StatusBadRequest
-		var parseErr *connectip.RequestParseError
+		var parseErr *connectip.ProxyRequestParseError
 		if errors.As(err, &parseErr) {
 			status = parseErr.HTTPStatus
 		}
@@ -420,13 +420,12 @@ func (p *masquePlane) handleConnectIP(w http.ResponseWriter, r *http.Request) {
 		_ = session.close()
 		p.detach(session)
 	}()
-	ctx := r.Context()
-	if err := conn.AssignAddresses(ctx, []netip.Prefix{netip.PrefixFrom(b.address, b.address.BitLen())}); err != nil {
+	if err := conn.AssignAddresses([]netip.Prefix{netip.PrefixFrom(b.address, b.address.BitLen())}); err != nil {
 		p.logger.Warn("vpn.masque.session.assign", slog.String("lease", string(b.leaseID)), slog.Any("error", err))
 		return
 	}
 	if routes := p.advertisedRoutes(); len(routes) > 0 {
-		if err := conn.AdvertiseRoute(ctx, routes); err != nil {
+		if err := conn.AdvertiseRoute(routes); err != nil {
 			p.logger.Warn("vpn.masque.session.routes", slog.String("lease", string(b.leaseID)), slog.Any("error", err))
 			return
 		}

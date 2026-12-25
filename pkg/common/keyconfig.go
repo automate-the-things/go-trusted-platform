@@ -74,10 +74,10 @@ type PasswordCacheConfig struct {
 // ToKeyAttributes converts KeyConfig to xkmssdk.KeyAttributes for use with backends.
 func (kc *KeyConfig) ToKeyAttributes() (*xkmssdk.KeyAttributes, error) {
 	attrs := &xkmssdk.KeyAttributes{
-		CN:             kc.CN,
-		Debug:          kc.Debug,
-		PlatformPolicy: kc.PlatformPolicy,
-		Exportable:     kc.Exportable,
+		CN:         kc.CN,
+		Debug:      kc.Debug,
+		TPMPolicy:  TPMPolicyName(kc.PlatformPolicy),
+		Exportable: kc.Exportable,
 	}
 
 	// Parse hash algorithm
@@ -168,7 +168,7 @@ func NewKeyConfigFromAttributes(attrs *xkmssdk.KeyAttributes) *KeyConfig {
 		Debug:          attrs.Debug,
 		Hash:           attrs.Hash.String(),
 		KeyAlgorithm:   attrs.KeyAlgorithm.String(),
-		PlatformPolicy: attrs.PlatformPolicy,
+		PlatformPolicy: attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform,
 		StoreType:      attrs.StoreType.String(),
 		Exportable:     attrs.Exportable,
 	}

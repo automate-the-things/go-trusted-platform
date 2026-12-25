@@ -140,17 +140,13 @@ func AttributesFromConfig(cfg *xkmssdk.SRKConfig) (*xkmssdk.KeyAttributes, error
 		return nil, &ErrAlgorithm{Algorithm: cfg.KeyAlgorithm}
 	}
 
-	var password, hierarchyAuth xkmssdk.Password
-	var err error
-	if cfg.Password != "" {
-		if password, err = xkmssdk.NewPassword([]byte(cfg.Password)); err != nil {
-			return nil, err
-		}
+	password, err := common.PasswordFromSecret(cfg.Password)
+	if err != nil {
+		return nil, err
 	}
-	if cfg.HierarchyAuth != "" {
-		if hierarchyAuth, err = xkmssdk.NewPassword([]byte(cfg.HierarchyAuth)); err != nil {
-			return nil, err
-		}
+	hierarchyAuth, err := common.PasswordFromSecret(cfg.HierarchyAuth)
+	if err != nil {
+		return nil, err
 	}
 
 	cn := cfg.CN
@@ -175,20 +171,12 @@ func AttributesFromConfig(cfg *xkmssdk.SRKConfig) (*xkmssdk.KeyAttributes, error
 }
 
 // Persist creates the Shared SRK cfg describes and persists it at its
-// handle. With bus encryption on, the EK salts the session (CreateSRK
-// salts only when a parent is given). It does not probe the handle first;
+// handle. The SDK always salts and encrypts the creation session. It does not probe the handle first;
 // callers that need to refuse an occupied handle use Create.
-func Persist(tpm xkmssdk.TrustedPlatformModule, cfg *xkmssdk.SRKConfig, encryptSession bool) (*xkmssdk.KeyAttributes, error) {
+func Persist(tpm xkmssdk.TrustedPlatformModule, cfg *xkmssdk.SRKConfig) (*xkmssdk.KeyAttributes, error) {
 	attrs, err := AttributesFromConfig(cfg)
 	if err != nil {
 		return nil, err
-	}
-	if encryptSession {
-		ekAttrs, err := tpm.EKAttributes()
-		if err != nil {
-			return nil, err
-		}
-		attrs.Parent = ekAttrs
 	}
 	if err := tpm.CreateSRK(attrs); err != nil {
 		return nil, err
@@ -217,7 +205,7 @@ func Create(tpm xkmssdk.TrustedPlatformModule) (*xkmssdk.KeyAttributes, error) {
 	if _, _, err := tpm.ReadHandle(xkmssdk.TPMHandle(handle)); err == nil {
 		return nil, ErrExists{Handle: handle}
 	}
-	return Persist(tpm, cfg.SSRK, cfg.EncryptSession)
+	return Persist(tpm, cfg.SSRK)
 }
 
 // Delete is the single DeleteSRK entry point shared by every daemon

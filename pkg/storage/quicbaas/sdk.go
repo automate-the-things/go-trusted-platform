@@ -339,13 +339,14 @@ func (s *SDKClient) Auth() quicbaas.AuthClient {
 	return client.Security().Auth()
 }
 
-// Seal returns the Seal client for seal/unseal operations.
-func (s *SDKClient) Seal() quicbaas.SealClient {
+// SealStore returns the seal store client for seal/unseal operations. It is
+// nil without an error when no client is connected.
+func (s *SDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error) {
 	client := s.Client()
 	if client == nil {
-		return nil
+		return nil, nil
 	}
-	return client.Security().Seal()
+	return client.Security().SealStore()
 }
 
 // KMS returns the KMS client for key management.
