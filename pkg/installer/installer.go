@@ -29,7 +29,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anatol/devmapper.go"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
@@ -558,10 +557,8 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	unix.Sync()
 
 	// Flush dm-crypt device buffers explicitly
-	if diskInfo.MappedDevice != "" {
-		if err := i.flushBuffers(ctx, "/dev/mapper/cryptroot", runCommand); err != nil {
-			return err
-		}
+	if err := i.flushMappedRoot(ctx, diskInfo, runCommand); err != nil {
+		return err
 	}
 
 	// Flush backend device buffers
@@ -576,7 +573,7 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	// DEBUG: Verify LVM data exists before cleanup
 	if diskInfo.MappedDevice != "" {
 		// Check decrypted view
-		cryptrootPath := "/dev/mapper/cryptroot"
+		cryptrootPath := diskInfo.MappedDevice
 		if f, err := os.Open(cryptrootPath); err == nil {
 			buf := make([]byte, 1024)
 			if _, err := f.Read(buf); err == nil {
@@ -630,24 +627,7 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	if diskInfo.LVMDevice != "" {
 		i.logger.Info("[INSTALLER] Deactivating LVM devices using devmapper")
 
-		// Remove LVM devices in order: LV first, then VG internal devices
-		lvmDevices := []string{"vg0-root"}
-		for _, dev := range lvmDevices {
-			i.logger.Info("[INSTALLER] Removing device-mapper device", "name", dev)
-			if err := devmapper.Remove(dev); err != nil {
-				i.logger.Warn("[INSTALLER] devmapper.Remove failed", "device", dev, "error", err)
-			} else {
-				i.logger.Info("[INSTALLER] Device removed successfully", "name", dev)
-			}
-		}
-
-		// Wait for device-mapper to drop the mappings rather than sleeping
-		// and assuming (waitForMappingRemoval, release.go).
-		for _, dev := range lvmDevices {
-			if err := waitForMappingRemoval(ctx, dev, i.release.mappingExists); err != nil {
-				i.logger.Warn("[INSTALLER] device-mapper mapping still present after removal", "name", dev, "error", err)
-			}
-		}
+		i.deactivateInstalledLVM(ctx, diskInfo, i.release)
 		unix.Sync()
 	}
 

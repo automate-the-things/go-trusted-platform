@@ -189,6 +189,26 @@ func (i *installer) closeInstalledLUKS(ctx context.Context, name string, ops dis
 	return nil
 }
 
+// deactivateInstalledLVM removes the device-mapper node of the root logical
+// volume at the end of a successful install, so that the LUKS mapping below it
+// can close. A failure is logged and not returned: closeInstalledLUKS reports
+// the mapping that stays busy.
+func (i *installer) deactivateInstalledLVM(ctx context.Context, info *DiskInfo, ops diskRelease) {
+	name := info.LVMVolumeGroup + "-" + info.LVMLogicalVolume
+	i.logger.Info("[INSTALLER] Removing device-mapper device", "name", name)
+	if err := ops.removeDM(name); err != nil {
+		i.logger.Warn("[INSTALLER] devmapper.Remove failed", "device", name, "error", err)
+	} else {
+		i.logger.Info("[INSTALLER] Device removed successfully", "name", name)
+	}
+
+	// Wait for device-mapper to drop the mapping rather than sleeping and
+	// assuming.
+	if err := waitForMappingRemoval(ctx, name, ops.mappingExists); err != nil {
+		i.logger.Warn("[INSTALLER] device-mapper mapping still present after removal", "name", name, "error", err)
+	}
+}
+
 // luksMappedName is the device-mapper name of the root LUKS mapping.
 func (i *installer) luksMappedName() string {
 	if i.config != nil && i.config.Disk != nil && i.config.Disk.Encryption != nil && i.config.Disk.Encryption.MappedName != "" {

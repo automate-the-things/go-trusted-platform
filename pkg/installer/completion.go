@@ -153,6 +153,16 @@ func (i *installer) flushBuffers(ctx context.Context, device string, run command
 		"; pending writes may not have reached the disk ("+string(output)+")", err)
 }
 
+// flushMappedRoot flushes the dm-crypt device that holds the root filesystem,
+// under the name the disk setup opened it with (disk.encryption.mapped_name).
+// An install without encryption has nothing to flush here.
+func (i *installer) flushMappedRoot(ctx context.Context, info *DiskInfo, run commandRunner) error {
+	if info.MappedDevice == "" {
+		return nil
+	}
+	return i.flushBuffers(ctx, info.MappedDevice, run)
+}
+
 // commandRunner runs a command and returns its combined output. runCommand is
 // the production implementation; tests substitute it so the classification
 // below can be exercised without depending on whether the host has blockdev.
