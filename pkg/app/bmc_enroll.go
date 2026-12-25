@@ -329,13 +329,7 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 	endpoint := bmc.HTTPSEndpoint(bmcCfg)
 
 	// Wire credential store from the platform's SecretsService.
-	var credStore bmc.CredentialStore
-	if svc := app.Secrets(); svc != nil {
-		cs, err := bmccredentials.NewQuicBaaSStore(svc)
-		if err == nil {
-			credStore = cs
-		}
-	}
+	credStore := app.BMCCredentialStore()
 
 	// Determine internal zone name for DNS registration.
 	internalZone := ""
@@ -438,6 +432,22 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 	}
 
 	return runEnrollCore(ctx, deviceID, host, endpoint, internalZone, effective, core)
+}
+
+// BMCCredentialStore returns the store of BMC accounts kept in the
+// platform's secrets service, the store enrollment writes and the daemon's
+// profile operations read. It returns an untyped nil when the App has no
+// secrets service, so a caller's nil check holds.
+func (app *App) BMCCredentialStore() bmc.CredentialStore {
+	svc := app.Secrets()
+	if svc == nil {
+		return nil
+	}
+	cs, err := bmccredentials.NewQuicBaaSStore(svc)
+	if err != nil {
+		return nil
+	}
+	return cs
 }
 
 // bmcIssuerCAPEM returns the PEM of the platform CA certificate that issues
@@ -820,9 +830,15 @@ func enrollCredentials(ctx context.Context, name string, core *enrollCore) (stri
 	if creds == nil {
 		return "skipped (no password on the profile)", nil
 	}
-	// Put takes ownership of creds when it succeeds.
-	if err := core.credStore.Put(ctx, name, creds); err != nil {
+	// Create writes only when the name has no account, so a concurrent
+	// enrollment that stored first is never replaced. It takes ownership
+	// of creds only when it succeeds; every other path destroys them.
+	if err := core.credStore.Create(ctx, name, creds); err != nil {
 		creds.Destroy()
+		var exists bmc.ErrCredentialsExist
+		if errors.As(err, &exists) {
+			return "already stored", nil
+		}
 		return "", err
 	}
 	return "stored", nil

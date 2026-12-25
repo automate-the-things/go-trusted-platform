@@ -158,22 +158,22 @@ func TestEndpoints_NoNameToVerifyAgainstFailsClosed(t *testing.T) {
 
 func TestEndpoints_DeduplicatesAndCaps(t *testing.T) {
 	devices := &stubDevices{records: map[string]*DeviceAddressRecord{
-		"3": {Hostname: "n", HeartbeatAddr: "10.0.0.1:5"},
+		"3": {Hostname: "n", HeartbeatAddr: "192.0.2.1:5"},
 	}}
 	names := &stubNames{answers: map[string][]string{
-		"A n.z": {"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "bogus"},
+		"A n.z": {"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "bogus"},
 	}}
 	r, err := NewDeviceAddressResolver(DeviceAddressResolverConfig{Devices: devices, Names: names, InternalDomain: "z", Port: 1})
 	require.NoError(t, err)
 	eps, err := r.Endpoints(context.Background(), "3")
 	require.NoError(t, err)
 	assert.Len(t, eps, maxEndpointsPerDevice)
-	assert.Equal(t, "10.0.0.1:1", eps[0].Address)
+	assert.Equal(t, "192.0.2.1:1", eps[0].Address)
 }
 
 func TestHeartbeatHost(t *testing.T) {
-	assert.Equal(t, "10.0.0.1", heartbeatHost("10.0.0.1:99"))
-	assert.Equal(t, "10.0.0.1", heartbeatHost(" 10.0.0.1 "))
+	assert.Equal(t, "192.0.2.1", heartbeatHost("192.0.2.1:99"))
+	assert.Equal(t, "192.0.2.1", heartbeatHost(" 192.0.2.1 "))
 	assert.Equal(t, "2001:db8::1", heartbeatHost("[2001:db8::1]:99"))
 	assert.Equal(t, "", heartbeatHost("host.example:99"))
 	assert.Equal(t, "", heartbeatHost(""))

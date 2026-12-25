@@ -14,11 +14,16 @@
 package store
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/manifest"
 )
@@ -27,11 +32,88 @@ import (
 // fixtures, one subdirectory per released format version.
 const hostManifestFixtures = "../../arch/testdata/formats/host-attestation-manifest"
 
-// releasedHostManifestVersions lists every released HostManifest format
-// version; each has a fixture under hostManifestFixtures.
-var releasedHostManifestVersions = []string{manifest.HostManifestVersion}
-
 const hostManifestFixtureID = "fixture-manifest"
+
+// releasedHostManifestVersions lists the version directories under
+// hostManifestFixtures and fails the test when there are none.
+func releasedHostManifestVersions(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(hostManifestFixtures)
+	if err != nil {
+		t.Fatalf("read fixtures: %v", err)
+	}
+	var versions []string
+	for _, e := range entries {
+		if e.IsDir() {
+			versions = append(versions, e.Name())
+		}
+	}
+	if len(versions) == 0 {
+		t.Fatalf("no host-attestation-manifest fixtures under %s", hostManifestFixtures)
+	}
+	return versions
+}
+
+// expectedHostManifests is, per released version, the manifest its fixture
+// holds, written out by hand.
+func expectedHostManifests() map[string]*manifest.HostManifest {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	fill := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
+	return map[string]*manifest.HostManifest{
+		"1.0": {
+			ID:        hostManifestFixtureID,
+			HostID:    "fixture-host",
+			Timestamp: at,
+			Nonce:     []byte("fixture-nonce"),
+			Host: &manifest.HostAttestation{
+				QuoteData:          []byte("fixture-quote"),
+				Signature:          []byte("fixture-quote-sig"),
+				SignatureAlgorithm: "ECDSA-SHA256",
+				PCRs: []manifest.PCRValue{
+					{Index: 0, Value: fill(0), Algorithm: manifest.HashAlgorithmSHA256},
+					{Index: 7, Value: fill(7), Algorithm: manifest.HashAlgorithmSHA256},
+				},
+				PCRDigest:         fill(1),
+				Nonce:             []byte("fixture-nonce"),
+				Timestamp:         at,
+				AKPublicKey:       []byte("fixture-ak-public"),
+				IDevIDCertificate: []byte("fixture-idevid-cert"),
+				HashAlgorithm:     manifest.HashAlgorithmSHA256,
+				FirmwareVersion:   "1.38",
+			},
+			VMs: []manifest.VMAttestation{{
+				VMID:               "fixture-vm",
+				HostID:             "fixture-host",
+				QuoteData:          []byte("fixture-vm-quote"),
+				Signature:          []byte("fixture-vm-sig"),
+				SignatureAlgorithm: "ECDSA-SHA256",
+				PCRs:               []manifest.PCRValue{{Index: 14, Value: fill(14), Algorithm: manifest.HashAlgorithmSHA256}},
+				PCRDigest:          fill(2),
+				Nonce:              []byte("fixture-nonce"),
+				Timestamp:          at,
+				AIKPublicKey:       []byte("fixture-aik-public"),
+				EKCertificate:      []byte("fixture-ek-cert"),
+				WorkloadPCR:        fill(14),
+				HashAlgorithm:      manifest.HashAlgorithmSHA256,
+				Metadata:           map[string]string{"role": "fixture"},
+			}},
+			Containers: []manifest.ContainerAttestation{{
+				ContainerID: "fixture-container",
+				ImageID:     "fixture-image",
+				ImageDigest: "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+				Digest:      fill(3),
+				PCRValue:    fill(4),
+				Timestamp:   at,
+				Metadata:    map[string]string{"role": "fixture"},
+			}},
+			MerkleRoot:         fill(5),
+			Signature:          []byte("fixture-manifest-sig"),
+			SignatureAlgorithm: "ECDSA-SHA256",
+			Version:            "1.0",
+			Metadata:           map[string]string{"env": "fixture"},
+		},
+	}
+}
 
 func readHostManifestFixture(t *testing.T, version string) []byte {
 	t.Helper()
@@ -42,15 +124,17 @@ func readHostManifestFixture(t *testing.T, version string) []byte {
 	return data
 }
 
-// withHostManifestVersion returns the fixture with its Version field set to
-// version, every other field as stored.
-func withHostManifestVersion(t *testing.T, data []byte, version string) []byte {
+// withHostManifestFields returns the fixture with the given top-level
+// fields replaced, every other field as stored.
+func withHostManifestFields(t *testing.T, data []byte, set map[string]any) []byte {
 	t.Helper()
 	var fields map[string]any
 	if err := json.Unmarshal(data, &fields); err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	fields["Version"] = version
+	for k, v := range set {
+		fields[k] = v
+	}
 	out, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatalf("encode fixture: %v", err)
@@ -58,27 +142,79 @@ func withHostManifestVersion(t *testing.T, data []byte, version string) []byte {
 	return out
 }
 
+// withHostManifestVersion returns the fixture with its Version field set to
+// version, every other field as stored.
+func withHostManifestVersion(t *testing.T, data []byte, version string) []byte {
+	t.Helper()
+	return withHostManifestFields(t, data, map[string]any{"Version": version})
+}
+
+// futureHostManifest is a document of a later format version whose
+// attestations have a different shape: it does not decode as this build's
+// HostManifest.
+func futureHostManifest(t *testing.T) []byte {
+	t.Helper()
+	return withHostManifestFields(t, readHostManifestFixture(t, manifest.HostManifestVersion), map[string]any{
+		"Version": "2.0",
+		"Host":    []any{"future-host-attestation"},
+		"VMs":     "future-vm-attestations",
+	})
+}
+
+// seedDAOManifest stores data as the manifest record of id in ds without
+// PutManifest's checks: a document that decodes is saved as an
+// AttestationManifestEntity, one that does not is put raw.
+func seedDAOManifest(t *testing.T, ds *DAOStore, id string, data []byte) {
+	t.Helper()
+	var m manifest.HostManifest
+	if err := json.Unmarshal(data, &m); err == nil {
+		err := ds.manifests.Save(context.Background(), &AttestationManifestEntity{
+			ID:         attestationEntityID(id),
+			ManifestID: id,
+			HostID:     m.HostID,
+			At:         m.Timestamp,
+			Manifest:   &m,
+		})
+		if err != nil {
+			t.Fatalf("DAOStore seed: %v", err)
+		}
+		return
+	}
+	raw, err := json.Marshal(map[string]any{
+		"id":          attestationEntityID(id),
+		"manifest_id": id,
+		"manifest":    json.RawMessage(data),
+	})
+	if err != nil {
+		t.Fatalf("encode record: %v", err)
+	}
+	err = ds.storage.Put(context.Background(), ds.manifests.EntityType(), attestationEntityID(id), raw, ds.manifests.ShardID())
+	if err != nil {
+		t.Fatalf("DAOStore seed: %v", err)
+	}
+}
+
 // fixtureStores returns a FileStore holding data as a stored manifest file
-// and a DAOStore holding the manifest data decodes to.
+// and a DAOStore holding it as a stored manifest record, both under
+// hostManifestFixtureID.
 func fixtureStores(t *testing.T, data []byte) map[string]Store {
 	t.Helper()
 	fs := newTestStore(t)
 	if err := os.WriteFile(fs.manifestPath(hostManifestFixtureID), data, 0o600); err != nil {
 		t.Fatalf("store fixture: %v", err)
 	}
-	var m manifest.HostManifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		t.Fatalf("decode fixture: %v", err)
-	}
 	ds := newDAOTestStore(t, newDAOTestMock(t))
-	if err := ds.PutManifest(&m); err != nil {
-		t.Fatalf("DAOStore PutManifest: %v", err)
-	}
+	seedDAOManifest(t, ds, hostManifestFixtureID, data)
 	return map[string]Store{"file": fs, "dao": ds}
 }
 
 func TestFormat_ReadsEveryReleasedVersion(t *testing.T) {
-	for _, version := range releasedHostManifestVersions {
+	expected := expectedHostManifests()
+	for _, version := range releasedHostManifestVersions(t) {
+		want, ok := expected[version]
+		if !ok {
+			t.Fatalf("no expected manifest written for released version %s", version)
+		}
 		data := readHostManifestFixture(t, version)
 		for name, s := range fixtureStores(t, data) {
 			t.Run(version+"/"+name, func(t *testing.T) {
@@ -92,6 +228,9 @@ func TestFormat_ReadsEveryReleasedVersion(t *testing.T) {
 				if got.Host == nil || len(got.Host.PCRs) != 2 || len(got.VMs) != 1 || len(got.Containers) != 1 {
 					t.Fatalf("GetManifest lost attestations: %+v", got)
 				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("GetManifest = %+v\nwant %+v", got, want)
+				}
 				list, err := s.ListManifests(ListFilter{})
 				if err != nil {
 					t.Fatalf("ListManifests: %v", err)
@@ -99,30 +238,182 @@ func TestFormat_ReadsEveryReleasedVersion(t *testing.T) {
 				if len(list) != 1 || list[0].ID != hostManifestFixtureID {
 					t.Fatalf("ListManifests = %d manifests, want the fixture", len(list))
 				}
+				if !reflect.DeepEqual(list[0], want) {
+					t.Fatalf("ListManifests[0] = %+v\nwant %+v", list[0], want)
+				}
 			})
 		}
 	}
 }
 
+func requireUnsupportedVersion(t *testing.T, op string, err error, found string) {
+	t.Helper()
+	var verr manifest.ErrUnsupportedManifestVersion
+	if !errors.As(err, &verr) {
+		t.Fatalf("%s error = %v (%T), want manifest.ErrUnsupportedManifestVersion", op, err, err)
+	}
+	if verr.Found != found || verr.Want != manifest.HostManifestVersion {
+		t.Fatalf("%s ErrUnsupportedManifestVersion = %+v, want Found %s Want %s", op, verr, found, manifest.HostManifestVersion)
+	}
+}
+
 func TestFormat_UnknownVersionIsTypedError(t *testing.T) {
-	data := withHostManifestVersion(t, readHostManifestFixture(t, manifest.HostManifestVersion), "99")
-	for name, s := range fixtureStores(t, data) {
+	docs := map[string]struct {
+		data  []byte
+		found string
+	}{
+		"99":     {withHostManifestVersion(t, readHostManifestFixture(t, manifest.HostManifestVersion), "99"), "99"},
+		"future": {futureHostManifest(t), "2.0"},
+	}
+	for docName, doc := range docs {
+		for name, s := range fixtureStores(t, doc.data) {
+			t.Run(docName+"/"+name, func(t *testing.T) {
+				got, err := s.GetManifest(hostManifestFixtureID)
+				requireUnsupportedVersion(t, "GetManifest", err, doc.found)
+				if got != nil {
+					t.Fatalf("GetManifest returned a manifest with the error: %+v", got)
+				}
+				list, err := s.ListManifests(ListFilter{})
+				requireUnsupportedVersion(t, "ListManifests", err, doc.found)
+				if list != nil {
+					t.Fatalf("ListManifests returned %d manifests with the error", len(list))
+				}
+			})
+		}
+	}
+}
+
+// TestFormat_UnparseableManifestKeepsItsError: data that is not a manifest
+// object at all is not reported as a version error.
+func TestFormat_UnparseableManifestKeepsItsError(t *testing.T) {
+	for name, s := range fixtureStores(t, []byte(`["not", "a", "manifest"]`)) {
 		t.Run(name, func(t *testing.T) {
 			_, err := s.GetManifest(hostManifestFixtureID)
 			var verr manifest.ErrUnsupportedManifestVersion
-			if !errors.As(err, &verr) {
-				t.Fatalf("GetManifest error = %v (%T), want manifest.ErrUnsupportedManifestVersion", err, err)
-			}
-			if verr.Found != "99" || verr.Want != manifest.HostManifestVersion {
-				t.Fatalf("ErrUnsupportedManifestVersion = %+v, want Found 99 Want %s", verr, manifest.HostManifestVersion)
+			if err == nil || errors.As(err, &verr) {
+				t.Fatalf("GetManifest error = %v, want a decode error", err)
 			}
 			list, err := s.ListManifests(ListFilter{})
-			if err != nil {
-				t.Fatalf("ListManifests: %v", err)
-			}
-			if len(list) != 0 {
-				t.Fatalf("ListManifests = %d manifests, want the unknown version skipped", len(list))
+			if err != nil || len(list) != 0 {
+				t.Fatalf("ListManifests = %d, %v; want the undecodable record skipped", len(list), err)
 			}
 		})
+	}
+}
+
+func TestStores_ListManifestsWithAnUnsupportedVersionIsTypedError(t *testing.T) {
+	data := withHostManifestVersion(t, readHostManifestFixture(t, manifest.HostManifestVersion), "99")
+	for name, s := range fixtureStores(t, data) {
+		t.Run(name, func(t *testing.T) {
+			good := testManifest("good", "host-a", time.Now().UTC())
+			if err := s.PutManifest(good); err != nil {
+				t.Fatalf("PutManifest: %v", err)
+			}
+			list, err := s.ListManifests(ListFilter{})
+			requireUnsupportedVersion(t, "ListManifests", err, "99")
+			if !strings.Contains(err.Error(), hostManifestFixtureID) {
+				t.Fatalf("ListManifests error %q does not name manifest %s", err, hostManifestFixtureID)
+			}
+			if list != nil {
+				t.Fatalf("ListManifests returned %d manifests with the error", len(list))
+			}
+		})
+	}
+}
+
+func TestStores_PutManifestOfAnUnsupportedVersionWritesNothing(t *testing.T) {
+	stores := map[string]Store{"file": newTestStore(t), "dao": newDAOTestStore(t, newDAOTestMock(t))}
+	for name, s := range stores {
+		t.Run(name, func(t *testing.T) {
+			first := testManifest("m1", "host-a", time.Now().UTC())
+			if err := s.PutManifest(first); err != nil {
+				t.Fatalf("PutManifest: %v", err)
+			}
+			upsert := testManifest("m1", "host-b", time.Now().UTC())
+			upsert.Version = "99"
+			requireUnsupportedVersion(t, "PutManifest", s.PutManifest(upsert), "99")
+			got, err := s.GetManifest("m1")
+			if err != nil {
+				t.Fatalf("GetManifest after the rejected upsert: %v", err)
+			}
+			if got.HostID != "host-a" || got.Version != manifest.HostManifestVersion {
+				t.Fatalf("GetManifest = host %q version %q, want the first record", got.HostID, got.Version)
+			}
+		})
+	}
+}
+
+func TestStores_DeleteManifestOfAnUnsupportedVersion(t *testing.T) {
+	docs := map[string][]byte{
+		"99":     withHostManifestVersion(t, readHostManifestFixture(t, manifest.HostManifestVersion), "99"),
+		"future": futureHostManifest(t),
+		"number": withHostManifestFields(t, readHostManifestFixture(t, manifest.HostManifestVersion), map[string]any{"Version": 2}),
+	}
+	for docName, data := range docs {
+		for name, s := range fixtureStores(t, data) {
+			t.Run(docName+"/"+name, func(t *testing.T) {
+				if err := s.DeleteManifest(hostManifestFixtureID); err != nil {
+					t.Fatalf("DeleteManifest: %v", err)
+				}
+				var nf ErrManifestNotFound
+				if _, err := s.GetManifest(hostManifestFixtureID); !errors.As(err, &nf) {
+					t.Fatalf("GetManifest after delete = %v, want ErrManifestNotFound", err)
+				}
+				if err := s.DeleteManifest(hostManifestFixtureID); !errors.As(err, &nf) {
+					t.Fatalf("second DeleteManifest = %v, want ErrManifestNotFound", err)
+				}
+			})
+		}
+	}
+}
+
+// TestDAOStore_RecordWithoutAManifestIsNotFound: a record whose manifest is
+// absent or null holds none, for a read and for a delete.
+func TestDAOStore_RecordWithoutAManifestIsNotFound(t *testing.T) {
+	for name, field := range map[string]string{"absent": "", "null": `,"manifest": null`} {
+		t.Run(name, func(t *testing.T) {
+			ds := newDAOTestStore(t, newDAOTestMock(t))
+			raw := []byte(`{"manifest_id":"` + hostManifestFixtureID + `"` + field + `}`)
+			err := ds.storage.Put(context.Background(), ds.manifests.EntityType(), attestationEntityID(hostManifestFixtureID), raw, ds.manifests.ShardID())
+			if err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			var nf ErrManifestNotFound
+			if _, err := ds.GetManifest(hostManifestFixtureID); !errors.As(err, &nf) {
+				t.Fatalf("GetManifest = %v, want ErrManifestNotFound", err)
+			}
+			if err := ds.DeleteManifest(hostManifestFixtureID); !errors.As(err, &nf) {
+				t.Fatalf("DeleteManifest = %v, want ErrManifestNotFound", err)
+			}
+			if list, err := ds.ListManifests(ListFilter{}); err != nil || len(list) != 0 {
+				t.Fatalf("ListManifests = %d, %v; want none", len(list), err)
+			}
+		})
+	}
+}
+
+// A file that holds JSON null has no version to refuse: it is not a manifest,
+// so a listing skips it like any other undecodable file.
+func TestFileStore_NullManifestFileIsNotAManifest(t *testing.T) {
+	fs, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	if err := fs.PutManifest(testManifest("good", "host-a", time.Now().UTC())); err != nil {
+		t.Fatalf("PutManifest: %v", err)
+	}
+	if err := os.WriteFile(fs.manifestPath("null-id"), []byte("null\n"), 0o600); err != nil {
+		t.Fatalf("write the null file: %v", err)
+	}
+
+	got, err := fs.ListManifests(ListFilter{})
+	if err != nil || len(got) != 1 || got[0].ID != "good" {
+		t.Fatalf("ListManifests = %d manifests, %v; want only the good one", len(got), err)
+	}
+
+	_, err = fs.GetManifest("null-id")
+	var null errNullManifest
+	if !errors.As(err, &null) {
+		t.Fatalf("GetManifest = %v, want errNullManifest", err)
 	}
 }

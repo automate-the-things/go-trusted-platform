@@ -104,7 +104,7 @@ pool: vpn-clients
 allow-to: [management]
 masque:
   template: https://gw.example:4433/.well-known/masque/ip/
-  routes: [10.0.0.0/8]
+  routes: [198.18.0.0/15]
 wireguard:
   listen-port: 51820
 `)
