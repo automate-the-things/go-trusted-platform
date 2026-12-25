@@ -7,9 +7,9 @@ require (
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // lifted by go-quicbaas v0.16.2-alpha (#2735)
 	github.com/jeremyhahn/go-quicbaas v0.16.8-alpha
 	github.com/jeremyhahn/go-quicbaas/sdk/go v0.16.8-alpha
-	github.com/quic-go/quic-go v0.65.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	github.com/quic-go/quic-go v0.65.0
 	github.com/stretchr/testify v1.12.1
-	google.golang.org/grpc v1.86.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 

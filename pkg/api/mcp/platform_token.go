@@ -87,15 +87,6 @@ func PEPTenantFromContext(ctx context.Context) (string, bool) {
 // in. A tenant already bound on ctx is kept. With no verified tenant ctx is
 // left as it is, so a tenant-scoped service refuses the call rather than
 // reading the absence as system reach.
-//
-// It also binds the caller authentication verified as the principal the
-// quicbaas service layer authorizes per key (see bindCallerSubject).
-// bindCallerTenant binds the tenant authorization verified for the caller
-// on ctx: the AuthorizedContext's tenant (token claims or a verified peer
-// certificate), else the tenant the IAM PEP admitted a legacy token caller
-// in. A tenant already bound on ctx is kept. With no verified tenant ctx is
-// left as it is, so a tenant-scoped service refuses the call rather than
-// reading the absence as system reach.
 func bindCallerTenant(ctx context.Context) context.Context {
 	if authCtx, ok := AuthorizedContextFromContext(ctx); ok && authCtx != nil && authCtx.TenantID != "" {
 		return tenantbind.Caller(ctx, authCtx.TenantID)
@@ -106,12 +97,6 @@ func bindCallerTenant(ctx context.Context) context.Context {
 	return ctx
 }
 
-// bindCallerSubject binds the AuthorizedContext authentication verified as
-// the authenticated quicbaas Subject, the principal the in-process KMS
-// service checks a key's authorization against. It reads only the verified
-// AuthorizedContext: with none, or one that names no subject, ctx is left
-// as it is and the service refuses the call. An authenticated Subject
-// already on ctx is kept.
 // subjectAuthorizedResource is the tool permission resource whose quicbaas
 // service authorizes the caller as the authenticated Subject: the KMS
 // service checks each key's authorization against it (kms_authz in
@@ -131,6 +116,12 @@ func bindToolCaller(ctx context.Context, permission string) context.Context {
 	return bindCallerTenant(ctx)
 }
 
+// bindCallerSubject binds the AuthorizedContext authentication verified as
+// the authenticated quicbaas Subject, the principal the in-process KMS
+// service checks a key's authorization against. It reads only the verified
+// AuthorizedContext: with none, or one that names no subject, ctx is left
+// as it is and the service refuses the call. An authenticated Subject
+// already on ctx is kept.
 func bindCallerSubject(ctx context.Context) context.Context {
 	if bound, ok := quicbaasauth.SubjectFromContext(ctx); ok && bound.Authenticated {
 		return ctx
