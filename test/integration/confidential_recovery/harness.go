@@ -597,8 +597,8 @@ func gateCall(ctx context.Context, method, path string, in, out any) error {
 	if err != nil {
 		return err
 	}
-	raw, err := io.ReadAll(resp.Body)
-	if err = errors.Join(err, resp.Body.Close()); err != nil {
+	raw, readErr := io.ReadAll(resp.Body)
+	if err := errors.Join(readErr, resp.Body.Close()); err != nil {
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
