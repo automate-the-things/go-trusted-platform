@@ -250,7 +250,7 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 	return m, nil
 }
 
-// rollbackTimeout bounds the undo of a failed CreateTenant.
+// rollbackTimeout bounds the undo of a failed CreateTenant or DeleteTenant.
 const rollbackTimeout = 30 * time.Second
 
 // CreateTenant creates a new tenant with full resource provisioning.
@@ -674,6 +674,10 @@ func (m *Manager) UpdateTenant(ctx context.Context, id string, req *UpdateTenant
 // 3. Delete DEK
 // 4. Seal the per-tenant barrier
 // 5. Delete from QuicBaaS IAM
+//
+// When step 5 fails and the tenant still exists, a VRF is attached again,
+// even when ctx is already cancelled or expired. Its number can differ from
+// the one step 2 freed. If that fails too, the returned error holds both.
 func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 	if id == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
@@ -698,6 +702,7 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 	// Step 2: Detach the VRF. A failure stops the delete before anything is
 	// destroyed: once the tenant is gone nothing would name its VRF record
 	// again, and the number would never be freed. The delete can be run again.
+	// Step 5 attaches a VRF again when the tenant outlives the delete.
 	if err := m.detachVRF(ctx, id); err != nil {
 		m.logger.Error("failed to detach VRF",
 			slog.String("tenant_id", id),
@@ -742,13 +747,14 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		}
 	}
 
-	// Step 5: Delete from QuicBaaS IAM
+	// Step 5: Delete from QuicBaaS IAM. When that fails and the tenant is
+	// still there, it gets a VRF again before the error is returned.
 	if err := m.deleteFromIAM(ctx, id); err != nil {
 		m.logger.Error("failed to delete tenant from IAM",
 			slog.String("tenant_id", id),
 			slog.Any("error", err),
 		)
-		return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
+		return ErrStorageFailed{Operation: "DeleteTenant", Err: errors.Join(err, m.reattachVRF(ctx, id, err))}
 	}
 
 	// Remove from cache

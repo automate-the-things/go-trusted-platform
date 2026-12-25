@@ -17,6 +17,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // VRFInfo is the routing domain a tenant holds.
@@ -105,4 +109,34 @@ func (m *Manager) detachVRF(ctx context.Context, tenantID string) error {
 		return nil
 	}
 	return ErrVRFOperationFailed{TenantID: tenantID, Operation: "detach", Err: err}
+}
+
+// reattachVRF gives the tenant a VRF again after deleteErr stopped its
+// delete. It does not end with the request: a delete cancelled after the
+// detach would leave the tenant without one. A tenant that deleteErr or IAM
+// says is gone gets none, because nothing would free that number again. When
+// IAM cannot say, the tenant is taken to exist.
+func (m *Manager) reattachVRF(ctx context.Context, tenantID string, deleteErr error) error {
+	if m.network == nil || sdkerrors.IsNotFound(deleteErr) || qberrors.IsNotFound(deleteErr) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	if _, err := m.getFromIAM(ctx, tenantID); err != nil && isTenantAbsent(err) {
+		return nil
+	}
+	info, err := m.network.Attach(ctx, tenantID)
+	if err != nil {
+		m.logger.Error("failed to attach a VRF again after a failed delete",
+			slog.String("tenant_id", tenantID),
+			slog.Any("error", err),
+		)
+		return ErrVRFOperationFailed{TenantID: tenantID, Operation: "attach", Err: err}
+	}
+	m.logger.Info("VRF attached again after a failed delete",
+		slog.String("tenant_id", tenantID),
+		slog.String("vrf", info.Name),
+		slog.Uint64("l3vni", uint64(info.L3VNI)),
+	)
+	return nil
 }
