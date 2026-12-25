@@ -212,6 +212,69 @@ func (okStub) DisableUser(w http.ResponseWriter, _ *http.Request)           { ok
 func (okStub) SetUserPrivilege(w http.ResponseWriter, _ *http.Request)      { okReply(w) }
 func (okStub) PowerStatus(w http.ResponseWriter, _ *http.Request)           { okReply(w) }
 
+// longRoutes are the routes that wait on the BMC.
+var longRoutes = []struct{ method, path string }{
+	{http.MethodPost, "/bmc/7/enroll"},
+	{http.MethodPost, "/bmc/7/cert/restore"},
+	{http.MethodPut, "/bmc/7/cert"},
+	{http.MethodPost, "/bmc/7/users"},
+	{http.MethodDelete, "/bmc/7/users/3"},
+	{http.MethodPut, "/bmc/7/users/3/password"},
+	{http.MethodPost, "/bmc/7/users/3/enable"},
+	{http.MethodPost, "/bmc/7/users/3/disable"},
+	{http.MethodPut, "/bmc/7/users/3/privilege"},
+}
+
+// deadlineRecorder records the write deadlines a handler sets.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	d.deadlines = append(d.deadlines, deadline)
+	return nil
+}
+
+// TestRegisterRoutes_LongRoutesSetAFifteenMinuteDeadline pins the write
+// deadline itself: a reply that waits on the BMC gets 15 minutes, not an
+// unlimited time, and a route that does not wait leaves the deadline alone.
+func TestRegisterRoutes_LongRoutesSetAFifteenMinuteDeadline(t *testing.T) {
+	const window = 15 * time.Minute
+	router := mux.NewRouter()
+	RegisterRoutes(router, okStub{}, &recordingGuard{})
+
+	for _, route := range longRoutes {
+		t.Run(route.method+route.path, func(t *testing.T) {
+			w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			before := time.Now()
+			router.ServeHTTP(w, httptest.NewRequest(route.method, route.path, http.NoBody))
+			after := time.Now()
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", w.Code)
+			}
+			if len(w.deadlines) != 1 {
+				t.Fatalf("write deadline set %d times, want once", len(w.deadlines))
+			}
+			if got := w.deadlines[0]; got.Before(before.Add(window)) || got.After(after.Add(window)) {
+				t.Fatalf("write deadline = %s, want %s after the request at %s", got, window, before)
+			}
+		})
+	}
+
+	t.Run("power status sets no deadline", func(t *testing.T) {
+		w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/bmc/7/power", http.NoBody))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		if len(w.deadlines) != 0 {
+			t.Fatalf("write deadlines = %v, want none", w.deadlines)
+		}
+	})
+}
+
 // TestRegisterRoutes_LongRoutesOutliveTheWriteTimeout serves the routes from
 // a server whose write timeout has passed by the time a handler runs, as a
 // BMC restart leaves it. The routes that wait on the BMC still answer; a
@@ -238,17 +301,7 @@ func TestRegisterRoutes_LongRoutesOutliveTheWriteTimeout(t *testing.T) {
 		return resp.StatusCode, nil
 	}
 
-	for _, route := range []struct{ method, path string }{
-		{http.MethodPost, "/bmc/7/enroll"},
-		{http.MethodPost, "/bmc/7/cert/restore"},
-		{http.MethodPut, "/bmc/7/cert"},
-		{http.MethodPost, "/bmc/7/users"},
-		{http.MethodDelete, "/bmc/7/users/3"},
-		{http.MethodPut, "/bmc/7/users/3/password"},
-		{http.MethodPost, "/bmc/7/users/3/enable"},
-		{http.MethodPost, "/bmc/7/users/3/disable"},
-		{http.MethodPut, "/bmc/7/users/3/privilege"},
-	} {
+	for _, route := range longRoutes {
 		t.Run(route.method+route.path, func(t *testing.T) {
 			code, err := send(t, route.method, route.path)
 			if err != nil {
