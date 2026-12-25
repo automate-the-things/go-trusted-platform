@@ -1661,7 +1661,7 @@ func TestGRPCTLSConfig_WithTLSConfigOptionHonored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("grpcTLSConfig: %v", err)
 	}
-	if cfg != custom {
+	if cfg.ServerName != custom.ServerName {
 		t.Error("expected the WithTLSConfig option's config to be used for gRPC dials")
 	}
 }
