@@ -40,8 +40,9 @@ console bundle that goes on the installer ISO.
 3. `public_html/` in the current directory, when it is not empty.
 
 With none of them, `iso create` builds an ISO without a console and prints no
-message. `iso test client-server` stops with `failed to auto-build WebUI`
-instead. Build the console in the trusted-platform-console repository.
+message. `iso test client-server` looks in the same places and stops with
+`no WebUI found: pass --webui with a public_html directory or a public_html.tar.gz`.
+Build the console in the trusted-platform-console repository.
 
 ```bash
 # Explicit bundle

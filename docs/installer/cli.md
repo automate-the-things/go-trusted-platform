@@ -515,7 +515,7 @@ sudo platformctl iso test pxe --iso trusted-alpine-1.0.0-x86_64.iso
 | `--platformd-binary` | string | `""` | `platformd` the media install with |
 | `--platformctl-binary` | string | `""` → the running `platformctl` | `platformctl` the media install with |
 | `--platformctl-static-binary` | string | `""` → not installed | Static `platformctl`; without it `--platformctl-binary` must be static |
-| `--webui` | string | `""` | `public_html` directory or tarball |
+| `--webui` | string | `""` | `public_html` directory or tarball; empty = the same search as `iso create`, and an error when it finds nothing |
 | `--console` | bool | **`true`** | Show the VM consoles |
 | `--fido2` | bool | `false` | FIDO2 emulation |
 | `--fido2-mode` | string | `canokey` | FIDO2 emulation mode |
