@@ -57,15 +57,22 @@ type gatewayDatapathFakes struct {
 // socket under t.TempDir and returns the socket path.
 func serveGatewayDatapath(t *testing.T) (string, *gatewayDatapathFakes) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "d.sock")
 	fakes := &gatewayDatapathFakes{
 		lb:    newFakeGatewayLB(),
 		nat64: &fakeGatewayNAT64{health: nat64TestHealth()},
 		perf:  &fakeGatewayPerf{},
 	}
+	return serveGatewayDatapathServices(t, ipc.Services{LoadBalancer: fakes.lb, NAT64: fakes.nat64, Perf: fakes.perf}), fakes
+}
+
+// serveGatewayDatapathServices is serveGatewayDatapath for a child hosting
+// services.
+func serveGatewayDatapathServices(t *testing.T, services ipc.Services) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "d.sock")
 	uid := uint32(os.Getuid())
 	srv := ipc.NewServer(gatewayIPCNode{}, ipc.Policy{ControlUIDs: []uint32{uid}})
-	srv.SetServices(ipc.Services{LoadBalancer: fakes.lb, NAT64: fakes.nat64, Perf: fakes.perf})
+	srv.SetServices(services)
 	require.NoError(t, srv.Listen(path, 0o600, -1))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve() }()
@@ -73,7 +80,7 @@ func serveGatewayDatapath(t *testing.T) (string, *gatewayDatapathFakes) {
 		srv.Stop()
 		assert.NoError(t, <-served)
 	})
-	return path, fakes
+	return path
 }
 
 func TestGatewayBackendOptions_NoSocketNoLocalPerfWiresNothing(t *testing.T) {
@@ -182,6 +189,54 @@ func TestGatewayService_AbsentBackendAnswersNotConfigured(t *testing.T) {
 	}
 }
 
+// TestGatewayService_ChildWithoutABackendAnswersNotConfigured: with the
+// datapath socket configured, a child running without one service, as it does
+// without perf when it has no OVS runtime, answers SERVICE_NOT_CONFIGURED for
+// that service, and the other two answer.
+func TestGatewayService_ChildWithoutABackendAnswersNotConfigured(t *testing.T) {
+	all := ipc.Services{
+		LoadBalancer: newFakeGatewayLB(),
+		NAT64:        &fakeGatewayNAT64{health: nat64TestHealth()},
+		Perf:         &fakeGatewayPerf{},
+	}
+	noLB, noNAT64, noPerf := all, all, all
+	noLB.LoadBalancer, noNAT64.NAT64, noPerf.Perf = nil, nil, nil
+	for _, tc := range []struct {
+		absent   string
+		services ipc.Services
+		message  string
+	}{
+		{"lb", noLB, "load balancer not configured"},
+		{"nat64", noNAT64, "nat64 translator not configured"},
+		{"perf", noPerf, "gateway perf service not configured"},
+	} {
+		t.Run(tc.absent, func(t *testing.T) {
+			opts, client, err := gatewayBackendOptions(serveGatewayDatapathServices(t, tc.services), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, client.Close()) })
+			svc, ctx := NewGatewayService(opts...), context.Background()
+
+			_, lbErr := svc.GetLBStatus(ctx, &platformv1.GetLBStatusRequest{})
+			_, natErr := svc.GetNAT64Status(ctx, &platformv1.GetNAT64StatusRequest{})
+			_, datapathErr := svc.GetPerfDatapath(ctx, &platformv1.GetPerfDatapathRequest{Bridge: "br-int"})
+			_, conntrackErr := svc.GetPerfConntrack(ctx, &platformv1.GetPerfConntrackRequest{})
+			for _, call := range []struct {
+				backend string
+				err     error
+			}{{"lb", lbErr}, {"nat64", natErr}, {"perf", datapathErr}, {"perf", conntrackErr}} {
+				if call.backend != tc.absent {
+					assert.NoError(t, call.err, call.backend)
+					continue
+				}
+				require.Equal(t, codes.Unavailable, status.Code(call.err), "%v", call.err)
+				st, _ := status.FromError(call.err)
+				assert.Equal(t, "gateway", notConfiguredServiceName(t, st))
+				assert.Contains(t, st.Message(), tc.message)
+			}
+		})
+	}
+}
+
 // TestGatewayService_UnreachableBackendIsNotNotConfigured: a backend that
 // is configured but failing keeps the plain Unavailable.
 func TestGatewayService_UnreachableBackendIsNotNotConfigured(t *testing.T) {
@@ -190,13 +245,18 @@ func TestGatewayService_UnreachableBackendIsNotNotConfigured(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 
-	_, err = NewGatewayService(opts...).GetLBStatus(context.Background(), &platformv1.GetLBStatusRequest{})
-	require.Equal(t, codes.Unavailable, status.Code(err))
-	st, _ := status.FromError(err)
-	for _, detail := range st.Details() {
-		info, ok := detail.(*errdetails.ErrorInfo)
-		assert.False(t, ok && info.GetReason() == response.ReasonServiceNotConfigured,
-			"a configured backend that fails is not SERVICE_NOT_CONFIGURED")
+	svc, ctx := NewGatewayService(opts...), context.Background()
+	_, lbErr := svc.GetLBStatus(ctx, &platformv1.GetLBStatusRequest{})
+	_, natErr := svc.GetNAT64Status(ctx, &platformv1.GetNAT64StatusRequest{})
+	_, perfErr := svc.GetPerfDatapath(ctx, &platformv1.GetPerfDatapathRequest{Bridge: "br-int"})
+	for backend, err := range map[string]error{"lb": lbErr, "nat64": natErr, "perf": perfErr} {
+		require.Equal(t, codes.Unavailable, status.Code(err), backend)
+		st, _ := status.FromError(err)
+		for _, detail := range st.Details() {
+			info, ok := detail.(*errdetails.ErrorInfo)
+			assert.False(t, ok && info.GetReason() == response.ReasonServiceNotConfigured,
+				"%s: a configured backend that fails is not SERVICE_NOT_CONFIGURED", backend)
+		}
 	}
 }
 

@@ -111,7 +111,7 @@ func registerCapabilitiesEndpoint(
 		ctx, cancel := context.WithTimeout(req.Context(), capabilitiesCheckDeadline)
 		defer cancel()
 		writer.Success200(w, req, buildCapabilities(ctx, router, base, services, stubs,
-			services.unavailableRoutes(), root))
+			services.unavailableRoutes(ctx), root))
 	})
 }
 
