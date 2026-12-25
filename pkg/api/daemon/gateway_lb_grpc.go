@@ -62,7 +62,7 @@ func (s *GatewayService) LoadBalancer() GatewayLoadBalancerInterface {
 // configured.
 func (s *GatewayService) requireLB() error {
 	if s.lb == nil {
-		return status.Error(codes.Unavailable, "load balancer not configured")
+		return serviceNotConfigured("gateway", "load balancer not configured on this node")
 	}
 	return nil
 }
