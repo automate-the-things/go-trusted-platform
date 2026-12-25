@@ -30,9 +30,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -503,7 +505,7 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 		case sdkerrors.CodeNotFound:
 			return appReply{}, true
 		case sdkerrors.CodeUnavailable, sdkerrors.CodeSealed, sdkerrors.CodeNotInitialized:
-			service, notConfigured := wrappedNotConfiguredService(qb.Err)
+			service, notConfigured := notConfiguredServiceIn(err)
 			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: service, notConfigured: notConfigured}, false
 		default:
 			return appReply{code: grpcCodeOf(qb.Code), text: failText}, false
@@ -514,7 +516,7 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 		case codes.NotFound:
 			return appReply{}, true
 		case codes.Unavailable:
-			service, notConfigured := notConfiguredServiceOf(st)
+			service, notConfigured := notConfiguredServiceIn(err)
 			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: service, notConfigured: notConfigured}, false
 		default:
 			return appReply{code: st.Code(), text: failText}, false
@@ -523,6 +525,17 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 	var notConfigured *embedded.ServiceNotConfiguredError
 	if errors.As(err, &notConfigured) {
 		return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: notConfigured.Service, notConfigured: true}, false
+	}
+	// A bare store error of the embedded backend (#3435) is classified by
+	// its database code through errclass, the classifier every transport
+	// shares: ErrUnavailable is the fixed 503 of row 4, ErrTimeout a 504.
+	// The store's missing record (ErrNotFound) is the adapter's to decide
+	// (rows 6 and 8): it stays the uncoded 500 here, never a 404.
+	if code, ok := storeCodeOf(err); ok {
+		if code == codes.Unavailable {
+			return appReply{code: codes.Unavailable, text: appBackendUnavailableText}, false
+		}
+		return appReply{code: code, text: failText}, false
 	}
 	var unknownMethod *embedded.UnknownMethodError
 	if errors.As(err, &unknownMethod) {
@@ -544,21 +557,21 @@ func notConfiguredServiceOf(st *status.Status) (service string, found bool) {
 	return "", false
 }
 
-// wrappedNotConfiguredService answers the service a cause an SDK error wraps
-// names as not configured: an embedded ServiceNotConfiguredError, or a gRPC
-// status carrying the SERVICE_NOT_CONFIGURED ErrorInfo, anywhere in cause's
-// chain; found reports that cause carries either, even when it names no
-// service (#3416). An SDK Unavailable wrapping either keeps the
-// SERVICE_NOT_CONFIGURED discriminator on its 503.
-func wrappedNotConfiguredService(cause error) (service string, found bool) {
-	if cause == nil {
+// notConfiguredServiceIn answers the service err names as not configured: an
+// embedded ServiceNotConfiguredError, or a gRPC status carrying the
+// SERVICE_NOT_CONFIGURED ErrorInfo, anywhere in err's chain; found reports
+// that err carries either, even when it names no service (#3416). An
+// Unavailable, gRPC or SDK, holding either keeps the SERVICE_NOT_CONFIGURED
+// discriminator on its 503.
+func notConfiguredServiceIn(err error) (service string, found bool) {
+	if err == nil {
 		return "", false
 	}
 	var notConfigured *embedded.ServiceNotConfiguredError
-	if errors.As(cause, &notConfigured) && notConfigured != nil {
+	if errors.As(err, &notConfigured) && notConfigured != nil {
 		return notConfigured.Service, true
 	}
-	if st, ok := status.FromError(cause); ok {
+	if st, ok := status.FromError(err); ok {
 		return notConfiguredServiceOf(st)
 	}
 	return "", false
@@ -624,6 +637,16 @@ func (h *IAMHandlers) mapError(w http.ResponseWriter, r *http.Request, err error
 		h.respWriter.Error500(w, r, err)
 		return
 	}
+	// An explicit gRPC or SDK code decides the status before any type or
+	// text is read, so an SDK Unavailable that wraps a gRPC Unimplemented
+	// stays a 503, and an Unavailable or DeadlineExceeded whose message holds
+	// "invalid", "required", "not found" or "permission denied" stays a 503
+	// or a 504 (#3408). An explicit Unknown is a 500: its text is never read.
+	// A bare embedded error carries no code, so the checks below decide it.
+	if code, ok := explicitCodeOf(err); ok {
+		h.writeExplicitCode(w, r, err, code)
+		return
+	}
 	var notConfigured *embedded.ServiceNotConfiguredError
 	if errors.As(err, &notConfigured) {
 		protorest.WriteError(w, r, h.respWriter, &protorest.ErrServiceUnavailable{Service: notConfigured.Service})
@@ -643,6 +666,10 @@ func (h *IAMHandlers) mapError(w http.ResponseWriter, r *http.Request, err error
 		// An operation the IAM service does not implement (e.g. policy
 		// simulation over the embedded transport) is 501, never 500.
 		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
+	if code, ok := storeCodeOf(err); ok {
+		h.writeExplicitCode(w, r, status.Error(code, err.Error()), code)
 		return
 	}
 	errStr := err.Error()
@@ -667,22 +694,84 @@ func (h *IAMHandlers) mapError(w http.ResponseWriter, r *http.Request, err error
 
 // handleGRPCError maps gRPC status codes to HTTP error responses.
 func (h *IAMHandlers) handleGRPCError(w http.ResponseWriter, r *http.Request, err error) {
-	if st, ok := status.FromError(err); ok {
-		switch st.Code() {
-		case codes.NotFound:
-			h.respWriter.Error404(w, r, err)
-		case codes.InvalidArgument, codes.AlreadyExists, codes.OutOfRange:
-			h.respWriter.Error400(w, r, err)
-		case codes.FailedPrecondition:
-			protorest.WriteError(w, r, h.respWriter, err)
-		case codes.PermissionDenied, codes.Unauthenticated:
-			h.respWriter.Error401(w, r, err)
-		default:
-			h.respWriter.Error500(w, r, err)
-		}
+	if code, ok := explicitCodeOf(err); ok {
+		h.writeExplicitCode(w, r, err, code)
+		return
+	}
+	if code, ok := storeCodeOf(err); ok {
+		h.writeExplicitCode(w, r, status.Error(code, err.Error()), code)
 		return
 	}
 	h.respWriter.Error500(w, r, err)
+}
+
+// storeCodeOf classifies a bare store error of the embedded backend, the
+// SDK's *DatabaseError, by its database code through errclass, the
+// classifier every transport shares (#3435): ErrUnavailable is Unavailable,
+// ErrTimeout DeadlineExceeded, ErrInternal Internal (a 500 whose text is never
+// read). ok is false for any other error and for the store's missing record
+// (ErrNotFound), which the caller decides: on an application route it is
+// the adapter's unconfirmed miss (docs/plans/3336.md rows 6 and 8), never a
+// 404 by its code alone.
+func storeCodeOf(err error) (code codes.Code, ok bool) {
+	var dbErr *quicbaassdk.DatabaseError
+	if !errors.As(err, &dbErr) || dbErr == nil || dbErr.Code == quicbaassdk.ErrNotFound {
+		return codes.Unknown, false
+	}
+	code = errclass.Code(dbErr)
+	return code, true
+}
+
+// explicitCodeOf returns the code err carries explicitly: an SDK error's
+// code as its gRPC code, else a gRPC status code. ok is false for an error
+// with neither.
+func explicitCodeOf(err error) (code codes.Code, ok bool) {
+	var qb *sdkerrors.QBError
+	if errors.As(err, &qb) {
+		return grpcCodeOf(qb.Code), true
+	}
+	if st, isStatus := status.FromError(err); isStatus {
+		return st.Code(), true
+	}
+	return codes.Unknown, false
+}
+
+// writeExplicitCode writes err by code, the code it carries explicitly
+// (explicitCodeOf); its text never chooses the status (#3408). NotFound is
+// 404, InvalidArgument and OutOfRange 400, Unauthenticated 401; every other
+// code is written by protorest.WriteError, as docs/iam/api.md section 9
+// documents: PermissionDenied is 403, Unavailable 503 (with the
+// SERVICE_NOT_CONFIGURED discriminator when err's chain holds it),
+// DeadlineExceeded 504, ResourceExhausted 429, AlreadyExists,
+// FailedPrecondition and Aborted 409, Unimplemented 501, and the rest
+// (Unknown and Internal among them) 500.
+func (h *IAMHandlers) writeExplicitCode(w http.ResponseWriter, r *http.Request, err error, code codes.Code) {
+	switch code {
+	case codes.NotFound:
+		h.respWriter.Error404(w, r, err)
+		return
+	case codes.InvalidArgument, codes.OutOfRange:
+		h.respWriter.Error400(w, r, err)
+		return
+	case codes.Unauthenticated:
+		h.respWriter.Error401(w, r, err)
+		return
+	}
+	// Only an Unavailable carries the discriminator, wherever err's chain
+	// holds it: a gRPC status with no ErrorInfo of its own may be joined
+	// with the embedded cause (#3573).
+	var service string
+	var notConfigured bool
+	if code == codes.Unavailable {
+		service, notConfigured = notConfiguredServiceIn(err)
+	}
+	var qb *sdkerrors.QBError
+	if notConfigured || errors.As(err, &qb) {
+		// An SDK error carries no gRPC status of its own: write the code
+		// explicitCodeOf read with err's text and the discriminator found.
+		err = appReply{code: code, text: err.Error(), service: service, notConfigured: notConfigured}
+	}
+	protorest.WriteError(w, r, h.respWriter, err)
 }
 
 // timeFromTimestamp converts a protobuf Timestamp to a *time.Time.

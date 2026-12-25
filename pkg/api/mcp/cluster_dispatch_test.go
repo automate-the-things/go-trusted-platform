@@ -120,7 +120,7 @@ func TestClusterTools_PassTheServicerStatusThrough(t *testing.T) {
 	registry := newClusterTestRegistry(&fakeMCPCluster{})
 
 	_, err := registry.ExecuteTool(context.Background(), "platform_cluster_join",
-		map[string]interface{}{"node_name": "node-2", "seed_addresses": []interface{}{"10.0.0.1:7000"}})
+		map[string]interface{}{"node_name": "node-2", "seed_addresses": []interface{}{"192.0.2.1:7000"}})
 	assert.Equal(t, codes.Unavailable, status.Code(err), "err = %v", err)
 
 	_, err = registry.ExecuteTool(context.Background(), "platform_cluster_leave", map[string]interface{}{})

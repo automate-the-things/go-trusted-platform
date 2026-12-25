@@ -148,8 +148,8 @@ type vendorProbeRoot struct {
 // The probe is intentionally lightweight: no session establishment, no
 // resource discovery, no caching. Callers wanting to reuse the result
 // should store it themselves. TLS is configured via the provider-or-system-roots
-// contract (BuildTLSConfig): cfg.TLS when set, otherwise system roots with
-// TLS 1.2+ minimum.
+// contract (BuildTLSConfig): cfg.TLS when set, otherwise system roots, TLS 1.3
+// only.
 type VendorProbe struct {
 	httpClient *http.Client
 	logger     *slog.Logger
@@ -157,7 +157,7 @@ type VendorProbe struct {
 
 // NewVendorProbe builds a VendorProbe that uses cfg's TLS settings.
 // TLS is configured via BuildTLSConfig: cfg.TLS (TLSProvider) when set,
-// otherwise secure system roots (TLS 1.2+). A background context is used
+// otherwise secure system roots (TLS 1.3 only). A background context is used
 // for the TLS provider call at construction time; the per-request context
 // is used for the actual probe.
 func NewVendorProbe(cfg *Config, logger *slog.Logger) (*VendorProbe, error) {
@@ -170,10 +170,8 @@ func NewVendorProbe(cfg *Config, logger *slog.Logger) (*VendorProbe, error) {
 	}
 	return &VendorProbe{
 		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: tlsConfig,
-			},
+			Timeout:   10 * time.Second,
+			Transport: NewTLS13Transport(tlsConfig),
 		},
 		logger: logger,
 	}, nil
