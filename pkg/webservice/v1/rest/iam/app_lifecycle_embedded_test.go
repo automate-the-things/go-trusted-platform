@@ -158,6 +158,8 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	if !pinned {
 		assert.Equal(t, "docs/", registeredPrefix, "register stores the requested prefix")
 	}
+	// The whole stored application before the update, read back.
+	beforeUpdate := got.GetApp()
 
 	updated, err := client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{
 		TenantId: tenant, ClientId: clientID, Name: "docs-v2", ResourcePrefix: "docs-v2/",
@@ -178,6 +180,9 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	if pinned {
 		assert.Equal(t, "docs", got.GetApp().GetName(), "a refused update changes nothing")
 		assert.Equal(t, registeredPrefix, got.GetApp().GetResourcePrefix(), "a refused update leaves the stored prefix")
+		// Every stored field, not only the name and prefix, is as it was.
+		assert.True(t, proto.Equal(beforeUpdate, got.GetApp()),
+			"a refused update changes nothing stored: before %v, after %v", beforeUpdate, got.GetApp())
 	} else {
 		assert.Equal(t, "docs-v2", got.GetApp().GetName(), "the update is stored")
 		assert.Equal(t, "docs-v2/", got.GetApp().GetResourcePrefix(), "the updated prefix is stored")
