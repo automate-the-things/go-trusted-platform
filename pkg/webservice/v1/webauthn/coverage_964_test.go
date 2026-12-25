@@ -58,11 +58,13 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 	tests := []struct {
 		name            string
 		invitationToken string
+		wantLogged      error // the cause the server log holds for a generic 500
 		arrange         func(h *harness, w *httptest.ResponseRecorder, req *http.Request, recordID uint64, userID uint64)
 		verify          func(t *testing.T, h *harness)
 	}{
 		{
-			name: "user lookup error is a 500 and no tenant is created",
+			name:       "user lookup error is a 500 and no tenant is created",
+			wantLogged: storeErr,
 			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, _ uint64, userID uint64) {
 				h.users.On("Get", mock.Anything, userID).Return(nil, storeErr)
 				h.writer.On("Error500", w, req, ErrInternal).Return()
@@ -133,7 +135,8 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 			},
 		},
 		{
-			name: "pending record delete error is a 500 and no token is issued",
+			name:       "pending record delete error is a 500 and no token is issued",
+			wantLogged: deleteErr,
 			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, recordID uint64, userID uint64) {
 				h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)
 				h.tenants.On("RegisterNewUser", mock.Anything, mock.Anything).
@@ -146,7 +149,8 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 			},
 		},
 		{
-			name: "token issuance error is a 500",
+			name:       "token issuance error is a 500",
+			wantLogged: issueErr,
 			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, recordID uint64, userID uint64) {
 				h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)
 				h.tenants.On("RegisterNewUser", mock.Anything, mock.Anything).
@@ -157,7 +161,8 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 			},
 		},
 		{
-			name: "empty token is refused with a 500",
+			name:       "empty token is refused with a 500",
+			wantLogged: ErrEmptyTenantToken,
 			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, recordID uint64, userID uint64) {
 				h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)
 				h.tenants.On("RegisterNewUser", mock.Anything, mock.Anything).
@@ -173,11 +178,15 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 			email := "user" + strconv.Itoa(i) + "@example.com"
 			h, w, req, recordID := finishAfterAttestation(t, email, tc.invitationToken)
 			tc.arrange(h, w, req, recordID, util.NewID([]byte(email)))
+			logged := captureLog(h.handler)
 			h.handler.FinishRegistration(w, req)
 			h.users.AssertExpectations(t)
 			h.tenants.AssertExpectations(t)
 			h.regs.AssertExpectations(t)
 			h.writer.AssertExpectations(t)
+			if tc.wantLogged != nil {
+				assert.Contains(t, logged.String(), tc.wantLogged.Error())
+			}
 			if tc.verify != nil {
 				tc.verify(t, h)
 			}
@@ -195,9 +204,11 @@ func TestRegistrationStatus_UserStoreError(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.users.On("Get", mock.Anything, uint64(99)).Return(nil, storeErr)
 	h.writer.On("Error500", w, req, ErrInternal).Return()
+	logged := captureLog(h.handler)
 	h.handler.RegistrationStatus(w, req)
 	h.users.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
+	assert.Contains(t, logged.String(), storeErr.Error())
 }
 
 // TestBeginRegistration_UserStoreError: a user store failure is a server
@@ -212,9 +223,11 @@ func TestBeginRegistration_UserStoreError(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.users.On("Get", mock.Anything, util.NewID([]byte(email))).Return(nil, storeErr)
 	h.writer.On("Error500", w, req, ErrInternal).Return()
+	logged := captureLog(h.handler)
 	h.handler.BeginRegistration(w, req)
 	h.users.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
+	assert.Contains(t, logged.String(), storeErr.Error())
 	h.sdk.AssertNotCalled(t, "BeginRegistration", mock.Anything, mock.Anything)
 }
 
@@ -230,9 +243,11 @@ func TestFinishRegistration_RegistrationStoreError(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.regs.On("Get", mock.Anything, mock.Anything, util.NewID(handle)).Return(nil, storeErr)
 	h.writer.On("Error500", w, req, ErrInternal).Return()
+	logged := captureLog(h.handler)
 	h.handler.FinishRegistration(w, req)
 	h.regs.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
+	assert.Contains(t, logged.String(), storeErr.Error())
 	h.sdk.AssertNotCalled(t, "FinishRegistration", mock.Anything, mock.Anything)
 }
 
