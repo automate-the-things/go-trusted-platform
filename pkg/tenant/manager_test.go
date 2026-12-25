@@ -26,7 +26,9 @@ import (
 	"testing"
 	"time"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
@@ -142,7 +144,7 @@ func (m *mockIAMClient) Get(ctx context.Context, tenantID string) (*iam.Tenant, 
 
 	tenant, ok := m.tenants[tenantID]
 	if !ok {
-		return nil, errors.New("tenant not found")
+		return nil, sdkerrors.NewNotFound("iam.tenant.Get", "tenant not found")
 	}
 
 	return tenant, nil
@@ -863,6 +865,53 @@ func TestCreateTenant_DefaultRolesFailureRollsBackIAMTenant(t *testing.T) {
 	}
 }
 
+// cancellingIAMClient cancels the request while its roles are provisioned
+// and, like a real transport, refuses to delete on an ended context.
+type cancellingIAMClient struct {
+	*mockIAMClient
+	cancel context.CancelFunc
+}
+
+func (c *cancellingIAMClient) Reconcile(ctx context.Context, _ string) (*iam.ReconcileRolesResponse, error) {
+	c.cancel()
+	return nil, ctx.Err()
+}
+
+func (c *cancellingIAMClient) Delete(ctx context.Context, tenantID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.mockIAMClient.Delete(ctx, tenantID)
+}
+
+func TestCreateTenant_CancelledRequestStillRollsBackIAMTenant(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	iamClient := &cancellingIAMClient{mockIAMClient: newMockIAMClient(), cancel: cancel}
+	cfg := DefaultConfig()
+	cfg.EnableDEKIsolation = false
+	manager, err := NewManager(&ManagerConfig{
+		IAMTenantClient: iamClient,
+		IAMRoleClient:   iamClient,
+		Config:          cfg,
+		Logger:          newTestLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	if _, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "cancelled"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	iamClient.mu.RLock()
+	remaining := len(iamClient.tenants)
+	iamClient.mu.RUnlock()
+	if remaining != 0 {
+		t.Errorf("IAM tenant left behind after a cancelled create: %d tenants", remaining)
+	}
+}
+
 func TestEnsureDefaultRoles_Idempotent(t *testing.T) {
 	manager, iamClient := newTestManager(t)
 	ctx := context.Background()
@@ -1004,6 +1053,46 @@ func TestGetTenant_NotFound(t *testing.T) {
 	var notFound ErrTenantNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrTenantNotFound, got %T", err)
+	}
+}
+
+func TestGetTenant_IAMErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		absent bool
+	}{
+		{"sdk not found", sdkerrors.NewNotFound("iam.tenant.Get", "no such tenant"), true},
+		{"sdk invalid id", sdkerrors.NewInvalidInput("iam.tenant.Get", "malformed ID"), true},
+		{"server not found", &qberrors.QBError{Code: qberrors.ErrNotFound, Op: "iam.tenant"}, true},
+		{"server invalid id", &qberrors.QBError{Code: qberrors.ErrInvalidInput, Op: "iam.tenant"}, true},
+		{"sdk unavailable", sdkerrors.NewUnavailable("iam.tenant.Get", "no quorum"), false},
+		{"server storage error", &qberrors.QBError{Code: qberrors.ErrStorage, Op: "iam.GetTenant"}, false},
+		{"cancelled", context.Canceled, false},
+		{"deadline", context.DeadlineExceeded, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager, iamClient := newTestManager(t)
+			iamClient.getErr = tt.err
+
+			_, err := manager.GetTenant(context.Background(), "tenant-a")
+
+			var notFound ErrTenantNotFound
+			var storage ErrStorageFailed
+			if tt.absent {
+				if !errors.As(err, &notFound) {
+					t.Fatalf("expected ErrTenantNotFound, got %T (%v)", err, err)
+				}
+				return
+			}
+			if errors.As(err, &notFound) {
+				t.Fatalf("an IAM failure was reported as ErrTenantNotFound: %v", err)
+			}
+			if !errors.As(err, &storage) || !errors.Is(err, tt.err) {
+				t.Fatalf("expected ErrStorageFailed wrapping the IAM error, got %T (%v)", err, err)
+			}
+		})
 	}
 }
 

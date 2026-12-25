@@ -693,7 +693,7 @@ func runEnrollCore(
 			})
 			return result, ErrBMCEnrollNoInternalZone{DeviceID: deviceID}
 		}
-		dnsName, regErr := core.dnsRegister(ctx, host, host, internalZone)
+		dnsName, regErr := core.dnsRegister(ctx, bmcDNSLabel(host), host, internalZone)
 		if regErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "dns-register",
@@ -807,6 +807,14 @@ func runEnrollCore(
 	})
 
 	return result, nil
+}
+
+// bmcDNSLabel returns the BMC address as one DNS label: dots and colons
+// become hyphens. An address used as it is, 192.0.2.10 for example, adds
+// labels to the record name, and DNS registration takes the last of them for
+// a zone of its own.
+func bmcDNSLabel(host string) string {
+	return strings.NewReplacer(".", "-", ":", "-").Replace(host)
 }
 
 // enrollmentFlags is the resolved boolean set after merging profile defaults

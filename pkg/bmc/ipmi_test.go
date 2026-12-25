@@ -577,35 +577,42 @@ func TestConvertSensorReading(t *testing.T) {
 
 func TestSensorStatus(t *testing.T) {
 	t.Run("valid reading ok", func(t *testing.T) {
-		r := &sensorReadingResponse{RawReading: 42, EventStatus: 0x00}
+		r := &sensorReadingResponse{RawReading: 42, EventStatus: 0xC0}
+		if got := sensorStatus(r); got != "ok" {
+			t.Errorf("sensorStatus = %q, want %q", got, "ok")
+		}
+	})
+
+	t.Run("event messages disabled", func(t *testing.T) {
+		r := &sensorReadingResponse{RawReading: 42, EventStatus: 0x40}
 		if got := sensorStatus(r); got != "ok" {
 			t.Errorf("sensorStatus = %q, want %q", got, "ok")
 		}
 	})
 
 	t.Run("invalid reading", func(t *testing.T) {
-		r := &sensorReadingResponse{RawReading: 0, EventStatus: 0x40}
+		r := &sensorReadingResponse{RawReading: 0, EventStatus: 0xE0}
 		if got := sensorStatus(r); got != "unknown" {
 			t.Errorf("sensorStatus = %q, want %q", got, "unknown")
 		}
 	})
 
 	t.Run("scanning disabled", func(t *testing.T) {
-		r := &sensorReadingResponse{RawReading: 0, EventStatus: 0x20}
+		r := &sensorReadingResponse{RawReading: 0, EventStatus: 0x80}
 		if got := sensorStatus(r); got != "unknown" {
 			t.Errorf("sensorStatus = %q, want %q", got, "unknown")
 		}
 	})
 
 	t.Run("upper critical threshold", func(t *testing.T) {
-		r := &sensorReadingResponse{RawReading: 90, EventStatus: 0x00, ThresholdHigh: 0x10}
+		r := &sensorReadingResponse{RawReading: 90, EventStatus: 0xC0, ThresholdHigh: 0x10}
 		if got := sensorStatus(r); got != "critical" {
 			t.Errorf("sensorStatus = %q, want %q", got, "critical")
 		}
 	})
 
 	t.Run("lower non-critical warning", func(t *testing.T) {
-		r := &sensorReadingResponse{RawReading: 10, EventStatus: 0x00, ThresholdLow: 0x01}
+		r := &sensorReadingResponse{RawReading: 10, EventStatus: 0xC0, ThresholdLow: 0x01}
 		if got := sensorStatus(r); got != "warning" {
 			t.Errorf("sensorStatus = %q, want %q", got, "warning")
 		}
@@ -837,21 +844,21 @@ func TestReadFRUField(t *testing.T) {
 
 func TestSensorReadingResponse_IsValid(t *testing.T) {
 	t.Run("valid", func(t *testing.T) {
-		r := &sensorReadingResponse{EventStatus: 0x00}
+		r := &sensorReadingResponse{EventStatus: 0xC0}
 		if !r.IsValid() {
 			t.Error("expected IsValid() = true")
 		}
 	})
 
 	t.Run("reading unavailable", func(t *testing.T) {
-		r := &sensorReadingResponse{EventStatus: 0x40}
+		r := &sensorReadingResponse{EventStatus: 0xE0}
 		if r.IsValid() {
 			t.Error("expected IsValid() = false for unavailable reading")
 		}
 	})
 
 	t.Run("scanning disabled", func(t *testing.T) {
-		r := &sensorReadingResponse{EventStatus: 0x20}
+		r := &sensorReadingResponse{EventStatus: 0x80}
 		if r.IsValid() {
 			t.Error("expected IsValid() = false for disabled scanning")
 		}

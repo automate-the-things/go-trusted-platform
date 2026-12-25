@@ -226,11 +226,11 @@ func TestIPMIClient_GetSensors_ReadsEveryFullRecord(t *testing.T) {
 		0x0005: {next: 0xFFFF, record: fullSDR(0x0005, 0x40, 1, 1, "Scan Off")},
 	}
 	readings := map[byte][]byte{
-		0x10: {42, 0x00, 0x00, 0x00},
+		0x10: {42, 0xC0, 0x00, 0x00},
 		// Upper critical threshold asserted (bit 4 of the high byte).
-		0x20: {6, 0x00, 0x00, 0x10},
-		// Bit 6 of the event status: reading unavailable.
-		0x40: {0, 0x40},
+		0x20: {6, 0xC0, 0x00, 0x10},
+		// Bit 6 of the flags is clear: scanning is disabled.
+		0x40: {0, 0x80},
 	}
 	c := oemTestClient(sdrSession(chain, readings))
 
