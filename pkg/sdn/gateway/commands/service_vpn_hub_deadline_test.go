@@ -29,13 +29,13 @@ func TestHubLeaseDeadline_AHostedPeerPastItsDeadlineLosesItsAccepts(t *testing.T
 	dp, err := vpn.NewDatapathPlane(vpn.DataPlaneMASQUE, wirePeers{host: host})
 	require.NoError(t, err)
 
-	lease := hubLease("a", "10.99.0.7/32")
+	lease := hubLease("a", "192.0.2.7/32")
 	lease.ExpiresAt = time.Now().Add(time.Hour)
 	require.NoError(t, dp.InstallPeer(ctx, lease))
-	require.Equal(t, []string{"10.99.0.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
+	require.Equal(t, []string{"192.0.2.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
 
 	require.NoError(t, host.ExpirePeers(ctx, lease.ExpiresAt.Add(-time.Second)))
-	assert.Equal(t, []string{"10.99.0.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
+	assert.Equal(t, []string{"192.0.2.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
 
 	require.NoError(t, host.ExpirePeers(ctx, lease.ExpiresAt))
 	assert.Empty(t, hubAccepts(conn.lastBatch()))
@@ -46,7 +46,7 @@ func TestHubLeaseDeadline_ALeaseWithoutADeadlineIsRefused(t *testing.T) {
 	conn := &recordingHubConn{}
 	plane, inner := hubPlaneWithFilter(conn)
 
-	lease := hubLease("a", "10.99.0.7/32")
+	lease := hubLease("a", "192.0.2.7/32")
 	lease.ExpiresAt = time.Time{}
 	err := plane.InstallPeer(context.Background(), lease)
 	var invalid *vpn.ErrInvalidRequest

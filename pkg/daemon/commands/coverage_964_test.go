@@ -104,7 +104,7 @@ func TestCollectorTLSDialer_BuildsTheClientConfig(t *testing.T) {
 	cfg, err := dial(context.Background(), reporting.Endpoint{Address: "192.0.2.5:9443", ServerName: "host-05.example.internal"})
 	require.NoError(t, err)
 	assert.Equal(t, "host-05.example.internal", cfg.ServerName)
-	assert.Equal(t, uint16(tls.VersionTLS12), cfg.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), cfg.MinVersion)
 	assert.NotNil(t, cfg.RootCAs, "the node certificate must be verified against the platform anchor")
 	require.Len(t, cfg.Certificates, 1)
 }

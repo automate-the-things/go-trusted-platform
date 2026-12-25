@@ -44,7 +44,7 @@ func fullProfile() *platformv1.DeviceProfile {
 			"admitted": {
 				Vlan:       100,
 				AuthMethod: platformv1.AuthMethod_AUTH_METHOD_802_1X,
-				Dns:        []string{"10.0.0.53"},
+				Dns:        []string{"192.0.2.53"},
 				Acls:       []*platformv1.ACLConfig{{Priority: 10, Protocol: "tcp", DstPort: 443, Action: "allow"}},
 			},
 		},
@@ -221,7 +221,7 @@ func TestDeviceReplies_NestTheBareDevice(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":201,"success":true,"payload":{` +
 			`"id":"42","serial":"SN-1","model":"r650","state":"registered",` +
-			`"created_at":"2026-10-12T09:00:00Z","last_heartbeat_addr":"10.0.0.9:443"}}`))
+			`"created_at":"2026-10-12T09:00:00Z","last_heartbeat_addr":"192.0.2.9:443"}}`))
 	})
 
 	resp := &platformv1.CreateDeviceResponse{}
