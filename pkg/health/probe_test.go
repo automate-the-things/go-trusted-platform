@@ -113,3 +113,31 @@ func TestReadinessAndAggregate_NilRegistryFailsOpen(t *testing.T) {
 		t.Errorf("Aggregate(nil) = %+v, want OK and healthy", aggregate)
 	}
 }
+
+// TestAggregate_HungCheckerBesideHealthy checks that one component which did
+// not answer keeps the platform-wide probe red although the others are healthy.
+func TestAggregate_HungCheckerBesideHealthy(t *testing.T) {
+	registry := NewRegistry(WithDefaultTimeout(20 * time.Millisecond))
+	t.Cleanup(func() {
+		if err := registry.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	for _, checker := range []HealthChecker{
+		&mockChecker{name: "alpha", status: StatusHealthy},
+		newGatedChecker(t, "hung", StatusHealthy),
+	} {
+		if err := registry.Register(checker); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if aggregate := Aggregate(ctx, registry); aggregate.OK {
+		t.Errorf("Aggregate with one unanswered component = %+v, want not OK", aggregate)
+	}
+	if ready := Readiness(ctx, registry); !ready.OK {
+		t.Errorf("Readiness with one unanswered component = %+v, want ready", ready)
+	}
+}
