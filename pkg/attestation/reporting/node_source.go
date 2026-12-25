@@ -216,19 +216,21 @@ func (s *NodeQuoteSource) ClockSynced(ctx context.Context, deviceID string) (boo
 	defer cancel()
 
 	var attempts []string
+	var causes []error
 	for _, ep := range endpoints {
 		payload, err := s.request(ctx, ep, http.MethodGet, nodeClockPath, nil)
 		if err == nil {
 			return decodeNodeClock(payload)
 		}
 		attempts = append(attempts, ep.Address+" ("+ep.Source+"): "+err.Error())
+		causes = append(causes, err)
 		s.logger.Debug("attestation reporting: endpoint did not report clock state",
 			"device_id", deviceID, "endpoint", ep.Address, "source", ep.Source, "error", err)
 		if ctx.Err() != nil {
 			break
 		}
 	}
-	return false, ErrClockStateUnavailable{DeviceID: deviceID, Attempts: attempts}
+	return false, ErrClockStateUnavailable{DeviceID: deviceID, Attempts: attempts, Causes: causes}
 }
 
 // request performs one mTLS request against a node endpoint on a fresh
@@ -264,8 +266,15 @@ func (s *NodeQuoteSource) dial(ctx context.Context, ep Endpoint) (*tls.Conn, err
 		// is cheaper than explaining a quote from the wrong machine.
 		return nil, ErrInsecureDialer{Endpoint: ep.Address}
 	}
+	if (tlsCfg.MinVersion != 0 && tlsCfg.MinVersion < tls.VersionTLS13) ||
+		(tlsCfg.MaxVersion != 0 && tlsCfg.MaxVersion < tls.VersionTLS13) {
+		// Links between the platform's own parts speak TLS 1.3 only: a
+		// dialer that would accept less is refused, never raised quietly.
+		return nil, ErrWeakTLSDialer{Endpoint: ep.Address}
+	}
 	if tlsCfg.MinVersion == 0 {
-		tlsCfg.MinVersion = tls.VersionTLS12
+		// Only the default is supplied here; a stricter floor is kept.
+		tlsCfg.MinVersion = tls.VersionTLS13
 	}
 	tlsCfg.NextProtos = []string{"http/1.1"}
 

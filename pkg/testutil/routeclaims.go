@@ -48,20 +48,18 @@ var DaemonOnlyPrefixes = map[string]string{
 	"services": "RESTServer.registerRoutes (pkg/api/daemon/rest_service.go)",
 	"version":  "RESTServer.registerRoutes, handleVersion (pkg/api/daemon/rest_service.go)",
 
-	// The webservice router serves /sdn/gateway/ipam, so the gateway surface
-	// is listed by the sub-prefixes only the daemon serves.
-	"sdn/gateway/lb":      "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
-	"sdn/gateway/nat64":   "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
-	"sdn/gateway/overlay": "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
-	"sdn/gateway/perf":    "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
+	// The webservice router serves /sdn/gateway/ipam, lb, nat64 and the perf
+	// status reads, so the gateway surface is listed by the sub-prefixes only
+	// the daemon serves.
+	"sdn/gateway/overlay":    "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
+	"sdn/gateway/perf/flows": "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
 
 	// The webservice router serves the rest of /kms by key name in the path;
-	// export, the batch operations and rewrap are the daemon's alone. A
+	// export and the batch operations are the daemon's alone. A
 	// placeholder segment matches any one segment, whatever its name.
 	"kms/batch-decrypt":    "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
 	"kms/batch-encrypt":    "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
 	"kms/keys/{id}/export": "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
-	"kms/rewrap":           "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
 }
 
 // DaemonOnlyPrefixOf returns the DaemonOnlyPrefixes entry path falls under.

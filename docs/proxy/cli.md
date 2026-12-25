@@ -1,11 +1,8 @@
 # Trusted Reverse Proxy — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl proxy` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl proxy` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every verb and every flag below was read out of `pkg/cli/commands/proxy/` on
-> 2026-08-18.
 
 ---
 
@@ -18,8 +15,8 @@ platformctl proxy pool         Proxy backend pool operations
 ```
 
 Five direct children: `route`, `pool`, `status`, `reload`, `zone-matrix`
-(`proxy.go: NewCommand`). Registered on the root command at
-`pkg/cli/commands/root.go:202`.
+(`NewCommand` in `pkg/cli/commands/proxy/proxy.go`). `init` in
+`pkg/cli/commands/root.go` registers the group on the root command.
 
 **These verbs configure platformd, not a running gatewayd.** platformd is the
 source of truth for routes and pools; gatewayd instances sync it and run the
@@ -28,7 +25,7 @@ effect on that gateway's next sync tick.
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:135`), precedence
+`platformctl` persistent flags (`init` in `pkg/cli/commands/root.go`), precedence
 **flag > environment > config file > built-in default**:
 
 | Flag | Short | Default | Environment | Meaning |
@@ -43,18 +40,13 @@ effect on that gateway's next sync tick.
 | `--no-color` | | `false` | `NO_COLOR` | Disable coloured output |
 
 **Which verbs work without a server.** All of them are client verbs and need a
-reachable `platformd` on the selected transport. `--transport embedded` runs
-the services in-process and is the only way to use them with no daemon
-listening — note that an embedded `ProxyStore` starts empty and dies with the
-process.
+reachable `platformd` on the selected transport. `--transport embedded` hosts
+platformd in the command's own process instead. Routes then persist only when
+that platformd has a quicbaas DAO factory; otherwise the store is in memory and
+ends with the command ([api.md](api.md) §1).
 
 Every proxy command uses a fixed **30-second** context deadline
 (`defaultCLITimeout`); there is no flag to change it.
-
-**Correction:** the package doc comment on `pkg/cli/commands/proxy/proxy.go`
-says the client factory "honors the global `--protocol`/`--endpoint` flags".
-Those flag names do not exist. The root command defines `--transport` and
-`--server`; the comment is stale.
 
 ---
 
@@ -99,19 +91,15 @@ configuration and bumps the config version.**
 `hosts`, `allowed-zones`, `required-scopes` in YAML. Passing `--allowed-zones`
 fails.
 
-**There is no `--required-role`.** A route's permission is its
-`--required-scope`; the role requirement was removed (#926) and the flag is an
-unknown-flag error.
+**A route's permission is its `--required-scope`.**
 
 **`update` is a replace, not a patch.** Any flag you omit is sent at its
 zero value. Re-state the full route.
 
-**There is no `--token-zone` flag.** `AuthRequirements.TokenZone` exists in the
-engine, `auth.token-zone` exists in the file schema, and `token_zone` exists on
-the proto — but `routeFlags` does not bind it and `toProto` does not set it. A
-route whose token principals need a zone must be configured through the file,
-or through another transport ([api.md](api.md)). Recorded here rather than
-resolved.
+**There is no `--token-zone` flag.** Configure a route whose token principals
+need a zone through the file (`auth.token-zone`) or through another transport
+(`token_zone`, [api.md](api.md) §3). `update` replaces the route, so updating
+such a route from the CLI clears its token zone.
 
 ```bash
 # A public route
@@ -119,7 +107,7 @@ platformctl proxy route add --id web --path-prefix / --pool web-pool --auth-mode
 
 # An mTLS route restricted to one zone, prefix stripped
 platformctl proxy route add --id api --host api.example.com --path-prefix /api \
-    --pool api-pool --auth-mode mtls --allowed-zone control-plane --backend-zone services \
+    --pool api-pool --auth-mode mtls --allowed-zone control-plane --backend-zone management \
     --strip-prefix
 
 # An attested, policy-gated route
@@ -146,8 +134,8 @@ prints `{"deleted": "<id>", "version": N}`; `list` prints
 ## 3. `platformctl proxy pool`
 
 A pool is a set of backends sharing one pooled transport. **A pool referenced
-by any route cannot be deleted** — the store returns `ErrPoolInUse` naming the
-routes.
+by any route cannot be deleted** — the command fails with `ErrProxyPoolInUse`, which names
+the routes.
 
 | Verb | Argument | Purpose |
 |---|---|---|
@@ -163,7 +151,7 @@ routes.
 | `--backend` | string slice | none | **yes (≥1)** | Backend URL, optionally `URL=WEIGHT`; repeatable |
 | `--balancer` | string | `""` | no | Empty defaults to `round-robin`, the only registered balancer |
 | `--trust-class` | string | `""` | no | `platform` or `bmc` ([`docs/trust/`](../trust/architecture.md)). platformd stores any value; a gatewayd asked for an unknown class when it builds the backend TLS config gets `proxysvc.ErrUnknownTrustClass` (`TrustResolverAdapter.ClientTLSConfig`) |
-| `--mtls-client-cert` | bool | `false` | no | Present a client certificate to backends |
+| `--mtls-client-cert` | bool | `false` | no | Stored with the pool. Has no effect on the connection: the proxy presents no client certificate to a backend |
 | `--max-idle-conns-per-host` | int | `0` | no | `0` ⇒ engine default 128 |
 | `--idle-conn-timeout` | duration | `0` | no | `0` ⇒ engine default 90s |
 
@@ -182,7 +170,7 @@ platformctl proxy pool add --id web-pool \
 
 platformctl proxy pool add --id api-pool \
     --backend https://api-1.internal.example.com:8443 \
-    --trust-class platform --mtls-client-cert \
+    --trust-class platform \
     --max-idle-conns-per-host 64 --idle-conn-timeout 90s
 
 platformctl proxy pool get web-pool
@@ -254,8 +242,8 @@ service wired, the call returns **Unavailable / 503**
 
 ## 8. Exit codes and output
 
-Verbs follow the `platformctl` conventions: `0` on success, non-zero on
-failure, with the structured error rendered in the selected `--output` format.
+The exit code is `0` on success and `1` on any failure. An error is printed to
+standard error as `Error: <message>`, in plain text whatever `--output` is.
 `--output json` is the form to parse; the `table` renderer is for humans and its
 columns are not a stable interface.
 
@@ -269,14 +257,8 @@ mtls, token, mtls-or-token)`, `at least one --backend is required`) and
 
 ## 9. Parity
 
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-definition in the integration parity suite. For this feature that is
-`ProxyCommands` in `test/integration/proxy/commands.go`, implemented by the CLI
-adapter and the five SDK transport adapters and exercised by
-`multiprotocol_test.go`. Route CRUD+list, pool CRUD+list, `status`, `reload`
-and `zone-matrix` are all covered.
-
-Two notes rather than a clean tick: this repository defines **no
-`CommandDefinition` type** (grepped repo-wide, 2026-08-18), so the convention's
-literal wording has no referent here; and `GetProxyConfig` is in neither the
-CLI nor `ProxyCommands`, so it is the one capability with no parity coverage.
+`ProxyCommands` in `test/integration/proxy/commands.go` is the command surface
+the integration suite runs through the CLI and the SDK transports
+(`multiprotocol_test.go`). It covers every verb above: route CRUD and list, pool
+CRUD and list, `status`, `reload` and `zone-matrix`. `GetProxyConfig` has no
+verb and is not in it.

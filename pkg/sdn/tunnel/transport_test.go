@@ -31,7 +31,7 @@ import (
 func ipsecConfig() TunnelConfig {
 	return TunnelConfig{
 		Name: "gre-pri", Type: TunnelTypeGRE, Transport: TransportIPsec,
-		Local: "198.51.100.36", Remote: "198.51.100.100", TunnelIP: "10.255.0.1/30",
+		Local: "198.51.100.36", Remote: "198.51.100.100", TunnelIP: "198.19.0.1/30",
 		IPsec: &IPsecConfig{KeyRef: "kms://platform/tunnel/pop-a/out", PeerKeyRef: "kms://platform/tunnel/pop-a/in", SPIOut: 0x1001, SPIIn: 0x1002},
 	}
 }
@@ -768,7 +768,7 @@ func TestManager_Rekey(t *testing.T) {
 		require.True(t, errors.As(m.Rekey(context.Background(), cfg.Name), &rk))
 	})
 	t.Run("gre has nothing to rotate", func(t *testing.T) {
-		gre := TunnelConfig{Name: "gre-plain", Type: TunnelTypeGRE, Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.5/30"}
+		gre := TunnelConfig{Name: "gre-plain", Type: TunnelTypeGRE, Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "198.19.0.5/30"}
 		require.NoError(t, m.EnsureTunnel(context.Background(), gre))
 		var un *ErrRekeyUnsupported
 		require.True(t, errors.As(m.Rekey(context.Background(), gre.Name), &un))
@@ -784,7 +784,7 @@ func TestManager_EnsureTunnel_Uplink(t *testing.T) {
 	}))
 	m := newManagerWithOps(testLogger(), mock, WithUplinks(up))
 
-	cfg := TunnelConfig{Name: "gre-pri", Type: TunnelTypeGRE, Uplink: "isp-a", Local: "198.51.100.36", Remote: "198.51.100.100", TunnelIP: "10.255.0.1/30"}
+	cfg := TunnelConfig{Name: "gre-pri", Type: TunnelTypeGRE, Uplink: "isp-a", Local: "198.51.100.36", Remote: "198.51.100.100", TunnelIP: "198.19.0.1/30"}
 	require.NoError(t, m.EnsureTunnel(context.Background(), cfg))
 
 	// One source rule from the uplink, one endpoint pin from the tunnel.

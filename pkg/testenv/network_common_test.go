@@ -27,17 +27,17 @@ import (
 
 // TestNetworkConfig_AllFields tests all NetworkConfig fields
 func TestNetworkConfig_AllFields(t *testing.T) {
-	_, subnet, err := net.ParseCIDR("192.168.100.0/24")
+	_, subnet, err := net.ParseCIDR("198.18.100.0/24")
 	require.NoError(t, err)
 
 	cfg := &NetworkConfig{
 		BridgeName:     "test-bridge",
 		ServerTapName:  "test-server-tap",
 		ClientTapName:  "test-client-tap",
-		GatewayIP:      net.ParseIP("192.168.100.1"),
-		ServerIP:       net.ParseIP("192.168.100.10"),
+		GatewayIP:      net.ParseIP("198.18.100.1"),
+		ServerIP:       net.ParseIP("198.18.100.10"),
 		ServerPublicIP: net.ParseIP("192.0.2.10"),
-		ClientIP:       net.ParseIP("192.168.100.20"),
+		ClientIP:       net.ParseIP("198.18.100.20"),
 		ClientPublicIP: net.ParseIP("192.0.2.20"),
 		Subnet:         subnet,
 		Domain:         "test.local",
@@ -49,12 +49,12 @@ func TestNetworkConfig_AllFields(t *testing.T) {
 	assert.Equal(t, "test-bridge", cfg.BridgeName)
 	assert.Equal(t, "test-server-tap", cfg.ServerTapName)
 	assert.Equal(t, "test-client-tap", cfg.ClientTapName)
-	assert.Equal(t, "192.168.100.1", cfg.GatewayIP.String())
-	assert.Equal(t, "192.168.100.10", cfg.ServerIP.String())
+	assert.Equal(t, "198.18.100.1", cfg.GatewayIP.String())
+	assert.Equal(t, "198.18.100.10", cfg.ServerIP.String())
 	assert.Equal(t, "192.0.2.10", cfg.ServerPublicIP.String())
-	assert.Equal(t, "192.168.100.20", cfg.ClientIP.String())
+	assert.Equal(t, "198.18.100.20", cfg.ClientIP.String())
 	assert.Equal(t, "192.0.2.20", cfg.ClientPublicIP.String())
-	assert.Equal(t, "192.168.100.0/24", cfg.Subnet.String())
+	assert.Equal(t, "198.18.100.0/24", cfg.Subnet.String())
 	assert.Equal(t, "test.local", cfg.Domain)
 	assert.Equal(t, "52:54:00:11:22:33", cfg.ServerMAC)
 	assert.Equal(t, "52:54:00:44:55:66", cfg.ClientMAC)
@@ -69,7 +69,7 @@ func TestNetworkConfig_AllFields(t *testing.T) {
 
 	// Test SubnetCIDR
 	cidr := cfg.SubnetCIDR()
-	assert.Equal(t, "192.168.100.0/24", cidr)
+	assert.Equal(t, "198.18.100.0/24", cidr)
 }
 
 // TestNetworkConfig_DifferentSubnets tests different subnet sizes
@@ -79,10 +79,10 @@ func TestNetworkConfig_DifferentSubnets(t *testing.T) {
 		subnet       string
 		expectedMask string
 	}{
-		{"Class C /24", "10.0.0.0/24", "255.255.255.0"},
-		{"Small /28", "10.0.0.0/28", "255.255.255.240"},
-		{"Medium /20", "10.0.0.0/20", "255.255.240.0"},
-		{"Large /16", "10.0.0.0/16", "255.255.0.0"},
+		{"Class C /24", "198.18.0.0/24", "255.255.255.0"},
+		{"Small /28", "198.18.0.0/28", "255.255.255.240"},
+		{"Medium /20", "198.18.0.0/20", "255.255.240.0"},
+		{"Large /16", "198.19.0.0/16", "255.255.0.0"},
 	}
 
 	for _, tt := range tests {
@@ -116,16 +116,16 @@ func TestNetworkConfig_DifferentSubnets(t *testing.T) {
 
 // TestNetworkConfig_EdgeCaseIPs tests IP addresses at subnet boundaries
 func TestNetworkConfig_EdgeCaseIPs(t *testing.T) {
-	_, subnet, _ := net.ParseCIDR("10.99.99.0/28")
+	_, subnet, _ := net.ParseCIDR("198.18.99.0/28")
 
 	// Valid: IPs at the edges of the subnet
 	cfg := &NetworkConfig{
 		BridgeName:    "test-br",
 		ServerTapName: "test-server",
 		ClientTapName: "test-client",
-		GatewayIP:     net.ParseIP("10.99.99.1"),  // First usable
-		ServerIP:      net.ParseIP("10.99.99.14"), // Near last usable
-		ClientIP:      net.ParseIP("10.99.99.13"),
+		GatewayIP:     net.ParseIP("198.18.99.1"),  // First usable
+		ServerIP:      net.ParseIP("198.18.99.14"), // Near last usable
+		ClientIP:      net.ParseIP("198.18.99.13"),
 		Subnet:        subnet,
 	}
 
@@ -133,7 +133,7 @@ func TestNetworkConfig_EdgeCaseIPs(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Invalid: IP just outside subnet
-	cfg.ServerIP = net.ParseIP("10.99.99.16") // Outside /28 range
+	cfg.ServerIP = net.ParseIP("198.18.99.16") // Outside /28 range
 	err = cfg.Validate()
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "server IP")
@@ -167,9 +167,9 @@ func TestNetworkConfig_NilSubnet(t *testing.T) {
 		BridgeName:    "test-br",
 		ServerTapName: "test-server",
 		ClientTapName: "test-client",
-		GatewayIP:     net.ParseIP("10.0.0.1"),
-		ServerIP:      net.ParseIP("10.0.0.2"),
-		ClientIP:      net.ParseIP("10.0.0.3"),
+		GatewayIP:     net.ParseIP("198.18.0.1"),
+		ServerIP:      net.ParseIP("198.18.0.2"),
+		ClientIP:      net.ParseIP("198.18.0.3"),
 		Subnet:        nil,
 	}
 
@@ -180,7 +180,7 @@ func TestNetworkConfig_NilSubnet(t *testing.T) {
 
 // TestNetworkConfig_ValidateEmptyStrings tests validation with empty strings
 func TestNetworkConfig_ValidateEmptyStrings(t *testing.T) {
-	_, subnet, _ := net.ParseCIDR("10.0.0.0/24")
+	_, subnet, _ := net.ParseCIDR("198.18.0.0/24")
 
 	tests := []struct {
 		name      string
@@ -216,9 +216,9 @@ func TestNetworkConfig_ValidateEmptyStrings(t *testing.T) {
 				BridgeName:    "br0",
 				ServerTapName: "tap0",
 				ClientTapName: "tap1",
-				GatewayIP:     net.ParseIP("10.0.0.1"),
-				ServerIP:      net.ParseIP("10.0.0.2"),
-				ClientIP:      net.ParseIP("10.0.0.3"),
+				GatewayIP:     net.ParseIP("198.18.0.1"),
+				ServerIP:      net.ParseIP("198.18.0.2"),
+				ClientIP:      net.ParseIP("198.18.0.3"),
 				Subnet:        subnet,
 			}
 
@@ -245,16 +245,16 @@ func TestIsolatedNetworkInterface(t *testing.T) {
 
 // TestNetworkConfig_IPv4Only tests that only IPv4 is supported
 func TestNetworkConfig_IPv4Only(t *testing.T) {
-	_, subnet, _ := net.ParseCIDR("10.0.0.0/24")
+	_, subnet, _ := net.ParseCIDR("198.18.0.0/24")
 
 	// IPv4 addresses work
 	cfg := &NetworkConfig{
 		BridgeName:    "test-br",
 		ServerTapName: "test-server",
 		ClientTapName: "test-client",
-		GatewayIP:     net.ParseIP("10.0.0.1"),
-		ServerIP:      net.ParseIP("10.0.0.2"),
-		ClientIP:      net.ParseIP("10.0.0.3"),
+		GatewayIP:     net.ParseIP("198.18.0.1"),
+		ServerIP:      net.ParseIP("198.18.0.2"),
+		ClientIP:      net.ParseIP("198.18.0.3"),
 		Subnet:        subnet,
 	}
 
@@ -269,11 +269,11 @@ func TestNetworkExists_Coverage(t *testing.T) {
 		BridgeName:    "nonexistent-bridge-xyz",
 		ServerTapName: "nonexistent-server-xyz",
 		ClientTapName: "nonexistent-client-xyz",
-		GatewayIP:     net.ParseIP("10.0.0.1"),
-		ServerIP:      net.ParseIP("10.0.0.2"),
-		ClientIP:      net.ParseIP("10.0.0.3"),
+		GatewayIP:     net.ParseIP("198.18.0.1"),
+		ServerIP:      net.ParseIP("198.18.0.2"),
+		ClientIP:      net.ParseIP("198.18.0.3"),
 	}
-	_, subnet, _ := net.ParseCIDR("10.0.0.0/24")
+	_, subnet, _ := net.ParseCIDR("198.18.0.0/24")
 	cfg.Subnet = subnet
 
 	exists := NetworkExists(cfg)

@@ -16,9 +16,9 @@ import (
 )
 
 const (
-	// Routes of pkg/provisioning/configdelivery (its handler tests name them).
-	deviceConfigNoncePath = "/api/v1/provision/nonce"
-	deviceConfigPath      = "/api/v1/provision/config"
+	// Routes registerProvisioningDeviceRoutes serves (pkg/webservice/v1/router).
+	deviceConfigNoncePath = "/api/v1/provisioning/config/nonce"
+	deviceConfigPath      = "/api/v1/provisioning/config"
 
 	// DefaultDeviceConfigTimeout bounds one device configuration fetch.
 	DefaultDeviceConfigTimeout = 30 * time.Second
@@ -143,7 +143,7 @@ func (f *HTTPDeviceConfigFetcher) client(idevid *x509.Certificate) (*http.Client
 		return nil, "", &MessageError{Msg: "no trust roots for the configuration server"}
 	}
 	tlsCfg := &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 		RootCAs:    f.RootCAs,
 		Certificates: []tls.Certificate{{
 			Certificate: [][]byte{idevid.Raw},
