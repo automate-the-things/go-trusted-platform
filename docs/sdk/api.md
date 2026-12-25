@@ -272,7 +272,7 @@ not aliases.
 | Kind | Names in `sdk/go/services/ca` | Upstream source |
 |---|---|---|
 | Types | `ACMEClient`, `ACMEClientConfig`, `ACMEClientParams`, `ACMECertificateRequest`, `ACMEEnrollmentConfig`, `ACMEOrder`, `ACMEOrderIdentifier`, `ACMEOrderStatus` | the same names in `go-quicbaas/sdk/go` |
-| Constructor and error | `NewACMEClient`, `ACMEErrInvalidConfiguration` | the same names in `go-quicbaas/sdk/go` |
+| Constructor and error | `NewACMEClient` (a function that forwards to the upstream one), `ACMEErrInvalidConfiguration` | the same names in `go-quicbaas/sdk/go` |
 | Challenge types | `ACMEChallengeTypeHTTP01`, `ACMEChallengeTypeDNS01`, `ACMEChallengeTypeDeviceAttest01` (`device-attest-01`), `ACMEChallengeTypeEnroll01`, `ACMEChallengeTypeEndorse01` | the same names in `go-quicbaas/sdk/go` |
 | Statuses | `ACMEStatusValid`, `ACMEStatusPending`, `ACMEStatusProcessing`, `ACMEStatusReady`, `ACMEStatusInvalid`, `ACMEStatusDeactivated`, `ACMEStatusExpired`, `ACMEStatusRevoked` | the same names in `go-quicbaas/sdk/go` |
 
