@@ -33,6 +33,19 @@ const (
 	StateDeleted TenantState = "TENANT_STATE_DELETED"
 )
 
+// IsolationClass says how a tenant's records are kept apart from those of the
+// other tenants. The empty value is a tenant that shows no class.
+type IsolationClass string
+
+const (
+	// IsolationClassSharedNetwork is a tenant on the provider's cluster whose
+	// groups are confined to its own serving set.
+	IsolationClassSharedNetwork IsolationClass = "shared-network"
+	// IsolationClassDedicatedCluster is a tenant with a cluster engine of its
+	// own.
+	IsolationClassDedicatedCluster IsolationClass = "dedicated-cluster"
+)
+
 // TenantInfo represents basic tenant information returned to users.
 // This is a simplified view of the full Tenant entity for user-facing operations.
 type TenantInfo struct {
@@ -70,6 +83,9 @@ type Tenant struct {
 	DisplayName string `json:"display_name" yaml:"display_name"`
 	// State is the current lifecycle state.
 	State TenantState `json:"state" yaml:"state"`
+	// IsolationClass is the isolation class the tenant shows; empty when it
+	// shows none.
+	IsolationClass IsolationClass `json:"isolation_class,omitempty" yaml:"isolation_class,omitempty"`
 	// Labels are key-value metadata labels.
 	Labels map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
 	// Annotations are key-value metadata annotations.
