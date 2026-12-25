@@ -464,7 +464,7 @@ func TestVmBMC_UnmountStandardUsesAdvertisedEjectTarget(t *testing.T) {
 
 func TestVmBMC_UnmountEmptyCollectionIsSuccess(t *testing.T) {
 	fake := &vmBMCServer{}
-	rc := newVmBMCClient(t, fake, "Supermicro", true)
+	rc := newVmBMCClient(t, fake, "Dell Inc.", true)
 
 	if err := rc.UnmountVirtualMedia(context.Background()); err != nil {
 		t.Fatalf("UnmountVirtualMedia() error: %v", err)
@@ -499,6 +499,13 @@ func TestVmBMC_UnmountFallsThroughToSupermicro(t *testing.T) {
 				"PATCH " + smcVirtualMediaPath,
 			},
 		},
+		{
+			// The collection stays empty while an OEM mount is active.
+			name:      "empty collection on Supermicro",
+			fake:      &vmBMCServer{},
+			advertise: true,
+			want:      []string{"POST " + smcIsoConfigUnmountPath, "PATCH " + smcVirtualMediaPath},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -507,8 +514,8 @@ func TestVmBMC_UnmountFallsThroughToSupermicro(t *testing.T) {
 				t.Fatalf("UnmountVirtualMedia() error: %v", err)
 			}
 			calls := assertVmBMCWrites(t, tt.fake, tt.want...)
-			if last := calls[len(calls)-1]; last.body != `{}` {
-				t.Errorf("CfgCD clear body = %s, want {}", last.body)
+			if last := calls[len(calls)-1]; last.body != `{"Host":"","Path":""}` {
+				t.Errorf("CfgCD clear body = %s, want Host and Path emptied", last.body)
 			}
 		})
 	}

@@ -153,8 +153,9 @@ func (b *vmediaRedfishSmc) Unmount(ctx context.Context) error {
 	// returns a structured error we don't want to surface.
 	_ = b.do(ctx, http.MethodPost, smcIsoConfigUnmountPath, map[string]any{})
 	// Step 2: clear the stored config so a subsequent Mount starts
-	// from a clean slate.
-	body := smcCfgCDBody{Image: ""}
+	// from a clean slate. The fields are named explicitly: smcCfgCDBody
+	// omits empty values, and an empty PATCH body changes nothing.
+	body := map[string]string{"Host": "", "Path": ""}
 	return b.do(ctx, http.MethodPatch, smcVirtualMediaPath, body)
 }
 
