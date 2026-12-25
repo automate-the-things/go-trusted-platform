@@ -16,6 +16,7 @@ import type {
   ListKeysRequest,
   DeleteKeyRequest,
   RotateKeyRequest,
+  KeyStatus,
   UpdateKeyStatusRequest,
   ExportKeyRequest,
   EncryptRequest,
@@ -424,10 +425,17 @@ export class KMSService extends BaseService {
    * @returns Updated key status
    */
   async updateKeyStatus(request: UpdateKeyStatusRequest): Promise<ApiResponse<UpdateKeyStatusResponse>> {
-    return this.client.patch<UpdateKeyStatusResponse>(
+    const resp = await this.client.put<{ key_id: string; version: number; status: KeyStatus }>(
       this.buildUrl(`/keys/${this.encodePathSegment(request.keyId)}/status`),
       { version: request.version, status: request.status }
     );
+    return mapAnswer(resp, (wire) => ({
+      status: okStatus(),
+      keyId: wire.key_id,
+      version: wire.version,
+      keyStatus: wire.status,
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
