@@ -365,7 +365,7 @@ func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
 		sdkerrors.NewNotFound("iam.app.get", "no such app"),
 		fmt.Errorf("get app: %w", sdkerrors.NewNotFound("iam.app.get", "no such app")),
 	} {
-		assert.True(t, isAppMiss(miss), "%v", miss)
+		assert.True(t, confirmedAppMiss(miss), "%v", miss)
 	}
 	// An explicit failure code decides before any text (#3406).
 	for _, other := range []error{
@@ -381,7 +381,7 @@ func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
 		sdkerrors.NewUnavailable("iam.app.get", "iam.kv.get: not_found"),
 		sdkerrors.Wrap(errors.New("iam.kv.get: not_found"), sdkerrors.CodeUnavailable, "iam.app.get", "lookup failed"),
 	} {
-		assert.False(t, isAppMiss(other), "%v", other)
+		assert.False(t, confirmedAppMiss(other), "%v", other)
 	}
 }
 
