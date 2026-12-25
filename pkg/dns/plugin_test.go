@@ -564,6 +564,39 @@ func TestServeDNS_QueryStillResolves(t *testing.T) {
 	assert.Equal(t, "192.0.2.1", w.msg.Answer[0].(*dns.A).A.String())
 }
 
+// TestServeDNS_InternalZoneWithoutPublicServer asserts a deployment that
+// configures only the internal server answers its internal zones.
+func TestServeDNS_InternalZoneWithoutPublicServer(t *testing.T) {
+	zone := negativeAnswerZone()
+	zone.Internal = true
+	withServedZone(t, zone)
+	Configuration.PublicServer = nil
+	Configuration.InternalServer = &InternalServer{Port: 9053}
+
+	w := &fakeResponseWriter{}
+	rcode, err := TrustedPlatformPlugin{}.ServeDNS(context.Background(), w, query("www.example.com.", dns.TypeA))
+
+	require.NoError(t, err)
+	assert.Equal(t, dns.RcodeSuccess, rcode)
+	require.NotNil(t, w.msg)
+	require.Len(t, w.msg.Answer, 1)
+	assert.Equal(t, "192.0.2.1", w.msg.Answer[0].(*dns.A).A.String())
+}
+
+// TestServeDNS_InternalZoneRefusedOnPublicServer asserts the public listener
+// still never answers a query for an internal zone.
+func TestServeDNS_InternalZoneRefusedOnPublicServer(t *testing.T) {
+	zone := negativeAnswerZone()
+	zone.Internal = true
+	withServedZone(t, zone)
+	Configuration.PublicServer.Port = 9053 // the port fakeResponseWriter listens on
+
+	w := &fakeResponseWriter{}
+	_, _ = TrustedPlatformPlugin{}.ServeDNS(context.Background(), w, query("www.example.com.", dns.TypeA))
+
+	assert.Nil(t, w.msg, "an internal zone was answered on the public listener")
+}
+
 // TestBuildResponse_NameError asserts a name the zone does not define is
 // NXDOMAIN with the zone SOA in the authority section, not the empty NOERROR
 // the server used to send. The negative-caching TTL is the lesser of the SOA
