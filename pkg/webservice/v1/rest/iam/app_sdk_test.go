@@ -3,6 +3,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -261,6 +262,92 @@ func TestAppMethodsOverSDKREST_ProductionAdapterForeignApp(t *testing.T) {
 	assert.Empty(t, apps.deleted)
 	assert.Empty(t, apps.rotated)
 	assert.Zero(t, apps.updates)
+}
+
+
+// storeMissApps answers an absent client ID with the embedded IAM store's
+// own missing-record error, as the pinned embedded QuicBaaS does.
+type storeMissApps struct{ *orderedApps }
+
+func (s storeMissApps) Get(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
+	app, err := s.orderedApps.Get(ctx, tenantID, clientID)
+	if err != nil {
+		return nil, errors.New("iam.kv.get: not_found")
+	}
+	return app, nil
+}
+
+// TestAppMethodsOverSDKREST_AbsentAndForeignAppAlike proves a caller cannot
+// tell another tenant's application from an absent one: the same client ID
+// answers the same public error on every verb before and after its owner
+// deletes it, though the store answers its own diagnostic for the miss
+// (#3404).
+func TestAppMethodsOverSDKREST_AbsentAndForeignAppAlike(t *testing.T) {
+	t.Parallel()
+	const tenant = "tenant-a"
+	apps := &orderedApps{apps: []iamsdk.Application{
+		{ClientID: "x9", TenantID: "tenant-b", Name: "theirs"},
+	}}
+	adapter := NewQuicBaaSIAMAdapter(&storeMissAppsClient{cov964Client: cov964NewClient(), apps: storeMissApps{apps}})
+	conn := sdkRESTConnection(t, adminSessionIAMServer(t, adapter, &mockPEPClient{}))
+	client := platformv1.NewPlatformIAMServiceClient(conn)
+	ctx := context.Background()
+
+	refusals := func() []*status.Status {
+		t.Helper()
+		var out []*status.Status
+		_, err := client.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: "x9"})
+		out = append(out, status.Convert(err))
+		_, err = client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{TenantId: tenant, ClientId: "x9", Name: "mine"})
+		out = append(out, status.Convert(err))
+		_, err = client.RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: "x9"})
+		out = append(out, status.Convert(err))
+		_, err = client.DeleteApp(ctx, &platformv1.DeleteIAMAppRequest{TenantId: tenant, ClientId: "x9"})
+		out = append(out, status.Convert(err))
+		return out
+	}
+	foreign := refusals()
+	// The owner deletes the application: the client ID is now absent.
+	apps.apps = nil
+	absent := refusals()
+	for i := range foreign {
+		assert.Equal(t, codes.NotFound, foreign[i].Code(), "foreign %d: %v", i, foreign[i].Message())
+		assert.Equal(t, foreign[i].Code(), absent[i].Code(), "verb %d", i)
+		assert.Equal(t, foreign[i].Message(), absent[i].Message(), "verb %d answers the same text for a foreign and an absent app", i)
+		assert.NotContains(t, absent[i].Message(), "iam.kv.get", "verb %d leaks the store diagnostic", i)
+	}
+	assert.Empty(t, apps.rotated)
+	assert.Empty(t, apps.deleted)
+}
+
+// storeMissAppsClient is the cov964 upstream client with storeMissApps as
+// its app client.
+type storeMissAppsClient struct {
+	*cov964Client
+	apps storeMissApps
+}
+
+func (c *storeMissAppsClient) App() iamsdk.AppClient { return c.apps }
+
+// TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound proves only a confirmed
+// miss is folded into ErrAppNotFound: any other upstream failure keeps its
+// own error (#3404).
+func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
+	t.Parallel()
+	for _, miss := range []error{
+		errors.New("iam.kv.get: not_found"),
+		fmt.Errorf("get app: %w", errors.New("iam.kv.get: not_found")),
+		status.Error(codes.NotFound, "no such app"),
+	} {
+		assert.True(t, isAppMiss(miss), "%v", miss)
+	}
+	for _, other := range []error{
+		errors.New("iam.kv.get: unavailable"),
+		errors.New("rule field not_found"),
+		status.Error(codes.Unavailable, "down"),
+	} {
+		assert.False(t, isAppMiss(other), "%v", other)
+	}
 }
 
 // unimplementedApps is the pinned go-quicbaas embedded transport as seen
