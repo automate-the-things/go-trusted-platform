@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -70,8 +71,14 @@ func (d *ZoneDAO) GetByName(ctx context.Context, name string) (*entities.Zone, e
 
 // getZoneByScan scans all zones and finds one by name.
 // This is a fallback when secondary index query is not available.
+//
+// A stored zone that cannot be decoded does not hide a readable one, but the
+// name it holds is unknown: when no readable zone matches, the scan reports
+// that zone instead of a miss, because a caller creates the zone on a miss
+// and could write over it.
 func (d *ZoneDAO) getZoneByScan(ctx context.Context, name string) (*entities.Zone, error) {
 	pageToken := ""
+	var unreadable error
 
 	for {
 		svcEntities, nextToken, err := d.storage.List(ctx, entityTypeZone, 1000, pageToken, d.shardID)
@@ -83,6 +90,12 @@ func (d *ZoneDAO) getZoneByScan(ctx context.Context, name string) (*entities.Zon
 			var zone entities.Zone
 			if err := datastore.DecodeEntity(entity.Data, &zone); err != nil {
 				d.logger.Warn("Failed to deserialize zone", "id", entity.ID, "error", err)
+				if unreadable == nil {
+					unreadable = ErrDeserializationFailed{
+						EntityType: entityTypeZone,
+						Cause:      fmt.Errorf("zone id %d: %w", entity.ID, err),
+					}
+				}
 				continue
 			}
 
@@ -97,5 +110,8 @@ func (d *ZoneDAO) getZoneByScan(ctx context.Context, name string) (*entities.Zon
 		pageToken = nextToken
 	}
 
+	if unreadable != nil {
+		return nil, unreadable
+	}
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeZone, IndexField: "Name", Value: name}
 }
