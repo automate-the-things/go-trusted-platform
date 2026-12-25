@@ -107,7 +107,7 @@ func runRemove(flags *cli.CommonFlags, containerID string, opts *removeOptions) 
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Container removed successfully: %s", containerID))
 		} else if status != nil {
-			printer.PrintError(fmt.Sprintf("Failed to remove container: %s", status.Message))
+			printer.PrintError(fmt.Sprintf("Failed to remove container: %s", cli.RefusalReason(status.Message)))
 		}
 
 	default:
@@ -124,5 +124,5 @@ func checkStatus(operation, containerID string, status *computesvc.ContainerStat
 	if status == nil || status.Success {
 		return nil
 	}
-	return &cli.RenderedError{Err: ErrContainerOperationFailed{Operation: operation, ID: containerID, Err: &cli.MessageError{Msg: status.Message}}}
+	return &cli.RenderedError{Err: ErrContainerOperationFailed{Operation: operation, ID: containerID, Err: &cli.MessageError{Msg: cli.RefusalReason(status.Message)}}}
 }

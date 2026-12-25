@@ -60,6 +60,16 @@ func (e *RenderedError) Unwrap() error {
 	return e.Err
 }
 
+// RefusalReason returns why a server refused an operation: the message of its
+// reply, or that it did not report success when the reply carries none. A
+// command that returns a RenderedError prints it with the refusal.
+func RefusalReason(message string) string {
+	if message == "" {
+		return "the server did not report success"
+	}
+	return message
+}
+
 // ReportError writes a command's error to w, unless the command has already
 // rendered it, and returns the process exit code.
 func ReportError(w io.Writer, err error) int {

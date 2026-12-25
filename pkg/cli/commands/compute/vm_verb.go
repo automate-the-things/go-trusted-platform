@@ -69,7 +69,7 @@ func (v vmVerb) run(ctx context.Context, client *computesvc.Client, printer *cli
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("VM %s successfully: %s", v.done, vmID))
 		} else if status != nil {
-			printer.PrintError(fmt.Sprintf("Failed to %s VM: %s", v.operation, status.Message))
+			printer.PrintError(fmt.Sprintf("Failed to %s VM: %s", v.operation, cli.RefusalReason(status.Message)))
 		}
 
 	default:
@@ -86,5 +86,5 @@ func checkStatus(operation, vmID string, status *computesvc.VMStatus) error {
 	if status == nil || status.Success {
 		return nil
 	}
-	return &cli.RenderedError{Err: ErrVMOperationFailed{Operation: operation, ID: vmID, Err: &cli.MessageError{Msg: status.Message}}}
+	return &cli.RenderedError{Err: ErrVMOperationFailed{Operation: operation, ID: vmID, Err: &cli.MessageError{Msg: cli.RefusalReason(status.Message)}}}
 }

@@ -112,17 +112,14 @@ func runRenew(flags *cli.CommonFlags, serial string, days int, force bool) error
 		}
 
 	case cli.OutputFormatTable:
-		switch {
-		case refusal == "":
+		if refusal == "" {
 			printer.PrintSuccess("Certificate renewed successfully")
 			fmt.Println()
 			printer.PrintKeyValue("Old Serial", serial)
 			printer.PrintKeyValue("New Serial", result.NewCertificate.Serial)
 			printCertificateDetails(printer, result.NewCertificate)
-		case result.Status != nil && result.Status.Message != "":
-			printer.PrintError(fmt.Sprintf("Failed to renew certificate: %s", result.Status.Message))
-		default:
-			printer.PrintError("Failed to renew certificate")
+		} else {
+			printer.PrintError(fmt.Sprintf("Failed to renew certificate: %s", refusal))
 		}
 
 	default:

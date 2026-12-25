@@ -82,13 +82,10 @@ func runStop(flags *cli.CommonFlags, bundleID string) error {
 		}
 
 	case cli.OutputFormatTable:
-		switch {
-		case refusal == "":
+		if refusal == "" {
 			printer.PrintSuccess(fmt.Sprintf("vTPM stopped for bundle: %s", resp.BundleID))
-		case resp.Status != nil && resp.Status.Message != "":
-			printer.PrintError(fmt.Sprintf("Failed to stop vTPM for bundle: %s: %s", bundleID, resp.Status.Message))
-		default:
-			printer.PrintError(fmt.Sprintf("Failed to stop vTPM for bundle: %s", bundleID))
+		} else {
+			printer.PrintError(fmt.Sprintf("Failed to stop vTPM for bundle: %s: %s", bundleID, refusal))
 		}
 
 	default:

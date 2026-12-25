@@ -942,7 +942,7 @@ func TestRunPCRExtend_ExtendedAndRefused(t *testing.T) {
 		want     string
 	}{
 		{name: "extended", extended: true, want: "[SUCCESS] PCR[7] extended for bundle: b-1\n"},
-		{name: "refused", extended: false, want: "[ERROR] Failed to extend PCR[7] for bundle: b-1\n"},
+		{name: "refused", extended: false, want: "[ERROR] Failed to extend PCR[7] for bundle: b-1: the PCR was not extended\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1095,7 +1095,7 @@ func TestRunStart_States(t *testing.T) {
 		{
 			name: "not running",
 			srv:  &fakeVTPMServer{},
-			want: "[ERROR] Failed to start vTPM for bundle: b-1\n",
+			want: "[ERROR] Failed to start vTPM for bundle: b-1: the vTPM is not running\n",
 		},
 	}
 	for _, tt := range tests {
@@ -1145,7 +1145,7 @@ func TestRunStart_RefusedWhileRunning(t *testing.T) {
 		reason  string
 	}{
 		{cli.OutputFormatTable, "bundle is locked", "[ERROR] Failed to start vTPM for bundle: b-1: bundle is locked\n", "bundle is locked"},
-		{cli.OutputFormatTable, "", "[ERROR] Failed to start vTPM for bundle: b-1\n", "the daemon refused the start"},
+		{cli.OutputFormatTable, "", "[ERROR] Failed to start vTPM for bundle: b-1: the daemon refused the start\n", "the daemon refused the start"},
 		{cli.OutputFormatJSON, "bundle is locked", "\"message\": \"bundle is locked\"", "bundle is locked"},
 		{cli.OutputFormatYAML, "bundle is locked", "message: bundle is locked", "bundle is locked"},
 	}
@@ -1188,7 +1188,7 @@ func TestRunStop_States(t *testing.T) {
 		want    string
 	}{
 		{name: "stopped", stopped: true, want: "[SUCCESS] vTPM stopped for bundle: b-1\n"},
-		{name: "still running", stopped: false, want: "[ERROR] Failed to stop vTPM for bundle: b-1\n"},
+		{name: "still running", stopped: false, want: "[ERROR] Failed to stop vTPM for bundle: b-1: the vTPM is still running\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1238,7 +1238,7 @@ func TestRunStop_RefusedWhileStopped(t *testing.T) {
 		reason  string
 	}{
 		{cli.OutputFormatTable, "bundle is locked", "[ERROR] Failed to stop vTPM for bundle: b-1: bundle is locked\n", "bundle is locked"},
-		{cli.OutputFormatTable, "", "[ERROR] Failed to stop vTPM for bundle: b-1\n", "the daemon refused the stop"},
+		{cli.OutputFormatTable, "", "[ERROR] Failed to stop vTPM for bundle: b-1: the daemon refused the stop\n", "the daemon refused the stop"},
 		{cli.OutputFormatJSON, "bundle is locked", "\"message\": \"bundle is locked\"", "bundle is locked"},
 		{cli.OutputFormatYAML, "bundle is locked", "message: bundle is locked", "bundle is locked"},
 	}

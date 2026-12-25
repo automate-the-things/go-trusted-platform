@@ -561,7 +561,7 @@ func TestRunRenew_InProcess(t *testing.T) {
 	out, err = captureStdout(t, func() error { return runRenew(flags(cli.OutputFormatTable), "OLD01", 45, false) })
 	refused := ErrRenewCertificateFailed{Reason: "the server returned no certificate"}
 	assert.Equal(t, &cli.RenderedError{Err: refused}, err)
-	assert.Equal(t, "[ERROR] Failed to renew certificate\n", out)
+	assert.Equal(t, "[ERROR] Failed to renew certificate: the server returned no certificate\n", out)
 
 	// The printed reply does not say that the renewal failed, so the error is
 	// not marked as rendered.
@@ -582,7 +582,7 @@ func TestRunRenew_RefusedWithCertificate(t *testing.T) {
 		reason  string
 	}{
 		{cli.OutputFormatTable, "issuer is locked", "[ERROR] Failed to renew certificate: issuer is locked\n", "issuer is locked"},
-		{cli.OutputFormatTable, "", "[ERROR] Failed to renew certificate\n", "the server refused the renewal"},
+		{cli.OutputFormatTable, "", "[ERROR] Failed to renew certificate: the server refused the renewal\n", "the server refused the renewal"},
 		{cli.OutputFormatJSON, "issuer is locked", "\"message\": \"issuer is locked\"", "issuer is locked"},
 		{cli.OutputFormatYAML, "issuer is locked", "message: issuer is locked", "issuer is locked"},
 	}

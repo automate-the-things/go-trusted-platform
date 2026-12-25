@@ -18,21 +18,26 @@ import (
 	iamsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
 )
 
+// refusalReason returns why status does not report success.
+func refusalReason(status *iamsvc.OperationStatus) string {
+	if status == nil {
+		return cli.RefusalReason("")
+	}
+	return cli.RefusalReason(status.Message)
+}
+
 // checkStatus returns an error when a reply does not report success, so a
 // refused operation makes the command exit non-zero in every output format.
-// msg names the failed operation. The caller has printed the reply, so a
-// refusal is not described again; a reply without a status printed no refusal
-// and is.
-func checkStatus(msg string, status *iamsvc.OperationStatus) error {
-	if status == nil {
-		return &WrappedError{Msg: msg, Err: &MessageError{Msg: "the server did not report success"}}
-	}
-	if status.Success {
+// msg names the failed operation. The caller has printed the reply in format,
+// so a refusal is not described again. A reply without a status says so only
+// in the table line, so in the other formats it is still to be described.
+func checkStatus(format cli.OutputFormat, msg string, status *iamsvc.OperationStatus) error {
+	if status != nil && status.Success {
 		return nil
 	}
-	reason := status.Message
-	if reason == "" {
-		reason = "the server did not report success"
+	err := &WrappedError{Msg: msg, Err: &MessageError{Msg: refusalReason(status)}}
+	if status == nil && format != cli.OutputFormatTable {
+		return err
 	}
-	return &cli.RenderedError{Err: &WrappedError{Msg: msg, Err: &MessageError{Msg: reason}}}
+	return &cli.RenderedError{Err: err}
 }
