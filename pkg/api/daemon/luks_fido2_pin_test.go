@@ -78,6 +78,33 @@ func TestLUKSFIDO2PINUnsupported_TransportMapping(t *testing.T) {
 	}
 }
 
+// TestLUKSHardwareRefusals_TransportMapping proves every transport reports an
+// enrolment the host cannot serve (no handler, or no hardware behind it) as
+// unavailable and names the refusal, including when wrapped. Unix and MCP
+// follow the gRPC mapping, as above.
+func TestLUKSHardwareRefusals_TransportMapping(t *testing.T) {
+	for _, sentinel := range []error{ErrLUKSFIDO2NotWired, ErrLUKSTPMNotWired, ErrLUKSHardwareUnavailable} {
+		t.Run(sentinel.Error(), func(t *testing.T) {
+			err := fmt.Errorf("wrapped: %w", sentinel)
+
+			if got := luksErrorToHTTP(err); got != http.StatusServiceUnavailable {
+				t.Errorf("REST: want 503, got %d", got)
+			}
+			st, _ := status.FromError(luksErrorToGRPC(err))
+			if st.Code() != codes.Unavailable || !strings.Contains(st.Message(), sentinel.Error()) {
+				t.Errorf("gRPC: got %v %q, want Unavailable naming %q", st.Code(), st.Message(), sentinel)
+			}
+			if got := status.Code(ErrLUKSOperation{Cause: err}); got != codes.Unavailable {
+				t.Errorf("MCP: want Unavailable, got %v", got)
+			}
+			resp := errResponseFrom(err)
+			if resp.Status != quicwire.StatusUnavailable || string(resp.Payload) != err.Error() {
+				t.Errorf("QUIC: status=%#x payload=%q, want Unavailable %q", resp.Status, resp.Payload, err)
+			}
+		})
+	}
+}
+
 // An unrelated cause keeps its own mapping.
 func TestLUKSFIDO2PINUnsupported_DoesNotCaptureOtherErrors(t *testing.T) {
 	if got := luksErrorToHTTP(ErrLUKSNotConfigured); got != http.StatusServiceUnavailable {

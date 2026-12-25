@@ -97,3 +97,60 @@ func TestDecodeTenantList_Errors(t *testing.T) {
 		t.Fatalf("wrong reply: err = %v, want ErrUnexpectedReplyType", err)
 	}
 }
+
+// TestDecodeTenant_IsolationClassWord covers the two forms a REST reply shows
+// the class in: the daemon server's word and the web service's enum name.
+func TestDecodeTenant_IsolationClassWord(t *testing.T) {
+	const (
+		none      = platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED
+		shared    = platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK
+		dedicated = platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER
+	)
+	tests := []struct {
+		name string
+		raw  string
+		want platformv1.TenantIsolationClass
+	}{
+		{"daemon shared-network", `{"id":"t-1","isolation_class":"shared-network"}`, shared},
+		{"daemon dedicated-cluster", `{"id":"t-1","isolation_class":"dedicated-cluster"}`, dedicated},
+		{"daemon no class", `{"id":"t-1"}`, none},
+		{"web service shared-network", `{"id":"t-1","isolationClass":"TENANT_ISOLATION_CLASS_SHARED_NETWORK"}`, shared},
+		{"web service dedicated-cluster", `{"id":"t-1","isolationClass":"TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"}`, dedicated},
+		{"web service no class", `{"id":"t-1","isolationClass":"TENANT_ISOLATION_CLASS_UNSPECIFIED"}`, none},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tenant, err := decodeTenant([]byte(tt.raw))
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if tenant.GetId() != "t-1" {
+				t.Errorf("id = %q, want t-1", tenant.GetId())
+			}
+			if got := tenant.GetIsolationClass(); got != tt.want {
+				t.Errorf("isolation class = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDecodeTenant_UnknownIsolationClassIsDropped(t *testing.T) {
+	for _, raw := range []string{
+		`{"id":"t-1","isolation_class":"shared"}`,
+		`{"id":"t-1","isolation_class":""}`,
+		`{"id":"t-1","isolation_class":null}`,
+		`{"id":"t-1","isolationClass":"TENANT_ISOLATION_CLASS_ORBITAL"}`,
+	} {
+		tenant, err := decodeTenant([]byte(raw))
+		if err != nil {
+			t.Errorf("%s: decode: %v", raw, err)
+			continue
+		}
+		if tenant.GetId() != "t-1" {
+			t.Errorf("%s: id = %q, want t-1", raw, tenant.GetId())
+		}
+		if got := tenant.GetIsolationClass(); got != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
+			t.Errorf("%s: isolation class = %v, want UNSPECIFIED", raw, got)
+		}
+	}
+}
