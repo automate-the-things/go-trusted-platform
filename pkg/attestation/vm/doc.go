@@ -18,7 +18,7 @@
 // hosts. It supports:
 //   - vTPM-based AIK/AK quote generation
 //   - Quote signature verification
-//   - EK certificate chain validation (signed by Platform CA)
+//   - EK certificate validation (EK profile, signed by Platform CA)
 //   - PCR value matching against expected state
 //
 // Key components:
@@ -40,7 +40,8 @@
 //
 // Quote Verification Process:
 //  1. Verify AIK/AK signature on quote
-//  2. Validate EK certificate chain (must chain to Platform CA)
+//  2. Validate EK certificate (must chain to Platform CA and carry
+//     tcg-kp-EKCertificate, so another certificate of that CA is refused)
 //  3. Compare PCR values against expected state
 //  4. Verify nonce matches expected value
 package vm

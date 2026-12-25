@@ -18,8 +18,11 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 )
@@ -305,7 +308,7 @@ func (v *vmVerifier) verifySignature(ctx context.Context, quote *VMQuote) (bool,
 }
 
 // verifyCertificateChain verifies that the EK certificate chains to a trusted
-// root. The certificate's subject takes no part in the decision.
+// root and is an EK certificate. Its subject takes no part in the decision.
 func (v *vmVerifier) verifyCertificateChain(ctx context.Context, identity *VMIdentity) (bool, error) {
 	if identity.EKCertificate == nil {
 		return false, ErrEKCertificateInvalid{Reason: "EK certificate is nil"}
@@ -332,7 +335,41 @@ func (v *vmVerifier) verifyCertificateChain(ctx context.Context, identity *VMIde
 		}
 	}
 
+	if err := checkEKProfile(identity.EKCertificate); err != nil {
+		return false, err
+	}
+
 	return true, nil
+}
+
+// oidEKCertificate is tcg-kp-EKCertificate (TCG EK Credential Profile), which
+// marks a certificate as one for an endorsement key.
+var oidEKCertificate = asn1.ObjectIdentifier{2, 23, 133, 8, 1}
+
+// checkEKProfile refuses a certificate that was not issued for an endorsement
+// key, such as a TLS certificate of the same CA. The profile carries
+// tcg-kp-EKCertificate as an extended key usage; the platform CA writes it as
+// an extension of its own, so either form is accepted. The subject is not read.
+func checkEKProfile(cert *x509.Certificate) error {
+	if cert.IsCA {
+		return ErrEKCertificateInvalid{Reason: "certificate is a CA certificate"}
+	}
+
+	marked := slices.ContainsFunc(cert.UnknownExtKeyUsage, oidEKCertificate.Equal) ||
+		slices.ContainsFunc(cert.Extensions, func(ext pkix.Extension) bool {
+			return ext.Id.Equal(oidEKCertificate)
+		})
+	if !marked {
+		return ErrEKCertificateInvalid{Reason: "certificate does not carry tcg-kp-EKCertificate"}
+	}
+
+	// An endorsement key only decrypts: RSA by key encipherment, ECC by key
+	// agreement.
+	if cert.KeyUsage&(x509.KeyUsageKeyEncipherment|x509.KeyUsageKeyAgreement) == 0 {
+		return ErrEKCertificateInvalid{Reason: "key usage allows neither key encipherment nor key agreement"}
+	}
+
+	return nil
 }
 
 // verifyPCRs verifies PCR values match expected values.

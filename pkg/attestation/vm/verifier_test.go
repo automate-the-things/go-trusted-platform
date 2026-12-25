@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"log/slog"
@@ -86,6 +87,15 @@ func newTestCA() *testCAKeyPair {
 // issueEKCertificate issues an EK certificate with the given subject CN,
 // signed by this CA.
 func (ca *testCAKeyPair) issueEKCertificate(commonName string, pubKey *rsa.PublicKey) (*x509.Certificate, []byte) {
+	return ca.issueCertificate(commonName, pubKey, func(template *x509.Certificate) {
+		// The form the platform CA writes: the marker is an extension.
+		template.ExtraExtensions = []pkix.Extension{{Id: oidEKCertificate}}
+	})
+}
+
+// issueCertificate issues a leaf certificate for key encipherment, changed by
+// edit before this CA signs it.
+func (ca *testCAKeyPair) issueCertificate(commonName string, pubKey *rsa.PublicKey, edit func(*x509.Certificate)) (*x509.Certificate, []byte) {
 	template := x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject: pkix.Name{
@@ -96,6 +106,7 @@ func (ca *testCAKeyPair) issueEKCertificate(commonName string, pubKey *rsa.Publi
 		KeyUsage:    x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}
+	edit(&template)
 
 	certBytes, _ := x509.CreateCertificate(rand.Reader, &template, ca.cert, pubKey, ca.privKey)
 	cert, _ := x509.ParseCertificate(certBytes)
@@ -550,10 +561,18 @@ func TestVMVerifier_VerifyQuote_AnyCommonName(t *testing.T) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 
-	// The rogue CA has the trusted CA's subject name but its own key.
-	rogueTemplate := *ca.cert
-	rogueTemplate.PublicKey = nil
-	rogueDER, err := x509.CreateCertificate(rand.Reader, &rogueTemplate, &rogueTemplate, &rogueKey.PublicKey, rogueKey)
+	// The rogue CA has the trusted CA's subject name but its own key and key ID.
+	rogueTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               ca.cert.Subject,
+		NotBefore:             ca.cert.NotBefore,
+		NotAfter:              ca.cert.NotAfter,
+		KeyUsage:              ca.cert.KeyUsage,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		SubjectKeyId:          []byte("rogue"),
+	}
+	rogueDER, err := x509.CreateCertificate(rand.Reader, rogueTemplate, rogueTemplate, &rogueKey.PublicKey, rogueKey)
 	if err != nil {
 		t.Fatalf("CreateCertificate: %v", err)
 	}
@@ -603,6 +622,88 @@ func TestVMVerifier_VerifyQuote_AnyCommonName(t *testing.T) {
 			}
 			if !result.SignatureValid || !result.NonceValid {
 				t.Errorf("signature and nonce must stay valid, so only the chain decides: %v", result.Errors)
+			}
+		})
+	}
+}
+
+// TestVMVerifier_EKProfile proves that chaining to a trusted root is not
+// enough: the leaf must be a certificate for an endorsement key.
+func TestVMVerifier_EKProfile(t *testing.T) {
+	ctx := context.Background()
+	ca := newTestCA()
+	key, err := testRSAKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	marker := []pkix.Extension{{Id: oidEKCertificate}}
+
+	tests := []struct {
+		name   string
+		edit   func(*x509.Certificate)
+		wantOK bool
+	}{
+		{name: "marker as an extension", wantOK: true, edit: func(c *x509.Certificate) {
+			c.ExtraExtensions = marker
+		}},
+		{name: "marker as an extended key usage", wantOK: true, edit: func(c *x509.Certificate) {
+			c.ExtKeyUsage = nil
+			c.UnknownExtKeyUsage = []asn1.ObjectIdentifier{oidEKCertificate}
+		}},
+		{name: "key agreement", wantOK: true, edit: func(c *x509.Certificate) {
+			c.ExtraExtensions = marker
+			c.KeyUsage = x509.KeyUsageKeyAgreement
+		}},
+		{name: "TLS leaf", edit: func(c *x509.Certificate) {
+			c.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
+			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+			c.DNSNames = []string{"vm-123.example.internal"}
+		}},
+		{name: "signing key", edit: func(c *x509.Certificate) {
+			c.ExtraExtensions = marker
+			c.KeyUsage = x509.KeyUsageDigitalSignature
+		}},
+		{name: "CA certificate", edit: func(c *x509.Certificate) {
+			c.ExtraExtensions = marker
+			c.BasicConstraintsValid, c.IsCA = true, true
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			verifier := NewVMVerifier()
+			if err := verifier.Initialize(ctx, &VerifierConfig{PlatformCACert: ca.cert}); err != nil {
+				t.Fatalf("Initialize failed: %v", err)
+			}
+			cert, _ := ca.issueCertificate("vm-123.example.internal", &key.PublicKey, tt.edit)
+			if cert == nil {
+				t.Fatal("no certificate issued")
+			}
+			identity := &VMIdentity{VMID: "vm-123", EKCertificate: cert}
+
+			err := verifier.VerifyEKCertificate(ctx, identity)
+			var profileErr ErrEKCertificateInvalid
+			if tt.wantOK && err != nil {
+				t.Errorf("VerifyEKCertificate() = %v, want nil", err)
+			}
+			if !tt.wantOK && !errors.As(err, &profileErr) {
+				t.Errorf("VerifyEKCertificate() = %v, want ErrEKCertificateInvalid", err)
+			}
+
+			nonce := []byte{0x01, 0x02, 0x03, 0x04}
+			result, err := verifier.VerifyQuote(ctx, &VerifyRequest{
+				Quote:          createTestQuote(key, nonce, nil),
+				Identity:       identity,
+				ExpectedNonce:  nonce,
+				PlatformCACert: ca.cert,
+			})
+			if err != nil {
+				t.Fatalf("VerifyQuote() unexpected error: %v", err)
+			}
+			if result.CertificateChainValid != tt.wantOK {
+				t.Errorf("CertificateChainValid = %t, want %t: %v", result.CertificateChainValid, tt.wantOK, result.Errors)
+			}
+			if !tt.wantOK && result.Status != VerificationStatusFailed {
+				t.Errorf("Status = %s, want failed", result.Status)
 			}
 		})
 	}
