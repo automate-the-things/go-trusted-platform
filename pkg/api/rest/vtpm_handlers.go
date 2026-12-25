@@ -1034,6 +1034,18 @@ func (h *VTPMHandlers) handleUnseal(w http.ResponseWriter, r *http.Request) {
 // Export/Import Handlers
 // =============================================================================
 
+// startedWriter records whether a write reached the response, which commits
+// its status and headers.
+type startedWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *startedWriter) Write(p []byte) (int, error) {
+	w.started = true
+	return w.ResponseWriter.Write(p)
+}
+
 // handleExportBundle handles GET /api/v1/vtpm/bundles/{id}/export
 func (h *VTPMHandlers) handleExportBundle(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -1053,8 +1065,15 @@ func (h *VTPMHandlers) handleExportBundle(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s.tar.gz", bundleID))
 
-	if err := h.service.ExportBundle(ctx, bundleID, w); err != nil {
+	body := &startedWriter{ResponseWriter: w}
+	if err := h.service.ExportBundle(ctx, bundleID, body); err != nil {
 		h.logger.Error("Failed to export bundle", "error", err, "id", bundleID)
+		if body.started {
+			// The 200 is sent: only a broken connection tells the client
+			// that the archive is incomplete.
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Del("Content-Disposition")
 		h.writeVTPMError(w, "export", err)
 		return
 	}
