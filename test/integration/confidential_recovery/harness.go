@@ -214,12 +214,12 @@ type officer struct {
 	share string
 }
 
-// newOfficer generates the officer's P-256 key and certificate request.
 // officerTenant is the tenant an officer's certificate names in its
 // organizational unit. The node refuses a client certificate without one, and
 // the officers of the platform barrier act for the system tenant.
 const officerTenant = "system"
 
+// newOfficer generates the officer's P-256 key and certificate request.
 func newOfficer(name string) (*officer, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
