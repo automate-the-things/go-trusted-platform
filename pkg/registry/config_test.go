@@ -14,6 +14,7 @@
 package registry
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -708,6 +709,119 @@ func TestTLSConfig_RemovedMinVersionKeyIsRefused(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "min_version") {
 				t.Errorf("error %q does not name the key", err)
+			}
+		})
+	}
+}
+
+// The removed key is refused however the decoder comes to it: through a YAML
+// merge, in another letter case that encoding/json accepts, or with no value.
+func TestTLSConfig_RemovedMinVersionKeyIsRefusedInEveryForm(t *testing.T) {
+	looseYAML := func(b []byte, c *RegistryConfig) error { return yaml.Unmarshal(b, c) }
+	looseJSON := func(b []byte, c *RegistryConfig) error { return json.Unmarshal(b, c) }
+	const merged = "tls:\n  <<: {cert_file: /c.pem, min_version: 771}\n  enabled: true\n"
+	const listMerged = "tls:\n  <<: [{cert_file: /c.pem}, {min_version: 771}]\n"
+	for name, d := range map[string]tlsDecoder{
+		"yaml merge":              {merged, looseYAML},
+		"yaml merge, strict":      {merged, strictYAML},
+		"yaml merge of a list":    {listMerged, looseYAML},
+		"yaml null":               {"tls:\n  min_version:\n", looseYAML},
+		"yaml wrong type":         {"tls:\n  min_version: [1]\n", looseYAML},
+		"json upper case":         {`{"tls":{"MIN_VERSION":771}}`, looseJSON},
+		"json upper case, strict": {`{"tls":{"MIN_VERSION":771}}`, strictJSON},
+		"json mixed case":         {`{"TLS":{"Min_Version":771}}`, looseJSON},
+		"json null":               {`{"tls":{"min_version":null}}`, looseJSON},
+		"json wrong type":         {`{"tls":{"min_version":"1.2"}}`, looseJSON},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultRegistryConfig()
+			err := d.decode([]byte(d.doc), &cfg)
+			var invalid ErrInvalidConfig
+			if !errors.As(err, &invalid) || invalid.Field != "tls.min_version" {
+				t.Fatalf("got %v, want ErrInvalidConfig on tls.min_version", err)
+			}
+		})
+	}
+}
+
+// A YAML merge or anchor without the removed key decodes as before.
+func TestTLSConfig_DecodesAYAMLMerge(t *testing.T) {
+	cfg := DefaultRegistryConfig()
+	doc := "tls:\n  <<: {cert_file: /merged.pem, key_file: /k.pem}\n  cert_file: /own.pem\n"
+	if err := strictYAML([]byte(doc), &cfg); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if cfg.TLS.CertFile != "/own.pem" || cfg.TLS.KeyFile != "/k.pem" || !cfg.TLS.Enabled {
+		t.Errorf("merge not decoded: %+v", cfg.TLS)
+	}
+}
+
+// strictYAML and strictJSON decode the way a loader that refuses unknown keys
+// does.
+func strictYAML(b []byte, c *RegistryConfig) error {
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	return dec.Decode(c)
+}
+
+func strictJSON(b []byte, c *RegistryConfig) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode(c)
+}
+
+// A strict decoder stays strict inside the tls section: a key it never had is
+// refused, and its own keys still decode over the defaults.
+func TestTLSConfig_StrictDecodersStayStrict(t *testing.T) {
+	for name, d := range map[string]struct {
+		decode         func([]byte, *RegistryConfig) error
+		unknown, known string
+	}{
+		"yaml": {strictYAML, "tls:\n  cert_flie: /c.pem\n", "tls:\n  cert_file: /c.pem\n"},
+		"json": {strictJSON, `{"tls":{"cert_flie":"/c.pem"}}`, `{"tls":{"cert_file":"/c.pem"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultRegistryConfig()
+			err := d.decode([]byte(d.unknown), &cfg)
+			if err == nil || !strings.Contains(err.Error(), "cert_flie") {
+				t.Fatalf("unknown key: got %v, want an error that names cert_flie", err)
+			}
+
+			cfg = DefaultRegistryConfig()
+			if err := d.decode([]byte(d.known), &cfg); err != nil {
+				t.Fatalf("known key: %v", err)
+			}
+			if cfg.TLS.CertFile != "/c.pem" || !cfg.TLS.Enabled {
+				t.Errorf("not decoded over the defaults: %+v", cfg.TLS)
+			}
+		})
+	}
+}
+
+// An encoded configuration does not carry the removed key, so it reads back.
+func TestTLSConfig_EncodesWithoutTheRemovedKey(t *testing.T) {
+	want := DefaultRegistryConfig()
+	for name, codec := range map[string]struct {
+		encode func(any) ([]byte, error)
+		decode func([]byte, *RegistryConfig) error
+	}{
+		"yaml": {yaml.Marshal, strictYAML},
+		"json": {json.Marshal, strictJSON},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := codec.encode(want)
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			if strings.Contains(string(doc), "min_version") {
+				t.Errorf("the removed key is encoded: %s", doc)
+			}
+			var got RegistryConfig
+			if err := codec.decode(doc, &got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if got.TLS.ClientAuth != want.TLS.ClientAuth || got.TLS.Enabled != want.TLS.Enabled {
+				t.Errorf("read back %+v, want %+v", got.TLS, want.TLS)
 			}
 		})
 	}

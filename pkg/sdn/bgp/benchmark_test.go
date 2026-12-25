@@ -113,7 +113,7 @@ func BenchmarkDampeningManager_RecordFlap(b *testing.B) {
 
 	prefixes := make([]netip.Prefix, 100)
 	for i := 0; i < 100; i++ {
-		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("198.18.%d.%d/32", i/256, i%256))
 	}
 
 	b.ReportAllocs()
@@ -140,7 +140,7 @@ func BenchmarkDampeningManager_IsSuppressed(b *testing.B) {
 	// Pre-populate with flaps
 	prefixes := make([]netip.Prefix, 100)
 	for i := 0; i < 100; i++ {
-		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("198.18.%d.%d/32", i/256, i%256))
 		// Record enough flaps to suppress some routes
 		for j := 0; j < 3; j++ {
 			_ = manager.RecordFlap(prefixes[i])
@@ -170,7 +170,7 @@ func BenchmarkDampeningManager_GetDampeningState(b *testing.B) {
 
 	prefixes := make([]netip.Prefix, 100)
 	for i := 0; i < 100; i++ {
-		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("198.18.%d.%d/32", i/256, i%256))
 		_ = manager.RecordFlap(prefixes[i])
 	}
 
@@ -197,7 +197,7 @@ func BenchmarkDampeningManager_ListSuppressedRoutes(b *testing.B) {
 
 	// Pre-populate with suppressed routes
 	for i := 0; i < 50; i++ {
-		prefix := netip.MustParsePrefix(fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+		prefix := netip.MustParsePrefix(fmt.Sprintf("198.18.%d.%d/32", i/256, i%256))
 		// Record enough flaps to suppress
 		for j := 0; j < 5; j++ {
 			_ = manager.RecordFlap(prefix)
@@ -232,7 +232,7 @@ func BenchmarkDampeningManager_RecordFlap_Sizes(b *testing.B) {
 			// Pre-populate with routes
 			prefixes := make([]netip.Prefix, size)
 			for i := 0; i < size; i++ {
-				prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+				prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("198.18.%d.%d/32", i/256, i%256))
 				_ = manager.RecordFlap(prefixes[i])
 			}
 
@@ -416,7 +416,7 @@ func BenchmarkDampeningManager_RecordFlap_Parallel(b *testing.B) {
 
 	prefixes := make([]netip.Prefix, 1000)
 	for i := 0; i < 1000; i++ {
-		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("198.18.%d.%d/32", i/256, i%256))
 	}
 
 	b.ReportAllocs()
@@ -447,7 +447,7 @@ func BenchmarkDampeningManager_IsSuppressed_Parallel(b *testing.B) {
 	// Pre-populate
 	prefixes := make([]netip.Prefix, 1000)
 	for i := 0; i < 1000; i++ {
-		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+		prefixes[i] = netip.MustParsePrefix(fmt.Sprintf("198.18.%d.%d/32", i/256, i%256))
 		_ = manager.RecordFlap(prefixes[i])
 	}
 

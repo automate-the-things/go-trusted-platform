@@ -23,8 +23,9 @@ REST: base path `/api/v1/kms`. The webservice router
 (`pkg/webservice/v1/rest/kms/router.go`) serves the routes keyed by name; the
 daemon REST server (`RESTServer.SetKMSHandlers`, `pkg/api/daemon/rest_service.go`,
 mounting the handlers in `pkg/api/rest/kms_handlers.go`) serves the flat SDK routes keyed by
-key ID and the aliases the older clients use: export, the batch operations,
-rewrap and `hmac`. Both forms are behind the same scope guard (section 6).
+key ID and the aliases the older clients use: export, the batch operations and
+`hmac`. The daemon's two route forms are behind the same scope guard (section 6).
+Both servers serve rewrap.
 QUIC: key management `0xC0`–`0xCF`, crypto `0xD0`–`0xDA`, plus a **KMS
 extended category opcode `0xCD`** whose subs `0x08`–`0x10` are the DEK calls.
 The `OpDEK*` bytes `0xF0`–`0xF5` are reserved and unserved.
@@ -177,7 +178,7 @@ reply.
 | Decrypt | `POST /api/v1/kms/decrypt/{name}` | `Decrypt` | as above | `kms_decrypt` (`kms:read`) | ✅ |
 | Batch encrypt | `POST /api/v1/kms/batch-encrypt` (daemon) | `BatchEncrypt` | as above | `kms_batch_encrypt` (`kms:write`) | ✅ |
 | Batch decrypt | `POST /api/v1/kms/batch-decrypt` (daemon) | `BatchDecrypt` | as above | `kms_batch_decrypt` (`kms:read`) | ✅ |
-| Rewrap | `POST /api/v1/kms/rewrap` (daemon) | `Rewrap` | as above | `kms_rewrap` (`kms:write`) | ✅ |
+| Rewrap | `POST /api/v1/kms/rewrap` (web service and daemon) | `Rewrap` | as above | `kms_rewrap` (`kms:write`) | ✅ |
 | Sign | `POST /api/v1/kms/sign/{name}` | `Sign` | as above | `kms_sign` (`kms:write`) | ✅ |
 | Verify | `POST /api/v1/kms/verify/{name}` | `Verify` | as above | `kms_verify` (`kms:read`) | ✅ |
 | Hash | `POST /api/v1/kms/hash` | `Hash` | as above | `kms_hash` (`kms:read`) | ✅ |
@@ -203,11 +204,17 @@ failed has `error` set. REST rewrap names `source_key_id` and
 SDK REST client sends the proto's one `key_id` as both. When they differ, the
 daemon decrypts under the source and encrypts under the destination.
 
-**Rewrap refuses a source key version.** Every transport answers
+The web service serves the same path and body, but rewraps under one key only,
+through the go-quicbaas SDK's `Rewrap`. It answers 400 when `destination_key_id`
+differs from `source_key_id`, or when a `dest_context` in the body differs from
+`source_context`; leave `dest_context` out to keep the context. Both servers
+answer the new ciphertext and both key versions, and never the plaintext.
+
+**Rewrap refuses a source key version.** The web service route answers 400, and every daemon transport answers
 InvalidArgument (`ErrKMSRewrapSourceVersionUnsupported`) when
 `source_version` (REST `source_key_version`, same key) is non-zero. The go-quicbaas SDK's `RewrapRequest` has no
-source version field, so the daemon cannot decrypt under the version a caller
-names, and it refuses rather than rewrapping under whichever version the
+source version field, so neither server can decrypt under the version a caller
+names, and each refuses rather than rewrapping under whichever version the
 service picks — the same rule as REST Decrypt above.
 
 MCP `kms_hash` takes `data` (base64) and `algorithm` (the platform
