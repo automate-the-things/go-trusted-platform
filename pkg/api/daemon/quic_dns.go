@@ -299,7 +299,15 @@ func (h *QUICServiceHandler) handleDNSGetRecord(ctx context.Context, req *quicwi
 		return h.errorResponse(quicwire.StatusNotFound, ErrQUICOperationFailed{Op: "DNSGetRecord", Cause: err})
 	}
 
+	// The wire record has no fields for SRV, CAA and TLSA data. Say so instead
+	// of answering OK without a record.
 	dnsRecord := convertToQUICRecord(record, getReq.RecordType)
+	if dnsRecord == nil {
+		return h.errorResponse(quicwire.StatusNotImplemented, ErrQUICOperationFailed{
+			Op:    "DNSGetRecord",
+			Cause: &dns.DetailError{Err: dns.ErrRecordTypeNotSupported, Detail: ": " + getReq.RecordType},
+		})
+	}
 
 	resp := &DNSGetRecordResponse{
 		Record:    dnsRecord,
