@@ -130,7 +130,8 @@ func rdata(rr dns.RR) string {
 // dot is optional. A name under no managed zone is a non-authoritative empty
 // answer; a name inside one with no matching records is an authoritative
 // empty answer. A record type resolution does not serve is
-// ErrRecordTypeNotSupported.
+// ErrRecordTypeNotSupported. A zone that cannot be read is an error: a shorter
+// zone's answer, or an empty one, would be wrong.
 func ResolveName(ctx context.Context, zones ZoneReader, name, recordType string) (*Resolution, error) {
 	selectors := recordSelectors
 	if recordType != "" {
@@ -141,7 +142,10 @@ func ResolveName(ctx context.Context, zones ZoneReader, name, recordType string)
 		selectors = map[string]recordSelector{recordType: selector}
 	}
 
-	zone := enclosingZone(ctx, zones, name)
+	zone, err := enclosingZone(ctx, zones, name)
+	if err != nil {
+		return nil, err
+	}
 	if zone == nil {
 		return &Resolution{}, nil
 	}
@@ -157,8 +161,9 @@ func ResolveName(ctx context.Context, zones ZoneReader, name, recordType string)
 // enclosingZone returns the managed zone with the longest suffix of name, or
 // nil when no zone holds it. Each suffix is tried lower-cased, then as
 // written. A zone the caller may not read ends the walk: the name belongs to
-// that zone, not to a shorter one the caller happens to own.
-func enclosingZone(ctx context.Context, zones ZoneReader, name string) *entities.Zone {
+// that zone, not to a shorter one the caller happens to own. So does a failed
+// read, with its error: the zone may exist.
+func enclosingZone(ctx context.Context, zones ZoneReader, name string) (*entities.Zone, error) {
 	labels := dns.SplitDomainName(name)
 	for i := range labels {
 		suffix := dns.Fqdn(strings.Join(labels[i:], "."))
@@ -169,14 +174,17 @@ func enclosingZone(ctx context.Context, zones ZoneReader, name string) *entities
 		for _, candidate := range candidates {
 			zone, err := zones.Zone(ctx, candidate)
 			if err == nil {
-				return zone
+				return zone, nil
 			}
 			if errors.Is(err, ErrUnauthorizedZoneAccess) {
-				return nil
+				return nil, nil
+			}
+			if !isNotFoundError(err) {
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // resolvedOwnerIs reports whether a stored owner names qname. Besides the
