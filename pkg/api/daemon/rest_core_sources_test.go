@@ -36,6 +36,7 @@ import (
 type (
 	coreSourceAuthFactorPEP struct{ restapi.AuthFactorPEP }
 	coreSourceZones         struct{ gateway.ZoneService }
+	coreSourceDirectory     struct{ restapi.AuthFactorDirectory }
 	coreSourceOrchestrator  struct{ compute.Orchestrator }
 )
 
@@ -52,6 +53,7 @@ func fullRESTCoreSources(t *testing.T) restCoreSources {
 	}
 	src.AuthFactorPEP = coreSourceAuthFactorPEP{}
 	src.IAMTokens = &IAMTokenService{}
+	src.AuthFactorDirectory = coreSourceDirectory{}
 	src.Zones = coreSourceZones{}
 	src.Cluster = platformv1.UnimplementedClusterServiceServer{}
 	src.TenantServer = NewTenantGRPCServer()
@@ -98,7 +100,8 @@ func TestNewRESTCoreRoutes_NilSourceSkipsGroup(t *testing.T) {
 		{"DeviceAttest", func(s *restCoreSources) { s.DeviceAttest = nil }, []string{"DeviceAttest"}},
 		{"AuthFactorPEP", func(s *restCoreSources) { s.AuthFactorPEP = nil }, []string{"AuthFactorPEP"}},
 		{"KMS", func(s *restCoreSources) { s.KMS = nil }, []string{"KMS"}},
-		{"IAM", func(s *restCoreSources) { s.IAM = nil }, []string{"IAM", "IAMPEP", "IAMTokens"}},
+		{"IAM", func(s *restCoreSources) { s.IAM = nil }, []string{"IAM", "IAMPEP", "IAMTokens", "AuthFactorDirectory"}},
+		{"AuthFactorDirectory", func(s *restCoreSources) { s.AuthFactorDirectory = nil }, []string{"AuthFactorDirectory"}},
 		{"IAMPEP", func(s *restCoreSources) { s.IAMPEP = nil }, []string{"IAMPEP"}},
 		{"TenantManager", func(s *restCoreSources) { s.TenantManager = nil }, []string{"TenantManager", "TenantOptions"}},
 		{"TenantServer", func(s *restCoreSources) { s.TenantServer = nil }, []string{"TenantOptions"}},
@@ -205,14 +208,15 @@ func TestNew_MountsRESTCoreGroups(t *testing.T) {
 	}
 	// Sources this test does not check, each with the reason.
 	leftOut := map[string]string{
-		"Logger":        "not a route group",
-		"AuthFactorPEP": "sets the auth factor handlers' policy check and mounts no route",
-		"Reporting":     "its routes mount with Attestation, whatever Reporting is",
-		"Overlay":       "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
-		"KMS":           "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
-		"IAM":           "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
-		"IAMPEP":        "a nil one makes New fail when IAM is set, which TestNew_MountsIdentityKMSAndOverlayGroups would see",
-		"IAMTokens":     "gates no route; TestNew_MountsIdentityKMSAndOverlayGroups checks the instance",
+		"Logger":              "not a route group",
+		"AuthFactorPEP":       "sets the auth factor handlers' policy check and mounts no route",
+		"Reporting":           "its routes mount with Attestation, whatever Reporting is",
+		"Overlay":             "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
+		"KMS":                 "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
+		"IAM":                 "checked by TestNew_MountsIdentityKMSAndOverlayGroups",
+		"IAMPEP":              "a nil one makes New fail when IAM is set, which TestNew_MountsIdentityKMSAndOverlayGroups would see",
+		"IAMTokens":           "gates no route; TestNew_MountsIdentityKMSAndOverlayGroups checks the instance",
+		"AuthFactorDirectory": "gates no route; TestNew_MountsIdentityKMSAndOverlayGroups checks the instance",
 	}
 	typ := reflect.TypeOf(restCoreSources{})
 	for i := range typ.NumField() {

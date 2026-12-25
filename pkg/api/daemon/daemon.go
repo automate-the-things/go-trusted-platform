@@ -1589,52 +1589,59 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		// platform ScopeGuard (#997).
 		var iamREST restiam.IAMClient
 		var iamRESTPEP restiam.PEPClient
+		var authFactorDir restapi.AuthFactorDirectory
 		if iamService == nil {
 			logger.Warn("IAM REST routes not registered: the IAM service is disabled")
 		} else {
 			if sdkPEP := iamService.PEP(); sdkPEP != nil {
 				iamRESTPEP = restiam.NewQuicBaaSPEPAdapter(sdkPEP)
 			}
-			iamREST = NewIAMRESTAdapter(iamService)
+			iamAdapter := NewIAMRESTAdapter(iamService)
+			iamREST = iamAdapter
+			// Auth-factor issuance for another user is checked against
+			// the same IAM directory (#3333), with a direct role lookup
+			// on the embedded identity store when there is one.
+			authFactorDir = authFactorDirectory(iamAdapter, embeddedIdentityStores(config.App))
 		}
 		// newRESTCoreRoutes sets a gated group only from a non-nil source;
 		// the route golden builds its groups through the same call.
 		core := newRESTCoreRoutes(restCoreSources{
-			Logger:          logger,
-			VPN:             vpnGRPCService,
-			AppServices:     appServices.restServers(),
-			Registry:        config.RegistryService,
-			Attestation:     attestationService,
-			DeviceService:   config.DeviceService,
-			DeviceProfiles:  config.DeviceProfileService,
-			DeviceTemplates: config.DeviceTemplateService,
-			DNS:             dnsGRPCService,
-			PXE:             pxeGRPCService,
-			CA:              caHolder,
-			CALifecycle:     caService,
-			TPM:             tpmService,
-			SDN:             daemon.sdnService,
-			Zones:           daemon.zoneSvc,
-			Gateway:         daemon.gatewayGRPCService,
-			VTPM:            config.VTPMService,
-			Cluster:         clusterGRPCService,
-			NTP:             ntpGRPCService,
-			Compute:         computeService,
-			Reporting:       config.AttestationReporting,
-			DeviceAttest:    deviceService,
-			AuthFactorPEP:   iamPEP,
-			KMS:             kmsPlatformBackend,
-			IAM:             iamREST,
-			IAMPEP:          iamRESTPEP,
-			IAMTokens:       iamTokenService,
-			TenantManager:   config.PlatformTenantManager,
-			TenantServer:    daemon.TenantGRPCServer(),
-			Overlay:         overlayCtrl,
-			Proxy:           daemon.proxyGRPCService,
-			Ceremony:        daemon.ceremonyService,
-			PIV:             daemon.pivService,
-			LUKS:            daemon.luksService,
-			FIDO2:           daemon.fido2Service,
+			Logger:              logger,
+			VPN:                 vpnGRPCService,
+			AppServices:         appServices.restServers(),
+			Registry:            config.RegistryService,
+			Attestation:         attestationService,
+			DeviceService:       config.DeviceService,
+			DeviceProfiles:      config.DeviceProfileService,
+			DeviceTemplates:     config.DeviceTemplateService,
+			DNS:                 dnsGRPCService,
+			PXE:                 pxeGRPCService,
+			CA:                  caHolder,
+			CALifecycle:         caService,
+			TPM:                 tpmService,
+			SDN:                 daemon.sdnService,
+			Zones:               daemon.zoneSvc,
+			Gateway:             daemon.gatewayGRPCService,
+			VTPM:                config.VTPMService,
+			Cluster:             clusterGRPCService,
+			NTP:                 ntpGRPCService,
+			Compute:             computeService,
+			Reporting:           config.AttestationReporting,
+			DeviceAttest:        deviceService,
+			AuthFactorPEP:       iamPEP,
+			KMS:                 kmsPlatformBackend,
+			IAM:                 iamREST,
+			IAMPEP:              iamRESTPEP,
+			IAMTokens:           iamTokenService,
+			AuthFactorDirectory: authFactorDir,
+			TenantManager:       config.PlatformTenantManager,
+			TenantServer:        daemon.TenantGRPCServer(),
+			Overlay:             overlayCtrl,
+			Proxy:               daemon.proxyGRPCService,
+			Ceremony:            daemon.ceremonyService,
+			PIV:                 daemon.pivService,
+			LUKS:                daemon.luksService,
+			FIDO2:               daemon.fido2Service,
 		})
 		routes := RESTRoutes{SystemTenantID: config.PlatformTenantID, Core: core}
 		if err := MountRESTRoutes(daemon.concreteRestServer, routes, restGuard); err != nil {

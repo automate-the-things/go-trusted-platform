@@ -302,6 +302,53 @@ allocates a VLAN, a bridge, a keyspace and a DEK
 ([`docs/tenant/`](../tenant/)). Two routes, one word, two meanings — raised as an
 owner question.
 
+### Auth-factor client certificates
+
+`POST /api/v1/users/{id}/factors/mtls/issue-cert` signs a client-auth
+certificate for user `{id}` (`pkg/api/rest/auth_factor_handlers.go`). The
+caller needs scope `authfactor:enroll` and the IAM PEP's grant of
+`authfactor:enroll`; on top of that:
+
+1. **The certificate names the path user in the caller's tenant and nothing
+   else.** The CSR is parsed and its signature checked before the CA is
+   called. Its subject must carry exactly one common name, equal to `{id}`,
+   and exactly one organizational unit, equal to the caller's tenant (the
+   platform reads a client certificate's tenant from its organizational
+   unit), and no other attribute (no organization, serial number or any
+   other); it must request no subject alternative name (DNS, email, IP, URI
+   or any other). A caller with no tenant, a repeated or multi-valued
+   attribute, or anything else answers 400 (`invalid csr subject`) and
+   nothing is signed; this holds for the caller's own enrolment and for an
+   administrator's enrolment of another user. The CA receives the one checked
+   request block alone, never text that follows it.
+2. **Another user must be in the caller's tenant.** For any `{id}` but the
+   caller's own, the IAM directory must return `{id}` as a user of the
+   caller's tenant. An unknown user, a user of another tenant, a lookup
+   fault, a caller with no tenant or a daemon with no IAM directory answers
+   403. The caller's own enrolment needs no lookup.
+3. **The built-in `user` role enrols only its holder.** For another user,
+   the caller's role values are matched, by role id or name, against the
+   tenant's roles (system roles included, every page). A value is dropped
+   when it is the system role `user`, a role that is not a system role but
+   is named `user`, `admin` or `so`, or no role at all; the PEP is asked with
+   what is left. Nothing left, or a role lookup fault, answers 403.
+
+   On the embedded identity store each value is looked up directly by id and
+   by name (every match, so a custom role with a reserved name is seen),
+   because the embedded role list answers only its first page. Otherwise
+   (a remote backend) the role list is read page by page through every
+   distinct page token. A reported total must equal the distinct roles read;
+   with no total, a last page shorter than the page size asked for ends the
+   list. A list that cannot be read in full (a total that does not match, a
+   full last page with no total, a page that says more follow with no token,
+   a repeated token, or the 5 s request deadline) is never read as complete
+   and answers 403.
+
+   Known limit: the embedded identity store does not mark its built-in
+   `admin` and `so` roles as system roles, so on that store they are dropped
+   like any other role with a reserved name, and an administrator whose only
+   roles are those is refused (403) when enrolling a factor for another user.
+
 ---
 
 ## 7. The WebAuthn user mirror

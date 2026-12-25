@@ -53,6 +53,10 @@ type authTestCA struct {
 	signedCert  *x509.Certificate
 	rootPool    *x509.CertPool
 	rootPoolErr error
+	// signCalls counts SignCSR calls.
+	signCalls int
+	// signedPEM is the request the last SignCSR call received.
+	signedPEM []byte
 }
 
 // Compile-time interface check.
@@ -103,7 +107,9 @@ func newAuthTestCA(t *testing.T) *authTestCA {
 	}
 }
 
-func (a *authTestCA) SignCSR(_ context.Context, _ []byte, _ *quicbaasca.SignOptions) (*x509.Certificate, error) {
+func (a *authTestCA) SignCSR(_ context.Context, csrPEM []byte, _ *quicbaasca.SignOptions) (*x509.Certificate, error) {
+	a.signCalls++
+	a.signedPEM = append([]byte(nil), csrPEM...)
 	if a.signErr != nil {
 		return nil, a.signErr
 	}
@@ -132,14 +138,20 @@ func newHandlerWithCA(ca authCA) *AuthFactorHandlers {
 	}
 }
 
-// generateTestCSRPEM creates a minimal PEM-encoded CSR for testing.
-func generateAuthTestCSRPEM(t *testing.T) string {
+// generateAuthTestCSRPEM creates a minimal PEM-encoded CSR with common
+// name cn for testing.
+func generateAuthTestCSRPEM(t *testing.T, cn string) string {
+	t.Helper()
+	return generateAuthTestCSRPEMFrom(t, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: cn, OrganizationalUnit: []string{"t1"}},
+	})
+}
+
+// generateAuthTestCSRPEMFrom creates a PEM-encoded CSR from tmpl.
+func generateAuthTestCSRPEMFrom(t *testing.T, tmpl *x509.CertificateRequest) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	tmpl := &x509.CertificateRequest{
-		Subject: pkix.Name{CommonName: "test-client"},
-	}
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, tmpl, key)
 	require.NoError(t, err)
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}))
@@ -281,7 +293,7 @@ func TestIssueCert_ValidCSR_ReturnsCert(t *testing.T) {
 	testCA := newAuthTestCA(t)
 	router := registerRoutes(allowAuthFactorIssuance(newHandlerWithCA(testCA)))
 
-	csrPEM := generateAuthTestCSRPEM(t)
+	csrPEM := generateAuthTestCSRPEM(t, "user-abc")
 	body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
 	req := httptest.NewRequest(http.MethodPost,
 		"/api/v1/users/user-abc/factors/mtls/issue-cert",
@@ -330,7 +342,7 @@ func TestIssueCert_MissingCSRPEM_Returns400(t *testing.T) {
 func TestIssueCert_NoCAService_Returns503(t *testing.T) {
 	router := registerRoutes(NewAuthFactorHandlers(nil, nil))
 
-	csrPEM := generateAuthTestCSRPEM(t)
+	csrPEM := generateAuthTestCSRPEM(t, "user-abc")
 	body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
 	req := httptest.NewRequest(http.MethodPost,
 		"/api/v1/users/user-abc/factors/mtls/issue-cert",
@@ -351,7 +363,7 @@ func TestAuthFactorHandlers_WithCASource_FollowsTheSwap(t *testing.T) {
 	router := registerRoutes(h)
 
 	issue := func() *httptest.ResponseRecorder {
-		csrPEM := generateAuthTestCSRPEM(t)
+		csrPEM := generateAuthTestCSRPEM(t, "user-abc")
 		body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
 		req := httptest.NewRequest(http.MethodPost,
 			"/api/v1/users/user-abc/factors/mtls/issue-cert",
@@ -379,7 +391,7 @@ func TestIssueCert_NonAdminOtherUser_Returns403(t *testing.T) {
 	testCA := newAuthTestCA(t)
 	router := registerRoutes(newHandlerWithCA(testCA))
 
-	csrPEM := generateAuthTestCSRPEM(t)
+	csrPEM := generateAuthTestCSRPEM(t, "other-user")
 	body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
 	req := httptest.NewRequest(http.MethodPost,
 		"/api/v1/users/other-user/factors/mtls/issue-cert",
@@ -398,7 +410,7 @@ func TestIssueCert_NonAdminOtherUser_Returns403(t *testing.T) {
 func TestIssueCert_SameUserAsCaller_Succeeds(t *testing.T) {
 	issue := func(t *testing.T, h *AuthFactorHandlers) int {
 		router := registerRoutes(h)
-		csrPEM := generateAuthTestCSRPEM(t)
+		csrPEM := generateAuthTestCSRPEM(t, "alice")
 		body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
 		req := httptest.NewRequest(http.MethodPost,
 			"/api/v1/users/alice/factors/mtls/issue-cert",

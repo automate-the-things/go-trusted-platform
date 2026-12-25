@@ -67,10 +67,13 @@ type restCoreSources struct {
 	KMS           *PlatformKMSBackend
 
 	// IAM is the adapted IAM client, nil when the IAM service is disabled;
-	// IAMPEP and IAMTokens ride with it.
+	// IAMPEP, IAMTokens and AuthFactorDirectory ride with it.
 	IAM       restiam.IAMClient
 	IAMPEP    restiam.PEPClient
 	IAMTokens *IAMTokenService
+	// AuthFactorDirectory is the IAM directory auth-factor issuance for
+	// another user is checked against.
+	AuthFactorDirectory restapi.AuthFactorDirectory
 
 	TenantManager *tenant.Manager
 	// TenantServer is the tenant gRPC server whose owner-invitation RPC the
@@ -144,6 +147,9 @@ func newRESTCoreRoutes(src restCoreSources) *RESTCoreRoutes {
 			core.IAMPEP = src.IAMPEP
 		}
 		core.IAMTokens = src.IAMTokens
+		if src.AuthFactorDirectory != nil {
+			core.AuthFactorDirectory = src.AuthFactorDirectory
+		}
 	}
 	// The tenant routes share the manager every transport uses. The
 	// owner-invitation route runs the tenant gRPC server's RPC, so REST

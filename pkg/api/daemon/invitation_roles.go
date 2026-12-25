@@ -22,6 +22,7 @@ import (
 	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
+	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
@@ -139,6 +140,77 @@ func (l *invitationRoleLister) HasRole(ctx context.Context, tenantID, name strin
 		return false, err
 	}
 	return true, nil
+}
+
+// authFactorRoleDirectory is the auth-factor IAM directory with a direct role
+// lookup (restapi.AuthFactorRoleFinder) on the embedded identity store: the
+// pinned embedded role list answers only its first page with no token, so a
+// role past it is looked up by id and by name instead (#3333).
+type authFactorRoleDirectory struct {
+	restapi.AuthFactorDirectory
+	stores identityStoreProvider
+}
+
+// authFactorDirectory returns dir with a direct role lookup when the embedded
+// identity store exists (stores is not nil), and dir alone otherwise (a
+// remote backend), whose role listing is then read with its completeness rule.
+func authFactorDirectory(dir restapi.AuthFactorDirectory, stores identityStoreProvider) restapi.AuthFactorDirectory {
+	if dir == nil || stores == nil {
+		return dir
+	}
+	return authFactorRoleDirectory{AuthFactorDirectory: dir, stores: stores}
+}
+
+// FindRoles returns every role of tenantID whose id or name is value: the
+// role stored under that id and the role of that name, once each. No match is
+// an empty result; a store fault is an error.
+func (d authFactorRoleDirectory) FindRoles(ctx context.Context, tenantID, value string) ([]iam.Role, error) {
+	if value == "" {
+		return nil, nil
+	}
+	store, err := d.stores.GetIdentityStore(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open the identity store to find role %q of tenant %q: %w", value, tenantID, err)
+	}
+	if store == nil {
+		return nil, errors.New("embedded QuicBaaS IAM identity store is not available")
+	}
+	var out []iam.Role
+	add := func(role *qbiam.Role, err error) error {
+		switch {
+		case err != nil && qbiam.IsRoleNotFound(err):
+			return nil
+		case err != nil:
+			return err
+		case role == nil:
+			return nil
+		}
+		for _, have := range out {
+			if have.ID == role.ID {
+				return nil
+			}
+		}
+		// The fields the embedded role list answers, so a role reads the
+		// same through either path.
+		out = append(out, iam.Role{
+			ID:                 role.ID,
+			Name:               role.Name,
+			TenantID:           role.TenantID,
+			Description:        role.Description,
+			Permissions:        role.Permissions,
+			RetiredPermissions: role.RetiredPermissions,
+			CreatedAt:          role.Created,
+			UpdatedAt:          role.Updated,
+		})
+		return nil
+	}
+	if err := add(store.GetRole(ctx, tenantID, value)); err != nil {
+		return nil, fmt.Errorf("find role %q of tenant %q by id: %w", value, tenantID, err)
+	}
+	if err := add(store.GetRoleByName(ctx, tenantID, value)); err != nil {
+		return nil, fmt.Errorf("find role %q of tenant %q by name: %w", value, tenantID, err)
+	}
+	return out, nil
 }
 
 func newInvitationRoleLister(roles roleListClient, stores identityStoreProvider) *invitationRoleLister {
