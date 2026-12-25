@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -196,7 +198,43 @@ func (m *AuthMiddleware) GuardRequest(ctx context.Context, req *quicwire.Request
 	if resp := m.AuthorizeRequest(ctx, perm.Resource, perm.Action); resp != nil {
 		return ctx, resp
 	}
-	return ctx, nil
+	return m.bindTokenPrincipal(ctx)
+}
+
+// principalTokenValidator is an optional TokenValidator extension: it names
+// the principal and tenant of a token it has already validated.
+type principalTokenValidator interface {
+	TokenPrincipal(ctx context.Context, token string) (*platformtoken.AuthorizedContext, error)
+}
+
+// bindTokenPrincipal stores the principal a token without scope claims names,
+// so tenant-scoped handlers see the caller, as the gRPC interceptor does. It
+// runs once the authorization checker has allowed the operation: the principal
+// holds no scopes, so a handler that asks for one still refuses it. A validator
+// that cannot name the principal leaves ctx unchanged.
+func (m *AuthMiddleware) bindTokenPrincipal(ctx context.Context) (context.Context, *quicwire.Response) {
+	token, ok := TokenFromContext(ctx)
+	if !ok || token == "" {
+		return ctx, nil
+	}
+	if _, bound := AuthorizedContextFromContext(ctx); bound {
+		return ctx, nil
+	}
+	pv, ok := m.tokenValidator.(principalTokenValidator)
+	if !ok {
+		return ctx, nil
+	}
+	authCtx, err := pv.TokenPrincipal(ctx, token)
+	if err != nil {
+		return ctx, &quicwire.Response{
+			Status:  quicwire.StatusUnauthorized,
+			Payload: []byte(ErrTokenValidationFailed{Cause: err}.Error()),
+		}
+	}
+	if authCtx == nil {
+		return ctx, nil
+	}
+	return ContextWithAuthorizedContext(ctx, authCtx), nil
 }
 
 // AuthenticateRequest validates the token in a request.
