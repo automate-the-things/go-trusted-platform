@@ -28,13 +28,12 @@ By default the daemon runs its identity service in its own process (the
 service ([configuration.md](configuration.md#iam-backend)):
 
 - `assign-role`, `revoke-role`, and a user update that changes roles;
-- adding, removing and listing group members;
+- every group operation (a remote identity service refuses these too);
 - updating, validating and testing a policy;
 - updating an application and rotating its secret;
 - the permission check.
 
-So with the default backend, give a user the right roles and groups when you
-create it.
+So with the default backend, give a user the right roles when you create it.
 
 ## Name the tenant
 
@@ -51,7 +50,7 @@ verbs take the tenant as the first argument.
 ```bash
 platformctl iam user create --tenant tenant-a \
     --email ops@example.com --name "Ops" \
-    --roles operator --groups platform-ops \
+    --roles operator \
     --attributes department=infra,region=eu
 
 platformctl iam user get    tenant-a u-0f21
@@ -71,26 +70,13 @@ platformctl iam user update --tenant tenant-a --user-id u-0f21 --roles admin
 platformctl iam user assign-role tenant-a u-0f21 admin
 ```
 
-`update` does not change the groups of a user. It changes attributes only with
-a remote backend.
+`update` changes attributes only with a remote backend.
 
 ## Groups
 
-```bash
-platformctl iam group create platform-ops --tenant tenant-a --name "Platform Ops"
-platformctl iam group list --tenant tenant-a
-platformctl iam group get  tenant-a platform-ops
-```
-
-The CLI cannot change group membership: `add-member` and `remove-member` are
-not implemented. With a remote backend, use REST:
-
-```bash
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
-    https://platform.example.com/api/v1/iam/tenants/tenant-a/groups/platform-ops/members/u-0f21
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
-    https://platform.example.com/api/v1/iam/tenants/tenant-a/groups/platform-ops/members/u-0f21
-```
+The daemon refuses every group command, `add-member` and `remove-member`
+included, with every backend: `IAM groups are not supported by the go-quicbaas
+v0.16.2 SDK`. REST answers 501 with the same text. Give a user roles instead.
 
 ## Roles
 
@@ -193,8 +179,8 @@ except for creating and listing tenant records.
 The embedded backend does not serve the operation. See
 [What the default backend refuses](#what-the-default-backend-refuses).
 
-**`iam group add-member` says that it is not implemented.**
-Use the REST route or the MCP tool, with a remote backend.
+**`iam group add-member` says that IAM groups are not supported.**
+No backend serves groups. See [Groups](#groups); give the user a role instead.
 
 **A user registered but is not in `iam user list`.**
 Restart the daemon: it copies the missing users. If the user is still missing,

@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -22,13 +23,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	iamsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
 )
-
-// ErrGroupMembershipNotImplemented is returned when group membership operations are not yet implemented
-type ErrGroupMembershipNotImplemented struct{}
-
-func (e ErrGroupMembershipNotImplemented) Error() string {
-	return "group membership operations are not yet implemented in the platform IAM service"
-}
 
 // NewGroupCommand creates the group management command group
 func NewGroupCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
@@ -43,8 +37,8 @@ Supported operations:
   - list: List all groups in a tenant
   - update: Update group properties
   - delete: Delete a group
-  - add-member: Add a user to a group (not yet implemented)
-  - remove-member: Remove a user from a group (not yet implemented)`,
+  - add-member: Add a user to a group
+  - remove-member: Remove a user from a group`,
 	}
 
 	cmd.AddCommand(newGroupCreateCommand(getFlags))
@@ -177,38 +171,32 @@ func newGroupDeleteCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 
 // newGroupAddMemberCommand creates the group add-member subcommand
 func newGroupAddMemberCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   "add-member <tenant-id> <group-id> <user-id>",
-		Short: "Add a user to a group (not yet implemented)",
+		Short: "Add a user to a group",
 		Long: `Add a user as a member of an existing group.
 
-NOTE: This command is not yet implemented in the platform IAM service.`,
+The daemon refuses the call when its IAM backend does not support groups.`,
 		Args: cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_ = getFlags()
-			return ErrGroupMembershipNotImplemented{}
+			return runGroupAddMember(getFlags(), args[0], args[1], args[2])
 		},
 	}
-
-	return cmd
 }
 
 // newGroupRemoveMemberCommand creates the group remove-member subcommand
 func newGroupRemoveMemberCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   "remove-member <tenant-id> <group-id> <user-id>",
-		Short: "Remove a user from a group (not yet implemented)",
+		Short: "Remove a user from a group",
 		Long: `Remove a user from an existing group's membership.
 
-NOTE: This command is not yet implemented in the platform IAM service.`,
+The daemon refuses the call when its IAM backend does not support groups.`,
 		Args: cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_ = getFlags()
-			return ErrGroupMembershipNotImplemented{}
+			return runGroupRemoveMember(getFlags(), args[0], args[1], args[2])
 		},
 	}
-
-	return cmd
 }
 
 func runGroupCreate(flags *cli.CommonFlags, tenantID, groupID, name, description string) error {
@@ -426,6 +414,57 @@ func runGroupDelete(flags *cli.CommonFlags, tenantID, groupID string) error {
 	}
 
 	return checkStatus("failed to delete group", status)
+}
+
+func runGroupAddMember(flags *cli.CommonFlags, tenantID, groupID, userID string) error {
+	return runGroupMembership(flags, tenantID, groupID, userID,
+		"failed to add group member", fmt.Sprintf("User %s added to group %s", userID, groupID),
+		(*iamsvc.Client).AddGroupMember)
+}
+
+func runGroupRemoveMember(flags *cli.CommonFlags, tenantID, groupID, userID string) error {
+	return runGroupMembership(flags, tenantID, groupID, userID,
+		"failed to remove group member", fmt.Sprintf("User %s removed from group %s", userID, groupID),
+		(*iamsvc.Client).RemoveGroupMember)
+}
+
+// runGroupMembership sends one membership change and prints its result.
+func runGroupMembership(flags *cli.CommonFlags, tenantID, groupID, userID, failed, done string,
+	change func(c *iamsvc.Client, ctx context.Context, tenantID, groupID, userID string) error,
+) error {
+	if tenantID == "" {
+		return ErrMissingTenantID{}
+	}
+	if groupID == "" {
+		return ErrMissingGroupID{}
+	}
+	if userID == "" {
+		return ErrMissingUserID{}
+	}
+
+	base, err := cli.NewBaseCommand(flags)
+	if err != nil {
+		return err
+	}
+	defer base.Close()
+
+	if err := change(iamsvc.NewClientFromGRPC(base.Client().IAM()), base.Context(), tenantID, groupID, userID); err != nil {
+		return &WrappedError{Msg: failed, Err: err}
+	}
+
+	printer := base.Printer()
+
+	switch flags.OutputFormat {
+	case cli.OutputFormatJSON, cli.OutputFormatYAML:
+		return printer.Print(&iamsvc.OperationStatus{Success: true, Message: done})
+
+	case cli.OutputFormatTable:
+		printer.PrintSuccess(done)
+		return nil
+
+	default:
+		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
+	}
 }
 
 // printGroupDetails prints detailed information about a group

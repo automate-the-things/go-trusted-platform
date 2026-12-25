@@ -22,15 +22,6 @@ import (
 )
 
 // =============================================================================
-// ErrGroupMembershipNotImplemented
-// =============================================================================
-
-func TestErrGroupMembershipNotImplemented(t *testing.T) {
-	err := ErrGroupMembershipNotImplemented{}
-	assert.Contains(t, err.Error(), "not yet implemented")
-}
-
-// =============================================================================
 // Group Command Structure Coverage
 // =============================================================================
 
@@ -46,28 +37,4 @@ func TestGroupDeleteCommand_HasRunE(t *testing.T) {
 	assert.Contains(t, cmd.Use, "delete")
 	assert.NotNil(t, cmd.RunE)
 	assert.NotEmpty(t, cmd.Long)
-}
-
-func TestGroupAddMemberCommand_ReturnsNotImplemented(t *testing.T) {
-	cmd := newGroupAddMemberCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
-	assert.Contains(t, cmd.Use, "add-member")
-	assert.NotNil(t, cmd.RunE)
-	assert.NotEmpty(t, cmd.Long)
-	// Execute with the required args
-	cmd.SetArgs([]string{"tenant-1", "group-1", "user-1"})
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.IsType(t, ErrGroupMembershipNotImplemented{}, err)
-}
-
-func TestGroupRemoveMemberCommand_ReturnsNotImplemented(t *testing.T) {
-	cmd := newGroupRemoveMemberCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
-	assert.Contains(t, cmd.Use, "remove-member")
-	assert.NotNil(t, cmd.RunE)
-	assert.NotEmpty(t, cmd.Long)
-	// Execute with the required args
-	cmd.SetArgs([]string{"tenant-1", "group-1", "user-1"})
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.IsType(t, ErrGroupMembershipNotImplemented{}, err)
 }

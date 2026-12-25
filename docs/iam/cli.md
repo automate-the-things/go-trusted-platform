@@ -86,10 +86,10 @@ for example `ErrMissingTenantID` or `ErrMissingEmail`.
 | `--email` | list | string | none | Filter by email |
 | `--name` | create, update | string | none | Display name |
 | `--roles` | create, update | comma-separated | none | Role names or role IDs |
-| `--groups` | create, update | comma-separated | none | Group IDs. No effect on `update` |
+| `--groups` | create, update | comma-separated | none | Refused: no backend has groups |
 | `--attributes` | create, update | `key=value`, comma-separated | none | Attributes. No effect on `update` with the embedded backend |
 | `--role` | list | string | none | Filter by role ID |
-| `--group` | list | string | none | Filter by group ID |
+| `--group` | list | string | none | Refused: no backend has groups |
 | `--page` | list | uint32 | `1` | Page number |
 | `--page-size` | list | uint32 | `50` | Entries per page |
 
@@ -102,9 +102,9 @@ changed.
 
 ```bash
 platformctl iam user create --tenant tenant-a --email ops@example.com \
-    --name "Ops" --roles operator --groups platform-ops
+    --name "Ops" --roles operator
 platformctl iam user get tenant-a u-0f21
-platformctl iam user list --tenant tenant-a --group platform-ops
+platformctl iam user list --tenant tenant-a
 platformctl iam user update --tenant tenant-a --user-id u-0f21 --name "Operations"
 platformctl iam user assign-role tenant-a u-0f21 admin
 platformctl iam user revoke-role tenant-a u-0f21 admin
@@ -115,13 +115,13 @@ platformctl iam user delete tenant-a u-0f21
 
 | Verb | Arguments | Backend |
 |---|---|---|
-| `create` | `<group-id>` | any |
-| `get` | `<tenant-id> <group-id>` | any |
-| `list` | flags | any |
-| `update` | `<group-id>` | any |
-| `delete` | `<tenant-id> <group-id>` | any |
-| `add-member` | `<tenant-id> <group-id> <user-id>` | **not implemented** |
-| `remove-member` | `<tenant-id> <group-id> <user-id>` | **not implemented** |
+| `create` | `<group-id>` | none: refused |
+| `get` | `<tenant-id> <group-id>` | none: refused |
+| `list` | flags | none: refused |
+| `update` | `<group-id>` | none: refused |
+| `delete` | `<tenant-id> <group-id>` | none: refused |
+| `add-member` | `<tenant-id> <group-id> <user-id>` | none: refused |
+| `remove-member` | `<tenant-id> <group-id> <user-id>` | none: refused |
 
 | Flag | Verbs | Type | Default | Meaning |
 |---|---|---|---|---|
@@ -133,20 +133,20 @@ platformctl iam user delete tenant-a u-0f21
 
 `update` keeps the stored value of a flag that is not given.
 
-**The CLI cannot change group membership.** `add-member` and `remove-member`
-return `ErrGroupMembershipNotImplemented` and send no request. With a remote
-backend, use the REST route or the MCP tools `iam_add_group_member` and
-`iam_remove_group_member`:
+**The daemon refuses every `group` verb, with every backend.** The go-quicbaas
+SDK has no groups. The commands, `add-member` and `remove-member` included, send
+their request, print the refusal and exit 1:
 
-```bash
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
-    https://platform.example.com/api/v1/iam/tenants/tenant-a/groups/platform-ops/members/u-0f21
+```text
+IAM groups are not supported by the go-quicbaas v0.16.2 SDK
 ```
 
-With the embedded backend, a user gets groups only at creation
-(`iam user create --groups`).
+`iam user create --groups` is refused with the same text, so a user cannot get a
+group at creation either.
 
 ```bash
+platformctl iam group add-member tenant-a platform-ops u-0f21
+platformctl iam group remove-member tenant-a platform-ops u-0f21
 platformctl iam group create platform-ops --tenant tenant-a --name "Platform Ops"
 platformctl iam group get tenant-a platform-ops
 platformctl iam group list --tenant tenant-a
@@ -316,7 +316,7 @@ platformctl iam app delete tenant-a c-9a3f
 | Capability | Reach it with |
 |---|---|
 | Create or test a policy | Web REST API |
-| Add or remove a group member | REST, gRPC, QUIC, MCP, with a remote backend |
+| Add or remove a group member | None: no backend has groups |
 | Verify a token | gRPC, QUIC (`0xFB`), MCP |
 | Check a permission | REST `POST /api/v1/iam/permissions/check`, gRPC, QUIC (`0xF7`), MCP, with a remote backend |
 | Authenticate, create a token, revoke a token | Nothing: IAM refuses them on every transport. The broker issues tokens ([api.md](api.md)) |
