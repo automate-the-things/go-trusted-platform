@@ -394,19 +394,31 @@ func encodeRecord(buf *bytes.Buffer, r slog.Record, service string, baseAttrs []
 	enc.SetEscapeHTML(false)
 
 	attrs := make(map[string]any, len(baseAttrs)+r.NumAttrs())
-	for _, a := range baseAttrs {
+	effectiveService, source := service, ""
+	merge := func(a slog.Attr) {
+		a.Value = a.Value.Resolve()
+		// Only a value logged as a string is metadata. This is decided before
+		// mergeAttr turns errors into text, so an error under a reserved key
+		// stays in attrs and never relabels the record.
+		if group == "" && a.Value.Kind() == slog.KindString && a.Value.String() != "" {
+			switch a.Key {
+			case "service":
+				effectiveService = a.Value.String()
+				return
+			case "source":
+				source = a.Value.String()
+				return
+			}
+		}
 		mergeAttr(attrs, a, group)
+	}
+	for _, a := range baseAttrs {
+		merge(a)
 	}
 	r.Attrs(func(a slog.Attr) bool {
-		mergeAttr(attrs, a, group)
+		merge(a)
 		return true
 	})
-
-	effectiveService := service
-	if v, ok := attrs["service"].(string); ok && v != "" {
-		effectiveService = v
-		delete(attrs, "service")
-	}
 
 	obj := map[string]any{
 		"time":    r.Time.UTC().Format(time.RFC3339Nano),
@@ -414,9 +426,8 @@ func encodeRecord(buf *bytes.Buffer, r slog.Record, service string, baseAttrs []
 		"msg":     r.Message,
 		"service": effectiveService,
 	}
-	if src, ok := attrs["source"].(string); ok && src != "" {
-		obj["source"] = src
-		delete(attrs, "source")
+	if source != "" {
+		obj["source"] = source
 	}
 	if len(attrs) > 0 {
 		obj["attrs"] = attrs
