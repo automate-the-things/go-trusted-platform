@@ -16,6 +16,7 @@ package vtpm
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -139,6 +140,10 @@ func (c *Client) CloneTemplate(ctx context.Context, opts *platformv1.CloneOption
 
 // ExportBundle exports a vTPM bundle as a streaming tar.gz archive.
 func (c *Client) ExportBundle(ctx context.Context, id string, writer io.Writer) error {
+	// Cancelling ends the stream when the writer fails before its end.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	stream, err := c.grpc.ExportBundle(ctx, &platformv1.ExportBundleRequest{Id: id})
 	if err != nil {
 		return &ErrExportBundleFailed{ID: id, Cause: err}
@@ -158,8 +163,14 @@ func (c *Client) ExportBundle(ctx context.Context, id string, writer io.Writer) 
 	return nil
 }
 
-// ImportBundle imports a vTPM bundle from a streaming tar.gz archive.
+// ImportBundle imports a vTPM bundle from a streaming tar.gz archive. A
+// server that ends the call during the upload is reported with its own status.
 func (c *Client) ImportBundle(ctx context.Context, reader io.Reader) (*platformv1.Bundle, error) {
+	// Cancelling ends the stream when the reader fails, so the server does not
+	// wait for the rest of the archive.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	stream, err := c.grpc.ImportBundle(ctx)
 	if err != nil {
 		return nil, &ErrImportBundleFailed{Cause: err}
@@ -167,15 +178,23 @@ func (c *Client) ImportBundle(ctx context.Context, reader io.Reader) (*platformv
 
 	buf := make([]byte, 32*1024) // 32KB chunks
 	for {
-		n, err := reader.Read(buf)
-		if err == io.EOF {
+		// A reader may return its last bytes together with io.EOF.
+		n, readErr := reader.Read(buf)
+		if n > 0 {
+			err := stream.Send(&platformv1.ImportBundleRequest{Data: buf[:n]})
+			if errors.Is(err, io.EOF) {
+				// The server ended the call; CloseAndRecv has its answer.
+				break
+			}
+			if err != nil {
+				return nil, &ErrImportBundleFailed{Cause: err}
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
 			break
 		}
-		if err != nil {
-			return nil, &ErrImportBundleFailed{Cause: err}
-		}
-		if err := stream.Send(&platformv1.ImportBundleRequest{Data: buf[:n]}); err != nil {
-			return nil, &ErrImportBundleFailed{Cause: err}
+		if readErr != nil {
+			return nil, &ErrImportBundleFailed{Cause: readErr}
 		}
 	}
 
