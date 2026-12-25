@@ -634,7 +634,7 @@ carry, laid down by the installer and firstboot:
 | Path | Written by | Purpose |
 |---|---|---|
 | `/usr/bin/gatewayd`, `/usr/sbin/gatewayd` → symlink | installer (`installGatewaydBinary`, from the ISO's `platformd-bin/`) | the edge daemon |
-| `/etc/init.d/gatewayd` | firstboot (`installGatewaydService`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
+| `/etc/init.d/gatewayd` | firstboot (`installGatewaydInRoot`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
 | apk `jool-modules-lts` (`jool-modules-rpi` on `linux-rpi`), `jool-tools`, `jool-tools-openrc` | installer (`InstallPackages`, from `os.packages`: the gateway templates list them, and a gateway-role medium on `linux-lts` or `linux-rpi` adds them to its baked `configs/installer.yaml`) | the NAT64 translator gatewayd's `nat64:` section drives |
 | `/etc/gatewayd/config.yaml` (0600) | firstboot (`renderGatewaydConfig`) | the `gateway:`, `proxy:`, `trust:`, `sdn:`, `control-plane:` sections of the platform config |
 | `/etc/gatewayd/{client.pem,client-key.pem,cp-ca.pem}` | **operator** (nothing in this repository produces them) | control-plane reporter mTLS identity; absent ⇒ reporter rendered disabled |
