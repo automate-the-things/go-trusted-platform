@@ -16,7 +16,6 @@ package iam
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -568,16 +567,19 @@ func TestGetApp_ForeignAndAbsentAnswerAlike(t *testing.T) {
 	// code (503, docs/iam/api.md section 9) under a fixed body, an
 	// incomplete one is the fixed 500, and a complete one without the ID
 	// the fixed 404.
+	// docs/plans/3336.md: an unavailable list is row 4's fixed 503 and a
+	// list not read to its end row 7's fixed 503.
 	lists := map[string]struct {
 		apps    lookupApps
 		status  int
 		wantErr error
+		body    string
 	}{
-		"list fails":         {lookupApps{listErr: status.Error(codes.Unavailable, "tenant-a shard down")}, http.StatusServiceUnavailable, nil},
-		"sdk list fails":     {lookupApps{listErr: sdkerrors.NewUnavailable("iam.app.list", "tenant-a shard down")}, http.StatusServiceUnavailable, nil},
-		"list incomplete":    {lookupApps{listed: other, total: 5}, http.StatusInternalServerError, errAppLookupUnconfirmed{}},
-		"list complete":      {lookupApps{listed: other, total: 1}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}},
-		"list complete, nil": {lookupApps{}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}},
+		"list fails":         {lookupApps{listErr: status.Error(codes.Unavailable, "tenant-a shard down")}, http.StatusServiceUnavailable, nil, appBackendUnavailableText},
+		"sdk list fails":     {lookupApps{listErr: sdkerrors.NewUnavailable("iam.app.list", "tenant-a shard down")}, http.StatusServiceUnavailable, nil, appBackendUnavailableText},
+		"list incomplete":    {lookupApps{listed: other, total: 5}, http.StatusServiceUnavailable, nil, appLookupUnconfirmedText},
+		"list complete":      {lookupApps{listed: other, total: 1}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
+		"list complete, nil": {lookupApps{}, http.StatusNotFound, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, ""},
 	}
 	ids := map[string]func(l lookupApps) lookupApps{
 		"absent": func(l lookupApps) lookupApps { l.err = storeRecordMiss(); return l },
@@ -604,7 +606,7 @@ func TestGetApp_ForeignAndAbsentAnswerAlike(t *testing.T) {
 			if list.wantErr != nil {
 				assert.Equal(t, list.wantErr, writer.lastError, "%s, %s", listName, idName)
 			} else {
-				assert.Contains(t, rec.Body.String(), errAppListFailed{}.Error(), "%s, %s", listName, idName)
+				assert.Contains(t, rec.Body.String(), list.body, "%s, %s", listName, idName)
 			}
 			assert.NotContains(t, rec.Body.String(), "tenant-b", "%s, %s", listName, idName)
 			assert.NotContains(t, rec.Body.String(), "iam.kv.get", "%s, %s", listName, idName)
@@ -623,6 +625,17 @@ func TestGetApp_ForeignAndAbsentAnswerAlike(t *testing.T) {
 // "already exists" or "permission denied" stays a 500 (Internal) or a 503
 // (Unavailable, docs/iam/api.md section 9), and InvalidArgument is a 400
 // whatever its text (#3406).
+// appErrorRoutes answers the two failure writers of the application
+// routes: GET on one application and the tenant's list.
+func appErrorRoutes() map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request, err error) {
+	return map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request, err error){
+		"app": func(h *IAMHandlers, w http.ResponseWriter, r *http.Request, err error) {
+			h.handleAppError(w, r, appOpGet, err)
+		},
+		"list": (*IAMHandlers).handleListAppsError,
+	}
+}
+
 func TestAppErrors_ExplicitCodeDecidesNotText(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
@@ -656,24 +669,28 @@ func TestAppErrors_ExplicitCodeDecidesNotText(t *testing.T) {
 		}{sdkerrors.NewInvalidInput("iam.app.get", text), http.StatusBadRequest}
 	}
 	for name, tc := range cases {
-		for route, write := range map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request, err error){
-			"app":  (*IAMHandlers).handleAppError,
-			"list": (*IAMHandlers).handleListAppsError,
-		} {
+		for route, write := range appErrorRoutes() {
 			writer := &mockHttpWriter{}
 			handlers := NewIAMHandlers(newTestLogger(), nil, &mockPEPClient{}, writer)
 			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps/c1", nil, map[string]string{"tenant": "tenant-a", "id": "c1"})
 			rec := httptest.NewRecorder()
 			write(handlers, rec, req, tc.err)
 			require.Equal(t, tc.status, writer.lastStatus, "%s on the %s route", name, route)
+			// The body is the route's fixed text (docs/plans/3336.md rule
+			// 3), never the backend's.
+			want := appListFailedText
+			if route == "app" {
+				want = appOpGet + " failed"
+			}
 			if tc.status == http.StatusServiceUnavailable {
 				// protorest writes a 503 through Write, which records no
 				// error: the body carries the error written.
 				var body restwire.WebServiceResponse
 				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "%s on the %s route", name, route)
-				assert.Equal(t, tc.err.Error(), body.Error, "%s on the %s route", name, route)
+				assert.Equal(t, appBackendUnavailableText, body.Error, "%s on the %s route", name, route)
 			} else {
-				assert.True(t, errors.Is(writer.lastError, tc.err), "%s on the %s route", name, route)
+				require.Error(t, writer.lastError, "%s on the %s route", name, route)
+				assert.Equal(t, want, writer.lastError.Error(), "%s on the %s route", name, route)
 			}
 		}
 	}
@@ -698,10 +715,7 @@ func TestAppErrors_SDKCodeDecidesOverWrappedStatus(t *testing.T) {
 		"sdk already exists":            {sdkerrors.New(sdkerrors.CodeAlreadyExists, "iam.app.get", "exists"), http.StatusConflict},
 		"sdk forbidden wrapping unauth": {sdkerrors.Wrap(status.Error(codes.Unauthenticated, "who"), sdkerrors.CodeForbidden, "iam.app.get", "denied"), http.StatusForbidden},
 	} {
-		for route, write := range map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request, err error){
-			"app":  (*IAMHandlers).handleAppError,
-			"list": (*IAMHandlers).handleListAppsError,
-		} {
+		for route, write := range appErrorRoutes() {
 			writer := &mockHttpWriter{}
 			handlers := NewIAMHandlers(newTestLogger(), nil, &mockPEPClient{}, writer)
 			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps/c1", nil, map[string]string{"tenant": "tenant-a", "id": "c1"})
@@ -765,7 +779,8 @@ func TestAppMutations_UnconfirmedStoreMissIsFixed500(t *testing.T) {
 		rec := httptest.NewRecorder()
 		call(handlers, rec, req)
 		assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, verb)
-		assert.Equal(t, errAppLookupUnconfirmed{}, writer.lastError, verb)
+		require.Error(t, writer.lastError, verb)
+		assert.Equal(t, appLookupUnconfirmedText, writer.lastError.Error(), verb)
 		assert.NotContains(t, rec.Body.String(), "iam.kv.get", verb)
 	}
 }
