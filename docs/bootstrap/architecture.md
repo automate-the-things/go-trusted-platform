@@ -1,17 +1,8 @@
 # Bootstrap — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/bootstrap/`, `pkg/firstboot/`, `pkg/boot/`, the barrier/seal touchpoints in `pkg/barrier/` and `pkg/api/rest/init_handlers.go` · Last verified: 2026-10-19
+> **Status: NORMATIVE** · Scope: `pkg/bootstrap/`, `pkg/firstboot/`, `pkg/boot/`, the barrier/seal touchpoints in `pkg/barrier/` and `pkg/api/rest/init_handlers.go` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Scope note.** The legacy files this folder held — overview.md,
-> day-zero.md, dane.md, deployer.md,
-> config-delivery.md, config-reference.md,
-> pxe-bootstrap.md, manual-nodes.md,
-> switch-management.md, configuration.md,
-> api-reference-rest.md, README.md — are deleted. These five files hold their
-> content. The statements in them that the code contradicted are listed in
-> [engineering.md](engineering.md) §12.
 
 ---
 
@@ -67,7 +58,7 @@ succeeds is the container securely wiped.
 ### 3. Trust establishment — several independent channels, none of them implicit
 
 `pkg/trust` (documented under [`docs/ca/`](../ca/) and
-[`docs/dns/dane.md`](../dns/dane.md) for the DANE half) resolves an **ordered
+[`docs/dns/engineering.md`](../dns/engineering.md#dane-and-tlsa-records) for the DANE half) resolves an **ordered
 strategy chain** per trust class. Bootstrap owns the platform-side publication
 and serving of that material: TLSA records (`bootstrap.DANEPublisher`), the
 Noise_NK listener (`pkg/api/noise`, fed by `bootstrap.CABundleAdapter`), and the
@@ -87,30 +78,30 @@ itself — a node fetching a CA bundle from the control plane — so there is no
 third party to negotiate with and no compatibility window to stage through.
 
 Treat any change of the truststrap generation as a fleet flag day, and check the
-pin before planning a partial rollout. The platform moved from 0.2.0-alpha to
-0.4.0-alpha with the go-quicbaas v0.7.0-alpha pin (#517).
+pin before planning a partial rollout: `go.mod` pins go-truststrap, which
+go-quicbaas brings in as an indirect dependency.
 
 ### Alternatives rejected
 
 | Alternative | Why it was rejected |
 |---|---|
 | **Trust-on-first-use as an implicit fallback for the CA bundle** | A silent TOFU fallback means the weakest channel is the one that runs when the strong ones are merely misconfigured. `tofu` must appear explicitly in a scope's `strategies` chain, and a scope that lists it without a pin store fails construction rather than degrading. |
-| **`InsecureSkipVerify` when fetching the control plane's own CA bundle** | The bundle *is* the trust anchor, so there is nothing to verify against at handshake time — but "nothing to verify against" is not the same as "verify nothing". `fetchControlPlaneCABundle` captures the served chain in `VerifyConnection` and then verifies that chain **against the bundle it just downloaded**, rejecting a mismatch with `ErrCABundleVerifyFailed`. `SessionTicketsDisabled` is set so a resumed session cannot skip the capture. The capture also has to happen **before** the control plane's own post-install health probe: the probe verifies with ordinary chain validation, so probing before the bundle is captured judges a self-provisioned CA against the system pool and fails for the whole window (#107). `awaitPostInstallHealth` therefore captures first — retrying "not up yet" failures on the health cadence — and probes only once the pool is in place. Every later node's probe verifies against that same captured pool. |
-| **Probing a gateway or worker by address with no expected name, or only for liveness (#655)** | A node's platform listener (`tls-port: 9443`) serves a leaf the control-plane CA issued through `device-attest-01`, carrying DNS SANs only. Verifying it by the dialed address can never succeed, so the wait timed out for every healthy gateway and worker; dropping verification to make it pass would accept any listener on that address. The probe instead verifies every role against the platform anchor (the captured control-plane bundle) under the name the node's role template declares for that listener. A template that declares none is a configuration error (`NodeTLSNameUnknownError`), never a guessed name or a skipped check. |
+| **`InsecureSkipVerify` when fetching the control plane's own CA bundle** | The bundle *is* the trust anchor, so there is nothing to verify against at handshake time — but "nothing to verify against" is not the same as "verify nothing". `fetchControlPlaneCABundle` captures the served chain in `VerifyConnection` and then verifies that chain **against the bundle it just downloaded**, rejecting a mismatch with `ErrCABundleVerifyFailed`. `SessionTicketsDisabled` is set so a resumed session cannot skip the capture. The capture also has to happen **before** the control plane's own post-install health probe: the probe verifies with ordinary chain validation, so probing before the bundle is captured judges a self-provisioned CA against the system pool and fails for the whole window. `awaitPostInstallHealth` therefore captures first — retrying "not up yet" failures on the health cadence — and probes only once the pool is in place. Every later node's probe verifies against that same captured pool. |
+| **Probing a gateway or worker by address with no expected name, or only for liveness** | A node's platform listener (`tls-port: 9443`) serves a leaf the control-plane CA issued through `device-attest-01`, carrying DNS SANs only. Verifying it by the dialed address can never succeed, so the wait would time out for every healthy gateway and worker; dropping verification to make it pass would accept any listener on that address. The probe instead verifies every role against the platform anchor (the captured control-plane bundle) under the name the node's role template declares for that listener. A template that declares none is a configuration error (`NodeTLSNameUnknownError`), never a guessed name or a skipped check. |
 | **Trust-on-first-use for the deployer and switch SSH host keys** | The deployer host runs the DHCP/TFTP/HTTP services every node boots from; accepting its host key blindly puts the whole fleet's install path behind an unauthenticated first contact. `deployer.NewSSHClient` fails closed when `known_hosts_path` is empty — there is no TOFU path at all. |
-| **Persisting BMC pins to disk** | A persisted pin is a long-lived credential nobody rotates. BMC pins live in an in-memory store for the lifetime of that `platformctl bootstrap run` process only; SPKI pins are public-key hashes, so nothing is lost by discarding them. (A pin is the operator's `bmc_spki_pin`, or the certificate tofu pins on first contact: #83 barred tofu for the bmc class while it only fetched a CA bundle, and go-xkms#139 made it pin the BMC's own certificate, so it is allowed again.) |
+| **Persisting BMC pins to disk** | A persisted pin is a long-lived credential nobody rotates. BMC pins live in an in-memory store for the lifetime of that `platformctl bootstrap run` process only; SPKI pins are public-key hashes, so nothing is lost by discarding them. (A pin is the operator's `bmc_spki_pin`, or the BMC's own certificate, which `tofu` pins on first contact.) |
 | **Requiring a BMC on every node** | It would make the same automation unusable for a machine with no out-of-band controller. `BoardController` is the board-agnostic contract and `hasBoardManagement` is the single predicate; a node without a management block gets **zero** hardware operations and is observed rather than driven. |
 | **Skipping BMC MAC discovery when the operator listed MACs in YAML** | On a multi-NIC host the operator usually lists the PXE MAC, while the installed OS enumerates a different NIC as `eth0`. Every per-MAC lookup downstream then misses. Discovery takes the **union** of declared and discovered MACs, operator values first. |
 | **Keying installer config by hostname** | The node does not know its hostname yet — that is what it is fetching. Config is keyed by MAC and published under **every** known MAC, so the fetch succeeds whichever NIC came up first. |
 | **Storing the LUKS key as a plain file on the EFI partition** | The EFI partition is unencrypted and readable by anyone with the disk. The key exists only inside `installer.luks`; `firstboot.Executor.Run` returns `ErrNoLUKSKey` rather than falling back to a plain key file. |
 | **Using the `pcr-banks` file as the "already provisioned" marker** | `pcr-banks` is written on every successful install boot, before sealing has necessarily completed, so treating it as a marker silently skips TPM provisioning — and therefore the enrollment ceremony — on every fresh first boot. The marker is `seal-platform.pub`, which only exists once a platform seal was actually written. |
-| **Setting the TPM hierarchy auth to a PIN generated during first boot** | The PIN is discarded when first boot exits, so every later operation that needs owner-hierarchy auth fails. `Install` is called with a nil SO PIN; hierarchy auth is left empty and the protection boundary is the per-key SRK auth the daemon sets later. **Superseded:** the PIN is not discarded. firstboot sets the owner hierarchy auth to the SO PIN with `TPM2_HierarchyChangeAuth` and hands the PIN to `platformd` over the firstboot tmpfs handoff, at the SO PIN's configured kms path ([installer architecture](../installer/architecture.md), "First provision, the EK and recovery"). The keys are created under the empty owner auth and ownership is taken last; endorsement and lockout auth stay empty ([TPM engineering](../tpm/engineering.md) §4 item 5). |
+| **Setting the TPM hierarchy auth to a PIN that only first boot knows** | A PIN that is discarded when first boot exits makes every later operation that needs owner-hierarchy auth fail. First boot therefore sets the owner hierarchy auth to the SO PIN `platformd` uses and hands that PIN over through the firstboot tmpfs handoff (`tpmowner.SOPINHandoffFile`) ([installer architecture](../installer/architecture.md), "First provision, the EK and recovery"). `Install` gets a nil SO PIN, because a non-nil one would set the owner, endorsement and lockout auth together. The keys are created under the empty owner auth and ownership is taken last (`tpmowner.TakeOwnership`); endorsement and lockout auth stay empty ([TPM engineering](../tpm/engineering.md) §4 item 5). |
 | **Deleting `luks-key.bin` as soon as the seal is written** | The seal has not been *proved* until a clean reboot unseals with it. Deleting the key first leaves a machine with no fallback if the next boot's PCR policy does not match. The key is preserved pending a seal-confirmation handshake, and the cost — key plaintext inside an encrypted container — is accepted deliberately. |
 | **Returning success when sealing fell back to a plain-key unlock** | The machine boots, so it looks fine, and the daemon then fails at startup with a policy error nobody connects to the install. `ErrSealingFallbackUsed` makes the fallback a non-zero exit so the init service does not mark itself started and first boot re-runs. |
 | **Rebooting automatically to verify the PCR seal** | On hardware where a PCR differs between the installer and production initramfs, every verify-reboot fails, falls back, and fires another verify-reboot. Verification is deferred to the next operator-initiated reboot; the keyfile fallback covers the gap. |
 | **Tearing down the bootstrap container as soon as the last node installs** | The container is usually the only DHCP/DNS provider on the provisioning network. Teardown runs only after `controlPlaneHealthGate` confirms every control-plane node is serving; a failed gate skips teardown rather than stranding the fleet. A boot node (`deployer.boot_node`) is never torn down by a run. |
 | **Aborting the run when BMC enrollment fails** | Enrollment is a post-install ceremony, not a precondition for a working node. Failures are recorded per node in `BootstrapResult.BMCEnrollments` and logged as warnings; the operator retries with the BMC CLI. |
-| **One shared BMC TLS provider for the whole fleet** | Each BMC presents its own (usually self-signed, often expired) certificate, so one provider cannot carry every node's pin. A node that declares `bmc_spki_pin` or `bmc_trust` gets a node-scoped provider; nodes that declare neither share the run-scoped one. (The run-scoped provider also keeps a tofu pin across re-contacted BMCs within the run, `pkg/bootstrap/bmc_trust.go`; that works since go-xkms#139 made tofu endpoint pinning, after #83 had barred it as a CA-bundle fetch.) |
+| **One shared BMC TLS provider for the whole fleet** | Each BMC presents its own (usually self-signed, often expired) certificate, so one provider cannot carry every node's pin. A node that declares `bmc_spki_pin` or `bmc_trust` gets a node-scoped provider; nodes that declare neither share the run-scoped one. (The run-scoped provider also keeps a tofu pin across re-contacted BMCs within the run, `pkg/bootstrap/bmc_trust.go`.) |
 
 ## Component boundaries
 
@@ -142,12 +133,10 @@ pin before planning a partial rollout. The platform moved from 0.2.0-alpha to
 | **Physical switch configuration** | `pkg/switch/` — see [`docs/switch/`](../switch/architecture.md) | this repo, separate feature |
 | **DNS zones and DNSSEC signing** | [`docs/dns/`](../dns/) | this repo, separate feature |
 
-The ownership-register (handbook
-`software/docs/00-ownership-and-sdk-boundary.md` §R) rows this feature touches are the
-platform's *zero-touch provisioning* row (shared
-with [`docs/provisioning/`](../provisioning/)) and, at its lower edge, the
-qrdb-owned *barrier/seal* and *firstboot/bootstrap* rows — consumed strictly
-through `go-quicbaas/sdk/go`, never reimplemented here. `pkg/barrier` and
+Zero-touch provisioning belongs to this platform and is shared with
+[`docs/provisioning/`](../provisioning/). The barrier and seal at its lower edge
+belong to qrdb: they are consumed strictly through `go-quicbaas/sdk/go`, never
+reimplemented here. `pkg/barrier` and
 `pkg/trust` are wrappers over that SDK edge; if either grows behaviour the SDK
 does not have, that is a boundary defect, not a feature.
 
@@ -159,9 +148,8 @@ does not have, that is a boundary defect, not a feature.
 `bmc_address` gets protocol detection (or the declared `redfish`/`ipmi`), MAC
 discovery, and a best-effort hardware identity and system info read through the
 orchestrator's BMC client factory — identity first, so system info benefits
-when the identity retry recovers a failed Redfish discovery (#206). A node with
-`macs:` and no BMC is taken
-as declared. A node with `skip_install: true` is passed through untouched.
+when the identity retry recovers a failed Redfish discovery. A node with
+`macs:` and no BMC is taken as declared. A node with `skip_install: true` is passed through untouched.
 Discovered MACs are the **union** of YAML and BMC values, operator values first.
 
 Each node's EK is read the same way: the node's `ek_cert` (inline PEM) or
@@ -191,13 +179,13 @@ existing container is reused (`if-stale`, the default), always replaced
 
 ### NBD export server (`diskless-nbd`)
 
-A `diskless-nbd` node (#689) has no local disk. Its root is a per-device block
+A `diskless-nbd` node has no local disk. Its root is a per-device block
 device that the boot server exports over NBD. When the manifest holds at least
 one `diskless-nbd` entry, the container runs the export server
 (`pkg/bootstrap/nbd`) beside DHCP, TFTP and HTTP. It listens on the boot
 server's provisioning address, TCP `10809` by default (the IANA NBD port). That
-address is on the Pi netboot segment, prod VLAN 405, `192.0.2.0/24`, pure L2. The
-other model, `diskless`, is unchanged.
+address is on the Raspberry Pi netboot segment, which is pure L2. The other
+diskless model, `diskless`, does not use it.
 
 - **Handshake.** Fixed newstyle only. TLS is mandatory: before
   `NBD_OPT_STARTTLS`, every option except `NBD_OPT_ABORT` is refused, so no
@@ -217,23 +205,24 @@ other model, `diskless`, is unchanged.
   `VolumeProvider`, so the server is the same whatever the store. The store
   built today is local files on a single boot node: one file per device,
   `<volume-dir>/<identity>.img`. It is created sparse at the configured size
-  on first attach, and kept at its size afterwards. The node LUKS-encrypts it (#685), so the server holds ciphertext
-  only.
+  on first attach, and kept at its size afterwards. The node
+  LUKS-encrypts it, so the server holds ciphertext only.
 - **Commands.** `READ`, `WRITE` (with `FUA`), `FLUSH`, `TRIM` and `DISC`.
   A command that fails is answered with an NBD error code. Only a malformed
   request (a bad magic or a truncated payload) closes the connection.
 
 The node's `platform_nbd_server` reader (`nbd.ServerFromCmdline`) is built in
 the same package, beside a TLS client (`nbd.Attach`, `nbd.NewClientConfig`)
-that the node no longer uses. The installer row (#1695) changed the node's
-attach to plain kernel NBD inside the SDN overlay: `platform-initrd` brings up
+that the node does not use. The node attaches with plain kernel NBD inside the
+SDN overlay: `platform-initrd` brings up
 the provisioning network, enrols with enroll-01, fetches its device
 configuration, brings up the kernel WireGuard tunnel from it and only then
 attaches the export from the server's overlay address
 (`initrd.AttachNBDOverlay`,
 [installer engineering](../installer/engineering.md#the-overlay-attach)).
-Serving plain NBD on the overlay address, in place of the TLS handshake and
-IDevID client authentication above, is this row's open half. Built too is the installer's `nbd` target, which
+The export server does not serve plain NBD on the overlay address yet: it
+answers only with the TLS handshake and IDevID client authentication above. The
+installer's `nbd` target
 installs the node onto its attached export, with the sealed key and PCR banks
 in the export's metadata partition
 ([installer engineering](../installer/engineering.md#the-nbd-metadata-area)).
@@ -259,7 +248,7 @@ deployer does not yet give the container the export server's settings, so a
 deploy that names such a node fails closed when the container starts. The
 server lives as long as the container does, so the Phase 7 teardown stops it.
 
-All of this sits behind the `nbd` build tag (#2608): `pkg/bootstrap/nbd`,
+All of this sits behind the `nbd` build tag: `pkg/bootstrap/nbd`,
 the installer's `nbd_*` files, `pkg/bootstrap/container/nbd.go` and
 pxeboot's `-nbd-*` flags compile only with it. `pkg/iso` and `pkg/ipxe` never
 import the NBD package themselves. The boot-model name the export server and
@@ -345,14 +334,14 @@ the logged fallback.
    re-provision with a `TPM2_Clear`, which would regenerate the storage seed
    and invalidate the seal written in step 4.
 4. Seal the LUKS key **under the Platform KeyStore SRK** (never the SSRK)
-   with the platform policy on the sealed object (`PlatformPolicy: true`,
-   `pkg/firstboot/strategy.go:1328`), and write it to the EFI partition.
+   with the platform policy on the sealed object (`PlatformPolicy: true`, in
+   `pkg/firstboot/strategy.go`), and write it to the EFI partition.
    This is the only seal first boot writes: it writes no upgrade seal, and
    it deletes any `seal-upgrade.*` it finds
-   (`deleteUpgradeSeals`, `pkg/firstboot/strategy.go:1387`). `pcr-banks` records the parent handle
+   (`FirstbootSealStrategy.deleteUpgradeSeals`). `pcr-banks` records the parent handle
    and its authorization mode (`keystore-platform-policy`) for the unseal
    side to replay. It also records the configured `seal-pcrs` list
-   (`formatPCRBanksContent`, `pkg/firstboot/strategy.go:1375`), but that list is never applied to
+   (`formatPCRBanksContent`), but that list is never applied to
    the seal; the platform policy decides which PCRs bind it.
 5. Unlock the LUKS root; copy the installer's contents onto it; apply the
    recovery-key strategy (destroy or escrow).
@@ -364,19 +353,17 @@ unlocked the root — `TPM-PCR`, `Keyfile`, `TPM-NoPCR`, `TPM-Upgrade`, `FIDO2`
 or `Password`, matching the strategy's `Name()` — in two places: in the
 manager (`Manager.UnlockedWith()`, what `platform-initrd boot` acts on
 below) and at `/run/platform/unlock-strategy` (`initrd.UnlockStrategyMarkerPath`,
-one line, for the booted system). Until #681 the marker was written only by
-`StrategyChain.Execute`, which the boot path does not use; `unlockWithAudit`
-writes it now too.
+one line, for the booted system). `unlockWithAudit` writes the marker on the
+boot path.
 
 The value is written **only after `Unlock` returns success**, never when a
 strategy is merely attempted, and a boot that unlocks by no strategy leaves no
-marker at all. Both directions matter because the marker is the evidence #63
-uses to decide the TPM-PCR path has been *proven* before wiping
+marker at all. Both directions matter because the marker is the evidence that says the TPM-PCR path has been *proven* before anything wipes
 `installer.luks`: a marker naming a strategy that was tried rather than one
 that worked would authorise destroying the keyfile on a boot that had just
 needed it. Absence is the safe state — no marker, no wipe.
 
-**Seal confirmation (the second half, #63 / #681).** `installer.luks` remains
+**Seal confirmation.** `installer.luks` remains
 on the ESP after this phase. The next boot that opens the root **with
 `TPM-PCR`** while the container is still there is the proof first boot
 deferred, and `platform-initrd boot` acts on it in the same process, before
@@ -416,39 +403,32 @@ the firstboot admin client certificate it presents. A node with a discovered
 EK gets it as `ek_cert`, prestaged on the profile; a node without one gets
 `ek_first_use: true`, and config delivery pins the first EK the node presents
 ([config delivery](../provisioning/config-delivery.md#first-use-of-a-bootstrapped-nodes-ek)).
-The unauthenticated `POST /api/v1/devices/templates/{id}/create-profile`
-still refuses `ek_cert` (`ErrEKCertNotAccepted`) and never sets
-`ek_first_use`: on an ungated route either would let any caller that reaches
-the control plane choose which EK a profile trusts. Moving the seed to the
-admin route is an auth change pending an owner decision
-([plan](../plans/2608.md)).
+Only that route decides which EK a profile trusts: the provisioning client's
+`POST /api/v1/devices/templates/{id}/create-profile` refuses `ek_cert`
+(`ErrEKCertNotAccepted`) and never sets `ek_first_use`.
 
 The node reads its profile's config back at boot with
 `GET /api/v1/devices/config?mac=…` (or `?serial=…`). The route is
 unauthenticated by design, because its caller is a machine that is still
-booting and holds no credential, so the boundary is where it is served
-(#177):
+booting and holds no credential, so the boundary is where it is served:
 
 - **Provisioning listener only.** Only a webservice with
   `surface: provisioning` mounts the route, and that listener mounts nothing
   else. Every full and edge listener answers it with the unknown-route `404`
-  (`WebServerV1.buildRoutes`, `pkg/webservice/webserver_v1.go:1233-1243`).
+  (`WebServerV1.buildRoutes`, `pkg/webservice/webserver_v1.go`).
 - **Bound inside the provisioning zone.** Startup refuses a provisioning
   listener unless its `bind-host` is an IP literal inside the provisioning
-  zone of the node's network plan (`webservice.ValidateProvisioningSurface`,
-  `pkg/webservice/provisioning.go:37`, called from `App.validateWebServices`
+  zone of the node's network plan (`webservice.ValidateProvisioningSurface`, called from `App.validateWebServices`
   in `pkg/app/app.go`). That zone is the isolated provisioning VLAN, and its
-  flows, not the bound address alone, keep everything else off the route. A
-  host on that VLAN that knows or guesses a MAC or serial still reads that
-  profile's config.
-- **EK-bound challenge: PLANNED, blocked on the SDK.** The #177 follow-up
-  releases a config only to the machine whose EK the profile names. The SDK
+  flows, not the bound address alone, keep everything else off the route.
+- **EK-bound challenge: PLANNED, blocked on the SDK.** It releases a config
+  only to the machine whose EK the profile names. The SDK
   has no activation the device can answer from the installer, before first
   boot creates its IAK
   ([`docs/provisioning/engineering.md`](../provisioning/engineering.md) §3,
   Planned).
 
-The ruling and the route's shapes are in [`api.md`](api.md) §6; the trust
+The decision and the route's shapes are in [`api.md`](api.md) §6; the trust
 boundary is in [`docs/device/architecture.md`](../device/architecture.md)
 §4.2.
 
@@ -503,9 +483,9 @@ platform is first drawn here.
 1. **Operator workstation → BMC.** The first contact with a BMC is the weakest
    link in the whole flow: BMC certificates are typically self-signed and often
    expired. The `bmc` trust class allows `dane`, `spki`, `ca-file` and
-   `tofu`. `tofu` was barred under #83 while it only fetched a CA bundle, which
-   a BMC does not serve; go-xkms#139 made it pin the BMC's own certificate on
-   first contact, so it is allowed again. First contact is `tofu` where the
+   `tofu`, which pins the BMC's own certificate on first contact. The
+   `bootstrap` class allows `dane`, `noise`, `spki`, `embedded` and `tofu`
+   (`allowedStrategies`, `pkg/trust/config.go`). First contact is `tofu` where the
    chain lists it, else `bmc_spki_pin`, a fingerprint the operator supplies out
    of band. In a `platformctl bootstrap` run a tofu pin lives in memory for the
    run only. Nothing is persisted, so a later run starts from the same place —
@@ -545,25 +525,23 @@ platform is first drawn here.
    the TPM, not the filesystem.
 
    There is **no upgrade seal in production**. The initrd still registers the
-   `TPM-Upgrade` reader (`pkg/initrd/initrd.go:187-188`, priority 2,
-   `pkg/initrd/strategy_tpm_upgrade.go:65`) and it runs every boot, but it
-   finds no `seal-upgrade.*` files and declines
-   (`pkg/initrd/strategy_tpm_upgrade.go:116-117`). The writer,
-   `writeUpgradeSealedObjects` (`pkg/firstboot/executor.go:762-773`), is
-   called only from `Executor.Run` (`pkg/firstboot/executor.go:356`), and
-   nothing calls `Run`: `platformctl firstboot` builds an executor
-   (`pkg/cli/commands/firstboot/firstboot.go:155`) but unlocks through
-   `FirstbootSealStrategy` (`firstboot.go:171-189`). So a kernel or firmware
+   `TPM-Upgrade` reader (`registerDefaultStrategies`, `pkg/initrd/initrd.go`),
+   but it finds no `seal-upgrade.*` files and declines (`TPMUpgradeStrategy`,
+   `pkg/initrd/strategy_tpm_upgrade.go`). The writer,
+   `writeUpgradeSealedObjects`, is called only from `Executor.Run`
+   (`pkg/firstboot/executor.go`), and nothing calls `Run`: `platformctl
+   firstboot` builds an executor but unlocks through `FirstbootSealStrategy`
+   (`pkg/cli/commands/firstboot/firstboot.go`). So a kernel or firmware
    change that moves the bound PCRs falls through the chain: `TPM-PCR` fails
    under the platform policy, `TPM-Upgrade` declines, `FIDO2` runs only if
    enrolled, `Keyfile` has no `installer.luks` once seal confirmation wiped
    it, and the boot stops at the `Password` prompt. After the passphrase,
    platformd sees the Platform SRK policy no longer match the current PCRs
-   (`tpmCausePolicyDrift`, `pkg/app/app.go:1936`) beside a present seal and
-   refuses to start: `resolveTPMRecovery` (`pkg/app/app.go:1980`) returns
-   `ErrTPMSealPolicyDrift` (`pkg/app/tpm_seal_guard.go:214`).
+   (`tpmCausePolicyDrift`) beside a present seal and refuses to start:
+   `App.InitTPM` (`pkg/app/app.go`) calls `resolveTPMRecovery`, which returns
+   `ErrTPMSealPolicyDrift` (both in `pkg/app/tpm_seal_guard.go`).
 
-   *Planned, not implemented (go-xkms #1443):* `TPM-Upgrade` stays; upgraded
+   *Planned, not implemented:* `TPM-Upgrade` stays; upgraded
    images are built and signed centrally and staged, not rebuilt on the
    device; the bound PCR set becomes configurable per board, default 7 and
    11; and the upgrade seal gets a named policy approved for the predicted

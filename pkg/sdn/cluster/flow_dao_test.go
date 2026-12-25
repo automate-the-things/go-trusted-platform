@@ -753,8 +753,8 @@ func TestFlowDAO_WithComplexMatch(t *testing.T) {
 			EthSrc:  "00:11:22:33:44:55",
 			EthDst:  "66:77:88:99:aa:bb",
 			EthType: &ethType,
-			IPv4Src: "192.168.1.0/24",
-			IPv4Dst: "10.0.0.1",
+			IPv4Src: "192.0.2.0/24",
+			IPv4Dst: "198.51.100.1",
 			IPProto: &ipProto,
 			TCPDst:  &tcpDst,
 		},
@@ -769,8 +769,8 @@ func TestFlowDAO_WithComplexMatch(t *testing.T) {
 	assert.Equal(t, "00:11:22:33:44:55", retrieved.Match.EthSrc)
 	assert.Equal(t, "66:77:88:99:aa:bb", retrieved.Match.EthDst)
 	assert.Equal(t, uint16(0x0800), *retrieved.Match.EthType)
-	assert.Equal(t, "192.168.1.0/24", retrieved.Match.IPv4Src)
-	assert.Equal(t, "10.0.0.1", retrieved.Match.IPv4Dst)
+	assert.Equal(t, "192.0.2.0/24", retrieved.Match.IPv4Src)
+	assert.Equal(t, "198.51.100.1", retrieved.Match.IPv4Dst)
 	assert.Equal(t, uint8(6), *retrieved.Match.IPProto)
 	assert.Equal(t, uint16(80), *retrieved.Match.TCPDst)
 }
