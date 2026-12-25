@@ -99,10 +99,13 @@ func runRenew(flags *cli.CommonFlags, serial string, days int, force bool) error
 	}
 
 	printer := base.Printer()
+	errNoCertificate := ErrRenewCertificateFailed{Reason: "the server returned no certificate"}
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(result)
+		if err := printer.Print(result); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if result.NewCertificate != nil {
@@ -113,10 +116,16 @@ func runRenew(flags *cli.CommonFlags, serial string, days int, force bool) error
 			printCertificateDetails(printer, result.NewCertificate)
 		} else {
 			printer.PrintError("Failed to renew certificate")
+			return &cli.RenderedError{Err: errNoCertificate}
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	// The JSON and YAML replies carry no refusal, so it is still to be described.
+	if result.NewCertificate == nil {
+		return errNoCertificate
+	}
+	return nil
 }

@@ -1195,7 +1195,11 @@ func TestRunStop_States(t *testing.T) {
 			out, err := captureStdout(t, func() error {
 				return runStop(socketFlags(sock, cli.OutputFormatTable), "b-1")
 			})
-			require.NoError(t, err)
+			if tt.stopped {
+				require.NoError(t, err)
+			} else {
+				assert.Equal(t, &cli.RenderedError{Err: ErrStopVTPMFailed{Reason: "the vTPM is still running"}}, err)
+			}
 			assert.Equal(t, tt.want, out)
 			assertRequest(t, srv, &platformv1.StopVTPMRequest{BundleId: "b-1"})
 		})
@@ -1209,6 +1213,17 @@ func TestRunStop_States(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"bundle_id": "b-1", "stopped": true}, decodeJSON(t, out))
 	})
+
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		t.Run("refused "+string(format), func(t *testing.T) {
+			sock := startVTPMServer(t, &fakeVTPMServer{})
+			out, err := captureStdout(t, func() error {
+				return runStop(socketFlags(sock, format), "b-1")
+			})
+			assert.Equal(t, &cli.RenderedError{Err: ErrStopVTPMFailed{Reason: "the vTPM is still running"}}, err)
+			assert.Contains(t, out, "b-1")
+		})
+	}
 }
 
 func TestRunTemplateCreate_PrintsTemplateAndSendsOptions(t *testing.T) {
