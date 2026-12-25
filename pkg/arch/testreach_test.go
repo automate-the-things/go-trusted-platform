@@ -40,7 +40,6 @@ import (
 // review; a package that becomes reachable — a stage runs it, or TEST_UNIT_PKGS
 // re-adds it — comes off it, and the ratchet fails until it does.
 var deliberatelyUnreached = map[string]string{
-	"pkg/api/grpc":                    "gRPC server harness; unrouted, see #34",
 	"pkg/cli":                         "needs a running platformd",
 	"pkg/cli/commands":                "needs a running platformd; the SUBpackages are reached (#319)",
 	"pkg/compute":                     "needs an OCI runtime",

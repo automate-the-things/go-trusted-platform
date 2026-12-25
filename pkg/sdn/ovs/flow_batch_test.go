@@ -120,7 +120,7 @@ func TestAddFlows_Conversion(t *testing.T) {
 		{
 			Table:    5,
 			Priority: 200,
-			Match:    "dl_type=0x0800,nw_dst=10.0.0.0/24",
+			Match:    "dl_type=0x0800,nw_dst=192.0.2.0/24",
 			Actions:  "NORMAL",
 		},
 	}

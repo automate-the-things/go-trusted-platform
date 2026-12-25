@@ -7,8 +7,9 @@ rather than an installer ISO: `platformctl diskimage create --target rpi
 [docs/factory-image/](../../../../../docs/factory-image/); the hardware
 runbook is its [user.md](../../../../../docs/factory-image/user.md).
 A Pi as a compute node of the dedicated profile is built with `--role
-compute`, and a CM4, Pi 4 or (experimentally) Pi 5 as a standalone control
-plane with `--role control-plane`, from [`dedicated/raspberrypi/`](../../dedicated/raspberrypi/README.md);
+compute`, a Pi 4 gateway with `--role gateway`, and a CM4, Pi 4 or
+(experimentally) Pi 5 as a standalone control plane with `--role
+control-plane`, from [`dedicated/raspberrypi/`](../../dedicated/raspberrypi/README.md);
 the hardware prerequisites below apply to them too (to the Pi 4 and CM4 — the
 experimental Pi 5 compute and control-plane templates list what differs there).
 
@@ -17,9 +18,10 @@ experimental Pi 5 compute and control-plane templates list what differs there).
 | `rpi4/` | Raspberry Pi 4 Model B | `bcm2711-rpi-4-b.dtb` | Image builds and boots on the QEMU virt stand-in; hardware validation per the runbook |
 
 Without `--role`, the other boards the image builder knows (the Pi 400,
-`cm4`, `rpi3b+`, `rpi5`) fall back to `single-node/default.yaml` until they
-get a directory here; copy `rpi4/default.yaml` and change `hardware-model` and
-`os.hostname`. With `--role` nothing falls back: `--model cm4 --role
+`cm4`, `rpi3b+`, `rpi5`) have no directory here and fall back to
+`single-node/default.yaml`, which describes an x86 host. For one of them, copy
+`rpi4/default.yaml`, change `hardware-model` and `os.hostname`, and pass the
+copy with `--platform-config`. With `--role` nothing falls back: `--model cm4 --role
 control-plane` builds the dedicated CM4 control plane, and the Pi 5 has only
 the experimental dedicated compute and control-plane templates.
 
@@ -51,6 +53,7 @@ the experimental dedicated compute and control-plane templates.
 | `hardware-manufacturer` / `hardware-model` | `Raspberry Pi` / `Raspberry Pi 4 Model B` | the `pkg/quirks` entry: `console=ttyAMA0,115200 console=tty1 rootwait` |
 | `seal-pcrs` | `[0, 4, 7, 9]` | U-Boot's TCG2 measures PCR 0 (U-Boot version), 4 (the UKI), 7 (Secure Boot state); the EFI stub measures 9 |
 | `uki.kernel-path` / `initramfs-path` | `/boot/vmlinuz-rpi` / `/boot/initramfs-rpi` | the `linux-rpi` file names |
+| `trust.bmc.strategies` | `[dane, spki, ca-file]` | the x86 template also lists `tofu`; a Raspberry Pi has no BMC |
 | `os.hostname` | `rpi4.trusted-platform.local` | per-node; override it |
 
 Everything else is the single-node reference configuration, and the same
