@@ -215,10 +215,12 @@ func (e *Executor) installGatewaydService(platformConfig []byte) error {
 	}, fileExists, hostCommand, e.logInfo, e.logWarn)
 }
 
-// gatewaydInstallPaths are the two locations the install writes.
+// gatewaydInstallPaths are the two locations the install writes. keepConfig
+// leaves a config that is already there as it is.
 type gatewaydInstallPaths struct {
 	configDir  string
 	initScript string
+	keepConfig bool
 }
 
 func fileExists(path string) bool {
@@ -232,46 +234,10 @@ func fileExists(path string) bool {
 func installGatewaydServiceAt(platformConfig []byte, paths gatewaydInstallPaths, present func(string) bool,
 	run commandRunner, info, warn func(msg string, kv ...any)) error {
 
-	enabled, err := tpconfig.GatewayRoleEnabled(platformConfig)
-	if err != nil {
+	installed, identityErr, err := writeGatewaydFiles(platformConfig, paths, present, info)
+	if err != nil || !installed {
 		return err
 	}
-	if !enabled {
-		info("Node is not a gateway; gatewayd not installed")
-		return nil
-	}
-	if !present("/usr/sbin/gatewayd") && !present("/usr/bin/gatewayd") {
-		return &ErrGatewaydBinaryAbsent{}
-	}
-
-	rendered, identityErr := renderGatewaydConfig(platformConfig, present)
-	if identityErr != nil {
-		var missing *ErrGatewaydIdentityMissing
-		if !errors.As(identityErr, &missing) {
-			return identityErr
-		}
-	}
-
-	if err := os.MkdirAll(paths.configDir, 0700); err != nil {
-		return &WrappedError{Msg: fmt.Sprintf("failed to create %s", paths.configDir), Err: err}
-	}
-	configPath := filepath.Join(paths.configDir, gatewaydConfigFile)
-	if err := os.WriteFile(configPath, rendered, 0600); err != nil {
-		return &WrappedError{Msg: fmt.Sprintf("failed to write %s", configPath), Err: err}
-	}
-	info("Rendered gatewayd config", "path", configPath)
-
-	loadJool, err := gatewaydNAT64Enabled(platformConfig)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(paths.initScript), 0755); err != nil {
-		return &WrappedError{Msg: "failed to create the init.d directory", Err: err}
-	}
-	if err := os.WriteFile(paths.initScript, []byte(renderGatewaydInitScript(loadJool)), 0755); err != nil {
-		return &WrappedError{Msg: fmt.Sprintf("failed to write init script %s", paths.initScript), Err: err}
-	}
-	info("Created gatewayd OpenRC init script", "path", paths.initScript, "loads_jool", loadJool)
 
 	if output, err := run("rc-update", "add", "gatewayd", "default"); err != nil {
 		return &CommandOutputError{Msg: "failed to enable gatewayd service", Err: err, Detail: fmt.Sprintf(" (output: %s)", string(output))}
@@ -287,6 +253,103 @@ func installGatewaydServiceAt(platformConfig []byte, paths gatewaydInstallPaths,
 	if identityErr != nil {
 		warn(identityErr.Error())
 	}
+	return identityErr
+}
+
+// writeGatewaydFiles writes the rendered config and the OpenRC script of a
+// gateway-role node. It reports false, with nothing written, for every other
+// role. identityErr is the reporter identity gap of an install that did happen.
+func writeGatewaydFiles(platformConfig []byte, paths gatewaydInstallPaths, present func(string) bool,
+	info func(msg string, kv ...any)) (installed bool, identityErr, err error) {
+
+	enabled, err := tpconfig.GatewayRoleEnabled(platformConfig)
+	if err != nil {
+		return false, nil, err
+	}
+	if !enabled {
+		info("Node is not a gateway; gatewayd not installed")
+		return false, nil, nil
+	}
+	if !present("/usr/sbin/gatewayd") && !present("/usr/bin/gatewayd") {
+		return false, nil, &ErrGatewaydBinaryAbsent{}
+	}
+
+	rendered, identityErr := renderGatewaydConfig(platformConfig, present)
+	if identityErr != nil {
+		var missing *ErrGatewaydIdentityMissing
+		if !errors.As(identityErr, &missing) {
+			return false, nil, identityErr
+		}
+	}
+
+	if err := os.MkdirAll(paths.configDir, 0700); err != nil {
+		return false, nil, &WrappedError{Msg: fmt.Sprintf("failed to create %s", paths.configDir), Err: err}
+	}
+	configPath := filepath.Join(paths.configDir, gatewaydConfigFile)
+	if stat, statErr := os.Stat(configPath); paths.keepConfig && statErr == nil && stat.Size() > 0 {
+		info("Kept the existing gatewayd config", "path", configPath)
+	} else {
+		if err := os.WriteFile(configPath, rendered, 0600); err != nil {
+			return false, nil, &WrappedError{Msg: fmt.Sprintf("failed to write %s", configPath), Err: err}
+		}
+		info("Rendered gatewayd config", "path", configPath)
+	}
+
+	loadJool, err := gatewaydNAT64Enabled(platformConfig)
+	if err != nil {
+		return false, nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(paths.initScript), 0755); err != nil {
+		return false, nil, &WrappedError{Msg: "failed to create the init.d directory", Err: err}
+	}
+	if err := os.WriteFile(paths.initScript, []byte(renderGatewaydInitScript(loadJool)), 0755); err != nil {
+		return false, nil, &WrappedError{Msg: fmt.Sprintf("failed to write init script %s", paths.initScript), Err: err}
+	}
+	info("Created gatewayd OpenRC init script", "path", paths.initScript, "loads_jool", loadJool)
+	return true, identityErr, nil
+}
+
+// installGatewaydInRoot packages gatewayd in a root filesystem mounted at
+// root, which is not the running system: it writes the files there and enables
+// the service with the symlink rc-update makes, so OpenRC starts gatewayd when
+// that root boots. A seal retry comes through here again, after the operator
+// may have edited /etc/gatewayd/config.yaml: a root that already has the
+// service enabled is left alone, and an existing config is always kept.
+func installGatewaydInRoot(root string, info func(msg string, kv ...any)) error {
+	link := filepath.Join(root, "etc", "runlevels", "default", "gatewayd")
+	if _, err := os.Lstat(link); err == nil {
+		return nil
+	}
+	platformConfig, err := os.ReadFile(filepath.Join(root, "etc", "trusted-platform", "config.yaml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return &WrappedError{Msg: "failed to read the platform config", Err: err}
+	}
+
+	// Lstat: /usr/sbin/gatewayd is an absolute symlink, which does not resolve
+	// outside its own root.
+	present := func(path string) bool {
+		_, err := os.Lstat(filepath.Join(root, path))
+		return err == nil
+	}
+	installed, identityErr, err := writeGatewaydFiles(platformConfig, gatewaydInstallPaths{
+		configDir:  filepath.Join(root, gatewaydConfigDir),
+		initScript: filepath.Join(root, gatewaydInitScript),
+		keepConfig: true,
+	}, present, info)
+	if err != nil || !installed {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+		return &WrappedError{Msg: "failed to create the default runlevel", Err: err}
+	}
+	if err := os.Symlink("/etc/init.d/gatewayd", link); err != nil {
+		return &WrappedError{Msg: "failed to enable gatewayd service", Err: err}
+	}
+	info("Enabled gatewayd service at default runlevel")
 	return identityErr
 }
 

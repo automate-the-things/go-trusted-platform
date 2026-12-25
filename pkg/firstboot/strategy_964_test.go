@@ -274,6 +274,86 @@ func TestStrategyUnlock_NoTPMFallsBackToPlainKey(t *testing.T) {
 	}
 }
 
+// gatewayInstallerConfig is an installer config of a gateway-role node with a
+// direct (non-LVM) root.
+const gatewayInstallerConfig = "disk:\n  root-filesystem: ext4\n  encryption:\n    tpm:\n      recovery-key-strategy: destroy\n" +
+	"gateway:\n  enabled: true\n  id: node-01-gateway\n"
+
+// The strategy is what a first boot runs, so it is what installs gatewayd on a
+// gateway-role node: config, init script and default runlevel, in the root.
+func TestStrategyUnlock_GatewayRoleInstallsGatewayd(t *testing.T) {
+	f := newUnlockFixture(t, nil)
+	writeInstallerConfig(t, gatewayInstallerConfig)
+	writeHostFile(t, strategyRootMountPoint+"/usr/bin/gatewayd", []byte("binary"))
+
+	if err := f.strategy.Unlock(context.Background(), f.volume); !errors.Is(err, ErrSealingFallbackUsed) {
+		t.Fatalf("Unlock() = %v, want ErrSealingFallbackUsed", err)
+	}
+
+	config := strategyRootMountPoint + "/etc/gatewayd/config.yaml"
+	if got := readHostFile(t, config); !strings.Contains(got, "id: node-01-gateway") {
+		t.Errorf("gatewayd config = %q, want the gateway section", got)
+	}
+	if got := readHostFile(t, strategyRootMountPoint+"/etc/init.d/gatewayd"); !strings.HasPrefix(got, "#!/sbin/openrc-run") {
+		t.Errorf("init script = %q, want an OpenRC script", got)
+	}
+	link, err := os.Readlink(hostPath(strategyRootMountPoint + "/etc/runlevels/default/gatewayd"))
+	if err != nil || link != "/etc/init.d/gatewayd" {
+		t.Errorf("default runlevel entry = %q, %v, want /etc/init.d/gatewayd", link, err)
+	}
+
+	// A seal retry runs the strategy again; the operator's edit survives it,
+	// also when the service has to be enabled again.
+	writeHostFile(t, config, []byte("edited: true\n"))
+	linkPath := hostPath(strategyRootMountPoint + "/etc/runlevels/default/gatewayd")
+	for _, enabled := range []bool{true, false} {
+		if !enabled {
+			if err := os.Remove(linkPath); err != nil {
+				t.Fatalf("remove the runlevel entry: %v", err)
+			}
+		}
+		if err := installGatewaydInRoot(hostPath(strategyRootMountPoint), noLog); err != nil {
+			t.Fatalf("second install (enabled=%v): %v", enabled, err)
+		}
+		if got := readHostFile(t, config); got != "edited: true\n" {
+			t.Errorf("gatewayd config after a second install (enabled=%v) = %q, want the operator's", enabled, got)
+		}
+		if _, err := os.Lstat(linkPath); err != nil {
+			t.Errorf("default runlevel entry after a second install (enabled=%v): %v", enabled, err)
+		}
+	}
+}
+
+// A gateway without its binary boots all the same, with nothing enabled.
+func TestStrategyUnlock_GatewaydFailureDoesNotStopTheBoot(t *testing.T) {
+	f := newUnlockFixture(t, nil)
+	writeInstallerConfig(t, gatewayInstallerConfig)
+
+	if err := f.strategy.Unlock(context.Background(), f.volume); !errors.Is(err, ErrSealingFallbackUsed) {
+		t.Fatalf("Unlock() = %v, want ErrSealingFallbackUsed", err)
+	}
+	var absent *ErrGatewaydBinaryAbsent
+	if err := installGatewaydInRoot(hostPath(strategyRootMountPoint), noLog); !errors.As(err, &absent) {
+		t.Errorf("installGatewaydInRoot() = %v, want ErrGatewaydBinaryAbsent", err)
+	}
+	if hostFileExists(strategyRootMountPoint + "/etc/gatewayd") {
+		t.Error("/etc/gatewayd exists without a gatewayd binary")
+	}
+}
+
+func TestStrategyUnlock_OtherRolesGetNoGatewayd(t *testing.T) {
+	f := newUnlockFixture(t, nil)
+
+	if err := f.strategy.Unlock(context.Background(), f.volume); !errors.Is(err, ErrSealingFallbackUsed) {
+		t.Fatalf("Unlock() = %v, want ErrSealingFallbackUsed", err)
+	}
+	for _, p := range []string{"/etc/gatewayd", "/etc/init.d/gatewayd", "/etc/runlevels/default/gatewayd"} {
+		if hostFileExists(strategyRootMountPoint + p) {
+			t.Errorf("%s exists on a node that is not a gateway", p)
+		}
+	}
+}
+
 // A seal from an earlier boot skips provisioning and records the idempotent
 // skip as the retry reason; an open root mapping is not reopened.
 func TestStrategyUnlock_PriorSealSkipsProvisioning(t *testing.T) {
