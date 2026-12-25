@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
@@ -226,6 +227,10 @@ func (h *QUICServiceHandler) handleDNSUpdateRecord(ctx context.Context, req *qui
 	// A bad new value is refused before the old record is removed.
 	if err := dns.ValidateRecordValue(updateReq.RecordType, updateReq.Value); err != nil {
 		return h.errorResponse(quicwire.StatusInvalidArgument, err)
+	}
+	// So is a TTL that AddRecord refuses.
+	if int64(updateReq.TTL) > math.MaxInt32 {
+		return h.errorResponse(quicwire.StatusInvalidArgument, dns.ErrInvalidTTL)
 	}
 
 	// Update is delete + add; a record that does not exist is not updated.
