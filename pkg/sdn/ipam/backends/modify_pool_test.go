@@ -51,6 +51,9 @@ func TestModifyPool_ConcurrentChangesAllHold(t *testing.T) {
 			for range writers {
 				wg.Go(func() {
 					_, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
+						// Hold the change open so that, without the lock, the
+						// other writers read the pool before this one is stored.
+						time.Sleep(time.Millisecond)
 						p.Description += "x"
 						return nil
 					})
