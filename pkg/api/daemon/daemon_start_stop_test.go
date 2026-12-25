@@ -20,6 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/local"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -285,6 +288,50 @@ func TestStop_WithGRPCServerRunning(t *testing.T) {
 	err = d.Stop(ctx)
 	if err != nil {
 		t.Errorf("Stop() failed: %v", err)
+	}
+}
+
+// TestStop_WithIdleStreamOpen pins that an open stream with nothing to send
+// does not hold Stop: the streams end before the gRPC servers drain.
+func TestStop_WithIdleStreamOpen(t *testing.T) {
+	config := testConfig(shortSocketDir(t) + "/d.sock")
+	d, err := New(config)
+	if err != nil {
+		t.Fatalf("New() failed: %v", err)
+	}
+	subscribed := make(chan struct{}, 1)
+	d.service.onSubscribe = func() { subscribed <- struct{}{} }
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	conn, err := grpc.NewClient("unix://"+config.GRPCSocketPath, grpc.WithTransportCredentials(local.NewCredentials()))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	streamCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := platformv1.NewPlatformDaemonClient(conn).StreamLogs(streamCtx, &platformv1.StreamLogsRequest{}); err != nil {
+		t.Fatalf("StreamLogs() failed: %v", err)
+	}
+	select {
+	case <-subscribed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream did not open")
+	}
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- d.Stop(context.Background()) }()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Errorf("Stop() failed: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		cancel() // let the held Stop finish
+		<-stopped
+		t.Fatal("Stop() waited for the idle stream")
 	}
 }
 

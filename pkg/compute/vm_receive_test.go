@@ -716,7 +716,7 @@ func TestClose_ReapsPendingReceivers(t *testing.T) {
 func TestReceiveIncoming_ListensOnTheConfiguredAddress(t *testing.T) {
 	orch := newOpsOrchestrator(t)
 	orch.config.MigrationTLS = &fakeServerTLS{dir: t.TempDir()}
-	orch.config.MigrationListenAddress = "10.20.0.11:49152"
+	orch.config.MigrationListenAddress = "192.0.2.11:49152"
 
 	var gotParams *incomingReceiverParams
 	swapReceiverLauncher(t, func(ctx context.Context, p *incomingReceiverParams) (incomingReceiver, error) {
@@ -731,11 +731,11 @@ func TestReceiveIncoming_ListensOnTheConfiguredAddress(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, gotParams)
-	assert.Equal(t, netip.MustParseAddrPort("10.20.0.11:49152"), gotParams.listen)
+	assert.Equal(t, netip.MustParseAddrPort("192.0.2.11:49152"), gotParams.listen)
 }
 
 func TestReceiveIncoming_RefusesAnUndeterminedListenAddress(t *testing.T) {
-	for _, address := range []string{"", "eth0:49152", "10.20.0.11", "224.0.0.1:49152"} {
+	for _, address := range []string{"", "eth0:49152", "192.0.2.11", "224.0.0.1:49152"} {
 		t.Run(address, func(t *testing.T) {
 			orch := newOpsOrchestrator(t)
 			tlsProv := &fakeServerTLS{dir: t.TempDir()}
@@ -787,8 +787,8 @@ func TestReceiverPort_UnbindableListenAddress(t *testing.T) {
 }
 
 func TestMigrateIncomingURI(t *testing.T) {
-	assert.Equal(t, "tcp:10.20.0.11:49152", migrateIncomingURI(netip.MustParseAddr("10.20.0.11"), 49152))
-	assert.Equal(t, "tcp:[fd00::11]:49152", migrateIncomingURI(netip.MustParseAddr("fd00::11"), 49152))
+	assert.Equal(t, "tcp:192.0.2.11:49152", migrateIncomingURI(netip.MustParseAddr("192.0.2.11"), 49152))
+	assert.Equal(t, "tcp:[2001:db8::11]:49152", migrateIncomingURI(netip.MustParseAddr("2001:db8::11"), 49152))
 }
 
 func TestMigrationListenAddress_Defaults(t *testing.T) {
@@ -800,21 +800,21 @@ func TestMigrationListenAddress_Defaults(t *testing.T) {
 	require.NoError(t, unset.applyLocalQEMUDefaults("amd64"))
 	assert.Equal(t, DefaultMigrationListenAddress, unset.MigrationListenAddress)
 
-	configured := &OrchestratorConfig{MigrationListenAddress: "10.20.0.11:0"}
+	configured := &OrchestratorConfig{MigrationListenAddress: "192.0.2.11:0"}
 	require.NoError(t, configured.applyLocalQEMUDefaults("amd64"))
-	assert.Equal(t, "10.20.0.11:0", configured.MigrationListenAddress, "the defaults never replace a configured value")
+	assert.Equal(t, "192.0.2.11:0", configured.MigrationListenAddress, "the defaults never replace a configured value")
 }
 
 func TestMigrationListenAddress_DecodesFromTheComputeSection(t *testing.T) {
 	v := viper.New()
 	v.SetConfigType("yaml")
-	require.NoError(t, v.ReadConfig(strings.NewReader("compute:\n  migration_listen_address: 10.20.0.11:49152\n")))
+	require.NoError(t, v.ReadConfig(strings.NewReader("compute:\n  migration_listen_address: 192.0.2.11:49152\n")))
 	var file struct {
 		Compute *OrchestratorConfig `mapstructure:"compute"`
 	}
 	require.NoError(t, v.Unmarshal(&file))
 	require.NotNil(t, file.Compute)
-	assert.Equal(t, "10.20.0.11:49152", file.Compute.MigrationListenAddress)
+	assert.Equal(t, "192.0.2.11:49152", file.Compute.MigrationListenAddress)
 }
 
 func TestReceiveIncoming_MissingSpecConfig(t *testing.T) {

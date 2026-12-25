@@ -15,6 +15,8 @@ package app
 
 import (
 	"context"
+	"crypto/elliptic"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -26,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
@@ -614,6 +617,236 @@ func TestAbandonStores_KeepsTPMWhoseCloseFailed(t *testing.T) {
 	}
 	if err := a.releaseHeldStores(context.Background()); !errors.Is(err, errStopFailed) || tpm.closes != 2 {
 		t.Fatalf("release did not close the held TPM again (closes %d): %v", tpm.closes, err)
+	}
+}
+
+// TestCloseTPM_DropsPlatformKeyStoreWithTheTPM checks that the platform
+// keystore built on a TPM is detached when that TPM is closed, by a detached
+// factory's storage client or by an abandoned attempt, so the next Init
+// builds a keystore on the reopened TPM instead of keeping the closed one;
+// and that a TPM that did not close keeps its keystore (#3556).
+func TestCloseTPM_DropsPlatformKeyStoreWithTheTPM(t *testing.T) {
+	staleKS := struct{ xkmssdk.PlatformKeyStorer }{}
+
+	t.Run("detached storage client", func(t *testing.T) {
+		tpm := &closeCountingTPM{}
+		a := &App{TPM: tpm, PlatformKS: staleKS, storageFromFactory: true, tpmOnStorage: true}
+		if err := a.detachFactory(false); err != nil {
+			t.Fatal(err)
+		}
+		if tpm.closes != 1 || a.TPM != nil || a.PlatformKS != nil || !a.reopenTPM {
+			t.Fatalf("the keystore on the closed TPM stayed attached (closes %d)", tpm.closes)
+		}
+	})
+
+	t.Run("abandoned attempt", func(t *testing.T) {
+		tpm := &closeCountingTPM{}
+		a := &App{TPM: tpm, PlatformKS: staleKS}
+		if err := a.abandonStores(context.Background(), false, false, true); err != nil {
+			t.Fatal(err)
+		}
+		if tpm.closes != 1 || a.TPM != nil || a.PlatformKS != nil {
+			t.Fatalf("the keystore on the closed TPM stayed attached (closes %d)", tpm.closes)
+		}
+	})
+
+	t.Run("TPM that did not close", func(t *testing.T) {
+		tpm := &failingCloseTPM{closableTPM{mockTPM: &mockTPM{}}}
+		a := &App{TPM: tpm, PlatformKS: staleKS, storageFromFactory: true, tpmOnStorage: true}
+		if err := a.detachFactory(false); !errors.Is(err, errStopFailed) {
+			t.Fatalf("want the close error, got %v", err)
+		}
+		if a.TPM != tpm || a.PlatformKS != staleKS || !a.heldStores.tpm {
+			t.Fatal("a TPM that did not close lost its keystore or was not held")
+		}
+	})
+}
+
+// sealRefusingClosedTPM is a TPM that refuses to seal once it is closed. Its
+// Close leaves the TPM it wraps open, for the TPM the next Init opens.
+type sealRefusingClosedTPM struct {
+	xkmssdk.TrustedPlatformModule
+	closed bool
+}
+
+func (c *sealRefusingClosedTPM) Close() error {
+	c.closed = true
+	return nil
+}
+
+func (c *sealRefusingClosedTPM) Seal(ctx context.Context, data []byte, opts *xkmssdk.SealOptions) (*xkmssdk.SealedData, error) {
+	if c.closed {
+		return nil, xkmssdk.ErrTPMNotInitialized
+	}
+	return c.TrustedPlatformModule.Seal(ctx, data, opts)
+}
+
+// TestInitXKMSService_ReopensTPM2BackendOnNewTPM checks that the "tpm2"
+// backend of an initialized key service moves to the TPM a new Init opened
+// after the one it was built on was closed, also for a caller that took the
+// backend before, and that the software backend, which the embedded server
+// uses, stays the same and open (#3556).
+func TestInitXKMSService_ReopensTPM2BackendOnNewTPM(t *testing.T) {
+	ctx := context.Background()
+	a := newCAHarness(t)
+	reopened := a.TPM
+	t.Cleanup(func() { a.TPM = reopened; restoreXKMSService(t) })
+	first := &sealRefusingClosedTPM{TrustedPlatformModule: reopened}
+	a.TPM = first
+	xkmssdk.ServiceReset()
+	software, err := a.initXKMSService(t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpm2, err := xkmssdk.ServiceGetBackend("tpm2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tpm2.Seal(ctx, []byte("before"), nil); err != nil {
+		t.Fatalf("seal on the first TPM: %v", err)
+	}
+	attrs := &xkmssdk.KeyAttributes{
+		CN:            "kept-software-key",
+		KeyType:       xkmssdk.KeyTypeSigning,
+		StoreType:     xkmssdk.StoreSoftware,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := software.GenerateECDSA(ctx, attrs); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.closeTPM(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tpm2.Seal(ctx, []byte("closed"), nil); !errors.Is(err, xkmssdk.ErrTPMNotInitialized) {
+		t.Fatalf("want the closed TPM to refuse, got %v", err)
+	}
+
+	// As the next Init does: a TPM, a platform keystore on it, the service.
+	a.TPM = reopened
+	so, user, err := a.ParsePINs([]byte(harnessSOPIN), []byte("123456"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.InitPlatformKeyStore(so, user); err != nil {
+		t.Fatal(err)
+	}
+	again, err := a.initXKMSService(t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != software {
+		t.Fatal("the software backend was replaced")
+	}
+	if _, err := software.GetKey(ctx, attrs); err != nil {
+		t.Fatalf("the software backend lost its key: %v", err)
+	}
+	if _, err := tpm2.Seal(ctx, []byte("after"), nil); err != nil {
+		t.Fatalf("the tpm2 backend stayed on the closed TPM: %v", err)
+	}
+}
+
+// zoneReadCountingStorage is a quicbaas.Storage that counts the zone reads
+// a DNS service built on it makes, and finds no zone.
+type zoneReadCountingStorage struct {
+	quicbaas.Storage
+	gets int
+}
+
+func (s *zoneReadCountingStorage) Get(context.Context, string, uint64, uint64) ([]byte, bool, error) {
+	s.gets++
+	return nil, false, nil
+}
+
+// countingDNSService builds a DNS service whose zone reads go to the
+// returned storage.
+func countingDNSService(t *testing.T, logger *logging.Logger) (*dns.Service, *zoneReadCountingStorage) {
+	t.Helper()
+	storage := &zoneReadCountingStorage{}
+	svc, err := dns.NewService(&dns.Params{
+		Config:    &dns.Config{Logger: logger},
+		Datastore: dns.NewDatastore(storage, logger),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, storage
+}
+
+// TestDetachFactory_DropsDANEPublisherWithDNSService checks that the cached
+// DANE publisher is detached with the DNS service it writes through, so a
+// publish after a detach and a new Init reaches the new DNS service instead
+// of the stopped one (#3556).
+func TestDetachFactory_DropsDANEPublisherWithDNSService(t *testing.T) {
+	logger := logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)
+	stale, staleStorage := countingDNSService(t, logger)
+	fresh, freshStorage := countingDNSService(t, logger)
+	a := &App{
+		Logger:     logger,
+		DNSConfig:  &dns.Config{DANE: &dns.DANEConfig{Enabled: true}},
+		DNSService: stale,
+	}
+	first := a.ensureDANEPublisher()
+
+	if err := a.detachFactory(false); err != nil {
+		t.Fatal(err)
+	}
+	// As the next Init does: a new DNS service on the new factory.
+	a.DNSService = fresh
+	publisher := a.ensureDANEPublisher()
+	if publisher == first {
+		t.Fatal("the DANE publisher on the stopped DNS service was kept")
+	}
+	records := []*entities.TLSARecord{{Name: "_443._tcp.host.example.com."}}
+	if err := publisher.PublishRecords(context.Background(), "example.com.", records); err == nil {
+		t.Fatal("want the publish refused on the missing zone")
+	}
+	if freshStorage.gets == 0 || staleStorage.gets != 0 {
+		t.Fatalf("the publish did not reach the new DNS service (new %d, stopped %d reads)",
+			freshStorage.gets, staleStorage.gets)
+	}
+}
+
+// flakyCloseTPM is a TPM whose first failCloses Close calls fail.
+type flakyCloseTPM struct {
+	xkmssdk.TrustedPlatformModule
+	failCloses, closes int
+}
+
+func (c *flakyCloseTPM) Close() error {
+	c.closes++
+	if c.closes <= c.failCloses {
+		return errStopFailed
+	}
+	return nil
+}
+
+// TestClose_RepeatClosesHeldTPM checks that a repeated Close, with no factory
+// left, closes again a TPM held because its close failed: it reports the
+// error while the close fails, nil once it closed, and does not close it a
+// second time after that (#3556).
+func TestClose_RepeatClosesHeldTPM(t *testing.T) {
+	tpm := &flakyCloseTPM{failCloses: 2}
+	a := &App{Logger: logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard), TPM: tpm}
+	a.heldStores.tpm = true
+
+	for i := 1; i <= 2; i++ {
+		if err := a.Close(context.Background()); !errors.Is(err, errStopFailed) {
+			t.Fatalf("Close %d: want the TPM's close error, got %v", i, err)
+		}
+		if tpm.closes != i || a.TPM != tpm || !a.heldStores.tpm {
+			t.Fatalf("Close %d did not try the held TPM again or dropped it (closes %d)", i, tpm.closes)
+		}
+	}
+	if err := a.Close(context.Background()); err != nil {
+		t.Fatalf("the Close on which the TPM closed failed: %v", err)
+	}
+	if tpm.closes != 3 || a.TPM != nil || a.heldStores.anyHeld() || !a.reopenTPM {
+		t.Fatalf("the closed TPM stayed attached or held (closes %d)", tpm.closes)
+	}
+	if err := a.Close(context.Background()); err != nil || tpm.closes != 3 {
+		t.Fatalf("a Close after the TPM closed closed it again (closes %d): %v", tpm.closes, err)
 	}
 }
 

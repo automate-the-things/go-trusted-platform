@@ -1,11 +1,11 @@
 # Remote-Access VPN — API
 
-> **Status: NORMATIVE** · Scope: `VPNService` and the gateway admission listener · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Scope: `VPNService` and the gateway admission listener · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Partial today: the operator control plane ships on every transport (#584 PR 3) and in the JS SDK and the web console (#584 PR 4), and the gateway lease record (§6) is served; the gateway's admission listener serves the client verbs over HTTPS (#557), and the client in `pkg/vpn/agent` speaks them (§5).
-> §1–§4 describe `VPNService` as it is routed today. §5 is the gateway's
-> admission listener: routed, but `gatewayd` does not yet assemble the VPN
-> runtime that opens it (see [engineering.md](engineering.md) §1).
+> `VPNService` (§1–§4) and the gateway lease record (§6) are served. The
+> gateway's admission listener (§5) is implemented and tested, but `gatewayd`
+> does not assemble the VPN runtime that opens it and refuses a configured
+> `management_vpn` service ([engineering.md](engineering.md) §1).
 > Feature folder: [architecture.md](architecture.md) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · api (this file) · [user.md](user.md).
 
@@ -16,23 +16,23 @@
 every transport; the per-transport tables are pinned against
 `VPNService_ServiceDesc`, so a method missing from one transport fails its tests.
 
-| RPC | REST | QUIC `0x52` sub | MCP tool | Scope |
-|---|---|---|---|---|
-| `EnrolPeer` | `POST /api/v1/vpn/peers` (body: `VPNPeer`) | `0x01` | `vpn_peer_enrol` | `vpn:write` |
-| `ListPeers` | `GET /api/v1/vpn/peers?tenant_id=` | `0x02` | `vpn_peer_list` | `vpn:read` |
-| `RevokePeer` | `DELETE /api/v1/vpn/peers/{device_id}?tenant_id=` | `0x03` | `vpn_peer_revoke` | `vpn:write` |
-| `GetStatus` | `GET /api/v1/vpn/status?gateway_id=` | `0x04` | `vpn_status` | `vpn:read` |
-| `GetPosturePolicy` | `GET /api/v1/vpn/posture-policies/{name}?tenant_id=` | `0x05` | `vpn_posture_policy_get` | `vpn:admin` |
-| `SetPosturePolicy` | `PUT /api/v1/vpn/posture-policies/{name}` (body: `VPNPosturePolicy`) | `0x06` | `vpn_posture_policy_set` | `vpn:admin` |
-| `DeletePosturePolicy` | `DELETE /api/v1/vpn/posture-policies/{name}?tenant_id=` | `0x07` | `vpn_posture_policy_delete` | `vpn:admin` |
-| `ListPosturePolicies` | `GET /api/v1/vpn/posture-policies?tenant_id=` | `0x08` | `vpn_posture_policy_list` | `vpn:admin` |
+| RPC | gRPC / Unix | REST | QUIC `0x52` sub | MCP tool | Embedded (`services/vpn.Client`) | Scope |
+|---|---|---|---|---|---|---|
+| `EnrolPeer` | `VPNService/EnrolPeer` | `POST /api/v1/vpn/peers` (body: `VPNPeer`) | `0x01` | `vpn_peer_enrol` | `EnrolPeer` | `vpn:write` |
+| `ListPeers` | `VPNService/ListPeers` | `GET /api/v1/vpn/peers?tenant_id=` | `0x02` | `vpn_peer_list` | `ListPeers` | `vpn:read` |
+| `RevokePeer` | `VPNService/RevokePeer` | `DELETE /api/v1/vpn/peers/{device_id}?tenant_id=` | `0x03` | `vpn_peer_revoke` | `RevokePeer` | `vpn:write` |
+| `GetStatus` | `VPNService/GetStatus` | `GET /api/v1/vpn/status?gateway_id=` | `0x04` | `vpn_status` | `Status` | `vpn:read` |
+| `GetPosturePolicy` | `VPNService/GetPosturePolicy` | `GET /api/v1/vpn/posture-policies/{name}?tenant_id=` | `0x05` | `vpn_posture_policy_get` | `GetPosturePolicy` | `vpn:admin` |
+| `SetPosturePolicy` | `VPNService/SetPosturePolicy` | `PUT /api/v1/vpn/posture-policies/{name}` (body: `VPNPosturePolicy`) | `0x06` | `vpn_posture_policy_set` | `SetPosturePolicy` | `vpn:admin` |
+| `DeletePosturePolicy` | `VPNService/DeletePosturePolicy` | `DELETE /api/v1/vpn/posture-policies/{name}?tenant_id=` | `0x07` | `vpn_posture_policy_delete` | `DeletePosturePolicy` | `vpn:admin` |
+| `ListPosturePolicies` | `VPNService/ListPosturePolicies` | `GET /api/v1/vpn/posture-policies?tenant_id=` | `0x08` | `vpn_posture_policy_list` | `ListPosturePolicies` | `vpn:admin` |
 
 - **gRPC / Unix**: `platform.v1.VPNService/<RPC>`; the scope comes from the gRPC
   method catalog (`pkg/api/grpc/method_permissions.go`).
 - **QUIC**: category opcode `OpVPNCategory` (`0x52`), sub-opcodes `VPNSub*` in
   `sdk/go/wire/quicwire/vpn_opcodes.go`; scopes in
   `pkg/api/quic/opcode_permissions.go`.
-- **MCP**: tool scopes in `pkg/api/mcp/authz.go`.
+- **MCP**: tool scopes in `pkg/api/mcp/tool_permissions.go`.
 - **REST**: the same paths on the daemon listener (`pkg/api/rest/vpn_handlers.go`)
   and on the webservice (`pkg/webservice/v1/rest/vpn`). On the daemon listener
   every route requires the scope above through `restapi.ScopeGuard`: a platform
@@ -49,9 +49,16 @@ every transport; the per-transport tables are pinned against
 How each transport authenticates is the platform-wide picture in
 [docs/daemon/api.md](../daemon/api.md); the VPN adds no transport of its own.
 
-An empty `tenant_id` on the list routes lists every tenant; the item routes
-require it. `GetStatus` with an empty `gateway_id` returns every gateway that
-reports telemetry.
+**Tenant.** The peer and posture-policy RPCs act in one tenant. A caller bound to a
+tenant (a platform token, a web session or an mTLS identity) may name only its
+own; another tenant, or a caller with no tenant, is refused with
+`PermissionDenied`. The local operator on the Unix socket is bound to no
+tenant and must name one. No transport lists every tenant: on the two REST
+list routes an absent `tenant_id` means the caller's own tenant, and on the
+other transports the list RPCs need it.
+
+`GetStatus` with an empty `gateway_id` returns every gateway that reports
+telemetry.
 
 ## 2. Schemas
 
@@ -64,9 +71,9 @@ reports telemetry.
 
 // VPNGatewayStatus
 { "gateway_id": "edge-01", "reported_at_unix": 1760300000, "reporting": true, "running": true,
-  "admissions": 12, "refusals": 1, "last_refusal": "posture violation", "enrolled_peers": 3,
+  "admissions": 12, "refusals": 1, "last_refusal": "vpn: posture violation: secure-boot-enabled", "enrolled_peers": 3,
   "leases_by_data_plane": {"masque": 2}, "leases": [{"id": "…", "tenant_id": "acme",
-  "device_id": "laptop-1", "address": "198.18.8.2", "data_plane": "masque", "zones": ["management"],
+  "device_id": "laptop-1", "address": "198.18.8.2/32", "data_plane": "masque", "zones": ["management"],
   "issued_at_unix": 1760300000, "expires_at_unix": 1760328800, "renewals": 0}],
   "posture_policy_errors": [], "rejected_peers": [{"tenant_id": "acme", "device_id": "laptop-9",
   "reason": "vpn: zone \"storage\" is not reachable through this service"}],
@@ -91,7 +98,7 @@ reports telemetry.
 - `reporting: false` means the gateway sends telemetry without a VPN section:
   the service is not configured there, and the remaining fields are zero.
 - `rejected_peers` lists the enrolments the gateway refused from the last set
-  it applied, each with the reason: today a zone the gateway's `allow-to` does
+  it applied, each with the reason: a zone the gateway's `allow-to` does
   not serve. A refused peer is not enrolled there and loses its leases; the
   rest of the set applies. Every transport returns the field.
 
@@ -103,6 +110,7 @@ section of the desired config ([engineering.md](engineering.md) §1).
 | `pkg/vpn` error | gRPC | REST | QUIC |
 |---|---|---|---|
 | `ErrInvalidArgument`, `ErrInvalidPosturePolicy` | `InvalidArgument` | 400 | `StatusInvalidArgument` |
+| caller of another tenant, or bound to none | `PermissionDenied` | 403 | `StatusPermissionDenied` |
 | `ErrPeerNotFound`, `ErrPosturePolicyNotFound`, `ErrGatewayNotFound` | `NotFound` | 404 | `StatusNotFound` |
 | `ErrKeyCollision` (two keys hash to one record; the write is refused) | `Aborted` | 409 | `StatusAlreadyExists` |
 | `ErrStoreUnavailable`, `ErrPolicyEngineUnavailable`, `ErrStatusUnavailable` | `Unavailable` | 503 | `StatusUnavailable` |
@@ -131,16 +139,14 @@ handshake; a connection without one, with an expired one or one from another
 CA fails the handshake and reaches no handler. There is no bearer token. The
 wire contract (routes, bodies, refusal classes) is
 `pkg/sdn/gateway/services/vpn/wire.go`, shared by the listener and the client
-in `pkg/vpn/agent`. The client speaks all four routes and decodes every
-body it sends with the listener's own decoder (`vpn.DecodeRequest`) in its
-tests.
+in `pkg/vpn/agent`, which speaks all four routes.
 
 | Capability | REST (admission listener) | gRPC | Success |
 |---|---|---|---|
-| Challenge | `POST /api/v1/vpn/challenges` | *(planned)* `VPNService.Challenge` | 200, the challenge |
-| Admit | `POST /api/v1/vpn/admissions` | *(planned)* `VPNService.Admit` | 201, the lease |
-| Renew | `POST /api/v1/vpn/leases/{id}/renew` | *(planned)* `VPNService.Renew` | 200, the lease |
-| Disconnect | `DELETE /api/v1/vpn/leases/{id}` | *(planned)* `VPNService.Revoke` | 204 |
+| Challenge | `POST /api/v1/vpn/challenges` | none | 200, the challenge |
+| Admit | `POST /api/v1/vpn/admissions` | none | 201, the lease |
+| Renew | `POST /api/v1/vpn/leases/{id}/renew` | none | 200, the lease |
+| Disconnect | `DELETE /api/v1/vpn/leases/{id}` | none | 204 |
 
 Renew and disconnect act only on the lease admitted with the presented
 certificate; another device's lease answers `lease-not-found`. A re-issued
@@ -161,7 +167,7 @@ and bodies over 1 MiB are refused with `invalid-request`):
   "tenant_id": "…",
   "device_id": "…",
   "nonce": "<base64, from the challenge>",
-  "attestation": { "quote": "<base64>", "signature": "<base64>", "pcrs": [{"index": 7, "value": "<hex>"}], "ak_public_key": "<base64>", "idevid_certificate": "<base64 DER>" },
+  "attestation": { "quote": "<base64>", "signature": "<base64>", "pcrs": [{"index": 7, "value": "<hex>"}], "ak_public_key": "<base64>", "idevid_certificate": "<base64 DER>", "timestamp": "<RFC 3339>" },
   "posture": { "secure_boot": {"enabled": true, "setup_mode": false}, "ima": {"available": true, "enabled": true, "policy_loaded": true, "log_digest": "<hex>"}, "fde": {"root_encrypted": true}, "agent_version": "…", "os_release": "…", "kernel_release": "…", "collected_at": "<RFC 3339>" },
   "person_factor": { "kind": "fido2|piv", "assertion": "<base64>", "credential_id": "…" },
   "data_plane": "wireguard|masque",
@@ -171,7 +177,9 @@ and bodies over 1 MiB are refused with `invalid-request`):
 ```
 
 `RenewalRequest` carries fresh evidence: `nonce`, `attestation`, `posture` and
-`person_factor`, shaped as above.
+`person_factor`, shaped as above. `attestation` also takes `signature_algorithm`,
+`pcr_digest`, `hash_algorithm` and `firmware_version`, a PCR its `algorithm`,
+and `secure_boot` an `available` flag.
 
 The response is the lease (the `VPNLease` fields above, plus the data plane's
 endpoint and the verdict), with `renew_at_unix` — when the renewal window
@@ -182,14 +190,14 @@ re-attestation:
 {
   "id": "…", "device_id": "…", "tenant_id": "…", "address": "198.18.8.2/32", "zones": ["management"],
   "data_plane": "masque", "issued_at_unix": 0, "expires_at_unix": 0, "renew_at_unix": 0, "renewals": 0,
-  "verdict": "…",
+  "verdict": { "passed": true, "cryptographic": true, "profile_id": 7 },
   "endpoint": { "masque": { "template": "https://gw.example:443/.well-known/masque/ip/", "routes": ["198.19.0.0/16"] } }
 }
 ```
 
 A WireGuard lease carries `endpoint.wireguard` (`public_key`, `endpoint`,
-`routes`) instead. The listener sends `endpoint` empty today: neither plane
-exposes its client-facing endpoint to it yet.
+`routes`) instead. The listener sends `endpoint` empty: neither plane
+gives it a client-facing endpoint.
 
 A renewal fetches a fresh challenge and posts a `RenewalRequest` body to the
 lease's `renew` route. Its evidence is fresh — a quote over the new nonce, a
@@ -207,7 +215,7 @@ A refusal carries only `reason` (the class from [engineering.md](engineering.md)
 text or the identity list; the full error stays in the gateway's log:
 
 ```json
-{ "reason": "posture-violation", "rules": ["secure_boot", "fde"] }
+{ "reason": "posture-violation", "rules": ["secure-boot-enabled", "fde-root-encrypted"] }
 ```
 
 | Status | Classes |
@@ -220,8 +228,8 @@ text or the identity list; the full error stays in the gateway's log:
 | 503 | `posture-unavailable`, `pool-exhausted`, `data-plane-unavailable`, `lease-store-unavailable`, `not-started` |
 | 500 | `internal` |
 
-The client verbs are not offered on MCP: an LLM client is not a device with a
-TPM, and there is no honest way for it to attest.
+The client verbs are offered on REST only. MCP does not carry them: an LLM
+client is not a device with a TPM and cannot attest.
 
 ## 6. Gateway lease record
 
@@ -244,9 +252,12 @@ are REST only — their one caller is gatewayd's `controlplane.Reporter`.
 { "id": "…", "tenant_id": "acme", "device_id": "laptop-1", "address": "198.18.8.2/32",
   "zones": ["management"], "data_plane": "masque", "wireguard_public_key": "<base64>",
   "client_certificate_sha256": "<base64>", "issued_at": "<RFC 3339>",
-  "expires_at": "<RFC 3339>", "renewals": 0,
+  "expires_at": "<RFC 3339>", "client_expires_at": "<RFC 3339>", "renewals": 0,
   "verdict": { "passed": true, "cryptographic": true, "profile_id": 7 } }
 ```
+
+`client_expires_at` is present only while the client holds an earlier deadline
+than `expires_at`.
 
 401 without a verified certificate; 403 when `{id}` names another gateway or
 the lease was issued by another one (`ErrLeaseOwnedByOtherGateway`); 400 for
