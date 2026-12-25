@@ -907,21 +907,21 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 		}
 	}{
 		{
-			name:   gatewayLBService,
+			name: gatewayLBService,
 			status: func(ctx context.Context) error {
 				return errOf(server.GetLBStatus(ctx, &platformv1.GetLBStatusRequest{}))
 			},
 			routes: restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter),
 		},
 		{
-			name:   gatewayNAT64Service,
+			name: gatewayNAT64Service,
 			status: func(ctx context.Context) error {
 				return errOf(server.GetNAT64Status(ctx, &platformv1.GetNAT64StatusRequest{}))
 			},
 			routes: restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter),
 		},
 		{
-			name:   gatewayPerfService,
+			name: gatewayPerfService,
 			status: func(ctx context.Context) error {
 				return errOf(server.GetPerfDatapath(ctx, &platformv1.GetPerfDatapathRequest{}))
 			},
