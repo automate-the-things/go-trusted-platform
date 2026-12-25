@@ -315,6 +315,20 @@ func (s *DNSSECService) validateKeyPair(pair *DNSSECKeyPair) error {
 	return rrsig.Sign(signer, []dns.RR{testRR})
 }
 
+// adoptRSASHA512 gives a loaded RSA key the RSASHA512 number the zone is
+// configured with. An RSA key carries no hash, so a key store can only report
+// RSASHA256 for it, and a zone first signed with RSASHA512 would change its
+// DNSKEY set and its DS digest when it is signed again. The DNSKEY is copied:
+// the key store may own the one in pair.
+func adoptRSASHA512(pair *DNSSECKeyPair, algorithm uint8) {
+	if algorithm != dns.RSASHA512 || pair == nil || pair.DNSKEY == nil || pair.DNSKEY.Algorithm != dns.RSASHA256 {
+		return
+	}
+	dnskey := *pair.DNSKEY
+	dnskey.Algorithm = algorithm
+	pair.DNSKEY = &dnskey
+}
+
 // replaceKeyTagZero returns pair unchanged unless its DNSKEY has key tag 0.
 // Such a key is deleted from the store and a new key of the same type is
 // generated (with a non-zero tag) and returned with its signer.
@@ -409,6 +423,9 @@ func (s *DNSSECService) SignZone(zone *entities.Zone) error {
 		kskPair.DNSKEY = ksk
 		zskPair.DNSKEY = zsk
 	} else {
+		// Before the key tags are read: the tag covers the algorithm.
+		adoptRSASHA512(kskPair, algorithm)
+		adoptRSASHA512(zskPair, algorithm)
 		// A key stored before generated keys were checked for key tag 0
 		// can never sign (the signer refuses tag 0 as "bad key"), so it is
 		// replaced. Such a key never produced a signature that validated.
