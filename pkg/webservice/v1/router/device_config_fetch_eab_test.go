@@ -39,8 +39,10 @@ const (
 	bootFetchEKSerial = "ek-7"
 	bootFetchMAC      = "52:54:00:12:34:56"
 	bootFetchEABKeyID = "eab-1"
-	bootFetchHMACKey  = "0123456789abcdef0123456789abcdef"
-	bootFetchProfile  = 7
+	// bootFetchHMACKey is 32 bytes whose encoding holds both '-' and '_', so
+	// the URL alphabet cannot be mistaken for the standard one.
+	bootFetchHMACKey = "\xfb\xef\xbe\xff\xff\xff6789abcdef0123456789abcdef"
+	bootFetchProfile = 7
 )
 
 // bootFetchProfiles resolves the one device the test provisions.
