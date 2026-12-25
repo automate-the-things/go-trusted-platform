@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,13 +39,14 @@ func TestVTPMExport_FailureHalfWayBreaksTheConnection(t *testing.T) {
 			s, err := NewRESTServer(config, &Service{}, slog.New(slog.DiscardHandler))
 			require.NoError(t, err)
 
-			fail := true
+			var fail atomic.Bool
+			fail.Store(true)
 			require.NoError(t, s.SetVTPMService(&mockVTPMService{
 				exportBundleFunc: func(_ context.Context, _ string, w io.Writer) error {
 					if _, err := w.Write(make([]byte, 64<<10)); err != nil {
 						return err
 					}
-					if fail {
+					if fail.Load() {
 						return errors.New("read bundle file")
 					}
 					return nil
@@ -70,7 +72,7 @@ func TestVTPMExport_FailureHalfWayBreaksTheConnection(t *testing.T) {
 			_, err = export()
 			assert.Error(t, err, "a truncated archive must not end as a complete response")
 
-			fail = false
+			fail.Store(false)
 			n, err := export()
 			require.NoError(t, err)
 			assert.Equal(t, 64<<10, n)
