@@ -225,13 +225,13 @@ remove_unpacked() {
 # The server archive holds bin/platformd and bin/platformctl as regular
 # files in real directories, and every file in its bin/ is a Go binary built
 # as check_go_binary requires. The names in bin/ are listed to a file first,
-# so a listing that fails refuses the archive instead of leaving members
-# unread. The archive is unpacked into a temporary directory of a subshell
-# with its own EXIT trap, so build's trap stays; a die in the subshell ends
-# the script. Messages name the archive and the member, never that directory,
-# except when it cannot be removed.
+# so a listing that fails, or a list not read to its end, refuses the archive
+# instead of leaving members unread. The archive is unpacked into a temporary
+# directory of a subshell with its own EXIT trap, so build's trap stays; a die
+# in the subshell ends the script. Messages name the archive and the member,
+# never that directory, except when it cannot be removed.
 check_server_archive() {
-  local v=$1 out=$2 n asset tmp d m
+  local v=$1 out=$2 n asset tmp d m end
   n=$(server_name "$v")
   asset="$n-linux-amd64.tar.gz"
   (
@@ -252,12 +252,21 @@ check_server_archive() {
     # pipefail: a failure of find or of sort fails the listing.
     find "$tmp/tree/$n/bin" -mindepth 1 -maxdepth 1 -printf '%P\0' 2>/dev/null \
       | LC_ALL=C sort -z > "$tmp/members" || die "$asset: cannot list the files in bin/"
+    # read reports an I/O error as it does the end of the file. No file name is
+    # empty, so an empty record ends the list, and the loop must reach it.
+    printf '\0' >> "$tmp/members" || die "$asset: cannot list the files in bin/"
+    end=
     while IFS= read -r -d '' m; do
+      if [ -z "$m" ]; then
+        end=1
+        break
+      fi
       [[ $m != *[[:cntrl:]]* ]] || die "$asset: a file name in bin/ holds a control character"
       [ -f "$tmp/tree/$n/bin/$m" ] && [ ! -L "$tmp/tree/$n/bin/$m" ] \
         || die "$asset: bin/$m is not a regular file"
       check_go_binary "$tmp/tree/$n/bin/$m" "$asset: bin/$m"
     done < "$tmp/members"
+    [ -n "$end" ] || die "$asset: cannot read the whole list of the files in bin/"
   ) || exit 1
 }
 
