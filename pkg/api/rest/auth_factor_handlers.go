@@ -102,11 +102,11 @@ type ErrCSRSubjectInvalid struct{ Reason string }
 
 func (e ErrCSRSubjectInvalid) Error() string { return "invalid csr subject: " + e.Reason }
 
-// ErrAuthFactorRoleListing is returned when the caller's tenant roles cannot
-// be listed completely.
-type ErrAuthFactorRoleListing struct{ Reason string }
+// errAuthFactorRoleListing is returned by listAllRoles when the caller's
+// tenant roles cannot be listed completely; its caller logs it and refuses.
+type errAuthFactorRoleListing struct{ Reason string }
 
-func (e ErrAuthFactorRoleListing) Error() string { return "role listing failed: " + e.Reason }
+func (e errAuthFactorRoleListing) Error() string { return "role listing failed: " + e.Reason }
 
 // ErrForbiddenUserID is returned when the caller is not authorized to act on
 // the supplied user ID.
@@ -792,21 +792,21 @@ func listAllRoles(ctx context.Context, dir AuthFactorDirectory, tenantID string)
 			return nil, err
 		}
 		if resp == nil {
-			return nil, ErrAuthFactorRoleListing{Reason: "no page returned"}
+			return nil, errAuthFactorRoleListing{Reason: "no page returned"}
 		}
 		all = append(all, resp.Roles...)
 		next := resp.Pagination.NextPageToken
 		if next == "" {
 			if resp.Pagination.HasMore {
-				return nil, ErrAuthFactorRoleListing{Reason: "more pages with no next page token"}
+				return nil, errAuthFactorRoleListing{Reason: "more pages with no next page token"}
 			}
 			if len(resp.Roles) < authFactorRolePageSize || resp.Pagination.TotalCount == len(all) {
 				return all, nil
 			}
-			return nil, ErrAuthFactorRoleListing{Reason: "a full last page with no next page token and no matching total: the listing may be cut short"}
+			return nil, errAuthFactorRoleListing{Reason: "a full last page with no next page token and no matching total: the listing may be cut short"}
 		}
 		if seen[next] {
-			return nil, ErrAuthFactorRoleListing{Reason: "the page token " + next + " repeated"}
+			return nil, errAuthFactorRoleListing{Reason: "the page token " + next + " repeated"}
 		}
 		seen[next] = true
 		token = next
