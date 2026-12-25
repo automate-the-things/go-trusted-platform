@@ -140,7 +140,7 @@ func newHandlerWithCA(ca authCA) *AuthFactorHandlers {
 func generateAuthTestCSRPEM(t *testing.T, cn string) string {
 	t.Helper()
 	return generateAuthTestCSRPEMFrom(t, &x509.CertificateRequest{
-		Subject: pkix.Name{CommonName: cn},
+		Subject: pkix.Name{CommonName: cn, OrganizationalUnit: []string{"t1"}},
 	})
 }
 
