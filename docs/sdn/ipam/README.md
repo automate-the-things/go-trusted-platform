@@ -27,7 +27,7 @@ The IPAM package implements a complete IP address management solution for go-tru
 | Memory Backend | Complete | In-memory storage for development/testing |
 | QuicBaaS Backend | Complete, allocation not atomic | Persistent in the QuicBaaS KV, but allocation has no compare-and-swap or retry (see below) |
 | Batch Operations | Memory backend only | `ipam.BatchAllocator` (`AllocateBatch`, `ReleaseBatch`) |
-| Reservations | Memory backend only | `ipam.ReservationAllocator` (`Reserve`, `Unreserve`, `ListReservations`) |
+| Reservations | Memory backend only | `ipam.ReservationAllocator` (`Reserve`, `Unreserve`, `UnreserveInPool`, `ListReservations`) |
 
 ## Package Structure
 

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/stretchr/testify/assert"
@@ -39,6 +40,8 @@ import (
 type storeClient struct {
 	mu   sync.Mutex
 	rows map[string]map[uint64][]byte
+	// onPut, when set, runs before a row is written.
+	onPut func(entityType string)
 }
 
 var _ backends.QuicBaaSClient = (*storeClient)(nil)
@@ -46,6 +49,9 @@ var _ backends.QuicBaaSClient = (*storeClient)(nil)
 func (c *storeClient) IsStarted() bool { return true }
 
 func (c *storeClient) Put(_ context.Context, entityType string, id uint64, data []byte) error {
+	if c.onPut != nil {
+		c.onPut(entityType)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.rows == nil {
@@ -468,6 +474,130 @@ func TestReserve_ServicePoolFails_PodPoolRolledBack(t *testing.T) {
 	})
 }
 
+// TestReserve_ConflictsUpToTheLastAttempt lets the service pool conflict on
+// every attempt but the last, and then on the last one too.
+func TestReserve_ConflictsUpToTheLastAttempt(t *testing.T) {
+	req := Request{VRF: "tenant-a", Cluster: "c1", PodBits: 20, ServiceBits: 23}
+	serviceID := poolID(req.VRF, req.Cluster, rangeService)
+	for _, tc := range []struct {
+		name      string
+		conflicts int
+		want      error
+	}{
+		{"the last attempt succeeds", maxReserveAttempts - 1, nil},
+		{"every attempt conflicts", maxReserveAttempts, ipam.ErrPoolCIDROverlaps},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forEachBackend(t, func(t *testing.T, alloc ipam.Allocator) {
+				seen := 0
+				r := newReserver(t, &faultyAllocator{Allocator: alloc, onCreate: func(pool *ipam.Pool) error {
+					if pool.ID == serviceID && seen < tc.conflicts {
+						seen++
+						return ipam.ErrPoolCIDROverlaps
+					}
+					return nil
+				}})
+				got, err := r.Reserve(context.Background(), req)
+				assert.Equal(t, tc.conflicts, seen)
+				if tc.want != nil {
+					require.ErrorIs(t, err, tc.want)
+					assert.Empty(t, poolIDs(t, alloc), "a failed reservation leaves nothing")
+					return
+				}
+				require.NoError(t, err)
+				held, err := r.Get(context.Background(), req.VRF, req.Cluster)
+				require.NoError(t, err)
+				assert.Equal(t, held, got)
+			})
+		})
+	}
+}
+
+// TestReserve_SameClusterTwoReservers_CancelledCallKeepsOthersPools pauses
+// one Reserver after its first pool while a second one, on the same
+// allocator, asks for the same cluster, and then ends the first call's
+// context: its roll-back must not touch what the second call returns.
+func TestReserve_SameClusterTwoReservers_CancelledCallKeepsOthersPools(t *testing.T) {
+	req := Request{VRF: "tenant-a", Cluster: "c1", PodBits: 20, ServiceBits: 23}
+	for _, tc := range []struct {
+		name string
+		// other is what the second caller asks; another length makes it drop
+		// a pool that it finds alone.
+		other Request
+	}{
+		{"same lengths", req},
+		{"other lengths", Request{VRF: "tenant-a", Cluster: "c1", PodBits: 21, ServiceBits: 24}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forEachBackend(t, func(t *testing.T, alloc ipam.Allocator) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				paused, resume := make(chan struct{}), make(chan struct{})
+				calls := 0
+				first := newReserver(t, &faultyAllocator{Allocator: alloc, onCreate: func(*ipam.Pool) error {
+					if calls++; calls == 2 {
+						close(paused)
+						<-resume
+						return ctx.Err()
+					}
+					return nil
+				}})
+				second := newReserver(t, alloc)
+
+				firstErr := make(chan error, 1)
+				go func() {
+					_, err := first.Reserve(ctx, req)
+					firstErr <- err
+				}()
+				<-paused
+
+				// A caller that waits for the cluster still obeys its context.
+				ended, end := context.WithCancel(context.Background())
+				end()
+				_, err := second.Reserve(ended, req)
+				require.ErrorIs(t, err, context.Canceled)
+				require.ErrorIs(t, second.Release(ended, "tenant-a", "c1"), context.Canceled)
+
+				type result struct {
+					ranges Ranges
+					err    error
+				}
+				secondDone := make(chan result, 1)
+				go func() {
+					ranges, err := second.Reserve(context.Background(), tc.other)
+					secondDone <- result{ranges, err}
+				}()
+				// The second call must not finish while the first one owns the
+				// cluster; without the lock it returns here.
+				var got result
+				returned := false
+				select {
+				case got = <-secondDone:
+					returned = true
+				case <-time.After(50 * time.Millisecond):
+				}
+				cancel()
+				close(resume)
+				require.ErrorIs(t, <-firstErr, context.Canceled)
+				if !returned {
+					got = <-secondDone
+				}
+				require.NoError(t, got.err)
+
+				held, err := second.Get(context.Background(), "tenant-a", "c1")
+				require.NoError(t, err, "the second caller's ranges are complete")
+				assert.Equal(t, got.ranges, held)
+				assert.Equal(t, tc.other.PodBits, held.Pod.Bits())
+				assert.False(t, returned, "the second call ran inside the first one")
+			})
+		})
+	}
+
+	clusterLocksMu.Lock()
+	defer clusterLocksMu.Unlock()
+	assert.Empty(t, clusterLocks, "no lock outlives its calls")
+}
+
 func TestRelease_FreesBoth(t *testing.T) {
 	forEachBackend(t, func(t *testing.T, alloc ipam.Allocator) {
 		ctx := context.Background()
@@ -555,4 +685,37 @@ func TestRelease_RefusedWhileAllocated(t *testing.T) {
 		}
 		require.NoError(t, r.Release(ctx, "tenant-a", "c1"))
 	})
+}
+
+// TestRelease_DuringAllocation_QuicBaaS releases a cluster while an
+// allocation of its Pod range stands between its pool write and its own: the
+// address is handed out, so the ranges must stay.
+func TestRelease_DuringAllocation_QuicBaaS(t *testing.T) {
+	ctx := context.Background()
+	client := &storeClient{}
+	alloc, err := backends.NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	r := newReserver(t, alloc)
+	ranges, err := r.Reserve(ctx, Request{VRF: "tenant-a", Cluster: "c1", PodBits: 20, ServiceBits: 23})
+	require.NoError(t, err)
+
+	released := make(chan error, 1)
+	client.onPut = func(entityType string) {
+		if entityType != "ipam_allocation" {
+			return
+		}
+		go func() { released <- r.Release(ctx, "tenant-a", "c1") }()
+		// Release finishes here when nothing keeps it out.
+		select {
+		case err := <-released:
+			released <- err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	_, err = alloc.Allocate(ctx, &ipam.AllocationRequest{PoolID: ranges.PodPoolID, DeviceID: "pod"})
+	require.NoError(t, err)
+	require.ErrorIs(t, <-released, ErrRangeInUse{VRF: "tenant-a", Cluster: "c1", PoolID: ranges.PodPoolID})
+	got, err := r.Get(ctx, "tenant-a", "c1")
+	require.NoError(t, err)
+	assert.Equal(t, ranges, got)
 }
