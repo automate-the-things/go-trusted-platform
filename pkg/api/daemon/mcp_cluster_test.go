@@ -147,8 +147,8 @@ func stockNodes() *ClusterNodesInfo {
 	now := time.Date(2026, 4, 27, 12, 0, 0, 0, time.UTC)
 	leader := ClusterNodeInfo{
 		ID:          1,
-		Address:     "10.0.0.1:7001",
-		RaftAddress: "10.0.0.1:7000",
+		Address:     "198.18.0.1:7001",
+		RaftAddress: "198.18.0.1:7000",
 		IsLeader:    true,
 		State:       "healthy",
 		LastSeen:    now,
@@ -157,7 +157,7 @@ func stockNodes() *ClusterNodesInfo {
 	}
 	follower := ClusterNodeInfo{
 		ID:       2,
-		Address:  "10.0.0.2:7001",
+		Address:  "198.18.0.2:7001",
 		IsLeader: false,
 		State:    "healthy",
 		LastSeen: now,

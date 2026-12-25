@@ -843,19 +843,48 @@ func TestRedfishUM_ToggleTaskMonitor(t *testing.T) {
 	}
 }
 
+// taskDeadline is a caller deadline that passes when the test calls pass, not
+// after a fixed time that would also cover the requests before the task.
+type taskDeadline struct {
+	context.Context
+	once sync.Once
+	done chan struct{}
+}
+
+func newTaskDeadline() *taskDeadline {
+	return &taskDeadline{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (d *taskDeadline) pass() { d.once.Do(func() { close(d.done) }) }
+
+func (d *taskDeadline) Done() <-chan struct{} { return d.done }
+
+func (d *taskDeadline) Err() error {
+	select {
+	case <-d.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // TestRedfishUM_ToggleTaskDeadline: a task still running when the caller's
 // deadline passes is reported pending (outcome unknown), not as a failure.
+// The deadline passes at a task monitor read, so the service has accepted
+// the change however slow the machine is.
 func TestRedfishUM_ToggleTaskDeadline(t *testing.T) {
 	fastTaskPoll(t)
 	bmc := newFakeBMC(t)
 	defer bmc.close()
 	bmc.patchStatus = http.StatusAccepted
-	bmc.task = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusAccepted) }
+	deadline := newTaskDeadline()
+	bmc.task = func(w http.ResponseWriter, r *http.Request) {
+		deadline.pass()
+		w.WriteHeader(http.StatusAccepted)
+	}
 	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
 	defer um.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	err := um.SetUserEnabled(ctx, 2, false)
+	err := um.SetUserEnabled(deadline, 2, false)
 	var pending ErrRedfishPending
 	if !errors.As(err, &pending) {
 		t.Fatalf("err = %v, want ErrRedfishPending", err)

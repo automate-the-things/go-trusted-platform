@@ -660,6 +660,9 @@ func TestBuildServerTLSWithClientCAs(t *testing.T) {
 	if tlsCfg.MinVersion != tls.VersionTLS13 {
 		t.Fatalf("MinVersion = %x, want TLS 1.3", tlsCfg.MinVersion)
 	}
+	if !tlsCfg.SessionTicketsDisabled {
+		t.Fatal("a listener that checks client certificates issues session tickets")
+	}
 
 	// No cert file: no server TLS.
 	noTLS := publicProxyConfig()

@@ -245,7 +245,7 @@ func TestDeleteFlowMatchParsing(t *testing.T) {
 	})
 
 	t.Run("DeleteFlow with complex match string", func(t *testing.T) {
-		err := client.DeleteFlow(ctx, "br0", "in_port=1,dl_type=0x0800,nw_src=192.168.1.1")
+		err := client.DeleteFlow(ctx, "br0", "in_port=1,dl_type=0x0800,nw_src=198.51.100.1")
 		assert.Error(t, err)
 	})
 }
@@ -436,8 +436,8 @@ func TestComplexFlowConversions(t *testing.T) {
 		flow := &FlowMod{
 			Table:       255,
 			Priority:    65535,
-			Match:       "in_port=1,dl_src=aa:bb:cc:dd:ee:ff,dl_dst=11:22:33:44:55:66,dl_type=0x0800,dl_vlan=100,nw_src=192.168.1.1,nw_dst=10.0.0.1,nw_proto=6,tp_src=80,tp_dst=443",
-			Actions:     "mod_vlan_vid:200,mod_dl_src:ff:ee:dd:cc:bb:aa,mod_dl_dst:66:55:44:33:22:11,mod_nw_src:10.1.1.1,mod_nw_dst:192.168.2.1,output:2",
+			Match:       "in_port=1,dl_src=aa:bb:cc:dd:ee:ff,dl_dst=11:22:33:44:55:66,dl_type=0x0800,dl_vlan=100,nw_src=198.51.100.1,nw_dst=192.0.2.1,nw_proto=6,tp_src=80,tp_dst=443",
+			Actions:     "mod_vlan_vid:200,mod_dl_src:ff:ee:dd:cc:bb:aa,mod_dl_dst:66:55:44:33:22:11,mod_nw_src:203.0.113.1,mod_nw_dst:198.18.0.1,output:2",
 			Cookie:      "0xFEDCBA9876543210",
 			IdleTimeout: 3600,
 			HardTimeout: 7200,

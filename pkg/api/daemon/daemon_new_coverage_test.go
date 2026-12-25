@@ -1515,13 +1515,13 @@ func TestQUICListenAddr_WithServer(t *testing.T) {
 
 	config := testConfig("/tmp/test-quic-addr-server.sock")
 	config.EnableQUIC = false
-	config.QUICListenAddr = "192.168.1.1:9444"
+	config.QUICListenAddr = "192.0.2.1:9444"
 
 	d, err := New(config)
 	require.NoError(t, err)
 
 	// Server is nil, should return config
-	assert.Equal(t, "192.168.1.1:9444", d.QUICListenAddr())
+	assert.Equal(t, "192.0.2.1:9444", d.QUICListenAddr())
 }
 
 // =============================================================================
@@ -1767,7 +1767,7 @@ func TestSetTPM2Service_AllHandlers(t *testing.T) {
 func TestQUICListenAddr_WithNilServerReturnsConfig(t *testing.T) {
 	config := testConfig("/tmp/test-quic-addr-config.sock")
 	config.EnableQUIC = false
-	config.QUICListenAddr = "10.0.0.1:9444"
+	config.QUICListenAddr = "198.18.0.1:9444"
 
 	d, err := New(config)
 	require.NoError(t, err)
@@ -1777,5 +1777,5 @@ func TestQUICListenAddr_WithNilServerReturnsConfig(t *testing.T) {
 
 	// Should return config value
 	addr := d.QUICListenAddr()
-	assert.Equal(t, "10.0.0.1:9444", addr)
+	assert.Equal(t, "198.18.0.1:9444", addr)
 }

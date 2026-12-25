@@ -138,18 +138,32 @@ func TestFormat_UnknownVersionIsTypedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	writeSignedPayload(t, dir, changed, key)
+	// A future manifest whose fields have another shape, and one more field.
+	future := []byte(`{"version":2,"root_hash":["sha256"],"rootfs_size":"large","signer":"db"}`)
 
-	_, err = ReadSigned(dir, cert)
-	var ferr *FieldError
-	if !errors.As(err, &ferr) {
-		t.Fatalf("want *FieldError, got %T: %v", err, err)
-	}
-	if ferr.Field != "version" {
-		t.Errorf("Field = %q, want version", ferr.Field)
-	}
-	if !strings.Contains(ferr.Reason, "99") || !strings.Contains(ferr.Reason, "must be 1") {
-		t.Errorf("Reason = %q, want the found version 99 and the wanted version 1", ferr.Reason)
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		version string
+	}{
+		{name: "version 99", data: changed, version: "99"},
+		{name: "future shape", data: future, version: "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeSignedPayload(t, dir, tc.data, key)
+
+			_, err := ReadSigned(dir, cert)
+			var ferr *FieldError
+			if !errors.As(err, &ferr) {
+				t.Fatalf("want *FieldError, got %T: %v", err, err)
+			}
+			if ferr.Field != "version" {
+				t.Errorf("Field = %q, want version", ferr.Field)
+			}
+			if !strings.Contains(ferr.Reason, tc.version) || !strings.Contains(ferr.Reason, "must be 1") {
+				t.Errorf("Reason = %q, want the found version %s and the wanted version 1", ferr.Reason, tc.version)
+			}
+		})
 	}
 }
