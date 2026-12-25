@@ -380,6 +380,99 @@ func TestMASQUEPlane_ReconnectReplacesTheSession(t *testing.T) {
 	assert.Equal(t, byte(0xCC), buf[n-1])
 }
 
+// TestMASQUEPlane_ReconnectMakesAFullHandshake: a client that keeps its
+// session tickets reconnects with a full handshake, also when a per-client
+// configuration with its own ticket key serves it. The control, the same
+// configuration served without the plane's policy, resumes.
+func TestMASQUEPlane_ReconnectMakesAFullHandshake(t *testing.T) {
+	pki := newTestPKI(t)
+	perClient := pki.serverTLS()
+	perClient.SetSessionTicketKeys([][32]byte{{1}})
+	perClient.NextProtos = []string{http3.NextProtoH3}
+	callback := pki.serverTLS()
+	callback.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return perClient, nil }
+
+	for name, conf := range map[string]*tls.Config{"listener config": pki.serverTLS(), "per-client config": callback} {
+		t.Run(name, func(t *testing.T) {
+			control, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			require.NoError(t, err)
+			srv := &http3.Server{Handler: http.NotFoundHandler(), TLSConfig: conf}
+			go func() { _ = srv.Serve(control) }()
+			t.Cleanup(func() { _ = srv.Close(); _ = control.Close() })
+			require.True(t, reconnectResumes(t, pki, control.LocalAddr()), "control: must resume without the plane's policy")
+
+			sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			require.NoError(t, err)
+			plane, err := newMASQUEPlane(MASQUEConfig{
+				Template: "https://localhost/.well-known/masque/ip/",
+				TLS:      conf,
+				Routes:   []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
+			}, newFakeDevice(), nil, sock)
+			require.NoError(t, err)
+			require.NoError(t, plane.Start(context.Background()))
+			t.Cleanup(func() { _ = plane.Stop(context.Background()) })
+			assert.False(t, reconnectResumes(t, pki, sock.LocalAddr()), "a reconnect resumed a session")
+			assert.False(t, plane.server.QUICConfig.Allow0RTT, "the listener allows early data")
+			assert.False(t, conf.SessionTicketsDisabled, "the caller's configuration was modified")
+		})
+	}
+}
+
+// reconnectResumes connects twice to the HTTP/3 server at addr as one client
+// that keeps its session tickets, and reports whether the second connection
+// resumed the first one's session.
+func reconnectResumes(t *testing.T, pki *testPKI, addr net.Addr) bool {
+	t.Helper()
+	conf := pki.clientTLS(pki.clientCert)
+	conf.ClientSessionCache = tls.NewLRUClientSessionCache(1)
+	connect := func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		qc, err := quic.DialAddr(ctx, addr.String(), conf, &quic.Config{EnableDatagrams: true})
+		require.NoError(t, err)
+		defer func() { _ = qc.CloseWithError(0, "") }()
+		tr := &http3.Transport{EnableDatagrams: true}
+		defer func() { _ = tr.Close() }()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://localhost/none", http.NoBody)
+		require.NoError(t, err)
+		// The answer follows the handshake, with any session ticket.
+		resp, err := tr.NewClientConn(qc).RoundTrip(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return qc.ConnectionState().TLS.DidResume
+	}
+	require.False(t, connect(), "the first connection resumed a session")
+	return connect()
+}
+
+// TestMASQUEServerTLS_PerClientPolicy: a per-client configuration cannot drop
+// the client certificate the plane binds sessions to; nil and an error pass.
+func TestMASQUEServerTLS_PerClientPolicy(t *testing.T) {
+	pki := newTestPKI(t)
+	refused := errors.New("refused")
+	var next *tls.Config
+	var nextErr error
+	conf := pki.serverTLS()
+	conf.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return next, nextErr }
+	served := masqueServerTLS(conf)
+
+	got, err := served.GetConfigForClient(&tls.ClientHelloInfo{})
+	require.NoError(t, err)
+	assert.Nil(t, got)
+
+	next = &tls.Config{Certificates: []tls.Certificate{pki.serverCert}, MinVersion: tls.VersionTLS13}
+	got, err = served.GetConfigForClient(&tls.ClientHelloInfo{})
+	require.NoError(t, err)
+	assert.Equal(t, tls.RequireAndVerifyClientCert, got.ClientAuth)
+	assert.Same(t, pki.pool, got.ClientCAs)
+	assert.True(t, got.SessionTicketsDisabled)
+	assert.Equal(t, tls.NoClientCert, next.ClientAuth, "the callback's configuration was modified")
+
+	nextErr = refused
+	_, err = served.GetConfigForClient(&tls.ClientHelloInfo{})
+	assert.ErrorIs(t, err, refused)
+}
+
 func TestMASQUEPlane_InstallRefusals(t *testing.T) {
 	h := newMASQUEHarness(t)
 	ctx := context.Background()

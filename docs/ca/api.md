@@ -1,6 +1,6 @@
 # Certificate Authority — API
 
-> **Status: NORMATIVE** · Scope: CA and ACME routes on every transport · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: CA and ACME routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -35,14 +35,14 @@ MCP: ten `ca_*` tools.
 | Sign CSR (certify a KMS key for code signing) | `POST /api/v1/ca/sign-csr` | `SignCSR` | `OpKMSExtendedCategory` (`0xCD`) sub `KMSSubSignCSR` (`0x07`) | `ca_sign_csr` | ✅ |
 | List certificates | `GET /api/v1/ca/certificates` | `ListCertificates` | `OpCAList` (`0xA5`) | `ca_list` | ✅ |
 | Get certificate | `GET /api/v1/ca/certificates/{serial}` | `GetCertificate` | `OpCAGet` (`0xA4`) | `ca_get` | ✅ |
-| Revoke certificate | `DELETE /api/v1/ca/certificates/{serial}` | `RevokeCertificate` | `OpCARevoke` (`0xA2`) | `ca_revoke` | ✅ |
+| Revoke certificate | `DELETE /api/v1/ca/certificates/{serial}` (web service), `POST /api/v1/ca/certificates/{serial}/revoke` (daemon listener) | `RevokeCertificate` | `OpCARevoke` (`0xA2`) | `ca_revoke` | ✅ |
 | Renew certificate | `POST /api/v1/ca/certificates/{serial}/renew` | `RenewCertificate` | `OpCARenew` (`0xA3`) | `ca_renew` | ✅ |
 | Verify certificate | `POST /api/v1/ca/certificates/verify` | `VerifyCertificate` | `OpCAVerify` (`0xA6`) | `ca_verify` | ✅ |
 | Get CRL | `GET /api/v1/ca/crl` | `GetCRL` | `OpCACRL` (`0xA7`) | `ca_crl` | ✅ |
 | Get CA bundle | `GET /api/v1/ca/bundle` | `GetCABundle` | `OpCABundle` (`0xA8`) | `ca_bundle` | ✅ |
-| Get bootstrap bundle | `GET /api/v1/ca/bootstrap` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| Get root certificate | `GET /api/v1/ca/root` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| Get intermediate certificate | `GET /api/v1/ca/intermediate` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
+| Get bootstrap bundle | `GET /api/v1/ca/bootstrap`, `GET /v1/ca/bootstrap` (web service only) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
+| Get root certificate | `GET /api/v1/ca/root` (web service only) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
+| Get intermediate certificate | `GET /api/v1/ca/intermediate` (web service only) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 
 Two shapes:
 
@@ -50,13 +50,45 @@ Two shapes:
   `InitCA`, `InstallCACertificates` and `UninstallCACertificates` are served
   by gRPC, the embedded host and REST (`POST /api/v1/ca/init` with scope
   `ca:create`; `POST /api/v1/ca/trust/install` and
-  `POST /api/v1/ca/trust/uninstall` with scope `trust:write`). Renew and
-  verify reached REST in #452: the web service serves them through the same
-  `CAService` implementation gRPC serves.
+  `POST /api/v1/ca/trust/uninstall` with scope `trust:write`). The web service
+  serves these three, renew and verify through the same `CAService`
+  implementation gRPC serves.
 - **Three REST routes have no counterpart anywhere else**: `/ca/root`,
-  `/ca/intermediate`, `/ca/bootstrap`. They serve raw trust material to clients
-  that have none yet, which is why they are HTTP-only — a client that cannot
-  establish trust cannot use a mutually authenticated transport.
+  `/ca/intermediate`, `/ca/bootstrap`. They serve public trust material to
+  clients that have none yet — a client that cannot establish trust cannot use
+  a mutually authenticated transport.
+
+What each public trust route answers with:
+
+| Route | Body |
+|---|---|
+| `/ca/bootstrap` | **Raw PEM** (`application/pem-certificate-chain`), no envelope. The only route whose body can be written straight to a file |
+| `/ca/bundle` | JSON envelope; the PEM bundle is a field of the message |
+| `/ca/root`, `/ca/intermediate` | JSON envelope around a `CertificateSummary`: it describes the certificate and carries no PEM |
+| `/ca/crl` | JSON envelope; the CRL is base64 DER |
+
+`/ca/bootstrap` and `/ca/bundle` accept `store_type` and `algorithm` query
+parameters that narrow the bundle. `/v1/ca/bootstrap`, outside the `/api`
+prefix, serves the same bytes as `/api/v1/ca/bootstrap`: it is the path the
+go-xkms trust fetcher asks for by default.
+
+### Limits a caller should know
+
+- **Initialise does not replace a CA.** On an initialised CA, `InitCA` answers
+  "CA already initialised" with the existing CA's information. With `force` it
+  is refused with `FailedPrecondition` (409 over REST).
+- **List over gRPC** returns the root, the intermediate and the stored
+  certificates, cut at `page_size` (default 50, maximum 1000). It ignores the
+  page number and the status and issuer filters. The status it reports comes
+  from the validity window alone, so a revoked certificate is not shown as
+  revoked; use the CRL or `VerifyCertificate`.
+- **The revocation reason** is recorded only by the web service's `DELETE`.
+  The other transports accept a reason but do not record it.
+- **Verify** always checks the chain, and an expired certificate fails that
+  check whatever `verify_expiration` says.
+- **Install and uninstall** act on the host platformd runs on. Install writes
+  the certificate files and does not refresh the host's trust bundle
+  (`update-ca-certificates`).
 
 ### One certificate on every transport
 
@@ -127,9 +159,8 @@ issues and reads one fully populated certificate over every transport. It
 requires each transport to return the gRPC service's certificate and to ask
 the CA for the same certificate.
 
-**Revocation is `DELETE .../{serial}`, not `POST .../{serial}/revoke`.** An
-earlier planning document specified the `POST` form; the web service
-registers `DELETE`, and the SDK sends it.
+**On the web service, revocation is `DELETE .../{serial}`**, and that is what
+the SDK sends.
 
 ### Issuing from a CSR
 
@@ -159,7 +190,7 @@ exists — a key that never leaves a KMS or HSM. It takes only `csr_pem` and
   server or client identity.
 
 A refused CSR is the caller's error: `InvalidArgument` / 400 /
-`StatusInvalidRequest`. The flow is `platformctl kms key csr` then
+`StatusInvalidArgument`. The flow is `platformctl kms key csr` then
 `platformctl ca sign-csr` (see `cli.md`); the netboot fleet key is certified
 this way.
 
@@ -170,36 +201,42 @@ this way.
 `pkg/webservice/v1/router/acme.go` implements the protocol server. **REST only —
 by specification, not as a gap.** ACME clients speak HTTP.
 
-| Route group | Purpose |
-|---|---|
-| `directory` | Service directory |
-| `newNonce` | Anti-replay nonce |
-| `newAccount` | Account registration |
-| `accounts` | Account management |
-| `newOrder` | New certificate order |
-| `listOrders` / `getOrder` | Order state |
-| `finalizeOrder` | CSR submission |
-| `authorization` | Authorization state |
-| `challenge` | Challenge response |
-| `certificate` | Certificate download |
-| `revokeCert` | Revocation |
-| `keyChange` | Account key rollover |
-| `bundle` | CA bundle |
+The base path is `/api/v1/acme`. The limits are fixed in
+`ACMERouter.RegisterRoutes`; there is no configuration key for them.
 
-**Every route above is rate-limited**, threading a
-`*trustedca.ACMERateLimiter`; `newAccount` has its own separate limiter. The one
-exception is `bundle`, which publishes public trust material.
+| Route | Method | Purpose | Limit per client |
+|---|---|---|---|
+| `/directory` | `GET` | Service directory | 1000 / hour |
+| `/new-nonce` | `GET`, `HEAD` | Anti-replay nonce | 1000 / minute |
+| `/new-account` | `POST` | Account registration | 100 / hour, shared |
+| `/account/{id}` | `POST` | Account management | 100 / hour, shared |
+| `/key-change` | `POST` | Account key rollover | 100 / hour, shared |
+| `/new-order` | `POST` | New certificate order | 500 / hour |
+| `/orders` | `POST` | The account's orders | 100 / minute |
+| `/order/{id}` | `POST` | Order state | 100 / minute |
+| `/order/{id}/finalize` | `POST` | CSR submission | 500 / hour |
+| `/authz/{id}` | `GET`, `POST` | Authorization state | 100 / minute |
+| `/challenge/{id}` | `POST` | Challenge response | 100 / minute |
+| `/cert/{id}` | `POST` | Certificate download | 100 / hour |
+| `/revoke-cert` | `POST` | Revocation | 50 / hour |
+| `/ca-bundle`, `/ca-bundle/{storeType}`, `/ca-bundle/{storeType}/{keyAlgo}` | `GET` | CA bundle | none: public trust material |
+
+"Shared" means the three account routes draw on one limiter: a client that
+spends its 100 requests on one of them has none left for the others. A client
+is identified by `trustedca.ACMEClientID`: the account URL in the request's
+JWS, or the client address when there is none.
 
 The challenge types this platform's device enrollment relies on — `endorse-01`,
 `enroll-01`, `device-attest-01` — are **go-xkms's** to implement; this repository
-hosts the server.
+hosts the server. It offers the first two; it has no verifier for
+`device-attest-01` yet, so it does not offer that one ([acme.md](acme.md)).
 
 ---
 
 ## 4. Authorization
 
 **`CAService` is in the gRPC scope catalog** with all 13 methods mapped onto
-permissions go-qrdb registers (#768). A permission outside go-qrdb's registry
+permissions go-qrdb registers. A permission outside go-qrdb's registry
 cannot be held by any role, so these are the only names that can authorize:
 
 | Methods | Permission |
@@ -213,7 +250,7 @@ cannot be held by any role, so these are the only names that can authorize:
 | `ListCertificates` | `certs:list` |
 | `InstallCACertificates`, `UninstallCACertificates` | `trust:write` (they change the system trust store) |
 
-**Every `ca_*` MCP tool needs the scope of its gRPC twin** (#304):
+**Every `ca_*` MCP tool needs the scope of its gRPC twin:**
 
 | MCP tool | Scope | gRPC twin |
 |---|---|---|
@@ -228,9 +265,10 @@ QUIC's operation catalog (`pkg/api/quic/opcode_permissions.go`) requires the
 same scopes for the operations it maps, and
 `TestQUICAuthzContract_ScopesMatchGRPC` pins the parity. No transport uses
 `ca:write`: go-qrdb does not register it, so no role could hold it. A token without the scope is refused with
-`AuthErrorPermissionDenied`. The map is in `AuthorizationChecker`
-(`pkg/api/mcp/authz.go`); a tool absent from it is denied
-(`AuthErrorToolNotClassified`, since #300).
+`AuthErrorPermissionDenied`. The map is `PlatformTools.MCPToolPermissions`
+(`pkg/api/mcp/tool_permissions.go`) and `AuthorizationChecker`
+(`pkg/api/mcp/authz.go`) enforces it; a tool absent from it is denied
+(`AuthErrorToolNotClassified`).
 
 The REST split below is by role and by public route, not by scope, so MCP
 does not copy it: `ca_info`, `ca_crl` and `ca_bundle` need `ca:read` over MCP
@@ -239,7 +277,7 @@ although their REST routes are public.
 ACME authenticates by its own protocol mechanisms (account keys, EAB) rather
 than by platform tokens.
 
-### Sign CSR needs `ca:sign-csr`, granted only to the platform admin (#691)
+### Sign CSR needs `ca:sign-csr`, granted only to the platform admin
 
 A code-signing certificate for a KMS key is what every netbooted device's
 boot chain trusts, so Sign CSR has an admin-level scope of its own,
@@ -300,7 +338,7 @@ then agrees that there is no new CA: heartbeat, NTS, the ceremony, gRPC, REST,
 QUIC, attestation and boot delivery. A retried `InitCA` loads the stored CA
 and hands it to the embedded QuicBaaS again.
 
-### REST is split, and the privileged half is gated on `admin` (#165)
+### REST is split, and the privileged half is gated on `admin`
 
 `POST/GET /api/v1/ca/certificates` and `GET/DELETE
 /api/v1/ca/certificates/{serial}` require an authenticated caller holding
@@ -309,14 +347,16 @@ certificates this CA has issued is an inventory of every identity on the
 platform. `POST /api/v1/ca/sign-csr` is in the same gated half and in
 addition requires `ca:sign-csr` (above).
 
-Renew, revoke and verify are in the gated half and each also takes the scope
-of its gRPC twin:
+Renew, revoke, verify, init and the two trust routes are in the gated half
+and each also takes the scope of its gRPC twin:
 
 | Route | Scope |
 |---|---|
 | `POST /api/v1/ca/certificates/{serial}/renew` | `certs:generate` |
 | `DELETE /api/v1/ca/certificates/{serial}` | `certs:revoke` |
 | `POST /api/v1/ca/certificates/verify` | `certs:read` |
+| `POST /api/v1/ca/init` | `ca:create` |
+| `POST /api/v1/ca/trust/install`, `POST /api/v1/ca/trust/uninstall` | `trust:write` |
 
 Under platform-token auth a request with no token is refused with 401 and a
 token without the scope with 403, before the handler runs. Under the legacy
@@ -324,14 +364,15 @@ JWT handler the role gate alone applies, because its sessions carry roles,
 not scopes. Devices, VPN and the provisioning gateway are scoped the same
 way. Sign CSR differs: its handler checks its scope itself and fails closed.
 
-`GET /api/v1/ca/bootstrap`, `/ca/crl`, `/ca/bundle`, `/ca/root`,
+`GET /api/v1/ca/bootstrap`, `GET /v1/ca/bootstrap`, `/ca/crl`, `/ca/bundle`, `/ca/root`,
 `/ca/intermediate` and `/ca/info` stay **public**, and must: the
 trust-bootstrap fetch exists to serve a client that does not trust this
 platform yet, RFC 5280 relying parties retrieve a CRL anonymously, and the
 rest is the CA's own chain — already presented on every TLS handshake.
 
 The split is `CARouter.RegisterRoutes` (gated) versus
-`CARouter.RegisterPublicRoutes` (ungated), asserted exactly in both
+`CARouter.RegisterPublicRoutes` and `CARouter.RegisterCanonicalRoutes`
+(ungated), asserted exactly in both
 directions by `pkg/webservice/v1/rest/ca/router_test.go`. Nothing that
 mutates CA state and nothing that enumerates issued certificates may join
 the public half. **This does not change the gRPC or MCP positions above.**
@@ -343,29 +384,25 @@ the public half. **This does not change the gRPC or MCP positions above.**
 | QUIC byte | Name | REST | CA cause |
 |---|---|---|---|
 | `0x00` | `StatusOK` | 200 | — |
-| `0x01` | `StatusInvalidRequest` | 400 | Malformed CSR, a CSR naming more than a KMS key or a key the KMS does not hold, unknown store type, malformed serial |
+| `0x01` | `StatusInvalidRequest` | 400 | Payload that does not decode |
 | `0x02` | `StatusNotFound` | 404 | Unknown serial |
-| `0x03` | `StatusUnauthorized` | 401 | Token invalid; ACME account unknown |
+| `0x03` | `StatusUnauthorized` | 401 | Token missing or invalid |
 | `0x04` | `StatusInternalError` | 500 | Signing or keystore failure |
-| `0x06` | `StatusAlreadyExists` | 409 | CA already initialised |
-| `0x07` | `StatusPermissionDenied` | 403 | Missing `ca:*` scope; Sign CSR without `ca:sign-csr` |
-| `0x08` | `StatusResourceExhausted` | 429 | **ACME rate limit** |
-| `0x0A` | `StatusUnavailable` | 503 | CA not wired into the daemon |
+| `0x07` | `StatusPermissionDenied` | 403 | Missing scope; Sign CSR without `ca:sign-csr` |
+| `0x09` | `StatusInvalidArgument` | 400 | Missing common name or serial, unknown store type or key algorithm, a CSR the Sign CSR policy refuses |
+| `0x0A` | `StatusUnavailable` | 503 | CA not wired into the daemon, or not initialised |
+| `0x0B` | `StatusNotImplemented` | 501 | The CA does not support a CRL |
 
-429 on an ACME route is the rate limiter doing its job, not a fault.
+`POST /api/v1/ca/init` with `force` on an initialised CA answers 409. Over
+gRPC, a call to a CA that is not initialised answers `FailedPrecondition`.
 
----
-
-## 6. Known defect
-
-`pkg/webservice/v1/rest/ca/handlers.go:762` records that the proto
-`IssueCertificateRequest` carries **no explicit field** for something the REST
-handler needs. The REST issuance path and the gRPC message are therefore not
-fully aligned. Check the code before assuming a field exists on either side.
+ACME authenticates by its own protocol mechanisms (account keys, EAB) rather
+than by platform tokens, so the token rows above do not apply to it. A 429 on
+an ACME route is the rate limiter (§3) doing its job, not a fault.
 
 ---
 
-## 7. Versioning
+## 6. Versioning
 
 Platform routes under `/api/v1`; gRPC package `platform.v1`. ACME routes follow
 RFC 8555's own directory-driven shape and are not versioned by the platform.

@@ -121,7 +121,7 @@ func TestCheckBootModel_Installable(t *testing.T) {
 func TestCheckBootModel_Refused(t *testing.T) {
 	for name, cmdline := range map[string]string{
 		"a diskless-nbd node without its server": "alpine_start=autoinstall platform_boot_model=diskless-nbd",
-		"a malformed NBD server":                 "platform_boot_model=diskless-nbd platform_nbd_server=10.0.0.1",
+		"a malformed NBD server":                 "platform_boot_model=diskless-nbd platform_nbd_server=192.0.2.1",
 		"an unknown model":                       "platform_boot_model=nbd",
 		"the boot model twice":                   "platform_boot_model=diskless platform_boot_model=diskless",
 	} {
