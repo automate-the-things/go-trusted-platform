@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -14,6 +15,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -261,17 +263,29 @@ func TestAppOutcome_Row4_StoreUnreachable(t *testing.T) {
 			assert.Equal(t, 1, mut.muts, "%s %s", route, name)
 		}
 	}
-	notConfigured := embedded.NewServiceNotConfiguredError("iam")
-	cases := map[string]*outcomeApps{
-		"list": {pages: []outcomePage{{err: notConfigured}}},
-		"get":  {pages: listing(ownC1), getErr: notConfigured},
-	}
-	for _, route := range mutationRoutes {
-		cases[route] = &outcomeApps{pages: listing(ownC1), mutErr: notConfigured}
+	bare := embedded.NewServiceNotConfiguredError("iam")
+	// An SDK Unavailable wrapping the embedded cause, or a gRPC status that
+	// carries the SERVICE_NOT_CONFIGURED ErrorInfo, keeps the discriminator
+	// as the bare cause does (#3416).
+	wrapped := &sdkerrors.QBError{Code: sdkerrors.CodeUnavailable, Op: "iam.app", Message: "iam down", Err: bare}
+	info, err := status.New(codes.Unavailable, "iam not configured").WithDetails(&errdetails.ErrorInfo{
+		Reason:   response.ReasonServiceNotConfigured,
+		Domain:   response.ErrorInfoDomain,
+		Metadata: map[string]string{"service": "iam"},
+	})
+	require.NoError(t, err)
+	wrappedStatus := &sdkerrors.QBError{Code: sdkerrors.CodeUnavailable, Op: "iam.app", Message: "iam down", Err: info.Err()}
+	cases := map[string]*outcomeApps{}
+	for causeName, notConfigured := range map[string]error{"bare": bare, "sdk wrapped": wrapped, "sdk wrapped status": wrappedStatus} {
+		cases["list "+causeName] = &outcomeApps{pages: []outcomePage{{err: notConfigured}}}
+		cases["get "+causeName] = &outcomeApps{pages: listing(ownC1), getErr: notConfigured}
+		for _, route := range mutationRoutes {
+			cases[route+" "+causeName] = &outcomeApps{pages: listing(ownC1), mutErr: notConfigured}
+		}
 	}
 	for name, apps := range cases {
-		route := name
-		if name == "list" {
+		route, _, _ := strings.Cut(name, " ")
+		if route == "list" {
 			route = "get"
 		}
 		rec := serveApp(t, route, "c1", apps)
