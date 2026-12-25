@@ -178,6 +178,12 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	assert.Empty(t, got.GetApp().GetClientSecret(), "a read after rotation never answers the secret")
 	// Rotation replaces the secret alone: the registration is kept.
 	assert.Equal(t, beforeRotate.GetName(), got.GetApp().GetName(), "rotation keeps the name")
+	// The resource prefix the update stored survives the rotation, granted
+	// or refused: a rotation that clears it fails here (#3406).
+	assert.Equal(t, beforeRotate.GetResourcePrefix(), got.GetApp().GetResourcePrefix(), "rotation keeps the stored resource prefix")
+	if !pinned {
+		assert.Equal(t, "docs-v2/", got.GetApp().GetResourcePrefix(), "rotation keeps the updated resource prefix")
+	}
 	assert.Equal(t, []string{"https://docs.example.com/callback"}, got.GetApp().GetRedirectUris(), "rotation keeps the registered redirect URIs")
 	if pinned {
 		// The pinned SDK drops the grant types at register, as it drops the
@@ -194,9 +200,10 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	// Another tenant's application: tenant-a's session is refused on every
 	// verb and the application is left as it was.
 	theirs, err := adapter.RegisterApp(ctx, other, &iamsdk.RegisterAppRequest{
-		Name:         "theirs",
-		RedirectURIs: []string{"https://theirs.example.com/callback"},
-		GrantTypes:   []iamsdk.GrantType{iamsdk.GrantTypeAuthorizationCode},
+		Name:           "theirs",
+		ResourcePrefix: "theirs/",
+		RedirectURIs:   []string{"https://theirs.example.com/callback"},
+		GrantTypes:     []iamsdk.GrantType{iamsdk.GrantTypeAuthorizationCode},
 	})
 	require.NoError(t, err, "register in %s", other)
 	_, err = client.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: theirs.ClientID})
@@ -210,6 +217,8 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	assert.Equal(t, codes.NotFound, status.Code(err), "foreign rotate: %v", err)
 	theirsAfterRotate, err := adapter.GetApp(ctx, other, theirs.ClientID)
 	require.NoError(t, err, "the owner reads its application after the refused rotation")
+	assert.Equal(t, theirsBeforeRotate.ResourcePrefix, theirsAfterRotate.ResourcePrefix,
+		"a refused foreign rotation keeps the owner's resource prefix")
 	// Every field the reply carries but the secret is the same before and
 	// after the refused rotation.
 	assert.Equal(t, appToSecretlessResponse(theirsBeforeRotate), appToSecretlessResponse(theirsAfterRotate),
