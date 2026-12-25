@@ -92,7 +92,9 @@ func (v VerificationStatus) IsValid() bool {
 // it by, and the certificate of its vTPM. The certificate's subject names
 // neither the VM nor its host, and no check reads it.
 type VMIdentity struct {
-	// VMID is the unique identifier for the virtual machine.
+	// VMID is the instance ID the attesting side was configured with. It is a
+	// claim: no signature covers it and the verifier does not vouch for it, so
+	// a caller must not select a policy, a baseline or a credential by it.
 	VMID string
 
 	// EKCertificate is the vTPM Endorsement Key certificate.
@@ -238,6 +240,13 @@ func (a *VMAttestation) IsVerified() bool {
 }
 
 // VerificationResult represents the outcome of quote verification.
+//
+// A verified status says only that the quote signature, the EK certificate
+// chain, the nonce, the PCR values and the age passed their checks. It does not
+// say which VM was appraised: the verifier does not vouch for Identity.VMID,
+// which is what the attesting side was configured with, and it does not check
+// that the quote key belongs to the EK certificate. A caller must not select a
+// policy, a baseline or a credential by that ID.
 type VerificationResult struct {
 	// Status indicates the overall verification status.
 	Status VerificationStatus

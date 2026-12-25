@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"log/slog"
@@ -941,6 +942,104 @@ func TestVMVerifier_EKCertificateProfile(t *testing.T) {
 			if result.CertificateChainValid != tt.wantEK || result.Status != wantStatus {
 				t.Errorf("CertificateChainValid = %t, Status = %s; want %t, %s: %v",
 					result.CertificateChainValid, result.Status, tt.wantEK, wantStatus, result.Errors)
+			}
+		})
+	}
+}
+
+// newClaimedIDAttestation returns an attestation that verifies against ca, and
+// the nonce it answers.
+func newClaimedIDAttestation(t *testing.T, ca *testCAKeyPair) (*VMAttestation, []byte) {
+	t.Helper()
+	key, err := testRSAKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	ekCert, _ := ca.issueEKCertificate("guest.example.internal", &key.PublicKey)
+	if ekCert == nil {
+		t.Fatal("no EK certificate issued")
+	}
+	nonce := []byte{0x01, 0x02, 0x03, 0x04}
+	pcrs := []PCRValue{{Index: 0, Value: make([]byte, 32), Algorithm: HashAlgorithmSHA256}}
+	return &VMAttestation{
+		Identity: &VMIdentity{VMID: "vm-123", EKCertificate: ekCert},
+		Quote:    createTestQuote(key, nonce, pcrs),
+	}, nonce
+}
+
+// TestVMVerifier_VerifyAttestation_VMIDNotVouched proves the verifier does not
+// vouch for the VM ID: changing it after signing keeps the status.
+func TestVMVerifier_VerifyAttestation_VMIDNotVouched(t *testing.T) {
+	ctx := context.Background()
+	ca := newTestCA()
+	verifier := NewVMVerifier()
+	if err := verifier.Initialize(ctx, &VerifierConfig{PlatformCACert: ca.cert}); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+	attestation, nonce := newClaimedIDAttestation(t, ca)
+
+	for _, id := range []string{"vm-123", "vm-other"} {
+		attestation.Identity.VMID = id
+		result, err := verifier.VerifyAttestation(ctx, attestation, nil, nonce)
+		if err != nil {
+			t.Fatalf("VerifyAttestation(%s) unexpected error: %v", id, err)
+		}
+		if result.Status != VerificationStatusVerified {
+			t.Errorf("VerifyAttestation(%s) Status = %s, want %s: %v", id, result.Status, VerificationStatusVerified, result.Errors)
+		}
+	}
+}
+
+// TestVMVerifier_VerifyAttestation_LogsClaimedVMID proves the log names the VM
+// ID as claimed and calls no quote or attestation verified, whatever the status.
+func TestVMVerifier_VerifyAttestation_LogsClaimedVMID(t *testing.T) {
+	ctx := context.Background()
+	ca := newTestCA()
+
+	tests := []struct {
+		name       string
+		nonce      []byte
+		wantStatus VerificationStatus
+	}{
+		{name: "verified", nonce: []byte{0x01, 0x02, 0x03, 0x04}, wantStatus: VerificationStatusVerified},
+		{name: "failed", nonce: []byte{0xff}, wantStatus: VerificationStatusFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			verifier := NewVMVerifier(WithVerifierLogger(slog.New(slog.NewJSONHandler(&buf, nil))))
+			if err := verifier.Initialize(ctx, &VerifierConfig{PlatformCACert: ca.cert}); err != nil {
+				t.Fatalf("Initialize failed: %v", err)
+			}
+			attestation, _ := newClaimedIDAttestation(t, ca)
+			buf.Reset()
+
+			result, err := verifier.VerifyAttestation(ctx, attestation, nil, tt.nonce)
+			if err != nil {
+				t.Fatalf("VerifyAttestation() unexpected error: %v", err)
+			}
+			if result.Status != tt.wantStatus {
+				t.Fatalf("Status = %s, want %s: %v", result.Status, tt.wantStatus, result.Errors)
+			}
+
+			entries := map[string]map[string]any{}
+			for line := range bytes.Lines(buf.Bytes()) {
+				entry := map[string]any{}
+				if err := json.Unmarshal(line, &entry); err != nil {
+					t.Fatalf("Unmarshal log entry: %v", err)
+				}
+				message, _ := entry["msg"].(string)
+				entries[message] = entry
+			}
+			if len(entries) != 2 || entries["quote appraised"] == nil || entries["attestation appraised"] == nil {
+				t.Fatalf("log entries = %v, want one quote appraised and one attestation appraised", entries)
+			}
+			entry := entries["attestation appraised"]
+			if entry["claimed_vm_id"] != "vm-123" {
+				t.Errorf("claimed_vm_id = %v, want vm-123", entry["claimed_vm_id"])
+			}
+			if _, ok := entry["vm_id"]; ok {
+				t.Error("the log entry names the VM ID as established")
 			}
 		})
 	}

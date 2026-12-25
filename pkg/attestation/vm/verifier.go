@@ -36,10 +36,15 @@ type VMVerifier interface {
 	// Initialize sets up the verifier with the given configuration.
 	Initialize(ctx context.Context, config *VerifierConfig) error
 
-	// VerifyQuote verifies a TPM quote and returns the verification result.
+	// VerifyQuote verifies a TPM quote and returns the verification result. It
+	// does not vouch for the VM ID of the request's identity, and it does not
+	// check that the quote key belongs to the EK certificate: see
+	// VerificationResult.
 	VerifyQuote(ctx context.Context, request *VerifyRequest) (*VerificationResult, error)
 
-	// VerifyAttestation verifies a complete VM attestation.
+	// VerifyAttestation verifies the quote and the EK certificate of a VM
+	// attestation. It does not vouch for the attestation's Identity.VMID: see
+	// VerificationResult.
 	VerifyAttestation(ctx context.Context, attestation *VMAttestation, expectedPCRs map[int][]byte, expectedNonce []byte) (*VerificationResult, error)
 
 	// VerifyEKCertificate verifies the EK certificate chain and that the
@@ -122,7 +127,11 @@ func (v *vmVerifier) Initialize(ctx context.Context, config *VerifierConfig) err
 	return nil
 }
 
-// VerifyQuote verifies a TPM quote and returns the verification result.
+// VerifyQuote verifies a TPM quote and returns the verification result. The
+// quote signature is checked with the public key the quote itself carries;
+// nothing checks that this key belongs to the EK certificate, or that either
+// belongs to the VM that request.Identity.VMID names. The VM ID is only
+// required to be set.
 func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*VerificationResult, error) {
 	select {
 	case <-ctx.Done():
@@ -202,7 +211,7 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 		result.Status = VerificationStatusFailed
 	}
 
-	v.logger.Info("quote verified",
+	v.logger.Info("quote appraised",
 		"status", result.Status,
 		"signature_valid", result.SignatureValid,
 		"chain_valid", result.CertificateChainValid,
@@ -214,7 +223,11 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 	return result, nil
 }
 
-// VerifyAttestation verifies a complete VM attestation.
+// VerifyAttestation verifies the quote and the EK certificate of a VM
+// attestation, with the limits of VerifyQuote: the attestation's Identity.VMID
+// is what the attesting side was configured with, and changing it does not
+// change the result. A caller must not select a policy, a baseline or a
+// credential by it.
 func (v *vmVerifier) VerifyAttestation(ctx context.Context, attestation *VMAttestation, expectedPCRs map[int][]byte, expectedNonce []byte) (*VerificationResult, error) {
 	select {
 	case <-ctx.Done():
@@ -253,8 +266,8 @@ func (v *vmVerifier) VerifyAttestation(ctx context.Context, attestation *VMAttes
 	// Update attestation with verification result
 	attestation.VerificationResult = result
 
-	v.logger.Info("attestation verified",
-		"vm_id", attestation.Identity.VMID,
+	v.logger.Info("attestation appraised",
+		"claimed_vm_id", attestation.Identity.VMID,
 		"status", result.Status,
 	)
 

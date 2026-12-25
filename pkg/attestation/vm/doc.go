@@ -44,4 +44,14 @@
 //     certificate is marked as an EK certificate (tcg-kp-EKCertificate)
 //  3. Compare PCR values against expected state
 //  4. Verify nonce matches expected value
+//  5. Verify the age of the quote, when a maximum age is configured
+//
+// What a verified status does not say:
+//
+// The verifier does not vouch for the VM ID of an identity. The ID is what the
+// attesting side was configured with; a verified status says only that the
+// quote, the certificate chain, the nonce, the PCR values and the age are good.
+// The verifier does not check that the quote key belongs to the EK certificate
+// either. A caller must not select a policy, a baseline or a credential by the
+// VM ID.
 package vm
