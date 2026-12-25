@@ -44,10 +44,6 @@ import type {
   AuthenticateIAMResponse,
   CheckIAMPermissionRequest,
   CheckIAMPermissionResponse,
-  CreateIAMTokenRequest,
-  CreateIAMTokenResponse,
-  RevokeIAMTokenRequest,
-  RevokeIAMTokenResponse,
   VerifyIAMTokenRequest,
   VerifyIAMTokenResponse,
   // Tenant types
@@ -536,24 +532,55 @@ export class IAMService extends BaseService {
   }
 
   /**
-   * Create token
-   */
-  async createToken(request: CreateIAMTokenRequest): Promise<ApiResponse<CreateIAMTokenResponse>> {
-    return this.client.post<CreateIAMTokenResponse>(this.buildUrl('/auth/token'), request);
-  }
-
-  /**
-   * Revoke token
-   */
-  async revokeToken(request: RevokeIAMTokenRequest): Promise<ApiResponse<RevokeIAMTokenResponse>> {
-    return this.client.post<RevokeIAMTokenResponse>(this.buildUrl('/auth/token/revoke'), request);
-  }
-
-  /**
-   * Verify token
+   * Verify a token against the caller's tenant (POST /v1/iam/tokens/verify).
+   *
+   * A token of another tenant answers valid=false with reason
+   * `foreign_tenant` and no claims. A server with no token verifier answers
+   * 503, which is returned as it is.
+   *
+   * @param request - The token to verify
+   * @returns The verdict; `userId` holds the token's subject
    */
   async verifyToken(request: VerifyIAMTokenRequest): Promise<ApiResponse<VerifyIAMTokenResponse>> {
-    return this.client.post<VerifyIAMTokenResponse>(this.buildUrl('/auth/token/verify'), request);
+    const res = await this.client.post<VerifyTokenWire>(this.buildUrl('/tokens/verify'), {
+      token: request.token,
+    });
+    // A refusal (503 with no verifier, 400, 401) carries no verdict.
+    if (!res.success) {
+      return res as unknown as ApiResponse<VerifyIAMTokenResponse>;
+    }
+    const w: VerifyTokenWire | null | undefined =
+      res.data !== null && typeof res.data === 'object' ? res.data : undefined;
+    if (!w || typeof w.valid !== 'boolean') {
+      return {
+        success: false,
+        error: {
+          code: ErrorCode.PARSE_ERROR,
+          message: 'the token verification answered no valid verdict',
+        },
+      };
+    }
+    // exactOptionalPropertyTypes: set the optional fields only when present.
+    const data: VerifyIAMTokenResponse = { valid: w.valid };
+    if (w.reason !== undefined && w.reason !== '') {
+      data.reason = w.reason;
+    }
+    if (w.subject !== undefined && w.subject !== '') {
+      data.userId = w.subject;
+    }
+    if (w.tenant_id !== undefined && w.tenant_id !== '') {
+      data.tenantId = w.tenant_id;
+    }
+    if (w.scopes !== undefined) {
+      data.scopes = w.scopes;
+    }
+    if (w.roles !== undefined) {
+      data.roles = w.roles;
+    }
+    if (w.expires_at !== undefined && w.expires_at !== 0) {
+      data.expiresAt = w.expires_at;
+    }
+    return { ...res, data };
   }
 
   // =========================================================================
@@ -925,6 +952,18 @@ export class IAMService extends BaseService {
       },
     };
   }
+}
+
+/** Wire shape of the server's VerifyTokenResponse (rest/iam/types.go). */
+interface VerifyTokenWire {
+  valid?: boolean;
+  reason?: string;
+  subject?: string;
+  tenant_id?: string;
+  scopes?: string[];
+  roles?: string[];
+  /** Unix seconds */
+  expires_at?: number;
 }
 
 /** Wire shape of the server's CheckPermissionResponse (rest/iam/types.go). */
