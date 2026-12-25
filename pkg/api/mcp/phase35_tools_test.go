@@ -120,6 +120,7 @@ func TestPhase35_DispatchUnknownTool(t *testing.T) {
 // It records the last method invoked so tests can assert routing.
 type phase35StubProvider struct {
 	lastCall string
+	luksSlot interface{} // the slot argument of the last keyslot call
 }
 
 func (p *phase35StubProvider) CeremonyInit(_ context.Context, _ map[string]interface{}) (interface{}, error) {
@@ -210,16 +211,19 @@ func (p *phase35StubProvider) LUKSEnrollRecovery(_ context.Context, _ map[string
 	p.lastCall = "luks_enroll_recovery"
 	return map[string]string{"recovery_key": "r"}, nil
 }
-func (p *phase35StubProvider) LUKSRemoveKey(_ context.Context, _ map[string]interface{}) (interface{}, error) {
+func (p *phase35StubProvider) LUKSRemoveKey(_ context.Context, args map[string]interface{}) (interface{}, error) {
 	p.lastCall = "luks_remove_key"
+	p.luksSlot = args["slot"]
 	return map[string]bool{"removed": true}, nil
 }
-func (p *phase35StubProvider) LUKSTestUnlock(_ context.Context, _ map[string]interface{}) (interface{}, error) {
+func (p *phase35StubProvider) LUKSTestUnlock(_ context.Context, args map[string]interface{}) (interface{}, error) {
 	p.lastCall = "luks_test_unlock"
+	p.luksSlot = args["slot"]
 	return map[string]bool{"unlocked": true}, nil
 }
-func (p *phase35StubProvider) LUKSChangePassphrase(_ context.Context, _ map[string]interface{}) (interface{}, error) {
+func (p *phase35StubProvider) LUKSChangePassphrase(_ context.Context, args map[string]interface{}) (interface{}, error) {
 	p.lastCall = "luks_change_passphrase"
+	p.luksSlot = args["slot"]
 	return map[string]bool{"changed": true}, nil
 }
 func (p *phase35StubProvider) FIDO2ListDevices(_ context.Context) (interface{}, error) {

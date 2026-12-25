@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -175,6 +177,15 @@ func TestLUKSMCP_SlotArgument(t *testing.T) {
 		"fraction": 1.5,
 		"negative": float64(-1),
 		"overflow": float64(1 << 40),
+
+		"number fraction":          json.Number("1.5"),
+		"number rounding up":       json.Number("2.99999999999999999999"),
+		"number rounding down":     json.Number("3.00000000000000000001"),
+		"number underflow":         json.Number("1e-400"),
+		"number exponent":          json.Number("3e0"),
+		"number negative":          json.Number("-1"),
+		"number negative fraction": json.Number("-0.5"),
+		"number overflow":          json.Number("2147483648"),
 	}
 
 	for tool, call := range tools {
@@ -204,5 +215,79 @@ func TestLUKSMCP_SlotArgument(t *testing.T) {
 	}
 	if n := backend.calls(); n != 1 || backend.unlock == nil || backend.change == nil {
 		t.Errorf("explicit slot 0: %d removes, unlock %v, change %v, want each backend call once", n, backend.unlock != nil, backend.change != nil)
+	}
+}
+
+// TestLUKSMCP_SDKSlotZero names keyslot 0 through the SDK's MCP client and
+// the MCP server: each call reaches the backend for that slot.
+func TestLUKSMCP_SDKSlotZero(t *testing.T) {
+	ctx := context.Background()
+	backend := newRemoveCountBackend()
+	a := newPhase35MCPClient(t, Phase35Services{LUKS: NewLUKSService(logging.DefaultLogger(), backend, rootYes())})
+	client := platformv1.NewLUKSServiceClient(a.Connection())
+
+	if _, err := client.RemoveKey(ctx, &platformv1.LUKSRemoveKeyRequest{Device: "/dev/sda", Slot: 0, Confirm: true}); err != nil {
+		t.Errorf("RemoveKey: %v", err)
+	}
+	if _, err := client.TestUnlock(ctx, &platformv1.LUKSTestUnlockRequest{Device: "/dev/sda", Slot: 0}); err != nil {
+		t.Errorf("TestUnlock: %v", err)
+	}
+	if _, err := client.ChangePassphrase(ctx, &platformv1.LUKSChangePassphraseRequest{
+		Device: "/dev/sda", Slot: 0, OldPassphrase: "old", NewPassphrase: "new",
+	}); err != nil {
+		t.Errorf("ChangePassphrase: %v", err)
+	}
+
+	if n := backend.calls(); n != 1 || backend.removes[0].Slot != 0 {
+		t.Errorf("removes = %+v, want one of slot 0", backend.removes)
+	}
+	if backend.unlock == nil || backend.unlock.Slot != 0 {
+		t.Errorf("unlock = %+v, want slot 0", backend.unlock)
+	}
+	if backend.change == nil || backend.change.Slot != 0 {
+		t.Errorf("change = %+v, want slot 0", backend.change)
+	}
+}
+
+// TestLUKSMCP_WireSlotIsNotRounded sends slot tokens a float64 rounds to a
+// whole number through the MCP server: none may reach the backend, while a
+// whole number does.
+func TestLUKSMCP_WireSlotIsNotRounded(t *testing.T) {
+	backend := newRemoveCountBackend()
+	provider, _ := luksTwins(backend, true)
+	tools := map[string]string{
+		"platform_luks_remove_key":        "luks:delete",
+		"platform_luks_test_unlock":       "luks:read",
+		"platform_luks_change_passphrase": "luks:write",
+	}
+	call := func(t *testing.T, tool, scope string, slot json.Number) mcpwire.JSONRPCResponse {
+		return callMCPTool(t, provider, scope, tool, map[string]interface{}{
+			"device": "/dev/sda", "slot": slot, "confirm": true,
+			"old_passphrase": "old", "new_passphrase": "new",
+		})
+	}
+
+	for tool, scope := range tools {
+		for _, slot := range []json.Number{"2.99999999999999999999", "3.00000000000000000001", "1e-400"} {
+			t.Run(tool+"/"+slot.String(), func(t *testing.T) {
+				resp := call(t, tool, scope, slot)
+				if code := mcpToolErrorCode(t, resp); code != mcpwire.CodeForClass(codes.InvalidArgument) {
+					t.Errorf("code = %d (%s), want InvalidArgument", code, resp.Error.Message)
+				}
+			})
+		}
+	}
+	if n := backend.calls(); n != 0 || backend.unlock != nil || backend.change != nil {
+		t.Fatalf("backend reached with a fractional slot: %d removes, unlock %v, change %v", n, backend.unlock, backend.change)
+	}
+
+	for tool, scope := range tools {
+		mcpToolResult(t, call(t, tool, scope, "3.0"))
+	}
+	if n := backend.calls(); n != 1 || backend.removes[0].Slot != 3 {
+		t.Errorf("removes = %+v, want one of slot 3", backend.removes)
+	}
+	if backend.unlock == nil || backend.unlock.Slot != 3 || backend.change == nil || backend.change.Slot != 3 {
+		t.Errorf("unlock = %+v, change = %+v, want slot 3", backend.unlock, backend.change)
 	}
 }
