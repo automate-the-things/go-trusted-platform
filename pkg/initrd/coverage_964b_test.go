@@ -929,6 +929,26 @@ func TestInteractiveRecoveryPasswordEntry(t *testing.T) {
 		handler.On("Open", mock.Anything, m.platform.Config.RootDevice, "cryptroot", []byte("correct horse"), mock.Anything).Return(nil).Once()
 
 		var err error
+		withStdin(t, "", func() {
+			captureStdout(t, func() { err = m.passwordUnlockInteractive(context.Background()) })
+		})
+		if err != nil {
+			t.Fatalf("passwordUnlockInteractive: %v", err)
+		}
+		handler.AssertExpectations(t)
+	})
+	if t.Failed() {
+		// The menu asks again after a failed unlock, without end once its
+		// input is used up.
+		return
+	}
+
+	t.Run("the menu unlocks with one entry", func(t *testing.T) {
+		m, _ := newManager(t, "correct horse\n")
+		handler := cov964bLUKS(t, m.platform)
+		handler.On("Open", mock.Anything, m.platform.Config.RootDevice, "cryptroot", []byte("correct horse"), mock.Anything).Return(nil).Once()
+
+		var err error
 		withStdin(t, "1\n", func() {
 			captureStdout(t, func() { err = m.InteractiveRecovery(context.Background()) })
 		})
