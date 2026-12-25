@@ -340,12 +340,16 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 		protorest.WriteError(w, r, h.respWriter, err)
 		return
 	}
+	// A policy the caller sent that does not validate is a 400 whatever
+	// its reason names (a rule field called not_found included).
+	var invalidSpec ErrInvalidPolicySpec
+	if errors.As(err, &invalidSpec) {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 	errStr := err.Error()
 	switch {
-	// The embedded IAM store answers an absent record (e.g. a deleted
-	// application) as "iam.kv.get: not_found", which carries no typed
-	// not-found error: it is a 404, never a 500.
-	case strings.Contains(errStr, "not found"), strings.Contains(errStr, "not_found"):
+	case strings.Contains(errStr, "not found"), isStoreRecordNotFound(errStr):
 		h.respWriter.Error404(w, r, err)
 	case strings.Contains(errStr, "invalid"),
 		strings.Contains(errStr, "required"),
@@ -360,6 +364,18 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 }
 
 // handleGRPCError maps gRPC status codes to HTTP error responses.
+// storeRecordNotFound is the error text the embedded IAM store answers for
+// an absent record (e.g. the read of a deleted application). It carries no
+// typed not-found error, so only this text, not any "not_found" in a
+// message, is read as a 404.
+const storeRecordNotFound = "iam.kv.get: not_found"
+
+// isStoreRecordNotFound reports whether errStr is the embedded IAM store's
+// missing-record error, alone or at the end of a wrapping message.
+func isStoreRecordNotFound(errStr string) bool {
+	return errStr == storeRecordNotFound || strings.HasSuffix(errStr, ": "+storeRecordNotFound)
+}
+
 func (h *IAMHandlers) handleGRPCError(w http.ResponseWriter, r *http.Request, err error) {
 	if st, ok := status.FromError(err); ok {
 		switch st.Code() {
