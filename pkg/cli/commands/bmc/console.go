@@ -321,7 +321,7 @@ type solLogSource interface {
 // file that could still hold buffered bytes at termination.
 func runConsoleLogMode(ctx context.Context, sol solLogSource, logFile string) error {
 	var dst io.Writer = os.Stdout
-	var syncer interface{ Sync() error }
+	var sync func() error
 	if logFile != "" {
 		// O_TRUNC so repeated captures don't confuse the operator with
 		// old bytes from a prior run.
@@ -331,7 +331,7 @@ func runConsoleLogMode(ctx context.Context, sol solLogSource, logFile string) er
 		}
 		defer f.Close()
 		dst = f
-		syncer = f
+		sync = f.Sync
 		fmt.Fprintf(os.Stderr, "Capturing SOL session to %s. Press Ctrl+C to stop.\n", logFile)
 	}
 
@@ -341,27 +341,7 @@ func runConsoleLogMode(ctx context.Context, sol solLogSource, logFile string) er
 
 	errCh := make(chan error, 2)
 
-	go func() {
-		// Custom copy loop flushing to disk after every SOL packet so
-		// termination never loses in-flight bytes.
-		buf := make([]byte, 32*1024)
-		for {
-			n, rerr := sol.Read(buf)
-			if n > 0 {
-				if _, werr := dst.Write(buf[:n]); werr != nil {
-					errCh <- werr
-					return
-				}
-				if syncer != nil {
-					_ = syncer.Sync()
-				}
-			}
-			if rerr != nil {
-				errCh <- rerr
-				return
-			}
-		}
-	}()
+	go func() { errCh <- copySOLLog(sol, dst, sync) }()
 
 	go func() {
 		select {
@@ -393,6 +373,31 @@ func runConsoleLogMode(ctx context.Context, sol solLogSource, logFile string) er
 		return nil
 	}
 	return err
+}
+
+// copySOLLog copies src to dst until a read, a write or a flush fails, and
+// returns that error. sync, when set, flushes dst to disk after every SOL
+// packet so termination never loses in-flight bytes. A target that has nothing
+// to flush, such as a pipe or a terminal, reports EINVAL or ENOTSUP; the bytes
+// are written, so the capture goes on.
+func copySOLLog(src io.Reader, dst io.Writer, sync func() error) error {
+	buf := make([]byte, 32*1024)
+	for {
+		n, readErr := src.Read(buf)
+		if n > 0 {
+			if _, err := dst.Write(buf[:n]); err != nil {
+				return err
+			}
+			if sync != nil {
+				if err := sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+					return err
+				}
+			}
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
 }
 
 // ctlXReader wraps an io.Reader and returns errCtrlX as soon as it sees the
