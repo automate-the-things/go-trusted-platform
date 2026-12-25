@@ -119,6 +119,8 @@ func TestDaemonToolExecution(t *testing.T) {
 			"an object":        map[string]interface{}{"tpm": true},
 			"an empty Go item": []string{""},
 			"a null":           nil,
+			"a nil []string":   []string(nil),
+			"a nil []any":      []interface{}(nil),
 		}
 		for _, key := range []string{"types", "statuses"} {
 			for name, arg := range cases {
@@ -133,6 +135,29 @@ func TestDaemonToolExecution(t *testing.T) {
 					_, err := registry.ExecuteTool(ctx, "platform_daemon_list_services", map[string]interface{}{key: arg})
 					if status.Code(err) != codes.InvalidArgument {
 						t.Fatalf("code = %v (%v), want InvalidArgument", status.Code(err), err)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("executeDaemonListServices lists every service for an empty array", func(t *testing.T) {
+		for _, key := range []string{"types", "statuses"} {
+			for name, arg := range map[string]interface{}{"[]string": []string{}, "[]any": []interface{}{}} {
+				t.Run(key+" "+name, func(t *testing.T) {
+					svc := newMockServiceProvider()
+					calls := 0
+					svc.daemonListServicesFunc = func(context.Context) (interface{}, error) {
+						calls++
+						return map[string]interface{}{"services": []interface{}{}}, nil
+					}
+					registry := NewToolRegistry(svc, log)
+
+					if _, err := registry.ExecuteTool(ctx, "platform_daemon_list_services", map[string]interface{}{key: arg}); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+					if calls != 1 {
+						t.Fatalf("unfiltered list calls = %d, want 1", calls)
 					}
 				})
 			}
