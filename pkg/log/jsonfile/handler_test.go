@@ -348,3 +348,53 @@ func TestHandler_ErrorAttrThatPanics(t *testing.T) {
 		}
 	}
 }
+
+// TestHandler_ErrorUnderReservedKey proves an error logged as "service" or
+// "source" stays an attribute: the record keeps its own service and source, so
+// a view filtered to that service still shows the failure.
+func TestHandler_ErrorUnderReservedKey(t *testing.T) {
+	cause := errors.New("disk full")
+	for name, tc := range map[string]struct {
+		with        []any
+		wantService string
+		wantSource  string
+	}{
+		"handler default": {wantService: "errs"},
+		"set by With": {
+			with:        []any{"service", "ca", "source", "ca.go:1"},
+			wantService: "ca",
+			wantSource:  "ca.go:1",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, dir := newTestHandler(t, Options{Service: "errs"})
+			ch, unsub := h.Subscribe()
+			defer unsub()
+
+			slog.New(h).With(tc.with...).Error("write failed",
+				slog.Any("service", cause), slog.Any("source", cause))
+
+			data, err := os.ReadFile(filepath.Join(dir, "errs.jsonl"))
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			for out, line := range map[string][]byte{"file": data, "subscriber": <-ch} {
+				var e Entry
+				if err := json.Unmarshal(line, &e); err != nil {
+					t.Fatalf("%s: unmarshal: %v\nline: %s", out, err, line)
+				}
+				if e.Service != tc.wantService {
+					t.Errorf("%s: Service = %q, want %q", out, e.Service, tc.wantService)
+				}
+				if e.Source != tc.wantSource {
+					t.Errorf("%s: Source = %q, want %q", out, e.Source, tc.wantSource)
+				}
+				for _, key := range []string{"service", "source"} {
+					if e.Attrs[key] != "disk full" {
+						t.Errorf("%s: attrs.%s = %v, want %q", out, key, e.Attrs[key], "disk full")
+					}
+				}
+			}
+		})
+	}
+}
