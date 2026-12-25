@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 var errVRFStore = errors.New("vrf store unavailable")
@@ -38,7 +40,10 @@ func newFakeNetwork() *fakeNetwork {
 	return &fakeNetwork{vrfs: make(map[string]VRFInfo), next: 10400001}
 }
 
-func (f *fakeNetwork) Attach(_ context.Context, tenantID string) (VRFInfo, error) {
+func (f *fakeNetwork) Attach(ctx context.Context, tenantID string) (VRFInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return VRFInfo{}, err
+	}
 	if f.attachErr != nil {
 		return VRFInfo{}, f.attachErr
 	}
@@ -172,15 +177,110 @@ func TestManager_DeleteTenant_DetachesVRF(t *testing.T) {
 	assert.Len(t, dekClient.deks, 1)
 	net.detachErr = nil
 
-	// The detach passes and the IAM delete fails: the tenant has no record
-	// when the delete is run again, and that does not stop it.
+	// The detach passes and the IAM delete fails: the tenant is still there,
+	// so it holds a VRF again, and the delete can be run again.
 	iamClient.deleteErr = errors.New("iam unavailable")
 	require.Error(t, m.DeleteTenant(ctx, created.ID))
-	assert.Empty(t, net.vrfs)
+	assert.Len(t, net.vrfs, 1)
 	iamClient.deleteErr = nil
 
 	require.NoError(t, m.DeleteTenant(ctx, created.ID))
 	assert.Empty(t, iamClient.tenants)
+	assert.Empty(t, net.vrfs)
+}
+
+// failingDeleteIAM runs onDelete in place of the IAM delete, and its look-up
+// fails once the context has ended, as a real one does.
+type failingDeleteIAM struct {
+	*mockIAMClient
+	onDelete func(tenantID string) error
+}
+
+func (c *failingDeleteIAM) Delete(_ context.Context, tenantID string) error {
+	return c.onDelete(tenantID)
+}
+
+func (c *failingDeleteIAM) Get(ctx context.Context, tenantID string) (*iam.Tenant, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.mockIAMClient.Get(ctx, tenantID)
+}
+
+func TestManager_DeleteTenant_IAMFailureAttachesVRFAgain(t *testing.T) {
+	errIAM := errors.New("iam unavailable")
+	for name, during := range map[string]func(iamClient *mockIAMClient, cancel func()){
+		"delete refused":             func(*mockIAMClient, func()) {},
+		"request cancelled":          func(_ *mockIAMClient, cancel func()) { cancel() },
+		"tenant cannot be looked up": func(iamClient *mockIAMClient, _ func()) { iamClient.getErr = errIAM },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			net := newFakeNetwork()
+			m, iamClient, _ := newVRFManager(t, net)
+			created := createVRFTenant(t, m, "acme")
+			m.iamTenantClient = &failingDeleteIAM{iamClient, func(string) error {
+				assert.Empty(t, net.vrfs, "the VRF is detached before the tenant is destroyed")
+				during(iamClient, cancel)
+				return errIAM
+			}}
+
+			err := m.DeleteTenant(ctx, created.ID)
+			require.ErrorIs(t, err, errIAM)
+			var failed ErrStorageFailed
+			require.ErrorAs(t, err, &failed)
+			assert.Contains(t, net.vrfs, created.ID)
+
+			got, err := m.GetTenant(context.Background(), created.ID)
+			require.NoError(t, err)
+			assert.NotNil(t, got.VRF)
+		})
+	}
+}
+
+func TestManager_DeleteTenant_AttachAgainFails(t *testing.T) {
+	errIAM := errors.New("iam unavailable")
+	net := newFakeNetwork()
+	m, iamClient, _ := newVRFManager(t, net)
+	created := createVRFTenant(t, m, "acme")
+	iamClient.deleteErr = errIAM
+	net.attachErr = errVRFStore
+
+	err := m.DeleteTenant(context.Background(), created.ID)
+	require.ErrorIs(t, err, errIAM)
+	require.ErrorIs(t, err, errVRFStore)
+	var storage ErrStorageFailed
+	require.ErrorAs(t, err, &storage)
+	var failed ErrVRFOperationFailed
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "attach", failed.Operation)
+}
+
+func TestManager_DeleteTenant_TenantGoneAttachesNoVRF(t *testing.T) {
+	for name, onDelete := range map[string]func(iamClient *mockIAMClient, tenantID string) error{
+		"the delete says so": func(iamClient *mockIAMClient, _ string) error {
+			iamClient.getErr = errors.New("iam unavailable")
+			return sdkerrors.NewNotFound("iam.tenant.Delete", "tenant not found")
+		},
+		"the look-up says so": func(iamClient *mockIAMClient, tenantID string) error {
+			delete(iamClient.tenants, tenantID)
+			return errors.New("answer lost")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			net := newFakeNetwork()
+			m, iamClient, _ := newVRFManager(t, net)
+			created := createVRFTenant(t, m, "acme")
+			m.iamTenantClient = &failingDeleteIAM{iamClient, func(tenantID string) error {
+				return onDelete(iamClient, tenantID)
+			}}
+
+			var failed ErrStorageFailed
+			require.ErrorAs(t, m.DeleteTenant(context.Background(), created.ID), &failed)
+			assert.Empty(t, net.vrfs)
+		})
+	}
 }
 
 func TestManager_GetTenant_VRFAfterCacheRebuild(t *testing.T) {
