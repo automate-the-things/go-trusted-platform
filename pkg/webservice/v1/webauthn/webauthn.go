@@ -108,15 +108,13 @@ func (h *WebAuthnRestHandler) BeginRegistration(w http.ResponseWriter, r *http.R
 		h.writeConflictError(w, r, ErrUserAlreadyExists)
 		return
 	} else if !isNotFoundError(err) {
-		h.logger.Error(err, "registration begin could not read the user store")
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "registration begin could not read the user store")
 		return
 	}
 	options, err := h.fido2Client.BeginRegistration(h.fido2Context(r),
 		&quicbaassdk.FIDO2BeginRegistrationRequest{Email: req.Email, DisplayName: req.Email})
 	if err != nil {
-		h.logger.Error(err, "sdk BeginRegistration failed")
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "sdk BeginRegistration failed")
 		return
 	}
 	// The browser consumes the parsed CredentialCreation object (publicKey
@@ -128,14 +126,13 @@ func (h *WebAuthnRestHandler) BeginRegistration(w http.ResponseWriter, r *http.R
 	// server-side via the registration record.
 	creation, handle, err := parseCreationOptions(options.OptionsJSON)
 	if err != nil {
-		h.logger.Error(err, "sdk BeginRegistration returned unparseable options")
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "sdk BeginRegistration returned unparseable options")
 		return
 	}
 	if err := h.registrationService.Create(r.Context(), &entities.Registration{
 		ID: util.NewID(handle), Email: req.Email, InvitationToken: req.InvitationToken,
 	}); err != nil {
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "registration begin could not store the pending registration")
 		return
 	}
 	// The ceremony state lives in the SDK; the platform stores none of
@@ -159,8 +156,7 @@ func (h *WebAuthnRestHandler) FinishRegistration(w http.ResponseWriter, r *http.
 		return
 	}
 	if err != nil {
-		h.logger.Error(err, "registration finish could not read the pending registration")
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "registration finish could not read the pending registration")
 		return
 	}
 	// Re-check the CURRENT policy: a begin that predates a flip to
@@ -198,7 +194,7 @@ func (h *WebAuthnRestHandler) FinishRegistration(w http.ResponseWriter, r *http.
 	if existing, err := h.userService.Get(r.Context(), userID); err == nil {
 		user = existing
 	} else if !isNotFoundError(err) {
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "registration finish could not read the user store")
 		return
 	}
 	if registration.InvitationToken != "" {
@@ -212,7 +208,7 @@ func (h *WebAuthnRestHandler) FinishRegistration(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := h.registrationService.Delete(r.Context(), service.NewSession(), recordID); err != nil {
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "registration finish could not delete the pending registration")
 		return
 	}
 	token, err := h.issueToken(r, user)
@@ -221,7 +217,7 @@ func (h *WebAuthnRestHandler) FinishRegistration(w http.ResponseWriter, r *http.
 		return
 	}
 	if err != nil {
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "registration finish could not issue a session token")
 		return
 	}
 	h.responseWriter.Success200(w, r, FinishRegistrationResponse{Token: token, TenantID: tenantID})
@@ -273,8 +269,7 @@ func (h *WebAuthnRestHandler) RegistrationStatus(w http.ResponseWriter, r *http.
 		return
 	}
 	if err != nil {
-		h.logger.Error(err, "registration status could not read the user store")
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "registration status could not read the user store")
 		return
 	}
 	h.responseWriter.Write(w, r, http.StatusOK, "registered")

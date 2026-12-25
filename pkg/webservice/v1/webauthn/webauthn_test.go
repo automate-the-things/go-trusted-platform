@@ -546,7 +546,7 @@ func TestBeginRegistration_SDKError(t *testing.T) {
 	sdkErr := errors.New("upstream failed")
 	h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)
 	h.sdk.On("BeginRegistration", mock.Anything, mock.Anything).Return(nil, sdkErr)
-	h.writer.On("Error500", w, req, sdkErr).Return()
+	h.writer.On("Error500", w, req, ErrInternal).Return()
 	h.handler.BeginRegistration(w, req)
 	h.sdk.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
@@ -564,7 +564,7 @@ func TestBeginRegistration_RegistrationServiceError(t *testing.T) {
 	h.sdk.On("BeginRegistration", mock.Anything, mock.Anything).
 		Return(&quicbaassdk.FIDO2BeginRegistrationResponse{SessionID: "sess", OptionsJSON: `{"publicKey":{"rp":{"id":"x"},"user":{"id":"aGFuZGxl"},"challenge":"x"}}`}, nil)
 	h.regs.On("Create", mock.Anything, mock.Anything).Return(saveErr)
-	h.writer.On("Error500", w, req, saveErr).Return()
+	h.writer.On("Error500", w, req, ErrInternal).Return()
 	h.handler.BeginRegistration(w, req)
 	h.regs.AssertExpectations(t)
 	h.writer.AssertExpectations(t)
