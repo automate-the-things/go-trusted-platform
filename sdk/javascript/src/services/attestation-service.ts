@@ -143,11 +143,11 @@ export class AttestationService extends BaseService {
   async listManifests(request?: ListManifestsRequest): Promise<ApiResponse<ListManifestsResponse>> {
     return this.client.get<ListManifestsResponse>(this.buildUrl('/manifests', {
       limit: request?.limit,
-      page: request?.offset !== undefined ? Math.floor(request.offset / (request.limit ?? 10)) + 1 : undefined,
       filters: {
-        hostId: request?.hostId,
-        startTime: request?.startTime,
-        endTime: request?.endTime,
+        offset: request?.offset,
+        host_id: request?.hostId,
+        start_time: request?.startTime,
+        end_time: request?.endTime,
       },
     }));
   }
