@@ -564,16 +564,28 @@ func TestHostSeams_BuildCustomISOPlatformdBinary(t *testing.T) {
 		assert.Empty(t, pipe.downloads)
 	})
 
-	t.Run("without a binary the running executable must be platformd", func(t *testing.T) {
+	t.Run("without a binary the platformd beside platformctl is used", func(t *testing.T) {
+		sibling := withSiblingPlatformd(t)
+		pipe := withPipelineFake(t)
+		cfg := builderConfigFor(t)
+		cfg.PlatformdBinary = ""
+
+		require.NoError(t, BuildCustomISO(context.Background(), logger, cfg))
+
+		require.Len(t, pipe.customized, 1)
+		assert.Equal(t, sibling, pipe.customized[0].Platform.PlatformdBinary)
+	})
+
+	t.Run("without a binary and none beside platformctl", func(t *testing.T) {
 		pipe := withPipelineFake(t)
 		cfg := builderConfigFor(t)
 		cfg.PlatformdBinary = ""
 
 		err := BuildCustomISO(context.Background(), logger, cfg)
-		var name *pkgiso.ErrPlatformdBinaryName
-		require.ErrorAs(t, err, &name)
-		assert.Equal(t, "binary does not appear to be platformd", name.Reason)
-		assert.Empty(t, pipe.downloads, "nothing is downloaded for the wrong binary")
+		var msg *MessageError
+		require.ErrorAs(t, err, &msg)
+		assert.Contains(t, msg.Msg, "platformd binary not found")
+		assert.Empty(t, pipe.downloads, "nothing is downloaded without a binary")
 	})
 }
 
