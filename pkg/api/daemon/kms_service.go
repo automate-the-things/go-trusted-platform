@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	dbfactory "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 )
 
 // maxBatchSize is the maximum number of items allowed in a batch operation.
@@ -120,7 +121,7 @@ func (s *KMSService) RegisterGRPCServices(server *grpc.Server) error {
 	pb.RegisterKeyManagementServer(server, s.kmsAdapter)
 	pb.RegisterSecretsManagementServer(server, s.secretsServer)
 	pb.RegisterCryptoServer(server, s.cryptoServer)
-	pb.RegisterDEKManagementServer(server, s.dekServer)
+	dekpb.RegisterDEKManagementServer(server, s.dekServer)
 
 	s.logger.Info("KMS gRPC services registered",
 		"services", []string{"KeyManagement", "SecretsManagement", "Crypto", "DEKManagement"})
@@ -1197,10 +1198,10 @@ func (a *CryptoServerAdapter) VerifyHMAC(ctx context.Context, req *pb.VerifyHMAC
 	}, nil
 }
 
-// DEKServerAdapter implements pb.DEKManagementServer by delegating to the SDK
+// DEKServerAdapter implements dekpb.DEKManagementServer by delegating to the SDK
 // DEK client, the same client the REST DEK routes call.
 type DEKServerAdapter struct {
-	pb.UnimplementedDEKManagementServer
+	dekpb.UnimplementedDEKManagementServer
 	client dekclient.Client
 	logger *slog.Logger
 }
@@ -1214,7 +1215,7 @@ func NewDEKServerAdapter(client dekclient.Client, logger *slog.Logger) *DEKServe
 }
 
 // CreateDEK creates a new Data Encryption Key.
-func (a *DEKServerAdapter) CreateDEK(ctx context.Context, req *pb.CreateDEKRequest) (*pb.CreateDEKResponse, error) {
+func (a *DEKServerAdapter) CreateDEK(ctx context.Context, req *dekpb.CreateDEKRequest) (*dekpb.CreateDEKResponse, error) {
 	if a.client == nil {
 		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
 	}
@@ -1224,7 +1225,7 @@ func (a *DEKServerAdapter) CreateDEK(ctx context.Context, req *pb.CreateDEKReque
 
 	resp, err := a.client.CreateDEK(ctx, &dekclient.CreateDEKRequest{
 		Path:           req.GetPath(),
-		Algorithm:      pbAlgorithmToSDK(req.GetAlgorithm()).String(),
+		Algorithm:      pbAlgorithmToSDK(pb.KeyAlgorithm(req.GetAlgorithm())).String(),
 		Description:    req.GetDescription(),
 		MaxOperations:  req.GetMaxOperations(),
 		MaxBytes:       req.GetMaxBytes(),
@@ -1234,14 +1235,14 @@ func (a *DEKServerAdapter) CreateDEK(ctx context.Context, req *pb.CreateDEKReque
 		return nil, status.Errorf(codes.Internal, "DEK creation failed: %v", err)
 	}
 
-	return &pb.CreateDEKResponse{
+	return &dekpb.CreateDEKResponse{
 		Dek:       dekInfoToPb(resp.DEK),
 		Timestamp: time.Now().Unix(),
 	}, nil
 }
 
 // GetDEK retrieves DEK metadata by path.
-func (a *DEKServerAdapter) GetDEK(ctx context.Context, req *pb.GetDEKRequest) (*pb.GetDEKResponse, error) {
+func (a *DEKServerAdapter) GetDEK(ctx context.Context, req *dekpb.GetDEKRequest) (*dekpb.GetDEKResponse, error) {
 	if a.client == nil {
 		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
 	}
@@ -1254,14 +1255,14 @@ func (a *DEKServerAdapter) GetDEK(ctx context.Context, req *pb.GetDEKRequest) (*
 		return nil, status.Errorf(codes.NotFound, "DEK not found: %v", err)
 	}
 
-	return &pb.GetDEKResponse{
+	return &dekpb.GetDEKResponse{
 		Dek:       dekInfoToPb(info),
 		Timestamp: time.Now().Unix(),
 	}, nil
 }
 
 // RotateDEK creates a new version of an existing DEK.
-func (a *DEKServerAdapter) RotateDEK(ctx context.Context, req *pb.RotateDEKRequest) (*pb.RotateDEKResponse, error) {
+func (a *DEKServerAdapter) RotateDEK(ctx context.Context, req *dekpb.RotateDEKRequest) (*dekpb.RotateDEKResponse, error) {
 	if a.client == nil {
 		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
 	}
@@ -1277,7 +1278,7 @@ func (a *DEKServerAdapter) RotateDEK(ctx context.Context, req *pb.RotateDEKReque
 		return nil, status.Errorf(codes.Internal, "DEK rotation failed: %v", err)
 	}
 
-	return &pb.RotateDEKResponse{
+	return &dekpb.RotateDEKResponse{
 		Path:       resp.Path,
 		OldVersion: uint64(resp.OldVersion),
 		NewVersion: uint64(resp.NewVersion),
@@ -1286,7 +1287,7 @@ func (a *DEKServerAdapter) RotateDEK(ctx context.Context, req *pb.RotateDEKReque
 }
 
 // DeleteDEK removes a DEK.
-func (a *DEKServerAdapter) DeleteDEK(ctx context.Context, req *pb.DeleteDEKRequest) (*pb.DeleteDEKResponse, error) {
+func (a *DEKServerAdapter) DeleteDEK(ctx context.Context, req *dekpb.DeleteDEKRequest) (*dekpb.DeleteDEKResponse, error) {
 	if a.client == nil {
 		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
 	}
@@ -1303,7 +1304,7 @@ func (a *DEKServerAdapter) DeleteDEK(ctx context.Context, req *pb.DeleteDEKReque
 		return nil, status.Errorf(codes.Internal, "DEK deletion failed: %v", err)
 	}
 
-	return &pb.DeleteDEKResponse{
+	return &dekpb.DeleteDEKResponse{
 		Path:      resp.Path,
 		Deleted:   resp.Deleted,
 		Timestamp: time.Now().Unix(),

@@ -17,7 +17,7 @@ import (
 	"context"
 	"fmt"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 )
@@ -67,9 +67,9 @@ func (p *MCPServiceProvider) DEKCreate(ctx context.Context, req *mcp.DEKCreateRe
 	if req == nil {
 		return nil, ErrKMSInvalidParameter{Parameter: "path", Reason: "DEK path is required"}
 	}
-	return callDEK(p, ctx, "CreateDEK", &pb.CreateDEKRequest{
+	return callDEK(p, ctx, "CreateDEK", &dekpb.CreateDEKRequest{
 		Path:           req.Path,
-		Algorithm:      pb.KeyAlgorithm(req.Algorithm),
+		Algorithm:      dekpb.DEKAlgorithm_Value(req.Algorithm),
 		Description:    req.Description,
 		MaxOperations:  req.MaxOperations,
 		MaxBytes:       req.MaxBytes,
@@ -83,7 +83,7 @@ func (p *MCPServiceProvider) DEKList(ctx context.Context, req *mcp.DEKListReques
 	if req == nil {
 		req = &mcp.DEKListRequest{}
 	}
-	return callDEK(p, ctx, "ListDEKs", &pb.ListDEKsRequest{
+	return callDEK(p, ctx, "ListDEKs", &dekpb.ListDEKsRequest{
 		Prefix:    req.Prefix,
 		Recursive: req.Recursive,
 		Limit:     req.Limit,
@@ -93,17 +93,17 @@ func (p *MCPServiceProvider) DEKList(ctx context.Context, req *mcp.DEKListReques
 
 // DEKGet answers a DEK's metadata.
 func (p *MCPServiceProvider) DEKGet(ctx context.Context, path string) (interface{}, error) {
-	return callDEK(p, ctx, "GetDEK", &pb.GetDEKRequest{Path: path}, DEKServiceInterface.GetDEK)
+	return callDEK(p, ctx, "GetDEK", &dekpb.GetDEKRequest{Path: path}, DEKServiceInterface.GetDEK)
 }
 
 // DEKStatus answers a DEK's usage and rotation status.
 func (p *MCPServiceProvider) DEKStatus(ctx context.Context, path string) (interface{}, error) {
-	return callDEK(p, ctx, "GetDEKStatus", &pb.GetDEKStatusRequest{Path: path}, DEKServiceInterface.GetDEKStatus)
+	return callDEK(p, ctx, "GetDEKStatus", &dekpb.GetDEKStatusRequest{Path: path}, DEKServiceInterface.GetDEKStatus)
 }
 
 // DEKRotate rotates a DEK to a new version.
 func (p *MCPServiceProvider) DEKRotate(ctx context.Context, path string, background bool) (interface{}, error) {
-	return callDEK(p, ctx, "RotateDEK", &pb.RotateDEKRequest{Path: path, Background: background}, DEKServiceInterface.RotateDEK)
+	return callDEK(p, ctx, "RotateDEK", &dekpb.RotateDEKRequest{Path: path, Background: background}, DEKServiceInterface.RotateDEK)
 }
 
 // DEKDelete deletes a DEK.
@@ -111,7 +111,7 @@ func (p *MCPServiceProvider) DEKDelete(ctx context.Context, req *mcp.DEKDeleteRe
 	if req == nil {
 		return nil, ErrKMSInvalidParameter{Parameter: "path", Reason: "DEK path is required"}
 	}
-	return callDEK(p, ctx, "DeleteDEK", &pb.DeleteDEKRequest{
+	return callDEK(p, ctx, "DeleteDEK", &dekpb.DeleteDEKRequest{
 		Path:      req.Path,
 		Force:     req.Force,
 		MigrateTo: req.MigrateTo,

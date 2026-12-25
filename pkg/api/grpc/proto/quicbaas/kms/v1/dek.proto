@@ -1,0 +1,254 @@
+syntax = "proto3";
+
+// The package is quicbaas.kms.v1, the name platformd has always served
+// DEKManagement under: clients built against go-quicbaas v0.12 keep working.
+// go-quicbaas v0.16 removed the service, so the platform owns this definition.
+package quicbaas.kms.v1;
+
+option go_package = "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1;kmsv1";
+
+// DEKManagement handles Data Encryption Key lifecycle with hierarchical paths.
+// DEKs support multi-tenant isolation through path-based namespacing.
+service DEKManagement {
+  // CreateDEK creates a new Data Encryption Key at the specified path.
+  rpc CreateDEK(CreateDEKRequest) returns (CreateDEKResponse);
+
+  // GetDEK retrieves DEK metadata by path.
+  rpc GetDEK(GetDEKRequest) returns (GetDEKResponse);
+
+  // ListDEKs returns all DEKs matching the optional path prefix.
+  rpc ListDEKs(ListDEKsRequest) returns (ListDEKsResponse);
+
+  // RotateDEK creates a new version of an existing DEK.
+  rpc RotateDEK(RotateDEKRequest) returns (RotateDEKResponse);
+
+  // DeleteDEK removes a DEK (requires force or migration).
+  rpc DeleteDEK(DeleteDEKRequest) returns (DeleteDEKResponse);
+
+  // GetDEKStatus retrieves detailed DEK status including AEAD usage.
+  rpc GetDEKStatus(GetDEKStatusRequest) returns (GetDEKStatusResponse);
+
+  // SetDefaultDEK marks a DEK as the default for its path level.
+  rpc SetDefaultDEK(SetDefaultDEKRequest) returns (SetDefaultDEKResponse);
+
+  // SetDEKSafety configures AEAD safety limits for a DEK.
+  rpc SetDEKSafety(SetDEKSafetyRequest) returns (SetDEKSafetyResponse);
+
+  // ClearDEKSafety removes custom AEAD safety limits from a DEK.
+  rpc ClearDEKSafety(ClearDEKSafetyRequest) returns (ClearDEKSafetyResponse);
+
+  // StartReencryption begins background re-encryption of data with new DEK version.
+  rpc StartReencryption(StartReencryptionRequest) returns (StartReencryptionResponse);
+
+  // GetReencryptionProgress returns the current progress of re-encryption operation.
+  rpc GetReencryptionProgress(GetReencryptionProgressRequest) returns (GetReencryptionProgressResponse);
+}
+
+// DEKAlgorithm scopes the algorithm enum. go-quicbaas still registers
+// quicbaas.kms.v1.KeyAlgorithm, whose value names a second package-level enum
+// would redeclare; the numbers and names here are the same.
+message DEKAlgorithm {
+  // Value is the cryptographic algorithm of a data encryption key.
+  enum Value {
+    KEY_ALG_UNSPECIFIED = 0;
+
+    // Symmetric Encryption
+    KEY_ALG_AES_128_GCM = 1;
+    KEY_ALG_AES_192_GCM = 2;
+    KEY_ALG_AES_256_GCM = 3;
+    KEY_ALG_CHACHA20_POLY1305 = 4;
+    KEY_ALG_XCHACHA20_POLY1305 = 5;
+
+    // RSA
+    KEY_ALG_RSA_2048 = 10;
+    KEY_ALG_RSA_3072 = 11;
+    KEY_ALG_RSA_4096 = 12;
+
+    // ECDSA
+    KEY_ALG_ECDSA_P256 = 20;
+    KEY_ALG_ECDSA_P384 = 21;
+    KEY_ALG_ECDSA_P521 = 22;
+
+    // EdDSA
+    KEY_ALG_ED25519 = 30;
+    KEY_ALG_ED448 = 31;
+
+    // Key Exchange
+    KEY_ALG_X25519 = 40;
+    KEY_ALG_X448 = 41;
+
+    // HMAC
+    KEY_ALG_HMAC_SHA256 = 50;
+    KEY_ALG_HMAC_SHA384 = 51;
+    KEY_ALG_HMAC_SHA512 = 52;
+  }
+}
+
+// DEKMetadata contains non-sensitive metadata about a DEK.
+message DEKMetadata {
+  string path = 1;
+  DEKAlgorithm.Value algorithm = 2;
+  uint64 version = 3;
+  string status = 4;
+  bool is_default = 5;
+  int64 created_at = 6;  // Unix timestamp
+  int64 rotated_at = 7;  // Unix timestamp (optional)
+  uint64 usage_count = 8;
+  uint64 bytes_used = 9;
+  uint64 max_usage_count = 10;
+  uint64 max_bytes_used = 11;
+  int32 warning_percent = 12;
+  string description = 13;
+  string backend_type = 14;
+  map<string, string> tags = 15;
+}
+
+// ReencryptionProgress tracks the progress of a background re-encryption operation.
+message ReencryptionProgress {
+  bool in_progress = 1;
+  int32 total_keys = 2;
+  int32 processed_keys = 3;
+  int32 failed_keys = 4;
+  int64 started_at = 5;  // Unix timestamp
+  int64 estimated_completion = 6;  // Unix timestamp
+}
+
+// =============================================================================
+// DEK Management Requests/Responses
+// =============================================================================
+
+message CreateDEKRequest {
+  string path = 1;
+  DEKAlgorithm.Value algorithm = 2;
+  string description = 3;
+  uint64 max_operations = 4;
+  uint64 max_bytes = 5;
+  int32 warning_percent = 6;
+  map<string, string> tags = 7;
+}
+
+message CreateDEKResponse {
+  DEKMetadata dek = 1;
+  int64 timestamp = 2;
+}
+
+message GetDEKRequest {
+  string path = 1;
+}
+
+message GetDEKResponse {
+  DEKMetadata dek = 1;
+  int64 timestamp = 2;
+}
+
+message ListDEKsRequest {
+  string prefix = 1;
+  bool recursive = 2;
+  int32 limit = 3;
+  string cursor = 4;
+}
+
+message ListDEKsResponse {
+  repeated DEKMetadata deks = 1;
+  string next_cursor = 2;
+  bool has_more = 3;
+  int32 total_count = 4;
+  int64 timestamp = 5;
+}
+
+message RotateDEKRequest {
+  string path = 1;
+  bool background = 2;
+}
+
+message RotateDEKResponse {
+  string path = 1;
+  uint64 old_version = 2;
+  uint64 new_version = 3;
+  int64 timestamp = 4;
+}
+
+message DeleteDEKRequest {
+  string path = 1;
+  bool force = 2;
+  string migrate_to = 3;
+}
+
+message DeleteDEKResponse {
+  string path = 1;
+  bool deleted = 2;
+  int64 timestamp = 3;
+}
+
+message GetDEKStatusRequest {
+  string path = 1;
+}
+
+message GetDEKStatusResponse {
+  DEKMetadata dek = 1;
+  double usage_percent = 2;
+  string safety_status = 3; // "ok", "warning", "critical", "exceeded"
+  ReencryptionProgress reencryption_progress = 4;
+  int64 timestamp = 5;
+}
+
+message SetDefaultDEKRequest {
+  string path = 1;
+}
+
+message SetDefaultDEKResponse {
+  string path = 1;
+  string previous_default = 2;
+  int64 timestamp = 3;
+}
+
+message SetDEKSafetyRequest {
+  string path = 1;
+  uint64 max_operations = 2;
+  uint64 max_bytes = 3;
+  int32 warning_percent = 4;
+}
+
+message SetDEKSafetyResponse {
+  string path = 1;
+  int64 timestamp = 2;
+}
+
+message ClearDEKSafetyRequest {
+  string path = 1;
+}
+
+message ClearDEKSafetyResponse {
+  string path = 1;
+  int64 timestamp = 2;
+}
+
+message StartReencryptionRequest {
+  string path = 1;
+  uint64 from_version = 2;
+  uint64 to_version = 3;
+  int32 batch_size = 4;
+  bool force = 5;
+}
+
+message StartReencryptionResponse {
+  string operation_id = 1;
+  bool started = 2;
+  string path = 3;
+  int32 estimated_items = 4;
+  int64 timestamp = 5;
+}
+
+message GetReencryptionProgressRequest {
+  string path = 1;
+  string operation_id = 2;
+}
+
+message GetReencryptionProgressResponse {
+  string operation_id = 1;
+  string path = 2;
+  string status = 3;
+  ReencryptionProgress progress = 4;
+  string error = 5;
+  int64 timestamp = 6;
+}

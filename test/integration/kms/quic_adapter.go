@@ -32,6 +32,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	quicgo "github.com/quic-go/quic-go"
@@ -993,7 +994,7 @@ func (q *QUICAdapter) CryptoRandom(ctx context.Context, numBytes int) (*CryptoRa
 
 // DEKCreate creates a DEK through KMSSubCreateDEK.
 func (q *QUICAdapter) DEKCreate(ctx context.Context, opts DEKCreateOptions) (*DEKCreateResult, error) {
-	var resp pb.CreateDEKResponse
+	var resp dekpb.CreateDEKResponse
 	if err := q.kmsCategory(ctx, "DEKCreate", quicwire.KMSSubCreateDEK, newCreateDEKRequest(opts), &resp); err != nil {
 		return nil, err
 	}
@@ -1002,8 +1003,8 @@ func (q *QUICAdapter) DEKCreate(ctx context.Context, opts DEKCreateOptions) (*DE
 
 // DEKGet reads a DEK through KMSSubGetDEK.
 func (q *QUICAdapter) DEKGet(ctx context.Context, path string) (*DEKGetResult, error) {
-	var resp pb.GetDEKResponse
-	if err := q.kmsCategory(ctx, "DEKGet", quicwire.KMSSubGetDEK, &pb.GetDEKRequest{Path: path}, &resp); err != nil {
+	var resp dekpb.GetDEKResponse
+	if err := q.kmsCategory(ctx, "DEKGet", quicwire.KMSSubGetDEK, &dekpb.GetDEKRequest{Path: path}, &resp); err != nil {
 		return nil, err
 	}
 	return dekGetResult(&resp)
@@ -1011,7 +1012,7 @@ func (q *QUICAdapter) DEKGet(ctx context.Context, path string) (*DEKGetResult, e
 
 // DEKList lists DEKs through KMSSubListDEKs.
 func (q *QUICAdapter) DEKList(ctx context.Context, opts DEKListOptions) (*DEKListResult, error) {
-	var resp pb.ListDEKsResponse
+	var resp dekpb.ListDEKsResponse
 	if err := q.kmsCategory(ctx, "DEKList", quicwire.KMSSubListDEKs, newListDEKsRequest(opts), &resp); err != nil {
 		return nil, err
 	}
@@ -1020,9 +1021,9 @@ func (q *QUICAdapter) DEKList(ctx context.Context, opts DEKListOptions) (*DEKLis
 
 // DEKDelete deletes a DEK through KMSSubDeleteDEK.
 func (q *QUICAdapter) DEKDelete(ctx context.Context, path string, opts DEKDeleteOptions) (*DEKDeleteResult, error) {
-	req := &pb.DeleteDEKRequest{Path: path, Force: opts.Force, MigrateTo: opts.MigrateTo}
+	req := &dekpb.DeleteDEKRequest{Path: path, Force: opts.Force, MigrateTo: opts.MigrateTo}
 
-	var resp pb.DeleteDEKResponse
+	var resp dekpb.DeleteDEKResponse
 	if err := q.kmsCategory(ctx, "DEKDelete", quicwire.KMSSubDeleteDEK, req, &resp); err != nil {
 		return nil, err
 	}
@@ -1031,9 +1032,9 @@ func (q *QUICAdapter) DEKDelete(ctx context.Context, path string, opts DEKDelete
 
 // DEKRotate rotates a DEK through KMSSubRotateDEK.
 func (q *QUICAdapter) DEKRotate(ctx context.Context, path string, background bool) (*DEKRotateResult, error) {
-	req := &pb.RotateDEKRequest{Path: path, Background: background}
+	req := &dekpb.RotateDEKRequest{Path: path, Background: background}
 
-	var resp pb.RotateDEKResponse
+	var resp dekpb.RotateDEKResponse
 	if err := q.kmsCategory(ctx, "DEKRotate", quicwire.KMSSubRotateDEK, req, &resp); err != nil {
 		return nil, err
 	}
@@ -1042,8 +1043,8 @@ func (q *QUICAdapter) DEKRotate(ctx context.Context, path string, background boo
 
 // DEKStatus reads a DEK's status through KMSSubGetDEKStatus.
 func (q *QUICAdapter) DEKStatus(ctx context.Context, path string) (*DEKStatusResult, error) {
-	var resp pb.GetDEKStatusResponse
-	if err := q.kmsCategory(ctx, "DEKStatus", quicwire.KMSSubGetDEKStatus, &pb.GetDEKStatusRequest{Path: path}, &resp); err != nil {
+	var resp dekpb.GetDEKStatusResponse
+	if err := q.kmsCategory(ctx, "DEKStatus", quicwire.KMSSubGetDEKStatus, &dekpb.GetDEKStatusRequest{Path: path}, &resp); err != nil {
 		return nil, err
 	}
 	return dekStatusResult(&resp)

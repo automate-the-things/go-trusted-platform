@@ -8,6 +8,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -15,7 +16,7 @@ import (
 )
 
 // ListDEKs returns the DEKs under an optional path prefix.
-func (a *DEKServerAdapter) ListDEKs(ctx context.Context, req *pb.ListDEKsRequest) (*pb.ListDEKsResponse, error) {
+func (a *DEKServerAdapter) ListDEKs(ctx context.Context, req *dekpb.ListDEKsRequest) (*dekpb.ListDEKsResponse, error) {
 	if a.client == nil {
 		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
 	}
@@ -29,11 +30,11 @@ func (a *DEKServerAdapter) ListDEKs(ctx context.Context, req *pb.ListDEKsRequest
 		return nil, status.Errorf(codes.Internal, "DEK listing failed: %v", err)
 	}
 
-	deks := make([]*pb.DEKMetadata, 0, len(resp.DEKs))
+	deks := make([]*dekpb.DEKMetadata, 0, len(resp.DEKs))
 	for i := range resp.DEKs {
 		deks = append(deks, dekInfoToPb(&resp.DEKs[i]))
 	}
-	return &pb.ListDEKsResponse{
+	return &dekpb.ListDEKsResponse{
 		Deks:       deks,
 		TotalCount: int32(resp.TotalCount),
 		Timestamp:  time.Now().Unix(),
@@ -41,7 +42,7 @@ func (a *DEKServerAdapter) ListDEKs(ctx context.Context, req *pb.ListDEKsRequest
 }
 
 // GetDEKStatus returns a DEK's metadata, AEAD usage and re-encryption progress.
-func (a *DEKServerAdapter) GetDEKStatus(ctx context.Context, req *pb.GetDEKStatusRequest) (*pb.GetDEKStatusResponse, error) {
+func (a *DEKServerAdapter) GetDEKStatus(ctx context.Context, req *dekpb.GetDEKStatusRequest) (*dekpb.GetDEKStatusResponse, error) {
 	if a.client == nil {
 		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
 	}
@@ -54,7 +55,7 @@ func (a *DEKServerAdapter) GetDEKStatus(ctx context.Context, req *pb.GetDEKStatu
 		return nil, status.Errorf(codes.NotFound, "DEK status not found: %v", err)
 	}
 
-	out := &pb.GetDEKStatusResponse{
+	out := &dekpb.GetDEKStatusResponse{
 		Dek:       dekInfoToPb(resp.DEK),
 		Timestamp: time.Now().Unix(),
 	}
@@ -62,7 +63,7 @@ func (a *DEKServerAdapter) GetDEKStatus(ctx context.Context, req *pb.GetDEKStatu
 		out.UsagePercent = dekUsagePercent(resp.DEK)
 	}
 	if progress := resp.ReencryptionProgress; progress != nil {
-		out.ReencryptionProgress = &pb.ReencryptionProgress{
+		out.ReencryptionProgress = &dekpb.ReencryptionProgress{
 			InProgress:    progress.InProgress,
 			TotalKeys:     int32(progress.TotalKeys),
 			ProcessedKeys: int32(progress.ProcessedKeys),
@@ -74,7 +75,7 @@ func (a *DEKServerAdapter) GetDEKStatus(ctx context.Context, req *pb.GetDEKStatu
 }
 
 // SetDefaultDEK marks the DEK at path as the default for its path level.
-func (a *DEKServerAdapter) SetDefaultDEK(ctx context.Context, req *pb.SetDefaultDEKRequest) (*pb.SetDefaultDEKResponse, error) {
+func (a *DEKServerAdapter) SetDefaultDEK(ctx context.Context, req *dekpb.SetDefaultDEKRequest) (*dekpb.SetDefaultDEKResponse, error) {
 	if a.client == nil {
 		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
 	}
@@ -87,7 +88,7 @@ func (a *DEKServerAdapter) SetDefaultDEK(ctx context.Context, req *pb.SetDefault
 		return nil, status.Errorf(codes.Internal, "DEK set-default failed: %v", err)
 	}
 
-	return &pb.SetDefaultDEKResponse{
+	return &dekpb.SetDefaultDEKResponse{
 		Path:            resp.Path,
 		PreviousDefault: resp.PreviousDefault,
 		Timestamp:       time.Now().Unix(),
@@ -95,7 +96,7 @@ func (a *DEKServerAdapter) SetDefaultDEK(ctx context.Context, req *pb.SetDefault
 }
 
 // SetDEKSafety sets the AEAD safety limits of the DEK at path.
-func (a *DEKServerAdapter) SetDEKSafety(ctx context.Context, req *pb.SetDEKSafetyRequest) (*pb.SetDEKSafetyResponse, error) {
+func (a *DEKServerAdapter) SetDEKSafety(ctx context.Context, req *dekpb.SetDEKSafetyRequest) (*dekpb.SetDEKSafetyResponse, error) {
 	if a.client == nil {
 		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
 	}
@@ -113,11 +114,11 @@ func (a *DEKServerAdapter) SetDEKSafety(ctx context.Context, req *pb.SetDEKSafet
 		return nil, status.Errorf(codes.Internal, "DEK set-safety failed: %v", err)
 	}
 
-	return &pb.SetDEKSafetyResponse{Path: req.GetPath(), Timestamp: time.Now().Unix()}, nil
+	return &dekpb.SetDEKSafetyResponse{Path: req.GetPath(), Timestamp: time.Now().Unix()}, nil
 }
 
 // ClearDEKSafety removes the custom AEAD safety limits of the DEK at path.
-func (a *DEKServerAdapter) ClearDEKSafety(ctx context.Context, req *pb.ClearDEKSafetyRequest) (*pb.ClearDEKSafetyResponse, error) {
+func (a *DEKServerAdapter) ClearDEKSafety(ctx context.Context, req *dekpb.ClearDEKSafetyRequest) (*dekpb.ClearDEKSafetyResponse, error) {
 	if a.client == nil {
 		return nil, status.Error(codes.Unavailable, "DEK service unavailable")
 	}
@@ -129,15 +130,15 @@ func (a *DEKServerAdapter) ClearDEKSafety(ctx context.Context, req *pb.ClearDEKS
 		return nil, status.Errorf(codes.Internal, "DEK clear-safety failed: %v", err)
 	}
 
-	return &pb.ClearDEKSafetyResponse{Path: req.GetPath(), Timestamp: time.Now().Unix()}, nil
+	return &dekpb.ClearDEKSafetyResponse{Path: req.GetPath(), Timestamp: time.Now().Unix()}, nil
 }
 
 // dekInfoToPb converts SDK DEK metadata to its proto form; nil stays nil.
-func dekInfoToPb(info *dekclient.DEKInfo) *pb.DEKMetadata {
+func dekInfoToPb(info *dekclient.DEKInfo) *dekpb.DEKMetadata {
 	if info == nil {
 		return nil
 	}
-	return &pb.DEKMetadata{
+	return &dekpb.DEKMetadata{
 		Path:           info.Path,
 		Algorithm:      dekAlgorithmToPb(info.Algorithm),
 		Version:        uint64(info.Version),
@@ -157,14 +158,14 @@ func dekInfoToPb(info *dekclient.DEKInfo) *pb.DEKMetadata {
 
 // dekAlgorithmsByName maps the DEK service's algorithm names (matched
 // case-insensitively) to their proto enum values.
-var dekAlgorithmsByName = map[string]pb.KeyAlgorithm{
-	"aes-256-gcm":       pb.KeyAlgorithm_KEY_ALG_AES_256_GCM,
-	"chacha20-poly1305": pb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305,
+var dekAlgorithmsByName = map[string]dekpb.DEKAlgorithm_Value{
+	"aes-256-gcm":       dekpb.DEKAlgorithm_KEY_ALG_AES_256_GCM,
+	"chacha20-poly1305": dekpb.DEKAlgorithm_KEY_ALG_CHACHA20_POLY1305,
 }
 
 // dekAlgorithmToPb maps a DEK algorithm name to the proto enum; unknown
 // names map to KEY_ALG_UNSPECIFIED.
-func dekAlgorithmToPb(name string) pb.KeyAlgorithm {
+func dekAlgorithmToPb(name string) dekpb.DEKAlgorithm_Value {
 	return dekAlgorithmsByName[strings.ToLower(name)]
 }
 

@@ -16,7 +16,7 @@ package daemon
 import (
 	"context"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -31,15 +31,15 @@ import (
 // DEKServiceInterface is the DEKManagement surface the QUIC DEK sub-opcodes
 // call.
 type DEKServiceInterface interface {
-	CreateDEK(ctx context.Context, req *pb.CreateDEKRequest) (*pb.CreateDEKResponse, error)
-	ListDEKs(ctx context.Context, req *pb.ListDEKsRequest) (*pb.ListDEKsResponse, error)
-	GetDEK(ctx context.Context, req *pb.GetDEKRequest) (*pb.GetDEKResponse, error)
-	GetDEKStatus(ctx context.Context, req *pb.GetDEKStatusRequest) (*pb.GetDEKStatusResponse, error)
-	RotateDEK(ctx context.Context, req *pb.RotateDEKRequest) (*pb.RotateDEKResponse, error)
-	DeleteDEK(ctx context.Context, req *pb.DeleteDEKRequest) (*pb.DeleteDEKResponse, error)
-	SetDefaultDEK(ctx context.Context, req *pb.SetDefaultDEKRequest) (*pb.SetDefaultDEKResponse, error)
-	SetDEKSafety(ctx context.Context, req *pb.SetDEKSafetyRequest) (*pb.SetDEKSafetyResponse, error)
-	ClearDEKSafety(ctx context.Context, req *pb.ClearDEKSafetyRequest) (*pb.ClearDEKSafetyResponse, error)
+	CreateDEK(ctx context.Context, req *dekpb.CreateDEKRequest) (*dekpb.CreateDEKResponse, error)
+	ListDEKs(ctx context.Context, req *dekpb.ListDEKsRequest) (*dekpb.ListDEKsResponse, error)
+	GetDEK(ctx context.Context, req *dekpb.GetDEKRequest) (*dekpb.GetDEKResponse, error)
+	GetDEKStatus(ctx context.Context, req *dekpb.GetDEKStatusRequest) (*dekpb.GetDEKStatusResponse, error)
+	RotateDEK(ctx context.Context, req *dekpb.RotateDEKRequest) (*dekpb.RotateDEKResponse, error)
+	DeleteDEK(ctx context.Context, req *dekpb.DeleteDEKRequest) (*dekpb.DeleteDEKResponse, error)
+	SetDefaultDEK(ctx context.Context, req *dekpb.SetDefaultDEKRequest) (*dekpb.SetDefaultDEKResponse, error)
+	SetDEKSafety(ctx context.Context, req *dekpb.SetDEKSafetyRequest) (*dekpb.SetDEKSafetyResponse, error)
+	ClearDEKSafety(ctx context.Context, req *dekpb.ClearDEKSafetyRequest) (*dekpb.ClearDEKSafetyResponse, error)
 }
 
 // Compile-time check: the gRPC DEK adapter satisfies the QUIC interface.

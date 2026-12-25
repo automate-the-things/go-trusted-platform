@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
-	kmspb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	sdkkms "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
@@ -317,16 +317,16 @@ func TestExecuteDEKStatus(t *testing.T) {
 
 func TestPlatformDEKStatus(t *testing.T) {
 	t.Run("MapsDEKAndReencryption", func(t *testing.T) {
-		fake := &fakeDEKStatusClient{resp: &kmspb.GetDEKStatusResponse{
-			Dek: &kmspb.DEKMetadata{
+		fake := &fakeDEKStatusClient{resp: &dekpb.GetDEKStatusResponse{
+			Dek: &dekpb.DEKMetadata{
 				Path:           "/t/app",
-				Algorithm:      kmspb.KeyAlgorithm_KEY_ALG_AES_256_GCM,
+				Algorithm:      dekpb.DEKAlgorithm_KEY_ALG_AES_256_GCM,
 				Version:        2,
 				Status:         "active",
 				CreatedAt:      dekTestCreatedAt.Unix(),
 				WarningPercent: 80,
 			},
-			ReencryptionProgress: &kmspb.ReencryptionProgress{
+			ReencryptionProgress: &dekpb.ReencryptionProgress{
 				InProgress: true, TotalKeys: 10, ProcessedKeys: 4, StartedAt: dekTestCreatedAt.Unix(),
 			},
 		}}
@@ -347,14 +347,14 @@ func TestPlatformDEKStatus(t *testing.T) {
 	})
 
 	t.Run("NoReencryptionLeavesItNil", func(t *testing.T) {
-		fake := &fakeDEKStatusClient{resp: &kmspb.GetDEKStatusResponse{Dek: &kmspb.DEKMetadata{Path: "/t/app"}}}
+		fake := &fakeDEKStatusClient{resp: &dekpb.GetDEKStatusResponse{Dek: &dekpb.DEKMetadata{Path: "/t/app"}}}
 		out, err := platformDEKStatus(fake)(context.Background(), "/t/app")
 		require.NoError(t, err)
 		assert.Nil(t, out.Reencryption)
 	})
 
 	t.Run("NoDEKMetadataIsRefused", func(t *testing.T) {
-		fake := &fakeDEKStatusClient{resp: &kmspb.GetDEKStatusResponse{}}
+		fake := &fakeDEKStatusClient{resp: &dekpb.GetDEKStatusResponse{}}
 		_, err := platformDEKStatus(fake)(context.Background(), "/t/app")
 		assert.ErrorIs(t, err, ErrDEKStatusEmpty{Path: "/t/app"})
 	})
@@ -407,19 +407,19 @@ func TestSDKDEKStatus(t *testing.T) {
 type fakeStatusPlatformClient struct {
 	platform.Client
 	protocol platform.Protocol
-	dek      kmspb.DEKManagementClient
+	dek      dekpb.DEKManagementClient
 }
 
 func (f fakeStatusPlatformClient) Protocol() platform.Protocol    { return f.protocol }
-func (f fakeStatusPlatformClient) DEK() kmspb.DEKManagementClient { return f.dek }
+func (f fakeStatusPlatformClient) DEK() dekpb.DEKManagementClient { return f.dek }
 
 // fakeDEKManagementClient answers GetDEKStatus for dekStatusSourceFor tests.
 type fakeDEKManagementClient struct {
-	kmspb.DEKManagementClient
+	dekpb.DEKManagementClient
 	fakeDEKStatusClient
 }
 
-func (f *fakeDEKManagementClient) GetDEKStatus(ctx context.Context, in *kmspb.GetDEKStatusRequest, opts ...grpc.CallOption) (*kmspb.GetDEKStatusResponse, error) {
+func (f *fakeDEKManagementClient) GetDEKStatus(ctx context.Context, in *dekpb.GetDEKStatusRequest, opts ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error) {
 	return f.fakeDEKStatusClient.GetDEKStatus(ctx, in, opts...)
 }
 
@@ -432,7 +432,7 @@ func TestDEKStatusSourceFor(t *testing.T) {
 	for _, protocol := range []platform.Protocol{platform.ProtocolGRPC, platform.ProtocolUnix, platform.ProtocolQUIC} {
 		t.Run("PlatformServiceOver"+protocol.String(), func(t *testing.T) {
 			dek := &fakeDEKManagementClient{fakeDEKStatusClient: fakeDEKStatusClient{
-				resp: &kmspb.GetDEKStatusResponse{Dek: &kmspb.DEKMetadata{Path: "/t/app"}},
+				resp: &dekpb.GetDEKStatusResponse{Dek: &dekpb.DEKMetadata{Path: "/t/app"}},
 			}}
 			source, err := dekStatusSourceFor(fakeStatusPlatformClient{protocol: protocol, dek: dek}, noSDK)
 			require.NoError(t, err)
@@ -472,24 +472,24 @@ func TestDEKStatusSourceFor(t *testing.T) {
 
 // fakeDEKStatusClient records the status request and answers resp or err.
 type fakeDEKStatusClient struct {
-	resp     *kmspb.GetDEKStatusResponse
+	resp     *dekpb.GetDEKStatusResponse
 	err      error
 	lastPath string
 }
 
-func (f *fakeDEKStatusClient) GetDEKStatus(_ context.Context, in *kmspb.GetDEKStatusRequest, _ ...grpc.CallOption) (*kmspb.GetDEKStatusResponse, error) {
+func (f *fakeDEKStatusClient) GetDEKStatus(_ context.Context, in *dekpb.GetDEKStatusRequest, _ ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error) {
 	f.lastPath = in.GetPath()
 	return f.resp, f.err
 }
 
 func TestDEKAlgorithmName(t *testing.T) {
 	t.Run("KnownAlgorithmsUseTheSDKNames", func(t *testing.T) {
-		assert.Equal(t, sdkkms.AlgorithmAES256GCM.String(), dekAlgorithmName(kmspb.KeyAlgorithm_KEY_ALG_AES_256_GCM))
-		assert.Equal(t, sdkkms.AlgorithmChaCha20Poly1305.String(), dekAlgorithmName(kmspb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305))
+		assert.Equal(t, sdkkms.AlgorithmAES256GCM.String(), dekAlgorithmName(dekpb.DEKAlgorithm_KEY_ALG_AES_256_GCM))
+		assert.Equal(t, sdkkms.AlgorithmChaCha20Poly1305.String(), dekAlgorithmName(dekpb.DEKAlgorithm_KEY_ALG_CHACHA20_POLY1305))
 	})
 
 	t.Run("UnmappedAlgorithmPrintsItsEnumName", func(t *testing.T) {
-		assert.Equal(t, kmspb.KeyAlgorithm(9999).String(), dekAlgorithmName(kmspb.KeyAlgorithm(9999)))
+		assert.Equal(t, dekpb.DEKAlgorithm_Value(9999).String(), dekAlgorithmName(dekpb.DEKAlgorithm_Value(9999)))
 	})
 }
 
@@ -499,13 +499,13 @@ func TestNewDEKOutputFromPb(t *testing.T) {
 	})
 
 	t.Run("CopiesEveryField", func(t *testing.T) {
-		out := newDEKOutputFromPb(&kmspb.DEKMetadata{
+		out := newDEKOutputFromPb(&dekpb.DEKMetadata{
 			Path: "/t/app", Status: "active", IsDefault: true, RotatedAt: dekTestCreatedAt.Unix(),
 			UsageCount: 3, BytesUsed: 4, MaxUsageCount: 5, MaxBytesUsed: 6,
 			Description: "d", BackendType: "software",
 		})
 		assert.Equal(t, dekOutput{
-			Path: "/t/app", Algorithm: kmspb.KeyAlgorithm(0).String(), Status: "active", IsDefault: true,
+			Path: "/t/app", Algorithm: dekpb.DEKAlgorithm_Value(0).String(), Status: "active", IsDefault: true,
 			RotatedAt: "2026-10-21T12:00:00Z", UsageCount: 3, BytesUsed: 4, MaxUsageCount: 5, MaxBytesUsed: 6,
 			Description: "d", BackendType: "software",
 		}, out)
@@ -614,35 +614,35 @@ func TestExecuteDEKClearSafety(t *testing.T) {
 // fakeDEKSafetyRPC records the default and safety calls platformDEKSafety makes
 // on platformd's DEKManagement service and answers them, or fails with err.
 type fakeDEKSafetyRPC struct {
-	kmspb.DEKManagementClient
+	dekpb.DEKManagementClient
 	err         error
-	lastDefault *kmspb.SetDefaultDEKRequest
-	lastSafety  *kmspb.SetDEKSafetyRequest
-	lastClear   *kmspb.ClearDEKSafetyRequest
+	lastDefault *dekpb.SetDefaultDEKRequest
+	lastSafety  *dekpb.SetDEKSafetyRequest
+	lastClear   *dekpb.ClearDEKSafetyRequest
 }
 
-func (f *fakeDEKSafetyRPC) SetDefaultDEK(_ context.Context, in *kmspb.SetDefaultDEKRequest, _ ...grpc.CallOption) (*kmspb.SetDefaultDEKResponse, error) {
+func (f *fakeDEKSafetyRPC) SetDefaultDEK(_ context.Context, in *dekpb.SetDefaultDEKRequest, _ ...grpc.CallOption) (*dekpb.SetDefaultDEKResponse, error) {
 	f.lastDefault = in
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &kmspb.SetDefaultDEKResponse{Path: in.GetPath(), PreviousDefault: "/t/old"}, nil
+	return &dekpb.SetDefaultDEKResponse{Path: in.GetPath(), PreviousDefault: "/t/old"}, nil
 }
 
-func (f *fakeDEKSafetyRPC) SetDEKSafety(_ context.Context, in *kmspb.SetDEKSafetyRequest, _ ...grpc.CallOption) (*kmspb.SetDEKSafetyResponse, error) {
+func (f *fakeDEKSafetyRPC) SetDEKSafety(_ context.Context, in *dekpb.SetDEKSafetyRequest, _ ...grpc.CallOption) (*dekpb.SetDEKSafetyResponse, error) {
 	f.lastSafety = in
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &kmspb.SetDEKSafetyResponse{Path: in.GetPath()}, nil
+	return &dekpb.SetDEKSafetyResponse{Path: in.GetPath()}, nil
 }
 
-func (f *fakeDEKSafetyRPC) ClearDEKSafety(_ context.Context, in *kmspb.ClearDEKSafetyRequest, _ ...grpc.CallOption) (*kmspb.ClearDEKSafetyResponse, error) {
+func (f *fakeDEKSafetyRPC) ClearDEKSafety(_ context.Context, in *dekpb.ClearDEKSafetyRequest, _ ...grpc.CallOption) (*dekpb.ClearDEKSafetyResponse, error) {
 	f.lastClear = in
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &kmspb.ClearDEKSafetyResponse{Path: in.GetPath()}, nil
+	return &dekpb.ClearDEKSafetyResponse{Path: in.GetPath()}, nil
 }
 
 func TestPlatformDEKSafety(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"google.golang.org/grpc"
 )
@@ -35,7 +36,7 @@ type GRPCAdapter struct {
 	conn    *grpc.ClientConn
 	kms     pb.KeyManagementClient
 	crypto  pb.CryptoClient
-	dek     pb.DEKManagementClient
+	dek     dekpb.DEKManagementClient
 	secrets pb.SecretsManagementClient
 }
 
@@ -66,7 +67,7 @@ func (g *GRPCAdapter) Setup(ctx context.Context) error {
 	g.conn = conn
 	g.kms = pb.NewKeyManagementClient(conn)
 	g.crypto = pb.NewCryptoClient(conn)
-	g.dek = pb.NewDEKManagementClient(conn)
+	g.dek = dekpb.NewDEKManagementClient(conn)
 	g.secrets = pb.NewSecretsManagementClient(conn)
 
 	// Verify connectivity by checking backend status
@@ -853,7 +854,7 @@ func (g *GRPCAdapter) DEKCreate(ctx context.Context, opts DEKCreateOptions) (*DE
 
 // DEKGet retrieves a DEK by path via gRPC.
 func (g *GRPCAdapter) DEKGet(ctx context.Context, path string) (*DEKGetResult, error) {
-	resp, err := g.dek.GetDEK(ctx, &pb.GetDEKRequest{Path: path})
+	resp, err := g.dek.GetDEK(ctx, &dekpb.GetDEKRequest{Path: path})
 	if err != nil {
 		return nil, ErrGRPCCallFailed{Method: "GetDEK", Err: err}
 	}
@@ -871,7 +872,7 @@ func (g *GRPCAdapter) DEKList(ctx context.Context, opts DEKListOptions) (*DEKLis
 
 // DEKDelete deletes a DEK via gRPC.
 func (g *GRPCAdapter) DEKDelete(ctx context.Context, path string, opts DEKDeleteOptions) (*DEKDeleteResult, error) {
-	req := &pb.DeleteDEKRequest{
+	req := &dekpb.DeleteDEKRequest{
 		Path:      path,
 		Force:     opts.Force,
 		MigrateTo: opts.MigrateTo,
@@ -890,7 +891,7 @@ func (g *GRPCAdapter) DEKDelete(ctx context.Context, path string, opts DEKDelete
 
 // DEKRotate rotates a DEK to create a new version via gRPC.
 func (g *GRPCAdapter) DEKRotate(ctx context.Context, path string, background bool) (*DEKRotateResult, error) {
-	req := &pb.RotateDEKRequest{
+	req := &dekpb.RotateDEKRequest{
 		Path:       path,
 		Background: background,
 	}
@@ -909,7 +910,7 @@ func (g *GRPCAdapter) DEKRotate(ctx context.Context, path string, background boo
 
 // DEKStatus retrieves DEK status via gRPC.
 func (g *GRPCAdapter) DEKStatus(ctx context.Context, path string) (*DEKStatusResult, error) {
-	resp, err := g.dek.GetDEKStatus(ctx, &pb.GetDEKStatusRequest{Path: path})
+	resp, err := g.dek.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: path})
 	if err != nil {
 		return nil, ErrGRPCCallFailed{Method: "GetDEKStatus", Err: err}
 	}

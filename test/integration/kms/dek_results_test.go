@@ -23,13 +23,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 )
 
-func testDEKMetadata() *pb.DEKMetadata {
-	return &pb.DEKMetadata{
+func testDEKMetadata() *dekpb.DEKMetadata {
+	return &dekpb.DEKMetadata{
 		Path:           "tenant/a",
-		Algorithm:      pb.KeyAlgorithm_KEY_ALG_AES_256_GCM,
+		Algorithm:      dekpb.DEKAlgorithm_KEY_ALG_AES_256_GCM,
 		Version:        3,
 		Status:         "active",
 		IsDefault:      true,
@@ -55,7 +55,7 @@ func TestNewCreateDEKRequest(t *testing.T) {
 		WarningPercent: 75,
 	})
 	assert.Equal(t, "tenant/a", req.Path)
-	assert.Equal(t, pb.KeyAlgorithm_KEY_ALG_AES_256_GCM, req.Algorithm)
+	assert.Equal(t, dekpb.DEKAlgorithm_KEY_ALG_AES_256_GCM, req.Algorithm)
 	assert.Equal(t, "dek", req.Description)
 	assert.Equal(t, uint64(10), req.MaxOperations)
 	assert.Equal(t, uint64(20), req.MaxBytes)
@@ -71,7 +71,7 @@ func TestNewListDEKsRequest(t *testing.T) {
 }
 
 func TestDEKCreateResult(t *testing.T) {
-	got, err := dekCreateResult(&pb.CreateDEKResponse{Dek: testDEKMetadata()})
+	got, err := dekCreateResult(&dekpb.CreateDEKResponse{Dek: testDEKMetadata()})
 	require.NoError(t, err)
 	assert.Equal(t, "tenant/a", got.Path)
 	assert.Equal(t, "AES-256-GCM", got.Algorithm)
@@ -80,7 +80,7 @@ func TestDEKCreateResult(t *testing.T) {
 }
 
 func TestDEKGetResult(t *testing.T) {
-	got, err := dekGetResult(&pb.GetDEKResponse{Dek: testDEKMetadata()})
+	got, err := dekGetResult(&dekpb.GetDEKResponse{Dek: testDEKMetadata()})
 	require.NoError(t, err)
 	assert.Equal(t, "active", got.Status)
 	assert.True(t, got.IsDefault)
@@ -91,8 +91,8 @@ func TestDEKGetResult(t *testing.T) {
 }
 
 func TestDEKListResult(t *testing.T) {
-	got := dekListResult(&pb.ListDEKsResponse{
-		Deks:       []*pb.DEKMetadata{testDEKMetadata()},
+	got := dekListResult(&dekpb.ListDEKsResponse{
+		Deks:       []*dekpb.DEKMetadata{testDEKMetadata()},
 		HasMore:    true,
 		NextCursor: "next",
 	})
@@ -102,15 +102,15 @@ func TestDEKListResult(t *testing.T) {
 	assert.True(t, got.HasMore)
 	assert.Equal(t, "next", got.NextCursor)
 
-	empty := dekListResult(&pb.ListDEKsResponse{})
+	empty := dekListResult(&dekpb.ListDEKsResponse{})
 	assert.NotNil(t, empty.DEKs, "an empty list must not be nil")
 	assert.Empty(t, empty.DEKs)
 }
 
 func TestDEKStatusResult(t *testing.T) {
-	got, err := dekStatusResult(&pb.GetDEKStatusResponse{
+	got, err := dekStatusResult(&dekpb.GetDEKStatusResponse{
 		Dek: testDEKMetadata(),
-		ReencryptionProgress: &pb.ReencryptionProgress{
+		ReencryptionProgress: &dekpb.ReencryptionProgress{
 			InProgress:    true,
 			ProcessedKeys: 4,
 			TotalKeys:     10,
@@ -127,7 +127,7 @@ func TestDEKStatusResult(t *testing.T) {
 	assert.Equal(t, time.Unix(1_700_000_200, 0), got.ReencryptionStartedAt)
 	assert.True(t, got.EstimatedCompletion.IsZero(), "an unset estimate must stay zero")
 
-	idle, err := dekStatusResult(&pb.GetDEKStatusResponse{Dek: testDEKMetadata()})
+	idle, err := dekStatusResult(&dekpb.GetDEKStatusResponse{Dek: testDEKMetadata()})
 	require.NoError(t, err)
 	assert.False(t, idle.ReencryptionInProgress)
 }
@@ -135,15 +135,15 @@ func TestDEKStatusResult(t *testing.T) {
 func TestDEKResults_MissingDEK(t *testing.T) {
 	results := map[string]func() error{
 		"CreateDEK": func() error {
-			_, err := dekCreateResult(&pb.CreateDEKResponse{})
+			_, err := dekCreateResult(&dekpb.CreateDEKResponse{})
 			return err
 		},
 		"GetDEK": func() error {
-			_, err := dekGetResult(&pb.GetDEKResponse{})
+			_, err := dekGetResult(&dekpb.GetDEKResponse{})
 			return err
 		},
 		"GetDEKStatus": func() error {
-			_, err := dekStatusResult(&pb.GetDEKStatusResponse{})
+			_, err := dekStatusResult(&dekpb.GetDEKStatusResponse{})
 			return err
 		},
 	}

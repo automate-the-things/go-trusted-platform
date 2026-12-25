@@ -21,6 +21,7 @@ import (
 	quicbaaspb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -392,7 +393,7 @@ func registeredMethods(t *testing.T) map[string]bool {
 	descs := []grpc.ServiceDesc{
 		quicbaaspb.KeyManagement_ServiceDesc,
 		quicbaaspb.Crypto_ServiceDesc,
-		quicbaaspb.DEKManagement_ServiceDesc,
+		dekpb.DEKManagement_ServiceDesc,
 		quicbaaspb.SecretsManagement_ServiceDesc,
 		grpc_health_v1.Health_ServiceDesc,
 	}

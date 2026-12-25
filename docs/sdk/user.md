@@ -15,6 +15,7 @@ go get github.com/jeremyhahn/go-trusted-platform/sdk/go
 |---|---|---|
 | `github.com/jeremyhahn/go-trusted-platform/sdk/go` | `platform` | client, options, errors |
 | `github.com/jeremyhahn/go-trusted-platform/sdk/go/gen` | `platformv1` | request and response messages |
+| `github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1` | `kmsv1` | `DEKManagement` messages and client (`Client.DEK()`) |
 | `github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/<protocol>` | — | blank-import every transport you use |
 | `github.com/jeremyhahn/go-trusted-platform/sdk/go/services/<name>` | `<name>` | domain wrappers |
 | `github.com/jeremyhahn/go-trusted-platform/sdk/go/auth` | `auth` | mTLS and token credentials |

@@ -25,8 +25,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -50,9 +50,9 @@ func TestHandleKMSExtendedCategoryDEK(t *testing.T) {
 
 	t.Run("Create", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubCreateDEK,
-			&pb.CreateDEKRequest{Path: "tenants/a/dek", Algorithm: pb.KeyAlgorithm_KEY_ALG_AES_256_GCM, MaxOperations: 100}))
+			&dekpb.CreateDEKRequest{Path: "tenants/a/dek", Algorithm: dekpb.DEKAlgorithm_KEY_ALG_AES_256_GCM, MaxOperations: 100}))
 		require.Equal(t, quicwire.StatusOK, resp.Status)
-		var out pb.CreateDEKResponse
+		var out dekpb.CreateDEKResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		assert.Equal(t, uint64(3), out.GetDek().GetVersion())
 		assert.Equal(t, uint64(100), client.lastCreate.MaxOperations)
@@ -60,9 +60,9 @@ func TestHandleKMSExtendedCategoryDEK(t *testing.T) {
 
 	t.Run("List", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubListDEKs,
-			&pb.ListDEKsRequest{Prefix: "tenants/", Recursive: true}))
+			&dekpb.ListDEKsRequest{Prefix: "tenants/", Recursive: true}))
 		require.Equal(t, quicwire.StatusOK, resp.Status)
-		var out pb.ListDEKsResponse
+		var out dekpb.ListDEKsResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		require.Len(t, out.GetDeks(), 1)
 		assert.Equal(t, "tenants/", client.lastList.Prefix)
@@ -71,9 +71,9 @@ func TestHandleKMSExtendedCategoryDEK(t *testing.T) {
 
 	t.Run("Get", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubGetDEK,
-			&pb.GetDEKRequest{Path: "tenants/a/dek"}))
+			&dekpb.GetDEKRequest{Path: "tenants/a/dek"}))
 		require.Equal(t, quicwire.StatusOK, resp.Status)
-		var out pb.GetDEKResponse
+		var out dekpb.GetDEKResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		assert.True(t, out.GetDek().GetIsDefault())
 		assert.Equal(t, "tenants/a/dek", client.lastPath)
@@ -81,9 +81,9 @@ func TestHandleKMSExtendedCategoryDEK(t *testing.T) {
 
 	t.Run("Status", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubGetDEKStatus,
-			&pb.GetDEKStatusRequest{Path: "tenants/a/dek"}))
+			&dekpb.GetDEKStatusRequest{Path: "tenants/a/dek"}))
 		require.Equal(t, quicwire.StatusOK, resp.Status)
-		var out pb.GetDEKStatusResponse
+		var out dekpb.GetDEKStatusResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		assert.InDelta(t, 50.0, out.GetUsagePercent(), 0.001)
 		assert.True(t, out.GetReencryptionProgress().GetInProgress())
@@ -91,9 +91,9 @@ func TestHandleKMSExtendedCategoryDEK(t *testing.T) {
 
 	t.Run("Rotate", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubRotateDEK,
-			&pb.RotateDEKRequest{Path: "tenants/a/dek", Background: true}))
+			&dekpb.RotateDEKRequest{Path: "tenants/a/dek", Background: true}))
 		require.Equal(t, quicwire.StatusOK, resp.Status)
-		var out pb.RotateDEKResponse
+		var out dekpb.RotateDEKResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		assert.Equal(t, uint64(2), out.GetNewVersion())
 		assert.True(t, client.lastRotate.Background)
@@ -101,9 +101,9 @@ func TestHandleKMSExtendedCategoryDEK(t *testing.T) {
 
 	t.Run("Delete", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubDeleteDEK,
-			&pb.DeleteDEKRequest{Path: "tenants/a/dek", Force: true}))
+			&dekpb.DeleteDEKRequest{Path: "tenants/a/dek", Force: true}))
 		require.Equal(t, quicwire.StatusOK, resp.Status)
-		var out pb.DeleteDEKResponse
+		var out dekpb.DeleteDEKResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		assert.True(t, out.GetDeleted())
 		assert.True(t, client.lastDelete.Force)
@@ -111,9 +111,9 @@ func TestHandleKMSExtendedCategoryDEK(t *testing.T) {
 
 	t.Run("SetDefault", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubSetDefaultDEK,
-			&pb.SetDefaultDEKRequest{Path: "tenants/a/new"}))
+			&dekpb.SetDefaultDEKRequest{Path: "tenants/a/new"}))
 		require.Equal(t, quicwire.StatusOK, resp.Status)
-		var out pb.SetDefaultDEKResponse
+		var out dekpb.SetDefaultDEKResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		assert.Equal(t, "tenants/a/new", out.GetPath())
 		assert.Equal(t, "tenants/a/old", out.GetPreviousDefault())
@@ -122,9 +122,9 @@ func TestHandleKMSExtendedCategoryDEK(t *testing.T) {
 
 	t.Run("SetSafety", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubSetDEKSafety,
-			&pb.SetDEKSafetyRequest{Path: "tenants/a/dek", MaxOperations: 1000, MaxBytes: 4096, WarningPercent: 75}))
+			&dekpb.SetDEKSafetyRequest{Path: "tenants/a/dek", MaxOperations: 1000, MaxBytes: 4096, WarningPercent: 75}))
 		require.Equal(t, quicwire.StatusOK, resp.Status)
-		var out pb.SetDEKSafetyResponse
+		var out dekpb.SetDEKSafetyResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		assert.Equal(t, "tenants/a/dek", out.GetPath())
 		require.NotNil(t, client.lastSafety)
@@ -135,9 +135,9 @@ func TestHandleKMSExtendedCategoryDEK(t *testing.T) {
 
 	t.Run("ClearSafety", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubClearDEKSafety,
-			&pb.ClearDEKSafetyRequest{Path: "tenants/a/cleared"}))
+			&dekpb.ClearDEKSafetyRequest{Path: "tenants/a/cleared"}))
 		require.Equal(t, quicwire.StatusOK, resp.Status)
-		var out pb.ClearDEKSafetyResponse
+		var out dekpb.ClearDEKSafetyResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		assert.Equal(t, "tenants/a/cleared", out.GetPath())
 		assert.Equal(t, "tenants/a/cleared", client.lastPath)
@@ -154,14 +154,14 @@ func TestHandleKMSExtendedCategoryDEKErrors(t *testing.T) {
 		noPath  interface{}
 		failing byte
 	}{
-		"Create":      {quicwire.KMSSubCreateDEK, &pb.CreateDEKRequest{Path: "p"}, &pb.CreateDEKRequest{}, quicwire.StatusInternalError},
-		"Get":         {quicwire.KMSSubGetDEK, &pb.GetDEKRequest{Path: "p"}, &pb.GetDEKRequest{}, quicwire.StatusNotFound},
-		"Status":      {quicwire.KMSSubGetDEKStatus, &pb.GetDEKStatusRequest{Path: "p"}, &pb.GetDEKStatusRequest{}, quicwire.StatusNotFound},
-		"Rotate":      {quicwire.KMSSubRotateDEK, &pb.RotateDEKRequest{Path: "p"}, &pb.RotateDEKRequest{}, quicwire.StatusInternalError},
-		"Delete":      {quicwire.KMSSubDeleteDEK, &pb.DeleteDEKRequest{Path: "p"}, &pb.DeleteDEKRequest{}, quicwire.StatusInternalError},
-		"SetDefault":  {quicwire.KMSSubSetDefaultDEK, &pb.SetDefaultDEKRequest{Path: "p"}, &pb.SetDefaultDEKRequest{}, quicwire.StatusInternalError},
-		"SetSafety":   {quicwire.KMSSubSetDEKSafety, &pb.SetDEKSafetyRequest{Path: "p"}, &pb.SetDEKSafetyRequest{}, quicwire.StatusInternalError},
-		"ClearSafety": {quicwire.KMSSubClearDEKSafety, &pb.ClearDEKSafetyRequest{Path: "p"}, &pb.ClearDEKSafetyRequest{}, quicwire.StatusInternalError},
+		"Create":      {quicwire.KMSSubCreateDEK, &dekpb.CreateDEKRequest{Path: "p"}, &dekpb.CreateDEKRequest{}, quicwire.StatusInternalError},
+		"Get":         {quicwire.KMSSubGetDEK, &dekpb.GetDEKRequest{Path: "p"}, &dekpb.GetDEKRequest{}, quicwire.StatusNotFound},
+		"Status":      {quicwire.KMSSubGetDEKStatus, &dekpb.GetDEKStatusRequest{Path: "p"}, &dekpb.GetDEKStatusRequest{}, quicwire.StatusNotFound},
+		"Rotate":      {quicwire.KMSSubRotateDEK, &dekpb.RotateDEKRequest{Path: "p"}, &dekpb.RotateDEKRequest{}, quicwire.StatusInternalError},
+		"Delete":      {quicwire.KMSSubDeleteDEK, &dekpb.DeleteDEKRequest{Path: "p"}, &dekpb.DeleteDEKRequest{}, quicwire.StatusInternalError},
+		"SetDefault":  {quicwire.KMSSubSetDefaultDEK, &dekpb.SetDefaultDEKRequest{Path: "p"}, &dekpb.SetDefaultDEKRequest{}, quicwire.StatusInternalError},
+		"SetSafety":   {quicwire.KMSSubSetDEKSafety, &dekpb.SetDEKSafetyRequest{Path: "p"}, &dekpb.SetDEKSafetyRequest{}, quicwire.StatusInternalError},
+		"ClearSafety": {quicwire.KMSSubClearDEKSafety, &dekpb.ClearDEKSafetyRequest{Path: "p"}, &dekpb.ClearDEKSafetyRequest{}, quicwire.StatusInternalError},
 	}
 
 	for name, tc := range requests {
@@ -181,13 +181,13 @@ func TestHandleKMSExtendedCategoryDEKErrors(t *testing.T) {
 
 	t.Run("ListFailure", func(t *testing.T) {
 		failing := newDEKTestHandler(&fakeDEKClient{err: errKMSLifecycleMock{method: "ListDEKs"}})
-		resp := failing.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubListDEKs, &pb.ListDEKsRequest{}))
+		resp := failing.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubListDEKs, &dekpb.ListDEKsRequest{}))
 		assert.Equal(t, quicwire.StatusInternalError, resp.Status)
 	})
 
 	t.Run("NoDEKService", func(t *testing.T) {
 		handler := newTestQUICServiceHandler(logging.DefaultLogger())
-		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubGetDEK, &pb.GetDEKRequest{Path: "p"}))
+		resp := handler.HandleRequest(ctx, kmsExtendedRequest(t, quicwire.OpKMSExtendedCategory, quicwire.KMSSubGetDEK, &dekpb.GetDEKRequest{Path: "p"}))
 		assert.Equal(t, quicwire.StatusUnavailable, resp.Status)
 	})
 }
@@ -196,7 +196,7 @@ func TestHandleKMSExtendedCategoryDEKErrors(t *testing.T) {
 // daemon's QUIC handler, which authorizes each DEK sub with the scope its
 // gRPC method requires, and returns a DEKManagement client on the SDK's QUIC
 // adapter for a caller holding scopes.
-func connectDEKQUIC(t *testing.T, client dekclient.Client, scopes ...string) pb.DEKManagementClient {
+func connectDEKQUIC(t *testing.T, client dekclient.Client, scopes ...string) dekpb.DEKManagementClient {
 	t.Helper()
 	validator := &quicScopeValidator{scopes: scopes}
 	handler, err := NewQUICServiceHandler(logging.DefaultLogger(),
@@ -205,7 +205,7 @@ func connectDEKQUIC(t *testing.T, client dekclient.Client, scopes ...string) pb.
 	handler.SetDEKService(NewDEKServerAdapter(client, slog.Default()))
 	bundle := testutil.GenerateTestTLSBundle(t)
 	conn := newPhase35QUICClient(t, handler, bundle, platform.WithBearerToken("operator-token")).Connection()
-	return pb.NewDEKManagementClient(conn)
+	return dekpb.NewDEKManagementClient(conn)
 }
 
 // TestSDKQUIC_DEK drives the nine DEK methods through the SDK's QUIC adapter
@@ -217,39 +217,39 @@ func TestSDKQUIC_DEK(t *testing.T) {
 	deks := connectDEKQUIC(t, &fakeDEKClient{info: testDEKInfo()}, "kms:read", "kms:write", "kms:delete")
 	ctx := context.Background()
 
-	created, err := deks.CreateDEK(ctx, &pb.CreateDEKRequest{Path: "tenants/a/dek"})
+	created, err := deks.CreateDEK(ctx, &dekpb.CreateDEKRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, uint64(3), created.GetDek().GetVersion())
 
-	list, err := deks.ListDEKs(ctx, &pb.ListDEKsRequest{Prefix: "tenants/"})
+	list, err := deks.ListDEKs(ctx, &dekpb.ListDEKsRequest{Prefix: "tenants/"})
 	require.NoError(t, err)
 	require.Len(t, list.GetDeks(), 1)
 
-	got, err := deks.GetDEK(ctx, &pb.GetDEKRequest{Path: "tenants/a/dek"})
+	got, err := deks.GetDEK(ctx, &dekpb.GetDEKRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/dek", got.GetDek().GetPath())
 
-	st, err := deks.GetDEKStatus(ctx, &pb.GetDEKStatusRequest{Path: "tenants/a/dek"})
+	st, err := deks.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.InDelta(t, 50.0, st.GetUsagePercent(), 0.001)
 
-	rotated, err := deks.RotateDEK(ctx, &pb.RotateDEKRequest{Path: "tenants/a/dek"})
+	rotated, err := deks.RotateDEK(ctx, &dekpb.RotateDEKRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), rotated.GetNewVersion())
 
-	deleted, err := deks.DeleteDEK(ctx, &pb.DeleteDEKRequest{Path: "tenants/a/dek"})
+	deleted, err := deks.DeleteDEK(ctx, &dekpb.DeleteDEKRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.True(t, deleted.GetDeleted())
 
-	def, err := deks.SetDefaultDEK(ctx, &pb.SetDefaultDEKRequest{Path: "tenants/a/dek"})
+	def, err := deks.SetDefaultDEK(ctx, &dekpb.SetDefaultDEKRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/old", def.GetPreviousDefault())
 
-	safety, err := deks.SetDEKSafety(ctx, &pb.SetDEKSafetyRequest{Path: "tenants/a/dek", MaxOperations: 10})
+	safety, err := deks.SetDEKSafety(ctx, &dekpb.SetDEKSafetyRequest{Path: "tenants/a/dek", MaxOperations: 10})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/dek", safety.GetPath())
 
-	cleared, err := deks.ClearDEKSafety(ctx, &pb.ClearDEKSafetyRequest{Path: "tenants/a/dek"})
+	cleared, err := deks.ClearDEKSafety(ctx, &dekpb.ClearDEKSafetyRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/dek", cleared.GetPath())
 }
@@ -261,22 +261,22 @@ func TestSDKQUIC_DEKRefuse(t *testing.T) {
 	ctx := context.Background()
 
 	readOnly := connectDEKQUIC(t, &fakeDEKClient{info: testDEKInfo()}, "kms:read")
-	_, err := readOnly.RotateDEK(ctx, &pb.RotateDEKRequest{Path: "tenants/a/dek"})
+	_, err := readOnly.RotateDEK(ctx, &dekpb.RotateDEKRequest{Path: "tenants/a/dek"})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "rotate needs kms:write: %v", err)
-	_, err = readOnly.DeleteDEK(ctx, &pb.DeleteDEKRequest{Path: "tenants/a/dek"})
+	_, err = readOnly.DeleteDEK(ctx, &dekpb.DeleteDEKRequest{Path: "tenants/a/dek"})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "delete needs kms:delete: %v", err)
-	_, err = readOnly.SetDefaultDEK(ctx, &pb.SetDefaultDEKRequest{Path: "tenants/a/dek"})
+	_, err = readOnly.SetDefaultDEK(ctx, &dekpb.SetDefaultDEKRequest{Path: "tenants/a/dek"})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "set-default needs kms:write: %v", err)
-	_, err = readOnly.SetDEKSafety(ctx, &pb.SetDEKSafetyRequest{Path: "tenants/a/dek"})
+	_, err = readOnly.SetDEKSafety(ctx, &dekpb.SetDEKSafetyRequest{Path: "tenants/a/dek"})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "set-safety needs kms:write: %v", err)
-	_, err = readOnly.ClearDEKSafety(ctx, &pb.ClearDEKSafetyRequest{Path: "tenants/a/dek"})
+	_, err = readOnly.ClearDEKSafety(ctx, &dekpb.ClearDEKSafetyRequest{Path: "tenants/a/dek"})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "clear-safety needs kms:write: %v", err)
-	_, err = readOnly.GetDEK(ctx, &pb.GetDEKRequest{})
+	_, err = readOnly.GetDEK(ctx, &dekpb.GetDEKRequest{})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "missing path: %v", err)
 
 	failing := connectDEKQUIC(t, &fakeDEKClient{err: errKMSLifecycleMock{method: "GetDEK"}}, "kms:read", "kms:write")
-	_, err = failing.GetDEK(ctx, &pb.GetDEKRequest{Path: "tenants/a/dek"})
+	_, err = failing.GetDEK(ctx, &dekpb.GetDEKRequest{Path: "tenants/a/dek"})
 	assert.Equal(t, codes.NotFound, status.Code(err), "SDK get failure: %v", err)
-	_, err = failing.CreateDEK(ctx, &pb.CreateDEKRequest{Path: "tenants/a/dek"})
+	_, err = failing.CreateDEK(ctx, &dekpb.CreateDEKRequest{Path: "tenants/a/dek"})
 	assert.Equal(t, codes.Internal, status.Code(err), "SDK create failure: %v", err)
 }

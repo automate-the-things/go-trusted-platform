@@ -14,6 +14,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -152,25 +153,25 @@ func TestCoverageFinal2DEKServerAdapterNilClient(t *testing.T) {
 
 	t.Run("CreateDEK", func(t *testing.T) {
 		t.Parallel()
-		_, err := adapter.CreateDEK(ctx, &pb.CreateDEKRequest{Path: "p1"})
+		_, err := adapter.CreateDEK(ctx, &dekpb.CreateDEKRequest{Path: "p1"})
 		assertGRPCStatusCode(t, err, codes.Unavailable)
 	})
 
 	t.Run("GetDEK", func(t *testing.T) {
 		t.Parallel()
-		_, err := adapter.GetDEK(ctx, &pb.GetDEKRequest{Path: "p1"})
+		_, err := adapter.GetDEK(ctx, &dekpb.GetDEKRequest{Path: "p1"})
 		assertGRPCStatusCode(t, err, codes.Unavailable)
 	})
 
 	t.Run("RotateDEK", func(t *testing.T) {
 		t.Parallel()
-		_, err := adapter.RotateDEK(ctx, &pb.RotateDEKRequest{Path: "p1"})
+		_, err := adapter.RotateDEK(ctx, &dekpb.RotateDEKRequest{Path: "p1"})
 		assertGRPCStatusCode(t, err, codes.Unavailable)
 	})
 
 	t.Run("DeleteDEK", func(t *testing.T) {
 		t.Parallel()
-		_, err := adapter.DeleteDEK(ctx, &pb.DeleteDEKRequest{Path: "p1"})
+		_, err := adapter.DeleteDEK(ctx, &dekpb.DeleteDEKRequest{Path: "p1"})
 		assertGRPCStatusCode(t, err, codes.Unavailable)
 	})
 }

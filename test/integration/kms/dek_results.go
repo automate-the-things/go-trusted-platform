@@ -19,7 +19,7 @@
 package kms
 
 import (
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 )
 
 // ErrDEKMissingInResponse is returned when a DEK response carries no DEK.
@@ -32,8 +32,8 @@ func (e ErrDEKMissingInResponse) Error() string {
 }
 
 // newCreateDEKRequest builds the CreateDEK message from the test options.
-func newCreateDEKRequest(opts DEKCreateOptions) *pb.CreateDEKRequest {
-	return &pb.CreateDEKRequest{
+func newCreateDEKRequest(opts DEKCreateOptions) *dekpb.CreateDEKRequest {
+	return &dekpb.CreateDEKRequest{
 		Path:           opts.Path,
 		Algorithm:      algorithmStringToProto(opts.Algorithm),
 		Description:    opts.Description,
@@ -44,8 +44,8 @@ func newCreateDEKRequest(opts DEKCreateOptions) *pb.CreateDEKRequest {
 }
 
 // newListDEKsRequest builds the ListDEKs message from the test options.
-func newListDEKsRequest(opts DEKListOptions) *pb.ListDEKsRequest {
-	return &pb.ListDEKsRequest{
+func newListDEKsRequest(opts DEKListOptions) *dekpb.ListDEKsRequest {
+	return &dekpb.ListDEKsRequest{
 		Prefix:    opts.Prefix,
 		Recursive: opts.Recursive,
 		Limit:     opts.Limit,
@@ -54,7 +54,7 @@ func newListDEKsRequest(opts DEKListOptions) *pb.ListDEKsRequest {
 }
 
 // dekCreateResult converts a CreateDEK response.
-func dekCreateResult(resp *pb.CreateDEKResponse) (*DEKCreateResult, error) {
+func dekCreateResult(resp *dekpb.CreateDEKResponse) (*DEKCreateResult, error) {
 	if resp.Dek == nil {
 		return nil, ErrDEKMissingInResponse{Operation: "CreateDEK"}
 	}
@@ -68,7 +68,7 @@ func dekCreateResult(resp *pb.CreateDEKResponse) (*DEKCreateResult, error) {
 }
 
 // dekGetResult converts a GetDEK response.
-func dekGetResult(resp *pb.GetDEKResponse) (*DEKGetResult, error) {
+func dekGetResult(resp *dekpb.GetDEKResponse) (*DEKGetResult, error) {
 	d := resp.Dek
 	if d == nil {
 		return nil, ErrDEKMissingInResponse{Operation: "GetDEK"}
@@ -92,7 +92,7 @@ func dekGetResult(resp *pb.GetDEKResponse) (*DEKGetResult, error) {
 }
 
 // dekListResult converts a ListDEKs response.
-func dekListResult(resp *pb.ListDEKsResponse) *DEKListResult {
+func dekListResult(resp *dekpb.ListDEKsResponse) *DEKListResult {
 	deks := make([]DEKSummary, 0, len(resp.Deks))
 	for _, d := range resp.Deks {
 		deks = append(deks, DEKSummary{
@@ -113,7 +113,7 @@ func dekListResult(resp *pb.ListDEKsResponse) *DEKListResult {
 
 // dekStatusResult converts a GetDEKStatus response, including the
 // re-encryption progress when a rotation is running.
-func dekStatusResult(resp *pb.GetDEKStatusResponse) (*DEKStatusResult, error) {
+func dekStatusResult(resp *dekpb.GetDEKStatusResponse) (*DEKStatusResult, error) {
 	d := resp.Dek
 	if d == nil {
 		return nil, ErrDEKMissingInResponse{Operation: "GetDEKStatus"}

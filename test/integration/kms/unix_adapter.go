@@ -24,6 +24,7 @@ import (
 	"time"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/quicbaas/kms/v1"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
@@ -44,7 +45,7 @@ type UnixAdapter struct {
 	conn       *grpc.ClientConn
 	kms        pb.KeyManagementClient
 	crypto     pb.CryptoClient
-	dek        pb.DEKManagementClient
+	dek        dekpb.DEKManagementClient
 	secrets    pb.SecretsManagementClient
 }
 
@@ -82,7 +83,7 @@ func (s *UnixAdapter) Setup(ctx context.Context) error {
 	s.conn = conn
 	s.kms = pb.NewKeyManagementClient(conn)
 	s.crypto = pb.NewCryptoClient(conn)
-	s.dek = pb.NewDEKManagementClient(conn)
+	s.dek = dekpb.NewDEKManagementClient(conn)
 	s.secrets = pb.NewSecretsManagementClient(conn)
 
 	// Verify connectivity with a backend status check
@@ -682,7 +683,7 @@ func (s *UnixAdapter) CryptoRandom(ctx context.Context, numBytes int) (*CryptoRa
 
 // DEKCreate creates a new Data Encryption Key.
 func (s *UnixAdapter) DEKCreate(ctx context.Context, opts DEKCreateOptions) (*DEKCreateResult, error) {
-	req := &pb.CreateDEKRequest{
+	req := &dekpb.CreateDEKRequest{
 		Path:           opts.Path,
 		Algorithm:      s.stringToKeyAlgorithm(opts.Algorithm),
 		Description:    opts.Description,
@@ -708,7 +709,7 @@ func (s *UnixAdapter) DEKCreate(ctx context.Context, opts DEKCreateOptions) (*DE
 
 // DEKGet retrieves DEK metadata.
 func (s *UnixAdapter) DEKGet(ctx context.Context, path string) (*DEKGetResult, error) {
-	req := &pb.GetDEKRequest{
+	req := &dekpb.GetDEKRequest{
 		Path: path,
 	}
 
@@ -743,7 +744,7 @@ func (s *UnixAdapter) DEKGet(ctx context.Context, path string) (*DEKGetResult, e
 
 // DEKList lists DEKs with optional filtering.
 func (s *UnixAdapter) DEKList(ctx context.Context, opts DEKListOptions) (*DEKListResult, error) {
-	req := &pb.ListDEKsRequest{
+	req := &dekpb.ListDEKsRequest{
 		Prefix:    opts.Prefix,
 		Recursive: opts.Recursive,
 		Limit:     opts.Limit,
@@ -776,7 +777,7 @@ func (s *UnixAdapter) DEKList(ctx context.Context, opts DEKListOptions) (*DEKLis
 
 // DEKDelete deletes a DEK.
 func (s *UnixAdapter) DEKDelete(ctx context.Context, path string, opts DEKDeleteOptions) (*DEKDeleteResult, error) {
-	req := &pb.DeleteDEKRequest{
+	req := &dekpb.DeleteDEKRequest{
 		Path:      path,
 		Force:     opts.Force,
 		MigrateTo: opts.MigrateTo,
@@ -795,7 +796,7 @@ func (s *UnixAdapter) DEKDelete(ctx context.Context, path string, opts DEKDelete
 
 // DEKRotate rotates a DEK to a new version.
 func (s *UnixAdapter) DEKRotate(ctx context.Context, path string, background bool) (*DEKRotateResult, error) {
-	req := &pb.RotateDEKRequest{
+	req := &dekpb.RotateDEKRequest{
 		Path:       path,
 		Background: background,
 	}
@@ -814,7 +815,7 @@ func (s *UnixAdapter) DEKRotate(ctx context.Context, path string, background boo
 
 // DEKStatus retrieves detailed DEK status including usage metrics.
 func (s *UnixAdapter) DEKStatus(ctx context.Context, path string) (*DEKStatusResult, error) {
-	req := &pb.GetDEKStatusRequest{
+	req := &dekpb.GetDEKStatusRequest{
 		Path: path,
 	}
 
