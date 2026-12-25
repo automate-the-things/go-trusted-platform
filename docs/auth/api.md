@@ -268,6 +268,20 @@ platform persists none of it:
   issuing a session when the registered user resolves to no tenant or to
   the operating tenant
   ([architecture](architecture.md#which-tenant-a-login-lands-in)).
+- **One registration per email runs at a time.** While a
+  `registration/finish` for an email is running, any other one for the same
+  email is answered 409 and writes nothing; the client may retry. The
+  conflict is on the email, not on the invitation: it covers two
+  redemptions of one invitation, two invitations for one email, two
+  self-registrations, and a self-registration beside a redemption, because
+  they all write the same email-derived user
+  (`service.ErrInvitationRedemptionInProgress`).
+- **A failed backend is a generic 500 on the registration routes.** A store,
+  IAM or SDK error at `registration/begin`, `registration/finish` or
+  `registration/status` answers 500 with
+  `webauthn: internal server error`; the cause is only in the server log.
+  `registration/status` answers `not_registered` only for a user that is
+  absent, never for a store that could not be read.
 - **Begin** (`registration/begin`, `login/begin`) returns the parsed
   WebAuthn options object: `publicKey` at the top level, plus
   `session_id` — the ceremony session the client must echo back.

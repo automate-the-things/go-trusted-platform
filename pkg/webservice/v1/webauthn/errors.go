@@ -16,6 +16,10 @@ package webauthn
 import "errors"
 
 var (
+	// ErrInternal is the only text a 500 for a failed backend carries: the
+	// cause is in the server log, never in the response.
+	ErrInternal = errors.New("webauthn: internal server error")
+
 	// ErrInvalidOrganizationID is returned when the organization ID is invalid.
 	ErrInvalidOrganizationID = errors.New("webauthn: invalid organization id")
 
