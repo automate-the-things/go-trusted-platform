@@ -202,7 +202,7 @@ with its network and keys, is made by `platformctl tenant`
 |---|---|---|---|---|
 | `--id` | create, update | string | required | Tenant ID |
 | `--name` | create, update | string | none | Tenant name |
-| `--max-users` | create, update | int32 | `0` | Maximum number of users; `0` sends no limit. No effect with the embedded backend |
+| `--max-users` | create, update | int32 | `0` | Maximum number of users; `0` sets no limit on create and keeps the current limit on update. No effect with the embedded backend |
 | `--mfa-required` | create, update | bool | `false` | Require MFA. No effect with the embedded backend |
 | `--page`, `-p` | list | uint32 | `1` | Page number |
 | `--page-size`, `-s` | list | uint32 | `50` | Entries per page |
