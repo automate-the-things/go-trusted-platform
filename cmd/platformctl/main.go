@@ -110,9 +110,9 @@ func main() {
 	}
 
 	// CLI mode. A verb with documented exit codes returns a cli.ExitError;
-	// every other failure exits 1.
+	// every other failure exits 1. A failure the verb already printed as its
+	// result is not repeated on stderr.
 	if err := commands.Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(cli.ExitCode(err))
+		os.Exit(cli.ReportError(os.Stderr, err))
 	}
 }
