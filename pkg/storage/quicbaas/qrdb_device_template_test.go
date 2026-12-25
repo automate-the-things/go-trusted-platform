@@ -62,29 +62,43 @@ func TestQRDBDeviceTemplateDAO_SameNameInTwoTenants(t *testing.T) {
 	assertNoScan(t, store, before, "FindByName")
 }
 
-// A tenant cannot save a second template of a name it already has; saving
-// the same template again is an update.
-func TestQRDBDeviceTemplateDAO_DuplicateNameInTenantRefused(t *testing.T) {
+// A tenant can save several templates of one name: each keeps its own record,
+// and FindByName answers the one with the lowest ID.
+func TestQRDBDeviceTemplateDAO_DuplicateNameInTenantAllowed(t *testing.T) {
 	ctx := context.Background()
 	dao, _ := templateQRDBDAO(t)
-	if err := dao.Save(ctx, &entities.DeviceTemplate{ID: 101, TenantID: "tenant-a", Name: "core", Description: "v1"}); err != nil {
-		t.Fatalf("save template: %v", err)
+	// IDs 9 and 10: key order ("10" < "9") is not ID order.
+	for _, tpl := range []*entities.DeviceTemplate{
+		{ID: 10, TenantID: "tenant-a", Name: "core", Description: "second"},
+		{ID: 9, TenantID: "tenant-a", Name: "core", Description: "first"},
+	} {
+		if err := dao.Save(ctx, tpl); err != nil {
+			t.Fatalf("Save of template %d named core: %v; docs/device/api.md allows duplicate names", tpl.ID, err)
+		}
 	}
-
-	err := dao.Save(ctx, &entities.DeviceTemplate{ID: 102, TenantID: "tenant-a", Name: "core"})
-	var dup ErrDuplicateTemplateName
-	if !errors.As(err, &dup) || dup.ID != 101 {
-		t.Fatalf("Save of a duplicate name = %v, want ErrDuplicateTemplateName held by 101", err)
+	for id, want := range map[uint64]string{9: "first", 10: "second"} {
+		got, err := dao.Get(ctx, id)
+		if err != nil || got.Name != "core" || got.Description != want {
+			t.Fatalf("Get(%d) = %v, %v; want template core %q", id, got, err, want)
+		}
 	}
-
-	if err := dao.Save(ctx, &entities.DeviceTemplate{ID: 101, TenantID: "tenant-a", Name: "core", Description: "v2"}); err != nil {
-		t.Fatalf("Save of the same template again: %v", err)
+	if n, err := dao.Count(ctx); err != nil || n != 2 {
+		t.Fatalf("Count = %d, %v; want 2", n, err)
 	}
 	got, err := dao.FindByName(ctx, "tenant-a", "core")
-	if err != nil || got.ID != 101 || got.Description != "v2" {
-		t.Fatalf("FindByName after update = %v, %v; want template 101 v2", got, err)
+	if err != nil || got.ID != 9 {
+		t.Fatalf("FindByName(core) = %v, %v; want template 9, the lowest ID, as DeviceTemplateDAO answers", got, err)
 	}
-	if n, err := dao.Count(ctx); err != nil || n != 1 {
-		t.Fatalf("Count = %d, %v; want 1", n, err)
+}
+
+// Save of a nil template is an error, not a panic, and stores nothing.
+func TestQRDBDeviceTemplateDAO_SaveNilRefused(t *testing.T) {
+	ctx := context.Background()
+	dao, _ := templateQRDBDAO(t)
+	if err := dao.Save(ctx, nil); err == nil {
+		t.Fatal("Save(nil) = nil, want an error")
+	}
+	if n, err := dao.Count(ctx); err != nil || n != 0 {
+		t.Fatalf("Count after Save(nil) = %d, %v; want 0", n, err)
 	}
 }

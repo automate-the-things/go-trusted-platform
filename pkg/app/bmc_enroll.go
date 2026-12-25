@@ -650,7 +650,7 @@ func runEnrollCore(
 			})
 			return result, ErrBMCEnrollNoInternalZone{DeviceID: deviceID}
 		}
-		dnsName, regErr := core.dnsRegister(ctx, host, host, internalZone)
+		dnsName, regErr := core.dnsRegister(ctx, bmcDNSLabel(host), host, internalZone)
 		if regErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "dns-register",
@@ -766,6 +766,14 @@ func runEnrollCore(
 	return result, nil
 }
 
+// bmcDNSLabel returns the BMC address as one DNS label: dots and colons
+// become hyphens. An address used as it is, 192.0.2.10 for example, adds
+// labels to the record name, and DNS registration takes the last of them for
+// a zone of its own.
+func bmcDNSLabel(host string) string {
+	return strings.NewReplacer(".", "-", ":", "-").Replace(host)
+}
+
 // enrollmentFlags is the resolved boolean set after merging profile defaults
 // and per-call BMCEnrollOptions overrides.
 type enrollmentFlags struct {
@@ -830,9 +838,15 @@ func enrollCredentials(ctx context.Context, name string, core *enrollCore) (stri
 	if creds == nil {
 		return "skipped (no password on the profile)", nil
 	}
-	// Put takes ownership of creds when it succeeds.
-	if err := core.credStore.Put(ctx, name, creds); err != nil {
+	// Create writes only when the name has no account, so a concurrent
+	// enrollment that stored first is never replaced. It takes ownership
+	// of creds only when it succeeds; every other path destroys them.
+	if err := core.credStore.Create(ctx, name, creds); err != nil {
 		creds.Destroy()
+		var exists bmc.ErrCredentialsExist
+		if errors.As(err, &exists) {
+			return "already stored", nil
+		}
 		return "", err
 	}
 	return "stored", nil
