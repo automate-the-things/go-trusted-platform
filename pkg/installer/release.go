@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/anatol/devmapper.go"
@@ -120,7 +121,7 @@ func (i *installer) releaseDisk(ctx context.Context, info *DiskInfo, ops diskRel
 	}
 
 	if info.LVMDevice != "" {
-		name := info.LVMVolumeGroup + "-" + info.LVMLogicalVolume
+		name := lvmMappingName(info.LVMVolumeGroup, info.LVMLogicalVolume)
 		i.logger.Info("[INSTALLER] Removing device-mapper device", "name", name)
 		if err := ops.removeDM(name); err != nil {
 			failures = append(failures, ErrDiskRelease("removing the logical volume mapping "+name, err))
@@ -197,7 +198,7 @@ func (i *installer) closeInstalledLUKS(ctx context.Context, name string, ops dis
 // can close. A failure is logged and not returned: closeInstalledLUKS reports
 // the mapping that stays busy.
 func (i *installer) deactivateInstalledLVM(ctx context.Context, info *DiskInfo, ops diskRelease) {
-	name := info.LVMVolumeGroup + "-" + info.LVMLogicalVolume
+	name := lvmMappingName(info.LVMVolumeGroup, info.LVMLogicalVolume)
 	i.logger.Info("[INSTALLER] Removing device-mapper device", "name", name)
 	if err := ops.removeDM(name); err != nil {
 		i.logger.Warn("[INSTALLER] devmapper.Remove failed", "device", name, "error", err)
@@ -213,6 +214,13 @@ func (i *installer) deactivateInstalledLVM(ctx context.Context, info *DiskInfo, 
 }
 
 // luksMappedName is the device-mapper name of the root LUKS mapping.
+// lvmMappingName is the device-mapper name of a logical volume. LVM joins the
+// group and the volume with a hyphen and doubles every hyphen inside either
+// name, so that the two parts stay apart.
+func lvmMappingName(vgName, lvName string) string {
+	return strings.ReplaceAll(vgName, "-", "--") + "-" + strings.ReplaceAll(lvName, "-", "--")
+}
+
 func (i *installer) luksMappedName() string {
 	if i.config != nil && i.config.Disk != nil && i.config.Disk.Encryption != nil && i.config.Disk.Encryption.MappedName != "" {
 		return i.config.Disk.Encryption.MappedName
