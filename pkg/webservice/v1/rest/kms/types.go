@@ -294,6 +294,31 @@ type DecryptResponse struct {
 	Plaintext []byte `json:"plaintext"`
 }
 
+// RewrapRequest is the JSON body for POST /api/v1/kms/rewrap. It has the
+// daemon REST server's shape (pkg/api/rest KMSRewrapRequest), so one client
+// call works against both servers.
+type RewrapRequest struct {
+	SourceKeyID      string `json:"source_key_id"`
+	DestinationKeyID string `json:"destination_key_id"`
+	Ciphertext       []byte `json:"ciphertext"`
+	SourceContext    []byte `json:"source_context,omitempty"`
+	DestContext      []byte `json:"dest_context,omitempty"`
+	SourceNonce      []byte `json:"source_nonce,omitempty"`
+	SourceKeyVersion int    `json:"source_key_version,omitempty"`
+}
+
+// RewrapResponse contains the ciphertext under the newest key version. It
+// never carries the plaintext.
+type RewrapResponse struct {
+	SourceKeyID      string `json:"source_key_id"`
+	DestinationKeyID string `json:"destination_key_id"`
+	SourceKeyVersion int    `json:"source_key_version"`
+	DestKeyVersion   int    `json:"dest_key_version"`
+	Ciphertext       []byte `json:"ciphertext"`
+	Nonce            []byte `json:"nonce,omitempty"`
+	Timestamp        int64  `json:"timestamp"`
+}
+
 // SignRequest is the JSON body for POST /api/v1/kms/sign/{name}.
 type SignRequest struct {
 	Data      []byte `json:"data"`

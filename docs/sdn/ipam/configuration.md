@@ -1,13 +1,12 @@
 # IPAM Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > IPAM pools and where they come from.
 
 ## Overview
 
-IPAM holds the platform's address pools and their allocations. Since the
-reference network (#708) the pools of an environment are **derived**, not
-declared: the network plan (`pkg/sdn/netplan`, configured by
+IPAM holds the platform's address pools and their allocations. The pools of
+an environment are **derived**, not declared: the network plan (`pkg/sdn/netplan`, configured by
 `sdn.environment`) produces one pool per underlay zone and one pool per range
 of the environment's IPAM `/17`, and the control plane seeds them at startup.
 `sdn.ipam.pools` only adds explicit pools beside them, for example a public
@@ -62,6 +61,14 @@ subnets are carved from it, each a pool of its own. See
 [reference network](../../architecture/reference-network.md) for the full
 layout and budgets.
 
+## IPAM Parameters
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sdn.ipam.backend` | string | `memory` | `memory` or `quicbaas` ([Backend Selection](#backend-selection)) |
+| `sdn.ipam.asn` | uint32 | none | Parsed; nothing reads it today |
+| `sdn.ipam.pools` | []pool | none | Explicit pools, below |
+
 ## Explicit Pool Parameters
 
 `sdn.ipam.pools[]` (`sdn.PoolConfig`):
@@ -75,10 +82,10 @@ layout and budgets.
 | `dns` | []address | No | Parsed; IPAM does not read it today |
 | `range-start`, `range-end` | address | No | Dynamic allocation window; set both or neither |
 | `lease-duration` | duration | No | Default lease duration (0 = never expires) |
-| `dhcp` | bool | No | Parsed; IPAM does not read it today (no daemon serves DHCP, see [DHCP](../dhcp/README.md)) |
+| `dhcp` | bool | No | Parsed; IPAM does not read it. gatewayd serves DHCP from its own `dhcp:` section, which picks the pool ([DHCP](../dhcp/configuration.md)) |
 
 A pool's ID is its name, for derived and explicit pools alike
-(`pkg/app/sdn.go:572`).
+(`ipamSeedPools` in `pkg/app/sdn.go`).
 
 ### Validation
 
@@ -100,9 +107,9 @@ with `sdn.ErrEnvironmentRequired`) each pool is created if no pool of that name
 exists in the backend; an existing pool and its allocations are never mutated
 or deleted. An existing pool whose CIDR, gateway, range or reserved prefixes
 differ from the seed stops startup with `ErrSDNIPAMPoolDrift`
-(`pkg/app/sdn.go:553`). Removing a pool from configuration does not delete it from the
-backend. Pre-release, the upgrade path is wipe and re-bootstrap, so a
-changed environment means a fresh backend.
+(`poolDrift` in `pkg/app/sdn.go`). Removing a pool from configuration does not
+delete it from the backend. A changed `sdn.environment` therefore needs a fresh
+backend.
 
 ## Backend Selection
 
@@ -112,14 +119,12 @@ changed environment means a fresh backend.
 | `quicbaas` | Raft log and snapshots (via the quicbaas SDK) | each write replicated; allocation has no compare-and-swap, so concurrent allocators race and the last writer wins ([README](README.md#quicbaas-backend)) | production |
 
 `quicbaas` needs the top-level `quicbaas:` client (`sdn.ErrIPAMBackendUnconfigured`
-otherwise). Any other name is `sdn.ErrIPAMBackendUnknown`, including `dht`, whose
-backend the `p2p-legacy-removal` row removed. Both backends apply the same window
+otherwise). Any other name is `sdn.ErrIPAMBackendUnknown`. Both backends apply the same window
 rules and hand out the lowest free address of the window.
 
 `quicbaas` writes with no condition, so two allocators racing on one pool can
 both get the same address. A failed pool write returns `ErrPoolOperationFailed`.
-Known limitation: atomic allocation waits on a conditional put in the
-go-quicbaas SDK ([architecture.md](architecture.md#quicbaas-concurrency)).
+See [architecture.md](architecture.md#quicbaas-concurrency).
 
 ## Pool Size
 
@@ -135,6 +140,29 @@ the maximum `uint64`.
 The `memory` backend keeps one bit per usable address, so it refuses a pool of
 more than 2^24 addresses (an IPv4 `/8`, an IPv6 `/104`) with
 `*ipam.ErrPoolTooLarge`. An IPv6 `/64` pool needs the `quicbaas` backend.
+
+## VRF Scope
+
+A pool may carry the key of the VRF its addresses live in (`Pool.VRF`, stored
+as `vrf`). Empty is the platform's own scope: every derived pool, every pool of
+`sdn.ipam.pools` and every pool created through an API is in it, and so is a
+stored pool that has no `vrf`. No configuration key or API field sets it.
+
+- Two pools of one VRF never overlap: `CreatePool` refuses the second with
+  `ipam.ErrPoolCIDROverlaps`. Pools of different VRFs may hold the same CIDR.
+- An address allocated in one VRF is independent of the same address in
+  another: allocating, releasing or expiring one leaves the other as it is.
+- The lookups that take only a CIDR or an address (`GetPoolByCIDR`,
+  `GetAllocation`, `Renew`, `Release`, `Unreserve`)
+  answer for the platform's scope. Reach an allocation of another VRF by pool
+  or by device (`GetAllocationsByPool`, `GetAllocationsByDevice`,
+  `ReleaseByDeviceID`).
+- `UpdatePool` may move a pool to another VRF where nothing overlaps it, and
+  only while none of its addresses is allocated or reserved
+  (`ipam.ErrPoolHasAllocations` otherwise). The move drops the records of its
+  released addresses.
+
+Pool names and IDs stay unique across all VRFs.
 
 ## Zone-Filtered Queries
 

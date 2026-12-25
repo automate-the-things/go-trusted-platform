@@ -16,6 +16,7 @@
 package quic
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -24,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -236,6 +238,146 @@ func TestClientServerSequentialAndReconnect(t *testing.T) {
 			t.Fatal("expected the new client to be connected")
 		}
 	})
+}
+
+// TestClientServerRequestsBeyondStreamLimit: MaxIncomingStreams bounds the
+// open streams of a connection, not the requests it carries, so one connection
+// answers more requests than the limit when they run one after another.
+func TestClientServerRequestsBeyondStreamLimit(t *testing.T) {
+	const streamLimit = 2
+
+	port, err := getAvailablePort()
+	if err != nil {
+		t.Fatalf("failed to get available port: %v", err)
+	}
+	listenAddr := fmt.Sprintf("127.0.0.1:%d", port)
+
+	serverTLSConfig := generateTestTLSConfig()
+	// A reply of many packets is still in flight when the server cancels the
+	// read side, and the client must receive all of it.
+	reply := bytes.Repeat([]byte("pong"), 128*1024)
+	handler := &mockHandler{
+		response: &quicwire.Response{Status: quicwire.StatusOK, Payload: reply},
+	}
+	server, err := NewServer(&ServerConfig{
+		ListenAddr:         listenAddr,
+		TLSConfig:          serverTLSConfig,
+		MaxIncomingStreams: streamLimit,
+	}, WithHandler(handler))
+	if err != nil {
+		t.Fatalf("failed to create server: %v", err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("failed to start server: %v", err)
+	}
+	defer server.Stop()
+
+	client, err := quicwire.NewClient(&quicwire.ClientConfig{
+		ServerAddr: listenAddr,
+		Timeout:    5 * time.Second,
+		TLSConfig:  generateTestClientTLSConfig(serverTLSConfig),
+	}, quicwire.WithToken("test-token"))
+	if err != nil {
+		t.Fatalf("failed to create client: %v", err)
+	}
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	for i := 1; i <= 3*streamLimit; i++ {
+		resp, err := client.SendRequest(ctx, quicwire.OpHealth, nil)
+		if err != nil {
+			t.Fatalf("request %d on a connection limited to %d open streams failed: %v", i, streamLimit, err)
+		}
+		if resp.Status != quicwire.StatusOK {
+			t.Fatalf("request %d: expected status OK, got %d", i, resp.Status)
+		}
+		if !bytes.Equal(resp.Payload, reply) {
+			t.Fatalf("request %d: got %d reply bytes that differ from the %d sent", i, len(resp.Payload), len(reply))
+		}
+	}
+}
+
+// blockingHandler holds every request until release is closed.
+type blockingHandler struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *blockingHandler) HandleRequest(_ context.Context, _ *quicwire.Request) *quicwire.Response {
+	h.entered <- struct{}{}
+	<-h.release
+	return &quicwire.Response{Status: quicwire.StatusOK}
+}
+
+// TestClientServerRefusedStreamsReturnCredit: a stream the server refuses at
+// MaxStreams completes too, so refusals do not use up MaxIncomingStreams.
+func TestClientServerRefusedStreamsReturnCredit(t *testing.T) {
+	const streamLimit = 2
+
+	port, err := getAvailablePort()
+	if err != nil {
+		t.Fatalf("failed to get available port: %v", err)
+	}
+	listenAddr := fmt.Sprintf("127.0.0.1:%d", port)
+
+	serverTLSConfig := generateTestTLSConfig()
+	handler := &blockingHandler{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	server, err := NewServer(&ServerConfig{
+		ListenAddr:         listenAddr,
+		TLSConfig:          serverTLSConfig,
+		MaxStreams:         1,
+		MaxIncomingStreams: streamLimit,
+	}, WithHandler(handler))
+	if err != nil {
+		t.Fatalf("failed to create server: %v", err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("failed to start server: %v", err)
+	}
+	defer server.Stop()
+	release := sync.OnceFunc(func() { close(handler.release) })
+	defer release()
+
+	client, err := quicwire.NewClient(&quicwire.ClientConfig{
+		ServerAddr: listenAddr,
+		Timeout:    5 * time.Second,
+		TLSConfig:  generateTestClientTLSConfig(serverTLSConfig),
+	}, quicwire.WithToken("test-token"))
+	if err != nil {
+		t.Fatalf("failed to create client: %v", err)
+	}
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	held := make(chan error, 1)
+	go func() {
+		_, err := client.SendRequest(ctx, quicwire.OpHealth, nil)
+		held <- err
+	}()
+	select {
+	case <-handler.entered:
+	case <-ctx.Done():
+		t.Fatal("the held request did not reach the handler")
+	}
+
+	for i := 1; i <= 3*streamLimit; i++ {
+		_, err := client.SendRequest(ctx, quicwire.OpHealth, nil)
+		if err == nil {
+			t.Fatalf("request %d above MaxStreams was answered", i)
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("request %d got no stream credit after the refusals before it: %v", i, err)
+		}
+	}
+
+	release()
+	if err := <-held; err != nil {
+		t.Fatalf("the held request failed: %v", err)
+	}
 }
 
 // TestClientSendMethod tests the Send convenience method

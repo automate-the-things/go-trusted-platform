@@ -1,6 +1,6 @@
 # LUKS Key-Slot Management — API
 
-> **Status: NORMATIVE** · Scope: LUKS routes on every transport · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Scope: LUKS routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -93,14 +93,23 @@ Field names per transport:
 | TestUnlock | `device`, `slot` | both | `unlocked` |
 | ChangePassphrase | `device`, `slot`, `old_passphrase`, `new_passphrase` | all | `changed` |
 
-The server does not range-check `slot`. On REST and QUIC an omitted `slot`
-decodes as `0`.
+The service does not range-check `slot`. For RemoveKey and ChangePassphrase
+go-luks2 refuses a slot that is out of range or does not exist, which answers
+as *any other error* (§4). On REST and QUIC an omitted `slot` decodes as `0`.
+
+`key_size` is the volume key size in bits in the Info response and the keyslot
+key size in bytes in `slots[]`. `metadata_json` is the parsed header metadata
+as JSON. `type` is `passphrase`, `fido2`, `tpm` or `recovery`; a slot added by
+EnrollRecovery is reported as `passphrase`, because that operation writes no
+token ([engineering.md](engineering.md) §2.6).
+
+`handle` is the persistent handle of the TPM key to seal under (default
+`0x81000001`). An empty `pcrs` binds the keyslot to no PCR.
 
 EnrollFIDO2 with `require_pin: true` is refused with
 `ErrLUKSFIDO2PINUnsupported` before any keyslot or token is written: the SDK
 fido2 handler has no PIN support, so the slot would be guarded by user presence
-alone. The refusal stands until the SDK seam ships (#584). `require_uv` is
-honoured, and the token's `fido2-up-required` records it.
+alone. `require_uv` is honoured, and the token's `fido2-up-required` records it.
 
 ---
 
@@ -111,6 +120,7 @@ honoured, and the token's `fido2-up-required` records it.
 | `ErrLUKSNotConfigured` | 503 | `Unavailable` | `StatusUnavailable` |
 | `ErrLUKSRootRequired` | 403 | `PermissionDenied` | `StatusPermissionDenied` |
 | `ErrLUKS{Device,Passphrase,NewPassphrase,CredentialID,Slot}Required` | 400 | `InvalidArgument` | `StatusInvalidArgument` |
+| `ErrLUKSConfirmRequired` (RemoveKey without `confirm`) | 400 | `InvalidArgument` | `StatusInvalidArgument` |
 | `ErrLUKSFIDO2PINUnsupported` (EnrollFIDO2 with `require_pin`) | 400 | `InvalidArgument` | `StatusInvalidArgument`, message as payload |
 | any other error | 500 | `Internal` | `StatusInternalError` |
 | `ErrLUKSMalformedBody` (REST body that is not valid JSON) | 400 | — | — |
