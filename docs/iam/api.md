@@ -344,6 +344,11 @@ caller needs scope `authfactor:enroll` and the IAM PEP's grant of
    a repeated token, or the 5 s request deadline) is never read as complete
    and answers 403.
 
+   Known limit: the embedded identity store does not mark its built-in
+   `admin` and `so` roles as system roles, so on that store they are dropped
+   like any other role with a reserved name, and an administrator whose only
+   roles are those is refused (403) when enrolling a factor for another user.
+
 ---
 
 ## 7. The WebAuthn user mirror
