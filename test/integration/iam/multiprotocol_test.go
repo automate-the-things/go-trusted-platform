@@ -260,299 +260,73 @@ func testUserCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 // Group CRUD Tests
 // ============================================================================
 
+// testGroupCRUD asserts that every group operation reaches the server and is
+// refused: go-quicbaas has no IAM groups. No operation may succeed, and no
+// other error may stand in for the refusal.
 func testGroupCRUD(t *testing.T, ctx context.Context, adapter IAMCommands) {
 	tenantID := DefaultTenantID()
 	testID := uuid.New().String()[:8]
+	groupID := GenerateTestGroupID(testID)
 
 	t.Run("CreateGroup", func(t *testing.T) {
-		opts := CreateGroupOptions{
+		_, err := adapter.CreateGroup(ctx, CreateGroupOptions{
 			TenantID:    tenantID,
-			ID:          GenerateTestGroupID(testID),
+			ID:          groupID,
 			Name:        "Test Group " + testID,
 			Description: "Test group description",
-		}
-
-		result, err := adapter.CreateGroup(ctx, opts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("CreateGroup failed: %v", err)
-		}
-
-		if result.Group == nil {
-			t.Fatal("CreateGroup returned nil group")
-		}
-
-		if result.Group.ID != opts.ID {
-			t.Errorf("Group ID mismatch: got %s, want %s", result.Group.ID, opts.ID)
-		}
-
-		if result.Group.Name != opts.Name {
-			t.Errorf("Group name mismatch: got %s, want %s", result.Group.Name, opts.Name)
-		}
+		})
+		requireGroupsRefused(t, err)
 	})
 
 	t.Run("GetGroup", func(t *testing.T) {
-		// First create a group
-		createOpts := CreateGroupOptions{
-			TenantID:    tenantID,
-			ID:          GenerateTestGroupID(testID + "-get"),
-			Name:        "Test Group Get " + testID,
-			Description: "Test group for get operation",
-		}
-
-		createResult, err := adapter.CreateGroup(ctx, createOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("CreateGroup failed: %v", err)
-		}
-
-		// Now get the group
-		getOpts := GetGroupOptions{
-			TenantID: tenantID,
-			GroupID:  createResult.Group.ID,
-		}
-
-		getResult, err := adapter.GetGroup(ctx, getOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMGetGroup, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("GetGroup failed: %v", err)
-		}
-
-		if getResult.Group == nil {
-			t.Fatal("GetGroup returned nil group")
-		}
-
-		if getResult.Group.ID != createResult.Group.ID {
-			t.Errorf("Group ID mismatch: got %s, want %s", getResult.Group.ID, createResult.Group.ID)
-		}
+		_, err := adapter.GetGroup(ctx, GetGroupOptions{TenantID: tenantID, GroupID: groupID})
+		requireGroupsRefused(t, err)
 	})
 
 	t.Run("UpdateGroup", func(t *testing.T) {
-		// First create a group
-		createOpts := CreateGroupOptions{
+		_, err := adapter.UpdateGroup(ctx, UpdateGroupOptions{
 			TenantID:    tenantID,
-			ID:          GenerateTestGroupID(testID + "-update"),
-			Name:        "Test Group Original",
-			Description: "Original description",
-		}
-
-		createResult, err := adapter.CreateGroup(ctx, createOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("CreateGroup failed: %v", err)
-		}
-
-		// Update the group
-		updateOpts := UpdateGroupOptions{
-			TenantID:    tenantID,
-			GroupID:     createResult.Group.ID,
+			GroupID:     groupID,
 			Name:        "Test Group Updated",
 			Description: "Updated description",
-		}
-
-		updateResult, err := adapter.UpdateGroup(ctx, updateOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMUpdateGroup, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("UpdateGroup failed: %v", err)
-		}
-
-		if updateResult.Group == nil {
-			t.Fatal("UpdateGroup returned nil group")
-		}
-
-		if updateResult.Group.Name != updateOpts.Name {
-			t.Errorf("Group name not updated: got %s, want %s", updateResult.Group.Name, updateOpts.Name)
-		}
-
-		if updateResult.Group.Description != updateOpts.Description {
-			t.Errorf("Group description not updated: got %s, want %s",
-				updateResult.Group.Description, updateOpts.Description)
-		}
+		})
+		requireGroupsRefused(t, err)
 	})
 
 	t.Run("DeleteGroup", func(t *testing.T) {
-		// First create a group
-		createOpts := CreateGroupOptions{
-			TenantID:    tenantID,
-			ID:          GenerateTestGroupID(testID + "-delete"),
-			Name:        "Test Group Delete",
-			Description: "Test group for deletion",
-		}
-
-		createResult, err := adapter.CreateGroup(ctx, createOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("CreateGroup failed: %v", err)
-		}
-
-		// Delete the group
-		deleteOpts := DeleteGroupOptions{
-			TenantID: tenantID,
-			GroupID:  createResult.Group.ID,
-		}
-
-		deleteResult, err := adapter.DeleteGroup(ctx, deleteOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMDeleteGroup, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("DeleteGroup failed: %v", err)
-		}
-
-		if !deleteResult.Success {
-			t.Error("DeleteGroup did not return success")
-		}
-
-		// Verify group is deleted
-		getOpts := GetGroupOptions{
-			TenantID: tenantID,
-			GroupID:  createResult.Group.ID,
-		}
-
-		_, err = adapter.GetGroup(ctx, getOpts)
-		if err == nil {
-			t.Error("GetGroup should fail for deleted group")
-		}
+		_, err := adapter.DeleteGroup(ctx, DeleteGroupOptions{TenantID: tenantID, GroupID: groupID})
+		requireGroupsRefused(t, err)
 	})
 
 	t.Run("ListGroups", func(t *testing.T) {
-		// Create multiple groups
-		for i := 0; i < 3; i++ {
-			createOpts := CreateGroupOptions{
-				TenantID:    tenantID,
-				ID:          GenerateTestGroupID(testID + "-list-" + string(rune('a'+i))),
-				Name:        "Test Group List " + testID,
-				Description: "Test group for listing",
-			}
-
-			_, err := adapter.CreateGroup(ctx, createOpts)
-			if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
-				return
-			}
-			if err != nil {
-				t.Fatalf("CreateGroup failed: %v", err)
-			}
-		}
-
-		// List groups
-		listOpts := ListGroupsOptions{
-			TenantID: tenantID,
-			Limit:    10,
-		}
-
-		listResult, err := adapter.ListGroups(ctx, listOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMListGroups, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("ListGroups failed: %v", err)
-		}
-
-		if len(listResult.Groups) == 0 {
-			t.Error("ListGroups returned no groups")
-		}
+		_, err := adapter.ListGroups(ctx, ListGroupsOptions{TenantID: tenantID, Limit: 10})
+		requireGroupsRefused(t, err)
 	})
 
 	t.Run("GroupMembership", func(t *testing.T) {
-		// Create a group
-		groupOpts := CreateGroupOptions{
-			TenantID:    tenantID,
-			ID:          GenerateTestGroupID(testID + "-membership"),
-			Name:        "Test Group Membership",
-			Description: "Test group for membership operations",
-		}
-
-		groupResult, err := adapter.CreateGroup(ctx, groupOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("CreateGroup failed: %v", err)
-		}
-
-		// Create a user
-		userOpts := CreateUserOptions{
+		// The user exists, so only the group can be the reason of a refusal.
+		userResult, err := adapter.CreateUser(ctx, CreateUserOptions{
 			TenantID: tenantID,
 			Email:    GenerateTestEmail(testID + "-membership"),
 			Name:     "Test User Membership",
-		}
-
-		userResult, err := adapter.CreateUser(ctx, userOpts)
+		})
 		if err != nil {
 			t.Fatalf("CreateUser failed: %v", err)
 		}
 
-		// Add user to group
-		addOpts := AddMemberOptions{
+		_, err = adapter.AddMember(ctx, AddMemberOptions{
 			TenantID: tenantID,
-			GroupID:  groupResult.Group.ID,
+			GroupID:  groupID,
 			UserID:   userResult.User.ID,
-		}
+		})
+		requireGroupsRefused(t, err)
 
-		addResult, err := adapter.AddMember(ctx, addOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMGroupAddMember, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("AddMember failed: %v", err)
-		}
-
-		if !addResult.Success {
-			t.Error("AddMember did not return success")
-		}
-
-		// Verify user is in group
-		getGroupOpts := GetGroupOptions{
+		_, err = adapter.RemoveMember(ctx, RemoveMemberOptions{
 			TenantID: tenantID,
-			GroupID:  groupResult.Group.ID,
-		}
-
-		getGroupResult, err := adapter.GetGroup(ctx, getGroupOpts)
-		if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMGetGroup, err) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("GetGroup failed: %v", err)
-		}
-
-		found := false
-		for _, member := range getGroupResult.Group.Members {
-			if member == userResult.User.ID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Error("User not found in group members")
-		}
-
-		// Remove user from group
-		removeOpts := RemoveMemberOptions{
-			TenantID: tenantID,
-			GroupID:  groupResult.Group.ID,
+			GroupID:  groupID,
 			UserID:   userResult.User.ID,
-		}
-
-		removeResult, err := adapter.RemoveMember(ctx, removeOpts)
-		if err != nil {
-			t.Fatalf("RemoveMember failed: %v", err)
-		}
-
-		if !removeResult.Success {
-			t.Error("RemoveMember did not return success")
-		}
+		})
+		requireGroupsRefused(t, err)
 	})
 }
 
@@ -1137,31 +911,19 @@ func TestIAMMultiProtocol_ErrorHandling(t *testing.T) {
 				}
 			})
 
-			t.Run("CreateGroup_DuplicateID", func(t *testing.T) {
-				testID := uuid.New().String()[:8]
-				groupID := GenerateTestGroupID(testID + "-dup")
-
-				// Create first group
+			t.Run("CreateGroup_Repeated", func(t *testing.T) {
 				opts := CreateGroupOptions{
 					TenantID:    DefaultTenantID(),
-					ID:          groupID,
+					ID:          GenerateTestGroupID(uuid.New().String()[:8] + "-dup"),
 					Name:        "Test Group Dup 1",
 					Description: "First group",
 				}
 
-				_, err := adapter.CreateGroup(ctx, opts)
-				if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
-					return
-				}
-				if err != nil {
-					t.Fatalf("First CreateGroup failed: %v", err)
-				}
-
-				// Try to create second group with same ID
-				opts.Name = "Test Group Dup 2"
-				_, err = adapter.CreateGroup(ctx, opts)
-				if err == nil {
-					t.Error("CreateGroup should fail for duplicate ID")
+				// The refused create leaves nothing behind: the second one
+				// gets the same refusal, not a conflict.
+				for range 2 {
+					_, err := adapter.CreateGroup(ctx, opts)
+					requireGroupsRefused(t, err)
 				}
 			})
 
@@ -1222,33 +984,12 @@ func TestIAMMultiProtocol_ErrorHandling(t *testing.T) {
 			t.Run("AddMember_NonExistentUser", func(t *testing.T) {
 				testID := uuid.New().String()[:8]
 
-				// Create a group
-				groupOpts := CreateGroupOptions{
-					TenantID:    DefaultTenantID(),
-					ID:          GenerateTestGroupID(testID + "-member-err"),
-					Name:        "Test Group Member Error",
-					Description: "Test group for member error",
-				}
-
-				groupResult, err := adapter.CreateGroup(ctx, groupOpts)
-				if helpers.KnownGap(t, adapter.Name(), helpers.MethodIAMCreateGroup, err) {
-					return
-				}
-				if err != nil {
-					t.Fatalf("CreateGroup failed: %v", err)
-				}
-
-				// Try to add non-existent user to group
-				addOpts := AddMemberOptions{
+				_, err := adapter.AddMember(ctx, AddMemberOptions{
 					TenantID: DefaultTenantID(),
-					GroupID:  groupResult.Group.ID,
+					GroupID:  GenerateTestGroupID(testID + "-member-err"),
 					UserID:   "non-existent-user-" + testID,
-				}
-
-				_, err = adapter.AddMember(ctx, addOpts)
-				if err == nil {
-					t.Error("AddMember should fail for non-existent user")
-				}
+				})
+				requireGroupsRefused(t, err)
 			})
 		})
 	}
