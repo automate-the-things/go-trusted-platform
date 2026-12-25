@@ -15,8 +15,11 @@ package mcp
 
 import (
 	"bufio"
+	"crypto/tls"
+	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -113,5 +116,77 @@ func TestServer_StopWhenNotRunning(t *testing.T) {
 		if err := server.Stop(); err == nil {
 			t.Fatal("a second Stop answered no error")
 		}
+	}
+}
+
+// Start and Stop called at the same time neither race nor panic, and the
+// server still starts and stops afterwards.
+func TestServer_ConcurrentStartStop(t *testing.T) {
+	for _, transport := range []string{"stdio", "http"} {
+		t.Run(transport, func(t *testing.T) {
+			swapStdio(t)
+			config := DefaultConfig()
+			config.Transport = transport
+			config.HTTPAddr = "127.0.0.1:0"
+			config.TLSConfig = newTestTLSConfig(t)
+			server := NewServer(newMockServiceProvider(), config, newTestLogger())
+
+			var wg sync.WaitGroup
+			for range 4 {
+				// Each call may find the server in the other state; only a
+				// race or a panic is a fault here.
+				wg.Go(func() {
+					for range 50 {
+						_ = server.Start()
+					}
+				})
+				wg.Go(func() {
+					for range 50 {
+						_ = server.Stop()
+					}
+				})
+			}
+			wg.Wait()
+
+			if server.IsRunning() {
+				stopWithin(t, server)
+			}
+			if err := server.Start(); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			stopWithin(t, server)
+		})
+	}
+}
+
+// The HTTP transport serves again after a Stop, on the same address.
+func TestServer_HTTPRestarts(t *testing.T) {
+	cert, pool := newTestServerCertificate(t)
+	config := DefaultConfig()
+	config.Transport = "http"
+	config.HTTPAddr = "127.0.0.1:0"
+	config.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	server := NewServer(newMockServiceProvider(), config, newTestLogger())
+
+	for run := range 2 {
+		if err := server.Start(); err != nil {
+			t.Fatalf("Start %d: %v", run, err)
+		}
+		// Later runs bind the address of the first.
+		config.HTTPAddr = server.httpListener.Addr().String()
+		client := &http.Client{
+			Timeout:   5 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}},
+		}
+		resp, err := client.Get("https://" + config.HTTPAddr + "/health")
+		if err != nil {
+			t.Fatalf("health in run %d: %v", run, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("health in run %d = %d, want 200", run, resp.StatusCode)
+		}
+		client.CloseIdleConnections()
+		stopWithin(t, server)
 	}
 }
