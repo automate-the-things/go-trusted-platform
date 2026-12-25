@@ -111,6 +111,67 @@ func TestSamplerSnapshotCPUSeedsBaseline(t *testing.T) {
 	}
 }
 
+// TestSamplerSnapshotCPUCounters covers readings that do not simply grow: guest
+// time, which the kernel also counts in user, and counters that step back.
+func TestSamplerSnapshotCPUCounters(t *testing.T) {
+	tests := []struct {
+		name string
+		stat string
+		want float64
+	}{
+		// 600 jiffies elapsed, 300 of them idle and 300 spent in a guest.
+		{"guest time is counted once", "cpu  400 0 100 1000 100 0 0 0 300 0\n", 50},
+		{"guest_nice time is counted once", "cpu  100 300 100 1000 100 0 0 0 0 300\n", 50},
+		// iowait fell by 50 while user grew by 100.
+		{"iowait steps back", "cpu  200 0 100 700 50 0 0 0 0 0\n", 100},
+		{"total steps back", "cpu  50 0 50 700 100 0 0 0 0 0\n", 0},
+		{"idle grows more than the total", "cpu  50 0 100 800 100 0 0 0 0 0\n", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := useProcFiles(t, statIdle, meminfo75)
+			s := NewSampler(t.TempDir())
+			if _, err := s.Snapshot(); err != nil {
+				t.Fatalf("first Snapshot returned error: %v", err)
+			}
+
+			writeProcFile(t, root, "stat", tt.stat)
+			snap, err := s.Snapshot()
+			if err != nil {
+				t.Fatalf("second Snapshot returned error: %v", err)
+			}
+			if snap.CPUPercent != tt.want {
+				t.Errorf("CPUPercent = %f, want %f", snap.CPUPercent, tt.want)
+			}
+		})
+	}
+}
+
+// TestSamplerSnapshotCPUAfterStepBack proves a reading below the last one
+// becomes the baseline of the next.
+func TestSamplerSnapshotCPUAfterStepBack(t *testing.T) {
+	root := useProcFiles(t, statBusy, meminfo75)
+	s := NewSampler(t.TempDir())
+
+	for i, step := range []struct {
+		stat string
+		want float64
+	}{
+		{statBusy, 0},
+		{statIdle, 0},
+		{statBusy, 50},
+	} {
+		writeProcFile(t, root, "stat", step.stat)
+		snap, err := s.Snapshot()
+		if err != nil {
+			t.Fatalf("Snapshot %d returned error: %v", i, err)
+		}
+		if snap.CPUPercent != step.want {
+			t.Errorf("Snapshot %d: CPUPercent = %f, want %f", i, snap.CPUPercent, step.want)
+		}
+	}
+}
+
 func TestSamplerSnapshotMemory(t *testing.T) {
 	useProcFiles(t, statIdle, meminfo75)
 

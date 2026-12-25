@@ -471,6 +471,8 @@ type fixedServices struct {
 	listErr   error
 	statusErr error
 	asked     platformv1.ServiceType
+	// statusCalls counts the GetServiceStatus calls.
+	statusCalls int
 }
 
 func (f *fixedServices) ListServices(context.Context, *platformv1.ListServicesRequest) (*platformv1.ListServicesResponse, error) {
@@ -481,6 +483,7 @@ func (f *fixedServices) ListServices(context.Context, *platformv1.ListServicesRe
 }
 
 func (f *fixedServices) GetServiceStatus(_ context.Context, req *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error) {
+	f.statusCalls++
 	f.asked = req.Service
 	if f.statusErr != nil {
 		return nil, f.statusErr
@@ -548,14 +551,18 @@ func TestGetService_MapsManagerResponse(t *testing.T) {
 }
 
 func TestGetService_ManagerErrorIsNotFound(t *testing.T) {
+	mgr := &fixedServices{statusErr: status.Error(codes.NotFound, "service not registered")}
 	pr, root := newMountedRouter(t)
-	pr.SetServicesManager(&fixedServices{statusErr: errStoreBroken{}})
-	rec := serve(root, http.MethodGet, "/api/v1/platform/services/ghost", "", nil)
+	pr.SetServicesManager(mgr)
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services/dns", "", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "ghost") {
+	if !strings.Contains(rec.Body.String(), "dns") {
 		t.Errorf("body %s does not name the service", rec.Body.String())
+	}
+	if mgr.statusCalls != 1 || mgr.asked != platformv1.ServiceType_SERVICE_TYPE_DNS {
+		t.Errorf("manager asked %d times (for %v), want once for SERVICE_TYPE_DNS", mgr.statusCalls, mgr.asked)
 	}
 }
 
@@ -590,8 +597,8 @@ func TestGetService_UnknownNameIsNotFound(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "ghost") {
 		t.Errorf("body %s does not name the service", rec.Body.String())
 	}
-	if mgr.asked != platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
-		t.Errorf("manager asked for %v, want no request", mgr.asked)
+	if mgr.statusCalls != 0 {
+		t.Errorf("manager asked %d times (for %v), want no request", mgr.statusCalls, mgr.asked)
 	}
 }
 

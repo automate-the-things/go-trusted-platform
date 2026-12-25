@@ -264,9 +264,11 @@ func CreateManager(ctx context.Context, logger *logging.Logger, config *platform
 	// 2. Initialize LUKS handler
 	luksConfig := storageluks.DefaultConfig()
 
-	// Convert logging.Logger to google/logger for LUKS
+	// Convert logging.Logger to google/logger for LUKS. The logger is not
+	// closed: Close closes its output, which is the process's stdout, and the
+	// passphrase prompt, the recovery menu and the emergency shell still
+	// write there. It holds nothing else that needs closing.
 	googleLog := googleLogger.Init("luks", false, false, luksLogOutput)
-	defer googleLog.Close()
 
 	luksHandler, err := storageluks.NewCryptsetupHandler(luksConfig, googleLog)
 	if err != nil {

@@ -27,6 +27,7 @@ import (
 	"sync"
 
 	connectip "github.com/quic-go/connect-ip-go"
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/yosida95/uritemplate/v3"
 )
@@ -73,6 +74,33 @@ func (c MASQUEConfig) validate() error {
 		return &ErrInvalidConfig{Field: "masque.port", Reason: "must be 0-65535"}
 	}
 	return validateMASQUERoutes(c.Routes)
+}
+
+// masqueServerTLS is the configuration the listener serves for conf: a clone
+// that resumes no session, so the certificate a session binds to its lease is
+// proved in that connection's own handshake. A per-client configuration
+// replaces it for the handshake, so it gets the same policy and must also
+// require a client certificate, verified against conf's CAs unless it names
+// its own.
+func masqueServerTLS(conf *tls.Config) *tls.Config {
+	served := conf.Clone()
+	served.SessionTicketsDisabled = true
+	if perClient := conf.GetConfigForClient; perClient != nil {
+		served.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			c, err := perClient(hello)
+			if err != nil || c == nil {
+				return nil, err
+			}
+			c = c.Clone()
+			c.SessionTicketsDisabled = true
+			c.ClientAuth = tls.RequireAndVerifyClientCert
+			if c.ClientCAs == nil {
+				c.ClientCAs = conf.ClientCAs
+			}
+			return c, nil
+		}
+	}
+	return served
 }
 
 // PacketDevice is the host-side end of the MASQUE plane: a layer-3 device
@@ -212,7 +240,13 @@ func (p *masquePlane) Start(_ context.Context) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc(p.path, p.handleConnectIP)
 	p.conn = conn
-	p.server = &http3.Server{Handler: mux, EnableDatagrams: true, TLSConfig: p.cfg.TLS}
+	p.server = &http3.Server{
+		Handler:         mux,
+		EnableDatagrams: true,
+		TLSConfig:       masqueServerTLS(p.cfg.TLS),
+		// Without a QUICConfig, http3 allows early data.
+		QUICConfig: &quic.Config{Allow0RTT: false},
+	}
 	p.stop = make(chan struct{})
 	p.started = true
 	p.wg.Add(2)
