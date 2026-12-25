@@ -279,7 +279,7 @@ func (s storeMissApps) Get(ctx context.Context, tenantID, clientID string) (*iam
 		if s.miss != nil {
 			return nil, s.miss
 		}
-		return nil, errors.New("iam.kv.get: not_found")
+		return nil, storeRecordMiss()
 	}
 	return app, nil
 }
@@ -359,7 +359,8 @@ func (c *storeMissAppsClient) App() iamsdk.AppClient { return c.apps }
 func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
 	t.Parallel()
 	for _, miss := range []error{
-		errors.New("iam.kv.get: not_found"),
+		storeRecordMiss(),
+		fmt.Errorf("get app: %w", storeRecordMiss()),
 		status.Error(codes.NotFound, "no such app"),
 		sdkerrors.NewNotFound("iam.app.get", "no such app"),
 		fmt.Errorf("get app: %w", sdkerrors.NewNotFound("iam.app.get", "no such app")),
@@ -368,6 +369,9 @@ func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
 	}
 	// An explicit failure code decides before any text (#3406).
 	for _, other := range []error{
+		// No error text decides: the store's text on an untyped error is
+		// no miss (#3336).
+		errors.New("iam.kv.get: not_found"),
 		fmt.Errorf("get app: %w", errors.New("iam.kv.get: not_found")),
 		errors.New("iam.kv.get: unavailable"),
 		errors.New("rule field not_found"),
