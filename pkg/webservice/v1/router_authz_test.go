@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -1652,15 +1653,17 @@ func TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers(t *testing.T) {
 }
 
 // TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole: a
-// valid session of the system tenant without admin is refused.
+// valid session of the system tenant holding every sdn scope but not the
+// admin role is refused with a valid request, and the backend gets no call.
+// The role is the only thing missing, so the refusal is the admin gate's.
 func TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole(t *testing.T) {
-	router := newGatedTestRouter(t, &testHandlerRegistry{
-		tokenHandler: &sessionAuth{roles: []string{"user"}, tenantID: "system"},
-	})
+	gw := &countingGatewayServer{}
+	router := gatewayScopedSession(t, gw, "user", gatewaySDNScopes...)
 
 	for _, tc := range gatewayLBProbes {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path))
+			assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path))
+			assert.Zero(t, gw.calls.Load(), "a caller without the admin role reached the backend")
 		})
 	}
 }
@@ -1723,15 +1726,23 @@ var gatewayLBProbeRPCs = map[string]string{
 // reach it and answers each with Unimplemented.
 type countingGatewayServer struct {
 	platformv1.UnimplementedGatewayServiceServer
-	calls int
+	calls atomic.Int32
 	// absent names the backend ("lb", "nat64" or "perf") that answers
 	// SERVICE_NOT_CONFIGURED, as the daemon does for a backend this node
 	// lacks.
 	absent string
+	// unreachable answers every call with a plain Unavailable, as the daemon
+	// does while the datapath child behind it is down.
+	unreachable atomic.Bool
 }
 
-func (c *countingGatewayServer) answer(backend string) error {
-	c.calls++
+func (c *countingGatewayServer) answer(ctx context.Context, backend string) error {
+	c.calls.Add(1)
+	// A call whose context has ended never reaches the datapath child, so it
+	// cannot learn that the child lacks the backend.
+	if c.unreachable.Load() || ctx.Err() != nil {
+		return status.Error(codes.Unavailable, backend+" unreachable")
+	}
 	if backend == c.absent {
 		st, err := status.New(codes.Unavailable, backend+" not configured on this node").WithDetails(&errdetails.ErrorInfo{
 			Reason:   response.ReasonServiceNotConfigured,
@@ -1746,58 +1757,58 @@ func (c *countingGatewayServer) answer(backend string) error {
 	return status.Error(codes.Unimplemented, "counted")
 }
 
-func (c *countingGatewayServer) AddVIP(context.Context, *platformv1.AddVIPRequest) (*platformv1.AddVIPResponse, error) {
-	return nil, c.answer("lb")
+func (c *countingGatewayServer) AddVIP(ctx context.Context, _ *platformv1.AddVIPRequest) (*platformv1.AddVIPResponse, error) {
+	return nil, c.answer(ctx, "lb")
 }
 
-func (c *countingGatewayServer) ListVIPs(context.Context, *platformv1.ListVIPsRequest) (*platformv1.ListVIPsResponse, error) {
-	return nil, c.answer("lb")
+func (c *countingGatewayServer) ListVIPs(ctx context.Context, _ *platformv1.ListVIPsRequest) (*platformv1.ListVIPsResponse, error) {
+	return nil, c.answer(ctx, "lb")
 }
 
-func (c *countingGatewayServer) GetVIP(context.Context, *platformv1.GetVIPRequest) (*platformv1.GetVIPResponse, error) {
-	return nil, c.answer("lb")
+func (c *countingGatewayServer) GetVIP(ctx context.Context, _ *platformv1.GetVIPRequest) (*platformv1.GetVIPResponse, error) {
+	return nil, c.answer(ctx, "lb")
 }
 
-func (c *countingGatewayServer) RemoveVIP(context.Context, *platformv1.RemoveVIPRequest) (*platformv1.RemoveVIPResponse, error) {
-	return nil, c.answer("lb")
+func (c *countingGatewayServer) RemoveVIP(ctx context.Context, _ *platformv1.RemoveVIPRequest) (*platformv1.RemoveVIPResponse, error) {
+	return nil, c.answer(ctx, "lb")
 }
 
-func (c *countingGatewayServer) SetVIPBackends(context.Context, *platformv1.SetVIPBackendsRequest) (*platformv1.SetVIPBackendsResponse, error) {
-	return nil, c.answer("lb")
+func (c *countingGatewayServer) SetVIPBackends(ctx context.Context, _ *platformv1.SetVIPBackendsRequest) (*platformv1.SetVIPBackendsResponse, error) {
+	return nil, c.answer(ctx, "lb")
 }
 
-func (c *countingGatewayServer) GetLBStatus(context.Context, *platformv1.GetLBStatusRequest) (*platformv1.GetLBStatusResponse, error) {
-	return nil, c.answer("lb")
+func (c *countingGatewayServer) GetLBStatus(ctx context.Context, _ *platformv1.GetLBStatusRequest) (*platformv1.GetLBStatusResponse, error) {
+	return nil, c.answer(ctx, "lb")
 }
 
-func (c *countingGatewayServer) GetNAT64Status(context.Context, *platformv1.GetNAT64StatusRequest) (*platformv1.GetNAT64StatusResponse, error) {
-	return nil, c.answer("nat64")
+func (c *countingGatewayServer) GetNAT64Status(ctx context.Context, _ *platformv1.GetNAT64StatusRequest) (*platformv1.GetNAT64StatusResponse, error) {
+	return nil, c.answer(ctx, "nat64")
 }
 
-func (c *countingGatewayServer) GetPerfDatapath(context.Context, *platformv1.GetPerfDatapathRequest) (*platformv1.GetPerfDatapathResponse, error) {
-	return nil, c.answer("perf")
+func (c *countingGatewayServer) GetPerfDatapath(ctx context.Context, _ *platformv1.GetPerfDatapathRequest) (*platformv1.GetPerfDatapathResponse, error) {
+	return nil, c.answer(ctx, "perf")
 }
 
-func (c *countingGatewayServer) GetPerfConntrack(context.Context, *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
-	return nil, c.answer("perf")
+func (c *countingGatewayServer) GetPerfConntrack(ctx context.Context, _ *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
+	return nil, c.answer(ctx, "perf")
 }
 
 // gatewayScopedAdmin is the real router with a system tenant admin holding
 // scopes; gateway, when set, serves the gateway routes.
 func gatewayScopedAdmin(t *testing.T, gateway platformv1.GatewayServiceServer, scopes ...string) *mux.Router {
-	router := newGatedTestRouter(t, &testHandlerRegistry{
+	return gatewayScopedSession(t, gateway, common.ROLE_ADMIN, scopes...)
+}
+
+// gatewayScopedSession is gatewayScopedAdmin for a system tenant caller
+// holding role instead of admin.
+func gatewayScopedSession(t *testing.T, gateway platformv1.GatewayServiceServer, role string, scopes ...string) *mux.Router {
+	return newGatedTestRouter(t, &testHandlerRegistry{
 		tokenHandler: &scopedSessionAuth{
-			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+			sessionAuth: sessionAuth{roles: []string{role}, tenantID: "system"},
 			scopes:      scopes,
 		},
 		gatewayService: gateway,
 	})
-	// The router asks each backend once at registration whether it is
-	// configured; count only the requests a test sends.
-	if counting, ok := gateway.(*countingGatewayServer); ok {
-		counting.calls = 0
-	}
-	return router
 }
 
 // gatewayProbeBody is a valid VIP, so add and replace reach the backend
@@ -1819,7 +1830,7 @@ func TestGatewayLBRoutes_AdmitTheAdminRoleWithTheRPCScope(t *testing.T) {
 			gw := &countingGatewayServer{}
 
 			assert.Equal(t, http.StatusNotImplemented, serveGatewayProbe(gatewayScopedAdmin(t, gw, scope), tc.method, tc.path))
-			assert.Equal(t, 1, gw.calls, "the admitted request did not reach the backend")
+			assert.EqualValues(t, 1, gw.calls.Load(), "the admitted request did not reach the backend")
 		})
 	}
 }
@@ -1833,7 +1844,7 @@ func TestGatewayLBRoutes_RefuseTheAdminRoleWithoutTheRPCScope(t *testing.T) {
 			gw := &countingGatewayServer{}
 
 			assert.Equal(t, http.StatusForbidden, serveGatewayProbe(gatewayScopedAdmin(t, gw, others...), tc.method, tc.path))
-			assert.Zero(t, gw.calls, "a refused request reached the backend")
+			assert.Zero(t, gw.calls.Load(), "a refused request reached the backend")
 		})
 	}
 }
@@ -1847,7 +1858,7 @@ func TestGatewayLBRoutes_ReadOnlyAdminCannotChangeAVIP(t *testing.T) {
 		}
 		assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path), tc.name)
 	}
-	assert.Zero(t, gw.calls, "an sdn:read token reached a mutation")
+	assert.Zero(t, gw.calls.Load(), "an sdn:read token reached a mutation")
 }
 
 func TestGatewayLBRoutes_WithoutAScopeAuthorizerRefuseEveryRoute(t *testing.T) {
@@ -1857,11 +1868,18 @@ func TestGatewayLBRoutes_WithoutAScopeAuthorizerRefuseEveryRoute(t *testing.T) {
 		tokenHandler:   &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
 		gatewayService: gw,
 	})
-	gw.calls = 0 // the registration probes
 	for _, tc := range gatewayLBProbes {
 		assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path), tc.name)
 	}
-	assert.Zero(t, gw.calls, "a request reached the backend with no scope authorizer")
+	assert.Zero(t, gw.calls.Load(), "a request reached the backend with no scope authorizer")
+
+	caps := getCapabilities(t, router)
+	for _, tc := range gatewayLBProbes {
+		c, found := caps[tc.route]
+		require.Truef(t, found, "%s is missing from the capabilities", tc.route)
+		assert.Falsef(t, c.Enabled, "%s is listed enabled although it refuses every caller", tc.route)
+		assert.Equal(t, "not-configured: platform-token", c.Reason, tc.route)
+	}
 }
 
 // gatewayBackendOf names the backend behind each gatewayLBProbes route.
@@ -1901,6 +1919,27 @@ func TestGatewayLBRoutes_AbsentBackendIsNotConfigured(t *testing.T) {
 				assert.Equal(t, http.StatusServiceUnavailable, code, tc.name)
 			}
 		})
+	}
+}
+
+// TestGatewayLBRoutes_CapabilitiesFollowTheDatapathChild: the datapath child
+// may start after the router is built. While it is unreachable every route
+// stays enabled, for a transient failure is not a missing backend; once it
+// answers that it runs without perf, both perf routes are disabled.
+func TestGatewayLBRoutes_CapabilitiesFollowTheDatapathChild(t *testing.T) {
+	gw := &countingGatewayServer{absent: "perf"}
+	gw.unreachable.Store(true)
+	router := gatewayScopedAdmin(t, gw, gatewaySDNScopes...)
+
+	caps := getCapabilities(t, router)
+	for _, tc := range gatewayLBProbes {
+		assert.Truef(t, caps[tc.route].Enabled, "%s is listed disabled while its child is unreachable (%s)", tc.route, caps[tc.route].Reason)
+	}
+
+	gw.unreachable.Store(false)
+	caps = getCapabilities(t, router)
+	for _, tc := range gatewayLBProbes {
+		assert.Equalf(t, gatewayBackendOf(tc.name) != "perf", caps[tc.route].Enabled, "%s enabled", tc.route)
 	}
 }
 

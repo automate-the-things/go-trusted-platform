@@ -17,7 +17,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -888,59 +890,87 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 	}
 	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
 	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+	admit := func(next http.Handler) http.Handler {
+		return systemTenant(sdnMethodScope(scoped, next))
+	}
 
-	// Each backend's status RPC answers SERVICE_NOT_CONFIGURED before any
-	// backend work when the backend is absent on this node, and the daemon
-	// fixes its backends before the routes are built, so one call with a
-	// cancelled context tells which are absent.
-	probe, cancel := context.WithCancel(context.Background())
-	cancel()
+	// The datapath child behind a backend may start after this process and
+	// without the service, so its status RPC is asked for each capabilities
+	// listing. Only a SERVICE_NOT_CONFIGURED answer disables the routes; a
+	// child that cannot be reached leaves them enabled.
 	routers := []struct {
 		name   string
-		absent bool
+		status func(context.Context) error
 		routes interface {
 			SetSystemTenantGuard(func(http.Handler) http.Handler)
-			SetScopeAuthorizer(middleware.ScopeAuthorizer)
 			RegisterRoutes(*mux.Router)
 		}
 	}{
 		{
 			name:   gatewayLBService,
-			absent: isServiceNotConfigured(errOf(server.GetLBStatus(probe, &platformv1.GetLBStatusRequest{}))),
+			status: func(ctx context.Context) error {
+				return errOf(server.GetLBStatus(ctx, &platformv1.GetLBStatusRequest{}))
+			},
 			routes: restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter),
 		},
 		{
 			name:   gatewayNAT64Service,
-			absent: isServiceNotConfigured(errOf(server.GetNAT64Status(probe, &platformv1.GetNAT64StatusRequest{}))),
+			status: func(ctx context.Context) error {
+				return errOf(server.GetNAT64Status(ctx, &platformv1.GetNAT64StatusRequest{}))
+			},
 			routes: restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter),
 		},
 		{
 			name:   gatewayPerfService,
-			absent: isServiceNotConfigured(errOf(server.GetPerfDatapath(probe, &platformv1.GetPerfDatapathRequest{}))),
+			status: func(ctx context.Context) error {
+				return errOf(server.GetPerfDatapath(ctx, &platformv1.GetPerfDatapathRequest{}))
+			},
 			routes: restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter),
 		},
 	}
 	for _, r := range routers {
-		r.routes.SetSystemTenantGuard(systemTenant)
-		if hasScopes {
-			r.routes.SetScopeAuthorizer(scoped)
-		}
+		r.routes.SetSystemTenantGuard(admit)
 		group := v1Router.gated(common.ROLE_ADMIN)
 		routes := recordNewRoutes(group, func() { r.routes.RegisterRoutes(group) })
 		if v1Router.serviceRegistry == nil {
 			continue
 		}
-		// An absent backend is the more lasting cause, so it names the
-		// reason when the scope authorizer is missing too.
-		for route := range routes {
-			switch {
-			case r.absent:
-				v1Router.serviceRegistry.recordUnavailable(r.name, route)
-			case !hasScopes:
-				v1Router.serviceRegistry.recordUnavailable("platform-token", route)
-			}
+		mounted := slices.Collect(maps.Keys(routes))
+		if !hasScopes {
+			v1Router.serviceRegistry.recordUnavailable("platform-token", mounted...)
 		}
+		v1Router.serviceRegistry.recordBackendCheck(r.name, func(ctx context.Context) bool {
+			return isServiceNotConfigured(r.status(ctx))
+		}, mounted...)
 	}
+}
+
+// sdnMethodScope admits to next a caller holding the sdn scope of the
+// request's method, as the gateway RPC behind each load balancer, NAT64 and
+// perf route needs on gRPC: sdn:read to read, sdn:write to add or replace,
+// sdn:delete to remove. With no authorizer (the legacy JWT handler, whose
+// role-only session carries no scopes), and for any other method, it fails
+// closed with 403.
+func sdnMethodScope(authorizer middleware.ScopeAuthorizer, next http.Handler) http.Handler {
+	forbidden := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+	})
+	if authorizer == nil {
+		return forbidden
+	}
+	byMethod := map[string]http.Handler{
+		http.MethodGet:    authorizer.RequireScope("sdn:read")(next),
+		http.MethodPost:   authorizer.RequireScope("sdn:write")(next),
+		http.MethodPut:    authorizer.RequireScope("sdn:write")(next),
+		http.MethodDelete: authorizer.RequireScope("sdn:delete")(next),
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if h, ok := byMethod[req.Method]; ok {
+			h.ServeHTTP(w, req)
+			return
+		}
+		forbidden.ServeHTTP(w, req)
+	})
 }
 
 // The gateway backends the capabilities listing names when one is absent
