@@ -15,6 +15,7 @@ package dns
 
 import (
 	"errors"
+	"net"
 	"os"
 	"testing"
 
@@ -87,6 +88,9 @@ func TestSetupMacros(t *testing.T) {
 			},
 		},
 	}
+	previousLookup := preferredIPv4
+	t.Cleanup(func() { preferredIPv4 = previousLookup })
+	preferredIPv4 = func() net.IP { return net.IPv4(192, 0, 2, 10) }
 
 	assert.NoError(t, setupMacros())
 
@@ -97,7 +101,18 @@ func TestSetupMacros(t *testing.T) {
 	assert.Equal(t, "example.com.", macros["PUBLIC_DOMAIN"])
 	assert.Equal(t, "internal.local.", macros["PRIVATE_DOMAIN"])
 	assert.NotEmpty(t, macros["HOSTNAME"])
-	assert.NotEmpty(t, macros["PREFERRED_IP"])
+	assert.Equal(t, "192.0.2.10", macros["PREFERRED_IP"])
+}
+
+func TestSetupMacros_NoPreferredAddress(t *testing.T) {
+	previousConfig, previousLookup := Configuration, preferredIPv4
+	t.Cleanup(func() { Configuration, preferredIPv4 = previousConfig, previousLookup })
+	Configuration = &Config{}
+	preferredIPv4 = func() net.IP { return nil }
+
+	assert.NoError(t, setupMacros())
+
+	assert.Empty(t, ExpandVar("${PREFERRED_IP}"))
 }
 
 func TestSetupMacros_HostnamePanic(t *testing.T) {
