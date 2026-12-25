@@ -83,7 +83,7 @@ func deviceRESTServer(t *testing.T, tokens restapi.TokenAuthorizer, lifecycle pl
 	s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
 	guard := restapi.NewScopeGuard(tokens, nil, nil)
 	require.NoError(t, s.SetDeviceRouterHandlers(logging.DefaultLogger(), routeTableDeviceService{}, profiles,
-		routeTableDeviceTemplates{}, lifecycle, guard, testOperatingTenant))
+		routeTableDeviceTemplates{}, lifecycle, guard, testOperatingTenant, nil))
 	return s
 }
 
@@ -102,7 +102,7 @@ func TestSetDeviceRouterHandlers_RefusesAMissingDependency(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
 			err := s.SetDeviceRouterHandlers(tc.logger, routeTableDeviceService{}, deviceRESTProfiles{},
-				routeTableDeviceTemplates{}, &recordingLifecycleServer{}, tc.guard, testOperatingTenant)
+				routeTableDeviceTemplates{}, &recordingLifecycleServer{}, tc.guard, testOperatingTenant, nil)
 			var unavailable ErrDeviceRESTUnavailable
 			require.ErrorAs(t, err, &unavailable)
 			assert.Equal(t, tc.reason, unavailable.Reason)
@@ -118,7 +118,7 @@ func TestSetDeviceRouterHandlers_MountsNothingWithoutServices(t *testing.T) {
 	s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
 	guard := restapi.NewScopeGuard(deviceRESTCallers, nil, nil)
 	require.NoError(t, s.SetDeviceRouterHandlers(logging.DefaultLogger(), routeTableDeviceService{}, deviceRESTProfiles{},
-		nil, &recordingLifecycleServer{}, guard, testOperatingTenant))
+		nil, &recordingLifecycleServer{}, guard, testOperatingTenant, nil))
 	assert.Empty(t, restRouteTemplates(t, s, "/api/v1/"))
 }
 

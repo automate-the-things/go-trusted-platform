@@ -15,7 +15,6 @@ package grpc
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -526,76 +525,6 @@ func TestOIDCUnaryInterceptor_ScopeEnforced_Denies(t *testing.T) {
 	}
 	if called {
 		t.Error("handler must not run when scope is denied")
-	}
-}
-
-// createProfileFromTemplateMethod writes a profile and reads the template it
-// comes from.
-const createProfileFromTemplateMethod = "/platform.v1.DeviceService/CreateProfileFromTemplate"
-
-// scopeListChecker is an AuthorizationChecker that grants the listed scopes.
-type scopeListChecker []string
-
-func (s scopeListChecker) CheckPermission(_ context.Context, _, resource, action string) (bool, error) {
-	return slices.Contains(s, resource+":"+action), nil
-}
-
-// TestOIDCInterceptors_CreateProfileFromTemplateNeedsReadToo verifies the call
-// is refused before the handler unless the caller may both read and write
-// devices, for tokens with scope claims and for tokens a checker decides, on
-// the unary and the stream interceptor.
-func TestOIDCInterceptors_CreateProfileFromTemplateNeedsReadToo(t *testing.T) {
-	if got := AdditionalScopesForMethod(createProfileFromTemplateMethod); !slices.Equal(got, []string{"device:read"}) {
-		t.Errorf("additional scopes = %v, want [device:read]", got)
-	}
-	tests := map[string]struct {
-		scopes []string
-		want   codes.Code
-	}{
-		"write only":     {[]string{"device:write"}, codes.PermissionDenied},
-		"read only":      {[]string{"device:read"}, codes.PermissionDenied},
-		"read and write": {[]string{"device:read", "device:write"}, codes.OK},
-	}
-	for name, tt := range tests {
-		callers := map[string][]OIDCInterceptorOption{
-			"claims": {WithTokenValidator(&claimsValidatorStub{authCtx: &platformtoken.AuthorizedContext{
-				Subject: "u", Scopes: tt.scopes,
-			}})},
-			"checker": {WithTokenValidator(&mockTokenValidator{valid: true}),
-				WithAuthorizationChecker(scopeListChecker(tt.scopes))},
-		}
-		for caller, opts := range callers {
-			t.Run(name+"/"+caller+"/unary", func(t *testing.T) {
-				called := false
-				_, err := OIDCUnaryInterceptor(opts...)(bearerCtx("tok"), nil,
-					&grpc.UnaryServerInfo{FullMethod: createProfileFromTemplateMethod},
-					func(context.Context, interface{}) (interface{}, error) {
-						called = true
-						return "ok", nil
-					})
-				if status.Code(err) != tt.want {
-					t.Errorf("code = %v, want %v (err %v)", status.Code(err), tt.want, err)
-				}
-				if called != (tt.want == codes.OK) {
-					t.Errorf("handler ran = %v", called)
-				}
-			})
-			t.Run(name+"/"+caller+"/stream", func(t *testing.T) {
-				called := false
-				err := OIDCStreamInterceptor(opts...)(nil, &streamStub{ctx: bearerCtx("tok")},
-					&grpc.StreamServerInfo{FullMethod: createProfileFromTemplateMethod},
-					func(interface{}, grpc.ServerStream) error {
-						called = true
-						return nil
-					})
-				if status.Code(err) != tt.want {
-					t.Errorf("code = %v, want %v (err %v)", status.Code(err), tt.want, err)
-				}
-				if called != (tt.want == codes.OK) {
-					t.Errorf("handler ran = %v", called)
-				}
-			})
-		}
 	}
 }
 

@@ -75,9 +75,7 @@ func newDeviceSDKServer(t *testing.T) *deviceSDKServer {
 	deviceRouter, err := NewDeviceRouter(&MockMTLSMiddleware{}, nil,
 		wsdevice.NewCRUDHandler(logger, writer, devices, profiles),
 		wsdevice.NewTemplateHandler(logger, writer, templates, profiles, nil,
-			wsdevice.WithTemplateCaller(func(context.Context) device.TemplateCaller {
-				return device.TemplateCaller{Unrestricted: true}
-			})), nil, nil)
+			wsdevice.WithTemplateCaller(func(context.Context, string) error { return nil })), nil, nil)
 	require.NoError(t, err)
 	deviceRouter.RegisterRoutes(v1)
 	restdevice.NewDeviceRouter(logger, writer, templates, profiles).RegisterRoutes(v1)

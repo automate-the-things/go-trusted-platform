@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"net/http"
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
@@ -61,8 +60,9 @@ func (a restScopeAuthorizer) RequireScope(scope string) func(next http.Handler) 
 // router has no handlers, so nothing is mounted. Register it before
 // SetDeviceHandlers: the first matching route wins. systemTenantID is the
 // operating tenant, the only one whose callers may create profiles from any
-// tenant's templates.
-func (s *RESTServer) SetDeviceRouterHandlers(logger *logging.Logger, deviceSvc device.DeviceService, profileSvc device.DeviceProfileService, templateSvc device.DeviceTemplateService, attestSvc platformv1.DeviceServiceServer, guard *restapi.ScopeGuard, systemTenantID string) error {
+// tenant's templates, and pep is the IAM decision point that must also allow
+// it.
+func (s *RESTServer) SetDeviceRouterHandlers(logger *logging.Logger, deviceSvc device.DeviceService, profileSvc device.DeviceProfileService, templateSvc device.DeviceTemplateService, attestSvc platformv1.DeviceServiceServer, guard *restapi.ScopeGuard, systemTenantID string, pep permissionDecider) error {
 	switch {
 	case logger == nil:
 		return ErrDeviceRESTUnavailable{Reason: "no logger"}
@@ -74,9 +74,7 @@ func (s *RESTServer) SetDeviceRouterHandlers(logger *logging.Logger, deviceSvc d
 	respWriter := response.NewResponseWriter(logger, nil)
 	crudHandler := wsdevice.NewCRUDHandler(logger, respWriter, deviceSvc, profileSvc)
 	templateHandler := wsdevice.NewTemplateHandler(logger, respWriter, templateSvc, profileSvc, deviceSvc,
-		wsdevice.WithTemplateCaller(func(ctx context.Context) device.TemplateCaller {
-			return templateCaller(ctx, systemTenantID)
-		}))
+		wsdevice.WithTemplateCaller(templateAuthorizer(pep, systemTenantID)))
 	deviceRouter, err := router.NewDeviceRouter(nil, nil, crudHandler, templateHandler, nil,
 		wsdevice.NewAttestHandler(logger, respWriter, attestSvc))
 	if err != nil {

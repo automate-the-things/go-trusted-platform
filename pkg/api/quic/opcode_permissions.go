@@ -132,25 +132,6 @@ func LookupOperationPermission(opcode byte, payload []byte) (perm OpcodePermissi
 	return perm, false, nil
 }
 
-// additionalSubPermissions are the permissions a category sub-operation
-// requires besides its catalog permission, keyed by category and then
-// sub-opcode. Creating a profile from a template also reads the template, BMC
-// settings included, so writing devices is not enough.
-var additionalSubPermissions = map[byte]map[byte][]OpcodePermission{
-	quicwire.OpProvisioningCategory: {
-		quicwire.DeviceSubProfileFromTemplate: {deviceRead},
-	},
-}
-
-// additionalPermissions returns the permissions a request needs besides the
-// one LookupOperationPermission resolves, or nil when it needs no other.
-func additionalPermissions(opcode byte, payload []byte) []OpcodePermission {
-	if len(payload) == 0 {
-		return nil
-	}
-	return additionalSubPermissions[opcode][payload[0]]
-}
-
 // preAuthOpcodes are the only operations served without credentials. Each
 // value records why the operation cannot require a token.
 var preAuthOpcodes = map[byte]string{

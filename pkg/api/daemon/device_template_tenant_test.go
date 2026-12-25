@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +12,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
@@ -16,6 +21,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
@@ -35,7 +42,55 @@ type templateTenantCase struct {
 	unverified     bool
 	templateTenant string
 	destination    string
-	want           codes.Code
+	// pep is the IAM decision point; nil allows both test tenants.
+	pep  permissionDecider
+	want codes.Code
+}
+
+// templateTestPEP allows device:write in the tenants of allow, to a subject of
+// the operating tenant that names itself.
+type templateTestPEP struct {
+	allow []string
+	err   error
+}
+
+func (p templateTestPEP) Check(_ context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	allowed := req.Subject.ID == "admin-1" && req.Subject.TenantID == testOperatingTenant &&
+		slices.Equal(req.Subject.Roles, []string{"admin"}) &&
+		req.Resource == "device" && req.Action == "write" && slices.Contains(p.allow, req.TenantID)
+	return &sdkiam.CheckResponse{Allowed: allowed}, nil
+}
+
+// allowEveryTenantPEP allows every request.
+type allowEveryTenantPEP struct{}
+
+func (allowEveryTenantPEP) Check(context.Context, *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	return &sdkiam.CheckResponse{Allowed: true}, nil
+}
+
+// templateTestPEPClient is a decision point as the MCP provider takes it.
+type templateTestPEPClient struct {
+	permissionDecider
+	quicbaassdk.IAMPEPClient
+}
+
+func (c templateTestPEPClient) Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	return c.permissionDecider.Check(ctx, req)
+}
+
+func (c templateTenantCase) decider() permissionDecider {
+	if c.pep != nil {
+		return c.pep
+	}
+	return templateTestPEP{allow: []string{templateTestTenant, templateTestOtherTenant}}
+}
+
+// grant is the verified token of the case's caller.
+func (c templateTenantCase) grant() *platformtoken.AuthorizedContext {
+	return &platformtoken.AuthorizedContext{Subject: "admin-1", TenantID: c.callerTenant, Roles: []string{"admin"}}
 }
 
 var templateTenantCases = map[string]templateTenantCase{
@@ -43,6 +98,12 @@ var templateTenantCases = map[string]templateTenantCase{
 	"another tenant's template":     {callerTenant: templateTestTenant, templateTenant: templateTestOtherTenant, want: codes.NotFound},
 	"another tenant as destination": {callerTenant: templateTestTenant, templateTenant: templateTestTenant, destination: templateTestOtherTenant, want: codes.PermissionDenied},
 	"system tenant":                 {callerTenant: testOperatingTenant, templateTenant: templateTestTenant, destination: templateTestOtherTenant, want: codes.OK},
+	"system tenant, no permission":  {callerTenant: testOperatingTenant, templateTenant: templateTestTenant, pep: templateTestPEP{}, want: codes.NotFound},
+	"system tenant, no permission in the destination": {
+		callerTenant: testOperatingTenant, templateTenant: templateTestTenant, destination: templateTestOtherTenant,
+		pep: templateTestPEP{allow: []string{templateTestTenant}}, want: codes.PermissionDenied,
+	},
+	"system tenant, check fails": {callerTenant: testOperatingTenant, templateTenant: templateTestTenant, pep: templateTestPEP{err: errors.New("template not found")}, want: codes.Unavailable},
 	"token without a tenant":        {want: codes.NotFound},
 	"unverified token":              {unverified: true, want: codes.NotFound},
 }
@@ -90,10 +151,10 @@ func TestCreateProfileFromTemplate_CallerTenant_GRPC(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svcs := storeTenantTemplate(t, tt.templateTenant)
 			svc := NewDeviceGRPCService(nil, svcs.profiles, logging.DefaultLogger().Slog(),
-				WithDeviceTemplateService(svcs.templates), WithDeviceSystemTenant(testOperatingTenant))
+				WithDeviceTemplateService(svcs.templates), WithDeviceSystemTenant(testOperatingTenant, tt.decider()))
 			ctx := grpcapi.ContextWithToken(context.Background(), "tok")
 			if !tt.unverified {
-				ctx = grpcapi.ContextWithAuthorizedContext(ctx, &platformtoken.AuthorizedContext{TenantID: tt.callerTenant})
+				ctx = grpcapi.ContextWithAuthorizedContext(ctx, tt.grant())
 			}
 
 			resp, err := svc.CreateProfileFromTemplate(ctx, tt.request())
@@ -113,6 +174,7 @@ func TestCreateProfileFromTemplate_CallerTenant_QUIC(t *testing.T) {
 		codes.OK:               quicwire.StatusOK,
 		codes.NotFound:         quicwire.StatusNotFound,
 		codes.PermissionDenied: quicwire.StatusPermissionDenied,
+		codes.Unavailable:      quicwire.StatusUnavailable,
 	}
 	for name, tt := range templateTenantCases {
 		t.Run(name, func(t *testing.T) {
@@ -120,10 +182,10 @@ func TestCreateProfileFromTemplate_CallerTenant_QUIC(t *testing.T) {
 			handler := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICDeviceService(newMockDeviceService()))
 			handler.SetDeviceProfileService(svcs.profiles)
 			handler.SetDeviceTemplateService(svcs.templates)
-			handler.SetDeviceSystemTenant(testOperatingTenant)
+			handler.SetDeviceSystemTenant(testOperatingTenant, tt.decider())
 			ctx := quic.ContextWithToken(context.Background(), "tok")
 			if !tt.unverified {
-				ctx = quic.ContextWithAuthorizedContext(ctx, &platformtoken.AuthorizedContext{TenantID: tt.callerTenant})
+				ctx = quic.ContextWithAuthorizedContext(ctx, tt.grant())
 			}
 			payload, err := quicwire.EncodePayload(tt.request())
 			require.NoError(t, err)
@@ -149,10 +211,11 @@ func TestCreateProfileFromTemplate_CallerTenant_MCP(t *testing.T) {
 				DeviceTemplateService: svcs.templates,
 				DeviceProfileService:  svcs.profiles,
 				PlatformTenantID:      testOperatingTenant,
+				PEPClient:             templateTestPEPClient{permissionDecider: tt.decider()},
 			})
 			ctx := mcp.ContextWithToken(context.Background(), "tok")
 			if !tt.unverified {
-				ctx = mcp.ContextWithAuthorizedContext(ctx, &platformtoken.AuthorizedContext{TenantID: tt.callerTenant})
+				ctx = mcp.ContextWithAuthorizedContext(ctx, tt.grant())
 			}
 
 			profile, err := provider.DeviceProfileFromTemplate(ctx, templateTestID,
@@ -172,13 +235,58 @@ func TestCreateProfileFromTemplate_CallerTenant_MCP(t *testing.T) {
 // TestTemplateCaller_WebSession verifies the daemon REST routes hold a web
 // caller to the tenant of its token.
 func TestTemplateCaller_WebSession(t *testing.T) {
-	caller := func(tenantID string) context.Context {
-		return webiam.SetAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: tenantID})
+	pep := templateTestPEP{allow: []string{templateTestTenant}}
+	tests := map[string]struct {
+		caller, requested, system string
+		admitted                  bool
+	}{
+		"own tenant":                      {templateTestTenant, templateTestTenant, testOperatingTenant, true},
+		"another tenant":                  {templateTestTenant, templateTestOtherTenant, testOperatingTenant, false},
+		"no tenant":                       {"", "", testOperatingTenant, false},
+		"no tenant, no operating tenant":  {"", "", "", false},
+		"operating tenant":                {testOperatingTenant, templateTestTenant, testOperatingTenant, true},
+		"operating tenant, not permitted": {testOperatingTenant, templateTestOtherTenant, testOperatingTenant, false},
 	}
-	own := templateCaller(caller(templateTestTenant), testOperatingTenant)
-	assert.Equal(t, templateTestTenant, own.TenantID)
-	assert.False(t, own.Unrestricted)
-	assert.False(t, templateCaller(caller(""), testOperatingTenant).Unrestricted)
-	assert.False(t, templateCaller(caller(""), "").Unrestricted)
-	assert.True(t, templateCaller(caller(testOperatingTenant), testOperatingTenant).Unrestricted)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx := webiam.SetAuthorizedContext(context.Background(), templateTenantCase{callerTenant: tt.caller}.grant())
+			err := templateAuthorizer(pep, tt.system)(ctx, tt.requested)
+			if tt.admitted {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, tenant.ErrTenantForbidden{Requested: tt.requested})
+		})
+	}
+}
+
+// TestTemplateAuthorizer_TenantAdminIsNotAskedAbout verifies a decision point
+// that allows every request still admits no tenant's administrator to another
+// tenant: it does not compare the two tenants itself.
+func TestTemplateAuthorizer_TenantAdminIsNotAskedAbout(t *testing.T) {
+	ctx := webiam.SetAuthorizedContext(context.Background(), templateTenantCase{callerTenant: templateTestTenant}.grant())
+	err := templateAuthorizer(allowEveryTenantPEP{}, testOperatingTenant)(ctx, templateTestOtherTenant)
+	assert.ErrorIs(t, err, tenant.ErrTenantForbidden{Requested: templateTestOtherTenant})
+}
+
+// TestTemplateAuthorizer_NoDecisionPoint verifies the operating tenant is
+// refused another tenant when nothing can decide.
+func TestTemplateAuthorizer_NoDecisionPoint(t *testing.T) {
+	ctx := webiam.SetAuthorizedContext(context.Background(), templateTenantCase{callerTenant: testOperatingTenant}.grant())
+	err := templateAuthorizer(nil, testOperatingTenant)(ctx, templateTestTenant)
+	assert.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+}
+
+// TestTemplateAuthorizer_NoIdentity verifies a request without an identity is
+// admitted by its Unix peer credentials only.
+func TestTemplateAuthorizer_NoIdentity(t *testing.T) {
+	authorize := templateAuthorizer(allowEveryTenantPEP{}, testOperatingTenant)
+	assert.Equal(t, codes.PermissionDenied, status.Code(authorize(context.Background(), templateTestTenant)))
+
+	peer := func(uid uint32) context.Context {
+		return peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: uid})
+	}
+	assert.NoError(t, authorize(peer(0), templateTestTenant))
+	assert.Equal(t, codes.PermissionDenied,
+		status.Code(authorize(peer(uint32(os.Geteuid())+1), templateTestTenant)))
 }

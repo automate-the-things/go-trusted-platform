@@ -18,7 +18,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"slices"
 	"testing"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -576,40 +575,6 @@ func TestAuthorizeTool_UnscopedPathDecidedByPEP(t *testing.T) {
 			t.Fatalf("nil PEP: want permission denied, got %v", err)
 		}
 	})
-}
-
-// TestAuthorizeTool_ProfileFromTemplateNeedsReadToo verifies the PEP must allow
-// a token with no scopes both device:write and device:read before it creates a
-// profile from a template.
-func TestAuthorizeTool_ProfileFromTemplateNeedsReadToo(t *testing.T) {
-	tests := map[string]struct {
-		granted []string
-		allowed bool
-	}{
-		"write only":     {[]string{"device:write"}, false},
-		"read only":      {[]string{"device:read"}, false},
-		"read and write": {[]string{"device:read", "device:write"}, true},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			svc := &mockAuthorizationService{
-				checkFunc: func(_ context.Context, _, resource, action string) (bool, error) {
-					return slices.Contains(tt.granted, resource+":"+action), nil
-				},
-			}
-			_, err := pepChecker(svc, &mockAuthManager{}).AuthorizeTool(
-				context.Background(), "profile_create_from_template", "tok")
-			if tt.allowed {
-				if err != nil {
-					t.Errorf("refused: %v", err)
-				}
-				return
-			}
-			if err == nil || err.Type != AuthErrorPermissionDenied {
-				t.Errorf("err = %v, want permission denied", err)
-			}
-		})
-	}
 }
 
 // A token the legacy ValidateToken path accepts carries a user and roles but

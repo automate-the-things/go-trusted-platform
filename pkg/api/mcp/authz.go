@@ -156,17 +156,7 @@ func (c *AuthorizationChecker) AuthorizeTool(ctx context.Context, toolName strin
 	if authErr != nil {
 		return ctx, authErr
 	}
-	additional := toolAdditionalPermissions[toolName]
 	if outcome == authScoped {
-		grant, _ := AuthorizedContextFromContext(authCtx)
-		for _, extra := range additional {
-			if grant == nil || grant.RequireScope(scopeForToolPermission(extra)) != nil {
-				return ctx, &AuthorizationError{
-					Type:    AuthErrorPermissionDenied,
-					Message: "Permission denied: insufficient privileges",
-				}
-			}
-		}
 		return authCtx, nil
 	}
 
@@ -192,38 +182,19 @@ func (c *AuthorizationChecker) AuthorizeTool(ctx context.Context, toolName strin
 	if subject.ID == "" || strings.TrimSpace(subject.TenantID) == "" {
 		return ctx, denied
 	}
-	if !c.pepAllows(ctx, subject, resource, action) {
-		return ctx, denied
-	}
-	for _, extra := range additional {
-		resource, action, ok := permissionResourceAction(quicbaas.Permission(extra))
-		if !ok || !c.pepAllows(ctx, subject, resource, action) {
-			return ctx, denied
-		}
-	}
-	// The handler sees the token and the tenant the PEP decided in, so a
-	// tool bound to a tenant rule can tell a token caller from a peer
-	// certificate and apply the rule to the verified tenant.
-	return ContextWithPEPTenant(ContextWithToken(ctx, token), subject.TenantID), nil
-}
-
-// pepAllows asks the PEP whether subject may do action on resource in its own
-// tenant. A PEP failure is a denial.
-func (c *AuthorizationChecker) pepAllows(ctx context.Context, subject iam.CheckSubject, resource, action string) bool {
 	resp, err := c.pep.Check(ctx, &iam.CheckRequest{
 		Subject:  subject,
 		TenantID: subject.TenantID,
 		Resource: resource,
 		Action:   action,
 	})
-	return err == nil && resp != nil && resp.Allowed
-}
-
-// toolAdditionalPermissions are the permissions a tool requires besides its
-// entry in the tool permission map. Creating a profile from a template also
-// reads the template, BMC settings included, so writing devices is not enough.
-var toolAdditionalPermissions = map[string][]string{
-	"profile_create_from_template": {"device:read"},
+	if err != nil || resp == nil || !resp.Allowed {
+		return ctx, denied
+	}
+	// The handler sees the token and the tenant the PEP decided in, so a
+	// tool bound to a tenant rule can tell a token caller from a peer
+	// certificate and apply the rule to the verified tenant.
+	return ContextWithPEPTenant(ContextWithToken(ctx, token), subject.TenantID), nil
 }
 
 // pepSubjectFromClaims builds the PEP subject from a token's claims.

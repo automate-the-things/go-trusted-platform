@@ -18,6 +18,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
@@ -182,6 +183,10 @@ type ProfileService struct {
 	// before the save, which only one caller cluster-wide can win. Nil
 	// when the store has no guarded create; PinFirstUseEK then refuses.
 	firstUse quicbaas.GuardedCreator
+
+	// saveMu makes Save's owner check and its write one step within this
+	// process; the owner claim (claimOwner) does so across processes.
+	saveMu sync.Mutex
 }
 
 // NewProfileService creates a new profile service using the provided Datastore.
@@ -206,14 +211,94 @@ func (s *ProfileService) DAO() dao.DeviceProfileDAO {
 	return s.profileDAO
 }
 
-// Save persists a device profile.
+// Save persists a device profile. Saving over a stored profile replaces it
+// only within its tenant: an ID another tenant's profile holds is refused with
+// ErrProfileIDTaken. Update is the way to move a profile between tenants.
 func (s *ProfileService) Save(ctx context.Context, profile *entities.DeviceProfile) error {
 
 	if profile.ID == 0 {
 		return ErrInvalidProfileID{}
 	}
 
-	return s.saveValidated(ctx, profile, "failed to save profile")
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
+	claimed, err := s.claimOwner(ctx, profile)
+	if err != nil {
+		return err
+	}
+	if err := s.saveValidated(ctx, profile, "failed to save profile"); err != nil {
+		if claimed {
+			// Nothing was stored under the ID, so the claim goes too, even
+			// when ctx ended the save.
+			if rerr := s.firstUse.ReleaseGuarded(context.WithoutCancel(ctx), profileOwnerKey(profile.ID)); rerr != nil {
+				return errors.Join(err, &WrappedError{Msg: "failed to release the profile ID claim", Err: rerr})
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+// ErrProfileIDTaken refuses a save under an ID that another tenant's profile
+// holds, or that another writer is creating at the same time.
+type ErrProfileIDTaken struct {
+	ID uint64
+}
+
+func (e ErrProfileIDTaken) Error() string {
+	return "profile ID " + strconv.FormatUint(e.ID, 10) + " already exists"
+}
+
+// profileOwnerKey is the guarded key the first save of a profile ID creates.
+func profileOwnerKey(profileID uint64) string {
+	return "device/profile-owner/" + strconv.FormatUint(profileID, 10)
+}
+
+// claimOwner refuses a save that would replace another tenant's profile. A
+// stored profile decides by its tenant. With none stored, the guarded create
+// of the ID's owner key lets one writer in the cluster create it; the loser
+// decides by the profile the winner stored. It reports whether this call
+// created the key. A store without the guarded create has only saveMu.
+func (s *ProfileService) claimOwner(ctx context.Context, profile *entities.DeviceProfile) (bool, error) {
+	stored, err := s.ownedByTenant(ctx, profile)
+	if err != nil || stored || s.firstUse == nil {
+		return false, err
+	}
+	created, err := s.firstUse.PutIfAbsent(ctx, profileOwnerKey(profile.ID), []byte("claimed"))
+	if err != nil {
+		return false, &WrappedError{Msg: "failed to save profile: the profile ID could not be claimed", Err: err}
+	}
+	if created {
+		return true, nil
+	}
+	stored, err = s.ownedByTenant(ctx, profile)
+	if err != nil {
+		return false, err
+	}
+	if !stored {
+		return false, ErrProfileIDTaken{ID: profile.ID}
+	}
+	return false, nil
+}
+
+// ownedByTenant reports whether a profile is stored under profile's ID, and
+// refuses one of another tenant with ErrProfileIDTaken.
+func (s *ProfileService) ownedByTenant(ctx context.Context, profile *entities.DeviceProfile) (bool, error) {
+	existing, err := s.profileDAO.Get(ctx, profile.ID)
+	if err != nil {
+		if IsProfileNotFound(err) {
+			return false, nil
+		}
+		return false, &WrappedError{Msg: "failed to read the owner of the profile ID", Err: err}
+	}
+	if existing == nil {
+		return false, nil
+	}
+	if existing.TenantID != profile.TenantID {
+		return false, ErrProfileIDTaken{ID: profile.ID}
+	}
+	return true, nil
 }
 
 // saveValidated is the seam through which every profile mutation that can
@@ -297,8 +382,13 @@ func (s *ProfileService) Delete(ctx context.Context, profile *entities.DevicePro
 		return &WrappedError{Msg: "failed to delete profile", Err: err}
 	}
 
-	// A deleted profile leaves no first-use claim behind for a profile
-	// created again under its ID.
+	// A deleted profile leaves no claim behind, on its ID or on its first
+	// use, for a profile created again under its ID.
+	if s.firstUse != nil {
+		if err := s.firstUse.ReleaseGuarded(ctx, profileOwnerKey(profile.ID)); err != nil {
+			return &WrappedError{Msg: "failed to release the profile ID claim", Err: err}
+		}
+	}
 	return s.releaseFirstUseClaim(ctx, profile.ID)
 }
 
@@ -378,12 +468,30 @@ func (s *ProfileService) Update(ctx context.Context, profile *entities.DevicePro
 	}
 	if profile.BMC == nil {
 		profile.BMC = existing.BMC
+	} else {
+		profile.BMC = keepBMCPassword(profile.BMC, existing.BMC)
 	}
 	if profile.WorkloadPCR == 0 {
 		profile.WorkloadPCR = existing.WorkloadPCR
 	}
 
 	return s.saveValidated(ctx, profile, "failed to update profile")
+}
+
+// keepBMCPassword fills an omitted password from the stored settings: replies
+// leave the password out, so a profile edited from one comes back without it.
+// It is kept only for the same account on the same controller, so an update
+// cannot send the stored password to another address.
+func keepBMCPassword(updated, stored *entities.BMCConfig) *entities.BMCConfig {
+	if stored == nil || updated.Password != "" {
+		return updated
+	}
+	kept := *updated
+	kept.Password = stored.Password
+	if kept != *stored {
+		return updated
+	}
+	return &kept
 }
 
 // Count returns the total number of device profiles.

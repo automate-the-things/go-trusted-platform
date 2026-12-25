@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
@@ -22,6 +24,20 @@ import (
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
+
+// sessionTestPEP allows device:write in the tenant allow.
+type sessionTestPEP struct {
+	allow string
+	err   error
+}
+
+func (p sessionTestPEP) Check(_ context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return &iamsdk.CheckResponse{Allowed: req.Subject.ID == "user-1" && req.TenantID == p.allow &&
+		req.Resource == "device" && req.Action == "write"}, nil
+}
 
 // TestTemplateHandler_CreateProfileFromTemplate_CallerTenant verifies the REST
 // answers to a caller of another tenant, and that no reply holds the BMC
@@ -37,17 +53,21 @@ func TestTemplateHandler_CreateProfileFromTemplate_CallerTenant(t *testing.T) {
 	tests := map[string]struct {
 		caller         string
 		templateTenant string
+		pep            permissionDecider
 		want           int
 	}{
-		"own template":              {own, own, http.StatusCreated},
-		"another tenant's template": {own, other, http.StatusNotFound},
-		"system tenant":             {system, own, http.StatusCreated},
-		"token without a tenant":    {"", "", http.StatusNotFound},
+		"own template":                    {own, own, nil, http.StatusCreated},
+		"another tenant's template":       {own, other, sessionTestPEP{allow: other}, http.StatusNotFound},
+		"system tenant":                   {system, own, sessionTestPEP{allow: own}, http.StatusCreated},
+		"system tenant, no permission":    {system, own, sessionTestPEP{allow: other}, http.StatusNotFound},
+		"system tenant, check fails":      {system, own, sessionTestPEP{err: errors.New("user not found")}, http.StatusServiceUnavailable},
+		"system tenant, nothing to check": {system, own, nil, http.StatusServiceUnavailable},
+		"token without a tenant":          {"", "", sessionTestPEP{}, http.StatusNotFound},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			h, templates, profiles := newServiceTemplateHandler(t)
-			WithTemplateCaller(SessionTemplateCaller(system))(h)
+			WithTemplateCaller(SessionTemplateCaller(system, tt.pep))(h)
 			ctx := context.Background()
 			require.NoError(t, templates.Save(ctx, &entities.DeviceTemplate{
 				ID: 7301, TenantID: tt.templateTenant, Name: "bare-metal", Role: entities.DeviceRoleWorker,
@@ -60,7 +80,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_CallerTenant(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/t/7301/create-profile",
 				strings.NewReader(`{"overrides":{"name":"node-01"}}`))
 			req = req.WithContext(webiam.SetAuthorizedContext(req.Context(),
-				&platformtoken.AuthorizedContext{TenantID: tt.caller}))
+				&platformtoken.AuthorizedContext{Subject: "user-1", TenantID: tt.caller}))
 			router := mux.NewRouter()
 			router.HandleFunc("/t/{id}/create-profile", h.CreateProfileFromTemplate)
 			rec := httptest.NewRecorder()
@@ -94,9 +114,9 @@ func TestTemplateHandler_CreateProfileFromTemplate_CallerTenant(t *testing.T) {
 // that carries no token and no session, and a handler with no resolver, use no
 // template and store nothing.
 func TestTemplateHandler_CreateProfileFromTemplate_NoCaller(t *testing.T) {
-	resolvers := map[string]func(context.Context) device.TemplateCaller{
-		"no token or session":                   SessionTemplateCaller("tenant-system"),
-		"no token, session or operating tenant": SessionTemplateCaller(""),
+	resolvers := map[string]device.TenantAuthorizer{
+		"no token or session":                   SessionTemplateCaller("tenant-system", sessionTestPEP{allow: "tenant-a"}),
+		"no token, session or operating tenant": SessionTemplateCaller("", nil),
 		"no resolver":                           nil,
 	}
 	for name, resolver := range resolvers {

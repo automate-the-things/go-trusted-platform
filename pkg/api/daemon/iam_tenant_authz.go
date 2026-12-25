@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
@@ -105,15 +107,86 @@ func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown boo
 	return "", false, false
 }
 
-// templateCaller classifies the caller for device.CreateProfileFromTemplate.
-// A token whose tenant was not verified is bound to no tenant's templates, not
-// taken for a local caller.
-func templateCaller(ctx context.Context, systemTenantID string) device.TemplateCaller {
-	if tenantID, isToken, _ := tokenCaller(ctx); isToken {
-		return device.NewTemplateCaller(tenantID, true, systemTenantID)
+// templateAuthorizer decides which tenants a caller of
+// device.CreateProfileFromTemplate may act in. A caller always may act in its
+// own. Any other tenant needs both the operating tenant as the caller's and
+// device:write from the IAM decision point, asked with that tenant as the
+// destination; no decision point or a failed check refuses. A token whose
+// tenant was not verified may act in none, and a caller without an identity
+// is admitted only by admitUnboundCaller.
+func templateAuthorizer(pep permissionDecider, systemTenantID string) device.TenantAuthorizer {
+	return func(ctx context.Context, tenantID string) error {
+		caller, isToken, known := tokenCaller(ctx)
+		if !isToken {
+			caller, known = callerTenant(ctx)
+			if !known {
+				return admitUnboundCaller(ctx)
+			}
+		}
+		forbidden := tenant.ErrTenantForbidden{Requested: tenantID}
+		if !known || caller == "" {
+			return forbidden
+		}
+		if caller == tenantID {
+			return nil
+		}
+		// The embedded decision point decides from the subject and its roles
+		// and does not compare the two tenants, so its answer alone would let
+		// a tenant's administrator into every tenant.
+		if !tenant.IsSystemTenant(systemTenantID, caller) {
+			return forbidden
+		}
+		subject := callerCheckSubject(ctx, caller)
+		if subject.ID == "" {
+			return forbidden
+		}
+		if pep == nil {
+			return status.Error(codes.Unavailable, ErrPEPClientNotAvailable{}.Error())
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
+		defer cancel()
+		resp, err := pep.Check(checkCtx, &sdkiam.CheckRequest{
+			Subject:  subject,
+			TenantID: tenantID,
+			Resource: deviceScopeResource,
+			Action:   templateTenantAction,
+		})
+		if err != nil {
+			return status.Error(codes.Unavailable, ErrIAMPermissionCheckFailed{Cause: err}.Error())
+		}
+		if resp == nil || !resp.Allowed {
+			return forbidden
+		}
+		return nil
 	}
-	tenantID, bound := callerTenant(ctx)
-	return device.NewTemplateCaller(tenantID, bound, systemTenantID)
+}
+
+// templateTenantAction is the action on the device resource a caller needs in
+// another tenant to use that tenant's templates or to create profiles there.
+const templateTenantAction = "write"
+
+// callerCheckSubject returns the verified caller as the subject of an IAM
+// check, in the order callerPrincipal reads the credentials.
+func callerCheckSubject(ctx context.Context, tenantID string) sdkiam.CheckSubject {
+	subject := sdkiam.CheckSubject{ID: callerSubject(ctx), TenantID: tenantID}
+	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		subject.Roles = authCtx.Roles
+	} else if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		subject.Roles = authCtx.Roles
+	} else if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		subject.Roles = authCtx.Roles
+	} else if identity := IdentityFromContext(ctx); identity != nil {
+		// A certificate names no roles; the decision point reads the user's.
+		if names := callerEmails(ctx); subject.ID == "" && len(names) > 0 {
+			subject.ID = names[0]
+		}
+	} else if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		subject.Roles = authCtx.Roles
+	} else if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+		subject.Roles = session.Roles()
+		subject.Groups = session.Groups()
+	}
+	return subject
 }
 
 // admitUnboundCaller decides a caller with no tenant-bound identity. It is

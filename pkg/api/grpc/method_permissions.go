@@ -13,10 +13,7 @@
 
 package grpc
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 // =============================================================================
 // gRPC Method -> Scope Permission Catalog
@@ -103,19 +100,6 @@ var preAuthMethods = map[string]struct{}{
 // method as pre-auth. The lookup is constant time.
 func ScopeForMethod(fullMethod string) string {
 	return grpcMethodPermissions[fullMethod]
-}
-
-// grpcAdditionalScopes names the scopes a method requires besides the one in
-// grpcMethodPermissions. Creating a profile from a template also reads the
-// template, BMC settings included, so writing devices is not enough.
-var grpcAdditionalScopes = map[string][]string{
-	"/platform.v1.DeviceService/CreateProfileFromTemplate": {"device:read"},
-}
-
-// AdditionalScopesForMethod returns the scopes a gRPC method requires besides
-// ScopeForMethod, or nil when it requires no other.
-func AdditionalScopesForMethod(fullMethod string) []string {
-	return slices.Clone(grpcAdditionalScopes[fullMethod])
 }
 
 // splitScope splits a "resource:action" scope at its first colon. ok is false
