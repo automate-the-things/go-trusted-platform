@@ -17,6 +17,7 @@ package rest
 import (
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"log/slog"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/gorilla/mux"
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 )
 
@@ -91,6 +93,19 @@ func (e ErrInvalidCSRPEM) Error() string { return "invalid csr_pem: " + e.Reason
 type ErrCertIssueFailed struct{ Reason string }
 
 func (e ErrCertIssueFailed) Error() string { return "certificate issuance failed: " + e.Reason }
+
+// ErrCSRSubjectInvalid is returned when the certificate request does not
+// name exactly the path user: one common name equal to the user id and no
+// subject alternative name.
+type ErrCSRSubjectInvalid struct{ Reason string }
+
+func (e ErrCSRSubjectInvalid) Error() string { return "invalid csr subject: " + e.Reason }
+
+// ErrAuthFactorRoleListing is returned when the caller's tenant roles cannot
+// be listed completely.
+type ErrAuthFactorRoleListing struct{ Reason string }
+
+func (e ErrAuthFactorRoleListing) Error() string { return "role listing failed: " + e.Reason }
 
 // ErrForbiddenUserID is returned when the caller is not authorized to act on
 // the supplied user ID.
@@ -239,6 +254,10 @@ const (
 
 	authFactorPEPTimeout = 5 * time.Second
 
+	// authFactorMaxRolePages bounds the pages of a role listing the
+	// handlers follow; a longer listing is a fault and refuses.
+	authFactorMaxRolePages = 100
+
 	// authFactorSelfRole is go-qrdb's built-in user role: it carries
 	// authfactor:enroll for the caller's own user id only.
 	authFactorSelfRole = "user"
@@ -248,6 +267,25 @@ const (
 // before issuing a certificate; quicbaassdk.IAMPEPClient satisfies it.
 type AuthFactorPEP interface {
 	Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error)
+}
+
+// AuthFactorDirectory is the IAM directory the auth-factor handlers read
+// before issuing a certificate for a user other than the caller: the
+// target user must be a user of the caller's tenant, and the caller's role
+// values are resolved against the tenant's roles. The REST IAM adapter
+// (restiam.QuicBaaSIAMAdapter) satisfies it.
+type AuthFactorDirectory interface {
+	GetUser(ctx context.Context, tenantID, userID string) (*sdkiam.User, error)
+	ListRoles(ctx context.Context, tenantID string, req *sdkiam.ListRolesRequest) (*sdkiam.ListRolesResponse, error)
+}
+
+// authFactorReservedRoleNames are the names of the built-in roles that carry
+// authfactor:enroll; a role that is not a system role but carries one of
+// them grants nothing for another user.
+var authFactorReservedRoleNames = map[string]bool{
+	authFactorSelfRole: true,
+	"admin":            true,
+	"so":               true,
 }
 
 // AuthFactorPrincipal is the authenticated caller of an auth-factor request.
@@ -281,6 +319,7 @@ type AuthFactorHandlers struct {
 	authMu    sync.RWMutex
 	pep       AuthFactorPEP
 	principal AuthFactorPrincipalResolver
+	directory AuthFactorDirectory
 }
 
 // NewAuthFactorHandlers creates an AuthFactorHandlers. ca may be nil when the
@@ -352,6 +391,15 @@ func (h *AuthFactorHandlers) SetPEP(pep AuthFactorPEP) {
 	h.authMu.Lock()
 	defer h.authMu.Unlock()
 	h.pep = pep
+}
+
+// SetDirectory wires the IAM directory that enrolment for another user is
+// checked against (AuthFactorDirectory). Without one, enrolment for any user
+// but the caller is refused. Safe to call while requests are served.
+func (h *AuthFactorHandlers) SetDirectory(dir AuthFactorDirectory) {
+	h.authMu.Lock()
+	defer h.authMu.Unlock()
+	h.directory = dir
 }
 
 // =============================================================================
@@ -494,6 +542,15 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 		h.writeError(w, http.StatusBadRequest, ErrInvalidCSRPEM{Reason: "PEM block not found or not a CERTIFICATE REQUEST"})
 		return
 	}
+	// The certificate names the path user and nothing else: the CA signs
+	// the subject as sent, so a request naming another user is refused here.
+	if err := checkCSRSubject(block.Bytes, userID); err != nil {
+		h.logger.Warn("auth-factor certificate request refused", "user_id", userID, "error", err)
+		h.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	// Sign exactly the request checked above, not what follows it.
+	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: block.Bytes})
 
 	// Sign with EKU=clientAuth profile. The platform CA's "client" profile
 	// sets x509.ExtKeyUsageClientAuth by convention.
@@ -501,7 +558,7 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 		Profile:      "client",
 		ValidityDays: 365,
 	}
-	cert, err := ca.SignCSR(r.Context(), []byte(req.CSRPEM), opts)
+	cert, err := ca.SignCSR(r.Context(), csrPEM, opts)
 	if err != nil {
 		h.logger.Error("CSR signing failed", "user_id", userID, "error", err)
 		h.writeError(w, http.StatusBadRequest, ErrCertIssueFailed{Reason: err.Error()})
@@ -528,14 +585,21 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 // callerAuthorized returns true when the IAM PEP grants the request's
 // authenticated principal action AuthFactorEnrollAction on resource
 // AuthFactorResource for the enrolment of userID's certificate. For the
-// caller's own user id the PEP decides on all its roles; for any other user
-// id it decides on its roles without authFactorSelfRole, so a caller that
-// holds the permission through that role alone is refused (an administrator
-// holds it through admin or so). A request with no principal, no PEP wired,
-// a PEP error or a denial is refused; client-certificate names grant nothing.
+// caller's own user id the PEP decides on all its roles, with no directory
+// lookup. For any other user id:
+//   - the directory must hold userID as a user of the caller's tenant
+//     (targetInCallerTenant);
+//   - the PEP decides on the caller's roles without authFactorSelfRole,
+//     matched by name and by role id against the tenant's roles
+//     (otherUserEnrollRoles), so a caller that holds the permission through
+//     that role alone is refused (an administrator holds it through admin or
+//     so).
+//
+// A request with no principal, no PEP wired, a lookup fault, a PEP error or
+// a denial is refused; client-certificate names grant nothing.
 func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bool {
 	h.authMu.RLock()
-	pep, resolve := h.pep, h.principal
+	pep, resolve, dir := h.pep, h.principal, h.directory
 	h.authMu.RUnlock()
 	if pep == nil || resolve == nil {
 		return false
@@ -544,6 +608,8 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bo
 	if !ok || principal.Subject == "" || userID == "" {
 		return false
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), authFactorPEPTimeout)
+	defer cancel()
 	roles := principal.Roles
 	if userID != principal.Subject {
 		// Another user's factor: the grant must come through a role other
@@ -554,9 +620,13 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bo
 				"user_id", userID, "subject", principal.Subject)
 			return false
 		}
+		if !h.targetInCallerTenant(ctx, dir, principal, userID) {
+			return false
+		}
+		if roles, ok = h.otherUserEnrollRoles(ctx, dir, principal, roles, userID); !ok {
+			return false
+		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), authFactorPEPTimeout)
-	defer cancel()
 	resp, err := pep.Check(ctx, &sdkiam.CheckRequest{
 		Subject: sdkiam.CheckSubject{
 			ID:       principal.Subject,
@@ -572,6 +642,160 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bo
 		return false
 	}
 	return resp != nil && resp.Allowed
+}
+
+// targetInCallerTenant reports whether dir holds userID as a user of the
+// principal's tenant. No directory, a caller with no tenant, a miss, a
+// lookup fault or a user of another tenant is false, logged with the cause.
+func (h *AuthFactorHandlers) targetInCallerTenant(ctx context.Context, dir AuthFactorDirectory, principal AuthFactorPrincipal, userID string) bool {
+	refuse := func(cause string, args ...any) bool {
+		h.logger.Warn("auth-factor enrolment for another user refused: "+cause,
+			append([]any{"user_id", userID, "subject", principal.Subject, "tenant_id", principal.TenantID}, args...)...)
+		return false
+	}
+	if dir == nil {
+		return refuse("no IAM directory is wired")
+	}
+	if principal.TenantID == "" {
+		return refuse("the caller has no tenant")
+	}
+	user, err := dir.GetUser(ctx, principal.TenantID, userID)
+	switch {
+	case err != nil && sdkerrors.IsNotFound(err):
+		return refuse("the user is not in the caller's tenant", "error", err)
+	case err != nil:
+		return refuse("the user lookup failed", "error", err)
+	case user == nil:
+		return refuse("the user lookup returned no user")
+	case user.ID != userID || user.TenantID != principal.TenantID:
+		return refuse("the user lookup returned another user or tenant",
+			"found_user_id", user.ID, "found_tenant_id", user.TenantID)
+	}
+	return true
+}
+
+// otherUserEnrollRoles returns the caller's role values that may grant
+// enrolment for another user: each value is matched to the tenant's roles
+// (system roles included) by id or name and dropped when it matches no role,
+// the system role authFactorSelfRole, or a role that is not a system role
+// but carries a reserved built-in name (authFactorReservedRoleNames). It is
+// false, logged, on a listing fault or when no value is left.
+func (h *AuthFactorHandlers) otherUserEnrollRoles(ctx context.Context, dir AuthFactorDirectory, principal AuthFactorPrincipal, values []string, userID string) ([]string, bool) {
+	known, err := listAllRoles(ctx, dir, principal.TenantID)
+	if err != nil {
+		h.logger.Warn("auth-factor enrolment for another user refused: the role lookup failed",
+			"user_id", userID, "subject", principal.Subject, "tenant_id", principal.TenantID, "error", err)
+		return nil, false
+	}
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if enrollRoleUsable(v, known) {
+			out = append(out, v)
+		}
+	}
+	if len(out) == 0 {
+		h.logger.Warn("auth-factor enrolment for another user refused: no role of the caller resolves to one that may enrol another user",
+			"user_id", userID, "subject", principal.Subject, "tenant_id", principal.TenantID)
+		return nil, false
+	}
+	return out, true
+}
+
+// enrollRoleUsable reports whether role value names, by id or name, at least
+// one of roles and none that is the system role authFactorSelfRole or a
+// non-system role carrying a reserved built-in name.
+func enrollRoleUsable(value string, roles []sdkiam.Role) bool {
+	matched := false
+	for i := range roles {
+		role := &roles[i]
+		if role.ID != value && role.Name != value {
+			continue
+		}
+		matched = true
+		if role.IsSystem && role.Name == authFactorSelfRole {
+			return false
+		}
+		if !role.IsSystem && authFactorReservedRoleNames[role.Name] {
+			return false
+		}
+	}
+	return matched
+}
+
+// listAllRoles lists every role of tenantID, system roles included, following
+// every page. A listing error, a nil page, a repeated page token, a page that
+// says more follow with no token, or more than authFactorMaxRolePages pages
+// is an error.
+func listAllRoles(ctx context.Context, dir AuthFactorDirectory, tenantID string) ([]sdkiam.Role, error) {
+	var all []sdkiam.Role
+	token := ""
+	seen := map[string]bool{}
+	for page := 0; page < authFactorMaxRolePages; page++ {
+		resp, err := dir.ListRoles(ctx, tenantID, &sdkiam.ListRolesRequest{PageToken: token, IncludeSystem: true})
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil {
+			return nil, ErrAuthFactorRoleListing{Reason: "no page returned"}
+		}
+		all = append(all, resp.Roles...)
+		next := resp.Pagination.NextPageToken
+		if next == "" {
+			if resp.Pagination.HasMore {
+				return nil, ErrAuthFactorRoleListing{Reason: "more pages with no next page token"}
+			}
+			return all, nil
+		}
+		if seen[next] {
+			return nil, ErrAuthFactorRoleListing{Reason: "the page token " + next + " repeated"}
+		}
+		seen[next] = true
+		token = next
+	}
+	return nil, ErrAuthFactorRoleListing{Reason: "more than the page limit"}
+}
+
+// oidCommonName and oidSubjectAltName are the X.509 attribute and
+// extension a certificate request is checked for (checkCSRSubject).
+var (
+	oidCommonName     = asn1.ObjectIdentifier{2, 5, 4, 3}
+	oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
+)
+
+// checkCSRSubject parses the DER certificate request der, checks its
+// signature and returns ErrCSRSubjectInvalid unless its subject holds exactly
+// one common name, equal to userID, and it requests no subject alternative
+// name of any kind.
+func checkCSRSubject(der []byte, userID string) error {
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return ErrInvalidCSRPEM{Reason: err.Error()}
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return ErrInvalidCSRPEM{Reason: "signature: " + err.Error()}
+	}
+	var names []string
+	for _, attr := range csr.Subject.Names {
+		if attr.Type.Equal(oidCommonName) {
+			v, _ := attr.Value.(string)
+			names = append(names, v)
+		}
+	}
+	switch {
+	case len(names) != 1:
+		return ErrCSRSubjectInvalid{Reason: "the subject must carry exactly one common name, the user id"}
+	case names[0] != userID:
+		return ErrCSRSubjectInvalid{Reason: "the common name " + names[0] + " is not the user id " + userID}
+	}
+	for _, ext := range csr.Extensions {
+		if ext.Id.Equal(oidSubjectAltName) {
+			return ErrCSRSubjectInvalid{Reason: "a subject alternative name is not allowed"}
+		}
+	}
+	if len(csr.DNSNames)+len(csr.EmailAddresses)+len(csr.IPAddresses)+len(csr.URIs) > 0 {
+		return ErrCSRSubjectInvalid{Reason: "a subject alternative name is not allowed"}
+	}
+	return nil
 }
 
 // withoutRole returns roles with every entry equal to role, and every empty
