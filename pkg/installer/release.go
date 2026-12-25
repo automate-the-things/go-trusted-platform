@@ -102,19 +102,22 @@ func (i *installer) afterFailedInstall(info *DiskInfo, installErr error) bool {
 func (i *installer) releaseDisk(ctx context.Context, info *DiskInfo, ops diskRelease) error {
 	var failures []error
 
-	for _, mount := range chrootMounts {
-		if err := ops.unmount(mount, unix.MNT_DETACH); err == nil {
-			i.logger.Info("[INSTALLER] Unmounted chroot mount", "path", mount)
+	// Before the root mount succeeded, /mnt is not this install's to unmount.
+	if !info.rootNotMounted {
+		for _, mount := range chrootMounts {
+			if err := ops.unmount(mount, unix.MNT_DETACH); err == nil {
+				i.logger.Info("[INSTALLER] Unmounted chroot mount", "path", mount)
+			}
 		}
-	}
-	unix.Sync()
+		unix.Sync()
 
-	for _, mountPoint := range []string{espMountPoint, "/mnt"} {
-		if err := i.unmountOrFail(mountPoint, ops.unmount); err != nil {
-			failures = append(failures, err)
+		for _, mountPoint := range []string{espMountPoint, "/mnt"} {
+			if err := i.unmountOrFail(mountPoint, ops.unmount); err != nil {
+				failures = append(failures, err)
+			}
 		}
+		unix.Sync()
 	}
-	unix.Sync()
 
 	if info.LVMDevice != "" {
 		name := info.LVMVolumeGroup + "-" + info.LVMLogicalVolume
