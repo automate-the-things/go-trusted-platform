@@ -283,3 +283,20 @@ func TestPlatformTenantManager_BadNetworkPlanServesNoTenants(t *testing.T) {
 	cfg := &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{{Zone: "no-such-zone", VLAN: 50}}}}
 	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), newVRFTestSDK(), "system-tenant", cfg))
 }
+
+func TestPlatformTenantManager_NoPlatformTenant(t *testing.T) {
+	// A record kept under no tenant would not be found again, so a network
+	// plan without a platform tenant serves no tenants.
+	planned := &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4}}
+	sdk := newVRFTestSDK()
+	network, err := tenantNetworkIdentity(sdk, "", planned)
+	require.ErrorIs(t, err, errPlatformTenantUnknown)
+	assert.Nil(t, network)
+	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, "", planned))
+
+	// Without a plan there are no records to keep.
+	network, err = tenantNetworkIdentity(sdk, "", nil)
+	require.NoError(t, err)
+	assert.Nil(t, network)
+	assert.NotNil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, "", nil))
+}
