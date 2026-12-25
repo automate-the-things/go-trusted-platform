@@ -97,7 +97,9 @@ go-xkms trust fetcher asks for by default.
 store are both read; either one makes the certificate revoked. When neither
 says so and one of them could not be read, or there is no source to read,
 the request fails (gRPC `Unavailable`, REST 503, QUIC `StatusUnavailable`):
-an unknown status is never answered as `revoked: false`. Without the flag
+an unknown status is never answered as `revoked: false`. An object store that
+refuses the record's name cannot hold the record: the CA's list then decides,
+and without a CA the request fails. Without the flag
 the wire still carries the bool's zero value, which is no verdict; the
 JavaScript SDK leaves `revoked` out in that case.
 

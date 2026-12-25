@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -50,12 +51,13 @@ type RevocationObjects interface {
 	GetObject(ctx context.Context, req *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error)
 }
 
-// IsRevoked reports whether the serial is revoked, by the CA or by the
-// revocation record it stores at "revocations/<serial-decimal>.json": the
-// CA's own answer comes from memory that Revoke does not update. Either
-// source may be nil. One source saying "revoked" decides it; "not revoked"
-// needs every configured source to have answered, and any failed lookup is a
-// *RevocationLookupError.
+// IsRevoked reports whether the serial is revoked, by the CA or by a
+// revocation record at "revocations/<serial-decimal>.json" in the object
+// store. Either source may be nil. One source saying "revoked" decides it;
+// "not revoked" needs every source that can hold the answer to have given
+// it, and any failed lookup is a *RevocationLookupError. A store that refuses
+// the record's name cannot hold the record: the CA's answer then stands
+// alone, and without a CA nothing was established.
 func IsRevoked(ctx context.Context, ca RevocationChecker, objects RevocationObjects, serial *big.Int) (bool, error) {
 	if ca == nil && objects == nil {
 		return false, &RevocationLookupError{Cause: errNoRevocationSource}
@@ -75,7 +77,8 @@ func IsRevoked(ctx context.Context, ca RevocationChecker, objects RevocationObje
 		if err == nil {
 			return true, nil
 		}
-		if !isMissingObject(err) {
+		nameRefused := catalogCode(err) == catalog.ErrCodeKeyInvalid
+		if !isMissingObject(err) && (!nameRefused || ca == nil) {
 			lookupErr = errors.Join(lookupErr, err)
 		}
 	}
@@ -86,13 +89,39 @@ func IsRevoked(ctx context.Context, ca RevocationChecker, objects RevocationObje
 }
 
 // isMissingObject reports whether err says the object does not exist. Remote
-// transports answer an SDK not-found error and the embedded one a database
-// error; the object stores behind them answer only text. A bare "not found"
-// is not enough: a missing host or service is an outage, not a miss.
+// transports answer an SDK not-found error, the embedded one a database error
+// and an object store adapter only text. The object storage service answers
+// "object not found" for every catalog failure, an outage included, so the
+// catalog's own code decides when err carries one. A bare "not found" is not
+// enough: a missing host or service is an outage. Neither is "key not found":
+// a backend says it for a record the catalog lists but the backend has lost.
 func isMissingObject(err error) bool {
-	if baaserrors.IsNotFound(err) || quicbaas.IsDatabaseErrorCode(err, quicbaas.ErrNotFound) {
-		return true
+	if code := catalogCode(err); code != "" {
+		return code == catalog.ErrCodeEntryNotFound
 	}
-	text := strings.ToLower(err.Error())
-	return strings.Contains(text, "object not found") || strings.Contains(text, "key not found")
+	return baaserrors.IsNotFound(err) || quicbaas.IsDatabaseErrorCode(err, quicbaas.ErrNotFound) ||
+		strings.Contains(strings.ToLower(err.Error()), objectNotFound)
+}
+
+// objectNotFound is the object storage service's wording of a failed catalog
+// lookup; the cause follows it.
+const objectNotFound = "object not found"
+
+// catalogCode returns the code of the catalog error in err, or "" when there
+// is none. A remote transport keeps only the text, in which the code is the
+// word between the service's wording and the next colon.
+func catalogCode(err error) catalog.ErrorCode {
+	var catalogErr *catalog.CatalogError
+	if errors.As(err, &catalogErr) {
+		return catalogErr.Code
+	}
+	_, cause, found := strings.Cut(err.Error(), objectNotFound+": ")
+	if !found {
+		return ""
+	}
+	code, _, found := strings.Cut(cause, ":")
+	if !found || strings.Trim(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != "" {
+		return ""
+	}
+	return catalog.ErrorCode(code)
 }
