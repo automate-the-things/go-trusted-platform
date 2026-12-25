@@ -5,16 +5,22 @@ package device
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
 )
@@ -55,6 +61,9 @@ func TestDeviceMultiProtocol(t *testing.T) {
 			})
 			t.Run("ProfileCRUD", func(t *testing.T) {
 				testProfileCRUD(t, ctx, adapter)
+			})
+			t.Run("ProfileDeviceClass", func(t *testing.T) {
+				testProfileDeviceClass(t, ctx, adapter)
 			})
 			t.Run("ProfileLookups", func(t *testing.T) {
 				testProfileLookups(t, ctx, adapter)
@@ -604,6 +613,138 @@ func testProfileCRUD(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 	})
 }
 
+// deviceClassRefusal starts the text every transport answers for a device
+// class outside entities.ValidDeviceClasses. It is asserted instead of the
+// bare field name because a missing route, tool or CLI flag also names what
+// it did not find.
+const deviceClassRefusal = "invalid device class"
+
+// testProfileDeviceClass drives the MCU device class through the profile
+// verbs of this transport. Every write is read back, so the class is asserted
+// as the server stored it and not as the write's answer echoed it.
+func testProfileDeviceClass(t *testing.T, ctx context.Context, adapter DeviceCommands) {
+	tenantID := DefaultTenantID()
+	testID := uuid.New().String()[:8]
+
+	created, err := adapter.CreateProfile(ctx, CreateProfileOptions{
+		TenantID:    tenantID,
+		Name:        GenerateTestProfileName(testID + "-class"),
+		Model:       "test-model-class",
+		Role:        entities.DeviceRoleIoT,
+		DeviceClass: entities.DeviceClassESP32C6,
+	})
+	if err != nil {
+		surface.RequireImplemented(t, err)
+		t.Fatalf("CreateProfile failed: %v", err)
+	}
+	if created.Profile == nil {
+		t.Fatal("CreateProfile returned nil profile")
+	}
+	if created.Profile.DeviceClass != entities.DeviceClassESP32C6 {
+		t.Errorf("CreateProfile answered device class %q, want %q", created.Profile.DeviceClass, entities.DeviceClassESP32C6)
+	}
+	profileID := fmt.Sprintf("%d", created.Profile.ID)
+
+	requireStored := func(after string, want entities.DeviceClass) {
+		t.Helper()
+		got, err := adapter.GetProfile(ctx, GetProfileOptions{TenantID: tenantID, ProfileID: profileID})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("GetProfile after %s failed: %v", after, err)
+		}
+		if got.Profile == nil {
+			t.Fatalf("GetProfile after %s returned nil profile", after)
+		}
+		if got.Profile.DeviceClass != want {
+			t.Fatalf("device class after %s is %q, want %q", after, got.Profile.DeviceClass, want)
+		}
+	}
+	update := func(name string, class entities.DeviceClass) {
+		t.Helper()
+		updated, err := adapter.UpdateProfile(ctx, UpdateProfileOptions{
+			TenantID:    tenantID,
+			ProfileID:   profileID,
+			Name:        name,
+			Model:       "test-model-class",
+			Role:        entities.DeviceRoleIoT,
+			DeviceClass: class,
+		})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("UpdateProfile with device class %q failed: %v", class, err)
+		}
+		if updated.Profile == nil {
+			t.Fatalf("UpdateProfile with device class %q returned nil profile", class)
+		}
+		// The new name shows that the update was applied, so a class that is
+		// kept was kept by an update that ran.
+		if updated.Profile.Name != name {
+			t.Fatalf("UpdateProfile answered name %q, want %q", updated.Profile.Name, name)
+		}
+	}
+
+	requireStored("create", entities.DeviceClassESP32C6)
+
+	update(GenerateTestProfileName(testID+"-class-kept"), "")
+	requireStored("an update that leaves the class out", entities.DeviceClassESP32C6)
+
+	update(GenerateTestProfileName(testID+"-class-replaced"), entities.DeviceClassNRF54L15)
+	requireStored("an update that sets the class", entities.DeviceClassNRF54L15)
+
+	refused, err := adapter.CreateProfile(ctx, CreateProfileOptions{
+		TenantID:    tenantID,
+		Name:        GenerateTestProfileName(testID + "-class-unknown"),
+		Model:       "test-model-class",
+		Role:        entities.DeviceRoleIoT,
+		DeviceClass: "esp32",
+	})
+	if err == nil {
+		t.Fatalf("CreateProfile accepted the unknown device class esp32: %+v", refused.Profile)
+	}
+	surface.RequireImplemented(t, err)
+	if !strings.Contains(err.Error(), deviceClassRefusal) {
+		t.Fatalf("CreateProfile failed without refusing the device class: %v", err)
+	}
+	requireInvalidRequest(t, adapter, err)
+}
+
+// requireInvalidRequest checks that a refusal is the caller's error and not an
+// internal error with the same text. The CLI adapter answers text without a
+// class, so for it the caller's text check stands alone.
+func requireInvalidRequest(t *testing.T, adapter DeviceCommands, err error) {
+	t.Helper()
+	switch adapter.(type) {
+	case *RESTAdapter:
+		var restErr *RESTAdapterError
+		if !errors.As(err, &restErr) {
+			t.Fatalf("%s refusal is a %T, want a *RESTAdapterError: %v", adapter.Name(), err, err)
+		}
+		if restErr.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s refusal has status %d, want %d: %v", adapter.Name(), restErr.StatusCode, http.StatusBadRequest, err)
+		}
+	case *GRPCAdapter, *UnixAdapter:
+		if got := status.Code(err); got != codes.InvalidArgument {
+			t.Fatalf("%s refusal has code %s, want %s: %v", adapter.Name(), got, codes.InvalidArgument, err)
+		}
+	case *QUICAdapter:
+		var quicErr ErrQUICStatus
+		if !errors.As(err, &quicErr) {
+			t.Fatalf("%s refusal is a %T, want an ErrQUICStatus: %v", adapter.Name(), err, err)
+		}
+		if quicErr.Status != quicwire.StatusInvalidArgument {
+			t.Fatalf("%s refusal has status %#x, want %#x: %v", adapter.Name(), quicErr.Status, quicwire.StatusInvalidArgument, err)
+		}
+	case *MCPAdapter:
+		var mcpErr *MCPAdapterError
+		if !errors.As(err, &mcpErr) {
+			t.Fatalf("%s refusal is a %T, want a *MCPAdapterError: %v", adapter.Name(), err, err)
+		}
+		if mcpErr.Code != mcpwire.InvalidParams {
+			t.Fatalf("%s refusal has code %d, want %d: %v", adapter.Name(), mcpErr.Code, mcpwire.InvalidParams, err)
+		}
+	}
+}
+
 // ============================================================================
 // Profile Lookup Tests
 // ============================================================================
@@ -794,12 +935,12 @@ func issueChallengeForAttest(t *testing.T, ctx context.Context, adapter DeviceCo
 // ============================================================================
 // Attestation Tests
 //
-// These assert the NEGATIVE case on purpose. A positive case would need the
-// private attestation key the device enrolled, which the suite does not
-// hold; but "evidence that must be refused" needs no key and is the
-// assertion a stub verifier cannot satisfy. Before #403 the REST and QUIC
-// attest handlers returned true for any input and this suite reported them
-// passing.
+// These assert the NEGATIVE case on purpose: "evidence that must be refused"
+// is the assertion a stub verifier cannot satisfy. Before #403 the REST and
+// QUIC attest handlers returned true for any input and this suite reported
+// them passing. ForgedSignatureIsRefused also checks a genuine signature, by a
+// software key the platform CA certified, so its refusal is known to be for
+// the signature.
 // ============================================================================
 
 // forgedQuoteEvidence is evidence in the shape the verifier consumes whose
@@ -913,36 +1054,47 @@ func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 			ChallengeID: challenge.ChallengeID,
 		})
 
-		// An adapter with no attestation surface says so. That is a
-		// reported gap, not a pass: it must never be mistaken for a
-		// verdict, and it must not be skipped away.
-		var unavailable ErrAttestationTransportUnavailable
-		if errors.As(err, &unavailable) {
-			t.Logf("%s: %v", adapter.Name(), unavailable)
-			return
+		// Every transport must answer with a verdict. The device has no
+		// attestation certificate, which alone makes the verdict negative,
+		// so the reason must name the quote.
+		requireRefusedVerdict(t, adapter, attestResult, err, "quote is not a TPMS_ATTEST")
+	})
+
+	t.Run("ForgedSignatureIsRefused", func(t *testing.T) {
+		// The platform CA certifies the device's attestation key, and the
+		// quote is well formed, so the verdict rests on the signature.
+		enrolled := newAttestationKey(t)
+		deviceID := registerDeviceWithTrustedKey(t, ctx, adapter, tenantID, testID, enrolled)
+
+		attest := func(signer *rsa.PrivateKey) (*AttestDeviceResult, error) {
+			challenge := issueChallengeForAttest(t, ctx, adapter, IssueAttestationChallengeOptions{
+				TenantID: tenantID,
+				DeviceID: deviceID,
+			})
+			return adapter.AttestDevice(ctx, AttestDeviceOptions{
+				TenantID:    tenantID,
+				DeviceID:    deviceID,
+				Evidence:    signedQuoteEvidence(t, signer, challenge.Nonce),
+				ChallengeID: challenge.ChallengeID,
+			})
 		}
 
-		// The platform may refuse to evaluate the request at all (an
-		// unusable device, a missing dependency). That is also acceptable:
-		// what is NOT acceptable is a verdict of verified.
+		// Control: the device's own key signs, and the signature is valid.
+		// The overall verdict is not asserted, because it also needs a
+		// device profile with a PCR baseline.
+		genuine, err := attest(enrolled)
 		if err != nil {
-			t.Logf("%s refused to evaluate forged evidence: %v", adapter.Name(), err)
-			return
+			t.Fatalf("%s AttestDevice with the enrolled key: %v", adapter.Name(), err)
+		}
+		if genuine == nil || !genuine.AKCertificateVerified || !genuine.SignatureValid || !genuine.NonceValid {
+			t.Fatalf("%s must accept the certificate, signature and nonce of the enrolled key, got %+v", adapter.Name(), genuine)
 		}
 
-		if attestResult == nil {
-			t.Fatal("AttestDevice returned neither a verdict nor an error")
-		}
-		if attestResult.Verified {
-			t.Fatalf("%s reported verified=true for a quote that is not a TPM quote: %+v",
-				adapter.Name(), attestResult)
-		}
-		if attestResult.SignatureValid {
-			t.Errorf("%s reported signature_valid=true for a signature over nothing: %+v",
-				adapter.Name(), attestResult)
-		}
-		if attestResult.Message == "" && attestResult.AttestationStatus == "" {
-			t.Error("a refused verdict must say why it was refused")
+		// The same evidence signed by another key fails only the signature.
+		forged, err := attest(newAttestationKey(t))
+		requireRefusedVerdict(t, adapter, forged, err, "quote signature does not verify")
+		if !forged.AKCertificateVerified || !forged.NonceValid {
+			t.Errorf("%s must refuse the signature alone, not the certificate or the nonce: %+v", adapter.Name(), forged)
 		}
 	})
 

@@ -17,9 +17,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -443,6 +445,27 @@ func mergeAttr(dst map[string]any, a slog.Attr, group string) {
 		}
 		dst[key] = inner
 	default:
-		dst[key] = v.Any()
+		val := v.Any()
+		// encoding/json writes most error values as {}, so keep the text.
+		if err, ok := val.(error); ok {
+			val = errorText(err)
+		}
+		dst[key] = val
 	}
+}
+
+// errorText returns the message of err. A panic in its Error method does not
+// reach the caller that logs: as in log/slog, a nil pointer gives "<nil>" and
+// any other value gives the panic.
+func errorText(err error) (text string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && v.IsNil() {
+				text = "<nil>"
+				return
+			}
+			text = fmt.Sprintf("!PANIC: %v", r)
+		}
+	}()
+	return err.Error()
 }

@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	lukssdk "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/luks"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
@@ -166,17 +167,70 @@ func (m *MCPAdapter) callTool(ctx context.Context, name string, args map[string]
 	return mcpwire.DecodeToolOutput(raw, out)
 }
 
+// callStructTool invokes tools/call for a tool that answers a daemon result
+// struct and decodes the output with the SDK's wire decoder. Those structs
+// carry no JSON tags, so their keys are the Go field names and not the
+// snake_case names of the SDK types.
+func callStructTool[T any](ctx context.Context, m *MCPAdapter, name string, args map[string]interface{}, decode func([]byte) (T, error)) (T, error) {
+	var zero T
+	params := map[string]interface{}{"name": name, "arguments": args}
+	var raw json.RawMessage
+	if err := m.rpc(ctx, "tools/call", params, &raw); err != nil {
+		return zero, ErrCallFailed{Protocol: "MCP", Method: name, Err: err}
+	}
+	output, err := mcpwire.ToolOutputJSON(raw)
+	if err != nil {
+		return zero, ErrCallFailed{Protocol: "MCP", Method: name, Err: err}
+	}
+	msg, err := decode(output)
+	if err != nil {
+		return zero, ErrCallFailed{Protocol: "MCP", Method: name, Err: err}
+	}
+	return msg, nil
+}
+
+// protoToSDKKeyType maps the message's keyslot type onto the SDK type.
+var protoToSDKKeyType = map[platformv1.LUKSKeyType]lukssdk.KeyType{
+	platformv1.LUKSKeyType_LUKS_KEY_TYPE_UNSPECIFIED: lukssdk.KeyTypeUnspecified,
+	platformv1.LUKSKeyType_LUKS_KEY_TYPE_PASSPHRASE:  lukssdk.KeyTypePassphrase,
+	platformv1.LUKSKeyType_LUKS_KEY_TYPE_FIDO2:       lukssdk.KeyTypeFIDO2,
+	platformv1.LUKSKeyType_LUKS_KEY_TYPE_TPM:         lukssdk.KeyTypeTPM,
+	platformv1.LUKSKeyType_LUKS_KEY_TYPE_RECOVERY:    lukssdk.KeyTypeRecovery,
+}
+
+// protoToSDKKeyslots converts the message's keyslots to the SDK type.
+func protoToSDKKeyslots(in []*platformv1.LUKSKeyslot) []lukssdk.Keyslot {
+	out := make([]lukssdk.Keyslot, 0, len(in))
+	for _, k := range in {
+		out = append(out, lukssdk.Keyslot{
+			Slot:     k.GetSlot(),
+			Type:     protoToSDKKeyType[k.GetType()],
+			KeySize:  k.GetKeySize(),
+			Priority: k.GetPriority(),
+		})
+	}
+	return out
+}
+
 // Status invokes platform_luks_status.
 func (m *MCPAdapter) Status(ctx context.Context, req *lukssdk.StatusRequest) (*lukssdk.StatusResponse, error) {
 	if req == nil {
 		req = &lukssdk.StatusRequest{}
 	}
 	args := map[string]interface{}{"device": req.Device}
-	resp := &lukssdk.StatusResponse{}
-	if err := m.callTool(ctx, mcpToolStatus, args, resp); err != nil {
-		return nil, ErrCallFailed{Protocol: "MCP", Method: mcpToolStatus, Err: err}
+	msg, err := callStructTool(ctx, m, mcpToolStatus, args, lukssdk.DecodeStatusJSON)
+	if err != nil {
+		return nil, err
 	}
-	return resp, nil
+	return &lukssdk.StatusResponse{
+		Device:      msg.GetDevice(),
+		IsLUKS:      msg.GetIsLuks(),
+		Version:     msg.GetVersion(),
+		UUID:        msg.GetUuid(),
+		Label:       msg.GetLabel(),
+		Cipher:      msg.GetCipher(),
+		ActiveSlots: msg.GetActiveSlots(),
+	}, nil
 }
 
 // ListSlots invokes platform_luks_list_slots.
@@ -185,11 +239,14 @@ func (m *MCPAdapter) ListSlots(ctx context.Context, req *lukssdk.ListSlotsReques
 		req = &lukssdk.ListSlotsRequest{}
 	}
 	args := map[string]interface{}{"device": req.Device}
-	resp := &lukssdk.ListSlotsResponse{}
-	if err := m.callTool(ctx, mcpToolListSlots, args, resp); err != nil {
-		return nil, ErrCallFailed{Protocol: "MCP", Method: mcpToolListSlots, Err: err}
+	msg, err := callStructTool(ctx, m, mcpToolListSlots, args, lukssdk.DecodeListSlotsJSON)
+	if err != nil {
+		return nil, err
 	}
-	return resp, nil
+	return &lukssdk.ListSlotsResponse{
+		Device: msg.GetDevice(),
+		Slots:  protoToSDKKeyslots(msg.GetSlots()),
+	}, nil
 }
 
 // Info invokes platform_luks_info.
@@ -198,11 +255,21 @@ func (m *MCPAdapter) Info(ctx context.Context, req *lukssdk.InfoRequest) (*lukss
 		req = &lukssdk.InfoRequest{}
 	}
 	args := map[string]interface{}{"device": req.Device}
-	resp := &lukssdk.InfoResponse{}
-	if err := m.callTool(ctx, mcpToolInfo, args, resp); err != nil {
-		return nil, ErrCallFailed{Protocol: "MCP", Method: mcpToolInfo, Err: err}
+	msg, err := callStructTool(ctx, m, mcpToolInfo, args, lukssdk.DecodeInfoJSON)
+	if err != nil {
+		return nil, err
 	}
-	return resp, nil
+	return &lukssdk.InfoResponse{
+		Device:       msg.GetDevice(),
+		UUID:         msg.GetUuid(),
+		Label:        msg.GetLabel(),
+		Version:      msg.GetVersion(),
+		Cipher:       msg.GetCipher(),
+		KeySize:      msg.GetKeySize(),
+		SectorSize:   msg.GetSectorSize(),
+		Slots:        protoToSDKKeyslots(msg.GetSlots()),
+		MetadataJSON: msg.GetMetadataJson(),
+	}, nil
 }
 
 // EnrollPassphrase invokes platform_luks_enroll_passphrase.
@@ -215,11 +282,11 @@ func (m *MCPAdapter) EnrollPassphrase(ctx context.Context, req *lukssdk.EnrollPa
 		"existing_passphrase": req.ExistingPassphrase,
 		"new_passphrase":      req.NewPassphrase,
 	}
-	resp := &lukssdk.EnrollPassphraseResponse{}
-	if err := m.callTool(ctx, mcpToolEnrollPassphrase, args, resp); err != nil {
-		return nil, ErrCallFailed{Protocol: "MCP", Method: mcpToolEnrollPassphrase, Err: err}
+	msg, err := callStructTool(ctx, m, mcpToolEnrollPassphrase, args, lukssdk.DecodeEnrollPassphraseJSON)
+	if err != nil {
+		return nil, err
 	}
-	return resp, nil
+	return &lukssdk.EnrollPassphraseResponse{Slot: msg.GetSlot()}, nil
 }
 
 // EnrollFIDO2 invokes platform_luks_enroll_fido2.
@@ -234,11 +301,11 @@ func (m *MCPAdapter) EnrollFIDO2(ctx context.Context, req *lukssdk.EnrollFIDO2Re
 		"require_pin":         req.RequirePIN,
 		"require_uv":          req.RequireUV,
 	}
-	resp := &lukssdk.EnrollFIDO2Response{}
-	if err := m.callTool(ctx, mcpToolEnrollFIDO2, args, resp); err != nil {
-		return nil, ErrCallFailed{Protocol: "MCP", Method: mcpToolEnrollFIDO2, Err: err}
+	msg, err := callStructTool(ctx, m, mcpToolEnrollFIDO2, args, lukssdk.DecodeEnrollFIDO2JSON)
+	if err != nil {
+		return nil, err
 	}
-	return resp, nil
+	return &lukssdk.EnrollFIDO2Response{Slot: msg.GetSlot(), TokenID: msg.GetTokenId()}, nil
 }
 
 // EnrollTPM invokes platform_luks_enroll_tpm.
@@ -256,11 +323,11 @@ func (m *MCPAdapter) EnrollTPM(ctx context.Context, req *lukssdk.EnrollTPMReques
 		"pcrs":                pcrs,
 		"handle":              req.Handle,
 	}
-	resp := &lukssdk.EnrollTPMResponse{}
-	if err := m.callTool(ctx, mcpToolEnrollTPM, args, resp); err != nil {
-		return nil, ErrCallFailed{Protocol: "MCP", Method: mcpToolEnrollTPM, Err: err}
+	msg, err := callStructTool(ctx, m, mcpToolEnrollTPM, args, lukssdk.DecodeEnrollTPMJSON)
+	if err != nil {
+		return nil, err
 	}
-	return resp, nil
+	return &lukssdk.EnrollTPMResponse{Slot: msg.GetSlot(), TokenID: msg.GetTokenId()}, nil
 }
 
 // EnrollRecovery invokes platform_luks_enroll_recovery.
@@ -272,11 +339,11 @@ func (m *MCPAdapter) EnrollRecovery(ctx context.Context, req *lukssdk.EnrollReco
 		"device":              req.Device,
 		"existing_passphrase": req.ExistingPassphrase,
 	}
-	resp := &lukssdk.EnrollRecoveryResponse{}
-	if err := m.callTool(ctx, mcpToolEnrollRecovery, args, resp); err != nil {
-		return nil, ErrCallFailed{Protocol: "MCP", Method: mcpToolEnrollRecovery, Err: err}
+	msg, err := callStructTool(ctx, m, mcpToolEnrollRecovery, args, lukssdk.DecodeEnrollRecoveryJSON)
+	if err != nil {
+		return nil, err
 	}
-	return resp, nil
+	return &lukssdk.EnrollRecoveryResponse{Slot: msg.GetSlot(), RecoveryKey: msg.GetRecoveryKey()}, nil
 }
 
 // RemoveKey invokes platform_luks_remove_key.

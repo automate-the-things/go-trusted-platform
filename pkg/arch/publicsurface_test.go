@@ -944,10 +944,10 @@ func findGuardMarkers(root string, ci ciTestFilter) (map[string][]string, []stri
 
 // ciTestFilter is what `make test` leaves out of the CI unit run, read from
 // the root Makefile the way citiers_test.go reads ci.yml: go test -skip
-// "$(TEST_SKIP)" over `go list ./pkg/... ./cmd/...` with the TEST_EXCLUDE
-// packages dropped, plus the TEST_UNIT_PKGS packages. `make test-race` runs
-// the same set and drops the RACE_EXCLUDE packages from the go list part
-// too. The zero filter leaves nothing out.
+// "$(TEST_SKIP)" over `go list ./pkg/... ./cmd/... ./internal/...` with the
+// TEST_EXCLUDE packages dropped, plus the TEST_UNIT_PKGS packages. `make
+// test-race` runs the same set and drops the RACE_EXCLUDE packages from the go
+// list part too. The zero filter leaves nothing out.
 type ciTestFilter struct {
 	// module is the module path the excluded import paths start with.
 	module string
@@ -1123,14 +1123,26 @@ func (f ciTestFilter) skipped(rel, test string) string {
 	}
 	importPath := f.module + "/" + rel
 	switch {
-	case !f.discovered(rel, "pkg") && !f.discovered(rel, "cmd"):
-		return fmt.Sprintf("make test does not run %s: it is outside go list ./pkg/... ./cmd/... and TEST_UNIT_PKGS does not list it", importPath)
+	case !f.discovered(rel, "pkg") && !f.discovered(rel, "cmd") && !f.discovered(rel, "internal"):
+		return fmt.Sprintf("make test does not run %s: it is outside go list ./pkg/... ./cmd/... ./internal/... and TEST_UNIT_PKGS does not list it", importPath)
 	case f.exclude.MatchString(importPath):
 		return fmt.Sprintf("make test drops %s: TEST_EXCLUDE matches it and TEST_UNIT_PKGS does not list it", importPath)
 	case f.raceExclude.MatchString(importPath):
 		return fmt.Sprintf("make test-race drops %s: RACE_EXCLUDE matches it and TEST_UNIT_PKGS does not list it", importPath)
 	}
 	return ""
+}
+
+// TestCITestFilterCoversInternal: a package under internal/ that TEST_EXCLUDE
+// drops is reported, as one under pkg/ or cmd/ is, and so is a package outside
+// the three trees.
+func TestCITestFilterCoversInternal(t *testing.T) {
+	filter := ciTestFilter{module: "example.com/x", exclude: regexp.MustCompile(`/d$`), raceExclude: regexp.MustCompile(`^$`)}
+	for rel, dropped := range map[string]bool{"pkg/d": true, "cmd/d": true, "internal/d": true, "internal/e": false, "scripts/d": true} {
+		if why := filter.skipped(rel, "TestA"); (why != "") != dropped {
+			t.Errorf("skipped(%q) = %q, want a reason: %v", rel, why, dropped)
+		}
+	}
 }
 
 // discovered reports whether the go package pattern ./<tree>/... finds a

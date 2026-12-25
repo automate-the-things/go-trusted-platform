@@ -2208,6 +2208,12 @@ func (ai *alpineInstaller) generateInterfaceConfig(iface *InterfaceConfig) strin
 		config.WriteString("    hostname $(hostname)\n")
 
 	case InterfaceTypeStatic:
+		// Validation accepts an IPv6-only static interface: it has no IPv4
+		// address to write, and its address is in the inet6 stanza below.
+		if iface.IPv4Address == "" {
+			fmt.Fprintf(&config, "iface %s inet manual\n", iface.Name)
+			break
+		}
 		fmt.Fprintf(&config, "iface %s inet static\n", iface.Name)
 
 		// Handle CIDR notation or separate netmask

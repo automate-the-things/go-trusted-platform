@@ -1,11 +1,11 @@
 # IPAM Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The IPAM package's pools, allocators and storage.
 
 ## Overview
 
-The IPAM package implements a pool-based IP address management system with pluggable storage backends, lock-free allocation tracking, and support for distributed environments. The architecture prioritizes consistency, performance, and operational flexibility.
+The IPAM package implements a pool-based IP address management system with two storage backends. The memory backend tracks addresses in a bitmap under one `sync.RWMutex`; the QuicBaaS backend stores pools and allocations in the QuicBaaS KV and writes them with no condition.
 
 ## Component Architecture
 
@@ -106,7 +106,7 @@ Every pool has an allocation window, shared by all backends through
   a range outside it, half set, or reversed (`*ErrInvalidWindow`).
 - `TotalIPs` is `Pool.AllocatableIPs`: usable addresses less reserved ones.
 
-`ListPoolsByZone(ctx, zone)` filters pools by zone on all three backends. An empty zone string returns all pools.
+`ListPoolsByZone(ctx, zone)` filters pools by zone on both backends. An empty zone string returns all pools.
 
 ### Extended Interfaces
 
@@ -378,7 +378,7 @@ var ipamBackendFactory = map[string]func(ctx context.Context, app *App) (ipam.Al
 | `memory` | `sdn_ipam_backends.go` | Always |
 | `quicbaas` | `sdn_ipam_backends.go` | Requires a QuicBaaS SDK client |
 
-An unknown backend returns `ErrIPAMBackendUnknown`; that includes `dht`, whose backend the `p2p-legacy-removal` row removed. Requesting `quicbaas` without a configured SDK client returns `ErrIPAMBackendUnconfigured`.
+An unknown backend returns `ErrIPAMBackendUnknown`. Requesting `quicbaas` without a configured SDK client returns `ErrIPAMBackendUnconfigured`.
 
 ### Memory Backend
 
@@ -428,7 +428,7 @@ An unknown backend returns `ErrIPAMBackendUnknown`; that includes `dht`, whose b
 |  QuicBaaSClient operations (by entity type + uint64 ID):           |
 |  - Put / Get / Delete                                              |
 |  - List: paginated scan                                            |
-|  - Query: secondary-index lookup                                   |
+|  - Query: in the interface, not called by the backend              |
 |  No compare-and-swap: Allocate is read-then-Put                    |
 |                                                                    |
 +------------------------------------------------------------------+
@@ -456,7 +456,7 @@ An unknown backend returns `ErrIPAMBackendUnknown`; that includes `dht`, whose b
 |                                                                    |
 |  3. Claim                                                          |
 |     - memory: bitmap.Set(offset), all under the backend's write    |
-|       lock (memory.go:401)                                         |
+|       lock                                                         |
 |     - quicbaas: no conditional write; the last writer wins         |
 |       (see Concurrency Model)                                      |
 |                                                                    |
@@ -532,10 +532,9 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *AllocationRequest) 
 - `MaxRetries`, `ErrCASConflict` and `ErrMaxRetriesExceeded` exist, but nothing
   in the backend uses them.
 
-**Known limitation:** atomic allocation needs a conditional put (write only if
-the stored version is unchanged) in the go-quicbaas SDK. The SDK has none: the
-KV `PutRequest` carries no expected version, and its transaction compare always
-checks version 1. The gap is reported upstream.
+Allocation is not atomic: the backend's client interface
+(`backends.QuicBaaSClient`) has no conditional put, that is, no write that
+succeeds only if the stored version is unchanged.
 
 ## Lease Management
 

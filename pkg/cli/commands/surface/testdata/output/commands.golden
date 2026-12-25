@@ -15,7 +15,7 @@ print sdk/go/services/daemon.StatusInfo
 result []*sdk/go/services/daemon.ConfigSection: array of sdk/go/services/daemon.ConfigSection
 result []*sdk/go/services/daemon.ServiceInfo: array of sdk/go/services/daemon.ServiceInfo
 result map literal in runVersion: {client_version string}
-result map literal in runVersion #2: {client object of string, server sdk/go/services/daemon.VersionInfo}
+result map literal in runVersion #2: {client {version string}, server sdk/go/services/daemon.VersionInfo}
 result pkg/cli/commands.initSummary: pkg/cli/commands.initSummary
 result sdk/go/services/daemon.HealthInfo: sdk/go/services/daemon.HealthInfo
 result sdk/go/services/daemon.ServiceInfo: sdk/go/services/daemon.ServiceInfo
