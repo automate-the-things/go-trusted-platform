@@ -484,6 +484,13 @@ var restReplyCompleters = map[string]func(args, reply interface{}){}
 // the method's request encoder, if it has one.
 func route(method string, args interface{}) (httpMethod, path string, body interface{}, err error) {
 	if entry, ok := templatedRouteTable[method]; ok {
+		if entry.checkRequest != nil {
+			checked, err := entry.checkRequest(args)
+			if err != nil {
+				return "", "", nil, status.Error(codes.InvalidArgument, err.Error())
+			}
+			args = checked
+		}
 		path, body, err := buildTemplatedRequest(entry, args)
 		if err != nil {
 			return "", "", nil, err
@@ -836,6 +843,10 @@ type templatedRoute struct {
 	method      string
 	pathParams  []pathParam
 	queryParams []queryParam
+	// checkRequest, when set, validates args before any field of it is
+	// read into the path or query, and returns the message to send. An
+	// error it returns is reported as InvalidArgument.
+	checkRequest func(args interface{}) (proto.Message, error)
 	// encodeBody, when set, replaces the method's request encoder for
 	// this route: it receives the body with the templated fields cleared
 	// and returns what is sent (a route whose REST document differs
