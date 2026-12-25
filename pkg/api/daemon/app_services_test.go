@@ -567,6 +567,13 @@ func TestAppInt32_Saturates(t *testing.T) {
 	assert.Equal(t, int32(math.MinInt32), appInt32(math.MinInt32-1))
 }
 
+func TestAppDuration_Saturates(t *testing.T) {
+	assert.Equal(t, 1500*time.Millisecond, appDuration(1500))
+	assert.Equal(t, -1500*time.Millisecond, appDuration(-1500))
+	assert.Equal(t, time.Duration(math.MaxInt64), appDuration(math.MaxInt64))
+	assert.Equal(t, time.Duration(math.MinInt64), appDuration(math.MinInt64))
+}
+
 func TestCacheGRPCService_ConvertsResponses(t *testing.T) {
 	svc := appServersWith(&fakeAppCache{}, nil, nil, nil).cache
 	stats, err := svc.GetStats(context.Background(), &platformv1.GetCacheStatsRequest{})
