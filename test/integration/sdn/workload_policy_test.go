@@ -43,6 +43,8 @@ const (
 	wpIPA     = "198.18.60.5"
 	wpIPB     = "198.18.60.6"
 	wpSpoofIP = "198.18.60.66"
+	wpIP6A    = "2001:db8:60::5"
+	wpIP6B    = "2001:db8:60::6"
 	wpSpoof   = "02:00:5e:00:00:66"
 
 	wpPort      = 9443
@@ -257,6 +259,26 @@ func TestWorkloadPolicy_ResolvesNeighbours(t *testing.T) {
 	runCmd(t, "ip", "-n", w.a.NS, "neigh", "del", wpIPB, "dev", w.a.DataIf)
 	runCmd(t, "ip", "-n", w.b.NS, "neigh", "del", wpIPA, "dev", w.b.DataIf)
 	requirePasses(t, w.a, wpIPA, wpIPB, wpPort)
+}
+
+// TestWorkloadPolicy_ResolvesNeighboursIPv6: the same over IPv6, with neighbour
+// discovery. The switch refuses a whole batch for one flow it does not take, so
+// this also proves that it takes the flows of a port with an IPv6 address.
+func TestWorkloadPolicy_ResolvesNeighboursIPv6(t *testing.T) {
+	w := newWPBridge(t, "neigh6")
+	portA, portB := w.portA(), w.portB()
+	portA.IPv6, portB.IPv6 = netip.MustParseAddr(wpIP6A), netip.MustParseAddr(wpIP6B)
+	addNSAddress(t, w.a, wpIP6A+"/64")
+	addNSAddress(t, w.b, wpIP6B+"/64")
+	startEchoServer(t, w.b.NS, wpAddr(wpIP6B, wpPort))
+	startEchoServer(t, w.b.NS, wpAddr(wpIP6B, wpOtherPort))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	w.admit(ctx, portA, wpAllow(workloadpolicy.Egress, wpIP6B+"/128"))
+	w.admit(ctx, portB, wpAllow(workloadpolicy.Ingress, wpIP6A+"/128"))
+	requirePasses(t, w.a, wpIP6A, wpIP6B, wpPort)
+	requireDropped(t, w.a, wpIP6A, wpIP6B, wpOtherPort)
 }
 
 // TestWorkloadPolicy_RemovedRuleEndsReplies: what the peer sends on an open

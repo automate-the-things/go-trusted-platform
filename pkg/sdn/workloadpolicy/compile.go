@@ -195,7 +195,8 @@ func (c *compiler) neighbours(addr netip.Addr) {
 		c.add(TableIngress, prioNeigh, fmt.Sprintf("%s,arp,arp_tpa=%s", c.to, addr), readmit)
 		return
 	}
-	const solicit, advert = "icmp6,icmpv6_type=135", "icmp6,icmpv6_type=136"
+	// The switch takes nd_target only behind an exact type and code 0.
+	const solicit, advert = "icmp6,icmpv6_type=135,icmpv6_code=0", "icmp6,icmpv6_type=136,icmpv6_code=0"
 	c.add(TableEgress, prioNeigh, fmt.Sprintf("%s,%s,ipv6_src=%s", from, solicit, addr), next)
 	c.add(TableEgress, prioNeigh, fmt.Sprintf("%s,%s,ipv6_src=%s,nd_target=%s", from, advert, addr, addr), next)
 	c.add(TableIngress, prioNeigh, fmt.Sprintf("%s,%s,ipv6_dst=%s,nd_target=%s", c.to, solicit, addr, addr), readmit)
