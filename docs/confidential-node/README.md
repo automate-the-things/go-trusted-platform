@@ -7,7 +7,7 @@ Planned, not built. Today: a virtual machine can have a vTPM, which the host quo
 
 ## Scope
 
-Builds on `sev-snp` (and `tdx`), which are planned too. Appraisal of the guest's evidence will be go-xkms's, reached through the go-quicbaas SDK. This row will not run a confidential VM per unit; that is the `confidential-vm` isolation class of go-quicbaas `unit-isolation`. Design: [architecture](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default).
+Builds on `sev-snp` (and `tdx`), which are planned too. Appraisal of the guest's evidence will be go-xkms's, reached through the go-quicbaas SDK. This row will not run a confidential VM per unit; that is the `confidential-vm` isolation class of go-quicbaas `unit-isolation`. Design: [architecture](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default). Threat model: [threat-model.md](threat-model.md); the guest's boot and its devices are rows `measured-direct-boot` and `confidential-device-model`.
 
 ## Acceptance
 

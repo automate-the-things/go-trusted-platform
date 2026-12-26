@@ -19,13 +19,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	daemonpkg "github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
-	mcpapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app/backends"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
 )
 
@@ -61,14 +65,14 @@ func GetServiceEndpoints() *ServiceEndpoints {
 	}
 }
 
-// isBackendUnavailable reports whether err is a declared gap: a typed
-// not-implemented declaration or one of the daemon's LUKS sentinels (backend
-// not configured, root required). Any other error fails the test (#487).
-func isBackendUnavailable(err error) bool {
-	return surface.IsNotImplemented(err) || surface.IsDeclaredRefusal(err,
-		daemonpkg.ErrLUKSNotConfigured,
-		daemonpkg.ErrLUKSRootRequired,
-		mcpapi.ErrPhase35NotConfigured,
+// isHardwareRefusal reports whether err is one of the LUKS backend's typed
+// refusals of a FIDO2 or TPM enrolment on a host without the hardware. No
+// other error is accepted from those enrolments.
+func isHardwareRefusal(err error) bool {
+	return surface.IsDeclaredRefusal(err,
+		backends.ErrLUKSFIDO2NotWired,
+		backends.ErrLUKSTPMNotWired,
+		backends.ErrLUKSHardwareUnavailable,
 	)
 }
 
@@ -92,11 +96,62 @@ type LoopDevice struct {
 	InitialPassphrase string
 }
 
-// NewLoopDevice creates a 10 MiB sparse file, attaches it to a loop device,
+// loopMajor is the block device major number of the kernel's loop driver.
+const loopMajor = 7
+
+// ensureFreeLoopNode creates the /dev node of the next free loop device when
+// it is missing. A container's /dev lists only the loop devices that existed
+// when it started, while the kernel can hand out a newer one.
+func ensureFreeLoopNode() error {
+	ctl, err := os.OpenFile("/dev/loop-control", os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("open loop control: %w", err)
+	}
+	defer ctl.Close()
+	free, err := unix.IoctlRetInt(int(ctl.Fd()), unix.LOOP_CTL_GET_FREE)
+	if err != nil {
+		return fmt.Errorf("find a free loop device: %w", err)
+	}
+	node := "/dev/loop" + strconv.Itoa(free)
+	err = unix.Mknod(node, unix.S_IFBLK|0o600, int(unix.Mkdev(loopMajor, uint32(free))))
+	if err != nil && !errors.Is(err, unix.EEXIST) {
+		return fmt.Errorf("create %s: %w", node, err)
+	}
+	return nil
+}
+
+// attachLoop attaches backing to a free loop device and returns its path. It
+// retries because another process can take the free device first.
+func attachLoop(ctx context.Context, backing string) (string, error) {
+	const attempts = 5
+	var lastErr error
+	for range attempts {
+		if err := ensureFreeLoopNode(); err != nil {
+			return "", err
+		}
+		var stdout, stderr bytes.Buffer
+		losetup := exec.CommandContext(ctx, "losetup", "--find", "--show", backing)
+		losetup.Stdout = &stdout
+		losetup.Stderr = &stderr
+		if err := losetup.Run(); err != nil {
+			lastErr = fmt.Errorf("losetup: %w: %s", err, stderr.String())
+			continue
+		}
+		device := strings.TrimSpace(stdout.String())
+		if device == "" {
+			return "", fmt.Errorf("losetup returned empty device path")
+		}
+		return device, nil
+	}
+	return "", lastErr
+}
+
+// NewLoopDevice creates a 32 MiB sparse file (a LUKS2 header reserves the
+// first 16 MiB), attaches it to a loop device,
 // and formats it as LUKS2 via "cryptsetup luksFormat". Returns the device
 // path plus the initial passphrase that was enrolled.
 //
-// Requires root. Callers should gate with IsRoot() first.
+// Requires root.
 func NewLoopDevice(ctx context.Context) (*LoopDevice, error) {
 	if !IsRoot() {
 		return nil, fmt.Errorf("NewLoopDevice requires root")
@@ -107,25 +162,17 @@ func NewLoopDevice(ctx context.Context) (*LoopDevice, error) {
 		return nil, fmt.Errorf("create backing file: %w", err)
 	}
 	backing := f.Name()
-	if err := f.Truncate(10 * 1024 * 1024); err != nil {
+	if err := f.Truncate(32 * 1024 * 1024); err != nil {
 		f.Close()
 		os.Remove(backing)
 		return nil, fmt.Errorf("truncate backing file: %w", err)
 	}
 	f.Close()
 
-	losetup := exec.CommandContext(ctx, "losetup", "--find", "--show", backing)
-	var lo bytes.Buffer
-	losetup.Stdout = &lo
-	losetup.Stderr = &bytes.Buffer{}
-	if err := losetup.Run(); err != nil {
+	device, err := attachLoop(ctx, backing)
+	if err != nil {
 		os.Remove(backing)
-		return nil, fmt.Errorf("losetup: %w", err)
-	}
-	device := strings.TrimSpace(lo.String())
-	if device == "" {
-		os.Remove(backing)
-		return nil, fmt.Errorf("losetup returned empty device path")
+		return nil, err
 	}
 
 	passBytes := make([]byte, 16)
@@ -155,6 +202,19 @@ func NewLoopDevice(ctx context.Context) (*LoopDevice, error) {
 		DevicePath:        device,
 		InitialPassphrase: passphrase,
 	}, nil
+}
+
+// TestPassphrase reports whether passphrase opens keyslot slot, asking
+// cryptsetup rather than platformd so the answer does not depend on the code
+// under test. It maps nothing.
+func (d *LoopDevice) TestPassphrase(ctx context.Context, slot int32, passphrase string) error {
+	cmd := exec.CommandContext(ctx, "cryptsetup", "open", "--test-passphrase", "--batch-mode",
+		"--type", "luks2", "--key-slot", strconv.Itoa(int(slot)), "--key-file", "-", d.DevicePath)
+	cmd.Stdin = strings.NewReader(passphrase)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("cryptsetup open --test-passphrase slot %d: %w: %s", slot, err, out)
+	}
+	return nil
 }
 
 // Cleanup detaches the loop device and removes the backing file. Safe to
