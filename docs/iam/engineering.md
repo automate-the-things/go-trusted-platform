@@ -127,9 +127,9 @@ The REST routes report the support of the backend
 (`IAMRouter.backendOp`, `adapter_support.go`).
 
 **Fields without effect.** `IAMGRPCService.UpdateUser` does not read `groups`.
-`CreateTenant` and `UpdateTenant` do not forward `max_users`, and the embedded
-backend stores no tenant settings, so `mfa_required` is lost there too. The
-embedded backend also ignores `attributes` in a user update.
+The embedded backend stores no tenant settings, so the `max_users` and
+`mfa_required` that `CreateTenant` and `UpdateTenant` forward are lost there.
+The embedded backend also ignores `attributes` in a user update.
 `RegisterApp` and `UpdateApp` do not forward `resource_prefix`.
 
 ## 6. Invariants
