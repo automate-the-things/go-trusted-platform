@@ -367,7 +367,7 @@ runs them, less the three power-cycle tests (`Start`, `Stop`,
 The keys in the runner's `TARGET_NO_DAEMON` map skip the shared `platformd`:
 their suites start their own daemon or cluster, or test something that needs
 none (`helpers`, `ipxe`, `ipxe-dhcp`, `installer`, `lb`, `e2e`,
-`p2p-legacy-removal`, `testenv-enrollment`). `helpers` runs the
+`p2p-legacy-removal`, `confidential-recovery`, `testenv-enrollment`). `helpers` runs the
 integration-tagged tests of the harness library itself; its untagged tests run
 in `make test`. So do the untagged tests of the `tenant` suite's CLI adapter
 (`cli_exec_test.go`), which need no daemon.
@@ -404,7 +404,7 @@ not in `TARGET_NO_DAEMON`, since the daemon-free keys run concurrently and the
 generators would starve them too. It runs alone, right after `sdn`.
 
 Under `make integration-test` the daemon-free keys of `ALL_TARGETS` (`helpers`,
-`ipxe`, `installer`, `e2e`, `p2p-legacy-removal`) run concurrently. Each writes
+`ipxe`, `installer`, `e2e`, `p2p-legacy-removal`, `confidential-recovery`) run concurrently. Each writes
 its own log under `/tmp/integration-logs/`, and the runner prints that log
 whole when the suite ends, so the `-v` output of two suites never interleaves.
 The daemon-backed keys then run one at a time, in list order. The run fails if
@@ -429,7 +429,7 @@ without colliding.
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` |
-| 7 | `helpers`, `ipxe`, `installer`, `e2e`, `p2p-legacy-removal`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` |
+| 7 | `helpers`, `ipxe`, `installer`, `e2e`, `p2p-legacy-removal`, `confidential-recovery`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` |
 
 `bash build/docker/devcontainer/run-integration-tests.sh legs` prints
 `ALL_TARGETS` and every leg and starts nothing. `pkg/arch/integration_legs_test.go`

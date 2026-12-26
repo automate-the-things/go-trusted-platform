@@ -1650,6 +1650,11 @@ integration-test-piv: build-devcontainer
 integration-test-p2p-legacy-removal: build-devcontainer
 	$(call run-integration-suite,p2p-legacy-removal)
 
+## integration-test-confidential-recovery: Cold-start a Shamir-sealed node below and at its quorum in devcontainer
+.PHONY: integration-test-confidential-recovery
+integration-test-confidential-recovery: build-devcontainer
+	$(call run-integration-suite,confidential-recovery)
+
 ## integration-test-luks: Run LUKS multi-protocol integration tests in devcontainer
 .PHONY: integration-test-luks
 integration-test-luks: build-devcontainer
