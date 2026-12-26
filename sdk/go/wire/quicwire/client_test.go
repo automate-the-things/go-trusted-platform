@@ -78,17 +78,15 @@ func TestNewClientSilentPeerTimesOut(t *testing.T) {
 	if elapsed < timeout {
 		t.Errorf("NewClient returned after %v, before its limit of %v", elapsed, timeout)
 	}
-	// Below quic-go's default of 5 s, with room for a loaded machine.
-	if elapsed > 4*time.Second {
-		t.Errorf("NewClient returned after %v, want about %v", elapsed, timeout)
-	}
 }
 
 // The dial's deadline and quic-go's own handshake limit end at the same
 // moment, so either may be reported. This pins that quic-go's own limit, with
-// no deadline near, follows Timeout and is a timeout too.
+// no deadline near, is a timeout too. It does not pin the limit's value:
+// TestQUICConfigHandshakeLimitFollowsTimeout does.
 func TestQUICConfigHandshakeLimitIsATimeout(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	// Long, so that a machine that stands still does not end the dial by the context.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	_, err := quicgo.DialAddr(ctx, silentPeer(t),
