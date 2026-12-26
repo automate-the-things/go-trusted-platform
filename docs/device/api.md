@@ -628,16 +628,36 @@ template id on create is assigned by the server. Update replaces the stored
 template, so a field left unset is cleared. Finding a template by name is
 REST-only.
 
-**Tenants.** A template created without a tenant gets the caller's. Creating a
-profile from a template is held to the caller's tenant, for the template and
-for the new profile. A caller of the system tenant may use another tenant when
-the platform's policy check (`IAMPEPClient.Check`) allows it there. A
-template of another tenant is `NotFound`, as a missing one is; another tenant
-as destination is `PermissionDenied`; without a decision nothing is created.
-An ID that another tenant's profile holds is refused
-(`device.ErrProfileIDTaken`). A reply that carries a profile leaves out the BMC
-password. An update without one keeps the stored password while the BMC
-address, port, protocol and username stay the same.
+**Tenants.** A template belongs to one tenant. Creating, reading, listing,
+changing, deleting and using one are held to the caller's tenant on every
+transport (`device.TenantTemplates`, `pkg/device/template_tenant.go`):
+
+- A template created without a tenant gets the caller's. Naming another tenant,
+  as the owner of a template or as the destination of a profile, is
+  `PermissionDenied` (REST `403`).
+- A template of another tenant is `NotFound` (`404`), as a missing one is, and
+  is left out of lists and of their totals.
+- A caller of the system tenant may act in another tenant when the platform's
+  policy check (`IAMPEPClient.Check`, `device:write` in that tenant) allows it
+  there. A check that cannot be made is `Unavailable` (`503`), and nothing is
+  stored or returned.
+- The local operator on the Unix socket carries no tenant and may act in every
+  one, when its UID is root or the daemon's own. A template it creates without
+  a tenant has none, and only such an operator, or a system caller whom the
+  policy check allows it, can use it.
+- An ID that another tenant's template or profile holds is refused with
+  `AlreadyExists` (`409`): `device.ErrTemplateIDTaken`,
+  `device.ErrProfileIDTaken`.
+- A template store that cannot answer is `Internal` (`500`), not a missing
+  template, and the reply leaves out the store's own error.
+
+**What an update keeps.** Two fields are not cleared when an update leaves them
+out. A template update without a tenant keeps the stored one; moving a template
+needs permission in both tenants. Replies that carry a template or a profile
+leave out the BMC password, so an update that sends BMC settings without one
+keeps the stored password while the address, port, protocol and username stay
+the same; when one of them changes, the password has to be sent again.
+
 
 The Go SDK methods are `device.Client.CreateTemplate`, `GetTemplate`,
 `ListTemplates`, `UpdateTemplate`, `DeleteTemplate` and
@@ -682,12 +702,12 @@ them with a `2xx`:
 | Field | Why |
 |---|---|
 | template `bmc` | the REST and MCP template shapes carry no BMC block |
-| `overrides.bmc` | the profile takes the template's BMC settings; both servers refuse it by name too |
+| `overrides.bmc` | the profile takes the template's BMC settings; the servers refuse it by name on every transport, gRPC and QUIC too |
 | `overrides.tenant_id` | the profile takes the template's tenant |
 | `overrides.networks`, `overrides.platformd_config` | not part of the MCP override arguments; refused on both paths so they agree |
 
-gRPC, Unix, QUIC and embedded carry the pb message directly and are not
-limited this way.
+gRPC, Unix, QUIC and embedded carry the pb message directly, so only
+`overrides.bmc` is refused there, as `InvalidArgument`.
 
 **The template routes always have a handler.** `router.NewDeviceRouter`
 (`pkg/webservice/v1/router/device.go`) requires the device CRUD handler and the
@@ -1465,11 +1485,11 @@ codes, QUIC translates them, and MCP translates them to the JSON-RPC codes of
 |---|---|---|---|
 | `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; an EK certificate that does not parse on assign |
 | `NotFound` | `0x02` `StatusNotFound` | 404 | Unknown device, profile or template; `ErrNoMatchingConfig` |
-| `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2) |
+| `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2); `ErrTemplateIDTaken`, `ErrProfileIDTaken` — a template or profile id that is already held (§4) |
 | `Aborted` | `0x06` `StatusAlreadyExists` | 409 | The record changed while a certificate was being cleared (§4.5) |
 | `FailedPrecondition` | `0x01` `StatusInvalidRequest` | 409 | A refused Disable or Enable (§4.7); no certificate candidate passed (§4.5); a refused attestation challenge (§4.4); no channel to bind a boot proof to (§4.6) |
 | `Unauthenticated` | `0x03` `StatusUnauthorized` | 401 | Token missing or invalid; missing or unverified mTLS client certificate |
-| `PermissionDenied` | `0x07` `StatusPermissionDenied` | 403 | Missing `device:*` scope; a challenge issued to another tenant; a refused boot proof |
+| `PermissionDenied` | `0x07` `StatusPermissionDenied` | 403 | Missing `device:*` scope; a challenge issued to another tenant; another tenant named as the owner of a template or of a profile made from one (§4); a refused boot proof |
 | `Unavailable` | `0x0A` `StatusUnavailable` | 503 | A service the operation needs is not wired into the daemon; `ErrTemplateProfileDependency` |
 | `Internal` | `0x04` `StatusInternalError` | 500 | Storage failure and anything unclassified |
 
