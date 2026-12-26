@@ -2313,7 +2313,8 @@ jobs:
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          # LOCAL (#2993): 2 on every event, since make check-proto-breaking compares with HEAD^1 in the merge group and on main too.
+          fetch-depth: 2
 
       # v1.27: mask the forge credential, and the token inside a credentialed
       # URL, before any step can echo it.
@@ -2473,6 +2474,13 @@ jobs:
         env:
           IN_IMAGE_MEMORY: 4g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make fmt-check
+
+      # LOCAL (#2993): a breaking change of the gRPC API must raise WireVersion, and the toolchain image bakes the buf that finds one.
+      - name: make check-proto-breaking
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_MEMORY: 4g
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make check-proto-breaking
 
       # v1.86.0 (ruling 1926): the affected-package selection,
       # scripts/ci-affected.py (template v1, ships beside ci.yml). On a pull
