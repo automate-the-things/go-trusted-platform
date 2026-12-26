@@ -346,6 +346,30 @@ func isAppOrTenantMiss(err error) bool {
 		(errors.As(err, &tenantMissPtr) && tenantMissPtr != nil)
 }
 
+// handleListAppsError maps a list failure: a list takes no application, so
+// its only miss is the tenant (ErrTenantNotFound by value or pointer, or an
+// explicit NotFound code). An ErrAppNotFound in either form is a server
+// fault, never a 404.
+func (h *IAMHandlers) handleListAppsError(w http.ResponseWriter, r *http.Request, err error) {
+	var appMiss ErrAppNotFound
+	var appMissPtr *ErrAppNotFound
+	if errors.As(err, &appMiss) || (errors.As(err, &appMissPtr) && appMissPtr != nil) {
+		h.respWriter.Error500(w, r, err)
+		return
+	}
+	var tenantMiss ErrTenantNotFound
+	var tenantMissPtr *ErrTenantNotFound
+	if errors.As(err, &tenantMiss) || (errors.As(err, &tenantMissPtr) && tenantMissPtr != nil) {
+		h.respWriter.Error404(w, r, err)
+		return
+	}
+	if notFound, explicit := explicitNotFound(err); explicit && notFound {
+		h.respWriter.Error404(w, r, err)
+		return
+	}
+	h.mapError(w, r, err, false)
+}
+
 func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	h.mapError(w, r, err, true)
 }
@@ -1853,8 +1877,9 @@ func (h *IAMHandlers) ListApps(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.iamClient.ListApps(ctx, tenantID, limit, offset)
 	if err != nil {
 		// A list misses only on its tenant, by type or by an explicit
-		// NotFound code: no error text makes a backend failure a 404.
-		h.handleAppError(w, r, err)
+		// NotFound code: no error text makes a backend failure a 404, and
+		// an application miss is no miss of a list, which takes none.
+		h.handleListAppsError(w, r, err)
 		return
 	}
 
