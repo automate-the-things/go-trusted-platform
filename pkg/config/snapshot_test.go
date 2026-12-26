@@ -15,6 +15,10 @@ package config
 
 import (
 	"bytes"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -114,6 +118,83 @@ func TestLoadConfigTree_RawWithoutRedaction(t *testing.T) {
 	ca := tree.Tree["ca"].(map[string]interface{})
 	if ca["password"] != "hunter2" {
 		t.Errorf("password not preserved: %v", ca["password"])
+	}
+}
+
+// TestLoadConfigTree_RedactsTypedContainers sets values Viper keeps as typed
+// Go containers: a secret inside any of them is redacted and listed, and
+// Viper's own value stays as it was.
+func TestLoadConfigTree_RedactsTypedContainers(t *testing.T) {
+	const secret = "hunter2"
+	for _, tc := range []struct {
+		name  string
+		value interface{}
+		key   string
+	}{
+		{"slice of string maps", []map[string]interface{}{{"password": secret}}, "box.items[0].password"},
+		{"slice of interface-keyed maps", []map[interface{}]interface{}{{"password": secret}}, "box.items[0].password"},
+		{"slice of typed maps", []map[string]string{{"password": secret}}, "box.items[0].password"},
+		{"nested slices", [][]map[string]interface{}{{{"password": secret}}}, "box.items[0][0].password"},
+		{"interface-keyed map", map[interface{}]interface{}{"password": secret, 7: "x"}, "box.items.password"},
+		{"string map", map[string]string{"password": secret}, "box.items.password"},
+		{"map of string slices", map[string][]string{"password": {secret}}, "box.items.password"},
+		{"map of maps", map[string]map[string]string{"a": {"password": secret}}, "box.items.a.password"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			defer viper.Reset()
+			viper.Set("box", map[string]interface{}{"items": tc.value})
+			before := fmt.Sprint(tc.value)
+
+			tree := LoadConfigTree(true)
+			if got := fmt.Sprint(tree.Tree); strings.Contains(got, secret) {
+				t.Errorf("secret survived redaction: %s", got)
+			}
+			if !slices.Contains(tree.RedactedKeys, tc.key) {
+				t.Errorf("RedactedKeys = %v, want %q", tree.RedactedKeys, tc.key)
+			}
+			if after := fmt.Sprint(tc.value); after != before {
+				t.Errorf("redaction changed the source: %s", after)
+			}
+		})
+	}
+}
+
+func TestDeepCopyValue_SharesNothing(t *testing.T) {
+	ints, raw, strs := []int{1, 2}, []byte("ab"), []string{"a"}
+	typed := map[string]string{"k": "v"}
+	maps := []map[string]interface{}{{"k": []int{1}}}
+
+	deepCopyValue(ints).([]int)[0] = 9
+	deepCopyValue(raw).([]byte)[0] = 'z'
+	deepCopyValue(strs).([]string)[0] = "z"
+	deepCopyValue(typed).(map[string]interface{})["k"] = "z"
+	deepCopyValue(maps).([]interface{})[0].(map[string]interface{})["k"].([]int)[0] = 9
+
+	if ints[0] != 1 || raw[0] != 'a' || strs[0] != "a" || typed["k"] != "v" || maps[0]["k"].([]int)[0] != 1 {
+		t.Errorf("changing the copy changed the source: %v %s %v %v %v", ints, raw, strs, typed, maps)
+	}
+}
+
+func TestDeepCopyValue_KeepsNilAndEmpty(t *testing.T) {
+	for _, tc := range []struct{ in, want interface{} }{
+		{nil, nil},
+		{[]string(nil), []string(nil)},
+		{[]string{}, []string{}},
+		{[]int(nil), []int(nil)},
+		{[]int{}, []int{}},
+		{[]interface{}(nil), []interface{}(nil)},
+		{[]interface{}{}, []interface{}{}},
+		{[]map[string]interface{}(nil), []interface{}(nil)},
+		{[]map[string]interface{}{}, []interface{}{}},
+		{map[string]interface{}(nil), map[string]interface{}(nil)},
+		{map[string]interface{}{}, map[string]interface{}{}},
+		{map[interface{}]interface{}(nil), map[string]interface{}(nil)},
+		{map[string]string{}, map[string]interface{}{}},
+	} {
+		if got := deepCopyValue(tc.in); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("deepCopyValue(%#v) = %#v, want %#v", tc.in, got, tc.want)
+		}
 	}
 }
 

@@ -42,10 +42,10 @@ import (
 // rather than skips when it lacks it, so an environment that cannot run
 // it says so instead of reporting green.
 const (
-	hostfwHostAddr = "10.99.0.1"
-	hostfwPeerAddr = "10.99.0.2"
-	hostfwTunHost  = "10.98.0.1"
-	hostfwTunPeer  = "10.98.0.2"
+	hostfwHostAddr = "198.18.99.1"
+	hostfwPeerAddr = "198.18.99.2"
+	hostfwTunHost  = "198.18.98.1"
+	hostfwTunPeer  = "198.18.98.2"
 
 	hostfwDeclaredPort   = 18443
 	hostfwUndeclaredPort = 19999
@@ -193,7 +193,7 @@ func TestHostFW_NetNS_OnlyDeclaredListenersAnswer(t *testing.T) {
 		Tunnels: []string{"hgre0"},
 		// The peer allowance names the WRONG address first: GRE from the
 		// real peer must be dropped until the allowance is corrected.
-		Peers: []hostfw.PeerAllowance{{Interface: "hfw0", Protocol: hostfw.PeerProtocolGRE, Addresses: []netip.Addr{netip.MustParseAddr("10.99.0.9")}}},
+		Peers: []hostfw.PeerAllowance{{Interface: "hfw0", Protocol: hostfw.PeerProtocolGRE, Addresses: []netip.Addr{netip.MustParseAddr("198.18.99.9")}}},
 	}
 	svc, err := hostfw.New(hostfw.Deps{Applier: applier, Inventory: inventory, Config: cfg})
 	require.NoError(t, err)
@@ -219,7 +219,7 @@ func TestHostFW_NetNS_OnlyDeclaredListenersAnswer(t *testing.T) {
 		// proves on every kernel that only the peer allowance admits GRE.
 		require.NoError(t, sendWithin(hostNS, t, net.JoinHostPort(hostfwTunPeer, "9")))
 		err := dialWithin(peerNS, t, net.JoinHostPort(hostfwTunHost, strconv.Itoa(int(hostfw.PortBGP))))
-		require.Error(t, err, "the outer GRE from 10.99.0.2 is not in the allowance yet")
+		require.Error(t, err, "the outer GRE from 198.18.99.2 is not in the allowance yet")
 	})
 	t.Run("correcting the peer allowance admits bgp over the tunnel", func(t *testing.T) {
 		cfg.Peers[0].Addresses = []netip.Addr{netip.MustParseAddr(hostfwPeerAddr)}

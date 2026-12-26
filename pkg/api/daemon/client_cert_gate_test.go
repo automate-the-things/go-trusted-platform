@@ -261,6 +261,63 @@ func TestQUICServerMTLS_NoSessionTickets(t *testing.T) {
 	}
 }
 
+// TestQUICServerMTLS_PerClientConfigResumesNoSession: a GetConfigForClient
+// callback cannot bring back session tickets, its own ticket keys included, or
+// drop the client-certificate check. The callback's configuration is cloned.
+func TestQUICServerMTLS_PerClientConfigResumesNoSession(t *testing.T) {
+	pki := newGatePKI(t)
+	config := DefaultConfig()
+	config.EnableMTLS = true
+	perClient := &tls.Config{
+		Certificates: []tls.Certificate{pki.server},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    pki.pool,
+		MinVersion:   tls.VersionTLS13,
+	}
+	perClient.SetSessionTicketKeys([][32]byte{{1}})
+	callback := func(*tls.ClientHelloInfo) (*tls.Config, error) { return perClient, nil }
+
+	if !secondConnectionResumes(t, &tls.Config{GetConfigForClient: callback}, pki) {
+		t.Fatal("control: the per-client configuration alone must resume")
+	}
+	tlsConfig := &tls.Config{GetConfigForClient: callback}
+	if err := quicServerMTLS(config, tlsConfig, pki.pool, nil, logging.DefaultLogger()); err != nil {
+		t.Fatalf("quicServerMTLS: %v", err)
+	}
+	if secondConnectionResumes(t, tlsConfig, pki) {
+		t.Error("a per-client configuration resumed a session")
+	}
+	got, err := tlsConfig.GetConfigForClient(&tls.ClientHelloInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ClientAuth != tls.VerifyClientCertIfGiven || got.ClientCAs != pki.pool || !got.SessionTicketsDisabled {
+		t.Errorf("per-client policy = %v, tickets off %v; want the listener's", got.ClientAuth, got.SessionTicketsDisabled)
+	}
+	if perClient.SessionTicketsDisabled || perClient.ClientAuth != tls.RequireAndVerifyClientCert {
+		t.Error("the callback's own configuration was modified")
+	}
+}
+
+// TestQUICServerMTLS_PerClientPassThrough: a callback that returns no
+// configuration keeps the listener's, and its error fails the handshake.
+func TestQUICServerMTLS_PerClientPassThrough(t *testing.T) {
+	config := DefaultConfig()
+	config.EnableMTLS = true
+	refused := errors.New("refused")
+	for name, want := range map[string]error{"no configuration": nil, "error": refused} {
+		t.Run(name, func(t *testing.T) {
+			tlsConfig := &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, want }}
+			if err := quicServerMTLS(config, tlsConfig, x509.NewCertPool(), nil, logging.DefaultLogger()); err != nil {
+				t.Fatalf("quicServerMTLS: %v", err)
+			}
+			if got, err := tlsConfig.GetConfigForClient(&tls.ClientHelloInfo{}); got != nil || !errors.Is(err, want) {
+				t.Errorf("per-client configuration = %v, %v; want nil, %v", got, err, want)
+			}
+		})
+	}
+}
+
 func TestQUICServerMTLS_RefusesWhatItCannotEnforce(t *testing.T) {
 	logger := logging.DefaultLogger()
 

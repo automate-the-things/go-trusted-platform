@@ -421,7 +421,7 @@ func TestMCPServiceProvider_CAIssue_WithSANsCoverage(t *testing.T) {
 	req := &mcp.CAIssueRequest{
 		CommonName:     "test.example.com",
 		DNSNames:       []string{"www.example.com", "api.example.com"},
-		IPAddresses:    []string{"192.168.1.1"},
+		IPAddresses:    []string{"192.0.2.1"},
 		EmailAddresses: []string{"admin@example.com"},
 		URIs:           []string{"spiffe://cluster.local/ns/default/sa/myservice"},
 		ValidDays:      365,

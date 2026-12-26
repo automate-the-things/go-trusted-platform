@@ -281,9 +281,10 @@ func (a *UnixAdapter) FindBySerial(ctx context.Context, opts FindBySerialOptions
 func (a *UnixAdapter) CreateProfile(ctx context.Context, opts CreateProfileOptions) (*CreateProfileResult, error) {
 	req := &pb.CreateProfileRequest{
 		Profile: &pb.DeviceProfile{
-			Name:  opts.Name,
-			Model: opts.Model,
-			Role:  grpcapi.EntityRoleToProto(opts.Role),
+			Name:        opts.Name,
+			Model:       opts.Model,
+			Role:        grpcapi.EntityRoleToProto(opts.Role),
+			DeviceClass: string(opts.DeviceClass),
 			MatchRules: &pb.ProfileMatchRules{
 				MacPrefix:    opts.MACPrefix,
 				SerialPrefix: opts.SerialPrefix,
@@ -335,10 +336,11 @@ func (a *UnixAdapter) UpdateProfile(ctx context.Context, opts UpdateProfileOptio
 
 	req := &pb.UpdateProfileRequest{
 		Profile: &pb.DeviceProfile{
-			Id:    profileID,
-			Name:  opts.Name,
-			Model: opts.Model,
-			Role:  grpcapi.EntityRoleToProto(opts.Role),
+			Id:          profileID,
+			Name:        opts.Name,
+			Model:       opts.Model,
+			Role:        grpcapi.EntityRoleToProto(opts.Role),
+			DeviceClass: string(opts.DeviceClass),
 		},
 	}
 

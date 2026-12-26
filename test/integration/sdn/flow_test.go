@@ -105,7 +105,7 @@ func TestFlowMatching(t *testing.T) {
 	}{
 		{
 			name: "Match IP source",
-			flow: "priority=100,ip,nw_src=192.168.1.0/24,actions=normal",
+			flow: "priority=100,ip,nw_src=198.51.100.0/24,actions=normal",
 		},
 		{
 			name: "Match TCP port",
