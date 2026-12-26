@@ -108,6 +108,7 @@ type output struct {
 	file     *os.File
 	filePath string
 	written  int64
+	closed   bool // set by Close; a failed rotation leaves file nil but not closed
 	subsMu   sync.RWMutex
 	subs     map[uint64]chan []byte
 	nextID   atomic.Uint64
@@ -200,7 +201,9 @@ func (h *Handler) WithGroup(name string) slog.Handler {
 }
 
 // Handle writes the record as JSON-lines, rotates if needed, fans out
-// to live subscribers, and forwards to the inner handler if any.
+// to live subscribers, and forwards to the inner handler if any. A failed
+// rotation is returned, but the record is still written to the active file,
+// which is opened again when the rotation left it closed.
 func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	buf := bytes.NewBuffer(make([]byte, 0, 256))
 	if err := encodeRecord(buf, r, h.service, h.attrs, h.group); err != nil {
@@ -209,9 +212,16 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	line := buf.Bytes()
 
 	h.out.mu.Lock()
+	var rotateErr error
 	if h.opts.MaxSize > 0 && h.out.written+int64(len(line)) > h.opts.MaxSize {
-		if err := h.rotateLocked(); err != nil {
+		rotateErr = h.rotateLocked()
+	}
+	if h.out.file == nil && !h.out.closed {
+		if err := h.openActive(); err != nil {
 			h.out.mu.Unlock()
+			if rotateErr != nil {
+				return rotateErr
+			}
 			return err
 		}
 	}
@@ -233,15 +243,18 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 		// never returns an error.
 		_ = h.opts.Inner.Handle(ctx, r)
 	}
-	return nil
+	return rotateErr
 }
 
-// rotateLocked must be called with h.out.mu held.
+// rotateLocked must be called with h.out.mu held. When it fails, h.out.file
+// is nil and Handle opens the active file again.
 func (h *Handler) rotateLocked() error {
 	if h.out.file == nil {
 		return nil
 	}
-	if err := h.out.file.Close(); err != nil {
+	f := h.out.file
+	h.out.file = nil
+	if err := f.Close(); err != nil {
 		return ErrIO{Op: "close", Path: h.out.filePath, Err: err}
 	}
 	// Include nanoseconds so multiple rotations within the same wall
@@ -333,6 +346,7 @@ func (h *Handler) numKeptAbove(rs []rotatedFile, r rotatedFile) int {
 func (h *Handler) Close() error {
 	h.out.mu.Lock()
 	defer h.out.mu.Unlock()
+	h.out.closed = true
 	if h.out.file == nil {
 		return nil
 	}
