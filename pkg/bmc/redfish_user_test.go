@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -843,54 +844,76 @@ func TestRedfishUM_ToggleTaskMonitor(t *testing.T) {
 	}
 }
 
-// taskDeadline is a caller deadline that passes when the test calls pass, not
-// after a fixed time that would also cover the requests before the task.
-type taskDeadline struct {
-	context.Context
-	once sync.Once
-	done chan struct{}
-}
+// inMemoryService answers a client's requests from handler on the calling
+// goroutine, with no socket, so a synctest bubble controls the whole exchange.
+// Like a real transport it fails a request whose context has ended.
+type inMemoryService struct{ handler http.Handler }
 
-func newTaskDeadline() *taskDeadline {
-	return &taskDeadline{Context: context.Background(), done: make(chan struct{})}
-}
-
-func (d *taskDeadline) pass() { d.once.Do(func() { close(d.done) }) }
-
-func (d *taskDeadline) Done() <-chan struct{} { return d.done }
-
-func (d *taskDeadline) Err() error {
-	select {
-	case <-d.done:
-		return context.DeadlineExceeded
-	default:
-		return nil
+func (s inMemoryService) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	served := r.Clone(r.Context())
+	if served.Body == nil {
+		served.Body = http.NoBody // what a server hands its handler
 	}
+	s.handler.ServeHTTP(rec, served)
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	return rec.Result(), nil
 }
 
 // TestRedfishUM_ToggleTaskDeadline: a task still running when the caller's
 // deadline passes is reported pending (outcome unknown), not as a failure.
-// The deadline passes at a task monitor read, so the service has accepted
-// the change however slow the machine is.
+// The deadline is a real one, earlier than the poll's own budget, and the
+// clock is the bubble's: it moves only when the poll waits.
 func TestRedfishUM_ToggleTaskDeadline(t *testing.T) {
-	fastTaskPoll(t)
-	bmc := newFakeBMC(t)
-	defer bmc.close()
-	bmc.patchStatus = http.StatusAccepted
-	deadline := newTaskDeadline()
-	bmc.task = func(w http.ResponseWriter, r *http.Request) {
-		deadline.pass()
-		w.WriteHeader(http.StatusAccepted)
+	const callerTimeout = 10*time.Second + 500*time.Millisecond
+	if callerTimeout >= redfishTaskMaxWait {
+		t.Fatalf("the caller's %v must end before the poll budget %v", callerTimeout, redfishTaskMaxWait)
 	}
-	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
-	defer um.Close()
-	err := um.SetUserEnabled(deadline, 2, false)
-	var pending ErrRedfishPending
-	if !errors.As(err, &pending) {
-		t.Fatalf("err = %v, want ErrRedfishPending", err)
+	cases := []struct {
+		name  string
+		task  http.HandlerFunc
+		polls int
+	}{
+		{"during the first monitor read", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, 1},
+		{"between monitor reads", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }, 11},
 	}
-	if pending.TaskMonitor != "/redfish/v1/TaskService/Tasks/1" {
-		t.Fatalf("TaskMonitor = %q", pending.TaskMonitor)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bmc := newFakeBMC(t)
+			defer bmc.close()
+			bmc.patchStatus = http.StatusAccepted
+			bmc.task = tc.task
+			// Built outside the bubble: the secret store's goroutines
+			// outlive the test.
+			um, err := NewRedfishUserManager(bmc.cfg(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer um.Close()
+			um.(*redfishUserManager).transport.httpClient.Transport = inMemoryService{bmc.server.Config.Handler}
+
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ctx, cancel := context.WithTimeout(context.Background(), callerTimeout)
+				defer cancel()
+				err := um.SetUserEnabled(ctx, 2, false)
+				var pending ErrRedfishPending
+				if !errors.As(err, &pending) {
+					t.Fatalf("err = %v, want ErrRedfishPending", err)
+				}
+				if pending.TaskMonitor != "/redfish/v1/TaskService/Tasks/1" {
+					t.Errorf("TaskMonitor = %q", pending.TaskMonitor)
+				}
+				if waited := time.Since(start); waited != callerTimeout {
+					t.Errorf("the poll ended after %v, want the caller's deadline %v", waited, callerTimeout)
+				}
+			})
+			if bmc.taskPolls != tc.polls {
+				t.Errorf("monitor polled %d times, want %d", bmc.taskPolls, tc.polls)
+			}
+		})
 	}
 }
 

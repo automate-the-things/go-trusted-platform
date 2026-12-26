@@ -17,6 +17,8 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -58,12 +60,14 @@ func DefaultResolverConfig() *ResolverConfig {
 }
 
 // PrimaryServer returns the first resolver server formatted as "address:port".
+// An IPv6 address is put in brackets, whether or not it is configured with them.
 // PrimaryServer returns an empty string if no servers are configured.
 func (r *ResolverConfig) PrimaryServer() string {
 	if len(r.Servers) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%s:%d", r.Servers[0].Address, r.Servers[0].Port)
+	host := strings.TrimSuffix(strings.TrimPrefix(r.Servers[0].Address, "["), "]")
+	return net.JoinHostPort(host, strconv.Itoa(r.Servers[0].Port))
 }
 
 // PrimaryServerDnsmasq returns the first resolver server formatted as "address#port"

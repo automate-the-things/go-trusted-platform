@@ -14,13 +14,16 @@
 package gateway
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
@@ -32,23 +35,24 @@ import (
 // /perf/flows, which installs flows on a live bridge, is not served here.
 const perfBasePath = "/sdn/gateway/perf"
 
-// ErrInvalidZone is the 400 a ?zone= that is not a conntrack zone
+// errInvalidZone is the 400 a ?zone= that is not a conntrack zone
 // (0-65535) answers.
-type ErrInvalidZone struct {
+type errInvalidZone struct {
 	Value string
 }
 
-func (e *ErrInvalidZone) Error() string {
+func (e *errInvalidZone) Error() string {
 	return "zone must be 0-65535, got " + strconv.Quote(e.Value)
 }
 
 // PerfRouter wires the datapath and conntrack counters onto the
 // in-process GatewayServiceServer.
 type PerfRouter struct {
-	logger       *logging.Logger
-	server       platformv1.GatewayServiceServer
-	respWriter   response.HttpWriter
-	systemTenant func(http.Handler) http.Handler
+	logger          *logging.Logger
+	server          platformv1.GatewayServiceServer
+	respWriter      response.HttpWriter
+	scopeAuthorizer middleware.ScopeAuthorizer
+	systemTenant    func(http.Handler) http.Handler
 	router.WebServiceRouter
 }
 
@@ -67,14 +71,26 @@ func (r *PerfRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler)
 	r.systemTenant = guard
 }
 
-// RegisterRoutes mounts the perf routes.
+// SetScopeAuthorizer sets the authorizer that enforces each route's scope.
+// Without one every route answers 403.
+func (r *PerfRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
+	r.scopeAuthorizer = authorizer
+}
+
+// requireScope admits a system tenant caller holding scope to handler.
+func (r *PerfRouter) requireScope(scope string, handler http.HandlerFunc) http.Handler {
+	return systemTenantScoped(r.systemTenant, r.scopeAuthorizer, scope, handler)
+}
+
+// RegisterRoutes mounts the perf routes. Both need the admin role (the
+// parent's gate), the system tenant, and sdn:read.
 //
 //	GET /api/v1/sdn/gateway/perf/datapath  - GetPerfDatapath (?bridge=)
 //	GET /api/v1/sdn/gateway/perf/conntrack - GetPerfConntrack (?zone=)
 func (r *PerfRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(perfBasePath).Subrouter()
-	sr.Handle("/datapath", systemTenantOnly(r.systemTenant, r.datapath)).Methods(http.MethodGet)
-	sr.Handle("/conntrack", systemTenantOnly(r.systemTenant, r.conntrack)).Methods(http.MethodGet)
+	sr.Handle("/datapath", r.requireScope(scopeSDNRead, r.datapath)).Methods(http.MethodGet)
+	sr.Handle("/conntrack", r.requireScope(scopeSDNRead, r.conntrack)).Methods(http.MethodGet)
 }
 
 func (r *PerfRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
@@ -85,12 +101,28 @@ func (r *PerfRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
 	return true
 }
 
+// query parses the request's query string and answers 400 when it is
+// malformed. URL.Query drops a malformed pair, so ?zone=%zz would read the
+// table of every zone instead of being refused.
+func (r *PerfRouter) query(w http.ResponseWriter, req *http.Request) (url.Values, bool) {
+	q, err := url.ParseQuery(req.URL.RawQuery)
+	if err != nil {
+		r.respWriter.Error400(w, req, fmt.Errorf("malformed query string: %w", err))
+		return nil, false
+	}
+	return q, true
+}
+
 func (r *PerfRouter) datapath(w http.ResponseWriter, req *http.Request) {
 	if !r.ensure(w, req) {
 		return
 	}
+	q, ok := r.query(w, req)
+	if !ok {
+		return
+	}
 	resp, err := r.server.GetPerfDatapath(req.Context(), &platformv1.GetPerfDatapathRequest{
-		Bridge: req.URL.Query().Get("bridge"),
+		Bridge: q.Get("bridge"),
 	})
 	if err != nil {
 		protorest.WriteError(w, req, r.respWriter, err)
@@ -111,12 +143,16 @@ func (r *PerfRouter) conntrack(w http.ResponseWriter, req *http.Request) {
 	if !r.ensure(w, req) {
 		return
 	}
+	q, ok := r.query(w, req)
+	if !ok {
+		return
+	}
 	in := &platformv1.GetPerfConntrackRequest{}
-	if q := req.URL.Query(); q.Has("zone") {
+	if q.Has("zone") {
 		value := q.Get("zone")
 		parsed, err := strconv.ParseUint(value, 10, 16)
 		if err != nil {
-			r.respWriter.Error400(w, req, &ErrInvalidZone{Value: value})
+			r.respWriter.Error400(w, req, &errInvalidZone{Value: value})
 			return
 		}
 		zone := uint32(parsed)
