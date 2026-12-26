@@ -598,7 +598,10 @@ func (s *Service) stopService(ctx context.Context, serviceName string, force boo
 
 // GetServiceStatus returns the status of a specific service
 func (s *Service) GetServiceStatus(ctx context.Context, req *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error) {
-	serviceName := serviceNameFromType(req.GetService())
+	serviceName, err := knownServiceName(req.GetService())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 
 	s.mu.RLock()
 	state, exists := s.services[serviceName]
@@ -641,8 +644,65 @@ func (s *Service) GetServiceStatus(ctx context.Context, req *platformv1.GetServi
 	}, nil
 }
 
-// ListServices returns a list of all managed services
+// errListFilterValue is a ListServicesRequest filter value that names no
+// service type or no service status (UNSPECIFIED or a value this daemon does
+// not know). It stays private; callers receive codes.InvalidArgument.
+type errListFilterValue struct {
+	field string
+	value string
+}
+
+// Error implements the error interface.
+func (e errListFilterValue) Error() string {
+	return fmt.Sprintf("list services: %s filter value %s names no daemon service %s", e.field, e.value, e.field)
+}
+
+// serviceListFilter is the parsed Types and Statuses of a
+// ListServicesRequest; an empty set matches every service.
+type serviceListFilter struct {
+	types    map[platformv1.ServiceType]bool
+	statuses map[platformv1.ServiceStatus]bool
+}
+
+// newServiceListFilter parses the request's filter, refusing a type with no
+// daemon service name or a status that is not one a service reports.
+func newServiceListFilter(req *platformv1.ListServicesRequest) (serviceListFilter, error) {
+	f := serviceListFilter{
+		types:    make(map[platformv1.ServiceType]bool, len(req.GetTypes())),
+		statuses: make(map[platformv1.ServiceStatus]bool, len(req.GetStatuses())),
+	}
+	for _, t := range req.GetTypes() {
+		if _, err := knownServiceName(t); err != nil {
+			return f, errListFilterValue{field: "type", value: t.String()}
+		}
+		f.types[t] = true
+	}
+	for _, st := range req.GetStatuses() {
+		if _, ok := serviceStatusNames[st]; !ok {
+			return f, errListFilterValue{field: "status", value: st.String()}
+		}
+		f.statuses[st] = true
+	}
+	return f, nil
+}
+
+// matches reports whether a service of type t in status st passes the filter.
+func (f serviceListFilter) matches(t platformv1.ServiceType, st platformv1.ServiceStatus) bool {
+	return (len(f.types) == 0 || f.types[t]) && (len(f.statuses) == 0 || f.statuses[st])
+}
+
+// ListServices returns the managed services. Types and Statuses filter the
+// list: a service is listed when its type is one of Types (or Types is
+// empty) and its status one of Statuses (or Statuses is empty). A filter
+// value naming no service type or status is codes.InvalidArgument. The QUIC
+// and MCP handlers pass their filter through here, so every transport
+// answers the same list (#3429).
 func (s *Service) ListServices(ctx context.Context, req *platformv1.ListServicesRequest) (*platformv1.ListServicesResponse, error) {
+	filter, err := newServiceListFilter(req)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -665,9 +725,14 @@ func (s *Service) ListServices(ctx context.Context, req *platformv1.ListServices
 		}
 
 		svcStatus := state.observedStatus()
+		svcType := serviceTypeFromName(name)
+		if !filter.matches(svcType, svcStatus) {
+			state.mu.RUnlock()
+			continue
+		}
 		info := &platformv1.ServiceInfo{
 			Name:          name,
-			Type:          serviceTypeFromName(name),
+			Type:          svcType,
 			Status:        svcStatus,
 			StartedAt:     startedAt,
 			UptimeSeconds: uptimeSeconds,
@@ -850,7 +915,7 @@ func (s *Service) ListEntityTypes(ctx context.Context, req *platformv1.ListEntit
 	}
 
 	// Discover entity types dynamically from QuicBaaS
-	entityTypeNames, _, _, err := client.ListEntityTypes(ctx, 1000, "")
+	entityTypeNames, err := listAllEntityTypes(ctx, client)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "failed to list entity types: "+err.Error())
 	}
@@ -879,7 +944,7 @@ func (s *Service) ListEntityTypes(ctx context.Context, req *platformv1.ListEntit
 			pageToken = nextToken
 		}
 
-		if count > 0 {
+		if typeStatus != "error" && count > 0 {
 			typeStatus = "active"
 			activeTypes++
 		}
@@ -917,7 +982,7 @@ func (s *Service) DumpEntityType(req *platformv1.DumpEntityTypeRequest, stream p
 		entityTypes = []string{req.EntityType}
 	} else {
 		// Discover entity types dynamically from QuicBaaS
-		discoveredTypes, _, _, listErr := client.ListEntityTypes(ctx, 1000, "")
+		discoveredTypes, listErr := listAllEntityTypes(ctx, client)
 		if listErr != nil {
 			return status.Error(codes.Internal, "failed to list entity types: "+listErr.Error())
 		}
@@ -1001,6 +1066,33 @@ func (s *Service) getQuicBaaSClient() (quicbaas.ClientInterface, string, error) 
 	return client, datastorePath, nil
 }
 
+// entityTypePageSize is the page size used to discover entity types.
+const entityTypePageSize = 1000
+
+// listAllEntityTypes pages through every entity type the client reports.
+// A next-page token that was already seen is refused, so a faulty server
+// cannot keep the loop going.
+func listAllEntityTypes(ctx context.Context, client quicbaas.ClientInterface) ([]string, error) {
+	var all []string
+	seen := make(map[string]struct{})
+	pageToken := ""
+	for {
+		names, nextToken, _, err := client.ListEntityTypes(ctx, entityTypePageSize, pageToken)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, names...)
+		if nextToken == "" {
+			return all, nil
+		}
+		if _, dup := seen[nextToken]; dup {
+			return nil, fmt.Errorf("entity type page token %q repeated", nextToken)
+		}
+		seen[nextToken] = struct{}{}
+		pageToken = nextToken
+	}
+}
+
 // Helper functions
 
 // generateSubscriptionID returns a unique identifier for a stream subscription.
@@ -1041,6 +1133,69 @@ func serviceTypeFromName(name string) platformv1.ServiceType {
 	default:
 		return platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED
 	}
+}
+
+// errUnknownServiceType is a request naming a ServiceType with no daemon
+// service name: SERVICE_TYPE_UNSPECIFIED or a value this daemon does not
+// know. It stays private; callers receive codes.InvalidArgument (#3429).
+// serviceStatusNames are the lower-case status names the daemon's QUIC, MCP
+// and REST records carry, for the statuses a service reports.
+var serviceStatusNames = map[platformv1.ServiceStatus]string{
+	platformv1.ServiceStatus_SERVICE_STATUS_STOPPED:  "stopped",
+	platformv1.ServiceStatus_SERVICE_STATUS_STARTING: "starting",
+	platformv1.ServiceStatus_SERVICE_STATUS_RUNNING:  "running",
+	platformv1.ServiceStatus_SERVICE_STATUS_STOPPING: "stopping",
+	platformv1.ServiceStatus_SERVICE_STATUS_ERROR:    "error",
+}
+
+// serviceStatusFromName maps a lower-case status name to its ServiceStatus;
+// an unknown name is SERVICE_STATUS_UNSPECIFIED, which a list filter refuses.
+func serviceStatusFromName(name string) platformv1.ServiceStatus {
+	for st, n := range serviceStatusNames {
+		if n == name {
+			return st
+		}
+	}
+	return platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED
+}
+
+// serviceTypesFromNames and serviceStatusesFromNames carry a name-keyed
+// transport's list filter (QUIC, MCP) into the ListServicesRequest.
+func serviceTypesFromNames(names []string) []platformv1.ServiceType {
+	out := make([]platformv1.ServiceType, 0, len(names))
+	for _, n := range names {
+		out = append(out, serviceTypeFromName(n))
+	}
+	return out
+}
+
+func serviceStatusesFromNames(names []string) []platformv1.ServiceStatus {
+	out := make([]platformv1.ServiceStatus, 0, len(names))
+	for _, n := range names {
+		out = append(out, serviceStatusFromName(n))
+	}
+	return out
+}
+
+type errUnknownServiceType struct {
+	serviceType platformv1.ServiceType
+}
+
+// Error implements the error interface.
+func (e errUnknownServiceType) Error() string {
+	return fmt.Sprintf("service type %s names no daemon service", e.serviceType)
+}
+
+// knownServiceName returns the daemon name of svcType, or
+// errUnknownServiceType when the type names no service. Every transport
+// reaches GetServiceStatus through this check, so an unspecified or unknown
+// type is codes.InvalidArgument on each of them (#3429).
+func knownServiceName(svcType platformv1.ServiceType) (string, error) {
+	name := serviceNameFromType(svcType)
+	if name == "unknown" {
+		return "", errUnknownServiceType{serviceType: svcType}
+	}
+	return name, nil
 }
 
 func serviceNameFromType(svcType platformv1.ServiceType) string {
