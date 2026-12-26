@@ -238,6 +238,18 @@ func TestDNSUpdateRecord_DaemonNative(t *testing.T) {
 		assert.Equal(t, 1, mock.CallCount("AddRecord"))
 	})
 
+	t.Run("a TTL out of range keeps the old record", func(t *testing.T) {
+		mock := NewMockDNSService()
+		handler := createDNSUnitTestHandler(mock)
+		req := createDNSUnitTestRequest(t, quicwire.OpDNSUpdateRecord, &DNSUpdateRecordRequest{
+			Zone: "example.com.", Name: "www", RecordType: "A", Value: "192.0.2.4", TTL: 3000000000,
+		})
+		resp := handler.HandleRequest(ctx, req)
+		assert.Equal(t, quicwire.StatusInvalidArgument, resp.Status)
+		assert.Equal(t, 0, mock.CallCount("DeleteRecord"))
+		assert.Equal(t, 0, mock.CallCount("AddRecord"))
+	})
+
 	t.Run("missing zone", func(t *testing.T) {
 		handler := createDNSUnitTestHandler(NewMockDNSService())
 		req := createDNSUnitTestRequest(t, quicwire.OpDNSUpdateRecord, &DNSUpdateRecordRequest{Name: "www", RecordType: "A", Value: "1.2.3.4"})

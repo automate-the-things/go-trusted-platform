@@ -65,6 +65,7 @@ func TestValidateAAAARecordValue(t *testing.T) {
 		{name: "empty", value: "", wantErr: ErrInvalidIPv6Address},
 		{name: "ipv4", value: "192.0.2.10", wantErr: ErrInvalidIPv6Address},
 		{name: "ipv4-mapped ipv6", value: "::ffff:192.0.2.10", wantErr: ErrInvalidIPv6Address},
+		{name: "with a zone", value: "2001:db8::1%eth0", wantErr: ErrInvalidIPv6Address},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -49,7 +49,7 @@ func (e errNoStrictLookup) Error() string {
 }
 
 // entityLookup is implemented by storage that can tell a confirmed entity
-// miss from a failed lookup. Storage.Get folds every not-found-shaped error
+// miss from a failed lookup. Storage.Get folds every typed not-found error
 // (a missing shard, route or partition as well as a missing entity) into
 // found=false; lookupEntity reports found=false only when the backend
 // answered that this entity is absent, and returns any other failure as an
@@ -173,7 +173,8 @@ func (d *GenericDAO[E]) lookupAny(ctx context.Context, id uint64) (any, bool, er
 // lookup reads an entity by ID through the storage's strict lookup when it
 // has one (entityLookup), so found=false is a confirmed miss and every
 // failed lookup is an error. Storage without one cannot confirm a miss, so
-// lookup refuses rather than trusting Get, which folds failures into misses.
+// lookup refuses rather than trusting Get, which folds a typed not-found
+// of a shard or route into a miss.
 func (d *GenericDAO[E]) lookup(ctx context.Context, id uint64) (E, bool, error) {
 	var zero E
 	if err := d.checkContext(ctx, "Lookup"); err != nil {
