@@ -225,9 +225,9 @@ func manifestBase64Arg(encoded, field string) ([]byte, error) {
 
 // manifestUint32Arg reads an optional non-negative integer argument.
 func manifestUint32Arg(args map[string]interface{}, key string) (uint32, error) {
-	n := getInt64(args, key)
-	if n < 0 || n > math.MaxUint32 {
-		return 0, ErrInvalidManifestArgument{Field: key, Reason: "must be between 0 and 4294967295"}
+	n, err := uintArgUpTo(args, key, math.MaxUint32)
+	if err != nil {
+		return 0, ErrInvalidManifestArgument{Field: key, Reason: "must be a whole number between 0 and 4294967295"}
 	}
 	return uint32(n), nil
 }

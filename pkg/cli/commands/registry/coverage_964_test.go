@@ -22,6 +22,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -721,7 +722,7 @@ func TestRunDelete_RefusedReplyFails(t *testing.T) {
 		Status: &platformv1.Status{Success: false, Message: "image in use"},
 	}})
 	want := map[cli.OutputFormat]string{
-		cli.OutputFormatTable: "Failed to delete image: app:v1",
+		cli.OutputFormatTable: "[ERROR] Failed to delete image: app:v1: image in use\n",
 		cli.OutputFormatJSON:  `"deleted": false`,
 		cli.OutputFormatYAML:  "deleted: false",
 	}
@@ -736,8 +737,19 @@ func TestRunDelete_RefusedReplyFails(t *testing.T) {
 			assert.Equal(t, "app:v1", target.Reference)
 			assert.EqualError(t, target.Err, "image in use")
 			assert.Contains(t, out, line)
+			assert.Equal(t, 1, strings.Count(out, "image in use"), out)
 		})
 	}
+
+	t.Run("table without a message", func(t *testing.T) {
+		newFlags := startRegistryServer(t, &fakeRegistryServer{deleteResp: &platformv1.DeleteArtifactResponse{Status: &platformv1.Status{}}})
+		var err error
+		out := captureRegistryStdout(t, func() {
+			err = runDelete(newFlags(cli.OutputFormatTable), "app:v1", true, false, false)
+		})
+		require.Error(t, err)
+		assert.Contains(t, out, "[ERROR] Failed to delete image: app:v1: the server did not report success\n")
+	})
 }
 
 func registryStatusResponse() *platformv1.RegistryStatusResponse {

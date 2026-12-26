@@ -251,20 +251,44 @@ var _ bmc.TLSProvider = (*resolverTLSProvider)(nil)
 // resolver construction fails — callers should check for nil and gate
 // trust-dependent operations accordingly.
 func (app *App) TrustResolver() trust.Resolver {
-	if app.trustResolver != nil {
-		return app.trustResolver
-	}
-	if app.TrustConfig == nil {
-		return nil
-	}
-	resolverOpts := app.buildTOFUResolverOpts()
-	r, err := trust.NewResolver(app.TrustConfig, app.Logger, resolverOpts...)
+	r, err := app.buildTrustResolver()
 	if err != nil {
 		app.Logger.Warn("TrustResolver: failed to build trust resolver", "error", err)
 		return nil
 	}
-	app.trustResolver = r
 	return r
+}
+
+// buildTrustResolver returns the cached trust Resolver or builds and caches
+// it. It returns nil and no error when TrustConfig is nil.
+func (app *App) buildTrustResolver() (trust.Resolver, error) {
+	if app.trustResolver != nil {
+		return app.trustResolver, nil
+	}
+	if app.TrustConfig == nil {
+		return nil, nil
+	}
+	resolverOpts := app.buildTOFUResolverOpts()
+	r, err := trust.NewResolver(app.TrustConfig, app.Logger, resolverOpts...)
+	if err != nil {
+		return nil, err
+	}
+	app.trustResolver = r
+	return r, nil
+}
+
+// enrollmentTrustResolver returns the trust Resolver the BMC ceremonies need.
+// Its error tells a missing trust configuration from one that is present and
+// cannot be used.
+func (app *App) enrollmentTrustResolver() (trust.Resolver, error) {
+	r, err := app.buildTrustResolver()
+	if err != nil {
+		return nil, bmcTrustResolverError{cause: err}
+	}
+	if r == nil {
+		return nil, ErrBMCEnrollNoTrustResolver{}
+	}
+	return r, nil
 }
 
 // BMCTLSProvider returns a bmc.TLSProvider that produces a *tls.Config
@@ -299,9 +323,9 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 		return nil, bmc.ErrNilConfig{}
 	}
 
-	resolver := app.TrustResolver()
-	if resolver == nil {
-		return nil, ErrBMCEnrollNoTrustResolver{}
+	resolver, err := app.enrollmentTrustResolver()
+	if err != nil {
+		return nil, err
 	}
 
 	// deviceID is the BMC profile ID the REST and gRPC routes carry. The
@@ -650,14 +674,14 @@ func runEnrollCore(
 			})
 			return result, ErrBMCEnrollNoInternalZone{DeviceID: deviceID}
 		}
-		dnsName, regErr := core.dnsRegister(ctx, host, host, internalZone)
+		dnsName, regErr := core.dnsRegister(ctx, bmcDNSLabel(host), host, internalZone)
 		if regErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "dns-register",
 				OK:     false,
 				Detail: regErr.Error(),
 			})
-			return result, ErrBMCEnrollCredStore{DeviceID: deviceID, Cause: regErr}
+			return result, bmcDNSRegisterError{deviceID: deviceID, host: host, cause: regErr}
 		}
 		result.DNSName = dnsName
 		result.Steps = append(result.Steps, BMCEnrollStep{
@@ -730,22 +754,7 @@ func runEnrollCore(
 		return result, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: loadErr}
 	}
 
-	enrollment := &entities.BMCEnrollment{
-		EnrolledAt:    time.Now().UTC(),
-		Host:          result.Hostname,
-		PinSPKISHA256: result.PinSPKISHA256,
-		DNSName:       result.DNSName,
-		TLSAPublished: tlsaPublished,
-	}
-	if result.FactoryCertMeta.SHA256 != "" {
-		enrollment.FactoryCertSHA256 = result.FactoryCertMeta.SHA256
-	}
-	if newLeafCert != nil {
-		enrollment.CertSerial = newLeafCert.SerialNumber.String()
-		enrollment.CertNotAfter = newLeafCert.NotAfter
-	}
-
-	dev.BMCEnrollment = enrollment
+	dev.BMCEnrollment = nextBMCEnrollment(dev.BMCEnrollment, result, newLeafCert, tlsaPublished)
 	dev.UpdatedAt = time.Now().UTC()
 
 	if saveErr := core.deviceSaver(ctx, dev); saveErr != nil {
@@ -764,6 +773,14 @@ func runEnrollCore(
 	})
 
 	return result, nil
+}
+
+// bmcDNSLabel returns the BMC address as one DNS label: dots and colons
+// become hyphens. An address used as it is, 192.0.2.10 for example, adds
+// labels to the record name, and DNS registration takes the last of them for
+// a zone of its own.
+func bmcDNSLabel(host string) string {
+	return strings.NewReplacer(".", "-", ":", "-").Replace(host)
 }
 
 // enrollmentFlags is the resolved boolean set after merging profile defaults

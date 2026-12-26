@@ -96,6 +96,9 @@ var gatewayAllowedPrefixes = []string{
 	// Carried by pkg/sdn/gateway/modes (PXE gateway mode).
 	"pkg/ipxe",
 	"pkg/testenv",
+	// Carried by pkg/ipxe: the variable through which other packages' tests
+	// reach its listen seam; it imports only net.
+	"internal/ipxehook",
 	// Carried by pkg/ipxe: the Raspberry Pi bootloader's netboot protocol
 	// (recognising a Pi's DHCP request, its option 43). Pure protocol —
 	// dhcpv4, tftp, logging; the TFTP tree staging, which needs the image
