@@ -19,6 +19,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,4 +73,26 @@ func TestClient_GuardedCreate_EmbeddedOneClaimAcrossTenants(t *testing.T) {
 	created, err = c.PutIfAbsent(context.Background(), key, []byte("c"))
 	require.NoError(t, err)
 	assert.True(t, created, "a released claim can be taken again")
+}
+
+// A claim written before go-quicbaas v0.16.2 is held at the unprefixed key
+// {entity type}:{id}, which is the system keyspace now: it is still a claim,
+// so an EK first use cannot be won a second time after the upgrade.
+func TestClient_GuardedCreate_EmbeddedClaimBeforeUpgradeHolds(t *testing.T) {
+	setup := newTestClient(t)
+	defer setup.cleanup()
+	c := setup.client
+	const key = "/gtp/device/profiles/7112/ek-first-use"
+	ctx := context.Background()
+
+	_, err := c.Service().Put(tenantctx.WithSystem(ctx), &service.PutRequest{
+		EntityType: guardedEntityType,
+		ID:         guardedEntityID(key),
+		Data:       []byte("before"),
+	})
+	require.NoError(t, err)
+
+	created, err := c.PutIfAbsent(tenantctx.WithTenant(ctx, "tenant-a"), key, []byte("after"))
+	require.NoError(t, err)
+	assert.False(t, created, "the claim from before the upgrade was won again")
 }
