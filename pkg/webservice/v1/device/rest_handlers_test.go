@@ -85,7 +85,7 @@ func (m *mockDeviceService) Get(ctx context.Context, id uint64) (*entities.Devic
 	}
 	device, ok := m.devices[id]
 	if !ok {
-		return nil, errors.New("device not found")
+		return nil, quicbaas.ErrNotFound{EntityType: "device", ID: id}
 	}
 	return device, nil
 }
@@ -103,7 +103,7 @@ func (m *mockDeviceService) Update(ctx context.Context, device *entities.Device)
 		return m.updateErr
 	}
 	if _, ok := m.devices[device.ID]; !ok {
-		return errors.New("failed to get device for update")
+		return &devicepkg.WrappedError{Msg: "failed to get device for update", Err: quicbaas.ErrNotFound{EntityType: "device", ID: device.ID}}
 	}
 	m.devices[device.ID] = device
 	return nil
@@ -141,7 +141,7 @@ func (m *mockDeviceService) FindBySerial(ctx context.Context, serial string) (*e
 			return d, nil
 		}
 	}
-	return nil, errors.New("device not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device", IndexField: "Serial", Value: serial}
 }
 
 // FindByHostname finds a device by its IDevID hostname.
@@ -190,7 +190,7 @@ func (m *mockProfileService) Get(ctx context.Context, id uint64) (*entities.Devi
 	}
 	profile, ok := m.profiles[id]
 	if !ok {
-		return nil, errors.New("profile not found")
+		return nil, quicbaas.ErrNotFound{EntityType: "device_profile", ID: id}
 	}
 	return profile, nil
 }
@@ -208,7 +208,7 @@ func (m *mockProfileService) Update(ctx context.Context, profile *entities.Devic
 		return m.updateErr
 	}
 	if _, ok := m.profiles[profile.ID]; !ok {
-		return errors.New("failed to get profile for update")
+		return &devicepkg.WrappedError{Msg: "failed to get profile for update", Err: quicbaas.ErrNotFound{EntityType: "device_profile", ID: profile.ID}}
 	}
 	m.profiles[profile.ID] = profile
 	return nil
@@ -246,7 +246,7 @@ func (m *mockProfileService) FindByMACAddress(ctx context.Context, macAddr strin
 			return p, nil
 		}
 	}
-	return nil, errors.New("profile not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device_profile"}
 }
 
 func (m *mockProfileService) FindBySerial(ctx context.Context, serial string) (*entities.DeviceProfile, error) {
@@ -258,7 +258,7 @@ func (m *mockProfileService) FindBySerial(ctx context.Context, serial string) (*
 			return p, nil
 		}
 	}
-	return nil, errors.New("profile not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device_profile"}
 }
 
 func (m *mockProfileService) FindMatchingProfile(ctx context.Context, macAddr, serial, model string) (*entities.DeviceProfile, error) {
@@ -272,7 +272,7 @@ func (m *mockProfileService) FindMatchingProfile(ctx context.Context, macAddr, s
 			}
 		}
 	}
-	return nil, errors.New("profile not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device_profile"}
 }
 
 func (m *mockProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uint64, ekSerial, mac, ekCertPEM string) error {
@@ -1138,14 +1138,14 @@ func TestCRUDHandler_HandleServiceError(t *testing.T) {
 	t.Run("not found error", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		handler.handleServiceError(w, req, errors.New("device not found"))
+		handler.handleServiceError(w, req, &devicepkg.WrappedError{Msg: "get", Err: quicbaas.ErrNotFound{EntityType: "device", ID: 9}})
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("invalid ID error", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		handler.handleServiceError(w, req, errors.New("invalid device ID"))
+		handler.handleServiceError(w, req, devicepkg.ErrInvalidDeviceID)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
 
@@ -1164,6 +1164,16 @@ func TestCRUDHandler_HandleServiceError(t *testing.T) {
 		handler.handleServiceError(w, req, errors.New("some other error"))
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
+
+	// The text of a storage fault never picks the status.
+	for _, text := range []string{"leader not found", "failed to get page", "invalid device ID in log entry"} {
+		t.Run("storage fault: "+text, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/test", nil)
+			handler.handleServiceError(w, req, &devicepkg.WrappedError{Msg: "failed to get device", Err: errors.New(text)})
+			assert.Equal(t, http.StatusInternalServerError, w.Code)
+		})
+	}
 }
 
 // TestCRUDHandler_InvalidDICEFields_Are400 pins that a malformed

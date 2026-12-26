@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -285,8 +286,8 @@ type DeviceStateResponse struct {
 	DeviceID      uint64    `json:"device_id"`
 	Serial        string    `json:"serial"`
 	State         string    `json:"state"`
-	LastAttested  time.Time `json:"last_attested,omitempty"`
-	LastHeartbeat time.Time `json:"last_heartbeat,omitempty"`
+	LastAttested  time.Time `json:"last_attested,omitzero"`
+	LastHeartbeat time.Time `json:"last_heartbeat,omitzero"`
 	Timestamp     time.Time `json:"timestamp"`
 }
 
@@ -332,6 +333,10 @@ type ProfileCreateRequest struct {
 	// device's own FQDN. There is deliberately no pcr_baseline request
 	// field: the baseline is read-only (#373, #448).
 	TLSServerName string `json:"tls_server_name,omitempty"`
+	// DeviceClass is the MCU board family the device enrolls as (avr,
+	// rp2350, esp32-c6, nrf54l15 or stm32h5). Empty means not an MCU
+	// device; any other value is rejected with 400.
+	DeviceClass string `json:"device_class,omitempty"`
 }
 
 // ProfileUpdateRequest represents a profile update request. All fields are
@@ -367,6 +372,8 @@ type ProfileUpdateRequest struct {
 	// collector server name, a value replaces it, and "" clears it so the
 	// collector verifies against each device's own FQDN again (#462).
 	TLSServerName *string `json:"tls_server_name,omitempty"`
+	// DeviceClass replaces the profile's MCU board family when non-empty.
+	DeviceClass string `json:"device_class,omitempty"`
 }
 
 // NetworkPhaseConfigRequest represents network phase configuration in requests.
@@ -419,6 +426,9 @@ type ProfileResponse struct {
 	// TLSServerName is the certificate name the attestation collector
 	// verifies a node of this profile against (#430).
 	TLSServerName string `json:"tls_server_name,omitempty"`
+	// DeviceClass is the MCU board family the device enrolls as; empty
+	// when the profile is not an MCU device.
+	DeviceClass string `json:"device_class,omitempty"`
 	// PCRBaseline is the expected measured state devices on this profile
 	// are verified against (#373). Read-only: reported here, never accepted
 	// on create or update (#448).
@@ -1183,6 +1193,7 @@ func (h *DeviceHandlers) handleCreateProfile(w http.ResponseWriter, r *http.Requ
 		Assigned:      req.Assigned,
 		AssignedAt:    req.AssignedAt,
 		TLSServerName: req.TLSServerName,
+		DeviceClass:   entities.DeviceClass(req.DeviceClass),
 	}
 
 	// Set network configurations from map-based request.
@@ -1385,6 +1396,9 @@ func (h *DeviceHandlers) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 	if req.AssignedAt != nil {
 		existing.AssignedAt = *req.AssignedAt
 	}
+	if req.DeviceClass != "" {
+		existing.DeviceClass = entities.DeviceClass(req.DeviceClass)
+	}
 	// tls_server_name is tri-state too; "" clears it explicitly (#462).
 	opts := device.ApplyTLSServerName(existing, req.TLSServerName)
 
@@ -1500,6 +1514,7 @@ func (h *DeviceHandlers) profileToResponse(p *entities.DeviceProfile) ProfileRes
 		Assigned:              p.Assigned,
 		AssignedAt:            p.AssignedAt,
 		TLSServerName:         p.TLSServerName,
+		DeviceClass:           string(p.DeviceClass),
 		PCRBaseline:           pcrBaselineEntityToResponse(p.PCRBaseline),
 	}
 
@@ -1587,51 +1602,37 @@ func (h *DeviceHandlers) writeError(w http.ResponseWriter, status int, err error
 	})
 }
 
-// writeDeviceError maps device errors to appropriate HTTP status codes.
+// writeDeviceError maps device errors to appropriate HTTP status codes. The
+// error's type decides the status, never its text.
 func (h *DeviceHandlers) writeDeviceError(w http.ResponseWriter, operation string, err error) {
-	var status int
-
-	switch {
-	case isNotFoundError(err):
-		status = http.StatusNotFound
-	case isAlreadyExistsError(err):
-		status = http.StatusConflict
-	case isInvalidIDError(err):
-		status = http.StatusBadRequest
-	default:
-		status = http.StatusInternalServerError
-	}
-
-	h.writeError(w, status, ErrDeviceOperationFailed{
+	h.writeError(w, deviceErrorStatus(err), ErrDeviceOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})
 }
 
-// writeProfileError maps profile errors to appropriate HTTP status codes.
+// writeProfileError maps profile errors to appropriate HTTP status codes. The
+// error's type decides the status, never its text.
 func (h *DeviceHandlers) writeProfileError(w http.ResponseWriter, operation string, err error) {
-	var status int
-
-	var vlans device.ErrProfileVLANsNotDistinct
-
-	switch {
-	// Typed validation failures from the service layer are client errors.
-	case errors.As(err, &vlans):
-		status = http.StatusBadRequest
-	case isNotFoundError(err):
-		status = http.StatusNotFound
-	case isAlreadyExistsError(err):
-		status = http.StatusConflict
-	case isInvalidIDError(err):
-		status = http.StatusBadRequest
-	default:
-		status = http.StatusInternalServerError
-	}
-
-	h.writeError(w, status, ErrProfileOperationFailed{
+	h.writeError(w, deviceErrorStatus(err), ErrProfileOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})
+}
+
+// deviceErrorStatus returns the HTTP status of a device or profile service
+// error, by the classification the webservice device router shares.
+func deviceErrorStatus(err error) int {
+	switch deviceclass.Code(err) {
+	case codes.InvalidArgument:
+		return http.StatusBadRequest
+	case codes.NotFound:
+		return http.StatusNotFound
+	case codes.AlreadyExists:
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 // =============================================================================
@@ -1701,37 +1702,6 @@ func calculateTotalPages(total, pageSize int) int {
 		pages++
 	}
 	return pages
-}
-
-// isNotFoundError checks if an error indicates a resource was not found.
-func isNotFoundError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	return contains(errStr, "not found") || contains(errStr, "record not found")
-}
-
-// isAlreadyExistsError checks if an error indicates a resource already exists.
-func isAlreadyExistsError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var serialTaken device.ErrDeviceSerialExists
-	if errors.As(err, &serialTaken) {
-		return true
-	}
-	errStr := err.Error()
-	return contains(errStr, "already exists") || contains(errStr, "duplicate")
-}
-
-// isInvalidIDError checks if an error indicates an invalid ID.
-func isInvalidIDError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	return contains(errStr, "invalid") && contains(errStr, "ID")
 }
 
 // contains checks if a string contains a substring (case-insensitive).

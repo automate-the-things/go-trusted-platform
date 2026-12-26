@@ -61,7 +61,8 @@ type LoginRequest struct {
 	// Tenant scopes the login ceremony to a tenant so the registered
 	// factor authenticator can apply per-tenant configuration when it
 	// issues the challenge (e.g. the WebAuthn relying-party id/origin).
-	// Empty selects the server's default/global configuration.
+	// The "fido2" method needs it: the server refuses to issue a FIDO2
+	// challenge without a tenant.
 	Tenant string
 
 	// Method selects the auth method ("mtls", "fido2", "piv").

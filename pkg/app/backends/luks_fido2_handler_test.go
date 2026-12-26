@@ -44,6 +44,15 @@ type stubXKMSFIDO2Handler struct {
 	// lastUV records RequireUserVerification from the last UnlockWithKey,
 	// so tests can see what the derivation actually enforced.
 	lastUV bool
+	// unlockErr, when set, is what UnlockWithKey fails with.
+	unlockErr error
+	// devices and listErr are the ListDevices answer.
+	devices []fido2.Device
+	listErr error
+	// listing, when non-nil, is closed when ListDevices is entered, which
+	// then blocks on blockList.
+	listing   chan struct{}
+	blockList chan struct{}
 }
 
 // newStubXKMSFIDO2Handler returns a stub seeded with the supplied bytes.
@@ -66,6 +75,9 @@ func (s *stubXKMSFIDO2Handler) UnlockWithKey(cfg *fido2.AuthenticationConfig) ([
 	if s.blockUntil != nil {
 		<-s.blockUntil
 	}
+	if s.unlockErr != nil {
+		return nil, s.unlockErr
+	}
 	// HMAC(cred||seed, salt) — deterministic, 32 bytes.
 	key := append([]byte{}, cfg.CredentialID...)
 	key = append(key, s.seed...)
@@ -74,7 +86,13 @@ func (s *stubXKMSFIDO2Handler) UnlockWithKey(cfg *fido2.AuthenticationConfig) ([
 	return mac.Sum(nil), nil
 }
 
-func (s *stubXKMSFIDO2Handler) ListDevices() ([]fido2.Device, error) { return nil, nil }
+func (s *stubXKMSFIDO2Handler) ListDevices() ([]fido2.Device, error) {
+	if s.listing != nil {
+		close(s.listing)
+		<-s.blockList
+	}
+	return s.devices, s.listErr
+}
 func (s *stubXKMSFIDO2Handler) WaitForDevice(ctx context.Context) (*fido2.Device, error) {
 	return nil, errors.New("not implemented")
 }
@@ -253,6 +271,99 @@ func TestLUKSFIDO2Handler_ContextCancelledDuringDerive(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
+}
+
+// With no authenticator to answer, enrolment and unlock report unavailable
+// hardware. They still match the derivation failure and keep its cause.
+func TestLUKSFIDO2Handler_NoAuthenticatorIsHardwareUnavailable(t *testing.T) {
+	errUnlock := errors.New("unlock failed")
+	for name, stub := range map[string]*stubXKMSFIDO2Handler{
+		"empty list": {unlockErr: errUnlock},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
+			for op, err := range luksFIDO2DeriveErrors(t, h) {
+				for _, want := range []error{ErrLUKSHardwareUnavailable, ErrLUKSFIDO2DeriveFailed, errUnlock} {
+					if !errors.Is(err, want) {
+						t.Errorf("%s: err = %v, want it to match %q", op, err, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A derivation that fails with an authenticator present (a missed touch, a
+// wrong credential) is not a hardware refusal, and neither is one whose device
+// list cannot be read: that listing proves no absence.
+func TestLUKSFIDO2Handler_FailedTouchStaysDeriveFailed(t *testing.T) {
+	errUnlock := errors.New("user presence timed out")
+	errList := errors.New("enumeration failed")
+	for name, stub := range map[string]*stubXKMSFIDO2Handler{
+		"device listed":           {unlockErr: errUnlock, devices: []fido2.Device{{}}},
+		"list error":              {unlockErr: errUnlock, listErr: errList},
+		"list error with devices": {unlockErr: errUnlock, listErr: errList, devices: []fido2.Device{{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
+			for op, err := range luksFIDO2DeriveErrors(t, h) {
+				if !errors.Is(err, ErrLUKSFIDO2DeriveFailed) || !errors.Is(err, errUnlock) {
+					t.Errorf("%s: err = %v, want ErrLUKSFIDO2DeriveFailed with its cause", op, err)
+				}
+				if errors.Is(err, ErrLUKSHardwareUnavailable) {
+					t.Errorf("%s: err = %v, must not match ErrLUKSHardwareUnavailable", op, err)
+				}
+			}
+		})
+	}
+}
+
+// Cancelling the context returns at once even while the device list is read.
+func TestLUKSFIDO2Handler_ContextCancelledDuringDeviceList(t *testing.T) {
+	stub := &stubXKMSFIDO2Handler{
+		unlockErr: errors.New("unlock failed"),
+		listing:   make(chan struct{}),
+		blockList: make(chan struct{}),
+	}
+	defer close(stub.blockList) // release the goroutine when test exits
+	h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.DeriveEnroll(ctx, hex.EncodeToString([]byte("slow-list")), false, false)
+		done <- err
+	}()
+
+	select {
+	case <-stub.listing:
+	case err := <-done:
+		t.Fatalf("DeriveEnroll returned %v without listing the devices", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("DeriveEnroll did not return after the context was cancelled")
+	}
+}
+
+// luksFIDO2DeriveErrors runs both derivation entry points and returns the
+// error of each.
+func luksFIDO2DeriveErrors(t *testing.T, h *luksFIDO2Handler) map[string]error {
+	t.Helper()
+	credID := hex.EncodeToString([]byte("credential-bytes"))
+	token, err := json.Marshal(&fido2LUKSToken{Type: LUKSFIDO2TokenType, CredentialID: credID, Salt: "c2FsdA=="})
+	if err != nil {
+		t.Fatalf("marshal token: %v", err)
+	}
+	_, enrollErr := h.DeriveEnroll(context.Background(), credID, false, false)
+	_, unlockErr := h.DeriveUnlock(context.Background(), token)
+	return map[string]error{"enroll": enrollErr, "unlock": unlockErr}
 }
 
 func TestDecodeCredentialID_AcceptsMultipleEncodings(t *testing.T) {

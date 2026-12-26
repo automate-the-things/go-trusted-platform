@@ -48,7 +48,7 @@ func newLookupClient(kv lookupFakeKV) *Client {
 	return c
 }
 
-// Get folds every not-found-shaped error into found=false; lookupEntity
+// Get folds every typed not-found error into found=false; lookupEntity
 // reports found=false only when the server answered that this entity is
 // absent, and returns every other not-found (a shard, a route) as an error.
 func TestClient_LookupEntity_TellsEntityMissFromFailedLookup(t *testing.T) {
@@ -57,7 +57,7 @@ func TestClient_LookupEntity_TellsEntityMissFromFailedLookup(t *testing.T) {
 	shardMiss := quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "shard not found")
 	c := newLookupClient(lookupFakeKV{err: shardMiss})
 	_, found, err := c.Get(ctx, "ProxyRoute", 42, 0)
-	require.NoError(t, err, "Get keeps folding not-found errors")
+	require.NoError(t, err, "Get keeps folding typed not-found errors")
 	assert.False(t, found)
 	_, found, err = c.lookupEntity(ctx, "ProxyRoute", 42, 0)
 	require.Error(t, err)

@@ -41,7 +41,8 @@ type Entry struct {
 // Empty fields mean "no constraint". MinLevel is matched
 // case-insensitively against the level strings the handler writes (DEBUG,
 // INFO, WARN, ERROR, FATAL, SECURITY). MaxAge caps how far back Query walks files; older
-// rotated files are skipped without parsing.
+// rotated files are skipped without parsing. Cursor is the NextCursor of an
+// earlier Query: only that page and the entries older than it are returned.
 type Filter struct {
 	Services []string
 	MinLevel string

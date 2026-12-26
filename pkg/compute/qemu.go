@@ -217,48 +217,23 @@ func generateInstanceID() string {
 	return hex.EncodeToString(b)
 }
 
-// createSWTPM creates and initializes a software TPM instance for a VM
-func (o *QEMUOrchestrator) createSWTPM(ctx context.Context, instanceID, workDir string) (tpmEmulator, error) {
-	// Create TPM state directory
-	tpmStateDir := filepath.Join(workDir, "tpm")
-	if err := os.MkdirAll(tpmStateDir, 0755); err != nil {
-		return nil, &WrappedError{Msg: "failed to create TPM state directory", Err: err}
-	}
-
-	// Configure swtpm for QEMU mode (uses --ctrl socket)
-	swtpmConfig := &swtpm.Config{
-		StateDir:   tpmStateDir,
-		SocketPath: filepath.Join(tpmStateDir, "swtpm.sock"),
-		PCRBanks:   []string{"sha256"},
-		LogLevel:   20,
-		Debug:      o.config.Debug,
-		QEMUMode:   true, // Enable QEMU mode for TPM emulation
-	}
-
-	// Create swtpm instance
-	tpm, err := o.emulatorFor(swtpmConfig)
-	if err != nil {
-		return nil, &WrappedError{Msg: "failed to create swtpm", Err: err}
-	}
-
-	// Initialize TPM state if not already initialized
-	if !tpm.IsInitialized() {
-		o.logger.Infof("Initializing TPM state for instance %s", instanceID)
-		if err := tpm.Initialize(ctx); err != nil {
-			return nil, &WrappedError{Msg: "failed to initialize swtpm", Err: err}
-		}
-	} else {
-		o.logger.Debugf("Using existing TPM state for instance %s", instanceID)
-	}
-
-	return tpm, nil
-}
-
 // SetVTPMGenerator injects the profile-aware vTPM facade used to source a VM's
 // swtpm from a profile-bound, CA-issued-EK bundle. It is called once by the
 // compute provider factory before the orchestrator serves any request.
 func (o *QEMUOrchestrator) SetVTPMGenerator(gen vtpm.Generator) {
 	o.vtpmGenerator = gen
+}
+
+// requireVTPMGenerator returns ErrVTPMIdentityRequired when no vTPM generator
+// is wired, whatever the profile carries: no VM boots with an anonymous swtpm.
+func (o *QEMUOrchestrator) requireVTPMGenerator(profile *entities.DeviceProfile) error {
+	if o.vtpmGenerator != nil {
+		return nil
+	}
+	return &SentinelCauseError{
+		Sentinel: ErrVTPMIdentityRequired,
+		Cause:    &MessageError{Msg: fmt.Sprintf("device profile %d (%s)", profile.ID, profile.Name)},
+	}
 }
 
 // provisionVTPM sources the VM's swtpm through the vTPM Generator facade,
@@ -267,27 +242,9 @@ func (o *QEMUOrchestrator) SetVTPMGenerator(gen vtpm.Generator) {
 // With a generator wired it resolves an existing profile-bound bundle
 // (prestaged via `platformctl vtpm create` / config-delivery EK prestaging)
 // or mints one for the profile (CA-issued EK when a CA is configured, plus
-// Secure Boot enrollment when requested). Without a generator it fails closed
-// with ErrVTPMIdentityRequired when the profile requires a hardware-rooted
-// identity, and otherwise falls back to a local identity-less swtpm with a
-// loud warning — never a silent downgrade.
+// Secure Boot enrollment when requested). CreateWithSpec has already refused
+// a TPM VM without a generator (requireVTPMGenerator).
 func (o *QEMUOrchestrator) provisionVTPM(ctx context.Context, profile *entities.DeviceProfile, cfg *InstanceConfig) (tpmEmulator, string, string, error) {
-	if o.vtpmGenerator == nil {
-		if vtpmIdentityRequired(profile, cfg) {
-			return nil, "", "", &SentinelCauseError{
-				Sentinel: ErrVTPMIdentityRequired,
-				Cause:    &MessageError{Msg: fmt.Sprintf("device profile %d (%s)", profile.ID, profile.Name)},
-			}
-		}
-		o.logger.Warnf("No vTPM generator configured; VM for profile %d (%s) will boot with an anonymous swtpm and NO CA-issued EK identity", profile.ID, profile.Name)
-		tpm, err := o.createSWTPM(ctx, profile.Name, cfg.WorkDir)
-		if err != nil {
-			return nil, "", "", &WrappedError{Msg: "failed to create swtpm", Err: err}
-		}
-		socketPath := tpm.SocketPath()
-		return tpm, socketPath, "", nil
-	}
-
 	inst, err := o.vtpmGenerator.GetByProfile(ctx, profile.ID)
 	if err != nil {
 		if _, ok := err.(vtpm.ErrProfileNotAssociated); !ok {
@@ -349,16 +306,6 @@ func (o *QEMUOrchestrator) defaultEmulator(config *swtpm.Config) (tpmEmulator, e
 	return tpm, nil
 }
 
-// vtpmIdentityRequired reports whether the profile requires a CA-issued,
-// hardware-rooted vTPM identity: Secure Boot enabled, or a prestaged EK
-// certificate / EK serial.
-func vtpmIdentityRequired(profile *entities.DeviceProfile, cfg *InstanceConfig) bool {
-	if cfg != nil && cfg.SecureBoot {
-		return true
-	}
-	return profile != nil && (profile.EKCert != "" || profile.EKSerial != "")
-}
-
 // Create creates a new VM instance from a device profile
 func (o *QEMUOrchestrator) Create(ctx context.Context, profile *entities.DeviceProfile) (*Instance, error) {
 	return o.CreateWithSpec(ctx, profile, VMSpec{})
@@ -381,6 +328,15 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	// Check instance limit
 	if len(o.instances) >= o.config.MaxInstances {
 		return nil, ErrResourceExhausted
+	}
+
+	// Refuse a TPM VM without a vTPM generator before anything is allocated:
+	// the caller gets no instance ID, so it could not delete what a later
+	// refusal leaves behind.
+	if !spec.DisableTPM {
+		if err := o.requireVTPMGenerator(profile); err != nil {
+			return nil, err
+		}
 	}
 
 	// Generate unique instance ID
@@ -437,9 +393,8 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	}
 
 	// Source the swtpm through the vTPM Generator facade so the VM boots
-	// against a profile-bound, CA-issued-EK bundle rather than an anonymous
-	// swtpm. Only WHERE the swtpm comes from changes here; the socket/NVRAM
-	// plumbing that boots the VM below is unchanged.
+	// against a profile-bound bundle. Only WHERE the swtpm comes from changes
+	// here; the socket/NVRAM plumbing that boots the VM below is unchanged.
 	var tpm tpmEmulator
 	var tpmSocket string
 	var bundleID string
@@ -942,7 +897,7 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 		}
 	}
 
-	// Remove work directory (includes TPM state)
+	// Remove work directory. The TPM state is in the profile's vTPM bundle, which is kept.
 	if err := os.RemoveAll(qemuInst.instance.Config.WorkDir); err != nil {
 		o.logger.Warnf("Failed to remove work directory for instance %s: %v", instanceID, err)
 	}

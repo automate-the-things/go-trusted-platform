@@ -471,6 +471,8 @@ type fixedServices struct {
 	listErr   error
 	statusErr error
 	asked     platformv1.ServiceType
+	// statusCalls counts the GetServiceStatus calls.
+	statusCalls int
 }
 
 func (f *fixedServices) ListServices(context.Context, *platformv1.ListServicesRequest) (*platformv1.ListServicesResponse, error) {
@@ -481,6 +483,7 @@ func (f *fixedServices) ListServices(context.Context, *platformv1.ListServicesRe
 }
 
 func (f *fixedServices) GetServiceStatus(_ context.Context, req *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error) {
+	f.statusCalls++
 	f.asked = req.Service
 	if f.statusErr != nil {
 		return nil, f.statusErr
@@ -548,8 +551,45 @@ func TestGetService_MapsManagerResponse(t *testing.T) {
 }
 
 func TestGetService_ManagerErrorIsNotFound(t *testing.T) {
+	mgr := &fixedServices{statusErr: status.Error(codes.NotFound, "service not registered")}
 	pr, root := newMountedRouter(t)
-	pr.SetServicesManager(&fixedServices{statusErr: errStoreBroken{}})
+	pr.SetServicesManager(mgr)
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services/dns", "", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "dns") {
+		t.Errorf("body %s does not name the service", rec.Body.String())
+	}
+	if mgr.statusCalls != 1 || mgr.asked != platformv1.ServiceType_SERVICE_TYPE_DNS {
+		t.Errorf("manager asked %d times (for %v), want once for SERVICE_TYPE_DNS", mgr.statusCalls, mgr.asked)
+	}
+}
+
+// TestGetService_UnknownTypeIsBadRequest: the daemon answers a service type
+// it does not serve InvalidArgument, and the route answers 400, not a
+// missing service (#3429). A name that is no service type never reaches
+// the daemon: it is 404 (TestGetService_UnknownNameIsNotFound, #3463).
+func TestGetService_UnknownTypeIsBadRequest(t *testing.T) {
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(&fixedServices{statusErr: status.Error(codes.InvalidArgument, "service type SERVICE_TYPE_SDN names no daemon service")})
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services/sdn", "", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "sdn") {
+		t.Errorf("body %s does not name the service", rec.Body.String())
+	}
+}
+
+// TestGetService_UnknownNameIsNotFound: a name that is no service type
+// (ghost) is a missing service, 404 as on the daemon's REST, MCP and QUIC
+// routes, even when the manager would refuse its type as InvalidArgument,
+// and the manager is not asked (#3463).
+func TestGetService_UnknownNameIsNotFound(t *testing.T) {
+	mgr := &fixedServices{statusErr: status.Error(codes.InvalidArgument, "service type SERVICE_TYPE_UNSPECIFIED names no daemon service")}
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(mgr)
 	rec := serve(root, http.MethodGet, "/api/v1/platform/services/ghost", "", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
@@ -557,20 +597,8 @@ func TestGetService_ManagerErrorIsNotFound(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "ghost") {
 		t.Errorf("body %s does not name the service", rec.Body.String())
 	}
-}
-
-// TestGetService_UnknownTypeIsBadRequest: the daemon answers a name that is
-// no service type InvalidArgument, and the route answers 400, not a
-// missing service (#3429).
-func TestGetService_UnknownTypeIsBadRequest(t *testing.T) {
-	pr, root := newMountedRouter(t)
-	pr.SetServicesManager(&fixedServices{statusErr: status.Error(codes.InvalidArgument, "service type SERVICE_TYPE_UNSPECIFIED names no daemon service")})
-	rec := serve(root, http.MethodGet, "/api/v1/platform/services/ghost", "", nil)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "ghost") {
-		t.Errorf("body %s does not name the service", rec.Body.String())
+	if mgr.statusCalls != 0 {
+		t.Errorf("manager asked %d times (for %v), want no request", mgr.statusCalls, mgr.asked)
 	}
 }
 

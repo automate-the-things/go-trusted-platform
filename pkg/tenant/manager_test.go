@@ -23,11 +23,16 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // mockIAMClient implements iam.TenantClient for testing.
@@ -137,7 +142,7 @@ func (m *mockIAMClient) Get(ctx context.Context, tenantID string) (*iam.Tenant, 
 
 	tenant, ok := m.tenants[tenantID]
 	if !ok {
-		return nil, errors.New("tenant not found")
+		return nil, sdkerrors.NewNotFound("iam.tenant.Get", "tenant not found")
 	}
 
 	return tenant, nil
@@ -858,6 +863,208 @@ func TestCreateTenant_DefaultRolesFailureRollsBackIAMTenant(t *testing.T) {
 	}
 }
 
+// cancellingIAMClient cancels the request while its roles are provisioned
+// and, like a real transport, refuses to delete on an ended context.
+type cancellingIAMClient struct {
+	*mockIAMClient
+	cancel context.CancelFunc
+
+	// deleteBudget is the time the context of Delete had left; hasDeadline
+	// is false when it had no deadline.
+	deleteBudget time.Duration
+	hasDeadline  bool
+}
+
+func (c *cancellingIAMClient) Reconcile(ctx context.Context, _ string) (*iam.ReconcileRolesResponse, error) {
+	c.cancel()
+	return nil, ctx.Err()
+}
+
+func (c *cancellingIAMClient) Delete(ctx context.Context, tenantID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline, ok := ctx.Deadline()
+	c.deleteBudget, c.hasDeadline = time.Until(deadline), ok
+	return c.mockIAMClient.Delete(ctx, tenantID)
+}
+
+func TestCreateTenant_CancelledRequestStillRollsBackIAMTenant(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	iamClient := &cancellingIAMClient{mockIAMClient: newMockIAMClient(), cancel: cancel}
+	cfg := DefaultConfig()
+	cfg.EnableDEKIsolation = false
+	manager, err := NewManager(&ManagerConfig{
+		IAMTenantClient: iamClient,
+		IAMRoleClient:   iamClient,
+		Config:          cfg,
+		Logger:          newTestLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	if _, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "cancelled"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	iamClient.mu.RLock()
+	remaining := len(iamClient.tenants)
+	iamClient.mu.RUnlock()
+	if remaining != 0 {
+		t.Errorf("IAM tenant left behind after a cancelled create: %d tenants", remaining)
+	}
+	if !iamClient.hasDeadline {
+		t.Fatal("the rollback context has no deadline: a stalled IAM delete would hold CreateTenant open")
+	}
+	if iamClient.deleteBudget <= 0 || iamClient.deleteBudget > 30*time.Second {
+		t.Errorf("rollback deadline is %v away, want within 30s", iamClient.deleteBudget)
+	}
+}
+
+// overlapIAMClient runs a hook while a tenant's roles are provisioned, and
+// can hold back the answer of one List.
+type overlapIAMClient struct {
+	*mockIAMClient
+	onReconcile func() error
+	holdList    atomic.Bool
+	listRead    chan struct{} // closed when the held List has read IAM
+	listRelease chan struct{} // the held List answers once this is closed
+}
+
+func newOverlapManager(t *testing.T) (*Manager, *overlapIAMClient) {
+	t.Helper()
+	client := &overlapIAMClient{
+		mockIAMClient: newMockIAMClient(),
+		listRead:      make(chan struct{}),
+		listRelease:   make(chan struct{}),
+	}
+	cfg := DefaultConfig()
+	cfg.EnableDEKIsolation = false
+	manager, err := NewManager(&ManagerConfig{
+		IAMTenantClient: client,
+		IAMRoleClient:   client,
+		Config:          cfg,
+		Logger:          newTestLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	return manager, client
+}
+
+func (c *overlapIAMClient) Reconcile(ctx context.Context, tenantID string) (*iam.ReconcileRolesResponse, error) {
+	if hook := c.onReconcile; hook != nil {
+		c.onReconcile = nil
+		if err := hook(); err != nil {
+			return nil, err
+		}
+	}
+	return c.mockIAMClient.Reconcile(ctx, tenantID)
+}
+
+func (c *overlapIAMClient) List(ctx context.Context, req *iam.ListTenantsRequest) (*iam.ListTenantsResponse, error) {
+	resp, err := c.mockIAMClient.List(ctx, req)
+	if c.holdList.CompareAndSwap(true, false) {
+		close(c.listRead)
+		<-c.listRelease
+	}
+	return resp, err
+}
+
+// A read that overlaps a create must not keep the record a rollback deletes.
+func TestCreateTenant_ReadDuringRolledBackCreateFreesName(t *testing.T) {
+	const name = "retried"
+	reads := map[string]func(context.Context, *Manager) (*TenantEntity, error){
+		"list": func(ctx context.Context, m *Manager) (*TenantEntity, error) {
+			tenants, _, err := m.ListTenants(ctx, 10, 0)
+			if err != nil || len(tenants) != 1 {
+				return nil, fmt.Errorf("list: %d tenants, %w", len(tenants), err)
+			}
+			return tenants[0], nil
+		},
+		"by name": func(ctx context.Context, m *Manager) (*TenantEntity, error) {
+			return m.GetTenantByName(ctx, name)
+		},
+		"by ID": func(ctx context.Context, m *Manager) (*TenantEntity, error) {
+			tenants, _, err := m.ListTenants(ctx, 10, 0)
+			if err != nil || len(tenants) != 1 {
+				return nil, fmt.Errorf("list: %d tenants, %w", len(tenants), err)
+			}
+			return m.GetTenant(ctx, tenants[0].ID)
+		},
+	}
+	for readName, read := range reads {
+		t.Run(readName, func(t *testing.T) {
+			manager, client := newOverlapManager(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			client.onReconcile = func() error {
+				if got, err := read(ctx, manager); err != nil || got.Name != name {
+					t.Errorf("read during create: %v, %v", got, err)
+				}
+				cancel()
+				return ctx.Err()
+			}
+
+			if _, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: name}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled, got %v", err)
+			}
+			if _, err := manager.CreateTenant(context.Background(), &CreateTenantRequest{Name: name}); err != nil {
+				t.Fatalf("retry of a rolled-back create: %v", err)
+			}
+		})
+	}
+}
+
+// A List that read IAM during the create and answers after its end must
+// neither republish a rolled-back tenant nor replace a created one.
+func TestCreateTenant_ListAnsweredAfterCreateEnds(t *testing.T) {
+	for _, rolledBack := range []bool{true, false} {
+		t.Run(fmt.Sprintf("rolledBack=%t", rolledBack), func(t *testing.T) {
+			manager, client := newOverlapManager(t)
+			ctx := context.Background()
+			listed := make(chan error, 1)
+			client.onReconcile = func() error {
+				client.holdList.Store(true)
+				go func() {
+					_, _, err := manager.ListTenants(ctx, 10, 0)
+					listed <- err
+				}()
+				<-client.listRead
+				if rolledBack {
+					return context.Canceled
+				}
+				return nil
+			}
+
+			created, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "overlap"})
+			close(client.listRelease)
+			if listErr := <-listed; listErr != nil {
+				t.Fatalf("ListTenants: %v", listErr)
+			}
+
+			if rolledBack {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected context.Canceled, got %v", err)
+				}
+				if _, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "overlap"}); err != nil {
+					t.Fatalf("retry of a rolled-back create: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CreateTenant: %v", err)
+			}
+			got, err := manager.GetTenant(ctx, created.ID)
+			if err != nil || got.State != StateActive {
+				t.Fatalf("a late List replaced the created tenant: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestEnsureDefaultRoles_Idempotent(t *testing.T) {
 	manager, iamClient := newTestManager(t)
 	ctx := context.Background()
@@ -999,6 +1206,69 @@ func TestGetTenant_NotFound(t *testing.T) {
 	var notFound ErrTenantNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrTenantNotFound, got %T", err)
+	}
+}
+
+// serverError is a server error as the embedded transport passes it, for a
+// code that the SDK exposes without a name for it.
+func serverError(t *testing.T, codeName, message string) error {
+	t.Helper()
+	for code := quicbaassdk.DatabaseErrorCode(0); code < 256; code++ {
+		if code.String() == codeName {
+			return quicbaassdk.NewDatabaseError(code, "iam.tenant", message)
+		}
+	}
+	t.Fatalf("the SDK exposes no %s database error code", codeName)
+	return nil
+}
+
+func TestGetTenant_IAMErrors(t *testing.T) {
+	invalidInput := serverError(t, "invalid_input", "malformed ID")
+	serverNotFound := quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "iam.tenant", "no such tenant")
+	tests := []struct {
+		name   string
+		err    error
+		absent bool
+	}{
+		{"sdk not found", sdkerrors.NewNotFound("iam.tenant.Get", "no such tenant"), true},
+		{"sdk invalid id", sdkerrors.NewInvalidInput("iam.tenant.Get", "malformed ID"), true},
+		{"grpc not found", status.Error(codes.NotFound, "no such tenant"), true},
+		{"grpc unavailable", status.Error(codes.Unavailable, "no quorum"), false},
+		{"server not found", serverNotFound, true},
+		{"server invalid id", invalidInput, true},
+		{"server missing tenant context", serverError(t, "missing_tenant_context", "no tenant context"), false},
+		{"sdk unavailable", sdkerrors.NewUnavailable("iam.tenant.Get", "no quorum"), false},
+		{"server internal error", quicbaassdk.NewDatabaseError(quicbaassdk.ErrInternal, "iam.GetTenant", "storage failed"), false},
+		{"server unavailable", quicbaassdk.NewDatabaseError(quicbaassdk.ErrUnavailable, "iam.GetTenant", "no quorum"), false},
+		{"sdk unavailable over server invalid id", sdkerrors.Wrap(invalidInput, sdkerrors.CodeUnavailable, "iam.tenant.Get", "no quorum"), false},
+		{"sdk unavailable over server not found", sdkerrors.Wrap(serverNotFound, sdkerrors.CodeUnavailable, "iam.tenant.Get", "no quorum"), false},
+		{"sdk internal over server not found", sdkerrors.Wrap(serverNotFound, sdkerrors.CodeInternal, "iam.tenant.Get", "failed"), false},
+		{"sdk unavailable over grpc not found", sdkerrors.Wrap(status.Error(codes.NotFound, "no such tenant"), sdkerrors.CodeUnavailable, "iam.tenant.Get", "no quorum"), false},
+		{"cancelled", context.Canceled, false},
+		{"deadline", context.DeadlineExceeded, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager, iamClient := newTestManager(t)
+			iamClient.getErr = tt.err
+
+			_, err := manager.GetTenant(context.Background(), "tenant-a")
+
+			var notFound ErrTenantNotFound
+			var storage ErrStorageFailed
+			if tt.absent {
+				if !errors.As(err, &notFound) {
+					t.Fatalf("expected ErrTenantNotFound, got %T (%v)", err, err)
+				}
+				return
+			}
+			if errors.As(err, &notFound) {
+				t.Fatalf("an IAM failure was reported as ErrTenantNotFound: %v", err)
+			}
+			if !errors.As(err, &storage) || !errors.Is(err, tt.err) {
+				t.Fatalf("expected ErrStorageFailed wrapping the IAM error, got %T (%v)", err, err)
+			}
+		})
 	}
 }
 
@@ -2427,6 +2697,22 @@ func TestSync_WithQuotaComponents(t *testing.T) {
 	err := manager.Sync(ctx)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
+	}
+}
+
+// TestSync_ReportsUsageStoreFailure proves that Sync does not report success
+// when the usage counters were not stored.
+func TestSync_ReportsUsageStoreFailure(t *testing.T) {
+	manager, _, store := newTestManagerWithQuota(t)
+	ctx := context.Background()
+
+	if err := manager.usageTracker.LoadFromStore(ctx, "tenant-a"); err != nil {
+		t.Fatalf("load usage: %v", err)
+	}
+	store.updateUsageErr = errors.New("store unavailable")
+
+	if err := manager.Sync(ctx); !errors.Is(err, store.updateUsageErr) {
+		t.Fatalf("Sync error = %v, want it to carry %v", err, store.updateUsageErr)
 	}
 }
 

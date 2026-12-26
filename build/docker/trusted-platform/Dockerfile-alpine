@@ -3,6 +3,9 @@ ARG PLATFORMD="platformd"
 
 FROM $BASE_IMAGE
 
+# An ARG before FROM is outside the stage: declare it again to use it in COPY.
+ARG PLATFORMD
+
 LABEL maintainer="Jeremy Hahn <maintainer@example.com>"
 
 RUN apk update && \

@@ -62,13 +62,13 @@ func ipamPoolResult() map[string]interface{} {
 	return map[string]interface{}{
 		"id":                     "pool-1",
 		"name":                   "lab",
-		"cidr":                   "10.0.0.0/24",
-		"gateway":                "10.0.0.1",
+		"cidr":                   "192.0.2.0/24",
+		"gateway":                "192.0.2.1",
 		"zone":                   "control-plane",
 		"description":            "lab pool",
-		"reserved":               []interface{}{"10.0.0.2/32"},
-		"range_start":            "10.0.0.100",
-		"range_end":              "10.0.0.200",
+		"reserved":               []interface{}{"192.0.2.2/32"},
+		"range_start":            "192.0.2.100",
+		"range_end":              "192.0.2.200",
 		"total_ips":              float64(252),
 		"allocated_ips":          float64(2),
 		"available_ips":          float64(250),
@@ -84,7 +84,7 @@ func ipAllocationResult() map[string]interface{} {
 	return map[string]interface{}{
 		"id":           "alloc-1",
 		"pool_id":      "pool-1",
-		"ip":           "10.0.0.100",
+		"ip":           "192.0.2.100",
 		"device_id":    "dev-1",
 		"hostname":     "node-a",
 		"allocated_at": gatewayTestTime,
@@ -194,15 +194,15 @@ func TestGatewayMCP_PoolVerbs(t *testing.T) {
 		t.Fatalf("pools = %+v", list.GetPools())
 	}
 	pool := list.GetPools()[0]
-	if pool.GetId() != "pool-1" || pool.GetCidr() != "10.0.0.0/24" || pool.GetGateway() != "10.0.0.1" ||
+	if pool.GetId() != "pool-1" || pool.GetCidr() != "192.0.2.0/24" || pool.GetGateway() != "192.0.2.1" ||
 		pool.GetZone() != "control-plane" || pool.GetTotal() != 252 || pool.GetAllocated() != 2 ||
-		pool.GetAvailable() != 250 || pool.GetRangeStart() != "10.0.0.100" || pool.GetRangeEnd() != "10.0.0.200" {
+		pool.GetAvailable() != 250 || pool.GetRangeStart() != "192.0.2.100" || pool.GetRangeEnd() != "192.0.2.200" {
 		t.Errorf("pool = %+v", pool)
 	}
 	if pool.GetDefaultLeaseDurationNanos() != int64(time.Hour) || pool.GetInactivityTimeoutNanos() != int64(10*time.Minute) {
 		t.Errorf("durations = %d / %d", pool.GetDefaultLeaseDurationNanos(), pool.GetInactivityTimeoutNanos())
 	}
-	if len(pool.GetReserved()) != 1 || pool.GetReserved()[0] != "10.0.0.2/32" {
+	if len(pool.GetReserved()) != 1 || pool.GetReserved()[0] != "192.0.2.2/32" {
 		t.Errorf("reserved = %v", pool.GetReserved())
 	}
 	if pool.GetCreatedAt() == nil || pool.GetUpdatedAt() != nil {
@@ -221,9 +221,9 @@ func TestGatewayMCP_PoolVerbs(t *testing.T) {
 	create := &platformv1.CreateIPAMPoolResponse{}
 	if err := conn.Invoke(ctx, platformv1.GatewayService_CreateIPAMPool_FullMethodName,
 		&platformv1.CreateIPAMPoolRequest{
-			Name: "lab", Cidr: "10.0.0.0/24", Gateway: "10.0.0.1", Zone: "control-plane",
-			DefaultLeaseDurationNanos: int64(time.Hour), Reserved: []string{"10.0.0.2/32"},
-			RangeStart: "10.0.0.100", RangeEnd: "10.0.0.200",
+			Name: "lab", Cidr: "192.0.2.0/24", Gateway: "192.0.2.1", Zone: "control-plane",
+			DefaultLeaseDurationNanos: int64(time.Hour), Reserved: []string{"192.0.2.2/32"},
+			RangeStart: "192.0.2.100", RangeEnd: "192.0.2.200",
 		}, create); err != nil {
 		t.Fatalf("CreateIPAMPool: %v", err)
 	}
@@ -259,8 +259,8 @@ func TestGatewayMCP_PoolVerbs(t *testing.T) {
 		t.Errorf("list/get args = %v / %v", calls[0].Arguments, calls[1].Arguments)
 	}
 	created := calls[2].Arguments
-	if created["name"] != "lab" || created["cidr"] != "10.0.0.0/24" ||
-		created["lease_duration_seconds"] != float64(3600) || created["range_start"] != "10.0.0.100" {
+	if created["name"] != "lab" || created["cidr"] != "192.0.2.0/24" ||
+		created["lease_duration_seconds"] != float64(3600) || created["range_start"] != "192.0.2.100" {
 		t.Errorf("create args = %v", created)
 	}
 	updated := calls[3].Arguments
@@ -321,17 +321,20 @@ func TestGatewayMCP_AllocationVerbs(t *testing.T) {
 		t.Fatalf("AllocateIP: %v", err)
 	}
 	got := alloc.GetAllocation()
-	if !alloc.GetStatus().GetSuccess() || got.GetIp() != "10.0.0.100" || got.GetPoolId() != "pool-1" ||
+	if !alloc.GetStatus().GetSuccess() || got.GetIp() != "192.0.2.100" || got.GetPoolId() != "pool-1" ||
 		got.GetDeviceId() != "dev-1" || got.GetHostname() != "node-a" {
 		t.Errorf("allocate = %+v", alloc)
 	}
 	if got.GetAllocatedAt() == nil || got.GetExpiresAt() != nil {
 		t.Errorf("allocated_at = %v, expires_at = %v (absent is unset)", got.GetAllocatedAt(), got.GetExpiresAt())
 	}
+	if got.GetStatus() != "active" {
+		t.Errorf("allocation status = %q, want active", got.GetStatus())
+	}
 
 	release := &platformv1.ReleaseIPResponse{}
 	if err := conn.Invoke(ctx, platformv1.GatewayService_ReleaseIP_FullMethodName,
-		&platformv1.ReleaseIPRequest{Ip: "10.0.0.100"}, release); err != nil {
+		&platformv1.ReleaseIPRequest{Ip: "192.0.2.100"}, release); err != nil {
 		t.Fatalf("ReleaseIP: %v", err)
 	}
 	if !release.GetStatus().GetSuccess() {
@@ -343,8 +346,13 @@ func TestGatewayMCP_AllocationVerbs(t *testing.T) {
 		&platformv1.ListAllocationsRequest{PoolId: "pool-1"}, list); err != nil {
 		t.Fatalf("ListAllocations: %v", err)
 	}
-	if len(list.GetAllocations()) != 1 || list.GetAllocations()[0].GetIp() != "10.0.0.100" {
+	if len(list.GetAllocations()) != 1 || list.GetAllocations()[0].GetIp() != "192.0.2.100" {
 		t.Errorf("allocations = %+v", list.GetAllocations())
+	}
+	for _, allocation := range list.GetAllocations() {
+		if allocation.GetStatus() != "active" {
+			t.Errorf("listed allocation status = %q, want active", allocation.GetStatus())
+		}
 	}
 
 	if len(calls) != 3 {
@@ -354,7 +362,7 @@ func TestGatewayMCP_AllocationVerbs(t *testing.T) {
 	if allocArgs["pool_id"] != "pool-1" || allocArgs["device_id"] != "dev-1" || allocArgs["hostname"] != "node-a" {
 		t.Errorf("allocate args = %v", allocArgs)
 	}
-	if calls[1].Arguments["ip"] != "10.0.0.100" || calls[2].Arguments["pool_id"] != "pool-1" {
+	if calls[1].Arguments["ip"] != "192.0.2.100" || calls[2].Arguments["pool_id"] != "pool-1" {
 		t.Errorf("release/list args = %v / %v", calls[1].Arguments, calls[2].Arguments)
 	}
 }
@@ -372,13 +380,13 @@ func TestGatewayMCP_PoolRequestsRefuseWhatMCPCannotCarry(t *testing.T) {
 		want   string
 	}{
 		{"create with a pool ID", platformv1.GatewayService_CreateIPAMPool_FullMethodName,
-			&platformv1.CreateIPAMPoolRequest{Id: "mine", Name: "lab", Cidr: "10.0.0.0/24"},
+			&platformv1.CreateIPAMPoolRequest{Id: "mine", Name: "lab", Cidr: "192.0.2.0/24"},
 			&platformv1.CreateIPAMPoolResponse{}, "MCP cannot carry id"},
 		{"create with an inactivity timeout", platformv1.GatewayService_CreateIPAMPool_FullMethodName,
-			&platformv1.CreateIPAMPoolRequest{Name: "lab", Cidr: "10.0.0.0/24", InactivityTimeoutNanos: int64(time.Minute)},
+			&platformv1.CreateIPAMPoolRequest{Name: "lab", Cidr: "192.0.2.0/24", InactivityTimeoutNanos: int64(time.Minute)},
 			&platformv1.CreateIPAMPoolResponse{}, "inactivity_timeout_nanos"},
 		{"create with a fractional lease", platformv1.GatewayService_CreateIPAMPool_FullMethodName,
-			&platformv1.CreateIPAMPoolRequest{Name: "lab", Cidr: "10.0.0.0/24", DefaultLeaseDurationNanos: int64(1500 * time.Millisecond)},
+			&platformv1.CreateIPAMPoolRequest{Name: "lab", Cidr: "192.0.2.0/24", DefaultLeaseDurationNanos: int64(1500 * time.Millisecond)},
 			&platformv1.CreateIPAMPoolResponse{}, "whole seconds"},
 		{"update setting the inactivity timeout", platformv1.GatewayService_UpdateIPAMPool_FullMethodName,
 			&platformv1.UpdateIPAMPoolRequest{Id: "pool-1", DefaultLeaseDurationNanos: keep},

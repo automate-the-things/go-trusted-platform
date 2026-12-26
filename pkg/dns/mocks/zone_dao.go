@@ -19,6 +19,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
@@ -87,7 +88,8 @@ func (m *MockZoneDAO) Get(ctx context.Context, id uint64) (*entities.Zone, error
 	if zone, ok := m.zones[id]; ok {
 		return zone, nil
 	}
-	return nil, ErrZoneNotFound
+	// The store's typed miss, as the QuicBaaS DAO answers it.
+	return nil, errors.Join(ErrZoneNotFound, quicbaas.ErrNotFound{EntityType: "zone", ID: id})
 }
 
 // GetByName retrieves a zone by name.
@@ -100,7 +102,9 @@ func (m *MockZoneDAO) GetByName(ctx context.Context, name string) (*entities.Zon
 	if zone, ok := m.zonesByName[name]; ok {
 		return zone, nil
 	}
-	return nil, ErrZoneNotFound
+	// The store's typed miss, as the QuicBaaS DAO answers it.
+	return nil, errors.Join(ErrZoneNotFound,
+		quicbaas.ErrNotFoundByIndex{EntityType: "Zone", IndexField: "Name", Value: name})
 }
 
 // Delete removes a zone from the mock store.
