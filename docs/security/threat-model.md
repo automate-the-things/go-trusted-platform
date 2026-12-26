@@ -127,6 +127,7 @@ This threat model covers the product as an operator deploys it and as tenants, d
 
 ## Out of scope
 
+- Guests of a confidential class, for which the host and the hypervisor are outside the trusted base: [confidential-node/threat-model.md](../confidential-node/threat-model.md).
 - The peer-to-peer and hosted network modes, which have their own models.
 - Switch, router and BMC vendor firmware.
 - Tenant workloads and their own application security.
