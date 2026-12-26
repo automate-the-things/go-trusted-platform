@@ -69,7 +69,7 @@ var profileDescriptions = map[ProfileName]string{
 	ProfileDev:          "Development profile with debug enabled and relaxed security",
 	ProfileProduction:   "Production profile with balanced security and integrity mode lockdown",
 	ProfileProductionHS: "High security profile with FIPS, confidentiality lockdown, and extensive PCR sealing",
-	ProfileFIPS:         "FIPS 140-3 compliant profile with FIPS mode and integrity lockdown",
+	ProfileFIPS:         "Profile with FIPS mode and integrity lockdown",
 }
 
 // GetProfile loads and returns a named configuration profile
