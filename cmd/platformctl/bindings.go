@@ -58,9 +58,16 @@ func NewConnectionBinding(logger *slog.Logger) *ConnectionBinding {
 
 // SetClient atomically replaces the current SDK client. This is used
 // by the connection wizard to inject a client after transport construction.
+// The client it replaces is closed.
 func (c *ConnectionBinding) SetClient(cl *platform.Client) {
 	c.logger.Debug("SetClient called", "hasClient", cl != nil)
-	c.client.Store(cl)
+	prev := c.client.Swap(cl)
+	if prev == nil || prev == cl {
+		return
+	}
+	if err := (*prev).Close(); err != nil {
+		c.logger.Error("Failed to close the replaced client", "error", err)
+	}
 }
 
 // loadClient returns the current SDK client or a NotConnectedError
@@ -110,7 +117,7 @@ func (c *ConnectionBinding) Connect(proto, address string, tlsOpts map[string]st
 		return &ConnectError{Address: address, Err: err}
 	}
 
-	c.client.Store(&cl)
+	c.SetClient(&cl)
 	c.logger.Debug("Connect completed", "protocol", proto)
 	return nil
 }
@@ -119,13 +126,11 @@ func (c *ConnectionBinding) Connect(proto, address string, tlsOpts map[string]st
 // client reference.
 func (c *ConnectionBinding) Disconnect() error {
 	c.logger.Debug("Disconnect called")
-	cl := c.client.Load()
+	cl := c.client.Swap(nil)
 	if cl == nil {
 		return nil
 	}
-	err := (*cl).Close()
-	c.client.Store(nil)
-	if err != nil {
+	if err := (*cl).Close(); err != nil {
 		c.logger.Error("Disconnect failed", "error", err)
 		return err
 	}
