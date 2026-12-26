@@ -741,9 +741,12 @@ func awaitRelaunch(t *testing.T, s *Supervisor, l *fakeLauncher, process string,
 // was asked for, so backoff growth is asserted without waiting for it.
 //
 // It collapses the restart backoff and the readiness poll to a millisecond,
-// and only those; each poll also moves Now forward by readyPollInterval, so
-// a ReadyTimeout expires without being waited out. stopTimeout is the supervisor's configured StopTimeout, and
-// that wait runs in real time: it is the window a child gets to exit after
+// and only those; a poll is due readyPollInterval after the clock's time when
+// it was asked for, and moves Now there when it fires, so a ReadyTimeout
+// expires without being waited out. Polls that overlap, those of several
+// callers waiting at once, overlap in the clock's time too: together they move
+// it by one interval, not by one each (#4091). stopTimeout is the supervisor's
+// configured StopTimeout, and that wait runs in real time: it is the window a child gets to exit after
 // SIGTERM before it is killed. Collapsing it too gave every test a 1ms stop
 // window, so a child that took longer than that to exit -- routine under
 // -race on a loaded runner -- was SIGKILLed, and
@@ -762,6 +765,10 @@ type testClock struct {
 	// ReadyTimeout runs out after its polls rather than its real duration
 	// (#284).
 	elapsed time.Duration
+	// startTimer, when set, takes the place of the millisecond timer behind
+	// a collapsed wait: it is given the function that ends the wait, so a
+	// test decides when each one fires.
+	startTimer func(fire func())
 	// wallSkew is how far the wall clock has moved past time.Now; a test
 	// sets it to stand for the real time a slow runner spends between two
 	// reads of Now.
@@ -783,10 +790,8 @@ func (c *testClock) Now() time.Time {
 func (c *testClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	c.delays = append(c.delays, d)
-	if d == readyPollInterval {
-		c.elapsed += d
-	}
-	stopTimeout := c.stopTimeout
+	due := c.elapsed + d
+	stopTimeout, startTimer := c.stopTimeout, c.startTimer
 	held := c.held
 	if held != nil && d == c.heldDelay {
 		c.held = nil
@@ -797,17 +802,35 @@ func (c *testClock) After(d time.Duration) <-chan time.Time {
 	if d == stopTimeout {
 		return time.After(d)
 	}
-	if held != nil {
-		fired := make(chan time.Time, 1)
+	fired := make(chan time.Time, 1)
+	fire := func() {
+		if d == readyPollInterval {
+			c.pollFired(due)
+		}
+		fired <- time.Now()
+	}
+	switch {
+	case held != nil:
 		go func() {
 			held.hold()
-			fired <- time.Now()
+			fire()
 		}()
-		return fired
+	case startTimer != nil:
+		startTimer(fire)
+	default:
+		// Restart delays are collapsed so the tests do not sleep; the
+		// recorded value is what the backoff policy chose.
+		time.AfterFunc(time.Millisecond, fire)
 	}
-	// Restart delays are collapsed so the tests do not sleep; the recorded
-	// value is what the backoff policy chose.
-	return time.After(time.Millisecond)
+	return fired
+}
+
+// pollFired moves the clock to due, the elapsed time at which a readiness
+// poll ends, unless an overlapping poll has already moved it there or past.
+func (c *testClock) pollFired(due time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.elapsed = max(c.elapsed, due)
 }
 
 func (c *testClock) restartDelays(minimum time.Duration) []time.Duration {
@@ -835,13 +858,57 @@ func (c *testClock) holdDelay(delay time.Duration) *heldCall {
 }
 
 // pollTimeOnly makes the clock move, from now on, only by the readiness
-// polls, never by wall time or wallSkew, so a test that counts polls
-// against ReadyTimeout sees exactly ReadyTimeout/readyPollInterval of them
-// whatever the runner's load (#2337).
+// polls, never by wall time or wallSkew, so a test that counts the polls of
+// one waiter against ReadyTimeout sees exactly ReadyTimeout/readyPollInterval
+// of them whatever the runner's load (#2337).
 func (c *testClock) pollTimeOnly() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.virtualFrom = time.Now()
+}
+
+func TestTestClock_OverlappingPollsMoveItByOneInterval(t *testing.T) {
+	// The timers fire when the test says so: whether the polls overlap must
+	// not depend on how fast the runner asks for them.
+	var timers []func()
+	clock := &testClock{startTimer: func(fire func()) { timers = append(timers, fire) }}
+	clock.pollTimeOnly()
+	begin := clock.Now()
+
+	// Four waiters ask for a poll at the same clock time.
+	var polls []<-chan time.Time
+	for range 4 {
+		polls = append(polls, clock.After(readyPollInterval))
+	}
+	assert.Equal(t, time.Duration(0), clock.Now().Sub(begin), "a poll moves the clock when it fires, not when it is asked for")
+	require.Len(t, timers, len(polls))
+	for i, fire := range timers {
+		fire()
+		<-polls[i]
+		assert.Equal(t, readyPollInterval, clock.Now().Sub(begin), "after poll %d of four that overlap", i+1)
+	}
+
+	// One waiter's polls follow each other, an interval each.
+	for i := range 3 {
+		timers = nil
+		poll := clock.After(readyPollInterval)
+		require.Len(t, timers, 1)
+		timers[0]()
+		<-poll
+		assert.Equal(t, time.Duration(i+2)*readyPollInterval, clock.Now().Sub(begin), "after poll %d in a row", i+1)
+	}
+
+	// A poll that fires after later ones have does not move the clock back.
+	timers = nil
+	late := clock.After(readyPollInterval)
+	for range 2 {
+		poll := clock.After(readyPollInterval)
+		timers[len(timers)-1]()
+		<-poll
+	}
+	timers[0]()
+	<-late
+	assert.Equal(t, 6*readyPollInterval, clock.Now().Sub(begin), "a late poll leaves the clock where it is")
 }
 
 // waitingContext closes waiting the first time its Done channel is asked
@@ -5239,6 +5306,94 @@ func TestStartService_ConcurrentStartsOfOneProcessLaunchItOnce(t *testing.T) {
 		require.NoError(t, supervisor.StopService(ctx, service))
 	}
 	assert.Contains(t, launcher.lastChild().signalled(), os.Signal(unix.SIGTERM))
+}
+
+// joinHeldLaunch starts firewall, whose launch is held, and then nat, which
+// joins that launch. It returns once nat has polled for longer than
+// ReadyTimeout on the clock, or has ended, with the launch still held.
+func joinHeldLaunch(t *testing.T, ctx context.Context, supervisor *Supervisor, launcher *fakeLauncher, clock *testClock) (release func(), claimant, joined chan error) {
+	t.Helper()
+	gate, launched := make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	launcher.mu.Lock()
+	launcher.gate, launcher.launched = gate, launched
+	launcher.mu.Unlock()
+
+	claimant, joined = make(chan error, 1), make(chan error, 1)
+	go func() { claimant <- supervisor.StartService(ctx, gateway.ServiceFirewall) }()
+	select {
+	case <-launched:
+	case <-ctx.Done():
+		t.Fatalf("the first caller never launched: %v", ctx.Err())
+	}
+	polls := func() int {
+		clock.mu.Lock()
+		defer clock.mu.Unlock()
+		return countDelays(clock.delays, readyPollInterval)
+	}
+	// The claimant is inside Launch, so every poll from here is nat's.
+	before := polls()
+	go func() { joined <- supervisor.StartService(ctx, gateway.ServiceNAT) }()
+	require.Eventually(t, func() bool {
+		return len(joined) > 0 || polls()-before > int(supervisor.cfg.ReadyTimeout/readyPollInterval)+1
+	}, 20*time.Second, time.Millisecond, "the second caller waits for the launch")
+	return release, claimant, joined
+}
+
+func TestStartService_JoiningASlowLaunchDoesNotSpendReadyTimeoutOnIt(t *testing.T) {
+	// The launch takes longer than ReadyTimeout and then succeeds. The
+	// caller that joined it must succeed with the one that launched.
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) { c.ReadyTimeout = 200 * time.Millisecond })
+	clock.pollTimeOnly()
+	ctx := testContext(t)
+	release, claimant, joined := joinHeldLaunch(t, ctx, supervisor, launcher, clock)
+	release()
+	require.NoError(t, <-claimant)
+	require.NoError(t, <-joined, "the second caller waits for the child, not for its launch")
+	assert.Equal(t, 1, launcher.launchCount())
+	assert.True(t, supervisor.ServiceActive(gateway.ServiceNAT))
+}
+
+func TestStartService_JoiningAReplacementLaunchIgnoresThePredecessorsFailure(t *testing.T) {
+	// The first child crashed and its restart is backing off, so the process
+	// still carries that crash as its failure while a new start launches the
+	// replacement. A caller joining that launch waits for the replacement.
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = restartBackoff
+		c.ReadyTimeout = 200 * time.Millisecond
+	})
+	clock.pollTimeOnly()
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceLoadBalancer))
+	backoff := crashIntoBackoff(t, ctx, launcher, clock)
+	defer close(backoff.release)
+
+	release, claimant, joined := joinHeldLaunch(t, ctx, supervisor, launcher, clock)
+	release()
+	require.NoError(t, <-claimant)
+	require.NoError(t, <-joined, "the predecessor's crash is not the outcome of this launch")
+	assert.Equal(t, 2, launcher.launchCount())
+	assert.True(t, supervisor.ServiceActive(gateway.ServiceNAT))
+}
+
+func TestStartService_JoiningALaunchEndsWithItsContext(t *testing.T) {
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) { c.ReadyTimeout = 200 * time.Millisecond })
+	clock.pollTimeOnly()
+	ctx := testContext(t)
+	release, claimant, joined := joinHeldLaunch(t, ctx, supervisor, launcher, clock)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, supervisor.StartService(cancelled, gateway.ServiceLoadBalancer), context.Canceled)
+
+	release()
+	require.NoError(t, <-claimant, "the cancelled caller does not take the launch down")
+	require.NoError(t, <-joined)
+	supervisor.mu.Lock()
+	defer supervisor.mu.Unlock()
+	assert.Equal(t, map[string]bool{gateway.ServiceFirewall: true, gateway.ServiceNAT: true},
+		supervisor.processes["datapath"].wanted, "the cancelled start is no longer wanted")
 }
 
 func TestApply_RefusesWhenTwoKernelProcessesAreRunning(t *testing.T) {
