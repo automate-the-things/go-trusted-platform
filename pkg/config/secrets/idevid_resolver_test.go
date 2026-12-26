@@ -511,7 +511,10 @@ func TestIDevIDResolver_Resolve_ContextDeadlineExceeded(t *testing.T) {
 
 func TestSecretValue_Clear(t *testing.T) {
 	t.Run("clears_bytes", func(t *testing.T) {
-		sv := quicbaassecret.NewSecretValue("idevid://ref", []byte("secret-data"), quicbaassecret.StrategyLiteral)
+		sv, err := quicbaassecret.NewSecretValue("idevid://ref", []byte("secret-data"), quicbaassecret.StrategyLiteral)
+		if err != nil {
+			t.Fatalf("NewSecretValue: %v", err)
+		}
 
 		sv.Clear()
 
@@ -526,7 +529,10 @@ func TestSecretValue_Clear(t *testing.T) {
 	})
 
 	t.Run("already_cleared", func(t *testing.T) {
-		sv := quicbaassecret.NewSecretValue("idevid://ref", []byte("data"), quicbaassecret.StrategyLiteral)
+		sv, err := quicbaassecret.NewSecretValue("idevid://ref", []byte("data"), quicbaassecret.StrategyLiteral)
+		if err != nil {
+			t.Fatalf("NewSecretValue: %v", err)
+		}
 		sv.Clear()
 		// Second Clear must not panic
 		sv.Clear()
@@ -535,7 +541,10 @@ func TestSecretValue_Clear(t *testing.T) {
 
 func TestSecretValue_Expired(t *testing.T) {
 	t.Run("not_expired", func(t *testing.T) {
-		sv := quicbaassecret.NewSecretValue("idevid://ref", []byte("secret"), quicbaassecret.StrategyLiteral)
+		sv, err := quicbaassecret.NewSecretValue("idevid://ref", []byte("secret"), quicbaassecret.StrategyLiteral)
+		if err != nil {
+			t.Fatalf("NewSecretValue: %v", err)
+		}
 		sv.ExpiresAt = time.Now().Add(time.Hour)
 
 		if sv.Expired() {
@@ -544,7 +553,10 @@ func TestSecretValue_Expired(t *testing.T) {
 	})
 
 	t.Run("expired", func(t *testing.T) {
-		sv := quicbaassecret.NewSecretValue("idevid://ref", []byte("secret"), quicbaassecret.StrategyLiteral)
+		sv, err := quicbaassecret.NewSecretValue("idevid://ref", []byte("secret"), quicbaassecret.StrategyLiteral)
+		if err != nil {
+			t.Fatalf("NewSecretValue: %v", err)
+		}
 		sv.ExpiresAt = time.Now().Add(-time.Hour)
 
 		if !sv.Expired() {
@@ -553,7 +565,10 @@ func TestSecretValue_Expired(t *testing.T) {
 	})
 
 	t.Run("zero_expiry_never_expires", func(t *testing.T) {
-		sv := quicbaassecret.NewSecretValue("idevid://ref", []byte("secret"), quicbaassecret.StrategyLiteral)
+		sv, err := quicbaassecret.NewSecretValue("idevid://ref", []byte("secret"), quicbaassecret.StrategyLiteral)
+		if err != nil {
+			t.Fatalf("NewSecretValue: %v", err)
+		}
 
 		if sv.Expired() {
 			t.Error("expected not expired for zero expiry time")
@@ -567,7 +582,10 @@ func TestSecretValue_Expired(t *testing.T) {
 func TestSecretValue_Plaintext(t *testing.T) {
 	t.Run("round_trips_plaintext", func(t *testing.T) {
 		expected := "test-secret"
-		sv := quicbaassecret.NewSecretValue("idevid://ref", []byte(expected), quicbaassecret.StrategyLiteral)
+		sv, err := quicbaassecret.NewSecretValue("idevid://ref", []byte(expected), quicbaassecret.StrategyLiteral)
+		if err != nil {
+			t.Fatalf("NewSecretValue: %v", err)
+		}
 
 		if err := sv.WithBytes(func(plaintext []byte) error {
 			if string(plaintext) != expected {
