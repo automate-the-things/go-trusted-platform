@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: `pkg/kubeupgrade` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-[Overview](README.md) · Code: `pkg/kubeupgrade`, built with the `kubernetes` tag
+[Overview](architecture.md) · Code: `pkg/kubeupgrade`, built with the `kubernetes` tag
 
 ## Version skew
 
