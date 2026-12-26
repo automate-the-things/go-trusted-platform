@@ -256,3 +256,85 @@ func TestRemoveExistingISOFiles_WithExistingFiles(t *testing.T) {
 	_, err = os.Stat(checksumPath)
 	assert.True(t, os.IsNotExist(err))
 }
+
+// TestMergeConfigFile_FlagsReachTheBuild proves the flags iso create parses
+// still apply when a --config file is given.
+func TestMergeConfigFile_FlagsReachTheBuild(t *testing.T) {
+	placeSiblingPlatformd(t)
+	webUI := t.TempDir()
+	config, err := buildISOBuildConfig(&createFlags{
+		configFile:     writeConfigFile(t, "webui-path: /from/file\n"),
+		platformConfig: "/cfg/flag.yaml",
+		platformType:   "server",
+		mirror:         "http://mirror.example/alpine",
+		apkMirror:      "http://apk.example:8080",
+		webUI:          webUI,
+		preFetch:       true,
+	})
+	require.NoError(t, err)
+
+	assert.True(t, config.PreFetch, "--pre-fetch must reach the build")
+	assert.Equal(t, "http://mirror.example/alpine", config.AlpineMirror)
+	assert.Equal(t, "http://apk.example:8080", config.APKMirror)
+	assert.Equal(t, webUI, config.WebUIPath)
+}
+
+// TestMergeConfigFile_PreFetchFlagReplacesFileValue proves --pre-fetch=false
+// replaces the file's pre-fetch, as on iso customize.
+func TestMergeConfigFile_PreFetchFlagReplacesFileValue(t *testing.T) {
+	placeSiblingPlatformd(t)
+	config, err := buildISOBuildConfig(&createFlags{
+		configFile:     writeConfigFile(t, "pre-fetch: true\n"),
+		platformConfig: "/cfg/flag.yaml",
+		platformType:   "server",
+		preFetch:       false,
+	})
+	require.NoError(t, err)
+
+	assert.False(t, config.PreFetch)
+}
+
+// TestMergeConfigFile_FoundWebUIFillsOnlyAnUnsetPath proves a public_html in
+// the current directory applies when the --config file names no webui-path,
+// and does not replace the one it names.
+func TestMergeConfigFile_FoundWebUIFillsOnlyAnUnsetPath(t *testing.T) {
+	placeSiblingPlatformd(t)
+	for name, tc := range map[string]struct{ file, want string }{
+		"file names none": {"pre-fetch: true\n", "public_html.tar.gz"},
+		"file names one":  {"webui-path: /from/file\n", "/from/file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configFile := writeConfigFile(t, tc.file)
+			t.Chdir(t.TempDir())
+			require.NoError(t, os.WriteFile("public_html.tar.gz", []byte("web"), 0o600))
+			config, err := buildISOBuildConfig(&createFlags{
+				configFile:     configFile,
+				platformConfig: "/cfg/flag.yaml",
+				platformType:   "server",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, config.WebUIPath)
+		})
+	}
+}
+
+// TestMergeConfigFile_UnchangedDefaultsKeepFileValues proves a flag left at
+// its default does not replace the value the --config file sets.
+func TestMergeConfigFile_UnchangedDefaultsKeepFileValues(t *testing.T) {
+	placeSiblingPlatformd(t)
+	mirror, err := newCreateCommand(nil).Flags().GetString("mirror")
+	require.NoError(t, err)
+	config, err := buildISOBuildConfig(&createFlags{
+		configFile: writeConfigFile(t, "alpine-mirror: http://file.example/alpine\n"+
+			"output-label: FILE_LABEL\napk-mirror: http://file.example:8080\nwebui-path: /from/file\n"),
+		platformConfig: "/cfg/flag.yaml",
+		platformType:   "server",
+		mirror:         mirror,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, "http://file.example/alpine", config.AlpineMirror)
+	assert.Equal(t, "FILE_LABEL", config.OutputLabel)
+	assert.Equal(t, "http://file.example:8080", config.APKMirror)
+	assert.Equal(t, "/from/file", config.WebUIPath)
+}
