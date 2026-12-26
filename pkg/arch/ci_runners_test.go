@@ -659,7 +659,9 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 			return inSelectionStep(t, b, selectionMainGuard, "if false; then")
 		}, "lacks"},
 		{"a schedule run let through with the push", func(b string) string {
-			return inSelectionStep(t, b, "push)\n", "push|schedule)\n")
+			// v1.88.0: anchored on the event case's own `push)` arm; the
+			// runner label case before it has a `...|push)` arm too.
+			return inSelectionStep(t, b, "            push)\n", "            push|schedule)\n")
 		}, "event case has the arms"},
 		{"a workflow_dispatch run let through", func(b string) string {
 			// v1.86.1: anchored on the event case's own `*)` arm; the
