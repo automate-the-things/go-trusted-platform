@@ -1,0 +1,2 @@
+{"Path": "example.com/app", "Main": true}
+{"Path": "example.com/nolicence", "Version": "v0.0.1", "Dir": "testdata/licences/none"}

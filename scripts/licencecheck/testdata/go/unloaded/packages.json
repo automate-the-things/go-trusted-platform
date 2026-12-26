@@ -1,0 +1,4 @@
+{"ImportPath": "fmt", "Standard": true}
+{"ImportPath": "example.com/unloaded/sub", "Error": {"ImportStack": ["example.com/app"], "Pos": "app.go:4:2", "Err": "module lookup disabled by GOPROXY=off"}}
+{"ImportPath": "example.com/mit", "Module": {"Path": "example.com/mit", "Version": "v1.2.0"}}
+{"ImportPath": "example.com/app", "Module": {"Path": "example.com/app", "Main": true}}
