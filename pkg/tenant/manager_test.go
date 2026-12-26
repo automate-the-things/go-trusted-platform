@@ -1065,6 +1065,131 @@ func TestCreateTenant_ListAnsweredAfterCreateEnds(t *testing.T) {
 	}
 }
 
+// cancellingNetwork cancels the request once the VRF record is written and,
+// like a real store, refuses to detach on an ended context.
+type cancellingNetwork struct {
+	*fakeNetwork
+	cancel context.CancelFunc
+	// cutOff makes Attach fail although its record is written.
+	cutOff bool
+}
+
+func (c *cancellingNetwork) Attach(ctx context.Context, tenantID string) (VRFInfo, error) {
+	info, err := c.fakeNetwork.Attach(ctx, tenantID)
+	if err != nil {
+		return VRFInfo{}, err
+	}
+	c.cancel()
+	if c.cutOff {
+		return VRFInfo{}, ctx.Err()
+	}
+	return info, nil
+}
+
+func (c *cancellingNetwork) Detach(ctx context.Context, tenantID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.fakeNetwork.Detach(ctx, tenantID)
+}
+
+func TestCreateTenant_CancelledRequestStillDetachesVRF(t *testing.T) {
+	assertUndone := func(t *testing.T, network *cancellingNetwork, iamClient *mockIAMClient, dekClient *mockDEKClient) {
+		t.Helper()
+		if network.next != newFakeNetwork().next+1 {
+			t.Fatal("no VRF was attached")
+		}
+		if len(network.vrfs) != 0 {
+			t.Errorf("VRF left behind after a cancelled create: %v", network.vrfs)
+		}
+		if len(iamClient.tenants) != 0 {
+			t.Errorf("IAM tenant left behind: %d tenants", len(iamClient.tenants))
+		}
+		if len(dekClient.deks) != 0 {
+			t.Errorf("DEK left behind: %d DEKs", len(dekClient.deks))
+		}
+	}
+
+	t.Run("attach cut off", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		network := &cancellingNetwork{fakeNetwork: newFakeNetwork(), cancel: cancel, cutOff: true}
+		manager, iamClient, dekClient := newVRFManager(t, network)
+
+		_, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "cancelled"})
+
+		var failed ErrVRFOperationFailed
+		if !errors.As(err, &failed) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected ErrVRFOperationFailed wrapping context.Canceled, got %T (%v)", err, err)
+		}
+		var storage ErrStorageFailed
+		if errors.As(err, &storage) {
+			t.Fatalf("a VRF failure was reported as an IAM failure: %v", err)
+		}
+		assertUndone(t, network, iamClient, dekClient)
+	})
+
+	t.Run("later step fails", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		network := &cancellingNetwork{fakeNetwork: newFakeNetwork(), cancel: cancel}
+		manager, iamClient, dekClient := newVRFManager(t, network)
+		manager.tenantBarrierClient = panickingBarrier{}
+
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("the create did not reach the barrier step")
+				}
+			}()
+			_, _ = manager.CreateTenant(ctx, &CreateTenantRequest{Name: "cancelled"})
+		}()
+		assertUndone(t, network, iamClient, dekClient)
+	})
+}
+
+// A create that fails at the VRF attach frees its name, also when a read saw
+// the tenant while the attach ran.
+func TestCreateTenant_VRFAttachFailureFreesName(t *testing.T) {
+	const name = "retried"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	network := &cancellingNetwork{fakeNetwork: newFakeNetwork(), cutOff: true}
+	manager, iamClient, _ := newVRFManager(t, network)
+	network.cancel = func() {
+		if got, err := manager.GetTenantByName(ctx, name); err != nil || got.VRF == nil {
+			t.Errorf("read by name during the attach: %+v, %v", got, err)
+		}
+		if got, _, err := manager.ListTenants(ctx, 10, 0); err != nil || len(got) != 1 {
+			t.Errorf("list during the attach: %d tenants, %v", len(got), err)
+		}
+		cancel()
+	}
+
+	var failed ErrVRFOperationFailed
+	if _, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: name}); !errors.As(err, &failed) {
+		t.Fatalf("expected ErrVRFOperationFailed, got %T (%v)", err, err)
+	}
+	if len(network.vrfs) != 0 || len(iamClient.tenants) != 0 || manager.GetCacheSize() != 0 {
+		t.Fatalf("left behind: %d VRFs, %d IAM tenants, %d cache entries",
+			len(network.vrfs), len(iamClient.tenants), manager.GetCacheSize())
+	}
+
+	network.cancel, network.cutOff = func() {}, false
+	created, err := manager.CreateTenant(context.Background(), &CreateTenantRequest{Name: name})
+	if err != nil {
+		t.Fatalf("retry of a rolled-back create: %v", err)
+	}
+	got, err := manager.GetTenantByName(context.Background(), name)
+	if err != nil || got.ID != created.ID || got.VRF == nil {
+		t.Fatalf("the retried tenant is not readable: %+v, %v", got, err)
+	}
+	cached, ok := manager.cache.Load(created.ID)
+	if !ok || cached.(*TenantEntity).VRF != nil {
+		t.Errorf("want the tenant cached without its VRF, got %+v", cached)
+	}
+}
+
 func TestEnsureDefaultRoles_Idempotent(t *testing.T) {
 	manager, iamClient := newTestManager(t)
 	ctx := context.Background()
