@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,6 +55,12 @@ import (
 // connection's exporter.
 
 const liveBootDeviceID = 42
+
+// liveConnectTimeout limits connecting to a live listener in these tests. A
+// loaded machine can stop the whole test process for longer than the default
+// limit of 5 s (seen once for about 13 s), and the tests check what travels
+// on a connection, such as the binding of the proof, not how fast it opens.
+const liveConnectTimeout = 2 * time.Minute
 
 // errBindingCaptured stops a call once its connection's binding is recorded.
 var errBindingCaptured = errors.New("binding captured")
@@ -102,7 +109,7 @@ type liveDial func(t *testing.T) *sdkdevice.Client
 func dialLiveGRPC(pki gatePKI, addr string) liveDial {
 	return func(t *testing.T) *sdkdevice.Client {
 		t.Helper()
-		adapter, err := sdkgrpc.Connect(context.Background(), &platform.Options{GRPCAddr: addr, TLSConfig: liveNodeTLS(pki)})
+		adapter, err := sdkgrpc.Connect(context.Background(), &platform.Options{GRPCAddr: addr, TLSConfig: liveNodeTLS(pki), Timeout: liveConnectTimeout})
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, adapter.Close()) })
 		return sdkdevice.NewClientFromGRPC(platformv1.NewDeviceServiceClient(adapter.Connection()))
@@ -112,7 +119,7 @@ func dialLiveGRPC(pki gatePKI, addr string) liveDial {
 func dialLiveQUIC(pki gatePKI, addr string) liveDial {
 	return func(t *testing.T) *sdkdevice.Client {
 		t.Helper()
-		adapter, err := sdkquic.Connect(context.Background(), &platform.Options{QUICAddr: addr, TLSConfig: liveNodeTLS(pki)})
+		adapter, err := sdkquic.Connect(context.Background(), &platform.Options{QUICAddr: addr, TLSConfig: liveNodeTLS(pki), Timeout: liveConnectTimeout})
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, adapter.Close()) })
 		return sdkdevice.NewClientFromGRPC(platformv1.NewDeviceServiceClient(adapter.Connection()))
@@ -131,6 +138,7 @@ func serveLiveQUIC(t *testing.T, pki gatePKI, boot BootProvider) string {
 	handler := newQUICBootHandler(t, boot)
 	config := quic.DefaultServerConfig()
 	config.ListenAddr = addr
+	config.HandshakeIdleTimeout = liveConnectTimeout
 	config.TLSConfig = &tls.Config{
 		Certificates: []tls.Certificate{pki.server},
 		NextProtos:   []string{quicwire.ALPNProtocol},
@@ -236,6 +244,7 @@ func TestDeviceBootLive_QUIC(t *testing.T) {
 		adapter, err := sdkquic.Connect(context.Background(), &platform.Options{
 			QUICAddr:  addr,
 			TLSConfig: &tls.Config{RootCAs: pki.pool, MinVersion: tls.VersionTLS13},
+			Timeout:   liveConnectTimeout,
 		})
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, adapter.Close()) })
@@ -267,7 +276,7 @@ func TestDeviceBootLive_UnixIsRefused(t *testing.T) {
 	t.Cleanup(srv.Stop)
 
 	t.Run("the SDK refuses before sending", func(t *testing.T) {
-		adapter, err := sdkunix.Connect(context.Background(), &platform.Options{UnixSocket: socket})
+		adapter, err := sdkunix.Connect(context.Background(), &platform.Options{UnixSocket: socket, Timeout: liveConnectTimeout})
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, adapter.Close()) })
 		client := sdkdevice.NewClientFromGRPC(platformv1.NewDeviceServiceClient(adapter.Connection()))
@@ -288,7 +297,7 @@ func TestDeviceBootLive_UnixIsRefused(t *testing.T) {
 		assert.False(t, called, "no proof is made where there is no connection to bind it to")
 	})
 	t.Run("the daemon refuses a call that bypasses the SDK", func(t *testing.T) {
-		adapter, err := sdkunix.Connect(context.Background(), &platform.Options{UnixSocket: socket})
+		adapter, err := sdkunix.Connect(context.Background(), &platform.Options{UnixSocket: socket, Timeout: liveConnectTimeout})
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, adapter.Close()) })
 		raw := platformv1.NewDeviceServiceClient(adapter.Connection())
