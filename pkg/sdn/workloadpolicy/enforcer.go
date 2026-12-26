@@ -227,8 +227,8 @@ func (e *Enforcer) install(ctx context.Context, p PortPolicy, t zoneflows.Termin
 }
 
 // shut leaves the port its deny flows only. The verdicts go first: every
-// admitted packet passes one, so the port is shut even when a later step
-// fails. The deny flows are in place before anything else is removed.
+// admitted connection passes one, so the port is shut, but for ARP and
+// neighbour discovery, even when a later step fails. The deny flows are in place before anything else is removed.
 func (e *Enforcer) shut(ctx context.Context, port PortRef, zone uint16) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()

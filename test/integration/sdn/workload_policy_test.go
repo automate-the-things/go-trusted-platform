@@ -52,7 +52,7 @@ const (
 )
 
 // wpBridge is a live bridge with two instance ports, a and b, that have no
-// policy yet. The port's policy drops ARP, so each end has a permanent
+// policy yet. A port with no rule drops ARP, so each end has a permanent
 // neighbour entry for the other.
 type wpBridge struct {
 	t        *testing.T

@@ -22,24 +22,36 @@
 //	               to the port's MAC  -> TableIngress
 //	TableEgress:   own MAC and address as source -> conntrack -> TableVerdict
 //	               anything else from the port   -> drop
-//	TableVerdict:  a reply, or a packet an allow rule matches: egress goes on
-//	               to TableIngress, ingress ends in the bridge's Terminal
+//	TableVerdict:  a packet an allow rule matches, or a reply to one: egress
+//	               goes on to TableIngress, ingress back to table 0, marked
 //	TableIngress:  to the port's MAC and address -> conntrack -> TableVerdict
 //	               anything else to the port     -> drop
 //	               admitted from the port, to no instance port -> Terminal
+//	table 0:       marked: the flows of the bridge's other owners, then Terminal
 //
 // Admitted egress traffic passes TableIngress so that a packet between two
 // instances of one bridge meets the policy of both ports. The tables are
 // below 10 because the gateway pipeline's Terminal is goto_table:10 and
 // OpenFlow only goes to a later table.
 //
-// A port with no allow rule has the two steering flows of table 0 and the
-// two drops, and nothing else.
+// The steers of table 0 outrank the flows of the bridge's other owners, so a
+// packet that the port's ingress policy admits is looked up there again with
+// a mark in register 15 that the steers do not match. A drop of its sender, a
+// quarantined port for example, or a deny between zones still holds.
 //
-// Three kinds of traffic are outside what the compiled flows decide. ARP and
-// IPv6 neighbour discovery are dropped at the port when it sends them or they
-// are sent to its MAC. A broadcast or multicast frame of another port is not
-// addressed to the port's MAC and is not steered to its policy. An admitted
-// packet that the port sends in a group-addressed frame meets no other port's
-// ingress policy.
+// A reply passes only while a rule allows its connection: a rule that is
+// removed ends the connections it allowed, in both directions. An ICMP error
+// to the port comes from any router, so while the port has an egress rule it
+// gets the errors of every connection it opened, a removed rule's included.
+//
+// A port with no allow rule has the two steering flows of table 0 and the
+// two drops, and nothing else. A port with a rule also sends and gets ARP and
+// IPv6 neighbour discovery, in which it speaks for its own addresses only.
+//
+// The ingress policy applies to a frame that has the port's MAC as
+// destination when it enters the bridge. It does not see a frame that reaches
+// the port another way: a broadcast, multicast or flooded frame, and a packet
+// that the gateway pipeline routes, whose destination MAC is rewritten after
+// table 0. An admitted packet that the port sends in a group-addressed frame
+// meets no other port's ingress policy.
 package workloadpolicy
