@@ -294,8 +294,8 @@ func (c *overridesCaptureService) Get(_ context.Context, id uint64) (*entities.D
 	return &entities.DeviceTemplate{ID: id}, nil
 }
 
-// storedProfile returns the one profile the handler saved.
-func storedProfile(t *testing.T, svc *mockProfileService) *entities.DeviceProfile {
+// savedProfile returns the one profile the handler saved.
+func savedProfile(t *testing.T, svc *mockProfileService) *entities.DeviceProfile {
 	t.Helper()
 	require.Len(t, svc.profiles, 1)
 	for _, profile := range svc.profiles {
@@ -337,7 +337,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_OverridesRoundTrip(t *testing
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
 	// Request → entity: what ToProfile received.
-	got := storedProfile(t, profileSvc)
+	got := savedProfile(t, profileSvc)
 	require.NotNil(t, got)
 	assert.Equal(t, "lab", got.Zone)
 	assert.Equal(t, "EK-0001", got.EKSerial)
@@ -386,7 +386,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_MinimalOverrides(t *testing.T
 	rec := createProfileFromTemplateRequest(t, handler, `{"overrides":{"name":"bare"}}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
-	got := storedProfile(t, profileSvc)
+	got := savedProfile(t, profileSvc)
 	require.NotNil(t, got)
 	assert.Equal(t, "bare", got.Name)
 	assert.Empty(t, got.Zone)
@@ -420,7 +420,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_NoOverridesBody(t *testing.T)
 
 	rec := createProfileFromTemplateRequest(t, handler, `{}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	got := storedProfile(t, profileSvc)
+	got := savedProfile(t, profileSvc)
 	assert.Equal(t, &entities.DeviceProfile{ID: got.ID}, got)
 }
 
@@ -431,7 +431,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_EmptyBody(t *testing.T) {
 
 	rec := createProfileFromTemplateRequest(t, handler, ``)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	got := storedProfile(t, profileSvc)
+	got := savedProfile(t, profileSvc)
 	assert.Equal(t, &entities.DeviceProfile{ID: got.ID}, got)
 }
 
@@ -478,9 +478,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_EKCertOverride(t *testing.T) 
 				assert.Empty(t, profileSvc.profiles)
 				return
 			}
-			require.NotNil(t, templateSvc.overrides)
-			assert.Equal(t, tc.ekCert, templateSvc.overrides.EKCert)
-			require.Len(t, profileSvc.profiles, 1)
+			assert.Equal(t, tc.ekCert, savedProfile(t, profileSvc).EKCert)
 		})
 	}
 }
