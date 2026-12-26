@@ -846,6 +846,31 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			}
 			match.AddField(openflow.OFPXMCOpenflowBasic, icmpField(key, ipProto), []byte{uint8(v)}, nil)
 
+		case "arp_spa", "arp_tpa":
+			addr, err := netip.ParseAddr(value)
+			if err != nil || !addr.Is4() {
+				return &MessageError{Msg: fmt.Sprintf("invalid %s: %s", key, value)}
+			}
+			field := uint8(openflow.OFPXMTOFBArpSpa)
+			if key == "arp_tpa" {
+				field = openflow.OFPXMTOFBArpTpa
+			}
+			match.AddField(openflow.OFPXMCOpenflowBasic, field, addr.AsSlice(), nil)
+
+		case "arp_sha":
+			mac, err := net.ParseMAC(value)
+			if err != nil || len(mac) != 6 {
+				return &MessageError{Msg: fmt.Sprintf("invalid arp_sha: %s", value)}
+			}
+			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBArpSha, mac, nil)
+
+		case "nd_target":
+			addr, mask, err := parseIPv6Match(value)
+			if err != nil || mask != nil {
+				return &MessageError{Msg: fmt.Sprintf("invalid nd_target: %s", value)}
+			}
+			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBIPv6NdTarget, addr, nil)
+
 		case "ipv6_src", "ipv6_dst":
 			addr, mask, err := parseIPv6Match(value)
 			if err != nil {
@@ -1213,6 +1238,22 @@ func formatBasicMatchField(field openflow.OXMField) string {
 	case openflow.OFPXMTOFBEthDst:
 		if len(field.Value) == 6 {
 			return "dl_dst=" + net.HardwareAddr(field.Value).String()
+		}
+	case openflow.OFPXMTOFBArpSpa, openflow.OFPXMTOFBArpTpa:
+		if len(field.Value) == 4 && !field.HasMask {
+			key := "arp_spa="
+			if field.Field == openflow.OFPXMTOFBArpTpa {
+				key = "arp_tpa="
+			}
+			return key + net.IP(field.Value).String()
+		}
+	case openflow.OFPXMTOFBArpSha:
+		if len(field.Value) == 6 && !field.HasMask {
+			return "arp_sha=" + net.HardwareAddr(field.Value).String()
+		}
+	case openflow.OFPXMTOFBIPv6NdTarget:
+		if len(field.Value) == 16 && !field.HasMask {
+			return "nd_target=" + net.IP(field.Value).String()
 		}
 	case openflow.OFPXMTOFBEthType:
 		if len(field.Value) == 2 {
