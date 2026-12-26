@@ -46,9 +46,9 @@ func newFakeStateProvider(s rest.PlatformState) *fakeStateProvider {
 	return p
 }
 
-func (p *fakeStateProvider) State(_ context.Context) rest.PlatformState {
+func (p *fakeStateProvider) State(_ context.Context) (rest.PlatformState, error) {
 	v, _ := p.state.Load().(rest.PlatformState)
-	return v
+	return v, nil
 }
 
 type fakeInit struct {

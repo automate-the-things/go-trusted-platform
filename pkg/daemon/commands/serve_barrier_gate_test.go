@@ -49,6 +49,9 @@ type fakeGateBarrier struct {
 	initialized bool
 	sealed      bool
 	unsealing   bool
+	// stateErr is why the state is unknown; it moves with every status read
+	// and is cleared by an operation that succeeds.
+	stateErr error
 
 	initSecret   string
 	unsealSecret string
@@ -68,6 +71,7 @@ func (f *fakeGateBarrier) Initialize(_ context.Context, secret string) error {
 	}
 	f.initialized = true
 	f.sealed = false
+	f.stateErr = nil
 	return nil
 }
 
@@ -100,8 +104,11 @@ func (f *fakeGateBarrier) Status(_ context.Context) (*quicbaassdk.QRDBBarrierSta
 
 func (f *fakeGateBarrier) SyncStatus(_ context.Context) error {
 	f.syncCalls++
+	f.stateErr = f.syncErr
 	return f.syncErr
 }
+
+func (f *fakeGateBarrier) StateError() error { return f.stateErr }
 
 func (f *fakeGateBarrier) Unseal(_ context.Context, secret string) error {
 	f.unsealSecret = secret
@@ -110,6 +117,7 @@ func (f *fakeGateBarrier) Unseal(_ context.Context, secret string) error {
 	}
 	f.sealed = false
 	f.unsealing = false
+	f.stateErr = nil
 	return nil
 }
 
@@ -132,7 +140,7 @@ func (f *fakeGateBarrier) IsUnsealing() bool   { return f.sealed && f.unsealing 
 
 func TestBarrierStateProvider_NilBarrier(t *testing.T) {
 	p := &barrierStateProvider{barrier: nil}
-	if got := p.State(context.Background()); got != rest.PlatformStateUninitialized {
+	if got, err := p.State(context.Background()); err != nil || got != rest.PlatformStateUninitialized {
 		t.Errorf("nil barrier: got %q want uninitialized", got)
 	}
 }
@@ -151,7 +159,7 @@ func TestBarrierStateProvider_ReportsEveryState(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &barrierStateProvider{barrier: tc.barrier}
-			if got := p.State(context.Background()); got != tc.want {
+			if got, err := p.State(context.Background()); err != nil || got != tc.want {
 				t.Errorf("got %q want %q", got, tc.want)
 			}
 		})
@@ -172,7 +180,7 @@ func TestGateBarrierOf_NilManagerIsNilInterface(t *testing.T) {
 
 func TestBarrierStateProvider_NilProvider(t *testing.T) {
 	var p *barrierStateProvider
-	if got := p.State(context.Background()); got != rest.PlatformStateUninitialized {
+	if got, err := p.State(context.Background()); err != nil || got != rest.PlatformStateUninitialized {
 		t.Errorf("nil provider: got %q want uninitialized", got)
 	}
 }
@@ -254,7 +262,9 @@ func (b *fakeBackend) SignCSR(_ context.Context, _ *apidaemon.CeremonySignCSRReq
 
 type fakeStateProvider struct{ s rest.PlatformState }
 
-func (p *fakeStateProvider) State(_ context.Context) rest.PlatformState { return p.s }
+func (p *fakeStateProvider) State(_ context.Context) (rest.PlatformState, error) {
+	return p.s, nil
+}
 
 func TestBarrierInitService_NilBackend(t *testing.T) {
 	svc := &barrierInitService{}
@@ -409,6 +419,8 @@ func (f *fakeBarrierLifecycle) Officers(context.Context) ([]string, error) {
 }
 
 func (f *fakeBarrierLifecycle) IsInitialized() bool { return f.initialized }
+func (f *fakeBarrierLifecycle) IsSealed() bool      { return !f.initialized }
+func (f *fakeBarrierLifecycle) IsUnsealing() bool   { return false }
 
 func (f *fakeBarrierLifecycle) Initialize(_ context.Context, secret string) error {
 	f.initCalls++
