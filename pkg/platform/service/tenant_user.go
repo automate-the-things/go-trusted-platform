@@ -453,8 +453,7 @@ func (s *TenantUserService) RegisterInvitedUser(
 	// Get invitation by token
 	invitation, err := s.invitationService.GetByToken(ctx, invitationToken)
 	if err != nil {
-		s.logger.Debug("invitation not found", "token", invitationToken)
-		return nil, ErrInvitationNotFound{Token: invitationToken}
+		return nil, err
 	}
 
 	// Verify email matches invitation

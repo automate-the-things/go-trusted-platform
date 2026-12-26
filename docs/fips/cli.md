@@ -7,21 +7,24 @@
 ---
 
 FIPS mode has no command group of its own. It is a boolean `--fips` flag on the
-commands that build or install a system, plus four `make` controls.
+commands that build or install a system, plus six `make` controls.
 
 ## 1. `make` controls
 
 | Control | Effect |
 |---|---|
-| `WITH_FIPS=1` | Adds the `fips` build tag to every `make` build and test target. Default `0` |
+| `WITH_FIPS=1` | Adds the `fips` build tag to every `make` build and test target, and exports `GOFIPS140=$(FIPS_MODULE)` to it. Default `0` |
+| `FIPS_MODULE=<version>` | The Go Cryptographic Module a `WITH_FIPS=1` build links in. Default `v1.26.0` |
+| `make -s print-fips-module` | Prints `FIPS_MODULE` |
 | `make -s print-build-tags [WITH_FIPS=1]` | Prints the assembled tag list; use it for any `go` command that `make` does not wrap |
-| `make test-fips` | Builds `./...`, then runs `make test`, both tagged `fips` under `GOFIPS140=latest GODEBUG=fips140=only`. The unit-test output also goes to `FIPS_LOG` (default `go-trusted-platform-fips.log` in `$TMPDIR` or `/tmp`); when `make test` fails, the verdict is `scripts/foreignfailures -job fips`, which passes only if every failure is a listed panic of `$(FIPS_FOREIGN_BASELINE)` (`.github/foreign-failures-fips.tsv`) and the other tests of each panicked package pass when rerun by name ([the FIPS baseline](../test/integration.md#the-fips-baseline)). So the target's exit status is not simply that of `make test`. `SHARD=<n> SHARDS=<m>` runs one part of the package list |
+| `make test-fips` | Builds `./...`, then runs `make test`, both tagged `fips` under `GOFIPS140=$(FIPS_MODULE) GODEBUG=fips140=only`. The unit-test output also goes to `FIPS_LOG` (default `go-trusted-platform-fips.log` in `$TMPDIR` or `/tmp`); when `make test` fails, the verdict is `scripts/foreignfailures -job fips`, which passes only if every failure is a listed panic of `$(FIPS_FOREIGN_BASELINE)` (`.github/foreign-failures-fips.tsv`) and the other tests of each panicked package pass when rerun by name ([the FIPS baseline](../test/integration.md#the-fips-baseline)). So the target's exit status is not simply that of `make test`. `SHARD=<n> SHARDS=<m>` runs one part of the package list |
 | `make test-fips-touched BASE=<ref> TIP=<ref>` | Runs the unit tests of the Go packages changed between the two commits, and of their direct importers, with the same tags, environment and baseline verdict. Both variables are required. It runs nothing when the range touches no Go package or the whole module |
 
 ```sh
 make build WITH_FIPS=1
 go vet -tags "$(make -s print-build-tags WITH_FIPS=1)" ./pkg/...
 make test-fips
+make test-fips FIPS_MODULE=latest   # the module source of the installed Go release
 make test-fips-touched BASE=origin/main TIP=HEAD
 ```
 
