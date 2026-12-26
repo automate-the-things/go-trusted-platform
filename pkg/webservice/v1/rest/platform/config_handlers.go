@@ -159,8 +159,10 @@ func (h *PlatformHandlers) GetSnapshot(w http.ResponseWriter, r *http.Request) {
 
 // CreateSnapshot handles POST /api/v1/platform/config/snapshots.
 // Captures the current Viper state as a snapshot. Body is JSON:
-// {"reason": "ad-hoc"} (optional). Used by operators who want a
-// rollback handle without reloading.
+// {"reason": "ad-hoc"} (optional). An empty body gives the reason
+// "manual"; a malformed one is answered with 400 and no snapshot is
+// taken. Used by operators who want a rollback handle without
+// reloading.
 func (h *PlatformHandlers) CreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	store := h.snapshotStore()
 	if store == nil {
@@ -171,7 +173,10 @@ func (h *PlatformHandlers) CreateSnapshot(w http.ResponseWriter, r *http.Request
 		Reason string `json:"reason"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			h.respWriter.Error400(w, r, err)
+			return
+		}
 	}
 	if body.Reason == "" {
 		body.Reason = "manual"

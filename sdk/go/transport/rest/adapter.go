@@ -484,6 +484,13 @@ var restReplyCompleters = map[string]func(args, reply interface{}){}
 // the method's request encoder, if it has one.
 func route(method string, args interface{}) (httpMethod, path string, body interface{}, err error) {
 	if entry, ok := templatedRouteTable[method]; ok {
+		if entry.checkRequest != nil {
+			checked, err := entry.checkRequest(args)
+			if err != nil {
+				return "", "", nil, status.Error(codes.InvalidArgument, err.Error())
+			}
+			args = checked
+		}
 		path, body, err := buildTemplatedRequest(entry, args)
 		if err != nil {
 			return "", "", nil, err
@@ -836,6 +843,10 @@ type templatedRoute struct {
 	method      string
 	pathParams  []pathParam
 	queryParams []queryParam
+	// checkRequest, when set, validates args before any field of it is
+	// read into the path or query, and returns the message to send. An
+	// error it returns is reported as InvalidArgument.
+	checkRequest func(args interface{}) (proto.Message, error)
 	// encodeBody, when set, replaces the method's request encoder for
 	// this route: it receives the body with the templated fields cleared
 	// and returns what is sent (a route whose REST document differs
@@ -1449,6 +1460,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.PlatformIAMService/CreateGroup":     tenantItemRoute("/api/v1/iam/tenants/{tenant}/groups", http.MethodPost),
 	"/platform.v1.PlatformIAMService/ListGroups":      tenantItemRoute("/api/v1/iam/tenants/{tenant}/groups", http.MethodGet),
 	"/platform.v1.PlatformIAMService/CheckPermission": tenantItemRoute("/api/v1/iam/tenants/{tenant}/permissions/check", http.MethodPost),
+
+	// The tenant list reads its page from ?limit= and ?offset= only. As a
+	// flat GET route the page travelled in a body the server never reads,
+	// so every page was the first 50 tenants.
+	"/platform.v1.PlatformIAMService/ListTenants": {
+		path:   "/api/v1/iam/tenants",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "limit", field: "pagination.page_size"},
+			{name: "offset", field: "pagination", encode: paginationOffset},
+		},
+	},
 }
 
 // itemRoute constructs a templated route for a singular accessor: the
@@ -1611,7 +1634,6 @@ var grpcMethodToRESTMap = map[string]struct {
 	// and CheckPermission are templated routes above: the daemon's tenant
 	// guard reads the tenant from the path, never the body.
 	"/platform.v1.PlatformIAMService/CreateTenant": {"/api/v1/iam/tenants", http.MethodPost},
-	"/platform.v1.PlatformIAMService/ListTenants":  {"/api/v1/iam/tenants", http.MethodGet},
 
 	// GetCurrentUser was removed (#415): iam.proto declares no such rpc, and
 	// its path /iam/users/current routed to GetUser with id="current".
