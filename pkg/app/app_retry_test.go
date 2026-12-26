@@ -732,6 +732,10 @@ func TestInitXKMSService_ReopensTPM2BackendOnNewTPM(t *testing.T) {
 	if err := a.InitPlatformKeyStore(so, user); err != nil {
 		t.Fatal(err)
 	}
+	// An Init that loads no CA, or finds one published, ends here (#3668).
+	if _, err := tpm2.Seal(ctx, []byte("keystore ready"), nil); err != nil {
+		t.Fatalf("the tpm2 backend stayed on the closed TPM once the platform keystore was ready: %v", err)
+	}
 	again, err := a.initXKMSService(t.TempDir(), nil, nil)
 	if err != nil {
 		t.Fatal(err)

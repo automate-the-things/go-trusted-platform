@@ -146,6 +146,11 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// The `{template: {...}}` envelope is accepted here as on create. The path
+	// names the template, so an id in the body is overwritten.
+	if req.Template != nil {
+		promoteTemplateEnvelope(&req, req.Template)
+	}
 	req.ID = ID(id)
 	templateEntity, err := h.requestToTemplate(&req)
 	if err != nil {
@@ -277,6 +282,12 @@ func (h *TemplateHandler) CreateProfileFromTemplate(w http.ResponseWriter, r *ht
 		return
 	}
 	if req.Overrides != nil {
+		// An EK certificate that does not parse can never match a presented
+		// one, so it is refused before anything is stored.
+		if err := entities.ValidateEKCertPEM(req.Overrides.EKCert); err != nil {
+			h.responseWriter.Error400(w, r, err)
+			return
+		}
 		overrides, err = profileRequestToEntity(req.Overrides)
 		if err != nil {
 			h.responseWriter.Error400(w, r, err)
