@@ -601,6 +601,11 @@ GOLANGCI_LINT_VERSION       := $(call tools-module-version,$(GOLANGCI_LINT_SRC),
 ACTIONLINT_SRC              := build/tools-src/actionlint
 ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),github.com/rhysd/actionlint)
 
+# buf compares the gRPC API's .proto files with the base commit's
+# (`make check-proto-breaking`) and is pinned and built the same way.
+BUF_SRC                     := build/tools-src/buf
+BUF_VERSION                 := $(call tools-module-version,$(BUF_SRC),github.com/bufbuild/buf)
+
 # gosec is pinned and built with THIS module's toolchain, for the same reason as
 # golangci-lint: a gosec built with an older Go cannot type-check a module that
 # declares a newer `go` line, so every package reports "type errors" and the
@@ -619,7 +624,7 @@ GOSEC_VERSION               := $(call tools-module-version,$(GOSEC_SRC),github.c
 
 # An empty version would build into an unstamped directory and print a blank
 # pin; stop at parse time instead, naming the variable.
-$(foreach v,GOLANGCI_LINT_VERSION ACTIONLINT_VERSION GOSEC_VERSION,$(if $($(v)),,$(error $(v) is empty: its tools module's go.mod under build/tools-src does not require the tool)))
+$(foreach v,GOLANGCI_LINT_VERSION ACTIONLINT_VERSION BUF_VERSION GOSEC_VERSION,$(if $($(v)),,$(error $(v) is empty: its tools module's go.mod under build/tools-src does not require the tool)))
 GOSEC_DIR                   := $(BUILD_DIR)/tools/gosec-$(GOSEC_VERSION)
 GOSEC                       := $(GOSEC_DIR)/gosec
 
@@ -658,6 +663,12 @@ GOLANGCI_LINT_DIR           := $(BUILD_DIR)/tools/golangci-lint-$(GOLANGCI_LINT_
 GOLANGCI_LINT               := $(GOLANGCI_LINT_DIR)/golangci-lint
 ACTIONLINT_DIR              := $(BUILD_DIR)/tools/actionlint-$(ACTIONLINT_VERSION)
 ACTIONLINT                  := $(ACTIONLINT_DIR)/actionlint
+# The toolchain image bakes buf at BUF_BAKED (the Dockerfile's buf stage). The
+# path carries the version, so a binary of another version is never taken for
+# this pin; without the baked one, buf is built into BUF_DIR like actionlint.
+BUF_BAKED                   := /usr/local/lib/buf-$(BUF_VERSION)/buf
+BUF_DIR                     := $(BUILD_DIR)/tools/buf-$(BUF_VERSION)
+BUF                         := $(or $(wildcard $(BUF_BAKED)),$(BUF_DIR)/buf)
 # Per-checkout analysis cache. golangci-lint's default is one shared
 # ~/.cache/golangci-lint for every checkout on the machine, and cached issues
 # carry the ABSOLUTE path of the tree that produced them. Two checkouts with
@@ -3805,6 +3816,16 @@ $(ACTIONLINT):
 	@echo "$(CYAN)$(BOLD)→ Installing actionlint $(ACTIONLINT_VERSION) (built with this module's toolchain)...$(RESET)"
 	@mkdir -p $(ACTIONLINT_DIR)
 	@go build -C $(ACTIONLINT_SRC) -mod=readonly -o $(abspath $(ACTIONLINT)) github.com/rhysd/actionlint/cmd/actionlint
+
+.PHONY: install-buf
+## install-buf: Build the pinned buf (nothing to do where the toolchain image bakes it)
+install-buf: $(BUF)
+	@echo "$(GREEN)  ✓ buf $(BUF_VERSION) at $(BUF)$(RESET)"
+
+$(BUF_DIR)/buf:
+	@echo "$(CYAN)$(BOLD)→ Installing buf $(BUF_VERSION) (built with this module's toolchain)...$(RESET)"
+	@mkdir -p $(BUF_DIR)
+	@go build -C $(BUF_SRC) -mod=readonly -o $(abspath $(BUF_DIR)/buf) github.com/bufbuild/buf/cmd/buf
 
 .PHONY: install-gocovmerge
 ## install-gocovmerge: Install gocovmerge for merging coverage files
