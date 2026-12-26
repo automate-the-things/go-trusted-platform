@@ -20,3 +20,6 @@ func Recipes() ([]Recipe, error) { return nil, ErrNotBuilt }
 
 // Lookup fails with ErrNotBuilt for every minor.
 func Lookup(Minor) (Recipe, error) { return Recipe{}, ErrNotBuilt }
+
+// RenderKubeletConfig fails with ErrNotBuilt for all parameters.
+func RenderKubeletConfig(KubeletParams) ([]byte, error) { return nil, ErrNotBuilt }
