@@ -18,8 +18,10 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance/issuancetest"
@@ -48,7 +50,7 @@ func adminCtx() context.Context {
 }
 
 func withScopes(scopes ...string) context.Context {
-	return ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Subject: "u", Scopes: scopes})
+	return ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Subject: "u", TenantID: "tenant-a", Scopes: scopes})
 }
 
 // Signing a CSR certifies a key for code signing, so only the platform
@@ -134,10 +136,46 @@ func TestSignCSR_OverTheEmbeddedTransport(t *testing.T) {
 	}
 }
 
+// The key is looked up in the caller's tenant: the token's, or the system
+// tenant for root on the Unix socket, the platform's operator. A token that
+// names no tenant is refused before the KMS is asked.
+func TestSignCSR_LooksUpInTheCallersTenant(t *testing.T) {
+	t.Parallel()
+
+	key := issuancetest.RSAKey(t)
+	csr := string(issuancetest.CSR(t, key, "rpi/fleet"))
+	cases := []struct {
+		name    string
+		ctx     context.Context
+		code    codes.Code
+		tenants []string
+	}{
+		{"token of tenant-a", adminCtx(), codes.OK, []string{"tenant-a"}},
+		{"token of no tenant", ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Scopes: []string{"ca:sign-csr"}}), codes.InvalidArgument, nil},
+		{"Unix socket, root", peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: 0}), codes.OK, []string{tenantctx.SystemTenantID}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := &csrMockCA{signer: issuancetest.NewCA(t)}
+			kms := issuancetest.NewKMS(t, "rpi/fleet", &key.PublicKey)
+			_, err := NewCAGRPCService(createTestLogger(), ca, nil).WithKMS(kms).SignCSR(tc.ctx, &platformv1.SignCSRRequest{CsrPem: csr})
+			if status.Code(err) != tc.code {
+				t.Fatalf("code = %v (%v), want %v", status.Code(err), err, tc.code)
+			}
+			if got := kms.Tenants(); !slices.Equal(got, tc.tenants) {
+				t.Errorf("looked up in tenants %q, want %q", got, tc.tenants)
+			}
+			if reached := ca.signer.Opts != nil; reached != (tc.code == codes.OK) {
+				t.Errorf("reached the CA = %v", reached)
+			}
+		})
+	}
+}
+
 func TestErrSignCSRNotRoot(t *testing.T) {
 	t.Parallel()
 
-	err := AuthorizeSignCSR(peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: 1000}))
+	_, err := AuthorizeSignCSR(peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: 1000}))
 	if want := "signing a CSR over the Unix socket requires root, but the caller is uid 1000"; status.Convert(err).Message() != want {
 		t.Errorf("message = %q, want %q", status.Convert(err).Message(), want)
 	}

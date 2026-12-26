@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 )
 
 // PeerAuthenticator turns a verified mTLS client chain into the caller's
@@ -95,10 +97,17 @@ func (g *ScopeGuard) RequireCaller(scope string, next CallerHandlerFunc) http.Ha
 
 // RequireToken is Require for a route that a platform bearer token alone may
 // reach: a verified client certificate is refused with 401, so the route
-// never rides on mTLS authentication (ca:sign-csr, docs/ca/api.md).
+// never rides on mTLS authentication (ca:sign-csr, docs/ca/api.md). next's
+// request is bound to the token's tenant; one already bound to another tenant
+// is refused with 403.
 func (g *ScopeGuard) RequireToken(scope string, next http.HandlerFunc) http.HandlerFunc {
-	return g.require(scope, true, func(w http.ResponseWriter, r *http.Request, _ *platformtoken.AuthorizedContext) {
-		next(w, r)
+	return g.require(scope, true, func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
+		ctx, err := tenantbind.Caller(r.Context(), caller.TenantID)
+		if err != nil {
+			writeGuardError(w, g.loggerOrDefault(), http.StatusForbidden, err)
+			return
+		}
+		next(w, r.WithContext(ctx))
 	})
 }
 

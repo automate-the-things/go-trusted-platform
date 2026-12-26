@@ -29,6 +29,7 @@ import (
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -280,7 +281,8 @@ func (s *CAGRPCService) IssueCertificate(
 // The method is authorized by its own scope, ca:sign-csr, which ca:write
 // does not grant; issuance.SignCSR decides which CSRs are certified.
 func (s *CAGRPCService) SignCSR(ctx context.Context, req *platformv1.SignCSRRequest) (*platformv1.IssueCertificateResponse, error) {
-	if err := AuthorizeSignCSR(ctx); err != nil {
+	ctx, err := AuthorizeSignCSR(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if s.ca == nil {
@@ -311,20 +313,24 @@ func (s *CAGRPCService) SignCSR(ctx context.Context, req *platformv1.SignCSRRequ
 // other way (an mTLS certificate, a legacy token validator) carries no
 // scopes and is refused, so certifying a code-signing key never rides on
 // authentication alone. Every gRPC CA service calls it.
-func AuthorizeSignCSR(ctx context.Context) error {
+//
+// It answers the context to certify under. A token's caller keeps the tenant
+// authentication bound. Root on the Unix socket has no tenant of its own: it
+// is the platform's operator, so it acts for the system tenant.
+func AuthorizeSignCSR(ctx context.Context) (context.Context, error) {
 	if authCtx, ok := AuthorizedContextFromContext(ctx); ok {
 		if err := issuance.AuthorizeSignCSR(authCtx); err != nil {
-			return status.Error(codes.PermissionDenied, err.Error())
+			return nil, status.Error(codes.PermissionDenied, err.Error())
 		}
-		return nil
+		return ctx, nil
 	}
 	if creds, ok := peercred.UnixCredentialsFromContext(ctx); ok {
 		if !creds.IsRoot() {
-			return status.Error(codes.PermissionDenied, ErrSignCSRNotRoot{UID: creds.UID}.Error())
+			return nil, status.Error(codes.PermissionDenied, ErrSignCSRNotRoot{UID: creds.UID}.Error())
 		}
-		return nil
+		return tenantbind.RequestOrSystem(ctx), nil
 	}
-	return status.Error(codes.PermissionDenied, issuance.AuthorizeSignCSR(nil).Error())
+	return nil, status.Error(codes.PermissionDenied, issuance.AuthorizeSignCSR(nil).Error())
 }
 
 // GetCertificate retrieves a certificate by serial number or common name.

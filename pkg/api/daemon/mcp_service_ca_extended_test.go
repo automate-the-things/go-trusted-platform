@@ -36,7 +36,7 @@ func mcpScopedCtx(scopes ...string) context.Context {
 // mcpPeerCtx is what the peer authorizer leaves for a client certificate
 // presented with no token: an AuthorizedContext and no token.
 func mcpPeerCtx(scopes ...string) context.Context {
-	return mcp.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Subject: "u", Scopes: scopes})
+	return mcp.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Subject: "u", TenantID: "tenant-a", Scopes: scopes})
 }
 
 // The MCP caller's token reaches the CA service's ca:sign-csr check: it

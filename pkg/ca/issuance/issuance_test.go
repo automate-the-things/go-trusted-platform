@@ -14,7 +14,6 @@
 package issuance
 
 import (
-	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -74,7 +73,7 @@ func TestSignCSR_CertifiesTheKMSKeyForCodeSigningOnly(t *testing.T) {
 	ca := issuancetest.NewCA(t)
 	key := issuancetest.RSAKey(t)
 	kms := issuancetest.NewKMS(t, "rpi/fleet", &key.PublicKey)
-	cert, err := SignCSR(context.Background(), ca, kms, &CSR{
+	cert, err := SignCSR(tenantCtx(), ca, kms, &CSR{
 		PEM:       issuancetest.CSR(t, key, "rpi/fleet"),
 		ValidDays: 30,
 	})
@@ -100,7 +99,7 @@ func TestSignCSR_CertifiesTheKMSKeyForCodeSigningOnly(t *testing.T) {
 func TestSignCSR_CertificateIsNoClientIdentity(t *testing.T) {
 	ca := issuancetest.NewCA(t)
 	key := issuancetest.RSAKey(t)
-	cert, err := SignCSR(context.Background(), ca, issuancetest.NewKMS(t, "admin", &key.PublicKey),
+	cert, err := SignCSR(tenantCtx(), ca, issuancetest.NewKMS(t, "admin", &key.PublicKey),
 		&CSR{PEM: issuancetest.CSR(t, key, "admin")})
 	if err != nil {
 		t.Fatalf("SignCSR: %v", err)
@@ -249,7 +248,7 @@ func TestSignCSR_RefusesAKeyThatIsNotTheNamedKMSKey(t *testing.T) {
 func TestSignCSR_FailsClosedWithoutAKMS(t *testing.T) {
 	ca := issuancetest.NewCA(t)
 	key := issuancetest.RSAKey(t)
-	_, err := SignCSR(context.Background(), ca, nil, &CSR{PEM: issuancetest.CSR(t, key, "rpi/fleet")})
+	_, err := SignCSR(tenantCtx(), ca, nil, &CSR{PEM: issuancetest.CSR(t, key, "rpi/fleet")})
 	var unavailable *KMSUnavailableError
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("err = %T %v, want KMSUnavailableError", err, err)
@@ -266,7 +265,7 @@ func TestSignCSR_ReportsAKMSKeyThatDoesNotParse(t *testing.T) {
 	ca := issuancetest.NewCA(t)
 	key := issuancetest.RSAKey(t)
 	kms := &issuancetest.KMS{Keys: map[string][]byte{"rpi/fleet": []byte("not a key")}}
-	_, err := SignCSR(context.Background(), ca, kms, &CSR{PEM: issuancetest.CSR(t, key, "rpi/fleet")})
+	_, err := SignCSR(tenantCtx(), ca, kms, &CSR{PEM: issuancetest.CSR(t, key, "rpi/fleet")})
 	var publicErr *KMSPublicKeyError
 	if !errors.As(err, &publicErr) || publicErr.KeyID != "rpi/fleet" {
 		t.Fatalf("err = %T %v, want KMSPublicKeyError", err, err)
@@ -283,7 +282,7 @@ func TestSignCSR_ReportsACAFailure(t *testing.T) {
 	ca := issuancetest.NewCA(t)
 	ca.Err = errors.New("the CA is sealed")
 	key := issuancetest.RSAKey(t)
-	_, err := SignCSR(context.Background(), ca, issuancetest.NewKMS(t, "rpi/fleet", &key.PublicKey),
+	_, err := SignCSR(tenantCtx(), ca, issuancetest.NewKMS(t, "rpi/fleet", &key.PublicKey),
 		&CSR{PEM: issuancetest.CSR(t, key, "rpi/fleet")})
 	var signErr *SignCSRError
 	if !errors.As(err, &signErr) || signErr.CommonName != "rpi/fleet" || !errors.Is(err, ca.Err) {
@@ -343,7 +342,7 @@ func TestSignCSRScopeError_NamesTheScope(t *testing.T) {
 func refused(t *testing.T, kms KMS, csr []byte) error {
 	t.Helper()
 	ca := issuancetest.NewCA(t)
-	_, err := SignCSR(context.Background(), ca, kms, &CSR{PEM: csr})
+	_, err := SignCSR(tenantCtx(), ca, kms, &CSR{PEM: csr})
 	if err == nil {
 		t.Fatal("want an error")
 	}

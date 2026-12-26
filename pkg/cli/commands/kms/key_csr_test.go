@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 
@@ -74,7 +75,7 @@ func TestKeyCSR_CertifiesTheKMSKey(t *testing.T) {
 	assert.Equal(t, "rpi/fleet", signKMS.LastReq.GetKeyId(), "the KMS did not sign the CSR")
 
 	ca := issuancetest.NewCA(t)
-	cert, err := issuance.SignCSR(context.Background(), ca, issuance.ClientKMS(keys), &issuance.CSR{
+	cert, err := issuance.SignCSR(tenantctx.WithTenant(context.Background(), "tenant-a"), ca, issuance.ClientKMS(keys), &issuance.CSR{
 		PEM:       csrPEM,
 		ValidDays: 30,
 	})
