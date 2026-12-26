@@ -484,7 +484,8 @@ func (s *DNSServiceServer) GetDNSSECStatus(ctx context.Context, req *platformv1.
 
 // Resolve answers a name from the managed zones through dns.ResolveName, the
 // resolution every transport serves. QUIC and Unix reach it through this
-// server; a type resolution does not serve is InvalidArgument.
+// server; a type resolution does not serve is InvalidArgument, a zone that
+// cannot be read is Internal.
 func (s *DNSServiceServer) Resolve(ctx context.Context, req *platformv1.ResolveRequest) (*platformv1.ResolveResponse, error) {
 	if err := s.requireService(); err != nil {
 		return nil, err
@@ -496,7 +497,10 @@ func (s *DNSServiceServer) Resolve(ctx context.Context, req *platformv1.ResolveR
 
 	resolution, err := dns.ResolveName(ctx, s.service, req.GetFqdn(), resolveRecordType(req.GetType()))
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		if errors.Is(err, dns.ErrRecordTypeNotSupported) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		return nil, status.Error(codes.Internal, err.Error())
 	}
 
 	return &platformv1.ResolveResponse{

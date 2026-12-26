@@ -613,6 +613,8 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 	if zone.Name == "" {
 		return &DetailError{Err: ErrServerZoneUndefined, Detail: " (" + serverType + " server)"}
 	}
+	// Queries look the zone up by its absolute name.
+	zone.Name = absoluteZoneName(zone.Name)
 
 	ctx := context.Background()
 
@@ -796,13 +798,13 @@ func SignUnsignedZones() error {
 
 	if Configuration.InternalServer != nil && Configuration.InternalServer.Zone.Name != "" {
 		zones = append(zones, zoneRef{
-			name:       Configuration.InternalServer.Zone.Name,
+			name:       absoluteZoneName(Configuration.InternalServer.Zone.Name),
 			serverType: "internal",
 		})
 	}
 	if Configuration.PublicServer != nil && Configuration.PublicServer.Zone.Name != "" {
 		zones = append(zones, zoneRef{
-			name:       Configuration.PublicServer.Zone.Name,
+			name:       absoluteZoneName(Configuration.PublicServer.Zone.Name),
 			serverType: "public",
 		})
 	}
@@ -847,6 +849,9 @@ func Save(ctx context.Context, zone *entities.Zone) error {
 		return &MessageError{Msg: "zone DAO not initialized - plugin setup may not have completed"}
 	}
 
+	if zone.Name != "" {
+		zone.Name = absoluteZoneName(zone.Name)
+	}
 	if zone.ID == 0 {
 		zone.ID = util.NewID([]byte(zone.Name))
 	}
