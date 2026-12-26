@@ -40,10 +40,7 @@ func init() {
 	templatedRouteTable[platformv1.PlatformIAMService_CreatePolicy_FullMethodName] =
 		tenantItemRoute(policies, http.MethodPost)
 	listPolicies := tenantItemRoute(policies, http.MethodGet)
-	listPolicies.queryParams = []queryParam{
-		{name: "limit", field: "pagination.page_size"},
-		{name: "offset", field: "pagination", encode: paginationOffset},
-	}
+	listPolicies.queryParams = iamPageParams
 	templatedRouteTable[platformv1.PlatformIAMService_ListPolicies_FullMethodName] = listPolicies
 	templatedRouteTable[platformv1.PlatformIAMService_GetPolicy_FullMethodName] =
 		tenantItemRoute(policy, http.MethodGet, policyName)

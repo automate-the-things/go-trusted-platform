@@ -38,10 +38,7 @@ func init() {
 	templatedRouteTable[platformv1.PlatformIAMService_RegisterApp_FullMethodName] =
 		tenantItemRoute(apps, http.MethodPost)
 	listApps := tenantItemRoute(apps, http.MethodGet)
-	listApps.queryParams = []queryParam{
-		{name: "limit", field: "pagination.page_size"},
-		{name: "offset", field: "pagination", encode: paginationOffset, check: checkPaginationOffset},
-	}
+	listApps.queryParams = iamPageParams
 	templatedRouteTable[platformv1.PlatformIAMService_ListApps_FullMethodName] = listApps
 	templatedRouteTable[platformv1.PlatformIAMService_GetApp_FullMethodName] =
 		tenantItemRoute(app, http.MethodGet, clientID)
@@ -82,6 +79,14 @@ const (
 	iamMaxPageSize     int64 = 1000
 )
 
+// iamPageParams are the query parameters of every IAM list that pages:
+// tenants, applications and policies. The limit is the page size as the
+// caller gave it; the server applies its own maximum.
+var iamPageParams = []queryParam{
+	{name: "limit", field: "pagination.page_size"},
+	{name: "offset", field: "pagination", encode: paginationOffset, check: checkPagination},
+}
+
 // paginationOffset renders a 1-based PaginationRequest page as the
 // zero-based row offset the IAM handlers read (getPaginationParams):
 // (page-1)*page_size, using the page size the server applies. No page size
@@ -106,9 +111,25 @@ func (e errPaginationOffsetOutOfRange) Error() string {
 	return fmt.Sprintf("pagination offset %d exceeds the maximum %d", e.Offset, math.MaxInt32)
 }
 
-// checkPaginationOffset refuses a page whose offset the IAM handlers cannot
-// read: they ignore such an offset and answer the first page again.
-func checkPaginationOffset(v protoreflect.Value) error {
+// errPaginationSizeOutOfRange reports a page size above the largest limit
+// the IAM handlers read, a signed 32-bit integer.
+type errPaginationSizeOutOfRange struct {
+	Size int64
+}
+
+// Error implements the error interface.
+func (e errPaginationSizeOutOfRange) Error() string {
+	return fmt.Sprintf("pagination page size %d exceeds the maximum %d", e.Size, math.MaxInt32)
+}
+
+// checkPagination refuses a page whose size or row offset does not fit the
+// signed 32-bit limit and offset the IAM handlers read.
+func checkPagination(v protoreflect.Value) error {
+	m := v.Message()
+	size := paginationInt(m.Get(m.Descriptor().Fields().ByName("page_size")))
+	if size > math.MaxInt32 {
+		return errPaginationSizeOutOfRange{Size: size}
+	}
 	if offset := paginationRowOffset(v); offset > math.MaxInt32 {
 		return errPaginationOffsetOutOfRange{Offset: offset}
 	}

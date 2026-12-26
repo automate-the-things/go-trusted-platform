@@ -811,8 +811,8 @@ func (p pathParam) render(v protoreflect.Value, fd protoreflect.FieldDescriptor)
 // protoreflect surfaces it — e.g. "pagination.page"). Zero-valued
 // fields are omitted from the URL so "absent" and "no filter" coincide.
 // encode, when set, replaces the default rendering of a single value.
-// check, when set, refuses a value the server cannot read: its error is
-// returned as InvalidArgument before any request.
+// check, which goes with encode, refuses a value the server cannot read:
+// its error is returned as InvalidArgument before any request.
 type queryParam struct {
 	name   string
 	field  string
@@ -1475,10 +1475,7 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.PlatformIAMService/ListTenants": {
 		path:   "/api/v1/iam/tenants",
 		method: http.MethodGet,
-		queryParams: []queryParam{
-			{name: "limit", field: "pagination.page_size"},
-			{name: "offset", field: "pagination", encode: paginationOffset, check: checkPaginationOffset},
-		},
+		queryParams: iamPageParams,
 	},
 }
 

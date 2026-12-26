@@ -236,10 +236,10 @@ func TestIAMListApps_SendsPaginationAsLimitAndOffset(t *testing.T) {
 	}
 }
 
-// TestIAMLists_PaginationOffsetRange: the IAM handlers read the offset as a
-// signed 32-bit integer and list the first page again on overflow, so an
-// offset above that range is refused with InvalidArgument and never sent
-// (#3811). The largest offset in range still reaches the server.
+// TestIAMLists_PaginationOffsetRange: the IAM handlers read the limit and
+// the offset as signed 32-bit integers, so a page size or an offset above
+// that range is refused with InvalidArgument and never sent (#3811). The
+// largest values in range still reach the server, the page size as given.
 func TestIAMLists_PaginationOffsetRange(t *testing.T) {
 	pages := []struct {
 		name      string
@@ -251,6 +251,11 @@ func TestIAMLists_PaginationOffsetRange(t *testing.T) {
 		{"largest offset", &platformv1.PaginationRequest{Page: 1 << 31, PageSize: 1}, "limit=1&offset=2147483647"},
 		{"one past the largest offset", &platformv1.PaginationRequest{Page: 1<<31 + 1, PageSize: 1}, ""},
 		{"default page size out of range", &platformv1.PaginationRequest{Page: 1 << 31}, ""},
+		{"largest page size on the first page", &platformv1.PaginationRequest{Page: 1, PageSize: 1<<31 - 1}, "limit=2147483647"},
+		{"largest page size on the second page", &platformv1.PaginationRequest{Page: 2, PageSize: 1<<31 - 1}, "limit=2147483647&offset=1000"},
+		{"page size out of range without a page", &platformv1.PaginationRequest{PageSize: 1 << 31}, ""},
+		{"page size out of range on the first page", &platformv1.PaginationRequest{Page: 1, PageSize: 1 << 31}, ""},
+		{"page size out of range on the second page", &platformv1.PaginationRequest{Page: 2, PageSize: 1 << 31}, ""},
 	}
 	lists := []struct {
 		name string
@@ -262,6 +267,10 @@ func TestIAMLists_PaginationOffsetRange(t *testing.T) {
 		}},
 		{"ListApps", func(c platformv1.PlatformIAMServiceClient, p *platformv1.PaginationRequest) error {
 			_, err := c.ListApps(context.Background(), &platformv1.ListIAMAppsRequest{TenantId: "t1", Pagination: p})
+			return err
+		}},
+		{"ListPolicies", func(c platformv1.PlatformIAMServiceClient, p *platformv1.PaginationRequest) error {
+			_, err := c.ListPolicies(context.Background(), &platformv1.ListIAMPoliciesRequest{TenantId: "t1", Pagination: p})
 			return err
 		}},
 	}
