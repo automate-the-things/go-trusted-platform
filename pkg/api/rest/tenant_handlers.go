@@ -185,7 +185,8 @@ type TenantResponse struct {
 	CreatedAt    time.Time         `json:"created_at"`
 	UpdatedAt    time.Time         `json:"updated_at"`
 
-	// IsolationClass is left out for a tenant that shows no class.
+	// IsolationClass is left out for a tenant that has neither of the two
+	// classes.
 	IsolationClass string `json:"isolation_class,omitempty"`
 }
 
@@ -1552,8 +1553,9 @@ func (h *TenantHandlers) tenantToResponse(entity *tenant.TenantEntity) TenantRes
 		Annotations: entity.Annotations,
 		CreatedAt:   entity.CreatedAt,
 		UpdatedAt:   entity.UpdatedAt,
-
-		IsolationClass: string(entity.IsolationClass),
+	}
+	if entity.IsolationClass.Valid() {
+		resp.IsolationClass = string(entity.IsolationClass)
 	}
 
 	resp.ComputeQuota = &ComputeQuotaResp{
