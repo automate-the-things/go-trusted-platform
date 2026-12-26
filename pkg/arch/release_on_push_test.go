@@ -108,7 +108,7 @@ func TestReleaseOnPushTagsWithoutForce(t *testing.T) {
 	wf, text := loadReleaseOnPushWorkflow(t)
 	require.Equal(t, map[string]string{"contents": "read"}, wf.Permissions)
 	tag := wf.Jobs["tag"]
-	require.Equal(t, map[string]string{"contents": "write"}, tag.Permissions, "contents: write is on the tag job only")
+	require.Equal(t, map[string]string{"contents": "write", "actions": "read"}, tag.Permissions, "contents: write is on the tag job only")
 	require.Equal(t, "${{ steps.tag.outputs.tag }}", tag.Outputs["tag"])
 	require.Len(t, tag.Steps, 2)
 

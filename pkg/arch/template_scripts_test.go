@@ -21,11 +21,12 @@ import (
 )
 
 // TestTemplateScripts runs the template test scripts of the carried
-// ci-template v1.81.1 and code-review v5.15.2 releases against this
-// repository's workflows: ci-trigger-gate-name-tests.py (no labeled or
-// unlabeled trigger, the gate named CI Gate) and code-review-v5152-tests.py
-// (a task:ready removal starts no review; it loads the v5.13.0 and v5.12.10
-// suites beside it). It skips where python3 is absent, unless
+// ci-template v1.81.1, code-review v5.15.2 and code-review v5.23.0 releases
+// against this repository's workflows: ci-trigger-gate-name-tests.py (no
+// labeled or unlabeled trigger, the gate named CI Gate),
+// code-review-v5152-tests.py (a task:ready removal starts no review; it loads
+// the v5.13.0 and v5.12.10 suites beside it) and code-review-v5230-tests.py
+// (CODEX_REVIEW=off makes no codex job). It skips where python3 is absent, unless
 // CI_REQUIRE_PYTHON3=1 is set: then a missing python3 fails the test
 // (ci-template v1.78). ci.yml's template-harness job sets it on a hosted
 // runner through TEMPLATE_HARNESS_TEST, so CI never passes on a skip.
@@ -36,6 +37,7 @@ func TestTemplateScripts(t *testing.T) {
 	cases := [][]string{
 		{"ci-trigger-gate-name-tests.py", ci},
 		{"code-review-v5152-tests.py", cr},
+		{"code-review-v5230-tests.py", cr},
 	}
 	const script = "the template test scripts"
 	py, err := exec.LookPath("python3")
