@@ -184,6 +184,9 @@ type TenantResponse struct {
 	Annotations  map[string]string `json:"annotations,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
 	UpdatedAt    time.Time         `json:"updated_at"`
+
+	// IsolationClass is left out for a tenant that shows no class.
+	IsolationClass string `json:"isolation_class,omitempty"`
 }
 
 // ComputeQuotaResp represents compute quota in API responses.
@@ -1549,6 +1552,8 @@ func (h *TenantHandlers) tenantToResponse(entity *tenant.TenantEntity) TenantRes
 		Annotations: entity.Annotations,
 		CreatedAt:   entity.CreatedAt,
 		UpdatedAt:   entity.UpdatedAt,
+
+		IsolationClass: string(entity.IsolationClass),
 	}
 
 	resp.ComputeQuota = &ComputeQuotaResp{

@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
 )
 
 func TestNewSyncCommand(t *testing.T) {
@@ -57,4 +58,26 @@ func TestRunTenantSync_Errors(t *testing.T) {
 	var opErr ErrOperationFailed
 	assert.True(t, errors.As(runTenantSync(flags(cli.OutputFormatTable)), &opErr))
 	assert.Equal(t, "sync", opErr.Operation)
+}
+
+// TestRunTenantSync_IncompleteSyncFails: a sync the daemon answers without
+// success fails in every output format and names the daemon's reason.
+func TestRunTenantSync_IncompleteSyncFails(t *testing.T) {
+	srv, flags := startTenantServer(t)
+	srv.mu.Lock()
+	srv.syncFailure = "sync completed with errors: usage of acme"
+	srv.mu.Unlock()
+
+	for _, format := range []cli.OutputFormat{cli.OutputFormatTable, cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		t.Run(string(format), func(t *testing.T) {
+			err := runTenantSync(flags(format))
+
+			var opErr ErrOperationFailed
+			require.ErrorAs(t, err, &opErr)
+			assert.Equal(t, "sync", opErr.Operation)
+			var syncErr *sdktenant.ErrSyncTenantsFailed
+			require.ErrorAs(t, err, &syncErr)
+			assert.EqualError(t, syncErr.Cause, "sync completed with errors: usage of acme")
+		})
+	}
 }
