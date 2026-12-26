@@ -123,7 +123,8 @@ func requireSlots(t *testing.T, ctx context.Context, cmd LUKSCommands, device st
 // runLUKSScenario runs every key-slot operation against loop through cmd.
 // Each one must answer with a real result, and the keyslots are read back
 // after each change. Only the enrolments that need hardware may be refused
-// instead, with the refusals isHardwareRefusal names.
+// instead, with the refusals isFIDO2HardwareRefusal and isTPMHardwareRefusal
+// name.
 func runLUKSScenario(t *testing.T, ctx context.Context, cmd LUKSCommands, loop *LoopDevice) {
 	t.Helper()
 
@@ -205,6 +206,10 @@ func runLUKSScenario(t *testing.T, ctx context.Context, cmd LUKSCommands, loop *
 			t.Error("EnrollRecovery answered no recovery key")
 		}
 		requireSlotAdded(t, cctx, cmd, device, before, resp.Slot)
+		// The key is typed as it was handed out, so its text must open the slot.
+		if err := loop.TestPassphrase(cctx, resp.Slot, resp.RecoveryKey); err != nil {
+			t.Errorf("the recovery key does not open slot %d: %v", resp.Slot, err)
+		}
 	})
 
 	// A PIN-required FIDO2 keyslot is refused on every transport until the
@@ -232,15 +237,16 @@ func runLUKSScenario(t *testing.T, ctx context.Context, cmd LUKSCommands, loop *
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		before := slotIDs(t, cctx, cmd, device)
+		credentialID, issued := fido2Credential()
 		resp, err := cmd.EnrollFIDO2(cctx, &lukssdk.EnrollFIDO2Request{
 			Device:             device,
 			ExistingPassphrase: loop.InitialPassphrase,
-			CredentialID:       "6d756c746970726f746f636f6c2d63726564",
+			CredentialID:       credentialID,
 		})
+		if checkErr := checkFIDO2Enrolment(issued, err); checkErr != nil {
+			t.Fatalf("EnrollFIDO2: %v", checkErr)
+		}
 		if err != nil {
-			if !isHardwareRefusal(err) {
-				t.Fatalf("EnrollFIDO2: %v", err)
-			}
 			t.Logf("EnrollFIDO2 refused: %v", err)
 			requireSlots(t, cctx, cmd, device, before)
 			return
@@ -258,7 +264,7 @@ func runLUKSScenario(t *testing.T, ctx context.Context, cmd LUKSCommands, loop *
 			PCRs:               []int32{7},
 		})
 		if err != nil {
-			if !isHardwareRefusal(err) {
+			if !isTPMHardwareRefusal(err) {
 				t.Fatalf("EnrollTPM: %v", err)
 			}
 			t.Logf("EnrollTPM refused: %v", err)
@@ -317,11 +323,20 @@ func runLUKSScenario(t *testing.T, ctx context.Context, cmd LUKSCommands, loop *
 			t.Error("ChangePassphrase answered changed = false")
 		}
 		requireSlots(t, cctx, cmd, device, before)
-		if err := loop.TestPassphrase(cctx, 0, changedPassphrase); err != nil {
+
+		// The probes have their own deadlines, so the time the rotation took
+		// cannot end them.
+		newCtx, newCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer newCancel()
+		if err := loop.TestPassphrase(newCtx, 0, changedPassphrase); err != nil {
 			t.Errorf("the new passphrase does not open slot 0: %v", err)
 		}
-		if err := loop.TestPassphrase(cctx, 0, loop.InitialPassphrase); err == nil {
+		oldCtx, oldCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer oldCancel()
+		if err := loop.TestPassphrase(oldCtx, 0, loop.InitialPassphrase); err == nil {
 			t.Error("the old passphrase still opens slot 0")
+		} else if !isBadPassphrase(err) {
+			t.Errorf("the old passphrase could not be tried on slot 0: %v", err)
 		}
 	})
 }

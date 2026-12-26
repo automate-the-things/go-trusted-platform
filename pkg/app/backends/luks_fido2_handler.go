@@ -232,15 +232,18 @@ func (h *luksFIDO2Handler) deriveWithContext(ctx context.Context, credentialID, 
 }
 
 // deriveError types a failed UnlockWithKey. The SDK does not export its "no
-// device" error, so the device list decides: when it cannot be read or is
-// empty, the error also matches ErrLUKSHardwareUnavailable. It reads the
-// hardware, so callers run it off the context-aware path.
+// device" error, so the device list decides: only a list that was read and is
+// empty makes the error also match ErrLUKSHardwareUnavailable. A failed
+// listing proves nothing about the hardware. It reads the hardware, so callers
+// run it off the context-aware path.
 func (h *luksFIDO2Handler) deriveError(cause error) error {
 	failed := &SentinelCauseError{Sentinel: ErrLUKSFIDO2DeriveFailed, Cause: cause}
 	devices, err := h.xkms.ListDevices()
 	if err != nil {
 		h.logger.Debug("luks fido2 handler: list devices failed", "err", err.Error())
-	} else if len(devices) > 0 {
+		return failed
+	}
+	if len(devices) > 0 {
 		return failed
 	}
 	return &SentinelCauseError{Sentinel: ErrLUKSHardwareUnavailable, Cause: failed}
