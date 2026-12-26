@@ -138,7 +138,12 @@ var (
 )
 
 func defaultCAConfig() *trustedca.CAConfig {
-	return quicbaasca.DefaultMultiIdentityCAConfig()
+	cfg := quicbaasca.DefaultMultiIdentityCAConfig()
+	// The common name is part of the CA's KMS key name and of its object
+	// paths, and both refuse the space in the SDK's default, "Root CA". Dev
+	// placeholder, like SPIFFETrustDomain; deployments set their own.
+	cfg.Identity[0].Subject.CommonName = "root-ca.example.internal"
+	return cfg
 }
 
 // newKeyBackend creates a new KeyBackend using go-xkms native file storage.

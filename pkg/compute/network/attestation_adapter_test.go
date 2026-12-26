@@ -106,8 +106,7 @@ func createTestQuote() *vm.VMQuote {
 // createTestIdentity creates a test VMIdentity for testing.
 func createTestIdentity() *vm.VMIdentity {
 	return &vm.VMIdentity{
-		VMID:   "test-vm-id",
-		HostID: "test-host-id",
+		VMID: "test-vm-id",
 	}
 }
 

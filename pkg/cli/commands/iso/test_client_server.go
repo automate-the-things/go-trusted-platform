@@ -473,13 +473,11 @@ func runClientServerTest(commonFlags *cli.CommonFlags, flags *clientServerFlags)
 		}
 
 		defer func() {
-			// Only cleanup if we're not in client-only mode
-			// (server-only mode owns the network and should clean up)
-			if !flags.clientOnly {
-				printInfo("Cleaning up network...")
-				if err := network.Cleanup(); err != nil {
-					logger.Warnf("Failed to cleanup network: %v", err)
-				}
+			// This run set the network up, client-only included, so no
+			// server run owns it.
+			printInfo("Cleaning up network...")
+			if err := network.Cleanup(); err != nil {
+				logger.Warnf("Failed to cleanup network: %v", err)
 			}
 		}()
 	}

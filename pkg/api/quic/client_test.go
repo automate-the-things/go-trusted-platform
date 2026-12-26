@@ -364,8 +364,15 @@ func TestClientServerRefusedStreamsReturnCredit(t *testing.T) {
 		t.Fatal("the held request did not reach the handler")
 	}
 
+	// Every second refusal meets a body larger than the stream's flow-control
+	// window, so the client is still writing it when the server refuses.
+	upload := make([]byte, 4*1024*1024)
 	for i := 1; i <= 3*streamLimit; i++ {
-		_, err := client.SendRequest(ctx, quicwire.OpHealth, nil)
+		var payload []byte
+		if i%2 == 0 {
+			payload = upload
+		}
+		_, err := client.SendRequest(ctx, quicwire.OpHealth, payload)
 		if err == nil {
 			t.Fatalf("request %d above MaxStreams was answered", i)
 		}

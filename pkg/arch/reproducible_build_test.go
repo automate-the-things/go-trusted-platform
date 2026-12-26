@@ -123,7 +123,8 @@ func reproBuild(t *testing.T, dir, name string, flags ...string) string {
 	args := append([]string{"build"}, flags...)
 	cmd := exec.Command("go", append(args, "-o", bin, ".")...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
+	// off: `make test-fips` exports a module version, and a release binary has none.
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=", "GOFIPS140=off")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "go build: %s", out)
 	return bin
@@ -316,6 +317,27 @@ func TestReleaseAssetsCheckRefusesAFailedServerArchiveListing(t *testing.T) {
 			require.Empty(t, left, "check leaves no directory of its own behind")
 		})
 	}
+}
+
+// #3830: a list of the names in bin/ that stops being readable after a member
+// that passes refuses the release: read reports an I/O error as it does the
+// end of the file. The stub empties the list while its first member is
+// checked, so the reader never sees platformd, which must not pass.
+func TestReleaseAssetsCheckRefusesAServerArchiveListNotReadToItsEnd(t *testing.T) {
+	const v = "1.2.3-alpha"
+	b := buildReproBinaries(t)
+	dir := reproRelease(t, b.good, nil, reproServerArchive(t, v, map[string][]byte{
+		"platformctl": readFile(t, b.good),
+		"platformd":   readFile(t, b.vcs),
+	}))
+	tmp := t.TempDir()
+	out, err := reproCheck(t, v, dir, tmp, reproStubPath(t, "go",
+		"case $3 in */tree/*/bin/platformctl) : > \"${3%/tree/*}/members\" || exit ;; esac\nexec \"$real\" \"$@\"\n"))
+	require.Error(t, err, "the check refuses the release: %s", out)
+	require.Contains(t, out, reproServerAsset(v)+": cannot read the whole list of the files in bin/")
+	left, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	require.Empty(t, left, "check leaves no directory of its own behind")
 }
 
 // #3587: tar restores the modes of the archive's directories, and an
