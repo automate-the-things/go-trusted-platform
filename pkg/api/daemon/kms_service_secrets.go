@@ -93,7 +93,7 @@ func secretRawData(secretID string, data map[string]interface{}) ([]byte, error)
 // payload verbatim. The read is pinned to the version Get answered, so that
 // data, metadata and version belong together.
 func (a *SecretsServerAdapter) secretData(ctx context.Context, path string, secret *quicbaas.Secret) ([]byte, error) {
-	if raw, ok := secret.Data[secretRawKey]; ok && raw != nil {
+	if isSecretRawMap(secret.Data) {
 		return secretRawData(path, secret.Data)
 	}
 	var opts []quicbaas.SecretOption
