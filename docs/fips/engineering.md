@@ -12,8 +12,9 @@
 |---|---|
 | `WITH_FIPS ?= 0`: the switch, off by default | `Makefile` |
 | `WITH_FIPS=1` **appends** `fips` to `BUILD_TAGS` | `Makefile` |
+| `FIPS_MODULE ?= v1.26.0`: the Go Cryptographic Module version. `WITH_FIPS=1` exports it as `GOFIPS140`; a build without `WITH_FIPS=1` does not. `make -s print-fips-module` prints it | `Makefile` |
 | `make -s print-build-tags` prints the assembled tag list for callers that run `go` directly | `Makefile`, `print-build-tags` |
-| `make test-fips` builds `./...` and then runs `make test`, both with `GOFIPS140=latest GODEBUG=fips140=only` and `WITH_FIPS=1`. When `make test` fails, the verdict is `scripts/foreignfailures -job fips` against `$(FIPS_FOREIGN_BASELINE)` ([the FIPS baseline](../test/integration.md#the-fips-baseline)). `SHARD` and `SHARDS` split the package list | `Makefile`, `test-fips` |
+| `make test-fips` builds `./...` and then runs `make test`, both with `GOFIPS140=$(FIPS_MODULE) GODEBUG=fips140=only` and `WITH_FIPS=1`. `make test-fips FIPS_MODULE=latest` runs it on the module source of the installed Go release instead. When `make test` fails, the verdict is `scripts/foreignfailures -job fips` against `$(FIPS_FOREIGN_BASELINE)` ([the FIPS baseline](../test/integration.md#the-fips-baseline)). `SHARD` and `SHARDS` split the package list | `Makefile`, `test-fips` |
 | `make test-fips-touched BASE=<ref> TIP=<ref>` runs the unit tests of the packages the range touches, and of their direct importers, with the same tags, environment and baseline verdict | `Makefile`, `test-fips-touched` |
 
 Never pass `BUILD_TAGS="... fips"` on the command line. A command-line variable
@@ -22,7 +23,23 @@ its tests fail with `no codec available for encoding`, which is not a FIPS
 finding. The `go build` step of `test-fips` therefore gets its tags from
 `print-build-tags WITH_FIPS=1`.
 
-`GOFIPS140=latest` links Go's FIPS 140-3 module into the binary.
+`GOFIPS140=v1.26.0` links that version of the Go Cryptographic Module into the
+binary: Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581,
+run in its approved mode. Go resolves the version to its source snapshot, so
+`go version -m` records `GOFIPS140=v1.26.0-<hash>`. The pin is an exact version,
+never an alias such as `latest`, `certified` or `inprocess`, whose meaning
+changes with the Go release. Go refuses `GOFIPS140` together with the `purego`
+tag, which no `BUILD_TAGS` holds.
+
+A `go` command run directly with the tags of `print-build-tags WITH_FIPS=1`
+does not inherit the pin: set `GOFIPS140="$(make -s print-fips-module)"` too.
+
+`scripts/release-assets.sh check` refuses a release binary that records a
+module or the `fips` tag, because every release asset is a standard binary.
+`scripts/release-assets.sh fips-module <standard|fips> <file>` applies the check
+to saved `go version -m` output; for `fips` it requires the pinned version, with
+or without its hash.
+
 `GODEBUG=fips140=only` makes that module refuse non-approved algorithms at run
 time. `test-fips` uses `only`, not `on`, which still permits them.
 

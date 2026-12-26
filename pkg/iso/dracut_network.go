@@ -2,11 +2,12 @@ package iso
 
 import "github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 
-// platformdStaticCIDRShell is spliced into the dracut unlock hook. It turns
-// whatever /boot/efi/tpm2/network.conf carries into exactly one "addr/prefix"
-// for ip(8). The prefix is taken, in order, from IPV4_PREFIX, from a CIDR
-// suffix on IPV4_ADDRESS, from a dotted IPV4_NETMASK, and finally defaults to
-// /24. Any suffix already on the address is stripped first, so the result is
+// platformdStaticCIDRShell is spliced into the dracut unlock hook and into the
+// autoinstall scripts of the live installer. It turns whatever
+// /boot/efi/tpm2/network.conf or installer.yaml carries into exactly one
+// "addr/prefix" for ip(8). The prefix is taken, in order, from IPV4_PREFIX,
+// from a CIDR suffix on IPV4_ADDRESS, from a dotted IPV4_NETMASK, and finally
+// defaults to /24. Any suffix already on the address is stripped first, so the result is
 // the same whether the installer wrote "a.b.c.d" or "a.b.c.d/24" — the
 // "a.b.c.d/24/24" form that left eth0 without an address can no longer occur.
 // A malformed prefix (non-numeric, out of range, doubled) falls back to the

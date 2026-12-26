@@ -278,6 +278,16 @@ type RenewCertificateParams struct {
 type RenewCertificateResult struct {
 	// NewCertificate is the renewed certificate.
 	NewCertificate *Certificate `json:"new_certificate,omitempty" yaml:"new_certificate,omitempty"`
+	// Status is set only when the server refused the renewal.
+	Status *Status `json:"status,omitempty" yaml:"status,omitempty"`
+}
+
+// Status is the server's result of an operation.
+type Status struct {
+	// Success indicates whether the operation succeeded.
+	Success bool `json:"success" yaml:"success"`
+	// Message provides additional status details.
+	Message string `json:"message,omitempty" yaml:"message,omitempty"`
 }
 
 // VerifyCertificateParams contains parameters for verifying a certificate.
