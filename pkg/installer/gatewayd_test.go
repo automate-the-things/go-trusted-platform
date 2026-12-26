@@ -41,7 +41,51 @@ func stageGatewayd(t *testing.T, isoMount string) string {
 	return src
 }
 
+// stubSync replaces the host-wide sync for the test and returns the number of
+// calls. before, when not nil, runs at each call and gives its result.
+func stubSync(t *testing.T, before func() error) *int {
+	t.Helper()
+	calls := 0
+	original := syncFilesystem
+	t.Cleanup(func() { syncFilesystem = original })
+	syncFilesystem = func(context.Context) error {
+		calls++
+		if before == nil {
+			return nil
+		}
+		return before()
+	}
+	return &calls
+}
+
+// The copy is flushed once, after the binary is whole on the target, and a
+// failed flush is a warning: the binary and its symlink are still installed.
+func TestInstallGatewaydBinary_SyncsTheCopiedBinary(t *testing.T) {
+	for name, syncErr := range map[string]error{"sync succeeds": nil, "sync fails": errors.New("sync: input/output error")} {
+		t.Run(name, func(t *testing.T) {
+			iso := t.TempDir()
+			root := t.TempDir()
+			want, err := os.ReadFile(stageGatewayd(t, iso))
+			require.NoError(t, err)
+
+			var atSync []byte
+			calls := stubSync(t, func() error {
+				atSync, _ = os.ReadFile(filepath.Join(root, "usr", "bin", "gatewayd"))
+				return syncErr
+			})
+
+			require.NoError(t, installGatewaydBinaryFrom(context.Background(), gatewaydTestLogger(), []string{iso}, root, true))
+			assert.Equal(t, 1, *calls)
+			assert.Equal(t, string(want), string(atSync), "the sync must follow the whole copy")
+			link, err := os.Readlink(filepath.Join(root, "usr", "sbin", "gatewayd"))
+			require.NoError(t, err)
+			assert.Equal(t, "/usr/bin/gatewayd", link)
+		})
+	}
+}
+
 func TestInstallGatewaydBinary_InstallsBinaryAndSymlink(t *testing.T) {
+	stubSync(t, nil)
 	iso := t.TempDir()
 	root := t.TempDir()
 	stageGatewayd(t, iso)
@@ -60,6 +104,7 @@ func TestInstallGatewaydBinary_InstallsBinaryAndSymlink(t *testing.T) {
 }
 
 func TestInstallGatewaydBinary_ReplacesAStaleSymlink(t *testing.T) {
+	stubSync(t, nil)
 	iso := t.TempDir()
 	root := t.TempDir()
 	stageGatewayd(t, iso)
@@ -96,6 +141,7 @@ func TestInstallGatewaydBinary_OtherRolesSkipWhenMissing(t *testing.T) {
 }
 
 func TestInstallGatewaydBinary_OtherRolesStillInstallWhenPresent(t *testing.T) {
+	stubSync(t, nil)
 	iso := t.TempDir()
 	root := t.TempDir()
 	stageGatewayd(t, iso)
