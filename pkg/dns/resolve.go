@@ -52,7 +52,12 @@ var recordSelectors = map[string]recordSelector{
 		dst.ARecords = selectOwned(src.ARecords, owns, func(r *entities.ARecord) string { return r.Name })
 	},
 	"AAAA": func(dst, src *entities.RecordSet, owns func(string) bool) {
-		dst.AAAARecords = selectOwned(src.AAAARecords, owns, func(r *entities.AAAARecord) string { return r.Name })
+		// As on the wire, a stored value that is not an IPv6 address is no answer.
+		for _, r := range selectOwned(src.AAAARecords, owns, func(r *entities.AAAARecord) string { return r.Name }) {
+			if ValidateAAAARecordValue(r.Value) == nil {
+				dst.AAAARecords = append(dst.AAAARecords, r)
+			}
+		}
 	},
 	"CNAME": func(dst, src *entities.RecordSet, owns func(string) bool) {
 		dst.CNAMERecords = selectOwned(src.CNAMERecords, owns, func(r *entities.CNAMERecord) string { return r.Name })

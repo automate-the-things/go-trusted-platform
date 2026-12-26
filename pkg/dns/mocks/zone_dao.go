@@ -102,7 +102,9 @@ func (m *MockZoneDAO) GetByName(ctx context.Context, name string) (*entities.Zon
 	if zone, ok := m.zonesByName[name]; ok {
 		return zone, nil
 	}
-	return nil, ErrZoneNotFound
+	// The store's typed miss, as the QuicBaaS DAO answers it.
+	return nil, errors.Join(ErrZoneNotFound,
+		quicbaas.ErrNotFoundByIndex{EntityType: "Zone", IndexField: "Name", Value: name})
 }
 
 // Delete removes a zone from the mock store.

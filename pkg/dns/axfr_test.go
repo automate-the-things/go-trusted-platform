@@ -280,6 +280,41 @@ func TestHandleZoneTransfer_Refusals(t *testing.T) {
 	})
 }
 
+// TestHandleZoneTransfer_ZoneWithoutSOAIsRefused checks that an authenticated
+// request for a zone without a SOA record is refused: a transfer must start and
+// end with that record.
+func TestHandleZoneTransfer_ZoneWithoutSOAIsRefused(t *testing.T) {
+	withTransferKeys(t, map[string]string{"secondary1.": "c2VjcmV0"})
+	zone := testTransferZone()
+	zone.RecordSet.SOARecord = entities.SOARecord{}
+	cp := TrustedPlatformPlugin{}
+	w := &mockTransferRW{remote: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5353}}
+
+	rc, _ := cp.handleZoneTransfer(context.Background(), w, newTransferRequest("secondary1."), zone, "example.com.")
+	assertRefused(t, rc, w)
+}
+
+// TestAAAARecords_IPv4ValueIsSkipped checks that a stored AAAA record holding
+// an IPv4 address is neither transferred nor answered.
+func TestAAAARecords_IPv4ValueIsSkipped(t *testing.T) {
+	zone := testTransferZone()
+	count := func() (transferred, answered int) {
+		for _, rr := range BuildZoneTransfer(zone) {
+			if _, ok := rr.(*dns.AAAA); ok {
+				transferred++
+			}
+		}
+		return transferred, len(recordParserFuncs[dns.TypeAAAA]("www.example.com.", zone))
+	}
+	if transferred, answered := count(); transferred != 1 || answered != 1 {
+		t.Fatalf("valid record: %d transferred, %d answered, want 1 and 1", transferred, answered)
+	}
+	zone.RecordSet.AAAARecords[0].Value = "192.0.2.10"
+	if transferred, answered := count(); transferred != 0 || answered != 0 {
+		t.Errorf("IPv4 value: %d transferred, %d answered, want none", transferred, answered)
+	}
+}
+
 func assertRefused(t *testing.T, rc int, w *mockTransferRW) {
 	t.Helper()
 	if rc != dns.RcodeRefused {

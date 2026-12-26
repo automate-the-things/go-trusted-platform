@@ -104,6 +104,9 @@ var (
 	// newTPM2 opens the TPM.
 	newTPM2 = xkmssdk.NewTPM2
 
+	// tpmOpenDelay is the wait between two attempts to open the TPM.
+	tpmOpenDelay = tpmRetryDelay
+
 	// platformLogDir holds the file logs of the modes that log to a file.
 	platformLogDir = "/var/log/platformd"
 
@@ -144,9 +147,8 @@ func openTPMWithRetry(ctx context.Context, logger *logging.Logger, open func() (
 	return nil, &WrappedError{Msg: fmt.Sprintf("failed to initialize TPM2 after %d attempts", attempts), Err: err}
 }
 
-// CreateManager creates a new initrd manager with all components initialized
-func CreateManager(ctx context.Context, logger *logging.Logger, config *platforminitrd.Config, tpmDevicePath string) (platforminitrd.Manager, error) {
-	// 1. Initialize TPM2 module
+// openPlatformTPM finds the TPM device, loads its configuration and opens it.
+func openPlatformTPM(ctx context.Context, logger *logging.Logger, tpmDevicePath string) (xkmssdk.TrustedPlatformModule, error) {
 	tpmDevice := tpmDevicePath
 
 	// Debug: Log input parameter
@@ -244,10 +246,9 @@ func CreateManager(ctx context.Context, logger *logging.Logger, config *platform
 		"keystore_srk_handle", srkHandleHex(tpmConfig.PlatformSRK),
 		"ssrk_handle", ssrkHandleHex(tpmConfig.SSRK))
 
-	xkmsLogger := slog.Default()
 	tpmParams := &xkmssdk.TPMParams{
 		Config:       tpmConfig,
-		Logger:       xkmsLogger,
+		Logger:       slog.Default(),
 		DebugSecrets: false,
 		Backend:      nil, // Will be created by TPM2
 		BlobStore:    nil, // Optional
@@ -257,9 +258,28 @@ func CreateManager(ctx context.Context, logger *logging.Logger, config *platform
 
 	// In initramfs environment, TPM device may exist but not be ready yet
 	openTPM := func() (xkmssdk.TrustedPlatformModule, error) { return newTPM2(tpmParams) }
-	tpmModule, err := openTPMWithRetry(ctx, logger, openTPM, tpmOpenAttempts, tpmRetryDelay)
+	return openTPMWithRetry(ctx, logger, openTPM, tpmOpenAttempts, tpmOpenDelay)
+}
+
+// CreateManager creates a new initrd manager with all components initialized.
+// Every mode but recovery needs a working TPM. Recovery unlocks with FIDO2 or
+// the recovery passphrase, often because the TPM is what failed, so there a
+// TPM that does not open is reported and the manager is built without one.
+func CreateManager(ctx context.Context, logger *logging.Logger, config *platforminitrd.Config, tpmDevicePath string) (platforminitrd.Manager, error) {
+	// 1. Initialize TPM2 module
+	tpmModule, err := openPlatformTPM(ctx, logger, tpmDevicePath)
 	if err != nil {
-		return nil, err
+		if config.Mode != platforminitrd.ModeRecovery || ctx.Err() != nil {
+			return nil, err
+		}
+		logger.Warn("TPM not available; recovery continues without it", "error", err)
+		fmt.Fprintf(os.Stderr, "TPM not available, continuing without it: %v\n", err)
+		tpmModule = nil
+	}
+	closeTPM := func() {
+		if tpmModule != nil {
+			tpmModule.Close()
+		}
 	}
 
 	// 2. Initialize LUKS handler
@@ -273,7 +293,7 @@ func CreateManager(ctx context.Context, logger *logging.Logger, config *platform
 
 	luksHandler, err := storageluks.NewCryptsetupHandler(luksConfig, googleLog)
 	if err != nil {
-		tpmModule.Close()
+		closeTPM()
 		return nil, &WrappedError{Msg: "failed to initialize LUKS handler", Err: err}
 	}
 
@@ -282,10 +302,10 @@ func CreateManager(ctx context.Context, logger *logging.Logger, config *platform
 	// We only need the file backend, not the full XKMS infrastructure
 	storageBackend, err := xkmssdk.NewFileStorageBackend(config.XKMSPath)
 	if err != nil {
-		tpmModule.Close()
+		closeTPM()
 		return nil, &WrappedError{Msg: "failed to create file storage backend", Err: err}
 	}
-	backendInstance := xkmssdk.NewFileBackend(xkmsLogger, storageBackend)
+	backendInstance := xkmssdk.NewFileBackend(slog.Default(), storageBackend)
 
 	// 4. Create Platform Bundle (minimal dependencies for boot)
 	// No XKMS - TPM + LUKS + backend for unsealing, and a FIDO2 handler
@@ -302,7 +322,7 @@ func CreateManager(ctx context.Context, logger *logging.Logger, config *platform
 	// 6. Create Manager
 	manager, err := platforminitrd.NewManager(platformBundle, logger)
 	if err != nil {
-		tpmModule.Close()
+		closeTPM()
 		return nil, &WrappedError{Msg: "failed to create initrd manager", Err: err}
 	}
 

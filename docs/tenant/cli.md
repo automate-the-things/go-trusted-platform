@@ -57,9 +57,10 @@ tenant and no other. The server refuses another tenant's name, and a name that
 does not exist, with the same `PermissionDenied`. The system tenant and the
 Unix-socket operator can name any tenant ([api.md](api.md) §7).
 
-`show` and `invite-owner` print the server's answer to the lookup. The other
-verbs report every failed lookup as `tenant not found: <name>`, a refusal and
-an unreachable server included. Run `show` to see the reason.
+Every verb that looks up a name, except the `quotas` commands, prints the
+server's answer when the lookup is refused or the server cannot be reached. The
+`quotas` commands still report every failed lookup as
+`tenant not found: <name>`; run `show` to see the reason.
 
 Every verb runs on `unix`, `grpc`, `rest`, `quic`, `mcp` and `embedded`: the
 SDK REST transport carries the name lookup, quotas and usage on the routes in
@@ -156,6 +157,12 @@ platformctl tenant suspend tenant-a
 platformctl tenant resume tenant-a
 platformctl tenant delete tenant-a
 ```
+
+**`show` and `list` print the isolation class.** The table output of `show` has
+an `Isolation Class` line and that of `list` an `ISOLATION CLASS` column:
+`shared-network`, `dedicated-cluster`, or `none` for a tenant that shows no
+class. The JSON and YAML output does not carry it. No tenant is given a class
+yet, so every tenant prints `none` ([api.md](api.md) §2).
 
 ### `invite-owner`
 

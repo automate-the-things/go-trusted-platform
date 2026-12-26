@@ -363,7 +363,7 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"Tenant.SuspendTenant", func() error { return cov964Err(s.tenant.SuspendTenant("t1")) }},
 		{"Tenant.ResumeTenant", func() error { return cov964Err(s.tenant.ResumeTenant("t1")) }},
 		{"Tenant.GetQuotas", func() error { return cov964Err(s.tenant.GetQuotas("t1")) }},
-		{"Tenant.UpdateQuotas", func() error { return cov964Err(s.tenant.UpdateQuotas("t1")) }},
+		{"Tenant.UpdateQuotas", func() error { return cov964Err(s.tenant.UpdateQuotas(map[string]interface{}{"tenant_id": "t1"})) }},
 		{"Tenant.GetUsage", func() error { return cov964Err(s.tenant.GetUsage("t1")) }},
 		// TPM.
 		{"TPM.Info", func() error { return cov964Err(s.tpm.Info()) }},

@@ -2285,53 +2285,26 @@ func TestCalculateTotalPages(t *testing.T) {
 	})
 }
 
-func TestIsNotFoundError(t *testing.T) {
-	t.Run("returns true for not found error", func(t *testing.T) {
-		assert.True(t, isNotFoundError(&device.WrappedError{Msg: "failed to get device", Err: quicbaas.ErrNotFound{EntityType: "device", ID: 1}}))
-		assert.True(t, isNotFoundError(datastore.ErrRecordNotFound))
-	})
-
-	t.Run("returns false for other errors", func(t *testing.T) {
-		assert.False(t, isNotFoundError(errors.New("database error")))
-	})
-
-	t.Run("returns false for nil error", func(t *testing.T) {
-		assert.False(t, isNotFoundError(nil))
-	})
-}
-
-func TestIsAlreadyExistsError(t *testing.T) {
-	t.Run("returns true for already exists error", func(t *testing.T) {
-		assert.True(t, isAlreadyExistsError(device.ErrDeviceSerialExists{Serial: "SN1"}))
-		assert.True(t, isAlreadyExistsError(sdkerrors.NewAlreadyExists("kv.Put", "duplicate key")))
-	})
-
-	t.Run("returns true for a taken serial however it is wrapped", func(t *testing.T) {
-		assert.True(t, isAlreadyExistsError(fmt.Errorf("register: %w", device.ErrDeviceSerialExists{Serial: "SN1"})))
-	})
-
-	t.Run("returns false for other errors", func(t *testing.T) {
-		assert.False(t, isAlreadyExistsError(errors.New("database error")))
-	})
-
-	t.Run("returns false for nil error", func(t *testing.T) {
-		assert.False(t, isAlreadyExistsError(nil))
-	})
-}
-
-func TestIsInvalidIDError(t *testing.T) {
-	t.Run("returns true for invalid ID error", func(t *testing.T) {
-		assert.True(t, isInvalidIDError(device.ErrInvalidDeviceID))
-		assert.True(t, isInvalidIDError(device.ErrInvalidProfileID{}))
-	})
-
-	t.Run("returns false for other errors", func(t *testing.T) {
-		assert.False(t, isInvalidIDError(errors.New("database error")))
-	})
-
-	t.Run("returns false for nil error", func(t *testing.T) {
-		assert.False(t, isInvalidIDError(nil))
-	})
+func TestDeviceErrorStatus(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"DAO miss", &device.WrappedError{Msg: "failed to get device", Err: quicbaas.ErrNotFound{EntityType: "device", ID: 1}}, http.StatusNotFound},
+		{"datastore miss", datastore.ErrRecordNotFound, http.StatusNotFound},
+		{"taken serial", device.ErrDeviceSerialExists{Serial: "SN1"}, http.StatusConflict},
+		{"wrapped taken serial", fmt.Errorf("register: %w", device.ErrDeviceSerialExists{Serial: "SN1"}), http.StatusConflict},
+		{"store conflict", sdkerrors.NewAlreadyExists("kv.Put", "duplicate key"), http.StatusConflict},
+		{"device ID", device.ErrInvalidDeviceID, http.StatusBadRequest},
+		{"profile ID", device.ErrInvalidProfileID{}, http.StatusBadRequest},
+		{"other error", errors.New("database error"), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, deviceErrorStatus(tc.err))
+		})
+	}
 }
 
 func TestContains(t *testing.T) {

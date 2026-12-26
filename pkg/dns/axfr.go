@@ -136,6 +136,12 @@ func (cp TrustedPlatformPlugin) handleZoneTransfer(
 		return cp.refuseTransfer(ctx, w, r, qname, "TSIG verification failed: "+err.Error())
 	}
 
+	// A transfer starts and ends with the zone's SOA record (RFC 5936 section
+	// 2.2): without one there is no valid answer to give.
+	if buildTransferSOA(zone) == nil {
+		return cp.refuseTransfer(ctx, w, r, qname, "the zone has no SOA record")
+	}
+
 	// Build the full-zone answer in RFC 5936 order and sign every message
 	// with the request's key so the secondary can authenticate the response.
 	records := BuildZoneTransfer(zone)
@@ -241,8 +247,8 @@ func BuildZoneTransfer(zone *entities.Zone) []dns.RR {
 		})
 	}
 	for _, r := range rs.AAAARecords {
-		ip := net.ParseIP(r.Value).To16()
-		if ip == nil {
+		ip := net.ParseIP(r.Value)
+		if ip == nil || ip.To4() != nil {
 			continue
 		}
 		records = append(records, &dns.AAAA{

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"time"
 
+	tpmgo "github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -1137,9 +1138,20 @@ func certToQUIC(cert *x509.Certificate) *IDevIDCertificateQUIC {
 	}
 }
 
-// encodePublicKeyPEM encodes a TPM public key to PEM format.
+// encodePublicKeyPEM encodes a TPM public area as a PEM "PUBLIC KEY" block
+// (PKIX). A value that carries no public area gives an empty string.
 func encodePublicKeyPEM(pub interface{}) (string, error) {
-	// For TPMTPublic, we need to extract the actual public key
-	// This is a simplified version - in practice you'd use the TPM library's conversion
-	return "", nil // Placeholder - actual implementation depends on TPM public key type
+	area, ok := pub.(tpmgo.TPMTPublic)
+	if !ok || area.Type == 0 {
+		return "", nil
+	}
+	key, err := tpmgo.Pub(area)
+	if err != nil {
+		return "", err
+	}
+	der, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), nil
 }
