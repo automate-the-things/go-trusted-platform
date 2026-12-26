@@ -1264,7 +1264,7 @@ ifneq ($(strip $(GO_TEST_PKGS)),)
 	@echo "Running the unit tests of the selected packages..."
 	@set -e; \
 	sel=$$(go list -tags "$(BUILD_TAGS)" $(GO_TEST_PKGS)); \
-	found=$$(go list ./pkg/... ./cmd/...); \
+	found=$$(go list ./pkg/... ./cmd/... ./internal/...); \
 	extra=$$(go list -tags "$(BUILD_TAGS)" $(TEST_UNIT_PKGS)); \
 	suite=$$(printf '%s\n' "$$found" | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' "$$extra"); \
 	pkgs=$$(printf '%s\n' "$$sel" | grep -Fx -e "$$suite" || [ $$? -eq 1 ]); \
