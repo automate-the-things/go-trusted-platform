@@ -1,6 +1,8 @@
 package rest
 
 import (
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 
@@ -38,7 +40,7 @@ func init() {
 	listApps := tenantItemRoute(apps, http.MethodGet)
 	listApps.queryParams = []queryParam{
 		{name: "limit", field: "pagination.page_size"},
-		{name: "offset", field: "pagination", encode: paginationOffset},
+		{name: "offset", field: "pagination", encode: paginationOffset, check: checkPaginationOffset},
 	}
 	templatedRouteTable[platformv1.PlatformIAMService_ListApps_FullMethodName] = listApps
 	templatedRouteTable[platformv1.PlatformIAMService_GetApp_FullMethodName] =
@@ -86,12 +88,42 @@ const (
 // means the server's 50, and sizes above 1000 count as 1000. The first page
 // sends no offset.
 func paginationOffset(v protoreflect.Value) string {
+	offset := paginationRowOffset(v)
+	if offset == 0 {
+		return ""
+	}
+	return strconv.FormatInt(offset, 10)
+}
+
+// errPaginationOffsetOutOfRange reports a page whose row offset is above
+// the largest one the IAM handlers read, a signed 32-bit integer.
+type errPaginationOffsetOutOfRange struct {
+	Offset int64
+}
+
+// Error implements the error interface.
+func (e errPaginationOffsetOutOfRange) Error() string {
+	return fmt.Sprintf("pagination offset %d exceeds the maximum %d", e.Offset, math.MaxInt32)
+}
+
+// checkPaginationOffset refuses a page whose offset the IAM handlers cannot
+// read: they ignore such an offset and answer the first page again.
+func checkPaginationOffset(v protoreflect.Value) error {
+	if offset := paginationRowOffset(v); offset > math.MaxInt32 {
+		return errPaginationOffsetOutOfRange{Offset: offset}
+	}
+	return nil
+}
+
+// paginationRowOffset computes the row offset paginationOffset renders; 0
+// for the first page.
+func paginationRowOffset(v protoreflect.Value) int64 {
 	m := v.Message()
 	fields := m.Descriptor().Fields()
 	page := paginationInt(m.Get(fields.ByName("page")))
 	size := paginationInt(m.Get(fields.ByName("page_size")))
 	if page <= 1 {
-		return ""
+		return 0
 	}
 	if size <= 0 {
 		size = iamDefaultPageSize
@@ -99,7 +131,7 @@ func paginationOffset(v protoreflect.Value) string {
 	if size > iamMaxPageSize {
 		size = iamMaxPageSize
 	}
-	return strconv.FormatInt((page-1)*size, 10)
+	return (page - 1) * size
 }
 
 // paginationInt reads a PaginationRequest number field whatever its

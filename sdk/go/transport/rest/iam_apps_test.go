@@ -235,3 +235,65 @@ func TestIAMListApps_SendsPaginationAsLimitAndOffset(t *testing.T) {
 		})
 	}
 }
+
+// TestIAMLists_PaginationOffsetRange: the IAM handlers read the offset as a
+// signed 32-bit integer and list the first page again on overflow, so an
+// offset above that range is refused with InvalidArgument and never sent
+// (#3811). The largest offset in range still reaches the server.
+func TestIAMLists_PaginationOffsetRange(t *testing.T) {
+	pages := []struct {
+		name      string
+		page      *platformv1.PaginationRequest
+		wantQuery string // empty: refused before the wire
+	}{
+		{"last page in range", &platformv1.PaginationRequest{Page: 2147484, PageSize: 1000}, "limit=1000&offset=2147483000"},
+		{"first page out of range", &platformv1.PaginationRequest{Page: 2147485, PageSize: 1000}, ""},
+		{"largest offset", &platformv1.PaginationRequest{Page: 1 << 31, PageSize: 1}, "limit=1&offset=2147483647"},
+		{"one past the largest offset", &platformv1.PaginationRequest{Page: 1<<31 + 1, PageSize: 1}, ""},
+		{"default page size out of range", &platformv1.PaginationRequest{Page: 1 << 31}, ""},
+	}
+	lists := []struct {
+		name string
+		call func(platformv1.PlatformIAMServiceClient, *platformv1.PaginationRequest) error
+	}{
+		{"ListTenants", func(c platformv1.PlatformIAMServiceClient, p *platformv1.PaginationRequest) error {
+			_, err := c.ListTenants(context.Background(), &platformv1.ListIAMTenantsRequest{Pagination: p})
+			return err
+		}},
+		{"ListApps", func(c platformv1.PlatformIAMServiceClient, p *platformv1.PaginationRequest) error {
+			_, err := c.ListApps(context.Background(), &platformv1.ListIAMAppsRequest{TenantId: "t1", Pagination: p})
+			return err
+		}},
+	}
+	for _, list := range lists {
+		for _, tc := range pages {
+			t.Run(list.name+"/"+tc.name, func(t *testing.T) {
+				var queries []string
+				a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/health/live" {
+						queries = append(queries, r.URL.RawQuery)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+				})
+
+				err := list.call(platformv1.NewPlatformIAMServiceClient(a.Connection()), tc.page)
+				if tc.wantQuery == "" {
+					if status.Code(err) != codes.InvalidArgument {
+						t.Errorf("err = %v, want InvalidArgument", err)
+					}
+					if len(queries) != 0 {
+						t.Errorf("sent %q, want no request", queries)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", list.name, err)
+				}
+				if len(queries) != 1 || queries[0] != tc.wantQuery {
+					t.Errorf("queries = %q, want [%q]", queries, tc.wantQuery)
+				}
+			})
+		}
+	}
+}
