@@ -2867,6 +2867,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 	// Start IAM service if available
 	if d.iamService != nil {
 		if err := d.iamService.Start(ctx); err != nil {
+			// Stored policies that name a group or cannot be read stop the
+			// start before any transport listens.
+			if isStoredPolicyRefusal(err) {
+				d.logger.Error(err, "component", "iam_service")
+				d.rollbackPartialStart(ctx)
+				return err
+			}
 			d.logger.Warn("IAM service start failed", "error", err)
 			// Log error but continue - IAM operations will fail
 		}
