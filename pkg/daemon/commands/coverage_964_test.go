@@ -193,9 +193,8 @@ func TestBuildChallengeMap_FollowsTheConfiguredChallenges(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, unregistered, err := buildChallengeMap(tc.in, nil, v1.ACMEDeviceAttestConfig{})
+			got, err := buildChallengeMap(tc.in, nil, v1.ACMEDeviceAttestConfig{})
 			require.NoError(t, err)
-			assert.Empty(t, unregistered)
 			keys := make([]string, 0, len(got))
 			for k, verify := range got {
 				assert.NotNil(t, verify, k)
