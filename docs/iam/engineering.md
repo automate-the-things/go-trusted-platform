@@ -147,6 +147,14 @@ embedded backend also ignores `attributes` in a user update.
 4. **CLI verbs are tenant-explicit.** Every tenant-bound verb takes the tenant
    as a positional argument or as `--tenant`.
 5. **No emulation.** An operation the backend refuses is refused to the caller.
+6. **The daemon starts only on stored policies that it can evaluate.** The start
+   reads every policy of every tenant
+   (`pkg/api/daemon/iam_stored_group_policies.go`). A policy that names a group
+   stops it with `ErrStoredPoliciesNameGroups`, and a tenant list, policy list
+   or document that cannot be read stops it with `ErrStoredPoliciesUnreadable`.
+7. **The policy subject of a caller has roles and no groups.** The web REST
+   middleware, the listener authorizer and the MCP adapter send the same subject
+   for the same identity, so one policy gives one answer on every transport.
 
 ## 7. Errors
 
