@@ -1649,6 +1649,15 @@ func (c *Customizer) CopyFIPSArtifacts(ctx context.Context) error {
 	opensslOutputDir := filepath.Join(artifactsWorkDir, "openssl-output")
 	kernelOutputDir := filepath.Join(artifactsWorkDir, "kernel-output")
 
+	// Files an earlier build left would be packaged with this one's: the
+	// modules tarball carries the kernel version in its name, so an old one is
+	// not overwritten.
+	for _, dir := range []string{opensslOutputDir, kernelOutputDir} {
+		if err := os.RemoveAll(dir); err != nil {
+			return &WrappedError{Msg: "failed to clear FIPS build output directory", Err: err}
+		}
+	}
+
 	if err := os.MkdirAll(opensslOutputDir, 0755); err != nil {
 		return &WrappedError{Msg: "failed to create OpenSSL output directory", Err: err}
 	}
