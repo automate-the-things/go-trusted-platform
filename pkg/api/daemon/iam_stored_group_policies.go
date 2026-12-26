@@ -5,6 +5,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 
 	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -24,6 +25,13 @@ const (
 	storedPolicyTenantList    = "tenant list"
 	storedPolicyList          = "policy list"
 	storedPolicyDocument      = "policy document"
+)
+
+// Causes of ErrStoredPoliciesUnreadable that no backend call returns.
+var (
+	errStoredPolicyServiceMissing  = errors.New("the IAM service does not provide it")
+	errStoredPolicyDocumentMissing = errors.New("the IAM service returned the policy without its document")
+	errStoredPolicyCursor          = errors.New("the IAM service reported more entries without a new cursor")
 )
 
 // storedPolicyProvider is the part of the embedded QuicBaaS service that
