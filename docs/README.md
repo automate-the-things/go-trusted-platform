@@ -291,7 +291,7 @@ Priorities are in [ROADMAP.md](../ROADMAP.md).
 
 ## Standards Compliance
 
-This project aims to be FIPS compliant and follows best practices and guidance issued by the TCG and NIST. What FIPS mode does today is in [fips/](fips/).
+This project follows best practices and guidance issued by the TCG and NIST. What FIPS mode does today is in [fips/](fips/).
 
 ### TCG (Trusted Computing Group)
 
