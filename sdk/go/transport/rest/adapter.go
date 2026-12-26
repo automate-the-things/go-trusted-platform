@@ -1473,8 +1473,8 @@ var templatedRouteTable = map[string]templatedRoute{
 	// flat GET route the page travelled in a body the server never reads,
 	// so every page was the first 50 tenants.
 	"/platform.v1.PlatformIAMService/ListTenants": {
-		path:   "/api/v1/iam/tenants",
-		method: http.MethodGet,
+		path:        "/api/v1/iam/tenants",
+		method:      http.MethodGet,
 		queryParams: iamPageParams,
 	},
 }
