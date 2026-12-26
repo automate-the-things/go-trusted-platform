@@ -122,6 +122,24 @@ func storeTenantTemplate(t *testing.T, tenantID string) realTemplateServices {
 	return svcs
 }
 
+// localOperatorContext is the context of the daemon's own account on the Unix
+// socket: a caller without a token whom the peer credentials admit.
+func localOperatorContext() context.Context {
+	return peercred.ContextWithUnixCredentials(context.Background(),
+		peercred.UnixCredentials{UID: uint32(os.Geteuid())})
+}
+
+// localOperatorDeviceServer serves every request as the local operator, whose
+// peer credentials the daemon's listener binds.
+type localOperatorDeviceServer struct {
+	platformv1.DeviceServiceServer
+}
+
+func (s localOperatorDeviceServer) CreateProfileFromTemplate(ctx context.Context, req *platformv1.CreateProfileFromTemplateRequest) (*platformv1.CreateProfileResponse, error) {
+	return s.DeviceServiceServer.CreateProfileFromTemplate(
+		peercred.ContextWithUnixCredentials(ctx, peercred.UnixCredentials{UID: uint32(os.Geteuid())}), req)
+}
+
 func (c templateTenantCase) request() *platformv1.CreateProfileFromTemplateRequest {
 	return &platformv1.CreateProfileFromTemplateRequest{
 		TemplateId: templateTestID,

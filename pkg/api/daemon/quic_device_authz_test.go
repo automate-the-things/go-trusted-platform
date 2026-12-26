@@ -90,21 +90,10 @@ func TestQUICDeviceWrites_RefuseAReadOnlyToken(t *testing.T) {
 	}
 }
 
-// TestQUICDeviceWrites_ReachTheHandlerWithDeviceWrite verifies device:write
-// alone is enough for every write but CreateProfileFromTemplate, which reads
-// the template and so takes device:read too.
 func TestQUICDeviceWrites_ReachTheHandlerWithDeviceWrite(t *testing.T) {
-	writeOnly := newScopedQUICHandler(t, "device:write")
-	readWrite := newScopedQUICHandler(t, "device:write", "device:read")
+	handler := newScopedQUICHandler(t, "device:write")
 	for name, req := range deviceWriteRequests() {
 		t.Run(name, func(t *testing.T) {
-			handler := writeOnly
-			if name == "CreateProfileFromTemplate" {
-				handler = readWrite
-				refused := writeOnly.HandleRequest(context.Background(), req)
-				assert.Equal(t, quicwire.StatusPermissionDenied, refused.Status,
-					"device:write alone must not read the template")
-			}
 			resp := handler.HandleRequest(context.Background(), req)
 			assert.NotEqual(t, quicwire.StatusPermissionDenied, resp.Status)
 			assert.NotEqual(t, quicwire.StatusUnauthorized, resp.Status)

@@ -162,7 +162,7 @@ func TestMCPDeviceTemplateGetListUpdateDelete_Errors(t *testing.T) {
 
 func TestMCPDeviceProfileFromTemplate(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
-	ctx := context.Background()
+	ctx := localOperatorContext()
 	template := &entities.DeviceTemplate{
 		ID:     7101,
 		Name:   "gateway",

@@ -899,7 +899,9 @@ func (s *DeviceGRPCService) profileToPb(p *entities.DeviceProfile) *platformv1.D
 		profile.MatchRules = s.profileMatchRulesToPb(p.MatchRules)
 	}
 	if p.BMC != nil {
+		// The password is write-only: no reply that carries a profile has it.
 		profile.Bmc = s.bmcConfigToPb(p.BMC)
+		profile.Bmc.Password = ""
 	}
 
 	return profile

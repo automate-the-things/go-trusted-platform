@@ -243,7 +243,15 @@ func decodeDeviceProfileEventLog(encoded string) ([]byte, error) {
 // The prestaged EK certificate is included deliberately: an EK
 // certificate is public key material carrying no secrets, so echoing it
 // back lets operators audit which certificate is prestaged.
+// The BMC password is a secret and is left out; profile itself, which a store
+// may share, is not changed.
 func deviceProfileToolResult(profile *entities.DeviceProfile) (interface{}, error) {
+	if profile.BMC != nil && profile.BMC.Password != "" {
+		withoutPassword, bmc := *profile, *profile.BMC
+		bmc.Password = ""
+		withoutPassword.BMC = &bmc
+		profile = &withoutPassword
+	}
 	return entityToolResult(profile, profile.ID)
 }
 

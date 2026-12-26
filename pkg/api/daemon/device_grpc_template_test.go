@@ -240,7 +240,7 @@ func TestDeviceGRPCCreateTemplate_Errors(t *testing.T) {
 
 func TestDeviceGRPCCreateProfileFromTemplate_Transports(t *testing.T) {
 	svc, svcs := newTemplateDeviceGRPC(t)
-	for name, client := range deviceTemplateTransports(t, svc) {
+	for name, client := range deviceTemplateTransports(t, localOperatorDeviceServer{svc}) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			tmpl, err := client.CreateTemplate(ctx, &platformv1.DeviceTemplateCreateRequest{
