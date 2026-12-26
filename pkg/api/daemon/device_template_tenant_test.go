@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/jwt"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
@@ -104,8 +105,8 @@ var templateTenantCases = map[string]templateTenantCase{
 		pep: templateTestPEP{allow: []string{templateTestTenant}}, want: codes.PermissionDenied,
 	},
 	"system tenant, check fails": {callerTenant: testOperatingTenant, templateTenant: templateTestTenant, pep: templateTestPEP{err: errors.New("template not found")}, want: codes.Unavailable},
-	"token without a tenant":        {want: codes.NotFound},
-	"unverified token":              {unverified: true, want: codes.NotFound},
+	"token without a tenant":     {want: codes.NotFound},
+	"unverified token":           {unverified: true, want: codes.NotFound},
 }
 
 // storeTenantTemplate stores a template of tenantID in new services.
@@ -217,6 +218,50 @@ func TestCreateProfileFromTemplate_CallerTenant_QUIC(t *testing.T) {
 				assert.Empty(t, created.GetProfile().GetBmc().GetPassword())
 			}
 			tt.assertStored(t, svcs, created.GetProfile().GetId())
+		})
+	}
+}
+
+// TestCreateProfileFromTemplate_LocalToken_QUIC verifies a token without scope
+// claims keeps its tenant up to the handler: the whole middleware serves its
+// caller the templates of the own tenant and of no other.
+func TestCreateProfileFromTemplate_LocalToken_QUIC(t *testing.T) {
+	for name, tt := range map[string]struct {
+		templateTenant string
+		want           byte
+	}{
+		"own template":              {templateTestTenant, quicwire.StatusOK},
+		"another tenant's template": {templateTestOtherTenant, quicwire.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svcs := storeTenantTemplate(t, tt.templateTenant)
+			config := failClosedConfig()
+			config.App = remoteQuicBaaSApp()
+			config.PlatformJWTVerifier = alwaysValidJWTVerifier{claims: jwt.TokenClaims{
+				UserIDStr: "42", TenantID: templateTestTenant, Roles: []string{"operator"},
+			}}
+			middleware, _, err := selectQUICAuth(config, nil,
+				templateTestPEPClient{permissionDecider: allowEveryTenantPEP{}}, nil, logging.DefaultLogger())
+			require.NoError(t, err)
+			handler := newTestQUICServiceHandler(logging.DefaultLogger(),
+				WithQUICAuthMiddleware(middleware), WithQUICDeviceService(newMockDeviceService()))
+			handler.SetDeviceProfileService(svcs.profiles)
+			handler.SetDeviceTemplateService(svcs.templates)
+			handler.SetDeviceSystemTenant(testOperatingTenant, allowEveryTenantPEP{})
+
+			req := encodeQUICCategoryRequest(t, quicwire.OpProvisioningCategory,
+				quicwire.DeviceSubProfileFromTemplate, templateTenantCase{}.request())
+			req.Token = "jwt"
+			resp := handler.HandleRequest(context.Background(), req)
+			require.Equal(t, tt.want, resp.Status, "%s", resp.Payload)
+
+			count, err := svcs.profiles.Count(context.Background())
+			require.NoError(t, err)
+			if tt.want != quicwire.StatusOK {
+				assert.Zero(t, count, "a refused create stores nothing")
+				return
+			}
+			assert.EqualValues(t, 1, count)
 		})
 	}
 }
