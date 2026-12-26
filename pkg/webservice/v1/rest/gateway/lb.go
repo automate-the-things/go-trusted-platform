@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
@@ -35,30 +36,48 @@ import (
 // types, so a client reads either surface's answer with one type.
 const lbBasePath = "/sdn/gateway/lb"
 
-// ErrInvalidPort is the 400 a path or body port outside 1-65535 answers.
+// errInvalidPort is the 400 a path or body port outside 1-65535 answers.
 // It is refused before the backend is called, so a value never wraps on
 // conversion to the 16-bit port.
-type ErrInvalidPort struct {
+type errInvalidPort struct {
 	// Field names the port that was refused ("port", "backend port").
 	Field string
 }
 
-func (e *ErrInvalidPort) Error() string {
+func (e *errInvalidPort) Error() string {
 	return e.Field + " must be 1-65535"
 }
 
-// systemTenantOnly wraps handler in guard, the check that admits only
-// callers of the system tenant. The load balancer, NAT64 translator and
-// datapath counters are one shared gateway with no tenant filter, so an
-// admin of another tenant must not reach them; with no guard set every
-// route fails closed with 403.
-func systemTenantOnly(guard func(http.Handler) http.Handler, handler http.HandlerFunc) http.Handler {
-	if guard == nil {
+// The IAM scopes the load balancer, NAT64 and perf routes need, as on gRPC
+// (pkg/api/grpc/method_permissions.go): reads need sdn:read; adding a VIP
+// and replacing its backends need sdn:write; removing a VIP needs
+// sdn:delete.
+const (
+	scopeSDNRead   = "sdn:read"
+	scopeSDNWrite  = "sdn:write"
+	scopeSDNDelete = "sdn:delete"
+)
+
+// systemTenantScoped wraps handler in guard, the check that admits only
+// callers of the system tenant, and then in authorizer's check for scope.
+// The load balancer, NAT64 translator and datapath counters are one shared
+// gateway with no tenant filter, so an admin of another tenant must not
+// reach them, and an admin token must hold the operation's scope, so one
+// limited to sdn:read cannot change a VIP. With no guard or no authorizer
+// (the legacy JWT handler, whose role-only session carries no scopes)
+// every route fails closed with 403.
+func systemTenantScoped(
+	guard func(http.Handler) http.Handler,
+	authorizer middleware.ScopeAuthorizer,
+	scope string,
+	handler http.HandlerFunc,
+) http.Handler {
+	if guard == nil || authorizer == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		})
 	}
-	return guard(handler)
+	return guard(authorizer.RequireScope(scope)(handler))
 }
 
 // clampUint16 narrows a proto uint32 to the 16-bit REST field; the
@@ -73,10 +92,11 @@ func clampUint16(v uint32) uint16 {
 // LBRouter wires the /api/v1/sdn/gateway/lb VIP surface onto the
 // in-process GatewayServiceServer.
 type LBRouter struct {
-	logger       *logging.Logger
-	server       platformv1.GatewayServiceServer
-	respWriter   response.HttpWriter
-	systemTenant func(http.Handler) http.Handler
+	logger          *logging.Logger
+	server          platformv1.GatewayServiceServer
+	respWriter      response.HttpWriter
+	scopeAuthorizer middleware.ScopeAuthorizer
+	systemTenant    func(http.Handler) http.Handler
 	router.WebServiceRouter
 }
 
@@ -96,7 +116,20 @@ func (r *LBRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
 	r.systemTenant = guard
 }
 
-// RegisterRoutes mounts the load balancer routes.
+// SetScopeAuthorizer sets the authorizer that enforces each route's scope.
+// Without one every route answers 403.
+func (r *LBRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
+	r.scopeAuthorizer = authorizer
+}
+
+// requireScope admits a system tenant caller holding scope to handler.
+func (r *LBRouter) requireScope(scope string, handler http.HandlerFunc) http.Handler {
+	return systemTenantScoped(r.systemTenant, r.scopeAuthorizer, scope, handler)
+}
+
+// RegisterRoutes mounts the load balancer routes. Each needs the admin
+// role (the parent's gate), the system tenant, and its scope: AddVIP and
+// SetVIPBackends sdn:write, RemoveVIP sdn:delete, the reads sdn:read.
 //
 //	POST   /api/v1/sdn/gateway/lb/vips                                     - AddVIP
 //	GET    /api/v1/sdn/gateway/lb/vips                                     - ListVIPs
@@ -106,12 +139,12 @@ func (r *LBRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
 //	GET    /api/v1/sdn/gateway/lb/status                                   - GetLBStatus
 func (r *LBRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(lbBasePath).Subrouter()
-	sr.Handle("/vips", systemTenantOnly(r.systemTenant, r.addVIP)).Methods(http.MethodPost)
-	sr.Handle("/vips", systemTenantOnly(r.systemTenant, r.listVIPs)).Methods(http.MethodGet)
-	sr.Handle("/vips/{protocol}/{address}/{port}", systemTenantOnly(r.systemTenant, r.getVIP)).Methods(http.MethodGet)
-	sr.Handle("/vips/{protocol}/{address}/{port}", systemTenantOnly(r.systemTenant, r.removeVIP)).Methods(http.MethodDelete)
-	sr.Handle("/vips/{protocol}/{address}/{port}/backends", systemTenantOnly(r.systemTenant, r.setBackends)).Methods(http.MethodPut)
-	sr.Handle("/status", systemTenantOnly(r.systemTenant, r.status)).Methods(http.MethodGet)
+	sr.Handle("/vips", r.requireScope(scopeSDNWrite, r.addVIP)).Methods(http.MethodPost)
+	sr.Handle("/vips", r.requireScope(scopeSDNRead, r.listVIPs)).Methods(http.MethodGet)
+	sr.Handle("/vips/{protocol}/{address}/{port}", r.requireScope(scopeSDNRead, r.getVIP)).Methods(http.MethodGet)
+	sr.Handle("/vips/{protocol}/{address}/{port}", r.requireScope(scopeSDNDelete, r.removeVIP)).Methods(http.MethodDelete)
+	sr.Handle("/vips/{protocol}/{address}/{port}/backends", r.requireScope(scopeSDNWrite, r.setBackends)).Methods(http.MethodPut)
+	sr.Handle("/status", r.requireScope(scopeSDNRead, r.status)).Methods(http.MethodGet)
 }
 
 func (r *LBRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
@@ -122,8 +155,20 @@ func (r *LBRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
 	return true
 }
 
+// maxLBRequestBody caps the add and replace bodies. The load balancer's
+// per-VIP backend cap (max-backends) is operator configuration with no upper
+// bound, so the bound that matters is the gRPC transport's, the other way to
+// set backends: grpc-go's default 4 MiB receive limit holds at most about
+// 84,000 backends at 50 or more bytes each in protobuf, and the JSON form of
+// a backend is at most about 95 bytes, so 8 MiB admits every VIP the gRPC
+// transport admits while bounding what the decoder reads.
+const maxLBRequestBody = 8 << 20
+
+// decode reads a JSON body of at most maxLBRequestBody bytes into v. A body
+// that is malformed or too large answers 400, as the other bounded bodies of
+// this server do, and reports false.
 func (r *LBRouter) decode(w http.ResponseWriter, req *http.Request, v any) bool {
-	if err := json.NewDecoder(req.Body).Decode(v); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxLBRequestBody)).Decode(v); err != nil {
 		r.respWriter.Error400(w, req, &protorest.ErrInvalidJSON{Cause: err})
 		return false
 	}
@@ -136,7 +181,7 @@ func (r *LBRouter) vipTarget(w http.ResponseWriter, req *http.Request) (protocol
 	vars := mux.Vars(req)
 	parsed, err := strconv.ParseUint(vars["port"], 10, 16)
 	if err != nil || parsed == 0 {
-		r.respWriter.Error400(w, req, &ErrInvalidPort{Field: "port"})
+		r.respWriter.Error400(w, req, &errInvalidPort{Field: "port"})
 		return "", "", 0, false
 	}
 	return vars["protocol"], vars["address"], uint32(parsed), true
@@ -149,7 +194,7 @@ func (r *LBRouter) backendsToProto(w http.ResponseWriter, req *http.Request, bac
 	out := make([]*platformv1.VIPBackend, 0, len(backends))
 	for _, b := range backends {
 		if b.Port == 0 {
-			r.respWriter.Error400(w, req, &ErrInvalidPort{Field: "backend port"})
+			r.respWriter.Error400(w, req, &errInvalidPort{Field: "backend port"})
 			return nil, false
 		}
 		out = append(out, &platformv1.VIPBackend{
@@ -196,7 +241,7 @@ func (r *LBRouter) addVIP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if body.Port == 0 {
-		r.respWriter.Error400(w, req, &ErrInvalidPort{Field: "port"})
+		r.respWriter.Error400(w, req, &errInvalidPort{Field: "port"})
 		return
 	}
 	backends, ok := r.backendsToProto(w, req, body.Backends)

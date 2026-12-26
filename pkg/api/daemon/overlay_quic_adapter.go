@@ -117,12 +117,27 @@ func (a *overlayControllerQUICAdapter) ListVTEPs(ctx context.Context) ([]*quic.V
 		return nil, mapOverlayToQUICError(err)
 	}
 
+	vnis := a.configuredVNIs()
 	out := make([]*quic.VTEPInfo, 0, len(vteps))
 	for i := range vteps {
-		out = append(out, overlayVTEPToQUIC(&vteps[i]))
+		out = append(out, overlayVTEPToQUIC(&vteps[i], vnis))
 	}
 
 	return out, nil
+}
+
+// configuredVNIs returns the numbers of the configured VNIs. Every VTEP
+// reports all of them, as over gRPC.
+func (a *overlayControllerQUICAdapter) configuredVNIs() []uint32 {
+	state := a.ctrl.GetState()
+	if state == nil {
+		return nil
+	}
+	vnis := make([]uint32, 0, len(state.VNIs))
+	for i := range state.VNIs {
+		vnis = append(vnis, state.VNIs[i].VNI)
+	}
+	return vnis
 }
 
 // GetVTEP retrieves a VTEP by its node ID string.
@@ -142,7 +157,7 @@ func (a *overlayControllerQUICAdapter) GetVTEP(ctx context.Context, id string) (
 
 	for i := range vteps {
 		if vteps[i].NodeID == id {
-			return overlayVTEPToQUIC(&vteps[i]), nil
+			return overlayVTEPToQUIC(&vteps[i], a.configuredVNIs()), nil
 		}
 	}
 
@@ -377,14 +392,16 @@ func mapOverlayToQUICError(err error) error {
 // Conversion helpers
 // =============================================================================
 
-// overlayVTEPToQUIC converts an overlay.VTEPInfo value to a *quic.VTEPInfo.
-func overlayVTEPToQUIC(v *overlay.VTEPInfo) *quic.VTEPInfo {
+// overlayVTEPToQUIC converts an overlay.VTEPInfo value to a *quic.VTEPInfo
+// that reports vnis.
+func overlayVTEPToQUIC(v *overlay.VTEPInfo, vnis []uint32) *quic.VTEPInfo {
 	info := &quic.VTEPInfo{
 		ID:          v.NodeID,
 		IPAddress:   v.IP.String(),
 		Hostname:    v.NodeID,
 		TunnelCount: v.TunnelCount,
 		LastSeen:    v.LastSeen.UnixNano(),
+		VNIs:        vnis,
 	}
 
 	if v.Healthy {
