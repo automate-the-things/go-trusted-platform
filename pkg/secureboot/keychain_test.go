@@ -224,6 +224,62 @@ func TestXKMSManagerIdempotent(t *testing.T) {
 	assert.Equal(t, info1.ModTime(), info2.ModTime())
 }
 
+// TestGenerateAllKeepsAnExistingPrivateKey checks that a directory holding a
+// private key but no complete certificate set is refused and left as it was.
+func TestGenerateAllKeepsAnExistingPrivateKey(t *testing.T) {
+	for _, name := range []string{"PK.key", "KEK.key", "DB.key"} {
+		t.Run(name, func(t *testing.T) {
+			keysDir := t.TempDir()
+			keyPath := filepath.Join(keysDir, name)
+			certPath := filepath.Join(keysDir, "DB.crt")
+			require.NoError(t, os.WriteFile(keyPath, []byte("operator key"), 0o600))
+			require.NoError(t, os.WriteFile(certPath, []byte("operator certificate"), 0o600))
+
+			km, err := NewXKMSManager(&XKMSConfig{KeysDir: keysDir, Backend: BackendFile, ExportKeys: true}, nil)
+			require.NoError(t, err)
+			defer km.Close()
+
+			err = km.GenerateAll(t.Context())
+			require.ErrorIs(t, err, ErrKeyGenFailed)
+			assert.Contains(t, err.Error(), keyPath)
+
+			got, err := os.ReadFile(keyPath)
+			require.NoError(t, err)
+			assert.Equal(t, "operator key", string(got))
+			got, err = os.ReadFile(certPath)
+			require.NoError(t, err)
+			assert.Equal(t, "operator certificate", string(got))
+			assert.NoFileExists(t, filepath.Join(keysDir, "PK.crt"))
+		})
+	}
+}
+
+// TestGenerateAllFailureCanBeRetried checks that a failed generation removes
+// what it exported, so that the next run generates the whole set.
+func TestGenerateAllFailureCanBeRetried(t *testing.T) {
+	keysDir := t.TempDir()
+	km, err := NewXKMSManager(&XKMSConfig{KeysDir: keysDir, Backend: BackendFile, ExportKeys: true}, nil)
+	require.NoError(t, err)
+	defer km.Close()
+
+	// A directory at KEK.crt fails the export after the PK pair is written.
+	blocker := filepath.Join(keysDir, "KEK.crt")
+	require.NoError(t, os.Mkdir(blocker, 0o700))
+	err = km.GenerateAll(t.Context())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to generate Key Exchange Key")
+	paths := km.GetKeyPaths()
+	assert.NoFileExists(t, paths.PKKey)
+	assert.NoFileExists(t, paths.PKCert)
+	assert.DirExists(t, blocker)
+
+	require.NoError(t, os.Remove(blocker))
+	require.NoError(t, km.GenerateAll(t.Context()))
+	assert.FileExists(t, paths.PKKey)
+	assert.FileExists(t, paths.DBKey)
+	assert.True(t, km.KeysExist())
+}
+
 func TestXKMSManagerGetSigner(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -1005,8 +1061,10 @@ func TestGenerateAllKEKErrorPropagation(t *testing.T) {
 	err = km.GeneratePlatformKey(ctx)
 	require.NoError(t, err)
 
-	// Remove PK cert to ensure GenerateAll proceeds past KeysExist check
-	os.Remove(filepath.Join(keysDir, "PK.crt"))
+	// Remove the PK pair so that GenerateAll proceeds past the KeysExist and
+	// existing private key checks
+	require.NoError(t, os.Remove(filepath.Join(keysDir, "PK.crt")))
+	require.NoError(t, os.Remove(filepath.Join(keysDir, "PK.key")))
 
 	// Create KEK.crt as a directory so certificate export fails when
 	// trying to open it as a file. This works regardless of privilege
@@ -1016,7 +1074,8 @@ func TestGenerateAllKEKErrorPropagation(t *testing.T) {
 
 	// GenerateAll should fail on KEK after PK regenerates successfully
 	err = km.GenerateAll(ctx)
-	assert.Error(t, err)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to generate Key Exchange Key")
 }
 
 // TestGenerateAllDBErrorPropagation tests DB error propagation in GenerateAll
@@ -1043,8 +1102,11 @@ func TestGenerateAllDBErrorPropagation(t *testing.T) {
 	err = km.GenerateKeyExchangeKey(ctx)
 	require.NoError(t, err)
 
-	// Remove KEK cert to ensure GenerateAll proceeds past KeysExist check
-	os.Remove(filepath.Join(keysDir, "KEK.crt"))
+	// Remove the KEK cert and both private keys so that GenerateAll proceeds
+	// past the KeysExist and existing private key checks
+	for _, name := range []string{"KEK.crt", "PK.key", "KEK.key"} {
+		require.NoError(t, os.Remove(filepath.Join(keysDir, name)))
+	}
 
 	// Create DB.crt as a directory so certificate export fails when
 	// trying to open it as a file. This works regardless of privilege
@@ -1054,7 +1116,8 @@ func TestGenerateAllDBErrorPropagation(t *testing.T) {
 
 	// GenerateAll should fail on DB after PK and KEK regenerate successfully
 	err = km.GenerateAll(ctx)
-	assert.Error(t, err)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to generate Database Key")
 }
 
 // TestGenerateCertificateForAllKeyTypes tests certificate generation for all key types
