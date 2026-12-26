@@ -594,6 +594,63 @@ func TestGosecRunsNightly(t *testing.T) {
 	}
 }
 
+// scansRunsOn is the one runs-on scans.yml's scans job may carry
+// (ci-template v1.88.0): the bigdisk-docker pool, and pr-tier beside it when CI_PR_RUNNER_LABEL is pr-tier, so a scan does not
+// take a merge queue runner.
+const scansRunsOn = `${{ fromJSON(vars.CI_PR_RUNNER_LABEL == 'pr-tier' && '["self-hosted","linux","x64","bigdisk-docker","pr-tier"]' || '["self-hosted","linux","x64","bigdisk-docker"]') }}`
+
+// scansRunnerProblems checks scans.yml's scans job: it runs on exactly
+// scansRunsOn, and its runs-on line carries a categorised waiver.
+func scansRunnerProblems(body []byte) []string {
+	jobs, problem := runnerJobs(body)
+	if problem != "" {
+		return []string{"scans.yml: " + problem}
+	}
+	i := slices.IndexFunc(jobs, func(j runnerJob) bool { return j.name == "scans" })
+	if i < 0 || jobs[i].runsOn == nil {
+		return []string{"scans.yml has no scans job with a runs-on"}
+	}
+	var problems []string
+	on := jobs[i].runsOn
+	if on.Kind != yaml.ScalarNode || on.Value != scansRunsOn {
+		problems = append(problems, "scans.yml's scans job runs on "+strconv.Quote(on.Value)+", want "+strconv.Quote(scansRunsOn))
+	}
+	if p := waiverProblem(on.LineComment); p != "" {
+		problems = append(problems, "scans.yml's scans job "+p)
+	}
+	return problems
+}
+
+func TestScansRunner(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), scansWorkflowFile))
+	if err != nil {
+		t.Fatalf("read scans.yml: %v", err)
+	}
+	body := string(data)
+	if p := scansRunnerProblems(data); len(p) != 0 {
+		t.Fatalf("scans.yml itself has problems: %v", p)
+	}
+	line := "    runs-on: " + scansRunsOn + "  " + selfHostedWaiver
+	for _, c := range []struct{ name, old, repl, want string }{
+		{"another pool", line, strings.ReplaceAll(line, "bigdisk-docker", "bigdisk"), "runs on"},
+		{"another pool without the label only", line, strings.Replace(line, `"bigdisk-docker"]`, `"bigdisk"]`, 1), "runs on"},
+		{"the plain list", line, "    runs-on: [self-hosted, linux, x64, bigdisk-docker]  " + selfHostedWaiver, "runs on"},
+		{"another variable", line, strings.Replace(line, "CI_PR_RUNNER_LABEL", "CI_QUEUE_RUNNER_LABEL", 1), "runs on"},
+		{"without the waiver", line, "    runs-on: " + scansRunsOn + "  # ", "carries no"},
+		{"a waiver with no category", line + "oversize: ", line, "names no category"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := strings.Replace(body, c.old, c.repl, 1)
+			if got == body {
+				t.Fatal("the mutation changed nothing")
+			}
+			if p := scansRunnerProblems([]byte(got)); !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
+			}
+		})
+	}
+}
+
 func TestSelectionProblems_Mutations(t *testing.T) {
 	body := string(readCI(t))
 	if p := selectionProblems([]byte(body)); len(p) != 0 {
