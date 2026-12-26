@@ -607,3 +607,43 @@ func TestSecretsServerAdapter_RollbackReportsTheVersionItWrote(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), rolled.GetNewVersion())
 }
+
+// racingRollbackClient lands another caller's writes around a rollback.
+type racingRollbackClient struct {
+	rollbackSecretsClient
+	ahead, behind [][]byte
+}
+
+func (c *racingRollbackClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
+	c.versions = append(c.versions, c.ahead...)
+	resp, err := c.rollbackSecretsClient.Rollback(ctx, req)
+	c.versions = append(c.versions, c.behind...)
+	return resp, err
+}
+
+func (c *racingRollbackClient) GetVersion(_ context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
+	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: req.Version, Data: c.versions[req.Version-1]}, nil
+}
+
+// A write that lands beside a rollback, ahead of it or behind it, is not
+// reported as the version the rollback wrote.
+func TestSecretsServerAdapter_RollbackBesideAnotherWrite(t *testing.T) {
+	other := [][]byte{[]byte("other")}
+	for name, tc := range map[string]struct {
+		ahead, behind [][]byte
+		want          uint64
+	}{
+		"behind": {behind: other, want: 3},
+		"ahead":  {ahead: other, want: 4},
+		"both":   {ahead: other, behind: other, want: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &racingRollbackClient{ahead: tc.ahead, behind: tc.behind}
+			client.versions = [][]byte{[]byte("v1"), []byte("v2")}
+			adapter := NewSecretsServerAdapter(client, slog.Default())
+			rolled, err := adapter.RollbackSecret(context.Background(), &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rolled.GetNewVersion())
+		})
+	}
+}
