@@ -133,43 +133,71 @@ func (f *fakeCredStore) History(ctx context.Context, name string) ([]bmc.Credent
 
 var _ bmc.CredentialStore = (*fakeCredStore)(nil)
 
+// racingWait bounds how long a create that read "absent" waits for a
+// second one. Serialized creates never bring a second one, so the first
+// spends it once; without serialization the second arrives at once.
+const racingWait = time.Second
+
 // racingSecrets is a versioned in-memory secrets service shared by many
-// QuicBaaSStores. Its GetSecret waits until a second reader has arrived
-// or 200 ms have passed, so readers that are not serialized all see the
-// same answer before any of them writes.
+// QuicBaaSStores. Its GetSecret reads the record first. The first
+// preliminary reads (the enrollments' own Get calls) return at once;
+// after them an "absent" answer, which is Create's existence check, is
+// held until a second check has the same answer or racingWait has
+// passed. No create can write before the second one has checked, so
+// creates that are not serialized both write.
 type racingSecrets struct {
-	mu       sync.Mutex
-	versions map[string][][]byte
-	readers  int
-	second   chan struct{}
+	mu          sync.Mutex
+	versions    map[string][][]byte
+	preliminary int
+	reads       int
+	absent      int
+	second      chan struct{}
 }
 
-func newRacingSecrets() *racingSecrets {
-	return &racingSecrets{versions: map[string][][]byte{}, second: make(chan struct{})}
+func newRacingSecrets(preliminary int) *racingSecrets {
+	return &racingSecrets{versions: map[string][][]byte{}, preliminary: preliminary, second: make(chan struct{})}
 }
 
 func (f *racingSecrets) GetSecret(_ context.Context, req *baasservice.GetSecretRequest) (*baasservice.GetSecretResponse, error) {
 	f.mu.Lock()
-	f.readers++
-	if f.readers == 2 {
-		close(f.second)
+	f.reads++
+	if v := f.versions[req.SecretID]; len(v) != 0 {
+		defer f.mu.Unlock()
+		return &baasservice.GetSecretResponse{
+			SecretID: req.SecretID,
+			Data:     append([]byte(nil), v[len(v)-1]...),
+			Version:  uint64(len(v)),
+		}, nil
+	}
+	hold := f.reads > f.preliminary
+	if hold {
+		f.absent++
+		if f.absent == 2 {
+			close(f.second)
+		}
 	}
 	f.mu.Unlock()
-	select {
-	case <-f.second:
-	case <-time.After(200 * time.Millisecond):
+	if hold {
+		select {
+		case <-f.second:
+		case <-time.After(racingWait):
+		}
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	v := f.versions[req.SecretID]
-	if len(v) == 0 {
-		return nil, status.Error(codes.NotFound, "secret not found")
-	}
-	return &baasservice.GetSecretResponse{
-		SecretID: req.SecretID,
-		Data:     append([]byte(nil), v[len(v)-1]...),
-		Version:  uint64(len(v)),
-	}, nil
+	return nil, status.Error(codes.NotFound, "secret not found")
+}
+
+// gatedCredStore holds each Get answer until every enrollment sharing
+// the gate has its own, so all of them go on to Create.
+type gatedCredStore struct {
+	bmc.CredentialStore
+	gate *sync.WaitGroup
+}
+
+func (g *gatedCredStore) Get(ctx context.Context, name string) (*bmc.Credentials, error) {
+	creds, err := g.CredentialStore.Get(ctx, name)
+	g.gate.Done()
+	g.gate.Wait()
+	return creds, err
 }
 
 // StoreSecret writes the next version over an existing path, as the
@@ -280,23 +308,55 @@ func TestEnrollBMC_StoresProfileAccountInPlatformSecrets(t *testing.T) {
 // enrollments of one BMC, each with its own account and its own
 // QuicBaaSStore over one shared service. Exactly one reports "stored",
 // the others "already stored", and the stored account is the winner's.
+// The embedded secrets service's own answers for a missing record count
+// as absence for Get, Create and the rotate that Put tries first.
+func TestBMCCredentialStore_PlatformSecretsAbsence(t *testing.T) {
+	ctx := context.Background()
+	a := newStoresHarness(t)
+	store, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missing bmc.ErrCredentialsNotFound
+	if _, err := store.Get(ctx, "absent"); !errors.As(err, &missing) {
+		t.Fatalf("Get of a missing record = %v, want ErrCredentialsNotFound", err)
+	}
+	if err := store.Create(ctx, "created", bmc.NewCredentialsFromStrings("operator", "pw-0")); err != nil {
+		t.Fatalf("Create of a missing record: %v", err)
+	}
+	// The first Put stores the first version, the second one rotates it.
+	for _, pw := range []string{"pw-1", "pw-2"} {
+		if err := store.Put(ctx, "put", bmc.NewCredentialsFromStrings("operator", pw)); err != nil {
+			t.Fatalf("Put %s: %v", pw, err)
+		}
+		got, err := store.Get(ctx, "put")
+		if err != nil {
+			t.Fatalf("read back %s: %v", pw, err)
+		}
+		if string(got.Password.Bytes()) != pw {
+			t.Errorf("stored password is not %s", pw)
+		}
+		got.Destroy()
+	}
+}
+
 func TestRunEnrollCore_ConcurrentEnrollmentsStoreOneAccount(t *testing.T) {
 	const n = 8
-	svc := newRacingSecrets()
+	svc := newRacingSecrets(n)
 	details := make([]string, n)
 	errs := make([]error, n)
-	var wg sync.WaitGroup
+	var wg, gate sync.WaitGroup
+	gate.Add(n)
 	for i := 0; i < n; i++ {
+		store, err := bmccredentials.NewQuicBaaSStore(svc)
+		if err != nil {
+			t.Fatal(err)
+		}
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			store, err := bmccredentials.NewQuicBaaSStore(svc)
-			if err != nil {
-				errs[i] = err
-				return
-			}
 			core := minimalCore(t)
-			core.credStore = store
+			core.credStore = &gatedCredStore{CredentialStore: store, gate: &gate}
 			user, pw := fmt.Sprintf("operator-%d", i), fmt.Sprintf("pw-%d", i)
 			core.initialCreds = func() *bmc.Credentials {
 				return bmc.NewCredentialsFromStrings(user, pw)
