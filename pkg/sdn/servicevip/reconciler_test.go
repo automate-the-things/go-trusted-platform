@@ -449,7 +449,7 @@ func TestNewReconciler_RefusesMissingDependency(t *testing.T) {
 			deps := newFakeWorld().deps()
 			drop(&deps)
 			_, err := NewReconciler(deps)
-			require.ErrorIs(t, err, ErrMissingDependency)
+			require.ErrorIs(t, err, errMissingDependency)
 			require.ErrorContains(t, err, name)
 		})
 	}

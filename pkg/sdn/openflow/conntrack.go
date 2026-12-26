@@ -14,11 +14,40 @@
 package openflow
 
 import (
+	"context"
 	"net/netip"
 )
 
 // NXVendorID is the Nicira experimenter/vendor ID used by OVS extensions.
 const NXVendorID uint32 = 0x00002320
+
+// nxtCTFlushZone is the subtype of the Nicira message that deletes the
+// conntrack entries of a zone (NXT_CT_FLUSH_ZONE)
+const nxtCTFlushZone uint32 = 29
+
+// ctFlushZoneLength is the length of an NXT_CT_FLUSH_ZONE message: header,
+// vendor, subtype, 6 zero bytes and the zone.
+const ctFlushZoneLength = HeaderSize + 16
+
+// FlushConntrackZone deletes every conntrack entry of a zone. An error the
+// switch reports for the message is returned.
+func (c *Client) FlushConntrackZone(ctx context.Context, zone uint16) error {
+	if !c.connected.Load() {
+		return ErrNotConnected
+	}
+
+	xid := c.nextXid()
+	header, err := NewHeader(OFPTExperimenter, ctFlushZoneLength, xid).MarshalBinary()
+	if err != nil {
+		return err
+	}
+	data := make([]byte, ctFlushZoneLength)
+	copy(data, header)
+	ByteOrder.PutUint32(data[HeaderSize:], NXVendorID)
+	ByteOrder.PutUint32(data[HeaderSize+4:], nxtCTFlushZone)
+	ByteOrder.PutUint16(data[HeaderSize+14:], zone)
+	return c.sendConfirmed(ctx, xid, data)
+}
 
 // Nicira experimenter action subtypes (NXAST_*)
 const (
