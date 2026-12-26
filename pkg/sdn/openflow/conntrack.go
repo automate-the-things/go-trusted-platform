@@ -14,6 +14,7 @@
 package openflow
 
 import (
+	"net"
 	"net/netip"
 )
 
@@ -47,12 +48,40 @@ const (
 	NXMFieldCTLabel uint8 = 108
 )
 
+// NXM1 fields of the original direction of a connection (Nicira extension,
+// class 0x0001, Open vSwitch 2.8 and later). They hold the tuple of the packet
+// that opened the connection, before any NAT and also on a reply.
+const (
+	// NXMFieldCTNwProto is the IP protocol of the original direction (1 byte)
+	NXMFieldCTNwProto uint8 = 119
+
+	// NXMFieldCTNwSrc is the IPv4 source of the original direction (4 bytes, maskable)
+	NXMFieldCTNwSrc uint8 = 120
+
+	// NXMFieldCTNwDst is the IPv4 destination of the original direction (4 bytes, maskable)
+	NXMFieldCTNwDst uint8 = 121
+
+	// NXMFieldCTIPv6Src is the IPv6 source of the original direction (16 bytes, maskable)
+	NXMFieldCTIPv6Src uint8 = 122
+
+	// NXMFieldCTIPv6Dst is the IPv6 destination of the original direction (16 bytes, maskable)
+	NXMFieldCTIPv6Dst uint8 = 123
+
+	// NXMFieldCTTpDst is the transport destination port of the original direction (2 bytes, maskable)
+	NXMFieldCTTpDst uint8 = 125
+)
+
 // Conntrack field lengths
 const (
 	CTStateLength = 4  // 32-bit ct_state bitmap
 	CTZoneLength  = 2  // 16-bit ct_zone
 	CTMarkLength  = 4  // 32-bit ct_mark
 	CTLabelLength = 16 // 128-bit ct_label
+
+	CTNwProtoLength = 1  // 8-bit ct_nw_proto
+	CTNwAddrLength  = 4  // 32-bit ct_nw_src and ct_nw_dst
+	CTIPv6Length    = 16 // 128-bit ct_ipv6_src and ct_ipv6_dst
+	CTTpLength      = 2  // 16-bit ct_tp_dst
 )
 
 // ct_state bits (CS_* in OVS)
@@ -357,6 +386,63 @@ func (m *Match) AddCTMark(mark, mask uint32) {
 	maskBytes := make([]byte, CTMarkLength)
 	ByteOrder.PutUint32(maskBytes, mask)
 	m.AddField(OFPXMCNxm1, NXMFieldCTMark, valueBytes, maskBytes)
+}
+
+// AddCTNwProto adds a match on the IP protocol of the connection's original
+// direction. The switch takes it only after a match on the IPv4 or IPv6
+// ethertype and a ct_state that implies a valid connection, such as +est, +new
+// or +trk-inv; +trk alone is not enough.
+func (m *Match) AddCTNwProto(proto uint8) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTNwProto, []byte{proto}, nil)
+}
+
+// AddCTNwSrc adds a match on the IPv4 source of the connection's original
+// direction; a nil mask matches the address exactly. The switch takes it only
+// after a match on the IPv4 ethertype and a ct_state that implies a valid
+// connection (see AddCTNwProto).
+func (m *Match) AddCTNwSrc(ip net.IP, mask net.IPMask) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTNwSrc, ip.To4(), []byte(mask))
+}
+
+// AddCTNwDst adds a match on the IPv4 destination of the connection's original
+// direction; a nil mask matches the address exactly. The switch takes it only
+// after a match on the IPv4 ethertype and a ct_state that implies a valid
+// connection (see AddCTNwProto).
+func (m *Match) AddCTNwDst(ip net.IP, mask net.IPMask) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTNwDst, ip.To4(), []byte(mask))
+}
+
+// AddCTIPv6Src adds a match on the IPv6 source of the connection's original
+// direction; a nil mask matches the address exactly. The switch takes it only
+// after a match on the IPv6 ethertype and a ct_state that implies a valid
+// connection (see AddCTNwProto).
+func (m *Match) AddCTIPv6Src(ip net.IP, mask net.IPMask) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTIPv6Src, ip.To16(), []byte(mask))
+}
+
+// AddCTIPv6Dst adds a match on the IPv6 destination of the connection's
+// original direction; a nil mask matches the address exactly. The switch takes
+// it only after a match on the IPv6 ethertype and a ct_state that implies a
+// valid connection (see AddCTNwProto).
+func (m *Match) AddCTIPv6Dst(ip net.IP, mask net.IPMask) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTIPv6Dst, ip.To16(), []byte(mask))
+}
+
+// AddCTTpDst adds a match on the transport destination port of the
+// connection's original direction; the mask 0xffff matches the port exactly.
+// The switch takes it only after a match on the IPv4 or IPv6 ethertype and a
+// ct_state that implies a valid connection (see AddCTNwProto). It needs no
+// match on the packet's own IP protocol: match ct_nw_proto beside it to say
+// which protocol the port belongs to.
+func (m *Match) AddCTTpDst(port, mask uint16) {
+	value := make([]byte, CTTpLength)
+	ByteOrder.PutUint16(value, port)
+	var maskBytes []byte
+	if mask != 0xffff {
+		maskBytes = make([]byte, CTTpLength)
+		ByteOrder.PutUint16(maskBytes, mask)
+	}
+	m.AddField(OFPXMCNxm1, NXMFieldCTTpDst, value, maskBytes)
 }
 
 // MatchCTState adds a masked conntrack state match

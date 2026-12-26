@@ -839,6 +839,27 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			}
 			match.AddCTMark(mark, mask)
 
+		case "ct_nw_proto":
+			proto, err := strconv.ParseUint(value, 10, 8)
+			if err != nil {
+				return &MessageError{Msg: fmt.Sprintf("invalid ct_nw_proto: %s", value)}
+			}
+			match.AddCTNwProto(uint8(proto))
+
+		case "ct_nw_src", "ct_nw_dst", "ct_ipv6_src", "ct_ipv6_dst":
+			if err := addCTAddressMatch(match, key, value); err != nil {
+				return err
+			}
+
+		case "ct_tp_dst":
+			// The value of tp_dst. The field is the same for every
+			// protocol, so it needs no nw_proto in the match.
+			port, mask, err := parseValueMask(value, 16)
+			if err != nil || mask == 0 || port&^mask != 0 {
+				return &MessageError{Msg: fmt.Sprintf("invalid ct_tp_dst: %s", value)}
+			}
+			match.AddCTTpDst(uint16(port), uint16(mask))
+
 		case "icmp_type", "icmp_code", "icmpv6_type", "icmpv6_code":
 			v, err := strconv.ParseUint(value, 10, 8)
 			if err != nil {
@@ -1078,6 +1099,49 @@ func addTransportPortMatch(match *openflow.Match, key, value string, ipProto uin
 	rawMask := make([]byte, 2)
 	openflow.ByteOrder.PutUint16(rawMask, uint16(mask))
 	match.AddField(openflow.OFPXMCOpenflowBasic, field, raw, rawMask)
+	return nil
+}
+
+// addCTAddressMatch adds an address of the connection's original direction,
+// an address or a prefix. The host bits of a prefix are cleared, as nw_src and
+// ipv6_src clear them. An address of the other family is refused.
+func addCTAddressMatch(match *openflow.Match, key, value string) error {
+	invalid := &MessageError{Msg: fmt.Sprintf("invalid %s: %s", key, value)}
+	if key == "ct_ipv6_src" || key == "ct_ipv6_dst" {
+		addr, mask, err := parseIPv6Match(value)
+		// A zone has no place in the field and must not be dropped.
+		if err != nil || strings.Contains(value, "%") {
+			return invalid
+		}
+		if key == "ct_ipv6_src" {
+			match.AddCTIPv6Src(addr, mask)
+		} else {
+			match.AddCTIPv6Dst(addr, mask)
+		}
+		return nil
+	}
+
+	var ip net.IP
+	var mask net.IPMask
+	if strings.Contains(value, "/") {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || !prefix.Addr().Is4() {
+			return invalid
+		}
+		ip = prefix.Masked().Addr().AsSlice()
+		mask = net.CIDRMask(prefix.Bits(), 32)
+	} else {
+		addr, err := netip.ParseAddr(value)
+		if err != nil || !addr.Is4() {
+			return invalid
+		}
+		ip = addr.AsSlice()
+	}
+	if key == "ct_nw_src" {
+		match.AddCTNwSrc(ip, mask)
+	} else {
+		match.AddCTNwDst(ip, mask)
+	}
 	return nil
 }
 
@@ -1382,6 +1446,29 @@ func formatNXMMatchField(field openflow.OXMField) string {
 			}
 			return mark
 		}
+	case openflow.NXMFieldCTNwProto:
+		if len(field.Value) == openflow.CTNwProtoLength && !field.HasMask {
+			return fmt.Sprintf("ct_nw_proto=%d", field.Value[0])
+		}
+	case openflow.NXMFieldCTNwSrc:
+		return formatCTAddress("ct_nw_src=", field, openflow.CTNwAddrLength)
+	case openflow.NXMFieldCTNwDst:
+		return formatCTAddress("ct_nw_dst=", field, openflow.CTNwAddrLength)
+	case openflow.NXMFieldCTIPv6Src:
+		return formatCTAddress("ct_ipv6_src=", field, openflow.CTIPv6Length)
+	case openflow.NXMFieldCTIPv6Dst:
+		return formatCTAddress("ct_ipv6_dst=", field, openflow.CTIPv6Length)
+	case openflow.NXMFieldCTTpDst:
+		if len(field.Value) != openflow.CTTpLength {
+			return ""
+		}
+		port := openflow.ByteOrder.Uint16(field.Value)
+		if !field.HasMask {
+			return fmt.Sprintf("ct_tp_dst=%d", port)
+		}
+		if len(field.Mask) == openflow.CTTpLength {
+			return fmt.Sprintf("ct_tp_dst=0x%04x/0x%04x", port, openflow.ByteOrder.Uint16(field.Mask))
+		}
 	default:
 		if field.Field < openflow.NXRegCount && len(field.Value) == 4 {
 			reg := fmt.Sprintf("reg%d=0x%x", field.Field, openflow.ByteOrder.Uint32(field.Value))
@@ -1392,6 +1479,29 @@ func formatNXMMatchField(field openflow.OXMField) string {
 		}
 	}
 	return ""
+}
+
+// formatCTAddress renders an address of the connection's original direction
+// behind its key, with its prefix length when it has a mask. It returns "" when
+// the value or the mask is not length bytes long.
+func formatCTAddress(key string, field openflow.OXMField, length int) string {
+	addr, ok := netip.AddrFromSlice(field.Value)
+	if !ok || len(field.Value) != length {
+		return ""
+	}
+	if !field.HasMask {
+		return key + addr.String()
+	}
+	mask, ok := netip.AddrFromSlice(field.Mask)
+	if !ok || len(field.Mask) != length {
+		return ""
+	}
+	ones, bits := net.IPMask(field.Mask).Size()
+	if bits == 0 {
+		// Non-contiguous mask: render the mask as an address.
+		return key + addr.String() + "/" + mask.String()
+	}
+	return fmt.Sprintf("%s%s/%d", key, addr, ones)
 }
 
 // parseActionsString parses ovs-ofctl style actions string into OpenFlow

@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/netip"
 	"testing"
 )
@@ -292,6 +293,54 @@ func TestMatch_AddCTZoneAndCTMark(t *testing.T) {
 	expected := mustHex(t, "00010016"+"0001d402"+"0005"+"0001d708"+"000000aa"+"000000ff"+"0000")
 	if !bytes.Equal(data, expected) {
 		t.Errorf("encoding mismatch:\n  got:  %x\n  want: %x", data, expected)
+	}
+}
+
+// TestMatch_ConnectionOrigin encodes the fields of a connection's original
+// direction, compares the bytes and decodes them again.
+func TestMatch_ConnectionOrigin(t *testing.T) {
+	match := NewMatch()
+	match.AddCTNwProto(6)
+	match.AddCTNwSrc(net.IPv4(192, 0, 2, 0), net.CIDRMask(24, 32))
+	match.AddCTNwDst(net.IPv4(198, 51, 100, 7), nil)
+	match.AddCTIPv6Src(net.ParseIP("2001:db8::"), net.CIDRMask(32, 128))
+	match.AddCTIPv6Dst(net.ParseIP("2001:db8::5"), nil)
+	match.AddCTTpDst(443, 0xffff)
+	match.AddCTTpDst(0x0400, 0xfc00)
+
+	data, err := match.MarshalBinary()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Each TLV: class=0001, field<<1 with the mask bit, payload length, value, mask.
+	// The match is 4+5+12+8+36+20+6+8 = 99 (0x63) bytes, padded to 104.
+	expected := mustHex(t, "00010063"+
+		"0001ee01"+"06"+
+		"0001f108"+"c0000200"+"ffffff00"+
+		"0001f204"+"c6336407"+
+		"0001f520"+"20010db8000000000000000000000000"+"ffffffff000000000000000000000000"+
+		"0001f610"+"20010db8000000000000000000000005"+
+		"0001fa02"+"01bb"+
+		"0001fb04"+"0400"+"fc00"+
+		"0000000000")
+	if !bytes.Equal(data, expected) {
+		t.Errorf("encoding mismatch:\n  got:  %x\n  want: %x", data, expected)
+	}
+
+	decoded := NewMatch()
+	if err := decoded.UnmarshalBinary(data); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(decoded.Fields) != len(match.Fields) {
+		t.Fatalf("decoded %d fields, want %d", len(decoded.Fields), len(match.Fields))
+	}
+	for i, want := range match.Fields {
+		got := decoded.Fields[i]
+		if got.Class != want.Class || got.Field != want.Field || got.HasMask != want.HasMask ||
+			got.Length != want.Length || !bytes.Equal(got.Value, want.Value) || !bytes.Equal(got.Mask, want.Mask) {
+			t.Errorf("field %d: got %+v, want %+v", i, got, want)
+		}
 	}
 }
 
