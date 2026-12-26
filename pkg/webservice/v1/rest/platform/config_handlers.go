@@ -80,6 +80,12 @@ func (h *PlatformHandlers) GetConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	jsonTree, err := tree.JSONTree()
+	if err != nil {
+		h.respWriter.Error500(w, r, err)
+		return
+	}
+	tree.Tree = jsonTree
 	h.respWriter.Success200(w, r, tree)
 }
 
