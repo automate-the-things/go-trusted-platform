@@ -1342,7 +1342,7 @@ test-noopa:
 # platformd in either tag state). `make test` runs it once (shard 0), like
 # test-noopa.
 NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
-NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/kubenet/ ./pkg/nodeimage/...
+NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/kubedns/ ./pkg/kubenet/ ./pkg/nodeimage/...
 test-nokubernetes:
 	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
 
