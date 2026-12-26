@@ -1,13 +1,9 @@
 # vTPM Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Verification scope.** Package layout, error set, RPC list, CLI flags and the
-> transport matrix were checked against code on 2026-08-18. The narrative below
-> predates the migration and was carried over.
 
 ## The problem
 
@@ -19,8 +15,8 @@ there is no per-workload hardware.
 ## The shape chosen
 
 **One swtpm instance per attestable VM**, packaged as a *bundle*: its own state
-directory, NVRAM store and control socket, with a CA-issued EK certificate and
-optionally enrolled UEFI Secure Boot keys.
+directory, NVRAM store and socket, with an EK certificate when the daemon has a
+CA, and optionally enrolled UEFI Secure Boot keys.
 
 Two nouns, kept apart throughout the API:
 
@@ -35,9 +31,9 @@ immediately which one it named wrong.
 | Alternative | Why it was rejected |
 |---|---|
 | **Share the host TPM with guests** | Every guest would produce identical evidence, per-VM attestation would be meaningless, and one compromised guest could use the host's root of trust. |
-| **Generate the vTPM identity at first boot inside the guest** | The guest would author its own identity, which is exactly what attestation is supposed to make impossible. The EK and its certificate are created by the platform at bundle generation, before the guest exists. |
+| **Generate the vTPM identity at first boot inside the guest** | The guest would author its own identity, which is exactly what attestation is supposed to make impossible. With a CA, the platform creates the EK and its certificate at bundle generation, before the guest exists. |
 | **Bundle without an EK certificate** | An EK alone is a key nobody vouched for. Certificate injection is a distinct, separately-named step (`ErrEKCertInjectionFailed`) precisely because a bundle can otherwise have keys and still fail attestation for an unrelated-looking reason. |
-| **Apply Secure Boot enrollment to a running vTPM** | Enrolled keys are part of a TPM's initial state. Doing it later would mean a vTPM whose measured history does not match its configuration. `--secure-boot` acts at generation and defaults to **true**. |
+| **Apply Secure Boot enrollment to a running vTPM** | Enrolled keys are part of the bundle's initial NVRAM. Changing them later would mean a vTPM whose measured history does not match its configuration. `--secure-boot` acts at generation and defaults to **true**. |
 | **A single "TPM" abstraction with the hardware/software distinction hidden** | The failure modes are completely different — a missing character device, a stopped swtpm daemon, a path that is the wrong kind of file. `target.go` resolves explicitly and names each failure. |
 | **Unary bundle export/import** | A bundle carries NVRAM and full TPM state; it does not fit a message. Export and import stream. |
 
@@ -55,66 +51,67 @@ immediately which one it named wrong.
 | **EK certificate issuance** | the CA, reached through the stack — [`docs/ca/`](../ca/) | **not this repo** |
 | **Attestation verification** | `pkg/attestation/` — [`docs/attestation/`](../attestation/) | this repo, separate feature |
 | **The VM a bundle belongs to** | `pkg/compute/` — [`docs/compute/`](../compute/) | this repo, separate feature |
-| **Device profiles a bundle can be pre-assigned to** | `pkg/device/` — [`docs/device/`](../device/) | this repo, separate feature |
-
-The §R capability row is the attestation row — *"TPM attestation of nodes and
-workloads"*, Tier 1 — reached through `services/vtpm` alongside
-`services/attestation` and `services/tpm`.
+| **Device profiles a VM is created from** | `pkg/device/` — [`docs/device/`](../device/) | this repo, separate feature |
 
 ## Data flow — a VM getting its own root of trust
 
 1. A **template** fixes the specification: EK algorithm, Secure Boot on or off.
 2. `CloneTemplate` (or `CreateBundle`) generates a **bundle** for a named
-   hostname: EK, SRK, EK certificate injected from the CA, Secure Boot keys
-   enrolled.
-3. `StartVTPM` runs an swtpm daemon; the bundle now has a live control socket.
-4. `compute create --tpm` attaches that socket to the VM.
-5. The guest boots and measures into **its own** PCRs.
-6. `QuoteVTPM` produces evidence over those PCRs, which
-   [`docs/attestation/`](../attestation/) verifies against policy — bound to the
-   host's own attestation.
+   hostname: NVRAM with the Secure Boot keys enrolled, fresh TPM state and, with
+   a CA configured, the EK, the SRK, the IAK and the EK certificate.
+3. `compute create` runs swtpm on the state directory of the bundle generated
+   for the VM's device profile and attaches it to the VM. `StartVTPM` is the
+   other way to run a bundle: it starts swtpm for direct TPM commands from the
+   platform, not for a VM.
+4. The guest boots and measures into **its own** PCRs.
+5. A quote over those PCRs is evidence that
+   [`docs/attestation/`](../attestation/) verifies against policy.
 
 Steps 1–2 happen before the guest exists. That ordering is the security
-property: the guest never participates in creating its own identity.
+property: the guest never takes part in creating its own identity.
 
 ## Trust boundaries
 
 1. **Guest → vTPM.** The guest can extend PCRs and ask for quotes. It cannot
    forge the EK or its certificate, because it did not create them.
-2. **Platform → CA.** EK certificates are issued by the CA through the stack.
-   A bundle whose certificate injection failed has an unvouched-for key.
+2. **Platform → CA.** EK certificates are issued by the CA. A failed injection
+   fails the create or the clone. A bundle made with no CA configured has no
+   certificate, so nobody vouches for its EK.
 3. **Bundle archive.** `ExportBundle` produces a file containing the VM's root
    of trust. Anyone holding it holds that identity — treat archives as key
    material.
-4. **Hardware versus software TPM.** A software TPM satisfies the same
+4. **Bundle directory.** The TPM state is not encrypted by the platform. The
+   service creates its directories with mode 0700; whoever can read the TPM
+   state file can run a copy of the vTPM.
+5. **Hardware versus software TPM.** A software TPM satisfies the same
    interfaces and **is not equivalent as a trust root**. A deployment whose
    "TPM" resolves to swtpm on the host has software-rooted, not
    hardware-rooted, attestation.
-5. **Sealed data.** `SealVTPM` with `--pcrs` binds a secret to measurements.
-   The binding is the control; the auth value is a second one.
+6. **Sealed data.** `SealVTPM` with PCRs binds a secret to the current values of
+   the SHA-256 bank. The binding is the control; the auth value is a second one.
 
 ## What this feature deliberately does not do
 
 - **It does not issue certificates.** The CA does; this feature injects.
 - **It does not verify quotes against policy.** It produces them; attestation
   verifies them.
-- **It does not create VMs.** Compute does, and attaches the socket.
-- **It does not expose every runtime operation on every transport.** Get
-  state, verify quote, get EK, get AK, create AK and get random are QUIC-only —
-  recorded as a gap in [api.md](api.md) §4, not a decision. Start, stop,
-  quote, seal, unseal and PCR access are on every transport.
+- **It does not create VMs.** Compute does, and runs swtpm on the bundle's state.
+- **It does not serve every reserved operation.** Get state is served on QUIC
+  only. Verify quote, get EK, get AK, create AK and get random have QUIC opcodes
+  and no handler on any transport; [api.md](api.md) §4 records the gap. Start,
+  stop, quote, seal, unseal and PCR access are on every transport.
 
 ## Overview
 
-The vTPM service provides virtual TPM bundle management for VM provisioning. It creates complete swtpm state with CA-issued EK certificates and optional UEFI Secure Boot keys.
+The vTPM service provides virtual TPM bundle management for VM provisioning. It creates the swtpm state, the EK certificate when a CA is configured, and optional UEFI Secure Boot keys.
 
 ## Design Goals
 
-1. **Pre-provisioned Identity** - Bundles include EK certificates before VM deployment
+1. **Pre-provisioned Identity** - With a CA, bundles carry an EK certificate before VM deployment
 2. **Template Cloning** - Rapid provisioning from base images
 3. **Secure Boot Integration** - UEFI key generation and enrollment
 4. **Portability** - Export/import bundles between systems
-5. **Integrity** - Checksum verification of bundle contents
+5. **Integrity** - Checksums over the TPM state, the NVRAM and the Secure Boot keys of a created bundle
 
 ## Unified Model: Bundle IS Instance
 
@@ -124,30 +121,16 @@ package:
 | Layer | Type | Responsibility |
 |-------|------|----------------|
 | Primitive | `vtpm.VTPMService` (`pkg/vtpm/service.go`) | Canonical per-guest-VM swtpm storage and lifecycle: TPM state, OVMF NVRAM, Secure Boot keys, EK-cert injection, and the runtime TPM ops (start/stop/quote/seal/unseal/extend/read). A **Bundle** is the unit. |
-| Facade | `vtpm.Generator` (`pkg/vtpm/generator.go`) | A profile-aware view over the same bundles: generate-for-profile, look up by device profile, export the EK certificate, and maintain the profile → bundle index. |
+| Facade | `vtpm.Generator` (`pkg/vtpm/generator.go`) | A profile-aware view over the same bundles: generate-for-profile, look up by device profile, export the EK certificate, and keep the profile → bundle index in memory. |
 
-A **bundle** and an **instance** are the same object. Earlier revisions
-shipped a separate `VTPMInstanceService` (proto service, REST `/instances/*`
-router, JS `/instances/*` client, and Go `instance_client.go`) that was never
-wired into the daemon and pointed at endpoints the backend never served. That
-parallel surface was **collapsed into `VTPMService`**:
+A **bundle** and an **instance** are the same object, and `VTPMService` is the
+only service for it. gRPC, Unix, REST, QUIC and MCP expose the same bundle
+create, list and get and the same runtime operations, and all of them call the
+same `vtpm.VTPMService`.
 
-- The proto `service VTPMInstanceService` and its instance request/response
-  messages were removed. There is now a single generated client.
-- The profile facade is expressed as fields on the bundle surface rather than a
-  second service:
-  - `CreateBundleOptions.device_profile_id` binds a new bundle to a device
-    profile (the profile-binding create path).
-  - `ListBundleOptions.device_profile_id` filters bundles by profile (the
-    profile-filtered list path), alongside the existing `limit`/`offset`
-    pagination.
-  - `Manifest.device_profile_id` records the binding at rest.
-- All protocols (REST, gRPC, QUIC, MCP, Unix) expose the **same** bundle
-  create/list/get plus the runtime TPM ops. The gRPC/Unix server delegates the
-  runtime ops (`StartVTPM`/`StopVTPM`/`IsVTPMRunning`/`QuoteVTPM`/`SealVTPM`/
-  `UnsealVTPM`/`ExtendVTPMPCR`/`ReadVTPMPCR`) to the same `vtpm.VTPMService`
-  the REST/QUIC/MCP handlers use — closing a prior gap where the gRPC server
-  returned `codes.Unimplemented` for those methods.
+`CreateBundleOptions` and `ListBundleOptions` both have a `device_profile_id`.
+The profile of a bundle is known only to the generator's in-memory index: the
+manifest does not record it, so a list filtered on a profile finds no bundle.
 
 ## Bundle Structure
 
@@ -157,12 +140,12 @@ parallel surface was **collapsed into `VTPMService`**:
 │   └── {bundle-id}/
 │       ├── manifest.json      # Bundle metadata
 │       ├── tpm/
-│       │   ├── tpm2-00.permall   # Persistent TPM state
+│       │   ├── tpm2-00.permall   # Persistent TPM state (not encrypted)
 │       │   ├── sealed/           # Blobs of the objects SealVTPM created
 │       │   └── swtpm.sock        # Runtime socket (when running; see below)
 │       ├── ovmf/
 │       │   └── OVMF_VARS.fd      # UEFI NVRAM
-│       └── secure-boot-keys/     # If Secure Boot enabled
+│       └── secure-boot-keys/     # Empty when Secure Boot is off
 │           ├── PK.key            # Platform Key
 │           ├── PK.crt
 │           ├── KEK.key           # Key Exchange Key
@@ -190,9 +173,10 @@ Create Bundle
      │
      ├─▶ Initialize swtpm
      │        │
-     │        ├─▶ Create EK key pair
-     │        │
-     │        └─▶ Store EK certificate in NV RAM
+     │        └─▶ With a CA: create EK, SRK and IAK,
+     │            store the EK certificate in NV RAM
+     │
+     ├─▶ Copy OVMF NVRAM
      │
      ├─▶ Generate Secure Boot keys (if enabled)
      │        │
@@ -212,22 +196,27 @@ Base images without identity; EK certificate issued at clone time.
 ```
 Create Template                Clone Template
      │                               │
-     ├─▶ Initialize swtpm            ├─▶ Copy TPM state
+     ├─▶ Initialize swtpm            ├─▶ Copy OVMF NVRAM
      │   (no EK cert)                │
-     │                               ├─▶ Copy OVMF NVRAM
+     │                               ├─▶ Copy Secure Boot keys
      ├─▶ Generate Secure Boot        │
-     │   keys (shared)               ├─▶ Copy Secure Boot keys
+     │   keys (shared)               ├─▶ Initialize a new TPM
      │                               │
-     └─▶ Create base state           ├─▶ Generate EK certificate
+     └─▶ Create base state           ├─▶ With a CA: create EK, SRK, IAK
+                                     │   and the EK certificate
                                      │
                                      └─▶ Create manifest
 ```
+
+A clone never carries the template's TPM state: `CloneTemplate` manufactures a
+new TPM, so two clones share no EK.
 
 **Use Case:** Fleet provisioning where VMs share common configuration but need unique identities.
 
 ## EK Certificate Provisioning
 
-The service integrates with the platform CA to issue EK certificates.
+The platform CA issues the EK certificates. With no CA configured, bundles are
+created without one.
 
 ### Certificate Flow
 
@@ -263,9 +252,10 @@ read back from the persistent EK handle.
 ## Runtime: Start, Seal and Restart
 
 - **Lifetime.** `Start` launches swtpm and returns; the daemon runs until
-  `Stop`, not until the request that started it ends. swtpm listens in a short
-  temporary directory when the bundle path would exceed the Unix socket path
-  limit; `GetTPMSocketPath` reports the socket of the running instance.
+  `Stop`, not until the request that started it ends. When the bundle
+  path would exceed the Unix socket path limit, swtpm runs on a copy of the
+  state in a short private directory next to the bundles, and `Stop` copies the
+  state back. `GetTPMSocketPath` reports the socket of the running instance.
 - **First Start provisions.** A bundle created without EK-certificate
   injection (template mode, or no CA) has no persistent EK. Its first `Start`
   runs the same go-xkms provisioning flow as above (EK, SRK, IAK), because
@@ -289,25 +279,16 @@ read back from the persistent EK handle.
 
 ## Secure Boot Key Hierarchy
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    Platform Key (PK)                            │
-│                    Self-signed, top of chain                    │
-└─────────────────────────────────┬───────────────────────────────┘
-                                  │ signs
-                                  ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                  Key Exchange Key (KEK)                         │
-│                  Signed by PK                                   │
-└─────────────────────────────────┬───────────────────────────────┘
-                                  │ signs
-                                  ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    Signature Database (DB)                      │
-│                    Signed by KEK                                │
-│                    Signs bootloaders and kernels                │
-└─────────────────────────────────────────────────────────────────┘
-```
+| Key | Role |
+|---|---|
+| Platform Key (PK) | Authorizes changes to the KEK list |
+| Key Exchange Key (KEK) | Authorizes changes to the signature database |
+| Signature Database (DB) | Verifies bootloaders and kernels |
+
+Each bundle and each template gets its own three RSA keys. Each certificate is
+**self-signed**: the PK does not sign the KEK certificate, nor the KEK the DB
+certificate. The hierarchy is the enrolment in the NVRAM, not a certificate
+chain. A clone reuses the keys of its template.
 
 ### Key Generation
 
@@ -323,15 +304,15 @@ SecureBootOrganization: "Trusted Platform"
 
 The QEMU orchestrator (`pkg/compute/qemu.go`) provisions a VM from a
 `*entities.DeviceProfile`. It reaches the vTPM subsystem **only** through the
-`vtpm.Generator` facade so that every VM boots against a profile-bound,
-CA-issued-EK bundle instead of an anonymous swtpm.
+`vtpm.Generator` facade, so that a VM boots against the bundle of its profile
+and not an anonymous swtpm.
 
 ```
 QEMUOrchestrator.Create(ctx, profile)
      │
      ├─▶ Generator.GetByProfile(ctx, profile.ID)
      │        │
-     │        ├─ found ──▶ boot the VM against the prestaged bundle
+     │        ├─ found ──▶ boot the VM against that bundle
      │        │            (SocketPath / NVRAMPath / bundle TPM state dir)
      │        │
      │        └─ ErrProfileNotAssociated
@@ -342,14 +323,13 @@ QEMUOrchestrator.Create(ctx, profile)
      │                          ├─▶ (CA configured) issue + inject EK cert
      │                          └─▶ (Secure Boot) enroll PK/KEK/DB in NVRAM
      │
-     └─▶ swtpm points at the bundle's tpm/ state dir + swtpm.sock;
+     └─▶ swtpm runs on the bundle's tpm/ state dir;
          QEMU attaches the socket + the bundle's OVMF_VARS.fd
 ```
 
-A prestaged bundle is produced out-of-band by `platformctl vtpm create` or the
-config-delivery EK-prestaging flow (which also writes the EK serial /
-certificate back onto the device profile via the `ProfileAssigner`), so a VM's
-identity can exist before the VM does.
+`GetByProfile` finds the bundles that the generator of the running daemon made.
+A bundle made with `platformctl vtpm create` belongs to no profile and is not
+found this way.
 
 ### No-CA / attestation-disabled behavior
 
@@ -360,18 +340,11 @@ enabled for the instance:
 - **Generator present** — always route through it (`GetByProfile` →
   `GenerateForProfile`). This yields a profile-bound bundle in every case, and
   a CA-issued EK certificate whenever the vTPM service was constructed with a
-  CA. This is strictly better than the previous anonymous swtpm.
-- **Generator absent, and the profile requires a hardware-rooted identity** —
-  the orchestrator fails closed with the typed
-  `compute.ErrVTPMIdentityRequired`. A profile is treated as requiring a
-  CA-issued identity when Secure Boot is enabled for the instance, or the
-  profile carries a prestaged `EKCert` / `EKSerial`. The VM is **not** booted
-  with an anonymous swtpm — silently degrading a profile's attestation contract
-  is forbidden.
-- **Generator absent, and the profile does not require an identity** — the
-  orchestrator falls back to a local, identity-less swtpm so dev/test VMs stay
-  bootable, and logs a loud warning that the VM has no CA-issued EK identity.
-  This fallback is explicit and logged, never silent.
+  CA.
+- **Generator absent** — the orchestrator fails closed with the typed
+  `compute.ErrVTPMIdentityRequired`, whatever the profile carries, and starts no
+  process. There is no identity-less swtpm to fall back to: a VM without a vTPM
+  must ask for that, with `VMSpec.DisableTPM`.
 
 ## Export Archive Format
 
@@ -379,19 +352,31 @@ Bundles are exported as gzip-compressed tar archives:
 
 ```
 bundle-{id}.vtpm.tar.gz
-├── manifest.json
-├── tpm/
-│   └── tpm2-00.permall
-├── ovmf/
-│   └── OVMF_VARS.fd
-└── secure-boot-keys/     # If Secure Boot enabled
-    ├── PK.key
-    ├── PK.crt
-    ├── KEK.key
-    ├── KEK.crt
-    ├── DB.key
-    └── DB.crt
+└── vtpm-bundle-{id}/
+    ├── manifest.json
+    ├── tpm/
+    │   ├── tpm2-00.permall
+    │   └── sealed/           # If the bundle has sealed objects
+    ├── ovmf/
+    │   └── OVMF_VARS.fd
+    └── secure-boot-keys/     # Empty when Secure Boot is off
+        ├── PK.key
+        ├── PK.crt
+        ├── KEK.key
+        ├── KEK.crt
+        ├── DB.key
+        └── DB.crt
 ```
+
+The archive carries the whole bundle directory. The import extracts it to a
+private staging directory, checks the manifest and the checksums there, and
+renames it into place, so a refused archive leaves no bundle. It refuses:
+
+- an archive over 256 MiB compressed or 256 MiB expanded, or with more than
+  4096 entries;
+- an entry that is not a regular file or a directory, or appears twice;
+- a missing manifest or an invalid bundle id;
+- a bundle id that already exists. An import keeps the id of the archive.
 
 ### Manifest Schema
 
@@ -402,27 +387,25 @@ bundle-{id}.vtpm.tar.gz
   "mode": "pre-assigned",
   "hostname": "vm001.example.com",
   "created_at": "2025-01-15T10:30:00Z",
-  "device_profile_id": 4242,
   "ek_certificate": {
     "subject": "CN=vm001.example.com",
     "issuer": "CN=Trusted Platform CA",
     "serial_number": "1234567890",
     "not_before": "2025-01-15T10:30:00Z",
     "not_after": "2026-01-15T10:30:00Z",
-    "fingerprint": "SHA256:AB:CD:EF:..."
+    "fingerprint": "sha256:abcdef..."
   },
   "ek_algorithm": "RSA",
   "ek_handle": 29360130,
   "secure_boot_enabled": true,
   "secure_boot_keys": {
-    "pk_fingerprint": "SHA256:...",
-    "kek_fingerprint": "SHA256:...",
-    "db_fingerprint": "SHA256:...",
-    "owner_guid": "a0b1c2d3-e4f5-6789-abcd-ef0123456789"
+    "pk_fingerprint": "sha256:...",
+    "kek_fingerprint": "sha256:...",
+    "db_fingerprint": "sha256:..."
   },
   "checksums": {
-    "tpm/tpm2-00.permall": "e3b0c44298fc1c149afbf4c8996fb924...",
-    "ovmf/OVMF_VARS.fd": "b94d27b9934d3e08a52e52d7da7dabfa..."
+    "tpm/tpm2-00.permall": "sha256:e3b0c44298fc1c149afbf4c8996fb924...",
+    "ovmf/OVMF_VARS.fd": "sha256:b94d27b9934d3e08a52e52d7da7dabfa..."
   },
   "labels": {
     "environment": "production"
@@ -430,16 +413,20 @@ bundle-{id}.vtpm.tar.gz
 }
 ```
 
+`checksums` covers the TPM state, the NVRAM and the Secure Boot files, as they
+were at creation. A cloned bundle has `cloned_from` and neither `checksums` nor
+`secure_boot_keys`.
+
 ## VM Integration
 
 ### QEMU/KVM Attachment
 
 ```bash
-# Start swtpm for bundle
+# Run swtpm on the bundle's state, with the control socket QEMU expects
 swtpm socket \
   --tpmstate dir=/var/lib/trusted-platform/vtpm/bundles/{id}/tpm \
   --ctrl type=unixio,path=/var/lib/trusted-platform/vtpm/bundles/{id}/tpm/swtpm.sock \
-  --tpm2
+  --tpm2 --flags not-need-init
 
 # Start VM with vTPM
 qemu-system-x86_64 \
@@ -451,21 +438,7 @@ qemu-system-x86_64 \
   ...
 ```
 
-### libvirt Integration
-
-```xml
-<domain type='kvm'>
-  <tpm model='tpm-tis'>
-    <backend type='emulator' version='2.0'>
-      <source path='/var/lib/trusted-platform/vtpm/bundles/{id}/tpm'/>
-    </backend>
-  </tpm>
-  <os firmware='efi'>
-    <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.secboot.fd</loader>
-    <nvram>/var/lib/trusted-platform/vtpm/bundles/{id}/ovmf/OVMF_VARS.fd</nvram>
-  </os>
-</domain>
-```
+The compute service does this for a VM it creates.
 
 ## Dependencies
 
@@ -474,30 +447,32 @@ qemu-system-x86_64 \
 | `swtpm` | Software TPM implementation |
 | `swtpm_setup` | TPM initialization tool |
 | `OVMF` | UEFI firmware for VMs |
-| `openssl` | Key and certificate generation |
-| `sbsigntool` | Secure Boot signing (optional) |
 
 ## Security Considerations
 
 ### Key Protection
 
-- Secure Boot private keys are stored unencrypted on disk
-- Access should be restricted via filesystem permissions
-- Consider HSM storage for production deployments
+- The TPM state and the Secure Boot private keys are stored unencrypted on disk
+- The service creates its directories with mode 0700
+- An exported archive holds both, also unencrypted
 
 ### EK Certificate Trust
 
 - EK certificates are signed by the platform CA
 - Verifiers must trust the CA chain
-- Certificate revocation requires CRL distribution
 
 ### Bundle Integrity
 
-- All files are checksummed in manifest
-- Import validates checksums before extraction
-- Export includes all required files
+- The manifest of a created bundle has the checksums of its TPM state, NVRAM and
+  Secure Boot files. A clone has none, so there is nothing to compare for it
+- The checksums date from creation. `ValidateBundle` reports a bundle as changed
+  once a VM or a runtime operation has written its TPM state or NVRAM
+- Export computes the checksums again for the archive, and import compares them
+  before the bundle appears
+- The checksums detect damage, not tampering: whoever can change a file can
+  change the manifest
 
 ### Template Security
 
-- Templates share Secure Boot keys across clones
-- Each clone gets unique EK certificate
+- Clones of one template share its Secure Boot private keys
+- Each clone gets its own TPM, and its own EK certificate when a CA is configured

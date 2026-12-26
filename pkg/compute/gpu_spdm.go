@@ -129,40 +129,57 @@ func (m *doeMailbox) write32(reg int64, v uint32) error {
 	return err
 }
 
-// waitStatus polls the DOE status until done reports true, the mailbox
-// reports an error, or the DOE timeout passes.
-func (m *doeMailbox) waitStatus(ctx context.Context, done func(uint32) bool) error {
+// poll reads the DOE status every doePollInterval until done reports true
+// or fails, ctx ends or the DOE timeout passes.
+func (m *doeMailbox) poll(ctx context.Context, done func(uint32) (bool, error)) error {
 	deadline := time.Now().Add(doeTimeout)
 	for {
 		status, err := m.read32(doeStatus)
 		if err != nil {
 			return err
 		}
-		if status&doeStatusError != 0 {
-			_ = m.write32(doeControl, doeControlAbrt)
-			return &MessageError{Msg: "DOE mailbox reported an error"}
-		}
-		if done(status) {
-			return nil
+		if ok, err := done(status); ok || err != nil {
+			return err
 		}
 		if time.Now().After(deadline) {
-			_ = m.write32(doeControl, doeControlAbrt)
 			return &MessageError{Msg: "DOE mailbox timed out"}
 		}
 		select {
 		case <-ctx.Done():
-			_ = m.write32(doeControl, doeControlAbrt)
 			return ctx.Err()
 		case <-time.After(doePollInterval):
 		}
 	}
 }
 
-// exchange sends one data object of vendor and type and returns the
-// response object's payload (padded to a whole number of DWs). It checks
-// the mailbox status before every response DW it reads and after the
-// last (checkResponseStatus). Every failure once the request has started
-// to go out aborts the mailbox, so the next exchange starts clean.
+// waitStatus polls the DOE status until done reports true, the mailbox
+// reports an error, or the DOE timeout passes.
+func (m *doeMailbox) waitStatus(ctx context.Context, done func(uint32) bool) error {
+	return m.poll(ctx, func(status uint32) (bool, error) {
+		if status&doeStatusError != 0 {
+			return false, &MessageError{Msg: "DOE mailbox reported an error"}
+		}
+		return done(status), nil
+	})
+}
+
+// abort aborts the mailbox's exchange and waits, within the DOE timeout,
+// until the mailbox is idle: not busy, no error and no response left. The
+// end of ctx does not cut the wait short, as the abort has to complete
+// for the next exchange to start clean.
+func (m *doeMailbox) abort(ctx context.Context) error {
+	if err := m.write32(doeControl, doeControlAbrt); err != nil {
+		return &WrappedError{Msg: "failed to abort the DOE mailbox", Err: err}
+	}
+	err := m.poll(context.WithoutCancel(ctx), func(status uint32) (bool, error) {
+		return status&(doeStatusBusy|doeStatusError|doeStatusReady) == 0, nil
+	})
+	if err != nil {
+		return &WrappedError{Msg: "the DOE mailbox abort did not complete", Err: err}
+	}
+	return nil
+}
+
 // checkResponseStatus checks the mailbox status while a response object
 // is read: an error is a failure; so is Ready clear when more DWs are
 // due (a truncated object) or Ready still set after the declared length
@@ -183,10 +200,13 @@ func (m *doeMailbox) checkResponseStatus(more bool) error {
 	return nil
 }
 
+// exchange sends one data object of vendor and type and returns the
+// response object's payload (padded to a whole number of DWs). It checks
+// the mailbox status before every response DW it reads and after the
+// last (checkResponseStatus). Every failure on the mailbox aborts it, so
+// the next exchange starts clean; an abort that does not complete is
+// reported with the failure.
 func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, payload []byte) (resp []byte, err error) {
-	if err := m.waitStatus(ctx, func(s uint32) bool { return s&doeStatusBusy == 0 }); err != nil {
-		return nil, err
-	}
 	words := (len(payload) + 3) / 4
 	length := doeHeaderDW + words
 	if length > doeMaxLengthDW {
@@ -200,9 +220,12 @@ func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, pay
 	}
 	defer func() {
 		if err != nil {
-			_ = m.write32(doeControl, doeControlAbrt)
+			err = errors.Join(err, m.abort(ctx))
 		}
 	}()
+	if err := m.waitStatus(ctx, func(s uint32) bool { return s&doeStatusBusy == 0 }); err != nil {
+		return nil, err
+	}
 	for _, dw := range out {
 		if err := m.write32(doeWriteMbox, dw); err != nil {
 			return nil, err
@@ -624,8 +647,9 @@ func spdmDigest(h crypto.Hash, data []byte) []byte {
 //
 //   - the chain is a uint16 length (little endian, the chain's own), two
 //     reserved bytes, the root hash and DER certificates, each signed by
-//     the one before it; a self-signed first certificate hashes to the
-//     root hash; the leaf's key fits BaseAsymAlgo;
+//     the one before it, which must be authorized to issue it; a
+//     self-signed first certificate hashes to the root hash; the leaf's
+//     key fits BaseAsymAlgo;
 //   - the signature covers L1, the GET_MEASUREMENTS request and the
 //     MEASUREMENTS response less its signature, preceded at SPDM 1.2 by
 //     VCA. SPDM 1.1 signs hash(L1); 1.2 signs hash(M), M being the signing
@@ -692,8 +716,8 @@ func spdmChainLeaf(chain []byte, h crypto.Hash) (*x509.Certificate, error) {
 		return nil, &MessageError{Msg: "SPDM certificate chain holds no certificate"}
 	}
 	for i := 1; i < len(certs); i++ {
-		if err := certs[i-1].CheckSignature(certs[i].SignatureAlgorithm, certs[i].RawTBSCertificate, certs[i].Signature); err != nil {
-			return nil, &WrappedError{Msg: "SPDM certificate " + strconv.Itoa(i) + " is not signed by the one before it", Err: err}
+		if err := spdmCheckIssuer(certs, i-1); err != nil {
+			return nil, &WrappedError{Msg: "SPDM certificate " + strconv.Itoa(i) + " is not issued by the one before it", Err: err}
 		}
 	}
 	first := certs[0]
@@ -703,6 +727,34 @@ func spdmChainLeaf(chain []byte, h crypto.Hash) (*x509.Certificate, error) {
 		}
 	}
 	return certs[len(certs)-1], nil
+}
+
+// spdmCheckIssuer checks that certs[i] signed certs[i+1] and was authorized
+// to: it is a CA, its key usage (if it states one) allows signing
+// certificates, and no more intermediates follow it than its path length
+// constraint allows (RFC 5280 sec. 6.1.4; the last certificate and
+// self-issued ones do not count).
+func spdmCheckIssuer(certs []*x509.Certificate, i int) error {
+	issuer := certs[i]
+	if !issuer.BasicConstraintsValid || !issuer.IsCA {
+		return &MessageError{Msg: "the issuer is not a certificate authority"}
+	}
+	if err := certs[i+1].CheckSignatureFrom(issuer); err != nil {
+		return err
+	}
+	if issuer.MaxPathLen < 0 {
+		return nil
+	}
+	below := 0
+	for _, c := range certs[i+1 : len(certs)-1] {
+		if !bytes.Equal(c.RawIssuer, c.RawSubject) {
+			below++
+		}
+	}
+	if below > issuer.MaxPathLen {
+		return &MessageError{Msg: "the issuer's path length constraint is exceeded"}
+	}
+	return nil
 }
 
 // spdmVerifySignature checks sig over digest with the leaf key pub, which

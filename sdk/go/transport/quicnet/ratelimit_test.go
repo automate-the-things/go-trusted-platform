@@ -30,37 +30,37 @@ func TestSourceLimiter_RefillAndIsolation(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1000, 0)}
 	l := newSourceLimiter(1, 2, 16, clk.now)
 
-	if !l.allow("10.0.0.1") || !l.allow("10.0.0.1") {
+	if !l.allow("192.0.2.1") || !l.allow("192.0.2.1") {
 		t.Fatal("burst of 2 not allowed")
 	}
-	if l.allow("10.0.0.1") {
+	if l.allow("192.0.2.1") {
 		t.Fatal("third immediate attempt allowed over burst")
 	}
 	// Another source has its own budget.
-	if !l.allow("10.0.0.2") {
+	if !l.allow("192.0.2.2") {
 		t.Fatal("second source refused by the first source's budget")
 	}
 
 	clk.advance(500 * time.Millisecond)
-	if l.allow("10.0.0.1") {
+	if l.allow("192.0.2.1") {
 		t.Fatal("allowed before a full token refilled")
 	}
 	clk.advance(500 * time.Millisecond)
-	if !l.allow("10.0.0.1") {
+	if !l.allow("192.0.2.1") {
 		t.Fatal("not allowed after one token refilled")
 	}
-	if l.allow("10.0.0.1") {
+	if l.allow("192.0.2.1") {
 		t.Fatal("refill granted more than the elapsed rate")
 	}
 
 	// Refill never exceeds the burst.
 	clk.advance(time.Hour)
 	for i := 0; i < 2; i++ {
-		if !l.allow("10.0.0.1") {
+		if !l.allow("192.0.2.1") {
 			t.Fatalf("attempt %d refused after a long idle", i)
 		}
 	}
-	if l.allow("10.0.0.1") {
+	if l.allow("192.0.2.1") {
 		t.Fatal("idle refill exceeded the burst")
 	}
 }
@@ -69,7 +69,7 @@ func TestSourceLimiter_Bounded(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1000, 0)}
 	l := newSourceLimiter(1, 1, 4, clk.now)
 	for i := 0; i < 100; i++ {
-		l.allow(net.IPv4(10, 1, byte(i>>8), byte(i)).String())
+		l.allow(net.IPv4(198, 18, byte(i>>8), byte(i)).String())
 		if n := l.size(); n > 4 {
 			t.Fatalf("limiter holds %d sources, bound is 4", n)
 		}
@@ -107,9 +107,9 @@ func TestSourceKey_IPv6By64(t *testing.T) {
 		t.Fatalf("different /64 keyed together: %q", c)
 	}
 
-	mapped := sourceKey(udp("::ffff:10.0.0.1"))
-	if v4 := sourceKey(&net.UDPAddr{IP: net.IPv4(10, 0, 0, 1)}); mapped != v4 || mapped != "10.0.0.1" {
-		t.Fatalf("IPv4-mapped key = %q, IPv4 key = %q, want both 10.0.0.1", mapped, v4)
+	mapped := sourceKey(udp("::ffff:192.0.2.1"))
+	if v4 := sourceKey(&net.UDPAddr{IP: net.IPv4(192, 0, 2, 1)}); mapped != v4 || mapped != "192.0.2.1" {
+		t.Fatalf("IPv4-mapped key = %q, IPv4 key = %q, want both 192.0.2.1", mapped, v4)
 	}
 
 	zoned := sourceKey(&net.UDPAddr{IP: net.ParseIP("fe80::1"), Zone: "eth0", Port: 1})
@@ -121,9 +121,9 @@ func TestSourceKey_IPv6By64(t *testing.T) {
 	if tcp != a {
 		t.Fatalf("non-UDP addr key = %q, want %q", tcp, a)
 	}
-	tcp4 := sourceKey(&net.TCPAddr{IP: net.ParseIP("::ffff:10.0.0.1"), Port: 443})
-	if tcp4 != "10.0.0.1" {
-		t.Fatalf("non-UDP IPv4-mapped key = %q, want 10.0.0.1", tcp4)
+	tcp4 := sourceKey(&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.1"), Port: 443})
+	if tcp4 != "192.0.2.1" {
+		t.Fatalf("non-UDP IPv4-mapped key = %q, want 192.0.2.1", tcp4)
 	}
 	if k := sourceKey(nil); k != "" {
 		t.Fatalf("nil addr key = %q, want empty", k)

@@ -54,7 +54,7 @@ func ValidateARecordValue(value string) error {
 // written plainly or IPv4-mapped, belongs in an A record.
 func ValidateAAAARecordValue(value string) error {
 	addr, err := netip.ParseAddr(value)
-	if err != nil || !addr.Is6() || addr.Is4In6() {
+	if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
 		return &DetailError{Err: ErrInvalidIPv6Address, Detail: ": " + value}
 	}
 	return nil

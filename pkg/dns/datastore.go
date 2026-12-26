@@ -39,3 +39,12 @@ func NewDatastore(storage quicbaas.Storage, logger *logging.Logger) *Datastore {
 func (ds *Datastore) ZoneDAO() (dao.ZoneDAO, error) {
 	return quicbaas.NewZoneDAO(ds.storage, ds.logger), nil
 }
+
+// zoneClaims returns the storage's guarded create, or nil when it has none.
+func (ds *Datastore) zoneClaims() quicbaas.GuardedCreator {
+	claims, ok := ds.storage.(quicbaas.GuardedCreator)
+	if !ok {
+		return nil
+	}
+	return claims
+}

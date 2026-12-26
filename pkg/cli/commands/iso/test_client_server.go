@@ -237,7 +237,7 @@ Examples:
 
 	// Platformd binary override (useful for static builds)
 	cmd.Flags().StringVar(&flags.platformdBinary, "platformd-binary", "",
-		"Path to platformd binary for ISO building (default: current executable)")
+		"Path to platformd binary for ISO building (default: platformd-static, else platformd, beside platformctl)")
 	cmd.Flags().StringVar(&flags.platformctlBinary, "platformctl-binary", "",
 		"Path to platformctl installed on the target (default: current executable)")
 	cmd.Flags().StringVar(&flags.platformctlStatic, "platformctl-static-binary", "",
@@ -473,13 +473,11 @@ func runClientServerTest(commonFlags *cli.CommonFlags, flags *clientServerFlags)
 		}
 
 		defer func() {
-			// Only cleanup if we're not in client-only mode
-			// (server-only mode owns the network and should clean up)
-			if !flags.clientOnly {
-				printInfo("Cleaning up network...")
-				if err := network.Cleanup(); err != nil {
-					logger.Warnf("Failed to cleanup network: %v", err)
-				}
+			// This run set the network up, client-only included, so no
+			// server run owns it.
+			printInfo("Cleaning up network...")
+			if err := network.Cleanup(); err != nil {
+				logger.Warnf("Failed to cleanup network: %v", err)
 			}
 		}()
 	}

@@ -88,7 +88,7 @@ func TestErrQuoteVerificationFailed(t *testing.T) {
 
 func TestErrInvalidVMIdentity(t *testing.T) {
 	t.Run("with all fields", func(t *testing.T) {
-		err := ErrInvalidVMIdentity{VMID: "vm-123", HostID: "host-456", Reason: "malformed"}
+		err := ErrInvalidVMIdentity{VMID: "vm-123", Reason: "malformed"}
 		errStr := err.Error()
 
 		if !strings.Contains(errStr, "invalid VM identity") {
@@ -99,9 +99,6 @@ func TestErrInvalidVMIdentity(t *testing.T) {
 		}
 		if !strings.Contains(errStr, "vm-123") {
 			t.Errorf("error should contain vmID: %s", errStr)
-		}
-		if !strings.Contains(errStr, "host-456") {
-			t.Errorf("error should contain hostID: %s", errStr)
 		}
 	})
 
@@ -449,24 +446,6 @@ func TestErrQuoteExpired(t *testing.T) {
 	}
 }
 
-func TestErrHostBindingInvalid(t *testing.T) {
-	err := ErrHostBindingInvalid{
-		ExpectedHostID: "host-expected",
-		ActualHostID:   "host-actual",
-	}
-	errStr := err.Error()
-
-	if !strings.Contains(errStr, "host binding invalid") {
-		t.Errorf("error should contain 'host binding invalid': %s", errStr)
-	}
-	if !strings.Contains(errStr, "host-expected") {
-		t.Errorf("error should contain expected host: %s", errStr)
-	}
-	if !strings.Contains(errStr, "host-actual") {
-		t.Errorf("error should contain actual host: %s", errStr)
-	}
-}
-
 func TestErrAKPublicAreaInvalid(t *testing.T) {
 	cause := errors.New("tpm2: short buffer")
 	tests := []struct {
@@ -525,7 +504,6 @@ func TestErrorsImplementErrorInterface(t *testing.T) {
 		ErrSignatureInvalid{Reason: "test"},
 		ErrPCRReadFailed{PCR: 0},
 		ErrQuoteExpired{Age: 0, MaxAge: 0},
-		ErrHostBindingInvalid{},
 	}
 
 	for _, err := range errs {

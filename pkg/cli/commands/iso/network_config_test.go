@@ -81,6 +81,17 @@ func TestApplyNetworkConfig_InvalidYAML(t *testing.T) {
 	assert.Contains(t, err.Error(), "unmarshal")
 }
 
+func TestApplyNetworkConfig_EmptyDocument(t *testing.T) {
+	for _, input := range []string{"", "# only a comment\n", "null\n"} {
+		t.Run(input, func(t *testing.T) {
+			result, err := ApplyNetworkConfig([]byte(input), nil, platformTypeDHCP, true)
+			require.NoError(t, err)
+			assert.Contains(t, string(result), "debug: true")
+			assert.Contains(t, string(result), "network:")
+		})
+	}
+}
+
 func TestApplyNetworkConfig_UnsupportedType(t *testing.T) {
 	inputYAML := []byte("debug: false\n")
 	_, err := ApplyNetworkConfig(inputYAML, nil, "invalid-type", false)

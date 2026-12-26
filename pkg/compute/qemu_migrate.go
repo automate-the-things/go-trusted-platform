@@ -190,12 +190,7 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 	inst.mu.Lock()
 	cfg := inst.instance.Config
 	tpmSocket := inst.instance.Metadata["tpm_socket"]
-	// The receiver does not restore swtpm state, so a vTPM guest would arrive
-	// without its TPM: refuse it before the destination is contacted.
-	if (cfg != nil && cfg.TPMEnabled) || tpmSocket != "" {
-		inst.mu.Unlock()
-		return nil, &SentinelCauseError{Sentinel: ErrMigrationVTPMUnsupported, Cause: &MessageError{Msg: "the guest has a vTPM"}}
-	}
+	hasVTPM := (cfg != nil && cfg.TPMEnabled) || tpmSocket != ""
 	// A live receiver opens <work dir>/<instance id>/disk.qcow2 only; a guest
 	// whose disk lives elsewhere (e.g. a cold-migrated incoming-* image) would
 	// pair its RAM with the wrong or a missing image.
@@ -214,6 +209,16 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 		Config:     inst.instance.Config,
 	}
 	inst.mu.Unlock()
+
+	// A vTPM guest moves only to a host appraised at an equal or higher class.
+	// The receiver does not restore swtpm state, so even then the guest would
+	// arrive without its TPM: refuse it before the destination is contacted.
+	if hasVTPM {
+		if err := o.appraiseVTPMDestination(ctx, destination, &spec); err != nil {
+			return nil, err
+		}
+		return nil, &SentinelCauseError{Sentinel: ErrMigrationVTPMUnsupported, Cause: &MessageError{Msg: "the guest has a vTPM"}}
+	}
 
 	// Ask the destination daemon to launch a receiver and hand back the target.
 	endpoint, err := coordinator.PrepareIncoming(ctx, destination, spec)
