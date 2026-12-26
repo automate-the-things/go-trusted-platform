@@ -117,13 +117,11 @@ An out-of-bounds read vulnerability exists in TPM 2.0's Module Library allowing 
 
 ### Session Security
 
-1. **Enable Encrypted Sessions**
-   ```yaml
-   tpm:
-     encrypt-sessions: true
-   ```
-   - Protects against CPU-TPM bus snooping attacks
-   - Encrypts command parameters and responses
+1. **Encrypted Sessions**
+   - No setting is needed: `tpm.encrypt-sessions` is no longer read
+   - The Shared SRK is always created through a session salted against the EK,
+     with its password encrypted, so a CPU-TPM bus probe sees neither
+     the password nor the owner auth
 
 2. **Use HMAC Sessions for Authorization**
    - Prevents replay attacks
