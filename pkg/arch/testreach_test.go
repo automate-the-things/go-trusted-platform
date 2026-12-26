@@ -168,20 +168,114 @@ var testRoots = []string{"cmd", "internal", "pkg"}
 // print-race-pkgs share, that take a unit suite's packages from `go list`.
 var discoveryPlaces = []string{"test", "coverage", "coverage-full", "RACE_PKGS_DISCOVER"}
 
-// discoveryList is the package discovery of one Makefile place.
+// discoveryList is the package discovery of one Makefile place, or of one
+// branch of it when make conditionals split its recipe.
 type discoveryList struct {
 	// place is the rule or variable name.
 	place string
 
-	// line is the 1-based Makefile line the place starts on.
+	// line is the 1-based Makefile line the place starts on, or that of the
+	// directive that opens the branch.
 	line int
 
-	// roots are the directories its `go list` names as `./root/...`.
+	// roots are the directories its `go list` names as `./root/...`. It is
+	// empty for a branch that discovers nothing while another branch does.
 	roots []string
 }
 
+// makeConditionalRe matches a make conditional directive: group 1 is set for
+// an `else` that carries a condition, group 2 is the condition's keyword and
+// group 3 a plain `else` or `endif`. A tab-indented line is a recipe line, not
+// a directive.
+var makeConditionalRe = regexp.MustCompile(`^ *(?:(else\s+)?(ifn?eq|ifn?def)|(else|endif))\b`)
+
+// recipePath is the text make reads for one choice of branches.
+type recipePath struct {
+	line int
+	text string
+}
+
+// recipePaths returns every text the rule or variable that starts at
+// lines[start] can have: one, or one for each way through the make
+// conditionals inside it. A conditional without a plain `else` also has the
+// path that takes none of its branches. Paths with the same text are one.
+//
+// The recipe or value runs on over tab-indented lines; make allows blank lines,
+// comment lines at column 0 and conditional directives between them. Any other
+// line ends it, also inside a conditional.
+func recipePaths(lines []string, start int) []recipePath {
+	// conditional is an open conditional: the paths that lead to it, those of
+	// its finished branches, and whether a plain `else` was seen.
+	type conditional struct {
+		before, done []recipePath
+		hasElse      bool
+	}
+	var open []conditional
+	paths := []recipePath{{line: start + 1, text: lines[start]}}
+
+	// branch starts a branch, whose directive is at index i, after before.
+	branch := func(before []recipePath, i int) []recipePath {
+		started := slices.Clone(before)
+		for p := range started {
+			started[p].line = i + 1
+		}
+		return started
+	}
+	// closeLast ends the innermost conditional and gathers its paths.
+	closeLast := func() {
+		c := open[len(open)-1]
+		open = open[:len(open)-1]
+		var all []recipePath
+		if !c.hasElse {
+			all = append(all, c.before...)
+		}
+		all = append(append(all, c.done...), paths...)
+		paths = nil
+		for _, p := range all {
+			if !slices.ContainsFunc(paths, func(q recipePath) bool { return q.text == p.text }) {
+				paths = append(paths, p)
+			}
+		}
+	}
+
+scan:
+	for i := start + 1; i < len(lines); i++ {
+		line := lines[i]
+		m := makeConditionalRe.FindStringSubmatch(line)
+		switch {
+		case strings.HasPrefix(line, "\t"), strings.HasPrefix(line, "#"):
+			for p := range paths {
+				paths[p].text += "\n" + line
+			}
+		case strings.TrimSpace(line) == "":
+		case m == nil:
+			break scan
+		case m[2] != "" && m[1] == "":
+			open = append(open, conditional{before: paths})
+			paths = branch(paths, i)
+		case len(open) == 0:
+			// The conditional was opened before the place.
+			break scan
+		case m[3] == "endif":
+			closeLast()
+		default:
+			c := &open[len(open)-1]
+			c.done = append(c.done, paths...)
+			c.hasElse = m[3] == "else"
+			paths = branch(c.before, i)
+		}
+	}
+	for len(open) > 0 {
+		closeLast()
+	}
+	return paths
+}
+
 // discoveryLists reads the `go list` roots of every discoveryPlaces entry the
-// Makefile text defines. A place without a `go list` over a tree is left out.
+// Makefile text defines. A place has one list, or one for each path through the
+// make conditionals inside its recipe: the roots of two branches are never
+// joined, so a branch that leaves a tree out shows. A place without a `go list`
+// over a tree on any path is left out.
 func discoveryLists(makefile string) []discoveryList {
 	lines := strings.Split(makefile, "\n")
 	var lists []discoveryList
@@ -191,21 +285,20 @@ func discoveryLists(makefile string) []discoveryList {
 		if start < 0 {
 			continue
 		}
-		// The recipe or value runs on over tab-indented lines; make allows
-		// comment lines at column 0 between them.
-		end := start + 1
-		for end < len(lines) && (strings.HasPrefix(lines[end], "\t") || strings.HasPrefix(lines[end], "#")) {
-			end++
-		}
-		block := shellCommentRe.ReplaceAllString(strings.Join(lines[start:end], "\n"), "")
-		var roots []string
-		for _, call := range goListRe.FindAllStringSubmatch(block, -1) {
-			for _, tree := range goListTreeRe.FindAllStringSubmatch(call[1], -1) {
-				roots = append(roots, tree[1])
+		var found []discoveryList
+		discovers := false
+		for _, path := range recipePaths(lines, start) {
+			var roots []string
+			for _, call := range goListRe.FindAllStringSubmatch(shellCommentRe.ReplaceAllString(path.text, ""), -1) {
+				for _, tree := range goListTreeRe.FindAllStringSubmatch(call[1], -1) {
+					roots = append(roots, tree[1])
+				}
 			}
+			discovers = discovers || len(roots) > 0
+			found = append(found, discoveryList{place: place, line: path.line, roots: roots})
 		}
-		if len(roots) > 0 {
-			lists = append(lists, discoveryList{place: place, line: start + 1, roots: roots})
+		if discovers {
+			lists = append(lists, found...)
 		}
 	}
 	return lists
@@ -601,22 +694,73 @@ func TestEveryTestBearingPackageIsReached(t *testing.T) {
 }
 
 // TestInternalPackagesAreInEveryList asserts that each place in the Makefile
-// that discovers a unit suite's packages names ./internal/..., so a test under
-// internal/ runs in the unit, race and coverage runs alike.
+// that discovers a unit suite's packages names ./internal/... on every branch
+// of its recipe, so a test under internal/ runs in the unit, race and coverage
+// runs alike.
 func TestInternalPackagesAreInEveryList(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), makefilePath))
 	require.NoError(t, err)
 	lists := discoveryLists(string(data))
 	for _, place := range discoveryPlaces {
-		i := slices.IndexFunc(lists, func(l discoveryList) bool { return l.place == place })
-		if i < 0 {
+		found := false
+		for _, l := range lists {
+			if l.place != place {
+				continue
+			}
+			found = true
+			if !slices.Contains(l.roots, "internal") {
+				t.Errorf("%s:%d: the `go list` call of %s does not name ./internal/... (it names %v)",
+					makefilePath, l.line, place, l.roots)
+			}
+		}
+		if !found {
 			t.Errorf("%s: %s has no `go list ./...` call over a package tree", makefilePath, place)
-			continue
 		}
-		if !slices.Contains(lists[i].roots, "internal") {
-			t.Errorf("%s:%d: the `go list` call of %s does not name ./internal/... (it names %v)",
-				makefilePath, lists[i].line, place, lists[i].roots)
-		}
+	}
+}
+
+// TestDiscoveryListsReadsEachBranch pins that a recipe split by make
+// conditionals gives one list for each branch, with that branch's roots only.
+func TestDiscoveryListsReadsEachBranch(t *testing.T) {
+	const (
+		complete = "\tgo test $$(go list ./pkg/... ./cmd/... ./internal/...)\n"
+		partial  = "\tgo test $$(go list ./pkg/... ./cmd/...)\n"
+		next     = "\n.PHONY: other\nother:\n\tgo list ./other/...\n"
+	)
+	all := []string{"pkg", "cmd", "internal"}
+	noInternal := []string{"pkg", "cmd"}
+	for _, tc := range []struct {
+		name     string
+		makefile string
+		want     []discoveryList
+	}{
+		{"no conditional", "test: dep\n\t@echo run\n# note\n" + complete + next,
+			[]discoveryList{{"test", 1, all}}},
+		{"both branches complete", "test:\nifneq ($(P),)\n" + complete + "else\n" + complete + "\t@echo all\nendif\n" + next,
+			[]discoveryList{{"test", 2, all}, {"test", 4, all}}},
+		{"first branch lacks internal", "test:\nifneq ($(P),)\n" + partial + "else\n" + complete + "endif\n" + next,
+			[]discoveryList{{"test", 2, noInternal}, {"test", 4, all}}},
+		{"else branch lacks internal", "test:\nifneq ($(P),)\n" + complete + "else\n" + partial + "endif\n" + next,
+			[]discoveryList{{"test", 2, all}, {"test", 4, noInternal}}},
+		{"blank line before else", "test:\nifdef P\n" + complete + "\nelse\n" + partial + "endif\n" + next,
+			[]discoveryList{{"test", 2, all}, {"test", 5, noInternal}}},
+		{"else with a condition", "test:\nifeq ($(P),a)\n" + complete + "else ifeq ($(P),b)\n" + partial + "else\n" + complete + "\t@echo c\nendif\n" + next,
+			[]discoveryList{{"test", 2, all}, {"test", 4, noInternal}, {"test", 6, all}}},
+		{"nested conditional", "test:\nifdef P\nifndef Q\n" + partial + "else\n" + complete + "endif\nelse\n" + complete + "\t@echo c\nendif\n" + next,
+			[]discoveryList{{"test", 3, noInternal}, {"test", 5, all}, {"test", 8, all}}},
+		{"no else discovers nothing", "test:\nifdef P\n" + complete + "endif\n" + next,
+			[]discoveryList{{"test", 1, nil}, {"test", 2, all}}},
+		{"discovery outside the conditional", "test:\nifdef P\n\t@echo p\nendif\n" + complete + next,
+			[]discoveryList{{"test", 1, all}, {"test", 2, all}}},
+		{"conditional after the recipe", "test:\n" + complete + "\nifdef P\nX = 1\nendif\n" + next,
+			[]discoveryList{{"test", 1, all}}},
+		{"conditional around the rule", "ifdef P\ntest:\n" + complete + "else\n" + partial + "endif\n",
+			[]discoveryList{{"test", 2, all}}},
+		{"no discovery", "test:\nifdef P\n\t@echo p\nelse\n\t@echo q\nendif\n" + next, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, discoveryLists(tc.makefile))
+		})
 	}
 }
 
