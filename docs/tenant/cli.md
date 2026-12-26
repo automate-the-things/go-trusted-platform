@@ -1,8 +1,7 @@
 # Platform Tenancy — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2026-10-16
+> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Read out of `pkg/cli/commands/tenant/` on 2026-10-16.
 
 ---
 
@@ -13,10 +12,11 @@ platformctl tenant    Tenant management operations
 ```
 
 Ten verbs on the group itself, three under `quotas` and four under `barrier`.
+The code is in `pkg/cli/commands/tenant/`.
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:125`), precedence
+`platformctl` persistent flags (`init` in `pkg/cli/commands/root.go`), precedence
 **flag > environment > config file > default**:
 
 | Flag | Short | Default | Environment |
@@ -36,70 +36,158 @@ Every verb needs a reachable daemon. `--transport embedded` runs in-process.
 
 ## 2. Lifecycle verbs
 
-| Verb | Positional | Flags |
+| Verb | Positional | Does |
 |---|---|---|
-| `create` | — | `--name` (required, unique), `--display-name` |
-| `list` | — | — |
-| `show` | `<tenant-name>` | — |
-| `update` | `<tenant-name>` | `--display-name`, `--labels k=v,...`, `--annotations k=v,...` |
-| `suspend` | `<tenant-name>` | — |
-| `resume` | `<tenant-name>` | — |
-| `delete` | `<tenant-name>` | `--force` (skip the confirmation prompt) |
+| `create` | — | Creates a tenant |
+| `list` | — | Lists tenants, one page at a time |
+| `show` | `<tenant-name>` | Shows one tenant |
+| `update` | `<tenant-name>` | Changes the display name, labels or annotations |
+| `suspend` | `<tenant-name>` | Sets the tenant's state to `suspended` |
+| `resume` | `<tenant-name>` | Sets the tenant's state back to `active` |
+| `delete` | `<tenant-name>` | Deletes the tenant |
+| `invite-owner` | `<tenant-name>` | Invites the tenant's first owner |
+
+`usage` and `sync` are in §4. `show`, `suspend` and `resume` take no flags of
+their own.
 
 **Verbs take a tenant *name*, not an ID.** The REST and gRPC surfaces are
 ID-keyed with a separate `by-name` lookup; the CLI is name-keyed throughout.
 Every verb resolves the name first, so a tenant-bound caller can name its own
-tenant and no other: another tenant's name, and a name that does not exist,
-are both refused with `PermissionDenied`. The system tenant and the Unix-socket
-operator can name any tenant ([api.md](api.md) §7).
+tenant and no other. The server refuses another tenant's name, and a name that
+does not exist, with the same `PermissionDenied`. The system tenant and the
+Unix-socket operator can name any tenant ([api.md](api.md) §7).
+
+`show` and `invite-owner` print the server's answer to the lookup. The other
+verbs report every failed lookup as `tenant not found: <name>`, a refusal and
+an unreachable server included. Run `show` to see the reason.
 
 Every verb runs on `unix`, `grpc`, `rest`, `quic`, `mcp` and `embedded`: the
 SDK REST transport carries the name lookup, quotas and usage on the routes in
 [api.md](api.md) §2–3, and the SDK MCP transport carries every method on the
 daemon's MCP tools ([api.md](api.md) §7).
 
+### `create`
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--name` | string | required | Tenant name, unique |
+| `--display-name` | string | the name | Name shown to people |
+| `--max-vms` | int64 | `0` | Maximum number of VMs |
+| `--max-containers` | int64 | `0` | Maximum number of containers |
+| `--max-vcpus` | int64 | `0` | Maximum number of vCPUs |
+| `--max-memory-gb` | int64 | `0` | Maximum memory in GB |
+| `--max-bridges` | int64 | `0` | Maximum number of bridges |
+| `--max-ports` | int64 | `0` | Maximum number of network ports |
+| `--max-bandwidth-mbps` | int64 | `0` | Maximum bandwidth in Mbps |
+| `--max-volumes-gb` | int64 | `0` | Maximum volume storage in GB |
+| `--max-snapshots` | int64 | `0` | Maximum number of snapshots |
+
+**The quota flags work in three sections**: compute (VMs, containers, vCPUs,
+memory), network (bridges, ports, bandwidth) and storage (volumes, snapshots).
+A section with no flag above `0` gets the server's defaults
+([engineering.md](engineering.md) §9). A section with one flag above `0`
+replaces the whole default section, so its other limits become `0`, which means
+no capacity. Give every flag of a section, or none.
+
 ```bash
 platformctl tenant create --name tenant-a --display-name "Tenant A"
-platformctl tenant list --output json
-platformctl tenant show tenant-a
-platformctl tenant update tenant-a --display-name "Tenant A" --labels env=prod
-platformctl tenant suspend tenant-a
-platformctl tenant resume tenant-a
-platformctl tenant delete tenant-a --force
+platformctl tenant create --name tenant-b \
+  --max-vms 20 --max-containers 100 --max-vcpus 80 --max-memory-gb 256
 ```
 
-**Suspension is reversible; deletion is not.** The lifecycle is
-`created → active → suspended ⇄ active → deleting → deleted`, and `deleted` is
-terminal: no transition leaves it, so a deleted tenant is replaced rather than
-restored. `--force` only skips the prompt; it does not make deletion any more
-recoverable.
+### `list`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--limit` | `-l` | int32 | `50` | Maximum number of tenants to return |
+| `--offset` | `-O` | int32 | `0` | Number of tenants to skip |
+
+The table shows the name, the first 12 characters of the ID and the creation
+time, then the total count. The JSON/YAML form is `{tenants, total, limit,
+offset}`, each tenant `{id, name, created_at}`.
+
+```bash
+platformctl tenant list
+platformctl tenant list --limit 100 --offset 100 --output json
+```
+
+### `show`
+
+```bash
+platformctl tenant show tenant-a
+```
+
+### `update`
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--display-name` | string | unchanged | New display name |
+| `--labels` | `k=v,...` | unchanged | New set of labels |
+| `--annotations` | `k=v,...` | unchanged | New set of annotations |
 
 **`update` replaces maps, not entries.** `--labels` and `--annotations` each
 replace the tenant's whole map; a flag not given leaves its map, and the display
 name, as they are. An `update` with none of the three flags is refused before
 any call. Quotas are not changed here: use `quotas set`.
 
+```bash
+platformctl tenant update tenant-a --display-name "Tenant A" --labels env=prod
+```
+
+### `suspend`, `resume` and `delete`
+
+| Verb | Flag | Type | Default | Meaning |
+|---|---|---|---|---|
+| `delete` | `--force` | bool | `false` | Accepted; it changes nothing |
+
+**`delete` does not ask for confirmation.** The tenant is deleted at once, with
+or without `--force`.
+
+**Suspension is reversible; deletion is not.** The lifecycle is
+`created → active → suspended ⇄ active → deleting → deleted`, and `deleted` is
+terminal: no transition leaves it, so a deleted tenant is replaced rather than
+restored. `suspend` changes the tenant's state and nothing else.
+
 Re-running `suspend` on a suspended tenant succeeds — same-state transitions are
 allowed so retried calls do not fail.
 
+```bash
+platformctl tenant suspend tenant-a
+platformctl tenant resume tenant-a
+platformctl tenant delete tenant-a
+```
+
+**`show` and `list` print the isolation class.** The table output of `show` has
+an `Isolation Class` line and that of `list` an `ISOLATION CLASS` column:
+`shared-network`, `dedicated-cluster`, or `none` for a tenant that shows no
+class. The JSON and YAML output does not carry it. No tenant is given a class
+yet, so every tenant prints `none` ([api.md](api.md) §2).
+
 ### `invite-owner`
 
-| Verb | Positional | Flags |
-|---|---|---|
-| `invite-owner` | `<tenant-name>` | `--email` (required), `--expires-in <duration>` (`0`, the default, keeps the service's lifetime; a negative value is refused before any call) |
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--email` | string | required | Address of the user to invite |
+| `--expires-in` | duration | `0` | Lifetime of the invitation; `0` keeps the server's lifetime. A negative value, and one above zero but under a second, are refused before any call |
 
 Creates the invitation that makes the invited user the tenant's first owner
-when accepted. The verb resolves the name, then calls `TenantService`
-`CreateInitialAdminInvitation` ([api.md](api.md) §2, §7). The CLI adds no
-permission check: the server's system-tenant rule is the only gate, so a
-caller bound to any other tenant is refused with `PermissionDenied`, and a
-name that does not resolve ends with a non-zero exit before the call.
+when accepted. The verb checks the address, resolves the name, then calls
+`CreateInitialAdminInvitation` ([api.md](api.md) §2, §7). A name that does not
+resolve ends with a non-zero exit before the call.
 
-**The server records who invited.** It takes the inviter from the caller's
-IAM user. A caller with none — the Unix-socket operator, admitted as root or
-the daemon's UID with no identity — is refused with `FailedPrecondition`
-("no user id to record as the inviter"). Call it as a system-tenant IAM user,
-over `grpc`, `rest`, `quic` or `mcp` with that user's credential.
+The CLI adds no permission check. The server requires all of these:
+
+- The caller acts for the system tenant. A caller bound to any other tenant is
+  refused with `PermissionDenied`.
+- The caller is an IAM user, whom the server records as the inviter. A caller
+  with none — the Unix-socket operator, admitted with no identity — is refused
+  with `FailedPrecondition` ("sign in as an IAM user and retry").
+- That user holds `tenant:write`, or the call is refused with
+  `PermissionDenied`.
+- The tenant has no owner yet, or the call is refused with `AlreadyExists`.
+
+Call it as a system-tenant IAM user, over `grpc`, `rest`, `quic` or `mcp` with
+that user's credential.
 
 **The token is printed once.** The table, JSON and YAML forms all carry it;
 hand it to the invited user and do not keep the output. The JSON/YAML form is
@@ -116,11 +204,11 @@ platformctl tenant invite-owner tenant-a --email owner@example.com --expires-in 
 
 ## 3. `platformctl tenant quotas`
 
-| Verb | Positional |
-|---|---|
-| `get` | `<tenant-name>` |
-| `set` | `<tenant-name>` |
-| `check` | `<tenant-name>` |
+| Verb | Positional | Does |
+|---|---|---|
+| `get` | `<tenant-name>` | Shows the limits; no flags of its own |
+| `set` | `<tenant-name>` | Changes the limits whose flags are given, then prints the result |
+| `check` | `<tenant-name>` | Asks whether an allocation would fit |
 
 **`set` flags** — all `int64`, all default `0`:
 
@@ -136,28 +224,31 @@ platformctl tenant invite-owner tenant-a --email owner@example.com --expires-in 
 | `--max-volumes-gb` | Maximum volume storage in GB |
 | `--max-snapshots` | Maximum number of snapshots |
 
-**Updates are partial by design.** Each flag is applied only if
-`cmd.Flags().Changed(...)` reports it was given, so an omitted flag leaves the
-existing limit alone. That matters because **`0` is a real value meaning "no
-capacity"** — without the `Changed` check, omitting a flag would zero the limit.
-The CLI sends only the sections whose flags were given; the server keeps the
-limits of every section left out, and never changes usage.
+**Updates are partial.** Only a flag given on the command line is applied; an
+omitted flag leaves the existing limit alone. **`0` is a real value meaning "no
+capacity"**, so `--max-vms 0` stops new VMs from fitting. The CLI sends only the
+sections whose flags were given; the server keeps the limits of every section
+left out, and never changes usage.
 
 **There is no disk flag.** The disk limit (`MaxDiskGB`) has no field on the
 gRPC wire, so `set` keeps it as it is; `get` does not show it.
 
-**Two unit hazards.** The CLI flag is `--max-memory-gb` while the underlying
-field is `MaxMemoryMB` — **megabytes**. And `--max-bridges`, `--max-ports`,
-`--max-bandwidth-mbps`, `--max-volumes-gb` and `--max-snapshots` have no
-counterpart field in `ComputeQuota`, which carries only VMs, containers, vCPUs,
-memory and disk. Confirm what a value lands in before setting it.
+**Memory is given in GB and stored in MB.** `set` multiplies `--max-memory-gb`
+by 1024. `check --resource memory` takes `--amount` in MB.
 
-**`check`** asks whether the tenant could allocate `--amount` (positive) of
-`--resource` (`vms`, `containers`, `vcpus`, `memory`, `disk`, `bridges`,
-`ports`, `bandwidth`, `volumes`, `snapshots`) without going over its quota.
-Nothing is allocated. Over quota is an answer, not an error: the command
+**`check` flags:**
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--resource` | string | required | `vms`, `containers`, `vcpus`, `memory` (MB), `disk` (GB), `bridges`, `ports`, `bandwidth` (Mbps), `volumes`, `snapshots` |
+| `--amount` | int64 | `0` | Amount to test; must be positive |
+
+`check` asks whether the tenant could allocate the amount without going over its
+quota. Nothing is allocated. Over quota is an answer, not an error: the command
 succeeds with `allowed: false` and a `message` naming the limit. The JSON/YAML
 form is `{tenant_id, tenant_name, resource, amount, allowed, message}`.
+platformd refuses `volumes` with `InvalidArgument`, because it runs without the
+quota enforcer that tracks them ([engineering.md](engineering.md) §9).
 
 ```bash
 platformctl tenant quotas get tenant-a
@@ -167,21 +258,21 @@ platformctl tenant quotas check tenant-a --resource vms --amount 2 -o json
 
 ---
 
-## 4. Inspection and maintenance verbs
+## 4. Usage and sync
 
 | Verb | Positional | Does |
 |---|---|---|
-| `usage` | `<tenant-name>` | Shows what the tenant uses beside each limit, as the server's usage tracker reports it; a limit of 0 reads as unlimited. Storage in use is disk GB against the volume quota in GB. JSON/YAML: `{tenant_id, compute, network, storage}`, each resource `{used, max}` |
-| `sync` | — | Recounts every tenant's usage and releases expired quota reservations; safe to repeat. JSON/YAML: `{success}` |
+| `usage` | `<tenant-name>` | Shows what the tenant uses beside each limit, as the server's usage tracker reports it; a limit of 0 is printed as unlimited. Storage in use is disk GB against the volume quota in GB. JSON/YAML: `{tenant_id, compute, network, storage}`, each resource `{used, max}` |
+| `sync` | — | Asks the server to recount every tenant's usage and release expired quota reservations; safe to repeat. JSON/YAML: `{success}` |
+
+Neither verb has flags of its own. platformd runs without a usage tracker and
+without a quota enforcer, so `usage` reports `0` in use for every resource and
+`sync` succeeds with nothing to do.
 
 ```bash
 platformctl tenant usage tenant-a
 platformctl tenant sync
 ```
-
-The former `vlan` and `bridge` verbs were removed with the per-tenant VLAN
-range and OVS bridge (#708): a tenant has neither. DEK status is API-only from
-the CLI's point of view (§6).
 
 ---
 
@@ -192,27 +283,37 @@ Per-tenant cryptographic barrier lifecycle. The barrier model is in
 barrier has its own verbs, `platformctl barrier`
 ([`docs/barrier/cli.md`](../barrier/cli.md)).
 
-| Verb | Positional | Flags |
-|---|---|---|
-| `init` | `<tenant-name>` | `--threshold`, `--shares` — leave both `0` (deterministic init); the service refuses a non-zero value with `InvalidArgument`, since it cannot split the barrier into shares |
-| `unseal` | `<tenant-name>` | `--key-hex`, `--key-base64` |
-| `seal` | `<tenant-name>` | — |
-| `status` | `<tenant-name>` | — |
+| Verb | Positional | Flag | Type | Default | Meaning |
+|---|---|---|---|---|---|
+| `init` | `<tenant-name>` | `--threshold` | int32 | `0` | Leave at `0`; any other value is refused with `InvalidArgument`, since the service cannot split the barrier into shares |
+| | | `--shares` | int32 | `0` | As `--threshold` |
+| `unseal` | `<tenant-name>` | `--key-hex` | string | | Unseal key in hex, with or without `0x` |
+| | | `--key-base64` | string | | Unseal key in base64; not together with `--key-hex` |
+| `seal` | `<tenant-name>` | — | | | |
+| `status` | `<tenant-name>` | — | | | |
+
+`unseal` needs one of the two keys: the server refuses an empty one.
+
+JSON/YAML: `init` prints `{tenant_id, tenant_name, threshold, shares, success}`,
+and `status` prints `{tenant_id, tenant_name, sealed, initialized, strategy,
+hardware_backed}`.
 
 ```bash
 platformctl tenant barrier init tenant-a
+platformctl tenant barrier unseal tenant-a --key-base64 "$UNSEAL_KEY"
 platformctl tenant barrier status tenant-a
 platformctl tenant barrier seal tenant-a
 ```
 
 **Do not type an unseal key as a command-line argument in an interactive
 shell.** `--key-hex` and `--key-base64` take the key material directly, and a
-shell with history recording will record it. Prefer a mechanism that does not
-land the key in `~/.*_history` or in the process table.
+shell with history recording will record it. A variable keeps the key out of the
+history, but the process table still shows it while the command runs.
 
-**Per-tenant barriers may not be supported** in a given configuration — the
-error is `ErrBarrierNotSupported`, mapped to 501. That is a capability answer,
-not a failure.
+**platformd has no per-tenant barrier configured, so all four verbs fail
+there.** `init` and `unseal` are refused with `InvalidArgument`; `seal` and
+`status` fail with `Internal`
+([api.md](api.md) §8).
 
 ---
 
@@ -222,13 +323,6 @@ not a failure.
 |---|---|
 | Rotate the tenant DEK | REST `POST /api/v1/tenants/{id}/dek/rotate`, gRPC/Unix `RotateTenantDEK`, QUIC `0xEA`, MCP `tenant_rotate_dek` |
 | Tenant DEK status | REST `GET /api/v1/tenants/{id}/dek`, gRPC/Unix `GetTenantDEKStatus`, QUIC `0xEB`, MCP `tenant_get_dek_status` |
-| Get tenant by name over the API | gRPC `GetTenantByName`, REST `/by-name/{name}` |
 
----
-
-## 7. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a
-`CommandDefinition` in the integration parity suite. **No `CommandDefinition`
-type exists in this repository** (grepped 2026-08-18), so the requirement is
-unmet repo-wide. Raised as an owner question in the migration report.
+platformd refuses both calls, because it runs with DEK isolation off
+([api.md](api.md) §4).

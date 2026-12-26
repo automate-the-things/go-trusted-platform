@@ -321,5 +321,5 @@ Typical test execution times:
 
 - [OVS Documentation](http://www.openvswitch.org/support/dist-docs/)
 - [OpenFlow 1.3 Specification](https://www.opennetworking.org/software-defined-standards/specifications/)
-- [Device Provisioning Flow](../../../docs/sdn/DEVICE_PROVISIONING.md)
-- [Policy Engine Design](../../../docs/sdn/POLICY_ENGINE.md)
+- [Device Provisioning Flow](../../../docs/sdn/provisioning.md)
+- [SDN Engineering](../../../docs/sdn/engineering.md)

@@ -732,7 +732,7 @@ func TestFinalCov_Daemon_RESTListenAddr_Enabled(t *testing.T) {
 func TestFinalCov_Daemon_QUICListenAddr_WithMockInterface(t *testing.T) {
 	config := testConfig("/tmp/test-finalcov-quic-addr-mock.sock")
 	config.EnableQUIC = false
-	config.QUICListenAddr = "192.168.1.100:9444"
+	config.QUICListenAddr = "192.0.2.100:9444"
 
 	d, err := New(config)
 	if err != nil {
@@ -755,7 +755,7 @@ func TestFinalCov_Daemon_QUICListenAddr_WithMockInterface(t *testing.T) {
 func TestFinalCov_Daemon_QUICListenAddr_NilServerUsesConfig(t *testing.T) {
 	config := testConfig("/tmp/test-finalcov-quic-addr-nil.sock")
 	config.EnableQUIC = false
-	config.QUICListenAddr = "192.168.1.100:9444"
+	config.QUICListenAddr = "192.0.2.100:9444"
 
 	d, err := New(config)
 	if err != nil {
@@ -767,8 +767,8 @@ func TestFinalCov_Daemon_QUICListenAddr_NilServerUsesConfig(t *testing.T) {
 
 	// QUICListenAddr should fall back to config
 	addr := d.QUICListenAddr()
-	if addr != "192.168.1.100:9444" {
-		t.Errorf("QUICListenAddr() = %s, want 192.168.1.100:9444", addr)
+	if addr != "192.0.2.100:9444" {
+		t.Errorf("QUICListenAddr() = %s, want 192.0.2.100:9444", addr)
 	}
 }
 

@@ -1,0 +1,64 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/piv.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print sdk/go/services/piv.AttestResponse
+print sdk/go/services/piv.GenerateResponse
+print sdk/go/services/piv.ImportResponse
+print sdk/go/services/piv.ListDevicesResponse
+print sdk/go/services/piv.ListSlotsResponse
+print sdk/go/services/piv.ResetResponse
+print sdk/go/services/piv.SignResponse
+print sdk/go/services/piv.SlotInfoResponse
+
+result sdk/go/services/piv.AttestResponse: sdk/go/services/piv.AttestResponse
+result sdk/go/services/piv.GenerateResponse: sdk/go/services/piv.GenerateResponse
+result sdk/go/services/piv.ImportResponse: sdk/go/services/piv.ImportResponse
+result sdk/go/services/piv.ListDevicesResponse: sdk/go/services/piv.ListDevicesResponse
+result sdk/go/services/piv.ListSlotsResponse: sdk/go/services/piv.ListSlotsResponse
+result sdk/go/services/piv.ResetResponse: sdk/go/services/piv.ResetResponse
+result sdk/go/services/piv.SignResponse: sdk/go/services/piv.SignResponse
+result sdk/go/services/piv.SlotInfoResponse: sdk/go/services/piv.SlotInfoResponse
+
+type sdk/go/services/piv.AttestResponse
+  attestation_cert_pem string omitempty
+  attestation_chain_pem string omitempty
+
+type sdk/go/services/piv.Device
+  id string
+  name string omitempty
+  manufacturer string omitempty
+  model string omitempty
+  serial string omitempty
+  firmware_version string omitempty
+
+type sdk/go/services/piv.GenerateResponse
+  public_key_pem string omitempty
+
+type sdk/go/services/piv.ImportResponse
+  imported bool
+
+type sdk/go/services/piv.ListDevicesResponse
+  devices array of sdk/go/services/piv.Device omitempty
+
+type sdk/go/services/piv.ListSlotsResponse
+  slots array of sdk/go/services/piv.Slot omitempty
+
+type sdk/go/services/piv.ResetResponse
+  reset bool
+
+type sdk/go/services/piv.SignResponse
+  signature string(base64) omitempty
+
+type sdk/go/services/piv.Slot
+  id string
+  name string omitempty
+  algorithm string omitempty
+  has_key bool
+  has_certificate bool
+
+type sdk/go/services/piv.SlotInfoResponse
+  slot sdk/go/services/piv.Slot
+  public_key_pem string omitempty
+  certificate_pem string omitempty

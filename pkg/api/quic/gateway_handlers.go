@@ -49,6 +49,17 @@ func listPage[T any](items []T, offset, limit int32) ([]T, int32, error) {
 	return items[start:end], int32(len(items)), nil
 }
 
+// firstEntries returns the first limit entries, at most gatewayMaxLimit, and
+// every entry when limit is zero or less. The IPAM lists use it: their
+// replies carry no total, so a client that set no limit could not tell a
+// shortened list from a whole one.
+func firstEntries[T any](items []T, limit int32) []T {
+	if limit <= 0 {
+		return items
+	}
+	return items[:min(len(items), int(min(limit, gatewayMaxLimit)))]
+}
+
 // Gateway sentinel errors
 var (
 	// ErrGatewayServiceNotAvailable is returned when the gateway service is not
@@ -1149,17 +1160,7 @@ func (h *GatewayHandler) handleListIPAMPools(ctx context.Context, req *quicwire.
 		return h.gatewayErrorResponse(err)
 	}
 
-	// Apply limit
-	limit := listReq.Limit
-	if limit <= 0 {
-		limit = gatewayDefaultLimit
-	} else if limit > gatewayMaxLimit {
-		limit = gatewayMaxLimit
-	}
-
-	if int32(len(pools)) > limit {
-		pools = pools[:limit]
-	}
+	pools = firstEntries(pools, listReq.Limit)
 
 	resp := &GatewayListIPAMPoolsResponse{
 		Pools:     pools,
@@ -1394,17 +1395,7 @@ func (h *GatewayHandler) handleListAllocations(ctx context.Context, req *quicwir
 		return h.gatewayErrorResponse(err)
 	}
 
-	// Apply limit
-	limit := listReq.Limit
-	if limit <= 0 {
-		limit = gatewayDefaultLimit
-	} else if limit > gatewayMaxLimit {
-		limit = gatewayMaxLimit
-	}
-
-	if int32(len(allocations)) > limit {
-		allocations = allocations[:limit]
-	}
+	allocations = firstEntries(allocations, listReq.Limit)
 
 	resp := &GatewayListAllocationsResponse{
 		Allocations: allocations,

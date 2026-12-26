@@ -57,8 +57,8 @@ sequenceDiagram
         activate DNS
         DNS-->>PD: DNS service running
 
-        Note over DNS: [FIX] Zones created with EMPTY tenant IDs initially.<br/>Tenant claims happen lazily in ensureZoneTenantID() (step g).
-        DNS->>DNS: Create zones: example.com. / example.internal.<br/>(tenant IDs = "" at this point)
+        Note over DNS: A zone with no tenant ID takes the DNS service's tenant ID<br/>the first time it is written: ensureZoneTenantID().
+        DNS->>DNS: Create zones: example.com. / example.internal.
         DNS->>DNS: DNSSEC sign zones (KSK + ZSK generated)
         DNS-->>PD: Zones ready, DNSSEC active
 
@@ -81,7 +81,7 @@ sequenceDiagram
 
             PD->>PD: publishDANETLSA()
 
-            Note over PD: [FIX] ServiceRegistry() lazy-inits the DNS service reference<br/>on App. Was previously nil when publishDANETLSA ran.
+            Note over PD: With no DNS service on App yet, publishDANETLSA() calls<br/>ServiceRegistry(), which creates it. Still none: publication is skipped.
             PD->>DNS: ServiceRegistry() — lazy-init DNS service ref on App
             DNS-->>PD: DNS service ref resolved
 
@@ -91,8 +91,8 @@ sequenceDiagram
             DP->>DP: Compute DANE-TA (Usage=2)<br/>SPKI SHA-256 from CA cert
             DP->>DP: Compute DANE-EE (Usage=3)<br/>SPKI SHA-256 from leaf cert (if enabled)
 
-            Note over DP,DNS: [FIX] ensureZoneTenantID() claims the zone for "platform"<br/>tenant on first TLSA write — resolves the empty tenant ID.
-            DP->>DNS: AddTLSARecord()<br/>→ get zone from DAO<br/>→ ensureZoneTenantID() claims zone for "platform" tenant<br/>→ insert TLSA record
+            Note over DP,DNS: The record port is the DANE default port of the DNS<br/>configuration, or 443 when that is unset.
+            DP->>DNS: AddTLSARecord()<br/>→ get zone from DAO<br/>→ ensureZoneTenantID() sets an empty tenant ID<br/>→ insert TLSA record
             DNS-->>DP: Record added
 
             DP->>DNS: SaveAndSign()<br/>DNSSEC re-signs zone with new TLSA records
@@ -121,17 +121,17 @@ sequenceDiagram
         TT->>TT: fetchCSCABundle()
         TT->>TT: Resolve DNS server from config<br/>dns.resolver.servers[0] = 192.0.2.2:8053
 
-        Note over TT: [FIX] Server hostname resolved from server config<br/>(domain = server.example.com), NOT the IP address.<br/>Prevents bogus TLSA lookup on _8443._tcp.192.0.2.2.
+        Note over TT: The server hostname comes from the server config<br/>(domain = server.example.com), NOT from the IP address:<br/>TLSA records are published under the hostname.
         TT->>TT: Resolve server hostname from server config<br/>domain = server.example.com
 
-        TT->>TS: Create bootstrap.Client (strategy = DANE)
+        TT->>TS: trust.NewResolver() (bootstrap scope, strategy = dane)
         activate TS
 
-        TT->>TS: bootstrap.Client.FetchCABundle()
+        TT->>TS: Resolver.CABundlePEM(ClassBootstrap)
 
         TS->>TS: Create truststrap DANEBootstrapper:<br/>  ServerURL  = https://192.0.2.2:8443<br/>  Hostname   = server.example.com<br/>  DNSServer  = 192.0.2.2:8053
 
-        Note over TS: [FIX] dane.Resolver is auto-created from the DNSServer field.<br/>Was previously nil, causing a nil-pointer panic at TLSA lookup.
+        Note over TS: dane.Resolver is created from the DNSServer field.
         TS->>TS: Create dane.Resolver from DNSServer (192.0.2.2:8053)
 
         TS->>DNS: TLSA query: _8443._tcp.server.example.com. TLSA<br/>@ 192.0.2.2:8053
