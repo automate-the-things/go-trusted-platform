@@ -16,6 +16,7 @@ package webservice
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"testing"
 )
 
@@ -105,5 +106,54 @@ func TestRequestOptionalClientCert_NoTicketsWithoutClientCAs(t *testing.T) {
 func TestRequestOptionalClientCert_NilConfig(t *testing.T) {
 	if got := requestOptionalClientCert(nil); got != nil {
 		t.Fatalf("got = %v, want nil", got)
+	}
+}
+
+// TestRequestOptionalClientCert_CoversAPerClientConfiguration: a configuration
+// selected per client replaces the listener's for the handshake, so one that
+// checks client certificates issues no session ticket either, and the
+// selector's own configuration is not modified.
+func TestRequestOptionalClientCert_CoversAPerClientConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		auth        tls.ClientAuthType
+		wantTickets bool
+	}{
+		{tls.NoClientCert, true},
+		{tls.VerifyClientCertIfGiven, false},
+		{tls.RequireAndVerifyClientCert, false},
+	} {
+		t.Run(tc.auth.String(), func(t *testing.T) {
+			own := &tls.Config{ClientAuth: tc.auth}
+			cfg := requestOptionalClientCert(&tls.Config{
+				GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return own, nil },
+			})
+			got, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.SessionTicketsDisabled == tc.wantTickets {
+				t.Errorf("SessionTicketsDisabled = %v with ClientAuth %v", got.SessionTicketsDisabled, tc.auth)
+			}
+			if own.SessionTicketsDisabled {
+				t.Error("the selector's own configuration was modified")
+			}
+		})
+	}
+}
+
+// TestRequestOptionalClientCert_PerClientRefusalAndFallback: the selector's
+// error is returned, and a nil configuration still means the listener's own.
+func TestRequestOptionalClientCert_PerClientRefusalAndFallback(t *testing.T) {
+	refusal := errors.New("no configuration for this client")
+	for name, want := range map[string]error{"refusal": refusal, "fallback": nil} {
+		t.Run(name, func(t *testing.T) {
+			cfg := requestOptionalClientCert(&tls.Config{
+				GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, want },
+			})
+			got, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{})
+			if got != nil || !errors.Is(err, want) {
+				t.Fatalf("got (%v, %v), want (nil, %v)", got, err, want)
+			}
+		})
 	}
 }

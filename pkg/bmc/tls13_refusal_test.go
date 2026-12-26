@@ -261,3 +261,76 @@ func TestDetectProtocol_TLS12ControllerIsRedfish(t *testing.T) {
 		t.Errorf("%d requests reached the TLS 1.2 controller, want none", n)
 	}
 }
+
+// TestIPMIVirtualMediaStatus_TLS12ControllerRefused: the media state of a
+// controller that refuses TLS 1.3 is unknown, so the status is the refusal
+// and never "not mounted".
+func TestIPMIVirtualMediaStatus_TLS12ControllerRefused(t *testing.T) {
+	c := newTLS12OnlyController(t)
+	redfish, err := NewRedfishClient(c.redfishConfig(t), discardLogger())
+	if err == nil {
+		err = redfish.Connect(context.Background())
+	}
+	requireTLS13Refused(t, c, err)
+
+	client := &ipmiClient{logger: discardLogger(), redfishClient: &refusingMediaClient{err: err}}
+	info, err := client.VirtualMediaStatus(context.Background())
+	if info != nil {
+		t.Errorf("status = %+v, want none", info)
+	}
+	requireTLS13Refused(t, c, err)
+	var media ErrVirtualMedia
+	if !errors.As(err, &media) || media.Operation != "status" {
+		t.Errorf("error %v is not ErrVirtualMedia for the status operation", err)
+	}
+}
+
+// refusingMediaClient fails the virtual media status with err.
+type refusingMediaClient struct {
+	Client
+	err error
+}
+
+func (c *refusingMediaClient) VirtualMediaStatus(context.Context) (*VirtualMediaInfo, error) {
+	return nil, c.err
+}
+
+// TestDialTLS13_SilentPeerTimesOut: a peer that accepts the connection and
+// never answers the handshake fails the dial, with no deadline from the caller.
+func TestDialTLS13_SilentPeerTimesOut(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lis.Close() })
+
+	done := make(chan error, 1)
+	go func() {
+		conn, err := dialTLS13(nil, 50*time.Millisecond)(context.Background(), "tcp", lis.Addr().String())
+		if conn != nil {
+			_ = conn.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the handshake has no timeout")
+	}
+}
+
+// TestNewTLS13Transport_KeepsTheDefaultTimeouts: the custom dial replaces the
+// one of http.DefaultTransport, so the transport sets that one's bounds itself.
+func TestNewTLS13Transport_KeepsTheDefaultTimeouts(t *testing.T) {
+	want := http.DefaultTransport.(*http.Transport).TLSHandshakeTimeout
+	got := NewTLS13Transport(nil)
+	if got.TLSHandshakeTimeout != want || tlsHandshakeTimeout != want {
+		t.Errorf("handshake timeout = %v (dial %v), want %v", got.TLSHandshakeTimeout, tlsHandshakeTimeout, want)
+	}
+	if got.DialContext == nil {
+		t.Error("plain and proxy connections have no dial timeout")
+	}
+}
