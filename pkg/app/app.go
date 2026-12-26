@@ -3897,7 +3897,7 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	// storage via Load() to match the "lazy" (load existing) contract of
 	// this function.
 	params := app.caParams(storeFactory)
-	revocations, err := app.caRevocationStore()
+	revocations, err := app.migratedCARevocationStore(ctx, storeFactory)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
@@ -3998,7 +3998,7 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	storeFactory := NewCAStoreFactory(app, app.PlatformDir, app.Storage, soPIN, userPIN)
 
 	params := app.caParams(storeFactory)
-	revocations, err := app.caRevocationStore()
+	revocations, err := app.migratedCARevocationStore(ctx, storeFactory)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
