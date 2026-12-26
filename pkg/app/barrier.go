@@ -41,10 +41,11 @@ func (app *App) initBarrier(ctx context.Context) error {
 	}
 	app.barrier = mgr
 
-	// Sync status with QuicBaaS. This is non-fatal because the barrier
-	// may not have been initialized yet (first-boot scenario).
+	// Read the barrier's state from QuicBaaS. A failed read is non-fatal and
+	// says nothing about the barrier: its state stays unknown until a later
+	// read succeeds, and the pre-unseal gate keeps reading it.
 	if err := mgr.SyncStatus(ctx); err != nil {
-		app.Logger.Warn("barrier: failed to sync status, barrier may need initialization",
+		app.Logger.Warn("barrier: state cannot be read and is unknown until a read succeeds",
 			slog.String("error", err.Error()))
 		return nil
 	}
