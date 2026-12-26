@@ -19,8 +19,8 @@ type tenantRecord interface {
 // records whose tenant is tenantID, unsorted; a store failure is an
 // *ErrStoreUnavailable.
 //
-// It pages the whole entity type and filters in memory today; the tenant
-// index (docs/plans/2421.md slice 3) replaces the scan here, behind the same
+// It reads the whole entity type in one scan and filters in memory today; the
+// tenant index (docs/plans/2421.md slice 3) replaces the scan here, behind the same
 // signature.
 func listTenant[E tenantRecord](ctx context.Context, dao *quicbaas.GenericDAO[E], tenantID string) ([]E, error) {
 	if err := validateID("tenant_id", tenantID); err != nil {

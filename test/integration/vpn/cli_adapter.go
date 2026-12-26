@@ -116,10 +116,22 @@ func (c *CLIAdapter) EnrolPeer(ctx context.Context, tenantID, deviceID string, z
 	return peer, nil
 }
 
-// ListPeers runs "platformctl vpn peer list".
+// tenantFlag is the --tenant flag for tenantID, or no flag at all when it is
+// empty, so an empty tenant is the omission an operator types and not
+// --tenant "".
+func tenantFlag(tenantID string) []string {
+	if tenantID == "" {
+		return nil
+	}
+	return []string{"--tenant", tenantID}
+}
+
+// ListPeers runs "platformctl vpn peer list", without --tenant when tenantID is
+// empty.
 func (c *CLIAdapter) ListPeers(ctx context.Context, tenantID string) ([]*platformv1.VPNPeer, error) {
 	var peers []*platformv1.VPNPeer
-	if err := c.runInto(ctx, &peers, "vpn", "peer", "list", "--tenant", tenantID); err != nil {
+	args := append([]string{"vpn", "peer", "list"}, tenantFlag(tenantID)...)
+	if err := c.runInto(ctx, &peers, args...); err != nil {
 		return nil, err
 	}
 	return peers, nil
@@ -173,10 +185,12 @@ func (c *CLIAdapter) DeletePosturePolicy(ctx context.Context, tenantID, name str
 	return err
 }
 
-// ListPosturePolicies runs "platformctl vpn posture-policy list".
+// ListPosturePolicies runs "platformctl vpn posture-policy list", without
+// --tenant when tenantID is empty.
 func (c *CLIAdapter) ListPosturePolicies(ctx context.Context, tenantID string) ([]*platformv1.VPNPosturePolicy, error) {
 	var policies []*platformv1.VPNPosturePolicy
-	if err := c.runInto(ctx, &policies, "vpn", "posture-policy", "list", "--tenant", tenantID); err != nil {
+	args := append([]string{"vpn", "posture-policy", "list"}, tenantFlag(tenantID)...)
+	if err := c.runInto(ctx, &policies, args...); err != nil {
 		return nil, err
 	}
 	return policies, nil

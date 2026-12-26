@@ -34,7 +34,6 @@ import (
 	vpncore "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
@@ -46,8 +45,6 @@ const (
 	maxPolicyNameLength = 64
 	// maxModuleBytes bounds a posture policy module.
 	maxModuleBytes = 64 << 10
-	// listPageSize is the page size the store is read with.
-	listPageSize = 1000
 )
 
 // GatewayStatus is one gateway's last reported VPN session state.
@@ -472,19 +469,21 @@ func getRecord[E entities.KeyValueEntity](ctx context.Context, dao *quicbaas.Gen
 	return stored, nil
 }
 
-// listAll reads every record keep accepts.
+// listAll reads every record keep accepts, all from one scan of the type. It
+// never joins pages: GenericDAO.Page scans the type afresh on each call, so
+// pages of two scans that differ in order, or with a write in between, repeat
+// some records and miss others. One scan is also all it takes however fast
+// the type grows.
 func listAll[E entities.KeyValueEntity](ctx context.Context, dao *quicbaas.GenericDAO[E], keep func(E) bool) ([]E, error) {
-	var out []E
-	err := dao.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: listPageSize}, func(page datastore.PageResult[E]) error {
-		for _, e := range page.Entities {
-			if keep(e) {
-				out = append(out, e)
-			}
-		}
-		return nil
-	})
+	all, err := dao.All(ctx)
 	if err != nil {
 		return nil, &ErrStoreUnavailable{Op: "list", Cause: err}
+	}
+	var out []E
+	for _, e := range all {
+		if keep(e) {
+			out = append(out, e)
+		}
 	}
 	return out, nil
 }

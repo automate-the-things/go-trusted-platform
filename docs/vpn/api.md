@@ -55,7 +55,7 @@ own; another tenant, or a caller with no tenant, is refused with
 `PermissionDenied`. The local operator on the Unix socket is bound to no
 tenant and must name one. No transport lists every tenant: on the two REST
 list routes an absent `tenant_id` means the caller's own tenant, and on the
-other transports the list RPCs need it.
+other transports the list RPCs refuse it with `InvalidArgument`.
 
 `GetStatus` with an empty `gateway_id` returns every gateway that reports
 telemetry.
