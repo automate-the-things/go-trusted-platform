@@ -1444,6 +1444,9 @@ type GatewayConfig struct {
 	// PXE is the PXE boot server configuration.
 	PXE *PXEServiceConfig `yaml:"pxe,omitempty" json:"pxe,omitempty" mapstructure:"pxe"`
 
+	// Inspection is the traffic inspection service configuration.
+	Inspection *InspectionServiceConfig `yaml:"inspection,omitempty" json:"inspection,omitempty" mapstructure:"inspection"`
+
 	// LoadBalancer is the load balancer configuration.
 	LoadBalancer *LoadBalancerConfig `yaml:"load-balancer,omitempty" json:"load_balancer,omitempty" mapstructure:"load-balancer"`
 
@@ -1692,6 +1695,7 @@ func (c *GatewayConfig) EnabledServices() []string {
 	add(c.Edge != nil && c.Edge.Enabled, ServiceEdge)
 	add(c.DHCP != nil && c.DHCP.Enabled, ServiceDHCP)
 	add(c.PXE != nil && c.PXE.Enabled, ServicePXE)
+	add(c.Inspection != nil && c.Inspection.Enabled, ServiceInspection)
 	add(c.ManagementVPN != nil && c.ManagementVPN.Enabled, ServiceManagementVPN)
 	// The WireGuard plane runs in its own `wireguard` process (ruling 942),
 	// enabled with the management VPN whenever its data-planes offer
