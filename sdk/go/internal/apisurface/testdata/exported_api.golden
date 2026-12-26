@@ -1172,6 +1172,7 @@ sdk/go/services/ca.RenewCertificateParams.Serial field string
 sdk/go/services/ca.RenewCertificateParams.ValidDays field int32
 sdk/go/services/ca.RenewCertificateResult type struct
 sdk/go/services/ca.RenewCertificateResult.NewCertificate field *Certificate
+sdk/go/services/ca.RenewCertificateResult.Status field *Status
 sdk/go/services/ca.RevocationReason type string
 sdk/go/services/ca.RevocationReasonAffiliationChanged const RevocationReason = "AFFILIATION_CHANGED"
 sdk/go/services/ca.RevocationReasonCACompromise const RevocationReason = "CA_COMPROMISE"
@@ -1205,6 +1206,9 @@ sdk/go/services/ca.RevokedCertEntryFromProto func(*platformv1.RevokedCertEntry) 
 sdk/go/services/ca.SignCSRParams type struct
 sdk/go/services/ca.SignCSRParams.CSRPEM field string
 sdk/go/services/ca.SignCSRParams.ValidDays field int32
+sdk/go/services/ca.Status type struct
+sdk/go/services/ca.Status.Message field string
+sdk/go/services/ca.Status.Success field bool
 sdk/go/services/ca.StringToCertificateStatus var = map[string]CertificateStatus{...}
 sdk/go/services/ca.StringToKeyAlgorithm var = map[string]KeyAlgorithm{...}
 sdk/go/services/ca.StringToRevocationReason var = map[string]RevocationReason{...}
@@ -6752,12 +6756,14 @@ sdk/go/services/vtpm.StartResponse type struct
 sdk/go/services/vtpm.StartResponse.BundleID field string
 sdk/go/services/vtpm.StartResponse.Running field bool
 sdk/go/services/vtpm.StartResponse.SocketPath field string
+sdk/go/services/vtpm.StartResponse.Status field *Status
 sdk/go/services/vtpm.Status type struct
 sdk/go/services/vtpm.Status.Message field string
 sdk/go/services/vtpm.Status.Success field bool
 sdk/go/services/vtpm.StatusFromProto func(*platformv1.Status) *Status
 sdk/go/services/vtpm.StopResponse type struct
 sdk/go/services/vtpm.StopResponse.BundleID field string
+sdk/go/services/vtpm.StopResponse.Status field *Status
 sdk/go/services/vtpm.StopResponse.Stopped field bool
 sdk/go/services/vtpm.StringToBundleMode var = map[string]BundleMode{...}
 sdk/go/services/vtpm.StringToEKAlgorithm var = map[string]EKAlgorithm{...}
@@ -7569,18 +7575,22 @@ sdk/go/wire/quicwire.GatewayListAdmittedVTEPsResponse.Timestamp field int64
 sdk/go/wire/quicwire.GatewayListAdmittedVTEPsResponse.VTEPs field []*GatewayAdmittedVTEPInfo
 sdk/go/wire/quicwire.GatewayListAllocationsRequest type struct
 sdk/go/wire/quicwire.GatewayListAllocationsRequest.Limit field int32
+sdk/go/wire/quicwire.GatewayListAllocationsRequest.Offset field int32
 sdk/go/wire/quicwire.GatewayListAllocationsRequest.PoolID field string
 sdk/go/wire/quicwire.GatewayListAllocationsResponse type struct
 sdk/go/wire/quicwire.GatewayListAllocationsResponse.Allocations field []*IPAllocationInfo
 sdk/go/wire/quicwire.GatewayListAllocationsResponse.Count field int32
 sdk/go/wire/quicwire.GatewayListAllocationsResponse.Timestamp field int64
+sdk/go/wire/quicwire.GatewayListAllocationsResponse.Total field int32
 sdk/go/wire/quicwire.GatewayListIPAMPoolsRequest type struct
 sdk/go/wire/quicwire.GatewayListIPAMPoolsRequest.Limit field int32
+sdk/go/wire/quicwire.GatewayListIPAMPoolsRequest.Offset field int32
 sdk/go/wire/quicwire.GatewayListIPAMPoolsRequest.Zone field string
 sdk/go/wire/quicwire.GatewayListIPAMPoolsResponse type struct
 sdk/go/wire/quicwire.GatewayListIPAMPoolsResponse.Count field int32
 sdk/go/wire/quicwire.GatewayListIPAMPoolsResponse.Pools field []*IPAMPoolInfo
 sdk/go/wire/quicwire.GatewayListIPAMPoolsResponse.Timestamp field int64
+sdk/go/wire/quicwire.GatewayListIPAMPoolsResponse.Total field int32
 sdk/go/wire/quicwire.GatewayListPrefixesRequest type struct
 sdk/go/wire/quicwire.GatewayListPrefixesRequest.Limit field int32
 sdk/go/wire/quicwire.GatewayListPrefixesRequest.Offset field int32

@@ -224,7 +224,7 @@ permissions and symlink refusal are in
 |-----------|--------|
 | Socket mode | `Config.QEMUMode` true opens a control socket (`--ctrl`) for QEMU; false opens a command socket (`--server`) for a TPM client such as go-tpm |
 | Defaults | `SocketPath` is `{StateDir}/swtpm.sock`, `PCRBanks` is `sha256`, `LogLevel` is 20; a nil logger means the default logger |
-| `Initialize(ctx)` | Runs `swtpm_setup` in a private directory (mode 0700) beside the state directory. `IsInitialized()` looks for `tpm2-00.permall` |
+| `Initialize(ctx)` | Runs `swtpm_setup` in a private directory (mode 0700) beside the state directory. A failure's error carries what `swtpm_setup` and `swtpm` logged, from a log file in the system temporary directory that is removed afterwards. `IsInitialized()` looks for `tpm2-00.permall` |
 | `Start(ctx)` | Runs swtpm in the foreground, in its own process group. The process outlives the start context: end it with `Stop` |
 | `WaitForSocket(timeout)` | Waits until the socket file exists while the process is alive, then sets it to mode 0600. It does not connect, because swtpm serves one client |
 | `SendStartup()` | Sends `TPM2_Startup`; a TPM that is already initialized is not an error. It needs a command socket |
