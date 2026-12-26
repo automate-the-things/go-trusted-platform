@@ -865,11 +865,13 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBArpSha, mac, nil)
 
 		case "nd_target":
-			addr, mask, err := parseIPv6Match(value)
-			if err != nil || mask != nil {
+			// An exact address: a /128 is a mask too, and a zone has no
+			// place in the field.
+			addr, err := netip.ParseAddr(value)
+			if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
 				return &MessageError{Msg: fmt.Sprintf("invalid nd_target: %s", value)}
 			}
-			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBIPv6NdTarget, addr, nil)
+			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBIPv6NdTarget, addr.AsSlice(), nil)
 
 		case "ipv6_src", "ipv6_dst":
 			addr, mask, err := parseIPv6Match(value)
