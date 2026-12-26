@@ -229,18 +229,17 @@ func TestCoverage964_RunCreateRejectsBadInput(t *testing.T) {
 
 func TestCoverage964_ResolveWebUIPath(t *testing.T) {
 	logger := createTestLogger(false)
-	ctx := context.Background()
 
 	t.Run("explicit path that exists", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "ui.tar.gz")
 		require.NoError(t, os.WriteFile(path, []byte("ui"), 0o600))
-		got, err := resolveWebUIPath(ctx, logger, path)
+		got, err := resolveWebUIPath(logger, path)
 		require.NoError(t, err)
 		assert.Equal(t, path, got)
 	})
 
 	t.Run("explicit path that is missing", func(t *testing.T) {
-		_, err := resolveWebUIPath(ctx, logger, filepath.Join(t.TempDir(), "absent"))
+		_, err := resolveWebUIPath(logger, filepath.Join(t.TempDir(), "absent"))
 		var msgErr *MessageError
 		require.ErrorAs(t, err, &msgErr)
 		assert.Contains(t, msgErr.Msg, "specified WebUI path not found")
@@ -250,7 +249,7 @@ func TestCoverage964_ResolveWebUIPath(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "public_html.tar.gz"), []byte("ui"), 0o600))
 		t.Chdir(dir)
-		got, err := resolveWebUIPath(ctx, logger, "")
+		got, err := resolveWebUIPath(logger, "")
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(dir, "public_html.tar.gz"), got)
 	})
@@ -260,7 +259,7 @@ func TestCoverage964_ResolveWebUIPath(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "public_html"), 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "public_html", "index.html"), []byte("ui"), 0o600))
 		t.Chdir(dir)
-		got, err := resolveWebUIPath(ctx, logger, "")
+		got, err := resolveWebUIPath(logger, "")
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(dir, "public_html"), got)
 	})
