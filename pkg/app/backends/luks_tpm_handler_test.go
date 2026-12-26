@@ -33,6 +33,20 @@ func TestNewLUKSTPMHandler_NilTPM(t *testing.T) {
 	}
 }
 
+// An interface holding a nil pointer is no TPM: the constructor refuses it
+// and the backend option leaves the handler unset.
+func TestNewLUKSTPMHandler_TypedNilTPM(t *testing.T) {
+	var tpm *noTPM
+	if _, err := NewLUKSTPMHandler(tpm, xkmsLUKSConfig()); !errors.Is(err, ErrLUKSTPMNoTransport) {
+		t.Fatalf("expected ErrLUKSTPMNoTransport, got %v", err)
+	}
+	b := &LUKSBackend{}
+	WithPlatformLUKSTPMHandler(tpm)(b)
+	if b.tpm != nil {
+		t.Fatal("a typed-nil TPM wired a handler")
+	}
+}
+
 func TestNewLUKSTPMHandler_SatisfiesLUKSTPMHandler(t *testing.T) {
 	h, err := NewLUKSTPMHandler(noTPM{}, xkmsLUKSConfig())
 	if err != nil {
