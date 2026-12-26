@@ -83,10 +83,12 @@ func (e ErrInvalidCookie) Error() string {
 
 // Compile returns the flows that enforce p at its port: an admitted packet
 // ends in t, the port's connections are tracked in conntrack zone zone, and
-// every flow carries cookie. A rule that cannot be expressed exactly is an
+// every flow carries cookie, written in the hexadecimal form that the switch
+// client reads. A rule that cannot be expressed exactly is an
 // error, never a wider or a missing flow.
 func Compile(p PortPolicy, t zoneflows.Terminal, zone uint16, cookie string) ([]zoneflows.FlowRule, error) {
-	if owner, err := strconv.ParseUint(cookie, 0, 64); err != nil || owner&cookieOwnerMask != CookieOwner {
+	owned, err := strconv.ParseUint(cookie, 0, 64)
+	if err != nil || owned&cookieOwnerMask != CookieOwner {
 		return nil, ErrInvalidCookie{Cookie: cookie}
 	}
 	if zone == 0 {
@@ -102,7 +104,7 @@ func Compile(p PortPolicy, t zoneflows.Terminal, zone uint16, cookie string) ([]
 		to:       "dl_dst=" + p.Port.mac(),
 		terminal: t.String(),
 		zone:     zone,
-		cookie:   cookie,
+		cookie:   fmt.Sprintf("0x%x", owned),
 	}
 	c.deny()
 	allows, err := c.allows(p.Rules)
