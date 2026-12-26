@@ -10,11 +10,17 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
+// The device entity types, for the external tests of this package.
+const (
+	EntityTypeDevice         = entityTypeDevice
+	EntityTypeDeviceTemplate = entityTypeDeviceTemplate
+)
+
 // NewDeviceIndexTestFactory returns, for the external tests of this package,
 // a factory on a started raw MockStorage and an index-serving qrdb store, its
-// device DAO switch set to indexes, and a count of the device records in
-// each store.
-func NewDeviceIndexTestFactory(t *testing.T, indexes bool) (f *Factory, rawDevices, qrdbDevices func() int) {
+// device DAO switch set to indexes, and a count of one entity type's records
+// in each store.
+func NewDeviceIndexTestFactory(t *testing.T, indexes bool) (f *Factory, rawCount, qrdbCount func(entityType string) int) {
 	t.Helper()
 	ctx := context.Background()
 	raw := NewMockStorage()
@@ -23,10 +29,10 @@ func NewDeviceIndexTestFactory(t *testing.T, indexes bool) (f *Factory, rawDevic
 	}
 	store := newIndexServingStore()
 	f = &Factory{storage: raw, kvStore: store, logger: logging.DefaultLogger(), client: &Client{}, deviceIndexes: indexes}
-	rawDevices = func() int { return raw.Count(entityTypeDevice) }
-	qrdbDevices = func() int {
+	rawCount = raw.Count
+	qrdbCount = func(entityType string) int {
 		n := 0
-		prefix := entityTypeDevice + "/"
+		prefix := entityType + "/"
 		if err := store.Scan(ctx, prefix, func(key string, _ []byte) error {
 			if strings.HasPrefix(key, prefix) {
 				n++
@@ -37,5 +43,5 @@ func NewDeviceIndexTestFactory(t *testing.T, indexes bool) (f *Factory, rawDevic
 		}
 		return n
 	}
-	return f, rawDevices, qrdbDevices
+	return f, rawCount, qrdbCount
 }
