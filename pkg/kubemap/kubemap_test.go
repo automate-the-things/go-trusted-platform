@@ -247,6 +247,8 @@ func TestWalk_UnknownKindIsNotNative(t *testing.T) {
 		"apiVersion: v1\nkind: Frobnicator\n":                            FullKubernetes,
 		"apiVersion: cert-manager.io/v1\nkind: Certificate\n":            APIFront,
 		"apiVersion: cluster.x-k8s.io/v1beta1\nkind: Cluster\n":          APIFront,
+		"apiVersion: snapshot.storage.k8s.io/v1\nkind: VolumeSnapshot":   APIFront,
+		"apiVersion: gateway.networking.k8s.io/v1\nkind: TLSRoute\n":     APIFront,
 		"apiVersion: extensions/v1beta1\nkind: Deployment\n":             Unsupported,
 		"apiVersion: apps/v1beta2\nkind: Deployment\n":                   Unsupported,
 		"apiVersion: autoscaling/v2beta2\nkind: HorizontalPodAutoscaler": Unsupported,
