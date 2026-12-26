@@ -539,7 +539,9 @@ func (ai *alpineInstaller) ConfigureSystem(ctx context.Context, rootPath string,
 	if diskInfo.MappedDevice != "" {
 		ai.logger.Debug("[ALPINE] Creating /etc/crypttab")
 
-		crypttabLine := fmt.Sprintf("cryptroot %s none luks\n", diskInfo.RootPartition)
+		// The name the disk setup opened the volume with, which fstab and the
+		// kernel command line use too (disk.encryption.mapped_name).
+		crypttabLine := fmt.Sprintf("%s %s none luks\n", filepath.Base(diskInfo.MappedDevice), diskInfo.RootPartition)
 		crypttabPath := filepath.Join(rootPath, "etc", "crypttab")
 		if err := os.WriteFile(crypttabPath, []byte(crypttabLine), 0644); err != nil {
 			return ErrOSInstall("failed to write crypttab", err)

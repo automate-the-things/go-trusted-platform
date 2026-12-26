@@ -771,7 +771,7 @@ func (dm *diskManager) CreateLVMLogicalVolume(ctx context.Context, vgName, lvNam
 	}
 
 	// LV device path
-	lvDevice := fmt.Sprintf("/dev/mapper/%s-%s", vgName, lvName)
+	lvDevice := "/dev/mapper/" + lvmMappingName(vgName, lvName)
 
 	// DEBUG: Check if LVM signature still exists after lvcreate
 	cryptrootPath := "/dev/mapper/cryptroot"

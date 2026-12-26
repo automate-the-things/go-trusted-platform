@@ -591,6 +591,17 @@ func TestAlpineInstaller_CrypttabGeneration(t *testing.T) {
 			},
 		},
 		{
+			name: "with a configured mapping name",
+			diskInfo: &DiskInfo{
+				RootPartition: "/dev/sda2",
+				MappedDevice:  "/dev/mapper/imageroot",
+			},
+			shouldExist: true,
+			verifyContent: func(t *testing.T, content string) {
+				assert.Equal(t, "imageroot /dev/sda2 none luks\n", content)
+			},
+		},
+		{
 			name: "without encryption",
 			diskInfo: &DiskInfo{
 				RootPartition: "/dev/sda2",

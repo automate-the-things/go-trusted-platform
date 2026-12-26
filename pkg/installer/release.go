@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/anatol/devmapper.go"
@@ -102,22 +103,25 @@ func (i *installer) afterFailedInstall(info *DiskInfo, installErr error) bool {
 func (i *installer) releaseDisk(ctx context.Context, info *DiskInfo, ops diskRelease) error {
 	var failures []error
 
-	for _, mount := range chrootMounts {
-		if err := ops.unmount(mount, unix.MNT_DETACH); err == nil {
-			i.logger.Info("[INSTALLER] Unmounted chroot mount", "path", mount)
+	// Before the root mount succeeded, /mnt is not this install's to unmount.
+	if !info.rootNotMounted {
+		for _, mount := range chrootMounts {
+			if err := ops.unmount(mount, unix.MNT_DETACH); err == nil {
+				i.logger.Info("[INSTALLER] Unmounted chroot mount", "path", mount)
+			}
 		}
-	}
-	unix.Sync()
+		unix.Sync()
 
-	for _, mountPoint := range []string{espMountPoint, "/mnt"} {
-		if err := i.unmountOrFail(mountPoint, ops.unmount); err != nil {
-			failures = append(failures, err)
+		for _, mountPoint := range []string{espMountPoint, "/mnt"} {
+			if err := i.unmountOrFail(mountPoint, ops.unmount); err != nil {
+				failures = append(failures, err)
+			}
 		}
+		unix.Sync()
 	}
-	unix.Sync()
 
 	if info.LVMDevice != "" {
-		name := info.LVMVolumeGroup + "-" + info.LVMLogicalVolume
+		name := lvmMappingName(info.LVMVolumeGroup, info.LVMLogicalVolume)
 		i.logger.Info("[INSTALLER] Removing device-mapper device", "name", name)
 		if err := ops.removeDM(name); err != nil {
 			failures = append(failures, ErrDiskRelease("removing the logical volume mapping "+name, err))
@@ -189,7 +193,34 @@ func (i *installer) closeInstalledLUKS(ctx context.Context, name string, ops dis
 	return nil
 }
 
+// deactivateInstalledLVM removes the device-mapper node of the root logical
+// volume at the end of a successful install, so that the LUKS mapping below it
+// can close. A failure is logged and not returned: closeInstalledLUKS reports
+// the mapping that stays busy.
+func (i *installer) deactivateInstalledLVM(ctx context.Context, info *DiskInfo, ops diskRelease) {
+	name := lvmMappingName(info.LVMVolumeGroup, info.LVMLogicalVolume)
+	i.logger.Info("[INSTALLER] Removing device-mapper device", "name", name)
+	if err := ops.removeDM(name); err != nil {
+		i.logger.Warn("[INSTALLER] devmapper.Remove failed", "device", name, "error", err)
+	} else {
+		i.logger.Info("[INSTALLER] Device removed successfully", "name", name)
+	}
+
+	// Wait for device-mapper to drop the mapping rather than sleeping and
+	// assuming.
+	if err := waitForMappingRemoval(ctx, name, ops.mappingExists); err != nil {
+		i.logger.Warn("[INSTALLER] device-mapper mapping still present after removal", "name", name, "error", err)
+	}
+}
+
 // luksMappedName is the device-mapper name of the root LUKS mapping.
+// lvmMappingName is the device-mapper name of a logical volume. LVM joins the
+// group and the volume with a hyphen and doubles every hyphen inside either
+// name, so that the two parts stay apart.
+func lvmMappingName(vgName, lvName string) string {
+	return strings.ReplaceAll(vgName, "-", "--") + "-" + strings.ReplaceAll(lvName, "-", "--")
+}
+
 func (i *installer) luksMappedName() string {
 	if i.config != nil && i.config.Disk != nil && i.config.Disk.Encryption != nil && i.config.Disk.Encryption.MappedName != "" {
 		return i.config.Disk.Encryption.MappedName

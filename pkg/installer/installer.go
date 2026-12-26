@@ -29,7 +29,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anatol/devmapper.go"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
@@ -558,10 +557,8 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	unix.Sync()
 
 	// Flush dm-crypt device buffers explicitly
-	if diskInfo.MappedDevice != "" {
-		if err := i.flushBuffers(ctx, "/dev/mapper/cryptroot", runCommand); err != nil {
-			return err
-		}
+	if err := i.flushMappedRoot(ctx, diskInfo, runCommand); err != nil {
+		return err
 	}
 
 	// Flush backend device buffers
@@ -576,7 +573,7 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	// DEBUG: Verify LVM data exists before cleanup
 	if diskInfo.MappedDevice != "" {
 		// Check decrypted view
-		cryptrootPath := "/dev/mapper/cryptroot"
+		cryptrootPath := diskInfo.MappedDevice
 		if f, err := os.Open(cryptrootPath); err == nil {
 			buf := make([]byte, 1024)
 			if _, err := f.Read(buf); err == nil {
@@ -630,24 +627,7 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	if diskInfo.LVMDevice != "" {
 		i.logger.Info("[INSTALLER] Deactivating LVM devices using devmapper")
 
-		// Remove LVM devices in order: LV first, then VG internal devices
-		lvmDevices := []string{"vg0-root"}
-		for _, dev := range lvmDevices {
-			i.logger.Info("[INSTALLER] Removing device-mapper device", "name", dev)
-			if err := devmapper.Remove(dev); err != nil {
-				i.logger.Warn("[INSTALLER] devmapper.Remove failed", "device", dev, "error", err)
-			} else {
-				i.logger.Info("[INSTALLER] Device removed successfully", "name", dev)
-			}
-		}
-
-		// Wait for device-mapper to drop the mappings rather than sleeping
-		// and assuming (waitForMappingRemoval, release.go).
-		for _, dev := range lvmDevices {
-			if err := waitForMappingRemoval(ctx, dev, i.release.mappingExists); err != nil {
-				i.logger.Warn("[INSTALLER] device-mapper mapping still present after removal", "name", dev, "error", err)
-			}
-		}
+		i.deactivateInstalledLVM(ctx, diskInfo, i.release)
 		unix.Sync()
 	}
 
@@ -827,7 +807,9 @@ func (i *installer) loadTPMModules() {
 	}
 }
 
-// setupDisk handles disk partitioning, LUKS encryption, and mounting
+// setupDisk handles disk partitioning, LUKS encryption, and mounting.
+// It returns a non-nil DiskInfo together with an error when the failure came
+// after the LUKS step: the DiskInfo then names what is still open.
 func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 	i.logger.Info("[DISK] Setting up disk", "device", i.config.Disk.Device)
 
@@ -846,16 +828,25 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 		return nil, ErrDiskOperation("failed to create root partition", err)
 	}
 
+	// From here on the setup opens mappings and mounts. Every later failure
+	// returns what is open so far, so that a failed install can release it.
+	diskInfo := &DiskInfo{
+		Device:         i.config.Disk.Device,
+		EFIPartition:   partition.Path(i.config.Disk.Device, 1),
+		RootPartition:  partition.Path(i.config.Disk.Device, 2),
+		PartitionTable: i.config.Disk.PartitionTable,
+		rootNotMounted: true,
+	}
+
 	// Setup LUKS encryption (if configured)
-	var mappedDevice string
 	var baseDevice string
 	if i.config.Disk.Encryption != nil {
 		device, err := i.diskManager.SetupLUKS(ctx, "", i.config.Disk.Encryption)
 		if err != nil {
 			return nil, ErrEncryption("failed to setup LUKS", err)
 		}
-		mappedDevice = device
 		baseDevice = device
+		diskInfo.MappedDevice = device
 	} else {
 		baseDevice = partition.Path(i.config.Disk.Device, 2)
 	}
@@ -865,9 +856,9 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 	if fsType == "" {
 		fsType = FilesystemLVM
 	}
+	diskInfo.FilesystemType = fsType
 
 	var rootDevice string
-	var lvmVG, lvmLV, lvmDevice string
 
 	// Setup filesystem based on type
 	switch fsType {
@@ -876,22 +867,22 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 
 		// Create LVM Physical Volume
 		if err := i.diskManager.CreateLVMPhysicalVolume(ctx, baseDevice); err != nil {
-			return nil, ErrDiskOperation("failed to create LVM physical volume", err)
+			return diskInfo, ErrDiskOperation("failed to create LVM physical volume", err)
 		}
 
 		// Determine volume group name (default: vg0)
-		lvmVG = i.config.Disk.LVMVolumeGroup
+		lvmVG := i.config.Disk.LVMVolumeGroup
 		if lvmVG == "" {
 			lvmVG = "vg0"
 		}
 
 		// Create LVM Volume Group
 		if err := i.diskManager.CreateLVMVolumeGroup(ctx, lvmVG, []string{baseDevice}); err != nil {
-			return nil, ErrDiskOperation("failed to create LVM volume group", err)
+			return diskInfo, ErrDiskOperation("failed to create LVM volume group", err)
 		}
 
 		// Determine logical volume name (default: root)
-		lvmLV = i.config.Disk.LVMLogicalVolume
+		lvmLV := i.config.Disk.LVMLogicalVolume
 		if lvmLV == "" {
 			lvmLV = "root"
 		}
@@ -899,15 +890,17 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 		// Create LVM Logical Volume using 100% of free space
 		lvPath, err := i.diskManager.CreateLVMLogicalVolume(ctx, lvmVG, lvmLV, "100%FREE")
 		if err != nil {
-			return nil, ErrDiskOperation("failed to create LVM logical volume", err)
+			return diskInfo, ErrDiskOperation("failed to create LVM logical volume", err)
 		}
-		lvmDevice = lvPath
 		rootDevice = lvPath
+		diskInfo.LVMVolumeGroup = lvmVG
+		diskInfo.LVMLogicalVolume = lvmLV
+		diskInfo.LVMDevice = lvPath
 
 		// Format the LV as ext4
 		i.logger.Info("[DISK] Formatting LVM logical volume", "device", rootDevice)
 		if err := i.diskManager.FormatFilesystem(ctx, rootDevice, "ext4", "root"); err != nil {
-			return nil, ErrDiskOperation("failed to format LVM logical volume", err)
+			return diskInfo, ErrDiskOperation("failed to format LVM logical volume", err)
 		}
 
 	case FilesystemExt4:
@@ -917,60 +910,46 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 		// Format root filesystem as ext4
 		i.logger.Info("[DISK] Formatting root filesystem", "device", rootDevice)
 		if err := i.diskManager.FormatFilesystem(ctx, rootDevice, "ext4", "root"); err != nil {
-			return nil, ErrDiskOperation("failed to format root filesystem", err)
+			return diskInfo, ErrDiskOperation("failed to format root filesystem", err)
 		}
 
 	default:
-		return nil, ErrInvalidConfig(fmt.Sprintf("unsupported filesystem type: %s", fsType))
+		return diskInfo, ErrInvalidConfig(fmt.Sprintf("unsupported filesystem type: %s", fsType))
 	}
 
 	// Mount root filesystem to /mnt
 	mountPoint := "/mnt"
 	i.logger.Info("[DISK] Mounting root filesystem", "device", rootDevice, "mountpoint", mountPoint)
 	if err := i.diskManager.Mount(ctx, rootDevice, mountPoint, "ext4", 0); err != nil {
-		return nil, ErrDiskOperation("failed to mount root filesystem", err)
+		return diskInfo, ErrDiskOperation("failed to mount root filesystem", err)
 	}
+	diskInfo.rootNotMounted = false
 
 	// Mount EFI partition to /mnt/boot/efi (matching reference Alpine architecture)
-	efiPartition := partition.Path(i.config.Disk.Device, 1)
+	efiPartition := diskInfo.EFIPartition
 	efiMountPoint := fmt.Sprintf("%s/boot/efi", mountPoint)
 
 	// Ensure EFI partition device node exists before mounting
 	// (it may have disappeared when vda2 was created)
 	if err := i.diskManager.EnsureDeviceNode(ctx, efiPartition, 10*time.Second); err != nil {
-		return nil, ErrDiskOperation("EFI partition device node not available", err)
+		return diskInfo, ErrDiskOperation("EFI partition device node not available", err)
 	}
 
 	i.logger.Info("[DISK] Mounting EFI partition", "device", efiPartition, "mountpoint", efiMountPoint)
 	if err := i.diskManager.Mount(ctx, efiPartition, efiMountPoint, "vfat", 0); err != nil {
-		return nil, ErrDiskOperation("failed to mount EFI partition", err)
+		return diskInfo, ErrDiskOperation("failed to mount EFI partition", err)
 	}
 
 	// Get LUKS UUID from volume if LUKS encryption is enabled
-	var luksUUID string
-	if mappedDevice != "" {
+	if diskInfo.MappedDevice != "" {
 		// Get LUKS UUID using pure Go luks2 library
-		rootPartition := partition.Path(i.config.Disk.Device, 2)
-		volumeInfo, err := luks2.GetVolumeInfo(rootPartition)
+		volumeInfo, err := luks2.GetVolumeInfo(diskInfo.RootPartition)
 		if err == nil {
-			luksUUID = volumeInfo.UUID
-			i.logger.Debug("[DISK] Retrieved LUKS UUID for diskInfo", "uuid", luksUUID)
+			diskInfo.LUKSUUID = volumeInfo.UUID
+			i.logger.Debug("[DISK] Retrieved LUKS UUID for diskInfo", "uuid", diskInfo.LUKSUUID)
 		} else {
 			i.logger.Warn("[DISK] Failed to get LUKS UUID", "error", err)
 		}
-	}
-
-	diskInfo := &DiskInfo{
-		Device:           i.config.Disk.Device,
-		EFIPartition:     efiPartition,
-		RootPartition:    partition.Path(i.config.Disk.Device, 2),
-		MappedDevice:     mappedDevice,
-		LUKSUUID:         luksUUID,
-		PartitionTable:   i.config.Disk.PartitionTable,
-		FilesystemType:   fsType,
-		LVMVolumeGroup:   lvmVG,
-		LVMLogicalVolume: lvmLV,
-		LVMDevice:        lvmDevice,
 	}
 
 	return diskInfo, nil
@@ -980,9 +959,15 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 // package: the part after "linux-" (linux-lts -> lts, linux-rpi -> rpi),
 // which names /boot/vmlinuz-<flavor>. The default package is linux-lts.
 func (i *installer) kernelFlavor() string {
+	return kernelFlavorOf(i.config)
+}
+
+// kernelFlavorOf is kernelFlavor for a configuration without an installer; the
+// UKI rebuild after a kernel upgrade uses it too.
+func kernelFlavorOf(config *Config) string {
 	pkg := ""
-	if i.config != nil && i.config.OS != nil {
-		pkg = i.config.OS.KernelPackage
+	if config != nil && config.OS != nil {
+		pkg = config.OS.KernelPackage
 	}
 	if pkg == "" {
 		pkg = defaultKernelPackage
