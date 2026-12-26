@@ -143,6 +143,15 @@ The `/sdn/gateway/ipam` surface wraps the documented snake_case objects in
 the standard platform response envelope (`{code, error, success, payload}`);
 the reduced `/gateway/ipam` surface keeps its protojson payloads.
 
+QUIC alone pages the two lists, with `limit` and `offset`; each reply carries
+the page's `count` and the `total`. Pools are sorted by ID, allocations by pool
+then address, both as text. A `limit` of zero, or none, is every entry from `offset` on;
+a negative one is 100, and the cap is 1000. A reply larger than the 16 MiB a
+frame carries is refused with `StatusResourceExhausted`: ask for pages. The Go
+SDK's QUIC client pages until it holds the `total`, so it returns the whole
+list on every transport. The pages are separate reads, so a list that changes
+while it is paged can repeat or miss an entry.
+
 **Every IPAM verb is served from the allocator `platformd` owns**, on every
 transport; the MCP tools live in `pkg/api/daemon/gateway_ipam_tools.go`.
 A pool update changes only what it names on REST, QUIC and MCP. The gRPC
