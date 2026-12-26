@@ -55,6 +55,7 @@ const (
 type svipHarness struct {
 	bridge     string
 	ovs        *ovs.Client
+	allocator  *ct.ZoneAllocator
 	programmer *servicevip.Programmer
 }
 
@@ -114,10 +115,12 @@ func (h *svipHarness) restart(t *testing.T) {
 	t.Helper()
 	controller, err := policy.NewOVSFlowController(h.ovs)
 	require.NoError(t, err)
+	h.allocator = ct.NewZoneAllocator(nil)
 	programmer, err := servicevip.NewProgrammer(servicevip.Deps{
 		Controller: controller,
 		Groups:     h.ovs,
-		Allocator:  ct.NewZoneAllocator(nil),
+		Conntrack:  h.ovs,
+		Allocator:  h.allocator,
 		Config: servicevip.Config{
 			Bridge:   h.bridge,
 			Tables:   servicevip.Tables{Dispatch: 40, Hairpin: 41, Reply: 42, Next: 50},
@@ -253,6 +256,29 @@ func TestServiceVIP_ServiceRemovedLeavesNoFlowOrGroup(t *testing.T) {
 	require.Empty(t, groups)
 	_, err := askSVIP("svip-c", svipAddress, 500*time.Millisecond)
 	require.Error(t, err, "the address still answers")
+}
+
+// TestServiceVIP_ReleasedZoneIsEmpty removes the last service of a VRF: the
+// translations of its connections go before another VRF can get the zone.
+func TestServiceVIP_ReleasedZoneIsEmpty(t *testing.T) {
+	h := newSVIPHarness(t)
+	h.sync(t, svipService("web", svipAddress, svipFirst))
+	zones := h.allocator.Snapshot()
+	require.Len(t, zones, 1)
+	_, err := askSVIP("svip-c", svipAddress, 5*time.Second)
+	require.NoError(t, err)
+	entries := func() string {
+		var out string
+		for _, zone := range zones {
+			out = runCmd(t, "ovs-appctl", "dpctl/dump-conntrack", fmt.Sprintf("zone=%d", zone))
+		}
+		return out
+	}
+	require.Contains(t, entries(), svipAddress)
+
+	h.sync(t)
+	require.Empty(t, h.allocator.Snapshot())
+	require.NotContains(t, entries(), svipAddress)
 }
 
 // TestServiceVIP_RestartLeavesNoStaleFlow starts a second programmer on the

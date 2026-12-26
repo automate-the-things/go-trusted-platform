@@ -47,7 +47,13 @@ type fakeBridge struct {
 	// the batch are installed.
 	failFlow func(zoneflows.FlowRule) bool
 
-	addGroupErr, deleteFlowErr, deleteGroupErr, listErr, descErr error
+	addGroupErr, deleteFlowErr, deleteGroupErr, flushErr, listErr, descErr error
+
+	// onInstall sees each batch of flows before any of it is installed.
+	onInstall func([]zoneflows.FlowRule)
+
+	// onFlush sees the zones that are flushed.
+	onFlush func(zone uint16)
 
 	writes int
 }
@@ -62,6 +68,9 @@ func flowName(r zoneflows.FlowRule) string {
 
 func (f *fakeBridge) InstallFlows(_ string, rules []zoneflows.FlowRule) error {
 	f.writes++
+	if f.onInstall != nil {
+		f.onInstall(rules)
+	}
 	for _, r := range rules {
 		if err := ovs.ValidateFlowMod(&ovs.FlowMod{
 			Table: r.Table, Priority: r.Priority, Match: r.Match, Actions: r.Actions, Cookie: r.Cookie,
@@ -170,6 +179,17 @@ func (f *fakeBridge) DeleteGroup(ctx context.Context, _ string, id uint32) error
 	return nil
 }
 
+func (f *fakeBridge) FlushConntrackZone(_ context.Context, _ string, zone uint16) error {
+	f.writes++
+	if f.flushErr != nil {
+		return f.flushErr
+	}
+	if f.onFlush != nil {
+		f.onFlush(zone)
+	}
+	return nil
+}
+
 func (f *fakeBridge) GetGroupDesc(context.Context, string) ([]openflow.GroupDesc, error) {
 	if f.descErr != nil {
 		return nil, f.descErr
@@ -219,7 +239,7 @@ func (f *fakeBridge) actions() map[string]string {
 func (f *fakeBridge) requireSame(t *testing.T, allocator *ct.ZoneAllocator, desired ...Bound) {
 	t.Helper()
 	fresh := newFakeBridge()
-	p, err := NewProgrammer(Deps{Controller: fresh, Groups: fresh, Allocator: allocator, Config: testConfig()})
+	p, err := NewProgrammer(Deps{Controller: fresh, Groups: fresh, Conntrack: fresh, Allocator: allocator, Config: testConfig()})
 	require.NoError(t, err)
 	require.NoError(t, p.Sync(context.Background(), desired))
 	names := func(b *fakeBridge) []string {
@@ -235,7 +255,7 @@ func (f *fakeBridge) requireSame(t *testing.T, allocator *ct.ZoneAllocator, desi
 
 func newTestProgrammer(t *testing.T, bridge *fakeBridge, allocator *ct.ZoneAllocator) *Programmer {
 	t.Helper()
-	p, err := NewProgrammer(Deps{Controller: bridge, Groups: bridge, Allocator: allocator, Config: testConfig()})
+	p, err := NewProgrammer(Deps{Controller: bridge, Groups: bridge, Conntrack: bridge, Allocator: allocator, Config: testConfig()})
 	require.NoError(t, err)
 	return p
 }
@@ -255,10 +275,11 @@ func bound(name, address string, endpoints ...string) Bound {
 
 func TestNewProgrammer_RefusesMissingDependency(t *testing.T) {
 	bridge := newFakeBridge()
-	full := Deps{Controller: bridge, Groups: bridge, Allocator: ct.NewZoneAllocator(nil), Config: testConfig()}
+	full := Deps{Controller: bridge, Groups: bridge, Conntrack: bridge, Allocator: ct.NewZoneAllocator(nil), Config: testConfig()}
 	for name, strip := range map[string]func(*Deps){
 		"controller": func(d *Deps) { d.Controller = nil },
 		"groups":     func(d *Deps) { d.Groups = nil },
+		"conntrack":  func(d *Deps) { d.Conntrack = nil },
 		"allocator":  func(d *Deps) { d.Allocator = nil },
 		"bridge":     func(d *Deps) { d.Config.Bridge = "" },
 	} {
@@ -266,7 +287,7 @@ func TestNewProgrammer_RefusesMissingDependency(t *testing.T) {
 			deps := full
 			strip(&deps)
 			_, err := NewProgrammer(deps)
-			require.ErrorIs(t, err, ErrMissingDependency)
+			require.ErrorIs(t, err, errMissingDependency)
 		})
 	}
 }
@@ -364,6 +385,108 @@ func TestProgrammer_RestartSweepsPreviousProcess(t *testing.T) {
 	bridge.requireSame(t, allocator, kept)
 }
 
+// TestProgrammer_RestartKeepsPreviousUntilReplaced restarts on a bridge that
+// refuses the new install: the service of the previous process goes on, as do
+// its groups and zone, however often the install fails. The first Sync that
+// succeeds removes what the previous process left.
+func TestProgrammer_RestartKeepsPreviousUntilReplaced(t *testing.T) {
+	const vip, old, fresh = "198.51.100.10", "192.0.2.11", "192.0.2.12"
+	ctx := context.Background()
+	for name, tt := range map[string]struct {
+		arm    func(*fakeBridge)
+		wantAt map[uint16][]string
+	}{
+		"group refused": {
+			func(b *fakeBridge) { b.addGroupErr = errSwitch },
+			map[uint16][]string{80: {old}, 53: {old}},
+		},
+		"flow refused after another was replaced": {
+			func(b *fakeBridge) {
+				b.failFlow = func(r zoneflows.FlowRule) bool {
+					return strings.HasPrefix(r.Actions, "group:") && strings.HasSuffix(r.Match, "tp_dst=53")
+				}
+			},
+			map[uint16][]string{80: {fresh}, 53: {old}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
+			gone := bound("gone", "198.51.100.11", old)
+			gone.VRF = testVRF + 1
+			require.NoError(t, newTestProgrammer(t, bridge, allocator).Sync(ctx, []Bound{bound("web", vip, old), gone}))
+
+			p := newTestProgrammer(t, bridge, allocator)
+			desired := []Bound{bound("web", vip, fresh)}
+			tt.arm(bridge)
+			bridge.onFlush = func(zone uint16) { t.Errorf("zone %d of a service in use was flushed", zone) }
+			var groups []int
+			for range 4 {
+				require.ErrorIs(t, p.Sync(ctx, desired), errSwitch)
+				for port, want := range tt.wantAt {
+					assert.Equal(t, want, bridge.forward(t, vip, port), "port %d", port)
+				}
+				groups = append(groups, len(bridge.groups))
+			}
+			assert.Equal(t, groups[1], groups[3], "a repeated failure uses up group IDs")
+			assert.Len(t, allocator.Snapshot(), 2)
+
+			bridge.addGroupErr, bridge.failFlow, bridge.onFlush = nil, nil, nil
+			require.NoError(t, p.Sync(ctx, desired))
+			assert.Equal(t, []string{fresh}, bridge.forward(t, vip, 80))
+			assert.Equal(t, []string{fresh}, bridge.forward(t, vip, 53))
+			assert.Len(t, allocator.Snapshot(), 1)
+			bridge.requireSame(t, allocator, desired...)
+		})
+	}
+}
+
+// TestProgrammer_RestartDoesNotWaitForInvalidService restarts with a service
+// Rules refuses: what the previous process left is removed all the same.
+func TestProgrammer_RestartDoesNotWaitForInvalidService(t *testing.T) {
+	ctx := context.Background()
+	bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
+	kept := bound("web", "198.51.100.10", "192.0.2.11")
+	gone := bound("gone", "198.51.100.11", "192.0.2.12")
+	require.NoError(t, newTestProgrammer(t, bridge, allocator).Sync(ctx, []Bound{kept, gone}))
+
+	invalid := bound("bad", "198.51.100.12", "192.0.2.12")
+	invalid.Service.Ports = []Port{{Name: "s", Protocol: "sctp", Port: 1, TargetPort: 1}}
+	require.ErrorIs(t, newTestProgrammer(t, bridge, allocator).Sync(ctx, []Bound{kept, invalid}), ErrProtocol)
+	bridge.requireSame(t, allocator, kept)
+}
+
+// TestProgrammer_CutoverWaitsForReplyFlows moves a service to another
+// endpoint: the switch has confirmed every flow of the endpoint when the
+// batch that sends connections to it goes out.
+func TestProgrammer_CutoverWaitsForReplyFlows(t *testing.T) {
+	ctx := context.Background()
+	bridge := newFakeBridge()
+	p := newTestProgrammer(t, bridge, ct.NewZoneAllocator(nil))
+	require.NoError(t, p.Sync(ctx, []Bound{bound("web", "198.51.100.10", "192.0.2.11")}))
+
+	endpointFlows := func() int {
+		n := 0
+		for _, r := range bridge.flows {
+			if strings.Contains(r.Match, "nw_src=192.0.2.12") {
+				n++
+			}
+		}
+		return n
+	}
+	var confirmed []int
+	bridge.onInstall = func(rules []zoneflows.FlowRule) {
+		for _, r := range rules {
+			if strings.HasPrefix(r.Actions, "group:") {
+				confirmed = append(confirmed, endpointFlows())
+				return
+			}
+		}
+	}
+	require.NoError(t, p.Sync(ctx, []Bound{bound("web", "198.51.100.10", "192.0.2.12")}))
+	require.Positive(t, endpointFlows())
+	assert.Equal(t, []int{endpointFlows()}, confirmed)
+}
+
 // TestProgrammer_ReinstallsWhatTheBridgeLost covers a bridge that lost the
 // flows or the groups behind the programmer's back.
 func TestProgrammer_ReinstallsWhatTheBridgeLost(t *testing.T) {
@@ -456,7 +579,7 @@ func TestProgrammer_FailedUpdateKeepsPrevious(t *testing.T) {
 	require.NoError(t, p.Sync(ctx, []Bound{before}))
 	want := bridge.actions()
 
-	// The last flow of the batch fails, after the others replaced theirs.
+	// A flow of the new endpoint fails, after others replaced theirs.
 	bridge.failFlow = func(r zoneflows.FlowRule) bool {
 		return r.Table == int(testConfig().Tables.Hairpin) && strings.Contains(r.Match, "192.0.2.12,tcp") ||
 			strings.Contains(r.Match, "nw_src=192.0.2.12") && strings.Contains(r.Match, "tp_src=5353")
@@ -480,6 +603,7 @@ func TestProgrammer_FailedCleanupIsRetried(t *testing.T) {
 		"list groups":  func(b *fakeBridge) *error { return &b.descErr },
 		"delete flow":  func(b *fakeBridge) *error { return &b.deleteFlowErr },
 		"delete group": func(b *fakeBridge) *error { return &b.deleteGroupErr },
+		"flush zone":   func(b *fakeBridge) *error { return &b.flushErr },
 	} {
 		t.Run(name, func(t *testing.T) {
 			bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
@@ -494,6 +618,41 @@ func TestProgrammer_FailedCleanupIsRetried(t *testing.T) {
 			assert.Empty(t, allocator.Snapshot())
 		})
 	}
+}
+
+// TestProgrammer_FlushesZoneBeforeRelease keeps the conntrack entries of one
+// VRF out of the next that gets its zone: the zone is flushed once nothing
+// adds to it, while it is still reserved, and stays reserved when that fails.
+func TestProgrammer_FlushesZoneBeforeRelease(t *testing.T) {
+	ctx := context.Background()
+	bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
+	p := newTestProgrammer(t, bridge, allocator)
+	kept := bound("web", "198.51.100.10", "192.0.2.11")
+	leaving := bound("api", "198.51.100.11", "192.0.2.12")
+	leaving.VRF = testVRF + 1
+	require.NoError(t, p.Sync(ctx, []Bound{kept, leaving}))
+	zoneKey := fmt.Sprintf("vrf-%d", leaving.VRF)
+	zone, ok := allocator.Lookup(AllocatorOwner, zoneKey)
+	require.True(t, ok)
+
+	bridge.flushErr = errSwitch
+	require.ErrorIs(t, p.Sync(ctx, []Bound{kept}), errSwitch)
+	held, ok := allocator.Lookup(AllocatorOwner, zoneKey)
+	require.True(t, ok, "a zone that was not flushed was released")
+	assert.Equal(t, zone, held)
+
+	var flushed []uint16
+	bridge.flushErr = nil
+	bridge.onFlush = func(id uint16) {
+		flushed = append(flushed, id)
+		_, reserved := allocator.Lookup(AllocatorOwner, zoneKey)
+		assert.True(t, reserved, "the zone was released before the flush")
+		assert.Nil(t, bridge.forward(t, "198.51.100.11", 80), "the service still adds entries")
+	}
+	require.NoError(t, p.Sync(ctx, []Bound{kept}))
+	assert.Equal(t, []uint16{zone}, flushed)
+	_, ok = allocator.Lookup(AllocatorOwner, zoneKey)
+	assert.False(t, ok)
 }
 
 // TestProgrammer_RefusesConflicts refuses what would silently replace
@@ -513,7 +672,7 @@ func TestProgrammer_RefusesConflicts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bridge := newFakeBridge()
 			p := newTestProgrammer(t, bridge, ct.NewZoneAllocator(nil))
-			require.ErrorIs(t, p.Sync(context.Background(), tt.desired), ErrConflict)
+			require.ErrorIs(t, p.Sync(context.Background(), tt.desired), errConflict)
 			assert.Equal(t, tt.want, bridge.forward(t, "198.51.100.10", 80))
 			assert.Nil(t, bridge.forward(t, "198.51.100.12", 80))
 		})
@@ -568,5 +727,5 @@ func TestFreeGroupBlock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(GroupIDBase+groupIDSpace-1), id)
 	_, err = freeGroupBlock(taken, 2)
-	require.ErrorIs(t, err, ErrGroupIDExhausted, "a block does not leave the range")
+	require.ErrorIs(t, err, errGroupIDExhausted, "a block does not leave the range")
 }
