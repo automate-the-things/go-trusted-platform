@@ -141,6 +141,29 @@ The `memory` backend keeps one bit per usable address, so it refuses a pool of
 more than 2^24 addresses (an IPv4 `/8`, an IPv6 `/104`) with
 `*ipam.ErrPoolTooLarge`. An IPv6 `/64` pool needs the `quicbaas` backend.
 
+## VRF Scope
+
+A pool may carry the key of the VRF its addresses live in (`Pool.VRF`, stored
+as `vrf`). Empty is the platform's own scope: every derived pool, every pool of
+`sdn.ipam.pools` and every pool created through an API is in it, and so is a
+stored pool that has no `vrf`. No configuration key or API field sets it.
+
+- Two pools of one VRF never overlap: `CreatePool` refuses the second with
+  `ipam.ErrPoolCIDROverlaps`. Pools of different VRFs may hold the same CIDR.
+- An address allocated in one VRF is independent of the same address in
+  another: allocating, releasing or expiring one leaves the other as it is.
+- The lookups that take only a CIDR or an address (`GetPoolByCIDR`,
+  `GetAllocation`, `Renew`, `Release`, `Unreserve`)
+  answer for the platform's scope. Reach an allocation of another VRF by pool
+  or by device (`GetAllocationsByPool`, `GetAllocationsByDevice`,
+  `ReleaseByDeviceID`).
+- `UpdatePool` may move a pool to another VRF where nothing overlaps it, and
+  only while none of its addresses is allocated or reserved
+  (`ipam.ErrPoolHasAllocations` otherwise). The move drops the records of its
+  released addresses.
+
+Pool names and IDs stay unique across all VRFs.
+
 ## Zone-Filtered Queries
 
 ```go

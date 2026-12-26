@@ -577,53 +577,53 @@ func TestHostSeams_BuildCustomISOPlatformdBinary(t *testing.T) {
 	})
 }
 
-func TestHostSeams_ResolveWebUIAutoBuild(t *testing.T) {
+func TestHostSeams_ResolveWebUINoConsole(t *testing.T) {
 	logger := createTestLogger(false)
-	makeArgv := []string{"make", "build-public-html"}
 
-	t.Run("make fails", func(t *testing.T) {
+	// requireNoConsole checks the refusal names the flag and both accepted forms.
+	requireNoConsole := func(t *testing.T, err error) {
+		t.Helper()
+		var msg *MessageError
+		require.ErrorAs(t, err, &msg)
+		assert.Contains(t, msg.Msg, "--webui")
+		assert.Contains(t, msg.Msg, "public_html directory")
+		assert.Contains(t, msg.Msg, "public_html.tar.gz")
+	}
+
+	t.Run("nothing in the working directory", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 		cmds := withCommandFake(t)
-		cmds.errs["make"] = errHost
-		path, err := resolveWebUIPath(context.Background(), logger, "")
-		var cmdErr *CommandOutputError
-		require.ErrorAs(t, err, &cmdErr)
-		assert.Equal(t, "failed to auto-build WebUI", cmdErr.Msg)
+		path, err := resolveWebUIPath(logger, "")
+		requireNoConsole(t, err)
 		assert.Empty(t, path)
-		assert.Equal(t, [][]string{makeArgv}, cmds.argv)
+		assert.Empty(t, cmds.argv, "no command is run")
 	})
 
-	t.Run("make produces the tarball", func(t *testing.T) {
+	t.Run("empty directory in the working directory", func(t *testing.T) {
 		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "public_html"), 0o700))
 		t.Chdir(dir)
 		cmds := withCommandFake(t)
-		cmds.onRun = func([]string) {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "public_html.tar.gz"), []byte("ui"), 0o600))
-		}
-		path, err := resolveWebUIPath(context.Background(), logger, "")
-		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(dir, "public_html.tar.gz"), path)
-		assert.Equal(t, [][]string{makeArgv}, cmds.argv)
+		path, err := resolveWebUIPath(logger, "")
+		requireNoConsole(t, err)
+		assert.Empty(t, path)
+		assert.Empty(t, cmds.argv, "no command is run")
 	})
 
-	t.Run("make produces the directory", func(t *testing.T) {
-		dir := t.TempDir()
-		t.Chdir(dir)
-		cmds := withCommandFake(t)
-		cmds.onRun = func([]string) {
-			require.NoError(t, os.MkdirAll(filepath.Join(dir, "public_html"), 0o755))
-		}
-		path, err := resolveWebUIPath(context.Background(), logger, "")
-		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(dir, "public_html"), path)
-	})
-
-	t.Run("make produces nothing", func(t *testing.T) {
+	t.Run("the ISO build stops before the download", func(t *testing.T) {
+		pipe := withPipelineFake(t)
+		cfg := builderConfigFor(t)
+		cfg.WebUIPath = ""
 		t.Chdir(t.TempDir())
-		withCommandFake(t)
-		path, err := resolveWebUIPath(context.Background(), logger, "")
-		require.NoError(t, err)
-		assert.Empty(t, path, "the ISO is built without a WebUI")
+		cmds := withCommandFake(t)
+
+		err := BuildCustomISO(context.Background(), logger, cfg)
+		var wrapped *WrappedError
+		require.ErrorAs(t, err, &wrapped)
+		assert.Equal(t, "failed to resolve WebUI", wrapped.Msg)
+		requireNoConsole(t, err)
+		assert.Empty(t, cmds.argv, "no command is run")
+		assert.Empty(t, pipe.downloads)
 	})
 }
 

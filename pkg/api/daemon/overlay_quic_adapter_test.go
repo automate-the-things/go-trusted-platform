@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -223,6 +224,50 @@ func TestOverlayQUICAdapter_GetVTEP(t *testing.T) {
 			t.Errorf("expected ErrOverlayMissingVTEPID, got %v", err)
 		}
 	})
+}
+
+// TestOverlayQUICAdapter_VTEPsReportTheConfiguredVNIs: a listed and a single
+// VTEP carry the configured VNIs, and none when the controller has no state.
+func TestOverlayQUICAdapter_VTEPsReportTheConfiguredVNIs(t *testing.T) {
+	vteps := []overlay.VTEPInfo{
+		{NodeID: "node-1", IP: netip.MustParseAddr("198.18.0.2"), Healthy: true},
+		{NodeID: "node-2", IP: netip.MustParseAddr("198.18.0.3"), Healthy: true},
+	}
+	tests := []struct {
+		name  string
+		state *overlay.State
+		want  []uint32
+	}{
+		{"two VNIs", &overlay.State{VNIs: []overlay.VNIInfo{{VNI: 100}, {VNI: 200}}}, []uint32{100, 200}},
+		{"no VNI", &overlay.State{}, nil},
+		{"no state", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newOverlayControllerQUICAdapter(&stubOverlayController{running: true, state: tt.state, vteps: vteps})
+
+			listed, err := a.ListVTEPs(context.Background())
+			if err != nil {
+				t.Fatalf("ListVTEPs: %v", err)
+			}
+			if len(listed) != len(vteps) {
+				t.Fatalf("listed %d VTEPs, want %d", len(listed), len(vteps))
+			}
+			for _, v := range listed {
+				if !slices.Equal(v.VNIs, tt.want) {
+					t.Errorf("listed VTEP %s: VNIs = %v, want %v", v.ID, v.VNIs, tt.want)
+				}
+			}
+
+			one, err := a.GetVTEP(context.Background(), "node-2")
+			if err != nil {
+				t.Fatalf("GetVTEP: %v", err)
+			}
+			if !slices.Equal(one.VNIs, tt.want) {
+				t.Errorf("GetVTEP: VNIs = %v, want %v", one.VNIs, tt.want)
+			}
+		})
+	}
 }
 
 // =============================================================================

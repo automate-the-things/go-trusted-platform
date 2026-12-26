@@ -40,6 +40,7 @@ package arch_test
 
 import (
 	"errors"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -88,10 +89,27 @@ type layerRule struct {
 	// remedy is the sanctioned replacement, quoted in failure output.
 	remedy string
 
-	// exempt lists the directories, slash-separated and relative to the
-	// repository root, whose files may still import the prefix.
-	// TestLayerBoundary_ExemptionsAreInUse fails once one is not needed.
-	exempt []string
+	// exempt lists the single imports under the prefix that a directory may
+	// still hold. TestLayerBoundary_ExemptionsAreInUse fails once one is not
+	// needed.
+	exempt []exemption
+}
+
+// exemption allows one import path in one directory tree. Every other import
+// under the rule's prefix stays forbidden there.
+type exemption struct {
+	// dir is slash-separated and relative to the repository root.
+	dir string
+
+	// importPath is the exact import path allowed in dir; packages beneath
+	// it are not allowed.
+	importPath string
+}
+
+// covers reports whether the exemption allows importPath in file, a path
+// relative to the repository root.
+func (e exemption) covers(file, importPath string) bool {
+	return importPath == e.importPath && inDir(file, e.dir)
 }
 
 // matches reports whether importPath lies under the rule's prefix and
@@ -107,8 +125,8 @@ func (r layerRule) forbids(file, importPath string) bool {
 	if !r.matches(importPath) {
 		return false
 	}
-	for _, dir := range r.exempt {
-		if inDir(file, dir) {
+	for _, e := range r.exempt {
+		if e.covers(file, importPath) {
 			return false
 		}
 	}
@@ -119,6 +137,32 @@ func (r layerRule) forbids(file, importPath string) bool {
 // the repository root; dir is slash-separated.
 func inDir(file, dir string) bool {
 	return strings.HasPrefix(filepath.ToSlash(file), dir+"/")
+}
+
+// errExemptionNotDir and errExemptionUnused are the reasons checkInUse gives
+// for a stale exemption whose path exists.
+var (
+	errExemptionNotDir = errors.New("exempt path is not a directory")
+	errExemptionUnused = errors.New("exempt import is not used")
+)
+
+// checkInUse returns an error when the exemption is stale: its directory is
+// missing under root, or none of imports, as collectImports returns them for
+// root, is one the exemption covers.
+func (e exemption) checkInUse(root string, imports []ForbiddenImportError) error {
+	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(e.dir)))
+	if err != nil {
+		return fmt.Errorf("exempt directory: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: %s", errExemptionNotDir, e.dir)
+	}
+	for _, imp := range imports {
+		if e.covers(imp.File, imp.Import) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: no file in %s imports %s", errExemptionUnused, e.dir, e.importPath)
 }
 
 // layerRules is the authoritative list of upstream modules the platform may
@@ -169,12 +213,16 @@ var layerRules = []layerRule{
 	{
 		// Devices are reached through the go-quicbaas SDK, which also
 		// composes the xkms device adapter; this module never blank-imports
-		// it. The AVR attestation provider is exempt until the SDK
-		// re-exports the device handle it drives.
+		// it. The AVR attestation provider may import the trusted-firmware
+		// SDK, and only that, until the go-quicbaas SDK re-exports the
+		// device handle it drives.
 		name:   "trusted-firmware",
 		prefix: "github.com/jeremyhahn/trusted-firmware",
 		remedy: "github.com/jeremyhahn/go-quicbaas/sdk/go/...",
-		exempt: []string{"pkg/firmware/avr/attestation"},
+		exempt: []exemption{{
+			dir:        "pkg/firmware/avr/attestation",
+			importPath: "github.com/jeremyhahn/trusted-firmware/sdk/go",
+		}},
 	},
 }
 
@@ -271,11 +319,11 @@ func collectImports(t *testing.T, root string) []ForbiddenImportError {
 // TestLayerBoundary_NoForbiddenUpstreamImports asserts that no Go file in the
 // module — production or test — imports go-xkms, go-qrdb, go-quicraft,
 // go-truststrap, awnumar/memguard, trusted-firmware, or the go-tdx-guest
-// quote verification packages (verify and validate) directly, outside the
-// directories a rule exempts. The go-quicbaas SDK (including its
-// sdk/go/xkms/* re-exports) is the only sanctioned upstream path, and locked
-// memory is reached through pkg/memguard.MemoryEnclave, which is itself
-// backed by that SDK.
+// quote verification packages (verify and validate) directly, other than the
+// imports a rule exempts. The go-quicbaas SDK (including its sdk/go/xkms/*
+// re-exports) is the only sanctioned upstream path, and locked memory is
+// reached through pkg/memguard.MemoryEnclave, which is itself backed by that
+// SDK.
 func TestLayerBoundary_NoForbiddenUpstreamImports(t *testing.T) {
 	root := moduleRoot(t)
 	imports := collectImports(t, root)
@@ -306,31 +354,62 @@ func TestLayerBoundary_NoForbiddenUpstreamImports(t *testing.T) {
 }
 
 // TestLayerBoundary_ExemptionsAreInUse asserts that every exempt directory
-// exists and still holds an import under its rule's prefix, so an exemption
-// cannot outlive its need.
+// exists and still holds the import it is exempt for, so an exemption cannot
+// outlive its need.
 func TestLayerBoundary_ExemptionsAreInUse(t *testing.T) {
 	root := moduleRoot(t)
 	imports := collectImports(t, root)
 
 	for _, rule := range layerRules {
-		for _, dir := range rule.exempt {
-			t.Run(rule.name+"/"+dir, func(t *testing.T) {
-				info, err := os.Stat(filepath.Join(root, filepath.FromSlash(dir)))
-				if err != nil {
-					t.Fatalf("exempt directory of rule %q: %v", rule.name, err)
+		for _, e := range rule.exempt {
+			t.Run(rule.name+"/"+e.dir, func(t *testing.T) {
+				if err := e.checkInUse(root, imports); err != nil {
+					t.Errorf("%v; remove the exemption from rule %q", err, rule.name)
 				}
-				if !info.IsDir() {
-					t.Fatalf("exemption %q of rule %q is not a directory", dir, rule.name)
-				}
-				for _, imp := range imports {
-					if inDir(imp.File, dir) && rule.matches(imp.Import) {
-						return
-					}
-				}
-				t.Errorf("no file in %s imports %s; remove the exemption from rule %q",
-					dir, rule.prefix, rule.name)
 			})
 		}
+	}
+}
+
+// TestLayerBoundary_DetectsStaleExemptions runs the check of
+// TestLayerBoundary_ExemptionsAreInUse on small trees, so a check that accepts
+// every exemption cannot pass.
+func TestLayerBoundary_DetectsStaleExemptions(t *testing.T) {
+	const sdk = "github.com/jeremyhahn/trusted-firmware/sdk/go"
+	e := exemption{dir: "pkg/device", importPath: sdk}
+
+	testCases := []struct {
+		name string
+		// files maps a slash-separated path to the one import it holds.
+		files map[string]string
+		want  error
+	}{
+		{"in use", map[string]string{"pkg/device/a.go": sdk}, nil},
+		{"in use beneath the directory", map[string]string{"pkg/device/sub/a.go": sdk}, nil},
+		{"missing directory", map[string]string{"pkg/other/a.go": sdk}, fs.ErrNotExist},
+		{"file in place of the directory", map[string]string{"pkg/device": sdk}, errExemptionNotDir},
+		{"only unrelated imports", map[string]string{"pkg/device/a.go": "crypto/x509"}, errExemptionUnused},
+		{"only another import under the prefix", map[string]string{"pkg/device/a.go": "github.com/jeremyhahn/trusted-firmware/xkms"}, errExemptionUnused},
+		{"used only outside the directory", map[string]string{"pkg/device/a.go": "crypto/x509", "pkg/other/a.go": sdk}, errExemptionUnused},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, importPath := range tc.files {
+				path := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				src := "package p\n\nimport _ " + strconv.Quote(importPath) + "\n"
+				if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.checkInUse(root, collectImports(t, root)); !errors.Is(err, tc.want) {
+				t.Fatalf("checkInUse = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -376,6 +455,8 @@ func TestLayerBoundary_DetectsSyntheticViolations(t *testing.T) {
 		{"trusted-firmware beside the exempt directory", "pkg/firmware/avr/provider.go", "github.com/jeremyhahn/trusted-firmware/sdk/go", true},
 		{"trusted-firmware in a directory sharing the exempt name", "pkg/firmware/avr/attestationx/provider.go", "github.com/jeremyhahn/trusted-firmware/sdk/go", true},
 		{"trusted-firmware in the exempt directory", "pkg/firmware/avr/attestation/provider.go", "github.com/jeremyhahn/trusted-firmware/sdk/go", false},
+		{"trusted-firmware xkms adapter in the exempt directory", "pkg/firmware/avr/attestation/provider.go", "github.com/jeremyhahn/trusted-firmware/xkms", true},
+		{"package beneath the exempt import", "pkg/firmware/avr/attestation/provider.go", "github.com/jeremyhahn/trusted-firmware/sdk/go/transport", true},
 		{"xkms in the directory exempt from another rule", "pkg/firmware/avr/attestation/provider.go", "github.com/jeremyhahn/go-xkms/sdk/go", true},
 		{"quicbaas trusted-firmware re-export", "pkg/app/app.go", "github.com/jeremyhahn/go-quicbaas/sdk/go/trusted-firmware", false},
 		{"platform enclave", "pkg/app/app.go", "github.com/jeremyhahn/go-trusted-platform/pkg/memguard", false},
