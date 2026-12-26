@@ -132,9 +132,12 @@ func TestReleaseAssetsCheckRefusesAFIPSModuleInAStandardAsset(t *testing.T) {
 	good := reproBuild(t, mod, "good", "-trimpath", "-buildvcs=false")
 
 	pinned := filepath.Join(t.TempDir(), "pinned")
-	build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", pinned, ".")
+	// This build unpacks the pinned module from GOROOT into the module cache,
+	// which can be read-only: it gets a cache of its own, writable so that
+	// t.TempDir can remove it.
+	build := exec.Command("go", "build", "-modcacherw", "-trimpath", "-buildvcs=false", "-o", pinned, ".")
 	build.Dir = mod
-	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=", "GOFIPS140="+fipsModulePin)
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=", "GOFIPS140="+fipsModulePin, "GOMODCACHE="+t.TempDir())
 	out, err := build.CombinedOutput()
 	require.NoError(t, err, "go build: %s", out)
 

@@ -1428,9 +1428,12 @@ sudo platformctl iso test client-server --use-ovs
 The jobs are in `.github/workflows/ci.yml`.
 
 - **`race`** runs `make test-race` in four shards (`SHARD=n SHARDS=4`), and its
-  first shard also runs `make test-noopa`. No job runs `make test`. The job is
-  skipped on a draft and on a docs-only PR (every changed file is markdown or
-  under `docs/`).
+  first shard also runs `make test-noopa`. The job runs in the merge queue, on a
+  push to main, on `workflow_dispatch`, on the schedule, and on a PR labelled
+  `ci:full`.
+- **`unit`** runs `make test GO_TEST_PKGS=...` on a PR, on the packages the PR
+  touches. It is skipped on a draft and on a docs-only PR (every changed file is
+  markdown or under `docs/`).
 - **`integration`** runs the suite `make integration-test` runs, split into
   seven parallel legs (`make integration-test-leg`; `INTEGRATION_LEGS` in
   `build/docker/devcontainer/run-integration-tests.sh`). `sdn` is in leg 5 and

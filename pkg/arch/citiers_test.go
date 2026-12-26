@@ -43,6 +43,8 @@ import (
 // NIGHTLY flag is not `true`. The main tier (#1411, ruling 297) runs on main,
 // the schedule and dispatch, never on a pull request (DS-4613): FIPS is gated
 // there, and its skip passes only when the gate's PULL_REQUEST flag is `true`.
+// The queue tier (#3857) is what a pull request leaves to the merge queue
+// unless it carries `ci:full`, and the pull tier runs on a pull request only.
 
 const (
 	ciWorkflowFile = ".github/workflows/ci.yml"
@@ -150,6 +152,29 @@ const (
 	// suffix): the two diff events, the draft guard and the schedule guard's
 	// verdict.
 	diffTierGuardedIf = "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && " + draftGuard + " && " + scheduleGuardExpr + " }}"
+
+	// tierQueue is the merge queue tier (#3857): it runs on every event but a
+	// pull request without ci:full. The gate lets its skip through only when
+	// PULL_REQUEST is exactly `true` and FULL_TIER exactly `false`.
+	tierQueue = "queue"
+
+	// queueClause is the event clause of every queue-tier job's `if:`.
+	queueClause = " && (" + fullTierExpr + ")"
+
+	// queueGuardedIf, queueDocsGuardedIf and queueDocsGuardedSameRepoIf are
+	// the queue tier's `if:`s: the PR and docs tiers' own and queueClause.
+	queueGuardedIf             = "${{ " + draftGuard + " && (" + scheduleGuardExpr + ")" + queueClause + " }}"
+	queueDocsGuardedIf         = "${{ needs.preflight.outputs.docs_only != 'true' && " + draftGuard + " && (" + scheduleGuardExpr + ")" + queueClause + " }}"
+	queueDocsGuardedSameRepoIf = "${{ needs.preflight.outputs.docs_only != 'true' && " + draftGuard + " && (" + scheduleGuardExpr + ")" + queueClause + " && (" + sameRepoExpr + ") }}"
+
+	// tierPull is the tier of a job that runs on a pull request only (#3857):
+	// the unit tests of the touched packages. The gate lets its skip through
+	// when PULL_REQUEST is exactly `false`, and on a pull request only for a
+	// docs-only or go_paths `false` one.
+	tierPull = "pull"
+
+	// pullGuardedIf is the pull tier's `if:`.
+	pullGuardedIf = "${{ github.event_name == 'pull_request' && needs.preflight.outputs.docs_only != 'true' && " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
 
 	// nightlyExpr selects the nightly tier. A PR event never matches it, so
 	// the draft guard is not repeated in nightlyIf.
@@ -300,6 +325,10 @@ var tierByIf = map[string]string{
 	mainOnlyGuardedIf:            tierMain,
 	nightlyGuardedIf:             tierNightly,
 	diffTierGuardedIf:            tierDiff,
+	queueGuardedIf:               tierQueue,
+	queueDocsGuardedIf:           tierQueue,
+	queueDocsGuardedSameRepoIf:   tierQueue,
+	pullGuardedIf:                tierPull,
 }
 
 // scheduleGuardedIf holds the `if:`s that read the schedule guard's verdict.
@@ -313,6 +342,10 @@ var scheduleGuardedIf = map[string]bool{
 	mainOnlyGuardedIf:            true,
 	nightlyGuardedIf:             true,
 	diffTierGuardedIf:            true,
+	queueGuardedIf:               true,
+	queueDocsGuardedIf:           true,
+	queueDocsGuardedSameRepoIf:   true,
+	pullGuardedIf:                true,
 }
 
 // publishJobIDs are ci-template v1.85's publish jobs (#3026): they push the
@@ -323,7 +356,7 @@ var publishJobIDs = map[string]bool{
 }
 
 // gatedTiers are the tiers a gate `check` line may carry.
-var gatedTiers = []string{tierPR, tierDocs, tierFull, tierNightly, tierMain, tierDiff}
+var gatedTiers = []string{tierPR, tierDocs, tierFull, tierNightly, tierMain, tierDiff, tierQueue, tierPull}
 
 // tierLabel names a gated tier in a finding.
 var tierLabel = map[string]string{
@@ -333,6 +366,8 @@ var tierLabel = map[string]string{
 	tierNightly: "nightly",
 	tierMain:    "main",
 	tierDiff:    "diff",
+	tierQueue:   "queue",
+	tierPull:    "pull",
 }
 
 // goScopeClause is the pull request scope of the Go-only jobs (#2896): they
@@ -345,6 +380,7 @@ const goScopeClause = " && needs.preflight.outputs.go_paths != 'false'"
 // the gate's go_paths skip passes.
 var goScopedJobs = map[string]bool{
 	"lint":             true,
+	"unit":             true,
 	"vet":              true,
 	"build-go":         true,
 	"race":             true,
@@ -368,7 +404,8 @@ func mqSkipExpr(job string) string {
 //
 // A Go-only job (goScopedJobs) also carries goScopeClause just before that
 // suffix, and it is removed too; on any other job the clause stays, so the
-// `if:` is no tier.
+// `if:` is no tier. A pull-tier job never runs in the merge queue, so it has
+// goScopeClause and no mq_skip suffix.
 func jobTierIf(j ciJob, jobs map[string]ciJob) string {
 	const end = " }}"
 	body, ok := strings.CutSuffix(j.If, end)
@@ -393,6 +430,9 @@ func jobTierIf(j ciJob, jobs map[string]ciJob) string {
 		if base, ok := strings.CutSuffix(body, " && !("+mqSkipExpr(j.ID)+" && "+mqSkipExpr(d.ID)+")"); ok {
 			return base + end
 		}
+	}
+	if scoped, ok := strings.CutSuffix(body, goScopeClause); ok && goScopedJobs[j.ID] && scoped+end == pullGuardedIf {
+		return pullGuardedIf
 	}
 	return body + end
 }
@@ -677,7 +717,7 @@ func gateFindings(wf ciWorkflow, gate ciJob, jobs map[string]ciJob) (map[string]
 			checked[c.Job] = c
 		}
 	}
-	docsTagged := slices.ContainsFunc(checks, func(c ciGateCheck) bool { return c.Tier == tierDocs })
+	docsTagged := slices.ContainsFunc(checks, func(c ciGateCheck) bool { return c.Tier == tierDocs || c.Tier == tierPull })
 	if got := step.Env[docsOnlyEnv]; docsTagged && got != docsOnlyEnvValue {
 		fail(step.RunLine, fmt.Sprintf("$%s is %q, want %q: a docs-tier skip passes only on the changes job's word", docsOnlyEnv, got, docsOnlyEnvValue))
 	}
@@ -685,9 +725,11 @@ func gateFindings(wf ciWorkflow, gate ciJob, jobs map[string]ciJob) (map[string]
 	if got := step.Env[nightlyEnv]; nightlyTagged && got != nightlyEnvValue {
 		fail(step.RunLine, fmt.Sprintf("$%s is %q, want %q: without it a nightly run passes on a skipped soak", nightlyEnv, got, nightlyEnvValue))
 	}
-	mainTagged := slices.ContainsFunc(checks, func(c ciGateCheck) bool { return c.Tier == tierMain })
-	if got := step.Env[pullRequestEnv]; mainTagged && got != pullRequestEnvValue {
-		fail(step.RunLine, fmt.Sprintf("$%s is %q, want %q: without it a push passes on a skipped main-tier job", pullRequestEnv, got, pullRequestEnvValue))
+	eventTagged := slices.ContainsFunc(checks, func(c ciGateCheck) bool {
+		return c.Tier == tierMain || c.Tier == tierQueue || c.Tier == tierPull
+	})
+	if got := step.Env[pullRequestEnv]; eventTagged && got != pullRequestEnvValue {
+		fail(step.RunLine, fmt.Sprintf("$%s is %q, want %q: without it a push or a merge group passes on a skipped main-tier or queue-tier job", pullRequestEnv, got, pullRequestEnvValue))
 	}
 	return checked, findings
 }
@@ -760,7 +802,7 @@ func ciTierFindings(wf ciWorkflow) []error {
 		if !known {
 			findings = append(findings, CITierError{
 				File: wf.File, Line: j.Line, Job: j.ID,
-				Reason: fmt.Sprintf("if: %q is no tier: a PR-tier job has exactly %q, a docs-tier job exactly %q, a full-tier job exactly %q, a nightly-tier job exactly %q, a main-tier job exactly %q, or on bigdisk %q", j.If, prTierIf, docsOnlyIf, fullTierIf, nightlyIf, mainOnlyIf, mainOnlyGuardedIf),
+				Reason: fmt.Sprintf("if: %q is no tier: a PR-tier job has exactly %q, a docs-tier job exactly %q, a full-tier job exactly %q, a nightly-tier job exactly %q, a main-tier job exactly %q, or on bigdisk %q, a queue-tier job exactly %q, a pull-tier job exactly %q", j.If, prTierIf, docsOnlyIf, fullTierIf, nightlyIf, mainOnlyIf, mainOnlyGuardedIf, queueGuardedIf, pullGuardedIf),
 			})
 			continue
 		}
@@ -813,6 +855,12 @@ func ciTierFindings(wf ciWorkflow) []error {
 			}
 			if tier == tierPR && tiers[need] == tierDocs {
 				fail(j.Line, "a PR-tier job needs docs-tier job "+need+": skipped on every docs-only PR, it would skip this job too")
+			}
+			if tier != tierPull && tiers[need] == tierPull {
+				fail(j.Line, "a "+tierLabel[tier]+"-tier job needs pull-tier job "+need+": skipped on every merge group and push, it would skip this job too")
+			}
+			if (tier == tierPR || tier == tierDocs || tier == tierDiff || tier == tierPull) && tiers[need] == tierQueue {
+				fail(j.Line, "a "+tierLabel[tier]+"-tier job needs queue-tier job "+need+": skipped on every ordinary PR, it would skip this job too")
 			}
 			if tier != tierNightly && tiers[need] == tierNightly {
 				fail(j.Line, "a "+tierLabel[tier]+"-tier job needs nightly-tier job "+need+": skipped on every PR and push, it would skip this job too")
@@ -1287,6 +1335,161 @@ func TestCIGateScriptPassesAMainTierSkipOnlyOnAPullRequest(t *testing.T) {
 	}
 }
 
+// unitJobID is the pull request's unit test job (#3857).
+const unitJobID = "unit"
+
+// queueJobs are the jobs a pull request without ci:full leaves to the merge
+// queue (#3857).
+var queueJobs = []string{"vet", "image", "lint-gates", "sdkjs", "race", "coverage", "template-harness"}
+
+// TestCIQueueJobsRunOutsideAnOrdinaryPullRequest holds ci.yml's queue tier to
+// queueJobs, each with queueClause in its `if:` (without it, no queue job),
+// and the pull tier to the unit job.
+func TestCIQueueJobsRunOutsideAnOrdinaryPullRequest(t *testing.T) {
+	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
+	jobs := map[string]ciJob{}
+	for _, j := range wf.Jobs {
+		jobs[j.ID] = j
+	}
+	var queue, pull []string
+	for _, j := range wf.Jobs {
+		switch tierByIf[jobTierIf(j, jobs)] {
+		case tierQueue:
+			queue = append(queue, j.ID)
+			require.Equal(t, 1, strings.Count(j.If, queueClause), "%s: the event clause", j.ID)
+			j.If = strings.Replace(j.If, queueClause, "", 1)
+			require.NotEqual(t, tierQueue, tierByIf[jobTierIf(j, jobs)], "%s without the event clause", j.ID)
+		case tierPull:
+			pull = append(pull, j.ID)
+		}
+	}
+	require.ElementsMatch(t, queueJobs, queue)
+	require.Equal(t, []string{unitJobID}, pull)
+}
+
+// makeTestRe matches a `make test` command, not a target such as test-race;
+// its group is the rest of the line, the command's arguments.
+var makeTestRe = regexp.MustCompile(`\bmake test(?:$|[^\w-])(.*)`)
+
+// goTestPkgsRe matches a GO_TEST_PKGS argument that is not empty.
+var goTestPkgsRe = regexp.MustCompile(`GO_TEST_PKGS=\\?"?[^\s"\\]`)
+
+// plainMakeTests returns the commands of run that run `make test` without
+// GO_TEST_PKGS.
+func plainMakeTests(run string) []string {
+	var plain []string
+	for _, line := range strings.Split(run, "\n") {
+		if m := makeTestRe.FindStringSubmatch(line); len(m) == 2 && !goTestPkgsRe.MatchString(m[1]) {
+			plain = append(plain, strings.TrimSpace(line))
+		}
+	}
+	return plain
+}
+
+// TestCIUnitJobTestsTheRootModuleOnly holds every `make test` of the unit job
+// to GO_TEST_PKGS (#3857). The plain target also tests the nested kubernetes
+// module, whose dependencies the job's read-only module cache does not hold.
+func TestCIUnitJobTestsTheRootModuleOnly(t *testing.T) {
+	require.NotEmpty(t, plainMakeTests("image make test"))
+	require.NotEmpty(t, plainMakeTests(`image "make test"`))
+	require.NotEmpty(t, plainMakeTests("make test GO_TEST_PKGS="))
+	require.Empty(t, plainMakeTests("make test-race SHARD=0"))
+
+	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
+	idx := slices.IndexFunc(wf.Jobs, func(j ciJob) bool { return j.ID == unitJobID })
+	require.GreaterOrEqual(t, idx, 0, "ci.yml has no %s job", unitJobID)
+	runs := 0
+	for _, step := range wf.Jobs[idx].Steps {
+		if makeTestRe.MatchString(step.Run) {
+			runs++
+		}
+		require.Empty(t, plainMakeTests(step.Run), "%s: `make test` without GO_TEST_PKGS", unitJobID)
+	}
+	require.Equal(t, 2, runs, "the %s job tests every package in one step and the selection in another", unitJobID)
+}
+
+// TestCIGateScriptHoldsTheQueueAndPullTiers runs ci.yml's gate script over the
+// queue and pull tiers (#3857): a queue job's skip passes only on a pull
+// request without ci:full, and the unit job's only off a pull request or on a
+// docs-only one. Any value that did not render fails.
+func TestCIGateScriptHoldsTheQueueAndPullTiers(t *testing.T) {
+	step, checks := loadGateStep(t)
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+
+	varOf := func(job string) string {
+		idx := slices.IndexFunc(checks, func(c ciGateCheck) bool { return c.Job == job })
+		require.GreaterOrEqual(t, idx, 0, "the gate checks no %s job", job)
+		return checks[idx].EnvVar
+	}
+	// skipping is a run whose jobs of the given tiers skipped; over is applied last.
+	skipping := func(over map[string]string, tiers ...string) map[string]string {
+		results := map[string]string{}
+		for _, c := range checks {
+			if slices.Contains(tiers, c.Tier) {
+				results[c.EnvVar] = "skipped"
+			}
+		}
+		for k, v := range over {
+			results[k] = v
+		}
+		return results
+	}
+	prSkips := []string{tierQueue, tierFull, tierNightly, tierMain}
+	docsSkips := append([]string{tierDocs, tierPull}, prSkips...)
+	queueSkips := []string{tierPull, tierNightly}
+	unitVar := varOf(unitJobID)
+
+	type gateCase struct {
+		name        string
+		pullRequest string
+		fullTier    string
+		docsOnly    string
+		results     map[string]string
+		wantPass    bool
+	}
+	cases := []gateCase{
+		{"every queue job skipped on a pull request", "true", "false", "false", skipping(nil, prSkips...), true},
+		{"every queue job skipped on a ci:full pull request", "true", "true", "false", skipping(nil, tierQueue, tierNightly, tierMain), false},
+		{"every job succeeded on a ci:full pull request", "true", "true", "false", skipping(nil, tierNightly, tierMain), true},
+		{"queue jobs skipped while PULL_REQUEST did not render", "", "false", "false", skipping(nil, prSkips...), false},
+		{"queue jobs skipped while FULL_TIER did not render", "true", "", "false", skipping(nil, tierQueue, tierNightly, tierMain), false},
+		{"a docs-only pull request", "true", "false", "true", skipping(nil, docsSkips...), true},
+		{"the unit job skipped on a pull request", "true", "false", "false", skipping(map[string]string{unitVar: "skipped"}, prSkips...), false},
+		{"the unit job skipped while DOCS_ONLY did not render", "true", "false", "", skipping(map[string]string{unitVar: "skipped"}, prSkips...), false},
+		{"the unit job skipped on a ci:full pull request", "true", "true", "true", skipping(map[string]string{unitVar: "skipped"}, tierNightly, tierMain), false},
+		{"the unit job failed on a pull request", "true", "false", "false", skipping(map[string]string{unitVar: "failure"}, prSkips...), false},
+		{"the unit job failed on a docs-only pull request", "true", "false", "true", skipping(map[string]string{unitVar: "failure"}, docsSkips...), false},
+		{"the unit job cancelled on a pull request", "true", "false", "false", skipping(map[string]string{unitVar: "cancelled"}, prSkips...), false},
+		{"the unit job without a result on a pull request", "true", "false", "false", skipping(map[string]string{unitVar: ""}, prSkips...), false},
+		{"the unit job skipped on a merge group", "false", "true", "false", skipping(nil, queueSkips...), true},
+		{"the unit job skipped while PULL_REQUEST did not render", "", "true", "false", skipping(nil, queueSkips...), false},
+	}
+	for _, job := range queueJobs {
+		for _, result := range []string{"skipped", "cancelled", "failure", ""} {
+			over := map[string]string{varOf(job): result}
+			cases = append(cases, gateCase{job + " reads '" + result + "' on a merge group", "false", "true", "false", skipping(over, queueSkips...), false})
+			if result != "skipped" {
+				cases = append(cases, gateCase{job + " reads '" + result + "' on a pull request", "true", "false", "false", skipping(over, prSkips...), false})
+			}
+		}
+		cases = append(cases, gateCase{job + " skipped on a ci:full pull request", "true", "true", "false", skipping(map[string]string{varOf(job): "skipped"}, tierNightly, tierMain), false})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := []string{
+				fullTierEnv + "=" + tc.fullTier,
+				docsOnlyEnv + "=" + tc.docsOnly,
+				draftEnv + "=false",
+				nightlyEnv + "=false",
+				pullRequestEnv + "=" + tc.pullRequest,
+				goSelEnv + "=true",
+			}
+			runGateScript(t, bash, step, checks, env, tc.results, tc.wantPass)
+		})
+	}
+}
+
 // fixtureTieredCI is a minimal consistent tiered workflow the negative cases
 // below each break in one place.
 const fixtureTieredCI = `on:
@@ -1318,9 +1521,15 @@ jobs:
     if: ` + prTierGuardedIf + `
     needs: [preflight]
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+  vet:
+    if: ` + queueGuardedIf + `
+    needs: [preflight]
+  unit:
+    if: ` + pullGuardedIf + `
+    needs: [preflight]
   ci-gate:
     if: ` + ciGateIf + `
-    needs: [lint, preflight, build, race, fips, soak, image]
+    needs: [lint, preflight, build, race, fips, soak, image, vet, unit]
     steps:
       - env:
           FULL_TIER: ` + fullTierEnvValue + `
@@ -1337,11 +1546,15 @@ jobs:
           RESULT_RACE: ${{ needs.race.result }}
           RESULT_FIPS: ${{ needs.fips.result }}
           RESULT_SOAK: ${{ needs.soak.result }}
+          RESULT_VET: ${{ needs.vet.result }}
+          RESULT_UNIT: ${{ needs.unit.result }}
         run: |
           check pr lint "$RESULT_LINT"
           check pr preflight "$RESULT_PREFLIGHT"
           check pr image "$RESULT_IMAGE"
           check docs build "$RESULT_BUILD"
+          check queue vet "$RESULT_VET"
+          check pull unit "$RESULT_UNIT"
           check full race "$RESULT_RACE"
           check nightly soak "$RESULT_SOAK"
           check main fips "$RESULT_FIPS"
@@ -1363,6 +1576,7 @@ func TestCITierFindingsAcceptAConsistentWorkflow(t *testing.T) {
 // The fixture's fips and preflight jobs, as the bigdisk rows replace them.
 const (
 	fixtureFipsJob      = "  fips:\n    if: " + mainOnlyIf + "\n"
+	fixtureVetIf        = "  vet:\n    if: " + queueGuardedIf + "\n"
 	fixturePreflightJob = "  preflight:\n    if: " + prTierIf + "\n    runs-on: x\n"
 )
 
@@ -1488,6 +1702,18 @@ func TestCITierFindingsRejectEachInconsistency(t *testing.T) {
 		{"a v1.80 merge queue skip naming another job", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: ${{ " + draftGuard + " && !" + mqSkipExpr("race") + " }}\n", "lint: if: "},
 		{"a v1.80 merge queue skip pair not naming the job itself", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: ${{ " + draftGuard + " && !(" + mqSkipExpr("race") + " && " + mqSkipExpr("race") + ") }}\n", "lint: if: "},
 		{"a diff-tier job tagged pr", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: " + diffTierGuardedIf + "\n    needs: [preflight]\n", "lint: tagged pr in ci-gate, but its if: puts it in the diff tier"},
+		{"a queue-tier job without the event clause", fixtureVetIf, "  vet:\n    if: " + prTierGuardedIf + "\n", "vet: tagged queue in ci-gate, but its if: puts it in the pr tier"},
+		{"a queue-tier job a merge group could skip", fixtureVetIf, "  vet:\n    if: ${{ " + draftGuard + " && (" + scheduleGuardExpr + ") && contains(github.event.pull_request.labels.*.name, 'ci:full') }}\n", "vet: if: "},
+		{"a queue-tier job that runs on a push only", fixtureVetIf, "  vet:\n    if: ${{ " + draftGuard + " && (" + scheduleGuardExpr + ") && (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}\n", "vet: if: "},
+		{"a queue-tier job tagged pull", `check queue vet`, `check pull vet`, "vet: tagged pull in ci-gate, but its if: puts it in the queue tier"},
+		{"a queue-tier job tagged pr", `check queue vet`, `check pr vet`, "vet: tagged pr in ci-gate, but its if: puts it in the queue tier"},
+		{"a pr-tier job tagged queue", `check pr lint`, `check queue lint`, "lint: tagged queue in ci-gate, but its if: puts it in the pr tier"},
+		{"a pull-tier job tagged queue", `check pull unit`, `check queue unit`, "unit: tagged queue in ci-gate, but its if: puts it in the pull tier"},
+		{"a pull if: that drifted", "github.event_name == 'pull_request' && needs.preflight", "github.event_name == 'merge_group' && needs.preflight", "unit: if: "},
+		{"a queue-tier job missing from the gate's needs", `image, vet, unit]`, `image, unit]`, "vet: not in ci-gate's needs"},
+		{"a pull-tier job without a check line", "          check pull unit \"$RESULT_UNIT\"\n", "", "unit: no check line in ci-gate"},
+		{"a pr-tier job needing a queue-tier job", "    needs: lint\n", "    needs: lint\n  extra:\n    if: " + prTierIf + "\n    needs: [vet]\n", "extra: a PR-tier job needs queue-tier job vet"},
+		{"a full-tier job needing a pull-tier job", "    needs: lint\n", "    needs: [lint, unit]\n", "race: a full-tier job needs pull-tier job unit"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
