@@ -373,21 +373,8 @@ export interface IPAMPoolRecord {
   updatedAt?: string;
 }
 
-/**
- * Body of createIPAMPool and updateIPAMPool.
- *
- * On update the server keeps every field the request omits, so the SDK
- * sends only the fields set here. An empty `reserved` list clears the
- * pool's reserved prefixes, and an empty `rangeStart` or `rangeEnd` clears
- * that bound.
- */
-export interface IPAMPoolWriteRequest {
-  /** Pool ID (create only; the server assigns one when omitted) */
-  id?: string;
-  /** Pool name */
-  name?: string;
-  /** Pool CIDR (create only) */
-  cidr?: string;
+/** The pool fields that both createIPAMPool and updateIPAMPool take. */
+interface IPAMPoolMutableFields {
   /** Gateway address */
   gateway?: string;
   /** SDN zone */
@@ -404,6 +391,35 @@ export interface IPAMPoolWriteRequest {
   rangeStart?: string;
   /** Last address of dynamic allocation; '' clears it on update */
   rangeEnd?: string;
+}
+
+/**
+ * Body of createIPAMPool. The server refuses a pool without a name or a
+ * CIDR.
+ */
+export interface IPAMPoolCreateRequest extends IPAMPoolMutableFields {
+  /** Pool ID; the server assigns one when omitted */
+  id?: string;
+  /** Pool name */
+  name: string;
+  /** Pool CIDR; it cannot change after creation */
+  cidr: string;
+}
+
+/**
+ * Body of updateIPAMPool. The server keeps every field the request omits,
+ * so the SDK sends only the fields set here. An empty `reserved` list
+ * clears the pool's reserved prefixes, and an empty `rangeStart` or
+ * `rangeEnd` clears that bound.
+ *
+ * A pool's ID and CIDR are fixed at creation: the types refuse them here,
+ * because the server ignores them in an update body.
+ */
+export interface IPAMPoolUpdateRequest extends IPAMPoolMutableFields {
+  /** Pool name */
+  name?: string;
+  id?: never;
+  cidr?: never;
 }
 
 /**

@@ -48,6 +48,15 @@ type Allocator interface {
 	// Note: CIDR cannot be changed after pool creation.
 	UpdatePool(ctx context.Context, pool *Pool) error
 
+	// ModifyPool reads a pool, applies change to the copy and stores it as
+	// UpdatePool does, with no other pool write of this allocator in
+	// between, and returns the stored pool. A partial update must use it:
+	// GetPool followed by UpdatePool loses a concurrent change. An error
+	// from change is returned as it is and nothing is stored. change must
+	// not call the allocator.
+	// Returns ErrPoolNotFound if the pool does not exist.
+	ModifyPool(ctx context.Context, poolID string, change func(*Pool) error) (*Pool, error)
+
 	// DeletePool removes a pool and all its allocations.
 	// Returns ErrPoolNotFound if the pool does not exist.
 	// Returns ErrPoolHasAllocations if force is false and active allocations exist.

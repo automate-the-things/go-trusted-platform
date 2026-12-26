@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -102,9 +103,10 @@ func (c *storeOverrideCA) CertificateStore() xkmssdk.CertStore { return c.store 
 type revocationCheckingCA struct {
 	*mockCAService
 	revoked bool
+	err     error
 }
 
-func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, nil }
+func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, c.err }
 
 // noCRLCA hides the mock's GenerateCRL so the CA lacks CRL support.
 type noCRLCA struct {
@@ -353,9 +355,18 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		assert.Len(t, objects.requested, 1)
 	})
 
-	t.Run("no object store and no checker is not revoked", func(t *testing.T) {
-		resp := verify(t, newCA(), nil, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
-		assert.False(t, resp.Revoked)
+	t.Run("an unestablished revocation status is no verdict", func(t *testing.T) {
+		failing := &revocationCheckingCA{mockCAService: newCA(), err: errors.New("revocation list unreachable")}
+		for name, ca := range map[string]CAServiceInterface{"no source": newCA(), "failed lookup": failing} {
+			router := mux.NewRouter()
+			NewCAHandlers(ca, nil, nil).RegisterRoutes(router)
+			body, err := json.Marshal(CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
+			require.NoError(t, err)
+			rec := caServe(router, http.MethodPost, "/api/v1/ca/certificates/verify", body)
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code, name)
+			assert.NotContains(t, rec.Body.String(), `"revoked"`, name)
+		}
+		resp := verify(t, failing, nil, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw})
 		assert.True(t, resp.Valid)
 	})
 

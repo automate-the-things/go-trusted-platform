@@ -128,8 +128,14 @@ export class InterceptorManager<T> {
   }
 }
 
+/** Paths whose request body is an unseal key, or carries one. */
+const UNSEAL_PATH = /\/unseal\/?(?:[?#]|$)/;
+
 /**
- * Creates a logging request interceptor
+ * Creates a logging request interceptor.
+ *
+ * The body of an unseal request is logged as '[REDACTED]': it holds the key
+ * that opens the barrier.
  */
 export function createLoggingRequestInterceptor(
   logger: (message: string, data?: unknown) => void = console.log
@@ -137,7 +143,7 @@ export function createLoggingRequestInterceptor(
   return (config, context) => {
     logger(`[API Request] ${context.method} ${context.url}`, {
       headers: context.headers,
-      body: context.body,
+      body: context.body !== undefined && UNSEAL_PATH.test(context.url) ? '[REDACTED]' : context.body,
       attempt: context.attempt,
     });
     return config;
