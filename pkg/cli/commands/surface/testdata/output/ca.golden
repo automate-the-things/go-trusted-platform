@@ -89,6 +89,7 @@ type sdk/go/services/ca.ListCertificatesResult
 
 type sdk/go/services/ca.RenewCertificateResult
   new_certificate sdk/go/services/ca.Certificate omitempty
+  status sdk/go/services/ca.Status omitempty
 
 type sdk/go/services/ca.RevokeCertificateResult
   serial string
@@ -101,6 +102,10 @@ type sdk/go/services/ca.RevokedCertEntry
   serial string
   revocation_time string(time)
   reason string
+
+type sdk/go/services/ca.Status
+  success bool
+  message string omitempty
 
 type sdk/go/services/ca.Subject
   common_name string
