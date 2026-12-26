@@ -1032,6 +1032,9 @@ func (s *ComputeGRPCService) GetContainer(ctx context.Context, req *platformv1.G
 		s.logger.Error(err, "Failed to get container", "container_id", containerID)
 		return nil, status.Error(codes.NotFound, "container not found: "+containerID)
 	}
+	if !isContainerInstance(instance) {
+		return nil, status.Error(codes.NotFound, "container not found: "+containerID)
+	}
 
 	return &platformv1.GetContainerResponse{
 		Container: s.instanceToContainerProto(instance),
@@ -1514,6 +1517,13 @@ var instanceStateToVMProtoState = map[compute.InstanceState]platformv1.VMState{
 	compute.StateError:     platformv1.VMState_VM_STATE_ERROR,
 }
 
+// isContainerInstance reports whether instance is a container. The configured
+// orchestrator may manage VMs, and a lookup authorized by container:read must
+// not answer one: a VM is reported like a container that does not exist.
+func isContainerInstance(instance *compute.Instance) bool {
+	return instance != nil && instance.Type == compute.ComputeTypeContainer
+}
+
 // instanceToContainerProto converts a compute.Instance to a platformv1.Container.
 func (s *ComputeGRPCService) instanceToContainerProto(instance *compute.Instance) *platformv1.Container {
 	if instance == nil {
@@ -1526,10 +1536,22 @@ func (s *ComputeGRPCService) instanceToContainerProto(instance *compute.Instance
 		CreatedAt: timestamppb.New(instance.CreatedAt),
 	}
 
-	// Container doesn't have a Name field directly, it's in Config
-	if instance.Name != "" {
+	if !instance.StartedAt.IsZero() {
+		container.StartedAt = timestamppb.New(instance.StartedAt)
+	}
+
+	// Name, image and labels are not fields of Container, they're in Config.
+	// The container runtime records the image in the instance metadata.
+	image := instance.Metadata["image"]
+	var labels map[string]string
+	if instance.Config != nil {
+		labels = instance.Config.Labels
+	}
+	if instance.Name != "" || image != "" || len(labels) > 0 {
 		container.Config = &platformv1.ContainerConfig{
-			Name: instance.Name,
+			Name:   instance.Name,
+			Image:  image,
+			Labels: labels,
 		}
 	}
 

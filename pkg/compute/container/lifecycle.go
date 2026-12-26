@@ -294,7 +294,9 @@ type Orchestrator struct {
 	// WithLaunchRefusal.
 	launchRefusal error
 
-	// containers maps container IDs to Container instances.
+	// containers maps container IDs to Container instances. A stored
+	// Container is shared with every caller that looked it up, so it is never
+	// changed in place: see updateContainer.
 	containers sync.Map
 
 	// containersByName maps container names to IDs for fast lookup.
@@ -572,17 +574,24 @@ func (o *Orchestrator) Start(ctx context.Context, id string) error {
 
 	// Refresh runtime details (PID) from the backend. A failed inspect is
 	// non-fatal: the container is running, only the PID is unknown.
-	if inspected, inspectErr := o.podman.InspectContainer(ctx, id); inspectErr != nil {
+	inspected, inspectErr := o.podman.InspectContainer(ctx, id)
+	if inspectErr != nil {
 		o.logger.Warn("failed to inspect container after start", "id", id, "error", inspectErr)
-	} else if inspected != nil {
-		container.Pid = inspected.PID
 	}
 
 	// Update container state
-	container.State = StateRunning
-	now := time.Now()
-	container.StartedAt = now
-	o.containers.Store(id, container)
+	o.updateContainer(container.ID, func(c *Container) {
+		// The runtime's start time is the container's; the current time stands
+		// in only when the runtime does not report one.
+		c.StartedAt = time.Now()
+		if inspectErr == nil && inspected != nil {
+			c.Pid = inspected.PID
+			if inspected.StartedAt != nil && !inspected.StartedAt.IsZero() {
+				c.StartedAt = *inspected.StartedAt
+			}
+		}
+		c.State = StateRunning
+	})
 
 	o.logger.Info("started container", "id", id, "name", container.Name)
 	return nil
@@ -638,10 +647,10 @@ func (o *Orchestrator) Stop(ctx context.Context, id string, timeout time.Duratio
 	}
 
 	// Update container state
-	container.State = StateStopped
-	now := time.Now()
-	container.FinishedAt = now
-	o.containers.Store(id, container)
+	o.updateContainer(container.ID, func(c *Container) {
+		c.State = StateStopped
+		c.FinishedAt = time.Now()
+	})
 
 	o.logger.Info("stopped container", "id", id, "name", container.Name)
 	return nil
@@ -795,11 +804,12 @@ func (o *Orchestrator) Wait(ctx context.Context, id string) (int, error) {
 		return 0, NewContainerError(id, container.Name, "podman_wait", err)
 	}
 
-	container.State = StateExited
-	container.ExitCode = exitCode
-	container.FinishedAt = time.Now()
-	container.Pid = 0
-	o.containers.Store(id, container)
+	o.updateContainer(container.ID, func(c *Container) {
+		c.State = StateExited
+		c.ExitCode = exitCode
+		c.FinishedAt = time.Now()
+		c.Pid = 0
+	})
 
 	return exitCode, nil
 }
@@ -1030,6 +1040,24 @@ func (o *Orchestrator) Close() error {
 
 	o.logger.Info("orchestrator closed")
 	return nil
+}
+
+// updateContainer replaces the cached container with a changed copy, so that a
+// caller which looked the container up keeps reading an unchanged one. change
+// may run more than once, when another update stores a copy in between. A
+// container that has left the cache is not put back.
+func (o *Orchestrator) updateContainer(id string, change func(*Container)) {
+	for {
+		value, ok := o.containers.Load(id)
+		if !ok {
+			return
+		}
+		updated := *value.(*Container)
+		change(&updated)
+		if o.containers.CompareAndSwap(id, value, &updated) {
+			return
+		}
+	}
 }
 
 // getContainer retrieves a container from the cache by ID or name.

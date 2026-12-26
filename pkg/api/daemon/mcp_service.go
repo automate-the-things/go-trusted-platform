@@ -2708,6 +2708,9 @@ func (m *MCPServiceProvider) ContainerGet(ctx context.Context, id string) (inter
 		m.logger.Error("failed to get container", "container_id", id, "error", err)
 		return nil, ErrContainerNotFound{ContainerID: id}
 	}
+	if !isContainerInstance(instance) {
+		return nil, ErrContainerNotFound{ContainerID: id}
+	}
 
 	return m.instanceToContainerResponse(instance), nil
 }
@@ -2852,7 +2855,9 @@ func attestationReportToMCPResponse(report *computecontainer.AttestationReport) 
 	return result
 }
 
-// instanceToContainerResponse converts a compute.Instance to a container response map.
+// instanceToContainerResponse converts a compute.Instance to a container
+// response map. Its image, labels and started_at carry what the gRPC view
+// (instanceToContainerProto) answers for the same instance.
 func (m *MCPServiceProvider) instanceToContainerResponse(instance *compute.Instance) map[string]interface{} {
 	if instance == nil {
 		return nil
@@ -2862,13 +2867,22 @@ func (m *MCPServiceProvider) instanceToContainerResponse(instance *compute.Insta
 		"id":         instance.ID,
 		"name":       instance.Name,
 		"state":      string(instance.State),
+		"image":      instance.Metadata["image"],
+		"labels":     map[string]string{},
 		"created_at": instance.CreatedAt.Format(time.RFC3339),
 		"updated_at": instance.UpdatedAt.Format(time.RFC3339),
+	}
+
+	if !instance.StartedAt.IsZero() {
+		response["started_at"] = instance.StartedAt.Format(time.RFC3339)
 	}
 
 	if instance.Config != nil {
 		response["memory"] = instance.Config.Memory
 		response["cpus"] = instance.Config.CPUs
+		if instance.Config.Labels != nil {
+			response["labels"] = instance.Config.Labels
+		}
 	}
 
 	if instance.Metadata != nil {
