@@ -14,6 +14,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -46,7 +47,8 @@ type ConfigSource struct {
 // ConfigTree is the structured response shape consumed by the platform
 // REST API and the WebUI. The Tree is the merged config (defaults +
 // overrides + env), as a map; secrets are replaced with the sentinel
-// "••••" when RedactSecrets is true.
+// "••••" when RedactSecrets is true. A nested map with a non-string key is
+// a map[interface{}]interface{} there; JSONTree gives the JSON form.
 type ConfigTree struct {
 	Sources       []ConfigSource         `json:"sources"`
 	Tree          map[string]interface{} `json:"tree"`
@@ -115,17 +117,26 @@ func LoadConfigTree(redactSecrets bool) ConfigTree {
 
 // deepCopyValue copies the maps and slices of a Viper settings value, so
 // a caller may change the copy (redactInPlace does) without touching what
-// Viper still holds. redactInPlace walks only map[string]interface{} and
-// []interface{}, so every map becomes the former (keys through fmt.Sprint)
-// and every slice or array whose elements can hold a map or a slice becomes
-// the latter. Other slices and arrays keep their type. Nil stays nil and
-// empty stays empty. Leaves are returned as they are.
+// Viper still holds. redactInPlace walks only map[string]interface{},
+// map[interface{}]interface{} and []interface{}. A map whose keys are all
+// strings becomes the first; one with any other key becomes the second, so
+// the integer 7 and the string "7" stay two entries. Every slice or array
+// whose elements can hold a map or a slice becomes the third. Other slices
+// and arrays keep their type. Nil stays nil and empty stays empty. Leaves are
+// returned as they are.
 func deepCopyValue(v interface{}) interface{} {
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
 	case reflect.Map:
 		if rv.IsNil() {
 			return map[string]interface{}(nil)
+		}
+		if !hasOnlyStringKeys(rv) {
+			out := make(map[interface{}]interface{}, rv.Len())
+			for it := rv.MapRange(); it.Next(); {
+				out[it.Key().Interface()] = deepCopyValue(it.Value().Interface())
+			}
+			return out
 		}
 		out := make(map[string]interface{}, rv.Len())
 		for it := rv.MapRange(); it.Next(); {
@@ -166,6 +177,109 @@ func deepCopyValue(v interface{}) interface{} {
 	default:
 		return v
 	}
+}
+
+// hasOnlyStringKeys reports whether every key of the map rv is a plain string.
+func hasOnlyStringKeys(rv reflect.Value) bool {
+	for it := rv.MapRange(); it.Next(); {
+		if _, ok := it.Key().Interface().(string); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// ErrConfigKeyCollision is returned when two distinct keys of one config map,
+// such as the integer 7 and the string "7", would become the same JSON object
+// member. Path is the dotted path of that member.
+type ErrConfigKeyCollision struct {
+	Path string
+}
+
+func (e ErrConfigKeyCollision) Error() string {
+	return fmt.Sprintf("config: two distinct keys at %q become the same JSON object member", e.Path)
+}
+
+// JSONTree returns Tree with every map keyed by strings, the only keys a JSON
+// object has. It returns ErrConfigKeyCollision rather than drop a value when
+// two keys of a map have the same string form. Tree is not changed.
+func (t ConfigTree) JSONTree() (map[string]interface{}, error) {
+	out, err := jsonValue(t.Tree, "")
+	if err != nil {
+		return nil, err
+	}
+	tree, _ := out.(map[string]interface{})
+	return tree, nil
+}
+
+// MarshalJSON encodes the tree through JSONTree.
+func (t ConfigTree) MarshalJSON() ([]byte, error) {
+	tree, err := t.JSONTree()
+	if err != nil {
+		return nil, err
+	}
+	type plain ConfigTree // without this method
+	p := plain(t)
+	p.Tree = tree
+	return json.Marshal(p)
+}
+
+// jsonValue converts the containers deepCopyValue produces; prefix is the
+// dotted path of v.
+func jsonValue(v interface{}, prefix string) (interface{}, error) {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		if t == nil {
+			return t, nil
+		}
+		out := make(map[string]interface{}, len(t))
+		for k, child := range t {
+			converted, err := jsonValue(child, joinKey(prefix, k))
+			if err != nil {
+				return nil, err
+			}
+			out[k] = converted
+		}
+		return out, nil
+	case map[interface{}]interface{}:
+		out := make(map[string]interface{}, len(t))
+		for k, child := range t {
+			name := fmt.Sprint(k)
+			path := joinKey(prefix, name)
+			if _, taken := out[name]; taken {
+				return nil, ErrConfigKeyCollision{Path: path}
+			}
+			converted, err := jsonValue(child, path)
+			if err != nil {
+				return nil, err
+			}
+			out[name] = converted
+		}
+		return out, nil
+	case []interface{}:
+		if t == nil {
+			return t, nil
+		}
+		out := make([]interface{}, len(t))
+		for i, child := range t {
+			converted, err := jsonValue(child, prefix+"["+strconv.Itoa(i)+"]")
+			if err != nil {
+				return nil, err
+			}
+			out[i] = converted
+		}
+		return out, nil
+	default:
+		return v, nil
+	}
+}
+
+// joinKey appends the map key k to the dotted path prefix.
+func joinKey(prefix, k string) string {
+	if prefix == "" {
+		return k
+	}
+	return prefix + "." + k
 }
 
 // ValidateConfigYAML parses the supplied YAML body and returns the
@@ -492,24 +606,37 @@ func redactInPlace(v interface{}, prefix string, out *[]string) {
 	switch t := v.(type) {
 	case map[string]interface{}:
 		for k, child := range t {
-			fullKey := k
-			if prefix != "" {
-				fullKey = prefix + "." + k
+			if redactChild(child, k, joinKey(prefix, k), out) {
+				t[k] = secretRedacted
 			}
-			if isSecretKey(k) {
-				if !isEmptyLeaf(child) {
-					*out = append(*out, fullKey)
-					t[k] = secretRedacted
-				}
-				continue
+		}
+	case map[interface{}]interface{}:
+		for k, child := range t {
+			name := fmt.Sprint(k)
+			if redactChild(child, name, joinKey(prefix, name), out) {
+				t[k] = secretRedacted
 			}
-			redactInPlace(child, fullKey, out)
 		}
 	case []interface{}:
 		for i, child := range t {
 			redactInPlace(child, prefix+"["+strconv.Itoa(i)+"]", out)
 		}
 	}
+}
+
+// redactChild handles the map entry child under the key name. It records a
+// non-empty secret in out and reports true, so the caller replaces it, and
+// walks any other value with redactInPlace.
+func redactChild(child interface{}, name, fullKey string, out *[]string) bool {
+	if !isSecretKey(name) {
+		redactInPlace(child, fullKey, out)
+		return false
+	}
+	if isEmptyLeaf(child) {
+		return false
+	}
+	*out = append(*out, fullKey)
+	return true
 }
 
 // isSecretKey reports whether the supplied key name matches any of
