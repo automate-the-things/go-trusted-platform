@@ -21,7 +21,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"errors"
+	"io"
 	"io/fs"
 	"math/big"
 	"os"
@@ -145,7 +145,8 @@ type ModuleSigningKey struct {
 // authority key identifiers). An existing key file is never overwritten
 // unless cfg.Force is set; see ErrModuleKeyExists. A forced overwrite
 // replaces the file (or a symlink at the path) with a fresh owner-only
-// regular file; it never truncates or writes through what was there. The
+// regular file; it never truncates or writes through what was there, and a
+// failed write keeps the existing file. The
 // marshalled PKCS#8 DER is wiped once the bundle is written.
 func GenerateModuleSigningKey(ctx context.Context, cfg *ModuleSigningKeyConfig) (*ModuleSigningKey, error) {
 	if cfg == nil {
@@ -317,7 +318,7 @@ func buildModuleSigningCert(key *rsa.PrivateKey, cn, org, country string, validY
 
 // writeModuleSigningBundle writes the PKCS#8 key + certificate PEM bundle with
 // owner-only permissions.
-func writeModuleSigningBundle(path string, key *rsa.PrivateKey, cert *x509.Certificate) (retErr error) {
+func writeModuleSigningBundle(path string, key *rsa.PrivateKey, cert *x509.Certificate) error {
 	if dir := filepath.Dir(path); dir != "." {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return &SentinelCauseError{Sentinel: ErrWriteFailed, Cause: err}
@@ -330,37 +331,49 @@ func writeModuleSigningBundle(path string, key *rsa.PrivateKey, cert *x509.Certi
 	}
 	defer clear(keyDER)
 
-	// Replace, never write through: truncating an existing file keeps its
-	// mode (a stale 0644 file would stay world-readable) and follows a
-	// symlink at the path. Remove whatever is there and create the bundle
-	// exclusively, owner-only. A directory at the path is refused, not
-	// removed.
+	// A directory at the path is refused, not removed.
 	if info, err := os.Lstat(path); err == nil && info.IsDir() {
 		return &SentinelCauseError{Sentinel: ErrWriteFailed, Cause: &fs.PathError{Op: "write", Path: path, Err: fs.ErrExist}}
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return &SentinelCauseError{Sentinel: ErrWriteFailed, Cause: err}
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	err = replaceOwnerOnlyFile(path, func(w io.Writer) error {
+		if err := pem.Encode(w, &pem.Block{Type: pemTypePrivateKey, Bytes: keyDER}); err != nil {
+			return err
+		}
+		return pem.Encode(w, &pem.Block{Type: pemTypeCertificate, Bytes: cert.Raw})
+	})
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrWriteFailed, Cause: err}
 	}
+	return nil
+}
+
+// replaceOwnerOnlyFile puts what write produces at path as a new 0600 regular
+// file. It never writes through what is at the path: truncating an existing
+// file keeps its mode (a stale 0644 file would stay world-readable) and follows
+// a symlink. The data goes to a temporary file beside it, which takes the name
+// only once it is complete and synced, so a failure keeps the existing file.
+func replaceOwnerOnlyFile(path string, write func(io.Writer) error) (retErr error) {
+	// CreateTemp creates the file exclusively with mode 0600.
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
 	defer func() {
 		if retErr != nil {
-			_ = os.Remove(path)
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
 		}
 	}()
 
-	if err := pem.Encode(f, &pem.Block{Type: pemTypePrivateKey, Bytes: keyDER}); err != nil {
-		_ = f.Close()
-		return &SentinelCauseError{Sentinel: ErrWriteFailed, Cause: err}
+	if err := write(f); err != nil {
+		return err
 	}
-	if err := pem.Encode(f, &pem.Block{Type: pemTypeCertificate, Bytes: cert.Raw}); err != nil {
-		_ = f.Close()
-		return &SentinelCauseError{Sentinel: ErrWriteFailed, Cause: err}
+	if err := f.Sync(); err != nil {
+		return err
 	}
 	if err := f.Close(); err != nil {
-		return &SentinelCauseError{Sentinel: ErrWriteFailed, Cause: err}
+		return err
 	}
-	return nil
+	return os.Rename(tmpPath, path)
 }
