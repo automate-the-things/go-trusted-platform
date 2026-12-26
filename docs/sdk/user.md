@@ -271,7 +271,13 @@ only through the side-client.
 platformd serves those four itself: `platform.Client`'s `Cache()`,
 `Scheduler()`, `Messaging()` and `ObjectStorage()` reach them on the platform
 transport, and `platformctl cache`, `scheduler`, `messaging` and
-`objectstorage` drive them ([cli.md](cli.md)).
+`objectstorage` drive them ([cli.md](cli.md)). Whether a call is answered
+depends on the node's data plane, `quicbaas.transport`: the default `embedded`
+answers ObjectStorage only, `rest` and `quic` answer Messaging only, and `unix`
+and `grpc` answer none of the four. The guides
+[cache](../cache/user.md), [scheduler](../scheduler/user.md),
+[messaging](../messaging/user.md) and
+[object storage](../objectstorage/user.md) give each service's limits.
 
 ## 6. In-process (embedded)
 

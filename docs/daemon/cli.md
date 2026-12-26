@@ -207,10 +207,10 @@ of every visible command and flag, with types and defaults.
 | `iam` | [`iam/cli.md`](../iam/cli.md) |
 | `install`, `iso` | [`installer/cli.md`](../installer/cli.md) |
 | `kms` | [`kms/cli.md`](../kms/cli.md) |
-| `kube` | [`kubernetes-commands/README.md`](../kubernetes-commands/README.md), [`kubernetes-assess/README.md`](../kubernetes-assess/README.md), [`kubernetes-import/README.md`](../kubernetes-import/README.md), [`kubernetes-cluster/README.md`](../kubernetes-cluster/README.md). Without the `kubernetes` build tag every verb fails with `ErrNotBuilt` |
+| `kube` | [`kubernetes-commands/`](../kubernetes-commands/architecture.md), [`kubernetes-assess/`](../kubernetes-assess/README.md), [`kubernetes-import/`](../kubernetes-import/architecture.md), [`kubernetes-cluster/`](../kubernetes-cluster/architecture.md). Without the `kubernetes` build tag every verb fails with `ErrNotBuilt` |
 | `luks` | [`luks/cli.md`](../luks/cli.md) |
 | `ntp` | [`ntp/cli.md`](../ntp/cli.md) |
-| `objectstorage` | [`objectstorage/api-reference.md`](../objectstorage/api-reference.md) |
+| `objectstorage` | [`objectstorage/cli.md`](../objectstorage/cli.md) |
 | `piv` | [`platformctl piv`](../auth/cli.md#platformctl-piv) |
 | `provision` | [`provisioning/cli.md`](../provisioning/cli.md) |
 | `proxy` | [`proxy/cli.md`](../proxy/cli.md) |

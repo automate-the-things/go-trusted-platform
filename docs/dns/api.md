@@ -238,7 +238,7 @@ start rather than answering requests badly.
 
 `Register` (`POST /api/v1/dns/register`, `DNSService.Register`) creates a zone
 after checking only that the name is not taken. Domain ownership verification is
-explicitly deferred in the code (`pkg/dns/service.go:493`, blocked on the IAM
+explicitly deferred in the code (`pkg/dns/service.go:510`, blocked on the IAM
 domain-ownership model).
 
 **Before enabling `allow-external-registration`, read
@@ -331,8 +331,9 @@ POST /api/v1/dns/zones
 
 Only `name` is required. The response is `CreateZoneResponse`,
 `{"status": {"success": true, "message": "..."}, "zone": { ... }}`. A
-name that is already a zone answers 409, whichever tenant holds it, and the
-stored zone is unchanged.
+name that is already a zone, in any letter case, with or without its trailing
+dot and whichever tenant holds it, answers 409, and the stored zone is
+unchanged.
 
 A `Zone` is `id`, `name`, `ttl`, `description`, `internal` and `records`, a
 `RecordSet`: `soa` plus one list per type (`aRecords`, `aaaaRecords`,
@@ -467,7 +468,7 @@ status and `error` set to the message.
 | 401 | Not authenticated |
 | 403 | Caller lacks the `admin` role, or (daemon REST listener) is bound to a tenant other than the DNS backend's tenant; the request never reaches the DNS service, and with no backend tenant configured only an untenanted caller is served |
 | 404 | Unknown zone or record |
-| 409 | Registration of a zone name that is taken, or of a kind the configuration does not allow |
+| 409 | Creation or registration of a zone name that is taken, or registration of a kind the configuration does not allow |
 | 500 | Store, signing or registration failure |
 | 503 | No DNS backend: the daemon has no `dns:` section. The body carries `reason` `SERVICE_NOT_CONFIGURED` and `service` `dns` |
 
@@ -624,8 +625,9 @@ record (including a zone of another tenant), `INVALID_ARGUMENT` for a malformed 
 `ALREADY_EXISTS` for a zone name that is taken, `FAILED_PRECONDITION` when the
 configuration does not allow the registration, and `INVALID_ARGUMENT` for a
 malformed FQDN or IP or one that does not fit the zone (`registerStatus`).
-`CreateZone` answers `ALREADY_EXISTS` for a taken name too, and leaves the
-stored zone unchanged.
+`CreateZone` answers `ALREADY_EXISTS` for a taken name too, whichever tenant
+holds it. It leaves the stored zone unchanged, and its message carries nothing
+of that zone.
 
 With no `dns:` section the answer is `UNAVAILABLE` with an `ErrorInfo` detail,
 reason `SERVICE_NOT_CONFIGURED` and metadata `service=dns`. Every method checks

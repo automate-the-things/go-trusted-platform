@@ -1,6 +1,6 @@
 # Remote-Access VPN — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/gateway/services/vpn`, `pkg/sdn/gateway/ipc`, `pkg/sdn/tunnel`, `pkg/vpn` · Last verified: 2026-10-16
+> **Status: NORMATIVE** · Scope: `pkg/sdn/gateway/services/vpn`, `pkg/sdn/gateway/ipc`, `pkg/sdn/tunnel`, `pkg/vpn` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The operator control plane, the admission core and listener, both data planes
 > and the client agent are implemented. `gatewayd` does not assemble the VPN
@@ -85,7 +85,9 @@ The `wireguard` process builds the hub plane in `vpnDataPlanes`
 (`pkg/sdn/gateway/commands`), only in a `!fips` build whose configuration
 offers `wireguard` and sets `wireguard.key-ref` and `wireguard.address` (§5).
 `resolveVPNHubKey` resolves the key first; without a key, or without either
-setting, the process hosts no plane and every peer RPC is refused.
+setting, the process hosts no plane and every peer RPC is refused. In a `fips`
+build `vpnDataPlanes` logs a warning and returns no plane, so a FIPS `gatewayd`
+starts no VPN data plane.
 `serveProcess` wraps the planes in `NewPlaneHost`, starts them before it
 listens and publishes them with `SetVPNPlanes`.
 
@@ -133,7 +135,7 @@ The hub's zone enforcement is installed before the plane is built:
 | `sdk/go/services/vpn.Client`, `NewClientFromGRPC` | The Go client the CLI and the integration suite use, over any transport |
 | `PathChallenges`, `PathAdmissions`, `LeasePath`, `LeaseRenewPath`; `ChallengeWire`, `AdmissionRequestWire`, `RenewalRequestWire`, `AttestationWire`, `PersonFactorWire`, `PeerWire`, `LeaseWire`, `EndpointWire`; `RefusalClass`, `RefusalWire`, `RefusalOf(err)`; `DecodeRequest(r, into)` (`pkg/sdn/gateway/services/vpn/wire.go`) | The admission listener's wire contract ([api.md](api.md) §5), shared by the listener and the client so the two cannot drift. `RefusalOf` is the one place a typed admission error becomes a reason class and an HTTP status. `DecodeRequest` is the listener's body rule — an unknown field or trailing data is `ErrInvalidRequest{Field: "body"}` — and the client's tests decode every body they send with it |
 | `pkg/vpn/agent`: `Agent` (`New(Deps)`, `Connect`, `Disconnect`, `Lease`, `Posture`, `Renew`, `KeepAlive`), the `Device` / `PostureSource` / `FactorSigner` / `DataPlane` / `Gateway` / `StateStore` seams | The client admission: dial with the device certificate, fetch the challenge, pick a plane, bind the quote and the factor to the nonce, admit under `ConnectOptions.TenantID` (required: an empty tenant is `ErrInvalidOptions{Field: "tenant"}` before anything is dialled), bring the plane up, record the lease. A plane that fails to come up, or a lease that cannot be recorded, is torn down and revoked (`ErrRollback` when the cleanup itself fails). The undo runs on its own context, bounded at 10 s from the moment the cleanup begins and detached from the connect's cancellation, so a connect cancelled or timed out after admission still releases the peer and its address. `Disconnect` revokes and tears down; a lease the gateway no longer holds counts as gone |
-| `(*Agent).Renew(ctx)`, `(*Agent).KeepAlive(ctx)`, `Deps.After`, `State.Factor`, `ErrLeaseLapsed` | Renewal over a fresh challenge: a `RenewalRequestWire` with the same quote, posture and person-factor evidence as an admission (the factor `connect` presented, kept in `State.Factor`). It names no device, plane, zones or peer; the gateway keeps the held lease's. A refusal ends the lease (revoke, plane down, state removed; `ErrRollback` when that fails) unless it is `renewal-not-open`, `nonce-unknown` or a 503, which keep it. A renewal answered with another lease or plane is `ErrInvalidResponse` and keeps the held lease. `KeepAlive` waits on `Deps.After` (default `time.After`) until each `RenewAtUnix`, retries any other failure every 30 s capped at expiry, ends an expired lease with `ErrLeaseLapsed` (which unwraps to the last failure), and returns nil when its context ends |
+| `(*Agent).Renew(ctx)`, `(*Agent).KeepAlive(ctx)`, `Deps.After`, `State.Factor`, `ErrLeaseLapsed` | Renewal over a fresh challenge: a `RenewalRequestWire` with the same quote, posture and person-factor evidence as an admission (the factor `connect` presented, kept in `State.Factor`). It names no device, plane, zones or peer; the gateway keeps the held lease's. A refusal ends the lease (revoke, plane down, state removed; `ErrRollback` when that fails) unless it is `renewal-not-open`, `nonce-unknown` or a 503, which keep it. The gateway itself revokes the lease when the posture policy cannot be read (`posture-unavailable`), so the client's next renewal is refused `lease-not-found`. A renewal answered with another lease or plane is `ErrInvalidResponse` and keeps the held lease. `KeepAlive` waits on `Deps.After` (default `time.After`) until each `RenewAtUnix`, retries any other failure every 30 s capped at expiry, ends an expired lease with `ErrLeaseLapsed` (which unwraps to the last failure), and returns nil when its context ends |
 | `HTTPGateway`, `NewHTTPGateway`, `DialHTTPGateway` | The admission client (`Challenge`, `Admit`, `Renew` to `LeaseRenewPath`, `Revoke`): TLS 1.3, the device certificate as the client certificate, the gateway verified against the given roots. A non-2xx answer decodes as `RefusedError{Status, Class, Rules}`; anything that is not the contract is `ErrInvalidResponse` |
 | `TPMDevice`, `NewTPMDevice(TPMDeviceConfig)`; `HostDevice`, `OpenHostDevice(HostDeviceOptions)` | The TPM-backed `Device`. `OpenHostDevice` opens the TPM from the platform configuration's `tpm` section through the SDK's `xkms.NewTPM2` (no key, blob or certificate store), names unnamed IAK/IDevID keys `<hostname>-iak` / `<hostname>-idevid` as platformd does, and signs the mTLS handshake with the IDevID key (`platform.NewTPMSigner`). The certificate chain comes from `--idevid-cert`, else the TPM's NV index. `Quote` is `attestation/service.CollectHostAttestation` over the nonce, carrying the IDevID certificate. A missing configuration, TPM, IDevID key or certificate is `ErrNoDevice` / `ErrIDevIDCertificate` (exit 1) |
 | `HostPosture`, `NewHostPosture` | The posture collector (§4) |
@@ -181,7 +183,9 @@ The hub's zone enforcement is installed before the plane is built:
   compiled zone matrix, the same object the OVS flows and the trusted proxy use.
 - **Idempotent revoke**; concurrent renew/revoke resolve to revoked. Every multi-step lease operation for one (tenant, device) — admit's find/replace/allocate/install/put, renew's get/verify/put, revoke and the expiry sweep — runs under a per-device lock (`keyLock`), so concurrent admissions cannot both see "no lease" and orphan a peer. Lock order is `enrolGate` before a device lock, never the reverse. Revocation and orphan address reclaim are serialized by the enrolment gate: every revoke path (renew, revoke, the expiry sweep, admit's replacement, the enrolment sweep) holds `enrolGate`, and reclaim holds it for writing across its lease and allocation snapshots and its releases, so reclaim never sees an address between its lease's deletion and its release, and never releases an address another gateway took from the shared pool after a revocation freed it.
 - **Ordering**: the address is allocated before the peer is installed and
-  released after the peer is removed; a failed install releases the address.
+  released after the peer is removed; a failed install releases the address once
+  the peer's removal has succeeded; otherwise the sweep retries the removal and
+  then releases it.
 - **FIPS**: `DataPlaneWireGuard` and `wireguardPlane` live in `//go:build !fips`
   files; the `fips` build has no WireGuard symbol at all.
 
@@ -204,8 +208,8 @@ answers with (`refusalRules` in `wire.go`).
 | `ErrPoolExhausted{Pool, Cause}` | the pool gives no address | 503 |
 | `ErrDataPlaneUnavailable{Kind, Reason, Cause}` | the plane's process is unreachable, or the kind is absent in this build | 503 |
 | `ErrDataPlaneNotStarted{Kind}` | the plane is not started | 503 |
-| `ErrPeerKeyInvalid{Kind, Reason}` | the lease lacks the client material the plane binds a peer with | 400 |
-| `ErrPeerConflict{Kind, LeaseID, Existing, Reason}` | the plane already holds the key or address for another lease | 409 |
+| `ErrPeerKeyInvalid{Kind, Reason}` | the lease lacks the client material the plane binds a peer with | 400 alone; an admission wraps it in `ErrDataPlaneUnavailable`, so the client gets 503 |
+| `ErrPeerConflict{Kind, LeaseID, Existing, Reason}` | the plane already holds the key or address for another lease | 409 alone; an admission wraps it in `ErrDataPlaneUnavailable`, so the client gets 503 |
 | `ErrLeaseStoreUnavailable{Cause}` | the lease store could not be read or written | 503 |
 | `ErrRevocationNotRecorded{LeaseID, Cause}` | neither the journal nor the control plane took a revocation; wrapped by `ErrLeaseStoreUnavailable` | 503 |
 | `ErrLeaseExpired{LeaseID}` | renewal after `ExpiresAt` | 410 |
@@ -225,7 +229,7 @@ answers with (`refusalRules` in `wire.go`).
 On the admission listener each of these reaches the client as a `RefusalClass`
 (`RefusalOf`, [api.md](api.md) §5, which has the full class and status table):
 the `calleradmission` reason for `ErrPeerRefused`, otherwise the error's
-kebab-case name (`posture-violation`, `pool-exhausted`, `peer-conflict`, …).
+kebab-case name (`posture-violation`, `pool-exhausted`, `renewal-not-open`, …).
 `ErrDataPlaneNotStarted` shares `data-plane-unavailable` and `ErrPeerKeyInvalid`
 shares `invalid-request`. The client turns the class back into `RefusedError`
 and its exit code.

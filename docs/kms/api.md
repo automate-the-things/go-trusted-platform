@@ -1,6 +1,6 @@
 # Key Management — API
 
-> **Status: NORMATIVE** · Scope: KMS routes on every transport · Last verified: 2026-10-16
+> **Status: NORMATIVE** · Scope: KMS routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -22,11 +22,40 @@ A gRPC cell written `Service.Method` names one of those.
 REST: base path `/api/v1/kms`. The webservice router
 (`pkg/webservice/v1/rest/kms/router.go`) serves the routes keyed by name; the
 daemon REST server (`RESTServer.SetKMSHandlers`, `pkg/api/daemon/rest_service.go`,
-mounting the handlers in `pkg/api/rest/kms_handlers.go`) serves export and the batch operations. Both serve rewrap.
+mounting the handlers in `pkg/api/rest/kms_handlers.go`) serves the routes listed
+under [Daemon REST routes](#daemon-rest-routes). Only the daemon serves export
+and the batch operations; both serve rewrap.
 QUIC: key management `0xC0`–`0xCF`, crypto `0xD0`–`0xDA`, plus a **KMS
 extended category opcode `0xCD`** whose subs `0x08`–`0x10` are the DEK calls.
 The `OpDEK*` bytes `0xF0`–`0xF5` are reserved and unserved.
 MCP: 29 `kms_*` tools, 12 `secret_*` tools and 6 `dek_*` tools.
+
+### Daemon REST routes
+
+The daemon REST server addresses a key by its ID: in the path for key
+management, and in the JSON body for the cryptographic calls. Byte values in
+the bodies are base64.
+
+| Route under `/api/v1/kms` | Method | Key named by |
+|---|---|---|
+| `/keys` | `GET`, `POST` | `name` in the `POST` body |
+| `/keys/import` | `POST` | `name` in the body |
+| `/keys/{id}` | `GET`, `DELETE` | path |
+| `/keys/{id}/rotate` | `POST` | path |
+| `/keys/{id}/export`, `/keys/{id}/versions` | `GET` | path |
+| `/encrypt`, `/decrypt`, `/batch-encrypt`, `/batch-decrypt` | `POST` | `key_id` in the body |
+| `/sign`, `/verify`, `/hmac` | `POST` | `key_id` in the body |
+| `/rewrap` | `POST` | `source_key_id` and `destination_key_id` in the body |
+| `/hash`, `/random` | `POST` | no key |
+| `/status` | `GET` | no key |
+
+`GET /api/v1/kms/status` answers `backend_type`, `status` and `timestamp`, and
+when they are set `device`, `region`, `key_id`, `pcr_banks`, `pcr_registers` and
+`capabilities`. The web service's `GET /api/v1/kms/backend/status` carries no
+`timestamp`.
+
+The daemon REST server has no route for key revocation, key status updates, key
+metadata, key policy, the algorithm list, HMAC verification, DEKs or secrets.
 
 ---
 
@@ -50,7 +79,7 @@ MCP: 29 `kms_*` tools, 12 `secret_*` tools and 6 `dek_*` tools.
 | Get key policy | `GET /api/v1/kms/keys/{name}/policy` | `KeyManagement.GetKeyPolicy` | as above | `kms_get_key_policy` (`kms:read`) | — |
 | Set key policy | `PUT /api/v1/kms/keys/{name}/policy` | `KeyManagement.SetKeyPolicy` | as above | `kms_set_key_policy` (`kms:write`) | — |
 | List algorithms | `GET /api/v1/kms/algorithms` | `KeyManagement.GetSupportedAlgorithms` | as above | `kms_supported_algorithms` (`kms:read`) | — |
-| Backend status | `GET /api/v1/kms/backend/status` | `BackendStatus` | as above | `kms_backend_status` (`kms:read`) | ✅ |
+| Backend status | `GET /api/v1/kms/backend/status`; daemon `GET /api/v1/kms/status` | `BackendStatus` | as above | `kms_backend_status` (`kms:read`) | ✅ |
 
 **REST export takes its options as query values:** `wrapping_key_id`,
 `wrapping_algorithm` and `format` as their proto enum numbers, and `version`.
@@ -429,7 +458,7 @@ policy and version list, and the secret inventory, are all disclosure.
 The gate is
 `v1Router.gated(common.ROLE_ADMIN)` in `pkg/webservice/v1/router.go`;
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c has the mechanism
-and [`docs/api/engineering.md`](../web/engineering.md#rest-router-layer-apiv1) the router-level
+and [`docs/web/engineering.md`](../web/engineering.md#rest-router-layer-apiv1) the router-level
 picture. The gRPC and MCP positions are the scope catalogs above.
 
 ### REST also requires system-tenant membership

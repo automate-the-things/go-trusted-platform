@@ -32,9 +32,9 @@ var privateRanges = []netip.Prefix{
 //     netplan.DefaultBase (pkg/sdn/netplan/number.go), an IPv4 /8 that no
 //     documentation range can hold;
 //   - docs/gateway/user.md, docs/installer/user.md, docs/ntp/architecture.md,
-//     docs/ntp/user.md, docs/operations/gateway-bringup.md and
+//     docs/ntp/user.md and
 //     docs/plans/1994.md quote addresses of that same block-4 reference plan,
-//     as do docs/sdn/api-reference-rest.md, docs/sdn/configuration.md,
+//     as do docs/sdn/configuration.md,
 //     docs/sdn/ipam/configuration.md, docs/sdn/overlay/configuration.md,
 //     docs/sdn/tunnel/README.md, docs/sdn/tunnel/configuration.md and
 //     docs/sdn/user.md;

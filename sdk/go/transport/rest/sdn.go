@@ -26,7 +26,7 @@ import (
 // SDN bridges, ports, flows, policies and VLANs (#452, #445). The webservice
 // SDN router (pkg/webservice/v1/rest/sdn/router.go) keys a bridge by the ID
 // in the path and a port by its bridge and port in the path, as
-// docs/sdn/api-reference-rest.md specifies.
+// docs/sdn/api.md specifies.
 //
 // The server decodes the proto requests and answers the proto replies with
 // protojson. Every SDN request body is sent as protojson too: the default

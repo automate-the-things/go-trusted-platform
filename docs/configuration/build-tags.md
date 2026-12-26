@@ -207,8 +207,22 @@ Three targets run the unit tests of a build without one default tag.
 | Target | Tag dropped | Tests |
 |---|---|---|
 | `make test-noopa` | `opa` | The OPA engine packages and their consumers |
-| `make test-nokubernetes` | `kubernetes` | The `platformctl kube` stub |
+| `make test-nokubernetes` | `kubernetes` | The stubs of `platformctl kube` and of the node image packages (`./pkg/nodeimage/...`) |
 | `make test-nonbd` | `nbd` | The packages that split on the tag; it also compiles `platformctl`, `pxeboot`, `platformd` and `deploy-agent` without it |
+
+## Test-Only Tags
+
+These tags compile test code only, and no `WITH_*` variable sets them. A default
+build or test run leaves that code out.
+
+| Build tag | Set by | What it compiles |
+|---|---|---|
+| `nat64vm` | `make nat64-vm-suite`, for `make integration-test-nat64` | The NAT64 driver and datapath tests in `test/integration/sdn`, which run inside a test VM with the Jool kernel module |
+| `eventlog_live` | `make integration-test-diskimage-eventlog` | The tests in `test/integration/diskimage` that boot an image and check its event log against the signed measurement manifest |
+| `topology` | `make integration-test-sdn-topology` | The multi-node SDN tests in `test/integration/sdn/topology`; the host needs `docker-compose` |
+| `floci_integration` | `make integration-test-compute-aws`, together with `awscompute` | The EC2 lifecycle test in `pkg/compute/aws`, which runs against the Floci emulator |
+| `e2e_seed` | No make target | A `platformd` for the console's end-to-end tests: at start it loads host manifests from the directory in `PLATFORMD_ATTESTATION_SEED_DIR` into the attestation store. Never deploy a binary built with it |
+| `spike` | No make target; `go run -tags spike ./test/spike/nat64` | A throughput measurement of a NAT64 translator in Go |
 
 ## Build Examples
 

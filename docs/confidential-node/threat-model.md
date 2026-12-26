@@ -100,7 +100,7 @@ Two requirements of the table are not decided. Nothing below is built on an assu
 
 | Point | What waits | What is blocked until it is answered |
 |---|---|---|
-| Block integrity of a data volume on a confidential node (C5) | Whether such a volume must carry an integrity mode by default. Today's rows give cipher and integrity mode as parameters with no integrity by default | The integrity part of slice 10 (`in-guest-images-and-volumes`) of [plans/2961.md](../plans/2961.md); `volume` (#92) for confidential nodes |
+| Block integrity of a data volume on a confidential node (C5) | Whether such a volume must carry an integrity mode by default. Today's rows give cipher and integrity mode as parameters with no integrity by default | The integrity part of `confidential-node` (#2961) in [docs/SPEC.md](../SPEC.md); `volume` (#92) for confidential nodes |
 | Replay of an older signed seed (C13) | Whether, and how, a node started from a seed other than the one in force is refused a key | The replay part of `seed-trust-measurement` (#2981) and `cloud-seed-delivery` (#3851) |
 
 ## 7. Out of scope

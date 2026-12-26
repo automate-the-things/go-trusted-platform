@@ -5,7 +5,7 @@
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [user.md](user.md).
 
 The design is in [architecture.md](architecture.md); the plan for the rest of
-the row, with its open owner questions, is [docs/plans/92.md](../plans/92.md).
+the row is [docs/plans/92.md](../plans/92.md).
 
 ---
 

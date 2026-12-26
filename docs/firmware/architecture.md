@@ -151,7 +151,8 @@ work for a file key, a TPM key, and a key that lives on another machine.
 
 ### 5.2 Remote signing — the only part that crosses a host boundary
 
-For `resign-mode: remote` the node holds no DB private key at all:
+For `resign-mode: remote`, with a remote signer configured and reachable at
+install, the DB key stays in the KMS:
 
 1. The node computes the Authenticode digest locally.
 2. It sends `{ek_serial, mac_address, eab_key_id, eab_hmac, nonce, ek_cert, digest, key_ref}`
@@ -286,11 +287,13 @@ what it is.
   has no caller outside the tests, which check it against OpenSSL and a FIPS
   kernel. In-tree modules are signed by the kernel build itself. Out-of-tree
   module signing is a library capability with no CLI verb.
-- **It does not sign, flash or update device firmware.** There is no AVR,
-  Raspberry Pi or Android firmware support and no `platformctl firmware` command
-  group. `pkg/firmware` holds only `pkg/firmware/avr/attestation`, which verifies
-  the attestation evidence of an AVR device; see
-  [avr-attestation.md](avr-attestation.md).
+- **It does not sign, flash or update device firmware.** Microcontroller
+  firmware (AVR, Cortex-M and ESP32) is the separate
+  [trusted-firmware](https://github.com/automate-the-things/trusted-firmware)
+  project. There is no Raspberry Pi or Android firmware support and no
+  `platformctl firmware` command group. `pkg/firmware` holds only
+  `pkg/firmware/avr/attestation`, which appraises the attestation evidence of a
+  trusted-firmware device; see [avr-attestation.md](avr-attestation.md).
 
 ---
 
@@ -410,4 +413,7 @@ Standards and background reading on BIOS security for a trusted or confidential 
 - [`docs/vtpm/`](../vtpm/) — Secure Boot key enrollment for guest VMs
 - [secure-boot.md](secure-boot.md) — Secure Boot configuration and the hardware
   tests
-- [avr-attestation.md](avr-attestation.md) — `pkg/firmware/avr/attestation`
+- [avr-attestation.md](avr-attestation.md) — attestation of trusted-firmware
+  devices, `pkg/firmware/avr/attestation`
+- [rpi.md](rpi.md) — the Raspberry Pi boot chain: what this repository builds and
+  what it does not

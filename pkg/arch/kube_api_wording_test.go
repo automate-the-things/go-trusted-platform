@@ -144,7 +144,7 @@ func TestKubernetesAPIDocsSayCompatibleNeverConformant(t *testing.T) {
 				rel, kubernetesConformanceRow, sentence)
 		}
 	}
-	for _, rel := range []string{"docs/SPEC.md", "docs/kubernetes-api/README.md"} {
+	for _, rel := range []string{"docs/SPEC.md", "docs/kubernetes-api/architecture.md"} {
 		if !strings.Contains(texts[rel], "described as compatible") {
 			t.Errorf("%s does not say that the API front is described as compatible", rel)
 		}

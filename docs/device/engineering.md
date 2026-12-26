@@ -500,7 +500,7 @@ Profile-level configuration knobs worth knowing:
   (`datastore.ErrTrailingData`). A number in an `any`-typed field, such as
   `DeviceProfile.Config` or `Blob.Entity`, therefore
   reads back as `json.Number`, not `float64`, and an integer above 2^53
-  round-trips exactly (#125). The indexed qrdb profile DAO's index reads
+  round-trips exactly. The indexed qrdb profile DAO's index reads
   (`QRDBDeviceProfileDAO.GetByModel`, `ListByTenant`) re-read each hit by ID
   through the same helper, because the SDK's decoder reads such numbers as
   `float64`; a profile whose model or tenant changed since the index query is

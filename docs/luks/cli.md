@@ -149,8 +149,8 @@ Output: `slot`, `token_id`.
 
 `--require-pin` is refused by the daemon (`ErrLUKSFIDO2PINUnsupported`, an
 invalid-request error) and nothing is written: the SDK's FIDO2 handler has no
-PIN support. Use `--require-uv`. `--credential-id` accepts hex, base64 or
-base64url.
+PIN support. Use `--require-uv`. `--credential-id` accepts hex, base64
+(padded or not) or unpadded base64url.
 
 ```
 platformctl luks enroll-fido2 --device /dev/<device> \

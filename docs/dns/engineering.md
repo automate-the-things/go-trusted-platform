@@ -89,13 +89,13 @@ deletes it; a failed delete is reported as `CleanupError`.
 
 ### 3.2 Domain ownership verification is not implemented
 
-`pkg/dns/service.go:493`:
+`pkg/dns/service.go:510`:
 
 > *"DEFERRED: Domain ownership verification not yet implemented. Blocked by: IAM
 > domain ownership model."*
 
 Zone registration currently checks only that the zone does not already exist
-(`ErrZoneAlreadyExists`, `service.go:496`). Nothing verifies that the requester is entitled to the
+(`ErrZoneAlreadyExists`, `service.go:513`). Nothing verifies that the requester is entitled to the
 name. Combined with `allow-registration`, `allow-internal-registration` and
 `allow-external-registration` in the configuration, this means **enabling
 external registration on an authoritative server lets a caller claim any zone

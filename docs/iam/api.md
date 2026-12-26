@@ -99,8 +99,9 @@ build both from the same converters (`pkg/webservice/v1/rest/iam/proto.go`).
 `total` repeats `totalItems` as a protojson int64 string, and protojson omits
 a zero field. The Go SDK's REST
 transport routes ListUsers, ListGroups, ListRoles and ListTenants with no
-query parameters, so it reads page 1 of 50. No policy or application RPC has
-an SDK REST route. The web console reads the list replies typed as the
+query parameters, so it reads page 1 of 50. The policy RPCs have
+tenant-scoped SDK REST routes under `/api/v1/iam/tenants/{tenant}/policies`; no
+application RPC has an SDK REST route. The web console reads the list replies typed as the
 JavaScript SDK's `ListIAM*Response`; the single-resource Get replies stay the
 bare resource, so the console still accepts both a bare and a wrapped one there.
 
@@ -299,8 +300,8 @@ service that failed to start — every such call answers
 **`POST /api/v1/iam/tenants` is not `POST /api/v1/tenants`.** The first creates
 an IAM scoping boundary for users, groups, roles and policies. The second
 allocates a VLAN, a bridge, a keyspace and a DEK
-([`docs/tenant/`](../tenant/)). Two routes, one word, two meanings — raised as an
-owner question.
+([`docs/tenant/`](../tenant/)). Both routes are served, and neither replaces the
+other.
 
 ---
 
@@ -741,6 +742,5 @@ Distinguish that from a 400 for a malformed request body.
 
 ## 10. Versioning
 
-REST under `/api/v1`; gRPC package `platform.v1`. Nothing deprecated. The two
-parallel tenant trees in §2 and the two meanings of "tenant" in §6 are
-duplications awaiting an owner decision.
+REST under `/api/v1`; gRPC package `platform.v1`. Nothing deprecated. Both
+route trees in §2 are served, and so are both meanings of "tenant" in §6.

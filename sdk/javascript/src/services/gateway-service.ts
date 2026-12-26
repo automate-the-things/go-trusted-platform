@@ -461,8 +461,9 @@ export class GatewayService extends BaseService {
 
   /**
    * Update an IPAM pool. Only the fields set in the request are sent: the
-   * server keeps an omitted field, while an empty `reserved` list or an
-   * empty `rangeStart`/`rangeEnd` clears it.
+   * server keeps an omitted field, and an empty `reserved` list clears it.
+   * To clear the range, send both `rangeStart` and `rangeEnd` as empty
+   * strings: the server refuses one without the other.
    *
    * @param id - Pool ID
    * @param request - The fields to change

@@ -8,9 +8,9 @@
 ## What this is
 
 The platform's key-management surface: generate and rotate keys, encrypt,
-decrypt, sign, verify, mint data-encryption keys, and store secrets — all
-against whatever backend the deployment uses (hardware TPM, PKCS#11, a cloud
-KMS, or software).
+decrypt, sign, verify, mint data-encryption keys, and store secrets. In the
+embedded data plane the software backend holds the keys
+([architecture.md](architecture.md#which-backend-holds-the-keys)).
 
 ---
 
@@ -34,8 +34,9 @@ depend on the server ([Secrets](#secrets)). [cli.md](cli.md) §2 has the full tr
 platformctl kms status
 ```
 
-Backend status tells you whether keys are in hardware, in a cloud KMS, or in
-software. Everything else you conclude about key custody depends on that answer.
+The status names the backend that holds the keys. With the embedded data plane
+it is always the software backend, and no platform setting selects another one.
+A separate data plane server uses the backend from its own configuration.
 
 ---
 
@@ -101,7 +102,20 @@ approach.
 
 ## Secrets
 
-The CLI subtree is a stub. The API is not:
+```bash
+platformctl kms secrets store api-token --value "s3cret" --tag env=prod
+platformctl kms secrets list
+platformctl kms secrets get api-token
+platformctl kms secrets delete api-token
+```
+
+Versions, rollback, rotation and rotation policy have verbs too
+([cli.md](cli.md) §7). They need a server that serves them: a platformd running
+its embedded KMS refuses `rotate`, `version`, `versions`, `rollback`, `status`
+and `policy`. `kms secrets watch` always refuses.
+
+The same operations are on REST. The caller needs the `admin` role and a
+membership in the system tenant:
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $TOKEN" \
@@ -111,9 +125,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
      https://platform.example.com/api/v1/kms/secrets/api-token
 ```
 
-Versions, rollback and rotation policy are all there. Note that secrets have
-**no gRPC service** — they are REST, QUIC and partially MCP — so the SDK's typed
-gRPC path and embedded mode cannot reach them.
+Write a `/` in a secret name as `%2F` in the URL.
 
 ---
 

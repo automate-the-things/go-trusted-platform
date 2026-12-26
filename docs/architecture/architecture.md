@@ -31,7 +31,7 @@ The four-layer chain understates what the module actually declares. The full set
 | `go-quicbaas/sdk/go` | direct | Imported directly; the single sanctioned runtime path |
 | `go-quicbaas` | direct | Imported directly for the `api/proto` protobuf types (`pkg/api/daemon`, `pkg/cli/commands/kms`, `sdk/go`), and for `pkg/iam` (`pkg/api/daemon`), `pkg/service` (`pkg/storage/quicbaas`) and `pkg/errors` (`pkg/webservice/v1/rest/iam`) |
 | `go-trusted-platform/sdk/go` | direct (`replace` → `./sdk/go`) | This repository's own Go SDK |
-| `trusted-firmware/sdk/go` | direct | Imported directly for AVR attestation (`pkg/firmware/avr/attestation`) |
+| `trusted-firmware/sdk/go` | direct | Imported directly for the attestation of trusted-firmware devices (`pkg/firmware/avr/attestation`) |
 | `go-codec` | direct | Imported directly (`pkg/api/daemon/daemon.go`, and `sdk/go/wire/quicwire` in the SDK module) |
 | `go-luks2` | direct | Imported directly (`pkg/app/backends`, `pkg/boot/commands`, `pkg/cli/commands`, `pkg/cli/commands/luks`, `pkg/firstboot`, `pkg/installer`, `pkg/storage/drive`, `pkg/storage/luks`) |
 | `go-xkms`, `go-xkms/sdk/go` | indirect | **Never imported.** Present because the `quicbaas/sdk/go/xkms/*` type-alias re-exports resolve into them |

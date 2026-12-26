@@ -319,17 +319,17 @@ and copy its output there first; otherwise the target stops with
 A binary without an embedded console serves the directory in `home`. Put the
 built console there, or give it to the ISO builder.
 
-`platformctl iso create` looks for the console in this order
-(`resolveWebUIPath`, `pkg/cli/commands/iso/iso_builder.go`):
+`platformctl iso create` (`pkg/cli/commands/iso/create.go`) and
+`iso test client-server` (`resolveWebUIPath`, `pkg/cli/commands/iso/iso_builder.go`)
+look for the console in this order:
 
 1. the path given with `--webui`, a directory or a tarball; a missing path stops
    the build
 2. `public_html.tar.gz` in the current directory
 3. `public_html/` in the current directory, when it is not empty
-4. `make build-public-html`
 
-The Makefile of this repository has no `build-public-html` target, so step 4
-fails and stops the ISO build. Supply one of the first three.
+With none of them, `iso create` builds an ISO without a console and prints no
+message, and `iso test client-server` stops with an error that names `--webui`.
 
 ### 8.3 Make targets
 
@@ -495,8 +495,8 @@ them:
 | `/api/v1/piv` | `SetPIVService` |
 | `/api/v1/services` | `registerRoutes` |
 | `/api/v1/version` | `registerRoutes` |
-| `/api/v1/sdn/gateway/{lb,nat64,overlay,perf}` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/ipam`) |
-| `/api/v1/kms/{batch-encrypt,batch-decrypt,rewrap}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
+| `/api/v1/sdn/gateway/overlay`, `/api/v1/sdn/gateway/perf/flows` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/{ipam,lb,nat64}`, `perf/conntrack` and `perf/datapath`) |
+| `/api/v1/kms/{batch-encrypt,batch-decrypt}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
 
 The list is `DaemonOnlyPrefixes` in `pkg/testutil/routeclaims.go`; a
 placeholder segment in an entry matches any one path segment. Two tests
@@ -631,6 +631,8 @@ justification, route by route.
 ## 11. Related
 
 - [architecture.md](architecture.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
+- [`docs/api/rest-routers.md`](../api/rest-routers.md) — the former page of the
+  REST router section above; it points back here
 - [`docs/iam/`](../iam/) — WebAuthn, users, the middleware this server applies
 - [`docs/registry/`](../registry/) — the `/v2` surface mounted at the root
 - [`docs/daemon/api.md`](../daemon/api.md) — where the other five transports live

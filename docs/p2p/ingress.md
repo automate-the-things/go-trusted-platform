@@ -10,7 +10,7 @@
 
 - The company holds its own ASN and allocated IPv4 and IPv6 networks, announced
   from company sites. That routing is done outside the platform today.
-- `gatewayd` embeds a BGP speaker ([BGP](../bgp/architecture.md)). It originates
+- `gatewayd` embeds a BGP speaker ([BGP](../sdn/bgp/architecture.md)). It originates
   EVPN routes for the overlay, but no transit prefix, and has no health-based
   withdraw.
 - `NewRPKIValidator` in `pkg/sdn/bgp/rpki.go` has no production caller.

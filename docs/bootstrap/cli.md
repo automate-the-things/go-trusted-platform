@@ -135,7 +135,7 @@ platformctl init --so-pin "$SO_PIN" --user-pin "$USER_PIN" \
 ```
 
 `platformctl ceremony init` does nothing but fail with an error that names this
-command ([`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony)).
+command ([`docs/barrier/cli.md`](../barrier/cli.md#platformctl-ceremony)).
 
 ---
 
@@ -702,7 +702,7 @@ wired, so the attach fails.
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--reseal-pcrs` | bool | `true` | Recorded but not read; recovery does not reseal the TPM-PCR key |
-| `--fido2` | bool | **`true`** | Recorded but not read; `recovery` does not unlock with FIDO2 |
+| `--fido2` | bool | **`true`** | Offer FIDO2 unlock; `--fido2=false` leaves the password |
 | `--interactive` | bool | `false` | Interactive recovery menu |
 
 ```bash
@@ -717,12 +717,13 @@ Disabling it registers none of them: only the first-boot `Keyfile` strategy
 remains, so an enrolled node cannot unlock at all (`registerDefaultStrategies`
 in `pkg/initrd/initrd.go`).
 
-**`recovery` has no password or FIDO2 unlock.** `platform-initrd boot` has the
-fallback unlock methods (`--fallback`). The `--interactive` menu of `recovery`
-offers TPM diagnostics, a PCR comparison, an emergency shell and a reboot.
-`recovery` registers one unlock method, the first-boot key file
-`/mnt/installer/luks-key.bin`, so the password entry of the menu answers
-`password strategy not available`. Its log is `/var/log/platformd/recovery.log`.
+**`recovery` unlocks with a FIDO2 key or the password**, after the first-boot key
+file `/mnt/installer/luks-key.bin` when that is present. It does not try the TPM
+methods, because it has no seal PCRs of the node to unseal with. The
+`--interactive` menu offers a password unlock, TPM diagnostics, the current PCR
+values, an emergency shell and a reboot; it has no FIDO2 entry. Its password
+entry asks for the passphrase twice and uses the second answer. The log is
+`/var/log/platformd/recovery.log`.
 
 **`recovery` never reseals.** The initrd cannot store a new seal, so a fallback
 unlock leaves the TPM-PCR key as it was and the next boot falls back again until

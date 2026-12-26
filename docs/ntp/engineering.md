@@ -275,6 +275,8 @@ Serve side (`validateServe`):
   §"Naming the NTS server" below. The list is not validated when NTS
   serving is off: the field is inert there and failing startup over an
   unused value would be the worse outcome.
+- when NTS is enabled, `port` must be 0–65535 (`ErrInvalidNTSKEPort`). It is
+  not checked when NTS serving is off.
 
 ### Naming the NTS server
 
@@ -437,7 +439,7 @@ implement `Unwrap`.
 | `ErrInvalidLocalStratum` | `Stratum` | Outside 1–15 |
 | `ErrMissingNTSMaterial` | `Field` | NTS enabled without cert or key |
 | `ErrInvalidNTSServerName` | `Name`, `Reason` | A `serve.nts.server-names` entry that cannot become a DNS SAN |
-| `ErrInvalidNTSKEPort` | `Port` | `serve.nts.port` negative or above 65535 (`0` selects `DefaultNTSKEPort`) |
+| `ErrInvalidNTSKEPort` | `Port` | NTS enabled and `serve.nts.port` negative or above 65535 (`0` selects `DefaultNTSKEPort`) |
 | `ErrInvalidTimeoutAction` | `Action` | Unknown `on-timeout` |
 | `ErrInvalidGateTimeout` | `Seconds` | Negative gate timeout |
 
@@ -663,8 +665,10 @@ transport. The devcontainer is Debian without OpenRC, so platformd's
 rendered file. `-x` keeps chronyd off the system clock, which the container
 shares with the CI host. Before it, `start_ntp_reference` starts a second
 `chronyd -x` that serves the loopback upstream as a `local stratum 8` reference
-with no command socket, and the runner waits (`chronyc waitsync`) until the
-daemon's chronyd has synchronised to it. The reference's config is
+with no command socket. The runner then waits, for up to 30 one-second polls
+(`chronyc waitsync 30 0 0 1`), for the daemon's chronyd to synchronise to it. If
+it does not, the runner prints a warning and goes on, and the `ntp` health
+component stays degraded. The reference's config is
 `/etc/chrony/reference.conf` and its pid file `/run/chrony/reference.pid`: the
 chrony AppArmor profile loaded on the CI host also confines chronyd in the
 privileged container and lets it read only `/etc/chrony/` and write only

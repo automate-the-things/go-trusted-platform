@@ -191,8 +191,8 @@ Every VM verb above reaches the daemon over `grpc`, `unix`, `rest`, `quic` and
 The destination is a daemon endpoint, not a hostname: migration goes
 daemon-to-daemon over mTLS gRPC. The VM must be running, and **a VM with a
 virtual TPM cannot migrate**, so it must have been created with `--tpm=false`.
-`--live` also needs `shared_storage` enabled in the source daemon's compute
-configuration.
+`--live` also needs `shared_storage` enabled in the compute configuration of both
+daemons, the source and the destination.
 
 ```bash
 platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443 --live

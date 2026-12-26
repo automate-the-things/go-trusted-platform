@@ -32,17 +32,17 @@ console bundle that goes on the installer ISO.
 |---|---|---|---|
 | `--webui` | string | `""` | Path to a WebUI directory or tarball — `public_html` or `public_html.tar.gz` |
 
-**Resolution order** (`resolveWebUIPath`, `pkg/cli/commands/iso/iso_builder.go`):
+**Resolution order** (`pkg/cli/commands/iso/create.go`):
 
 1. The `--webui` path. If it does not exist, the build stops with
-   `specified WebUI path not found: <path>`.
+   `WebUI path not found`.
 2. `public_html.tar.gz` in the current directory.
 3. `public_html/` in the current directory, when it is not empty.
-4. `make build-public-html`. The Makefile has no such target, so this step
-   always fails and the build stops with `failed to auto-build WebUI`.
 
-An ISO build therefore needs a console from one of the first three. Build it in
-the trusted-platform-console repository.
+With none of them, `iso create` builds an ISO without a console and prints no
+message. `iso test client-server` looks in the same places and stops with
+`no WebUI found: pass --webui with a public_html directory or a public_html.tar.gz`.
+Build the console in the trusted-platform-console repository.
 
 ```bash
 # Explicit bundle

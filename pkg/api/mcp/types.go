@@ -714,7 +714,7 @@ type ServiceProvider interface {
 	SDNAddPort(ctx context.Context, bridgeName string, portName string, portType string) error
 	SDNDeletePort(ctx context.Context, bridgeName string, portName string) error
 	// SDNApplyPolicy creates or replaces a policy. The document is the REST
-	// create-policy body (docs/sdn/api-reference-rest.md), so a policy has one
+	// create-policy body (docs/sdn/api.md), so a policy has one
 	// shape on every transport.
 	SDNApplyPolicy(ctx context.Context, policy json.RawMessage) (interface{}, error)
 	SDNGetPolicy(ctx context.Context, policyID string) (interface{}, error)

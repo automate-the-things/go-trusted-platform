@@ -136,7 +136,10 @@ tunnel until the renewal is refused; it does not reconnect.
 A renewal refusal either ends the lease or leaves it standing. It leaves it
 standing when the renewal window has not opened yet (`renewal-not-open`), the
 gateway no longer knows the nonce (`nonce-unknown`), or the gateway answers 503;
-`renew` still exits 4 and the data plane stays up. Every other refusal (a
+`renew` still exits 4 and the data plane stays up. One 503 is different: with
+`unavailable: posture policy` the gateway has already revoked the lease, so the
+tunnel carries no traffic and the next `renew` ends it here too. Every other
+refusal (a
 posture violation, a failed attestation, an unenrolled peer, an expired lease)
 ends it: the data plane comes down, the local lease is forgotten, and the verb
 exits with the refusal's code.

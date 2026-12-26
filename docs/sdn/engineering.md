@@ -10,7 +10,7 @@
 
 ## 1. Package layout
 
-`pkg/sdn/` is the largest subsystem in the repository: nineteen sub-packages
+`pkg/sdn/` is the largest subsystem in the repository: twenty sub-packages
 plus a handful of files at the root.
 
 | Package | Holds |
@@ -29,6 +29,7 @@ plus a handful of files at the root.
 | `pkg/sdn/arp`, `pkg/sdn/ct` | ARP handling (table reader + RFC 5227 duplicate-address detection), connection tracking |
 | `pkg/sdn/netlink` | Host networking via netlink (TAP, links, routes) |
 | `pkg/sdn/cluster` | Cluster-wide SDN state |
+| `pkg/sdn/vrf` | Tenant VRF numbers: an allocator that assigns them within one environment's plan and keeps them in a store |
 | `pkg/sdn/fhrp` | VRRPv3 speaker (RFC 5798) for the gateway's shared addresses (§5) |
 | `pkg/sdn/ipsec` | IPsec transport control: charon over VICI (§9) |
 | `pkg/sdn/gateway` | **Not this feature** — see [`docs/gateway/`](../gateway/) |
@@ -39,8 +40,164 @@ plus a handful of files at the root.
 `noop.go`, `noop_manager.go`, `memory_manager.go`, `port_name.go`,
 `service.go`, `types.go`, `errors.go`.
 
-`pkg/sdn/netlink` is one of the packages `make test` deliberately excludes
-because it needs real host networking; it is covered by `make integration-test`.
+`pkg/sdn/netlink` is one of the packages `make test` deliberately excludes,
+because some of its tests need real host networking. No make target or CI stage
+that gates a change runs its tests: see
+[Test layers and targets](#test-layers-and-targets).
+
+### Inside `pkg/sdn/ipam` and `pkg/sdn/gateway`
+
+`ipam/backends/` holds the storage backends (memory and quicbaas). `gateway/`
+holds `commands/` (the gatewayd commands), `modes/` (the EVPN overlay mode
+handler), `services/` (`edge`, `firewall`, `hostfw`, `loadbalancer`, `nat64`,
+`perf`, `vpn`), and `anycast/`, `controlplane/`, `ipc/`, `process/`,
+`proxysvc/`, `sdkclient/`, `secrets/` and `state/`.
+
+### Design rules and dependencies
+
+- **Pure Go.** The SDN runs no shell commands, with two exceptions in gatewayd:
+  it re-executes itself to supervise its children
+  (`gateway/process/launcher.go`), and the NAT64 driver runs the `jool` CLI
+  (`gateway/services/nat64/driver.go`).
+- **Native protocols.** The clients speak OVSDB JSON-RPC (RFC 7047) and the
+  OpenFlow 1.3 binary protocol directly.
+- **Core clients use the standard library only.** This covers `pkg/sdn/ovs`
+  (which also imports `openflow`) and `pkg/sdn/openflow`, not the whole
+  subsystem.
+
+Other packages use established libraries:
+
+| Package | Dependency | Why |
+|---|---|---|
+| `pkg/sdn/bgp` | `osrg/gobgp/v4` | The BGP session state machine and route handling: see [bgp/](bgp/architecture.md) |
+| `pkg/sdn/netlink`, `ipsec`, `tunnel`, `fhrp`, `gateway/process` | `vishvananda/netlink` | Kernel netlink socket operations |
+| `test/integration/sdn` | `ovn-org/libovsdb` | An independent OVSDB client, used as a test oracle against a real switch |
+
+### Go examples
+
+#### OVSDB Client
+
+```go
+import "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
+
+// Create client
+client, err := ovs.NewClient("/var/run/openvswitch/db.sock")
+if err != nil {
+    return err
+}
+
+// Connect
+ctx := context.Background()
+if err := client.Connect(ctx); err != nil {
+    return err
+}
+defer client.Close()
+
+// Create bridge
+bridge, err := client.CreateBridge(ctx, "br0")
+if err != nil {
+    return err
+}
+
+// Add port with VLAN
+port, err := client.AddPort(ctx, "br0", "eth0")
+if err != nil {
+    return err
+}
+
+// Set port VLAN
+err = client.SetPortVLAN(ctx, "eth0", 100)
+```
+
+#### OpenFlow Client
+
+```go
+import "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/openflow"
+
+// Create client
+ofClient, err := openflow.NewClient("br0")
+if err != nil {
+    return err
+}
+
+// Connect to bridge management socket
+ctx := context.Background()
+if err := ofClient.Connect(ctx); err != nil {
+    return err
+}
+defer ofClient.Close()
+
+// Add flow rule
+flow := openflow.NewFlowMod(1) // transaction ID
+flow.Priority = 100
+flow.Match.AddInPort(1)
+flow.Match.AddEthType(0x0800) // IPv4
+flow.Instructions = append(flow.Instructions,
+    openflow.NewInstructionApplyActions(openflow.NewActionOutput(2, 0xffff)))
+
+err = ofClient.AddFlow(ctx, flow)
+```
+
+#### ARP Lookup
+
+```go
+import "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/arp"
+
+// Create ARP table reader
+table := arp.NewTable()
+
+// Lookup MAC address from IP
+mac, err := table.LookupMAC("192.0.2.100")
+if err != nil {
+    // IP not in ARP cache
+    return err
+}
+
+fmt.Printf("MAC: %s\n", mac.String())
+```
+
+#### Policy Engine
+
+```go
+import "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
+
+// client is the connected *ovs.Client from above
+controller, err := policy.NewOVSFlowController(client)
+if err != nil {
+    return err
+}
+
+// Create policy engine
+config := policy.Config{
+    BridgeName:     "br0",
+    Decider:        decider, // required: policy.PortDecider
+    FlowController: controller,
+    PortController: controller,
+}
+
+engine, err := policy.NewEngine(config)
+if err != nil {
+    return err
+}
+
+// Set port to provisioning state
+err = engine.SetPortState("eth1", policy.PortStateProvisioning)
+
+// Apply production policy
+prodPolicy := &policy.PortPolicy{
+    TenantID: "tenant-1",
+    VLAN:     100,
+    ACLs: []policy.ACLRule{
+        {
+            Priority: 1000,
+            Match:    policy.FlowMatch{EthType: 0x0800, IPProto: 6, TCPDst: 443},
+            Action:   policy.FlowAction{Type: policy.FlowActionAllow},
+        },
+    },
+}
+
+err = engine.ApplyPolicy("eth1", prodPolicy)
+```
 
 ## 2. The port authentication state machine
 
@@ -62,6 +219,10 @@ because a RADIUS server said so. Nothing in `pkg/sdn/policy` speaks EAP.
 | `PortStateAuthorized` | `authorized` | Authenticated and authorised |
 | `PortStateQuarantined` | `quarantined` | Isolated VLAN for scanning or remediation |
 | `PortStateBlocked` | `blocked` | Blocked on policy violation |
+
+A port in `provisioning` or `enrolled` sits in the provisioning zone. An
+`authorized` port sits in the zone of its role's port class, and a
+`quarantined` port in the quarantine zone. The other states have no zone.
 
 **Transitions are an explicit allowlist**, not free movement
 (`validateTransition` in `pkg/sdn/policy/state.go`):
@@ -329,7 +490,8 @@ general switch-configuration API.
 | Integration | `test/integration/ipsec/` (`make integration-test-ipsec`) | musl charon peers in netns, IKEv2 through the go-xkms PKCS#11 module, ESP checked with `ip xfrm` (§9.3) |
 | Unit | `pkg/sdn/ipsec/filter_test.go`, `pkg/sdn/ipsec/xfrm_test.go` | the fail-closed floor, eviction and IKE limiter, evaluated in memory against the nftables rules and XFRM policies the package writes (§9.3) |
 
-`pkg/sdn/netlink` is excluded from `make test` and needs `make integration-test`.
+`pkg/sdn/netlink` is excluded from `make test`, and `make integration-test` does
+not run it either: run it with `make test-pkg PKG=./pkg/sdn/netlink/`.
 `noop.go` in `pkg/switch/` is the fixture that lets switch-dependent paths run
 without hardware.
 
@@ -1277,7 +1439,8 @@ against a real OVS.
 
 `make test` runs every `pkg/sdn/...` package except `pkg/sdn/netlink`, which
 `TEST_EXCLUDE` in the Makefile leaves out because it needs root and netlink.
-No CI stage runs the netlink tests.
+Its tests carry no build tag. No CI stage and no integration target runs them;
+`make test-pkg PKG=./pkg/sdn/netlink/` and `make coverage-sdn` do.
 
 ### Unit Tests
 
@@ -1298,6 +1461,11 @@ file plus coverage files. The core packages:
 | `pkg/sdn/ovs` | OVSDB client against a mock server (`client_test.go`), bridges, ports, flows and flow grammar, QoS, VXLAN, `ovs-appctl` (`appctl_test.go`), types |
 | `pkg/sdn/netlink` | Links and TAP devices, with mock netlink handles (`mock_netlink_test.go`, `tap_mock_test.go`) |
 | `pkg/sdn/policy` | Engine, state machine (`state_test.go`), port state transitions across network phases against a recording flow controller (`state_transition_test.go`), certificate extraction, monitor, enrollment hook, quarantine, admission, zone flows |
+
+The netlink package calls the kernel through the `NetlinkOps` interface
+(`netlink_ops.go`). A test installs a mock with `SetNetlinkOps` and restores the
+real one with `ResetNetlinkOps`. The tests that need real links
+return early, or check only the error path, when they do not run as root.
 
 #### Mock Servers
 
@@ -1595,5 +1763,5 @@ Flows not offloading (`dpctl/dump-flows type=offloaded` empty):
   [provisioning.md](provisioning.md), [Test layers and targets](#test-layers-and-targets) and
   [overlay/](overlay/README.md). The
   `dhcp/`, `fabric/`, `firewall/`, `ipam/`, `performance/` and `tunnel/`
-  subdirectories carry their own status. BGP is its own feature folder,
-  [docs/bgp/](../bgp/architecture.md)
+  subdirectories carry their own status. BGP has its own subfolder,
+  [bgp/](bgp/architecture.md)

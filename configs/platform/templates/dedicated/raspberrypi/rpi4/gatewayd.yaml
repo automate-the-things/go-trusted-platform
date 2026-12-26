@@ -9,7 +9,7 @@
 # pkg/sdn/gateway/commands/assembly.go LoadServeConfig — `gateway:`, `sdn:`,
 # `control-plane:`, `proxy:`, `trust:` — and nothing else.
 #
-# The shape is the bring-up described in docs/operations/gateway-bringup.md:
+# The shape is the bring-up described in docs/gateway/user.md:
 # one tunnel per uplink to an upstream relay, iBGP over the tunnel,
 # announcing nothing until the operator adds prefixes. The Pi 4 has one WAN
 # uplink (the USB 3 adapter, eth1) where the x10 gateway has two, so this file

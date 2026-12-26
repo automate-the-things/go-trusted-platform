@@ -478,6 +478,42 @@ REST base path `/api/v1/idevid`. QUIC uses **top-level** opcodes here, not the
 | Device attributes | `GET /api/v1/idevid/attributes` | `GetDeviceAttributes` | `0x6D` | `device_attributes` | ✅ |
 | Flush transient contexts | `POST /api/v1/idevid/flush` | `FlushTransientContexts` | `MISSING` | `MISSING` | ✅ |
 
+### Daemon REST routes
+
+The REST cells above are the web service's routes. The daemon REST server
+serves the same operations under `/api/v1/tpm`
+(`registerIDevIDRoutes`, `pkg/api/daemon/rest_idevid.go`). Each `idevid` route
+has an `iak` twin with the same shapes: replace `idevid` with `iak` in the path.
+
+| Route | Request body | Response fields |
+|---|---|---|
+| `GET /api/v1/tpm/idevid` | — | `exists`, `handle`, `algorithm`, `created_at` |
+| `GET /api/v1/tpm/idevid/exists` | — | `exists` |
+| `POST /api/v1/tpm/idevid/generate` | `algorithm`, `overwrite` | `handle`, `algorithm`, `public_key_pem`, `created_at` |
+| `DELETE /api/v1/tpm/idevid` | — | refused with `409`, below |
+| `POST /api/v1/tpm/idevid/csr` | `common_name`, `organization`, `organizational_unit`, `country`, `province`, `locality`, `dns_names`, `email_addresses`, `include_tcg_attrs` | `csr_pem` |
+| `POST /api/v1/tpm/idevid/install` | `certificate_pem` (required) | `installed`, `message` |
+| `GET /api/v1/tpm/idevid/cert` | — | `certificate_pem`, `subject`, `issuer`, `serial_number`, `not_before`, `not_after` |
+| `DELETE /api/v1/tpm/idevid/cert` | — | `deleted`, `message` |
+| `GET /api/v1/tpm/device/attributes` | — | `tpm_manufacturer`, `tpm_model`, `tpm_version`, `platform_manufacturer`, `platform_model`, `platform_version`, `platform_serial` |
+
+- Every `POST` needs a JSON body; an empty body answers `400`. The body is
+  limited to 1 MiB.
+- `handle` is a hexadecimal string. `created_at` is the Unix time of the call,
+  not of the key's creation. `public_key_pem` is empty here; read the key with
+  `GET /api/v1/idevid/info`.
+- `csr_pem` is base64 of the packed TCG-CSR-IDEVID structure.
+- `subject` and `issuer` are the certificate's common names, `serial_number` is
+  decimal, and `not_before` and `not_after` are Unix times.
+- The info route answers `200` with `exists: false` when the key cannot be read.
+  The certificate `GET` answers `404` when the certificate cannot be read, and
+  the install route answers `400` when `certificate_pem` is missing or is not
+  PEM.
+- With no TPM service the routes answer `503`; a TPM failure answers `500`,
+  except where stated above or below.
+
+### Notes on the operations
+
 **The IDevID public key is part of `GetIDevIDInfo`.** Its `key_info` carries
 the persistent handle, the algorithm and `public_key_pem` on REST, gRPC/Unix,
 MCP (`idevid_info`), embedded and QUIC `0x57`. QUIC `0x99` · `0x1F` is the
@@ -2736,7 +2772,7 @@ every caller. A name that is not a tool answers `-32601` with
 | `clear`, `nv_delete`, `ek_delete`, `srk_delete`, `iak_delete` | `tpm:delete` |
 
 Names are `platform_tpm_<tool>`. `unseal` is the one tool stricter than its
-gRPC twin: an unseal tool never takes a read scope on MCP. `nv_list` takes the
+gRPC twin. `nv_list` takes the
 scope of gRPC `Info`, and `pcr_extend` the scope of gRPC `ExtendPCR` and
 QUIC's `SubOpTPM2ExtendPCR`. `capabilities` and `platform` take the scope of
 gRPC `GetCapabilities` and `GetPlatformAttributes` and of their QUIC twins

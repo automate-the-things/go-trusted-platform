@@ -3,25 +3,28 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform `docs/` index · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-> Complete documentation for the Zero-Trust Trusted Computing Platform
-
 The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore), or reaches each as a dedicated cluster over a remote transport through the same client, so key storage and the datastore can scale apart from the platform. The layers and the workload model are drawn in [kubernetes/architecture.md](kubernetes/architecture.md#3-layers).
 
 ## Feature folders — start here
 
-Documentation uses a five-file feature-folder layout. Each feature has:
+The folder of a built feature has up to five files:
 
 ```
 docs/<feature>/
     architecture.md   design, boundaries, rejected alternatives, trust boundaries
-    engineering.md    the implementation contract an agent works from
+    engineering.md    the implementation contract: exported surface, invariants, errors, tests
     cli.md            every verb and flag
     api.md            every capability on all six transports, gaps included
     user.md           task-oriented usage
 ```
 
-A gap row in an `api.md` is written `MISSING — docs/13 G<n>`. `G7` means a
-go-quicbaas service that `sdk/go` does not re-export yet.
+The folder of a planned feature often holds a single `architecture.md` that describes
+the design; see [Single-page features](#single-page-features).
+
+A gap row in an `api.md` is written `MISSING — docs/13 G<n>`: the capability is
+not served there, and `G<n>` is the reason. `G1` means a go-qrdb service that
+go-quicbaas does not route. `G7` means a go-quicbaas service that `sdk/go` does
+not re-export yet.
 
 **The folder is the requirements contract**, not commentary. Read it before the
 code, and change it in the same PR as the behavior.
@@ -33,10 +36,11 @@ code, and change it in the same PR as the behavior.
 | [attestation/](attestation/) | TPM attestation of hosts, VMs and containers |
 | [auth/](auth/) | Platform authentication — mTLS identity extraction and the per-transport auth seams |
 | [barrier/](barrier/) | The platform barrier — init, Shamir, unseal, seal, rekey, recovery — and the `platformd` start-up gate |
-| [bgp/](bgp/) | The BGP speaker — gatewayd's transit sessions and the overlay's EVPN control plane |
+| [sdn/bgp/](sdn/bgp/) | The BGP speaker — gatewayd's transit sessions and the overlay's EVPN control plane |
 | [bmc/](bmc/) | Baseboard management — IPMI, Redfish, vendor quirks |
 | [bootstrap/](bootstrap/) | Trust bootstrap, day-zero orchestration, first boot |
 | [ca/](ca/) | Certificate authority and ACME (re-export frontage) |
+| [cache/](cache/user.md) | Statistics, settings and eviction of the data plane's cache ([user](cache/user.md), [engineering](cache/engineering.md)); no `quicbaas.transport` serves it today |
 | [cluster/](cluster/) | This repo's half of clustering (consensus itself is owned below) |
 | [compute/](compute/) | VM and container orchestration |
 | [daemon/](daemon/) | The seven binaries, the multi-protocol API server — **and the canonical QUIC opcode and authorization reference** |
@@ -45,7 +49,7 @@ code, and change it in the same PR as the behavior.
 | [dns/](dns/) | Authoritative DNS and DNSSEC |
 | [eab/](eab/) | ACME External Account Binding |
 | [factory-image/](factory-image/) | Factory disk images — Raspberry Pi, QEMU virt, U-Boot (`platformctl diskimage`) |
-| [firmware/](firmware/) | UEFI, Secure Boot, UKI, Authenticode, module signing |
+| [firmware/](firmware/) | UEFI, Secure Boot, UKI, Authenticode, module signing, attestation of trusted-firmware (DICE) devices |
 | [fips/](fips/) | FIPS 140-3 mode — the `fips` build tag, `fips140=only`, the kernel indicator, and what a FIPS build refuses |
 | [gateway/](gateway/) | `gatewayd` edge services and the trusted reverse proxy |
 | [health/](health/) | Liveness, readiness and component health |
@@ -54,15 +58,20 @@ code, and change it in the same PR as the behavior.
 | [installer/](installer/) | Installer, initrd, ISO building, boot-time unlock |
 | [ipxe/](ipxe/) | The PXE/iPXE boot server |
 | [kms/](kms/) | Key management (re-export frontage) |
+| [kubernetes/](kubernetes/architecture.md) | The layers of the platform and the workload model that Kubernetes support builds on |
 | [luks/](luks/) | Runtime LUKS2 key-slot management (`platformctl luks`) |
+| [messaging/](messaging/user.md) | Named channels and publishing ([user](messaging/user.md), [engineering](messaging/engineering.md)); served only with `quicbaas.transport` `rest` or `quic` |
 | [ntp/](ntp/) | Time synchronisation |
+| [objectstorage/](objectstorage/user.md) | Objects put, read, listed and copied on every API transport ([user](objectstorage/user.md), [architecture](objectstorage/architecture.md), [api](objectstorage/api.md), [cli](objectstorage/cli.md), [engineering](objectstorage/engineering.md)); served only with `quicbaas.transport` `embedded`, the default |
 | [provisioning/](provisioning/) | Zero-touch provisioning, PXE, installer |
 | [proxy/](proxy/) | The trusted reverse proxy engine and proxy authorization |
 | [registry/](registry/) | Attestation-gated OCI registry |
+| [scheduler/](scheduler/user.md) | Jobs run once, after a delay or on a cron schedule ([user](scheduler/user.md), [engineering](scheduler/engineering.md)); no `quicbaas.transport` serves it today |
 | [sdk/](sdk/) | The Go SDK (`sdk/go`) — the client `platformctl` uses to reach `platformd` |
 | [sdn/](sdn/) | Bridges, ports, flows, port authentication, overlay |
 | [secrets/](secrets/) | Secret-reference resolution |
 | [security/](security/) | Rate limiting, input validation, embedded OPA policy |
+| [sev-snp/](sev-snp/README.md) | **PLANNED** — AMD SEV-SNP confidential guests ([architecture](sev-snp/architecture.md)) |
 | [switch/](switch/) | Managed switch provisioning and vendor drivers |
 | [tenant/](tenant/) | Platform tenancy |
 | [tpm/](tpm/) | This repo's use of TPM 2.0 (the hardware crypto itself is owned below) |
@@ -76,18 +85,68 @@ code, and change it in the same PR as the behavior.
 transports, the QUIC category-opcode table, and the platform-wide authorization
 picture. Other feature folders link to it rather than repeating it.
 
+### Single-page features
+
+Each of these folders describes one feature in its `architecture.md`
+(`kubernetes-assess/` has a `README.md` and an `engineering.md`). Most are not
+built yet; [SPEC.md](SPEC.md) gives the status of each.
+
+| Feature | What it covers |
+|---|---|
+| [attestation-api/](attestation-api/architecture.md) | The attestation view that a tenant's auditor reads as a relying party |
+| [confidential-node/](confidential-node/architecture.md) | A platform node that runs as a confidential VM |
+| [confidential-recovery/](confidential-recovery/architecture.md) | Release of a tenant's state keys to a replacement node on attestation evidence |
+| [deployment-modes/](deployment-modes/architecture.md) | Platform services in one process or in separate ones, selected by mode |
+| [descriptor-apply/](descriptor-apply/architecture.md) | Apply and diff of a go-quicbaas descriptor from `platformctl` |
+| [kubernetes-api/](kubernetes-api/architecture.md) | The Kubernetes API front, run by a plugin |
+| [kubernetes-assess/](kubernetes-assess/README.md) | `platformctl kube assess`: how each Kubernetes object maps to the platform ([engineering](kubernetes-assess/engineering.md)) |
+| [kubernetes-cluster/](kubernetes-cluster/architecture.md) | Create, scale and delete a full Kubernetes cluster |
+| [kubernetes-commands/](kubernetes-commands/architecture.md) | The `platformctl kube` command group |
+| [kubernetes-compatibility/](kubernetes-compatibility/architecture.md) | The published evidence behind the compatibility statement of the API front |
+| [kubernetes-conformance/](kubernetes-conformance/architecture.md) | The conformance suite, run on full Kubernetes |
+| [kubernetes-controllers/](kubernetes-controllers/architecture.md) | The controllers that the API front and full Kubernetes share |
+| [kubernetes-csi/](kubernetes-csi/architecture.md) | A CSI driver over the volume feature |
+| [kubernetes-dns/](kubernetes-dns/architecture.md) | The cluster zone on the platform DNS |
+| [kubernetes-import/](kubernetes-import/architecture.md) | Translation of manifests and rendered Helm charts to the native descriptor |
+| [kubernetes-network/](kubernetes-network/architecture.md) | The attachment of each Pod sandbox to the SDN |
+| [kubernetes-node-image/](kubernetes-node-image/architecture.md) | The node image of full Kubernetes |
+| [kubernetes-upgrade/](kubernetes-upgrade/architecture.md) | Upgrades of full Kubernetes by node replacement |
+| [network-function-units/](network-function-units/architecture.md) | A network function as a plugin unit in an SDN service chain |
+| [platform-extension-points/](platform-extension-points/architecture.md) | The platform's extension points on the go-quicbaas extension host |
+| [platform-iac-contract/](platform-iac-contract/architecture.md) | Read-back of every field that an infrastructure kind lets you set |
+| [platform-kinds/](platform-kinds/architecture.md) | Platform objects as registered kinds |
+| [platform-provider-seam/](platform-provider-seam/architecture.md) | The SDK surface that an OpenTofu provider is written against |
+| [platform-services/](platform-services/architecture.md) | Platform services as supervised units |
+| [platform-writer-class/](platform-writer-class/architecture.md) | One writer class for each platform object |
+| [plugin-commands/](plugin-commands/architecture.md) | `platformctl` commands that a plugin adds |
+| [plugin-console/](plugin-console/architecture.md) | Web console pages that a plugin adds |
+| [seed-bootstrap/](seed-bootstrap/architecture.md) | One signed seed kind in `platformctl bootstrap` |
+| [seed-trust-measurement/](seed-trust-measurement/architecture.md) | The seed key as part of the measured boot reference values |
+| [service-ingress/](service-ingress/architecture.md) | Declared routes for each service on the reverse proxy |
+| [service-vip/](service-vip/architecture.md) | A virtual address for each service, balanced by OpenFlow |
+| [tdx/](tdx/architecture.md) | Intel TDX confidential guests |
+| [tenant-isolation-class/](tenant-isolation-class/architecture.md) | The isolation class as a property of the tenant |
+| [workload-network-policy/](workload-network-policy/architecture.md) | One network policy model for native units and Pods, enforced by the SDN |
+
 ### The remaining directories are not features
 
-`api/`, `architecture/`, `assets/`, `configuration/`, `operations/`, `plans/`,
-`public-surface/`, `reference/` and `test/` are cross-cutting
-sections and collections, not capabilities, so the five-file layout does not
-apply to them. Do not add a feature page in their shape.
+These are cross-cutting sections and collections, so the five-file layout does
+not apply to them. Do not add a feature page in their shape.
 
-[kubernetes/](kubernetes/architecture.md) holds the workload model. Other
-folders with a single `README.md`, such as `kubernetes-api/` and
-`service-vip/`, describe one feature each; [SPEC.md](SPEC.md) gives its status.
+| Directory | What it holds |
+|---|---|
+| [api/](api/) | The [JavaScript SDK](api/sdk-javascript.md) |
+| [architecture/](architecture/) | [System design](architecture/architecture.md), the [reference architecture](architecture/reference.md), boot flow and deployment references |
+| [assets/](assets/) | The diagrams that the pages show |
+| [configuration/](configuration/) | The [build guide](configuration/build.md) and the [build tags](configuration/build-tags.md) |
+| [operations/](operations/) | [Monitoring](operations/monitoring.md), [backup and restore](operations/backup-restore.md), [upgrade](operations/upgrade.md), [gateway bring-up](gateway/user.md#bringing-up-a-gateway-beside-the-existing-routers) and [overlay operations](sdn/overlay/operations.md) |
+| [plans/](plans/) | The implementation plans of SPEC rows, by issue number |
+| [public-surface/](public-surface/README.md) | The public surfaces, with the version, stability level and guard of each |
+| [reference/](reference/README.md) | The standards the platform follows, with the packages that implement them |
+| [test/](test/integration.md) | The integration test strategy |
 
-`objectstorage/` holds [api.md](objectstorage/api.md), [cli.md](objectstorage/cli.md) and API reference pages.
+`cache/`, `messaging/` and `scheduler/` hold an engineering.md and a user.md; their
+commands are in [sdk/cli.md](sdk/cli.md).
 
 Extra files inside a feature folder are kept and linked where they carry
 content of their own. Where one contradicts the five files, the five files win.
@@ -150,99 +209,15 @@ sudo ./bin/platformctl compute get <vm-id>
 
 ---
 
-## Table of Contents
-
-### Core Platform
-
-| Component | Description |
-|-----------|-------------|
-| [Architecture](architecture/) | System design, binary separation, security model |
-| [Certificate Authority](ca/) | X.509 PKI, ACME server/client, certificate lifecycle |
-| [Key Management](kms/) | Multi-backend KMS with TPM, HSM, and cloud support |
-| [TPM 2.0](tpm/) | Hardware security with multi-protocol API (REST, gRPC, QUIC, MCP, Unix) |
-| [IMA](ima/) | Linux Integrity Measurement Architecture, PCR 10 |
-| [IAM](iam/) | Identity, authentication, authorization, WebAuthn |
-
-### Networking & SDN
-
-| Component | Description |
-|-----------|-------------|
-| [SDN Controller](sdn/) | OVS, OpenFlow, 802.1X port authentication |
-| [DNS Server](dns/) | Authoritative DNS with DNSSEC and DANE |
-| [Security](security/) | Protected memory (`MemoryEnclave`), rate limiting, input validation, embedded OPA policy |
-
-### Compute & Orchestration
-
-| Component | Description |
-|-----------|-------------|
-| [Compute](compute/) | VM orchestration with QEMU/KVM and vTPM |
-| [Attestation](attestation/) | Workload attestation from bare metal to containers |
-| [Firmware](firmware/) | UEFI Secure Boot, UKI, Authenticode, module signing, AVR attestation |
-| [Virtual TPM](vtpm/) | A virtual TPM for each attestable VM |
-
-### Infrastructure
-
-| Component | Description |
-|-----------|-------------|
-| [Cluster](cluster/) | High availability with Raft consensus |
-| [Tenant](tenant/) | Multi-tenancy: quotas, keyspace and DEK isolation |
-| [Health](health/) | Health checks and Prometheus metrics |
-| [Provisioning](provisioning/) | Device enrollment and configuration |
-| [Device](device/) | Device profiles and network phases |
-| [Barrier](barrier/) | The platform barrier lifecycle, the start-up gate and `platformctl barrier` |
-| [Secrets Management](secrets/) | Credential and key lifecycle management |
-| [Registry](registry/) | Container and artifact registry with attestation |
-
-### Distributed Systems
-
-| Component | Description |
-|-----------|-------------|
-| [P2P network](p2p/) | *Future* - The control plane on attested nodes of many operators (letstrust.net) |
-
-### Developer Resources
-
-| Component | Description |
-|-----------|-------------|
-| [JavaScript SDK](api/sdk-javascript.md) | TypeScript SDK for web applications |
-| [API Reference](api/) | Multi-protocol API docs: REST, gRPC, QUIC, MCP, Unix Socket |
-| [CLI Reference](daemon/cli.md) | `platformctl` global flags and command tree; the seven binaries; each command group's `cli.md` |
-| [Operations](operations/) | Monitoring, troubleshooting, and maintenance |
-| [Web UI](web/) | The web server that serves the dashboard; its sources live in trusted-platform-console |
-
-### Deployment
-
-| Component | Description |
-|-----------|-------------|
-| [Installer](installer/) | ISO installer and deployment options |
-| [iPXE](ipxe/) | Network boot configuration |
-
----
-
 ## Key Documents
 
 - [802.1X Authentication](sdn/engineering.md#8021x-port-authentication-in-the-policy-engine) - Certificate-based network access
 - [Reference Architecture](architecture/reference.md) - IoT hybrid cloud reference architecture
+- [CLI Reference](daemon/cli.md) - `platformctl` global flags and command tree; the seven binaries; each command group's `cli.md`
 
 ---
 
-## Documentation Structure
-
-Each feature has its own directory under `docs/` with the five files shown in
-[Feature folders](#feature-folders--start-here):
-
-```
-docs/
-├── README.md              # This file - main documentation index
-│
-├── {feature}/             # Feature documentation
-│   ├── architecture.md    # Design, boundaries, rejected alternatives
-│   ├── engineering.md     # The implementation contract
-│   ├── cli.md             # Every verb and flag
-│   ├── api.md             # Every capability on all six transports
-│   └── user.md            # Task-oriented usage
-```
-
-### Documentation Conventions
+## Documentation Conventions
 
 All documentation follows these conventions:
 

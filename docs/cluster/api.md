@@ -239,8 +239,8 @@ filter, sort or page selector applies.
 A node's `address` is the host and `port` the port of its `host:port` address
 (an address that does not split is kept whole, with port 0). `role` is
 `LEADER` or `FOLLOWER`. `ClusterInfo.leader_address` is the leader's full
-`host:port`. `created_at` is the servicer's start time, when it
-gives one; `id` and `last_election` are not populated. A status error message is carried as
+`host:port`. `created_at` is the servicer's start time, or the Unix epoch when
+it gives none. `last_election` is always the Unix epoch, and `id` is empty. A status error message is carried as
 `metadata["error_message"]`.
 
 | Coordinator state | `ClusterState` |

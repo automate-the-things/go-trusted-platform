@@ -568,16 +568,16 @@ the server's capabilities, so a server-side refusal shows when the call is made.
 | `GatewayService.AllocateIP` | `POST /api/v1/gateway/ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.ReleaseIP` | `DELETE /api/v1/gateway/ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.ListAllocations` | `GET /api/v1/gateway/ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
-| `GatewayService.AddVIP` | - | - | - | - | missing |
-| `GatewayService.RemoveVIP` | - | - | - | - | missing |
-| `GatewayService.GetVIP` | - | - | - | - | missing |
-| `GatewayService.ListVIPs` | - | - | - | - | missing |
-| `GatewayService.SetVIPBackends` | - | - | - | - | missing |
-| `GatewayService.GetLBStatus` | - | - | - | - | missing |
-| `GatewayService.GetNAT64Status` | - | - | - | - | missing |
+| `GatewayService.AddVIP` | `POST /api/v1/sdn/gateway/lb/vips` | - | - | - | missing |
+| `GatewayService.RemoveVIP` | `DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}` | - | - | - | missing |
+| `GatewayService.GetVIP` | `GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}` | - | - | - | missing |
+| `GatewayService.ListVIPs` | `GET /api/v1/sdn/gateway/lb/vips` | - | - | - | missing |
+| `GatewayService.SetVIPBackends` | `PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends` | - | - | - | missing |
+| `GatewayService.GetLBStatus` | `GET /api/v1/sdn/gateway/lb/status` | - | - | - | missing |
+| `GatewayService.GetNAT64Status` | `GET /api/v1/sdn/gateway/nat64/status` | - | - | - | missing |
 | `GatewayService.GetPerfFlows` | - | - | - | - | missing |
-| `GatewayService.GetPerfDatapath` | - | - | - | - | missing |
-| `GatewayService.GetPerfConntrack` | - | - | - | - | missing |
+| `GatewayService.GetPerfDatapath` | `GET /api/v1/sdn/gateway/perf/datapath` | - | - | - | missing |
+| `GatewayService.GetPerfConntrack` | `GET /api/v1/sdn/gateway/perf/conntrack` | - | - | - | missing |
 
 ### PlatformIAMService (`iam.proto`)
 
@@ -679,7 +679,7 @@ the server's capabilities, so a server-side refusal shows when the call is made.
 | `KeyManagementService.Decrypt` | `POST /api/v1/kms/decrypt/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.BatchEncrypt` | - | - | - | - | missing |
 | `KeyManagementService.BatchDecrypt` | - | - | - | - | missing |
-| `KeyManagementService.Rewrap` | - | - | - | - | missing |
+| `KeyManagementService.Rewrap` | `POST /api/v1/kms/rewrap` | - | - | - | missing |
 | `KeyManagementService.Sign` | `POST /api/v1/kms/sign/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Verify` | `POST /api/v1/kms/verify/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Hash` | `POST /api/v1/kms/hash` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
