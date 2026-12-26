@@ -77,6 +77,10 @@ var docsAddressFiles = []string{
 	"docs/vpn/api.md",
 }
 
+// ipv4Constructor matches the first two arguments of a net.IPv4 call. They
+// decide RFC 1918 membership; the later ones are often computed.
+var ipv4Constructor = regexp.MustCompile(`\bnet\.IPv4\(\s*(\w+)\s*,\s*(\w+)`)
+
 // isProse reports whether name is a prose document, where text may name a
 // private block by its own prefix to explain RFC 1918. Source, golden and
 // config fixtures never get the block exemption: a block there is a private
@@ -99,16 +103,17 @@ var verbOctet = regexp.MustCompile(`\d*(?:` + formatVerb + `\d*)+`)
 var leadingVerb = regexp.MustCompile(`^` + formatVerb)
 
 // privateAddress is one private address of a file: its 1-based line and the
-// address as written, format verbs included.
+// address as written, format verbs included, or its net.IPv4 call.
 type privateAddress struct {
 	line int
 	addr string
 }
 
 // privateAddresses returns the IPv4 literals in data inside an RFC 1918
-// block, and the format strings whose fixed octets put every address they
-// write inside one. In prose, a block's own network address followed by its
-// own prefix length names the block as a concept and is not returned.
+// block, the format strings whose fixed octets put every address they write
+// inside one, and the net.IPv4 calls whose leading octets do. In prose, a
+// block's own network address followed by its own prefix length names the
+// block as a concept and is not returned.
 func privateAddresses(name, data string) []privateAddress {
 	var found []privateAddress
 	for i, line := range strings.Split(data, "\n") {
@@ -149,6 +154,15 @@ func privateAddresses(name, data string) []privateAddress {
 			}
 		}
 	}
+	for _, m := range ipv4Constructor.FindAllStringSubmatchIndex(data, -1) {
+		first, second := data[m[2]:m[3]], data[m[4]:m[5]]
+		if privateIPv4Prefix(first, second) {
+			found = append(found, privateAddress{
+				line: 1 + strings.Count(data[:m[0]], "\n"),
+				addr: fmt.Sprintf("net.IPv4(%s, %s, ...)", first, second),
+			})
+		}
+	}
 	return found
 }
 
@@ -160,6 +174,27 @@ func privateAddressFindings(name, data string) []string {
 		findings = append(findings, fmt.Sprintf("%s:%d: %s", name, p.line, p.addr))
 	}
 	return findings
+}
+
+// privateIPv4Prefix reports whether an address whose first two octets are the Go
+// expressions first and second is inside an RFC 1918 block. A computed second
+// octet leaves only the /8 block decidable, from the first octet alone.
+func privateIPv4Prefix(first, second string) bool {
+	a, err := strconv.ParseUint(first, 0, 8)
+	if err != nil {
+		return false
+	}
+	b, err := strconv.ParseUint(second, 0, 8)
+	computed := err != nil
+	for _, block := range privateRanges {
+		if computed && block.Bits() > 8 {
+			continue
+		}
+		if block.Contains(netip.AddrFrom4([4]byte{byte(a), byte(b), 0, 0})) {
+			return true
+		}
+	}
+	return false
 }
 
 // namesBlock reports whether rest starts with "/bits" and no further digit.
@@ -213,6 +248,36 @@ func TestPrivateAddressFindingsFlagBlocksInSource(t *testing.T) {
 			line := `ListenNetworks: []string{"` + block + `"}`
 			require.Len(t, privateAddressFindings(name, line), 1, name+" "+block)
 		}
+	}
+}
+
+// TestPrivateAddressFindingsFlagIPv4Constructors pins the net.IPv4 form: a
+// private address built from octets is a finding, whether or not its host
+// octets are computed (#3589).
+func TestPrivateAddressFindingsFlagIPv4Constructors(t *testing.T) {
+	for _, call := range []string{
+		"net.IPv4(10, 0, byte(i>>8), byte(i))",
+		"net.IPv4(10, byte(i>>8), byte(i), 1)",
+		"net.IPv4(0x0a, 1, 2, 3)",
+		"net.IPv4(172, 16, 0, 1)",
+		"net.IPv4(172, 31, 0, 1)",
+		"net.IPv4(192, 168, 7, 9)",
+		"net.IPv4(\n\t192,\n\t168,\n\t7,\n\t9,\n)",
+	} {
+		findings := privateAddressFindings("x_test.go", "package x\n\nl.allow("+call+".String())\n")
+		require.Len(t, findings, 1, call)
+		require.Contains(t, findings[0], "x_test.go:3: net.IPv4(", call)
+	}
+	for _, call := range []string{
+		"net.IPv4(198, 18, byte(i>>8), byte(i))",
+		"net.IPv4(192, 0, 2, 1)",
+		"net.IPv4(127, 0, 0, 1)",
+		"net.IPv4(172, 15, 0, 1)",
+		"net.IPv4(172, 32, 0, 1)",
+		"net.IPv4(192, byte(i), 2, 1)",
+		"net.IPv4(a, b, c, d)",
+	} {
+		require.Empty(t, privateAddressFindings("x_test.go", call), call)
 	}
 }
 

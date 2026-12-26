@@ -124,6 +124,7 @@ func TestSDNFixtureGuardFlagsOctetsAndStaleExemptions(t *testing.T) {
 	require.Empty(t, stale)
 	require.Equal(t, []string{
 		dir + "/array_test.go:3: octets 172, 16, byte(n >> 8), byte(n)",
+		dir + "/call_test.go:3: net.IPv4(10, 4, ...)",
 		dir + "/call_test.go:3: octets 10, 4, 200, 1",
 		dir + "/dotted_test.go:3: " + dotted,
 		dir + "/named_test.go:3: octets prefix, 0, 0, 1",
