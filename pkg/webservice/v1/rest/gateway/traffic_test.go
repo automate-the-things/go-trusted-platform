@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,13 +39,21 @@ type storeTrafficSink struct {
 
 func (s storeTrafficSink) RecordGatewayTraffic(_ context.Context, gatewayID string, report *gwstate.TrafficReport) {
 	s.t.Helper()
-	require.NoError(s.t, s.store.Add(gatewayID, report))
+	require.NoError(s.t, s.store.Add(gatewayID, gwstate.DefaultLinkRateMbps, report))
 }
 
+// newTrafficTotals is a store that has the first report of node-01, so that
+// the next one, a second later, counts.
 func newTrafficTotals(t *testing.T) *gwstate.TrafficFileStore {
 	t.Helper()
 	store, err := gwstate.NewTrafficFileStore(filepath.Join(t.TempDir(), "traffic"))
 	require.NoError(t, err)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	store.Now = func() time.Time {
+		now = now.Add(time.Second)
+		return now
+	}
+	require.NoError(t, store.Add("node-01", gwstate.DefaultLinkRateMbps, &gwstate.TrafficReport{StartID: "run-1"}))
 	return store
 }
 
