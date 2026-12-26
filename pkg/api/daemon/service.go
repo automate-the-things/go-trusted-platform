@@ -819,6 +819,9 @@ func (s *Service) StreamEvents(req *platformv1.StreamEventsRequest, stream platf
 		case <-stream.Context().Done():
 			return nil
 		case event := <-eventCh:
+			if !eventRequested(req, event) {
+				continue
+			}
 			if err := stream.Send(event); err != nil {
 				return err
 			}
