@@ -168,6 +168,16 @@ func TestVMVerb_UnsuccessfulStatusPrintsTheMessage(t *testing.T) {
 				t.Errorf("output = %q, want %q", out, want)
 			}
 
+			mock, _ = tc.mock(&platformv1.Status{}, nil)
+			out, err = runCase(t, tc.verb, mock, cli.OutputFormatTable)
+			var refused ErrVMOperationFailed
+			if !errors.As(err, &refused) || refused.Operation != tc.name {
+				t.Errorf("error = %v, want ErrVMOperationFailed for %s", err, tc.name)
+			}
+			if want := "[ERROR] Failed to " + tc.name + " VM: the server did not report success\n"; out != want {
+				t.Errorf("output without a message = %q, want %q", out, want)
+			}
+
 			mock, _ = tc.mock(&platformv1.Status{Success: false, Message: "busy"}, nil)
 			out, err = runCase(t, tc.verb, mock, cli.OutputFormatJSON)
 			assertRefused(t, err, tc.name)

@@ -217,6 +217,17 @@ func downloadFile(ctx context.Context, config *ISOConfig) error {
 	}
 	defer resp.Body.Close()
 
+	// The partial file already holds every byte the mirror has, or more: a
+	// run ended between the last write and the rename, or the file changed.
+	// Resuming can never succeed, so start again from nothing.
+	if startByte > 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		if err := os.Remove(config.TempPath()); err != nil {
+			return &WrappedError{Msg: "failed to remove " + config.TempPath(), Err: err}
+		}
+		slog.Info("Partial download cannot be resumed, starting again", "path", config.TempPath())
+		return downloadFile(ctx, config)
+	}
+
 	// Check response status
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return &MessageError{Msg: fmt.Sprintf("unexpected status code: %d", resp.StatusCode)}
@@ -323,8 +334,11 @@ func verifyChecksum(config *ISOConfig) error {
 	}
 
 	// Parse checksum (format: "hash  filename" or just "hash")
-	expectedSum := strings.Fields(string(checksumData))[0]
-	expectedSum = strings.TrimSpace(expectedSum)
+	fields := strings.Fields(string(checksumData))
+	if len(fields) == 0 {
+		return &MessageError{Msg: "checksum file " + config.ChecksumPath() + " is empty"}
+	}
+	expectedSum := fields[0]
 
 	// Calculate actual checksum
 	actualSum, err := calculateSHA256(config.ISOPath())
