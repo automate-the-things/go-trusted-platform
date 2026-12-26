@@ -3072,6 +3072,10 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # that holds .github/foreign-failures.tsv to the ruling. Same reason as
 # depscheck: discovery would not reach it.
 #
+# scripts/licencecheck added 2026-12-23 (#3458): `make licence-check`'s licence
+# detection, SPDX and allowlist logic, tested over testdata fixtures with no
+# network. Same reason as depscheck: discovery would not reach it.
+#
 # test/integration/tenant added 2026-10-25 (#964 step b): without the
 # integration tag the package is cli_exec.go, commands.go and cli_exec_test.go,
 # the CLI adapter's argument rendering and output parsing, tested with no
@@ -3097,7 +3101,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
 # interceptors in-process over mocks, with no listener, platformd or TPM; about
 # 1 s with the full tag set.
-TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/
+TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/foreignfailures/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -4900,6 +4904,21 @@ deps-latest:
 ## deps-check: Fail when a dependency is behind its latest version without a go.mod reason comment
 deps-check:
 	@$(GO) run ./scripts/depscheck -go $(GO) . sdk/go
+
+# licence-check (SPEC row sbom, licence check part): scripts/licencecheck fails
+# when a dependency's licence is unknown or not on docs/licence-allowlist.json.
+# go.mod, sdk/go/go.mod and kubernetes/go.mod are shipped; the tools modules
+# under build/tools-src and the JavaScript SDK's dev packages are build only and
+# fail all the same. Go modules are those that give a package to the build
+# under BUILD_TAGS; their licence files are read from the module cache, so a
+# module not downloaded fails with a `go mod download` hint. Not in any gate.
+.PHONY: licence-check
+## licence-check: Fail when a Go or JavaScript dependency's licence is unknown or not on docs/licence-allowlist.json
+licence-check:
+	@$(GO) run ./scripts/licencecheck -go $(GO) -tags "$(BUILD_TAGS)" -allowlist docs/licence-allowlist.json \
+		-shipped . -shipped sdk/go -shipped kubernetes \
+		$(foreach t,actionlint golangci-lint gosec swag,-build build/tools-src/$(t)) \
+		-npm sdk/javascript/package-lock.json
 
 # ---- release-alpha: handbook template release-alpha v2.4.0 ----
 # make release-alpha VERSION=vX.Y.Z-alpha cuts an internal alpha from main
