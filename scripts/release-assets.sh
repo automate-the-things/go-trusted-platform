@@ -12,6 +12,13 @@
 #                                              -trimpath and -buildvcs=false,
 #                                              the bare ones and those in the
 #                                              server archive's bin/
+#   release-assets.sh fips-module <standard|fips> <file>
+#                                              checks the Go Cryptographic
+#                                              Module in <file>, the text `go
+#                                              version -m` prints for a binary:
+#                                              a standard binary records none, a
+#                                              fips one records the Makefile's
+#                                              FIPS_MODULE
 #   release-assets.sh integrity <file>         the npm integrity of a tarball
 #   release-assets.sh push-images <version>    tags main's toolchain and
 #                                              integration images <version> on
@@ -186,11 +193,52 @@ build() {
   check "$v" "$out"
 }
 
+# The Go Cryptographic Module a FIPS build pins: FIPS_MODULE as the Makefile
+# of this checkout sets it, whatever the caller's environment or make command
+# line holds, and an exact version.
+fips_pin() {
+  local pin
+  pin=$(env -u FIPS_MODULE -u MAKEFLAGS -u MAKEOVERRIDES make -s --no-print-directory \
+    -C "$(dirname "${BASH_SOURCE[0]}")/.." print-fips-module) || die "make print-fips-module failed"
+  [[ $pin =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the Makefile's FIPS_MODULE '$pin' is not an exact version"
+  printf '%s\n' "$pin"
+}
+
+# Which Go Cryptographic Module a binary holds, from the text `go version -m`
+# printed for it. Go records the module of a GOFIPS140 build as
+# "build GOFIPS140=<version>-<hash of its source snapshot>" and nothing for a
+# build without one. A standard binary has neither a module nor the fips tag;
+# a fips binary has the tag and the pinned version, with or without the hash.
+check_fips_module() {
+  local kind=$1 label=$2 info=$3 line module='' tagged=no pin
+  while IFS= read -r line; do
+    case $line in
+      $'\tbuild\tGOFIPS140='*) module=${line#*GOFIPS140=} ;;
+      $'\tbuild\t-tags='*) [[ ",${line#*-tags=}," != *,fips,* ]] || tagged=yes ;;
+    esac
+  done <<< "$info"
+  case $kind in
+    standard)
+      [ -z "$module" ] || die "$label is a standard binary and records the Go Cryptographic Module $module"
+      [ "$tagged" = no ] || die "$label is a standard binary and was built with the fips tag"
+      ;;
+    fips)
+      pin=$(fips_pin) || exit 1
+      [ "$tagged" = yes ] || die "$label is a FIPS binary and was built without the fips tag"
+      [ -n "$module" ] || die "$label is a FIPS binary and records no Go Cryptographic Module, not $pin"
+      [[ $module == "$pin" || $module =~ ^"$pin"-[0-9a-f]+$ ]] \
+        || die "$label is a FIPS binary and records the Go Cryptographic Module $module, not $pin"
+      ;;
+    *) die "'$kind' is not standard or fips" ;;
+  esac
+}
+
 # A Go binary is built as the release must be (reproducible-builds): with
 # -trimpath, so no build path is in it, and with -buildvcs=false, so no VCS
 # stamp (the checkout's state and time) is in it. Go records the first as
 # "build -trimpath=true" and the second as the absence of every "build vcs"
-# setting.
+# setting. Every binary of a release is a standard one: it holds no pinned Go
+# Cryptographic Module (check_fips_module).
 #
 # An optional second argument names the file in the messages in place of its
 # path (a member of the server archive, unpacked in a temporary directory);
@@ -205,32 +253,69 @@ check_go_binary() {
   [[ $info == *$'\n\tpath\t'* ]] || die "$label is not a Go binary (go version -m reads no build information)"
   [[ $info == *$'\tbuild\t-trimpath=true\n'* ]] || die "$label was built without -trimpath"
   [[ $info != *$'\tbuild\tvcs'* ]] || die "$label carries a VCS stamp: it was built without -buildvcs=false"
+  check_fips_module standard "$label" "$info"
+}
+
+# The EXIT trap of check_server_archive: removes the directory $1 the archive
+# $2 was unpacked in. tar restores the archive's directory modes, and only
+# root can remove files from a directory it cannot write, so the owner gets
+# access first (chmod -R follows no symbolic link inside $1). A directory
+# that stays fails the check, and is named so it can be removed by hand.
+remove_unpacked() {
+  local rc=$?
+  chmod -R u+rwX "$1" 2>/dev/null || true   # rm below reports what matters
+  if ! rm -rf "$1" 2>/dev/null; then
+    echo "release-assets: cannot remove $1, where $2 was unpacked" >&2
+    rc=1
+  fi
+  exit "$rc"
 }
 
 # The server archive holds bin/platformd and bin/platformctl as regular
-# files, and every file in its bin/ is a Go binary built as check_go_binary
-# requires. The archive is unpacked into a temporary directory of a subshell
-# with its own EXIT trap, so build's trap stays; a die in the subshell ends
-# the script. Messages name the archive and the member, never that directory.
+# files in real directories, and every file in its bin/ is a Go binary built
+# as check_go_binary requires. The names in bin/ are listed to a file first,
+# so a listing that fails, or a list not read to its end, refuses the archive
+# instead of leaving members unread. The archive is unpacked into a temporary
+# directory of a subshell with its own EXIT trap, so build's trap stays; a die
+# in the subshell ends the script. Messages name the archive and the member,
+# never that directory, except when it cannot be removed.
 check_server_archive() {
-  local v=$1 out=$2 n asset
+  local v=$1 out=$2 n asset tmp d m end
   n=$(server_name "$v")
   asset="$n-linux-amd64.tar.gz"
   (
     tmp=$(mktemp -d) || die "cannot make a directory to unpack $asset"
     # shellcheck disable=SC2064 # expand now: tmp is set
-    trap "rm -rf '$tmp'" EXIT
-    tar -xzf "$out/$asset" -C "$tmp" --no-same-owner 2>/dev/null \
+    trap "remove_unpacked '$tmp' '$asset'" EXIT
+    mkdir "$tmp/tree" || die "cannot make a directory to unpack $asset"
+    tar -xzf "$out/$asset" -C "$tmp/tree" --no-same-owner 2>/dev/null \
       || die "$asset is not a gzip tar that tar can read"
+    for d in "$n" "$n/bin"; do
+      [ -d "$tmp/tree/$d" ] && [ ! -L "$tmp/tree/$d" ] \
+        || die "$asset: $d is missing or not a directory"
+    done
     for m in platformd platformctl; do
-      [ -f "$tmp/$n/bin/$m" ] && [ ! -L "$tmp/$n/bin/$m" ] \
+      [ -f "$tmp/tree/$n/bin/$m" ] && [ ! -L "$tmp/tree/$n/bin/$m" ] \
         || die "$asset: bin/$m is missing or not a regular file"
     done
-    while IFS= read -r m; do
-      [ -f "$tmp/$n/bin/$m" ] && [ ! -L "$tmp/$n/bin/$m" ] \
+    # pipefail: a failure of find or of sort fails the listing.
+    find "$tmp/tree/$n/bin" -mindepth 1 -maxdepth 1 -printf '%P\0' 2>/dev/null \
+      | LC_ALL=C sort -z > "$tmp/members" || die "$asset: cannot list the files in bin/"
+    # read reports an I/O error as it does the end of the file. No file name is
+    # empty, so an empty record ends the list, and the loop must reach it.
+    printf '\0' >> "$tmp/members" || die "$asset: cannot list the files in bin/"
+    end=
+    while IFS= read -r -d '' m; do
+      if [ -z "$m" ]; then
+        end=1
+        break
+      fi
+      [[ $m != *[[:cntrl:]]* ]] || die "$asset: a file name in bin/ holds a control character"
+      [ -f "$tmp/tree/$n/bin/$m" ] && [ ! -L "$tmp/tree/$n/bin/$m" ] \
         || die "$asset: bin/$m is not a regular file"
-      check_go_binary "$tmp/$n/bin/$m" "$asset: bin/$m"
-    done < <(find "$tmp/$n/bin" -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort)
+      check_go_binary "$tmp/tree/$n/bin/$m" "$asset: bin/$m"
+    done < "$tmp/members"
+    [ -n "$end" ] || die "$asset: cannot read the whole list of the files in bin/"
   ) || exit 1
 }
 
@@ -321,8 +406,12 @@ case $cmd in
     [ -d "${2:-}" ] || die "usage: release-assets.sh check <version> <dir>"
     check "$1" "$2"
     ;;
+  fips-module)
+    [ -s "${2:-}" ] || die "usage: release-assets.sh fips-module <standard|fips> <file>"
+    check_fips_module "$1" "$2" "$(<"$2")"
+    ;;
   integrity) integrity "${1:-}" ;;
   push-images) check_version "${1:-}"; push_images "$1" ;;
   it-keys) it_keys "${1:-}" ;;
-  *) die "usage: release-assets.sh names|build|check|push-images <version> [<dir>] | integrity <file> | it-keys <file>" ;;
+  *) die "usage: release-assets.sh names|build|check|push-images <version> [<dir>] | fips-module <standard|fips> <file> | integrity <file> | it-keys <file>" ;;
 esac

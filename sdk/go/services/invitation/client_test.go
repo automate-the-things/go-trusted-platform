@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
 )
 
@@ -171,9 +172,7 @@ func TestClient_Create(t *testing.T) {
 
 			// Send response
 			w.WriteHeader(http.StatusCreated)
-			if err := json.NewEncoder(w).Encode(expectedInv); err != nil {
-				t.Fatalf("Failed to encode response: %v", err)
-			}
+			writeReply(t, w, &platformv1.CreateInvitationResponse{Invitation: invitationToWire(expectedInv)})
 		}))
 		defer server.Close()
 
@@ -244,7 +243,7 @@ func TestClient_Get(t *testing.T) {
 			}
 
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(expectedInv)
+			writeReply(t, w, &platformv1.GetInvitationResponse{Invitation: invitationToWire(expectedInv)})
 		}))
 		defer server.Close()
 
@@ -305,7 +304,7 @@ func TestClient_GetByToken(t *testing.T) {
 			// (but we don't fail if it's there)
 
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(expectedInv)
+			writeReply(t, w, &platformv1.GetInvitationResponse{Invitation: invitationToWire(expectedInv)})
 		}))
 		defer server.Close()
 
@@ -355,9 +354,12 @@ func TestClient_List(t *testing.T) {
 			}
 
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(ListInvitationsResponse{
-				Invitations: expectedInvs,
-				Total:       2,
+			writeReply(t, w, &platformv1.ListInvitationsResponse{
+				Invitations: []*platformv1.Invitation{
+					invitationToWire(expectedInvs[0]),
+					invitationToWire(expectedInvs[1]),
+				},
+				Total: 2,
 			})
 		}))
 		defer server.Close()
@@ -399,11 +401,11 @@ func TestClient_Revoke(t *testing.T) {
 
 	t.Run("revokes invitation", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodDelete {
-				t.Errorf("Method = %v, want DELETE", r.Method)
+			if r.Method != http.MethodPost {
+				t.Errorf("Method = %v, want POST", r.Method)
 			}
-			if r.URL.Path != "/api/v1/invitations/12345" {
-				t.Errorf("Path = %v, want /api/v1/invitations/12345", r.URL.Path)
+			if r.URL.Path != "/api/v1/invitations/12345/revoke" {
+				t.Errorf("Path = %v, want /api/v1/invitations/12345/revoke", r.URL.Path)
 			}
 			if r.Header.Get("Authorization") != "Bearer test-token" {
 				t.Error("Authorization header missing")

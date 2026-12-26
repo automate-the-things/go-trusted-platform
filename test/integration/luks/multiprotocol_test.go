@@ -14,11 +14,9 @@
 //go:build integration
 
 // Package luks provides multi-protocol integration tests for the platformd
-// LUKS2 volume service. Mutating operations (enroll, remove, change-passphrase,
-// test-unlock) require root plus a loopback LUKS2 volume; when not root the
-// test falls back to a read-only contract check that asserts each transport
-// returns a consistent "backend not configured" / "root required" error
-// surface.
+// LUKS2 volume service. Every key-slot operation runs against a loopback LUKS2
+// volume and must answer with a real result on every transport, so the suite
+// requires root, cryptsetup and loop devices and fails without them.
 //
 // Run via (in the devcontainer, as root):
 //
@@ -27,6 +25,7 @@ package luks
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,112 +63,148 @@ func TestLUKSMultiProtocol(t *testing.T) {
 }
 
 // newScenarioLoop provisions a fresh loopback LUKS2 volume for one adapter's
-// scenario when running as root with cryptsetup available, or returns nil.
-// platformd wires the go-luks2 backend, so the scenario's mutations (enrol,
-// remove slot 1, change slot 0's passphrase) reach the volume header: each
-// transport gets its own volume, or the first one's mutations would leave
-// the next one a removed slot and a changed passphrase.
+// scenario. Each transport gets its own volume, or the first one's mutations
+// would leave the next one a removed slot and a changed passphrase. A host
+// that cannot create the volume fails the test: without it no key-slot
+// operation can answer.
 func newScenarioLoop(t *testing.T, ctx context.Context) *LoopDevice {
 	t.Helper()
-	if !IsRoot() {
-		return nil
-	}
 	loop, err := NewLoopDevice(ctx)
 	if err != nil {
-		t.Logf("loopback setup failed (mutating tests will be skipped): %v", err)
-		return nil
+		t.Fatalf("loopback LUKS2 volume: %v", err)
 	}
 	t.Cleanup(func() { loop.Cleanup(context.Background()) })
 	return loop
 }
 
-// runLUKSScenario exercises the LUKS contract. When loop is non-nil and we are
-// root, mutating ops target the loopback device; otherwise only read-only
-// contract checks run.
+// slotIDs reads the volume's active keyslot numbers back through cmd, in
+// ascending order.
+func slotIDs(t *testing.T, ctx context.Context, cmd LUKSCommands, device string) []int32 {
+	t.Helper()
+	resp, err := cmd.ListSlots(ctx, &lukssdk.ListSlotsRequest{Device: device})
+	if err != nil {
+		t.Fatalf("ListSlots: %v", err)
+	}
+	return sortedSlotIDs(resp.Slots)
+}
+
+// sortedSlotIDs returns the numbers of slots in ascending order.
+func sortedSlotIDs(slots []lukssdk.Keyslot) []int32 {
+	ids := make([]int32, 0, len(slots))
+	for _, slot := range slots {
+		ids = append(ids, slot.Slot)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// requireSlotAdded fails unless the volume holds the keyslots in before plus
+// added, and nothing else.
+func requireSlotAdded(t *testing.T, ctx context.Context, cmd LUKSCommands, device string, before []int32, added int32) {
+	t.Helper()
+	if slices.Contains(before, added) {
+		t.Fatalf("reported new slot %d was already active in %v", added, before)
+	}
+	want := append(slices.Clone(before), added)
+	slices.Sort(want)
+	if got := slotIDs(t, ctx, cmd, device); !slices.Equal(got, want) {
+		t.Fatalf("keyslots after the enrolment = %v, want %v", got, want)
+	}
+}
+
+// requireSlots fails unless the volume holds exactly the keyslots in want.
+func requireSlots(t *testing.T, ctx context.Context, cmd LUKSCommands, device string, want []int32) {
+	t.Helper()
+	if got := slotIDs(t, ctx, cmd, device); !slices.Equal(got, want) {
+		t.Fatalf("keyslots = %v, want %v", got, want)
+	}
+}
+
+// runLUKSScenario runs every key-slot operation against loop through cmd.
+// Each one must answer with a real result, and the keyslots are read back
+// after each change. Only the enrolments that need hardware may be refused
+// instead, with the refusals isHardwareRefusal names.
 func runLUKSScenario(t *testing.T, ctx context.Context, cmd LUKSCommands, loop *LoopDevice) {
 	t.Helper()
 
-	device := ""
-	initialPassphrase := ""
-	if loop != nil {
-		device = loop.DevicePath
-		initialPassphrase = loop.InitialPassphrase
-	}
+	const (
+		addedPassphrase   = "multiprotocol-test-pp"
+		changedPassphrase = "multiprotocol-change-pp"
+	)
+	device := loop.DevicePath
+	// addedSlot is the keyslot EnrollPassphrase wrote, for RemoveKey.
+	addedSlot := int32(-1)
 
 	t.Run("Status", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		_, err := cmd.Status(cctx, &lukssdk.StatusRequest{Device: device})
-		if err == nil {
-			return
+		status, err := cmd.Status(cctx, &lukssdk.StatusRequest{Device: device})
+		if err != nil {
+			t.Fatalf("Status: %v", err)
 		}
-		if !isBackendUnavailable(err) {
-			t.Fatalf("unexpected Status error: %v", err)
+		if status.Device != device || !status.IsLUKS || status.Version != 2 || status.UUID == "" {
+			t.Errorf("Status = %+v, want LUKS2 volume %s with a UUID", status, device)
+		}
+		if !slices.Equal(status.ActiveSlots, []int32{0}) {
+			t.Errorf("Status active slots = %v, want [0]", status.ActiveSlots)
 		}
 	})
 
 	t.Run("ListSlots", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		_, err := cmd.ListSlots(cctx, &lukssdk.ListSlotsRequest{Device: device})
-		if err == nil {
-			return
-		}
-		if !isBackendUnavailable(err) {
-			t.Fatalf("unexpected ListSlots error: %v", err)
-		}
+		requireSlots(t, cctx, cmd, device, []int32{0})
 	})
 
 	t.Run("Info", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		_, err := cmd.Info(cctx, &lukssdk.InfoRequest{Device: device})
-		if err == nil {
-			return
+		info, err := cmd.Info(cctx, &lukssdk.InfoRequest{Device: device})
+		if err != nil {
+			t.Fatalf("Info: %v", err)
 		}
-		if !isBackendUnavailable(err) {
-			t.Fatalf("unexpected Info error: %v", err)
+		if info.Device != device || info.Version != 2 || info.UUID == "" || info.KeySize == 0 {
+			t.Errorf("Info = %+v, want LUKS2 volume %s with a UUID and a key size", info, device)
+		}
+		if got := sortedSlotIDs(info.Slots); !slices.Equal(got, []int32{0}) {
+			t.Errorf("Info slots = %v, want [0]", got)
 		}
 	})
-
-	// Mutating operations require both root and a configured backend. The
-	// adapter still invokes them so we exercise wire serialization; failure
-	// is accepted as long as it matches the unavailable surface.
-	if loop == nil {
-		t.Log("skipping mutating LUKS tests: require root + loopback volume")
-	}
 
 	t.Run("EnrollPassphrase", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		req := &lukssdk.EnrollPassphraseRequest{
+		before := slotIDs(t, cctx, cmd, device)
+		resp, err := cmd.EnrollPassphrase(cctx, &lukssdk.EnrollPassphraseRequest{
 			Device:             device,
-			ExistingPassphrase: initialPassphrase,
-			NewPassphrase:      "multiprotocol-test-pp",
+			ExistingPassphrase: loop.InitialPassphrase,
+			NewPassphrase:      addedPassphrase,
+		})
+		if err != nil {
+			t.Fatalf("EnrollPassphrase: %v", err)
 		}
-		_, err := cmd.EnrollPassphrase(cctx, req)
-		if err == nil {
-			return
-		}
-		if !isBackendUnavailable(err) {
-			t.Fatalf("unexpected EnrollPassphrase error: %v", err)
+		requireSlotAdded(t, cctx, cmd, device, before, resp.Slot)
+		addedSlot = resp.Slot
+		if err := loop.TestPassphrase(cctx, resp.Slot, addedPassphrase); err != nil {
+			t.Errorf("the enrolled passphrase does not open slot %d: %v", resp.Slot, err)
 		}
 	})
 
 	t.Run("EnrollRecovery", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		req := &lukssdk.EnrollRecoveryRequest{
+		before := slotIDs(t, cctx, cmd, device)
+		resp, err := cmd.EnrollRecovery(cctx, &lukssdk.EnrollRecoveryRequest{
 			Device:             device,
-			ExistingPassphrase: initialPassphrase,
+			ExistingPassphrase: loop.InitialPassphrase,
+		})
+		if err != nil {
+			t.Fatalf("EnrollRecovery: %v", err)
 		}
-		_, err := cmd.EnrollRecovery(cctx, req)
-		if err == nil {
-			return
+		if resp.RecoveryKey == "" {
+			t.Error("EnrollRecovery answered no recovery key")
 		}
-		if !isBackendUnavailable(err) {
-			t.Fatalf("unexpected EnrollRecovery error: %v", err)
-		}
+		requireSlotAdded(t, cctx, cmd, device, before, resp.Slot)
 	})
 
 	// A PIN-required FIDO2 keyslot is refused on every transport until the
@@ -177,65 +212,116 @@ func runLUKSScenario(t *testing.T, ctx context.Context, cmd LUKSCommands, loop *
 	t.Run("EnrollFIDO2RequirePIN", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		before, beforeErr := cmd.ListSlots(cctx, &lukssdk.ListSlotsRequest{Device: device})
+		before := slotIDs(t, cctx, cmd, device)
 		_, err := cmd.EnrollFIDO2(cctx, &lukssdk.EnrollFIDO2Request{
 			Device:             device,
-			ExistingPassphrase: initialPassphrase,
+			ExistingPassphrase: loop.InitialPassphrase,
 			CredentialID:       "multiprotocol-cred",
 			RequirePIN:         true,
 		})
 		if err == nil {
 			t.Fatal("EnrollFIDO2 with RequirePIN succeeded; want the PIN refusal")
 		}
-		if !isPINRefusal(err) && !isBackendUnavailable(err) {
+		if !isPINRefusal(err) {
 			t.Fatalf("unexpected EnrollFIDO2 error: %v", err)
 		}
-		after, afterErr := cmd.ListSlots(cctx, &lukssdk.ListSlotsRequest{Device: device})
-		if beforeErr == nil && afterErr == nil && len(after.Slots) != len(before.Slots) {
-			t.Errorf("keyslots changed across a refused enrolment: before %v, after %v", before.Slots, after.Slots)
+		requireSlots(t, cctx, cmd, device, before)
+	})
+
+	t.Run("EnrollFIDO2", func(t *testing.T) {
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		before := slotIDs(t, cctx, cmd, device)
+		resp, err := cmd.EnrollFIDO2(cctx, &lukssdk.EnrollFIDO2Request{
+			Device:             device,
+			ExistingPassphrase: loop.InitialPassphrase,
+			CredentialID:       "6d756c746970726f746f636f6c2d63726564",
+		})
+		if err != nil {
+			if !isHardwareRefusal(err) {
+				t.Fatalf("EnrollFIDO2: %v", err)
+			}
+			t.Logf("EnrollFIDO2 refused: %v", err)
+			requireSlots(t, cctx, cmd, device, before)
+			return
 		}
+		requireSlotAdded(t, cctx, cmd, device, before, resp.Slot)
+	})
+
+	t.Run("EnrollTPM", func(t *testing.T) {
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		before := slotIDs(t, cctx, cmd, device)
+		resp, err := cmd.EnrollTPM(cctx, &lukssdk.EnrollTPMRequest{
+			Device:             device,
+			ExistingPassphrase: loop.InitialPassphrase,
+			PCRs:               []int32{7},
+		})
+		if err != nil {
+			if !isHardwareRefusal(err) {
+				t.Fatalf("EnrollTPM: %v", err)
+			}
+			t.Logf("EnrollTPM refused: %v", err)
+			requireSlots(t, cctx, cmd, device, before)
+			return
+		}
+		requireSlotAdded(t, cctx, cmd, device, before, resp.Slot)
 	})
 
 	t.Run("TestUnlock", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		req := &lukssdk.TestUnlockRequest{Device: device, Slot: 0}
-		_, err := cmd.TestUnlock(cctx, req)
-		if err == nil {
-			return
+		resp, err := cmd.TestUnlock(cctx, &lukssdk.TestUnlockRequest{Device: device, Slot: 0})
+		if err != nil {
+			t.Fatalf("TestUnlock: %v", err)
 		}
-		if !isBackendUnavailable(err) {
-			t.Fatalf("unexpected TestUnlock error: %v", err)
+		if !resp.Unlocked {
+			t.Error("TestUnlock of slot 0 = false, want true")
 		}
 	})
 
 	t.Run("RemoveKey", func(t *testing.T) {
+		if addedSlot < 0 {
+			t.Fatal("EnrollPassphrase added no keyslot to remove")
+		}
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		req := &lukssdk.RemoveKeyRequest{Device: device, Slot: 1, Confirm: true}
-		_, err := cmd.RemoveKey(cctx, req)
-		if err == nil {
-			return
+		before := slotIDs(t, cctx, cmd, device)
+		resp, err := cmd.RemoveKey(cctx, &lukssdk.RemoveKeyRequest{Device: device, Slot: addedSlot, Confirm: true})
+		if err != nil {
+			t.Fatalf("RemoveKey: %v", err)
 		}
-		if !isBackendUnavailable(err) {
-			t.Fatalf("unexpected RemoveKey error: %v", err)
+		if !resp.Removed {
+			t.Errorf("RemoveKey of slot %d answered removed = false", addedSlot)
 		}
+		want := slices.DeleteFunc(slices.Clone(before), func(id int32) bool { return id == addedSlot })
+		if len(want) != len(before)-1 {
+			t.Fatalf("slot %d was not active before RemoveKey: %v", addedSlot, before)
+		}
+		requireSlots(t, cctx, cmd, device, want)
 	})
 
 	t.Run("ChangePassphrase", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		req := &lukssdk.ChangePassphraseRequest{
+		before := slotIDs(t, cctx, cmd, device)
+		resp, err := cmd.ChangePassphrase(cctx, &lukssdk.ChangePassphraseRequest{
 			Device: device, Slot: 0,
-			OldPassphrase: initialPassphrase,
-			NewPassphrase: "multiprotocol-change-pp",
+			OldPassphrase: loop.InitialPassphrase,
+			NewPassphrase: changedPassphrase,
+		})
+		if err != nil {
+			t.Fatalf("ChangePassphrase: %v", err)
 		}
-		_, err := cmd.ChangePassphrase(cctx, req)
-		if err == nil {
-			return
+		if !resp.Changed {
+			t.Error("ChangePassphrase answered changed = false")
 		}
-		if !isBackendUnavailable(err) {
-			t.Fatalf("unexpected ChangePassphrase error: %v", err)
+		requireSlots(t, cctx, cmd, device, before)
+		if err := loop.TestPassphrase(cctx, 0, changedPassphrase); err != nil {
+			t.Errorf("the new passphrase does not open slot 0: %v", err)
+		}
+		if err := loop.TestPassphrase(cctx, 0, loop.InitialPassphrase); err == nil {
+			t.Error("the old passphrase still opens slot 0")
 		}
 	})
 }

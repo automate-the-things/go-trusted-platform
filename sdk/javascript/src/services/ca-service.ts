@@ -16,6 +16,8 @@ import type {
   RevokeCertificateRequest,
   RenewCertificateRequest,
   VerifyCertificateRequest,
+  SignCSRRequest,
+  SignCSRResponse,
   GetCAInfoResponse,
   IssueCertificateResponse,
   GetCertificateResponse,
@@ -136,6 +138,24 @@ export class CAService extends BaseService {
     return this.client.post<IssueCertificateResponse>(this.buildUrl('/certificates'), {
       request: toWireCertificateRequest(request),
     });
+  }
+
+  /**
+   * Certify the KMS key a CSR names, for code signing only
+   * (POST /v1/ca/sign-csr; the server answers 201).
+   *
+   * Needs a platform token with the `ca:sign-csr` scope; without it the
+   * server answers 403, which is returned as it is.
+   *
+   * @param request - The PEM CSR and the validity in days
+   * @returns The issued certificate, as issueCertificate answers it
+   */
+  async signCSR(request: SignCSRRequest): Promise<ApiResponse<SignCSRResponse>> {
+    const body: { csrPem: string; validDays?: number } = { csrPem: request.csrPem };
+    if (request.validDays !== undefined) {
+      body.validDays = request.validDays;
+    }
+    return this.client.post<SignCSRResponse>(this.buildUrl('/sign-csr'), body);
   }
 
   /**

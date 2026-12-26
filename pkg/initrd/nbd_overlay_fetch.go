@@ -16,9 +16,9 @@ import (
 )
 
 const (
-	// Routes of pkg/provisioning/configdelivery (its handler tests name them).
-	deviceConfigNoncePath = "/api/v1/provision/nonce"
-	deviceConfigPath      = "/api/v1/provision/config"
+	// Routes registerProvisioningDeviceRoutes serves (pkg/webservice/v1/router).
+	deviceConfigNoncePath = "/api/v1/provisioning/config/nonce"
+	deviceConfigPath      = "/api/v1/provisioning/config"
 
 	// DefaultDeviceConfigTimeout bounds one device configuration fetch.
 	DefaultDeviceConfigTimeout = 30 * time.Second

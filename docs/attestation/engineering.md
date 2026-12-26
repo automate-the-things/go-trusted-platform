@@ -136,7 +136,10 @@ A manifest's Merkle leaves are, in order, `H(QuoteData ‖ PCRDigest)` for the
 host and each VM and `H(Digest ‖ PCRValue)` for each container; an odd level
 repeats its last node. The push client retries an unreachable target and HTTP
 500, 502, 503 and 504, and never another 4xx answer or an authentication
-failure. A gRPC push always uses TLS; there is no plaintext fallback.
+failure. A gRPC push always uses TLS; there is no plaintext fallback. Every TLS
+connection of the push client is TLS 1.3: what `WithHTTPClient` and
+`WithTLSConfig` supply is used on a copy that refuses anything lower, and a peer
+without TLS 1.3 gives `bmc.ErrTLS13Required` without a retry.
 
 ## 3. Invariants
 

@@ -34,7 +34,7 @@ describe('GatewayService', () => {
     service = new GatewayService(mockClient);
   });
 
-  function expectOnly(verb: 'get' | 'post' | 'delete'): void {
+  function expectOnly(verb: 'get' | 'post' | 'put' | 'delete'): void {
     for (const other of ['get', 'post', 'put', 'patch', 'delete'] as const) {
       if (other !== verb) {
         expect(mockClient[other]).not.toHaveBeenCalled();
@@ -215,8 +215,167 @@ describe('GatewayService', () => {
     });
   });
 
+  // The pool CRUD surface is rest/gateway/ipam.go, mounted at
+  // /api/v1/sdn/gateway/ipam; its wire is snake_case.
+  describe('IPAM pool CRUD', () => {
+    const wirePool = {
+      id: 'pool-1',
+      name: 'tenant-a',
+      cidr: '198.51.100.0/24',
+      gateway: '198.51.100.1',
+      zone: 'zone-a',
+      description: 'tenant a pool',
+      total: 254,
+      allocated: 4,
+      available: 250,
+      default_lease_duration_nanos: 3600000000000,
+      inactivity_timeout_nanos: 600000000000,
+      reserved: ['198.51.100.0/28'],
+      range_start: '198.51.100.20',
+      range_end: '198.51.100.200',
+      created_at: '2026-12-01T10:00:00Z',
+      updated_at: '2026-12-02T10:00:00Z',
+    };
+    const mappedPool = {
+      id: 'pool-1',
+      name: 'tenant-a',
+      cidr: '198.51.100.0/24',
+      gateway: '198.51.100.1',
+      zone: 'zone-a',
+      description: 'tenant a pool',
+      total: 254,
+      allocated: 4,
+      available: 250,
+      defaultLeaseDurationNanos: 3600000000000,
+      inactivityTimeoutNanos: 600000000000,
+      reserved: ['198.51.100.0/28'],
+      rangeStart: '198.51.100.20',
+      rangeEnd: '198.51.100.200',
+      createdAt: '2026-12-01T10:00:00Z',
+      updatedAt: '2026-12-02T10:00:00Z',
+    };
+
+    it('createIPAMPool POSTs the snake_case pool to /v1/sdn/gateway/ipam/pools and maps the answer', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: wirePool });
+
+      const result = await service.createIPAMPool({
+        id: 'pool-1',
+        name: 'tenant-a',
+        cidr: '198.51.100.0/24',
+        gateway: '198.51.100.1',
+        zone: 'zone-a',
+        description: 'tenant a pool',
+        defaultLeaseDurationNanos: 3600000000000,
+        inactivityTimeoutNanos: 600000000000,
+        reserved: ['198.51.100.0/28'],
+        rangeStart: '198.51.100.20',
+        rangeEnd: '198.51.100.200',
+      });
+
+      expectOnly('post');
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools', {
+        id: 'pool-1',
+        name: 'tenant-a',
+        cidr: '198.51.100.0/24',
+        gateway: '198.51.100.1',
+        zone: 'zone-a',
+        description: 'tenant a pool',
+        default_lease_duration_nanos: 3600000000000,
+        inactivity_timeout_nanos: 600000000000,
+        reserved: ['198.51.100.0/28'],
+        range_start: '198.51.100.20',
+        range_end: '198.51.100.200',
+      });
+      expect(result).toEqual({ success: true, data: mappedPool });
+    });
+
+    it('getIPAMPool GETs /v1/sdn/gateway/ipam/pools/{id}, encoded, and maps the answer', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: wirePool });
+
+      const result = await service.getIPAMPool('pool/1');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1');
+      expect(result).toEqual({ success: true, data: mappedPool });
+    });
+
+    it('getIPAMPool maps a pool with only the required fields to a record without the others', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: { id: 'p2', name: 'bare', cidr: '203.0.113.0/24', total: 254, allocated: 0, available: 254 },
+      });
+
+      const result = await service.getIPAMPool('p2');
+
+      expect(result.data).toEqual({
+        id: 'p2',
+        name: 'bare',
+        cidr: '203.0.113.0/24',
+        total: 254,
+        allocated: 0,
+        available: 254,
+      });
+    });
+
+    it('updateIPAMPool PUTs only the fields the caller set', async () => {
+      vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: wirePool });
+
+      const result = await service.updateIPAMPool('pool-1', { description: 'renamed' });
+
+      expectOnly('put');
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool-1', {
+        description: 'renamed',
+      });
+      expect(result).toEqual({ success: true, data: mappedPool });
+    });
+
+    it('updateIPAMPool sends an empty reserved list and empty range bounds, which clear them', async () => {
+      await service.updateIPAMPool('pool-1', { reserved: [], rangeStart: '', rangeEnd: '' });
+
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool-1', {
+        reserved: [],
+        range_start: '',
+        range_end: '',
+      });
+    });
+
+    it('updateIPAMPool with no fields sends an empty body', async () => {
+      await service.updateIPAMPool('pool-1', {});
+
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool-1', {});
+    });
+
+    it('deleteIPAMPool DELETEs /v1/sdn/gateway/ipam/pools/{id} and maps the action answer', async () => {
+      vi.mocked(mockClient.delete).mockResolvedValue({
+        success: true,
+        data: {
+          resource_id: 'pool-1',
+          resource_type: 'ipam_pool',
+          action: 'delete',
+          success: true,
+          message: 'pool deleted',
+        },
+      });
+
+      const result = await service.deleteIPAMPool('pool 1');
+
+      expectOnly('delete');
+      expect(mockClient.delete).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%201');
+      expect(result).toEqual({
+        success: true,
+        data: {
+          resourceId: 'pool-1',
+          resourceType: 'ipam_pool',
+          action: 'delete',
+          success: true,
+          message: 'pool deleted',
+        },
+      });
+    });
+  });
+
   describe('errors', () => {
-    const cases: Array<[string, 'get' | 'post' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
+    const cases: Array<[string, 'get' | 'post' | 'put' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
       ['getStatus', 'get', (s) => s.getStatus()],
       ['setMode', 'post', (s) => s.setMode({ modes: 1 })],
       ['listState', 'get', (s) => s.listState()],
@@ -232,6 +391,10 @@ describe('GatewayService', () => {
       ['allocateIP', 'post', (s) => s.allocateIP({ poolId: 'p1' })],
       ['releaseIP', 'delete', (s) => s.releaseIP({ ip: '198.51.100.5' })],
       ['listAllocations', 'get', (s) => s.listAllocations({ poolId: 'p1' })],
+      ['createIPAMPool', 'post', (s) => s.createIPAMPool({ name: 'p1', cidr: '198.51.100.0/24' })],
+      ['getIPAMPool', 'get', (s) => s.getIPAMPool('p1')],
+      ['updateIPAMPool', 'put', (s) => s.updateIPAMPool('p1', { name: 'p2' })],
+      ['deleteIPAMPool', 'delete', (s) => s.deleteIPAMPool('p1')],
     ];
 
     it.each(cases)('%s propagates a transport rejection', async (_name, verb, call) => {

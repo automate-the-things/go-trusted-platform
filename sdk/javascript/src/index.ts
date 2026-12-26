@@ -371,6 +371,8 @@ export type {
   RevokeCertificateRequest,
   RenewCertificateRequest,
   VerifyCertificateRequest,
+  SignCSRRequest,
+  SignCSRResponse,
   ListCertificatesOptions,
   GetCAInfoResponse,
   IssueCertificateResponse,
@@ -623,6 +625,7 @@ export type {
   GetKeyVersionsRequest,
   EncryptRequest,
   DecryptRequest,
+  RewrapRequest,
   SignRequest,
   VerifyRequest,
   HashRequest,
@@ -643,6 +646,7 @@ export type {
   GetKeyVersionsResponse,
   EncryptResponse,
   DecryptResponse,
+  RewrapResponse,
   SignResponse,
   VerifyResponse as KMSVerifyResponse,
   HashResponse,
@@ -779,10 +783,6 @@ export type {
   AuthenticateIAMResponse,
   CheckIAMPermissionRequest,
   CheckIAMPermissionResponse,
-  CreateIAMTokenRequest,
-  CreateIAMTokenResponse,
-  RevokeIAMTokenRequest,
-  RevokeIAMTokenResponse,
   VerifyIAMTokenRequest,
   VerifyIAMTokenResponse,
   IAMTenant,
@@ -884,6 +884,22 @@ export type {
   GatewaySnapshotPipeline,
   ListGatewayStateResponse,
 } from './types/gateway.js';
+
+// Gateway IPAM pool CRUD types (/api/v1/sdn/gateway/ipam/pools).
+export type {
+  IPAMPoolRecord,
+  IPAMPoolWriteRequest,
+  IPAMPoolActionResponse,
+} from './types/gateway.js';
+
+// Tenant barrier types: the three barrier calls of TenantService.
+export type {
+  InitTenantBarrierRequest,
+  InitTenantBarrierResponse,
+  UnsealTenantBarrierRequest,
+  UnsealTenantBarrierResponse,
+  SealTenantBarrierResponse,
+} from './types/tenant.js';
 
 // SDN types
 export type {

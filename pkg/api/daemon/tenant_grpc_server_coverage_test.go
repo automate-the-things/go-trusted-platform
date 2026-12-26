@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
@@ -36,6 +37,10 @@ import (
 type mockIAMClientForServer struct {
 	mu      sync.RWMutex
 	tenants map[string]*sdkiam.Tenant
+
+	// absentErr is what Get answers for a tenant it does not hold; nil is
+	// the gRPC status.
+	absentErr error
 }
 
 func newMockIAMClientForServer() *mockIAMClientForServer {
@@ -73,6 +78,9 @@ func (m *mockIAMClientForServer) Get(ctx context.Context, tenantID string) (*sdk
 
 	t, ok := m.tenants[tenantID]
 	if !ok {
+		if m.absentErr != nil {
+			return nil, m.absentErr
+		}
 		return nil, status.Error(codes.NotFound, "tenant not found")
 	}
 	return t, nil
@@ -473,18 +481,36 @@ func TestTenantGRPCServer_GetTenant_InvalidArgument(t *testing.T) {
 }
 
 func TestTenantGRPCServer_GetTenant_NotFound(t *testing.T) {
-	ctx := operatorContext()
-	server := createTestTenantGRPCServer(t)
+	absent := map[string]error{
+		"grpc status": status.Error(codes.NotFound, "tenant not found"),
+		"sdk error":   sdkerrors.NewNotFound("iam.tenant.Get", "tenant not found"),
+	}
+	for name, absentErr := range absent {
+		t.Run(name, func(t *testing.T) {
+			iamClient := newMockIAMClientForServer()
+			iamClient.absentErr = absentErr
+			cfg := tenant.DefaultConfig()
+			cfg.EnableDEKIsolation = false
+			mgr, err := tenant.NewManager(&tenant.ManagerConfig{
+				IAMTenantClient: iamClient,
+				IAMRoleClient:   iamClient,
+				Config:          cfg,
+			})
+			require.NoError(t, err)
+			server := NewTenantGRPCServer(WithTenantLogger(slog.Default()))
+			server.SetManager(mgr)
 
-	resp, err := server.GetTenant(ctx, &platformv1.GetTenantRequest{
-		TenantId: "nonexistent-tenant-id",
-	})
+			resp, err := server.GetTenant(operatorContext(), &platformv1.GetTenantRequest{
+				TenantId: "nonexistent-tenant-id",
+			})
 
-	assert.Nil(t, resp)
-	require.Error(t, err)
-	st, ok := status.FromError(err)
-	require.True(t, ok)
-	assert.Equal(t, codes.NotFound, st.Code())
+			assert.Nil(t, resp)
+			require.Error(t, err)
+			st, ok := status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, codes.NotFound, st.Code())
+		})
+	}
 }
 
 // =============================================================================

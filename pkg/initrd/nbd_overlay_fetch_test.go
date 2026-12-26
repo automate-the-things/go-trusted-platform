@@ -94,11 +94,11 @@ func newConfigServer(t *testing.T, clientCAs *x509.CertPool) *configServer {
 	write := func(w http.ResponseWriter, payload any) {
 		_ = json.NewEncoder(w).Encode(restwire.WebServiceResponse{Code: http.StatusOK, Success: true, Payload: payload})
 	}
-	mux.HandleFunc("GET /api/v1/provision/nonce", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+deviceConfigNoncePath, func(w http.ResponseWriter, r *http.Request) {
 		cs.nonces++
 		write(w, map[string]string{"nonce": "nonce-1"})
 	})
-	mux.HandleFunc("POST /api/v1/provision/config", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+deviceConfigPath, func(w http.ResponseWriter, r *http.Request) {
 		if len(r.TLS.PeerCertificates) > 0 {
 			cs.peer = r.TLS.PeerCertificates[0]
 		}
@@ -214,7 +214,7 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 	})
 	t.Run("server error", func(t *testing.T) {
 		mux := http.NewServeMux()
-		mux.HandleFunc("GET /api/v1/provision/nonce", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("GET "+deviceConfigNoncePath, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(restwire.WebServiceResponse{Code: http.StatusServiceUnavailable, Error: "nonce store down"})
 		})

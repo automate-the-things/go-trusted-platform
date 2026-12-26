@@ -73,8 +73,17 @@ func decodeTenantList(raw []byte, reply interface{}) error {
 	return nil
 }
 
+// isolationClassEnumNames maps the isolation class words the daemon server
+// writes under isolation_class onto the enum names. The web service writes the
+// enum name itself, under isolationClass, and needs no mapping.
+var isolationClassEnumNames = map[string]string{
+	"shared-network":    platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK.String(),
+	"dedicated-cluster": platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER.String(),
+}
+
 // decodeTenant decodes one tenant, mapping a domain state word onto its
-// TENANT_STATE_ enum name first.
+// TENANT_STATE_ enum name and an isolation class word onto its
+// TENANT_ISOLATION_CLASS_ enum name first. A word it does not know is dropped.
 func decodeTenant(raw []byte) (*platformv1.Tenant, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -91,6 +100,16 @@ func decodeTenant(raw []byte) (*platformv1.Tenant, error) {
 				fields["state"], _ = json.Marshal(name)
 			} else {
 				delete(fields, "state")
+			}
+		}
+	}
+	if class, ok := fields["isolation_class"]; ok {
+		var word string
+		if json.Unmarshal(class, &word) == nil {
+			if name, known := isolationClassEnumNames[word]; known {
+				fields["isolation_class"], _ = json.Marshal(name)
+			} else {
+				delete(fields, "isolation_class")
 			}
 		}
 	}

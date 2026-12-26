@@ -288,6 +288,11 @@ Stop()
 `ForceStop()` follows the same order without waiting for in-flight work. It also
 makes a graceful `Stop` that is still waiting give way.
 
+When `platformd serve` ends, on a stop signal or on a startup that failed after
+the application was initialized, it closes the application after `Stop()`: the
+device heartbeat stops and the embedded QuicBaaS server shuts down. This close
+is limited to 30 seconds, and a failure is logged.
+
 ### Lifecycle guarantees
 
 - `Start`, `Stop` and `ForceStop` each take effect once, even when called

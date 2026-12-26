@@ -175,8 +175,9 @@ different concepts, one key name.
    applied or refused with InvalidArgument naming it, before anything is
    created ([api.md §2](api.md#2-vm-lifecycle)); a failed `start` deletes the
    VM it created.
-4. **A guest with a vTPM cannot migrate.** `MigrateVM` refuses it with
-   `ErrMigrationVTPMUnsupported`, live or cold.
+4. **A guest with a vTPM cannot migrate.** `MigrateVM` refuses it, live
+   or cold, before it contacts the destination
+   ([Error semantics](#error-semantics)).
 5. **Migration is two-phase.** `PrepareMigration` and `FinalizeMigration` exist
    alongside `MigrateVM` precisely so a migration can be staged and confirmed;
    `vm_receive.go` is the receiving side. The receiver binds
@@ -1412,7 +1413,7 @@ Both modes need:
 - a running guest (`ErrInstanceNotRunning` otherwise);
 - a guest without a TPM. A VM has one by default, so create a VM that is to
   migrate with `platformctl compute create --tpm=false`. A guest with a vTPM is
-  refused with `ErrMigrationVTPMUnsupported`;
+  refused ([Error semantics](#error-semantics));
 - the same guest architecture on both hosts;
 - a certificate from the same platform CA on both daemons.
 
@@ -1600,7 +1601,9 @@ needs one ([Configuration](#4-configuration)).
 | Empty destination or VM id | `INVALID_ARGUMENT` |
 | Unknown VM | `NOT_FOUND` |
 | VM not running | `FAILED_PRECONDITION` |
-| Guest has a vTPM | `FAILED_PRECONDITION` |
+| Guest has a vTPM, and the destination is not appraised or no appraiser is wired (`ErrMigrationDestinationNotAppraised`) | `FAILED_PRECONDITION` |
+| Guest has a vTPM, and the destination is appraised at a lower class than the source (`ErrMigrationDestinationClassLower`) | `FAILED_PRECONDITION` |
+| Guest has a vTPM, and the destination is appraised at an equal or higher class: the TPM state cannot be moved yet (`ErrMigrationVTPMUnsupported`) | `FAILED_PRECONDITION` |
 | Live migration without shared storage, or with the disk outside its work directory | `FAILED_PRECONDITION` |
 | Migration coordinator or TLS provider not configured (no CA) | `FAILED_PRECONDITION` |
 | Orchestrator does not support VM migration | `FAILED_PRECONDITION` |

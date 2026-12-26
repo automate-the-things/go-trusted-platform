@@ -39,15 +39,25 @@ type MemoryBackendConfig struct {
 // such as an IPv6 /64, belong to the QuicBaaS backend, which keeps no bitmap.
 const maxMemoryPoolSize = 1 << 24
 
+// vrfCIDR identifies a pool's address space: CIDRs are unique per VRF.
+type vrfCIDR struct {
+	vrf  string
+	cidr netip.Prefix
+}
+
 // MemoryBackend implements ipam.Allocator using in-memory storage.
 // It is safe for concurrent use and designed for testing and single-node development.
 type MemoryBackend struct {
 	mu          sync.RWMutex
 	pools       map[string]*ipam.Pool           // poolID -> Pool
 	poolsByName map[string]string               // name -> poolID
-	poolsByCIDR map[netip.Prefix]string         // CIDR -> poolID
-	allocations map[netip.Addr]*ipam.Allocation // IP -> Allocation
+	poolsByCIDR map[vrfCIDR]string              // VRF and CIDR -> poolID
+	allocations map[netip.Addr]*ipam.Allocation // IP -> Allocation, pools of the empty VRF
 	bitmaps     map[string]*ipam.Bitmap         // poolID -> Bitmap
+
+	// vrfAllocations holds the allocations of the pools that carry a VRF,
+	// by VRF and IP: the same address may be held once in each VRF.
+	vrfAllocations map[string]map[netip.Addr]*ipam.Allocation
 
 	logger *slog.Logger
 	now    func() time.Time
@@ -73,11 +83,13 @@ func NewMemoryBackendWithConfig(config *MemoryBackendConfig) *MemoryBackend {
 	return &MemoryBackend{
 		pools:       make(map[string]*ipam.Pool),
 		poolsByName: make(map[string]string),
-		poolsByCIDR: make(map[netip.Prefix]string),
+		poolsByCIDR: make(map[vrfCIDR]string),
 		allocations: make(map[netip.Addr]*ipam.Allocation),
 		bitmaps:     make(map[string]*ipam.Bitmap),
 		logger:      logger,
 		now:         now,
+
+		vrfAllocations: make(map[string]map[netip.Addr]*ipam.Allocation),
 	}
 }
 
@@ -106,15 +118,15 @@ func (m *MemoryBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error {
 	if _, exists := m.poolsByName[pool.Name]; exists {
 		return ipam.ErrPoolNameExists
 	}
-	if _, exists := m.poolsByCIDR[pool.CIDR]; exists {
+	// The platform's own scope reports an identical CIDR as an existing
+	// pool; a named VRF reports it as the overlap it is.
+	if _, exists := m.poolsByCIDR[vrfCIDR{cidr: pool.CIDR}]; exists && pool.VRF == "" {
 		return ipam.ErrPoolAlreadyExists
 	}
 
-	// Check for CIDR overlaps
-	for existingCIDR := range m.poolsByCIDR {
-		if ipam.CIDROverlaps(pool.CIDR, existingCIDR) {
-			return ipam.ErrPoolCIDROverlaps
-		}
+	// Check for CIDR overlaps within the pool's VRF
+	if err := m.checkCIDROverlap(pool.VRF, pool.CIDR); err != nil {
+		return err
 	}
 
 	// Size the pool by what is actually allocatable (usable less reserved).
@@ -131,7 +143,7 @@ func (m *MemoryBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error {
 	// Store pool (clone to prevent external modification)
 	m.pools[pool.ID] = pool.Clone()
 	m.poolsByName[pool.Name] = pool.ID
-	m.poolsByCIDR[pool.CIDR] = pool.ID
+	m.poolsByCIDR[vrfCIDR{pool.VRF, pool.CIDR}] = pool.ID
 
 	m.logger.Debug("pool created",
 		slog.String("pool_id", pool.ID),
@@ -181,7 +193,7 @@ func (m *MemoryBackend) GetPoolByName(ctx context.Context, name string) (*ipam.P
 	return pool.Clone(), nil
 }
 
-// GetPoolByCIDR retrieves a pool by its CIDR.
+// GetPoolByCIDR retrieves the pool of the empty VRF with the given CIDR.
 func (m *MemoryBackend) GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) (*ipam.Pool, error) {
 	if err := m.checkClosed(); err != nil {
 		return nil, err
@@ -190,7 +202,7 @@ func (m *MemoryBackend) GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) (*
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	poolID, exists := m.poolsByCIDR[cidr]
+	poolID, exists := m.poolsByCIDR[vrfCIDR{cidr: cidr}]
 	if !exists {
 		return nil, ipam.ErrPoolNotFound
 	}
@@ -243,7 +255,9 @@ func (m *MemoryBackend) ListPoolsByZone(ctx context.Context, zone string) ([]*ip
 	return pools, nil
 }
 
-// UpdatePool updates an existing pool's configuration.
+// UpdatePool updates an existing pool's configuration. The pool's VRF may
+// change only while the pool holds no address and only into a VRF where no
+// pool overlaps it; the records of its released addresses are dropped.
 func (m *MemoryBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error {
 	if err := m.checkClosed(); err != nil {
 		return err
@@ -272,6 +286,18 @@ func (m *MemoryBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error {
 		return err
 	}
 
+	moved := pool.VRF != existing.VRF
+	if moved {
+		if err := m.checkCIDROverlap(pool.VRF, pool.CIDR); err != nil {
+			return err
+		}
+		for _, alloc := range m.allocationsIn(existing.VRF) {
+			if alloc.PoolID == pool.ID && holdsPoolVRF(alloc) {
+				return ipam.ErrPoolHasAllocations
+			}
+		}
+	}
+
 	// Check for name conflicts
 	if pool.Name != existing.Name {
 		if existingID, nameExists := m.poolsByName[pool.Name]; nameExists && existingID != pool.ID {
@@ -280,6 +306,11 @@ func (m *MemoryBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error {
 		// Update name index
 		delete(m.poolsByName, existing.Name)
 		m.poolsByName[pool.Name] = pool.ID
+	}
+	if moved {
+		m.dropAllocations(existing)
+		delete(m.poolsByCIDR, vrfCIDR{existing.VRF, existing.CIDR})
+		m.poolsByCIDR[vrfCIDR{pool.VRF, pool.CIDR}] = pool.ID
 	}
 
 	// Preserve allocation counters; the size follows the (possibly changed)
@@ -318,7 +349,7 @@ func (m *MemoryBackend) DeletePool(ctx context.Context, poolID string) error {
 
 	// Check for active allocations
 	activeCount := 0
-	for _, alloc := range m.allocations {
+	for _, alloc := range m.allocationsIn(pool.VRF) {
 		if alloc.PoolID == poolID && alloc.Status == ipam.AllocationStatusActive {
 			activeCount++
 		}
@@ -328,16 +359,12 @@ func (m *MemoryBackend) DeletePool(ctx context.Context, poolID string) error {
 	}
 
 	// Remove all allocations for this pool
-	for ip, alloc := range m.allocations {
-		if alloc.PoolID == poolID {
-			delete(m.allocations, ip)
-		}
-	}
+	m.dropAllocations(pool)
 
 	// Remove pool
 	delete(m.pools, poolID)
 	delete(m.poolsByName, pool.Name)
-	delete(m.poolsByCIDR, pool.CIDR)
+	delete(m.poolsByCIDR, vrfCIDR{pool.VRF, pool.CIDR})
 	delete(m.bitmaps, poolID)
 
 	m.logger.Debug("pool deleted",
@@ -369,7 +396,7 @@ func (m *MemoryBackend) GetPoolStats(ctx context.Context, poolID string) (*ipam.
 	}
 
 	// Count expired and reserved allocations
-	for _, alloc := range m.allocations {
+	for _, alloc := range m.allocationsIn(pool.VRF) {
 		if alloc.PoolID != poolID {
 			continue
 		}
@@ -429,7 +456,7 @@ func (m *MemoryBackend) Allocate(ctx context.Context, req *ipam.AllocationReques
 	alloc := m.createAllocation(req, pool, ip)
 
 	// Store allocation
-	m.allocations[ip] = alloc
+	m.storeAllocation(pool.VRF, alloc)
 
 	// Update pool stats
 	pool.AllocatedIPs++
@@ -473,7 +500,8 @@ func (m *MemoryBackend) AllocateSpecific(ctx context.Context, req *ipam.Allocati
 	}
 
 	// Check if already allocated
-	if existingAlloc, exists := m.allocations[req.RequestedIP]; exists {
+	held := m.allocationsIn(pool.VRF)
+	if existingAlloc, exists := held[req.RequestedIP]; exists {
 		if existingAlloc.Status == ipam.AllocationStatusActive {
 			return nil, &ipam.ErrIPConflict{
 				IP:       req.RequestedIP,
@@ -481,7 +509,7 @@ func (m *MemoryBackend) AllocateSpecific(ctx context.Context, req *ipam.Allocati
 			}
 		}
 		// Remove expired/released allocation
-		delete(m.allocations, req.RequestedIP)
+		delete(held, req.RequestedIP)
 	}
 
 	// Get bitmap and calculate offset
@@ -509,7 +537,7 @@ func (m *MemoryBackend) AllocateSpecific(ctx context.Context, req *ipam.Allocati
 	alloc := m.createAllocation(req, pool, req.RequestedIP)
 
 	// Store allocation
-	m.allocations[req.RequestedIP] = alloc
+	m.storeAllocation(pool.VRF, alloc)
 
 	// Update pool stats
 	pool.AllocatedIPs++
@@ -524,7 +552,9 @@ func (m *MemoryBackend) AllocateSpecific(ctx context.Context, req *ipam.Allocati
 	return alloc.Clone(), nil
 }
 
-// Release releases an allocated IP address back to the pool.
+// Release releases an allocated IP address back to the pool. An address
+// alone names an allocation of the empty VRF; an allocation of a pool with a
+// VRF is released with ReleaseByDeviceID.
 func (m *MemoryBackend) Release(ctx context.Context, ip netip.Addr) error {
 	if err := m.checkClosed(); err != nil {
 		return err
@@ -599,10 +629,8 @@ func (m *MemoryBackend) ReleaseByDeviceID(ctx context.Context, deviceID string) 
 	defer m.mu.Unlock()
 
 	var released int
-	for ip, alloc := range m.allocations {
-		if alloc.DeviceID != deviceID {
-			continue
-		}
+	for _, alloc := range m.deviceAllocations(deviceID) {
+		ip := alloc.IP
 		if alloc.Status != ipam.AllocationStatusActive {
 			continue
 		}
@@ -732,10 +760,8 @@ func (m *MemoryBackend) GetAllocationsByDevice(ctx context.Context, deviceID str
 	defer m.mu.RUnlock()
 
 	var allocations []*ipam.Allocation
-	for _, alloc := range m.allocations {
-		if alloc.DeviceID == deviceID {
-			allocations = append(allocations, alloc.Clone())
-		}
+	for _, alloc := range m.deviceAllocations(deviceID) {
+		allocations = append(allocations, alloc.Clone())
 	}
 
 	return allocations, nil
@@ -750,12 +776,13 @@ func (m *MemoryBackend) GetAllocationsByPool(ctx context.Context, poolID string)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	if _, exists := m.pools[poolID]; !exists {
+	pool, exists := m.pools[poolID]
+	if !exists {
 		return nil, ipam.ErrPoolNotFound
 	}
 
 	var allocations []*ipam.Allocation
-	for _, alloc := range m.allocations {
+	for _, alloc := range m.allocationsIn(pool.VRF) {
 		if alloc.PoolID == poolID {
 			allocations = append(allocations, alloc.Clone())
 		}
@@ -787,7 +814,7 @@ func (m *MemoryBackend) ExpireInactive(ctx context.Context, poolID string) ([]*i
 	threshold := m.now().Add(-pool.InactivityTimeout)
 	var expired []*ipam.Allocation
 
-	for ip, alloc := range m.allocations {
+	for ip, alloc := range m.allocationsIn(pool.VRF) {
 		if alloc.PoolID != poolID {
 			continue
 		}
@@ -899,7 +926,7 @@ func (m *MemoryBackend) Reserve(ctx context.Context, poolID string, ip netip.Add
 	}
 
 	// Check if already allocated or reserved
-	if existingAlloc, exists := m.allocations[ip]; exists {
+	if existingAlloc, exists := m.allocationsIn(pool.VRF)[ip]; exists {
 		if existingAlloc.Status == ipam.AllocationStatusActive ||
 			existingAlloc.Status == ipam.AllocationStatusReserved {
 			return ipam.ErrIPAlreadyAllocated
@@ -935,7 +962,7 @@ func (m *MemoryBackend) Reserve(ctx context.Context, poolID string, ip netip.Add
 		Status:      ipam.AllocationStatusReserved,
 	}
 
-	m.allocations[ip] = alloc
+	m.storeAllocation(pool.VRF, alloc)
 
 	// Update pool stats
 	pool.AllocatedIPs++
@@ -950,6 +977,7 @@ func (m *MemoryBackend) Reserve(ctx context.Context, poolID string, ip netip.Add
 }
 
 // Unreserve removes a reservation, making the IP available for allocation.
+// Like Release it names an address of the empty VRF.
 func (m *MemoryBackend) Unreserve(ctx context.Context, ip netip.Addr) error {
 	if err := m.checkClosed(); err != nil {
 		return err
@@ -1020,12 +1048,13 @@ func (m *MemoryBackend) ListReservations(ctx context.Context, poolID string) ([]
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	if _, exists := m.pools[poolID]; !exists {
+	pool, exists := m.pools[poolID]
+	if !exists {
 		return nil, ipam.ErrPoolNotFound
 	}
 
 	var reservations []*ipam.Allocation
-	for _, alloc := range m.allocations {
+	for _, alloc := range m.allocationsIn(pool.VRF) {
 		if alloc.PoolID == poolID && alloc.Status == ipam.AllocationStatusReserved {
 			reservations = append(reservations, alloc.Clone())
 		}
@@ -1052,6 +1081,7 @@ func (m *MemoryBackend) Close() error {
 		m.poolsByName = nil
 		m.poolsByCIDR = nil
 		m.allocations = nil
+		m.vrfAllocations = nil
 		m.bitmaps = nil
 
 		m.logger.Debug("memory backend closed")
@@ -1067,6 +1097,78 @@ func (m *MemoryBackend) checkClosed() error {
 		return ipam.ErrBackendUnavailable
 	}
 	return nil
+}
+
+// checkCIDROverlap refuses a CIDR that overlaps a pool of the same VRF. The
+// caller holds mu.
+func (m *MemoryBackend) checkCIDROverlap(vrf string, cidr netip.Prefix) error {
+	for existing := range m.poolsByCIDR {
+		if existing.vrf == vrf && ipam.CIDROverlaps(cidr, existing.cidr) {
+			return ipam.ErrPoolCIDROverlaps
+		}
+	}
+	return nil
+}
+
+// allocationsIn returns the allocations of one VRF by address. It is nil for
+// a VRF that has none: read or delete from it, and write with
+// storeAllocation. The caller holds mu.
+func (m *MemoryBackend) allocationsIn(vrf string) map[netip.Addr]*ipam.Allocation {
+	if vrf == "" {
+		return m.allocations
+	}
+	return m.vrfAllocations[vrf]
+}
+
+// storeAllocation records an allocation under its address in one VRF. The
+// caller holds mu.
+func (m *MemoryBackend) storeAllocation(vrf string, alloc *ipam.Allocation) {
+	if vrf == "" {
+		m.allocations[alloc.IP] = alloc
+		return
+	}
+	if m.vrfAllocations[vrf] == nil {
+		m.vrfAllocations[vrf] = make(map[netip.Addr]*ipam.Allocation)
+	}
+	m.vrfAllocations[vrf][alloc.IP] = alloc
+}
+
+// dropAllocations removes every allocation record of a pool. The caller
+// holds mu.
+func (m *MemoryBackend) dropAllocations(pool *ipam.Pool) {
+	held := m.allocationsIn(pool.VRF)
+	for ip, alloc := range held {
+		if alloc.PoolID == pool.ID {
+			delete(held, ip)
+		}
+	}
+	if len(held) == 0 {
+		delete(m.vrfAllocations, pool.VRF)
+	}
+}
+
+// deviceAllocations returns the stored allocations of a device in every VRF.
+// The caller holds mu.
+func (m *MemoryBackend) deviceAllocations(deviceID string) []*ipam.Allocation {
+	var found []*ipam.Allocation
+	collect := func(held map[netip.Addr]*ipam.Allocation) {
+		for _, alloc := range held {
+			if alloc.DeviceID == deviceID {
+				found = append(found, alloc)
+			}
+		}
+	}
+	collect(m.allocations)
+	for _, held := range m.vrfAllocations {
+		collect(held)
+	}
+	return found
+}
+
+// holdsPoolVRF reports whether an allocation keeps its pool in its VRF: the
+// address is in use or reserved.
+func holdsPoolVRF(alloc *ipam.Allocation) bool {
+	return alloc.Status == ipam.AllocationStatusActive || alloc.Status == ipam.AllocationStatusReserved
 }
 
 func (m *MemoryBackend) validatePool(pool *ipam.Pool) error {
