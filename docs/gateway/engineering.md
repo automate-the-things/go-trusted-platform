@@ -419,6 +419,8 @@ hot-loop); `ca-file` anchors server verification, falling back to the
 `platform-ca-file:` is configured, then to the OS trust store. The reporter POSTs
 `gwstate.Snapshot` (assembled by `Gateway.Snapshot`,
 `pkg/sdn/gateway/snapshot.go`) to `/api/v1/gateway/telemetry` over mTLS.
+Each POST also carries the tenants' traffic counters, which the control plane
+adds to [stored totals](#tenant-traffic-totals).
 **The reported `gateway_id` is bound to the client certificate.** The
 control plane derives the calling gateway's identity from the **Subject
 Common Name of the verified mTLS client certificate** and refuses any
@@ -522,9 +524,19 @@ typed document; platformd's implementation reads the `gateway.desired:`
 block of its own configuration (`pkg/daemon/commands/gateway_control_init.go`)
 and validates it before serving, so a control plane authoring intent the
 gateway would refuse learns it from its own log. The same document goes to
-every gateway until per-gateway overrides exist.
+every gateway, except for the `proxy` and `vpn` sections.
 
-The `vpn` section is the exception: it is not configuration. platformd
+The configured `proxy` section lists the listeners of all gateways, each with
+its `gateway`. The whole section is validated, and a gateway gets the entries
+that name it; a gateway without one gets no section. An operator `version` is
+served as `<version>+proxy.<content version>` to a gateway with entries, and
+the content version covers its own entries only. The gateway's `Apply`
+compares the entries with the listeners in its own `proxy:` configuration and
+never changes those; a difference fails the document with
+`ErrProxyListenerMismatch`. With supervised child processes the parent makes
+this comparison.
+
+The `vpn` section is not configuration. platformd
 fills it from the VPN control plane (`pkg/vpn.Service.DesiredVPN`, the whole
 enrolment set and every tenant posture policy), so a `gateway.desired.vpn`
 block in the configuration file is refused with `ErrDesiredVPNConfigured`
@@ -534,7 +546,7 @@ version changes and an enrolment or a revocation does not change what the
 operator wrote. A failing enrolment store fails the whole document: serving
 it without the section would revoke every peer.
 
-The section is also the one per-gateway part of the document: it carries the
+The section is per gateway: it carries the
 management VPN leases the requesting gateway recorded
 (`DesiredVPN(ctx, gatewayID)`, expired ones swept first), which the gateway
 rebuilds its lease table from when the service starts. Leases do not enter the
@@ -3077,6 +3089,7 @@ the service it drives says so — extends to telemetry:
 | `nat` | `firewall.NAT.Health()` — SNAT/DNAT and the per-uplink pools (#586) |
 | `overlay` | overlay backend `Status()` plus `ListAdmittedVTEPs()` — local VTEP, table ids, admitted VTEPs and ND counters (punted, answered, meter-dropped, queue-dropped, fell-through) |
 | `pipeline` | `GatewayRuntime.PipelineStatus()` — owner, terminal and the held fail mode (#567) |
+| `traffic` | `proxysvc.Handler.AllTrafficCounters()`, or the supervised proxy child's own snapshot: the meter's start ID and every tenant's counters. The control plane takes it out before it stores the snapshot ([Tenant traffic totals](#tenant-traffic-totals)) |
 | `vpn` | `vpn.Service.Health()` and `Leases` — admissions, refusals, revocations by reason, posture violations by rule, the renewal re-attestation histogram, leases per data plane and every lease (#584; [docs/vpn/engineering.md](../vpn/engineering.md) §8) |
 
 Two invariants make the document readable:
@@ -3090,6 +3103,46 @@ Two invariants make the document readable:
   than a peer count of zero, and the reason is logged. Live reads are bounded
   by `snapshotTimeout` (5s) so a reporter tick cannot block on a wedged
   speaker.
+
+### Tenant traffic totals
+
+A gateway counts its tenants' traffic in memory (SPEC row
+`tenant-traffic-metering`), so its counters start from zero at every start.
+The control plane keeps the totals. Each telemetry POST carries the counters
+since the start and the meter's random start ID; the control plane adds what
+is new to one record per gateway under `<platform-dir>/gateway/traffic`
+(`pkg/sdn/gateway/state/traffic.go`):
+
+| Report | Effect on the totals |
+|---|---|
+| The first report of a gateway | Sets the time and the start ID; adds nothing |
+| Same start ID, higher values | The growth since the last report is added |
+| Same start ID, equal values (a report sent twice) | Nothing |
+| Same start ID, any lower value, or a start ID that was replaced before | A late report: ignored whole (`ErrTrafficLate`) |
+| New start ID | The gateway restarted: the full values are added, even when they are above the old ones |
+| Growth of all entries together above the bound | Ignored whole (`ErrTrafficRate`); a later report with the same start ID adds the growth when it fits |
+
+The bound is what the gateway's link carries, in each direction, in the time
+since the last accepted report, by the control plane's clock: the link rate is
+`gateway.desired.proxy.link-rate-mbps`, 100000 (100 Gbit/s) when absent.
+Opened connections are bounded by the same bytes at 64 bytes each. When the
+clock goes backwards, no time has passed. `connections_active` is a gauge and keeps its last
+value. An entry missing from a report, and a gateway that is gone, keep their
+totals. A sum that would overflow is refused and logged.
+
+The totals are recorded under the client certificate's gateway ID. An entry
+counts when the gateway's `gateway.desired.proxy.listeners` has its listener
+with its tenant, and the tenant manager knows the tenant. One entry that fails
+drops every entry of its tenant in that report; other tenants' entries count.
+Without a readable `proxy` section for the gateway nothing counts, and a
+report of more than 4096 entries is dropped whole. Each report that is not
+counted in full gives one log line and is counted once per gateway in
+memory (`RefusedReports`). None of this fails the telemetry call. Without a tenant manager no totals are kept, which is logged
+once at start. The stored snapshot, the REST and gRPC gateway state and the
+metrics never carry the counters.
+
+**Limit:** bytes counted after the last report before a gateway stops are
+lost, at most one reporter `interval`.
 
 ### Prometheus
 

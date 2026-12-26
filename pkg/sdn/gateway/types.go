@@ -1491,6 +1491,11 @@ type GatewayConfig struct {
 	// real netlink implementations.
 	Host *HostRuntime `yaml:"-" json:"-" mapstructure:"-"`
 
+	// ProxyListeners maps the ID of each listener in gatewayd's own proxy
+	// section to its tenant, empty for an unmetered listener. Apply compares
+	// the desired proxy section with it. Never serialized.
+	ProxyListeners map[string]string `yaml:"-" json:"-" mapstructure:"-"`
+
 	// Supervisor, when set, runs the enabled services it Supervises in
 	// supervised child processes instead of this one (#557): the handlers
 	// registered for those sections relay start, stop and health to it, and

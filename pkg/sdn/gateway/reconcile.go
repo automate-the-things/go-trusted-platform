@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,9 @@ func (g *Gateway) Apply(ctx context.Context, desired *gwstate.DesiredConfig) err
 	if err := g.applyVPN(ctx, desired.VPN); err != nil {
 		failures = append(failures, &ErrDesiredApplyFailed{Section: gwstate.SectionVPN, Cause: err})
 	}
+	if err := g.checkProxy(desired.Proxy); err != nil {
+		failures = append(failures, &ErrDesiredApplyFailed{Section: gwstate.SectionProxy, Cause: err})
+	}
 	if g.supervises(ServiceLoadBalancer) || g.supervises(ServiceNAT) {
 		previous := d.state
 		state, err := g.config.Supervisor.Apply(ctx, desired)
@@ -125,6 +129,41 @@ func (g *Gateway) Apply(ctx context.Context, desired *gwstate.DesiredConfig) err
 	d.state.AppliedAt = d.state.AttemptedAt
 	d.state.LastError = ""
 	return nil
+}
+
+// checkProxy compares the desired placement of tenants with the listeners in
+// this gateway's own configuration, which are never changed from here. A
+// supervised child leaves the comparison to the gateway that supervises it.
+func (g *Gateway) checkProxy(desired *gwstate.DesiredProxy) error {
+	if desired == nil || len(g.config.HostedServices) > 0 {
+		return nil
+	}
+	var failures []error
+	for _, l := range desired.Listeners {
+		tenant, ok := g.config.ProxyListeners[l.ID]
+		if !ok || tenant != l.Tenant {
+			failures = append(failures, &ErrProxyListenerMismatch{Listener: l.ID, Missing: !ok, Desired: l.Tenant, Configured: tenant})
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// ErrProxyListenerMismatch reports a listener of the desired configuration
+// that this gateway does not have, or has with another tenant.
+type ErrProxyListenerMismatch struct {
+	Listener string
+	// Missing is set when the gateway has no such listener.
+	Missing    bool
+	Desired    string
+	Configured string
+}
+
+// Error implements the error interface.
+func (e *ErrProxyListenerMismatch) Error() string {
+	if e.Missing {
+		return "listener " + strconv.Quote(e.Listener) + " is not configured on this gateway"
+	}
+	return "listener " + strconv.Quote(e.Listener) + " is configured for tenant " + strconv.Quote(e.Configured) + ", not " + strconv.Quote(e.Desired)
 }
 
 // applyLoadBalancer makes the live VIP set equal the desired set.

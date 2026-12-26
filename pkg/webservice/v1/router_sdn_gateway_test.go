@@ -57,6 +57,8 @@ func (f *fakeSDNGatewayRegistry) GatewayControlPlane() (restgateway.GatewayState
 
 func (f *fakeSDNGatewayRegistry) GatewayVPNLeases() restgateway.VPNLeaseSink { return nil }
 
+func (f *fakeSDNGatewayRegistry) GatewayTraffic() restgateway.TrafficSink { return nil }
+
 // TenantID names the system tenant the load balancer, NAT64 and perf
 // routes admit; the session JSONWebTokenHandler publishes is in it.
 func (f *fakeSDNGatewayRegistry) TenantID() string { return "system" }

@@ -850,6 +850,7 @@ func (v1Router *Router) gatewayRoutes() {
 			cfgSource,
 			v1Router.responseWriter)
 		cp.SetVPNLeaseSink(v1Router.restHandlerRegistry.GatewayVPNLeases())
+		cp.SetTrafficSink(v1Router.restHandlerRegistry.GatewayTraffic())
 		// The control plane is split by PRINCIPAL, not by verb. The
 		// operator half (the fleet-wide /gateway/state surface) takes the
 		// admin gate; the gatewayd-facing half authenticates itself with a

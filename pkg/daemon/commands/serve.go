@@ -1110,6 +1110,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	// Single-node file-backed for today; gatewayd reports here and
 	// reads its desired config from here.
 	gwControl := initGatewayControlPlane(logger, App)
+	initGatewayTraffic(logger, App, gwControl, daemonConfig.PlatformTenantManager)
 
 	// Bridge the operator's webservice JWT.PlatformToken block into the
 	// daemon-side validator config so the gRPC/QUIC/MCP transports enforce
@@ -1612,6 +1613,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			if vpnControl := platformDaemon.VPNControlPlane(); vpnControl != nil {
 				params.GatewayVPNLeases = vpnControl
 			}
+			if gwControl.Traffic != nil {
+				params.GatewayTraffic = gwControl.Traffic
+			}
 		}
 		restHandlerRegistry := v1.NewHandlerRegistry(ctx, params)
 
@@ -1923,7 +1927,9 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 	}
 	// Without a webservice listener the daemon REST server is the only
 	// place gatewayd can send its telemetry and lease reports.
-	wireGatewayControlPlane(logger, d, initGatewayControlPlane(logger, App))
+	gwControl := initGatewayControlPlane(logger, App)
+	initGatewayTraffic(logger, App, gwControl, config.PlatformTenantManager)
+	wireGatewayControlPlane(logger, d, gwControl)
 
 	switchSvc, err := newSwitchService(logger, App)
 	if err != nil {

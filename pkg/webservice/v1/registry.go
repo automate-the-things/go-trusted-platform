@@ -1148,6 +1148,7 @@ type RestHandlerRegistry interface {
 	AttestationVerdicts() restattestation.VerdictPoller
 	GatewayControlPlane() (restgateway.GatewayStateStore, restgateway.DesiredConfigSource)
 	GatewayVPNLeases() restgateway.VPNLeaseSink
+	GatewayTraffic() restgateway.TrafficSink
 	ResponseWriter() response.HttpWriter
 	SDNService() platformv1.SDNServiceServer
 	TenantServiceServer() platformv1.TenantServiceServer
@@ -1460,6 +1461,9 @@ type RegistryParams struct {
 	// GatewayVPNLeases backs /api/v1/gateway/vpn-leases/*. When nil those
 	// routes answer 500 ErrGatewayControlNotConfigured.
 	GatewayVPNLeases restgateway.VPNLeaseSink
+	// GatewayTraffic counts the per-tenant traffic counters of the gateways'
+	// telemetry reports. When nil the counters are dropped.
+	GatewayTraffic restgateway.TrafficSink
 	// OCIDistBackend wires the spec-compliant /v2/ distribution
 	// surface so `crane` / `skopeo` / `oras` can push and pull
 	// against the registry directly. Set by the daemon boot path
@@ -2472,6 +2476,12 @@ func (registry *HandlerRegistry) GatewayControlPlane() (restgateway.GatewayState
 // GatewayVPNLeases returns the record of the gateways' VPN leases, or nil.
 func (registry *HandlerRegistry) GatewayVPNLeases() restgateway.VPNLeaseSink {
 	return registry.params.GatewayVPNLeases
+}
+
+// GatewayTraffic returns the receiver of the gateways' traffic counters, or
+// nil.
+func (registry *HandlerRegistry) GatewayTraffic() restgateway.TrafficSink {
+	return registry.params.GatewayTraffic
 }
 
 // EABServiceServer returns the in-process EABService gRPC implementation, or nil.
