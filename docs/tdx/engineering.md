@@ -11,10 +11,11 @@
 
 ## Policy data
 
-A caller passes the policy data to `OPAEngine.EvaluateWithData`. The engine
-writes it to its store, where it stays for later evaluations until it is
-overwritten. A caller therefore passes `confidential_platform_classes` on every
-evaluation, as an empty list when no class is known, and does not leave it out.
+A caller passes the policy data to `OPAEngine.EvaluateWithData`. The data
+belongs to that evaluation alone: the engine keeps none of it, and no concurrent
+or later evaluation reads it. A caller therefore passes
+`confidential_platform_classes` on every evaluation; when it is left out, no
+class is confidential.
 
 ## Tests
 
@@ -26,3 +27,5 @@ which the Makefile sets.
 | `TestVMPolicy_ConfidentialFromAppraisedClass` | An appraised class in the list meets the requirement |
 | `TestVMPolicy_OwnStatementIsNotConfidential` | A guest's own statement with no appraised class is a violation |
 | `TestVMPolicy_UnlistedClassIsNotConfidential` | A class outside the list, an empty list and an absent list are violations |
+| `TestVMPolicy_ListDecidesTheClass` | A class taken out of the list is a violation; a new class counts by its list entry, with no policy change |
+| `TestVMPolicy_ClassListBelongsToItsEvaluation` | On one engine, an evaluation reads only the list it was given, also when others run at the same time |
