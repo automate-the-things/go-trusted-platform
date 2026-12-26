@@ -146,7 +146,7 @@ func newQuotasSetCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Long: `Update quota limits for a tenant.
 
 Only the specified quota values will be updated. Unspecified values
-will retain their current limits.
+will retain their current limits. At least one limit must be given.
 
 Examples:
   # Set compute quotas
@@ -234,7 +234,19 @@ type quotasSetOptions struct {
 	setMaxSnapshots     bool
 }
 
+// empty reports whether no limit was given, so the options would change
+// nothing. A limit given as 0 counts as given.
+func (o *quotasSetOptions) empty() bool {
+	return !o.setMaxVMs && !o.setMaxContainers && !o.setMaxVCPUs && !o.setMaxMemoryGB &&
+		!o.setMaxBridges && !o.setMaxPorts && !o.setMaxBandwidthMbps &&
+		!o.setMaxVolumesGB && !o.setMaxSnapshots
+}
+
 func runQuotasSet(flags *cli.CommonFlags, tenantName string, opts *quotasSetOptions) error {
+	if opts.empty() {
+		return ErrInvalidArguments{Reason: "nothing to update: give at least one --max-* limit"}
+	}
+
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err
