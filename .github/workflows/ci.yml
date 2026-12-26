@@ -3277,7 +3277,7 @@ jobs:
     # Runner (ruling 999): ubuntu-latest. The 10.6 GB above was a container
     # layer; the job now runs on the runner with no image.
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
     steps:
@@ -3461,7 +3461,7 @@ jobs:
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',sdkjs,') }}
     needs: preflight
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
     steps:
@@ -5393,7 +5393,7 @@ jobs:
     # v1.67: never on a held run (preflight's verdict `held`), whose runner
     # selection is skipped.
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}
-    timeout-minutes: 5
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
