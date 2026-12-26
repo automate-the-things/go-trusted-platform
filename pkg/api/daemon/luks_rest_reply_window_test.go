@@ -14,8 +14,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -93,9 +96,9 @@ func TestLUKSREST_ReplyOutlivesWriteTimeout(t *testing.T) {
 		{"enroll/fido2", `{"device":"/dev/sda1","existing_passphrase":"e","credential_id":"c"}`, "fido2-tok"},
 		{"enroll/tpm", `{"device":"/dev/sda1","existing_passphrase":"e","pcrs":[7]}`, "tpm-tok"},
 		{"enroll/recovery", `{"device":"/dev/sda1","existing_passphrase":"e"}`, "recovery-key-1"},
-		{"keys/remove", `{"device":"/dev/sda1","slot":1,"confirm":true}`, ""},
-		{"keys/test-unlock", `{"device":"/dev/sda1","slot":1}`, "true"},
-		{"passphrase/change", `{"device":"/dev/sda1","slot":1,"old_passphrase":"o","new_passphrase":"n"}`, ""},
+		{"keys/remove", `{"device":"/dev/sda1","slot":1,"confirm":true}`, `"removed":true`},
+		{"keys/test-unlock", `{"device":"/dev/sda1","slot":1}`, `"unlocked":true`},
+		{"passphrase/change", `{"device":"/dev/sda1","slot":1,"old_passphrase":"o","new_passphrase":"n"}`, `"changed":true`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/api/v1/luks/"+tc.path, strings.NewReader(tc.body))
@@ -109,6 +112,47 @@ func TestLUKSREST_ReplyOutlivesWriteTimeout(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 			require.Contains(t, string(body), tc.want)
+		})
+	}
+}
+
+// deadlineErrWriter is a writer whose write deadline cannot be moved.
+type deadlineErrWriter struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (w deadlineErrWriter) SetWriteDeadline(time.Time) error { return w.err }
+
+// TestLUKSREST_LongReplyServesWithoutDeadline proves that a deadline that
+// cannot be moved never stops the operation, and is logged unless the writer
+// has no deadline at all.
+func TestLUKSREST_LongReplyServesWithoutDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		logged bool
+	}{
+		{"no deadline", http.ErrNotSupported, false},
+		{"deadline refused", errors.New("deadline refused"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log bytes.Buffer
+			svc := NewLUKSService(logging.NewLogger(slog.LevelDebug, &log), &luksWireBackend{}, rootYes())
+			h := newLUKSRESTHandlers(svc)
+			w := deadlineErrWriter{httptest.NewRecorder(), tc.err}
+			req := httptest.NewRequest(http.MethodPost, "/luks/keys/remove",
+				strings.NewReader(`{"device":"/dev/sda1","slot":1,"confirm":true}`))
+
+			h.longReply(h.removeKey)(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), `"removed":true`)
+			if tc.logged {
+				require.Contains(t, log.String(), tc.err.Error())
+			} else {
+				require.Empty(t, log.String())
+			}
 		})
 	}
 }

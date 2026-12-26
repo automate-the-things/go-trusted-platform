@@ -36,12 +36,20 @@ func newLUKSRESTHandlers(svc *LUKSService) *luksRESTHandlers {
 // the wait for the volume and the key derivation come on top.
 const luksReplyWindow = 5 * time.Minute
 
-// luksLongReply gives next luksReplyWindow to answer instead of the write
-// timeout of the server, which cuts the reply of an operation that already
-// wrote its keyslot. A writer without a deadline is served as before.
-func luksLongReply(next http.HandlerFunc) http.HandlerFunc {
+// longReply gives next luksReplyWindow to answer instead of the write timeout
+// of the server, which cuts the reply of an operation that already wrote its
+// keyslot.
+//
+// A writer that has no deadline to move (http.ErrNotSupported) has no write
+// timeout that could cut the reply either, so next serves it as before. Any
+// other error leaves the write timeout in force: the operation still runs, and
+// the log says why its reply may be lost.
+func (h *luksRESTHandlers) longReply(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(luksReplyWindow))
+		err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(luksReplyWindow))
+		if err != nil && !errors.Is(err, http.ErrNotSupported) {
+			h.service.logger.Warn("luks: cannot extend the reply deadline", "path", r.URL.Path, "error", err)
+		}
 		next(w, r)
 	}
 }
@@ -52,13 +60,13 @@ func (h *luksRESTHandlers) registerLUKSRoutes(router *mux.Router) {
 	r.HandleFunc("/status", h.status).Methods(http.MethodGet)
 	r.HandleFunc("/slots", h.listSlots).Methods(http.MethodGet)
 	r.HandleFunc("/info", h.info).Methods(http.MethodGet)
-	r.HandleFunc("/enroll/passphrase", luksLongReply(h.enrollPassphrase)).Methods(http.MethodPost)
-	r.HandleFunc("/enroll/fido2", luksLongReply(h.enrollFIDO2)).Methods(http.MethodPost)
-	r.HandleFunc("/enroll/tpm", luksLongReply(h.enrollTPM)).Methods(http.MethodPost)
-	r.HandleFunc("/enroll/recovery", luksLongReply(h.enrollRecovery)).Methods(http.MethodPost)
-	r.HandleFunc("/keys/remove", luksLongReply(h.removeKey)).Methods(http.MethodPost)
-	r.HandleFunc("/keys/test-unlock", luksLongReply(h.testUnlock)).Methods(http.MethodPost)
-	r.HandleFunc("/passphrase/change", luksLongReply(h.changePassphrase)).Methods(http.MethodPost)
+	r.HandleFunc("/enroll/passphrase", h.longReply(h.enrollPassphrase)).Methods(http.MethodPost)
+	r.HandleFunc("/enroll/fido2", h.longReply(h.enrollFIDO2)).Methods(http.MethodPost)
+	r.HandleFunc("/enroll/tpm", h.longReply(h.enrollTPM)).Methods(http.MethodPost)
+	r.HandleFunc("/enroll/recovery", h.longReply(h.enrollRecovery)).Methods(http.MethodPost)
+	r.HandleFunc("/keys/remove", h.longReply(h.removeKey)).Methods(http.MethodPost)
+	r.HandleFunc("/keys/test-unlock", h.longReply(h.testUnlock)).Methods(http.MethodPost)
+	r.HandleFunc("/passphrase/change", h.longReply(h.changePassphrase)).Methods(http.MethodPost)
 }
 
 func luksErrorToHTTP(err error) int {
