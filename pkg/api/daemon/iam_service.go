@@ -91,13 +91,17 @@ func NewIAMService(application *app.App, logger *slog.Logger) (*IAMService, erro
 	}, nil
 }
 
-// Start starts the IAM service.
+// Start starts the IAM service. It returns ErrStoredPoliciesNameGroups when a
+// stored policy names a group and ErrStoredPoliciesUnreadable when the stored
+// policies cannot be read; the service is then not running.
 func (s *IAMService) Start(ctx context.Context) error {
 	if s.running.Load() {
 		return nil
 	}
+	if err := s.checkStoredPolicies(ctx); err != nil {
+		return err
+	}
 	s.running.Store(true)
-	warnStoredGroupPolicies(ctx, s.logger, embeddedPolicies(s.app))
 	s.logger.Info("IAM service started")
 	return nil
 }
