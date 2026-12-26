@@ -44,6 +44,9 @@ on:
     types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
     branches: [main]
+    # A push that changes documentation only starts no run. The same rule as
+    # ci.yml's DOCS_ONLY_PATTERN; a test in pkg/arch compares the two.
+    paths-ignore: ['**.md', 'docs/**']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
