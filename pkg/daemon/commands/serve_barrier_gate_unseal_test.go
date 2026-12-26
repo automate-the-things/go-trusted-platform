@@ -391,6 +391,47 @@ func TestBarrierUnsealService_UnreadableStateKeepsSuccess(t *testing.T) {
 	}
 }
 
+// scriptedWaiter is an unsealWaiter whose flags say unsealed from the start,
+// while its state stays unknown until every scripted read error is used up.
+type scriptedWaiter struct {
+	stateErr error
+	errs     []error
+	calls    int
+}
+
+func (w *scriptedWaiter) IsInitialized() bool             { return true }
+func (w *scriptedWaiter) IsSealed() bool                  { return false }
+func (w *scriptedWaiter) StateError() error               { return w.stateErr }
+func (w *scriptedWaiter) WaitReady(context.Context) error { return nil }
+
+func (w *scriptedWaiter) SyncStatus(context.Context) error {
+	w.stateErr = nil
+	if w.calls < len(w.errs) {
+		w.stateErr = w.errs[w.calls]
+	}
+	w.calls++
+	return w.stateErr
+}
+
+// An unknown state never releases the gate, whatever the cached flags and the
+// ready signal say. The first failed read and a changed error are warnings, a
+// repeat is a debug line.
+func TestWaitForUnseal_UnknownStateHoldsAndIsLogged(t *testing.T) {
+	var logs bytes.Buffer
+	refused, timeout := errors.New("connection refused"), errors.New("deadline exceeded")
+	waiter := &scriptedWaiter{stateErr: barrier.ErrStateNotRead, errs: []error{refused, refused, timeout}}
+	err := waitForUnseal(context.Background(), waiter, logging.NewLogger(slog.LevelDebug, &logs), time.Millisecond)
+	if err != nil {
+		t.Fatalf("waitForUnseal = %v, want nil once the state is read", err)
+	}
+	if waiter.calls != 4 {
+		t.Errorf("released after %d status reads, want 4: three failures and one success", waiter.calls)
+	}
+	if got, want := logLevels(t, &logs), []string{"WARN", "DEBUG", "WARN"}; !slices.Equal(got, want) {
+		t.Errorf("log levels = %v, want %v", got, want)
+	}
+}
+
 // An already unsealed barrier releases the gate at once, without waiting.
 func TestServeUntilUnsealed_AlreadyUnsealedReturnsAtOnce(t *testing.T) {
 	gate := newLockedGateBarrier(true, false)

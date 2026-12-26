@@ -982,14 +982,15 @@ func serveUntilUnsealed(ctx context.Context, logger *logging.Logger, gateCfg bar
 // signal (instant for local unseals) against a polling ticker (catches
 // /init transitioning us from uninitialized to sealed, plus external
 // unseals from peer nodes that the local manager only learns about via
-// SyncStatus). No time.Sleep is used.
+// SyncStatus). A state that cannot be read never releases the gate: the first
+// failed read and each change of its error are logged as a warning, repeats at
+// debug level. No time.Sleep is used.
 func waitForUnseal(ctx context.Context, mgr unsealWaiter, logger *logging.Logger, pollEvery time.Duration) error {
 	if mgr == nil {
 		// No manager: nothing to wait for. Treat as ready.
 		return nil
 	}
-	if !mgr.IsSealed() && mgr.IsInitialized() {
-		// Already unsealed.
+	if knownUnsealed(mgr) {
 		return nil
 	}
 
@@ -1015,30 +1016,45 @@ func waitForUnseal(ctx context.Context, mgr unsealWaiter, logger *logging.Logger
 	ticker := time.NewTicker(pollEvery)
 	defer ticker.Stop()
 
+	failures := stateReadFailures{logger: logger}
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-readyCh:
 			// Successful local unseal — manager closed its ready channel.
-			return nil
+			// When a later status read failed, the state is unknown again
+			// and the ticker decides.
+			if mgr.StateError() == nil {
+				return nil
+			}
 		case <-ticker.C:
 			if syncErr := mgr.SyncStatus(ctx); syncErr != nil {
-				logger.Debug("waitForUnseal: SyncStatus failed; will retry",
-					"error", syncErr.Error())
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				failures.report("waitForUnseal: the barrier state cannot be read; will retry", syncErr)
 				continue
 			}
-			if mgr.IsInitialized() && !mgr.IsSealed() {
+			failures.clear()
+			if knownUnsealed(mgr) {
 				return nil
 			}
 		}
 	}
 }
 
+// knownUnsealed reports whether the manager knows the barrier is unsealed. An
+// unknown state is never unsealed.
+func knownUnsealed(mgr unsealWaiter) bool {
+	return mgr.StateError() == nil && mgr.IsInitialized() && !mgr.IsSealed()
+}
+
 // unsealWaiter is the part of the barrier manager waitForUnseal reads:
-// the state, the local ready signal and the status sync that sees an
+// the state, whether it is known, the local ready signal and the status sync that sees an
 // unseal made elsewhere. *barrier.Manager satisfies it.
 type unsealWaiter interface {
+	StateError() error
 	IsInitialized() bool
 	IsSealed() bool
 	WaitReady(ctx context.Context) error
