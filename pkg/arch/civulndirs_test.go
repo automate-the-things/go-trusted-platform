@@ -121,3 +121,86 @@ func TestMakeVulnScansInsideEachModule(t *testing.T) {
 	require.Error(t, err, out)
 	require.Contains(t, out, "is not a module dir")
 }
+
+// TestMakeVulnScansTheToolOfAToolOnlyModule runs `make vuln` with a
+// govulncheck stub that records its arguments. A module that holds nothing but
+// a tool is scanned with the pattern tool; every other module, one whose
+// go list fails included, is scanned with ./... .
+func TestMakeVulnScansTheToolOfAToolOnlyModule(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs make")
+	}
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make not found")
+	}
+	const (
+		pkg = "package main\n\nfunc main() {}\n"
+		// The tool lies in a sibling module, so go list needs no network.
+		tool = "module example.com/m\n\ngo 1.24\n\ntool example.com/tool/cmd/x\n\n" +
+			"require example.com/tool v0.0.0\n\nreplace example.com/tool => ../tool\n"
+		noTool = "module example.com/m\n\ngo 1.24\n"
+	)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		tags  string
+		// found makes the stub report a vulnerability, so that the symbol step
+		// runs too and the target fails.
+		found bool
+		want  []string
+	}{
+		{name: "tool only", files: map[string]string{"go.mod": tool},
+			want: []string{"-scan package tool"}},
+		{name: "tool only, both steps", files: map[string]string{"go.mod": tool}, found: true,
+			want: []string{"-scan package tool", "-scan symbol tool"}},
+		{name: "package only", files: map[string]string{"go.mod": noTool, "main.go": pkg},
+			want: []string{"-scan package ./..."}},
+		{name: "package and tool", files: map[string]string{"go.mod": tool, "main.go": pkg},
+			want: []string{"-scan package ./..."}},
+		{name: "package behind a build tag and tool", tags: "extra",
+			files: map[string]string{"go.mod": tool, "main.go": "//go:build extra\n\n" + pkg},
+			want:  []string{"-scan package -tags=extra ./..."}},
+		{name: "neither", files: map[string]string{"go.mod": noTool},
+			want: []string{"-scan package ./..."}},
+		{name: "go list fails", files: map[string]string{"go.mod": tool + "\nnot a directive\n"},
+			want: []string{"-scan package ./..."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(name, content string) {
+				path := filepath.Join(root, name)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o755))
+			}
+			args := filepath.Join(root, "args.log")
+			stub := "#!/bin/sh\necho \"$*\" >> \"" + args + "\"\n"
+			if tc.found {
+				stub += "echo 'Vulnerability #1: GO-2000-0001'\nexit 3\n"
+			}
+			write("bin/govulncheck", stub)
+			write("tool/go.mod", "module example.com/tool\n\ngo 1.24\n")
+			write("tool/cmd/x/main.go", pkg)
+			for name, content := range tc.files {
+				write(filepath.Join("m", name), content)
+			}
+
+			cmd := exec.Command("make", "-s", "--no-print-directory", "vuln",
+				"GOVULN_MODULES="+filepath.Join(root, "m"), "GO_BUILD_TAGS="+tc.tags)
+			cmd.Dir = repoRoot(t)
+			cmd.Env = append(os.Environ(), "GOPROXY=off", "GOFLAGS=", "GOWORK=off",
+				"PATH="+filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if tc.found {
+				require.Error(t, err, string(out))
+			} else {
+				require.NoError(t, err, string(out))
+			}
+			data, err := os.ReadFile(args)
+			require.NoError(t, err, string(out))
+			require.Equal(t, tc.want, strings.Split(strings.TrimSpace(string(data)), "\n"), string(out))
+			if strings.HasSuffix(tc.want[0], " tool") {
+				require.Contains(t, string(out), "scanning the pattern tool: example.com/tool/cmd/x")
+			}
+		})
+	}
+}
