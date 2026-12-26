@@ -523,7 +523,7 @@ Keys as shipped in `configs/platform/templates/single-node/default.yaml`:
 |---|---|---|
 | `tpm.device` | `/dev/tpmrm0` | Device path, `auto`, or a `*.sock` swtpm socket |
 | `tpm.simulator` | `false` | In-process simulator; wins over `device` |
-| `tpm.encrypt-sessions` | `false` | Parameter encryption on the CPU↔TPM bus |
+| `tpm.encrypt-sessions` | `false` | **Not read.** Creating the Shared SRK always uses a salted, encrypted session |
 | `tpm.entropy` | `false` | **Not read.** `App.Random` stays `rand.Reader` |
 | `tpm.hash` | `SHA-256` | Default hash algorithm |
 | `tpm.ek.handle` | `0x81010001` | EK persistent handle |
@@ -668,9 +668,6 @@ tpm:
   # Use the in-process TPM simulator (development only; takes precedence over device)
   simulator: false
 
-  # Encrypt TPM command sessions
-  encrypt-sessions: false
-
   # Default hash algorithm
   hash: SHA-256
 ```
@@ -783,7 +780,6 @@ tpm:
   # Device configuration
   device: /dev/tpmrm0
   simulator: false
-  encrypt-sessions: false
   hash: SHA-256
 
   # Endorsement Key (EK) - manufacturer-certified identity key
@@ -838,7 +834,7 @@ go-xkms `pkg/tpm2`). A key not in this list is ignored without a warning.
 |-----|------|-------|
 | `device` | string | See "Basic TPM Configuration" |
 | `simulator` | bool | In-process simulator; wins over `device` |
-| `encrypt-sessions` | bool | Encrypt TPM command sessions |
+| `encrypt-sessions` | bool | Not read; creating the Shared SRK always uses a salted, encrypted session |
 | `hash` | string | Default hash algorithm, e.g. `SHA-256` |
 | `lockout-auth` | string | Lockout hierarchy authorization |
 | `identity-provisioning` | string | go-xkms setting; no shipped template sets it |
@@ -992,9 +988,6 @@ tpm:
   # Use hardware TPM
   device: /dev/tpmrm0
   simulator: false
-
-  # Encrypt TPM command sessions
-  encrypt-sessions: true
 
   # PCR configuration
   platform-pcr: 23
