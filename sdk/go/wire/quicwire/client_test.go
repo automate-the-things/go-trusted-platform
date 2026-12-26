@@ -14,12 +14,92 @@
 package quicwire
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"testing"
 	"time"
+
+	quicgo "github.com/quic-go/quic-go"
 )
+
+// silentPeer returns the address of a UDP socket that is held open and never
+// answers, so a handshake with it can only time out.
+func silentPeer(t *testing.T) string {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+	return conn.LocalAddr().String()
+}
+
+// requireTimeoutError fails the test unless err reports itself as a timeout.
+func requireTimeoutError(t *testing.T, err error) {
+	t.Helper()
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("err = %v (%T), want a timeout", err, err)
+	}
+}
+
+func TestQUICConfigHandshakeLimitFollowsTimeout(t *testing.T) {
+	for _, timeout := range []time.Duration{250 * time.Millisecond, 2 * time.Minute} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			got := quicConfig(&ClientConfig{Timeout: timeout, MaxIdleTimeout: 7 * time.Second})
+			if got.HandshakeIdleTimeout != timeout {
+				t.Errorf("HandshakeIdleTimeout = %v, want %v", got.HandshakeIdleTimeout, timeout)
+			}
+			if got.MaxIdleTimeout != 7*time.Second {
+				t.Errorf("MaxIdleTimeout = %v, want 7s", got.MaxIdleTimeout)
+			}
+			if got.KeepAlivePeriod != 15*time.Second {
+				t.Errorf("KeepAlivePeriod = %v, want 15s", got.KeepAlivePeriod)
+			}
+		})
+	}
+}
+
+func TestNewClientSilentPeerTimesOut(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	start := time.Now()
+	_, err := NewClient(&ClientConfig{ServerAddr: silentPeer(t), Timeout: timeout})
+	elapsed := time.Since(start)
+
+	requireTimeoutError(t, err)
+	if elapsed < timeout {
+		t.Errorf("NewClient returned after %v, before its limit of %v", elapsed, timeout)
+	}
+	// Below quic-go's default of 5 s, with room for a loaded machine.
+	if elapsed > 4*time.Second {
+		t.Errorf("NewClient returned after %v, want about %v", elapsed, timeout)
+	}
+}
+
+// The dial's deadline and quic-go's own handshake limit end at the same
+// moment, so either may be reported. This pins that quic-go's own limit, with
+// no deadline near, follows Timeout and is a timeout too.
+func TestQUICConfigHandshakeLimitIsATimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	_, err := quicgo.DialAddr(ctx, silentPeer(t),
+		&tls.Config{MinVersion: tls.VersionTLS13, ServerName: "localhost", NextProtos: []string{ALPNProtocol}},
+		quicConfig(&ClientConfig{Timeout: 100 * time.Millisecond}))
+
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want quic-go's own limit to end the handshake first", err)
+	}
+	requireTimeoutError(t, err)
+}
 
 func TestNewClientNilConfig(t *testing.T) {
 	_, err := NewClient(nil)
