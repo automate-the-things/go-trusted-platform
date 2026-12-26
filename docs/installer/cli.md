@@ -34,7 +34,8 @@ in [`docs/provisioning/cli.md`](../provisioning/cli.md).
 | `--verbose` | `-v` | `false` | | Verbose output |
 | `--no-color` | | `false` | `NO_COLOR` | Disable coloured output |
 
-**All three `install` verbs rebind `-v` to their own `--verbose`,** and
+**`install system`, `install uki` and `install uki-rebuild` rebind `-v` to their
+own `--verbose`,** and
 `install`, `iso` and `wipe` each define a local `--config` or `--debug` that
 shadows nothing at the root but reads differently. `wipe` binds `-V` (capital)
 to `--verbose` and `-p` to `--path`. **Use long forms in scripts.**
@@ -43,7 +44,7 @@ to `--verbose` and `-p` to `--path`. **Use long forms in scripts.**
 
 | Verb | Needs `platformd`? |
 |---|---|
-| `install system`, `install uki`, `install uki-rebuild` | **No.** They run entirely locally — on install media, or on the node itself. |
+| `install system`, `install configured-disk`, `install uki`, `install uki-rebuild` | **No.** They run entirely locally — on install media, or on the node itself. |
 | `wipe` | **No.** |
 | `iso create`, `iso test *`, `iso module-signing-key` | **No.** They run locally. |
 | `iso download`, `iso extract`, `iso customize`, `iso build`, `iso profile *` | **No.** They run locally through `pkg/iso` and `pkg/installer`. See §4. |
@@ -54,9 +55,10 @@ to `--verbose` and `-p` to `--path`. **Use long forms in scripts.**
 ## 2. `platformctl install`
 
 ```
-platformctl install system        Install complete operating system
-platformctl install uki           Build a Unified Kernel Image
-platformctl install uki-rebuild   Rebuild and re-sign the UKI after a kernel update
+platformctl install system            Install complete operating system
+platformctl install uki               Build a Unified Kernel Image
+platformctl install uki-rebuild       Rebuild and re-sign the UKI after a kernel update
+platformctl install configured-disk   Print the target disk an installer config file names
 ```
 
 ### 2.1 `platformctl install system`
@@ -175,6 +177,30 @@ re-seals automatically, so it ends at the passphrase prompt
 also writes a kernel-update hook so an ordinary `apk upgrade linux-lts` triggers
 this automatically; `uki-rebuild` is the manual path when that hook failed to
 install.
+
+### 2.4 `platformctl install configured-disk`
+
+Print the `disk.device` an installer config file names, read exactly as
+`install system` reads it. Nothing is installed or changed. The autoinstall
+script chooses its target disk with it ([autoinstall.md](autoinstall.md) §1).
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--config` | string | `/etc/platformd/install.yaml` | Installer config file |
+
+| Outcome | stdout | Exit status |
+|---|---|---|
+| The file names a device | the device | 0 |
+| The file names no device; a default is never reported | nothing | 0 |
+| The file is missing, cannot be read or is not a valid configuration | nothing | 1 |
+| The device holds a control character, such as a newline | nothing | 1 |
+
+Logs and errors go to stderr. Environment variables in the file are not
+expanded, as in `install system`.
+
+```bash
+platformctl install configured-disk --config /etc/platformd/install.yaml
+```
 
 ---
 

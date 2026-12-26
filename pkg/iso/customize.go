@@ -3115,6 +3115,90 @@ const nbdInstallTargetFunction = nbdNodeShell + `nbd_install_target() {
     echo /dev/nbd0
 }`
 
+// kernelDiskFunction is the autoinstall's kernel_disk NODE: it resolves the
+// block device node or link NODE and prints its kernel path, /dev/<name>. It
+// returns 1 when the resolved path is not /dev/ and a plain kernel name, or
+// when the kernel's device of that name has other device numbers than NODE: a
+// node anyone can create under any name must not stand in for a disk.
+const kernelDiskFunction = `
+kernel_disk() {
+    _node=$(readlink -f "$1") || return 1
+    _name="${_node#/dev/}"
+    case "$_name" in
+        ""|*[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    _major=$(stat -L -c %t "$1") || return 1
+    _minor=$(stat -L -c %T "$1") || return 1
+    _numbers=$(cat "/sys/class/block/$_name/dev" 2>/dev/null) || return 1
+    [ "$_numbers" = "$((0x$_major)):$((0x$_minor))" ] || return 1
+    echo "$_node"
+}
+`
+
+// installDiskSelection is the part of the autoinstall that sets INSTALL_DISK,
+// the disk the installer wipes. A diskless-nbd node installs onto its NBD
+// export, never a local disk (nbd_install_target). Any other node installs
+// onto the disk.device of its configuration, which platformctl reads as
+// "install system" does, so the script and the installer cannot disagree. A
+// configuration that cannot be read ends the install; the scan chooses a disk
+// only when there is no configuration or it names none.
+const installDiskSelection = nbdInstallTargetFunction + kernelDiskFunction + `
+if INSTALL_DISK=$(nbd_install_target /proc/cmdline); then
+    log "diskless-nbd node: installing onto its NBD export $INSTALL_DISK; no local disk is chosen"
+else
+    INSTALL_DISK=""
+    if [ -n "$INSTALLER_CONFIG" ]; then
+        if ! INSTALL_DISK=$("$PLATFORM_BIN" install configured-disk --config "$INSTALLER_CONFIG"); then
+            error "Cannot read the installation disk from $INSTALLER_CONFIG"
+        fi
+    fi
+    if [ -n "$INSTALL_DISK" ]; then
+        # Never fall back to another disk: the installer wipes the one it gets.
+        if [ ! -b "$INSTALL_DISK" ]; then
+            error "Configured installation disk $INSTALL_DISK is not a block device"
+        fi
+        # A /dev/disk/by-* link: the steps below need the kernel name.
+        CONFIGURED_DISK="$INSTALL_DISK"
+        if ! INSTALL_DISK=$(kernel_disk "$CONFIGURED_DISK"); then
+            error "Configured installation disk $CONFIGURED_DISK is not a kernel block device"
+        fi
+        log "Using the configured installation disk: $INSTALL_DISK"
+    else
+        # Skip removable devices (BMC virtual CD-ROM) and small devices (< 8GB)
+        log "Auto-detecting installation disk..."
+        lsblk -d -o NAME,SIZE,TYPE,TRAN,RO,RM 2>/dev/null | while read line; do log "  $line"; done
+
+        for disk in /dev/sda /dev/sdb /dev/sdc /dev/nvme0n1 /dev/vda; do
+            [ -b "$disk" ] || continue
+            DEVNAME=$(basename $disk)
+            REMOVABLE=$(cat /sys/block/$DEVNAME/removable 2>/dev/null || echo "1")
+            if [ "$REMOVABLE" = "1" ]; then
+                log "  Skipping $disk (removable - likely virtual CD)"
+                continue
+            fi
+            READONLY=$(cat /sys/block/$DEVNAME/ro 2>/dev/null || echo "1")
+            if [ "$READONLY" = "1" ]; then
+                log "  Skipping $disk (read-only)"
+                continue
+            fi
+            SIZE_SECTORS=$(cat /sys/block/$DEVNAME/size 2>/dev/null || echo "0")
+            SIZE_GB=$((SIZE_SECTORS * 512 / 1024 / 1024 / 1024))
+            if [ "$SIZE_GB" -lt 8 ]; then
+                log "  Skipping $disk (${SIZE_GB}GB - too small)"
+                continue
+            fi
+            INSTALL_DISK="$disk"
+            log "Found installation target: $INSTALL_DISK (${SIZE_GB}GB)"
+            break
+        done
+
+        if [ -z "$INSTALL_DISK" ]; then
+            error "No suitable installation disk found (need non-removable disk >= 8GB)"
+        fi
+    fi
+fi
+`
+
 // buildAutoinstallScript generates the autoinstall script content
 func (c *Customizer) buildAutoinstallScript() string {
 	var sb strings.Builder
@@ -4164,46 +4248,8 @@ if [ -z "$INSTALLER_CONFIG" ]; then
     log "No installer configuration found, using defaults"
 fi
 
-# Detect target installation disk. A diskless-nbd node installs onto its NBD
-# export, never a local disk (nbd_install_target).
-` + nbdInstallTargetFunction + `
-if INSTALL_DISK=$(nbd_install_target /proc/cmdline); then
-    log "diskless-nbd node: installing onto its NBD export $INSTALL_DISK; no local disk is chosen"
-else
-    # Skip removable devices (BMC virtual CD-ROM) and small devices (< 8GB)
-    INSTALL_DISK=""
-    log "Auto-detecting installation disk..."
-    lsblk -d -o NAME,SIZE,TYPE,TRAN,RO,RM 2>/dev/null | while read line; do log "  $line"; done
-
-    for disk in /dev/sda /dev/sdb /dev/sdc /dev/nvme0n1 /dev/vda; do
-        [ -b "$disk" ] || continue
-        DEVNAME=$(basename $disk)
-        REMOVABLE=$(cat /sys/block/$DEVNAME/removable 2>/dev/null || echo "1")
-        if [ "$REMOVABLE" = "1" ]; then
-            log "  Skipping $disk (removable - likely virtual CD)"
-            continue
-        fi
-        READONLY=$(cat /sys/block/$DEVNAME/ro 2>/dev/null || echo "1")
-        if [ "$READONLY" = "1" ]; then
-            log "  Skipping $disk (read-only)"
-            continue
-        fi
-        SIZE_SECTORS=$(cat /sys/block/$DEVNAME/size 2>/dev/null || echo "0")
-        SIZE_GB=$((SIZE_SECTORS * 512 / 1024 / 1024 / 1024))
-        if [ "$SIZE_GB" -lt 8 ]; then
-            log "  Skipping $disk (${SIZE_GB}GB - too small)"
-            continue
-        fi
-        INSTALL_DISK="$disk"
-        log "Found installation target: $INSTALL_DISK (${SIZE_GB}GB)"
-        break
-    done
-
-    if [ -z "$INSTALL_DISK" ]; then
-        error "No suitable installation disk found (need non-removable disk >= 8GB)"
-    fi
-fi
-
+# Choose the target installation disk (installDiskSelection).
+` + installDiskSelection + `
 log "Installing Alpine Linux with TPM-based disk encryption"
 log "Target disk: $INSTALL_DISK"
 
@@ -4243,6 +4289,8 @@ fetch_orchestrator_spki_pin || true
 # command only applies flag overrides when the flag is explicitly
 # provided (cobra Changed check), so omitting them lets the config
 # file values take effect.
+# The arguments are the script's positional parameters, so the shell passes
+# each value on as it is and never evaluates one.
 if [ -n "$INSTALLER_CONFIG" ]; then
     log "Using installer configuration file: $INSTALLER_CONFIG"
     sleep 1
@@ -4250,13 +4298,13 @@ if [ -n "$INSTALLER_CONFIG" ]; then
     # Config file provides hostname, root-password, encryption settings.
     # Only pass --password in debug mode as a known dev passphrase;
     # in production the config's encryption settings are authoritative.
-    INSTALL_CMD="$PLATFORM_BIN install system \
-        --config \"$INSTALLER_CONFIG\" \
+    set -- install system \
+        --config "$INSTALLER_CONFIG" \
         --os alpine \
-        --disk \"$INSTALL_DISK\" \
+        --disk "$INSTALL_DISK" \
         --automated \
         --verbose \
-        --debug"
+        --debug
     # Per-node hostname override. The config file baked into the shared
     # ISO carries a generic hostname ("server"); PLATFORM_HOSTNAME
     # resolution above picked up the per-MAC value published by the
@@ -4265,25 +4313,25 @@ if [ -n "$INSTALLER_CONFIG" ]; then
     # default. Cobra's Changed-check means the installer only applies
     # this flag when explicitly provided, which is exactly what we
     # want.
-    INSTALL_CMD="$INSTALL_CMD --hostname \"$PLATFORM_HOSTNAME\""
+    set -- "$@" --hostname "$PLATFORM_HOSTNAME"
     # In debug mode, force a known LUKS passphrase for dev convenience
     if grep -q 'platform_debug=1' /proc/cmdline 2>/dev/null; then
-        INSTALL_CMD="$INSTALL_CMD --password \"password\""
+        set -- "$@" --password "password"
         log "Debug mode: using known LUKS passphrase"
     fi
     log "Installation command built successfully (hostname=$PLATFORM_HOSTNAME)"
 else
     # No config file — fallback to CLI flags with defaults.
     # This is the degraded/test path.
-    INSTALL_CMD="$PLATFORM_BIN install system \
+    set -- install system \
         --os alpine \
-        --disk \"$INSTALL_DISK\" \
-        --password \"password\" \
-        --root-password \"password\" \
-        --hostname \"$PLATFORM_HOSTNAME\" \
+        --disk "$INSTALL_DISK" \
+        --password "password" \
+        --root-password "password" \
+        --hostname "$PLATFORM_HOSTNAME" \
         --automated \
         --verbose \
-        --debug"
+        --debug
 `)
 
 	// Add optional flags based on configuration (only when no config file is used)
@@ -4298,7 +4346,7 @@ fi
 # the OS base-system install fails. Applies to both the config-file and
 # fallback command branches.
 if [ -n "$APK_MIRROR" ]; then
-    INSTALL_CMD="$INSTALL_CMD --mirror \"$APK_MIRROR\""
+    set -- "$@" --mirror "$APK_MIRROR"
     log "OS install mirror: $APK_MIRROR"
 fi
 
@@ -4309,16 +4357,16 @@ if [ -z "$INSTALLER_CONFIG" ]; then
 `)
 
 	if c.config.Security.FIPS {
-		sb.WriteString(`    INSTALL_CMD="$INSTALL_CMD --fips"
+		sb.WriteString(`    set -- "$@" --fips
     log "FIPS mode: enabled"
 `)
 	}
 
 	if c.config.Security.Lockdown {
-		sb.WriteString(`    INSTALL_CMD="$INSTALL_CMD --lockdown"
+		sb.WriteString(`    set -- "$@" --lockdown
 `)
 		if c.config.Security.LockdownMode != "" {
-			fmt.Fprintf(&sb, `    INSTALL_CMD="$INSTALL_CMD --lockdown-mode \"%s\""
+			fmt.Fprintf(&sb, `    set -- "$@" --lockdown-mode "%s"
     log "Kernel lockdown: enabled (mode: %s)"
 `, c.config.Security.LockdownMode, c.config.Security.LockdownMode)
 		} else {
@@ -4328,7 +4376,7 @@ if [ -z "$INSTALLER_CONFIG" ]; then
 	}
 
 	if c.config.Security.TPM.AutoUpgradeSeal {
-		sb.WriteString(`    INSTALL_CMD="$INSTALL_CMD --tpm-auto-upgrade-seal"
+		sb.WriteString(`    set -- "$@" --tpm-auto-upgrade-seal
     log "TPM auto-upgrade seal: enabled"
 `)
 	}
@@ -4348,7 +4396,7 @@ if [ ! -f "$PLATFORMD_PATH" ]; then
     PLATFORMD_PATH="/media/cdrom/platformd-bin/platformd"
 fi
 if [ -f "$PLATFORMD_PATH" ]; then
-    INSTALL_CMD="$INSTALL_CMD --platformd-binary \"$PLATFORMD_PATH\""
+    set -- "$@" --platformd-binary "$PLATFORMD_PATH"
     log "Platformd binary: $PLATFORMD_PATH"
 fi
 `)
@@ -4364,11 +4412,11 @@ fi
 # Execute the installation command
 log "About to execute installation command..."
 sleep 1
-log "Command: $INSTALL_CMD"
+log "Command: $PLATFORM_BIN $*"
 sleep 1
 log "Starting installation now..."
 set +e
-eval "$INSTALL_CMD" > /tmp/install.log 2>&1
+"$PLATFORM_BIN" "$@" > /tmp/install.log 2>&1
 INSTALL_RESULT=$?
 set -e
 # Log the install output to kernel log for serial capture

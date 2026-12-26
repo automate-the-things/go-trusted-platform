@@ -37,7 +37,8 @@ type ConfigRequest struct {
 
 // ConfigResponse contains the platform configuration for the device.
 type ConfigResponse struct {
-	Config any    `json:"config"`
+	// Config carries the device's private keys, so no log records it.
+	Config any    `json:"config" secret:"true"`
 	Status string `json:"status"`
 }
 
