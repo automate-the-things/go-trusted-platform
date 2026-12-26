@@ -73,6 +73,9 @@ is on. Until it is built, an operator sets `GODEBUG` by hand
   lists every one.
 - **The upstream stack owns the cryptography.** That is Go's module and the
   go-xkms primitives reached through the go-quicbaas SDK re-exports.
+  - What a FIPS build says of itself is one sentence: Built on the Go
+    Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved
+    mode.
   - The Noise bootstrap listener refuses to start in a FIPS build because the
     upstream key generation refuses Curve25519. The platform adds no check of
     its own (`TestNewServer_FIPSRefusesCurve25519` in
