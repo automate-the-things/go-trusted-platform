@@ -1256,6 +1256,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.InvitationService/RevokeInvitation":     itemRoute("/api/v1/invitations/{id:[0-9]+}/revoke", http.MethodPost, "{id:[0-9]+}", "invitation_id"),
 	"/platform.v1.InvitationService/GetInvitationByToken": itemRoute("/api/v1/invitations/token/{token}", http.MethodGet, "{token}", "token"),
 
+	// The list filters are query parameters: the server does not read the
+	// body of a GET. Its status parameter takes the full proto enum name.
+	"/platform.v1.InvitationService/ListInvitations": {
+		path:   "/api/v1/invitations",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "status", field: "status_filter"},
+			{name: "email", field: "email_filter"},
+			{name: "pending_only", field: "pending_only"},
+		},
+	},
+
 	// GET /api/v1/kms/keys/{name} -- the server names the segment {name}; the
 	// proto field is key_id. The two names describe the same value.
 	"/platform.v1.KeyManagementService/GetKey": itemRoute("/api/v1/kms/keys/{name}", http.MethodGet, "{name}", "key_id"),
@@ -1852,10 +1864,9 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// Invitation Service — proto: pkg/api/grpc/proto/invitation.proto
 	// Server registrations live in pkg/webservice/v1/rest/invitation/.
-	// The item routes, which carry {id} or {token} in the URL, are in
-	// templatedRouteTable.
+	// The item routes, which carry {id} or {token} in the URL, and the list,
+	// which carries its filters there, are in templatedRouteTable.
 	"/platform.v1.InvitationService/CreateInvitation": {"/api/v1/invitations", http.MethodPost},
-	"/platform.v1.InvitationService/ListInvitations":  {"/api/v1/invitations", http.MethodGet},
 	"/platform.v1.InvitationService/AcceptInvitation": {"/api/v1/invitations/accept", http.MethodPost},
 
 	// LUKS Service — proto: pkg/api/grpc/proto/luks.proto
