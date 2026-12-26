@@ -24,8 +24,53 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
+
+func mustBindToolCaller(t *testing.T, ctx context.Context, permission string) context.Context {
+	t.Helper()
+	bound, err := bindToolCaller(ctx, permission)
+	require.NoError(t, err)
+	return bound
+}
+
+func mustBindCallerTenant(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	bound, err := bindCallerTenant(ctx)
+	require.NoError(t, err)
+	return bound
+}
+
+// TestToolsCallRefusesAnotherBoundTenant proves tools/call answers
+// PermissionDenied, without running the tool, when the request is already
+// bound to another tenant than its caller's.
+func TestToolsCallRefusesAnotherBoundTenant(t *testing.T) {
+	reached := false
+	svc := newMockServiceProvider()
+	svc.kmsCreateKeyFunc = func(context.Context, *KMSCreateKeyRequest) (interface{}, error) {
+		reached = true
+		return map[string]interface{}{"key_id": "key-1"}, nil
+	}
+	mgr := &claimsAuthManagerStub{authCtx: &platformtoken.AuthorizedContext{
+		Subject: "alice", TenantID: "tenant-1", Scopes: []string{"*:*"},
+	}}
+	server := NewServer(svc, &Config{AuthManager: mgr}, newTestLogger())
+
+	resp := server.handleRequest(tenantctx.WithTenant(context.Background(), "tenant-2"), &mcpwire.JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params: map[string]interface{}{
+			"name":      "kms_generate_key",
+			"arguments": map[string]interface{}{"name": "k", "algorithm": "AES-256-GCM", "usage": []interface{}{"ENCRYPT"}},
+			"_token":    "caller-token",
+		},
+	})
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, mcpwire.PermissionDenied, resp.Error.Code)
+	assert.False(t, reached, "the tool must not run for either tenant")
+}
 
 // TestToolsCallBindsCallerTenant proves tools/call binds the tenant the PEP
 // admitted the caller in before the tool's handler runs: since go-quicbaas
@@ -114,7 +159,7 @@ func TestBindCallerSubject(t *testing.T) {
 		ctx := ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{
 			Subject: "alice", Username: "Alice", UserID: 42, TenantID: "tenant-a", Roles: []string{"kms-admin"},
 		})
-		got, ok := quicbaasauth.SubjectFromContext(bindToolCaller(ctx, kmsToolPermission))
+		got, ok := quicbaasauth.SubjectFromContext(mustBindToolCaller(t, ctx, kmsToolPermission))
 		require.True(t, ok)
 		assert.Equal(t, interfaces.Subject{
 			ID: "alice", Username: "Alice", TenantID: "tenant-a", Roles: []string{"kms-admin"},
@@ -124,7 +169,7 @@ func TestBindCallerSubject(t *testing.T) {
 
 	t.Run("username defaults to the subject", func(t *testing.T) {
 		ctx := ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Subject: "bob@example.com"})
-		got, _ := quicbaasauth.SubjectFromContext(bindToolCaller(ctx, kmsToolPermission))
+		got, _ := quicbaasauth.SubjectFromContext(mustBindToolCaller(t, ctx, kmsToolPermission))
 		assert.Equal(t, "bob@example.com", got.Username)
 		assert.Equal(t, quicbaasauth.SubjectIDKindOf("bob@example.com"), got.IDKind)
 	})
@@ -132,7 +177,7 @@ func TestBindCallerSubject(t *testing.T) {
 	t.Run("bound subject is kept", func(t *testing.T) {
 		ctx := quicbaasauth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "first", Authenticated: true})
 		ctx = ContextWithAuthorizedContext(ctx, &platformtoken.AuthorizedContext{Subject: "second"})
-		got, _ := quicbaasauth.SubjectFromContext(bindToolCaller(ctx, kmsToolPermission))
+		got, _ := quicbaasauth.SubjectFromContext(mustBindToolCaller(t, ctx, kmsToolPermission))
 		assert.Equal(t, "first", got.ID)
 	})
 
@@ -143,7 +188,7 @@ func TestBindCallerSubject(t *testing.T) {
 		"pep tenant only":            ContextWithPEPTenant(context.Background(), "tenant-b"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, _ := quicbaasauth.SubjectFromContext(bindToolCaller(ctx, kmsToolPermission))
+			got, _ := quicbaasauth.SubjectFromContext(mustBindToolCaller(t, ctx, kmsToolPermission))
 			assert.False(t, got.Authenticated, "a caller authentication did not verify must not become a principal")
 			assert.Empty(t, got.ID)
 		})
@@ -159,22 +204,40 @@ func TestBindCallerTenant(t *testing.T) {
 
 	t.Run("authorized context", func(t *testing.T) {
 		ctx := ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "tenant-a"})
-		assert.Equal(t, "tenant-a", lookup(bindCallerTenant(ctx)))
+		assert.Equal(t, "tenant-a", lookup(mustBindCallerTenant(t, ctx)))
 	})
 
 	t.Run("pep tenant", func(t *testing.T) {
 		ctx := ContextWithPEPTenant(context.Background(), "tenant-b")
-		assert.Equal(t, "tenant-b", lookup(bindCallerTenant(ctx)))
+		assert.Equal(t, "tenant-b", lookup(mustBindCallerTenant(t, ctx)))
 	})
 
-	t.Run("already bound is kept", func(t *testing.T) {
-		ctx := tenantctx.WithTenant(context.Background(), "tenant-c")
+	t.Run("the caller's own tenant already bound is kept", func(t *testing.T) {
+		ctx := tenantctx.WithTenant(context.Background(), "tenant-b")
 		ctx = ContextWithPEPTenant(ctx, "tenant-b")
-		assert.Equal(t, "tenant-c", lookup(bindCallerTenant(ctx)))
+		assert.Equal(t, "tenant-b", lookup(mustBindCallerTenant(t, ctx)))
+	})
+
+	t.Run("the platform's system tenant is narrowed to the caller's", func(t *testing.T) {
+		ctx := ContextWithPEPTenant(tenantbind.System(context.Background()), "tenant-b")
+		assert.Equal(t, "tenant-b", lookup(mustBindCallerTenant(t, ctx)))
+	})
+
+	t.Run("another bound tenant is refused", func(t *testing.T) {
+		bound := tenantctx.WithTenant(context.Background(), "tenant-c")
+		for name, ctx := range map[string]context.Context{
+			"pep tenant":         ContextWithPEPTenant(bound, "tenant-b"),
+			"authorized context": ContextWithAuthorizedContext(bound, &platformtoken.AuthorizedContext{TenantID: "tenant-b"}),
+		} {
+			_, err := bindCallerTenant(ctx)
+			var conflict *tenantbind.ErrTenantConflict
+			require.ErrorAs(t, err, &conflict, name)
+			assert.Equal(t, tenantbind.ErrTenantConflict{Bound: "tenant-c", Verified: "tenant-b"}, *conflict, name)
+		}
 	})
 
 	t.Run("no verified tenant binds nothing", func(t *testing.T) {
-		_, ok := tenantctx.Lookup(bindCallerTenant(context.Background()))
+		_, ok := tenantctx.Lookup(mustBindCallerTenant(t, context.Background()))
 		assert.False(t, ok, "an absent tenant must not become the system tenant")
 	})
 }
@@ -203,7 +266,7 @@ func TestBindToolCaller(t *testing.T) {
 	})
 
 	t.Run("kms tool sees the subject and the tenant", func(t *testing.T) {
-		ctx := bindToolCaller(verified(), kmsToolPermission)
+		ctx := mustBindToolCaller(t, verified(), kmsToolPermission)
 		subject, ok := quicbaasauth.SubjectFromContext(ctx)
 		require.True(t, ok)
 		assert.True(t, subject.Authenticated)
@@ -215,7 +278,7 @@ func TestBindToolCaller(t *testing.T) {
 
 	for _, permission := range []string{iamToolPermission, "secrets:write", "", PlatformIdentityGated} {
 		t.Run("tool with permission "+permission+" sees the tenant and no subject", func(t *testing.T) {
-			ctx := bindToolCaller(verified(), permission)
+			ctx := mustBindToolCaller(t, verified(), permission)
 			subject, _ := quicbaasauth.SubjectFromContext(ctx)
 			assert.False(t, subject.Authenticated, "only the KMS tools bind the caller as the quicbaas Subject")
 			assert.Empty(t, subject.ID)
@@ -228,14 +291,14 @@ func TestBindToolCaller(t *testing.T) {
 	for _, permission := range []string{kmsToolPermission, iamToolPermission} {
 		t.Run("bound subject is kept for "+permission, func(t *testing.T) {
 			ctx := quicbaasauth.SubjectIntoContext(verified(), interfaces.Subject{ID: "first", Authenticated: true})
-			got, ok := quicbaasauth.SubjectFromContext(bindToolCaller(ctx, permission))
+			got, ok := quicbaasauth.SubjectFromContext(mustBindToolCaller(t, ctx, permission))
 			require.True(t, ok)
 			assert.Equal(t, "first", got.ID)
 		})
 	}
 
 	t.Run("kms tool with no verified caller gets no subject", func(t *testing.T) {
-		got, _ := quicbaasauth.SubjectFromContext(bindToolCaller(ContextWithPEPTenant(context.Background(), "tenant-b"), kmsToolPermission))
+		got, _ := quicbaasauth.SubjectFromContext(mustBindToolCaller(t, ContextWithPEPTenant(context.Background(), "tenant-b"), kmsToolPermission))
 		assert.False(t, got.Authenticated)
 		assert.Empty(t, got.ID)
 	})

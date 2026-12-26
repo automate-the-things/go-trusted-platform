@@ -15,6 +15,7 @@ package tenantbind
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -52,16 +53,39 @@ func TestTenantBindsTheTenantAndLeavesEmptyUnbound(t *testing.T) {
 	}
 }
 
-func TestCallerBindsUnlessATenantIsBound(t *testing.T) {
-	got, ok := tenantctx.Lookup(Caller(context.Background(), "tenant-c"))
-	if !ok || got != "tenant-c" {
-		t.Fatalf("Caller bound %q (ok=%v), want tenant-c", got, ok)
+func TestCallerBindsTheVerifiedTenant(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"nothing bound":     context.Background(),
+		"the same tenant":   tenantctx.WithTenant(context.Background(), "tenant-c"),
+		"the system tenant": System(context.Background()),
+	} {
+		bound, err := Caller(ctx, "tenant-c")
+		if err != nil {
+			t.Fatalf("%s: Caller: %v", name, err)
+		}
+		if got, ok := tenantctx.Lookup(bound); !ok || got != "tenant-c" {
+			t.Fatalf("%s: Caller bound %q (ok=%v), want tenant-c", name, got, ok)
+		}
 	}
-	bound := tenantctx.WithTenant(context.Background(), "tenant-a")
-	if got, _ := tenantctx.Lookup(Caller(bound, "tenant-c")); got != "tenant-a" {
-		t.Fatalf("Caller replaced the bound tenant with %q, want tenant-a", got)
+	unbound, err := Caller(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Caller with an empty id: %v", err)
 	}
-	if _, ok := tenantctx.Lookup(Caller(context.Background(), "")); ok {
+	if _, ok := tenantctx.Lookup(unbound); ok {
 		t.Fatal("Caller with an empty id bound a tenant")
+	}
+}
+
+func TestCallerRefusesAnotherBoundTenant(t *testing.T) {
+	ctx, err := Caller(tenantctx.WithTenant(context.Background(), "tenant-a"), "tenant-c")
+	var conflict *ErrTenantConflict
+	if !errors.As(err, &conflict) {
+		t.Fatalf("Caller error = %v, want ErrTenantConflict", err)
+	}
+	if want := (ErrTenantConflict{Bound: "tenant-a", Verified: "tenant-c"}); *conflict != want {
+		t.Fatalf("conflict = %+v, want %+v", *conflict, want)
+	}
+	if ctx != nil {
+		t.Fatal("a refused request must have no context to go on with")
 	}
 }

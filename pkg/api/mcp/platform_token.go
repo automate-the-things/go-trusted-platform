@@ -84,17 +84,17 @@ func PEPTenantFromContext(ctx context.Context) (string, bool) {
 // bindCallerTenant binds the tenant authorization verified for the caller
 // on ctx: the AuthorizedContext's tenant (token claims or a verified peer
 // certificate), else the tenant the IAM PEP admitted a legacy token caller
-// in. A tenant already bound on ctx is kept. With no verified tenant ctx is
-// left as it is, so a tenant-scoped service refuses the call rather than
-// reading the absence as system reach.
-func bindCallerTenant(ctx context.Context) context.Context {
+// in. A ctx already bound to another tenant is refused (tenantbind.Caller).
+// With no verified tenant ctx is left as it is, so a tenant-scoped service
+// refuses the call rather than reading the absence as system reach.
+func bindCallerTenant(ctx context.Context) (context.Context, error) {
 	if authCtx, ok := AuthorizedContextFromContext(ctx); ok && authCtx != nil && authCtx.TenantID != "" {
 		return tenantbind.Caller(ctx, authCtx.TenantID)
 	}
 	if tenantID, ok := PEPTenantFromContext(ctx); ok {
 		return tenantbind.Caller(ctx, tenantID)
 	}
-	return ctx
+	return ctx, nil
 }
 
 // subjectAuthorizedResource is the tool permission resource whose quicbaas
@@ -109,7 +109,7 @@ const subjectAuthorizedResource = "kms"
 // bindToolCaller binds what the service behind a tool authorizes the
 // verified caller by: the tenant for every tool, and the quicbaas Subject
 // for the tools whose permission names the subject-authorized resource.
-func bindToolCaller(ctx context.Context, permission string) context.Context {
+func bindToolCaller(ctx context.Context, permission string) (context.Context, error) {
 	if resource, _, ok := permissionResourceAction(quicbaas.Permission(permission)); ok && resource == subjectAuthorizedResource {
 		ctx = bindCallerSubject(ctx)
 	}
