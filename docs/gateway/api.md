@@ -381,7 +381,7 @@ consumed by gateways:
 | GET | `/api/v1/gateway/state` | List reported gateway state | operator surface (see below) |
 | GET | `/api/v1/gateway/state/{id}` | One gateway's state | operator surface (see below) |
 | DELETE | `/api/v1/gateway/state/{id}` | Forget a gateway's state | operator surface (see below) |
-| POST | `/api/v1/gateway/telemetry` | Gateway pushes telemetry. Its optional `traffic` section, the tenants' traffic counters, is added to the stored totals and is never part of the gateway's state ([engineering.md](engineering.md#tenant-traffic-totals)) | body `gateway_id` **must equal** the client certificate CN |
+| POST | `/api/v1/gateway/telemetry` | Gateway pushes telemetry. Its optional `traffic` section, the tenants' traffic counters, is checked against the `proxy` section of the gateway's desired configuration, added to the stored totals and is never part of the gateway's state ([engineering.md](engineering.md#tenant-traffic-totals)) | body `gateway_id` **must equal** the client certificate CN |
 | GET | `/api/v1/gateway/desired-config/{id}` | Gateway fetches its desired configuration | `{id}` **must equal** the client certificate CN |
 | PUT | `/api/v1/gateway/vpn-leases/{id}` | Gateway records a management VPN lease it admitted or renewed ([docs/vpn/api.md](../vpn/api.md) §6) | `{id}` **must equal** the client certificate CN |
 | DELETE | `/api/v1/gateway/vpn-leases/{id}/{tenant}/{lease}` | Gateway releases a lease it revoked | `{id}` **must equal** the client certificate CN |
@@ -412,9 +412,18 @@ The response payload is `{"gateway_id": …, "config": <DesiredConfig>}`, where
   "load_balancer": {"vips": [{"address": "198.18.200.10", "port": 443, "protocol": "tcp",
                              "backends": [{"address": "198.18.100.11", "port": 8443, "weight": 2}]}]},
   "nat": {"snat_internal_cidr": "198.18.100.0/24",
-          "dnat": [{"protocol": "tcp", "external": "203.0.113.10:2022", "internal": "198.18.100.5:22"}]}
+          "dnat": [{"protocol": "tcp", "external": "203.0.113.10:2022", "internal": "198.18.100.5:22"}]},
+  "proxy": {"link_rate_mbps": 25000,
+            "listeners": [{"gateway": "edge-01-gateway", "id": "web", "tenant": "tenant-a"}]}
 }
 ```
+
+`proxy` names the listeners of this gateway and the one tenant each carries.
+A gateway does not change its listeners from it: a listener that it does not
+have, or that carries another tenant, fails the document
+(`ErrProxyListenerMismatch`). The control plane counts the traffic counters of
+these listeners only, and at most what a link of `link_rate_mbps` carries
+(absent or 0: 100000).
 
 Every section is the *complete* desired state of that service, and only
 sections a gateway can apply through a live service exist; an unknown key is

@@ -917,6 +917,35 @@ platformctl proxy zone-matrix
 platformctl proxy status
 ```
 
+### Counting a tenant's traffic
+
+A listener with a `tenant` counts that tenant's traffic, and the gateway sends
+the counters with its telemetry. List each such listener in platformd's
+configuration, with the gateway's ID, the listener's ID and the same tenant:
+
+```yaml
+gateway:
+  desired:
+    proxy:
+      link-rate-mbps: 25000      # the gateways' link rate; 100000 when absent
+      listeners:
+        - gateway: edge-01-gateway
+          id: web
+          tenant: tenant-a
+```
+
+The control plane does not count the counters of a listener without such an
+entry, and logs `gateway traffic entries dropped`, or `gateway traffic report
+dropped` when the gateway has no entry at all. It also does not count a report
+that grew by more than the link carries since the last one, so set
+`link-rate-mbps` to at least the rate of the fastest gateway's link. The first
+report of a gateway sets the starting time, and counting begins with the next
+one.
+
+An entry that differs from the gateway's own `proxy:` listeners fails the
+desired configuration on that gateway; `last_error` in its reported state
+names the listener.
+
 ---
 
 ## Things the proxy will refuse, and why
